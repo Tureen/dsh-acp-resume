@@ -394,9 +394,11 @@ function roleKey(role: string, ownerSessionId: string): string {
 }
 
 const BUSY_TURN_GUIDANCE = 'Retry after the current turn finishes. For a background job, wait_agent can wait for the completion notice or user input if available.'
+/** Appended when the caller clearly meant to inject into the running turn rather than start a new one (D51). */
+const IN_FLIGHT_STEER_HINT = 'To add an instruction to the running turn now, use the steer tool instead of send.'
 
-function roleInFlight(role: string): Error {
-  return new Error(`acp-resume: role ${role} is still being set up or already has a prompt in flight. ${BUSY_TURN_GUIDANCE}`)
+function roleInFlight(role: string, forSend = false): Error {
+  return new Error(`acp-resume: role ${role} is still being set up or already has a prompt in flight. ${BUSY_TURN_GUIDANCE}${forSend ? ` ${IN_FLIGHT_STEER_HINT}` : ''}`)
 }
 
 /** Resolve once `promise` settles or `ms` elapses, whichever comes first. Never rejects. */
@@ -896,7 +898,7 @@ export class AcpSessionPool {
     const existing = this.live.get(chatId)
     if (existing?.changing) throw new Error(`chat ${chatId} is changing session settings; try again when it finishes`)
     if (existing?.busy === true || this.starting.has(chatId)) {
-      throw new Error(`acp-resume: chat ${chatId} already has a prompt in flight. ${BUSY_TURN_GUIDANCE}`)
+      throw new Error(`acp-resume: chat ${chatId} already has a prompt in flight. ${BUSY_TURN_GUIDANCE} ${IN_FLIGHT_STEER_HINT}`)
     }
     if (existing?.closing !== undefined) {
       // A release is underway: let it finish, then take the released path.
@@ -1046,7 +1048,7 @@ export class AcpSessionPool {
     if (entry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
     const existing = this.live.get(chatId)
     if (existing?.busy === true || this.starting.has(chatId)) {
-      throw new Error(`acp-resume: chat ${chatId} already has a prompt in flight. ${BUSY_TURN_GUIDANCE}`)
+      throw new Error(`acp-resume: chat ${chatId} already has a prompt in flight. ${BUSY_TURN_GUIDANCE} ${IN_FLIGHT_STEER_HINT}`)
     }
     if (existing === undefined) this.assertSameAgent(entry)
   }
@@ -1192,7 +1194,7 @@ export class AcpSessionPool {
   assertRoleSendable(role: string, context: RoleCallContext): void {
     this.assertLive()
     // Provisioning outranks the roster: the entry is written before the provisioning call's own send claims the chat.
-    if (this.provisioning.has(roleKey(role, context.ownerSessionId))) throw roleInFlight(role)
+    if (this.provisioning.has(roleKey(role, context.ownerSessionId))) throw roleInFlight(role, true)
     const chatId = this.resolveRole(role, context.ownerSessionId)
     if (chatId !== undefined) this.assertSendable(chatId)
     else this.blueprintFor(role, context)
@@ -1207,7 +1209,7 @@ export class AcpSessionPool {
    */
   async sendByRole(role: string, message: string, context: RoleCallContext, signal?: AbortSignal, hooks: PoolSendHooks = {}): Promise<RoleSendResult> {
     this.assertLive()
-    if (this.provisioning.has(roleKey(role, context.ownerSessionId))) throw roleInFlight(role)
+    if (this.provisioning.has(roleKey(role, context.ownerSessionId))) throw roleInFlight(role, true)
     const existing = this.resolveRole(role, context.ownerSessionId)
     if (existing !== undefined) return { ...await this.send(existing, message, signal, hooks), role, provisioned: false }
     // The seeding turn gets the same confirmation bridge as the message: under `permission: ask` it may ask too.

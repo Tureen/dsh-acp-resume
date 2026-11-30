@@ -296,7 +296,11 @@ describe('AcpSessionPool roles (D27)', () => {
     expect(() => { pool.assertRoleSendable('reviewer', ctx(tempDir('acp-resume-team-empty-'))) }).toThrow(/unknown role reviewer: no workspace team config \(\.agents\/acp-team\.yml\) found from .*; pass chatId instead; roles need an \.agents\/acp-team\.yml in the workspace$/)
     const running = pool.sendByRole('reviewer', 'p', ctx(root))
     await expect(pool.sendByRole('reviewer', 'p2', ctx(root))).rejects.toThrow(/role reviewer is still being set up/)
-    expect(() => { pool.assertRoleSendable('reviewer', ctx(root)) }).toThrow(/still being set up/)
+    // Send-path refusals name the steer tool (D51); a release refused during provisioning must not.
+    await expect(pool.sendByRole('reviewer', 'p2', ctx(root))).rejects.toThrow(/use the steer tool instead of send/)
+    expect(() => { pool.assertRoleSendable('reviewer', ctx(root)) }).toThrow(/use the steer tool instead of send/)
+    await expect(pool.releaseRole('reviewer', 'session-a', false)).rejects.toThrow(/still being set up/)
+    await expect(pool.releaseRole('reviewer', 'session-a', false)).rejects.not.toThrow(/steer tool/)
     await expect(running).resolves.toMatchObject({ provisioned: true })
     expect(pool.listChats()).toHaveLength(1)
   })

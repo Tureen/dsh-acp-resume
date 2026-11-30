@@ -357,7 +357,8 @@ export function chatSendTool(
     return defineTool({
       name,
       description: `Send one message to a persistent chat started with ${toolPrefix}start and await its final answer. `
-        + 'The chat keeps full conversation context. One prompt may be in flight per chat; wait for each answer. '
+        + 'The chat keeps full conversation context. One prompt may be in flight per chat; wait for each answer, '
+        + `or, when the instruction is for the running turn itself, pass it to ${toolPrefix}steer instead (it takes effect at the agent's next tool or message boundary; see that tool for which backends support it). `
         + 'Different chats may run in parallel; never send twice to the same chat in one turn. '
         + 'If the saved remote session had to be replaced, the answer comes from a fresh session and its first line says so. '
         + `If the agent did not finish its turn, the tool fails and includes any partial output.${roleNote}`,
@@ -385,7 +386,8 @@ export function chatSendTool(
       + 'the agent\'s answer streams into that job. When the turn finishes you are woken in-session; then read the answer with job_output without wait. '
       + `${INBOX_WAIT_GUIDANCE} Ending your turn while the job runs is correct and counts as collecting it. `
       + (allowChatJobWait ? '' : 'job_output with wait on a running turn is refused, and reading again before the notification only returns no new output. ')
-      + 'A send to a chat whose previous job is still running is rejected; send again after that job\'s completion notice. '
+      + `A send to a chat whose previous job is still running is rejected; send again after that job's completion notice, `
+      + `or, when the instruction is for the running turn itself, pass it to ${toolPrefix}steer instead (it takes effect at the agent's next tool or message boundary; see that tool for which backends support it). `
       + 'Stop it with job_kill. The chat keeps full conversation context; different chats may run in parallel. '
       + 'If the remote session was lost, the answer comes from a fresh session and its first line says so. '
       + 'If the agent did not finish its turn, the job ends failed (or killed, when cancelled) with the reason in its status, '

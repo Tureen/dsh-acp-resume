@@ -446,6 +446,22 @@ describe('AcpSessionPool', () => {
     await expect(inFlight).resolves.toMatchObject({ stopReason: 'completed' })
   })
 
+  it('points a rejected in-flight send at the steer tool, on the chat path and the role path alike (D51)', async () => {
+    const dir = tempDir('acp-resume-busy-hint-')
+    const hold = join(dir, 'hold')
+    writeFileSync(hold, 'holding')
+    const { pool } = makePool({ env: { MOCK_PROMPT_HOLD: hold } })
+    const chat = await pool.start(process.cwd())
+    const inFlight = pool.send(chat.chatId, 'p1')
+    // The model that meant to inject into the running turn must be told which tool does that.
+    await expect(pool.send(chat.chatId, 'p2')).rejects.toThrow(/use the steer tool instead of send/)
+    // assertSendable (the single-flight pre-check) carries the same hint.
+    expect(() => pool.assertSendable(chat.chatId)).toThrow(/use the steer tool instead of send/)
+    rmSync(hold)
+    await expect(inFlight).resolves.toMatchObject({ stopReason: 'completed' })
+    pool.assertSendable(chat.chatId) // idle again: no throw
+  })
+
   it('recovers a chat for further turns after one cancelled turn', async () => {
     const { env, dir } = storeEnv('acp-resume-cancel-')
     const hold = join(dir, 'hold')

@@ -107,7 +107,10 @@ describe('chat tools', () => {
   })
 
   it('runs start → send → list → close end to end', async () => {
-    const { call, pool } = mountTools({ MOCK_TEXT: 'tool answer' })
+    const { call, pool, registry } = mountTools({ MOCK_TEXT: 'tool answer' })
+    // Synchronous send (no jobs service) also names steer at the point of refusal, so the model
+    // picks it first instead of hitting the in-flight error (D51).
+    expect((registry.tools.get('acp_chat_send') as Definition).description).toMatch(/pass it to acp_chat_steer instead/)
     const started = await call('start', { cwd: process.cwd() })
     const chatId = started.chatId as string
     expect(chatId).toMatch(/^chat-/)
@@ -293,6 +296,9 @@ describe('chat tools', () => {
     expect(output.text).not.toContain(`backend ${pool.listChats()[0]?.backendDisplay as string} |`)
     const steer = registry.tools.get('acp_chat_steer') as Definition
     expect(steer.description).toContain('Requires a backend that supports mid-turn steering')
+    // The send tool names steer at the point of refusal, so the model picks it first instead of hitting the in-flight error (D51).
+    expect((registry.tools.get('acp_chat_send') as Definition).description).toContain('acp_chat_steer')
+    expect((registry.tools.get('acp_chat_send') as Definition).description).toMatch(/pass it to acp_chat_steer instead/)
     expect(steer.description).not.toMatch(/_session\/steer|kiro|engine/)
   })
 
