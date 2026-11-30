@@ -92,3 +92,31 @@ export function agySupportsSteer(version: string): boolean {
   const release = CORE_PREFIX.exec(version.trim())?.[1]
   return release !== undefined && compareReleases(release, AGY_STEER_MIN_VERSION) >= 0
 }
+
+/** Steer transports a backend may use; mirrors `AcpSteerMode` in connection.ts (kept here node-free). */
+export type BackendSteerMode = 'ext' | 'prompt-handoff' | 'unsupported'
+
+/**
+ * Resolve a built-in CLI's steer transport (D51). `undefined` means nothing is known, so the list
+ * can honestly say `steer unknown` instead of guessing.
+ *
+ * - kiro-cli: the private `_session/steer` request (`'ext'`, the default transport) across the whole
+ *   supported range — no version gate, so the answer is the same before and after the CLI is probed.
+ * - agy: `'prompt-handoff'` from 1.5.0 (concurrent `session/prompt`), `'unsupported'` below;
+ *   `undefined` until the startup probe has read the version.
+ * - codex / custom commands: `undefined` — not known to support either transport.
+ *
+ * @param commandKind - the CLI family, from the command's basename (`commandKind` in settings-rules.ts).
+ * @param protocol - `codex` opts out even for a built-in name (a custom Codex gateway is not the CLI).
+ */
+export function backendSteerModeFor(
+  commandKind: 'kiro-cli' | 'agy' | 'codex' | undefined,
+  protocol: 'acp' | 'codex' | undefined,
+): ((version: string | undefined) => BackendSteerMode | undefined) | undefined {
+  if (protocol !== 'codex' && commandKind === 'kiro-cli') return () => 'ext'
+  if (protocol === 'codex' || commandKind !== 'agy') return undefined
+  return (version) => {
+    if (version === undefined) return undefined
+    return agySupportsSteer(version) ? 'prompt-handoff' : 'unsupported'
+  }
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { backendCompatibility, parseBackendVersion, type KnownBackendKind } from '../src/backend-compatibility.ts'
+import { backendCompatibility, backendSteerModeFor, parseBackendVersion, type KnownBackendKind } from '../src/backend-compatibility.ts'
 
 const KIRO_RANGE = '>=2.36.0 <2.38.0 || >=3.0.0 <3.6.0'
 const CODEX_RANGE = '>=0.154.0 <0.172.0'
@@ -77,5 +77,31 @@ describe('parseBackendVersion', () => {
     'codex-cli 0.160.0\n0.161.0',
   ])('does not take an ambiguous or malformed version from %j', (output) => {
     expect(parseBackendVersion(output)).toBeUndefined()
+  })
+})
+
+describe('backendSteerModeFor (D51)', () => {
+  it('reports kiro-cli as supported on the ext transport with no version gate', () => {
+    const resolve = backendSteerModeFor('kiro-cli', 'acp')
+    expect(resolve).toBeTypeOf('function')
+    // Same answer before and after the CLI is probed: the private request exists across the whole range.
+    expect(resolve!(undefined)).toBe('ext')
+    expect(resolve!('2.36.0')).toBe('ext')
+    expect(resolve!('3.6.0')).toBe('ext')
+  })
+
+  it('keeps agy on prompt-handoff from 1.5.0, unsupported below, and unknown before the probe', () => {
+    const resolve = backendSteerModeFor('agy', 'acp')!
+    expect(resolve(undefined)).toBeUndefined()
+    expect(resolve('1.5.0')).toBe('prompt-handoff')
+    expect(resolve('1.5.18')).toBe('prompt-handoff')
+    expect(resolve('1.4.9')).toBe('unsupported')
+  })
+
+  it('returns undefined for codex and custom commands, and for a built-in name used as a codex gateway', () => {
+    expect(backendSteerModeFor('codex', 'codex')).toBeUndefined()
+    expect(backendSteerModeFor(undefined, 'acp')).toBeUndefined()
+    // `kiro-cli` as the command of a `protocol: codex` backend is a custom Codex gateway, not the CLI.
+    expect(backendSteerModeFor('kiro-cli', 'codex')).toBeUndefined()
   })
 })
