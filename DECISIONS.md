@@ -1215,6 +1215,34 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
   - `PooledChatInfo` 新增内存投影字段 `steer: 'supported' | 'unsupported' | 'unknown'`：Codex 连接与 `prompt-handoff` 报告 `supported`，`'unsupported'` 报告 `unsupported`，其余 ACP 后端（含未确认版本的 agy 或未经探测的 `_session/steer` 后端）报告 `unknown`。池在内存中按后端缓存最近一次活连接/已解析的 steer 策略，使已释放会话无需唤醒进程即可读回；缓存不落 `registry.json`。
   - `acp_chat_list` 每行末尾增加 `| steer <状态>`，`acp_team_list` 已供给角色增加 `· steer <状态>`；`acp_chat_steer` 描述指引模型查阅列表的 `steer` 字段，不提协议方法名与引擎/后端名。
 
+## D52 ACP 通知入口防护、`prompt()` 错误分类细分与解释器包装后端版本探测（2026-11-30，0.7.10）
+
+### 动机与实测归因
+
+自定义 ACP 后端 `lingee-cli`（以 `node /.../lingee-cli.js acp` 启动）在 `acp_chat_send` 时报 `Subagent failure (provider: ACP; stage: prompt; category: transport)`。直接经本包 `openAcpConnection` + `@agentclientprotocol/sdk@1.4.0` 复现两轮（含原失败首测提示词）均成功完成，排除了「`lingee-cli` 通知不兼容 SDK 1.4.0」的假设；进一步核对 `localharness.log` 与 `lingee-cli` 源码确认，真实失败原因为 `localharness` 在 `prompt_async` 前置上游请求遇瞬时 TCP reset / HTTP 503，经 `acp/agent.go` 返回 JSON-RPC `-32603`，而被本包 `src/connection.ts` `prompt()` 误归类为 `category: transport`。
+
+同轮排查同时暴露了本包侧三处真实缺口：
+1. **入站 `session/update` 缺少协议前校验**：`@agentclientprotocol/sdk@1.4.0` 的 `acp.js:680`（`SessionUpdateRouter`）与 `jsonrpc.js:948` 直接调用 `zSessionNotification.parse(message.params)`。虽经源码核实 `jsonrpc.js:778-791` 的外层 `catch` 不会因此断链，但会直接把 `message.raw`（原始后端载荷，可能含敏感文本）打印到 `console.error` 且绕过 `onError`（违背 D31），且无法抵御未来版本更严格的处理器。
+2. **`prompt()` 未细分 JSON-RPC 协议拒答与传输断开**：`openAcpConnection` 启动阶段已区分 `RequestError → category: protocol`，但 `prompt()` 在子进程仍存活（`outcome === undefined`）时把所有错误一律写成 `category: transport`，导致 `-32603` 这类明确的远端 JSON-RPC 拒答与管道断开无法区分。
+3. **解释器包装型后端误探解释器版本**：`BackendReadinessService` 此前只执行 `[executable, '--version']` 且对 `kind === undefined` 的自定义后端跳过版本读取；对 `command: node, args: ['/.../lingee-cli.js', 'acp']` 若直接探测会误得 `v24.18.0`（Node 版本）而非 `lingee-cli 0.1.7`。
+
+### 决策与细则
+
+- **入站 `session/update` 兼容过滤（`src/connection.ts`）**：新增导出函数 `validateSessionUpdate(message)`，按 `@agentclientprotocol/sdk@1.4.0` 的 15 种 `zSessionUpdate` 变体与必填字段在 `normalizeAcpInbound` 进入 `ndJsonStream` 前校验（不深导 SDK 私有子路径，保持 `normalizeInboundMessage` 原行为不变）。遇到未知厂商 `sessionUpdate` 字面量或必填字段残缺的通知时直接丢弃，经 `spec.onError` 报告仅含安全类型名与缺失字段名的告警（如 `ignored incompatible ACP session/update: unknown sessionUpdate "vendor_custom_event"`），绝不回显原始载荷，也不让 SDK 把 `message.raw` 写到 `console.error`。
+- **`prompt()` 错误分类细分（`src/connection.ts`）**：`AcpFailureCategory` 新增 `'schema'`，`failureDiagnostic` 新增可选 `jsonRpcCode`（渲染为 `code: <整数>`）与 `schemaIssues`（仅保留正则白名单路径段，至多 5 项，渲染为 `issues: <paths>`）。`prompt()` 在子进程未退出（`outcome === undefined`）时按序区分：
+  - `error instanceof RequestError` → `category: protocol; code: <error.code>`（例如 `Subagent failure (provider: ACP; stage: prompt; category: protocol; code: -32603)`）；
+  - `ZodError` → `category: schema; issues: <安全路径>`；
+  - 其余传输/流关闭异常 → `category: transport`。
+  严格遵守 D31：任何分支均不回显后端原始错误文本。启动阶段 `connectionError` 文案与 `src/run.ts`（D11）均不变。
+- **解释器包装型后端版本探测（方案 A：零新配置字段启发式，`src/backend-readiness.ts` / `src/backend-compatibility.ts` / `src/index.ts`）**：
+  - `BackendCandidate` 增加可选 `args`，`readinessCandidates` 透传 `spec.args`。
+  - 新增并导出 `versionProbeArgv(executable, args)`：识别常见脚本解释器（`node`/`bun`/`deno`/`tsx`/`ts-node`/`python`/`python3*`/`ruby`/`bash`/`sh`/`zsh`），跳过解释器旗标及其参数，定位首个脚本路径参数并返回 `[executable, script, '--version']`；遇 `-e`/`--eval`/`-p`/`-c`/`-m` 或无脚本参数时返回 `undefined`、**绝不**退回 `[node, '--version']` 误报解释器版本。
+  - `src/backend-compatibility.ts` 新增 `parseCustomBackendVersion(output)`（支持 `<单令牌名> [version] v?<semver>` 如 `lingee-cli 0.1.7`），既有 `parseBackendVersion` 保持原样不变。
+  - `BackendReadinessService.probe()` 对 `kind === undefined` 的自定义后端增加 1.5s 有界尽力版本探测；读到版本则附在 `version` 字段上，读不到或超时仍维持 `compatibility: 'custom', readiness: 'unverified', reason: 'custom-unverified'`，不降级为错误。
+  - **方案取舍（方案 A 启发式 vs 方案 B 显式 `versionCommand`）**：本次选方案 A（零新 Config 字段，覆盖 `node /path/to/cli.js acp` 这类全部常规包装且对用户零配置负担）；若未来遇到非标准包装（如多级 wrapper 或非 `--version` 子命令），可再增量追加可选 `versionArgs`/`versionCommand`，与方案 A 完全前向兼容。
+- **边界**：`src/run.ts`（D11）与 `registry.json`（D6）均零改动。
+
+
 
 
 

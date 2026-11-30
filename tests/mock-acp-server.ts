@@ -373,7 +373,10 @@ function makeAgent() {
         return { stopReason: STOP }
       }
       if (CRASH_ON_PROMPT || switchOn('MOCK_CRASH_ON_PROMPT_FILE') || CRASH_PROMPTS.has(ordinal)) process.exit(1)
-      if (process.env.MOCK_PROMPT_ERROR !== undefined) throw new RequestError(-32603, process.env.MOCK_PROMPT_ERROR)
+      if (process.env.MOCK_PROMPT_ERROR !== undefined) {
+        const code = process.env.MOCK_PROMPT_RPC_CODE === undefined ? -32603 : Number(process.env.MOCK_PROMPT_RPC_CODE)
+        throw new RequestError(code, process.env.MOCK_PROMPT_ERROR)
+      }
       const hold = process.env.MOCK_PROMPT_HOLD
       if (hold !== undefined) {
         const released = Promise.withResolvers<undefined>()
@@ -434,6 +437,15 @@ function makeAgent() {
       entry.prompts.push(params.prompt.map(b => (b as { text?: string }).text ?? '').join(''))
       saveTable(sessions)
       const answer = ECHO_ARGV ? JSON.stringify(process.argv.slice(2)) : process.env.MOCK_ECHO_PROMPT === '1' ? `echo:${entry.prompts.at(-1) ?? ''}` : REMEMBER ? `remember:${entry.prompts.at(-2) ?? 'none'}` : TEXT
+      // Optionally emit raw unvalidated session/update frames directly over stdout
+      // before the normal assistant chunk to test client-side schema guarding (D52).
+      if (process.env.MOCK_RAW_SESSION_UPDATE !== undefined) {
+        const parsed: unknown = JSON.parse(process.env.MOCK_RAW_SESSION_UPDATE)
+        const items: unknown[] = Array.isArray(parsed) ? parsed : [parsed]
+        for (const item of items) {
+          process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId, update: item } })}\n`)
+        }
+      }
       // Stream the canned assistant text as one chunk (or, under MOCK_ECHO_CWD,
       // the observable process cwd + announced session cwd).
       const content = { type: 'text', text: ECHO_CWD ? `${process.cwd()}\n${sessionCwd ?? ''}` : answer }

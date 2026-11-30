@@ -61,8 +61,8 @@ export type AcpSessionSpec = AcpRunSpec & {
 
 export type AcpStartupStage = 'initialize' | 'new-session' | 'load-session'
 
-/** Failure class of a startup error. */
-export type AcpFailureCategory = 'protocol' | 'transport' | 'process-exit' | 'process-start' | 'unknown'
+/** Failure class of a startup or prompt error. */
+export type AcpFailureCategory = 'protocol' | 'schema' | 'transport' | 'process-exit' | 'process-start' | 'unknown'
 
 /**
  * Structured startup failure. `message` holds only fixed safe facts; the
@@ -247,7 +247,100 @@ export function normalizeInboundMessage(line: unknown): unknown[] | undefined {
   return [{ ...line, params: { ...cleanParams, update: normalized } }]
 }
 
-function normalizeAcpInbound(source: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+/** Safe token pattern for emitting protocol identifiers without echoing raw payloads (D31). */
+const SAFE_PROTOCOL_TOKEN = /^[A-Za-z0-9_.-]{1,64}$/
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isContentBlock(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  const type = value.type
+  if (type === 'text') return typeof value.text === 'string'
+  if (type === 'image' || type === 'audio') return typeof value.data === 'string' && typeof value.mimeType === 'string'
+  if (type === 'resource_link') return typeof value.name === 'string' && typeof value.uri === 'string'
+  if (type === 'resource') {
+    const resource = value.resource
+    return isRecord(resource)
+      && typeof resource.uri === 'string'
+      && (typeof resource.text === 'string' || typeof resource.blob === 'string')
+  }
+  return false
+}
+
+function isPlanUpdateContent(value: unknown): boolean {
+  if (!isRecord(value) || typeof value.planId !== 'string') return false
+  if (value.type === 'items') return value.entries !== undefined
+  if (value.type === 'file') return typeof value.uri === 'string'
+  if (value.type === 'markdown') return typeof value.content === 'string'
+  return false
+}
+
+/**
+ * Validate a normalized inbound JSON-RPC message against `@agentclientprotocol/sdk@1.4.0`'s
+ * `zSessionNotification` contract so unknown vendor `sessionUpdate` literals or malformed
+ * notifications are dropped before SDK `acp.js:680` / `jsonrpc.js:948` throw a `ZodError`
+ * (which SDK `jsonrpc.js:788` catches by dumping raw `message.raw` to `console.error`,
+ * bypassing `onError` and risking raw payload leakage, D31/D52). Returns `undefined` when
+ * valid or non-`session/update`; otherwise returns a safe reason string containing zero
+ * raw payload values.
+ */
+export function validateSessionUpdate(message: unknown): string | undefined {
+  if (!isRecord(message) || message.method !== 'session/update') return undefined
+  const params = message.params
+  if (!isRecord(params) || typeof params.sessionId !== 'string') return 'missing sessionId'
+  const update = params.update
+  if (!isRecord(update) || typeof update.sessionUpdate !== 'string') return 'missing sessionUpdate'
+  const kind = update.sessionUpdate
+  const safeKind = SAFE_PROTOCOL_TOKEN.test(kind) ? kind : 'invalid'
+  switch (kind) {
+    case 'user_message_chunk':
+    case 'agent_message_chunk':
+    case 'agent_thought_chunk':
+      return isContentBlock(update.content) ? undefined : `${safeKind}: invalid content`
+    case 'tool_call':
+      return typeof update.toolCallId === 'string' && typeof update.title === 'string'
+        ? undefined
+        : `${safeKind}: missing toolCallId or title`
+    case 'tool_call_update':
+      return typeof update.toolCallId === 'string' ? undefined : `${safeKind}: missing toolCallId`
+    case 'plan':
+      return update.entries !== undefined ? undefined : `${safeKind}: missing entries`
+    case 'plan_update':
+      return isPlanUpdateContent(update.plan) ? undefined : `${safeKind}: invalid plan`
+    case 'plan_removed':
+      return typeof update.planId === 'string' ? undefined : `${safeKind}: missing planId`
+    case 'available_commands_update':
+      return update.availableCommands !== undefined ? undefined : `${safeKind}: missing availableCommands`
+    case 'current_mode_update':
+      return typeof update.currentModeId === 'string' ? undefined : `${safeKind}: missing currentModeId`
+    case 'config_option_update':
+      return update.configOptions !== undefined ? undefined : `${safeKind}: missing configOptions`
+    case 'session_info_update':
+      return undefined
+    case 'usage_update':
+      return typeof update.used === 'number' && Number.isFinite(update.used)
+        && typeof update.size === 'number' && Number.isFinite(update.size)
+        ? undefined
+        : `${safeKind}: invalid used or size`
+    case 'compaction_update':
+      return typeof update.compactionId === 'string' && typeof update.status === 'string'
+        ? undefined
+        : `${safeKind}: missing compactionId or status`
+    case 'compaction_summary_chunk':
+      return typeof update.compactionId === 'string' && isContentBlock(update.content)
+        ? undefined
+        : `${safeKind}: invalid compactionId or content`
+    default:
+      return `unknown sessionUpdate "${safeKind}"`
+  }
+}
+
+function normalizeAcpInbound(
+  source: ReadableStream<Uint8Array>,
+  onDrop?: (reason: string) => void,
+): ReadableStream<Uint8Array> {
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
   let pending = ''
@@ -259,8 +352,18 @@ function normalizeAcpInbound(source: ReadableStream<Uint8Array>): ReadableStream
       if (line === '') continue
       try {
         const messages = normalizeInboundMessage(JSON.parse(line))
-        if (messages === undefined) continue
-        for (const message of messages) controller.enqueue(encoder.encode(`${JSON.stringify(message)}\n`))
+        if (messages === undefined) {
+          onDrop?.('malformed session/update envelope')
+          continue
+        }
+        for (const message of messages) {
+          const invalid = validateSessionUpdate(message)
+          if (invalid !== undefined) {
+            onDrop?.(invalid)
+            continue
+          }
+          controller.enqueue(encoder.encode(`${JSON.stringify(message)}\n`))
+        }
       } catch { controller.enqueue(encoder.encode(`${line}\n`)) }
     }
     if (flush && pending !== '') { controller.enqueue(encoder.encode(pending)); pending = '' }
@@ -268,13 +371,46 @@ function normalizeAcpInbound(source: ReadableStream<Uint8Array>): ReadableStream
   return source.pipeThrough(new TransformStream({ transform(chunk, controller) { normalize(chunk, controller) }, flush(controller) { normalize(new Uint8Array(), controller, true) } }))
 }
 
-/** Fixed safe failure text derived only from structured facts (mirrors run.ts). */
-function failureDiagnostic(facts: { stage: string; category: string; stopReason?: string; outcome?: SubprocessOutcome }): string {
+/** Extract sanitized schema paths from a ZodError without echoing raw payload values (D31/D52). */
+function zodIssuePaths(error: unknown): readonly string[] | undefined {
+  if (!(error instanceof Error) || error.name !== 'ZodError') return undefined
+  const rawIssues: unknown = Reflect.get(error, 'issues')
+  if (!Array.isArray(rawIssues)) return []
+  const seen = new Set<string>()
+  for (const issue of rawIssues) {
+    if (!isRecord(issue)) continue
+    const path = issue.path
+    if (!Array.isArray(path) || path.length === 0) {
+      seen.add('root')
+    } else {
+      const parts = path
+        .map(seg => typeof seg === 'number' ? String(seg) : (typeof seg === 'string' && SAFE_PROTOCOL_TOKEN.test(seg) ? seg : '?'))
+        .slice(0, 8)
+      seen.add(parts.join('.'))
+    }
+    if (seen.size >= 5) break
+  }
+  return [...seen]
+}
+
+/** Fixed safe failure text derived only from structured facts (mirrors run.ts, extended by D52). */
+function failureDiagnostic(facts: {
+  stage: string
+  category: string
+  jsonRpcCode?: number
+  schemaIssues?: readonly string[]
+  stopReason?: string
+  outcome?: SubprocessOutcome
+}): string {
   const fields = [
     'provider: ACP',
     `stage: ${facts.stage}`,
     `category: ${facts.category}`,
   ]
+  if (facts.jsonRpcCode !== undefined) fields.push(`code: ${facts.jsonRpcCode}`)
+  if (facts.schemaIssues !== undefined && facts.schemaIssues.length > 0) {
+    fields.push(`issues: ${facts.schemaIssues.join(',')}`)
+  }
   if (facts.stopReason !== undefined) fields.push(`stop reason: ${facts.stopReason}`)
   if (facts.outcome?.exitCode !== null && facts.outcome?.exitCode !== undefined) {
     fields.push(`exit code: ${facts.outcome.exitCode}`)
@@ -523,7 +659,12 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
 
   const connection = clientApp.connect(ndJsonStream(
     NodeWritable.toWeb(child.stdin) as WritableStream<Uint8Array>,
-    normalizeAcpInbound(NodeReadable.toWeb(child.stdout) as ReadableStream<Uint8Array>),
+    normalizeAcpInbound(
+      NodeReadable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
+      (reason) => {
+        try { spec.onError?.(new Error(`ignored incompatible ACP session/update: ${reason}`), 'error') } catch { /* sink cannot fail inbound handling */ }
+      },
+    ),
   ))
   const agent = connection.agent
 
@@ -952,9 +1093,18 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
         if (turnCancelled || flags.cancelled) {
           return { output: turnOutput(), stopReason: 'aborted', diagnostic }
         }
-        diagnostic = failureDiagnostic(outcome === undefined
-          ? { stage: 'prompt', category: 'transport' }
-          : { stage: 'process', category: 'process-exit', outcome })
+        let promptFacts: Parameters<typeof failureDiagnostic>[0]
+        if (outcome !== undefined) {
+          promptFacts = { stage: 'process', category: 'process-exit', outcome }
+        } else if (error instanceof RequestError) {
+          promptFacts = { stage: 'prompt', category: 'protocol', jsonRpcCode: error.code }
+        } else {
+          const schemaIssues = zodIssuePaths(error)
+          promptFacts = schemaIssues !== undefined
+            ? { stage: 'prompt', category: 'schema', schemaIssues }
+            : { stage: 'prompt', category: 'transport' }
+        }
+        diagnostic = failureDiagnostic(promptFacts)
           + (latestPermission === undefined ? '' : `\n${permissionDiagnostic(latestPermission)}`)
         const reportedError = processFailure ?? toError(error)
         const failureKind = classifyFailure(reportedError)

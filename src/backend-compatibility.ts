@@ -41,17 +41,30 @@ const VERSION_LINE = new RegExp(
   `^(?:(?:kiro-cli|codex(?:-cli)?|agy|antigravity(?: cli| acp server)?)[ \\t]+(?:version[ \\t]+)?)?v?(${SEMVER})$`,
   'i',
 )
+const CUSTOM_VERSION_LINE = new RegExp(
+  `^(?:[a-z0-9][a-z0-9._-]*[ \\t]+(?:version[ \\t]+)?)?v?(${SEMVER})$`,
+  'i',
+)
 
-/** Parse a complete CLI version line, not a version embedded in a diagnostic. */
-export function parseBackendVersion(output: string): string | undefined {
+function parseVersionWith(output: string, pattern: RegExp): string | undefined {
   let version: string | undefined
   for (const line of output.split(/\r?\n/)) {
-    const match = VERSION_LINE.exec(line.trim())?.[1]
+    const match = pattern.exec(line.trim())?.[1]
     if (match === undefined) continue
     if (version !== undefined && version !== match) return undefined
     version = match
   }
   return version
+}
+
+/** Parse a complete CLI version line, not a version embedded in a diagnostic. */
+export function parseBackendVersion(output: string): string | undefined {
+  return parseVersionWith(output, VERSION_LINE)
+}
+
+/** Parse a custom CLI's single-token version line (e.g. `lingee-cli 0.1.7` or `v1.2.3`) (D52). */
+export function parseCustomBackendVersion(output: string): string | undefined {
+  return parseVersionWith(output, CUSTOM_VERSION_LINE)
 }
 
 function compareReleases(left: string, right: string): number {

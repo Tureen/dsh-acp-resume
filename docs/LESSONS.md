@@ -56,6 +56,12 @@
    - **现在靠什么防**:调研后端能力前先查上游官方 changelog/文档,再围绕文档机制设计对照探针(如四组 `agy 1.5.18` 实测);运行时按后端与启动检测版本分派 `steerMode` 并在列表显式暴露三态 `steer` 能力(D51)。
    - **证据**:D19(2026-11-27 修订)、D51、`src/connection.ts`、`src/backend-compatibility.ts`、`tests/connection.spec.ts`。
 
+9. **不要拿 `category: transport` 反推 SDK/传输故障——先跑真连接、读后端真实日志与 SDK 源码**。
+   - **违反会怎样**:`lingee-cli` 在 `acp_chat_send` 报 `stage: prompt; category: transport`,若仅凭裸协议直连成功就断定「SDK `zSessionNotification.parse` 没 try/catch 炸断了连接」,会完全错失真实根因(上游 TCP reset / HTTP 503 经 `-32603` 返回)并误改方向;且经核实 SDK 1.4.0 `jsonrpc.js:778-791` 实际会 catch 通知 `ZodError` 并向 `console.error` 泄露 `message.raw`,并不会断链。
+   - **根因**:`src/connection.ts` 的 `prompt()` 在子进程存活时把所有错误一律硬编码为 `category: transport`,掩盖了远端 JSON-RPC `RequestError`(-32603 等)。
+   - **现在靠什么防**:`src/connection.ts` 细分 `prompt()` 的 `RequestError` → `category: protocol; code: <n>` 与 `ZodError` → `category: schema; issues: <安全路径>`,并在 `normalizeAcpInbound` 入口通过 `validateSessionUpdate` 过滤不兼容通知(防 SDK `console.error` 泄露原始载荷),由 `tests/connection.spec.ts` 红/绿变异对照守住(D52)。
+   - **证据**:D52、`src/connection.ts`、`node_modules/@agentclientprotocol/sdk/dist/jsonrpc.js:778-791`、`tests/connection.spec.ts`。
+
 ---
 
 ## 二、官方组件:以类型声明为准
@@ -359,3 +365,4 @@
 - **2026-11-27｜后端额度耗尽与通用故障混标为红「出错」**:Codex `usageLimitExceeded` 实发后暴露调度模型与面板无法区分「换后端/等重置」与代码故障,0.7.7 新增宿主侧 `failure-class.ts` 分类与橙色「额度耗尽」标注、原文不回显,agy/kiro 通用正则待样本校准(D50)。
 - **2026-11-27｜根治 `remote.acpResume` `without inject` 与手抄测试缺口**:确认 `remote.<namespace>` 须在 `inject(['remote.acpResume'])` 作用域内现场读取,并查出初版 `live-gateway-consumer.spec.ts` 手抄修法未加载 `src/client/index.ts`;改为真实 `Gateway` + `ClientGateway` 加载真实入口并做红/绿变异对照,同步补齐 `$mount` disposer 顺序释放与 abort 感知(`src/client/index.ts`、`tests/live-gateway-consumer.spec.ts`)。
 - **2026-11-27｜误用 kiro 的 `_session/steer` 探针误判 agy 不支持插话**:只探私有方法收到 `-32601` 遂断定 agy 无插话能力;查阅 1.5.0 changelog 并经四组 `agy 1.5.18` 真机实测确认其采用在途并发 `session/prompt` 代次接力,0.7.9 落地 `prompt-handoff`、版本门禁(`>= 1.5.0`)与列表三态 `steer` 能力标注(D19 修订、D51)。
+- **2026-11-30｜`lingee-cli` 接入排障证伪 SDK 断链假设并补齐三处缺口**:直连 `openAcpConnection` 与日志溯源证实 `lingee-cli 0.1.7` 通知全兼容 SDK 1.4.0,真实失败系上游 503 经 JSON-RPC `-32603` 返回被 `prompt()` 误归为 `category: transport`(且核实 SDK `jsonrpc.js:778-791` 会捕获通知 `ZodError` 并向 `console.error` 泄露 `message.raw`);0.7.10 落地入站 `validateSessionUpdate` 过滤、`prompt()` `protocol`/`schema` 诊断细分及解释器包装型后端 `[interpreter, script, '--version']` 探测(D52)。

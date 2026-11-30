@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { verifyBackend } from '../src/backend-verification.ts'
-import { BackendReadinessService, describeBackendSnapshot, type BackendReadinessOptions } from '../src/backend-readiness.ts'
+import { BackendReadinessService, describeBackendSnapshot, versionProbeArgv, type BackendReadinessOptions } from '../src/backend-readiness.ts'
+import { parseCustomBackendVersion } from '../src/backend-compatibility.ts'
 import { Config } from '../src/index.ts'
 import { openCodexConnection } from '../src/connection-codex.ts'
 import type { BackendSpec } from '../src/pool.ts'
@@ -278,6 +279,103 @@ describe('D43 diagnostic budgets', () => {
       const failed = await service.check()
       expect(failed.backends[0]).toMatchObject({ readiness: 'unavailable', reason: 'handshake-failed' })
       expect(describeBackendSnapshot(failed)).toContain('the backend did not pass the connection check')
+    } finally { service.dispose() }
+  })
+})
+
+describe('D52 interpreter-wrapped backend version probing', () => {
+  it('derives [interpreter, script, --version] for wrapped CLIs and rejects bare interpreters', () => {
+    expect(versionProbeArgv('/usr/local/bin/kiro-cli', ['acp'])).toEqual(['/usr/local/bin/kiro-cli', '--version'])
+    expect(versionProbeArgv('/mise/node', ['/lib/lingee-cli/bin/lingee-cli.js', 'acp']))
+      .toEqual(['/mise/node', '/lib/lingee-cli/bin/lingee-cli.js', '--version'])
+    expect(versionProbeArgv('/mise/node', ['--no-warnings', '--import', 'tsx', '/path/to/cli.mjs', 'acp']))
+      .toEqual(['/mise/node', '/path/to/cli.mjs', '--version'])
+    expect(versionProbeArgv('/mise/node', [])).toBeUndefined()
+    expect(versionProbeArgv('/mise/node', ['-e', 'console.log("hi")'])).toBeUndefined()
+    expect(versionProbeArgv('/usr/bin/python3', ['-m', 'some_pkg'])).toBeUndefined()
+  })
+
+  it('parses custom CLI version lines without matching noisy diagnostics', () => {
+    expect(parseCustomBackendVersion('lingee-cli 0.1.7\n')).toBe('0.1.7')
+    expect(parseCustomBackendVersion('my-agent version v2.3.4')).toBe('2.3.4')
+    expect(parseCustomBackendVersion('Error: failed to connect to 1.2.3')).toBeUndefined()
+  })
+
+  it('probes node-wrapped custom ACP backend script instead of node itself and reports its real version', async () => {
+    const spawned: string[][] = []
+    const service = new BackendReadinessService({
+      candidates: [{
+        id: 'lingee-cli',
+        label: 'Custom ACP',
+        command: '/mise/installs/node/24.18.0/bin/node',
+        args: ['/mise/lib/node_modules/@kwork/lingee-cli/bin/lingee-cli.js', 'acp'],
+        env: {},
+        kind: undefined,
+        protocol: 'acp',
+        configured: true,
+      }],
+      verify: async () => ({ status: 'ready' }),
+      host: {
+        resolveExecutable: async command => command,
+        spawn: (spec) => {
+          spawned.push([...spec.argv])
+          const text = spec.argv.includes('/mise/lib/node_modules/@kwork/lingee-cli/bin/lingee-cli.js')
+            ? 'lingee-cli 0.1.7\n'
+            : 'v24.18.0\n'
+          return {
+            done: Promise.resolve({ exitCode: 0 }),
+            terminate() {},
+            waitForExit: async () => true,
+            collected: { stdout: { readFrom: () => ({ text, lossy: false }) } },
+          } as unknown as SubprocessHandle
+        },
+      },
+    })
+    try {
+      const snap = await service.check()
+      expect(spawned).toEqual([['/mise/installs/node/24.18.0/bin/node', '/mise/lib/node_modules/@kwork/lingee-cli/bin/lingee-cli.js', '--version']])
+      expect(snap.backends[0]).toMatchObject({
+        id: 'lingee-cli',
+        version: '0.1.7',
+        compatibility: 'custom',
+        readiness: 'unverified',
+        reason: 'custom-unverified',
+      })
+    } finally { service.dispose() }
+  })
+
+  it('never spawns bare node --version when a node backend has no script argument', async () => {
+    const spawned: string[][] = []
+    const service = new BackendReadinessService({
+      candidates: [{
+        id: 'bare-node',
+        label: 'Custom ACP',
+        command: '/mise/installs/node/24.18.0/bin/node',
+        args: ['-e', 'process.exit(0)'],
+        env: {},
+        kind: undefined,
+        protocol: 'acp',
+        configured: true,
+      }],
+      verify: async () => ({ status: 'ready' }),
+      host: {
+        resolveExecutable: async command => command,
+        spawn: (spec) => {
+          spawned.push([...spec.argv])
+          return {
+            done: Promise.resolve({ exitCode: 0 }),
+            terminate() {},
+            waitForExit: async () => true,
+            collected: { stdout: { readFrom: () => ({ text: 'v24.18.0\n', lossy: false }) } },
+          } as unknown as SubprocessHandle
+        },
+      },
+    })
+    try {
+      const snap = await service.check()
+      expect(spawned).toEqual([])
+      expect(snap.backends[0]?.version).toBeUndefined()
+      expect(snap.backends[0]).toMatchObject({ compatibility: 'custom', readiness: 'unverified', reason: 'custom-unverified' })
     } finally { service.dispose() }
   })
 })

@@ -1,7 +1,7 @@
 /** Host-owned CLI compatibility and readiness, shared by dispatch admission, panel and model. @module acp-resume/backend-readiness */
 import { homedir } from 'node:os'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
-import { backendCompatibility, backendSupportRange, parseBackendVersion, type KnownBackendKind } from './backend-compatibility.js'
+import { backendCompatibility, backendSupportRange, parseBackendVersion, parseCustomBackendVersion, type KnownBackendKind } from './backend-compatibility.js'
 import { resolveEffectiveBackendDefault, type BackendDefault, type EffortKind } from './settings-rules.js'
 
 import type { ReportedSettings, BackendStatus, BackendStatusReason, BackendStatusService, BackendStatusSnapshot } from './backend-status.js'
@@ -12,6 +12,8 @@ export interface BackendCandidate {
   readonly id: string
   readonly label: string
   readonly command: string
+  /** Configured launch arguments, used to preserve wrapper scripts when probing `--version` (D52). */
+  readonly args?: readonly string[]
   readonly env: Readonly<Record<string, string>>
   /** Undefined is a custom executable; null is a known CLI with an unsupported launch mode. */
   readonly kind: KnownBackendKind | null | undefined
@@ -117,20 +119,65 @@ export function backendPathEnv(env: Readonly<Record<string, string>>): Record<st
   return Object.fromEntries(Object.entries(env).filter(([key]) => /^(?:path|pathext)$/i.test(key)))
 }
 
+const SCRIPT_INTERPRETERS = new Set([
+  'node', 'bun', 'deno', 'tsx', 'ts-node', 'python', 'python3', 'ruby', 'bash', 'sh', 'zsh',
+])
+const INLINE_EXEC_FLAGS = new Set(['-e', '--eval', '-p', '--print', '-c', '-m'])
+const VALUE_INTERPRETER_FLAGS = new Set([
+  '-r', '--require', '--import', '--loader', '--experimental-loader', '--conditions', '-C',
+  '--env-file', '--env-file-if-exists', '--max-old-space-size', '--inspect', '--inspect-brk',
+  '-I', '-W', '-X',
+])
+const SCRIPT_PATH_HINT = /[\\/]|(?:\.(?:[cm]?[jt]s|py|rb|sh))$/i
+
+/**
+ * Build the `--version` argv for a backend executable. For script interpreters
+ * (such as `node /path/to/cli.js acp`), skip interpreter flags and probe
+ * `[interpreter, script, '--version']` instead of `[interpreter, '--version']`
+ * so the interpreter's own version (e.g. Node v24.18.0) is never misreported as
+ * the CLI version; returns `undefined` when an interpreter has no script target (D52).
+ */
+export function versionProbeArgv(executable: string, args: readonly string[] = []): string[] | undefined {
+  const base = executable.replace(/^.*[/\\]/, '').toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '')
+  if (!SCRIPT_INTERPRETERS.has(base) && !/^python3\.\d+$/.test(base)) {
+    return [executable, '--version']
+  }
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!
+    if (arg === '--') {
+      const next = args[i + 1]
+      return next !== undefined && SCRIPT_PATH_HINT.test(next) ? [executable, next, '--version'] : undefined
+    }
+    if (INLINE_EXEC_FLAGS.has(arg) || [...INLINE_EXEC_FLAGS].some(flag => flag.startsWith('--') && arg.startsWith(`${flag}=`))) {
+      return undefined
+    }
+    if (arg.startsWith('-')) {
+      if (!arg.includes('=') && VALUE_INTERPRETER_FLAGS.has(arg)) i += 1
+      continue
+    }
+    if ((base === 'bun' || base === 'deno') && arg === 'run') continue
+    return SCRIPT_PATH_HINT.test(arg) ? [executable, arg, '--version'] : undefined
+  }
+  return undefined
+}
+
 /** Fixed argv, credential-scrubbed subprocess provider, no shell or raw output in diagnostics. */
 async function versionFrom(host: ProbeHost, executable: string, candidate: BackendCandidate, signal: AbortSignal): Promise<string | undefined> {
+  const argv = versionProbeArgv(executable, candidate.args)
+  if (argv === undefined) return undefined
   const child = host.spawn({
-    argv: [executable, '--version'], cwd: homedir(), signal, graceMs: 250,
+    argv, cwd: homedir(), signal, graceMs: 250,
     stdio: { stdin: 'ignore', stdout: { maxBytes: 4096 }, stderr: { maxBytes: 4096 } },
     env: backendPathEnv(candidate.env),
   })
+  const parse = candidate.kind === undefined ? parseCustomBackendVersion : parseBackendVersion
   try {
     const outcome = await resultWithin(child.done, signal)
     if (outcome.exitCode !== 0) return undefined
     const stdout = child.collected.stdout?.readFrom(0)
     const stderr = child.collected.stderr?.readFrom(0)
-    return (stdout?.lossy === false ? parseBackendVersion(stdout.text) : undefined)
-      ?? (stderr?.lossy === false ? parseBackendVersion(stderr.text) : undefined)
+    return (stdout?.lossy === false ? parse(stdout.text) : undefined)
+      ?? (stderr?.lossy === false ? parse(stderr.text) : undefined)
   } finally {
     child.terminate()
     await child.waitForExit(AbortSignal.timeout(750)).catch(() => {})
@@ -347,7 +394,18 @@ export class BackendReadinessService implements BackendStatusService {
     }
     if (candidate.kind === undefined) {
       if (candidate.configurationIssue === 'model-required') return { ...row, compatibility: 'custom', readiness: 'needs-configuration', reason: 'model-required' }
-      return { ...row, compatibility: 'custom', readiness: 'unverified', reason: 'custom-unverified' }
+      let version: string | undefined
+      try {
+        const versionSignal = AbortSignal.any([signal, AbortSignal.timeout(1_500)])
+        version = await versionFrom(this.options.host, executable, candidate, versionSignal)
+      } catch { /* custom backend version probing is best-effort */ }
+      return {
+        ...row,
+        ...(version === undefined ? {} : { version }),
+        compatibility: 'custom',
+        readiness: 'unverified',
+        reason: 'custom-unverified',
+      }
     }
     if (candidate.kind === null) return { ...row, compatibility: 'unsupported', readiness: 'unavailable', reason: 'unsupported-mode' }
     let version: string | undefined

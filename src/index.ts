@@ -430,6 +430,7 @@ function readinessCandidates(backends: ReadonlyMap<string, BackendSpec>, config:
       effortKind: effortKindFor({ protocol: backend.protocol, command: spec.command }),
       ...(backend.protocol !== 'codex' && { sessionReporting: true as const }),
       label: cli === 'codex' ? 'Codex' : cli === 'agy' ? 'Antigravity CLI (agy)' : cli ?? 'Custom ACP', command: spec.command,
+      ...(spec.args.length > 0 ? { args: spec.args } : {}),
       env: spec.env ?? {}, configured: backend.automatic !== true, ...(backend.automatic === true ? { automatic: true as const } : {}),
     }
     const args = spec.args

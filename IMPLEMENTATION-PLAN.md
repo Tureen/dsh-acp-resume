@@ -70,6 +70,8 @@
 
 | 0.7.9 | D51 agy 中途插话（`prompt-handoff`）与列表 steer 能力标注 | `src/connection.ts` 新增 `steerMode`（`'ext'` / `'prompt-handoff'` / `'unsupported'`）与 `prompt()` 代次接力（忽略旧代次 `end_turn`、150ms 受理窗口、5 类边界）；`src/backend-compatibility.ts` + `src/backend-readiness.ts` + `src/index.ts` 复用启动检测版本做 `agy >= 1.5.0` 门禁（零新增探针）；`src/pool.ts` 内存投影三态 `steer`（不落注册表）；`src/tools.ts` 列表输出 `steer` 字段与中性化 steer 说明；更新 D6/D19/D51、`docs/LESSONS.md` 与随包文档 | `tsc` + `check:compatibility` 通过；`connection.spec.ts` 59/59（含禁用旧代次忽略的 4 红→59 绿变异对照）、`steer.spec.ts` 7/7、`tools.spec.ts` 60/60、`team.spec.ts` 25/25、`backend-compatibility.spec.ts` 29/29、`skill-docs.spec.ts` 5/5；`pool.spec.ts` 首跑 96/99（2 处旧 `toEqual` 缺 `steer: 'unknown'` + 1 处 `liveBuffer` 150ms 合帧等待时机，已修正待 CI 复跑）；真机 `agy 1.5.18` 经 `AcpSessionPool` 实测通过（5 步 `sleep` 在 `COUNT_1` 边界改口「收到插话，当前数到 1」、仅结算 1 次、轮日志 1 条、零残留子进程） | ☑ |
 
+| 0.7.10 | D52 ACP 入站通知防护、`prompt()` 错误分类细分与解释器包装后端版本探测 | `src/connection.ts` 新增 `validateSessionUpdate` 在 `normalizeAcpInbound` 丢弃未知/残缺 `session/update`（防 SDK 1.4.0 `jsonrpc.js:788` 向 `console.error` 泄露 `message.raw`）并将 `prompt()` 的 `RequestError` / `ZodError` 分别归类为 `protocol; code: <n>` / `schema; issues: <paths>`（遵循 D31 不回显原文）；`src/backend-readiness.ts` + `src/backend-compatibility.ts` + `src/index.ts` 新增 `versionProbeArgv` 与 `parseCustomBackendVersion`，对 `node /path/to/cli.js` 等解释器包装后端探测脚本自身版本且绝不退回裸解释器版本 | `tsc`（host + client）与 `check:compatibility` 通过；`connection.spec.ts` 63/63（含禁用入站过滤 2 红→63 绿变异对照）、`backend-verification.spec.ts` 28/28、`backend-compatibility.spec.ts` 29/29、`panel.spec.ts` 33/33、`pool.spec.ts` 99/99 均一次通过；`src/run.ts` 与 `registry.json` 零改动；全量回归交 CI | ☑ |
+
 | 待办 | Codex 会话级切换 | 读取并缓存完整模型目录及逐模型强度清单，再接入每轮覆盖 | 当前显示暂不支持；版本待定 | ☐ |
 
 ## 冒烟剧本(第 6 步固定内容)

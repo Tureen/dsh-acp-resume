@@ -14,12 +14,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AcpContentBlock } from '@agentclientprotocol/sdk'
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
 import { Context } from '@deepseek-ai/cordis'
 import UserQuestionService from '@deepseek-ai/dsh-user-questions'
-import { AcpConnectionError, AcpSteerUnsupportedError, isLoadSessionMissing, normalizeInboundMessage, openAcpConnection, type AcpConnection, type AcpSessionSpec } from '../src/connection.ts'
+import { AcpConnectionError, AcpSteerUnsupportedError, isLoadSessionMissing, normalizeInboundMessage, openAcpConnection, validateSessionUpdate, type AcpConnection, type AcpSessionSpec } from '../src/connection.ts'
 import { userQuestionPermissionResolver } from '../src/permission-request.ts'
 import { DEFAULT_DISPOSE_EOF_GRACE_MS, DEFAULT_DISPOSE_GRACE_MS } from '../src/run.ts'
 import { nodeSpawn } from './helpers/node-spawn.ts'
@@ -863,5 +863,81 @@ describe('reported session choices', () => {
       { id: 'effortLevel', currentValue: 'low', options: 'malformed' }] })).toMatchObject({
       model: { options: [{ value: 'm', name: 'm' }] }, effort: { current: 'low', options: [] },
     })
+  })
+})
+
+describe('D52 inbound session/update guard and prompt error classification', () => {
+  it('drops unknown vendor session/update notifications with a safe warning without leaking raw payloads to console.error', async () => {
+    const warnings: string[] = []
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { spec } = makeSpec({
+        MOCK_TEXT: 'survived unknown update',
+        MOCK_RAW_SESSION_UPDATE: JSON.stringify({
+          sessionUpdate: 'vendor_custom_event',
+          secretToken: 'should-never-appear-in-warning',
+        }),
+      }, undefined, { onError: (error) => { warnings.push(error.message) } })
+      const conn = await open(spec)
+      const result = await conn.prompt(ask('hello'), live())
+      expect(result.stopReason).toBe('completed')
+      expect(text(result.output)).toBe('survived unknown update')
+      expect(result.diagnostic).toBeUndefined()
+      expect(warnings).toEqual(['ignored incompatible ACP session/update: unknown sessionUpdate "vendor_custom_event"'])
+      expect(warnings.join('\n')).not.toContain('should-never-appear-in-warning')
+      expect(consoleError).not.toHaveBeenCalled()
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
+  it('drops malformed standard session/update notifications without breaking the turn or leaking raw payloads', async () => {
+    const warnings: string[] = []
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { spec } = makeSpec({
+        MOCK_TEXT: 'survived malformed updates',
+        MOCK_RAW_SESSION_UPDATE: JSON.stringify([
+          { sessionUpdate: 'tool_call', toolCallId: 't1', secret: 'leak-1' },
+          { sessionUpdate: 'usage_update', used: 'not-a-number', size: 1000 },
+          { sessionUpdate: 'session_info_update', title: 'valid title' },
+        ]),
+      }, undefined, { onError: (error) => { warnings.push(error.message) } })
+      const conn = await open(spec)
+      const result = await conn.prompt(ask('hello'), live())
+      expect(result.stopReason).toBe('completed')
+      expect(text(result.output)).toBe('survived malformed updates')
+      expect(warnings).toEqual([
+        'ignored incompatible ACP session/update: tool_call: missing toolCallId or title',
+        'ignored incompatible ACP session/update: usage_update: invalid used or size',
+      ])
+      expect(warnings.join('\n')).not.toContain('leak-1')
+      expect(consoleError).not.toHaveBeenCalled()
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
+  it('classifies a prompt JSON-RPC RequestError as protocol with its code without echoing raw error text', async () => {
+    const reported: Error[] = []
+    const { spec } = makeSpec({
+      MOCK_PROMPT_ERROR: 'start turn: POST https://internal.example/prompt_async -> 503 connection reset by peer',
+      MOCK_PROMPT_RPC_CODE: '-32603',
+    }, undefined, { onError: (error) => { reported.push(error) } })
+    const conn = await open(spec)
+    const result = await conn.prompt(ask('hello'), live())
+    expect(result.stopReason).toBe('error')
+    expect(result.diagnostic).toBe('Subagent failure (provider: ACP; stage: prompt; category: protocol; code: -32603)')
+    expect(result.diagnostic).not.toContain('internal.example')
+    expect(result.diagnostic).not.toContain('connection reset')
+    expect(reported.length).toBeGreaterThan(0)
+  })
+
+  it('validates all standard SDK 1.4.0 sessionUpdate variants cleanly', () => {
+    expect(validateSessionUpdate({ method: 'session/update', params: { sessionId: 's', update: { sessionUpdate: 'available_commands_update', availableCommands: [] } } })).toBeUndefined()
+    expect(validateSessionUpdate({ method: 'session/update', params: { sessionId: 's', update: { sessionUpdate: 'session_info_update', title: 'hi' } } })).toBeUndefined()
+    expect(validateSessionUpdate({ method: 'session/update', params: { sessionId: 's', update: { sessionUpdate: 'plan_removed', planId: 'p1' } } })).toBeUndefined()
+    expect(validateSessionUpdate({ method: 'session/update', params: { sessionId: 's', update: { sessionUpdate: 'vendor_foo' } } })).toBe('unknown sessionUpdate "vendor_foo"')
+    expect(validateSessionUpdate({ method: 'session/update', params: { sessionId: 's', update: { sessionUpdate: 'bad kind with secret payload' } } })).toBe('unknown sessionUpdate "invalid"')
   })
 })
