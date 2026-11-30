@@ -73,9 +73,11 @@ function countLines(text: string): number {
 const QUESTION_LINES = 2
 const ANSWER_LINES = 3
 
-/** The rail of a turn: red for a generic error, orange for quota exhaustion, a stop short of completion, or a fresh-session answer, none otherwise. */
+/** The rail of a turn: red for a generic error, orange for quota exhaustion, upstream unavailability, a stop short of completion, or a fresh-session answer, none otherwise. */
 function turnRail(item: TurnItem): 'error' | 'warn' | undefined {
-  if (item.stopReason === 'error') return item.failureKind === 'quota' ? 'warn' : 'error'
+  if (item.stopReason === 'error') {
+    return item.failureKind === 'quota' || item.failureKind === 'upstream-unavailable' ? 'warn' : 'error'
+  }
   if (item.stopReason !== 'completed' || item.freshSession) return 'warn'
   return undefined
 }
@@ -89,6 +91,7 @@ export function cwdName(cwd: string): string {
 /** The stop reason's localized label and tag tone, for a turn that did not end `completed`. */
 function stopTag(stopReason: string, failureKind?: FailureKind): { key: PanelCopyKey; tone: TagTone } | undefined {
   if (stopReason === 'error' && failureKind === 'quota') return { key: 'stopQuota', tone: 'warning' }
+  if (stopReason === 'error' && failureKind === 'upstream-unavailable') return { key: 'stopUpstream', tone: 'warning' }
   switch (stopReason) {
     case 'aborted': return { key: 'stopAborted', tone: 'neutral' }
     case 'error': return { key: 'stopError', tone: 'danger' }

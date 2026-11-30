@@ -1,26 +1,41 @@
 /**
  * Host-side failure classification (D50): inspects structured backend error
- * objects (`codexErrorInfo`, `message`, `data`, `details`) and maps only
- * high-confidence quota exhaustion signals to a fixed label (`'quota'`).
- * Raw backend text is never surfaced to the panel or model tools (D31); this
- * module is pure and node-free so its types can also be imported by client code.
+ * objects (`codexErrorInfo`, `code`, `message`, `data`, `details`) and maps
+ * only high-confidence signals to fixed labels (`'quota'` or
+ * `'upstream-unavailable'`). Raw backend text is never surfaced to the panel
+ * or model tools (D31); this module is pure and node-free so its types can
+ * also be imported by client code.
  *
  * Recognition table:
- * - Codex (verified against real app-server): `codexErrorInfo === 'usageLimitExceeded'`.
- * - Generic JSON-RPC / HTTP (inferred regex — 待真实样本校准, no agy / kiro
- *   quota-exhausted samples yet): `message` / `data` / `details` string values
- *   matching {@link QUOTA_MESSAGE_PATTERN}. Prefer missing unknown wordings over
- *   misclassifying ordinary errors.
+ * - `quota`:
+ *   - Codex (verified against real app-server): `codexErrorInfo === 'usageLimitExceeded'`.
+ *   - Generic JSON-RPC / HTTP (inferred regex — 待真实样本校准, no agy / kiro
+ *     quota-exhausted samples yet): `message` / `data` / `details` string values
+ *     matching {@link QUOTA_MESSAGE_PATTERN}. Prefer missing unknown wordings over
+ *     misclassifying ordinary errors.
+ * - `upstream-unavailable`:
+ *   - lingee-cli (verified against 2 real incidents, 2026-11-26 & 2026-11-30):
+ *     JSON-RPC `code === -32603` AND `message` starting with `start turn:`.
+ *   - Reserved structured `data` path (预留 — not emitted by current lingee-cli;
+ *     aligned with future structured error `data`): plain object `data` with
+ *     `httpStatus === 503` or `retryable === true`.
+ *   - No generic `/503|service unavailable/` free-text regex is used.
  * - Anything outside this table returns `undefined` (plain `error`).
  *
  * @module dsh-acp-resume/failure-class
  */
 
 /** Recognized non-generic failure class carried in turn logs and panel DTOs. */
-export type FailureKind = 'quota'
+export type FailureKind = 'quota' | 'upstream-unavailable'
 
 /** Codex app-server `codexErrorInfo` variant verified on real quota exhaustion. */
 export const CODEX_QUOTA_ERROR_INFO = 'usageLimitExceeded'
+
+/** JSON-RPC internal error code used by lingee-cli when `OpenTurn` fails upstream (D50). */
+export const UPSTREAM_INTERNAL_ERROR_CODE = -32603
+
+/** Verified lingee-cli `OpenTurn` failure prefix indicating the turn never started (D50). */
+export const UPSTREAM_START_TURN_PREFIX = 'start turn:'
 
 /**
  * Inferred quota message pattern for generic JSON-RPC / HTTP backends.
@@ -32,8 +47,12 @@ export const QUOTA_MESSAGE_PATTERN = /usage limit|rate limit exceeded|quota exce
 /** Fixed model-facing guidance prepended to tool errors when quota is exhausted (never echoes raw text). */
 export const QUOTA_TOOL_GUIDANCE = 'backend quota exhausted; wait for the reset or switch backend'
 
+/** Fixed model-facing guidance prepended to tool errors when the backend's upstream failed before the turn started (never echoes raw text). */
+export const UPSTREAM_TOOL_GUIDANCE = "the backend's upstream was unavailable before the turn started; nothing ran — safe to send again, or switch backend"
+
 /** Structural error-like input inspected by {@link classifyFailure}. */
 export interface FailureErrorLike {
+  readonly code?: unknown
   readonly message?: unknown
   readonly data?: unknown
   readonly details?: unknown
@@ -75,7 +94,7 @@ function collectStrings(value: unknown, out: string[], seen: Set<object>, depth:
 /**
  * Classify a backend error into a fixed {@link FailureKind}, or `undefined`
  * when it does not match a high-confidence rule. Pure; never throws.
- * @param error - error instance or structured object carrying `message` / `data` / `details` / `codexErrorInfo`.
+ * @param error - error instance or structured object carrying `code` / `message` / `data` / `details` / `codexErrorInfo`.
  */
 export function classifyFailure(error: unknown): FailureKind | undefined {
   if (typeof error !== 'object' || error === null || Array.isArray(error)) return undefined
@@ -90,5 +109,17 @@ export function classifyFailure(error: unknown): FailureKind | undefined {
     const value: unknown = Reflect.get(error, key)
     if (value !== undefined) collectStrings(value, texts, seen, 4)
   }
-  return texts.some(text => QUOTA_MESSAGE_PATTERN.test(text)) ? 'quota' : undefined
+  if (texts.some(text => QUOTA_MESSAGE_PATTERN.test(text))) {
+    return 'quota'
+  }
+  const code: unknown = Reflect.get(error, 'code')
+  if (code === UPSTREAM_INTERNAL_ERROR_CODE && typeof message === 'string' && message.trimStart().startsWith(UPSTREAM_START_TURN_PREFIX)) {
+    return 'upstream-unavailable'
+  }
+  // Reserved structured JSON-RPC error `data` path (预留: not emitted by current lingee-cli).
+  const data = asRecord(Reflect.get(error, 'data'))
+  if (data !== undefined && (data.httpStatus === 503 || data.retryable === true)) {
+    return 'upstream-unavailable'
+  }
+  return undefined
 }

@@ -22,7 +22,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { JobHandle, JobOutcome, JobRegistry } from '@deepseek-ai/dsh-jobs'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { AcpSteerUnsupportedError } from './connection.js'
-import { QUOTA_TOOL_GUIDANCE } from './failure-class.js'
+import { QUOTA_TOOL_GUIDANCE, UPSTREAM_TOOL_GUIDANCE } from './failure-class.js'
 import { freshSessionNotice, type AcpSessionPool, type PoolSendHooks, type PoolSendResult, type PooledChatInfo, type RoleCallContext } from './pool.js'
 import type { PermissionRequestResolver } from './permission-request.js'
 import { bindParams, runWorkflow, type WorkflowObserver, type WorkflowResult } from './workflow-engine.js'
@@ -119,7 +119,9 @@ function turnFailureHeadline(result: PoolSendResult): string {
       return 'the agent stopped before finishing; the chat may hold a partial turn — check its state before resending'
     case 'error': {
       const base = `the agent failed before it finished${diagnosticExcerpt(result.diagnostic)}`
-      return result.failureKind === 'quota' ? `${QUOTA_TOOL_GUIDANCE}; ${base}` : base
+      if (result.failureKind === 'quota') return `${QUOTA_TOOL_GUIDANCE}; ${base}`
+      if (result.failureKind === 'upstream-unavailable') return `${UPSTREAM_TOOL_GUIDANCE}; ${base}`
+      return base
     }
     case 'max-tokens':
       return 'the agent ran out of room before it finished its answer'

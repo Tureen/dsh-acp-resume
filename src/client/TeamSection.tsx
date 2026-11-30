@@ -93,7 +93,7 @@ function shortId(chatId: string): string {
 function teamDot(state: TeamCardState, active: boolean, failureKind?: FailureKind): { readonly key: string; readonly dot: StateDotState; readonly step?: true } {
   switch (state) {
     case 'running': return { key: 'ongoing', dot: 'ongoing' }
-    case 'error': return failureKind === 'quota' ? { key: 'warning', dot: 'warning' } : { key: 'error', dot: 'error' }
+    case 'error': return failureKind === 'quota' || failureKind === 'upstream-unavailable' ? { key: 'warning', dot: 'warning' } : { key: 'error', dot: 'error' }
     case 'cancelled': return { key: 'warning', dot: 'warning' }
     case 'completed': return { key: 'done', dot: 'done' }
     case 'idle': return active ? { key: 'idle', dot: 'idle' } : { key: 'released', dot: 'idle', step: true }
@@ -103,7 +103,7 @@ function teamDot(state: TeamCardState, active: boolean, failureKind?: FailureKin
 function teamRail(state: TeamCardState, freshSession: boolean, failureKind?: FailureKind): RailState {
   switch (state) {
     case 'running': return 'running'
-    case 'error': return failureKind === 'quota' ? 'warn' : 'error'
+    case 'error': return failureKind === 'quota' || failureKind === 'upstream-unavailable' ? 'warn' : 'error'
     case 'cancelled': return 'warn'
     case 'completed': return freshSession ? 'warn' : 'none'
     case 'idle': return 'none'
@@ -112,7 +112,9 @@ function teamRail(state: TeamCardState, freshSession: boolean, failureKind?: Fai
 
 function teamTag(state: TeamCardState, stopReason: string | undefined, freshSession: boolean, failureKind?: FailureKind): { readonly key: PanelCopyKey; readonly tone: TagTone } | undefined {
   if (state === 'error') {
-    return failureKind === 'quota' ? { key: 'stopQuota', tone: 'warning' } : { key: 'stopError', tone: 'danger' }
+    if (failureKind === 'quota') return { key: 'stopQuota', tone: 'warning' }
+    if (failureKind === 'upstream-unavailable') return { key: 'stopUpstream', tone: 'warning' }
+    return { key: 'stopError', tone: 'danger' }
   }
   if (state === 'cancelled') {
     if (stopReason === 'max-tokens') return { key: 'stopMaxTokens', tone: 'warning' }

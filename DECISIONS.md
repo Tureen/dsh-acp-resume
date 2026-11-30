@@ -1189,6 +1189,16 @@ rc.5 探针与源码核实得出两条硬边界：
 
 - **Codex 已实发验证**（`codexErrorInfo === 'usageLimitExceeded'`）；**agy / kiro 既无查额度接口（D28），目前也无真实额度耗尽报错样本**，暂靠上述通用正则兜底，**待真实样本校准**。未编造任何 agy / kiro 专属错误格式写入识别表。
 
+### 修订（2026-11-30，0.7.11：新增 `upstream-unavailable` 上游暂不可用分类）
+
+- **背景与实发样本**：`lingee-cli` 上游瞬时不可用（2026-11-26 `model-config -> 503` 与 2026-11-30 `user/points -> connection reset by peer`，`localharness.log:9656-9657,13531-13532`）使 `OpenTurn` 在轮次开始前返回 HTTP 503，经 `acp/agent.go:431-438` → `acpproto/jsonrpc.go:836` 映射为不带结构化 `data` 的 JSON-RPC `-32603`，`message` 以 `start turn:` 开头。0.7.10 起已归类为 `category: protocol; code: -32603`，但无 `failureKind` 导致调度模型只看到笼统失败。
+- **扩展枚举与严格识别表（宁可漏认不可误认）**：`FailureKind` 扩展为 `'quota' | 'upstream-unavailable'`，`FailureErrorLike` 新增 `code?: unknown`（直读 `@agentclientprotocol/sdk` `RequestError.code`）。规则顺序先判 `quota` 再判 `upstream-unavailable`：
+  1. **实发验证路径（`lingee-cli` 两份真实样本）**：JSON-RPC `code === -32603` **且** `message` 去前导空白后以 `start turn:` 开头 → `'upstream-unavailable'`；
+  2. **结构化 `data` 对齐预留（预留，当前 `lingee-cli 0.1.7` 不发此字段、不会被触发）**：`data` 为普通对象且 `data.httpStatus === 503 || data.retryable === true` → `'upstream-unavailable'`，用于与 `lingee-cli` 侧后续按建议补齐结构化 `data` 后无缝对接；
+  3. **禁止泛化自由文本正则**：不用 `/503|service unavailable/` 匹配自由文本，无实发样本证明其他后端写法，避免误判；普通 `-32603` 或非 `-32603` 的 `start turn:` 一律返回 `undefined`。
+- **不做自动重试的理由**：D6 规定 `error` 轮作废连接；且当前 `-32603` 不带结构化 `data`，宿主层无法绝对区分「上游瞬时忙」与「真内部错误」，盲目自动重试会把真错误重跑并掩盖故障。因此沿用 D50 同构机制——仅给调度模型一句固定可行动指引（`UPSTREAM_TOOL_GUIDANCE = "the backend's upstream was unavailable before the turn started; nothing ran — safe to send again, or switch backend"`），由模型决定重发或换后端，仍严守 D31 绝不回显原始报错文本。模型侧形成三类明确处置：`quota` → 等重置/换后端；`upstream-unavailable` → 再发一次（或换后端）；其他 `error` → 查诊断。
+- **面板与轮日志**：`TurnRecord.failureKind` 透传 `'upstream-unavailable'`（注册表字节零改动，`src/run.ts` 零改动）；`attentionOf()`、详情页 `turnRail`/`stopTag` 与 `TeamSection` 均归入橙色告警（非红故障），新增中英键 `stopUpstream`（「上游暂不可用」/「upstream unavailable」），折叠历史计入「需留意」而非「出错」。
+
 ## D51 agy 中途插话（`prompt-handoff`）与列表 steer 能力标注（2026-11-27，0.7.9）
 
 ### 动机与真机证据

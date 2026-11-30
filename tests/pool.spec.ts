@@ -1418,6 +1418,38 @@ describe('AcpSessionPool turn log (D18)', () => {
       nowSpy.mockRestore()
     }
   })
+
+  it('writes failureKind: upstream-unavailable to the turn log and leaves registry bytes untouched (D50)', async () => {
+    const fixedNow = 1_800_000_000_000
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(fixedNow)
+    try {
+      const { pool, registryPath } = makePool({
+        env: { MOCK_PROMPT_ERROR: 'start turn: POST https://secret-upstream/prompt_async -> 503' },
+      })
+      const chat = await pool.start(process.cwd())
+      const registryBefore = readFileSync(registryPath)
+
+      const res = await pool.send(chat.chatId, 'ping upstream')
+      expect(res.stopReason).toBe('error')
+      expect(res.failureKind).toBe('upstream-unavailable')
+      expect(res.diagnostic).toBe('Subagent failure (provider: ACP; stage: prompt; category: protocol; code: -32603)')
+      expect(res.diagnostic).not.toContain('secret-upstream')
+
+      expect(readFileSync(registryPath)).toEqual(registryBefore)
+
+      const lines = logLines(registryPath, chat.chatId)
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toMatchObject({ kind: 'turn', stopReason: 'error', failureKind: 'upstream-unavailable' })
+      expect(JSON.stringify(lines[0])).not.toContain('secret-upstream')
+      expect(pool.turnEntries(chat.chatId)[0]).toMatchObject({ kind: 'turn', stopReason: 'error', failureKind: 'upstream-unavailable' })
+      expect(pool.chatInfo(chat.chatId)).toMatchObject({
+        attention: 'warning',
+        latestTurn: expect.objectContaining({ stopReason: 'error', failureKind: 'upstream-unavailable' }),
+      })
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
 })
 
 /** A Codex (D25) named backend over the mock app-server; `spawned` records its children. */

@@ -181,6 +181,19 @@ describe('chat tools', () => {
     expect(error?.message).not.toContain('Rate limit exceeded')
   })
 
+  it('prepends fixed upstream-unavailable retry guidance without echoing raw backend error text (D50)', async () => {
+    const raw = 'start turn: POST https://secret-uat.example/prompt_async -> status: 503'
+    const { call } = mountTools({ MOCK_PROMPT_ERROR: raw })
+    const { chatId } = await call('start', { cwd: process.cwd() })
+    const error = await call('send', { chatId, message: 'x' }).then(() => undefined, (e: unknown) => e as Error)
+    expect(error).toBeInstanceOf(Error)
+    expect(error?.message).toContain("the backend's upstream was unavailable before the turn started; nothing ran — safe to send again, or switch backend")
+    expect(error?.message).toContain('safe to send again')
+    expect(error?.message).toContain('category: protocol; code: -32603')
+    expect(error?.message).not.toContain('secret-uat.example')
+    expect(error?.message).not.toContain('start turn:')
+  })
+
   it('prefixes a degraded answer with the fresh-session note', async () => {
     const dir = tempDir('acp-resume-tools-store-')
     const store = join(dir, 's.json')

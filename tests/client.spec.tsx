@@ -1972,6 +1972,38 @@ describe('ChatDetail (D18, D30 density)', () => {
     expect(enEarlier.getByText('1 need attention')).toBeTruthy()
   })
 
+  it('renders an upstream-unavailable turn with warning tag, orange rail, zh/en copy, and counts it as warning rather than error (D50)', () => {
+    const now = new Date(2026, 10, 30, 12).getTime()
+    const day = 86400000
+    const entries = [
+      turn(1, { stopReason: 'error', failureKind: 'upstream-unavailable', at: now - 2 * day }),
+      turn(2, { stopReason: 'error', at: now - day }),
+      turn(3, { at: now - 30_000 }),
+      turn(4, { at: now - 20_000 }),
+      turn(5, { stopReason: 'error', failureKind: 'upstream-unavailable', at: now - 10_000 }),
+    ]
+    const view = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries, fetchedAt: now }))).injected} />)
+
+    const recent = view.container.querySelector('[data-seq="5"]') as HTMLElement
+    const zhTag = within(recent).getByText(zh.stopUpstream).closest('[data-tag]') as HTMLElement
+    expect(zhTag.textContent).toBe('上游暂不可用')
+    expect(zhTag.getAttribute('data-tone')).toBe('warning')
+    expect(recent.getAttribute('data-rail')).toBe('warn')
+    expect((recent.querySelector('[data-panel-card]') as HTMLElement).style.borderLeft).toMatch(/3px solid var\(--dsw-alias-state-warn-primary\)/)
+
+    const earlier = within(view.container.querySelector('[data-earlier]') as HTMLElement)
+    expect(earlier.getByText('1 出错')).toBeTruthy()
+    expect(earlier.getByText('1 需留意')).toBeTruthy()
+
+    view.rerender(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries, fetchedAt: now })), { t: translator(en) }).injected} />)
+    const enRecent = view.container.querySelector('[data-seq="5"]') as HTMLElement
+    const enTag = within(enRecent).getByText(en.stopUpstream).closest('[data-tag]') as HTMLElement
+    expect(enTag.textContent).toBe('upstream unavailable')
+    expect(enTag.getAttribute('data-tone')).toBe('warning')
+    expect(enRecent.getAttribute('data-rail')).toBe('warn')
+    expect(Object.keys(en).sort()).toEqual(Object.keys(zh).sort())
+  })
+
   it('shows the failure when the full text cannot be read, keeping the preview', async () => {
     const source = fakeSource(detailSnapshot({ entries: [turn(1, { message: '问…', messageMore: true })] }), async () => { throw new Error('acp-resume/unknown-turn: trimmed') })
     const { container } = render(<ChatDetail {...detailProps(source).injected} />)
@@ -3150,6 +3182,33 @@ describe('TeamSection & mutual exclusion (D47 Step 5)', () => {
     const enCard = container.querySelector('[data-team-role="coder"]') as HTMLElement
     const enTag = within(enCard).getByText(en.stopQuota).closest('[data-tag]') as HTMLElement
     expect(enTag.textContent).toBe('quota used up')
+    expect(enTag.getAttribute('data-tone')).toBe('warning')
+  })
+
+  it('groups an upstream-unavailable role under error urgency with orange rail and warning stopUpstream tag in zh and en (D50)', () => {
+    const rows: PanelChat[] = [
+      chat({
+        chatId: 'chat-role-upstream',
+        role: 'lingee',
+        active: false,
+        attention: 'warning',
+        latestTurn: { seq: 1, startedAt: NOW - 50_000, at: NOW - 40_000, message: '首测', output: '', stopReason: 'error', failureKind: 'upstream-unavailable', freshSession: false },
+      }),
+    ]
+    const { container, rerender } = render(<ChatsPanel {...props(ready(rows))} />)
+    const card = container.querySelector('[data-team-role="lingee"]') as HTMLElement
+    expect(card.getAttribute('data-team-state')).toBe('error')
+    expect(card.querySelector('[data-panel-card]')?.getAttribute('data-state')).toBe('warn')
+    expect((card.querySelector('[data-panel-card]') as HTMLElement).style.borderLeft).toMatch(/3px solid var\(--dsw-alias-state-warn-primary\)/)
+    expect(card.querySelector('[data-dot]')?.getAttribute('data-dot')).toBe('warning')
+    const zhTag = within(card).getByText(zh.stopUpstream).closest('[data-tag]') as HTMLElement
+    expect(zhTag.textContent).toBe('上游暂不可用')
+    expect(zhTag.getAttribute('data-tone')).toBe('warning')
+
+    rerender(<ChatsPanel {...props(ready(rows), { t: translator(en) })} />)
+    const enCard = container.querySelector('[data-team-role="lingee"]') as HTMLElement
+    const enTag = within(enCard).getByText(en.stopUpstream).closest('[data-tag]') as HTMLElement
+    expect(enTag.textContent).toBe('upstream unavailable')
     expect(enTag.getAttribute('data-tone')).toBe('warning')
   })
 

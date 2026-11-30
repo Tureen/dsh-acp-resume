@@ -62,6 +62,12 @@
    - **现在靠什么防**:`src/connection.ts` 细分 `prompt()` 的 `RequestError` → `category: protocol; code: <n>` 与 `ZodError` → `category: schema; issues: <安全路径>`,并在 `normalizeAcpInbound` 入口通过 `validateSessionUpdate` 过滤不兼容通知(防 SDK `console.error` 泄露原始载荷),由 `tests/connection.spec.ts` 红/绿变异对照守住(D52)。
    - **证据**:D52、`src/connection.ts`、`node_modules/@agentclientprotocol/sdk/dist/jsonrpc.js:778-791`、`tests/connection.spec.ts`。
 
+10. **上游错误码不带结构化信息时,客户端只能按措辞识别——措辞是别人定的,所以只认有样本的**。
+    - **违反会怎样**:为了「尽量多识别上游 503」,若顺手把所有 `-32603` 都当可重试或写泛化 `/503|service unavailable/` 自由文本正则,会把后端真内部崩溃、工具执行报错或日志里顺口带到 `503` 的故障全部误标成「上游暂不可用 / safe to send again」,诱导模型对不可重试的故障反复重发。
+    - **根因**:上游 CLI 尚未输出结构化 JSON-RPC `data` 时,客户端只能依据对方实发报错的错误码 + 措辞前缀识别;没见过样本的后端措辞不可猜,宁可漏认回落到普通红「出错」,绝不误认。
+    - **现在靠什么防**:`src/failure-class.ts` 的 `upstream-unavailable` 只认实发验证过的 `code === -32603 && message.startsWith('start turn:')`,并单独预留结构化 `data.httpStatus === 503 || data.retryable === true`;同时不做自动重试,改给模型固定指引(D50 2026-11-30 修订),由 `tests/failure-class.spec.ts` 的「不误认」用例与红/绿变异对照守住。
+    - **证据**:D50(2026-11-30 修订)、`src/failure-class.ts`、`tests/failure-class.spec.ts`。
+
 ---
 
 ## 二、官方组件:以类型声明为准
@@ -366,3 +372,4 @@
 - **2026-11-27｜根治 `remote.acpResume` `without inject` 与手抄测试缺口**:确认 `remote.<namespace>` 须在 `inject(['remote.acpResume'])` 作用域内现场读取,并查出初版 `live-gateway-consumer.spec.ts` 手抄修法未加载 `src/client/index.ts`;改为真实 `Gateway` + `ClientGateway` 加载真实入口并做红/绿变异对照,同步补齐 `$mount` disposer 顺序释放与 abort 感知(`src/client/index.ts`、`tests/live-gateway-consumer.spec.ts`)。
 - **2026-11-27｜误用 kiro 的 `_session/steer` 探针误判 agy 不支持插话**:只探私有方法收到 `-32601` 遂断定 agy 无插话能力;查阅 1.5.0 changelog 并经四组 `agy 1.5.18` 真机实测确认其采用在途并发 `session/prompt` 代次接力,0.7.9 落地 `prompt-handoff`、版本门禁(`>= 1.5.0`)与列表三态 `steer` 能力标注(D19 修订、D51)。
 - **2026-11-30｜`lingee-cli` 接入排障证伪 SDK 断链假设并补齐三处缺口**:直连 `openAcpConnection` 与日志溯源证实 `lingee-cli 0.1.7` 通知全兼容 SDK 1.4.0,真实失败系上游 503 经 JSON-RPC `-32603` 返回被 `prompt()` 误归为 `category: transport`(且核实 SDK `jsonrpc.js:778-791` 会捕获通知 `ZodError` 并向 `console.error` 泄露 `message.raw`);0.7.10 落地入站 `validateSessionUpdate` 过滤、`prompt()` `protocol`/`schema` 诊断细分及解释器包装型后端 `[interpreter, script, '--version']` 探测(D52)。
+- **2026-11-30｜上游 503 经 `-32603` 返回无结构化 `data`,按实发样本收窄识别并走模型指引**:`lingee-cli` `OpenTurn` 失败时轮次未启动但 `-32603` 不带结构化 `data`,不做自动重试;0.7.11 扩展 `FailureKind` 加入 `upstream-unavailable`(只认实发 `-32603` + `start turn:` 与预留结构化 `data`,不写泛化 503 正则),配模型指引 `safe to send again` 与面板橙色「上游暂不可用」(D50 修订)。

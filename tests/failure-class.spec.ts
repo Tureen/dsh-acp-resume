@@ -9,7 +9,14 @@
 
 import { describe, expect, it } from 'vitest'
 import { RequestError } from '@agentclientprotocol/sdk'
-import { classifyFailure, CODEX_QUOTA_ERROR_INFO, QUOTA_MESSAGE_PATTERN } from '../src/failure-class.ts'
+import {
+  classifyFailure,
+  CODEX_QUOTA_ERROR_INFO,
+  QUOTA_MESSAGE_PATTERN,
+  UPSTREAM_INTERNAL_ERROR_CODE,
+  UPSTREAM_START_TURN_PREFIX,
+  UPSTREAM_TOOL_GUIDANCE,
+} from '../src/failure-class.ts'
 
 describe('classifyFailure (D50)', () => {
   it('recognizes Codex usageLimitExceeded as quota (bare string and one-key object)', () => {
@@ -81,5 +88,42 @@ describe('classifyFailure (D50)', () => {
     for (const input of inputs) {
       expect(classifyFailure(input)).toBeUndefined()
     }
+  })
+
+  it('recognizes verified lingee-cli -32603 start turn failures and reserved structured data as upstream-unavailable', () => {
+    const samples = [
+      new RequestError(
+        UPSTREAM_INTERNAL_ERROR_CODE,
+        `${UPSTREAM_START_TURN_PREFIX} POST /harness/session/abc/prompt_async -> status: 503`,
+      ),
+      { code: -32603, message: 'start turn: connection reset by peer' },
+      // Reserved structured data path (预留 — aligned with future lingee-cli error data).
+      new RequestError(-32603, 'upstream unavailable', { httpStatus: 503 }),
+      { code: -32000, message: 'temporary failure', data: { retryable: true } },
+      { data: { httpStatus: 503 } },
+    ]
+    for (const sample of samples) {
+      expect(classifyFailure(sample)).toBe('upstream-unavailable')
+    }
+    expect(UPSTREAM_TOOL_GUIDANCE).toContain('safe to send again')
+  })
+
+  it('does not misclassify non-matching -32603, non--32603 start turn, or free-text 503 as upstream-unavailable', () => {
+    const nonUpstream = [
+      new RequestError(-32603, 'Internal error'),
+      { code: -32603, message: 'failed inside tool execution' },
+      new RequestError(-32602, 'start turn: invalid params'),
+      new RequestError(-32000, 'start turn: auth required'),
+      { message: 'start turn: missing json-rpc code' },
+      new RequestError(-32603, 'HTTP 503 Service Unavailable'),
+      { message: 'upstream returned 503 service unavailable' },
+      { data: { httpStatus: 502, retryable: false } },
+      { data: { httpStatus: '503', retryable: 'true' } },
+    ]
+    for (const sample of nonUpstream) {
+      expect(classifyFailure(sample)).toBeUndefined()
+    }
+    // Quota classification still takes precedence and stays unaffected.
+    expect(classifyFailure(new RequestError(-32603, 'start turn: quota exceeded'))).toBe('quota')
   })
 })

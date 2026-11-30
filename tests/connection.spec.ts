@@ -918,7 +918,7 @@ describe('D52 inbound session/update guard and prompt error classification', () 
     }
   })
 
-  it('classifies a prompt JSON-RPC RequestError as protocol with its code without echoing raw error text', async () => {
+  it('classifies a prompt -32603 start turn RequestError as protocol + upstream-unavailable without echoing raw error text', async () => {
     const reported: Error[] = []
     const { spec } = makeSpec({
       MOCK_PROMPT_ERROR: 'start turn: POST https://internal.example/prompt_async -> 503 connection reset by peer',
@@ -928,9 +928,24 @@ describe('D52 inbound session/update guard and prompt error classification', () 
     const result = await conn.prompt(ask('hello'), live())
     expect(result.stopReason).toBe('error')
     expect(result.diagnostic).toBe('Subagent failure (provider: ACP; stage: prompt; category: protocol; code: -32603)')
+    expect(result.failureKind).toBe('upstream-unavailable')
     expect(result.diagnostic).not.toContain('internal.example')
     expect(result.diagnostic).not.toContain('connection reset')
+    expect(result.diagnostic).not.toContain('start turn:')
     expect(reported.length).toBeGreaterThan(0)
+  })
+
+  it('keeps failureKind undefined for an ordinary prompt -32603 RequestError without start turn prefix', async () => {
+    const { spec } = makeSpec({
+      MOCK_PROMPT_ERROR: 'Internal error: secret-backend-trace',
+      MOCK_PROMPT_RPC_CODE: '-32603',
+    })
+    const conn = await open(spec)
+    const result = await conn.prompt(ask('hello'), live())
+    expect(result.stopReason).toBe('error')
+    expect(result.diagnostic).toBe('Subagent failure (provider: ACP; stage: prompt; category: protocol; code: -32603)')
+    expect(result.failureKind).toBeUndefined()
+    expect(result.diagnostic).not.toContain('secret-backend-trace')
   })
 
   it('validates all standard SDK 1.4.0 sessionUpdate variants cleanly', () => {

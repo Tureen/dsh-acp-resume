@@ -72,6 +72,8 @@
 
 | 0.7.10 | D52 ACP 入站通知防护、`prompt()` 错误分类细分与解释器包装后端版本探测 | `src/connection.ts` 新增 `validateSessionUpdate` 在 `normalizeAcpInbound` 丢弃未知/残缺 `session/update`（防 SDK 1.4.0 `jsonrpc.js:788` 向 `console.error` 泄露 `message.raw`）并将 `prompt()` 的 `RequestError` / `ZodError` 分别归类为 `protocol; code: <n>` / `schema; issues: <paths>`（遵循 D31 不回显原文）；`src/backend-readiness.ts` + `src/backend-compatibility.ts` + `src/index.ts` 新增 `versionProbeArgv` 与 `parseCustomBackendVersion`，对 `node /path/to/cli.js` 等解释器包装后端探测脚本自身版本且绝不退回裸解释器版本 | `tsc`（host + client）与 `check:compatibility` 通过；`connection.spec.ts` 63/63（含禁用入站过滤 2 红→63 绿变异对照）、`backend-verification.spec.ts` 28/28、`backend-compatibility.spec.ts` 29/29、`panel.spec.ts` 33/33、`pool.spec.ts` 99/99 均一次通过；`src/run.ts` 与 `registry.json` 零改动；全量回归交 CI | ☑ |
 
+| 0.7.11 | D50 修订：`upstream-unavailable` 上游暂不可用分类与模型重发指引 | `src/failure-class.ts` 扩展 `FailureKind = 'quota' | 'upstream-unavailable'`（只认实发 `-32603` + `start turn:` 与预留结构化 `data.httpStatus === 503` / `data.retryable === true`，不用泛化 503 自由文本正则）及 `UPSTREAM_TOOL_GUIDANCE`；`src/tools.ts` 前置安全重发指引；`src/pool.ts` / `ChatDetail.tsx` / `TeamSection.tsx` / `locales.ts` 统一归橙色告警与 `stopUpstream`（「上游暂不可用」/「upstream unavailable」）；修订 D50、`docs/LESSONS.md` 与 `troubleshooting.md` | `tsc`（host + client）通过；`failure-class.spec.ts` 6/6（含去掉 `start turn:` 判定 2 红→6 绿变异对照）、`connection.spec.ts` 64/64、`tools.spec.ts` 61/61、`client.spec.tsx` 157/157 通过；`pool.spec.ts` 首跑 99/100（新用例漏 mock `Date.now` 致 `lastActive` 差 605ms，已补齐待 CI 复跑）；`src/run.ts` 与 `registry.json` 零改动 | ☑ |
+
 | 待办 | Codex 会话级切换 | 读取并缓存完整模型目录及逐模型强度清单，再接入每轮覆盖 | 当前显示暂不支持；版本待定 | ☐ |
 
 ## 冒烟剧本(第 6 步固定内容)

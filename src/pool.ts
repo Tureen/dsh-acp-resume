@@ -162,7 +162,9 @@ export type ChatAttention = 'error' | 'warning'
 export function attentionOf(entry: LogEntry | undefined): ChatAttention | undefined {
   if (entry === undefined) return undefined
   if (entry.kind === 'turn') {
-    if (entry.stopReason === 'error') return entry.failureKind === 'quota' ? 'warning' : 'error'
+    if (entry.stopReason === 'error') {
+      return entry.failureKind === 'quota' || entry.failureKind === 'upstream-unavailable' ? 'warning' : 'error'
+    }
     return entry.freshSession ? 'warning' : undefined
   }
   return entry.event === 'reconnect-failed' ? 'error' : 'warning'
