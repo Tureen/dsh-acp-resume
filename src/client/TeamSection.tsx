@@ -50,6 +50,8 @@ export interface TeamSectionProps {
   readonly onOpen: (chat: PanelChat) => void
   readonly onRelease: (chat: PanelChat) => void
   readonly onDelete: (chat: PanelChat) => void
+  /** Delete with the remote session (D54); the item shows only when the backend declared `session/delete`. */
+  readonly onDeleteRemote: (chat: PanelChat) => void
   readonly t: PanelTranslate
 }
 
@@ -125,7 +127,7 @@ function teamTag(state: TeamCardState, stopReason: string | undefined, freshSess
   return undefined
 }
 
-function TeamRoleCard({ chat, settings, now, pending, onOpen, onRelease, onDelete, t }: {
+function TeamRoleCard({ chat, settings, now, pending, onOpen, onRelease, onDelete, onDeleteRemote, t }: {
   readonly chat: PanelChat
   readonly settings?: ChatsPanelInjected['settings']
   readonly now: number
@@ -133,6 +135,8 @@ function TeamRoleCard({ chat, settings, now, pending, onOpen, onRelease, onDelet
   readonly onOpen: (chat: PanelChat) => void
   readonly onRelease: (chat: PanelChat) => void
   readonly onDelete: (chat: PanelChat) => void
+  /** Delete with the remote session (D54); the item shows only when the backend declared `session/delete`. */
+  readonly onDeleteRemote: (chat: PanelChat) => void
   readonly t: PanelTranslate
 }): ReactNode {
   const [menuOpen, setMenuOpen] = useState(false)
@@ -148,6 +152,7 @@ function TeamRoleCard({ chat, settings, now, pending, onOpen, onRelease, onDelet
     { id: 'release', label: t('releaseProcess'), disabled: pending || !chat.active },
     { type: 'separator', id: 'sep' },
     { id: 'delete', label: t('deleteRecord'), disabled: pending, danger: true },
+    ...(chat.remoteDelete === 'supported' ? [{ id: 'delete-remote', label: t('remoteDeleteMenu'), disabled: pending, danger: true }] : []),
   ]
   const taskRaw = state === 'running' ? chat.inFlight?.message : turn?.message
   const taskText = taskRaw === undefined ? '' : cleanPreview(taskRaw, { maxLines: state === 'running' ? 2 : 1, maxChars: 160 })
@@ -196,6 +201,7 @@ function TeamRoleCard({ chat, settings, now, pending, onOpen, onRelease, onDelet
                 setMenuOpen(false)
                 if (id === 'release') onRelease(chat)
                 else if (id === 'delete') onDelete(chat)
+                else if (id === 'delete-remote') onDeleteRemote(chat)
               }}
               anchor={(
                 <Button
@@ -268,6 +274,7 @@ export function TeamSection({
   onOpen,
   onRelease,
   onDelete,
+  onDeleteRemote,
   t,
 }: TeamSectionProps): ReactNode {
   const view = buildTeamSectionView(chats, definedRoles, rolesEnabled)
@@ -298,6 +305,7 @@ export function TeamSection({
               onOpen={onOpen}
               onRelease={onRelease}
               onDelete={onDelete}
+              onDeleteRemote={onDeleteRemote}
               t={t}
             />
           ) : (

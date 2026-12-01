@@ -133,7 +133,7 @@ export function apply(ctx: Context): void {
         }
       },
       close: chatId => source.close(chatId, sessionId),
-      purge: chatId => source.purge(chatId, sessionId),
+      purge: (chatId, remote) => source.purge(chatId, sessionId, remote),
     })
     // One source per chat, shared by the tab body and its chip title; each
     // polls only while one of them is mounted.
@@ -218,7 +218,7 @@ export function apply(ctx: Context): void {
         return detail
       },
       close: chatId => source.close(chatId, sessionId),
-      purge: chatId => source.purge(chatId, sessionId),
+      purge: (chatId, remote) => source.purge(chatId, sessionId, remote),
     })
     const t = scope.locale.bind(PANEL_LOCALE)
     scope.effect(() => scope.locale.register(PANEL_LOCALE, { zh, en }), 'dsh-acp-resume.copy')

@@ -176,7 +176,7 @@ function props(snapshot: ChatsSnapshot, overrides: Partial<ChatsPanelProps> = {}
     currentSessionId: TEST_SESSION,
     refresh: vi.fn(),
     close: vi.fn(async () => {}),
-    purge: vi.fn(async () => {}),
+    purge: vi.fn(async () => ({})),
     t,
     ...overrides,
   }
@@ -934,6 +934,57 @@ describe('ChatsPanel', () => {
     expect(hint()).toBe('首轮:首轮标题')
   })
 
+  it('offers "delete, including the remote session" only when the backend declared session/delete, and names the backend in the confirm (D54)', async () => {
+    // Hidden when the capability is absent (agy, older hosts, stale records).
+    const plain = props(ready([chat()]))
+    render(<ChatsPanel {...plain} />)
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    expect(screen.queryByRole('menuitem', { name: '删除(含远端会话)' })).toBeNull()
+    cleanup()
+
+    const p = props(ready([chat({ remoteDelete: 'supported', backendDisplay: 'kiro-cli' })]), { purge: vi.fn(async () => ({ remote: 'deleted' as const })) })
+    render(<ChatsPanel {...p} />)
+    // Open the menu and read its items before picking, so a missing item is reported as such.
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    const menu = screen.getByRole('menu')
+    expect([...menu.querySelectorAll('[role=menuitem]')].map(el => el.textContent)).toEqual(['释放进程', '删除记录…', '删除(含远端会话)'])
+    fireEvent.click(within(menu).getByRole('menuitem', { name: '删除(含远端会话)' }))
+    // The remote-delete title names the backend, not the chat id.
+    const dialog = screen.getByRole('dialog', { name: '删除会话及其在 kiro-cli 的远端记录?' })
+    expect(within(dialog).getByText(/在 kiro-cli 中删除远端会话/)).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
+    expect(p.purge).not.toHaveBeenCalled()
+
+    pickCardAction('删除(含远端会话)')
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '删除(含远端会话)' }))
+    })
+    expect(p.purge).toHaveBeenCalledWith(`chat-${UUID_A}`, true)
+    // The host's outcome is shown as a notice, not an error.
+    expect(screen.getByRole('status').textContent).toBe('已删除,远端会话一并删除')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('reports "already gone" and a failed remote delete distinctly; a failure keeps the error and never claims success (D54)', async () => {
+    const gone = props(ready([chat({ remoteDelete: 'supported' })]), { purge: vi.fn(async () => ({ remote: 'already-gone' as const })) })
+    const first = render(<ChatsPanel {...gone} />)
+    pickCardAction('删除(含远端会话)')
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '删除(含远端会话)' }))
+    })
+    expect(screen.getByRole('status').textContent).toBe('已删除本地记录;远端会话本来已不存在')
+    first.unmount()
+
+    const failing = props(ready([chat({ remoteDelete: 'supported' })]), { purge: vi.fn(async () => { throw new Error('acp-resume: deleting the remote session failed (stage: remote-delete; category: transport); the local record is kept') }) })
+    render(<ChatsPanel {...failing} />)
+    pickCardAction('删除(含远端会话)')
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '删除(含远端会话)' }))
+    })
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getByRole('alert').textContent).toMatch(/local record is kept/)
+  })
+
   it('asks before deleting, naming the chat; cancel deletes nothing', async () => {
     const p = props(ready([chat()]))
     render(<ChatsPanel {...p} />)
@@ -1683,7 +1734,7 @@ function fakeSource(snapshot: DetailSnapshot, full: (seq: number) => Promise<Ful
 
 function detailProps(source: DetailSource, overrides: Partial<ChatDetailProps> = {}, info = tabInfo(chatAddress(`chat-${UUID_A}`))) {
   const injected: ChatDetailProps = {
-    features: defaultFeatureStore, useTabInfo: info.hook, sourceFor: () => source, close: vi.fn(async () => {}), purge: vi.fn(async () => {}), t, ...overrides,
+    features: defaultFeatureStore, useTabInfo: info.hook, sourceFor: () => source, close: vi.fn(async () => {}), purge: vi.fn(async () => ({})), t, ...overrides,
   }
   return { injected, info }
 }
@@ -2085,6 +2136,24 @@ describe('ChatDetail (D18, D30 density)', () => {
     expect(injected.close).toHaveBeenCalledWith(`chat-${UUID_A}`)
     expect(injected.purge).not.toHaveBeenCalled()
     expect(info.closeTab).not.toHaveBeenCalled()
+  })
+
+  it('offers remote delete in the detail ⋯ menu only with the capability, and purges with remote=true then closes the tab (D54)', async () => {
+    // Without the capability the item is hidden and the plain delete never passes the remote flag.
+    const plain = detailProps(fakeSource(detailSnapshot()))
+    render(<ChatDetail {...plain.injected} />)
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    expect(screen.queryByRole('menuitem', { name: '删除(含远端会话)' })).toBeNull()
+    cleanup()
+
+    const { injected, info } = detailProps(fakeSource(detailSnapshot({ chat: chat({ label: '审阅', remoteDelete: 'supported', backendDisplay: 'kiro-cli' }) })))
+    render(<ChatDetail {...injected} />)
+    pick('删除(含远端会话)')
+    const dialog = screen.getByRole('dialog', { name: '删除会话及其在 kiro-cli 的远端记录?' })
+    expect(within(dialog).getByText(/在 kiro-cli 中删除远端会话/)).toBeTruthy()
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: '删除(含远端会话)' })) })
+    expect(injected.purge).toHaveBeenCalledWith(`chat-${UUID_A}`, true)
+    expect(info.closeTab).toHaveBeenCalledTimes(1)
   })
 
   it('asks before deleting; cancel deletes nothing; confirming purges and closes the tab', async () => {
@@ -3110,6 +3179,18 @@ describe('TeamSection & mutual exclusion (D47 Step 5)', () => {
     expect(new Set(allRenderedIds).size).toBe(allRenderedIds.length)
     expect(allRenderedIds).toEqual(['chat-role-live', 'chat-role-rel', 'chat-free-live', 'chat-free-rel'])
     expect(container.querySelector('[data-chat-id="chat-other-owner"]')).toBeNull()
+  })
+
+  it('offers remote delete on a team card only with the capability, and passes remote=true without opening detail (D54)', async () => {
+    const info = tabInfo()
+    const p = props(ready([chat({ chatId: 'chat-role-remote', role: 'coder', active: true, remoteDelete: 'supported' })]), { useTabInfo: info.hook })
+    const { container } = render(<ChatsPanel {...p} />)
+    const card = container.querySelector('[data-team-role="coder"]') as HTMLElement
+    fireEvent.click(within(card).getByRole('button', { name: zh.moreActions }))
+    await act(async () => { fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: zh.remoteDeleteMenu })) })
+    await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: zh.remoteDeleteMenu })) })
+    expect(p.purge).toHaveBeenCalledWith('chat-role-remote', true)
+    expect(info.openResource).not.toHaveBeenCalled()
   })
 
   it('opens detail when clicking a team card and executes release/delete from its ⋯ menu without opening detail', async () => {

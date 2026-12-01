@@ -245,13 +245,14 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
   }
 
   /** Release the chat's process (record kept), then refresh. */
-  close(chatId: string, sessionId: string | undefined): Promise<void> {
-    return this.command('close', chatId, sessionId)
+  async close(chatId: string, sessionId: string | undefined): Promise<void> {
+    await this.command('close', chatId, sessionId)
   }
 
   /** Release the chat and delete its record, then refresh. */
-  purge(chatId: string, sessionId: string | undefined): Promise<void> {
-    return this.command('purge', chatId, sessionId)
+  /** Delete the record; with `remote` (D54) the remote session goes too and the result says whether it was deleted or already gone. */
+  purge(chatId: string, sessionId: string | undefined, remote?: boolean): Promise<{ readonly remote?: 'deleted' | 'already-gone' }> {
+    return this.command('purge', chatId, sessionId, remote)
   }
 
   /** Stop polling and drop every later answer. */
@@ -263,9 +264,10 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
     this.sessionViews.clear()
   }
 
-  private async command(method: 'close' | 'purge', chatId: string, sessionId: string | undefined): Promise<void> {
+  private async command(method: 'close' | 'purge', chatId: string, sessionId: string | undefined, remote?: boolean): Promise<{ readonly remote?: 'deleted' | 'already-gone' }> {
     try {
-      await callPanel(this.rpc, method, { chatId, sessionId })
+      const result = await callPanel(this.rpc, method, { chatId, sessionId, ...(remote === true ? { remote: true } : {}) })
+      return method === 'purge' && typeof result === 'object' && result !== null ? result as { readonly remote?: 'deleted' | 'already-gone' } : {}
     } finally {
       // A command is a deliberate change: poll fast again regardless of backoff.
       this.quietPolls = 0

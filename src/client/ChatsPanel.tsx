@@ -263,6 +263,8 @@ interface ChatCardProps {
   readonly pending: boolean
   readonly onRelease: (chat: PanelChat) => void
   readonly onDelete: (chat: PanelChat) => void
+  /** Delete the local record together with the remote session (D54); offered only when the backend declared `session/delete`. */
+  readonly onDeleteRemote: (chat: PanelChat) => void
   readonly onOpen: (chat: PanelChat) => void
   readonly t: PanelTranslate
 }
@@ -646,7 +648,7 @@ function chatRail(chat: Pick<PanelChat, 'inFlight' | 'attention'>): RailState {
  * time, `⋯` Menu for release/delete), compact secondary row (model/effort +
  * cleaned preview), and optional collapsible ChatSettings.
  */
-function ChatCard({ chat, settings, now, pending, onRelease, onDelete, onOpen, t }: ChatCardProps): ReactNode {
+function ChatCard({ chat, settings, now, pending, onRelease, onDelete, onDeleteRemote, onOpen, t }: ChatCardProps): ReactNode {
   const [menuOpen, setMenuOpen] = useState(false)
   const short = shortChatId(chat.chatId)
   const name = chat.label ?? chat.title ?? short
@@ -661,6 +663,8 @@ function ChatCard({ chat, settings, now, pending, onRelease, onDelete, onOpen, t
     { id: 'release', label: t('releaseProcess'), disabled: pending || !chat.active },
     { type: 'separator', id: 'sep' },
     { id: 'delete', label: t('deleteRecord'), disabled: pending, danger: true },
+    // Hidden unless the backend can delete its remote session (D54); never a bare "remote only".
+    ...(chat.remoteDelete === 'supported' ? [{ id: 'delete-remote', label: t('remoteDeleteMenu'), disabled: pending, danger: true }] : []),
   ]
   return (
     <li style={styles.cardItem} data-chat-id={chat.chatId} title={rowHint(t, chat, now)} onClick={() => { onOpen(chat) }}>
@@ -685,6 +689,7 @@ function ChatCard({ chat, settings, now, pending, onRelease, onDelete, onOpen, t
                 setMenuOpen(false)
                 if (id === 'release') onRelease(chat)
                 else if (id === 'delete') onDelete(chat)
+                else if (id === 'delete-remote') onDeleteRemote(chat)
               }}
               anchor={(
                 <Button
@@ -734,8 +739,10 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
   const backendView = useSyncExternalStore(backendStore.subscribe, backendStore.getSnapshot)
   const { tab } = useTabInfo()
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set())
-  const [confirming, setConfirming] = useState<{ readonly chat: PanelChat; readonly kind: 'delete' | 'release' } | undefined>(undefined)
+  const [confirming, setConfirming] = useState<{ readonly chat: PanelChat; readonly kind: 'delete' | 'delete-remote' | 'release' } | undefined>(undefined)
   const [actionError, setActionError] = useState<string | undefined>(undefined)
+  // Outcome of a remote delete (D54): shown as a notice, not an error; cleared on the next action.
+  const [remoteNotice, setRemoteNotice] = useState<string | undefined>(undefined)
   const [releasedOpen, setReleasedOpen] = useState(false)
   const toggleReleased = useCallback(() => { setReleasedOpen(open => !open) }, [])
   const [activeOpen, setActiveOpenState] = useState(activeExpanded)
@@ -747,6 +754,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
   const run = (chatId: string, action: (chatId: string) => Promise<void>): void => {
     setPending(current => new Set(current).add(chatId))
     setActionError(undefined)
+    setRemoteNotice(undefined)
     action(chatId).catch((error: unknown) => { setActionError(panelActionError(error, t)) }).finally(() => {
       setPending((current) => {
         const next = new Set(current)
@@ -769,11 +777,12 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
     else setConfirming({ chat: target, kind: 'release' })
   }
   const deleteChat = (target: PanelChat): void => { setConfirming({ chat: target, kind: 'delete' }) }
+  const deleteChatRemote = (target: PanelChat): void => { setConfirming({ chat: target, kind: 'delete-remote' }) }
   const cards = (chats: readonly PanelChat[]): ReactNode => (
     <ul style={styles.list}>
       {chats.map(chat => (
         <ChatCard key={chat.chatId} settings={settings} chat={chat} now={now} pending={pending.has(chat.chatId)} t={t}
-          onOpen={openChat} onRelease={releaseChat} onDelete={deleteChat} />
+          onOpen={openChat} onRelease={releaseChat} onDelete={deleteChat} onDeleteRemote={deleteChatRemote} />
       ))}
     </ul>
   )
@@ -784,6 +793,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
   const shownActive = activeOpen || !foldable ? activeChats : activeChats.slice(0, ACTIVE_FOLD_SHOWN)
   const confirmingShort = confirming === undefined ? '' : shortChatId(confirming.chat.chatId)
   const releasing = confirming?.kind === 'release'
+  const deletingRemote = confirming?.kind === 'delete-remote'
   const backendPending = backendView?.status === 'loading' || backendView?.checking || backendView?.data?.checking
   const backendAlert: 'check-failed' | 'no-dispatch' | undefined = backendView === undefined || backendPending
     ? undefined
@@ -804,6 +814,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
       onOpen={openChat}
       onRelease={releaseChat}
       onDelete={deleteChat}
+      onDeleteRemote={deleteChatRemote}
       t={t}
     />
   )
@@ -858,6 +869,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
         ? <p role="alert" style={styles.error}>{t('loadFailed', { message: snapshot.error })}</p>
         : null}
       {actionError === undefined ? null : <p role="alert" style={styles.error}>{actionError}</p>}
+      {actionError === undefined && remoteNotice !== undefined ? <p role="status" style={styles.notice}>{remoteNotice}</p> : null}
       {snapshot.status === 'loading'
         ? (
           <>
@@ -915,14 +927,25 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
             </>
           )}
       <Modal open={confirming !== undefined} onClose={() => { setConfirming(undefined) }} closeLabel={t('dismiss')}
-        title={t(releasing ? 'releaseConfirmTitle' : 'confirmTitle', { chatId: confirmingShort })} description={t(releasing ? 'releaseConfirmBody' : 'confirmBody')}
+        title={t(releasing ? 'releaseConfirmTitle' : deletingRemote ? 'remoteDeleteTitle' : 'confirmTitle', { chatId: confirmingShort, backend: confirming?.chat.backendDisplay ?? confirming?.chat.backend ?? '' })}
+        description={t(releasing ? 'releaseConfirmBody' : deletingRemote ? 'remoteDeleteBody' : 'confirmBody', { backend: confirming?.chat.backendDisplay ?? confirming?.chat.backend ?? '' })}
         footer={(
           <>
             <Button variant="outline" data-modal-autofocus onClick={() => { setConfirming(undefined) }}>{t('cancel')}</Button>
             <Button variant="primary" onClick={() => {
-              if (confirming !== undefined) run(confirming.chat.chatId, confirming.kind === 'release' ? close : purge)
+              const target = confirming
               setConfirming(undefined)
-            }}>{t(releasing ? 'release' : 'delete')}</Button>
+              if (target === undefined) return
+              if (target.kind === 'release') run(target.chat.chatId, close)
+              else if (target.kind === 'delete-remote') {
+                // The host reports whether the remote session was deleted or already gone (D54); failures surface through actionError.
+                run(target.chat.chatId, async chatId => {
+                  const result = await purge(chatId, true)
+                  setRemoteNotice(t(result.remote === 'already-gone' ? 'remoteDeleteAlreadyGone' : 'remoteDeleteDone'))
+                })
+              }
+              else run(target.chat.chatId, async chatId => { await purge(chatId) })
+            }}>{t(releasing ? 'release' : deletingRemote ? 'remoteDeleteMenu' : 'delete')}</Button>
           </>
         )} />
     </section>

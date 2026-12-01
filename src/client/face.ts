@@ -50,6 +50,8 @@ export interface PanelChat {
   readonly role?: string
   /** Latest settled turn summary projected from the cached turn log (D47); absent when no turn settled or with older hosts. */
   readonly latestTurn?: LatestTurnSummary
+  /** The backend declared `session/delete` at its latest handshake (D54); absent means the remote-delete menu item stays hidden. */
+  readonly remoteDelete?: 'supported'
 }
 
 /** One backend's quota as the host reports it (D28; structural twin of the host `BackendUsage`). */
@@ -185,7 +187,7 @@ export interface ChatDetailInjected {
   /** The data source for a chat; one per chatId, shared by the body and the chip title. */
   readonly sourceFor: (chatId: string) => DetailSource
   readonly close: (chatId: string) => Promise<void>
-  readonly purge: (chatId: string) => Promise<void>
+  readonly purge: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
 }
 
 /** What the slot registration injects (before the renderer binds `hooks`). */
@@ -262,5 +264,5 @@ export interface ChatsPanelInjected {
   /** Release the chat's process (record kept); rejects with the failure text. */
   readonly close: (chatId: string) => Promise<void>
   /** Release and delete the record; rejects with the failure text. */
-  readonly purge: (chatId: string) => Promise<void>
+  readonly purge: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
 }

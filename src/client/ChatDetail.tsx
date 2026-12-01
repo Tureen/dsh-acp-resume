@@ -291,11 +291,14 @@ function EventRow({ item, now, t }: { readonly item: EventItem; readonly now: nu
 }
 
 /** The header's "⋯" menu: release the process, then (after a separator) delete the record. */
-function ActionsMenu({ canRelease, disabled, onRelease, onDelete, t }: {
+function ActionsMenu({ canRelease, canDeleteRemote, disabled, onRelease, onDelete, onDeleteRemote, t }: {
   readonly canRelease: boolean
+  /** The backend declared `session/delete` (D54); the item is hidden otherwise. */
+  readonly canDeleteRemote: boolean
   readonly disabled: boolean
   readonly onRelease: () => void
   readonly onDelete: () => void
+  readonly onDeleteRemote: () => void
   readonly t: PanelTranslate
 }): ReactNode {
   const [open, setOpen] = useState(false)
@@ -303,6 +306,7 @@ function ActionsMenu({ canRelease, disabled, onRelease, onDelete, t }: {
     { id: 'release', label: t('releaseProcess'), disabled: !canRelease },
     { type: 'separator', id: 'sep' },
     { id: 'delete', label: t('deleteRecord'), danger: true },
+    ...(canDeleteRemote ? [{ id: 'delete-remote', label: t('remoteDeleteMenu'), danger: true }] : []),
   ]
   return (
     <Menu open={open} onClose={() => { setOpen(false) }} align="end" items={items}
@@ -310,6 +314,7 @@ function ActionsMenu({ canRelease, disabled, onRelease, onDelete, t }: {
         setOpen(false)
         if (id === 'release') onRelease()
         else if (id === 'delete') onDelete()
+        else if (id === 'delete-remote') onDeleteRemote()
       }}
       anchor={(
         <Button size="sm" variant="ghost" disabled={disabled} aria-label={t('moreActions')} aria-haspopup="menu" aria-expanded={open}
@@ -365,7 +370,7 @@ interface ViewProps {
   readonly chatId: string
   readonly source: DetailSource
   readonly close: (chatId: string) => Promise<void>
-  readonly purge: (chatId: string) => Promise<void>
+  readonly purge: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
   readonly closeTab: () => void
   readonly t: PanelTranslate
 }
@@ -377,7 +382,7 @@ function ChatDetailView({ chatId, source, close, purge, closeTab, follow, tabSig
   const [openSeq, setOpenSeq] = useState<number | undefined>(undefined)
   const [fulls, setFulls] = useState<Readonly<Record<number, FullState>>>({})
   const [pending, setPending] = useState(false)
-  const [confirming, setConfirming] = useState<'delete' | 'release' | undefined>(undefined)
+  const [confirming, setConfirming] = useState<'delete' | 'delete-remote' | 'release' | undefined>(undefined)
   const [actionError, setActionError] = useState<string | undefined>(undefined)
   const short = shortChatId(chatId)
 
@@ -469,7 +474,8 @@ function ChatDetailView({ chatId, source, close, purge, closeTab, follow, tabSig
               if (inFlightSince === undefined) run(close)
               else setConfirming('release')
             }}
-            onDelete={() => { setConfirming('delete') }} />
+            onDelete={() => { setConfirming('delete') }}
+            canDeleteRemote={chat?.remoteDelete === 'supported'} onDeleteRemote={() => { setConfirming('delete-remote') }} />
         </div>
         {chat === undefined
           ? (snapshot.status === 'loading' ? <p style={styles.notice}>{t('loading')}</p> : null)
@@ -501,8 +507,8 @@ function ChatDetailView({ chatId, source, close, purge, closeTab, follow, tabSig
         {folded ? <EarlierHistory open={earlierOpen || matchInEarlier} toggle={toggleEarlier} items={newestFirst.slice(RECENT_VISIBLE)} unloaded={unloaded} footer={footer} renderItem={renderItem} now={now} t={t} /> : footer}
       </div>
       <Modal open={confirming !== undefined} onClose={() => { setConfirming(undefined) }} closeLabel={t('dismiss')}
-        title={t(confirming === 'release' ? 'releaseConfirmTitle' : 'confirmTitle', { chatId: short })}
-        description={t(confirming === 'release' ? 'releaseConfirmBody' : 'confirmBody')}
+        title={t(confirming === 'release' ? 'releaseConfirmTitle' : confirming === 'delete-remote' ? 'remoteDeleteTitle' : 'confirmTitle', { chatId: short, backend: chat?.backendDisplay ?? chat?.backend ?? '' })}
+        description={t(confirming === 'release' ? 'releaseConfirmBody' : confirming === 'delete-remote' ? 'remoteDeleteBody' : 'confirmBody', { backend: chat?.backendDisplay ?? chat?.backend ?? '' })}
         footer={(
           <>
             <Button variant="outline" data-modal-autofocus onClick={() => { setConfirming(undefined) }}>{t('cancel')}</Button>
@@ -510,8 +516,9 @@ function ChatDetailView({ chatId, source, close, purge, closeTab, follow, tabSig
               const kind = confirming
               setConfirming(undefined)
               if (kind === 'release') run(close)
-              else run(purge, closeTab)
-            }}>{t(confirming === 'release' ? 'release' : 'delete')}</Button>
+              else if (kind === 'delete-remote') run(async id => { await purge(id, true) }, closeTab)
+              else run(async id => { await purge(id) }, closeTab)
+            }}>{t(confirming === 'release' ? 'release' : confirming === 'delete-remote' ? 'remoteDeleteMenu' : 'delete')}</Button>
           </>
         )} />
     </section>

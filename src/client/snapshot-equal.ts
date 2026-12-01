@@ -48,6 +48,7 @@ export function chatEqual(a: PanelChat, b: PanelChat): boolean {
     && a.lastCompleted === b.lastCompleted
     && a.backendCount === b.backendCount
     && a.role === b.role
+    && a.remoteDelete === b.remoteDelete
     && latestTurnEqual(a.latestTurn, b.latestTurn)
 }
 
