@@ -551,7 +551,7 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
       + 'If the chat has a turn in flight, it is cancelled first and allowed to settle before the process is released. '
       + `By default the chat record is KEPT: a later ${toolPrefix}send reconnects it with context restored. `
       + 'Set purge to also delete the local record when the conversation is over '
-      + '(the remote session record, if any, lives in the external agent\'s own store — e.g. kiro-cli chat --list-sessions / --delete-session).'
+      + '(the remote session record, if any, lives in the external agent\'s own store: the user can remove it together with the local record from the sidebar\'s "Delete, including the remote session", or by hand — e.g. kiro-cli chat --list-sessions / --delete-session). This tool never deletes the remote session; that is a user action.'
       + (roles === undefined ? '' : ' Passing role instead of chatId also unbinds the role in this session, so its next reference sets up a new chat '
         + 'from the current workspace blueprint (use it after the blueprint changed).'),
     parameters: closeParameters(toolPrefix, roles),

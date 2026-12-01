@@ -62,6 +62,7 @@
 
 修订(2026-11-27,与 D51 的关系):池层单飞约束仍严格作用于 `send()`——同一会话已有在途轮时新 `send` 一律拒绝、不排队。`agy >= 1.5.0` 的并发 `session/prompt` 仅是连接层内部用于 `steer()` 的传输细节(`steerMode: 'prompt-handoff'`),对池、注册表与按轮日志完全透明;一轮含多次插话仍只记 1 条 `turn`,注册表结构与字节不变。
 
+修订(2026-12-01,D54 探针):kiro-cli 3.8.0 对**已删除**的会话执行 `session/load` 会成功并悄悄新建一个同 id 的空会话——因此「协议级 load 拒绝且能认出会话不存在才降级新会话」这条分支在该版本**永远走不到**;这也是远端删除必须与本地删除绑定的原因(只删远端会让下一次 send 接上空会话而不报错)。
 ## D7 session/load 参数形状(2026-11-03 实测)
 
 kiro-cli 2.29(v2 引擎):`session/load {sessionId, cwd, mcpServers:[]}` 实测可用;`session/list` v2 无(v3 才有)。重连必须回放原 cwd。
@@ -98,6 +99,8 @@ kiro-cli 2.29(v2 引擎):`session/load {sessionId, cwd, mcpServers:[]}` 实测�
 ## D10 kiro 侧会话积累(运维注记)
 
 每次 new/load 均在 kiro 侧留会话记录;`acp_chat_close` 的工具说明中提示以 `kiro-cli chat --list-sessions` / `--delete-session` 清理。
+
+修订(2026-12-01,D54):面板的 `⋯` 菜单新增「删除(含远端会话)」——释放进程 → `session/list` 确认 → `session/delete` → 删本地记录,三步一起做;只在后端握手声明 `session/delete` 时出现(kiro 3.8.0 有,agy 没有)。工具说明保留手动清理的提示作为兜底。
 
 ## D13 工具注册条件化 + 包身份(2026-11-04)
 
@@ -1252,7 +1255,17 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
   - **方案取舍（方案 A 启发式 vs 方案 B 显式 `versionCommand`）**：本次选方案 A（零新 Config 字段，覆盖 `node /path/to/cli.js acp` 这类全部常规包装且对用户零配置负担）；若未来遇到非标准包装（如多级 wrapper 或非 `--version` 子命令），可再增量追加可选 `versionArgs`/`versionCommand`，与方案 A 完全前向兼容。
 - **边界**：`src/run.ts`（D11）与 `registry.json`（D6）均零改动。
 
+## D54 远端会话清理:手动「删除(含远端会话)」(2026-12-01,0.8.0)
 
+动机:D10 自 2026-11-04 起只能提示用户手动 `kiro-cli chat --delete-session`。kiro-cli 3.8.0 的握手声明 `sessionCapabilities: { list, close, delete, fork }`,插件可以自己做。
 
+**产品决定:手动,且远端与本地绑定。** 不自动删(删除不可逆,自动会让「删除」的语义悄悄变重);不做「只删远端」——kiro 3.8.0 对已删会话 `session/load` 会悄悄新建空会话(D6 修订),只删远端会让下一次 send 接上空会话且不报错。所以做成一步:释放进程 → 用 `session/list(cwd)` 确认 id 仍在 → `session/delete` → 删本地(注册表、花名册、内存、轮日志、工作流日志)。**任一步失败则什么都不删**(释放失败:原样报错;远端失败:本地全留)。
 
+**宿主**:`openAcpAdmin(spec, signal)`——只握手、不分配会话、`permission: 'reject'`,暴露 `listSessions(cwd)` / `deleteSession(id)`,总时限 5 s,不进池不进注册表。所有连接(new/load/probe)握手中记录 `remoteDelete: 'supported'`(声明了 `session/delete` 才有);`PooledChatInfo.remoteDelete` 是内存投影(活连接的话,否则按后端记住最后一次),不落盘(D6)。`pool.remove(chatId, { remote? })` 返回 `{ remote: 'deleted' | 'already-gone' }`;`panel.purge(chatId, sessionId, remote?)` 第三个参数可选,旧客户端行为不变。**不给模型工具加这个参数**——不可逆的用户操作只留给人(D44 A 档 owner 校验)。
+
+**错误**:远端删除的任何失败都包成固定结构化一行(`stage: remote-delete; category: …; the local record is kept`),agent 原文只进 `onError`(D31)。Codex 后端在入口显式拒绝(它不走 ACP;`thread/delete` 随 D53 另接)。
+
+**面板**:三个 `⋯` 菜单(列表卡 / 已释放卡 / 团队卡 / 详情页)在 `remoteDelete === 'supported'` 时多一项危险项「删除(含远端会话)」;确认框用官方 `Modal(tone="warning")`,标题与正文点名后端;结果提示区分「已删除,远端会话一并删除」与「已删除本地记录;远端会话本来已不存在」,失败走 `alert`。
+
+**测试**:`tests/pool.spec.ts` 7 例(顺序、远端失败本地全留、能力拒绝、already-gone、在途轮协作取消、投影、无能力不投影),`tests/panel.spec.ts`、`tests/client.spec.tsx` 4 例。变异对照三组成立:去掉错误包装 → 原文泄漏用例红;顺序颠倒 → 远端失败本地保留用例红;去掉能力检查 → 拒绝用例红。mock 的 `MOCK_DELETE_FAIL` 用 `RequestError` 抛——marker 必须能穿过 SDK 到达宿主,否则「不回显」是摆设。真机:kiro-cli 3.8.0,admin 能力 `{list:true,delete:true}`,列出 46 个、删 1 个、再列确认消失。
 

@@ -194,6 +194,16 @@
    - **证据**:0.7.5(`6f8f0ce`)与 0.7.6(`45b0faf`)的协作复盘;本机用户级 skill `release-dsh-plugin` §2「子代理说留给 CI 复验的,复验它」。
 
 ---
+11. **mock 的「不回显原文」断言,必须让 marker 真能穿到宿主那一层,否则是永真的摆设**。
+   - **违反会怎样**:`MOCK_DELETE_FAIL` 最初用 `throw new Error('… SECRET_MARKER …')`,SDK 把普通 `Error` 包成裸 `Internal error` 再抛给宿主——marker 根本到不了 `pool.remove` 的调用方。此时「`not.toContain('SECRET_MARKER')`」恒为真:去掉 D31 的错误包装它照样绿,变异对照直接揭穿。
+   - **根因**:测试守的是「宿主不把 agent 原文透给调用方」,那 marker 就必须以 agent 原文的身份抵达宿主边界。SDK 只对 `RequestError(code, message)` 原样透传 `message`;普通 `Error` 会被改写。
+   - **现在靠什么防**:mock 里凡是要验证「不回显」的注入,一律 `throw new RequestError(-32603, '… MARKER …')`(先例:`MOCK_PROMPT_ERROR`);提交前做「去掉包装 → 该用例必红」的变异对照,贴两份输出。证据:D54 的三次变异对照(`tests/pool.spec.ts` `keeps every local record when the remote delete fails`)。
+
+12. **SDK 的 `agent()` 工厂不会按 `implementation` 自动路由标准方法——mock 里每个方法都要显式注册,连 `session/list` 这种标准方法也一样**。
+   - **违反会怎样**:把 `listSessions` / `deleteSession` 加进 `makeAgent()` 返回的 `implementation` 对象就以为完事,真机 kiro 跑得通(真后端当然实现标准方法)、mock 却回 `Method not found: session/list`,七条池层用例六条红,还会误以为是宿主代码写错。
+   - **根因**:`acp.js` 里按 `implementation.listSessions` 自动挂路由的是 `legacyAgentApp`;`createAcpAgentApp`(即 `agent()`)只有 `initialize` / `authenticate` / `session/new|load|prompt` / `cancel` 这几条固定链,其余方法在 mock 末尾那条 `.onRequest(…).onRequest(…).connect(…)` 链上**手动**注册。先例:`_session/steer` / `session/set_model` 都是这么挂的。
+   - **现在靠什么防**:mock 加方法 = ① `implementation` 对象加实现;② 链式 `.onRequest(methods.agent.session.xxx, ({ params }) => implementation.xxx(params as T))` 显式接线;两步缺一不可。改完先跑**一条**真子进程用例确认路由通,再补其余。证据:D54 mock 三次改法(`onRequest` 传方法名当 schema → 挪进 implementation → 链式接线)。
+
 
 ## 五、并行开发与合并
 
@@ -373,3 +383,4 @@
 - **2026-11-27｜误用 kiro 的 `_session/steer` 探针误判 agy 不支持插话**:只探私有方法收到 `-32601` 遂断定 agy 无插话能力;查阅 1.5.0 changelog 并经四组 `agy 1.5.18` 真机实测确认其采用在途并发 `session/prompt` 代次接力,0.7.9 落地 `prompt-handoff`、版本门禁(`>= 1.5.0`)与列表三态 `steer` 能力标注(D19 修订、D51)。
 - **2026-11-30｜`lingee-cli` 接入排障证伪 SDK 断链假设并补齐三处缺口**:直连 `openAcpConnection` 与日志溯源证实 `lingee-cli 0.1.7` 通知全兼容 SDK 1.4.0,真实失败系上游 503 经 JSON-RPC `-32603` 返回被 `prompt()` 误归为 `category: transport`(且核实 SDK `jsonrpc.js:778-791` 会捕获通知 `ZodError` 并向 `console.error` 泄露 `message.raw`);0.7.10 落地入站 `validateSessionUpdate` 过滤、`prompt()` `protocol`/`schema` 诊断细分及解释器包装型后端 `[interpreter, script, '--version']` 探测(D52)。
 - **2026-11-30｜上游 503 经 `-32603` 返回无结构化 `data`,按实发样本收窄识别并走模型指引**:`lingee-cli` `OpenTurn` 失败时轮次未启动但 `-32603` 不带结构化 `data`,不做自动重试;0.7.11 扩展 `FailureKind` 加入 `upstream-unavailable`(只认实发 `-32603` + `start turn:` 与预留结构化 `data`,不写泛化 503 正则),配模型指引 `safe to send again` 与面板橙色「上游暂不可用」(D50 修订)。
+- **2026-12-01｜D54 远端会话清理:两个「看似通过」的断言都是摆设,变异对照揭穿后才真守住**:① mock 用普通 `Error` 注入 marker,SDK 包成 `Internal error`,「不回显」恒真——改用 `RequestError` 后 marker 才抵达宿主,去掉包装才真红;② 把 `listSessions` 挪进 `implementation` 对象却没在 `agent()` 链上注册,mock 回 `Method not found`,真机通、mock 红,误判为宿主 bug。两个标题 `{backend}` 未插值的真 bug 由面板用例抓到。教训:**变异对照不是仪式,今天两条摆设断言都是它揭穿的**。
