@@ -683,7 +683,7 @@ exec ${quote(process.execPath)} ${quote(mockServer)}
     expect(panel.backends().backends).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: 'default', compatibility: 'not-found', reason: 'missing-executable' }),
       expect.objectContaining({ id: 'codex', version: '0.155.1', compatibility: 'supported', readiness: 'ready', automatic: true, configured: false }),
-      expect.objectContaining({ id: 'agy', label: 'Antigravity CLI (agy)', compatibility: 'not-found', reason: 'missing-executable', range: '>=1.5.4 <1.6.0' }),
+      expect.objectContaining({ id: 'agy', label: 'Antigravity CLI (agy)', compatibility: 'not-found', reason: 'missing-executable', range: '>=1.5.4' }),
     ]))
     const status = await tools.get('acp_backend_status')!.execute({}, exec()) as { text: string }
     expect(status.text).toContain('agy — Antigravity CLI (agy): not-found, unavailable')
@@ -829,16 +829,16 @@ exec "${process.execPath}" "${mockServer}"
     expect(await start.execute({ ...args, backend: 'agy' }, exec())).toMatchObject({ backend: 'agy' })
     rmSync(fixture.kiro)
     fixture.writeCodex('0.153.0')
-    writeAgy('1.6.0')
+    writeAgy('1.5.3')
     expect((await panel.checkBackends()).defaultBackend).toBe('default')
-    expect(panel.backends().backends).toContainEqual(expect.objectContaining({ id: 'agy', version: '1.6.0', compatibility: 'unverified-version', readiness: 'unverified', reason: 'unsupported-version' }))
+    expect(panel.backends().backends).toContainEqual(expect.objectContaining({ id: 'agy', version: '1.5.3', compatibility: 'unverified-version', readiness: 'unverified', reason: 'unsupported-version' }))
     expect(panel.list()).toContainEqual(expect.objectContaining({ chatId: chat.chatId, backend: 'agy' }))
   }, CASE_TIMEOUT_MS)
 
-  it.skipIf(process.platform === 'win32').each([true, false])('warns but starts configured Kiro 3.7.0 with ready Codex: %s', async (codexReady) => {
+  it.skipIf(process.platform === 'win32').each([true, false])('warns but starts a configured Kiro below the verified floor (2.35.9) with ready Codex: %s', async (codexReady) => {
     const ctx = await host()
     const fixture = autoFixture()
-    fixture.writeKiro('3.7.0')
+    fixture.writeKiro('2.35.9')
     if (!codexReady) fixture.writeCodex('0.153.0')
     const warnings: string[] = []
     ctx.logger.warn = ((message: unknown) => { warnings.push(String(message)) }) as typeof ctx.logger.warn
@@ -847,9 +847,9 @@ exec "${process.execPath}" "${mockServer}"
     const panel = ctx.get('acpResume')!
     const status = await panel.checkBackends()
     expect(status.defaultBackend).toBe('default')
-    expect(status.backends).toContainEqual(expect.objectContaining({ id: 'default', version: '3.7.0', compatibility: 'unverified-version', readiness: 'unverified' }))
+    expect(status.backends).toContainEqual(expect.objectContaining({ id: 'default', version: '2.35.9', compatibility: 'unverified-version', readiness: 'unverified' }))
     expect(status.backends.find(row => row.id === 'codex')?.readiness).toBe(codexReady ? 'ready' : 'unverified')
-    expect(warnings.some(warning => warning.includes('configured backend default version 3.7.0') && warning.includes('outside verified range'))).toBe(true)
+    expect(warnings.some(warning => warning.includes('configured backend default version 2.35.9') && warning.includes('outside verified range'))).toBe(true)
     expect(existsSync(fixture.touchedKiro)).toBe(false)
     const start = stubTools(ctx).registered.get('acp_chat_start')!
     expect(await start.execute({ cwd: process.cwd() }, exec())).toMatchObject({ backend: 'default', cwd: process.cwd() })
@@ -947,7 +947,7 @@ exec "${process.execPath}" "${mockServer}"
     const ctx = await host()
     const fixture = autoFixture()
     fixture.writeKiro('3.5.1')
-    fixture.writeCodex('0.172.0')
+    fixture.writeCodex('0.153.0')
     const fiber = await ctx.plugin(acp, { ...fixture.config, defaultBackend: 'codex' })
     cleanups.push(() => fiber.dispose())
     const panel = ctx.get('acpResume')!
@@ -964,7 +964,7 @@ exec "${process.execPath}" "${mockServer}"
   it.skipIf(process.platform === 'win32')('allows an explicit unverified auto backend only with opt-in, not as a startup fallback', async () => {
     const ctx = await host()
     const fixture = autoFixture()
-    fixture.writeCodex('0.172.0')
+    fixture.writeCodex('0.153.0')
     const fiber = await ctx.plugin(acp, { ...fixture.config, allowUnverifiedBackends: true })
     cleanups.push(() => fiber.dispose())
     const status = await ctx.get('acpResume')!.checkBackends()

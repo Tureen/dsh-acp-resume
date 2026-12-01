@@ -1,14 +1,14 @@
 # 内置后端的 CLI 版本支持范围
 
-2026-11-22，针对本插件使用的协议和启动方式查证。最低版本和纳入支持的次版本线由上游发版记录、发布 tag 的协议源码及已有实测确定。同一次版本线内，正式补丁版默认进入运行时检查；不会把最后核对的补丁号当成上限，也不自动纳入新的次版本线。范围内不代表已就绪或每个补丁均已实测；范围外表示版本未验证，不等同于已证实不兼容。
+2026-11-22，针对本插件使用的协议和启动方式查证。**范围只有下限，没有上限**（2026-12-01 起）。下限是实测验证过的版本；此后发布的正式版一律纳入，不因为「还没人重验」就把用户标成未验证——用户升级 CLI 不该被插件拦住。唯一的例外是已停更的 Kiro V2 引擎的 2.x 窗口，它在 2.38 结束。范围内不代表已就绪或每个版本均已实测；低于下限表示未验证，不等同于已证实不兼容。
 
 <!-- compatibility:begin -->
-| 后端 | 稳定正式版范围（含下限，不含上限） |
+| 后端 | 稳定正式版范围（从已验证的下限起，不设上限） |
 | --- | --- |
-| Kiro ACP V2 | `>=2.36.0 <2.38.0` 或 `>=3.0.0 <3.6.0` |
-| Kiro ACP V3 | `>=2.36.0 <2.38.0` 或 `>=3.0.0 <3.7.0` |
-| Codex app-server | `>=0.154.0 <0.172.0` |
-| Google Antigravity CLI (`agy acp`) | `>=1.5.4 <1.6.0` |
+| Kiro ACP V2 | `>=2.36.0 <2.38.0` 或 `>=3.0.0` |
+| Kiro ACP V3 | `>=2.36.0 <2.38.0` 或 `>=3.0.0` |
+| Codex app-server | `>=0.154.0` |
+| Google Antigravity CLI (`agy acp`) | `>=1.5.4` |
 <!-- compatibility:end -->
 
 [兼容表](../src/backend-compatibility.ts)以数字比较三段式版本；预发行版及带 `+` 构建标记的版本不计入正式版。是否属于内置后端，由调用方先确定；表不按输出中的产品名识别可执行文件。版本符合范围也不保证登录、模型授权、任意 argv 或非标准部署可用。
@@ -24,7 +24,7 @@
 - [3.0.0 发行说明](https://kiro.dev/changelog/cli/3-0/#start-on-v3-by-default)记录 ACP 默认切换到 V3 与 V2 共存；[引擎选择文档](https://kiro.dev/docs/cli/agent-harness/#acp-clients)确认显式指定引擎优先。3.5 系列的核对点见 [3.5.0 发行说明](https://kiro.dev/changelog/cli/3-5/)和 [ACP 参考文档](https://kiro.dev/docs/cli/acp/#default-agent-and-model-on-v3)中写明的 3.5.0 行为。不给 V1 单列支持范围：识别 `v1` 参数的说明不是持久会话协议证据，且 3.0 已退役 Classic 交互界面。
 - [V3 ACP 客户端迁移](https://kiro.dev/docs/cli/v3/acp-migration/)列出 `initialize`、`session/new`、`session/load`、`session/prompt`、`session/cancel`，并区分 V2 的 `session/set_model` 与 V3 的 `session/set_config_option`；两种引擎都协商 ACP v1，不能靠 `protocolVersion` 区分。文档也明确要求按握手能力决定运行期的可选方法，明确指出现在的 V3 ACP 会拒绝 V2 专用启动旗标（含 `--model` 和 `--effort`）。上表针对核心 ACP 的启动、会话和轮次，不承诺任意组合的启动参数、会话选项或私有 `_session/steer`；本文档不改变用户 wrapper 的参数处理。
 
-- 2026-11-25 已用 Kiro 3.6.0 实测 v3 引擎的建会话、恢复和会话级思考强度（D34），因此 V3 纳入 3.6.x；3.7 发布后重验。V2 的范围沿用原证据。
+- 2026-11-25 已用 Kiro 3.6.0 实测 v3 引擎的建会话、恢复和会话级思考强度（D34）。2026-12-01 用 3.7.0 重验：握手、`configOptions`（`effortLevel` 仍为 low/medium/high/xhigh/max）、`session/load` 保留强度、私有 `_session/steer` 均未变；3.7.0 新增的 `mode`/`autopilot` 等选项本插件不读取。自该日起范围不再设上限。
 
 ## Codex app-server
 

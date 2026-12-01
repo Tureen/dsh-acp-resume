@@ -16,7 +16,7 @@ dsh-acp-resume 是 DeepSeek Harness 的可续聊 ACP 子代理后端:`@deepseek-
 src/
   index.ts       插件入口:Config(全字段见 README「配置」;`roles` 默认 true、`workflow` 默认 false,`roles: false` + `workflow: true` 加载即报错,D33)+ provider 与工具注册；按命令识别 ACP 强度项并校验档位(D40)
   settings-rules.ts D45/D48:共享前置校验文案与后端强度值域/优先级解析。主 Config 的 defaultBackend、roles、workflow、allowChatJobWait、allowUnverifiedBackends、idleTimeoutMs、probeTimeoutMs、backendDefaults 为 volatile。工具注册子作用域独立于 ACP 池。
-  backend-compatibility.ts D31/D51/D52:发布的 CLI 版本范围、自定义 CLI 单行版本解析与 `backendSteerModeFor`(kiro-cli → ext 无版本门、agy ≥1.5.0 → prompt-handoff、其余 unknown)；`pnpm check:compatibility` 校验生成文档
+  backend-compatibility.ts D31/D51/D52:CLI 版本范围(**只有下限、不设上限**——下限是实测版本,用户升级 CLI 不该被标未验证;唯一例外是 Kiro V2 的 2.x 窗口 <2.38.0)、自定义 CLI 单行版本解析与 `backendSteerModeFor`(kiro-cli → ext 无版本门、agy ≥1.5.0 → prompt-handoff、其余 unknown)；`pnpm check:compatibility` 校验生成文档
   backend-status.ts / backend-readiness.ts / backend-verification.ts D31/D41/D43/D52:子作用域在每轮检测读取 volatile 超时预算；区分超时与握手失败；`versionProbeArgv` 对解释器包装后端探 `[interpreter, script, '--version']` 绝不退回裸解释器版本。共享状态、启动版本探测、无会话验证与派工准入；模型与强度的探测报告独立于派工选择
   command-not-found.ts 固定 ENOENT 判断与模型侧行动指引(不回显用户配置)
   failure-class.ts D50:宿主侧失败分类(纯函数;`quota` 与 `upstream-unavailable`——后者只认实发 `-32603`+`start turn:` 与预留结构化 `data`,不写泛化 503 正则;不回显原文)
@@ -103,7 +103,7 @@ pnpm test        # vitest run;pnpm 依赖预检失败时直接 ./node_modules/.b
 
 ### 期望测试基线
 
-- 全绿时的期望回归面为各套件用例之和，当前 802 例：官方协议面 `subagent-acp.spec.ts` 68(含恢复的 24 例 D8 豁免)+ `connection.spec.ts` 64 + `connection-codex.spec.ts` 40 + `pool.spec.ts` 101 + `tools.spec.ts` 61 + `jobs.spec.ts` 12 + `panel.spec.ts` 33 + `client.spec.tsx` 157 + `steer.spec.ts` 7 + `engine.spec.ts` 22 + `turn-log.spec.ts` 18 + `job-wait-gate.spec.ts` 15 + `team.spec.ts` 25 + `team-prompt.spec.ts` 6 + `dispatcher-preset.spec.ts` 17 + `skill-docs.spec.ts` 5 + `workflow.spec.ts` 20 + `usage.spec.ts` 8 + `workflow-log.spec.ts` 8 + `backend-verification.spec.ts` 28 + `backend-compatibility.spec.ts` 32 + `live-settings.spec.ts` 17 + `profile-settings.spec.tsx` 5 + `panel-time.spec.ts` 7 + `panel-chrome.spec.tsx` 7 + `live-buffer.spec.ts` 3 + `live-gateway.spec.ts` 2 + `live-gateway-consumer.spec.ts` 2 + `team-view.spec.ts` 6 + `failure-class.spec.ts` 6;新套件落地时在此登记。
+- 全绿时的期望回归面为各套件用例之和，当前 803 例：官方协议面 `subagent-acp.spec.ts` 68(含恢复的 24 例 D8 豁免)+ `connection.spec.ts` 64 + `connection-codex.spec.ts` 40 + `pool.spec.ts` 101 + `tools.spec.ts` 61 + `jobs.spec.ts` 12 + `panel.spec.ts` 33 + `client.spec.tsx` 157 + `steer.spec.ts` 7 + `engine.spec.ts` 22 + `turn-log.spec.ts` 18 + `job-wait-gate.spec.ts` 15 + `team.spec.ts` 25 + `team-prompt.spec.ts` 6 + `dispatcher-preset.spec.ts` 17 + `skill-docs.spec.ts` 5 + `workflow.spec.ts` 20 + `usage.spec.ts` 8 + `workflow-log.spec.ts` 8 + `backend-verification.spec.ts` 28 + `backend-compatibility.spec.ts` 33 + `live-settings.spec.ts` 17 + `profile-settings.spec.tsx` 5 + `panel-time.spec.ts` 7 + `panel-chrome.spec.tsx` 7 + `live-buffer.spec.ts` 3 + `live-gateway.spec.ts` 2 + `live-gateway-consumer.spec.ts` 2 + `team-view.spec.ts` 6 + `failure-class.spec.ts` 6;新套件落地时在此登记。
 
 
 

@@ -6,26 +6,37 @@
  * @module dsh-acp-resume/backend-compatibility
  */
 
-/** Backend families whose upstream stable releases have a supported range. */
+/**
+ * Backend families whose upstream stable releases have a supported range.
+ */
 export type KnownBackendKind = 'kiro-v2' | 'kiro-v3' | 'codex' | 'agy'
 
-type VersionInterval = readonly [minInclusive: string, maxExclusive: string]
+/**
+ * Half-open version interval. `maxExclusive` is `undefined` for an open-ended
+ * range: the CLI is admitted from `minInclusive` onward with no upper bound.
+ * The bound is evidence about the *lower* end only — "verified from this
+ * release" — never a claim that the next release breaks. A user who upgrades a
+ * CLI must not be flagged unverified just because nobody re-ran the probe yet.
+ */
+type VersionInterval = readonly [minInclusive: string, maxExclusive?: string]
 
-// End at the next unverified minor line, not at the last reviewed patch.
-const KIRO_2_X = ['2.36.0', '2.38.0'] as const
-// Kiro V3 3.6.0 was verified in D34 (2026-11-25). Admit the 3.6 line; reverify before admitting 3.7.
+// V2 is a different engine line: it ends where 2.38 begins, and only the 2.36–2.38 window ever shipped it.
+const KIRO_V2_2_X: VersionInterval = ['2.36.0', '2.38.0']
+// Every other line is open-ended. Lower bounds are the releases actually verified:
+// kiro-cli 3.6.0 (D34, 2026-11-25; 3.7.0 re-probed 2026-12-01 — handshake, configOptions, `_session/steer` unchanged),
+// codex 0.154.0 (D25), agy 1.5.4 (D40).
 const RELEASES = {
-  'kiro-v2': [KIRO_2_X, ['3.0.0', '3.6.0']],
-  'kiro-v3': [KIRO_2_X, ['3.0.0', '3.7.0']],
-  codex: [['0.154.0', '0.172.0']],
-  agy: [['1.5.4', '1.6.0']],
+  'kiro-v2': [KIRO_V2_2_X, ['3.0.0']],
+  'kiro-v3': [KIRO_V2_2_X, ['3.0.0']],
+  codex: [['0.154.0']],
+  agy: [['1.5.4']],
 } as const satisfies Readonly<Record<KnownBackendKind, readonly VersionInterval[]>>
 
 export const KNOWN_BACKEND_KINDS: readonly KnownBackendKind[] = Object.freeze(Object.keys(RELEASES) as KnownBackendKind[])
 
 /** Keep the publisher's documented and the runtime's accepted bounds identical. */
 export function backendSupportRange(kind: KnownBackendKind): string {
-  return (RELEASES[kind] as readonly VersionInterval[]).map(([min, max]) => `>=${min} <${max}`).join(' || ')
+  return (RELEASES[kind] as readonly VersionInterval[]).map(([min, max]) => (max === undefined ? `>=${min}` : `>=${min} <${max}`)).join(' || ')
 }
 
 const NUMERIC = '(?:0|[1-9][0-9]*)'
@@ -77,12 +88,13 @@ function compareReleases(left: string, right: string): number {
   return 0
 }
 
-/** Check a stable release against the documented half-open intervals. */
+/** Check a stable release against the documented half-open intervals. An open-ended interval only tests its lower bound. */
 export function backendCompatibility(kind: KnownBackendKind, version: string): { readonly supported: boolean; readonly range: string } {
   const intervals: readonly VersionInterval[] = RELEASES[kind]
   const release = RELEASE.exec(version)?.[1]
   return {
-    supported: release !== undefined && intervals.some(([min, max]) => compareReleases(release, min) >= 0 && compareReleases(release, max) < 0),
+    supported: release !== undefined && intervals.some(([min, max]) =>
+      compareReleases(release, min) >= 0 && (max === undefined || compareReleases(release, max) < 0)),
     range: backendSupportRange(kind),
   }
 }
