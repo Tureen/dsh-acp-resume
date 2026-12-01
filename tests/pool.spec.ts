@@ -1326,6 +1326,104 @@ describe('AcpSessionPool turn log (D18)', () => {
     expect(logLines(first.registryPath, chat.chatId).map(l => [l.seq, l.message])).toEqual([[1, 'one'], [2, 'two']])
   })
 
+  describe('remote session delete (D54)', () => {
+    const tableIds = (dir: string): string[] => {
+      const file = join(dir, 's.json')
+      return existsSync(file) ? Object.keys(JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>) : []
+    }
+    const remoteSetup = () => {
+      const dir = tempDir('acp-resume-remote-del-')
+      const delFile = join(dir, 'del')
+      const { env, dir: storeDir } = storeEnv('acp-resume-remote-del-store-', { MOCK_DELETE_FILE: delFile })
+      const made = makePool({ env })
+      return { ...made, dir, delFile, storeDir }
+    }
+
+    it('releases the process first, then deletes the remote session, then drops every local record', async () => {
+      const { pool, registryPath, delFile, storeDir } = remoteSetup()
+      const chat = await pool.start(process.cwd())
+      expect(tableIds(storeDir)).toContain(chat.remoteSessionId)
+      await pool.send(chat.chatId, 'one turn')
+      expect(existsSync(logFile(registryPath, chat.chatId))).toBe(true)
+      expect(await pool.remove(chat.chatId, { remote: true })).toEqual({ remote: 'deleted' })
+      // Remote gone, local gone: table, registry, log, memory.
+      expect(tableIds(storeDir)).not.toContain(chat.remoteSessionId)
+      expect(registryRow(registryPath, chat.chatId)).toBeUndefined()
+      expect(existsSync(logFile(registryPath, chat.chatId))).toBe(false)
+      expect(pool.chatInfo(chat.chatId)).toBeUndefined()
+      expect(readFileSync(delFile, 'utf8')).toBe(`delete ${chat.remoteSessionId}\n`)
+    })
+
+    it('keeps every local record when the remote delete fails, and does not echo the agent error text', async () => {
+      const { env, dir: storeDir } = storeEnv('acp-resume-remote-fail-', { MOCK_DELETE_FAIL: '1' })
+      const { pool, registryPath } = makePool({ env })
+      const chat = await pool.start(process.cwd())
+      await pool.send(chat.chatId, 'one turn')
+      const error = await pool.remove(chat.chatId, { remote: true }).catch((e: Error) => e)
+      expect(error).toBeInstanceOf(Error)
+      expect(String((error as Error).message)).not.toContain('SECRET_MARKER_DO_NOT_ECHO')
+      expect(String((error as Error).message)).toMatch(/acp-resume:/)
+      expect(registryRow(registryPath, chat.chatId)).toBeDefined()
+      expect(existsSync(logFile(registryPath, chat.chatId))).toBe(true)
+      expect(tableIds(storeDir)).toContain(chat.remoteSessionId)
+      // The process was released by the attempt (step 1) but the chat can still reconnect: D6 kept the binding.
+      expect(pool.chatInfo(chat.chatId)).toMatchObject({ chatId: chat.chatId, remoteSessionId: chat.remoteSessionId })
+    })
+
+    it('refuses, removing nothing, when the backend did not declare session/delete', async () => {
+      const { env } = storeEnv('acp-resume-remote-nodelete-', { MOCK_NO_SESSION_DELETE: '1' })
+      const { pool, registryPath } = makePool({ env })
+      const chat = await pool.start(process.cwd())
+      await expect(pool.remove(chat.chatId, { remote: true })).rejects.toThrow(/does not support deleting remote sessions/)
+      expect(registryRow(registryPath, chat.chatId)).toBeDefined()
+      expect(pool.chatInfo(chat.chatId)).toBeDefined()
+    })
+
+    it('reports already-gone and still drops the local record when the remote session is missing', async () => {
+      const { pool, registryPath, storeDir } = remoteSetup()
+      const chat = await pool.start(process.cwd())
+      // Another client removed it: edit the store out from under us.
+      const file = join(storeDir, 's.json')
+      writeFileSync(file, JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>).filter(([id]) => id !== chat.remoteSessionId))))
+      expect(await pool.remove(chat.chatId, { remote: true })).toEqual({ remote: 'already-gone' })
+      expect(registryRow(registryPath, chat.chatId)).toBeUndefined()
+    })
+
+    it('cooperatively cancels an in-flight turn before deleting the remote session', async () => {
+      const holdDir = tempDir('acp-resume-remote-inflight-')
+      const hold = join(holdDir, 'hold')
+      writeFileSync(hold, 'holding')
+      const { env, dir: storeDir } = storeEnv('acp-resume-remote-inflight-store-', { MOCK_DELETE_FILE: join(holdDir, 'del'), MOCK_PROMPT_HOLD: hold })
+      const { pool, registryPath } = makePool({ env })
+      const chat = await pool.start(process.cwd())
+      const sending = pool.send(chat.chatId, 'long').catch(() => 'settled')
+      await new Promise(resolve => setTimeout(resolve, 300))
+      expect(await pool.remove(chat.chatId, { remote: true })).toEqual({ remote: 'deleted' })
+      rmSync(hold)
+      await sending
+      expect(tableIds(storeDir)).not.toContain(chat.remoteSessionId)
+      expect(registryRow(registryPath, chat.chatId)).toBeUndefined()
+    })
+
+    it('projects remoteDelete from the live connection and from the per-backend memory after release; never persisted', async () => {
+      const { pool, registryPath } = makePool()
+      const chat = await pool.start(process.cwd())
+      expect(pool.chatInfo(chat.chatId)?.remoteDelete).toBe('supported')
+      await pool.close(chat.chatId)
+      expect(pool.chatInfo(chat.chatId)?.remoteDelete).toBe('supported')
+      // The capability is memory only: the persisted row never carries it (D6).
+      const row = registryRow(registryPath, chat.chatId) as Record<string, unknown>
+      expect(row).not.toHaveProperty('remoteDelete')
+    })
+
+    it('does not offer remoteDelete for a backend that never declared it', async () => {
+      const { env } = storeEnv('acp-resume-remote-nodelete-proj-', { MOCK_NO_SESSION_DELETE: '1' })
+      const { pool } = makePool({ env })
+      const chat = await pool.start(process.cwd())
+      expect(pool.chatInfo(chat.chatId)).not.toHaveProperty('remoteDelete')
+    })
+  })
+
   it('remove deletes the chat\'s log and only that one; the other chat keeps its entries', async () => {
     const { pool, registryPath } = makePool()
     const kept = await pool.start(process.cwd())

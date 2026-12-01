@@ -169,6 +169,8 @@ export interface AcpConnection {
   readonly settingsReport?: ReportedSettings & { readonly at: number }
   /** Configured steer transport for this live connection, when explicitly known (D51). */
   readonly steerMode?: AcpSteerMode
+  /** Present only when the agent declared `session/delete` at handshake (D54); absent means not supported. */
+  readonly remoteDelete?: 'supported'
   /**
    * Run one prompt turn to its terminal. Never rejects on a child-level
    * failure: a cancelled turn settles `aborted`, a remote failure settles
@@ -213,6 +215,37 @@ export type OpenAcpMode =
 
 /** The readiness check stops after initialize; it cannot allocate a session. */
 export type AcpOpenMode = OpenAcpMode | { readonly mode: 'probe' }
+
+/**
+ * Session-management capabilities an agent declared at handshake (D54). Both are optional:
+ * an agent without `delete` (agy, older kiro-cli) simply reports none.
+ */
+export interface AcpSessionManagement {
+  readonly list: boolean
+  readonly delete: boolean
+}
+
+/**
+ * An admin connection (D54) stops after `initialize` and only exposes session management:
+ * `session/list` and `session/delete`. It owns no prompt and allocates no session, so it can be
+ * opened for a chat whose process was already released.
+ */
+export interface AcpAdminConnection {
+  readonly capabilities: AcpSessionManagement
+  listSessions(cwd: string, cursor?: string): Promise<{ readonly sessions: readonly { readonly sessionId: string }[]; readonly nextCursor?: string }>
+  deleteSession(sessionId: string): Promise<void>
+  dispose(): Promise<void>
+}
+
+/** One remote session as `session/list` returns it; only the id is needed here. */
+interface ListedSession { readonly sessionId?: unknown }
+
+const hasOwn = (value: unknown, key: string): boolean => typeof value === 'object' && value !== null && key in value
+const readSessionManagement = (init: unknown): AcpSessionManagement => {
+  const caps = Reflect.get(init as object, 'agentCapabilities')
+  const session = Reflect.get(caps as object, 'sessionCapabilities')
+  return { list: hasOwn(session, 'list'), delete: hasOwn(session, 'delete') }
+}
 
 /** Update kinds whose ACP `content` is ONE block; vendors that send an array of blocks get one message per block. */
 const CHUNK_UPDATE = /^[a-z]+_(?:message|thought)_chunk$/
@@ -618,6 +651,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
   let activePermissionResolver: PermissionRequestResolver | undefined
   let activePermissionSignal: AbortSignal | undefined
   let remoteSessionId: string | undefined
+  let remoteDelete: 'supported' | undefined
   let settingsReport: AcpConnection['settingsReport']
   let sessionChoices: SessionChoices | undefined
   let onChoices: (() => void) | undefined
@@ -709,6 +743,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
           protocolVersion: PROTOCOL_VERSION,
           clientCapabilities: {},
         })
+        remoteDelete = readSessionManagement(init).delete ? 'supported' : undefined
         if (open.mode === 'probe') {
           remoteSessionId = ''
           return
@@ -860,6 +895,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
     id,
     remoteSessionId: sessionId,
     ...(spec.steerMode === undefined ? {} : { steerMode: spec.steerMode }),
+    ...(remoteDelete === undefined ? {} : { remoteDelete }),
     get sessionChoices() { return sessionChoices },
     async setSelection(field, value) {
       const previous = sessionChoices
@@ -1114,5 +1150,71 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
         promptSignal.removeEventListener('abort', onTurnAbort)
       }
     },
+  }
+}
+
+/**
+ * Open an admin connection for session management only (D54): spawn, `initialize`, expose
+ * `session/list` and `session/delete` for as long as the caller keeps the handle, then dispose.
+ * It never allocates a session and never prompts, so it is safe for a chat whose process was
+ * already released. The caller bounds the whole lifetime through `signal`.
+ * @param spec - the backend's spawn spec (command, args, env, cwd, dispose grace).
+ * @param signal - aborts the handshake or an in-flight admin request and tears the child down.
+ */
+export async function openAcpAdmin(spec: AcpSessionSpec, signal?: AbortSignal): Promise<AcpAdminConnection> {
+  if (signal?.aborted) throw new Error('admin request was aborted before the ACP child started')
+  let child: SubprocessHandle
+  try {
+    child = spec.spawn({
+      argv: [spec.command, ...spec.args],
+      cwd: spec.cwd,
+      stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
+      graceMs: spec.disposeGraceMs,
+      env: spec.env,
+    })
+  } catch (error: unknown) {
+    try { spec.onError?.(toError(error), 'error') } catch { /* sink cannot replace the failure */ }
+    throw connectionError({ stage: 'initialize', category: 'process-start' }, error)
+  }
+  child.stderr?.resume()
+  if (child.stdin === undefined || child.stdout === undefined) {
+    await disposeAcpChild(child, spec.disposeEofGraceMs).catch(() => {})
+    throw connectionError({ stage: 'initialize', category: 'process-start' }, new Error('subprocess implementation dropped a piped protocol stream'))
+  }
+  const clientApp = createAcpClientApp({ name: 'dsh-acp-resume' })
+  const connection = clientApp.connect(ndJsonStream(
+    NodeWritable.toWeb(child.stdin) as WritableStream<Uint8Array>,
+    normalizeAcpInbound(NodeReadable.toWeb(child.stdout) as ReadableStream<Uint8Array>),
+  ))
+  const agent = connection.agent
+  let processDisposal: Promise<void> | undefined
+  const dispose = (): Promise<void> => (processDisposal ??= disposeAcpChild(child, spec.disposeEofGraceMs).catch((error: unknown) => {
+    try { spec.onError?.(toError(error), 'error') } catch { /* sink cannot replace the failure */ }
+    throw new Error(`acp-resume: ${failureDiagnostic({ stage: 'teardown', category: 'process-exit' })}`, { cause: error })
+  }))
+  const onAbort = (): void => { void dispose() }
+  signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    const init = await agent.request(methods.agent.initialize, { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
+    const capabilities = readSessionManagement(init)
+    return {
+      capabilities,
+      async listSessions(cwd: string, cursor?: string) {
+        if (!capabilities.list) throw new Error('acp-resume: this backend does not support session/list')
+        const reply = await agent.request(methods.agent.session.list, { cwd, ...(cursor === undefined ? {} : { cursor }) }) as { sessions?: unknown; nextCursor?: unknown }
+        const sessions = Array.isArray(reply.sessions) ? (reply.sessions as ListedSession[]).filter(row => typeof row.sessionId === 'string').map(row => ({ sessionId: row.sessionId as string })) : []
+        return { sessions, ...(typeof reply.nextCursor === 'string' ? { nextCursor: reply.nextCursor } : {}) }
+      },
+      async deleteSession(sessionId: string) {
+        if (!capabilities.delete) throw new Error('acp-resume: this backend does not support session/delete')
+        await agent.request(methods.agent.session.delete, { sessionId })
+      },
+      dispose,
+    }
+  } catch (error: unknown) {
+    await dispose().catch(() => {})
+    signal?.removeEventListener('abort', onAbort)
+    if (error instanceof AcpConnectionError) throw error
+    throw connectionError({ stage: 'initialize', category: 'transport' }, error)
   }
 }

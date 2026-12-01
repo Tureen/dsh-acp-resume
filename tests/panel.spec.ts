@@ -334,7 +334,8 @@ describe('AcpResumePanelService', () => {
     const { panel } = await mountPanel(pool)
     const kept = await pool.start(process.cwd(), undefined, { ownerSessionId: 'owner' })
     const dropped = await pool.start(process.cwd(), undefined, { ownerSessionId: 'owner' })
-    await expect(panel.purge(dropped.chatId, 'owner')).resolves.toBeNull()
+    // Without the third argument the result carries no remote outcome (D54); older callers see exactly this.
+    await expect(panel.purge(dropped.chatId, 'owner')).resolves.toEqual({})
     expect(panel.list().map(c => c.chatId)).toEqual([kept.chatId])
     expect(registryChatIds(registryPath)).toEqual([kept.chatId])
     expect(pool.knows(dropped.chatId)).toBe(false)

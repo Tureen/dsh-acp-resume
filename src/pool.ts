@@ -46,7 +46,7 @@ import type { BackendReport } from './backend-status.js'
 import { LiveBuffer, type LiveSubscription } from './live-buffer.js'
 import type { ChatOptions, SessionChoices } from './chat-options.js'
 import type { AcpConnection, AcpSessionSpec, AcpSteerMode, AcpSteerResult, OpenAcpMode } from './connection.js'
-import { AcpConnectionError, isLoadSessionMissing, openAcpConnection } from './connection.js'
+import { AcpConnectionError, isLoadSessionMissing, openAcpAdmin, openAcpConnection } from './connection.js'
 import { openCodexConnection } from './connection-codex.js'
 import { assertUsableCwd } from '@deepseek-ai/dsh-subagent'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
@@ -146,6 +146,8 @@ export interface PooledChatInfo {
   readonly fallbackNotice?: string
   /** Known mid-turn steer capability derived from connection config / memory cache, never persisted (D51). */
   readonly steer: SteerSupport
+  /** Present only when the backend declared `session/delete` (D54); absent means the menu item stays hidden. */
+  readonly remoteDelete?: 'supported'
 }
 
 /** Mid-turn steer availability reported by list tools (D51). */
@@ -393,6 +395,12 @@ function roleKey(role: string, ownerSessionId: string): string {
   return `${ownerSessionId}\u0000${role}`
 }
 
+/** Internal: a refusal the caller chose (capability missing), reported with its own fixed text rather than a transport category. */
+class RemoteDeleteRefused extends Error {}
+
+/** Whole-of-life budget for the D54 admin connection: handshake, one list, one delete, teardown (D43 uses 5 s for ACP probes). */
+const ADMIN_TIMEOUT_MS = 5_000
+
 const BUSY_TURN_GUIDANCE = 'Retry after the current turn finishes. For a background job, wait_agent can wait for the completion notice or user input if available.'
 /** Appended when the caller clearly meant to inject into the running turn rather than start a new one (D51). */
 const IN_FLIGHT_STEER_HINT = 'To add an instruction to the running turn now, use the steer tool instead of send.'
@@ -583,6 +591,7 @@ export class AcpSessionPool {
         active: this.live.has(e.chatId),
         lastActive: e.lastActive,
         steer: this.steerSupportFor(e.chatId, backend),
+        ...(this.remoteDeleteFor(e.chatId, backend) === undefined ? {} : { remoteDelete: 'supported' as const }),
       })
     })
   }
@@ -591,6 +600,19 @@ export class AcpSessionPool {
     if (backend === undefined) return undefined
     if (backend.specBase.steerMode !== undefined) return backend.specBase.steerMode
     return backend.steerModeFor?.(this.opts.dispatch?.version?.(backend.name))
+  }
+
+  /** Backends whose latest handshake declared `session/delete` (D54); memory only, refreshed by every live connection. */
+  private readonly backendRemoteDelete = new Set<string>()
+
+  /** Whether this chat's backend can delete its remote session: a live connection's word, else the last one remembered. */
+  private remoteDeleteFor(chatId: string, backend: string): 'supported' | undefined {
+    const chat = this.live.get(chatId)
+    if (chat && !chat.closing && !chat.conn.processSettled) {
+      if (chat.conn.remoteDelete === 'supported') this.backendRemoteDelete.add(backend)
+      else this.backendRemoteDelete.delete(backend)
+    }
+    return this.backendRemoteDelete.has(backend) ? 'supported' : undefined
   }
 
   private steerSupportFor(chatId: string, backend: string): SteerSupport {
@@ -1076,13 +1098,24 @@ export class AcpSessionPool {
    * Release the process AND delete the durable record (cannot reconnect
    * afterwards). If the release fails, the record is kept and the error says so.
    */
-  async remove(chatId: string): Promise<void> {
+  /**
+   * Remove a chat's local record (D54 adds the optional remote step). The order is fixed:
+   * release the process first — a failure there keeps everything — then, when `remote` is set,
+   * delete the remote session through a short-lived admin connection — a failure there also keeps
+   * every local record — and only then drop the registry row, roster entry, memory and logs.
+   * @param chatId - a known chat.
+   * @param options.remote - also delete the remote session; refused, with nothing removed, when the backend did not declare `session/delete`.
+   */
+  async remove(chatId: string, options: { readonly remote?: boolean } = {}): Promise<{ readonly remote?: 'deleted' | 'already-gone' }> {
     try {
       await this.close(chatId)
     } catch (error: unknown) {
       throw new Error(`acp-resume: releasing chat ${chatId} failed; its record is kept: ${toError(error).message}`, { cause: error })
     }
-    const owner = this.registry.get(chatId)?.ownerSessionId
+    const entry = this.registry.get(chatId)
+    let remote: 'deleted' | 'already-gone' | undefined
+    if (options.remote === true && entry !== undefined) remote = await this.deleteRemoteSession(entry)
+    const owner = entry?.ownerSessionId
     this.registry.remove(chatId)
     this.roster.removeChat(chatId)
     this.consecutiveErrorTurns.delete(chatId)
@@ -1090,6 +1123,48 @@ export class AcpSessionPool {
     this.turnLog.remove(chatId)
     // D29: once a session has no chat left, its workflow log has nothing to point to.
     if (owner !== undefined && owner !== '' && !this.registry.all().some(e => e.ownerSessionId === owner)) this.workflowLog.remove(owner)
+    return remote === undefined ? {} : { remote }
+  }
+
+  /**
+   * Delete one chat's remote session through an admin connection (D54). Nothing local is touched
+   * here; the caller decides what to drop after this resolves. Rejections carry only structured
+   * facts — the agent's own error text stays in `onError` (D31).
+   */
+  private async deleteRemoteSession(entry: RegistryEntry): Promise<'deleted' | 'already-gone'> {
+    const name = entry.backend ?? DEFAULT_BACKEND
+    const backend = this.backends.get(name)
+    if (backend === undefined) throw new Error(`acp-resume: backend ${name} is not configured; the local record is kept`)
+    // Codex speaks app-server, not ACP; there is no admin handshake to open. (Its thread/delete lands with D53.)
+    if (backend.protocol === 'codex') throw new Error(`acp-resume: backend ${name} does not support deleting remote sessions through ACP; the local record is kept`)
+    const base = backend.specBase
+    const spec: AcpSessionSpec = {
+      ...base,
+      args: [...base.args],
+      cwd: entry.cwd,
+      // The admin connection prompts nothing; it must never be able to reach a tool.
+      permission: 'reject',
+      onError: (error: Error) => { base.onError?.(error, 'error') },
+    }
+    // Every failure below reaches the caller as a fixed, structured line; the agent's own error
+    // text goes to `onError` only (D31). Nothing local is touched on any of these paths.
+    try {
+      const admin = await openAcpAdmin(spec, AbortSignal.timeout(ADMIN_TIMEOUT_MS))
+      try {
+        if (!admin.capabilities.delete) throw new RemoteDeleteRefused(`backend ${name} does not support deleting remote sessions`)
+        const present = admin.capabilities.list
+          && (await admin.listSessions(entry.cwd)).sessions.some(row => row.sessionId === entry.remoteSessionId)
+        if (!present) return 'already-gone'
+        await admin.deleteSession(entry.remoteSessionId)
+        return 'deleted'
+      } finally {
+        await admin.dispose().catch(() => {})
+      }
+    } catch (error: unknown) {
+      if (error instanceof RemoteDeleteRefused) throw new Error(`acp-resume: ${error.message}; the local record is kept`, { cause: error })
+      const category = error instanceof AcpConnectionError ? error.category : 'transport'
+      throw new Error(`acp-resume: deleting the remote session for chat ${entry.chatId} failed (stage: remote-delete; category: ${category}); the local record is kept`, { cause: error })
+    }
   }
 
   // ---- D29 workflows ----------------------------------------------------

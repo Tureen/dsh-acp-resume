@@ -156,6 +156,7 @@ const TEXT = echoEnvName !== undefined
   : process.env.MOCK_TEXT ?? 'mock child answer'
 const ECHO_CWD = process.env.MOCK_ECHO_CWD === '1'
 const ECHO_ARGV = process.env.MOCK_ECHO_ARGV === '1'
+const DELETE_FILE = process.env.MOCK_DELETE_FILE
 const STEER_FILE = process.env.MOCK_STEER_FILE
 const NO_STEER = process.env.MOCK_NO_STEER === '1'
 const STEER_MODE = process.env.MOCK_STEER_MODE
@@ -247,9 +248,24 @@ function makeAgent() {
         agentCapabilities: {
           ...(NO_LOAD_CAPABILITY ? {} : { loadSession: true }),
           promptCapabilities: { image: false, audio: false, embeddedContext: false },
+          // D54: session management. `MOCK_NO_SESSION_DELETE=1` drops delete (agy-like).
+          sessionCapabilities: { list: {}, ...(process.env.MOCK_NO_SESSION_DELETE === '1' ? {} : { delete: {} }) },
         },
         authMethods: [],
       })
+    },
+    // D54 session management (the SDK routes these only when the implementation defines them).
+    // `MOCK_DELETE_FAIL=1` makes delete fail with an injected marker the host must not echo (D31).
+    async listSessions(params: { cwd?: string }): Promise<{ sessions: { sessionId: string; cwd: string }[] }> {
+      const rows = [...sessions.entries()].filter(([, row]) => params.cwd === undefined || row.cwd === params.cwd).map(([sessionId, row]) => ({ sessionId, cwd: row.cwd }))
+      return { sessions: rows }
+    },
+    async deleteSession(params: { sessionId: string }): Promise<Record<string, never>> {
+      if (process.env.MOCK_DELETE_FAIL === '1') throw new RequestError(-32603, 'mock remote delete failed SECRET_MARKER_DO_NOT_ECHO')
+      if (DELETE_FILE !== undefined) appendFileSync(DELETE_FILE, `delete ${params.sessionId}\n`)
+      sessions.delete(params.sessionId)
+      saveTable(sessions)
+      return {}
     },
     async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
       if (process.env.MOCK_AUTH_REQUIRED === '1') throw RequestError.authRequired()
@@ -570,6 +586,7 @@ if (!NO_STEER) {
       return Promise.resolve({ queued: true, messageId: 'steer-test' })
     },
   )
+
 }
 agentApp
   .onRequest(methods.agent.initialize, ({ params }) => implementation.initialize(params))
@@ -581,6 +598,8 @@ agentApp
   .onRequest(methods.agent.session.load, ({ params, client }) => implementation.loadSession(params, client))
   .onRequest(methods.agent.session.prompt, ({ params, client }) => implementation.prompt(params, client))
   .onNotification(methods.agent.session.cancel, ({ params }) => implementation.cancel(params))
+  .onRequest(methods.agent.session.list, ({ params }) => implementation.listSessions(params as { cwd?: string }))
+  .onRequest(methods.agent.session.delete, async ({ params }) => (await implementation.deleteSession(params as { sessionId: string })) ?? {})
   .connect(ndJsonStream(
     Writable.toWeb(process.stdout) as WritableStream<Uint8Array>,
     Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>,

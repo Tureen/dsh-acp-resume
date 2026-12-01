@@ -243,11 +243,14 @@ export class AcpResumePanelService extends TypertRemoteService {
     return null
   }
 
-  /** Release the chat's process and delete its record; it cannot reconnect afterwards. */
+  /**
+   * Release the chat's process and delete its record; it cannot reconnect afterwards.
+   * With `remote` (D54) the remote session is deleted too; a failure there keeps every local record.
+   * Older callers omit the third argument and get the original behaviour.
+   */
   @Remote
-  async purge(chatId: string, sessionId?: string): Promise<null> {
-    await this.pool.remove(this.ownedChat(chatId, sessionId))
-    return null
+  async purge(chatId: string, sessionId?: string, remote?: boolean): Promise<{ readonly remote?: 'deleted' | 'already-gone' }> {
+    return await this.pool.remove(this.ownedChat(chatId, sessionId), remote === true ? { remote: true } : {})
   }
 
   /**
