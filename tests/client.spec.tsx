@@ -3193,6 +3193,20 @@ describe('TeamSection & mutual exclusion (D47 Step 5)', () => {
     expect(info.openResource).not.toHaveBeenCalled()
   })
 
+  it('tells the user when an idle role card is shadowed by a same-labelled standalone chat, instead of two silent same-named cards (D54)', () => {
+    const snapshot = { ...ready([
+      chat({ chatId: 'chat-bound', role: 'reviewer', label: 'reviewer' }),
+      // Dispatched with the role's NAME as a plain label — no roster binding, so it is a standalone chat.
+      chat({ chatId: 'chat-shadow', label: 'impl-storage', active: true, inFlight: { chatId: 'chat-shadow', message: 'go', startedAt: NOW } }),
+    ]), teamRoles: ['reviewer', 'impl-storage'] as const }
+    const { container } = render(<ChatsPanel {...props(snapshot)} />)
+    const card = container.querySelector('[data-team-role="impl-storage"]') as HTMLElement
+    expect(card.getAttribute('data-team-shadowed')).toBe('')
+    expect(card.querySelector('[data-team-hint]')?.textContent).toBe('角色未派工——下方有一个同名的普通会话,它不是团队成员;要派工请用 send 的 role 参数')
+    // The bound role card keeps the ordinary copy.
+    expect(container.querySelector('[data-team-role="reviewer"] [data-team-hint]')?.textContent).not.toBe('角色未派工——下方有一个同名的普通会话,它不是团队成员;要派工请用 send 的 role 参数')
+  })
+
   it('opens detail when clicking a team card and executes release/delete from its ⋯ menu without opening detail', async () => {
     const info = tabInfo()
     const p = props(ready([chat({ chatId: 'chat-role-click', role: 'coder', active: true })]), { useTabInfo: info.hook })

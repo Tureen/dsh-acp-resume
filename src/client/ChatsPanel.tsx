@@ -815,6 +815,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
       onRelease={releaseChat}
       onDelete={deleteChat}
       onDeleteRemote={deleteChatRemote}
+      standaloneChats={[...activeChats, ...releasedChats]}
       t={t}
     />
   )

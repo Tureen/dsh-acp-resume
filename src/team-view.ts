@@ -61,6 +61,8 @@ export interface TeamChatLike {
   readonly lastActive: number
   readonly ownerSessionId?: string
   readonly role?: string
+  /** Display name; matched against a defined role's name to spot a chat started with the role's name as a mere label (D54). */
+  readonly label?: string
   readonly attention?: 'error' | 'warning'
   readonly inFlight?: { readonly chatId: string; readonly message: string; readonly startedAt: number }
   readonly latestTurn?: LatestTurnSummary
@@ -229,7 +231,7 @@ export function definedRoleNames(roles: readonly { readonly name: string }[] | u
 /** One entry rendered in TeamSection: either a roster-bound chat or an unprovisioned defined role (D47). */
 export type TeamSectionEntry<T extends TeamChatLike = TeamChatLike> =
   | { readonly kind: 'chat'; readonly role: string; readonly state: TeamCardState; readonly chat: T }
-  | { readonly kind: 'unprovisioned'; readonly role: string; readonly state: 'idle' }
+  | { readonly kind: 'unprovisioned'; readonly role: string; readonly state: 'idle'; readonly shadowedBy?: 'standalone-label' }
 
 /** Three-state view model for TeamSection (D47 2026-11-27 revision). */
 export type TeamSectionView<T extends TeamChatLike = TeamChatLike> =
@@ -254,6 +256,7 @@ export function buildTeamSectionView<T extends TeamChatLike>(
   teamChats: readonly T[],
   definedRoles: readonly string[] | undefined,
   rolesEnabled = true,
+  standaloneChats: readonly T[] = [],
 ): TeamSectionView<T> {
   if (!rolesEnabled) return { mode: 'hidden', entries: [] }
   const provisioned = new Set<string>()
@@ -263,12 +266,17 @@ export function buildTeamSectionView<T extends TeamChatLike>(
     if (role !== '') provisioned.add(role)
     entries.push({ kind: 'chat', role: role || chat.chatId, state: teamCardState(chat), chat })
   }
+  // A standalone chat whose label merely spells a defined role's name is not a team member (no roster
+  // binding). The role card stays idle; it says so, because two same-named cards otherwise read as a bug.
+  const shadowedLabels = new Set(standaloneChats.map(chat => chat.label?.trim() ?? '').filter(label => label !== ''))
   const seenDefined = new Set<string>()
   for (const raw of definedRoles ?? []) {
     const role = raw.trim()
     if (role === '' || provisioned.has(role) || seenDefined.has(role)) continue
     seenDefined.add(role)
-    entries.push({ kind: 'unprovisioned', role, state: 'idle' })
+    entries.push(shadowedLabels.has(role)
+      ? { kind: 'unprovisioned', role, state: 'idle', shadowedBy: 'standalone-label' }
+      : { kind: 'unprovisioned', role, state: 'idle' })
   }
   if (entries.length === 0) return { mode: 'unconfigured', entries: [] }
   return { mode: 'roles', entries }

@@ -10,7 +10,7 @@
       },
       "label": {
         "type": "string",
-        "description": "Optional short name for the chat (at most 80 characters), shown by acp_chat_list so you can tell chats apart later."
+        "description": "Optional short name for the chat (at most 80 characters), shown by acp_chat_list so you can tell chats apart later. A label is only a display name: it does not bind a team role. To dispatch a role defined in the workspace, pass role to acp_chat_send instead of starting a labelled chat here."
       }
     },
     "required": [

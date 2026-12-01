@@ -44,6 +44,8 @@ export interface TeamSectionProps {
   readonly definedRoles?: readonly string[]
   /** Connection-level `roles` switch (D33); false hides the section. */
   readonly rolesEnabled?: boolean
+  /** Standalone chats of the same owner (D54): lets an idle role card say when a same-labelled chat exists outside the team. */
+  readonly standaloneChats?: readonly PanelChat[]
   readonly settings?: ChatsPanelInjected['settings']
   readonly now: number
   readonly pending: ReadonlySet<string>
@@ -242,10 +244,10 @@ function TeamRoleCard({ chat, settings, now, pending, onOpen, onRelease, onDelet
 }
 
 /** Memory-only idle card for a defined workspace role that has not been dispatched yet (D47 2026-11-27). */
-function UnprovisionedRoleCard({ role, t }: { readonly role: string; readonly t: PanelTranslate }): ReactNode {
-  const hint = t('teamUnprovisionedHint')
+function UnprovisionedRoleCard({ role, shadowed, t }: { readonly role: string; readonly shadowed: boolean; readonly t: PanelTranslate }): ReactNode {
+  const hint = shadowed ? t('teamShadowedHint') : t('teamUnprovisionedHint')
   return (
-    <li style={styles.item} data-team-role={role} data-team-state="idle" data-team-unprovisioned="" title={`${role}\n${hint}`}>
+    <li style={styles.item} data-team-role={role} data-team-state="idle" data-team-unprovisioned="" {...(shadowed ? { 'data-team-shadowed': '' } : {})} title={`${role}\n${hint}`}>
       <PanelCard rail="none" style={styles.unprovisionedCard}>
         <div style={styles.head}>
           <span data-dot="idle" style={styles.dot}>
@@ -267,6 +269,7 @@ function UnprovisionedRoleCard({ role, t }: { readonly role: string; readonly t:
 export function TeamSection({
   chats,
   definedRoles,
+  standaloneChats = [],
   rolesEnabled = true,
   settings,
   now,
@@ -277,7 +280,7 @@ export function TeamSection({
   onDeleteRemote,
   t,
 }: TeamSectionProps): ReactNode {
-  const view = buildTeamSectionView(chats, definedRoles, rolesEnabled)
+  const view = buildTeamSectionView(chats, definedRoles, rolesEnabled, standaloneChats)
   if (view.mode === 'hidden') return null
   if (view.mode === 'unconfigured') {
     const [before, after = ''] = t('teamUnconfiguredHint', { path: '\0' }).split('\0')
@@ -309,7 +312,7 @@ export function TeamSection({
               t={t}
             />
           ) : (
-            <UnprovisionedRoleCard key={`role:${entry.role}`} role={entry.role} t={t} />
+            <UnprovisionedRoleCard key={`role:${entry.role}`} role={entry.role} shadowed={entry.shadowedBy === 'standalone-label'} t={t} />
           )
         ))}
       </ul>

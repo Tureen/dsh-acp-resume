@@ -208,4 +208,23 @@ describe('team-view (D47)', () => {
     expect(buildTeamSectionView([runningCoder], ['coder', 'reviewer'], false)).toEqual({ mode: 'hidden', entries: [] })
     expect(buildTeamSectionView([], [], false)).toEqual({ mode: 'hidden', entries: [] })
   })
+
+  it('flags a defined, unprovisioned role whose name is merely the label of a standalone chat (D54)', () => {
+    const standalone = chat({ chatId: 'chat-standalone', label: 'impl-storage', inFlight: { chatId: 'chat-standalone', message: 'go', startedAt: NOW - 60_000 } })
+    // Without the standalone list the card is a plain idle card.
+    expect(buildTeamSectionView([], ['impl-storage', 'reviewer'], true)).toMatchObject({ mode: 'roles', entries: [
+      { kind: 'unprovisioned', role: 'impl-storage', state: 'idle' },
+      { kind: 'unprovisioned', role: 'reviewer', state: 'idle' },
+    ] })
+    // With it, the same-named role says so; the other role is untouched. A role that IS provisioned is never shadowed.
+    const provisioned = chat({ chatId: 'chat-rev', role: 'reviewer', label: 'reviewer', inFlight: { chatId: 'chat-rev', message: 'review', startedAt: NOW - 30_000 } })
+    const view = buildTeamSectionView([provisioned], ['impl-storage', 'reviewer'], true, [standalone])
+    expect(view.entries).toEqual([
+      { kind: 'chat', role: 'reviewer', state: 'running', chat: provisioned },
+      { kind: 'unprovisioned', role: 'impl-storage', state: 'idle', shadowedBy: 'standalone-label' },
+    ])
+    // Label matching is trimmed and exact, not substring: "impl-storage-2" does not shadow "impl-storage".
+    const other = chat({ chatId: 'chat-other', label: ' impl-storage-2 ' })
+    expect(buildTeamSectionView([], ['impl-storage'], true, [other]).entries[0]).toEqual({ kind: 'unprovisioned', role: 'impl-storage', state: 'idle' })
+  })
 })

@@ -236,8 +236,8 @@ function roleScope(toolPrefix: string): string {
 function roleParameter(toolPrefix: string) {
   return {
     type: 'string',
-    description: 'A role defined in the workspace .agents/acp-team.yml, instead of chatId. The first reference in this session '
-      + 'creates the role\'s chat from its blueprint (and sends its seeding message); later references reuse that chat.' + roleScope(toolPrefix),
+    description: 'A role defined in the workspace .agents/acp-team.yml, instead of chatId. **To give work to a team role, pass this — never start a chat whose label merely spells the role\'s name: a label is not a binding, so such a chat is not a team member and the team panel lists it under other chats while the role stays idle.** '
+      + 'The first reference in this session creates the role\'s chat from its blueprint (and sends its seeding message); later references reuse that chat.' + roleScope(toolPrefix),
   } as const
 }
 
@@ -453,7 +453,7 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
         + `process release, and host restarts; if the agent lost the session, the next ${toolPrefix}send says so.`,
       parameters: {
         cwd: { type: 'string', required: true, description: 'Absolute working directory for the chat session (the agent works here).' },
-        label: { type: 'string', description: `Optional short name for the chat (at most ${LABEL_MAX} characters), shown by ${toolPrefix}list so you can tell chats apart later.` },
+        label: { type: 'string', description: `Optional short name for the chat (at most ${LABEL_MAX} characters), shown by ${toolPrefix}list so you can tell chats apart later. A label is only a display name: it does not bind a team role. To dispatch a role defined in the workspace, pass role to ${toolPrefix}send instead of starting a labelled chat here.` },
       },
       output: {
         schema: { type: 'object', additionalProperties: false, properties: { chatId: { type: 'string', required: true }, remoteSessionId: { type: 'string', required: true } } },
@@ -479,7 +479,7 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
         + `process release, and host restarts; if the agent lost the session, the next ${toolPrefix}send says so.${backendDescription}`,
       parameters: {
         cwd: { type: 'string', required: true, description: 'Absolute working directory for the chat session (the agent works here).' },
-        label: { type: 'string', description: `Optional short name for the chat (at most ${LABEL_MAX} characters), shown by ${toolPrefix}list so you can tell chats apart later.` },
+        label: { type: 'string', description: `Optional short name for the chat (at most ${LABEL_MAX} characters), shown by ${toolPrefix}list so you can tell chats apart later. A label is only a display name: it does not bind a team role. To dispatch a role defined in the workspace, pass role to ${toolPrefix}send instead of starting a labelled chat here.` },
         backend: { type: 'string', ...(exposeBackend && defaultBackend === undefined ? { required: true as const } : {}), description: exposeBackend && defaultBackend === undefined
           ? `Select a ready backend explicitly: ${backends.map(backend => backend.name).join(', ')}`
           : automaticPriority

@@ -307,7 +307,7 @@ describe('chat tools', () => {
     await expect(call('start', { cwd: process.cwd() }, AbortSignal.abort())).rejects.toThrow()
   })
 
-  it('single-backend start tool matches the 0.1.20 fixture byte for byte', () => {
+  it('single-backend start tool matches its fixture byte for byte (shape guard; the fixture is regenerated only on a deliberate copy change, as for the label-is-not-a-role note in 0.8.0)', () => {
     const start = chatStaticTools({} as AcpSessionPool, 'acp_chat_').find(tool => tool.name === 'acp_chat_start') as Definition
     const actual = JSON.stringify({ name: start.name, description: start.description, parameters: start.parameters }, null, 2)
     const fixture = readFileSync(new URL('./fixtures/acp-chat-start-single-backend.json', import.meta.url), 'utf8').trim()
