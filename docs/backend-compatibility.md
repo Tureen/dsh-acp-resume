@@ -24,7 +24,7 @@
 - [3.0.0 发行说明](https://kiro.dev/changelog/cli/3-0/#start-on-v3-by-default)记录 ACP 默认切换到 V3 与 V2 共存；[引擎选择文档](https://kiro.dev/docs/cli/agent-harness/#acp-clients)确认显式指定引擎优先。3.5 系列的核对点见 [3.5.0 发行说明](https://kiro.dev/changelog/cli/3-5/)和 [ACP 参考文档](https://kiro.dev/docs/cli/acp/#default-agent-and-model-on-v3)中写明的 3.5.0 行为。不给 V1 单列支持范围：识别 `v1` 参数的说明不是持久会话协议证据，且 3.0 已退役 Classic 交互界面。
 - [V3 ACP 客户端迁移](https://kiro.dev/docs/cli/v3/acp-migration/)列出 `initialize`、`session/new`、`session/load`、`session/prompt`、`session/cancel`，并区分 V2 的 `session/set_model` 与 V3 的 `session/set_config_option`；两种引擎都协商 ACP v1，不能靠 `protocolVersion` 区分。文档也明确要求按握手能力决定运行期的可选方法，明确指出现在的 V3 ACP 会拒绝 V2 专用启动旗标（含 `--model` 和 `--effort`）。上表针对核心 ACP 的启动、会话和轮次，不承诺任意组合的启动参数、会话选项或私有 `_session/steer`；本文档不改变用户 wrapper 的参数处理。
 
-- 2026-11-25 已用 Kiro 3.6.0 实测 v3 引擎的建会话、恢复和会话级思考强度（D34）。2026-12-01 用 3.7.0 重验：握手、`configOptions`（`effortLevel` 仍为 low/medium/high/xhigh/max）、`session/load` 保留强度、私有 `_session/steer` 均未变；3.7.0 新增的 `mode`/`autopilot` 等选项本插件不读取。自该日起范围不再设上限。
+- 2026-11-25 已用 Kiro 3.6.0 实测 v3 引擎的建会话、恢复和会话级思考强度（D34）。2026-12-01 用 3.7.0 与 3.8.0 重验：握手、`configOptions`（`effortLevel` 仍为 low/medium/high/xhigh/max，设后 `currentValue` 更新）、`session/load` 保留强度、私有 `_session/steer`、`session/set_model` 均未变；3.7.0 起新增的 `mode`/`autopilot` 等选项本插件不读取。3.8.0 的模型选项从 1 个扩到 20 个，由 D41 的会话级模型下拉自动列出，无需改代码。自该日起范围不再设上限——CLI 升级不再需要插件跟版。
 
 ## Codex app-server
 
