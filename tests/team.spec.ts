@@ -16,7 +16,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { AcpSessionPool, type RoleCallContext } from '../src/pool.ts'
 import { Roster, type RosterTable } from '../src/roster.ts'
-import { findTeamConfig, loadTeamConfig, parseTeamConfig, seedingWithTeam, teamContext } from '../src/team-config.ts'
+import { DEFAULT_TEAM_ID, TeamConfigWarnDeduper, findTeamConfig, findTeamWorkspace, loadTeamConfig, parseTeamConfig, readWorkspaceTeams, seedingWithTeam, teamContext } from '../src/team-config.ts'
 import { registerChatTools, teamListTool, type ToolsRegistryFace } from '../src/tools.ts'
 import { nodeSpawn } from './helpers/node-spawn.ts'
 
@@ -40,6 +40,12 @@ function tempDir(prefix: string): string {
 function writeTeam(root: string, text: string): void {
   mkdirSync(join(root, '.agents'), { recursive: true })
   writeFileSync(join(root, '.agents', 'acp-team.yml'), text)
+}
+
+/** Write `.agents/acp-teams/<filename>` under `root`. */
+function writeNamedTeam(root: string, filename: string, text: string): void {
+  mkdirSync(join(root, '.agents', 'acp-teams'), { recursive: true })
+  writeFileSync(join(root, '.agents', 'acp-teams', filename), text)
 }
 
 const TEAM = `
@@ -118,7 +124,7 @@ describe('team config (D27)', () => {
 
   it('rejects unknown fields at every level, naming the field and the allowed ones', () => {
     expect(() => parseTeamConfig('roles:\n  - name: a\n    seed: hi\n', '/ws')).toThrow('roles[0] has unknown field seed; allowed: name, backend, cwd, summary, seeding')
-    expect(() => parseTeamConfig('role:\n  - name: a\n', '/ws')).toThrow('file has unknown field role; allowed: version, roles, templates')
+    expect(() => parseTeamConfig('role:\n  - name: a\n', '/ws')).toThrow('file has unknown field role; allowed: version, name, roles, templates')
     expect(() => parseTeamConfig('roles:\n  - name: a\ntemplates:\n  - name: t\n    steps:\n      - id: s\n        parallel: [{ role: a, promt: x }]\n', '/ws')).toThrow('templates[0].steps[0].parallel[0] has unknown field promt')
     expect(() => parseTeamConfig('roles:\n  - name: a\ntemplates:\n  - name: t\n    steps:\n      - id: s\n        merge: { mode: role, role: a, extra: 1 }\n', '/ws')).toThrow('templates[0].steps[0].merge has unknown field extra')
     expect(() => parseTeamConfig('version: 2\n', '/ws')).toThrow('version must be 1 when given')
@@ -149,6 +155,107 @@ describe('team config (D27)', () => {
       expect(warnings[0]).toMatch(/not usable/)
     }
     expect(() => parseTeamConfig('roles:\n  - name: a\ntemplates:\n  - name: t\n    steps:\n      - id: s\n        parallel: [ghost]', '/ws')).toThrow('names unknown role ghost')
+  })
+
+  it('accepts an optional top-level display name (D57) and rejects oversized ones', () => {
+    const named = parseTeamConfig('name: "  研发  主队 "\nroles:\n  - name: a\n', '/ws')
+    expect(named.label).toBe('研发 主队')
+    expect(parseTeamConfig('name: "   "\nroles:\n  - name: a\n', '/ws')).not.toHaveProperty('label')
+    expect(() => parseTeamConfig(`name: ${'队'.repeat(33)}\nroles:\n  - name: a\n`, '/ws')).toThrow('file.name must be at most 32 characters')
+  })
+})
+
+describe('workspace multi-team config (D57)', () => {
+  it('discovers the default team first and named teams in codepoint order, sharing one workspace root', () => {
+    const root = tempDir('acp-resume-multi-ws-')
+    writeTeam(root, 'name: 主团队\nroles:\n  - name: reviewer\n')
+    writeNamedTeam(root, 'perf.yml', 'name: 性能专项\nroles:\n  - name: 性能分析师\n    cwd: bench\n')
+    writeNamedTeam(root, 'audit.yml', 'roles:\n  - name: auditor\n')
+    writeNamedTeam(root, '.DS_Store', 'ignored')
+    writeNamedTeam(root, 'README.md', '# notes')
+
+    const read = readWorkspaceTeams(root)
+    expect(read.root).toBe(root)
+    expect(read.errors).toEqual([])
+    expect(read.teams.map(t => [t.id, t.label, t.roles.map(r => r.name)])).toEqual([
+      [DEFAULT_TEAM_ID, '主团队', ['reviewer']],
+      ['audit', undefined, ['auditor']],
+      ['perf', '性能专项', ['性能分析师']],
+    ])
+    expect(read.teams[2]?.roles[0]?.cwd).toBe(join(root, 'bench'))
+  })
+
+  it('supports workspaces with only .agents/acp-teams/*.yml and uses a single upward anchor (no cross-level mixing)', () => {
+    const parent = tempDir('acp-resume-anchor-')
+    writeTeam(parent, 'roles:\n  - name: parent-role\n')
+    const child = join(parent, 'pkg')
+    writeNamedTeam(child, 'perf.yml', 'roles:\n  - name: child-perf\n')
+    const nested = join(child, 'src', 'deep')
+    mkdirSync(nested, { recursive: true })
+
+    // Nested directory within 3 levels hits child's anchor and does NOT mix parent's acp-team.yml.
+    expect(findTeamWorkspace(nested)).toEqual({ root: child, teamsDir: join(child, '.agents', 'acp-teams') })
+    const read = readWorkspaceTeams(nested)
+    expect(read.root).toBe(child)
+    expect(read.teams.map(t => t.id)).toEqual(['perf'])
+    expect(read.teams[0]?.roles.map(r => r.name)).toEqual(['child-perf'])
+
+    // Beyond 3 levels finds nothing.
+    const tooDeep = join(nested, 'too-deep')
+    mkdirSync(tooDeep, { recursive: true })
+    expect(findTeamWorkspace(tooDeep)).toBeUndefined()
+    expect(readWorkspaceTeams(tooDeep)).toEqual({ teams: [], errors: [] })
+  })
+
+  it('isolates broken team files so valid teams still load (and rejects reserved/invalid filenames)', () => {
+    const root = tempDir('acp-resume-broken-ws-')
+    writeTeam(root, 'roles:\n  - name: reviewer\n')
+    writeNamedTeam(root, 'good.yml', 'roles:\n  - name: 性能分析师\n')
+    writeNamedTeam(root, 'broken.yml', 'roles: [unclosed')
+    writeNamedTeam(root, 'bad-ref.yml', 'roles:\n  - name: a\ntemplates:\n  - name: t\n    steps:\n      - id: s\n        parallel: [ghost]\n')
+    writeNamedTeam(root, 'default.yml', 'roles:\n  - name: nope\n')
+    writeNamedTeam(root, 'legacy.yaml', 'roles:\n  - name: nope\n')
+    writeNamedTeam(root, 'bad name.yml', 'roles:\n  - name: nope\n')
+
+    const read = readWorkspaceTeams(root)
+    expect(read.teams.map(t => t.id)).toEqual([DEFAULT_TEAM_ID, 'good'])
+    expect(read.teams[1]?.roles.map(r => r.name)).toEqual(['性能分析师'])
+    expect(read.errors.map(e => e.id)).toEqual(['bad name', 'bad-ref', 'broken', 'default', 'legacy.yaml'])
+    expect(read.errors.find(e => e.id === 'default')?.error).toMatch(/reserved/)
+    expect(read.errors.find(e => e.id === 'legacy.yaml')?.error).toMatch(/\.yml/)
+
+    // A broken default file still does not block valid named teams.
+    const brokenDefault = tempDir('acp-resume-broken-def-')
+    writeTeam(brokenDefault, 'roles: [unclosed')
+    writeNamedTeam(brokenDefault, 'perf.yml', 'roles:\n  - name: bench\n')
+    const read2 = readWorkspaceTeams(brokenDefault)
+    expect(read2.teams.map(t => t.id)).toEqual(['perf'])
+    expect(read2.errors.map(e => e.id)).toEqual([DEFAULT_TEAM_ID])
+  })
+
+  it('deduplicates repeated team config warnings per (path, error) and re-warns after recovery or change', () => {
+    const deduper = new TeamConfigWarnDeduper()
+    const warnings: string[] = []
+    const warn = (m: string) => { warnings.push(m) }
+    const err1 = { id: 'broken', path: '/ws/.agents/acp-teams/broken.yml', error: 'bad yaml' }
+    const err2 = { id: 'broken', path: '/ws/.agents/acp-teams/broken.yml', error: 'unknown role x' }
+
+    deduper.report([err1], warn)
+    deduper.report([err1], warn)
+    expect(warnings).toHaveLength(1)
+    // Error text changed -> warns again.
+    deduper.report([err2], warn)
+    expect(warnings).toHaveLength(2)
+    // File recovered, then broke with err2 again -> warns again.
+    deduper.report([], warn)
+    deduper.report([err2], warn)
+    expect(warnings).toHaveLength(3)
+  })
+
+  it('includes an explicit team name in teamContext only when given, keeping default-team text byte-identical', () => {
+    const roles = parseTeamConfig('roles:\n  - name: a\n  - name: b\n', '/ws').roles
+    expect(teamContext('a', roles)).toMatch(/^You are the team role "a" in this workspace's ACP team\.\n/)
+    expect(teamContext('a', roles, 'perf')).toMatch(/^You are the team role "a" in the "perf" ACP team of this workspace\.\n/)
   })
 })
 

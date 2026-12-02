@@ -1,28 +1,35 @@
 /**
- * Workspace team configuration (D27): role blueprints and workflow templates
- * read from `.agents/acp-team.yml`. The file is looked up from a start
- * directory upward, the start counting as level 1, at most
- * {@link TEAM_CONFIG_SEARCH_LEVELS} levels; the directory holding `.agents/`
- * is the workspace root, against which relative role `cwd`s resolve. A
- * missing file is "no workspace configuration" without a warning; an
- * unreadable, unparsable, or invalid file is reported once through `onWarn`
- * and also treated as no configuration. Blueprints only: no instance state
- * lives here (the roster holds instances).
+ * Workspace team configuration (D27 / D57): role blueprints and workflow
+ * templates read from `.agents/acp-team.yml` (the default team) and optional
+ * named teams under `.agents/acp-teams/<name>.yml`. The workspace anchor is
+ * looked up from a start directory upward, the start counting as level 1, at
+ * most {@link TEAM_CONFIG_SEARCH_LEVELS} levels; the first directory holding
+ * `.agents/acp-team.yml` or `.agents/acp-teams/` is the sole workspace root,
+ * against which relative role `cwd`s resolve. Missing files mean "no workspace
+ * configuration" without a warning; each team file is validated independently
+ * so one broken team never blocks other valid teams in the same workspace.
+ * Blueprints only: no instance state lives here (the roster holds instances).
  *
  * @module dsh-acp-resume/team-config
  */
 
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { parse } from 'yaml'
 
-/** Path of the team file below a workspace root. */
+/** Stable internal id of the default `.agents/acp-team.yml` team (D57). */
+export const DEFAULT_TEAM_ID = 'default'
+/** Path of the default team file below a workspace root. */
 export const TEAM_CONFIG_FILE = join('.agents', 'acp-team.yml')
+/** Directory of additional named team files (`<name>.yml`) below a workspace root (D57). */
+export const TEAMS_DIR = join('.agents', 'acp-teams')
 /** Directories searched, the start directory included. */
 export const TEAM_CONFIG_SEARCH_LEVELS = 3
 
-/** Role names: Unicode letters and digits (any script, e.g. 调研员), `_` and `-`; 1–32 code points. */
+/** Role and team file stem names: Unicode letters and digits (any script, e.g. 调研员), `_` and `-`; 1–32 code points. */
 const NAME_PATTERN = /^[\p{L}\p{N}_-]{1,32}$/u
+/** Maximum display-label length for a team's optional top-level `name`. */
+const TEAM_LABEL_MAX_CHARS = 32
 /** Template params and step ids: the names a `{name}` placeholder can use. */
 const PLACEHOLDER_NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/
 
@@ -77,10 +84,187 @@ export interface Template {
 }
 
 export interface TeamConfig {
-  /** Directory holding `.agents/acp-team.yml`. */
+  /** Directory holding `.agents/`. */
   readonly root: string
+  /** Optional single-line display label from top-level `name` (D57). */
+  readonly label?: string
   readonly roles: readonly RoleBlueprint[]
   readonly templates: readonly Template[]
+}
+
+/** One valid team discovered in a workspace (D57). */
+export interface NamedTeamConfig extends TeamConfig {
+  /** Stable internal team id: `'default'` for `.agents/acp-team.yml`, else file stem. */
+  readonly id: string
+  /** Absolute path of the source YAML file. */
+  readonly path: string
+}
+
+/** One invalid or unreadable team file discovered in a workspace (D57). */
+export interface TeamConfigError {
+  /** `'default'`, file stem, or raw filename when the stem itself is invalid. */
+  readonly id: string
+  readonly path: string
+  readonly error: string
+}
+
+/** Result of discovering and independently validating all teams in one workspace anchor (D57). */
+export interface WorkspaceTeamsRead {
+  /** Workspace root when `.agents/acp-team.yml` or `.agents/acp-teams/` was found; absent otherwise. */
+  readonly root?: string
+  /** Valid teams: `'default'` first when present and valid, then named teams sorted by `id` (codepoint order). */
+  readonly teams: readonly NamedTeamConfig[]
+  /** Broken team files in the same workspace root; never blocks valid teams in `teams`. */
+  readonly errors: readonly TeamConfigError[]
+}
+
+/** Single-anchor lookup result for a workspace's team configuration (D57). */
+export interface TeamWorkspaceAnchor {
+  readonly root: string
+  readonly defaultFile?: string
+  readonly teamsDir?: string
+}
+
+/**
+ * Deduplicated reporter for workspace team config errors (D57): warns once per
+ * `(path, error)` so repeated lookups do not flood logs, and warns again if the
+ * error text changes or recurs after the file was fixed.
+ */
+export class TeamConfigWarnDeduper {
+  private readonly reported = new Map<string, string>()
+
+  report(errors: readonly TeamConfigError[], onWarn?: (message: string) => void): void {
+    const activePaths = new Set<string>()
+    for (const err of errors) {
+      activePaths.add(err.path)
+      if (this.reported.get(err.path) === err.error) continue
+      this.reported.set(err.path, err.error)
+      onWarn?.(`acp-resume: workspace team config ${err.path} is not usable (${err.error})`)
+    }
+    for (const path of this.reported.keys()) {
+      if (!activePaths.has(path)) this.reported.delete(path)
+    }
+  }
+}
+
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * Find the single workspace anchor holding `.agents/acp-team.yml` or
+ * `.agents/acp-teams/` from `start` upward, at most
+ * {@link TEAM_CONFIG_SEARCH_LEVELS} levels (D57). Stops at the first hit so a
+ * child directory's config is never mixed with a parent's.
+ */
+export function findTeamWorkspace(start: string): TeamWorkspaceAnchor | undefined {
+  let dir = resolve(start)
+  for (let level = 0; level < TEAM_CONFIG_SEARCH_LEVELS; level += 1) {
+    const defaultFile = join(dir, TEAM_CONFIG_FILE)
+    const teamsDir = join(dir, TEAMS_DIR)
+    const hasFile = isFile(defaultFile)
+    const hasDir = isDirectory(teamsDir)
+    if (hasFile || hasDir) {
+      return {
+        root: dir,
+        ...(hasFile ? { defaultFile } : {}),
+        ...(hasDir ? { teamsDir } : {}),
+      }
+    }
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return undefined
+}
+
+/**
+ * Discover and independently validate every team in the workspace seen from
+ * `start` (D57). Never throws; never calls `onWarn`. A broken YAML file or bad
+ * reference lands in `errors` without blocking valid teams in the same root.
+ */
+export function readWorkspaceTeams(start: string): WorkspaceTeamsRead {
+  const anchor = findTeamWorkspace(start)
+  if (anchor === undefined) return { teams: [], errors: [] }
+  const { root, defaultFile, teamsDir } = anchor
+  const teams: NamedTeamConfig[] = []
+  const errors: TeamConfigError[] = []
+
+  if (defaultFile !== undefined) {
+    try {
+      const parsed = parseTeamConfig(readFileSync(defaultFile, 'utf8'), root)
+      teams.push({ ...parsed, id: DEFAULT_TEAM_ID, path: defaultFile })
+    } catch (error: unknown) {
+      errors.push({ id: DEFAULT_TEAM_ID, path: defaultFile, error: errorMessage(error) })
+    }
+  }
+
+  if (teamsDir !== undefined) {
+    let entries
+    try {
+      entries = readdirSync(teamsDir, { withFileTypes: true })
+    } catch (error: unknown) {
+      errors.push({ id: TEAMS_DIR, path: teamsDir, error: errorMessage(error) })
+      return { root, teams, errors }
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    const seenLower = new Map<string, string>()
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue
+      const fullPath = join(teamsDir, entry.name)
+      if (entry.isDirectory()) continue
+      if (entry.isSymbolicLink() && !isFile(fullPath)) continue
+      if (!entry.isFile() && !entry.isSymbolicLink()) continue
+
+      if (/\.yaml$/i.test(entry.name)) {
+        errors.push({ id: entry.name, path: fullPath, error: 'team files must use the .yml extension (rename to .yml)' })
+        continue
+      }
+      if (!entry.name.endsWith('.yml')) continue
+
+      const stem = entry.name.slice(0, -4)
+      if (stem.toLowerCase() === DEFAULT_TEAM_ID) {
+        errors.push({ id: stem, path: fullPath, error: `team id "${DEFAULT_TEAM_ID}" is reserved for .agents/acp-team.yml` })
+        continue
+      }
+      if (!NAME_PATTERN.test(stem)) {
+        errors.push({ id: stem || entry.name, path: fullPath, error: 'team file name must be 1–32 letters, digits, _ or - (any script)' })
+        continue
+      }
+      const lower = stem.toLowerCase()
+      const prior = seenLower.get(lower)
+      if (prior !== undefined) {
+        errors.push({ id: stem, path: fullPath, error: `duplicate team id (case-insensitive collision with ${prior})` })
+        continue
+      }
+
+      try {
+        const parsed = parseTeamConfig(readFileSync(fullPath, 'utf8'), root)
+        seenLower.set(lower, entry.name)
+        teams.push({ ...parsed, id: stem, path: fullPath })
+      } catch (error: unknown) {
+        errors.push({ id: stem, path: fullPath, error: errorMessage(error) })
+      }
+    }
+  }
+
+  return { root, teams, errors }
 }
 
 /** Find `.agents/acp-team.yml` from `start` upward; undefined when no searched directory has one. */
@@ -133,15 +317,21 @@ export function readTeamConfig(start: string): TeamConfigRead {
 }
 
 /**
- * The team context the plugin prepends to a role's seeding (D32): who the
- * role is, its teammates (every OTHER role, with its summary when set), and
- * how to ask them for something. English on purpose: system text, whatever
- * the user's language. A one-role team leaves out the teammates lines.
+ * The team context the plugin prepends to a role's seeding (D32 / D57): who the
+ * role is, its teammates (every OTHER role in the same team, with its summary
+ * when set), and how to ask them for something. English on purpose: system
+ * text, whatever the user's language. A one-role team leaves out the teammates
+ * lines. When `teamName` is absent (default team without a custom label), the
+ * first line stays byte-identical to D32.
  */
-export function teamContext(role: string, roles: readonly RoleBlueprint[]): string {
+export function teamContext(role: string, roles: readonly RoleBlueprint[], teamName?: string): string {
   const others = roles.filter(r => r.name !== role)
+  const label = teamName?.trim() ?? ''
+  const intro = label === ''
+    ? `You are the team role "${role}" in this workspace's ACP team.`
+    : `You are the team role "${role}" in the "${label}" ACP team of this workspace.`
   return [
-    `You are the team role "${role}" in this workspace's ACP team.`,
+    intro,
     ...(others.length === 0 ? [] : [
       'Your teammates (reached through the agent that dispatches you; workers do not talk to each other directly):',
       ...others.map(r => r.summary === undefined ? `- ${r.name}` : `- ${r.name}: ${r.summary}`),
@@ -151,8 +341,8 @@ export function teamContext(role: string, roles: readonly RoleBlueprint[]): stri
 }
 
 /** A role's seeding message with the team context in front; the user's seeding follows verbatim after a blank line. */
-export function seedingWithTeam(blueprint: RoleBlueprint & { readonly seeding: string }, roles: readonly RoleBlueprint[]): string {
-  return `${teamContext(blueprint.name, roles)}\n\n${blueprint.seeding}`
+export function seedingWithTeam(blueprint: RoleBlueprint & { readonly seeding: string }, roles: readonly RoleBlueprint[], teamName?: string): string {
+  return `${teamContext(blueprint.name, roles, teamName)}\n\n${blueprint.seeding}`
 }
 
 /**
@@ -179,14 +369,18 @@ export function describeTeamConfig(read: TeamConfigRead, templates: boolean): st
  */
 export function parseTeamConfig(text: string, root: string): TeamConfig {
   const doc: unknown = parse(text)
-  const top = doc === null || doc === undefined ? {} : record(doc, 'file', ['version', 'roles', 'templates'])
+  const top = doc === null || doc === undefined ? {} : record(doc, 'file', ['version', 'name', 'roles', 'templates'])
   if (top['version'] !== undefined && top['version'] !== 1) throw new Error('version must be 1 when given')
+  const label = str(top['name'], 'file.name')?.replace(/\s+/g, ' ').trim()
+  if (label !== undefined && label !== '' && Array.from(label).length > TEAM_LABEL_MAX_CHARS) {
+    throw new Error(`file.name must be at most ${TEAM_LABEL_MAX_CHARS} characters`)
+  }
   const roles = list(top['roles'], 'roles').map((raw, i) => role(record(raw, `roles[${i}]`, ['name', 'backend', 'cwd', 'summary', 'seeding']), `roles[${i}]`, root))
   unique(roles.map(r => r.name), 'role name')
   const known = new Set(roles.map(r => r.name))
   const templates = list(top['templates'], 'templates').map((raw, i) => template(record(raw, `templates[${i}]`, ['name', 'description', 'params', 'steps']), `templates[${i}]`, known))
   unique(templates.map(t => t.name), 'template name')
-  return { root, roles, templates }
+  return { root, ...(label === undefined || label === '' ? {} : { label }), roles, templates }
 }
 
 function role(raw: Record<string, unknown>, at: string, root: string): RoleBlueprint {
