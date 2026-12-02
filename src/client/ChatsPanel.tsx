@@ -48,6 +48,7 @@ import {
   StateDot,
   Tag,
   cleanPreview,
+  shortOwner,
   useInView,
   type MenuEntry,
   type RailState,
@@ -635,8 +636,9 @@ function WorkflowsSection({ source, onOpenChat, animationsOn, t }: { readonly so
 
 /**
  * The row's hover text (native `title`): the in-flight message's first line
- * (`当前:…`) or the first-turn title, then state, turn count, and last activity.
- * Recomputed on refresh only; it does not tick.
+ * (`当前:…`) or the first-turn title, then state, turn count, and last activity,
+ * then the opening session's short id when recorded (D20; matches the detail
+ * page's hover). Recomputed on refresh only; it does not tick.
  */
 function rowHint(t: PanelTranslate, chat: PanelChat, now: number): string {
   const turns = chat.turnCount === undefined ? t('noValue') : String(chat.turnCount)
@@ -644,7 +646,12 @@ function rowHint(t: PanelTranslate, chat: PanelChat, now: number): string {
     ? t('currentMessage', { message: messageExcerpt(chat.inFlight.message) })
     : chat.title === undefined ? undefined : t('chatTitle', { title: chat.title })
   const status = [chat.active ? t('active') : t('released'), t('turns', { count: turns }), relativeTime(t, chat.lastActive, now)].join(' · ')
-  return summary === undefined ? status : `${summary}\n${status}`
+  const owner = shortOwner(chat.ownerSessionId)
+  return [
+    ...(summary === undefined ? [] : [summary]),
+    status,
+    ...(owner === undefined ? [] : [t('owner', { id: owner })]),
+  ].join('\n')
 }
 
 /** Left 3px rail for a chat card (D30 / D47). */

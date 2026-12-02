@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, Button, Menu, Modal, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import { detailPreview, DetailMarkdown } from './detail-markdown.tsx'
-import { DisclosureRow, PanelCard, StatusRail, TextShimmer, Pill, MarkdownCompactStyle, cleanPreview, useClipboardCopy } from './panel-chrome.tsx'
+import { DisclosureRow, PanelCard, StatusRail, TextShimmer, Pill, MarkdownCompactStyle, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
 import { formatDayHeader, formatTimeRange, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 import type { FollowTurn } from './live-source.ts'
 import type { FailureKind } from '../failure-class.ts'
@@ -106,10 +106,21 @@ function chatName(chat: PanelChat | undefined, chatId: string): string {
   return chat?.label ?? chat?.title ?? shortChatId(chatId)
 }
 
-/** The name's hover text: full chat id, cwd, full remote session id, and state. */
+/**
+ * The name's hover text: full chat id, the opening session's short id (when
+ * recorded; tells apart two sessions' same-named chats, D20), cwd, full remote
+ * session id, and state.
+ */
 function identityHint(t: PanelTranslate, chat: PanelChat | undefined, chatId: string): string {
   if (chat === undefined) return chatId
-  return [chatId, t('cwd', { cwd: chat.cwd }), t('remote', { id: chat.remoteSessionId }), chat.active ? t('active') : t('released')].join('\n')
+  const owner = shortOwner(chat.ownerSessionId)
+  return [
+    chatId,
+    ...(owner === undefined ? [] : [t('owner', { id: owner })]),
+    t('cwd', { cwd: chat.cwd }),
+    t('remote', { id: chat.remoteSessionId }),
+    chat.active ? t('active') : t('released'),
+  ].join('\n')
 }
 
 /** Toggle on click, Enter, or Space: the row-as-button contract. */

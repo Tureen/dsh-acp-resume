@@ -3,8 +3,9 @@
  * `@deepseek-ai/dsh-client-ui-primitives` controls and adds only what the
  * shell does not ship — the four-state 3px left status rail (D30 baseline),
  * the unified 10px card surface (`border-l2` + `--dsw-alias-card-fill`),
- * section heading, reference-stable {@link useMarkdownLabels}, and plain-text
- * Markdown preview stripping via {@link extractMarkdownPlainText}.
+ * section heading, reference-stable {@link useMarkdownLabels}, plain-text
+ * Markdown preview stripping via {@link extractMarkdownPlainText}, and the
+ * hover's short owner id ({@link shortOwner}).
  * @module dsh-acp-resume/client/panel-chrome
  */
 
@@ -214,6 +215,23 @@ export function cleanPreviewResult(markdown: string, options: CleanPreviewOption
  */
 export function cleanPreview(markdown: string, options: CleanPreviewOptions = {}): string {
   return cleanPreviewResult(markdown, options).text
+}
+
+/** Prefix the DSH host puts on every session id (`session-<uuid>`, or `session-<n>` from an in-memory store). */
+const OWNER_PREFIX = 'session-'
+
+/**
+ * The opening DSH session's short id for hover text (D20 2026-12-02): the
+ * first 8 characters after the `session-` prefix, so `session-4b73dbf3-…`
+ * reads `4b73dbf3`. Every host id carries that prefix, so cutting before it
+ * would show `session-` for every owner. An id without the prefix is cut as is.
+ * @param owner - `PanelChat.ownerSessionId`; absent on chats recorded before owners were kept.
+ * @returns the short id, or `undefined` when there is no owner to show.
+ */
+export function shortOwner(owner: string | undefined): string | undefined {
+  if (owner === undefined || owner === '') return undefined
+  const rest = owner.startsWith(OWNER_PREFIX) && owner.length > OWNER_PREFIX.length ? owner.slice(OWNER_PREFIX.length) : owner
+  return rest.slice(0, 8)
 }
 
 /** Scoped class name for compact `MarkdownText variant="body"` rendering inside narrow sidebars. */

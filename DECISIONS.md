@@ -278,12 +278,14 @@ D18 修订(2026-11-05,D21):轮询节奏由固定 5 秒改为自适应(5 秒 ↔ 
 决策:
 - **归属采集与兼容**：`acp_chat_start` 从 `exec.agent?.id` 取得 `ownerSessionId`，传给 `pool.start`。注册表版本保持不变；旧记录缺失 owner 不迁移、不回填。
 - **工具发现面**：`acp_chat_list` 固定只返回 `ownerSessionId === exec.agent.id` 的记录。无 agent 的 headless 调用退化为全量，避免无会话身份时误报空列表。旧记录在正常会话列表中不可发现。
-- **面板发现面**：host `list()` 仍全量返回，浏览器半直接使用会话型 seat 的 `inject(sessionId)` 提供的当前会话 id 过滤卡片。无 sessionId 时不显示 profile 全局记录。面板不提供「全部」逃逸或额外 Remote；每张可见卡片显示 owner 前 8 位。
+- **面板发现面**：host `list()` 仍全量返回，浏览器半直接使用会话型 seat 的 `inject(sessionId)` 提供的当前会话 id 过滤卡片。无 sessionId 时不显示 profile 全局记录。面板不提供「全部」逃逸或额外 Remote；每张可见卡片显示 owner 前 8 位（2026-11-19 `907feba` 起行上不再显示，见文末 2026-12-02 修订）。
 - **操作面不是权限边界**：`send` / `steer` / `close` / `purge` 不按 owner 检查。任何会话只要知道 chatId 就能操作它；池、工具和 host Remote 均不增加访问限制。
 
 后果:owner 只控制默认发现性，不限制访问。测试覆盖工具的严格过滤、headless 回退、owner 输出和跨会话 send，以及侧栏严格过滤与 seat 会话 id 注入。
 
 修订（2026-11-26，D44）：0.7.0 起，面板的释放、删除和三个会话设置 Remote 均须携带当前 seat 的 `sessionId`，宿主与注册表 owner 核对。旧记录缺少 owner 时这五项操作也会被拒绝。释放与删除要求宿主已重载到 0.7.0：升级后尚未重启 DSH 的窗口内，旧宿主拒绝多出的参数，按钮提示重启，客户端不发送旧签名。模型工具按 chatId 续聊、插话和关闭的规则仍按本条原决策。
+
+修订（2026-12-02，0.8.3）：详情页与卡片悬停显示 owner 前 8 位，仅为多会话并行时的辨识，不改变发现面过滤与操作面语义。起因：同一用户两个 DSH 会话各派了 `reviewer`，详情页签不随主会话关闭，两个 `reviewer` 详情同时打开时分不清。只改悬停文本（详情页标题 `identityHint` 在 chatId 之后一行、列表卡 `rowHint` 末行），格式 `owner <8 位>`，页签标题与卡片正文不动；无 owner 的旧记录不出这一行；不写「本会话 / 其他会话」这类随当前主会话变化的判断。**「前 8 位」指去掉 `session-` 前缀之后**：宿主给每个会话的 id 都是 `session-<uuid>`（内存存储兜底为 `session-<n>`），本机注册表 28 个不同 owner 直接截前 8 位全是 `session-`，去前缀后 28 个互不相同。2026-11-17 的卡片 owner 标注直接截原始 id，同样只会显示 `session-`。由 `panel-chrome.tsx` 的纯函数 `shortOwner` 统一处理，两处复用。这一条与 D57（多团队配置）无关。
 
 ## D21 面板轮询降本:快照引用稳定 + 自适应节奏 + host 读缓存(2026-11-05)
 

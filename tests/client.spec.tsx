@@ -27,6 +27,7 @@ import { FeaturesSource } from '../src/client/features-source.ts'
 import { BackendStatusSource } from '../src/client/backend-status-source.ts'
 import { ChatsPanel, formatDuration, relativeTime, resetChatsPanelViewState, shortChatId, type ChatsPanelProps } from '../src/client/ChatsPanel.tsx'
 import { formatHybridTime, formatTurnTime, formatTurnTimeTitle } from '../src/client/panel-time.ts'
+import { shortOwner } from '../src/client/panel-chrome.tsx'
 import { ChatsSource, IDLE_POLL_INTERVAL_MS, POLL_INTERVAL_MS, QUIET_POLLS_BEFORE_BACKOFF, type PanelRpc, type PanelRpcResult } from '../src/client/chats-source.ts'
 import { ChatDetail, ChatDetailTitle, cwdName, type ChatDetailProps } from '../src/client/ChatDetail.tsx'
 import { CHAT_ADDRESS_PATTERN, chatAddress, parseChatAddress } from '../src/client/chat-address.ts'
@@ -558,10 +559,10 @@ describe('ChatsPanel', () => {
 
     expect(name(cards[0] as HTMLElement)).toBe('审阅')
     expect(cards[0]?.querySelector('[data-preview]')?.textContent).toBe('记住暗号P')
-    expect((cards[0] as HTMLElement).getAttribute('title')).toBe('首轮:**记住暗号P**\n活跃 · 12 轮 · 3 分钟前')
+    expect((cards[0] as HTMLElement).getAttribute('title')).toBe('首轮:**记住暗号P**\n活跃 · 12 轮 · 3 分钟前\nowner test-ses')
     expect(name(cards[1] as HTMLElement)).toBe('首轮问题')
     expect(name(cards[2] as HTMLElement)).toBe('chat-e5f6a7b8')
-    expect((cards[2] as HTMLElement).getAttribute('title')).toBe('已释放(下次发送自动重连) · — 轮 · 2 小时前')
+    expect((cards[2] as HTMLElement).getAttribute('title')).toBe('已释放(下次发送自动重连) · — 轮 · 2 小时前\nowner test-ses')
     // cwd, remote id, and owner live on the detail tab, not on the row.
     for (const card of cards) {
       expect(card.textContent).not.toMatch(/cwd|远端|归属/)
@@ -1765,7 +1766,7 @@ describe('ChatDetail (D18, D30 density)', () => {
     const { container } = render(<ChatDetail {...injected} />)
     const heading = screen.getByRole('heading', { level: 2 })
     expect(heading.textContent).toBe('审阅')
-    expect(heading.getAttribute('title')).toBe(`chat-${UUID_A}\ncwd /tmp\n远端 4fb07582-1111-4111-8111-111111111111\n活跃`)
+    expect(heading.getAttribute('title')).toBe(`chat-${UUID_A}\nowner test-ses\ncwd /tmp\n远端 4fb07582-1111-4111-8111-111111111111\n活跃`)
     expect(container.querySelector('[data-meta]')?.textContent).toBe(`2 轮 · ${formatTurnTime(t, { at: chat().lastActive }, NOW)} · tmp`)
     // Gone from the body: cwd, remote id, first-turn line, the section's turn count, the refresh button.
     expect(container.textContent).not.toMatch(/cwd|远端|首轮/)
@@ -3043,6 +3044,64 @@ describe('ChatsPanel header icons and settings drawer (D47 Step 2)', () => {
       expect(zh[key].trim().length).toBeGreaterThan(0)
       expect(en[key].trim().length).toBeGreaterThan(0)
     }
+  })
+})
+
+describe('owner short id in hover text (D20 2026-12-02)', () => {
+  // Host-shaped ids: DSH mints every session id as `session-<uuid>`.
+  const OWNER_A = 'session-4b73dbf3-1111-4111-8111-aaaaaaaaaaaa'
+  const OWNER_B = 'session-9e01c2d4-2222-4222-8222-bbbbbbbbbbbb'
+  const reviewer = (ownerSessionId: string | undefined, chatId: string): PanelChat => chat({ chatId, label: 'reviewer', ownerSessionId })
+  const detailHint = (target: PanelChat): string => {
+    const view = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ chat: target })), {}, tabInfo(chatAddress(target.chatId))).injected} />)
+    const hint = within(view.container).getByRole('heading', { level: 2 }).getAttribute('title') ?? ''
+    view.unmount()
+    return hint
+  }
+  const cardHint = (target: PanelChat, viewer: string): string => {
+    const view = render(<ChatsPanel {...props(ready([target]), { currentSessionId: viewer })} />)
+    const hint = (view.container.querySelector(`li[data-chat-id="${target.chatId}"]`) as HTMLElement).getAttribute('title') ?? ''
+    view.unmount()
+    return hint
+  }
+
+  it('① the detail title hover names the owner by the 8 characters after `session-`, so two sessions\' reviewer tabs differ', () => {
+    const a = detailHint(reviewer(OWNER_A, `chat-${UUID_A}`))
+    const b = detailHint(reviewer(OWNER_B, `chat-${UUID_B}`))
+    expect(a.split('\n')).toEqual([`chat-${UUID_A}`, 'owner 4b73dbf3', 'cwd /tmp', '远端 4fb07582-1111-4111-8111-111111111111', '活跃'])
+    expect(b.split('\n')[1]).toBe('owner 9e01c2d4')
+  })
+
+  it('② the list card hover ends with the same owner line', () => {
+    const hint = cardHint(reviewer(OWNER_A, `chat-${UUID_A}`), OWNER_A)
+    expect(hint.split('\n').at(-1)).toBe('owner 4b73dbf3')
+    expect(hint.split('\n').filter(line => line.startsWith('owner '))).toHaveLength(1)
+  })
+
+  it('③ a chat recorded without an owner (or with an empty one) shows no owner line on the detail page', () => {
+    for (const owner of [undefined, '']) {
+      const lines = detailHint(reviewer(owner, `chat-${UUID_A}`)).split('\n')
+      expect(lines).toEqual([`chat-${UUID_A}`, 'cwd /tmp', '远端 4fb07582-1111-4111-8111-111111111111', '活跃'])
+    }
+  })
+
+  it('④ neither hover carries the full owner id, its uuid, or the `session-` prefix', () => {
+    const hints = [detailHint(reviewer(OWNER_A, `chat-${UUID_A}`)), cardHint(reviewer(OWNER_A, `chat-${UUID_A}`), OWNER_A)]
+    for (const hint of hints) {
+      expect(hint).not.toContain(OWNER_A)
+      expect(hint).not.toContain('4b73dbf3-1111')
+      expect(hint).not.toContain('session-')
+    }
+  })
+
+  it('⑤ shortOwner: strips the host prefix, cuts to 8, and gives nothing for a missing owner; en uses the same line', () => {
+    expect(shortOwner(undefined)).toBeUndefined()
+    expect(shortOwner('')).toBeUndefined()
+    expect(shortOwner(OWNER_A)).toBe('4b73dbf3')
+    expect(shortOwner('session-1')).toBe('1')
+    expect(shortOwner('4b73dbf3-1111-4111-8111-aaaaaaaaaaaa')).toBe('4b73dbf3')
+    expect(shortOwner('session-')).toBe('session-')
+    expect(translator(en)('owner', { id: '4b73dbf3' })).toBe('owner 4b73dbf3')
   })
 })
 
