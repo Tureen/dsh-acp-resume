@@ -303,6 +303,16 @@ export const zh = {
   teamUnconfiguredHint: '此工作区未定义角色。创建 {path} 后可按角色派工。',
   teamRunningHint: '正在运行 · 点击查看实时输出',
   teamRoleReleased: '已释放',
+  teamDefaultName: '默认',
+  teamSelectPlaceholder: '选择团队',
+  teamSwitchLabel: '切换团队',
+  teamSelectHint: '此工作区定义了多个团队且无默认团队，请先在右上角选择一个团队。',
+  teamMenuRoles: '{count} 角色',
+  teamMenuProvisioned: '{count} 已派',
+  teamMenuRunning: '{count} 进行中',
+  teamOtherRunning: '{count} 进行中',
+  teamInvalidFiles: '部分团队配置无效：{names}',
+  teamHoverName: '团队 {name}',
 } satisfies Record<string, string>
 
 /** Panel copy key. */
@@ -604,6 +614,16 @@ export const en: Record<PanelCopyKey, string> = {
   teamUnconfiguredHint: 'No roles are defined for this workspace. Add {path} to dispatch by role.',
   teamRunningHint: 'Running · open for live output',
   teamRoleReleased: 'released',
+  teamDefaultName: 'Default',
+  teamSelectPlaceholder: 'Select team',
+  teamSwitchLabel: 'Switch team',
+  teamSelectHint: 'This workspace defines multiple teams without a default. Select a team from the switcher above.',
+  teamMenuRoles: '{count} roles',
+  teamMenuProvisioned: '{count} active',
+  teamMenuRunning: '{count} running',
+  teamOtherRunning: '{count} running',
+  teamInvalidFiles: 'Invalid team config(s): {names}',
+  teamHoverName: 'team {name}',
 }
 
 /** Structural twin of the locale `t` seat for this namespace. */

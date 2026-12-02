@@ -103,7 +103,7 @@ describe('AcpResumePanelService', () => {
     const { pool } = makePool()
     const { panel } = await mountPanel(pool)
     expect(panel.typertRemote.namespace).toBe('acpResume')
-    expect(remoteMethods(panel).map(m => m.exportName ?? m.method).sort()).toEqual(['backends', 'chatOptions', 'checkBackends', 'close', 'list', 'purge', 'setChatEffort', 'setChatModel', 'teamRoles', 'turn', 'turns', 'usage', 'watch', 'workflows'])
+    expect(remoteMethods(panel).map(m => m.exportName ?? m.method).sort()).toEqual(['backends', 'chatOptions', 'checkBackends', 'close', 'list', 'purge', 'setChatEffort', 'setChatModel', 'setTeam', 'teamRoles', 'teamState', 'turn', 'turns', 'usage', 'watch', 'workflows'])
   })
 
   it('reads readiness with no chats and calls the probe only for the explicit check', async () => {
@@ -728,5 +728,81 @@ describe('apply (panel wiring)', () => {
     expect(info.features().rolesEnabled).toBe(false)
     const disabledPanel = ctx.get(PANEL_SERVICE_KEY) as unknown as AcpResumePanelService
     expect(await disabledPanel.teamRoles(sessionA.id)).toEqual([])
+  })
+
+  it('teamState and setTeam enforce D44 sessionId checks, report per-team counts/errors, switch active team, and enforce ruling 1 (D57)', async () => {
+    const wsMulti = tempDir('acp-panel-multi-')
+    mkdirSync(join(wsMulti, '.agents', 'acp-teams'), { recursive: true })
+    writeFileSync(join(wsMulti, '.agents', 'acp-team.yml'), 'name: 主队\nroles:\n  - name: reviewer\n  - name: scout\n')
+    writeFileSync(join(wsMulti, '.agents', 'acp-teams', 'perf.yml'), 'name: 性能专项\nroles:\n  - name: reviewer\n  - name: bench\n')
+    writeFileSync(join(wsMulti, '.agents', 'acp-teams', 'broken.yml'), 'roles: [unclosed')
+
+    const wsNoDefault = tempDir('acp-panel-nodef-')
+    mkdirSync(join(wsNoDefault, '.agents', 'acp-teams'), { recursive: true })
+    writeFileSync(join(wsNoDefault, '.agents', 'acp-teams', 'alpha.yml'), 'roles:\n  - name: a1\n')
+    writeFileSync(join(wsNoDefault, '.agents', 'acp-teams', 'beta.yml'), 'roles:\n  - name: b1\n')
+
+    const hold = join(wsMulti, 'hold')
+    const { pool } = makePool({ MOCK_PROMPT_HOLD: hold })
+    const dirs: Record<string, string> = { 'owner-A': wsMulti, 'owner-B': wsNoDefault }
+    let rolesOn = true
+    const { panel } = await mountPanel(pool, undefined, id => dirs[id], () => rolesOn)
+
+    // D44 tier A validation.
+    const raw = panel as unknown as { teamState: (s: unknown) => Promise<unknown>; setTeam: (s: unknown, t: unknown) => Promise<unknown> }
+    expect(await rejectionCode(raw.teamState(''))).toBe('gateway/bad-request')
+    expect(await rejectionCode(raw.setTeam('', 'perf'))).toBe('gateway/bad-request')
+    expect(await rejectionCode(raw.setTeam('owner-A', ''))).toBe('gateway/bad-request')
+    expect(await rejectionCode(raw.setTeam('owner-A', 'nonexistent'))).toBe('gateway/bad-request')
+
+    // Provision one idle default role and one running perf role to check counts & list().team projection.
+    await pool.sendByRole('scout', 'hi', { ownerSessionId: 'owner-A', workspaceDir: wsMulti })
+    pool.setActiveTeam('owner-A', 'perf')
+    writeFileSync(hold, 'held')
+    const runningTurn = pool.sendByRole('bench', 'long', { ownerSessionId: 'owner-A', workspaceDir: wsMulti })
+    const deadline = Date.now() + 5000
+    while (pool.listChats().filter(c => c.inFlight !== undefined).length === 0 && Date.now() < deadline) await new Promise(r => setTimeout(r, 20))
+
+    try {
+      const state = await panel.teamState('owner-A')
+      expect(state).toMatchObject({
+        activeTeam: 'perf',
+        definedRoles: ['reviewer', 'bench'],
+        teams: [
+          { id: 'default', label: '主队', roleCount: 2, provisionedCount: 1, runningCount: 0 },
+          { id: 'perf', label: '性能专项', roleCount: 2, provisionedCount: 1, runningCount: 1 },
+        ],
+      })
+      expect(state.errors?.map(e => e.id)).toEqual(['broken'])
+      expect(await panel.teamRoles('owner-A')).toEqual(['reviewer', 'bench'])
+      expect(panel.list()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ role: 'scout', team: 'default' }),
+        expect.objectContaining({ role: 'bench', team: 'perf' }),
+      ]))
+
+      // Switch back to default via setTeam; running count on perf stays visible in switcher options.
+      const switched = await panel.setTeam('owner-A', 'default')
+      expect(switched.activeTeam).toBe('default')
+      expect(switched.definedRoles).toEqual(['reviewer', 'scout'])
+      expect(switched.teams.find(t => t.id === 'perf')).toMatchObject({ provisionedCount: 1, runningCount: 1 })
+      expect(await panel.teamRoles('owner-A')).toEqual(['reviewer', 'scout'])
+    } finally {
+      rmSync(hold, { force: true })
+      await runningTurn
+    }
+
+    // Ruling 1: no default file + >=2 named teams -> activeTeam undefined until user selects via setTeam.
+    const noDef = await panel.teamState('owner-B')
+    expect(noDef.activeTeam).toBeUndefined()
+    expect(noDef.definedRoles).toEqual([])
+    expect(noDef.teams.map(t => t.id)).toEqual(['alpha', 'beta'])
+    const picked = await panel.setTeam('owner-B', 'beta')
+    expect(picked.activeTeam).toBe('beta')
+    expect(picked.definedRoles).toEqual(['b1'])
+
+    // roles: false rejects setTeam and returns empty teamState.
+    rolesOn = false
+    expect(await panel.teamState('owner-A')).toEqual({ teams: [], definedRoles: [] })
+    expect(await rejectionCode(panel.setTeam('owner-A', 'perf'))).toBe('gateway/bad-request')
   })
 })

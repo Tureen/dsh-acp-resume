@@ -24,7 +24,8 @@ import type { LiveFrame } from './live-buffer.js'
 import type { ChatOptions } from './chat-options.js'
 import type { AcpSessionPool, PooledChatInfo, SessionWorkflows } from './pool.js'
 import type { PanelFeatures } from './panel-features.js'
-import { readTeamConfig } from './team-config.js'
+import { entryTeam } from './roster.js'
+import { readWorkspaceTeams } from './team-config.js'
 import { definedRoleNames } from './team-view.js'
 import type { LogEntry } from './turn-log.js'
 import type { BackendUsage, UsageService } from './usage.js'
@@ -83,6 +84,29 @@ export interface RunningSummary {
   /** Full user message, held only in memory; the client owns presentation truncation. */
   readonly message: string
   readonly startedAt: number
+}
+
+/** One valid workspace team shown in the sidebar switcher (D57). */
+export interface PanelTeamOption {
+  readonly id: string
+  readonly label?: string
+  readonly roleCount: number
+  /** Roster-bound chats of the viewing session in this team. */
+  readonly provisionedCount: number
+  /** Currently running roster-bound chats of the viewing session in this team. */
+  readonly runningCount: number
+}
+
+/** Session-scoped workspace team view returned by `acpResume/teamState` and `acpResume/setTeam` (D57). */
+export interface SessionTeamState {
+  /** Active team id for this session; absent when no usable team exists or multiple named teams have no default. */
+  readonly activeTeam?: string
+  /** Valid teams in the workspace (`default` first when present). */
+  readonly teams: readonly PanelTeamOption[]
+  /** Defined role names of `activeTeam` in configuration order. */
+  readonly definedRoles: readonly string[]
+  /** Invalid team files in the same workspace root (id + error summary only). */
+  readonly errors?: readonly { readonly id: string; readonly error: string }[]
 }
 
 /** What `acpResume/turns` returns. */
@@ -215,25 +239,98 @@ export class AcpResumePanelService extends TypertRemoteService {
   }
 
   /**
-   * Defined workspace role names for the viewing DSH session (D47 2026-11-27,
-   * read-only). Validates `sessionId` at D44 tier A, reads the session's
-   * workspace `.agents/acp-team.yml` via `team-config`, and returns `[]` when
-   * roles are disabled or no usable team file exists (D27).
+   * Defined workspace role names for the viewing DSH session's active team
+   * (D47 2026-11-27; D57 keeps this Remote signature for older clients).
    * @param sessionId - the DSH session viewing the panel.
    */
   @Remote
   async teamRoles(sessionId: string): Promise<readonly string[]> {
+    const state = await this.buildTeamState(this.requireSessionId(sessionId))
+    return state.definedRoles
+  }
+
+  /**
+   * Full workspace team state for the viewing DSH session (D57, read-only):
+   * valid teams with per-session provisioned/running counts, resolved active
+   * team, its defined roles, and any invalid team file summaries.
+   */
+  @Remote
+  async teamState(sessionId: string): Promise<SessionTeamState> {
+    return this.buildTeamState(this.requireSessionId(sessionId))
+  }
+
+  /**
+   * Switch the viewing DSH session's in-memory active team (D57). Validates
+   * `sessionId` at D44 tier A and requires `teamId` to name a valid team in
+   * this session's workspace.
+   */
+  @Remote
+  async setTeam(sessionId: string, teamId: string): Promise<SessionTeamState> {
     const owner = this.requireSessionId(sessionId)
-    if (!this.rolesEnabled()) return []
+    if (typeof teamId !== 'string' || !teamId.trim()) {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: teamId must be a non-empty string', {})
+    }
+    if (!this.rolesEnabled()) {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: roles feature is disabled', {})
+    }
+    const dir = await this.workspaceDir(owner)
+    if (dir === undefined) {
+      throw new RemoteError('gateway/bad-request', `acp-resume: unknown team ${teamId}`, {})
+    }
+    const workspace = readWorkspaceTeams(dir)
+    if (!workspace.teams.some(team => team.id === teamId)) {
+      throw new RemoteError('gateway/bad-request', `acp-resume: unknown team ${teamId}`, {})
+    }
+    this.pool.setActiveTeam(owner, teamId)
+    return this.buildTeamStateFrom(owner, workspace)
+  }
+
+  private async workspaceDir(owner: string): Promise<string | undefined> {
     let dir: string | undefined
     try {
       dir = await this.workspaceDirFor?.(owner)
     } catch {
-      return []
+      return undefined
     }
-    if (typeof dir !== 'string' || dir.trim() === '') return []
-    const read = readTeamConfig(dir)
-    return definedRoleNames(read.kind === 'ok' ? read.config.roles : undefined)
+    return typeof dir === 'string' && dir.trim() !== '' ? dir : undefined
+  }
+
+  private async buildTeamState(owner: string): Promise<SessionTeamState> {
+    if (!this.rolesEnabled()) return { teams: [], definedRoles: [] }
+    const dir = await this.workspaceDir(owner)
+    if (dir === undefined) return { teams: [], definedRoles: [] }
+    return this.buildTeamStateFrom(owner, readWorkspaceTeams(dir))
+  }
+
+  private buildTeamStateFrom(owner: string, workspace: ReturnType<typeof readWorkspaceTeams>): SessionTeamState {
+    const roster = this.pool.listRoster(owner)
+    const chatsById = new Map(this.pool.listChats().map(c => [c.chatId, c]))
+    const provisioned = new Map<string, number>()
+    const running = new Map<string, number>()
+    for (const entry of roster) {
+      const teamId = entryTeam(entry)
+      provisioned.set(teamId, (provisioned.get(teamId) ?? 0) + 1)
+      if (chatsById.get(entry.chatId)?.inFlight !== undefined) {
+        running.set(teamId, (running.get(teamId) ?? 0) + 1)
+      }
+    }
+    const teams: PanelTeamOption[] = workspace.teams.map(team => ({
+      id: team.id,
+      ...(team.label === undefined ? {} : { label: team.label }),
+      roleCount: team.roles.length,
+      provisionedCount: provisioned.get(team.id) ?? 0,
+      runningCount: running.get(team.id) ?? 0,
+    }))
+    const activeTeam = this.pool.resolveActiveTeam(owner, workspace)
+    const active = activeTeam === undefined ? undefined : workspace.teams.find(t => t.id === activeTeam)
+    const definedRoles = definedRoleNames(active?.roles)
+    const errors = workspace.errors.length === 0 ? undefined : workspace.errors.map(e => ({ id: e.id, error: e.error }))
+    return {
+      ...(activeTeam === undefined ? {} : { activeTeam }),
+      teams,
+      definedRoles,
+      ...(errors === undefined ? {} : { errors }),
+    }
   }
 
   /** Release the chat's process; its record stays and the next send reconnects. */

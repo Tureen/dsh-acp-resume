@@ -11,7 +11,7 @@
  * @module dsh-acp-resume/client/snapshot-equal
  */
 
-import type { ChatsSnapshot, DetailSnapshot, EventItem, PanelChat, RunningItem, TurnItem } from './face.ts'
+import type { ChatsSnapshot, DetailSnapshot, EventItem, PanelChat, PanelTeamState, RunningItem, TurnItem } from './face.ts'
 
 /** Two latest-turn summaries carry the same facts. */
 function latestTurnEqual(a: PanelChat['latestTurn'], b: PanelChat['latestTurn']): boolean {
@@ -48,6 +48,7 @@ export function chatEqual(a: PanelChat, b: PanelChat): boolean {
     && a.lastCompleted === b.lastCompleted
     && a.backendCount === b.backendCount
     && a.role === b.role
+    && a.team === b.team
     && a.remoteDelete === b.remoteDelete
     && latestTurnEqual(a.latestTurn, b.latestTurn)
 }
@@ -89,6 +90,28 @@ export function listSnapshotEqual(a: ChatsSnapshot, b: ChatsSnapshot): boolean {
     && chatsEqual(a.chats, b.chats)
     && usageEqual(a.usage, b.usage)
     && stringListEqual(a.teamRoles, b.teamRoles)
+    && teamStateEqual(a.teamState, b.teamState)
+}
+
+/** Two optional session team states carry the same facts (D57). */
+export function teamStateEqual(a: PanelTeamState | undefined, b: PanelTeamState | undefined): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  if (a.activeTeam !== b.activeTeam || !stringListEqual(a.definedRoles, b.definedRoles)) return false
+  if (a.teams.length !== b.teams.length) return false
+  for (let i = 0; i < a.teams.length; i += 1) {
+    const x = a.teams[i]!
+    const y = b.teams[i]!
+    if (x.id !== y.id || x.label !== y.label || x.roleCount !== y.roleCount
+      || x.provisionedCount !== y.provisionedCount || x.runningCount !== y.runningCount) return false
+  }
+  const errA = a.errors ?? []
+  const errB = b.errors ?? []
+  if (errA.length !== errB.length) return false
+  for (let i = 0; i < errA.length; i += 1) {
+    if (errA[i]!.id !== errB[i]!.id || errA[i]!.error !== errB[i]!.error) return false
+  }
+  return true
 }
 
 /** Two optional string lists hold the same values in the same order. */

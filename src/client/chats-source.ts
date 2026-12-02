@@ -10,8 +10,8 @@
  */
 
 import type { PanelTranslate } from './locales.ts'
-import type { ChatsSnapshot, Observable, PanelChat, PanelUsage } from './face.ts'
-import { listSnapshotEqual } from './snapshot-equal.ts'
+import type { ChatsSnapshot, Observable, PanelChat, PanelTeamState, PanelUsage } from './face.ts'
+import { listSnapshotEqual, teamStateEqual } from './snapshot-equal.ts'
 
 /** Fast poll period while the panel is open and recently changing (§2.4). */
 export const POLL_INTERVAL_MS = 5000
@@ -31,7 +31,7 @@ export interface PanelRpc {
 }
 
 /** Host method names under the `acpResume` namespace (wire `purge`, not `remove`; §3.6.0 #2). */
-export type PanelMethod = 'list' | 'close' | 'purge' | 'turns' | 'turn' | 'usage' | 'workflows' | 'chatOptions' | 'setChatModel' | 'setChatEffort' | 'teamRoles'
+export type PanelMethod = 'list' | 'close' | 'purge' | 'turns' | 'turn' | 'usage' | 'workflows' | 'chatOptions' | 'setChatModel' | 'setChatEffort' | 'teamRoles' | 'teamState' | 'setTeam'
 
 /** The updated panel can only use owner-aware methods on a reloaded host. */
 class HostReloadRequired extends Error {}
@@ -50,17 +50,26 @@ export function panelActionError(error: unknown, t: PanelTranslate): string {
 export async function callPanel(rpc: PanelRpc, method: PanelMethod, args: Readonly<Record<string, unknown>>): Promise<unknown> {
   const setting = method === 'chatOptions' || method === 'setChatModel' || method === 'setChatEffort'
   const owned = setting || method === 'close' || method === 'purge'
-  if ((owned || method === 'teamRoles') && (typeof args.sessionId !== 'string' || !args.sessionId.trim())) {
+  const sessionScoped = owned || method === 'teamRoles' || method === 'teamState' || method === 'setTeam'
+  if (sessionScoped && (typeof args.sessionId !== 'string' || !args.sessionId.trim())) {
     throw new Error('current DSH sessionId is required')
   }
   const result = await rpc.call('/api', `acpResume/${method}`, { args })
   if (!result.ok) {
     const { code, message } = result.error
     if ((owned && code === 'gateway/arguments-invalid' && message.includes('unexpected "sessionId"'))
-      || (setting && code === 'gateway/invocation-unavailable')) throw new HostReloadRequired(message)
+      || ((setting || method === 'setTeam') && code === 'gateway/invocation-unavailable')) throw new HostReloadRequired(message)
     throw new Error(`${code}: ${message}`)
   }
   return result.value
+}
+
+function isPanelTeamState(value: unknown): value is PanelTeamState {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const teams = Reflect.get(value, 'teams')
+  const definedRoles = Reflect.get(value, 'definedRoles')
+  return Array.isArray(teams) && Array.isArray(definedRoles)
+    && definedRoles.every((item): item is string => typeof item === 'string')
 }
 
 function message(error: unknown): string {
@@ -132,14 +141,19 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
   private readonly activeSessions = new Map<string, number>()
   /** Last defined workspace roles per session id; kept across list refreshes. */
   private readonly teamRoles = new Map<string, readonly string[]>()
+  /** Last full multi-team state per session id (D57); absent on legacy hosts without `acpResume/teamState`. */
+  private readonly teamStates = new Map<string, PanelTeamState>()
+  /** Set once `acpResume/teamState` reports `gateway/invocation-unavailable`, avoiding repeated probes against an older host. */
+  private teamStateLegacy = false
   /** Cached session-scoped observables sharing this source's single polling timer. */
   private readonly sessionViews = new Map<string, Observable<ChatsSnapshot>>()
 
   /**
-   * Session-scoped view over this source (D47 2026-11-27). Piggybacks
-   * `acpResume/teamRoles(sessionId)` onto the exact same refresh round and
-   * single timer as `acpResume/list`, returning a stable snapshot reference
-   * until chats, usage, or that session's role list changes.
+   * Session-scoped view over this source (D47 2026-11-27; D57). Piggybacks
+   * `acpResume/teamState(sessionId)` (falling back to `acpResume/teamRoles` on
+   * older hosts) onto the exact same refresh round and single timer as
+   * `acpResume/list`, returning a stable snapshot reference until chats,
+   * usage, or that session's team state changes.
    */
   forSession(sessionId: string | undefined): Observable<ChatsSnapshot> {
     if (sessionId === undefined || !sessionId.trim()) return this
@@ -147,24 +161,29 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
     if (existing !== undefined) return existing
     let cachedBase: ChatsSnapshot | undefined
     let cachedRoles: readonly string[] | undefined
+    let cachedState: PanelTeamState | undefined
     let cachedSnapshot: ChatsSnapshot | undefined
     const view: Observable<ChatsSnapshot> = {
       getSnapshot: () => {
         const base = this.snapshot
         const roles = this.teamRoles.get(sessionId)
-        if (cachedSnapshot !== undefined && base === cachedBase && roles === cachedRoles) {
+        const state = this.teamStates.get(sessionId)
+        if (cachedSnapshot !== undefined && base === cachedBase && roles === cachedRoles && state === cachedState) {
           return cachedSnapshot
         }
         cachedBase = base
         cachedRoles = roles
-        cachedSnapshot = roles === undefined ? base : { ...base, teamRoles: roles }
+        cachedState = state
+        cachedSnapshot = roles === undefined && state === undefined
+          ? base
+          : { ...base, ...(roles === undefined ? {} : { teamRoles: roles }), ...(state === undefined ? {} : { teamState: state }) }
         return cachedSnapshot
       },
       subscribe: (listener) => {
         const hadListeners = this.listeners.size > 0
         this.activeSessions.set(sessionId, (this.activeSessions.get(sessionId) ?? 0) + 1)
         const unsub = this.subscribe(listener)
-        if (hadListeners && !this.disposed && !this.teamRoles.has(sessionId)) {
+        if (hadListeners && !this.disposed && !this.teamRoles.has(sessionId) && !this.teamStates.has(sessionId)) {
           void this.refresh()
         }
         return () => {
@@ -179,7 +198,28 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
     return view
   }
 
-  /** Fetch the list now and publish it, plus active sessions' team roles and backend usage beside it. Never rejects; a list failure is published as `error`. */
+  /** Fetch one session's team state, silently falling back to legacy `teamRoles` on older hosts (D57). */
+  private async fetchSessionTeam(sessionId: string): Promise<{ readonly roles?: readonly string[]; readonly state?: PanelTeamState }> {
+    if (!this.teamStateLegacy) {
+      try {
+        const res = await callPanel(this.rpc, 'teamState', { sessionId })
+        if (isPanelTeamState(res)) return { roles: res.definedRoles, state: res }
+      } catch (error: unknown) {
+        if (message(error).includes('gateway/invocation-unavailable')) this.teamStateLegacy = true
+      }
+    }
+    try {
+      const res = await callPanel(this.rpc, 'teamRoles', { sessionId })
+      if (Array.isArray(res) && res.every((item): item is string => typeof item === 'string')) {
+        return { roles: res }
+      }
+    } catch {
+      // Optional on older hosts; keep the last known roles and never fail the list.
+    }
+    return {}
+  }
+
+  /** Fetch the list now and publish it, plus active sessions' team state and backend usage beside it. Never rejects; a list failure is published as `error`. */
   async refresh(): Promise<void> {
     if (this.disposed) return
     // Usage never holds up the rows: it is fetched on its own and merged when it lands.
@@ -187,39 +227,52 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
     const id = ++this.latest
     const sessionIds = [...this.activeSessions.keys()]
     try {
-      const [value, rolesResults] = await Promise.all([
+      const [value, teamResults] = await Promise.all([
         callPanel(this.rpc, 'list', {}),
-        Promise.all(sessionIds.map(async (sessionId): Promise<[string, readonly string[] | undefined]> => {
-          try {
-            const res = await callPanel(this.rpc, 'teamRoles', { sessionId })
-            if (Array.isArray(res) && res.every((item): item is string => typeof item === 'string')) {
-              return [sessionId, res]
-            }
-            return [sessionId, undefined]
-          } catch {
-            // Optional on older hosts; keep the last known roles and never fail the list.
-            return [sessionId, undefined]
-          }
-        })),
+        Promise.all(sessionIds.map(async (sessionId): Promise<[string, { readonly roles?: readonly string[]; readonly state?: PanelTeamState }]> => [
+          sessionId,
+          await this.fetchSessionTeam(sessionId),
+        ])),
       ])
       if (!Array.isArray(value)) throw new Error('acpResume/list returned no list')
       if (this.stale(id)) return
-      let rolesChanged = false
-      for (const [sessionId, roles] of rolesResults) {
-        if (roles === undefined) continue
-        const prev = this.teamRoles.get(sessionId)
-        if (prev === undefined || prev.length !== roles.length || !prev.every((name, i) => name === roles[i])) {
-          this.teamRoles.set(sessionId, roles)
-          rolesChanged = true
+      let teamChanged = false
+      for (const [sessionId, result] of teamResults) {
+        if (result.roles !== undefined) {
+          const prev = this.teamRoles.get(sessionId)
+          if (prev === undefined || prev.length !== result.roles.length || !prev.every((name, i) => name === result.roles![i])) {
+            this.teamRoles.set(sessionId, result.roles)
+            teamChanged = true
+          }
+        }
+        if (result.state !== undefined) {
+          const prevState = this.teamStates.get(sessionId)
+          if (!teamStateEqual(prevState, result.state)) {
+            this.teamStates.set(sessionId, result.state)
+            teamChanged = true
+          }
         }
       }
       const chats = [...value as PanelChat[]].sort((a, b) => b.lastActive - a.lastActive)
-      this.publish({ status: 'ready', chats, fetchedAt: this.now(), ...this.usageField() }, rolesChanged)
+      this.publish({ status: 'ready', chats, fetchedAt: this.now(), ...this.usageField() }, teamChanged)
     } catch (error: unknown) {
       if (this.stale(id)) return
       const { chats, fetchedAt } = this.snapshot
       this.publish({ status: 'error', chats, error: message(error), ...(fetchedAt === undefined ? {} : { fetchedAt }), ...this.usageField() })
     }
+  }
+
+  /** Switch the viewing session's active team on the host and refresh (D57). */
+  async setTeam(sessionId: string | undefined, teamId: string): Promise<void> {
+    const res = await callPanel(this.rpc, 'setTeam', { sessionId, teamId })
+    if (sessionId !== undefined && isPanelTeamState(res)) {
+      this.teamStates.set(sessionId, res)
+      this.teamRoles.set(sessionId, res.definedRoles)
+      for (const listener of [...this.listeners]) listener()
+    }
+    this.quietPolls = 0
+    if (!this.disposed && this.listeners.size > 0 && this.currentInterval !== this.intervalMs) this.arm(this.intervalMs)
+    void this.refresh()
   }
 
   private usageField(): { readonly usage?: readonly PanelUsage[] } {
@@ -261,6 +314,8 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
     this.stopPolling()
     this.listeners.clear()
     this.activeSessions.clear()
+    this.teamRoles.clear()
+    this.teamStates.clear()
     this.sessionViews.clear()
   }
 

@@ -105,14 +105,14 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({  Button: ({ children, 
   Tag: ({ children, tone }: { children?: ReactNode; tone?: string }) => <span data-tag data-tone={tone}>{children}</span>,
   StateDot: ({ state }: { state: string }) => <span data-state-dot data-state={state} aria-hidden="true" />,
   // Menu stand-in: the anchor, then (while open) a menu of item buttons; a separator renders as <hr>.
-  Menu: ({ open, anchor, items = [], onSelect }: { open: boolean; anchor: ReactNode; items?: readonly { id: string; type?: string; label?: ReactNode; disabled?: boolean; danger?: boolean }[]; onSelect?: (id: string) => void }) => (
+  Menu: ({ open, anchor, items = [], onSelect, selectedId }: { open: boolean; anchor: ReactNode; items?: readonly { id: string; type?: string; label?: ReactNode; disabled?: boolean; danger?: boolean }[]; onSelect?: (id: string) => void; selectedId?: string }) => (
     <>
       {anchor}
       {open ? (
         <div role="menu">
           {items.map(item => item.type === 'separator'
             ? <hr key={item.id} data-separator />
-            : <button key={item.id} type="button" role="menuitem" disabled={item.disabled} data-danger={item.danger ? '' : undefined} onClick={() => { onSelect?.(item.id) }}>{item.label}</button>)}
+            : <button key={item.id} type="button" role="menuitem" disabled={item.disabled} data-selected={item.id === selectedId ? '' : undefined} data-danger={item.danger ? '' : undefined} onClick={() => { onSelect?.(item.id) }}>{item.label}</button>)}
         </div>
       ) : null}
     </>
@@ -3660,5 +3660,167 @@ describe('TeamSection & mutual exclusion (D47 Step 5)', () => {
     expect(listCalls(rpc)).toBe(afterStop)
     expect(teamRolesCalls()).toBe(afterStop)
     source.dispose()
+  })
+})
+
+describe('TeamSection multi-team switcher and host fallback (D57)', () => {
+  const OWNER = 'session-4b73dbf3-1111-4111-8111-aaaaaaaaaaaa'
+  const multiState = (activeTeam: string | undefined, definedRoles: readonly string[], extra?: Partial<NonNullable<ChatsSnapshot['teamState']>>): NonNullable<ChatsSnapshot['teamState']> => ({
+    ...(activeTeam === undefined ? {} : { activeTeam }),
+    teams: [
+      { id: 'default', label: '主队', roleCount: 2, provisionedCount: 1, runningCount: 0 },
+      { id: 'perf', label: '性能专项', roleCount: 2, provisionedCount: 1, runningCount: 1 },
+    ],
+    definedRoles,
+    ...extra,
+  })
+
+  it('hides the switcher for <2 teams (zero perception on single-team workspaces)', () => {
+    const single: ChatsSnapshot = {
+      ...ready([chat({ chatId: 'chat-r1', ownerSessionId: OWNER, role: 'reviewer', team: 'default' })]),
+      teamState: {
+        activeTeam: 'default',
+        teams: [{ id: 'default', roleCount: 2, provisionedCount: 1, runningCount: 0 }],
+        definedRoles: ['reviewer', 'scout'],
+      },
+    }
+    const { container } = render(<ChatsPanel {...props(single, { currentSessionId: OWNER })} />)
+    expect(container.querySelector('[data-team-switcher]')).toBeNull()
+    expect(container.querySelector('[data-section="team"]')?.textContent).toContain('2 角色')
+  })
+
+  it('renders Menu switcher with provisioned/running counts, filters dispatched + unprovisioned cards to activeTeam only, and keeps non-active team chats out of standalone lists', async () => {
+    const defRev = chat({ chatId: 'chat-def-rev', ownerSessionId: OWNER, role: 'reviewer', team: 'default' })
+    const perfBench = chat({
+      chatId: 'chat-perf-bench',
+      ownerSessionId: OWNER,
+      role: 'bench',
+      team: 'perf',
+      inFlight: { chatId: 'chat-perf-bench', message: 'run bench', startedAt: NOW - 5_000 },
+    })
+    const free = chat({ chatId: 'chat-free', ownerSessionId: OWNER, label: '自由会话' })
+    const selectTeam = vi.fn(async () => {})
+
+    const snapDefault: ChatsSnapshot = {
+      ...ready([defRev, perfBench, free]),
+      teamState: multiState('default', ['reviewer', 'scout'], { errors: [{ id: 'broken', error: 'bad yaml' }] }),
+    }
+    const { container, rerender } = render(<ChatsPanel {...props(snapDefault, { currentSessionId: OWNER, selectTeam })} />)
+
+    // Switcher visible in SectionHeading aside with static other-team running indicator (no spinning loader).
+    const teamSection = container.querySelector('[data-section="team"]') as HTMLElement
+    expect(teamSection.querySelector('[data-team-switcher]')).toBeTruthy()
+    expect(teamSection.querySelector('[data-team-active-label]')?.textContent).toBe('主队')
+    expect(teamSection.querySelector('[data-team-other-running]')?.textContent).toBe('1 进行中')
+    // Only `default` team's dispatched (`reviewer`) and unprovisioned (`scout`) cards appear — NOT `perf`'s `bench`.
+    expect([...teamSection.querySelectorAll('[data-team-role]')].map(el => el.getAttribute('data-team-role'))).toEqual(['reviewer', 'scout'])
+    // Non-active `perf` role chat never leaks into "Other active chats".
+    const otherSection = container.querySelector('[data-section="active-chats"]') as HTMLElement
+    expect([...otherSection.querySelectorAll('li[data-chat-id]')].map(el => el.getAttribute('data-chat-id'))).toEqual(['chat-free'])
+    // Team role card hover names both the team and short owner (D57a ruling 1).
+    const revTitle = (teamSection.querySelector('li[data-chat-id="chat-def-rev"]') as HTMLElement).getAttribute('title') ?? ''
+    expect(revTitle).toContain('团队 主队')
+    expect(revTitle).toContain('owner 4b73dbf3')
+    // Invalid sibling team file shows a non-blocking notice.
+    expect(teamSection.querySelector('[data-team-errors]')?.textContent).toContain('broken')
+
+    // Open Menu switcher: shows provisionedCount / runningCount per team; selecting `perf` calls selectTeam('perf').
+    fireEvent.click(within(teamSection).getByRole('button', { name: zh.teamSwitchLabel }))
+    const items = within(teamSection).getAllByRole('menuitem')
+    expect(items.map(i => i.textContent)).toEqual([
+      '主队 · 2 角色 · 1 已派',
+      '性能专项 · 2 角色 · 1 已派 · 1 进行中',
+    ])
+    expect(items[0]?.hasAttribute('data-selected')).toBe(true)
+    await act(async () => { fireEvent.click(items[1]!) })
+    expect(selectTeam).toHaveBeenCalledExactlyOnceWith('perf')
+
+    // After switching to `perf`, only `perf`'s cards (`bench` dispatched + `reviewer` unprovisioned) render.
+    const snapPerf: ChatsSnapshot = {
+      ...ready([defRev, perfBench, free]),
+      teamState: multiState('perf', ['reviewer', 'bench']),
+    }
+    rerender(<ChatsPanel {...props(snapPerf, { currentSessionId: OWNER, selectTeam })} />)
+    const perfSection = container.querySelector('[data-section="team"]') as HTMLElement
+    expect(perfSection.querySelector('[data-team-active-label]')?.textContent).toBe('性能专项')
+    expect([...perfSection.querySelectorAll('[data-team-role]')].map(el => [el.getAttribute('data-team-role'), el.getAttribute('data-chat-id')])).toEqual([
+      ['bench', 'chat-perf-bench'],
+      ['reviewer', null],
+    ])
+    expect((perfSection.querySelector('li[data-chat-id="chat-perf-bench"]') as HTMLElement).getAttribute('title')).toContain('团队 性能专项')
+  })
+
+  it('forces the switcher when no default team exists and >=2 named teams compete (ruling 1)', () => {
+    const selectTeam = vi.fn(async () => {})
+    const snap: ChatsSnapshot = {
+      ...ready([]),
+      teamState: {
+        teams: [
+          { id: 'alpha', roleCount: 1, provisionedCount: 0, runningCount: 0 },
+          { id: 'beta', roleCount: 2, provisionedCount: 0, runningCount: 0 },
+        ],
+        definedRoles: [],
+      },
+    }
+    const { container } = render(<ChatsPanel {...props(snap, { currentSessionId: OWNER, selectTeam })} />)
+    const section = container.querySelector('[data-section="team"]') as HTMLElement
+    expect(section.getAttribute('data-team-mode')).toBe('select')
+    expect(section.querySelector('[data-team-switcher]')).toBeTruthy()
+    expect(section.querySelector('[data-team-active-label]')?.textContent).toBe(zh.teamSelectPlaceholder)
+    expect(section.querySelector('[data-team-select-hint]')?.textContent).toBe(zh.teamSelectHint)
+    fireEvent.click(within(section).getByRole('button', { name: zh.teamSwitchLabel }))
+    fireEvent.click(within(section).getByRole('menuitem', { name: /beta/ }))
+    expect(selectTeam).toHaveBeenCalledExactlyOnceWith('beta')
+  })
+
+  it('silently falls back to legacy teamRoles when host lacks teamState, and maps missing setTeam to HostReloadRequired', async () => {
+    vi.useFakeTimers()
+    const calls: string[] = []
+    const rpc: PanelRpc = {
+      call: vi.fn(async (_ch, endpoint): Promise<PanelRpcResult> => {
+        calls.push(endpoint)
+        if (endpoint === 'acpResume/teamState' || endpoint === 'acpResume/setTeam') {
+          return { ok: false, error: { code: 'gateway/invocation-unavailable', message: 'missing method' } }
+        }
+        if (endpoint === 'acpResume/teamRoles') return { ok: true, value: ['reviewer'] }
+        if (endpoint === 'acpResume/list') return { ok: true, value: [] }
+        return { ok: true, value: [] }
+      }),
+    }
+    const source = new ChatsSource(rpc, () => NOW, POLL_INTERVAL_MS, IDLE_POLL_INTERVAL_MS)
+    const view = source.forSession(OWNER)
+    const stop = view.subscribe(() => {})
+    await vi.advanceTimersByTimeAsync(0)
+    expect(view.getSnapshot().teamRoles).toEqual(['reviewer'])
+    expect(view.getSnapshot().teamState).toBeUndefined()
+    // Second poll skips teamState once legacy host is detected.
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS)
+    expect(calls.filter(c => c === 'acpResume/teamState')).toHaveLength(1)
+    expect(calls.filter(c => c === 'acpResume/teamRoles')).toHaveLength(2)
+
+    // setTeam against legacy host yields HostReloadRequired -> restart hint copy.
+    await expect(source.setTeam(OWNER, 'perf').catch(e => panelActionError(e, t))).resolves.toBe(zh.restartForChatActions)
+    stop()
+    source.dispose()
+  })
+
+  it('tracks chat.team and snapshot.teamState in snapshot-equal helpers', () => {
+    const a = chat({ role: 'reviewer', team: 'default' })
+    const b = chat({ role: 'reviewer', team: 'perf' })
+    expect(chatEqual(a, { ...a })).toBe(true)
+    expect(chatEqual(a, b)).toBe(false)
+    const s1: ChatsSnapshot = { ...ready([a]), teamState: multiState('default', ['reviewer', 'scout']) }
+    const s2: ChatsSnapshot = { ...ready([a]), teamState: multiState('default', ['reviewer', 'scout']) }
+    const s3: ChatsSnapshot = { ...ready([a]), teamState: multiState('perf', ['reviewer', 'bench']) }
+    const s4: ChatsSnapshot = {
+      ...ready([a]),
+      teamState: { ...multiState('default', ['reviewer', 'scout']), teams: [
+        { id: 'default', label: '主队', roleCount: 2, provisionedCount: 1, runningCount: 1 },
+        { id: 'perf', label: '性能专项', roleCount: 2, provisionedCount: 1, runningCount: 1 },
+      ] },
+    }
+    expect(listSnapshotEqual(s1, s2)).toBe(true)
+    expect(listSnapshotEqual(s1, s3)).toBe(false)
+    expect(listSnapshotEqual(s1, s4)).toBe(false)
   })
 })

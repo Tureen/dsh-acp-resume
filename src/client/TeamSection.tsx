@@ -18,10 +18,11 @@ import { useState, type CSSProperties, type MouseEvent, type ReactNode } from 'r
 import type { FailureKind } from '../failure-class.ts'
 import { buildTeamSectionView, teamCardState, type TeamCardState } from '../team-view.ts'
 import { ChatSettings } from './ChatSettings.tsx'
-import type { ChatsPanelInjected, PanelChat } from './face.ts'
+import type { ChatsPanelInjected, PanelChat, PanelTeamOption, PanelTeamState } from './face.ts'
 import type { PanelCopyKey, PanelTranslate } from './locales.ts'
 import {
   Button,
+  IconChevronDownOutlineRegular,
   IconEllipsisOutlineRegular,
   LiveElapsed,
   Menu,
@@ -30,6 +31,7 @@ import {
   StateDot,
   Tag,
   cleanPreview,
+  shortOwner,
   useInView,
   type MenuEntry,
   type RailState,
@@ -46,6 +48,12 @@ export interface TeamSectionProps {
   readonly chats: readonly PanelChat[]
   /** Defined role names from the viewing session's workspace `.agents/acp-team.yml`. */
   readonly definedRoles?: readonly string[]
+  /** Multi-team state for the viewing session (D57); absent on older hosts. */
+  readonly teamState?: PanelTeamState
+  /** True while a `setTeam` RPC is in flight (disables the switcher button). */
+  readonly switchingTeam?: boolean
+  /** Switch the viewing session's active team (D57). */
+  readonly onSelectTeam?: (teamId: string) => void
   /** Connection-level `roles` switch (D33); false hides the section. */
   readonly rolesEnabled?: boolean
   /** Standalone chats of the same owner (D54): lets an idle role card say when a same-labelled chat exists outside the team. */
@@ -86,6 +94,10 @@ const styles = {
   },
   hintLine: { fontSize: 11, lineHeight: 1.4, color: 'var(--dsw-alias-label-tertiary)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
   unconfigured: { margin: 0, fontSize: 12, lineHeight: 1.5, color: 'var(--dsw-alias-label-tertiary)' },
+  invalidNotice: { margin: 0, fontSize: 11, lineHeight: 1.4, color: 'var(--dsw-alias-state-warn-primary)' },
+  switcherWrap: { display: 'inline-flex', alignItems: 'center', gap: 6 },
+  switcherLabel: { maxWidth: 110, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 11 },
+  otherRunning: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' },
   codePath: {
     fontFamily: 'var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
     fontSize: 11,
@@ -98,6 +110,12 @@ const styles = {
 
 function shortId(chatId: string): string {
   return chatId.startsWith('chat-') ? `chat-${chatId.slice(5, 13)}` : chatId.slice(0, 8)
+}
+
+function teamDisplayName(teamId: string, teams: readonly PanelTeamOption[] | undefined, t: PanelTranslate): string {
+  const matched = teams?.find(opt => opt.id === teamId)
+  if (matched?.label !== undefined && matched.label !== '') return matched.label
+  return teamId === 'default' ? t('teamDefaultName') : teamId
 }
 
 function teamDot(state: TeamCardState, active: boolean, failureKind?: FailureKind): { readonly key: string; readonly dot: StateDotState; readonly step?: true } {
@@ -135,8 +153,9 @@ function teamTag(state: TeamCardState, stopReason: string | undefined, freshSess
   return undefined
 }
 
-function TeamRoleCard({ chat, settings, now, pending, onOpen, onRelease, onDelete, onDeleteRemote, animationsOn, t }: {
+function TeamRoleCard({ chat, teamName, settings, now, pending, onOpen, onRelease, onDelete, onDeleteRemote, animationsOn, t }: {
   readonly chat: PanelChat
+  readonly teamName: string
   readonly settings?: ChatsPanelInjected['settings']
   readonly now: number
   readonly pending: boolean
@@ -158,6 +177,7 @@ function TeamRoleCard({ chat, settings, now, pending, onOpen, onRelease, onDelet
   const tag = teamTag(state, turn?.stopReason, fresh, turn?.failureKind)
   const short = shortId(chat.chatId)
   const roleName = chat.role ?? chat.label ?? short
+  const owner = shortOwner(chat.ownerSessionId)
   const menuItems: MenuEntry[] = [
     { id: 'release', label: t('releaseProcess'), disabled: pending || !chat.active },
     { type: 'separator', id: 'sep' },
@@ -173,7 +193,9 @@ function TeamRoleCard({ chat, settings, now, pending, onOpen, onRelease, onDelet
     : replyClean
   const cardTitle = [
     roleName,
+    t('teamHoverName', { name: teamName }),
     chat.chatId,
+    owner === undefined ? undefined : t('owner', { id: owner }),
     chat.cwd === '' ? undefined : t('cwd', { cwd: chat.cwd }),
     chat.active ? t('active') : t('released'),
   ].filter(Boolean).join('\n')
@@ -278,6 +300,9 @@ function UnprovisionedRoleCard({ role, shadowed, t }: { readonly role: string; r
 export function TeamSection({
   chats,
   definedRoles,
+  teamState,
+  switchingTeam = false,
+  onSelectTeam,
   standaloneChats = [],
   rolesEnabled = true,
   settings,
@@ -290,28 +315,100 @@ export function TeamSection({
   animationsOn = true,
   t,
 }: TeamSectionProps): ReactNode {
-  const view = buildTeamSectionView(chats, definedRoles, rolesEnabled, standaloneChats)
+  const [teamMenuOpen, setTeamMenuOpen] = useState(false)
+  if (!rolesEnabled) return null
+
+  const teams = teamState?.teams ?? []
+  const showSwitcher = teams.length >= 2
+  const activeTeam = teamState?.activeTeam
+  const effectiveDefinedRoles = teamState !== undefined ? teamState.definedRoles : definedRoles
+  const filterTeam = teamState !== undefined ? (activeTeam ?? (showSwitcher ? '' : undefined)) : undefined
+  const invalidErrors = teamState?.errors ?? []
+  const invalidNotice = invalidErrors.length === 0 ? null : (
+    <p style={styles.invalidNotice} data-team-errors="">
+      {t('teamInvalidFiles', { names: invalidErrors.map(err => err.id).join(', ') })}
+    </p>
+  )
+
+  const switcherAside = !showSwitcher ? undefined : (() => {
+    const activeLabel = activeTeam === undefined ? t('teamSelectPlaceholder') : teamDisplayName(activeTeam, teams, t)
+    const otherRunning = teams.filter(opt => opt.id !== activeTeam).reduce((sum, opt) => sum + opt.runningCount, 0)
+    const teamMenuItems: MenuEntry[] = teams.map((opt) => {
+      const name = opt.label ?? (opt.id === 'default' ? t('teamDefaultName') : opt.id)
+      const meta = [
+        t('teamMenuRoles', { count: opt.roleCount }),
+        ...(opt.provisionedCount > 0 ? [t('teamMenuProvisioned', { count: opt.provisionedCount })] : []),
+        ...(opt.runningCount > 0 ? [t('teamMenuRunning', { count: opt.runningCount })] : []),
+      ].join(' · ')
+      return { id: opt.id, label: `${name} · ${meta}`, disabled: switchingTeam }
+    })
+    return (
+      <span style={styles.switcherWrap} data-team-switcher="">
+        {otherRunning > 0 ? <span style={styles.otherRunning} data-team-other-running="">{t('teamOtherRunning', { count: otherRunning })}</span> : null}
+        <Menu
+          open={teamMenuOpen}
+          align="end"
+          compact
+          selectedId={activeTeam}
+          onClose={() => { setTeamMenuOpen(false) }}
+          items={teamMenuItems}
+          onSelect={(id) => {
+            setTeamMenuOpen(false)
+            if (id !== activeTeam) onSelectTeam?.(id)
+          }}
+          anchor={(
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={switchingTeam}
+              aria-label={t('teamSwitchLabel')}
+              aria-expanded={teamMenuOpen}
+              onClick={() => { setTeamMenuOpen(open => !open) }}
+            >
+              <span style={styles.switcherLabel} data-team-active-label="">{activeLabel}</span>
+              <IconChevronDownOutlineRegular size={12} />
+            </Button>
+          )}
+        />
+      </span>
+    )
+  })()
+
+  // Ruling 1 (D57): no default file and >=2 valid named teams -> force the switcher and prompt once.
+  if (showSwitcher && activeTeam === undefined) {
+    return (
+      <section style={styles.section} data-section="team" data-team="" data-team-mode="select">
+        <SectionHeading title={t('teamHeading')} aside={switcherAside} />
+        <p style={styles.unconfigured} data-team-select-hint="">{t('teamSelectHint')}</p>
+        {invalidNotice}
+      </section>
+    )
+  }
+
+  const view = buildTeamSectionView(chats, effectiveDefinedRoles, rolesEnabled, standaloneChats, filterTeam)
   if (view.mode === 'hidden') return null
   if (view.mode === 'unconfigured') {
     const [before, after = ''] = t('teamUnconfiguredHint', { path: '\0' }).split('\0')
     return (
       <section style={styles.section} data-section="team" data-team="" data-team-mode="unconfigured">
-        <SectionHeading title={t('teamHeading')} />
+        <SectionHeading title={t('teamHeading')} aside={switcherAside} />
         <p style={styles.unconfigured} data-team-empty="">
           {before}<code style={styles.codePath}>{TEAM_CONFIG_DISPLAY_PATH}</code>{after}
         </p>
+        {invalidNotice}
       </section>
     )
   }
   return (
     <section style={styles.section} data-section="team" data-team="" data-team-mode="roles">
-      <SectionHeading title={t('teamHeading')} aside={t('teamRoleCount', { count: view.entries.length })} />
+      <SectionHeading title={t('teamHeading')} aside={switcherAside ?? t('teamRoleCount', { count: view.entries.length })} />
       <ul style={styles.list}>
         {view.entries.map(entry => (
           entry.kind === 'chat' ? (
             <TeamRoleCard
               key={entry.chat.chatId}
               chat={entry.chat}
+              teamName={teamDisplayName(entry.chat.team ?? 'default', teams, t)}
               settings={settings}
               now={now}
               pending={pending.has(entry.chat.chatId)}
@@ -327,6 +424,7 @@ export function TeamSection({
           )
         ))}
       </ul>
+      {invalidNotice}
     </section>
   )
 }

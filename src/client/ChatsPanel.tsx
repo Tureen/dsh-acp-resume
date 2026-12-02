@@ -751,9 +751,10 @@ export function ChatsPanel(props: ChatsPanelProps): ReactNode {
   </PanelFeatureGate>
 }
 
-function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, profileForms, features, backendStatus, workflowsFor, config, refresh, close, purge, t }:
+function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, profileForms, features, backendStatus, workflowsFor, config, refresh, close, purge, selectTeam, t }:
   ChatsPanelProps & { config?: PanelFeatures }): ReactNode {
   const [showSettings, setShowSettings] = useState(false)
+  const [switchingTeam, setSwitchingTeam] = useState(false)
   const [backendExpanded, setBackendExpanded] = useState(false)
   const toggleBackend = useCallback(() => { setBackendExpanded(open => !open) }, [])
   const snapshot = useChats(s => s)
@@ -825,11 +826,24 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
       : (backendView.status === 'ready' && backendView.data?.dispatchEnabled === false)
         ? 'no-dispatch'
         : undefined
+  const handleSelectTeam = useCallback((teamId: string): void => {
+    if (!selectTeam || switchingTeam) return
+    setSwitchingTeam(true)
+    setActionError(undefined)
+    setRemoteNotice(undefined)
+    selectTeam(teamId)
+      .catch((error: unknown) => { setActionError(panelActionError(error, t)) })
+      .finally(() => { setSwitchingTeam(false) })
+  }, [selectTeam, switchingTeam, t])
+
   const rolesEnabled = config?.rolesEnabled !== false && currentSessionId !== undefined
   const teamSection = (
     <TeamSection
       chats={teamChats}
       definedRoles={snapshot.teamRoles}
+      teamState={snapshot.teamState}
+      switchingTeam={switchingTeam}
+      onSelectTeam={handleSelectTeam}
       rolesEnabled={rolesEnabled}
       settings={settings}
       now={now}

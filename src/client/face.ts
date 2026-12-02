@@ -48,6 +48,8 @@ export interface PanelChat {
   readonly backendCount?: number
   /** Bound role name in this chat's ownerSessionId roster (D27 / D47); absent for standalone chats or older hosts. */
   readonly role?: string
+  /** Bound team id in this chat's ownerSessionId roster (D57); absent for standalone chats or older hosts. */
+  readonly team?: string
   /** Latest settled turn summary projected from the cached turn log (D47); absent when no turn settled or with older hosts. */
   readonly latestTurn?: LatestTurnSummary
   /** The backend declared `session/delete` at its latest handshake (D54); absent means the remote-delete menu item stays hidden. */
@@ -68,6 +70,23 @@ export interface PanelUsage {
   readonly error?: string
 }
 
+/** One valid workspace team shown in the sidebar switcher (D57; structural twin of host `PanelTeamOption`). */
+export interface PanelTeamOption {
+  readonly id: string
+  readonly label?: string
+  readonly roleCount: number
+  readonly provisionedCount: number
+  readonly runningCount: number
+}
+
+/** Session-scoped workspace team state (D57; structural twin of host `SessionTeamState`). */
+export interface PanelTeamState {
+  readonly activeTeam?: string
+  readonly teams: readonly PanelTeamOption[]
+  readonly definedRoles: readonly string[]
+  readonly errors?: readonly { readonly id: string; readonly error: string }[]
+}
+
 /** The panel's published view of the pool. */
 export interface ChatsSnapshot {
   /** `loading` until the first answer; `error` keeps the last good rows. */
@@ -82,6 +101,8 @@ export interface ChatsSnapshot {
   readonly usage?: readonly PanelUsage[]
   /** Defined workspace role names for the viewing session (D47 2026-11-27); absent until fetched or with an older host. */
   readonly teamRoles?: readonly string[]
+  /** Full multi-team state for the viewing session (D57); absent until fetched or with an older host. */
+  readonly teamState?: PanelTeamState
 }
 
 /** Structural twin of the official `ObservableSnapshot`. */
@@ -265,4 +286,6 @@ export interface ChatsPanelInjected {
   readonly close: (chatId: string) => Promise<void>
   /** Release and delete the record; rejects with the failure text. */
   readonly purge: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
+  /** Switch the viewing session's active team (D57); rejects with the failure text. */
+  readonly selectTeam?: (teamId: string) => Promise<void>
 }
