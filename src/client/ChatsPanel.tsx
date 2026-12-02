@@ -22,7 +22,9 @@
  * through props, copy through `t`. The backend readiness block is profile-wide
  * and rendered independently of the chat list and its empty states.
  * Chat cards and the workflow block pause their CSS animations (`data-detail-offscreen`,
- * D55) while the panel tab is hidden or they sit outside the scrollport.
+ * D55) while the panel tab is hidden or they sit outside the scrollport. Their
+ * running dots draw the official loader without motion (`still`, D56): only the
+ * detail page animates it.
  * @module dsh-acp-resume/client/ChatsPanel
  */
 
@@ -194,10 +196,13 @@ export function chatDotState(chat: Pick<PanelChat, 'inFlight' | 'attention' | 'a
 /**
  * Render a chat's state dot (the official StateDot), tagged `data-dot` with the panel state.
  * @param props.state - the panel state from {@link chatDotState}.
+ * @param props.still - draw without motion (D56): the `ongoing` loader keeps its official
+ *   shape and colour but its animations are removed, even while the card is on screen.
+ *   List, team and workflow dots pass it; the detail page does not.
  */
-export function ChatStateDot({ state }: { readonly state: ChatDotState }): ReactNode {
+export function ChatStateDot({ state, still = false }: { readonly state: ChatDotState; readonly still?: boolean }): ReactNode {
   return (
-    <span data-dot={state} style={styles.dot}>
+    <span data-dot={state} style={styles.dot} {...(still ? { 'data-dot-still': '' } : {})}>
       <StateDot state={STATE_DOT[state]} {...(state === 'released' ? { appearance: 'step' as const } : {})} />
     </span>
   )
@@ -546,11 +551,11 @@ function WorkflowSteps({ steps, running, onOpenChat, t }: { readonly steps: read
             const dot: ChatDotState = member.outcome === undefined ? (running ? 'ongoing' : 'idle') : MEMBER_DOT[member.outcome]
             const label = member.chatId === undefined ? member.role : `${member.role} ${shortChatId(member.chatId)}`
             return member.chatId === undefined
-              ? <span key={index} style={styles.wfMember} data-member={member.role}><ChatStateDot state={dot} />{label}</span>
+              ? <span key={index} style={styles.wfMember} data-member={member.role}><ChatStateDot state={dot} still />{label}</span>
               : (
                 <button key={index} type="button" style={styles.wfMemberButton} data-member={member.role} aria-label={t('workflowOpenMember', { role: member.role })}
                   onClick={(event: MouseEvent) => { event.stopPropagation(); onOpenChat(member.chatId as string) }}>
-                  <ChatStateDot state={dot} />{label}
+                  <ChatStateDot state={dot} still />{label}
                 </button>
               )
           })}
@@ -594,7 +599,7 @@ function WorkflowsSection({ source, onOpenChat, animationsOn, t }: { readonly so
         <PanelCard rail={rail} style={styles.wfRow}>
           <button type="button" style={styles.wfHead} aria-expanded={expanded} title={title}
             aria-label={t(expanded ? 'workflowCollapse' : 'workflowExpand', { template })} onClick={() => { toggle(runId) }}>
-            <ChatStateDot state={dot} />
+            <ChatStateDot state={dot} still />
             {body}
             <span style={styles.wfChevron} aria-hidden="true">
               {expanded ? <IconChevronUpOutlineRegular size={12} /> : <IconChevronDownOutlineRegular size={12} />}
@@ -679,7 +684,8 @@ function ChatCard({ chat, settings, now, pending, onRelease, onDelete, onDeleteR
     <li ref={cardRef} style={styles.cardItem} data-chat-id={chat.chatId} data-detail-offscreen={animationsOn && inView ? undefined : ''} title={rowHint(t, chat, now)} onClick={() => { onOpen(chat) }}>
       <PanelCard rail={chatRail(chat)} style={styles.card}>
         <div style={styles.cardHead}>
-          <ChatStateDot state={chatDotState(chat)} />
+          {/* Still even while visible (D56): six list loaders kept the renderer near one core; the <li>'s offscreen mark (D55) cannot stop a loader that mounts under it. */}
+          <ChatStateDot state={chatDotState(chat)} still />
           {/* The click is handled by the card; this button is the keyboard and screen-reader way in. */}
           <button type="button" style={styles.nameButton} aria-label={t('viewDetail', { chatId: short })}>
             <span style={styles.name} data-name>{name}</span>

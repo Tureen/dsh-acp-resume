@@ -227,12 +227,20 @@ const MARKDOWN_COMPACT_CSS = `
 .${MARKDOWN_COMPACT_CLASS} p, .${MARKDOWN_COMPACT_CLASS} ul, .${MARKDOWN_COMPACT_CLASS} ol { margin: 0.45em 0; }
 .${MARKDOWN_COMPACT_CLASS} .md-code-block > :has(> [data-code-block-banner]) { position: static; z-index: auto; }
 [data-detail-offscreen] *, [data-detail-offscreen] *::before, [data-detail-offscreen] *::after { animation-play-state: paused !important; }
+[data-dot-still] * { animation: none !important; }
 `
 
 /**
- * Injects scoped typography rules for `.acp-detail-md` and the global
- * `[data-detail-offscreen]` animation pause (D49 / D55). Every view that marks
- * elements offscreen renders it, so the pause never depends on another view being mounted.
+ * Injects scoped typography rules for `.acp-detail-md`, the global
+ * `[data-detail-offscreen]` animation pause (D49 / D55) and the
+ * `[data-dot-still]` loader stop (D56). Every view that marks elements renders
+ * it, so neither rule depends on another view being mounted.
+ *
+ * `[data-dot-still]` removes the animations (`animation: none`) rather than
+ * pausing them: the official StateDot sets each loader animation's
+ * `startTime` on mount, and when it mounts under a paused ancestor that call
+ * turns the animation from paused to running, after which
+ * `animation-play-state` no longer applies to it (CSS Animations 2 §2).
  */
 export function MarkdownCompactStyle(): ReactNode {
   return <style>{MARKDOWN_COMPACT_CSS}</style>

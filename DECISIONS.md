@@ -1284,3 +1284,24 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 **边界**:这次只在**看不见**的时候停。运行中的卡片在视口内、页签可见时 loader 照常转——如果 6 个 loader 都在屏幕上,负载不会因本次改动下降。修复后的实际负载待真机复测(Activity Monitor 同口径三进程合计),jsdom 测不到渲染开销。
 
 **测试**:`tests/client.spec.tsx` +5:① 页签隐藏时运行中卡、已释放卡、工作流区块带属性;② 页签可见或未报告可见性时都不带;③ 团队卡隐藏时带、恢复后清除;④ 注入记录式 `IntersectionObserver`,断言每个元素各自一个观察器、不传 root、只有被报告滚出的元素带属性、卸载全部 `disconnect`;⑤ 面板自己注入暂停规则。变异对照:去掉 `ChatCard` 的 `animationsOn` → ① 红;去掉 `ChatCard` 的 `inView` → ④ 红。
+
+**2026-12-02 补记(D56 探针)**:`animation-play-state: paused` 只能停住**挂载时还没被暂停**的 loader。官方 `StateDot` 的 `syncSpinner` 在挂载和每次 `animationstart` 时把动画 `startTime` 设为 0;如果此时祖先已带 `data-detail-offscreen`,这一步把动画从 paused 切到 running,按 CSS Animations 2 §2,此后 `animation-play-state` 对这个动画不再生效。真实时间 headless Chrome 158 实测:先挂载、等 `animationstart` 后再标属性 → 停住;先标属性再挂载(或同一任务里标) → 一直转。所以本条对「卡片已离屏/页签已隐藏时才开始运行的会话」无效。列表区的 loader 已由 D56 改为 `animation: none`,这个缺口在列表区不再有影响;详情页(D49)仍沿用 play-state 规则,见 D56「遗留」。
+
+## D56 列表区运行中状态点静止,转动的 loader 只留详情页(2026-12-02,0.8.2,待真机复测)
+
+**产品决定(用户裁定)**:列表卡、已释放区的卡、团队角色卡、工作流区块(运行中的行与成员点)——运行中**看得见时也不转**;详情页的 `RunningWorkspace` 与顶栏保留转动的 loader,那是用户盯着流式输出的地方。D55 管「看不见时停」,D56 管「看得见时也不转」,两者叠加。`LiveElapsed` 不动,它是列表里唯一还在动的「在跑」信号,每秒只重绘一个 `<span>`;卡片左侧的蓝色 `running` 竖条也照旧。
+
+**候选与取舍**:
+1. 借官方 `warning`(琥珀):DSH 里琥珀表示「需要用户注意」,运行中借用会和额度耗尽、取消等告警混淆。不选。
+2. 借 `done`(绿):违反「绿 = 完成」。不选。
+3. 任务书推荐:仍渲染 `StateDot state="ongoing"`,外层永远挂 `data-detail-offscreen`,复用 D55 的 `animation-play-state: paused`。**探针证伪,不选**:官方 `syncSpinner` 挂载时设 `startTime = 0`,loader 一出生就在已暂停的祖先下,这一步把动画从 paused 切到 running,按 CSS Animations 2 §2(「设置 `startTime` 使播放状态进出 paused 后,`animation-play-state` 的后续变化不再播放或暂停该动画」)此后 CSS 暂停对它无效。真实时间 headless Chrome 158 经 CDP 测:该方案 400 ms 内 `transform` 从 `matrix(-0.894, …)` 变到 `matrix(0.702, …)`,`playState` 为 `running,running`——一直在转。jsdom 没有 Web Animations,单测会全绿,是摆设。
+4. **选用**:外层 `<span>` 挂 `data-dot-still=""`,CSS 加一条 `[data-dot-still] * { animation: none !important; }`(与 D55 规则同在 `MARKDOWN_COMPACT_CSS`,列表面板与详情页都注入)。`animation: none` 根本不生成动画对象,`syncSpinner` 没有可设的 `startTime`;同一探针:`getAnimations()` 为 0 个,400 ms 前后 `transform: none`、`stroke-dasharray: 12px, 150px` 不变。形状、颜色仍是官方 loader(圆环 + 短弧,`--dsw-alias-label-tertiary`),停在官方 CSS 的基础帧;官方自己在 `prefers-reduced-motion: reduce` 下也是用 `animation: none` 让 loader 静止。零新颜色语义;代价是新增一条**静态** CSS 规则(不是新动画),偏离了方案 ③「零新 CSS」的说法。
+5. 自画一个静态圆环 SVG:复刻官方图形,官方改样式时会漂移,代码更多。不选。
+
+**实现**:`ChatStateDot` 新增 `still?: boolean`,为 true 时外层挂 `data-dot-still`(所有状态都挂;只有 `ongoing` 有动画,其余态不受影响)。传 `still` 的调用处:`ChatCard`、工作流运行行、工作流成员点两处。`TeamRoleCard` 的点不走 `ChatStateDot`,在它自己的外层 `<span data-dot>` 上直接挂。`ChatDetail.tsx` 的两处 `ChatStateDot` 不传。
+
+**边界**:jsdom 量不到渲染开销,也没有 Web Animations,单测只能锁住属性、CSS 文本和「不得用 play-state」这一点;机制由 `/tmp/acp-ext-design/d56-probe/`(`node cdp.mjs`,结果 `result3.json`)在 Chrome 158 上验证,DSH 内置的 Electron 44.7.0(Chromium 152)未单独验证,但这是规范规定的行为。负载降幅待用户按 D55 同口径真机复测。
+
+**遗留(待裁决)**:① 详情页(D49)和 D55 的 `[data-detail-offscreen]` 仍是 play-state 暂停,对「标记后才挂载的 loader」无效:例如页签隐藏时详情页开始新一轮,顶栏点和 `RunningWorkspace` 会在隐藏状态下一直转(若宿主隐藏页签用的是 `display: none`,动画本来就会被终止,则无影响,未核实)。② 后端状态区检测中的 `ongoing` 头部点与 `DisclosureRow running` 只在启动或手动重查的几秒内出现,本次不处理。
+
+**测试**:`tests/client.spec.tsx` +5:① 页签可见、卡片在视口内时,列表卡、工作流运行行和成员点的运行中点都带 `data-dot-still`,且卡片 `<li>` 不带 `data-detail-offscreen`;② 团队卡同;③ 详情页 `RunningWorkspace` 与顶栏的点不带;④ 完成/出错/已释放的点映射不变;⑤ 注入的 CSS 含 `animation: none` 规则且 `[data-dot-still]` 规则里没有 `animation-play-state`。变异对照:去掉 `ChatStateDot` 的 `still` 分支 → ① 红;把规则换回方案 ③ 的 `animation-play-state: paused` → ⑤ 红。

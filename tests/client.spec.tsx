@@ -3148,6 +3148,73 @@ describe('list and team card animation pause (D55)', () => {
   })
 })
 
+describe('still running dots outside the detail page (D56)', () => {
+  const running = (chatId: string, extra: Partial<PanelChat> = {}): PanelChat =>
+    chat({ chatId, inFlight: { chatId, message: '长任务', startedAt: NOW - 5_000 }, ...extra })
+  const workflows: WorkflowsSnapshot = {
+    status: 'ready', fetchedAt: NOW, recent: [],
+    running: [{ runId: 'run-live', template: 'dual_review', startedAt: NOW - 60_000, currentStep: 'a', steps: [{ id: 'a', members: [{ role: '审核员A' }] }] }],
+  }
+  const workflowsFor = (): Observable<WorkflowsSnapshot> => ({ getSnapshot: () => workflows, subscribe: () => () => {} })
+  const visiblePanel = (chats: readonly PanelChat[]): ReactNode => {
+    const info = tabInfo()
+    return <ChatsPanel {...props(ready(chats), { useTabInfo: () => ({ tab: { ...info.hook().tab, visible: true } }), workflowsFor })} />
+  }
+  const still = (el: Element | null): boolean => {
+    expect(el).not.toBeNull()
+    return (el as HTMLElement).hasAttribute('data-dot-still')
+  }
+
+  it('① stills the running dots of list cards and workflow rows and members while the tab is visible and the card is in view', () => {
+    const { container } = render(visiblePanel([running('chat-run')]))
+    const card = container.querySelector('li[data-chat-id="chat-run"]') as HTMLElement
+    // Visible and in view: D55 leaves the card unmarked, D56 still stops the loader.
+    expect(card.hasAttribute('data-detail-offscreen')).toBe(false)
+    expect(card.querySelector('[data-dot="ongoing"] [data-state-dot]')?.getAttribute('data-state')).toBe('ongoing')
+    expect(still(card.querySelector('[data-dot="ongoing"]'))).toBe(true)
+    const run = container.querySelector('[data-workflow="run-live"]') as HTMLElement
+    fireEvent.click(within(run).getByRole('button', { name: '展开工作流 dual_review' }))
+    expect(still(run.querySelector('button [data-dot="ongoing"]'))).toBe(true)
+    expect(still(run.querySelector('[data-member] [data-dot="ongoing"]'))).toBe(true)
+  })
+
+  it('② stills the running dot of a team role card while the tab is visible and the card is in view', () => {
+    const { container } = render(visiblePanel([running('chat-role-run', { role: 'coder' })]))
+    const card = container.querySelector('[data-section="team"] li[data-team-role="coder"]') as HTMLElement
+    expect(card.hasAttribute('data-detail-offscreen')).toBe(false)
+    expect(card.querySelector('[data-dot="ongoing"] [data-state-dot]')?.getAttribute('data-state')).toBe('ongoing')
+    expect(still(card.querySelector('[data-dot="ongoing"]'))).toBe(true)
+  })
+
+  it('③ keeps the detail page loaders animated: neither the running workspace nor the header dot is stilled', () => {
+    const entry: RunningItem = { kind: 'running', startedAt: NOW - 5_000, message: '长任务' }
+    const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [entry, turn(1)] }))).injected} />)
+    expect(still(container.querySelector('[data-live-section] [data-dot="ongoing"]'))).toBe(false)
+    expect(still(container.querySelector('header [data-dot="ongoing"]'))).toBe(false)
+  })
+
+  it('④ leaves settled dots as before: done, error and released keep their official state', () => {
+    const { container } = render(visiblePanel([
+      chat({ chatId: 'chat-done', lastCompleted: true }),
+      chat({ chatId: 'chat-err', attention: 'error' }),
+      chat({ chatId: 'chat-gone', active: false }),
+    ]))
+    fireEvent.click(screen.getByRole('button', { name: '已释放 (1) · 展开' }))
+    const dot = (chatId: string): readonly [string | null | undefined, string | null | undefined] => {
+      const outer = container.querySelector(`li[data-chat-id="${chatId}"] [data-dot]`)
+      return [outer?.getAttribute('data-dot'), outer?.querySelector('[data-state-dot]')?.getAttribute('data-state')]
+    }
+    expect([dot('chat-done'), dot('chat-err'), dot('chat-gone')]).toEqual([['done', 'done'], ['error', 'error'], ['released', 'idle']])
+  })
+
+  it('⑤ removes the animations instead of pausing them, so the loader stops even though StateDot pins its start time on mount', () => {
+    const { container } = render(visiblePanel([running('chat-run')]))
+    const css = [...container.querySelectorAll('style')].map(el => el.textContent).join('\n')
+    expect(css).toContain('[data-dot-still] * { animation: none !important; }')
+    expect(css).not.toMatch(/\[data-dot-still\][^{]*\{[^}]*animation-play-state/)
+  })
+})
+
 describe('TeamSection & mutual exclusion (D47 Step 5)', () => {
   const fiveStates = (): PanelChat[] => [
     chat({

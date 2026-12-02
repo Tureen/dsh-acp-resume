@@ -9,7 +9,8 @@
  *    setup hint naming `.agents/acp-team.yml` in `<code>`.
  * 3. Connection-level `roles` switch is off (D33): returns `null`.
  * Role cards pause their CSS animations (`data-detail-offscreen`, D55) while
- * the panel tab is hidden or the card sits outside the scrollport.
+ * the panel tab is hidden or the card sits outside the scrollport, and draw
+ * the running loader without motion (`data-dot-still`, D56).
  * @module dsh-acp-resume/client/TeamSection
  */
 
@@ -181,7 +182,8 @@ function TeamRoleCard({ chat, settings, now, pending, onOpen, onRelease, onDelet
     <li ref={cardRef} style={styles.item} data-chat-id={chat.chatId} data-team-role={roleName} data-team-state={state} data-detail-offscreen={animationsOn && inView ? undefined : ''} title={cardTitle} onClick={() => { onOpen(chat) }}>
       <PanelCard rail={rail} style={styles.card}>
         <div style={styles.head}>
-          <span data-dot={dotInfo.key} style={styles.dot}>
+          {/* Still even while visible (D56), like the list cards' ChatStateDot. */}
+          <span data-dot={dotInfo.key} data-dot-still="" style={styles.dot}>
             <StateDot state={dotInfo.dot} {...(dotInfo.step ? { appearance: 'step' as const } : {})} />
           </span>
           <button type="button" style={styles.nameButton} aria-label={t('viewDetail', { chatId: short })}>

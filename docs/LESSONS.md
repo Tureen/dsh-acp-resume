@@ -356,8 +356,15 @@
    - **违反会怎样**:2026-12-02 实测(修复前),DSH 窗口可见时 `renderer` + `gpu-process` + `WindowServer` 三进程合计持续约 **100% 单核**,窗口被完全遮住时降到约 **2%**;当时侧栏约 **6 个**官方 `StateDot` `ongoing` loader 同时在转(4 张运行中团队卡 + 1 张活跃会话卡 + 工作流成员点)。列表卡从 2026-11-18(`0b8cf66` 改用官方 `StateDot`)起就渲染这个 loader,D49(2026-11-27)只给详情页接了 `IntersectionObserver` + `tab.visible`,列表卡、已释放区、团队卡、工作流区块全部漏掉,`grep -c IntersectionObserver src/client/ChatsPanel.tsx src/client/TeamSection.tsx` 为 `0 0`。
    - **根因**:① 官方 `StateDot` 的 loader 是非合成层的 CSS 动画(`stroke-dasharray` + 旋转),没有暂停参数,只能靠外层 `animation-play-state: paused`;② D49 按「哪里闪修哪里」只改了详情页,没有把「所有会转的东西」列一遍;③ 暂停规则写在 `<MarkdownCompactStyle />` 的 CSS 里,**只有渲染了它的视图才把规则放进文档**——只在列表上挂 `data-detail-offscreen`、不开详情页时,属性什么也不做。
    - **现在靠什么防**:`panel-chrome.tsx` 的 `useInView`(不传 root,所有滚动祖先裁剪)供列表卡、团队卡、工作流区块共用;页签可见性由 `ChatsPanelView` 统一传入;列表面板自己渲染 `<MarkdownCompactStyle />`;`tests/client.spec.tsx`「list and team card animation pause (D55)」五例 + 两组变异对照守住。新增任何会转的组件(`StateDot ongoing`、`TextShimmer`、`DisclosureRow running`)时,先问它在离屏和页签隐藏时停不停。
-   - **边界**:这只管**看不见**的卡片。运行中的卡片在屏幕上时 loader 照常转,负载能降多少待真机按同口径复测;jsdom 量不到渲染开销。
+   - **边界**:这只管**看不见**的卡片。运行中的卡片在屏幕上时 loader 照常转,负载能降多少待真机按同口径复测;jsdom 量不到渲染开销。另外 play-state 暂停对「标记后才挂载的 loader」无效,见下一条。
    - **证据**:D55、D49、`src/client/panel-chrome.tsx`(`useInView`、`MARKDOWN_COMPACT_CSS`)、`src/client/ChatsPanel.tsx`、`src/client/TeamSection.tsx`、官方 `packages/client/ui-primitives/src/StateDot.tsx:51-66` 与 `StateDot.module.css:44,61`。
+
+4. **列表区的持续动画是整机 CPU 的大头(6 个 loader ≈ 100% 单核),列表只用静态点,动画留给用户正盯着的地方;而且要静止官方 loader,只能 `animation: none`,不能 `animation-play-state: paused`**。
+   - **违反会怎样**:D55 之后,窗口可见、卡片在屏幕上时那约 6 个 `StateDot` `ongoing` loader 仍然在转,三进程合计约 100% 单核的场景原样存在——D55 只管看不见的卡片。若按直觉用 play-state 把列表 loader「永远暂停」(D56 任务书的方案 ③),真机上 loader **照转不误**:真实时间 headless Chrome 158 经 CDP 测,400 ms 内旋转矩阵从 `matrix(-0.894, …)` 变到 `matrix(0.702, …)`,`playState` 为 `running`;jsdom 里属性和 CSS 都在,单测全绿。
+   - **根因**:官方 `StateDot` 的 `syncSpinner` 在挂载和每次 `animationstart` 时把每个动画的 `startTime` 设为 0(为了让多个 loader 同相)。loader 挂载在已暂停的祖先下时,这一步让动画从 paused 变 running;CSS Animations 2 §2 规定,设置 `startTime` 导致播放状态进出 paused 后,`animation-play-state` 的后续变化不再作用于该动画。`animation: none` 不生成动画对象,没有 `startTime` 可设。官方自己的 `prefers-reduced-motion` 分支也是 `animation: none`。
+   - **现在靠什么防**:列表卡、工作流运行行与成员点(`ChatStateDot still`)、团队角色卡的点挂 `data-dot-still`,`MARKDOWN_COMPACT_CSS` 里 `[data-dot-still] * { animation: none !important; }`;详情页不挂。`tests/client.spec.tsx`「still running dots outside the detail page (D56)」五例,其中 ⑤ 断言该规则不含 `animation-play-state`,变异「换回 play-state」→ ⑤ 红。凡涉及「停官方动画」,先在真实浏览器里量 `getAnimations()` 和 `transform` 两次采样,不信 jsdom。
+   - **边界**:负载降幅待真机复测;DSH 内置 Electron 44.7.0(Chromium 152)未单独跑探针。详情页(D49)和 D55 仍是 play-state 暂停,对「页签隐藏后才开始的一轮」无效,作为遗留登记在 D56。
+   - **证据**:D56、D55 补记、`/tmp/acp-ext-design/d56-probe/`(`probe3.html`、`cdp.mjs`、`result3.json`)、官方 `StateDot.tsx:19-34`(`syncSpinner` / `pinSpinner`)与 `StateDot.module.css:85-95`(reduced-motion)、CSS Animations 2 §2。
 
 ---
 
@@ -392,3 +399,4 @@
 - **2026-11-30｜上游 503 经 `-32603` 返回无结构化 `data`,按实发样本收窄识别并走模型指引**:`lingee-cli` `OpenTurn` 失败时轮次未启动但 `-32603` 不带结构化 `data`,不做自动重试;0.7.11 扩展 `FailureKind` 加入 `upstream-unavailable`(只认实发 `-32603` + `start turn:` 与预留结构化 `data`,不写泛化 503 正则),配模型指引 `safe to send again` 与面板橙色「上游暂不可用」(D50 修订)。
 - **2026-12-01｜D54 远端会话清理:两个「看似通过」的断言都是摆设,变异对照揭穿后才真守住**:① mock 用普通 `Error` 注入 marker,SDK 包成 `Internal error`,「不回显」恒真——改用 `RequestError` 后 marker 才抵达宿主,去掉包装才真红;② 把 `listSessions` 挪进 `implementation` 对象却没在 `agent()` 链上注册,mock 回 `Method not found`,真机通、mock 红,误判为宿主 bug。两个标题 `{backend}` 未插值的真 bug 由面板用例抓到。教训:**变异对照不是仪式,今天两条摆设断言都是它揭穿的**。
 - **2026-12-02｜列表卡 loader 不停致三进程合计约 100% 单核**:D49 只给详情页接了离屏停摆,列表卡、团队卡、工作流区块约 6 个 `StateDot` loader 一直在转;且暂停规则只随详情页注入,列表单挂属性无效。0.8.1 加不传 root 的 `useInView`、列表面板自己注入规则,实际降幅待真机复测(D55)。
+- **2026-12-02｜方案「永远 play-state 暂停」被真机探针证伪**:D56 任务书推荐给列表 loader 永远挂 `data-detail-offscreen`;真实时间 Chrome 探针显示官方 `syncSpinner` 设 `startTime` 后 play-state 失效,loader 照转,jsdom 全绿。0.8.2 改用 `[data-dot-still] * { animation: none }`,列表区不再有转动的 loader;顺带查出 D55/D49 对「标记后才挂载的 loader」同样无效(D56、D55 补记)。
