@@ -327,6 +327,12 @@
    - **现在靠什么防**:遇到边界行为直接核对 `node_modules/@deepseek-ai/*` 的编译产物或源码实现。
    - **证据**:D31（2026-11-25 修订「找不到」的实际范围）、D42、提交 `501fcda`、`node_modules/@deepseek-ai/dsh-client-ui-primitives/src/DisclosureRow.tsx:64-118`。
 
+6. **先看真实 ID 与产物路径长什么样,绝不凭印象写截断、正则或 `verify` 标志规则**。
+   - **违反会怎样**:2026-12-02 一天内两次凭印象写规则翻车:① 写 owner 短标识截断时按「原始字符串前 8 位」设想,没先看宿主真实 `SessionId` 带固定前缀 `session-<uuid>`,结果所有会话截出来全是 `session-`(零区分度),补查真实格式后才改为剥离 `session-` 前缀取后 8 位(`shortOwner`);② 发版设 `RELEASE_MARKERS` 时凭印象写成 `lib/client/...` 子目录路径,实际 `package.json` 的 `./client` 出口是单文件 `lib/client.js`,路径直接对不上。
+   - **根因**:脑中记的「大概形状」和磁盘/运行期真实值常差一个前缀或一层目录;单测用自己造的短 ID(`test-session-0001` / `owner-A`)往往暴露不出真实前缀问题。
+   - **现在靠什么防**:凡写 ID 解析/截断先查注册表或宿主生成源码取真实样本(如 `session-4b73dbf3-...`),测试夹具直接用宿主同形 ID;凡写 `RELEASE_MARKERS` 先 `ls lib/` 核对实际打包路径再填。
+   - **证据**:D20(2026-12-02 修订,提交 `e7c8a14`)、`src/client/panel-chrome.tsx`(`shortOwner`)、`package.json:17`(`"./client": "./lib/client.js"`)、`tests/client.spec.tsx:3050-3106`。
+
 ---
 
 ## 八、渲染与性能
@@ -400,3 +406,4 @@
 - **2026-12-01｜D54 远端会话清理:两个「看似通过」的断言都是摆设,变异对照揭穿后才真守住**:① mock 用普通 `Error` 注入 marker,SDK 包成 `Internal error`,「不回显」恒真——改用 `RequestError` 后 marker 才抵达宿主,去掉包装才真红;② 把 `listSessions` 挪进 `implementation` 对象却没在 `agent()` 链上注册,mock 回 `Method not found`,真机通、mock 红,误判为宿主 bug。两个标题 `{backend}` 未插值的真 bug 由面板用例抓到。教训:**变异对照不是仪式,今天两条摆设断言都是它揭穿的**。
 - **2026-12-02｜列表卡 loader 不停致三进程合计约 100% 单核**:D49 只给详情页接了离屏停摆,列表卡、团队卡、工作流区块约 6 个 `StateDot` loader 一直在转;且暂停规则只随详情页注入,列表单挂属性无效。0.8.1 加不传 root 的 `useInView`、列表面板自己注入规则,实际降幅待真机复测(D55)。
 - **2026-12-02｜方案「永远 play-state 暂停」被真机探针证伪**:D56 任务书推荐给列表 loader 永远挂 `data-detail-offscreen`;真实时间 Chrome 探针显示官方 `syncSpinner` 设 `startTime` 后 play-state 失效,loader 照转,jsdom 全绿。0.8.2 改用 `[data-dot-still] * { animation: none }`,列表区不再有转动的 loader;顺带查出 D55/D49 对「标记后才挂载的 loader」同样无效(D56、D55 补记)。
+- **2026-12-02｜两次凭印象写 ID/产物路径规则翻车**:① 未核对宿主真实 `session-<uuid>` 格式,截前 8 位会全变 `session-`,0.8.3 改由 `shortOwner` 剥离前缀再取 8 位并用宿主同形 ID 锁住回归(提交 `e7c8a14`);② 凭印象把单文件打包产物 `lib/client.js` 写成 `lib/client/` 目录。教训:先看真实 ID 与 `ls lib/` 产物,再写规则。
