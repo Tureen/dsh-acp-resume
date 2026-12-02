@@ -614,6 +614,36 @@ describe('acp_team_list (D32)', () => {
     const bad = workspace('roles:\n  - name: a\n    seed: x\n')
     expect(await run(teamListTool(pool, { workspaceDirFor: () => bad }), 'session-a')).toMatch(/^workspace config error: .*roles\[0\] has unknown field seed/)
   })
+
+  it('shows active team header, other teams footer, and invalid sibling summary in multi-team workspaces (D57)', async () => {
+    const root = tempDir('acp-resume-team-list-multi-')
+    writeTeam(root, 'roles:\n  - name: reviewer\n    summary: Reviews code.\n')
+    writeNamedTeam(root, 'perf.yml', 'name: 性能专项\nroles:\n  - name: reviewer\n    summary: Profiles hot paths.\n  - name: bench\n    summary: Runs benchmarks.\n')
+    writeNamedTeam(root, 'broken.yml', 'roles: [unclosed')
+    const { pool } = makePool()
+    const tool = teamListTool(pool, { workspaceDirFor: () => root })
+
+    // Default active team: header + default roles + other teams + invalid config line.
+    const defText = await run(tool, 'session-a')
+    expect(defText).toContain('active team: default\nreviewer · Reviews code. · not provisioned\n')
+    expect(defText).toContain('other teams in workspace: perf (性能专项) (2 roles) — ask the user to switch team in the right sidebar')
+    expect(defText).toContain('invalid team configs: broken (')
+
+    // Provision default/reviewer, then switch to perf: perf/reviewer must still show not provisioned.
+    await pool.sendByRole('reviewer', 'd1', { ownerSessionId: 'session-a', workspaceDir: root })
+    pool.setActiveTeam('session-a', 'perf')
+    const perfText = await run(tool, 'session-a')
+    expect(perfText).toMatch(/^active team: perf \(性能专项\)\nreviewer · Profiles hot paths\. · not provisioned\nbench · Runs benchmarks\. · not provisioned\n/)
+    expect(perfText).toContain('other teams in workspace: default (1 role) — ask the user to switch team in the right sidebar')
+
+    // Ruling 1: no default file + >=2 named teams + no active selection reports available teams to pick.
+    const noDefRoot = tempDir('acp-resume-team-list-nodef-')
+    writeNamedTeam(noDefRoot, 'alpha.yml', 'roles:\n  - name: a1\n')
+    writeNamedTeam(noDefRoot, 'beta.yml', 'roles:\n  - name: b1\n')
+    const noDefTool = teamListTool(pool, { workspaceDirFor: () => noDefRoot })
+    const noDefText = await run(noDefTool, 'session-b')
+    expect(noDefText).toBe('no active team selected (no default .agents/acp-team.yml)\navailable teams in workspace: alpha (1 role), beta (1 role) — ask the user to select a team in the right sidebar')
+  })
 })
 
 describe('chat tools with roles (D27)', () => {
@@ -684,5 +714,63 @@ describe('chat tools with roles (D27)', () => {
       expect(off.get(name)?.description).not.toMatch(/\brole\b/)
     }
     expect(off.get('acp_chat_list')?.description).not.toMatch(/\brole\b/)
+  })
+
+  it('routes send/steer/close via resolved active team after restart, keeps schemas team-free, and preserves cross-team errors (D57)', async () => {
+    const root = tempDir('acp-resume-tools-multi-')
+    writeTeam(root, 'roles:\n  - name: reviewer\n    seeding: 默认审阅\n')
+    writeNamedTeam(root, 'perf.yml', 'roles:\n  - name: reviewer\n    seeding: 性能审阅\n  - name: bench\n')
+    const hold = join(root, 'hold')
+    const { pool, registryPath } = makePool({ MOCK_PROMPT_HOLD: hold })
+    const tools = new Map<string, Definition>()
+    const fakeCtx = { effect: (fn: () => () => void) => { fn() } }
+    registerChatTools(fakeCtx as unknown as Context, { register: (d) => { tools.set(d.name, d); return () => {} } }, pool, 'acp_chat_', undefined, { workspaceDirFor: () => root })
+    const execTool = async (name: string, args: Record<string, unknown>, tMap = tools): Promise<{ text: string }> =>
+      await (tMap.get(name) as Definition).execute(args, { signal: new AbortController().signal, agent: { id: 'session-a' } } as unknown as ToolRunContext) as { text: string }
+
+    // Schemas never add a `team` parameter.
+    for (const name of ['acp_chat_send', 'acp_chat_close', 'acp_chat_steer', 'acp_workflow']) {
+      const schema = tools.get(name)?.parameters as { properties: Record<string, unknown> }
+      expect(schema.properties).not.toHaveProperty('team')
+    }
+
+    // Cross-team role error passes straight through the tool without being swallowed.
+    await expect(execTool('acp_chat_send', { role: 'bench', message: 'go' })).rejects.toThrow(/defined in team perf; ask the user to switch team in the sidebar/)
+
+    // Provision default/reviewer then perf/reviewer (higher lastActive).
+    await execTool('acp_chat_send', { role: 'reviewer', message: 'd1' })
+    const defId = pool.resolveRole('reviewer', 'session-a', DEFAULT_TEAM_ID) as string
+    await new Promise(r => setTimeout(r, 15))
+    pool.setActiveTeam('session-a', 'perf')
+    await execTool('acp_chat_send', { role: 'reviewer', message: 'p1' })
+    const perfId = pool.resolveRole('reviewer', 'session-a', 'perf') as string
+    expect(perfId).not.toBe(defId)
+
+    // `acp_chat_list` qualifies non-active team roles as `<team>/<role>` and lists other teams.
+    const listed = (await execTool('acp_chat_list', {})).text
+    expect(listed).toContain(`role default/reviewer | ${defId} |`)
+    expect(listed).toContain(`role reviewer | ${perfId} |`)
+    expect(listed).toContain('workspace team perf: roles: reviewer, bench; templates: (none); other teams: default')
+
+    // Restart pool (activeTeams empty): steer and close by role must derive `perf` via resolveActiveTeam!
+    const env = (pool as unknown as { opts: { specBase: { env: Record<string, string> } } }).opts.specBase.env
+    await pool.disposeAll()
+    const { pool: restarted } = makePool(env, registryPath)
+    const tools2 = new Map<string, Definition>()
+    registerChatTools(fakeCtx as unknown as Context, { register: (d) => { tools2.set(d.name, d); return () => {} } }, restarted, 'acp_chat_', undefined, { workspaceDirFor: () => root })
+
+    writeFileSync(hold, 'held')
+    const inFlight = execTool('acp_chat_send', { role: 'reviewer', message: 'p2' }, tools2)
+    const deadline = Date.now() + 5000
+    while (restarted.chatInfo(perfId)?.inFlight === undefined && Date.now() < deadline) await new Promise(r => setTimeout(r, 20))
+    const steered = await execTool('acp_chat_steer', { role: 'reviewer', message: 'extra' }, tools2)
+    expect(steered.text).toContain(`chat ${perfId}`)
+    rmSync(hold)
+    await inFlight
+
+    const closed = await execTool('acp_chat_close', { role: 'reviewer' }, tools2)
+    expect(closed.text).toContain(`chat ${perfId}`)
+    expect(restarted.resolveRole('reviewer', 'session-a', 'perf')).toBeUndefined()
+    expect(restarted.resolveRole('reviewer', 'session-a', DEFAULT_TEAM_ID)).toBe(defId)
   })
 })

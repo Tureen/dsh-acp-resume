@@ -27,7 +27,7 @@ import { freshSessionNotice, type AcpSessionPool, type PoolSendHooks, type PoolS
 import type { PermissionRequestResolver } from './permission-request.js'
 import { bindParams, runWorkflow, type WorkflowObserver, type WorkflowResult } from './workflow-engine.js'
 import { WorkflowRecorder, type RunStopReason } from './workflow-record.js'
-import { describeTeamConfig, readTeamConfig } from './team-config.js'
+import { DEFAULT_TEAM_ID, describeTeamConfig, readTeamConfig, readWorkspaceTeams } from './team-config.js'
 import type { UsageService } from './usage.js'
 import { describeBackendSnapshot, type BackendStatusService } from './backend-readiness.js'
 
@@ -221,6 +221,36 @@ function targetOf(args: { readonly chatId?: string | undefined; readonly role?: 
   }
   if (chatId === undefined) throw new Error(roles === undefined ? 'chatId is required' : 'pass chatId or role')
   return { kind: 'chat', chatId }
+}
+
+/** Resolve the calling session's active team id (explicit memory choice, else restart derivation / workspace default, D57). */
+function activeTeamIdFor(pool: AcpSessionPool, context: RoleCallContext): string | undefined {
+  const explicit = pool.activeTeam(context.ownerSessionId)
+  if (explicit !== undefined) return explicit
+  return pool.resolveActiveTeam(context.ownerSessionId, readWorkspaceTeams(context.workspaceDir))
+}
+
+/** One-line workspace team summary appended to `acp_chat_list` (D27 / D57); byte-identical for single-default workspaces. */
+function describeWorkspaceForList(pool: AcpSessionPool, ownerSessionId: string, dir: string, includeTemplates: boolean): string | undefined {
+  const workspace = readWorkspaceTeams(dir)
+  if (workspace.root === undefined) return undefined
+  const isSingleDefault = workspace.teams.length === 1 && workspace.teams[0]!.id === DEFAULT_TEAM_ID && workspace.errors.length === 0
+  if (isSingleDefault || (workspace.teams.length === 0 && workspace.errors.length === 1 && workspace.errors[0]!.id === DEFAULT_TEAM_ID)) {
+    return describeTeamConfig(readTeamConfig(dir), includeTemplates)
+  }
+  if (workspace.teams.length === 0) {
+    return workspace.errors.map(e => `workspace config error: ${e.path}: ${e.error}`).join('\n') || undefined
+  }
+  const activeId = pool.resolveActiveTeam(ownerSessionId, workspace)
+  if (activeId === undefined) {
+    return `workspace teams (select one in the sidebar): ${workspace.teams.map(t => t.id).join(', ')}`
+  }
+  const active = workspace.teams.find(t => t.id === activeId)!
+  const roles = active.roles.map(r => r.name).join(', ') || '(none)'
+  const templates = includeTemplates ? `; templates: ${active.templates.map(t => `${t.name}(${t.params.join(', ')})`).join(', ') || '(none)'}` : ''
+  const others = workspace.teams.filter(t => t.id !== active.id).map(t => t.id)
+  const otherPart = others.length === 0 ? '' : `; other teams: ${others.join(', ')}`
+  return `workspace team ${active.id}: roles: ${roles}${templates}${otherPart}`
 }
 
 /** The team list tool's name for a chat tool prefix (`acp_team_list` by default). */
@@ -536,11 +566,24 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
         ? pool.listChats()
         : pool.listChats().filter(chat => chat.ownerSessionId === ownerSessionId)
       const now = Date.now()
+      const workspaceDir = roles === undefined || exec.agent === undefined ? undefined : roles.workspaceDirFor(exec.agent)
+      const activeTeamId = workspaceDir === undefined || ownerSessionId === undefined
+        ? undefined
+        : activeTeamIdFor(pool, { ownerSessionId, workspaceDir })
+      const roleColumn = (chatId: string): string | undefined => {
+        if (roles === undefined) return undefined
+        const binding = pool.bindingOf(chatId, ownerSessionId)
+        if (binding === undefined) return undefined
+        const effectiveActive = activeTeamId ?? DEFAULT_TEAM_ID
+        return binding.team === effectiveActive ? binding.role : `${binding.team}/${binding.role}`
+      }
       const rows = chats.length === 0
         ? 'no persistent chats'
-        : chats.map(chat => describeChat(chat, now, roles === undefined ? undefined : pool.roleOf(chat.chatId, ownerSessionId))).join('\n')
-      // D27: name what the workspace offers, so the model need not guess role and template names.
-      const workspace = roles === undefined || exec.agent === undefined ? undefined : describeTeamConfig(readTeamConfig(roles.workspaceDirFor(exec.agent)), roles.templates !== false)
+        : chats.map(chat => describeChat(chat, now, roleColumn(chat.chatId))).join('\n')
+      // D27 / D57: name what the workspace offers, so the model need not guess role and template names.
+      const workspace = workspaceDir === undefined || ownerSessionId === undefined
+        ? undefined
+        : describeWorkspaceForList(pool, ownerSessionId, workspaceDir, roles!.templates !== false)
       return { text: workspace === undefined ? rows : `${rows}\n${workspace}` }
     },
   })
@@ -570,7 +613,8 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
       exec.signal.throwIfAborted()
       const target = targetOf(args, exec.agent, roles)
       if (target.kind === 'role') {
-        const chatId = await pool.releaseRole(target.role, target.context.ownerSessionId, args.purge === true)
+        const teamId = activeTeamIdFor(pool, target.context)
+        const chatId = await pool.releaseRole(target.role, target.context.ownerSessionId, args.purge === true, teamId)
         return {
           text: `role ${target.role} released (chat ${chatId}${args.purge === true ? ', record deleted' : ''}) and unbound; `
             + `its next reference sets up a new chat from the workspace blueprint`,
@@ -616,8 +660,10 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
     async execute(args, exec) {
       exec.signal.throwIfAborted()
       const target = targetOf(args, exec.agent, roles)
-      // A role steers its roster chat; a role without one has no turn to steer.
-      const chatId = target.kind === 'chat' ? target.chatId : pool.resolveRole(target.role, target.context.ownerSessionId)
+      // A role steers its roster chat in the session's active team; a role without one has no turn to steer.
+      const chatId = target.kind === 'chat'
+        ? target.chatId
+        : pool.resolveRole(target.role, target.context.ownerSessionId, activeTeamIdFor(pool, target.context))
       if (chatId === undefined) throw new Error(`role ${target.kind === 'role' ? target.role : ''} has no chat in this session, so it has no turn to steer; use ${toolPrefix}send`)
       if (!pool.knows(chatId)) throw unknownChat(chatId)
       let result
@@ -818,11 +864,34 @@ export function teamListTool(pool: AcpSessionPool, roles: RoleSupport, toolPrefi
       const agent = exec.agent
       const answer = (text: string) => ({ text: agent === undefined ? `${text}\nroles need a calling session` : text })
       const dir = agent === undefined ? process.cwd() : roles.workspaceDirFor(agent)
-      const read = readTeamConfig(dir)
-      if (read.kind === 'none') return answer(`no workspace team config (.agents/acp-team.yml) found from ${dir}; pass chatId instead; roles need an .agents/acp-team.yml in the workspace`)
-      if (read.kind === 'invalid') return answer(`workspace config error: ${read.path}: ${read.error}`)
-      if (read.config.roles.length === 0) return answer(`no roles defined in ${read.path}; define roles there, or pass chatId instead`)
-      const roster = agent === undefined ? undefined : pool.listRoster(agent.id)
+      const workspace = readWorkspaceTeams(dir)
+      if (workspace.root === undefined || (workspace.teams.length === 0 && workspace.errors.length === 0)) {
+        return answer(`no workspace team config (.agents/acp-team.yml) found from ${dir}; pass chatId instead; roles need an .agents/acp-team.yml in the workspace`)
+      }
+      if (workspace.teams.length === 0) {
+        return answer(workspace.errors.map(err => `workspace config error: ${err.path}: ${err.error}`).join('\n'))
+      }
+      const activeId = agent === undefined
+        ? (workspace.teams.some(t => t.id === DEFAULT_TEAM_ID) ? DEFAULT_TEAM_ID : workspace.teams.length === 1 ? workspace.teams[0]!.id : undefined)
+        : pool.resolveActiveTeam(agent.id, workspace)
+      const invalidLine = workspace.errors.length === 0
+        ? undefined
+        : `invalid team configs: ${workspace.errors.map(e => `${e.id} (${e.error})`).join('; ')}`
+      if (activeId === undefined) {
+        const available = workspace.teams.map(t => `${t.id}${t.label === undefined ? '' : ` (${t.label})`} (${t.roles.length} ${t.roles.length === 1 ? 'role' : 'roles'})`).join(', ')
+        const lines = [
+          'no active team selected (no default .agents/acp-team.yml)',
+          `available teams in workspace: ${available} — ask the user to select a team in the right sidebar`,
+          ...(invalidLine === undefined ? [] : [invalidLine]),
+        ]
+        return answer(lines.join('\n'))
+      }
+      const active = workspace.teams.find(t => t.id === activeId)!
+      const isSingleDefault = workspace.teams.length === 1 && active.id === DEFAULT_TEAM_ID && workspace.errors.length === 0
+      if (isSingleDefault && active.roles.length === 0) {
+        return answer(`no roles defined in ${active.path}; define roles there, or pass chatId instead`)
+      }
+      const roster = agent === undefined ? undefined : pool.listRoster(agent.id, active.id)
       const now = Date.now()
       const state = (role: string): string => {
         if (roster === undefined) return 'unknown'
@@ -833,7 +902,20 @@ export function teamListTool(pool: AcpSessionPool, roles: RoleSupport, toolPrefi
         const liveState = inFlight === undefined ? 'idle' : `running (${formatElapsed(inFlight.startedAt, now)})`
         return `${liveState} · steer ${info?.steer ?? 'unknown'}`
       }
-      return answer(read.config.roles.map(r => `${r.name} · ${r.summary ?? '(no summary)'} · ${state(r.name)}`).join('\n'))
+      const roleLines = active.roles.length === 0
+        ? [`(no roles defined in ${active.path})`]
+        : active.roles.map(r => `${r.name} · ${r.summary ?? '(no summary)'} · ${state(r.name)}`)
+      if (isSingleDefault) return answer(roleLines.join('\n'))
+      const others = workspace.teams.filter(t => t.id !== active.id)
+      const lines = [
+        `active team: ${active.id}${active.label === undefined ? '' : ` (${active.label})`}`,
+        ...roleLines,
+        ...(others.length === 0 ? [] : [
+          `other teams in workspace: ${others.map(t => `${t.id}${t.label === undefined ? '' : ` (${t.label})`} (${t.roles.length} ${t.roles.length === 1 ? 'role' : 'roles'})`).join(', ')} — ask the user to switch team in the right sidebar`,
+        ]),
+        ...(invalidLine === undefined ? [] : [invalidLine]),
+      ]
+      return answer(lines.join('\n'))
     },
   })
 }
