@@ -19,7 +19,7 @@ for (const block of changelog.split(/(?=^## \[)/m)) {
   const m = block.match(/^## \[([0-9.]+)\] - (\d{4}-\d{2}-\d{2})/)
   if (!m) continue
   const body = block.split('\n').slice(1).join('\n').split(/\n\[/)[0].trim()
-  sections.set(m[1], { date: m[1], body })
+  sections.set(m[1], { date: m[2], body })
 }
 
 const tags = execSync("git tag -l 'v*' --sort=-v:refname", { encoding: 'utf8' }).trim().split('\n')
@@ -41,7 +41,7 @@ for (const tag of tags) {
   if (only && !only.has(tag)) continue
   const section = sections.get(ver)
   if (!section) { console.log(`  ✗ ${tag}: CHANGELOG 里没有这一版`); missing++; continue }
-  const title = `${tag} — ${section.date}`
+  const title = `${tag}`
   const body = section.body || '_见提交历史。_'
   const prev = existing.get(tag)
   if (dry) { console.log(`  ${prev ? 'update' : 'create'} ${tag} (${body.length} 字)`); continue }

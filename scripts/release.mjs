@@ -13,6 +13,7 @@
  *   node scripts/release.mjs npm <ver>    wait for release; confirm version and tarball separately
  *   node scripts/release.mjs verify <ver> unpack the tarball and check markers for this release
  *   node scripts/release.mjs index <ver>  wait until repo and live index both show <ver>
+ *   node scripts/release.mjs releases <ver> create/update the GitHub Release for <ver> from CHANGELOG.md
  *   node scripts/release.mjs token        report the token's repository permissions
  *
  * RELEASE_MARKERS / RELEASE_ABSENT are JSON maps { "lib/x.js": "text" | ["text", ...] } the tarball
@@ -298,7 +299,31 @@ const commands = {
     say(`  npmmirror latest ${mirror['dist-tags']?.latest ?? 'unknown'} (informational; may lag)`)
     execFileSync('git', ['pull', '--rebase', 'origin', 'main'], { stdio: 'inherit' })
   },
+
+  /**
+   * Create or update the GitHub Release for `version` with the matching CHANGELOG.md section. Fails when
+   * CHANGELOG.md has no section for the version — the notes are part of the release, not an afterthought.
+   */
+  async releases(version) {
+    step('releases')
+    if (version === undefined) fail('usage: node scripts/release.mjs releases <version>')
+    const tag = `v${version}`
+    const section = readFileSync('CHANGELOG.md', 'utf8').split(/(?=^## \[)/m).find(block => block.startsWith(`## [${version}]`))
+    if (section === undefined) fail(`CHANGELOG.md has no section for ${version}; add one before releasing`)
+    const body = section.split('\n').slice(1).join('\n').split(/\n\[/)[0].trim()
+    if (body === '') fail(`CHANGELOG.md section for ${version} is empty`)
+    execFileSync('node', ['scripts/github-releases.mjs', '--only', tag], { stdio: 'inherit', env: process.env })
+    const release = await githubJson(`/releases/tags/${tag}`)
+    if (release?.tag_name !== tag) fail(`GitHub Release for ${tag} not found after sync`)
+    say(`  GitHub Release ${tag}: ${release.body.length} chars`)
+  },
 }
+
+if (!Object.hasOwn(commands, command)) {
+  say('usage: node scripts/release.mjs <token|preflight|ci|skipped|tag|npm|verify|index|releases> [version]')
+  process.exit(command === undefined ? 0 : 2)
+}
+await commands[command](arg)
 
 if (!Object.hasOwn(commands, command)) {
   say('usage: node scripts/release.mjs <token|preflight|ci|skipped|tag|npm|verify|index> [version]')
