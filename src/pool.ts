@@ -56,9 +56,9 @@ import { commandKind, effortKindFor, resolveEffectiveBackendDefault, validateBac
 import { TurnLog, type LogEntry, type LogEntryInput } from './turn-log.js'
 import type { PermissionRequestResolver } from './permission-request.js'
 import type { DispatchRoute } from './backend-readiness.js'
-import { Roster, toRosterTable, type RosterEntry, type RosterStore, type RosterTable } from './roster.js'
+import { Roster, entryTeam, toRosterTable, type RosterBinding, type RosterEntry, type RosterStore, type RosterTable } from './roster.js'
 import { projectChatTeamView, type LatestTurnSummary } from './team-view.js'
-import { readTeamConfig, seedingWithTeam, TEAM_CONFIG_FILE, type RoleBlueprint, type TeamConfig, type Template } from './team-config.js'
+import { DEFAULT_TEAM_ID, TeamConfigWarnDeduper, readWorkspaceTeams, seedingWithTeam, TEAM_CONFIG_FILE, type NamedTeamConfig, type RoleBlueprint, type Template, type WorkspaceTeamsRead } from './team-config.js'
 import { WorkflowLog, type WorkflowRunRecord, type WorkflowStepSummary } from './workflow-log.js'
 import type { WorkflowObserver, WorkflowResult } from './workflow-engine.js'
 import type { MemberOutcome } from './workflow-record.js'
@@ -136,6 +136,8 @@ export interface PooledChatInfo {
   readonly lastCompleted?: true
   /** Bound role name in this chat's ownerSessionId roster (D27 / D47); memory-only projection, never written to the session row. */
   readonly role?: string
+  /** Bound team id in this chat's ownerSessionId roster (D57); memory-only projection, never written to the session row. */
+  readonly team?: string
   /** Latest settled turn summary from the cached turn log (D47); memory-only projection, zero extra disk IO. */
   readonly latestTurn?: LatestTurnSummary
   /**
@@ -391,8 +393,8 @@ function blockText(blocks: readonly { type: string; text?: string }[]): string {
   return blocks.filter(b => b.type === 'text').map(b => b.text).join('')
 }
 
-function roleKey(role: string, ownerSessionId: string): string {
-  return `${ownerSessionId}\u0000${role}`
+function roleKey(role: string, ownerSessionId: string, team: string = DEFAULT_TEAM_ID): string {
+  return `${ownerSessionId}\u0000${team}\u0000${role}`
 }
 
 /** Internal: a refusal the caller chose (capability missing), reported with its own fixed text rather than a transport category. */
@@ -557,6 +559,10 @@ export class AcpSessionPool {
   private readonly backendSteerModeCache = new Map<string, AcpSteerMode>()
   /** Per-chat session-level overrides applied after config defaults on reconnect; memory only, never persisted (D44/D48). */
   private readonly reconnectOverrides = new Map<string, { readonly model?: string; readonly effort?: string }>()
+  /** Session-scoped active team choice; memory only, never persisted (D57). */
+  private readonly activeTeams = new Map<string, string>()
+  /** Deduplicates repeated team-config warnings per `(path, error)` across calls (D57). */
+  private readonly teamWarnDeduper = new TeamConfigWarnDeduper()
   private disposed = false
 
   constructor(private readonly opts: PoolOptions) {
@@ -633,12 +639,12 @@ export class AcpSessionPool {
       ...(report?.effort && { currentEffort: report.effort }) }
   }
 
-  /** Add attention, completion, and memory-only team projections (`role` / `latestTurn`); reuses the single cached turn-log read. */
+  /** Add attention, completion, and memory-only team projections (`role` / `team` / `latestTurn`); reuses the single cached turn-log read. */
   private withAttention(chatId: string, info: PooledChatInfo): PooledChatInfo {
     const entries = this.turnLog.read(chatId)
     const newest = entries.at(-1)
     const attention = attentionOf(newest)
-    const team = projectChatTeamView(chatId, info.ownerSessionId, (id, owner) => this.roster.roleOf(id, owner), entries)
+    const team = projectChatTeamView(chatId, info.ownerSessionId, (id, owner) => this.roster.bindingOf(id, owner), entries)
     return {
       ...info,
       ...team,
@@ -1240,11 +1246,63 @@ export class AcpSessionPool {
     return { running, recent: this.workflowLog.readRecent(ownerSessionId, new Set(runs.map(r => r.runId))) }
   }
 
-  // ---- D27 roles --------------------------------------------------------
+  // ---- D27 / D57 roles & teams ------------------------------------------
 
-  /** The session's roster entries whose chat records still exist. */
-  listRoster(ownerSessionId: string): readonly RosterEntry[] {
-    return this.roster.list(ownerSessionId).filter(entry => this.registry.get(entry.chatId) !== undefined)
+  /** In-memory active team choice for `ownerSessionId`, if explicitly selected (D57). */
+  activeTeam(ownerSessionId: string): string | undefined {
+    return this.activeTeams.get(ownerSessionId)
+  }
+
+  /** Set (or clear, when empty) the in-memory active team for `ownerSessionId` (D57). */
+  setActiveTeam(ownerSessionId: string, teamId: string): void {
+    const trimmed = teamId.trim()
+    if (trimmed === '') this.activeTeams.delete(ownerSessionId)
+    else this.activeTeams.set(ownerSessionId, trimmed)
+  }
+
+  /**
+   * Resolve the effective active team for `ownerSessionId` against a workspace
+   * snapshot (D57):
+   * 1. Explicit in-memory selection, when still present in `workspace.teams`.
+   * 2. Restart recovery: team of the owner's most recently active (`lastActive`)
+   *    valid roster-bound chat whose team still exists in `workspace.teams`.
+   * 3. Default fallback: `'default'` when present; else the sole valid named
+   *    team when `workspace.teams.length === 1`; else `undefined` when no
+   *    default file exists and ≥2 named teams compete (user must pick once).
+   */
+  resolveActiveTeam(ownerSessionId: string, workspace: WorkspaceTeamsRead): string | undefined {
+    if (workspace.teams.length === 0) return undefined
+    const validIds = new Set(workspace.teams.map(t => t.id))
+    const chosen = this.activeTeams.get(ownerSessionId)
+    if (chosen !== undefined && validIds.has(chosen)) return chosen
+
+    let bestTeam: string | undefined
+    let bestLastActive = -Infinity
+    for (const entry of this.listRoster(ownerSessionId)) {
+      const team = entryTeam(entry)
+      if (!validIds.has(team)) continue
+      const row = this.registry.get(entry.chatId)
+      if (row === undefined) continue
+      if (row.lastActive >= bestLastActive) {
+        bestLastActive = row.lastActive
+        bestTeam = team
+      }
+    }
+    if (bestTeam !== undefined) return bestTeam
+
+    if (validIds.has(DEFAULT_TEAM_ID)) return DEFAULT_TEAM_ID
+    if (workspace.teams.length === 1) return workspace.teams[0]!.id
+    return undefined
+  }
+
+  /** The session's roster entries whose chat records still exist (optionally narrowed to one team). */
+  listRoster(ownerSessionId: string, team?: string): readonly RosterEntry[] {
+    return this.roster.list(ownerSessionId, team).filter(entry => this.registry.get(entry.chatId) !== undefined)
+  }
+
+  /** The `(role, team)` binding a chat plays in the session's roster (any roster when the owner is unknown). */
+  bindingOf(chatId: string, ownerSessionId?: string): RosterBinding | undefined {
+    return this.roster.bindingOf(chatId, ownerSessionId)
   }
 
   /** The role a chat plays in the session's roster (any roster when the owner is unknown). */
@@ -1252,82 +1310,119 @@ export class AcpSessionPool {
     return this.roster.roleOf(chatId, ownerSessionId)
   }
 
-  /** The chat instantiating `role` for the session; a binding whose chat record is gone is dropped. */
-  resolveRole(role: string, ownerSessionId: string): string | undefined {
-    const entry = this.roster.resolve(role, ownerSessionId)
+  /**
+   * The chat instantiating `role` for the session in `team` (defaults to the
+   * session's explicit active team when set, else `'default'`); a binding whose
+   * chat record is gone is dropped.
+   */
+  resolveRole(role: string, ownerSessionId: string, team?: string): string | undefined {
+    const targetTeam = team ?? this.activeTeams.get(ownerSessionId) ?? DEFAULT_TEAM_ID
+    const entry = this.roster.resolve(role, ownerSessionId, targetTeam)
     if (entry === undefined) return undefined
     if (this.registry.get(entry.chatId) !== undefined) return entry.chatId
-    this.roster.remove(role, ownerSessionId)
+    this.roster.remove(role, ownerSessionId, targetTeam)
     return undefined
   }
 
   /**
    * Synchronous preflight for {@link sendByRole}, mirroring {@link assertSendable}:
    * an instantiated role checks its chat; an uninstantiated one checks that it is
-   * not being provisioned and that the workspace defines it on a configured backend.
+   * not being provisioned and that the active team defines it on a configured backend.
    */
   assertRoleSendable(role: string, context: RoleCallContext): void {
     this.assertLive()
-    // Provisioning outranks the roster: the entry is written before the provisioning call's own send claims the chat.
-    if (this.provisioning.has(roleKey(role, context.ownerSessionId))) throw roleInFlight(role, true)
-    const chatId = this.resolveRole(role, context.ownerSessionId)
-    if (chatId !== undefined) this.assertSendable(chatId)
-    else this.blueprintFor(role, context)
+    const resolved = this.resolveRoleTarget(role, context)
+    if (this.provisioning.has(roleKey(role, context.ownerSessionId, resolved.teamId))) throw roleInFlight(role, true)
+    if (resolved.chatId !== undefined) this.assertSendable(resolved.chatId)
+    else this.blueprintFor(role, context, resolved.workspace)
   }
 
   /**
-   * Send to a role (D27). An instantiated role routes to its chat (reconnecting
-   * a released one through `session/load`); otherwise the role is provisioned
-   * from the workspace blueprint first — start, seeding turn, roster entry —
-   * then the message is sent. The instantiated path claims the chat before the
-   * first await, as {@link send} does; provisioning is single-flight per session and role.
+   * Send to a role (D27 / D57). An instantiated role in the session's active
+   * team routes to its chat (reconnecting a released one through `session/load`);
+   * otherwise the role is provisioned from the active team's blueprint first —
+   * start, seeding turn, roster entry — then the message is sent. The
+   * instantiated path claims the chat before the first await, as {@link send}
+   * does; provisioning is single-flight per `(session, team, role)`.
    */
   async sendByRole(role: string, message: string, context: RoleCallContext, signal?: AbortSignal, hooks: PoolSendHooks = {}): Promise<RoleSendResult> {
     this.assertLive()
-    if (this.provisioning.has(roleKey(role, context.ownerSessionId))) throw roleInFlight(role, true)
-    const existing = this.resolveRole(role, context.ownerSessionId)
-    if (existing !== undefined) return { ...await this.send(existing, message, signal, hooks), role, provisioned: false }
+    const resolved = this.resolveRoleTarget(role, context)
+    if (this.provisioning.has(roleKey(role, context.ownerSessionId, resolved.teamId))) throw roleInFlight(role, true)
+    if (resolved.chatId !== undefined) return { ...await this.send(resolved.chatId, message, signal, hooks), role, provisioned: false }
     // The seeding turn gets the same confirmation bridge as the message: under `permission: ask` it may ask too.
-    const chat = await this.provision(role, context, signal, hooks.permissionResolver)
+    const chat = await this.provision(role, context, signal, hooks.permissionResolver, resolved.workspace)
     if (chat.fallbackNotice !== undefined && hooks.onBackendFallback !== undefined) {
       try { hooks.onBackendFallback(chat.fallbackNotice) } catch { /* an observer cannot break the send */ }
     }
     return { ...await this.send(chat.chatId, message, signal, hooks), role, provisioned: true, ...(chat.fallbackNotice === undefined ? {} : { fallbackNotice: chat.fallbackNotice }) }
   }
 
-  /** The role's chat for this session, provisioning it from the blueprint when it has none. */
+  /** The role's chat for this session's active team, provisioning it from the blueprint when it has none. */
   async startForRole(role: string, context: RoleCallContext, signal?: AbortSignal, permissionResolver?: PermissionRequestResolver): Promise<PooledChatInfo> {
     this.assertLive()
-    const existing = this.resolveRole(role, context.ownerSessionId)
-    if (existing !== undefined) return this.chatInfo(existing) as PooledChatInfo
-    return this.provision(role, context, signal, permissionResolver)
+    const resolved = this.resolveRoleTarget(role, context)
+    if (resolved.chatId !== undefined) return this.chatInfo(resolved.chatId) as PooledChatInfo
+    return this.provision(role, context, signal, permissionResolver, resolved.workspace)
   }
 
   /**
-   * Unbind the role in the session's roster, then release its chat, so the
-   * next reference (even one arriving during the release) provisions it from
-   * the current blueprint. `purge` also deletes the chat record. A failed
-   * release leaves the role unbound and the chat record kept. Returns the released chatId.
+   * Unbind `(team, role)` in the session's roster, then release its chat, so
+   * the next reference (even one arriving during the release) provisions it
+   * from the current blueprint. `purge` also deletes the chat record. A failed
+   * release leaves the role unbound and the chat record kept. Returns the
+   * released chatId.
    */
-  async releaseRole(role: string, ownerSessionId: string, purge: boolean): Promise<string> {
-    if (this.provisioning.has(roleKey(role, ownerSessionId))) throw roleInFlight(role)
-    const chatId = this.resolveRole(role, ownerSessionId)
+  async releaseRole(role: string, ownerSessionId: string, purge: boolean, team?: string): Promise<string> {
+    const targetTeam = team ?? this.activeTeams.get(ownerSessionId) ?? DEFAULT_TEAM_ID
+    if (this.provisioning.has(roleKey(role, ownerSessionId, targetTeam))) throw roleInFlight(role)
+    const chatId = this.resolveRole(role, ownerSessionId, targetTeam)
     if (chatId === undefined) throw new Error(`acp-resume: role ${role} has no chat in this session`)
     // Unbind first, synchronously: a send for the role arriving during the release
     // then provisions a new chat instead of reconnecting the one being released,
     // which would leave a live process that no roster entry points to.
-    this.roster.remove(role, ownerSessionId)
+    this.roster.remove(role, ownerSessionId, targetTeam)
     if (purge) await this.remove(chatId)
     else await this.close(chatId)
     return chatId
   }
 
-  /** Single-flight provisioning: one start + seeding + roster entry per session and role at a time. */
-  private async provision(role: string, context: RoleCallContext, signal: AbortSignal | undefined, permissionResolver: PermissionRequestResolver | undefined): Promise<PooledChatInfo> {
-    const key = roleKey(role, context.ownerSessionId)
+  /**
+   * Resolve which team a role call targets and whether it is already bound in
+   * the roster. Preserves D27's rule that an already-provisioned role routes
+   * from the roster even if the workspace file was later edited or deleted.
+   */
+  private resolveRoleTarget(role: string, context: RoleCallContext): { readonly teamId: string; readonly chatId?: string; readonly workspace?: WorkspaceTeamsRead } {
+    const explicit = this.activeTeams.get(context.ownerSessionId)
+    if (explicit !== undefined) {
+      const existing = this.resolveRole(role, context.ownerSessionId, explicit)
+      if (existing !== undefined) return { teamId: explicit, chatId: existing }
+    }
+    const workspace = readWorkspaceTeams(context.workspaceDir)
+    const resolvedTeam = this.resolveActiveTeam(context.ownerSessionId, workspace)
+    if (resolvedTeam !== undefined) {
+      const existing = this.resolveRole(role, context.ownerSessionId, resolvedTeam)
+      return { teamId: resolvedTeam, ...(existing === undefined ? {} : { chatId: existing }), workspace }
+    }
+    if (workspace.root === undefined) {
+      const fallbackExisting = this.resolveRole(role, context.ownerSessionId, DEFAULT_TEAM_ID)
+      if (fallbackExisting !== undefined) return { teamId: DEFAULT_TEAM_ID, chatId: fallbackExisting, workspace }
+    }
+    return { teamId: explicit ?? DEFAULT_TEAM_ID, workspace }
+  }
+
+  /** Single-flight provisioning: one start + seeding + roster entry per `(session, team, role)` at a time. */
+  private async provision(
+    role: string,
+    context: RoleCallContext,
+    signal: AbortSignal | undefined,
+    permissionResolver: PermissionRequestResolver | undefined,
+    preloaded?: WorkspaceTeamsRead,
+  ): Promise<PooledChatInfo> {
+    const { blueprint, roles, teamId, teamName } = this.roleAndTeam(role, context, preloaded)
+    const key = roleKey(role, context.ownerSessionId, teamId)
     if (this.provisioning.has(key)) throw roleInFlight(role)
-    const { blueprint, roles } = this.roleAndTeam(role, context)
-    const pending = this.provisionFromBlueprint(blueprint, roles, context.ownerSessionId, signal, permissionResolver)
+    const pending = this.provisionFromBlueprint(blueprint, roles, context.ownerSessionId, teamId, teamName, signal, permissionResolver)
     this.provisioning.set(key, pending)
     try {
       return await pending
@@ -1336,7 +1431,15 @@ export class AcpSessionPool {
     }
   }
 
-  private async provisionFromBlueprint(blueprint: RoleBlueprint, roles: readonly RoleBlueprint[], ownerSessionId: string, signal: AbortSignal | undefined, permissionResolver: PermissionRequestResolver | undefined): Promise<PooledChatInfo> {
+  private async provisionFromBlueprint(
+    blueprint: RoleBlueprint,
+    roles: readonly RoleBlueprint[],
+    ownerSessionId: string,
+    teamId: string,
+    teamName: string | undefined,
+    signal: AbortSignal | undefined,
+    permissionResolver: PermissionRequestResolver | undefined,
+  ): Promise<PooledChatInfo> {
     const chat = await this.start(blueprint.cwd, signal, { label: blueprint.name, ownerSessionId, backend: blueprint.backend })
     const discard = async (reason: string, cause?: unknown): Promise<never> => {
       // A half-built role is not kept: the next reference provisions it again.
@@ -1346,16 +1449,15 @@ export class AcpSessionPool {
     if (blueprint.seeding !== undefined) {
       let seeded: PoolSendResult
       try {
-        // D32: the team context goes in front of the user's seeding. A role without
-        // seeding keeps D27's zero seeding turns: no turn is added just for the context.
-        seeded = await this.send(chat.chatId, seedingWithTeam({ ...blueprint, seeding: blueprint.seeding }, roles), signal, permissionResolver === undefined ? {} : { permissionResolver })
+        // D32 / D57: the team context goes in front of the user's seeding, scoped to this team's teammates only.
+        seeded = await this.send(chat.chatId, seedingWithTeam({ ...blueprint, seeding: blueprint.seeding }, roles, teamName), signal, permissionResolver === undefined ? {} : { permissionResolver })
       } catch (error: unknown) {
         return discard(`its seeding turn failed: ${toError(error).message}`, error)
       }
       if (seeded.stopReason !== 'completed') return discard(`its seeding turn ended ${seeded.stopReason}`)
     }
     try {
-      this.roster.register(blueprint.name, chat.chatId, chat.backend, ownerSessionId)
+      this.roster.register(blueprint.name, chat.chatId, chat.backend, ownerSessionId, teamId)
     } catch (error: unknown) {
       return discard(`the roster could not be written: ${toError(error).message}`, error)
     }
@@ -1363,46 +1465,67 @@ export class AcpSessionPool {
   }
 
   /**
-   * The caller's workspace team config, or a model-facing error that says
-   * whether the file is missing or what is wrong with it (the warning goes to `onWarn` too).
+   * Resolve the caller's active workspace team, or throw a model-facing error
+   * explaining whether no config exists, all configs are invalid, or multiple
+   * named teams exist without a default (D27 / D57). Deduplicates warnings.
    */
-  private teamConfig(what: string, context: RoleCallContext): TeamConfig {
-    const read = readTeamConfig(context.workspaceDir)
-    if (read.kind === 'ok') return read.config
-    if (read.kind === 'none') {
+  private activeWorkspaceTeam(what: string, context: RoleCallContext, preloaded?: WorkspaceTeamsRead): { readonly workspace: WorkspaceTeamsRead; readonly team: NamedTeamConfig } {
+    const workspace = preloaded ?? readWorkspaceTeams(context.workspaceDir)
+    if (workspace.errors.length > 0) this.teamWarnDeduper.report(workspace.errors, this.opts.onWarn)
+    if (workspace.root === undefined || (workspace.teams.length === 0 && workspace.errors.length === 0)) {
       throw new Error(`acp-resume: unknown ${what}: no workspace team config (${TEAM_CONFIG_FILE}) found from ${context.workspaceDir}; pass chatId instead; roles need an ${TEAM_CONFIG_FILE} in the workspace`)
     }
-    this.opts.onWarn?.(`acp-resume: workspace team config ${read.path} is not usable (${read.error})`)
-    throw new Error(`acp-resume: cannot resolve ${what}: workspace team config ${read.path} is invalid: ${read.error}; fix the file, or pass chatId instead`)
+    if (workspace.teams.length === 0) {
+      const first = workspace.errors[0]!
+      throw new Error(`acp-resume: cannot resolve ${what}: workspace team config ${first.path} is invalid: ${first.error}; fix the file, or pass chatId instead`)
+    }
+    const activeId = this.resolveActiveTeam(context.ownerSessionId, workspace)
+    if (activeId === undefined) {
+      const names = workspace.teams.map(t => t.id).join(', ')
+      throw new Error(`acp-resume: cannot resolve ${what}: no default team (${TEAM_CONFIG_FILE}) and multiple teams exist (${names}); ask the user to select an active team in the sidebar`)
+    }
+    const team = workspace.teams.find(t => t.id === activeId)!
+    return { workspace, team }
   }
 
-  /** The workspace template `name` seen from the caller's working directory; throws a model-facing reason when there is none. */
+  /** The active team's template `name` seen from the caller's working directory; throws a model-facing reason when there is none. */
   templateFor(name: string, context: RoleCallContext): Template {
-    const config = this.teamConfig(`template ${name}`, context)
-    const template = config.templates.find(t => t.name === name)
+    const { workspace, team } = this.activeWorkspaceTeam(`template ${name}`, context)
+    const template = team.templates.find(t => t.name === name)
     if (template === undefined) {
-      const names = config.templates.map(t => t.name).join(', ')
-      throw new Error(`acp-resume: unknown template ${name}; templates defined in ${config.root}/${TEAM_CONFIG_FILE}: ${names === '' ? '(none)' : names}`)
+      const names = team.templates.map(t => t.name).join(', ')
+      const elsewhere = workspace.teams.filter(t => t.id !== team.id && t.templates.some(tpl => tpl.name === name)).map(t => t.id)
+      const hint = elsewhere.length > 0 ? ` (defined in team ${elsewhere.join(', ')}; ask the user to switch team in the sidebar)` : ''
+      const scope = workspace.teams.length > 1 || team.id !== DEFAULT_TEAM_ID ? ` in active team ${team.id}` : ''
+      throw new Error(`acp-resume: unknown template ${name}${scope}${hint}; templates defined in ${team.path}: ${names === '' ? '(none)' : names}`)
     }
     return template
   }
 
-  /** The workspace blueprint of `role`, on a configured backend; throws a model-facing reason otherwise. */
-  private blueprintFor(role: string, context: RoleCallContext): RoleBlueprint {
-    return this.roleAndTeam(role, context).blueprint
+  /** The active team's blueprint of `role`, on a configured backend; throws a model-facing reason otherwise. */
+  private blueprintFor(role: string, context: RoleCallContext, preloaded?: WorkspaceTeamsRead): RoleBlueprint {
+    return this.roleAndTeam(role, context, preloaded).blueprint
   }
 
-  /** The role's blueprint plus every role of its workspace (for the D32 team context), from one read of the team file. */
-  private roleAndTeam(role: string, context: RoleCallContext): { blueprint: RoleBlueprint; roles: readonly RoleBlueprint[] } {
-    const config = this.teamConfig(`role ${role}`, context)
-    const blueprint = config.roles.find(r => r.name === role)
+  /** The role's blueprint plus every role of its active team (for the D32 team context), from one read of the workspace. */
+  private roleAndTeam(
+    role: string,
+    context: RoleCallContext,
+    preloaded?: WorkspaceTeamsRead,
+  ): { blueprint: RoleBlueprint; roles: readonly RoleBlueprint[]; teamId: string; teamName: string | undefined } {
+    const { workspace, team } = this.activeWorkspaceTeam(`role ${role}`, context, preloaded)
+    const blueprint = team.roles.find(r => r.name === role)
     if (blueprint === undefined) {
-      const names = config.roles.map(r => r.name).join(', ')
-      throw new Error(`acp-resume: unknown role ${role}; roles defined in ${config.root}/${TEAM_CONFIG_FILE}: ${names === '' ? '(none)' : names}`)
+      const names = team.roles.map(r => r.name).join(', ')
+      const elsewhere = workspace.teams.filter(t => t.id !== team.id && t.roles.some(r => r.name === role)).map(t => t.id)
+      const hint = elsewhere.length > 0 ? ` (defined in team ${elsewhere.join(', ')}; ask the user to switch team in the sidebar)` : ''
+      const scope = workspace.teams.length > 1 || team.id !== DEFAULT_TEAM_ID ? ` in active team ${team.id}` : ''
+      throw new Error(`acp-resume: unknown role ${role}${scope}${hint}; roles defined in ${team.path}: ${names === '' ? '(none)' : names}`)
     }
     const backend = blueprint.backend ?? DEFAULT_BACKEND
     if (!this.backends.has(backend)) throw new Error(`acp-resume: role ${role} names unknown backend ${backend}`)
-    return { blueprint, roles: config.roles }
+    const teamName = team.id === DEFAULT_TEAM_ID ? team.label : (team.label ?? team.id)
+    return { blueprint, roles: team.roles, teamId: team.id, teamName }
   }
 
   /**
@@ -1435,6 +1558,7 @@ export class AcpSessionPool {
     this.consecutiveErrorTurns.clear()
     this.reconnectOverrides.clear()
     this.backendChoicesCache.clear()
+    this.activeTeams.clear()
   }
 
   /** Abort an open window and wait for it to settle, at most {@link windowGraceMs}. */

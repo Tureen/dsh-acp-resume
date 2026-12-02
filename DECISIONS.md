@@ -1307,3 +1307,16 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 **遗留(待裁决)**:① 详情页(D49)和 D55 的 `[data-detail-offscreen]` 仍是 play-state 暂停,对「标记后才挂载的 loader」无效:例如页签隐藏时详情页开始新一轮,顶栏点和 `RunningWorkspace` 会在隐藏状态下一直转(若宿主隐藏页签用的是 `display: none`,动画本来就会被终止,则无影响,未核实)。② 后端状态区检测中的 `ongoing` 头部点与 `DisclosureRow running` 只在启动或手动重查的几秒内出现,本次不处理。
 
 **测试**:`tests/client.spec.tsx` +5:① 页签可见、卡片在视口内时,列表卡、工作流运行行和成员点的运行中点都带 `data-dot-still`,且卡片 `<li>` 不带 `data-detail-offscreen`;② 团队卡同;③ 详情页 `RunningWorkspace` 与顶栏的点不带;④ 完成/出错/已释放的点映射不变;⑤ 注入的 CSS 含 `animation: none` 规则且 `[data-dot-still]` 规则里没有 `animation-play-state`。变异对照:去掉 `ChatStateDot` 的 `still` 分支 → ① 红;把规则换回方案 ③ 的 `animation-play-state: paused` → ⑤ 红。
+
+## D57 工作区多团队配置与会话级团队切换(2026-12-02,0.9.0,实施中)
+
+**动机与边界**:现状是「配置归工作区单文件 `.agents/acp-team.yml`,执行实例按 `ownerSessionId` 隔离」。单工作区积累多套任务向角色组合(如默认研发队 + 性能专项队)时,被迫塞进同一份文件导致侧栏待命卡膨胀、D32 播种上下文被无关队友污染。本决策保持**实例按会话隔离**(D6 单飞、D20 发现过滤、D44 owner 校验均不动),不走工作区共享实例,也不做多人协作;工具 `acp_chat_send` / `close` / `steer` / `acp_workflow` 不加 `team` 参数,仅由用户在侧栏切换会话当前团队。
+
+**核心裁定(设计稿见 `/tmp/acp-ext-design/D57-DESIGN.md`)**:
+- **配置载体**:保留 `.agents/acp-team.yml` 作默认队(内部稳定 ID `default`),新增 `.agents/acp-teams/<name>.yml`(仅认 `.yml`,stem 沿用 `NAME_PATTERN`,禁保留字 `default` 与大小写冲突)。顶层允许可选单行 `name`(至多 32 字符)作展示名,内部 ID 仍绑定文件位置,改展示名不使花名册脱钩。
+- **单锚点发现与故障隔离**:`findTeamWorkspace` 向上至多 3 层命中首个含 `.agents/acp-team.yml` 或 `.agents/acp-teams/` 的目录即停,不跨层混拼;`readWorkspaceTeams` 对每个文件独立走 `parseTeamConfig`,单个坏文件记入 `errors` 而不拖垮同工作区有效团队;`TeamConfigWarnDeduper` 按 `(path, error)` 去重 `onWarn`,避免轮询刷屏。
+- **会话级当前团队(内存 + 重启推导)**:绑定存 `AcpSessionPool` 内存 `Map<ownerSessionId, teamId>`,不落盘 `registry.json`。`resolveActiveTeam` 按三级解析:① 内存显式选择(且仍有效);② 重启恢复——取本会话花名册有效绑定中对应 chat `lastActive` 最大者所属团队;③ 兜底——有合法 `default` 队则取 `default`,无默认文件且仅 1 个有效命名队则直接用它,**无默认文件且有 ≥2 个有效命名队时返回 `undefined`(不按字母序隐式挑第一个,侧栏强制显示切换器由用户选一次)**。
+- **花名册加法兼容**:`RosterEntry` 新增可选 `team?: string`,唯一键由 `(owner, role)` 扩为 `(owner, team, role)`;`registry.json` 保持 `version: 1`,默认队写盘省略 `team`,旧记录缺 `team` 归一化为 `default`。供给单飞锁 `roleKey` 纳入 `team`;`PooledChatInfo` 新增内存投影 `team?`;D32 `teamContext` 只拼当前队队友(默认无自定义名时首行逐字不变)。
+- **面板与工具(第二批实施)**:`TeamSection` 顶栏 `aside` 用官方 `Menu` + `Button` 作切换器(单团队隐藏,无默认且 ≥2 队强制显示),菜单显示各队 `provisionedCount` / `runningCount`,非当前队已派卡留在切换器统计而不混入下方自由会话、不加折叠行;模型不能切团队,仅在 `acp_team_list` 与跨队报错中获知他队存在。
+
+**实施状态**:第一批(宿主侧核心:`team-config.ts` / `roster.ts` / `pool.ts` / `team-view.ts`)已完成并经红/绿变异对照;第二批(`tools.ts` / `panel.ts` / `src/client/*` 与 `0.9.0` 升版)待核后实施。

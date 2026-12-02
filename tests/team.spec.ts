@@ -15,7 +15,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { AcpSessionPool, type RoleCallContext } from '../src/pool.ts'
-import { Roster, type RosterTable } from '../src/roster.ts'
+import { Roster, entryTeam, type RosterTable } from '../src/roster.ts'
 import { DEFAULT_TEAM_ID, TeamConfigWarnDeduper, findTeamConfig, findTeamWorkspace, loadTeamConfig, parseTeamConfig, readWorkspaceTeams, seedingWithTeam, teamContext } from '../src/team-config.ts'
 import { registerChatTools, teamListTool, type ToolsRegistryFace } from '../src/tools.ts'
 import { nodeSpawn } from './helpers/node-spawn.ts'
@@ -309,6 +309,35 @@ describe('Roster (D27)', () => {
     expect(memoryRoster('nope').roster.list('s1')).toEqual([])
     expect(memoryRoster({ s1: { entries: [{ role: 'r', chatId: 'c', backend: 'default' }, { role: 1 }] }, s2: 'x' }).roster.list('s1')).toEqual([{ role: 'r', chatId: 'c', backend: 'default' }])
   })
+
+  it('isolates same-named roles across teams within one session and keeps default entries free of the team key (D57)', () => {
+    const { roster, table } = memoryRoster({
+      s1: { entries: [{ role: 'reviewer', chatId: 'chat-legacy', backend: 'default' }] },
+    })
+    // Legacy entry without `team` normalizes to `'default'`.
+    expect(entryTeam(roster.resolve('reviewer', 's1')!)).toBe(DEFAULT_TEAM_ID)
+    expect(roster.bindingOf('chat-legacy', 's1')).toEqual({ role: 'reviewer', team: DEFAULT_TEAM_ID })
+    // Registering same role in another team does not overwrite default's binding.
+    roster.register('reviewer', 'chat-perf', 'codex', 's1', 'perf')
+    expect(roster.resolve('reviewer', 's1', DEFAULT_TEAM_ID)?.chatId).toBe('chat-legacy')
+    expect(roster.resolve('reviewer', 's1', 'perf')?.chatId).toBe('chat-perf')
+    expect(roster.list('s1', DEFAULT_TEAM_ID).map(e => e.chatId)).toEqual(['chat-legacy'])
+    expect(roster.list('s1', 'perf').map(e => e.chatId)).toEqual(['chat-perf'])
+    expect(roster.bindingOf('chat-perf', 's1')).toEqual({ role: 'reviewer', team: 'perf' })
+    // Persisted table omits `team` for default and writes `team` for named teams.
+    expect(table()).toEqual({
+      s1: {
+        entries: [
+          { role: 'reviewer', chatId: 'chat-legacy', backend: 'default' },
+          { role: 'reviewer', chatId: 'chat-perf', backend: 'codex', team: 'perf' },
+        ],
+      },
+    })
+    // Removing in `perf` leaves `default` intact.
+    expect(roster.remove('reviewer', 's1', 'perf')).toBe(true)
+    expect(roster.resolve('reviewer', 's1', 'perf')).toBeUndefined()
+    expect(roster.resolve('reviewer', 's1', DEFAULT_TEAM_ID)?.chatId).toBe('chat-legacy')
+  })
 })
 
 describe('AcpSessionPool roles (D27)', () => {
@@ -410,6 +439,137 @@ describe('AcpSessionPool roles (D27)', () => {
     await expect(pool.releaseRole('reviewer', 'session-a', false)).rejects.not.toThrow(/steer tool/)
     await expect(running).resolves.toMatchObject({ provisioned: true })
     expect(pool.listChats()).toHaveLength(1)
+  })
+})
+
+describe('AcpSessionPool multi-team (D57)', () => {
+  const ctx = (workspaceDir: string, ownerSessionId = 'session-a'): RoleCallContext => ({ ownerSessionId, workspaceDir })
+
+  function multiWorkspace(): string {
+    const root = tempDir('acp-resume-pool-multi-')
+    writeTeam(root, `
+roles:
+  - name: reviewer
+    seeding: 默认审阅者
+  - name: scout
+templates:
+  - name: def-flow
+    steps:
+      - id: s1
+        parallel: [reviewer]
+`)
+    writeNamedTeam(root, 'perf.yml', `
+name: 性能专项
+roles:
+  - name: reviewer
+    seeding: 性能审阅者
+  - name: bench
+    summary: Runs benchmarks.
+templates:
+  - name: perf-flow
+    steps:
+      - id: s1
+        parallel: [reviewer]
+`)
+    return root
+  }
+
+  it('isolates same-named roles per team, scopes D32 seeding to active team teammates, and projects chat.team', async () => {
+    const root = multiWorkspace()
+    const { pool, registryPath } = makePool()
+
+    // Default team first.
+    const defRev = await pool.sendByRole('reviewer', '默认问题', ctx(root))
+    expect(defRev).toMatchObject({ role: 'reviewer', provisioned: true })
+    expect(defRev.output).toContain('in this workspace\'s ACP team.')
+    expect(defRev.output).toContain('- scout')
+    expect(defRev.output).not.toContain('bench')
+    expect(pool.chatInfo(defRev.chatId)).toMatchObject({ role: 'reviewer', team: DEFAULT_TEAM_ID })
+
+    // Switch session to `perf`: same role name `reviewer` gets a distinct chat and only `perf` teammates in seeding.
+    pool.setActiveTeam('session-a', 'perf')
+    const perfRev = await pool.sendByRole('reviewer', '性能问题', ctx(root))
+    expect(perfRev.chatId).not.toBe(defRev.chatId)
+    expect(perfRev.provisioned).toBe(true)
+    expect(perfRev.output).toContain('in the "性能专项" ACP team of this workspace.')
+    expect(perfRev.output).toContain('- bench: Runs benchmarks.')
+    expect(perfRev.output).not.toContain('scout')
+    expect(pool.chatInfo(perfRev.chatId)).toMatchObject({ role: 'reviewer', team: 'perf' })
+
+    // Releasing `reviewer` while on `perf` only unbinds `perf`, leaving `default`'s reviewer intact.
+    expect(await pool.releaseRole('reviewer', 'session-a', false)).toBe(perfRev.chatId)
+    expect(pool.resolveRole('reviewer', 'session-a', 'perf')).toBeUndefined()
+    expect(pool.resolveRole('reviewer', 'session-a', DEFAULT_TEAM_ID)).toBe(defRev.chatId)
+
+    // Registry omits `team` for default entries.
+    const stored = JSON.parse(readFileSync(registryPath, 'utf8')) as { rosters: RosterTable }
+    expect(stored.rosters['session-a']?.entries).toEqual([{ role: 'reviewer', chatId: defRev.chatId, backend: 'default' }])
+  })
+
+  it('derives the initial active team after restart from the most recently active (max lastActive) roster chat', async () => {
+    const root = multiWorkspace()
+    const { pool, registryPath } = makePool()
+
+    // Provision default/reviewer first, then switch to perf and provision perf/reviewer later (higher lastActive).
+    const defRev = await pool.sendByRole('reviewer', 'd1', ctx(root))
+    await new Promise(r => setTimeout(r, 15))
+    pool.setActiveTeam('session-a', 'perf')
+    const perfRev = await pool.sendByRole('reviewer', 'p1', ctx(root))
+    await pool.disposeAll()
+
+    // Restart pool (in-memory activeTeams is empty): must recover `perf` because perfRev has higher lastActive.
+    const env = (pool as unknown as { opts: { specBase: { env: Record<string, string> } } }).opts.specBase.env
+    const { pool: after1 } = makePool(env, registryPath)
+    expect(after1.resolveActiveTeam('session-a', readWorkspaceTeams(root))).toBe('perf')
+    const followPerf = await after1.sendByRole('reviewer', 'p2', ctx(root))
+    expect(followPerf).toMatchObject({ chatId: perfRev.chatId, provisioned: false, output: 'remember:p1' })
+
+    // Now switch back to default and send a newer turn so default's lastActive becomes highest; restart must recover `default`.
+    await new Promise(r => setTimeout(r, 15))
+    after1.setActiveTeam('session-a', DEFAULT_TEAM_ID)
+    await after1.sendByRole('reviewer', 'd2', ctx(root))
+    await after1.disposeAll()
+
+    const { pool: after2 } = makePool(env, registryPath)
+    expect(after2.resolveActiveTeam('session-a', readWorkspaceTeams(root))).toBe(DEFAULT_TEAM_ID)
+    const followDef = await after2.sendByRole('reviewer', 'd3', ctx(root))
+    expect(followDef).toMatchObject({ chatId: defRev.chatId, provisioned: false, output: 'remember:d2' })
+  })
+
+  it('enforces ruling 1 when no default file exists: sole named team auto-selects, >=2 named teams require explicit selection', async () => {
+    const soleRoot = tempDir('acp-resume-sole-named-')
+    writeNamedTeam(soleRoot, 'perf.yml', 'roles:\n  - name: bench\n')
+    const { pool: solePool } = makePool()
+    expect(solePool.resolveActiveTeam('session-a', readWorkspaceTeams(soleRoot))).toBe('perf')
+    const sent = await solePool.sendByRole('bench', 'run', ctx(soleRoot))
+    expect(sent).toMatchObject({ role: 'bench', provisioned: true })
+
+    // Two named teams with no .agents/acp-team.yml: must NOT implicitly pick alphabetical first ('alpha').
+    const multiNamedRoot = tempDir('acp-resume-two-named-')
+    writeNamedTeam(multiNamedRoot, 'alpha.yml', 'roles:\n  - name: a-role\n')
+    writeNamedTeam(multiNamedRoot, 'beta.yml', 'roles:\n  - name: b-role\n')
+    const { pool: twoPool } = makePool()
+    expect(twoPool.resolveActiveTeam('session-a', readWorkspaceTeams(multiNamedRoot))).toBeUndefined()
+    await expect(twoPool.sendByRole('a-role', 'hi', ctx(multiNamedRoot))).rejects.toThrow(/no default team.*multiple teams exist \(alpha, beta\)/)
+
+    // Once user selects `beta`, dispatch works normally.
+    twoPool.setActiveTeam('session-a', 'beta')
+    const betaSent = await twoPool.sendByRole('b-role', 'hi', ctx(multiNamedRoot))
+    expect(betaSent).toMatchObject({ role: 'b-role', provisioned: true })
+  })
+
+  it('names the owning team when a role or template belongs to another team, and deduplicates broken-team warnings', async () => {
+    const root = multiWorkspace()
+    writeNamedTeam(root, 'broken.yml', 'roles: [unclosed')
+    const { pool, warnings } = makePool()
+
+    // Requesting `bench` while on `default` points the model to team `perf`.
+    expect(() => { pool.assertRoleSendable('bench', ctx(root)) }).toThrow(/unknown role bench in active team default \(defined in team perf; ask the user to switch team in the sidebar\)/)
+    expect(() => { pool.templateFor('perf-flow', ctx(root)) }).toThrow(/unknown template perf-flow in active team default \(defined in team perf; ask the user to switch team in the sidebar\)/)
+    // Broken sibling team warns once despite repeated lookups.
+    await pool.sendByRole('scout', 'hi', ctx(root))
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toMatch(/broken\.yml/)
   })
 })
 

@@ -227,4 +227,39 @@ describe('team-view (D47)', () => {
     const other = chat({ chatId: 'chat-other', label: ' impl-storage-2 ' })
     expect(buildTeamSectionView([], ['impl-storage'], true, [other]).entries[0]).toEqual({ kind: 'unprovisioned', role: 'impl-storage', state: 'idle' })
   })
+
+  it('projects team bindings and filters TeamSection by activeTeam without leaking non-active team chats into standalone lists (D57)', () => {
+    const projected = projectChatTeamView('chat-perf', OWNER_A, () => ({ role: 'reviewer', team: 'perf' }), [])
+    expect(projected).toEqual({ role: 'reviewer', team: 'perf' })
+
+    const defaultRev = chat({ chatId: 'chat-def-rev', role: 'reviewer' }) // legacy chat without `team` -> 'default'
+    const perfRev = chat({ chatId: 'chat-perf-rev', role: 'reviewer', team: 'perf' })
+    const free = chat({ chatId: 'chat-free', active: true })
+
+    // Partition keeps BOTH teams' role chats in `team`, never leaking non-active team chats into standalone buckets.
+    const parts = partitionOwnerChats([defaultRev, perfRev, free], OWNER_A)
+    expect(parts.team.map(c => c.chatId)).toEqual(['chat-def-rev', 'chat-perf-rev'])
+    expect(parts.activeStandalone.map(c => c.chatId)).toEqual(['chat-free'])
+    expect(parts.releasedStandalone).toEqual([])
+
+    // Filtering by `activeTeam: 'perf'` shows only `perf`'s dispatched chat and `perf`'s unprovisioned roles.
+    const perfView = buildTeamSectionView(parts.team, ['reviewer', 'bench'], true, parts.activeStandalone, 'perf')
+    expect(perfView).toEqual({
+      mode: 'roles',
+      entries: [
+        { kind: 'chat', role: 'reviewer', state: 'idle', chat: perfRev },
+        { kind: 'unprovisioned', role: 'bench', state: 'idle' },
+      ],
+    })
+
+    // Filtering by `activeTeam: 'default'` matches legacy chats without `team` and hides `perf` chats.
+    const defView = buildTeamSectionView(parts.team, ['reviewer', 'scout'], true, parts.activeStandalone, 'default')
+    expect(defView).toEqual({
+      mode: 'roles',
+      entries: [
+        { kind: 'chat', role: 'reviewer', state: 'idle', chat: defaultRev },
+        { kind: 'unprovisioned', role: 'scout', state: 'idle' },
+      ],
+    })
+  })
 })

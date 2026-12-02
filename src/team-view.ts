@@ -54,6 +54,9 @@ export const TEAM_STATE_PRIORITY: Readonly<Record<TeamCardState, number>> = {
   idle: 4,
 }
 
+/** Default team id used when a roster-bound chat omits `team` (node-free mirror of `DEFAULT_TEAM_ID`, D57). */
+const DEFAULT_TEAM = 'default'
+
 /** Structural chat slice accepted by pure team-view helpers (works for host and browser DTOs). */
 export interface TeamChatLike {
   readonly chatId: string
@@ -61,6 +64,8 @@ export interface TeamChatLike {
   readonly lastActive: number
   readonly ownerSessionId?: string
   readonly role?: string
+  /** Bound team id in the owner's roster (D57); absent normalizes to `'default'`. */
+  readonly team?: string
   /** Display name; matched against a defined role's name to spot a chat started with the role's name as a mere label (D54). */
   readonly label?: string
   readonly attention?: 'error' | 'warning'
@@ -109,24 +114,28 @@ export function latestTurnOf(entries: readonly TurnLogEntryLike[], maxChars = LA
 }
 
 /**
- * Derive the optional memory-only `role` and `latestTurn` projection for one
- * pooled chat. Role lookup is strictly scoped to `ownerSessionId` (D20) and
- * skipped when the chat has no owner.
+ * Derive the optional memory-only `role`, `team`, and `latestTurn` projection
+ * for one pooled chat. Lookup is strictly scoped to `ownerSessionId` (D20) and
+ * skipped when the chat has no owner. Accepts either a legacy `roleOf` string
+ * lookup or a D57 `{ role, team }` binding lookup.
  * @param chatId - chat identifier.
  * @param ownerSessionId - owning DSH session id, if attributed.
- * @param roleOf - owner-scoped roster lookup.
+ * @param lookup - owner-scoped roster lookup.
  * @param entries - cached turn-log entries already read for this chat.
  */
 export function projectChatTeamView(
   chatId: string,
   ownerSessionId: string | undefined,
-  roleOf: (chatId: string, ownerSessionId: string) => string | undefined,
+  lookup: (chatId: string, ownerSessionId: string) => string | { readonly role: string; readonly team?: string } | undefined,
   entries: readonly TurnLogEntryLike[],
-): { readonly role?: string; readonly latestTurn?: LatestTurnSummary } {
-  const role = ownerSessionId !== undefined && ownerSessionId !== '' ? roleOf(chatId, ownerSessionId) : undefined
+): { readonly role?: string; readonly team?: string; readonly latestTurn?: LatestTurnSummary } {
+  const found = ownerSessionId !== undefined && ownerSessionId !== '' ? lookup(chatId, ownerSessionId) : undefined
+  const role = typeof found === 'string' ? found : found?.role
+  const team = typeof found === 'string' ? undefined : found?.team
   const latestTurn = latestTurnOf(entries)
   return {
     ...(role === undefined || role === '' ? {} : { role }),
+    ...(role === undefined || role === '' || team === undefined || team === '' ? {} : { team }),
     ...(latestTurn === undefined ? {} : { latestTurn }),
   }
 }
@@ -240,28 +249,38 @@ export type TeamSectionView<T extends TeamChatLike = TeamChatLike> =
   | { readonly mode: 'roles'; readonly entries: readonly TeamSectionEntry<T>[] }
 
 /**
- * Build the three-state team section view (D47 2026-11-27 revision):
+ * Build the three-state team section view (D47 2026-11-27 revision; D57 team
+ * filtering):
  * - `rolesEnabled === false` -> `hidden` (D33: feature switch off).
- * - Otherwise, when the workspace defines roles or the session already has
- *   roster-bound role chats -> `roles`, placing urgency-sorted roster chats
- *   first and appending any defined-but-unprovisioned roles as memory-only
- *   `idle` entries (no chatId, never written to disk).
- * - Otherwise (no defined roles and no roster chats) -> `unconfigured` so the
- *   panel renders a one-line setup hint instead of hiding the feature.
+ * - When `activeTeam` is provided (D57), only role chats belonging to
+ *   `activeTeam` (legacy chats without `team` normalize to `'default'`) appear
+ *   in the section; chats of other teams stay in the team bucket of
+ *   {@link partitionOwnerChats} so they never leak into standalone lists.
+ * - Otherwise, when the active team defines roles or already has roster-bound
+ *   role chats -> `roles`, placing urgency-sorted roster chats first and
+ *   appending any defined-but-unprovisioned roles as memory-only `idle` entries
+ *   (no chatId, never written to disk).
+ * - Otherwise (no defined roles and no matching roster chats) -> `unconfigured`.
  * @param teamChats - owner-scoped role chats, already sorted by {@link compareTeamChats}.
- * @param definedRoles - role names read from the workspace's `.agents/acp-team.yml`.
+ * @param definedRoles - role names read from the active team's config.
  * @param rolesEnabled - connection-level `roles` switch (defaults to true).
+ * @param standaloneChats - standalone chats of the same owner (D54).
+ * @param activeTeam - active team id to filter `teamChats` by (D57); omitted keeps all `teamChats`.
  */
 export function buildTeamSectionView<T extends TeamChatLike>(
   teamChats: readonly T[],
   definedRoles: readonly string[] | undefined,
   rolesEnabled = true,
   standaloneChats: readonly T[] = [],
+  activeTeam?: string,
 ): TeamSectionView<T> {
   if (!rolesEnabled) return { mode: 'hidden', entries: [] }
+  const visibleTeamChats = activeTeam === undefined
+    ? teamChats
+    : teamChats.filter(chat => (chat.team === undefined || chat.team === '' ? DEFAULT_TEAM : chat.team) === activeTeam)
   const provisioned = new Set<string>()
   const entries: TeamSectionEntry<T>[] = []
-  for (const chat of teamChats) {
+  for (const chat of visibleTeamChats) {
     const role = chat.role?.trim() ?? ''
     if (role !== '') provisioned.add(role)
     entries.push({ kind: 'chat', role: role || chat.chatId, state: teamCardState(chat), chat })
