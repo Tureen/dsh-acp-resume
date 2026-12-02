@@ -1269,3 +1269,18 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 
 **测试**:`tests/pool.spec.ts` 7 例(顺序、远端失败本地全留、能力拒绝、already-gone、在途轮协作取消、投影、无能力不投影),`tests/panel.spec.ts`、`tests/client.spec.tsx` 4 例。变异对照三组成立:去掉错误包装 → 原文泄漏用例红;顺序颠倒 → 远端失败本地保留用例红;去掉能力检查 → 拒绝用例红。mock 的 `MOCK_DELETE_FAIL` 用 `RequestError` 抛——marker 必须能穿过 SDK 到达宿主,否则「不回显」是摆设。真机:kiro-cli 3.8.0,admin 能力 `{list:true,delete:true}`,列出 46 个、删 1 个、再列确认消失。
 
+## D55 列表卡、团队卡与工作流区块离屏/页签隐藏时停动画(2026-12-02,0.8.1)
+
+**现象(实测,修复前)**:DSH 窗口可见时 `renderer` + `gpu-process` + `WindowServer` 三进程合计持续约 100%(单核%),窗口被完全遮住时降到约 2%;与构建无关。当时侧栏有 4 张运行中团队卡、1 张活跃会话卡和工作流成员点,约 6 个官方 `StateDot` 的 `ongoing` loader 同时在转。
+
+**根因**:官方 `StateDot` 的 `ongoing` 态是 CSS 动画的 SVG loader(`stroke-dasharray` 呼吸 + 旋转,`StateDot.module.css:44,61`),没有暂停参数。D49 只给详情页接了离屏停摆;列表卡(`ChatCard`)、已释放区的卡、团队卡(`TeamRoleCard`)和工作流区块一直没接。另一个缺口:暂停规则 `[data-detail-offscreen] … { animation-play-state: paused !important }` 写在 `MARKDOWN_COMPACT_CSS` 里,只有渲染了 `<MarkdownCompactStyle />` 的视图才把它放进文档——此前只有 `ChatDetail` 渲染,所以只在侧栏挂属性、没开详情页时属性不起作用。
+
+**决策**:
+- `panel-chrome.tsx` 新增 `useInView<T>()`:回调 ref + `IntersectionObserver`,**不传 root**,由所有滚动祖先(面板正文 `overflowY: auto`)裁剪,一个 hook 通用于自由列表、已释放区和团队区;无 `IntersectionObserver`(jsdom)时恒为 `true`;卸载时 `disconnect()`。用回调 ref 而不是 `useRef`,是因为工作流区块在没有运行记录时整块返回 `null`,`useRef` + 空依赖的 effect 挂不上后来才出现的元素。hook 放在 `panel-chrome.tsx` 而不是 `ChatsPanel.tsx`:`ChatsPanel` 已导入 `TeamSection`,反向导入会成环;它和暂停规则同处一个文件。
+- `ChatCard` 新增必填 `animationsOn`(页签可见性),`TeamSectionProps` 新增可选 `animationsOn`(缺省 `true`)传给 `TeamRoleCard`,`WorkflowsSection` 新增 `animationsOn` 并对整块 `<section data-workflows>` 用一个观察器(成员点渲染在卡片外,随区块一起停)。`ChatsPanelView` 取 `tab.visible !== false` 传给三者。三处在 `!(animationsOn && inView)` 时挂 `data-detail-offscreen=""`,沿用 D49 的属性名,不改名。
+- `ChatsPanelView` 根部渲染一次 `<MarkdownCompactStyle />`,复用同一段 CSS,不写新 CSS;与详情页同时在场时文档里有两段相同规则,无副作用。
+- 不卸载组件(卸载会让列表高度跳动),不动 `LiveElapsed`,不动官方组件,不新增轮询。后端状态区检测中的 `ongoing` 头部点与 `DisclosureRow running` 只在启动或手动重查的几秒内出现,本次不处理。
+
+**边界**:这次只在**看不见**的时候停。运行中的卡片在视口内、页签可见时 loader 照常转——如果 6 个 loader 都在屏幕上,负载不会因本次改动下降。修复后的实际负载待真机复测(Activity Monitor 同口径三进程合计),jsdom 测不到渲染开销。
+
+**测试**:`tests/client.spec.tsx` +5:① 页签隐藏时运行中卡、已释放卡、工作流区块带属性;② 页签可见或未报告可见性时都不带;③ 团队卡隐藏时带、恢复后清除;④ 注入记录式 `IntersectionObserver`,断言每个元素各自一个观察器、不传 root、只有被报告滚出的元素带属性、卸载全部 `disconnect`;⑤ 面板自己注入暂停规则。变异对照:去掉 `ChatCard` 的 `animationsOn` → ① 红;去掉 `ChatCard` 的 `inView` → ④ 红。

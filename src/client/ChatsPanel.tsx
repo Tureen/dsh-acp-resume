@@ -21,6 +21,8 @@
  * through the bound `useChats` hook, the current session id and commands
  * through props, copy through `t`. The backend readiness block is profile-wide
  * and rendered independently of the chat list and its empty states.
+ * Chat cards and the workflow block pause their CSS animations (`data-detail-offscreen`,
+ * D55) while the panel tab is hidden or they sit outside the scrollport.
  * @module dsh-acp-resume/client/ChatsPanel
  */
 
@@ -36,6 +38,7 @@ import {
   IconSettingsOutlineRegular,
   IconWarningOutlineRegular,
   LiveElapsed,
+  MarkdownCompactStyle,
   Menu,
   Modal,
   PanelCard,
@@ -43,6 +46,7 @@ import {
   StateDot,
   Tag,
   cleanPreview,
+  useInView,
   type MenuEntry,
   type RailState,
   type StateDotState,
@@ -266,6 +270,8 @@ interface ChatCardProps {
   /** Delete the local record together with the remote session (D54); offered only when the backend declared `session/delete`. */
   readonly onDeleteRemote: (chat: PanelChat) => void
   readonly onOpen: (chat: PanelChat) => void
+  /** The panel tab is visible (D55); false pauses the card's animations like scrolling it out of view. */
+  readonly animationsOn: boolean
   readonly t: PanelTranslate
 }
 
@@ -566,9 +572,11 @@ const RUN_RAIL: Readonly<Record<'completed' | 'failed' | 'aborted' | 'interrupte
  * settled duration, expand chevron). Nothing renders when the session has no
  * workflow.
  */
-function WorkflowsSection({ source, onOpenChat, t }: { readonly source: Observable<WorkflowsSnapshot>; readonly onOpenChat: (chatId: string) => void; readonly t: PanelTranslate }): ReactNode {
+function WorkflowsSection({ source, onOpenChat, animationsOn, t }: { readonly source: Observable<WorkflowsSnapshot>; readonly onOpenChat: (chatId: string) => void; readonly animationsOn: boolean; readonly t: PanelTranslate }): ReactNode {
   const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot)
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set())
+  // One observer for the block: its run spinners and member dots pause together (D55).
+  const [sectionRef, inView] = useInView<HTMLElement>()
   if (snapshot.running.length === 0 && snapshot.recent.length === 0) return null
   const now = snapshot.fetchedAt ?? 0
   const toggle = (runId: string): void => {
@@ -598,7 +606,7 @@ function WorkflowsSection({ source, onOpenChat, t }: { readonly source: Observab
     )
   }
   return (
-    <section style={styles.wfSection} data-workflows data-section="workflows">
+    <section ref={sectionRef} style={styles.wfSection} data-workflows data-section="workflows" data-detail-offscreen={animationsOn && inView ? undefined : ''}>
       <SectionHeading title={snapshot.running.length === 0 ? t('workflowsHeading') : t('workflowsRunning', { count: snapshot.running.length })} />
       <ul style={styles.list}>
         {snapshot.running.map(run => row(run.runId, run.template, 'ongoing', 'running', (
@@ -648,8 +656,9 @@ function chatRail(chat: Pick<PanelChat, 'inFlight' | 'attention'>): RailState {
  * time, `⋯` Menu for release/delete), compact secondary row (model/effort +
  * cleaned preview), and optional collapsible ChatSettings.
  */
-function ChatCard({ chat, settings, now, pending, onRelease, onDelete, onDeleteRemote, onOpen, t }: ChatCardProps): ReactNode {
+function ChatCard({ chat, settings, now, pending, onRelease, onDelete, onDeleteRemote, onOpen, animationsOn, t }: ChatCardProps): ReactNode {
   const [menuOpen, setMenuOpen] = useState(false)
+  const [cardRef, inView] = useInView<HTMLLIElement>()
   const short = shortChatId(chat.chatId)
   const name = chat.label ?? chat.title ?? short
   const modelText = [chat.currentModel, chat.currentEffort].filter(Boolean).join(' · ')
@@ -667,7 +676,7 @@ function ChatCard({ chat, settings, now, pending, onRelease, onDelete, onDeleteR
     ...(chat.remoteDelete === 'supported' ? [{ id: 'delete-remote', label: t('remoteDeleteMenu'), disabled: pending, danger: true }] : []),
   ]
   return (
-    <li style={styles.cardItem} data-chat-id={chat.chatId} title={rowHint(t, chat, now)} onClick={() => { onOpen(chat) }}>
+    <li ref={cardRef} style={styles.cardItem} data-chat-id={chat.chatId} data-detail-offscreen={animationsOn && inView ? undefined : ''} title={rowHint(t, chat, now)} onClick={() => { onOpen(chat) }}>
       <PanelCard rail={chatRail(chat)} style={styles.card}>
         <div style={styles.cardHead}>
           <ChatStateDot state={chatDotState(chat)} />
@@ -738,6 +747,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
   const backendStore = backendStatus ?? NO_BACKEND_STATUS
   const backendView = useSyncExternalStore(backendStore.subscribe, backendStore.getSnapshot)
   const { tab } = useTabInfo()
+  const tabVisible = tab.visible !== false
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set())
   const [confirming, setConfirming] = useState<{ readonly chat: PanelChat; readonly kind: 'delete' | 'delete-remote' | 'release' } | undefined>(undefined)
   const [actionError, setActionError] = useState<string | undefined>(undefined)
@@ -781,7 +791,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
   const cards = (chats: readonly PanelChat[]): ReactNode => (
     <ul style={styles.list}>
       {chats.map(chat => (
-        <ChatCard key={chat.chatId} settings={settings} chat={chat} now={now} pending={pending.has(chat.chatId)} t={t}
+        <ChatCard key={chat.chatId} settings={settings} chat={chat} now={now} pending={pending.has(chat.chatId)} animationsOn={tabVisible} t={t}
           onOpen={openChat} onRelease={releaseChat} onDelete={deleteChat} onDeleteRemote={deleteChatRemote} />
       ))}
     </ul>
@@ -816,6 +826,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
       onDelete={deleteChat}
       onDeleteRemote={deleteChatRemote}
       standaloneChats={[...activeChats, ...releasedChats]}
+      animationsOn={tabVisible}
       t={t}
     />
   )
@@ -824,6 +835,8 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
     : <BackendStatusSection source={backendStatus} view={backendView} visibleChats={visible} usage={snapshot.usage} now={now} expanded={backendExpanded} onToggle={toggleBackend} t={t} />
   return (
     <section style={styles.root} aria-label={t('title')}>
+      {/* Carries the offscreen pause rule (D55): without it the cards' marks do nothing unless a detail tab is mounted. */}
+      <MarkdownCompactStyle />
       <div style={styles.headerWrap} data-section="header">
         <div style={styles.header}>
           <h2 style={styles.heading}>{t('title')}</h2>
@@ -895,7 +908,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
           : (
             <>
               {teamSection}
-              <WorkflowsSection source={workflowsFor?.(config?.workflowEnabled ?? true) ?? NO_WORKFLOWS} onOpenChat={(chatId) => { tab.actions.openResource(chatAddress(chatId)) }} t={t} />
+              <WorkflowsSection source={workflowsFor?.(config?.workflowEnabled ?? true) ?? NO_WORKFLOWS} onOpenChat={(chatId) => { tab.actions.openResource(chatAddress(chatId)) }} animationsOn={tabVisible} t={t} />
               {activeChats.length === 0 ? null : (
                 <section style={styles.section} data-section="active-chats">
                   <SectionHeading title={t(teamChats.length > 0 ? 'otherActiveChatsHeading' : 'activeChatsHeading')} aside={t('chatCountShort', { count: activeChats.length })} />

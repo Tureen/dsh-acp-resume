@@ -77,6 +77,7 @@
 | 0.7.13 | D51 修订：在途轮被拒时指向 steer | `send` 两个描述版本（同步/后台）与池层四处拒绝文案都说明「要往在途轮插话用 steer」；`releaseRole` 的拒绝不带此提示 | 真机 agy 8 步任务 steer 停在 STEP-3；变异：`releaseRole` 不含提示 | ☑ |
 | 0.7.14 | D31 修订：CLI 版本范围取消上限 | `backend-compatibility.ts` 的 `VersionInterval` 上界可选；kiro/codex/agy 一律只留下限，唯一保留 V2 的 2.x 窗口 `<2.38.0`；kiro-cli 3.7.0 / 3.8.0 真机重验（`effortLevel` 五档、重连保留强度、私有 `_session/steer`、`set_model` 均未变） | 六条「超上限=未验证」的夹具改为低于下限；CI 803 全绿 | ☑ |
 | 0.8.0 | D54 远端会话清理（手动「删除(含远端会话)」） | `connection.ts` 加 `openAcpAdmin`（只握手、`permission: 'reject'`、暴露 `session/list`+`session/delete`）与握手 `remoteDelete`；`pool.remove(chatId, { remote? })` 顺序固定 释放进程→list 确认→delete→删本地，任一步失败本地全留，错误全结构化（D31）；`PooledChatInfo.remoteDelete` 内存投影；`panel.purge` 第三参数可选；面板四个 `⋯` 菜单加项、确认框点名后端、结果提示三态；`tools.ts` close 说明更新；**同名 label 冒充角色**：`send` 的 `role` 参数与 `start` 的 `label` 参数说明互相指明「派角色用 role、label 不是绑定」，团队区未供给卡在存在同名独立会话时提示「角色未派工——下方同名会话不是团队成员」（`buildTeamSectionView` 加 `standaloneChats`） | 真机 kiro 3.8.0 admin 验通；pool +7、client +5、team-view +1；三组变异对照成立（错误包装/顺序/能力检查）；两条摆设断言被变异揭穿后修正 | ☑ |
+| 0.8.1 | D55 列表卡、团队卡与工作流区块离屏/页签隐藏停动画（patch，单一性能修复） | `panel-chrome.tsx` 加不传 root 的 `useInView`（回调 ref）；`ChatCard` / `TeamRoleCard` / `WorkflowsSection` 在页签隐藏或滚出视口时挂 `data-detail-offscreen`；`ChatsPanelView` 自己渲染 `<MarkdownCompactStyle />`，暂停规则不再依赖详情页在场；不卸载、不改 `LiveElapsed`、不写新 CSS | `tsc -p tsconfig.client.json` 通过；`client.spec.tsx` 167/167（+5）；两组变异对照成立（去 `animationsOn` → ① 红，去 `inView` → ④ 红）；修复后负载待真机复测，且只覆盖「看不见」的卡片 | ◐ |
 
 
 | 待办 | Codex 会话级切换 | 读取并缓存完整模型目录及逐模型强度清单，再接入每轮覆盖 | 当前显示暂不支持；版本待定 | ☐ |

@@ -8,6 +8,8 @@
  * 2. Workspace defines no roles (and `roles` is enabled): shows a one-line gray
  *    setup hint naming `.agents/acp-team.yml` in `<code>`.
  * 3. Connection-level `roles` switch is off (D33): returns `null`.
+ * Role cards pause their CSS animations (`data-detail-offscreen`, D55) while
+ * the panel tab is hidden or the card sits outside the scrollport.
  * @module dsh-acp-resume/client/TeamSection
  */
 
@@ -27,6 +29,7 @@ import {
   StateDot,
   Tag,
   cleanPreview,
+  useInView,
   type MenuEntry,
   type RailState,
   type StateDotState,
@@ -54,6 +57,8 @@ export interface TeamSectionProps {
   readonly onDelete: (chat: PanelChat) => void
   /** Delete with the remote session (D54); the item shows only when the backend declared `session/delete`. */
   readonly onDeleteRemote: (chat: PanelChat) => void
+  /** The panel tab is visible (D55); false pauses the role cards' animations. Defaults to `true`. */
+  readonly animationsOn?: boolean
   readonly t: PanelTranslate
 }
 
@@ -129,7 +134,7 @@ function teamTag(state: TeamCardState, stopReason: string | undefined, freshSess
   return undefined
 }
 
-function TeamRoleCard({ chat, settings, now, pending, onOpen, onRelease, onDelete, onDeleteRemote, t }: {
+function TeamRoleCard({ chat, settings, now, pending, onOpen, onRelease, onDelete, onDeleteRemote, animationsOn, t }: {
   readonly chat: PanelChat
   readonly settings?: ChatsPanelInjected['settings']
   readonly now: number
@@ -139,9 +144,11 @@ function TeamRoleCard({ chat, settings, now, pending, onOpen, onRelease, onDelet
   readonly onDelete: (chat: PanelChat) => void
   /** Delete with the remote session (D54); the item shows only when the backend declared `session/delete`. */
   readonly onDeleteRemote: (chat: PanelChat) => void
+  readonly animationsOn: boolean
   readonly t: PanelTranslate
 }): ReactNode {
   const [menuOpen, setMenuOpen] = useState(false)
+  const [cardRef, inView] = useInView<HTMLLIElement>()
   const state = teamCardState(chat)
   const turn = chat.latestTurn
   const fresh = turn?.freshSession === true
@@ -171,7 +178,7 @@ function TeamRoleCard({ chat, settings, now, pending, onOpen, onRelease, onDelet
   ].filter(Boolean).join('\n')
 
   return (
-    <li style={styles.item} data-chat-id={chat.chatId} data-team-role={roleName} data-team-state={state} title={cardTitle} onClick={() => { onOpen(chat) }}>
+    <li ref={cardRef} style={styles.item} data-chat-id={chat.chatId} data-team-role={roleName} data-team-state={state} data-detail-offscreen={animationsOn && inView ? undefined : ''} title={cardTitle} onClick={() => { onOpen(chat) }}>
       <PanelCard rail={rail} style={styles.card}>
         <div style={styles.head}>
           <span data-dot={dotInfo.key} style={styles.dot}>
@@ -278,6 +285,7 @@ export function TeamSection({
   onRelease,
   onDelete,
   onDeleteRemote,
+  animationsOn = true,
   t,
 }: TeamSectionProps): ReactNode {
   const view = buildTeamSectionView(chats, definedRoles, rolesEnabled, standaloneChats)
@@ -309,6 +317,7 @@ export function TeamSection({
               onRelease={onRelease}
               onDelete={onDelete}
               onDeleteRemote={onDeleteRemote}
+              animationsOn={animationsOn}
               t={t}
             />
           ) : (

@@ -3046,6 +3046,108 @@ describe('ChatsPanel header icons and settings drawer (D47 Step 2)', () => {
   })
 })
 
+describe('list and team card animation pause (D55)', () => {
+  const running = (chatId: string, extra: Partial<PanelChat> = {}): PanelChat =>
+    chat({ chatId, inFlight: { chatId, message: '长任务', startedAt: NOW - 5_000 }, ...extra })
+  const workflows: WorkflowsSnapshot = {
+    status: 'ready', fetchedAt: NOW, recent: [],
+    running: [{ runId: 'run-live', template: 'dual_review', startedAt: NOW - 60_000, currentStep: 'a', steps: [{ id: 'a', members: [{ role: '审核员A' }] }] }],
+  }
+  const workflowsFor = (): Observable<WorkflowsSnapshot> => ({ getSnapshot: () => workflows, subscribe: () => () => {} })
+  /** The panel at tab visibility `visible` (`undefined` leaves the field out, as the shell does before it reports). */
+  const panel = (visible: boolean | undefined, chats: readonly PanelChat[]): ReactNode => {
+    const info = tabInfo()
+    const useTabInfo: TabInfoHook = visible === undefined ? info.hook : () => ({ tab: { ...info.hook().tab, visible } })
+    return <ChatsPanel {...props(ready(chats), { useTabInfo, workflowsFor })} />
+  }
+  const offscreen = (el: Element | null): boolean => {
+    expect(el).not.toBeNull()
+    return (el as HTMLElement).hasAttribute('data-detail-offscreen')
+  }
+
+  it('① marks running and released chat cards and the workflow block offscreen while the panel tab is hidden', () => {
+    const { container } = render(panel(false, [running('chat-run'), chat({ chatId: 'chat-gone', active: false })]))
+    fireEvent.click(screen.getByRole('button', { name: '已释放 (1) · 展开' }))
+    expect(container.querySelector('li[data-chat-id="chat-run"] [data-dot="ongoing"]')).not.toBeNull()
+    expect(offscreen(container.querySelector('li[data-chat-id="chat-run"]'))).toBe(true)
+    expect(offscreen(container.querySelector('li[data-chat-id="chat-gone"]'))).toBe(true)
+    expect(offscreen(container.querySelector('[data-workflows]'))).toBe(true)
+  })
+
+  it('② leaves the cards and the workflow block unmarked while the tab is visible or has not reported visibility', () => {
+    const view = render(panel(true, [running('chat-run'), chat({ chatId: 'chat-gone', active: false })]))
+    fireEvent.click(screen.getByRole('button', { name: '已释放 (1) · 展开' }))
+    const marks = (): boolean[] => ['li[data-chat-id="chat-run"]', 'li[data-chat-id="chat-gone"]', '[data-workflows]']
+      .map(selector => offscreen(view.container.querySelector(selector)))
+    expect(marks()).toEqual([false, false, false])
+    view.rerender(panel(undefined, [running('chat-run'), chat({ chatId: 'chat-gone', active: false })]))
+    expect(marks()).toEqual([false, false, false])
+  })
+
+  it('③ marks team role cards while the tab is hidden and clears them when it shows again', () => {
+    const chats = [running('chat-role-run', { role: 'coder' }), chat({ chatId: 'chat-role-idle', role: 'planner' })]
+    const view = render(panel(false, chats))
+    const role = (name: string): Element | null => view.container.querySelector(`[data-section="team"] li[data-team-role="${name}"]`)
+    expect(role('coder')?.querySelector('[data-dot="ongoing"]')).not.toBeNull()
+    expect([offscreen(role('coder')), offscreen(role('planner'))]).toEqual([true, true])
+    view.rerender(panel(true, chats))
+    expect([offscreen(role('coder')), offscreen(role('planner'))]).toEqual([false, false])
+  })
+
+  it('④ marks only the element its own IntersectionObserver reports out of view, and disconnects every observer on unmount', () => {
+    interface Observed { readonly callback: IntersectionObserverCallback; readonly options: IntersectionObserverInit | undefined; readonly targets: Element[]; disconnected: boolean }
+    const observers: Observed[] = []
+    class MockIntersectionObserver {
+      private readonly record: Observed
+      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        this.record = { callback, options, targets: [], disconnected: false }
+        observers.push(this.record)
+      }
+      observe(el: Element) { this.record.targets.push(el) }
+      unobserve() {}
+      disconnect() { this.record.disconnected = true }
+      takeRecords() { return [] }
+      readonly root = null
+      readonly rootMargin = ''
+      readonly thresholds = []
+    }
+    vi.stubGlobal('IntersectionObserver', MockIntersectionObserver)
+
+    const view = render(panel(true, [running('chat-a'), running('chat-b'), running('chat-role-run', { role: 'coder' })]))
+    const find = (selector: string): HTMLElement => view.container.querySelector(selector) as HTMLElement
+    const a = find('li[data-chat-id="chat-a"]')
+    const b = find('li[data-chat-id="chat-b"]')
+    const role = find('li[data-team-role="coder"]')
+    const block = find('[data-workflows]')
+    const observerOf = (el: Element): Observed | undefined => observers.find(o => o.targets.includes(el))
+    expect([a, b, role, block].map(el => observerOf(el) !== undefined)).toEqual([true, true, true, true])
+    // No root: the nearest scrolling ancestors clip the target, so the same hook serves every list.
+    expect(observers.every(o => o.options?.root === undefined)).toBe(true)
+    const report = (el: Element, isIntersecting: boolean): void => {
+      act(() => { observerOf(el)?.callback([{ isIntersecting, target: el } as unknown as IntersectionObserverEntry], {} as IntersectionObserver) })
+    }
+
+    report(a, false)
+    expect([a, b, role, block].map(offscreen)).toEqual([true, false, false, false])
+    report(role, false)
+    report(block, false)
+    expect([a, b, role, block].map(offscreen)).toEqual([true, false, true, true])
+    report(a, true)
+    report(role, true)
+    expect([a, b, role, block].map(offscreen)).toEqual([false, false, false, true])
+
+    const created = observers.length
+    view.unmount()
+    expect(observers.filter(o => o.disconnected)).toHaveLength(created)
+  })
+
+  it('⑤ injects the pause rule itself, so marked cards stop without a detail tab mounted', () => {
+    const { container } = render(panel(true, [running('chat-run')]))
+    const css = [...container.querySelectorAll('style')].map(el => el.textContent).join('\n')
+    expect(css).toContain('[data-detail-offscreen] *, [data-detail-offscreen] *::before, [data-detail-offscreen] *::after { animation-play-state: paused !important; }')
+  })
+})
+
 describe('TeamSection & mutual exclusion (D47 Step 5)', () => {
   const fiveStates = (): PanelChat[] => [
     chat({

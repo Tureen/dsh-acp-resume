@@ -8,7 +8,7 @@
  * @module dsh-acp-resume/client/panel-chrome
  */
 
-import { useEffect, useMemo, useState, type CSSProperties, type HTMLAttributes, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type CSSProperties, type HTMLAttributes, type ReactNode, type RefCallback } from 'react'
 import {
   extractMarkdownPlainText,
   type MarkdownLabels,
@@ -229,9 +229,36 @@ const MARKDOWN_COMPACT_CSS = `
 [data-detail-offscreen] *, [data-detail-offscreen] *::before, [data-detail-offscreen] *::after { animation-play-state: paused !important; }
 `
 
-/** Injects scoped typography rules for `.acp-detail-md`. */
+/**
+ * Injects scoped typography rules for `.acp-detail-md` and the global
+ * `[data-detail-offscreen]` animation pause (D49 / D55). Every view that marks
+ * elements offscreen renders it, so the pause never depends on another view being mounted.
+ */
 export function MarkdownCompactStyle(): ReactNode {
   return <style>{MARKDOWN_COMPACT_CSS}</style>
+}
+
+/**
+ * Whether an element intersects its clipping scrollports (D55). No root is
+ * passed, so every scrolling ancestor (the panel body included) clips it and
+ * one hook serves every list. Starts `true` and stays `true` where
+ * `IntersectionObserver` is missing (jsdom). Callers mark the element
+ * `data-detail-offscreen` when this or tab visibility is false.
+ * @returns a callback ref for the observed element, and the latest intersection state.
+ */
+export function useInView<T extends Element>(): readonly [RefCallback<T>, boolean] {
+  const [node, setNode] = useState<T | null>(null)
+  const [inView, setInView] = useState(true)
+  useEffect(() => {
+    if (node === null || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver((entries) => {
+      const latest = entries.at(-1)
+      if (latest) setInView(latest.isIntersecting)
+    })
+    observer.observe(node)
+    return () => { observer.disconnect() }
+  }, [node])
+  return [setNode, inView]
 }
 
 const liveElapsedStyle: CSSProperties = {

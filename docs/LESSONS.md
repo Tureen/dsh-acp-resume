@@ -352,6 +352,13 @@
    - **现在靠什么防**:有在途任务且内容未变时**保持快轮询间隔(5 秒,不退避到 30 秒),但复用原快照引用、不通知 React 订阅者**;由 `tests/client.spec.tsx` 三条 D49 用例锁住引用相等与快轮询不退避。
    - **证据**:D49、提交 `45b0faf`、`src/client/detail-source.ts`、`src/client/chats-source.ts`、`src/client/workflows-source.ts`、`tests/client.spec.tsx:727-744,1128-1147,2359-2379`。
 
+3. **列表区的动画组件和详情区一样要接离屏停摆;D49 只做了详情页,列表卡一直漏着**。
+   - **违反会怎样**:2026-12-02 实测(修复前),DSH 窗口可见时 `renderer` + `gpu-process` + `WindowServer` 三进程合计持续约 **100% 单核**,窗口被完全遮住时降到约 **2%**;当时侧栏约 **6 个**官方 `StateDot` `ongoing` loader 同时在转(4 张运行中团队卡 + 1 张活跃会话卡 + 工作流成员点)。列表卡从 2026-11-18(`0b8cf66` 改用官方 `StateDot`)起就渲染这个 loader,D49(2026-11-27)只给详情页接了 `IntersectionObserver` + `tab.visible`,列表卡、已释放区、团队卡、工作流区块全部漏掉,`grep -c IntersectionObserver src/client/ChatsPanel.tsx src/client/TeamSection.tsx` 为 `0 0`。
+   - **根因**:① 官方 `StateDot` 的 loader 是非合成层的 CSS 动画(`stroke-dasharray` + 旋转),没有暂停参数,只能靠外层 `animation-play-state: paused`;② D49 按「哪里闪修哪里」只改了详情页,没有把「所有会转的东西」列一遍;③ 暂停规则写在 `<MarkdownCompactStyle />` 的 CSS 里,**只有渲染了它的视图才把规则放进文档**——只在列表上挂 `data-detail-offscreen`、不开详情页时,属性什么也不做。
+   - **现在靠什么防**:`panel-chrome.tsx` 的 `useInView`(不传 root,所有滚动祖先裁剪)供列表卡、团队卡、工作流区块共用;页签可见性由 `ChatsPanelView` 统一传入;列表面板自己渲染 `<MarkdownCompactStyle />`;`tests/client.spec.tsx`「list and team card animation pause (D55)」五例 + 两组变异对照守住。新增任何会转的组件(`StateDot ongoing`、`TextShimmer`、`DisclosureRow running`)时,先问它在离屏和页签隐藏时停不停。
+   - **边界**:这只管**看不见**的卡片。运行中的卡片在屏幕上时 loader 照常转,负载能降多少待真机按同口径复测;jsdom 量不到渲染开销。
+   - **证据**:D55、D49、`src/client/panel-chrome.tsx`(`useInView`、`MARKDOWN_COMPACT_CSS`)、`src/client/ChatsPanel.tsx`、`src/client/TeamSection.tsx`、官方 `packages/client/ui-primitives/src/StateDot.tsx:51-66` 与 `StateDot.module.css:44,61`。
+
 ---
 
 ## 附:事故年表
@@ -384,3 +391,4 @@
 - **2026-11-30｜`lingee-cli` 接入排障证伪 SDK 断链假设并补齐三处缺口**:直连 `openAcpConnection` 与日志溯源证实 `lingee-cli 0.1.7` 通知全兼容 SDK 1.4.0,真实失败系上游 503 经 JSON-RPC `-32603` 返回被 `prompt()` 误归为 `category: transport`(且核实 SDK `jsonrpc.js:778-791` 会捕获通知 `ZodError` 并向 `console.error` 泄露 `message.raw`);0.7.10 落地入站 `validateSessionUpdate` 过滤、`prompt()` `protocol`/`schema` 诊断细分及解释器包装型后端 `[interpreter, script, '--version']` 探测(D52)。
 - **2026-11-30｜上游 503 经 `-32603` 返回无结构化 `data`,按实发样本收窄识别并走模型指引**:`lingee-cli` `OpenTurn` 失败时轮次未启动但 `-32603` 不带结构化 `data`,不做自动重试;0.7.11 扩展 `FailureKind` 加入 `upstream-unavailable`(只认实发 `-32603` + `start turn:` 与预留结构化 `data`,不写泛化 503 正则),配模型指引 `safe to send again` 与面板橙色「上游暂不可用」(D50 修订)。
 - **2026-12-01｜D54 远端会话清理:两个「看似通过」的断言都是摆设,变异对照揭穿后才真守住**:① mock 用普通 `Error` 注入 marker,SDK 包成 `Internal error`,「不回显」恒真——改用 `RequestError` 后 marker 才抵达宿主,去掉包装才真红;② 把 `listSessions` 挪进 `implementation` 对象却没在 `agent()` 链上注册,mock 回 `Method not found`,真机通、mock 红,误判为宿主 bug。两个标题 `{backend}` 未插值的真 bug 由面板用例抓到。教训:**变异对照不是仪式,今天两条摆设断言都是它揭穿的**。
+- **2026-12-02｜列表卡 loader 不停致三进程合计约 100% 单核**:D49 只给详情页接了离屏停摆,列表卡、团队卡、工作流区块约 6 个 `StateDot` loader 一直在转;且暂停规则只随详情页注入,列表单挂属性无效。0.8.1 加不传 root 的 `useInView`、列表面板自己注入规则,实际降幅待真机复测(D55)。
