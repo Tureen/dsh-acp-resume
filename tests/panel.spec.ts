@@ -469,6 +469,27 @@ describe('AcpResumePanelService detail reads (D18)', () => {
     expect(panel.turn(chat.chatId, 1)).toMatchObject({ seq: 1, kind: 'turn', message: longMessage, output: longOutput })
   })
 
+  it('counts a turn\'s structured blocks in turns() and returns the blocks only with turn() (D58)', async () => {
+    const updates = [
+      { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '先想' } },
+      { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Read', kind: 'read', status: 'completed' },
+    ]
+    const { pool } = makePool({ MOCK_TEXT: '答', MOCK_RAW_SESSION_UPDATE: JSON.stringify(updates) })
+    const { panel } = await mountPanel(pool)
+    const chat = await pool.start(process.cwd())
+    await pool.send(chat.chatId, 'q')
+    const [entry] = panel.turns(chat.chatId, 50).entries
+    expect(entry).toMatchObject({ kind: 'turn', output: '答', blockCount: 3 })
+    expect(entry).not.toHaveProperty('blocks')
+    expect((panel.turn(chat.chatId, 1) as { blocks?: { kind: string }[] }).blocks?.map(block => block.kind)).toEqual(['thought', 'tool', 'text'])
+    // A text-only turn stores no blocks, so its summary carries no count.
+    const plain = makePool({ MOCK_TEXT: '纯文本' })
+    const mounted = await mountPanel(plain.pool)
+    const other = await plain.pool.start(process.cwd())
+    await plain.pool.send(other.chatId, 'q')
+    expect(mounted.panel.turns(other.chatId, 50).entries[0]).not.toHaveProperty('blockCount')
+  })
+
   it('carries a failed turn with its diagnostic', async () => {
     const { pool } = makePool({ MOCK_CRASH_PROMPTS: '1' })
     const { panel } = await mountPanel(pool)

@@ -1377,3 +1377,14 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
   - `<CompactionDivider>`:居中时间线分割条(「已压缩上下文」/ 进行中 / 失败),默认折叠,点击展开摘要或错误,零过渡动画(D55)。
   - `locales.ts` 新增 11 对 `turn*` 中英文案。
 - **测试与变异对照**:`turn-events.spec.ts` 15、`connection.spec.ts` 69、`pool.spec.ts` 110、`turn-status.spec.tsx` 7(新增)。两组变异闭环:① 去掉 `ACP_CLIENT_CAPABILITIES.plan` → 握手用例红;② `applyPlan` 改为追加 `entries` → 整体替换用例红。
+**Step 2(2026-12-04,渲染:思考块与工具调用,随 1.0.0)**:
+- **装块给最终答复留位(`turn-log.ts`)**:Step 1 的「从后往前丢块」会让多个中等工具块把最终答复块挤出 `blocks`。现在先为本轮最后一个 `text` 块预留 `FINAL_TEXT_RESERVE_BYTES` = 8 KiB(它更小时按实际大小),其余块再从前往后装到放不下为止,最后放最终答复块:放得下整块放,放不下按剩余空间保留尾部并标 `truncated: true`(与时间线「丢最老字符」的语义一致),整条仍 ≤ 128 KiB,顺序不变。`output` 字段始终完整。只有当 `message` + `output` 本身就吃满预算时最终块才会进不去。
+- **新组件 `src/client/turn-blocks.tsx`**:纯渲染,按块顺序出一条编辑器式时间线,不用聊天气泡。`text` 走既有 `DetailMarkdown`;`thought` 是官方 `DisclosureRow`(思考图标)+ 左侧 2px 细竖线缩进的次级文字正文;`tool` 是一行官方 `DisclosureRow`:按 `toolKind` 选官方工具行同款图标(read→Browse、search→Search、edit/delete/move→Edit、execute→Api、fetch→Globe、think→Think、其余→Sparkle),标题取 `title` ?? `name` ?? `toolCallId` 前 8 位,行尾是状态 `Tag`(等待/进行中/完成/失败 → neutral/info/success/danger)与 `formatSettledDuration(endedAt − startedAt)`;展开后依次是 `rawInput`(对象/数组用官方 `JsonTree`,其他用等宽文本)、`content` 各项、以及仅当 `content` 为空时的 `rawOutput`(Zed 的规则:原始输出只是没有结构化输出时的兜底)。`content` 截断时正文顶部标「已截断,仅保留末尾 16K」。非文字内容本步只出占位,Step 3 接官方组件。`compaction` 块本步不渲染(Step 4)。
+- **Auto 规则**:在途(`live`)时,一个思考块在它之后还没有 `text` 块时展开;其后出现第一个 `text` 块即收起(其后出现工具块不收起)。读者点过之后以读者的选择为准,不再自动开合。历史轮(`live` 为假)一律从收起开始。正在流式写入的末尾思考块标题为「思考中…」并带官方标题微光,其余为「思考过程」;收起态标题后附一行预览。
+- **折叠不挂载**:思考正文与工具正文渲染在 `DisclosureRow` 之外、由本组件自己按 `open &&` 条件挂载——收起时这些节点根本不在 DOM 里(不是 `display: none`),`JsonTree` / Markdown 都不实例化。这样「去掉条件、改成隐藏」的退化能被测试抓到(只依赖 `DisclosureRow` 自己的条件渲染时测不出来)。
+- **动画**:唯一的动效是官方 `DisclosureRow` 的标题微光,只在在途区、`active`(页签可见且在视口内)时给末尾思考块和进行中/等待中的工具行开;历史轮与离屏时不开。没有新增定时器或轮询;列表区不受影响(D56 不倒退)。
+- **数据流**:
+  - 在途:`LiveViewport` 读帧的 `blocks` → `<TurnBlocks live={!settling} active>`;帧里没有 `blocks`(D58 之前的宿主)时走原纯文本路径。`blocksTruncated` 时在顶部提示「部分过程未保留」。兼容字段 `text` 保留一个版本(D44 新前端连旧宿主的先例)。
+  - 历史:**`acpResume/turns` 不带块,只带 `blockCount`**(有块的记录才有);展开一轮时若 `blockCount > 0` 就经 `acpResume/turn(chatId, seq)` 取整条(含 `blocks`),拿到后以时间线替换纯文本回答,取回前沿用预览文本 + 「正在读取完整内容」。理由:`turns` 每 5 秒轮询、默认 50 条,每条块最多 128 KiB,全带会把一次轮询放大到数 MB;这与调研 §B.1.3「列表只给摘要与轻量统计,点开单轮才加载 `blocks`」一致,也与 Step 1 本条「`blocks` 只经 `turn` 单条返回」一致。`blockCount` 进 `snapshot-equal` 的比较。
+  - 0.9.1 已发布的记录可能在留位修复前就丢了最终答复块:时间线里一个 `text` 块都没有时,在时间线之后补上 `output` 的 Markdown。
+- **测试**:`turn-log.spec.ts` +2(多个 20 KB 工具块后最终答复仍是最后一块;过大的最终答复在拥挤时保留尾部且不少于预留);`panel.spec.ts` +1(`turns()` 带 `blockCount` 不带 `blocks`,`turn()` 带 `blocks`,纯文本轮无计数);`client.spec.tsx` +7(Auto 开合与读者覆盖、工具卡折叠行与展开 JsonTree、有 `content` 时不显示 `rawOutput`、折叠不挂载、历史按需取块与老记录纯文本、丢了答复块的记录补 `output`、新旧宿主帧)。变异:去掉留位 → 两条留位用例红;Auto 改为在途一律展开 → ① 红;工具正文改为始终挂载 + `display:none` → ⑥ 红。

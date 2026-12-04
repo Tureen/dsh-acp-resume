@@ -67,6 +67,12 @@ export interface TurnSummary {
   readonly diagnostic?: string
   /** Host-classified failure reason for an `error` turn (D50); absent otherwise. */
   readonly failureKind?: FailureKind
+  /**
+   * Structured blocks the full entry carries (D58); absent when the record has
+   * none (older records and text-only turns). The blocks themselves come only
+   * with `turn(chatId, seq)`, so the polled list stays small.
+   */
+  readonly blockCount?: number
 }
 
 /** A reconnect event as the detail list shows it. */
@@ -150,6 +156,7 @@ function summarize(entry: LogEntry): TurnSummary | EventSummary {
     stopReason: entry.stopReason, freshSession: entry.freshSession,
     ...(entry.diagnostic === undefined ? {} : { diagnostic: entry.diagnostic }),
     ...(entry.failureKind === undefined ? {} : { failureKind: entry.failureKind }),
+    ...(entry.blocks === undefined || entry.blocks.length === 0 ? {} : { blockCount: entry.blocks.length }),
   }
 }
 

@@ -26,7 +26,8 @@ import { LiveSource, type FollowTurn, type WatchRemote } from '../src/client/liv
 import { FeaturesSource } from '../src/client/features-source.ts'
 import { BackendStatusSource } from '../src/client/backend-status-source.ts'
 import { ChatsPanel, formatDuration, relativeTime, resetChatsPanelViewState, shortChatId, type ChatsPanelProps } from '../src/client/ChatsPanel.tsx'
-import { formatHybridTime, formatTurnTime, formatTurnTimeTitle } from '../src/client/panel-time.ts'
+import { formatHybridTime, formatSettledDuration, formatTurnTime, formatTurnTimeTitle } from '../src/client/panel-time.ts'
+import { TurnBlocks, type ViewBlock } from '../src/client/turn-blocks.tsx'
 import { shortOwner } from '../src/client/panel-chrome.tsx'
 import { ChatsSource, IDLE_POLL_INTERVAL_MS, POLL_INTERVAL_MS, QUIET_POLLS_BEFORE_BACKOFF, type PanelRpc, type PanelRpcResult } from '../src/client/chats-source.ts'
 import { ChatDetail, ChatDetailTitle, cwdName, type ChatDetailProps } from '../src/client/ChatDetail.tsx'
@@ -54,6 +55,15 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({  Button: ({ children, 
   IconSettingsOutlineRegular: () => <svg data-icon="settings" aria-hidden="true" />,
   IconSlidersTwoOutlineRegular: () => <svg data-icon="sliders" aria-hidden="true" />,
   IconWarningOutlineRegular: () => <svg data-icon="warning" aria-hidden="true" />,
+  // D58 turn blocks: tool-kind and thought glyphs, and a JsonTree stand-in that exposes its data.
+  IconThinkOutlineRegular: () => <svg data-icon="think" aria-hidden="true" />,
+  IconBrowseOutlineRegular: () => <svg data-icon="browse" aria-hidden="true" />,
+  IconSearchOutlineRegular: () => <svg data-icon="search" aria-hidden="true" />,
+  IconEditOutlineRegular: () => <svg data-icon="edit" aria-hidden="true" />,
+  IconApiOutlineRegular: () => <svg data-icon="api" aria-hidden="true" />,
+  IconGlobeOutlineRegular: () => <svg data-icon="globe" aria-hidden="true" />,
+  IconSparkleRegular: () => <svg data-icon="sparkle" aria-hidden="true" />,
+  JsonTree: ({ data, label }: { data: unknown; label: string }) => <div data-json-tree={label}>{JSON.stringify(data)}</div>,
   DisclosureRow: ({ icon, title, open, expandable, onToggle, running, expandOnRowClick, keepContentWhenOpen, collapsedContent, headerAccessory, children }: {
     icon?: ReactNode; title: string; open: boolean; expandable: boolean; onToggle: () => void;
     running?: boolean; expandOnRowClick?: boolean; keepContentWhenOpen?: boolean;
@@ -2807,6 +2817,132 @@ describe('D44 per-chat controls', () => {
       await view.purge('chat-a')
       for (const method of ['close', 'purge']) expect(call).toHaveBeenCalledWith('/api', 'acpResume/' + method, { args: { chatId: 'chat-a', sessionId: TEST_SESSION } })
     } finally { await ctx.fiber.dispose() }
+  })
+})
+
+describe('structured turn blocks (D58 Step 2)', () => {
+  // Literal shapes, valid both as live and as logged blocks.
+  const thought = (text: string) => ({ kind: 'thought' as const, text })
+  const text = (value: string) => ({ kind: 'text' as const, text: value })
+  const rowOf = (el: Element): HTMLElement => within(el as HTMLElement).getAllByRole('button')[0] as HTMLElement
+
+  it('① a live thought stays open until a text block arrives after it, then folds; the reader can reopen it; history thoughts start folded', () => {
+    const view = render(<TurnBlocks blocks={[thought('先看看配置')]} live t={t} />)
+    const block = (): HTMLElement => view.container.querySelector('[data-block="thought"]') as HTMLElement
+    expect(block().querySelector('[data-thought-body]')?.textContent).toBe('先看看配置')
+    expect(block().textContent).toContain(zh.turnThinking)
+    // A tool call after the thought does not fold it; the answer's first text block does.
+    view.rerender(<TurnBlocks blocks={[thought('先看看配置'), { kind: 'tool', toolCallId: 'c1', status: 'in_progress', startedAt: 1 }]} live t={t} />)
+    expect(block().querySelector('[data-thought-body]')).not.toBeNull()
+    view.rerender(<TurnBlocks blocks={[thought('先看看配置'), { kind: 'tool', toolCallId: 'c1', status: 'completed', startedAt: 1, endedAt: 2 }, text('答')]} live t={t} />)
+    expect(block().querySelector('[data-thought-body]')).toBeNull()
+    expect(block().querySelector('[data-thought-summary]')?.textContent).toBe('先看看配置')
+    expect(block().textContent).toContain(zh.turnThought)
+    fireEvent.click(rowOf(block()))
+    expect(block().querySelector('[data-thought-body]')?.textContent).toBe('先看看配置')
+    // The reader's choice stands as the turn goes on.
+    view.rerender(<TurnBlocks blocks={[thought('先看看配置'), { kind: 'tool', toolCallId: 'c1', status: 'completed', startedAt: 1, endedAt: 2 }, text('答复完成')]} live t={t} />)
+    expect(block().querySelector('[data-thought-body]')).not.toBeNull()
+    view.unmount()
+    const history = render(<TurnBlocks blocks={[thought('历史思考'), text('答')]} t={t} />)
+    expect(history.container.querySelector('[data-thought-body]')).toBeNull()
+    expect(history.container.textContent).not.toContain(zh.turnThinking)
+  })
+
+  it('② a tool card folds to one line — kind icon, title, status, settled duration — and opens to its input in JsonTree', () => {
+    const tool: ViewBlock = { kind: 'tool', toolCallId: 'call-123456789', status: 'completed', title: 'Read a.ts', toolKind: 'read', startedAt: 1_000, endedAt: 3_500, rawInput: { path: 'a.ts' }, rawOutput: { lines: 12 } }
+    const { container } = render(<TurnBlocks blocks={[tool, { kind: 'tool', toolCallId: 'call-abcdefghij', status: 'failed', startedAt: 1 }]} t={t} />)
+    const [card, bare] = [...container.querySelectorAll('[data-block="tool"]')] as HTMLElement[]
+    expect(card!.querySelector('[data-icon="browse"]')).not.toBeNull()
+    expect(card!.textContent).toContain('Read a.ts')
+    expect(card!.querySelector('[data-tag]')?.textContent).toBe(zh.turnToolCompleted)
+    expect(card!.querySelector('[data-tool-duration]')?.textContent).toBe(formatSettledDuration(t, 2_500))
+    // Without a title or name the id's first 8 characters stand in; a running call shows no duration.
+    expect(bare!.textContent).toContain('call-abc')
+    expect(bare!.querySelector('[data-tag]')?.textContent).toBe(zh.turnToolFailed)
+    expect(bare!.querySelector('[data-tool-duration]')).toBeNull()
+    expect(bare!.querySelector('[data-icon="sparkle"]')).not.toBeNull()
+    fireEvent.click(rowOf(card!))
+    expect(card!.querySelector('[data-tool-input] [data-json-tree]')?.textContent).toBe('{"path":"a.ts"}')
+    // No content: the raw output is the fallback.
+    expect(card!.querySelector('[data-tool-output] [data-json-tree]')?.textContent).toBe('{"lines":12}')
+    // The header still shows status and duration while open.
+    expect(card!.querySelector('[data-tool-duration]')).not.toBeNull()
+  })
+
+  it('③ hides the raw output when the call reported content, and marks a cut content', () => {
+    const tool: ViewBlock = { kind: 'tool', toolCallId: 't', status: 'completed', startedAt: 1, endedAt: 2, truncated: true,
+      content: [{ type: 'content', block: { type: 'text', text: '文件正文' } }], rawOutput: { raw: 'secret-raw-output' } }
+    const { container } = render(<TurnBlocks blocks={[tool]} t={t} />)
+    fireEvent.click(rowOf(container.querySelector('[data-block="tool"]')!))
+    expect(container.querySelector('[data-tool-content="content"]')?.textContent).toBe('文件正文')
+    expect(container.querySelector('[data-tool-output]')).toBeNull()
+    expect(container.textContent).not.toContain('secret-raw-output')
+    expect(container.querySelector('[data-tool-truncated]')?.textContent).toBe(zh.turnToolTruncated)
+  })
+
+  it('⑥ mounts nothing of a folded body: no tool input, content, JsonTree, or thought text in the document', () => {
+    const { container } = render(<TurnBlocks blocks={[
+      { kind: 'tool', toolCallId: 't', status: 'completed', startedAt: 1, rawInput: { cmd: 'ls' }, content: [{ type: 'content', block: { type: 'text', text: '折叠内容' } }] },
+      thought('折叠的思考'),
+    ]} t={t} />)
+    expect(container.querySelector('[data-tool-body]')).toBeNull()
+    expect(container.querySelector('[data-json-tree]')).toBeNull()
+    expect(container.querySelector('[data-thought-body]')).toBeNull()
+    expect(container.textContent).not.toContain('折叠内容')
+    expect(container.textContent).not.toContain('"cmd"')
+  })
+
+  it('④ opens a logged turn with blocks into the timeline (fetched with the full entry), and keeps an older record on plain text', async () => {
+    const logged = { seq: 2, kind: 'turn' as const, message: '问题2', output: '答复', blocks: [
+      thought('想一想'), { kind: 'tool' as const, toolCallId: 't1', status: 'completed' as const, title: 'Search', toolKind: 'search' as const, startedAt: 1, endedAt: 2 }, text('答复'),
+    ] }
+    const loadEntry = vi.fn(async (seq: number): Promise<FullEntry> => seq === 2 ? logged : { seq, kind: 'turn', message: `问题${seq}`, output: `回答${seq}` })
+    const source = { ...fakeSource(detailSnapshot({ entries: [turn(1), turn(2, { output: '答复', blockCount: 3 })] })), loadEntry }
+    const { container } = render(<ChatDetail {...detailProps(source).injected} />)
+    fireEvent.click(screen.getByRole('button', { name: zh.turnToggle.replace('{seq}', '2') }))
+    expect(loadEntry).toHaveBeenCalledWith(2)
+    const row = container.querySelector('li[data-seq="2"]') as HTMLElement
+    await vi.waitFor(() => expect(row.querySelector('[data-full="blocks"] [data-turn-blocks]')).not.toBeNull())
+    expect([...row.querySelectorAll('[data-block]')].map(el => el.getAttribute('data-block'))).toEqual(['thought', 'tool', 'text'])
+    expect(row.querySelector('[data-full="output"]')).toBeNull()
+    // History thoughts start folded.
+    expect(row.querySelector('[data-thought-body]')).toBeNull()
+    // Turn 1 has no blocks: no fetch, plain answer.
+    fireEvent.click(screen.getByRole('button', { name: zh.turnToggle.replace('{seq}', '1') }))
+    const old = container.querySelector('li[data-seq="1"]') as HTMLElement
+    expect(old.querySelector('[data-full="output"]')?.textContent).toBe('回答1')
+    expect(old.querySelector('[data-turn-blocks]')).toBeNull()
+    expect(loadEntry).toHaveBeenCalledTimes(1)
+  })
+
+  it('④b appends the plain answer after a logged timeline that lost its text blocks, and notes the cut', async () => {
+    const logged: FullEntry = { seq: 1, kind: 'turn', message: '问题1', output: '最终答复', blocksTruncated: true,
+      blocks: [{ kind: 'tool', toolCallId: 't1', status: 'completed', startedAt: 1, endedAt: 2 }] }
+    const source = { ...fakeSource(detailSnapshot({ entries: [turn(1, { output: '最终答复', blockCount: 1 })] })), loadEntry: vi.fn(async () => logged) }
+    const { container } = render(<ChatDetail {...detailProps(source).injected} />)
+    fireEvent.click(screen.getByRole('button', { name: zh.turnToggle.replace('{seq}', '1') }))
+    await vi.waitFor(() => expect(container.querySelector('[data-full="blocks"]')).not.toBeNull())
+    expect(container.querySelector('[data-full="blocks"]')?.textContent).toContain('最终答复')
+    expect(container.querySelector('[data-blocks-truncated]')?.textContent).toBe(zh.turnBlocksTruncated)
+  })
+
+  it('⑤ renders a live frame with blocks as the timeline, and an older host\'s text-only frame as plain text', () => {
+    const running = { kind: 'running', startedAt: NOW - 1200, message: '检查改动' } as const
+    let push!: (frame: LiveFrame) => void
+    const follow: FollowTurn = (_id, _start, listener) => { push = listener; return () => {} }
+    const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [running] })), { followTurn: follow }).injected} />)
+    fireEvent.click(screen.getByRole('button', { name: zh.runningExpand }))
+    const box = (): HTMLElement => container.querySelector('[data-live-output]') as HTMLElement
+    act(() => { push({ kind: 'snapshot', seq: 1, text: '旧宿主文本', truncated: false }) })
+    expect(box().querySelector('[data-turn-blocks]')).toBeNull()
+    expect(box().textContent).toBe('旧宿主文本')
+    act(() => { push({ kind: 'snapshot', seq: 2, text: '答', truncated: false, blocks: [thought('在想'), { kind: 'text', text: '答' }] }) })
+    expect([...box().querySelectorAll('[data-block]')].map(el => el.getAttribute('data-block'))).toEqual(['thought', 'text'])
+    // The thought already has text after it, so Auto folded it.
+    expect(box().querySelector('[data-thought-body]')).toBeNull()
+    act(() => { push({ kind: 'snapshot', seq: 3, text: '', truncated: false, blocks: [] }) })
+    expect(box().textContent).toBe(zh.liveWaiting)
   })
 })
 

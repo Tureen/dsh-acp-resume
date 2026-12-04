@@ -15,9 +15,12 @@
  * A turn record may also carry the turn's structured state (D58 Step 1):
  * ordered `blocks`, the last `plan`, the last `usage`. Binary content is
  * never written — images, audio and resource blobs become `*-ref` items
- * holding only MIME type, decoded size and URI. Blocks are admitted front to
- * back only while the serialized line stays within {@link RECORD_MAX_BYTES};
- * anything left out, or already dropped in memory, sets `blocksTruncated`.
+ * holding only MIME type, decoded size and URI. The turn's last `text`
+ * block (its final answer) gets up to {@link FINAL_TEXT_RESERVE_BYTES} held
+ * back first; the other blocks are then admitted front to back while the
+ * serialized line stays within {@link RECORD_MAX_BYTES}, and the final block
+ * takes what is left, cut to its tail when it does not fit. Anything left out
+ * or cut, or already dropped in memory, sets `blocksTruncated`.
  * A turn whose blocks are text only and add up to its `output` stores no
  * `blocks` (the answer is already there); older records have none either,
  * and readers fall back to `output` in both cases.
@@ -42,6 +45,12 @@ export const OUTPUT_MAX_CHARS = 32768
 const NOTE_MAX_CHARS = 2000
 /** Blocks are admitted only while a turn line stays within this many UTF-8 bytes (the line's other fields keep their own caps). */
 export const RECORD_MAX_BYTES = 128 * 1024
+/**
+ * Bytes held back for the final answer block (the turn's last `text` block)
+ * before the other blocks are admitted: its whole size when smaller. Earlier
+ * tool blocks can therefore never crowd the answer out of the record's timeline.
+ */
+export const FINAL_TEXT_RESERVE_BYTES = 8 * 1024
 
 /** A content item as logged: binary payloads replaced by references (`size` = decoded bytes). */
 export type LoggedContentBlock =
@@ -147,6 +156,37 @@ export function logBlock(block: TurnBlock): LoggedBlock {
     }
     default: return block
   }
+}
+
+/** Serialized UTF-8 size of a block as it sits in the `blocks` array. */
+function blockBytes(block: LoggedBlock): number {
+  return Buffer.byteLength(JSON.stringify(block))
+}
+
+/** The last `max` UTF-16 units of `text`, never starting on a lone low surrogate. */
+function textTail(text: string, max: number): string {
+  if (max <= 0) return ''
+  if (text.length <= max) return text
+  const cut = text.slice(-max)
+  const first = cut.charCodeAt(0)
+  return first >= 0xdc00 && first <= 0xdfff ? cut.slice(1) : cut
+}
+
+/**
+ * A text block cut to its longest tail that serializes within `room` bytes,
+ * flagged `truncated`; `undefined` when not even an empty one fits.
+ */
+function fitTextTail(block: Extract<LoggedBlock, { kind: 'text' }>, room: number): LoggedBlock | undefined {
+  const sized = (keep: number): LoggedBlock => ({ kind: 'text', text: textTail(block.text, keep), truncated: true })
+  if (blockBytes(sized(0)) > room) return undefined
+  let low = 0
+  let high = block.text.length
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2)
+    if (blockBytes(sized(mid)) <= room) low = mid
+    else high = mid - 1
+  }
+  return sized(low)
 }
 
 /** Text-only blocks that add up to the answer carry nothing `output` does not. */
@@ -294,21 +334,38 @@ export class TurnLog {
   }
 
   /**
-   * Admit blocks front to back while the serialized line stays within
-   * {@link RECORD_MAX_BYTES}; the rest are dropped and flagged.
+   * Keep the line within {@link RECORD_MAX_BYTES}: hold back room for the
+   * final answer block (up to {@link FINAL_TEXT_RESERVE_BYTES}), admit the
+   * other blocks front to back until one does not fit, then place the final
+   * block — whole when it fits, else its tail. Order is preserved; anything
+   * dropped or cut is flagged.
    */
   private fitBlocks(record: TurnRecord, blocks: readonly LoggedBlock[], alreadyTruncated: boolean): TurnRecord {
     // Measured with the flag present, so the budget holds whether or not it is set.
     let used = Buffer.byteLength(JSON.stringify({ ...record, blocks: [], blocksTruncated: true }))
-    const kept: LoggedBlock[] = []
-    for (const block of blocks) {
-      const size = Buffer.byteLength(JSON.stringify(block)) + (kept.length === 0 ? 0 : 1)
-      if (used + size > RECORD_MAX_BYTES) break
+    const finalIndex = blocks.findLastIndex(block => block.kind === 'text')
+    const finalBlock = finalIndex < 0 ? undefined : blocks[finalIndex] as Extract<LoggedBlock, { kind: 'text' }>
+    // One comma byte for the final block is part of its reservation.
+    const reserve = finalBlock === undefined ? 0 : Math.min(blockBytes(finalBlock) + 1, FINAL_TEXT_RESERVE_BYTES)
+    const kept = new Map<number, LoggedBlock>()
+    for (let index = 0; index < blocks.length; index += 1) {
+      if (index === finalIndex) continue
+      const block = blocks[index]!
+      const size = blockBytes(block) + (kept.size === 0 ? 0 : 1)
+      if (used + size + reserve > RECORD_MAX_BYTES) break
       used += size
-      kept.push(block)
+      kept.set(index, block)
     }
-    const truncated = alreadyTruncated || kept.length < blocks.length
-    return { ...record, blocks: kept, ...(truncated ? { blocksTruncated: true as const } : {}) }
+    let cut = false
+    if (finalBlock !== undefined) {
+      const room = RECORD_MAX_BYTES - used - (kept.size === 0 ? 0 : 1)
+      const placed = blockBytes(finalBlock) <= room ? finalBlock : fitTextTail(finalBlock, room)
+      if (placed !== finalBlock) cut = true
+      if (placed !== undefined) kept.set(finalIndex, placed)
+    }
+    const ordered = [...kept].sort(([a], [b]) => a - b).map(([, block]) => block)
+    const truncated = alreadyTruncated || cut || ordered.length < blocks.length
+    return { ...record, blocks: ordered, ...(truncated ? { blocksTruncated: true as const } : {}) }
   }
 
   /** The chat's next seq and entry count, loaded from the file once per process. */

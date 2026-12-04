@@ -15,7 +15,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { MESSAGE_MAX_CHARS, OUTPUT_MAX_CHARS, RECORD_MAX_BYTES, RETAINED_ENTRIES, TurnLog, type LogEntryInput, type TurnRecord } from '../src/turn-log.ts'
+import { FINAL_TEXT_RESERVE_BYTES, MESSAGE_MAX_CHARS, OUTPUT_MAX_CHARS, RECORD_MAX_BYTES, RETAINED_ENTRIES, TurnLog, type LogEntryInput, type TurnRecord } from '../src/turn-log.ts'
 import { TOOL_CONTENT_MAX, TurnTimeline, type TurnBlock } from '../src/turn-events.ts'
 
 const dirs: string[] = []
@@ -281,7 +281,7 @@ describe('TurnLog structured turns (D58)', () => {
     expect(record.blocksTruncated).toBeUndefined()
   })
 
-  it('keeps the line within 128 KiB by dropping blocks from the back, flags it, and leaves message and output intact', () => {
+  it('keeps the line within 128 KiB by dropping blocks from the back (the final answer excepted), flags it, and leaves message and output intact', () => {
     const { dir, log } = setup()
     const chunk = (id: string): TurnBlock => ({ kind: 'tool', toolCallId: id, status: 'completed', startedAt: 1, rawOutput: 'r'.repeat(40 * 1024) })
     const blocks: TurnBlock[] = [{ kind: 'text', text: '前' }, chunk('t1'), chunk('t2'), chunk('t3'), chunk('t4'), { kind: 'text', text: '后' }]
@@ -289,10 +289,39 @@ describe('TurnLog structured turns (D58)', () => {
     const line = readFileSync(join(dir, 'chat-a.jsonl'), 'utf8').trimEnd()
     expect(Buffer.byteLength(line)).toBeLessThanOrEqual(RECORD_MAX_BYTES)
     const record = only(log)
-    expect(record.blocks?.map(block => block.kind === 'tool' ? block.toolCallId : block.kind)).toEqual(['text', 't1', 't2', 't3'])
+    expect(record.blocks?.map(block => block.kind === 'tool' ? block.toolCallId : block.kind)).toEqual(['text', 't1', 't2', 't3', 'text'])
+    expect(record.blocks?.at(-1)).toEqual({ kind: 'text', text: '后' })
     expect(record.blocksTruncated).toBe(true)
     expect(record.output).toBe('前后')
     expect(record.message).toBe('m')
+  })
+
+  it('holds room for the final answer: after many 20 KB tool blocks the answer block is still the last block', () => {
+    const { dir, log } = setup()
+    const tool = (id: string): TurnBlock => ({ kind: 'tool', toolCallId: id, status: 'completed', startedAt: 1, rawOutput: 'r'.repeat(20 * 1024) })
+    const ids = ['t1', 't2', 't3', 't4', 't5', 't6', 't7']
+    log.append('chat-a', turn('m', { output: '前最终答复', blocks: [{ kind: 'text', text: '前' }, ...ids.map(tool), { kind: 'text', text: '最终答复' }] }))
+    expect(Buffer.byteLength(readFileSync(join(dir, 'chat-a.jsonl'), 'utf8').trimEnd())).toBeLessThanOrEqual(RECORD_MAX_BYTES)
+    const record = only(log)
+    expect(record.blocks?.at(-1)).toEqual({ kind: 'text', text: '最终答复' })
+    expect(record.blocks?.[0]).toEqual({ kind: 'text', text: '前' })
+    expect(record.blocks?.filter(block => block.kind === 'tool').length).toBeLessThan(ids.length)
+    expect(record.blocksTruncated).toBe(true)
+  })
+
+  it('cuts an oversized final answer to its tail when crowded, keeping at least the reserve for it', () => {
+    const { dir, log } = setup()
+    const tool = (id: string): TurnBlock => ({ kind: 'tool', toolCallId: id, status: 'completed', startedAt: 1, rawOutput: 'r'.repeat(20 * 1024) })
+    const answer = `${'答'.repeat(30_000)}END`
+    log.append('chat-a', turn('m', { output: 'o', blocks: ['t1', 't2', 't3', 't4', 't5', 't6', 't7'].map(tool).concat([{ kind: 'text', text: answer }]) }))
+    expect(Buffer.byteLength(readFileSync(join(dir, 'chat-a.jsonl'), 'utf8').trimEnd())).toBeLessThanOrEqual(RECORD_MAX_BYTES)
+    const final = only(log).blocks?.at(-1) as Extract<TurnBlock, { kind: 'text' }>
+    expect(final.kind).toBe('text')
+    expect(final.truncated).toBe(true)
+    expect(final.text.endsWith('END')).toBe(true)
+    expect(answer.endsWith(final.text)).toBe(true)
+    expect(Buffer.byteLength(JSON.stringify(final))).toBeGreaterThanOrEqual(FINAL_TEXT_RESERVE_BYTES - 8)
+    expect(only(log).blocksTruncated).toBe(true)
   })
 
   it('writes a tool call\'s start and end times and its content cut flag', () => {
