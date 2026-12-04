@@ -164,10 +164,14 @@ function TurnRow({ item, now, open, full, onToggle, t }: TurnRowProps): ReactNod
   const replyCopy = useClipboardCopy(output)
   // Structured history (D58): present once the full entry arrived; older records keep the plain answer.
   const blocks = fullEntry?.blocks !== undefined && fullEntry.blocks.length > 0 ? fullEntry.blocks : undefined
-  // The timeline stands in for the answer only when it ends on a whole text block; any other ending
-  // (a cut answer, a tool, an older record that lost its answer block) gets `output` after it (D58 review #8/#12).
+  // The timeline stands in for the answer when it ends on a whole text block, or on a head-kept text block
+  // that follows earlier text blocks (appending full `output` would repeat those earlier blocks). When no
+  // prior text exists, drop the truncated tail block and let the full `output` render once below (D58 fix #1).
   const lastBlock = blocks?.at(-1)
-  const answerInBlocks = lastBlock?.kind === 'text' && keptPart(lastBlock.truncated) === undefined
+  const lastTextPart = lastBlock?.kind === 'text' ? keptPart(lastBlock.truncated) : undefined
+  const hasPriorText = blocks !== undefined && blocks.slice(0, -1).some(block => block.kind === 'text')
+  const replaceTailAnswer = lastBlock?.kind === 'text' && lastTextPart === 'head' && !hasPriorText && output !== ''
+  const answerInBlocks = lastBlock?.kind === 'text' && (lastTextPart === undefined || (lastTextPart === 'head' && hasPriorText))
   const truncated = question.clipped || answer.clipped || item.messageMore || item.outputMore
   const lines = (item as TurnItem & { outputLines?: number }).outputLines ?? (fullEntry || (!item.outputMore && !item.messageMore) ? countLines(output) : undefined)
   const toggle = (): void => { onToggle(item) }
@@ -200,7 +204,7 @@ function TurnRow({ item, now, open, full, onToggle, t }: TurnRowProps): ReactNod
             ? <div data-full="output"><DetailMarkdown text={output || t('noAnswer')} t={t} /></div>
             : (
               <div data-full="blocks">
-                <TurnBlocks blocks={blocks} t={t} />
+                <TurnBlocks blocks={replaceTailAnswer ? blocks.slice(0, -1) : blocks} t={t} />
                 {answerInBlocks ? null : <div data-full="output"><DetailMarkdown text={output || t('noAnswer')} t={t} /></div>}
               </div>
             )}

@@ -3134,6 +3134,35 @@ describe('three-review fixes, rendering (D58 line B)', () => {
     }
   })
 
+  it('B4 deduplicates a head-truncated final answer when no prior text exists, and keeps the timeline block without output when prior text exists', async () => {
+    const tool = (id: string) => ({ kind: 'tool', toolCallId: id, status: 'completed', title: id, startedAt: 1, endedAt: 2 })
+    const countOf = (haystack: string | null | undefined, needle: string): number => (haystack ?? '').split(needle).length - 1
+
+    // Multi-tool turn with head-truncated final answer and no prior text: drop trailing truncated block, render full output once.
+    const single = await openTurn({
+      seq: 1, kind: 'turn', message: 'q', output: '答复开头，后半段完整结论',
+      blocks: [tool('t1'), tool('t2'), { kind: 'text', text: '答复开头', truncated: 'head' }] as never,
+    }, { blockCount: 3 })
+    await vi.waitFor(() => expect(single.row.querySelector('[data-turn-blocks]')).not.toBeNull())
+    expect([...single.row.querySelectorAll('[data-tool-id]')].map(el => el.getAttribute('data-tool-id'))).toEqual(['t1', 't2'])
+    expect(single.row.querySelector('[data-block="text"]')).toBeNull()
+    expect(single.row.querySelector('[data-full="blocks"] [data-full="output"]')?.textContent).toBe('答复开头，后半段完整结论')
+    expect(countOf(single.row.textContent, '答复开头')).toBe(1)
+    single.view.unmount()
+
+    // Prior text exists before tools + head-truncated final answer: keep timeline truncated block + tail-omitted note, do not append output.
+    const multi = await openTurn({
+      seq: 1, kind: 'turn', message: 'q', output: '先查配置最终开头，完整结论',
+      blocks: [{ kind: 'text', text: '先查配置' }, tool('t1'), { kind: 'text', text: '最终开头', truncated: 'head' }] as never,
+    }, { blockCount: 3 })
+    await vi.waitFor(() => expect(multi.row.querySelector('[data-turn-blocks]')).not.toBeNull())
+    expect(multi.row.querySelector('[data-tail-omitted]')).not.toBeNull()
+    expect(multi.row.querySelector('[data-full="blocks"] [data-full="output"]')).toBeNull()
+    expect(countOf(multi.row.textContent, '先查配置')).toBe(1)
+    expect(countOf(multi.row.textContent, '最终开头')).toBe(1)
+    multi.view.unmount()
+  })
+
   it('B4 names the omitted side of a cut text block: earlier text for a kept tail, later text for a kept head', () => {
     const { container } = render(<TurnBlocks blocks={[{ kind: 'text', text: '尾部', truncated: true }, { kind: 'text', text: '开头', truncated: 'head' as never }]} t={t} />)
     const [tail, head] = [...container.querySelectorAll('[data-block="text"]')] as HTMLElement[]
