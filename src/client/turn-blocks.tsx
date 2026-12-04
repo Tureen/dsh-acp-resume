@@ -1,9 +1,11 @@
 /**
  * One turn's structured blocks as an editor-style timeline (D58 Step 2): no
  * chat bubbles, one compact row per step in event order. Text renders as
- * Markdown; a thought is a disclosure row with a thin left rule (Zed's Auto:
- * a live thought stays open until a text block arrives after it, then folds;
- * the reader's own toggle wins from then on; history thoughts start folded);
+ * Markdown; a thought is a disclosure row with a thin left rule (Auto rule,
+ * updated in 1.0.1: a live thought stays open only while it is the timeline's
+ * tail and folds as soon as any subsequent block — tool, text, or another
+ * thought — arrives; the reader's own toggle wins from then on; history
+ * thoughts start folded);
  * a tool call is a one-line disclosure (kind icon, title, status, duration)
  * whose body shows `rawInput`, its `content`, and `rawOutput` only when
  * `content` is empty (Zed's rule). Content items use the official
@@ -25,11 +27,14 @@
 import { useCallback, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import {
+  Button,
   CodeBlock,
+  CommandText,
   DEFAULT_DIFF_MAX_LINES,
   DEFAULT_TERMINAL_MAX_LINES,
   DiffBlock,
   DisclosureRow,
+  FileTypeIcon,
   IconApiOutlineRegular,
   IconBrowseOutlineRegular,
   IconEditOutlineRegular,
@@ -78,9 +83,40 @@ const styles = {
   placeholder: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-label-tertiary)', overflowWrap: 'anywhere' },
   thumb: { display: 'block', padding: 0, border: '1px solid var(--dsw-alias-border-l2)', borderRadius: 6, background: 'transparent', cursor: 'zoom-in', maxWidth: '100%', alignSelf: 'flex-start' },
   thumbImage: { display: 'block', maxHeight: 160, maxWidth: '100%', borderRadius: 6 },
-  diffResource: { maxHeight: 360, overflow: 'auto', minWidth: 0 },
-  raw: { margin: 0, maxHeight: 240, overflow: 'auto', padding: 6, borderRadius: 6, fontSize: 12, lineHeight: 1.45, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontFamily: 'var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)', background: 'var(--dsw-alias-card-fill)' },
+  // Single vertical scrollport (D58 1.0.1): long diffs and raw text fold head/tail instead of scrolling inside fixed boxes.
+  diffResource: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 },
+  rawWrap: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 },
+  raw: { margin: 0, overflowX: 'auto', padding: 6, borderRadius: 6, fontSize: 12, lineHeight: 1.45, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontFamily: 'var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)', background: 'var(--dsw-alias-card-fill)' },
+  foldToggle: { alignSelf: 'flex-start' },
+  pathRow: { display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0, maxWidth: '100%' },
+  commandWrap: { minWidth: 0, flex: '1 1 auto', marginLeft: 6 },
 } satisfies Record<string, CSSProperties>
+
+/** Default head + tail line budget before folding long diff resources and raw text blocks (8 head + 8 tail, matching official blocks). */
+export const DEFAULT_FOLD_MAX_LINES = 16
+
+/**
+ * Pure head/tail line-cap arithmetic matching `@deepseek-ai/dsh-client-ui-primitives` `head-tail-cap.ts`.
+ * @param total - total line count.
+ * @param maxLines - combined head + tail line cap when collapsed.
+ * @param expanded - true disables capping.
+ */
+export function headTailCap(total: number, maxLines: number, expanded: boolean): {
+  readonly hidden: number
+  readonly capped: boolean
+  readonly headLines: number
+  readonly tailLines: number
+} {
+  const hidden = total - maxLines
+  const headLines = Math.ceil(maxLines / 2)
+  return { hidden, capped: hidden > 0 && !expanded, headLines, tailLines: maxLines - headLines }
+}
+
+function splitLines(text: string): string[] {
+  const lines = text.split('\n')
+  if (lines.length > 1 && lines.at(-1) === '') lines.pop()
+  return lines
+}
 
 const STATUS: Readonly<Record<ToolStatus, { readonly key: PanelCopyKey; readonly tone: TagTone }>> = {
   pending: { key: 'turnToolPending', tone: 'neutral' },
@@ -204,12 +240,75 @@ function ImageThumb({ src, t }: { readonly src: string; readonly t: PanelTransla
   )
 }
 
-/** `rawInput` / `rawOutput`: objects and arrays in the official JsonTree, anything else as preformatted text. */
+/** Raw text value with head/tail line folding instead of a fixed-height scrollbox (D58 1.0.1). */
+function RawTextPre({ text, t }: { readonly text: string; readonly t: PanelTranslate }): ReactNode {
+  const [expanded, setExpanded] = useState(false)
+  const lines = useMemo(() => splitLines(text), [text])
+  const cap = headTailCap(lines.length, DEFAULT_FOLD_MAX_LINES, expanded)
+  if (cap.capped) {
+    return (
+      <div style={styles.rawWrap} data-raw-folded="">
+        <pre style={styles.raw} data-raw-head="">{lines.slice(0, cap.headLines).join('\n')}</pre>
+        <Button variant="ghost" size="sm" style={styles.foldToggle} data-fold-toggle="" onClick={() => setExpanded(true)}>
+          {t('turnLinesExpand', { count: cap.hidden })}
+        </Button>
+        <pre style={styles.raw} data-raw-tail="">{lines.slice(-cap.tailLines).join('\n')}</pre>
+      </div>
+    )
+  }
+  return (
+    <div style={styles.rawWrap}>
+      <pre style={styles.raw}>{text}</pre>
+      {cap.hidden > 0 && (
+        <Button variant="ghost" size="sm" style={styles.foldToggle} data-fold-toggle="" onClick={() => setExpanded(false)}>
+          {t('turnLinesCollapse')}
+        </Button>
+      )}
+    </div>
+  )
+}
+
+/** `rawInput` / `rawOutput`: objects and arrays in the official JsonTree, anything else as head/tail-folded preformatted text. */
 function RawValue({ value, labels, t }: { readonly value: unknown; readonly labels: JsonTreeLabels; readonly t: PanelTranslate }): ReactNode {
   if (typeof value === 'object' && value !== null) {
     return <JsonTree data={value} label={t('turnJsonRoot')} labels={labels} collapsedStringLines={3} />
   }
-  return <pre style={styles.raw}>{typeof value === 'string' ? value : JSON.stringify(value)}</pre>
+  return <RawTextPre text={typeof value === 'string' ? value : JSON.stringify(value)} t={t} />
+}
+
+/** Unified-diff text resource rendered in official `CodeBlock lang="diff"` with head/tail folding (D58 1.0.1). */
+function DiffResourceView({ text, markdown, t }: {
+  readonly text: string
+  readonly markdown: ReturnType<typeof useMarkdownLabels>
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [expanded, setExpanded] = useState(false)
+  const lines = useMemo(() => splitLines(text), [text])
+  const cap = headTailCap(lines.length, DEFAULT_FOLD_MAX_LINES, expanded)
+  if (cap.capped) {
+    return (
+      <div style={styles.diffResource} data-diff-resource="" data-diff-folded="">
+        <CodeBlock code={lines.slice(0, cap.headLines).join('\n')} lang="diff" copyLabel={markdown.code.copyLabel}
+          copiedLabel={markdown.code.copiedLabel} toolbarLabels={markdown.code.toolbarLabels} />
+        <Button variant="ghost" size="sm" style={styles.foldToggle} data-fold-toggle="" onClick={() => setExpanded(true)}>
+          {t('turnLinesExpand', { count: cap.hidden })}
+        </Button>
+        <CodeBlock code={lines.slice(-cap.tailLines).join('\n')} lang="diff" copyLabel={markdown.code.copyLabel}
+          copiedLabel={markdown.code.copiedLabel} toolbarLabels={markdown.code.toolbarLabels} />
+      </div>
+    )
+  }
+  return (
+    <div style={styles.diffResource} data-diff-resource="">
+      <CodeBlock code={text} lang="diff" copyLabel={markdown.code.copyLabel}
+        copiedLabel={markdown.code.copiedLabel} toolbarLabels={markdown.code.toolbarLabels} />
+      {cap.hidden > 0 && (
+        <Button variant="ghost" size="sm" style={styles.foldToggle} data-fold-toggle="" onClick={() => setExpanded(false)}>
+          {t('turnLinesCollapse')}
+        </Button>
+      )}
+    </div>
+  )
 }
 
 function Placeholder({ kind, children }: { readonly kind: string; readonly children: ReactNode }): ReactNode {
@@ -231,20 +330,35 @@ function ContentItem({ block, t }: { readonly block: ViewContent; readonly t: Pa
     case 'image-ref': return <Placeholder kind="image-ref">{t('turnImageUnsaved', { size: byteSize(block.size) })}</Placeholder>
     case 'audio':
     case 'audio-ref': return <Placeholder kind={block.type}>{t('turnAudioUnsupported')}</Placeholder>
-    case 'resource':
+    case 'resource': {
       if (block.text === undefined) return <Placeholder kind="resource-blob">{t('turnBinaryResource', { uri: block.uri })}</Placeholder>
+      const displayPath = block.uri.replace(/^file:\/\//, '')
       return (
         <div data-resource={block.uri}>
-          <PathLabel path={block.uri.replace(/^file:\/\//, '')} />
-          {/* A unified diff keeps every row as written (headers, binary notes, renames): the official diff mode colors rows, it never drops one. */}
-          <div style={isDiffMime(block.mimeType) ? styles.diffResource : undefined}>
-            <CodeBlock code={block.text} lang={resourceLanguage(block.uri, block.mimeType)} copyLabel={markdown.code.copyLabel}
-              copiedLabel={markdown.code.copiedLabel} toolbarLabels={markdown.code.toolbarLabels} />
+          <div style={styles.pathRow}>
+            <FileTypeIcon path={displayPath} size={14} />
+            <PathLabel path={displayPath} />
           </div>
+          {/* A unified diff keeps every row as written (headers, binary notes, renames): the official diff mode colors rows, folded head/tail without a fixed-height scrollbox. */}
+          {isDiffMime(block.mimeType)
+            ? <DiffResourceView text={block.text} markdown={markdown} t={t} />
+            : (
+              <CodeBlock code={block.text} lang={resourceLanguage(block.uri, block.mimeType)} copyLabel={markdown.code.copyLabel}
+                copiedLabel={markdown.code.copiedLabel} toolbarLabels={markdown.code.toolbarLabels} />
+            )}
         </div>
       )
+    }
     case 'resource-ref': return <Placeholder kind="resource-ref">{t('turnResourceUnsaved', { uri: block.uri, size: byteSize(block.size) })}</Placeholder>
-    case 'resource_link': return <div data-resource-link=""><PathLabel path={block.uri.replace(/^file:\/\//, '')} /></div>
+    case 'resource_link': {
+      const displayPath = block.uri.replace(/^file:\/\//, '')
+      return (
+        <div style={styles.pathRow} data-resource-link="">
+          <FileTypeIcon path={displayPath} size={14} />
+          <PathLabel path={displayPath} />
+        </div>
+      )
+    }
     default: {
       // A record from a future writer: name the type, render nothing of it.
       const type = String((block as { type?: unknown }).type ?? '').slice(0, 32)
@@ -332,8 +446,8 @@ function TextView({ text, part, streaming, t }: { readonly text: string; readonl
 }
 
 /**
- * A thought. `autoOpen` follows Zed's Auto rule; once the reader toggles, their choice stands.
- * The body mounts only while open.
+ * A thought. `autoOpen` is true only while this live thought is the timeline tail;
+ * once the reader toggles, their choice stands. The body mounts only while open.
  */
 function ThoughtView({ text, part, autoOpen, running, t }: {
   readonly text: string
@@ -387,6 +501,12 @@ function ToolBody({ block, showRawOutput, inFlight, t }: { readonly block: ViewT
       {groups.map(group => group.kind === 'diff'
         ? (
           <div key={group.index} data-tool-content="diff">
+            {group.hunks[0]?.path !== undefined && (
+              <div style={styles.pathRow} data-diff-path={group.hunks[0].path}>
+                <FileTypeIcon path={group.hunks[0].path} size={14} />
+                <PathLabel path={group.hunks[0].path} />
+              </div>
+            )}
             {/* One note per tool: a cut diff only shows the end of the file. */}
             {keptPart(block.truncated) !== undefined && group === firstDiff && <p style={styles.note} data-diff-truncated="">{t('turnDiffTruncated')}</p>}
             <DiffBlock diffs={group.hunks} labels={primitives.diff} maxLines={DEFAULT_DIFF_MAX_LINES} />
@@ -420,11 +540,16 @@ function ToolCard({ block, live, active, t }: { readonly block: ViewTool; readon
   // A settled turn's call that never reported an end is not "running" any more; the record keeps its status.
   const status = !live && unfinished(block.status) ? UNFINISHED : STATUS[block.status] ?? STATUS.pending
   const duration = block.endedAt !== undefined && Number.isFinite(block.startedAt) ? formatSettledDuration(t, block.endedAt - block.startedAt) : undefined
+  const command = block.toolKind === 'execute' ? commandOf(block) : ''
+  const useCommandText = command !== ''
+  const rowTitle = useCommandText
+    ? (block.title !== undefined && block.title !== command ? block.title : t('turnCommandLabel'))
+    : (block.title ?? block.name ?? block.toolCallId.slice(0, 8))
   return (
     <div data-block="tool" data-tool-id={block.toolCallId} data-tool-status={block.status} data-open={shown || undefined}>
       <DisclosureRow
         icon={toolIcon(block.toolKind)}
-        title={block.title ?? block.name ?? block.toolCallId.slice(0, 8)}
+        title={rowTitle}
         open={shown}
         expandable={expandable}
         expandOnRowClick
@@ -432,10 +557,13 @@ function ToolCard({ block, live, active, t }: { readonly block: ViewTool; readon
         running={running}
         onToggle={toggle}
         collapsedContent={(
-          <span style={styles.aside}>
-            <Tag tone={status.tone}>{t(status.key)}</Tag>
-            {duration === undefined ? null : <span style={styles.duration} data-tool-duration="">{duration}</span>}
-          </span>
+          <>
+            {useCommandText && <span style={styles.commandWrap}><CommandText text={command} label={t('turnCommandLabel')} /></span>}
+            <span style={styles.aside}>
+              <Tag tone={status.tone}>{t(status.key)}</Tag>
+              {duration === undefined ? null : <span style={styles.duration} data-tool-duration="">{duration}</span>}
+            </span>
+          </>
         )}
       />
       {shown && <ToolBody block={block} showRawOutput={showRawOutput} inFlight={inFlight} t={t} />}
@@ -456,7 +584,6 @@ export function TurnBlocks({ blocks, live = false, active = live, t }: {
   readonly active?: boolean
   readonly t: PanelTranslate
 }): ReactNode {
-  const lastText = blocks.findLastIndex(block => block.kind === 'text')
   // Keys survive the timeline's drops: only tool and content blocks are ever dropped, so text and thought ordinals are stable.
   const ordinals = { text: 0, thought: 0, content: 0 }
   return (
@@ -469,7 +596,7 @@ export function TurnBlocks({ blocks, live = false, active = live, t }: {
           case 'thought':
             return (
               <ThoughtView key={`thought-${ordinals.thought++}`} text={block.text} part={keptPart(block.truncated)}
-                autoOpen={live && index > lastText} running={live && active && tail} t={t} />
+                autoOpen={live && tail} running={live && active && tail} t={t} />
             )
           case 'content':
             return <div key={`content-${ordinals.content++}`} data-block="content" data-source={block.source}><ContentItem block={block.block} t={t} /></div>

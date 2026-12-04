@@ -74,6 +74,9 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({  Button: ({ children, 
   ImageLightbox: ({ src, labels, onClose }: { src: string; labels: { dialog: string; close: string }; onClose: () => void }) =>
     <div role="dialog" aria-label={labels.dialog} data-lightbox={src}><button type="button" onClick={onClose}>{labels.close}</button></div>,
   CodeBlock: ({ code, lang }: { code: string; lang?: string }) => <pre data-code-block={lang ?? ''}>{code}</pre>,
+  CommandText: ({ text, label }: { text: string; label: string }) => <span data-command-text={label}>{text}</span>,
+  FileTypeIcon: ({ path, kind }: { path?: string; kind?: string }) => <svg data-file-type-icon={path ?? kind ?? ''} aria-hidden="true" />,
+  UserMessageBubble: ({ children, ...rest }: Record<string, unknown> & { children?: ReactNode }) => <div data-user-bubble="" {...rest}>{children}</div>,
   PathLabel: ({ path }: { path: string }) => <span data-path-label={path}>{path}</span>,
   languageForPath: (path: string) => path.endsWith('.ts') ? 'typescript' : undefined,
   DisclosureRow: ({ icon, title, open, expandable, onToggle, running, expandOnRowClick, keepContentWhenOpen, collapsedContent, headerAccessory, children }: {
@@ -1966,7 +1969,7 @@ describe('ChatDetail (D18, D30 density)', () => {
     fireEvent.mouseDown(reply)
     fireEvent.click(reply)
     expect(row.getAttribute('aria-expanded')).toBe('true')
-    expect((container.querySelector('[data-full="message"]') as HTMLElement).style.maxHeight).toBe('160px')
+    expect((container.querySelector('[data-full="message"]') as HTMLElement).style.maxHeight).toBe('')
     expect(container.querySelector('[data-seq="1"] [data-full-hint]')).toBeNull()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '收起第 1 条' })) })
     expect(row.getAttribute('aria-expanded')).toBe('false')
@@ -2296,12 +2299,11 @@ describe('ChatDetail (D18, D30 density)', () => {
     expect(liveSection.hasAttribute('data-detail-offscreen')).toBe(false)
     expect(liveSection.querySelector('[data-shimmer="true"]')?.textContent).toBe(zh.liveRunning)
 
-    // Expand live viewport so we also cover LiveViewport's shimmer + scrollTop pause while offscreen.
-    fireEvent.click(screen.getByRole('button', { name: zh.runningExpand }))
+    // Running turn opens live viewport automatically on detail tab entry (D46 2026-12-04 revision).
     const box = view.container.querySelector('[data-live-output]') as HTMLElement
     expect(box.querySelector('[data-shimmer="true"]')?.textContent).toBe(zh.liveWaiting)
-    Object.defineProperties(box, { scrollHeight: { value: 300, configurable: true }, clientHeight: { value: 100 } })
-    box.scrollTop = 0
+    Object.defineProperties(scrollBody, { scrollHeight: { value: 300, configurable: true }, clientHeight: { value: 100 } })
+    scrollBody.scrollTop = 0
 
     // Scroll RunningWorkspace out of the detail scrollport: animations pause, shimmer unmounts, scrollTop stays untouched.
     act(() => {
@@ -2311,15 +2313,15 @@ describe('ChatDetail (D18, D30 density)', () => {
     expect(liveSection.querySelector('[data-shimmer="true"]')).toBeNull()
     expect(header.hasAttribute('data-detail-offscreen')).toBe(false)
     act(() => { push({ kind: 'snapshot', seq: 1, text: '第一段输出', truncated: false }) })
-    expect(box.scrollTop).toBe(0)
+    expect(scrollBody.scrollTop).toBe(0)
 
-    // Scroll RunningWorkspace back into view: shimmer resumes and LiveViewport snaps to bottom.
+    // Scroll RunningWorkspace back into view: shimmer resumes and main scrollport snaps to bottom.
     act(() => {
       observerCallback?.([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver)
     })
     expect(liveSection.hasAttribute('data-detail-offscreen')).toBe(false)
     expect(liveSection.querySelector('[data-shimmer="true"]')?.textContent).toBe(zh.liveRunning)
-    expect(box.scrollTop).toBe(300)
+    expect(scrollBody.scrollTop).toBe(300)
 
     // Hide the whole tab: both header and live section mark offscreen so animations pause.
     view.rerender(renderDetail(false))
@@ -2838,22 +2840,28 @@ describe('structured turn blocks (D58 Step 2)', () => {
   const text = (value: string) => ({ kind: 'text' as const, text: value })
   const rowOf = (el: Element): HTMLElement => within(el as HTMLElement).getAllByRole('button')[0] as HTMLElement
 
-  it('① a live thought stays open until a text block arrives after it, then folds; the reader can reopen it; history thoughts start folded', () => {
+  it('① a live thought stays open only while it is the timeline tail, folds when a tool or next block arrives, and respects manual toggles; history thoughts start folded', () => {
     const view = render(<TurnBlocks blocks={[thought('先看看配置')]} live t={t} />)
-    const block = (): HTMLElement => view.container.querySelector('[data-block="thought"]') as HTMLElement
+    const thoughts = (): HTMLElement[] => [...view.container.querySelectorAll('[data-block="thought"]')] as HTMLElement[]
+    const block = (): HTMLElement => thoughts()[0]!
     expect(block().querySelector('[data-thought-body]')?.textContent).toBe('先看看配置')
     expect(block().textContent).toContain(zh.turnThinking)
-    // A tool call after the thought does not fold it; the answer's first text block does.
+    // A tool call arriving after the thought immediately folds it (D58 1.0.1 tail-only Auto rule).
     view.rerender(<TurnBlocks blocks={[thought('先看看配置'), { kind: 'tool', toolCallId: 'c1', status: 'in_progress', startedAt: 1 }]} live t={t} />)
-    expect(block().querySelector('[data-thought-body]')).not.toBeNull()
-    view.rerender(<TurnBlocks blocks={[thought('先看看配置'), { kind: 'tool', toolCallId: 'c1', status: 'completed', startedAt: 1, endedAt: 2 }, text('答')]} live t={t} />)
     expect(block().querySelector('[data-thought-body]')).toBeNull()
     expect(block().querySelector('[data-thought-summary]')?.textContent).toBe('先看看配置')
     expect(block().textContent).toContain(zh.turnThought)
+    // A second thought at the tail opens while the earlier thought stays folded; then text folds the tail thought too.
+    view.rerender(<TurnBlocks blocks={[thought('先看看配置'), { kind: 'tool', toolCallId: 'c1', status: 'completed', startedAt: 1, endedAt: 2 }, thought('再核对结果')]} live t={t} />)
+    expect(thoughts()[0]!.querySelector('[data-thought-body]')).toBeNull()
+    expect(thoughts()[1]!.querySelector('[data-thought-body]')?.textContent).toBe('再核对结果')
+    view.rerender(<TurnBlocks blocks={[thought('先看看配置'), { kind: 'tool', toolCallId: 'c1', status: 'completed', startedAt: 1, endedAt: 2 }, thought('再核对结果'), text('答')]} live t={t} />)
+    expect(thoughts()[0]!.querySelector('[data-thought-body]')).toBeNull()
+    expect(thoughts()[1]!.querySelector('[data-thought-body]')).toBeNull()
     fireEvent.click(rowOf(block()))
     expect(block().querySelector('[data-thought-body]')?.textContent).toBe('先看看配置')
     // The reader's choice stands as the turn goes on.
-    view.rerender(<TurnBlocks blocks={[thought('先看看配置'), { kind: 'tool', toolCallId: 'c1', status: 'completed', startedAt: 1, endedAt: 2 }, text('答复完成')]} live t={t} />)
+    view.rerender(<TurnBlocks blocks={[thought('先看看配置'), { kind: 'tool', toolCallId: 'c1', status: 'completed', startedAt: 1, endedAt: 2 }, thought('再核对结果'), text('答复完成')]} live t={t} />)
     expect(block().querySelector('[data-thought-body]')).not.toBeNull()
     view.unmount()
     const history = render(<TurnBlocks blocks={[thought('历史思考'), text('答')]} t={t} />)
@@ -2944,7 +2952,6 @@ describe('structured turn blocks (D58 Step 2)', () => {
     let push!: (frame: LiveFrame) => void
     const follow: FollowTurn = (_id, _start, listener) => { push = listener; return () => {} }
     const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [running] })), { followTurn: follow }).injected} />)
-    fireEvent.click(screen.getByRole('button', { name: zh.runningExpand }))
     const box = (): HTMLElement => container.querySelector('[data-live-output]') as HTMLElement
     act(() => { push({ kind: 'snapshot', seq: 1, text: '旧宿主文本', truncated: false }) })
     expect(box().querySelector('[data-turn-blocks]')).toBeNull()
@@ -2962,7 +2969,6 @@ describe('structured turn blocks (D58 Step 2)', () => {
     let push!: (frame: LiveFrame) => void
     const follow: FollowTurn = (_id, _start, listener) => { push = listener; return () => {} }
     const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [running] })), { followTurn: follow }).injected} />)
-    fireEvent.click(screen.getByRole('button', { name: zh.runningExpand }))
     const box = (): HTMLElement => container.querySelector('[data-live-output]') as HTMLElement
     const plan = { type: 'items', planId: 'p1', entries: [{ content: '读文件', priority: 'high', status: 'completed' }, { content: '改文件', priority: 'high', status: 'in_progress' }] } as const
     // A plan before any block: the box still says it is waiting; the plan sits above the box, not in the auto-following scroller.
@@ -3086,7 +3092,7 @@ describe('structured turn content (D58 Step 3)', () => {
       expect(code.getAttribute('data-code-block')).toBe('diff')
       expect(code.textContent).toBe(unified)
       expect(diffView.container.querySelector('[data-diff-block]')).toBeNull()
-      expect((code.parentElement as HTMLElement).style.maxHeight).toBe('360px')
+      expect((code.parentElement as HTMLElement).style.maxHeight).toBe('')
       diffView.unmount()
     }
   })
@@ -3225,10 +3231,177 @@ describe('three-review fixes, rendering (D58 line B)', () => {
   })
 })
 
+describe('D58 1.0.1 de-boxing & official primitives alignment', () => {
+  const running = { kind: 'running', startedAt: NOW - 1200, message: '请检查所有修改并跑单测' } as const
+
+  it('① removes vertical maxHeight and inner vertical scrolling from live output, live plan, and expanded prompts', () => {
+    let push!: (frame: LiveFrame) => void
+    const follow: FollowTurn = (_id, _start, fn) => { push = fn; return () => {} }
+    const { container } = render(
+      <ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [running, turn(1, { message: '历史指令', output: '历史答复' })] })), { followTurn: follow }).injected} />,
+    )
+    act(() => {
+      push({
+        kind: 'snapshot', seq: 1, text: '输出', truncated: false,
+        plan: { type: 'items', planId: 'p1', entries: [{ content: '第一步', status: 'in_progress' }] },
+        usage: { used: 100, size: 1000 },
+        blocks: [{ kind: 'thought', text: '思考' }, { kind: 'text', text: '输出' }],
+      })
+    })
+    const liveOutput = container.querySelector('[data-live-output]') as HTMLElement
+    const livePlan = container.querySelector('[data-live-plan]') as HTMLElement
+    expect(liveOutput.style.maxHeight).toBe('')
+    expect(liveOutput.style.overflowY).toBe('')
+    expect(livePlan.style.maxHeight).toBe('')
+    expect(livePlan.style.overflowY).toBe('')
+
+    fireEvent.click(screen.getByRole('button', { name: zh.liveShowPrompt }))
+    const runningFull = container.querySelector('[data-running-full]') as HTMLElement
+    expect(runningFull.style.maxHeight).toBe('')
+    expect(runningFull.style.overflowY).toBe('')
+
+    fireEvent.click(screen.getByRole('button', { name: zh.turnToggle.replace('{seq}', '1') }))
+    const histMsg = container.querySelector('[data-full="message"]') as HTMLElement
+    expect(histMsg.style.maxHeight).toBe('')
+    expect(histMsg.style.overflowY).toBe('')
+  })
+
+  it('② auto-opens the live workspace when entering a running chat detail, and stays closed after manual collapse', () => {
+    const opened = vi.fn()
+    const follow: FollowTurn = (id, start, fn) => {
+      opened(id, start)
+      fn({ kind: 'snapshot', seq: 1, text: '实时流内容', truncated: false, blocks: [{ kind: 'text', text: '实时流内容' }] })
+      return () => {}
+    }
+    let snapshot = detailSnapshot({ entries: [running] })
+    const source = { ...fakeSource(snapshot), getSnapshot: () => snapshot }
+    const view = render(<ChatDetail {...detailProps(source, { followTurn: follow }).injected} />)
+    // Open immediately on mount without clicking any expand button.
+    expect(opened).toHaveBeenCalledTimes(1)
+    expect(view.container.querySelector('[data-live-output]')?.textContent).toContain('实时流内容')
+    // Manual collapse stays collapsed even when a poll delivers a fresh snapshot for the same running turn.
+    fireEvent.click(screen.getByRole('button', { name: zh.runningCollapse }))
+    expect(view.container.querySelector('[data-live-output]')).toBeNull()
+    snapshot = detailSnapshot({ entries: [{ ...running }], fetchedAt: NOW + 1000 })
+    view.rerender(<ChatDetail {...detailProps(source, { followTurn: follow }).injected} />)
+    expect(view.container.querySelector('[data-live-output]')).toBeNull()
+    expect(opened).toHaveBeenCalledTimes(1)
+  })
+
+  it('③ auto-follows on the main scrollport when at bottom, pauses on scroll-up with Pill outside scrollport, and resumes on click', () => {
+    let push!: (frame: LiveFrame) => void
+    const follow: FollowTurn = (_id, _start, fn) => { push = fn; return () => {} }
+    const { container } = render(
+      <ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [running] })), { followTurn: follow }).injected} />,
+    )
+    const scrollBody = container.querySelector('[data-detail-scroll]') as HTMLElement
+    let height = 500
+    Object.defineProperties(scrollBody, {
+      scrollHeight: { get: () => height, configurable: true },
+      clientHeight: { value: 200, configurable: true },
+    })
+    scrollBody.scrollTop = 300
+    act(() => {
+      push({ kind: 'snapshot', seq: 1, text: '第一段', truncated: false, blocks: [{ kind: 'text', text: '第一段' }], usage: { used: 50, size: 100 } })
+    })
+    expect(scrollBody.scrollTop).toBe(500)
+    // User scrolls up: auto-follow pauses and Pill mounts outside [data-detail-scroll] so it never covers UsageBar.
+    height = 700
+    scrollBody.scrollTop = 100
+    fireEvent.scroll(scrollBody)
+    act(() => {
+      push({ kind: 'snapshot', seq: 2, text: '第二段', truncated: false, blocks: [{ kind: 'text', text: '第二段' }], usage: { used: 80, size: 100 } })
+    })
+    expect(scrollBody.scrollTop).toBe(100)
+    const pill = screen.getByRole('button', { name: zh.liveBottom })
+    expect(scrollBody.contains(pill)).toBe(false)
+    // Clicking Pill jumps to bottom and resumes auto-follow.
+    fireEvent.click(pill)
+    expect(scrollBody.scrollTop).toBe(700)
+    height = 900
+    act(() => {
+      push({ kind: 'snapshot', seq: 3, text: '第三段', truncated: false, blocks: [{ kind: 'text', text: '第三段' }], usage: { used: 90, size: 100 } })
+    })
+    expect(scrollBody.scrollTop).toBe(900)
+  })
+
+  it('④ folds long diff resources head/tail (8 + 8 lines) without fixed height and expands all lines on click', () => {
+    const lines = Array.from({ length: 24 }, (_, i) => `+line-${i + 1}`)
+    const { container } = render(
+      <TurnBlocks blocks={[{ kind: 'content', source: 'agent', block: { type: 'resource', uri: 'file:///w/patch.diff', mimeType: 'text/x-diff', text: lines.join('\n') } }]} t={t} />,
+    )
+    const wrap = container.querySelector('[data-diff-resource]') as HTMLElement
+    expect(wrap.style.maxHeight).toBe('')
+    expect(wrap.style.overflow).toBe('')
+    const foldedBlocks = [...container.querySelectorAll('[data-code-block="diff"]')]
+    expect(foldedBlocks).toHaveLength(2)
+    expect(foldedBlocks[0]?.textContent).toBe(lines.slice(0, 8).join('\n'))
+    expect(foldedBlocks[1]?.textContent).toBe(lines.slice(-8).join('\n'))
+    expect(container.textContent).not.toContain('+line-12')
+    const expandBtn = container.querySelector('[data-fold-toggle]') as HTMLElement
+    expect(expandBtn.textContent).toBe(zh.turnLinesExpand.replace('{count}', '8'))
+    fireEvent.click(expandBtn)
+    const fullBlocks = [...container.querySelectorAll('[data-code-block="diff"]')]
+    expect(fullBlocks).toHaveLength(1)
+    expect(fullBlocks[0]?.textContent).toContain('+line-12')
+    expect(fullBlocks[0]?.textContent).toBe(lines.join('\n'))
+  })
+
+  it('⑤ folds long raw text outputs head/tail (8 + 8 lines) without fixed height and expands all lines on click', () => {
+    const lines = Array.from({ length: 22 }, (_, i) => `raw-row-${i + 1}`)
+    const { container } = render(
+      <TurnBlocks blocks={[{ kind: 'tool', toolCallId: 'r1', status: 'completed', title: 'Raw', startedAt: 1, endedAt: 2, rawOutput: lines.join('\n') }]} t={t} />,
+    )
+    const card = container.querySelector('[data-block="tool"]') as HTMLElement
+    fireEvent.click(within(card).getAllByRole('button')[0] as HTMLElement)
+    const headPre = container.querySelector('[data-raw-head]') as HTMLElement
+    const tailPre = container.querySelector('[data-raw-tail]') as HTMLElement
+    expect(headPre.style.maxHeight).toBe('')
+    expect(headPre.textContent).toBe(lines.slice(0, 8).join('\n'))
+    expect(tailPre.textContent).toBe(lines.slice(-8).join('\n'))
+    expect(container.textContent).not.toContain('raw-row-11')
+    fireEvent.click(container.querySelector('[data-fold-toggle]') as HTMLElement)
+    const fullPre = container.querySelector('[data-tool-output] pre') as HTMLElement
+    expect(fullPre.style.maxHeight).toBe('')
+    expect(fullPre.textContent).toBe(lines.join('\n'))
+  })
+
+  it('⑥ uses official UserMessageBubble, CommandText, FileTypeIcon, and neutral turnToolTruncated copy', () => {
+    const { container } = render(
+      <ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [running, turn(1, { message: '你好', output: '答复' })] })), { followTurn: () => () => {} }).injected} />,
+    )
+    // Both running prompt and history turn prompt render inside official UserMessageBubble.
+    expect(container.querySelectorAll('[data-user-bubble]').length).toBeGreaterThanOrEqual(2)
+    cleanup()
+
+    const blocks: ViewBlock[] = [
+      { kind: 'tool', toolCallId: 'cmd1', status: 'completed', toolKind: 'execute', title: 'pnpm test --reporter=verbose', startedAt: 1, endedAt: 2,
+        truncated: true, rawInput: { command: 'pnpm test --reporter=verbose' },
+        content: [{ type: 'diff', path: '/w/app.ts', oldText: 'a', newText: 'b' }] },
+      { kind: 'content', source: 'agent', block: { type: 'resource_link', uri: 'file:///w/notes.md', name: 'notes.md' } },
+    ]
+    const view = render(<TurnBlocks blocks={blocks} t={t} />)
+    expect(view.container.querySelector('[data-command-text]')?.textContent).toBe('pnpm test --reporter=verbose')
+    fireEvent.click(within(view.container.querySelector('[data-block="tool"]') as HTMLElement).getAllByRole('button')[0] as HTMLElement)
+    const icons = [...view.container.querySelectorAll('[data-file-type-icon]')].map(el => el.getAttribute('data-file-type-icon'))
+    expect(icons).toEqual(['/w/app.ts', '/w/notes.md'])
+    expect(view.container.querySelector('[data-tool-truncated]')?.textContent).toBe('部分输入或输出已截断')
+  })
+
+  it('⑦ preserves compact truncation on sidebar list cards (list view stays brief and zero-stream)', () => {
+    const longMsg = '第一行摘要内容\n第二行补充说明\n第三行应该在列表卡里被截掉的内容'
+    const row = chat({ chatId: `chat-${UUID_A}`, title: '长会话', inFlight: { chatId: `chat-${UUID_A}`, message: longMsg, startedAt: NOW - 1000 } })
+    const { container } = render(<ChatsPanel {...props({ status: 'ready', chats: [row], fetchedAt: NOW })} />)
+    expect(container.querySelector('[data-user-bubble]')).toBeNull()
+    expect(container.querySelector('[data-live-output]')).toBeNull()
+    expect(container.textContent).not.toContain('第三行应该在列表卡里被截掉的内容')
+  })
+})
+
 describe('live detail body (D46)', () => {
   const running = { kind: 'running', startedAt: NOW - 1200, message: '检查改动' } as const
 
-  it.each([zh, en])('only follows an expanded visible running row, cancelling on hide, collapse and unmount', copy => {
+  it.each([zh, en])('auto-opens a visible running row on entry, and cancels on hide, collapse and unmount', copy => {
     const opened = vi.fn(), stop = vi.fn()
     const follow: FollowTurn = (id, start, listener) => {
       opened(id, start)
@@ -3237,9 +3410,10 @@ describe('live detail body (D46)', () => {
     }
     const props = detailProps(fakeSource(detailSnapshot({ entries: [running] })), { followTurn: follow, t: translator(copy) }).injected
     const renderDetail = (visible: boolean) => <ChatDetail {...props} useTabInfo={() => ({ tab: { ...props.useTabInfo().tab, visible } })} />
-    const view = render(renderDetail(true))
+    const view = render(renderDetail(false))
     expect(opened).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: copy.runningExpand }))
+    view.rerender(renderDetail(true))
+    expect(opened).toHaveBeenCalledTimes(1)
     expect(screen.getByText(copy.liveOutput + ' · ' + copy.liveTail)).toBeTruthy()
     expect(screen.getByText('已读取配置')).toBeTruthy()
     view.rerender(renderDetail(false))
@@ -3249,6 +3423,7 @@ describe('live detail body (D46)', () => {
     fireEvent.click(screen.getByRole('button', { name: copy.runningCollapse }))
     expect(stop).toHaveBeenCalledTimes(2)
     fireEvent.click(screen.getByRole('button', { name: copy.runningExpand }))
+    expect(opened).toHaveBeenCalledTimes(3)
     view.unmount()
     expect(stop).toHaveBeenCalledTimes(3)
   })
@@ -3265,7 +3440,6 @@ describe('live detail body (D46)', () => {
     const follow: FollowTurn = (id, start, fn) => live.subscribe(id, TEST_SESSION, start, fn)
     const { injected } = detailProps(fakeSource(detailSnapshot({ entries: [running] })), { followTurn: follow })
     const { container } = render(<ChatDetail {...injected} />)
-    fireEvent.click(screen.getByRole('button', { name: zh.runningExpand }))
     await act(async () => fireEvent.click(screen.getByRole('button', { name: zh.runningCollapse })))
     expect(warn).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: zh.runningExpand }))
@@ -3275,7 +3449,7 @@ describe('live detail body (D46)', () => {
     expect(container.textContent).not.toContain(cause.message)
   })
 
-  it('pauses following while scrolled up and replaces the stream with the logged turn on settled', async () => {
+  it('pauses following while scrolled up on the main scrollport and replaces the stream with the logged turn on settled', async () => {
     let snapshot = detailSnapshot({ entries: [running] })
     const logReady = Promise.withResolvers<void>()
     const subscribers = new Set<() => void>()
@@ -3300,18 +3474,19 @@ describe('live detail body (D46)', () => {
     }, () => { void source.refresh() })
     const follow: FollowTurn = (id, start, fn) => live.subscribe(id, TEST_SESSION, start, fn)
     const { container } = render(<ChatDetail {...detailProps(source, { followTurn: follow }).injected} />)
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: zh.runningExpand })))
+    const scrollBody = container.querySelector('[data-detail-scroll]') as HTMLElement
     const box = container.querySelector('[data-live-output]') as HTMLElement
-    expect(box.querySelector('[data-streaming="true"]')).toBeTruthy()
-    Object.defineProperties(box, { scrollHeight: { value: 400 }, clientHeight: { value: 100 } })
-    box.scrollTop = 40
-    fireEvent.scroll(box)
+    await vi.waitFor(() => expect(box.querySelector('[data-streaming="true"]')).toBeTruthy())
+    Object.defineProperties(scrollBody, { scrollHeight: { value: 400 }, clientHeight: { value: 100 } })
+    scrollBody.scrollTop = 40
+    fireEvent.scroll(scrollBody)
     await act(async () => push({ kind: 'snapshot', seq: 2, text: '已读取配置，正在核对', truncated: false }))
-    expect(box.scrollTop).toBe(40)
+    expect(scrollBody.scrollTop).toBe(40)
     expect(screen.getByRole('button', { name: zh.liveBottom })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: zh.liveBottom }))
+    expect(scrollBody.scrollTop).toBe(400)
     await act(async () => push({ kind: 'snapshot', seq: 3, text: '已核对', truncated: false }))
-    expect(box.scrollTop).toBe(400)
+    expect(scrollBody.scrollTop).toBe(400)
     await act(async () => push({ kind: 'settled', seq: 4 }))
     expect(screen.getByText(zh.liveSettling)).toBeTruthy()
     expect(box.textContent).toBe('已核对')
@@ -3332,7 +3507,6 @@ describe('live detail body (D46)', () => {
     const follow: FollowTurn = (_id, _at, fn) => { push = fn; return () => {} }
     const { injected } = detailProps(source, { followTurn: follow })
     const view = render(<ChatDetail {...injected} />)
-    fireEvent.click(screen.getByRole('button', { name: zh.runningExpand }))
     act(() => { push({ kind: 'snapshot', seq: 1, text: '末帧', truncated: false }); push({ kind: 'settled', seq: 2 }) })
     snapshot = detailSnapshot({ entries: [turn(7)] })
     view.rerender(<ChatDetail {...injected} />)
@@ -3352,7 +3526,6 @@ describe('live detail body (D46)', () => {
     const source = { ...fakeSource(snapshot), getSnapshot: () => snapshot }
     const { injected } = detailProps(source, { followTurn: () => () => {} })
     const view = render(<ChatDetail {...injected} />)
-    fireEvent.click(screen.getByRole('button', { name: zh.runningExpand }))
     fireEvent.click(screen.getByRole('button', { name: zh.runningCollapse }))
     snapshot = detailSnapshot({ entries: [turn(8, { startedAt: running.startedAt })] })
     view.rerender(<ChatDetail {...injected} />)

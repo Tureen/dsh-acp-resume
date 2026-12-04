@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, Button, Menu, Modal, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import { detailPreview, DetailMarkdown } from './detail-markdown.tsx'
-import { DisclosureRow, PanelCard, StatusRail, TextShimmer, Pill, MarkdownCompactStyle, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
+import { DisclosureRow, PanelCard, StatusRail, TextShimmer, Pill, MarkdownCompactStyle, UserMessageBubble, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
 import { formatDayHeader, formatTimeRange, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 import type { FollowTurn } from './live-source.ts'
 import type { FailureKind } from '../failure-class.ts'
@@ -36,10 +36,12 @@ const styles = {
   heading: { minWidth: 0, margin: 0, fontSize: 16, fontWeight: 600, color: 'var(--dsw-alias-label-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   meta: { display: 'flex', alignItems: 'center', gap: 6, margin: 0, fontSize: 12, color: 'var(--dsw-alias-label-tertiary)' },
 
-  // Dedicated isolated scrollport below the header (mirrors official TextPreview `.body` + `isolation: isolate`).
+  // Dedicated isolated scrollport below the header: single vertical scrollport for the whole tab (D49 / D58 1.0.1).
+  bodyWrap: { flex: 1, minHeight: 0, position: 'relative', display: 'flex', flexDirection: 'column' },
   scrollBody: { flex: 1, minHeight: 0, overflowY: 'auto', isolation: 'isolate', display: 'flex', flexDirection: 'column', gap: 12, padding: '4px 16px 16px', boxSizing: 'border-box' },
+  bottomPill: { position: 'absolute', right: 16, bottom: 12, zIndex: 1 },
   liveSection: { contain: 'layout paint' },
-  livePlan: { maxHeight: 160, overflowY: 'auto', marginBottom: 6 },
+  livePlan: { marginBottom: 6 },
 
   error: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' },
   notice: { margin: 0, fontSize: 13, color: 'var(--dsw-alias-label-secondary)' },
@@ -49,7 +51,7 @@ const styles = {
 
   list: { display: 'flex', flexDirection: 'column', gap: 10, margin: 0, padding: 0, listStyle: 'none' },
   row: { display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 12px' },
-  bubble: { background: 'var(--dsw-specific-bubble)', padding: 8, borderRadius: 8, minWidth: 0 },
+  bubble: { padding: '8px 10px', minWidth: 0 },
   rowHead: { display: 'flex', flexDirection: 'column', gap: 2, cursor: 'pointer', borderRadius: 6, padding: '2px 4px', margin: '-2px -4px' },
   // Previews keep their line breaks and clamp to 2 (question) / 3 (answer) lines.
   question: { flex: 1, minWidth: 0, margin: 0, fontSize: 13, lineHeight: 1.5, color: 'var(--dsw-alias-label-primary)', whiteSpace: 'pre-line', overflowWrap: 'anywhere', overflow: 'hidden', display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2 },
@@ -187,16 +189,16 @@ function TurnRow({ item, now, open, full, onToggle, t }: TurnRowProps): ReactNod
             <span aria-hidden="true">{open ? <IconChevronUpOutlineRegular size={12} /> : <IconChevronDownOutlineRegular size={12} />}</span>
           </div>
           {!open && <>
-            <div style={styles.bubble}><p style={styles.question} data-question>{question.text}</p></div>
+            <UserMessageBubble style={styles.bubble}><p style={styles.question} data-question>{question.text}</p></UserMessageBubble>
             <p style={styles.answer} data-answer>{answer.text}</p>
             {truncated && <span style={styles.aside} data-full-hint>{lines ? t('fullLines', { lines }) : t('detailExpandFull')}</span>}
           </>}
         </div>
         {open && <>
-          <div style={styles.bubble}>
+          <UserMessageBubble style={styles.bubble}>
             <div style={styles.line}>{t('detailPrompt')} <Button variant="ghost" size="sm" disabled={item.messageMore && !fullEntry} onClick={promptCopy.onCopy}>{t(promptCopy.copied ? 'copiedText' : 'copyText')}</Button></div>
-            <div style={{ maxHeight: 160, overflowY: 'auto' }} data-full="message"><DetailMarkdown text={message} t={t} /></div>
-          </div>
+            <div data-full="message"><DetailMarkdown text={message} t={t} /></div>
+          </UserMessageBubble>
           <div style={styles.line}>{t('detailReply')} <Button variant="ghost" size="sm" disabled={item.outputMore && !fullEntry} onClick={replyCopy.onCopy}>{t(replyCopy.copied ? 'copiedText' : 'copyText')}</Button></div>
           {/* Plan, usage and the cut flag belong to the record, with or without stored blocks (D58 review #6). */}
           <PlanPanel plan={fullEntry?.plan} t={t} />
@@ -225,41 +227,41 @@ function TurnRow({ item, now, open, full, onToggle, t }: TurnRowProps): ReactNod
 
 type TextFrame = Extract<LiveFrame, { kind: 'snapshot' }>
 
-function LiveViewport({ frame, settling, active, t }: { frame?: TextFrame; settling: boolean; active: boolean; t: PanelTranslate }) {
-  const box = useRef<HTMLDivElement>(null)
-  const [paused, setPaused] = useState(false)
+function LiveViewport({ frame, settling, active, scrollRootRef, paused, t }: {
+  frame?: TextFrame
+  settling: boolean
+  active: boolean
+  scrollRootRef: RefObject<HTMLDivElement>
+  paused: boolean
+  t: PanelTranslate
+}) {
   useLayoutEffect(() => {
-    if (active && !paused && box.current) box.current.scrollTop = box.current.scrollHeight
-  }, [active, paused, frame, settling])
+    const el = scrollRootRef.current
+    if (active && !paused && el) el.scrollTop = el.scrollHeight
+  }, [active, paused, frame, settling, scrollRootRef])
   // Hosts older than D58 send only `text`: keep the plain-text view for them.
   const blocks = frame?.blocks
   const waiting = !settling && <TextShimmer active={active}>{t('liveWaiting')}</TextShimmer>
-  // Plan above and usage below the auto-following box (D58 review #7): inside it, the plan would scroll away
-  // as soon as text streams, and sticky inside a scroller is ruled out (D49). Each mounts only when it draws something.
+  // Plan above and usage below the live output in normal document flow (D58 1.0.1: single vertical scrollport).
   const plan = blocks === undefined ? undefined : frame?.plan
   const usage = blocks === undefined ? undefined : frame?.usage
-  return <div style={{ position: 'relative' }}>
+  return <div>
     {planVisible(plan) && <div style={styles.livePlan} data-live-plan=""><PlanPanel plan={plan} t={t} /></div>}
     {blocks === undefined
       ? frame?.truncated && <p style={styles.aside}>{t('liveOutput')} · {t('liveTail')}</p>
       : frame?.blocksTruncated && <p style={styles.aside} data-blocks-truncated="">{t('turnBlocksTruncated')}</p>}
-    <div ref={box} data-live-output style={{ minHeight: 72, maxHeight: 360, overflowY: 'auto', overflowWrap: 'anywhere' }}
-      onScroll={event => {
-        const el = event.currentTarget
-        setPaused(el.scrollHeight - el.scrollTop - el.clientHeight > 24)
-      }}>
+    <div data-live-output style={{ minHeight: 72, overflowWrap: 'anywhere' }}>
       {blocks !== undefined
         ? blocks.length > 0 ? <TurnBlocks blocks={blocks} live={!settling} active={active} t={t} /> : waiting
         : frame?.text ? <DetailMarkdown text={frame.text} streaming={!settling} t={t} /> : waiting}
     </div>
     {usageVisible(usage) && <div data-live-usage=""><UsageBar usage={usage} t={t} /></div>}
-    {paused && <Pill style={{ position: 'absolute', right: 8, bottom: 4 }} onClick={() => setPaused(false)}>{t('liveBottom')}</Pill>}
   </div>
 }
 
-function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef, tabVisible, open, onToggle, noLongerRunning }: {
+function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef, scrollPaused, tabVisible, open, onToggle, noLongerRunning }: {
   item: RunningItem; now: number; t: PanelTranslate; chatId: string; follow?: FollowTurn; signal?: AbortSignal
-  scrollRootRef: RefObject<HTMLDivElement>; tabVisible: boolean
+  scrollRootRef: RefObject<HTMLDivElement>; scrollPaused: boolean; tabVisible: boolean
   open: boolean; onToggle(): void; noLongerRunning: boolean
 }) {
   const sectionRef = useRef<HTMLElement>(null)
@@ -312,15 +314,15 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
         {missing ? <span role="status">{t('liveMissing')}</span> : <TextShimmer active={liveVisible}>{t(settling ? 'liveSettling' : 'liveRunning')}</TextShimmer>}
         {!settling && <span title={formatTurnTimeTitle(t, item, now)}><LiveElapsed startedAt={item.startedAt} now={now} t={t} /></span>}
       </div>
-      <div style={styles.bubble}>
+      <UserMessageBubble style={styles.bubble}>
         <Button variant="ghost" size="sm" aria-expanded={promptOpen} onClick={() => setPromptOpen(v => !v)}>{t(promptOpen ? 'liveHidePrompt' : 'liveShowPrompt')}</Button>
-        {promptOpen ? <div data-running-full style={{ maxHeight: 160, overflowY: 'auto' }}><DetailMarkdown text={item.message} t={t} /></div>
+        {promptOpen ? <div data-running-full><DetailMarkdown text={item.message} t={t} /></div>
           : <p style={styles.question} data-running-preview>{cleanPreview(item.message, { maxLines: QUESTION_LINES })}</p>}
-      </div>
+      </UserMessageBubble>
       {(follow || open) && <Button variant="ghost" size="sm" aria-expanded={open} aria-label={t(open ? 'runningCollapse' : 'runningExpand')}
         onClick={() => { if (open) { setFrame(undefined); setStage('watching') }; onToggle() }}>{t('liveOutput')}</Button>}
       {open && stage === 'error' && <p role="status">{t('liveError')}</p>}
-      {open && (follow || settling) && (stage !== 'error' || frame) && <LiveViewport frame={frame} settling={settling} active={liveVisible} t={t} />}
+      {open && (follow || settling) && (stage !== 'error' || frame) && <LiveViewport frame={frame} settling={settling} active={liveVisible} scrollRootRef={scrollRootRef} paused={scrollPaused} t={t} />}
     </StatusRail>
   </section>
 }
@@ -435,7 +437,12 @@ function ChatDetailView({ chatId, source, close, purge, closeTab, follow, tabSig
   const [actionError, setActionError] = useState<string | undefined>(undefined)
   const short = shortChatId(chatId)
 
-  const [viewed, setViewed] = useState<RunningItem>()
+  // Running turns open by default on entry to the detail tab (D46 2026-12-04 revision);
+  // manually collapsing records `dismissedAt` so subsequent polls keep it closed until a new turn starts.
+  const running = snapshot.entries.find((item): item is RunningItem => item.kind === 'running')
+  const [viewed, setViewed] = useState<RunningItem | undefined>(() => running)
+  const [dismissedAt, setDismissedAt] = useState<number | undefined>(undefined)
+  const [scrollPaused, setScrollPaused] = useState(false)
   const requested = useRef(new Set<number>())
   const loadFull = useCallback((item: TurnItem) => {
     if (requested.current.has(item.seq) || (!item.messageMore && !item.outputMore && (item.blockCount ?? 0) === 0 && item.hasMeta !== true)) return
@@ -452,14 +459,25 @@ function ChatDetailView({ chatId, source, close, purge, closeTab, follow, tabSig
   const folded = newestFirst.length > RECENT_FOLD_ABOVE
   const matched = viewed && newestFirst.find((item): item is TurnItem => item.kind === 'turn' && item.startedAt === viewed.startedAt)
   const matchInEarlier = !!matched && folded && newestFirst.indexOf(matched) >= RECENT_VISIBLE
+  // Open newly observed running turns (after initial loading fetch or when a new turn begins).
+  useLayoutEffect(() => {
+    if (running === undefined || snapshot.status === 'gone') return
+    if (viewed?.startedAt === running.startedAt || dismissedAt === running.startedAt) return
+    if (viewed !== undefined && !matched) return
+    setViewed(running)
+  }, [running, viewed, dismissedAt, matched, snapshot.status])
   // Render the matched card open on the very snapshot which retires the live workspace.
   useLayoutEffect(() => {
     if (!matched || snapshot.status === 'gone') return
     setViewed(undefined)
+    setScrollPaused(false)
     if (matchInEarlier) setEarlierOpen(true)
     setOpenSeq(matched.seq)
     loadFull(matched)
   }, [matched, matchInEarlier, snapshot.status, loadFull])
+  useEffect(() => {
+    if (viewed === undefined) setScrollPaused(false)
+  }, [viewed])
 
   if (snapshot.status === 'gone') {
     return (
@@ -492,7 +510,6 @@ function ChatDetailView({ chatId, source, close, purge, closeTab, follow, tabSig
 
   const chat = snapshot.chat
   const now = snapshot.fetchedAt ?? 0
-  const running = snapshot.entries.find((item): item is RunningItem => item.kind === 'running')
   const recent = folded ? newestFirst.slice(0, RECENT_VISIBLE) : newestFirst
   const renderItem = (item: HistoryItem) => item.kind === 'event'
     ? <EventRow key={item.seq} item={item} now={now} t={t} />
@@ -536,24 +553,54 @@ function ChatDetailView({ chatId, source, close, purge, closeTab, follow, tabSig
             </p>
           )}
       </header>
-      <div ref={scrollRef} style={styles.scrollBody} data-detail-scroll="">
-        {snapshot.status === 'error' && snapshot.error !== undefined
-          ? <p role="alert" style={styles.error}>{t('loadFailed', { message: snapshot.error })}</p>
-          : null}
-        {actionError === undefined ? null : <p role="alert" style={styles.error}>{actionError}</p>}
-        {workspaces.map(item =>
-          <RunningWorkspace key={item.startedAt} item={item} t={t} now={now} chatId={chatId} follow={follow} signal={tabSignal}
-            scrollRootRef={scrollRef} tabVisible={tabVisible}
-            noLongerRunning={item.startedAt !== running?.startedAt} open={item.startedAt === viewed?.startedAt}
-            onToggle={() => setViewed(current => current?.startedAt === item.startedAt ? undefined : item)} />)}
-        <h3 style={styles.subheading}>{t('turnsHeading')}</h3>
-        {snapshot.status !== 'loading' && !viewed && !running && newestFirst.length === 0 ? <p style={styles.empty}>{t('noTurns')}</p> : null}
-        {newestFirst.length === 0 ? null : (
-          <ul style={styles.list}>
-            {recent.map(renderItem)}
-          </ul>
+      <div style={styles.bodyWrap}>
+        <div
+          ref={scrollRef}
+          style={styles.scrollBody}
+          data-detail-scroll=""
+          onScroll={event => {
+            const el = event.currentTarget
+            setScrollPaused(el.scrollHeight - el.scrollTop - el.clientHeight > 24)
+          }}
+        >
+          {snapshot.status === 'error' && snapshot.error !== undefined
+            ? <p role="alert" style={styles.error}>{t('loadFailed', { message: snapshot.error })}</p>
+            : null}
+          {actionError === undefined ? null : <p role="alert" style={styles.error}>{actionError}</p>}
+          {workspaces.map(item =>
+            <RunningWorkspace key={item.startedAt} item={item} t={t} now={now} chatId={chatId} follow={follow} signal={tabSignal}
+              scrollRootRef={scrollRef} scrollPaused={scrollPaused} tabVisible={tabVisible}
+              noLongerRunning={item.startedAt !== running?.startedAt} open={item.startedAt === viewed?.startedAt}
+              onToggle={() => {
+                if (viewed?.startedAt === item.startedAt) {
+                  setDismissedAt(item.startedAt)
+                  setViewed(undefined)
+                } else {
+                  setDismissedAt(undefined)
+                  setViewed(item)
+                }
+              }} />)}
+          <h3 style={styles.subheading}>{t('turnsHeading')}</h3>
+          {snapshot.status !== 'loading' && !viewed && !running && newestFirst.length === 0 ? <p style={styles.empty}>{t('noTurns')}</p> : null}
+          {newestFirst.length === 0 ? null : (
+            <ul style={styles.list}>
+              {recent.map(renderItem)}
+            </ul>
+          )}
+          {folded ? <EarlierHistory open={earlierOpen || matchInEarlier} toggle={toggleEarlier} items={newestFirst.slice(RECENT_VISIBLE)} unloaded={unloaded} footer={footer} renderItem={renderItem} now={now} t={t} /> : footer}
+        </div>
+        {viewed !== undefined && scrollPaused && (
+          <Pill
+            style={styles.bottomPill}
+            onClick={() => {
+              setScrollPaused(false)
+              const el = scrollRef.current
+              if (el) el.scrollTop = el.scrollHeight
+            }}
+          >
+            {t('liveBottom')}
+          </Pill>
         )}
-        {folded ? <EarlierHistory open={earlierOpen || matchInEarlier} toggle={toggleEarlier} items={newestFirst.slice(RECENT_VISIBLE)} unloaded={unloaded} footer={footer} renderItem={renderItem} now={now} t={t} /> : footer}
       </div>
       <Modal open={confirming !== undefined} onClose={() => { setConfirming(undefined) }} closeLabel={t('dismiss')}
         title={t(confirming === 'release' ? 'releaseConfirmTitle' : confirming === 'delete-remote' ? 'remoteDeleteTitle' : 'confirmTitle', { chatId: short, backend: chat?.backendDisplay ?? chat?.backend ?? '' })}

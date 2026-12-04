@@ -301,7 +301,10 @@ export const zh = {
   turnToolUnfinished: '未结束',
   turnToolInput: '输入',
   turnToolOutput: '输出',
-  turnToolTruncated: '已截断,仅保留末尾 16K',
+  turnToolTruncated: '部分输入或输出已截断',
+  turnCommandLabel: '命令',
+  turnLinesExpand: '展开全部（{count} 行已折叠）',
+  turnLinesCollapse: '收起',
   // D58 Step 3: content items through the official primitives.
   turnImageAlt: '工具返回的图片',
   turnImageOpen: '查看大图',
@@ -673,7 +676,10 @@ export const en: Record<PanelCopyKey, string> = {
   turnToolUnfinished: 'Unfinished',
   turnToolInput: 'Input',
   turnToolOutput: 'Output',
-  turnToolTruncated: 'Truncated: last 16K kept',
+  turnToolTruncated: 'Part of the input or output was truncated',
+  turnCommandLabel: 'Command',
+  turnLinesExpand: 'Show all ({count} hidden lines)',
+  turnLinesCollapse: 'Collapse',
   // D58 Step 3: content items through the official primitives.
   turnImageAlt: 'Image returned by the tool',
   turnImageOpen: 'View full size',

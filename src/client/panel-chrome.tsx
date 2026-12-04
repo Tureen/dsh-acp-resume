@@ -21,10 +21,12 @@ import { formatPanelDuration } from './panel-time.ts'
 export {
   Button,
   CodeBlock,
+  CommandText,
   DEFAULT_DIFF_MAX_LINES,
   DEFAULT_TERMINAL_MAX_LINES,
   DiffBlock,
   DisclosureRow,
+  FileTypeIcon,
   IconApiOutlineRegular,
   IconArchiveOutlineRegular,
   IconBrowseOutlineRegular,
@@ -53,13 +55,16 @@ export {
   Tag,
   TerminalBlock,
   TextShimmer,
+  UserMessageBubble,
   extractMarkdownPlainText,
   languageForPath,
   useClipboardCopy,
   type ButtonVariant,
+  type CommandTextProps,
   type DiffBlockLabels,
   type DiffHunk,
   type DisclosureRowProps,
+  type FileTypeIconProps,
   type ImageLightboxLabels,
   type JsonTreeLabels,
   type MarkdownLabels,
@@ -68,6 +73,7 @@ export {
   type StateDotState,
   type TagTone,
   type TerminalBlockLabels,
+  type UserMessageBubbleProps,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 
 /** Four-state left 3px rail semantics across the sidebar (D30 / D47). */
