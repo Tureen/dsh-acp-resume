@@ -15,6 +15,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { ChatsPanel, shortChatId } from './ChatsPanel.tsx'
+import { openPluginSettingsPage, registerPluginsSettingsItem } from './ProfileSettings.tsx'
 import { ChatDetail, ChatDetailTitle } from './ChatDetail.tsx'
 import { CHAT_ADDRESS_PATTERN, parseChatAddress } from './chat-address.ts'
 import { FeaturesSource } from './features-source.ts'
@@ -108,6 +109,7 @@ export function apply(ctx: Context): void {
       features,
       hooks: { chats: source.forSession(sessionId) },
       backendStatus,
+      openPluginSettings: openPluginSettingsPage(scope),
       ...(sessionId === undefined ? {} : { workflowsFor: (poll: boolean) => workflowsFor(sessionId, poll) }),
       // The seat is session-scoped: `inject(sessionId)` names the on-screen
       // session, used for filtering and owner-aware panel calls (D20/D44).
@@ -253,6 +255,15 @@ export function apply(ctx: Context): void {
       { name: 'sidebar.right.pane.tab.title', key: DETAIL_ID, inject: detailInjected },
       ChatDetailTitle,
     )), 'dsh-acp-resume.detail-title')
+    // D63-D: global settings live in the official plugins settings page (next to `subagent`), not in the sidebar.
+    scope.effect(() => registerPluginsSettingsItem(scope, {
+      profileForms: () => {
+        const forms = scope.get('configForms') as { get(id: string): import('./ProfileSettings.tsx').SettingsForm } | undefined
+        return forms && { main: forms.get('subagent-acp-resume'), dispatcher: forms.get('acp-dispatcher-settings') }
+      },
+      backendStatus,
+      onSaved: path => { if (path === 'workflow' || path === 'roles') void features.refresh() },
+    }))
     // D63: dispatch cards in the conversation; only with the right sidebar, whose detail tab they open.
     scope.inject(['sidebarRight'], (viewScope) => {
       viewScope.effect(() => viewScope.locale.register(TOOL_VIEW_LOCALE, toolViewCopy), 'dsh-acp-resume.tool-view-copy')

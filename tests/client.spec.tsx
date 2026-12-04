@@ -1571,11 +1571,12 @@ describe('apply (client wiring)', () => {
     expect(tab.title()).toBe('ACP 会话')
     expect(tab.guide.map(entry => entry.title())).toEqual(['ACP 会话'])
     expect(services.dictionaries).toEqual(['acpResumePanel'])
-    // The list body, the detail body, and the detail chip title.
+    // The list body, the detail body, the detail chip title, then the settings page item (D63-D, last so the sidebar bodies keep their indexes).
     expect(services.bodies.map(b => [b.options.name, b.options.key])).toEqual([
       ['sidebar.right.pane.tab', 'dsh-acp-resume'],
       ['sidebar.right.pane.tab', 'dsh-acp-resume/chat'],
       ['sidebar.right.pane.tab.title', 'dsh-acp-resume/chat'],
+      ['plugins.item', undefined], // keyed by `id`, not `key`
     ])
     const body = services.bodies[0] as (typeof services.bodies)[number]
     expect(body.options).toMatchObject({ name: 'sidebar.right.pane.tab', key: 'dsh-acp-resume', locale: 'acpResumePanel' })
@@ -1651,7 +1652,7 @@ describe('apply (client wiring)', () => {
 
     ctx.provide('connection', { rpc: mockRpc() })
     await vi.waitFor(() => { expect(services.tabs).toHaveLength(2) })
-    expect(services.bodies).toHaveLength(3)
+    expect(services.bodies).toHaveLength(4) // + the plugins.item settings page, which needs no connection (D63-D)
     expect(warn).toHaveBeenCalledTimes(1)
     await fiber.dispose()
     expect(services.tabs).toHaveLength(0)
