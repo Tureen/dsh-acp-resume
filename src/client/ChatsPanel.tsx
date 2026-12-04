@@ -913,7 +913,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
       }))}
         t={t} onSaved={path => { if (path === 'workflow' || path === 'roles') void features.refresh() }} />}
       {presetFallback === undefined ? null : (
-        <PanelCard rail="warning" style={styles.presetFallbackCard} data-preset-fallback="">
+        <PanelCard rail="warn" style={styles.presetFallbackCard} data-preset-fallback="">
           <div style={styles.presetFallbackHead}>
             <IconWarningOutlineRegular size={14} />
             <Tag tone="warning">{t('presetFallbackTag')}</Tag>
