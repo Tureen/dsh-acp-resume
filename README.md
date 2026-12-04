@@ -238,6 +238,7 @@ templates:
 | `acp_chat_send` | 开始下一轮，自动按需重连。同一会话一次只执行一轮，忙时再次发送会报错。 |
 | `acp_chat_list` | 找回当前 DSH 会话创建的子代理，包括已释放的会话。 |
 | `acp_chat_steer` | 给正在执行的一轮补充指令。后端不支持插话时会返回提示。 |
+| `acp_chat_stop` | 立即停止正在执行的一轮并释放进程，记录保留，下次发送自动重连。没有在途轮时返回 `stopped: false`（D59）。 |
 | `acp_chat_close` | 释放进程以便稍后重连，或用 `purge` 删除本地记录。kiro 远端记录可用 `kiro-cli chat --list-sessions` 查看，用 `--delete-session` 清理。 |
 | `acp_team_list` | 只读查看工作区角色的 summary 与本会话中的状态。`roles: false` 时不注册。 |
 | `acp_workflow` | 开启 `workflow` 后，按模板名和参数执行多角色工作流。 |

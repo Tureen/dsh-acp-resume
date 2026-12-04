@@ -33,7 +33,7 @@ src/
   chat-options.ts / acp-reported-settings.ts D41/D44:会话可选模型和强度的只读结构及解析；从 ACP 回复与配置更新读取后端报告的模型、展示名和强度
   turn-events.ts   D58:协议无关的 `TurnEvent` 判别联合(seq 每轮从 1)与 `TurnTimeline` 折叠(相邻文本拼接、`tool_update` 按 `toolCallId` 原位合并、`content`/`locations` 整体替换、计划整体替换与按 planId 移除、用量保留原始最新值、压缩摘要替换与分块追加、内存上限);`tool` 块带 `startedAt`/`endedAt`(epoch ms),`content` 入块限 16K 字符(`capToolContent`,字符串留尾部),`rawInput`/`rawOutput` 经 `capRawValue` 按字段限 4K(图片/blob 换引用,整体 >16K 折叠);`TextTruncation = true | 'head' | 'tail'`(时间线留尾、日志留头);`deliverEvent` 隔离观察者异常
   live-buffer.ts   D46/D58:有查看者时才存在,引用池的 `TurnTimeline`,`touch()` 后按 150 ms 节流出快照帧(`blocks` + 兼容字段 `text`=所有 text 块拼接的末 64 KiB UTF-8,Step 2 删);共享攒批计时器。
-  pool.ts        D54:`remove(chatId, { remote? })` 顺序固定 释放进程→admin 连接 session/list 确认→session/delete→删本地,任一步失败本地全留;`PooledChatInfo.remoteDelete` 内存投影不落盘;D58 Step 4:`session_info_update` 标题内存投影覆盖 `PooledChatInfo.title`,不改 `registry.json`;D46:按当前轮并列观察文本，最后一个订阅者离开即释放缓冲；D44/D48:存活连接的设置与发送互斥，已释放会话支持从同后端活连接/后端内存缓存读取选项并记录内存重连覆盖(不落盘，随 purge 清理)，重连按「有效缺省 → 会话覆盖」顺序应用，新建与重连动态读取 volatile `backendDefaults`；D41 只读投影存活连接的最近设置报告；持久会话池:start/send/steer/close、空闲释放、注册表原子落盘、重连与降级;轮结算与重连事件写按轮日志;D27 角色:sendByRole / startForRole / releaseRole 与自动供给
+  pool.ts        D54:`remove(chatId, { remote? })` 顺序固定 释放进程→admin 连接 session/list 确认→session/delete→删本地,任一步失败本地全留;`PooledChatInfo.remoteDelete` 内存投影不落盘;D58 Step 4:`session_info_update` 标题内存投影覆盖 `PooledChatInfo.title`,不改 `registry.json`;D46:按当前轮并列观察文本，最后一个订阅者离开即释放缓冲；D44/D48:存活连接的设置与发送互斥，已释放会话支持从同后端活连接/后端内存缓存读取选项并记录内存重连覆盖(不落盘，随 purge 清理)，重连按「有效缺省 → 会话覆盖」顺序应用，新建与重连动态读取 volatile `backendDefaults`；D41 只读投影存活连接的最近设置报告；持久会话池:start/send/steer/stopTurn/close(D59:`stopTurn` 经 `close` 复用从 `release` 抽出的 `cancelInFlight`,无在途轮回 `stopped: false`)、空闲释放、注册表原子落盘、重连与降级;轮结算与重连事件写按轮日志;D27 角色:sendByRole / startForRole / releaseRole 与自动供给
   dispatcher-preset.ts D37/D38:独立全局声明插件；dispatcherTools 六项开关（readOnlyFs 含 skill）控制子行、description 与工具指引，dispatcherPrompt 追加或替换 persona 的调度规则；声明热更新与 ACP 池隔离
   team-prompt.ts D36:在 Dispatcher 实际绑定且本步团队工具可用时注入角色转述规则
   team-config.ts D27/D57:读工作区 .agents/acp-team.yml(向上至多 3 层;D57:另有 `.agents/acp-teams/<name>.yml` 多团队,`findTeamWorkspace` 单锚点、逐文件独立校验坏文件不拖垮、告警按 (path,error) 去重),角色蓝图 + 模板的解析与校验;不可用时 onWarn 并视为无配置
@@ -59,7 +59,7 @@ src/
 - `src/client/` 后端卡片标示模型与强度的报告来源、配置差异和未报告项(D41)。详情与列表：ChatsPanel 的运行中徽标与持续时长、ChatDetail 的运行中合成条目及本地全文展开；除 D46 展开的流式正文外，数据跟随既有数据源轮询（D49：在途态内容不变保快轮询不发重复快照），唯一的本地时钟是 `LiveElapsed` 的 1 秒计时(只在有在途轮时挂载，只重绘该时长)。
   engine.ts      --agent-engine 旗标:追加(用户已写则不追加)与指纹比较时剔除(D19)
   job-wait-gate.ts  D22:tools/pre-execute 监听逻辑,只拒绝运行中 acp-chat 任务的 job_output wait:true；allowChatJobWait 为 true 时不挂门
-  tools.ts       五个模型工具:acp_chat_start / acp_chat_send / acp_chat_list / acp_chat_close / acp_chat_steer
+  tools.ts       六个模型工具:acp_chat_start / acp_chat_send / acp_chat_list / acp_chat_close / acp_chat_steer / acp_chat_stop(D59)
                  (defineTool + ctx.tools.register,不走 ctx.subagents);roles: true(默认)时另注册 <prefix>team_list(D32/D57,默认 acp_team_list,多团队输出当前队头与其他队末行、单团队逐字不变)并给 send/close/steer 加 role(不加 team 参数,内部走 resolveActiveTeam 覆盖重启场景),workflow: true 时再注册 acp_workflow(D27;须 roles: true,D33);有 ctx.jobs 时 send 注册
                  acp-chat 后台任务并立即返回 jobId(D17),无 jobs 时同步等待、轮非 completed 抛工具错误
 locale/         en.json / zh.json:插件显示元数据(meta.title/description),经 exports 的 ./locale/*.json 暴露
@@ -92,6 +92,7 @@ tests/
   workflow.spec.ts       D27:工作流引擎(假池)与 acp_workflow / steer role(真池)
   jobs.spec.ts           后台任务模式 send(真 jobs-local 注册表)与 send 变体随 ctx.jobs 切换
   steer.spec.ts          acp_chat_steer:插话快乐路 / 不支持降级 / 无在途轮拒绝
+  stop.spec.ts           D59 acp_chat_stop:在途停止(本地 aborted、cancel、进程退出、注册表不动)/ 停后重连 / 无在途 stopped:false / role / 后台 job 为 killed / 重连窗口 / steer 说明指向
   engine.spec.ts         --agent-engine 辅助函数与两条 spawn 路径的 argv
   job-wait-gate.spec.ts  D22 门:decideJobWait 纯函数、allowChatJobWait 开关、真实 ToolRuntime 派发
   turn-log.spec.ts       按轮日志单元(追加/读/截断/容错/裁剪/删除/写失败)
@@ -114,7 +115,7 @@ pnpm test        # vitest run;pnpm 依赖预检失败时直接 ./node_modules/.b
 
 ### 期望测试基线
 
-- 全绿时的期望回归面为各套件用例之和，当前 934 例：官方协议面 `subagent-acp.spec.ts` 68(含恢复的 24 例 D8 豁免)+ `connection.spec.ts` 69 + `connection-codex.spec.ts` 52 + `pool.spec.ts` 110 + `tools.spec.ts` 61 + `jobs.spec.ts` 12 + `panel.spec.ts` 37 + `client.spec.tsx` 205 + `steer.spec.ts` 7 + `engine.spec.ts` 22 + `turn-log.spec.ts` 28 + `job-wait-gate.spec.ts` 15 + `team.spec.ts` 38 + `team-prompt.spec.ts` 6 + `dispatcher-preset.spec.ts` 17 + `skill-docs.spec.ts` 5 + `workflow.spec.ts` 20 + `usage.spec.ts` 8 + `workflow-log.spec.ts` 8 + `backend-verification.spec.ts` 28 + `backend-compatibility.spec.ts` 33 + `live-settings.spec.ts` 17 + `profile-settings.spec.tsx` 5 + `panel-time.spec.ts` 7 + `panel-chrome.spec.tsx` 7 + `live-buffer.spec.ts` 5 + `live-gateway.spec.ts` 2 + `live-gateway-consumer.spec.ts` 2 + `team-view.spec.ts` 8 + `failure-class.spec.ts` 6 + `turn-events.spec.ts` 18 + `turn-status.spec.tsx` 8;新套件落地时在此登记。
+- 全绿时的期望回归面为各套件用例之和，当前 941 例：官方协议面 `subagent-acp.spec.ts` 68(含恢复的 24 例 D8 豁免)+ `connection.spec.ts` 69 + `connection-codex.spec.ts` 52 + `pool.spec.ts` 110 + `tools.spec.ts` 61 + `jobs.spec.ts` 12 + `panel.spec.ts` 37 + `client.spec.tsx` 205 + `steer.spec.ts` 7 + `stop.spec.ts` 7 + `engine.spec.ts` 22 + `turn-log.spec.ts` 28 + `job-wait-gate.spec.ts` 15 + `team.spec.ts` 38 + `team-prompt.spec.ts` 6 + `dispatcher-preset.spec.ts` 17 + `skill-docs.spec.ts` 5 + `workflow.spec.ts` 20 + `usage.spec.ts` 8 + `workflow-log.spec.ts` 8 + `backend-verification.spec.ts` 28 + `backend-compatibility.spec.ts` 33 + `live-settings.spec.ts` 17 + `profile-settings.spec.tsx` 5 + `panel-time.spec.ts` 7 + `panel-chrome.spec.tsx` 7 + `live-buffer.spec.ts` 5 + `live-gateway.spec.ts` 2 + `live-gateway-consumer.spec.ts` 2 + `team-view.spec.ts` 8 + `failure-class.spec.ts` 6 + `turn-events.spec.ts` 18 + `turn-status.spec.tsx` 8;新套件落地时在此登记。
 
 
 
@@ -137,7 +138,7 @@ pnpm test        # vitest run;pnpm 依赖预检失败时直接 ./node_modules/.b
 - D46 的流式内容与帧只在内存保留；结算后由原有 D18 日志接替。
 - 按轮日志(D18)是诊断镜像不是状态:写失败只经 `onWarn` 告警、绝不改变轮结果;写前复查注册表里会话还在(purge 后不得复活);`purge` 连日志文件一起删;steer 不记。注册表结构不因日志而改。
 - 面板详情页签是资源地址页签(`dsh-resource://acp-resume-chat/<chatId>`),不注册 resource provider;身份只能放地址里(官方不持久化导航参数)。
-- kiro 侧会话随 new/load 积累(D10):面板 `⋯` 的「删除(含远端会话)」一步删远端+本地,仅在后端声明 `session/delete` 时出现(D54);`acp_chat_close` 的工具说明保留手动清理提示,且**本工具永不删远端**。kiro 3.8.0 对已删会话 `session/load` 会悄悄新建空会话——这是远端删除必须与本地绑定的原因(D6 修订)。
+- kiro 侧会话随 new/load 积累(D10):面板 `⋯` 的「删除(含远端会话)」一步删远端+本地,仅在后端声明 `session/delete` 时出现(D54);`acp_chat_close` 的工具说明保留手动清理提示,且**本工具永不删远端**。只停当前轮用 `acp_chat_stop`(D59),它同样释放进程、保留注册表。kiro 3.8.0 对已删会话 `session/load` 会悄悄新建空会话——这是远端删除必须与本地绑定的原因(D6 修订)。
 - 新决策写进 DECISIONS.md(既有条目就地更新并注日期);修订行为前先查是否触碰既有 D 编号。
 - 文档与提交信息用中文;IMPLEMENTATION-PLAN.md 的步骤状态(☐/◐/☑)随对应提交更新。
 - 动 `src/` 前先看 `git status` 与 IMPLEMENTATION-PLAN.md:实施步骤可能在途且有未提交改动,勿覆盖。

@@ -205,6 +205,11 @@
    - **现在靠什么防**:mock 加方法 = ① `implementation` 对象加实现;② 链式 `.onRequest(methods.agent.session.xxx, ({ params }) => implementation.xxx(params as T))` 显式接线;两步缺一不可。改完先跑**一条**真子进程用例确认路由通,再补其余。证据:D54 mock 三次改法(`onRequest` 传方法名当 schema → 挪进 implementation → 链式接线)。
 
 
+13. **测试里直接调 `definition.execute` 也会先过参数 schema 校验;带 `exec.agent` 的后台 send 还要求宿主装了 agent 注册表**。
+   - **违反会怎样**:D59 `stop.spec` 首跑红 2 例。① roles 关闭时传 `role`,以为会走到 `targetOf` 的 `role is not available`,实际先被 schema 拒成 `ToolArgsError`(role-less schema 不含 `role` 且 `chatId` 必填);② 后台模式用带 `agent` 的调用上下文,`jobs.start` 抛 `background job ownership requires the agent registry`。
+   - **根因**:`@deepseek-ai/dsh-tools` 的 `defineTool` 把 `execute` 包了一层 `validateJsonSchemaValue`,违规直接抛 `ToolArgsError`,工具自己的参数解析根本不会执行;`dsh-jobs-local` 对带 `owner` 的 job 要解析属主,只装 `LocalJobRegistry` 不装 `AgentRegistry` 时必抛。
+   - **现在靠什么防**:要断言工具自己的参数报错,参数须先满足 schema;只装 jobs 注册表的夹具一律无头调用(不传 `agent`,同 `tests/jobs.spec.ts` 的 `exec()`),要测属主就按 `jobsHost({ agents: true })` 装注册表。证据:`tests/stop.spec.ts`、`node_modules/@deepseek-ai/dsh-tools/lib/index.js` 的 `defineTool`、D59。
+
 ## 五、并行开发与合并
 
 > 这两天共做了四次多路并行开发与合并(例如 D47 Step 3–5 与 Step 6–9 并行、D46 与 D47/D48 并行),以下七条全部来自实操返工:
@@ -407,3 +412,4 @@
 - **2026-12-02｜列表卡 loader 不停致三进程合计约 100% 单核**:D49 只给详情页接了离屏停摆,列表卡、团队卡、工作流区块约 6 个 `StateDot` loader 一直在转;且暂停规则只随详情页注入,列表单挂属性无效。0.8.1 加不传 root 的 `useInView`、列表面板自己注入规则,实际降幅待真机复测(D55)。
 - **2026-12-02｜方案「永远 play-state 暂停」被真机探针证伪**:D56 任务书推荐给列表 loader 永远挂 `data-detail-offscreen`;真实时间 Chrome 探针显示官方 `syncSpinner` 设 `startTime` 后 play-state 失效,loader 照转,jsdom 全绿。0.8.2 改用 `[data-dot-still] * { animation: none }`,列表区不再有转动的 loader;顺带查出 D55/D49 对「标记后才挂载的 loader」同样无效(D56、D55 补记)。
 - **2026-12-02｜两次凭印象写 ID/产物路径规则翻车**:① 未核对宿主真实 `session-<uuid>` 格式,截前 8 位会全变 `session-`,0.8.3 改由 `shortOwner` 剥离前缀再取 8 位并用宿主同形 ID 锁住回归(提交 `e7c8a14`);② 凭印象把单文件打包产物 `lib/client.js` 写成 `lib/client/` 目录。教训:先看真实 ID 与 `ls lib/` 产物,再写规则。
+- **2026-12-04｜D59 新套件首跑 2 例夹具错**:直接调 `execute` 仍过 schema 校验、带 `agent` 的后台 send 需要 agent 注册表,修正夹具后由变异组还原跑复验(D59,见第四节第 13 条)。

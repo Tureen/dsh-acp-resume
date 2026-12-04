@@ -318,6 +318,23 @@ type SteerParameters = {
   readonly message: { readonly type: 'string'; readonly required: true; readonly description: string }
 }
 
+/** Stop parameters (D59); with roles, `chatId` becomes optional and `role` is added (exactly one of them per call). */
+function stopParameters(toolPrefix: string, roles: RoleSupport | undefined): StopParameters {
+  if (roles === undefined) {
+    return { chatId: { type: 'string', required: true, description: `The chatId whose running turn to stop (from ${toolPrefix}start).` } } as unknown as StopParameters
+  }
+  return {
+    chatId: { type: 'string', description: `The chatId whose running turn to stop (from ${toolPrefix}start); omit when passing role.` },
+    role: { type: 'string', description: 'A workspace role of this session whose running turn to stop, instead of chatId.' + roleScope(toolPrefix) },
+  }
+}
+
+/** The stop body's parameter shape; the role-less schema is narrower at runtime. */
+type StopParameters = {
+  readonly chatId: { readonly type: 'string'; readonly description: string }
+  readonly role: { readonly type: 'string'; readonly description: string }
+}
+
 /** Close parameters; with roles, `chatId` becomes optional and `role` is added (exactly one of them per call). */
 function closeParameters(toolPrefix: string, roles: RoleSupport | undefined): CloseParameters {
   const purge = { type: 'boolean', description: 'Also delete the local chat record (default false: keep it for reconnect).' } as const
@@ -361,7 +378,7 @@ const SEND_OUTPUT = {
  * Without `jobs` it awaits the answer inline. With `roles` (D27) the call may
  * name a role instead of a chatId; an uninstantiated role is provisioned first.
  * @param pool - the pool the tool drives.
- * @param toolPrefix - name prefix shared by the five tools.
+ * @param toolPrefix - name prefix shared by the six tools.
  * @param jobs - the job registry, when the host composes one.
  * @param permissionResolverFor - binds one model call's user-confirmation bridge when `permission: ask` is configured.
  * @param roles - workspace role access; absent keeps the pre-D27 definition.
@@ -461,9 +478,9 @@ export function chatSendTool(
 }
 
 /**
- * The start, list, close, and steer tools (send is built by {@link chatSendTool}).
+ * The start, list, close, steer, and stop tools (send is built by {@link chatSendTool}).
  * @param pool - the pool the tools drive.
- * @param toolPrefix - name prefix shared by the five tools.
+ * @param toolPrefix - name prefix shared by the six tools.
  * @param backends - configured backends; more than one adds start's `backend` parameter (D24).
  * @param roles - workspace role access (D27): close takes `role`, list shows role columns; absent keeps the pre-D27 definitions.
  */
@@ -635,12 +652,12 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
     name: `${toolPrefix}steer`,
     description: 'Queue an extra instruction into a chat\'s RUNNING turn without waiting for it. '
       + 'The agent takes the queued message in at its next tool or message boundary; it does not interrupt the current step. '
-      + `To stop the turn immediately use job_kill (when the send ran as a job) or ${toolPrefix}close instead. `
+      + `To stop the turn immediately use ${toolPrefix}stop instead. `
       + `Only works while a turn is in flight (after ${toolPrefix}send, before it finishes); otherwise use ${toolPrefix}send. `
       + 'Requires a backend that supports mid-turn steering (only some backends do); '
       + `availability depends on the chat's backend — check the steer field returned by ${toolPrefix}list`
       + `${roles === undefined ? '' : ` or ${teamListName(toolPrefix)}`}. `
-      + 'If this backend does not, the tool fails with "does not support mid-turn steering" — do not probe to find out; let the turn finish (you will be notified) or stop it and send again.'
+      + `If this backend does not, the tool fails with "does not support mid-turn steering" — do not probe to find out; let the turn finish (you will be notified) or stop it with ${toolPrefix}stop and send again.`
       + (roles === undefined ? '' : ' Pass role instead of chatId to steer the running turn of a workspace role in this session.'),
     parameters: steerParameters(toolPrefix, roles),
     output: {
@@ -673,7 +690,7 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
         if (error instanceof AcpSteerUnsupportedError) {
           throw new Error(
             'this backend does not support mid-turn steering; '
-            + `let the turn finish (you will be notified), or stop it with job_kill / ${toolPrefix}close and send again`,
+            + `let the turn finish (you will be notified), or stop it with ${toolPrefix}stop and send again`,
             { cause: error },
           )
         }
@@ -687,7 +704,49 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
     },
   })
 
-  return [start, list, close, steer]
+  const stop = defineTool({
+    name: `${toolPrefix}stop`,
+    description: 'Stop a chat\'s running turn now. The agent may leave work half-done; the chat stays resumable '
+      + '(next send reconnects). For a running background job, job_kill does the same and also settles the job. '
+      + 'Idempotent: a chat with no turn in flight returns `stopped: false`.'
+      + (roles === undefined ? '' : ' Pass role instead of chatId to stop the running turn of a workspace role in this session.'),
+    parameters: stopParameters(toolPrefix, roles),
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          text: { type: 'string', required: true },
+          stopped: { type: 'boolean', required: true },
+          stopReason: { type: 'string' },
+        },
+      },
+      render: (_args, value) => [{ type: 'text', text: value.text }],
+    },
+    // Stopping releases the chat's process (D6), as close does.
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      exec.signal.throwIfAborted()
+      const target = targetOf(args, exec.agent, roles)
+      const chatId = target.kind === 'chat'
+        ? target.chatId
+        : pool.resolveRole(target.role, target.context.ownerSessionId, activeTeamIdFor(pool, target.context))
+      if (chatId === undefined) {
+        return { text: `role ${target.kind === 'role' ? target.role : ''} has no chat in this session; nothing was stopped`, stopped: false }
+      }
+      if (!pool.knows(chatId)) throw unknownChat(chatId)
+      const result = await pool.stopTurn(chatId)
+      if (!result.stopped) return { text: `chat ${chatId} has no turn in flight; nothing was stopped`, stopped: false }
+      return {
+        text: `the running turn of chat ${chatId} was stopped (aborted) and its process released; `
+          + `the record is kept and a later ${toolPrefix}send reconnects it`,
+        stopped: true,
+        stopReason: result.stopReason,
+      }
+    },
+  })
+
+  return [start, list, close, steer, stop]
 }
 
 /** Options after dispatching a background job (D17/D22). */
@@ -957,12 +1016,12 @@ export function chatUsageTool(usage: UsageService): ToolDefinitionOf {
 }
 
 /**
- * Register the five chat tools under `toolPrefix` (`acp_chat_` by default:
- * acp_chat_start / acp_chat_send / acp_chat_list / acp_chat_close / acp_chat_steer).
+ * Register the six chat tools under `toolPrefix` (`acp_chat_` by default:
+ * acp_chat_start / acp_chat_send / acp_chat_list / acp_chat_close / acp_chat_steer / acp_chat_stop).
  * @param ctx - host context; owns the registrations' lifetime via `ctx.effect`.
- * @param tools - the tools registry the five definitions are registered into.
+ * @param tools - the tools registry the six definitions are registered into.
  * @param pool - the pool the tools drive.
- * @param toolPrefix - name prefix for all five tools.
+ * @param toolPrefix - name prefix for all six tools.
  * @param jobs - the job registry; when given, send is the job-backed variant.
  * @param roles - workspace role access (D27): adds `role` parameters and the `acp_workflow` tool; absent keeps the pre-D27 definitions.
  * @param permissionResolverFor - binds one call's user-confirmation bridge for `permission: ask` backends.
@@ -976,9 +1035,9 @@ export function registerChatTools(
   roles?: RoleSupport,
   permissionResolverFor?: (agent: Agent | undefined) => PermissionRequestResolver | undefined,
 ): void {
-  const [start, list, close, steer] = chatStaticTools(pool, toolPrefix, [], roles)
+  const [start, list, close, steer, stop] = chatStaticTools(pool, toolPrefix, [], roles)
   const workflow = roles === undefined ? [] : [...(roles.templates === false ? [] : [chatWorkflowTool(pool, roles, jobs, permissionResolverFor)]), teamListTool(pool, roles, toolPrefix)]
-  for (const definition of [start, chatSendTool(pool, toolPrefix, jobs, permissionResolverFor, roles), list, close, steer, ...workflow]) {
+  for (const definition of [start, chatSendTool(pool, toolPrefix, jobs, permissionResolverFor, roles), list, close, steer, stop, ...workflow]) {
     ctx.effect(() => tools.register(definition))
   }
 }
