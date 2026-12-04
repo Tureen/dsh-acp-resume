@@ -752,7 +752,7 @@ describe('codex structured turn events end-to-end (D58 Step 5)', () => {
     expect(snap.usage).toEqual({ used: 24529, size: 828400 })
     // turn/diff/updated is skipped (A1) and contextCompaction + thread/compacted fold into one block (A6).
     expect(snap.blocks.map(b => b.kind)).toEqual(['thought', 'tool', 'tool', 'compaction', 'text'])
-    expect(snap.blocks[0]).toEqual({ kind: 'thought', text: 'Inspecting \n\nfiles.' })
+    expect(snap.blocks[0]).toEqual({ kind: 'thought', text: 'Inspecting \n\nfiles.', startedAt: expect.any(Number), endedAt: expect.any(Number) })
     expect(snap.blocks[1]).toMatchObject({
       kind: 'tool', toolKind: 'execute', status: 'completed', title: 'echo probe-ok',
       content: [{ type: 'terminal', output: 'probe-ok\n' }],

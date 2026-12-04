@@ -22,13 +22,14 @@ Restart DSH after installation. Backend discovery is on by default. Open **Right
 
 ## Chat tools and panel
 
-The five persistent chat tools cover the chat lifecycle:
+The six persistent chat tools cover the chat lifecycle:
 
 - `acp_chat_start`: Create a persistent chat and return its `chatId`.
 - `acp_chat_send`: Send a message. It returns a job id immediately when the host supports background jobs, otherwise it waits for the answer.
 - `acp_chat_list`: List active and released chats created by the current DSH session.
 - `acp_chat_close`: Release the process; use `purge` to also delete the local record.
 - `acp_chat_steer`: Add a follow-up instruction to a turn that is still running.
+- `acp_chat_stop`: Stop the running turn now; the chat record is kept and the next send reconnects.
 
 The model can check backend readiness with `acp_backend_status`. When a backend is explicitly configured with `protocol: codex`, it can also read quota figures with `acp_backend_usage`.
 

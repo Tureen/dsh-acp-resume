@@ -41,7 +41,7 @@ afterEach(async () => {
 
 type Definition = Parameters<ToolsRegistryFace['register']>[0]
 
-/** Five tools over a real pool; no job registry, so send is the inline variant. */
+/** Six tools over a real pool; no job registry, so send is the inline variant. */
 function mountTools(env: Record<string, string>, steerMode?: AcpSteerMode) {
   const tools = new Map<string, Definition>()
   const registry: ToolsRegistryFace = {
@@ -88,7 +88,7 @@ describe('acp_chat_steer', () => {
     const { hold, steers, release } = heldTurn('acp-resume-steer-happy-')
     const { call, tools, pool } = mountTools({ MOCK_TEXT: 'final answer', MOCK_PROMPT_HOLD: hold, MOCK_STEER_FILE: steers })
     expect(tools.get('acp_chat_steer')?.description).toMatch(/next tool or message boundary/)
-    expect(tools.get('acp_chat_steer')?.description).toMatch(/job_kill/)
+    expect(tools.get('acp_chat_steer')?.description).toMatch(/use acp_chat_stop instead/)
     const { chatId } = await call('start', { cwd: process.cwd() })
     const sending = call('send', { chatId, message: 'long task' })
 

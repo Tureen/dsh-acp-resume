@@ -22,13 +22,14 @@
 
 ## 会话工具与面板
 
-五个持久会话工具分别用于：
+六个持久会话工具分别用于：
 
 - `acp_chat_start`：建立持久会话并返回 `chatId`。
 - `acp_chat_send`：发送消息。宿主支持后台任务时会立即返回 job id；否则同步等待回答。
 - `acp_chat_list`：仅列出当前 DSH 会话创建的活跃和已释放会话。
 - `acp_chat_close`：释放进程；使用 `purge` 同时删除本地记录。
 - `acp_chat_steer`：向正在执行的一轮插入后续指令。
+- `acp_chat_stop`：立即停止正在执行的一轮；会话记录保留，下次发送自动重连。
 
 模型可用 `acp_backend_status` 查看后端就绪状态。显式配置了 `protocol: codex` 的后端时，还可用 `acp_backend_usage` 查询额度。
 

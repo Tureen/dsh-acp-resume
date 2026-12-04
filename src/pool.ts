@@ -23,7 +23,9 @@
  * has no title yet, records the turn's message (trimmed, first 40
  * characters) as its `title`; `aborted` and `error` turns record neither.
  * `steer` forwards a private `_session/steer` to the live connection while a
- * turn is in flight. The reconnect fingerprint ignores `--agent-engine` (D19).
+ * turn is in flight; `stopTurn` (D59) stops that turn through the same cancel
+ * path as `close` and keeps the registry entry, reporting `stopped: false`
+ * when nothing is in flight. The reconnect fingerprint ignores `--agent-engine` (D19).
  * `start` records the opening DSH session as `ownerSessionId` when given one
  * (D20): attribution metadata the panel filters on, never access control — the
  * registry stays profile-global and every method serves every chat.
@@ -205,6 +207,13 @@ export interface PoolSendResult {
   /** Host-classified failure reason when `stopReason === 'error'` (D50); absent otherwise. */
   readonly failureKind?: FailureKind
 }
+
+/**
+ * Result of {@link AcpSessionPool.stopTurn} (D59): `stopped: true` when a turn (or the
+ * reconnect window of an accepted send) was in flight and has been stopped; `stopped: false`
+ * when there was nothing to stop.
+ */
+export type PoolStopResult = { readonly stopped: true; readonly stopReason: 'aborted' } | { readonly stopped: false }
 
 /** Optional observers of one {@link AcpSessionPool.send}; a throwing observer is contained. */
 export interface PoolSendHooks {
@@ -1062,6 +1071,8 @@ export class AcpSessionPool {
         this.consecutiveErrorTurns.delete(chatId)
       }
       const failureKind = turn.stopReason === 'error' ? turn.failureKind : undefined
+      // A thought still open at settle ends at the turn's settle time (D59).
+      timeline.settle(settledAt)
       const structured = timeline.snapshot()
       this.logEntry(chatId, {
         kind: 'turn', startedAt, at: settledAt, message, output, stopReason: turn.stopReason, freshSession,
@@ -1139,6 +1150,29 @@ export class AcpSessionPool {
       throw new Error(`acp-resume: chat ${chatId} has no turn in flight, so there is nothing to steer; use send instead`)
     }
     return chat.conn.steer(message)
+  }
+
+  /**
+   * Stop the chat's in-flight turn now (D59). It takes the D6 cancel path that
+   * {@link close} uses: best-effort `session/cancel`, up to `disposeGraceMs` for
+   * the turn to settle, then the process is released. The turn settles
+   * `aborted`; the registry entry is untouched, so the next send reconnects
+   * through `session/load`. A send still in its reconnect window has the window
+   * aborted (that send then rejects as released before its prompt started).
+   * Idempotent: with nothing in flight it changes nothing and reports
+   * `stopped: false`, and an idle live process is left running.
+   * @throws when the pool is disposed or the chat is unknown.
+   */
+  async stopTurn(chatId: string): Promise<PoolStopResult> {
+    this.assertLive()
+    if (this.registry.get(chatId) === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
+    const chat = this.live.get(chatId)
+    const turnInFlight = chat !== undefined && chat.busy && chat.closing === undefined
+    if (!turnInFlight && !this.starting.has(chatId)) return { stopped: false }
+    // Through close, not cancelInFlight then close: a turn that ignores the cancel
+    // would otherwise wait out the grace twice before the process is torn down.
+    await this.close(chatId)
+    return { stopped: true, stopReason: 'aborted' }
   }
 
   /**
@@ -1771,10 +1805,7 @@ export class AcpSessionPool {
       this.sessionTitles.set(chatId, chat.conn.sessionTitle)
     }
     this.clearIdleTimer(chat)
-    if (chat.busyPromise !== undefined) {
-      chat.conn.notifyCancel()
-      await settleWithin(chat.busyPromise, this.opts.specBase.disposeGraceMs)
-    }
+    await this.cancelInFlight(chat)
     try {
       await chat.conn.dispose()
     } finally {
@@ -1783,6 +1814,18 @@ export class AcpSessionPool {
       // a second process on the same remote session.
       if (this.live.get(chatId) === chat) this.live.delete(chatId)
     }
+  }
+
+  /**
+   * Cancel the chat's in-flight turn, if any (D6): best-effort `session/cancel`,
+   * then up to `disposeGraceMs` for the turn to settle. The turn settles
+   * `aborted` once the agent answers the cancel or its process is torn down;
+   * the caller owns that teardown.
+   */
+  private async cancelInFlight(chat: LiveChat): Promise<void> {
+    if (chat.busyPromise === undefined) return
+    chat.conn.notifyCancel()
+    await settleWithin(chat.busyPromise, this.opts.specBase.disposeGraceMs)
   }
 
   /** Apply any per-chat reconnect override on top of configured defaults after openLoad/openNew (D44/D48). */

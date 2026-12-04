@@ -9,6 +9,7 @@
 | acp_chat_send | chatId 或 role，另加 message | 有 jobs 时立即返回 jobId 和回执，回答流入 job；同步时返回最终回答，非 completed 转工具错误并附可用的部分输出。 |
 | acp_chat_list | 无 | 当前主会话的活跃和已释放 chat、后端、状态、steer 能力（supported / unsupported / unknown）和角色；团队文件的问题也可能在末行报告。无调用会话时才退回全局列表。 |
 | acp_chat_steer | chatId 或 role，另加 message | 将补充指令加入正在执行的轮次，返回 queued 与可选 messageId；不打断当前步，在下一个工具或消息边界生效。是否支持先看列表工具的 steer 字段，未入队或后端不支持时会明确说明。 |
+| acp_chat_stop | chatId 或 role | 立即停止正在执行的一轮：本地结算 aborted、尽力发 session/cancel、释放进程，记录保留，下次 send 自动重连。返回 stopped 与 stopReason；没有在途轮时返回 stopped: false，不报错。后台 job 中的轮被停后，job 结束为 killed。 |
 | acp_chat_close | chatId 或 role，可选 purge（默认 false） | 释放进程并报告保留或删除记录。在途轮先取消；按 role 关闭还会解除本主会话的绑定。purge 只删本地记录,不删后端里的远端会话(那是用户在侧栏做的操作)。 |
 | acp_team_list | 无；要求 roles 开启 | 工作区角色、summary、未建/空闲/运行中状态，以及已供给角色的 steer 能力（supported / unsupported / unknown）。没有调用会话时状态为 unknown，并提示角色需要调用会话。 |
 | acp_workflow | template 与按模板声明填写的 params；要求 workflow 和 roles 均开启 | 同步返回运行 JSON 或带部分 JSON 的失败；有 jobs 时返回 jobId，完成后从 job_output 读 JSON。 |
@@ -18,9 +19,9 @@
 
 用状态工具确认候选的实际就绪情况。新建 chat 前确认目标项目的绝对目录；不要因为当前正在 A 仓库对话，就让处理 B 项目的 Worker 在 A 中运行。用户明确指定后端时按其选择派工。
 
-start 的 chatId 标识后续操作的本地会话；remoteSessionId 是后端的会话号；jobId 标识一次后台任务。send、steer、close 的 role 与 chatId 二选一；角色必须有调用会话。相同 chat 单飞，不排队。已有会话直接 send，不因新的检测结果重新 start。
+start 的 chatId 标识后续操作的本地会话；remoteSessionId 是后端的会话号；jobId 标识一次后台任务。send、steer、stop、close 的 role 与 chatId 二选一；角色必须有调用会话。相同 chat 单飞，不排队。已有会话直接 send，不因新的检测结果重新 start。
 
-后台 job 运行期间可做独立工作，完成通知会唤醒主会话。宿主提供 `wait_agent` 时，可留在本轮等通知；默认超时 30 秒，用户插话会提前返回。收到完成通知后用 `job_output` 不带 wait 收结果。默认等待门只拦运行中 acp-chat 的 `job_output wait:true`。需中止任务时用 job_kill。未挂 jobs 服务则同步等待。
+后台 job 运行期间可做独立工作，完成通知会唤醒主会话。宿主提供 `wait_agent` 时，可留在本轮等通知；默认超时 30 秒，用户插话会提前返回。收到完成通知后用 `job_output` 不带 wait 收结果。默认等待门只拦运行中 acp-chat 的 `job_output wait:true`。需中止任务时用 job_kill；只想停掉某个 chat 的当前轮（含同步 send 或别的会话发起的轮）时用 acp_chat_stop。未挂 jobs 服务则同步等待。
 
 ## 释放、恢复与历史
 

@@ -47,7 +47,7 @@
 | uses unavailable backend / the saved session belongs to another agent and was not loaded | 后端缺失或指纹不符 | 恢复旧配置或另建 chat。 |
 | already has a prompt in flight / is still being set up | chat 单飞，或角色正在首次供给 | 等通知或使用支持的 steer。 |
 | has no turn in flight / has no chat in this session, so it has no turn to steer | 无在途轮 | 用 send。 |
-| this backend does not support mid-turn steering | 插话不支持 | 等轮结束，或中止后再 send。 |
+| this backend does not support mid-turn steering | 插话不支持 | 等轮结束，或用 acp_chat_stop 停掉后再 send。 |
 | Waiting on job <id> is disabled | 对运行中 acp-chat 的 job_output wait:true 被拒 | 可用 wait_agent 等完成通知，收到通知后用 job_output 不带 wait 收结果。 |
 | remote session lost, started fresh / remote session failed repeatedly, started fresh | 远端上下文已换新 | 补背景并重述问题。 |
 | send aborted before it started / was released before the prompt started | 发送前已取消 | 查状态再决定是否重发。 |

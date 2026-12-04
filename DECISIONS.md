@@ -168,7 +168,7 @@ kiro-cli 2.29(v2 引擎):`session/load {sessionId, cwd, mcpServers:[]}` 实测�
 
 决策:
 - **流式**:kiro 的 `agent_message_chunk` 文本逐块 `append` 进 job 输出(不带 channel,模型可见),模型等待期用 `job_output` 能看到进展;不再另给 `result`,否则结束后的读会把整段回答再给一遍。各次读拼起来就是完整回答,与同步模式的返回文本相同;降级时注记是第一行,空回答时写入 `(agent returned no text)`。为此 connection 的 `prompt` 加可选文本观察者、pool 的 `send` 加可选 hooks(`onText` / `onFreshSession`),两者都把观察者抛错吞掉。
-- **结局映射**:`completed` → `completed`;`aborted` → `killed`;`error` / `max-tokens` / `refusal` / 其他 → `failed`,detail 为原工具错误的首行(如 `the agent ran out of room before it finished its answer`)。send 本身失败(重连失败等)→ `failed`,由 job 自己的取消引起时为 `killed`。`done` 永不 reject。
+- **结局映射**:`completed` → `completed`;`aborted` → `killed`;`error` / `max-tokens` / `refusal` / 其他 → `failed`,detail 为原工具错误的首行(如 `the agent ran out of room before it finished its answer`)。send 本身失败(重连失败等)→ `failed`,由 job 自己的取消引起时为 `killed`。`done` 永不 reject。(2026-12-04,D59)`acp_chat_stop` 停掉后台 send 的轮时,轮本地结算 `aborted`,job 按本映射结算为 `killed`,不需要 `job_kill`;停在重连窗口时与下方「已知差异」里 close 打断窗口相同,job 为 `failed: …was released before the prompt started`。
 - **所有权与调用标识**:按 bash 姿势,`owner` 取 `exec.agent.id`(无 agent 时为无主 job),`toolCall` 取调用标识。kind 为 `acp-chat`,label 为 `<会话 label 或 chatId>: <消息首行,至多 60 字>`。
 - **单飞与前置检查**:新增 `pool.assertSendable(chatId)`,同步复核 send 会给出的拒绝(池已销毁、未知会话、在途、注册表记录属于另一 agent 命令)。工具先做这项检查再 `jobs.start`;`run` 在 `start` 内同步调用 `pool.send`,而 send 在第一个 await 之前就占住会话,检查与占用之间没有可插入的空档(同一步里并行两个 send 到同一会话,第二个是工具错误)。注册表拒绝(无控制器、属主 job 数达上限)同样作为工具错误抛出,不降级为同步执行:上限报错本身告诉模型去 kill 或等待,自动转同步会让卡顿换个地方复现。
 - **不加 `wait` 参数**:官方 bash/workflow 都是默认前台、`run_in_background` 选择后台;本包按需求反过来默认后台。需要内联等待时,`job_output` 的 `wait: true` 就是官方的阻塞原语(上限受 tool-jobs 配置约束),再加一个 `wait` 只是第二条做同一件事的路径。(2026-11-06:D22 起,对运行中 acp-chat 任务的 `wait: true` 默认被拒,结果只走完成通知。)
@@ -1443,3 +1443,32 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 7. **思考块 Auto 规则修订**:由「正文到达才收(Zed Auto)」改为「下一块到达即收」——仅在 `live && index === blocks.length - 1`(在途且为时间线尾部)时自动展开;后续一旦到达工具、正文或新思考块,前一段即自动收起;手动点开/收起仍以用户为准,历史轮默认收起不变。
 
 
+## D59 停止在途轮工具 `acp_chat_stop`(2026-12-04,1.1.0)
+
+问题:模型没有「只停这一轮」的工具。后台 send 可以用 `job_kill`,其余情况(同步 send、别的会话或工作流发起的轮)只能 `close`;steer 的说明与「不支持插话」报错也一直把模型指向 `job_kill` / `close`。
+
+事实核对(读代码,非推断):D6 的取消 = 本地结算 `aborted` + 尽力 `session/cancel` + 作废连接。`pool.send` 在轮以 `aborted` / `error` 结算后本就 `await this.close(chatId)`,进程随之退出、注册表保留。所以「停这一轮 + 释放进程」就是 D6 现状,本条**不**尝试保活进程:ACP 更新不带轮标识,取消后的迟到片段会混进同一连接的下一轮(D6 原理由)。
+
+决策:
+- **池 `stopTurn(chatId)`**:把 `release` 里内联的在途轮处理抽成私有 `cancelInFlight(chat)`(`session/cancel` + 至多 `disposeGraceMs` 等轮结算)。`stopTurn` 经 `close` 复用它,不先单独调一次再 `close`:agent 不理 cancel 时那样会把宽限等两遍才拆进程。有在途轮 → `close` → 返回 `{ stopped: true, stopReason: 'aborted' }`;无在途轮(从未发过、已结算、已释放、正在释放)→ `{ stopped: false }`,不抛错,也不碰空闲进程。注册表不动,下次 send 经 `session/load` 重连。未知 chat 仍抛错。
+- **重连窗口**:send 已受理、还在 `session/load`(尚无 prompt)时,stop 同样生效,与 close 打断窗口同一路径(`abortWindow`):该 send 以 `was released before the prompt started` 拒绝,返回 `stopped: true`。理由:此时回 `stopped: false`,窗口结束后这一轮照样开跑,模型会以为没东西可停。
+- **工具 `<prefix>stop`**:参数同 steer 去掉 `message`(`chatId`;`roles` 开启时可改用 `role`,二选一)。role 在本会话还没有 chat → `stopped: false`。`isConcurrencySafe` 为 false,与 close 一致(会释放进程)。说明文字定稿:"Stop a chat's running turn now. The agent may leave work half-done; the chat stays resumable (next send reconnects). For a running background job, job_kill does the same and also settles the job. Idempotent: a chat with no turn in flight returns `stopped: false`."
+- **steer 指向 stop**:steer 说明的「立即停止」句与「不支持插话」报错都改为 `<prefix>stop`,不再出现 `job_kill` / `close`。jobs 版 send 说明里的 "Stop it with job_kill." 保留(对后台任务仍然成立)。
+- **D17 联动**:无新路径。轮本地结算 `aborted`,`runTurnAsJob` 按 D17 已有映射把 job 结算为 `killed`,detail 与 job_kill 相同(`the agent stopped before finishing…`,但没有 kill 原因)。
+
+后果:工具面从五个 chat 工具变为六个(`acp_backend_status` / `acp_team_list` / `acp_workflow` / `acp_backend_usage` 不变);一次性 provider、注册表结构、D6 单飞与降级语义不变。测试:`tests/stop.spec.ts` 7 例(在途停止三项事实、停止后重连带上下文、无在途 `stopped: false` 且不碰进程、role 参数、后台 job 为 `killed`、重连窗口、steer 说明指向);工具名清单类断言随之加 `stop`。
+
+### D59 补充:思考块起止时间(2026-12-04,数据层)
+
+问题:用户裁定思考块「下一个块到达即折叠」(前端那一半由 agy 在 1.0.1 做),折叠态必须显示这段思考用了多久;D58 只给工具块打了时间,思考块没有。
+
+决策(只动数据层,渲染不动):
+- `TurnBlock` 的 `thought` 加可选 `startedAt` / `endedAt`(epoch ms),与工具块同形,时间取 `TurnTimeline` 注入的时钟(生产为 `Date.now`,测试传固定时钟)。
+- **开始**:新建思考块时(第一个思考片段)打 `startedAt`;后续片段合并进同一块,不改开始时间。
+- **结束**:时间线**新建下一个块**时给最后一个未结束的思考块打 `endedAt`。会新建块的是文本、非用户 `content`(含思考流里的非文本项)、新工具调用(或未宣告过的工具的更新)、新压缩块;计划、用量、会话信息、用户回显、对已有工具调用的更新、空文本都不新建块,思考保持未结束。这样时长与界面「下一块到达即折叠」的时刻一致。
+- **结算**:新增 `TurnTimeline.settle(at)`,把仍未结束的思考以 `at` 结束;`pool.send` 在取记录快照前用该轮的 `settledAt` 调用它,所以停在思考上的轮(含 aborted / error)记录里的 `endedAt` 等于记录的 `at`。已结束的思考不被改动,重复调用无效果。
+- **落盘**:`turn-log` 的 `logBlock` 对思考块原样写出,两个字段随记录持久化;D59 之前写的记录读出来两字段为 `undefined`。在途帧里最后一个思考块只有 `startedAt`。
+
+渲染(待 1.0.1 合并后由 lead 接,本次未动 `turn-blocks.tsx`):`ThoughtView` 折叠态显示 `formatSettledDuration(endedAt - startedAt)`;任一字段缺失(老记录、在途未结束)时不显示时长。
+
+测试:`turn-events.spec` +4(起止时刻、thought → tool → thought 两段独立区间且不建块的事件不结束思考、结算补 `endedAt` 且只补一次、全部时间取自注入时钟且不调 `Date.now`),既有两例思考块精确断言补上时间;`turn-log.spec` +1(落盘与老记录 `undefined`);`pool.spec` +1(停在思考上的轮 `endedAt` = 记录 `at`),D58 结构化用例的思考块期望补时间;`live-buffer.spec` / `connection-codex.spec` 各一处精确断言补时间。

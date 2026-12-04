@@ -10,8 +10,10 @@
  * `toolCallId` (absent field = unchanged, `null` = cleared, `content` and
  * `locations` replaced whole), plan and usage keep only their latest value.
  * A tool block is stamped `startedAt` when the call first arrives and
- * `endedAt` when its status turns `completed` or `failed` (epoch ms, the
- * fold's clock). Memory is bounded per block kind, including
+ * `endedAt` when its status turns `completed` or `failed`; a thought block
+ * is stamped `startedAt` at its first chunk and `endedAt` when the next block
+ * arrives or {@link TurnTimeline.settle} runs (D59; epoch ms, the fold's
+ * clock). Memory is bounded per block kind, including
  * {@link TOOL_CONTENT_MAX} characters of each tool call's content; whatever
  * the bounds drop is reported as `truncated`. Binary content (image/audio data, resource blobs) stays in
  * memory for live viewers; the turn log strips it before writing.
@@ -164,12 +166,23 @@ export type TextTruncation = true | 'head' | 'tail'
 /**
  * One block of a turn, in event order. `truncated` marks a text or thought
  * block whose characters were capped (`'tail'` in memory / `'head'` in the
- * log; legacy records may hold `true`). `C` is the content item type:
- * {@link TurnContentBlock} in memory, the log's binary-free form on disk.
+ * log; legacy records may hold `true`). A thought block carries epoch-ms
+ * `startedAt` / `endedAt` like a tool block (D59): `endedAt` is stamped when
+ * the next block of the turn arrives, or at settle for a thought still open
+ * then; both are absent in records written before D59. `C` is the content
+ * item type: {@link TurnContentBlock} in memory, the log's binary-free form on disk.
  */
 export type TurnBlock<C = TurnContentBlock> =
   | { readonly kind: 'text'; readonly text: string; readonly truncated?: TextTruncation }
-  | { readonly kind: 'thought'; readonly text: string; readonly truncated?: TextTruncation }
+  | {
+    readonly kind: 'thought'
+    readonly text: string
+    readonly truncated?: TextTruncation
+    /** Epoch ms the thought's first chunk arrived. */
+    readonly startedAt?: number
+    /** Epoch ms the next block arrived (or the turn settled); absent while the thought is the last block of a running turn. */
+    readonly endedAt?: number
+  }
   | { readonly kind: 'content'; readonly source: 'agent' | 'thought'; readonly block: C }
   | ToolBlock<C>
   | { readonly kind: 'compaction'; readonly compactionId: string; readonly summary: string; readonly status?: string; readonly error?: string }
@@ -418,7 +431,7 @@ export class TurnTimeline {
   private plan?: TurnPlan
   private usage?: TurnUsage
 
-  /** @param clock - epoch-ms source for tool timestamps; tests pass a fixed one. */
+  /** @param clock - epoch-ms source for tool and thought timestamps; tests pass a fixed one. */
   constructor(private readonly clock: () => number = Date.now) {}
 
   /** Fold one event. Returns whether the visible state changed. */
@@ -466,7 +479,13 @@ export class TurnTimeline {
       const text = tail(block.text, max)
       const cut = block.truncated !== undefined || text.length < block.text.length
       if (cut) truncated = true
-      return { kind: block.kind, text, ...(cut ? { truncated: 'tail' as const } : {}) }
+      const flag = cut ? { truncated: 'tail' as const } : {}
+      if (block.kind === 'text') return { kind: 'text', text, ...flag }
+      return {
+        kind: 'thought', text, ...flag,
+        ...(block.startedAt === undefined ? {} : { startedAt: block.startedAt }),
+        ...(block.endedAt === undefined ? {} : { endedAt: block.endedAt }),
+      }
     })
     return {
       blocks,
@@ -474,6 +493,15 @@ export class TurnTimeline {
       ...(this.plan === undefined ? {} : { plan: this.plan }),
       ...(this.usage === undefined ? {} : { usage: this.usage }),
     }
+  }
+
+  /**
+   * The turn has settled (D59): a thought still open gets `at` as its
+   * `endedAt`. The pool calls it with the turn's settle time before the
+   * record's snapshot.
+   */
+  settle(at: number = this.clock()): void {
+    this.endThought(at)
   }
 
   private appendText(kind: 'text' | 'thought', text: string, max: number): boolean {
@@ -485,10 +513,26 @@ export class TurnTimeline {
       if (last.text.length > 2 * max) { last.text = tail(last.text, max); last.truncated = 'tail' }
       return true
     }
-    const block: TextBlock = { kind, text }
+    const block: TextBlock = kind === 'thought' ? { kind, text, startedAt: this.clock() } : { kind, text }
     if (text.length > 2 * max) { block.text = tail(text, max); block.truncated = 'tail' }
-    this.blocks.push(block)
+    this.push(block)
     return true
+  }
+
+  /**
+   * Append a new block. A thought it follows has ended (D59): events that add
+   * no block (plan, usage, session info, the user echo, an update to an
+   * earlier tool call) leave a running thought open.
+   */
+  private push(block: InternalBlock): void {
+    this.endThought(this.clock())
+    this.blocks.push(block)
+  }
+
+  /** Stamp `endedAt` on the last block when it is a thought not yet ended. */
+  private endThought(at: number): void {
+    const last = this.blocks.at(-1)
+    if (last?.kind === 'thought' && last.endedAt === undefined) last.endedAt = at
   }
 
   private pushHeavy(block: InternalBlock): void {
@@ -503,7 +547,7 @@ export class TurnTimeline {
       this.heavy -= 1
       this.lossy = true
     }
-    this.blocks.push(block)
+    this.push(block)
     this.heavy += 1
   }
 
@@ -611,7 +655,7 @@ export class TurnTimeline {
     if (block === undefined) {
       block = { kind: 'compaction', compactionId: event.compactionId, summary: '' }
       this.compactions.set(event.compactionId, block)
-      this.blocks.push(block)
+      this.push(block)
     }
     if (event.summary !== undefined) block.summary = tail(event.summary, THOUGHT_BLOCK_MAX)
     if (event.text !== undefined) block.summary = tail(block.summary + event.text, THOUGHT_BLOCK_MAX)

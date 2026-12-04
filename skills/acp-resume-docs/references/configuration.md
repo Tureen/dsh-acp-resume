@@ -26,7 +26,7 @@
 | defaultBackend | 未设 | 固定新会话优先使用的已定义后端；工具显式选择优先，已有 chat 继续原后端。（可在侧栏改） |
 | discoverBackends | true | 自动发现常见 CLI。仅需人工配置时可关闭，显式后端仍可用。 |
 | allowUnverifiedBackends | false | 允许显式选用自动发现的范围外版本；不会将其加入自动回退顺序。（可在侧栏改） |
-| toolPrefix | acp_chat_ | 五个 chat 工具的前缀。status、team_list 派生名字时去掉末尾 chat_；workflow 和 usage 工具名固定。 |
+| toolPrefix | acp_chat_ | 六个 chat 工具的前缀。status、team_list 派生名字时去掉末尾 chat_；workflow 和 usage 工具名固定。 |
 | enableChatTools | true | 关闭持久会话工具、池与后端检测。一次性 provider 仍在，列表与详情显示关闭态。 |
 | allowChatJobWait | false | 仅控制运行中 acp-chat 的 job_output wait:true：默认拦截，开启后不挂门。两种设置下均放行 wait_agent。（可在侧栏改） |
 | roles | true | 注册角色参数、团队列表和按主会话隔离的花名册。关闭后仍能按 chatId 派工。（可在侧栏改） |

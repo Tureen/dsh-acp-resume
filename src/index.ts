@@ -168,7 +168,7 @@ export interface Config {
   discoverBackends?: boolean
   /** Allow explicitly selecting an auto-discovered CLI outside the verified range (default false). */
   allowUnverifiedBackends?: boolean
-  /** Name prefix for the five persistent-chat tools (default `acp_chat_`). */
+  /** Name prefix for the six persistent-chat tools (default `acp_chat_`). */
   toolPrefix?: string
   /** Register the persistent-chat tools alongside the one-shot provider (default true). */
   enableChatTools?: boolean
@@ -610,10 +610,10 @@ export function apply(ctx: Context, config: LiveConfig): void {
           ? { workspaceDirFor: agent => sessionWorkingDirectory(ctx, agent), onWarn: (message) => { ctx.logger.warn(message) }, templates: resolved.workflow.get() }
           : undefined
         const backendChoices = [...backends.values()].map(backend => ({ name: backend.name, description: backend.description }))
-        const [start, list, close, steer] = chatStaticTools(chatPool, resolved.toolPrefix, backendChoices, roles,
+        const [start, list, close, steer, stop] = chatStaticTools(chatPool, resolved.toolPrefix, backendChoices, roles,
           false, preferred(), allowMissingKiroFallback && preferred() === undefined)
         // D32/D33: the team list exists with roles; with roles and workflow off the tool surface is unchanged.
-        for (const tool of [start, list, close, steer, backendStatusTool(readiness, resolved.toolPrefix), ...(roles === undefined ? [] : [teamListTool(chatPool, roles, resolved.toolPrefix)])]) {
+        for (const tool of [start, list, close, steer, stop, backendStatusTool(readiness, resolved.toolPrefix), ...(roles === undefined ? [] : [teamListTool(chatPool, roles, resolved.toolPrefix)])]) {
           toolScope.effect(() => toolScope.tools.register(tool))
         }
         if (roles !== undefined) {
