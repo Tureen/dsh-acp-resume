@@ -1,7 +1,38 @@
-/** Demand-owned UTF-8 tail for one in-flight turn. Readers pull the latest revision; no frame queues. @module */
-export type LiveFrame = { kind: 'snapshot'; text: string; truncated: boolean; seq: number } | { kind: 'settled'; seq: number }
+/**
+ * Demand-owned live view of one in-flight turn (D46, D58 Step 1). The pool
+ * keeps the turn's structured state in a {@link TurnTimeline} whether or not
+ * anyone watches; a LiveBuffer exists only while a viewer does, references
+ * that timeline, and turns its changes into snapshot frames: at most one
+ * frame per reader per 150 ms, one shared timer, no frame queues (a slow
+ * reader skips to the latest revision). A snapshot carries the ordered
+ * `blocks` plus the compatibility field `text` — every text block joined,
+ * kept to its last 64 KiB of UTF-8 — for consumers that still render plain
+ * text (removed in Step 2).
+ * @module dsh-acp-resume/live-buffer
+ */
+
+import type { TurnBlock, TurnPlan, TurnTimeline, TurnUsage } from './turn-events.js'
+
+/**
+ * A live frame. `blocks` is absent only from hosts older than D58, so a
+ * consumer falls back to `text`; `truncated` keeps its old meaning (the
+ * compatibility text lost its head), `blocksTruncated` reports drops inside `blocks`.
+ */
+export type LiveFrame =
+  | {
+    kind: 'snapshot'
+    seq: number
+    text: string
+    truncated: boolean
+    blocks?: readonly TurnBlock[]
+    blocksTruncated?: true
+    plan?: TurnPlan
+    usage?: TurnUsage
+  }
+  | { kind: 'settled'; seq: number }
 export interface LiveSubscription { frames: AsyncIterable<LiveFrame>; close(): void }
 
+/** Bytes of UTF-8 the compatibility `text` keeps (its tail). */
 const LIMIT = 64 * 1024
 const INTERVAL = 150
 interface Reader {
@@ -11,36 +42,34 @@ interface Reader {
   wake?: () => void
 }
 
-/** One shared byte ring and at most one wake-up timer for all readers of a turn. */
+/** The last {@link LIMIT} bytes of `text` as UTF-8, starting on a character boundary. */
+function utf8Tail(text: string): { text: string; cut: boolean } {
+  // Fewer units than LIMIT/3 cannot exceed LIMIT bytes; skip the encode.
+  if (text.length * 3 <= LIMIT) return { text, cut: false }
+  const bytes = Buffer.from(text)
+  if (bytes.length <= LIMIT) return { text, cut: false }
+  let offset = bytes.length - LIMIT
+  while (offset < bytes.length && (bytes[offset]! & 0xc0) === 0x80) ++offset
+  return { text: bytes.toString('utf8', offset), cut: true }
+}
+
+/** One live view over a turn's timeline, shared by all of the turn's readers. */
 export class LiveBuffer {
-  private bytes = Buffer.allocUnsafe(LIMIT)
-  private end = 0
-  private size = 0
-  private truncated = false
-  private high = ''
   private seq = 0
   private cached?: LiveFrame
   private readonly readers = new Set<Reader>()
   private timer?: ReturnType<typeof setTimeout>
   private ended = false
 
-  constructor(initial: string, private readonly onEmpty: () => void) { this.append(initial) }
+  /**
+   * @param timeline - the in-flight turn's state; read at each snapshot, never written here.
+   * @param onEmpty - called once the last reader leaves.
+   */
+  constructor(private readonly timeline: TurnTimeline, private readonly onEmpty: () => void) {}
 
-  /** Append a delta without making a frame for each token. */
-  append(chunk: string): void {
-    if (this.ended || !chunk) return
-    // At most LIMIT UTF-16 units need encoding, even for a multi-megabyte initial report.
-    if (chunk.length > LIMIT) this.truncated = true
-    const text = chunk.length > LIMIT ? chunk.slice(-LIMIT) : this.high + chunk
-    const last = text.charCodeAt(text.length - 1)
-    this.high = last >= 0xd800 && last <= 0xdbff ? text.slice(-1) : ''
-    const encoded = Buffer.from(this.high ? text.slice(0, -1) : text)
-    const tail = encoded.subarray(-LIMIT)
-    if (encoded.length + this.size > LIMIT) this.truncated = true
-    const first = tail.copy(this.bytes, this.end)
-    tail.copy(this.bytes, 0, first)
-    this.size = Math.min(LIMIT, this.size + tail.length)
-    this.end = (this.end + tail.length) % LIMIT
+  /** The timeline changed: bump the revision and wake readers no sooner than their next slot. */
+  touch(): void {
+    if (this.ended) return
     ++this.seq
     this.cached = undefined
     this.schedule()
@@ -48,12 +77,21 @@ export class LiveBuffer {
 
   private snapshot(): LiveFrame {
     if (this.cached) return this.cached
-    const start = (this.end - this.size + LIMIT) % LIMIT
-    const first = Math.min(LIMIT - start, this.size)
-    const all = Buffer.concat([this.bytes.subarray(start, start + first), this.bytes.subarray(0, this.size - first), Buffer.from(this.high)])
-    let offset = Math.max(0, all.length - LIMIT)
-    while (offset < all.length && (all[offset]! & 0xc0) === 0x80) ++offset
-    return this.cached = { kind: 'snapshot', text: all.toString('utf8', offset), truncated: this.truncated || offset > 0, seq: this.seq }
+    const { blocks, truncated, plan, usage } = this.timeline.snapshot()
+    let joined = ''
+    let textCut = false
+    for (const block of blocks) {
+      if (block.kind !== 'text') continue
+      joined += block.text
+      if (block.truncated === true) textCut = true
+    }
+    const compat = utf8Tail(joined)
+    return this.cached = {
+      kind: 'snapshot', seq: this.seq, text: compat.text, truncated: textCut || compat.cut, blocks,
+      ...(truncated ? { blocksTruncated: true as const } : {}),
+      ...(plan === undefined ? {} : { plan }),
+      ...(usage === undefined ? {} : { usage }),
+    }
   }
 
   private schedule(): void {
@@ -83,8 +121,6 @@ export class LiveBuffer {
         this.timer = undefined
         this.ended = true
         this.cached = undefined
-        this.bytes = Buffer.alloc(0)
-        this.high = ''
         this.onEmpty()
       }
     }

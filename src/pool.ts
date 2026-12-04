@@ -44,6 +44,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import type { BackendReport } from './backend-status.js'
 import { LiveBuffer, type LiveSubscription } from './live-buffer.js'
+import { TurnTimeline, type TurnEvent } from './turn-events.js'
 import type { ChatOptions, SessionChoices } from './chat-options.js'
 import type { AcpConnection, AcpSessionSpec, AcpSteerMode, AcpSteerResult, OpenAcpMode } from './connection.js'
 import { AcpConnectionError, isLoadSessionMissing, openAcpAdmin, openAcpConnection } from './connection.js'
@@ -337,8 +338,11 @@ export type RoleSendResult = PoolSendResult & {
 /** A pooled chat's live state (absent while released). */
 interface LiveChat {
   buffer?: LiveBuffer
+  /** The in-flight turn's structured state (D58), folded from its events with or without viewers; logged at settlement. */
+  timeline?: TurnTimeline
   jobText?: PoolSendHooks['onText']
   receiveText(text: string): void
+  receiveEvent(event: TurnEvent): void
   readonly chatId: string
   conn: AcpConnection
   idleTimer: NodeJS.Timeout | undefined
@@ -352,12 +356,16 @@ interface LiveChat {
   closing: Promise<void> | undefined
 }
 
-/** Shared function, no callback or buffer allocated on the per-chunk path without viewers. */
+/** Shared function: the job observer only; the panel reads the timeline, which the matching event already updated. */
 function receiveText(this: LiveChat, text: string): void {
-  const buffer = this.buffer
   try { this.jobText?.(text) } catch { /* A failing job observer cannot starve the panel. */ }
-  // A subscription opened by the job observer already seeded itself with this chunk.
-  if (buffer && buffer === this.buffer) buffer.append(text)
+}
+
+/** Shared function: fold the event into the turn's timeline; wake viewers only when one exists (D46). */
+function receiveEvent(this: LiveChat, event: TurnEvent): void {
+  const timeline = this.timeline
+  if (timeline === undefined || !timeline.apply(event)) return
+  try { this.buffer?.touch() } catch { /* A failing viewer cannot break the turn or the job observer. */ }
 }
 
 /** Maximum `title` length, in characters (code points, so a surrogate pair is never split). */
@@ -674,12 +682,13 @@ export class AcpSessionPool {
   /** Owner claimed by the creating DSH session, including for released chats. */
   chatOwner(chatId: string): string | undefined { return this.registry.get(chatId)?.ownerSessionId }
 
-  /** Bind to this turn only. A viewer arriving late seeds its buffer from the existing connection accumulator. */
+  /** Bind to this turn only. A viewer arriving late reads the turn's timeline as it stands. */
   subscribeLive(chatId: string): LiveSubscription {
     const chat = this.live.get(chatId)
-    if (!chat?.inFlight) return { frames: (async function* () { yield { kind: 'settled' as const, seq: 0 } })(), close() {} }
+    const timeline = chat?.timeline
+    if (!chat?.inFlight || timeline === undefined) return { frames: (async function* () { yield { kind: 'settled' as const, seq: 0 } })(), close() {} }
     if (!chat.buffer) {
-      const buffer: LiveBuffer = new LiveBuffer(chat.conn.currentTurnText, () => {
+      const buffer: LiveBuffer = new LiveBuffer(timeline, () => {
         if (chat.buffer === buffer) chat.buffer = undefined
       })
       chat.buffer = buffer
@@ -1007,11 +1016,14 @@ export class AcpSessionPool {
     const inFlight: InFlightTurn = { chatId, message, startedAt }
     chat.inFlight = inFlight
     chat.jobText = hooks.onText
+    const timeline = new TurnTimeline()
+    chat.timeline = timeline
     const turnPromise = conn.prompt(
       [{ type: 'text', text: message }],
       signal ?? new AbortController().signal,
       chat,
       hooks.permissionResolver,
+      chat,
     )
     chat.busyPromise = turnPromise
     try {
@@ -1027,10 +1039,15 @@ export class AcpSessionPool {
         this.consecutiveErrorTurns.delete(chatId)
       }
       const failureKind = turn.stopReason === 'error' ? turn.failureKind : undefined
+      const structured = timeline.snapshot()
       this.logEntry(chatId, {
         kind: 'turn', startedAt, at: settledAt, message, output, stopReason: turn.stopReason, freshSession,
         ...(turn.diagnostic === undefined ? {} : { diagnostic: turn.diagnostic }),
         ...(failureKind === undefined ? {} : { failureKind }),
+        ...(structured.blocks.length === 0 ? {} : { blocks: structured.blocks }),
+        ...(structured.truncated ? { blocksTruncated: true as const } : {}),
+        ...(structured.plan === undefined ? {} : { plan: structured.plan }),
+        ...(structured.usage === undefined ? {} : { usage: structured.usage }),
       })
       // A cancelled turn leaves the connection's stream state indeterminate: ACP
       // updates carry no turn identity, so a late chunk from the cancelled turn
@@ -1057,6 +1074,7 @@ export class AcpSessionPool {
       chat.busyPromise = undefined
       chat.jobText = undefined
       if (chat.inFlight === inFlight) chat.inFlight = undefined
+      if (chat.timeline === timeline) chat.timeline = undefined
       chat.buffer?.settle()
       chat.buffer = undefined
       if (!this.disposed) this.armIdle(chat)
@@ -1819,7 +1837,7 @@ export class AcpSessionPool {
   }
 
   private track(chatId: string, conn: AcpConnection): void {
-    const chat: LiveChat = { chatId, conn, receiveText, idleTimer: undefined, busy: false, busyPromise: undefined, inFlight: undefined, closing: undefined }
+    const chat: LiveChat = { chatId, conn, receiveText, receiveEvent, idleTimer: undefined, busy: false, busyPromise: undefined, inFlight: undefined, closing: undefined }
     this.live.set(chatId, chat)
     this.recordBackendChoices(chatId, conn.sessionChoices)
     this.armIdle(chat)

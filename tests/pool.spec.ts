@@ -1940,22 +1940,62 @@ describe('D46 live turn output', () => {
     try {
       await until(() => chunks.length === 1, 'first chunk')
       const alloc = vi.spyOn(Buffer, 'allocUnsafe'), timer = vi.spyOn(globalThis, 'setTimeout')
-      const append = vi.spyOn(LiveBuffer.prototype, 'append')
+      // D58: the panel path is now the event path; a chunk without viewers folds into the timeline and touches nothing else.
+      const touch = vi.spyOn(LiveBuffer.prototype, 'touch')
       let counts
       try {
         chat.receiveText('instrumented')
-        counts = [alloc.mock.calls.length, timer.mock.calls.length, append.mock.calls.length]
-      } finally { alloc.mockRestore(); timer.mockRestore(); append.mockRestore() }
+        chat.receiveEvent({ kind: 'text', seq: 99, text: 'instrumented' })
+        counts = [alloc.mock.calls.length, timer.mock.calls.length, touch.mock.calls.length]
+      } finally { alloc.mockRestore(); timer.mockRestore(); touch.mockRestore() }
       expect(counts).toEqual([0, 0, 0])
       expect(chat.buffer).toBeUndefined()
       const subscription = pool.subscribeLive(chatId)
-      vi.spyOn(chat.buffer!, 'append').mockImplementation(() => { throw Error('viewer failure') })
+      vi.spyOn(chat.buffer!, 'touch').mockImplementation(() => { throw Error('viewer failure') })
       writeFileSync(gate, '')
       await until(() => chunks.includes(' + next'), 'job still receives the next chunk')
       subscription.close()
       expect(chat.buffer).toBeUndefined()
     } finally { writeFileSync(gate, ''); writeFileSync(gate + '.finish', ''); await turn }
     expect(await turn).toMatchObject({ stopReason: 'completed', output: 'first + next' })
+  })
+})
+
+describe('D58 structured live turn and turn record', () => {
+  it('folds thought, tool call, tool update and text into ordered live blocks, then logs the same blocks with images as references', async () => {
+    const dir = tempDir('acp-live-blocks-'), gate = join(dir, 'next')
+    const updates = [
+      { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '先想' } },
+      { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Screenshot', kind: 'read', status: 'in_progress',
+        content: [{ type: 'content', content: { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' } }] },
+      { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed' },
+    ]
+    const { pool } = makePool({ env: { MOCK_TEXT: '看完了', MOCK_NEXT_CHUNK_GATE: gate, MOCK_RAW_SESSION_UPDATE: JSON.stringify(updates) } })
+    const { chatId } = await pool.start(dir)
+    const chunks: string[] = []
+    const pending = pool.send(chatId, '截图', undefined, { onText: text => chunks.push(text) })
+    const thought = { kind: 'thought', text: '先想' }
+    const tool = (block: unknown) => ({ kind: 'tool', toolCallId: 't1', status: 'completed', title: 'Screenshot', toolKind: 'read', content: [{ type: 'content', block }] })
+    const image = { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' }
+    try {
+      await until(() => chunks.length === 1, 'first chunk')
+      const sub = pool.subscribeLive(chatId)
+      const it = sub.frames[Symbol.asyncIterator]()
+      try {
+        expect((await it.next()).value).toEqual({ kind: 'snapshot', seq: 0, text: '看完了', truncated: false,
+          blocks: [thought, tool(image), { kind: 'text', text: '看完了' }] })
+        writeFileSync(gate, '')
+        expect((await it.next()).value).toMatchObject({ kind: 'snapshot', text: '看完了 + next',
+          blocks: [thought, tool(image), { kind: 'text', text: '看完了 + next' }] })
+        writeFileSync(gate + '.finish', '')
+        expect((await it.next()).value?.kind).toBe('settled')
+      } finally { sub.close() }
+      expect(pool.turnEntries(chatId).at(-1)).toMatchObject({
+        kind: 'turn', output: '看完了 + next',
+        blocks: [thought, tool({ type: 'image-ref', mimeType: 'image/png', size: 8 }), { kind: 'text', text: '看完了 + next' }],
+      })
+    } finally { writeFileSync(gate, ''); writeFileSync(gate + '.finish', ''); await pending }
+    expect(pool['live'].get(chatId)?.timeline).toBeUndefined()
   })
 })
 

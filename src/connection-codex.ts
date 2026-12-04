@@ -42,6 +42,7 @@ import {
   type AcpTurnResult,
   type OpenAcpMode,
 } from './connection.js'
+import { deliverEvent, type TurnEventSink } from './turn-events.js'
 import { COMMAND_NOT_FOUND_GUIDANCE, isCommandNotFound } from './command-not-found.js'
 import { classifyFailure, type FailureKind } from './failure-class.js'
 import { acpStopReason, disposeAcpChild, type AcpRunSpec } from './run.js'
@@ -161,6 +162,9 @@ interface TurnState {
   deltas: string
   finalAnswer: string | undefined
   observer: TextSink | undefined
+  /** Structured observer (D58). Only agent-message deltas map to events until the Codex mapping lands (Step 5). */
+  events: TurnEventSink | undefined
+  eventSeq: number
   resolveTerminal: (terminal: CodexTurnTerminal) => void
 }
 
@@ -278,6 +282,8 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
       const delta = str(params['delta'])
       if (delta === undefined || delta === '') return
       state.deltas += delta
+      // Before the text observer, as on ACP connections: a viewer it opens already holds the delta.
+      if (state.events !== undefined) deliverEvent(state.events, { kind: 'text', seq: ++state.eventSeq, text: delta })
       if (state.observer !== undefined) {
         deliverText(state.observer, delta)
       }
@@ -482,7 +488,6 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
   return {
     id,
     remoteSessionId: threadId,
-    get currentTurnText() { return turn?.deltas ?? '' },
     get processSettled(): boolean {
       return processOutcome !== undefined || processFailure !== undefined
     },
@@ -509,7 +514,7 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
       const messageId = str(asRecord(reply)?.['turnId'])
       return { queued: true, ...(messageId === undefined ? {} : { messageId }) }
     },
-    async prompt(blocks: readonly AcpContentBlock[], promptSignal: AbortSignal, onText?: TextSink, permissionResolver?: PermissionRequestResolver): Promise<AcpTurnResult> {
+    async prompt(blocks: readonly AcpContentBlock[], promptSignal: AbortSignal, onText?: TextSink, permissionResolver?: PermissionRequestResolver, onEvent?: TurnEventSink): Promise<AcpTurnResult> {
       flags.cancelled = false
       approvalResolver = permissionResolver
       approvalSignal = promptSignal
@@ -523,6 +528,8 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
         deltas: '',
         finalAnswer: undefined,
         observer: onText,
+        events: onEvent,
+        eventSeq: 0,
         resolveTerminal: terminal.resolve,
       }
       turn = state
@@ -536,6 +543,7 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
       if (promptSignal.aborted) onTurnAbort()
       const settleTurn = (): void => {
         state.observer = undefined
+        state.events = undefined
         if (turn === state) { turn = undefined; approvalResolver = undefined; approvalSignal = undefined }
       }
       const turnOutput = (): readonly ContentBlock[] => {

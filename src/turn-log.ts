@@ -12,12 +12,23 @@
  * and reads skip lines that do not parse (a crash can leave a partial last
  * line). Single writer: the owning pool.
  *
+ * A turn record may also carry the turn's structured state (D58 Step 1):
+ * ordered `blocks`, the last `plan`, the last `usage`. Binary content is
+ * never written — images, audio and resource blobs become `*-ref` items
+ * holding only MIME type, decoded size and URI. Blocks are admitted front to
+ * back only while the serialized line stays within {@link RECORD_MAX_BYTES};
+ * anything left out, or already dropped in memory, sets `blocksTruncated`.
+ * A turn whose blocks are text only and add up to its `output` stores no
+ * `blocks` (the answer is already there); older records have none either,
+ * and readers fall back to `output` in both cases.
+ *
  * @module dsh-acp-resume/turn-log
  */
 
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { FailureKind } from './failure-class.js'
+import type { ToolContent, TurnBlock, TurnContentBlock, TurnPlan, TurnUsage } from './turn-events.js'
 
 /** Entries kept after a trim; reads never return more than the file holds. */
 export const RETAINED_ENTRIES = 200
@@ -29,6 +40,19 @@ export const MESSAGE_MAX_CHARS = 8192
 export const OUTPUT_MAX_CHARS = 32768
 /** Cap on a logged diagnostic or error line, in characters. */
 const NOTE_MAX_CHARS = 2000
+/** Blocks are admitted only while a turn line stays within this many UTF-8 bytes (the line's other fields keep their own caps). */
+export const RECORD_MAX_BYTES = 128 * 1024
+
+/** A content item as logged: binary payloads replaced by references (`size` = decoded bytes). */
+export type LoggedContentBlock =
+  | Exclude<TurnContentBlock, { type: 'image' | 'audio' | 'resource' }>
+  | { readonly type: 'resource'; readonly uri: string; readonly mimeType?: string; readonly text: string }
+  | { readonly type: 'image-ref'; readonly mimeType: string; readonly size: number; readonly uri?: string }
+  | { readonly type: 'audio-ref'; readonly mimeType: string; readonly size: number }
+  | { readonly type: 'resource-ref'; readonly uri: string; readonly mimeType?: string; readonly size: number }
+
+/** A logged block: the in-memory {@link TurnBlock} shape with binary-free content items. */
+export type LoggedBlock = TurnBlock<LoggedContentBlock>
 
 /** One settled turn (any stop reason). */
 export interface TurnRecord {
@@ -50,6 +74,14 @@ export interface TurnRecord {
   readonly failureKind?: FailureKind
   readonly messageTruncated?: true
   readonly outputTruncated?: true
+  /** The turn's ordered blocks (D58); absent on older records and on text-only turns, whose `output` says it all. */
+  readonly blocks?: readonly LoggedBlock[]
+  /** Some blocks were dropped: in memory during the turn, or to keep the line within {@link RECORD_MAX_BYTES}. */
+  readonly blocksTruncated?: true
+  /** The agent's plan as last reported in this turn. */
+  readonly plan?: TurnPlan
+  /** Context usage as last reported in this turn. */
+  readonly usage?: TurnUsage
 }
 
 /** A reconnect that did not go the plain way. */
@@ -69,15 +101,62 @@ export interface EventRecord {
 /** A log line. */
 export type LogEntry = TurnRecord | EventRecord
 
-type Input<T> = T extends unknown ? Omit<T, 'v' | 'seq'> : never
+/** A settled turn as the pool supplies it: in-memory blocks (binary content included), stripped on write. */
+export type TurnRecordInput = Omit<TurnRecord, 'v' | 'seq' | 'blocks'> & { readonly blocks?: readonly TurnBlock[] }
 
 /** What a caller supplies; the log adds `v` and `seq`. */
-export type LogEntryInput = Input<LogEntry>
+export type LogEntryInput = TurnRecordInput | Omit<EventRecord, 'v' | 'seq'>
 
 function cap(text: string, max: number): { text: string; truncated: boolean } {
   if (text.length <= max) return { text, truncated: false }
   // Code points, so a surrogate pair is never split.
   return { text: Array.from(text).slice(0, max).join(''), truncated: true }
+}
+
+/** Decoded byte length of a base64 payload. */
+function base64Size(data: string): number {
+  const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0
+  return Math.max(0, Math.floor(data.length * 3 / 4) - padding)
+}
+
+/** Replace a content item's binary payload with a reference. */
+function logContent(block: TurnContentBlock): LoggedContentBlock {
+  switch (block.type) {
+    case 'image': return { type: 'image-ref', mimeType: block.mimeType, size: base64Size(block.data), ...(block.uri === undefined ? {} : { uri: block.uri }) }
+    case 'audio': return { type: 'audio-ref', mimeType: block.mimeType, size: base64Size(block.data) }
+    case 'resource':
+      if (block.blob !== undefined || block.text === undefined) {
+        return { type: 'resource-ref', uri: block.uri, ...(block.mimeType === undefined ? {} : { mimeType: block.mimeType }), size: base64Size(block.blob ?? '') }
+      }
+      return { type: 'resource', uri: block.uri, ...(block.mimeType === undefined ? {} : { mimeType: block.mimeType }), text: block.text }
+    default: return block
+  }
+}
+
+function logToolContent(item: ToolContent): ToolContent<LoggedContentBlock> {
+  return item.type === 'content' ? { type: 'content', block: logContent(item.block) } : item
+}
+
+/** A block without binary payloads. */
+export function logBlock(block: TurnBlock): LoggedBlock {
+  switch (block.kind) {
+    case 'content': return { ...block, block: logContent(block.block) }
+    case 'tool': {
+      const { content, ...rest } = block
+      return content === undefined ? rest : { ...rest, content: content.map(logToolContent) }
+    }
+    default: return block
+  }
+}
+
+/** Text-only blocks that add up to the answer carry nothing `output` does not. */
+function redundantBlocks(blocks: readonly TurnBlock[], output: string): boolean {
+  let joined = ''
+  for (const block of blocks) {
+    if (block.kind !== 'text' || block.truncated === true) return false
+    joined += block.text
+  }
+  return joined === output
 }
 
 function toError(value: unknown): Error {
@@ -199,14 +278,37 @@ export class TurnLog {
     const message = cap(input.message, MESSAGE_MAX_CHARS)
     const output = cap(input.output, OUTPUT_MAX_CHARS)
     const diagnostic = input.diagnostic === undefined ? undefined : cap(input.diagnostic, NOTE_MAX_CHARS).text
-    return {
+    const record: TurnRecord = {
       v: 1, seq, kind: 'turn', startedAt: input.startedAt, at: input.at,
       message: message.text, output: output.text, stopReason: input.stopReason, freshSession: input.freshSession,
       ...(diagnostic === undefined ? {} : { diagnostic }),
       ...(input.failureKind === undefined ? {} : { failureKind: input.failureKind }),
       ...(message.truncated ? { messageTruncated: true as const } : {}),
       ...(output.truncated ? { outputTruncated: true as const } : {}),
+      ...(input.plan === undefined ? {} : { plan: input.plan }),
+      ...(input.usage === undefined ? {} : { usage: input.usage }),
     }
+    const blocks = input.blocks
+    if (blocks === undefined || (input.blocksTruncated !== true && redundantBlocks(blocks, input.output))) return record
+    return this.fitBlocks(record, blocks.map(logBlock), input.blocksTruncated === true)
+  }
+
+  /**
+   * Admit blocks front to back while the serialized line stays within
+   * {@link RECORD_MAX_BYTES}; the rest are dropped and flagged.
+   */
+  private fitBlocks(record: TurnRecord, blocks: readonly LoggedBlock[], alreadyTruncated: boolean): TurnRecord {
+    // Measured with the flag present, so the budget holds whether or not it is set.
+    let used = Buffer.byteLength(JSON.stringify({ ...record, blocks: [], blocksTruncated: true }))
+    const kept: LoggedBlock[] = []
+    for (const block of blocks) {
+      const size = Buffer.byteLength(JSON.stringify(block)) + (kept.length === 0 ? 0 : 1)
+      if (used + size > RECORD_MAX_BYTES) break
+      used += size
+      kept.push(block)
+    }
+    const truncated = alreadyTruncated || kept.length < blocks.length
+    return { ...record, blocks: kept, ...(truncated ? { blocksTruncated: true as const } : {}) }
   }
 
   /** The chat's next seq and entry count, loaded from the file once per process. */

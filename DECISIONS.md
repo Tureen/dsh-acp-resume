@@ -1322,3 +1322,39 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 - **附 D57a(0.8.3 owner 悬停)三点收口裁决**:① 团队卡悬停补齐队名(本版在 `TeamRoleCard` 悬停加入 `团队 <名>` 与 `owner <8位>`);② 中文保持 `owner {id}` 不强译;③ `docs/LESSONS.md` 补充「先看真实 ID / 产物路径长什么样」。
 
 **测试与变异对照**:`team.spec.ts` 38、`team-view.spec.ts` 8、`panel.spec.ts` 34、`client.spec.tsx` 182、`tools.spec.ts` 61、`workflow.spec.ts` 20、`pool.spec.ts` 108。四组变异对照全部红/绿闭环:① 坏团队清空 `teams` → 坏/好共存用例红;② 去掉 `Roster.resolve` 的 `team` 过滤 → 跨队同名角色隔离红;③ 去掉 `TeamSection` 传给 `buildTeamSectionView` 的 `filterTeam` → 切换过滤用例红;④ `resolveActiveTeam` 不比较 `lastActive` 改取首条 → 重启推导用例红。
+
+## D58 ACP 会话的编辑器级查看器:结构化事件流(2026-12-04,Step 1/5 实施中,0.9.1)
+
+**目标**:右侧栏要从「消息 + 回答两段纯文本」升级成能看思考块、工具调用、diff、计划、用量的查看器。数据在第一层就被压扁了:`connection.ts` 只消费 `agent_message_chunk`,`live-buffer.ts` 的帧只有 `text`,`turn-log.ts` 的记录只有 `message` / `output`。五步实施:① 数据层(本条,0.9.1,无用户可见变化);② 思考 + 工具调用渲染;③ diff / 终端 / 文件 / 图片 / 占位;④ 计划 / 用量 / 压缩 / 会话标题,同时开握手能力;⑤ Codex `item/*` 映射到同一事件模型。调研见 `/tmp/acp-ext-design/D58-ACP-VIEWER.md`。
+
+**已定裁决(用户,2026-12-04)**:1. 先做 ACP,Codex 第 5 步再接,所以事件模型协议无关;2. 思考块用 Zed 的 Auto(在途展开、出正文收起),数据层只需按事件顺序分开思考块与正文块;3. diff 内嵌官方 `DiffBlock`;4. 在途区保持 D46 默认折叠;5. 图片落盘只存元信息,不存 base64;6. `plan` / `compaction` 的握手能力第 4 步再开,本步 `clientCapabilities` 不动,事件模型预留 `plan`。
+
+**事件模型(`src/turn-events.ts`,不出现任何协议名)**:
+- `TurnEvent` 判别联合,`seq` 每轮从 1 递增(只给发出的事件编号):`text` / `thought` / `user_text`(三条消息流的文本);`content`(三条消息流里的非文本项,带 `source: 'agent' | 'thought' | 'user'`);`tool_call`;`tool_update`(`patch`);`plan`;`usage`;`compaction`;`info`。`available_commands_update` / `current_mode_update` / `config_option_update` 不进事件流。
+- 工具调用的字段名:`toolCallId`、`status`(四态,缺省 `pending`)、`title`、`toolKind`(ACP 的 `kind` 改名,因为 `kind` 已是判别字段)、`name`、`rawInput`、`rawOutput`、`content`、`locations`。`ToolContent`:`{ type: 'content', block }` / `{ type: 'diff', path, oldText: string | null, newText }`(与官方 `DiffHunk` 一一对应,`null` = 新文件)/ `{ type: 'terminal', terminalId, output? }`(`output` 与官方 `TerminalBlock` 的同名属性对应,ACP v1 不内联输出,留给 Codex)。内容项 `TurnContentBlock` 沿用 ACP 字段名(`mimeType`、`data`、`uri`、`blob`……),去掉 `annotations` / `_meta`。
+- `plan` 事件携带 `TurnPlan`:`items`(`entries`,旧式 `plan` 无 `planId`)/ `markdown` / `file` / `removed`。`usage` 携带 `used` / `size` / `cost?`。`info` 携带 `title?` / `updatedAt?`。三者都按类型展开,没有用任务书写的 `raw`。
+- **`tool_update.patch` 的三态**:模型层是「缺省 = 不变,`null` = 清空,有值 = 覆盖;`content` / `locations` 整体替换」。**ACP v1 的映射从不产生 `null`**:v1 的 Rust 参考 schema 字段是 `Option<T>`,JSON `null` 与缺省都反序列化为 `None`;Zed 的 v1 路径 `ToolCallPatch::legacy` 用 `legacy_tool_field(Option<T>)` 把两者都当作 `Undefined`,只有 v2(`MaybeUndefined`)才区分 `Null`;SDK 1.4.0 对 `name` 也写明「省略或 `null` 都表示不变」。调研 §C.2 的「null = 清空」是 v2 语义,本条按 v1 修正。
+- `TurnTimeline` 把事件折叠成按序的块(`text` / `thought` / `content` / `tool` / `compaction`),`plan` 与 `usage` 只留最新值、放在块外(Zed 也把计划放在时间线外)。相邻同类文本就地拼接;`tool_update` 按 `toolCallId` 原位合并,未见过的 id 在到达位置新建;提示词回显 `user_text` 与会话级 `info` 不成块。内存上限:文本块 64K 字符、思考块 32K 字符(留尾部,不切半个代理对);工具块与内容块合计 64 个,超出丢最老的一个,其后对它的更新忽略;任何丢弃都报 `truncated`。
+
+**接线**:
+- `src/connection.ts`:`prompt()` 新增第 5 个可选参数 `onEvent?: TurnEventSink`(函数或 `{ receiveEvent }`),在 `session/update` 处理器里经导出的 `acpTurnEvent(update, seq)` 映射后送出,早于同一文本块送达 `onText`。映射与投递都包在 try/catch 里,异常到不了 SDK(否则 SDK 会把原始消息打到 `console.error`,D52)。**没有放在任务书写的 `AcpRunSpec` 上**:`AcpRunSpec` 定义在 `run.ts`,加字段就得改 `run.ts`;事件按轮编号,和 `onText` 一样按轮传更自然。`AcpConnection.currentTurnText` 删除(唯一读者是旧的迟到查看者播种)。
+- `src/connection-codex.ts`:Codex 的 agentMessage delta 先映射成 `text` 事件——在途视图现在只读时间线,不这样 Codex 的在途输出会退化成空。其余 Codex 映射仍归第 5 步。
+- `src/pool.ts`:每轮开始建一个 `TurnTimeline`(`LiveChat.timeline`),`receiveEvent` 折叠事件,只有存在查看者时才 `buffer.touch()`;`receiveText` 只剩后台任务观察者。结算时把时间线快照写进轮日志,轮结束清空。
+- `src/live-buffer.ts`:不再自持 64KB 字节环,而是引用池的时间线;`touch()` 只增修订号、按 150 ms 节流唤醒读者。快照帧 = `blocks` + 兼容字段 `text`(所有 text 块拼接,保留最后 64 KiB UTF-8,`truncated` 保持原义)+ 可选 `blocksTruncated` / `plan` / `usage`。帧类型里 `blocks` 标为可选:升级后尚未重启 DSH 时,新前端可能连着旧宿主(D44 先例),第 2 步的消费者必须能退回 `text`。
+- `src/turn-log.ts`:`TurnRecord` 保留 `v: 1` 与全部旧字段,新增可选 `blocks`(`LoggedBlock`,与内存块同形,内容项里图片 / 音频 / 二进制资源换成 `image-ref` / `audio-ref` / `resource-ref`,只存 `mimeType`、解码后字节数 `size`、`uri`)、`blocksTruncated`、`plan`、`usage`。块按从前往后的顺序装入,序列化后整行超过 128 KiB 就停,其余丢弃并标 `blocksTruncated`。纯文本且拼接等于 `output` 的轮不存 `blocks`(信息全在 `output` 里,省一半体积);老记录同样没有 `blocks`,读者两种情况都退回 `output`。
+
+**各纪律怎么守**:
+- **D11**:`src/run.ts` 一个字节未动(`git hash-object` 与 HEAD 同为 `20b6644e…`)。one-shot 不经 `connection.ts`,所以 42 例官方协议面用例不受本条任何改动影响。
+- **D46**:无查看者时仍不分配帧、不排计时器(`Buffer.allocUnsafe` / `setTimeout` / `LiveBuffer.prototype.touch` 计数为 0);流式帧只在内存;结算后由日志接替。时间线本身每轮都在,与原先连接层的 `turnText` 累加同级,是写日志所需。
+- **D18**:只记结算轮;写失败只 `onWarn`;写前复查注册表;`purge` 连文件删;steer 不记;注册表结构不变。`acpResume/turns` 列表仍只返回摘要,`blocks` 只经 `acpResume/turn` 单条返回。
+
+**边界(未做 / 已知)**:
+- 「单条 ≤ 128 KiB」只约束 `blocks`:`message` / `output` 沿用原有按码点的上限,极端字符下它们本身就可能超过 128 KiB,这时不存任何块并标 `blocksTruncated`。`plan` / `usage` 不参与预算。
+- 丢块是「从后往前」:一个很大的早期工具块会让其后所有块(含最终正文块)都进不去;正文仍在 `output`。逐字段限长(如每个工具 16KB)能保留更多时间线,留待第 2 步按真实体积决定。
+- `rawInput` / `rawOutput` 原样保存;若其中嵌着 base64 图片(MCP 截图工具常见),只受 128 KiB 预算约束,不会被识别剥离。
+- 工具块的 `content` 在内存与在途帧里不限长(按任务书只计数);大文件读取或大 diff 会让每 150 ms 的快照帧变大。
+- `user_text` 不成块:agy 的提示词回显因此不重复显示,但 agy 以 `prompt-handoff` 插话时的回显也不会出现在时间线里。
+- 轮外的 `session_info_update` 仍被丢弃(事件只在轮内收);会话标题投影归第 4 步。
+- 图片「尺寸」只记字节数,未解析像素宽高。
+
+**测试与变异对照**:新增 `tests/turn-events.spec.ts` 11 例(全部 15 种 update 的映射、v1 `null` 不清空、原位合并与整体替换、交错顺序、上限、快照隔离);`live-buffer.spec.ts` 3 → 5(原三例断言值不变,改用新构造方式;新增块与兼容文本、帧不被后续事件改写);`turn-log.spec.ts` 18 → 22;`connection.spec.ts` 64 → 67(事件顺序与每轮重编号、老调用方逐字不变且无 `console.error`、抛错的观察者被隔离);`pool.spec.ts` 108 → 109(思考 + 工具调用 + 工具更新 + 正文的在途快照按序,结算记录与末帧一致、图片变 `image-ref`;D46 零分配用例的 `append` 监视改为 `touch`)。另跑 `panel` / `workflow` / `connection-codex` / `steer` / `jobs` 各一次,全绿。三组变异:① `tool_update` 不按 id 合并、总是新建 → 两条原位合并用例与池层用例红;② 落盘不剥二进制 → `image-ref` 用例与池层用例红;③ `onEvent` 改为必传(缺省即抛错)→ 老调用方用例与 D52 四例红,池层用例保持绿(池总是传)。

@@ -3,7 +3,10 @@
  * and answer text, tolerance of garbage and cut-off lines (and a clean new
  * line after one), seq continuity across instances and trims, the trim to the
  * newest 200 entries, removal, and the never-throw guarantee of a failing
- * write (warned, contained, even from a throwing sink). Keyless; no model.
+ * write (warned, contained, even from a throwing sink). Structured turns
+ * (D58): older lines read without `blocks`, binary content is written as
+ * references only, oversized blocks are dropped from the back within 128 KiB,
+ * and text-only turns store no blocks. Keyless; no model.
  *
  * @module dsh-acp-resume/tests/turn-log.spec
  */
@@ -12,7 +15,8 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { MESSAGE_MAX_CHARS, OUTPUT_MAX_CHARS, RETAINED_ENTRIES, TurnLog, type LogEntryInput } from '../src/turn-log.ts'
+import { MESSAGE_MAX_CHARS, OUTPUT_MAX_CHARS, RECORD_MAX_BYTES, RETAINED_ENTRIES, TurnLog, type LogEntryInput, type TurnRecord } from '../src/turn-log.ts'
+import type { TurnBlock } from '../src/turn-events.ts'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -223,5 +227,82 @@ describe('TurnLog', () => {
     expect(log.read('chat-a')).toEqual([])
     log.append('chat-a', turn('again'))
     expect(log.read('chat-a').map(e => (e as { message: string }).message)).toEqual(['again'])
+  })
+})
+
+describe('TurnLog structured turns (D58)', () => {
+  /** A base64 payload of `bytes` decoded bytes (a multiple of 3, so no padding). */
+  const base64 = (bytes: number): string => Buffer.alloc(bytes, 7).toString('base64')
+  const only = (log: TurnLog): TurnRecord => log.read('chat-a')[0] as TurnRecord
+
+  it('reads a line written before D58 with blocks, plan and usage all undefined', () => {
+    const { dir, log } = setup()
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'chat-a.jsonl'), `${JSON.stringify({ v: 1, seq: 1, kind: 'turn', startedAt: 1, at: 2, message: 'm', output: 'o', stopReason: 'completed', freshSession: false })}\n`)
+    const record = only(log)
+    expect(record.output).toBe('o')
+    expect(record.blocks).toBeUndefined()
+    expect(record.blocksTruncated).toBeUndefined()
+    expect(record.plan).toBeUndefined()
+    expect(record.usage).toBeUndefined()
+  })
+
+  it('writes images, audio and blobs as references holding MIME type, decoded size and URI, never the base64', () => {
+    const { dir, log } = setup()
+    const image = base64(3000), audio = base64(300), blob = base64(30)
+    const blocks: TurnBlock[] = [
+      { kind: 'thought', text: '截个图' },
+      { kind: 'tool', toolCallId: 't1', status: 'completed', title: 'Screenshot', content: [
+        { type: 'content', block: { type: 'image', mimeType: 'image/png', data: image, uri: 'file:///shot.png' } },
+        { type: 'content', block: { type: 'resource', uri: 'mem://b', mimeType: 'application/octet-stream', blob } },
+        { type: 'content', block: { type: 'resource', uri: 'mem://t', text: '正文' } },
+        { type: 'diff', path: '/w/a.ts', oldText: null, newText: 'x' },
+      ] },
+      { kind: 'content', source: 'agent', block: { type: 'audio', mimeType: 'audio/wav', data: audio } },
+      { kind: 'text', text: '好了' },
+    ]
+    log.append('chat-a', turn('m', { output: '好了', blocks, plan: { type: 'items', entries: [{ content: 'a', status: 'completed' }] }, usage: { used: 1, size: 2 } }))
+    const raw = readFileSync(join(dir, 'chat-a.jsonl'), 'utf8')
+    for (const payload of [image, audio, blob]) expect(raw).not.toContain(payload)
+    const record = only(log)
+    expect(record.blocks).toEqual([
+      { kind: 'thought', text: '截个图' },
+      { kind: 'tool', toolCallId: 't1', status: 'completed', title: 'Screenshot', content: [
+        { type: 'content', block: { type: 'image-ref', mimeType: 'image/png', size: 3000, uri: 'file:///shot.png' } },
+        { type: 'content', block: { type: 'resource-ref', uri: 'mem://b', mimeType: 'application/octet-stream', size: 30 } },
+        { type: 'content', block: { type: 'resource', uri: 'mem://t', text: '正文' } },
+        { type: 'diff', path: '/w/a.ts', oldText: null, newText: 'x' },
+      ] },
+      { kind: 'content', source: 'agent', block: { type: 'audio-ref', mimeType: 'audio/wav', size: 300 } },
+      { kind: 'text', text: '好了' },
+    ])
+    expect(record.plan).toEqual({ type: 'items', entries: [{ content: 'a', status: 'completed' }] })
+    expect(record.usage).toEqual({ used: 1, size: 2 })
+    expect(record.blocksTruncated).toBeUndefined()
+  })
+
+  it('keeps the line within 128 KiB by dropping blocks from the back, flags it, and leaves message and output intact', () => {
+    const { dir, log } = setup()
+    const chunk = (id: string): TurnBlock => ({ kind: 'tool', toolCallId: id, status: 'completed', rawOutput: 'r'.repeat(40 * 1024) })
+    const blocks: TurnBlock[] = [{ kind: 'text', text: '前' }, chunk('t1'), chunk('t2'), chunk('t3'), chunk('t4'), { kind: 'text', text: '后' }]
+    log.append('chat-a', turn('m', { output: '前后', blocks }))
+    const line = readFileSync(join(dir, 'chat-a.jsonl'), 'utf8').trimEnd()
+    expect(Buffer.byteLength(line)).toBeLessThanOrEqual(RECORD_MAX_BYTES)
+    const record = only(log)
+    expect(record.blocks?.map(block => block.kind === 'tool' ? block.toolCallId : block.kind)).toEqual(['text', 't1', 't2', 't3'])
+    expect(record.blocksTruncated).toBe(true)
+    expect(record.output).toBe('前后')
+    expect(record.message).toBe('m')
+  })
+
+  it('carries an in-memory drop as blocksTruncated, and stores no blocks for a text-only turn equal to its output', () => {
+    const { log } = setup()
+    log.append('chat-a', turn('one', { output: '答案', blocks: [{ kind: 'text', text: '答' }, { kind: 'text', text: '案' }] }))
+    log.append('chat-a', turn('two', { output: '答案', blocks: [{ kind: 'text', text: '答案' }], blocksTruncated: true }))
+    const [first, second] = log.read('chat-a') as TurnRecord[]
+    expect(first?.blocks).toBeUndefined()
+    expect(first?.blocksTruncated).toBeUndefined()
+    expect(second?.blocks).toEqual([{ kind: 'text', text: '答案' }])
+    expect(second?.blocksTruncated).toBe(true)
   })
 })

@@ -956,3 +956,73 @@ describe('D52 inbound session/update guard and prompt error classification', () 
     expect(validateSessionUpdate({ method: 'session/update', params: { sessionId: 's', update: { sessionUpdate: 'bad kind with secret payload' } } })).toBe('unknown sessionUpdate "invalid"')
   })
 })
+
+describe('D58 structured turn events (onEvent)', () => {
+  const updates = [
+    { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '先想' } },
+    { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Screenshot', kind: 'read', status: 'in_progress',
+      content: [{ type: 'content', content: { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' } }] },
+    { sessionUpdate: 'available_commands_update', availableCommands: [] },
+    { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed', title: null },
+    { sessionUpdate: 'usage_update', used: 12, size: 100 },
+  ]
+  const env = { MOCK_TEXT: '答复', MOCK_RAW_SESSION_UPDATE: JSON.stringify(updates) }
+
+  it('delivers the turn\'s events in arrival order numbered from 1, each before its text chunk reaches onText, and restarts per turn', async () => {
+    const { spec } = makeSpec(env)
+    const conn = await open(spec)
+    const order: string[] = []
+    const events: unknown[] = []
+    const result = await conn.prompt(ask('hi'), live(), (chunk: string) => { order.push(`text:${chunk}`) }, undefined, (event) => {
+      events.push(event)
+      order.push(`event:${event.kind}`)
+    })
+    expect(result.stopReason).toBe('completed')
+    expect(text(result.output)).toBe('答复')
+    expect(events).toEqual([
+      { kind: 'thought', seq: 1, text: '先想' },
+      { kind: 'tool_call', seq: 2, toolCallId: 't1', status: 'in_progress', title: 'Screenshot', toolKind: 'read',
+        content: [{ type: 'content', block: { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' } }] },
+      { kind: 'tool_update', seq: 3, toolCallId: 't1', patch: { status: 'completed' } },
+      { kind: 'usage', seq: 4, used: 12, size: 100 },
+      { kind: 'text', seq: 5, text: '答复' },
+    ])
+    expect(order).toEqual(['event:thought', 'event:tool_call', 'event:tool_update', 'event:usage', 'event:text', 'text:答复'])
+    const second: { seq: number }[] = []
+    await conn.prompt(ask('again'), live(), undefined, undefined, { receiveEvent: event => { second.push(event) } })
+    expect(second.map(event => event.seq)).toEqual([1, 2, 3, 4, 5])
+  })
+
+  it('leaves an old caller (no onEvent) exactly as before over the same updates, with nothing sent to console.error', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { spec } = makeSpec(env)
+      const conn = await open(spec)
+      const chunks: string[] = []
+      const plain = await conn.prompt(ask('hi'), live(), (chunk: string) => { chunks.push(chunk) })
+      const observed = await conn.prompt(ask('hi'), live(), undefined, undefined, () => {})
+      expect(plain).toEqual(observed)
+      expect(plain).toEqual({ output: [{ type: 'text', text: '答复' }], stopReason: 'completed', diagnostic: undefined })
+      expect(chunks).toEqual(['答复'])
+      expect(consoleError).not.toHaveBeenCalled()
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
+  it('contains a throwing event observer: the turn, its text observer and the SDK never see the failure', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { spec } = makeSpec(env)
+      const conn = await open(spec)
+      const chunks: string[] = []
+      const result = await conn.prompt(ask('hi'), live(), (chunk: string) => { chunks.push(chunk) }, undefined, () => { throw new Error('viewer bug') })
+      expect(result.stopReason).toBe('completed')
+      expect(text(result.output)).toBe('答复')
+      expect(chunks).toEqual(['答复'])
+      expect(consoleError).not.toHaveBeenCalled()
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+})

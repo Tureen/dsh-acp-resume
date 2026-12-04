@@ -1,0 +1,181 @@
+/**
+ * Structured turn events (D58 Step 1): the ACP `session/update` → protocol-
+ * agnostic {@link TurnEvent} mapping for every SDK 1.4.0 variant, and the
+ * {@link TurnTimeline} fold — in-place tool merging by `toolCallId` with the
+ * three-state patch and whole-collection replacement, ordered text/thought
+ * blocks, the memory bounds, and snapshot isolation. Pure; no subprocess.
+ *
+ * @module dsh-acp-resume/tests/turn-events.spec
+ */
+
+import { describe, expect, it } from 'vitest'
+import type { SessionUpdate } from '@agentclientprotocol/sdk'
+import { acpTurnEvent } from '../src/connection.ts'
+import { HEAVY_BLOCK_MAX, TEXT_BLOCK_MAX, TurnTimeline, type TurnEvent } from '../src/turn-events.ts'
+
+const map = (update: Record<string, unknown>, seq = 1): TurnEvent | undefined => acpTurnEvent(update as SessionUpdate, seq)
+const PNG = 'iVBORw0KGgo='
+
+describe('acpTurnEvent: every SDK 1.4.0 sessionUpdate', () => {
+  it('maps the three message streams by source, splitting text from non-text items', () => {
+    expect(map({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '答' } }, 3)).toEqual({ kind: 'text', seq: 3, text: '答' })
+    expect(map({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '想' } })).toEqual({ kind: 'thought', seq: 1, text: '想' })
+    expect(map({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '问' } })).toEqual({ kind: 'user_text', seq: 1, text: '问' })
+    expect(map({ sessionUpdate: 'agent_message_chunk', content: { type: 'image', mimeType: 'image/png', data: PNG, annotations: { priority: 1 } } }))
+      .toEqual({ kind: 'content', seq: 1, source: 'agent', block: { type: 'image', mimeType: 'image/png', data: PNG } })
+    expect(map({ sessionUpdate: 'user_message_chunk', content: { type: 'resource_link', uri: 'file:///a.md', name: 'a.md', size: 12 } }))
+      .toEqual({ kind: 'content', seq: 1, source: 'user', block: { type: 'resource_link', uri: 'file:///a.md', name: 'a.md', size: 12 } })
+    expect(map({ sessionUpdate: 'agent_thought_chunk', content: { type: 'resource', resource: { uri: 'mem://x', text: 'body', mimeType: 'text/plain' } } }))
+      .toEqual({ kind: 'content', seq: 1, source: 'thought', block: { type: 'resource', uri: 'mem://x', mimeType: 'text/plain', text: 'body' } })
+  })
+
+  it('maps tool_call: status defaults to pending, kind becomes toolKind, content and locations get our own shapes', () => {
+    expect(map({
+      sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Edit a.ts', kind: 'edit', name: null, rawInput: { path: 'a.ts' },
+      content: [
+        { type: 'diff', path: '/w/a.ts', newText: 'new' },
+        { type: 'diff', path: '/w/b.ts', oldText: 'old', newText: 'new' },
+        { type: 'terminal', terminalId: 'term-1' },
+        { type: 'content', content: { type: 'text', text: 'ok' } },
+      ],
+      locations: [{ path: '/w/a.ts', line: 3 }, { path: '/w/b.ts', line: null }],
+    })).toEqual({
+      kind: 'tool_call', seq: 1, toolCallId: 't1', status: 'pending', title: 'Edit a.ts', toolKind: 'edit', rawInput: { path: 'a.ts' },
+      content: [
+        { type: 'diff', path: '/w/a.ts', oldText: null, newText: 'new' },
+        { type: 'diff', path: '/w/b.ts', oldText: 'old', newText: 'new' },
+        { type: 'terminal', terminalId: 'term-1' },
+        { type: 'content', block: { type: 'text', text: 'ok' } },
+      ],
+      locations: [{ path: '/w/a.ts', line: 3 }, { path: '/w/b.ts' }],
+    })
+  })
+
+  it('maps tool_call_update to a patch holding only reported fields: ACP v1 null means "not reported", never "clear"', () => {
+    expect(map({
+      sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed', title: null, kind: null, name: null,
+      rawInput: null, rawOutput: { ok: true }, content: [{ type: 'content', content: { type: 'text', text: 'done' } }], locations: null,
+    })).toEqual({
+      kind: 'tool_update', seq: 1, toolCallId: 't1',
+      patch: { status: 'completed', rawOutput: { ok: true }, content: [{ type: 'content', block: { type: 'text', text: 'done' } }] },
+    })
+    expect(map({ sessionUpdate: 'tool_call_update', toolCallId: 't2' })).toEqual({ kind: 'tool_update', seq: 1, toolCallId: 't2', patch: {} })
+  })
+
+  it('maps the plan family, usage, compaction, and session info; drops connection metadata', () => {
+    const entry = { content: '写测试', status: 'in_progress', priority: 'high' }
+    expect(map({ sessionUpdate: 'plan', entries: [entry] })).toEqual({ kind: 'plan', seq: 1, plan: { type: 'items', entries: [entry] } })
+    expect(map({ sessionUpdate: 'plan_update', plan: { type: 'items', planId: 'p', entries: [entry] } })).toEqual({ kind: 'plan', seq: 1, plan: { type: 'items', planId: 'p', entries: [entry] } })
+    expect(map({ sessionUpdate: 'plan_update', plan: { type: 'markdown', planId: 'p', content: '# 计划' } })).toEqual({ kind: 'plan', seq: 1, plan: { type: 'markdown', planId: 'p', content: '# 计划' } })
+    expect(map({ sessionUpdate: 'plan_update', plan: { type: 'file', planId: 'p', uri: 'file:///plan.md' } })).toEqual({ kind: 'plan', seq: 1, plan: { type: 'file', planId: 'p', uri: 'file:///plan.md' } })
+    expect(map({ sessionUpdate: 'plan_removed', planId: 'p' })).toEqual({ kind: 'plan', seq: 1, plan: { type: 'removed', planId: 'p' } })
+    expect(map({ sessionUpdate: 'usage_update', used: 10, size: 100, cost: null })).toEqual({ kind: 'usage', seq: 1, used: 10, size: 100 })
+    expect(map({ sessionUpdate: 'usage_update', used: 10, size: 100, cost: { amount: 0.5, currency: 'USD' } })).toEqual({ kind: 'usage', seq: 1, used: 10, size: 100, cost: { amount: 0.5, currency: 'USD' } })
+    expect(map({ sessionUpdate: 'compaction_update', compactionId: 'c', status: 'failed', error: 'too long' })).toEqual({ kind: 'compaction', seq: 1, compactionId: 'c', status: 'failed', error: 'too long' })
+    expect(map({ sessionUpdate: 'compaction_summary_chunk', compactionId: 'c', content: { type: 'text', text: '摘要' } })).toEqual({ kind: 'compaction', seq: 1, compactionId: 'c', text: '摘要' })
+    expect(map({ sessionUpdate: 'session_info_update', title: '标题', updatedAt: null })).toEqual({ kind: 'info', seq: 1, title: '标题' })
+    expect(map({ sessionUpdate: 'available_commands_update', availableCommands: [] })).toBeUndefined()
+    expect(map({ sessionUpdate: 'current_mode_update', currentModeId: 'code' })).toBeUndefined()
+    expect(map({ sessionUpdate: 'config_option_update', configOptions: [] })).toBeUndefined()
+  })
+})
+
+describe('TurnTimeline', () => {
+  let seq = 0
+  const ev = (event: Record<string, unknown>): TurnEvent => ({ seq: ++seq, ...event }) as TurnEvent
+
+  it('merges a tool update into its call in place: absent keeps, value overwrites, null clears, content is replaced not appended', () => {
+    const t = new TurnTimeline()
+    t.apply(ev({ kind: 'thought', text: '先读' }))
+    t.apply(ev({ kind: 'tool_call', toolCallId: 't1', status: 'pending', title: 'Read a.ts', toolKind: 'read', rawInput: { path: 'a.ts' },
+      content: [{ type: 'content', block: { type: 'text', text: 'v1' } }], locations: [{ path: 'a.ts' }] }))
+    t.apply(ev({ kind: 'text', text: '读到了' }))
+    t.apply(ev({ kind: 'tool_update', toolCallId: 't1', patch: { status: 'in_progress', content: [{ type: 'content', block: { type: 'text', text: 'v2' } }] } }))
+    t.apply(ev({ kind: 'tool_update', toolCallId: 't1', patch: { status: 'completed', title: null, rawOutput: 'out', locations: null } }))
+    const { blocks, truncated } = t.snapshot()
+    expect(truncated).toBe(false)
+    expect(blocks).toEqual([
+      { kind: 'thought', text: '先读' },
+      { kind: 'tool', toolCallId: 't1', status: 'completed', toolKind: 'read', rawInput: { path: 'a.ts' }, rawOutput: 'out',
+        content: [{ type: 'content', block: { type: 'text', text: 'v2' } }] },
+      { kind: 'text', text: '读到了' },
+    ])
+  })
+
+  it('keeps one block per tool call across repeated updates, and gives an update for an unknown id its own block', () => {
+    const t = new TurnTimeline()
+    t.apply(ev({ kind: 'tool_call', toolCallId: 'a', status: 'pending', title: 'A' }))
+    for (let i = 0; i < 5; ++i) t.apply(ev({ kind: 'tool_update', toolCallId: 'a', patch: { status: 'in_progress' } }))
+    t.apply(ev({ kind: 'tool_update', toolCallId: 'b', patch: { status: 'failed' } }))
+    t.apply(ev({ kind: 'tool_call', toolCallId: 'a', status: 'completed', title: 'A again' }))
+    expect(t.snapshot().blocks).toEqual([
+      { kind: 'tool', toolCallId: 'a', status: 'completed', title: 'A again' },
+      { kind: 'tool', toolCallId: 'b', status: 'failed' },
+    ])
+  })
+
+  it('merges adjacent text and adjacent thought, keeps their interleaving order, and skips the user echo and session info', () => {
+    const t = new TurnTimeline()
+    for (const event of [
+      { kind: 'user_text', text: '提示词回显' }, { kind: 'thought', text: '想' }, { kind: 'thought', text: '一下' },
+      { kind: 'text', text: '先' }, { kind: 'text', text: '答' }, { kind: 'info', title: 't' }, { kind: 'thought', text: '再想' },
+      { kind: 'content', source: 'user', block: { type: 'text', text: 'x' } }, { kind: 'text', text: '' }, { kind: 'text', text: '后答' },
+    ]) t.apply(ev(event))
+    expect(t.snapshot().blocks).toEqual([
+      { kind: 'thought', text: '想一下' }, { kind: 'text', text: '先答' }, { kind: 'thought', text: '再想' }, { kind: 'text', text: '后答' },
+    ])
+  })
+
+  it('keeps the latest plan and usage beside the blocks, and folds compaction chunks into one block per id', () => {
+    const t = new TurnTimeline()
+    t.apply(ev({ kind: 'plan', plan: { type: 'items', entries: [{ content: 'a', status: 'pending' }] } }))
+    t.apply(ev({ kind: 'plan', plan: { type: 'items', entries: [{ content: 'a', status: 'completed' }] } }))
+    t.apply(ev({ kind: 'usage', used: 1, size: 9 }))
+    t.apply(ev({ kind: 'usage', used: 5, size: 9 }))
+    t.apply(ev({ kind: 'compaction', compactionId: 'c', status: 'in_progress' }))
+    t.apply(ev({ kind: 'compaction', compactionId: 'c', text: '摘' }))
+    t.apply(ev({ kind: 'compaction', compactionId: 'c', text: '要', status: 'completed' }))
+    expect(t.snapshot()).toEqual({
+      blocks: [{ kind: 'compaction', compactionId: 'c', summary: '摘要', status: 'completed' }],
+      truncated: false,
+      plan: { type: 'items', entries: [{ content: 'a', status: 'completed' }] },
+      usage: { used: 5, size: 9 },
+    })
+  })
+
+  it('bounds tool and content blocks: the oldest is dropped, text survives, and updates to a dropped call are ignored', () => {
+    const t = new TurnTimeline()
+    t.apply(ev({ kind: 'text', text: '开头' }))
+    for (let i = 0; i <= HEAVY_BLOCK_MAX; ++i) t.apply(ev({ kind: 'tool_call', toolCallId: `t${i}`, status: 'pending' }))
+    expect(t.apply(ev({ kind: 'tool_update', toolCallId: 't0', patch: { status: 'completed' } }))).toBe(false)
+    const { blocks, truncated } = t.snapshot()
+    expect(truncated).toBe(true)
+    expect(blocks).toHaveLength(HEAVY_BLOCK_MAX + 1)
+    expect(blocks[0]).toEqual({ kind: 'text', text: '开头' })
+    expect(blocks[1]).toMatchObject({ toolCallId: 't1' })
+    expect(blocks.some(block => block.kind === 'tool' && block.toolCallId === 't0')).toBe(false)
+  })
+
+  it('keeps a long text block to its newest characters without a lone surrogate, and flags it', () => {
+    const t = new TurnTimeline()
+    t.apply(ev({ kind: 'text', text: 'x' }))
+    // An odd unit count after the cut lands the boundary inside a surrogate pair.
+    t.apply(ev({ kind: 'text', text: `${'🙂'.repeat(TEXT_BLOCK_MAX)}y` }))
+    const [block] = t.snapshot().blocks
+    expect(block).toMatchObject({ kind: 'text', truncated: true })
+    const text = (block as { text: string }).text
+    expect(text.length).toBe(TEXT_BLOCK_MAX - 1)
+    expect(text.charCodeAt(0)).toBe(0xd83d)
+    expect(text.endsWith('🙂y')).toBe(true)
+  })
+
+  it('returns snapshots later events do not change', () => {
+    const t = new TurnTimeline()
+    t.apply(ev({ kind: 'text', text: 'a' }))
+    t.apply(ev({ kind: 'tool_call', toolCallId: 't', status: 'pending' }))
+    const before = t.snapshot()
+    t.apply(ev({ kind: 'tool_update', toolCallId: 't', patch: { status: 'completed' } }))
+    t.apply(ev({ kind: 'text', text: 'b' }))
+    expect(before.blocks).toEqual([{ kind: 'text', text: 'a' }, { kind: 'tool', toolCallId: 't', status: 'pending' }])
+  })
+})

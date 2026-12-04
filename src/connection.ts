@@ -3,8 +3,9 @@
  * process, open its remote session (`session/new`, or `session/load` reconnect
  * gated on the advertised `loadSession` capability), run prompt turns with the
  * official settlement semantics (stop-reason mapping, unattended permission
- * policy, cancellation, an optional per-turn text observer for streaming),
- * and tear down with the official ladder. Startup
+ * policy, cancellation, an optional per-turn text observer for streaming, and
+ * an optional per-turn structured event observer that receives every turn
+ * update mapped by {@link acpTurnEvent}, D58), and tear down with the official ladder. Startup
  * failures reject with {@link AcpConnectionError} carrying fixed safe facts.
  * This is the pool's sister implementation of run.ts; the one-shot provider
  * keeps using run.ts verbatim (D11), so roughly 200 lines are deliberately
@@ -22,7 +23,10 @@ import {
   PROTOCOL_VERSION,
   RequestError,
   type ContentBlock as AcpContentBlock,
+  type SessionUpdate,
   type StopReason,
+  type ToolCallContent as AcpToolCallContent,
+  type ToolCallLocation as AcpToolCallLocation,
   type ToolKind,
 } from '@agentclientprotocol/sdk'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -37,6 +41,7 @@ import type { ReportedSettings } from './backend-status.js'
 import { COMMAND_NOT_FOUND_GUIDANCE, isCommandNotFound } from './command-not-found.js'
 import { classifyFailure, type FailureKind } from './failure-class.js'
 import { permissionWasAllowed, resolvePermissionRequest, type PermissionRequestResolver } from './permission-request.js'
+import { deliverEvent, type PlanEntry, type ToolContent, type ToolLocation, type ToolPatch, type TurnContentBlock, type TurnEvent, type TurnEventSink } from './turn-events.js'
 
 export type { PermissionPolicy }
 
@@ -159,8 +164,6 @@ export interface AcpConnection {
   readonly id: SessionId
   /** The remote session id inside the child server. */
   readonly remoteSessionId: string
-  /** Existing accumulator, read only on the first live subscription. */
-  readonly currentTurnText: string
   /** True once the child's fate is known (exited, or `done` rejected); false while live. */
   readonly processSettled: boolean
   readonly sessionChoices?: SessionChoices
@@ -180,9 +183,13 @@ export interface AcpConnection {
    * @param onText - optional observer of this turn's assistant text chunks, in
    *   arrival order; their concatenation equals the settled output. Chunks after
    *   settlement are not delivered; a throwing observer is contained.
+   * @param onEvent - optional observer of this turn's structured events (D58),
+   *   numbered from 1 per turn, each delivered before the matching text chunk
+   *   reaches `onText`. Same settlement and containment rules as `onText`;
+   *   omitting it leaves the turn exactly as before.
    * @returns this turn's text, stop reason, and optional diagnostic.
    */
-  prompt(blocks: readonly AcpContentBlock[], signal: AbortSignal, onText?: TextSink, permissionResolver?: PermissionRequestResolver): Promise<AcpTurnResult>
+  prompt(blocks: readonly AcpContentBlock[], signal: AbortSignal, onText?: TextSink, permissionResolver?: PermissionRequestResolver, onEvent?: TurnEventSink): Promise<AcpTurnResult>
   /**
    * Queue a steering message into the running turn using the connection's
    * steer mechanism (`_session/steer`, concurrent `session/prompt` handoff for
@@ -278,6 +285,127 @@ export function normalizeInboundMessage(line: unknown): unknown[] | undefined {
     return contents.map(content => ({ ...line, params: { ...cleanParams, update: { ...normalized, content } } }))
   }
   return [{ ...line, params: { ...cleanParams, update: normalized } }]
+}
+
+/** ACP content block → protocol-agnostic content item (annotations and `_meta` dropped). */
+function turnContent(block: AcpContentBlock): TurnContentBlock {
+  switch (block.type) {
+    case 'text': return { type: 'text', text: block.text }
+    case 'image': return { type: 'image', mimeType: block.mimeType, data: block.data, ...(typeof block.uri === 'string' ? { uri: block.uri } : {}) }
+    case 'audio': return { type: 'audio', mimeType: block.mimeType, data: block.data }
+    case 'resource_link': return {
+      type: 'resource_link', uri: block.uri, name: block.name,
+      ...(typeof block.title === 'string' ? { title: block.title } : {}),
+      ...(typeof block.description === 'string' ? { description: block.description } : {}),
+      ...(typeof block.mimeType === 'string' ? { mimeType: block.mimeType } : {}),
+      ...(typeof block.size === 'number' ? { size: block.size } : {}),
+    }
+    case 'resource': {
+      const resource = block.resource
+      return {
+        type: 'resource', uri: resource.uri,
+        ...(typeof resource.mimeType === 'string' ? { mimeType: resource.mimeType } : {}),
+        ...('text' in resource && typeof resource.text === 'string' ? { text: resource.text } : {}),
+        ...('blob' in resource && typeof resource.blob === 'string' ? { blob: resource.blob } : {}),
+      }
+    }
+  }
+}
+
+function toolContent(items: readonly AcpToolCallContent[]): ToolContent[] {
+  return items.map((item): ToolContent => {
+    switch (item.type) {
+      case 'content': return { type: 'content', block: turnContent(item.content) }
+      case 'diff': return { type: 'diff', path: item.path, oldText: typeof item.oldText === 'string' ? item.oldText : null, newText: item.newText }
+      case 'terminal': return { type: 'terminal', terminalId: item.terminalId }
+    }
+  })
+}
+
+function toolLocations(items: readonly AcpToolCallLocation[]): ToolLocation[] {
+  return items.map(item => ({ path: item.path, ...(typeof item.line === 'number' ? { line: item.line } : {}) }))
+}
+
+function planEntries(entries: readonly { content: string; status: PlanEntry['status']; priority?: PlanEntry['priority'] }[]): PlanEntry[] {
+  return entries.map(entry => ({ content: entry.content, status: entry.status, ...(entry.priority === undefined ? {} : { priority: entry.priority }) }))
+}
+
+/**
+ * Map one ACP `session/update` to a protocol-agnostic {@link TurnEvent} (D58).
+ * ACP v1 fields are `Option`s, so `null` means "not reported" exactly like an
+ * absent field (Zed's v1 path does the same): a mapped `tool_update` patch
+ * never clears a field. `available_commands_update`, `current_mode_update` and
+ * `config_option_update` are connection metadata, handled elsewhere, and map to
+ * `undefined`. Content items keep their binary data; the turn log strips it.
+ * @param update - an update the SDK has already validated.
+ * @param seq - the event's position in this turn, from 1.
+ */
+export function acpTurnEvent(update: SessionUpdate, seq: number): TurnEvent | undefined {
+  switch (update.sessionUpdate) {
+    case 'agent_message_chunk':
+    case 'agent_thought_chunk':
+    case 'user_message_chunk': {
+      const source = update.sessionUpdate === 'agent_message_chunk' ? 'agent' : update.sessionUpdate === 'agent_thought_chunk' ? 'thought' : 'user'
+      const content = update.content
+      if (content.type !== 'text') return { kind: 'content', seq, source, block: turnContent(content) }
+      return { kind: source === 'agent' ? 'text' : source === 'thought' ? 'thought' : 'user_text', seq, text: content.text }
+    }
+    case 'tool_call': return {
+      kind: 'tool_call', seq, toolCallId: update.toolCallId, status: update.status ?? 'pending', title: update.title,
+      ...(update.kind === undefined ? {} : { toolKind: update.kind }),
+      ...(typeof update.name === 'string' ? { name: update.name } : {}),
+      ...(update.rawInput === undefined || update.rawInput === null ? {} : { rawInput: update.rawInput }),
+      ...(update.rawOutput === undefined || update.rawOutput === null ? {} : { rawOutput: update.rawOutput }),
+      ...(update.content === undefined ? {} : { content: toolContent(update.content) }),
+      ...(update.locations === undefined ? {} : { locations: toolLocations(update.locations) }),
+    }
+    case 'tool_call_update': {
+      const patch: ToolPatch = {
+        ...(update.status == null ? {} : { status: update.status }),
+        ...(update.title == null ? {} : { title: update.title }),
+        ...(update.kind == null ? {} : { toolKind: update.kind }),
+        ...(update.name == null ? {} : { name: update.name }),
+        ...(update.rawInput == null ? {} : { rawInput: update.rawInput }),
+        ...(update.rawOutput == null ? {} : { rawOutput: update.rawOutput }),
+        ...(update.content == null ? {} : { content: toolContent(update.content) }),
+        ...(update.locations == null ? {} : { locations: toolLocations(update.locations) }),
+      }
+      return { kind: 'tool_update', seq, toolCallId: update.toolCallId, patch }
+    }
+    case 'plan': return { kind: 'plan', seq, plan: { type: 'items', entries: planEntries(update.entries) } }
+    case 'plan_update': {
+      const plan = update.plan
+      switch (plan.type) {
+        case 'items': return { kind: 'plan', seq, plan: { type: 'items', planId: plan.planId, entries: planEntries(plan.entries) } }
+        case 'markdown': return { kind: 'plan', seq, plan: { type: 'markdown', planId: plan.planId, content: plan.content } }
+        case 'file': return { kind: 'plan', seq, plan: { type: 'file', planId: plan.planId, uri: plan.uri } }
+      }
+      return undefined
+    }
+    case 'plan_removed': return { kind: 'plan', seq, plan: { type: 'removed', planId: update.planId } }
+    case 'usage_update': return {
+      kind: 'usage', seq, used: update.used, size: update.size,
+      ...(update.cost == null ? {} : { cost: { amount: update.cost.amount, currency: update.cost.currency } }),
+    }
+    case 'compaction_update': {
+      const summary = (update.summary ?? []).map(acpContentText).join('')
+      return {
+        kind: 'compaction', seq, compactionId: update.compactionId, status: update.status,
+        ...(summary === '' ? {} : { text: summary }),
+        ...(typeof update.error === 'string' ? { error: update.error } : {}),
+      }
+    }
+    case 'compaction_summary_chunk': {
+      const text = acpContentText(update.content)
+      return text === '' ? undefined : { kind: 'compaction', seq, compactionId: update.compactionId, text }
+    }
+    case 'session_info_update': return {
+      kind: 'info', seq,
+      ...(typeof update.title === 'string' ? { title: update.title } : {}),
+      ...(typeof update.updatedAt === 'string' ? { updatedAt: update.updatedAt } : {}),
+    }
+    default: return undefined
+  }
 }
 
 /** Safe token pattern for emitting protocol identifiers without echoing raw payloads (D31). */
@@ -644,6 +772,9 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
   let acceptingUpdates = false
   // The in-flight turn's text observer; cleared with acceptingUpdates.
   let turnTextObserver: TextSink | undefined
+  // The in-flight turn's structured event observer and its event count (D58); cleared with acceptingUpdates.
+  let turnEventObserver: TurnEventSink | undefined
+  let turnEventSeq = 0
   let latestPermission: AcpPermissionDecision | undefined
   const flags = { cancelled: false }
 
@@ -665,15 +796,23 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
     .onNotification(methods.client.session.update, ({ params }) => {
       const update = params.update
       if (update.sessionUpdate === 'config_option_update' && params.sessionId === remoteSessionId) observeSettings(update)
-      if (update.sessionUpdate === 'agent_message_chunk' && acceptingUpdates) {
-        const text = acpContentText(update.content)
-        turnText += text
-        if (text !== '' && turnTextObserver !== undefined) {
-          deliverText(turnTextObserver, text)
-        }
+      if (!acceptingUpdates) return Promise.resolve()
+      const text = update.sessionUpdate === 'agent_message_chunk' ? acpContentText(update.content) : ''
+      turnText += text
+      // Structured observers see the event before the text observer sees its chunk,
+      // so a viewer opened from the text observer already holds that chunk.
+      const eventObserver = turnEventObserver
+      if (eventObserver !== undefined) {
+        try {
+          const event = acpTurnEvent(update, turnEventSeq + 1)
+          if (event !== undefined) {
+            turnEventSeq = event.seq
+            deliverEvent(eventObserver, event)
+          }
+        } catch { /* A mapping fault must not reach the SDK, which would log the raw message. */ }
       }
-      // Other updates (thoughts, tool calls, plans) are consumed but not
-      // surfaced — the connection returns only the final answer text.
+      if (text !== '' && turnTextObserver !== undefined) deliverText(turnTextObserver, text)
+      // The connection itself still returns only the answer text.
       return Promise.resolve()
     })
     .onRequest(methods.client.session.requestPermission, async ({ params }) => {
@@ -931,7 +1070,6 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
         onChoices = undefined
       }
     },
-    get currentTurnText() { return turnText },
     get settingsReport() { return settingsReport },
     get processSettled(): boolean {
       return processOutcome !== undefined || processFailure !== undefined
@@ -1019,7 +1157,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
         ...(typeof messageId === 'string' ? { messageId } : {}),
       }
     },
-    async prompt(blocks: readonly AcpContentBlock[], promptSignal: AbortSignal, onText?: TextSink, permissionResolver?: PermissionRequestResolver): Promise<AcpTurnResult> {
+    async prompt(blocks: readonly AcpContentBlock[], promptSignal: AbortSignal, onText?: TextSink, permissionResolver?: PermissionRequestResolver, onEvent?: TurnEventSink): Promise<AcpTurnResult> {
       if (activeTurn !== undefined && !activeTurn.settled) {
         throw new Error('acp-resume: a prompt is already in flight on this connection')
       }
@@ -1029,6 +1167,8 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
       latestPermission = undefined
       turnText = ''
       turnTextObserver = onText
+      turnEventObserver = onEvent
+      turnEventSeq = 0
       activePermissionResolver = permissionResolver
       activePermissionSignal = promptSignal
       acceptingUpdates = true
@@ -1046,6 +1186,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
       const settleTurn = (): void => {
         acceptingUpdates = false
         turnTextObserver = undefined
+        turnEventObserver = undefined
         activePermissionResolver = undefined
         activePermissionSignal = undefined
         if (turn !== undefined) {
