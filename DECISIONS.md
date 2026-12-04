@@ -1443,7 +1443,7 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 7. **思考块 Auto 规则修订**:由「正文到达才收(Zed Auto)」改为「下一块到达即收」——仅在 `live && index === blocks.length - 1`(在途且为时间线尾部)时自动展开;后续一旦到达工具、正文或新思考块,前一段即自动收起;手动点开/收起仍以用户为准,历史轮默认收起不变。
 
 
-## D59 停止在途轮工具 `acp_chat_stop`(2026-12-04,1.1.0)
+## D59 停止在途轮工具 `acp_chat_stop`(2026-12-04,随 1.0.1)
 
 问题:模型没有「只停这一轮」的工具。后台 send 可以用 `job_kill`,其余情况(同步 send、别的会话或工作流发起的轮)只能 `close`;steer 的说明与「不支持插话」报错也一直把模型指向 `job_kill` / `close`。
 
@@ -1452,7 +1452,7 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 决策:
 - **池 `stopTurn(chatId)`**:把 `release` 里内联的在途轮处理抽成私有 `cancelInFlight(chat)`(`session/cancel` + 至多 `disposeGraceMs` 等轮结算)。`stopTurn` 经 `close` 复用它,不先单独调一次再 `close`:agent 不理 cancel 时那样会把宽限等两遍才拆进程。有在途轮 → `close` → 返回 `{ stopped: true, stopReason: 'aborted' }`;无在途轮(从未发过、已结算、已释放、正在释放)→ `{ stopped: false }`,不抛错,也不碰空闲进程。注册表不动,下次 send 经 `session/load` 重连。未知 chat 仍抛错。
 - **重连窗口**:send 已受理、还在 `session/load`(尚无 prompt)时,stop 同样生效,与 close 打断窗口同一路径(`abortWindow`):该 send 以 `was released before the prompt started` 拒绝,返回 `stopped: true`。理由:此时回 `stopped: false`,窗口结束后这一轮照样开跑,模型会以为没东西可停。
-- **工具 `<prefix>stop`**:参数同 steer 去掉 `message`(`chatId`;`roles` 开启时可改用 `role`,二选一)。role 在本会话还没有 chat → `stopped: false`。`isConcurrencySafe` 为 false,与 close 一致(会释放进程)。说明文字定稿:"Stop a chat's running turn now. The agent may leave work half-done; the chat stays resumable (next send reconnects). For a running background job, job_kill does the same and also settles the job. Idempotent: a chat with no turn in flight returns `stopped: false`."
+- **工具 `<prefix>stop`**:参数同 steer 去掉 `message`(`chatId`;`roles` 开启时可改用 `role`,二选一)。role 在本会话还没有 chat → 工具错误 `role <role> has no chat in this session, so it has no turn to stop`,与 steer 一致(2026-12-04 lead 裁定:原先回 `stopped: false`,但首次派工还在建会话时角色尚未入花名册,那一轮照常开跑,`false` 会误导)。`isConcurrencySafe` 为 false,与 close 一致(会释放进程)。说明文字定稿:"Stop a chat's running turn now. The agent may leave work half-done; the chat stays resumable (next send reconnects). For a running background job, job_kill does the same; either way the job ends killed. Idempotent: a chat with no turn in flight returns `stopped: false`."(2026-12-04 lead 裁定改「also settles the job」:stop 同样让 job 结算为 killed,旧句让模型以为 stop 不收 job。)
 - **steer 指向 stop**:steer 说明的「立即停止」句与「不支持插话」报错都改为 `<prefix>stop`,不再出现 `job_kill` / `close`。jobs 版 send 说明里的 "Stop it with job_kill." 保留(对后台任务仍然成立)。
 - **D17 联动**:无新路径。轮本地结算 `aborted`,`runTurnAsJob` 按 D17 已有映射把 job 结算为 `killed`,detail 与 job_kill 相同(`the agent stopped before finishing…`,但没有 kill 原因)。
 
@@ -1469,6 +1469,6 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 - **结算**:新增 `TurnTimeline.settle(at)`,把仍未结束的思考以 `at` 结束;`pool.send` 在取记录快照前用该轮的 `settledAt` 调用它,所以停在思考上的轮(含 aborted / error)记录里的 `endedAt` 等于记录的 `at`。已结束的思考不被改动,重复调用无效果。
 - **落盘**:`turn-log` 的 `logBlock` 对思考块原样写出,两个字段随记录持久化;D59 之前写的记录读出来两字段为 `undefined`。在途帧里最后一个思考块只有 `startedAt`。
 
-渲染(待 1.0.1 合并后由 lead 接,本次未动 `turn-blocks.tsx`):`ThoughtView` 折叠态显示 `formatSettledDuration(endedAt - startedAt)`;任一字段缺失(老记录、在途未结束)时不显示时长。
+渲染(2026-12-04 收尾接线):`ThoughtView` 折叠态在一行预览之后显示 `formatSettledDuration(endedAt - startedAt)`(同工具卡的 `aside` / `duration` 样式,标 `data-thought-duration`);任一字段缺失(老记录、在途未结束)时不显示;展开后折叠行内容让位给正文,时长随之隐藏。1.0.1 的 `autoOpen = live && tail` 不变。
 
 测试:`turn-events.spec` +4(起止时刻、thought → tool → thought 两段独立区间且不建块的事件不结束思考、结算补 `endedAt` 且只补一次、全部时间取自注入时钟且不调 `Date.now`),既有两例思考块精确断言补上时间;`turn-log.spec` +1(落盘与老记录 `undefined`);`pool.spec` +1(停在思考上的轮 `endedAt` = 记录 `at`),D58 结构化用例的思考块期望补时间;`live-buffer.spec` / `connection-codex.spec` 各一处精确断言补时间。

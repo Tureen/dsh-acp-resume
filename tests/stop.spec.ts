@@ -4,7 +4,8 @@
  * `session/cancel`, local `aborted`, connection released) and keeps the
  * registry entry, so the next send reconnects through `session/load`; a chat
  * with nothing in flight answers `stopped: false` without throwing or touching
- * its process; role addressing follows steer; a job-backed turn's job ends
+ * its process; role addressing follows steer, so a role without a chat (not
+ * yet referenced, or still being set up) is an error; a job-backed turn's job ends
  * `killed`; a send still in its reconnect window is stopped too. The steer
  * description now points at stop instead of job_kill / close. Keyless; no model.
  *
@@ -192,19 +193,28 @@ describe('acp_chat_stop', () => {
     mkdirSync(join(root, '.agents'))
     writeFileSync(join(root, '.agents', 'acp-team.yml'), 'roles:\n  - name: reviewer\n')
     const hold = join(root, 'hold')
-    const { call, pool, tools } = mountTools({ MOCK_TEXT: 'ok', MOCK_PROMPT_HOLD: hold }, { roles: { workspaceDirFor: () => root } })
+    const newReady = join(root, 'new-ready')
+    const newGo = join(root, 'new-go')
+    const { call, pool, tools } = mountTools({ MOCK_TEXT: 'ok', MOCK_PROMPT_HOLD: hold, MOCK_NEWSESSION_READY: newReady, MOCK_NEWSESSION_GO: newGo },
+      { roles: { workspaceDirFor: () => root } })
     type Schema = { properties: Record<string, unknown>; required?: string[] }
     const schema = tools.get('acp_chat_stop')?.parameters as Schema
     expect(Object.keys(schema.properties).sort()).toEqual(['chatId', 'role'])
     expect(schema.required ?? []).not.toContain('chatId')
     expect(tools.get('acp_chat_stop')?.description).toContain('Pass role instead of chatId to stop the running turn of a workspace role')
 
-    // A role without a chat in this session has nothing to stop.
-    expect(await call('stop', { role: 'reviewer' })).toEqual({ text: 'role reviewer has no chat in this session; nothing was stopped', stopped: false })
+    // A role without a chat in this session is an error, as for steer, never a quiet `stopped: false`.
+    const noChat = 'role reviewer has no chat in this session, so it has no turn to stop'
+    await expect(call('stop', { role: 'reviewer' })).rejects.toThrow(noChat)
     await expect(call('stop', { chatId: 'c', role: 'reviewer' })).rejects.toThrow('pass either chatId or role, not both')
     await expect(call('stop', { role: 'reviewer' }, null)).rejects.toThrow(/role needs a calling DSH session/)
 
-    expect(await call('send', { role: 'reviewer', message: 'hi' })).toEqual({ text: 'ok' })
+    // While its first send is still setting the chat up, the role has no chat yet, and that turn will still run.
+    const provisioning = settle(call('send', { role: 'reviewer', message: 'hi' }))
+    await until(() => existsSync(newReady), 'the role chat to be setting up')
+    await expect(call('stop', { role: 'reviewer' })).rejects.toThrow(noChat)
+    writeFileSync(newGo, '')
+    expect(await provisioning).toEqual({ ok: true, value: { text: 'ok' } })
     const chatId = pool.resolveRole('reviewer', 'session-a') as string
     writeFileSync(hold, 'held')
     const sending = settle(call('send', { role: 'reviewer', message: 'long' }))
@@ -271,7 +281,7 @@ describe('acp_chat_stop', () => {
     expect(steer).not.toMatch(/job_kill|acp_chat_close/)
     expect(tools.get('acp_chat_stop')?.description).toBe(
       'Stop a chat\'s running turn now. The agent may leave work half-done; the chat stays resumable (next send reconnects). '
-      + 'For a running background job, job_kill does the same and also settles the job. '
+      + 'For a running background job, job_kill does the same; either way the job ends killed. '
       + 'Idempotent: a chat with no turn in flight returns `stopped: false`.',
     )
     const { chatId } = await call('start', { cwd: process.cwd() }) as { chatId: string }

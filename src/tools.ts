@@ -707,7 +707,7 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
   const stop = defineTool({
     name: `${toolPrefix}stop`,
     description: 'Stop a chat\'s running turn now. The agent may leave work half-done; the chat stays resumable '
-      + '(next send reconnects). For a running background job, job_kill does the same and also settles the job. '
+      + '(next send reconnects). For a running background job, job_kill does the same; either way the job ends killed. '
       + 'Idempotent: a chat with no turn in flight returns `stopped: false`.'
       + (roles === undefined ? '' : ' Pass role instead of chatId to stop the running turn of a workspace role in this session.'),
     parameters: stopParameters(toolPrefix, roles),
@@ -731,9 +731,8 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
       const chatId = target.kind === 'chat'
         ? target.chatId
         : pool.resolveRole(target.role, target.context.ownerSessionId, activeTeamIdFor(pool, target.context))
-      if (chatId === undefined) {
-        return { text: `role ${target.kind === 'role' ? target.role : ''} has no chat in this session; nothing was stopped`, stopped: false }
-      }
+      // As steer: a role without a chat may still be setting one up, and that turn will run, so "nothing stopped" would mislead.
+      if (chatId === undefined) throw new Error(`role ${target.kind === 'role' ? target.role : ''} has no chat in this session, so it has no turn to stop`)
       if (!pool.knows(chatId)) throw unknownChat(chatId)
       const result = await pool.stopTurn(chatId)
       if (!result.stopped) return { text: `chat ${chatId} has no turn in flight; nothing was stopped`, stopped: false }

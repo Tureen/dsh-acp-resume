@@ -2869,6 +2869,36 @@ describe('structured turn blocks (D58 Step 2)', () => {
     expect(history.container.textContent).not.toContain(zh.turnThinking)
   })
 
+  it('shows a thought\'s settled duration at the end of its folded row, never for a thought without both ends or while open (D59)', () => {
+    const timed = { kind: 'thought' as const, text: '先看看配置', startedAt: 1_000, endedAt: 4_200 }
+    const { container } = render(<TurnBlocks blocks={[
+      timed,
+      { kind: 'thought', text: '老记录的思考' },
+      { kind: 'thought', text: '只有开始', startedAt: 5_000 },
+      text('答'),
+    ]} t={t} />)
+    const [first, legacy, startOnly] = [...container.querySelectorAll('[data-block="thought"]')] as HTMLElement[]
+    expect(first!.querySelector('[data-thought-duration]')?.textContent).toBe(formatSettledDuration(t, 3_200))
+    // After the one-line preview, inside the row.
+    const row = rowOf(first!)
+    expect(row.querySelector('[data-thought-summary]')?.textContent).toBe('先看看配置')
+    expect(row.querySelector('[data-thought-summary] ~ * [data-thought-duration]')).not.toBeNull()
+    expect(legacy!.querySelector('[data-thought-duration]')).toBeNull()
+    expect(startOnly!.querySelector('[data-thought-duration]')).toBeNull()
+    // Open, the folded row content (preview and duration) gives way to the body.
+    fireEvent.click(row)
+    expect(first!.querySelector('[data-thought-body]')).not.toBeNull()
+    expect(first!.querySelector('[data-thought-duration]')).toBeNull()
+
+    // Live: the running tail thought has no end yet; an earlier, ended thought shows its duration.
+    const live = render(<TurnBlocks blocks={[timed, { kind: 'tool', toolCallId: 'c1', status: 'in_progress', startedAt: 4_200 },
+      { kind: 'thought', text: '还在想', startedAt: 4_500 }]} live t={t} />)
+    const [ended, running] = [...live.container.querySelectorAll('[data-block="thought"]')] as HTMLElement[]
+    expect(ended!.querySelector('[data-thought-duration]')?.textContent).toBe(formatSettledDuration(t, 3_200))
+    expect(running!.querySelector('[data-thought-body]')).not.toBeNull()
+    expect(running!.querySelector('[data-thought-duration]')).toBeNull()
+  })
+
   it('② a tool card folds to one line — kind icon, title, status, settled duration — and opens to its input in JsonTree', () => {
     const tool: ViewBlock = { kind: 'tool', toolCallId: 'call-123456789', status: 'completed', title: 'Read a.ts', toolKind: 'read', startedAt: 1_000, endedAt: 3_500, rawInput: { path: 'a.ts' }, rawOutput: { lines: 12 } }
     const { container } = render(<TurnBlocks blocks={[tool, { kind: 'tool', toolCallId: 'call-abcdefghij', status: 'failed', startedAt: 1 }]} t={t} />)

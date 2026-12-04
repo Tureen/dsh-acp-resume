@@ -448,18 +448,27 @@ function TextView({ text, part, streaming, t }: { readonly text: string; readonl
 /**
  * A thought. `autoOpen` is true only while this live thought is the timeline tail;
  * once the reader toggles, their choice stands. The body mounts only while open.
+ * The folded row ends with the thought's duration when both ends are recorded (D59).
  */
-function ThoughtView({ text, part, autoOpen, running, t }: {
+function ThoughtView({ text, part, autoOpen, running, duration, t }: {
   readonly text: string
   readonly part: 'head' | 'tail' | undefined
   readonly autoOpen: boolean
   readonly running: boolean
+  /** Settled duration text; absent for records before D59 and for a thought still running. */
+  readonly duration: string | undefined
   readonly t: PanelTranslate
 }): ReactNode {
   const [chosen, setChosen] = useState<boolean | undefined>(undefined)
   const open = chosen ?? autoOpen
   const toggle = useCallback(() => { setChosen(!open) }, [open])
   const summary = useMemo(() => open ? '' : cleanPreview(text, { maxLines: 1, maxChars: 80 }), [open, text])
+  const folded = summary === '' && duration === undefined ? undefined : (
+    <>
+      {summary === '' ? null : <span style={styles.summary} data-thought-summary="">{summary}</span>}
+      {duration === undefined ? null : <span style={styles.aside}><span style={styles.duration} data-thought-duration="">{duration}</span></span>}
+    </>
+  )
   return (
     <div data-block="thought" data-open={open || undefined}>
       <DisclosureRow
@@ -470,7 +479,7 @@ function ThoughtView({ text, part, autoOpen, running, t }: {
         expandOnRowClick
         running={running}
         onToggle={toggle}
-        collapsedContent={summary === '' ? undefined : <span style={styles.summary} data-thought-summary="">{summary}</span>}
+        collapsedContent={folded}
       />
       {open && (
         <div style={styles.thoughtBody} data-thought-body="">
@@ -481,6 +490,13 @@ function ThoughtView({ text, part, autoOpen, running, t }: {
       )}
     </div>
   )
+}
+
+/** A thought's settled duration (D59); `undefined` unless both `startedAt` and `endedAt` are recorded. */
+function thoughtDuration(block: Extract<ViewBlock, { kind: 'thought' }>, t: PanelTranslate): string | undefined {
+  const { startedAt, endedAt } = block
+  if (startedAt === undefined || endedAt === undefined || !Number.isFinite(startedAt) || !Number.isFinite(endedAt)) return undefined
+  return formatSettledDuration(t, endedAt - startedAt)
 }
 
 /** The expanded tool body: input, output items, and the raw output when there are none. */
@@ -596,7 +612,7 @@ export function TurnBlocks({ blocks, live = false, active = live, t }: {
           case 'thought':
             return (
               <ThoughtView key={`thought-${ordinals.thought++}`} text={block.text} part={keptPart(block.truncated)}
-                autoOpen={live && tail} running={live && active && tail} t={t} />
+                autoOpen={live && tail} running={live && active && tail} duration={thoughtDuration(block, t)} t={t} />
             )
           case 'content':
             return <div key={`content-${ordinals.content++}`} data-block="content" data-source={block.source}><ContentItem block={block.block} t={t} /></div>
