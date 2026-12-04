@@ -238,4 +238,56 @@ describe('TurnTimeline', () => {
     t.apply(ev({ kind: 'text', text: 'b' }))
     expect(before.blocks).toEqual([{ kind: 'text', text: 'a' }, { kind: 'tool', toolCallId: 't', status: 'pending', startedAt: 7 }])
   })
+
+  it('replaces plan whole on plan updates, handles plan_removed by planId, and isolates plan snapshots (D58 Step 4)', () => {
+    const t = new TurnTimeline()
+    t.apply(ev({ kind: 'plan', plan: { type: 'items', planId: 'p1', entries: [
+      { content: 'step 1', status: 'pending', priority: 'low' },
+      { content: 'step 2', status: 'in_progress', priority: 'high' },
+    ] } }))
+    const first = t.snapshot().plan
+    // Whole replacement: previous entries are replaced, never appended.
+    t.apply(ev({ kind: 'plan', plan: { type: 'items', planId: 'p1', entries: [
+      { content: 'step 3', status: 'completed', priority: 'medium' },
+    ] } }))
+    expect(first).toEqual({ type: 'items', planId: 'p1', entries: [
+      { content: 'step 1', status: 'pending', priority: 'low' },
+      { content: 'step 2', status: 'in_progress', priority: 'high' },
+    ] })
+    expect(t.snapshot().plan).toEqual({ type: 'items', planId: 'p1', entries: [
+      { content: 'step 3', status: 'completed', priority: 'medium' },
+    ] })
+    // Removing a different planId leaves the active plan intact.
+    expect(t.apply(ev({ kind: 'plan', plan: { type: 'removed', planId: 'other' } }))).toBe(false)
+    expect(t.snapshot().plan).toEqual({ type: 'items', planId: 'p1', entries: [
+      { content: 'step 3', status: 'completed', priority: 'medium' },
+    ] })
+    // Removing the matching planId marks it removed.
+    expect(t.apply(ev({ kind: 'plan', plan: { type: 'removed', planId: 'p1' } }))).toBe(true)
+    expect(t.snapshot().plan).toEqual({ type: 'removed', planId: 'p1' })
+  })
+
+  it('keeps only the latest raw usage without converting values, supports compaction replacement summary, and accepts info summary (D58 Step 4)', () => {
+    const t = new TurnTimeline()
+    t.apply(ev({ kind: 'usage', used: 1000, size: 8000, included: 800, remaining: 7000 }))
+    t.apply(ev({ kind: 'usage', used: 2500, size: 8000, remaining: 5500, cost: { amount: 0.03, currency: 'USD' } }))
+    // Compaction chunks stream then a final compaction_update summary replaces rather than doubles them.
+    t.apply(ev({ kind: 'compaction', compactionId: 'c1', status: 'in_progress' }))
+    t.apply(ev({ kind: 'compaction', compactionId: 'c1', text: '草稿' }))
+    t.apply(ev({ kind: 'compaction', compactionId: 'c1', status: 'completed', summary: '完整压缩摘要' }))
+    // info events with title/summary never pollute turn blocks.
+    expect(t.apply(ev({ kind: 'info', title: '新标题', summary: '会话摘要' }))).toBe(false)
+    expect(t.snapshot()).toEqual({
+      blocks: [{ kind: 'compaction', compactionId: 'c1', summary: '完整压缩摘要', status: 'completed' }],
+      truncated: false,
+      usage: { used: 2500, size: 8000, remaining: 5500, cost: { amount: 0.03, currency: 'USD' } },
+    })
+    // Wire mapping for compaction_update with summary emits replacement `summary`.
+    expect(map({
+      sessionUpdate: 'compaction_update', compactionId: 'c2', status: 'completed',
+      summary: [{ type: 'text', text: '最终摘要' }],
+    })).toEqual({
+      kind: 'compaction', seq: 1, compactionId: 'c2', status: 'completed', summary: '最终摘要',
+    })
+  })
 })

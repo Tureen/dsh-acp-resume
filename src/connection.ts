@@ -22,6 +22,7 @@ import {
   ndJsonStream,
   PROTOCOL_VERSION,
   RequestError,
+  type ClientCapabilities,
   type ContentBlock as AcpContentBlock,
   type SessionUpdate,
   type StopReason,
@@ -174,6 +175,10 @@ export interface AcpConnection {
   readonly steerMode?: AcpSteerMode
   /** Present only when the agent declared `session/delete` at handshake (D54); absent means not supported. */
   readonly remoteDelete?: 'supported'
+  /** Turn-feature capabilities reported by the agent at handshake (D58 Step 4). */
+  readonly agentCapabilities?: AcpAgentCapabilities
+  /** Latest session title reported by `session_info_update` on this connection (`null` = explicitly cleared, `undefined` = unreported; D58 Step 4). */
+  readonly sessionTitle?: string | null
   /**
    * Run one prompt turn to its terminal. Never rejects on a child-level
    * failure: a cancelled turn settles `aborted`, a remote failure settles
@@ -224,6 +229,27 @@ export type OpenAcpMode =
 export type AcpOpenMode = OpenAcpMode | { readonly mode: 'probe' }
 
 /**
+ * ACP client capabilities advertised at `initialize` (D58 Step 4).
+ * Verified against `@agentclientprotocol/sdk@1.4.0` `ClientCapabilities` and live `kiro-cli 3.8.2`:
+ * `plan: {}` opts in to `plan_update`/`plan_removed`, `session.compaction: {}` opts in to
+ * `compaction_update`/`compaction_summary_chunk`. `fs` and `terminal` stay unadvertised.
+ */
+export const ACP_CLIENT_CAPABILITIES: ClientCapabilities = {
+  plan: {},
+  session: { compaction: {} },
+}
+
+/**
+ * Turn-feature capabilities an agent optionally advertises at `initialize` (D58 Step 4).
+ * Neither field is standardized in ACP SDK 1.4.0 `AgentCapabilities` (agents gate updates on
+ * {@link ACP_CLIENT_CAPABILITIES} instead), so each flag is `true` only when explicitly advertised.
+ */
+export interface AcpAgentCapabilities {
+  readonly plan: boolean
+  readonly compaction: boolean
+}
+
+/**
  * Session-management capabilities an agent declared at handshake (D54). Both are optional:
  * an agent without `delete` (agy, older kiro-cli) simply reports none.
  */
@@ -239,6 +265,7 @@ export interface AcpSessionManagement {
  */
 export interface AcpAdminConnection {
   readonly capabilities: AcpSessionManagement
+  readonly agentCapabilities?: AcpAgentCapabilities
   listSessions(cwd: string, cursor?: string): Promise<{ readonly sessions: readonly { readonly sessionId: string }[]; readonly nextCursor?: string }>
   deleteSession(sessionId: string): Promise<void>
   dispose(): Promise<void>
@@ -248,10 +275,23 @@ export interface AcpAdminConnection {
 interface ListedSession { readonly sessionId?: unknown }
 
 const hasOwn = (value: unknown, key: string): boolean => typeof value === 'object' && value !== null && key in value
+const isCapabilityAdvertised = (container: unknown, key: string): boolean => {
+  if (!hasOwn(container, key)) return false
+  const value: unknown = Reflect.get(container as object, key)
+  return value !== undefined && value !== null && value !== false
+}
 const readSessionManagement = (init: unknown): AcpSessionManagement => {
-  const caps = Reflect.get(init as object, 'agentCapabilities')
-  const session = Reflect.get(caps as object, 'sessionCapabilities')
+  const caps = typeof init === 'object' && init !== null ? Reflect.get(init, 'agentCapabilities') : undefined
+  const session = typeof caps === 'object' && caps !== null ? Reflect.get(caps, 'sessionCapabilities') : undefined
   return { list: hasOwn(session, 'list'), delete: hasOwn(session, 'delete') }
+}
+const readAgentCapabilities = (init: unknown): AcpAgentCapabilities => {
+  const caps = typeof init === 'object' && init !== null ? Reflect.get(init, 'agentCapabilities') : undefined
+  const session = typeof caps === 'object' && caps !== null ? Reflect.get(caps, 'sessionCapabilities') : undefined
+  return {
+    plan: isCapabilityAdvertised(caps, 'plan'),
+    compaction: isCapabilityAdvertised(session, 'compaction'),
+  }
 }
 
 /** Update kinds whose ACP `content` is ONE block; vendors that send an array of blocks get one message per block. */
@@ -326,8 +366,12 @@ function toolLocations(items: readonly AcpToolCallLocation[]): ToolLocation[] {
   return items.map(item => ({ path: item.path, ...(typeof item.line === 'number' ? { line: item.line } : {}) }))
 }
 
-function planEntries(entries: readonly { content: string; status: PlanEntry['status']; priority?: PlanEntry['priority'] }[]): PlanEntry[] {
-  return entries.map(entry => ({ content: entry.content, status: entry.status, ...(entry.priority === undefined ? {} : { priority: entry.priority }) }))
+function planEntries(entries: readonly { content: string; status?: PlanEntry['status']; priority?: PlanEntry['priority'] }[]): PlanEntry[] {
+  return entries.map(entry => ({
+    content: entry.content,
+    ...(entry.status === undefined ? {} : { status: entry.status }),
+    ...(entry.priority === undefined ? {} : { priority: entry.priority }),
+  }))
 }
 
 /**
@@ -388,10 +432,11 @@ export function acpTurnEvent(update: SessionUpdate, seq: number): TurnEvent | un
       ...(update.cost == null ? {} : { cost: { amount: update.cost.amount, currency: update.cost.currency } }),
     }
     case 'compaction_update': {
-      const summary = (update.summary ?? []).map(acpContentText).join('')
+      const hasSummary = update.summary !== undefined
+      const summary = update.summary == null ? '' : update.summary.map(acpContentText).join('')
       return {
         kind: 'compaction', seq, compactionId: update.compactionId, status: update.status,
-        ...(summary === '' ? {} : { text: summary }),
+        ...(hasSummary ? { summary } : {}),
         ...(typeof update.error === 'string' ? { error: update.error } : {}),
       }
     }
@@ -783,6 +828,8 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
   let activePermissionSignal: AbortSignal | undefined
   let remoteSessionId: string | undefined
   let remoteDelete: 'supported' | undefined
+  let agentCapabilities: AcpAgentCapabilities | undefined
+  let sessionTitle: string | null | undefined
   let settingsReport: AcpConnection['settingsReport']
   let sessionChoices: SessionChoices | undefined
   let onChoices: (() => void) | undefined
@@ -792,10 +839,21 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
     const settings = readAcpSettings(reply)
     if (settings !== undefined) settingsReport = { ...settings, at: Date.now() }
   }
+  const observeSessionInfo = (update: Extract<SessionUpdate, { sessionUpdate: 'session_info_update' }>): void => {
+    if (update.title === null) {
+      sessionTitle = null
+    } else if (typeof update.title === 'string') {
+      const trimmed = update.title.trim()
+      if (trimmed !== '') sessionTitle = trimmed
+    }
+  }
   const clientApp = createAcpClientApp({ name: 'dsh-acp-resume' })
     .onNotification(methods.client.session.update, ({ params }) => {
       const update = params.update
-      if (update.sessionUpdate === 'config_option_update' && params.sessionId === remoteSessionId) observeSettings(update)
+      if (params.sessionId === remoteSessionId) {
+        if (update.sessionUpdate === 'config_option_update') observeSettings(update)
+        else if (update.sessionUpdate === 'session_info_update') observeSessionInfo(update)
+      }
       if (!acceptingUpdates) return Promise.resolve()
       const text = update.sessionUpdate === 'agent_message_chunk' ? acpContentText(update.content) : ''
       turnText += text
@@ -880,9 +938,10 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
       (async (): Promise<void> => {
         const init = await agent.request(methods.agent.initialize, {
           protocolVersion: PROTOCOL_VERSION,
-          clientCapabilities: {},
+          clientCapabilities: ACP_CLIENT_CAPABILITIES,
         })
         remoteDelete = readSessionManagement(init).delete ? 'supported' : undefined
+        agentCapabilities = readAgentCapabilities(init)
         if (open.mode === 'probe') {
           remoteSessionId = ''
           return
@@ -1035,6 +1094,8 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
     remoteSessionId: sessionId,
     ...(spec.steerMode === undefined ? {} : { steerMode: spec.steerMode }),
     ...(remoteDelete === undefined ? {} : { remoteDelete }),
+    ...(agentCapabilities === undefined ? {} : { agentCapabilities }),
+    get sessionTitle() { return sessionTitle },
     get sessionChoices() { return sessionChoices },
     async setSelection(field, value) {
       const previous = sessionChoices
@@ -1336,10 +1397,15 @@ export async function openAcpAdmin(spec: AcpSessionSpec, signal?: AbortSignal): 
   const onAbort = (): void => { void dispose() }
   signal?.addEventListener('abort', onAbort, { once: true })
   try {
-    const init = await agent.request(methods.agent.initialize, { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
+    const init = await agent.request(methods.agent.initialize, {
+      protocolVersion: PROTOCOL_VERSION,
+      clientCapabilities: ACP_CLIENT_CAPABILITIES,
+    })
     const capabilities = readSessionManagement(init)
+    const agentCapabilities = readAgentCapabilities(init)
     return {
       capabilities,
+      agentCapabilities,
       async listSessions(cwd: string, cursor?: string) {
         if (!capabilities.list) throw new Error('acp-resume: this backend does not support session/list')
         const reply = await agent.request(methods.agent.session.list, { cwd, ...(cursor === undefined ? {} : { cursor }) }) as { sessions?: unknown; nextCursor?: unknown }

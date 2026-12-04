@@ -109,7 +109,7 @@ export interface PooledChatInfo {
   readonly cwd: string
   /** Caller-chosen display label, when one was given at start. */
   readonly label?: string
-  /** First completed turn's message, trimmed and cut to 40 characters; absent until one exists. */
+  /** Agent-reported session title (memory-only, D58 Step 4), else first completed turn's message (trimmed, 40 chars); absent until one exists. */
   readonly title?: string
   /** Completed turns so far; absent until the first one (registries written before turn counting omit it). */
   readonly turnCount?: number
@@ -569,6 +569,8 @@ export class AcpSessionPool {
   private readonly reconnectOverrides = new Map<string, { readonly model?: string; readonly effort?: string }>()
   /** Session-scoped active team choice; memory only, never persisted (D57). */
   private readonly activeTeams = new Map<string, string>()
+  /** Latest session title reported by `session_info_update` per chat; memory only, never persisted (D58 Step 4). */
+  private readonly sessionTitles = new Map<string, string>()
   /** Deduplicates repeated team-config warnings per `(path, error)` across calls (D57). */
   private readonly teamWarnDeduper = new TeamConfigWarnDeduper()
   private disposed = false
@@ -589,12 +591,13 @@ export class AcpSessionPool {
   listChats(): readonly PooledChatInfo[] {
     return this.registry.all().map(e => {
       const backend = this.backendName(e)
+      const title = this.titleFor(e.chatId, e)
       return this.withAttention(e.chatId, {
         chatId: e.chatId,
         remoteSessionId: e.remoteSessionId,
         cwd: e.cwd,
         ...(typeof e.label === 'string' && e.label !== '' ? { label: e.label } : {}),
-        ...(typeof e.title === 'string' && e.title !== '' ? { title: e.title } : {}),
+        ...(title === undefined ? {} : { title }),
         ...(typeof e.turnCount === 'number' ? { turnCount: e.turnCount } : {}),
         ...(typeof e.ownerSessionId === 'string' && e.ownerSessionId !== '' ? { ownerSessionId: e.ownerSessionId } : {}),
         backend,
@@ -608,6 +611,25 @@ export class AcpSessionPool {
         ...(this.remoteDeleteFor(e.chatId, backend) === undefined ? {} : { remoteDelete: 'supported' as const }),
       })
     })
+  }
+
+  /** Memory-only session title projection (D58 Step 4): `session_info_update` title overrides first-turn `entry.title`; registry untouched. */
+  private titleFor(chatId: string, entry: RegistryEntry): string | undefined {
+    const chat = this.live.get(chatId)
+    if (chat && !chat.closing && !chat.conn.processSettled) {
+      const liveTitle = chat.conn.sessionTitle
+      if (liveTitle === null) {
+        this.sessionTitles.delete(chatId)
+        return typeof entry.title === 'string' && entry.title !== '' ? entry.title : undefined
+      }
+      if (typeof liveTitle === 'string' && liveTitle !== '') {
+        this.sessionTitles.set(chatId, liveTitle)
+        return liveTitle
+      }
+    }
+    const remembered = this.sessionTitles.get(chatId)
+    if (remembered !== undefined && remembered !== '') return remembered
+    return typeof entry.title === 'string' && entry.title !== '' ? entry.title : undefined
   }
 
   private resolveSteerMode(backend: BackendSpec | undefined): AcpSteerMode | undefined {
@@ -976,6 +998,7 @@ export class AcpSessionPool {
             await this.disposeQuietly(opened.conn)
             throw error
           }
+          this.sessionTitles.delete(chatId)
           this.logEntry(chatId, {
             kind: 'event',
             event: opened.freshSessionReason === 'load-rejected' ? 'session-lost' : 'session-reset-after-errors',
@@ -1144,6 +1167,7 @@ export class AcpSessionPool {
     this.roster.removeChat(chatId)
     this.consecutiveErrorTurns.delete(chatId)
     this.reconnectOverrides.delete(chatId)
+    this.sessionTitles.delete(chatId)
     this.turnLog.remove(chatId)
     // D29: once a session has no chat left, its workflow log has nothing to point to.
     if (owner !== undefined && owner !== '' && !this.registry.all().some(e => e.ownerSessionId === owner)) this.workflowLog.remove(owner)
@@ -1577,6 +1601,7 @@ export class AcpSessionPool {
     this.reconnectOverrides.clear()
     this.backendChoicesCache.clear()
     this.activeTeams.clear()
+    this.sessionTitles.clear()
   }
 
   /** Abort an open window and wait for it to settle, at most {@link windowGraceMs}. */
@@ -1740,6 +1765,11 @@ export class AcpSessionPool {
 
   private async release(chatId: string, chat: LiveChat): Promise<void> {
     this.recordBackendChoices(chatId, chat.conn.sessionChoices)
+    if (chat.conn.sessionTitle === null) {
+      this.sessionTitles.delete(chatId)
+    } else if (typeof chat.conn.sessionTitle === 'string' && chat.conn.sessionTitle !== '') {
+      this.sessionTitles.set(chatId, chat.conn.sessionTitle)
+    }
     this.clearIdleTimer(chat)
     if (chat.busyPromise !== undefined) {
       chat.conn.notifyCancel()

@@ -2112,4 +2112,39 @@ describe('D47 team-view memory projection', () => {
     const rawRegistry = JSON.parse(afterBytes.toString('utf8')) as { sessions: Record<string, unknown>[] }
     for (const row of rawRegistry.sessions) expect(row).not.toHaveProperty('steer')
   })
+
+  it('projects session_info_update title onto PooledChatInfo.title in memory without altering registry.json (D58 Step 4)', async () => {
+    const dir = tempDir('acp-pool-title-')
+    const titleFile = join(dir, 'title.txt')
+    const { pool, registryPath } = makePool({ env: { MOCK_SESSION_TITLE_FILE: titleFile } })
+    const started = await pool.start(dir)
+
+    // Turn 1: no session_info_update yet -> first-turn message sets registry title.
+    await pool.send(started.chatId, 'first turn fallback message')
+    expect(pool.chatInfo(started.chatId)?.title).toBe('first turn fallback message')
+    const bytesAfterTurn1 = readFileSync(registryPath)
+
+    // Turn 2: agent sends session_info_update title -> overrides PooledChatInfo.title in memory only.
+    writeFileSync(titleFile, 'Agent Generated Title')
+    await pool.send(started.chatId, 'second turn')
+    expect(pool.chatInfo(started.chatId)?.title).toBe('Agent Generated Title')
+
+    // Registry persists only the original first-turn title (no sessionTitle field, no overwrite).
+    const rawAfterTurn2 = JSON.parse(readFileSync(registryPath, 'utf8')) as { sessions: Record<string, unknown>[] }
+    const row = rawAfterTurn2.sessions.find(s => s.chatId === started.chatId)
+    expect(row?.title).toBe('first turn fallback message')
+    expect(row).not.toHaveProperty('sessionTitle')
+    expect(bytesAfterTurn1.length).toBeGreaterThan(0)
+
+    // Releasing preserves the in-memory title without writing registry.json.
+    await pool.close(started.chatId)
+    const beforeReleaseList = readFileSync(registryPath)
+    expect(pool.chatInfo(started.chatId)?.title).toBe('Agent Generated Title')
+    expect(Buffer.compare(beforeReleaseList, readFileSync(registryPath))).toBe(0)
+
+    // Reconnecting and receiving `title: null` falls back to the first-turn title.
+    writeFileSync(titleFile, '__NULL__')
+    await pool.send(started.chatId, 'third turn')
+    expect(pool.chatInfo(started.chatId)?.title).toBe('first turn fallback message')
+  })
 })

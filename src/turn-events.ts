@@ -64,11 +64,17 @@ export interface ToolPatch {
   readonly locations?: readonly ToolLocation[] | null
 }
 
+/** A plan entry's execution state. */
+export type PlanEntryStatus = 'pending' | 'in_progress' | 'completed'
+
+/** A plan entry's priority hint. */
+export type PlanEntryPriority = 'high' | 'medium' | 'low'
+
 /** One step of an itemized plan. */
 export interface PlanEntry {
   readonly content: string
-  readonly status: 'pending' | 'in_progress' | 'completed'
-  readonly priority?: 'high' | 'medium' | 'low'
+  readonly status?: PlanEntryStatus
+  readonly priority?: PlanEntryPriority
 }
 
 /** The agent's plan as last reported; `removed` withdraws the plan with that id. */
@@ -78,10 +84,12 @@ export type TurnPlan =
   | { readonly type: 'file'; readonly planId: string; readonly uri: string }
   | { readonly type: 'removed'; readonly planId: string }
 
-/** Context-window usage as last reported. */
+/** Context-window usage as last reported (raw protocol numbers, never converted). */
 export interface TurnUsage {
   readonly used: number
   readonly size: number
+  readonly included?: number
+  readonly remaining?: number
   readonly cost?: { readonly amount: number; readonly currency: string }
 }
 
@@ -112,8 +120,8 @@ export type TurnEvent =
   | { readonly kind: 'tool_update'; readonly seq: number; readonly toolCallId: string; readonly patch: ToolPatch }
   | { readonly kind: 'plan'; readonly seq: number; readonly plan: TurnPlan }
   | ({ readonly kind: 'usage'; readonly seq: number } & TurnUsage)
-  | { readonly kind: 'compaction'; readonly seq: number; readonly compactionId: string; readonly text?: string; readonly status?: string; readonly error?: string }
-  | { readonly kind: 'info'; readonly seq: number; readonly title?: string; readonly updatedAt?: string }
+  | { readonly kind: 'compaction'; readonly seq: number; readonly compactionId: string; readonly summary?: string; readonly text?: string; readonly status?: string; readonly error?: string }
+  | { readonly kind: 'info'; readonly seq: number; readonly title?: string; readonly summary?: string; readonly updatedAt?: string }
 
 /** Receives a turn's events in arrival order; the pool passes its live chat object. */
 export type TurnEventSink = ((event: TurnEvent) => void) | { receiveEvent(event: TurnEvent): void }
@@ -277,10 +285,16 @@ export class TurnTimeline {
         return true
       case 'tool_call': return this.announceTool(event)
       case 'tool_update': return this.patchTool(event.toolCallId, event.patch)
-      case 'plan': this.plan = event.plan; return true
+      case 'plan': return this.applyPlan(event.plan)
       case 'usage': {
-        const { used, size, cost } = event
-        this.usage = { used, size, ...(cost === undefined ? {} : { cost }) }
+        const { used, size, included, remaining, cost } = event
+        this.usage = {
+          used,
+          size,
+          ...(included === undefined ? {} : { included }),
+          ...(remaining === undefined ? {} : { remaining }),
+          ...(cost === undefined ? {} : { cost: { ...cost } }),
+        }
         return true
       }
       case 'compaction': return this.applyCompaction(event)
@@ -388,6 +402,20 @@ export class TurnTimeline {
     return true
   }
 
+  private applyPlan(plan: TurnPlan): boolean {
+    if (plan.type === 'removed') {
+      if (this.plan !== undefined && this.plan.type !== 'removed' && this.plan.planId !== undefined && this.plan.planId !== plan.planId) {
+        return false
+      }
+      this.plan = { type: 'removed', planId: plan.planId }
+      return true
+    }
+    this.plan = plan.type === 'items'
+      ? { ...plan, entries: plan.entries.map(entry => ({ ...entry })) }
+      : { ...plan }
+    return true
+  }
+
   private applyCompaction(event: Extract<TurnEvent, { kind: 'compaction' }>): boolean {
     let block = this.compactions.get(event.compactionId)
     if (block === undefined) {
@@ -395,6 +423,7 @@ export class TurnTimeline {
       this.compactions.set(event.compactionId, block)
       this.blocks.push(block)
     }
+    if (event.summary !== undefined) block.summary = tail(event.summary, THOUGHT_BLOCK_MAX)
     if (event.text !== undefined) block.summary = tail(block.summary + event.text, THOUGHT_BLOCK_MAX)
     if (event.status !== undefined) block.status = event.status
     if (event.error !== undefined) block.error = event.error

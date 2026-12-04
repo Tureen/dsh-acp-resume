@@ -241,15 +241,29 @@ function makeAgent() {
   const LOAD_MISSING = process.env.MOCK_LOAD_MISSING === '1'
 
   return {
-    initialize(_params: InitializeRequest): Promise<InitializeResponse> {
+    initialize(params: InitializeRequest): Promise<InitializeResponse> {
       if (CRASH_ON_INITIALIZE || switchOn('MOCK_CRASH_ON_INITIALIZE_FILE')) process.exit(11)
+      if (process.env.MOCK_CLIENT_CAPABILITIES_FILE !== undefined) {
+        writeFileSync(process.env.MOCK_CLIENT_CAPABILITIES_FILE, JSON.stringify(params.clientCapabilities ?? null))
+      }
+      const extraCaps = process.env.MOCK_AGENT_CAPABILITIES === undefined
+        ? {}
+        : JSON.parse(process.env.MOCK_AGENT_CAPABILITIES) as Record<string, unknown>
+      const extraSessionCaps = typeof extraCaps.sessionCapabilities === 'object' && extraCaps.sessionCapabilities !== null
+        ? extraCaps.sessionCapabilities as Record<string, unknown>
+        : {}
       return Promise.resolve({
         protocolVersion: PROTOCOL_VERSION,
         agentCapabilities: {
           ...(NO_LOAD_CAPABILITY ? {} : { loadSession: true }),
           promptCapabilities: { image: false, audio: false, embeddedContext: false },
+          ...extraCaps,
           // D54: session management. `MOCK_NO_SESSION_DELETE=1` drops delete (agy-like).
-          sessionCapabilities: { list: {}, ...(process.env.MOCK_NO_SESSION_DELETE === '1' ? {} : { delete: {} }) },
+          sessionCapabilities: {
+            list: {},
+            ...(process.env.MOCK_NO_SESSION_DELETE === '1' ? {} : { delete: {} }),
+            ...extraSessionCaps,
+          },
         },
         authMethods: [],
       })
@@ -304,6 +318,15 @@ function makeAgent() {
             update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `replay:${prior}` } },
           })
         }
+      }
+      if (process.env.MOCK_LOAD_SESSION_TITLE !== undefined) {
+        await conn.notify(methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'session_info_update',
+            title: process.env.MOCK_LOAD_SESSION_TITLE === '__NULL__' ? null : process.env.MOCK_LOAD_SESSION_TITLE,
+          },
+        })
       }
       return {
         sessionId: params.sessionId,
@@ -446,6 +469,18 @@ function makeAgent() {
         await conn.notify(methods.client.session.update, {
           sessionId: params.sessionId,
           update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking…' } },
+        })
+      }
+      if (process.env.MOCK_SESSION_TITLE_FILE !== undefined && existsSync(process.env.MOCK_SESSION_TITLE_FILE)) {
+        const raw = readFileSync(process.env.MOCK_SESSION_TITLE_FILE, 'utf8').trim()
+        await conn.notify(methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: 'session_info_update', title: raw === '__NULL__' ? null : raw },
+        })
+      } else if (process.env.MOCK_SESSION_TITLE !== undefined) {
+        await conn.notify(methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: 'session_info_update', title: process.env.MOCK_SESSION_TITLE },
         })
       }
       const entry = sessions.get(params.sessionId)

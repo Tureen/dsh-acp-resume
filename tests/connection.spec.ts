@@ -19,7 +19,7 @@ import type { AcpContentBlock } from '@agentclientprotocol/sdk'
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
 import { Context } from '@deepseek-ai/cordis'
 import UserQuestionService from '@deepseek-ai/dsh-user-questions'
-import { AcpConnectionError, AcpSteerUnsupportedError, isLoadSessionMissing, normalizeInboundMessage, openAcpConnection, validateSessionUpdate, type AcpConnection, type AcpSessionSpec } from '../src/connection.ts'
+import { AcpConnectionError, AcpSteerUnsupportedError, isLoadSessionMissing, normalizeInboundMessage, openAcpAdmin, openAcpConnection, validateSessionUpdate, type AcpConnection, type AcpSessionSpec } from '../src/connection.ts'
 import { userQuestionPermissionResolver } from '../src/permission-request.ts'
 import { DEFAULT_DISPOSE_EOF_GRACE_MS, DEFAULT_DISPOSE_GRACE_MS } from '../src/run.ts'
 import { nodeSpawn } from './helpers/node-spawn.ts'
@@ -1024,5 +1024,57 @@ describe('D58 structured turn events (onEvent)', () => {
     } finally {
       consoleError.mockRestore()
     }
+  })
+})
+
+describe('D58 Step 4 capability handshake & session title', () => {
+  it('advertises plan and session.compaction clientCapabilities on both session and admin initialize, and attaches reported agentCapabilities', async () => {
+    const dir = tempDir('acp-caps-')
+    const capsFile = join(dir, 'client-caps.json')
+    const adminCapsFile = join(dir, 'admin-caps.json')
+    const { spec } = makeSpec({
+      MOCK_CLIENT_CAPABILITIES_FILE: capsFile,
+      MOCK_AGENT_CAPABILITIES: JSON.stringify({ plan: {}, sessionCapabilities: { compaction: {} } }),
+    })
+    const conn = await open(spec)
+    const sent = JSON.parse(readFileSync(capsFile, 'utf8')) as Record<string, unknown>
+    expect(sent.plan).toEqual({})
+    expect((sent.session as Record<string, unknown> | undefined)?.compaction).toEqual({})
+    expect(conn.agentCapabilities).toEqual({ plan: true, compaction: true })
+
+    // Default agent response without plan/compaction flags reports both false.
+    const { spec: plainSpec } = makeSpec({ MOCK_CLIENT_CAPABILITIES_FILE: adminCapsFile })
+    const admin = await openAcpAdmin(plainSpec, live())
+    try {
+      const adminSent = JSON.parse(readFileSync(adminCapsFile, 'utf8')) as Record<string, unknown>
+      expect(adminSent.plan).toEqual({})
+      expect((adminSent.session as Record<string, unknown> | undefined)?.compaction).toEqual({})
+      expect(admin.agentCapabilities).toEqual({ plan: false, compaction: false })
+    } finally {
+      await admin.dispose()
+    }
+  })
+
+  it('tracks session_info_update title both during a turn and outside a turn (loadSession), and clears on null', async () => {
+    const dir = tempDir('acp-title-')
+    const store = join(dir, 'sessions.json')
+    const titleFile = join(dir, 'title.txt')
+    writeFileSync(titleFile, '  Refactor auth  ')
+    const { spec } = makeSpec({ MOCK_SESSION_STORE: store, MOCK_SESSION_TITLE_FILE: titleFile })
+    const conn = await open(spec)
+    expect(conn.sessionTitle).toBeUndefined()
+    await conn.prompt(ask('first'), live())
+    expect(conn.sessionTitle).toBe('Refactor auth')
+    // Explicit null clears sessionTitle.
+    writeFileSync(titleFile, '__NULL__')
+    await conn.prompt(ask('second'), live())
+    expect(conn.sessionTitle).toBeNull()
+    const savedId = conn.remoteSessionId
+    await conn.dispose()
+
+    // Out-of-turn session_info_update (arriving during session/load, before any prompt) is still observed.
+    const { spec: loadSpec } = makeSpec({ MOCK_SESSION_STORE: store, MOCK_LOAD_SESSION_TITLE: 'Loaded title' })
+    const reloaded = await open(loadSpec, { mode: 'load', sessionId: savedId })
+    expect(reloaded.sessionTitle).toBe('Loaded title')
   })
 })
