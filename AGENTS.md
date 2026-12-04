@@ -62,6 +62,7 @@ src/
 locale/         en.json / zh.json:插件显示元数据(meta.title/description),经 exports 的 ./locale/*.json 暴露
 cordis.patch.yml bundle 层:插入 ACP 主插件和独立的 Dispatcher 声明行 `acp-dispatcher-settings`及全局文档发现行 acp-resume-skill-filesystem（D26/D37/D39）
 skills/acp-resume-docs/ D39:随包的中文使用文档，入口 + 七份任务参考 + 完整 profile 模板
+docs/RELEASE-POLICY.md 发版规则:门槛(能力/修复/性能,用户能说出变化)、一版一事、版本号、一天一版 24h 间隔、发前清单;发版是用户决定
 CHANGELOG.md   每版对使用者可见的变化(Keep a Changelog 风格,新→旧);0.7.10 起用户视角手写,更早版本机械倒推;随包分发
 icon.svg        插件图标,由 package.json 顶层 icon 字段声明;locale 与图标都须在 files 里
 docs/LESSONS.md 开发经验:按主题索引的坑与手法,链到证据;新踩的坑追加到对应章节并在年表加一行
@@ -105,7 +106,7 @@ pnpm build       # tsc -p tsconfig.json → lib/ 与 lib/types/
 pnpm test        # vitest run;pnpm 依赖预检失败时直接 ./node_modules/.bin/vitest run
 ```
 
-发布走 `scripts/release.mjs`(每个子命令一个门槛,红了就停,绝不重跑、不挪 tag):`token` → `preflight` → `ci` → `skipped` → `tag <ver>` → `npm <ver>` → `verify <ver>` → `index <ver>` → `releases <ver>`;也可用 `pnpm release:<step>`。**每版发布前 `CHANGELOG.md` 必须先有该版本的段**(加了/修了/改了,用户视角,不写提交号)——`releases` 步用它建 GitHub Release,缺段即红;GitHub Releases 是用户唯一能看到版本说明的地方(市场索引格式没有说明字段)。`verify` 用 `RELEASE_MARKERS` / `RELEASE_ABSENT`(JSON:`{"lib/x.js":"text"}`)声明本版必须包含 / 必须移除的标志。**判断性的部分与硬规矩见用户级 skill `release-dsh-plugin`**,不要凭记忆发版。
+发布走 `scripts/release.mjs`(每个子命令一个门槛,红了就停,绝不重跑、不挪 tag):`token` → `preflight` → `ci` → `skipped` → `tag <ver>` → `npm <ver>` → `verify <ver>` → `index <ver>` → `releases <ver>`;也可用 `pnpm release:<step>`。**每版发布前 `CHANGELOG.md` 必须先有该版本的段**(加了/修了/改了,用户视角,不写提交号)——`releases` 步用它建 GitHub Release,缺段即红;GitHub Releases 是用户唯一能看到版本说明的地方(市场索引格式没有说明字段)。`verify` 用 `RELEASE_MARKERS` / `RELEASE_ABSENT`(JSON:`{"lib/x.js":"text"}`)声明本版必须包含 / 必须移除的标志。**什么够格发一版、版本号怎么升、多久发一次——见 [docs/RELEASE-POLICY.md](docs/RELEASE-POLICY.md)**(用户裁定 2026-12-04);判断性部分见用户级 skill `release-dsh-plugin`。**发版是用户的决定**:lead 备齐 CHANGELOG 段 + 全套绿 + 真机验证后问用户,不自作主张。
 
 ### 期望测试基线
 
