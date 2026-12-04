@@ -2,13 +2,18 @@
  * Standalone turn-status widgets (D58 Step 4): `<PlanPanel>`, `<UsageBar>`, and
  * `<CompactionDivider>`. Kept independent from `turn-blocks.tsx` and
  * `ChatDetail.tsx` so they can be wired in cleanly after parallel branches merge.
+ * Plan entries keep the agent's order — it is the execution order; priority is
+ * only a tag (D58 review #9) — and a markdown plan renders as Markdown.
+ * {@link planVisible} / {@link usageVisible} say whether a widget would draw
+ * anything, so a caller never mounts an empty frame around it.
  * Every status dot is wrapped in `data-dot-still` (D56 `animation: none`) and no
  * control defines CSS transitions or animations (D55).
  * @module dsh-acp-resume/client/turn-status
  */
 
 import { useState, type CSSProperties, type ReactNode } from 'react'
-import type { PlanEntry, PlanEntryPriority, PlanEntryStatus, TurnPlan, TurnUsage } from '../turn-events.ts'
+import type { PlanEntryPriority, PlanEntryStatus, TurnPlan, TurnUsage } from '../turn-events.ts'
+import { DetailMarkdown } from './detail-markdown.tsx'
 import type { PanelTranslate } from './locales.ts'
 import {
   CARD_BORDER,
@@ -42,19 +47,17 @@ export interface CompactionDividerProps {
   readonly t: PanelTranslate
 }
 
-const PRIORITY_RANK: Readonly<Record<PlanEntryPriority, number>> = {
-  high: 0,
-  medium: 1,
-  low: 2,
+/** Whether {@link PlanPanel} would draw anything for this plan (absent, removed and empty plans draw nothing). */
+export function planVisible(plan: TurnPlan | undefined): plan is Exclude<TurnPlan, { type: 'removed' }> {
+  if (plan === undefined || plan.type === 'removed') return false
+  if (plan.type === 'markdown') return plan.content.trim() !== ''
+  if (plan.type === 'file') return plan.uri.trim() !== ''
+  return plan.entries.length > 0
 }
 
-/** Stable sort of plan entries by priority (`high` → `medium` → `low` → unset). */
-export function sortPlanEntries(entries: readonly PlanEntry[]): PlanEntry[] {
-  return [...entries].sort((a, b) => {
-    const ra = a.priority === undefined ? 3 : PRIORITY_RANK[a.priority]
-    const rb = b.priority === undefined ? 3 : PRIORITY_RANK[b.priority]
-    return ra - rb
-  })
+/** Whether {@link UsageBar} would draw anything (finite numbers and a positive window). */
+export function usageVisible(usage: TurnUsage | undefined): usage is TurnUsage {
+  return usage !== undefined && Number.isFinite(usage.used) && Number.isFinite(usage.size) && usage.size > 0
 }
 
 /** Map a plan entry status to an official {@link StateDot} state. */
@@ -136,13 +139,9 @@ const styles = {
     textDecoration: 'line-through',
   },
   planMarkdown: {
-    margin: 0,
     fontSize: 12,
-    lineHeight: 1.5,
-    whiteSpace: 'pre-wrap',
-    wordBreak: 'break-word',
+    minWidth: 0,
     color: 'var(--dsw-alias-label-primary)',
-    fontFamily: 'inherit',
   },
   planFile: {
     fontSize: 12,
@@ -238,25 +237,23 @@ const styles = {
 } satisfies Record<string, CSSProperties>
 
 /**
- * Agent plan checklist (or markdown/file plan). Entries are sorted stably by
- * `priority` and rendered with static official {@link StateDot} indicators.
- * Renders nothing when absent, removed, or empty.
+ * Agent plan checklist (or markdown/file plan), in the agent's order with
+ * static official {@link StateDot} indicators and a priority tag.
+ * Renders nothing when {@link planVisible} says so.
  */
 export function PlanPanel({ plan, t }: PlanPanelProps): ReactNode {
-  if (plan === undefined || plan.type === 'removed') return null
+  if (!planVisible(plan)) return null
   if (plan.type === 'markdown') {
-    if (plan.content.trim() === '') return null
     return (
       <section data-turn-plan="" data-plan-type="markdown" style={styles.planCard}>
         <div style={styles.planHeader}>
           <h4 style={styles.planTitle}>{t('turnPlanHeading')}</h4>
         </div>
-        <pre style={styles.planMarkdown}>{plan.content}</pre>
+        <div style={styles.planMarkdown} data-plan-markdown=""><DetailMarkdown text={plan.content} t={t} /></div>
       </section>
     )
   }
   if (plan.type === 'file') {
-    if (plan.uri.trim() === '') return null
     return (
       <section data-turn-plan="" data-plan-type="file" style={styles.planCard}>
         <div style={styles.planHeader}>
@@ -266,8 +263,7 @@ export function PlanPanel({ plan, t }: PlanPanelProps): ReactNode {
       </section>
     )
   }
-  if (plan.entries.length === 0) return null
-  const ordered = sortPlanEntries(plan.entries)
+  const ordered = plan.entries
   const completedCount = ordered.filter(entry => entry.status === 'completed').length
   return (
     <section data-turn-plan="" data-plan-type="items" style={styles.planCard}>
@@ -308,9 +304,7 @@ export function PlanPanel({ plan, t }: PlanPanelProps): ReactNode {
  * context-window pill with a static fill bar and explicit context label.
  */
 export function UsageBar({ usage, t }: UsageBarProps): ReactNode {
-  if (usage === undefined || !Number.isFinite(usage.used) || !Number.isFinite(usage.size) || usage.size <= 0) {
-    return null
-  }
+  if (!usageVisible(usage)) return null
   const used = Math.max(0, usage.used)
   const size = usage.size
   const usedPercent = Math.min(100, Math.max(0, Math.round((used / size) * 100)))

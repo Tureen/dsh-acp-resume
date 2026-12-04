@@ -160,6 +160,8 @@ export interface TurnItem {
   readonly failureKind?: FailureKind
   /** Structured blocks the full entry carries (D58); absent for older records, text-only turns, or older hosts. Load them with `loadEntry`. */
   readonly blockCount?: number
+  /** The full entry also carries a plan, a usage report, or a cut-blocks flag (D58 review #6); load it with `loadEntry`. Absent with older hosts. */
+  readonly hasMeta?: true
 }
 
 /** A reconnect event. Mirrors the host `EventSummary`. */

@@ -469,6 +469,35 @@ describe('AcpResumePanelService detail reads (D18)', () => {
     expect(panel.turn(chat.chatId, 1)).toMatchObject({ seq: 1, kind: 'turn', message: longMessage, output: longOutput })
   })
 
+  it('flags a text-only turn that carries usage with hasMeta, so the detail page fetches it (D58 review #6)', async () => {
+    const { pool } = makePool({ MOCK_TEXT: '纯文本', MOCK_RAW_SESSION_UPDATE: JSON.stringify([{ sessionUpdate: 'usage_update', used: 12, size: 100 }]) })
+    const { panel } = await mountPanel(pool)
+    const chat = await pool.start(process.cwd())
+    await pool.send(chat.chatId, 'q')
+    const [entry] = panel.turns(chat.chatId, 50).entries
+    expect(entry).toMatchObject({ kind: 'turn', output: '纯文本', hasMeta: true })
+    expect(entry).not.toHaveProperty('blockCount')
+    expect(panel.turn(chat.chatId, 1)).toMatchObject({ usage: { used: 12, size: 100 } })
+    // A turn with neither blocks nor meta carries no flag.
+    const plain = makePool({ MOCK_TEXT: '只有文字' })
+    const mounted = await mountPanel(plain.pool)
+    const other = await plain.pool.start(process.cwd())
+    await plain.pool.send(other.chatId, 'q')
+    expect(mounted.panel.turns(other.chatId, 50).entries[0]).not.toHaveProperty('hasMeta')
+  })
+
+  it('cuts an agent-reported session title to 40 characters in list() and turns(), like the first-turn title (D58 review #16)', async () => {
+    const long = `会话标题${'长'.repeat(60)}`
+    const { pool } = makePool({ MOCK_TEXT: '答', MOCK_RAW_SESSION_UPDATE: JSON.stringify([{ sessionUpdate: 'session_info_update', title: long }]) })
+    const { panel } = await mountPanel(pool)
+    const chat = await pool.start(process.cwd())
+    await pool.send(chat.chatId, 'q')
+    const expected = Array.from(long).slice(0, 40).join('')
+    expect(pool.chatInfo(chat.chatId)?.title).toBe(long)
+    expect(panel.list().find(row => row.chatId === chat.chatId)?.title).toBe(expected)
+    expect(panel.turns(chat.chatId, 50).chat.title).toBe(expected)
+  })
+
   it('counts a turn\'s structured blocks in turns() and returns the blocks only with turn() (D58)', async () => {
     const updates = [
       { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '先想' } },

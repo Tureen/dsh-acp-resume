@@ -15,8 +15,8 @@ import { panelActionError } from './chats-source.ts'
 import { PanelFeatureGate } from './PanelFeatureGate.tsx'
 import { parseChatAddress } from './chat-address.ts'
 import { ChatStateDot, chatDotState, LiveElapsed, shortChatId } from './ChatsPanel.tsx'
-import { TurnBlocks } from './turn-blocks.tsx'
-import { PlanPanel, UsageBar } from './turn-status.tsx'
+import { TurnBlocks, keptPart } from './turn-blocks.tsx'
+import { PlanPanel, UsageBar, planVisible, usageVisible } from './turn-status.tsx'
 import type { ChatDetailInjected, DetailSource, EventItem, FullEntry, PanelChat, RunningItem, TabInfoHook, TurnItem } from './face.ts'
 import type { PanelCopyKey, PanelTranslate } from './locales.ts'
 
@@ -39,6 +39,7 @@ const styles = {
   // Dedicated isolated scrollport below the header (mirrors official TextPreview `.body` + `isolation: isolate`).
   scrollBody: { flex: 1, minHeight: 0, overflowY: 'auto', isolation: 'isolate', display: 'flex', flexDirection: 'column', gap: 12, padding: '4px 16px 16px', boxSizing: 'border-box' },
   liveSection: { contain: 'layout paint' },
+  livePlan: { maxHeight: 160, overflowY: 'auto', marginBottom: 6 },
 
   error: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' },
   notice: { margin: 0, fontSize: 13, color: 'var(--dsw-alias-label-secondary)' },
@@ -163,8 +164,10 @@ function TurnRow({ item, now, open, full, onToggle, t }: TurnRowProps): ReactNod
   const replyCopy = useClipboardCopy(output)
   // Structured history (D58): present once the full entry arrived; older records keep the plain answer.
   const blocks = fullEntry?.blocks !== undefined && fullEntry.blocks.length > 0 ? fullEntry.blocks : undefined
-  // A record cut before the final-answer reservation may hold no text block; the answer then follows the timeline.
-  const answerInBlocks = blocks?.some(block => block.kind === 'text') === true
+  // The timeline stands in for the answer only when it ends on a whole text block; any other ending
+  // (a cut answer, a tool, an older record that lost its answer block) gets `output` after it (D58 review #8/#12).
+  const lastBlock = blocks?.at(-1)
+  const answerInBlocks = lastBlock?.kind === 'text' && keptPart(lastBlock.truncated) === undefined
   const truncated = question.clipped || answer.clipped || item.messageMore || item.outputMore
   const lines = (item as TurnItem & { outputLines?: number }).outputLines ?? (fullEntry || (!item.outputMore && !item.messageMore) ? countLines(output) : undefined)
   const toggle = (): void => { onToggle(item) }
@@ -191,17 +194,18 @@ function TurnRow({ item, now, open, full, onToggle, t }: TurnRowProps): ReactNod
             <div style={{ maxHeight: 160, overflowY: 'auto' }} data-full="message"><DetailMarkdown text={message} t={t} /></div>
           </div>
           <div style={styles.line}>{t('detailReply')} <Button variant="ghost" size="sm" disabled={item.outputMore && !fullEntry} onClick={replyCopy.onCopy}>{t(replyCopy.copied ? 'copiedText' : 'copyText')}</Button></div>
+          {/* Plan, usage and the cut flag belong to the record, with or without stored blocks (D58 review #6). */}
+          <PlanPanel plan={fullEntry?.plan} t={t} />
           {blocks === undefined
             ? <div data-full="output"><DetailMarkdown text={output || t('noAnswer')} t={t} /></div>
             : (
               <div data-full="blocks">
-                <PlanPanel plan={fullEntry?.plan} t={t} />
                 <TurnBlocks blocks={blocks} t={t} />
-                <UsageBar usage={fullEntry?.usage} t={t} />
-                {answerInBlocks ? null : <DetailMarkdown text={output || t('noAnswer')} t={t} />}
-                {fullEntry?.blocksTruncated === true && <p style={styles.aside} data-blocks-truncated="">{t('turnBlocksTruncated')}</p>}
+                {answerInBlocks ? null : <div data-full="output"><DetailMarkdown text={output || t('noAnswer')} t={t} /></div>}
               </div>
             )}
+          <UsageBar usage={fullEntry?.usage} t={t} />
+          {fullEntry?.blocksTruncated === true && <p style={styles.aside} data-blocks-truncated="">{t('turnBlocksTruncated')}</p>}
           {full?.status === 'loading' && <p style={styles.notice}>{t('loadingFull')}</p>}
           {full?.status === 'error' && <p role="alert" style={styles.error}>{t('fullFailed', { message: full.message })}</p>}
           {item.diagnostic !== undefined && <DisclosureRow icon={<IconChevronDownOutlineRegular size={12} />} expandable expandOnRowClick open={diagOpen}
@@ -226,7 +230,12 @@ function LiveViewport({ frame, settling, active, t }: { frame?: TextFrame; settl
   // Hosts older than D58 send only `text`: keep the plain-text view for them.
   const blocks = frame?.blocks
   const waiting = !settling && <TextShimmer active={active}>{t('liveWaiting')}</TextShimmer>
+  // Plan above and usage below the auto-following box (D58 review #7): inside it, the plan would scroll away
+  // as soon as text streams, and sticky inside a scroller is ruled out (D49). Each mounts only when it draws something.
+  const plan = blocks === undefined ? undefined : frame?.plan
+  const usage = blocks === undefined ? undefined : frame?.usage
   return <div style={{ position: 'relative' }}>
+    {planVisible(plan) && <div style={styles.livePlan} data-live-plan=""><PlanPanel plan={plan} t={t} /></div>}
     {blocks === undefined
       ? frame?.truncated && <p style={styles.aside}>{t('liveOutput')} · {t('liveTail')}</p>
       : frame?.blocksTruncated && <p style={styles.aside} data-blocks-truncated="">{t('turnBlocksTruncated')}</p>}
@@ -236,9 +245,10 @@ function LiveViewport({ frame, settling, active, t }: { frame?: TextFrame; settl
         setPaused(el.scrollHeight - el.scrollTop - el.clientHeight > 24)
       }}>
       {blocks !== undefined
-        ? blocks.length > 0 || frame?.plan !== undefined || frame?.usage !== undefined ? <><PlanPanel plan={frame?.plan} t={t} /><TurnBlocks blocks={blocks} live={!settling} active={active} t={t} /><UsageBar usage={frame?.usage} t={t} /></> : waiting
+        ? blocks.length > 0 ? <TurnBlocks blocks={blocks} live={!settling} active={active} t={t} /> : waiting
         : frame?.text ? <DetailMarkdown text={frame.text} streaming={!settling} t={t} /> : waiting}
     </div>
+    {usageVisible(usage) && <div data-live-usage=""><UsageBar usage={usage} t={t} /></div>}
     {paused && <Pill style={{ position: 'absolute', right: 8, bottom: 4 }} onClick={() => setPaused(false)}>{t('liveBottom')}</Pill>}
   </div>
 }
@@ -424,7 +434,7 @@ function ChatDetailView({ chatId, source, close, purge, closeTab, follow, tabSig
   const [viewed, setViewed] = useState<RunningItem>()
   const requested = useRef(new Set<number>())
   const loadFull = useCallback((item: TurnItem) => {
-    if (requested.current.has(item.seq) || (!item.messageMore && !item.outputMore && (item.blockCount ?? 0) === 0)) return
+    if (requested.current.has(item.seq) || (!item.messageMore && !item.outputMore && (item.blockCount ?? 0) === 0 && item.hasMeta !== true)) return
     requested.current.add(item.seq)
     setFulls(current => ({ ...current, [item.seq]: { status: 'loading' } }))
     source.loadEntry(item.seq).then(

@@ -9,7 +9,11 @@
  * `content` is empty (Zed's rule). Content items use the official
  * primitives (D58 Step 3): a diff is a `DiffBlock`, inline terminal output a
  * `TerminalBlock`, a live image a thumbnail that opens `ImageLightbox`, a text
- * resource a `CodeBlock`, a resource link a `PathLabel`; what cannot be shown
+ * resource a `CodeBlock` (a `text/x-diff` one in the official diff mode, rows
+ * verbatim — no parser of ours), a resource link a `PathLabel`; consecutive
+ * diffs of one file share a `DiffBlock`, which draws `⋯` between hunks. A
+ * settled view never claims a tool is still running: an unfinished call reads
+ * 「未结束」 and its terminal is not in the running state. What cannot be shown
  * gets a placeholder — logged images were never saved, so a `*-ref` only
  * states its size and loads nothing. Folded bodies are not mounted at all —
  * they are absent from the DOM, not hidden — so a long history costs one row
@@ -49,6 +53,7 @@ import {
   type TerminalBlockLabels,
 } from './panel-chrome.tsx'
 import { formatSettledDuration } from './panel-time.ts'
+import { CompactionDivider } from './turn-status.tsx'
 import type { PanelCopyKey, PanelTranslate } from './locales.ts'
 import type { ToolBlock, ToolContent, ToolKindName, ToolStatus, TurnBlock, TurnContentBlock } from '../turn-events.ts'
 import type { LoggedContentBlock } from '../turn-log.ts'
@@ -56,8 +61,6 @@ import type { LoggedContentBlock } from '../turn-log.ts'
 /** A content item as the viewer receives it: live (binary included) or logged (binary replaced by a reference). */
 export type ViewContent = TurnContentBlock | LoggedContentBlock
 /** A block as the viewer receives it. */
-import { CompactionDivider } from './turn-status.tsx'
-
 export type ViewBlock = TurnBlock<ViewContent>
 type ViewTool = ToolBlock<ViewContent>
 
@@ -75,6 +78,7 @@ const styles = {
   placeholder: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-label-tertiary)', overflowWrap: 'anywhere' },
   thumb: { display: 'block', padding: 0, border: '1px solid var(--dsw-alias-border-l2)', borderRadius: 6, background: 'transparent', cursor: 'zoom-in', maxWidth: '100%', alignSelf: 'flex-start' },
   thumbImage: { display: 'block', maxHeight: 160, maxWidth: '100%', borderRadius: 6 },
+  diffResource: { maxHeight: 360, overflow: 'auto', minWidth: 0 },
   raw: { margin: 0, maxHeight: 240, overflow: 'auto', padding: 6, borderRadius: 6, fontSize: 12, lineHeight: 1.45, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontFamily: 'var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)', background: 'var(--dsw-alias-card-fill)' },
 } satisfies Record<string, CSSProperties>
 
@@ -83,6 +87,22 @@ const STATUS: Readonly<Record<ToolStatus, { readonly key: PanelCopyKey; readonly
   in_progress: { key: 'turnToolRunning', tone: 'info' },
   completed: { key: 'turnToolCompleted', tone: 'success' },
   failed: { key: 'turnToolFailed', tone: 'danger' },
+}
+/** A settled turn's call that never reported an end (cancelled or failed turn): render-only, the record keeps its status (D18). */
+const UNFINISHED = { key: 'turnToolUnfinished', tone: 'neutral' } as const satisfies { readonly key: PanelCopyKey; readonly tone: TagTone }
+
+const unfinished = (status: ToolStatus): boolean => status === 'pending' || status === 'in_progress'
+
+/**
+ * Which part of a cut text block survived. The live timeline keeps the tail
+ * (`true` / `'tail'`: earlier text omitted); the log keeps the final answer's
+ * head (`'head'`: later text omitted). Read loosely so records from either
+ * writer render.
+ */
+export function keptPart(truncated: unknown): 'head' | 'tail' | undefined {
+  if (truncated === 'head') return 'head'
+  if (truncated === true || truncated === 'tail') return 'tail'
+  return undefined
 }
 
 /** The leading icon per tool kind (the official tool rows' glyphs, at their 14px size). */
@@ -159,37 +179,12 @@ function imageSource(mimeType: string, data: string): string | undefined {
   return `data:${mimeType};base64,${data}`
 }
 
-/**
- * Split a `diff --git a/x b/x` text into one {@link DiffHunk} per file, each with its own old/new text.
- * Codex's whole-turn diff arrives as one such text (D58 Step 5); the official DiffBlock renders hunks.
- * Lines without a `+`/`-`/space prefix (the `diff --git`, `index`, `+++`, `---` headers) are skipped.
- */
-export function parseUnifiedDiff(text: string): DiffHunk[] {
-  const hunks: DiffHunk[] = []
-  let path: string | undefined
-  let oldLines: string[] = []
-  let newLines: string[] = []
-  const flush = (): void => {
-    if (path !== undefined && (oldLines.length > 0 || newLines.length > 0)) {
-      hunks.push({ path, oldText: oldLines.length === 0 ? null : oldLines.join('\n') + '\n', newText: newLines.join('\n') + (newLines.length > 0 ? '\n' : '') })
-    }
-    oldLines = []
-    newLines = []
-  }
-  for (const line of text.split('\n')) {
-    const header = /^diff --git a\/(.+) b\/(.+)$/.exec(line)
-    if (header) { flush(); path = header[2]; continue }
-    if (path === undefined || line.startsWith('index ') || line.startsWith('@@') || line.startsWith('+++ ') || line.startsWith('--- ')) continue
-    if (line.startsWith('+')) newLines.push(line.slice(1))
-    else if (line.startsWith('-')) oldLines.push(line.slice(1))
-    else if (line.startsWith(' ')) { oldLines.push(line.slice(1)); newLines.push(line.slice(1)) }
-  }
-  flush()
-  return hunks
-}
+/** A unified-diff text resource (`text/x-diff`, `text/x-patch`). */
+const isDiffMime = (mimeType: string | undefined): boolean => mimeType !== undefined && /^text\/x-(?:diff|patch)$/i.test(mimeType)
 
-/** The language of a text resource: its path suffix, else a JSON MIME type. */
+/** The language of a text resource: `diff` for a unified diff, else its path suffix, else a JSON MIME type. */
 function resourceLanguage(uri: string, mimeType: string | undefined): string | undefined {
+  if (isDiffMime(mimeType)) return 'diff'
   const path = uri.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/[?#].*$/, '')
   return languageForPath(path) ?? (mimeType !== undefined && /json/i.test(mimeType) ? 'json' : undefined)
 }
@@ -224,7 +219,6 @@ function Placeholder({ kind, children }: { readonly kind: string; readonly child
 /** A content item through the official primitive for its type; a placeholder for what cannot be shown. */
 function ContentItem({ block, t }: { readonly block: ViewContent; readonly t: PanelTranslate }): ReactNode {
   const markdown = useMarkdownLabels(t)
-  const primitives = usePrimitiveLabels(t)
   switch (block.type) {
     case 'text': return <DetailMarkdown text={block.text} t={t} />
     case 'image': {
@@ -239,16 +233,14 @@ function ContentItem({ block, t }: { readonly block: ViewContent; readonly t: Pa
     case 'audio-ref': return <Placeholder kind={block.type}>{t('turnAudioUnsupported')}</Placeholder>
     case 'resource':
       if (block.text === undefined) return <Placeholder kind="resource-blob">{t('turnBinaryResource', { uri: block.uri })}</Placeholder>
-      // Codex's whole-turn diff (Step 5) is a unified `diff --git` text: show it as diffs, not as a code fence.
-      if (block.mimeType === 'text/x-diff') {
-        const hunks = parseUnifiedDiff(block.text)
-        if (hunks.length > 0) return <DiffBlock diffs={hunks} labels={primitives.diff} maxLines={DEFAULT_DIFF_MAX_LINES} />
-      }
       return (
         <div data-resource={block.uri}>
           <PathLabel path={block.uri.replace(/^file:\/\//, '')} />
-          <CodeBlock code={block.text} lang={resourceLanguage(block.uri, block.mimeType)} copyLabel={markdown.code.copyLabel}
-            copiedLabel={markdown.code.copiedLabel} toolbarLabels={markdown.code.toolbarLabels} />
+          {/* A unified diff keeps every row as written (headers, binary notes, renames): the official diff mode colors rows, it never drops one. */}
+          <div style={isDiffMime(block.mimeType) ? styles.diffResource : undefined}>
+            <CodeBlock code={block.text} lang={resourceLanguage(block.uri, block.mimeType)} copyLabel={markdown.code.copyLabel}
+              copiedLabel={markdown.code.copiedLabel} toolbarLabels={markdown.code.toolbarLabels} />
+          </div>
         </div>
       )
     case 'resource-ref': return <Placeholder kind="resource-ref">{t('turnResourceUnsaved', { uri: block.uri, size: byteSize(block.size) })}</Placeholder>
@@ -261,42 +253,80 @@ function ContentItem({ block, t }: { readonly block: ViewContent; readonly t: Pa
   }
 }
 
+/** A string field of a tool's `rawInput` / `rawOutput` object, when present. */
+function rawField(value: unknown, key: string): unknown {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? Reflect.get(value, key) : undefined
+}
+
 /** The command an execute call ran, from its `rawInput` (`command` as a string or an argv array). */
 function commandOf(block: ViewTool): string {
-  const input = block.rawInput
-  const command = typeof input === 'object' && input !== null ? Reflect.get(input, 'command') : undefined
+  const command = rawField(block.rawInput, 'command')
   if (typeof command === 'string') return command
   if (Array.isArray(command) && command.every(part => typeof part === 'string')) return command.join(' ')
   return block.title ?? ''
 }
 
-/** One item of a tool call's output. */
-function ToolContentItem({ item, block, t }: { readonly item: ToolContent<ViewContent>; readonly block: ViewTool; readonly t: PanelTranslate }): ReactNode {
+/** The working directory and settled exit code a call reported (`rawInput.cwd`, `rawOutput.exitCode`), for the terminal prompt and status pill. */
+function terminalFacts(block: ViewTool, inFlight: boolean): { cwd?: string; exitCode?: number } {
+  const cwd = rawField(block.rawInput, 'cwd')
+  const exitCode = rawField(block.rawOutput, 'exitCode') ?? rawField(block.rawOutput, 'exit_code')
+  return {
+    ...(typeof cwd === 'string' && cwd !== '' ? { cwd } : {}),
+    ...(!inFlight && typeof exitCode === 'number' && Number.isInteger(exitCode) ? { exitCode } : {}),
+  }
+}
+
+/** Notes for a cut text block: which side was omitted. */
+function OmittedNote({ part, t }: { readonly part: 'head' | 'tail' | undefined; readonly t: PanelTranslate }): ReactNode {
+  if (part === 'tail') return <p style={styles.note} data-head-omitted="">{t('turnHeadOmitted')}</p>
+  if (part === 'head') return <p style={styles.note} data-tail-omitted="">{t('turnTailOmitted')}</p>
+  return null
+}
+
+/** One non-diff item of a tool call's output. */
+function ToolContentItem({ item, block, inFlight, t }: {
+  readonly item: Exclude<ToolContent<ViewContent>, { type: 'diff' }>
+  readonly block: ViewTool
+  /** The call is still running in a live turn; a settled view never shows a running terminal. */
+  readonly inFlight: boolean
+  readonly t: PanelTranslate
+}): ReactNode {
   const labels = usePrimitiveLabels(t)
   switch (item.type) {
     case 'content': return <ContentItem block={item.block} t={t} />
-    case 'diff':
-      return (
-        <>
-          {block.truncated === true && <p style={styles.note} data-diff-truncated="">{t('turnDiffTruncated')}</p>}
-          <DiffBlock diffs={[{ path: item.path, oldText: item.oldText, newText: item.newText }]} labels={labels.diff} maxLines={DEFAULT_DIFF_MAX_LINES} />
-        </>
-      )
     case 'terminal':
       // ACP names a client-hosted terminal by id; this viewer hosts none, so only inline output can be shown.
       if (item.output === undefined) return <Placeholder kind="terminal">{t('turnRemoteTerminal', { id: item.terminalId })}</Placeholder>
       return (
-        <TerminalBlock command={commandOf(block)} output={item.output} running={block.status === 'pending' || block.status === 'in_progress'}
+        <TerminalBlock command={commandOf(block)} output={item.output} running={inFlight} {...terminalFacts(block, inFlight)}
           runStateDot={false} maxLines={DEFAULT_TERMINAL_MAX_LINES} labels={labels.terminal} />
       )
   }
 }
 
-function TextView({ text, truncated, streaming, t }: { readonly text: string; readonly truncated: boolean; readonly streaming: boolean; readonly t: PanelTranslate }): ReactNode {
+/** A tool's content in render order: consecutive diffs of the same path become one group (one DiffBlock, `⋯` between hunks). */
+type ContentGroup =
+  | { readonly kind: 'diff'; readonly index: number; readonly hunks: DiffHunk[] }
+  | { readonly kind: 'item'; readonly index: number; readonly item: Exclude<ToolContent<ViewContent>, { type: 'diff' }> }
+
+function groupContent(items: readonly ToolContent<ViewContent>[]): ContentGroup[] {
+  const groups: ContentGroup[] = []
+  items.forEach((item, index) => {
+    if (item.type !== 'diff') { groups.push({ kind: 'item', index, item }); return }
+    const hunk: DiffHunk = { path: item.path, oldText: item.oldText, newText: item.newText }
+    const last = groups.at(-1)
+    if (last?.kind === 'diff' && last.hunks[0]?.path === item.path) last.hunks.push(hunk)
+    else groups.push({ kind: 'diff', index, hunks: [hunk] })
+  })
+  return groups
+}
+
+function TextView({ text, part, streaming, t }: { readonly text: string; readonly part: 'head' | 'tail' | undefined; readonly streaming: boolean; readonly t: PanelTranslate }): ReactNode {
   return (
     <div data-block="text">
-      {truncated && <p style={styles.note} data-head-omitted="">{t('turnHeadOmitted')}</p>}
+      {part === 'tail' && <OmittedNote part={part} t={t} />}
       <DetailMarkdown text={text} streaming={streaming} t={t} />
+      {part === 'head' && <OmittedNote part={part} t={t} />}
     </div>
   )
 }
@@ -305,9 +335,9 @@ function TextView({ text, truncated, streaming, t }: { readonly text: string; re
  * A thought. `autoOpen` follows Zed's Auto rule; once the reader toggles, their choice stands.
  * The body mounts only while open.
  */
-function ThoughtView({ text, truncated, autoOpen, running, t }: {
+function ThoughtView({ text, part, autoOpen, running, t }: {
   readonly text: string
-  readonly truncated: boolean
+  readonly part: 'head' | 'tail' | undefined
   readonly autoOpen: boolean
   readonly running: boolean
   readonly t: PanelTranslate
@@ -330,8 +360,9 @@ function ThoughtView({ text, truncated, autoOpen, running, t }: {
       />
       {open && (
         <div style={styles.thoughtBody} data-thought-body="">
-          {truncated && <p style={styles.note} data-head-omitted="">{t('turnHeadOmitted')}</p>}
+          {part === 'tail' && <OmittedNote part={part} t={t} />}
           <DetailMarkdown text={text} streaming={running} t={t} />
+          {part === 'head' && <OmittedNote part={part} t={t} />}
         </div>
       )}
     </div>
@@ -339,18 +370,29 @@ function ThoughtView({ text, truncated, autoOpen, running, t }: {
 }
 
 /** The expanded tool body: input, output items, and the raw output when there are none. */
-function ToolBody({ block, showRawOutput, t }: { readonly block: ViewTool; readonly showRawOutput: boolean; readonly t: PanelTranslate }): ReactNode {
+function ToolBody({ block, showRawOutput, inFlight, t }: { readonly block: ViewTool; readonly showRawOutput: boolean; readonly inFlight: boolean; readonly t: PanelTranslate }): ReactNode {
   const labels = useJsonLabels(t)
+  const primitives = usePrimitiveLabels(t)
+  const groups = useMemo(() => groupContent(block.content ?? []), [block.content])
+  const firstDiff = groups.find(group => group.kind === 'diff')
   return (
     <div style={styles.toolBody} data-tool-body="">
-      {block.truncated === true && <p style={styles.note} data-tool-truncated="">{t('turnToolTruncated')}</p>}
+      {keptPart(block.truncated) !== undefined && <p style={styles.note} data-tool-truncated="">{t('turnToolTruncated')}</p>}
       {block.rawInput !== undefined && (
         <section style={styles.section} data-tool-input="">
           <p style={styles.label}>{t('turnToolInput')}</p>
           <RawValue value={block.rawInput} labels={labels} t={t} />
         </section>
       )}
-      {block.content?.map((item, index) => <div key={index} data-tool-content={item.type}><ToolContentItem item={item} block={block} t={t} /></div>)}
+      {groups.map(group => group.kind === 'diff'
+        ? (
+          <div key={group.index} data-tool-content="diff">
+            {/* One note per tool: a cut diff only shows the end of the file. */}
+            {keptPart(block.truncated) !== undefined && group === firstDiff && <p style={styles.note} data-diff-truncated="">{t('turnDiffTruncated')}</p>}
+            <DiffBlock diffs={group.hunks} labels={primitives.diff} maxLines={DEFAULT_DIFF_MAX_LINES} />
+          </div>
+        )
+        : <div key={group.index} data-tool-content={group.item.type}><ToolContentItem item={group.item} block={block} inFlight={inFlight} t={t} /></div>)}
       {showRawOutput && (
         <section style={styles.section} data-tool-output="">
           <p style={styles.label}>{t('turnToolOutput')}</p>
@@ -361,16 +403,22 @@ function ToolBody({ block, showRawOutput, t }: { readonly block: ViewTool; reado
   )
 }
 
-/** A tool call: one folded line by default; the body mounts only while open. */
-function ToolCard({ block, running, t }: { readonly block: ViewTool; readonly running: boolean; readonly t: PanelTranslate }): ReactNode {
+/**
+ * A tool call: one folded line by default; the body mounts only while open.
+ * `live` says the turn is still running; `active` that the live view is visible (shimmer only then).
+ */
+function ToolCard({ block, live, active, t }: { readonly block: ViewTool; readonly live: boolean; readonly active: boolean; readonly t: PanelTranslate }): ReactNode {
   const [open, setOpen] = useState(false)
   const toggle = useCallback(() => { setOpen(value => !value) }, [])
   const hasContent = (block.content?.length ?? 0) > 0
   // Zed: the raw output is only a fallback for a call that reported no content.
   const showRawOutput = !hasContent && block.rawOutput !== undefined
-  const expandable = block.rawInput !== undefined || hasContent || showRawOutput || block.truncated === true
+  const expandable = block.rawInput !== undefined || hasContent || showRawOutput || keptPart(block.truncated) !== undefined
   const shown = open && expandable
-  const status = STATUS[block.status] ?? STATUS.pending
+  const inFlight = live && unfinished(block.status)
+  const running = inFlight && active
+  // A settled turn's call that never reported an end is not "running" any more; the record keeps its status.
+  const status = !live && unfinished(block.status) ? UNFINISHED : STATUS[block.status] ?? STATUS.pending
   const duration = block.endedAt !== undefined && Number.isFinite(block.startedAt) ? formatSettledDuration(t, block.endedAt - block.startedAt) : undefined
   return (
     <div data-block="tool" data-tool-id={block.toolCallId} data-tool-status={block.status} data-open={shown || undefined}>
@@ -390,7 +438,7 @@ function ToolCard({ block, running, t }: { readonly block: ViewTool; readonly ru
           </span>
         )}
       />
-      {shown && <ToolBody block={block} showRawOutput={showRawOutput} t={t} />}
+      {shown && <ToolBody block={block} showRawOutput={showRawOutput} inFlight={inFlight} t={t} />}
     </div>
   )
 }
@@ -417,19 +465,18 @@ export function TurnBlocks({ blocks, live = false, active = live, t }: {
         const tail = index === blocks.length - 1
         switch (block.kind) {
           case 'text':
-            return <TextView key={`text-${ordinals.text++}`} text={block.text} truncated={block.truncated === true} streaming={live && tail} t={t} />
+            return <TextView key={`text-${ordinals.text++}`} text={block.text} part={keptPart(block.truncated)} streaming={live && tail} t={t} />
           case 'thought':
             return (
-              <ThoughtView key={`thought-${ordinals.thought++}`} text={block.text} truncated={block.truncated === true}
+              <ThoughtView key={`thought-${ordinals.thought++}`} text={block.text} part={keptPart(block.truncated)}
                 autoOpen={live && index > lastText} running={live && active && tail} t={t} />
             )
           case 'content':
             return <div key={`content-${ordinals.content++}`} data-block="content" data-source={block.source}><ContentItem block={block.block} t={t} /></div>
           case 'tool':
-            return <ToolCard key={`tool-${block.toolCallId}`} block={block} running={live && active && (block.status === 'pending' || block.status === 'in_progress')} t={t} />
-          // Compaction rows are Step 4.
+            return <ToolCard key={`tool-${block.toolCallId}`} block={block} live={live} active={active} t={t} />
           case 'compaction':
-            return <CompactionDivider summary={block.summary} status={block.status} error={block.error} t={t} />
+            return <CompactionDivider key={`compaction-${block.compactionId}`} summary={block.summary} status={block.status} error={block.error} t={t} />
         }
       })}
     </div>

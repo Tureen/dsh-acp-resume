@@ -27,7 +27,7 @@ import { FeaturesSource } from '../src/client/features-source.ts'
 import { BackendStatusSource } from '../src/client/backend-status-source.ts'
 import { ChatsPanel, formatDuration, relativeTime, resetChatsPanelViewState, shortChatId, type ChatsPanelProps } from '../src/client/ChatsPanel.tsx'
 import { formatHybridTime, formatSettledDuration, formatTurnTime, formatTurnTimeTitle } from '../src/client/panel-time.ts'
-import { TurnBlocks, parseUnifiedDiff, type ViewBlock } from '../src/client/turn-blocks.tsx'
+import { TurnBlocks, type ViewBlock } from '../src/client/turn-blocks.tsx'
 import { shortOwner } from '../src/client/panel-chrome.tsx'
 import { ChatsSource, IDLE_POLL_INTERVAL_MS, POLL_INTERVAL_MS, QUIET_POLLS_BEFORE_BACKOFF, type PanelRpc, type PanelRpcResult } from '../src/client/chats-source.ts'
 import { ChatDetail, ChatDetailTitle, cwdName, type ChatDetailProps } from '../src/client/ChatDetail.tsx'
@@ -69,8 +69,8 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({  Button: ({ children, 
   DEFAULT_TERMINAL_MAX_LINES: 16,
   DiffBlock: ({ diffs, maxLines }: { diffs: { path: string; oldText: string | null; newText: string }[]; maxLines?: number }) =>
     <div data-diff-block={diffs.map(d => d.path).join(',')} data-max-lines={maxLines}>{diffs.map(d => `${d.oldText ?? '∅'}→${d.newText}`).join('|')}</div>,
-  TerminalBlock: ({ command, output, running, runStateDot, maxLines }: { command: string; output?: string; running?: boolean; runStateDot?: boolean; maxLines?: number }) =>
-    <div data-terminal-block={command} data-running={String(running)} data-run-dot={String(runStateDot)} data-max-lines={maxLines}>{output}</div>,
+  TerminalBlock: ({ command, output, running, runStateDot, maxLines, cwd, exitCode }: { command: string; output?: string; running?: boolean; runStateDot?: boolean; maxLines?: number; cwd?: string; exitCode?: number | null }) =>
+    <div data-terminal-block={command} data-running={String(running)} data-run-dot={String(runStateDot)} data-max-lines={maxLines} data-cwd={cwd} data-exit-code={exitCode === undefined ? undefined : String(exitCode)}>{output}</div>,
   ImageLightbox: ({ src, labels, onClose }: { src: string; labels: { dialog: string; close: string }; onClose: () => void }) =>
     <div role="dialog" aria-label={labels.dialog} data-lightbox={src}><button type="button" onClick={onClose}>{labels.close}</button></div>,
   CodeBlock: ({ code, lang }: { code: string; lang?: string }) => <pre data-code-block={lang ?? ''}>{code}</pre>,
@@ -581,7 +581,7 @@ describe('ChatsPanel', () => {
 
     expect(name(cards[0] as HTMLElement)).toBe('审阅')
     expect(cards[0]?.querySelector('[data-preview]')?.textContent).toBe('记住暗号P')
-    expect((cards[0] as HTMLElement).getAttribute('title')).toBe('首轮:**记住暗号P**\n活跃 · 12 轮 · 3 分钟前\nowner test-ses')
+    expect((cards[0] as HTMLElement).getAttribute('title')).toBe('标题:**记住暗号P**\n活跃 · 12 轮 · 3 分钟前\nowner test-ses')
     expect(name(cards[1] as HTMLElement)).toBe('首轮问题')
     expect(name(cards[2] as HTMLElement)).toBe('chat-e5f6a7b8')
     expect((cards[2] as HTMLElement).getAttribute('title')).toBe('已释放(下次发送自动重连) · — 轮 · 2 小时前\nowner test-ses')
@@ -954,7 +954,7 @@ describe('ChatsPanel', () => {
     rerender(<ChatsPanel {...props(ready([chat({ title: '首轮标题', inFlight: { chatId: `chat-${UUID_A}`, message: '短指令', startedAt: NOW - 5_000 } })]))} />)
     expect(hint()).toBe('当前:短指令')
     rerender(<ChatsPanel {...props(ready([chat({ title: '首轮标题' })]))} />)
-    expect(hint()).toBe('首轮:首轮标题')
+    expect(hint()).toBe('标题:首轮标题')
   })
 
   it('offers "delete, including the remote session" only when the backend declared session/delete, and names the backend in the confirm (D54)', async () => {
@@ -2957,34 +2957,41 @@ describe('structured turn blocks (D58 Step 2)', () => {
     expect(box().textContent).toBe(zh.liveWaiting)
   })
 
-  it('⑤b renders the plan and usage of a live frame even before the first block, and folds them into the live box (D58 merge)', () => {
+  it('⑤b keeps waiting in the live box until a block arrives, with the plan above the box and usage below it (D58 review #7)', () => {
     const running = { kind: 'running', startedAt: NOW - 1200, message: '检查改动' } as const
     let push!: (frame: LiveFrame) => void
     const follow: FollowTurn = (_id, _start, listener) => { push = listener; return () => {} }
     const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [running] })), { followTurn: follow }).injected} />)
     fireEvent.click(screen.getByRole('button', { name: zh.runningExpand }))
     const box = (): HTMLElement => container.querySelector('[data-live-output]') as HTMLElement
-    // Plan arrives before any block: the box is not "waiting" — the plan is already there to read.
-    act(() => { push({ kind: 'snapshot', seq: 1, text: '', truncated: false, blocks: [], plan: { type: 'items', planId: 'p1', entries: [{ content: '读文件', priority: 'high', status: 'completed' }, { content: '改文件', priority: 'high', status: 'in_progress' }] } }) })
-    expect(box().textContent).not.toBe(zh.liveWaiting)
-    const entries = [...box().querySelectorAll('[data-plan-entry]')].map(el => el.textContent ?? '')
-    expect(entries[0]).toContain('读文件')
-    expect(entries[1]).toContain('改文件')
-    // Usage follows; both stay above the timeline once text begins.
-    act(() => { push({ kind: 'snapshot', seq: 2, text: '答', truncated: false, blocks: [text('答')], plan: { type: 'items', planId: 'p1', entries: [{ content: '读文件', priority: 'high', status: 'completed' }] }, usage: { used: 24529, size: 828400 } }) })
-    expect(box().querySelector('[data-usage-counts]')?.textContent).toContain('24,529')
+    const plan = { type: 'items', planId: 'p1', entries: [{ content: '读文件', priority: 'high', status: 'completed' }, { content: '改文件', priority: 'high', status: 'in_progress' }] } as const
+    // A plan before any block: the box still says it is waiting; the plan sits above the box, not in the auto-following scroller.
+    act(() => { push({ kind: 'snapshot', seq: 1, text: '', truncated: false, blocks: [], plan }) })
+    expect(box().textContent).toBe(zh.liveWaiting)
+    const planEl = container.querySelector('[data-live-plan] [data-turn-plan]') as HTMLElement
+    expect([...planEl.querySelectorAll('[data-plan-entry]')].map(el => el.textContent)).toEqual(['读文件高', '改文件高'])
+    expect(box().contains(planEl)).toBe(false)
+    // Text and usage: usage below the box, also outside it.
+    act(() => { push({ kind: 'snapshot', seq: 2, text: '答', truncated: false, blocks: [text('答')], plan, usage: { used: 24529, size: 828400 } }) })
     expect(box().querySelector('[data-block="text"]')).not.toBeNull()
-    // Order: plan, timeline, usage.
-    const order = ['data-plan-type', 'data-block', 'data-usage-counts'].map(attr => { const el = box().querySelector(`[${attr}]`) as HTMLElement; return el === null ? -1 : [...box().querySelectorAll('*')].indexOf(el) })
-    expect(order[0]!).toBeLessThan(order[1]!)
-    expect(order[1]!).toBeLessThan(order[2]!)
+    const usageEl = container.querySelector('[data-live-usage] [data-usage-counts]') as HTMLElement
+    expect(usageEl.textContent).toContain('24,529')
+    expect(box().contains(usageEl)).toBe(false)
+    const position = (el: Element): number => [...container.querySelectorAll('*')].indexOf(el)
+    expect(position(planEl)).toBeLessThan(position(box()))
+    expect(position(box())).toBeLessThan(position(usageEl))
+    // A removed plan and a zero-size window draw nothing — no empty frames — and the empty box keeps waiting.
+    act(() => { push({ kind: 'snapshot', seq: 3, text: '', truncated: false, blocks: [], plan: { type: 'removed', planId: 'p1' }, usage: { used: 1, size: 0 } }) })
+    expect(container.querySelector('[data-live-plan]')).toBeNull()
+    expect(container.querySelector('[data-live-usage]')).toBeNull()
+    expect(box().textContent).toBe(zh.liveWaiting)
   })
 })
 
 describe('structured turn content (D58 Step 3)', () => {
   const PNG = 'iVBORw0KGgo='
-  const openTool = (blocks: readonly ViewBlock[]): HTMLElement => {
-    const { container } = render(<TurnBlocks blocks={blocks} t={t} />)
+  const openTool = (blocks: readonly ViewBlock[], live = false): HTMLElement => {
+    const { container } = render(<TurnBlocks blocks={blocks} live={live} t={t} />)
     const card = container.querySelector('[data-block="tool"]') as HTMLElement
     fireEvent.click(within(card).getAllByRole('button')[0] as HTMLElement)
     return container
@@ -3004,7 +3011,7 @@ describe('structured turn content (D58 Step 3)', () => {
 
   it('② renders inline terminal output as the official TerminalBlock with the call\'s command, and a hosted-elsewhere terminal as a placeholder', () => {
     const container = openTool([{ kind: 'tool', toolCallId: 'x', status: 'in_progress', toolKind: 'execute', title: 'Run tests', startedAt: 1,
-      rawInput: { command: ['npm', 'test'] }, content: [{ type: 'terminal', terminalId: 'term-1', output: 'PASS 3 tests' }, { type: 'terminal', terminalId: 'term-2' }] }])
+      rawInput: { command: ['npm', 'test'] }, content: [{ type: 'terminal', terminalId: 'term-1', output: 'PASS 3 tests' }, { type: 'terminal', terminalId: 'term-2' }] }], true)
     const terminal = container.querySelector('[data-terminal-block]') as HTMLElement
     expect(terminal.getAttribute('data-terminal-block')).toBe('npm test')
     expect(terminal.textContent).toBe('PASS 3 tests')
@@ -3070,20 +3077,122 @@ describe('structured turn content (D58 Step 3)', () => {
     const compacted = render(<TurnBlocks blocks={[{ kind: 'compaction', compactionId: 'c1', summary: '前面的事说完了', status: 'completed' } as never]} t={t} />)
     expect(compacted.container.querySelector('[data-turn-compaction]')).not.toBeNull()
     compacted.unmount()
-    // Step 5's `turn/diff/updated` arrives as a text/x-diff resource holding one `diff --git` per file.
-    const unified = 'diff --git a/src/a.ts b/src/a.ts\nindex 1..2\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,2 @@\n-const a = 1\n+const a = 2\n context\ndiff --git a/src/b.ts b/src/b.ts\n--- /dev/null\n+++ b/src/b.ts\n@@ -0,0 +1,1 @@\n+export const b = 1\n'
-    const diffView = render(<TurnBlocks blocks={[{ kind: 'content', source: 'agent', block: { type: 'resource', uri: 'codex://turn-diff', mimeType: 'text/x-diff', text: unified } } as never]} t={t} />)
-    const diffBlocks = [...diffView.container.querySelectorAll('[data-diff-block]')] as HTMLElement[]
-    expect(diffBlocks.map(b => b.getAttribute('data-diff-block'))).toEqual(['src/a.ts,src/b.ts'])
-    // The mock renders each hunk as `${old ?? '∅'}→${new}`; context lines stay on both sides.
-    expect(diffBlocks[0]?.textContent).toContain('const a = 1\ncontext\n→const a = 2\ncontext\n')
-    expect(diffBlocks[0]?.textContent).toContain('∅→export const b = 1\n')
-    diffView.unmount()
-    // parseUnifiedDiff is the unit under the DiffBlock path: headers skipped, context on both sides, new file = null old.
-    expect(parseUnifiedDiff(unified)).toEqual([
-      { path: 'src/a.ts', oldText: 'const a = 1\ncontext\n', newText: 'const a = 2\ncontext\n' },
-      { path: 'src/b.ts', oldText: null, newText: 'export const b = 1\n' },
+    // A unified-diff resource renders in the official CodeBlock diff mode, every row verbatim (D58 review #1):
+    // the removed `-- note` line, the binary note and the quoted path all survive; no DiffBlock is reconstructed.
+    const unified = 'diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1,1 @@\n--- note\n select 1;\ndiff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\ndiff --git "a/\\344.md" "b/\\344.md"\n'
+    for (const mimeType of ['text/x-diff', 'text/x-patch']) {
+      const diffView = render(<TurnBlocks blocks={[{ kind: 'content', source: 'agent', block: { type: 'resource', uri: 'mem://patch', mimeType, text: unified } }]} t={t} />)
+      const code = diffView.container.querySelector('[data-code-block]') as HTMLElement
+      expect(code.getAttribute('data-code-block')).toBe('diff')
+      expect(code.textContent).toBe(unified)
+      expect(diffView.container.querySelector('[data-diff-block]')).toBeNull()
+      expect((code.parentElement as HTMLElement).style.maxHeight).toBe('360px')
+      diffView.unmount()
+    }
+  })
+})
+
+describe('three-review fixes, rendering (D58 line B)', () => {
+  const tool = (over: Record<string, unknown>) => ({ kind: 'tool' as const, toolCallId: 'x1', status: 'completed' as const, startedAt: 1_000, endedAt: 2_000, ...over }) as never
+  const openTool = (blocks: readonly ViewBlock[], live = false): HTMLElement => {
+    const { container } = render(<TurnBlocks blocks={blocks} live={live} t={t} />)
+    fireEvent.click(within(container.querySelector('[data-block="tool"]') as HTMLElement).getAllByRole('button')[0] as HTMLElement)
+    return container
+  }
+  const openTurn = async (entry: FullEntry, item: Partial<TurnItem>) => {
+    const loadEntry = vi.fn(async () => entry)
+    const source = { ...fakeSource(detailSnapshot({ entries: [turn(1, { output: entry.kind === 'turn' ? entry.output : '', ...item })] })), loadEntry }
+    const view = render(<ChatDetail {...detailProps(source).injected} />)
+    fireEvent.click(screen.getByRole('button', { name: zh.turnToggle.replace('{seq}', '1') }))
+    return { view, loadEntry, row: view.container.querySelector('li[data-seq="1"]') as HTMLElement }
+  }
+
+  it('B3 fetches a turn that carries only a plan or usage and shows them on the plain-answer path', async () => {
+    const entry: FullEntry = { seq: 1, kind: 'turn', message: '问题1', output: '纯文本答复',
+      plan: { type: 'items', entries: [{ content: '一步', status: 'completed' }] }, usage: { used: 10, size: 100 } }
+    const { loadEntry, row } = await openTurn(entry, { hasMeta: true })
+    expect(loadEntry).toHaveBeenCalledWith(1)
+    await vi.waitFor(() => expect(row.querySelector('[data-usage-counts]')).not.toBeNull())
+    expect(row.querySelector('[data-turn-plan] [data-plan-entry]')?.textContent).toBe('一步')
+    expect(row.querySelector('[data-full="output"]')?.textContent).toBe('纯文本答复')
+    expect(row.querySelector('[data-turn-blocks]')).toBeNull()
+    // hasMeta is part of the snapshot's content.
+    expect(detailSnapshotEqual(detailSnapshot({ entries: [turn(1)] }), detailSnapshot({ entries: [turn(1, { hasMeta: true })] }))).toBe(false)
+  })
+
+  it('B4 hides the plain answer only when the timeline ends on a whole text block', async () => {
+    const cases: [readonly unknown[], boolean][] = [
+      [[{ kind: 'thought', text: '想' }, { kind: 'text', text: '完整答复' }], false],
+      [[{ kind: 'text', text: '答复开头' , truncated: 'head' }], true],
+      [[{ kind: 'text', text: '过渡' }, { kind: 'tool', toolCallId: 't', status: 'completed', startedAt: 1, endedAt: 2 }], true],
+    ]
+    for (const [blocks, shown] of cases) {
+      const { view, row } = await openTurn({ seq: 1, kind: 'turn', message: 'q', output: '整轮答复', blocks: blocks as never }, { blockCount: blocks.length })
+      await vi.waitFor(() => expect(row.querySelector('[data-turn-blocks]')).not.toBeNull())
+      expect(row.querySelector('[data-full="blocks"] [data-full="output"]') !== null).toBe(shown)
+      view.unmount()
+    }
+  })
+
+  it('B4 names the omitted side of a cut text block: earlier text for a kept tail, later text for a kept head', () => {
+    const { container } = render(<TurnBlocks blocks={[{ kind: 'text', text: '尾部', truncated: true }, { kind: 'text', text: '开头', truncated: 'head' as never }]} t={t} />)
+    const [tail, head] = [...container.querySelectorAll('[data-block="text"]')] as HTMLElement[]
+    expect(tail!.querySelector('[data-head-omitted]')?.textContent).toBe(zh.turnHeadOmitted)
+    expect(tail!.querySelector('[data-tail-omitted]')).toBeNull()
+    expect(head!.querySelector('[data-tail-omitted]')?.textContent).toBe(zh.turnTailOmitted)
+    expect(head!.querySelector('[data-head-omitted]')).toBeNull()
+    // The note follows the kept head and precedes the kept tail.
+    expect(head!.lastElementChild?.hasAttribute('data-tail-omitted')).toBe(true)
+    expect(tail!.firstElementChild?.hasAttribute('data-head-omitted')).toBe(true)
+  })
+
+  it('B6 marks a settled turn\'s unfinished call 「未结束」 with a terminal not running; a live one stays running', () => {
+    const blocks = [tool({ status: 'in_progress', endedAt: undefined, toolKind: 'execute', rawInput: { command: 'sleep 9' }, content: [{ type: 'terminal', terminalId: 'x1', output: 'zz' }] })]
+    const history = openTool(blocks)
+    expect(history.querySelector('[data-tag]')?.textContent).toBe(zh.turnToolUnfinished)
+    expect(history.querySelector('[data-terminal-block]')?.getAttribute('data-running')).toBe('false')
+    cleanup()
+    const live = openTool(blocks, true)
+    expect(live.querySelector('[data-tag]')?.textContent).toBe(zh.turnToolRunning)
+    expect(live.querySelector('[data-terminal-block]')?.getAttribute('data-running')).toBe('true')
+    // The record itself is untouched: the block still says in_progress.
+    expect(live.querySelector('[data-block="tool"]')?.getAttribute('data-tool-status')).toBe('in_progress')
+  })
+
+  it('B7 renders compaction dividers with keys (no React key warning)', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    render(<TurnBlocks blocks={[
+      { kind: 'compaction', compactionId: 'c1', summary: '一', status: 'completed' },
+      { kind: 'compaction', compactionId: 'c2', summary: '二', status: 'completed' },
+    ]} t={t} />)
+    expect(error.mock.calls.some(call => String(call[0]).includes('unique "key"'))).toBe(false)
+    expect(document.querySelectorAll('[data-turn-compaction]')).toHaveLength(2)
+  })
+
+  it('B9 passes the call\'s cwd and settled exit code to the terminal, and no exit code while it runs', () => {
+    const settled = openTool([tool({ toolKind: 'execute', rawInput: { command: 'false', cwd: '/w' }, rawOutput: { exitCode: 2, durationMs: 5 },
+      content: [{ type: 'terminal', terminalId: 'x1', output: 'boom' }] })])
+    const terminal = settled.querySelector('[data-terminal-block]') as HTMLElement
+    expect([terminal.getAttribute('data-cwd'), terminal.getAttribute('data-exit-code')]).toEqual(['/w', '2'])
+    cleanup()
+    const running = openTool([tool({ status: 'in_progress', toolKind: 'execute', rawInput: { command: 'x', cwd: '/w' }, rawOutput: { exitCode: 0 },
+      content: [{ type: 'terminal', terminalId: 'x1', output: 'o' }] })], true)
+    expect(running.querySelector('[data-terminal-block]')?.hasAttribute('data-exit-code')).toBe(false)
+  })
+
+  it('B10 joins consecutive diffs of one file into a single DiffBlock, keeps other files apart, and notes a cut once per tool', () => {
+    const container = openTool([tool({ toolKind: 'edit', truncated: true, content: [
+      { type: 'diff', path: '/w/a.ts', oldText: 'a1', newText: 'A1' },
+      { type: 'diff', path: '/w/a.ts', oldText: 'a2', newText: 'A2' },
+      { type: 'diff', path: '/w/b.ts', oldText: null, newText: 'b' },
+      { type: 'diff', path: '/w/a.ts', oldText: 'a3', newText: 'A3' },
+    ] })])
+    const diffs = [...container.querySelectorAll('[data-diff-block]')] as HTMLElement[]
+    expect(diffs.map(d => [d.getAttribute('data-diff-block'), d.textContent])).toEqual([
+      ['/w/a.ts,/w/a.ts', 'a1→A1|a2→A2'], ['/w/b.ts', '∅→b'], ['/w/a.ts', 'a3→A3'],
     ])
+    expect(container.querySelectorAll('[data-diff-truncated]')).toHaveLength(1)
+    expect(container.querySelector('[data-diff-truncated]')?.nextElementSibling).toBe(diffs[0])
   })
 })
 

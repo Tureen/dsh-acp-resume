@@ -73,6 +73,11 @@ export interface TurnSummary {
    * with `turn(chatId, seq)`, so the polled list stays small.
    */
   readonly blockCount?: number
+  /**
+   * The full entry carries a plan, a usage report, or `blocksTruncated` (D58 review #6): text-only
+   * turns store no blocks, so without this flag their plan and usage would never be fetched.
+   */
+  readonly hasMeta?: true
 }
 
 /** A reconnect event as the detail list shows it. */
@@ -133,6 +138,16 @@ function preview(text: string): { text: string; more: boolean } {
     : { text: trimmed, more: false }
 }
 
+/** Characters of a chat title the panel shows: the registry's first-turn title cap, applied to agent-reported titles too (D58 review #16). */
+export const PANEL_TITLE_MAX_CHARS = 40
+
+/** The row with its title cut to {@link PANEL_TITLE_MAX_CHARS} code points; the same object when it already fits. */
+function shownTitle(chat: PooledChatInfo): PooledChatInfo {
+  if (chat.title === undefined) return chat
+  const chars = Array.from(chat.title)
+  return chars.length <= PANEL_TITLE_MAX_CHARS ? chat : { ...chat, title: chars.slice(0, PANEL_TITLE_MAX_CHARS).join('') }
+}
+
 function countNonEmptyLines(text: string): number {
   return text.split('\n').filter(line => line.trim() !== '').length
 }
@@ -157,6 +172,7 @@ function summarize(entry: LogEntry): TurnSummary | EventSummary {
     ...(entry.diagnostic === undefined ? {} : { diagnostic: entry.diagnostic }),
     ...(entry.failureKind === undefined ? {} : { failureKind: entry.failureKind }),
     ...(entry.blocks === undefined || entry.blocks.length === 0 ? {} : { blockCount: entry.blocks.length }),
+    ...(entry.plan !== undefined || entry.usage !== undefined || entry.blocksTruncated === true ? { hasMeta: true as const } : {}),
   }
 }
 
@@ -242,7 +258,7 @@ export class AcpResumePanelService extends TypertRemoteService {
   /** Every durable chat, live or released, as the pool reports it. */
   @Remote
   list(): readonly PooledChatInfo[] {
-    return this.pool.listChats()
+    return this.pool.listChats().map(shownTitle)
   }
 
   /**
@@ -370,7 +386,7 @@ export class AcpResumePanelService extends TypertRemoteService {
       throw new RemoteError('gateway/bad-request', `acp-resume: limit must be an integer from 1 to ${MAX_TURNS_LIMIT}`, {})
     }
     const all = this.pool.turnEntries(id)
-    const chat = this.pool.chatInfo(id) as PooledChatInfo
+    const chat = shownTitle(this.pool.chatInfo(id) as PooledChatInfo)
     return {
       chat,
       entries: [

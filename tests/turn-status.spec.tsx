@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 /**
  * Standalone D58 Step 4 turn-status widgets (`PlanPanel`, `UsageBar`,
- * `CompactionDivider`): priority sorting, static `StateDot` wrapping
+ * `CompactionDivider`): agent order kept (priority only tagged, D58 review #9),
+ * markdown plans through the official Markdown renderer, static `StateDot` wrapping
  * (`data-dot-still`, D56), raw context-window counts + remaining percentage,
  * collapsible centered compaction divider, and zh/en `turn*` locale parity.
  * @module dsh-acp-resume/tests/turn-status.spec
@@ -11,7 +12,7 @@ import { type ReactNode } from 'react'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { en, zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
-import { CompactionDivider, PlanPanel, UsageBar, planStatusDot, sortPlanEntries } from '../src/client/turn-status.tsx'
+import { CompactionDivider, PlanPanel, UsageBar, planStatusDot, planVisible, usageVisible } from '../src/client/turn-status.tsx'
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   Button: ({ children, ...rest }: Record<string, unknown> & { children?: ReactNode }) => <button type="button" {...rest}>{children}</button>,
@@ -25,7 +26,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   IconSlidersTwoOutlineRegular: () => <svg data-icon="sliders" aria-hidden="true" />,
   IconWarningOutlineRegular: () => <svg data-icon="warning" aria-hidden="true" />,
   Input: () => null,
-  MarkdownText: () => null,
+  MarkdownText: ({ text }: { text: string }) => <div data-md="">{text}</div>,
   Menu: () => null,
   Modal: () => null,
   Pill: () => null,
@@ -57,7 +58,7 @@ const tZh = makeTranslator(zh)
 const tEn = makeTranslator(en)
 
 describe('PlanPanel (D58 Step 4)', () => {
-  it('sorts items stably by priority, maps statuses to static StateDot wrapped in data-dot-still, and shows completion count', () => {
+  it('keeps the agent\'s step order (priority is only a tag), maps statuses to static StateDot wrapped in data-dot-still, and shows completion count', () => {
     const entries = [
       { content: '低优先级 A', status: 'pending' as const, priority: 'low' as const },
       { content: '未设优先级', priority: undefined },
@@ -65,13 +66,6 @@ describe('PlanPanel (D58 Step 4)', () => {
       { content: '中优先级', status: 'in_progress' as const, priority: 'medium' as const },
       { content: '高优先级 2', status: 'pending' as const, priority: 'high' as const },
     ]
-    expect(sortPlanEntries(entries).map(e => e.content)).toEqual([
-      '高优先级 1',
-      '高优先级 2',
-      '中优先级',
-      '低优先级 A',
-      '未设优先级',
-    ])
     expect([planStatusDot('completed'), planStatusDot('in_progress'), planStatusDot('pending'), planStatusDot(undefined)])
       .toEqual(['done', 'ongoing', 'idle', 'idle'])
 
@@ -79,14 +73,14 @@ describe('PlanPanel (D58 Step 4)', () => {
     expect(container.querySelector('[data-plan-progress]')?.textContent).toBe('1/5')
     const rows = [...container.querySelectorAll('[data-plan-entry]')]
     expect(rows.map(row => row.textContent)).toEqual([
-      '高优先级 1高',
-      '高优先级 2高',
-      '中优先级中',
       '低优先级 A低',
       '未设优先级',
+      '高优先级 1高',
+      '中优先级中',
+      '高优先级 2高',
     ])
     const dots = [...container.querySelectorAll('[data-state-dot]')]
-    expect(dots.map(dot => dot.getAttribute('data-state'))).toEqual(['done', 'idle', 'ongoing', 'idle', 'idle'])
+    expect(dots.map(dot => dot.getAttribute('data-state'))).toEqual(['idle', 'idle', 'done', 'ongoing', 'idle'])
     // D56: every StateDot must sit inside data-dot-still so animations stay off.
     for (const dot of dots) {
       expect(dot.closest('[data-dot-still]')).not.toBeNull()
@@ -105,11 +99,26 @@ describe('PlanPanel (D58 Step 4)', () => {
 
     rerender(<PlanPanel plan={{ type: 'markdown', planId: 'p2', content: '1. 读代码\n2. 写测试' }} t={tZh} />)
     expect(container.querySelector('[data-turn-plan]')?.getAttribute('data-plan-type')).toBe('markdown')
-    expect(container.textContent).toContain('1. 读代码')
+    // A markdown plan goes through the official Markdown renderer, not a <pre>.
+    expect(container.querySelector('[data-plan-markdown] [data-md]')?.textContent).toBe('1. 读代码\n2. 写测试')
+    expect(container.querySelector('pre')).toBeNull()
+
+    rerender(<PlanPanel plan={{ type: 'markdown', planId: 'p2', content: '  ' }} t={tZh} />)
+    expect(container.innerHTML).toBe('')
 
     rerender(<PlanPanel plan={{ type: 'file', planId: 'p3', uri: 'file:///repo/plan.md' }} t={tEn} />)
     expect(container.querySelector('[data-turn-plan]')?.getAttribute('data-plan-type')).toBe('file')
     expect(container.textContent).toContain('file:///repo/plan.md')
+  })
+})
+
+describe('visibility predicates (D58 review #7)', () => {
+  it('say exactly when a widget draws something, so callers mount no empty frame', () => {
+    expect([undefined, { type: 'removed', planId: 'p' }, { type: 'items', entries: [] }, { type: 'markdown', planId: 'p', content: ' ' }, { type: 'file', planId: 'p', uri: '' }]
+      .map(plan => planVisible(plan as never))).toEqual([false, false, false, false, false])
+    expect(planVisible({ type: 'items', entries: [{ content: 'a' }] })).toBe(true)
+    expect([undefined, { used: 1, size: 0 }, { used: Number.NaN, size: 10 }, { used: 1, size: 10 }].map(usage => usageVisible(usage as never)))
+      .toEqual([false, false, false, true])
   })
 })
 

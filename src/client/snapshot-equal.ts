@@ -66,7 +66,7 @@ function entryEqual(a: TurnItem | EventItem | RunningItem, b: TurnItem | EventIt
       && a.message === b.message && a.output === b.output
       && a.messageMore === b.messageMore && a.outputMore === b.outputMore && a.outputLines === b.outputLines
       && a.stopReason === b.stopReason && a.freshSession === b.freshSession && a.diagnostic === b.diagnostic && a.failureKind === b.failureKind
-      && a.blockCount === b.blockCount
+      && a.blockCount === b.blockCount && a.hasMeta === b.hasMeta
   }
   if (a.kind === 'event' && b.kind === 'event') {
     return a.seq === b.seq && a.event === b.event && a.at === b.at && a.message === b.message && a.error === b.error
