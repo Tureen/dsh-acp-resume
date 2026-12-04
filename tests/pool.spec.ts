@@ -1975,7 +1975,9 @@ describe('D58 structured live turn and turn record', () => {
     const chunks: string[] = []
     const pending = pool.send(chatId, '截图', undefined, { onText: text => chunks.push(text) })
     const thought = { kind: 'thought', text: '先想' }
-    const tool = (block: unknown) => ({ kind: 'tool', toolCallId: 't1', status: 'completed', title: 'Screenshot', toolKind: 'read', content: [{ type: 'content', block }] })
+    const tool = (block: unknown) => ({ kind: 'tool', toolCallId: 't1', status: 'completed', startedAt: expect.any(Number), endedAt: expect.any(Number),
+      title: 'Screenshot', toolKind: 'read', content: [{ type: 'content', block }] })
+    const sentAt = Date.now()
     const image = { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' }
     try {
       await until(() => chunks.length === 1, 'first chunk')
@@ -1994,6 +1996,10 @@ describe('D58 structured live turn and turn record', () => {
         kind: 'turn', output: '看完了 + next',
         blocks: [thought, tool({ type: 'image-ref', mimeType: 'image/png', size: 8 }), { kind: 'text', text: '看完了 + next' }],
       })
+      // The call started after the send and ended (status completed) no earlier than it started.
+      const logged = (pool.turnEntries(chatId).at(-1) as { blocks: { startedAt?: number; endedAt?: number }[] }).blocks[1]!
+      expect(logged.startedAt).toBeGreaterThanOrEqual(sentAt)
+      expect(logged.endedAt).toBeGreaterThanOrEqual(logged.startedAt!)
     } finally { writeFileSync(gate, ''); writeFileSync(gate + '.finish', ''); await pending }
     expect(pool['live'].get(chatId)?.timeline).toBeUndefined()
   })

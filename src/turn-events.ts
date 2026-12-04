@@ -9,8 +9,11 @@
  * adjacent text or thought merges in place, a tool update patches its call by
  * `toolCallId` (absent field = unchanged, `null` = cleared, `content` and
  * `locations` replaced whole), plan and usage keep only their latest value.
- * Memory is bounded per block kind; whatever the bounds drop is reported as
- * `truncated`. Binary content (image/audio data, resource blobs) stays in
+ * A tool block is stamped `startedAt` when the call first arrives and
+ * `endedAt` when its status turns `completed` or `failed` (epoch ms, the
+ * fold's clock). Memory is bounded per block kind, including
+ * {@link TOOL_CONTENT_MAX} characters of each tool call's content; whatever
+ * the bounds drop is reported as `truncated`. Binary content (image/audio data, resource blobs) stays in
  * memory for live viewers; the turn log strips it before writing.
  *
  * @module dsh-acp-resume/turn-events
@@ -128,6 +131,12 @@ export interface ToolBlock<C = TurnContentBlock> {
   readonly kind: 'tool'
   readonly toolCallId: string
   readonly status: ToolStatus
+  /** Epoch ms the call first arrived (its `tool_call`, or an update for a call never announced). */
+  readonly startedAt: number
+  /** Epoch ms the status turned `completed` or `failed`; absent while the call runs. */
+  readonly endedAt?: number
+  /** The current `content` was cut to {@link TOOL_CONTENT_MAX} characters, keeping each string's tail. */
+  readonly truncated?: true
   readonly title?: string
   readonly toolKind?: ToolKindName
   readonly name?: string
@@ -164,6 +173,13 @@ export const TEXT_BLOCK_MAX = 64 * 1024
 export const THOUGHT_BLOCK_MAX = 32 * 1024
 /** Tool and content blocks kept per turn; past it the oldest such block is dropped (text and thought are kept). */
 export const HEAVY_BLOCK_MAX = 64
+/**
+ * Characters (UTF-16 units) of text one tool call's `content` keeps, summed
+ * over its text fields: content and resource text, diff old/new text,
+ * terminal output. Binary payloads (kept whole in memory, stripped by the log)
+ * and identifiers (paths, URIs, names) do not count.
+ */
+export const TOOL_CONTENT_MAX = 16 * 1024
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] }
 type TextBlock = Mutable<Extract<TurnBlock, { kind: 'text' | 'thought' }>>
@@ -175,10 +191,63 @@ const PATCHABLE = ['title', 'toolKind', 'name', 'rawInput', 'rawOutput', 'conten
 /** Keep the last `max` UTF-16 units without starting on a lone low surrogate. */
 function tail(text: string, max: number): string {
   if (text.length <= max) return text
+  if (max <= 0) return ''
   const cut = text.slice(-max)
   const first = cut.charCodeAt(0)
   return first >= 0xdc00 && first <= 0xdfff ? cut.slice(1) : cut
 }
+
+/** Text characters an item counts against {@link TOOL_CONTENT_MAX}. */
+function textLength(item: ToolContent): number {
+  switch (item.type) {
+    case 'content': return item.block.type === 'text' ? item.block.text.length : item.block.type === 'resource' ? item.block.text?.length ?? 0 : 0
+    case 'diff': return (item.oldText?.length ?? 0) + item.newText.length
+    case 'terminal': return item.output?.length ?? 0
+  }
+}
+
+/**
+ * Cut a tool call's content to {@link TOOL_CONTENT_MAX} text characters. The
+ * budget is spent from the last item backwards, each string keeping its tail;
+ * a diff shares what is left between its new and old text. Items whose text
+ * runs out stay, with empty strings, so paths and order survive.
+ */
+export function capToolContent(items: readonly ToolContent[], max = TOOL_CONTENT_MAX): { content: readonly ToolContent[]; cut: boolean } {
+  let total = 0
+  for (const item of items) total += textLength(item)
+  if (total <= max) return { content: items, cut: false }
+  let left = max
+  const kept: ToolContent[] = new Array(items.length)
+  for (let i = items.length - 1; i >= 0; --i) {
+    const item = items[i]!
+    if (item.type === 'diff') {
+      const old = item.oldText ?? ''
+      const newKeep = Math.min(item.newText.length, Math.max(Math.ceil(left / 2), left - old.length))
+      const oldKeep = Math.min(old.length, left - newKeep)
+      const newText = tail(item.newText, newKeep)
+      const oldText = item.oldText === null ? null : tail(old, oldKeep)
+      left -= newText.length + (oldText?.length ?? 0)
+      kept[i] = { ...item, oldText, newText }
+    } else if (item.type === 'terminal') {
+      const output = item.output === undefined ? undefined : tail(item.output, left)
+      left -= output?.length ?? 0
+      kept[i] = output === undefined ? item : { ...item, output }
+    } else if (item.block.type === 'text') {
+      const text = tail(item.block.text, left)
+      left -= text.length
+      kept[i] = { type: 'content', block: { ...item.block, text } }
+    } else if (item.block.type === 'resource' && item.block.text !== undefined) {
+      const text = tail(item.block.text, left)
+      left -= text.length
+      kept[i] = { type: 'content', block: { ...item.block, text } }
+    } else {
+      kept[i] = item
+    }
+  }
+  return { content: kept, cut: true }
+}
+
+const isTerminal = (status: ToolStatus): boolean => status === 'completed' || status === 'failed'
 
 /** One in-flight turn's blocks, plan, and usage, folded from its events. */
 export class TurnTimeline {
@@ -191,6 +260,9 @@ export class TurnTimeline {
   private lossy = false
   private plan?: TurnPlan
   private usage?: TurnUsage
+
+  /** @param clock - epoch-ms source for tool timestamps; tests pass a fixed one. */
+  constructor(private readonly clock: () => number = Date.now) {}
 
   /** Fold one event. Returns whether the visible state changed. */
   apply(event: TurnEvent): boolean {
@@ -221,6 +293,7 @@ export class TurnTimeline {
   snapshot(): TurnSnapshot {
     let truncated = this.lossy
     const blocks = this.blocks.map((block): TurnBlock => {
+      if (block.kind === 'tool' && block.truncated === true) truncated = true
       if (block.kind !== 'text' && block.kind !== 'thought') return { ...block }
       const max = block.kind === 'text' ? TEXT_BLOCK_MAX : THOUGHT_BLOCK_MAX
       const text = tail(block.text, max)
@@ -263,19 +336,36 @@ export class TurnTimeline {
     this.heavy += 1
   }
 
+  /** Set the status; entering `completed` / `failed` stamps `endedAt` once, leaving them clears it. */
+  private setStatus(block: Mutable<ToolBlock>, status: ToolStatus): void {
+    block.status = status
+    if (!isTerminal(status)) Reflect.deleteProperty(block, 'endedAt')
+    else if (block.endedAt === undefined) block.endedAt = this.clock()
+  }
+
+  /** Set (or with `null`, clear) one patchable field; `content` is capped on the way in. */
+  private setField(block: Mutable<ToolBlock>, key: typeof PATCHABLE[number], value: unknown): void {
+    if (value === undefined) return
+    if (key === 'content') Reflect.deleteProperty(block, 'truncated')
+    if (value === null) { Reflect.deleteProperty(block, key); return }
+    if (key !== 'content') { Object.assign(block, { [key]: value }); return }
+    const { content, cut } = capToolContent(value as readonly ToolContent[])
+    block.content = content
+    if (cut) block.truncated = true
+  }
+
   private announceTool(fields: ToolCallFields): boolean {
     const { toolCallId } = fields
-    const block: Mutable<ToolBlock> = { kind: 'tool', toolCallId, status: fields.status }
-    for (const key of PATCHABLE) {
-      if (fields[key] !== undefined) Object.assign(block, { [key]: fields[key] })
-    }
     const existing = this.tools.get(toolCallId)
+    // A repeated announcement replaces the call's fields in place and keeps its start time.
+    const block: Mutable<ToolBlock> = existing ?? { kind: 'tool', toolCallId, status: fields.status, startedAt: this.clock() }
     if (existing !== undefined) {
-      // A repeated announcement replaces the call's fields in place.
       for (const key of PATCHABLE) Reflect.deleteProperty(existing, key)
-      Object.assign(existing, block)
-      return true
+      Reflect.deleteProperty(existing, 'truncated')
     }
+    for (const key of PATCHABLE) this.setField(block, key, fields[key])
+    this.setStatus(block, fields.status)
+    if (existing !== undefined) return true
     this.droppedTools.delete(toolCallId)
     this.tools.set(toolCallId, block)
     this.pushHeavy(block)
@@ -287,16 +377,13 @@ export class TurnTimeline {
     let block = this.tools.get(toolCallId)
     if (block === undefined) {
       // An update for a call never announced still shows up, at its arrival position.
-      block = { kind: 'tool', toolCallId, status: 'pending' }
+      block = { kind: 'tool', toolCallId, status: 'pending', startedAt: this.clock() }
       this.tools.set(toolCallId, block)
       this.pushHeavy(block)
     }
-    if (patch.status !== undefined) block.status = patch.status
+    if (patch.status !== undefined) this.setStatus(block, patch.status)
     for (const key of PATCHABLE) {
-      if (!Object.hasOwn(patch, key)) continue
-      const value = patch[key]
-      if (value === null) Reflect.deleteProperty(block, key)
-      else if (value !== undefined) Object.assign(block, { [key]: value })
+      if (Object.hasOwn(patch, key)) this.setField(block, key, patch[key])
     }
     return true
   }

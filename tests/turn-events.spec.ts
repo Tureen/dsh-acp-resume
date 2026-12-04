@@ -2,8 +2,9 @@
  * Structured turn events (D58 Step 1): the ACP `session/update` → protocol-
  * agnostic {@link TurnEvent} mapping for every SDK 1.4.0 variant, and the
  * {@link TurnTimeline} fold — in-place tool merging by `toolCallId` with the
- * three-state patch and whole-collection replacement, ordered text/thought
- * blocks, the memory bounds, and snapshot isolation. Pure; no subprocess.
+ * three-state patch and whole-collection replacement, tool start/end
+ * stamps, the 16K tool-content cap, ordered text/thought blocks, the memory
+ * bounds, and snapshot isolation. Pure; no subprocess.
  *
  * @module dsh-acp-resume/tests/turn-events.spec
  */
@@ -11,7 +12,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionUpdate } from '@agentclientprotocol/sdk'
 import { acpTurnEvent } from '../src/connection.ts'
-import { HEAVY_BLOCK_MAX, TEXT_BLOCK_MAX, TurnTimeline, type TurnEvent } from '../src/turn-events.ts'
+import { HEAVY_BLOCK_MAX, TEXT_BLOCK_MAX, TOOL_CONTENT_MAX, TurnTimeline, type ToolContent, type TurnEvent } from '../src/turn-events.ts'
 
 const map = (update: Record<string, unknown>, seq = 1): TurnEvent | undefined => acpTurnEvent(update as SessionUpdate, seq)
 const PNG = 'iVBORw0KGgo='
@@ -83,9 +84,13 @@ describe('acpTurnEvent: every SDK 1.4.0 sessionUpdate', () => {
 describe('TurnTimeline', () => {
   let seq = 0
   const ev = (event: Record<string, unknown>): TurnEvent => ({ seq: ++seq, ...event }) as TurnEvent
+  /** The fold's clock; a test moves `now` between events. */
+  let now = 0
+  const clock = (): number => now
 
   it('merges a tool update into its call in place: absent keeps, value overwrites, null clears, content is replaced not appended', () => {
-    const t = new TurnTimeline()
+    now = 100
+    const t = new TurnTimeline(clock)
     t.apply(ev({ kind: 'thought', text: '先读' }))
     t.apply(ev({ kind: 'tool_call', toolCallId: 't1', status: 'pending', title: 'Read a.ts', toolKind: 'read', rawInput: { path: 'a.ts' },
       content: [{ type: 'content', block: { type: 'text', text: 'v1' } }], locations: [{ path: 'a.ts' }] }))
@@ -96,22 +101,76 @@ describe('TurnTimeline', () => {
     expect(truncated).toBe(false)
     expect(blocks).toEqual([
       { kind: 'thought', text: '先读' },
-      { kind: 'tool', toolCallId: 't1', status: 'completed', toolKind: 'read', rawInput: { path: 'a.ts' }, rawOutput: 'out',
+      { kind: 'tool', toolCallId: 't1', status: 'completed', startedAt: 100, endedAt: 100, toolKind: 'read', rawInput: { path: 'a.ts' }, rawOutput: 'out',
         content: [{ type: 'content', block: { type: 'text', text: 'v2' } }] },
       { kind: 'text', text: '读到了' },
     ])
   })
 
   it('keeps one block per tool call across repeated updates, and gives an update for an unknown id its own block', () => {
-    const t = new TurnTimeline()
+    now = 1
+    const t = new TurnTimeline(clock)
     t.apply(ev({ kind: 'tool_call', toolCallId: 'a', status: 'pending', title: 'A' }))
     for (let i = 0; i < 5; ++i) t.apply(ev({ kind: 'tool_update', toolCallId: 'a', patch: { status: 'in_progress' } }))
+    now = 2
     t.apply(ev({ kind: 'tool_update', toolCallId: 'b', patch: { status: 'failed' } }))
+    now = 3
     t.apply(ev({ kind: 'tool_call', toolCallId: 'a', status: 'completed', title: 'A again' }))
     expect(t.snapshot().blocks).toEqual([
-      { kind: 'tool', toolCallId: 'a', status: 'completed', title: 'A again' },
-      { kind: 'tool', toolCallId: 'b', status: 'failed' },
+      { kind: 'tool', toolCallId: 'a', status: 'completed', startedAt: 1, endedAt: 3, title: 'A again' },
+      { kind: 'tool', toolCallId: 'b', status: 'failed', startedAt: 2, endedAt: 2 },
     ])
+  })
+
+  it('stamps startedAt at a call\'s first arrival and endedAt once it turns completed or failed, epoch ms from the clock', () => {
+    now = 1_000
+    const t = new TurnTimeline(clock)
+    t.apply(ev({ kind: 'tool_call', toolCallId: 'run', status: 'pending', title: 'npm test' }))
+    now = 1_500
+    t.apply(ev({ kind: 'tool_update', toolCallId: 'run', patch: { status: 'in_progress' } }))
+    expect(t.snapshot().blocks[0]).toEqual({ kind: 'tool', toolCallId: 'run', status: 'in_progress', startedAt: 1_000, title: 'npm test' })
+    now = 4_200
+    t.apply(ev({ kind: 'tool_update', toolCallId: 'run', patch: { status: 'completed' } }))
+    now = 9_999
+    // A later terminal report and a content update keep the first end time.
+    t.apply(ev({ kind: 'tool_update', toolCallId: 'run', patch: { status: 'failed', rawOutput: 'exit 1' } }))
+    t.apply(ev({ kind: 'tool_call', toolCallId: 'done', status: 'completed' }))
+    expect(t.snapshot().blocks).toEqual([
+      { kind: 'tool', toolCallId: 'run', status: 'failed', startedAt: 1_000, endedAt: 4_200, title: 'npm test', rawOutput: 'exit 1' },
+      { kind: 'tool', toolCallId: 'done', status: 'completed', startedAt: 9_999, endedAt: 9_999 },
+    ])
+  })
+
+  it(`caps a tool call's content at ${TOOL_CONTENT_MAX} text characters from the end, keeping each string's tail and splitting a diff between new and old`, () => {
+    const t = new TurnTimeline(clock)
+    const big = (n: number, mark: string): string => `${'头'.repeat(n)}${mark}`
+    const image = { type: 'content', block: { type: 'image', mimeType: 'image/png', data: 'A'.repeat(40_000) } } as const
+    t.apply(ev({ kind: 'tool_call', toolCallId: 'read', status: 'completed', content: [
+      { type: 'content', block: { type: 'text', text: big(20_000, '早') } },
+      image,
+      { type: 'content', block: { type: 'text', text: big(10_000, '晚') } },
+    ] }))
+    t.apply(ev({ kind: 'tool_call', toolCallId: 'edit', status: 'completed', content: [
+      { type: 'diff', path: '/w/a.ts', oldText: big(30_000, '旧'), newText: big(30_000, '新') },
+    ] }))
+    t.apply(ev({ kind: 'tool_call', toolCallId: 'small', status: 'completed', content: [{ type: 'terminal', terminalId: 'x', output: 'ok' }] }))
+    const [read, edit, small] = t.snapshot().blocks as unknown as { content: ToolContent[]; truncated?: true }[]
+    const texts = read!.content.map(item => item.type === 'content' && item.block.type === 'text' ? item.block.text : undefined)
+    // The last item spends first: it keeps all 10 001 characters, the earlier one gets the rest from its tail.
+    expect(texts[2]).toBe(big(10_000, '晚'))
+    expect(texts[0]).toHaveLength(TOOL_CONTENT_MAX - 10_001)
+    expect(texts[0]!.endsWith('早')).toBe(true)
+    expect(read!.content[1]).toBe(image)
+    expect(read!.truncated).toBe(true)
+    const diff = edit!.content[0] as Extract<ToolContent, { type: 'diff' }>
+    expect([diff.newText.length, diff.oldText?.length]).toEqual([TOOL_CONTENT_MAX / 2, TOOL_CONTENT_MAX / 2])
+    expect([diff.newText.endsWith('新'), diff.oldText?.endsWith('旧'), diff.path]).toEqual([true, true, '/w/a.ts'])
+    expect(edit!.truncated).toBe(true)
+    expect(small!.truncated).toBeUndefined()
+    expect(t.snapshot().truncated).toBe(true)
+    // Replacing the content with a small one clears the flag.
+    t.apply(ev({ kind: 'tool_update', toolCallId: 'read', patch: { content: [{ type: 'content', block: { type: 'text', text: 'short' } }] } }))
+    expect((t.snapshot().blocks[0] as { truncated?: true }).truncated).toBeUndefined()
   })
 
   it('merges adjacent text and adjacent thought, keeps their interleaving order, and skips the user echo and session info', () => {
@@ -170,12 +229,13 @@ describe('TurnTimeline', () => {
   })
 
   it('returns snapshots later events do not change', () => {
-    const t = new TurnTimeline()
+    now = 7
+    const t = new TurnTimeline(clock)
     t.apply(ev({ kind: 'text', text: 'a' }))
     t.apply(ev({ kind: 'tool_call', toolCallId: 't', status: 'pending' }))
     const before = t.snapshot()
     t.apply(ev({ kind: 'tool_update', toolCallId: 't', patch: { status: 'completed' } }))
     t.apply(ev({ kind: 'text', text: 'b' }))
-    expect(before.blocks).toEqual([{ kind: 'text', text: 'a' }, { kind: 'tool', toolCallId: 't', status: 'pending' }])
+    expect(before.blocks).toEqual([{ kind: 'text', text: 'a' }, { kind: 'tool', toolCallId: 't', status: 'pending', startedAt: 7 }])
   })
 })

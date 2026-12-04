@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { MESSAGE_MAX_CHARS, OUTPUT_MAX_CHARS, RECORD_MAX_BYTES, RETAINED_ENTRIES, TurnLog, type LogEntryInput, type TurnRecord } from '../src/turn-log.ts'
-import type { TurnBlock } from '../src/turn-events.ts'
+import { TOOL_CONTENT_MAX, TurnTimeline, type TurnBlock } from '../src/turn-events.ts'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -252,7 +252,7 @@ describe('TurnLog structured turns (D58)', () => {
     const image = base64(3000), audio = base64(300), blob = base64(30)
     const blocks: TurnBlock[] = [
       { kind: 'thought', text: '截个图' },
-      { kind: 'tool', toolCallId: 't1', status: 'completed', title: 'Screenshot', content: [
+      { kind: 'tool', toolCallId: 't1', status: 'completed', startedAt: 1, endedAt: 2, title: 'Screenshot', content: [
         { type: 'content', block: { type: 'image', mimeType: 'image/png', data: image, uri: 'file:///shot.png' } },
         { type: 'content', block: { type: 'resource', uri: 'mem://b', mimeType: 'application/octet-stream', blob } },
         { type: 'content', block: { type: 'resource', uri: 'mem://t', text: '正文' } },
@@ -267,7 +267,7 @@ describe('TurnLog structured turns (D58)', () => {
     const record = only(log)
     expect(record.blocks).toEqual([
       { kind: 'thought', text: '截个图' },
-      { kind: 'tool', toolCallId: 't1', status: 'completed', title: 'Screenshot', content: [
+      { kind: 'tool', toolCallId: 't1', status: 'completed', startedAt: 1, endedAt: 2, title: 'Screenshot', content: [
         { type: 'content', block: { type: 'image-ref', mimeType: 'image/png', size: 3000, uri: 'file:///shot.png' } },
         { type: 'content', block: { type: 'resource-ref', uri: 'mem://b', mimeType: 'application/octet-stream', size: 30 } },
         { type: 'content', block: { type: 'resource', uri: 'mem://t', text: '正文' } },
@@ -283,7 +283,7 @@ describe('TurnLog structured turns (D58)', () => {
 
   it('keeps the line within 128 KiB by dropping blocks from the back, flags it, and leaves message and output intact', () => {
     const { dir, log } = setup()
-    const chunk = (id: string): TurnBlock => ({ kind: 'tool', toolCallId: id, status: 'completed', rawOutput: 'r'.repeat(40 * 1024) })
+    const chunk = (id: string): TurnBlock => ({ kind: 'tool', toolCallId: id, status: 'completed', startedAt: 1, rawOutput: 'r'.repeat(40 * 1024) })
     const blocks: TurnBlock[] = [{ kind: 'text', text: '前' }, chunk('t1'), chunk('t2'), chunk('t3'), chunk('t4'), { kind: 'text', text: '后' }]
     log.append('chat-a', turn('m', { output: '前后', blocks }))
     const line = readFileSync(join(dir, 'chat-a.jsonl'), 'utf8').trimEnd()
@@ -293,6 +293,36 @@ describe('TurnLog structured turns (D58)', () => {
     expect(record.blocksTruncated).toBe(true)
     expect(record.output).toBe('前后')
     expect(record.message).toBe('m')
+  })
+
+  it('writes a tool call\'s start and end times and its content cut flag', () => {
+    const { log } = setup()
+    log.append('chat-a', turn('m', { output: '', blocks: [
+      { kind: 'tool', toolCallId: 'run', status: 'completed', startedAt: 1_700_000_000_000, endedAt: 1_700_000_004_200, truncated: true },
+      { kind: 'tool', toolCallId: 'wait', status: 'in_progress', startedAt: 1_700_000_005_000 },
+    ] }))
+    expect(only(log).blocks).toEqual([
+      { kind: 'tool', toolCallId: 'run', status: 'completed', startedAt: 1_700_000_000_000, endedAt: 1_700_000_004_200, truncated: true },
+      { kind: 'tool', toolCallId: 'wait', status: 'in_progress', startedAt: 1_700_000_005_000 },
+    ])
+  })
+
+  it('keeps the final answer block in the record after a huge early tool output, because the content is capped as it enters', () => {
+    const { dir, log } = setup()
+    const timeline = new TurnTimeline(() => 5)
+    timeline.apply({ kind: 'tool_call', seq: 1, toolCallId: 'read', status: 'completed', title: 'Read big.log',
+      content: [{ type: 'content', block: { type: 'text', text: `${'x'.repeat(300_000)}END` } }] })
+    timeline.apply({ kind: 'text', seq: 2, text: '最终答复' })
+    const { blocks, truncated } = timeline.snapshot()
+    log.append('chat-a', turn('m', { output: '最终答复', blocks, ...(truncated ? { blocksTruncated: true as const } : {}) }))
+    expect(Buffer.byteLength(readFileSync(join(dir, 'chat-a.jsonl'), 'utf8').trimEnd())).toBeLessThanOrEqual(RECORD_MAX_BYTES)
+    const record = only(log)
+    expect(record.blocks?.at(-1)).toEqual({ kind: 'text', text: '最终答复' })
+    const tool = record.blocks?.[0] as Extract<TurnBlock, { kind: 'tool' }>
+    const kept = tool.content?.[0]
+    expect(kept?.type === 'content' && kept.block.type === 'text' ? kept.block.text : '').toHaveLength(TOOL_CONTENT_MAX)
+    expect(tool.truncated).toBe(true)
+    expect(record.blocksTruncated).toBe(true)
   })
 
   it('carries an in-memory drop as blocksTruncated, and stores no blocks for a text-only turn equal to its output', () => {

@@ -1335,6 +1335,7 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 - `plan` 事件携带 `TurnPlan`:`items`(`entries`,旧式 `plan` 无 `planId`)/ `markdown` / `file` / `removed`。`usage` 携带 `used` / `size` / `cost?`。`info` 携带 `title?` / `updatedAt?`。三者都按类型展开,没有用任务书写的 `raw`。
 - **`tool_update.patch` 的三态**:模型层是「缺省 = 不变,`null` = 清空,有值 = 覆盖;`content` / `locations` 整体替换」。**ACP v1 的映射从不产生 `null`**:v1 的 Rust 参考 schema 字段是 `Option<T>`,JSON `null` 与缺省都反序列化为 `None`;Zed 的 v1 路径 `ToolCallPatch::legacy` 用 `legacy_tool_field(Option<T>)` 把两者都当作 `Undefined`,只有 v2(`MaybeUndefined`)才区分 `Null`;SDK 1.4.0 对 `name` 也写明「省略或 `null` 都表示不变」。调研 §C.2 的「null = 清空」是 v2 语义,本条按 v1 修正。
 - `TurnTimeline` 把事件折叠成按序的块(`text` / `thought` / `content` / `tool` / `compaction`),`plan` 与 `usage` 只留最新值、放在块外(Zed 也把计划放在时间线外)。相邻同类文本就地拼接;`tool_update` 按 `toolCallId` 原位合并,未见过的 id 在到达位置新建;提示词回显 `user_text` 与会话级 `info` 不成块。内存上限:文本块 64K 字符、思考块 32K 字符(留尾部,不切半个代理对);工具块与内容块合计 64 个,超出丢最老的一个,其后对它的更新忽略;任何丢弃都报 `truncated`。
+- **工具块时间戳与内容上限(2026-12-04 用户裁决 3、5,同在 0.9.1)**:`tool` 块带 `startedAt`(该调用首次到达:`tool_call`,或从未声明过的 id 的首个更新)与 `endedAt`(status 首次变为 `completed` / `failed`;之后再报终态保持首个时间,回到非终态则清除),epoch ms,取自时间线的时钟(测试可注入)。思考块不加。每个工具块的 `content` 入块时限 `TOOL_CONTENT_MAX` = 16K 字符(UTF-16 单位,与其他上限同单位):计入的是正文与文本资源的 `text`、diff 的 `oldText` / `newText`、终端 `output`;二进制载荷(内存里要整段渲染,落盘已换成 `*-ref`)与路径、URI、名称不计。超限时从最后一项往前分配预算,每个字符串留尾部,diff 的剩余预算在新旧文本间对半分,预算用完的项保留但字符串为空;块标 `truncated: true`,换成不超限的新 `content` 时清除。这修掉了「一个大早期工具块把最终答复挤出 128 KiB 记录」的问题(用户定性为 bug)。
 
 **接线**:
 - `src/connection.ts`:`prompt()` 新增第 5 个可选参数 `onEvent?: TurnEventSink`(函数或 `{ receiveEvent }`),在 `session/update` 处理器里经导出的 `acpTurnEvent(update, seq)` 映射后送出,早于同一文本块送达 `onText`。映射与投递都包在 try/catch 里,异常到不了 SDK(否则 SDK 会把原始消息打到 `console.error`,D52)。**没有放在任务书写的 `AcpRunSpec` 上**:`AcpRunSpec` 定义在 `run.ts`,加字段就得改 `run.ts`;事件按轮编号,和 `onText` 一样按轮传更自然。`AcpConnection.currentTurnText` 删除(唯一读者是旧的迟到查看者播种)。
@@ -1350,11 +1351,11 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 
 **边界(未做 / 已知)**:
 - 「单条 ≤ 128 KiB」只约束 `blocks`:`message` / `output` 沿用原有按码点的上限,极端字符下它们本身就可能超过 128 KiB,这时不存任何块并标 `blocksTruncated`。`plan` / `usage` 不参与预算。
-- 丢块是「从后往前」:一个很大的早期工具块会让其后所有块(含最终正文块)都进不去;正文仍在 `output`。逐字段限长(如每个工具 16KB)能保留更多时间线,留待第 2 步按真实体积决定。
+- 丢块仍是「从后往前」。16K 上限消除了单个大工具块挤掉其后所有块的情形,但**多个中等工具块合计超过 128 KiB 时最终正文块仍会被挤掉**(ASCII 约 7 个满额工具,中文约 2 个),`rawInput` / `rawOutput` 也不在 16K 之内;正文仍在 `output`。若要彻底保住,可让 `fitBlocks` 先预留末尾正文块,待裁决。
+- 截断 diff 的新旧文本各留尾部后,两段起点未必对齐,渲染出的差异只代表文件末尾附近;块上有 `truncated` 供第 3 步提示。
 - `rawInput` / `rawOutput` 原样保存;若其中嵌着 base64 图片(MCP 截图工具常见),只受 128 KiB 预算约束,不会被识别剥离。
-- 工具块的 `content` 在内存与在途帧里不限长(按任务书只计数);大文件读取或大 diff 会让每 150 ms 的快照帧变大。
 - `user_text` 不成块:agy 的提示词回显因此不重复显示,但 agy 以 `prompt-handoff` 插话时的回显也不会出现在时间线里。
 - 轮外的 `session_info_update` 仍被丢弃(事件只在轮内收);会话标题投影归第 4 步。
 - 图片「尺寸」只记字节数,未解析像素宽高。
 
-**测试与变异对照**:新增 `tests/turn-events.spec.ts` 11 例(全部 15 种 update 的映射、v1 `null` 不清空、原位合并与整体替换、交错顺序、上限、快照隔离);`live-buffer.spec.ts` 3 → 5(原三例断言值不变,改用新构造方式;新增块与兼容文本、帧不被后续事件改写);`turn-log.spec.ts` 18 → 22;`connection.spec.ts` 64 → 67(事件顺序与每轮重编号、老调用方逐字不变且无 `console.error`、抛错的观察者被隔离);`pool.spec.ts` 108 → 109(思考 + 工具调用 + 工具更新 + 正文的在途快照按序,结算记录与末帧一致、图片变 `image-ref`;D46 零分配用例的 `append` 监视改为 `touch`)。另跑 `panel` / `workflow` / `connection-codex` / `steer` / `jobs` 各一次,全绿。三组变异:① `tool_update` 不按 id 合并、总是新建 → 两条原位合并用例与池层用例红;② 落盘不剥二进制 → `image-ref` 用例与池层用例红;③ `onEvent` 改为必传(缺省即抛错)→ 老调用方用例与 D52 四例红,池层用例保持绿(池总是传)。
+**测试与变异对照**:时间戳与 16K 上限补入后 `turn-events.spec.ts` 13、`turn-log.spec.ts` 24(新增时间戳落盘、大早期工具后最终答复仍在记录里),`live-buffer` 5、`pool` 109 断言随之带上时间字段;变异:去掉 `endedAt` 赋值 → 时间戳两例与池层用例红;去掉 16K 截断 → 上限用例与「最终答复仍在」用例红。以下为首次提交时的记录。新增 `tests/turn-events.spec.ts` 11 例(全部 15 种 update 的映射、v1 `null` 不清空、原位合并与整体替换、交错顺序、上限、快照隔离);`live-buffer.spec.ts` 3 → 5(原三例断言值不变,改用新构造方式;新增块与兼容文本、帧不被后续事件改写);`turn-log.spec.ts` 18 → 22;`connection.spec.ts` 64 → 67(事件顺序与每轮重编号、老调用方逐字不变且无 `console.error`、抛错的观察者被隔离);`pool.spec.ts` 108 → 109(思考 + 工具调用 + 工具更新 + 正文的在途快照按序,结算记录与末帧一致、图片变 `image-ref`;D46 零分配用例的 `append` 监视改为 `touch`)。另跑 `panel` / `workflow` / `connection-codex` / `steer` / `jobs` 各一次,全绿。三组变异:① `tool_update` 不按 id 合并、总是新建 → 两条原位合并用例与池层用例红;② 落盘不剥二进制 → `image-ref` 用例与池层用例红;③ `onEvent` 改为必传(缺省即抛错)→ 老调用方用例与 D52 四例红,池层用例保持绿(池总是传)。

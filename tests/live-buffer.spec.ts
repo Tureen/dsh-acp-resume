@@ -76,7 +76,7 @@ it('shares one timer, releases a pending reader on close, and drops the last sub
 })
 
 it('carries the ordered blocks, plan and usage, and joins every text block into the compatibility text (D58)', async () => {
-  const timeline = new TurnTimeline()
+  const timeline = new TurnTimeline(() => 42)
   for (const event of [
     { kind: 'thought', text: '想' },
     { kind: 'text', text: '先说' },
@@ -93,7 +93,7 @@ it('carries the ordered blocks, plan and usage, and joins every text block into 
     blocks: [
       { kind: 'thought', text: '想' },
       { kind: 'text', text: '先说' },
-      { kind: 'tool', toolCallId: 't1', status: 'completed', title: 'Read' },
+      { kind: 'tool', toolCallId: 't1', status: 'completed', startedAt: 42, endedAt: 42, title: 'Read' },
       { kind: 'text', text: '再说' },
     ],
     plan: { type: 'items', entries: [{ content: 'a', status: 'in_progress' }] },
@@ -104,7 +104,7 @@ it('carries the ordered blocks, plan and usage, and joins every text block into 
 
 it('never changes a frame already handed out, and allocates no timer while nobody watches', async () => {
   vi.useFakeTimers()
-  const timeline = new TurnTimeline()
+  const timeline = new TurnTimeline(() => 42)
   timeline.apply({ kind: 'tool_call', seq: ++seq, toolCallId: 't', status: 'pending' })
   const b = new LiveBuffer(timeline, () => {})
   b.touch()
@@ -116,7 +116,7 @@ it('never changes a frame already handed out, and allocates no timer while nobod
   const next = it.next()
   await vi.advanceTimersByTimeAsync(150)
   const second = (await next).value
-  expect(first.kind === 'snapshot' && first.blocks).toEqual([{ kind: 'tool', toolCallId: 't', status: 'pending' }])
-  expect(second.kind === 'snapshot' && second.blocks).toEqual([{ kind: 'tool', toolCallId: 't', status: 'completed' }])
+  expect(first.kind === 'snapshot' && first.blocks).toEqual([{ kind: 'tool', toolCallId: 't', status: 'pending', startedAt: 42 }])
+  expect(second.kind === 'snapshot' && second.blocks).toEqual([{ kind: 'tool', toolCallId: 't', status: 'completed', startedAt: 42, endedAt: 42 }])
   s.close()
 })
