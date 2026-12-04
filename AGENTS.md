@@ -81,7 +81,7 @@ tests/
   pool.spec.ts           池生命周期
   dispatcher-preset.spec.ts D37:默认定义深比较、工具勾选、旧 profile 警告、已绑定 Agent 的版本隔离、真实 skill 发现/加载与自定义调度提示组装
   turn-events.spec.ts    D58:15 种 update 的映射、v1 null 不清空、原位合并与整体替换、工具起止时间、16K 内容上限、交错顺序、内存上限、快照隔离、计划整体替换与移除、压缩摘要替换
-  turn-status.spec.tsx   D58 Step 4:PlanPanel 优先级排序与静态 StateDot、UsageBar 原始上下文用量、CompactionDivider 折叠展开与 turn* 文案对齐
+  turn-status.spec.tsx   D58 Step 4:PlanPanel 保持后端顺序与静态 StateDot、UsageBar 原始上下文用量、CompactionDivider 折叠展开与 turn* 文案对齐
   live-buffer.spec.ts / live-gateway.spec.ts D46：尾部字节上限、合帧、显式取消和真实 rc.5 Gateway 清理；D58 块与兼容文本、帧不被后续事件改写。
   live-settings.spec.ts / profile-settings.spec.tsx D45：真实临时 profile 逐字段保存、在途轮和 Agent 隔离；侧栏表单和写回确认。
   skill-docs.spec.ts     D39:标准模式和 Dispatcher 文档发现、加载、引用文件和可用配置范例
