@@ -42,6 +42,7 @@ import {
   languageForPath,
   useMarkdownLabels,
   type DiffBlockLabels,
+  type DiffHunk,
   type ImageLightboxLabels,
   type JsonTreeLabels,
   type TagTone,
@@ -55,6 +56,8 @@ import type { LoggedContentBlock } from '../turn-log.ts'
 /** A content item as the viewer receives it: live (binary included) or logged (binary replaced by a reference). */
 export type ViewContent = TurnContentBlock | LoggedContentBlock
 /** A block as the viewer receives it. */
+import { CompactionDivider } from './turn-status.tsx'
+
 export type ViewBlock = TurnBlock<ViewContent>
 type ViewTool = ToolBlock<ViewContent>
 
@@ -156,6 +159,35 @@ function imageSource(mimeType: string, data: string): string | undefined {
   return `data:${mimeType};base64,${data}`
 }
 
+/**
+ * Split a `diff --git a/x b/x` text into one {@link DiffHunk} per file, each with its own old/new text.
+ * Codex's whole-turn diff arrives as one such text (D58 Step 5); the official DiffBlock renders hunks.
+ * Lines without a `+`/`-`/space prefix (the `diff --git`, `index`, `+++`, `---` headers) are skipped.
+ */
+export function parseUnifiedDiff(text: string): DiffHunk[] {
+  const hunks: DiffHunk[] = []
+  let path: string | undefined
+  let oldLines: string[] = []
+  let newLines: string[] = []
+  const flush = (): void => {
+    if (path !== undefined && (oldLines.length > 0 || newLines.length > 0)) {
+      hunks.push({ path, oldText: oldLines.length === 0 ? null : oldLines.join('\n') + '\n', newText: newLines.join('\n') + (newLines.length > 0 ? '\n' : '') })
+    }
+    oldLines = []
+    newLines = []
+  }
+  for (const line of text.split('\n')) {
+    const header = /^diff --git a\/(.+) b\/(.+)$/.exec(line)
+    if (header) { flush(); path = header[2]; continue }
+    if (path === undefined || line.startsWith('index ') || line.startsWith('@@') || line.startsWith('+++ ') || line.startsWith('--- ')) continue
+    if (line.startsWith('+')) newLines.push(line.slice(1))
+    else if (line.startsWith('-')) oldLines.push(line.slice(1))
+    else if (line.startsWith(' ')) { oldLines.push(line.slice(1)); newLines.push(line.slice(1)) }
+  }
+  flush()
+  return hunks
+}
+
 /** The language of a text resource: its path suffix, else a JSON MIME type. */
 function resourceLanguage(uri: string, mimeType: string | undefined): string | undefined {
   const path = uri.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/[?#].*$/, '')
@@ -192,6 +224,7 @@ function Placeholder({ kind, children }: { readonly kind: string; readonly child
 /** A content item through the official primitive for its type; a placeholder for what cannot be shown. */
 function ContentItem({ block, t }: { readonly block: ViewContent; readonly t: PanelTranslate }): ReactNode {
   const markdown = useMarkdownLabels(t)
+  const primitives = usePrimitiveLabels(t)
   switch (block.type) {
     case 'text': return <DetailMarkdown text={block.text} t={t} />
     case 'image': {
@@ -206,6 +239,11 @@ function ContentItem({ block, t }: { readonly block: ViewContent; readonly t: Pa
     case 'audio-ref': return <Placeholder kind={block.type}>{t('turnAudioUnsupported')}</Placeholder>
     case 'resource':
       if (block.text === undefined) return <Placeholder kind="resource-blob">{t('turnBinaryResource', { uri: block.uri })}</Placeholder>
+      // Codex's whole-turn diff (Step 5) is a unified `diff --git` text: show it as diffs, not as a code fence.
+      if (block.mimeType === 'text/x-diff') {
+        const hunks = parseUnifiedDiff(block.text)
+        if (hunks.length > 0) return <DiffBlock diffs={hunks} labels={primitives.diff} maxLines={DEFAULT_DIFF_MAX_LINES} />
+      }
       return (
         <div data-resource={block.uri}>
           <PathLabel path={block.uri.replace(/^file:\/\//, '')} />
@@ -391,7 +429,7 @@ export function TurnBlocks({ blocks, live = false, active = live, t }: {
             return <ToolCard key={`tool-${block.toolCallId}`} block={block} running={live && active && (block.status === 'pending' || block.status === 'in_progress')} t={t} />
           // Compaction rows are Step 4.
           case 'compaction':
-            return null
+            return <CompactionDivider summary={block.summary} status={block.status} error={block.error} t={t} />
         }
       })}
     </div>

@@ -16,6 +16,7 @@ import { PanelFeatureGate } from './PanelFeatureGate.tsx'
 import { parseChatAddress } from './chat-address.ts'
 import { ChatStateDot, chatDotState, LiveElapsed, shortChatId } from './ChatsPanel.tsx'
 import { TurnBlocks } from './turn-blocks.tsx'
+import { PlanPanel, UsageBar } from './turn-status.tsx'
 import type { ChatDetailInjected, DetailSource, EventItem, FullEntry, PanelChat, RunningItem, TabInfoHook, TurnItem } from './face.ts'
 import type { PanelCopyKey, PanelTranslate } from './locales.ts'
 
@@ -194,7 +195,9 @@ function TurnRow({ item, now, open, full, onToggle, t }: TurnRowProps): ReactNod
             ? <div data-full="output"><DetailMarkdown text={output || t('noAnswer')} t={t} /></div>
             : (
               <div data-full="blocks">
+                <PlanPanel plan={fullEntry?.plan} t={t} />
                 <TurnBlocks blocks={blocks} t={t} />
+                <UsageBar usage={fullEntry?.usage} t={t} />
                 {answerInBlocks ? null : <DetailMarkdown text={output || t('noAnswer')} t={t} />}
                 {fullEntry?.blocksTruncated === true && <p style={styles.aside} data-blocks-truncated="">{t('turnBlocksTruncated')}</p>}
               </div>
@@ -233,7 +236,7 @@ function LiveViewport({ frame, settling, active, t }: { frame?: TextFrame; settl
         setPaused(el.scrollHeight - el.scrollTop - el.clientHeight > 24)
       }}>
       {blocks !== undefined
-        ? blocks.length > 0 ? <TurnBlocks blocks={blocks} live={!settling} active={active} t={t} /> : waiting
+        ? blocks.length > 0 || frame?.plan !== undefined || frame?.usage !== undefined ? <><PlanPanel plan={frame?.plan} t={t} /><TurnBlocks blocks={blocks} live={!settling} active={active} t={t} /><UsageBar usage={frame?.usage} t={t} /></> : waiting
         : frame?.text ? <DetailMarkdown text={frame.text} streaming={!settling} t={t} /> : waiting}
     </div>
     {paused && <Pill style={{ position: 'absolute', right: 8, bottom: 4 }} onClick={() => setPaused(false)}>{t('liveBottom')}</Pill>}

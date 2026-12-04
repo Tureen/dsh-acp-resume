@@ -58,6 +58,7 @@ export {
   useClipboardCopy,
   type ButtonVariant,
   type DiffBlockLabels,
+  type DiffHunk,
   type DisclosureRowProps,
   type ImageLightboxLabels,
   type JsonTreeLabels,

@@ -27,7 +27,7 @@ import { FeaturesSource } from '../src/client/features-source.ts'
 import { BackendStatusSource } from '../src/client/backend-status-source.ts'
 import { ChatsPanel, formatDuration, relativeTime, resetChatsPanelViewState, shortChatId, type ChatsPanelProps } from '../src/client/ChatsPanel.tsx'
 import { formatHybridTime, formatSettledDuration, formatTurnTime, formatTurnTimeTitle } from '../src/client/panel-time.ts'
-import { TurnBlocks, type ViewBlock } from '../src/client/turn-blocks.tsx'
+import { TurnBlocks, parseUnifiedDiff, type ViewBlock } from '../src/client/turn-blocks.tsx'
 import { shortOwner } from '../src/client/panel-chrome.tsx'
 import { ChatsSource, IDLE_POLL_INTERVAL_MS, POLL_INTERVAL_MS, QUIET_POLLS_BEFORE_BACKOFF, type PanelRpc, type PanelRpcResult } from '../src/client/chats-source.ts'
 import { ChatDetail, ChatDetailTitle, cwdName, type ChatDetailProps } from '../src/client/ChatDetail.tsx'
@@ -2956,6 +2956,29 @@ describe('structured turn blocks (D58 Step 2)', () => {
     act(() => { push({ kind: 'snapshot', seq: 3, text: '', truncated: false, blocks: [] }) })
     expect(box().textContent).toBe(zh.liveWaiting)
   })
+
+  it('⑤b renders the plan and usage of a live frame even before the first block, and folds them into the live box (D58 merge)', () => {
+    const running = { kind: 'running', startedAt: NOW - 1200, message: '检查改动' } as const
+    let push!: (frame: LiveFrame) => void
+    const follow: FollowTurn = (_id, _start, listener) => { push = listener; return () => {} }
+    const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [running] })), { followTurn: follow }).injected} />)
+    fireEvent.click(screen.getByRole('button', { name: zh.runningExpand }))
+    const box = (): HTMLElement => container.querySelector('[data-live-output]') as HTMLElement
+    // Plan arrives before any block: the box is not "waiting" — the plan is already there to read.
+    act(() => { push({ kind: 'snapshot', seq: 1, text: '', truncated: false, blocks: [], plan: { type: 'items', planId: 'p1', entries: [{ content: '读文件', priority: 'high', status: 'completed' }, { content: '改文件', priority: 'high', status: 'in_progress' }] } }) })
+    expect(box().textContent).not.toBe(zh.liveWaiting)
+    const entries = [...box().querySelectorAll('[data-plan-entry]')].map(el => el.textContent ?? '')
+    expect(entries[0]).toContain('读文件')
+    expect(entries[1]).toContain('改文件')
+    // Usage follows; both stay above the timeline once text begins.
+    act(() => { push({ kind: 'snapshot', seq: 2, text: '答', truncated: false, blocks: [text('答')], plan: { type: 'items', planId: 'p1', entries: [{ content: '读文件', priority: 'high', status: 'completed' }] }, usage: { used: 24529, size: 828400 } }) })
+    expect(box().querySelector('[data-usage-counts]')?.textContent).toContain('24,529')
+    expect(box().querySelector('[data-block="text"]')).not.toBeNull()
+    // Order: plan, timeline, usage.
+    const order = ['data-plan-type', 'data-block', 'data-usage-counts'].map(attr => { const el = box().querySelector(`[${attr}]`) as HTMLElement; return el === null ? -1 : [...box().querySelectorAll('*')].indexOf(el) })
+    expect(order[0]!).toBeLessThan(order[1]!)
+    expect(order[1]!).toBeLessThan(order[2]!)
+  })
 })
 
 describe('structured turn content (D58 Step 3)', () => {
@@ -3040,6 +3063,27 @@ describe('structured turn content (D58 Step 3)', () => {
     const note = container.querySelector('[data-diff-truncated]') as HTMLElement
     expect(note.textContent).toBe(zh.turnDiffTruncated)
     expect(note.nextElementSibling?.getAttribute('data-diff-block')).toBe('/w/big.ts')
+  })
+
+  it('⑦ merges the three parallel steps: a compaction block renders the divider, a Codex whole-turn diff renders as DiffBlocks, and plan/usage render on their own (D58)', () => {
+    // Step 4's divider is reached through the block list; before the merge TurnBlocks returned null for it.
+    const compacted = render(<TurnBlocks blocks={[{ kind: 'compaction', compactionId: 'c1', summary: '前面的事说完了', status: 'completed' } as never]} t={t} />)
+    expect(compacted.container.querySelector('[data-turn-compaction]')).not.toBeNull()
+    compacted.unmount()
+    // Step 5's `turn/diff/updated` arrives as a text/x-diff resource holding one `diff --git` per file.
+    const unified = 'diff --git a/src/a.ts b/src/a.ts\nindex 1..2\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,2 @@\n-const a = 1\n+const a = 2\n context\ndiff --git a/src/b.ts b/src/b.ts\n--- /dev/null\n+++ b/src/b.ts\n@@ -0,0 +1,1 @@\n+export const b = 1\n'
+    const diffView = render(<TurnBlocks blocks={[{ kind: 'content', source: 'agent', block: { type: 'resource', uri: 'codex://turn-diff', mimeType: 'text/x-diff', text: unified } } as never]} t={t} />)
+    const diffBlocks = [...diffView.container.querySelectorAll('[data-diff-block]')] as HTMLElement[]
+    expect(diffBlocks.map(b => b.getAttribute('data-diff-block'))).toEqual(['src/a.ts,src/b.ts'])
+    // The mock renders each hunk as `${old ?? '∅'}→${new}`; context lines stay on both sides.
+    expect(diffBlocks[0]?.textContent).toContain('const a = 1\ncontext\n→const a = 2\ncontext\n')
+    expect(diffBlocks[0]?.textContent).toContain('∅→export const b = 1\n')
+    diffView.unmount()
+    // parseUnifiedDiff is the unit under the DiffBlock path: headers skipped, context on both sides, new file = null old.
+    expect(parseUnifiedDiff(unified)).toEqual([
+      { path: 'src/a.ts', oldText: 'const a = 1\ncontext\n', newText: 'const a = 2\ncontext\n' },
+      { path: 'src/b.ts', oldText: null, newText: 'export const b = 1\n' },
+    ])
   })
 })
 

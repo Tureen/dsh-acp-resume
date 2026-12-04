@@ -1323,7 +1323,7 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 
 **测试与变异对照**:`team.spec.ts` 38、`team-view.spec.ts` 8、`panel.spec.ts` 34、`client.spec.tsx` 182、`tools.spec.ts` 61、`workflow.spec.ts` 20、`pool.spec.ts` 108。四组变异对照全部红/绿闭环:① 坏团队清空 `teams` → 坏/好共存用例红;② 去掉 `Roster.resolve` 的 `team` 过滤 → 跨队同名角色隔离红;③ 去掉 `TeamSection` 传给 `buildTeamSectionView` 的 `filterTeam` → 切换过滤用例红;④ `resolveActiveTeam` 不比较 `lastActive` 改取首条 → 重启推导用例红。
 
-## D58 ACP 会话的编辑器级查看器:结构化事件流(2026-12-04,Step 1/5 实施中,0.9.1)
+## D58 ACP 会话的编辑器级查看器:结构化事件流与渲染(2026-12-04,五步全部落地,1.0.0)
 
 **目标**:右侧栏要从「消息 + 回答两段纯文本」升级成能看思考块、工具调用、diff、计划、用量的查看器。数据在第一层就被压扁了:`connection.ts` 只消费 `agent_message_chunk`,`live-buffer.ts` 的帧只有 `text`,`turn-log.ts` 的记录只有 `message` / `output`。五步实施:① 数据层(本条,0.9.1,无用户可见变化);② 思考 + 工具调用渲染;③ diff / 终端 / 文件 / 图片 / 占位;④ 计划 / 用量 / 压缩 / 会话标题,同时开握手能力;⑤ Codex `item/*` 映射到同一事件模型。调研见 `/tmp/acp-ext-design/D58-ACP-VIEWER.md`。
 
@@ -1394,3 +1394,19 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 - 图片:在途帧里的 `image` → 限高 160px 的缩略图按钮,点开官方 `ImageLightbox`(portal 到 body,不受侧栏裁剪);只认 `image/*` 类型与 base64 字符集,否则出「不支持预览」占位。历史记录里的 `image-ref` 只有元信息 → 「[图片,未保存] N KB」,不生成任何 `<img>`、不发请求。`resource` 文本 → `PathLabel` + `CodeBlock`(语言按路径后缀,JSON MIME 兜底);二进制 `resource`(在途)与 `resource-ref` → 占位;`resource_link` → `PathLabel`;`audio` / `audio-ref` → 「音频,不支持预览」;未知类型 → 「<type>,不支持预览」(类型名截到 32 字符,不渲染其内容)。
 - 标签全部本地化(键前缀 `turn`,文案对齐官方对话区同名原语的中英文案);Step 2 的四个占位键随之删除。
 - **测试**:`client.spec.tsx` +6(diff 逐项 `DiffBlock` 与行数上限、内联终端 `TerminalBlock` 与未托管占位、图片缩略图开关灯箱与非图片类型不显示、音频/未知类型占位与文本资源 `CodeBlock` 与 `PathLabel`、`*-ref` 只出「未保存」且无 `<img>` 无请求、截断 diff 的提示)。变异:diff 改成纯文本 `<pre>` → ① 与 ⑥ 红。
+
+### D58 Step 5:Codex app-server 通知映射(2026-12-04)
+
+`connection-codex.ts` 新增 `codexTurnEvent`,把 Codex 0.170.0 的通知映射到与 ACP 相同的 `TurnEvent`:`item/reasoning/*` → `thought`;`item/started`(commandExecution / fileChange / mcpToolCall / webSearch)→ `tool_call`(`toolKind` 分别 execute / edit / other / search);`item/commandExecution/outputDelta` → `tool_update`(terminal);`item/completed` → `tool_update`(终态 + `rawOutput`);`turn/plan/updated` → `plan`;`thread/tokenUsage/updated` → `usage`;`thread/compacted` → `compaction`;`turn/diff/updated` → `content`(`resource`,`mimeType: text/x-diff`,单轮去重)。未映射的通知静默跳过。
+
+**真机探针纠了任务书两处**(`codex app-server generate-json-schema` + 真实触发一次文件修改):① `fileChange.changes[].diff` **不是**完整 unified diff——`kind.type === 'update'` 时是无文件头的纯 hunk,`'add'` 时是文件原文;`parseCodexDiff` 按 hunk 拆成 `{ path, oldText, newText }`(`add` 的 `oldText: null`),逐 hunk 一个 `DiffBlock`。② 常规 `apply_patch` 不触发 `item/fileChange/patchUpdated`,`changes[]` 直接在 `started` / `completed` 里。`tokenUsage` 取 `last.totalTokens`(当前上下文占用)映射 `used`,`modelContextWindow` 映射 `size`;不用 `total.totalTokens`(累计计费,长会话 >100%)。
+
+### D58 合并与接线(2026-12-04,lead)
+
+三线各在独立 worktree,合并顺序 Step 4 → Step 5 → Step 2+3,只有 `AGENTS.md` / `DECISIONS.md` 两处文档冲突(各追加一段),代码零冲突。合并时接的三处:
+- **`turn-status` 进 `ChatDetail`**:`<PlanPanel>` 在时间线之前、`<UsageBar>` 在之后;在途时**只要 plan 或 usage 先到就渲染**(不等第一个块)。
+- **渲染门按实际块,不按能力门**:真机 kiro-cli 3.8.2 握手 `agentCapabilities.plan = false`、`sessionCapabilities.compaction = undefined`——标准里 agent 不报这两个能力(ACP 由客户端单向声明)。`PlanPanel` / `UsageBar` / `CompactionDivider` 对空自动返回 null,所以按块渲染即可,若设能力门前置则真机永远不显示。
+- **`text/x-diff` 资源走 `DiffBlock`**:`turn-blocks.tsx` 加 `parseUnifiedDiff`(按 `diff --git` 分文件,剥 `index` / `@@` / `+++` / `---` 头,context 行两侧都留),Codex 的整轮 diff 不再当代码块;`compaction` 块从 `return null` 改为 `<CompactionDivider>`。
+
+真机验收:kiro-cli 3.8.2 一轮含三步工具任务,55 条事件折叠为 3 块(`tool failed 66ms` → `thought 121 字` → `text 84 字`),顺序与状态正确。
+
