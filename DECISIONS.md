@@ -1442,3 +1442,18 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 - **D17 联动**:无新路径。轮本地结算 `aborted`,`runTurnAsJob` 按 D17 已有映射把 job 结算为 `killed`,detail 与 job_kill 相同(`the agent stopped before finishing…`,但没有 kill 原因)。
 
 后果:工具面从五个 chat 工具变为六个(`acp_backend_status` / `acp_team_list` / `acp_workflow` / `acp_backend_usage` 不变);一次性 provider、注册表结构、D6 单飞与降级语义不变。测试:`tests/stop.spec.ts` 7 例(在途停止三项事实、停止后重连带上下文、无在途 `stopped: false` 且不碰进程、role 参数、后台 job 为 `killed`、重连窗口、steer 说明指向);工具名清单类断言随之加 `stop`。
+
+### D59 补充:思考块起止时间(2026-12-04,数据层)
+
+问题:用户裁定思考块「下一个块到达即折叠」(前端那一半由 agy 在 1.0.1 做),折叠态必须显示这段思考用了多久;D58 只给工具块打了时间,思考块没有。
+
+决策(只动数据层,渲染不动):
+- `TurnBlock` 的 `thought` 加可选 `startedAt` / `endedAt`(epoch ms),与工具块同形,时间取 `TurnTimeline` 注入的时钟(生产为 `Date.now`,测试传固定时钟)。
+- **开始**:新建思考块时(第一个思考片段)打 `startedAt`;后续片段合并进同一块,不改开始时间。
+- **结束**:时间线**新建下一个块**时给最后一个未结束的思考块打 `endedAt`。会新建块的是文本、非用户 `content`(含思考流里的非文本项)、新工具调用(或未宣告过的工具的更新)、新压缩块;计划、用量、会话信息、用户回显、对已有工具调用的更新、空文本都不新建块,思考保持未结束。这样时长与界面「下一块到达即折叠」的时刻一致。
+- **结算**:新增 `TurnTimeline.settle(at)`,把仍未结束的思考以 `at` 结束;`pool.send` 在取记录快照前用该轮的 `settledAt` 调用它,所以停在思考上的轮(含 aborted / error)记录里的 `endedAt` 等于记录的 `at`。已结束的思考不被改动,重复调用无效果。
+- **落盘**:`turn-log` 的 `logBlock` 对思考块原样写出,两个字段随记录持久化;D59 之前写的记录读出来两字段为 `undefined`。在途帧里最后一个思考块只有 `startedAt`。
+
+渲染(待 1.0.1 合并后由 lead 接,本次未动 `turn-blocks.tsx`):`ThoughtView` 折叠态显示 `formatSettledDuration(endedAt - startedAt)`;任一字段缺失(老记录、在途未结束)时不显示时长。
+
+测试:`turn-events.spec` +4(起止时刻、thought → tool → thought 两段独立区间且不建块的事件不结束思考、结算补 `endedAt` 且只补一次、全部时间取自注入时钟且不调 `Date.now`),既有两例思考块精确断言补上时间;`turn-log.spec` +1(落盘与老记录 `undefined`);`pool.spec` +1(停在思考上的轮 `endedAt` = 记录 `at`),D58 结构化用例的思考块期望补时间;`live-buffer.spec` / `connection-codex.spec` 各一处精确断言补时间。

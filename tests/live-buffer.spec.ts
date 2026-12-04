@@ -91,7 +91,7 @@ it('carries the ordered blocks, plan and usage, and joins every text block into 
   expect(frame).toEqual({
     kind: 'snapshot', seq: 0, text: '先说再说', truncated: false,
     blocks: [
-      { kind: 'thought', text: '想' },
+      { kind: 'thought', text: '想', startedAt: 42, endedAt: 42 },
       { kind: 'text', text: '先说' },
       { kind: 'tool', toolCallId: 't1', status: 'completed', startedAt: 42, endedAt: 42, title: 'Read' },
       { kind: 'text', text: '再说' },

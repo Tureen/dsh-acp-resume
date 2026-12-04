@@ -9,7 +9,7 @@
  * @module dsh-acp-resume/tests/turn-events.spec
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { SessionUpdate } from '@agentclientprotocol/sdk'
 import { acpTurnEvent } from '../src/connection.ts'
 import {
@@ -111,7 +111,7 @@ describe('TurnTimeline', () => {
     const { blocks, truncated } = t.snapshot()
     expect(truncated).toBe(false)
     expect(blocks).toEqual([
-      { kind: 'thought', text: '先读' },
+      { kind: 'thought', text: '先读', startedAt: 100, endedAt: 100 },
       { kind: 'tool', toolCallId: 't1', status: 'completed', startedAt: 100, endedAt: 100, toolKind: 'read', rawInput: { path: 'a.ts' }, rawOutput: 'out',
         content: [{ type: 'content', block: { type: 'text', text: 'v2' } }] },
       { kind: 'text', text: '读到了' },
@@ -185,15 +185,94 @@ describe('TurnTimeline', () => {
   })
 
   it('merges adjacent text and adjacent thought, keeps their interleaving order, and skips the user echo and session info', () => {
-    const t = new TurnTimeline()
+    now = 3
+    const t = new TurnTimeline(clock)
     for (const event of [
       { kind: 'user_text', text: '提示词回显' }, { kind: 'thought', text: '想' }, { kind: 'thought', text: '一下' },
       { kind: 'text', text: '先' }, { kind: 'text', text: '答' }, { kind: 'info', title: 't' }, { kind: 'thought', text: '再想' },
       { kind: 'content', source: 'user', block: { type: 'text', text: 'x' } }, { kind: 'text', text: '' }, { kind: 'text', text: '后答' },
     ]) t.apply(ev(event))
     expect(t.snapshot().blocks).toEqual([
-      { kind: 'thought', text: '想一下' }, { kind: 'text', text: '先答' }, { kind: 'thought', text: '再想' }, { kind: 'text', text: '后答' },
+      { kind: 'thought', text: '想一下', startedAt: 3, endedAt: 3 }, { kind: 'text', text: '先答' },
+      { kind: 'thought', text: '再想', startedAt: 3, endedAt: 3 }, { kind: 'text', text: '后答' },
     ])
+  })
+
+  it('stamps a thought startedAt at its first chunk and endedAt when the next block arrives; later chunks keep the start (D59)', () => {
+    now = 100
+    const t = new TurnTimeline(clock)
+    t.apply(ev({ kind: 'thought', text: '先' }))
+    now = 150
+    t.apply(ev({ kind: 'thought', text: '想' }))
+    // Still the last block of a running turn: no end yet.
+    expect(t.snapshot().blocks).toEqual([{ kind: 'thought', text: '先想', startedAt: 100 }])
+    now = 200
+    t.apply(ev({ kind: 'text', text: '答' }))
+    expect(t.snapshot().blocks).toEqual([{ kind: 'thought', text: '先想', startedAt: 100, endedAt: 200 }, { kind: 'text', text: '答' }])
+  })
+
+  it('gives thought → tool → thought two separate time ranges, and events that add no block leave a thought open (D59)', () => {
+    now = 10
+    const t = new TurnTimeline(clock)
+    t.apply(ev({ kind: 'thought', text: 'a' }))
+    now = 20
+    t.apply(ev({ kind: 'tool_call', toolCallId: 'r', status: 'in_progress' }))
+    now = 30
+    t.apply(ev({ kind: 'thought', text: 'b' }))
+    now = 40
+    for (const event of [
+      { kind: 'usage', used: 1, size: 2 }, { kind: 'plan', plan: { type: 'items', entries: [] } }, { kind: 'info', title: 't' },
+      { kind: 'user_text', text: 'echo' }, { kind: 'tool_update', toolCallId: 'r', patch: { status: 'completed' } }, { kind: 'text', text: '' },
+    ]) t.apply(ev(event))
+    now = 50
+    t.apply(ev({ kind: 'thought', text: 'c' }))
+    now = 60
+    t.apply(ev({ kind: 'compaction', compactionId: 'k', summary: 's' }))
+    const blocks = t.snapshot().blocks
+    expect(blocks.map(block => block.kind)).toEqual(['thought', 'tool', 'thought', 'compaction'])
+    expect(blocks[0]).toEqual({ kind: 'thought', text: 'a', startedAt: 10, endedAt: 20 })
+    expect(blocks[1]).toMatchObject({ kind: 'tool', startedAt: 20, endedAt: 40 })
+    // Usage, plan, info, the echo, an earlier call's update and empty text did not end it; the compaction block did.
+    expect(blocks[2]).toEqual({ kind: 'thought', text: 'bc', startedAt: 30, endedAt: 60 })
+  })
+
+  it('ends a thought still open at settle with the settle time, once; an ended thought keeps its end (D59)', () => {
+    now = 5
+    const open = new TurnTimeline(clock)
+    open.apply(ev({ kind: 'thought', text: 'x' }))
+    open.settle(25)
+    open.settle(99)
+    expect(open.snapshot().blocks).toEqual([{ kind: 'thought', text: 'x', startedAt: 5, endedAt: 25 }])
+    // Without an argument settle reads the fold's clock.
+    const byClock = new TurnTimeline(clock)
+    byClock.apply(ev({ kind: 'thought', text: 'y' }))
+    now = 8
+    byClock.settle()
+    expect(byClock.snapshot().blocks).toEqual([{ kind: 'thought', text: 'y', startedAt: 5, endedAt: 8 }])
+    // A thought already ended by a later block is not moved; settle after text changes nothing.
+    const ended = new TurnTimeline(clock)
+    ended.apply(ev({ kind: 'thought', text: 'z' }))
+    now = 9
+    ended.apply(ev({ kind: 'text', text: 'done' }))
+    ended.settle(50)
+    expect(ended.snapshot().blocks).toEqual([{ kind: 'thought', text: 'z', startedAt: 8, endedAt: 9 }, { kind: 'text', text: 'done' }])
+  })
+
+  it('takes every thought stamp from the injected clock, never Date.now (D59)', () => {
+    const spy = vi.spyOn(Date, 'now')
+    try {
+      const t = new TurnTimeline(() => 42)
+      t.apply(ev({ kind: 'thought', text: 'p' }))
+      t.apply(ev({ kind: 'tool_call', toolCallId: 'q', status: 'pending' }))
+      t.apply(ev({ kind: 'thought', text: 'r' }))
+      t.settle()
+      expect(t.snapshot().blocks).toEqual([
+        { kind: 'thought', text: 'p', startedAt: 42, endedAt: 42 },
+        { kind: 'tool', toolCallId: 'q', status: 'pending', startedAt: 42 },
+        { kind: 'thought', text: 'r', startedAt: 42, endedAt: 42 },
+      ])
+      expect(spy).not.toHaveBeenCalled()
+    } finally { spy.mockRestore() }
   })
 
   it('keeps the latest plan and usage beside the blocks, and folds compaction chunks into one block per id', () => {

@@ -1974,7 +1974,7 @@ describe('D58 structured live turn and turn record', () => {
     const { chatId } = await pool.start(dir)
     const chunks: string[] = []
     const pending = pool.send(chatId, '截图', undefined, { onText: text => chunks.push(text) })
-    const thought = { kind: 'thought', text: '先想' }
+    const thought = { kind: 'thought', text: '先想', startedAt: expect.any(Number), endedAt: expect.any(Number) }
     const tool = (block: unknown) => ({ kind: 'tool', toolCallId: 't1', status: 'completed', startedAt: expect.any(Number), endedAt: expect.any(Number),
       title: 'Screenshot', toolKind: 'read', content: [{ type: 'content', block }] })
     const sentAt = Date.now()
@@ -2002,6 +2002,17 @@ describe('D58 structured live turn and turn record', () => {
       expect(logged.endedAt).toBeGreaterThanOrEqual(logged.startedAt!)
     } finally { writeFileSync(gate, ''); writeFileSync(gate + '.finish', ''); await pending }
     expect(pool['live'].get(chatId)?.timeline).toBeUndefined()
+  })
+
+  it('ends a thought still open when the turn settles at the record\'s settle time (D59)', async () => {
+    const { pool } = makePool({ env: { MOCK_THOUGHT: '1', MOCK_TEXT: '' } })
+    const { chatId } = await pool.start(process.cwd())
+    const sentAt = Date.now()
+    await pool.send(chatId, '只想不答')
+    const record = pool.turnEntries(chatId).at(-1) as { at: number; blocks?: { kind: string; startedAt?: number; endedAt?: number }[] }
+    expect(record.blocks).toEqual([{ kind: 'thought', text: 'thinking…', startedAt: expect.any(Number), endedAt: record.at }])
+    expect(record.blocks![0]!.startedAt).toBeGreaterThanOrEqual(sentAt)
+    expect(record.blocks![0]!.startedAt).toBeLessThanOrEqual(record.at)
   })
 })
 

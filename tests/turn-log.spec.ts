@@ -366,6 +366,25 @@ describe('TurnLog structured turns (D58)', () => {
     expect(compaction.error?.startsWith('COMP_ERR_')).toBe(true)
   })
 
+  it('writes a thought block\'s start and end times; a thought without them (written before D59) reads them undefined', () => {
+    const { log } = setup()
+    log.append('chat-a', turn('m', { output: '', blocks: [
+      { kind: 'thought', text: '想', startedAt: 1_700_000_000_000, endedAt: 1_700_000_003_500 },
+      { kind: 'thought', text: '还在想', startedAt: 1_700_000_004_000 },
+    ] }))
+    expect(only(log).blocks).toEqual([
+      { kind: 'thought', text: '想', startedAt: 1_700_000_000_000, endedAt: 1_700_000_003_500 },
+      { kind: 'thought', text: '还在想', startedAt: 1_700_000_004_000 },
+    ])
+    const legacy = setup()
+    mkdirSync(legacy.dir, { recursive: true })
+    writeFileSync(join(legacy.dir, 'chat-a.jsonl'), `${JSON.stringify({ v: 1, seq: 1, kind: 'turn', startedAt: 1, at: 2, message: 'm', output: '', stopReason: 'completed', freshSession: false, blocks: [{ kind: 'thought', text: '旧' }] })}\n`)
+    const thought = only(legacy.log).blocks?.[0] as Extract<TurnBlock, { kind: 'thought' }>
+    expect(thought.text).toBe('旧')
+    expect(thought.startedAt).toBeUndefined()
+    expect(thought.endedAt).toBeUndefined()
+  })
+
   it('writes a tool call\'s start and end times and its content cut flag', () => {
     const { log } = setup()
     log.append('chat-a', turn('m', { output: '', blocks: [

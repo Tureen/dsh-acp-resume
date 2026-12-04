@@ -1071,6 +1071,8 @@ export class AcpSessionPool {
         this.consecutiveErrorTurns.delete(chatId)
       }
       const failureKind = turn.stopReason === 'error' ? turn.failureKind : undefined
+      // A thought still open at settle ends at the turn's settle time (D59).
+      timeline.settle(settledAt)
       const structured = timeline.snapshot()
       this.logEntry(chatId, {
         kind: 'turn', startedAt, at: settledAt, message, output, stopReason: turn.stopReason, freshSession,
