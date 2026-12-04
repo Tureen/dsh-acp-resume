@@ -418,6 +418,13 @@ export function capToolContent(items: readonly ToolContent[], max = TOOL_CONTENT
 
 const isTerminal = (status: ToolStatus): boolean => status === 'completed' || status === 'failed'
 
+/** Same own keys holding identical values (`===`): one level only, since nested values are replaced, never edited. */
+function sameFields(a: object, b: object): boolean {
+  const keys = Object.keys(a)
+  if (keys.length !== Object.keys(b).length) return false
+  return keys.every(key => Object.hasOwn(b, key) && Reflect.get(a, key) === Reflect.get(b, key))
+}
+
 /** One in-flight turn's blocks, plan, and usage, folded from its events. */
 export class TurnTimeline {
   private readonly blocks: InternalBlock[] = []
@@ -430,6 +437,8 @@ export class TurnTimeline {
   private lossy = false
   private plan?: TurnPlan
   private usage?: TurnUsage
+  /** Each internal block's copy in the last snapshot (D62): an unchanged block is handed out again by reference. */
+  private readonly copies = new WeakMap<InternalBlock, TurnBlock>()
 
   /** @param clock - epoch-ms source for tool and thought timestamps; tests pass a fixed one. */
   constructor(private readonly clock: () => number = Date.now) {}
@@ -469,23 +478,39 @@ export class TurnTimeline {
     }
   }
 
-  /** A copy of the current state; later events never change a returned snapshot. */
+  /**
+   * A copy of the current state; later events never change a returned snapshot.
+   * A block unchanged since the previous snapshot is the same object as there
+   * (D62), so a consumer in this process can skip it by reference; a changed
+   * block is a fresh copy. Copies are never mutated: the fold replaces nested
+   * values (content, raw input/output) instead of editing them in place.
+   */
   snapshot(): TurnSnapshot {
     let truncated = this.lossy
     const blocks = this.blocks.map((block): TurnBlock => {
       if (block.kind === 'tool' && block.truncated === true) truncated = true
-      if (block.kind !== 'text' && block.kind !== 'thought') return { ...block }
-      const max = block.kind === 'text' ? TEXT_BLOCK_MAX : THOUGHT_BLOCK_MAX
-      const text = tail(block.text, max)
-      const cut = block.truncated !== undefined || text.length < block.text.length
-      if (cut) truncated = true
-      const flag = cut ? { truncated: 'tail' as const } : {}
-      if (block.kind === 'text') return { kind: 'text', text, ...flag }
-      return {
-        kind: 'thought', text, ...flag,
-        ...(block.startedAt === undefined ? {} : { startedAt: block.startedAt }),
-        ...(block.endedAt === undefined ? {} : { endedAt: block.endedAt }),
+      const previous = this.copies.get(block)
+      let copy: TurnBlock
+      if (block.kind !== 'text' && block.kind !== 'thought') {
+        if (previous !== undefined && sameFields(previous, block)) return previous
+        copy = { ...block }
+      } else {
+        const max = block.kind === 'text' ? TEXT_BLOCK_MAX : THOUGHT_BLOCK_MAX
+        const text = tail(block.text, max)
+        const cut = block.truncated !== undefined || text.length < block.text.length
+        if (cut) truncated = true
+        const flag = cut ? { truncated: 'tail' as const } : {}
+        copy = block.kind === 'text'
+          ? { kind: 'text', text, ...flag }
+          : {
+            kind: 'thought', text, ...flag,
+            ...(block.startedAt === undefined ? {} : { startedAt: block.startedAt }),
+            ...(block.endedAt === undefined ? {} : { endedAt: block.endedAt }),
+          }
+        if (previous !== undefined && sameFields(previous, copy)) return previous
       }
+      this.copies.set(block, copy)
+      return copy
     })
     return {
       blocks,

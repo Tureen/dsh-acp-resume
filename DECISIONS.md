@@ -1489,3 +1489,18 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 
 后果:不触碰 `pool.ts` / `tools.ts` / `turn-events.ts` / `turn-log.ts` 与 `dispatcher-preset.ts`。测试:`tests/preset-fallback.spec.ts` 6 例(纯规则矩阵、真实 rc.5 `AgentPresetRegistry` + `AcpResumePanelService` 端到端检出与一键切回、`ChatsSource` RPC 接线与老宿主降级)+ `tests/client.spec.tsx` +1 例(警告卡渲染、点「切回」消失、已开始会话锁定态无按钮)。
 
+## D62 在途流式输出的渲染开销:块引用稳定 + 视图 memo(2026-12-04,随 1.0.1,阻断项)
+
+问题:另一用户装 1.0.0 后 Renderer 156.7%、WindowServer 73%。`src/client/turn-blocks.tsx` 没有一处 `memo`;在途帧每 150 ms 到一次(D46),每帧整条时间线的块视图全部重渲染,`ToolCard` 还每帧给官方 `DisclosureRow`(`memo`,浅比较)新建 `icon` / `collapsedContent` 节点,展开的工具卡每帧重算 `groupContent` / 重建 `JsonTree`。
+
+关键事实(探针实测,不是推断):**在途帧经 Gateway 以 JSON 送到渲染进程,客户端每帧拿到的都是新对象**。`/tmp/d62-probe/d62-transport-probe.spec.ts` 用真实 rc.5 Gateway + 回环 WebSocket:宿主两帧复用同一个块对象,客户端两帧的该块 `===` 为 false、`content` 数组 `===` 为 false、结构相等为 true。所以只在宿主 `snapshot()` 里稳定引用,对渲染进程**没有作用**;引用必须在客户端收帧后重新对齐。
+
+决策(两层,只动 `turn-events.ts` / `turn-blocks.tsx`):
+- **宿主 `TurnTimeline.snapshot()`**:每个内部块记住上一次快照给出的副本(`WeakMap`),顶层字段全等(`===`)就原样复用,变过的块才复制。快照对外仍不可变:副本从不被改写,折叠逻辑只整体替换嵌套值(content、rawInput/rawOutput)而不原地编辑。作用范围:同进程消费者(`LiveBuffer` 的缓存帧、pool 结算快照)少分配,不影响渲染进程。
+- **客户端 `TurnBlocks`**:新增 `useStableBlocks`——按块身份(工具 / 压缩按 id,文本 / 思考 / 内容按序号,与 React key 一致)找上一帧的同一块,结构相等就交回上一帧的对象。这是每帧每块一次结构比较(JSON 形状、提前退出),位置在收帧边界,不在 memo 比较函数里;memo 仍是默认浅比较。
+- **视图 memo**:`TextView` / `ThoughtView` / `ToolCard` / `ToolBody` / `ContentItem` / `TurnBlocks` 加 `React.memo`,压缩分割条包一层 `memo(CompactionDivider)`(`turn-status.tsx` 不动)。`DisclosureRow` 的 `icon`:思考块用模块级常量元素,工具卡 `useMemo([toolKind])`;`collapsedContent` 用 `useMemo`,依赖为预览/耗时(思考块)与命令文本、状态键、色调、耗时、`t`(工具卡)。`groupContent` 的 `useMemo([block.content])` 在块引用稳定后自然命中。
+- 不改帧率(D46 的 150 ms)、不动 `TextShimmer`、不深比较 memo。
+
+验证(渲染次数硬断言,不测时间):`tests/client.spec.tsx` 40 个工具块 × 20 帧,每帧只改最后一块,且每帧先 JSON 往返模拟 Gateway。`DisclosureRow` 替身每渲染一次记一次(替身非 memo,与所在块视图 1:1)。修前(HEAD 版 `turn-blocks.tsx`):挂载 40 次 + 20 帧 **800** 次;修后:挂载 40 次 + 20 帧 **20** 次;被改的那张卡 21 次渲染拿到的 `icon` / `collapsedContent` 引用全部相同。变异对照:去掉 `ToolCard` 的 `memo` → 800;去掉 `useStableBlocks`(相当于只修宿主层)→ 800;宿主 `snapshot()` 全部复制 → `turn-events.spec`「未变块引用相等」红。
+
+边界:jsdom 量不到真实渲染耗时,CPU 降幅待那台机器按同口径(Activity Monitor 的 Renderer / WindowServer)复测。在途尾块(正在流式的文本)每帧仍会变、仍会重渲染,这是预期。

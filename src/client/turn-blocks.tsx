@@ -21,10 +21,15 @@
  * they are absent from the DOM, not hidden — so a long history costs one row
  * per step. Pure props; no timers, no polling; the only motion is the
  * official header shimmer on the live tail, gated by `active`.
+ * Live frames cross the Gateway as JSON, so every frame's blocks arrive as new
+ * objects even where nothing changed (D62). `TurnBlocks` first hands each
+ * block that equals the previous frame's block of the same key back as that
+ * previous object, then the block views are `memo`ed with the default shallow
+ * comparison: a frame that changes one block re-renders one block view.
  * @module dsh-acp-resume/client/turn-blocks
  */
 
-import { useCallback, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useCallback, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import {
   Button,
@@ -316,7 +321,7 @@ function Placeholder({ kind, children }: { readonly kind: string; readonly child
 }
 
 /** A content item through the official primitive for its type; a placeholder for what cannot be shown. */
-function ContentItem({ block, t }: { readonly block: ViewContent; readonly t: PanelTranslate }): ReactNode {
+const ContentItem = memo(function ContentItem({ block, t }: { readonly block: ViewContent; readonly t: PanelTranslate }): ReactNode {
   const markdown = useMarkdownLabels(t)
   switch (block.type) {
     case 'text': return <DetailMarkdown text={block.text} t={t} />
@@ -365,7 +370,7 @@ function ContentItem({ block, t }: { readonly block: ViewContent; readonly t: Pa
       return <Placeholder kind="unknown">{t('turnUnsupported', { type })}</Placeholder>
     }
   }
-}
+})
 
 /** A string field of a tool's `rawInput` / `rawOutput` object, when present. */
 function rawField(value: unknown, key: string): unknown {
@@ -435,7 +440,7 @@ function groupContent(items: readonly ToolContent<ViewContent>[]): ContentGroup[
   return groups
 }
 
-function TextView({ text, part, streaming, t }: { readonly text: string; readonly part: 'head' | 'tail' | undefined; readonly streaming: boolean; readonly t: PanelTranslate }): ReactNode {
+const TextView = memo(function TextView({ text, part, streaming, t }: { readonly text: string; readonly part: 'head' | 'tail' | undefined; readonly streaming: boolean; readonly t: PanelTranslate }): ReactNode {
   return (
     <div data-block="text">
       {part === 'tail' && <OmittedNote part={part} t={t} />}
@@ -443,14 +448,17 @@ function TextView({ text, part, streaming, t }: { readonly text: string; readonl
       {part === 'head' && <OmittedNote part={part} t={t} />}
     </div>
   )
-}
+})
+
+/** One element for every thought row: `DisclosureRow` compares its `icon` by reference. */
+const THOUGHT_ICON = <IconThinkOutlineRegular size={14} />
 
 /**
  * A thought. `autoOpen` is true only while this live thought is the timeline tail;
  * once the reader toggles, their choice stands. The body mounts only while open.
  * The folded row ends with the thought's duration when both ends are recorded (D59).
  */
-function ThoughtView({ text, part, autoOpen, running, duration, t }: {
+const ThoughtView = memo(function ThoughtView({ text, part, autoOpen, running, duration, t }: {
   readonly text: string
   readonly part: 'head' | 'tail' | undefined
   readonly autoOpen: boolean
@@ -463,16 +471,16 @@ function ThoughtView({ text, part, autoOpen, running, duration, t }: {
   const open = chosen ?? autoOpen
   const toggle = useCallback(() => { setChosen(!open) }, [open])
   const summary = useMemo(() => open ? '' : cleanPreview(text, { maxLines: 1, maxChars: 80 }), [open, text])
-  const folded = summary === '' && duration === undefined ? undefined : (
+  const folded = useMemo(() => summary === '' && duration === undefined ? undefined : (
     <>
       {summary === '' ? null : <span style={styles.summary} data-thought-summary="">{summary}</span>}
       {duration === undefined ? null : <span style={styles.aside}><span style={styles.duration} data-thought-duration="">{duration}</span></span>}
     </>
-  )
+  ), [summary, duration])
   return (
     <div data-block="thought" data-open={open || undefined}>
       <DisclosureRow
-        icon={<IconThinkOutlineRegular size={14} />}
+        icon={THOUGHT_ICON}
         title={t(running ? 'turnThinking' : 'turnThought')}
         open={open}
         expandable
@@ -490,7 +498,7 @@ function ThoughtView({ text, part, autoOpen, running, duration, t }: {
       )}
     </div>
   )
-}
+})
 
 /** A thought's settled duration (D59); `undefined` unless both `startedAt` and `endedAt` are recorded. */
 function thoughtDuration(block: Extract<ViewBlock, { kind: 'thought' }>, t: PanelTranslate): string | undefined {
@@ -500,7 +508,7 @@ function thoughtDuration(block: Extract<ViewBlock, { kind: 'thought' }>, t: Pane
 }
 
 /** The expanded tool body: input, output items, and the raw output when there are none. */
-function ToolBody({ block, showRawOutput, inFlight, t }: { readonly block: ViewTool; readonly showRawOutput: boolean; readonly inFlight: boolean; readonly t: PanelTranslate }): ReactNode {
+const ToolBody = memo(function ToolBody({ block, showRawOutput, inFlight, t }: { readonly block: ViewTool; readonly showRawOutput: boolean; readonly inFlight: boolean; readonly t: PanelTranslate }): ReactNode {
   const labels = useJsonLabels(t)
   const primitives = usePrimitiveLabels(t)
   const groups = useMemo(() => groupContent(block.content ?? []), [block.content])
@@ -537,13 +545,13 @@ function ToolBody({ block, showRawOutput, inFlight, t }: { readonly block: ViewT
       )}
     </div>
   )
-}
+})
 
 /**
  * A tool call: one folded line by default; the body mounts only while open.
  * `live` says the turn is still running; `active` that the live view is visible (shimmer only then).
  */
-function ToolCard({ block, live, active, t }: { readonly block: ViewTool; readonly live: boolean; readonly active: boolean; readonly t: PanelTranslate }): ReactNode {
+const ToolCard = memo(function ToolCard({ block, live, active, t }: { readonly block: ViewTool; readonly live: boolean; readonly active: boolean; readonly t: PanelTranslate }): ReactNode {
   const [open, setOpen] = useState(false)
   const toggle = useCallback(() => { setOpen(value => !value) }, [])
   const hasContent = (block.content?.length ?? 0) > 0
@@ -561,10 +569,23 @@ function ToolCard({ block, live, active, t }: { readonly block: ViewTool; readon
   const rowTitle = useCommandText
     ? (block.title !== undefined && block.title !== command ? block.title : t('turnCommandLabel'))
     : (block.title ?? block.name ?? block.toolCallId.slice(0, 8))
+  // `DisclosureRow` compares its props shallowly: hand it the same nodes while their inputs are unchanged.
+  const icon = useMemo(() => toolIcon(block.toolKind), [block.toolKind])
+  const statusKey = status.key
+  const statusTone = status.tone
+  const collapsedContent = useMemo(() => (
+    <>
+      {useCommandText && <span style={styles.commandWrap}><CommandText text={command} label={t('turnCommandLabel')} /></span>}
+      <span style={styles.aside}>
+        <Tag tone={statusTone}>{t(statusKey)}</Tag>
+        {duration === undefined ? null : <span style={styles.duration} data-tool-duration="">{duration}</span>}
+      </span>
+    </>
+  ), [useCommandText, command, statusKey, statusTone, duration, t])
   return (
     <div data-block="tool" data-tool-id={block.toolCallId} data-tool-status={block.status} data-open={shown || undefined}>
       <DisclosureRow
-        icon={toolIcon(block.toolKind)}
+        icon={icon}
         title={rowTitle}
         open={shown}
         expandable={expandable}
@@ -572,20 +593,63 @@ function ToolCard({ block, live, active, t }: { readonly block: ViewTool; readon
         keepContentWhenOpen
         running={running}
         onToggle={toggle}
-        collapsedContent={(
-          <>
-            {useCommandText && <span style={styles.commandWrap}><CommandText text={command} label={t('turnCommandLabel')} /></span>}
-            <span style={styles.aside}>
-              <Tag tone={status.tone}>{t(status.key)}</Tag>
-              {duration === undefined ? null : <span style={styles.duration} data-tool-duration="">{duration}</span>}
-            </span>
-          </>
-        )}
+        collapsedContent={collapsedContent}
       />
       {shown && <ToolBody block={block} showRawOutput={showRawOutput} inFlight={inFlight} t={t} />}
     </div>
   )
+})
+
+/** Structural equality of two JSON-shaped values: what a frame that crossed the Gateway can hold. */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    return a.every((item, index) => sameJson(item, b[index]))
+  }
+  const keys = Object.keys(a)
+  if (keys.length !== Object.keys(b).length) return false
+  return keys.every(key => Object.hasOwn(b, key) && sameJson(Reflect.get(a, key), Reflect.get(b, key)))
 }
+
+/** The block's identity across frames: a tool or compaction by id, text, thought and content by their running ordinal (as the React keys). */
+function blockKeys(blocks: readonly ViewBlock[]): string[] {
+  const ordinals = { text: 0, thought: 0, content: 0 }
+  return blocks.map(block => {
+    switch (block.kind) {
+      case 'tool': return `tool:${block.toolCallId}`
+      case 'compaction': return `compaction:${block.compactionId}`
+      default: return `${block.kind}:${ordinals[block.kind]++}`
+    }
+  })
+}
+
+/**
+ * D62: give back last frame's object for every block whose content did not
+ * change, so the memoized views below skip it. One structural comparison per
+ * block per frame replaces a re-render of every block per frame. Writing the
+ * ref during render is safe here: a discarded render only leaves equal-content
+ * objects behind.
+ */
+function useStableBlocks(blocks: readonly ViewBlock[]): readonly ViewBlock[] {
+  const previous = useRef<ReadonlyMap<string, ViewBlock>>(new Map())
+  return useMemo(() => {
+    const keys = blockKeys(blocks)
+    const next = new Map<string, ViewBlock>()
+    const stable = blocks.map((block, index) => {
+      const key = keys[index]!
+      const prior = previous.current.get(key)
+      const kept = prior !== undefined && sameJson(prior, block) ? prior : block
+      next.set(key, kept)
+      return kept
+    })
+    previous.current = next
+    return stable
+  }, [blocks])
+}
+
+const Compaction = memo(CompactionDivider)
 
 /**
  * Render a turn's blocks in order.
@@ -594,12 +658,13 @@ function ToolCard({ block, live, active, t }: { readonly block: ViewTool; readon
  * @param props.active - the live view is visible; header shimmer runs only then (defaults to `live`).
  * @param props.t - panel copy.
  */
-export function TurnBlocks({ blocks, live = false, active = live, t }: {
+export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = false, active = live, t }: {
   readonly blocks: readonly ViewBlock[]
   readonly live?: boolean
   readonly active?: boolean
   readonly t: PanelTranslate
 }): ReactNode {
+  const blocks = useStableBlocks(incoming)
   // Keys survive the timeline's drops: only tool and content blocks are ever dropped, so text and thought ordinals are stable.
   const ordinals = { text: 0, thought: 0, content: 0 }
   return (
@@ -619,9 +684,9 @@ export function TurnBlocks({ blocks, live = false, active = live, t }: {
           case 'tool':
             return <ToolCard key={`tool-${block.toolCallId}`} block={block} live={live} active={active} t={t} />
           case 'compaction':
-            return <CompactionDivider key={`compaction-${block.compactionId}`} summary={block.summary} status={block.status} error={block.error} t={t} />
+            return <Compaction key={`compaction-${block.compactionId}`} summary={block.summary} status={block.status} error={block.error} t={t} />
         }
       })}
     </div>
   )
-}
+})

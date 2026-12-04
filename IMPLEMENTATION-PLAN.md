@@ -86,6 +86,7 @@
 
 
 | 1.0.1 | D59 停止在途轮工具 `acp_chat_stop` + 思考块起止时间 | `src/pool.ts` 从 `release` 抽出 `cancelInFlight`,新增 `stopTurn`(经 `close`,无在途轮回 `stopped: false`,重连窗口同样中止);`src/tools.ts` 新增 `<prefix>stop`(chatId / role),steer 说明与不支持报错改指 stop;`src/index.ts` 注册;D59 + D17 补句,AGENTS / README / 随包文档同步;另起提交:`src/turn-events.ts` 思考块 `startedAt`/`endedAt`(下一块新建时结束)与 `TurnTimeline.settle(at)`,`src/pool.ts` 取记录快照前用 `settledAt` 结算;收尾:`turn-blocks.tsx` 的 `ThoughtView` 折叠态显示时长,按 role 停未建角色改为报错,stop 说明改「either way the job ends killed」| host `tsc` 通过;`stop.spec.ts` 7 例(首跑 5/7,2 例测试夹具错误已修,修后经变异组 1 的还原跑 7/7)、`steer` 7、`jobs` 12、`tools` 61、`pool` 110 各一次全绿;变异对照 2 组。思考块:`turn-events` 首跑 21/22(1 例旧精确断言漏补时间,已修,经变异组 3 的还原跑复验)、`turn-log` 29、`live-buffer` 5、`connection-codex` 52、`pool` 111 各一次全绿;变异对照 1 组。收尾:`stop` 7、`turn-events` 22、`client` 214(含工作区里 D60 未提交的用例)各一次全绿;变异对照 1 组(去掉思考耗时显示 → 红) | ☑ |
+| 1.0.1 | D62 在途流式渲染开销(阻断项) | `src/turn-events.ts` `snapshot()` 未变块复用上次副本;`src/client/turn-blocks.tsx` `useStableBlocks` 收帧对齐 + 块视图 `memo` + `DisclosureRow` 节点 props 稳定 | 40 块 × 20 帧渲染 800 → 20;`turn-events` 23、`client` 215、`live-buffer` 5 各一次全绿;变异对照 3 组 + 修前基线 1 组 | ☑ |
 | 待办 | Codex 会话级切换 | 读取并缓存完整模型目录及逐模型强度清单，再接入每轮覆盖 | 当前显示暂不支持；版本待定 | ☐ |
 
 ## 冒烟剧本(第 6 步固定内容)

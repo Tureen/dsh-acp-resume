@@ -318,6 +318,41 @@ describe('TurnTimeline', () => {
     expect(text.endsWith('🙂y')).toBe(true)
   })
 
+  it('hands an unchanged block to the next snapshot by reference and copies only what changed; earlier snapshots stay as they were (D62)', () => {
+    now = 1
+    const t = new TurnTimeline(clock)
+    t.apply(ev({ kind: 'thought', text: '想' }))
+    t.apply(ev({ kind: 'tool_call', toolCallId: 'a', status: 'in_progress', content: [{ type: 'content', block: { type: 'text', text: 'v1' } }] }))
+    t.apply(ev({ kind: 'tool_call', toolCallId: 'b', status: 'pending' }))
+    t.apply(ev({ kind: 'compaction', compactionId: 'k', summary: 's' }))
+    t.apply(ev({ kind: 'content', source: 'agent', block: { type: 'text', text: 'c' } }))
+    t.apply(ev({ kind: 'text', text: '答' }))
+    const first = t.snapshot().blocks
+    const again = t.snapshot().blocks
+    expect(again).not.toBe(first)
+    again.forEach((block, index) => { expect(block).toBe(first[index]) })
+
+    now = 2
+    t.apply(ev({ kind: 'tool_update', toolCallId: 'b', patch: { status: 'completed' } }))
+    t.apply(ev({ kind: 'text', text: '复' }))
+    const third = t.snapshot().blocks
+    expect([0, 1, 3, 4].map(index => third[index] === first[index])).toEqual([true, true, true, true])
+    expect(third[2]).not.toBe(first[2])
+    expect(third[5]).not.toBe(first[5])
+    expect(third[2]).toMatchObject({ toolCallId: 'b', status: 'completed', endedAt: 2 })
+    expect(third[5]).toEqual({ kind: 'text', text: '答复' })
+    // The earlier snapshot is untouched by the later events.
+    expect(first[2]).toEqual({ kind: 'tool', toolCallId: 'b', status: 'pending', startedAt: 1 })
+    expect(first[5]).toEqual({ kind: 'text', text: '答' })
+
+    // A field that goes away (endedAt when a call runs again) makes a new copy too.
+    t.apply(ev({ kind: 'tool_update', toolCallId: 'b', patch: { status: 'in_progress' } }))
+    const fourth = t.snapshot().blocks
+    expect(fourth[2]).not.toBe(third[2])
+    expect(fourth[2]).not.toHaveProperty('endedAt')
+    expect(fourth[1]).toBe(first[1])
+  })
+
   it('returns snapshots later events do not change', () => {
     now = 7
     const t = new TurnTimeline(clock)

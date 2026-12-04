@@ -377,6 +377,12 @@
    - **边界**:负载降幅待真机复测;DSH 内置 Electron 44.7.0(Chromium 152)未单独跑探针。详情页(D49)和 D55 仍是 play-state 暂停,对「页签隐藏后才开始的一轮」无效,作为遗留登记在 D56。
    - **证据**:D56、D55 补记、`/tmp/acp-ext-design/d56-probe/`(`probe3.html`、`cdp.mjs`、`result3.json`)、官方 `StateDot.tsx:19-34`(`syncSpinner` / `pinSpinner`)与 `StateDot.module.css:85-95`(reduced-motion)、CSS Animations 2 §2。
 
+5. **每帧新引用会击穿所有 memo:先让数据引用稳定,再给视图加 memo;而跨 Gateway 的数据在客户端一定是新对象,引用要在收帧处重新对齐。验证用渲染次数断言,不测时间**。
+   - **违反会怎样**:1.0.0 的 `turn-blocks.tsx` 零 `memo`,在途帧每 150 ms 一到,整条时间线全部重渲染,工具卡还每帧给官方 `DisclosureRow` 新建 `icon` / `collapsedContent`,另一用户实测 Renderer 156.7%、WindowServer 73%。若只按直觉修宿主 `snapshot()` 的引用,渲染进程一点不变:变异「去掉客户端对齐、只留宿主修复」时 40 块 × 20 帧照样 800 次渲染。
+   - **根因**:① `snapshot()` 每帧 `{ ...block }`;② 更根本的是在途帧经 Gateway 以 JSON 传到渲染进程,客户端每帧反序列化出全新对象——宿主复用同一对象,客户端两帧 `===` 仍为 false(`/tmp/d62-probe/` 真实 rc.5 Gateway 探针)。jsdom 单测直接把同一 JS 对象推给组件,天然看不到这一层,修宿主就能「测绿」。
+   - **现在靠什么防**:`TurnBlocks` 的 `useStableBlocks` 在收帧处按块身份结构比较、交回上一帧对象;块视图 `memo` 用默认浅比较;官方 `memo` 组件的节点类 props 用 `useMemo` / 模块常量。测试每帧先 `JSON.parse(JSON.stringify(...))` 模拟 Gateway,再数 `DisclosureRow` 替身的渲染次数(`tests/client.spec.tsx` D62 例:修前 800、修后 20),三组变异(去 memo / 去客户端对齐 / 宿主全复制)各自变红。凡是跨 Remote 的数据驱动 memo,先确认引用在哪一侧还活着。
+   - **证据**:D62、`src/client/turn-blocks.tsx`(`useStableBlocks`、各视图 `memo`)、`src/turn-events.ts`(`snapshot()` 的副本复用)、`/tmp/d62-probe/d62-transport-probe.spec.ts`、官方 `DisclosureRow` 为 `memo`(`dsh-client-ui-primitives/lib/index.js:1088`)。
+
 ---
 
 ## 附:事故年表
@@ -413,3 +419,4 @@
 - **2026-12-02｜方案「永远 play-state 暂停」被真机探针证伪**:D56 任务书推荐给列表 loader 永远挂 `data-detail-offscreen`;真实时间 Chrome 探针显示官方 `syncSpinner` 设 `startTime` 后 play-state 失效,loader 照转,jsdom 全绿。0.8.2 改用 `[data-dot-still] * { animation: none }`,列表区不再有转动的 loader;顺带查出 D55/D49 对「标记后才挂载的 loader」同样无效(D56、D55 补记)。
 - **2026-12-02｜两次凭印象写 ID/产物路径规则翻车**:① 未核对宿主真实 `session-<uuid>` 格式,截前 8 位会全变 `session-`,0.8.3 改由 `shortOwner` 剥离前缀再取 8 位并用宿主同形 ID 锁住回归(提交 `e7c8a14`);② 凭印象把单文件打包产物 `lib/client.js` 写成 `lib/client/` 目录。教训:先看真实 ID 与 `ls lib/` 产物,再写规则。
 - **2026-12-04｜D59 新套件首跑 2 例夹具错**:直接调 `execute` 仍过 schema 校验、带 `agent` 的后台 send 需要 agent 注册表,修正夹具后由变异组还原跑复验(D59,见第四节第 13 条)。
+- **2026-12-04｜在途流式 Renderer 156.7%**:时间线零 `memo` 且帧经 Gateway 以 JSON 到达、每帧全新对象;只修宿主快照引用无效,改为客户端收帧处按块身份对齐 + 视图 `memo`,40 块 × 20 帧渲染 800 → 20(D62,见第八节第 5 条)。

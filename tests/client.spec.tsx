@@ -41,6 +41,9 @@ import type {
 } from '../src/client/face.ts'
 import { en, zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
 
+/** D62: observes every render of the DisclosureRow stand-in, which re-renders exactly when its block view does. */
+const disclosureSpy = vi.hoisted(() => ({ calls: undefined as undefined | ((props: { title: string; icon?: unknown; collapsedContent?: unknown }) => void) }))
+
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({  Button: ({ children, variant: _variant, size: _size, icon, ...rest }: Record<string, unknown> & { children?: ReactNode; icon?: ReactNode }) =>
     <button type="button" {...rest}>{icon}{children}</button>,
   Input: ({ icon: _icon, ...rest }: Record<string, unknown> & { icon?: ReactNode }) =>
@@ -84,6 +87,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({  Button: ({ children, 
     running?: boolean; expandOnRowClick?: boolean; keepContentWhenOpen?: boolean;
     collapsedContent?: ReactNode; headerAccessory?: ReactNode; children?: ReactNode;
   }) => {
+    disclosureSpy.calls?.({ title, icon, collapsedContent })
     const rowExpands = Boolean(expandable && expandOnRowClick)
     return (
       <div data-disclosure-root="" data-open={open || undefined}>
@@ -2897,6 +2901,34 @@ describe('structured turn blocks (D58 Step 2)', () => {
     expect(ended!.querySelector('[data-thought-duration]')?.textContent).toBe(formatSettledDuration(t, 3_200))
     expect(running!.querySelector('[data-thought-body]')).not.toBeNull()
     expect(running!.querySelector('[data-thought-duration]')).toBeNull()
+  })
+
+  it('re-renders only the changed card when a live frame of 40 tool blocks changes one, every frame freshly parsed JSON as the Gateway delivers it (D62)', () => {
+    const tool = (i: number, title: string): ViewBlock => ({
+      kind: 'tool', toolCallId: `t${i}`, status: 'completed', title, toolKind: 'read', startedAt: 1_000, endedAt: 2_000,
+      rawInput: { path: `f${i}.ts` }, content: [{ type: 'content', block: { type: 'text', text: `body ${i}` } }],
+    })
+    // Only the last block changes; JSON round trip = new objects for every block, as after the Gateway.
+    const frame = (n: number): ViewBlock[] => JSON.parse(JSON.stringify(Array.from({ length: 40 }, (_, i) => tool(i, i === 39 ? `tail step ${n}` : `tool ${i}`)))) as ViewBlock[]
+    let renders = 0
+    const tail: { icon?: unknown; collapsedContent?: unknown }[] = []
+    disclosureSpy.calls = ({ title, icon, collapsedContent }) => {
+      renders += 1
+      if (title.startsWith('tail step')) tail.push({ icon, collapsedContent })
+    }
+    try {
+      const view = render(<TurnBlocks blocks={frame(0)} live active t={t} />)
+      const mounted = renders
+      for (let n = 1; n <= 20; n += 1) view.rerender(<TurnBlocks blocks={frame(n)} live active t={t} />)
+      expect(mounted).toBe(40)
+      // 20 frames × 1 changed card, not 20 × 40.
+      expect(renders - mounted).toBe(20)
+      expect(view.container.querySelector('[data-tool-id="t39"]')?.textContent).toContain('tail step 20')
+      expect(view.container.querySelector('[data-tool-id="t0"]')?.textContent).toContain('tool 0')
+      // The re-rendered card hands DisclosureRow the same icon and folded-row nodes on every frame.
+      expect(tail).toHaveLength(21)
+      expect(tail.every(props => props.icon === tail[0]!.icon && props.collapsedContent === tail[0]!.collapsedContent)).toBe(true)
+    } finally { disclosureSpy.calls = undefined }
   })
 
   it('② a tool card folds to one line — kind icon, title, status, settled duration — and opens to its input in JsonTree', () => {
