@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, Button, Menu, Modal, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import { detailPreview, DetailMarkdown } from './detail-markdown.tsx'
-import { DisclosureRow, PanelCard, StatusRail, TextShimmer, Pill, MarkdownCompactStyle, UserMessageBubble, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
+import { DisclosureRow, IconStopFillRegular, PanelCard, StatusRail, TextShimmer, Pill, MarkdownCompactStyle, UserMessageBubble, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
 import { formatDayHeader, formatTimeRange, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 import type { FollowTurn } from './live-source.ts'
 import type { FailureKind } from '../failure-class.ts'
@@ -32,6 +32,8 @@ const styles = {
   // Fixed header above the scrollport: avoids sticky + padding top bleed and scroll-layer compositing conflicts (D49).
   headerBar: { flex: 'none', padding: '16px 16px 8px', background: 'var(--dsw-alias-bg-layer-1)' },
   header: { display: 'flex', alignItems: 'center', gap: 8 },
+  headerActions: { display: 'flex', alignItems: 'center', gap: 4, flex: 'none' },
+  stopArmed: { color: 'var(--dsw-alias-state-error-primary)', borderColor: 'var(--dsw-alias-state-error-primary)' },
   identity: { flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 8 },
   heading: { minWidth: 0, margin: 0, fontSize: 16, fontWeight: 600, color: 'var(--dsw-alias-label-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   meta: { display: 'flex', alignItems: 'center', gap: 6, margin: 0, fontSize: 12, color: 'var(--dsw-alias-label-tertiary)' },
@@ -341,9 +343,64 @@ function EventRow({ item, now, t }: { readonly item: EventItem; readonly now: nu
   )
 }
 
-/** The header's "⋯" menu: release the process, then (after a separator) delete the record. */
-function ActionsMenu({ canRelease, canDeleteRemote, disabled, onRelease, onDelete, onDeleteRemote, t }: {
+/** How long the header's two-step stop button stays armed before resetting (matches official JobListAction). */
+const STOP_ARM_MS = 3_000
+
+/**
+ * Two-step inline stop button in the detail header (D63-B, matching official JobListAction):
+ * first press arms with a 3s timeout and inline confirm copy; second press stops directly without a modal.
+ */
+function StopTurnButton({ disabled, onStop, t }: {
+  readonly disabled: boolean
+  readonly onStop: () => void
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [armed, setArmed] = useState(false)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => {
+    if (timerRef.current !== undefined) clearTimeout(timerRef.current)
+  }, [])
+  const label = t(armed ? 'stopTurnConfirm' : 'stopTurn')
+  const handleClick = (): void => {
+    if (disabled) return
+    if (!armed) {
+      setArmed(true)
+      if (timerRef.current !== undefined) clearTimeout(timerRef.current)
+      timerRef.current = setTimeout(() => {
+        timerRef.current = undefined
+        setArmed(false)
+      }, STOP_ARM_MS)
+      return
+    }
+    if (timerRef.current !== undefined) {
+      clearTimeout(timerRef.current)
+      timerRef.current = undefined
+    }
+    setArmed(false)
+    onStop()
+  }
+  return (
+    <Button
+      size="sm"
+      variant={armed ? 'outline' : 'ghost'}
+      style={armed ? styles.stopArmed : undefined}
+      disabled={disabled}
+      icon={<IconStopFillRegular size={10} />}
+      data-stop-turn={armed ? 'armed' : 'idle'}
+      aria-label={label}
+      title={label}
+      onClick={handleClick}
+    >
+      {label}
+    </Button>
+  )
+}
+
+/** The header's "⋯" menu: stop turn / release process, then (after a separator) delete the record. */
+function ActionsMenu({ canRelease, inFlight, canDeleteRemote, disabled, onRelease, onDelete, onDeleteRemote, t }: {
   readonly canRelease: boolean
+  /** A turn is currently running; switches the menu label from "Release process" to "Stop turn" (D63-B). */
+  readonly inFlight: boolean
   /** The backend declared `session/delete` (D54); the item is hidden otherwise. */
   readonly canDeleteRemote: boolean
   readonly disabled: boolean
@@ -354,7 +411,7 @@ function ActionsMenu({ canRelease, canDeleteRemote, disabled, onRelease, onDelet
 }): ReactNode {
   const [open, setOpen] = useState(false)
   const items: MenuEntry[] = [
-    { id: 'release', label: t('releaseProcess'), disabled: !canRelease },
+    { id: 'release', label: t(inFlight ? 'stopTurn' : 'releaseProcess'), disabled: !canRelease },
     { type: 'separator', id: 'sep' },
     { id: 'delete', label: t('deleteRecord'), danger: true },
     ...(canDeleteRemote ? [{ id: 'delete-remote', label: t('remoteDeleteMenu'), danger: true }] : []),
@@ -534,14 +591,19 @@ function ChatDetailView({ chatId, source, close, purge, closeTab, follow, tabSig
             {chat === undefined ? null : <ChatStateDot state={chatDotState(chat, running !== undefined)} />}
             <h2 style={styles.heading} title={identityHint(t, chat, chatId)}>{chatName(chat, chatId)}</h2>
           </div>
-          <ActionsMenu t={t} disabled={pending || chat === undefined} canRelease={chat?.active === true}
-            onRelease={() => {
-              // Releasing cancels an in-flight turn: ask first. An idle chat releases at once.
-              if (inFlightSince === undefined) run(close)
-              else setConfirming('release')
-            }}
-            onDelete={() => { setConfirming('delete') }}
-            canDeleteRemote={chat?.remoteDelete === 'supported'} onDeleteRemote={() => { setConfirming('delete-remote') }} />
+          <div style={styles.headerActions}>
+            {inFlightSince !== undefined && chat?.active === true ? (
+              <StopTurnButton key={inFlightSince} disabled={pending} onStop={() => { run(close) }} t={t} />
+            ) : null}
+            <ActionsMenu t={t} disabled={pending || chat === undefined} canRelease={chat?.active === true} inFlight={inFlightSince !== undefined}
+              onRelease={() => {
+                // Releasing cancels an in-flight turn: ask first. An idle chat releases at once.
+                if (inFlightSince === undefined) run(close)
+                else setConfirming('release')
+              }}
+              onDelete={() => { setConfirming('delete') }}
+              canDeleteRemote={chat?.remoteDelete === 'supported'} onDeleteRemote={() => { setConfirming('delete-remote') }} />
+          </div>
         </div>
         {chat === undefined
           ? (snapshot.status === 'loading' ? <p style={styles.notice}>{t('loading')}</p> : null)
@@ -603,7 +665,7 @@ function ChatDetailView({ chatId, source, close, purge, closeTab, follow, tabSig
         )}
       </div>
       <Modal open={confirming !== undefined} onClose={() => { setConfirming(undefined) }} closeLabel={t('dismiss')}
-        title={t(confirming === 'release' ? 'releaseConfirmTitle' : confirming === 'delete-remote' ? 'remoteDeleteTitle' : 'confirmTitle', { chatId: short, backend: chat?.backendDisplay ?? chat?.backend ?? '' })}
+        title={t(confirming === 'release' ? 'stopTurnConfirmTitle' : confirming === 'delete-remote' ? 'remoteDeleteTitle' : 'confirmTitle', { chatId: short, backend: chat?.backendDisplay ?? chat?.backend ?? '' })}
         description={t(confirming === 'release' ? 'releaseConfirmBody' : confirming === 'delete-remote' ? 'remoteDeleteBody' : 'confirmBody', { backend: chat?.backendDisplay ?? chat?.backend ?? '' })}
         footer={(
           <>
@@ -614,7 +676,7 @@ function ChatDetailView({ chatId, source, close, purge, closeTab, follow, tabSig
               if (kind === 'release') run(close)
               else if (kind === 'delete-remote') run(async id => { await purge(id, true) }, closeTab)
               else run(async id => { await purge(id) }, closeTab)
-            }}>{t(confirming === 'release' ? 'release' : confirming === 'delete-remote' ? 'remoteDeleteMenu' : 'delete')}</Button>
+            }}>{t(confirming === 'release' ? 'stopTurn' : confirming === 'delete-remote' ? 'remoteDeleteMenu' : 'delete')}</Button>
           </>
         )} />
     </section>

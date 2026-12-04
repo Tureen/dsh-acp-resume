@@ -20,6 +20,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   IconRefreshOutlineRegular: () => null,
   IconSettingsOutlineRegular: () => null,
   IconSlidersTwoOutlineRegular: () => null,
+  IconStopFillRegular: () => null,
   IconWarningOutlineRegular: () => null,
   MarkdownText: () => null,
   Menu: () => null,
@@ -31,8 +32,17 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   useClipboardCopy: () => ({ copied: false, onCopy: () => {} }),
 }))
 
-import { ProfileSettings, type ProfileBackendInfo, type SettingsForm } from '../src/client/ProfileSettings.tsx'
-import { zh, en, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
+import {
+  PLUGINS_ITEM_ID,
+  PLUGINS_ITEM_ORDER,
+  PluginSettingsItem,
+  ProfileSettings,
+  openPluginSettingsPage,
+  registerPluginsSettingsItem,
+  type ProfileBackendInfo,
+  type SettingsForm,
+} from '../src/client/ProfileSettings.tsx'
+import { PANEL_LOCALE, zh, en, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
 import { WORKFLOW_REQUIRES_ROLES } from '../src/settings-rules.ts'
 import { within } from '@testing-library/react'
 
@@ -191,4 +201,77 @@ it('edits backendDefaults model/effort via mutate, clears back to static fallbac
   fireEvent.change(agyEffort, { target: { value: 'max' } })
   expect(screen.getByRole('status').textContent).toContain('is not a valid effort level for agy')
   expect(main.mutate).toHaveBeenCalledTimes(callsBefore)
+})
+
+it('PluginSettingsItem renders summary on view="summary" and full ProfileSettings wired with backendStatus on view="page" (D63-D)', () => {
+  const main = form({ roles: true, workflow: false, backendDefaults: {} })
+  const dispatcher = form({})
+  const statusSnapshot = {
+    status: 'ready' as const,
+    checking: false,
+    data: {
+      checking: false,
+      dispatchEnabled: true,
+      defaultBackend: 'default',
+      backends: [
+        { id: 'default', label: 'kiro-cli', configured: true, effortKind: 'kiro' as const, staticModel: 'claude-opus-5.5', compatibility: 'supported' as const, readiness: 'ready' as const },
+        { id: 'agy', label: 'Antigravity CLI (agy)', configured: false, automatic: true as const, effortKind: 'agy' as const, compatibility: 'supported' as const, readiness: 'ready' as const },
+      ],
+    },
+  }
+  const backendStatus = { getSnapshot: () => statusSnapshot, subscribe: () => () => {}, check: async () => {} }
+  const t = translator(zh)
+
+  const summary = render(<PluginSettingsItem view="summary" profileForms={() => ({ main, dispatcher })} backendStatus={backendStatus} t={t} />)
+  expect(summary.container.textContent).toBe(zh.pluginsItemSummary)
+  expect(summary.container.querySelector('[data-profile-settings]')).toBeNull()
+  summary.unmount()
+
+  render(<PluginSettingsItem view="page" profileForms={() => ({ main, dispatcher })} backendStatus={backendStatus} t={t} />)
+  expect(document.querySelector('[data-profile-settings]')).not.toBeNull()
+  expect(screen.getAllByRole('switch')).toHaveLength(11)
+  expect(screen.getByRole('combobox', { name: 'agy 缺省思考强度' })).toBeTruthy()
+  expect(screen.getByText(zh.backendAutomatic)).toBeTruthy()
+})
+
+it('registerPluginsSettingsItem registers plugins.item beside official subagent and resolves pluginNavigation (D63-D)', () => {
+  const entries: { options: Record<string, unknown>; component: unknown }[] = []
+  const unregister = vi.fn()
+  const openList = vi.fn()
+  const scope = {
+    get: (name: string) => name === 'pluginNavigation' ? { openList } : undefined,
+    locale: { bind: () => translator(zh) },
+    slots: {
+      inject: (name: string, register: () => () => void) => {
+        expect(name).toBe('plugins.item')
+        return register()
+      },
+      register: (options: object, component: unknown) => {
+        entries.push({ options: options as Record<string, unknown>, component })
+        return unregister
+      },
+    },
+  }
+  const backendStatus = { getSnapshot: () => ({ status: 'loading' as const, checking: false }), subscribe: () => () => {}, check: async () => {} }
+  const dispose = registerPluginsSettingsItem(scope, {
+    profileForms: () => undefined,
+    backendStatus,
+    onSaved: () => {},
+  })
+  expect(entries).toHaveLength(1)
+  expect(entries[0]!.options.name).toBe('plugins.item')
+  expect(entries[0]!.options.id).toBe(PLUGINS_ITEM_ID)
+  expect(entries[0]!.options.order).toBe(PLUGINS_ITEM_ORDER)
+  expect(entries[0]!.options.locale).toBe(PANEL_LOCALE)
+  expect((entries[0]!.options.label as () => string)()).toBe(zh.pluginsItemLabel)
+  expect(entries[0]!.component).toBe(PluginSettingsItem)
+
+  const jump = openPluginSettingsPage(scope)
+  expect(jump).toBeDefined()
+  jump?.()
+  expect(openList).toHaveBeenCalledTimes(1)
+  expect(openPluginSettingsPage({ get: () => undefined })).toBeUndefined()
+
+  dispose()
+  expect(unregister).toHaveBeenCalledTimes(1)
 })

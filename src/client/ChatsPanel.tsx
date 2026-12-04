@@ -58,7 +58,6 @@ import {
 import { formatHybridTime, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 import type { BackendStatus } from '../backend-status.ts'
 import { partitionOwnerChats } from '../team-view.ts'
-import { ProfileSettings } from './ProfileSettings.tsx'
 import { ChatSettings } from './ChatSettings.tsx'
 import { TeamSection } from './TeamSection.tsx'
 import { panelActionError } from './chats-source.ts'
@@ -685,7 +684,7 @@ function ChatCard({ chat, settings, now, pending, onRelease, onDelete, onDeleteR
       : undefined
   const previewText = previewSource === undefined ? '' : cleanPreview(previewSource, { maxLines: 1, maxChars: 120 })
   const menuItems: MenuEntry[] = [
-    { id: 'release', label: t('releaseProcess'), disabled: pending || !chat.active },
+    { id: 'release', label: t(chat.inFlight !== undefined ? 'stopTurn' : 'releaseProcess'), disabled: pending || !chat.active },
     { type: 'separator', id: 'sep' },
     { id: 'delete', label: t('deleteRecord'), disabled: pending, danger: true },
     // Hidden unless the backend can delete its remote session (D54); never a bare "remote only".
@@ -755,9 +754,8 @@ export function ChatsPanel(props: ChatsPanelProps): ReactNode {
   </PanelFeatureGate>
 }
 
-function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, profileForms, features, backendStatus, workflowsFor, config, refresh, close, purge, selectTeam, restoreDispatcher, t }:
+function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, openPluginSettings, backendStatus, workflowsFor, config, refresh, close, purge, selectTeam, restoreDispatcher, t }:
   ChatsPanelProps & { config?: PanelFeatures }): ReactNode {
-  const [showSettings, setShowSettings] = useState(false)
   const [switchingTeam, setSwitchingTeam] = useState(false)
   const [restoringPreset, setRestoringPreset] = useState(false)
   const [backendExpanded, setBackendExpanded] = useState(false)
@@ -887,10 +885,10 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
           <div style={styles.controls}>
             <Button size="sm" variant="ghost" icon={<IconRefreshOutlineRegular size={14} />}
               aria-label={t('refresh')} title={t('refresh')} onClick={() => { refresh() }} />
-            {profileForms && (
+            {openPluginSettings && (
               <Button size="sm" variant="ghost" icon={<IconSettingsOutlineRegular size={14} />}
-                aria-label={t('profileSettings')} title={t('profileSettings')} aria-expanded={showSettings}
-                onClick={() => { setShowSettings(open => !open) }} />
+                aria-label={t('openPluginSettings')} title={t('openPluginSettings')}
+                onClick={() => { openPluginSettings() }} />
             )}
           </div>
         </div>
@@ -903,15 +901,6 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
           </>
         ) : null}
       </div>
-      {showSettings && <ProfileSettings key={currentSessionId} sessionId={currentSessionId} forms={profileForms?.()} backends={(backendView?.data?.backends ?? []).filter(b => b.configured || b.automatic).map(b => ({
-        id: b.id,
-        label: b.label,
-        ...(b.automatic ? { automatic: true as const } : {}),
-        ...(b.effortKind ? { effortKind: b.effortKind } : {}),
-        ...(b.staticModel ? { staticModel: b.staticModel } : {}),
-        ...(b.staticEffort ? { staticEffort: b.staticEffort } : {}),
-      }))}
-        t={t} onSaved={path => { if (path === 'workflow' || path === 'roles') void features.refresh() }} />}
       {presetFallback === undefined ? null : (
         <PanelCard rail="warn" style={styles.presetFallbackCard} data-preset-fallback="">
           <div style={styles.presetFallbackHead}>
@@ -1003,7 +992,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
             </>
           )}
       <Modal open={confirming !== undefined} onClose={() => { setConfirming(undefined) }} closeLabel={t('dismiss')}
-        title={t(releasing ? 'releaseConfirmTitle' : deletingRemote ? 'remoteDeleteTitle' : 'confirmTitle', { chatId: confirmingShort, backend: confirming?.chat.backendDisplay ?? confirming?.chat.backend ?? '' })}
+        title={t(releasing ? 'stopTurnConfirmTitle' : deletingRemote ? 'remoteDeleteTitle' : 'confirmTitle', { chatId: confirmingShort, backend: confirming?.chat.backendDisplay ?? confirming?.chat.backend ?? '' })}
         description={t(releasing ? 'releaseConfirmBody' : deletingRemote ? 'remoteDeleteBody' : 'confirmBody', { backend: confirming?.chat.backendDisplay ?? confirming?.chat.backend ?? '' })}
         footer={(
           <>
@@ -1021,7 +1010,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
                 })
               }
               else run(target.chat.chatId, async chatId => { await purge(chatId) })
-            }}>{t(releasing ? 'release' : deletingRemote ? 'remoteDeleteMenu' : 'delete')}</Button>
+            }}>{t(releasing ? 'stopTurn' : deletingRemote ? 'remoteDeleteMenu' : 'delete')}</Button>
           </>
         )} />
     </section>

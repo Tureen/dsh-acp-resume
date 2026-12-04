@@ -59,6 +59,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   IconRefreshOutlineRegular: () => null,
   IconSettingsOutlineRegular: () => null,
   IconSlidersTwoOutlineRegular: () => null,
+  IconStopFillRegular: () => null,
   IconWarningOutlineRegular: () => null,
   Input: () => null,
   MarkdownText: () => null,

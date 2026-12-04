@@ -24,6 +24,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   IconRefreshOutlineRegular: () => <svg data-icon="refresh" aria-hidden="true" />,
   IconSettingsOutlineRegular: () => <svg data-icon="settings" aria-hidden="true" />,
   IconSlidersTwoOutlineRegular: () => <svg data-icon="sliders" aria-hidden="true" />,
+  IconStopFillRegular: () => <svg data-icon="stop" aria-hidden="true" />,
   IconWarningOutlineRegular: () => <svg data-icon="warning" aria-hidden="true" />,
   Input: () => null,
   MarkdownText: ({ text }: { text: string }) => <div data-md="">{text}</div>,

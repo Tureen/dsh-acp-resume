@@ -57,6 +57,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({  Button: ({ children, 
   IconRefreshOutlineRegular: () => <svg data-icon="refresh" aria-hidden="true" />,
   IconSettingsOutlineRegular: () => <svg data-icon="settings" aria-hidden="true" />,
   IconSlidersTwoOutlineRegular: () => <svg data-icon="sliders" aria-hidden="true" />,
+  IconStopFillRegular: () => <svg data-icon="stop" aria-hidden="true" />,
   IconWarningOutlineRegular: () => <svg data-icon="warning" aria-hidden="true" />,
   // D58 turn blocks: tool-kind and thought glyphs, and a JsonTree stand-in that exposes its data.
   IconThinkOutlineRegular: () => <svg data-icon="think" aria-hidden="true" />,
@@ -932,19 +933,19 @@ describe('ChatsPanel', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('asks before releasing a chat with a turn in flight; cancel keeps it, confirm releases', async () => {
+  it('asks before stopping a chat with a turn in flight; cancel keeps it, confirm stops', async () => {
     const p = props(ready([chat({ inFlight: { chatId: `chat-${UUID_A}`, message: 'm', startedAt: NOW - 5_000 } })]))
     render(<ChatsPanel {...p} />)
-    pickCardAction('释放进程')
-    const dialog = screen.getByRole('dialog', { name: '释放 chat-a1b2c3d4?' })
+    pickCardAction('停止本轮')
+    const dialog = screen.getByRole('dialog', { name: '停止 chat-a1b2c3d4 的本轮任务?' })
     expect(within(dialog).getByText('将中止正在运行的本轮任务并释放进程(历史记录保留,后续仍可重连)。')).toBeTruthy()
     fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(p.close).not.toHaveBeenCalled()
 
-    pickCardAction('释放进程')
+    pickCardAction('停止本轮')
     await act(async () => {
-      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '释放' }))
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '停止本轮' }))
     })
     expect(p.close).toHaveBeenCalledWith(`chat-${UUID_A}`)
     expect(p.purge).not.toHaveBeenCalled()
@@ -2153,16 +2154,16 @@ describe('ChatDetail (D18, D30 density)', () => {
     expect((screen.getByRole('menuitem', { name: '释放进程' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('asks before releasing while a turn is in flight; confirm releases without closing the tab', async () => {
+  it('asks before stopping while a turn is in flight via ⋯ menu; confirm stops without closing the tab', async () => {
     const { injected, info } = detailProps(fakeSource(detailSnapshot({ entries: [{ kind: 'running', message: '长任务', startedAt: NOW - 5_000 }] })))
     render(<ChatDetail {...injected} />)
-    pick('释放进程')
-    const dialog = screen.getByRole('dialog', { name: '释放 chat-a1b2c3d4?' })
+    pick('停止本轮')
+    const dialog = screen.getByRole('dialog', { name: '停止 chat-a1b2c3d4 的本轮任务?' })
     expect(within(dialog).getByText('将中止正在运行的本轮任务并释放进程(历史记录保留,后续仍可重连)。')).toBeTruthy()
     fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
     expect(injected.close).not.toHaveBeenCalled()
-    pick('释放进程')
-    await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '释放' })) })
+    pick('停止本轮')
+    await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '停止本轮' })) })
     expect(injected.close).toHaveBeenCalledWith(`chat-${UUID_A}`)
     expect(injected.purge).not.toHaveBeenCalled()
     expect(info.closeTab).not.toHaveBeenCalled()
@@ -2770,7 +2771,8 @@ describe('D44 per-chat controls', () => {
     }
   })
 
-  it('wires backendDefaults metadata from BackendStatus into ProfileSettings and blocks invalid effort (D48)', async () => {
+  it('wires backendDefaults metadata from BackendStatus into PluginSettingsItem and blocks invalid effort (D48/D63-D)', async () => {
+    const { PluginSettingsItem } = await import('../src/client/ProfileSettings.tsx')
     const mutate = vi.fn(async () => true)
     const form = (value: Record<string, unknown>) => {
       const snap = { status: 'ready', writable: true, revision: 3, value }
@@ -2796,13 +2798,7 @@ describe('D44 per-chat controls', () => {
       check: async () => {},
     }
     const forms = { main: form({ roles: true, workflow: false, backendDefaults: {} }), dispatcher: form({}) }
-    render(<ChatsPanel {...props(ready([]), {
-      backendStatus,
-      profileForms: () => forms,
-      t: translator(zh),
-    })} />)
-    fireEvent.click(screen.getByRole('button', { name: zh.profileSettings }))
-    // The defaults block is a div inside the settings `<section>`; the save/validation `status` is a sibling of the block, inside that `<section>`.
+    render(<PluginSettingsItem view="page" backendStatus={backendStatus} profileForms={() => forms} t={translator(zh)} />)
     const section = (document.querySelector('[data-backend-defaults-section]') as HTMLElement).closest('section') as HTMLElement
     expect(section).toBeTruthy()
     expect(within(section).getAllByText(zh.backendAutomatic)).toHaveLength(2)
@@ -2813,8 +2809,6 @@ describe('D44 per-chat controls', () => {
     invalidOpt.value = 'max'
     agyEffort.appendChild(invalidOpt)
     fireEvent.change(agyEffort, { target: { value: 'max' } })
-    // The panel itself has a persistent screen-reader `status`; look for the settings one inside the section.
-    // The panel itself has a persistent screen-reader `status`; look for the settings one inside the section.
     expect(within(section).getByRole('status').textContent).toContain('is not a valid effort level for agy')
     expect(mutate).not.toHaveBeenCalled()
   })
@@ -3645,44 +3639,27 @@ describe('ChatsPanel header icons and settings drawer (D47 Step 2)', () => {
     })
   }
 
-  it('renders official refresh and settings icon buttons without raw gear unicode and triggers refresh', () => {
+  it('renders official refresh icon button, omits settings gear without openPluginSettings, and never mounts inline ProfileSettings (D63-D)', () => {
     const refresh = vi.fn()
     const { container } = render(<ChatsPanel {...props(ready([]), { refresh, profileForms: settingsForms() })} />)
     const refreshBtn = screen.getByRole('button', { name: zh.refresh })
-    const settingsBtn = screen.getByRole('button', { name: zh.profileSettings })
     expect(refreshBtn.querySelector('[data-icon="refresh"]')).toBeTruthy()
-    expect(settingsBtn.querySelector('[data-icon="settings"]')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: zh.profileSettings })).toBeNull()
+    expect(screen.queryByRole('button', { name: zh.openPluginSettings })).toBeNull()
+    expect(container.querySelector('[data-profile-settings]')).toBeNull()
     expect(container.textContent).not.toContain('⚙')
     fireEvent.click(refreshBtn)
     expect(refresh).toHaveBeenCalledTimes(1)
   })
 
-  it('toggles the inline settings drawer open and closed from the header settings button', () => {
-    render(<ChatsPanel {...props(ready([]), { profileForms: settingsForms() })} />)
-    const settingsBtn = screen.getByRole('button', { name: zh.profileSettings })
-    expect(settingsBtn.getAttribute('aria-expanded')).toBe('false')
-    expect(screen.queryByText(zh.profileMain)).toBeNull()
-
+  it('jumps to the official Plugins settings page from the sidebar gear when openPluginSettings is provided, without opening an inline drawer (D63-D)', () => {
+    const openPluginSettings = vi.fn()
+    const { container } = render(<ChatsPanel {...props(ready([]), { openPluginSettings, profileForms: settingsForms() })} />)
+    const settingsBtn = screen.getByRole('button', { name: zh.openPluginSettings })
+    expect(settingsBtn.querySelector('[data-icon="settings"]')).toBeTruthy()
     fireEvent.click(settingsBtn)
-    expect(settingsBtn.getAttribute('aria-expanded')).toBe('true')
-    expect(screen.getByText(zh.profileMain)).toBeTruthy()
-    expect(screen.getAllByRole('switch')).toHaveLength(11)
-
-    fireEvent.click(settingsBtn)
-    expect(settingsBtn.getAttribute('aria-expanded')).toBe('false')
-    expect(screen.queryByText(zh.profileMain)).toBeNull()
-  })
-
-  it('resets the settings drawer back to collapsed after unmounting and remounting (tab switch)', () => {
-    const panelProps = props(ready([]), { profileForms: settingsForms() })
-    const first = render(<ChatsPanel {...panelProps} />)
-    fireEvent.click(screen.getByRole('button', { name: zh.profileSettings }))
-    expect(screen.getByText(zh.profileMain)).toBeTruthy()
-
-    first.unmount()
-    render(<ChatsPanel {...panelProps} />)
-    const settingsBtn = screen.getByRole('button', { name: zh.profileSettings })
-    expect(settingsBtn.getAttribute('aria-expanded')).toBe('false')
+    expect(openPluginSettings).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('[data-profile-settings]')).toBeNull()
     expect(screen.queryByText(zh.profileMain)).toBeNull()
   })
 
@@ -4543,5 +4520,78 @@ describe('D60 Dispatcher preset fallback banner', () => {
       expect(locked.textContent).toContain(zh.presetFallbackLockedBody)
       expect(within(locked).queryByRole('button', { name: zh.presetFallbackSwitch })).toBeNull()
     })
+  })
+})
+
+describe('D63-B right-sidebar stop turn & D63-D settings migration', () => {
+  it('B1: shows "停止本轮" in ⋯ menu for running standalone and team cards, and keeps "释放进程" for settled chats', () => {
+    const runningStandalone = chat({ chatId: `chat-${UUID_A}`, label: '独立在途', inFlight: { chatId: `chat-${UUID_A}`, message: '运行中', startedAt: NOW - 4_000 } })
+    const idleStandalone = chat({ chatId: `chat-${UUID_B}`, label: '独立空闲' })
+    const runningRole = chat({ chatId: 'chat-33333333-3333-4333-8333-333333333333', role: 'reviewer', label: 'reviewer', inFlight: { chatId: 'chat-33333333-3333-4333-8333-333333333333', message: '审查中', startedAt: NOW - 2_000 } })
+    const { container } = render(<ChatsPanel {...props({
+      ...ready([runningStandalone, idleStandalone, runningRole]),
+      teamRoles: ['reviewer'],
+    })} />)
+
+    const openMenu = (chatId: string) => {
+      const card = container.querySelector(`[data-chat-id="${chatId}"]`) as HTMLElement
+      fireEvent.click(within(card).getByRole('button', { name: zh.moreActions }))
+      return within(card).getByRole('menu')
+    }
+
+    const standaloneRunningMenu = openMenu(runningStandalone.chatId)
+    expect(within(standaloneRunningMenu).getByRole('menuitem', { name: zh.stopTurn })).toBeTruthy()
+    expect(within(standaloneRunningMenu).queryByRole('menuitem', { name: zh.releaseProcess })).toBeNull()
+
+    const standaloneIdleMenu = openMenu(idleStandalone.chatId)
+    expect(within(standaloneIdleMenu).getByRole('menuitem', { name: zh.releaseProcess })).toBeTruthy()
+    expect(within(standaloneIdleMenu).queryByRole('menuitem', { name: zh.stopTurn })).toBeNull()
+
+    const teamRunningMenu = openMenu(runningRole.chatId)
+    expect(within(teamRunningMenu).getByRole('menuitem', { name: zh.stopTurn })).toBeTruthy()
+    expect(within(teamRunningMenu).queryByRole('menuitem', { name: zh.releaseProcess })).toBeNull()
+  })
+
+  it('B2: renders two-step stop button in running ChatDetail header (no modal), arms for 3s, stops on second click, and hides when idle', async () => {
+    vi.useFakeTimers()
+    try {
+      const runningSource = fakeSource(detailSnapshot({ entries: [{ kind: 'running', message: '长任务', startedAt: NOW - 3_000 }] }))
+      const { injected } = detailProps(runningSource)
+      const view = render(<ChatDetail {...injected} />)
+
+      const stopBtn = () => view.container.querySelector('[data-stop-turn]') as HTMLButtonElement
+      expect(stopBtn()).not.toBeNull()
+      expect(stopBtn().getAttribute('data-stop-turn')).toBe('idle')
+      expect(stopBtn().textContent).toBe(zh.stopTurn)
+
+      // First click arms the button without calling close or opening a confirmation modal.
+      fireEvent.click(stopBtn())
+      expect(stopBtn().getAttribute('data-stop-turn')).toBe('armed')
+      expect(stopBtn().textContent).toBe(zh.stopTurnConfirm)
+      expect(injected.close).not.toHaveBeenCalled()
+      expect(screen.queryByRole('dialog')).toBeNull()
+
+      // Auto-disarms after 3 seconds if the user does not confirm.
+      act(() => { vi.advanceTimersByTime(3_000) })
+      expect(stopBtn().getAttribute('data-stop-turn')).toBe('idle')
+      expect(injected.close).not.toHaveBeenCalled()
+
+      // Arm again and press a second time -> calls close directly without any modal.
+      fireEvent.click(stopBtn())
+      expect(stopBtn().getAttribute('data-stop-turn')).toBe('armed')
+      await act(async () => { fireEvent.click(stopBtn()) })
+      expect(injected.close).toHaveBeenCalledTimes(1)
+      expect(injected.close).toHaveBeenCalledWith(`chat-${UUID_A}`)
+      expect(screen.queryByRole('dialog')).toBeNull()
+
+      // Idle detail page hides the header stop button and keeps "释放进程" in ⋯ menu.
+      view.unmount()
+      const idleView = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot())).injected} />)
+      expect(idleView.container.querySelector('[data-stop-turn]')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: zh.moreActions }))
+      expect(screen.getByRole('menuitem', { name: zh.releaseProcess })).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

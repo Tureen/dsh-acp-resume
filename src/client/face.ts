@@ -297,6 +297,8 @@ export interface ChatSettingsActions {
 
 export interface ChatsPanelInjected {
   readonly profileForms?: () => import('./ProfileSettings.tsx').ProfileForms | undefined
+  /** Jump to the official Plugins settings page where ACP settings live (D63-D); absent hides the sidebar gear. */
+  readonly openPluginSettings?: () => void
   readonly settings?: ChatSettingsActions
   readonly features: FeatureStore
   readonly hooks: { readonly chats: Observable<ChatsSnapshot> }

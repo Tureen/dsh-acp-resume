@@ -1,7 +1,8 @@
-/** Edit the two live plugin entries using the official revision-fenced ConfigForm. @module */
-import { useMemo, useState, useSyncExternalStore, type CSSProperties } from 'react'
+/** Edit the two live plugin entries using the official revision-fenced ConfigForm (D45/D48/D63-D). @module */
+import { useMemo, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { effortLevelsFor, OVERRIDE_REQUIRES_RULES, validateBackendDefaultEffort, WORKFLOW_REQUIRES_ROLES, type EffortKind } from '../settings-rules.ts'
-import type { PanelCopyKey, PanelTranslate } from './locales.ts'
+import type { BackendStatusSourceFace, BackendStatusView } from './face.ts'
+import { PANEL_LOCALE, type PanelCopyKey, type PanelTranslate } from './locales.ts'
 import { Button, Input, Modal, PanelCard, SectionHeading, Switch, Tag } from './panel-chrome.tsx'
 
 type Value = boolean | number | string
@@ -359,4 +360,95 @@ export function ProfileSettings({ forms, backends, t, onSaved, sessionId }: {
       </> : <p style={styles.status}>{t('profileUnavailable')}</p>}
     </PanelCard>
   )
+}
+
+/** Slot entry id under official `plugins.item` (D63-D). */
+export const PLUGINS_ITEM_ID = 'dsh-acp-resume'
+/** Sits right beside official `subagent` (`order: 10`) on the Plugins settings page. */
+export const PLUGINS_ITEM_ORDER = 15
+
+const EMPTY_BACKEND_VIEW: BackendStatusView = { status: 'loading', checking: false }
+const EMPTY_BACKEND_SOURCE: BackendStatusSourceFace = {
+  getSnapshot: () => EMPTY_BACKEND_VIEW,
+  subscribe: () => () => {},
+  check: async () => {},
+}
+const noop = (): void => {}
+
+/** Props for the official `plugins.item` slot component (D63-D). */
+export interface PluginSettingsItemProps {
+  /** Official PluginManagerPage renders `'summary'` on the card list and `'page'` on the item detail page. */
+  readonly view: 'summary' | 'page'
+  readonly profileForms?: () => ProfileForms | undefined
+  readonly backendStatus?: BackendStatusSourceFace
+  readonly onSaved?: (path: string) => void
+  readonly t: PanelTranslate
+}
+
+/**
+ * Official `plugins.item` occupant (D63-D): renders a one-line summary on the
+ * Plugins list card and the full {@link ProfileSettings} form on the settings
+ * page, keeping the right sidebar free of global configuration drawers.
+ */
+export function PluginSettingsItem({ view, profileForms, backendStatus, onSaved, t }: PluginSettingsItemProps): ReactNode {
+  const store = backendStatus ?? EMPTY_BACKEND_SOURCE
+  const backendView = useSyncExternalStore(store.subscribe, store.getSnapshot)
+  const backends = useMemo<readonly ProfileBackendInfo[]>(() => (
+    (backendView.data?.backends ?? [])
+      .filter(b => b.configured || b.automatic)
+      .map(b => ({
+        id: b.id,
+        label: b.label,
+        ...(b.automatic ? { automatic: true as const } : {}),
+        ...(b.effortKind ? { effortKind: b.effortKind } : {}),
+        ...(b.staticModel ? { staticModel: b.staticModel } : {}),
+        ...(b.staticEffort ? { staticEffort: b.staticEffort } : {}),
+      }))
+  ), [backendView.data])
+  if (view === 'summary') return t('pluginsItemSummary')
+  return <ProfileSettings forms={profileForms?.()} backends={backends} t={t} onSaved={onSaved ?? noop} />
+}
+
+/** Minimal Cordis scope slice needed to register `plugins.item` and jump to the Plugins page. */
+export interface PluginsItemHostScope {
+  get(name: string): unknown
+  readonly locale: { bind(namespace: string): PanelTranslate }
+  readonly slots: {
+    inject(name: string, register: () => () => void): () => void
+    register(options: object, component: unknown): () => void
+  }
+}
+
+/** Resolve DSH's `pluginNavigation.openList` when present so the sidebar gear jumps to the Plugins page. */
+export function openPluginSettingsPage(scope: Pick<PluginsItemHostScope, 'get'>): (() => void) | undefined {
+  const nav = scope.get('pluginNavigation') as { readonly openList?: () => void } | undefined
+  if (typeof nav?.openList !== 'function') return undefined
+  return () => { nav.openList?.() }
+}
+
+/**
+ * Register the ACP settings page into DSH's official `plugins.item` slot (D63-D).
+ * Safe to call from `src/client/index.ts` inside the `connection` scope; unregisters on dispose.
+ */
+export function registerPluginsSettingsItem(
+  scope: PluginsItemHostScope,
+  deps: {
+    readonly profileForms: () => ProfileForms | undefined
+    readonly backendStatus: BackendStatusSourceFace
+    readonly onSaved: (path: string) => void
+  },
+): () => void {
+  const t = scope.locale.bind(PANEL_LOCALE)
+  return scope.slots.inject('plugins.item', () => scope.slots.register({
+    name: 'plugins.item',
+    id: PLUGINS_ITEM_ID,
+    order: PLUGINS_ITEM_ORDER,
+    label: () => t('pluginsItemLabel'),
+    locale: PANEL_LOCALE,
+    inject: () => ({
+      profileForms: deps.profileForms,
+      backendStatus: deps.backendStatus,
+      onSaved: deps.onSaved,
+    }),
+  }, PluginSettingsItem))
 }

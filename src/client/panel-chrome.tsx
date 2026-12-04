@@ -41,6 +41,7 @@ export {
   IconRefreshOutlineRegular,
   IconSettingsOutlineRegular,
   IconSlidersTwoOutlineRegular,
+  IconStopFillRegular,
   IconWarningOutlineRegular,
   ImageLightbox,
   Input,

@@ -179,7 +179,7 @@ function TeamRoleCard({ chat, teamName, settings, now, pending, onOpen, onReleas
   const roleName = chat.role ?? chat.label ?? short
   const owner = shortOwner(chat.ownerSessionId)
   const menuItems: MenuEntry[] = [
-    { id: 'release', label: t('releaseProcess'), disabled: pending || !chat.active },
+    { id: 'release', label: t(chat.inFlight !== undefined ? 'stopTurn' : 'releaseProcess'), disabled: pending || !chat.active },
     { type: 'separator', id: 'sep' },
     { id: 'delete', label: t('deleteRecord'), disabled: pending, danger: true },
     ...(chat.remoteDelete === 'supported' ? [{ id: 'delete-remote', label: t('remoteDeleteMenu'), disabled: pending, danger: true }] : []),
