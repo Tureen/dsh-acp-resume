@@ -6,7 +6,12 @@
  * the reader's own toggle wins from then on; history thoughts start folded);
  * a tool call is a one-line disclosure (kind icon, title, status, duration)
  * whose body shows `rawInput`, its `content`, and `rawOutput` only when
- * `content` is empty (Zed's rule). Folded bodies are not mounted at all —
+ * `content` is empty (Zed's rule). Content items use the official
+ * primitives (D58 Step 3): a diff is a `DiffBlock`, inline terminal output a
+ * `TerminalBlock`, a live image a thumbnail that opens `ImageLightbox`, a text
+ * resource a `CodeBlock`, a resource link a `PathLabel`; what cannot be shown
+ * gets a placeholder — logged images were never saved, so a `*-ref` only
+ * states its size and loads nothing. Folded bodies are not mounted at all —
  * they are absent from the DOM, not hidden — so a long history costs one row
  * per step. Pure props; no timers, no polling; the only motion is the
  * official header shimmer on the live tail, gated by `active`.
@@ -16,6 +21,10 @@
 import { useCallback, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import {
+  CodeBlock,
+  DEFAULT_DIFF_MAX_LINES,
+  DEFAULT_TERMINAL_MAX_LINES,
+  DiffBlock,
   DisclosureRow,
   IconApiOutlineRegular,
   IconBrowseOutlineRegular,
@@ -24,11 +33,19 @@ import {
   IconSearchOutlineRegular,
   IconSparkleRegular,
   IconThinkOutlineRegular,
+  ImageLightbox,
   JsonTree,
+  PathLabel,
   Tag,
+  TerminalBlock,
   cleanPreview,
+  languageForPath,
+  useMarkdownLabels,
+  type DiffBlockLabels,
+  type ImageLightboxLabels,
   type JsonTreeLabels,
   type TagTone,
+  type TerminalBlockLabels,
 } from './panel-chrome.tsx'
 import { formatSettledDuration } from './panel-time.ts'
 import type { PanelCopyKey, PanelTranslate } from './locales.ts'
@@ -53,6 +70,8 @@ const styles = {
   label: { margin: 0, fontSize: 11, fontWeight: 600, color: 'var(--dsw-alias-label-tertiary)' },
   note: { margin: 0, fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' },
   placeholder: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-label-tertiary)', overflowWrap: 'anywhere' },
+  thumb: { display: 'block', padding: 0, border: '1px solid var(--dsw-alias-border-l2)', borderRadius: 6, background: 'transparent', cursor: 'zoom-in', maxWidth: '100%', alignSelf: 'flex-start' },
+  thumbImage: { display: 'block', maxHeight: 160, maxWidth: '100%', borderRadius: 6 },
   raw: { margin: 0, maxHeight: 240, overflow: 'auto', padding: 6, borderRadius: 6, fontSize: 12, lineHeight: 1.45, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontFamily: 'var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)', background: 'var(--dsw-alias-card-fill)' },
 } satisfies Record<string, CSSProperties>
 
@@ -94,6 +113,70 @@ function useJsonLabels(t: PanelTranslate): JsonTreeLabels {
   }), [t])
 }
 
+/** Localized labels for the official DiffBlock, TerminalBlock and ImageLightbox, stable per locale. */
+function usePrimitiveLabels(t: PanelTranslate): { readonly diff: DiffBlockLabels; readonly terminal: TerminalBlockLabels; readonly lightbox: ImageLightboxLabels } {
+  return useMemo(() => ({
+    diff: {
+      codeLabel: t('mdCodeFallback'), wrapLabel: t('mdCodeWrap'), unwrapLabel: t('mdCodeUnwrap'),
+      copy: t('copyText'), copied: t('copiedText'), collapse: t('collapse'),
+      collapseAria: t('turnDiffCollapseAria'),
+      expandAria: (count: number) => t('turnDiffExpandAria', { count }),
+      expand: (count: number) => t('turnDiffExpand', { count }),
+    },
+    terminal: {
+      commandLine: (n: number) => t('turnTermCommandLine', { n }),
+      signal: (signal: string) => t('turnTermSignal', { signal }),
+      exitCode: (code: number) => t('turnTermExitCode', { code }),
+      noExitCode: t('turnTermNoExitCode'),
+      running: t('turnTermRunning'),
+      failed: t('turnTermFailed'),
+      done: t('turnTermDone'),
+      copy: t('copyText'),
+      copied: t('copiedText'),
+      noOutput: t('turnTermNoOutput'),
+      collapseAria: t('turnTermCollapseAria'),
+      collapse: t('collapse'),
+      expandAria: (n: number) => t('turnTermExpandAria', { n }),
+      expand: (n: number) => t('turnTermExpand', { n }),
+    },
+    lightbox: { dialog: t('turnImageDialog'), close: t('turnImageClose') },
+  }), [t])
+}
+
+/** `12 B`, `3 KB`, `1.4 MB`: a logged payload's decoded size. */
+function byteSize(size: number): string {
+  if (!Number.isFinite(size) || size < 1024) return `${Math.max(0, Math.round(size || 0))} B`
+  if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`
+}
+
+/** A `data:` URL for an inline image, only for an `image/*` type and a base64 payload; anything else is not shown. */
+function imageSource(mimeType: string, data: string): string | undefined {
+  if (!/^image\/[a-z0-9.+-]+$/i.test(mimeType) || !/^[A-Za-z0-9+/=\s]*$/.test(data)) return undefined
+  return `data:${mimeType};base64,${data}`
+}
+
+/** The language of a text resource: its path suffix, else a JSON MIME type. */
+function resourceLanguage(uri: string, mimeType: string | undefined): string | undefined {
+  const path = uri.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/[?#].*$/, '')
+  return languageForPath(path) ?? (mimeType !== undefined && /json/i.test(mimeType) ? 'json' : undefined)
+}
+
+/** A live image: a 160px-high thumbnail that opens the official lightbox. */
+function ImageThumb({ src, t }: { readonly src: string; readonly t: PanelTranslate }): ReactNode {
+  const [open, setOpen] = useState(false)
+  const close = useCallback(() => { setOpen(false) }, [])
+  const { lightbox } = usePrimitiveLabels(t)
+  return (
+    <>
+      <button type="button" style={styles.thumb} aria-label={t('turnImageOpen')} data-image-thumb="" onClick={() => { setOpen(true) }}>
+        <img src={src} alt={t('turnImageAlt')} style={styles.thumbImage} />
+      </button>
+      {open && <ImageLightbox src={src} alt={t('turnImageAlt')} labels={lightbox} onClose={close} />}
+    </>
+  )
+}
+
 /** `rawInput` / `rawOutput`: objects and arrays in the official JsonTree, anything else as preformatted text. */
 function RawValue({ value, labels, t }: { readonly value: unknown; readonly labels: JsonTreeLabels; readonly t: PanelTranslate }): ReactNode {
   if (typeof value === 'object' && value !== null) {
@@ -102,22 +185,72 @@ function RawValue({ value, labels, t }: { readonly value: unknown; readonly labe
   return <pre style={styles.raw}>{typeof value === 'string' ? value : JSON.stringify(value)}</pre>
 }
 
-/** A content item: text as Markdown, everything else a placeholder until Step 3. */
+function Placeholder({ kind, children }: { readonly kind: string; readonly children: ReactNode }): ReactNode {
+  return <p style={styles.placeholder} data-placeholder={kind}>{children}</p>
+}
+
+/** A content item through the official primitive for its type; a placeholder for what cannot be shown. */
 function ContentItem({ block, t }: { readonly block: ViewContent; readonly t: PanelTranslate }): ReactNode {
+  const markdown = useMarkdownLabels(t)
   switch (block.type) {
     case 'text': return <DetailMarkdown text={block.text} t={t} />
-    case 'image':
-    case 'image-ref': return <p style={styles.placeholder} data-placeholder="image">{t('turnPlaceholderImage')}</p>
-    default: return <p style={styles.placeholder} data-placeholder={block.type}>{t('turnPlaceholderResource')}</p>
+    case 'image': {
+      const src = imageSource(block.mimeType, block.data)
+      return src === undefined
+        ? <Placeholder kind="image">{t('turnUnsupported', { type: block.mimeType })}</Placeholder>
+        : <ImageThumb src={src} t={t} />
+    }
+    // Logged images were never written to disk: say so, load nothing.
+    case 'image-ref': return <Placeholder kind="image-ref">{t('turnImageUnsaved', { size: byteSize(block.size) })}</Placeholder>
+    case 'audio':
+    case 'audio-ref': return <Placeholder kind={block.type}>{t('turnAudioUnsupported')}</Placeholder>
+    case 'resource':
+      if (block.text === undefined) return <Placeholder kind="resource-blob">{t('turnBinaryResource', { uri: block.uri })}</Placeholder>
+      return (
+        <div data-resource={block.uri}>
+          <PathLabel path={block.uri.replace(/^file:\/\//, '')} />
+          <CodeBlock code={block.text} lang={resourceLanguage(block.uri, block.mimeType)} copyLabel={markdown.code.copyLabel}
+            copiedLabel={markdown.code.copiedLabel} toolbarLabels={markdown.code.toolbarLabels} />
+        </div>
+      )
+    case 'resource-ref': return <Placeholder kind="resource-ref">{t('turnResourceUnsaved', { uri: block.uri, size: byteSize(block.size) })}</Placeholder>
+    case 'resource_link': return <div data-resource-link=""><PathLabel path={block.uri.replace(/^file:\/\//, '')} /></div>
+    default: {
+      // A record from a future writer: name the type, render nothing of it.
+      const type = String((block as { type?: unknown }).type ?? '').slice(0, 32)
+      return <Placeholder kind="unknown">{t('turnUnsupported', { type })}</Placeholder>
+    }
   }
 }
 
+/** The command an execute call ran, from its `rawInput` (`command` as a string or an argv array). */
+function commandOf(block: ViewTool): string {
+  const input = block.rawInput
+  const command = typeof input === 'object' && input !== null ? Reflect.get(input, 'command') : undefined
+  if (typeof command === 'string') return command
+  if (Array.isArray(command) && command.every(part => typeof part === 'string')) return command.join(' ')
+  return block.title ?? ''
+}
+
 /** One item of a tool call's output. */
-function ToolContentItem({ item, t }: { readonly item: ToolContent<ViewContent>; readonly t: PanelTranslate }): ReactNode {
+function ToolContentItem({ item, block, t }: { readonly item: ToolContent<ViewContent>; readonly block: ViewTool; readonly t: PanelTranslate }): ReactNode {
+  const labels = usePrimitiveLabels(t)
   switch (item.type) {
     case 'content': return <ContentItem block={item.block} t={t} />
-    case 'diff': return <p style={styles.placeholder} data-placeholder="diff">{t('turnPlaceholderDiff', { path: item.path })}</p>
-    case 'terminal': return <p style={styles.placeholder} data-placeholder="terminal">{t('turnPlaceholderTerminal', { id: item.terminalId })}</p>
+    case 'diff':
+      return (
+        <>
+          {block.truncated === true && <p style={styles.note} data-diff-truncated="">{t('turnDiffTruncated')}</p>}
+          <DiffBlock diffs={[{ path: item.path, oldText: item.oldText, newText: item.newText }]} labels={labels.diff} maxLines={DEFAULT_DIFF_MAX_LINES} />
+        </>
+      )
+    case 'terminal':
+      // ACP names a client-hosted terminal by id; this viewer hosts none, so only inline output can be shown.
+      if (item.output === undefined) return <Placeholder kind="terminal">{t('turnRemoteTerminal', { id: item.terminalId })}</Placeholder>
+      return (
+        <TerminalBlock command={commandOf(block)} output={item.output} running={block.status === 'pending' || block.status === 'in_progress'}
+          runStateDot={false} maxLines={DEFAULT_TERMINAL_MAX_LINES} labels={labels.terminal} />
+      )
   }
 }
 
@@ -179,7 +312,7 @@ function ToolBody({ block, showRawOutput, t }: { readonly block: ViewTool; reado
           <RawValue value={block.rawInput} labels={labels} t={t} />
         </section>
       )}
-      {block.content?.map((item, index) => <div key={index} data-tool-content={item.type}><ToolContentItem item={item} t={t} /></div>)}
+      {block.content?.map((item, index) => <div key={index} data-tool-content={item.type}><ToolContentItem item={item} block={block} t={t} /></div>)}
       {showRawOutput && (
         <section style={styles.section} data-tool-output="">
           <p style={styles.label}>{t('turnToolOutput')}</p>

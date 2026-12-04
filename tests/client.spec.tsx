@@ -64,6 +64,18 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({  Button: ({ children, 
   IconGlobeOutlineRegular: () => <svg data-icon="globe" aria-hidden="true" />,
   IconSparkleRegular: () => <svg data-icon="sparkle" aria-hidden="true" />,
   JsonTree: ({ data, label }: { data: unknown; label: string }) => <div data-json-tree={label}>{JSON.stringify(data)}</div>,
+  // D58 Step 3 content primitives: stand-ins exposing the props the viewer passes.
+  DEFAULT_DIFF_MAX_LINES: 16,
+  DEFAULT_TERMINAL_MAX_LINES: 16,
+  DiffBlock: ({ diffs, maxLines }: { diffs: { path: string; oldText: string | null; newText: string }[]; maxLines?: number }) =>
+    <div data-diff-block={diffs.map(d => d.path).join(',')} data-max-lines={maxLines}>{diffs.map(d => `${d.oldText ?? '∅'}→${d.newText}`).join('|')}</div>,
+  TerminalBlock: ({ command, output, running, runStateDot, maxLines }: { command: string; output?: string; running?: boolean; runStateDot?: boolean; maxLines?: number }) =>
+    <div data-terminal-block={command} data-running={String(running)} data-run-dot={String(runStateDot)} data-max-lines={maxLines}>{output}</div>,
+  ImageLightbox: ({ src, labels, onClose }: { src: string; labels: { dialog: string; close: string }; onClose: () => void }) =>
+    <div role="dialog" aria-label={labels.dialog} data-lightbox={src}><button type="button" onClick={onClose}>{labels.close}</button></div>,
+  CodeBlock: ({ code, lang }: { code: string; lang?: string }) => <pre data-code-block={lang ?? ''}>{code}</pre>,
+  PathLabel: ({ path }: { path: string }) => <span data-path-label={path}>{path}</span>,
+  languageForPath: (path: string) => path.endsWith('.ts') ? 'typescript' : undefined,
   DisclosureRow: ({ icon, title, open, expandable, onToggle, running, expandOnRowClick, keepContentWhenOpen, collapsedContent, headerAccessory, children }: {
     icon?: ReactNode; title: string; open: boolean; expandable: boolean; onToggle: () => void;
     running?: boolean; expandOnRowClick?: boolean; keepContentWhenOpen?: boolean;
@@ -2943,6 +2955,91 @@ describe('structured turn blocks (D58 Step 2)', () => {
     expect(box().querySelector('[data-thought-body]')).toBeNull()
     act(() => { push({ kind: 'snapshot', seq: 3, text: '', truncated: false, blocks: [] }) })
     expect(box().textContent).toBe(zh.liveWaiting)
+  })
+})
+
+describe('structured turn content (D58 Step 3)', () => {
+  const PNG = 'iVBORw0KGgo='
+  const openTool = (blocks: readonly ViewBlock[]): HTMLElement => {
+    const { container } = render(<TurnBlocks blocks={blocks} t={t} />)
+    const card = container.querySelector('[data-block="tool"]') as HTMLElement
+    fireEvent.click(within(card).getAllByRole('button')[0] as HTMLElement)
+    return container
+  }
+
+  it('① renders each diff item as its own official DiffBlock with path, old/new text and the default line cap', () => {
+    const container = openTool([{ kind: 'tool', toolCallId: 'e', status: 'completed', toolKind: 'edit', title: 'Edit', startedAt: 1, endedAt: 2, content: [
+      { type: 'diff', path: '/w/a.ts', oldText: 'old', newText: 'new' },
+      { type: 'diff', path: '/w/new.ts', oldText: null, newText: 'created' },
+    ] }])
+    const diffs = [...container.querySelectorAll('[data-diff-block]')] as HTMLElement[]
+    expect(diffs.map(d => d.getAttribute('data-diff-block'))).toEqual(['/w/a.ts', '/w/new.ts'])
+    expect(diffs.map(d => d.textContent)).toEqual(['old→new', '∅→created'])
+    expect(diffs.map(d => d.getAttribute('data-max-lines'))).toEqual(['16', '16'])
+    expect(container.querySelector('[data-diff-truncated]')).toBeNull()
+  })
+
+  it('② renders inline terminal output as the official TerminalBlock with the call\'s command, and a hosted-elsewhere terminal as a placeholder', () => {
+    const container = openTool([{ kind: 'tool', toolCallId: 'x', status: 'in_progress', toolKind: 'execute', title: 'Run tests', startedAt: 1,
+      rawInput: { command: ['npm', 'test'] }, content: [{ type: 'terminal', terminalId: 'term-1', output: 'PASS 3 tests' }, { type: 'terminal', terminalId: 'term-2' }] }])
+    const terminal = container.querySelector('[data-terminal-block]') as HTMLElement
+    expect(terminal.getAttribute('data-terminal-block')).toBe('npm test')
+    expect(terminal.textContent).toBe('PASS 3 tests')
+    expect([terminal.getAttribute('data-running'), terminal.getAttribute('data-run-dot'), terminal.getAttribute('data-max-lines')]).toEqual(['true', 'false', '16'])
+    expect(container.querySelectorAll('[data-terminal-block]')).toHaveLength(1)
+    expect(container.querySelector('[data-placeholder="terminal"]')?.textContent).toBe(zh.turnRemoteTerminal.replace('{id}', 'term-2'))
+  })
+
+  it('③ shows a live image as a thumbnail that opens and closes the official lightbox; a non-image MIME type is not shown', () => {
+    const { container } = render(<TurnBlocks blocks={[
+      { kind: 'content', source: 'agent', block: { type: 'image', mimeType: 'image/png', data: PNG } },
+      { kind: 'content', source: 'agent', block: { type: 'image', mimeType: 'text/html', data: PNG } },
+    ]} t={t} />)
+    const images = [...container.querySelectorAll('img')]
+    expect(images.map(img => img.getAttribute('src'))).toEqual([`data:image/png;base64,${PNG}`])
+    expect(container.querySelector('[data-placeholder="image"]')?.textContent).toBe(zh.turnUnsupported.replace('{type}', 'text/html'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: zh.turnImageOpen }))
+    expect(screen.getByRole('dialog', { name: zh.turnImageDialog }).getAttribute('data-lightbox')).toBe(`data:image/png;base64,${PNG}`)
+    fireEvent.click(screen.getByRole('button', { name: zh.turnImageClose }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('④ gives audio and unknown item types a placeholder, a text resource a CodeBlock, and a resource link a PathLabel', () => {
+    const { container } = render(<TurnBlocks blocks={[
+      { kind: 'content', source: 'agent', block: { type: 'audio', mimeType: 'audio/wav', data: 'AAAA' } },
+      { kind: 'content', source: 'agent', block: { type: 'audio-ref', mimeType: 'audio/wav', size: 3 } },
+      { kind: 'content', source: 'agent', block: { type: 'hologram', data: 'x' } as never },
+      { kind: 'content', source: 'agent', block: { type: 'resource', uri: 'file:///w/a.ts', text: 'const a = 1' } },
+      { kind: 'content', source: 'thought', block: { type: 'resource_link', uri: 'file:///w/b.md', name: 'b.md' } },
+    ]} t={t} />)
+    expect([...container.querySelectorAll('[data-placeholder]')].map(el => [el.getAttribute('data-placeholder'), el.textContent])).toEqual([
+      ['audio', zh.turnAudioUnsupported], ['audio-ref', zh.turnAudioUnsupported], ['unknown', zh.turnUnsupported.replace('{type}', 'hologram')],
+    ])
+    expect(container.querySelector('[data-code-block]')?.getAttribute('data-code-block')).toBe('typescript')
+    expect(container.querySelector('[data-code-block]')?.textContent).toBe('const a = 1')
+    expect([...container.querySelectorAll('[data-path-label]')].map(el => el.getAttribute('data-path-label'))).toEqual(['/w/a.ts', '/w/b.md'])
+  })
+
+  it('⑤ shows a logged image reference as "not saved" with its size and requests nothing', () => {
+    const fetchSpy = vi.fn()
+    vi.stubGlobal('fetch', fetchSpy)
+    const container = openTool([{ kind: 'tool', toolCallId: 's', status: 'completed', title: 'Screenshot', startedAt: 1, endedAt: 2, content: [
+      { type: 'content', block: { type: 'image-ref', mimeType: 'image/png', size: 3_000, uri: 'file:///shot.png' } },
+      { type: 'content', block: { type: 'resource-ref', uri: 'mem://blob', size: 12 } },
+    ] }])
+    expect(container.querySelector('[data-placeholder="image-ref"]')?.textContent).toBe(zh.turnImageUnsaved.replace('{size}', '3 KB'))
+    expect(container.querySelector('[data-placeholder="resource-ref"]')?.textContent).toBe(zh.turnResourceUnsaved.replace('{uri}', 'mem://blob').replace('{size}', '12 B'))
+    expect(container.querySelector('img')).toBeNull()
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('⑥ notes above a cut diff that it only shows the end of the file', () => {
+    const container = openTool([{ kind: 'tool', toolCallId: 'e', status: 'completed', startedAt: 1, endedAt: 2, truncated: true,
+      content: [{ type: 'diff', path: '/w/big.ts', oldText: '…tail', newText: '…tail2' }] }])
+    const note = container.querySelector('[data-diff-truncated]') as HTMLElement
+    expect(note.textContent).toBe(zh.turnDiffTruncated)
+    expect(note.nextElementSibling?.getAttribute('data-diff-block')).toBe('/w/big.ts')
   })
 })
 
