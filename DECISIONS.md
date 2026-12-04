@@ -1504,3 +1504,36 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 验证(渲染次数硬断言,不测时间):`tests/client.spec.tsx` 40 个工具块 × 20 帧,每帧只改最后一块,且每帧先 JSON 往返模拟 Gateway。`DisclosureRow` 替身每渲染一次记一次(替身非 memo,与所在块视图 1:1)。修前(HEAD 版 `turn-blocks.tsx`):挂载 40 次 + 20 帧 **800** 次;修后:挂载 40 次 + 20 帧 **20** 次;被改的那张卡 21 次渲染拿到的 `icon` / `collapsedContent` 引用全部相同。变异对照:去掉 `ToolCard` 的 `memo` → 800;去掉 `useStableBlocks`(相当于只修宿主层)→ 800;宿主 `snapshot()` 全部复制 → `turn-events.spec`「未变块引用相等」红。
 
 边界:jsdom 量不到真实渲染耗时,CPU 降幅待那台机器按同口径(Activity Monitor 的 Renderer / WindowServer)复测。在途尾块(正在流式的文本)每帧仍会变、仍会重渲染,这是预期。
+
+## D63 1.1:派工卡、右侧栏「停止本轮」、后台任务标签补团队名、设置迁出(2026-12-04,1.1.0)
+
+### 三审定案(agy 自审 / codex / kiro 交互审查独立收敛)
+
+| 提案 | 定案 | 理由 |
+|---|---|---|
+| 主对话流派工卡(`tool.call.toolview`) | **做**(A) | 落在用户视线主路径;从对话到某个角色的详情由「展开侧栏 → 切页签 → 找卡 → 点开」四步变一步 |
+| 右侧栏「释放」→「停止本轮」 | **做**(B) | 宿主 `close` 本来就是 D6 / D59 的停止路径,只是文案让人想不到点它 |
+| 后台任务标签补团队名 | **做**(C) | DSH 顶栏官方「后台任务」按钮已承担运行中提示与两段式停止;多团队同名角色在那里分不清 |
+| 设置迁到官方插件设置页(`plugins.item`) | **做**(D) | 右侧栏回到纯运行时工作台 |
+| `sidebar.panellist` + `main` 跨会话只读监控台 | 后续版本,**只读** | main 无 Session 绑定,写操作会改变 D44 的定位;要在 main 停止,用官方后台任务按钮 |
+| 顶栏 `ACP · N` 脉冲 | **砍** | 与官方「后台任务」按钮重复(同一批 `acp-chat` job、同样能停) |
+| 左侧会话行角标 | **砍** | 要求左侧栏可见即常驻轮询(D21),收益不抵常驻成本 |
+| 右侧栏浮窗按钮 | **砍** | 官方停靠栏已有浮出/全屏,再加一个是同一件事两处放 |
+
+### A. 派工卡(kiro)
+
+- **宿主**:`<prefix>send` 与 `acp_workflow` 的 output 加 `presentationMeta`(DSH 给 UI 传结构化数据的官方渠道,随会话日志持久化,客户端读 `ToolResultNode.meta`;**模型看到的 render 文本不变**,其他 chat 工具不声明)。send 的 meta 为 `{ chatId?, role?, team?, jobId? }`:按 chatId 发送时 chatId 取自入参、回执值不变;**按 role 发送时回执值另带 `chatId` / `role` / 非默认团队的 `team`**(`team` 为团队显示名)。workflow 的 meta 为 `{ template, jobId? }`。
+- **首次派给某角色的后台 send**:回执要在角色会话建好之前返回,所以工具先为它生成 chatId,经 `sendByRole(…, newChatId)` → `provision` → `start({ chatId })` 用作新会话的 id(格式不符或已占用即拒绝);角色已有会话时忽略。目标与团队用新增的 `pool.roleRoute(role, context)` 解析,与 `sendByRole` 同一套判定,不会出现卡片指 A、实际发给 B。
+- **客户端**(`src/client/tool-view.tsx`):`tool.call.toolview` 按工具名注册(`acp_chat_send` 先注册,`acpResumeInfo/features.startToolName` 给出别的前缀时再加该前缀的 send,默认的保留给旧记录;`acp_workflow` 固定名),注册放在 `inject(['sidebarRight'])` 子作用域,无右侧栏服务的宿主不出卡。单行静态卡:图标 +「派给 <角色>」(非默认团队 `[团队] 角色`,无角色时用会话标签或短 id)+ 任务首行 + 唯一按钮「查看 ↗」,打开 `dsh-resource://acp-resume-chat/<chatId>`;workflow 卡写「工作流 <模板>」+ 首个参数,按钮打开 ACP 会话面板(运行列在工作流区块)。发送失败的结果标「未派出」。卡片文案用独立命名空间 `acpResumeToolView`,不进面板词典。
+- **不显示运行状态**(kiro 裁决点 2):卡片是一次派工的记录,三轮前的卡若显示状态,显示的其实是之后另一轮。不订阅面板的轮询源,不挂实时流,不用微光动画(D46 / D55 / D56)。
+- **按钮禁用**:chatId 还不知道(角色派工在 preparing / start 阶段)时禁用;会话记录已删除时禁用。后者靠所有卡片共享的一次 `acpResume/list` 读(不轮询;30 秒内不重读,过期后有卡片挂载才再读一次);派工后 2 分钟内的列表里查不到不算删除(新角色可能还在建会话),之后查不到才禁用。读失败(旧宿主、持久会话关闭)按钮保持可用,详情页自己显示不可用状态。
+
+### C. 后台任务标签(kiro)
+
+按 role 的后台 send,目标团队不是工作区默认团队时,job 标签为 `[团队显示名] 角色名: 消息首行`;默认团队与按 chatId 发送不变(按 chatId 发送到一个非默认团队的角色会话时仍是会话标签,未加前缀)。
+
+### 测试与变异(A / C)
+
+`tests/dispatch-card.spec.ts` 4 例(真池 + 真 jobs-local + 真 agent 注册表)、`tests/tool-view.spec.tsx` 8 例(jsdom,含加载真实客户端入口)。`stop.spec` / `workflow.spec` 各一处按 role 发送的回执断言补 `chatId` / `role`。变异:去掉 send 的 `presentationMeta`、首次派工不预分配 chatId、卡片多一个按钮、入口不注册、标签不加团队名、默认团队也加前缀——各自变红,还原变绿。
+
+B / D 由 agy 实施,细节见其补充。

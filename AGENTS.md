@@ -54,13 +54,14 @@ src/
 
 - `src/client/ChatSettings.tsx`（D44/D47/D48）：官方 `DisclosureRow` 展开时读取单会话选项（含已释放会话），改完刷新；拆分运行中/已释放可改/清单未知/活跃空闲/Codex 五类提示；旧宿主签名不符提示重启。
 - `src/client/TeamSection.tsx`（D47/D55/D57）：团队派工视图，每角色一张三层卡，按进行中/出错/取消/完成/空闲排序，点击直达详情，`⋯` 菜单释放/删除，与自由会话互斥分流；D57 在 `SectionHeading` aside 位放官方 `Menu` + ghost `Button` 团队切换器（零过渡动画，`<2` 队隐藏，无默认且 ≥2 队强制显示，菜单标各队已派/运行数，卡片悬停带队名与短 owner）；角色卡与列表卡、工作流区块一样在页签隐藏或滚出视口时标 `data-detail-offscreen` 停动画；运行中的点挂 `data-dot-still` 静止(D56)，列表区不再有转动的 loader，只有详情页保留。
+- `src/client/tool-view.tsx`（D63）：主对话流派工卡（`tool.call.toolview`，send 按前缀注册、`acp_workflow` 固定名，仅在注入 `sidebarRight` 时注册）：单行静态卡、唯一按钮「查看 ↗」打开会话详情或面板；不显示运行状态、不订阅轮询源；会话是否已删除靠共享的一次 `acpResume/list` 读（30 秒内不重读、派工后 2 分钟内查不到不算删除）；文案独立命名空间 `acpResumeToolView`；图标元素首次渲染时才建（模块顶层读取会让缺这两个导出的 primitives 替身整套件加载失败）。
 - `src/client/turn-blocks.tsx`（D58 Step 2 / 1.0.1）：一轮结构化块的编辑器式时间线（文本、尾块 Auto 思考块——仅在途且为时间线尾部时展开，后续任一块到达即收，手动点击优先、历史默认收起、工具调用卡；Step 3 内容项走官方 `DiffBlock` / `TerminalBlock` / `ImageLightbox` / `CodeBlock` / `PathLabel` + 1.0.1 对齐 `CommandText` / `FileTypeIcon`，`*-ref` 与不支持的类型出占位；`diffResource` 与 `raw` 超过 16 行用 `headTailCap` 8+8 头尾行折叠，无定高竖向内滚）；正文只在展开时挂载，不用 `display:none`；只有在途且可见时开官方标题微光；无定时器。D62：帧经 Gateway 以 JSON 到达，`useStableBlocks` 按块身份把结构未变的块换回上一帧对象，块视图全部 `memo`（默认浅比较），`DisclosureRow` 的 `icon` / `collapsedContent` 引用稳定；一帧只改一块只重渲染一块。
 - `src/client/ChatDetail.tsx`（D18/D30/D46/D47/D49/D58/1.0.1）：单滚文档流——仅 `[data-detail-scroll]` 一层竖向滚动（撤除 `livePlan`/消息/`[data-live-output]`/`[data-running-full]` 的竖向限高与内滚）；用户消息改用 `UserMessageBubble`；打开运行中会话详情页签时自动展开在途工作区并订阅流（D46 2026-12-04 修订，手动收起后保持折叠直至下一轮）；主滚动容器自动跟随（`active && !paused`），「回到底部 ↓」`Pill` 锚在 `bodyWrap` 右下角（不遮挡 `UsageBar`）；在途帧有 `blocks` 时渲染 `TurnBlocks`，否则纯文本；历史轮按 `blockCount` 在展开时经 `turn()` 取块；固定非 sticky 顶栏 + 独立 `overflowY: 'auto'`/`isolation: 'isolate'` 正文滚动区；`RunningWorkspace` 加 `contain: 'layout paint'` 并通过 `IntersectionObserver` 与 `tab.visible` 在离屏/隐藏时停掉 `StateDot`/`TextShimmer` 动画与离屏 `scrollTop` 写入；`.acp-detail-md` 取消代码块 `.bannerWrap` 二级 sticky。
 - `src/client/turn-status.tsx`（D58 Step 4 + 三审修订）：独立状态组件 `<PlanPanel>`（**保持后端给的顺序**,priority 用 Tag 标;静态 `data-dot-still` `StateDot`;markdown 计划走 `DetailMarkdown`）、`<UsageBar>`（单行上下文窗口用量与剩余百分比,与 D28 后端额度区分）、`<CompactionDivider>`（默认折叠的居中分割条）;`planVisible` / `usageVisible` 画不出东西就不挂载。零动画。`ChatDetail` 把 PlanPanel 放在 `[data-live-output]` **上方**、UsageBar 放在**下方**(框会自动滚到底,计划在框内会被顶走;D49 禁 sticky)。
 - `src/client/` 后端卡片标示模型与强度的报告来源、配置差异和未报告项(D41)。详情与列表：ChatsPanel 的运行中徽标与持续时长、ChatDetail 的运行中合成条目及本地全文展开；除 D46 展开的流式正文外，数据跟随既有数据源轮询（D49：在途态内容不变保快轮询不发重复快照），唯一的本地时钟是 `LiveElapsed` 的 1 秒计时(只在有在途轮时挂载，只重绘该时长)。
   engine.ts      --agent-engine 旗标:追加(用户已写则不追加)与指纹比较时剔除(D19)
   job-wait-gate.ts  D22:tools/pre-execute 监听逻辑,只拒绝运行中 acp-chat 任务的 job_output wait:true；allowChatJobWait 为 true 时不挂门
-  tools.ts       六个模型工具:acp_chat_start / acp_chat_send / acp_chat_list / acp_chat_close / acp_chat_steer / acp_chat_stop(D59)
+  tools.ts       六个模型工具:acp_chat_start / acp_chat_send / acp_chat_list / acp_chat_close / acp_chat_steer / acp_chat_stop(D59);D63:send / acp_workflow 的 output 带 `presentationMeta`(派工卡数据,模型不可见),按 role 发送的回执值另带 chatId / role / 非默认团队名,首次后台派给角色时预分配 chatId(`pool.roleRoute` + `sendByRole(…, newChatId)`);非默认团队的 job 标签为 `[团队] 角色: 首行`
                  (defineTool + ctx.tools.register,不走 ctx.subagents);roles: true(默认)时另注册 <prefix>team_list(D32/D57,默认 acp_team_list,多团队输出当前队头与其他队末行、单团队逐字不变)并给 send/close/steer 加 role(不加 team 参数,内部走 resolveActiveTeam 覆盖重启场景),workflow: true 时再注册 acp_workflow(D27;须 roles: true,D33);有 ctx.jobs 时 send 注册
                  acp-chat 后台任务并立即返回 jobId(D17),无 jobs 时同步等待、轮非 completed 抛工具错误
 locale/         en.json / zh.json:插件显示元数据(meta.title/description),经 exports 的 ./locale/*.json 暴露
@@ -93,6 +94,8 @@ tests/
   workflow.spec.ts       D27:工作流引擎(假池)与 acp_workflow / steer role(真池)
   jobs.spec.ts           后台任务模式 send(真 jobs-local 注册表)与 send 变体随 ctx.jobs 切换
   steer.spec.ts          acp_chat_steer:插话快乐路 / 不支持降级 / 无在途轮拒绝
+  dispatch-card.spec.ts  D63 宿主:send / workflow 的 presentationMeta、首次后台派工预分配 chatId、按 chatId 发送回执不变、其他工具无 presentation、非默认团队 job 标签
+  tool-view.spec.tsx     D63 客户端:注册键、单行卡唯一按钮、打开详情、禁用(未知 / 已删除 / 新派工宽限)、团队前缀、工作流卡、共享一次 list 读、真实入口按 sidebarRight 注册
   stop.spec.ts           D59 acp_chat_stop:在途停止(本地 aborted、cancel、进程退出、注册表不动)/ 停后重连 / 无在途 stopped:false / role / 后台 job 为 killed / 重连窗口 / steer 说明指向
   engine.spec.ts         --agent-engine 辅助函数与两条 spawn 路径的 argv
   job-wait-gate.spec.ts  D22 门:decideJobWait 纯函数、allowChatJobWait 开关、真实 ToolRuntime 派发
@@ -116,7 +119,7 @@ pnpm test        # vitest run;pnpm 依赖预检失败时直接 ./node_modules/.b
 
 ### 期望测试基线
 
-- 全绿时的期望回归面为各套件用例之和，当前 964 例：官方协议面 `subagent-acp.spec.ts` 68(含恢复的 24 例 D8 豁免)+ `connection.spec.ts` 69 + `connection-codex.spec.ts` 52 + `pool.spec.ts` 111 + `tools.spec.ts` 61 + `jobs.spec.ts` 12 + `panel.spec.ts` 37 + `client.spec.tsx` 215 + `steer.spec.ts` 7 + `stop.spec.ts` 7 + `engine.spec.ts` 22 + `turn-log.spec.ts` 29 + `job-wait-gate.spec.ts` 15 + `team.spec.ts` 38 + `team-prompt.spec.ts` 6 + `dispatcher-preset.spec.ts` 17 + `skill-docs.spec.ts` 5 + `workflow.spec.ts` 20 + `usage.spec.ts` 8 + `workflow-log.spec.ts` 8 + `backend-verification.spec.ts` 28 + `backend-compatibility.spec.ts` 33 + `live-settings.spec.ts` 17 + `profile-settings.spec.tsx` 5 + `panel-time.spec.ts` 7 + `panel-chrome.spec.tsx` 7 + `live-buffer.spec.ts` 5 + `live-gateway.spec.ts` 2 + `live-gateway-consumer.spec.ts` 2 + `team-view.spec.ts` 8 + `failure-class.spec.ts` 6 + `turn-events.spec.ts` 23 + `turn-status.spec.tsx` 8 + `preset-fallback.spec.ts` 6;新套件落地时在此登记。
+- 全绿时的期望回归面为各套件用例之和，当前 976 例：官方协议面 `subagent-acp.spec.ts` 68(含恢复的 24 例 D8 豁免)+ `connection.spec.ts` 69 + `connection-codex.spec.ts` 52 + `pool.spec.ts` 111 + `tools.spec.ts` 61 + `jobs.spec.ts` 12 + `panel.spec.ts` 37 + `client.spec.tsx` 215 + `steer.spec.ts` 7 + `stop.spec.ts` 7 + `dispatch-card.spec.ts` 4 + `tool-view.spec.tsx` 8 + `engine.spec.ts` 22 + `turn-log.spec.ts` 29 + `job-wait-gate.spec.ts` 15 + `team.spec.ts` 38 + `team-prompt.spec.ts` 6 + `dispatcher-preset.spec.ts` 17 + `skill-docs.spec.ts` 5 + `workflow.spec.ts` 20 + `usage.spec.ts` 8 + `workflow-log.spec.ts` 8 + `backend-verification.spec.ts` 28 + `backend-compatibility.spec.ts` 33 + `live-settings.spec.ts` 17 + `profile-settings.spec.tsx` 5 + `panel-time.spec.ts` 7 + `panel-chrome.spec.tsx` 7 + `live-buffer.spec.ts` 5 + `live-gateway.spec.ts` 2 + `live-gateway-consumer.spec.ts` 2 + `team-view.spec.ts` 8 + `failure-class.spec.ts` 6 + `turn-events.spec.ts` 23 + `turn-status.spec.tsx` 8 + `preset-fallback.spec.ts` 6;新套件落地时在此登记。
 
 
 

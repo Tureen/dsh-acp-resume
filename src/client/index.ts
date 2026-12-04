@@ -25,6 +25,7 @@ import { ChatDetailSource } from './detail-source.ts'
 import { WorkflowsSource } from './workflows-source.ts'
 import type { ChatDetailInjected, ChatsPanelInjected, DetailSource } from './face.ts'
 import { en, PANEL_LOCALE, zh, type PanelCopyKey } from './locales.ts'
+import { registerToolViews, TOOL_VIEW_LOCALE, toolViewCopy, type ToolViewScope } from './tool-view.tsx'
 
 /** Tab implementation id, also the slot key of its body. */
 const PANEL_ID = 'dsh-acp-resume'
@@ -252,5 +253,10 @@ export function apply(ctx: Context): void {
       { name: 'sidebar.right.pane.tab.title', key: DETAIL_ID, inject: detailInjected },
       ChatDetailTitle,
     )), 'dsh-acp-resume.detail-title')
+    // D63: dispatch cards in the conversation; only with the right sidebar, whose detail tab they open.
+    scope.inject(['sidebarRight'], (viewScope) => {
+      viewScope.effect(() => viewScope.locale.register(TOOL_VIEW_LOCALE, toolViewCopy), 'dsh-acp-resume.tool-view-copy')
+      registerToolViews(viewScope as unknown as ToolViewScope, scope.connection.rpc, listener => viewScope.on('connection/reset', listener))
+    })
   })
 }

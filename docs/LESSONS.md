@@ -210,6 +210,12 @@
    - **根因**:`@deepseek-ai/dsh-tools` 的 `defineTool` 把 `execute` 包了一层 `validateJsonSchemaValue`,违规直接抛 `ToolArgsError`,工具自己的参数解析根本不会执行;`dsh-jobs-local` 对带 `owner` 的 job 要解析属主,只装 `LocalJobRegistry` 不装 `AgentRegistry` 时必抛。
    - **现在靠什么防**:要断言工具自己的参数报错,参数须先满足 schema;只装 jobs 注册表的夹具一律无头调用(不传 `agent`,同 `tests/jobs.spec.ts` 的 `exec()`),要测属主就按 `jobsHost({ agents: true })` 装注册表。证据:`tests/stop.spec.ts`、`node_modules/@deepseek-ai/dsh-tools/lib/index.js` 的 `defineTool`、D59。
 
+14. **客户端模块顶层不要读取官方组件的导出(比如 `const ICON = <IconX />`):别的测试文件对 primitives 的替身没有这个导出,整个套件会在加载时失败**。
+   - **违反会怎样**:D63 初版 `tool-view.tsx` 在模块顶层建了两个图标元素。它被 `src/client/index.ts` 引入,于是所有加载客户端入口的套件(`client.spec.tsx`、`live-gateway-consumer.spec.ts`)都在导入阶段报 `No "IconSendOutlineRegular" export is defined on the "@deepseek-ai/dsh-client-ui-primitives" mock`,一例都没跑(`Tests  no tests`);新文件自己的测试有完整替身,照样全绿。
+   - **根因**:vitest 的 `vi.mock` 工厂返回的对象只含列出的导出,访问没列出的导出会直接抛错。模块顶层的 JSX 在 import 时就访问了。
+   - **现在靠什么防**:需要引用稳定的官方节点(给 `memo` 组件当 props)时,首次渲染再建、之后缓存(`tool-view.tsx` 的 `cardIcons()`);新增客户端模块被入口引入时,先跑一次加载入口的套件。
+   - **证据**:D63、`src/client/tool-view.tsx`、本次 `client` / `live-gateway-consumer` 首跑输出。
+
 ## 五、并行开发与合并
 
 > 这两天共做了四次多路并行开发与合并(例如 D47 Step 3–5 与 Step 6–9 并行、D46 与 D47/D48 并行),以下七条全部来自实操返工:
@@ -420,3 +426,4 @@
 - **2026-12-02｜两次凭印象写 ID/产物路径规则翻车**:① 未核对宿主真实 `session-<uuid>` 格式,截前 8 位会全变 `session-`,0.8.3 改由 `shortOwner` 剥离前缀再取 8 位并用宿主同形 ID 锁住回归(提交 `e7c8a14`);② 凭印象把单文件打包产物 `lib/client.js` 写成 `lib/client/` 目录。教训:先看真实 ID 与 `ls lib/` 产物,再写规则。
 - **2026-12-04｜D59 新套件首跑 2 例夹具错**:直接调 `execute` 仍过 schema 校验、带 `agent` 的后台 send 需要 agent 注册表,修正夹具后由变异组还原跑复验(D59,见第四节第 13 条)。
 - **2026-12-04｜在途流式 Renderer 156.7%**:时间线零 `memo` 且帧经 Gateway 以 JSON 到达、每帧全新对象;只修宿主快照引用无效,改为客户端收帧处按块身份对齐 + 视图 `memo`,40 块 × 20 帧渲染 800 → 20(D62,见第八节第 5 条)。
+- **2026-12-04｜新客户端模块顶层读图标,两个入口套件加载即失败**:D63 `tool-view.tsx` 顶层 `<IconSendOutlineRegular />` 让缺该导出的 primitives 替身在导入时抛错,改为首次渲染才建(D63,见第四节第 14 条)。

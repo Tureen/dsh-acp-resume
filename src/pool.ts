@@ -306,6 +306,12 @@ export interface PoolStartOptions {
   readonly ownerSessionId?: string
   /** Backend selected at chat creation; omitted means the default backend. */
   readonly backend?: string
+  /**
+   * Use this id for the new chat instead of generating one (D63): a background
+   * role send names the chat its dispatch card points to before provisioning
+   * starts. Must look like `chat-<id>` and be unknown to the pool.
+   */
+  readonly chatId?: string
 }
 
 /** One prompt currently running on a pooled chat; a volatile panel projection, not a turn-log record. */
@@ -877,7 +883,10 @@ export class AcpSessionPool {
     const backendSpec = this.backends.get(backend)
     if (backendSpec === undefined) throw new Error(`acp-resume: unknown backend ${backend}`)
     const ownerSessionId = options.ownerSessionId?.trim() ?? ''
-    const chatId = `chat-${randomUUID()}`
+    const chatId = options.chatId ?? `chat-${randomUUID()}`
+    if (options.chatId !== undefined && (!/^chat-[\w-]+$/.test(chatId) || this.registry.get(chatId) !== undefined || this.starting.has(chatId))) {
+      throw new Error(`acp-resume: chat id ${chatId} is malformed or already in use`)
+    }
     const now = Date.now()
     const controller = new AbortController()
     const opening = (async (): Promise<AcpConnection> => {
@@ -1420,18 +1429,30 @@ export class AcpSessionPool {
    * start, seeding turn, roster entry — then the message is sent. The
    * instantiated path claims the chat before the first await, as {@link send}
    * does; provisioning is single-flight per `(session, team, role)`.
+   * @param newChatId - id for the chat if this send provisions the role (D63); ignored when the role already has one.
    */
-  async sendByRole(role: string, message: string, context: RoleCallContext, signal?: AbortSignal, hooks: PoolSendHooks = {}): Promise<RoleSendResult> {
+  async sendByRole(role: string, message: string, context: RoleCallContext, signal?: AbortSignal, hooks: PoolSendHooks = {}, newChatId?: string): Promise<RoleSendResult> {
     this.assertLive()
     const resolved = this.resolveRoleTarget(role, context)
     if (this.provisioning.has(roleKey(role, context.ownerSessionId, resolved.teamId))) throw roleInFlight(role, true)
     if (resolved.chatId !== undefined) return { ...await this.send(resolved.chatId, message, signal, hooks), role, provisioned: false }
     // The seeding turn gets the same confirmation bridge as the message: under `permission: ask` it may ask too.
-    const chat = await this.provision(role, context, signal, hooks.permissionResolver, resolved.workspace)
+    const chat = await this.provision(role, context, signal, hooks.permissionResolver, resolved.workspace, newChatId)
     if (chat.fallbackNotice !== undefined && hooks.onBackendFallback !== undefined) {
       try { hooks.onBackendFallback(chat.fallbackNotice) } catch { /* an observer cannot break the send */ }
     }
     return { ...await this.send(chat.chatId, message, signal, hooks), role, provisioned: true, ...(chat.fallbackNotice === undefined ? {} : { fallbackNotice: chat.fallbackNotice }) }
+  }
+
+  /**
+   * Where {@link sendByRole} would send right now (D63): the team it resolves
+   * and the role's chat there, absent when the send would provision it.
+   * Synchronous, with the same resolution as the send itself.
+   * @throws as the send would when no team resolves.
+   */
+  roleRoute(role: string, context: RoleCallContext): { readonly teamId: string; readonly chatId?: string } {
+    const { teamId, chatId } = this.resolveRoleTarget(role, context)
+    return chatId === undefined ? { teamId } : { teamId, chatId }
   }
 
   /** The role's chat for this session's active team, provisioning it from the blueprint when it has none. */
@@ -1494,11 +1515,12 @@ export class AcpSessionPool {
     signal: AbortSignal | undefined,
     permissionResolver: PermissionRequestResolver | undefined,
     preloaded?: WorkspaceTeamsRead,
+    chatId?: string,
   ): Promise<PooledChatInfo> {
     const { blueprint, roles, teamId, teamName } = this.roleAndTeam(role, context, preloaded)
     const key = roleKey(role, context.ownerSessionId, teamId)
     if (this.provisioning.has(key)) throw roleInFlight(role)
-    const pending = this.provisionFromBlueprint(blueprint, roles, context.ownerSessionId, teamId, teamName, signal, permissionResolver)
+    const pending = this.provisionFromBlueprint(blueprint, roles, context.ownerSessionId, teamId, teamName, signal, permissionResolver, chatId)
     this.provisioning.set(key, pending)
     try {
       return await pending
@@ -1515,8 +1537,9 @@ export class AcpSessionPool {
     teamName: string | undefined,
     signal: AbortSignal | undefined,
     permissionResolver: PermissionRequestResolver | undefined,
+    chatId?: string,
   ): Promise<PooledChatInfo> {
-    const chat = await this.start(blueprint.cwd, signal, { label: blueprint.name, ownerSessionId, backend: blueprint.backend })
+    const chat = await this.start(blueprint.cwd, signal, { label: blueprint.name, ownerSessionId, backend: blueprint.backend, ...(chatId === undefined ? {} : { chatId }) })
     const discard = async (reason: string, cause?: unknown): Promise<never> => {
       // A half-built role is not kept: the next reference provisions it again.
       await this.remove(chat.chatId).catch((error: unknown) => { this.report(error) })

@@ -6,7 +6,7 @@
 |---|---|---|
 | acp_backend_status | 无 | 各后端版本、兼容范围、就绪情况、新建默认项与行动建议。读缓存不会启动 CLI。模型与强度的报告及配置对比见面板「后端状态」，不在该工具回执中。 |
 | acp_chat_start | cwd 必填绝对工作目录；可选 label（最多 80 个字符）。有 backend 参数的变体才传后端名。 | chatId 与 remoteSessionId；多后端变体还给实际 backend、cwd，发生改派时给 fallbackNotice。 |
-| acp_chat_send | chatId 或 role，另加 message | 有 jobs 时立即返回 jobId 和回执，回答流入 job；同步时返回最终回答，非 completed 转工具错误并附可用的部分输出。 |
+| acp_chat_send | chatId 或 role，另加 message | 有 jobs 时立即返回 jobId 和回执，回答流入 job；同步时返回最终回答，非 completed 转工具错误并附可用的部分输出。按 role 发送时回执值另带实际的 chatId。用户在主对话里看到的是派工卡（派给谁、任务首行、「查看 ↗」打开会话详情），不是回执原文。 |
 | acp_chat_list | 无 | 当前主会话的活跃和已释放 chat、后端、状态、steer 能力（supported / unsupported / unknown）和角色；团队文件的问题也可能在末行报告。无调用会话时才退回全局列表。 |
 | acp_chat_steer | chatId 或 role，另加 message | 将补充指令加入正在执行的轮次，返回 queued 与可选 messageId；不打断当前步，在下一个工具或消息边界生效。是否支持先看列表工具的 steer 字段，未入队或后端不支持时会明确说明。 |
 | acp_chat_stop | chatId 或 role | 立即停止正在执行的一轮：本地结算 aborted、尽力发 session/cancel、释放进程，记录保留，下次 send 自动重连。返回 stopped 与 stopReason；没有在途轮时返回 stopped: false，不报错；按 role 停止而该角色在本会话还没有 chat（含首次派工仍在建会话）时报错，同 steer。后台 job 中的轮被停后，job 结束为 killed。 |

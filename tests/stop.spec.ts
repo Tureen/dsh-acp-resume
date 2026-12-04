@@ -214,7 +214,7 @@ describe('acp_chat_stop', () => {
     await until(() => existsSync(newReady), 'the role chat to be setting up')
     await expect(call('stop', { role: 'reviewer' })).rejects.toThrow(noChat)
     writeFileSync(newGo, '')
-    expect(await provisioning).toEqual({ ok: true, value: { text: 'ok' } })
+    expect(await provisioning).toEqual({ ok: true, value: { text: 'ok', chatId: expect.stringMatching(/^chat-/), role: 'reviewer' } })
     const chatId = pool.resolveRole('reviewer', 'session-a') as string
     writeFileSync(hold, 'held')
     const sending = settle(call('send', { role: 'reviewer', message: 'long' }))

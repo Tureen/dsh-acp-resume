@@ -306,7 +306,8 @@ describe('acp_workflow and steer by role (D27)', () => {
     expect(steered).toMatchObject({ queued: true })
     expect(steered.text).toContain(`chat ${chatId}`)
     rmSync(hold)
-    await expect(sending).resolves.toEqual({ text: 'echo:long task' })
+    // D63: a role send also names the chat it reached.
+    await expect(sending).resolves.toEqual({ text: 'echo:long task', chatId, role: 'reviewerA' })
     expect(existsSync(steers)).toBe(true)
   }, 60_000)
 })

@@ -17,6 +17,7 @@
  * @module dsh-acp-resume/tools
  */
 
+import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { JobHandle, JobOutcome, JobRegistry } from '@deepseek-ai/dsh-jobs'
@@ -355,6 +356,34 @@ type CloseParameters = {
 
 const ROLE_SEND_NOTE = ' Address a workspace role with role instead of chatId: the first reference sets up its chat, later ones reuse it.'
 
+/** The dispatch card's data (D63), persisted with the tool result as `presentationMeta`; the model never sees it. */
+export interface DispatchCardMeta {
+  /** The chat the message went to; absent only when the call named neither a chat nor a resolvable role. */
+  readonly chatId?: string
+  readonly role?: string
+  /** Display name of the role's team, set only outside the workspace's default team. */
+  readonly team?: string
+  readonly jobId?: string
+}
+
+/** The workflow card's data (D63). */
+export interface WorkflowCardMeta {
+  readonly template: string
+  readonly jobId?: string
+}
+
+/** A string argument, or undefined when it is absent or empty. */
+function stringArg(args: unknown, key: string): string | undefined {
+  const value: unknown = typeof args === 'object' && args !== null ? Reflect.get(args, key) : undefined
+  return typeof value === 'string' && value !== '' ? value : undefined
+}
+
+/**
+ * Send results. The model reads only `text`. A send addressed by role also
+ * reports the chat it reached (`chatId`, `role`, and `team` outside the
+ * default team), so the dispatch card can open it; a send by chatId keeps
+ * its earlier value.
+ */
 const SEND_OUTPUT = {
   schema: {
     type: 'object',
@@ -362,10 +391,46 @@ const SEND_OUTPUT = {
     properties: {
       text: { type: 'string', required: true },
       jobId: { type: 'string' },
+      chatId: { type: 'string' },
+      role: { type: 'string' },
+      team: { type: 'string' },
     },
   },
   render: (_args: unknown, value: { text: string }) => [{ type: 'text' as const, text: value.text }],
+  presentationMeta: (args: unknown, value: { chatId?: string; role?: string; team?: string; jobId?: string }) => {
+    const chatId = value.chatId ?? stringArg(args, 'chatId')
+    const role = value.role ?? stringArg(args, 'role')
+    const meta: DispatchCardMeta = {
+      ...(chatId === undefined ? {} : { chatId }),
+      ...(role === undefined ? {} : { role }),
+      ...(value.team === undefined ? {} : { team: value.team }),
+      ...(value.jobId === undefined ? {} : { jobId: value.jobId }),
+    }
+    return { ...meta }
+  },
 } as const
+
+/** Workflow results; the card names the template and opens the panel's workflow section. */
+const WORKFLOW_OUTPUT = {
+  schema: SEND_OUTPUT.schema,
+  render: SEND_OUTPUT.render,
+  presentationMeta: (args: unknown, value: { jobId?: string }) => {
+    const meta: WorkflowCardMeta = { template: stringArg(args, 'template') ?? '', ...(value.jobId === undefined ? {} : { jobId: value.jobId }) }
+    return { ...meta }
+  },
+} as const
+
+/** The display name of a role's team when it is not the workspace's default team (D63); undefined otherwise. */
+function nonDefaultTeamName(context: RoleCallContext, teamId: string | undefined): string | undefined {
+  if (teamId === undefined || teamId === DEFAULT_TEAM_ID) return undefined
+  const team = readWorkspaceTeams(context.workspaceDir).teams.find(candidate => candidate.id === teamId)
+  return team?.label ?? teamId
+}
+
+/** A role's name for job labels and cards: `[team] role` outside the default team (D63). */
+function roleDisplay(role: string, team: string | undefined): string {
+  return team === undefined ? role : `[${team}] ${role}`
+}
 
 /**
  * The send tool. With `jobs` it is job-backed: preflight (unknown chat,
@@ -398,8 +463,15 @@ export function chatSendTool(
     if (target.kind === 'role') pool.assertRoleSendable(target.role, target.context)
     else if (!pool.knows(target.chatId)) throw unknownChatError(toolPrefix, target.chatId)
   }
-  const sendTo = (target: Target, message: string, signal: AbortSignal, hooks: PoolSendHooks): Promise<PoolSendResult> =>
-    target.kind === 'role' ? pool.sendByRole(target.role, message, target.context, signal, hooks) : pool.send(target.chatId, message, signal, hooks)
+  const sendTo = (target: Target, message: string, signal: AbortSignal, hooks: PoolSendHooks, newChatId?: string): Promise<PoolSendResult> =>
+    target.kind === 'role' ? pool.sendByRole(target.role, message, target.context, signal, hooks, newChatId) : pool.send(target.chatId, message, signal, hooks)
+  /** Where a role send goes (team, and its chat unless the send sets it up), resolved as the send itself resolves it. */
+  const routeOf = (target: Target): { readonly team?: string; readonly chatId?: string } => {
+    if (target.kind !== 'role') return {}
+    const route = pool.roleRoute(target.role, target.context)
+    const team = nonDefaultTeamName(target.context, route.teamId)
+    return { ...(team === undefined ? {} : { team }), ...(route.chatId === undefined ? {} : { chatId: route.chatId }) }
+  }
   if (jobs === undefined) {
     return defineTool({
       name,
@@ -417,13 +489,16 @@ export function chatSendTool(
         const target = targetOf(args, exec.agent, roles)
         preflight(target)
         const permissionResolver = permissionResolverFor?.(exec.agent)
+        const { team } = routeOf(target)
         const result = await sendTo(target, args.message, exec.signal, {
           ...(permissionResolver === undefined ? {} : { permissionResolver }),
         })
         if (result.stopReason !== 'completed') throw failedTurnError(result)
         const body = result.output.trim() === '' ? EMPTY_OUTPUT : result.output
         const fallback = 'fallbackNotice' in result && typeof result.fallbackNotice === 'string' ? `[${result.fallbackNotice}]\n` : ''
-        return { text: `${fallback}${result.freshSession ? `${resultFreshSessionNotice(result)}\n${body}` : body}` }
+        const text = `${fallback}${result.freshSession ? `${resultFreshSessionNotice(result)}\n${body}` : body}`
+        // D63: a role send names the chat it reached, for the dispatch card.
+        return target.kind === 'chat' ? { text } : { text, chatId: result.chatId, role: target.role, ...(team === undefined ? {} : { team }) }
       },
     })
   }
@@ -449,12 +524,15 @@ export function chatSendTool(
       const permissionResolver = permissionResolverFor?.(exec.agent)
       preflight(target)
       if (target.kind === 'chat') pool.assertSendable(target.chatId)
+      const { team, chatId: roleChat } = routeOf(target)
+      // D63: the card needs the chat before the job runs; a role not set up yet gets its chat's id now.
+      const newChatId = target.kind === 'role' && roleChat === undefined ? `chat-${randomUUID()}` : undefined
       // The job owns the turn's cancellation from here on: the tool call ends
       // when the id is returned, so its own signal must not reach the turn.
       const controller = new AbortController()
       const jobId = jobs.start({
         kind: 'acp-chat',
-        label: jobLabel(target.kind === 'role' ? target.role : chatName(pool, target.chatId), message),
+        label: jobLabel(target.kind === 'role' ? roleDisplay(target.role, team) : chatName(pool, target.chatId), message),
         toolCall: { callId: exec.callId, rootCallId: exec.rootCallId },
         ...(exec.agent === undefined ? {} : { owner: exec.agent.id }),
         // The starter runs synchronously inside start(), and pool.send (or
@@ -462,17 +540,17 @@ export function chatSendTool(
         // its first await, so the preflight above and the claim leave no gap
         // for a parallel send on the same chat or role.
         run: job => ({
-          done: runTurnAsJob(hooks => sendTo(target, message, controller.signal, hooks), controller.signal, job, permissionResolver),
+          done: runTurnAsJob(hooks => sendTo(target, message, controller.signal, hooks, newChatId), controller.signal, job, permissionResolver),
           cancel: (reason) => { controller.abort(new Error(reason ?? 'acp-resume: chat job killed')) },
         }),
       })
       const what = target.kind === 'role' ? `role ${target.role}` : `chat ${target.chatId}`
       // The tool description carries the rest (ending the turn collects it, job_kill stops it); repeat only what this call decides.
-      return {
-        text: `message sent to ${what}; the answer runs as background job ${jobId}. `
-          + `You are woken in-session when it finishes. Do not send to this ${target.kind} again until then. ${BACKGROUND_RECEIPT_GUIDANCE}`,
-        jobId,
-      }
+      const text = `message sent to ${what}; the answer runs as background job ${jobId}. `
+        + `You are woken in-session when it finishes. Do not send to this ${target.kind} again until then. ${BACKGROUND_RECEIPT_GUIDANCE}`
+      if (target.kind === 'chat') return { text, jobId }
+      const chatId = roleChat ?? newChatId
+      return { text, jobId, role: target.role, ...(chatId === undefined ? {} : { chatId }), ...(team === undefined ? {} : { team }) }
     },
   })
 }
@@ -853,7 +931,7 @@ export function chatWorkflowTool(
       template: { type: 'string', required: true, description: 'Template name from the workspace team file.' },
       params: { type: 'object', additionalProperties: true, description: 'Template params as name → value (strings, numbers, or booleans).' },
     },
-    output: SEND_OUTPUT,
+    output: WORKFLOW_OUTPUT,
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       exec.signal.throwIfAborted()
