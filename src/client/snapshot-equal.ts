@@ -11,7 +11,7 @@
  * @module dsh-acp-resume/client/snapshot-equal
  */
 
-import type { ChatsSnapshot, DetailSnapshot, EventItem, PanelChat, PanelTeamState, RunningItem, TurnItem } from './face.ts'
+import type { ChatsSnapshot, DetailSnapshot, EventItem, PanelChat, PanelPresetFallback, PanelTeamState, RunningItem, TurnItem } from './face.ts'
 
 /** Two latest-turn summaries carry the same facts. */
 function latestTurnEqual(a: PanelChat['latestTurn'], b: PanelChat['latestTurn']): boolean {
@@ -92,6 +92,18 @@ export function listSnapshotEqual(a: ChatsSnapshot, b: ChatsSnapshot): boolean {
     && usageEqual(a.usage, b.usage)
     && stringListEqual(a.teamRoles, b.teamRoles)
     && teamStateEqual(a.teamState, b.teamState)
+    && presetFallbackEqual(a.presetFallback, b.presetFallback)
+}
+
+/** Two optional startup-window Dispatcher fallback snapshots carry the same facts (D60). */
+export function presetFallbackEqual(a: PanelPresetFallback | undefined, b: PanelPresetFallback | undefined): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  return a.fallenBack === b.fallenBack
+    && a.recordedPreset === b.recordedPreset
+    && a.actualPreset === b.actualPreset
+    && a.dispatcherAvailable === b.dispatcherAvailable
+    && a.canSwitch === b.canSwitch
 }
 
 /** Two optional session team states carry the same facts (D57). */

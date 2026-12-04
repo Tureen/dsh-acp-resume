@@ -24,6 +24,7 @@ import type { LiveFrame } from './live-buffer.js'
 import type { ChatOptions } from './chat-options.js'
 import type { AcpSessionPool, PooledChatInfo, SessionWorkflows } from './pool.js'
 import type { PanelFeatures } from './panel-features.js'
+import { readSessionPresetFallback, restoreSessionDispatcherPreset, type SessionPresetFallback } from './preset-fallback.js'
 import { entryTeam } from './roster.js'
 import { readWorkspaceTeams } from './team-config.js'
 import { definedRoleNames } from './team-view.js'
@@ -205,6 +206,13 @@ export class AcpResumePanelService extends TypertRemoteService {
     private readonly backendStatus?: BackendStatusService,
     private readonly workspaceDirFor?: (sessionId: string) => Promise<string | undefined> | string | undefined,
     private readonly rolesEnabled: () => boolean = () => true,
+    private readonly presetFallback: {
+      read(sessionId: string): Promise<SessionPresetFallback>
+      restore(sessionId: string): Promise<SessionPresetFallback>
+    } = {
+      read: sessionId => readSessionPresetFallback(ctx, sessionId),
+      restore: sessionId => restoreSessionDispatcherPreset(ctx, sessionId),
+    },
   ) {
     super(ctx, PANEL_SERVICE_KEY)
   }
@@ -354,6 +362,18 @@ export class AcpResumePanelService extends TypertRemoteService {
       definedRoles,
       ...(errors === undefined ? {} : { errors }),
     }
+  }
+
+  /** Report whether the viewing session fell back from `acp-dispatcher` during startup (D60). */
+  @Remote
+  async presetStatus(sessionId: string): Promise<SessionPresetFallback> {
+    return await this.presetFallback.read(this.requireSessionId(sessionId))
+  }
+
+  /** Switch a fallen-back blank session back to `acp-dispatcher` via DSH's `agentPresets.select` (D60). */
+  @Remote
+  async restoreDispatcher(sessionId: string): Promise<SessionPresetFallback> {
+    return await this.presetFallback.restore(this.requireSessionId(sessionId))
   }
 
   /** Release the chat's process; its record stays and the next send reconnects. */

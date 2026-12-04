@@ -147,6 +147,10 @@ const styles = {
     textAlign: 'left', font: 'inherit', fontSize: 12, cursor: 'pointer', boxSizing: 'border-box',
   },
   backendAlertText: { flex: 1, minWidth: 0, overflowWrap: 'anywhere' },
+  presetFallbackCard: { display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 10px' },
+  presetFallbackHead: { display: 'flex', alignItems: 'center', gap: 6, color: 'var(--dsw-alias-state-warn-primary)' },
+  presetFallbackBody: { margin: 0, fontSize: 12, lineHeight: 1.45, color: 'var(--dsw-alias-label-secondary)' },
+  presetFallbackActions: { display: 'flex', alignItems: 'center', gap: 6 },
   usage: { display: 'flex', flexDirection: 'column', gap: 2 },
   wfSection: { display: 'flex', flexDirection: 'column', gap: 8 },
   wfRow: { display: 'flex', flexDirection: 'column', gap: 4, padding: '8px 10px' },
@@ -751,10 +755,11 @@ export function ChatsPanel(props: ChatsPanelProps): ReactNode {
   </PanelFeatureGate>
 }
 
-function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, profileForms, features, backendStatus, workflowsFor, config, refresh, close, purge, selectTeam, t }:
+function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, profileForms, features, backendStatus, workflowsFor, config, refresh, close, purge, selectTeam, restoreDispatcher, t }:
   ChatsPanelProps & { config?: PanelFeatures }): ReactNode {
   const [showSettings, setShowSettings] = useState(false)
   const [switchingTeam, setSwitchingTeam] = useState(false)
+  const [restoringPreset, setRestoringPreset] = useState(false)
   const [backendExpanded, setBackendExpanded] = useState(false)
   const toggleBackend = useCallback(() => { setBackendExpanded(open => !open) }, [])
   const snapshot = useChats(s => s)
@@ -836,6 +841,18 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
       .finally(() => { setSwitchingTeam(false) })
   }, [selectTeam, switchingTeam, t])
 
+  const handleRestoreDispatcher = useCallback((): void => {
+    if (!restoreDispatcher || restoringPreset) return
+    setRestoringPreset(true)
+    setActionError(undefined)
+    setRemoteNotice(undefined)
+    restoreDispatcher()
+      .catch((error: unknown) => { setActionError(panelActionError(error, t)) })
+      .finally(() => { setRestoringPreset(false) })
+  }, [restoreDispatcher, restoringPreset, t])
+
+  const presetFallback = snapshot.presetFallback?.fallenBack === true ? snapshot.presetFallback : undefined
+
   const rolesEnabled = config?.rolesEnabled !== false && currentSessionId !== undefined
   const teamSection = (
     <TeamSection
@@ -895,6 +912,24 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, prof
         ...(b.staticEffort ? { staticEffort: b.staticEffort } : {}),
       }))}
         t={t} onSaved={path => { if (path === 'workflow' || path === 'roles') void features.refresh() }} />}
+      {presetFallback === undefined ? null : (
+        <PanelCard rail="warning" style={styles.presetFallbackCard} data-preset-fallback="">
+          <div style={styles.presetFallbackHead}>
+            <IconWarningOutlineRegular size={14} />
+            <Tag tone="warning">{t('presetFallbackTag')}</Tag>
+          </div>
+          <p style={styles.presetFallbackBody}>
+            {t(presetFallback.canSwitch ? 'presetFallbackBody' : 'presetFallbackLockedBody')}
+          </p>
+          {presetFallback.canSwitch && restoreDispatcher ? (
+            <div style={styles.presetFallbackActions}>
+              <Button size="sm" variant="primary" disabled={restoringPreset} onClick={handleRestoreDispatcher}>
+                {t(restoringPreset ? 'presetFallbackSwitching' : 'presetFallbackSwitch')}
+              </Button>
+            </div>
+          ) : null}
+        </PanelCard>
+      )}
       {backendAlert === undefined ? null : (
         <button
           type="button"

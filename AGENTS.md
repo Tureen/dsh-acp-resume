@@ -44,7 +44,8 @@ src/
   workflow-log.ts D29:按会话的工作流运行日志 workflows/<ownerSessionId>.jsonl(run-start + run-end 摘要，不存原文与 params;同 D18 纪律)
   workflow-record.ts D27:向调用会话写官方 tool-workflow/* 四种进度记录(仅顶层调用;写失败告警一次后停写)
   turn-log.ts    按轮日志 `turns/<chatId>.jsonl`(追加、截断、裁剪、容错读、删除;写失败只告警,D18);D58 可选 `blocks`(二进制换成 `*-ref`)/`blocksTruncated`/`plan`/`usage`,块按序装入至整行 128 KiB,纯文本且等于 `output` 的轮不存块
-  panel.ts       D46:watch 是按 chatId 存在性校验的只读 Remote 流，支持取消。D44:close/purge/chatOptions/setChatModel/setChatEffort 核对 seat sessionId 与 owner;D54:`purge(chatId, sessionId, remote?)` 第三参数可选,旧客户端行为不变;D57:新增 `teamState(sessionId)` / `setTeam(sessionId, teamId)`(走 D44 `requireSessionId`)并保留旧 `teamRoles`。面板 host 半:`acpResume/list|close|purge|turns|turn|usage|workflows|backends|checkBackends|teamRoles|teamState|setTeam`；状态只读，手动重查复用启动检测(D31)；另有独立的 `acpResumeInfo/features` 返回开关和创建工具名(D35)，关闭持久会话时仍可读
+  panel.ts       D46:watch 是按 chatId 存在性校验的只读 Remote 流，支持取消。D44:close/purge/chatOptions/setChatModel/setChatEffort 核对 seat sessionId 与 owner;D54:`purge(chatId, sessionId, remote?)` 第三参数可选,旧客户端行为不变;D57:新增 `teamState(sessionId)` / `setTeam(sessionId, teamId)`(走 D44 `requireSessionId`)并保留旧 `teamRoles`;D60:新增 `presetStatus(sessionId)` / `restoreDispatcher(sessionId)` 检出启动窗口期 Dispatcher 回落并复用 DSH `agentPresets.select` 一键切回。面板 host 半:`acpResume/list|close|purge|turns|turn|usage|workflows|backends|checkBackends|teamRoles|teamState|setTeam|presetStatus|restoreDispatcher`；状态只读，手动重查复用启动检测(D31)；另有独立的 `acpResumeInfo/features` 返回开关和创建工具名(D35)，关闭持久会话时仍可读
+  preset-fallback.ts D60:纯函数 `detectPresetFallback` + 宿主读/切回封装,识别 `restoreBlank` 回落(投影分歧或日志从 `acp-dispatcher` 切到默认 preset)并复用 `agentPresets.select` 一键切回,不自动切换
 - `src/client/panel-time.ts` / `panel-chrome.tsx`（D47/D55）：全侧栏共享纯时间/耗时格式化与共享视觉原语（左侧 3px 状态竖条四态、10px 卡片外壳、引用稳定 `useMarkdownLabels`、`cleanPreview` 与官方组件再导出）；`useInView` 不传 root 的离屏判断，配合 `MarkdownCompactStyle` 里的 `[data-detail-offscreen]` 暂停规则（列表面板自己注入，不依赖详情页在场）；`shortOwner` 给详情页与卡片悬停的 owner 短标识（去 `session-` 前缀后 8 位，D20 2026-12-02 修订）；D56 的 `[data-dot-still] * { animation: none }` 也在这段 CSS 里，**必须是 `animation: none`，不能改成 `animation-play-state: paused`**（官方 StateDot 挂载时设 `startTime`，在已暂停的祖先下会把动画切回运行且此后不再受 play-state 控制）。
 - `src/client/features-source.ts` / `PanelFeatureGate.tsx`（D35）：列表、详情正文和标题共享连接级能力查询，关闭时均不订阅业务数据源。工作流关闭时 `workflows-source.ts` 只在区块打开或手动刷新时读取历史。
 - `src/client/ProfileSettings.tsx`（D45/D47/D48）：两个官方 ConfigForm、逐字段保存，官方 `Switch`/`Input`/`Tag`/`Modal(tone="warning")` 控件与首次写回确认；含各后端 `backendDefaults` 直接编辑、自动发现标注、保存前强度校验与清除回落。
@@ -96,7 +97,7 @@ tests/
   engine.spec.ts         --agent-engine 辅助函数与两条 spawn 路径的 argv
   job-wait-gate.spec.ts  D22 门:decideJobWait 纯函数、allowChatJobWait 开关、真实 ToolRuntime 派发
   turn-log.spec.ts       按轮日志单元(追加/读/截断/容错/裁剪/删除/写失败)
-  panel.spec.ts          面板 host 半 Remote 方法;client.spec.tsx 面板浏览器半(jsdom);panel-time.spec.ts / panel-chrome.spec.tsx 共享时间与视觉原语(D47);team-view.spec.ts 团队派工纯函数(五态/跨 owner/截断/互斥分流,D47)
+  panel.spec.ts          面板 host 半 Remote 方法;client.spec.tsx 面板浏览器半(jsdom);panel-time.spec.ts / panel-chrome.spec.tsx 共享时间与视觉原语(D47);team-view.spec.ts 团队派工纯函数(五态/跨 owner/截断/互斥分流,D47);preset-fallback.spec.ts 启动窗口期 Dispatcher 回落检出与切回(D60)
   mock-codex-server.ts   Codex app-server mock(D25;无 SDK,会话表落文件支持 thread/resume)
   mock-acp-server.ts     扩展了 session/load 的 mock;会话表落文件以支持跨进程重连(D9/D12)
   fixtures/  helpers/    loader 夹具与测试辅助
@@ -115,7 +116,7 @@ pnpm test        # vitest run;pnpm 依赖预检失败时直接 ./node_modules/.b
 
 ### 期望测试基线
 
-- 全绿时的期望回归面为各套件用例之和，当前 955 例：官方协议面 `subagent-acp.spec.ts` 68(含恢复的 24 例 D8 豁免)+ `connection.spec.ts` 69 + `connection-codex.spec.ts` 52 + `pool.spec.ts` 111 + `tools.spec.ts` 61 + `jobs.spec.ts` 12 + `panel.spec.ts` 37 + `client.spec.tsx` 213 + `steer.spec.ts` 7 + `stop.spec.ts` 7 + `engine.spec.ts` 22 + `turn-log.spec.ts` 29 + `job-wait-gate.spec.ts` 15 + `team.spec.ts` 38 + `team-prompt.spec.ts` 6 + `dispatcher-preset.spec.ts` 17 + `skill-docs.spec.ts` 5 + `workflow.spec.ts` 20 + `usage.spec.ts` 8 + `workflow-log.spec.ts` 8 + `backend-verification.spec.ts` 28 + `backend-compatibility.spec.ts` 33 + `live-settings.spec.ts` 17 + `profile-settings.spec.tsx` 5 + `panel-time.spec.ts` 7 + `panel-chrome.spec.tsx` 7 + `live-buffer.spec.ts` 5 + `live-gateway.spec.ts` 2 + `live-gateway-consumer.spec.ts` 2 + `team-view.spec.ts` 8 + `failure-class.spec.ts` 6 + `turn-events.spec.ts` 22 + `turn-status.spec.tsx` 8;新套件落地时在此登记。
+- 全绿时的期望回归面为各套件用例之和，当前 962 例：官方协议面 `subagent-acp.spec.ts` 68(含恢复的 24 例 D8 豁免)+ `connection.spec.ts` 69 + `connection-codex.spec.ts` 52 + `pool.spec.ts` 111 + `tools.spec.ts` 61 + `jobs.spec.ts` 12 + `panel.spec.ts` 37 + `client.spec.tsx` 214 + `steer.spec.ts` 7 + `stop.spec.ts` 7 + `engine.spec.ts` 22 + `turn-log.spec.ts` 29 + `job-wait-gate.spec.ts` 15 + `team.spec.ts` 38 + `team-prompt.spec.ts` 6 + `dispatcher-preset.spec.ts` 17 + `skill-docs.spec.ts` 5 + `workflow.spec.ts` 20 + `usage.spec.ts` 8 + `workflow-log.spec.ts` 8 + `backend-verification.spec.ts` 28 + `backend-compatibility.spec.ts` 33 + `live-settings.spec.ts` 17 + `profile-settings.spec.tsx` 5 + `panel-time.spec.ts` 7 + `panel-chrome.spec.tsx` 7 + `live-buffer.spec.ts` 5 + `live-gateway.spec.ts` 2 + `live-gateway-consumer.spec.ts` 2 + `team-view.spec.ts` 8 + `failure-class.spec.ts` 6 + `turn-events.spec.ts` 22 + `turn-status.spec.tsx` 8 + `preset-fallback.spec.ts` 6;新套件落地时在此登记。
 
 
 

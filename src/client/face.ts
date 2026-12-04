@@ -89,6 +89,15 @@ export interface PanelTeamState {
   readonly errors?: readonly { readonly id: string; readonly error: string }[]
 }
 
+/** Startup-window Dispatcher fallback status for the viewing session (D60; structural twin of host `SessionPresetFallback`). */
+export interface PanelPresetFallback {
+  readonly fallenBack: boolean
+  readonly recordedPreset?: string
+  readonly actualPreset?: string
+  readonly dispatcherAvailable: boolean
+  readonly canSwitch: boolean
+}
+
 /** The panel's published view of the pool. */
 export interface ChatsSnapshot {
   /** `loading` until the first answer; `error` keeps the last good rows. */
@@ -105,6 +114,8 @@ export interface ChatsSnapshot {
   readonly teamRoles?: readonly string[]
   /** Full multi-team state for the viewing session (D57); absent until fetched or with an older host. */
   readonly teamState?: PanelTeamState
+  /** Startup-window Dispatcher fallback state for the viewing session (D60); absent until fetched or with an older host. */
+  readonly presetFallback?: PanelPresetFallback
 }
 
 /** Structural twin of the official `ObservableSnapshot`. */
@@ -302,4 +313,6 @@ export interface ChatsPanelInjected {
   readonly purge: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
   /** Switch the viewing session's active team (D57); rejects with the failure text. */
   readonly selectTeam?: (teamId: string) => Promise<void>
+  /** Switch a fallen-back blank session back to ACP Dispatcher via DSH's `agentPresets.select` (D60). */
+  readonly restoreDispatcher?: () => Promise<void>
 }

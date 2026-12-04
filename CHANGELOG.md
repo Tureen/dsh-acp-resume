@@ -21,6 +21,7 @@
 ### 修了
 - 在途输出上滑暂停跟随时,「回到底部 ↓」悬浮在页签右下角,不再遮挡下方的上下文用量条。
 - `acp_chat_steer` 的说明和「后端不支持插话」报错不再让模型用 `close` / `job_kill` 停轮,改为指向 `acp_chat_stop`。
+- 升级后原 ACP Dispatcher 会话在启动窗口期被宿主静默回落成标准模式时,右侧栏顶部现在会明确提示「原为 Dispatcher 模式」并提供一键「切回」按钮(已开始对话无法原位切换时也会给出说明),不再悄悄变模式而无从察觉。
 
 [1.0.1]: https://github.com/Tureen/dsh-acp-resume/compare/v1.0.0...v1.0.1
 

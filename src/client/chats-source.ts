@@ -10,8 +10,8 @@
  */
 
 import type { PanelTranslate } from './locales.ts'
-import type { ChatsSnapshot, Observable, PanelChat, PanelTeamState, PanelUsage } from './face.ts'
-import { listSnapshotEqual, teamStateEqual } from './snapshot-equal.ts'
+import type { ChatsSnapshot, Observable, PanelChat, PanelPresetFallback, PanelTeamState, PanelUsage } from './face.ts'
+import { listSnapshotEqual, presetFallbackEqual, teamStateEqual } from './snapshot-equal.ts'
 
 /** Fast poll period while the panel is open and recently changing (§2.4). */
 export const POLL_INTERVAL_MS = 5000
@@ -31,7 +31,7 @@ export interface PanelRpc {
 }
 
 /** Host method names under the `acpResume` namespace (wire `purge`, not `remove`; §3.6.0 #2). */
-export type PanelMethod = 'list' | 'close' | 'purge' | 'turns' | 'turn' | 'usage' | 'workflows' | 'chatOptions' | 'setChatModel' | 'setChatEffort' | 'teamRoles' | 'teamState' | 'setTeam'
+export type PanelMethod = 'list' | 'close' | 'purge' | 'turns' | 'turn' | 'usage' | 'workflows' | 'chatOptions' | 'setChatModel' | 'setChatEffort' | 'teamRoles' | 'teamState' | 'setTeam' | 'presetStatus' | 'restoreDispatcher'
 
 /** The updated panel can only use owner-aware methods on a reloaded host. */
 class HostReloadRequired extends Error {}
@@ -50,7 +50,7 @@ export function panelActionError(error: unknown, t: PanelTranslate): string {
 export async function callPanel(rpc: PanelRpc, method: PanelMethod, args: Readonly<Record<string, unknown>>): Promise<unknown> {
   const setting = method === 'chatOptions' || method === 'setChatModel' || method === 'setChatEffort'
   const owned = setting || method === 'close' || method === 'purge'
-  const sessionScoped = owned || method === 'teamRoles' || method === 'teamState' || method === 'setTeam'
+  const sessionScoped = owned || method === 'teamRoles' || method === 'teamState' || method === 'setTeam' || method === 'presetStatus' || method === 'restoreDispatcher'
   if (sessionScoped && (typeof args.sessionId !== 'string' || !args.sessionId.trim())) {
     throw new Error('current DSH sessionId is required')
   }
@@ -58,10 +58,17 @@ export async function callPanel(rpc: PanelRpc, method: PanelMethod, args: Readon
   if (!result.ok) {
     const { code, message } = result.error
     if ((owned && code === 'gateway/arguments-invalid' && message.includes('unexpected "sessionId"'))
-      || ((setting || method === 'setTeam') && code === 'gateway/invocation-unavailable')) throw new HostReloadRequired(message)
+      || ((setting || method === 'setTeam' || method === 'restoreDispatcher') && code === 'gateway/invocation-unavailable')) throw new HostReloadRequired(message)
     throw new Error(`${code}: ${message}`)
   }
   return result.value
+}
+
+function isPanelPresetFallback(value: unknown): value is PanelPresetFallback {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  return typeof Reflect.get(value, 'fallenBack') === 'boolean'
+    && typeof Reflect.get(value, 'dispatcherAvailable') === 'boolean'
+    && typeof Reflect.get(value, 'canSwitch') === 'boolean'
 }
 
 function isPanelTeamState(value: unknown): value is PanelTeamState {
@@ -145,15 +152,19 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
   private readonly teamStates = new Map<string, PanelTeamState>()
   /** Set once `acpResume/teamState` reports `gateway/invocation-unavailable`, avoiding repeated probes against an older host. */
   private teamStateLegacy = false
+  /** Last startup-window Dispatcher fallback status per session id (D60). */
+  private readonly presetFallbacks = new Map<string, PanelPresetFallback>()
+  /** Set once `acpResume/presetStatus` reports `gateway/invocation-unavailable`. */
+  private presetStatusLegacy = false
   /** Cached session-scoped observables sharing this source's single polling timer. */
   private readonly sessionViews = new Map<string, Observable<ChatsSnapshot>>()
 
   /**
-   * Session-scoped view over this source (D47 2026-11-27; D57). Piggybacks
-   * `acpResume/teamState(sessionId)` (falling back to `acpResume/teamRoles` on
-   * older hosts) onto the exact same refresh round and single timer as
-   * `acpResume/list`, returning a stable snapshot reference until chats,
-   * usage, or that session's team state changes.
+   * Session-scoped view over this source (D47 2026-11-27; D57; D60). Piggybacks
+   * `acpResume/teamState(sessionId)` and `acpResume/presetStatus(sessionId)`
+   * onto the exact same refresh round and single timer as `acpResume/list`,
+   * returning a stable snapshot reference until chats, usage, team state, or
+   * preset fallback state changes.
    */
   forSession(sessionId: string | undefined): Observable<ChatsSnapshot> {
     if (sessionId === undefined || !sessionId.trim()) return this
@@ -162,28 +173,36 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
     let cachedBase: ChatsSnapshot | undefined
     let cachedRoles: readonly string[] | undefined
     let cachedState: PanelTeamState | undefined
+    let cachedFallback: PanelPresetFallback | undefined
     let cachedSnapshot: ChatsSnapshot | undefined
     const view: Observable<ChatsSnapshot> = {
       getSnapshot: () => {
         const base = this.snapshot
         const roles = this.teamRoles.get(sessionId)
         const state = this.teamStates.get(sessionId)
-        if (cachedSnapshot !== undefined && base === cachedBase && roles === cachedRoles && state === cachedState) {
+        const presetFallback = this.presetFallbacks.get(sessionId)
+        if (cachedSnapshot !== undefined && base === cachedBase && roles === cachedRoles && state === cachedState && presetFallback === cachedFallback) {
           return cachedSnapshot
         }
         cachedBase = base
         cachedRoles = roles
         cachedState = state
-        cachedSnapshot = roles === undefined && state === undefined
+        cachedFallback = presetFallback
+        cachedSnapshot = roles === undefined && state === undefined && presetFallback === undefined
           ? base
-          : { ...base, ...(roles === undefined ? {} : { teamRoles: roles }), ...(state === undefined ? {} : { teamState: state }) }
+          : {
+            ...base,
+            ...(roles === undefined ? {} : { teamRoles: roles }),
+            ...(state === undefined ? {} : { teamState: state }),
+            ...(presetFallback === undefined ? {} : { presetFallback }),
+          }
         return cachedSnapshot
       },
       subscribe: (listener) => {
         const hadListeners = this.listeners.size > 0
         this.activeSessions.set(sessionId, (this.activeSessions.get(sessionId) ?? 0) + 1)
         const unsub = this.subscribe(listener)
-        if (hadListeners && !this.disposed && !this.teamRoles.has(sessionId) && !this.teamStates.has(sessionId)) {
+        if (hadListeners && !this.disposed && !this.teamRoles.has(sessionId) && !this.teamStates.has(sessionId) && !this.presetFallbacks.has(sessionId)) {
           void this.refresh()
         }
         return () => {
@@ -196,6 +215,18 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
     }
     this.sessionViews.set(sessionId, view)
     return view
+  }
+
+  /** Fetch one session's startup-window Dispatcher fallback status (D60); silent no-op on older hosts. */
+  private async fetchSessionPresetStatus(sessionId: string): Promise<PanelPresetFallback | undefined> {
+    if (this.presetStatusLegacy) return undefined
+    try {
+      const res = await callPanel(this.rpc, 'presetStatus', { sessionId })
+      if (isPanelPresetFallback(res)) return res
+    } catch (error: unknown) {
+      if (message(error).includes('gateway/invocation-unavailable')) this.presetStatusLegacy = true
+    }
+    return undefined
   }
 
   /** Fetch one session's team state, silently falling back to legacy `teamRoles` on older hosts (D57). */
@@ -219,7 +250,7 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
     return {}
   }
 
-  /** Fetch the list now and publish it, plus active sessions' team state and backend usage beside it. Never rejects; a list failure is published as `error`. */
+  /** Fetch the list now and publish it, plus active sessions' team state, preset fallback status, and backend usage beside it. Never rejects; a list failure is published as `error`. */
   async refresh(): Promise<void> {
     if (this.disposed) return
     // Usage never holds up the rows: it is fetched on its own and merged when it lands.
@@ -227,39 +258,61 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
     const id = ++this.latest
     const sessionIds = [...this.activeSessions.keys()]
     try {
-      const [value, teamResults] = await Promise.all([
+      const [value, sessionResults] = await Promise.all([
         callPanel(this.rpc, 'list', {}),
-        Promise.all(sessionIds.map(async (sessionId): Promise<[string, { readonly roles?: readonly string[]; readonly state?: PanelTeamState }]> => [
-          sessionId,
-          await this.fetchSessionTeam(sessionId),
-        ])),
+        Promise.all(sessionIds.map(async (sessionId): Promise<[string, { readonly roles?: readonly string[]; readonly state?: PanelTeamState; readonly presetFallback?: PanelPresetFallback }]> => {
+          const [team, presetFallback] = await Promise.all([
+            this.fetchSessionTeam(sessionId),
+            this.fetchSessionPresetStatus(sessionId),
+          ])
+          return [sessionId, { ...team, ...(presetFallback === undefined ? {} : { presetFallback }) }]
+        })),
       ])
       if (!Array.isArray(value)) throw new Error('acpResume/list returned no list')
       if (this.stale(id)) return
-      let teamChanged = false
-      for (const [sessionId, result] of teamResults) {
+      let sessionMetaChanged = false
+      for (const [sessionId, result] of sessionResults) {
         if (result.roles !== undefined) {
           const prev = this.teamRoles.get(sessionId)
           if (prev === undefined || prev.length !== result.roles.length || !prev.every((name, i) => name === result.roles![i])) {
             this.teamRoles.set(sessionId, result.roles)
-            teamChanged = true
+            sessionMetaChanged = true
           }
         }
         if (result.state !== undefined) {
           const prevState = this.teamStates.get(sessionId)
           if (!teamStateEqual(prevState, result.state)) {
             this.teamStates.set(sessionId, result.state)
-            teamChanged = true
+            sessionMetaChanged = true
+          }
+        }
+        if (result.presetFallback !== undefined) {
+          const prevFallback = this.presetFallbacks.get(sessionId)
+          if (!presetFallbackEqual(prevFallback, result.presetFallback)) {
+            this.presetFallbacks.set(sessionId, result.presetFallback)
+            sessionMetaChanged = true
           }
         }
       }
       const chats = [...value as PanelChat[]].sort((a, b) => b.lastActive - a.lastActive)
-      this.publish({ status: 'ready', chats, fetchedAt: this.now(), ...this.usageField() }, teamChanged)
+      this.publish({ status: 'ready', chats, fetchedAt: this.now(), ...this.usageField() }, sessionMetaChanged)
     } catch (error: unknown) {
       if (this.stale(id)) return
       const { chats, fetchedAt } = this.snapshot
       this.publish({ status: 'error', chats, error: message(error), ...(fetchedAt === undefined ? {} : { fetchedAt }), ...this.usageField() })
     }
+  }
+
+  /** Switch a fallen-back blank session back to ACP Dispatcher via DSH's `agentPresets.select` (D60). */
+  async restoreDispatcher(sessionId: string | undefined): Promise<void> {
+    const res = await callPanel(this.rpc, 'restoreDispatcher', { sessionId })
+    if (sessionId !== undefined && isPanelPresetFallback(res)) {
+      this.presetFallbacks.set(sessionId, res)
+      for (const listener of [...this.listeners]) listener()
+    }
+    this.quietPolls = 0
+    if (!this.disposed && this.listeners.size > 0 && this.currentInterval !== this.intervalMs) this.arm(this.intervalMs)
+    void this.refresh()
   }
 
   /** Switch the viewing session's active team on the host and refresh (D57). */
@@ -316,6 +369,7 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
     this.activeSessions.clear()
     this.teamRoles.clear()
     this.teamStates.clear()
+    this.presetFallbacks.clear()
     this.sessionViews.clear()
   }
 

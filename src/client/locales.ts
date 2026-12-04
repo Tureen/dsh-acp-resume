@@ -377,6 +377,12 @@ export const zh = {
   turnCompactionInProgress: '正在压缩上下文',
   turnCompactionFailed: '上下文压缩失败',
   turnCompactionEmpty: '暂无压缩摘要',
+  // D60: startup-window Dispatcher preset fallback notice and one-click recovery.
+  presetFallbackTag: '原为 Dispatcher 模式',
+  presetFallbackBody: '此会话原为 ACP Dispatcher 模式，打开时插件尚未就绪，已回落为默认模式。',
+  presetFallbackLockedBody: '此会话原为 ACP Dispatcher 模式，打开时插件尚未就绪，已回落为默认模式。会话已开始或预设暂不可用，请新建会话选择 ACP Dispatcher。',
+  presetFallbackSwitch: '切回',
+  presetFallbackSwitching: '切回中…',
 } satisfies Record<string, string>
 
 /** Panel copy key. */
@@ -752,6 +758,12 @@ export const en: Record<PanelCopyKey, string> = {
   turnCompactionInProgress: 'Compacting context',
   turnCompactionFailed: 'Context compaction failed',
   turnCompactionEmpty: 'No compaction summary',
+  // D60: startup-window Dispatcher preset fallback notice and one-click recovery.
+  presetFallbackTag: 'Was ACP Dispatcher',
+  presetFallbackBody: 'This session originally used ACP Dispatcher, but fell back to the default mode before the plugin was ready.',
+  presetFallbackLockedBody: 'This session originally used ACP Dispatcher, but fell back to the default mode before the plugin was ready. Cannot switch in place now; start a new session with ACP Dispatcher.',
+  presetFallbackSwitch: 'Switch back',
+  presetFallbackSwitching: 'Switching…',
 }
 
 /** Structural twin of the locale `t` seat for this namespace. */

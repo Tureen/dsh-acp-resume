@@ -4442,3 +4442,74 @@ describe('TeamSection multi-team switcher and host fallback (D57)', () => {
     expect(listSnapshotEqual(s1, s4)).toBe(false)
   })
 })
+
+describe('D60 Dispatcher preset fallback banner', () => {
+  it('shows warning card with one-click switch when fallenBack and canSwitch, calls restoreDispatcher, and hides once restored or consistent', async () => {
+    let currentSnapshot: ChatsSnapshot = {
+      ...ready([]),
+      presetFallback: {
+        fallenBack: true,
+        recordedPreset: 'acp-dispatcher',
+        actualPreset: 'standard',
+        dispatcherAvailable: true,
+        canSwitch: true,
+      },
+    }
+    const listeners = new Set<() => void>()
+    const useChats = <T,>(select: (s: ChatsSnapshot) => T): T => {
+      const snap = useSyncExternalStore(
+        cb => { listeners.add(cb); return () => { listeners.delete(cb) } },
+        () => currentSnapshot,
+      )
+      return select(snap)
+    }
+    const restoreDispatcher = vi.fn(async () => {
+      currentSnapshot = {
+        ...ready([]),
+        presetFallback: {
+          fallenBack: false,
+          actualPreset: 'acp-dispatcher',
+          dispatcherAvailable: true,
+          canSwitch: false,
+        },
+      }
+      for (const listener of listeners) listener()
+    })
+
+    const { container, rerender } = render(<ChatsPanel {...props(currentSnapshot, { useChats, restoreDispatcher })} />)
+    const banner = container.querySelector('[data-preset-fallback]') as HTMLElement
+    expect(banner).not.toBeNull()
+    expect(banner.textContent).toContain(zh.presetFallbackTag)
+    expect(banner.textContent).toContain(zh.presetFallbackBody)
+    const switchButton = within(banner).getByRole('button', { name: zh.presetFallbackSwitch })
+    await act(async () => { fireEvent.click(switchButton) })
+    await vi.waitFor(() => {
+      expect(restoreDispatcher).toHaveBeenCalledTimes(1)
+      expect(container.querySelector('[data-preset-fallback]')).toBeNull()
+    })
+
+    // No banner when presetFallback is absent (normal session or older host).
+    currentSnapshot = ready([])
+    rerender(<ChatsPanel {...props(currentSnapshot, { useChats, restoreDispatcher })} />)
+    expect(container.querySelector('[data-preset-fallback]')).toBeNull()
+
+    // When session already started turns (canSwitch: false), shows locked explanation without switch button.
+    currentSnapshot = {
+      ...ready([]),
+      presetFallback: {
+        fallenBack: true,
+        recordedPreset: 'acp-dispatcher',
+        actualPreset: 'standard',
+        dispatcherAvailable: true,
+        canSwitch: false,
+      },
+    }
+    act(() => { for (const listener of listeners) listener() })
+    await vi.waitFor(() => {
+      const locked = container.querySelector('[data-preset-fallback]') as HTMLElement
+      expect(locked).not.toBeNull()
+      expect(locked.textContent).toContain(zh.presetFallbackLockedBody)
+      expect(within(locked).queryByRole('button', { name: zh.presetFallbackSwitch })).toBeNull()
+    })
+  })
+})

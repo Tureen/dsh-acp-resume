@@ -1472,3 +1472,20 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 渲染(2026-12-04 收尾接线):`ThoughtView` 折叠态在一行预览之后显示 `formatSettledDuration(endedAt - startedAt)`(同工具卡的 `aside` / `duration` 样式,标 `data-thought-duration`);任一字段缺失(老记录、在途未结束)时不显示;展开后折叠行内容让位给正文,时长随之隐藏。1.0.1 的 `autoOpen = live && tail` 不变。
 
 测试:`turn-events.spec` +4(起止时刻、thought → tool → thought 两段独立区间且不建块的事件不结束思考、结算补 `endedAt` 且只补一次、全部时间取自注入时钟且不调 `Date.now`),既有两例思考块精确断言补上时间;`turn-log.spec` +1(落盘与老记录 `undefined`);`pool.spec` +1(停在思考上的轮 `endedAt` = 记录 `at`),D58 结构化用例的思考块期望补时间;`live-buffer.spec` / `connection-codex.spec` 各一处精确断言补时间。
+
+## D60 升级重启窗口期 Dispatcher 回落可感知与一键切回(2026-12-04,随 1.0.1)
+
+问题:用户报告「升级到最新版后,原有 ACP Dispatch 模式的会话变成了标准模式」。
+
+事实核对(读 DSH 源码与 rc.5 真机探针):
+- **根因在 DSH 侧**:`packages/client/ui-workspace/src/client/navigation.ts:279-291` 的 `restoreBlank` 恢复空白会话时,先以记录的 `agentPreset` 调用 `createNamed`;当插件尚未注册完 `acp-dispatcher` 报 `agent-preset/not-found` 时,静默改调无 `agentPreset` 的 `createNamed(request)` 回落为宿主默认(`standard`)。随后宿主 `packages/api/session-controller/src/agent.ts:409-411`(`reuseSetup`)会追加一条 `agent-preset/selected { agentPreset: 'standard' }`,使会话投影直接显示为 `standard`,界面零提示。已开始对话的非空会话不走 `restoreBlank`,其记录不受影响,且 DSH `agentPresets.select` 对非空会话固定抛 `agent-preset/locked`。
+- **插件侧注册窗口已最小(A 核查)**:`src/dispatcher-preset.ts` 的 `apply` 在 `yield await ctx.agentPresets.register(definition)` 前没有任何 `await` 或探测,延迟来自 DSH 侧 `agentPresets` 服务初始化与 bundle 层加载顺序,插件侧无额外缩窄空间。
+
+决策:
+- **数据来源走宿主 `src/preset-fallback.ts`(不靠客户端投影猜)**:因为 `reuseSetup` 回落后已经把 `projectionValues.agentPreset` 改成了 `standard`,单看客户端 `sessions.list` 无法区分「原本就是标准模式」和「从 Dispatcher 回落」。由宿主直接读存活 `Agent` 与 `agentPresets`,同时识别两类回落:① 投影仍为 `acp-dispatcher` 但实跑 preset 不是它;② 会话日志(`header.agentPreset` + `agent-preset/selected` 序列)紧邻前一步是 `acp-dispatcher`、最新一步切成了宿主默认 preset 且当前实跑非 `acp-dispatcher`。刻意切去其他非默认 preset(如 `cordis`)或实跑已是 `acp-dispatcher` 均不误报。
+- **Remote 接口**:`src/panel.ts` 新增只读 `acpResume/presetStatus(sessionId)` 与恢复操作 `acpResume/restoreDispatcher(sessionId)`,后者直接复用 DSH 官方 `ctx.agentPresets.select(agent, 'acp-dispatcher')`,绝不自动切回、不改 DSH 回落逻辑。老宿主返回 `gateway/invocation-unavailable` 时客户端静默降级不重复探查。
+- **展示位置选右侧栏 `ChatsPanel` 顶部警告卡**:不挂 DSH 主会话顶栏(顶栏只在非空会话显示,而可原位切回的恰是空白会话),改在我们的右侧栏顶部用官方 `PanelCard(rail="warning")` + `Tag(tone="warning")` + `Button` 呈现——空白且 `acp-dispatcher` 可用时给「切回」钮,点后调 `restoreDispatcher` 成功即消失;若会话已开始对话或预设暂不可用则诚实说明无法原位切回,提示新建会话选择 ACP Dispatcher。零动画(D55/D56)、搭既有 `ChatsSource` 单计时器轮询。
+- **上游 issue 草稿**:另备给 DSH 的 issue 草稿(`/tmp/acp-ext-design/dsh-issue-preset-fallback.md`,不自动发送)。
+
+后果:不触碰 `pool.ts` / `tools.ts` / `turn-events.ts` / `turn-log.ts` 与 `dispatcher-preset.ts`。测试:`tests/preset-fallback.spec.ts` 6 例(纯规则矩阵、真实 rc.5 `AgentPresetRegistry` + `AcpResumePanelService` 端到端检出与一键切回、`ChatsSource` RPC 接线与老宿主降级)+ `tests/client.spec.tsx` +1 例(警告卡渲染、点「切回」消失、已开始会话锁定态无按钮)。
+
