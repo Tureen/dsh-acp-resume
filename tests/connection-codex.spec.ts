@@ -17,8 +17,8 @@ import { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import UserQuestionService from '@deepseek-ai/dsh-user-questions'
 import { AcpConnectionError, AcpSteerUnsupportedError, type AcpConnection, type OpenAcpMode } from '../src/connection.ts'
-import { codexTurnEvent, openCodexConnection, type CodexSessionSpec } from '../src/connection-codex.ts'
-import { TurnTimeline, type TurnEvent } from '../src/turn-events.ts'
+import { codexTurnEvent, createCodexEventAccumulator, openCodexConnection, type CodexSessionSpec } from '../src/connection-codex.ts'
+import { ERROR_NOTE_MAX, TOOL_CONTENT_MAX, TurnTimeline, type TurnEvent } from '../src/turn-events.ts'
 import { COMMAND_NOT_FOUND_GUIDANCE } from '../src/command-not-found.ts'
 import { classifyFailure } from '../src/failure-class.ts'
 import type { PermissionPolicy } from '../src/run.ts'
@@ -530,19 +530,20 @@ describe('codexTurnEvent (D58 Step 5)', () => {
     })
   })
 
-  it('maps commandExecution outputDelta and completed with exitCode and aggregatedOutput', () => {
+  it('maps commandExecution outputDelta and completed without duplicating aggregatedOutput into rawOutput (D58 A2)', () => {
     expect(map('item/commandExecution/outputDelta', { itemId: 'c1', delta: 'ok\n' }, 2)).toEqual({
       kind: 'tool_update', seq: 2, toolCallId: 'c1',
       patch: { content: [{ type: 'terminal', terminalId: 'c1', output: 'ok\n' }] },
     })
+    const bigOutput = 'o'.repeat(200 * 1024)
     expect(map('item/completed', {
-      item: { type: 'commandExecution', id: 'c1', command: 'false', cwd: '/repo', status: 'failed', aggregatedOutput: 'err\n', exitCode: 1, durationMs: 5 },
+      item: { type: 'commandExecution', id: 'c1', command: 'false', cwd: '/repo', status: 'failed', aggregatedOutput: bigOutput, exitCode: 1, durationMs: 5 },
     }, 3)).toEqual({
       kind: 'tool_update', seq: 3, toolCallId: 'c1',
       patch: {
         status: 'failed',
-        content: [{ type: 'terminal', terminalId: 'c1', output: 'err\n' }],
-        rawOutput: { exitCode: 1, durationMs: 5, output: 'err\n' },
+        content: [{ type: 'terminal', terminalId: 'c1', output: bigOutput }],
+        rawOutput: { exitCode: 1, durationMs: 5 },
       },
     })
   })
@@ -575,26 +576,50 @@ describe('codexTurnEvent (D58 Step 5)', () => {
     })
   })
 
-  it('maps mcpToolCall and webSearch completion', () => {
+  it('maps mcpToolCall (omitting content from rawOutput, capping error at 1K) and webSearch completion (D58 A2/A8)', () => {
+    const png = Buffer.alloc(120, 7).toString('base64')
     expect(map('item/completed', {
       item: {
-        type: 'mcpToolCall', id: 'm1', server: 'docs', tool: 'search', arguments: {},
-        status: 'completed', result: { content: [{ type: 'text', text: 'found' }] }, error: null,
+        type: 'mcpToolCall', id: 'm1', server: 'docs', tool: 'screenshot', arguments: {},
+        status: 'completed',
+        result: {
+          content: [{ type: 'image', mimeType: 'image/png', data: png }],
+          structuredContent: { ok: true },
+          isError: false,
+        },
+        error: null,
       },
     })).toEqual({
       kind: 'tool_update', seq: 1, toolCallId: 'm1',
       patch: {
         status: 'completed',
-        content: [{ type: 'content', block: { type: 'text', text: 'found' } }],
-        rawOutput: { content: [{ type: 'text', text: 'found' }] },
+        content: [{ type: 'content', block: { type: 'image', mimeType: 'image/png', data: png } }],
+        rawOutput: { structuredContent: { ok: true }, isError: false },
       },
     })
+    // Without structuredContent/isError, rawOutput is omitted instead of copying content.
     expect(map('item/completed', {
-      item: { type: 'mcpToolCall', id: 'm2', server: 'docs', tool: 'search', arguments: {}, status: 'failed', result: null, error: { message: 'boom' } },
+      item: {
+        type: 'mcpToolCall', id: 'm1b', server: 'docs', tool: 'search', arguments: {},
+        status: 'completed', result: { content: [{ type: 'text', text: 'found' }] }, error: null,
+      },
     })).toEqual({
-      kind: 'tool_update', seq: 1, toolCallId: 'm2',
-      patch: { status: 'failed', content: [{ type: 'content', block: { type: 'text', text: 'boom' } }], rawOutput: { message: 'boom' } },
+      kind: 'tool_update', seq: 1, toolCallId: 'm1b',
+      patch: {
+        status: 'completed',
+        content: [{ type: 'content', block: { type: 'text', text: 'found' } }],
+      },
     })
+    const longErr = `MCP_BOOM_${'x'.repeat(ERROR_NOTE_MAX + 500)}END`
+    const errEvent = map('item/completed', {
+      item: { type: 'mcpToolCall', id: 'm2', server: 'docs', tool: 'search', arguments: {}, status: 'failed', result: null, error: { message: longErr, code: 502 } },
+    }) as Extract<TurnEvent, { kind: 'tool_update' }>
+    expect(errEvent.patch.status).toBe('failed')
+    const errText = errEvent.patch.content?.[0]
+    expect(errText?.type === 'content' && errText.block.type === 'text' ? errText.block.text : '').toHaveLength(ERROR_NOTE_MAX)
+    expect((errEvent.patch.rawOutput as { message: string; code: number }).message).toHaveLength(ERROR_NOTE_MAX)
+    expect((errEvent.patch.rawOutput as { message: string; code: number }).code).toBe(502)
+
     expect(map('item/completed', {
       item: { type: 'webSearch', id: 'w1', query: 'zed', results: [{ title: 'Zed' }] },
     })).toEqual({
@@ -637,25 +662,73 @@ describe('codexTurnEvent (D58 Step 5)', () => {
     })).toBeUndefined()
   })
 
-  it('maps thread/compacted, contextCompaction items, and turn/diff/updated, while skipping unmapped notifications', () => {
-    expect(map('thread/compacted', { threadId: 't1', turnId: 'turn-9' }, 2))
-      .toEqual({ kind: 'compaction', seq: 2, compactionId: 'turn-9', status: 'completed' })
-    expect(map('item/started', { item: { type: 'contextCompaction', id: 'cc-1' } }, 3))
-      .toEqual({ kind: 'compaction', seq: 3, compactionId: 'cc-1', status: 'in_progress' })
-    expect(map('item/completed', { item: { type: 'contextCompaction', id: 'cc-1' } }, 4))
-      .toEqual({ kind: 'compaction', seq: 4, compactionId: 'cc-1', status: 'completed' })
-    expect(map('turn/diff/updated', { diff: 'diff --git a/x b/x\n' }, 5)).toEqual({
-      kind: 'content', seq: 5, source: 'agent',
-      block: { type: 'resource', uri: 'codex://turn-diff', mimeType: 'text/x-diff', text: 'diff --git a/x b/x\n' },
-    })
+  it('skips turn/diff/updated and unmapped notifications, and deduplicates contextCompaction + thread/compacted via accumulator (D58 A1/A6)', () => {
+    expect(map('turn/diff/updated', { diff: 'diff --git a/x b/x\n' }, 5)).toBeUndefined()
     expect(map('account/rateLimits/updated', { rateLimits: {} })).toBeUndefined()
     expect(map('mcpServer/startupStatus/updated', { name: 'docs', status: 'ready' })).toBeUndefined()
     expect(map('unknown/future/event', { anything: 123 })).toBeUndefined()
+
+    const acc = createCodexEventAccumulator()
+    const timeline = new TurnTimeline(() => 10)
+    const e1 = codexTurnEvent({ method: 'item/started', params: { item: { type: 'contextCompaction', id: 'cc-1' } } }, 1, acc)
+    const e2 = codexTurnEvent({ method: 'item/completed', params: { item: { type: 'contextCompaction', id: 'cc-1' } } }, 2, acc)
+    const e3 = codexTurnEvent({ method: 'thread/compacted', params: { threadId: 't1', turnId: 'turn-9' } }, 3, acc)
+    expect(e1).toEqual({ kind: 'compaction', seq: 1, compactionId: 'cc-1', status: 'in_progress' })
+    expect(e2).toEqual({ kind: 'compaction', seq: 2, compactionId: 'cc-1', status: 'completed' })
+    expect(e3).toEqual({ kind: 'compaction', seq: 3, compactionId: 'cc-1', status: 'completed' })
+    for (const e of [e1, e2, e3]) if (e) timeline.apply(e)
+    expect(timeline.snapshot().blocks).toEqual([{ kind: 'compaction', compactionId: 'cc-1', summary: '', status: 'completed' }])
+  })
+
+  it('handles all four fileChange edge cases: move_path rename, frontmatter add/delete, binary update, and surrogate-safe output capping (D58 A7)', () => {
+    const frontmatter = '---\ntitle: Hello\n---\nbody\n'
+    const pureRename = map('item/fileChange/patchUpdated', {
+      itemId: 'f-move',
+      changes: [{ path: '/w/old.ts', kind: { type: 'update', move_path: '/w/new.ts' }, diff: '' }],
+    })
+    expect(pureRename).toEqual({
+      kind: 'tool_update', seq: 1, toolCallId: 'f-move',
+      patch: {
+        title: 'Edit /w/old.ts → /w/new.ts',
+        content: [{ type: 'content', block: { type: 'text', text: 'Renamed /w/old.ts → /w/new.ts' } }],
+        locations: [{ path: '/w/new.ts' }],
+      },
+    })
+
+    const mixed = map('item/fileChange/patchUpdated', {
+      itemId: 'f-edge',
+      changes: [
+        { path: '/w/post.md', kind: { type: 'add' }, diff: frontmatter },
+        { path: '/w/gone.md', kind: { type: 'delete' }, diff: frontmatter },
+        { path: '/w/logo.png', kind: { type: 'update', move_path: null }, diff: 'Binary files a/logo.png and b/logo.png differ\n' },
+      ],
+    })
+    expect(mixed).toEqual({
+      kind: 'tool_update', seq: 1, toolCallId: 'f-edge',
+      patch: {
+        title: 'Edit 3 files',
+        content: [
+          { type: 'diff', path: '/w/post.md', oldText: null, newText: frontmatter },
+          { type: 'diff', path: '/w/gone.md', oldText: frontmatter, newText: '' },
+          { type: 'content', block: { type: 'text', text: 'Binary files a/logo.png and b/logo.png differ' } },
+        ],
+        locations: [{ path: '/w/post.md' }, { path: '/w/gone.md' }, { path: '/w/logo.png' }],
+      },
+    })
+
+    // appendCapped past 2*TOOL_CONTENT_MAX keeps a valid UTF-16 tail without a lone low surrogate.
+    const acc = createCodexEventAccumulator()
+    const payload = `x${'🙂'.repeat(TOOL_CONTENT_MAX)}y`
+    const deltaEvent = codexTurnEvent({ method: 'item/commandExecution/outputDelta', params: { itemId: 'c-sur', delta: payload } }, 1, acc) as Extract<TurnEvent, { kind: 'tool_update' }>
+    const out = deltaEvent.patch.content?.[0]?.type === 'terminal' ? deltaEvent.patch.content[0].output ?? '' : ''
+    expect(out.length).toBe(TOOL_CONTENT_MAX - 1)
+    expect(out.charCodeAt(0)).toBe(0xd83d)
+    expect(out.endsWith('🙂y')).toBe(true)
   })
 })
 
 describe('codex structured turn events end-to-end (D58 Step 5)', () => {
-  it('delivers ordered thought, tools, diffs, plan, usage, compaction, and text with monotonic per-turn seq', async () => {
+  it('delivers ordered thought, tools, diffs, plan, usage, single compaction, and text while skipping turn/diff/updated', async () => {
     const conn = await open(makeSpec({ MOCK_TEXT: 'DONE', MOCK_CODEX_EVENTS: 'all' }))
     const events: TurnEvent[] = []
     const timeline = new TurnTimeline(() => 1_000)
@@ -665,7 +738,7 @@ describe('codex structured turn events end-to-end (D58 Step 5)', () => {
     })
     expect(turn.stopReason).toBe('completed')
     expect(text(turn.output)).toBe('DONE')
-    // Strictly monotonic 1..N with no gaps from unmapped notifications.
+    // Strictly monotonic 1..N with no gaps from unmapped notifications (including turn/diff/updated).
     expect(events.map(e => e.seq)).toEqual(events.map((_, i) => i + 1))
 
     const snap = timeline.snapshot()
@@ -677,12 +750,13 @@ describe('codex structured turn events end-to-end (D58 Step 5)', () => {
       ],
     })
     expect(snap.usage).toEqual({ used: 24529, size: 828400 })
-    expect(snap.blocks.map(b => b.kind)).toEqual(['thought', 'tool', 'tool', 'compaction', 'content', 'text'])
+    // turn/diff/updated is skipped (A1) and contextCompaction + thread/compacted fold into one block (A6).
+    expect(snap.blocks.map(b => b.kind)).toEqual(['thought', 'tool', 'tool', 'compaction', 'text'])
     expect(snap.blocks[0]).toEqual({ kind: 'thought', text: 'Inspecting \n\nfiles.' })
     expect(snap.blocks[1]).toMatchObject({
       kind: 'tool', toolKind: 'execute', status: 'completed', title: 'echo probe-ok',
       content: [{ type: 'terminal', output: 'probe-ok\n' }],
-      rawOutput: { exitCode: 0, durationMs: 12, output: 'probe-ok\n' },
+      rawOutput: { exitCode: 0, durationMs: 12 },
     })
     expect(snap.blocks[2]).toMatchObject({
       kind: 'tool', toolKind: 'edit', status: 'completed', title: 'Edit 2 files',
@@ -693,14 +767,35 @@ describe('codex structured turn events end-to-end (D58 Step 5)', () => {
       ],
     })
     expect(snap.blocks[3]).toMatchObject({ kind: 'compaction', status: 'completed' })
-    // Identical repeated turn/diff/updated deduplicated to one content block.
-    expect(snap.blocks[4]).toMatchObject({ kind: 'content', source: 'agent', block: { type: 'resource', mimeType: 'text/x-diff' } })
-    expect(snap.blocks[5]).toEqual({ kind: 'text', text: 'DONE' })
+    expect(snap.blocks[4]).toEqual({ kind: 'text', text: 'DONE' })
 
     // Second turn resets seq back to 1.
     const second: TurnEvent[] = []
     await conn.prompt(ask('again'), live(), undefined, undefined, e => second.push(e))
     expect(second[0]?.seq).toBe(1)
+  })
+
+  it('caps MCP error message at 1K in blocks and never leaks it into turn diagnostic or failureKind (D58 A8)', async () => {
+    const conn = await open(makeSpec({
+      MOCK_TEXT: '',
+      MOCK_CODEX_EVENTS: 'mcp-error',
+      MOCK_CODEX_TURN_STATUS: 'failed',
+      MOCK_CODEX_ERROR_MESSAGE: 'plain failure',
+    }))
+    const timeline = new TurnTimeline(() => 1)
+    const turn = await conn.prompt(ask('call mcp'), live(), undefined, undefined, (event) => {
+      timeline.apply(event)
+    })
+    expect(turn.stopReason).toBe('error')
+    expect(turn.diagnostic ?? '').not.toContain('MCP_ERR_MARKER_')
+    expect(turn.failureKind).toBeUndefined()
+    const mcp = timeline.snapshot().blocks.find(b => b.kind === 'tool')
+    expect(mcp?.kind).toBe('tool')
+    if (mcp?.kind === 'tool') {
+      const textItem = mcp.content?.[0]
+      expect(textItem?.type === 'content' && textItem.block.type === 'text' ? textItem.block.text : '').toHaveLength(ERROR_NOTE_MAX)
+      expect((mcp.rawOutput as { message: string }).message).toHaveLength(ERROR_NOTE_MAX)
+    }
   })
 
   it('accumulates multi-chunk command output deltas before completion and tolerates unmapped notifications', async () => {

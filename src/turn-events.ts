@@ -155,13 +155,21 @@ export interface ToolBlock<C = TurnContentBlock> {
 }
 
 /**
+ * Which end of a text or thought block was kept when truncated:
+ * - `'tail'` (or legacy `true`): timeline kept the newest characters (head omitted).
+ * - `'head'`: turn log kept the opening characters of the final answer (tail omitted).
+ */
+export type TextTruncation = true | 'head' | 'tail'
+
+/**
  * One block of a turn, in event order. `truncated` marks a text or thought
- * block whose oldest characters were dropped. `C` is the content item type:
+ * block whose characters were capped (`'tail'` in memory / `'head'` in the
+ * log; legacy records may hold `true`). `C` is the content item type:
  * {@link TurnContentBlock} in memory, the log's binary-free form on disk.
  */
 export type TurnBlock<C = TurnContentBlock> =
-  | { readonly kind: 'text'; readonly text: string; readonly truncated?: true }
-  | { readonly kind: 'thought'; readonly text: string; readonly truncated?: true }
+  | { readonly kind: 'text'; readonly text: string; readonly truncated?: TextTruncation }
+  | { readonly kind: 'thought'; readonly text: string; readonly truncated?: TextTruncation }
   | { readonly kind: 'content'; readonly source: 'agent' | 'thought'; readonly block: C }
   | ToolBlock<C>
   | { readonly kind: 'compaction'; readonly compactionId: string; readonly summary: string; readonly status?: string; readonly error?: string }
@@ -182,12 +190,19 @@ export const THOUGHT_BLOCK_MAX = 32 * 1024
 /** Tool and content blocks kept per turn; past it the oldest such block is dropped (text and thought are kept). */
 export const HEAVY_BLOCK_MAX = 64
 /**
- * Characters (UTF-16 units) of text one tool call's `content` keeps, summed
- * over its text fields: content and resource text, diff old/new text,
- * terminal output. Binary payloads (kept whole in memory, stripped by the log)
- * and identifiers (paths, URIs, names) do not count.
+ * Characters (UTF-16 units) of text one tool call's `content` (and each
+ * top-level `content` block) keeps, summed over its text fields: content and
+ * resource text, diff old/new text, terminal output. Binary payloads (kept
+ * whole in memory, stripped by the log) and identifiers (paths, URIs, names)
+ * do not count.
  */
 export const TOOL_CONTENT_MAX = 16 * 1024
+/** Characters (UTF-16 units) kept for any single string inside `rawInput` / `rawOutput`. */
+export const RAW_STRING_MAX = 4 * 1024
+/** Maximum serialized UTF-8 bytes kept for one `rawInput` or `rawOutput` value. */
+export const RAW_VALUE_MAX_BYTES = 16 * 1024
+/** Characters (UTF-16 units) kept for an execution-time error note (e.g. compaction error, MCP error message). */
+export const ERROR_NOTE_MAX = 1024
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] }
 type TextBlock = Mutable<Extract<TurnBlock, { kind: 'text' | 'thought' }>>
@@ -196,13 +211,146 @@ type InternalBlock = TextBlock | Extract<TurnBlock, { kind: 'content' }> | Mutab
 
 const PATCHABLE = ['title', 'toolKind', 'name', 'rawInput', 'rawOutput', 'content', 'locations'] as const
 
+/** Keep the first `max` UTF-16 units without ending on a lone high surrogate. */
+export function head(text: string, max: number): string {
+  if (text.length <= max) return text
+  if (max <= 0) return ''
+  const cut = text.slice(0, max)
+  const last = cut.charCodeAt(cut.length - 1)
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut
+}
+
 /** Keep the last `max` UTF-16 units without starting on a lone low surrogate. */
-function tail(text: string, max: number): string {
+export function tail(text: string, max: number): string {
   if (text.length <= max) return text
   if (max <= 0) return ''
   const cut = text.slice(-max)
   const first = cut.charCodeAt(0)
   return first >= 0xdc00 && first <= 0xdfff ? cut.slice(1) : cut
+}
+
+/** Decoded byte length of a base64 payload. */
+export function base64Size(data: string): number {
+  const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0
+  return Math.max(0, Math.floor(data.length * 3 / 4) - padding)
+}
+
+/**
+ * Strip binary image/blob payloads from an arbitrary `rawInput` / `rawOutput`
+ * tree without truncating ordinary strings (used as a disk-write safeguard in
+ * `turn-log.ts`).
+ */
+export function stripRawBinary(value: unknown): { value: unknown; stripped: boolean } {
+  let stripped = false
+  const walk = (node: unknown, seen: Set<object>): unknown => {
+    if (node === null || typeof node !== 'object') return node
+    if (seen.has(node)) return '[Circular]'
+    seen.add(node)
+    try {
+      if (Array.isArray(node)) {
+        let changed = false
+        const out = node.map((item) => {
+          const next = walk(item, seen)
+          if (next !== item) changed = true
+          return next
+        })
+        return changed ? out : node
+      }
+      const rec = node as Record<string, unknown>
+      if (typeof rec['data'] === 'string' && typeof rec['mimeType'] === 'string' && rec['mimeType'].startsWith('image/')) {
+        stripped = true
+        return { 'image-ref': true, mimeType: rec['mimeType'], size: base64Size(rec['data']) }
+      }
+      let changed = false
+      const out: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(rec)) {
+        if (k === 'blob' && typeof v === 'string') {
+          stripped = true
+          changed = true
+          const mimeType = typeof rec['mimeType'] === 'string' ? rec['mimeType'] : 'application/octet-stream'
+          out[k] = { 'image-ref': true, mimeType, size: base64Size(v) }
+        } else {
+          const next = walk(v, seen)
+          if (next !== v) changed = true
+          out[k] = next
+        }
+      }
+      return changed ? out : node
+    } finally {
+      seen.delete(node)
+    }
+  }
+  return { value: walk(value, new Set()), stripped }
+}
+
+/**
+ * Bound a tool call's `rawInput` or `rawOutput` without breaking JSON
+ * structure: strings over {@link RAW_STRING_MAX} keep their head, inline image
+ * (`{ data, mimeType: 'image/*' }`) and `blob` payloads become compact
+ * `{ 'image-ref': true, mimeType, size }` placeholders, and any value whose
+ * serialized UTF-8 form still exceeds {@link RAW_VALUE_MAX_BYTES} collapses to
+ * `{ truncated: true, bytes }`.
+ */
+export function capRawValue(value: unknown, maxString = RAW_STRING_MAX, maxBytes = RAW_VALUE_MAX_BYTES): { value: unknown; cut: boolean } {
+  let cut = false
+  const walk = (node: unknown, seen: Set<object>): unknown => {
+    if (typeof node === 'string') {
+      if (node.length <= maxString) return node
+      cut = true
+      return head(node, maxString)
+    }
+    if (node === null || typeof node !== 'object') return node
+    if (seen.has(node)) {
+      cut = true
+      return '[Circular]'
+    }
+    seen.add(node)
+    try {
+      if (Array.isArray(node)) {
+        let changed = false
+        const out = node.map((item) => {
+          const next = walk(item, seen)
+          if (next !== item) changed = true
+          return next
+        })
+        return changed ? out : node
+      }
+      const rec = node as Record<string, unknown>
+      if (typeof rec['data'] === 'string' && typeof rec['mimeType'] === 'string' && rec['mimeType'].startsWith('image/')) {
+        cut = true
+        return { 'image-ref': true, mimeType: rec['mimeType'], size: base64Size(rec['data']) }
+      }
+      let changed = false
+      const out: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(rec)) {
+        if (k === 'blob' && typeof v === 'string') {
+          cut = true
+          changed = true
+          const mimeType = typeof rec['mimeType'] === 'string' ? rec['mimeType'] : 'application/octet-stream'
+          out[k] = { 'image-ref': true, mimeType, size: base64Size(v) }
+        } else {
+          const next = walk(v, seen)
+          if (next !== v) changed = true
+          out[k] = next
+        }
+      }
+      return changed ? out : node
+    } finally {
+      seen.delete(node)
+    }
+  }
+  const walked = walk(value, new Set())
+  let bytes: number
+  try {
+    const json = JSON.stringify(walked)
+    bytes = json === undefined ? 0 : Buffer.byteLength(json)
+  } catch {
+    return { value: { truncated: true, bytes: 0 }, cut: true }
+  }
+  if (bytes > maxBytes) {
+    return { value: { truncated: true, bytes }, cut: true }
+  }
+  return { value: walked, cut }
 }
 
 /** Text characters an item counts against {@link TOOL_CONTENT_MAX}. */
@@ -261,6 +409,7 @@ const isTerminal = (status: ToolStatus): boolean => status === 'completed' || st
 export class TurnTimeline {
   private readonly blocks: InternalBlock[] = []
   private readonly tools = new Map<string, Mutable<ToolBlock>>()
+  private readonly toolCuts = new Map<string, { content: boolean; rawInput: boolean; rawOutput: boolean }>()
   private readonly compactions = new Map<string, CompactionBlock>()
   /** Tool calls dropped by {@link HEAVY_BLOCK_MAX}; their later updates are ignored instead of re-creating a partial call. */
   private readonly droppedTools = new Set<string>()
@@ -279,10 +428,14 @@ export class TurnTimeline {
       case 'thought': return this.appendText('thought', event.text, THOUGHT_BLOCK_MAX)
       // The prompt is the turn record's `message`; an agent's echo of it is not a block.
       case 'user_text': return false
-      case 'content':
+      case 'content': {
         if (event.source === 'user') return false
-        this.pushHeavy({ kind: 'content', source: event.source, block: event.block })
+        const { content, cut } = capToolContent([{ type: 'content', block: event.block }])
+        const capped = (content[0] as Extract<ToolContent, { type: 'content' }>).block
+        if (cut) this.lossy = true
+        this.pushHeavy({ kind: 'content', source: event.source, block: capped })
         return true
+      }
       case 'tool_call': return this.announceTool(event)
       case 'tool_update': return this.patchTool(event.toolCallId, event.patch)
       case 'plan': return this.applyPlan(event.plan)
@@ -311,9 +464,9 @@ export class TurnTimeline {
       if (block.kind !== 'text' && block.kind !== 'thought') return { ...block }
       const max = block.kind === 'text' ? TEXT_BLOCK_MAX : THOUGHT_BLOCK_MAX
       const text = tail(block.text, max)
-      const cut = block.truncated === true || text.length < block.text.length
+      const cut = block.truncated !== undefined || text.length < block.text.length
       if (cut) truncated = true
-      return { kind: block.kind, text, ...(cut ? { truncated: true as const } : {}) }
+      return { kind: block.kind, text, ...(cut ? { truncated: 'tail' as const } : {}) }
     })
     return {
       blocks,
@@ -329,11 +482,11 @@ export class TurnTimeline {
     if (last?.kind === kind) {
       last.text += text
       // Trim at twice the cap so a long stream costs amortized O(1) per chunk.
-      if (last.text.length > 2 * max) { last.text = tail(last.text, max); last.truncated = true }
+      if (last.text.length > 2 * max) { last.text = tail(last.text, max); last.truncated = 'tail' }
       return true
     }
     const block: TextBlock = { kind, text }
-    if (text.length > 2 * max) { block.text = tail(text, max); block.truncated = true }
+    if (text.length > 2 * max) { block.text = tail(text, max); block.truncated = 'tail' }
     this.blocks.push(block)
     return true
   }
@@ -342,7 +495,11 @@ export class TurnTimeline {
     if (this.heavy >= HEAVY_BLOCK_MAX) {
       const index = this.blocks.findIndex(candidate => candidate.kind === 'tool' || candidate.kind === 'content')
       const [dropped] = this.blocks.splice(index, 1)
-      if (dropped?.kind === 'tool') { this.tools.delete(dropped.toolCallId); this.droppedTools.add(dropped.toolCallId) }
+      if (dropped?.kind === 'tool') {
+        this.tools.delete(dropped.toolCallId)
+        this.toolCuts.delete(dropped.toolCallId)
+        this.droppedTools.add(dropped.toolCallId)
+      }
       this.heavy -= 1
       this.lossy = true
     }
@@ -357,15 +514,47 @@ export class TurnTimeline {
     else if (block.endedAt === undefined) block.endedAt = this.clock()
   }
 
-  /** Set (or with `null`, clear) one patchable field; `content` is capped on the way in. */
+  private cutsFor(toolCallId: string): { content: boolean; rawInput: boolean; rawOutput: boolean } {
+    let cuts = this.toolCuts.get(toolCallId)
+    if (cuts === undefined) {
+      cuts = { content: false, rawInput: false, rawOutput: false }
+      this.toolCuts.set(toolCallId, cuts)
+    }
+    return cuts
+  }
+
+  private syncToolTruncated(block: Mutable<ToolBlock>): void {
+    const cuts = this.toolCuts.get(block.toolCallId)
+    if (cuts !== undefined && (cuts.content || cuts.rawInput || cuts.rawOutput)) block.truncated = true
+    else Reflect.deleteProperty(block, 'truncated')
+  }
+
+  /** Set (or with `null`, clear) one patchable field; `content`, `rawInput` and `rawOutput` are capped on the way in. */
   private setField(block: Mutable<ToolBlock>, key: typeof PATCHABLE[number], value: unknown): void {
     if (value === undefined) return
-    if (key === 'content') Reflect.deleteProperty(block, 'truncated')
-    if (value === null) { Reflect.deleteProperty(block, key); return }
-    if (key !== 'content') { Object.assign(block, { [key]: value }); return }
-    const { content, cut } = capToolContent(value as readonly ToolContent[])
-    block.content = content
-    if (cut) block.truncated = true
+    if (value === null) {
+      Reflect.deleteProperty(block, key)
+      if (key === 'content' || key === 'rawInput' || key === 'rawOutput') {
+        this.cutsFor(block.toolCallId)[key] = false
+        this.syncToolTruncated(block)
+      }
+      return
+    }
+    if (key === 'content') {
+      const { content, cut } = capToolContent(value as readonly ToolContent[])
+      block.content = content
+      this.cutsFor(block.toolCallId).content = cut
+      this.syncToolTruncated(block)
+      return
+    }
+    if (key === 'rawInput' || key === 'rawOutput') {
+      const { value: capped, cut } = capRawValue(value)
+      block[key] = capped
+      this.cutsFor(block.toolCallId)[key] = cut
+      this.syncToolTruncated(block)
+      return
+    }
+    Object.assign(block, { [key]: value })
   }
 
   private announceTool(fields: ToolCallFields): boolean {
@@ -375,6 +564,7 @@ export class TurnTimeline {
     const block: Mutable<ToolBlock> = existing ?? { kind: 'tool', toolCallId, status: fields.status, startedAt: this.clock() }
     if (existing !== undefined) {
       for (const key of PATCHABLE) Reflect.deleteProperty(existing, key)
+      this.toolCuts.delete(toolCallId)
       Reflect.deleteProperty(existing, 'truncated')
     }
     for (const key of PATCHABLE) this.setField(block, key, fields[key])
@@ -426,7 +616,7 @@ export class TurnTimeline {
     if (event.summary !== undefined) block.summary = tail(event.summary, THOUGHT_BLOCK_MAX)
     if (event.text !== undefined) block.summary = tail(block.summary + event.text, THOUGHT_BLOCK_MAX)
     if (event.status !== undefined) block.status = event.status
-    if (event.error !== undefined) block.error = event.error
+    if (event.error !== undefined) block.error = head(event.error, ERROR_NOTE_MAX)
     return true
   }
 }

@@ -43,8 +43,11 @@ import {
   type OpenAcpMode,
 } from './connection.js'
 import {
+  ERROR_NOTE_MAX,
   TOOL_CONTENT_MAX,
   deliverEvent,
+  head,
+  tail,
   type PlanEntry,
   type ToolContent,
   type ToolKindName,
@@ -138,22 +141,24 @@ export interface CodexNotification {
   readonly params: Record<string, unknown>
 }
 
-interface CodexEventAccumulator {
+export interface CodexEventAccumulator {
   readonly commandOutput: Map<string, string>
   readonly fileDiffs: Map<string, ToolContent[]>
   readonly fileOutput: Map<string, string>
-  lastTurnDiff: string | undefined
+  /** Compaction id seen in this turn (`contextCompaction` item id reused by `thread/compacted`, D58 A6). */
+  compactionId: string | undefined
 }
 
-function createEventAccumulator(): CodexEventAccumulator {
-  return { commandOutput: new Map(), fileDiffs: new Map(), fileOutput: new Map(), lastTurnDiff: undefined }
+/** Create a per-turn accumulator for {@link codexTurnEvent} (streaming deltas & compaction dedup). */
+export function createCodexEventAccumulator(): CodexEventAccumulator {
+  return { commandOutput: new Map(), fileDiffs: new Map(), fileOutput: new Map(), compactionId: undefined }
 }
 
 const CODEX_STREAM_CAP = TOOL_CONTENT_MAX * 2
 
 function appendCapped(map: Map<string, string>, id: string, delta: string): string {
   const next = (map.get(id) ?? '') + delta
-  const capped = next.length > CODEX_STREAM_CAP ? next.slice(-TOOL_CONTENT_MAX) : next
+  const capped = next.length > CODEX_STREAM_CAP ? tail(next, TOOL_CONTENT_MAX) : next
   map.set(id, capped)
   return capped
 }
@@ -169,22 +174,25 @@ function codexToolStatus(status: unknown, fallback: ToolStatus): ToolStatus {
 }
 
 const UNIFIED_HUNK = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/
-
-function looksLikeUnifiedDiff(diff: string): boolean {
-  return diff.startsWith('@@ ') || diff.startsWith('--- ') || diff.startsWith('diff --git ')
-}
+const HAS_UNIFIED_HUNK = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/m
+const BINARY_DIFF = /^Binary files .+ differ$/m
 
 /**
  * Convert one Codex `FileUpdateChange` into protocol-agnostic `diff` tool
  * content items (`{ path, oldText, newText }`, one per hunk so DSH `DiffBlock`
  * renders `⋯` gaps cleanly). Codex 0.170.0 sends raw new text for `add` and
- * hunk-only unified diff (`@@ -a,b +c,d @@`) for `update`.
+ * hunk-only unified diff (`@@ -a,b +c,d @@`) for `update`. Binary notices
+ * stay plain text; `add`/`delete` only invoke hunk parsing when a real `@@`
+ * hunk header is present (so raw frontmatter starting with `---` is kept).
  */
 function parseCodexDiff(path: string, kindType: string | undefined, diff: string): ToolContent[] {
-  if (kindType === 'add' && !looksLikeUnifiedDiff(diff)) {
+  if (BINARY_DIFF.test(diff) && !HAS_UNIFIED_HUNK.test(diff)) {
+    return [{ type: 'content', block: { type: 'text', text: diff.trimEnd() } }]
+  }
+  if (kindType === 'add' && !HAS_UNIFIED_HUNK.test(diff)) {
     return [{ type: 'diff', path, oldText: null, newText: diff }]
   }
-  if (kindType === 'delete' && !looksLikeUnifiedDiff(diff)) {
+  if (kindType === 'delete' && !HAS_UNIFIED_HUNK.test(diff)) {
     return [{ type: 'diff', path, oldText: diff, newText: '' }]
   }
   const rawLines = diff.endsWith('\n') ? diff.slice(0, -1).split('\n') : diff.split('\n')
@@ -242,10 +250,17 @@ function codexFileChanges(raw: unknown): { diffs: ToolContent[]; locations: Tool
     const kind = asRecord(rec['kind'])
     const kindType = str(kind?.['type'])
     const movePath = str(kind?.['move_path'])
-    const target = movePath !== undefined && movePath !== '' ? movePath : path
-    paths.push(target)
+    const isMove = movePath !== undefined && movePath !== '' && movePath !== path
+    const target = isMove ? movePath : path
+    const displayPath = isMove ? `${path} → ${movePath}` : path
+    paths.push(displayPath)
     locations.push({ path: target })
-    diffs.push(...parseCodexDiff(target, kindType, diff))
+    const items = parseCodexDiff(target, kindType, diff)
+    if (isMove && items.length === 0) {
+      diffs.push({ type: 'content', block: { type: 'text', text: `Renamed ${displayPath}` } })
+    } else {
+      diffs.push(...items)
+    }
   }
   return { diffs, locations, paths }
 }
@@ -303,11 +318,11 @@ function codexPlanStatus(status: unknown): PlanEntry['status'] {
 
 /**
  * Map one Codex app-server notification to a protocol-agnostic {@link TurnEvent}
- * (D58 Step 5). Unmapped notifications return `undefined` silently.
+ * (D58 Step 5). Unmapped notifications (including `turn/diff/updated`, which
+ * duplicates `fileChange` patches) return `undefined` silently.
  * When `acc` is supplied (in-flight turn), streaming command/file outputs are
  * accumulated per item so `TurnTimeline`'s whole-content replacement preserves
- * earlier chunks, and consecutive identical `turn/diff/updated` payloads are
- * deduplicated.
+ * earlier chunks, and `contextCompaction` / `thread/compacted` share one id.
  */
 export function codexTurnEvent(notification: CodexNotification, seq: number, acc?: CodexEventAccumulator): TurnEvent | undefined {
   const { method, params } = notification
@@ -374,7 +389,9 @@ export function codexTurnEvent(notification: CodexNotification, seq: number, acc
         }
       }
       if (type === 'contextCompaction') {
-        return { kind: 'compaction', seq, compactionId: id, status: 'in_progress' }
+        const compactionId = acc?.compactionId ?? id
+        if (acc !== undefined && acc.compactionId === undefined) acc.compactionId = compactionId
+        return { kind: 'compaction', seq, compactionId, status: 'in_progress' }
       }
       return undefined
     }
@@ -427,7 +444,6 @@ export function codexTurnEvent(notification: CodexNotification, seq: number, acc
         const rawOutput: Record<string, unknown> = {
           ...(exitCode === undefined ? {} : { exitCode }),
           ...(durationMs === undefined ? {} : { durationMs }),
-          ...(output === undefined ? {} : { output }),
         }
         const patch: ToolPatch = {
           status,
@@ -461,11 +477,26 @@ export function codexTurnEvent(notification: CodexNotification, seq: number, acc
         const status = codexToolStatus(item['status'], 'completed')
         const err = asRecord(item['error'])
         const errMsg = str(err?.['message'])
+        const cappedErr = errMsg === undefined ? undefined : head(errMsg, ERROR_NOTE_MAX)
         const res = asRecord(item['result'])
-        const content: ToolContent[] | undefined = errMsg !== undefined
-          ? [{ type: 'content', block: { type: 'text', text: errMsg } }]
+        const content: ToolContent[] | undefined = cappedErr !== undefined
+          ? [{ type: 'content', block: { type: 'text', text: cappedErr } }]
           : codexMcpContent(res?.['content'])
-        const rawOutput = err ?? res
+        let rawOutput: Record<string, unknown> | undefined
+        if (err !== undefined) {
+          const cleanErr: Record<string, unknown> = {}
+          for (const [k, v] of Object.entries(err)) {
+            if (k === 'content') continue
+            if (k === 'message' && typeof v === 'string') cleanErr[k] = head(v, ERROR_NOTE_MAX)
+            else if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string') cleanErr[k] = v
+          }
+          if (Object.keys(cleanErr).length > 0) rawOutput = cleanErr
+        } else if (res !== undefined) {
+          const cleanRes: Record<string, unknown> = {}
+          if (res['structuredContent'] !== undefined) cleanRes['structuredContent'] = res['structuredContent']
+          if (typeof res['isError'] === 'boolean') cleanRes['isError'] = res['isError']
+          if (Object.keys(cleanRes).length > 0) rawOutput = cleanRes
+        }
         const patch: ToolPatch = {
           status,
           ...(content === undefined ? {} : { content }),
@@ -482,7 +513,9 @@ export function codexTurnEvent(notification: CodexNotification, seq: number, acc
         return { kind: 'tool_update', seq, toolCallId: id, patch }
       }
       if (type === 'contextCompaction') {
-        return { kind: 'compaction', seq, compactionId: id, status: 'completed' }
+        const compactionId = acc?.compactionId ?? id
+        if (acc !== undefined && acc.compactionId === undefined) acc.compactionId = compactionId
+        return { kind: 'compaction', seq, compactionId, status: 'completed' }
       }
       return undefined
     }
@@ -510,20 +543,9 @@ export function codexTurnEvent(notification: CodexNotification, seq: number, acc
       return { kind: 'usage', seq, used, size }
     }
     case 'thread/compacted': {
-      const compactionId = str(params['turnId']) ?? str(params['threadId']) ?? 'compaction'
+      const compactionId = acc?.compactionId ?? str(params['turnId']) ?? str(params['threadId']) ?? 'compaction'
+      if (acc !== undefined && acc.compactionId === undefined) acc.compactionId = compactionId
       return { kind: 'compaction', seq, compactionId, status: 'completed' }
-    }
-    case 'turn/diff/updated': {
-      const diff = str(params['diff'])
-      if (diff === undefined || diff === '') return undefined
-      if (acc !== undefined) {
-        if (acc.lastTurnDiff === diff) return undefined
-        acc.lastTurnDiff = diff
-      }
-      return {
-        kind: 'content', seq, source: 'agent',
-        block: { type: 'resource', uri: 'codex://turn-diff', mimeType: 'text/x-diff', text: diff },
-      }
     }
     default:
       return undefined
@@ -960,7 +982,7 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
         observer: onText,
         events: onEvent,
         eventSeq: 0,
-        eventAcc: createEventAccumulator(),
+        eventAcc: createCodexEventAccumulator(),
         resolveTerminal: terminal.resolve,
       }
       turn = state

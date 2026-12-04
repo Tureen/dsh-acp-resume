@@ -201,7 +201,16 @@ const runTurn = async (turn: ActiveTurn, prompt: string, record: ThreadRecord): 
     })
   }
   if (want('compaction')) {
+    const id = `cc-${++itemSeq}`
+    notify('item/started', { threadId: turn.threadId, turnId: turn.turnId, item: { type: 'contextCompaction', id } })
+    notify('item/completed', { threadId: turn.threadId, turnId: turn.turnId, item: { type: 'contextCompaction', id } })
     notify('thread/compacted', { threadId: turn.threadId, turnId: turn.turnId })
+  }
+  if (events.has('mcp-error')) {
+    const id = `mcp-${++itemSeq}`
+    const marker = `MCP_ERR_MARKER_${'e'.repeat(1500)}`
+    notify('item/started', { threadId: turn.threadId, turnId: turn.turnId, item: { type: 'mcpToolCall', id, server: 'docs', tool: 'lookup', arguments: {}, status: 'inProgress' } })
+    notify('item/completed', { threadId: turn.threadId, turnId: turn.turnId, item: { type: 'mcpToolCall', id, server: 'docs', tool: 'lookup', arguments: {}, status: 'failed', result: null, error: { message: marker, code: 500 } } })
   }
   if (want('diff')) {
     const turnDiff = 'diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1,3 +1,4 @@\n alpha\n-beta\n+BETA_EDITED\n gamma\n+delta\n'

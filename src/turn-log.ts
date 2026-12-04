@@ -31,7 +31,7 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { FailureKind } from './failure-class.js'
-import type { ToolContent, TurnBlock, TurnContentBlock, TurnPlan, TurnUsage } from './turn-events.js'
+import { base64Size, ERROR_NOTE_MAX, head, stripRawBinary, type ToolContent, type TurnBlock, type TurnContentBlock, type TurnPlan, type TurnUsage } from './turn-events.js'
 
 /** Entries kept after a trim; reads never return more than the file holds. */
 export const RETAINED_ENTRIES = 200
@@ -122,12 +122,6 @@ function cap(text: string, max: number): { text: string; truncated: boolean } {
   return { text: Array.from(text).slice(0, max).join(''), truncated: true }
 }
 
-/** Decoded byte length of a base64 payload. */
-function base64Size(data: string): number {
-  const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0
-  return Math.max(0, Math.floor(data.length * 3 / 4) - padding)
-}
-
 /** Replace a content item's binary payload with a reference. */
 function logContent(block: TurnContentBlock): LoggedContentBlock {
   switch (block.type) {
@@ -146,14 +140,25 @@ function logToolContent(item: ToolContent): ToolContent<LoggedContentBlock> {
   return item.type === 'content' ? { type: 'content', block: logContent(item.block) } : item
 }
 
-/** A block without binary payloads. */
+/** A block without binary payloads (and with compaction errors bounded to {@link ERROR_NOTE_MAX}). */
 export function logBlock(block: TurnBlock): LoggedBlock {
   switch (block.kind) {
     case 'content': return { ...block, block: logContent(block.block) }
     case 'tool': {
-      const { content, ...rest } = block
-      return content === undefined ? rest : { ...rest, content: content.map(logToolContent) }
+      const { content, rawInput, rawOutput, ...rest } = block
+      const cleanIn = rawInput === undefined ? undefined : stripRawBinary(rawInput).value
+      const cleanOut = rawOutput === undefined ? undefined : stripRawBinary(rawOutput).value
+      return {
+        ...rest,
+        ...(cleanIn === undefined ? {} : { rawInput: cleanIn }),
+        ...(cleanOut === undefined ? {} : { rawOutput: cleanOut }),
+        ...(content === undefined ? {} : { content: content.map(logToolContent) }),
+      }
     }
+    case 'compaction':
+      return block.error !== undefined && block.error.length > ERROR_NOTE_MAX
+        ? { ...block, error: head(block.error, ERROR_NOTE_MAX) }
+        : block
     default: return block
   }
 }
@@ -163,21 +168,13 @@ function blockBytes(block: LoggedBlock): number {
   return Buffer.byteLength(JSON.stringify(block))
 }
 
-/** The last `max` UTF-16 units of `text`, never starting on a lone low surrogate. */
-function textTail(text: string, max: number): string {
-  if (max <= 0) return ''
-  if (text.length <= max) return text
-  const cut = text.slice(-max)
-  const first = cut.charCodeAt(0)
-  return first >= 0xdc00 && first <= 0xdfff ? cut.slice(1) : cut
-}
-
 /**
- * A text block cut to its longest tail that serializes within `room` bytes,
- * flagged `truncated`; `undefined` when not even an empty one fits.
+ * A text block cut to its longest head that serializes within `room` bytes,
+ * flagged `truncated: 'head'` (matching `record.output`'s head-preserving cap);
+ * `undefined` when not even an empty one fits.
  */
-function fitTextTail(block: Extract<LoggedBlock, { kind: 'text' }>, room: number): LoggedBlock | undefined {
-  const sized = (keep: number): LoggedBlock => ({ kind: 'text', text: textTail(block.text, keep), truncated: true })
+function fitTextHead(block: Extract<LoggedBlock, { kind: 'text' }>, room: number): LoggedBlock | undefined {
+  const sized = (keep: number): LoggedBlock => ({ kind: 'text', text: head(block.text, keep), truncated: 'head' })
   if (blockBytes(sized(0)) > room) return undefined
   let low = 0
   let high = block.text.length
@@ -193,7 +190,7 @@ function fitTextTail(block: Extract<LoggedBlock, { kind: 'text' }>, room: number
 function redundantBlocks(blocks: readonly TurnBlock[], output: string): boolean {
   let joined = ''
   for (const block of blocks) {
-    if (block.kind !== 'text' || block.truncated === true) return false
+    if (block.kind !== 'text' || block.truncated !== undefined) return false
     joined += block.text
   }
   return joined === output
@@ -335,10 +332,11 @@ export class TurnLog {
 
   /**
    * Keep the line within {@link RECORD_MAX_BYTES}: hold back room for the
-   * final answer block (up to {@link FINAL_TEXT_RESERVE_BYTES}), admit the
-   * other blocks front to back until one does not fit, then place the final
-   * block — whole when it fits, else its tail. Order is preserved; anything
-   * dropped or cut is flagged.
+   * final answer block (up to {@link FINAL_TEXT_RESERVE_BYTES}), admit every
+   * other block front to back that still fits (skipping oversized ones rather
+   * than stopping at the first miss), then place the final block — whole when
+   * it fits, else its head. Order is preserved; anything dropped or cut is
+   * flagged.
    */
   private fitBlocks(record: TurnRecord, blocks: readonly LoggedBlock[], alreadyTruncated: boolean): TurnRecord {
     // Measured with the flag present, so the budget holds whether or not it is set.
@@ -352,14 +350,14 @@ export class TurnLog {
       if (index === finalIndex) continue
       const block = blocks[index]!
       const size = blockBytes(block) + (kept.size === 0 ? 0 : 1)
-      if (used + size + reserve > RECORD_MAX_BYTES) break
+      if (used + size + reserve > RECORD_MAX_BYTES) continue
       used += size
       kept.set(index, block)
     }
     let cut = false
     if (finalBlock !== undefined) {
       const room = RECORD_MAX_BYTES - used - (kept.size === 0 ? 0 : 1)
-      const placed = blockBytes(finalBlock) <= room ? finalBlock : fitTextTail(finalBlock, room)
+      const placed = blockBytes(finalBlock) <= room ? finalBlock : fitTextHead(finalBlock, room)
       if (placed !== finalBlock) cut = true
       if (placed !== undefined) kept.set(finalIndex, placed)
     }

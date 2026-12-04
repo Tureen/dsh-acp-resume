@@ -12,7 +12,18 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionUpdate } from '@agentclientprotocol/sdk'
 import { acpTurnEvent } from '../src/connection.ts'
-import { HEAVY_BLOCK_MAX, TEXT_BLOCK_MAX, TOOL_CONTENT_MAX, TurnTimeline, type ToolContent, type TurnEvent } from '../src/turn-events.ts'
+import {
+  ERROR_NOTE_MAX,
+  HEAVY_BLOCK_MAX,
+  RAW_STRING_MAX,
+  RAW_VALUE_MAX_BYTES,
+  TEXT_BLOCK_MAX,
+  TOOL_CONTENT_MAX,
+  TurnTimeline,
+  capRawValue,
+  type ToolContent,
+  type TurnEvent,
+} from '../src/turn-events.ts'
 
 const map = (update: Record<string, unknown>, seq = 1): TurnEvent | undefined => acpTurnEvent(update as SessionUpdate, seq)
 const PNG = 'iVBORw0KGgo='
@@ -215,13 +226,13 @@ describe('TurnTimeline', () => {
     expect(blocks.some(block => block.kind === 'tool' && block.toolCallId === 't0')).toBe(false)
   })
 
-  it('keeps a long text block to its newest characters without a lone surrogate, and flags it', () => {
+  it('keeps a long text block to its newest characters without a lone surrogate, and flags it truncated: tail', () => {
     const t = new TurnTimeline()
     t.apply(ev({ kind: 'text', text: 'x' }))
     // An odd unit count after the cut lands the boundary inside a surrogate pair.
     t.apply(ev({ kind: 'text', text: `${'🙂'.repeat(TEXT_BLOCK_MAX)}y` }))
     const [block] = t.snapshot().blocks
-    expect(block).toMatchObject({ kind: 'text', truncated: true })
+    expect(block).toMatchObject({ kind: 'text', truncated: 'tail' })
     const text = (block as { text: string }).text
     expect(text.length).toBe(TEXT_BLOCK_MAX - 1)
     expect(text.charCodeAt(0)).toBe(0xd83d)
@@ -289,5 +300,66 @@ describe('TurnTimeline', () => {
     })).toEqual({
       kind: 'compaction', seq: 1, compactionId: 'c2', status: 'completed', summary: '最终摘要',
     })
+  })
+
+  it('bounds rawInput/rawOutput structurally (4K strings, image/blob refs, 16K serialized cap) without breaking JSON shape (D58 A3)', () => {
+    const png = Buffer.alloc(300, 7).toString('base64')
+    const blob = Buffer.alloc(90, 9).toString('base64')
+    const longCmd = `echo ${'a'.repeat(RAW_STRING_MAX + 500)}`
+    const t = new TurnTimeline(clock)
+    t.apply(ev({
+      kind: 'tool_call', toolCallId: 'raw-1', status: 'in_progress',
+      rawInput: { command: longCmd, img: { data: png, mimeType: 'image/png' }, nested: { mimeType: 'application/pdf', blob } },
+    }))
+    const [first] = t.snapshot().blocks as [{ rawInput: Record<string, unknown>; truncated?: true }]
+    expect(first.truncated).toBe(true)
+    expect(typeof first.rawInput['command']).toBe('string')
+    expect((first.rawInput['command'] as string)).toHaveLength(RAW_STRING_MAX)
+    expect((first.rawInput['command'] as string).startsWith('echo a')).toBe(true)
+    expect(first.rawInput['img']).toEqual({ 'image-ref': true, mimeType: 'image/png', size: 300 })
+    expect((first.rawInput['nested'] as Record<string, unknown>)['blob']).toEqual({ 'image-ref': true, mimeType: 'application/pdf', size: 90 })
+
+    // Whole value over 16K serialized collapses to `{ truncated: true, bytes }`.
+    const wide: Record<string, string> = {}
+    for (let i = 0; i < 10; i++) wide[`k${i}`] = 'v'.repeat(3000)
+    const wideCap = capRawValue(wide)
+    expect(wideCap.cut).toBe(true)
+    expect(wideCap.value).toMatchObject({ truncated: true })
+    expect((wideCap.value as { bytes: number }).bytes).toBeGreaterThan(RAW_VALUE_MAX_BYTES)
+    t.apply(ev({ kind: 'tool_update', toolCallId: 'raw-1', patch: { rawOutput: wide, content: [{ type: 'content', block: { type: 'text', text: 'ok' } }] } }))
+    const updated = t.snapshot().blocks[0] as { rawOutput: { truncated: boolean; bytes: number }; truncated?: true }
+    expect(updated.rawOutput.truncated).toBe(true)
+    // Short content update must not erase truncation caused by rawInput/rawOutput.
+    expect(updated.truncated).toBe(true)
+  })
+
+  it('caps top-level content blocks (text and resource.text) at TOOL_CONTENT_MAX (D58 A4)', () => {
+    const t = new TurnTimeline(clock)
+    const bigText = `${'x'.repeat(TOOL_CONTENT_MAX + 5000)}TAIL_TEXT`
+    const bigRes = `${'y'.repeat(TOOL_CONTENT_MAX + 5000)}TAIL_RES`
+    t.apply(ev({ kind: 'content', source: 'agent', block: { type: 'text', text: bigText } }))
+    t.apply(ev({ kind: 'content', source: 'agent', block: { type: 'resource', uri: 'file:///big.txt', mimeType: 'text/plain', text: bigRes } }))
+    const snap = t.snapshot()
+    expect(snap.truncated).toBe(true)
+    const [b1, b2] = snap.blocks as Array<{ kind: 'content'; block: { text: string } }>
+    expect(b1!.block.text).toHaveLength(TOOL_CONTENT_MAX)
+    expect(b1!.block.text.endsWith('TAIL_TEXT')).toBe(true)
+    expect(b2!.block.text).toHaveLength(TOOL_CONTENT_MAX)
+    expect(b2!.block.text.endsWith('TAIL_RES')).toBe(true)
+  })
+
+  it('treats compaction_update summary: null as clearing prior summary and caps compaction.error at 1K (D58 A5/A8)', () => {
+    const cleared = map({ sessionUpdate: 'compaction_update', compactionId: 'c-null', status: 'completed', summary: null })
+    expect(cleared).toEqual({ kind: 'compaction', seq: 1, compactionId: 'c-null', status: 'completed', summary: '' })
+    const t = new TurnTimeline(clock)
+    t.apply(ev({ kind: 'compaction', compactionId: 'c-null', text: '旧草稿' }))
+    t.apply(cleared!)
+    const longErr = `ERR_START_${'e'.repeat(ERROR_NOTE_MAX + 500)}ERR_END`
+    t.apply(ev({ kind: 'compaction', compactionId: 'c-err', status: 'failed', error: longErr }))
+    const [bNull, bErr] = t.snapshot().blocks as Array<{ kind: 'compaction'; summary: string; error?: string }>
+    expect(bNull!.summary).toBe('')
+    expect(bErr!.error).toHaveLength(ERROR_NOTE_MAX)
+    expect(bErr!.error!.startsWith('ERR_START_')).toBe(true)
+    expect(bErr!.error!.endsWith('ERR_END')).toBe(false)
   })
 })

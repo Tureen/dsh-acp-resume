@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { FINAL_TEXT_RESERVE_BYTES, MESSAGE_MAX_CHARS, OUTPUT_MAX_CHARS, RECORD_MAX_BYTES, RETAINED_ENTRIES, TurnLog, type LogEntryInput, type TurnRecord } from '../src/turn-log.ts'
-import { TOOL_CONTENT_MAX, TurnTimeline, type TurnBlock } from '../src/turn-events.ts'
+import { ERROR_NOTE_MAX, TOOL_CONTENT_MAX, TurnTimeline, type TurnBlock } from '../src/turn-events.ts'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -309,19 +309,61 @@ describe('TurnLog structured turns (D58)', () => {
     expect(record.blocksTruncated).toBe(true)
   })
 
-  it('cuts an oversized final answer to its tail when crowded, keeping at least the reserve for it', () => {
+  it('cuts an oversized final answer to its head when crowded, keeping at least the reserve for it (D58 A5)', () => {
     const { dir, log } = setup()
     const tool = (id: string): TurnBlock => ({ kind: 'tool', toolCallId: id, status: 'completed', startedAt: 1, rawOutput: 'r'.repeat(20 * 1024) })
-    const answer = `${'答'.repeat(30_000)}END`
+    const answer = `START${'答'.repeat(30_000)}END`
     log.append('chat-a', turn('m', { output: 'o', blocks: ['t1', 't2', 't3', 't4', 't5', 't6', 't7'].map(tool).concat([{ kind: 'text', text: answer }]) }))
     expect(Buffer.byteLength(readFileSync(join(dir, 'chat-a.jsonl'), 'utf8').trimEnd())).toBeLessThanOrEqual(RECORD_MAX_BYTES)
     const final = only(log).blocks?.at(-1) as Extract<TurnBlock, { kind: 'text' }>
     expect(final.kind).toBe('text')
-    expect(final.truncated).toBe(true)
-    expect(final.text.endsWith('END')).toBe(true)
-    expect(answer.endsWith(final.text)).toBe(true)
+    expect(final.truncated).toBe('head')
+    expect(final.text.startsWith('START')).toBe(true)
+    expect(answer.startsWith(final.text)).toBe(true)
     expect(Buffer.byteLength(JSON.stringify(final))).toBeGreaterThanOrEqual(FINAL_TEXT_RESERVE_BYTES - 8)
     expect(only(log).blocksTruncated).toBe(true)
+  })
+
+  it('skips an oversized block and keeps smaller blocks that follow it in order (D58 A5 continue)', () => {
+    const { dir, log } = setup()
+    const huge: TurnBlock = { kind: 'tool', toolCallId: 'huge', status: 'completed', startedAt: 1, rawOutput: 'h'.repeat(130 * 1024) }
+    const smallBefore: TurnBlock = { kind: 'tool', toolCallId: 'before', status: 'completed', startedAt: 1, title: 'Read a.ts' }
+    const smallAfter: TurnBlock = { kind: 'tool', toolCallId: 'after', status: 'completed', startedAt: 2, title: 'Read b.ts' }
+    log.append('chat-a', turn('m', { output: 'done', blocks: [smallBefore, huge, smallAfter, { kind: 'text', text: 'done' }] }))
+    expect(Buffer.byteLength(readFileSync(join(dir, 'chat-a.jsonl'), 'utf8').trimEnd())).toBeLessThanOrEqual(RECORD_MAX_BYTES)
+    const record = only(log)
+    expect(record.blocks?.map(b => b.kind === 'tool' ? b.toolCallId : b.kind)).toEqual(['before', 'after', 'text'])
+    expect(record.blocksTruncated).toBe(true)
+  })
+
+  it('strips image/blob base64 inside rawOutput and caps compaction.error at 1K on disk (D58 A3/A8)', () => {
+    const { dir, log } = setup()
+    const png = base64(3000)
+    const blob = base64(120)
+    const longErr = `COMP_ERR_${'e'.repeat(ERROR_NOTE_MAX + 300)}TAIL`
+    log.append('chat-a', turn('m', {
+      output: 'ok',
+      blocks: [
+        {
+          kind: 'tool', toolCallId: 'mcp-1', status: 'completed', startedAt: 1,
+          rawOutput: { content: [{ type: 'image', mimeType: 'image/png', data: png }], nested: { mimeType: 'application/octet-stream', blob } },
+        },
+        { kind: 'compaction', compactionId: 'c1', status: 'failed', summary: '', error: longErr },
+        { kind: 'text', text: 'ok' },
+      ],
+    }))
+    const raw = readFileSync(join(dir, 'chat-a.jsonl'), 'utf8')
+    expect(raw).not.toContain(png)
+    expect(raw).not.toContain(blob)
+    const record = only(log)
+    const tool = record.blocks?.[0] as Extract<TurnBlock, { kind: 'tool' }>
+    expect(tool.rawOutput).toEqual({
+      content: [{ 'image-ref': true, mimeType: 'image/png', size: 3000 }],
+      nested: { mimeType: 'application/octet-stream', blob: { 'image-ref': true, mimeType: 'application/octet-stream', size: 120 } },
+    })
+    const compaction = record.blocks?.[1] as Extract<TurnBlock, { kind: 'compaction' }>
+    expect(compaction.error).toHaveLength(ERROR_NOTE_MAX)
+    expect(compaction.error?.startsWith('COMP_ERR_')).toBe(true)
   })
 
   it('writes a tool call\'s start and end times and its content cut flag', () => {
