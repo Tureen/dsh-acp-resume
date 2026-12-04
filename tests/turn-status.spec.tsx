@@ -1,0 +1,184 @@
+// @vitest-environment jsdom
+/**
+ * Standalone D58 Step 4 turn-status widgets (`PlanPanel`, `UsageBar`,
+ * `CompactionDivider`): priority sorting, static `StateDot` wrapping
+ * (`data-dot-still`, D56), raw context-window counts + remaining percentage,
+ * collapsible centered compaction divider, and zh/en `turn*` locale parity.
+ * @module dsh-acp-resume/tests/turn-status.spec
+ */
+
+import { type ReactNode } from 'react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { en, zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
+import { CompactionDivider, PlanPanel, UsageBar, planStatusDot, sortPlanEntries } from '../src/client/turn-status.tsx'
+
+vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+  Button: ({ children, ...rest }: Record<string, unknown> & { children?: ReactNode }) => <button type="button" {...rest}>{children}</button>,
+  DisclosureRow: () => null,
+  IconArchiveOutlineRegular: () => <svg data-icon="archive" aria-hidden="true" />,
+  IconChevronDownOutlineRegular: () => <svg data-icon="chevron-down" aria-hidden="true" />,
+  IconChevronUpOutlineRegular: () => <svg data-icon="chevron-up" aria-hidden="true" />,
+  IconEllipsisOutlineRegular: () => <svg data-icon="ellipsis" aria-hidden="true" />,
+  IconRefreshOutlineRegular: () => <svg data-icon="refresh" aria-hidden="true" />,
+  IconSettingsOutlineRegular: () => <svg data-icon="settings" aria-hidden="true" />,
+  IconSlidersTwoOutlineRegular: () => <svg data-icon="sliders" aria-hidden="true" />,
+  IconWarningOutlineRegular: () => <svg data-icon="warning" aria-hidden="true" />,
+  Input: () => null,
+  MarkdownText: () => null,
+  Menu: () => null,
+  Modal: () => null,
+  Pill: () => null,
+  StateDot: ({ state }: { state: string }) => <span data-state-dot="" data-state={state} aria-hidden="true" />,
+  Switch: () => null,
+  Tag: ({ children, tone }: { children?: ReactNode; tone?: string }) => <span data-tag="" data-tone={tone}>{children}</span>,
+  TextShimmer: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  extractMarkdownPlainText: (text: string) => text,
+  useClipboardCopy: () => ({ copied: false, onCopy: () => {} }),
+}))
+
+afterEach(() => {
+  cleanup()
+})
+
+function makeTranslator(dict: Readonly<Record<PanelCopyKey, string>>): PanelTranslate {
+  return (key, params) => {
+    let text = dict[key]
+    if (params !== undefined) {
+      for (const [name, value] of Object.entries(params)) {
+        text = text.replaceAll(`{${name}}`, String(value))
+      }
+    }
+    return text
+  }
+}
+
+const tZh = makeTranslator(zh)
+const tEn = makeTranslator(en)
+
+describe('PlanPanel (D58 Step 4)', () => {
+  it('sorts items stably by priority, maps statuses to static StateDot wrapped in data-dot-still, and shows completion count', () => {
+    const entries = [
+      { content: '低优先级 A', status: 'pending' as const, priority: 'low' as const },
+      { content: '未设优先级', priority: undefined },
+      { content: '高优先级 1', status: 'completed' as const, priority: 'high' as const },
+      { content: '中优先级', status: 'in_progress' as const, priority: 'medium' as const },
+      { content: '高优先级 2', status: 'pending' as const, priority: 'high' as const },
+    ]
+    expect(sortPlanEntries(entries).map(e => e.content)).toEqual([
+      '高优先级 1',
+      '高优先级 2',
+      '中优先级',
+      '低优先级 A',
+      '未设优先级',
+    ])
+    expect([planStatusDot('completed'), planStatusDot('in_progress'), planStatusDot('pending'), planStatusDot(undefined)])
+      .toEqual(['done', 'ongoing', 'idle', 'idle'])
+
+    const { container } = render(<PlanPanel plan={{ type: 'items', planId: 'p1', entries }} t={tZh} />)
+    expect(container.querySelector('[data-plan-progress]')?.textContent).toBe('1/5')
+    const rows = [...container.querySelectorAll('[data-plan-entry]')]
+    expect(rows.map(row => row.textContent)).toEqual([
+      '高优先级 1高',
+      '高优先级 2高',
+      '中优先级中',
+      '低优先级 A低',
+      '未设优先级',
+    ])
+    const dots = [...container.querySelectorAll('[data-state-dot]')]
+    expect(dots.map(dot => dot.getAttribute('data-state'))).toEqual(['done', 'idle', 'ongoing', 'idle', 'idle'])
+    // D56: every StateDot must sit inside data-dot-still so animations stay off.
+    for (const dot of dots) {
+      expect(dot.closest('[data-dot-still]')).not.toBeNull()
+    }
+  })
+
+  it('renders nothing when plan is absent, removed, or empty, and renders markdown/file variants', () => {
+    const { container, rerender } = render(<PlanPanel plan={undefined} t={tZh} />)
+    expect(container.innerHTML).toBe('')
+
+    rerender(<PlanPanel plan={{ type: 'removed', planId: 'p1' }} t={tZh} />)
+    expect(container.innerHTML).toBe('')
+
+    rerender(<PlanPanel plan={{ type: 'items', entries: [] }} t={tZh} />)
+    expect(container.innerHTML).toBe('')
+
+    rerender(<PlanPanel plan={{ type: 'markdown', planId: 'p2', content: '1. 读代码\n2. 写测试' }} t={tZh} />)
+    expect(container.querySelector('[data-turn-plan]')?.getAttribute('data-plan-type')).toBe('markdown')
+    expect(container.textContent).toContain('1. 读代码')
+
+    rerender(<PlanPanel plan={{ type: 'file', planId: 'p3', uri: 'file:///repo/plan.md' }} t={tEn} />)
+    expect(container.querySelector('[data-turn-plan]')?.getAttribute('data-plan-type')).toBe('file')
+    expect(container.textContent).toContain('file:///repo/plan.md')
+  })
+})
+
+describe('UsageBar (D58 Step 4)', () => {
+  it('displays raw used/size counts, remaining percentage, warning threshold, and cost tooltip without converting units', () => {
+    const { container, rerender } = render(
+      <UsageBar usage={{ used: 12_000, size: 200_000, cost: { amount: 0.12, currency: 'USD' } }} t={tZh} />,
+    )
+    const root = container.querySelector('[data-turn-usage]') as HTMLElement
+    expect(root).not.toBeNull()
+    expect(root.hasAttribute('data-usage-warn')).toBe(false)
+    expect(root.getAttribute('title')).toBe('费用 0.12 USD')
+    expect(container.querySelector('[data-usage-counts]')?.textContent).toBe('12,000 / 200,000')
+    expect(container.querySelector('[data-usage-remaining]')?.textContent).toBe('剩 94%')
+    expect(root.textContent).toContain('上下文')
+
+    // Explicit remaining overrides derived remaining; >=85% used triggers warning tone.
+    rerender(<UsageBar usage={{ used: 90_000, size: 100_000, remaining: 8_000 }} t={tEn} />)
+    const warnRoot = container.querySelector('[data-turn-usage]') as HTMLElement
+    expect(warnRoot.hasAttribute('data-usage-warn')).toBe(true)
+    expect(container.querySelector('[data-usage-counts]')?.textContent).toBe('90,000 / 100,000')
+    expect(container.querySelector('[data-usage-remaining]')?.textContent).toBe('8% left')
+  })
+
+  it('renders nothing when usage is absent or size is non-positive', () => {
+    const { container, rerender } = render(<UsageBar usage={undefined} t={tZh} />)
+    expect(container.innerHTML).toBe('')
+    rerender(<UsageBar usage={{ used: 10, size: 0 }} t={tZh} />)
+    expect(container.innerHTML).toBe('')
+  })
+})
+
+describe('CompactionDivider (D58 Step 4)', () => {
+  it('renders a centered divider collapsed by default and toggles the summary body on click', () => {
+    render(<CompactionDivider summary="保留了核心结论与修改文件清单。" status="completed" t={tZh} />)
+    const toggle = screen.getByRole('button', { name: '已压缩上下文' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('保留了核心结论与修改文件清单。')).toBeNull()
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('保留了核心结论与修改文件清单。')).not.toBeNull()
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('保留了核心结论与修改文件清单。')).toBeNull()
+  })
+
+  it('shows in-progress / failed labels, error text, and empty-summary fallback', () => {
+    const { rerender } = render(<CompactionDivider summary="" status="in_progress" t={tEn} />)
+    const progressBtn = screen.getByRole('button', { name: 'Compacting context' })
+    fireEvent.click(progressBtn)
+    expect(screen.getByText('No compaction summary')).not.toBeNull()
+
+    rerender(<CompactionDivider summary="" status="failed" error="context limit exceeded" defaultOpen t={tZh} />)
+    expect(screen.getByRole('button', { name: '上下文压缩失败' })).not.toBeNull()
+    expect(screen.getByText('context limit exceeded')).not.toBeNull()
+  })
+})
+
+describe('turn* locales parity (D58 Step 4)', () => {
+  it('defines matching non-empty zh and en strings for every turn* key', () => {
+    const zhTurnKeys = Object.keys(zh).filter(k => k.startsWith('turn')).sort()
+    const enTurnKeys = Object.keys(en).filter(k => k.startsWith('turn')).sort()
+    expect(zhTurnKeys).toEqual(enTurnKeys)
+    expect(zhTurnKeys.length).toBeGreaterThanOrEqual(11)
+    for (const key of zhTurnKeys) {
+      expect(zh[key as PanelCopyKey].trim().length).toBeGreaterThan(0)
+      expect(en[key as PanelCopyKey].trim().length).toBeGreaterThan(0)
+    }
+  })
+})

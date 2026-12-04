@@ -313,6 +313,17 @@ export const zh = {
   teamOtherRunning: '{count} 进行中',
   teamInvalidFiles: '部分团队配置无效：{names}',
   teamHoverName: '团队 {name}',
+  turnPlanHeading: '计划',
+  turnPlanPriorityHigh: '高',
+  turnPlanPriorityMedium: '中',
+  turnPlanPriorityLow: '低',
+  turnUsageLabel: '上下文',
+  turnUsageRemaining: '剩 {percent}%',
+  turnUsageCost: '费用 {amount} {currency}',
+  turnCompactionTitle: '已压缩上下文',
+  turnCompactionInProgress: '正在压缩上下文',
+  turnCompactionFailed: '上下文压缩失败',
+  turnCompactionEmpty: '暂无压缩摘要',
 } satisfies Record<string, string>
 
 /** Panel copy key. */
@@ -624,6 +635,17 @@ export const en: Record<PanelCopyKey, string> = {
   teamOtherRunning: '{count} running',
   teamInvalidFiles: 'Invalid team config(s): {names}',
   teamHoverName: 'team {name}',
+  turnPlanHeading: 'Plan',
+  turnPlanPriorityHigh: 'High',
+  turnPlanPriorityMedium: 'Medium',
+  turnPlanPriorityLow: 'Low',
+  turnUsageLabel: 'Context',
+  turnUsageRemaining: '{percent}% left',
+  turnUsageCost: 'Cost {amount} {currency}',
+  turnCompactionTitle: 'Context compacted',
+  turnCompactionInProgress: 'Compacting context',
+  turnCompactionFailed: 'Context compaction failed',
+  turnCompactionEmpty: 'No compaction summary',
 }
 
 /** Structural twin of the locale `t` seat for this namespace. */
