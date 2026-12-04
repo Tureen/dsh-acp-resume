@@ -23,16 +23,17 @@ src/
   permission-request.ts `permission: ask` 的 ACP→宿主用户确认映射与 fail-closed 取消
   run.ts         官方 one-shot 驱动(D11 窄例外:ask 权限决策器与 ENOENT 指引;勿重构)
   connection.ts  连接原语:openNew / openLoad({sessionId, cwd, mcpServers:[]})/ prompt(第 5 个可选参数 `onEvent` 收结构化事件,经导出的 `acpTurnEvent` 映射,早于 `onText`;ACP v1 的 `null` 映射为未报告,D58;细分 `protocol`/`schema`/`transport` 安全诊断,D52)/ steer(默认 `_session/steer`、agy>=1.5.0 走 `prompt-handoff` 代次接力、`<1.5.0` 为 `unsupported`,D51)/ dispose;
+                 `initialize` 统一声明 `ACP_CLIENT_CAPABILITIES` (`{ plan: {}, session: { compaction: {} } }`,D58 Step 4),挂 `agentCapabilities` 并轮内/轮外观察 `session_info_update` 暴露 `sessionTitle`;
                  入站 `validateSessionUpdate` 过滤未知/残缺 `session/update` 防 SDK 泄露原始载荷(D52);
                  `modelSelect: session` 时开会话后应用 sessionModel(set_model,回退 set_config_option(model))
                  与 sessionEffort：Kiro effortLevel 核对并有限重试(D34)，agy thought_level 新建/重连各设一次并核对(D40)
-  openAcpAdmin  D54(同在 connection.ts):只握手、`permission: 'reject'`、不分配会话,暴露 listSessions(cwd)/deleteSession(id);所有握手中记录 `remoteDelete: 'supported'`(声明了 session/delete 才有)
+  openAcpAdmin  D54(同在 connection.ts):只握手、`permission: 'reject'`、不分配会话,暴露 listSessions(cwd)/deleteSession(id);所有握手中记录 `remoteDelete: 'supported'`(声明了 session/delete 才有)与 `agentCapabilities`(D58 Step 4)
   codex-approval.ts Codex 审批策略与 ask 桥(D25;复用 userQuestionPermissionResolver,fail-closed 回 cancel)
   connection-codex.ts Codex app-server 私有协议连接层(D25;与 AcpConnection 同形状,自带 JSON-RPC 行传输,不用 ACP SDK)
   chat-options.ts / acp-reported-settings.ts D41/D44:会话可选模型和强度的只读结构及解析；从 ACP 回复与配置更新读取后端报告的模型、展示名和强度
-  turn-events.ts   D58:协议无关的 `TurnEvent` 判别联合(seq 每轮从 1)与 `TurnTimeline` 折叠(相邻文本拼接、`tool_update` 按 `toolCallId` 原位合并、`content`/`locations` 整体替换、计划与用量只留最新、内存上限);`tool` 块带 `startedAt`/`endedAt`(epoch ms),`content` 入块限 16K 字符(`capToolContent`,字符串留尾部,标 `truncated`);`deliverEvent` 隔离观察者异常
+  turn-events.ts   D58:协议无关的 `TurnEvent` 判别联合(seq 每轮从 1)与 `TurnTimeline` 折叠(相邻文本拼接、`tool_update` 按 `toolCallId` 原位合并、`content`/`locations` 整体替换、计划整体替换与按 planId 移除、用量保留原始最新值、压缩摘要替换与分块追加、内存上限);`tool` 块带 `startedAt`/`endedAt`(epoch ms),`content` 入块限 16K 字符(`capToolContent`,字符串留尾部,标 `truncated`);`deliverEvent` 隔离观察者异常
   live-buffer.ts   D46/D58:有查看者时才存在,引用池的 `TurnTimeline`,`touch()` 后按 150 ms 节流出快照帧(`blocks` + 兼容字段 `text`=所有 text 块拼接的末 64 KiB UTF-8,Step 2 删);共享攒批计时器。
-  pool.ts        D54:`remove(chatId, { remote? })` 顺序固定 释放进程→admin 连接 session/list 确认→session/delete→删本地,任一步失败本地全留;`PooledChatInfo.remoteDelete` 内存投影不落盘;D46:按当前轮并列观察文本，最后一个订阅者离开即释放缓冲；D44/D48:存活连接的设置与发送互斥，已释放会话支持从同后端活连接/后端内存缓存读取选项并记录内存重连覆盖(不落盘，随 purge 清理)，重连按「有效缺省 → 会话覆盖」顺序应用，新建与重连动态读取 volatile `backendDefaults`；D41 只读投影存活连接的最近设置报告；持久会话池:start/send/steer/close、空闲释放、注册表原子落盘、重连与降级;轮结算与重连事件写按轮日志;D27 角色:sendByRole / startForRole / releaseRole 与自动供给
+  pool.ts        D54:`remove(chatId, { remote? })` 顺序固定 释放进程→admin 连接 session/list 确认→session/delete→删本地,任一步失败本地全留;`PooledChatInfo.remoteDelete` 内存投影不落盘;D58 Step 4:`session_info_update` 标题内存投影覆盖 `PooledChatInfo.title`,不改 `registry.json`;D46:按当前轮并列观察文本，最后一个订阅者离开即释放缓冲；D44/D48:存活连接的设置与发送互斥，已释放会话支持从同后端活连接/后端内存缓存读取选项并记录内存重连覆盖(不落盘，随 purge 清理)，重连按「有效缺省 → 会话覆盖」顺序应用，新建与重连动态读取 volatile `backendDefaults`；D41 只读投影存活连接的最近设置报告；持久会话池:start/send/steer/close、空闲释放、注册表原子落盘、重连与降级;轮结算与重连事件写按轮日志;D27 角色:sendByRole / startForRole / releaseRole 与自动供给
   dispatcher-preset.ts D37/D38:独立全局声明插件；dispatcherTools 六项开关（readOnlyFs 含 skill）控制子行、description 与工具指引，dispatcherPrompt 追加或替换 persona 的调度规则；声明热更新与 ACP 池隔离
   team-prompt.ts D36:在 Dispatcher 实际绑定且本步团队工具可用时注入角色转述规则
   team-config.ts D27/D57:读工作区 .agents/acp-team.yml(向上至多 3 层;D57:另有 `.agents/acp-teams/<name>.yml` 多团队,`findTeamWorkspace` 单锚点、逐文件独立校验坏文件不拖垮、告警按 (path,error) 去重),角色蓝图 + 模板的解析与校验;不可用时 onWarn 并视为无配置
@@ -53,6 +54,7 @@ src/
 - `src/client/ChatSettings.tsx`（D44/D47/D48）：官方 `DisclosureRow` 展开时读取单会话选项（含已释放会话），改完刷新；拆分运行中/已释放可改/清单未知/活跃空闲/Codex 五类提示；旧宿主签名不符提示重启。
 - `src/client/TeamSection.tsx`（D47/D55/D57）：团队派工视图，每角色一张三层卡，按进行中/出错/取消/完成/空闲排序，点击直达详情，`⋯` 菜单释放/删除，与自由会话互斥分流；D57 在 `SectionHeading` aside 位放官方 `Menu` + ghost `Button` 团队切换器（零过渡动画，`<2` 队隐藏，无默认且 ≥2 队强制显示，菜单标各队已派/运行数，卡片悬停带队名与短 owner）；角色卡与列表卡、工作流区块一样在页签隐藏或滚出视口时标 `data-detail-offscreen` 停动画；运行中的点挂 `data-dot-still` 静止(D56)，列表区不再有转动的 loader，只有详情页保留。
 - `src/client/ChatDetail.tsx`（D18/D30/D46/D47/D49）：固定非 sticky 顶栏 + 独立 `overflowY: 'auto'`/`isolation: 'isolate'` 正文滚动区；`RunningWorkspace` 加 `contain: 'layout paint'` 并通过 `IntersectionObserver` 与 `tab.visible` 在离屏/隐藏时停掉 `StateDot`/`TextShimmer` 动画与离屏 `scrollTop` 写入；`.acp-detail-md` 取消代码块 `.bannerWrap` 二级 sticky。
+- `src/client/turn-status.tsx`（D58 Step 4）：独立状态组件 `<PlanPanel>`（按优先级排序、静态 `data-dot-still` `StateDot`）、`<UsageBar>`（单行上下文窗口用量与剩余百分比，与 D28 后端额度区分）、`<CompactionDivider>`（默认折叠的居中分割条），零动画，待合并后接入详情页。
 - `src/client/` 后端卡片标示模型与强度的报告来源、配置差异和未报告项(D41)。详情与列表：ChatsPanel 的运行中徽标与持续时长、ChatDetail 的运行中合成条目及本地全文展开；除 D46 展开的流式正文外，数据跟随既有数据源轮询（D49：在途态内容不变保快轮询不发重复快照），唯一的本地时钟是 `LiveElapsed` 的 1 秒计时(只在有在途轮时挂载，只重绘该时长)。
   engine.ts      --agent-engine 旗标:追加(用户已写则不追加)与指纹比较时剔除(D19)
   job-wait-gate.ts  D22:tools/pre-execute 监听逻辑,只拒绝运行中 acp-chat 任务的 job_output wait:true；allowChatJobWait 为 true 时不挂门
@@ -77,7 +79,8 @@ tests/
   connection-codex.spec.ts Codex 连接层(D25):开/恢复、流式、停止原因、steer/取消、审批(含 ask 桥)、进程失败
   pool.spec.ts           池生命周期
   dispatcher-preset.spec.ts D37:默认定义深比较、工具勾选、旧 profile 警告、已绑定 Agent 的版本隔离、真实 skill 发现/加载与自定义调度提示组装
-  turn-events.spec.ts    D58:15 种 update 的映射、v1 null 不清空、原位合并与整体替换、工具起止时间、16K 内容上限、交错顺序、内存上限、快照隔离
+  turn-events.spec.ts    D58:15 种 update 的映射、v1 null 不清空、原位合并与整体替换、工具起止时间、16K 内容上限、交错顺序、内存上限、快照隔离、计划整体替换与移除、压缩摘要替换
+  turn-status.spec.tsx   D58 Step 4:PlanPanel 优先级排序与静态 StateDot、UsageBar 原始上下文用量、CompactionDivider 折叠展开与 turn* 文案对齐
   live-buffer.spec.ts / live-gateway.spec.ts D46：尾部字节上限、合帧、显式取消和真实 rc.5 Gateway 清理；D58 块与兼容文本、帧不被后续事件改写。
   live-settings.spec.ts / profile-settings.spec.tsx D45：真实临时 profile 逐字段保存、在途轮和 Agent 隔离；侧栏表单和写回确认。
   skill-docs.spec.ts     D39:标准模式和 Dispatcher 文档发现、加载、引用文件和可用配置范例
@@ -110,7 +113,7 @@ pnpm test        # vitest run;pnpm 依赖预检失败时直接 ./node_modules/.b
 
 ### 期望测试基线
 
-- 全绿时的期望回归面为各套件用例之和，当前 876 例：官方协议面 `subagent-acp.spec.ts` 68(含恢复的 24 例 D8 豁免)+ `connection.spec.ts` 67 + `connection-codex.spec.ts` 40 + `pool.spec.ts` 109 + `tools.spec.ts` 61 + `jobs.spec.ts` 12 + `panel.spec.ts` 34 + `client.spec.tsx` 182 + `steer.spec.ts` 7 + `engine.spec.ts` 22 + `turn-log.spec.ts` 24 + `job-wait-gate.spec.ts` 15 + `team.spec.ts` 38 + `team-prompt.spec.ts` 6 + `dispatcher-preset.spec.ts` 17 + `skill-docs.spec.ts` 5 + `workflow.spec.ts` 20 + `usage.spec.ts` 8 + `workflow-log.spec.ts` 8 + `backend-verification.spec.ts` 28 + `backend-compatibility.spec.ts` 33 + `live-settings.spec.ts` 17 + `profile-settings.spec.tsx` 5 + `panel-time.spec.ts` 7 + `panel-chrome.spec.tsx` 7 + `live-buffer.spec.ts` 5 + `live-gateway.spec.ts` 2 + `live-gateway-consumer.spec.ts` 2 + `team-view.spec.ts` 8 + `failure-class.spec.ts` 6 + `turn-events.spec.ts` 13;新套件落地时在此登记。
+- 全绿时的期望回归面为各套件用例之和，当前 888 例：官方协议面 `subagent-acp.spec.ts` 68(含恢复的 24 例 D8 豁免)+ `connection.spec.ts` 69 + `connection-codex.spec.ts` 40 + `pool.spec.ts` 110 + `tools.spec.ts` 61 + `jobs.spec.ts` 12 + `panel.spec.ts` 34 + `client.spec.tsx` 182 + `steer.spec.ts` 7 + `engine.spec.ts` 22 + `turn-log.spec.ts` 24 + `job-wait-gate.spec.ts` 15 + `team.spec.ts` 38 + `team-prompt.spec.ts` 6 + `dispatcher-preset.spec.ts` 17 + `skill-docs.spec.ts` 5 + `workflow.spec.ts` 20 + `usage.spec.ts` 8 + `workflow-log.spec.ts` 8 + `backend-verification.spec.ts` 28 + `backend-compatibility.spec.ts` 33 + `live-settings.spec.ts` 17 + `profile-settings.spec.tsx` 5 + `panel-time.spec.ts` 7 + `panel-chrome.spec.tsx` 7 + `live-buffer.spec.ts` 5 + `live-gateway.spec.ts` 2 + `live-gateway-consumer.spec.ts` 2 + `team-view.spec.ts` 8 + `failure-class.spec.ts` 6 + `turn-events.spec.ts` 15 + `turn-status.spec.tsx` 7;新套件落地时在此登记。
 
 
 

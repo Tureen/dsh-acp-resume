@@ -1359,3 +1359,21 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 - 图片「尺寸」只记字节数,未解析像素宽高。
 
 **测试与变异对照**:时间戳与 16K 上限补入后 `turn-events.spec.ts` 13、`turn-log.spec.ts` 24(新增时间戳落盘、大早期工具后最终答复仍在记录里),`live-buffer` 5、`pool` 109 断言随之带上时间字段;变异:去掉 `endedAt` 赋值 → 时间戳两例与池层用例红;去掉 16K 截断 → 上限用例与「最终答复仍在」用例红。以下为首次提交时的记录。新增 `tests/turn-events.spec.ts` 11 例(全部 15 种 update 的映射、v1 `null` 不清空、原位合并与整体替换、交错顺序、上限、快照隔离);`live-buffer.spec.ts` 3 → 5(原三例断言值不变,改用新构造方式;新增块与兼容文本、帧不被后续事件改写);`turn-log.spec.ts` 18 → 22;`connection.spec.ts` 64 → 67(事件顺序与每轮重编号、老调用方逐字不变且无 `console.error`、抛错的观察者被隔离);`pool.spec.ts` 108 → 109(思考 + 工具调用 + 工具更新 + 正文的在途快照按序,结算记录与末帧一致、图片变 `image-ref`;D46 零分配用例的 `append` 监视改为 `touch`)。另跑 `panel` / `workflow` / `connection-codex` / `steer` / `jobs` 各一次,全绿。三组变异:① `tool_update` 不按 id 合并、总是新建 → 两条原位合并用例与池层用例红;② 落盘不剥二进制 → `image-ref` 用例与池层用例红;③ `onEvent` 改为必传(缺省即抛错)→ 老调用方用例与 D52 四例红,池层用例保持绿(池总是传)。
+
+### D58 Step 4:计划 / 用量 / 压缩摘要 + 能力握手 + 会话标题(2026-12-04,分支 `d58-step4`)
+
+- **能力握手(`src/connection.ts`)**:
+  - 核查 `@agentclientprotocol/sdk@1.4.0`(`dist/schema/types.gen.d.ts` 与 `zod.gen.js` 的 `ClientCapabilities` / `ClientSessionCapabilities` / `PlanCapabilities` / `CompactionCapabilities`)并在真机 `kiro-cli 3.8.2` 实测 `initialize` 确认字段名:`ACP_CLIENT_CAPABILITIES = { plan: {}, session: { compaction: {} } }`(`fs` 与 `terminal` 仍不声明)。`openAcpConnection` 与 `openAcpAdmin` 两处 `initialize` 统一发送该常量。
+  - **关键实测事实**:SDK 1.4.0 的 `AgentCapabilities` / `SessionCapabilities`(v1 与 v2)及真机 `kiro-cli 3.8.2` 均**不包含** `agentCapabilities.plan` 或 `sessionCapabilities.compaction`(ACP 规范中这两类 `session/update` 由客户端能力门控,非 agent 能力)。`connection.ts` 仍防御性读取 `agentCapabilities.plan` 与 `sessionCapabilities.compaction` 挂到 `AcpConnection.agentCapabilities` / `AcpAdminConnection.agentCapabilities` 供显式声明的后端使用,但面板接线时**不得**以它们为 `true` 作唯一显示门槛,而应以轮快照/日志是否实际携带 `plan` / `compaction` 为准。
+- **事件类型细化(`src/turn-events.ts`,不改任何判别名)**:
+  - `PlanEntry.status` 改为可选(`PlanEntryStatus`);`TurnTimeline.applyPlan` 对 `items` / `markdown` / `file` 做整体替换并拷贝 `entries` 保证快照隔离,对 `removed` 按 `planId` 校验(不匹配的 `planId` 忽略,不误删当前计划)。
+  - `TurnUsage` 保留 SDK 原始 `used` / `size` / `cost?` 并补齐可选 `included?` / `remaining?`(不做换算);`compaction` 事件补可选 `summary?: string`,使 `compaction_update.summary` 整体替换 `block.summary` 而 `compaction_summary_chunk` 继续追加,避免流式后重复拼接;`info` 补可选 `summary?: string`。
+- **会话标题内存投影(`src/connection.ts` + `src/pool.ts`)**:
+  - `connection.ts` 在 `!acceptingUpdates` 之前(与 `config_option_update` 同级)观察 `session_info_update`,按 SDK 1.4.0 注释处理三态(`string` 更新、`null` 显式清空、`undefined` 不变),暴露 `AcpConnection.sessionTitle?: string | null`,覆盖轮内与轮外(含 `session/load`)更新。
+  - `pool.ts` 维护内存 `sessionTitles` 缓存,`listChats()` 中 `session_info_update` 标题优先于首轮 `entry.title`,释放后保留、收到 `null` 回落、新建/重置/purge 时清理;**不修改 `registry.json` 结构与字节**(D6)。
+- **独立状态组件(`src/client/turn-status.tsx` + `src/client/locales.ts`,待合并后接入 `ChatDetail.tsx`)**:
+  - `<PlanPanel>`:按 `priority`(`high` > `medium` > `low` > 未设)稳定排序,`status` 映射官方 `StateDot`(`done` / `ongoing` / `idle`)并全部包在 `data-dot-still` 内(D56 静态无动画);`removed` / 空清单返回 `null`,兼容 `markdown` 与 `file` 计划。
+  - `<UsageBar>`:单行上下文窗口用量条(原始 `used / size`、剩余百分比、≥85% 警示态、可选 `cost` 提示),以显式上下文标签与静态进度条与 D28 后端额度文案视觉区分。
+  - `<CompactionDivider>`:居中时间线分割条(「已压缩上下文」/ 进行中 / 失败),默认折叠,点击展开摘要或错误,零过渡动画(D55)。
+  - `locales.ts` 新增 11 对 `turn*` 中英文案。
+- **测试与变异对照**:`turn-events.spec.ts` 15、`connection.spec.ts` 69、`pool.spec.ts` 110、`turn-status.spec.tsx` 7(新增)。两组变异闭环:① 去掉 `ACP_CLIENT_CAPABILITIES.plan` → 握手用例红;② `applyPlan` 改为追加 `entries` → 整体替换用例红。
