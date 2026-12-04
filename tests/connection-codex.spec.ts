@@ -17,7 +17,8 @@ import { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import UserQuestionService from '@deepseek-ai/dsh-user-questions'
 import { AcpConnectionError, AcpSteerUnsupportedError, type AcpConnection, type OpenAcpMode } from '../src/connection.ts'
-import { openCodexConnection, type CodexSessionSpec } from '../src/connection-codex.ts'
+import { codexTurnEvent, openCodexConnection, type CodexSessionSpec } from '../src/connection-codex.ts'
+import { TurnTimeline, type TurnEvent } from '../src/turn-events.ts'
 import { COMMAND_NOT_FOUND_GUIDANCE } from '../src/command-not-found.ts'
 import { classifyFailure } from '../src/failure-class.ts'
 import type { PermissionPolicy } from '../src/run.ts'
@@ -476,5 +477,243 @@ describe('toCodexPermissionRequest', () => {
     expect(file.toolCall).toMatchObject({ kind: 'edit', title: 'Codex requests to change files' })
     expect(JSON.stringify(file.toolCall.content).length).toBeLessThan(2000)
     expect(toCodexPermissionRequest('item/permissions/requestApproval', {}).toolCall.kind).toBe('other')
+  })
+})
+
+describe('codexTurnEvent (D58 Step 5)', () => {
+  const map = (method: string, params: Record<string, unknown>, seq = 1): TurnEvent | undefined =>
+    codexTurnEvent({ method, params }, seq)
+
+  it('maps reasoning summaryTextDelta, summaryPartAdded, and textDelta to thought events', () => {
+    expect(map('item/reasoning/summaryTextDelta', { itemId: 'r1', summaryIndex: 0, delta: 'Step 1' }, 2))
+      .toEqual({ kind: 'thought', seq: 2, text: 'Step 1' })
+    expect(map('item/reasoning/summaryPartAdded', { itemId: 'r1', summaryIndex: 0 }, 3)).toBeUndefined()
+    expect(map('item/reasoning/summaryPartAdded', { itemId: 'r1', summaryIndex: 1 }, 3))
+      .toEqual({ kind: 'thought', seq: 3, text: '\n\n' })
+    expect(map('item/reasoning/textDelta', { itemId: 'r1', contentIndex: 0, delta: 'Detail' }, 4))
+      .toEqual({ kind: 'thought', seq: 4, text: 'Detail' })
+  })
+
+  it('maps item/started tool kinds: commandExecution, fileChange, mcpToolCall, webSearch', () => {
+    expect(map('item/started', {
+      item: { type: 'commandExecution', id: 'c1', command: 'ls -la', cwd: '/repo', status: 'inProgress', commandActions: [] },
+    })).toEqual({
+      kind: 'tool_call', seq: 1, toolCallId: 'c1', status: 'in_progress',
+      title: 'ls -la', toolKind: 'execute', name: 'commandExecution', rawInput: { command: 'ls -la', cwd: '/repo' },
+    })
+
+    expect(map('item/started', {
+      item: {
+        type: 'fileChange', id: 'f1', status: 'inProgress',
+        changes: [{ path: '/repo/a.txt', kind: { type: 'add' }, diff: 'hello\n' }],
+      },
+    })).toEqual({
+      kind: 'tool_call', seq: 1, toolCallId: 'f1', status: 'in_progress',
+      title: 'Edit /repo/a.txt', toolKind: 'edit', name: 'fileChange',
+      content: [{ type: 'diff', path: '/repo/a.txt', oldText: null, newText: 'hello\n' }],
+      locations: [{ path: '/repo/a.txt' }],
+    })
+
+    expect(map('item/started', {
+      item: { type: 'mcpToolCall', id: 'm1', server: 'docs', tool: 'search', arguments: { q: 'acp' }, status: 'inProgress' },
+    })).toEqual({
+      kind: 'tool_call', seq: 1, toolCallId: 'm1', status: 'in_progress',
+      title: 'docs/search', toolKind: 'other', name: 'search', rawInput: { q: 'acp' },
+    })
+
+    expect(map('item/started', {
+      item: { type: 'webSearch', id: 'w1', query: 'zed acp', action: { type: 'search', query: 'zed acp' } },
+    })).toEqual({
+      kind: 'tool_call', seq: 1, toolCallId: 'w1', status: 'in_progress',
+      title: 'zed acp', toolKind: 'search', name: 'webSearch',
+      rawInput: { query: 'zed acp', action: { type: 'search', query: 'zed acp' } },
+    })
+  })
+
+  it('maps commandExecution outputDelta and completed with exitCode and aggregatedOutput', () => {
+    expect(map('item/commandExecution/outputDelta', { itemId: 'c1', delta: 'ok\n' }, 2)).toEqual({
+      kind: 'tool_update', seq: 2, toolCallId: 'c1',
+      patch: { content: [{ type: 'terminal', terminalId: 'c1', output: 'ok\n' }] },
+    })
+    expect(map('item/completed', {
+      item: { type: 'commandExecution', id: 'c1', command: 'false', cwd: '/repo', status: 'failed', aggregatedOutput: 'err\n', exitCode: 1, durationMs: 5 },
+    }, 3)).toEqual({
+      kind: 'tool_update', seq: 3, toolCallId: 'c1',
+      patch: {
+        status: 'failed',
+        content: [{ type: 'terminal', terminalId: 'c1', output: 'err\n' }],
+        rawOutput: { exitCode: 1, durationMs: 5, output: 'err\n' },
+      },
+    })
+  })
+
+  it('converts fileChange patchUpdated (add raw text, update unified hunks, delete) into ACP diff items', () => {
+    const multiHunk = '@@ -1,3 +1,3 @@\n alpha\n-beta\n+BETA\n gamma\n@@ -10,2 +10,3 @@\n x\n+y\n z\n'
+    expect(map('item/fileChange/patchUpdated', {
+      itemId: 'f1',
+      changes: [
+        { path: '/w/added.txt', kind: { type: 'add' }, diff: 'hello world\n' },
+        { path: '/w/hello.txt', kind: { type: 'update', move_path: null }, diff: multiHunk },
+        { path: '/w/old.txt', kind: { type: 'delete' }, diff: 'gone\n' },
+      ],
+    }, 4)).toEqual({
+      kind: 'tool_update', seq: 4, toolCallId: 'f1',
+      patch: {
+        title: 'Edit 3 files',
+        content: [
+          { type: 'diff', path: '/w/added.txt', oldText: null, newText: 'hello world\n' },
+          { type: 'diff', path: '/w/hello.txt', oldText: 'alpha\nbeta\ngamma', newText: 'alpha\nBETA\ngamma' },
+          { type: 'diff', path: '/w/hello.txt', oldText: 'x\nz', newText: 'x\ny\nz' },
+          { type: 'diff', path: '/w/old.txt', oldText: 'gone\n', newText: '' },
+        ],
+        locations: [{ path: '/w/added.txt' }, { path: '/w/hello.txt' }, { path: '/w/old.txt' }],
+      },
+    })
+    expect(map('item/fileChange/outputDelta', { itemId: 'f1', delta: 'Applied\n' }, 5)).toEqual({
+      kind: 'tool_update', seq: 5, toolCallId: 'f1',
+      patch: { content: [{ type: 'content', block: { type: 'text', text: 'Applied\n' } }] },
+    })
+  })
+
+  it('maps mcpToolCall and webSearch completion', () => {
+    expect(map('item/completed', {
+      item: {
+        type: 'mcpToolCall', id: 'm1', server: 'docs', tool: 'search', arguments: {},
+        status: 'completed', result: { content: [{ type: 'text', text: 'found' }] }, error: null,
+      },
+    })).toEqual({
+      kind: 'tool_update', seq: 1, toolCallId: 'm1',
+      patch: {
+        status: 'completed',
+        content: [{ type: 'content', block: { type: 'text', text: 'found' } }],
+        rawOutput: { content: [{ type: 'text', text: 'found' }] },
+      },
+    })
+    expect(map('item/completed', {
+      item: { type: 'mcpToolCall', id: 'm2', server: 'docs', tool: 'search', arguments: {}, status: 'failed', result: null, error: { message: 'boom' } },
+    })).toEqual({
+      kind: 'tool_update', seq: 1, toolCallId: 'm2',
+      patch: { status: 'failed', content: [{ type: 'content', block: { type: 'text', text: 'boom' } }], rawOutput: { message: 'boom' } },
+    })
+    expect(map('item/completed', {
+      item: { type: 'webSearch', id: 'w1', query: 'zed', results: [{ title: 'Zed' }] },
+    })).toEqual({
+      kind: 'tool_update', seq: 1, toolCallId: 'w1',
+      patch: { status: 'completed', rawOutput: [{ title: 'Zed' }] },
+    })
+  })
+
+  it('maps turn/plan/updated into ACP TurnPlan items with normalized statuses', () => {
+    expect(map('turn/plan/updated', {
+      plan: [
+        { step: 'Read', status: 'completed' },
+        { step: 'Edit', status: 'inProgress' },
+        { step: 'Verify', status: 'pending' },
+      ],
+    })).toEqual({
+      kind: 'plan', seq: 1,
+      plan: {
+        type: 'items',
+        entries: [
+          { content: 'Read', status: 'completed' },
+          { content: 'Edit', status: 'in_progress' },
+          { content: 'Verify', status: 'pending' },
+        ],
+      },
+    })
+  })
+
+  it('maps thread/tokenUsage/updated into ACP used/size shape using last.totalTokens and modelContextWindow', () => {
+    expect(map('thread/tokenUsage/updated', {
+      tokenUsage: {
+        total: { totalTokens: 97543, inputTokens: 97340, cachedInputTokens: 80896, outputTokens: 203, reasoningOutputTokens: 0 },
+        last: { totalTokens: 24529, inputTokens: 24524, cachedInputTokens: 24320, outputTokens: 5, reasoningOutputTokens: 0 },
+        modelContextWindow: 828400,
+      },
+    }, 7)).toEqual({ kind: 'usage', seq: 7, used: 24529, size: 828400 })
+    // Null context window cannot form a valid ACP size: skip silently.
+    expect(map('thread/tokenUsage/updated', {
+      tokenUsage: { last: { totalTokens: 100 }, total: { totalTokens: 100 }, modelContextWindow: null },
+    })).toBeUndefined()
+  })
+
+  it('maps thread/compacted, contextCompaction items, and turn/diff/updated, while skipping unmapped notifications', () => {
+    expect(map('thread/compacted', { threadId: 't1', turnId: 'turn-9' }, 2))
+      .toEqual({ kind: 'compaction', seq: 2, compactionId: 'turn-9', status: 'completed' })
+    expect(map('item/started', { item: { type: 'contextCompaction', id: 'cc-1' } }, 3))
+      .toEqual({ kind: 'compaction', seq: 3, compactionId: 'cc-1', status: 'in_progress' })
+    expect(map('item/completed', { item: { type: 'contextCompaction', id: 'cc-1' } }, 4))
+      .toEqual({ kind: 'compaction', seq: 4, compactionId: 'cc-1', status: 'completed' })
+    expect(map('turn/diff/updated', { diff: 'diff --git a/x b/x\n' }, 5)).toEqual({
+      kind: 'content', seq: 5, source: 'agent',
+      block: { type: 'resource', uri: 'codex://turn-diff', mimeType: 'text/x-diff', text: 'diff --git a/x b/x\n' },
+    })
+    expect(map('account/rateLimits/updated', { rateLimits: {} })).toBeUndefined()
+    expect(map('mcpServer/startupStatus/updated', { name: 'docs', status: 'ready' })).toBeUndefined()
+    expect(map('unknown/future/event', { anything: 123 })).toBeUndefined()
+  })
+})
+
+describe('codex structured turn events end-to-end (D58 Step 5)', () => {
+  it('delivers ordered thought, tools, diffs, plan, usage, compaction, and text with monotonic per-turn seq', async () => {
+    const conn = await open(makeSpec({ MOCK_TEXT: 'DONE', MOCK_CODEX_EVENTS: 'all' }))
+    const events: TurnEvent[] = []
+    const timeline = new TurnTimeline(() => 1_000)
+    const turn = await conn.prompt(ask('go'), live(), undefined, undefined, (event) => {
+      events.push(event)
+      timeline.apply(event)
+    })
+    expect(turn.stopReason).toBe('completed')
+    expect(text(turn.output)).toBe('DONE')
+    // Strictly monotonic 1..N with no gaps from unmapped notifications.
+    expect(events.map(e => e.seq)).toEqual(events.map((_, i) => i + 1))
+
+    const snap = timeline.snapshot()
+    expect(snap.plan).toEqual({
+      type: 'items',
+      entries: [
+        { content: 'Edit hello.txt', status: 'completed' },
+        { content: 'Run echo', status: 'in_progress' },
+      ],
+    })
+    expect(snap.usage).toEqual({ used: 24529, size: 828400 })
+    expect(snap.blocks.map(b => b.kind)).toEqual(['thought', 'tool', 'tool', 'compaction', 'content', 'text'])
+    expect(snap.blocks[0]).toEqual({ kind: 'thought', text: 'Inspecting \n\nfiles.' })
+    expect(snap.blocks[1]).toMatchObject({
+      kind: 'tool', toolKind: 'execute', status: 'completed', title: 'echo probe-ok',
+      content: [{ type: 'terminal', output: 'probe-ok\n' }],
+      rawOutput: { exitCode: 0, durationMs: 12, output: 'probe-ok\n' },
+    })
+    expect(snap.blocks[2]).toMatchObject({
+      kind: 'tool', toolKind: 'edit', status: 'completed', title: 'Edit 2 files',
+      content: [
+        { type: 'diff', path: '/work/added.txt', oldText: null, newText: 'hello world\n' },
+        { type: 'diff', path: '/work/hello.txt', oldText: 'alpha\nbeta\ngamma', newText: 'alpha\nBETA_EDITED\ngamma\ndelta' },
+        { type: 'content', block: { type: 'text', text: 'Updated 2 files\n' } },
+      ],
+    })
+    expect(snap.blocks[3]).toMatchObject({ kind: 'compaction', status: 'completed' })
+    // Identical repeated turn/diff/updated deduplicated to one content block.
+    expect(snap.blocks[4]).toMatchObject({ kind: 'content', source: 'agent', block: { type: 'resource', mimeType: 'text/x-diff' } })
+    expect(snap.blocks[5]).toEqual({ kind: 'text', text: 'DONE' })
+
+    // Second turn resets seq back to 1.
+    const second: TurnEvent[] = []
+    await conn.prompt(ask('again'), live(), undefined, undefined, e => second.push(e))
+    expect(second[0]?.seq).toBe(1)
+  })
+
+  it('accumulates multi-chunk command output deltas before completion and tolerates unmapped notifications', async () => {
+    const conn = await open(makeSpec({ MOCK_TEXT: 'ok', MOCK_CODEX_EVENTS: 'unmapped,command' }))
+    const terminalSnapshots: string[] = []
+    const timeline = new TurnTimeline(() => 1)
+    await conn.prompt(ask('run'), live(), undefined, undefined, (event) => {
+      timeline.apply(event)
+      if (event.kind === 'tool_update' && event.patch.content?.[0]?.type === 'terminal') {
+        terminalSnapshots.push(event.patch.content[0].output ?? '')
+      }
+    })
+    // Each delta carries accumulated output so whole-content replacement preserves earlier chunks.
+    expect(terminalSnapshots).toEqual(['probe-', 'probe-ok\n', 'probe-ok\n'])
   })
 })

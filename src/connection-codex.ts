@@ -42,7 +42,19 @@ import {
   type AcpTurnResult,
   type OpenAcpMode,
 } from './connection.js'
-import { deliverEvent, type TurnEventSink } from './turn-events.js'
+import {
+  TOOL_CONTENT_MAX,
+  deliverEvent,
+  type PlanEntry,
+  type ToolContent,
+  type ToolKindName,
+  type ToolLocation,
+  type ToolPatch,
+  type ToolStatus,
+  type TurnContentBlock,
+  type TurnEvent,
+  type TurnEventSink,
+} from './turn-events.js'
 import { COMMAND_NOT_FOUND_GUIDANCE, isCommandNotFound } from './command-not-found.js'
 import { classifyFailure, type FailureKind } from './failure-class.js'
 import { acpStopReason, disposeAcpChild, type AcpRunSpec } from './run.js'
@@ -116,6 +128,408 @@ function str(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
 }
 
+function finiteNum(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+/** One Codex app-server JSON-RPC notification passed to {@link codexTurnEvent}. */
+export interface CodexNotification {
+  readonly method: string
+  readonly params: Record<string, unknown>
+}
+
+interface CodexEventAccumulator {
+  readonly commandOutput: Map<string, string>
+  readonly fileDiffs: Map<string, ToolContent[]>
+  readonly fileOutput: Map<string, string>
+  lastTurnDiff: string | undefined
+}
+
+function createEventAccumulator(): CodexEventAccumulator {
+  return { commandOutput: new Map(), fileDiffs: new Map(), fileOutput: new Map(), lastTurnDiff: undefined }
+}
+
+const CODEX_STREAM_CAP = TOOL_CONTENT_MAX * 2
+
+function appendCapped(map: Map<string, string>, id: string, delta: string): string {
+  const next = (map.get(id) ?? '') + delta
+  const capped = next.length > CODEX_STREAM_CAP ? next.slice(-TOOL_CONTENT_MAX) : next
+  map.set(id, capped)
+  return capped
+}
+
+function codexToolStatus(status: unknown, fallback: ToolStatus): ToolStatus {
+  switch (status) {
+    case 'inProgress': return 'in_progress'
+    case 'completed': return 'completed'
+    case 'failed':
+    case 'declined': return 'failed'
+    default: return fallback
+  }
+}
+
+const UNIFIED_HUNK = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/
+
+function looksLikeUnifiedDiff(diff: string): boolean {
+  return diff.startsWith('@@ ') || diff.startsWith('--- ') || diff.startsWith('diff --git ')
+}
+
+/**
+ * Convert one Codex `FileUpdateChange` into protocol-agnostic `diff` tool
+ * content items (`{ path, oldText, newText }`, one per hunk so DSH `DiffBlock`
+ * renders `⋯` gaps cleanly). Codex 0.170.0 sends raw new text for `add` and
+ * hunk-only unified diff (`@@ -a,b +c,d @@`) for `update`.
+ */
+function parseCodexDiff(path: string, kindType: string | undefined, diff: string): ToolContent[] {
+  if (kindType === 'add' && !looksLikeUnifiedDiff(diff)) {
+    return [{ type: 'diff', path, oldText: null, newText: diff }]
+  }
+  if (kindType === 'delete' && !looksLikeUnifiedDiff(diff)) {
+    return [{ type: 'diff', path, oldText: diff, newText: '' }]
+  }
+  const rawLines = diff.endsWith('\n') ? diff.slice(0, -1).split('\n') : diff.split('\n')
+  const hunks: ToolContent[] = []
+  let inHunk = false
+  let oldLines: string[] = []
+  let newLines: string[] = []
+  const flush = (): void => {
+    if (!inHunk) return
+    if (oldLines.length > 0 || newLines.length > 0) {
+      const oldText = kindType === 'add' && oldLines.length === 0 ? null : oldLines.join('\n')
+      hunks.push({ type: 'diff', path, oldText, newText: newLines.join('\n') })
+    }
+    oldLines = []
+    newLines = []
+  }
+  for (const line of rawLines) {
+    if (UNIFIED_HUNK.test(line)) {
+      flush()
+      inHunk = true
+      continue
+    }
+    if (!inHunk) continue
+    if (line.startsWith('\\')) continue
+    if (line.startsWith(' ')) {
+      const body = line.slice(1)
+      oldLines.push(body)
+      newLines.push(body)
+    } else if (line.startsWith('-')) {
+      oldLines.push(line.slice(1))
+    } else if (line.startsWith('+')) {
+      newLines.push(line.slice(1))
+    } else if (line === '') {
+      oldLines.push('')
+      newLines.push('')
+    }
+  }
+  flush()
+  if (hunks.length > 0) return hunks
+  if (diff === '') return []
+  return [{ type: 'diff', path, oldText: kindType === 'delete' ? diff : null, newText: kindType === 'delete' ? '' : diff }]
+}
+
+function codexFileChanges(raw: unknown): { diffs: ToolContent[]; locations: ToolLocation[]; paths: string[] } {
+  const diffs: ToolContent[] = []
+  const locations: ToolLocation[] = []
+  const paths: string[] = []
+  if (!Array.isArray(raw)) return { diffs, locations, paths }
+  for (const entry of raw) {
+    const rec = asRecord(entry)
+    if (rec === undefined) continue
+    const path = str(rec['path'])
+    const diff = str(rec['diff'])
+    if (path === undefined || diff === undefined) continue
+    const kind = asRecord(rec['kind'])
+    const kindType = str(kind?.['type'])
+    const movePath = str(kind?.['move_path'])
+    const target = movePath !== undefined && movePath !== '' ? movePath : path
+    paths.push(target)
+    locations.push({ path: target })
+    diffs.push(...parseCodexDiff(target, kindType, diff))
+  }
+  return { diffs, locations, paths }
+}
+
+function fileChangeTitle(paths: readonly string[]): string {
+  if (paths.length === 1) return `Edit ${paths[0]}`
+  if (paths.length > 1) return `Edit ${paths.length} files`
+  return 'File change'
+}
+
+function codexMcpContent(raw: unknown): ToolContent[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  const out: ToolContent[] = []
+  for (const entry of raw) {
+    const rec = asRecord(entry)
+    if (rec === undefined) continue
+    const type = str(rec['type'])
+    let block: TurnContentBlock | undefined
+    if (type === 'text' && typeof rec['text'] === 'string') {
+      block = { type: 'text', text: rec['text'] }
+    } else if (type === 'image' && typeof rec['data'] === 'string' && typeof rec['mimeType'] === 'string') {
+      block = { type: 'image', mimeType: rec['mimeType'], data: rec['data'] }
+    } else if (type === 'audio' && typeof rec['data'] === 'string' && typeof rec['mimeType'] === 'string') {
+      block = { type: 'audio', mimeType: rec['mimeType'], data: rec['data'] }
+    } else if (type === 'resource_link' && typeof rec['uri'] === 'string' && typeof rec['name'] === 'string') {
+      block = {
+        type: 'resource_link', uri: rec['uri'], name: rec['name'],
+        ...(typeof rec['title'] === 'string' ? { title: rec['title'] } : {}),
+        ...(typeof rec['description'] === 'string' ? { description: rec['description'] } : {}),
+        ...(typeof rec['mimeType'] === 'string' ? { mimeType: rec['mimeType'] } : {}),
+        ...(typeof rec['size'] === 'number' ? { size: rec['size'] } : {}),
+      }
+    } else if (type === 'resource') {
+      const res = asRecord(rec['resource'])
+      const uri = str(res?.['uri'])
+      if (uri !== undefined) {
+        block = {
+          type: 'resource', uri,
+          ...(typeof res?.['mimeType'] === 'string' ? { mimeType: res['mimeType'] } : {}),
+          ...(typeof res?.['text'] === 'string' ? { text: res['text'] } : {}),
+          ...(typeof res?.['blob'] === 'string' ? { blob: res['blob'] } : {}),
+        }
+      }
+    }
+    if (block !== undefined) out.push({ type: 'content', block })
+  }
+  return out.length > 0 ? out : undefined
+}
+
+function codexPlanStatus(status: unknown): PlanEntry['status'] {
+  if (status === 'inProgress' || status === 'in_progress') return 'in_progress'
+  if (status === 'completed') return 'completed'
+  return 'pending'
+}
+
+/**
+ * Map one Codex app-server notification to a protocol-agnostic {@link TurnEvent}
+ * (D58 Step 5). Unmapped notifications return `undefined` silently.
+ * When `acc` is supplied (in-flight turn), streaming command/file outputs are
+ * accumulated per item so `TurnTimeline`'s whole-content replacement preserves
+ * earlier chunks, and consecutive identical `turn/diff/updated` payloads are
+ * deduplicated.
+ */
+export function codexTurnEvent(notification: CodexNotification, seq: number, acc?: CodexEventAccumulator): TurnEvent | undefined {
+  const { method, params } = notification
+  switch (method) {
+    case 'item/agentMessage/delta': {
+      const delta = str(params['delta'])
+      return delta === undefined || delta === '' ? undefined : { kind: 'text', seq, text: delta }
+    }
+    case 'item/reasoning/summaryTextDelta':
+    case 'item/reasoning/textDelta': {
+      const delta = str(params['delta'])
+      return delta === undefined || delta === '' ? undefined : { kind: 'thought', seq, text: delta }
+    }
+    case 'item/reasoning/summaryPartAdded': {
+      const index = finiteNum(params['summaryIndex'])
+      return index !== undefined && index > 0 ? { kind: 'thought', seq, text: '\n\n' } : undefined
+    }
+    case 'item/started': {
+      const item = asRecord(params['item'])
+      if (item === undefined) return undefined
+      const type = str(item['type'])
+      const id = str(item['id'])
+      if (id === undefined) return undefined
+      if (type === 'commandExecution') {
+        const command = str(item['command']) ?? ''
+        const cwd = str(item['cwd'])
+        const toolKind: ToolKindName = 'execute'
+        return {
+          kind: 'tool_call', seq, toolCallId: id, status: codexToolStatus(item['status'], 'in_progress'),
+          title: command || 'Command', toolKind, name: 'commandExecution',
+          rawInput: { command, ...(cwd === undefined ? {} : { cwd }) },
+        }
+      }
+      if (type === 'fileChange') {
+        const { diffs, locations, paths } = codexFileChanges(item['changes'])
+        if (acc !== undefined && diffs.length > 0) acc.fileDiffs.set(id, diffs)
+        const toolKind: ToolKindName = 'edit'
+        return {
+          kind: 'tool_call', seq, toolCallId: id, status: codexToolStatus(item['status'], 'in_progress'),
+          title: fileChangeTitle(paths), toolKind, name: 'fileChange',
+          ...(diffs.length === 0 ? {} : { content: diffs }),
+          ...(locations.length === 0 ? {} : { locations }),
+        }
+      }
+      if (type === 'mcpToolCall') {
+        const server = str(item['server']) ?? ''
+        const tool = str(item['tool']) ?? ''
+        const title = server !== '' && tool !== '' ? `${server}/${tool}` : (tool || server || 'MCP tool')
+        const toolKind: ToolKindName = 'other'
+        return {
+          kind: 'tool_call', seq, toolCallId: id, status: codexToolStatus(item['status'], 'in_progress'),
+          title, toolKind, ...(tool === '' ? {} : { name: tool }),
+          ...(item['arguments'] === undefined ? {} : { rawInput: item['arguments'] }),
+        }
+      }
+      if (type === 'webSearch') {
+        const query = str(item['query']) ?? ''
+        const action = item['action']
+        const toolKind: ToolKindName = 'search'
+        return {
+          kind: 'tool_call', seq, toolCallId: id, status: 'in_progress',
+          title: query || 'Web search', toolKind, name: 'webSearch',
+          rawInput: { query, ...(action == null ? {} : { action }) },
+        }
+      }
+      if (type === 'contextCompaction') {
+        return { kind: 'compaction', seq, compactionId: id, status: 'in_progress' }
+      }
+      return undefined
+    }
+    case 'item/commandExecution/outputDelta': {
+      const itemId = str(params['itemId'])
+      const delta = str(params['delta'])
+      if (itemId === undefined || delta === undefined || delta === '') return undefined
+      const output = acc === undefined ? delta : appendCapped(acc.commandOutput, itemId, delta)
+      return { kind: 'tool_update', seq, toolCallId: itemId, patch: { content: [{ type: 'terminal', terminalId: itemId, output }] } }
+    }
+    case 'item/fileChange/patchUpdated': {
+      const itemId = str(params['itemId'])
+      if (itemId === undefined) return undefined
+      const { diffs, locations, paths } = codexFileChanges(params['changes'])
+      if (diffs.length === 0 && locations.length === 0) return undefined
+      if (acc !== undefined) acc.fileDiffs.set(itemId, diffs)
+      const prevOut = acc?.fileOutput.get(itemId)
+      const content: ToolContent[] = [
+        ...diffs,
+        ...(prevOut === undefined || prevOut === '' ? [] : [{ type: 'content' as const, block: { type: 'text' as const, text: prevOut } }]),
+      ]
+      const patch: ToolPatch = {
+        ...(paths.length === 0 ? {} : { title: fileChangeTitle(paths) }),
+        ...(content.length === 0 ? {} : { content }),
+        ...(locations.length === 0 ? {} : { locations }),
+      }
+      return { kind: 'tool_update', seq, toolCallId: itemId, patch }
+    }
+    case 'item/fileChange/outputDelta': {
+      const itemId = str(params['itemId'])
+      const delta = str(params['delta'])
+      if (itemId === undefined || delta === undefined || delta === '') return undefined
+      const text = acc === undefined ? delta : appendCapped(acc.fileOutput, itemId, delta)
+      const diffs = acc?.fileDiffs.get(itemId) ?? []
+      const content: ToolContent[] = [...diffs, { type: 'content', block: { type: 'text', text } }]
+      return { kind: 'tool_update', seq, toolCallId: itemId, patch: { content } }
+    }
+    case 'item/completed': {
+      const item = asRecord(params['item'])
+      if (item === undefined) return undefined
+      const type = str(item['type'])
+      const id = str(item['id'])
+      if (id === undefined) return undefined
+      if (type === 'commandExecution') {
+        const status = codexToolStatus(item['status'], 'completed')
+        const output = str(item['aggregatedOutput']) ?? acc?.commandOutput.get(id)
+        acc?.commandOutput.delete(id)
+        const exitCode = finiteNum(item['exitCode'])
+        const durationMs = finiteNum(item['durationMs'])
+        const rawOutput: Record<string, unknown> = {
+          ...(exitCode === undefined ? {} : { exitCode }),
+          ...(durationMs === undefined ? {} : { durationMs }),
+          ...(output === undefined ? {} : { output }),
+        }
+        const patch: ToolPatch = {
+          status,
+          ...(output === undefined || output === '' ? {} : { content: [{ type: 'terminal', terminalId: id, output }] }),
+          ...(Object.keys(rawOutput).length === 0 ? {} : { rawOutput }),
+        }
+        return { kind: 'tool_update', seq, toolCallId: id, patch }
+      }
+      if (type === 'fileChange') {
+        const status = codexToolStatus(item['status'], 'completed')
+        const parsed = codexFileChanges(item['changes'])
+        const diffs = parsed.diffs.length > 0 ? parsed.diffs : (acc?.fileDiffs.get(id) ?? [])
+        const out = acc?.fileOutput.get(id)
+        acc?.fileDiffs.delete(id)
+        acc?.fileOutput.delete(id)
+        const content: ToolContent[] = [
+          ...diffs,
+          ...(out === undefined || out === '' ? [] : [{ type: 'content' as const, block: { type: 'text' as const, text: out } }]),
+        ]
+        const rawStatus = str(item['status'])
+        const patch: ToolPatch = {
+          status,
+          ...(parsed.paths.length === 0 ? {} : { title: fileChangeTitle(parsed.paths) }),
+          ...(content.length === 0 ? {} : { content }),
+          ...(parsed.locations.length === 0 ? {} : { locations: parsed.locations }),
+          ...(rawStatus === undefined ? {} : { rawOutput: { status: rawStatus } }),
+        }
+        return { kind: 'tool_update', seq, toolCallId: id, patch }
+      }
+      if (type === 'mcpToolCall') {
+        const status = codexToolStatus(item['status'], 'completed')
+        const err = asRecord(item['error'])
+        const errMsg = str(err?.['message'])
+        const res = asRecord(item['result'])
+        const content: ToolContent[] | undefined = errMsg !== undefined
+          ? [{ type: 'content', block: { type: 'text', text: errMsg } }]
+          : codexMcpContent(res?.['content'])
+        const rawOutput = err ?? res
+        const patch: ToolPatch = {
+          status,
+          ...(content === undefined ? {} : { content }),
+          ...(rawOutput === undefined ? {} : { rawOutput }),
+        }
+        return { kind: 'tool_update', seq, toolCallId: id, patch }
+      }
+      if (type === 'webSearch') {
+        const results = item['results']
+        const patch: ToolPatch = {
+          status: 'completed',
+          ...(results == null ? {} : { rawOutput: results }),
+        }
+        return { kind: 'tool_update', seq, toolCallId: id, patch }
+      }
+      if (type === 'contextCompaction') {
+        return { kind: 'compaction', seq, compactionId: id, status: 'completed' }
+      }
+      return undefined
+    }
+    case 'turn/plan/updated': {
+      const rawPlan = params['plan']
+      if (!Array.isArray(rawPlan)) return undefined
+      const entries: PlanEntry[] = []
+      for (const entry of rawPlan) {
+        const rec = asRecord(entry)
+        const step = str(rec?.['step'])
+        if (step === undefined) continue
+        entries.push({ content: step, status: codexPlanStatus(rec?.['status']) })
+      }
+      return { kind: 'plan', seq, plan: { type: 'items', entries } }
+    }
+    case 'thread/tokenUsage/updated': {
+      const usage = asRecord(params['tokenUsage'])
+      if (usage === undefined) return undefined
+      const last = asRecord(usage['last'])
+      const total = asRecord(usage['total'])
+      // Context-window occupancy is `last.totalTokens` (per-request context); `total` is cumulative across requests.
+      const used = finiteNum(last?.['totalTokens']) ?? finiteNum(total?.['totalTokens'])
+      const size = finiteNum(usage['modelContextWindow'])
+      if (used === undefined || size === undefined || size <= 0) return undefined
+      return { kind: 'usage', seq, used, size }
+    }
+    case 'thread/compacted': {
+      const compactionId = str(params['turnId']) ?? str(params['threadId']) ?? 'compaction'
+      return { kind: 'compaction', seq, compactionId, status: 'completed' }
+    }
+    case 'turn/diff/updated': {
+      const diff = str(params['diff'])
+      if (diff === undefined || diff === '') return undefined
+      if (acc !== undefined) {
+        if (acc.lastTurnDiff === diff) return undefined
+        acc.lastTurnDiff = diff
+      }
+      return {
+        kind: 'content', seq, source: 'agent',
+        block: { type: 'resource', uri: 'codex://turn-diff', mimeType: 'text/x-diff', text: diff },
+      }
+    }
+    default:
+      return undefined
+  }
+}
+
 /** Fixed safe failure text from structured facts only (mirrors connection.ts, provider named Codex). */
 function failureDiagnostic(facts: { stage: string; category: string; stopReason?: string; outcome?: SubprocessOutcome }): string {
   const fields = ['provider: Codex', `stage: ${facts.stage}`, `category: ${facts.category}`]
@@ -162,9 +576,10 @@ interface TurnState {
   deltas: string
   finalAnswer: string | undefined
   observer: TextSink | undefined
-  /** Structured observer (D58). Only agent-message deltas map to events until the Codex mapping lands (Step 5). */
+  /** Structured observer (D58 Step 5). Maps Codex notifications to protocol-agnostic TurnEvents. */
   events: TurnEventSink | undefined
   eventSeq: number
+  readonly eventAcc: CodexEventAccumulator
   resolveTerminal: (terminal: CodexTurnTerminal) => void
 }
 
@@ -277,23 +692,29 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
   let approvalResolver: PermissionRequestResolver | undefined
   let approvalSignal: AbortSignal | undefined
 
+  const emitEvent = (state: TurnState, method: string, params: Record<string, unknown>): void => {
+    if (state.events === undefined) return
+    try {
+      const event = codexTurnEvent({ method, params }, state.eventSeq + 1, state.eventAcc)
+      if (event === undefined) return
+      state.eventSeq += 1
+      deliverEvent(state.events, event)
+    } catch { /* Observation cannot change the outcome of a turn. */ }
+  }
+
   const applyTurnEvent = (state: TurnState, method: string, params: Record<string, unknown>): void => {
     if (method === 'item/agentMessage/delta') {
       const delta = str(params['delta'])
       if (delta === undefined || delta === '') return
       state.deltas += delta
       // Before the text observer, as on ACP connections: a viewer it opens already holds the delta.
-      if (state.events !== undefined) deliverEvent(state.events, { kind: 'text', seq: ++state.eventSeq, text: delta })
+      emitEvent(state, method, params)
       if (state.observer !== undefined) {
         deliverText(state.observer, delta)
       }
-    } else if (method === 'item/completed') {
-      const item = asRecord(params['item'])
-      if (item !== undefined && item['type'] === 'agentMessage' && item['phase'] === 'final_answer') {
-        const text = str(item['text'])
-        if (text !== undefined) state.finalAnswer = text
-      }
-    } else if (method === 'turn/completed') {
+      return
+    }
+    if (method === 'turn/completed') {
       const turnInfo = asRecord(params['turn']) ?? params
       const turnError = asRecord(turnInfo['error'])
       // codexErrorInfo is a bare string for unit variants, or a one-key object for data variants.
@@ -307,7 +728,16 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
         ...(errorMessage === undefined ? {} : { errorMessage }),
         ...(errorDetails === undefined ? {} : { errorDetails }),
       })
+      return
     }
+    if (method === 'item/completed') {
+      const item = asRecord(params['item'])
+      if (item !== undefined && item['type'] === 'agentMessage' && item['phase'] === 'final_answer') {
+        const text = str(item['text'])
+        if (text !== undefined) state.finalAnswer = text
+      }
+    }
+    emitEvent(state, method, params)
   }
 
   const handleNotification = (method: string, params: Record<string, unknown>): void => {
@@ -530,6 +960,7 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
         observer: onText,
         events: onEvent,
         eventSeq: 0,
+        eventAcc: createEventAccumulator(),
         resolveTerminal: terminal.resolve,
       }
       turn = state

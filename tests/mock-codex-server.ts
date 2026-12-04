@@ -35,6 +35,8 @@
  * - `account/read` / `account/rateLimits/read` (D28): `MOCK_CODEX_PLAN` (default `prolite`),
  *   `MOCK_CODEX_PRIMARY_PERCENT` (12, 300-min window) / `MOCK_CODEX_SECONDARY_PERCENT` (83, 10080-min window),
  *   `MOCK_CODEX_RATE_LIMITS_FAIL=1` fails the rate-limit read; both reads are logged to `MOCK_REQUEST_FILE`.
+ * - `MOCK_CODEX_EVENTS` — comma-separated list of structured Codex turn notifications to emit before the answer
+ *   (`reasoning`, `command`, `file`, `plan`, `usage`, `compaction`, `diff`, `unmapped`, or `all`, D58 Step 5).
  *
  * @module dsh-acp-resume/tests/mock-codex-server
  */
@@ -143,6 +145,69 @@ const runTurn = async (turn: ActiveTurn, prompt: string, record: ThreadRecord): 
     if (decision === 'cancel' || decision === 'none') return finishTurn(turn, 'interrupted')
   }
   if (turn.interrupted) return finishTurn(turn, 'interrupted')
+
+  const events = new Set((env['MOCK_CODEX_EVENTS'] ?? '').split(',').map(s => s.trim()).filter(Boolean))
+  const want = (name: string): boolean => events.has('all') || events.has(name)
+  if (want('unmapped')) {
+    notify('account/rateLimits/updated', { threadId: turn.threadId, turnId: turn.turnId, rateLimits: { limitId: 'codex' } })
+    notify('mcpServer/startupStatus/updated', { threadId: turn.threadId, turnId: turn.turnId, name: 'docs', status: 'ready' })
+  }
+  if (want('reasoning')) {
+    const id = `item-${++itemSeq}`
+    notify('item/reasoning/summaryPartAdded', { threadId: turn.threadId, turnId: turn.turnId, itemId: id, summaryIndex: 0 })
+    notify('item/reasoning/summaryTextDelta', { threadId: turn.threadId, turnId: turn.turnId, itemId: id, summaryIndex: 0, delta: 'Inspecting ' })
+    notify('item/reasoning/summaryPartAdded', { threadId: turn.threadId, turnId: turn.turnId, itemId: id, summaryIndex: 1 })
+    notify('item/reasoning/textDelta', { threadId: turn.threadId, turnId: turn.turnId, itemId: id, contentIndex: 0, delta: 'files.' })
+  }
+  if (want('plan')) {
+    notify('turn/plan/updated', {
+      threadId: turn.threadId,
+      turnId: turn.turnId,
+      explanation: 'Two steps',
+      plan: [
+        { step: 'Edit hello.txt', status: 'completed' },
+        { step: 'Run echo', status: 'inProgress' },
+      ],
+    })
+  }
+  if (want('command')) {
+    const id = `cmd-${++itemSeq}`
+    const base = { type: 'commandExecution', id, command: 'echo probe-ok', cwd: '/work', commandActions: [] }
+    notify('item/started', { threadId: turn.threadId, turnId: turn.turnId, item: { ...base, status: 'inProgress', aggregatedOutput: null, exitCode: null, durationMs: null } })
+    notify('item/commandExecution/outputDelta', { threadId: turn.threadId, turnId: turn.turnId, itemId: id, delta: 'probe-' })
+    notify('item/commandExecution/outputDelta', { threadId: turn.threadId, turnId: turn.turnId, itemId: id, delta: 'ok\n' })
+    notify('item/completed', { threadId: turn.threadId, turnId: turn.turnId, item: { ...base, status: 'completed', aggregatedOutput: 'probe-ok\n', exitCode: 0, durationMs: 12 } })
+  }
+  if (want('file')) {
+    const id = `fc-${++itemSeq}`
+    const changes = [
+      { path: '/work/added.txt', kind: { type: 'add' }, diff: 'hello world\n' },
+      { path: '/work/hello.txt', kind: { type: 'update', move_path: null }, diff: '@@ -1,3 +1,4 @@\n alpha\n-beta\n+BETA_EDITED\n gamma\n+delta\n' },
+    ]
+    notify('item/started', { threadId: turn.threadId, turnId: turn.turnId, item: { type: 'fileChange', id, changes: [], status: 'inProgress' } })
+    notify('item/fileChange/patchUpdated', { threadId: turn.threadId, turnId: turn.turnId, itemId: id, changes })
+    notify('item/fileChange/outputDelta', { threadId: turn.threadId, turnId: turn.turnId, itemId: id, delta: 'Updated 2 files\n' })
+    notify('item/completed', { threadId: turn.threadId, turnId: turn.turnId, item: { type: 'fileChange', id, changes, status: 'completed' } })
+  }
+  if (want('usage')) {
+    notify('thread/tokenUsage/updated', {
+      threadId: turn.threadId,
+      turnId: turn.turnId,
+      tokenUsage: {
+        total: { totalTokens: 97543, inputTokens: 97340, cachedInputTokens: 80896, cacheWriteInputTokens: 0, outputTokens: 203, reasoningOutputTokens: 0 },
+        last: { totalTokens: 24529, inputTokens: 24524, cachedInputTokens: 24320, cacheWriteInputTokens: 0, outputTokens: 5, reasoningOutputTokens: 0 },
+        modelContextWindow: 828400,
+      },
+    })
+  }
+  if (want('compaction')) {
+    notify('thread/compacted', { threadId: turn.threadId, turnId: turn.turnId })
+  }
+  if (want('diff')) {
+    const turnDiff = 'diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1,3 +1,4 @@\n alpha\n-beta\n+BETA_EDITED\n gamma\n+delta\n'
+    notify('turn/diff/updated', { threadId: turn.threadId, turnId: turn.turnId, diff: turnDiff })
+    notify('turn/diff/updated', { threadId: turn.threadId, turnId: turn.turnId, diff: turnDiff })
+  }
 
   const previous = record.prompts.at(-2)
   const text = env['MOCK_REMEMBER'] === '1' ? `remember:${previous ?? 'none'}` : (env['MOCK_TEXT'] ?? 'mock codex answer')
