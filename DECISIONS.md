@@ -1079,6 +1079,8 @@ Codex 显示「此后端暂不支持会话级切换」。后续单独实现完�
 
 修订（2026-11-26，D47）：在途工作区独立置顶。流式视口仍默认折叠，展开且可见才订阅。settled 保留末帧，LiveSource 触发原有刷新；只向同 startedAt 的历史轮交接。D18 允许日志缺席，3 秒未匹配时保留末帧并提示，明确删除则进入删除态。
 
+修订（2026-12-04，1.0.1 去框化）：列表页零订阅不变；用户主动打开运行中会话的详情页签时，在途工作区默认展开并立即订阅实时输出，不再要求额外点一次展开。手动收起后记录 `dismissedAt` 保持折叠直至下一轮开始；切走或关闭详情页签仍立即断流，轮结束后向同 `startedAt` 历史轮交接的机制不变。
+
 ## D47 右侧栏统一视觉规范与团队派工视图(2026-11-26,设计定稿;分九步实施)
 
 ### 动机
@@ -1427,4 +1429,17 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 **D31 边界定案**:`compaction_update.error` 与 MCP `err.message` 是后端有意给界面看的说明文字,与 stdout 同级,**可显示**;入块截 1K,**永不流入 `diagnostic` / `failureKind`**(有端到端断言)。
 
 **发版规则**:1.0.0 与 0.9.1 同日,违反 RELEASE-POLICY §4 的 24 小时间隔;**用户裁定「现在发」**,skill 事故记录注记。
+
+### D58 去框化与官方原语对齐(2026-12-04,1.0.1)
+
+1.0.0 落地后产品自省发现详情页沿用了纯文本时代的多层固定限高(`livePlan` 160px、消息 160px、`[data-live-output]` 360px、`diffResource` 360px、`raw` 240px),造成框里套框套滚。用户裁定六条去框化规则并追加思考块 Auto 规则修订,并入 1.0.1:
+
+1. **单滚文档流**:详情页仅 `[data-detail-scroll]` 一层竖向滚动;撤除 `livePlan`、`[data-full="message"]`、`[data-live-output]`、`[data-running-full]`、`diffResource`、`raw` 的竖向 `maxHeight` 与 `overflowY: 'auto'`,保留水平滚动防长行撑宽。
+2. **头尾行折叠替代定高滚动框**:`text/x-diff`/`text/x-patch` 资源与原始 `<pre>` 文本用 `headTailCap(total, 16, expanded)`(前 8 行 + 中间展开钮 + 后 8 行,展开后全量铺开不限高)。因 `tsdown.config.ts` 只外置 `@deepseek-ai/dsh-client-ui-primitives` 顶层入口且官方根导出不含 `headTailCap`,在 `turn-blocks.tsx` 内联同算法纯函数。
+3. **打开运行中会话即展开**(见 D46 2026-12-04 修订):详情页打开运行中会话时自动绑定 `viewed` 展开实时流;列表页零订阅与切走断流不变。
+4. **主滚动容器自动跟随 + 悬浮回底钮**:自动滚底由 `[data-live-output]` 迁至 `[data-detail-scroll]`,仍按 `active && !paused` 门控;「回到底部 ↓」`Pill` 移出滚动容器锚在 `bodyWrap` 右下角,同步修复三审 #3(不再遮挡 `UsageBar`)。
+5. **官方原语对齐与中性截断文案**:用户消息改用 `UserMessageBubble`、`execute` 工具命令用 `CommandText`(因 `DisclosureRow.title` 为 `string`,置于 `collapsedContent` 并配 `keepContentWhenOpen` 保展开发生时不丢且标题不重复)、`resource`/`resource_link`/diff 路径旁配 `FileTypeIcon`;修复三审 #2(`turnToolTruncated` 改为中性文案「部分输入或输出已截断」)。不引入 `DetailDocument` / `ZoomControls` / `SegmentedTabs` / `AnimatedRows`。
+6. **保持不动**:`TerminalBlock` 保留内部竖向滚动(核实官方 `TerminalBlock.module.css` 有 5 处竖向溢出规则,属合理例外);侧栏列表卡与历史轮折叠预览截断不变。
+7. **思考块 Auto 规则修订**:由「正文到达才收(Zed Auto)」改为「下一块到达即收」——仅在 `live && index === blocks.length - 1`(在途且为时间线尾部)时自动展开;后续一旦到达工具、正文或新思考块,前一段即自动收起;手动点开/收起仍以用户为准,历史轮默认收起不变。
+
 
