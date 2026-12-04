@@ -83,7 +83,7 @@ export class LiveBuffer {
     for (const block of blocks) {
       if (block.kind !== 'text') continue
       joined += block.text
-      if (block.truncated === true) textCut = true
+      if (block.truncated !== undefined) textCut = true
     }
     const compat = utf8Tail(joined)
     return this.cached = {

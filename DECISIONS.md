@@ -1410,3 +1410,21 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 
 真机验收:kiro-cli 3.8.2 一轮含三步工具任务,55 条事件折叠为 3 块(`tool failed 66ms` → `thought 121 字` → `text 84 字`),顺序与状态正确。
 
+### D58 三审修订(2026-12-04,1.0.0 发版前)
+
+发版前由 agy / kiro / codex 三方独立自省审查 + 一轮互通,17 条发现,全部修复或裁决:
+
+**裁决变更**(互通后推翻了 lead 的初判):
+- **Codex `turn/diff/updated` 不再映射**。lead 初判「固定 id 原位替换」,kiro 互通时引上游 PR(#21180 / #21518 / #27489)证明 `TurnDiffTracker` 只由 `apply_patch` 驱动,纯 shell 改文件不出现;codex 真机 `sed -i` 验证该轮 `turn/diff/updated` 计数为 0。它的内容是 fileChange 卡片已有 diff 的累积重复。
+- **删 `parseUnifiedDiff`**(lead 合并时写的)。三方各抓到一种坏法(中文路径串块、hunk 内 `---`/`+++` 正文行被吞、多 hunk 拼成一段);kiro 指出官方 `CodeBlock lang="diff"` 自带逐行渲染且不吞行,unified diff 本来就还原不出完整新旧文本。`text/x-diff` / `text/x-patch` 资源一律走官方 CodeBlock。
+- **`compaction_update.summary: null` = 清空**,不是 Step 1 的「v1 null = 没报告」。agy 引 SDK 原文(`types.gen.d.ts:3996`):只有 `tool_call_update` 是 v1 Option;`compaction_update` / `session_info_update` 是新协议类型,`null` 与 `[]` 清空、省略不变。
+- **`rawInput`/`rawOutput` 限幅按字段截断**,不按序列化字符串截——kiro 指出后者会弄坏 `JsonTree` 和 `commandOf`。
+
+**磁盘级修复**(kiro 探针抓到,其余两方漏):Codex 命令 `aggregatedOutput` 200K 原样复制进 `rawOutput` → 日志里命令卡整张消失、在途帧每 150ms 发 200K;MCP 截图 `content[].data` base64 经 `rawOutput = err ?? res` 落盘,违反裁决 5。
+
+**算法修复**:`fitBlocks` 的 `break` 改 `continue`(一个超大块不再丢掉后面所有块);`fitTextTail` 改 `fitTextHead`(答复留头,与 `output` 一致,不劈断 Markdown 围栏);`PlanPanel` 保持后端顺序(priority 只是重要度,重排后「做到哪一步」读不出);`PlanPanel`/`UsageBar` 移出自动滚动的 `[data-live-output]`(D49 禁 sticky,框外是唯一办法)。
+
+**D31 边界定案**:`compaction_update.error` 与 MCP `err.message` 是后端有意给界面看的说明文字,与 stdout 同级,**可显示**;入块截 1K,**永不流入 `diagnostic` / `failureKind`**(有端到端断言)。
+
+**发版规则**:1.0.0 与 0.9.1 同日,违反 RELEASE-POLICY §4 的 24 小时间隔;**用户裁定「现在发」**,skill 事故记录注记。
+
