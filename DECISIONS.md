@@ -1570,3 +1570,18 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 - 不做:每个步骤各自一个 cwd。要的话另立。
 
 测试:`tests/workflow.spec.ts` +4(引擎:cwd 交给每个角色派工含合并角色、不传时为空;工具:三个角色的会话都建在传入目录且卡片数据带 cwd;已绑定别的目录 → 单角色步运行失败且事件有序、多角色步只该成员失败且原会话不动;不传用各自目录、相对路径与不存在目录在运行前拒绝)。变异:引擎不透传、工具不把 cwd 交给 `runWorkflow` → 第 1 例红;D64 冲突检查改成静默沿用 → 第 2 例红。
+
+## D65-A 主区全宽只读 ACP 监控台(2026-12-06,1.2.0)
+
+用户原话(2026-12-04):「要是主页 main 能随时切换到 ACP 的实时情况,而右侧只是去挂载各个 ACP 的运行列表,是不是更理想一些呢?」三审(agy / codex / kiro)定案:**主区 `main` 做跨会话只读监控台**,右侧栏保留当前会话伴随区与全部写操作;每层只放一件事。
+
+决策:
+- **入口与槽位(以 rc.5 源码为准)**:在左侧栏 `sidebar.panellist` 注册 `id: 'acp-monitor'`(`order: 20`,排在插件 0 / 定时任务 10 之后;图标 `AcpMonitorIcon` 直接返回 `IconLayersOutlineRegular`,无外层包装以对齐行基线),配对注册 `main` 槽位 `key: 'acp-monitor'`(`MainMonitor`),顶栏左侧预留 `--dsh-frame-leading-clearance` 避让 macOS 窗口控制区。
+- **跨会话只读布局**:左侧极简列展示**全部 owner 的 ACP 会话**(运行中优先,其次活跃空闲,最后已释放,同组按最新活跃时间倒序),仅显示静态状态点(`data-dot-still`,D55/D56 零动画)、名称、非默认团队标签、状态/时间与短 owner 标识;**不搬**团队配置、后端诊断、设置与任何写操作。右侧直接复用导出的共享 `ChatDetailBody`(`readOnly: true`,零复制详情页逻辑),呈现全宽 `TurnBlocks` + `PlanPanel` + `UsageBar` 与历史轮。
+- **零宿主改动与 D44/D46 守恒**:
+  - 复用既有只读 Remote(`acpResume/list` / `turns` / `turn` / `watch`,均不要求 `sessionId`)与客户端 `ChatsSource` / `ChatDetailSource` / `LiveSource`。
+  - 订阅 `LiveSource` 时显式传入 `chat.ownerSessionId`,与右侧栏共用同一条流;离开 `main`(组件卸载或 `usePanelInfo` 切离 `'acp-monitor'`)立即调用清理函数中止 `watch` 流(D46)。
+  - `main` 非 `'conversation'` 键无 Session 绑定(rc.5 `ui-layout`),故绝不开释放/删除/停止/改模型(守住 D44);顶栏提供唯一导航按钮「回所属对话 ↗」,调用 rc.5 `uiWorkspace.openSession(ownerSessionId)` 跳回所属主会话。
+
+测试:`tests/main-monitor.spec.tsx` 6 例(注册与卸载清理、跨会话排序与静态点、选中渲染 `TurnBlocks`/`PlanPanel`/`UsageBar` 并按 `ownerSessionId` 订流、卸载与切离 `usePanelInfo` 立即 abort、全页零「释放/删除/停止」写控件、「回所属对话 ↗」调 `openSession`)。变异:去掉 `follow` 清理函数 → ④ 红;渲染一个「释放」按钮 → ⑤ 红。
+
