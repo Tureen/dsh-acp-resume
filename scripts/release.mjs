@@ -196,8 +196,14 @@ const commands = {
     if (pkg().version !== version) fail(`package.json is ${pkg().version}, asked to tag ${version}`)
     const sha = git('rev-parse', 'HEAD')
     if (git('rev-parse', 'origin/main') !== sha) fail('HEAD is not pushed')
-    if (git('tag', '-l', `v${version}`) !== '') fail(`tag v${version} already exists locally`)
-    if (git('ls-remote', '--tags', 'origin', `v${version}`) !== '') fail(`tag v${version} already exists on the remote`)
+    // The release workflow tags the pushed sha itself on green CI (see AGENTS.md). A tag that
+    // already points at HEAD is therefore the normal path on a re-run, not an error; one that
+    // points elsewhere is a real conflict.
+    const existing = git('tag', '-l', `v${version}`) === '' ? '' : git('rev-parse', '--short', `v${version}^{{commit}}`)
+    if (existing !== '' && existing !== sha.slice(0, 7)) fail(`tag v${version} already exists locally on ${existing}, not on HEAD`)
+    const remote = git('ls-remote', '--tags', 'origin', `v${version}`)
+    if (remote !== '' && !remote.startsWith(sha)) fail(`tag v${version} already exists on the remote on another commit`)
+    if (existing !== '') { say(`  tag v${version} already on HEAD (pushed by the release workflow)`); return }
     const runs = (await githubJson(`/actions/runs?head_sha=${sha}&per_page=20`)).workflow_runs
     const ci = runs.find((row) => row.name === 'ci')
     // Compare the full sha the API returns with the full local sha; a short sha never matches.

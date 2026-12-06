@@ -231,10 +231,22 @@ describe('acp_workflow and steer by role (D27)', () => {
       await vi.waitFor(() => expect(existsSync(gate + '.ready')).toBe(true), { timeout: 3000 })
       const sub = pool.subscribeLive(pool.listChats()[0]!.chatId)
       const it = sub.frames[Symbol.asyncIterator]()
+      // Frames are throttled (150 ms) and the first may be the empty seq-0 snapshot, so skip
+      // frames until the expected text shows up or the deadline passes; asserting on exactly
+      // the next frame is a race under load.
+      const nextWith = async (text: string): Promise<void> => {
+        const deadline = Date.now() + 5000
+        for (;;) {
+          const left = deadline - Date.now()
+          if (left <= 0) throw new Error(`no live frame containing ${JSON.stringify(text)} within 5s`)
+          const frame = (await Promise.race([it.next(), new Promise<undefined>(r => setTimeout(() => r(undefined), left))]))?.value
+          if (frame !== undefined && frame.kind === 'snapshot' && frame.text === text) return
+        }
+      }
       try {
-        expect((await it.next()).value).toMatchObject({ kind: 'snapshot', text: 'echo:work' })
+        await nextWith('echo:work')
         writeFileSync(gate, '')
-        expect((await it.next()).value).toMatchObject({ kind: 'snapshot', text: 'echo:work + next' })
+        await nextWith('echo:work + next')
       } finally { sub.close() }
     } finally { writeFileSync(gate, ''); writeFileSync(gate + '.finish', ''); await result }
     expect((await result).status).toBe('completed')
