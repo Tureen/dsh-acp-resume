@@ -10,13 +10,16 @@
  * sends every earlier result to the merging role and records its answer; a
  * `return_to_model` merge (last step only) just ends the run with the
  * collected results. Cancellation is the caller's signal, passed to every
- * send, so each in-flight turn settles through the D6 cancel path. The
- * engine holds no state between runs.
+ * send, so each in-flight turn settles through the D6 cancel path. A run
+ * may carry one working directory (D65-B): every role send of the run gets
+ * it as the D64 `cwd`, so a role set up by the run is created there and a
+ * role already bound to another directory fails as that member, like any
+ * other failed send. The engine holds no state between runs.
  *
  * @module dsh-acp-resume/workflow-engine
  */
 
-import type { PoolSendHooks, PoolSendResult, RoleCallContext } from './pool.js'
+import type { PoolSendHooks, PoolSendResult, RoleCallContext, RoleSendOptions } from './pool.js'
 import type { Step, Template } from './team-config.js'
 import type { MemberOutcome } from './workflow-record.js'
 import type { PermissionRequestResolver } from './permission-request.js'
@@ -35,7 +38,13 @@ export interface WorkflowObserver {
 
 /** What the engine needs from the pool. */
 export interface WorkflowPool {
-  sendByRole(role: string, message: string, context: RoleCallContext, signal?: AbortSignal, hooks?: PoolSendHooks): Promise<PoolSendResult>
+  sendByRole(role: string, message: string, context: RoleCallContext, signal?: AbortSignal, hooks?: PoolSendHooks, options?: RoleSendOptions): Promise<PoolSendResult>
+}
+
+/** Per-run options of {@link runWorkflow}. */
+export interface WorkflowRunOptions {
+  /** Absolute working directory for every role send of the run (D65-B, the D64 role `cwd`); absent keeps each role's own. */
+  readonly cwd?: string
 }
 
 /** One role's outcome in a parallel step: its answer, or why it has none. */
@@ -135,6 +144,7 @@ function message(error: unknown): string {
  * @param signal - cancels every in-flight send.
  * @param observer - optional progress observer.
  * @param permissionResolver - the caller's confirmation bridge under `permission: ask`, given to every role send (seeding included); absent fails closed.
+ * @param options - the run's working directory, given to every role send.
  */
 export async function runWorkflow(
   pool: WorkflowPool,
@@ -144,6 +154,7 @@ export async function runWorkflow(
   signal: AbortSignal,
   observer: WorkflowObserver = {},
   permissionResolver?: PermissionRequestResolver,
+  options: WorkflowRunOptions = {},
 ): Promise<WorkflowResult> {
   const done: StepResult[] = []
   const reported: StepResult[] = []
@@ -152,7 +163,7 @@ export async function runWorkflow(
     if (signal.aborted) return stop('aborted', 'the workflow was cancelled')
     contained(() => observer.stepStart?.(step.id))
     const notices = new Map<string, string>()
-    const send = observedSend(pool, observer, context, signal, permissionResolver, notices)
+    const send = observedSend(pool, observer, context, signal, permissionResolver, notices, options.cwd)
     const outcome = await runStep(send, step, params, done)
     if (outcome.result !== undefined) done.push(outcome.result)
     const report = memberReport(step, outcome, notices)
@@ -197,7 +208,7 @@ function outcomeOf(result: PoolSendResult | undefined, signal: AbortSignal): Mem
 }
 
 /** Wrap each role send in the observer's member start and end. */
-function observedSend(pool: WorkflowPool, observer: WorkflowObserver, context: RoleCallContext, signal: AbortSignal, permissionResolver: PermissionRequestResolver | undefined, notices: Map<string, string>): StepSend {
+function observedSend(pool: WorkflowPool, observer: WorkflowObserver, context: RoleCallContext, signal: AbortSignal, permissionResolver: PermissionRequestResolver | undefined, notices: Map<string, string>, cwd: string | undefined): StepSend {
   return async (role, stepId, prompt) => {
     const seq = contained(() => observer.memberStart?.(role, stepId))
     let result: PoolSendResult | undefined
@@ -205,7 +216,7 @@ function observedSend(pool: WorkflowPool, observer: WorkflowObserver, context: R
       result = await pool.sendByRole(role, prompt, context, signal, {
         permissionResolver,
         onBackendFallback: notice => { notices.set(role, notice) },
-      })
+      }, cwd === undefined ? {} : { cwd })
       return result
     } finally {
       if (seq !== undefined) contained(() => { observer.memberEnd?.(seq, outcomeOf(result, signal), result?.chatId) })

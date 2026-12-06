@@ -18,8 +18,10 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { isAbsolute, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { assertUsableCwd } from '@deepseek-ai/dsh-subagent'
 import type { JobHandle, JobOutcome, JobRegistry } from '@deepseek-ai/dsh-jobs'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { AcpSteerUnsupportedError } from './connection.js'
@@ -379,6 +381,8 @@ export interface DispatchCardMeta {
 /** The workflow card's data (D63). */
 export interface WorkflowCardMeta {
   readonly template: string
+  /** The run's working directory (D65-B), as passed. */
+  readonly cwd?: string
   readonly jobId?: string
 }
 
@@ -427,7 +431,12 @@ const WORKFLOW_OUTPUT = {
   schema: SEND_OUTPUT.schema,
   render: SEND_OUTPUT.render,
   presentationMeta: (args: unknown, value: { jobId?: string }) => {
-    const meta: WorkflowCardMeta = { template: stringArg(args, 'template') ?? '', ...(value.jobId === undefined ? {} : { jobId: value.jobId }) }
+    const cwd = stringArg(args, 'cwd')
+    const meta: WorkflowCardMeta = {
+      template: stringArg(args, 'template') ?? '',
+      ...(cwd === undefined ? {} : { cwd }),
+      ...(value.jobId === undefined ? {} : { jobId: value.jobId }),
+    }
     return { ...meta }
   },
 } as const
@@ -937,11 +946,16 @@ export function chatWorkflowTool(
   jobs?: ChatJobsFace,
   permissionResolverFor?: (agent: Agent | undefined) => PermissionRequestResolver | undefined,
 ): ToolDefinitionOf {
-  const prepare = (args: { readonly template: string; readonly params?: unknown }, agent: Agent | undefined) => {
+  const prepare = (args: { readonly template: string; readonly params?: unknown; readonly cwd?: string }, agent: Agent | undefined) => {
     if (agent === undefined) throw new Error('acp_workflow needs a calling DSH session (rosters are per session)')
     const context: RoleCallContext = { ownerSessionId: agent.id, workspaceDir: roles.workspaceDirFor(agent) }
     const template = pool.templateFor(args.template, context)
-    return { context, template, params: bindParams(template, args.params) }
+    const params = bindParams(template, args.params)
+    // D65-B: one directory for the whole run, checked before anything runs; a bound role elsewhere fails at its step.
+    const raw = args.cwd === undefined || args.cwd === '' ? undefined : args.cwd
+    if (raw !== undefined && !isAbsolute(raw)) throw new Error(`acp_workflow cwd must be an absolute path: ${raw}`)
+    const cwd = raw === undefined ? undefined : assertUsableCwd('acp-resume', 'acp_workflow cwd', resolve(raw))
+    return { context, template, params, options: cwd === undefined ? {} : { cwd } }
   }
   return defineTool({
     name: WORKFLOW_TOOL,
@@ -949,6 +963,8 @@ export function chatWorkflowTool(
       + 'Steps run in order: a parallel step sends its prompt to each listed role at once (a role\'s chat is set up on first use), '
       + 'later steps see earlier results, and a merge step either returns everything to you or has one role merge it. '
       + 'Pass the template\'s params; every declared param is required. '
+      + 'Pass cwd (absolute) to run the whole workflow in one workspace directory: a role the run sets up is created there, '
+      + 'and a role that already works in another directory fails in its step (release it with acp_chat_close role=… first). '
       + 'A role that failed shows as {error} inside its step; the run only fails when every role in a step failed. '
       + 'Roles keep their chats (and memory) after the run; follow up with acp_chat_send role=…, or acp_chat_close role=… to reset. '
       + 'Progress is shown to the user as a workflow card when you call it directly. '
@@ -959,16 +975,17 @@ export function chatWorkflowTool(
     parameters: {
       template: { type: 'string', required: true, description: 'Template name from the workspace team file.' },
       params: { type: 'object', additionalProperties: true, description: 'Template params as name → value (strings, numbers, or booleans).' },
+      cwd: { type: 'string', description: 'Absolute working directory for every role of this run, as the send tool\'s cwd: used when a role\'s chat is created; a role already bound to a different directory fails in its step. Omit to keep each role\'s own.' },
     },
     output: WORKFLOW_OUTPUT,
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       exec.signal.throwIfAborted()
-      const { context, template, params } = prepare(args, exec.agent)
+      const { context, template, params, options } = prepare(args, exec.agent)
       const permissionResolver = permissionResolverFor?.(exec.agent)
       if (jobs === undefined) {
         const { observer, finish } = workflowObserver(pool, template.name, exec, context.ownerSessionId, roles.onWarn)
-        const result = await runWorkflow(pool, template, params, context, exec.signal, observer, permissionResolver)
+        const result = await runWorkflow(pool, template, params, context, exec.signal, observer, permissionResolver, options)
         finish(result)
         if (result.status !== 'completed') throw new Error(`workflow ${template.name} ${result.status}: ${result.error ?? ''}\n${workflowText(result)}`)
         return { text: workflowText(result) }
@@ -982,7 +999,7 @@ export function chatWorkflowTool(
         run: (job) => {
           const { observer, finish } = workflowObserver(pool, template.name, exec, context.ownerSessionId, roles.onWarn, job)
           return {
-            done: runWorkflow(pool, template, params, context, controller.signal, observer, permissionResolver).then((result): JobOutcome => {
+            done: runWorkflow(pool, template, params, context, controller.signal, observer, permissionResolver, options).then((result): JobOutcome => {
               finish(result)
               job.append(workflowText(result))
               if (result.status === 'completed') return { status: 'completed' }

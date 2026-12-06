@@ -40,7 +40,7 @@ src/
   usage.ts       D28:后端额度统一结构与缓存(5 分钟，失败 1 分钟，过期先回旧值后台刷新、按后端单飞);Codex 只读 account/read + account/rateLimits/read
   roster.ts      D27/D57:按 ownerSessionId 隔离的花名册(角色 → chatId),持久化在注册表 rosters 节;D57:`team?` 可选字段,default 写盘省略、旧记录读作 default;同名角色可跨队并存
   team-view.ts   D47/D57:纯函数团队视图投影(从既有花名册与缓存轮日志派生内存可选 `role?`/`team?`/`latestTurn?`、五态分类排序、按 owner 互斥分流与按 `activeTeam` 过滤;零新存储、零额外磁盘 IO)
-  workflow-engine.ts D27:按模板执行工作流(parallel 部分容错、{param}/{stepId} 注入、merge 两模式),无状态;可选观察者
+  workflow-engine.ts D27:按模板执行工作流(parallel 部分容错、{param}/{stepId} 注入、merge 两模式),无状态;可选观察者;D65-B:可选整次运行一个 `cwd`,作为 D64 role cwd 交给每个角色派工(含合并角色),已绑定别处的角色按成员失败
   workflow-log.ts D29:按会话的工作流运行日志 workflows/<ownerSessionId>.jsonl(run-start + run-end 摘要，不存原文与 params;同 D18 纪律)
   workflow-record.ts D27:向调用会话写官方 tool-workflow/* 四种进度记录(仅顶层调用;写失败告警一次后停写)
   turn-log.ts    按轮日志 `turns/<chatId>.jsonl`(追加、截断、裁剪、容错读、删除;写失败只告警,D18);D58 可选 `blocks`(二进制换成 `*-ref`)/`blocksTruncated`/`plan`/`usage`,块按序装入至整行 128 KiB,纯文本且等于 `output` 的轮不存块
@@ -120,7 +120,7 @@ pnpm test        # vitest run;pnpm 依赖预检失败时直接 ./node_modules/.b
 
 ### 期望测试基线
 
-- 全绿时的期望回归面为各套件用例之和，当前 985 例：官方协议面 `subagent-acp.spec.ts` 68(含恢复的 24 例 D8 豁免)+ `connection.spec.ts` 69 + `connection-codex.spec.ts` 52 + `pool.spec.ts` 111 + `tools.spec.ts` 61 + `jobs.spec.ts` 12 + `panel.spec.ts` 37 + `client.spec.tsx` 216 + `steer.spec.ts` 7 + `stop.spec.ts` 7 + `role-cwd.spec.ts` 6 + `dispatch-card.spec.ts` 4 + `tool-view.spec.tsx` 8 + `engine.spec.ts` 22 + `turn-log.spec.ts` 29 + `job-wait-gate.spec.ts` 15 + `team.spec.ts` 38 + `team-prompt.spec.ts` 6 + `dispatcher-preset.spec.ts` 17 + `skill-docs.spec.ts` 5 + `workflow.spec.ts` 20 + `usage.spec.ts` 8 + `workflow-log.spec.ts` 8 + `backend-verification.spec.ts` 28 + `backend-compatibility.spec.ts` 33 + `live-settings.spec.ts` 17 + `profile-settings.spec.tsx` 7 + `panel-time.spec.ts` 7 + `panel-chrome.spec.tsx` 7 + `live-buffer.spec.ts` 5 + `live-gateway.spec.ts` 2 + `live-gateway-consumer.spec.ts` 2 + `team-view.spec.ts` 8 + `failure-class.spec.ts` 6 + `turn-events.spec.ts` 23 + `turn-status.spec.tsx` 8 + `preset-fallback.spec.ts` 6;新套件落地时在此登记。
+- 全绿时的期望回归面为各套件用例之和，当前 989 例：官方协议面 `subagent-acp.spec.ts` 68(含恢复的 24 例 D8 豁免)+ `connection.spec.ts` 69 + `connection-codex.spec.ts` 52 + `pool.spec.ts` 111 + `tools.spec.ts` 61 + `jobs.spec.ts` 12 + `panel.spec.ts` 37 + `client.spec.tsx` 216 + `steer.spec.ts` 7 + `stop.spec.ts` 7 + `role-cwd.spec.ts` 6 + `dispatch-card.spec.ts` 4 + `tool-view.spec.tsx` 8 + `engine.spec.ts` 22 + `turn-log.spec.ts` 29 + `job-wait-gate.spec.ts` 15 + `team.spec.ts` 38 + `team-prompt.spec.ts` 6 + `dispatcher-preset.spec.ts` 17 + `skill-docs.spec.ts` 5 + `workflow.spec.ts` 24 + `usage.spec.ts` 8 + `workflow-log.spec.ts` 8 + `backend-verification.spec.ts` 28 + `backend-compatibility.spec.ts` 33 + `live-settings.spec.ts` 17 + `profile-settings.spec.tsx` 7 + `panel-time.spec.ts` 7 + `panel-chrome.spec.tsx` 7 + `live-buffer.spec.ts` 5 + `live-gateway.spec.ts` 2 + `live-gateway-consumer.spec.ts` 2 + `team-view.spec.ts` 8 + `failure-class.spec.ts` 6 + `turn-events.spec.ts` 23 + `turn-status.spec.tsx` 8 + `preset-fallback.spec.ts` 6;新套件落地时在此登记。
 
 
 

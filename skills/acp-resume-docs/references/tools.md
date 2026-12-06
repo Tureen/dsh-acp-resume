@@ -12,7 +12,7 @@
 | acp_chat_stop | chatId 或 role | 立即停止正在执行的一轮：本地结算 aborted、尽力发 session/cancel、释放进程，记录保留，下次 send 自动重连。返回 stopped 与 stopReason；没有在途轮时返回 stopped: false，不报错；按 role 停止而该角色在本会话还没有 chat（含首次派工仍在建会话）时报错，同 steer。后台 job 中的轮被停后，job 结束为 killed。 |
 | acp_chat_close | chatId 或 role，可选 purge（默认 false） | 释放进程并报告保留或删除记录。在途轮先取消；按 role 关闭还会解除本主会话的绑定。purge 只删本地记录,不删后端里的远端会话(那是用户在侧栏做的操作)。 |
 | acp_team_list | 无；要求 roles 开启 | 工作区角色、summary、未建/空闲/运行中状态，以及已供给角色的 steer 能力（supported / unsupported / unknown）。没有调用会话时状态为 unknown，并提示角色需要调用会话。 |
-| acp_workflow | template 与按模板声明填写的 params；要求 workflow 和 roles 均开启 | 同步返回运行 JSON 或带部分 JSON 的失败；有 jobs 时返回 jobId，完成后从 job_output 读 JSON。 |
+| acp_workflow | template 与按模板声明填写的 params，可选 cwd（整次运行的工作区，规则同 send 的 cwd）；要求 workflow 和 roles 均开启 | 同步返回运行 JSON 或带部分 JSON 的失败；有 jobs 时返回 jobId，完成后从 job_output 读 JSON。 |
 | acp_backend_usage | 可选 backend、refresh（默认 false）；须有显式配置的 Codex 后端才注册 | 额度结构的 JSON 文本，含套餐、最紧窗口的已用比例和重置时间；ACP 后端为 unsupported。成功缓存 5 分钟，失败缓存 1 分钟。 |
 
 ## 一次派工

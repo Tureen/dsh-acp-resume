@@ -1553,7 +1553,20 @@ B / D 由 agy 实施,细节见其补充。
 - **提示**:send 工具对 `role` 的说明补一句「首次派给角色时可传 cwd」;Dispatcher 默认目录规则(D37)补一句「派给团队角色时,把同一路径作为 send 的 cwd 传;只在角色首次建会话时生效,已在别处工作的角色要先释放」,随之更新 `tests/fixtures/dispatcher-preset-46978eb.json` 里的金样 prefix。D36 的团队转述段讲的是角色之间转述结果,与目录无关,不改。
 
 边界:
-- `acp_workflow` 不带 cwd:模板里的角色派工仍用蓝图 `cwd`,已绑定的角色仍用原会话的目录。模板参数 `{param}` 只填进提示词,不会变成目录。若要支持,需要另外给 `acp_workflow` 加参数,本条未做。
+- `acp_workflow` 不带 cwd:模板里的角色派工仍用蓝图 `cwd`,已绑定的角色仍用原会话的目录。模板参数 `{param}` 只填进提示词,不会变成目录。若要支持,需要另外给 `acp_workflow` 加参数,本条未做。(2026-12-05 已由 D65-B 补上:整个工作流一个 cwd。)
 - 角色仍要在工作区团队文件里定义;cwd 只决定这个角色的会话在哪个目录里干活,不决定去哪里找团队文件(仍按调用会话的工作目录向上找)。
 
 测试:`tests/role-cwd.spec.ts` 6 例(真池 + mock 回显进程 cwd 与会话 cwd;含 `startForRole`、后台 send 与真 jobs-local)。变异:去掉覆盖 → 第 1 例红;不同目录不报错、静默沿用旧会话 → 第 2 例红;不归一化(直接比字符串) → 第 2 例在尾部斜杠处误报红。
+
+## D65-B 工作流可指定工作区 cwd(2026-12-05,随 1.2.0)
+
+D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用团队文件里的 `cwd`,`{param}` 只进提示词。
+
+决策:
+- **`acp_workflow` 加可选 `cwd`(绝对路径),整个工作流一个目录**。它作为 D64 的 role `cwd` 传给本次运行的每一个角色派工(parallel 步的每个成员,以及 `merge: { mode: role }` 的合并角色)。语义与 D64 的 send 相同:本次运行新建的角色会话建在这里;已绑定且目录相同照常;**已绑定到别的目录 → 该成员失败**,错误即 D64 的 `role <role> is already bound to a chat at <旧>; to work in <新> release it first or use another role name`,不悄悄用旧目录、不动原会话。失败走工作流原有的部分容错:并行步里其余成员继续,一步里所有成员都失败(包括只有这一个角色的步)则整次运行 `failed`;合并角色失败则运行 `failed`。观察者事件照常成对(`memberStart` → `memberEnd: failed`)。
+- **运行前校验**:相对路径报 `acp_workflow cwd must be an absolute path`,目录不存在或进不去报 `acp_workflow cwd is not an accessible directory`,都在运行(和后台 job)开始之前作为工具错误返回。目录冲突要到对应步骤才知道,按步骤失败处理。
+- **引擎**:`runWorkflow` 加第 8 个参数 `WorkflowRunOptions { cwd? }`,`WorkflowPool.sendByRole` 接受 D64 的 `RoleSendOptions`;`{param}` / `{stepId}` 注入不变。
+- 派工卡数据:workflow 的 `presentationMeta` 在传了 cwd 时带上 `cwd`(原样)。
+- 不做:每个步骤各自一个 cwd。要的话另立。
+
+测试:`tests/workflow.spec.ts` +4(引擎:cwd 交给每个角色派工含合并角色、不传时为空;工具:三个角色的会话都建在传入目录且卡片数据带 cwd;已绑定别的目录 → 单角色步运行失败且事件有序、多角色步只该成员失败且原会话不动;不传用各自目录、相对路径与不存在目录在运行前拒绝)。变异:引擎不透传、工具不把 cwd 交给 `runWorkflow` → 第 1 例红;D64 冲突检查改成静默沿用 → 第 2 例红。
