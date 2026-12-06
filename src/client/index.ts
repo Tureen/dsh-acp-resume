@@ -15,6 +15,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { ChatsPanel, shortChatId } from './ChatsPanel.tsx'
+import { registerMainMonitor } from './MainMonitor.tsx'
 import { openPluginSettingsPage, registerPluginsSettingsItem } from './ProfileSettings.tsx'
 import { ChatDetail, ChatDetailTitle } from './ChatDetail.tsx'
 import { CHAT_ADDRESS_PATTERN, parseChatAddress } from './chat-address.ts'
@@ -211,17 +212,18 @@ export function apply(ctx: Context): void {
     }, chatId => { void details.get(chatId)?.refresh() })
     scope.on('connection/reset', () => live.reset())
     scope.effect(() => () => live.dispose())
+    const detailSourceFor = (chatId: string): DetailSource => {
+      let detail = details.get(chatId)
+      if (detail === undefined) {
+        detail = new ChatDetailSource(scope.connection.rpc, chatId)
+        details.set(chatId, detail)
+      }
+      return detail
+    }
     const detailInjected = (sessionId?: string): ChatDetailInjected => ({
       followTurn: (chatId, startedAt, listener) => live.subscribe(chatId, sessionId, startedAt, listener),
       features,
-      sourceFor: (chatId): DetailSource => {
-        let detail = details.get(chatId)
-        if (detail === undefined) {
-          detail = new ChatDetailSource(scope.connection.rpc, chatId)
-          details.set(chatId, detail)
-        }
-        return detail
-      },
+      sourceFor: detailSourceFor,
       close: chatId => source.close(chatId, sessionId),
       purge: (chatId, remote) => source.purge(chatId, sessionId, remote),
     })
@@ -264,6 +266,13 @@ export function apply(ctx: Context): void {
       backendStatus,
       onSaved: path => { if (path === 'workflow' || path === 'roles') void features.refresh() },
     }))
+    // D65-A: full-width cross-session read-only ACP monitor (`sidebar.panellist` + `main`).
+    scope.effect(() => registerMainMonitor(scope, {
+      source,
+      features,
+      sourceFor: detailSourceFor,
+      followTurn: (chatId, ownerSessionId, startedAt, listener) => live.subscribe(chatId, ownerSessionId, startedAt, listener),
+    }), 'dsh-acp-resume.main-monitor')
     // D63: dispatch cards in the conversation; only with the right sidebar, whose detail tab they open.
     scope.inject(['sidebarRight'], (viewScope) => {
       viewScope.effect(() => viewScope.locale.register(TOOL_VIEW_LOCALE, toolViewCopy), 'dsh-acp-resume.tool-view-copy')

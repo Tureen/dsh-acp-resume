@@ -471,19 +471,28 @@ function EarlierHistory({ items, unloaded, footer, renderItem, open, toggle, now
   </section>
 }
 
-interface ViewProps {
+export interface ChatDetailBodyProps {
   readonly tabSignal?: AbortSignal
   readonly tabVisible: boolean
   readonly follow?: FollowTurn
   readonly chatId: string
   readonly source: DetailSource
-  readonly close: (chatId: string) => Promise<void>
-  readonly purge: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
-  readonly closeTab: () => void
+  /** Omit all write controls (`StopTurnButton`, `ActionsMenu`, confirmation modal) for read-only hosts like `main` (D44/D65). */
+  readonly readOnly?: boolean
+  /** Optional header action rendered beside the title (e.g. "Back to session" in `MainMonitor`). */
+  readonly headerAction?: ReactNode
+  readonly close?: (chatId: string) => Promise<void>
+  readonly purge?: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
+  readonly closeTab?: () => void
   readonly t: PanelTranslate
 }
 
-function ChatDetailView({ chatId, source, close, purge, closeTab, follow, tabSignal, tabVisible, t }: ViewProps): ReactNode {
+/**
+ * Shared chat detail body (D18/D58/D65): used by the right-sidebar detail tab
+ * (with write actions) and the `main` full-width monitor (`readOnly: true`,
+ * zero write controls).
+ */
+export function ChatDetailBody({ chatId, source, readOnly = false, headerAction, close, purge, closeTab, follow, tabSignal, tabVisible, t }: ChatDetailBodyProps): ReactNode {
   const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot)
   const scrollRef = useRef<HTMLDivElement>(null)
   // One open turn at a time.
@@ -543,7 +552,7 @@ function ChatDetailView({ chatId, source, close, purge, closeTab, follow, tabSig
           <div style={styles.centered}>
             <p style={styles.subheading}>{t('goneTitle')}</p>
             <p style={styles.notice}>{t('goneBody')}</p>
-            <Button size="sm" variant="outline" onClick={closeTab}>{t('closeTab')}</Button>
+            {closeTab !== undefined && <Button size="sm" variant="outline" onClick={closeTab}>{t('closeTab')}</Button>}
           </div>
         </div>
       </section>
@@ -592,17 +601,20 @@ function ChatDetailView({ chatId, source, close, purge, closeTab, follow, tabSig
             <h2 style={styles.heading} title={identityHint(t, chat, chatId)}>{chatName(chat, chatId)}</h2>
           </div>
           <div style={styles.headerActions}>
-            {inFlightSince !== undefined && chat?.active === true ? (
+            {headerAction}
+            {!readOnly && close !== undefined && inFlightSince !== undefined && chat?.active === true ? (
               <StopTurnButton key={inFlightSince} disabled={pending} onStop={() => { run(close) }} t={t} />
             ) : null}
-            <ActionsMenu t={t} disabled={pending || chat === undefined} canRelease={chat?.active === true} inFlight={inFlightSince !== undefined}
-              onRelease={() => {
-                // Releasing cancels an in-flight turn: ask first. An idle chat releases at once.
-                if (inFlightSince === undefined) run(close)
-                else setConfirming('release')
-              }}
-              onDelete={() => { setConfirming('delete') }}
-              canDeleteRemote={chat?.remoteDelete === 'supported'} onDeleteRemote={() => { setConfirming('delete-remote') }} />
+            {!readOnly && close !== undefined && purge !== undefined ? (
+              <ActionsMenu t={t} disabled={pending || chat === undefined} canRelease={chat?.active === true} inFlight={inFlightSince !== undefined}
+                onRelease={() => {
+                  // Releasing cancels an in-flight turn: ask first. An idle chat releases at once.
+                  if (inFlightSince === undefined) run(close)
+                  else setConfirming('release')
+                }}
+                onDelete={() => { setConfirming('delete') }}
+                canDeleteRemote={chat?.remoteDelete === 'supported'} onDeleteRemote={() => { setConfirming('delete-remote') }} />
+            ) : null}
           </div>
         </div>
         {chat === undefined
@@ -664,21 +676,23 @@ function ChatDetailView({ chatId, source, close, purge, closeTab, follow, tabSig
           </Pill>
         )}
       </div>
-      <Modal open={confirming !== undefined} onClose={() => { setConfirming(undefined) }} closeLabel={t('dismiss')}
-        title={t(confirming === 'release' ? 'stopTurnConfirmTitle' : confirming === 'delete-remote' ? 'remoteDeleteTitle' : 'confirmTitle', { chatId: short, backend: chat?.backendDisplay ?? chat?.backend ?? '' })}
-        description={t(confirming === 'release' ? 'releaseConfirmBody' : confirming === 'delete-remote' ? 'remoteDeleteBody' : 'confirmBody', { backend: chat?.backendDisplay ?? chat?.backend ?? '' })}
-        footer={(
-          <>
-            <Button variant="outline" data-modal-autofocus onClick={() => { setConfirming(undefined) }}>{t('cancel')}</Button>
-            <Button variant="primary" onClick={() => {
-              const kind = confirming
-              setConfirming(undefined)
-              if (kind === 'release') run(close)
-              else if (kind === 'delete-remote') run(async id => { await purge(id, true) }, closeTab)
-              else run(async id => { await purge(id) }, closeTab)
-            }}>{t(confirming === 'release' ? 'stopTurn' : confirming === 'delete-remote' ? 'remoteDeleteMenu' : 'delete')}</Button>
-          </>
-        )} />
+      {!readOnly && close !== undefined && purge !== undefined && (
+        <Modal open={confirming !== undefined} onClose={() => { setConfirming(undefined) }} closeLabel={t('dismiss')}
+          title={t(confirming === 'release' ? 'stopTurnConfirmTitle' : confirming === 'delete-remote' ? 'remoteDeleteTitle' : 'confirmTitle', { chatId: short, backend: chat?.backendDisplay ?? chat?.backend ?? '' })}
+          description={t(confirming === 'release' ? 'releaseConfirmBody' : confirming === 'delete-remote' ? 'remoteDeleteBody' : 'confirmBody', { backend: chat?.backendDisplay ?? chat?.backend ?? '' })}
+          footer={(
+            <>
+              <Button variant="outline" data-modal-autofocus onClick={() => { setConfirming(undefined) }}>{t('cancel')}</Button>
+              <Button variant="primary" onClick={() => {
+                const kind = confirming
+                setConfirming(undefined)
+                if (kind === 'release') run(close)
+                else if (kind === 'delete-remote') run(async id => { await purge(id, true) }, closeTab)
+                else run(async id => { await purge(id) }, closeTab)
+              }}>{t(confirming === 'release' ? 'stopTurn' : confirming === 'delete-remote' ? 'remoteDeleteMenu' : 'delete')}</Button>
+            </>
+          )} />
+      )}
     </section>
   )
 }
@@ -696,7 +710,7 @@ export function ChatDetail({ useTabInfo, features, sourceFor, close, purge, foll
   }
   const tabVisible = tab.visible !== false
   return <PanelFeatureGate source={features} t={t}>{() =>
-    <ChatDetailView key={chatId} chatId={chatId} source={sourceFor(chatId)} tabSignal={tab.signal} tabVisible={tabVisible} follow={tabVisible ? followTurn : undefined} close={close} purge={purge}
+    <ChatDetailBody key={chatId} chatId={chatId} source={sourceFor(chatId)} tabSignal={tab.signal} tabVisible={tabVisible} follow={tabVisible ? followTurn : undefined} close={close} purge={purge}
       closeTab={() => { tab.actions.close() }} t={t} />
   }</PanelFeatureGate>
 }
