@@ -43,7 +43,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { BackendReport } from './backend-status.js'
 import { LiveBuffer, type LiveSubscription } from './live-buffer.js'
 import { TurnTimeline, type TurnEvent } from './turn-events.js'
@@ -340,6 +340,19 @@ export interface RoleCallContext {
   readonly ownerSessionId: string
   /** The calling session's working directory: start of the `.agents/acp-team.yml` search. */
   readonly workspaceDir: string
+}
+
+/** Per-call options of a role send or start (D63 / D64). */
+export interface RoleSendOptions {
+  /** Id for the chat if this call provisions the role (D63); ignored when the role already has one. */
+  readonly newChatId?: string
+  /**
+   * Absolute working directory for the role's chat if this call provisions it
+   * (D64), instead of the blueprint's `cwd`. A role already bound to a chat
+   * accepts the same directory (compared after `path.resolve`) and refuses
+   * another one: the chat's cwd is fixed and moving it means a new session.
+   */
+  readonly cwd?: string
 }
 
 /** A send addressed by role: the pool result plus the role and whether this call provisioned it. */
@@ -1414,10 +1427,11 @@ export class AcpSessionPool {
    * an instantiated role checks its chat; an uninstantiated one checks that it is
    * not being provisioned and that the active team defines it on a configured backend.
    */
-  assertRoleSendable(role: string, context: RoleCallContext): void {
+  assertRoleSendable(role: string, context: RoleCallContext, cwd?: string): void {
     this.assertLive()
     const resolved = this.resolveRoleTarget(role, context)
     if (this.provisioning.has(roleKey(role, context.ownerSessionId, resolved.teamId))) throw roleInFlight(role, true)
+    this.roleCwd(role, resolved.chatId, cwd)
     if (resolved.chatId !== undefined) this.assertSendable(resolved.chatId)
     else this.blueprintFor(role, context, resolved.workspace)
   }
@@ -1429,15 +1443,17 @@ export class AcpSessionPool {
    * start, seeding turn, roster entry — then the message is sent. The
    * instantiated path claims the chat before the first await, as {@link send}
    * does; provisioning is single-flight per `(session, team, role)`.
-   * @param newChatId - id for the chat if this send provisions the role (D63); ignored when the role already has one.
+   * @param options - the new chat's id (D63) and working directory (D64), used only when this send provisions the role;
+   *   a `cwd` that differs from an already bound chat's rejects before anything is sent.
    */
-  async sendByRole(role: string, message: string, context: RoleCallContext, signal?: AbortSignal, hooks: PoolSendHooks = {}, newChatId?: string): Promise<RoleSendResult> {
+  async sendByRole(role: string, message: string, context: RoleCallContext, signal?: AbortSignal, hooks: PoolSendHooks = {}, options: RoleSendOptions = {}): Promise<RoleSendResult> {
     this.assertLive()
     const resolved = this.resolveRoleTarget(role, context)
     if (this.provisioning.has(roleKey(role, context.ownerSessionId, resolved.teamId))) throw roleInFlight(role, true)
+    const cwd = this.roleCwd(role, resolved.chatId, options.cwd)
     if (resolved.chatId !== undefined) return { ...await this.send(resolved.chatId, message, signal, hooks), role, provisioned: false }
     // The seeding turn gets the same confirmation bridge as the message: under `permission: ask` it may ask too.
-    const chat = await this.provision(role, context, signal, hooks.permissionResolver, resolved.workspace, newChatId)
+    const chat = await this.provision(role, context, signal, hooks.permissionResolver, resolved.workspace, { ...options, ...(cwd === undefined ? {} : { cwd }) })
     if (chat.fallbackNotice !== undefined && hooks.onBackendFallback !== undefined) {
       try { hooks.onBackendFallback(chat.fallbackNotice) } catch { /* an observer cannot break the send */ }
     }
@@ -1455,12 +1471,35 @@ export class AcpSessionPool {
     return chatId === undefined ? { teamId } : { teamId, chatId }
   }
 
-  /** The role's chat for this session's active team, provisioning it from the blueprint when it has none. */
-  async startForRole(role: string, context: RoleCallContext, signal?: AbortSignal, permissionResolver?: PermissionRequestResolver): Promise<PooledChatInfo> {
+  /**
+   * The role's chat for this session's active team, provisioning it from the blueprint when it has none.
+   * @param cwd - working directory for a chat this call provisions (D64); refused when the role is bound elsewhere.
+   */
+  async startForRole(role: string, context: RoleCallContext, signal?: AbortSignal, permissionResolver?: PermissionRequestResolver, cwd?: string): Promise<PooledChatInfo> {
     this.assertLive()
     const resolved = this.resolveRoleTarget(role, context)
+    const wanted = this.roleCwd(role, resolved.chatId, cwd)
     if (resolved.chatId !== undefined) return this.chatInfo(resolved.chatId) as PooledChatInfo
-    return this.provision(role, context, signal, permissionResolver, resolved.workspace)
+    return this.provision(role, context, signal, permissionResolver, resolved.workspace, wanted === undefined ? {} : { cwd: wanted })
+  }
+
+  /**
+   * D64: the working directory a role call asked for, normalized with
+   * `path.resolve` (so `/a/` equals `/a`), or undefined when it asked for none.
+   * For a role bound to a chat the directory must equal that chat's; for an
+   * unbound role it must be an accessible absolute directory, checked here so
+   * a background send refuses it as a tool error before its job starts.
+   */
+  private roleCwd(role: string, boundChatId: string | undefined, cwd: string | undefined): string | undefined {
+    if (cwd === undefined) return undefined
+    if (!isAbsolute(cwd)) throw new Error(`acp-resume: cwd for role ${role} must be an absolute path: ${cwd}`)
+    const wanted = resolve(cwd)
+    if (boundChatId === undefined) return assertUsableCwd('acp-resume', `cwd for role ${role}`, wanted)
+    const bound = this.registry.get(boundChatId)?.cwd
+    if (bound !== undefined && resolve(bound) !== wanted) {
+      throw new Error(`acp-resume: role ${role} is already bound to a chat at ${bound}; to work in ${wanted} release it first or use another role name`)
+    }
+    return wanted
   }
 
   /**
@@ -1515,12 +1554,14 @@ export class AcpSessionPool {
     signal: AbortSignal | undefined,
     permissionResolver: PermissionRequestResolver | undefined,
     preloaded?: WorkspaceTeamsRead,
-    chatId?: string,
+    options: RoleSendOptions = {},
   ): Promise<PooledChatInfo> {
     const { blueprint, roles, teamId, teamName } = this.roleAndTeam(role, context, preloaded)
     const key = roleKey(role, context.ownerSessionId, teamId)
     if (this.provisioning.has(key)) throw roleInFlight(role)
-    const pending = this.provisionFromBlueprint(blueprint, roles, context.ownerSessionId, teamId, teamName, signal, permissionResolver, chatId)
+    // D64: a call-time cwd replaces the blueprint's for this chat; the registry records it, so reconnects reuse it.
+    const target = options.cwd === undefined ? blueprint : { ...blueprint, cwd: options.cwd }
+    const pending = this.provisionFromBlueprint(target, roles, context.ownerSessionId, teamId, teamName, signal, permissionResolver, options.newChatId)
     this.provisioning.set(key, pending)
     try {
       return await pending

@@ -24,7 +24,7 @@ import type { JobHandle, JobOutcome, JobRegistry } from '@deepseek-ai/dsh-jobs'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { AcpSteerUnsupportedError } from './connection.js'
 import { QUOTA_TOOL_GUIDANCE, UPSTREAM_TOOL_GUIDANCE } from './failure-class.js'
-import { freshSessionNotice, type AcpSessionPool, type PoolSendHooks, type PoolSendResult, type PooledChatInfo, type RoleCallContext } from './pool.js'
+import { freshSessionNotice, type AcpSessionPool, type PoolSendHooks, type PoolSendResult, type PooledChatInfo, type RoleCallContext, type RoleSendOptions } from './pool.js'
 import type { PermissionRequestResolver } from './permission-request.js'
 import { bindParams, runWorkflow, type WorkflowObserver, type WorkflowResult } from './workflow-engine.js'
 import { WorkflowRecorder, type RunStopReason } from './workflow-record.js'
@@ -286,6 +286,12 @@ function sendParameters(toolPrefix: string, roles: RoleSupport | undefined) {
     chatId: { type: 'string', description: `The chatId returned by ${toolPrefix}start; omit when passing role.` },
     role: roleParameter(toolPrefix),
     message,
+    cwd: {
+      type: 'string',
+      description: 'With role only: absolute working directory for the role\'s chat when this send creates it, instead of the role\'s configured cwd. '
+        + `Once the role has a chat, the same path is accepted and a different path fails; release the role with ${toolPrefix}close first to move it. `
+        + `Not for chatId sends: a chat's working directory is fixed when it starts (pass cwd to ${toolPrefix}start instead).`,
+    },
   } as const
 }
 
@@ -297,6 +303,7 @@ type SendParameters = {
   readonly chatId: { readonly type: 'string'; readonly description: string }
   readonly role: { readonly type: 'string'; readonly description: string }
   readonly message: { readonly type: 'string'; readonly required: true; readonly description: string }
+  readonly cwd: { readonly type: 'string'; readonly description: string }
 }
 
 /** Steer parameters; with roles, `chatId` becomes optional and `role` is added (exactly one of them per call). */
@@ -355,6 +362,7 @@ type CloseParameters = {
 }
 
 const ROLE_SEND_NOTE = ' Address a workspace role with role instead of chatId: the first reference sets up its chat, later ones reuse it.'
+  + ' To set that chat up in a specific workspace directory, pass cwd with the first reference.'
 
 /** The dispatch card's data (D63), persisted with the tool result as `presentationMeta`; the model never sees it. */
 export interface DispatchCardMeta {
@@ -363,6 +371,8 @@ export interface DispatchCardMeta {
   readonly role?: string
   /** Display name of the role's team, set only outside the workspace's default team. */
   readonly team?: string
+  /** The working directory a role send asked for (D64), as passed. */
+  readonly cwd?: string
   readonly jobId?: string
 }
 
@@ -400,10 +410,12 @@ const SEND_OUTPUT = {
   presentationMeta: (args: unknown, value: { chatId?: string; role?: string; team?: string; jobId?: string }) => {
     const chatId = value.chatId ?? stringArg(args, 'chatId')
     const role = value.role ?? stringArg(args, 'role')
+    const cwd = role === undefined ? undefined : stringArg(args, 'cwd')
     const meta: DispatchCardMeta = {
       ...(chatId === undefined ? {} : { chatId }),
       ...(role === undefined ? {} : { role }),
       ...(value.team === undefined ? {} : { team: value.team }),
+      ...(cwd === undefined ? {} : { cwd }),
       ...(value.jobId === undefined ? {} : { jobId: value.jobId }),
     }
     return { ...meta }
@@ -459,12 +471,24 @@ export function chatSendTool(
   const name = `${toolPrefix}send`
   const parameters = sendParameters(toolPrefix, roles) as unknown as SendParameters
   const roleNote = roles === undefined ? '' : ROLE_SEND_NOTE
-  const preflight = (target: Target): void => {
-    if (target.kind === 'role') pool.assertRoleSendable(target.role, target.context)
+  /**
+   * D64: the requested working directory of a role send. A chat's cwd is fixed
+   * when it starts, so a chatId send that names one is refused rather than
+   * silently ignored.
+   */
+  const cwdOf = (args: unknown, target: Target): string | undefined => {
+    const cwd = stringArg(args, 'cwd')
+    if (cwd !== undefined && target.kind === 'chat') {
+      throw new Error(`cwd applies only to a role send (it sets where the role's chat is created); chat ${target.chatId} keeps the working directory it started in. For another directory start a new chat with ${toolPrefix}start`)
+    }
+    return cwd
+  }
+  const preflight = (target: Target, cwd: string | undefined): void => {
+    if (target.kind === 'role') pool.assertRoleSendable(target.role, target.context, cwd)
     else if (!pool.knows(target.chatId)) throw unknownChatError(toolPrefix, target.chatId)
   }
-  const sendTo = (target: Target, message: string, signal: AbortSignal, hooks: PoolSendHooks, newChatId?: string): Promise<PoolSendResult> =>
-    target.kind === 'role' ? pool.sendByRole(target.role, message, target.context, signal, hooks, newChatId) : pool.send(target.chatId, message, signal, hooks)
+  const sendTo = (target: Target, message: string, signal: AbortSignal, hooks: PoolSendHooks, options: RoleSendOptions = {}): Promise<PoolSendResult> =>
+    target.kind === 'role' ? pool.sendByRole(target.role, message, target.context, signal, hooks, options) : pool.send(target.chatId, message, signal, hooks)
   /** Where a role send goes (team, and its chat unless the send sets it up), resolved as the send itself resolves it. */
   const routeOf = (target: Target): { readonly team?: string; readonly chatId?: string } => {
     if (target.kind !== 'role') return {}
@@ -487,12 +511,13 @@ export function chatSendTool(
       async execute(args, exec) {
         exec.signal.throwIfAborted()
         const target = targetOf(args, exec.agent, roles)
-        preflight(target)
+        const cwd = cwdOf(args, target)
+        preflight(target, cwd)
         const permissionResolver = permissionResolverFor?.(exec.agent)
         const { team } = routeOf(target)
         const result = await sendTo(target, args.message, exec.signal, {
           ...(permissionResolver === undefined ? {} : { permissionResolver }),
-        })
+        }, cwd === undefined ? {} : { cwd })
         if (result.stopReason !== 'completed') throw failedTurnError(result)
         const body = result.output.trim() === '' ? EMPTY_OUTPUT : result.output
         const fallback = 'fallbackNotice' in result && typeof result.fallbackNotice === 'string' ? `[${result.fallbackNotice}]\n` : ''
@@ -522,7 +547,8 @@ export function chatSendTool(
       const { message } = args
       const target = targetOf(args, exec.agent, roles)
       const permissionResolver = permissionResolverFor?.(exec.agent)
-      preflight(target)
+      const cwd = cwdOf(args, target)
+      preflight(target, cwd)
       if (target.kind === 'chat') pool.assertSendable(target.chatId)
       const { team, chatId: roleChat } = routeOf(target)
       // D63: the card needs the chat before the job runs; a role not set up yet gets its chat's id now.
@@ -540,7 +566,10 @@ export function chatSendTool(
         // its first await, so the preflight above and the claim leave no gap
         // for a parallel send on the same chat or role.
         run: job => ({
-          done: runTurnAsJob(hooks => sendTo(target, message, controller.signal, hooks, newChatId), controller.signal, job, permissionResolver),
+          done: runTurnAsJob(hooks => sendTo(target, message, controller.signal, hooks, {
+            ...(newChatId === undefined ? {} : { newChatId }),
+            ...(cwd === undefined ? {} : { cwd }),
+          }), controller.signal, job, permissionResolver),
           cancel: (reason) => { controller.abort(new Error(reason ?? 'acp-resume: chat job killed')) },
         }),
       })

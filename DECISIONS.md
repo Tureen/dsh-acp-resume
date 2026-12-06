@@ -969,6 +969,8 @@ Dispatcher 的调度身份仍由 bundle 中的 persona 提供。角色间如何�
 
 修订（2026-11-26）：D45 支持从侧栏保存规则，空白覆盖仍拒绝。
 
+修订（2026-12-05，D64）：目标目录规则在「显式传给启动工具」之后补一句：派给团队角色时把同一路径作为发送工具的 `cwd` 传，只在角色首次建会话时生效，已在别处工作的角色要先释放。
+
 ## D39 ACP Resume Docs 随包使用文档（2026-11-26，0.6.0）
 
 - 安装包的 `skills/acp-resume-docs/` 包含中文 SKILL.md、七份按任务读取的参考页与一份 profile 模板。使用说明是按需读取的内容，沿用宿主已有的 skill 工具，不新增操作端点或子代理。文件存在与否不受 Dispatcher 配置控制。
@@ -1537,3 +1539,21 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 `tests/dispatch-card.spec.ts` 4 例(真池 + 真 jobs-local + 真 agent 注册表)、`tests/tool-view.spec.tsx` 8 例(jsdom,含加载真实客户端入口)。`stop.spec` / `workflow.spec` 各一处按 role 发送的回执断言补 `chatId` / `role`。变异:去掉 send 的 `presentationMeta`、首次派工不预分配 chatId、卡片多一个按钮、入口不注册、标签不加团队名、默认团队也加前缀——各自变红,还原变绿。
 
 B / D 由 agy 实施,细节见其补充。
+
+## D64 按角色派工时在调用时指定工作区(2026-12-05,1.1.1)
+
+需求(武智辉,2026-12-05):「我懒得添加各种目录,实际干活都是在各种工作区目录,一个任务一个工作区大目录。如果角色不能在使用的时候指定工作区,那就太不灵活了」。2026-11-26 他提过同一方向,当时只在 Dispatcher 提示词里要求「显式传 cwd 给 start 工具」(D37 修订);但按 role 的 send 没有 cwd 参数,模型想传也没地方传。D64 补上这一半。
+
+决策:
+- **`<prefix>send` 加可选 `cwd`**(roles 开启时才在 schema 里)。语义:① 传了、角色在本会话(当前团队)还没有会话 → 用它建会话,替代蓝图的 `cwd`;注册表记录的就是它,之后释放再重连都用它。② 传了、角色已绑定且目录不同 → 报错 `acp-resume: role <role> is already bound to a chat at <旧>; to work in <新> release it first or use another role name`,什么都不发、绑定和注册表不动。理由:角色的会话带着远端 session 与历史,换目录等于换项目,不该悄悄发生。③ 传了、目录相同 → 正常。④ 没传 → 与之前一致(蓝图 `cwd`,默认工作区根)。
+- **比较前 `path.resolve` 归一化**:`/a/`、`/a/.` 与 `/a` 视为同一目录;不解析符号链接(不调 `realpath`),也不做大小写折叠。传入相对路径报 `must be an absolute path`;还没绑定时目录不存在或进不去,报 `is not an accessible directory`。这些检查也在 `assertRoleSendable` 里做,所以后台 send 会在建 job 之前就作为工具错误返回,不会留下一个失败的 job。
+- **按 chatId 发送带 `cwd` → 工具错误**(roles 开关两种情况都是),不静默忽略:会话的工作目录在建立时就固定了(池语义),要换目录请用 `<prefix>start` 新建会话。rc.5 的工具参数校验不拒绝多余的键,所以这条由工具自己检查。
+- **池接口**:`sendByRole` 第 6 个参数从 D63 的 `newChatId` 改为 `RoleSendOptions { newChatId?, cwd? }`;`assertRoleSendable(role, context, cwd?)`、`startForRole(…, cwd?)` 同样加上,`provision` 用覆盖后的蓝图建会话。`RoleCallContext` 不变,注册表结构不变(`cwd` 字段原来就有,只是来源变了)。
+- **派工卡数据**:send 的 `presentationMeta` 在按 role 发送且传了 cwd 时带上 `cwd`(原样);界面暂不显示。
+- **提示**:send 工具对 `role` 的说明补一句「首次派给角色时可传 cwd」;Dispatcher 默认目录规则(D37)补一句「派给团队角色时,把同一路径作为 send 的 cwd 传;只在角色首次建会话时生效,已在别处工作的角色要先释放」,随之更新 `tests/fixtures/dispatcher-preset-46978eb.json` 里的金样 prefix。D36 的团队转述段讲的是角色之间转述结果,与目录无关,不改。
+
+边界:
+- `acp_workflow` 不带 cwd:模板里的角色派工仍用蓝图 `cwd`,已绑定的角色仍用原会话的目录。模板参数 `{param}` 只填进提示词,不会变成目录。若要支持,需要另外给 `acp_workflow` 加参数,本条未做。
+- 角色仍要在工作区团队文件里定义;cwd 只决定这个角色的会话在哪个目录里干活,不决定去哪里找团队文件(仍按调用会话的工作目录向上找)。
+
+测试:`tests/role-cwd.spec.ts` 6 例(真池 + mock 回显进程 cwd 与会话 cwd;含 `startForRole`、后台 send 与真 jobs-local)。变异:去掉覆盖 → 第 1 例红;不同目录不报错、静默沿用旧会话 → 第 2 例红;不归一化(直接比字符串) → 第 2 例在尾部斜杠处误报红。

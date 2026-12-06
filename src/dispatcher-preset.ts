@@ -51,7 +51,7 @@ const synthesis = `When synthesizing results:
 function targetDirectoryRule(askUser: boolean): string {
   const choose = askUser ? 'ask the user to choose' : 'ask in the conversation which one to use'
   const clarify = askUser ? 'ask the user' : 'ask in the conversation'
-  return `Before starting an ACP chat, identify the project, repository, or worktree the task targets. Pass its absolute path explicitly through the start tool's working-directory parameter. Use the dispatcher's own working directory only when the request or earlier conversation clearly identifies it as the target.
+  return `Before starting an ACP chat, identify the project, repository, or worktree the task targets. Pass its absolute path explicitly through the start tool's working-directory parameter. When the work goes to a team role, pass that path as the send tool's cwd instead; it takes effect when the role's chat is first created, and a role already working in another directory must be released before it can move. Use the dispatcher's own working directory only when the request or earlier conversation clearly identifies it as the target.
 When the target is unambiguous, proceed without asking. If several directories are plausible, list them and ${choose}. If no target can be identified, ${clarify} which project or directory the task is for before starting the chat.`
 }
 
