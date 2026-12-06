@@ -199,10 +199,12 @@ const commands = {
     // The release workflow tags the pushed sha itself on green CI (see AGENTS.md). A tag that
     // already points at HEAD is therefore the normal path on a re-run, not an error; one that
     // points elsewhere is a real conflict.
-    const existing = git('tag', '-l', `v${version}`) === '' ? '' : git('rev-parse', '--short', `v${version}^{{commit}}`)
+    const existing = git('tag', '-l', `v${version}`) === '' ? '' : git('rev-parse', '--short', `v${version}^{commit}`)
     if (existing !== '' && existing !== sha.slice(0, 7)) fail(`tag v${version} already exists locally on ${existing}, not on HEAD`)
-    const remote = git('ls-remote', '--tags', 'origin', `v${version}`)
-    if (remote !== '' && !remote.startsWith(sha)) fail(`tag v${version} already exists on the remote on another commit`)
+    // `ls-remote --tags` lists the annotated tag object's sha, not the commit it points at;
+    // resolve the peeled form (`v1.2.0^{}`) to compare commits.
+    const remotePeeled = git('ls-remote', '--tags', 'origin', `v${version}^{{}}`).replace(/\t.*$/s, '').trim()
+    if (remotePeeled !== '' && remotePeeled !== sha) fail(`tag v${version} already exists on the remote on another commit`)
     if (existing !== '') { say(`  tag v${version} already on HEAD (pushed by the release workflow)`); return }
     const runs = (await githubJson(`/actions/runs?head_sha=${sha}&per_page=20`)).workflow_runs
     const ci = runs.find((row) => row.name === 'ci')
