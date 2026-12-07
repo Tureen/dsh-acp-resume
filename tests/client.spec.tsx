@@ -5270,3 +5270,61 @@ describe('1.3.1 focal turn continuity, DSH process fold & slim history', () => {
     expect(row1.textContent).not.toContain(zh.collapseFull)
   })
 })
+
+describe('1.3.3 PromptBrief font-size continuity & inline code alignment', () => {
+  it('① keeps PromptBrief on the exact same secondary font-size axis across collapsed and expanded states (never jumps to body variant)', () => {
+    const plain = '用 `launchctl kickstart -k gui/$UID/test` 验证 `--version` 是 `0.2.1`'
+    const structured = '核对版本并回报\n对象: `dsh-acp-resume`\n基线: `main`'
+
+    const collapsedPlain = render(<PromptBrief text={plain} open={false} collapsible onToggle={() => {}} mode="history" t={t} />)
+    const preview = collapsedPlain.container.querySelector('[data-question]') as HTMLElement
+    expect(preview.style.fontSize).toBe('var(--dsh-content-font-size-secondary, 13px)')
+    collapsedPlain.unmount()
+
+    const expandedPlain = render(<PromptBrief text={plain} open={true} collapsible onToggle={() => {}} mode="history" t={t} />)
+    const plainMd = expandedPlain.container.querySelector('[data-brief-body] [data-md]') as HTMLElement
+    expect(plainMd.getAttribute('data-md')).toBe('compact')
+    expect(expandedPlain.container.querySelector('[data-brief-body] [data-md="body"]')).toBeNull()
+    expandedPlain.unmount()
+
+    const collapsedStructured = render(<PromptBrief text={structured} open={false} collapsible onToggle={() => {}} mode="history" t={t} />)
+    const summaryWrap = collapsedStructured.container.querySelector('[data-question]') as HTMLElement
+    const lead = summaryWrap.querySelector('p') as HTMLElement
+    const summaryRow = summaryWrap.querySelector('dl > div') as HTMLElement
+    expect(lead.style.fontSize).toBe('var(--dsh-content-font-size-secondary, 13px)')
+    expect(summaryRow.style.fontSize).toBe('var(--dsh-content-font-size-secondary, 13px)')
+    collapsedStructured.unmount()
+
+    const expandedStructured = render(<PromptBrief text={structured} open={true} collapsible onToggle={() => {}} mode="history" t={t} />)
+    const fieldMds = [...expandedStructured.container.querySelectorAll('[data-brief-body] [data-md]')]
+    expect(fieldMds.length).toBeGreaterThanOrEqual(2)
+    expect(fieldMds.every(el => el.getAttribute('data-md') === 'compact')).toBe(true)
+    const fieldVal = expandedStructured.container.querySelector('[data-brief-field] dd') as HTMLElement
+    expect(fieldVal.style.fontSize).toBe('var(--dsh-content-font-size-secondary, 13px)')
+    expandedStructured.unmount()
+  })
+
+  it('② keeps expanded compact Markdown primary-colored and hardens inline-code pill stripping with display:inline and !important font-size', () => {
+    const { container } = render(
+      <div>
+        <MarkdownCompactStyle />
+        <div className={PROMPT_BRIEF_CLASS}>
+          <div className="acp-detail-md">
+            <p><code data-inline-code-hardened="">launchctl kickstart -k gui/$UID/svc</code></p>
+            <pre><code data-fenced-code-hardened="">echo ok</code></pre>
+          </div>
+        </div>
+      </div>,
+    )
+    const css = [...container.querySelectorAll('style')].map(s => s.textContent).join('\n')
+    expect(css).toContain(`.${PROMPT_BRIEF_CLASS} .acp-detail-md > * { color: var(--dsw-alias-label-primary); }`)
+    expect(css).toContain(`.${PROMPT_BRIEF_CLASS} .acp-detail-md :not(pre) > code`)
+    expect(css).toContain('display: inline !important')
+    expect(css).toContain('background-color: transparent !important')
+    expect(css).toContain('font-size: 0.94em !important')
+    const inlineCode = container.querySelector('[data-inline-code-hardened]') as HTMLElement
+    expect(window.getComputedStyle(inlineCode).display).toBe('inline')
+    const bg = window.getComputedStyle(inlineCode).backgroundColor
+    expect(bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)').toBe(true)
+  })
+})

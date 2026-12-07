@@ -273,6 +273,10 @@ function textLinesTrimmed(text: string, maxLines: number): string {
   return out.join('\n')
 }
 
+/** Shared secondary typography tokens so collapsed & expanded briefs stay on the exact same font-size axis (1.3.3). */
+const BRIEF_FONT_SIZE = 'var(--dsh-content-font-size-secondary, 13px)'
+const BRIEF_LINE_HEIGHT = 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))'
+
 const styles = {
   brief: {
     display: 'flex',
@@ -307,8 +311,8 @@ const styles = {
   },
   previewText: {
     margin: 0,
-    fontSize: 13,
-    lineHeight: 1.5,
+    fontSize: BRIEF_FONT_SIZE,
+    lineHeight: BRIEF_LINE_HEIGHT,
     color: 'var(--dsw-alias-label-primary)',
     whiteSpace: 'pre-line',
     overflowWrap: 'anywhere',
@@ -325,9 +329,9 @@ const styles = {
   },
   summaryLead: {
     margin: 0,
-    fontSize: 13,
+    fontSize: BRIEF_FONT_SIZE,
     fontWeight: 500,
-    lineHeight: 1.45,
+    lineHeight: BRIEF_LINE_HEIGHT,
     color: 'var(--dsw-alias-label-primary)',
     overflowWrap: 'anywhere',
   },
@@ -342,12 +346,13 @@ const styles = {
     display: 'flex',
     alignItems: 'baseline',
     gap: 6,
-    fontSize: 12,
-    lineHeight: 1.45,
+    fontSize: BRIEF_FONT_SIZE,
+    lineHeight: BRIEF_LINE_HEIGHT,
     minWidth: 0,
   },
   summaryKey: {
     flex: 'none',
+    fontSize: 12,
     fontWeight: 600,
     color: 'var(--dsw-alias-label-tertiary)',
   },
@@ -385,8 +390,8 @@ const styles = {
   fieldValue: {
     margin: 0,
     minWidth: 0,
-    fontSize: 13,
-    lineHeight: 1.55,
+    fontSize: BRIEF_FONT_SIZE,
+    lineHeight: BRIEF_LINE_HEIGHT,
     color: 'var(--dsw-alias-label-primary)',
     overflowWrap: 'anywhere',
   },
@@ -482,12 +487,12 @@ export function PromptBrief({
                 {section.items.map((field, fIdx) => (
                   <div key={`${field.key}-${fIdx}`} style={styles.fieldRow} data-brief-field={field.key}>
                     <dt style={styles.fieldKey}>{field.key}</dt>
-                    <dd style={styles.fieldValue}><DetailMarkdown text={field.value} t={t} /></dd>
+                    <dd style={styles.fieldValue}><DetailMarkdown text={field.value} variant="compact" t={t} /></dd>
                   </div>
                 ))}
               </dl>
             ) : (
-              <DetailMarkdown key={`md-${idx}`} text={section.text} t={t} />
+              <DetailMarkdown key={`md-${idx}`} text={section.text} variant="compact" t={t} />
             )
           ))}
           {longBrief && (

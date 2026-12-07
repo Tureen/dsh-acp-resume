@@ -272,10 +272,11 @@ const MARKDOWN_COMPACT_CSS = `
 .${MARKDOWN_COMPACT_CLASS} > :first-child { margin-top: 0; }
 .${MARKDOWN_COMPACT_CLASS} > :last-child { margin-bottom: 0; }
 .${MARKDOWN_COMPACT_CLASS} .md-code-block > :has(> [data-code-block-banner]) { position: static; z-index: auto; }
-.${PROMPT_BRIEF_CLASS} { font-size: var(--dsh-content-font-size-secondary, 13px); line-height: 1.6; color: var(--dsw-alias-label-primary); white-space: normal; }
+.${PROMPT_BRIEF_CLASS} { font-size: var(--dsh-content-font-size-secondary, 13px); line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px)); color: var(--dsw-alias-label-primary); white-space: normal; }
+.${PROMPT_BRIEF_CLASS} .${MARKDOWN_COMPACT_CLASS} > * { color: var(--dsw-alias-label-primary); }
 .${PROMPT_BRIEF_CLASS} .${MARKDOWN_COMPACT_CLASS} p, .${PROMPT_BRIEF_CLASS} .${MARKDOWN_COMPACT_CLASS} ul, .${PROMPT_BRIEF_CLASS} .${MARKDOWN_COMPACT_CLASS} ol { margin: 0.55em 0; }
 .${PROMPT_BRIEF_CLASS} .${MARKDOWN_COMPACT_CLASS} h1, .${PROMPT_BRIEF_CLASS} .${MARKDOWN_COMPACT_CLASS} h2, .${PROMPT_BRIEF_CLASS} .${MARKDOWN_COMPACT_CLASS} h3 { font-size: var(--dsh-content-font-size-secondary, 13px); font-weight: 600; margin: 0.75em 0 0.35em; }
-.${PROMPT_BRIEF_CLASS} :not(pre) > code { background: transparent !important; border: none !important; padding: 0 !important; border-radius: 0 !important; font-family: var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)); font-size: 0.92em; color: var(--dsw-alias-label-secondary); }
+.${PROMPT_BRIEF_CLASS} .${MARKDOWN_COMPACT_CLASS} :not(pre) > code, .${PROMPT_BRIEF_CLASS} :not(pre) > code { display: inline !important; background: transparent !important; background-color: transparent !important; border: none !important; padding: 0 !important; border-radius: 0 !important; box-decoration-break: clone; font-family: var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)); font-size: 0.94em !important; color: var(--dsw-alias-label-secondary); }
 [data-detail-offscreen] *, [data-detail-offscreen] *::before, [data-detail-offscreen] *::after { animation-play-state: paused !important; }
 [data-dot-still] * { animation: none !important; }
 `

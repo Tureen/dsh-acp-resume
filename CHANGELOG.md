@@ -2,6 +2,14 @@
 
 本文件记录每个版本对使用者可见的变化。格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),版本号遵循语义化版本。
 
+## [1.3.3] - 2026-12-07
+
+### 修了
+- **指令块收起与展开字号统一，不再点击「查看指令」后突然变大**：`PromptBrief` 收起摘要与展开正文统一走 DSH 次阶字号（`--dsh-content-font-size-secondary` / `calc(20px + var(--dsh-content-font-delta-secondary, 0px))`），展开态改传 `DetailMarkdown variant="compact"` 并恢复主色文本，消除此前展开落入 `MarkdownText` 默认正文阶（14px+）导致的字号跳变。
+- **指令块内行内代码排版与去药丸加固**：提高 `.acp-prompt-brief .acp-detail-md :not(pre) > code` 选择器权重，补齐 `display: inline !important`、`background-color: transparent !important`、`font-size: 0.94em !important` 与 `box-decoration-break: clone`，覆盖 DSH `MarkdownText` 的 `inline-flex` 芯片与 `0.875em/1em !important`，长命令自然行内折行且不再在灰底任务书卡片上叠一层药丸框（围栏代码块与助手正文回复不变）。
+
+[1.3.3]: https://github.com/Tureen/dsh-acp-resume/compare/v1.3.2...v1.3.3
+
 ## [1.3.2] - 2026-12-07
 
 ### 修了

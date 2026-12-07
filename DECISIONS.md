@@ -1690,3 +1690,15 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 2. **`bundle.config` 两段 `DisclosureRow` 默认收起**(`src/client/ProfileSettings.tsx`):用官方 `DisclosureRow`(零动画、展开时懒挂载)拆成「ACP 会话配置」与「Dispatcher 预设与提示词」两段,均默认收起;标题旁附实时一句话现状摘要(默认后端 + `roles`/`workflow` 状态;已开工具数 + 提示词规则状态),点哪段展开哪段,首屏完整保留 DSH 自带的组件/版本/来源信息。
 
 测试与变异:`tests/profile-settings.spec.tsx`(7 例)、`tests/client.spec.tsx`(232 例)、`tests/main-monitor.spec.tsx`(10 例)单次全量 249/249 通过;两组变异(回注 `plugins.item`、将主段默认展开 `useState(true)`)均 RED → 还原 GREEN。
+
+## D72 1.3.3 指令块展开字号一致与行内代码样式加固(2026-12-07,1.3.3)
+
+背景:
+1. 详情页 `PromptBrief` 收起态硬编码 `fontSize: 13`/`12`,展开态 `<DetailMarkdown>` 走默认 `variant="body"`,内层 `MarkdownText` 的 `._markdown { font: var(--dsw-font-markdown-base) }`(14px+ 正文阶)直接覆盖外层 `.acp-prompt-brief` 的 `--dsh-content-font-size-secondary`,导致点「查看指令」展开同一段文字时字号跳大;对照 DSH 主对话 `UserMessageBubble`(展开/收起字号恒定)与 `MarkdownText variant="compact"`(次阶 Markdown 专用变体)。
+2. 1.2.2 的 `.acp-prompt-brief :not(pre) > code` 权重 `(0,1,2)` 与 DSH `._markdown :not(pre) > code` / `._compact :not(pre) > code` 打平,且漏写 `display: inline !important`(保留了 DSH 的 `inline-flex` 硬块)与 `font-size` 的 `!important`(输给 DSH 的 `0.875em/1em !important`)。DSH 主对话用户消息为纯文本无药丸、助手正文保留 `MarkdownText` 淡灰底药丸;任务书卡片本身已是 `--dsw-alias-bg-layer-2` 灰底,指令内行内 code 应保持透明等宽自然折行,避免灰底叠灰底。
+
+决策(纯客户端、零宿主改动):
+1. **`PromptBrief` 收起/展开同轴次阶字号**(`src/client/prompt-brief.tsx` / `panel-chrome.tsx`):收起态 `previewText`/`summaryLead`/`summaryRow` 与展开态 `fieldValue` 统一绑定 `--dsh-content-font-size-secondary, 13px` 与 `calc(20px + var(--dsh-content-font-delta-secondary, 0px))`(`summaryKey`/`fieldKey` 均 12px);展开态两处 `<DetailMarkdown>` 显式传 `variant="compact"`,并用 `.acp-prompt-brief .acp-detail-md > * { color: var(--dsw-alias-label-primary); }` 恢复主色(抵消 `compact` 给思考块设的 `label-tertiary`)。
+2. **行内 code 去药丸规则加固**(`src/client/panel-chrome.tsx`):提升选择器为 `.acp-prompt-brief .acp-detail-md :not(pre) > code, .acp-prompt-brief :not(pre) > code`(权重 `(0,2,2)`),显式补齐 `display: inline !important`、`background-color: transparent !important`、`font-size: 0.94em !important` 与 `box-decoration-break: clone`,围栏 `<pre><code>` 与助手答复的 DSH 默认药丸保持不变。
+
+测试与变异:`tests/client.spec.tsx` +2(234 例),`tests/client.spec.tsx` + `tests/panel-chrome.spec.tsx` 单次全量 241/241 通过;两组变异(展开回退 `variant="body"`、移除 `display: inline !important`)均 RED → 还原 GREEN。
