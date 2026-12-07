@@ -1729,3 +1729,31 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
    - `ChatDetail` 新增 `TurnErrorRow`(静态 `data-dot-still` `StateDot` + 标题 + 原因 + 等宽错误码)与中止轮半截正文末尾 `11px` 灰标签「已停止」。
 
 测试与变异:新增 10 例(`client.spec.tsx` +9 至 248、`turn-status.spec.tsx` +1 至 10);五组定向变异(M1-1 关分组、M1-2 吞阶段回复、M2-1 PlanPanel 默认展开、M2-2 关失败输出置顶、M2-3 去已停止标签)全数 RED → 还原 GREEN;单次全量四套件 268/275(7 处均为三项机械问题:删空英文前缀键、修正 `main-monitor` mock 按钮选择器、D50 两组测试限定在 `[data-turn-head]` 内查 Tag,已全部修正并通过 `tsc`/`tsdown` 构建,按规矩未重跑)。
+
+## D75 `initialize` 携带 clientInfo,兼容校验 `Implementation` 的严格 agent(2026-12-07,待发版)
+
+背景:ACP 1.x 把 `InitializeRequest.clientInfo` 标为可选,本包因此从未发送。字节跳动 `@bytedance/doubao-cli` 2.39.2 会校验整个 ACP `Implementation` 对象,缺字段直接拒绝握手:
+
+```
+-32602 Invalid params: Product name is required. Provide a non-empty clientInfo.name in initialize.
+```
+
+真机探针(2026-12-07,doubao 2.39.2,逐条只改 `clientInfo`)确认要求是 **`Implementation` 的形状**而非「name 非空」这一句文案:
+
+| 发送的 clientInfo | 结果 |
+|---|---|
+| `{name}` | -32602 |
+| `{name, version: null}` / `{name, version: 1}` | -32602 |
+| `{name: " ", version: "1.0.0"}` | -32602 |
+| `{title, version}` | -32602 |
+| `{name, version: ""}` | 通过 |
+| `{name, version: "1.0.0"}` | 通过 |
+
+即 `name` 须为非空白字符串、`version` 须以字符串出现(空串可),与 ACP `Implementation` schema 把两者标为 required 一致。此前只能靠外部 stdio 中间层(shim)给 `initialize` 补字段才能接入豆包,多一层进程与维护面。
+
+决策:
+1. 新增 `src/client-info.ts`,导出 `ACP_CLIENT_INFO`(`Implementation` 类型,`name: 'dsh-acp-resume'`, `version` 取自本包 `package.json`,读取失败回落 `0.0.0` 以免读盘失败拖垮握手)。`connection.ts` 的三处 `initialize`(会话、probe、admin)一律带上它。
+2. `connection-codex.ts` 原本手写 `{name, version: '0.1.0'}`,改指向同一常量,消除版本号长期停滞的重复字面量。
+3. **`src/run.ts` 不动**,继续遵守 D11 逐字基线与其 release preflight 机械门(`scripts/release.mjs:143`)。one-shot provider 因此仍不带 `clientInfo`;豆包这类严格后端走持久会话(池路径 `connection.ts`)即可,而 one-shot 接入严格后端留待 D11 正式修订时再摘入。
+
+测试:`tests/mock-acp-server.ts` 增加 `MOCK_CLIENT_INFO_FILE`(记录收到的 clientInfo)与 `MOCK_REQUIRE_CLIENT_INFO`(按上表实现豆包式严格校验);`tests/connection.spec.ts` 新增 3 例——三处 initialize 都发 `name`+`version`、严格 agent 下能开会话、原始无 clientInfo 报文确实被 -32602 拒绝(红/绿对照)。变异验证:移除 `connection.ts` 的 `clientInfo` 后前两例 RED、第三例仍 GREEN。全量 999 通过 / 24 跳过(官方 checkout 缺席的 D8 用例)。真机:`doubao acp serve` 直连(无 shim)握手成功并完整跑通一轮 `stopReason: completed`;`agy acp` 1.5.25 同样通过。

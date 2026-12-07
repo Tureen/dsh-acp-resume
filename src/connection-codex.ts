@@ -31,6 +31,7 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { SubagentStopReason } from '@deepseek-ai/dsh-subagent'
 import type { SubprocessHandle, SubprocessOutcome } from '@deepseek-ai/dsh-subprocess'
+import { ACP_CLIENT_INFO } from './client-info.js'
 import {
   AcpConnectionError,
   AcpSteerUnsupportedError,
@@ -872,7 +873,7 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
   try {
     await Promise.race([
       (async (): Promise<void> => {
-        await request('initialize', { clientInfo: { name: 'dsh-acp-resume', version: '0.1.0' } })
+        await request('initialize', { clientInfo: ACP_CLIENT_INFO })
         notify('initialized')
         if (open.mode === 'usage' || open.mode === 'probe') {
           remoteThreadId = ''

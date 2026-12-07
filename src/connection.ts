@@ -39,6 +39,7 @@ import { acpStopReason, acpContentText, disposeAcpChild, type AcpRunSpec, type P
 import type { SessionChoices } from './chat-options.js'
 import { readSessionChoices, readAcpSettings } from './acp-reported-settings.js'
 import type { ReportedSettings } from './backend-status.js'
+import { ACP_CLIENT_INFO } from './client-info.js'
 import { COMMAND_NOT_FOUND_GUIDANCE, isCommandNotFound } from './command-not-found.js'
 import { classifyFailure, type FailureKind } from './failure-class.js'
 import { permissionWasAllowed, resolvePermissionRequest, type PermissionRequestResolver } from './permission-request.js'
@@ -939,6 +940,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
         const init = await agent.request(methods.agent.initialize, {
           protocolVersion: PROTOCOL_VERSION,
           clientCapabilities: ACP_CLIENT_CAPABILITIES,
+          clientInfo: ACP_CLIENT_INFO,
         })
         remoteDelete = readSessionManagement(init).delete ? 'supported' : undefined
         agentCapabilities = readAgentCapabilities(init)
@@ -1400,6 +1402,7 @@ export async function openAcpAdmin(spec: AcpSessionSpec, signal?: AbortSignal): 
     const init = await agent.request(methods.agent.initialize, {
       protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: ACP_CLIENT_CAPABILITIES,
+      clientInfo: ACP_CLIENT_INFO,
     })
     const capabilities = readSessionManagement(init)
     const agentCapabilities = readAgentCapabilities(init)

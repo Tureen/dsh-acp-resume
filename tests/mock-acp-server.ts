@@ -52,6 +52,13 @@
  *                        The mock keeps an in-memory session table: `new` registers
  *                        {cwd, prompts[]}, `load` reactivates a registered id,
  *                        and `prompt` appends the prompt text per session.
+ * - `MOCK_CLIENT_INFO_FILE` — if set, the path `initialize` writes the received
+ *                        `clientInfo` to (JSON, `null` when absent), so a test can
+ *                        assert what client identity the handshake announced.
+ * - `MOCK_REQUIRE_CLIENT_INFO` — if `1`, `initialize` refuses the handshake with
+ *                        `-32602` unless `clientInfo.name` is a non-blank string
+ *                        AND `clientInfo.version` is a string, reproducing the
+ *                        strictness of `@bytedance/doubao-cli` 2.39.2.
  * - `MOCK_NO_LOAD_CAPABILITY` — if `1`, `initialize` omits
  *                        `agentCapabilities.loadSession` (default advertises
  *                        `true`), so the client's load gate must refuse.
@@ -278,6 +285,22 @@ function makeAgent() {
       if (CRASH_ON_INITIALIZE || switchOn('MOCK_CRASH_ON_INITIALIZE_FILE')) process.exit(11)
       if (process.env.MOCK_CLIENT_CAPABILITIES_FILE !== undefined) {
         writeFileSync(process.env.MOCK_CLIENT_CAPABILITIES_FILE, JSON.stringify(params.clientCapabilities ?? null))
+      }
+      if (process.env.MOCK_CLIENT_INFO_FILE !== undefined) {
+        writeFileSync(process.env.MOCK_CLIENT_INFO_FILE, JSON.stringify(params.clientInfo ?? null))
+      }
+      // Doubao-like strictness: an agent that validates the ACP `Implementation`
+      // shape. Probed against `@bytedance/doubao-cli` 2.39.2 (2026-12-07): the
+      // name must be a non-blank string, the version must be present as a string
+      // (an empty version is accepted, a missing/null/non-string one is not).
+      if (process.env.MOCK_REQUIRE_CLIENT_INFO === '1') {
+        const info = params.clientInfo as Record<string, unknown> | null | undefined
+        const usable = typeof info === 'object' && info !== null
+          && typeof info['name'] === 'string' && info['name'].trim() !== ''
+          && typeof info['version'] === 'string'
+        if (!usable) {
+          throw RequestError.invalidParams({}, 'Invalid params: Product name is required. Provide a non-empty clientInfo.name in initialize.')
+        }
       }
       const extraCaps = process.env.MOCK_AGENT_CAPABILITIES === undefined
         ? {}
