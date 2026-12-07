@@ -106,6 +106,14 @@ const styles = {
   },
   processGroupContent: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 },
   toolBody: { display: 'flex', flexDirection: 'column', gap: 6, margin: '2px 0 6px 7px', padding: '4px 0 4px 12px', borderLeft: '2px solid var(--dsw-alias-border-l2)', minWidth: 0 },
+  // DSH ToolRow.module.css `.ioCard` / `.ioSection` (1.4.0): independent 150px scroll panes with hairline divider (zero sticky, D49).
+  ioCard: { display: 'flex', flexDirection: 'column', border: '0.5px solid var(--dsw-alias-border-l1)', borderRadius: 8, background: 'var(--dsw-alias-markdown-code-block, var(--dsw-alias-card-fill))', overflow: 'hidden', minWidth: 0 },
+  ioSection: { display: 'flex', flexDirection: 'column', gap: 4, padding: '8px 10px', maxHeight: 150, overflowY: 'auto', overscrollBehaviorY: 'auto', minWidth: 0 },
+  ioSectionError: { display: 'flex', flexDirection: 'column', gap: 4, padding: '8px 10px', maxHeight: 150, overflowY: 'auto', overscrollBehaviorY: 'auto', minWidth: 0, color: 'var(--dsw-alias-state-error-primary)' },
+  ioDivider: { flex: 'none', height: 0.5, background: 'var(--dsw-alias-border-l2)' },
+  summarySuffix: { flex: 'none', display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 8, whiteSpace: 'nowrap', fontSize: 'var(--dsh-content-font-size-secondary, 13px)', lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))' },
+  exitBadge: { flex: 'none', padding: '0 5px', borderRadius: 4, fontSize: 11, lineHeight: '18px', fontFamily: 'var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace))', color: 'var(--dsw-alias-state-error-primary)', background: 'var(--dsw-alias-interactive-bg-hover)' },
+  diffStat: { flex: 'none', fontFamily: 'var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace))', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)', color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' },
   section: { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 },
   label: { margin: 0, fontSize: 11, fontWeight: 600, color: 'var(--dsw-alias-label-tertiary)' },
   note: { margin: 0, fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' },
@@ -726,7 +734,41 @@ function thoughtDuration(block: Extract<ViewBlock, { kind: 'thought' }>, t: Pane
   return formatSettledDuration(t, endedAt - startedAt)
 }
 
-/** The expanded tool body: full command (if execute), input, output items, and the raw output when there are none. */
+/** Count added and removed lines across one diff hunk by trimming shared head/tail lines. */
+function countHunkLines(oldText: string | null, newText: string): { readonly added: number; readonly removed: number } {
+  const oldLines = oldText === null || oldText === '' ? [] : splitLines(oldText)
+  const newLines = newText === '' ? [] : splitLines(newText)
+  let head = 0
+  while (head < oldLines.length && head < newLines.length && oldLines[head] === newLines[head]) head += 1
+  let tail = 0
+  while (
+    tail < oldLines.length - head
+    && tail < newLines.length - head
+    && oldLines[oldLines.length - 1 - tail] === newLines[newLines.length - 1 - tail]
+  ) tail += 1
+  return {
+    added: newLines.length - head - tail,
+    removed: oldLines.length - head - tail,
+  }
+}
+
+/** Aggregate `+added / -removed` line totals across a tool call's diff content items (1.4.0). */
+export function toolDiffStats(block: ViewTool): { readonly added: number; readonly removed: number } | undefined {
+  if (block.content === undefined || block.content.length === 0) return undefined
+  let added = 0
+  let removed = 0
+  let found = false
+  for (const item of block.content) {
+    if (item.type !== 'diff') continue
+    found = true
+    const delta = countHunkLines(item.oldText, item.newText)
+    added += delta.added
+    removed += delta.removed
+  }
+  return found && (added > 0 || removed > 0) ? { added, removed } : undefined
+}
+
+/** The expanded tool body: full command (if execute), independent 150px IN/OUT card (error output first on failure), and structured content items. */
 const ToolBody = memo(function ToolBody({ block, command, showRawOutput, inFlight, t }: {
   readonly block: ViewTool
   readonly command: string
@@ -738,6 +780,21 @@ const ToolBody = memo(function ToolBody({ block, command, showRawOutput, inFligh
   const primitives = usePrimitiveLabels(t)
   const groups = useMemo(() => groupContent(block.content ?? []), [block.content])
   const firstDiff = groups.find(group => group.kind === 'diff')
+  const isFailed = block.status === 'failed'
+  const hasInput = block.rawInput !== undefined
+  const hasIoCard = hasInput || showRawOutput
+  const inputSection = hasInput ? (
+    <section style={styles.ioSection} data-tool-input="">
+      <p style={styles.label}>{t('turnToolInput')}</p>
+      <RawValue value={block.rawInput} labels={labels} t={t} />
+    </section>
+  ) : null
+  const outputSection = showRawOutput ? (
+    <section style={isFailed ? styles.ioSectionError : styles.ioSection} data-tool-output="" data-error={isFailed || undefined}>
+      <p style={styles.label}>{t('turnToolOutput')}</p>
+      <RawValue value={block.rawOutput} labels={labels} t={t} />
+    </section>
+  ) : null
   return (
     <div style={styles.toolBody} data-tool-body="">
       {keptPart(block.truncated) !== undefined && <p style={styles.note} data-tool-truncated="">{t('turnToolTruncated')}</p>}
@@ -747,11 +804,24 @@ const ToolBody = memo(function ToolBody({ block, command, showRawOutput, inFligh
           <CommandText text={command} label={t('turnCommandLabel')} />
         </section>
       )}
-      {block.rawInput !== undefined && (
-        <section style={styles.section} data-tool-input="">
-          <p style={styles.label}>{t('turnToolInput')}</p>
-          <RawValue value={block.rawInput} labels={labels} t={t} />
-        </section>
+      {hasIoCard && (
+        <div style={styles.ioCard} data-tool-io-card="">
+          {isFailed && outputSection !== null && inputSection !== null ? (
+            <>
+              {outputSection}
+              <div style={styles.ioDivider} data-tool-io-divider="" aria-hidden="true" />
+              {inputSection}
+            </>
+          ) : (
+            <>
+              {inputSection}
+              {inputSection !== null && outputSection !== null && (
+                <div style={styles.ioDivider} data-tool-io-divider="" aria-hidden="true" />
+              )}
+              {outputSection}
+            </>
+          )}
+        </div>
       )}
       {groups.map(group => group.kind === 'diff'
         ? (
@@ -768,12 +838,6 @@ const ToolBody = memo(function ToolBody({ block, command, showRawOutput, inFligh
           </div>
         )
         : <div key={group.index} data-tool-content={group.item.type}><ToolContentItem item={group.item} block={block} inFlight={inFlight} t={t} /></div>)}
-      {showRawOutput && (
-        <section style={styles.section} data-tool-output="">
-          <p style={styles.label}>{t('turnToolOutput')}</p>
-          <RawValue value={block.rawOutput} labels={labels} t={t} />
-        </section>
-      )}
     </div>
   )
 })
@@ -826,15 +890,34 @@ const ToolCard = memo(function ToolCard({ block, live, active, cwd, defaultOpen 
   const icon = useMemo(() => toolIcon(block.toolKind), [block.toolKind])
   const statusKey = status.key
   const statusTone = status.tone
+  const exitCode = terminalFacts(block, inFlight).exitCode
+  const showExitBadge = exitCode !== undefined && exitCode !== 0
+  const diffStat = useMemo(() => (!isFailed && !inFlight ? toolDiffStats(block) : undefined), [block, isFailed, inFlight])
+  const hasSuffix = showExitBadge || diffStat !== undefined
   const previewStyle = isFailed ? { ...styles.commandPreview, ...styles.errorPreview } : styles.commandPreview
   const collapsedContent = useMemo(() => (
-    !useCommandText && !showStatusTag && duration === undefined ? undefined : (
+    !useCommandText && !hasSuffix && !showStatusTag && duration === undefined ? undefined : (
       <>
         {useCommandText && (
           <>
             {ROW_SEP}
             <span style={previewStyle} title={command} data-command-preview="">{commandDisplay}</span>
           </>
+        )}
+        {hasSuffix && (
+          <span style={styles.summarySuffix} data-tool-suffix="">
+            {showExitBadge && (
+              <span style={styles.exitBadge} data-tool-exit-code={String(exitCode)}>
+                {t('turnTermExitCode', { code: exitCode })}
+              </span>
+            )}
+            {diffStat !== undefined && (
+              <span className="acp-diff-stat" style={styles.diffStat} data-tool-diff-stat="">
+                <span className="acp-diff-added">{`+${diffStat.added}`}</span>{' '}
+                <span className="acp-diff-removed">{`-${diffStat.removed}`}</span>
+              </span>
+            )}
+          </span>
         )}
         {(showStatusTag || duration !== undefined) && (
           <span style={styles.aside}>
@@ -844,9 +927,9 @@ const ToolCard = memo(function ToolCard({ block, live, active, cwd, defaultOpen 
         )}
       </>
     )
-  ), [useCommandText, command, commandDisplay, isFailed, showStatusTag, statusKey, statusTone, duration, t])
+  ), [useCommandText, command, commandDisplay, isFailed, hasSuffix, showExitBadge, exitCode, diffStat, showStatusTag, statusKey, statusTone, duration, t])
   return (
-    <div data-block="tool" data-tool-id={block.toolCallId} data-tool-status={block.status} data-open={shown || undefined}>
+    <div className="acp-tool-row" data-block="tool" data-tool-id={block.toolCallId} data-tool-status={block.status} data-open={shown || undefined}>
       <DisclosureRow
         icon={icon}
         title={rowTitle}
@@ -1115,9 +1198,8 @@ export function summarizeProcessGroup(
   if (labels.length === 1) return { activity: topActivity, title: labels[0]! }
   const lowerContinue = (label: string): string => label.charAt(0).toLowerCase() + label.slice(1)
   if (labels.length === 2) {
-    const prefix = t('turnGroupSharedPrefix')
-    const shared = prefix !== '' && labels[0]!.startsWith(prefix) && labels[1]!.startsWith(prefix)
-    const second = shared ? labels[1]!.slice(prefix.length) : lowerContinue(labels[1]!)
+    const shared = labels[0]!.startsWith('已') && labels[1]!.startsWith('已')
+    const second = shared ? labels[1]!.slice(1) : lowerContinue(labels[1]!)
     return { activity: topActivity, title: t('turnGroupJoinTwo', { first: labels[0]!, second }) }
   }
   const joined = [labels[0]!, ...labels.slice(1).map(lowerContinue)].join(t('turnGroupComma'))

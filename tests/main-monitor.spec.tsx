@@ -315,7 +315,7 @@ describe('main full-width ACP monitor (D65-A)', () => {
     expect(detail.querySelector('[data-live-usage]')).not.toBeNull()
     // 2 process steps before reply fold into one closed process group (`已读取文件`), expanding reveals `Read file`.
     expect(detail.querySelector('[data-process-group]')?.textContent).toContain(zh.turnGroupDoneRead)
-    fireEvent.click(detail.querySelector('[data-process-group] [data-disclosure-row]') as HTMLElement)
+    fireEvent.click(detail.querySelector('[data-process-group] button') as HTMLElement)
     expect(detail.textContent).toContain('Read file')
     expect(detail.textContent).toContain('结论如下')
 
@@ -556,7 +556,7 @@ describe('main full-width ACP monitor (D65-A)', () => {
     // Clicking whole-turn process fold reveals the secondary process group; opening that group reveals tool `t-m1`.
     fireEvent.click(focal.querySelector('[data-turn-process-toggle]') as HTMLElement)
     expect(focal.querySelector('[data-process-group]')).not.toBeNull()
-    fireEvent.click(focal.querySelector('[data-process-group] [data-disclosure-row]') as HTMLElement)
+    fireEvent.click(focal.querySelector('[data-process-group] button') as HTMLElement)
     expect(focal.querySelector('[data-tool-id="t-m1"]')).not.toBeNull()
   })
 })

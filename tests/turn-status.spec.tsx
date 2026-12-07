@@ -71,7 +71,16 @@ describe('PlanPanel (D58 Step 4)', () => {
       .toEqual(['done', 'ongoing', 'idle', 'idle'])
 
     const { container } = render(<PlanPanel plan={{ type: 'items', planId: 'p1', entries }} t={tZh} />)
-    expect(container.querySelector('[data-plan-progress]')?.textContent).toBe('1/5')
+    // 1.4.0: starts collapsed to 1 row with zero-omitting counts and active in-progress item snippet.
+    const toggle = container.querySelector('[data-plan-toggle]') as HTMLElement
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(container.querySelector('[data-plan-progress]')?.textContent).toBe('1 已完成 · 1 进行中 · 3 待办')
+    expect(container.querySelector('[data-plan-active]')?.textContent).toBe('中优先级')
+    expect(container.querySelectorAll('[data-plan-entry]')).toHaveLength(0)
+
+    // Clicking toggle expands full ordered list with static StateDot indicators.
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
     const rows = [...container.querySelectorAll('[data-plan-entry]')]
     expect(rows.map(row => row.textContent)).toEqual([
       '低优先级 A低',
@@ -100,6 +109,8 @@ describe('PlanPanel (D58 Step 4)', () => {
 
     rerender(<PlanPanel plan={{ type: 'markdown', planId: 'p2', content: '1. 读代码\n2. 写测试' }} t={tZh} />)
     expect(container.querySelector('[data-turn-plan]')?.getAttribute('data-plan-type')).toBe('markdown')
+    expect(container.querySelector('[data-plan-markdown]')).toBeNull()
+    fireEvent.click(container.querySelector('[data-plan-toggle]') as HTMLElement)
     // A markdown plan goes through the official Markdown renderer, not a <pre>.
     expect(container.querySelector('[data-plan-markdown] [data-md]')?.textContent).toBe('1. 读代码\n2. 写测试')
     expect(container.querySelector('pre')).toBeNull()
@@ -110,6 +121,20 @@ describe('PlanPanel (D58 Step 4)', () => {
     rerender(<PlanPanel plan={{ type: 'file', planId: 'p3', uri: 'file:///repo/plan.md' }} t={tEn} />)
     expect(container.querySelector('[data-turn-plan]')?.getAttribute('data-plan-type')).toBe('file')
     expect(container.textContent).toContain('file:///repo/plan.md')
+  })
+
+  it('omits zero-count segments in the collapsed 1-row progress summary (1.4.0)', () => {
+    const { container, rerender } = render(
+      <PlanPanel plan={{ type: 'items', entries: [{ content: '完成步骤', status: 'completed' }] }} t={tZh} />,
+    )
+    expect(container.querySelector('[data-plan-progress]')?.textContent).toBe('1 已完成')
+    expect(container.querySelector('[data-plan-active]')).toBeNull()
+
+    rerender(
+      <PlanPanel plan={{ type: 'items', entries: [{ content: 'Run tests', status: 'in_progress' }, { content: 'Ship', status: 'pending' }] }} t={tEn} />,
+    )
+    expect(container.querySelector('[data-plan-progress]')?.textContent).toBe('1 in progress · 1 pending')
+    expect(container.querySelector('[data-plan-active]')?.textContent).toBe('Run tests')
   })
 })
 

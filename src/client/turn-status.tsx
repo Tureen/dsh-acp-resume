@@ -26,6 +26,8 @@ import {
 /** Props for {@link PlanPanel}. */
 export interface PlanPanelProps {
   readonly plan: TurnPlan | undefined
+  /** Initial expanded state (1.4.0: defaults to `false`, collapsed to one progress row matching DSH `TodoPanel`). */
+  readonly defaultOpen?: boolean
   readonly t: PanelTranslate
 }
 
@@ -75,31 +77,65 @@ function formatRawCount(value: number): string {
 }
 
 const styles = {
-  // Lightweight de-boxed plan strip (1.3.0): subtle left hairline instead of a heavy bordered card.
+  // Lightweight de-boxed plan strip (1.3.0/1.4.0): subtle left hairline, default-collapsed to one row (matching DSH TodoPanel).
   planCard: {
     display: 'flex',
     flexDirection: 'column',
     gap: 4,
-    padding: '4px 0 4px 10px',
+    padding: '2px 0 2px 10px',
     border: 'none',
     borderLeft: '2px solid var(--dsw-alias-border-l2)',
     background: 'transparent',
+    minWidth: 0,
   },
-  planHeader: {
+  planToggle: {
     display: 'flex',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
+    gap: 6,
+    width: '100%',
+    minWidth: 0,
+    padding: '2px 0',
+    border: 'none',
+    background: 'transparent',
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+    lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
+    textAlign: 'left',
+    cursor: 'pointer',
   },
   planTitle: {
-    margin: 0,
-    fontSize: 12,
+    flex: 'none',
     fontWeight: 500,
-    color: 'var(--dsw-alias-label-tertiary)',
+    color: 'var(--dsw-alias-label-secondary)',
+  },
+  planSep: {
+    flex: 'none',
+    width: 2,
+    height: 2,
+    borderRadius: 1,
+    background: 'var(--dsw-alias-label-caption)',
   },
   planCount: {
-    fontSize: 11,
+    flex: 'none',
+    fontSize: 12,
     fontVariantNumeric: 'tabular-nums',
+    color: 'var(--dsw-alias-label-tertiary)',
+    whiteSpace: 'nowrap',
+  },
+  planActive: {
+    flex: '1 1 auto',
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    fontSize: 12,
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  planChevron: {
+    flex: 'none',
+    marginLeft: 'auto',
+    display: 'inline-flex',
+    alignItems: 'center',
     color: 'var(--dsw-alias-label-tertiary)',
   },
   planList: {
@@ -242,64 +278,144 @@ const styles = {
   },
 } satisfies Record<string, CSSProperties>
 
+/** Zero-omitting progress summary aligned with DSH `TodoPanel.progressLabel` (1.4.0). */
+function planProgressSummary(entries: readonly { readonly status?: PlanEntryStatus }[], t: PanelTranslate): string {
+  let done = 0
+  let active = 0
+  let pending = 0
+  for (const entry of entries) {
+    if (entry.status === 'completed') done += 1
+    else if (entry.status === 'in_progress') active += 1
+    else pending += 1
+  }
+  return [
+    ...(done > 0 ? [t('turnPlanProgressDone', { count: done })] : []),
+    ...(active > 0 ? [t('turnPlanProgressActive', { count: active })] : []),
+    ...(pending > 0 ? [t('turnPlanProgressPending', { count: pending })] : []),
+  ].join(' · ')
+}
+
+function firstNonEmptyPreview(text: string): string {
+  for (const raw of text.split(/\r?\n/)) {
+    const trimmed = raw.trim()
+    if (trimmed !== '') return trimmed
+  }
+  return ''
+}
+
 /**
- * Agent plan checklist (or markdown/file plan), in the agent's order with
- * static official {@link StateDot} indicators and a priority tag.
- * Renders nothing when {@link planVisible} says so.
+ * Agent plan checklist (or markdown/file plan), collapsed by default to one
+ * progress row matching DSH `TodoPanel` (`计划 · N 已完成 · M 进行中 · K 待办`,
+ * omitting zero segments and showing the active in-progress item while collapsed).
+ * Expanding shows entries in the agent's order with static official {@link StateDot}
+ * indicators and a priority tag. Renders nothing when {@link planVisible} says so.
  */
-export function PlanPanel({ plan, t }: PlanPanelProps): ReactNode {
+export function PlanPanel({ plan, defaultOpen = false, t }: PlanPanelProps): ReactNode {
+  const [open, setOpen] = useState(defaultOpen)
   if (!planVisible(plan)) return null
   if (plan.type === 'markdown') {
+    const preview = firstNonEmptyPreview(plan.content)
     return (
-      <section data-turn-plan="" data-plan-type="markdown" style={styles.planCard}>
-        <div style={styles.planHeader}>
-          <h4 style={styles.planTitle}>{t('turnPlanHeading')}</h4>
-        </div>
-        <div style={styles.planMarkdown} data-plan-markdown=""><DetailMarkdown text={plan.content} t={t} /></div>
+      <section data-turn-plan="" data-plan-type="markdown" data-open={open ? '' : undefined} style={styles.planCard}>
+        <button
+          type="button"
+          data-plan-toggle=""
+          aria-expanded={open}
+          onClick={() => { setOpen(v => !v) }}
+          style={styles.planToggle}
+        >
+          <span style={styles.planTitle}>{t('turnPlanHeading')}</span>
+          {!open && preview !== '' && (
+            <>
+              <span style={styles.planSep} aria-hidden="true" />
+              <span style={styles.planActive} title={preview}>{preview}</span>
+            </>
+          )}
+          <span style={styles.planChevron} aria-hidden="true">
+            {open ? <IconChevronUpOutlineRegular size={12} /> : <IconChevronDownOutlineRegular size={12} />}
+          </span>
+        </button>
+        {open && (
+          <div style={styles.planMarkdown} data-plan-markdown=""><DetailMarkdown text={plan.content} t={t} /></div>
+        )}
       </section>
     )
   }
   if (plan.type === 'file') {
     return (
-      <section data-turn-plan="" data-plan-type="file" style={styles.planCard}>
-        <div style={styles.planHeader}>
-          <h4 style={styles.planTitle}>{t('turnPlanHeading')}</h4>
-        </div>
-        <code style={styles.planFile}>{plan.uri}</code>
+      <section data-turn-plan="" data-plan-type="file" data-open={open ? '' : undefined} style={styles.planCard}>
+        <button
+          type="button"
+          data-plan-toggle=""
+          aria-expanded={open}
+          onClick={() => { setOpen(v => !v) }}
+          style={styles.planToggle}
+        >
+          <span style={styles.planTitle}>{t('turnPlanHeading')}</span>
+          {!open && (
+            <>
+              <span style={styles.planSep} aria-hidden="true" />
+              <span style={styles.planActive} title={plan.uri}>{plan.uri}</span>
+            </>
+          )}
+          <span style={styles.planChevron} aria-hidden="true">
+            {open ? <IconChevronUpOutlineRegular size={12} /> : <IconChevronDownOutlineRegular size={12} />}
+          </span>
+        </button>
+        {open && <code style={styles.planFile}>{plan.uri}</code>}
       </section>
     )
   }
   const ordered = plan.entries
-  const completedCount = ordered.filter(entry => entry.status === 'completed').length
+  const progressText = planProgressSummary(ordered, t)
+  const activeEntry = ordered.find(entry => entry.status === 'in_progress')
   return (
-    <section data-turn-plan="" data-plan-type="items" style={styles.planCard}>
-      <div style={styles.planHeader}>
-        <h4 style={styles.planTitle}>{t('turnPlanHeading')}</h4>
-        <span style={styles.planCount} data-plan-progress="">{completedCount}/{ordered.length}</span>
-      </div>
-      <ul style={styles.planList}>
-        {ordered.map((entry, index) => (
-          <li
-            key={`${index}:${entry.content}`}
-            data-plan-entry=""
-            data-status={entry.status ?? 'pending'}
-            data-priority={entry.priority}
-            style={styles.planRow}
-          >
-            <span data-dot-still="" style={styles.dotWrap}>
-              <StateDot state={planStatusDot(entry.status)} />
-            </span>
-            <span style={entry.status === 'completed' ? styles.entryDone : styles.entryText}>
-              {entry.content}
-            </span>
-            {entry.priority === undefined ? null : (
-              <Tag tone={entry.priority === 'high' ? 'warning' : 'neutral'}>
-                {priorityLabel(entry.priority, t)}
-              </Tag>
-            )}
-          </li>
-        ))}
-      </ul>
+    <section data-turn-plan="" data-plan-type="items" data-open={open ? '' : undefined} style={styles.planCard}>
+      <button
+        type="button"
+        data-plan-toggle=""
+        aria-expanded={open}
+        onClick={() => { setOpen(v => !v) }}
+        style={styles.planToggle}
+      >
+        <span style={styles.planTitle}>{t('turnPlanHeading')}</span>
+        <span style={styles.planSep} aria-hidden="true" />
+        <span style={styles.planCount} data-plan-progress="">{progressText}</span>
+        {!open && activeEntry !== undefined && (
+          <>
+            <span style={styles.planSep} aria-hidden="true" />
+            <span style={styles.planActive} data-plan-active="" title={activeEntry.content}>{activeEntry.content}</span>
+          </>
+        )}
+        <span style={styles.planChevron} aria-hidden="true">
+          {open ? <IconChevronUpOutlineRegular size={12} /> : <IconChevronDownOutlineRegular size={12} />}
+        </span>
+      </button>
+      {open && (
+        <ul style={styles.planList}>
+          {ordered.map((entry, index) => (
+            <li
+              key={`${index}:${entry.content}`}
+              data-plan-entry=""
+              data-status={entry.status ?? 'pending'}
+              data-priority={entry.priority}
+              style={styles.planRow}
+            >
+              <span data-dot-still="" style={styles.dotWrap}>
+                <StateDot state={planStatusDot(entry.status)} />
+              </span>
+              <span style={entry.status === 'completed' ? styles.entryDone : styles.entryText}>
+                {entry.content}
+              </span>
+              {entry.priority === undefined ? null : (
+                <Tag tone={entry.priority === 'high' ? 'warning' : 'neutral'}>
+                  {priorityLabel(entry.priority, t)}
+                </Tag>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   )
 }

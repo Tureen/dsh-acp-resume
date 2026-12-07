@@ -85,6 +85,32 @@ const styles = {
   aside: { flex: 'none', fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' },
 
   diag: { margin: 0, padding: 8, borderRadius: 6, fontSize: 11, lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', background: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent)', color: 'var(--dsw-alias-state-error-primary)' },
+  // DSH MessageItem.module.css `.turnErrorRow` & AssistantMarkdown.module.css `.stopped` (1.4.0).
+  turnErrorRow: {
+    display: 'grid',
+    gridTemplateColumns: '10px minmax(0, 1fr) auto',
+    gap: 8,
+    alignItems: 'start',
+    padding: '2px 0',
+    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+    lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
+  },
+  turnErrorDot: { marginTop: 5, display: 'inline-flex' },
+  turnErrorCopy: { minWidth: 0, overflowWrap: 'anywhere' },
+  turnErrorTitle: { marginRight: 6, color: 'var(--dsw-alias-state-error-primary)', fontWeight: 600 },
+  turnWarnTitle: { marginRight: 6, color: 'var(--dsw-alias-state-warn-primary)', fontWeight: 600 },
+  turnErrorMessage: { color: 'var(--dsw-alias-label-secondary)' },
+  turnErrorCode: { color: 'var(--dsw-alias-label-tertiary)', fontFamily: 'var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace))', fontSize: 11 },
+  stoppedTag: {
+    alignSelf: 'flex-start',
+    display: 'inline-block',
+    padding: '0 6px',
+    borderRadius: 4,
+    background: 'var(--dsw-alias-interactive-bg-hover)',
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontSize: 11,
+    lineHeight: '18px',
+  },
 
   eventText: { flex: 1, minWidth: 0, margin: 0, fontSize: 12, color: 'var(--dsw-alias-label-secondary)', overflowWrap: 'anywhere' },
 
@@ -274,6 +300,43 @@ interface TurnExpandedBodyProps {
  * `PlanPanel` → DSH-style folded process + visible final answer → `UsageBar` →
  * diagnostics), with zero redundant "Reply [Copy]" bar or bottom collapse button.
  */
+/**
+ * DSH `TurnErrorItem` / `TurnMaxTokensItem`-aligned inline turn failure row (1.4.0):
+ * static status dot (`data-dot-still`, D56) + colored title + human reason + mono code.
+ */
+function TurnErrorRow({ item, t }: { readonly item: TurnItem; readonly t: PanelTranslate }): ReactNode {
+  if (item.stopReason !== 'error' && item.stopReason !== 'max-tokens' && item.stopReason !== 'refusal') return null
+  const isWarn = item.stopReason === 'max-tokens'
+    || item.stopReason === 'refusal'
+    || item.failureKind === 'quota'
+    || item.failureKind === 'upstream-unavailable'
+  const titleKey: PanelCopyKey = item.stopReason === 'max-tokens'
+    ? 'turnMaxTokensTitle'
+    : item.stopReason === 'refusal'
+      ? 'turnRefusalTitle'
+      : item.failureKind === 'quota'
+        ? 'stopQuota'
+        : item.failureKind === 'upstream-unavailable'
+          ? 'stopUpstream'
+          : 'turnErrorTitle'
+  const rawMessage = item.diagnostic !== undefined && item.diagnostic.trim() !== ''
+    ? cleanPreview(item.diagnostic, { maxLines: 2, maxChars: 240 })
+    : item.stopReason === 'max-tokens'
+      ? t('turnMaxTokensHint')
+      : undefined
+  const code = item.failureKind ?? item.stopReason
+  return (
+    <div style={styles.turnErrorRow} role="status" data-turn-error-row="" data-error-tone={isWarn ? 'warning' : 'error'}>
+      <span style={styles.turnErrorDot}><ChatStateDot state={isWarn ? 'warning' : 'error'} still /></span>
+      <div style={styles.turnErrorCopy}>
+        <span style={isWarn ? styles.turnWarnTitle : styles.turnErrorTitle} data-turn-error-title="">{t(titleKey)}</span>
+        {rawMessage !== undefined && <span style={styles.turnErrorMessage} data-turn-error-message="">{rawMessage}</span>}
+      </div>
+      <code style={styles.turnErrorCode} data-turn-error-code="">{code}</code>
+    </div>
+  )
+}
+
 function TurnExpandedBody({ item, full, fallbackFrame, initialOpenTools, promptOpen, onTogglePrompt, cwd, t }: TurnExpandedBodyProps): ReactNode {
   const [diagOpen, setDiagOpen] = useState(false)
   const fullEntry = full?.status === 'ready' && full.entry.kind === 'turn' ? full.entry : undefined
@@ -338,6 +401,10 @@ function TurnExpandedBody({ item, full, fallbackFrame, initialOpenTools, promptO
             {answerInBlocks ? null : <div data-full="output"><DetailMarkdown text={output || t('noAnswer')} t={t} /></div>}
           </div>
         )}
+      {item.stopReason === 'aborted' && (hasReplyVisible || output !== '' || fallbackText !== undefined) && (
+        <span style={styles.stoppedTag} data-turn-stopped-tag="">{t('turnStoppedTag')}</span>
+      )}
+      <TurnErrorRow item={item} t={t} />
       <UsageBar usage={usage} t={t} />
       {blocksTruncated && <p style={styles.aside} data-blocks-truncated="">{t('turnBlocksTruncated')}</p>}
       {full?.status === 'loading' && !useFallback && <p style={styles.notice}>{t('loadingFull')}</p>}

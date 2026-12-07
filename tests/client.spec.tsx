@@ -2060,7 +2060,7 @@ describe('ChatDetail (D18, D30 density)', () => {
 
     // Recent quota turn (#5): warning tone tag + orange rail (not danger/red).
     const recentQuota = view.container.querySelector('[data-seq="5"]') as HTMLElement
-    const zhTag = within(recentQuota).getByText(zh.stopQuota).closest('[data-tag]') as HTMLElement
+    const zhTag = within(recentQuota.querySelector('[data-turn-head]') as HTMLElement).getByText(zh.stopQuota).closest('[data-tag]') as HTMLElement
     expect(zhTag.textContent).toBe('额度耗尽')
     expect(zhTag.getAttribute('data-tone')).toBe('warning')
     expect(recentQuota.getAttribute('data-rail')).toBe('warn')
@@ -2074,7 +2074,7 @@ describe('ChatDetail (D18, D30 density)', () => {
     // English copy check.
     view.rerender(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries, fetchedAt: now })), { t: translator(en) }).injected} />)
     const enQuota = view.container.querySelector('[data-seq="5"]') as HTMLElement
-    const enTag = within(enQuota).getByText(en.stopQuota).closest('[data-tag]') as HTMLElement
+    const enTag = within(enQuota.querySelector('[data-turn-head]') as HTMLElement).getByText(en.stopQuota).closest('[data-tag]') as HTMLElement
     expect(enTag.textContent).toBe('quota used up')
     expect(enTag.getAttribute('data-tone')).toBe('warning')
     expect(enQuota.getAttribute('data-rail')).toBe('warn')
@@ -2096,7 +2096,7 @@ describe('ChatDetail (D18, D30 density)', () => {
     const view = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries, fetchedAt: now }))).injected} />)
 
     const recent = view.container.querySelector('[data-seq="5"]') as HTMLElement
-    const zhTag = within(recent).getByText(zh.stopUpstream).closest('[data-tag]') as HTMLElement
+    const zhTag = within(recent.querySelector('[data-turn-head]') as HTMLElement).getByText(zh.stopUpstream).closest('[data-tag]') as HTMLElement
     expect(zhTag.textContent).toBe('上游暂不可用')
     expect(zhTag.getAttribute('data-tone')).toBe('warning')
     expect(recent.getAttribute('data-rail')).toBe('warn')
@@ -2108,7 +2108,7 @@ describe('ChatDetail (D18, D30 density)', () => {
 
     view.rerender(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries, fetchedAt: now })), { t: translator(en) }).injected} />)
     const enRecent = view.container.querySelector('[data-seq="5"]') as HTMLElement
-    const enTag = within(enRecent).getByText(en.stopUpstream).closest('[data-tag]') as HTMLElement
+    const enTag = within(enRecent.querySelector('[data-turn-head]') as HTMLElement).getByText(en.stopUpstream).closest('[data-tag]') as HTMLElement
     expect(enTag.textContent).toBe('upstream unavailable')
     expect(enTag.getAttribute('data-tone')).toBe('warning')
     expect(enRecent.getAttribute('data-rail')).toBe('warn')
@@ -3092,6 +3092,9 @@ describe('structured turn blocks (D58 Step 2)', () => {
     act(() => { push({ kind: 'snapshot', seq: 1, text: '', truncated: false, blocks: [], plan }) })
     expect(box().textContent).toBe(zh.liveWaiting)
     const planEl = container.querySelector('[data-live-plan] [data-turn-plan]') as HTMLElement
+    // 1.4.0: PlanPanel defaults to 1 collapsed row showing zero-omitting counts + active item; click expands entries.
+    expect(planEl.querySelector('[data-plan-active]')?.textContent).toBe('改文件')
+    fireEvent.click(planEl.querySelector('[data-plan-toggle]') as HTMLElement)
     expect([...planEl.querySelectorAll('[data-plan-entry]')].map(el => el.textContent)).toEqual(['读文件高', '改文件高'])
     expect(box().contains(planEl)).toBe(false)
     // Text and usage: usage below the box, also outside it.
@@ -3235,6 +3238,7 @@ describe('three-review fixes, rendering (D58 line B)', () => {
     const { loadEntry, row } = await openTurn(entry, { hasMeta: true })
     await vi.waitFor(() => expect(loadEntry).toHaveBeenCalledWith(1))
     await vi.waitFor(() => expect(row.querySelector('[data-usage-counts]')).not.toBeNull())
+    fireEvent.click(row.querySelector('[data-turn-plan] [data-plan-toggle]') as HTMLElement)
     expect(row.querySelector('[data-turn-plan] [data-plan-entry]')?.textContent).toBe('一步')
     expect(row.querySelector('[data-full="output"]')?.textContent).toBe('纯文本答复')
     expect(row.querySelector('[data-turn-blocks]')).toBeNull()
@@ -5664,5 +5668,118 @@ describe('1.4.0 Commit 1: process groups & visible stage replies', () => {
       for (let n = 1; n <= 5; n += 1) view.rerender(<TurnBlocks blocks={makeFrame(n)} live active t={t} />)
       expect(g1Renders).toBe(1)
     } finally { disclosureSpy.calls = undefined }
+  })
+})
+
+describe('1.4.0 Commit 2: tool-card IN/OUT caps, suffix slot & turn error/stopped states', () => {
+  it('① renders IN/OUT in independent 150px scroll panes with hairline divider and places error OUT above IN on failed calls', () => {
+    const okTool: ViewBlock = {
+      kind: 'tool', toolCallId: 'io-ok', status: 'completed', title: 'Call API',
+      startedAt: 1_000, endedAt: 1_500,
+      rawInput: { payload: 'a'.repeat(500) },
+      rawOutput: { result: 'ok' },
+    }
+    const okView = render(<TurnBlocks blocks={[okTool]} t={t} />)
+    fireEvent.click(okView.container.querySelector('[data-tool-id="io-ok"] [data-disclosure-row]') as HTMLElement)
+    const okCard = okView.container.querySelector('[data-tool-io-card]') as HTMLElement
+    const okIn = okCard.querySelector('[data-tool-input]') as HTMLElement
+    const okOut = okCard.querySelector('[data-tool-output]') as HTMLElement
+    expect(okCard.querySelector('[data-tool-io-divider]')).not.toBeNull()
+    expect(okIn.style.maxHeight).toBe('150px')
+    expect(okIn.style.overflowY).toBe('auto')
+    expect(okOut.style.maxHeight).toBe('150px')
+    expect(okOut.style.overflowY).toBe('auto')
+    expect(okIn.compareDocumentPosition(okOut) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    okView.unmount()
+
+    // Failed tool: OUT (error-colored) is placed FIRST above IN so huge input never buries the error.
+    const failTool: ViewBlock = {
+      kind: 'tool', toolCallId: 'io-fail', status: 'failed', title: 'Call API',
+      startedAt: 1_000, endedAt: 1_500,
+      rawInput: { payload: 'x'.repeat(800) },
+      rawOutput: 'ENOENT: missing config',
+    }
+    const failView = render(<TurnBlocks blocks={[failTool]} t={t} />)
+    fireEvent.click(failView.container.querySelector('[data-tool-id="io-fail"] [data-disclosure-row]') as HTMLElement)
+    const failIn = failView.container.querySelector('[data-tool-input]') as HTMLElement
+    const failOut = failView.container.querySelector('[data-tool-output]') as HTMLElement
+    expect(failOut.hasAttribute('data-error')).toBe(true)
+    expect(failOut.compareDocumentPosition(failIn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    failView.unmount()
+  })
+
+  it('② places non-zero exit code and muted +N/-M diff counts outside the ellipsized summary in [data-tool-suffix], coloring diff stats only on hover/open via CSS', () => {
+    const exitTool: ViewBlock = {
+      kind: 'tool', toolCallId: 't-exit', status: 'completed', toolKind: 'execute', title: 'Run',
+      startedAt: 1_000, endedAt: 2_000,
+      rawInput: { command: 'pnpm test --very-long-argument-that-gets-clipped-on-narrow-sidebar' },
+      rawOutput: { exitCode: 2 },
+    }
+    const diffTool: ViewBlock = {
+      kind: 'tool', toolCallId: 't-diff', status: 'completed', toolKind: 'edit', title: 'Edit a.ts',
+      startedAt: 2_000, endedAt: 2_500,
+      content: [{ type: 'diff', path: 'src/a.ts', oldText: 'line1\nold2\nline3', newText: 'line1\nnew2a\nnew2b\nline3' }],
+    }
+    const { container } = render(
+      <div>
+        <MarkdownCompactStyle />
+        <TurnBlocks blocks={[exitTool]} t={t} />
+        <TurnBlocks blocks={[diffTool]} t={t} />
+      </div>,
+    )
+    const exitSuffix = container.querySelector('[data-tool-id="t-exit"] [data-tool-suffix]') as HTMLElement
+    expect(exitSuffix).not.toBeNull()
+    expect(['none', '0 0 auto']).toContain(exitSuffix.style.flex)
+    expect(exitSuffix.style.whiteSpace).toBe('nowrap')
+    // Suffix is a sibling AFTER the ellipsized command preview, never inside it.
+    const preview = container.querySelector('[data-tool-id="t-exit"] [data-command-preview]') as HTMLElement
+    expect(preview.contains(exitSuffix)).toBe(false)
+    expect(exitSuffix.querySelector('[data-tool-exit-code="2"]')?.textContent).toBe('退出码 2')
+
+    const diffStat = container.querySelector('[data-tool-id="t-diff"] [data-tool-diff-stat]') as HTMLElement
+    expect(diffStat.textContent).toBe('+2 -1')
+    // Muted grey at rest; hover/open rules live in MARKDOWN_COMPACT_CSS.
+    expect(diffStat.style.color).toContain('label-tertiary')
+    const css = [...container.querySelectorAll('style')].map(s => s.textContent).join('\n')
+    expect(css).toContain('.acp-tool-row:hover .acp-diff-added, .acp-tool-row[data-open] .acp-diff-added')
+    expect(css).toContain('.acp-tool-row:hover .acp-diff-removed, .acp-tool-row[data-open] .acp-diff-removed')
+  })
+
+  it('③ renders DSH-aligned TurnErrorRow (static dot + title + reason + mono code) for error/max-tokens turns', () => {
+    const errTurn = turn(1, { stopReason: 'error', failureKind: 'quota', output: '', diagnostic: 'quota exceeded for model' })
+    const errView = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [errTurn] }))).injected} />)
+    const errRow = errView.container.querySelector('[data-turn-error-row]') as HTMLElement
+    expect(errRow).not.toBeNull()
+    expect(errRow.getAttribute('data-error-tone')).toBe('warning')
+    expect(errRow.querySelector('[data-dot-still] [data-state-dot]')?.getAttribute('data-state')).toBe('warning')
+    expect(errRow.querySelector('[data-turn-error-title]')?.textContent).toBe(zh.stopQuota)
+    expect(errRow.querySelector('[data-turn-error-message]')?.textContent).toContain('quota exceeded')
+    expect(errRow.querySelector('[data-turn-error-code]')?.textContent).toBe('quota')
+    errView.unmount()
+
+    const maxTurn = turn(2, { stopReason: 'max-tokens', output: '截断的输出' })
+    const maxView = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [maxTurn] }))).injected} />)
+    const maxRow = maxView.container.querySelector('[data-turn-error-row]') as HTMLElement
+    expect(maxRow.querySelector('[data-turn-error-title]')?.textContent).toBe(zh.turnMaxTokensTitle)
+    expect(maxRow.querySelector('[data-turn-error-message]')?.textContent).toBe(zh.turnMaxTokensHint)
+    expect(maxRow.querySelector('[data-turn-error-code]')?.textContent).toBe('max-tokens')
+    maxView.unmount()
+  })
+
+  it('④ renders a quiet 11px 「已停止」 inline tag below partial prose on aborted turns, never on completed turns', () => {
+    const aborted = turn(1, { stopReason: 'aborted', output: '已输出了一半内容' })
+    const abortedView = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [aborted] }))).injected} />)
+    const tag = abortedView.container.querySelector('[data-turn-stopped-tag]') as HTMLElement
+    expect(tag).not.toBeNull()
+    expect(tag.textContent).toBe(zh.turnStoppedTag)
+    expect(tag.style.fontSize).toBe('11px')
+    expect(abortedView.container.querySelector('[data-turn-error-row]')).toBeNull()
+    abortedView.unmount()
+
+    const ok = turn(2, { stopReason: 'completed', output: '已完成' })
+    const okView = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [ok] }))).injected} />)
+    expect(okView.container.querySelector('[data-turn-stopped-tag]')).toBeNull()
+    expect(okView.container.querySelector('[data-turn-error-row]')).toBeNull()
+    okView.unmount()
   })
 })

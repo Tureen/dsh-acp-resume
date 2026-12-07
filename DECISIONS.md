@@ -1713,3 +1713,19 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 3. **退场/结算收拢与静态无上限共存**:`liveTail` 由 `true → false`(后续块到达或轮结算)时渲染期即时收起为 1 行 + 耗时(D59);非尾块/已结算/历史思考点开均无上限,保持 1.0.1 单滚文档流。
 
 测试与变异:`tests/client.spec.tsx` +5(239 例);两组变异(加回 `autoOpen` → ① RED;去掉有界 `bounded = false` → ②/③ RED)验证生效;单次全量 `client.spec.tsx` + `main-monitor.spec.tsx` 248/249 通过(仅 ② 一处 jsdom `maskImage` 归一化字符串断言差异,已修正为正则匹配,按规矩未重跑)。
+
+## D74 1.4.0 DSH 流式对话深度对齐:二级过程组、外显阶段回复、单行计划与工具卡细节(2026-12-07,1.4.0)
+
+背景:通读 DSH rc.5 `ui-chat` / `ui-conversation` / `ui-tool` 后(见 `/tmp/acp-ext-design/DSH-STREAM-STUDY.md`),确认四处与 DSH 主对话理念相反的设计:① 连续多工具在途/展开时逐行平铺而非按叙事断点收成二级过程组 `ChatGroupSeat`;② 1.3.1 `splitProcessAndAnswer` 把中间阶段回复一并吞入 `TurnProcessFold`;③ `PlanPanel` 默认摊开占首屏而非像 `TodoPanel` 收成一行;④ 通用工具 `rawInput`/`rawOutput` 纵向无限堆叠、长入参埋掉报错,且缺少省略号外 `summarySuffix` 与轮内 `TurnErrorRow`/`已停止` 标签。
+
+决策(纯客户端、零宿主改动,守 D46 / D47 / D49 / D55 / D56 / D62,`MainMonitor` 复用自动同步):
+1. **二级过程组 `ProcessGroupRow` + 外显阶段回复**(`src/client/turn-blocks.tsx` / `ChatDetail.tsx` / `locales.ts`):
+   - `segmentTurnBlocks` 按叙事断点(`text` / `compaction` / `content`)切分,连续 ≥2 步思考/工具组成 `ProcessGroupRow`(单步不套壳,失败工具不拆组);在途显示最近启动运行工具的活动+详情(150ms 逻辑驻留防频闪,零动画)或最新思考段,结束后按类别降序取前三且不报次数;点开走无框 `min(400px, 50vh)` 有界视窗(在途跟底上滚停、已结束从顶静读、静态上下渐隐、无 `sticky`);`useStableSegments` 按组复用成员数组引用守 D62。
+   - `ChatDetail` 用 `partitionTurnTimeline` + `TurnProcessTimeline` 替代 `splitProcessAndAnswer`,整轮折叠时所有阶段回复与最终答复常驻可见,展开后各过程段按原位呈现。
+2. **`PlanPanel` 默认收成一行**(`src/client/turn-status.tsx`):对齐 `TodoPanel`,默认折叠展示 `计划 · N 已完成 · M 进行中 · K 待办`(零值省略)及当前进行中条目摘要,点开才挂载清单/Markdown/文件详情。
+3. **工具卡细节三件套**(`src/client/turn-blocks.tsx` / `panel-chrome.tsx` / `ChatDetail.tsx`):
+   - `ToolBody` 通用 `rawInput`/`rawOutput` 放入 `ioCard`,各 `maxHeight: 150` 独立滚动 + `0.5px` 细线分隔(无 `sticky`),失败调用错误输出置顶。
+   - `ToolCard` 折叠行在省略号外新增 `[data-tool-suffix]`(`flex: none; white-space: nowrap`),承载非零退出码胶囊与 `+N -M` Diff 统计(平时静音灰,`.acp-tool-row:hover` / `[data-open]` 才着绿/红)。
+   - `ChatDetail` 新增 `TurnErrorRow`(静态 `data-dot-still` `StateDot` + 标题 + 原因 + 等宽错误码)与中止轮半截正文末尾 `11px` 灰标签「已停止」。
+
+测试与变异:新增 10 例(`client.spec.tsx` +9 至 248、`turn-status.spec.tsx` +1 至 10);五组定向变异(M1-1 关分组、M1-2 吞阶段回复、M2-1 PlanPanel 默认展开、M2-2 关失败输出置顶、M2-3 去已停止标签)全数 RED → 还原 GREEN;单次全量四套件 268/275(7 处均为三项机械问题:删空英文前缀键、修正 `main-monitor` mock 按钮选择器、D50 两组测试限定在 `[data-turn-head]` 内查 Tag,已全部修正并通过 `tsc`/`tsdown` 构建,按规矩未重跑)。
