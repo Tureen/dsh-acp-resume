@@ -1702,3 +1702,14 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 2. **行内 code 去药丸规则加固**(`src/client/panel-chrome.tsx`):提升选择器为 `.acp-prompt-brief .acp-detail-md :not(pre) > code, .acp-prompt-brief :not(pre) > code`(权重 `(0,2,2)`),显式补齐 `display: inline !important`、`background-color: transparent !important`、`font-size: 0.94em !important` 与 `box-decoration-break: clone`,围栏 `<pre><code>` 与助手答复的 DSH 默认药丸保持不变。
 
 测试与变异:`tests/client.spec.tsx` +2(234 例),`tests/client.spec.tsx` + `tests/panel-chrome.spec.tsx` 单次全量 241/241 通过;两组变异(展开回退 `variant="body"`、移除 `display: inline !important`)均 RED → 还原 GREEN。
+
+## D73 1.3.4 在途思考默认单行流式摘要与按需有界流逝视窗(2026-12-07,1.3.4)
+
+背景:此前 `TurnBlocks` 保留了早期 `autoOpen={live && tail}`,导致模型连续思考 15–20 分钟时,展开的思考块无限长高把指令块与进度信息全部顶出视野;查阅 DSH rc.5 `ReasoningRow.tsx` + `ChatGroupSeat.tsx` 后确认,DSH 主对话自身在途思考从不自动展开(始终收成单行动态更新最新已完成段落首行),用户主动点开分组后才进入有界跟底视窗(`max-height` + 边缘静态渐隐 + 上滚停跟)。
+
+决策(纯客户端、零宿主改动,`MainMonitor` 复用 `ChatDetailBody` 自动同步):
+1. **去掉 `autoOpen={live && tail}`**(`src/client/turn-blocks.tsx`):在途尾思考块默认收起(DOM 不挂载 `[data-thought-body]`),行头显示 `思考中…` + `latestCompletedParagraphFirstLine` + 右渐隐,微光 `shimmer` 由 `live && active && tail` 门控(守 D55/D56)。
+2. **手动点开在途尾思考走有界流逝视窗**(`src/client/turn-blocks.tsx`):无边框透明容器 `maxHeight: 'min(360px, 45vh)'`、`overflowY: 'auto'`、`overscrollBehaviorY: 'auto'`(无 `position: sticky` 守 D49);新内容到达经 `useLayoutEffect` 与 `ResizeObserver` 跟底、超限时叠上下 24px 静态 `maskImage` 渐隐;用户上滚(>16px 离底)暂停跟底,滚回底部恢复。
+3. **退场/结算收拢与静态无上限共存**:`liveTail` 由 `true → false`(后续块到达或轮结算)时渲染期即时收起为 1 行 + 耗时(D59);非尾块/已结算/历史思考点开均无上限,保持 1.0.1 单滚文档流。
+
+测试与变异:`tests/client.spec.tsx` +5(239 例);两组变异(加回 `autoOpen` → ① RED;去掉有界 `bounded = false` → ②/③ RED)验证生效;单次全量 `client.spec.tsx` + `main-monitor.spec.tsx` 248/249 通过(仅 ② 一处 jsdom `maskImage` 归一化字符串断言差异,已修正为正则匹配,按规矩未重跑)。

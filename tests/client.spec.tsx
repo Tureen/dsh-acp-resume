@@ -2878,27 +2878,32 @@ describe('structured turn blocks (D58 Step 2)', () => {
   const text = (value: string) => ({ kind: 'text' as const, text: value })
   const rowOf = (el: Element): HTMLElement => within(el as HTMLElement).getAllByRole('button')[0] as HTMLElement
 
-  it('① a live thought stays open only while it is the timeline tail, folds when a tool or next block arrives, and respects manual toggles; history thoughts start folded', () => {
+  it('① a live thought starts collapsed to one streaming summary line (matching DSH ReasoningRow, 1.3.4), folds back when leaving tail, and respects manual toggles once settled; history thoughts start folded', () => {
     const view = render(<TurnBlocks blocks={[thought('先看看配置')]} live t={t} />)
     const thoughts = (): HTMLElement[] => [...view.container.querySelectorAll('[data-block="thought"]')] as HTMLElement[]
     const block = (): HTMLElement => thoughts()[0]!
-    expect(block().querySelector('[data-thought-body]')?.textContent).toBe('先看看配置')
+    // Live tail starts collapsed with inline summary (no autoOpen).
+    expect(block().querySelector('[data-thought-body]')).toBeNull()
+    expect(block().querySelector('[data-thought-summary]')?.textContent).toBe('先看看配置')
     expect(block().textContent).toContain(zh.turnThinking)
-    // A tool call arriving after the thought immediately folds it (D58 1.0.1 tail-only Auto rule).
+    // Clicking opens the live viewport; arriving tool moves thought off tail and folds it back.
+    fireEvent.click(rowOf(block()))
+    expect(block().querySelector('[data-thought-body]')?.textContent).toBe('先看看配置')
     view.rerender(<TurnBlocks blocks={[thought('先看看配置'), { kind: 'tool', toolCallId: 'c1', status: 'in_progress', startedAt: 1 }]} live t={t} />)
     expect(block().querySelector('[data-thought-body]')).toBeNull()
     expect(block().querySelector('[data-thought-summary]')?.textContent).toBe('先看看配置')
     expect(block().textContent).toContain(zh.turnThought)
-    // A second thought at the tail opens while the earlier thought stays folded; then text folds the tail thought too.
+    // A second thought at the tail also starts collapsed with inline summary.
     view.rerender(<TurnBlocks blocks={[thought('先看看配置'), { kind: 'tool', toolCallId: 'c1', status: 'completed', startedAt: 1, endedAt: 2 }, thought('再核对结果')]} live t={t} />)
     expect(thoughts()[0]!.querySelector('[data-thought-body]')).toBeNull()
-    expect(thoughts()[1]!.querySelector('[data-thought-body]')?.textContent).toBe('再核对结果')
+    expect(thoughts()[1]!.querySelector('[data-thought-body]')).toBeNull()
+    expect(thoughts()[1]!.querySelector('[data-thought-summary]')?.textContent).toBe('再核对结果')
     view.rerender(<TurnBlocks blocks={[thought('先看看配置'), { kind: 'tool', toolCallId: 'c1', status: 'completed', startedAt: 1, endedAt: 2 }, thought('再核对结果'), text('答')]} live t={t} />)
     expect(thoughts()[0]!.querySelector('[data-thought-body]')).toBeNull()
     expect(thoughts()[1]!.querySelector('[data-thought-body]')).toBeNull()
     fireEvent.click(rowOf(block()))
     expect(block().querySelector('[data-thought-body]')?.textContent).toBe('先看看配置')
-    // The reader's choice stands as the turn goes on.
+    // The reader's manual choice on a non-tail thought stands as the turn goes on.
     view.rerender(<TurnBlocks blocks={[thought('先看看配置'), { kind: 'tool', toolCallId: 'c1', status: 'completed', startedAt: 1, endedAt: 2 }, thought('再核对结果'), text('答复完成')]} live t={t} />)
     expect(block().querySelector('[data-thought-body]')).not.toBeNull()
     view.unmount()
@@ -2928,12 +2933,13 @@ describe('structured turn blocks (D58 Step 2)', () => {
     expect(first!.querySelector('[data-thought-body]')).not.toBeNull()
     expect(first!.querySelector('[data-thought-duration]')).toBeNull()
 
-    // Live: the running tail thought has no end yet; an earlier, ended thought shows its duration.
+    // Live: the running tail thought starts collapsed without duration (no end yet); an earlier, ended thought shows its duration.
     const live = render(<TurnBlocks blocks={[timed, { kind: 'tool', toolCallId: 'c1', status: 'in_progress', startedAt: 4_200 },
       { kind: 'thought', text: '还在想', startedAt: 4_500 }]} live t={t} />)
     const [ended, running] = [...live.container.querySelectorAll('[data-block="thought"]')] as HTMLElement[]
     expect(ended!.querySelector('[data-thought-duration]')?.textContent).toBe(formatSettledDuration(t, 3_200))
-    expect(running!.querySelector('[data-thought-body]')).not.toBeNull()
+    expect(running!.querySelector('[data-thought-body]')).toBeNull()
+    expect(running!.querySelector('[data-thought-summary]')?.textContent).toBe('还在想')
     expect(running!.querySelector('[data-thought-duration]')).toBeNull()
   })
 
@@ -5326,5 +5332,128 @@ describe('1.3.3 PromptBrief font-size continuity & inline code alignment', () =>
     expect(window.getComputedStyle(inlineCode).display).toBe('inline')
     const bg = window.getComputedStyle(inlineCode).backgroundColor
     expect(bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)').toBe(true)
+  })
+})
+
+describe('1.3.4 live thought inline summary & bounded live viewport', () => {
+  const rowBtn = (container: HTMLElement): HTMLElement =>
+    within(container.querySelector('[data-block="thought"]') as HTMLElement).getAllByRole('button')[0] as HTMLElement
+
+  function mockScrollBox(el: HTMLElement, dims: { scrollHeight: number; clientHeight: number; scrollTop?: number }): {
+    setScrollHeight: (h: number) => void
+  } {
+    let sh = dims.scrollHeight
+    let ch = dims.clientHeight
+    let st = dims.scrollTop ?? 0
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => sh })
+    Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => ch })
+    Object.defineProperty(el, 'scrollTop', {
+      configurable: true,
+      get: () => st,
+      set: (value: number) => { st = Math.max(0, Math.min(value, Math.max(0, sh - ch))) },
+    })
+    return { setScrollHeight: (next: number) => { sh = next } }
+  }
+
+  it('① keeps live tail thought collapsed by default (no [data-thought-body]) and streams the latest completed paragraph first line inline', () => {
+    const p1 = '**第一段分析**\n检查了现有日志和状态机\n\n第二段刚开始'
+    const view = render(<TurnBlocks blocks={[{ kind: 'thought', text: p1, startedAt: 1_000 }]} live active t={t} />)
+    expect(view.container.querySelector('[data-thought-body]')).toBeNull()
+    const summary = view.container.querySelector('[data-thought-summary]') as HTMLElement
+    expect(summary.textContent).toBe('第一段分析')
+    expect(summary.style.maskImage).toContain('linear-gradient(to right')
+    expect(view.container.textContent).toContain(zh.turnThinking)
+    expect(view.container.querySelector('[data-shimmer="true"]')).not.toBeNull()
+
+    // When paragraph 2 completes its first line, the inline summary advances automatically.
+    const p2 = `${p1}\n第二段正文继续\n\n第三段开头`
+    view.rerender(<TurnBlocks blocks={[{ kind: 'thought', text: p2, startedAt: 1_000 }]} live active t={t} />)
+    expect(view.container.querySelector('[data-thought-body]')).toBeNull()
+    expect(view.container.querySelector('[data-thought-summary]')?.textContent).toBe('第二段刚开始')
+
+    // Offscreen / inactive tab gates header shimmer off (D55/D56) while keeping collapsed summary.
+    view.rerender(<TurnBlocks blocks={[{ kind: 'thought', text: p2, startedAt: 1_000 }]} live active={false} t={t} />)
+    expect(view.container.querySelector('[data-shimmer="true"]')).toBeNull()
+    expect(view.container.querySelector('[data-thought-body]')).toBeNull()
+  })
+
+  it('② opens live tail thought into a borderless viewport-bounded scroll window that follows new chunks to bottom with top fade and zero sticky', () => {
+    const view = render(<TurnBlocks blocks={[{ kind: 'thought', text: '段落一\n\n段落二', startedAt: 1_000 }]} live active t={t} />)
+    fireEvent.click(rowBtn(view.container))
+
+    const body = view.container.querySelector('[data-thought-body]') as HTMLElement
+    expect(body).not.toBeNull()
+    expect(body.hasAttribute('data-thought-live-viewport')).toBe(true)
+    expect(body.style.maxHeight).toBe('min(360px, 45vh)')
+    expect(body.style.overflowY).toBe('auto')
+    expect(body.style.overscrollBehaviorY).toBe('auto')
+    expect(body.style.position).not.toBe('sticky')
+    expect(rowBtn(view.container).style.position).not.toBe('sticky')
+
+    const box = mockScrollBox(body, { scrollHeight: 900, clientHeight: 300 })
+    view.rerender(<TurnBlocks blocks={[{ kind: 'thought', text: '段落一\n\n段落二\n\n段落三', startedAt: 1_000 }]} live active t={t} />)
+    expect(body.scrollTop).toBe(600)
+    expect(body.hasAttribute('data-scroll-up')).toBe(true)
+    expect(body.hasAttribute('data-scroll-down')).toBe(false)
+    expect(body.style.maskImage).toMatch(/linear-gradient\(.*transparent 0.*24px/)
+
+    // Next chunk grows scrollHeight; auto-follow keeps pinned to bottom.
+    box.setScrollHeight(1200)
+    view.rerender(<TurnBlocks blocks={[{ kind: 'thought', text: '段落一\n\n段落二\n\n段落三\n\n段落四', startedAt: 1_000 }]} live active t={t} />)
+    expect(body.scrollTop).toBe(900)
+  })
+
+  it('③ pauses live thought auto-follow when the reader scrolls up and resumes when scrolled back to bottom', () => {
+    const view = render(<TurnBlocks blocks={[{ kind: 'thought', text: '第 1 段', startedAt: 1_000 }]} live active t={t} />)
+    fireEvent.click(rowBtn(view.container))
+    const body = view.container.querySelector('[data-thought-body]') as HTMLElement
+    const box = mockScrollBox(body, { scrollHeight: 800, clientHeight: 300 })
+
+    view.rerender(<TurnBlocks blocks={[{ kind: 'thought', text: '第 1 段\n\n第 2 段', startedAt: 1_000 }]} live active t={t} />)
+    expect(body.scrollTop).toBe(500)
+
+    // User scrolls up to read earlier thinking -> follow pauses.
+    body.scrollTop = 120
+    fireEvent.scroll(body)
+    expect(body.hasAttribute('data-scroll-up')).toBe(true)
+    expect(body.hasAttribute('data-scroll-down')).toBe(true)
+
+    box.setScrollHeight(1100)
+    view.rerender(<TurnBlocks blocks={[{ kind: 'thought', text: '第 1 段\n\n第 2 段\n\n第 3 段', startedAt: 1_000 }]} live active t={t} />)
+    expect(body.scrollTop).toBe(120)
+
+    // User scrolls back to bottom -> follow resumes on next chunk.
+    body.scrollTop = 800
+    fireEvent.scroll(body)
+    box.setScrollHeight(1400)
+    view.rerender(<TurnBlocks blocks={[{ kind: 'thought', text: '第 1 段\n\n第 2 段\n\n第 3 段\n\n第 4 段', startedAt: 1_000 }]} live active t={t} />)
+    expect(body.scrollTop).toBe(1100)
+  })
+
+  it('④ collapses an open live thought back to one row with settled duration once the turn settles or another block follows', () => {
+    const view = render(<TurnBlocks blocks={[{ kind: 'thought', text: '长时间思考内容', startedAt: 1_000 }]} live active t={t} />)
+    fireEvent.click(rowBtn(view.container))
+    expect(view.container.querySelector('[data-thought-body]')).not.toBeNull()
+
+    // Turn settles with endedAt -> thought collapses to 1 row + settled duration.
+    view.rerender(<TurnBlocks blocks={[{ kind: 'thought', text: '长时间思考内容', startedAt: 1_000, endedAt: 19_000 }]} live={false} t={t} />)
+    expect(view.container.querySelector('[data-thought-body]')).toBeNull()
+    expect(view.container.querySelector('[data-thought-duration]')?.textContent).toBe(formatSettledDuration(t, 18_000))
+    expect(view.container.textContent).toContain(zh.turnThought)
+  })
+
+  it('⑤ opens settled and historical thoughts uncapped in the 1.0.1 single-scroll document flow (no maxHeight / no inner scroll)', () => {
+    const view = render(<TurnBlocks blocks={[
+      { kind: 'thought', text: '历史十段思考\n\n第二段', startedAt: 1_000, endedAt: 9_000 },
+      { kind: 'text', text: '最终答复' },
+    ]} t={t} />)
+    expect(view.container.querySelector('[data-thought-body]')).toBeNull()
+
+    fireEvent.click(rowBtn(view.container))
+    const body = view.container.querySelector('[data-thought-body]') as HTMLElement
+    expect(body).not.toBeNull()
+    expect(body.hasAttribute('data-thought-live-viewport')).toBe(false)
+    expect(body.style.maxHeight).toBe('')
+    expect(body.style.overflowY).toBe('')
   })
 })

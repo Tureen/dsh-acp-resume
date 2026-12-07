@@ -1,11 +1,15 @@
 /**
  * One turn's structured blocks as an editor-style timeline (D58 Step 2): no
  * chat bubbles, one compact row per step in event order. Text renders as
- * Markdown; a thought is a disclosure row with a thin left rule (Auto rule,
- * updated in 1.0.1: a live thought stays open only while it is the timeline's
- * tail and folds as soon as any subsequent block — tool, text, or another
- * thought — arrives; the reader's own toggle wins from then on; history
- * thoughts start folded);
+ * Markdown; a thought is a disclosure row matching DSH `ReasoningRow` (1.3.4):
+ * live tail thoughts start collapsed to one line (`Thinking… · <latest completed
+ * paragraph first line>` with right fade and active-gated shimmer); clicking
+ * opens a borderless viewport-bounded live scroll window with top/bottom static
+ * fade masks that follows new text to the bottom until the reader scrolls up
+ * (resuming on return to bottom, `overscroll-behavior-y: auto`, no sticky);
+ * once another block arrives or the turn settles, it collapses to one line +
+ * duration, and opening a non-tail/settled/history thought renders uncapped in
+ * the single-scroll document flow (1.0.1);
  * a tool call is a one-line disclosure (kind icon, title, status, duration)
  * whose body shows `rawInput`, its `content`, and `rawOutput` only when
  * `content` is empty (Zed's rule). Content items use the official
@@ -29,7 +33,7 @@
  * @module dsh-acp-resume/client/turn-blocks
  */
 
-import { memo, useCallback, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import {
   Button,
@@ -84,6 +88,14 @@ const styles = {
   duration: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' },
   // Matches DSH ReasoningRow.module.css `.thinkBody`: indent under title (16px icon + 6px gap), paired with `MarkdownText variant="compact"`.
   thoughtBody: { padding: '4px 0 4px calc(22px + var(--dsh-content-font-delta, 0px))', minWidth: 0 },
+  // Live-tail thought expanded viewport (1.3.4, matching DSH ChatGroupSeat.module.css): borderless transparent cap, chains cleanly to outer scroll, zero sticky (D49).
+  thoughtBodyLive: {
+    padding: '4px 0 4px calc(22px + var(--dsh-content-font-delta, 0px))',
+    minWidth: 0,
+    maxHeight: 'min(360px, 45vh)',
+    overflowY: 'auto',
+    overscrollBehaviorY: 'auto',
+  },
   toolBody: { display: 'flex', flexDirection: 'column', gap: 6, margin: '2px 0 6px 7px', padding: '4px 0 4px 12px', borderLeft: '2px solid var(--dsw-alias-border-l2)', minWidth: 0 },
   section: { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 },
   label: { margin: 0, fontSize: 11, fontWeight: 600, color: 'var(--dsw-alias-label-tertiary)' },
@@ -537,53 +549,161 @@ const TextView = memo(function TextView({ text, part, streaming, padTop, padBott
 /** One element for every thought row: `DisclosureRow` compares its `icon` by reference. */
 const THOUGHT_ICON = <IconThinkOutlineRegular size={14} />
 
+/** Bottom-proximity tolerance (px) for pausing/resuming live thought auto-follow (1.3.4). */
+const THOUGHT_FOLLOW_EPSILON = 16
+
+/** Static edge-fade gradients for a scrolling live thought viewport (DSH `ChatGroupSeat.module.css`; zero animation, D55/D56). */
+const FADE_TOP_MASK = 'linear-gradient(to bottom, transparent 0, #000 24px, #000 100%)'
+const FADE_BOTTOM_MASK = 'linear-gradient(to bottom, #000 0, #000 calc(100% - 24px), transparent 100%)'
+const FADE_BOTH_MASK = 'linear-gradient(to bottom, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%)'
+
+function liveViewportMask(canScrollUp: boolean, canScrollDown: boolean): string | undefined {
+  if (canScrollUp && canScrollDown) return FADE_BOTH_MASK
+  if (canScrollUp) return FADE_TOP_MASK
+  if (canScrollDown) return FADE_BOTTOM_MASK
+  return undefined
+}
+
 /**
- * A thought. `autoOpen` is true only while this live thought is the timeline tail;
- * once the reader toggles, their choice stands. The body mounts only while open
- * using official `MarkdownText variant="compact"` indented 22px (matching DSH ReasoningRow).
- * The folded row ends with the thought's duration when both ends are recorded (D59).
+ * A thought (1.3.4, matching DSH `ReasoningRow` + `ChatGroupSeat`):
+ * - Always starts collapsed (never `autoOpen`), showing one inline streaming
+ *   summary line (`latestCompletedParagraphFirstLine` with right fade +
+ *   active-gated shimmer) while it is the live timeline tail.
+ * - Clicking open while `liveTail` mounts a borderless, viewport-bounded scroll
+ *   window that follows new text to the bottom until the reader scrolls up
+ *   (resuming on return to bottom), with static top/bottom edge fades and
+ *   `overscroll-behavior-y: auto` (no `sticky`, D49).
+ * - When a subsequent block arrives or the turn settles (`liveTail`: true -> false),
+ *   it collapses back to one row + settled duration (D59); opening any non-tail,
+ *   settled, or history thought renders uncapped in the 1.0.1 single-scroll flow.
  */
-const ThoughtView = memo(function ThoughtView({ text, part, autoOpen, running, duration, t }: {
+const ThoughtView = memo(function ThoughtView({ text, part, liveTail, shimmer, duration, t }: {
   readonly text: string
   readonly part: 'head' | 'tail' | undefined
-  readonly autoOpen: boolean
-  readonly running: boolean
+  /** True only while this thought is the live turn's trailing block. */
+  readonly liveTail: boolean
+  /** True only when `liveTail` AND the view is visible (`active`), gating header shimmer (D55/D56). */
+  readonly shimmer: boolean
   /** Settled duration text; absent for records before D59 and for a thought still running. */
   readonly duration: string | undefined
   readonly t: PanelTranslate
 }): ReactNode {
-  const [chosen, setChosen] = useState<boolean | undefined>(undefined)
-  const open = chosen ?? autoOpen
-  const toggle = useCallback(() => { setChosen(!open) }, [open])
-  const summary = useMemo(() => open ? '' : thoughtSummaryText(text, running), [open, text, running])
+  const [open, setOpen] = useState(false)
+  const [prevLiveTail, setPrevLiveTail] = useState(liveTail)
+  if (prevLiveTail !== liveTail) {
+    setPrevLiveTail(liveTail)
+    if (prevLiveTail && !liveTail && open) setOpen(false)
+  }
+
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const pausedRef = useRef(false)
+  const [edges, setEdges] = useState<{ readonly canScrollUp: boolean; readonly canScrollDown: boolean }>({
+    canScrollUp: false,
+    canScrollDown: false,
+  })
+
+  const bounded = open && liveTail
+
+  const toggle = useCallback(() => {
+    setOpen(prev => {
+      if (!prev && liveTail) pausedRef.current = false
+      return !prev
+    })
+  }, [liveTail])
+
+  const syncEdges = useCallback((el: HTMLDivElement) => {
+    const canScrollUp = el.scrollTop > 1
+    const canScrollDown = el.scrollHeight - el.scrollTop - el.clientHeight > 1
+    setEdges(prev => (prev.canScrollUp === canScrollUp && prev.canScrollDown === canScrollDown
+      ? prev
+      : { canScrollUp, canScrollDown }))
+  }, [])
+
+  const followBottom = useCallback(() => {
+    const el = bodyRef.current
+    if (el === null) return
+    if (!pausedRef.current) {
+      const floor = Math.max(0, el.scrollHeight - el.clientHeight)
+      el.scrollTop = floor
+    }
+    syncEdges(el)
+  }, [syncEdges])
+
+  useLayoutEffect(() => {
+    if (!bounded) {
+      pausedRef.current = false
+      setEdges(prev => (!prev.canScrollUp && !prev.canScrollDown ? prev : { canScrollUp: false, canScrollDown: false }))
+      return
+    }
+    followBottom()
+  }, [bounded, text, followBottom])
+
+  useLayoutEffect(() => {
+    if (!bounded || typeof ResizeObserver === 'undefined') return
+    const body = bodyRef.current
+    if (body === null) return
+    const observer = new ResizeObserver(() => { followBottom() })
+    observer.observe(body)
+    if (contentRef.current !== null) observer.observe(contentRef.current)
+    return () => { observer.disconnect() }
+  }, [bounded, followBottom])
+
+  const onBodyScroll = useCallback(() => {
+    if (!bounded) return
+    const el = bodyRef.current
+    if (el === null) return
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    pausedRef.current = distFromBottom > THOUGHT_FOLLOW_EPSILON
+    syncEdges(el)
+  }, [bounded, syncEdges])
+
+  const summary = useMemo(() => open ? '' : thoughtSummaryText(text, liveTail), [open, text, liveTail])
   const folded = useMemo(() => summary === '' && duration === undefined ? undefined : (
     <>
       {summary === '' ? null : (
         <>
           {ROW_SEP}
-          <span style={running ? STREAMING_SUMMARY_STYLE : styles.summary} data-thought-summary="" title={summary}>{summary}</span>
+          <span style={liveTail ? STREAMING_SUMMARY_STYLE : styles.summary} data-thought-summary="" title={summary}>{summary}</span>
         </>
       )}
       {duration === undefined ? null : <span style={styles.aside}><span style={styles.duration} data-thought-duration="">{duration}</span></span>}
     </>
-  ), [summary, running, duration])
+  ), [summary, liveTail, duration])
+
+  const bodyStyle = useMemo<CSSProperties>(() => {
+    if (!bounded) return styles.thoughtBody
+    const mask = liveViewportMask(edges.canScrollUp, edges.canScrollDown)
+    return mask === undefined ? styles.thoughtBodyLive : { ...styles.thoughtBodyLive, maskImage: mask }
+  }, [bounded, edges.canScrollUp, edges.canScrollDown])
+
   return (
     <div data-block="thought" data-open={open || undefined}>
       <DisclosureRow
         icon={THOUGHT_ICON}
-        title={t(running ? 'turnThinking' : 'turnThought')}
+        title={t(liveTail ? 'turnThinking' : 'turnThought')}
         open={open}
         expandable
         expandOnRowClick
-        running={running}
+        running={shimmer}
         onToggle={toggle}
         collapsedContent={folded}
       />
       {open && (
-        <div style={styles.thoughtBody} data-thought-body="">
-          {part === 'tail' && <OmittedNote part={part} t={t} />}
-          <DetailMarkdown text={text} streaming={running} variant="compact" t={t} />
-          {part === 'head' && <OmittedNote part={part} t={t} />}
+        <div
+          ref={bodyRef}
+          style={bodyStyle}
+          data-thought-body=""
+          data-thought-live-viewport={bounded ? '' : undefined}
+          data-scroll-up={bounded && edges.canScrollUp ? '' : undefined}
+          data-scroll-down={bounded && edges.canScrollDown ? '' : undefined}
+          onScroll={bounded ? onBodyScroll : undefined}
+        >
+          <div ref={contentRef}>
+            {part === 'tail' && <OmittedNote part={part} t={t} />}
+            <DetailMarkdown text={text} streaming={liveTail} variant="compact" t={t} />
+            {part === 'head' && <OmittedNote part={part} t={t} />}
+          </div>
         </div>
       )}
     </div>
@@ -829,7 +949,7 @@ export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = fa
           case 'thought':
             return (
               <ThoughtView key={`thought-${ordinals.thought++}`} text={block.text} part={keptPart(block.truncated)}
-                autoOpen={live && tail} running={live && active && tail} duration={thoughtDuration(block, t)} t={t} />
+                liveTail={live && tail} shimmer={live && active && tail} duration={thoughtDuration(block, t)} t={t} />
             )
           case 'content':
             return <div key={`content-${ordinals.content++}`} data-block="content" data-source={block.source}><ContentItem block={block.block} t={t} /></div>
