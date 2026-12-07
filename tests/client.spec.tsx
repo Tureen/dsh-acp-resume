@@ -1586,12 +1586,11 @@ describe('apply (client wiring)', () => {
     expect(tab.title()).toBe('ACP 会话')
     expect(tab.guide.map(entry => entry.title())).toEqual(['ACP 会话'])
     expect(services.dictionaries).toEqual(['acpResumePanel'])
-    // The list body, the detail body, the detail chip title, then the settings page item + bundle config (D63-D / 1.2.2) and main monitor (D65-A), last so the sidebar bodies keep their indexes.
+    // The list body, the detail body, the detail chip title, then bundle config (1.3.2: no plugins.item) and main monitor (D65-A).
     expect(services.bodies.map(b => [b.options.name, b.options.key])).toEqual([
       ['sidebar.right.pane.tab', 'dsh-acp-resume'],
       ['sidebar.right.pane.tab', 'dsh-acp-resume/chat'],
       ['sidebar.right.pane.tab.title', 'dsh-acp-resume/chat'],
-      ['plugins.item', undefined], // keyed by `id`, not `key`
       ['plugins.bundle.config', 'dsh-acp-resume'],
       ['sidebar.panellist', undefined], // keyed by `id`, not `key`
       ['main', 'acp-monitor'],
@@ -1670,7 +1669,7 @@ describe('apply (client wiring)', () => {
 
     ctx.provide('connection', { rpc: mockRpc() })
     await vi.waitFor(() => { expect(services.tabs).toHaveLength(2) })
-    expect(services.bodies).toHaveLength(7) // 3 sidebar + plugins.item + plugins.bundle.config (D63-D/1.2.2) + sidebar.panellist + main (D65-A)
+    expect(services.bodies).toHaveLength(6) // 3 sidebar + plugins.bundle.config (1.3.2) + sidebar.panellist + main (D65-A)
     expect(warn).toHaveBeenCalledTimes(1)
     await fiber.dispose()
     expect(services.tabs).toHaveLength(0)
@@ -2811,8 +2810,8 @@ describe('D44 per-chat controls (in ChatDetail header since 1.3.0)', () => {
     }
   })
 
-  it('wires backendDefaults metadata from BackendStatus into PluginSettingsItem and blocks invalid effort (D48/D63-D)', async () => {
-    const { PluginSettingsItem } = await import('../src/client/ProfileSettings.tsx')
+  it('wires backendDefaults metadata from BackendStatus into BundleConfig and blocks invalid effort (D48/1.3.2)', async () => {
+    const { BundleConfig } = await import('../src/client/ProfileSettings.tsx')
     const mutate = vi.fn(async () => true)
     const form = (value: Record<string, unknown>) => {
       const snap = { status: 'ready', writable: true, revision: 3, value }
@@ -2838,7 +2837,8 @@ describe('D44 per-chat controls (in ChatDetail header since 1.3.0)', () => {
       check: async () => {},
     }
     const forms = { main: form({ roles: true, workflow: false, backendDefaults: {} }), dispatcher: form({}) }
-    render(<PluginSettingsItem view="page" backendStatus={backendStatus} profileForms={() => forms} t={translator(zh)} />)
+    render(<BundleConfig backendStatus={backendStatus} profileForms={() => forms} t={translator(zh)} />)
+    fireEvent.click(document.querySelector('[data-config-section="main"] [data-disclosure-row]') as HTMLElement)
     const section = (document.querySelector('[data-backend-defaults-section]') as HTMLElement).closest('section') as HTMLElement
     expect(section).toBeTruthy()
     expect(within(section).getAllByText(zh.backendAutomatic)).toHaveLength(2)

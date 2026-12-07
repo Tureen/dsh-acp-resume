@@ -1680,3 +1680,13 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
    - 折叠 `TurnRow` 不再内嵌 `PromptBrief` 灰框,移除 `[data-full-hint]`(「全文 · N 行」),收紧为首行 `#seq` + 标签 + 时间 + 箭头、次行单行 `↗ 指令摘要` + 单行结论预览;展开后走同一 `TurnExpandedBody`。
 
 测试与变异:`tests/tool-view.spec.tsx` +1(9 例),`tests/client.spec.tsx` +4(232 例),`tests/main-monitor.spec.tsx` +1(10 例);五组变异(去掉派工卡 `summary` 字号、关掉结算帧兜底、结算丢弃 `expandedTools`、关掉过程自动折叠、历史折叠卡嵌回 `PromptBrief`)均 RED → 还原 GREEN。
+
+## D71 1.3.2 撤掉误占的 `plugins.item`、详情页配置分两段默认收起(2026-12-07,1.3.2)
+
+背景:DSH `slot-catalog.ts` 明文限定 `plugins.item` 仅归四个官方内置插件(「内置插件配置」分组),第三方/可选组合包的配置应放在 `plugins.bundle.config` 或 `plugins.row.config`。此前 D63-D 注册了 `plugins.item`,1.2.2 为配合 `openBundle` 又加挂了 `plugins.bundle.config`,造成同一设置页在插件页里存在两套独立入口,且默认全展开的长表单把 DSH 自带的「包含的组件 / 版本 / 来源信息」顶出首屏。
+
+决策(纯客户端、零宿主改动,守 D47 / D55 / D56):
+1. **彻底移除 `plugins.item` 注册与相关导出**(`src/client/ProfileSettings.tsx` / `index.ts` / `locales.ts`):删除 `PLUGINS_ITEM_ID`、`PLUGINS_ITEM_ORDER`、`PluginSettingsItem`、`registerPluginsSettingsItem` 及 `pluginsItemLabel`/`pluginsItemSummary`,仅保留 `registerBundleConfig` 向 `plugins.bundle.config`(key `dsh-acp-resume`)注册 `BundleConfig`。右侧栏「前往插件设置 ↗」与 `MainMonitor` 顶栏「插件设置 ↗」均已走 `openPluginBundleSettings` → `openBundle('dsh-acp-resume')`,撤除 `plugins.item` 后落点不变且全局唯一。
+2. **`bundle.config` 两段 `DisclosureRow` 默认收起**(`src/client/ProfileSettings.tsx`):用官方 `DisclosureRow`(零动画、展开时懒挂载)拆成「ACP 会话配置」与「Dispatcher 预设与提示词」两段,均默认收起;标题旁附实时一句话现状摘要(默认后端 + `roles`/`workflow` 状态;已开工具数 + 提示词规则状态),点哪段展开哪段,首屏完整保留 DSH 自带的组件/版本/来源信息。
+
+测试与变异:`tests/profile-settings.spec.tsx`(7 例)、`tests/client.spec.tsx`(232 例)、`tests/main-monitor.spec.tsx`(10 例)单次全量 249/249 通过;两组变异(回注 `plugins.item`、将主段默认展开 `useState(true)`)均 RED → 还原 GREEN。

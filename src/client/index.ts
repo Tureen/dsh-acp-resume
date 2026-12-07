@@ -16,7 +16,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { ChatsPanel, shortChatId } from './ChatsPanel.tsx'
 import { registerMainMonitor } from './MainMonitor.tsx'
-import { openPluginBundleSettings, registerPluginsSettingsItem } from './ProfileSettings.tsx'
+import { openPluginBundleSettings, registerBundleConfig } from './ProfileSettings.tsx'
 import { ChatDetail, ChatDetailTitle } from './ChatDetail.tsx'
 import { CHAT_ADDRESS_PATTERN, parseChatAddress } from './chat-address.ts'
 import { FeaturesSource } from './features-source.ts'
@@ -262,15 +262,15 @@ export function apply(ctx: Context): void {
       { name: 'sidebar.right.pane.tab.title', key: DETAIL_ID, inject: detailInjected },
       ChatDetailTitle,
     )), 'dsh-acp-resume.detail-title')
-    // D63-D: global settings live in the official plugins settings page (next to `subagent`), not in the sidebar.
-    scope.effect(() => registerPluginsSettingsItem(scope, {
+    // 1.3.2: third-party bundle settings belong exclusively in `plugins.bundle.config` (never `plugins.item`).
+    scope.effect(() => registerBundleConfig(scope, {
       profileForms: () => {
         const forms = scope.get('configForms') as { get(id: string): import('./ProfileSettings.tsx').SettingsForm } | undefined
         return forms && { main: forms.get('subagent-acp-resume'), dispatcher: forms.get('acp-dispatcher-settings') }
       },
       backendStatus,
       onSaved: path => { if (path === 'workflow' || path === 'roles') void features.refresh() },
-    }))
+    }), 'dsh-acp-resume.bundle-config')
     // D65-A: full-width cross-session read-only ACP monitor (`sidebar.panellist` + `main`).
     scope.effect(() => registerMainMonitor(scope, {
       source,

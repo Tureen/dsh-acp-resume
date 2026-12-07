@@ -12,7 +12,26 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
     open ? <div role="dialog" aria-modal="true" aria-label={title} data-tone={tone}><h2>{title}</h2>{description ? <p>{description}</p> : null}{footer}</div> : null,
   Switch: ({ checked, onChange, label, disabled, title }: { checked: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean; title?: string }) =>
     <button type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} title={title} onClick={() => onChange(!checked)} />,
-  DisclosureRow: () => null,
+  DisclosureRow: ({ icon, title, open, expandable, onToggle, collapsedContent, keepContentWhenOpen, children }: {
+    icon?: ReactNode; title: string; open: boolean; expandable?: boolean; onToggle?: () => void
+    collapsedContent?: ReactNode; keepContentWhenOpen?: boolean; children?: ReactNode
+  }) => (
+    <div data-disclosure-root="" data-open={open ? '' : undefined}>
+      <div
+        role="button"
+        tabIndex={0}
+        aria-expanded={open}
+        data-disclosure-row=""
+        data-expandable={expandable ? 'true' : undefined}
+        onClick={onToggle}
+      >
+        {icon}
+        <span>{title}</span>
+        {(!open || keepContentWhenOpen) && collapsedContent}
+      </div>
+      {open ? children : null}
+    </div>
+  ),
   IconArchiveOutlineRegular: () => null,
   IconChevronDownOutlineRegular: () => null,
   IconChevronUpOutlineRegular: () => null,
@@ -33,13 +52,11 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
 }))
 
 import {
+  BundleConfig,
   PLUGINS_BUNDLE_NAME,
-  PLUGINS_ITEM_ID,
-  PLUGINS_ITEM_ORDER,
-  PluginSettingsItem,
   ProfileSettings,
   openPluginBundleSettings,
-  registerPluginsSettingsItem,
+  registerBundleConfig,
   type ProfileBackendInfo,
   type SettingsForm,
 } from '../src/client/ProfileSettings.tsx'
@@ -101,12 +118,21 @@ function mount(
   return { main, dispatcher, onSaved }
 }
 
-it.each([zh, en])('renders the editable paths, control types, and per-backend default controls', copy => {
+function expandSection(kind: 'main' | 'dispatcher'): void {
+  const row = document.querySelector(`[data-config-section="${kind}"] [data-disclosure-row]`) as HTMLElement
+  fireEvent.click(row)
+}
+
+it.each([zh, en])('renders the editable paths, control types, and per-backend default controls once expanded', copy => {
   mount(copy, [
     { id: 'default', label: 'kiro-cli', effortKind: 'kiro', staticModel: 'claude-opus-5.5', staticEffort: 'high' },
     { id: 'agy', label: 'Antigravity CLI (agy)', automatic: true, effortKind: 'agy' },
     { id: 'codex', label: 'Codex', automatic: true, effortKind: 'codex' },
   ])
+  // Both sections start collapsed so DSH's own bundle metadata stays visible.
+  expect(screen.queryAllByRole('switch')).toHaveLength(0)
+  expandSection('main')
+  expandSection('dispatcher')
   expect(screen.getAllByRole('switch')).toHaveLength(11)
   expect(screen.getByRole('combobox', { name: copy.pref_defaultBackend })).toBeTruthy()
   expect(screen.getAllByRole('spinbutton')).toHaveLength(2)
@@ -127,6 +153,8 @@ it.each([zh, en])('renders the editable paths, control types, and per-backend de
 
 it('rejects conflicting roles and empty override rules before opening confirmation or writing', () => {
   const { main, dispatcher } = mount(zh)
+  expandSection('main')
+  expandSection('dispatcher')
   act(() => main.accepted({ roles: true, workflow: true }))
   fireEvent.click(screen.getByLabelText(zh.pref_roles))
   expect(screen.getByText(WORKFLOW_REQUIRES_ROLES)).toBeTruthy()
@@ -139,6 +167,7 @@ it('rejects conflicting roles and empty override rules before opening confirmati
 
 it('confirms before the first write, preserves the revision, and shows the refreshed snapshot after refusal', async () => {
   const { main, onSaved } = mount(zh)
+  expandSection('main')
   const toggle = screen.getByLabelText(zh.pref_allowChatJobWait)
   fireEvent.click(toggle)
   const dialog = screen.getByRole('dialog', { name: zh.profileConfirmTitle })
@@ -174,6 +203,7 @@ it('edits backendDefaults model/effort via mutate, clears back to static fallbac
     { id: 'default', label: 'kiro-cli', effortKind: 'kiro', staticModel: 'static-m' },
     { id: 'agy', label: 'Antigravity CLI (agy)', automatic: true, effortKind: 'agy' },
   ], { roles: true, workflow: false, idleTimeoutMs: 600000, backendDefaults: { agy: { effort: 'high' } } })
+  expandSection('main')
 
   // Edit default model -> set backendDefaults.default.model
   const modelInput = screen.getByRole('textbox', { name: 'default 缺省模型' }) as HTMLInputElement
@@ -204,9 +234,9 @@ it('edits backendDefaults model/effort via mutate, clears back to static fallbac
   expect(main.mutate).toHaveBeenCalledTimes(callsBefore)
 })
 
-it('PluginSettingsItem renders summary on view="summary" and full ProfileSettings wired with backendStatus on view="page" (D63-D)', () => {
+it('BundleConfig renders two default-collapsed DisclosureRow sections with live summaries and expands each independently (1.3.2)', () => {
   const main = form({ roles: true, workflow: false, backendDefaults: {} })
-  const dispatcher = form({})
+  const dispatcher = form({ dispatcherTools: { web: true, todo: true }, dispatcherPrompt: { extraRules: '优先排查', overrideRules: false } })
   const statusSnapshot = {
     status: 'ready' as const,
     checking: false,
@@ -223,26 +253,41 @@ it('PluginSettingsItem renders summary on view="summary" and full ProfileSetting
   const backendStatus = { getSnapshot: () => statusSnapshot, subscribe: () => () => {}, check: async () => {} }
   const t = translator(zh)
 
-  const summary = render(<PluginSettingsItem view="summary" profileForms={() => ({ main, dispatcher })} backendStatus={backendStatus} t={t} />)
-  expect(summary.container.textContent).toBe(zh.pluginsItemSummary)
-  expect(summary.container.querySelector('[data-profile-settings]')).toBeNull()
-  summary.unmount()
-
-  render(<PluginSettingsItem view="page" profileForms={() => ({ main, dispatcher })} backendStatus={backendStatus} t={t} />)
+  render(<BundleConfig profileForms={() => ({ main, dispatcher })} backendStatus={backendStatus} t={t} />)
   expect(document.querySelector('[data-profile-settings]')).not.toBeNull()
-  expect(screen.getAllByRole('switch')).toHaveLength(11)
+  // Both DisclosureRows start collapsed (zero switches or textareas mounted until clicked).
+  const mainRow = document.querySelector('[data-config-section="main"] [data-disclosure-row]') as HTMLElement
+  const dispRow = document.querySelector('[data-config-section="dispatcher"] [data-disclosure-row]') as HTMLElement
+  expect(mainRow.getAttribute('aria-expanded')).toBe('false')
+  expect(dispRow.getAttribute('aria-expanded')).toBe('false')
+  expect(screen.queryAllByRole('switch')).toHaveLength(0)
+  // Live 1-line status summaries sit beside each DisclosureRow title.
+  expect(document.querySelector('[data-config-summary="main"]')?.textContent).toBe(' · 默认后端 kiro-cli · roles 开')
+  expect(document.querySelector('[data-config-summary="dispatcher"]')?.textContent).toBe(' · 工具 2/6 开 · 已附加提示词')
+
+  // Expanding main mounts only main controls (4 switches + backendDefaults), keeping dispatcher collapsed.
+  fireEvent.click(mainRow)
+  expect(mainRow.getAttribute('aria-expanded')).toBe('true')
+  expect(dispRow.getAttribute('aria-expanded')).toBe('false')
+  expect(screen.getAllByRole('switch')).toHaveLength(4)
   expect(screen.getByRole('combobox', { name: 'agy 缺省思考强度' })).toBeTruthy()
   expect(screen.getByText(zh.backendAutomatic)).toBeTruthy()
+  expect(screen.queryByRole('textbox', { name: zh.pref_extraRules })).toBeNull()
+
+  // Expanding dispatcher mounts the remaining 7 switches + prompt textarea.
+  fireEvent.click(dispRow)
+  expect(dispRow.getAttribute('aria-expanded')).toBe('true')
+  expect(screen.getAllByRole('switch')).toHaveLength(11)
+  expect(screen.getByRole('textbox', { name: zh.pref_extraRules })).toBeTruthy()
 })
 
-it('registerPluginsSettingsItem registers both plugins.item and plugins.bundle.config (dsh-acp-resume), and openPluginBundleSettings calls openBundle (D63-D / 1.2.2)', () => {
+it('registerBundleConfig registers ONLY plugins.bundle.config (never plugins.item) and openPluginBundleSettings calls openBundle (1.3.2)', () => {
   const entries: { options: Record<string, unknown>; component: unknown }[] = []
   const injectedSlots: string[] = []
   const unregister = vi.fn()
   const openBundle = vi.fn()
   const scope = {
     get: (name: string) => name === 'pluginNavigation' ? { openBundle } : undefined,
-    locale: { bind: () => translator(zh) },
     slots: {
       inject: (name: string, register: () => () => void) => {
         injectedSlots.push(name)
@@ -255,24 +300,18 @@ it('registerPluginsSettingsItem registers both plugins.item and plugins.bundle.c
     },
   }
   const backendStatus = { getSnapshot: () => ({ status: 'loading' as const, checking: false }), subscribe: () => () => {}, check: async () => {} }
-  const dispose = registerPluginsSettingsItem(scope, {
+  const dispose = registerBundleConfig(scope, {
     profileForms: () => undefined,
     backendStatus,
     onSaved: () => {},
   })
-  expect(injectedSlots).toEqual(['plugins.item', 'plugins.bundle.config'])
-  expect(entries).toHaveLength(2)
-  expect(entries[0]!.options.name).toBe('plugins.item')
-  expect(entries[0]!.options.id).toBe(PLUGINS_ITEM_ID)
-  expect(entries[0]!.options.order).toBe(PLUGINS_ITEM_ORDER)
+  // Strictly single slot: plugins.bundle.config ONLY (zero plugins.item).
+  expect(injectedSlots).toEqual(['plugins.bundle.config'])
+  expect(entries).toHaveLength(1)
+  expect(entries[0]!.options.name).toBe('plugins.bundle.config')
+  expect(entries[0]!.options.key).toBe(PLUGINS_BUNDLE_NAME)
   expect(entries[0]!.options.locale).toBe(PANEL_LOCALE)
-  expect((entries[0]!.options.label as () => string)()).toBe(zh.pluginsItemLabel)
-  expect(entries[0]!.component).toBe(PluginSettingsItem)
-
-  expect(entries[1]!.options.name).toBe('plugins.bundle.config')
-  expect(entries[1]!.options.key).toBe(PLUGINS_BUNDLE_NAME)
-  expect(entries[1]!.options.locale).toBe(PANEL_LOCALE)
-  expect(entries[1]!.component).toBe(PluginSettingsItem)
+  expect(entries[0]!.component).toBe(BundleConfig)
 
   const jump = openPluginBundleSettings(scope)
   expect(jump).toBeDefined()
@@ -282,5 +321,5 @@ it('registerPluginsSettingsItem registers both plugins.item and plugins.bundle.c
   expect(openPluginBundleSettings({ get: () => undefined })).toBeUndefined()
 
   dispose()
-  expect(unregister).toHaveBeenCalledTimes(2)
+  expect(unregister).toHaveBeenCalledTimes(1)
 })

@@ -1,9 +1,9 @@
-/** Edit the two live plugin entries using the official revision-fenced ConfigForm (D45/D48/D63-D). @module */
-import { useMemo, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
+/** Edit the two live plugin entries using the official revision-fenced ConfigForm inside `plugins.bundle.config` (D45/D48/1.3.2). @module */
+import { useCallback, useMemo, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { effortLevelsFor, OVERRIDE_REQUIRES_RULES, validateBackendDefaultEffort, WORKFLOW_REQUIRES_ROLES, type EffortKind } from '../settings-rules.ts'
 import type { BackendStatusSourceFace, BackendStatusView } from './face.ts'
 import { PANEL_LOCALE, type PanelCopyKey, type PanelTranslate } from './locales.ts'
-import { Button, Input, Modal, PanelCard, SectionHeading, Switch, Tag } from './panel-chrome.tsx'
+import { Button, DisclosureRow, IconSettingsOutlineRegular, IconSlidersTwoOutlineRegular, Input, Modal, PanelCard, SectionHeading, Switch, Tag } from './panel-chrome.tsx'
 
 type Value = boolean | number | string
 interface Snapshot {
@@ -59,7 +59,11 @@ function backendEffortKind(info: ProfileBackendInfo): EffortKind {
 }
 
 const styles = {
-  drawer: { display: 'flex', flexDirection: 'column', gap: 12, padding: 12 },
+  drawer: { display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 12px' },
+  group: { display: 'flex', flexDirection: 'column', minWidth: 0 },
+  groupDivider: { paddingTop: 6, borderTop: '1px solid var(--dsw-alias-border-l2)' },
+  groupSummary: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-tertiary)' },
+  groupBody: { paddingTop: 8, paddingBottom: 4 },
   section: { display: 'flex', flexDirection: 'column', gap: 8 },
   sectionDivider: { paddingTop: 12, borderTop: '1px solid var(--dsw-alias-border-l2)' },
   fieldStack: { display: 'flex', flexDirection: 'column', gap: 4 },
@@ -90,11 +94,11 @@ const styles = {
   error: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' },
 } satisfies Record<string, CSSProperties>
 
-function Section({ form, fields, backends, t, onSaved, blocked, lock, sessionId, divided = false }: {
+function Section({ form, fields, backends, t, onSaved, blocked, lock, sessionId, hideHeading = false }: {
   sessionId?: string
   blocked: boolean; lock(value: boolean): void
   form: SettingsForm; fields: readonly string[]; backends: readonly ProfileBackendInfo[]; t: PanelTranslate; onSaved: (path: string) => void
-  divided?: boolean
+  hideHeading?: boolean
 }) {
   const subscription = useMemo(() => ({ subscribe: (fn: () => void) => form.subscribe(fn), read: () => form.getSnapshot() }), [form])
   const snapshot = useSyncExternalStore(subscription.subscribe, subscription.read)
@@ -159,11 +163,10 @@ function Section({ form, fields, backends, t, onSaved, blocked, lock, sessionId,
     else { lock(true); setConfirm(edit) }
   }
   const heading = t(isMain ? 'profileMain' : 'profileDispatcher')
-  const sectionStyle = divided ? { ...styles.section, ...styles.sectionDivider } : styles.section
   if (snapshot.status !== 'ready') {
     return (
-      <section style={sectionStyle} aria-label={heading}>
-        <SectionHeading title={heading} />
+      <section style={styles.section} aria-label={heading}>
+        {!hideHeading && <SectionHeading title={heading} />}
         <p style={styles.status}>{t(snapshot.status === 'loading' ? 'loading' : 'profileUnavailable')}</p>
       </section>
     )
@@ -171,8 +174,8 @@ function Section({ form, fields, backends, t, onSaved, blocked, lock, sessionId,
   const disabled = blocked || !snapshot.writable || saving || !!confirm
   const dismissConfirm = () => { setConfirm(undefined); setDraft(undefined); lock(false) }
   return (
-    <section style={sectionStyle} aria-label={heading}>
-      <SectionHeading title={heading} />
+    <section style={styles.section} aria-label={heading}>
+      {!hideHeading && <SectionHeading title={heading} />}
       {fields.map(field => {
         const path = field.split('.')
         const key = path.at(-1) as Field
@@ -343,29 +346,133 @@ function Section({ form, fields, backends, t, onSaved, blocked, lock, sessionId,
   )
 }
 
-export function ProfileSettings({ forms, backends, t, onSaved, sessionId }: {
-  sessionId?: string
-  forms?: ProfileForms
-  backends: readonly (string | ProfileBackendInfo)[]
-  t: PanelTranslate
-  onSaved: (path: string) => void
-}) {
+function useFormSnapshot(form: SettingsForm): Snapshot {
+  const subscription = useMemo(() => ({ subscribe: (fn: () => void) => form.subscribe(fn), read: () => form.getSnapshot() }), [form])
+  return useSyncExternalStore(subscription.subscribe, subscription.read)
+}
+
+function resolveBackendLabel(id: string, backends: readonly ProfileBackendInfo[]): string {
+  const matched = backends.find(b => b.id === id)
+  return matched?.label ?? id
+}
+
+function summarizeMain(snapshot: Snapshot, backends: readonly ProfileBackendInfo[], fallbackBackend: string | undefined, t: PanelTranslate): string {
+  if (snapshot.status !== 'ready') return ''
+  const configured = typeof snapshot.value?.defaultBackend === 'string' && snapshot.value.defaultBackend !== ''
+    ? snapshot.value.defaultBackend
+    : fallbackBackend
+  const backendLabel = configured !== undefined && configured !== ''
+    ? resolveBackendLabel(configured, backends)
+    : t('profileAutomatic')
+  const rolesOn = snapshot.value?.roles !== false
+  const workflowOn = snapshot.value?.workflow === true
+  return [
+    t('profileSummaryBackend', { backend: backendLabel }),
+    t(rolesOn ? 'profileSummaryRolesOn' : 'profileSummaryRolesOff'),
+    ...(workflowOn ? [t('profileSummaryWorkflowOn')] : []),
+  ].join(' · ')
+}
+
+function summarizeDispatcher(snapshot: Snapshot, t: PanelTranslate): string {
+  if (snapshot.status !== 'ready') return ''
+  const enabled = tools.filter(key => at(snapshot.value, ['dispatcherTools', key]) === true).length
+  const hasExtra = String(at(snapshot.value, ['dispatcherPrompt', 'extraRules']) ?? '').trim() !== ''
+  const override = at(snapshot.value, ['dispatcherPrompt', 'overrideRules']) === true
+  const promptPart = override && hasExtra
+    ? t('profileSummaryPromptOverride')
+    : hasExtra
+      ? t('profileSummaryPromptExtra')
+      : t('profileSummaryPromptDefault')
+  return [
+    t('profileSummaryToolsCount', { enabled, total: tools.length }),
+    promptPart,
+  ].join(' · ')
+}
+
+function FoldedSections({ forms, backends, defaultBackend, t, onSaved, sessionId }: {
+  readonly sessionId?: string
+  readonly forms: ProfileForms
+  readonly backends: readonly ProfileBackendInfo[]
+  readonly defaultBackend?: string
+  readonly t: PanelTranslate
+  readonly onSaved: (path: string) => void
+}): ReactNode {
   const [locked, setLocked] = useState(false)
-  const normalized = useMemo(() => backends.map(normalizeBackend), [backends])
+  const [mainOpen, setMainOpen] = useState(false)
+  const [dispatcherOpen, setDispatcherOpen] = useState(false)
+  const toggleMain = useCallback(() => { setMainOpen(open => !open) }, [])
+  const toggleDispatcher = useCallback(() => { setDispatcherOpen(open => !open) }, [])
+  const mainSnap = useFormSnapshot(forms.main)
+  const dispatcherSnap = useFormSnapshot(forms.dispatcher)
+  const mainSummary = summarizeMain(mainSnap, backends, defaultBackend, t)
+  const dispatcherSummary = summarizeDispatcher(dispatcherSnap, t)
+  const mainIcon = useMemo(() => <IconSlidersTwoOutlineRegular size={14} />, [])
+  const dispatcherIcon = useMemo(() => <IconSettingsOutlineRegular size={14} />, [])
+  const mainCollapsed = useMemo(
+    () => (mainSummary === '' ? undefined : <span style={styles.groupSummary} data-config-summary="main">{' · '}{mainSummary}</span>),
+    [mainSummary],
+  )
+  const dispatcherCollapsed = useMemo(
+    () => (dispatcherSummary === '' ? undefined : <span style={styles.groupSummary} data-config-summary="dispatcher">{' · '}{dispatcherSummary}</span>),
+    [dispatcherSummary],
+  )
   return (
-    <PanelCard style={styles.drawer} data-profile-settings="">
-      {forms ? <>
-        <Section sessionId={sessionId} blocked={locked} lock={setLocked} form={forms.main} fields={mainFields} backends={normalized} t={t} onSaved={onSaved} />
-        <Section sessionId={sessionId} blocked={locked} lock={setLocked} form={forms.dispatcher} fields={dispatcherFields} backends={normalized} t={t} onSaved={onSaved} divided />
-      </> : <p style={styles.status}>{t('profileUnavailable')}</p>}
-    </PanelCard>
+    <>
+      <div style={styles.group} data-config-section="main">
+        <DisclosureRow
+          icon={mainIcon}
+          title={t('profileMain')}
+          open={mainOpen}
+          expandable
+          expandOnRowClick
+          onToggle={toggleMain}
+          collapsedContent={mainCollapsed}
+        >
+          {mainOpen ? (
+            <div style={styles.groupBody}>
+              <Section sessionId={sessionId} blocked={locked} lock={setLocked} form={forms.main} fields={mainFields} backends={backends} t={t} onSaved={onSaved} hideHeading />
+            </div>
+          ) : null}
+        </DisclosureRow>
+      </div>
+      <div style={{ ...styles.group, ...styles.groupDivider }} data-config-section="dispatcher">
+        <DisclosureRow
+          icon={dispatcherIcon}
+          title={t('profileDispatcher')}
+          open={dispatcherOpen}
+          expandable
+          expandOnRowClick
+          onToggle={toggleDispatcher}
+          collapsedContent={dispatcherCollapsed}
+        >
+          {dispatcherOpen ? (
+            <div style={styles.groupBody}>
+              <Section sessionId={sessionId} blocked={locked} lock={setLocked} form={forms.dispatcher} fields={dispatcherFields} backends={backends} t={t} onSaved={onSaved} hideHeading />
+            </div>
+          ) : null}
+        </DisclosureRow>
+      </div>
+    </>
   )
 }
 
-/** Slot entry id under official `plugins.item` (D63-D). */
-export const PLUGINS_ITEM_ID = 'dsh-acp-resume'
-/** Sits right beside official `subagent` (`order: 10`) on the Plugins settings page. */
-export const PLUGINS_ITEM_ORDER = 15
+export function ProfileSettings({ forms, backends, defaultBackend, t, onSaved, sessionId }: {
+  sessionId?: string
+  forms?: ProfileForms
+  backends: readonly (string | ProfileBackendInfo)[]
+  defaultBackend?: string
+  t: PanelTranslate
+  onSaved: (path: string) => void
+}) {
+  const normalized = useMemo(() => backends.map(normalizeBackend), [backends])
+  return (
+    <PanelCard style={styles.drawer} data-profile-settings="">
+      {forms
+        ? <FoldedSections sessionId={sessionId} forms={forms} backends={normalized} defaultBackend={defaultBackend} t={t} onSaved={onSaved} />
+        : <p style={styles.status}>{t('profileUnavailable')}</p>}
+    </PanelCard>
+  )
+}
 
 const EMPTY_BACKEND_VIEW: BackendStatusView = { status: 'loading', checking: false }
 const EMPTY_BACKEND_SOURCE: BackendStatusSourceFace = {
@@ -375,10 +482,8 @@ const EMPTY_BACKEND_SOURCE: BackendStatusSourceFace = {
 }
 const noop = (): void => {}
 
-/** Props for the official `plugins.item` slot component (D63-D). */
-export interface PluginSettingsItemProps {
-  /** Official PluginManagerPage renders `'summary'` on the card list and `'page'` on the item detail page. */
-  readonly view: 'summary' | 'page'
+/** Props for the official `plugins.bundle.config` slot component (1.3.2). */
+export interface BundleConfigProps {
   readonly profileForms?: () => ProfileForms | undefined
   readonly backendStatus?: BackendStatusSourceFace
   readonly onSaved?: (path: string) => void
@@ -386,11 +491,11 @@ export interface PluginSettingsItemProps {
 }
 
 /**
- * Official `plugins.item` occupant (D63-D): renders a one-line summary on the
- * Plugins list card and the full {@link ProfileSettings} form on the settings
- * page, keeping the right sidebar free of global configuration drawers.
+ * Official `plugins.bundle.config` occupant (1.3.2): renders two default-collapsed
+ * `DisclosureRow` configuration sections with live 1-line summaries inside the
+ * bundle detail page, keeping DSH's own components / version / source visible.
  */
-export function PluginSettingsItem({ view, profileForms, backendStatus, onSaved, t }: PluginSettingsItemProps): ReactNode {
+export function BundleConfig({ profileForms, backendStatus, onSaved, t }: BundleConfigProps): ReactNode {
   const store = backendStatus ?? EMPTY_BACKEND_SOURCE
   const backendView = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const backends = useMemo<readonly ProfileBackendInfo[]>(() => (
@@ -405,23 +510,29 @@ export function PluginSettingsItem({ view, profileForms, backendStatus, onSaved,
         ...(b.staticEffort ? { staticEffort: b.staticEffort } : {}),
       }))
   ), [backendView.data])
-  if (view === 'summary') return t('pluginsItemSummary')
-  return <ProfileSettings forms={profileForms?.()} backends={backends} t={t} onSaved={onSaved ?? noop} />
+  return (
+    <ProfileSettings
+      forms={profileForms?.()}
+      backends={backends}
+      defaultBackend={backendView.data?.defaultBackend}
+      t={t}
+      onSaved={onSaved ?? noop}
+    />
+  )
 }
 
 /** Package name key for `plugins.bundle.config` and `pluginNavigation.openBundle` (1.2.2). */
 export const PLUGINS_BUNDLE_NAME = 'dsh-acp-resume'
 
-/** Resolve DSH's `pluginNavigation.openBundle('dsh-acp-resume')` so outbound settings links land directly on our bundle config page (1.2.2). */
+/** Resolve DSH's `pluginNavigation.openBundle('dsh-acp-resume')` so outbound settings links land directly on our bundle detail page (1.2.2). */
 export function openPluginBundleSettings(scope: { get(name: string): unknown }): (() => void) | undefined {
   const nav = scope.get('pluginNavigation') as { readonly openBundle?: (packageName: string) => void } | undefined
   if (typeof nav?.openBundle !== 'function') return undefined
   return () => { nav.openBundle?.(PLUGINS_BUNDLE_NAME) }
 }
 
-/** Minimal Cordis scope slice needed to register `plugins.item` and `plugins.bundle.config`. */
-export interface PluginsItemHostScope {
-  readonly locale: { bind(namespace: string): PanelTranslate }
+/** Minimal Cordis scope slice needed to register `plugins.bundle.config`. */
+export interface BundleConfigHostScope {
   readonly slots: {
     inject(name: string, register: () => () => void): () => void
     register(options: object, component: unknown): () => void
@@ -429,40 +540,27 @@ export interface PluginsItemHostScope {
 }
 
 /**
- * Register the ACP settings page into DSH's official `plugins.item` (D63-D) and
- * `plugins.bundle.config` (1.2.2, keyed by `dsh-acp-resume` so `openBundle` lands
- * directly on the bundle's config section). Unregisters both on dispose.
+ * Register the ACP settings section exclusively under DSH's `plugins.bundle.config`
+ * slot (keyed by `dsh-acp-resume`, 1.3.2). Third-party bundles must not occupy
+ * `plugins.item` (which is reserved for built-in DSH plugins).
  */
-export function registerPluginsSettingsItem(
-  scope: PluginsItemHostScope,
+export function registerBundleConfig(
+  scope: BundleConfigHostScope,
   deps: {
     readonly profileForms: () => ProfileForms | undefined
     readonly backendStatus: BackendStatusSourceFace
     readonly onSaved: (path: string) => void
   },
 ): () => void {
-  const t = scope.locale.bind(PANEL_LOCALE)
   const injectProps = () => ({
     profileForms: deps.profileForms,
     backendStatus: deps.backendStatus,
     onSaved: deps.onSaved,
   })
-  const disposeItem = scope.slots.inject('plugins.item', () => scope.slots.register({
-    name: 'plugins.item',
-    id: PLUGINS_ITEM_ID,
-    order: PLUGINS_ITEM_ORDER,
-    label: () => t('pluginsItemLabel'),
-    locale: PANEL_LOCALE,
-    inject: injectProps,
-  }, PluginSettingsItem))
-  const disposeBundleConfig = scope.slots.inject('plugins.bundle.config', () => scope.slots.register({
+  return scope.slots.inject('plugins.bundle.config', () => scope.slots.register({
     name: 'plugins.bundle.config',
     key: PLUGINS_BUNDLE_NAME,
     locale: PANEL_LOCALE,
     inject: injectProps,
-  }, PluginSettingsItem))
-  return () => {
-    disposeBundleConfig()
-    disposeItem()
-  }
+  }, BundleConfig))
 }
