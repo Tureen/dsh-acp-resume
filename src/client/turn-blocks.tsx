@@ -33,7 +33,7 @@
  * @module dsh-acp-resume/client/turn-blocks
  */
 
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import {
   Button,
@@ -96,6 +96,15 @@ const styles = {
     overflowY: 'auto',
     overscrollBehaviorY: 'auto',
   },
+  // Secondary process-group expanded viewport (1.4.0, matching DSH ChatGroupSeat.module.css): borderless transparent cap, zero sticky (D49).
+  processGroupBody: {
+    padding: '4px 0 4px calc(16px + var(--dsh-content-font-delta, 0px))',
+    minWidth: 0,
+    maxHeight: 'min(400px, 50vh)',
+    overflowY: 'auto',
+    overscrollBehaviorY: 'auto',
+  },
+  processGroupContent: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 },
   toolBody: { display: 'flex', flexDirection: 'column', gap: 6, margin: '2px 0 6px 7px', padding: '4px 0 4px 12px', borderLeft: '2px solid var(--dsw-alias-border-l2)', minWidth: 0 },
   section: { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 },
   label: { margin: 0, fontSize: 11, fontWeight: 600, color: 'var(--dsw-alias-label-tertiary)' },
@@ -905,12 +914,434 @@ function useStableBlocks(blocks: readonly ViewBlock[]): readonly ViewBlock[] {
 
 const Compaction = memo(CompactionDivider)
 
+/** Process activity bucket matching DSH `process-activity.ts` / `ChatGroupSeat` (1.4.0). */
+export type ProcessActivityKind = 'read' | 'search' | 'edit' | 'commands' | 'web' | 'tools'
+export type ProcessHeaderActivity = ProcessActivityKind | 'thinking'
+
+/** Minimum dwell time (ms) for live process-group titles to prevent flicker (DSH `ChatGroupSeat.tsx:28`; pure logic, zero animation). */
+export const PROCESS_TITLE_MINIMUM_MS = 150
+
+/** DSH `process-activity.ts` priority field list for extracting a 1-line live tool detail. */
+const LIVE_DETAIL_KEYS = [
+  'title', 'description', 'objective', 'task', 'task_name', 'name',
+  'question', 'prompt', 'message', 'command', 'cmd', 'queries', 'query',
+  'pattern', 'url', 'uri', 'file_path', 'path', 'target', 'action', 'status',
+] as const
+
+const MAX_LIVE_DETAIL_CHARS = 160
+
+/** Classify one tool block into its DSH-aligned process activity bucket. */
+export function classifyToolActivity(block: ViewTool): ProcessActivityKind {
+  const name = (block.name ?? '').toLowerCase()
+  if (name.endsWith('_inspect') || name === 'grep' || name === 'glob' || block.toolKind === 'search') return 'search'
+  if (name === 'read' || name === 'read_image' || block.toolKind === 'read') return 'read'
+  if (name === 'write' || name === 'edit' || name === 'apply_patch' || block.toolKind === 'edit' || block.toolKind === 'delete' || block.toolKind === 'move') return 'edit'
+  if (name === 'bash' || name === 'pwsh' || name === 'exec_command' || name.startsWith('terminal_') || block.toolKind === 'execute') return 'commands'
+  if (name === 'web_search' || name === 'web_fetch' || block.toolKind === 'fetch') return 'web'
+  return 'tools'
+}
+
+function clipLiveDetail(raw: string): string {
+  const collapsed = raw.replace(/\s+/g, ' ').trim()
+  if (collapsed === '') return ''
+  const chars = Array.from(collapsed)
+  return chars.length <= MAX_LIVE_DETAIL_CHARS ? collapsed : `${chars.slice(0, MAX_LIVE_DETAIL_CHARS - 1).join('').trimEnd()}…`
+}
+
+function liveToolDetail(block: ViewTool, cwd?: string): string {
+  if (block.toolKind === 'execute') {
+    const cmd = commandOf(block)
+    if (cmd !== '') return clipLiveDetail(shortenDisplayPath(cmd, cwd))
+  }
+  for (const key of LIVE_DETAIL_KEYS) {
+    const val = rawField(block.rawInput, key)
+    if (typeof val === 'string' && val.trim() !== '') return clipLiveDetail(shortenDisplayPath(val, cwd))
+    if (Array.isArray(val) && val.length > 0 && val.every(item => typeof item === 'string')) {
+      const joined = val.map(s => s.trim()).filter(Boolean).join(', ')
+      if (joined !== '') return clipLiveDetail(shortenDisplayPath(joined, cwd))
+    }
+  }
+  const fallback = block.title ?? block.name ?? ''
+  return fallback === '' ? '' : clipLiveDetail(shortenDisplayPath(fallback, cwd))
+}
+
+function latestLiveThoughtDetail(blocks: readonly ProcessMemberBlock[]): string {
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    const item = blocks[i]!
+    if (item.kind !== 'thought') continue
+    const summary = thoughtSummaryText(item.text, true)
+    if (summary !== '') return clipLiveDetail(summary)
+  }
+  return ''
+}
+
+const RUNNING_ACTIVITY_KEYS: Readonly<Record<ProcessHeaderActivity, PanelCopyKey>> = {
+  thinking: 'turnGroupRunningThinking',
+  read: 'turnGroupRunningRead',
+  search: 'turnGroupRunningSearch',
+  edit: 'turnGroupRunningEdit',
+  commands: 'turnGroupRunningCommands',
+  web: 'turnGroupRunningWeb',
+  tools: 'turnGroupRunningTools',
+}
+
+const DONE_ACTIVITY_KEYS: Readonly<Record<ProcessHeaderActivity, PanelCopyKey>> = {
+  thinking: 'turnGroupDoneThinking',
+  read: 'turnGroupDoneRead',
+  search: 'turnGroupDoneSearch',
+  edit: 'turnGroupDoneEdit',
+  commands: 'turnGroupDoneCommands',
+  web: 'turnGroupDoneWeb',
+  tools: 'turnGroupDoneTools',
+}
+
+/** Reference-stable module-level icons for each process activity (D62). */
+const PROCESS_ACTIVITY_ICONS: Readonly<Record<ProcessHeaderActivity, ReactNode>> = {
+  thinking: <IconThinkOutlineRegular size={14} />,
+  read: <IconBrowseOutlineRegular size={14} />,
+  search: <IconSearchOutlineRegular size={14} />,
+  edit: <IconEditOutlineRegular size={14} />,
+  commands: <IconApiOutlineRegular size={14} />,
+  web: <IconGlobeOutlineRegular size={14} />,
+  tools: <IconSparkleRegular size={14} />,
+}
+
+/** A process block eligible to join a secondary process group (`thought` or `tool`). */
+export type ProcessMemberBlock = Extract<ViewBlock, { kind: 'thought' | 'tool' }>
+
+/** A block paired with its stable timeline identity and original index. */
+export interface KeyedProcessMember {
+  readonly key: string
+  readonly block: ProcessMemberBlock
+  readonly index: number
+}
+
+/** Segmented timeline entry: single block rendered directly, or ≥2 contiguous process steps in one group (1.4.0). */
+export type TimelineSegment =
+  | { readonly kind: 'single'; readonly key: string; readonly block: ViewBlock; readonly index: number }
+  | { readonly kind: 'group'; readonly key: string; readonly members: readonly KeyedProcessMember[]; readonly closed: boolean }
+
+function isProcessBlock(block: ViewBlock): block is ProcessMemberBlock {
+  return block.kind === 'thought' || block.kind === 'tool'
+}
+
 /**
- * Render a turn's blocks in order.
- * @param props.blocks - the live frame's or the logged record's blocks.
- * @param props.live - the turn is still running: thoughts follow the Auto rule and the tail streams.
- * @param props.active - the live view is visible; header shimmer runs only then (defaults to `live`).
- * @param props.t - panel copy.
+ * Segment timeline blocks by narrative boundaries (`text`, `compaction`, `content`) rather than tool category.
+ * Contiguous thought/tool runs of length >= 2 become one secondary process group; single steps stay ungrouped (1.4.0).
+ */
+export function segmentTurnBlocks(blocks: readonly ViewBlock[], live: boolean): readonly TimelineSegment[] {
+  const keys = blockKeys(blocks)
+  const segments: TimelineSegment[] = []
+  let run: KeyedProcessMember[] = []
+
+  const flush = (closed: boolean): void => {
+    if (run.length === 0) return
+    if (run.length === 1) {
+      const only = run[0]!
+      segments.push({ kind: 'single', key: only.key, block: only.block, index: only.index })
+    } else {
+      segments.push({ kind: 'group', key: `group:${run[0]!.key}`, members: run, closed })
+    }
+    run = []
+  }
+
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i]!
+    if (isProcessBlock(block)) {
+      run.push({ key: keys[i]!, block, index: i })
+    } else {
+      // Narrative boundary (stage reply text, compaction, standalone content) closes the preceding process group.
+      flush(true)
+      segments.push({ kind: 'single', key: keys[i]!, block, index: i })
+    }
+  }
+  flush(!live)
+  return segments
+}
+
+export interface ProcessGroupTitle {
+  readonly activity: ProcessHeaderActivity
+  readonly title: string
+}
+
+/**
+ * Derive a DSH `ChatGroupSeat`-aligned title for a process group:
+ * - In-flight (`!closed`): most recently started unfinished tool's activity + 1-line detail, else live thinking paragraph.
+ * - Closed (`closed`): top 3 tool categories ranked by count descending (tie-broken by first appearance), with NO counts;
+ *   failed calls still count toward recorded activity.
+ */
+export function summarizeProcessGroup(
+  blocks: readonly ProcessMemberBlock[],
+  closed: boolean,
+  cwd: string | undefined,
+  t: PanelTranslate,
+): ProcessGroupTitle {
+  if (!closed) {
+    let activeTool: ViewTool | undefined
+    let activeTime = -Infinity
+    for (const block of blocks) {
+      if (block.kind !== 'tool' || !unfinished(block.status)) continue
+      const started = Number.isFinite(block.startedAt) ? block.startedAt : 0
+      if (started >= activeTime) {
+        activeTime = started
+        activeTool = block
+      }
+    }
+    if (activeTool !== undefined) {
+      const activity = classifyToolActivity(activeTool)
+      const verb = t(RUNNING_ACTIVITY_KEYS[activity])
+      const detail = liveToolDetail(activeTool, cwd)
+      return { activity, title: detail === '' ? verb : `${verb} · ${detail}` }
+    }
+    const detail = latestLiveThoughtDetail(blocks)
+    const verb = t(RUNNING_ACTIVITY_KEYS.thinking)
+    return { activity: 'thinking', title: detail === '' ? verb : `${verb} · ${detail}` }
+  }
+
+  const counts = new Map<ProcessActivityKind, number>()
+  const firstOrder: ProcessActivityKind[] = []
+  for (const block of blocks) {
+    if (block.kind !== 'tool') continue
+    const kind = classifyToolActivity(block)
+    if (!counts.has(kind)) firstOrder.push(kind)
+    counts.set(kind, (counts.get(kind) ?? 0) + 1)
+  }
+  if (firstOrder.length === 0) {
+    return { activity: 'thinking', title: t(DONE_ACTIVITY_KEYS.thinking) }
+  }
+  const ranked = [...firstOrder].sort((a, b) => (counts.get(b) ?? 0) - (counts.get(a) ?? 0))
+  const topActivity = ranked[0]!
+  const labels = ranked.slice(0, 3).map(kind => t(DONE_ACTIVITY_KEYS[kind]))
+  if (labels.length === 1) return { activity: topActivity, title: labels[0]! }
+  const lowerContinue = (label: string): string => label.charAt(0).toLowerCase() + label.slice(1)
+  if (labels.length === 2) {
+    const prefix = t('turnGroupSharedPrefix')
+    const shared = prefix !== '' && labels[0]!.startsWith(prefix) && labels[1]!.startsWith(prefix)
+    const second = shared ? labels[1]!.slice(prefix.length) : lowerContinue(labels[1]!)
+    return { activity: topActivity, title: t('turnGroupJoinTwo', { first: labels[0]!, second }) }
+  }
+  const joined = [labels[0]!, ...labels.slice(1).map(lowerContinue)].join(t('turnGroupComma'))
+  return {
+    activity: topActivity,
+    title: ranked.length > 3 ? t('turnGroupMore', { title: joined }) : joined,
+  }
+}
+
+/**
+ * Dwell live process-group titles for at least `PROCESS_TITLE_MINIMUM_MS` (150ms) to avoid flicker while streaming.
+ * Closed summaries apply immediately without waiting (matches DSH `ChatGroupSeat.tsx:60-83`).
+ */
+function useStableLiveGroupTitle(desired: ProcessGroupTitle, active: boolean): ProcessGroupTitle {
+  const [displayed, setDisplayed] = useState(desired)
+  const displayedRef = useRef(displayed)
+  const desiredRef = useRef(desired)
+  const displayedAtRef = useRef(Date.now())
+
+  useEffect(() => {
+    desiredRef.current = desired
+    if (!active) {
+      displayedRef.current = desired
+      setDisplayed(desired)
+      return
+    }
+    if (displayedRef.current.activity === desired.activity && displayedRef.current.title === desired.title) return
+    const remaining = PROCESS_TITLE_MINIMUM_MS - (Date.now() - displayedAtRef.current)
+    const commit = (): void => {
+      const next = desiredRef.current
+      displayedRef.current = next
+      displayedAtRef.current = Date.now()
+      setDisplayed(next)
+    }
+    if (remaining <= 0) {
+      commit()
+      return
+    }
+    const timer = setTimeout(commit, remaining)
+    return () => { clearTimeout(timer) }
+  }, [active, desired.activity, desired.title])
+
+  return active ? displayed : desired
+}
+
+/**
+ * DSH `ChatGroupSeat`-aligned secondary process group (1.4.0):
+ * - Collapses >= 2 contiguous thought/tool steps into one live/aggregated header row.
+ * - Expands into a borderless bounded viewport (`min(400px, 50vh)`, static top/bottom fades,
+ *   independent bottom-follow while in-flight, opens at top when closed, `overscroll-behavior-y: auto`, zero sticky D49).
+ */
+const ProcessGroupRow = memo(function ProcessGroupRow({
+  members, closed, live, active, totalBlocks, cwd, initialOpenTools, onToolToggle, t,
+}: {
+  readonly members: readonly KeyedProcessMember[]
+  readonly closed: boolean
+  readonly live: boolean
+  readonly active: boolean
+  readonly totalBlocks: number
+  readonly cwd?: string
+  readonly initialOpenTools?: ReadonlySet<string>
+  readonly onToolToggle?: (toolCallId: string, open: boolean) => void
+  readonly t: PanelTranslate
+}): ReactNode {
+  const hasInspectedTool = initialOpenTools !== undefined && initialOpenTools.size > 0
+    && members.some(m => m.block.kind === 'tool' && initialOpenTools.has(m.block.toolCallId))
+  const [open, setOpen] = useState(hasInspectedTool)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  // In-flight group opens pinned to bottom and follows growth; closed group opens at top with no follow.
+  const pausedRef = useRef(closed)
+  const [edges, setEdges] = useState<{ readonly canScrollUp: boolean; readonly canScrollDown: boolean }>({
+    canScrollUp: false,
+    canScrollDown: false,
+  })
+
+  const memberBlocks = useMemo(() => members.map(m => m.block), [members])
+  const desired = useMemo(() => summarizeProcessGroup(memberBlocks, closed, cwd, t), [memberBlocks, closed, cwd, t])
+  const shown = useStableLiveGroupTitle(desired, !closed)
+
+  const toggle = useCallback(() => {
+    setOpen(prev => {
+      if (!prev) pausedRef.current = closed
+      return !prev
+    })
+  }, [closed])
+
+  const syncEdges = useCallback((el: HTMLDivElement) => {
+    const canScrollUp = el.scrollTop > 1
+    const canScrollDown = el.scrollHeight - el.scrollTop - el.clientHeight > 1
+    setEdges(prev => (prev.canScrollUp === canScrollUp && prev.canScrollDown === canScrollDown
+      ? prev
+      : { canScrollUp, canScrollDown }))
+  }, [])
+
+  const followBottom = useCallback(() => {
+    const el = bodyRef.current
+    if (el === null) return
+    if (!closed && !pausedRef.current) {
+      el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight)
+    }
+    syncEdges(el)
+  }, [closed, syncEdges])
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setEdges(prev => (!prev.canScrollUp && !prev.canScrollDown ? prev : { canScrollUp: false, canScrollDown: false }))
+      return
+    }
+    followBottom()
+  }, [open, members, followBottom])
+
+  useLayoutEffect(() => {
+    if (!open || typeof ResizeObserver === 'undefined') return
+    const body = bodyRef.current
+    if (body === null) return
+    const observer = new ResizeObserver(() => { followBottom() })
+    observer.observe(body)
+    if (contentRef.current !== null) observer.observe(contentRef.current)
+    return () => { observer.disconnect() }
+  }, [open, followBottom])
+
+  const onBodyScroll = useCallback(() => {
+    const el = bodyRef.current
+    if (el === null) return
+    if (!closed) {
+      const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+      pausedRef.current = distFromBottom > THOUGHT_FOLLOW_EPSILON
+    }
+    syncEdges(el)
+  }, [closed, syncEdges])
+
+  const bodyStyle = useMemo<CSSProperties>(() => {
+    const mask = liveViewportMask(edges.canScrollUp, edges.canScrollDown)
+    return mask === undefined ? styles.processGroupBody : { ...styles.processGroupBody, maskImage: mask }
+  }, [edges.canScrollUp, edges.canScrollDown])
+
+  const icon = PROCESS_ACTIVITY_ICONS[shown.activity]
+  return (
+    <div
+      data-process-group=""
+      data-process-group-closed={closed ? '' : undefined}
+      data-process-activity={shown.activity}
+      data-open={open || undefined}
+    >
+      <DisclosureRow
+        icon={icon}
+        title={shown.title}
+        open={open}
+        expandable
+        expandOnRowClick
+        running={!closed && active}
+        onToggle={toggle}
+      />
+      {open && (
+        <div
+          ref={bodyRef}
+          style={bodyStyle}
+          data-process-group-body=""
+          data-scroll-up={edges.canScrollUp ? '' : undefined}
+          data-scroll-down={edges.canScrollDown ? '' : undefined}
+          onScroll={onBodyScroll}
+        >
+          <div ref={contentRef} style={styles.processGroupContent}>
+            {members.map(({ key, block, index }) => {
+              const tail = index === totalBlocks - 1
+              return block.kind === 'thought' ? (
+                <ThoughtView
+                  key={key}
+                  text={block.text}
+                  part={keptPart(block.truncated)}
+                  liveTail={live && tail}
+                  shimmer={live && active && tail}
+                  duration={thoughtDuration(block, t)}
+                  t={t}
+                />
+              ) : (
+                <ToolCard
+                  key={key}
+                  block={block}
+                  live={live}
+                  active={active}
+                  cwd={cwd}
+                  defaultOpen={initialOpenTools?.has(block.toolCallId) === true}
+                  onToggleOpen={onToolToggle}
+                  t={t}
+                />
+              )
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+})
+
+/**
+ * Stabilize group member arrays by reference (D62) so an unchanged process group
+ * skips re-rendering when a sibling group or trailing text changes.
+ */
+function useStableSegments(blocks: readonly ViewBlock[], live: boolean): readonly TimelineSegment[] {
+  const prevMembersRef = useRef<ReadonlyMap<string, readonly KeyedProcessMember[]>>(new Map())
+  return useMemo(() => {
+    const raw = segmentTurnBlocks(blocks, live)
+    const nextMap = new Map<string, readonly KeyedProcessMember[]>()
+    const stabilized = raw.map((seg): TimelineSegment => {
+      if (seg.kind !== 'group') return seg
+      const prev = prevMembersRef.current.get(seg.key)
+      const same = prev !== undefined
+        && prev.length === seg.members.length
+        && prev.every((m, idx) => m.key === seg.members[idx]!.key && m.block === seg.members[idx]!.block && m.index === seg.members[idx]!.index)
+      const members = same ? prev : seg.members
+      nextMap.set(seg.key, members)
+      return same ? { ...seg, members } : seg
+    })
+    prevMembersRef.current = nextMap
+    return stabilized
+  }, [blocks, live])
+}
+
+/**
+ * Render a turn's blocks in order, automatically grouping >= 2 contiguous
+ * thought/tool steps into a DSH `ChatGroupSeat`-aligned secondary process group
+ * while keeping single steps ungrouped and stage-reply text visible outside groups (1.4.0).
  */
 export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = false, active = live, cwd, initialOpenTools, onToolToggle, t }: {
   readonly blocks: readonly ViewBlock[]
@@ -925,11 +1356,27 @@ export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = fa
   readonly t: PanelTranslate
 }): ReactNode {
   const blocks = useStableBlocks(incoming)
-  // Keys survive the timeline's drops: only tool and content blocks are ever dropped, so text and thought ordinals are stable.
-  const ordinals = { text: 0, thought: 0, content: 0 }
+  const segments = useStableSegments(blocks, live)
   return (
     <div style={styles.root} data-turn-blocks="">
-      {blocks.map((block, index) => {
+      {segments.map((segment) => {
+        if (segment.kind === 'group') {
+          return (
+            <ProcessGroupRow
+              key={segment.key}
+              members={segment.members}
+              closed={segment.closed}
+              live={live}
+              active={active}
+              totalBlocks={blocks.length}
+              cwd={cwd}
+              initialOpenTools={initialOpenTools}
+              onToolToggle={onToolToggle}
+              t={t}
+            />
+          )
+        }
+        const { key, block, index } = segment
         const tail = index === blocks.length - 1
         const prev = index > 0 ? blocks[index - 1] : undefined
         const next = index < blocks.length - 1 ? blocks[index + 1] : undefined
@@ -937,7 +1384,7 @@ export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = fa
           case 'text':
             return (
               <TextView
-                key={`text-${ordinals.text++}`}
+                key={key}
                 text={block.text}
                 part={keptPart(block.truncated)}
                 streaming={live && tail}
@@ -948,15 +1395,15 @@ export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = fa
             )
           case 'thought':
             return (
-              <ThoughtView key={`thought-${ordinals.thought++}`} text={block.text} part={keptPart(block.truncated)}
+              <ThoughtView key={key} text={block.text} part={keptPart(block.truncated)}
                 liveTail={live && tail} shimmer={live && active && tail} duration={thoughtDuration(block, t)} t={t} />
             )
           case 'content':
-            return <div key={`content-${ordinals.content++}`} data-block="content" data-source={block.source}><ContentItem block={block.block} t={t} /></div>
+            return <div key={key} data-block="content" data-source={block.source}><ContentItem block={block.block} t={t} /></div>
           case 'tool':
             return (
               <ToolCard
-                key={`tool-${block.toolCallId}`}
+                key={key}
                 block={block}
                 live={live}
                 active={active}
@@ -967,7 +1414,7 @@ export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = fa
               />
             )
           case 'compaction':
-            return <Compaction key={`compaction-${block.compactionId}`} summary={block.summary} status={block.status} error={block.error} t={t} />
+            return <Compaction key={key} summary={block.summary} status={block.status} error={block.error} t={t} />
         }
       })}
     </div>

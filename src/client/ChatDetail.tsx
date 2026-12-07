@@ -177,41 +177,55 @@ interface LiveHandoff {
   readonly expandedTools?: ReadonlySet<string>
 }
 
+type NarrativeSegment =
+  | { readonly kind: 'process'; readonly blocks: readonly ViewBlock[] }
+  | { readonly kind: 'reply'; readonly blocks: readonly ViewBlock[] }
+
 /**
- * Partition settled turn blocks into process prefix (everything up to and
- * including the last non-text block: thought/tool/compaction/content) and
- * trailing final answer text blocks that remain visible below the process fold
- * (aligns with DSH `TurnProcessNodeView` + `ChatGroupSeat`).
+ * Partition settled turn blocks into alternating narrative segments (1.4.0, matching DSH
+ * `TurnProcessNodeView` + `foldedReplies: 'all'`):
+ * - Every `text` block (both intermediate stage replies and the final answer) stays in a
+ *   `reply` segment that remains visible even when the whole-turn process is folded.
+ * - Contiguous non-text blocks (`thought` / `tool` / `compaction` / `content`) form `process`
+ *   segments controlled together by the single whole-turn process toggle.
  */
-function splitProcessAndAnswer(blocks: readonly ViewBlock[]): {
-  readonly process: readonly ViewBlock[]
-  readonly answer: readonly ViewBlock[]
-} {
-  let lastProcess = -1
-  for (let i = blocks.length - 1; i >= 0; i -= 1) {
-    if (blocks[i]?.kind !== 'text') {
-      lastProcess = i
-      break
+function partitionTurnTimeline(blocks: readonly ViewBlock[]): readonly NarrativeSegment[] {
+  const segments: NarrativeSegment[] = []
+  let current: { kind: 'process' | 'reply'; blocks: ViewBlock[] } | undefined
+  for (const block of blocks) {
+    const kind: 'process' | 'reply' = block.kind === 'text' ? 'reply' : 'process'
+    if (current !== undefined && current.kind === kind) {
+      current.blocks.push(block)
+    } else {
+      current = { kind, blocks: [block] }
+      segments.push(current)
     }
   }
-  if (lastProcess < 0) return { process: [], answer: blocks }
-  return { process: blocks.slice(0, lastProcess + 1), answer: blocks.slice(lastProcess + 1) }
+  return segments
 }
 
 /**
- * DSH-aligned collapsible process row (`✦ 已调用工具 · N 次工具调用` / `已思考`)
- * rendered above the final answer on settled completed turns (1.3.1).
+ * DSH-aligned whole-turn collapsible process controller (`✦ 已调用工具 · N 次工具调用` / `已思考`, 1.3.1/1.4.0):
+ * folds every `process` segment across the turn while keeping intermediate stage replies and the final answer visible.
+ * Expanding reveals each process segment in its original narrative position (each >=2-step segment renders as one `ProcessGroupRow`).
  */
-function TurnProcessFold({ blocks, defaultOpen, initialOpenTools, cwd, t }: {
-  readonly blocks: readonly ViewBlock[]
+function TurnProcessTimeline({ segments, defaultOpen, initialOpenTools, cwd, t }: {
+  readonly segments: readonly NarrativeSegment[]
   readonly defaultOpen: boolean
   readonly initialOpenTools?: ReadonlySet<string>
   readonly cwd?: string
   readonly t: PanelTranslate
 }): ReactNode {
   const [open, setOpen] = useState(defaultOpen)
-  const toolCount = blocks.filter(b => b.kind === 'tool').length
-  const thoughtCount = blocks.filter(b => b.kind === 'thought').length
+  let toolCount = 0
+  let thoughtCount = 0
+  for (const seg of segments) {
+    if (seg.kind !== 'process') continue
+    for (const block of seg.blocks) {
+      if (block.kind === 'tool') toolCount += 1
+      else if (block.kind === 'thought') thoughtCount += 1
+    }
+  }
   const label = toolCount > 0
     ? `${t('turnProcessTools')} · ${t('turnProcessToolCount', { count: toolCount })}`
     : thoughtCount > 0
@@ -232,7 +246,11 @@ function TurnProcessFold({ blocks, defaultOpen, initialOpenTools, cwd, t }: {
         <span style={styles.processLabel}>{label}</span>
         <span aria-hidden="true">{open ? <IconChevronUpOutlineRegular size={12} /> : <IconChevronDownOutlineRegular size={12} />}</span>
       </button>
-      {open && <TurnBlocks blocks={blocks} initialOpenTools={initialOpenTools} cwd={cwd} t={t} />}
+      {segments.map((seg, idx) => seg.kind === 'reply'
+        ? <div key={`reply-${idx}`} data-stage-reply=""><TurnBlocks blocks={seg.blocks} cwd={cwd} t={t} /></div>
+        : open
+          ? <div key={`proc-${idx}`} data-turn-process-segment=""><TurnBlocks blocks={seg.blocks} initialOpenTools={initialOpenTools} cwd={cwd} t={t} /></div>
+          : null)}
     </div>
   )
 }
@@ -280,12 +298,13 @@ function TurnExpandedBody({ item, full, fallbackFrame, initialOpenTools, promptO
   const replaceTailAnswer = lastBlock?.kind === 'text' && lastTextPart === 'head' && !hasPriorText && output !== ''
   const answerInBlocks = lastBlock?.kind === 'text' && (lastTextPart === undefined || (lastTextPart === 'head' && hasPriorText))
   const effectiveBlocks = rawBlocks === undefined ? undefined : (replaceTailAnswer ? rawBlocks.slice(0, -1) : rawBlocks)
-  const split = effectiveBlocks === undefined ? undefined : splitProcessAndAnswer(effectiveBlocks)
-  const hasAnswerBelow = (split?.answer.length ?? 0) > 0 || (!answerInBlocks && output !== '')
-  // DSH TurnProcess rule: auto-fold process on settled completed turns with a visible answer,
+  const segments = effectiveBlocks === undefined ? undefined : partitionTurnTimeline(effectiveBlocks)
+  const hasProcessSegments = segments !== undefined && segments.some(seg => seg.kind === 'process')
+  const hasReplyVisible = (segments !== undefined && segments.some(seg => seg.kind === 'reply')) || (!answerInBlocks && output !== '')
+  // DSH TurnProcess rule: auto-fold process on settled completed turns with a visible answer (keeping stage replies outside),
   // unless the user manually expanded a tool card while watching the live run (never override user action).
   const userInspectedTools = initialOpenTools !== undefined && initialOpenTools.size > 0
-  const foldableProcess = split !== undefined && split.process.length > 0 && item.stopReason === 'completed' && hasAnswerBelow
+  const foldableProcess = segments !== undefined && hasProcessSegments && item.stopReason === 'completed' && hasReplyVisible
   const fallbackText = useFallback && rawBlocks === undefined && fallbackFrame.text !== '' ? fallbackFrame.text : undefined
   return (
     <>
@@ -305,17 +324,14 @@ function TurnExpandedBody({ item, full, fallbackFrame, initialOpenTools, promptO
         ? <div data-full="output"><DetailMarkdown text={output || fallbackText || t('noAnswer')} t={t} /></div>
         : (
           <div data-full="blocks">
-            {foldableProcess && split !== undefined ? (
-              <>
-                <TurnProcessFold
-                  blocks={split.process}
-                  defaultOpen={userInspectedTools}
-                  initialOpenTools={initialOpenTools}
-                  cwd={cwd}
-                  t={t}
-                />
-                {split.answer.length > 0 && <TurnBlocks blocks={split.answer} cwd={cwd} t={t} />}
-              </>
+            {foldableProcess && segments !== undefined ? (
+              <TurnProcessTimeline
+                segments={segments}
+                defaultOpen={userInspectedTools}
+                initialOpenTools={initialOpenTools}
+                cwd={cwd}
+                t={t}
+              />
             ) : (
               <TurnBlocks blocks={effectiveBlocks} initialOpenTools={initialOpenTools} cwd={cwd} t={t} />
             )}

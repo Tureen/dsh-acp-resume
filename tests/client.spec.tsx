@@ -27,7 +27,7 @@ import { FeaturesSource } from '../src/client/features-source.ts'
 import { BackendStatusSource } from '../src/client/backend-status-source.ts'
 import { ChatsPanel, formatDuration, relativeTime, resetChatsPanelViewState, shortChatId, type ChatsPanelProps } from '../src/client/ChatsPanel.tsx'
 import { formatHybridTime, formatSettledDuration, formatTurnTime, formatTurnTimeTitle } from '../src/client/panel-time.ts'
-import { TurnBlocks, shortenDisplayPath, type ViewBlock } from '../src/client/turn-blocks.tsx'
+import { TurnBlocks, shortenDisplayPath, summarizeProcessGroup, segmentTurnBlocks, type ViewBlock } from '../src/client/turn-blocks.tsx'
 import { MarkdownCompactStyle, PROMPT_BRIEF_CLASS, shortOwner } from '../src/client/panel-chrome.tsx'
 import { PromptBrief, clipAtBoundary, parsePromptBrief } from '../src/client/prompt-brief.tsx'
 import { ChatsSource, IDLE_POLL_INTERVAL_MS, POLL_INTERVAL_MS, QUIET_POLLS_BEFORE_BACKOFF, type PanelRpc, type PanelRpcResult } from '../src/client/chats-source.ts'
@@ -2882,18 +2882,21 @@ describe('structured turn blocks (D58 Step 2)', () => {
     const view = render(<TurnBlocks blocks={[thought('先看看配置')]} live t={t} />)
     const thoughts = (): HTMLElement[] => [...view.container.querySelectorAll('[data-block="thought"]')] as HTMLElement[]
     const block = (): HTMLElement => thoughts()[0]!
-    // Live tail starts collapsed with inline summary (no autoOpen).
+    // Single live tail step stays ungrouped and starts collapsed with inline summary (no autoOpen).
+    expect(view.container.querySelector('[data-process-group]')).toBeNull()
     expect(block().querySelector('[data-thought-body]')).toBeNull()
     expect(block().querySelector('[data-thought-summary]')?.textContent).toBe('先看看配置')
     expect(block().textContent).toContain(zh.turnThinking)
-    // Clicking opens the live viewport; arriving tool moves thought off tail and folds it back.
+    // Clicking opens the live viewport; arriving tool forms a 2-step process group; opening group shows folded earlier thought.
     fireEvent.click(rowOf(block()))
     expect(block().querySelector('[data-thought-body]')?.textContent).toBe('先看看配置')
     view.rerender(<TurnBlocks blocks={[thought('先看看配置'), { kind: 'tool', toolCallId: 'c1', status: 'in_progress', startedAt: 1 }]} live t={t} />)
+    expect(view.container.querySelector('[data-process-group]')).not.toBeNull()
+    fireEvent.click(view.container.querySelector('[data-process-group] [data-disclosure-row]') as HTMLElement)
     expect(block().querySelector('[data-thought-body]')).toBeNull()
     expect(block().querySelector('[data-thought-summary]')?.textContent).toBe('先看看配置')
     expect(block().textContent).toContain(zh.turnThought)
-    // A second thought at the tail also starts collapsed with inline summary.
+    // A second thought at the tail also starts collapsed with inline summary inside the open group.
     view.rerender(<TurnBlocks blocks={[thought('先看看配置'), { kind: 'tool', toolCallId: 'c1', status: 'completed', startedAt: 1, endedAt: 2 }, thought('再核对结果')]} live t={t} />)
     expect(thoughts()[0]!.querySelector('[data-thought-body]')).toBeNull()
     expect(thoughts()[1]!.querySelector('[data-thought-body]')).toBeNull()
@@ -2920,6 +2923,8 @@ describe('structured turn blocks (D58 Step 2)', () => {
       { kind: 'thought', text: '只有开始', startedAt: 5_000 },
       text('答'),
     ]} t={t} />)
+    // 3 consecutive thoughts are grouped; expand group to inspect per-row durations.
+    fireEvent.click(container.querySelector('[data-process-group] [data-disclosure-row]') as HTMLElement)
     const [first, legacy, startOnly] = [...container.querySelectorAll('[data-block="thought"]')] as HTMLElement[]
     expect(first!.querySelector('[data-thought-duration]')?.textContent).toBe(formatSettledDuration(t, 3_200))
     // After the one-line preview, inside the row.
@@ -2936,6 +2941,7 @@ describe('structured turn blocks (D58 Step 2)', () => {
     // Live: the running tail thought starts collapsed without duration (no end yet); an earlier, ended thought shows its duration.
     const live = render(<TurnBlocks blocks={[timed, { kind: 'tool', toolCallId: 'c1', status: 'in_progress', startedAt: 4_200 },
       { kind: 'thought', text: '还在想', startedAt: 4_500 }]} live t={t} />)
+    fireEvent.click(live.container.querySelector('[data-process-group] [data-disclosure-row]') as HTMLElement)
     const [ended, running] = [...live.container.querySelectorAll('[data-block="thought"]')] as HTMLElement[]
     expect(ended!.querySelector('[data-thought-duration]')?.textContent).toBe(formatSettledDuration(t, 3_200))
     expect(running!.querySelector('[data-thought-body]')).toBeNull()
@@ -2958,11 +2964,12 @@ describe('structured turn blocks (D58 Step 2)', () => {
     }
     try {
       const view = render(<TurnBlocks blocks={frame(0)} live active t={t} />)
+      // 40 tools start folded in one ProcessGroupRow; open it to verify inner D62 memoization.
+      fireEvent.click(view.container.querySelector('[data-process-group] [data-disclosure-row]') as HTMLElement)
       const mounted = renders
       for (let n = 1; n <= 20; n += 1) view.rerender(<TurnBlocks blocks={frame(n)} live active t={t} />)
-      expect(mounted).toBe(40)
-      // 20 frames × 1 changed card, not 20 × 40.
-      expect(renders - mounted).toBe(20)
+      // 20 frames × (1 group header + 1 changed card) = 40, not 20 × 40 = 800.
+      expect(renders - mounted).toBe(40)
       expect(view.container.querySelector('[data-tool-id="t39"]')?.textContent).toContain('tail step 20')
       expect(view.container.querySelector('[data-tool-id="t0"]')?.textContent).toContain('tool 0')
       // The re-rendered card hands DisclosureRow the same icon and folded-row nodes on every frame.
@@ -2974,6 +2981,8 @@ describe('structured turn blocks (D58 Step 2)', () => {
   it('② a tool card folds to one line — kind icon, title, status, settled duration — and opens to its input in JsonTree', () => {
     const tool: ViewBlock = { kind: 'tool', toolCallId: 'call-123456789', status: 'completed', title: 'Read a.ts', toolKind: 'read', startedAt: 1_000, endedAt: 3_500, rawInput: { path: 'a.ts' }, rawOutput: { lines: 12 } }
     const { container } = render(<TurnBlocks blocks={[tool, { kind: 'tool', toolCallId: 'call-abcdefghij', status: 'failed', startedAt: 1 }]} t={t} />)
+    // 2 tools form a process group; open group to inspect individual tool cards.
+    fireEvent.click(container.querySelector('[data-process-group] [data-disclosure-row]') as HTMLElement)
     const [card, bare] = [...container.querySelectorAll('[data-block="tool"]')] as HTMLElement[]
     expect(card!.querySelector('[data-icon="browse"]')).not.toBeNull()
     expect(card!.textContent).toContain('Read a.ts')
@@ -3030,8 +3039,10 @@ describe('structured turn blocks (D58 Step 2)', () => {
     expect(row.querySelector('[data-block="text"]')?.textContent).toBe('答复')
     expect(row.querySelector('[data-block="tool"]')).toBeNull()
     expect(row.querySelector('[data-full="output"]')).toBeNull()
-    // Expanding the process row reveals thought + tool (with thought still folded).
+    // Expanding the whole-turn process reveals the secondary process group; opening that group reveals thought + tool (thought still folded).
     fireEvent.click(row.querySelector('[data-turn-process-toggle]') as HTMLElement)
+    expect(row.querySelector('[data-process-group]')).not.toBeNull()
+    fireEvent.click(row.querySelector('[data-process-group] [data-disclosure-row]') as HTMLElement)
     expect([...row.querySelectorAll('[data-block]')].map(el => el.getAttribute('data-block'))).toEqual(['thought', 'tool', 'text'])
     expect(row.querySelector('[data-thought-body]')).toBeNull()
     // Turn 1 sits in top EarlierHistory with no blocks: no fetch, plain answer on open.
@@ -3257,6 +3268,7 @@ describe('three-review fixes, rendering (D58 line B)', () => {
     await vi.waitFor(() => expect(single.row.querySelector('[data-turn-process-toggle]')).not.toBeNull())
     expect(single.row.querySelector('[data-full="blocks"] [data-full="output"]')?.textContent).toBe('答复开头，后半段完整结论')
     fireEvent.click(single.row.querySelector('[data-turn-process-toggle]') as HTMLElement)
+    fireEvent.click(single.row.querySelector('[data-process-group] [data-disclosure-row]') as HTMLElement)
     expect([...single.row.querySelectorAll('[data-tool-id]')].map(el => el.getAttribute('data-tool-id'))).toEqual(['t1', 't2'])
     expect(single.row.querySelector('[data-block="text"]')).toBeNull()
     expect(countOf(single.row.textContent, '答复开头')).toBe(1)
@@ -4947,6 +4959,8 @@ describe('1.2.2 settings direct link, task brief, live toggle removal & DSH Turn
       { kind: 'text', text: '最终结论正文' },
     ]
     const { container } = render(<TurnBlocks blocks={blocks} cwd={cwd} t={t} />)
+    // 3 process steps collapse into a secondary ProcessGroupRow; open it to inspect the inner rows.
+    fireEvent.click(container.querySelector('[data-process-group] [data-disclosure-row]') as HTMLElement)
 
     // Thought summary uses 2x2 dot sep and does not hard-chop at 80 characters; expanded body uses official `compact` Markdown variant.
     const thoughtEl = container.querySelector('[data-block="thought"]') as HTMLElement
@@ -5455,5 +5469,200 @@ describe('1.3.4 live thought inline summary & bounded live viewport', () => {
     expect(body.hasAttribute('data-thought-live-viewport')).toBe(false)
     expect(body.style.maxHeight).toBe('')
     expect(body.style.overflowY).toBe('')
+  })
+})
+
+describe('1.4.0 Commit 1: process groups & visible stage replies', () => {
+  const mkTool = (id: string, kind: 'read' | 'search' | 'edit' | 'execute' | 'fetch' | 'other', opts: {
+    status?: 'in_progress' | 'completed' | 'failed'
+    startedAt?: number
+    endedAt?: number
+    title?: string
+    name?: string
+    rawInput?: unknown
+  } = {}) => ({
+    kind: 'tool' as const,
+    toolCallId: id,
+    toolKind: kind,
+    status: opts.status ?? ('completed' as const),
+    startedAt: opts.startedAt ?? 1_000,
+    ...(opts.endedAt === undefined ? {} : { endedAt: opts.endedAt }),
+    ...(opts.title === undefined ? {} : { title: opts.title }),
+    ...(opts.name === undefined ? {} : { name: opts.name }),
+    ...(opts.rawInput === undefined ? {} : { rawInput: opts.rawInput }),
+  })
+
+  it('① collapses >=2 contiguous in-flight steps into one live group header (most recent running tool + detail, or latest thinking), leaves single step ungrouped, and dwells title changes >=150ms', () => {
+    // Single step: never wrapped in a ProcessGroupRow.
+    const single = render(<TurnBlocks blocks={[mkTool('t1', 'read', { status: 'in_progress', rawInput: { file_path: '/repo/src/app.ts' } })]} live active cwd="/repo" t={t} />)
+    expect(single.container.querySelector('[data-process-group]')).toBeNull()
+    expect(single.container.querySelector('[data-tool-id="t1"]')).not.toBeNull()
+    single.unmount()
+
+    vi.useFakeTimers()
+    try {
+      const blocks1: ViewBlock[] = [
+        mkTool('t1', 'read', { status: 'completed', startedAt: 1_000, endedAt: 1_500, rawInput: { file_path: '/repo/a.ts' } }),
+        mkTool('t2', 'read', { status: 'in_progress', startedAt: 2_000, rawInput: { file_path: '/repo/src/app.ts' } }),
+      ]
+      const view = render(<TurnBlocks blocks={blocks1} live active cwd="/repo" t={t} />)
+      const group = view.container.querySelector('[data-process-group]') as HTMLElement
+      expect(group).not.toBeNull()
+      expect(group.textContent).toContain(`${zh.turnGroupRunningRead} · src/app.ts`)
+      expect(group.querySelector('[data-shimmer="true"]')).not.toBeNull()
+      // Collapsed by default: inner tool cards are not mounted.
+      expect(view.container.querySelector('[data-tool-id]')).toBeNull()
+
+      // Rapid switch within <150ms holds previous live title until dwell expires.
+      const blocks2: ViewBlock[] = [
+        ...blocks1,
+        mkTool('t3', 'execute', { status: 'in_progress', startedAt: 2_050, rawInput: { command: 'pnpm test' } }),
+      ]
+      view.rerender(<TurnBlocks blocks={blocks2} live active cwd="/repo" t={t} />)
+      expect(group.textContent).toContain(`${zh.turnGroupRunningRead} · src/app.ts`)
+      act(() => { vi.advanceTimersByTime(160) })
+      expect(group.textContent).toContain(`${zh.turnGroupRunningCommands} · pnpm test`)
+
+      // When all tools finish in-flight and thinking continues, falls back to live thinking summary.
+      const blocks3: ViewBlock[] = [
+        mkTool('t1', 'read', { status: 'completed', startedAt: 1_000, endedAt: 1_500 }),
+        mkTool('t2', 'read', { status: 'completed', startedAt: 2_000, endedAt: 2_100 }),
+        { kind: 'thought', text: '**核对边界条件**\n细节如下', startedAt: 2_200 },
+      ]
+      view.rerender(<TurnBlocks blocks={blocks3} live active cwd="/repo" t={t} />)
+      act(() => { vi.advanceTimersByTime(160) })
+      expect(group.textContent).toContain(`${zh.turnGroupRunningThinking} · 核对边界条件`)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('② aggregates closed groups by top-3 categories without counts, counts failed calls without splitting groups, and splits only on narrative breaks', () => {
+    // 2 categories: read (2, incl. 1 failed) + commands (1) -> `已读取文件并执行了命令` (no counts, failed does not split).
+    const twoCats: ViewBlock[] = [
+      mkTool('r1', 'read', { status: 'completed' }),
+      mkTool('r2', 'read', { status: 'failed' }),
+      mkTool('c1', 'execute', { status: 'completed' }),
+    ]
+    expect(segmentTurnBlocks(twoCats, false)).toHaveLength(1)
+    const sum2 = summarizeProcessGroup(twoCats as never, true, undefined, t)
+    expect(sum2.title).toBe('已读取文件并执行了命令')
+    expect(sum2.title).not.toMatch(/\d/)
+
+    // 4 categories: top 3 joined with comma + 等, no counts.
+    const fourCats: ViewBlock[] = [
+      mkTool('r1', 'read'), mkTool('r2', 'read'),
+      mkTool('s1', 'search'), mkTool('s2', 'search'),
+      mkTool('e1', 'edit'),
+      mkTool('w1', 'fetch'),
+    ]
+    const sum4 = summarizeProcessGroup(fourCats as never, true, undefined, t)
+    expect(sum4.title).toBe('已读取文件，已搜索代码，修改了文件等')
+    expect(sum4.title).not.toMatch(/\d/)
+
+    // Stage reply text splits process into two groups; tool category switches alone do not.
+    const split = segmentTurnBlocks([
+      mkTool('r1', 'read'), mkTool('c1', 'execute'),
+      { kind: 'text', text: '阶段汇报' },
+      mkTool('e1', 'edit'), mkTool('c2', 'execute'),
+    ], false)
+    expect(split.map(s => s.kind)).toEqual(['group', 'single', 'group'])
+  })
+
+  it('③ expands process group into a borderless bounded viewport (min(400px, 50vh), zero sticky) with live bottom-follow & scroll-up pause, while closed groups open at top', () => {
+    const blocks: ViewBlock[] = [
+      mkTool('t1', 'read', { status: 'completed', startedAt: 1_000, endedAt: 1_100 }),
+      mkTool('t2', 'execute', { status: 'in_progress', startedAt: 1_200, rawInput: { command: 'pnpm build' } }),
+    ]
+    const view = render(<TurnBlocks blocks={blocks} live active t={t} />)
+    fireEvent.click(view.container.querySelector('[data-process-group] [data-disclosure-row]') as HTMLElement)
+    const body = view.container.querySelector('[data-process-group-body]') as HTMLElement
+    expect(body).not.toBeNull()
+    expect(body.style.maxHeight).toBe('min(400px, 50vh)')
+    expect(body.style.overflowY).toBe('auto')
+    expect(body.style.overscrollBehaviorY).toBe('auto')
+    expect(body.style.position).not.toBe('sticky')
+
+    let sh = 900
+    let st = 0
+    Object.defineProperty(body, 'scrollHeight', { configurable: true, get: () => sh })
+    Object.defineProperty(body, 'clientHeight', { configurable: true, get: () => 300 })
+    Object.defineProperty(body, 'scrollTop', {
+      configurable: true,
+      get: () => st,
+      set: (v: number) => { st = Math.max(0, Math.min(v, Math.max(0, sh - 300))) },
+    })
+    view.rerender(<TurnBlocks blocks={[...blocks, mkTool('t3', 'search', { status: 'in_progress', startedAt: 1_300 })]} live active t={t} />)
+    expect(body.scrollTop).toBe(600)
+    expect(body.hasAttribute('data-scroll-up')).toBe(true)
+
+    // Scroll up pauses follow.
+    body.scrollTop = 100
+    fireEvent.scroll(body)
+    sh = 1200
+    view.rerender(<TurnBlocks blocks={[...blocks, mkTool('t3', 'search', { status: 'completed', startedAt: 1_300, endedAt: 1_400 }), mkTool('t4', 'edit', { status: 'in_progress', startedAt: 1_500 })]} live active t={t} />)
+    expect(body.scrollTop).toBe(100)
+  })
+
+  it('④ keeps intermediate stage replies visible outside whole-turn TurnProcessFold, and reveals per-segment process groups in-place on expand', async () => {
+    const staged = {
+      seq: 1,
+      kind: 'turn' as const,
+      message: '分两步核对并修复',
+      output: '第一阶段已完成排查\n最终修复完毕',
+      blocks: [
+        { kind: 'thought' as const, text: '先看配置', startedAt: 1, endedAt: 2 },
+        mkTool('r1', 'read', { startedAt: 2, endedAt: 3, rawInput: { file_path: 'a.ts' } }),
+        { kind: 'text' as const, text: '第一阶段已完成排查' },
+        mkTool('e1', 'edit', { startedAt: 4, endedAt: 5 }),
+        mkTool('c1', 'execute', { startedAt: 5, endedAt: 6, rawInput: { command: 'pnpm test' } }),
+        { kind: 'text' as const, text: '最终修复完毕' },
+      ],
+    } satisfies Extract<FullEntry, { kind: 'turn' }>
+    const source = {
+      ...fakeSource(detailSnapshot({ entries: [turn(1, { output: staged.output, blockCount: 6 })] })),
+      loadEntry: vi.fn(async () => staged),
+    }
+    const { container } = render(<ChatDetail {...detailProps(source).injected} />)
+    await vi.waitFor(() => expect(container.querySelector('[data-turn-process-toggle]')).not.toBeNull())
+
+    // Folded whole-turn state: BOTH intermediate stage reply and final answer stay visible; process steps stay folded.
+    expect(container.textContent).toContain('第一阶段已完成排查')
+    expect(container.textContent).toContain('最终修复完毕')
+    expect(container.querySelector('[data-process-group]')).toBeNull()
+    expect(container.querySelector('[data-tool-id]')).toBeNull()
+
+    // Expanding whole-turn process reveals two secondary process groups around the stage reply.
+    fireEvent.click(container.querySelector('[data-turn-process-toggle]') as HTMLElement)
+    const groups = [...container.querySelectorAll('[data-process-group]')] as HTMLElement[]
+    expect(groups).toHaveLength(2)
+    expect(groups[0]!.textContent).toContain('已读取文件')
+    expect(groups[1]!.textContent).toContain('修改了文件并执行了命令')
+    // Narrative order preserved: group 1 -> stage reply -> group 2 -> final answer.
+    const replies = [...container.querySelectorAll('[data-stage-reply]')] as HTMLElement[]
+    expect(replies).toHaveLength(2)
+    expect(groups[0]!.compareDocumentPosition(replies[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(replies[0]!.compareDocumentPosition(groups[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(groups[1]!.compareDocumentPosition(replies[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('⑤ keeps unchanged sibling ProcessGroupRow memoized (D62) when a later group updates', () => {
+    const makeFrame = (n: number): ViewBlock[] => JSON.parse(JSON.stringify([
+      mkTool('g1a', 'read', { startedAt: 1, endedAt: 2 }),
+      mkTool('g1b', 'search', { startedAt: 2, endedAt: 3 }),
+      { kind: 'text', text: '中场进展' },
+      mkTool('g2a', 'execute', { status: 'in_progress', startedAt: 4, rawInput: { command: `step ${n}` } }),
+      mkTool('g2b', 'edit', { status: 'completed', startedAt: 5, endedAt: 6 }),
+    ])) as ViewBlock[]
+    let g1Renders = 0
+    disclosureSpy.calls = ({ title }) => {
+      if (title === '已读取文件并搜索代码') g1Renders += 1
+    }
+    try {
+      const view = render(<TurnBlocks blocks={makeFrame(0)} live active t={t} />)
+      expect(g1Renders).toBe(1)
+      for (let n = 1; n <= 5; n += 1) view.rerender(<TurnBlocks blocks={makeFrame(n)} live active t={t} />)
+      expect(g1Renders).toBe(1)
+    } finally { disclosureSpy.calls = undefined }
   })
 })
