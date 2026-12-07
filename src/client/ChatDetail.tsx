@@ -6,7 +6,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, Button, Menu, Modal, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import { detailPreview, DetailMarkdown } from './detail-markdown.tsx'
-import { DisclosureRow, IconStopFillRegular, PanelCard, StatusRail, TextShimmer, Pill, MarkdownCompactStyle, UserMessageBubble, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
+import { DisclosureRow, IconStopFillRegular, PanelCard, StatusRail, TextShimmer, Pill, MarkdownCompactStyle, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
+import { PromptBrief } from './prompt-brief.tsx'
 import { formatDayHeader, formatTimeRange, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 import type { FollowTurn } from './live-source.ts'
 import type { FailureKind } from '../failure-class.ts'
@@ -54,10 +55,8 @@ const styles = {
 
   list: { display: 'flex', flexDirection: 'column', gap: 10, margin: 0, padding: 0, listStyle: 'none' },
   row: { display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 12px' },
-  bubble: { padding: '8px 10px', minWidth: 0 },
-  rowHead: { display: 'flex', flexDirection: 'column', gap: 2, cursor: 'pointer', borderRadius: 6, padding: '2px 4px', margin: '-2px -4px' },
-  // Previews keep their line breaks and clamp to 2 (question) / 3 (answer) lines.
-  question: { flex: 1, minWidth: 0, margin: 0, fontSize: 13, lineHeight: 1.5, color: 'var(--dsw-alias-label-primary)', whiteSpace: 'pre-line', overflowWrap: 'anywhere', overflow: 'hidden', display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2 },
+  rowHead: { display: 'flex', flexDirection: 'column', gap: 6, cursor: 'pointer', borderRadius: 6, padding: '2px 4px', margin: '-2px -4px' },
+  // Previews keep their line breaks and clamp answer to 3 lines.
   answer: { flex: 1, minWidth: 0, margin: 0, fontSize: 13, lineHeight: 1.5, color: 'var(--dsw-alias-label-secondary)', whiteSpace: 'pre-line', overflowWrap: 'anywhere', overflow: 'hidden', display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 3 },
   line: { display: 'flex', alignItems: 'flex-start', gap: 6, minWidth: 0 },
   aside: { flex: 'none', fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' },
@@ -152,11 +151,12 @@ interface TurnRowProps {
   readonly now: number
   readonly open: boolean
   readonly full: FullState | undefined
+  readonly cwd?: string
   readonly onToggle: (item: TurnItem) => void
   readonly t: PanelTranslate
 }
 
-function TurnRow({ item, now, open, full, onToggle, t }: TurnRowProps): ReactNode {
+function TurnRow({ item, now, open, full, cwd, onToggle, t }: TurnRowProps): ReactNode {
   const [diagOpen, setDiagOpen] = useState(false)
   const fullEntry = full?.status === 'ready' && full.entry.kind === 'turn' ? full.entry : undefined
   const message = fullEntry?.message ?? item.message
@@ -165,7 +165,6 @@ function TurnRow({ item, now, open, full, onToggle, t }: TurnRowProps): ReactNod
   const question = detailPreview(item.message, QUESTION_LINES)
   const answer = item.output === '' ? { text: t('noAnswer'), clipped: false } : detailPreview(item.output, ANSWER_LINES)
   const rail = turnRail(item)
-  const promptCopy = useClipboardCopy(message)
   const replyCopy = useClipboardCopy(output)
   // Structured history (D58): present once the full entry arrived; older records keep the plain answer.
   const blocks = fullEntry?.blocks !== undefined && fullEntry.blocks.length > 0 ? fullEntry.blocks : undefined
@@ -192,16 +191,13 @@ function TurnRow({ item, now, open, full, onToggle, t }: TurnRowProps): ReactNod
             <span aria-hidden="true">{open ? <IconChevronUpOutlineRegular size={12} /> : <IconChevronDownOutlineRegular size={12} />}</span>
           </div>
           {!open && <>
-            <UserMessageBubble style={styles.bubble}><p style={styles.question} data-question>{question.text}</p></UserMessageBubble>
+            <PromptBrief text={item.message} open={false} mode="history" t={t} />
             <p style={styles.answer} data-answer>{answer.text}</p>
             {truncated && <span style={styles.aside} data-full-hint>{lines ? t('fullLines', { lines }) : t('detailExpandFull')}</span>}
           </>}
         </div>
         {open && <>
-          <UserMessageBubble style={styles.bubble}>
-            <div style={styles.line}>{t('detailPrompt')} <Button variant="ghost" size="sm" disabled={item.messageMore && !fullEntry} onClick={promptCopy.onCopy}>{t(promptCopy.copied ? 'copiedText' : 'copyText')}</Button></div>
-            <div data-full="message"><DetailMarkdown text={message} t={t} /></div>
-          </UserMessageBubble>
+          <PromptBrief text={message} open={true} copyable copyDisabled={item.messageMore && !fullEntry} mode="history" t={t} />
           <div style={styles.line}>{t('detailReply')} <Button variant="ghost" size="sm" disabled={item.outputMore && !fullEntry} onClick={replyCopy.onCopy}>{t(replyCopy.copied ? 'copiedText' : 'copyText')}</Button></div>
           {/* Plan, usage and the cut flag belong to the record, with or without stored blocks (D58 review #6). */}
           <PlanPanel plan={fullEntry?.plan} t={t} />
@@ -209,7 +205,7 @@ function TurnRow({ item, now, open, full, onToggle, t }: TurnRowProps): ReactNod
             ? <div data-full="output"><DetailMarkdown text={output || t('noAnswer')} t={t} /></div>
             : (
               <div data-full="blocks">
-                <TurnBlocks blocks={replaceTailAnswer ? blocks.slice(0, -1) : blocks} t={t} />
+                <TurnBlocks blocks={replaceTailAnswer ? blocks.slice(0, -1) : blocks} cwd={cwd} t={t} />
                 {answerInBlocks ? null : <div data-full="output"><DetailMarkdown text={output || t('noAnswer')} t={t} /></div>}
               </div>
             )}
@@ -230,12 +226,13 @@ function TurnRow({ item, now, open, full, onToggle, t }: TurnRowProps): ReactNod
 
 type TextFrame = Extract<LiveFrame, { kind: 'snapshot' }>
 
-function LiveViewport({ frame, settling, active, scrollRootRef, paused, t }: {
+function LiveViewport({ frame, settling, active, scrollRootRef, paused, cwd, t }: {
   frame?: TextFrame
   settling: boolean
   active: boolean
   scrollRootRef: RefObject<HTMLDivElement>
   paused: boolean
+  cwd?: string
   t: PanelTranslate
 }) {
   useLayoutEffect(() => {
@@ -255,17 +252,17 @@ function LiveViewport({ frame, settling, active, scrollRootRef, paused, t }: {
       : frame?.blocksTruncated && <p style={styles.aside} data-blocks-truncated="">{t('turnBlocksTruncated')}</p>}
     <div data-live-output style={{ minHeight: 72, overflowWrap: 'anywhere' }}>
       {blocks !== undefined
-        ? blocks.length > 0 ? <TurnBlocks blocks={blocks} live={!settling} active={active} t={t} /> : waiting
+        ? blocks.length > 0 ? <TurnBlocks blocks={blocks} live={!settling} active={active} cwd={cwd} t={t} /> : waiting
         : frame?.text ? <DetailMarkdown text={frame.text} streaming={!settling} t={t} /> : waiting}
     </div>
     {usageVisible(usage) && <div data-live-usage=""><UsageBar usage={usage} t={t} /></div>}
   </div>
 }
 
-function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef, scrollPaused, tabVisible, open, focused = false, onToggle, noLongerRunning }: {
+function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef, scrollPaused, tabVisible, focused = false, cwd, noLongerRunning }: {
   item: RunningItem; now: number; t: PanelTranslate; chatId: string; follow?: FollowTurn; signal?: AbortSignal
   scrollRootRef: RefObject<HTMLDivElement>; scrollPaused: boolean; tabVisible: boolean
-  open: boolean; focused?: boolean; onToggle(): void; noLongerRunning: boolean
+  focused?: boolean; cwd?: string; noLongerRunning: boolean
 }) {
   const sectionRef = useRef<HTMLElement>(null)
   const [inView, setInView] = useState(true)
@@ -290,7 +287,8 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
     return () => { observer.disconnect() }
   }, [scrollRootRef])
   useEffect(() => {
-    if (!open || !follow || settling || signal?.aborted) return
+    // D46 stream cancellation defenses: tab hidden, unmount, or abort signal all immediately unsubscribe.
+    if (!tabVisible || !follow || settling || signal?.aborted) return
     let active = true
     const unsubscribe = follow(chatId, item.startedAt, next => {
       if (!active) return
@@ -304,7 +302,7 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
     }
     signal?.addEventListener('abort', stop, { once: true })
     return () => { signal?.removeEventListener('abort', stop); stop() }
-  }, [open, follow, chatId, item.startedAt, signal, settling])
+  }, [tabVisible, follow, chatId, item.startedAt, signal, settling])
   useEffect(() => {
     if (!settling) return
     const timer = setTimeout(() => setMissing(true), 3000)
@@ -317,15 +315,17 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
         {missing ? <span role="status">{t('liveMissing')}</span> : <TextShimmer active={liveVisible}>{t(settling ? 'liveSettling' : 'liveRunning')}</TextShimmer>}
         {!settling && <span title={formatTurnTimeTitle(t, item, now)}><LiveElapsed startedAt={item.startedAt} now={now} t={t} /></span>}
       </div>
-      <UserMessageBubble style={styles.bubble}>
-        <Button variant="ghost" size="sm" aria-expanded={promptOpen} onClick={() => setPromptOpen(v => !v)}>{t(promptOpen ? 'liveHidePrompt' : 'liveShowPrompt')}</Button>
-        {promptOpen ? <div data-running-full><DetailMarkdown text={item.message} t={t} /></div>
-          : <p style={styles.question} data-running-preview>{cleanPreview(item.message, { maxLines: QUESTION_LINES })}</p>}
-      </UserMessageBubble>
-      {(follow || open) && <Button variant="ghost" size="sm" aria-expanded={open} aria-label={t(open ? 'runningCollapse' : 'runningExpand')}
-        onClick={() => { if (open) { setFrame(undefined); setStage('watching') }; onToggle() }}>{t('liveOutput')}</Button>}
-      {open && stage === 'error' && <p role="status">{t('liveError')}</p>}
-      {open && (follow || settling) && (stage !== 'error' || frame) && <LiveViewport frame={frame} settling={settling} active={liveVisible} scrollRootRef={scrollRootRef} paused={scrollPaused} t={t} />}
+      <PromptBrief
+        text={item.message}
+        open={promptOpen}
+        collapsible
+        onToggle={() => setPromptOpen(v => !v)}
+        copyable={promptOpen}
+        mode="running"
+        t={t}
+      />
+      {stage === 'error' && <p role="status">{t('liveError')}</p>}
+      {(follow || settling) && (stage !== 'error' || frame) && <LiveViewport frame={frame} settling={settling} active={liveVisible} scrollRootRef={scrollRootRef} paused={scrollPaused} cwd={cwd} t={t} />}
     </StatusRail>
   </section>
 }
@@ -508,11 +508,9 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
   const [actionError, setActionError] = useState<string | undefined>(undefined)
   const short = shortChatId(chatId)
 
-  // Running turns open by default on entry to the detail tab (D46 2026-12-04 revision);
-  // manually collapsing records `dismissedAt` so subsequent polls keep it closed until a new turn starts.
+  // Running turns open by default on entry to the detail tab (D46 2026-12-04; live toggle removed in 1.2.2).
   const running = snapshot.entries.find((item): item is RunningItem => item.kind === 'running')
   const [viewed, setViewed] = useState<RunningItem | undefined>(() => running)
-  const [dismissedAt, setDismissedAt] = useState<number | undefined>(undefined)
   const [scrollPaused, setScrollPaused] = useState(false)
   const requested = useRef(new Set<number>())
   const loadFull = useCallback((item: TurnItem) => {
@@ -535,10 +533,10 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
   // Open newly observed running turns (after initial loading fetch or when a new turn begins).
   useLayoutEffect(() => {
     if (running === undefined || snapshot.status === 'gone') return
-    if (viewed?.startedAt === running.startedAt || dismissedAt === running.startedAt) return
+    if (viewed?.startedAt === running.startedAt) return
     if (viewed !== undefined && !matched) return
     setViewed(running)
-  }, [running, viewed, dismissedAt, matched, snapshot.status])
+  }, [running, viewed, matched, snapshot.status])
   // Render the matched card open on the very snapshot which retires the live workspace.
   useLayoutEffect(() => {
     if (!matched || snapshot.status === 'gone') return
@@ -587,7 +585,7 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
   const recent = folded ? newestFirst.slice(0, RECENT_VISIBLE) : newestFirst
   const renderItem = (item: HistoryItem) => item.kind === 'event'
     ? <EventRow key={item.seq} item={item} now={now} t={t} />
-    : <TurnRow key={item.seq} item={item} now={now} open={(matched?.seq ?? openSeq) === item.seq} full={fulls[item.seq]} onToggle={toggle} t={t} />
+    : <TurnRow key={item.seq} item={item} now={now} open={(matched?.seq ?? openSeq) === item.seq} full={fulls[item.seq]} cwd={chat?.cwd} onToggle={toggle} t={t} />
   const unloaded = snapshot.total - newestFirst.length
   const footer = unloaded > 0 && <div style={styles.loadMoreWrap}>
     <span style={styles.sectionCount}>{t('shownOf', { shown: newestFirst.length, total: snapshot.total })}</span>
@@ -596,7 +594,7 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
   const workspaces: RunningItem[] = []
   if (viewed && !matched && viewed.startedAt !== running?.startedAt) workspaces.push(viewed)
   if (running && running.startedAt !== matched?.startedAt) workspaces.push(running)
-  const liveFocused = workspaces.some(item => item.startedAt === viewed?.startedAt)
+  const liveFocused = workspaces.length > 0
   const inFlightSince = running?.startedAt ?? chat?.inFlight?.startedAt
   const backend = chat !== undefined && (chat.backendCount ?? 1) > 1 && chat.backend !== undefined ? (chat.backendDisplay ?? chat.backend) : undefined
   const turns = chat?.turnCount === undefined ? t('noValue') : String(chat.turnCount)
@@ -656,17 +654,9 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
           {workspaces.map(item =>
             <RunningWorkspace key={item.startedAt} item={item} t={t} now={now} chatId={chatId} follow={follow} signal={tabSignal}
               scrollRootRef={scrollRef} scrollPaused={scrollPaused} tabVisible={tabVisible}
-              noLongerRunning={item.startedAt !== running?.startedAt} open={item.startedAt === viewed?.startedAt}
-              focused={liveFocused && item.startedAt === viewed?.startedAt}
-              onToggle={() => {
-                if (viewed?.startedAt === item.startedAt) {
-                  setDismissedAt(item.startedAt)
-                  setViewed(undefined)
-                } else {
-                  setDismissedAt(undefined)
-                  setViewed(item)
-                }
-              }} />)}
+              noLongerRunning={item.startedAt !== running?.startedAt}
+              focused={liveFocused && item.startedAt === (viewed?.startedAt ?? running?.startedAt)}
+              cwd={chat?.cwd} />)}
           {!liveFocused && (
             <>
               <h3 style={styles.subheading}>{t('turnsHeading')}</h3>

@@ -409,7 +409,17 @@ export function PluginSettingsItem({ view, profileForms, backendStatus, onSaved,
   return <ProfileSettings forms={profileForms?.()} backends={backends} t={t} onSaved={onSaved ?? noop} />
 }
 
-/** Minimal Cordis scope slice needed to register `plugins.item`. */
+/** Package name key for `plugins.bundle.config` and `pluginNavigation.openBundle` (1.2.2). */
+export const PLUGINS_BUNDLE_NAME = 'dsh-acp-resume'
+
+/** Resolve DSH's `pluginNavigation.openBundle('dsh-acp-resume')` so outbound settings links land directly on our bundle config page (1.2.2). */
+export function openPluginBundleSettings(scope: { get(name: string): unknown }): (() => void) | undefined {
+  const nav = scope.get('pluginNavigation') as { readonly openBundle?: (packageName: string) => void } | undefined
+  if (typeof nav?.openBundle !== 'function') return undefined
+  return () => { nav.openBundle?.(PLUGINS_BUNDLE_NAME) }
+}
+
+/** Minimal Cordis scope slice needed to register `plugins.item` and `plugins.bundle.config`. */
 export interface PluginsItemHostScope {
   readonly locale: { bind(namespace: string): PanelTranslate }
   readonly slots: {
@@ -419,8 +429,9 @@ export interface PluginsItemHostScope {
 }
 
 /**
- * Register the ACP settings page into DSH's official `plugins.item` slot (D63-D).
- * Safe to call from `src/client/index.ts` inside the `connection` scope; unregisters on dispose.
+ * Register the ACP settings page into DSH's official `plugins.item` (D63-D) and
+ * `plugins.bundle.config` (1.2.2, keyed by `dsh-acp-resume` so `openBundle` lands
+ * directly on the bundle's config section). Unregisters both on dispose.
  */
 export function registerPluginsSettingsItem(
   scope: PluginsItemHostScope,
@@ -431,16 +442,27 @@ export function registerPluginsSettingsItem(
   },
 ): () => void {
   const t = scope.locale.bind(PANEL_LOCALE)
-  return scope.slots.inject('plugins.item', () => scope.slots.register({
+  const injectProps = () => ({
+    profileForms: deps.profileForms,
+    backendStatus: deps.backendStatus,
+    onSaved: deps.onSaved,
+  })
+  const disposeItem = scope.slots.inject('plugins.item', () => scope.slots.register({
     name: 'plugins.item',
     id: PLUGINS_ITEM_ID,
     order: PLUGINS_ITEM_ORDER,
     label: () => t('pluginsItemLabel'),
     locale: PANEL_LOCALE,
-    inject: () => ({
-      profileForms: deps.profileForms,
-      backendStatus: deps.backendStatus,
-      onSaved: deps.onSaved,
-    }),
+    inject: injectProps,
   }, PluginSettingsItem))
+  const disposeBundleConfig = scope.slots.inject('plugins.bundle.config', () => scope.slots.register({
+    name: 'plugins.bundle.config',
+    key: PLUGINS_BUNDLE_NAME,
+    locale: PANEL_LOCALE,
+    inject: injectProps,
+  }, PluginSettingsItem))
+  return () => {
+    disposeBundleConfig()
+    disposeItem()
+  }
 }

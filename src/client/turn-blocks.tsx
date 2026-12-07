@@ -76,11 +76,14 @@ type ViewTool = ToolBlock<ViewContent>
 
 const styles = {
   root: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 },
-  summary: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-tertiary)', marginLeft: 6 },
-  aside: { display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 6, flex: 'none' },
+  // Official DSH ReasoningRow / ToolRow 2x2 dot separator between title and summary (1.2.2).
+  sep: { flex: 'none', width: 2, height: 2, borderRadius: 1, margin: '0 8px', background: 'var(--dsw-alias-label-caption)' },
+  // Matches DSH ReasoningRow.module.css `.summary`: secondary tier 13px, single-line CSS ellipsis.
+  summary: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 'var(--dsh-content-font-size-secondary, 13px)', lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))', color: 'var(--dsw-alias-label-tertiary)' },
+  aside: { display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 8, flex: 'none' },
   duration: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' },
-  // Zed's thought body: indented under the title behind a thin left rule, in secondary text.
-  thoughtBody: { margin: '2px 0 4px 7px', padding: '2px 0 2px 12px', borderLeft: '2px solid var(--dsw-alias-border-l2)', color: 'var(--dsw-alias-label-secondary)', minWidth: 0 },
+  // Matches DSH ReasoningRow.module.css `.thinkBody`: indent under title (16px icon + 6px gap), paired with `MarkdownText variant="compact"`.
+  thoughtBody: { padding: '4px 0 4px calc(22px + var(--dsh-content-font-delta, 0px))', minWidth: 0 },
   toolBody: { display: 'flex', flexDirection: 'column', gap: 6, margin: '2px 0 6px 7px', padding: '4px 0 4px 12px', borderLeft: '2px solid var(--dsw-alias-border-l2)', minWidth: 0 },
   section: { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 },
   label: { margin: 0, fontSize: 11, fontWeight: 600, color: 'var(--dsw-alias-label-tertiary)' },
@@ -94,17 +97,18 @@ const styles = {
   raw: { margin: 0, overflowX: 'auto', padding: 6, borderRadius: 6, fontSize: 12, lineHeight: 1.45, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontFamily: 'var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)', background: 'var(--dsw-alias-card-fill)' },
   foldToggle: { alignSelf: 'flex-start' },
   pathRow: { display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0, maxWidth: '100%' },
-  // Folded execute header preview: single-line tail ellipsis without any inline horizontal scrollbar (1.2.1).
+  // Matches DSH ToolRow.module.css `.summary`: secondary tier 13px sans, single-line tail ellipsis, zero inline horizontal scrollbar (1.2.1/1.2.2).
   commandPreview: {
     minWidth: 0,
-    flex: '0 1 auto',
+    flex: '1 1 auto',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
+    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+    lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))',
     color: 'var(--dsw-alias-label-tertiary)',
-    marginLeft: 6,
-    fontFamily: 'var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
   },
+  errorPreview: { color: 'var(--dsw-alias-state-error-primary)' },
 } satisfies Record<string, CSSProperties>
 
 /** Default head + tail line budget before folding long diff resources and raw text blocks (8 head + 8 tail, matching official blocks). */
@@ -450,9 +454,79 @@ function groupContent(items: readonly ToolContent<ViewContent>[]): ContentGroup[
   return groups
 }
 
-const TextView = memo(function TextView({ text, part, streaming, t }: { readonly text: string; readonly part: 'head' | 'tail' | undefined; readonly streaming: boolean; readonly t: PanelTranslate }): ReactNode {
+/** Shared 2x2 dot separator matching DSH `ReasoningRow` and `ToolRow` (1.2.2). */
+const ROW_SEP = <span style={styles.sep} data-row-sep="" aria-hidden="true" />
+
+const STREAMING_SUMMARY_STYLE: CSSProperties = {
+  ...styles.summary,
+  maskImage: 'linear-gradient(to right, black calc(100% - 48px), transparent)',
+}
+
+/**
+ * Shorten absolute paths in folded tool rows the way DSH `ToolRow` does:
+ * strip the active workspace `cwd` prefix to a relative path, then abbreviate
+ * `/Users/<name>/` and `/home/<name>/` to `~/` (full text stays in `title`).
+ */
+export function shortenDisplayPath(text: string, cwd?: string): string {
+  let out = text
+  if (cwd !== undefined && cwd !== '') {
+    const base = cwd.replace(/\/+$/, '')
+    if (base !== '' && base !== '/') {
+      const prefix = `${base}/`
+      if (out.includes(prefix)) out = out.split(prefix).join('')
+    }
+  }
+  return out.replace(/\/(?:Users|home)\/[^/\s"'`]+\//g, '~/')
+}
+
+function firstNonEmptyLine(text: string): string {
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (line !== '') return line
+  }
+  return ''
+}
+
+/** DSH `ReasoningRow.tsx` helper: advance streaming preview as each paragraph's first line completes. */
+function latestCompletedParagraphFirstLine(text: string): string {
+  let summary = ''
+  let paragraphStart = 0
+  const separator = /\r?\n(?:[\t ]*\r?\n)+/g
+  while (true) {
+    const nextParagraph = separator.exec(text)
+    const paragraphEnd = nextParagraph === null ? text.length
+      : nextParagraph.index + nextParagraph[0].indexOf('\n')
+    const newline = text.indexOf('\n', paragraphStart)
+    if (newline !== -1 && newline <= paragraphEnd) {
+      const candidate = text.slice(paragraphStart, newline).trim()
+      if (candidate !== '') summary = candidate
+    }
+    if (nextParagraph === null) return summary
+    paragraphStart = nextParagraph.index + nextParagraph[0].length
+  }
+}
+
+/** Collapsed thought summary: first line (or latest completed paragraph line while streaming), stripped of `**`, left to CSS ellipsis (no 80-char hard chop). */
+function thoughtSummaryText(text: string, running: boolean): string {
+  const picked = (running ? latestCompletedParagraphFirstLine(text) : '') || firstNonEmptyLine(text)
+  if (picked === '') return ''
+  return cleanPreview(picked.replaceAll('**', ''), { maxLines: 1, maxChars: 240 })
+}
+
+const TextView = memo(function TextView({ text, part, streaming, padTop, padBottom, t }: {
+  readonly text: string
+  readonly part: 'head' | 'tail' | undefined
+  readonly streaming: boolean
+  /** Match DSH ChatView.module.css: 12px breathing gap (4px flex gap + 8px margin) around prose beside process rows. */
+  readonly padTop: boolean
+  readonly padBottom: boolean
+  readonly t: PanelTranslate
+}): ReactNode {
+  const style = padTop || padBottom
+    ? { ...(padTop ? { marginTop: 8 } : {}), ...(padBottom ? { marginBottom: 8 } : {}) }
+    : undefined
   return (
-    <div data-block="text">
+    <div data-block="text" style={style}>
       {part === 'tail' && <OmittedNote part={part} t={t} />}
       <DetailMarkdown text={text} streaming={streaming} t={t} />
       {part === 'head' && <OmittedNote part={part} t={t} />}
@@ -465,7 +539,8 @@ const THOUGHT_ICON = <IconThinkOutlineRegular size={14} />
 
 /**
  * A thought. `autoOpen` is true only while this live thought is the timeline tail;
- * once the reader toggles, their choice stands. The body mounts only while open.
+ * once the reader toggles, their choice stands. The body mounts only while open
+ * using official `MarkdownText variant="compact"` indented 22px (matching DSH ReasoningRow).
  * The folded row ends with the thought's duration when both ends are recorded (D59).
  */
 const ThoughtView = memo(function ThoughtView({ text, part, autoOpen, running, duration, t }: {
@@ -480,13 +555,18 @@ const ThoughtView = memo(function ThoughtView({ text, part, autoOpen, running, d
   const [chosen, setChosen] = useState<boolean | undefined>(undefined)
   const open = chosen ?? autoOpen
   const toggle = useCallback(() => { setChosen(!open) }, [open])
-  const summary = useMemo(() => open ? '' : cleanPreview(text, { maxLines: 1, maxChars: 80 }), [open, text])
+  const summary = useMemo(() => open ? '' : thoughtSummaryText(text, running), [open, text, running])
   const folded = useMemo(() => summary === '' && duration === undefined ? undefined : (
     <>
-      {summary === '' ? null : <span style={styles.summary} data-thought-summary="">{summary}</span>}
+      {summary === '' ? null : (
+        <>
+          {ROW_SEP}
+          <span style={running ? STREAMING_SUMMARY_STYLE : styles.summary} data-thought-summary="" title={summary}>{summary}</span>
+        </>
+      )}
       {duration === undefined ? null : <span style={styles.aside}><span style={styles.duration} data-thought-duration="">{duration}</span></span>}
     </>
-  ), [summary, duration])
+  ), [summary, running, duration])
   return (
     <div data-block="thought" data-open={open || undefined}>
       <DisclosureRow
@@ -502,7 +582,7 @@ const ThoughtView = memo(function ThoughtView({ text, part, autoOpen, running, d
       {open && (
         <div style={styles.thoughtBody} data-thought-body="">
           {part === 'tail' && <OmittedNote part={part} t={t} />}
-          <DetailMarkdown text={text} streaming={running} t={t} />
+          <DetailMarkdown text={text} streaming={running} variant="compact" t={t} />
           {part === 'head' && <OmittedNote part={part} t={t} />}
         </div>
       )}
@@ -571,9 +651,17 @@ const ToolBody = memo(function ToolBody({ block, command, showRawOutput, inFligh
 
 /**
  * A tool call: one folded line by default; the body mounts only while open.
- * `live` says the turn is still running; `active` that the live view is visible (shimmer only then).
+ * Matches DSH `ToolRow` (1.2.2): 2x2 dot separator, secondary sans summary with
+ * cwd/home path shortening, silent completed state (no green tag), error tint
+ * on failures. Full command stays in `title` hover and expanded `CommandText`.
  */
-const ToolCard = memo(function ToolCard({ block, live, active, t }: { readonly block: ViewTool; readonly live: boolean; readonly active: boolean; readonly t: PanelTranslate }): ReactNode {
+const ToolCard = memo(function ToolCard({ block, live, active, cwd, t }: {
+  readonly block: ViewTool
+  readonly live: boolean
+  readonly active: boolean
+  readonly cwd?: string
+  readonly t: PanelTranslate
+}): ReactNode {
   const [open, setOpen] = useState(false)
   const toggle = useCallback(() => { setOpen(value => !value) }, [])
   const hasContent = (block.content?.length ?? 0) > 0
@@ -587,24 +675,39 @@ const ToolCard = memo(function ToolCard({ block, live, active, t }: { readonly b
   const running = inFlight && active
   // A settled turn's call that never reported an end is not "running" any more; the record keeps its status.
   const status = !live && unfinished(block.status) ? UNFINISHED : STATUS[block.status] ?? STATUS.pending
+  // DSH ToolRow rule: completed tool calls stay silent (zero green pills); only non-completed states tag.
+  const showStatusTag = block.status !== 'completed'
+  const isFailed = block.status === 'failed'
   const duration = block.endedAt !== undefined && Number.isFinite(block.startedAt) ? formatSettledDuration(t, block.endedAt - block.startedAt) : undefined
   const commandLine = useCommandText ? command.replace(/[\r\n]+/g, ' ').trim() : ''
-  const rowTitle = useCommandText
+  const commandDisplay = useCommandText ? shortenDisplayPath(commandLine, cwd) : ''
+  const rawTitle = useCommandText
     ? (block.title !== undefined && block.title !== command && !block.title.includes(command) ? block.title : t('turnCommandLabel'))
     : (block.title ?? block.name ?? block.toolCallId.slice(0, 8))
+  const rowTitle = shortenDisplayPath(rawTitle, cwd)
   // `DisclosureRow` compares its props shallowly: hand it the same nodes while their inputs are unchanged.
   const icon = useMemo(() => toolIcon(block.toolKind), [block.toolKind])
   const statusKey = status.key
   const statusTone = status.tone
+  const previewStyle = isFailed ? { ...styles.commandPreview, ...styles.errorPreview } : styles.commandPreview
   const collapsedContent = useMemo(() => (
-    <>
-      {useCommandText && <span style={styles.commandPreview} title={command} data-command-preview="">{commandLine}</span>}
-      <span style={styles.aside}>
-        <Tag tone={statusTone}>{t(statusKey)}</Tag>
-        {duration === undefined ? null : <span style={styles.duration} data-tool-duration="">{duration}</span>}
-      </span>
-    </>
-  ), [useCommandText, command, commandLine, statusKey, statusTone, duration, t])
+    !useCommandText && !showStatusTag && duration === undefined ? undefined : (
+      <>
+        {useCommandText && (
+          <>
+            {ROW_SEP}
+            <span style={previewStyle} title={command} data-command-preview="">{commandDisplay}</span>
+          </>
+        )}
+        {(showStatusTag || duration !== undefined) && (
+          <span style={styles.aside}>
+            {showStatusTag && <Tag tone={statusTone}>{t(statusKey)}</Tag>}
+            {duration === undefined ? null : <span style={styles.duration} data-tool-duration="">{duration}</span>}
+          </span>
+        )}
+      </>
+    )
+  ), [useCommandText, command, commandDisplay, isFailed, showStatusTag, statusKey, statusTone, duration, t])
   return (
     <div data-block="tool" data-tool-id={block.toolCallId} data-tool-status={block.status} data-open={shown || undefined}>
       <DisclosureRow
@@ -681,10 +784,12 @@ const Compaction = memo(CompactionDivider)
  * @param props.active - the live view is visible; header shimmer runs only then (defaults to `live`).
  * @param props.t - panel copy.
  */
-export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = false, active = live, t }: {
+export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = false, active = live, cwd, t }: {
   readonly blocks: readonly ViewBlock[]
   readonly live?: boolean
   readonly active?: boolean
+  /** Active workspace directory used to relativize displayed paths in folded tool rows (1.2.2). */
+  readonly cwd?: string
   readonly t: PanelTranslate
 }): ReactNode {
   const blocks = useStableBlocks(incoming)
@@ -694,9 +799,21 @@ export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = fa
     <div style={styles.root} data-turn-blocks="">
       {blocks.map((block, index) => {
         const tail = index === blocks.length - 1
+        const prev = index > 0 ? blocks[index - 1] : undefined
+        const next = index < blocks.length - 1 ? blocks[index + 1] : undefined
         switch (block.kind) {
           case 'text':
-            return <TextView key={`text-${ordinals.text++}`} text={block.text} part={keptPart(block.truncated)} streaming={live && tail} t={t} />
+            return (
+              <TextView
+                key={`text-${ordinals.text++}`}
+                text={block.text}
+                part={keptPart(block.truncated)}
+                streaming={live && tail}
+                padTop={prev !== undefined && prev.kind !== 'text'}
+                padBottom={next !== undefined && next.kind !== 'text'}
+                t={t}
+              />
+            )
           case 'thought':
             return (
               <ThoughtView key={`thought-${ordinals.thought++}`} text={block.text} part={keptPart(block.truncated)}
@@ -705,7 +822,7 @@ export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = fa
           case 'content':
             return <div key={`content-${ordinals.content++}`} data-block="content" data-source={block.source}><ContentItem block={block.block} t={t} /></div>
           case 'tool':
-            return <ToolCard key={`tool-${block.toolCallId}`} block={block} live={live} active={active} t={t} />
+            return <ToolCard key={`tool-${block.toolCallId}`} block={block} live={live} active={active} cwd={cwd} t={t} />
           case 'compaction':
             return <Compaction key={`compaction-${block.compactionId}`} summary={block.summary} status={block.status} error={block.error} t={t} />
         }

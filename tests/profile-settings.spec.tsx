@@ -33,10 +33,12 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
 }))
 
 import {
+  PLUGINS_BUNDLE_NAME,
   PLUGINS_ITEM_ID,
   PLUGINS_ITEM_ORDER,
   PluginSettingsItem,
   ProfileSettings,
+  openPluginBundleSettings,
   registerPluginsSettingsItem,
   type ProfileBackendInfo,
   type SettingsForm,
@@ -233,14 +235,17 @@ it('PluginSettingsItem renders summary on view="summary" and full ProfileSetting
   expect(screen.getByText(zh.backendAutomatic)).toBeTruthy()
 })
 
-it('registerPluginsSettingsItem registers plugins.item beside official subagent (D63-D / 1.2.1)', () => {
+it('registerPluginsSettingsItem registers both plugins.item and plugins.bundle.config (dsh-acp-resume), and openPluginBundleSettings calls openBundle (D63-D / 1.2.2)', () => {
   const entries: { options: Record<string, unknown>; component: unknown }[] = []
+  const injectedSlots: string[] = []
   const unregister = vi.fn()
+  const openBundle = vi.fn()
   const scope = {
+    get: (name: string) => name === 'pluginNavigation' ? { openBundle } : undefined,
     locale: { bind: () => translator(zh) },
     slots: {
       inject: (name: string, register: () => () => void) => {
-        expect(name).toBe('plugins.item')
+        injectedSlots.push(name)
         return register()
       },
       register: (options: object, component: unknown) => {
@@ -255,7 +260,8 @@ it('registerPluginsSettingsItem registers plugins.item beside official subagent 
     backendStatus,
     onSaved: () => {},
   })
-  expect(entries).toHaveLength(1)
+  expect(injectedSlots).toEqual(['plugins.item', 'plugins.bundle.config'])
+  expect(entries).toHaveLength(2)
   expect(entries[0]!.options.name).toBe('plugins.item')
   expect(entries[0]!.options.id).toBe(PLUGINS_ITEM_ID)
   expect(entries[0]!.options.order).toBe(PLUGINS_ITEM_ORDER)
@@ -263,6 +269,18 @@ it('registerPluginsSettingsItem registers plugins.item beside official subagent 
   expect((entries[0]!.options.label as () => string)()).toBe(zh.pluginsItemLabel)
   expect(entries[0]!.component).toBe(PluginSettingsItem)
 
+  expect(entries[1]!.options.name).toBe('plugins.bundle.config')
+  expect(entries[1]!.options.key).toBe(PLUGINS_BUNDLE_NAME)
+  expect(entries[1]!.options.locale).toBe(PANEL_LOCALE)
+  expect(entries[1]!.component).toBe(PluginSettingsItem)
+
+  const jump = openPluginBundleSettings(scope)
+  expect(jump).toBeDefined()
+  jump?.()
+  expect(openBundle).toHaveBeenCalledTimes(1)
+  expect(openBundle).toHaveBeenCalledWith(PLUGINS_BUNDLE_NAME)
+  expect(openPluginBundleSettings({ get: () => undefined })).toBeUndefined()
+
   dispose()
-  expect(unregister).toHaveBeenCalledTimes(1)
+  expect(unregister).toHaveBeenCalledTimes(2)
 })

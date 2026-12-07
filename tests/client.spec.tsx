@@ -27,8 +27,9 @@ import { FeaturesSource } from '../src/client/features-source.ts'
 import { BackendStatusSource } from '../src/client/backend-status-source.ts'
 import { ChatsPanel, formatDuration, relativeTime, resetChatsPanelViewState, shortChatId, type ChatsPanelProps } from '../src/client/ChatsPanel.tsx'
 import { formatHybridTime, formatSettledDuration, formatTurnTime, formatTurnTimeTitle } from '../src/client/panel-time.ts'
-import { TurnBlocks, type ViewBlock } from '../src/client/turn-blocks.tsx'
-import { shortOwner } from '../src/client/panel-chrome.tsx'
+import { TurnBlocks, shortenDisplayPath, type ViewBlock } from '../src/client/turn-blocks.tsx'
+import { MarkdownCompactStyle, PROMPT_BRIEF_CLASS, shortOwner } from '../src/client/panel-chrome.tsx'
+import { PromptBrief, clipAtBoundary, parsePromptBrief } from '../src/client/prompt-brief.tsx'
 import { ChatsSource, IDLE_POLL_INTERVAL_MS, POLL_INTERVAL_MS, QUIET_POLLS_BEFORE_BACKOFF, type PanelRpc, type PanelRpcResult } from '../src/client/chats-source.ts'
 import { ChatDetail, ChatDetailTitle, cwdName, type ChatDetailProps } from '../src/client/ChatDetail.tsx'
 import { CHAT_ADDRESS_PATTERN, chatAddress, parseChatAddress } from '../src/client/chat-address.ts'
@@ -1571,12 +1572,13 @@ describe('apply (client wiring)', () => {
     expect(tab.title()).toBe('ACP 会话')
     expect(tab.guide.map(entry => entry.title())).toEqual(['ACP 会话'])
     expect(services.dictionaries).toEqual(['acpResumePanel'])
-    // The list body, the detail body, the detail chip title, then the settings page item (D63-D) and main monitor (D65-A), last so the sidebar bodies keep their indexes.
+    // The list body, the detail body, the detail chip title, then the settings page item + bundle config (D63-D / 1.2.2) and main monitor (D65-A), last so the sidebar bodies keep their indexes.
     expect(services.bodies.map(b => [b.options.name, b.options.key])).toEqual([
       ['sidebar.right.pane.tab', 'dsh-acp-resume'],
       ['sidebar.right.pane.tab', 'dsh-acp-resume/chat'],
       ['sidebar.right.pane.tab.title', 'dsh-acp-resume/chat'],
       ['plugins.item', undefined], // keyed by `id`, not `key`
+      ['plugins.bundle.config', 'dsh-acp-resume'],
       ['sidebar.panellist', undefined], // keyed by `id`, not `key`
       ['main', 'acp-monitor'],
     ])
@@ -1654,7 +1656,7 @@ describe('apply (client wiring)', () => {
 
     ctx.provide('connection', { rpc: mockRpc() })
     await vi.waitFor(() => { expect(services.tabs).toHaveLength(2) })
-    expect(services.bodies).toHaveLength(6) // 3 sidebar + plugins.item (D63-D) + sidebar.panellist + main (D65-A)
+    expect(services.bodies).toHaveLength(7) // 3 sidebar + plugins.item + plugins.bundle.config (D63-D/1.2.2) + sidebar.panellist + main (D65-A)
     expect(warn).toHaveBeenCalledTimes(1)
     await fiber.dispose()
     expect(services.tabs).toHaveLength(0)
@@ -2934,7 +2936,8 @@ describe('structured turn blocks (D58 Step 2)', () => {
     const [card, bare] = [...container.querySelectorAll('[data-block="tool"]')] as HTMLElement[]
     expect(card!.querySelector('[data-icon="browse"]')).not.toBeNull()
     expect(card!.textContent).toContain('Read a.ts')
-    expect(card!.querySelector('[data-tag]')?.textContent).toBe(zh.turnToolCompleted)
+    // DSH ToolRow parity (1.2.2): completed calls stay silent (zero green tag), failed calls keep their error tag.
+    expect(card!.querySelector('[data-tag]')).toBeNull()
     expect(card!.querySelector('[data-tool-duration]')?.textContent).toBe(formatSettledDuration(t, 2_500))
     // Without a title or name the id's first 8 characters stand in; a running call shows no duration.
     expect(bare!.textContent).toContain('call-abc')
@@ -3328,25 +3331,27 @@ describe('D58 1.0.1 de-boxing & official primitives alignment', () => {
     expect(histMsg.style.overflowY).toBe('')
   })
 
-  it('② auto-opens the live workspace when entering a running chat detail, and stays closed after manual collapse', () => {
-    const opened = vi.fn()
+  it('② auto-opens the live workspace when entering a running chat detail, omits any live toggle button, and aborts on tab hide (1.2.2)', () => {
+    const opened = vi.fn(), stop = vi.fn()
     const follow: FollowTurn = (id, start, fn) => {
       opened(id, start)
       fn({ kind: 'snapshot', seq: 1, text: '实时流内容', truncated: false, blocks: [{ kind: 'text', text: '实时流内容' }] })
-      return () => {}
+      return stop
     }
     let snapshot = detailSnapshot({ entries: [running] })
     const source = { ...fakeSource(snapshot), getSnapshot: () => snapshot }
-    const view = render(<ChatDetail {...detailProps(source, { followTurn: follow }).injected} />)
-    // Open immediately on mount without clicking any expand button.
+    const base = detailProps(source, { followTurn: follow }).injected
+    const renderDetail = (visible: boolean) => <ChatDetail {...base} useTabInfo={() => ({ tab: { ...base.useTabInfo().tab, visible } })} />
+    const view = render(renderDetail(true))
+    // Open immediately on mount without clicking any expand button, and never renders a "实时输出" toggle button.
     expect(opened).toHaveBeenCalledTimes(1)
     expect(view.container.querySelector('[data-live-output]')?.textContent).toContain('实时流内容')
-    // Manual collapse stays collapsed even when a poll delivers a fresh snapshot for the same running turn.
-    fireEvent.click(screen.getByRole('button', { name: zh.runningCollapse }))
-    expect(view.container.querySelector('[data-live-output]')).toBeNull()
+    expect(screen.queryByText(zh.liveOutput)).toBeNull()
+    // Hiding the tab aborts live watch immediately; subsequent poll while hidden does not re-subscribe.
+    view.rerender(renderDetail(false))
+    expect(stop).toHaveBeenCalledTimes(1)
     snapshot = detailSnapshot({ entries: [{ ...running }], fetchedAt: NOW + 1000 })
-    view.rerender(<ChatDetail {...detailProps(source, { followTurn: follow }).injected} />)
-    expect(view.container.querySelector('[data-live-output]')).toBeNull()
+    view.rerender(renderDetail(false))
     expect(opened).toHaveBeenCalledTimes(1)
   })
 
@@ -3428,14 +3433,16 @@ describe('D58 1.0.1 de-boxing & official primitives alignment', () => {
     expect(fullPre.textContent).toBe(lines.join('\n'))
   })
 
-  it('⑥ uses official UserMessageBubble, CommandText, FileTypeIcon, and neutral turnToolTruncated copy', () => {
+  it('⑥ uses neutral PromptBrief (no UserMessageBubble), CommandText in expanded body, FileTypeIcon, and neutral turnToolTruncated copy', () => {
     const { container } = render(
       <ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [running, turn(1, { message: '你好', output: '答复' })] })), { followTurn: () => () => {} }).injected} />,
     )
-    // Running prompt renders inside UserMessageBubble; expanding folded history reveals the history turn's UserMessageBubble too.
-    expect(container.querySelectorAll('[data-user-bubble]')).toHaveLength(1)
+    // Prompt renders in neutral task brief (zero blue UserMessageBubble); expanding folded history mounts history brief too.
+    expect(container.querySelectorAll('[data-user-bubble]')).toHaveLength(0)
+    expect(container.querySelectorAll('[data-prompt-brief]')).toHaveLength(1)
     fireEvent.click(within(container.querySelector('[data-earlier]') as HTMLElement).getByRole('button'))
-    expect(container.querySelectorAll('[data-user-bubble]').length).toBeGreaterThanOrEqual(2)
+    expect(container.querySelectorAll('[data-prompt-brief]').length).toBeGreaterThanOrEqual(2)
+    expect(container.querySelectorAll('[data-user-bubble]')).toHaveLength(0)
     cleanup()
 
     const blocks: ViewBlock[] = [
@@ -3468,7 +3475,7 @@ describe('D58 1.0.1 de-boxing & official primitives alignment', () => {
 describe('live detail body (D46)', () => {
   const running = { kind: 'running', startedAt: NOW - 1200, message: '检查改动' } as const
 
-  it.each([zh, en])('auto-opens a visible running row on entry, and cancels on hide, collapse and unmount', copy => {
+  it.each([zh, en])('auto-opens a visible running row on entry, and cancels on hide and unmount (D46 / 1.2.2)', copy => {
     const opened = vi.fn(), stop = vi.fn()
     const follow: FollowTurn = (id, start, listener) => {
       opened(id, start)
@@ -3487,12 +3494,8 @@ describe('live detail body (D46)', () => {
     expect(stop).toHaveBeenCalledTimes(1)
     view.rerender(renderDetail(true))
     expect(opened).toHaveBeenCalledTimes(2)
-    fireEvent.click(screen.getByRole('button', { name: copy.runningCollapse }))
-    expect(stop).toHaveBeenCalledTimes(2)
-    fireEvent.click(screen.getByRole('button', { name: copy.runningExpand }))
-    expect(opened).toHaveBeenCalledTimes(3)
     view.unmount()
-    expect(stop).toHaveBeenCalledTimes(3)
+    expect(stop).toHaveBeenCalledTimes(2)
   })
 
   it('warns only on unexpected stream failure and renders the localized fallback without the raw cause', async () => {
@@ -3506,14 +3509,16 @@ describe('live detail body (D46)', () => {
     }, vi.fn())
     const follow: FollowTurn = (id, start, fn) => live.subscribe(id, TEST_SESSION, start, fn)
     const { injected } = detailProps(fakeSource(detailSnapshot({ entries: [running] })), { followTurn: follow })
-    const { container } = render(<ChatDetail {...injected} />)
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: zh.runningCollapse })))
+    const renderDetail = (visible: boolean) => <ChatDetail {...injected} useTabInfo={() => ({ tab: { ...injected.useTabInfo().tab, visible } })} />
+    const view = render(renderDetail(true))
+    // Clean abort on tab hide never warns; re-showing triggers the second stream which fails and warns once.
+    await act(async () => { view.rerender(renderDetail(false)) })
     expect(warn).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: zh.runningExpand }))
+    view.rerender(renderDetail(true))
     expect(await screen.findByText(zh.liveError)).toBeTruthy()
     expect(warn).toHaveBeenCalledTimes(1)
     expect(warn).toHaveBeenCalledWith(`dsh-acp-resume: live output stream failed for chat-${UUID_A}`, cause)
-    expect(container.textContent).not.toContain(cause.message)
+    expect(view.container.textContent).not.toContain(cause.message)
   })
 
   it('pauses following while scrolled up on the main scrollport and replaces the stream with the logged turn on settled', async () => {
@@ -3588,16 +3593,19 @@ describe('live detail body (D46)', () => {
     expect(screen.queryByText('末帧')).toBeNull()
   })
 
-  it('keeps the matched history collapsed after the user closes the live viewport', () => {
+  it('aborts live watch when the detail tab becomes hidden and still hands off cleanly when settled (D46 / 1.2.2)', () => {
+    const stop = vi.fn()
     let snapshot = detailSnapshot({ entries: [running] })
     const source = { ...fakeSource(snapshot), getSnapshot: () => snapshot }
-    const { injected } = detailProps(source, { followTurn: () => () => {} })
-    const view = render(<ChatDetail {...injected} />)
-    fireEvent.click(screen.getByRole('button', { name: zh.runningCollapse }))
+    const { injected } = detailProps(source, { followTurn: () => stop })
+    const renderDetail = (visible: boolean) => <ChatDetail {...injected} useTabInfo={() => ({ tab: { ...injected.useTabInfo().tab, visible } })} />
+    const view = render(renderDetail(true))
+    view.rerender(renderDetail(false))
+    expect(stop).toHaveBeenCalledTimes(1)
     snapshot = detailSnapshot({ entries: [turn(8, { startedAt: running.startedAt })] })
-    view.rerender(<ChatDetail {...injected} />)
+    view.rerender(renderDetail(true))
     expect(view.container.querySelector('[data-running]')).toBeNull()
-    expect(view.container.querySelector('[data-seq="8"]')?.hasAttribute('data-open')).toBe(false)
+    expect(view.container.querySelector('[data-seq="8"]')?.hasAttribute('data-open')).toBe(true)
   })
 
   it('shares one stream per viewer session/chat/turn and aborts only on last unsubscribe', async () => {
@@ -4636,7 +4644,7 @@ describe('live-focused detail viewport (1.2.1)', () => {
     expect(container.querySelectorAll('li[data-seq]')).toHaveLength(0)
   })
 
-  it('② restores the full history list when the user manually collapses live output', () => {
+  it('② lets the user expand and re-fold prior history on demand without leaving the live workspace', () => {
     const runningAt = NOW - 4_000
     const source = fakeSource(detailSnapshot({
       entries: [
@@ -4649,13 +4657,13 @@ describe('live-focused detail viewport (1.2.1)', () => {
     const { container } = render(<ChatDetail {...detailProps(source, { followTurn: followStub }).injected} />)
 
     expect(container.querySelectorAll('li[data-seq]')).toHaveLength(0)
-    fireEvent.click(screen.getByRole('button', { name: zh.runningCollapse }))
-
-    // History list restores immediately so collapsing live output does not leave a blank screen.
-    expect(screen.getByRole('heading', { level: 3, name: zh.turnsHeading })).toBeTruthy()
+    const toggle = container.querySelector('[data-earlier] [data-disclosure-row]') as HTMLElement
+    fireEvent.click(toggle)
     const seqs = [...container.querySelectorAll('li[data-seq]')].map(el => el.getAttribute('data-seq'))
     expect(seqs).toEqual(['2', '1'])
-    expect(container.querySelector('[data-earlier]')).toBeNull()
+    expect(container.querySelector('[data-live-section]')).not.toBeNull()
+    fireEvent.click(toggle)
+    expect(container.querySelectorAll('li[data-seq]')).toHaveLength(0)
   })
 
   it('③ restores history with the newly settled turn expanded at the top when the running turn completes', () => {
@@ -4730,5 +4738,169 @@ describe('live-focused detail viewport (1.2.1)', () => {
     expect(bodyCmd.textContent).toBe(fullCmd)
     // Header itself still never mounts CommandText.
     expect(card.querySelectorAll('[data-command-text]')).toHaveLength(1)
+  })
+})
+
+describe('1.2.2 settings direct link, task brief, live toggle removal & DSH TurnBlocks parity', () => {
+  it('① renders low-weight outbound link 「前往插件设置 ↗」 at the bottom of Backend status (no header gear) and calls openSettingsLink', () => {
+    const openSettingsLink = vi.fn()
+    const backendView = { status: 'ready' as const, checking: false, data: backendFixture }
+    const backendStatus = {
+      getSnapshot: () => backendView,
+      subscribe: () => () => {},
+      check: vi.fn(async () => {}),
+    }
+    const { container } = render(<ChatsPanel {...props(ready([]), { backendStatus, openSettingsLink })} />)
+    // Header still has zero settings gear button.
+    const header = container.querySelector('[data-section="header"]') as HTMLElement
+    expect(within(header).getAllByRole('button')).toHaveLength(1)
+    expect(header.querySelector('[data-icon="settings"]')).toBeNull()
+
+    // Outbound link sits inside the Backend status section footer with ↗ copy.
+    const backendSection = container.querySelector('[data-section="backend"]') as HTMLElement
+    const link = backendSection.querySelector('[data-backend-settings-link]') as HTMLElement
+    expect(link).not.toBeNull()
+    expect(link.textContent).toBe(zh.openPluginSettingsLink)
+    fireEvent.click(link)
+    expect(openSettingsLink).toHaveBeenCalledTimes(1)
+  })
+
+  it('② renders PromptBrief neutrally (no UserMessageBubble), strips grey pill bg on inline code via CSS, and folds long briefs behind 展开全文', () => {
+    const longLines = Array.from({ length: 14 }, (_, i) => `步骤 ${i + 1}: 核对 \`commit-${i + 1}\` 变更`).join('\n')
+    const { container } = render(
+      <div>
+        <MarkdownCompactStyle />
+        <PromptBrief text={longLines} open={true} copyable mode="running" t={t} />
+        <div className={PROMPT_BRIEF_CLASS}>
+          <p><code data-inline-code-sample="">54b6084</code></p>
+          <pre><code data-fenced-code-sample="">git status</code></pre>
+        </div>
+      </div>,
+    )
+    expect(container.querySelector('[data-user-bubble]')).toBeNull()
+    expect(container.querySelector('[data-prompt-brief]')).not.toBeNull()
+    expect(container.querySelector(`[data-brief-body].${PROMPT_BRIEF_CLASS}`)).not.toBeNull()
+
+    // Scoped stylesheet clears grey pill background on `:not(pre) > code` inside `.acp-prompt-brief` without touching `<pre><code>`.
+    const styleCss = [...container.querySelectorAll('style')].map(s => s.textContent).join('\n')
+    expect(styleCss).toContain(`.${PROMPT_BRIEF_CLASS} :not(pre) > code`)
+    expect(styleCss).toContain('background: transparent !important')
+    const inlineCode = container.querySelector('[data-inline-code-sample]') as HTMLElement
+    const bg = window.getComputedStyle(inlineCode).backgroundColor
+    expect(bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)').toBe(true)
+
+    // Long brief discloses progressively: shows "展开全文" first, then reveals all lines on click.
+    expect(container.textContent).not.toContain('commit-14')
+    const expandBtn = container.querySelector('[data-brief-expand-full]') as HTMLElement
+    expect(expandBtn).not.toBeNull()
+    expect(expandBtn.textContent).toBe(zh.briefExpandFull)
+    fireEvent.click(expandBtn)
+    expect(container.textContent).toContain('commit-14')
+    expect(container.querySelector('[data-brief-collapse-full]')?.textContent).toBe(zh.briefCollapseFull)
+  })
+
+  it('③ parses Dispatcher key-colon briefs into a field list without misclassifying one-liners, and clips summaries at token boundaries', () => {
+    const brief = [
+      '合入 1.2.1 改动并提 MR',
+      '对象: `dsh-acp-resume`',
+      '基线: `main` (`54b6084a1b2c3d4e`)',
+      '分支: `fix/1.2.2-ux`',
+      '门禁: `pnpm test` 全绿',
+      'MR 到: `main`',
+      '回执: 提交号 + 变异结果',
+    ].join('\n')
+    const parsed = parsePromptBrief(brief)
+    expect(parsed.structured).toBe(true)
+    expect(parsed.fields.map(f => f.key)).toEqual(['对象', '基线', '分支', '门禁', 'MR 到', '回执'])
+
+    const structuredView = render(<PromptBrief text={brief} open={true} mode="history" t={t} />)
+    const dl = structuredView.container.querySelector('dl[data-brief-fields]') as HTMLElement
+    expect(dl).not.toBeNull()
+    expect(dl.querySelectorAll('[data-brief-field]')).toHaveLength(6)
+    expect(dl.querySelector('[data-brief-field="MR 到"]')?.textContent).toContain('main')
+    structuredView.unmount()
+
+    // One-line prompts (even with a path:line or a single colon) never trigger structured field list.
+    for (const oneLiner of ['请检查 src/client/ChatDetail.tsx:326 并修复。', '修复: 右侧栏按钮点击无效']) {
+      expect(parsePromptBrief(oneLiner).structured).toBe(false)
+      const plainView = render(<PromptBrief text={oneLiner} open={true} mode="history" t={t} />)
+      expect(plainView.container.querySelector('dl[data-brief-fields]')).toBeNull()
+      expect(plainView.container.querySelector('[data-prompt-brief]')?.hasAttribute('data-structured')).toBe(false)
+      expect(plainView.container.textContent).toContain(oneLiner)
+      plainView.unmount()
+    }
+
+    // Boundary clipping never chops a commit hash in half.
+    const clipped = clipAtBoundary('trace commit 448278a722abcdef0123456789 descending from main', 22)
+    expect(clipped.clipped).toBe(true)
+    expect(clipped.text).toBe('trace commit…')
+    expect(clipped.text).not.toContain('448278')
+  })
+
+  it('④ removes the 「实时输出」 button completely and still aborts watch immediately when tab.visible turns false (D46)', () => {
+    const runningAt = NOW - 2_000
+    const signals: AbortSignal[] = []
+    const live = new LiveSource(async function* (_, __, signal) {
+      signals.push(signal)
+      yield { kind: 'snapshot', seq: 1, text: '实时内容', truncated: false }
+      await new Promise<void>(resolve => { signal.addEventListener('abort', () => resolve(), { once: true }) })
+    }, vi.fn())
+    const follow: FollowTurn = (id, start, fn) => live.subscribe(id, TEST_SESSION, start, fn)
+    const { injected } = detailProps(
+      fakeSource(detailSnapshot({ entries: [{ kind: 'running', message: '执行中', startedAt: runningAt }] })),
+      { followTurn: follow },
+    )
+    const renderDetail = (visible: boolean) => <ChatDetail {...injected} useTabInfo={() => ({ tab: { ...injected.useTabInfo().tab, visible } })} />
+    const view = render(renderDetail(true))
+
+    // Zero "实时输出" button text or runningCollapse button exists anywhere.
+    expect(screen.queryByText(zh.liveOutput)).toBeNull()
+    expect(screen.queryByRole('button', { name: zh.runningCollapse })).toBeNull()
+    expect(signals).toHaveLength(1)
+    expect(signals[0]!.aborted).toBe(false)
+
+    // Hiding the detail tab immediately aborts the underlying watch AbortSignal.
+    view.rerender(renderDetail(false))
+    expect(signals[0]!.aborted).toBe(true)
+    live.dispose()
+  })
+
+  it('⑤ aligns TurnBlocks with DSH main conversation: silent completed tools, cwd/~ path shortening, compact thoughts, 2x2 dot sep, and 12px prose breathing gap', () => {
+    const longThought = 'I am tracing the overlay commit chain and see that 448278a722 descends from the main branch with over eighty characters in this first line'
+    const cwd = '/Users/Tulane/Developer/active-projects/dsh-acp-resume'
+    const blocks: ViewBlock[] = [
+      { kind: 'thought', text: longThought, startedAt: 1_000, endedAt: 3_000 },
+      { kind: 'tool', toolCallId: 't-ok', status: 'completed', toolKind: 'execute', title: 'Run', startedAt: 3_000, endedAt: 4_000,
+        rawInput: { command: `git diff ${cwd}/src/client/turn-blocks.tsx /Users/Tulane/notes.md` } },
+      { kind: 'tool', toolCallId: 't-fail', status: 'failed', toolKind: 'execute', title: 'Run fail', startedAt: 4_000, endedAt: 5_000,
+        rawInput: { command: 'pnpm test' } },
+      { kind: 'text', text: '最终结论正文' },
+    ]
+    const { container } = render(<TurnBlocks blocks={blocks} cwd={cwd} t={t} />)
+
+    // Thought summary uses 2x2 dot sep and does not hard-chop at 80 characters; expanded body uses official `compact` Markdown variant.
+    const thoughtEl = container.querySelector('[data-block="thought"]') as HTMLElement
+    expect(thoughtEl.querySelector('[data-row-sep]')).not.toBeNull()
+    expect(thoughtEl.querySelector('[data-thought-summary]')?.textContent).toBe(longThought)
+    fireEvent.click(within(thoughtEl).getAllByRole('button')[0] as HTMLElement)
+    expect(thoughtEl.querySelector('[data-thought-body] [data-md]')?.getAttribute('data-md')).toBe('compact')
+
+    // Completed tool card: zero <Tag>, 2x2 dot sep, workspace cwd relativized and home abbreviated to ~/ while full command stays in title.
+    const okTool = container.querySelector('[data-tool-id="t-ok"]') as HTMLElement
+    expect(okTool.querySelector('[data-tag]')).toBeNull()
+    expect(okTool.querySelector('[data-row-sep]')).not.toBeNull()
+    const preview = okTool.querySelector('[data-command-preview]') as HTMLElement
+    expect(preview.textContent).toBe('git diff src/client/turn-blocks.tsx ~/notes.md')
+    expect(preview.getAttribute('title')).toBe(`git diff ${cwd}/src/client/turn-blocks.tsx /Users/Tulane/notes.md`)
+    expect(shortenDisplayPath(`${cwd}/a/b.ts`, cwd)).toBe('a/b.ts')
+
+    // Failed tool card keeps danger tag and error-colored preview.
+    const failTool = container.querySelector('[data-tool-id="t-fail"]') as HTMLElement
+    expect(failTool.querySelector('[data-tag]')?.textContent).toBe(zh.turnToolFailed)
+    expect((failTool.querySelector('[data-command-preview]') as HTMLElement).style.color).toContain('state-error')
+
+    // Prose text block following process blocks receives 8px top margin (+4px flex gap = 12px breathing space).
+    const textBlock = container.querySelector('[data-block="text"]') as HTMLElement
+    expect(textBlock.style.marginTop).toBe('8px')
   })
 })

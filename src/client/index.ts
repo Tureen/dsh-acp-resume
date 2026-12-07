@@ -16,7 +16,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { ChatsPanel, shortChatId } from './ChatsPanel.tsx'
 import { registerMainMonitor } from './MainMonitor.tsx'
-import { registerPluginsSettingsItem } from './ProfileSettings.tsx'
+import { openPluginBundleSettings, registerPluginsSettingsItem } from './ProfileSettings.tsx'
 import { ChatDetail, ChatDetailTitle } from './ChatDetail.tsx'
 import { CHAT_ADDRESS_PATTERN, parseChatAddress } from './chat-address.ts'
 import { FeaturesSource } from './features-source.ts'
@@ -110,6 +110,7 @@ export function apply(ctx: Context): void {
       features,
       hooks: { chats: source.forSession(sessionId) },
       backendStatus,
+      openSettingsLink: openPluginBundleSettings(scope),
       ...(sessionId === undefined ? {} : { workflowsFor: (poll: boolean) => workflowsFor(sessionId, poll) }),
       // The seat is session-scoped: `inject(sessionId)` names the on-screen
       // session, used for filtering and owner-aware panel calls (D20/D44).

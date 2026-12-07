@@ -18,6 +18,7 @@ import { useCallback, useMemo, useState, type CSSProperties, type ReactNode } fr
 import { IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { ChatDetailBody } from './ChatDetail.tsx'
 import { ChatStateDot, chatDotState, shortChatId } from './ChatsPanel.tsx'
+import { openPluginBundleSettings } from './ProfileSettings.tsx'
 import { PanelFeatureGate } from './PanelFeatureGate.tsx'
 import type { LiveView } from './live-source.ts'
 import { PANEL_LOCALE, type PanelTranslate } from './locales.ts'
@@ -46,6 +47,8 @@ export interface MainMonitorInjected {
   readonly followTurn?: MonitorFollowTurn
   /** Jump to the owning DSH conversation via `uiWorkspace.openSession(sessionId)`. */
   readonly openSession?: (sessionId: string) => void
+  /** Jump directly to this plugin's bundle settings page via `pluginNavigation.openBundle('dsh-acp-resume')` (1.2.2). */
+  readonly openSettings?: () => void
 }
 
 /** Props supplied by DSH's `main` slot (`usePanelInfo` optional for standalone rendering). */
@@ -107,6 +110,13 @@ const styles = {
     // Respect macOS traffic lights / leading shell controls when the left sidebar is collapsed (rc.5 ui-layout).
     paddingLeft: 'calc(var(--dsh-frame-leading-clearance, 0px) + 14px)',
     borderBottom: '1px solid var(--dsw-alias-border-l2)',
+  },
+  railTitleRow: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    minWidth: 0,
   },
   railTitle: {
     margin: 0,
@@ -218,7 +228,7 @@ function monitorChatStatus(chat: PanelChat, now: number, t: PanelTranslate): str
   return now > 0 ? formatHybridTime(t, chat.lastActive, now) : t('active')
 }
 
-function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSession, t }: Omit<MainMonitorProps, 'features'>): ReactNode {
+function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSession, openSettings, t }: Omit<MainMonitorProps, 'features'>): ReactNode {
   const snapshot = useChats(s => s)
   const panelActive = usePanelInfo ? usePanelInfo(info => info.activePanelId === MONITOR_PANEL_ID) : true
   const ordered = useMemo(() => sortMonitorChats(snapshot.chats), [snapshot.chats])
@@ -250,7 +260,19 @@ function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSe
       <MarkdownCompactStyle />
       <aside style={styles.rail} aria-label={t('monitorTitle')} data-monitor-list="">
         <div style={styles.railHeader}>
-          <h1 style={styles.railTitle}>{t('monitorTitle')}</h1>
+          <div style={styles.railTitleRow}>
+            <h1 style={styles.railTitle}>{t('monitorTitle')}</h1>
+            {openSettings === undefined ? null : (
+              <Button
+                size="sm"
+                variant="ghost"
+                data-open-plugin-settings=""
+                onClick={() => { openSettings() }}
+              >
+                {t('monitorPluginSettings')}
+              </Button>
+            )}
+          </div>
           <p style={styles.railSummary} data-monitor-summary="">
             {t('monitorSummary', { running: runningCount, total: ordered.length })}
           </p>
@@ -374,6 +396,7 @@ export function registerMainMonitor(
       sourceFor: deps.sourceFor,
       followTurn: deps.followTurn,
       openSession: openOwnerSession(scope),
+      openSettings: openPluginBundleSettings(scope),
     }),
   }, MainMonitor))
   return () => {

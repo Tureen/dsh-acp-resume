@@ -145,6 +145,8 @@ const styles = {
     textAlign: 'left', font: 'inherit', fontSize: 12, cursor: 'pointer', boxSizing: 'border-box',
   },
   backendAlertText: { flex: 1, minWidth: 0, overflowWrap: 'anywhere' },
+  backendSettingsFooter: { display: 'flex', justifyContent: 'flex-start', padding: '4px 10px 6px', borderTop: '1px solid var(--dsw-alias-border-l2)' },
+  backendSettingsLink: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary)' },
   presetFallbackCard: { display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 10px' },
   presetFallbackHead: { display: 'flex', alignItems: 'center', gap: 6, color: 'var(--dsw-alias-state-warn-primary)' },
   presetFallbackBody: { margin: 0, fontSize: 12, lineHeight: 1.45, color: 'var(--dsw-alias-label-secondary)' },
@@ -424,8 +426,8 @@ function BackendStatusRow({ backend, visibleChats, now, t }: {
   )
 }
 
-/** Keep one status line visible via DisclosureRow; mount diagnostics only when expanded, with usage in the footer. */
-function BackendStatusSection({ source, view, visibleChats, usage, now, expanded, onToggle, t }: {
+/** Keep one status line visible via DisclosureRow; mount diagnostics only when expanded, with usage and an outbound settings link in the footer. */
+function BackendStatusSection({ source, view, visibleChats, usage, now, expanded, onToggle, openSettingsLink, t }: {
   readonly visibleChats: readonly PanelChat[]
   readonly source: BackendStatusSourceFace
   readonly view: BackendStatusView
@@ -433,6 +435,7 @@ function BackendStatusSection({ source, view, visibleChats, usage, now, expanded
   readonly now: number
   readonly expanded: boolean
   readonly onToggle: () => void
+  readonly openSettingsLink?: () => void
   readonly t: PanelTranslate
 }): ReactNode {
   const { data, status } = view
@@ -525,6 +528,19 @@ function BackendStatusSection({ source, view, visibleChats, usage, now, expanded
             <UsageLines usage={usage} now={now} t={t} />
           </div>
         ) : null}
+        {openSettingsLink === undefined ? null : (
+          <div style={styles.backendSettingsFooter}>
+            <Button
+              size="sm"
+              variant="ghost"
+              style={styles.backendSettingsLink}
+              data-backend-settings-link=""
+              onClick={() => { openSettingsLink() }}
+            >
+              {t('openPluginSettingsLink')}
+            </Button>
+          </div>
+        )}
       </PanelCard>
     </section>
   )
@@ -753,7 +769,7 @@ export function ChatsPanel(props: ChatsPanelProps): ReactNode {
   </PanelFeatureGate>
 }
 
-function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, backendStatus, workflowsFor, config, refresh, close, purge, selectTeam, restoreDispatcher, t }:
+function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, openSettingsLink, backendStatus, workflowsFor, config, refresh, close, purge, selectTeam, restoreDispatcher, t }:
   ChatsPanelProps & { config?: PanelFeatures }): ReactNode {
   const [switchingTeam, setSwitchingTeam] = useState(false)
   const [restoringPreset, setRestoringPreset] = useState(false)
@@ -873,7 +889,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, back
   )
   const backendSection = backendStatus === undefined || backendView === undefined
     ? <UsageLines usage={snapshot.usage} now={now} t={t} />
-    : <BackendStatusSection source={backendStatus} view={backendView} visibleChats={visible} usage={snapshot.usage} now={now} expanded={backendExpanded} onToggle={toggleBackend} t={t} />
+    : <BackendStatusSection source={backendStatus} view={backendView} visibleChats={visible} usage={snapshot.usage} now={now} expanded={backendExpanded} onToggle={toggleBackend} openSettingsLink={openSettingsLink} t={t} />
   return (
     <section style={styles.root} aria-label={t('title')}>
       {/* Carries the offscreen pause rule (D55): without it the cards' marks do nothing unless a detail tab is mounted. */}

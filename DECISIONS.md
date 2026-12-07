@@ -1598,3 +1598,26 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 
 测试:`tests/client.spec.tsx` +4/-1(219 例:① 在途展开历史卡 DOM=0 且折叠行在 `RunningWorkspace` 前且无后续兄弟、② 收起实时输出恢复历史、③ 轮结束恢复且新轮置顶展开、⑤ 折叠命令卡末尾省略无 `CommandText`/横滚且展开正文保留 `CommandText`、以及右侧栏永不渲染设置齿轮)、`tests/main-monitor.spec.tsx` +1(7 例:⑦ 监控台在途同步折叠)、`tests/profile-settings.spec.tsx` 7 例。变异:折叠行移到下方 → ① 红;在途不收历史 DOM → ① 红;折叠标题改回 `CommandText` → ⑤ 红;右侧栏加回齿轮 → 齿轮测试红;还原全绿。
 
+## D67 1.2.2 设置直达链接、任务书指令块、去实时输出按钮与 TurnBlocks 对齐 DSH 主对话(2026-12-07,1.2.2)
+
+1.2.1 真机验收后的四项体验与排版问题一并收口(1.3.0 列表信息架构重排另立):
+
+1. **设置直达链接**(`src/client/ProfileSettings.tsx` / `ChatsPanel.tsx` / `MainMonitor.tsx` / `face.ts` / `index.ts`):
+   - 查 DSH `ui-plugin-manager/src/client/index.ts`:`pluginNavigation` 提供 `openList()` 与 `openBundle(packageName)`(无 `openDetail`),且均调 `layout.selectPanel('plugins')`。
+   - `registerPluginsSettingsItem` 同时注册 `plugins.item`(列表入口)与 `plugins.bundle.config`(`key: 'dsh-acp-resume'`,包详情页描述与行之间渲染 `<ProfileSettings>`),新增 `openPluginBundleSettings(scope)` 统一调用 `pluginNavigation.openBundle('dsh-acp-resume')` 一步直达。
+   - 主区 `MainMonitor` 顶栏加「插件设置 ↗」(主区切主区,无侧栏缩放);右侧栏顶栏**不放齿轮**,仅在「后端状态」底行放低权重外链「前往插件设置 ↗」(`↗` 显式预告离场)。
+2. **任务书指令块**(`src/client/prompt-brief.tsx` / `panel-chrome.tsx` / `ChatDetail.tsx`):
+   - 撤掉在途与历史指令的蓝底 `UserMessageBubble`,改用低饱和中性任务书容器(`data-prompt-brief`,顶部「指令」+ 复制/展开操作)。
+   - `.acp-prompt-brief :not(pre) > code` 仅在指令区剥离行内 code 灰底药丸(保留围栏 `CodeBlock`),解决蓝底叠几十个灰补丁问题。
+   - `parsePromptBrief` 保守识别行首短键冒号(`≤16` 字、无句末/路径标点、至多 1 空格、整段 **≥2 行** 才触发 `<dl data-brief-fields>`)渲染字段清单,单行普通指令与含 `path:line` 文本零改写走轻量 Markdown。
+   - `clipAtBoundary` 在词/标点边界截断摘要避免砍半个 commit hash;超长展开态(`>10` 行 / `>600` 字 / `>6` 字段)先展示前段并附「展开全文 / 收起全文」。
+3. **砍「实时输出」按钮并保持 D46 三道断流防线**(`src/client/ChatDetail.tsx`):
+   - 移除 0.9.x 遗留的居中灰字 `<Button>{t('liveOutput')}</Button>`、`onToggle` 与 `dismissedAt`;看历史直接展开顶部「更早的 N 条记录」。
+   - **D46 断流三道防线完整保留**:① 切页签/收起右侧栏/切离 `MainMonitor` 时 `tabVisible === false` → `RunningWorkspace` 订阅效应与 `ChatDetail` 立即取消 `watch`;② 关闭页签或卸载时 `signal` abort 与组件 cleanup 立即退订;③ 停在本页向上翻历史时 `IntersectionObserver` 标 `data-detail-offscreen` 暂停动画与 `scrollTop` 写入,`scrollPaused` 暂停自动滚底。
+4. **`TurnBlocks` 全面对齐 DSH 主对话源码**(`src/client/turn-blocks.tsx` / `detail-markdown.tsx` / `panel-chrome.tsx`):
+   - 正文撤掉 `.acp-detail-md` 强锁 `13px` 与过紧段距,回归官方 `MarkdownText variant="body"`(14px 主色,保留 D49 非 sticky 代码头);`TextView` 与相邻过程块间加 `8px` 外边距(+ `4px` gap = DSH `12px` 呼吸距),过程↔过程保持 `4px`。
+   - 思考块与工具卡折叠行统一用官方 `2×2` 圆点分隔(`ROW_SEP`)与次级 `13px` sans 摘要;思考摘要改首行/最新完成段首行 + CSS 省略(在途右 48px 淡出,去 80 字 JS 硬砍),展开改 `22px` 齐头缩进 + 官方 `MarkdownText variant="compact"`。
+   - 工具卡完成态(`completed`)**去掉绿「完成」`<Tag>`**(对齐 DSH `ToolRow` 静默成功),失败着 `--dsw-alias-state-error-primary` 并保留异常/未结束/在途提示;`shortenDisplayPath` 按 `chat.cwd` 相对化并把 `/Users/<name>/`、`/home/<name>/` 缩写为 `~/`(完整命令留 `title` 悬停与展开态 `CommandText`)。
+
+测试:`tests/profile-settings.spec.tsx`(7 例,含 `plugins.bundle.config` + `openBundle`),`tests/main-monitor.spec.tsx` +1(8 例,含顶栏「插件设置 ↗」),`tests/client.spec.tsx` +5(224 例,覆盖后端状态外链、任务书无蓝气泡与行内 code 透明底与超长折叠、键值字段清单与一句话不误伤与词边界截断、无「实时输出」按钮且 `tab.visible=false` abort、`TurnBlocks` DSH 对齐五项)。五组变异(去 `plugins.bundle.config`、去行内 code 透明规则、放宽 `MIN_STRUCTURED_FIELDS=1`、加回「实时输出」按钮、恢复完成态绿 `<Tag>`)均 RED → 还原 GREEN。
+

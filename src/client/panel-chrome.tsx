@@ -265,13 +265,17 @@ export function shortOwner(owner: string | undefined): string | undefined {
 /** Scoped class name for compact `MarkdownText variant="body"` rendering inside narrow sidebars. */
 export const MARKDOWN_COMPACT_CLASS = 'acp-detail-md'
 
+/** Scoped class name for neutral task-brief prompt rendering (strips heavy grey inline-code pills; 1.2.2). */
+export const PROMPT_BRIEF_CLASS = 'acp-prompt-brief'
+
 const MARKDOWN_COMPACT_CSS = `
-.${MARKDOWN_COMPACT_CLASS} { font-size: 13px; line-height: 1.55; }
 .${MARKDOWN_COMPACT_CLASS} > :first-child { margin-top: 0; }
 .${MARKDOWN_COMPACT_CLASS} > :last-child { margin-bottom: 0; }
-.${MARKDOWN_COMPACT_CLASS} h1, .${MARKDOWN_COMPACT_CLASS} h2, .${MARKDOWN_COMPACT_CLASS} h3 { font-size: 14px; margin: 0.7em 0 0.35em; }
-.${MARKDOWN_COMPACT_CLASS} p, .${MARKDOWN_COMPACT_CLASS} ul, .${MARKDOWN_COMPACT_CLASS} ol { margin: 0.45em 0; }
 .${MARKDOWN_COMPACT_CLASS} .md-code-block > :has(> [data-code-block-banner]) { position: static; z-index: auto; }
+.${PROMPT_BRIEF_CLASS} { font-size: var(--dsh-content-font-size-secondary, 13px); line-height: 1.6; color: var(--dsw-alias-label-primary); white-space: normal; }
+.${PROMPT_BRIEF_CLASS} .${MARKDOWN_COMPACT_CLASS} p, .${PROMPT_BRIEF_CLASS} .${MARKDOWN_COMPACT_CLASS} ul, .${PROMPT_BRIEF_CLASS} .${MARKDOWN_COMPACT_CLASS} ol { margin: 0.55em 0; }
+.${PROMPT_BRIEF_CLASS} .${MARKDOWN_COMPACT_CLASS} h1, .${PROMPT_BRIEF_CLASS} .${MARKDOWN_COMPACT_CLASS} h2, .${PROMPT_BRIEF_CLASS} .${MARKDOWN_COMPACT_CLASS} h3 { font-size: var(--dsh-content-font-size-secondary, 13px); font-weight: 600; margin: 0.75em 0 0.35em; }
+.${PROMPT_BRIEF_CLASS} :not(pre) > code { background: transparent !important; border: none !important; padding: 0 !important; border-radius: 0 !important; font-family: var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)); font-size: 0.92em; color: var(--dsw-alias-label-secondary); }
 [data-detail-offscreen] *, [data-detail-offscreen] *::before, [data-detail-offscreen] *::after { animation-play-state: paused !important; }
 [data-dot-still] * { animation: none !important; }
 `

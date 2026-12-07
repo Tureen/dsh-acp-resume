@@ -444,4 +444,37 @@ describe('main full-width ACP monitor (D65-A)', () => {
     expect(earlier.compareDocumentPosition(live) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(live.nextElementSibling).toBeNull()
   })
+
+  it('⑧ renders 「插件设置 ↗」 in MainMonitor header and wires registerMainMonitor to pluginNavigation.openBundle("dsh-acp-resume") (1.2.2)', () => {
+    const openBundle = vi.fn()
+    const entries: Array<{ options: Record<string, unknown>; component: unknown }> = []
+    const scope = {
+      get: (name: string) => name === 'pluginNavigation' ? { openBundle } : undefined,
+      locale: { bind: () => t },
+      slots: {
+        inject: (_name: string, register: () => () => void) => register(),
+        register: (options: object, component: unknown) => {
+          entries.push({ options: options as Record<string, unknown>, component })
+          return () => {}
+        },
+      },
+    }
+    registerMainMonitor(scope, {
+      source: { getSnapshot: () => ({ status: 'ready', chats: [], fetchedAt: NOW }), subscribe: () => () => {} },
+      features: readyFeatures,
+      sourceFor: () => detailSource({ status: 'ready', entries: [], total: 0, fetchedAt: NOW }),
+      followTurn: () => () => {},
+    })
+    const mainEntry = entries.find(e => e.options.name === 'main')!
+    const injected = (mainEntry.options.inject as () => { openSettings?: () => void })()
+    expect(typeof injected.openSettings).toBe('function')
+
+    const { container } = render(<MainMonitor {...makeMonitorProps([], {}, { openSettings: injected.openSettings })} />)
+    const link = container.querySelector('[data-open-plugin-settings]') as HTMLElement
+    expect(link).not.toBeNull()
+    expect(link.textContent).toBe(zh.monitorPluginSettings)
+    fireEvent.click(link)
+    expect(openBundle).toHaveBeenCalledTimes(1)
+    expect(openBundle).toHaveBeenCalledWith('dsh-acp-resume')
+  })
 })

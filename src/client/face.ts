@@ -297,6 +297,8 @@ export interface ChatSettingsActions {
 
 export interface ChatsPanelInjected {
   readonly profileForms?: () => import('./ProfileSettings.tsx').ProfileForms | undefined
+  /** Low-weight outbound link at the bottom of Backend status jumping to `openBundle('dsh-acp-resume')` (1.2.2; never a header gear). */
+  readonly openSettingsLink?: () => void
   readonly settings?: ChatSettingsActions
   readonly features: FeatureStore
   readonly hooks: { readonly chats: Observable<ChatsSnapshot> }
