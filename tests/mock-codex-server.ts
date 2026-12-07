@@ -42,7 +42,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
 type Json = Record<string, unknown>
@@ -57,7 +57,13 @@ const loadStore = (): void => {
   if (STORE === undefined || !existsSync(STORE)) return
   for (const [id, record] of Object.entries(JSON.parse(readFileSync(STORE, 'utf8')) as Record<string, ThreadRecord>)) threads.set(id, record)
 }
-const saveStore = (): void => { if (STORE !== undefined) writeFileSync(STORE, JSON.stringify(Object.fromEntries(threads))) }
+/** Temp file + rename (D68): a sibling process reading the store never sees it truncated mid-write. */
+const saveStore = (): void => {
+  if (STORE === undefined) return
+  const tmp = `${STORE}.${process.pid}.tmp`
+  writeFileSync(tmp, JSON.stringify(Object.fromEntries(threads)))
+  renameSync(tmp, STORE)
+}
 
 const send = (message: Json): void => { process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`) }
 const reply = (id: unknown, result: unknown): void => send({ id, result })

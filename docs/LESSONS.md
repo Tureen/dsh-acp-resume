@@ -180,6 +180,7 @@
    - **根因**:`tests/mock-acp-server.ts:229` 只在 `makeAgent()` 启动时 `const sessions = loadTable()` 一次,`saveTable()` 直接全量 `writeFileSync` 覆盖整个 JSON 文件。
    - **现在靠什么防**:需要跨进程重连的用例按顺序先完成需落盘重连的会话创建与释放(如 `tests/live-settings.spec.ts:165-167` 先 `start` + `close` `releasedChat`,再 `start` `activeChat`),避免多个活 mock 子进程交叉写同一 `MOCK_SESSION_STORE`。
    - **证据**:提交 `6f8f0ce`、`tests/mock-acp-server.ts:221-229`、`tests/live-settings.spec.ts:165-167`。
+   - **补记(2026-12-07,D68)**:同一处还有一个更隐蔽的坑。`writeFileSync` 先截断再写,兄弟进程恰好在这时启动、读会话表,读到空文件,`JSON.parse` 抛错,进程在 `initialize` 之前退出。这只在全量并发、启动时刻被拉开时才发生(workflow 的 `dual_review` 并行供给两个角色),单跑永远过,失败表现是某个角色 `stage: initialize; process-exit`,而整次运行仍是 completed。现在两个 mock 都改为临时文件 + 原子改名;`MOCK_STORE_HOLD` 能把写入停在半途,`tests/mock-store.spec.ts` 用它稳定复现这个时刻。互相覆盖(本条主题)仍在。教训:全量才红的真子进程用例,先怀疑多进程共享的落盘文件,不要先加超时或串行化。
 
 4. **面板测试里裸调 `screen.getByRole('status')` 会撞上常驻读屏元素;且 `data-*` 容器与 `role="status"` 不一定在同一层级**。
    - **违反会怎样**:面板加上新的常驻状态提示(如空状态、条件告警条、表单反馈条)后,原本只断言局部文案的 `getByRole('status')` 直接抛 `Found multiple elements with the role "status"`;或者对着带 `data-*` 的外层容器断言 `getAttribute('role') === 'status'` 失败,因为 `role="status"` 挂在内部子 `<span>` 上。
@@ -427,3 +428,4 @@
 - **2026-12-04｜D59 新套件首跑 2 例夹具错**:直接调 `execute` 仍过 schema 校验、带 `agent` 的后台 send 需要 agent 注册表,修正夹具后由变异组还原跑复验(D59,见第四节第 13 条)。
 - **2026-12-04｜在途流式 Renderer 156.7%**:时间线零 `memo` 且帧经 Gateway 以 JSON 到达、每帧全新对象;只修宿主快照引用无效,改为客户端收帧处按块身份对齐 + 视图 `memo`,40 块 × 20 帧渲染 800 → 20(D62,见第八节第 5 条)。
 - **2026-12-04｜新客户端模块顶层读图标,两个入口套件加载即失败**:D63 `tool-view.tsx` 顶层 `<IconSendOutlineRegular />` 让缺该导出的 primitives 替身在导入时抛错,改为首次渲染才建(D63,见第四节第 14 条)。
+- **2026-12-07｜workflow.spec 全量偶发红,根因是 mock 会话表非原子写**:兄弟进程启动时读到被截断的空表、在 initialize 前退出;时间放大探针 100% 复现,改为临时文件 + 改名后消失(D68,见第四节第 3 条补记)。

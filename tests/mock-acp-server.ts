@@ -87,6 +87,12 @@
  * - `MOCK_ECHO_PROMPT` — if `1`, the answer is `echo:<this prompt's text>` (needs the session table, as MOCK_REMEMBER).
  * - `MOCK_ECHO_ARGV`   — if `1`, the answer is the JSON of `process.argv.slice(2)`
  *                        (the args the agent process was spawned with).
+ * - `MOCK_STORE_HOLD` — while this file exists, every MOCK_SESSION_STORE write is
+ *                        held after its file is opened and before it is written
+ *                        (touching `<hold>.held` once held), as a writer descheduled
+ *                        mid-write under load. With the atomic write below the hold
+ *                        sits on the private temp file, so the store itself is never
+ *                        seen truncated (D68).
  * - `MOCK_LOAD_READY` / `MOCK_LOAD_GO` — `session/load` touches READY, then
  *                        blocks until GO exists (a deterministic reconnect window).
  * - `MOCK_LOAD_REPLAY` — if `1`, `session/load` first streams the session's
@@ -123,7 +129,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, readFileSync, watch, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, openSync, readFileSync, renameSync, watch, writeFileSync, writeSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import {
@@ -210,6 +216,33 @@ const NEWSESSION_GATE = process.env.MOCK_NEWSESSION_READY !== undefined && proce
   ? { ready: process.env.MOCK_NEWSESSION_READY, go: process.env.MOCK_NEWSESSION_GO }
   : undefined
 
+/**
+ * Write the session store atomically (D68): the data goes to a private temp
+ * file, then one rename replaces the store. Several mock processes of one pool
+ * share a store, and a process reads it once at startup (`loadTable`); a plain
+ * `writeFileSync` truncates the store before writing it, so a sibling starting
+ * at that moment read an empty file, failed `JSON.parse`, and exited before
+ * `initialize` — under parallel load, a role of a workflow failed at random.
+ * Concurrent writers can still overwrite each other's sessions (last rename
+ * wins; LESSONS §4.3); a reader never sees a torn file.
+ */
+function writeStore(path: string, data: string): void {
+  const tmp = `${path}.${process.pid}.tmp`
+  const fd = openSync(tmp, 'w')
+  try {
+    const hold = process.env.MOCK_STORE_HOLD
+    if (hold !== undefined && existsSync(hold)) {
+      writeFileSync(`${hold}.held`, 'held')
+      const pause = new Int32Array(new SharedArrayBuffer(4))
+      while (existsSync(hold)) Atomics.wait(pause, 0, 0, 20)
+    }
+    writeSync(fd, data)
+  } finally {
+    closeSync(fd)
+  }
+  renameSync(tmp, path)
+}
+
 function makeAgent() {
   // Pending cancel resolver for the HANG path: a `session/cancel` resolves the
   // prompt with `cancelled`.
@@ -234,7 +267,7 @@ function makeAgent() {
     return new Map(Object.entries(JSON.parse(readFileSync(STORE, 'utf8')) as Record<string, { cwd: string; prompts: string[] }>))
   }
   const saveTable = (table: Map<string, { cwd: string; prompts: string[] }>): void => {
-    if (STORE !== undefined) writeFileSync(STORE, JSON.stringify(Object.fromEntries(table)))
+    if (STORE !== undefined) writeStore(STORE, JSON.stringify(Object.fromEntries(table)))
   }
   const sessions = loadTable()
   const REMEMBER = process.env.MOCK_REMEMBER === '1'

@@ -89,6 +89,7 @@
 | 1.0.1 | D62 在途流式渲染开销(阻断项) | `src/turn-events.ts` `snapshot()` 未变块复用上次副本;`src/client/turn-blocks.tsx` `useStableBlocks` 收帧对齐 + 块视图 `memo` + `DisclosureRow` 节点 props 稳定 | 40 块 × 20 帧渲染 800 → 20;`turn-events` 23、`client` 215、`live-buffer` 5 各一次全绿;变异对照 3 组 + 修前基线 1 组 | ☑ |
 | 1.1.0 | D63 A 派工卡 + C 后台任务标签补团队名(kiro;B / D 由 agy) | 宿主 `src/tools.ts`(send / workflow `presentationMeta`、role 回执带 chatId、团队前缀标签)、`src/pool.ts`(`roleRoute`、`sendByRole` / `provision` / `start` 接受预分配 chatId);客户端 `src/client/tool-view.tsx` + `src/client/index.ts` 注册 | `dispatch-card` 4、`tool-view` 7(加入口用例后 8,新增例经变异组还原跑验证)、`stop` 7、`workflow` 20、`team` 38、`jobs` 12、`tools` 61、`pool` 111 各一次全绿;`client` / `live-gateway-consumer` 首跑因 primitives 替身缺图标导出整套件加载失败,已改为首次渲染才建图标,未重跑;变异 6 组 | ◐ |
 | 1.1.1 | D64 按角色派工时指定工作区 | `src/pool.ts`(`RoleSendOptions`、`roleCwd` 归一化与冲突检查,`sendByRole` / `assertRoleSendable` / `startForRole` / `provision`);`src/tools.ts`(send 的 `cwd` 参数、chatId 发送拒绝、预检、卡片数据);`src/dispatcher-preset.ts` 目录规则补一句 + 金样 | `role-cwd` 6、`tools` 61、`pool` 111、`team` 38、`workflow` 20、`jobs` 12、`stop` 7、`dispatch-card` 4、`dispatcher-preset` 17、`team-prompt` 6 各一次全绿;变异 3 组 | ☑ |
+| — | D68 workflow.spec 全量偶发红根治(测试基础设施) | `tests/mock-acp-server.ts` `writeStore`(临时文件 + 原子改名、`MOCK_STORE_HOLD`)、`tests/mock-codex-server.ts` `saveStore` 同改;新增 `tests/mock-store.spec.ts` | 时间放大探针:修前必红、修后通过;全量探针修前 5 轮 / 修后 5 轮全绿(修前未自然命中);`mock-store` 1、`workflow` 24 各一次全绿;变异 1 组 | ☑ |
 | 待办 | Codex 会话级切换 | 读取并缓存完整模型目录及逐模型强度清单，再接入每轮覆盖 | 当前显示暂不支持；版本待定 | ☐ |
 
 ## 冒烟剧本(第 6 步固定内容)

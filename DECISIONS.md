@@ -1621,3 +1621,26 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 
 测试:`tests/profile-settings.spec.tsx`(7 例,含 `plugins.bundle.config` + `openBundle`),`tests/main-monitor.spec.tsx` +1(8 例,含顶栏「插件设置 ↗」),`tests/client.spec.tsx` +5(224 例,覆盖后端状态外链、任务书无蓝气泡与行内 code 透明底与超长折叠、键值字段清单与一句话不误伤与词边界截断、无「实时输出」按钮且 `tab.visible=false` abort、`TurnBlocks` DSH 对齐五项)。五组变异(去 `plugins.bundle.config`、去行内 code 透明规则、放宽 `MIN_STRUCTURED_FIELDS=1`、加回「实时输出」按钮、恢复完成态绿 `<Tag>`)均 RED → 还原 GREEN。
 
+## D68 workflow.spec 全量并发下偶发红的根因:mock 会话表写入不是原子的(2026-12-07,测试基础设施,不升版本)
+
+现象:两次全量各红一条 workflow 用例,单跑都过。第二次是「runs a template end to end over real role chats…」的 `expected {…(2)} to deeply equal {…(2)}`(310 ms)。
+
+根因(探针证实,不是推断):
+- 一个池的多个 mock 进程共用同一个 `MOCK_SESSION_STORE` 文件。每个进程**启动时读一次**(`makeAgent` → `loadTable`,在模块顶层执行),`session/new` 和每轮 prompt 后用 `writeFileSync` **整张重写**。
+- `writeFileSync` 先以截断方式打开文件再写入。两步之间如果另一个进程正好启动并读这个文件,读到的是**空文件**,`JSON.parse('')` 抛错,进程在 `initialize` 之前退出。
+- `dual_review` 的第一步并行供给 reviewerA / reviewerB 两个进程。负载下两者启动时刻错开,B 启动时恰逢 A 在写,B 就挂掉,结果是 `reviewerB: { error: 'acp-resume: Subagent failure (provider: ACP; stage: initialize; category: process-exit; exit code: 1)' }`。部分容错让运行仍是 `completed`,于是断言里的 `{…(2)}` 对不上。
+- 单跑时两进程几乎同时启动,都在任何写入之前读完文件,所以稳过。
+
+探针(`/tmp/d68-probe/`,只在 `git archive HEAD` 导出副本上做,不改仓库):
+- 文件层:一个进程循环 `writeFileSync`、另一个循环读,2 秒内读到空文件 13128 次(占 22%)。
+- 时间放大:第 2 个进程晚启动 150 ms,每次写入在截断后停 300 ms。这条用例**必红**,失败形状与全量时完全一致:status 为 completed,reviewerB 报 `stage: initialize; process-exit`,mock 记录 `length=0 error=Unexpected end of JSON input`。同样的放大下改成临时文件 + 改名,用例通过。
+- 全量(38 个文件并行,每轮约 32 秒,开跑负载 5–20、跑完 10–30):修复前导出副本 5 轮全绿,插桩的 mock 也没有记到一次空读,本机这 5 轮没有自然命中;修复后 5 轮全绿(1006/1006)。所以根因的证据是上面两个探针,全量轮次只说明修复没有带来别的回归。
+
+修复(只改测试替身,产品代码不动):
+- `tests/mock-acp-server.ts` 新增 `writeStore`:先写私有临时文件 `<store>.<pid>.tmp`,再 `rename` 覆盖,读者只会看到旧表或新表。`tests/mock-codex-server.ts` 的 `saveStore` 同样改。
+- 新增测试开关 `MOCK_STORE_HOLD`:这个文件存在时,写入停在「已打开、未写入」之间,并生成 `<hold>.held`。这样不依赖调度时序就能稳定复现「写到一半时兄弟进程启动」。
+- 新增 `tests/mock-store.spec.ts` 1 例:写入方被停住时,兄弟进程能完成启动,存储文件完整。
+  - 变异:把临时文件路径改回存储本身(即原地截断再写)→ 兄弟进程报 `stage: initialize; category: process-exit; exit code: 1`,与 workflow 现场相同。
+- **没有**采用串行化(`describe.sequential` / 关文件并行)或放宽超时:那样只是降低命中率,不消除竞态,而且同样的竞态在 team / panel 等其他多角色用例里也存在。
+
+仍然存在:多个存活进程互相覆盖会话表(后改名的覆盖先改名的,LESSONS §4.3),这次不改;靠用例顺序规避的做法不变。
