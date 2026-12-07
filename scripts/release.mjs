@@ -305,7 +305,11 @@ const commands = {
     say(`  repo index ${version}`)
     const mirror = await (await fetch('https://registry.npmmirror.com/dsh-acp-resume')).json().catch(() => ({}))
     say(`  npmmirror latest ${mirror['dist-tags']?.latest ?? 'unknown'} (informational; may lag)`)
-    execFileSync('git', ['pull', '--rebase', 'origin', 'main'], { stdio: 'inherit' })
+    // Fetch only: workers often have uncommitted edits in this tree and a `pull --rebase` would
+    // refuse (v1.3.3/v1.3.4 both hit this). The index step only verifies; it never needs to merge.
+    execFileSync('git', ['fetch', 'origin', '--quiet'])
+    const behind = execFileSync('git', ['rev-list', '--count', 'HEAD..origin/main'], { encoding: 'utf8' }).trim()
+    say(behind === '0' ? '  local main is up to date' : `  origin/main is ${behind} commit(s) ahead (bot index commit) — pull when the tree is clean`)
   },
 
   /**
