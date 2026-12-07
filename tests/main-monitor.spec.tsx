@@ -405,4 +405,43 @@ describe('main full-width ACP monitor (D65-A)', () => {
     expect(openSession).toHaveBeenCalledTimes(2)
     expect(openSession).toHaveBeenLastCalledWith(OWNER_B)
   })
+
+  it('⑦ folds prior history above RunningWorkspace in MainMonitor when viewing a running chat (1.2.1)', () => {
+    const runningAt = NOW - 3_000
+    const runningChat = makeChat({
+      chatId: 'chat-mon-live', role: 'reviewer', ownerSessionId: OWNER_A,
+      inFlight: { chatId: 'chat-mon-live', message: '监控在途轮', startedAt: runningAt },
+    })
+    const details = {
+      'chat-mon-live': detailSource({
+        status: 'ready',
+        chat: runningChat,
+        entries: [
+          {
+            seq: 1, kind: 'turn', startedAt: NOW - 20 * 60_000, at: NOW - 19 * 60_000,
+            message: '历史一', output: '答复一', messageMore: false, outputMore: false,
+            stopReason: 'completed', freshSession: false,
+          },
+          {
+            seq: 2, kind: 'turn', startedAt: NOW - 10 * 60_000, at: NOW - 9 * 60_000,
+            message: '历史二', output: '答复二', messageMore: false, outputMore: false,
+            stopReason: 'completed', freshSession: false,
+          },
+          { kind: 'running', message: '监控在途轮', startedAt: runningAt },
+        ],
+        total: 2,
+        fetchedAt: NOW,
+      }),
+    }
+    const { container } = render(<MainMonitor {...makeMonitorProps([runningChat], details)} />)
+    const detail = container.querySelector('[data-monitor-detail]') as HTMLElement
+    expect(detail.querySelectorAll('li[data-seq]')).toHaveLength(0)
+
+    const earlier = detail.querySelector('[data-earlier]') as HTMLElement
+    const live = detail.querySelector('[data-live-section]') as HTMLElement
+    expect(earlier).not.toBeNull()
+    expect(live).not.toBeNull()
+    expect(earlier.compareDocumentPosition(live) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(live.nextElementSibling).toBeNull()
+  })
 })

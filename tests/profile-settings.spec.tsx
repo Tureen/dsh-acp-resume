@@ -37,7 +37,6 @@ import {
   PLUGINS_ITEM_ORDER,
   PluginSettingsItem,
   ProfileSettings,
-  openPluginSettingsPage,
   registerPluginsSettingsItem,
   type ProfileBackendInfo,
   type SettingsForm,
@@ -234,12 +233,10 @@ it('PluginSettingsItem renders summary on view="summary" and full ProfileSetting
   expect(screen.getByText(zh.backendAutomatic)).toBeTruthy()
 })
 
-it('registerPluginsSettingsItem registers plugins.item beside official subagent and resolves pluginNavigation (D63-D)', () => {
+it('registerPluginsSettingsItem registers plugins.item beside official subagent (D63-D / 1.2.1)', () => {
   const entries: { options: Record<string, unknown>; component: unknown }[] = []
   const unregister = vi.fn()
-  const openList = vi.fn()
   const scope = {
-    get: (name: string) => name === 'pluginNavigation' ? { openList } : undefined,
     locale: { bind: () => translator(zh) },
     slots: {
       inject: (name: string, register: () => () => void) => {
@@ -265,12 +262,6 @@ it('registerPluginsSettingsItem registers plugins.item beside official subagent 
   expect(entries[0]!.options.locale).toBe(PANEL_LOCALE)
   expect((entries[0]!.options.label as () => string)()).toBe(zh.pluginsItemLabel)
   expect(entries[0]!.component).toBe(PluginSettingsItem)
-
-  const jump = openPluginSettingsPage(scope)
-  expect(jump).toBeDefined()
-  jump?.()
-  expect(openList).toHaveBeenCalledTimes(1)
-  expect(openPluginSettingsPage({ get: () => undefined })).toBeUndefined()
 
   dispose()
   expect(unregister).toHaveBeenCalledTimes(1)

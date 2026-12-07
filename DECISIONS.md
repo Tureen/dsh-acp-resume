@@ -1585,3 +1585,16 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 
 测试:`tests/main-monitor.spec.tsx` 6 例(注册与卸载清理、跨会话排序与静态点、选中渲染 `TurnBlocks`/`PlanPanel`/`UsageBar` 并按 `ownerSessionId` 订流、卸载与切离 `usePanelInfo` 立即 abort、全页零「释放/删除/停止」写控件、「回所属对话 ↗」调 `openSession`)。变异:去掉 `follow` 清理函数 → ④ 红;渲染一个「释放」按钮 → ⑤ 红。
 
+## D66 1.2.1 实时视口独占、折叠工具标题去横滚与右侧栏去齿轮(2026-12-07,1.2.1)
+
+真机装 1.2.0 后的三项界面反馈与一处功能缺陷一并收口:
+
+1. **在途态历史收拢置顶、修自动跟随错位**(`src/client/ChatDetail.tsx`):1.0.1 去框化后 `RunningWorkspace` 与下方历史轮次共处同一 `[data-detail-scroll]` 单滚流,导致在途轮增长时不断把历史轮往下挤,更严重的是自动跟随写 `scrollTop = scrollHeight` 实际滚到了历史列表末尾而非实时输出末尾。
+   - 在途且实时输出展开(`liveFocused`)时,将全部历史轮收拢为顶部一行 `<EarlierHistory>`(位于 `RunningWorkspace` 之前,默认折叠、不挂载历史卡 DOM,按需点开);`RunningWorkspace` 设为 `flex: '1 0 auto'` 独占下方视口且其后无兄弟节点,保证 `scrollHeight` 即实时输出末尾。
+   - 轮结算(`matched`)后 `RunningWorkspace` 退场、历史列表自动恢复且本轮按既有交接规则置顶展开;用户在途主动收起实时输出时历史列表立即恢复不留白。`MainMonitor` 复用 `ChatDetailBody` 零改动同步生效。守 D46 / D49 / D55 / D56。
+2. **命令行工具卡折叠标题改末尾省略号,展开正文保留 `CommandText`**(`src/client/turn-blocks.tsx`):1.0.1 误将带 `overflow-x: auto; white-space: pre` 的 `CommandText` 放进 `DisclosureRow.collapsedContent`,导致折叠标题行出现行内横向滚动条且视觉生硬截断。
+   - 折叠标题改为单行 `span`(`overflow: hidden; text-overflow: ellipsis; white-space: nowrap`,完整命令放 `title` 悬停,末尾省略号与思考块摘要一致),绝不放横滚条;展开后的 `ToolBody` 顶部保留官方 `<CommandText>` 供完整查阅与横向滚动。
+3. **移除右侧栏重复设置齿轮**(`src/client/ChatsPanel.tsx` / `face.ts` / `ProfileSettings.tsx` / `index.ts`):D63-D 已将插件设置迁至左侧栏「插件」设置页(`plugins.item`),右侧栏齿轮点开主区插件页会触发 DSH 布局规则(`activePanelId !== null` 自动收右侧栏)。删去 `openPluginSettings` prop、`openPluginSettingsPage` 及 `PluginsItemHostScope.get`,仅保留 `registerPluginsSettingsItem`。
+
+测试:`tests/client.spec.tsx` +4/-1(219 例:① 在途展开历史卡 DOM=0 且折叠行在 `RunningWorkspace` 前且无后续兄弟、② 收起实时输出恢复历史、③ 轮结束恢复且新轮置顶展开、⑤ 折叠命令卡末尾省略无 `CommandText`/横滚且展开正文保留 `CommandText`、以及右侧栏永不渲染设置齿轮)、`tests/main-monitor.spec.tsx` +1(7 例:⑦ 监控台在途同步折叠)、`tests/profile-settings.spec.tsx` 7 例。变异:折叠行移到下方 → ① 红;在途不收历史 DOM → ① 红;折叠标题改回 `CommandText` → ⑤ 红;右侧栏加回齿轮 → 齿轮测试红;还原全绿。
+

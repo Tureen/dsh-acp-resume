@@ -409,21 +409,13 @@ export function PluginSettingsItem({ view, profileForms, backendStatus, onSaved,
   return <ProfileSettings forms={profileForms?.()} backends={backends} t={t} onSaved={onSaved ?? noop} />
 }
 
-/** Minimal Cordis scope slice needed to register `plugins.item` and jump to the Plugins page. */
+/** Minimal Cordis scope slice needed to register `plugins.item`. */
 export interface PluginsItemHostScope {
-  get(name: string): unknown
   readonly locale: { bind(namespace: string): PanelTranslate }
   readonly slots: {
     inject(name: string, register: () => () => void): () => void
     register(options: object, component: unknown): () => void
   }
-}
-
-/** Resolve DSH's `pluginNavigation.openList` when present so the sidebar gear jumps to the Plugins page. */
-export function openPluginSettingsPage(scope: Pick<PluginsItemHostScope, 'get'>): (() => void) | undefined {
-  const nav = scope.get('pluginNavigation') as { readonly openList?: () => void } | undefined
-  if (typeof nav?.openList !== 'function') return undefined
-  return () => { nav.openList?.() }
 }
 
 /**

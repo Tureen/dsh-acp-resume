@@ -94,7 +94,17 @@ const styles = {
   raw: { margin: 0, overflowX: 'auto', padding: 6, borderRadius: 6, fontSize: 12, lineHeight: 1.45, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontFamily: 'var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)', background: 'var(--dsw-alias-card-fill)' },
   foldToggle: { alignSelf: 'flex-start' },
   pathRow: { display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0, maxWidth: '100%' },
-  commandWrap: { minWidth: 0, flex: '1 1 auto', marginLeft: 6 },
+  // Folded execute header preview: single-line tail ellipsis without any inline horizontal scrollbar (1.2.1).
+  commandPreview: {
+    minWidth: 0,
+    flex: '0 1 auto',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    color: 'var(--dsw-alias-label-tertiary)',
+    marginLeft: 6,
+    fontFamily: 'var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
+  },
 } satisfies Record<string, CSSProperties>
 
 /** Default head + tail line budget before folding long diff resources and raw text blocks (8 head + 8 tail, matching official blocks). */
@@ -507,8 +517,14 @@ function thoughtDuration(block: Extract<ViewBlock, { kind: 'thought' }>, t: Pane
   return formatSettledDuration(t, endedAt - startedAt)
 }
 
-/** The expanded tool body: input, output items, and the raw output when there are none. */
-const ToolBody = memo(function ToolBody({ block, showRawOutput, inFlight, t }: { readonly block: ViewTool; readonly showRawOutput: boolean; readonly inFlight: boolean; readonly t: PanelTranslate }): ReactNode {
+/** The expanded tool body: full command (if execute), input, output items, and the raw output when there are none. */
+const ToolBody = memo(function ToolBody({ block, command, showRawOutput, inFlight, t }: {
+  readonly block: ViewTool
+  readonly command: string
+  readonly showRawOutput: boolean
+  readonly inFlight: boolean
+  readonly t: PanelTranslate
+}): ReactNode {
   const labels = useJsonLabels(t)
   const primitives = usePrimitiveLabels(t)
   const groups = useMemo(() => groupContent(block.content ?? []), [block.content])
@@ -516,6 +532,12 @@ const ToolBody = memo(function ToolBody({ block, showRawOutput, inFlight, t }: {
   return (
     <div style={styles.toolBody} data-tool-body="">
       {keptPart(block.truncated) !== undefined && <p style={styles.note} data-tool-truncated="">{t('turnToolTruncated')}</p>}
+      {command !== '' && (
+        <section style={styles.section} data-tool-command="">
+          <p style={styles.label}>{t('turnCommandLabel')}</p>
+          <CommandText text={command} label={t('turnCommandLabel')} />
+        </section>
+      )}
       {block.rawInput !== undefined && (
         <section style={styles.section} data-tool-input="">
           <p style={styles.label}>{t('turnToolInput')}</p>
@@ -557,17 +579,18 @@ const ToolCard = memo(function ToolCard({ block, live, active, t }: { readonly b
   const hasContent = (block.content?.length ?? 0) > 0
   // Zed: the raw output is only a fallback for a call that reported no content.
   const showRawOutput = !hasContent && block.rawOutput !== undefined
-  const expandable = block.rawInput !== undefined || hasContent || showRawOutput || keptPart(block.truncated) !== undefined
+  const command = block.toolKind === 'execute' ? commandOf(block) : ''
+  const useCommandText = command !== ''
+  const expandable = useCommandText || block.rawInput !== undefined || hasContent || showRawOutput || keptPart(block.truncated) !== undefined
   const shown = open && expandable
   const inFlight = live && unfinished(block.status)
   const running = inFlight && active
   // A settled turn's call that never reported an end is not "running" any more; the record keeps its status.
   const status = !live && unfinished(block.status) ? UNFINISHED : STATUS[block.status] ?? STATUS.pending
   const duration = block.endedAt !== undefined && Number.isFinite(block.startedAt) ? formatSettledDuration(t, block.endedAt - block.startedAt) : undefined
-  const command = block.toolKind === 'execute' ? commandOf(block) : ''
-  const useCommandText = command !== ''
+  const commandLine = useCommandText ? command.replace(/[\r\n]+/g, ' ').trim() : ''
   const rowTitle = useCommandText
-    ? (block.title !== undefined && block.title !== command ? block.title : t('turnCommandLabel'))
+    ? (block.title !== undefined && block.title !== command && !block.title.includes(command) ? block.title : t('turnCommandLabel'))
     : (block.title ?? block.name ?? block.toolCallId.slice(0, 8))
   // `DisclosureRow` compares its props shallowly: hand it the same nodes while their inputs are unchanged.
   const icon = useMemo(() => toolIcon(block.toolKind), [block.toolKind])
@@ -575,13 +598,13 @@ const ToolCard = memo(function ToolCard({ block, live, active, t }: { readonly b
   const statusTone = status.tone
   const collapsedContent = useMemo(() => (
     <>
-      {useCommandText && <span style={styles.commandWrap}><CommandText text={command} label={t('turnCommandLabel')} /></span>}
+      {useCommandText && <span style={styles.commandPreview} title={command} data-command-preview="">{commandLine}</span>}
       <span style={styles.aside}>
         <Tag tone={statusTone}>{t(statusKey)}</Tag>
         {duration === undefined ? null : <span style={styles.duration} data-tool-duration="">{duration}</span>}
       </span>
     </>
-  ), [useCommandText, command, statusKey, statusTone, duration, t])
+  ), [useCommandText, command, commandLine, statusKey, statusTone, duration, t])
   return (
     <div data-block="tool" data-tool-id={block.toolCallId} data-tool-status={block.status} data-open={shown || undefined}>
       <DisclosureRow
@@ -595,7 +618,7 @@ const ToolCard = memo(function ToolCard({ block, live, active, t }: { readonly b
         onToggle={toggle}
         collapsedContent={collapsedContent}
       />
-      {shown && <ToolBody block={block} showRawOutput={showRawOutput} inFlight={inFlight} t={t} />}
+      {shown && <ToolBody block={block} command={command} showRawOutput={showRawOutput} inFlight={inFlight} t={t} />}
     </div>
   )
 })

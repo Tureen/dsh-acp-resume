@@ -43,6 +43,7 @@ const styles = {
   scrollBody: { flex: 1, minHeight: 0, overflowY: 'auto', isolation: 'isolate', display: 'flex', flexDirection: 'column', gap: 12, padding: '4px 16px 16px', boxSizing: 'border-box' },
   bottomPill: { position: 'absolute', right: 16, bottom: 12, zIndex: 1 },
   liveSection: { contain: 'layout paint' },
+  liveSectionFocused: { contain: 'layout paint', flex: '1 0 auto', display: 'flex', flexDirection: 'column' },
   livePlan: { marginBottom: 6 },
 
   error: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' },
@@ -261,10 +262,10 @@ function LiveViewport({ frame, settling, active, scrollRootRef, paused, t }: {
   </div>
 }
 
-function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef, scrollPaused, tabVisible, open, onToggle, noLongerRunning }: {
+function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef, scrollPaused, tabVisible, open, focused = false, onToggle, noLongerRunning }: {
   item: RunningItem; now: number; t: PanelTranslate; chatId: string; follow?: FollowTurn; signal?: AbortSignal
   scrollRootRef: RefObject<HTMLDivElement>; scrollPaused: boolean; tabVisible: boolean
-  open: boolean; onToggle(): void; noLongerRunning: boolean
+  open: boolean; focused?: boolean; onToggle(): void; noLongerRunning: boolean
 }) {
   const sectionRef = useRef<HTMLElement>(null)
   const [inView, setInView] = useState(true)
@@ -309,8 +310,8 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
     const timer = setTimeout(() => setMissing(true), 3000)
     return () => clearTimeout(timer)
   }, [settling])
-  return <section ref={sectionRef} style={styles.liveSection} data-live-section="" data-running="" data-detail-offscreen={!liveVisible ? '' : undefined} aria-label={t('liveOutput')}>
-    <StatusRail state="running" style={{ ...styles.row, borderRadius: 10, borderTop: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-card-fill)' }}>
+  return <section ref={sectionRef} style={focused ? styles.liveSectionFocused : styles.liveSection} data-live-section="" data-running="" data-detail-offscreen={!liveVisible ? '' : undefined} aria-label={t('liveOutput')}>
+    <StatusRail state="running" style={{ ...styles.row, ...(focused ? { flex: '1 0 auto' } : {}), borderRadius: 10, borderTop: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-card-fill)' }}>
       <div style={styles.line}>
         <ChatStateDot state="ongoing" />
         {missing ? <span role="status">{t('liveMissing')}</span> : <TextShimmer active={liveVisible}>{t(settling ? 'liveSettling' : 'liveRunning')}</TextShimmer>}
@@ -465,8 +466,12 @@ function EarlierHistory({ items, unloaded, footer, renderItem, open, toggle, now
         {events > 0 && <Tag tone="warning">{t('detailEvents', { count: events })}</Tag>}
         {unloaded > 0 && <span style={styles.aside}>{t('detailUnloaded', { count: unloaded })}</span>}
       </div>}>
-      {[...groups].map(([day, rows]) => <section key={day}><h4 style={styles.subheading}>{day}</h4><ul style={styles.list}>{rows.map(renderItem)}</ul></section>)}
-      {footer}
+      {open && (
+        <>
+          {[...groups].map(([day, rows]) => <section key={day}><h4 style={styles.subheading}>{day}</h4><ul style={styles.list}>{rows.map(renderItem)}</ul></section>)}
+          {footer}
+        </>
+      )}
     </DisclosureRow>
   </section>
 }
@@ -521,6 +526,8 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
   }, [source])
   const [earlierOpen, setEarlierOpen] = useState(false)
   const toggleEarlier = useCallback(() => setEarlierOpen(v => !v), [])
+  const [liveHistoryOpen, setLiveHistoryOpen] = useState(false)
+  const toggleLiveHistory = useCallback(() => setLiveHistoryOpen(v => !v), [])
   const newestFirst = snapshot.entries.filter((item): item is HistoryItem => item.kind !== 'running').reverse()
   const folded = newestFirst.length > RECENT_FOLD_ABOVE
   const matched = viewed && newestFirst.find((item): item is TurnItem => item.kind === 'turn' && item.startedAt === viewed.startedAt)
@@ -543,7 +550,8 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
   }, [matched, matchInEarlier, snapshot.status, loadFull])
   useEffect(() => {
     if (viewed === undefined) setScrollPaused(false)
-  }, [viewed])
+    setLiveHistoryOpen(false)
+  }, [viewed?.startedAt, viewed === undefined])
 
   if (snapshot.status === 'gone') {
     return (
@@ -588,6 +596,7 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
   const workspaces: RunningItem[] = []
   if (viewed && !matched && viewed.startedAt !== running?.startedAt) workspaces.push(viewed)
   if (running && running.startedAt !== matched?.startedAt) workspaces.push(running)
+  const liveFocused = workspaces.some(item => item.startedAt === viewed?.startedAt)
   const inFlightSince = running?.startedAt ?? chat?.inFlight?.startedAt
   const backend = chat !== undefined && (chat.backendCount ?? 1) > 1 && chat.backend !== undefined ? (chat.backendDisplay ?? chat.backend) : undefined
   const turns = chat?.turnCount === undefined ? t('noValue') : String(chat.turnCount)
@@ -641,10 +650,14 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
             ? <p role="alert" style={styles.error}>{t('loadFailed', { message: snapshot.error })}</p>
             : null}
           {actionError === undefined ? null : <p role="alert" style={styles.error}>{actionError}</p>}
+          {liveFocused && newestFirst.length > 0 && (
+            <EarlierHistory open={liveHistoryOpen} toggle={toggleLiveHistory} items={newestFirst} unloaded={unloaded} footer={footer} renderItem={renderItem} now={now} t={t} />
+          )}
           {workspaces.map(item =>
             <RunningWorkspace key={item.startedAt} item={item} t={t} now={now} chatId={chatId} follow={follow} signal={tabSignal}
               scrollRootRef={scrollRef} scrollPaused={scrollPaused} tabVisible={tabVisible}
               noLongerRunning={item.startedAt !== running?.startedAt} open={item.startedAt === viewed?.startedAt}
+              focused={liveFocused && item.startedAt === viewed?.startedAt}
               onToggle={() => {
                 if (viewed?.startedAt === item.startedAt) {
                   setDismissedAt(item.startedAt)
@@ -654,14 +667,18 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
                   setViewed(item)
                 }
               }} />)}
-          <h3 style={styles.subheading}>{t('turnsHeading')}</h3>
-          {snapshot.status !== 'loading' && !viewed && !running && newestFirst.length === 0 ? <p style={styles.empty}>{t('noTurns')}</p> : null}
-          {newestFirst.length === 0 ? null : (
-            <ul style={styles.list}>
-              {recent.map(renderItem)}
-            </ul>
+          {!liveFocused && (
+            <>
+              <h3 style={styles.subheading}>{t('turnsHeading')}</h3>
+              {snapshot.status !== 'loading' && !viewed && !running && newestFirst.length === 0 ? <p style={styles.empty}>{t('noTurns')}</p> : null}
+              {newestFirst.length === 0 ? null : (
+                <ul style={styles.list}>
+                  {recent.map(renderItem)}
+                </ul>
+              )}
+              {folded ? <EarlierHistory open={earlierOpen || matchInEarlier} toggle={toggleEarlier} items={newestFirst.slice(RECENT_VISIBLE)} unloaded={unloaded} footer={footer} renderItem={renderItem} now={now} t={t} /> : footer}
+            </>
           )}
-          {folded ? <EarlierHistory open={earlierOpen || matchInEarlier} toggle={toggleEarlier} items={newestFirst.slice(RECENT_VISIBLE)} unloaded={unloaded} footer={footer} renderItem={renderItem} now={now} t={t} /> : footer}
         </div>
         {viewed !== undefined && scrollPaused && (
           <Pill

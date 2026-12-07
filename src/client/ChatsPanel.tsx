@@ -37,7 +37,6 @@ import {
   IconChevronUpOutlineRegular,
   IconEllipsisOutlineRegular,
   IconRefreshOutlineRegular,
-  IconSettingsOutlineRegular,
   IconWarningOutlineRegular,
   LiveElapsed,
   MarkdownCompactStyle,
@@ -754,7 +753,7 @@ export function ChatsPanel(props: ChatsPanelProps): ReactNode {
   </PanelFeatureGate>
 }
 
-function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, openPluginSettings, backendStatus, workflowsFor, config, refresh, close, purge, selectTeam, restoreDispatcher, t }:
+function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, backendStatus, workflowsFor, config, refresh, close, purge, selectTeam, restoreDispatcher, t }:
   ChatsPanelProps & { config?: PanelFeatures }): ReactNode {
   const [switchingTeam, setSwitchingTeam] = useState(false)
   const [restoringPreset, setRestoringPreset] = useState(false)
@@ -885,11 +884,6 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, open
           <div style={styles.controls}>
             <Button size="sm" variant="ghost" icon={<IconRefreshOutlineRegular size={14} />}
               aria-label={t('refresh')} title={t('refresh')} onClick={() => { refresh() }} />
-            {openPluginSettings && (
-              <Button size="sm" variant="ghost" icon={<IconSettingsOutlineRegular size={14} />}
-                aria-label={t('openPluginSettings')} title={t('openPluginSettings')}
-                onClick={() => { openPluginSettings() }} />
-            )}
           </div>
         </div>
         {snapshot.status !== 'loading' && visible.length > 0 ? (

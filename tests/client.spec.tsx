@@ -3319,6 +3319,9 @@ describe('D58 1.0.1 de-boxing & official primitives alignment', () => {
     expect(runningFull.style.maxHeight).toBe('')
     expect(runningFull.style.overflowY).toBe('')
 
+    // In 1.2.1 live-focused mode, prior history starts folded into [data-earlier]; open it on demand to inspect turn 1.
+    const earlier = container.querySelector('[data-earlier]') as HTMLElement
+    fireEvent.click(within(earlier).getByRole('button'))
     fireEvent.click(screen.getByRole('button', { name: zh.turnToggle.replace('{seq}', '1') }))
     const histMsg = container.querySelector('[data-full="message"]') as HTMLElement
     expect(histMsg.style.maxHeight).toBe('')
@@ -3429,7 +3432,9 @@ describe('D58 1.0.1 de-boxing & official primitives alignment', () => {
     const { container } = render(
       <ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [running, turn(1, { message: '你好', output: '答复' })] })), { followTurn: () => () => {} }).injected} />,
     )
-    // Both running prompt and history turn prompt render inside official UserMessageBubble.
+    // Running prompt renders inside UserMessageBubble; expanding folded history reveals the history turn's UserMessageBubble too.
+    expect(container.querySelectorAll('[data-user-bubble]')).toHaveLength(1)
+    fireEvent.click(within(container.querySelector('[data-earlier]') as HTMLElement).getByRole('button'))
     expect(container.querySelectorAll('[data-user-bubble]').length).toBeGreaterThanOrEqual(2)
     cleanup()
 
@@ -3440,8 +3445,11 @@ describe('D58 1.0.1 de-boxing & official primitives alignment', () => {
       { kind: 'content', source: 'agent', block: { type: 'resource_link', uri: 'file:///w/notes.md', name: 'notes.md' } },
     ]
     const view = render(<TurnBlocks blocks={blocks} t={t} />)
-    expect(view.container.querySelector('[data-command-text]')?.textContent).toBe('pnpm test --reporter=verbose')
+    // Folded header uses ellipsis preview rather than CommandText (1.2.1); expanding mounts CommandText in ToolBody.
+    expect(view.container.querySelector('[data-command-text]')).toBeNull()
+    expect(view.container.querySelector('[data-command-preview]')?.textContent).toBe('pnpm test --reporter=verbose')
     fireEvent.click(within(view.container.querySelector('[data-block="tool"]') as HTMLElement).getAllByRole('button')[0] as HTMLElement)
+    expect(view.container.querySelector('[data-tool-body] [data-command-text]')?.textContent).toBe('pnpm test --reporter=verbose')
     const icons = [...view.container.querySelectorAll('[data-file-type-icon]')].map(el => el.getAttribute('data-file-type-icon'))
     expect(icons).toEqual(['/w/app.ts', '/w/notes.md'])
     expect(view.container.querySelector('[data-tool-truncated]')?.textContent).toBe('部分输入或输出已截断')
@@ -3642,28 +3650,20 @@ describe('ChatsPanel header icons and settings drawer (D47 Step 2)', () => {
     })
   }
 
-  it('renders official refresh icon button, omits settings gear without openPluginSettings, and never mounts inline ProfileSettings (D63-D)', () => {
+  it('renders official refresh icon button, never renders a settings gear, and never mounts inline ProfileSettings (D63-D / 1.2.1)', () => {
     const refresh = vi.fn()
     const { container } = render(<ChatsPanel {...props(ready([]), { refresh, profileForms: settingsForms() })} />)
+    const header = container.querySelector('[data-section="header"]') as HTMLElement
     const refreshBtn = screen.getByRole('button', { name: zh.refresh })
     expect(refreshBtn.querySelector('[data-icon="refresh"]')).toBeTruthy()
+    expect(within(header).getAllByRole('button')).toHaveLength(1)
+    expect(container.querySelector('[data-icon="settings"]')).toBeNull()
     expect(screen.queryByRole('button', { name: zh.profileSettings })).toBeNull()
     expect(screen.queryByRole('button', { name: zh.openPluginSettings })).toBeNull()
     expect(container.querySelector('[data-profile-settings]')).toBeNull()
     expect(container.textContent).not.toContain('⚙')
     fireEvent.click(refreshBtn)
     expect(refresh).toHaveBeenCalledTimes(1)
-  })
-
-  it('jumps to the official Plugins settings page from the sidebar gear when openPluginSettings is provided, without opening an inline drawer (D63-D)', () => {
-    const openPluginSettings = vi.fn()
-    const { container } = render(<ChatsPanel {...props(ready([]), { openPluginSettings, profileForms: settingsForms() })} />)
-    const settingsBtn = screen.getByRole('button', { name: zh.openPluginSettings })
-    expect(settingsBtn.querySelector('[data-icon="settings"]')).toBeTruthy()
-    fireEvent.click(settingsBtn)
-    expect(openPluginSettings).toHaveBeenCalledTimes(1)
-    expect(container.querySelector('[data-profile-settings]')).toBeNull()
-    expect(screen.queryByText(zh.profileMain)).toBeNull()
   })
 
   it('keeps zh and en locale dictionaries complete with identical keys and non-empty strings', () => {
@@ -4596,5 +4596,139 @@ describe('D63-B right-sidebar stop turn & D63-D settings migration', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('live-focused detail viewport (1.2.1)', () => {
+  const followStub = () => () => {}
+
+  it('① folds prior history into a single row above RunningWorkspace with 0 history cards in DOM while live output is open', () => {
+    const runningAt = NOW - 4_000
+    const source = fakeSource(detailSnapshot({
+      entries: [
+        turn(1, { startedAt: NOW - 20 * 60_000, at: NOW - 19 * 60_000 }),
+        turn(2, { startedAt: NOW - 10 * 60_000, at: NOW - 9 * 60_000 }),
+        { kind: 'running', message: '正在分析', startedAt: runningAt },
+      ],
+      total: 2,
+    }))
+    const { container } = render(<ChatDetail {...detailProps(source, { followTurn: followStub }).injected} />)
+
+    // Zero history cards mounted in DOM while live output is focused and the earlier row is collapsed.
+    expect(container.querySelectorAll('li[data-seq]')).toHaveLength(0)
+
+    const earlier = container.querySelector('[data-earlier]') as HTMLElement
+    const live = container.querySelector('[data-live-section]') as HTMLElement
+    expect(earlier).not.toBeNull()
+    expect(live).not.toBeNull()
+    // Folded history row sits ABOVE RunningWorkspace in DOM order, and nothing sits below RunningWorkspace
+    // so scrollHeight equals the live output bottom.
+    expect(earlier.compareDocumentPosition(live) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(live.nextElementSibling).toBeNull()
+    expect(earlier.textContent).toContain(t('detailEarlier', { count: 2 }))
+    expect(screen.queryByRole('heading', { level: 3, name: zh.turnsHeading })).toBeNull()
+
+    // Expanding the folded row mounts the 2 prior turns on demand, and collapsing unmounts them again.
+    const earlierToggle = earlier.querySelector('[data-disclosure-row]') as HTMLElement
+    fireEvent.click(earlierToggle)
+    expect(container.querySelectorAll('li[data-seq]')).toHaveLength(2)
+    fireEvent.click(earlierToggle)
+    expect(container.querySelectorAll('li[data-seq]')).toHaveLength(0)
+  })
+
+  it('② restores the full history list when the user manually collapses live output', () => {
+    const runningAt = NOW - 4_000
+    const source = fakeSource(detailSnapshot({
+      entries: [
+        turn(1, { startedAt: NOW - 20 * 60_000, at: NOW - 19 * 60_000 }),
+        turn(2, { startedAt: NOW - 10 * 60_000, at: NOW - 9 * 60_000 }),
+        { kind: 'running', message: '正在分析', startedAt: runningAt },
+      ],
+      total: 2,
+    }))
+    const { container } = render(<ChatDetail {...detailProps(source, { followTurn: followStub }).injected} />)
+
+    expect(container.querySelectorAll('li[data-seq]')).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: zh.runningCollapse }))
+
+    // History list restores immediately so collapsing live output does not leave a blank screen.
+    expect(screen.getByRole('heading', { level: 3, name: zh.turnsHeading })).toBeTruthy()
+    const seqs = [...container.querySelectorAll('li[data-seq]')].map(el => el.getAttribute('data-seq'))
+    expect(seqs).toEqual(['2', '1'])
+    expect(container.querySelector('[data-earlier]')).toBeNull()
+  })
+
+  it('③ restores history with the newly settled turn expanded at the top when the running turn completes', () => {
+    const runningAt = NOW - 4_000
+    let current = detailSnapshot({
+      entries: [
+        turn(1, { startedAt: NOW - 20 * 60_000, at: NOW - 19 * 60_000 }),
+        { kind: 'running', message: '正在分析', startedAt: runningAt },
+      ],
+      total: 1,
+    })
+    const listeners = new Set<() => void>()
+    const source: DetailSource = {
+      getSnapshot: () => current,
+      subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener) } },
+      refresh: vi.fn(async () => {}),
+      loadMore: vi.fn(async () => {}),
+      loadEntry: vi.fn(async (seq: number): Promise<FullEntry> => ({ seq, kind: 'turn', message: `完整问题${seq}`, output: `完整回答${seq}` })),
+    }
+    const { container } = render(<ChatDetail {...detailProps(source, { followTurn: followStub }).injected} />)
+
+    expect(container.querySelectorAll('li[data-seq]')).toHaveLength(0)
+    expect(container.querySelector('[data-live-section]')).not.toBeNull()
+
+    // Turn settles: RunningWorkspace retires and the settled turn hands off open at the top of history.
+    current = detailSnapshot({
+      entries: [
+        turn(1, { startedAt: NOW - 20 * 60_000, at: NOW - 19 * 60_000 }),
+        turn(2, { startedAt: runningAt, at: NOW, message: '正在分析', output: '分析完成' }),
+      ],
+      total: 2,
+    })
+    act(() => { for (const listener of listeners) listener() })
+
+    expect(container.querySelector('[data-live-section]')).toBeNull()
+    expect(screen.getByRole('heading', { level: 3, name: zh.turnsHeading })).toBeTruthy()
+    const rows = [...container.querySelectorAll('li[data-seq]')]
+    expect(rows.map(el => el.getAttribute('data-seq'))).toEqual(['2', '1'])
+    expect(rows[0]!.hasAttribute('data-open')).toBe(true)
+  })
+
+  it('⑤ folded execute tool card uses tail ellipsis without CommandText/overflowX:auto, and expanded body keeps CommandText', () => {
+    const fullCmd = 'grep -on "runSubagentEventsPeer\\|validateACPFrames\\|tc" src/client/turn-blocks.tsx'
+    const blocks: ViewBlock[] = [{
+      kind: 'tool',
+      toolCallId: 'cmd-ellipsis',
+      status: 'completed',
+      toolKind: 'execute',
+      title: fullCmd,
+      startedAt: 1,
+      endedAt: 2,
+      rawInput: { command: fullCmd },
+    }]
+    const { container } = render(<TurnBlocks blocks={blocks} t={t} />)
+    const card = container.querySelector('[data-block="tool"]') as HTMLElement
+
+    // Folded header: NO CommandText (no inline horizontal scrollbar), single-line tail ellipsis + full command in title tooltip.
+    expect(card.querySelector('[data-command-text]')).toBeNull()
+    const preview = card.querySelector('[data-command-preview]') as HTMLElement
+    expect(preview).not.toBeNull()
+    expect(preview.textContent).toBe(fullCmd)
+    expect(preview.getAttribute('title')).toBe(fullCmd)
+    expect(preview.style.overflow).toBe('hidden')
+    expect(preview.style.overflowX).not.toBe('auto')
+    expect(preview.style.textOverflow).toBe('ellipsis')
+    expect(preview.style.whiteSpace).toBe('nowrap')
+
+    // Expanded body: keeps official CommandText inside ToolBody for full horizontally scrollable inspection.
+    fireEvent.click(within(card).getAllByRole('button')[0] as HTMLElement)
+    const bodyCmd = card.querySelector('[data-tool-body] [data-tool-command] [data-command-text]') as HTMLElement
+    expect(bodyCmd).not.toBeNull()
+    expect(bodyCmd.textContent).toBe(fullCmd)
+    // Header itself still never mounts CommandText.
+    expect(card.querySelectorAll('[data-command-text]')).toHaveLength(1)
   })
 })
