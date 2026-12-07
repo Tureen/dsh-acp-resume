@@ -27,9 +27,9 @@ export const TOOL_VIEW_LOCALE = 'acpResumeToolView'
 /** Card copy, Chinese and English; `{…}` are interpolated parameters. */
 export const toolViewCopy = {
   zh: {
-    dispatchTo: '派给 {target}',
+    dispatchTo: '派给',
     dispatching: '正在派工',
-    workflow: '工作流 {template}',
+    workflow: '工作流',
     open: '查看 ↗',
     openChat: '在右侧栏打开这个 ACP 会话的详情',
     openPanel: '在右侧栏打开 ACP 会话列表',
@@ -38,9 +38,9 @@ export const toolViewCopy = {
     failed: '未派出',
   },
   en: {
-    dispatchTo: 'Sent to {target}',
+    dispatchTo: 'Sent to',
     dispatching: 'Dispatching',
-    workflow: 'Workflow {template}',
+    workflow: 'Workflow',
     open: 'View ↗',
     openChat: 'Open this ACP chat in the right sidebar',
     openPanel: 'Open the ACP chats list in the right sidebar',
@@ -162,11 +162,73 @@ interface ToolViewCall {
 
 export type ToolViewProps = ToolViewCall & ToolViewInjected & { readonly t: ToolViewTranslate }
 
+/** Shared DSH secondary tier typography matching `DisclosureRow.title` and `ToolRow.summary` (1.3.1). */
+const ROW_FONT = 'var(--dsh-content-font-size-secondary, 13px)'
+const ROW_LINE = 'calc(24px + var(--dsh-content-font-delta, 0px))'
+
 const styles = {
-  summary: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginLeft: 8, color: 'var(--dsw-alias-label-tertiary)' },
-  failed: { flex: 'none', marginLeft: 8, color: 'var(--dsw-alias-state-error-primary)' },
-  // A text action like the official present row's inspect link: the 24px row cannot hold a 28px button.
-  open: { flex: 'none', border: 'none', padding: '0 2px', background: 'transparent', color: 'var(--dsw-alias-link)', font: 'inherit', fontSize: 12, cursor: 'pointer' },
+  // Bounded target segment (role / label / workflow template): slightly stronger than summary, never crowds out the task line.
+  target: {
+    flex: '0 1 auto',
+    maxWidth: 160,
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    marginLeft: 6,
+    fontSize: ROW_FONT,
+    lineHeight: ROW_LINE,
+    color: 'var(--dsw-alias-label-secondary)',
+  },
+  // Official DSH 2x2 dot separator (matches ToolRow.module.css `.sep`).
+  sep: {
+    flex: 'none',
+    width: 2,
+    height: 2,
+    borderRadius: 1,
+    margin: '0 8px',
+    background: 'var(--dsw-alias-label-caption)',
+  },
+  summary: {
+    flex: '1 1 auto',
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    fontSize: ROW_FONT,
+    lineHeight: ROW_LINE,
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  summaryAlone: {
+    flex: '1 1 auto',
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    marginLeft: 8,
+    fontSize: ROW_FONT,
+    lineHeight: ROW_LINE,
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  failed: {
+    flex: 'none',
+    marginLeft: 8,
+    fontSize: ROW_FONT,
+    lineHeight: ROW_LINE,
+    color: 'var(--dsw-alias-state-error-primary)',
+  },
+  // A text action on the same 24px secondary tier axis as the rest of the row.
+  open: {
+    flex: 'none',
+    border: 'none',
+    padding: '0 2px',
+    background: 'transparent',
+    color: 'var(--dsw-alias-link)',
+    font: 'inherit',
+    fontSize: ROW_FONT,
+    lineHeight: ROW_LINE,
+    cursor: 'pointer',
+  },
   openDisabled: { color: 'var(--dsw-alias-label-quaternary, var(--dsw-alias-label-tertiary))', cursor: 'default' },
 } satisfies Record<string, CSSProperties>
 
@@ -231,21 +293,31 @@ export const AcpToolView = memo(function AcpToolView(props: ToolViewProps): Reac
   const verdict = chatId === undefined ? undefined : chatPresence(snapshot, chatId, phase === 'result' ? block.time : undefined)
   const label = chatId === undefined ? undefined : snapshot.chats?.get(chatId)
 
-  const target = role !== undefined ? (team === undefined ? role : `[${team}] ${role}`)
-    : label ?? (chatId === undefined ? undefined : shortChat(chatId))
+  const target = workflow
+    ? (stringField(meta, 'template') ?? stringField(args, 'template'))
+    : role !== undefined
+      ? (team === undefined ? role : `[${team}] ${role}`)
+      : label ?? (chatId === undefined ? undefined : shortChat(chatId))
   const title = workflow
-    ? t('workflow', { template: stringField(meta, 'template') ?? stringField(args, 'template') ?? '' })
-    : target === undefined ? t('dispatching') : t('dispatchTo', { target })
+    ? t('workflow')
+    : target === undefined ? t('dispatching') : t('dispatchTo')
   const summary = workflow ? firstParam(args) : firstLine(stringField(args, 'message'))
   const disabled = !workflow && (chatId === undefined || verdict === 'gone')
   const hint = workflow ? t('openPanel') : chatId === undefined ? t('pending') : verdict === 'gone' ? t('gone') : t('openChat')
 
-  const folded = useMemo(() => (
-    <>
-      {summary === '' ? null : <span style={styles.summary} data-dispatch-summary="">{summary}</span>}
-      {failed ? <span style={styles.failed} data-dispatch-failed="">{t('failed')}</span> : null}
-    </>
-  ), [summary, failed, t])
+  const folded = useMemo(() => {
+    const hasTarget = target !== undefined && target !== ''
+    return (
+      <>
+        {hasTarget ? <span style={styles.target} data-dispatch-target="" title={target}>{target}</span> : null}
+        {hasTarget && summary !== '' ? <span style={styles.sep} data-dispatch-sep="" aria-hidden="true" /> : null}
+        {summary === '' ? null : (
+          <span style={hasTarget ? styles.summary : styles.summaryAlone} data-dispatch-summary="" title={summary}>{summary}</span>
+        )}
+        {failed ? <span style={styles.failed} data-dispatch-failed="">{t('failed')}</span> : null}
+      </>
+    )
+  }, [target, summary, failed, t])
   const action = useMemo(() => (
     <button
       type="button"

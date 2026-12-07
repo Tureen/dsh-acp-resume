@@ -5,8 +5,8 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, Button, Menu, Modal, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
-import { detailPreview, DetailMarkdown } from './detail-markdown.tsx'
-import { DisclosureRow, IconStopFillRegular, PanelCard, StatusRail, TextShimmer, Pill, MarkdownCompactStyle, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
+import { DetailMarkdown } from './detail-markdown.tsx'
+import { DisclosureRow, IconSparkleRegular, IconStopFillRegular, IconThinkOutlineRegular, PanelCard, StatusRail, TextShimmer, Pill, MarkdownCompactStyle, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
 import { PromptBrief } from './prompt-brief.tsx'
 import { formatDayHeader, formatTimeRange, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 import type { FollowTurn } from './live-source.ts'
@@ -17,7 +17,7 @@ import { PanelFeatureGate } from './PanelFeatureGate.tsx'
 import { parseChatAddress } from './chat-address.ts'
 import { ChatStateDot, chatDotState, LiveElapsed, shortChatId } from './ChatsPanel.tsx'
 import { ChatSettings } from './ChatSettings.tsx'
-import { TurnBlocks, keptPart } from './turn-blocks.tsx'
+import { TurnBlocks, keptPart, type ViewBlock } from './turn-blocks.tsx'
 import { PlanPanel, UsageBar, planVisible, usageVisible } from './turn-status.tsx'
 import type { ChatDetailInjected, ChatSettingsActions, DetailSource, EventItem, FullEntry, PanelChat, RunningItem, TabInfoHook, TurnItem } from './face.ts'
 import type { PanelCopyKey, PanelTranslate } from './locales.ts'
@@ -46,6 +46,7 @@ const styles = {
   bottomPill: { position: 'absolute', right: 16, bottom: 12, zIndex: 1 },
   liveSection: { contain: 'layout paint' },
   liveSectionFocused: { contain: 'layout paint', flex: '1 0 auto', display: 'flex', flexDirection: 'column' },
+  focalSection: { flex: '1 0 auto', display: 'flex', flexDirection: 'column' },
   livePlan: { marginBottom: 6 },
 
   error: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' },
@@ -56,9 +57,30 @@ const styles = {
 
   list: { display: 'flex', flexDirection: 'column', gap: 10, margin: 0, padding: 0, listStyle: 'none' },
   row: { display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 12px' },
-  rowHead: { display: 'flex', flexDirection: 'column', gap: 6, cursor: 'pointer', borderRadius: 6, padding: '2px 4px', margin: '-2px -4px' },
-  // Previews keep their line breaks and clamp answer to 3 lines.
-  answer: { flex: 1, minWidth: 0, margin: 0, fontSize: 13, lineHeight: 1.5, color: 'var(--dsw-alias-label-secondary)', whiteSpace: 'pre-line', overflowWrap: 'anywhere', overflow: 'hidden', display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 3 },
+  rowHead: { display: 'flex', flexDirection: 'column', gap: 4, cursor: 'pointer', borderRadius: 6, padding: '2px 4px', margin: '-2px -4px' },
+  // Slim collapsed history lines (1.3.1): 1-line prompt + 1-line answer preview, no nested PromptBrief box.
+  historyQuestion: { margin: 0, fontSize: 12, lineHeight: 1.4, color: 'var(--dsw-alias-label-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  historyAnswer: { margin: 0, fontSize: 13, lineHeight: 1.45, color: 'var(--dsw-alias-label-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  // DSH-aligned process disclosure row (1.3.1): 24px single line above the final answer, zero card chrome.
+  processWrap: { display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 },
+  processToggle: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
+    maxWidth: '100%',
+    height: 'calc(24px + var(--dsh-content-font-delta, 0px))',
+    padding: 0,
+    border: 'none',
+    background: 'transparent',
+    color: 'var(--dsw-alias-label-tertiary)',
+    font: 'inherit',
+    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+    lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))',
+    textAlign: 'left',
+    cursor: 'pointer',
+  },
+  processIcon: { flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 16 },
+  processLabel: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   line: { display: 'flex', alignItems: 'flex-start', gap: 6, minWidth: 0 },
   aside: { flex: 'none', fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' },
 
@@ -74,15 +96,6 @@ function failure(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** Non-empty line count of a body (0 when blank). */
-function countLines(text: string): number {
-  return text.split('\n').filter(line => line.trim() !== '').length
-}
-
-/** Lines shown in a collapsed preview. */
-const QUESTION_LINES = 2
-const ANSWER_LINES = 3
-
 /** The rail of a turn: red for a generic error, orange for quota exhaustion, upstream unavailability, a stop short of completion, or a fresh-session answer, none otherwise. */
 function turnRail(item: TurnItem): 'error' | 'warn' | undefined {
   if (item.stopReason === 'error') {
@@ -90,6 +103,14 @@ function turnRail(item: TurnItem): 'error' | 'warn' | undefined {
   }
   if (item.stopReason !== 'completed' || item.freshSession) return 'warn'
   return undefined
+}
+
+/** Static dot state for a settled turn header (1.3.1: matches RunningWorkspace dot continuity). */
+function turnDotState(item: TurnItem): 'done' | 'error' | 'warning' {
+  if (item.stopReason === 'error') {
+    return item.failureKind === 'quota' || item.failureKind === 'upstream-unavailable' ? 'warning' : 'error'
+  }
+  return item.stopReason === 'completed' ? 'done' : 'warning'
 }
 
 /** Last path segment of a cwd (`/a/b/repo` → `repo`); the root stays `/`. */
@@ -146,6 +167,226 @@ function pressable(onPress: () => void) {
 }
 
 type FullState = { readonly status: 'loading' } | { readonly status: 'ready'; readonly entry: FullEntry } | { readonly status: 'error'; readonly message: string }
+type TextFrame = Extract<LiveFrame, { kind: 'snapshot' }>
+
+interface LiveHandoff {
+  readonly startedAt: number
+  readonly promptOpen: boolean
+  readonly frame?: TextFrame
+  /** Tool call ids the user explicitly expanded while the turn was running (1.3.1). */
+  readonly expandedTools?: ReadonlySet<string>
+}
+
+/**
+ * Partition settled turn blocks into process prefix (everything up to and
+ * including the last non-text block: thought/tool/compaction/content) and
+ * trailing final answer text blocks that remain visible below the process fold
+ * (aligns with DSH `TurnProcessNodeView` + `ChatGroupSeat`).
+ */
+function splitProcessAndAnswer(blocks: readonly ViewBlock[]): {
+  readonly process: readonly ViewBlock[]
+  readonly answer: readonly ViewBlock[]
+} {
+  let lastProcess = -1
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    if (blocks[i]?.kind !== 'text') {
+      lastProcess = i
+      break
+    }
+  }
+  if (lastProcess < 0) return { process: [], answer: blocks }
+  return { process: blocks.slice(0, lastProcess + 1), answer: blocks.slice(lastProcess + 1) }
+}
+
+/**
+ * DSH-aligned collapsible process row (`✦ 已调用工具 · N 次工具调用` / `已思考`)
+ * rendered above the final answer on settled completed turns (1.3.1).
+ */
+function TurnProcessFold({ blocks, defaultOpen, initialOpenTools, cwd, t }: {
+  readonly blocks: readonly ViewBlock[]
+  readonly defaultOpen: boolean
+  readonly initialOpenTools?: ReadonlySet<string>
+  readonly cwd?: string
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [open, setOpen] = useState(defaultOpen)
+  const toolCount = blocks.filter(b => b.kind === 'tool').length
+  const thoughtCount = blocks.filter(b => b.kind === 'thought').length
+  const label = toolCount > 0
+    ? `${t('turnProcessTools')} · ${t('turnProcessToolCount', { count: toolCount })}`
+    : thoughtCount > 0
+      ? t('turnProcessThought')
+      : t('turnProcessSteps')
+  return (
+    <div style={styles.processWrap} data-turn-process="" data-open={open ? '' : undefined}>
+      <button
+        type="button"
+        style={styles.processToggle}
+        aria-expanded={open}
+        data-turn-process-toggle=""
+        onClick={() => { setOpen(prev => !prev) }}
+      >
+        <span style={styles.processIcon} aria-hidden="true">
+          {toolCount > 0 ? <IconSparkleRegular size={14} /> : <IconThinkOutlineRegular size={14} />}
+        </span>
+        <span style={styles.processLabel}>{label}</span>
+        <span aria-hidden="true">{open ? <IconChevronUpOutlineRegular size={12} /> : <IconChevronDownOutlineRegular size={12} />}</span>
+      </button>
+      {open && <TurnBlocks blocks={blocks} initialOpenTools={initialOpenTools} cwd={cwd} t={t} />}
+    </div>
+  )
+}
+
+interface TurnExpandedBodyProps {
+  readonly item: TurnItem
+  readonly full: FullState | undefined
+  /** Last live frame held in memory across running → settled handoff until `loadFull` resolves (1.3.1). */
+  readonly fallbackFrame?: TextFrame
+  /** Tool call ids expanded by the user during live streaming (keeps process open & those tools open, 1.3.1). */
+  readonly initialOpenTools?: ReadonlySet<string>
+  readonly promptOpen: boolean
+  readonly onTogglePrompt: () => void
+  readonly cwd?: string
+  readonly t: PanelTranslate
+}
+
+/**
+ * Shared expanded turn body used by both the focal settled turn and expanded
+ * history turns (1.3.1): same skeleton as `RunningWorkspace` (`PromptBrief` →
+ * `PlanPanel` → DSH-style folded process + visible final answer → `UsageBar` →
+ * diagnostics), with zero redundant "Reply [Copy]" bar or bottom collapse button.
+ */
+function TurnExpandedBody({ item, full, fallbackFrame, initialOpenTools, promptOpen, onTogglePrompt, cwd, t }: TurnExpandedBodyProps): ReactNode {
+  const [diagOpen, setDiagOpen] = useState(false)
+  const fullEntry = full?.status === 'ready' && full.entry.kind === 'turn' ? full.entry : undefined
+  const message = fullEntry?.message ?? item.message
+  const output = fullEntry?.output ?? item.output
+  // Hold the last live frame's blocks/plan/usage until the persisted full entry lands so settling never flashes back to plain text.
+  const useFallback = fullEntry === undefined && fallbackFrame !== undefined
+  const rawBlocks = fullEntry?.blocks !== undefined && fullEntry.blocks.length > 0
+    ? fullEntry.blocks
+    : useFallback && fallbackFrame.blocks !== undefined && fallbackFrame.blocks.length > 0
+      ? fallbackFrame.blocks
+      : undefined
+  const plan = fullEntry?.plan ?? (useFallback ? fallbackFrame.plan : undefined)
+  const usage = fullEntry?.usage ?? (useFallback ? fallbackFrame.usage : undefined)
+  const blocksTruncated = fullEntry?.blocksTruncated === true || (useFallback && fallbackFrame.blocksTruncated === true)
+  // The timeline stands in for the answer when it ends on a whole text block, or on a head-kept text block
+  // that follows earlier text blocks (appending full `output` would repeat those earlier blocks). When no
+  // prior text exists, drop the truncated tail block and let the full `output` render once below (D58 fix #1).
+  const lastBlock = rawBlocks?.at(-1)
+  const lastTextPart = lastBlock?.kind === 'text' ? keptPart(lastBlock.truncated) : undefined
+  const hasPriorText = rawBlocks !== undefined && rawBlocks.slice(0, -1).some(block => block.kind === 'text')
+  const replaceTailAnswer = lastBlock?.kind === 'text' && lastTextPart === 'head' && !hasPriorText && output !== ''
+  const answerInBlocks = lastBlock?.kind === 'text' && (lastTextPart === undefined || (lastTextPart === 'head' && hasPriorText))
+  const effectiveBlocks = rawBlocks === undefined ? undefined : (replaceTailAnswer ? rawBlocks.slice(0, -1) : rawBlocks)
+  const split = effectiveBlocks === undefined ? undefined : splitProcessAndAnswer(effectiveBlocks)
+  const hasAnswerBelow = (split?.answer.length ?? 0) > 0 || (!answerInBlocks && output !== '')
+  // DSH TurnProcess rule: auto-fold process on settled completed turns with a visible answer,
+  // unless the user manually expanded a tool card while watching the live run (never override user action).
+  const userInspectedTools = initialOpenTools !== undefined && initialOpenTools.size > 0
+  const foldableProcess = split !== undefined && split.process.length > 0 && item.stopReason === 'completed' && hasAnswerBelow
+  const fallbackText = useFallback && rawBlocks === undefined && fallbackFrame.text !== '' ? fallbackFrame.text : undefined
+  return (
+    <>
+      <PromptBrief
+        text={message}
+        open={promptOpen}
+        collapsible
+        onToggle={onTogglePrompt}
+        copyable={promptOpen}
+        copyDisabled={item.messageMore && !fullEntry}
+        mode="history"
+        t={t}
+      />
+      {/* Plan, usage and the cut flag belong to the record, with or without stored blocks (D58 review #6). */}
+      <PlanPanel plan={plan} t={t} />
+      {effectiveBlocks === undefined
+        ? <div data-full="output"><DetailMarkdown text={output || fallbackText || t('noAnswer')} t={t} /></div>
+        : (
+          <div data-full="blocks">
+            {foldableProcess && split !== undefined ? (
+              <>
+                <TurnProcessFold
+                  blocks={split.process}
+                  defaultOpen={userInspectedTools}
+                  initialOpenTools={initialOpenTools}
+                  cwd={cwd}
+                  t={t}
+                />
+                {split.answer.length > 0 && <TurnBlocks blocks={split.answer} cwd={cwd} t={t} />}
+              </>
+            ) : (
+              <TurnBlocks blocks={effectiveBlocks} initialOpenTools={initialOpenTools} cwd={cwd} t={t} />
+            )}
+            {answerInBlocks ? null : <div data-full="output"><DetailMarkdown text={output || t('noAnswer')} t={t} /></div>}
+          </div>
+        )}
+      <UsageBar usage={usage} t={t} />
+      {blocksTruncated && <p style={styles.aside} data-blocks-truncated="">{t('turnBlocksTruncated')}</p>}
+      {full?.status === 'loading' && !useFallback && <p style={styles.notice}>{t('loadingFull')}</p>}
+      {full?.status === 'error' && <p role="alert" style={styles.error}>{t('fullFailed', { message: full.message })}</p>}
+      {item.diagnostic !== undefined && (
+        <DisclosureRow icon={<IconChevronDownOutlineRegular size={12} />} expandable expandOnRowClick open={diagOpen}
+          title={t(diagOpen ? 'hideDiagnostic' : 'showDiagnostic')} onToggle={() => setDiagOpen(v => !v)}>
+          <p style={styles.diag} data-diagnostic>{item.diagnostic}</p>
+        </DisclosureRow>
+      )}
+    </>
+  )
+}
+
+interface FocalTurnCardProps {
+  readonly item: TurnItem
+  readonly now: number
+  readonly full: FullState | undefined
+  readonly initialPromptOpen: boolean
+  readonly fallbackFrame?: TextFrame
+  readonly initialOpenTools?: ReadonlySet<string>
+  readonly cwd?: string
+  readonly t: PanelTranslate
+}
+
+/**
+ * Latest settled turn displayed in-place in the focal zone below the top
+ * `EarlierHistory` row (1.3.1): shares the exact visual shell and prompt/block
+ * continuity of `RunningWorkspace` so settling never jumps or explodes open.
+ */
+function FocalTurnCard({ item, now, full, initialPromptOpen, fallbackFrame, initialOpenTools, cwd, t }: FocalTurnCardProps): ReactNode {
+  const [promptOpen, setPromptOpen] = useState(initialPromptOpen)
+  const togglePrompt = useCallback(() => { setPromptOpen(open => !open) }, [])
+  const fullEntry = full?.status === 'ready' && full.entry.kind === 'turn' ? full.entry : undefined
+  const output = fullEntry?.output ?? item.output
+  const tag = item.stopReason === 'completed' ? undefined : stopTag(item.stopReason, item.failureKind)
+  const rail = turnRail(item)
+  const replyCopy = useClipboardCopy(output)
+  return (
+    <section data-focal-turn="" data-seq={item.seq} data-open="" data-rail={rail} style={styles.focalSection}>
+      <PanelCard rail={rail} style={{ ...styles.row, flex: '1 0 auto' }}>
+        <div style={{ ...styles.line, alignItems: 'center' }} data-turn-head="">
+          <ChatStateDot state={turnDotState(item)} still />
+          <strong>#{item.seq}</strong>
+          {tag ? <Tag tone={tag.tone}>{t(tag.key)}</Tag> : item.stopReason !== 'completed' && <Tag tone="neutral">{item.stopReason}</Tag>}
+          {item.freshSession && <Tag tone="info">{t('freshBadge')}</Tag>}
+          <span style={{ ...styles.aside, marginLeft: 'auto' }} title={formatTurnTimeTitle(t, item, now)}>{formatTurnTime(t, item, now)}</span>
+          <Button variant="ghost" size="sm" disabled={item.outputMore && !fullEntry} onClick={replyCopy.onCopy}>
+            {t(replyCopy.copied ? 'copiedText' : 'copyText')}
+          </Button>
+        </div>
+        <TurnExpandedBody
+          item={item}
+          full={full}
+          fallbackFrame={fallbackFrame}
+          initialOpenTools={initialOpenTools}
+          promptOpen={promptOpen}
+          onTogglePrompt={togglePrompt}
+          cwd={cwd}
+          t={t}
+        />
+      </PanelCard>
+    </section>
+  )
+}
 
 interface TurnRowProps {
   readonly item: TurnItem
@@ -158,27 +399,15 @@ interface TurnRowProps {
 }
 
 function TurnRow({ item, now, open, full, cwd, onToggle, t }: TurnRowProps): ReactNode {
-  const [diagOpen, setDiagOpen] = useState(false)
+  const [promptOpen, setPromptOpen] = useState(false)
+  const togglePrompt = useCallback(() => { setPromptOpen(v => !v) }, [])
   const fullEntry = full?.status === 'ready' && full.entry.kind === 'turn' ? full.entry : undefined
-  const message = fullEntry?.message ?? item.message
   const output = fullEntry?.output ?? item.output
   const tag = item.stopReason === 'completed' ? undefined : stopTag(item.stopReason, item.failureKind)
-  const question = detailPreview(item.message, QUESTION_LINES)
-  const answer = item.output === '' ? { text: t('noAnswer'), clipped: false } : detailPreview(item.output, ANSWER_LINES)
+  const questionLine = cleanPreview(item.message, { maxLines: 1, maxChars: 120 })
+  const answerLine = item.output === '' ? t('noAnswer') : cleanPreview(item.output, { maxLines: 1, maxChars: 140 })
   const rail = turnRail(item)
   const replyCopy = useClipboardCopy(output)
-  // Structured history (D58): present once the full entry arrived; older records keep the plain answer.
-  const blocks = fullEntry?.blocks !== undefined && fullEntry.blocks.length > 0 ? fullEntry.blocks : undefined
-  // The timeline stands in for the answer when it ends on a whole text block, or on a head-kept text block
-  // that follows earlier text blocks (appending full `output` would repeat those earlier blocks). When no
-  // prior text exists, drop the truncated tail block and let the full `output` render once below (D58 fix #1).
-  const lastBlock = blocks?.at(-1)
-  const lastTextPart = lastBlock?.kind === 'text' ? keptPart(lastBlock.truncated) : undefined
-  const hasPriorText = blocks !== undefined && blocks.slice(0, -1).some(block => block.kind === 'text')
-  const replaceTailAnswer = lastBlock?.kind === 'text' && lastTextPart === 'head' && !hasPriorText && output !== ''
-  const answerInBlocks = lastBlock?.kind === 'text' && (lastTextPart === undefined || (lastTextPart === 'head' && hasPriorText))
-  const truncated = question.clipped || answer.clipped || item.messageMore || item.outputMore
-  const lines = (item as TurnItem & { outputLines?: number }).outputLines ?? (fullEntry || (!item.outputMore && !item.messageMore) ? countLines(output) : undefined)
   const toggle = (): void => { onToggle(item) }
   return (
     <li data-seq={item.seq} data-open={open ? '' : undefined} data-rail={rail}>
@@ -189,51 +418,42 @@ function TurnRow({ item, now, open, full, cwd, onToggle, t }: TurnRowProps): Rea
             {tag ? <Tag tone={tag.tone}>{t(tag.key)}</Tag> : item.stopReason !== 'completed' && <Tag tone="neutral">{item.stopReason}</Tag>}
             {item.freshSession && <Tag tone="info">{t('freshBadge')}</Tag>}
             <span style={{ ...styles.aside, marginLeft: 'auto' }} title={formatTurnTimeTitle(t, item, now)}>{formatTurnTime(t, item, now)}</span>
+            {open && (
+              <Button variant="ghost" size="sm" disabled={item.outputMore && !fullEntry}
+                onClick={event => { event.stopPropagation(); replyCopy.onCopy() }}>
+                {t(replyCopy.copied ? 'copiedText' : 'copyText')}
+              </Button>
+            )}
             <span aria-hidden="true">{open ? <IconChevronUpOutlineRegular size={12} /> : <IconChevronDownOutlineRegular size={12} />}</span>
           </div>
           {!open && <>
-            <PromptBrief text={item.message} open={false} mode="history" t={t} />
-            <p style={styles.answer} data-answer>{answer.text}</p>
-            {truncated && <span style={styles.aside} data-full-hint>{lines ? t('fullLines', { lines }) : t('detailExpandFull')}</span>}
+            {questionLine !== '' && <p style={styles.historyQuestion} data-question="">↗ {questionLine}</p>}
+            <p style={styles.historyAnswer} data-answer="">{answerLine}</p>
           </>}
         </div>
-        {open && <>
-          <PromptBrief text={message} open={true} copyable copyDisabled={item.messageMore && !fullEntry} mode="history" t={t} />
-          <div style={styles.line}>{t('detailReply')} <Button variant="ghost" size="sm" disabled={item.outputMore && !fullEntry} onClick={replyCopy.onCopy}>{t(replyCopy.copied ? 'copiedText' : 'copyText')}</Button></div>
-          {/* Plan, usage and the cut flag belong to the record, with or without stored blocks (D58 review #6). */}
-          <PlanPanel plan={fullEntry?.plan} t={t} />
-          {blocks === undefined
-            ? <div data-full="output"><DetailMarkdown text={output || t('noAnswer')} t={t} /></div>
-            : (
-              <div data-full="blocks">
-                <TurnBlocks blocks={replaceTailAnswer ? blocks.slice(0, -1) : blocks} cwd={cwd} t={t} />
-                {answerInBlocks ? null : <div data-full="output"><DetailMarkdown text={output || t('noAnswer')} t={t} /></div>}
-              </div>
-            )}
-          <UsageBar usage={fullEntry?.usage} t={t} />
-          {fullEntry?.blocksTruncated === true && <p style={styles.aside} data-blocks-truncated="">{t('turnBlocksTruncated')}</p>}
-          {full?.status === 'loading' && <p style={styles.notice}>{t('loadingFull')}</p>}
-          {full?.status === 'error' && <p role="alert" style={styles.error}>{t('fullFailed', { message: full.message })}</p>}
-          {item.diagnostic !== undefined && <DisclosureRow icon={<IconChevronDownOutlineRegular size={12} />} expandable expandOnRowClick open={diagOpen}
-            title={t(diagOpen ? 'hideDiagnostic' : 'showDiagnostic')} onToggle={() => setDiagOpen(v => !v)}>
-            <p style={styles.diag} data-diagnostic>{item.diagnostic}</p>
-          </DisclosureRow>}
-          <Button variant="ghost" size="sm" aria-label={t('turnCollapse', { seq: item.seq })} onClick={toggle}>{t('collapseFull')}</Button>
-        </>}
+        {open && (
+          <TurnExpandedBody
+            item={item}
+            full={full}
+            promptOpen={promptOpen}
+            onTogglePrompt={togglePrompt}
+            cwd={cwd}
+            t={t}
+          />
+        )}
       </PanelCard>
     </li>
   )
 }
 
-type TextFrame = Extract<LiveFrame, { kind: 'snapshot' }>
-
-function LiveViewport({ frame, settling, active, scrollRootRef, paused, cwd, t }: {
+function LiveViewport({ frame, settling, active, scrollRootRef, paused, cwd, onToolToggle, t }: {
   frame?: TextFrame
   settling: boolean
   active: boolean
   scrollRootRef: RefObject<HTMLDivElement>
   paused: boolean
   cwd?: string
+  onToolToggle?: (toolCallId: string, open: boolean) => void
   t: PanelTranslate
 }) {
   useLayoutEffect(() => {
@@ -253,26 +473,54 @@ function LiveViewport({ frame, settling, active, scrollRootRef, paused, cwd, t }
       : frame?.blocksTruncated && <p style={styles.aside} data-blocks-truncated="">{t('turnBlocksTruncated')}</p>}
     <div data-live-output style={{ minHeight: 72, overflowWrap: 'anywhere' }}>
       {blocks !== undefined
-        ? blocks.length > 0 ? <TurnBlocks blocks={blocks} live={!settling} active={active} cwd={cwd} t={t} /> : waiting
+        ? blocks.length > 0 ? <TurnBlocks blocks={blocks} live={!settling} active={active} cwd={cwd} onToolToggle={onToolToggle} t={t} /> : waiting
         : frame?.text ? <DetailMarkdown text={frame.text} streaming={!settling} t={t} /> : waiting}
     </div>
     {usageVisible(usage) && <div data-live-usage=""><UsageBar usage={usage} t={t} /></div>}
   </div>
 }
 
-function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef, scrollPaused, tabVisible, focused = false, cwd, noLongerRunning }: {
+function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef, scrollPaused, tabVisible, focused = false, cwd, noLongerRunning, onHandoffState }: {
   item: RunningItem; now: number; t: PanelTranslate; chatId: string; follow?: FollowTurn; signal?: AbortSignal
   scrollRootRef: RefObject<HTMLDivElement>; scrollPaused: boolean; tabVisible: boolean
   focused?: boolean; cwd?: string; noLongerRunning: boolean
+  onHandoffState?: (state: LiveHandoff) => void
 }) {
   const sectionRef = useRef<HTMLElement>(null)
   const [inView, setInView] = useState(true)
   const [promptOpen, setPromptOpen] = useState(false)
   const [frame, setFrame] = useState<TextFrame>()
+  const promptOpenRef = useRef(promptOpen)
+  const frameRef = useRef<TextFrame | undefined>(frame)
+  const expandedToolsRef = useRef<Set<string>>(new Set())
+  const onHandoffRef = useRef(onHandoffState)
+  onHandoffRef.current = onHandoffState
+  const publishHandoff = useCallback(() => {
+    onHandoffRef.current?.({
+      startedAt: item.startedAt,
+      promptOpen: promptOpenRef.current,
+      frame: frameRef.current,
+      expandedTools: expandedToolsRef.current.size > 0 ? new Set(expandedToolsRef.current) : undefined,
+    })
+  }, [item.startedAt])
   const [stage, setStage] = useState<'watching' | 'settled' | 'error'>('watching')
   const [missing, setMissing] = useState(false)
   const settling = noLongerRunning || stage === 'settled'
   const liveVisible = tabVisible && inView
+  const togglePrompt = useCallback(() => {
+    setPromptOpen(prev => {
+      const next = !prev
+      promptOpenRef.current = next
+      publishHandoff()
+      return next
+    })
+  }, [publishHandoff])
+  const handleToolToggle = useCallback((toolCallId: string, open: boolean) => {
+    if (open) expandedToolsRef.current.add(toolCallId)
+    else expandedToolsRef.current.delete(toolCallId)
+    publishHandoff()
+  }, [publishHandoff])
+  useEffect(() => { publishHandoff() }, [publishHandoff])
   useEffect(() => {
     if (typeof IntersectionObserver === 'undefined') return
     const target = sectionRef.current
@@ -293,7 +541,12 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
     let active = true
     const unsubscribe = follow(chatId, item.startedAt, next => {
       if (!active) return
-      if (next.kind === 'snapshot') { setFrame(next); setStage('watching') }
+      if (next.kind === 'snapshot') {
+        frameRef.current = next
+        publishHandoff()
+        setFrame(next)
+        setStage('watching')
+      }
       else setStage(next.kind)
     })
     const stop = () => {
@@ -303,7 +556,7 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
     }
     signal?.addEventListener('abort', stop, { once: true })
     return () => { signal?.removeEventListener('abort', stop); stop() }
-  }, [tabVisible, follow, chatId, item.startedAt, signal, settling])
+  }, [tabVisible, follow, chatId, item.startedAt, signal, settling, publishHandoff])
   useEffect(() => {
     if (!settling) return
     const timer = setTimeout(() => setMissing(true), 3000)
@@ -314,19 +567,19 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
       <div style={styles.line}>
         <ChatStateDot state="ongoing" />
         {missing ? <span role="status">{t('liveMissing')}</span> : <TextShimmer active={liveVisible}>{t(settling ? 'liveSettling' : 'liveRunning')}</TextShimmer>}
-        {!settling && <span title={formatTurnTimeTitle(t, item, now)}><LiveElapsed startedAt={item.startedAt} now={now} t={t} /></span>}
+        {!settling && <span style={{ marginLeft: 'auto' }} title={formatTurnTimeTitle(t, item, now)}><LiveElapsed startedAt={item.startedAt} now={now} t={t} /></span>}
       </div>
       <PromptBrief
         text={item.message}
         open={promptOpen}
         collapsible
-        onToggle={() => setPromptOpen(v => !v)}
+        onToggle={togglePrompt}
         copyable={promptOpen}
         mode="running"
         t={t}
       />
       {stage === 'error' && <p role="status">{t('liveError')}</p>}
-      {(follow || settling) && (stage !== 'error' || frame) && <LiveViewport frame={frame} settling={settling} active={liveVisible} scrollRootRef={scrollRootRef} paused={scrollPaused} cwd={cwd} t={t} />}
+      {(follow || settling) && (stage !== 'error' || frame) && <LiveViewport frame={frame} settling={settling} active={liveVisible} scrollRootRef={scrollRootRef} paused={scrollPaused} cwd={cwd} onToolToggle={handleToolToggle} t={t} />}
     </StatusRail>
   </section>
 }
@@ -433,8 +686,6 @@ function ActionsMenu({ canRelease, inFlight, canDeleteRemote, disabled, onReleas
   )
 }
 
-const RECENT_VISIBLE = 3
-const RECENT_FOLD_ABOVE = 4
 type HistoryItem = TurnItem | EventItem
 
 function EarlierHistory({ items, unloaded, footer, renderItem, open, toggle, now, t }: {
@@ -503,7 +754,7 @@ export interface ChatDetailBodyProps {
 export function ChatDetailBody({ chatId, source, readOnly = false, headerAction, settings, close, purge, closeTab, follow, tabSignal, tabVisible, t }: ChatDetailBodyProps): ReactNode {
   const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot)
   const scrollRef = useRef<HTMLDivElement>(null)
-  // One open turn at a time.
+  // One open history turn at a time inside EarlierHistory.
   const [openSeq, setOpenSeq] = useState<number | undefined>(undefined)
   const [fulls, setFulls] = useState<Readonly<Record<number, FullState>>>({})
   const [pending, setPending] = useState(false)
@@ -515,6 +766,9 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
   const running = snapshot.entries.find((item): item is RunningItem => item.kind === 'running')
   const [viewed, setViewed] = useState<RunningItem | undefined>(() => running)
   const [scrollPaused, setScrollPaused] = useState(false)
+  const liveHandoffRef = useRef<LiveHandoff | undefined>(undefined)
+  const [settledHandoff, setSettledHandoff] = useState<{ readonly seq: number; readonly promptOpen: boolean; readonly frame?: TextFrame; readonly expandedTools?: ReadonlySet<string> } | undefined>(undefined)
+  const handleHandoffState = useCallback((state: LiveHandoff) => { liveHandoffRef.current = state }, [])
   const requested = useRef(new Set<number>())
   const loadFull = useCallback((item: TurnItem) => {
     if (requested.current.has(item.seq) || (!item.messageMore && !item.outputMore && (item.blockCount ?? 0) === 0 && item.hasMeta !== true)) return
@@ -525,14 +779,20 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
       (error: unknown) => setFulls(current => ({ ...current, [item.seq]: { status: 'error', message: failure(error) } })),
     )
   }, [source])
+  // Shared across running and settled modes so the top EarlierHistory row never jumps or resets on settle (1.3.1).
   const [earlierOpen, setEarlierOpen] = useState(false)
   const toggleEarlier = useCallback(() => setEarlierOpen(v => !v), [])
-  const [liveHistoryOpen, setLiveHistoryOpen] = useState(false)
-  const toggleLiveHistory = useCallback(() => setLiveHistoryOpen(v => !v), [])
   const newestFirst = snapshot.entries.filter((item): item is HistoryItem => item.kind !== 'running').reverse()
-  const folded = newestFirst.length > RECENT_FOLD_ABOVE
   const matched = viewed && newestFirst.find((item): item is TurnItem => item.kind === 'turn' && item.startedAt === viewed.startedAt)
-  const matchInEarlier = !!matched && folded && newestFirst.indexOf(matched) >= RECENT_VISIBLE
+  const workspaces: RunningItem[] = []
+  if (viewed && !matched && viewed.startedAt !== running?.startedAt) workspaces.push(viewed)
+  if (running && running.startedAt !== matched?.startedAt) workspaces.push(running)
+  const liveFocused = workspaces.length > 0
+  const focalIndex = !liveFocused ? newestFirst.findIndex((item): item is TurnItem => item.kind === 'turn') : -1
+  const focalTurn = focalIndex >= 0 ? newestFirst[focalIndex] as TurnItem : undefined
+  const newerEvents = focalIndex > 0 ? newestFirst.slice(0, focalIndex) : []
+  const earlierItems = liveFocused ? newestFirst : (focalIndex >= 0 ? newestFirst.slice(focalIndex + 1) : newestFirst)
+
   // Open newly observed running turns (after initial loading fetch or when a new turn begins).
   useLayoutEffect(() => {
     if (running === undefined || snapshot.status === 'gone') return
@@ -540,18 +800,27 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
     if (viewed !== undefined && !matched) return
     setViewed(running)
   }, [running, viewed, matched, snapshot.status])
-  // Render the matched card open on the very snapshot which retires the live workspace.
+  // Hand off live workspace into the focal turn card seamlessly, preserving promptOpen, expandedTools, and last frame (1.3.1).
   useLayoutEffect(() => {
     if (!matched || snapshot.status === 'gone') return
+    const carried = liveHandoffRef.current?.startedAt === matched.startedAt ? liveHandoffRef.current : undefined
+    setSettledHandoff({
+      seq: matched.seq,
+      promptOpen: carried?.promptOpen ?? false,
+      frame: carried?.frame,
+      expandedTools: carried?.expandedTools,
+    })
     setViewed(undefined)
     setScrollPaused(false)
-    if (matchInEarlier) setEarlierOpen(true)
-    setOpenSeq(matched.seq)
     loadFull(matched)
-  }, [matched, matchInEarlier, snapshot.status, loadFull])
+  }, [matched, snapshot.status, loadFull])
+  // Auto-load full blocks/meta for the focal settled turn on idle entry too.
+  useEffect(() => {
+    if (focalTurn === undefined || snapshot.status === 'gone') return
+    loadFull(focalTurn)
+  }, [focalTurn, snapshot.status, loadFull])
   useEffect(() => {
     if (viewed === undefined) setScrollPaused(false)
-    setLiveHistoryOpen(false)
   }, [viewed?.startedAt, viewed === undefined])
 
   if (snapshot.status === 'gone') {
@@ -585,19 +854,21 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
 
   const chat = snapshot.chat
   const now = snapshot.fetchedAt ?? 0
-  const recent = folded ? newestFirst.slice(0, RECENT_VISIBLE) : newestFirst
   const renderItem = (item: HistoryItem) => item.kind === 'event'
     ? <EventRow key={item.seq} item={item} now={now} t={t} />
-    : <TurnRow key={item.seq} item={item} now={now} open={(matched?.seq ?? openSeq) === item.seq} full={fulls[item.seq]} cwd={chat?.cwd} onToggle={toggle} t={t} />
+    : <TurnRow key={item.seq} item={item} now={now} open={openSeq === item.seq} full={fulls[item.seq]} cwd={chat?.cwd} onToggle={toggle} t={t} />
   const unloaded = snapshot.total - newestFirst.length
   const footer = unloaded > 0 && <div style={styles.loadMoreWrap}>
     <span style={styles.sectionCount}>{t('shownOf', { shown: newestFirst.length, total: snapshot.total })}</span>
     <Button size="sm" variant="ghost" onClick={() => { void source.loadMore() }}>{t('loadMore')}</Button>
   </div>
-  const workspaces: RunningItem[] = []
-  if (viewed && !matched && viewed.startedAt !== running?.startedAt) workspaces.push(viewed)
-  if (running && running.startedAt !== matched?.startedAt) workspaces.push(running)
-  const liveFocused = workspaces.length > 0
+  const focalHandoff = focalTurn === undefined
+    ? undefined
+    : settledHandoff?.seq === focalTurn.seq
+      ? settledHandoff
+      : liveHandoffRef.current?.startedAt === focalTurn.startedAt
+        ? liveHandoffRef.current
+        : undefined
   const inFlightSince = running?.startedAt ?? chat?.inFlight?.startedAt
   const backend = chat !== undefined && (chat.backendCount ?? 1) > 1 && chat.backend !== undefined ? (chat.backendDisplay ?? chat.backend) : undefined
   const turns = chat?.turnCount === undefined ? t('noValue') : String(chat.turnCount)
@@ -656,25 +927,41 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
             ? <p role="alert" style={styles.error}>{t('loadFailed', { message: snapshot.error })}</p>
             : null}
           {actionError === undefined ? null : <p role="alert" style={styles.error}>{actionError}</p>}
-          {liveFocused && newestFirst.length > 0 && (
-            <EarlierHistory open={liveHistoryOpen} toggle={toggleLiveHistory} items={newestFirst} unloaded={unloaded} footer={footer} renderItem={renderItem} now={now} t={t} />
+          {/* Two-part invariant layout (1.3.1): top EarlierHistory never moves when a turn settles; focal turn sits below. */}
+          {(liveFocused || focalTurn !== undefined) && earlierItems.length > 0 && (
+            <EarlierHistory open={earlierOpen} toggle={toggleEarlier} items={earlierItems} unloaded={unloaded} footer={footer} renderItem={renderItem} now={now} t={t} />
           )}
+          {(liveFocused || focalTurn !== undefined) && earlierItems.length === 0 && footer}
           {workspaces.map(item =>
             <RunningWorkspace key={item.startedAt} item={item} t={t} now={now} chatId={chatId} follow={follow} signal={tabSignal}
               scrollRootRef={scrollRef} scrollPaused={scrollPaused} tabVisible={tabVisible}
               noLongerRunning={item.startedAt !== running?.startedAt}
               focused={liveFocused && item.startedAt === (viewed?.startedAt ?? running?.startedAt)}
-              cwd={chat?.cwd} />)}
-          {!liveFocused && (
+              cwd={chat?.cwd}
+              onHandoffState={handleHandoffState} />)}
+          {!liveFocused && focalTurn !== undefined && (
+            <FocalTurnCard
+              key={focalTurn.seq}
+              item={focalTurn}
+              now={now}
+              full={fulls[focalTurn.seq]}
+              initialPromptOpen={focalHandoff?.promptOpen ?? false}
+              fallbackFrame={focalHandoff?.frame}
+              initialOpenTools={focalHandoff?.expandedTools}
+              cwd={chat?.cwd}
+              t={t}
+            />
+          )}
+          {!liveFocused && newerEvents.length > 0 && (
+            <ul style={styles.list}>{newerEvents.map(renderItem)}</ul>
+          )}
+          {!liveFocused && focalTurn === undefined && (
             <>
-              <h3 style={styles.subheading}>{t('turnsHeading')}</h3>
-              {snapshot.status !== 'loading' && !viewed && !running && newestFirst.length === 0 ? <p style={styles.empty}>{t('noTurns')}</p> : null}
-              {newestFirst.length === 0 ? null : (
-                <ul style={styles.list}>
-                  {recent.map(renderItem)}
-                </ul>
+              {snapshot.status !== 'loading' && newestFirst.length === 0 ? <p style={styles.empty}>{t('noTurns')}</p> : null}
+              {newestFirst.length > 0 && (
+                <ul style={styles.list}>{newestFirst.map(renderItem)}</ul>
               )}
-              {folded ? <EarlierHistory open={earlierOpen || matchInEarlier} toggle={toggleEarlier} items={newestFirst.slice(RECENT_VISIBLE)} unloaded={unloaded} footer={footer} renderItem={renderItem} now={now} t={t} /> : footer}
+              {footer}
             </>
           )}
         </div>

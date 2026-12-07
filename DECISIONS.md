@@ -1659,3 +1659,24 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 7. **三状态组件轻量化**(`src/client/turn-status.tsx`):`CompactionDivider` 对齐 DSH 24px 左对齐单行折叠按钮 + 22px 缩进正文(无居中横线胶囊);`UsageBar` 对齐 DSH `TurnUsagePanel` 去边框透明尾行;`PlanPanel` 去卡片外框改为 `2px` 左侧细竖线透明容器。
 
 测试与变异:`tests/client.spec.tsx` +4(228 例),`tests/main-monitor.spec.tsx` +1(9 例),`tests/turn-status.spec.tsx` +1(9 例);六组变异对照(置顶区下移、已释放角色留团队区、统计行不省零值、详情页去 `ChatSettings`、监控台平铺已释放、`UsageBar` 恢复卡片底色边框)均 RED → 还原 GREEN。
+
+## D70 1.3.1 派工卡字号与结构修复、详情页焦点轮贯穿与 DSH 过程自动折叠(2026-12-07,1.3.1)
+
+背景:
+1. 主对话派工卡(`src/client/tool-view.tsx`)里 `DisclosureRow.row` 不设 `font-size`,仅 `.title` 设了 `--dsh-content-font-size-secondary`,而 `styles.summary` 漏设 `fontSize` 导致摘要继承正文阶变大、整行出现三档字号混排;同时将 `派给 ${target}` 塞入 `flex: none` 的 `title` 位,长角色/自定义标签把任务摘要挤成尾巴。
+2. 详情页(`src/client/ChatDetail.tsx`)在运行轮结算瞬间卸载 `RunningWorkspace` 换挂 `TurnRow`,强行将 `PromptBrief` 置 `open={true}` 顶走视野、「更早的 N 条记录」从顶部瞬移到底部、落盘 `turn(seq)` 未回包前闪回纯文本;折叠历史卡内嵌 `PromptBrief` 灰框 + 「全文 · N 行」偏重;且已完成轮缺少 DSH `TurnProcessNodeView`/`ChatGroupSeat` 式的过程收拢。
+
+决策(纯客户端、零宿主改动,`MainMonitor` 复用 `ChatDetailBody` 自动同步):
+1. **派工卡字号统一与结构对齐 DSH `ToolRow`**(`src/client/tool-view.tsx`):
+   - 整行文本(`target`/`summary`/`failed`/`open`)统一走 `--dsh-content-font-size-secondary` + `calc(24px + var(--dsh-content-font-delta, 0px))`。
+   - `DisclosureRow.title` 只放固定短动词(`派给` / `正在派工` / `工作流`);`collapsedContent` = 对象段(`maxWidth: 160` + 末尾省略 + `label-secondary` + 完整 `title` 悬停,长标签不拆词) + 2×2 圆点 + 任务段(`flex: 1` 省略 + `label-tertiary`)。
+2. **详情页一套焦点轮骨架贯穿 + 不变两段秩序**(`src/client/ChatDetail.tsx`):
+   - 运行中与已结束固定为两段不变秩序:顶上始终为折叠态 `EarlierHistory`(「更早的 N 条记录」,结算时位置与展开态不跳变),下方为焦点区(运行中是 `RunningWorkspace`,结束后原地为 `FocalTurnCard`,无 `轮次记录` 标题)。
+   - 共享 `TurnExpandedBody`(供 `FocalTurnCard` 与展开 `TurnRow` 复用):结算时经 `LiveHandoff` 保留用户当前 `promptOpen`(绝不自动炸开)并用最后一帧内存 `blocks`/`plan`/`usage` 原地兜底至 `loadEntry(seq)` 回包消灭闪回纯文本;复制答复归位轮头,去除独立「答复 [复制]」横栏与底部「收起全文」。
+3. **DSH 对齐的过程自动折叠(`TurnProcessFold`)**(`src/client/ChatDetail.tsx` / `turn-blocks.tsx` / `locales.ts`):
+   - 参照 DSH `ui-chat` `TurnProcessNodeView` + `ChatGroupSeat`:已结算且 `stopReason === 'completed'` 且末尾存在可见正文时,将最后一个非正文块及之前的过程(思考、工具调用等)在正文上方折叠为 24px 无框单行 `✦ 已调用工具 · N 次工具调用` / `已思考`,正文、`PlanPanel`、`UsageBar` 留在外面始终可见。
+   - 出错/中止/异常轮保持过程展开(对齐 `turnProcessAlwaysOpen`);运行中用户手动展开过任意工具卡时(`expandedTools` 随 `LiveHandoff` 交接并经 `TurnBlocks.initialOpenTools` 透传),结算后过程与该工具卡均保持展开不违背用户操作。
+4. **历史折叠卡瘦身**(`src/client/ChatDetail.tsx`):
+   - 折叠 `TurnRow` 不再内嵌 `PromptBrief` 灰框,移除 `[data-full-hint]`(「全文 · N 行」),收紧为首行 `#seq` + 标签 + 时间 + 箭头、次行单行 `↗ 指令摘要` + 单行结论预览;展开后走同一 `TurnExpandedBody`。
+
+测试与变异:`tests/tool-view.spec.tsx` +1(9 例),`tests/client.spec.tsx` +4(232 例),`tests/main-monitor.spec.tsx` +1(10 例);五组变异(去掉派工卡 `summary` 字号、关掉结算帧兜底、结算丢弃 `expandedTools`、关掉过程自动折叠、历史折叠卡嵌回 `PromptBrief`)均 RED → 还原 GREEN。

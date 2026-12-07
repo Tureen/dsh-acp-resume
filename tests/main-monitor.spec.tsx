@@ -509,4 +509,49 @@ describe('main full-width ACP monitor (D65-A)', () => {
     // Read-only MainMonitor never mounts per-chat settings (D44).
     expect(container.querySelector('[data-chat-settings]')).toBeNull()
   })
+
+  it('⑩ shares the 1.3.1 two-part focal turn layout and DSH process auto-fold inside MainMonitor', async () => {
+    const settledChat = makeChat({ chatId: 'chat-settled', role: 'reviewer', active: true, ownerSessionId: OWNER_A })
+    const loadEntry = vi.fn(async (seq: number) => ({
+      seq,
+      kind: 'turn' as const,
+      message: '请检查改动',
+      output: '全部检查通过',
+      blocks: [
+        { kind: 'thought' as const, text: '先看 diff', startedAt: 1, endedAt: 2 },
+        { kind: 'tool' as const, toolCallId: 't-m1', status: 'completed' as const, toolKind: 'read' as const, title: 'Read', startedAt: 2, endedAt: 3 },
+        { kind: 'text' as const, text: '全部检查通过' },
+      ],
+    }))
+    const details = {
+      'chat-settled': {
+        ...detailSource({
+          status: 'ready',
+          chat: settledChat,
+          entries: [
+            { seq: 1, kind: 'turn', startedAt: NOW - 20 * 60_000, at: NOW - 19 * 60_000, message: '更早指令', output: '更早答复', messageMore: false, outputMore: false, stopReason: 'completed', freshSession: false },
+            { seq: 2, kind: 'turn', startedAt: NOW - 5 * 60_000, at: NOW - 4 * 60_000, message: '请检查改动', output: '全部检查通过', messageMore: false, outputMore: false, stopReason: 'completed', freshSession: false, blockCount: 3 },
+          ],
+          total: 2,
+          fetchedAt: NOW,
+        }),
+        loadEntry,
+      },
+    }
+    const { container } = render(<MainMonitor {...makeMonitorProps([settledChat], details)} />)
+    const detail = container.querySelector('[data-monitor-detail]') as HTMLElement
+    // Earlier history sits at top collapsed; focal turn #2 sits below expanded with process folded above the visible answer.
+    const earlier = detail.querySelector('[data-earlier]') as HTMLElement
+    const focal = detail.querySelector('[data-focal-turn][data-seq="2"]') as HTMLElement
+    expect(earlier).not.toBeNull()
+    expect(focal).not.toBeNull()
+    expect(earlier.compareDocumentPosition(focal) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await vi.waitFor(() => expect(focal.querySelector('[data-turn-process-toggle]')).not.toBeNull())
+    expect(focal.querySelector('[data-turn-process-toggle]')?.textContent).toContain(zh.turnProcessTools)
+    expect(focal.querySelector('[data-block="tool"]')).toBeNull()
+    expect(focal.textContent).toContain('全部检查通过')
+    // Clicking process fold expands thought + tool on demand.
+    fireEvent.click(focal.querySelector('[data-turn-process-toggle]') as HTMLElement)
+    expect(focal.querySelector('[data-tool-id="t-m1"]')).not.toBeNull()
+  })
 })

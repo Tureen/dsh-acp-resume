@@ -655,15 +655,23 @@ const ToolBody = memo(function ToolBody({ block, command, showRawOutput, inFligh
  * cwd/home path shortening, silent completed state (no green tag), error tint
  * on failures. Full command stays in `title` hover and expanded `CommandText`.
  */
-const ToolCard = memo(function ToolCard({ block, live, active, cwd, t }: {
+const ToolCard = memo(function ToolCard({ block, live, active, cwd, defaultOpen = false, onToggleOpen, t }: {
   readonly block: ViewTool
   readonly live: boolean
   readonly active: boolean
   readonly cwd?: string
+  readonly defaultOpen?: boolean
+  readonly onToggleOpen?: (toolCallId: string, open: boolean) => void
   readonly t: PanelTranslate
 }): ReactNode {
-  const [open, setOpen] = useState(false)
-  const toggle = useCallback(() => { setOpen(value => !value) }, [])
+  const [open, setOpen] = useState(defaultOpen)
+  const toggle = useCallback(() => {
+    setOpen(value => {
+      const next = !value
+      onToggleOpen?.(block.toolCallId, next)
+      return next
+    })
+  }, [block.toolCallId, onToggleOpen])
   const hasContent = (block.content?.length ?? 0) > 0
   // Zed: the raw output is only a fallback for a call that reported no content.
   const showRawOutput = !hasContent && block.rawOutput !== undefined
@@ -784,12 +792,16 @@ const Compaction = memo(CompactionDivider)
  * @param props.active - the live view is visible; header shimmer runs only then (defaults to `live`).
  * @param props.t - panel copy.
  */
-export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = false, active = live, cwd, t }: {
+export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = false, active = live, cwd, initialOpenTools, onToolToggle, t }: {
   readonly blocks: readonly ViewBlock[]
   readonly live?: boolean
   readonly active?: boolean
   /** Active workspace directory used to relativize displayed paths in folded tool rows (1.2.2). */
   readonly cwd?: string
+  /** Tool call ids expanded by the user during live streaming that stay expanded after handoff (1.3.1). */
+  readonly initialOpenTools?: ReadonlySet<string>
+  /** Notifies parent when a user manually expands/collapses a tool card (1.3.1). */
+  readonly onToolToggle?: (toolCallId: string, open: boolean) => void
   readonly t: PanelTranslate
 }): ReactNode {
   const blocks = useStableBlocks(incoming)
@@ -822,7 +834,18 @@ export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = fa
           case 'content':
             return <div key={`content-${ordinals.content++}`} data-block="content" data-source={block.source}><ContentItem block={block.block} t={t} /></div>
           case 'tool':
-            return <ToolCard key={`tool-${block.toolCallId}`} block={block} live={live} active={active} cwd={cwd} t={t} />
+            return (
+              <ToolCard
+                key={`tool-${block.toolCallId}`}
+                block={block}
+                live={live}
+                active={active}
+                cwd={cwd}
+                defaultOpen={initialOpenTools?.has(block.toolCallId) === true}
+                onToggleOpen={onToolToggle}
+                t={t}
+              />
+            )
           case 'compaction':
             return <Compaction key={`compaction-${block.compactionId}`} summary={block.summary} status={block.status} error={block.error} t={t} />
         }

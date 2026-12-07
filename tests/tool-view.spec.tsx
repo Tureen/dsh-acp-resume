@@ -102,13 +102,15 @@ describe('dispatch cards (D63)', () => {
     expect(registered).toHaveLength(0)
   })
 
-  it('is one static row — who, the task\'s first line — with exactly one button, which opens the chat\'s detail tab', async () => {
+  it('is one static row — short verb title, bounded target, 2x2 dot, task first line — with exactly one button opening detail', async () => {
     const chatId = 'chat-1234abcd-0000'
     const { rpc } = fakeRpc([{ chatId, label: 'reviewer' }])
     const { card, sidebarRight } = mount(rpc)
     const view = card('acp_chat_send', sendResult({ role: 'reviewer', message: '\n  审阅 a.ts 的改动\n第二行不显示' }, { chatId, role: 'reviewer', jobId: 'acp-chat-1' }))
     const row = view.container.querySelector('[data-acp-dispatch="send"]')!
-    expect(row.querySelector('[data-title]')?.textContent).toBe('派给 reviewer')
+    expect(row.querySelector('[data-title]')?.textContent).toBe('派给')
+    expect(row.querySelector('[data-dispatch-target]')?.textContent).toBe('reviewer')
+    expect(row.querySelector('[data-dispatch-sep]')).not.toBeNull()
     expect(row.querySelector('[data-dispatch-summary]')?.textContent).toBe('审阅 a.ts 的改动')
     expect(row.textContent).not.toContain('第二行')
     expect(row.textContent).not.toContain(chatId)
@@ -132,7 +134,8 @@ describe('dispatch cards (D63)', () => {
     await waitFor(() => { expect(oldButton.hasAttribute('disabled')).toBe(true) })
     expect(oldButton.getAttribute('title')).toBe(toolViewCopy.zh.gone)
     // The record is gone: the card still says who and what.
-    expect(old.container.querySelector('[data-title]')?.textContent).toBe('派给 gone')
+    expect(old.container.querySelector('[data-title]')?.textContent).toBe('派给')
+    expect(old.container.querySelector('[data-dispatch-target]')?.textContent).toBe('gone')
     cleanup()
     const fresh = card('acp_chat_send', sendResult({ role: 'scout', message: 'y' }, { chatId: 'chat-new', role: 'scout' }))
     await act(async () => { await Promise.resolve() })
@@ -148,6 +151,7 @@ describe('dispatch cards (D63)', () => {
     cleanup()
     const preparing = card('acp_chat_send', { toolName: 'acp_chat_send', phase: 'preparing', block: { time: Date.now() } })
     expect(preparing.container.querySelector('[data-title]')?.textContent).toBe(toolViewCopy.zh.dispatching)
+    expect(preparing.container.querySelector('[data-dispatch-target]')).toBeNull()
     expect(preparing.getByRole('button').hasAttribute('disabled')).toBe(true)
     cleanup()
     const byChat = card('acp_chat_send', { toolName: 'acp_chat_send', phase: 'start', block: { time: Date.now(), argsRaw: JSON.stringify({ chatId: 'chat-abc', message: 'go' }) } })
@@ -158,22 +162,25 @@ describe('dispatch cards (D63)', () => {
     const { rpc } = fakeRpc([{ chatId: 'chat-p', label: 'reviewer' }])
     const { card } = mount(rpc)
     const view = card('acp_chat_send', sendResult({ role: 'reviewer', message: 'm' }, { chatId: 'chat-p', role: 'reviewer', team: 'perf' }))
-    expect(view.container.querySelector('[data-title]')?.textContent).toBe('派给 [perf] reviewer')
+    expect(view.container.querySelector('[data-title]')?.textContent).toBe('派给')
+    expect(view.container.querySelector('[data-dispatch-target]')?.textContent).toBe('[perf] reviewer')
     expect(view.container.querySelector('[data-dispatch-failed]')).toBeNull()
     cleanup()
     const failed = card('acp_chat_send', sendResult({ chatId: 'chat-p', message: 'm' }, undefined, Date.now(), true))
     expect(failed.container.querySelector('[data-dispatch-failed]')?.textContent).toBe(toolViewCopy.zh.failed)
-    await waitFor(() => { expect(failed.container.querySelector('[data-title]')?.textContent).toBe('派给 reviewer') })
+    await waitFor(() => { expect(failed.container.querySelector('[data-dispatch-target]')?.textContent).toBe('reviewer') })
   })
 
-  it('names a workflow\'s template and opens the ACP chats panel, where the run is listed', () => {
+  it('names a workflow\'s template in target and opens the ACP chats panel, where the run is listed', () => {
     const { rpc, calls } = fakeRpc([])
     const { card, sidebarRight } = mount(rpc)
     const view = card('acp_workflow', {
       toolName: 'acp_workflow', phase: 'result',
       block: { time: Date.now(), call: { argsRaw: JSON.stringify({ template: 'double-review', params: { target: 'src/a.ts' } }) }, content: [], isError: false, meta: { template: 'double-review', jobId: 'job-1' } },
     })
-    expect(view.container.querySelector('[data-title]')?.textContent).toBe('工作流 double-review')
+    expect(view.container.querySelector('[data-title]')?.textContent).toBe('工作流')
+    expect(view.container.querySelector('[data-dispatch-target]')?.textContent).toBe('double-review')
+    expect(view.container.querySelector('[data-dispatch-sep]')).not.toBeNull()
     expect(view.container.querySelector('[data-dispatch-summary]')?.textContent).toBe('target: src/a.ts')
     expect(view.getAllByRole('button')).toHaveLength(1)
     fireEvent.click(view.getByRole('button'))
@@ -181,6 +188,42 @@ describe('dispatch cards (D63)', () => {
     expect(sidebarRight.openResource).not.toHaveBeenCalled()
     // A workflow card needs no chat list read.
     expect(calls).not.toContain('acpResume/list')
+  })
+
+  it('unifies DSH secondary font-size across target, summary, failed, and open button, and bounds long labels without splitting (1.3.1)', async () => {
+    const longLabel = 'subagent-background·审核·agy'
+    const { rpc } = fakeRpc([{ chatId: 'chat-long', label: longLabel }])
+    const { card } = mount(rpc)
+    const view = card('acp_chat_send', sendResult(
+      { chatId: 'chat-long', message: '【恢复任务·把本地 dev 栈重新起起来】请检查状态' },
+      { chatId: 'chat-long' },
+      Date.now(),
+      true,
+    ))
+    await waitFor(() => { expect(view.container.querySelector('[data-dispatch-target]')?.textContent).toBe(longLabel) })
+    const title = view.container.querySelector('[data-title]') as HTMLElement
+    const target = view.container.querySelector('[data-dispatch-target]') as HTMLElement
+    const sep = view.container.querySelector('[data-dispatch-sep]') as HTMLElement
+    const summary = view.container.querySelector('[data-dispatch-summary]') as HTMLElement
+    const failed = view.container.querySelector('[data-dispatch-failed]') as HTMLElement
+    const open = view.container.querySelector('[data-dispatch-open]') as HTMLElement
+
+    // Short fixed verb in title; intact long label inside bounded ellipsis target with hover tooltip.
+    expect(title.textContent).toBe('派给')
+    expect(target.textContent).toBe(longLabel)
+    expect(target.getAttribute('title')).toBe(longLabel)
+    expect(target.style.maxWidth).toBe('160px')
+    expect(target.style.textOverflow).toBe('ellipsis')
+    expect(target.style.color).toContain('label-secondary')
+    expect(sep.style.width).toBe('2px')
+    expect(sep.style.height).toBe('2px')
+    expect(summary.style.flex).toContain('1')
+    expect(summary.style.color).toContain('label-tertiary')
+
+    // Every text segment rides the DSH secondary font-size tier (fixes enlarged inherited summary font).
+    for (const el of [target, summary, failed, open]) {
+      expect(el.style.fontSize).toContain('--dsh-content-font-size-secondary')
+    }
   })
 
   it('is registered by the real client entry only where the right sidebar exists, with its own copy namespace', async () => {

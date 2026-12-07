@@ -1817,10 +1817,10 @@ describe('ChatDetail (D18, D30 density)', () => {
     expect(heading.textContent).toBe('审阅')
     expect(heading.getAttribute('title')).toBe(`chat-${UUID_A}\nowner test-ses\ncwd /tmp\n远端 4fb07582-1111-4111-8111-111111111111\n活跃`)
     expect(container.querySelector('[data-meta]')?.textContent).toBe(`2 轮 · ${formatTurnTime(t, { at: chat().lastActive }, NOW)} · tmp`)
-    // Gone from the body: cwd, remote id, first-turn line, the section's turn count, the refresh button.
+    // Gone from the body: cwd, remote id, first-turn line, the section's turn count, the refresh button, and legacy "轮次记录" heading (1.3.1).
     expect(container.textContent).not.toMatch(/cwd|远端|首轮/)
     expect(screen.queryByRole('button', { name: '刷新会话' })).toBeNull()
-    expect(screen.getByRole('heading', { level: 3 }).textContent).toBe('轮次记录')
+    expect(screen.queryByRole('heading', { level: 3, name: zh.turnsHeading })).toBeNull()
   })
 
   it('names the chat like the list (label, then title, then short id) and names the backend only with several', () => {
@@ -1836,16 +1836,20 @@ describe('ChatDetail (D18, D30 density)', () => {
     expect(container.querySelector('[data-meta]')?.textContent).toBe(`review · 4 轮 · ${formatTurnTime(t, { at: chat().lastActive }, NOW)} · tmp`)
   })
 
-  it('lists turns newest first as cards with visible sequence numbers: question with time and non-completed tags, answer; events as one line on a rail', () => {
+  it('shows the newest settled turn as the focal expanded card below a collapsed top earlier-history bar (1.3.1)', () => {
     const entries = [turn(1), lostEvent(2), turn(3, { stopReason: 'aborted', freshSession: true, message: '再问一次', output: '' })]
     const { injected } = detailProps(fakeSource(detailSnapshot({ entries })))
     const { container } = render(<ChatDetail {...injected} />)
-    expect([...container.querySelectorAll('li')].map(li => li.getAttribute('data-seq'))).toEqual(['3', '2', '1'])
-    const row3 = container.querySelector('[data-seq="3"]') as HTMLElement
+    // Top earlier history is collapsed by default; focal turn #3 sits below it expanded in-place.
+    const earlier = container.querySelector('[data-earlier]') as HTMLElement
+    const row3 = container.querySelector('[data-focal-turn][data-seq="3"]') as HTMLElement
+    expect(earlier).not.toBeNull()
+    expect(row3).not.toBeNull()
+    expect(earlier.compareDocumentPosition(row3) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(within(row3).getByText('已取消').closest('[data-tag]')?.getAttribute('data-tone')).toBe('neutral')
     expect(within(row3).getByText('新会话').closest('[data-tag]')?.getAttribute('data-tone')).toBe('info')
     expect(within(row3).getByText(formatTurnTime(t, turn(3), NOW))).toBeTruthy()
-    expect(row3.querySelector('[data-answer]')?.textContent).toBe('(无回答文本)')
+    expect(row3.querySelector('[data-full="output"]')?.textContent).toBe('(无回答文本)')
     expect(within(row3).getByText('#3')).toBeTruthy()
     expect((row3.querySelector('[data-panel-card]') as HTMLElement).style.borderRadius).toBe('10px')
     const header = container.querySelector('header') as HTMLElement
@@ -1853,11 +1857,15 @@ describe('ChatDetail (D18, D30 density)', () => {
     expect(header.style.position).not.toBe('sticky')
     expect(scrollBody.contains(header)).toBe(false)
     expect(scrollBody.contains(row3)).toBe(true)
-    const row1 = container.querySelector('[data-seq="1"]') as HTMLElement
+
+    // Expanding top earlier history reveals #2 (event) and slim collapsed #1.
+    fireEvent.click(within(earlier).getByRole('button', { name: /更早的 2 条记录/ }))
+    expect([...earlier.querySelectorAll('li')].map(li => li.getAttribute('data-seq'))).toEqual(['2', '1'])
+    const row1 = container.querySelector('li[data-seq="1"]') as HTMLElement
     expect(row1.querySelector('[data-tag]')).toBeNull()
-    expect(row1.querySelector('[data-question]')?.textContent).toBe('问题1')
+    expect(row1.querySelector('[data-prompt-brief]')).toBeNull()
+    expect(row1.querySelector('[data-question]')?.textContent).toBe('↗ 问题1')
     expect(row1.querySelector('[data-answer]')?.textContent).toBe('回答1')
-    expect(within(row1).queryByText(/^[问答]$/)).toBeNull()
     const event = container.querySelector('[data-event="session-lost"]') as HTMLElement
     expect(event.querySelector('[data-tag]')).toBeNull()
     expect(event.textContent).toBe('远端会话已丢失,已新开会话' + formatTurnTime(t, lostEvent(2), NOW))
@@ -1907,18 +1915,16 @@ describe('ChatDetail (D18, D30 density)', () => {
     expect(screen.getByText('正在读取…')).toBeTruthy()
   })
 
-  it('previews up to two question lines and three answer lines, clamped, and flags more as full text', () => {
+  it('renders slim 1-line prompt & answer previews on collapsed history cards with no nested PromptBrief or full-hint (1.3.1)', () => {
     const long = turn(1, { message: '问一\n\n问二\n问三', output: '答一\n答二\n答三\n答四' })
     const fits = turn(2, { message: '问一\n问二', output: '答一\n答二\n答三' })
     const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [long, fits] }))).injected} />)
-    const q = container.querySelector('[data-seq="1"] [data-question]') as HTMLElement
-    const a = container.querySelector('[data-seq="1"] [data-answer]') as HTMLElement
-    expect(q.textContent).toBe('问一\n问二…')
-    expect(a.textContent).toBe('答一\n答二\n答三…')
-    expect(q.style.webkitLineClamp).toBe('2')
-    expect(a.style.webkitLineClamp).toBe('3')
-    expect(container.querySelector('[data-seq="1"] [data-full-hint]')?.textContent).toBe('全文 · 4 行')
-    expect(container.querySelector('[data-seq="2"] [data-full-hint]')).toBeNull()
+    fireEvent.click(within(container.querySelector('[data-earlier]') as HTMLElement).getByRole('button', { name: /更早的 1 条记录/ }))
+    const row1 = container.querySelector('li[data-seq="1"]') as HTMLElement
+    expect(row1.querySelector('[data-prompt-brief]')).toBeNull()
+    expect(row1.querySelector('[data-question]')?.textContent).toBe('↗ 问一…')
+    expect(row1.querySelector('[data-answer]')?.textContent).toBe('答一…')
+    expect(row1.querySelector('[data-full-hint]')).toBeNull()
   })
 
   it('uses the shared times and hover titles for today, yesterday, earlier dates and a subsecond turn', () => {
@@ -1931,11 +1937,10 @@ describe('ChatDetail (D18, D30 density)', () => {
     }
   })
 
-  it('cleans previews and renders both expanded bodies with the official HTML omission flag', () => {
+  it('cleans previews and renders focal expanded body with the official HTML omission flag', () => {
     const row = turn(1, { message: '**任务**', output: '检查 <i>结果</i>' })
     const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [row] }))).injected} />)
     expect(container.querySelector('[data-question]')?.textContent).toBe('任务')
-    fireEvent.click(head(container, 1))
     const body = container.querySelector('[data-full="output"] [data-md="body"]')!
     expect(body.getAttribute('data-omit-html')).toBe('true')
     expect(body.textContent).toBe('检查 结果')
@@ -1951,7 +1956,7 @@ describe('ChatDetail (D18, D30 density)', () => {
       turn(5, { freshSession: true }),
     ]
     const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries }))).injected} />)
-    fireEvent.click(screen.getByRole('button', { name: /更早的 2 条记录/ }))
+    fireEvent.click(screen.getByRole('button', { name: /更早的 4 条记录/ }))
     const rail = (seq: number): [string | null, string] => {
       const row = container.querySelector(`[data-seq="${seq}"]`) as HTMLElement
       return [row.getAttribute('data-rail'), (row.querySelector('[data-panel-card]') as HTMLElement).style.borderLeft]
@@ -1974,61 +1979,67 @@ describe('ChatDetail (D18, D30 density)', () => {
     expect(screen.getByRole('heading', { level: 2 }).getAttribute('title')).toContain('cwd /Users/me/Developer/dsh-acp-resume')
   })
 
-  it('marks a cut turn with "full text · N lines" at the end of the answer line, and a fully shown one with nothing', () => {
+  it('omits legacy full-hint lines on slim collapsed history cards (1.3.1)', () => {
     const entries = [turn(1, { message: '一\n二\n三', messageMore: true }), turn(2, { message: '就一行', output: '也一行' })]
     const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries }))).injected} />)
-    expect(container.querySelector('[data-seq="1"] [data-full-hint]')?.textContent).toBe('展开全文')
+    fireEvent.click(within(container.querySelector('[data-earlier]') as HTMLElement).getByRole('button', { name: /更早的 1 条记录/ }))
+    expect(container.querySelector('[data-seq="1"] [data-full-hint]')).toBeNull()
     expect(container.querySelector('[data-seq="2"] [data-full-hint]')).toBeNull()
   })
 
-  it('toggles a turn from its whole row (click or Enter), and the open turn ends with a collapse button', async () => {
-    const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [turn(1, { messageMore: true })] }))).injected} />)
+  it('toggles a history turn from its header (click or Enter) with unified body and no bottom collapse button (1.3.1)', async () => {
+    const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [turn(1, { messageMore: true }), turn(2)] }))).injected} />)
+    fireEvent.click(within(container.querySelector('[data-earlier]') as HTMLElement).getByRole('button', { name: /更早的 1 条记录/ }))
     const row = head(container, 1)
     expect(row.getAttribute('role')).toBe('button')
     expect(row.getAttribute('tabindex')).toBe('0')
     expect(row.getAttribute('aria-expanded')).toBe('false')
     await act(async () => { fireEvent.click(row) })
     expect(row.getAttribute('aria-expanded')).toBe('true')
-    const reply = container.querySelector('[data-full="output"]') as HTMLElement
+    const reply = container.querySelector('li[data-seq="1"] [data-full="output"]') as HTMLElement
     fireEvent.mouseDown(reply)
     fireEvent.click(reply)
     expect(row.getAttribute('aria-expanded')).toBe('true')
-    expect((container.querySelector('[data-full="message"]') as HTMLElement).style.maxHeight).toBe('')
-    expect(container.querySelector('[data-seq="1"] [data-full-hint]')).toBeNull()
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '收起第 1 条' })) })
+    // No bottom collapse button; header click collapses the turn cleanly.
+    expect(screen.queryByRole('button', { name: '收起第 1 条' })).toBeNull()
+    await act(async () => { fireEvent.click(row) })
     expect(row.getAttribute('aria-expanded')).toBe('false')
     await act(async () => { fireEvent.keyDown(row, { key: 'Enter' }) })
     expect(row.getAttribute('aria-expanded')).toBe('true')
   })
 
-  it('keeps at most one turn open: opening another closes the first', async () => {
-    const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [turn(1), turn(2)] }))).injected} />)
+  it('keeps at most one history turn open inside EarlierHistory: opening another closes the first', async () => {
+    const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [turn(1), turn(2), turn(3)] }))).injected} />)
+    fireEvent.click(within(container.querySelector('[data-earlier]') as HTMLElement).getByRole('button', { name: /更早的 2 条记录/ }))
     await act(async () => { fireEvent.click(head(container, 1)) })
-    expect(container.querySelectorAll('[data-open]')).toHaveLength(1)
+    expect(container.querySelectorAll('li[data-open]')).toHaveLength(1)
     await act(async () => { fireEvent.click(head(container, 2)) })
-    expect([...container.querySelectorAll('[data-open]')].map(li => li.getAttribute('data-seq'))).toEqual(['2'])
+    expect([...container.querySelectorAll('li[data-open]')].map(li => li.getAttribute('data-seq'))).toEqual(['2'])
   })
 
-  it('fetches the full text once when the preview is cut, and never when it is complete', async () => {
-    const source = fakeSource(detailSnapshot({ entries: [turn(1, { message: '问…', output: '答…', messageMore: true, outputMore: true }), turn(2)] }))
+  it('fetches the full text once when a history turn is cut, and never when it is complete', async () => {
+    const source = fakeSource(detailSnapshot({ entries: [turn(1, { message: '问…', output: '答…', messageMore: true, outputMore: true }), turn(2), turn(3)] }))
     const { container } = render(<ChatDetail {...detailProps(source).injected} />)
-    expect(container.querySelector('[data-full]')).toBeNull()
+    expect(source.loadEntry).not.toHaveBeenCalled()
+    fireEvent.click(within(container.querySelector('[data-earlier]') as HTMLElement).getByRole('button', { name: /更早的 2 条记录/ }))
     await act(async () => { fireEvent.click(head(container, 1)) })
     expect(source.loadEntry).toHaveBeenCalledWith(1)
-    expect(container.querySelector('[data-seq="1"] [data-full="message"]')?.textContent).toBe('完整问题1')
-    expect(container.querySelector('[data-seq="1"] [data-full="output"]')?.textContent).toBe('完整回答1')
+    const li1 = container.querySelector('li[data-seq="1"]') as HTMLElement
+    expect(li1.querySelector('[data-full="output"]')?.textContent).toBe('完整回答1')
+    // PromptBrief starts collapsed in expanded turn; expand it to verify full fetched message.
+    fireEvent.click(within(li1).getByRole('button', { name: zh.liveShowPrompt }))
+    expect(li1.querySelector('[data-full="message"]')?.textContent).toBe('完整问题1')
     await act(async () => { fireEvent.click(head(container, 1)) })
     await act(async () => { fireEvent.click(head(container, 1)) })
     expect(source.loadEntry).toHaveBeenCalledTimes(1)
     await act(async () => { fireEvent.click(head(container, 2)) })
     expect(source.loadEntry).toHaveBeenCalledTimes(1)
-    expect(container.querySelector('[data-seq="2"] [data-full="message"]')?.textContent).toBe('问题2')
+    expect(container.querySelector('li[data-seq="2"] [data-full="output"]')?.textContent).toBe('回答2')
   })
 
   it('hides the diagnostic behind its own toggle, and tags an error turn', async () => {
     const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [turn(2, { stopReason: 'error', diagnostic: 'stage: prompt' })] }))).injected} />)
     expect(within(container.querySelector('[data-seq="2"]') as HTMLElement).getByText('出错').closest('[data-tag]')?.getAttribute('data-tone')).toBe('danger')
-    await act(async () => { fireEvent.click(head(container, 2)) })
     expect(container.querySelector('[data-diagnostic]')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '查看诊断' }))
     expect(container.querySelector('[data-diagnostic]')?.textContent).toBe('stage: prompt')
@@ -2108,37 +2119,40 @@ describe('ChatDetail (D18, D30 density)', () => {
   it('shows the failure when the full text cannot be read, keeping the preview', async () => {
     const source = fakeSource(detailSnapshot({ entries: [turn(1, { message: '问…', messageMore: true })] }), async () => { throw new Error('acp-resume/unknown-turn: trimmed') })
     const { container } = render(<ChatDetail {...detailProps(source).injected} />)
-    await act(async () => { fireEvent.click(head(container, 1)) })
-    expect(screen.getByRole('alert').textContent).toBe('读取全文失败:acp-resume/unknown-turn: trimmed')
+    expect((await screen.findByRole('alert')).textContent).toBe('读取全文失败:acp-resume/unknown-turn: trimmed')
+    fireEvent.click(screen.getByRole('button', { name: zh.liveShowPrompt }))
     expect(container.querySelector('[data-full="message"]')?.textContent).toBe('问…')
   })
 
-  it('keeps four entries visible and folds older days, counts and paging below the newest three', () => {
+  it('folds all earlier entries above the focal latest turn with day headers, error/event counts, and paging (1.3.1)', () => {
     const now = new Date(2026, 10, 26, 12).getTime()
     const day = 86400000
     const rows = [lostEvent(1), turn(2, { stopReason: 'error' }), turn(3), turn(4), turn(5)]
       .map((item, i) => ({ ...item, at: now - (i === 0 ? 2 : i === 1 ? 1 : 0) * day }))
     const view = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: rows.slice(1), fetchedAt: now }))).injected} />)
-    expect(view.container.querySelectorAll('li[data-seq]')).toHaveLength(4)
-    expect(view.container.querySelector('[data-earlier]')).toBeNull()
+    // Focal turn #5 sits expanded below the collapsed top "更早的 3 条记录" bar.
+    expect(view.container.querySelector('[data-focal-turn][data-seq="5"]')).not.toBeNull()
+    expect(view.container.querySelectorAll('li[data-seq]')).toHaveLength(0)
+    expect(view.container.querySelector('[data-earlier]')?.textContent).toContain('更早的 3 条记录')
+
     const source = fakeSource(detailSnapshot({ entries: rows, total: 8, fetchedAt: now }))
     view.rerender(<ChatDetail {...detailProps(source).injected} />)
-    expect([...view.container.querySelectorAll('li[data-seq]')].map(el => el.getAttribute('data-seq'))).toEqual(['5','4','3'])
     const earlier = within(view.container.querySelector('[data-earlier]') as HTMLElement)
     expect(earlier.getByText('1 出错')).toBeTruthy()
     expect(earlier.getByText('1 事件')).toBeTruthy()
     expect(earlier.getByText('+3 条未加载')).toBeTruthy()
-    expect(earlier.getByText('11-24 12:00 – 昨天 12:00')).toBeTruthy()
+    expect(earlier.getByText('11-24 12:00 – 12:00')).toBeTruthy()
     expect(screen.queryByText('加载更早的记录')).toBeNull()
-    fireEvent.click(earlier.getByRole('button', { name: /更早的 2 条记录/ }))
-    expect(earlier.getAllByRole('heading').map(el => el.textContent)).toEqual(['昨天', '11-24'])
+    fireEvent.click(earlier.getByRole('button', { name: /更早的 4 条记录/ }))
+    expect(earlier.getAllByRole('heading').map(el => el.textContent)).toEqual(['今天', '昨天', '11-24'])
     fireEvent.click(earlier.getByText('加载更早的记录'))
     expect(source.loadMore).toHaveBeenCalledTimes(1)
   })
 
   it('offers older entries when the log holds more than is shown', () => {
     const source = fakeSource(detailSnapshot({ entries: [turn(5), turn(6)], total: 6 }))
-    render(<ChatDetail {...detailProps(source).injected} />)
+    const { container } = render(<ChatDetail {...detailProps(source).injected} />)
+    fireEvent.click(within(container.querySelector('[data-earlier]') as HTMLElement).getByRole('button', { name: /更早的 1 条记录/ }))
     expect(screen.getByText('显示最近 2 / 共 6 条')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '加载更早的记录' }))
     expect(source.loadMore).toHaveBeenCalledTimes(1)
@@ -2240,20 +2254,17 @@ describe('ChatDetail (D18, D30 density)', () => {
     const b = fakeSource(detailSnapshot({ chat: chat({ chatId: `chat-${UUID_B}`, label: '乙' }), entries: [turn(1, { message: '乙问' })] }))
     const first = detailProps(a, { sourceFor: id => (id === `chat-${UUID_A}` ? a : b) })
     const second = detailProps(b, { sourceFor: id => (id === `chat-${UUID_A}` ? a : b) }, tabInfo(chatAddress(`chat-${UUID_B}`)))
-    const { container } = render(<><ChatDetail {...first.injected} /><ChatDetail {...second.injected} /></>)
+    render(<><ChatDetail {...first.injected} /><ChatDetail {...second.injected} /></>)
     expect(screen.getByText('乙')).toBeTruthy()
-    await act(async () => { fireEvent.click(head(container, 1)) })
-    expect(a.loadEntry).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(a.loadEntry).toHaveBeenCalledTimes(1))
     expect(b.loadEntry).not.toHaveBeenCalled()
   })
 
   it('renders in English too', () => {
     const { injected } = detailProps(fakeSource(detailSnapshot({ entries: [turn(1, { message: 'a\nb', messageMore: true })] })), { t: translator(en) })
     const { container } = render(<ChatDetail {...injected} />)
-    expect(screen.getByText('Turn history')).toBeTruthy()
     expect(container.querySelector('[data-meta]')?.textContent).toBe(`2 turns · ${formatTurnTime(translator(en), { at: chat().lastActive }, NOW)} · tmp`)
     expect(within(container.querySelector('[data-seq="1"]') as HTMLElement).getByText(formatTurnTime(translator(en), turn(1), NOW))).toBeTruthy()
-    expect(container.querySelector('[data-full-hint]')?.textContent).toBe('Show full text')
     expect(screen.getByRole('button', { name: 'More actions' })).toBeTruthy()
   })
 
@@ -2999,22 +3010,26 @@ describe('structured turn blocks (D58 Step 2)', () => {
     expect(container.textContent).not.toContain('"cmd"')
   })
 
-  it('④ opens a logged turn with blocks into the timeline (fetched with the full entry), and keeps an older record on plain text', async () => {
+  it('④ opens a logged turn with blocks into folded DSH process + visible answer (fetched automatically for focal), and keeps an older record on plain text', async () => {
     const logged = { seq: 2, kind: 'turn' as const, message: '问题2', output: '答复', blocks: [
       thought('想一想'), { kind: 'tool' as const, toolCallId: 't1', status: 'completed' as const, title: 'Search', toolKind: 'search' as const, startedAt: 1, endedAt: 2 }, text('答复'),
     ] }
     const loadEntry = vi.fn(async (seq: number): Promise<FullEntry> => seq === 2 ? logged : { seq, kind: 'turn', message: `问题${seq}`, output: `回答${seq}` })
     const source = { ...fakeSource(detailSnapshot({ entries: [turn(1), turn(2, { output: '答复', blockCount: 3 })] })), loadEntry }
     const { container } = render(<ChatDetail {...detailProps(source).injected} />)
-    fireEvent.click(screen.getByRole('button', { name: zh.turnToggle.replace('{seq}', '2') }))
-    expect(loadEntry).toHaveBeenCalledWith(2)
-    const row = container.querySelector('li[data-seq="2"]') as HTMLElement
-    await vi.waitFor(() => expect(row.querySelector('[data-full="blocks"] [data-turn-blocks]')).not.toBeNull())
-    expect([...row.querySelectorAll('[data-block]')].map(el => el.getAttribute('data-block'))).toEqual(['thought', 'tool', 'text'])
+    await vi.waitFor(() => expect(loadEntry).toHaveBeenCalledWith(2))
+    const row = container.querySelector('[data-focal-turn][data-seq="2"]') as HTMLElement
+    await vi.waitFor(() => expect(row.querySelector('[data-full="blocks"] [data-turn-process]')).not.toBeNull())
+    // Process auto-folds above the visible final answer on settled completed turns (1.3.1).
+    expect(row.querySelector('[data-block="text"]')?.textContent).toBe('答复')
+    expect(row.querySelector('[data-block="tool"]')).toBeNull()
     expect(row.querySelector('[data-full="output"]')).toBeNull()
-    // History thoughts start folded.
+    // Expanding the process row reveals thought + tool (with thought still folded).
+    fireEvent.click(row.querySelector('[data-turn-process-toggle]') as HTMLElement)
+    expect([...row.querySelectorAll('[data-block]')].map(el => el.getAttribute('data-block'))).toEqual(['thought', 'tool', 'text'])
     expect(row.querySelector('[data-thought-body]')).toBeNull()
-    // Turn 1 has no blocks: no fetch, plain answer.
+    // Turn 1 sits in top EarlierHistory with no blocks: no fetch, plain answer on open.
+    fireEvent.click(within(container.querySelector('[data-earlier]') as HTMLElement).getByRole('button', { name: /更早的 1 条记录/ }))
     fireEvent.click(screen.getByRole('button', { name: zh.turnToggle.replace('{seq}', '1') }))
     const old = container.querySelector('li[data-seq="1"]') as HTMLElement
     expect(old.querySelector('[data-full="output"]')?.textContent).toBe('回答1')
@@ -3027,7 +3042,6 @@ describe('structured turn blocks (D58 Step 2)', () => {
       blocks: [{ kind: 'tool', toolCallId: 't1', status: 'completed', startedAt: 1, endedAt: 2 }] }
     const source = { ...fakeSource(detailSnapshot({ entries: [turn(1, { output: '最终答复', blockCount: 1 })] })), loadEntry: vi.fn(async () => logged) }
     const { container } = render(<ChatDetail {...detailProps(source).injected} />)
-    fireEvent.click(screen.getByRole('button', { name: zh.turnToggle.replace('{seq}', '1') }))
     await vi.waitFor(() => expect(container.querySelector('[data-full="blocks"]')).not.toBeNull())
     expect(container.querySelector('[data-full="blocks"]')?.textContent).toContain('最终答复')
     expect(container.querySelector('[data-blocks-truncated]')?.textContent).toBe(zh.turnBlocksTruncated)
@@ -3195,15 +3209,14 @@ describe('three-review fixes, rendering (D58 line B)', () => {
     const loadEntry = vi.fn(async () => entry)
     const source = { ...fakeSource(detailSnapshot({ entries: [turn(1, { output: entry.kind === 'turn' ? entry.output : '', ...item })] })), loadEntry }
     const view = render(<ChatDetail {...detailProps(source).injected} />)
-    fireEvent.click(screen.getByRole('button', { name: zh.turnToggle.replace('{seq}', '1') }))
-    return { view, loadEntry, row: view.container.querySelector('li[data-seq="1"]') as HTMLElement }
+    return { view, loadEntry, row: view.container.querySelector('[data-focal-turn][data-seq="1"]') as HTMLElement }
   }
 
   it('B3 fetches a turn that carries only a plan or usage and shows them on the plain-answer path', async () => {
     const entry: FullEntry = { seq: 1, kind: 'turn', message: '问题1', output: '纯文本答复',
       plan: { type: 'items', entries: [{ content: '一步', status: 'completed' }] }, usage: { used: 10, size: 100 } }
     const { loadEntry, row } = await openTurn(entry, { hasMeta: true })
-    expect(loadEntry).toHaveBeenCalledWith(1)
+    await vi.waitFor(() => expect(loadEntry).toHaveBeenCalledWith(1))
     await vi.waitFor(() => expect(row.querySelector('[data-usage-counts]')).not.toBeNull())
     expect(row.querySelector('[data-turn-plan] [data-plan-entry]')?.textContent).toBe('一步')
     expect(row.querySelector('[data-full="output"]')?.textContent).toBe('纯文本答复')
@@ -3220,7 +3233,7 @@ describe('three-review fixes, rendering (D58 line B)', () => {
     ]
     for (const [blocks, shown] of cases) {
       const { view, row } = await openTurn({ seq: 1, kind: 'turn', message: 'q', output: '整轮答复', blocks: blocks as never }, { blockCount: blocks.length })
-      await vi.waitFor(() => expect(row.querySelector('[data-turn-blocks]')).not.toBeNull())
+      await vi.waitFor(() => expect(row.querySelector('[data-full="blocks"]')).not.toBeNull())
       expect(row.querySelector('[data-full="blocks"] [data-full="output"]') !== null).toBe(shown)
       view.unmount()
     }
@@ -3230,26 +3243,28 @@ describe('three-review fixes, rendering (D58 line B)', () => {
     const tool = (id: string) => ({ kind: 'tool', toolCallId: id, status: 'completed', title: id, startedAt: 1, endedAt: 2 })
     const countOf = (haystack: string | null | undefined, needle: string): number => (haystack ?? '').split(needle).length - 1
 
-    // Multi-tool turn with head-truncated final answer and no prior text: drop trailing truncated block, render full output once.
+    // Multi-tool turn with head-truncated final answer and no prior text: drop trailing truncated block, render full output once below folded process.
     const single = await openTurn({
       seq: 1, kind: 'turn', message: 'q', output: '答复开头，后半段完整结论',
       blocks: [tool('t1'), tool('t2'), { kind: 'text', text: '答复开头', truncated: 'head' }] as never,
     }, { blockCount: 3 })
-    await vi.waitFor(() => expect(single.row.querySelector('[data-turn-blocks]')).not.toBeNull())
+    await vi.waitFor(() => expect(single.row.querySelector('[data-turn-process-toggle]')).not.toBeNull())
+    expect(single.row.querySelector('[data-full="blocks"] [data-full="output"]')?.textContent).toBe('答复开头，后半段完整结论')
+    fireEvent.click(single.row.querySelector('[data-turn-process-toggle]') as HTMLElement)
     expect([...single.row.querySelectorAll('[data-tool-id]')].map(el => el.getAttribute('data-tool-id'))).toEqual(['t1', 't2'])
     expect(single.row.querySelector('[data-block="text"]')).toBeNull()
-    expect(single.row.querySelector('[data-full="blocks"] [data-full="output"]')?.textContent).toBe('答复开头，后半段完整结论')
     expect(countOf(single.row.textContent, '答复开头')).toBe(1)
     single.view.unmount()
 
-    // Prior text exists before tools + head-truncated final answer: keep timeline truncated block + tail-omitted note, do not append output.
+    // Prior text exists before tools + head-truncated final answer: keep timeline truncated block + tail-omitted note below process, do not append output.
     const multi = await openTurn({
       seq: 1, kind: 'turn', message: 'q', output: '先查配置最终开头，完整结论',
       blocks: [{ kind: 'text', text: '先查配置' }, tool('t1'), { kind: 'text', text: '最终开头', truncated: 'head' }] as never,
     }, { blockCount: 3 })
-    await vi.waitFor(() => expect(multi.row.querySelector('[data-turn-blocks]')).not.toBeNull())
+    await vi.waitFor(() => expect(multi.row.querySelector('[data-turn-process-toggle]')).not.toBeNull())
     expect(multi.row.querySelector('[data-tail-omitted]')).not.toBeNull()
     expect(multi.row.querySelector('[data-full="blocks"] [data-full="output"]')).toBeNull()
+    fireEvent.click(multi.row.querySelector('[data-turn-process-toggle]') as HTMLElement)
     expect(countOf(multi.row.textContent, '先查配置')).toBe(1)
     expect(countOf(multi.row.textContent, '最终开头')).toBe(1)
     multi.view.unmount()
@@ -3346,11 +3361,13 @@ describe('D58 1.0.1 de-boxing & official primitives alignment', () => {
     expect(runningFull.style.maxHeight).toBe('')
     expect(runningFull.style.overflowY).toBe('')
 
-    // In 1.2.1 live-focused mode, prior history starts folded into [data-earlier]; open it on demand to inspect turn 1.
+    // In 1.2.1/1.3.1, prior history starts folded into [data-earlier]; open turn 1 and expand its PromptBrief to verify no maxHeight.
     const earlier = container.querySelector('[data-earlier]') as HTMLElement
     fireEvent.click(within(earlier).getByRole('button'))
     fireEvent.click(screen.getByRole('button', { name: zh.turnToggle.replace('{seq}', '1') }))
-    const histMsg = container.querySelector('[data-full="message"]') as HTMLElement
+    const li1 = container.querySelector('li[data-seq="1"]') as HTMLElement
+    fireEvent.click(within(li1).getByRole('button', { name: zh.liveShowPrompt }))
+    const histMsg = li1.querySelector('[data-full="message"]') as HTMLElement
     expect(histMsg.style.maxHeight).toBe('')
     expect(histMsg.style.overflowY).toBe('')
   })
@@ -3461,11 +3478,13 @@ describe('D58 1.0.1 de-boxing & official primitives alignment', () => {
     const { container } = render(
       <ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [running, turn(1, { message: '你好', output: '答复' })] })), { followTurn: () => () => {} }).injected} />,
     )
-    // Prompt renders in neutral task brief (zero blue UserMessageBubble); expanding folded history mounts history brief too.
+    // Prompt renders in neutral task brief (zero blue UserMessageBubble); collapsed history card stays slim until expanded.
     expect(container.querySelectorAll('[data-user-bubble]')).toHaveLength(0)
     expect(container.querySelectorAll('[data-prompt-brief]')).toHaveLength(1)
     fireEvent.click(within(container.querySelector('[data-earlier]') as HTMLElement).getByRole('button'))
-    expect(container.querySelectorAll('[data-prompt-brief]').length).toBeGreaterThanOrEqual(2)
+    expect(container.querySelectorAll('[data-prompt-brief]')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: zh.turnToggle.replace('{seq}', '1') }))
+    expect(container.querySelectorAll('[data-prompt-brief]')).toHaveLength(2)
     expect(container.querySelectorAll('[data-user-bubble]')).toHaveLength(0)
     cleanup()
 
@@ -3591,7 +3610,10 @@ describe('live detail body (D46)', () => {
     await act(async () => logReady.resolve())
     expect(container.querySelector('[data-running]')).toBeNull()
     expect(container.querySelector('[data-live-output]')).toBeNull()
-    expect(container.querySelector('li[data-open] [data-full="message"]')?.textContent).toBe('检查改动')
+    // 1.3.1: focal settled turn stays in place with PromptBrief collapsed as before (never auto-explodes open).
+    const focal = container.querySelector('[data-focal-turn]') as HTMLElement
+    expect(focal).not.toBeNull()
+    expect(focal.querySelector('[data-question]')?.textContent).toBe('检查改动')
     expect(screen.getAllByText('配置检查完成')).toHaveLength(1)
   })
 
@@ -4702,7 +4724,7 @@ describe('live-focused detail viewport (1.2.1)', () => {
     expect(container.querySelectorAll('li[data-seq]')).toHaveLength(0)
   })
 
-  it('③ restores history with the newly settled turn expanded at the top when the running turn completes', () => {
+  it('③ settles the running turn in-place into the focal zone while keeping top EarlierHistory fixed (1.2.1 / 1.3.1)', () => {
     const runningAt = NOW - 4_000
     let current = detailSnapshot({
       entries: [
@@ -4723,8 +4745,9 @@ describe('live-focused detail viewport (1.2.1)', () => {
 
     expect(container.querySelectorAll('li[data-seq]')).toHaveLength(0)
     expect(container.querySelector('[data-live-section]')).not.toBeNull()
+    expect(container.querySelector('[data-earlier]')).not.toBeNull()
 
-    // Turn settles: RunningWorkspace retires and the settled turn hands off open at the top of history.
+    // Turn settles: EarlierHistory stays collapsed at TOP; focal turn #2 settles in-place below it.
     current = detailSnapshot({
       entries: [
         turn(1, { startedAt: NOW - 20 * 60_000, at: NOW - 19 * 60_000 }),
@@ -4735,10 +4758,15 @@ describe('live-focused detail viewport (1.2.1)', () => {
     act(() => { for (const listener of listeners) listener() })
 
     expect(container.querySelector('[data-live-section]')).toBeNull()
-    expect(screen.getByRole('heading', { level: 3, name: zh.turnsHeading })).toBeTruthy()
-    const rows = [...container.querySelectorAll('li[data-seq]')]
-    expect(rows.map(el => el.getAttribute('data-seq'))).toEqual(['2', '1'])
-    expect(rows[0]!.hasAttribute('data-open')).toBe(true)
+    expect(screen.queryByRole('heading', { level: 3, name: zh.turnsHeading })).toBeNull()
+    const earlier = container.querySelector('[data-earlier]') as HTMLElement
+    const focal = container.querySelector('[data-focal-turn][data-seq="2"]') as HTMLElement
+    expect(earlier).not.toBeNull()
+    expect(focal).not.toBeNull()
+    expect(earlier.compareDocumentPosition(focal) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(container.querySelectorAll('li[data-seq]')).toHaveLength(0)
+    expect(focal.hasAttribute('data-open')).toBe(true)
+    expect(focal.querySelector('[data-full="output"]')?.textContent).toBe('分析完成')
   })
 
   it('⑤ folded execute tool card uses tail ellipsis without CommandText/overflowX:auto, and expanded body keeps CommandText', () => {
@@ -5045,5 +5073,200 @@ describe('1.3.0 list & monitor IA overhaul', () => {
     fireEvent.click(within(header).getByRole('button', { name: new RegExp(zh.sessionSettings) }))
     expect(await screen.findByRole('combobox', { name: zh.sessionModel })).toBeTruthy()
     expect(read).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('1.3.1 focal turn continuity, DSH process fold & slim history', () => {
+  it('① preserves promptOpen and last live frame blocks/plan/usage across running → settled handoff with zero plain-text flash', async () => {
+    const runningAt = NOW - 6_000
+    let push!: (frame: LiveFrame) => void
+    const follow: FollowTurn = (_id, _at, listener) => { push = listener; return () => {} }
+    let current = detailSnapshot({
+      entries: [
+        turn(1, { startedAt: NOW - 20 * 60_000, at: NOW - 19 * 60_000 }),
+        { kind: 'running', message: '请核实 dev 栈启动状态\n第二行详细要求', startedAt: runningAt },
+      ],
+      total: 1,
+    })
+    const listeners = new Set<() => void>()
+    let resolveLoad!: (entry: FullEntry) => void
+    const source: DetailSource = {
+      getSnapshot: () => current,
+      subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener) } },
+      refresh: vi.fn(async () => {}),
+      loadMore: vi.fn(async () => {}),
+      loadEntry: vi.fn(() => new Promise<FullEntry>(resolve => { resolveLoad = resolve })),
+    }
+    const { container } = render(<ChatDetail {...detailProps(source, { followTurn: follow }).injected} />)
+
+    // Push live blocks + plan + usage while running; keep prompt collapsed (default).
+    const liveBlocks = [
+      { kind: 'thought' as const, text: '先查端口占用', startedAt: 1, endedAt: 2 },
+      { kind: 'tool' as const, toolCallId: 't-live', status: 'completed' as const, toolKind: 'execute' as const, title: 'Check', rawInput: { command: 'lsof -i :3000' }, startedAt: 2, endedAt: 3 },
+      { kind: 'text' as const, text: '本地 dev 栈已重新拉起。' },
+    ]
+    act(() => {
+      push({
+        kind: 'snapshot',
+        seq: 1,
+        text: '本地 dev 栈已重新拉起。',
+        truncated: false,
+        blocks: liveBlocks,
+        plan: { type: 'items', entries: [{ content: '检查端口', status: 'completed' }] },
+        usage: { used: 20_000, size: 100_000 },
+      })
+    })
+    // Prompt starts collapsed; user does NOT open it.
+    expect(container.querySelector('[data-running-full]')).toBeNull()
+
+    // Turn settles while loadEntry is STILL pending:
+    current = detailSnapshot({
+      entries: [
+        turn(1, { startedAt: NOW - 20 * 60_000, at: NOW - 19 * 60_000 }),
+        turn(2, { startedAt: runningAt, at: NOW, message: '请核实 dev 栈启动状态\n第二行详细要求', output: '本地 dev 栈已重新拉起。', blockCount: 3, hasMeta: true }),
+      ],
+      total: 2,
+    })
+    act(() => { for (const listener of listeners) listener() })
+
+    const focal = container.querySelector('[data-focal-turn][data-seq="2"]') as HTMLElement
+    expect(focal).not.toBeNull()
+    // 1) Prompt stays collapsed (NEVER auto-explodes open on settle!).
+    expect(focal.querySelector('[data-full="message"]')).toBeNull()
+    // 2) Last live frame holds blocks/plan/usage in-place BEFORE loadEntry resolves (zero plain-text flash).
+    expect(focal.querySelector('[data-full="blocks"]')).not.toBeNull()
+    expect(focal.querySelector('[data-turn-process-toggle]')?.textContent).toContain(zh.turnProcessTools)
+    expect(focal.querySelector('[data-block="text"]')?.textContent).toBe('本地 dev 栈已重新拉起。')
+    expect(focal.querySelector('[data-turn-plan]')).not.toBeNull()
+    expect(focal.querySelector('[data-turn-usage]')).not.toBeNull()
+    // 3) No redundant "答复" label or bottom collapse button.
+    expect(focal.textContent).not.toContain(zh.detailReply)
+    expect(focal.textContent).not.toContain(zh.collapseFull)
+    // 4) EarlierHistory stays ABOVE focal turn in invariant DOM order.
+    const earlier = container.querySelector('[data-earlier]') as HTMLElement
+    expect(earlier.compareDocumentPosition(focal) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    // Persisted full entry arrives: seamlessly takes over without flicker.
+    await act(async () => {
+      resolveLoad({
+        seq: 2, kind: 'turn', message: '请核实 dev 栈启动状态\n第二行详细要求', output: '本地 dev 栈已重新拉起。',
+        blocks: liveBlocks,
+        plan: { type: 'items', entries: [{ content: '检查端口', status: 'completed' }] },
+        usage: { used: 20_000, size: 100_000 },
+      })
+    })
+    expect(focal.querySelector('[data-block="text"]')?.textContent).toBe('本地 dev 栈已重新拉起。')
+  })
+
+  it('② preserves user-expanded prompt AND user-expanded tool card across running → settled handoff (DSH TurnProcess rule)', () => {
+    const runningAt = NOW - 5_000
+    let push!: (frame: LiveFrame) => void
+    const follow: FollowTurn = (_id, _at, listener) => { push = listener; return () => {} }
+    let current = detailSnapshot({
+      entries: [{ kind: 'running', message: '详细排查指令\n第二行', startedAt: runningAt }],
+      total: 0,
+    })
+    const listeners = new Set<() => void>()
+    const source: DetailSource = {
+      getSnapshot: () => current,
+      subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener) } },
+      refresh: vi.fn(async () => {}),
+      loadMore: vi.fn(async () => {}),
+      loadEntry: vi.fn(async () => ({
+        seq: 1, kind: 'turn' as const, message: '详细排查指令\n第二行', output: '已修复',
+        blocks: [
+          { kind: 'tool' as const, toolCallId: 't-inspect', status: 'completed' as const, toolKind: 'execute' as const, title: 'Run', rawInput: { command: 'pnpm test' }, startedAt: 1, endedAt: 2 },
+          { kind: 'text' as const, text: '已修复' },
+        ],
+      })),
+    }
+    const { container } = render(<ChatDetail {...detailProps(source, { followTurn: follow }).injected} />)
+
+    act(() => {
+      push({
+        kind: 'snapshot', seq: 1, text: '已修复', truncated: false,
+        blocks: [
+          { kind: 'tool', toolCallId: 't-inspect', status: 'completed', toolKind: 'execute', title: 'Run', rawInput: { command: 'pnpm test' }, startedAt: 1, endedAt: 2 },
+          { kind: 'text', text: '已修复' },
+        ],
+      })
+    })
+    // User explicitly opens both the prompt AND tool card `t-inspect` while running.
+    fireEvent.click(screen.getByRole('button', { name: zh.liveShowPrompt }))
+    expect(container.querySelector('[data-running-full]')).not.toBeNull()
+    const liveToolBtn = container.querySelector('[data-tool-id="t-inspect"] [data-disclosure-row]') as HTMLElement
+    fireEvent.click(liveToolBtn)
+    expect(container.querySelector('[data-tool-id="t-inspect"]')?.hasAttribute('data-open')).toBe(true)
+
+    // Turn settles: user's open prompt AND user's open tool card stay open (process is NOT collapsed away from under them).
+    current = detailSnapshot({
+      entries: [turn(1, { startedAt: runningAt, at: NOW, message: '详细排查指令\n第二行', output: '已修复', blockCount: 2 })],
+      total: 1,
+    })
+    act(() => { for (const listener of listeners) listener() })
+
+    const focal = container.querySelector('[data-focal-turn][data-seq="1"]') as HTMLElement
+    expect(focal.querySelector('[data-full="message"]')).not.toBeNull()
+    expect(focal.querySelector('[data-turn-process]')?.hasAttribute('data-open')).toBe(true)
+    expect(focal.querySelector('[data-tool-id="t-inspect"]')?.hasAttribute('data-open')).toBe(true)
+  })
+
+  it('③ auto-folds completed process into 「✦ 已调用工具」/「已思考」 above visible answer, while keeping failed/aborted turns open', async () => {
+    const thoughtOnlyEntry: FullEntry = {
+      seq: 1, kind: 'turn', message: '解释原理', output: '结论正文',
+      blocks: [{ kind: 'thought', text: '内部推导', startedAt: 1, endedAt: 2 }, { kind: 'text', text: '结论正文' }],
+    }
+    const source1 = {
+      ...fakeSource(detailSnapshot({ entries: [turn(1, { output: '结论正文', blockCount: 2 })] })),
+      loadEntry: vi.fn(async () => thoughtOnlyEntry),
+    }
+    const view1 = render(<ChatDetail {...detailProps(source1).injected} />)
+    await vi.waitFor(() => expect(view1.container.querySelector('[data-turn-process-toggle]')).not.toBeNull())
+    expect(view1.container.querySelector('[data-turn-process-toggle]')?.textContent).toBe(zh.turnProcessThought)
+    expect(view1.container.querySelector('[data-turn-process]')?.hasAttribute('data-open')).toBe(false)
+    expect(view1.container.querySelector('[data-block="text"]')?.textContent).toBe('结论正文')
+    view1.unmount()
+
+    // Error turn stays open (matches DSH turnProcessAlwaysOpen: never hide failure process).
+    const failedEntry: FullEntry = {
+      seq: 2, kind: 'turn', message: '跑构建', output: '构建失败',
+      blocks: [
+        { kind: 'tool', toolCallId: 't-err', status: 'failed', toolKind: 'execute', title: 'Build', startedAt: 1, endedAt: 2 },
+        { kind: 'text', text: '构建失败' },
+      ],
+    }
+    const source2 = {
+      ...fakeSource(detailSnapshot({ entries: [turn(2, { stopReason: 'error', output: '构建失败', blockCount: 2 })] })),
+      loadEntry: vi.fn(async () => failedEntry),
+    }
+    const view2 = render(<ChatDetail {...detailProps(source2).injected} />)
+    await vi.waitFor(() => expect(view2.container.querySelector('[data-tool-id="t-err"]')).not.toBeNull())
+    expect(view2.container.querySelector('[data-turn-process]')).toBeNull()
+    view2.unmount()
+  })
+
+  it('④ renders slim collapsed history cards without nested PromptBrief or full-hint, and opens into the same unified skeleton', () => {
+    const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({
+      entries: [
+        turn(1, { message: '第一轮指令\n详细内容', output: '第一轮结论\n第二行' }),
+        turn(2, { message: '第二轮指令', output: '第二轮结论' }),
+      ],
+    }))).injected} />)
+
+    fireEvent.click(within(container.querySelector('[data-earlier]') as HTMLElement).getByRole('button', { name: /更早的 1 条记录/ }))
+    const row1 = container.querySelector('li[data-seq="1"]') as HTMLElement
+    // Slim collapsed card: zero nested PromptBrief, zero full-hint.
+    expect(row1.querySelector('[data-prompt-brief]')).toBeNull()
+    expect(row1.querySelector('[data-full-hint]')).toBeNull()
+    expect(row1.querySelector('[data-question]')?.textContent).toBe('↗ 第一轮指令…')
+    expect(row1.querySelector('[data-answer]')?.textContent).toBe('第一轮结论…')
+
+    // Expanding mounts the same unified skeleton (PromptBrief collapsed by default, no Reply bar, no bottom collapse button).
+    fireEvent.click(screen.getByRole('button', { name: zh.turnToggle.replace('{seq}', '1') }))
+    expect(row1.querySelector('[data-prompt-brief]')).not.toBeNull()
+    expect(row1.querySelector('[data-full="message"]')).toBeNull()
+    expect(row1.querySelector('[data-full="output"]')?.textContent).toContain('第一轮结论')
+    expect(row1.textContent).not.toContain(zh.detailReply)
+    expect(row1.textContent).not.toContain(zh.collapseFull)
   })
 })
