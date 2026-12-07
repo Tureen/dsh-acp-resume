@@ -192,3 +192,23 @@ describe('turn* locales parity (D58 Step 4)', () => {
     }
   })
 })
+
+describe('1.3.0 lightweight status widgets', () => {
+  it('renders borderless transparent UsageBar, de-boxed left-hairline PlanPanel, and 24px left-aligned CompactionDivider', () => {
+    const { container: usageBox } = render(<UsageBar usage={{ used: 12_000, size: 100_000, remaining: 88_000 }} t={tZh} />)
+    const usageEl = usageBox.querySelector('[data-turn-usage]') as HTMLElement
+    expect(usageEl.style.background).toBe('transparent')
+    expect(usageEl.style.borderStyle).toBe('none')
+
+    const { container: planBox } = render(<PlanPanel plan={{ entries: [{ content: '核实状态', status: 'in_progress' }] }} t={tZh} />)
+    const planEl = planBox.querySelector('[data-turn-plan]') as HTMLElement
+    expect(planEl.style.background).toBe('transparent')
+    expect(planEl.style.borderLeft).toContain('2px solid')
+
+    const { container: compBox } = render(<CompactionDivider summary="已摘要" status="completed" defaultOpen t={tZh} />)
+    const compEl = compBox.querySelector('[data-turn-compaction]') as HTMLElement
+    const btn = compEl.querySelector('button') as HTMLElement
+    expect(btn.style.height).toContain('24px')
+    expect((compEl.querySelector('[data-turn-compaction-body]') as HTMLElement).style.padding).toContain('22px')
+  })
+})

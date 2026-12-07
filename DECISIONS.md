@@ -1644,3 +1644,18 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 - **没有**采用串行化(`describe.sequential` / 关文件并行)或放宽超时:那样只是降低命中率,不消除竞态,而且同样的竞态在 team / panel 等其他多角色用例里也存在。
 
 仍然存在:多个存活进程互相覆盖会话表(后改名的覆盖先改名的,LESSONS §4.3),这次不改;靠用例顺序规避的做法不变。
+
+## D69 1.3.0 列表页与监控台信息架构重排(2026-12-07,1.3.0)
+
+背景:全景信息架构审视暴露列表页按「来源」平铺全部记录(团队派工 / 工作流 / 自由会话),导致 5 张已释放旧角色与旧工作流把正在运行的 1 条活跃会话挤出首屏;每张列表卡内嵌「仅此会话设置」与多行元数据;监控台左列未折叠已释放会话;详情页 PlanPanel / UsageBar / CompactionDivider 仍为重边框盒装风格。
+
+决策(纯客户端、零宿主改动,保持 D44 / D46 / D47 / D55 / D56 / D57 既有不变量):
+1. **列表页「正在进行」置顶区(`[data-section="running-pinned"]`)**(`src/client/ChatsPanel.tsx`):打破团队与自由会话壁垒,任何在途会话(`inFlight !== undefined`)、活跃报错会话、24h 内报错待处理会话(`latestTurn.stopReason === 'error'`,覆盖 D50 额度耗尽/上游不可用后进程退出场景)以及在途工作流(`RunningWorkflowsList`)无条件排在 `header` 正下方。
+2. **已释放团队角色归入底部「已释放」折叠组**(`src/client/ChatsPanel.tsx` / `TeamSection.tsx`):`!chat.active && !pinned` 的团队角色从 `TeamSection` 移出,与已释放自由会话按 `lastActive` 降序合并进入默认折叠的 `[data-section="released-chats"]`,并渲染中性角色名 `<Tag>`(`[data-role-badge]`);`TeamSection` 专注派工语义(保留 D57 团队切换器、`pinnedRoles` 按 `activeTeam` 过滤避免多团队同名角色误遮罩,有置顶任务且未派空闲角色 `> 2` 时收起为「空闲角色 (N)」)。
+3. **卡片瘦身与顶部单行省略零值统计**(`src/client/ChatsPanel.tsx` / `TeamSection.tsx`):移除卡片独立「已释放」行(`data-team-released`)、`teamRunningHint` 与 `cardMeta` 行,在途卡与空闲/已结束卡均收敛为紧凑 2 行;顶栏移除 `[data-count="mine"]`,仅保留单行省略零值的 `[data-count="states"]`(本会话/总条数放 `title` 悬停提示)。
+4. **「仅此会话设置」迁至 `ChatDetail` 顶栏**(`src/client/ChatDetail.tsx` / `ChatSettings.tsx` / `face.ts` / `index.ts`):从 `ChatCard` 与 `TeamRoleCard` 移除 `ChatSettings`,移入 `ChatDetailBody` 固定顶栏元信息行下方(仅 `!readOnly && settings !== undefined` 时挂载,确保 `MainMonitor` 严守 D44 只读);`ChatSettings` 收起态在 `DisclosureRow` 内联展示 `currentModel · currentEffort`,变更后同时刷新 `ChatsSource` 与 `ChatDetailSource`。
+5. **工作流区拆分**(`src/client/ChatsPanel.tsx`):在途工作流进顶部的「正在进行」区;已结束工作流在 `[data-section="workflows"]` 默认折叠为一行 `DisclosureRow`「近期工作流 (N)」(空会话或加载中不订阅 `WorkflowsSource`,延续 D35 边界)。
+6. **主区监控台左列折叠已释放**(`src/client/MainMonitor.tsx`):左列将 `inFlight || active` 留在顶部,已释放会话默认折叠在底部 `[data-monitor-released]` `DisclosureRow`「已释放 (N)」下,展开后继续保留 D55/D56 静态圆点。
+7. **三状态组件轻量化**(`src/client/turn-status.tsx`):`CompactionDivider` 对齐 DSH 24px 左对齐单行折叠按钮 + 22px 缩进正文(无居中横线胶囊);`UsageBar` 对齐 DSH `TurnUsagePanel` 去边框透明尾行;`PlanPanel` 去卡片外框改为 `2px` 左侧细竖线透明容器。
+
+测试与变异:`tests/client.spec.tsx` +4(228 例),`tests/main-monitor.spec.tsx` +1(9 例),`tests/turn-status.spec.tsx` +1(9 例);六组变异对照(置顶区下移、已释放角色留团队区、统计行不省零值、详情页去 `ChatSettings`、监控台平铺已释放、`UsageBar` 恢复卡片底色边框)均 RED → 还原 GREEN。

@@ -22,7 +22,7 @@ import { openPluginBundleSettings } from './ProfileSettings.tsx'
 import { PanelFeatureGate } from './PanelFeatureGate.tsx'
 import type { LiveView } from './live-source.ts'
 import { PANEL_LOCALE, type PanelTranslate } from './locales.ts'
-import { Button, MarkdownCompactStyle, Tag, shortOwner } from './panel-chrome.tsx'
+import { Button, DisclosureRow, IconArchiveOutlineRegular, MarkdownCompactStyle, Tag, shortOwner } from './panel-chrome.tsx'
 import { formatHybridTime } from './panel-time.ts'
 import type { ChatsSnapshot, DetailSource, FeatureStore, Observable, PanelChat, SelectorHook } from './face.ts'
 
@@ -129,16 +129,29 @@ const styles = {
     fontSize: 12,
     color: 'var(--dsw-alias-label-tertiary)',
   },
-  list: {
+  listScroll: {
     flex: 1,
     minHeight: 0,
     overflowY: 'auto',
-    listStyle: 'none',
-    margin: 0,
     padding: 8,
     display: 'flex',
     flexDirection: 'column',
+    gap: 8,
+  },
+  list: {
+    listStyle: 'none',
+    margin: 0,
+    padding: 0,
+    display: 'flex',
+    flexDirection: 'column',
     gap: 4,
+  },
+  releasedWrap: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 4,
+    paddingTop: 4,
+    borderTop: '1px solid var(--dsw-alias-border-l2)',
   },
   rowButton: {
     width: '100%',
@@ -232,10 +245,43 @@ function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSe
   const snapshot = useChats(s => s)
   const panelActive = usePanelInfo ? usePanelInfo(info => info.activePanelId === MONITOR_PANEL_ID) : true
   const ordered = useMemo(() => sortMonitorChats(snapshot.chats), [snapshot.chats])
+  const liveChats = useMemo(() => ordered.filter(chat => chat.inFlight !== undefined || chat.active), [ordered])
+  const releasedChats = useMemo(() => ordered.filter(chat => chat.inFlight === undefined && !chat.active), [ordered])
   const [selectedId, setSelectedId] = useState<string | undefined>(undefined)
+  const [releasedOpen, setReleasedOpen] = useState(false)
+  const toggleReleased = useCallback(() => { setReleasedOpen(open => !open) }, [])
   const selected = ordered.find(chat => chat.chatId === selectedId) ?? ordered[0]
   const runningCount = ordered.filter(chat => chat.inFlight !== undefined).length
   const now = snapshot.fetchedAt ?? 0
+
+  const renderRow = (chat: PanelChat): ReactNode => {
+    const isSelected = selected?.chatId === chat.chatId
+    const owner = shortOwner(chat.ownerSessionId)
+    const teamLabel = chat.team !== undefined && chat.team !== 'default' ? chat.team : undefined
+    return (
+      <li key={chat.chatId}>
+        <button
+          type="button"
+          data-monitor-chat={chat.chatId}
+          data-running={chat.inFlight !== undefined ? '' : undefined}
+          aria-current={isSelected ? 'true' : undefined}
+          style={{ ...styles.rowButton, ...(isSelected ? styles.rowSelected : {}) }}
+          onClick={() => { setSelectedId(chat.chatId) }}
+        >
+          <div style={styles.rowTop}>
+            {/* Static dot in the list column (D55/D56): only the active detail stream animates. */}
+            <ChatStateDot state={chatDotState(chat)} still />
+            <span style={styles.rowName} data-monitor-name="">{monitorChatName(chat)}</span>
+            {teamLabel !== undefined ? <Tag tone="neutral">{teamLabel}</Tag> : null}
+          </div>
+          <div style={styles.rowMeta}>
+            <span style={styles.rowMetaText}>{monitorChatStatus(chat, now, t)}</span>
+            {owner !== undefined ? <span style={styles.rowMetaText}>{t('owner', { id: owner })}</span> : null}
+          </div>
+        </button>
+      </li>
+    )
+  }
 
   const selectedOwner = selected?.ownerSessionId
   const follow = useCallback((chatId: string, startedAt: number, listener: (view: LiveView) => void) => {
@@ -284,36 +330,23 @@ function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSe
         ) : ordered.length === 0 ? (
           <p style={styles.notice}>{t('monitorEmpty')}</p>
         ) : (
-          <ul style={styles.list}>
-            {ordered.map((chat) => {
-              const isSelected = selected?.chatId === chat.chatId
-              const owner = shortOwner(chat.ownerSessionId)
-              const teamLabel = chat.team !== undefined && chat.team !== 'default' ? chat.team : undefined
-              return (
-                <li key={chat.chatId}>
-                  <button
-                    type="button"
-                    data-monitor-chat={chat.chatId}
-                    data-running={chat.inFlight !== undefined ? '' : undefined}
-                    aria-current={isSelected ? 'true' : undefined}
-                    style={{ ...styles.rowButton, ...(isSelected ? styles.rowSelected : {}) }}
-                    onClick={() => { setSelectedId(chat.chatId) }}
-                  >
-                    <div style={styles.rowTop}>
-                      {/* Static dot in the list column (D55/D56): only the active detail stream animates. */}
-                      <ChatStateDot state={chatDotState(chat)} still />
-                      <span style={styles.rowName} data-monitor-name="">{monitorChatName(chat)}</span>
-                      {teamLabel !== undefined ? <Tag tone="neutral">{teamLabel}</Tag> : null}
-                    </div>
-                    <div style={styles.rowMeta}>
-                      <span style={styles.rowMetaText}>{monitorChatStatus(chat, now, t)}</span>
-                      {owner !== undefined ? <span style={styles.rowMetaText}>{t('owner', { id: owner })}</span> : null}
-                    </div>
-                  </button>
-                </li>
-              )
-            })}
-          </ul>
+          <div style={styles.listScroll}>
+            {liveChats.length > 0 ? <ul style={styles.list}>{liveChats.map(renderRow)}</ul> : null}
+            {releasedChats.length > 0 ? (
+              <div style={styles.releasedWrap} data-monitor-released="">
+                <DisclosureRow
+                  icon={<IconArchiveOutlineRegular size={14} />}
+                  title={t('releasedGroup', { count: releasedChats.length })}
+                  open={releasedOpen}
+                  expandable
+                  expandOnRowClick
+                  onToggle={toggleReleased}
+                >
+                  {releasedOpen ? <ul style={styles.list}>{releasedChats.map(renderRow)}</ul> : null}
+                </DisclosureRow>
+              </div>
+            ) : null}
+          </div>
         )}
       </aside>
       <div style={styles.detailPane} data-monitor-detail="">

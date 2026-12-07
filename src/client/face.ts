@@ -232,6 +232,8 @@ export interface ChatDetailInjected {
   readonly features: FeatureStore
   /** The data source for a chat; one per chatId, shared by the body and the chip title. */
   readonly sourceFor: (chatId: string) => DetailSource
+  /** Per-chat model/effort selector actions (moved from list cards into detail header in 1.3.0). */
+  readonly settings?: ChatSettingsActions
   readonly close: (chatId: string) => Promise<void>
   readonly purge: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
 }

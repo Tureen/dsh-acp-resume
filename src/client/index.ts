@@ -106,6 +106,17 @@ export function apply(ctx: Context): void {
       }
       return workflows
     }
+    const settingsFor = (sessionId: string | undefined): import('./face.ts').ChatSettingsActions => ({
+      read: async chatId => await callPanel(scope.connection.rpc, 'chatOptions', { chatId, sessionId }) as import('../chat-options.ts').ChatOptions,
+      change: async (chatId, field, value) => {
+        const method = field === 'model' ? 'setChatModel' : 'setChatEffort'
+        try { await callPanel(scope.connection.rpc, method, { chatId, sessionId, [field]: value }) }
+        finally {
+          void source.refresh()
+          void details.get(chatId)?.refresh()
+        }
+      },
+    })
     const injectedFor = (sessionId: string | undefined): ChatsPanelInjected => ({
       features,
       hooks: { chats: source.forSession(sessionId) },
@@ -119,14 +130,7 @@ export function apply(ctx: Context): void {
         const forms = scope.get('configForms') as { get(id: string): import('./ProfileSettings.tsx').SettingsForm } | undefined
         return forms && { main: forms.get('subagent-acp-resume'), dispatcher: forms.get('acp-dispatcher-settings') }
       },
-      settings: {
-        read: async chatId => await callPanel(scope.connection.rpc, 'chatOptions', { chatId, sessionId }) as import('../chat-options.ts').ChatOptions,
-        change: async (chatId, field, value) => {
-          const method = field === 'model' ? 'setChatModel' : 'setChatEffort'
-          try { await callPanel(scope.connection.rpc, method, { chatId, sessionId, [field]: value }) }
-          finally { void source.refresh() }
-        },
-      },
+      settings: settingsFor(sessionId),
       refresh: async () => {
         await features.refresh()
         const view = features.getSnapshot()
@@ -224,6 +228,7 @@ export function apply(ctx: Context): void {
       followTurn: (chatId, startedAt, listener) => live.subscribe(chatId, sessionId, startedAt, listener),
       features,
       sourceFor: detailSourceFor,
+      settings: settingsFor(sessionId),
       close: chatId => source.close(chatId, sessionId),
       purge: (chatId, remote) => source.purge(chatId, sessionId, remote),
     })

@@ -16,9 +16,10 @@ import { panelActionError } from './chats-source.ts'
 import { PanelFeatureGate } from './PanelFeatureGate.tsx'
 import { parseChatAddress } from './chat-address.ts'
 import { ChatStateDot, chatDotState, LiveElapsed, shortChatId } from './ChatsPanel.tsx'
+import { ChatSettings } from './ChatSettings.tsx'
 import { TurnBlocks, keptPart } from './turn-blocks.tsx'
 import { PlanPanel, UsageBar, planVisible, usageVisible } from './turn-status.tsx'
-import type { ChatDetailInjected, DetailSource, EventItem, FullEntry, PanelChat, RunningItem, TabInfoHook, TurnItem } from './face.ts'
+import type { ChatDetailInjected, ChatSettingsActions, DetailSource, EventItem, FullEntry, PanelChat, RunningItem, TabInfoHook, TurnItem } from './face.ts'
 import type { PanelCopyKey, PanelTranslate } from './locales.ts'
 
 /** The detail body's props: the injected face plus the framework's tab-info hook and the locale seat. */
@@ -486,6 +487,8 @@ export interface ChatDetailBodyProps {
   readonly readOnly?: boolean
   /** Optional header action rendered beside the title (e.g. "Back to session" in `MainMonitor`). */
   readonly headerAction?: ReactNode
+  /** Per-chat model/effort selector actions (1.3.0: moved from list cards into detail header). */
+  readonly settings?: ChatSettingsActions
   readonly close?: (chatId: string) => Promise<void>
   readonly purge?: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
   readonly closeTab?: () => void
@@ -497,7 +500,7 @@ export interface ChatDetailBodyProps {
  * (with write actions) and the `main` full-width monitor (`readOnly: true`,
  * zero write controls).
  */
-export function ChatDetailBody({ chatId, source, readOnly = false, headerAction, close, purge, closeTab, follow, tabSignal, tabVisible, t }: ChatDetailBodyProps): ReactNode {
+export function ChatDetailBody({ chatId, source, readOnly = false, headerAction, settings, close, purge, closeTab, follow, tabSignal, tabVisible, t }: ChatDetailBodyProps): ReactNode {
   const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot)
   const scrollRef = useRef<HTMLDivElement>(null)
   // One open turn at a time.
@@ -627,11 +630,16 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
         {chat === undefined
           ? (snapshot.status === 'loading' ? <p style={styles.notice}>{t('loading')}</p> : null)
           : (
-            <p style={styles.meta} title={formatTurnTimeTitle(t, inFlightSince === undefined ? { at: chat.lastActive } : { startedAt: inFlightSince }, now)} data-meta>
-              {inFlightSince === undefined
-                ? [...(backend === undefined ? [] : [backend]), t('turns', { count: turns }), formatTurnTime(t, { at: chat.lastActive }, now), cwdName(chat.cwd)].join(' · ')
-                : <>{backend === undefined ? null : `${backend} · `}<LiveElapsed startedAt={inFlightSince} now={now} t={t} label="inFlightFor" />{` · ${cwdName(chat.cwd)}`}</>}
-            </p>
+            <>
+              <p style={styles.meta} title={formatTurnTimeTitle(t, inFlightSince === undefined ? { at: chat.lastActive } : { startedAt: inFlightSince }, now)} data-meta>
+                {inFlightSince === undefined
+                  ? [...(backend === undefined ? [] : [backend]), t('turns', { count: turns }), formatTurnTime(t, { at: chat.lastActive }, now), cwdName(chat.cwd)].join(' · ')
+                  : <>{backend === undefined ? null : `${backend} · `}<LiveElapsed startedAt={inFlightSince} now={now} t={t} label="inFlightFor" />{` · ${cwdName(chat.cwd)}`}</>}
+              </p>
+              {!readOnly && settings !== undefined ? (
+                <ChatSettings key={chat.connectionId ?? 'released'} chat={chat} actions={settings} t={t} />
+              ) : null}
+            </>
           )}
       </header>
       <div style={styles.bodyWrap}>
@@ -709,7 +717,7 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
  * @param props - the data-source factory, commands, the tab-info hook, and copy.
  * @returns the detail body.
  */
-export function ChatDetail({ useTabInfo, features, sourceFor, close, purge, followTurn, t }: ChatDetailProps): ReactNode {
+export function ChatDetail({ useTabInfo, features, sourceFor, settings, close, purge, followTurn, t }: ChatDetailProps): ReactNode {
   const { tab } = useTabInfo()
   const chatId = parseChatAddress(tab.contentId)
   if (chatId === undefined) {
@@ -717,7 +725,7 @@ export function ChatDetail({ useTabInfo, features, sourceFor, close, purge, foll
   }
   const tabVisible = tab.visible !== false
   return <PanelFeatureGate source={features} t={t}>{() =>
-    <ChatDetailBody key={chatId} chatId={chatId} source={sourceFor(chatId)} tabSignal={tab.signal} tabVisible={tabVisible} follow={tabVisible ? followTurn : undefined} close={close} purge={purge}
+    <ChatDetailBody key={chatId} chatId={chatId} source={sourceFor(chatId)} tabSignal={tab.signal} tabVisible={tabVisible} follow={tabVisible ? followTurn : undefined} settings={settings} close={close} purge={purge}
       closeTab={() => { tab.actions.close() }} t={t} />
   }</PanelFeatureGate>
 }

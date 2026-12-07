@@ -87,6 +87,7 @@ function SettingsForm({ chat, actions, t }: Props) {
 export function ChatSettings(props: Props) {
   const [expanded, setExpanded] = useState(false)
   const toggle = useCallback(() => { setExpanded(open => !open) }, [])
+  const summary = [props.chat.currentModel, props.chat.currentEffort].filter(Boolean).join(' · ')
   return (
     <div style={styles.wrap} data-chat-settings="" onClick={event => event.stopPropagation()}>
       <DisclosureRow
@@ -95,6 +96,8 @@ export function ChatSettings(props: Props) {
         open={expanded}
         expandable
         expandOnRowClick
+        keepContentWhenOpen
+        collapsedContent={summary !== '' ? <>{' · '}<span>{summary}</span></> : undefined}
         onToggle={toggle}
       >
         <SettingsForm {...props} />

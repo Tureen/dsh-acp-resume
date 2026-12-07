@@ -16,9 +16,6 @@ import type { PlanEntryPriority, PlanEntryStatus, TurnPlan, TurnUsage } from '..
 import { DetailMarkdown } from './detail-markdown.tsx'
 import type { PanelTranslate } from './locales.ts'
 import {
-  CARD_BORDER,
-  CARD_RADIUS,
-  CARD_SURFACE,
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
   StateDot,
@@ -78,14 +75,15 @@ function formatRawCount(value: number): string {
 }
 
 const styles = {
+  // Lightweight de-boxed plan strip (1.3.0): subtle left hairline instead of a heavy bordered card.
   planCard: {
     display: 'flex',
     flexDirection: 'column',
-    gap: 6,
-    padding: '8px 10px',
-    borderRadius: CARD_RADIUS,
-    border: CARD_BORDER,
-    background: CARD_SURFACE,
+    gap: 4,
+    padding: '4px 0 4px 10px',
+    border: 'none',
+    borderLeft: '2px solid var(--dsw-alias-border-l2)',
+    background: 'transparent',
   },
   planHeader: {
     display: 'flex',
@@ -96,8 +94,8 @@ const styles = {
   planTitle: {
     margin: 0,
     fontSize: 12,
-    fontWeight: 600,
-    color: 'var(--dsw-alias-label-secondary)',
+    fontWeight: 500,
+    color: 'var(--dsw-alias-label-tertiary)',
   },
   planCount: {
     fontSize: 11,
@@ -110,7 +108,7 @@ const styles = {
     padding: 0,
     display: 'flex',
     flexDirection: 'column',
-    gap: 4,
+    gap: 3,
   },
   planRow: {
     display: 'flex',
@@ -118,7 +116,7 @@ const styles = {
     gap: 6,
     fontSize: 12,
     lineHeight: 1.45,
-    color: 'var(--dsw-alias-label-primary)',
+    color: 'var(--dsw-alias-label-secondary)',
   },
   dotWrap: {
     display: 'inline-flex',
@@ -141,34 +139,38 @@ const styles = {
   planMarkdown: {
     fontSize: 12,
     minWidth: 0,
-    color: 'var(--dsw-alias-label-primary)',
+    color: 'var(--dsw-alias-label-secondary)',
   },
   planFile: {
     fontSize: 12,
-    color: 'var(--dsw-alias-label-secondary)',
+    color: 'var(--dsw-alias-label-tertiary)',
     wordBreak: 'break-all',
   },
+  // Aligned with DSH TurnUsagePanel (1.3.0): borderless transparent quiet tail row.
   usageRow: {
     display: 'inline-flex',
     alignItems: 'center',
-    flexWrap: 'wrap',
+    flexWrap: 'nowrap',
     gap: 6,
-    padding: '3px 8px',
-    borderRadius: 6,
-    border: CARD_BORDER,
-    background: CARD_SURFACE,
-    fontSize: 11,
+    maxWidth: '100%',
+    padding: '2px 0',
+    border: 'none',
+    background: 'transparent',
+    fontSize: 12,
     lineHeight: 1.4,
-    color: 'var(--dsw-alias-label-secondary)',
+    color: 'var(--dsw-alias-label-tertiary)',
     fontVariantNumeric: 'tabular-nums',
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
   },
   usageLabel: {
-    fontWeight: 600,
-    color: 'var(--dsw-alias-label-secondary)',
+    fontWeight: 500,
+    color: 'var(--dsw-alias-label-tertiary)',
+    flex: 'none',
   },
   usageTrack: {
-    width: 48,
-    height: 4,
+    width: 40,
+    height: 3,
     borderRadius: 2,
     overflow: 'hidden',
     background: 'var(--dsw-alias-border-l2)',
@@ -184,45 +186,49 @@ const styles = {
   },
   usageMeta: {
     color: 'var(--dsw-alias-label-tertiary)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
   },
+  // Aligned with DSH MessageItem.module.css `.compactionRow` (1.3.0): 24px single row + 22px indented body.
   compactionWrap: {
     display: 'flex',
     flexDirection: 'column',
-    gap: 6,
-    margin: '4px 0',
-  },
-  compactionDividerRow: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 8,
-  },
-  compactionRule: {
-    flex: '1 1 auto',
-    height: 1,
-    background: 'var(--dsw-alias-border-l2)',
+    padding: '2px 0',
   },
   compactionToggle: {
+    display: 'flex',
+    alignItems: 'center',
+    width: '100%',
+    minWidth: 0,
+    height: 'calc(24px + var(--dsh-content-font-delta, 0px))',
+    padding: 0,
+    border: 'none',
+    background: 'transparent',
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+    lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))',
+    textAlign: 'left',
+    cursor: 'pointer',
+  },
+  compactionLeading: {
+    flex: 'none',
     display: 'inline-flex',
     alignItems: 'center',
-    gap: 4,
-    padding: '2px 8px',
-    borderRadius: 999,
-    border: CARD_BORDER,
-    background: CARD_SURFACE,
-    color: 'var(--dsw-alias-label-secondary)',
-    fontSize: 11,
-    lineHeight: 1.4,
-    cursor: 'pointer',
+    justifyContent: 'center',
+    width: 'calc(16px + var(--dsh-content-font-delta, 0px))',
+    height: 'calc(16px + var(--dsh-content-font-delta, 0px))',
+    marginRight: 6,
+    color: 'inherit',
+  },
+  compactionTitle: {
     flex: 'none',
+    color: 'inherit',
   },
   compactionBody: {
-    padding: '8px 10px',
-    borderRadius: CARD_RADIUS,
-    border: CARD_BORDER,
-    background: CARD_SURFACE,
-    fontSize: 12,
+    padding: '4px 0 4px calc(22px + var(--dsh-content-font-delta, 0px))',
+    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
     lineHeight: 1.5,
-    color: 'var(--dsw-alias-label-secondary)',
+    color: 'var(--dsw-alias-label-tertiary)',
     whiteSpace: 'pre-wrap',
     wordBreak: 'break-word',
   },
@@ -358,19 +364,18 @@ export function CompactionDivider({ summary, status, error, defaultOpen = false,
 
   return (
     <div data-turn-compaction="" data-open={open ? '' : undefined} data-status={status} style={styles.compactionWrap}>
-      <div style={styles.compactionDividerRow}>
-        <span style={styles.compactionRule} aria-hidden="true" />
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen(prev => !prev)}
-          style={styles.compactionToggle}
-        >
-          <span>{label}</span>
-          {open ? <IconChevronUpOutlineRegular /> : <IconChevronDownOutlineRegular />}
-        </button>
-        <span style={styles.compactionRule} aria-hidden="true" />
-      </div>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-label={label}
+        onClick={() => setOpen(prev => !prev)}
+        style={styles.compactionToggle}
+      >
+        <span style={styles.compactionLeading} aria-hidden="true">
+          {open ? <IconChevronUpOutlineRegular size={14} /> : <IconChevronDownOutlineRegular size={14} />}
+        </span>
+        <span style={styles.compactionTitle}>{label}</span>
+      </button>
       {open ? (
         <div data-turn-compaction-body="" style={styles.compactionBody}>
           {error !== undefined && error !== '' ? <p style={styles.compactionError}>{error}</p> : null}

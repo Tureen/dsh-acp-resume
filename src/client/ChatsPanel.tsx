@@ -57,8 +57,7 @@ import {
 import { formatHybridTime, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 import type { BackendStatus } from '../backend-status.ts'
 import { partitionOwnerChats } from '../team-view.ts'
-import { ChatSettings } from './ChatSettings.tsx'
-import { TeamSection } from './TeamSection.tsx'
+import { TeamRoleCard, TeamSection } from './TeamSection.tsx'
 import { panelActionError } from './chats-source.ts'
 import { PanelFeatureGate } from './PanelFeatureGate.tsx'
 import type { PanelFeatures } from '../panel-features.ts'
@@ -271,10 +270,11 @@ function messageExcerpt(message: string): string {
 }
 
 interface ChatCardProps {
-  readonly settings?: ChatsPanelInjected['settings']
   readonly chat: PanelChat
   readonly now: number
   readonly pending: boolean
+  /** Show the role name badge on released team chats grouped into bottom "Released" (1.3.0). */
+  readonly showRoleBadge?: boolean
   readonly onRelease: (chat: PanelChat) => void
   readonly onDelete: (chat: PanelChat) => void
   /** Delete the local record together with the remote session (D54); offered only when the backend declared `session/delete`. */
@@ -589,65 +589,164 @@ const RUN_RAIL: Readonly<Record<'completed' | 'failed' | 'aborted' | 'interrupte
   completed: 'none', failed: 'error', aborted: 'warn', interrupted: 'warn',
 }
 
-/**
- * The panel's workflow block (D29 / D47): heading with the running count,
- * running rows first (blue rail, spinner, `template · step`, live time), then
- * up to five finished rows (outcome rail & dot, template, hybrid time +
- * settled duration, expand chevron). Nothing renders when the session has no
- * workflow.
- */
-function WorkflowsSection({ source, onOpenChat, animationsOn, t }: { readonly source: Observable<WorkflowsSnapshot>; readonly onOpenChat: (chatId: string) => void; readonly animationsOn: boolean; readonly t: PanelTranslate }): ReactNode {
-  const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot)
-  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set())
-  // One observer for the block: its run spinners and member dots pause together (D55).
-  const [sectionRef, inView] = useInView<HTMLElement>()
-  if (snapshot.running.length === 0 && snapshot.recent.length === 0) return null
-  const now = snapshot.fetchedAt ?? 0
-  const toggle = (runId: string): void => {
-    setOpen((current) => {
-      const next = new Set(current)
-      if (next.has(runId)) next.delete(runId)
-      else next.add(runId)
-      return next
-    })
-  }
-  const row = (runId: string, template: string, dot: ChatDotState, rail: RailState, body: ReactNode, title: string | undefined, steps: readonly PanelWorkflowStep[], running: boolean): ReactNode => {
-    const expanded = open.has(runId)
-    return (
-      <li key={runId} style={styles.cardItem} data-workflow={runId}>
-        <PanelCard rail={rail} style={styles.wfRow}>
-          <button type="button" style={styles.wfHead} aria-expanded={expanded} title={title}
-            aria-label={t(expanded ? 'workflowCollapse' : 'workflowExpand', { template })} onClick={() => { toggle(runId) }}>
-            <ChatStateDot state={dot} still />
-            {body}
-            <span style={styles.wfChevron} aria-hidden="true">
-              {expanded ? <IconChevronUpOutlineRegular size={12} /> : <IconChevronDownOutlineRegular size={12} />}
-            </span>
-          </button>
-          {expanded ? <WorkflowSteps steps={steps} running={running} onOpenChat={onOpenChat} t={t} /> : null}
-        </PanelCard>
-      </li>
-    )
-  }
+/** One expandable workflow row (running or finished), shared by the pinned running zone and collapsed recent workflows group (1.3.0). */
+function WorkflowRunRow({
+  runId,
+  template,
+  dot,
+  rail,
+  body,
+  title,
+  steps,
+  running,
+  expanded,
+  onToggle,
+  onOpenChat,
+  t,
+}: {
+  readonly runId: string
+  readonly template: string
+  readonly dot: ChatDotState
+  readonly rail: RailState
+  readonly body: ReactNode
+  readonly title: string | undefined
+  readonly steps: readonly PanelWorkflowStep[]
+  readonly running: boolean
+  readonly expanded: boolean
+  readonly onToggle: (runId: string) => void
+  readonly onOpenChat: (chatId: string) => void
+  readonly t: PanelTranslate
+}): ReactNode {
   return (
-    <section ref={sectionRef} style={styles.wfSection} data-workflows data-section="workflows" data-detail-offscreen={animationsOn && inView ? undefined : ''}>
-      <SectionHeading title={snapshot.running.length === 0 ? t('workflowsHeading') : t('workflowsRunning', { count: snapshot.running.length })} />
-      <ul style={styles.list}>
-        {snapshot.running.map(run => row(run.runId, run.template, 'ongoing', 'running', (
-          <>
-            <span style={styles.name}>{run.currentStep === undefined ? run.template : `${run.template} · ${run.currentStep}`}</span>
-            <LiveElapsed startedAt={run.startedAt} now={now} t={t} />
-          </>
-        ), undefined, run.steps, true))}
-        {snapshot.recent.map(run => row(run.runId, run.template, RUN_DOT[run.status], RUN_RAIL[run.status], (
-          <>
-            <span style={styles.name}>{run.template}</span>
-            <span style={styles.elapsed} data-workflow-time="" title={formatTurnTimeTitle(t, { startedAt: run.startedAt, endedAt: run.endedAt }, now)}>
-              {formatTurnTime(t, { startedAt: run.startedAt, endedAt: run.endedAt }, now)}
-            </span>
-          </>
-        ), run.error === undefined ? t(RUN_STATUS_COPY[run.status]) : `${t(RUN_STATUS_COPY[run.status])}: ${run.error}`, run.steps, false))}
-      </ul>
+    <li style={styles.cardItem} data-workflow={runId}>
+      <PanelCard rail={rail} style={styles.wfRow}>
+        <button type="button" style={styles.wfHead} aria-expanded={expanded} title={title}
+          aria-label={t(expanded ? 'workflowCollapse' : 'workflowExpand', { template })} onClick={() => { onToggle(runId) }}>
+          <ChatStateDot state={dot} still />
+          {body}
+          <span style={styles.wfChevron} aria-hidden="true">
+            {expanded ? <IconChevronUpOutlineRegular size={12} /> : <IconChevronDownOutlineRegular size={12} />}
+          </span>
+        </button>
+        {expanded ? <WorkflowSteps steps={steps} running={running} onOpenChat={onOpenChat} t={t} /> : null}
+      </PanelCard>
+    </li>
+  )
+}
+
+/** Running workflow rows rendered inside the top priority zone (1.3.0), with D55 offscreen animation pause. */
+function RunningWorkflowsList({
+  runs,
+  now,
+  open,
+  onToggle,
+  onOpenChat,
+  animationsOn,
+  t,
+}: {
+  readonly runs: WorkflowsSnapshot['running']
+  readonly now: number
+  readonly open: ReadonlySet<string>
+  readonly onToggle: (runId: string) => void
+  readonly onOpenChat: (chatId: string) => void
+  readonly animationsOn: boolean
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [listRef, inView] = useInView<HTMLUListElement>()
+  if (runs.length === 0) return null
+  return (
+    <ul ref={listRef} style={styles.list} data-workflows="" data-workflows-running="" data-detail-offscreen={animationsOn && inView ? undefined : ''}>
+      {runs.map(run => (
+        <WorkflowRunRow
+          key={run.runId}
+          runId={run.runId}
+          template={run.template}
+          dot="ongoing"
+          rail="running"
+          body={(
+            <>
+              <span style={styles.name}>{run.currentStep === undefined ? run.template : `${run.template} · ${run.currentStep}`}</span>
+              <LiveElapsed startedAt={run.startedAt} now={now} t={t} />
+            </>
+          )}
+          title={undefined}
+          steps={run.steps}
+          running={true}
+          expanded={open.has(run.runId)}
+          onToggle={onToggle}
+          onOpenChat={onOpenChat}
+          t={t}
+        />
+      ))}
+    </ul>
+  )
+}
+
+/**
+ * Finished workflow runs folded into one DisclosureRow by default (`近期工作流 (N)`, 1.3.0)
+ * so days-old runs never push running or active chats out of view.
+ */
+function RecentWorkflowsSection({
+  runs,
+  now,
+  open,
+  onToggleRun,
+  onOpenChat,
+  animationsOn,
+  t,
+}: {
+  readonly runs: WorkflowsSnapshot['recent']
+  readonly now: number
+  readonly open: ReadonlySet<string>
+  readonly onToggleRun: (runId: string) => void
+  readonly onOpenChat: (chatId: string) => void
+  readonly animationsOn: boolean
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [groupOpen, setGroupOpen] = useState(false)
+  const toggleGroup = useCallback(() => { setGroupOpen(v => !v) }, [])
+  const [sectionRef, inView] = useInView<HTMLElement>()
+  if (runs.length === 0) return null
+  return (
+    <section ref={sectionRef} style={styles.wfSection} data-workflows="" data-section="workflows" data-detail-offscreen={animationsOn && inView ? undefined : ''}>
+      <DisclosureRow
+        icon={<IconChevronDownOutlineRegular size={12} />}
+        title={t('recentWorkflowsGroup', { count: runs.length })}
+        open={groupOpen}
+        expandable
+        expandOnRowClick
+        keepContentWhenOpen
+        onToggle={toggleGroup}
+      >
+        {groupOpen ? (
+          <ul style={styles.list}>
+            {runs.map(run => (
+              <WorkflowRunRow
+                key={run.runId}
+                runId={run.runId}
+                template={run.template}
+                dot={RUN_DOT[run.status]}
+                rail={RUN_RAIL[run.status]}
+                body={(
+                  <>
+                    <span style={styles.name}>{run.template}</span>
+                    <span style={styles.elapsed} data-workflow-time="" title={formatTurnTimeTitle(t, { startedAt: run.startedAt, endedAt: run.endedAt }, now)}>
+                      {formatTurnTime(t, { startedAt: run.startedAt, endedAt: run.endedAt }, now)}
+                    </span>
+                  </>
+                )}
+                title={run.error === undefined ? t(RUN_STATUS_COPY[run.status]) : `${t(RUN_STATUS_COPY[run.status])}: ${run.error}`}
+                steps={run.steps}
+                running={false}
+                expanded={open.has(run.runId)}
+                onToggle={onToggleRun}
+                onOpenChat={onOpenChat}
+                t={t}
+              />
+            ))}
+          </ul>
+        ) : null}
+      </DisclosureRow>
     </section>
   )
 }
@@ -681,22 +780,23 @@ function chatRail(chat: Pick<PanelChat, 'inFlight' | 'attention'>): RailState {
 }
 
 /**
- * One chat card (D47 three-layer layout): PanelCard with optional left status
- * rail, main row (state dot, full-width name, multi-backend tag, live or hybrid
- * time, `⋯` Menu for release/delete), compact secondary row (model/effort +
- * cleaned preview), and optional collapsible ChatSettings.
+ * Slim 2-line chat card (1.3.0): line 1 = static state dot, name, optional role
+ * badge (for released team roles in the bottom Released group), multi-backend
+ * tag, live elapsed or hybrid time, `⋯` menu; line 2 = single-line preview.
+ * Per-chat settings live in ChatDetail rather than on every list card.
  */
-function ChatCard({ chat, settings, now, pending, onRelease, onDelete, onDeleteRemote, onOpen, animationsOn, t }: ChatCardProps): ReactNode {
+function ChatCard({ chat, now, pending, showRoleBadge = false, onRelease, onDelete, onDeleteRemote, onOpen, animationsOn, t }: ChatCardProps): ReactNode {
   const [menuOpen, setMenuOpen] = useState(false)
   const [cardRef, inView] = useInView<HTMLLIElement>()
   const short = shortChatId(chat.chatId)
-  const name = chat.label ?? chat.title ?? short
-  const modelText = [chat.currentModel, chat.currentEffort].filter(Boolean).join(' · ')
+  const name = chat.role ?? chat.label ?? chat.title ?? short
   const previewSource = chat.inFlight !== undefined
     ? chat.inFlight.message
-    : chat.label !== undefined && chat.title !== undefined
-      ? chat.title
-      : undefined
+    : chat.latestTurn?.output !== undefined && chat.latestTurn.output !== ''
+      ? chat.latestTurn.output
+      : (chat.label !== undefined || chat.role !== undefined) && chat.title !== undefined
+        ? chat.title
+        : undefined
   const previewText = previewSource === undefined ? '' : cleanPreview(previewSource, { maxLines: 1, maxChars: 120 })
   const menuItems: MenuEntry[] = [
     { id: 'release', label: t(chat.inFlight !== undefined ? 'stopTurn' : 'releaseProcess'), disabled: pending || !chat.active },
@@ -715,6 +815,9 @@ function ChatCard({ chat, settings, now, pending, onRelease, onDelete, onDeleteR
           <button type="button" style={styles.nameButton} aria-label={t('viewDetail', { chatId: short })}>
             <span style={styles.name} data-name>{name}</span>
           </button>
+          {showRoleBadge && chat.role !== undefined && chat.role !== '' ? (
+            <Tag tone="neutral"><span data-role-badge={chat.role}>{chat.role}</span></Tag>
+          ) : null}
           {(chat.backendCount ?? 1) > 1 && chat.backend !== undefined ? <Tag tone="neutral">{t('backendBadge', { name: chat.backendDisplay ?? chat.backend })}</Tag> : null}
           {chat.inFlight !== undefined
             ? <LiveElapsed startedAt={chat.inFlight.startedAt} now={now} t={t} />
@@ -746,16 +849,29 @@ function ChatCard({ chat, settings, now, pending, onRelease, onDelete, onDeleteR
           </div>
         </div>
         {previewText !== '' ? <div style={styles.cardPreview} data-preview="">{previewText}</div> : null}
-        {modelText !== '' || chat.turnCount !== undefined ? (
-          <div style={styles.cardMeta}>
-            {modelText !== '' ? <span data-model="">{modelText}</span> : null}
-            {chat.turnCount !== undefined ? <span data-turns="">{t('turns', { count: chat.turnCount })}</span> : null}
-          </div>
-        ) : null}
-        {settings && <ChatSettings key={chat.connectionId ?? 'released'} chat={chat} actions={settings} t={t} />}
       </PanelCard>
     </li>
   )
+}
+
+/** Recent unhandled error window (24h): a released chat whose latest turn errored within this window stays pinned at the top (1.3.0). */
+const RECENT_ERROR_MS = DAY
+
+/** Whether a chat belongs in the top priority zone (1.3.0): running now, active with error, or recently errored. */
+function isPinnedChat(chat: PanelChat, now: number): boolean {
+  if (chat.inFlight !== undefined) return true
+  if (chat.active && (chat.attention === 'error' || chat.latestTurn?.stopReason === 'error')) return true
+  if (chat.latestTurn?.stopReason === 'error' && (now === 0 || now - chat.latestTurn.at <= RECENT_ERROR_MS)) return true
+  return false
+}
+
+function comparePinnedChats(a: PanelChat, b: PanelChat): number {
+  const aRunning = a.inFlight !== undefined
+  const bRunning = b.inFlight !== undefined
+  if (aRunning && bRunning) return (b.inFlight?.startedAt ?? 0) - (a.inFlight?.startedAt ?? 0)
+  if (aRunning) return -1
+  if (bRunning) return 1
+  return (b.latestTurn?.at ?? b.lastActive) - (a.latestTurn?.at ?? a.lastActive)
 }
 
 /**
@@ -769,7 +885,7 @@ export function ChatsPanel(props: ChatsPanelProps): ReactNode {
   </PanelFeatureGate>
 }
 
-function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, openSettingsLink, backendStatus, workflowsFor, config, refresh, close, purge, selectTeam, restoreDispatcher, t }:
+function ChatsPanelView({ useChats, useTabInfo, currentSessionId, openSettingsLink, backendStatus, workflowsFor, config, refresh, close, purge, selectTeam, restoreDispatcher, t }:
   ChatsPanelProps & { config?: PanelFeatures }): ReactNode {
   const [switchingTeam, setSwitchingTeam] = useState(false)
   const [restoringPreset, setRestoringPreset] = useState(false)
@@ -778,6 +894,15 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, open
   const snapshot = useChats(s => s)
   const backendStore = backendStatus ?? NO_BACKEND_STATUS
   const backendView = useSyncExternalStore(backendStore.subscribe, backendStore.getSnapshot)
+  const [openWorkflows, setOpenWorkflows] = useState<ReadonlySet<string>>(() => new Set())
+  const toggleWorkflow = useCallback((runId: string) => {
+    setOpenWorkflows((current) => {
+      const next = new Set(current)
+      if (next.has(runId)) next.delete(runId)
+      else next.add(runId)
+      return next
+    })
+  }, [])
   const { tab } = useTabInfo()
   const tabVisible = tab.visible !== false
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set())
@@ -807,12 +932,31 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, open
   }
 
   const now = snapshot.fetchedAt ?? 0
-  // The session-scoped seat gives the viewer identity. A missing identity has
-  // no discoverable owner set, so it deliberately shows no profile-global rows.
-  // Role-bound chats go exclusively to TeamSection; standalone chats split into
-  // active and released lists so no chatId appears twice (D20 / D47).
-  const { visible, team: teamChats, activeStandalone: activeChats, releasedStandalone: releasedChats } = partitionOwnerChats(snapshot.chats, currentSessionId)
+  // Partition strictly by owner (D20), then prioritize live/error work at the top and unify
+  // all released chats (standalone + released team roles) in the bottom folded group (1.3.0).
+  const { visible, team: teamChats, activeStandalone, releasedStandalone } = partitionOwnerChats(snapshot.chats, currentSessionId)
+  const workflowsStore = (snapshot.status !== 'loading' && visible.length > 0 ? workflowsFor?.(config?.workflowEnabled ?? true) : undefined) ?? NO_WORKFLOWS
+  const workflowsSnapshot = useSyncExternalStore(workflowsStore.subscribe, workflowsStore.getSnapshot)
+  const wfNow = workflowsSnapshot.fetchedAt ?? now
+  const pinnedChats = visible.filter(c => isPinnedChat(c, now)).sort(comparePinnedChats)
+  const pinnedIds = new Set(pinnedChats.map(c => c.chatId))
+  const activeTeamId = snapshot.teamState?.activeTeam
+  const pinnedRoles = new Set(
+    pinnedChats
+      .filter(c => snapshot.teamState === undefined || (c.team ?? 'default') === activeTeamId)
+      .map(c => c.role?.trim())
+      .filter((r): r is string => r !== undefined && r !== ''),
+  )
+  const activeTeamChats = teamChats.filter(c => c.active && !pinnedIds.has(c.chatId))
+  const activeChats = activeStandalone.filter(c => !pinnedIds.has(c.chatId))
+  const releasedTeamChats = teamChats.filter(c => !c.active && !pinnedIds.has(c.chatId))
+  const releasedChats = [...releasedStandalone, ...releasedTeamChats].sort((a, b) => b.lastActive - a.lastActive)
+  const runningWorkflows = workflowsSnapshot.running
+  const recentWorkflows = workflowsSnapshot.recent
+  const hasPinned = runningWorkflows.length > 0 || pinnedChats.length > 0
+
   const openChat = (target: PanelChat): void => { tab.actions.openResource(chatAddress(target.chatId)) }
+  const openChatById = (chatId: string): void => { tab.actions.openResource(chatAddress(chatId)) }
   const releaseChat = (target: PanelChat): void => {
     // Releasing cancels an in-flight turn: ask first. An idle chat releases at once.
     if (target.inFlight === undefined) run(target.chatId, close)
@@ -820,17 +964,23 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, open
   }
   const deleteChat = (target: PanelChat): void => { setConfirming({ chat: target, kind: 'delete' }) }
   const deleteChatRemote = (target: PanelChat): void => { setConfirming({ chat: target, kind: 'delete-remote' }) }
-  const cards = (chats: readonly PanelChat[]): ReactNode => (
+  const cards = (chats: readonly PanelChat[], showRoleBadge = false): ReactNode => (
     <ul style={styles.list}>
       {chats.map(chat => (
-        <ChatCard key={chat.chatId} settings={settings} chat={chat} now={now} pending={pending.has(chat.chatId)} animationsOn={tabVisible} t={t}
+        <ChatCard key={chat.chatId} chat={chat} now={now} pending={pending.has(chat.chatId)} showRoleBadge={showRoleBadge} animationsOn={tabVisible} t={t}
           onOpen={openChat} onRelease={releaseChat} onDelete={deleteChat} onDeleteRemote={deleteChatRemote} />
       ))}
     </ul>
   )
   const runningCount = visible.filter(c => c.inFlight !== undefined).length
   const liveCount = visible.filter(c => c.active).length
+  const idleCount = liveCount - runningCount
   const releasedCount = visible.length - liveCount
+  const statParts = [
+    ...(runningCount > 0 ? [t('statRunning', { count: runningCount })] : []),
+    ...(idleCount > 0 ? [t('statIdle', { count: idleCount })] : []),
+    ...(releasedCount > 0 ? [t('statReleased', { count: releasedCount })] : []),
+  ]
   const foldable = activeChats.length > ACTIVE_FOLD_ABOVE
   const shownActive = activeOpen || !foldable ? activeChats : activeChats.slice(0, ACTIVE_FOLD_SHOWN)
   const confirmingShort = confirming === undefined ? '' : shortChatId(confirming.chat.chatId)
@@ -865,27 +1015,76 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, open
   }, [restoreDispatcher, restoringPreset, t])
 
   const presetFallback = snapshot.presetFallback?.fallenBack === true ? snapshot.presetFallback : undefined
+  const teams = snapshot.teamState?.teams
+  const resolveTeamName = (teamId: string | undefined): string => {
+    const id = teamId ?? 'default'
+    const matched = teams?.find(opt => opt.id === id)
+    if (matched?.label !== undefined && matched.label !== '') return matched.label
+    return id === 'default' ? t('teamDefaultName') : id
+  }
 
   const rolesEnabled = config?.rolesEnabled !== false && currentSessionId !== undefined
   const teamSection = (
     <TeamSection
-      chats={teamChats}
+      chats={activeTeamChats}
       definedRoles={snapshot.teamRoles}
       teamState={snapshot.teamState}
       switchingTeam={switchingTeam}
       onSelectTeam={handleSelectTeam}
       rolesEnabled={rolesEnabled}
-      settings={settings}
+      pinnedRoles={pinnedRoles}
+      hasAnyTeamChats={teamChats.length > 0}
+      collapseUnprovisioned={hasPinned}
       now={now}
       pending={pending}
       onOpen={openChat}
       onRelease={releaseChat}
       onDelete={deleteChat}
       onDeleteRemote={deleteChatRemote}
-      standaloneChats={[...activeChats, ...releasedChats]}
+      standaloneChats={[...activeStandalone, ...releasedStandalone]}
       animationsOn={tabVisible}
       t={t}
     />
+  )
+  const pinnedSection = !hasPinned ? null : (
+    <section style={styles.section} data-section="running-pinned">
+      <SectionHeading title={t('pinnedRunningHeading')} aside={t('chatCountShort', { count: runningWorkflows.length + pinnedChats.length })} />
+      <RunningWorkflowsList runs={runningWorkflows} now={wfNow} open={openWorkflows} onToggle={toggleWorkflow} onOpenChat={openChatById} animationsOn={tabVisible} t={t} />
+      {pinnedChats.length > 0 ? (
+        <ul style={styles.list}>
+          {pinnedChats.map(chat => (
+            chat.role !== undefined && chat.role !== '' ? (
+              <TeamRoleCard
+                key={chat.chatId}
+                chat={chat}
+                teamName={resolveTeamName(chat.team)}
+                now={now}
+                pending={pending.has(chat.chatId)}
+                onOpen={openChat}
+                onRelease={releaseChat}
+                onDelete={deleteChat}
+                onDeleteRemote={deleteChatRemote}
+                animationsOn={tabVisible}
+                t={t}
+              />
+            ) : (
+              <ChatCard
+                key={chat.chatId}
+                chat={chat}
+                now={now}
+                pending={pending.has(chat.chatId)}
+                animationsOn={tabVisible}
+                t={t}
+                onOpen={openChat}
+                onRelease={releaseChat}
+                onDelete={deleteChat}
+                onDeleteRemote={deleteChatRemote}
+              />
+            )
+          ))}
+        </ul>
+      ) : null}
+    </section>
   )
   const backendSection = backendStatus === undefined || backendView === undefined
     ? <UsageLines usage={snapshot.usage} now={now} t={t} />
@@ -902,13 +1101,10 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, open
               aria-label={t('refresh')} title={t('refresh')} onClick={() => { refresh() }} />
           </div>
         </div>
-        {snapshot.status !== 'loading' && visible.length > 0 ? (
-          <>
-            <p style={styles.countNote} data-count="mine">{t('countMine', { count: visible.length, total: snapshot.chats.length })}</p>
-            <p style={styles.countNote} data-count="states">
-              {t('statsLine', { running: runningCount, idle: liveCount - runningCount, released: releasedCount })}
-            </p>
-          </>
+        {snapshot.status !== 'loading' && statParts.length > 0 ? (
+          <p style={styles.countNote} data-count="states" title={t('countMine', { count: visible.length, total: snapshot.chats.length })}>
+            {statParts.join(' · ')}
+          </p>
         ) : null}
       </div>
       {presetFallback === undefined ? null : (
@@ -955,7 +1151,9 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, open
         : visible.length === 0
           ? (
             <>
+              {pinnedSection}
               {teamSection}
+              <RecentWorkflowsSection runs={recentWorkflows} now={wfNow} open={openWorkflows} onToggleRun={toggleWorkflow} onOpenChat={openChatById} animationsOn={tabVisible} t={t} />
               {backendSection}
               <div style={styles.empty} data-empty="session">
                 <p style={styles.heading}>{snapshot.chats.length === 0 ? t('emptyTitle') : t('countMine', { count: 0, total: snapshot.chats.length })}</p>
@@ -968,8 +1166,8 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, open
           )
           : (
             <>
+              {pinnedSection}
               {teamSection}
-              <WorkflowsSection source={workflowsFor?.(config?.workflowEnabled ?? true) ?? NO_WORKFLOWS} onOpenChat={(chatId) => { tab.actions.openResource(chatAddress(chatId)) }} animationsOn={tabVisible} t={t} />
               {activeChats.length === 0 ? null : (
                 <section style={styles.section} data-section="active-chats">
                   <SectionHeading title={t(teamChats.length > 0 ? 'otherActiveChatsHeading' : 'activeChatsHeading')} aside={t('chatCountShort', { count: activeChats.length })} />
@@ -982,6 +1180,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, open
                   )}
                 </section>
               )}
+              <RecentWorkflowsSection runs={recentWorkflows} now={wfNow} open={openWorkflows} onToggleRun={toggleWorkflow} onOpenChat={openChatById} animationsOn={tabVisible} t={t} />
               {backendSection}
               {releasedChats.length === 0 ? null : (
                 <section style={styles.section} data-section="released-chats">
@@ -995,7 +1194,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, settings, open
                     onToggle={toggleReleased}
                     collapsedContent={<>{' · '}{releasedOpen ? t('collapse') : t('expand')}</>}
                   >
-                    {cards(releasedChats)}
+                    {releasedOpen ? cards(releasedChats, true) : null}
                   </DisclosureRow>
                 </section>
               )}

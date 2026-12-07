@@ -691,29 +691,41 @@ describe('ChatsPanel', () => {
       ],
     }
 
-    it('renders nothing for a session without workflows, and lists running then recent rows with the documented dots', () => {
+    it('renders nothing for a session without workflows, pins running workflows at top, and folds recent workflows by default (1.3.0)', () => {
       const { container, rerender } = render(<ChatsPanel {...props(ready([chat()]), { workflowsFor: () => staticWorkflows({ status: 'ready', running: [], recent: [] }) })} />)
       expect(container.querySelector('[data-workflows]')).toBeNull()
       rerender(<ChatsPanel {...props(ready([chat()]), { workflowsFor: () => staticWorkflows(snapshot) })} />)
-      const section = container.querySelector('[data-workflows]') as HTMLElement
-      expect(within(section).getByRole('heading', { level: 3 }).textContent).toBe('工作流 · 1 进行中')
-      const rows = [...section.querySelectorAll('[data-workflow]')] as HTMLElement[]
-      expect(rows.map(r => r.getAttribute('data-workflow'))).toEqual(['run-live', 'run-ok', 'run-bad', 'run-cut'])
-      expect(rows.map(r => r.querySelector('[data-dot]')?.getAttribute('data-dot'))).toEqual(['ongoing', 'done', 'error', 'warning'])
-      expect(rows.map(r => r.querySelector('[data-panel-card]')?.getAttribute('data-state'))).toEqual(['running', 'none', 'error', 'warn'])
-      expect(rows.every(r => r.querySelector('[data-icon="chevron-down"]') !== null)).toBe(true)
-      expect(rows[0]?.textContent).toBe('dual_review · independent已运行 3分12秒')
-      expect(rows[1]?.textContent).toBe(`chain${formatTurnTime(t, { startedAt: NOW - 30 * 60_000, endedAt: NOW - 20 * 60_000 }, NOW)}`)
-      expect(rows[1]?.textContent).toContain('10分0秒')
-      expect((rows[2]?.querySelector('button') as HTMLElement).getAttribute('title')).toBe('失败: step independent: every role failed')
-      // The block sits before the active chats (D47 authoritative order: ③ Workflows → ④a Active chats).
-      const order = [...container.querySelectorAll('[data-chat-id], [data-workflows]')].map(el => el.hasAttribute('data-workflows') ? 'workflows' : 'chat')
-      expect(order).toEqual(['workflows', 'chat'])
+      // Running workflow is pinned at the very top inside running-pinned (before active chats).
+      const pinned = container.querySelector('[data-section="running-pinned"]') as HTMLElement
+      const runningRows = [...pinned.querySelectorAll('[data-workflow]')] as HTMLElement[]
+      expect(runningRows.map(r => r.getAttribute('data-workflow'))).toEqual(['run-live'])
+      expect(runningRows[0]?.querySelector('[data-dot]')?.getAttribute('data-dot')).toBe('ongoing')
+      expect(runningRows[0]?.querySelector('[data-panel-card]')?.getAttribute('data-state')).toBe('running')
+      expect(runningRows[0]?.textContent).toBe('dual_review · independent已运行 3分12秒')
+
+      // Finished workflows sit inside the folded "近期工作流 (3)" group until expanded.
+      const recentSection = container.querySelector('[data-section="workflows"]') as HTMLElement
+      expect(recentSection.querySelectorAll('[data-workflow]')).toHaveLength(0)
+      fireEvent.click(within(recentSection).getByRole('button', { name: /近期工作流 \(3\)/ }))
+      const recentRows = [...recentSection.querySelectorAll('[data-workflow]')] as HTMLElement[]
+      expect(recentRows.map(r => r.getAttribute('data-workflow'))).toEqual(['run-ok', 'run-bad', 'run-cut'])
+      expect(recentRows.map(r => r.querySelector('[data-dot]')?.getAttribute('data-dot'))).toEqual(['done', 'error', 'warning'])
+      expect(recentRows.map(r => r.querySelector('[data-panel-card]')?.getAttribute('data-state'))).toEqual(['none', 'error', 'warn'])
+      expect([...runningRows, ...recentRows].every(r => r.querySelector('[data-icon="chevron-down"]') !== null)).toBe(true)
+      expect(recentRows[0]?.textContent).toBe(`chain${formatTurnTime(t, { startedAt: NOW - 30 * 60_000, endedAt: NOW - 20 * 60_000 }, NOW)}`)
+      expect(recentRows[0]?.textContent).toContain('10分0秒')
+      expect((recentRows[1]?.querySelector('button') as HTMLElement).getAttribute('title')).toBe('失败: step independent: every role failed')
+      // Running workflow sits before active chats, recent workflows sit after active chats.
+      const order = [...container.querySelectorAll('[data-chat-id], [data-workflows-running], [data-section="workflows"]')].map(el =>
+        el.hasAttribute('data-workflows-running') ? 'running-wf' : el.getAttribute('data-section') === 'workflows' ? 'recent-wf' : 'chat',
+      )
+      expect(order).toEqual(['running-wf', 'chat', 'recent-wf'])
     })
 
     it('expands a row into steps and members, and a member opens its chat detail tab', () => {
       const info = tabInfo()
       const { container } = render(<ChatsPanel {...props(ready([chat()]), { workflowsFor: () => staticWorkflows(snapshot), useTabInfo: info.hook })} />)
+      fireEvent.click(within(container.querySelector('[data-section="workflows"]') as HTMLElement).getByRole('button', { name: /近期工作流 \(3\)/ }))
       fireEvent.click(within(container.querySelector('[data-workflow="run-ok"]') as HTMLElement).getByRole('button', { name: '展开工作流 chain' }))
       const expanded = container.querySelector('[data-workflow="run-ok"] [data-workflow-steps]') as HTMLElement
       expect(expanded.textContent).toBe('independent审核员A chat-a1b2c3d4审核员B chat-e5f6a7b8done · 交回模型')
@@ -1045,28 +1057,29 @@ describe('ChatsPanel', () => {
     expect(p.refresh).toHaveBeenCalledTimes(1)
   })
 
-  it('orders sections by attention (header → workflows → active-chats → backend → released-chats) and titles standalone chats "活跃会话" (D47 Step 4)', () => {
+  it('orders sections by live priority (header → running-pinned → team → active-chats → workflows → backend → released-chats) and titles standalone chats "活跃会话" (D47 / 1.3.0)', () => {
     const view = { status: 'ready', checking: false, data: backendFixture } as const
     const backendStatus = { getSnapshot: () => view, subscribe: () => () => {}, check: vi.fn(async () => {}) }
     const wfSnapshot: WorkflowsSnapshot = {
       status: 'ready',
       fetchedAt: NOW,
       running: [{ runId: 'r1', template: 'dual_review', startedAt: NOW - 10_000, currentStep: 'review', steps: [] }],
-      recent: [],
+      recent: [{ runId: 'r2', template: 'chain', startedAt: NOW - 30_000, endedAt: NOW - 20_000, status: 'completed', steps: [] }],
     }
     const { container, rerender } = render(<ChatsPanel {...props(ready([
       chat({ chatId: 'chat-active', active: true, inFlight: { chatId: 'chat-active', message: '## Fix `bug` with **care**', startedAt: NOW - 5_000 } }),
+      chat({ chatId: 'chat-idle', active: true }),
       chat({ chatId: 'chat-rel', active: false, attention: 'error' }),
     ]), {
       backendStatus,
       workflowsFor: () => ({ getSnapshot: () => wfSnapshot, subscribe: () => () => {} }),
     })} />)
     const sectionOrder = [...container.querySelectorAll('[data-section]')].map(el => el.getAttribute('data-section'))
-    expect(sectionOrder).toEqual(['header', 'team', 'workflows', 'active-chats', 'backend', 'released-chats'])
+    expect(sectionOrder).toEqual(['header', 'running-pinned', 'team', 'active-chats', 'workflows', 'backend', 'released-chats'])
     // Without team roles, active section heading reads "活跃会话" (zh) / "Active chats" (en).
     const activeSection = container.querySelector('[data-section="active-chats"]') as HTMLElement
     expect(within(activeSection).getByRole('heading', { level: 3 }).textContent).toBe(zh.activeChatsHeading)
-    // PanelCard left rail + cleaned Markdown preview on active chat card.
+    // PanelCard left rail + cleaned Markdown preview on running chat card.
     const activeCard = container.querySelector('[data-chat-id="chat-active"] [data-panel-card]') as HTMLElement
     expect(activeCard.getAttribute('data-state')).toBe('running')
     expect(activeCard.querySelector('[data-preview]')?.textContent).toBe('Fix bug with care')
@@ -1401,7 +1414,7 @@ async function panelConnection(rpc: PanelRpc, remote: RemoteStub = REMOTE_STUB) 
   provideRemote(ctx, remote)
   await ctx.plugin(client)
   const list = (services.bodies[0]!.options.inject as (session: string) => ChatsPanelInjected)(TEST_SESSION)
-  const detail = services.bodies[1]!.options.inject() as ChatDetailInjected
+  const detail = (services.bodies[1]!.options.inject as (session: string) => ChatDetailInjected)(TEST_SESSION)
   const title = services.bodies[2]!.options.inject() as ChatDetailInjected
   return { ctx, list, detail, title }
 }
@@ -1528,6 +1541,7 @@ describe('D35 capability boundaries', () => {
     await act(async () => {})
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
     expect(history).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: /近期工作流 \(1\)/ }))
     fireEvent.click(screen.getByRole('button', { name: '展开工作流 saved' }))
     fireEvent.click(screen.getByRole('button', { name: /打开 A/ }))
     expect(info.openResource).toHaveBeenCalledWith(chatAddress('chat-1'))
@@ -2607,13 +2621,14 @@ describe('snapshot-equal (D21)', () => {
 })
 
 
-describe('D44 per-chat controls', () => {
-  it.each([['zh', zh], ['en', en]] as const)('renders the three reported agy catalogs and refreshes once per selection in %s', async (_, copy) => {
+describe('D44 per-chat controls (in ChatDetail header since 1.3.0)', () => {
+  it.each([['zh', zh], ['en', en]] as const)('renders the three reported agy catalogs in ChatDetail and refreshes once per selection in %s', async (_, copy) => {
     let model = neon
     const read = vi.fn(async () => ({ backend: 'agy', supported: true, canChange: true, ...readSessionChoices({ configOptions: configOptions(model) }) }))
     const change = vi.fn(async (_id: string, field: 'model' | 'effort', value: string) => { if (field === 'model') model = value })
     const settings = { read, change }
-    render(<ChatsPanel {...props(ready([chat()]), { settings, t: translator(copy) })} />)
+    const { injected } = detailProps(fakeSource(detailSnapshot({ chat: chat() })), { settings, t: translator(copy) })
+    render(<ChatDetail {...injected} />)
     expect(read).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: new RegExp(copy.sessionSettings) }))
     const modelInput = await screen.findByRole('combobox', { name: copy.sessionModel })
@@ -2631,13 +2646,14 @@ describe('D44 per-chat controls', () => {
     expect(change).toHaveBeenCalledTimes(2)
   })
 
-  it('renders disabled selectors during a turn and explanations for released and Codex chats', async () => {
+  it('renders disabled selectors during a turn and explanations for released and Codex chats in ChatDetail', async () => {
     const show = async (data: ChatOptions, active: boolean) => {
       const inFlight = data.reason === 'running' ? { chatId: 'a', startedAt: NOW, message: 'test' } : undefined
-      render(<ChatsPanel {...props(ready([chat({ active, inFlight })]), {
-        settings: { read: async () => data, change: vi.fn() }, t: translator(en),
-      })} />)
-      if (!active) fireEvent.click(screen.getByRole('button', { name: /^Released \(1\)/ }))
+      const { injected } = detailProps(fakeSource(detailSnapshot({ chat: chat({ active, inFlight }) })), {
+        settings: { read: async () => data, change: vi.fn() },
+        t: translator(en),
+      })
+      render(<ChatDetail {...injected} />)
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Settings for this chat/ })) })
     }
     await show({ ...readSessionChoices({ configOptions: configOptions(neon) }), supported: true, canChange: false, backend: 'agy', reason: 'running' }, true)
@@ -2672,11 +2688,12 @@ describe('D44 per-chat controls', () => {
     expect(call).toHaveBeenCalledTimes(1)
   })
 
-  it('updates the list row after a confirmed change and surfaces the restart hint on a rejected release', async () => {
+  it('updates ChatDetail settings after a confirmed change (keeping list free of ChatSettings) and surfaces the restart hint on a rejected release', async () => {
     let model = neon
     const baseRpc = mockRpc(() => [chat({ currentModel: model, currentEffort: 'high' })])
     const call = vi.fn<PanelRpc['call']>(async (channel, endpoint, payload) => {
       if (endpoint === 'acpResumeInfo/features') return { ok: true, value: defaultFeatureView.features }
+      if (endpoint === 'acpResume/turns') return { ok: true, value: { chat: chat({ currentModel: model, currentEffort: 'high' }), entries: [], total: 0 } }
       if (endpoint === 'acpResume/chatOptions') return { ok: true, value: {
         ...readSessionChoices({ configOptions: configOptions(model) }), backend: 'agy', supported: true, canChange: true,
       } }
@@ -2689,9 +2706,16 @@ describe('D44 per-chat controls', () => {
       if (endpoint === 'acpResume/close') return { ok: false, error: { code: 'gateway/arguments-invalid', message: 'unexpected "sessionId"' } }
       return baseRpc.call(channel, endpoint, payload)
     })
-    const { ctx, list } = await panelConnection({ call })
+    const { ctx, list, detail } = await panelConnection({ call })
     try {
       renderBody(list)
+      await screen.findByText('chat-a1b2c3d4')
+      // 1.3.0: list cards no longer mount per-chat settings.
+      expect(document.querySelector('[data-chat-settings]')).toBeNull()
+      cleanup()
+
+      const useTabInfo = tabInfo(chatAddress(chat().chatId)).hook
+      render(<ChatDetail {...detail} useTabInfo={useTabInfo} t={translator(zh)} />)
       fireEvent.click(await screen.findByRole('button', { name: /仅此会话设置/ }))
       expect(document.querySelector('[data-chat-settings] [data-disclosure-row]')).toBeTruthy()
       expect(document.querySelector('[data-chat-settings] [data-icon="sliders"]')).toBeTruthy()
@@ -2707,20 +2731,25 @@ describe('D44 per-chat controls', () => {
 
   it('renders running, released-editable, choicesUnknown, Codex, and active copy in zh and en (D48)', async () => {
     for (const copy of [zh, en]) {
+      const mountDetail = (target: PanelChat, settings: { read: (id: string) => Promise<ChatOptions>; change: (id: string, field: 'model' | 'effort', value: string) => Promise<void> }) => {
+        const { injected } = detailProps(fakeSource(detailSnapshot({ chat: target })), { settings, t: translator(copy) })
+        render(<ChatDetail {...injected} />)
+      }
+
       // Active idle
-      render(<ChatsPanel {...props(ready([chat({ active: true })]), {
-        settings: { read: async () => ({ ...readSessionChoices({ configOptions: configOptions(neon) }), backend: 'agy', supported: true, canChange: true }), change: vi.fn() },
-        t: translator(copy),
-      })} />)
+      mountDetail(chat({ active: true }), {
+        read: async () => ({ ...readSessionChoices({ configOptions: configOptions(neon) }), backend: 'agy', supported: true, canChange: true }),
+        change: vi.fn(),
+      })
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: new RegExp(copy.sessionSettings) })) })
       expect(screen.getByText(copy.switchLifetime)).toBeTruthy()
       cleanup()
 
       // Running
-      render(<ChatsPanel {...props(ready([chat({ active: true, inFlight: { chatId: 'a', startedAt: NOW, message: 'work' } })]), {
-        settings: { read: async () => ({ ...readSessionChoices({ configOptions: configOptions(neon) }), backend: 'agy', supported: true, canChange: false, reason: 'running' }), change: vi.fn() },
-        t: translator(copy),
-      })} />)
+      mountDetail(chat({ active: true, inFlight: { chatId: 'a', startedAt: NOW, message: 'work' } }), {
+        read: async () => ({ ...readSessionChoices({ configOptions: configOptions(neon) }), backend: 'agy', supported: true, canChange: false, reason: 'running' }),
+        change: vi.fn(),
+      })
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: new RegExp(copy.sessionSettings) })) })
       expect(screen.getByText(copy.switchRunning)).toBeTruthy()
       expect(screen.getAllByRole('combobox').every(el => (el as HTMLSelectElement).disabled)).toBe(true)
@@ -2729,14 +2758,10 @@ describe('D44 per-chat controls', () => {
       // Released (editable): dropdowns enabled, change succeeds, displays "next reconnect" copy
       let selectedModel = neon
       const change = vi.fn(async (_id: string, field: 'model' | 'effort', value: string) => { if (field === 'model') selectedModel = value })
-      render(<ChatsPanel {...props(ready([chat({ active: false })]), {
-        settings: {
-          read: async () => ({ ...readSessionChoices({ configOptions: configOptions(selectedModel) }), backend: 'agy', supported: true, canChange: true, reason: 'released' }),
-          change,
-        },
-        t: translator(copy),
-      })} />)
-      fireEvent.click(screen.getByRole('button', { name: new RegExp(copy.releasedGroup.replace('{count}', '1').replace(/[()]/g, '\\$&')) }))
+      mountDetail(chat({ active: false }), {
+        read: async () => ({ ...readSessionChoices({ configOptions: configOptions(selectedModel) }), backend: 'agy', supported: true, canChange: true, reason: 'released' }),
+        change,
+      })
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: new RegExp(copy.sessionSettings) })) })
       const modelSelect = screen.getByRole('combobox', { name: copy.sessionModel }) as HTMLSelectElement
       expect(modelSelect.disabled).toBe(false)
@@ -2748,11 +2773,10 @@ describe('D44 per-chat controls', () => {
       cleanup()
 
       // Released (choicesUnknown): no selects, no error, shows unknown copy
-      render(<ChatsPanel {...props(ready([chat({ active: false })]), {
-        settings: { read: async () => ({ backend: 'agy', supported: true, canChange: true, choicesUnknown: true, reason: 'released' }), change: vi.fn() },
-        t: translator(copy),
-      })} />)
-      fireEvent.click(screen.getByRole('button', { name: new RegExp(copy.releasedGroup.replace('{count}', '1').replace(/[()]/g, '\\$&')) }))
+      mountDetail(chat({ active: false }), {
+        read: async () => ({ backend: 'agy', supported: true, canChange: true, choicesUnknown: true, reason: 'released' }),
+        change: vi.fn(),
+      })
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: new RegExp(copy.sessionSettings) })) })
       expect(screen.getByText(copy.switchChoicesUnknown)).toBeTruthy()
       expect(screen.queryByRole('combobox')).toBeNull()
@@ -2760,10 +2784,10 @@ describe('D44 per-chat controls', () => {
       cleanup()
 
       // Codex unsupported
-      render(<ChatsPanel {...props(ready([chat({ active: true })]), {
-        settings: { read: async () => ({ backend: 'codex', supported: false, canChange: false, reason: 'codex session-level switch is not available yet' }), change: vi.fn() },
-        t: translator(copy),
-      })} />)
+      mountDetail(chat({ active: true }), {
+        read: async () => ({ backend: 'codex', supported: false, canChange: false, reason: 'codex session-level switch is not available yet' }),
+        change: vi.fn(),
+      })
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: new RegExp(copy.sessionSettings) })) })
       expect(screen.getByText(copy.switchUnsupported)).toBeTruthy()
       cleanup()
@@ -3784,7 +3808,9 @@ describe('list and team card animation pause (D55)', () => {
   it('③ marks team role cards while the tab is hidden and clears them when it shows again', () => {
     const chats = [running('chat-role-run', { role: 'coder' }), chat({ chatId: 'chat-role-idle', role: 'planner' })]
     const view = render(panel(false, chats))
-    const role = (name: string): Element | null => view.container.querySelector(`[data-section="team"] li[data-team-role="${name}"]`)
+    const role = (name: string): Element | null => view.container.querySelector(`li[data-team-role="${name}"]`)
+    expect(view.container.querySelector('[data-section="running-pinned"] li[data-team-role="coder"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-section="team"] li[data-team-role="planner"]')).not.toBeNull()
     expect(role('coder')?.querySelector('[data-dot="ongoing"]')).not.toBeNull()
     expect([offscreen(role('coder')), offscreen(role('planner'))]).toEqual([true, true])
     view.rerender(panel(true, chats))
@@ -3877,7 +3903,7 @@ describe('still running dots outside the detail page (D56)', () => {
 
   it('② stills the running dot of a team role card while the tab is visible and the card is in view', () => {
     const { container } = render(visiblePanel([running('chat-role-run', { role: 'coder' })]))
-    const card = container.querySelector('[data-section="team"] li[data-team-role="coder"]') as HTMLElement
+    const card = container.querySelector('[data-section="running-pinned"] li[data-team-role="coder"]') as HTMLElement
     expect(card.hasAttribute('data-detail-offscreen')).toBe(false)
     expect(card.querySelector('[data-dot="ongoing"] [data-state-dot]')?.getAttribute('data-state')).toBe('ongoing')
     expect(still(card.querySelector('[data-dot="ongoing"]'))).toBe(true)
@@ -3972,48 +3998,57 @@ describe('TeamSection & mutual exclusion (D47 Step 5)', () => {
     }),
   ]
 
-  it('shows unconfigured hint when no roles exist, and renders five urgency-ordered states in zh and en', () => {
+  it('shows unconfigured hint when no roles exist, pins running/error roles at top, keeps active roles in team, and moves released roles to bottom released group (1.3.0)', () => {
     const { container, rerender } = render(<ChatsPanel {...props(ready([chat()]))} />)
     expect(container.querySelector('[data-section="team"]')?.getAttribute('data-team-mode')).toBe('unconfigured')
     expect(within(container.querySelector('[data-section="active-chats"]') as HTMLElement).getByRole('heading', { level: 3 }).textContent).toBe(zh.activeChatsHeading)
 
     rerender(<ChatsPanel {...props(ready(fiveStates()))} />)
+    const pinned = container.querySelector('[data-section="running-pinned"]') as HTMLElement
     const section = container.querySelector('[data-section="team"]') as HTMLElement
+    expect(pinned).toBeTruthy()
     expect(section).toBeTruthy()
     expect(within(section).getByRole('heading', { level: 3 }).textContent).toBe(zh.teamHeading)
-    expect(section.textContent).toContain('5 角色')
-    const cards = [...section.querySelectorAll('[data-team-role]')] as HTMLElement[]
-    expect(cards.map(c => [c.getAttribute('data-team-role'), c.getAttribute('data-team-state'), c.querySelector('[data-panel-card]')?.getAttribute('data-state')])).toEqual([
+    // Running (`coder`) and active error (`researcher`) are pinned at top; `auditor` (cancelled) & `planner` (idle) remain in team; released `reviewer` moves to bottom "已释放".
+    const pinnedCards = [...pinned.querySelectorAll('[data-team-role]')] as HTMLElement[]
+    const teamCards = [...section.querySelectorAll('[data-team-role]')] as HTMLElement[]
+    expect(pinnedCards.map(c => [c.getAttribute('data-team-role'), c.getAttribute('data-team-state'), c.querySelector('[data-panel-card]')?.getAttribute('data-state')])).toEqual([
       ['coder', 'running', 'running'],
       ['researcher', 'error', 'error'],
+    ])
+    expect(teamCards.map(c => [c.getAttribute('data-team-role'), c.getAttribute('data-team-state'), c.querySelector('[data-panel-card]')?.getAttribute('data-state')])).toEqual([
       ['auditor', 'cancelled', 'warn'],
-      ['reviewer', 'completed', 'none'],
       ['planner', 'idle', 'none'],
     ])
-    // Verify zh rendered copy across all five states (Markdown stripped on task/reply).
-    expect(cards[0]?.querySelector('[data-team-task]')?.textContent).toBe('↗ 修复 超时 用例')
-    expect(cards[0]?.querySelector('[data-team-hint]')?.textContent).toBe(zh.teamRunningHint)
-    expect(within(cards[1]!).getByText(zh.stopError)).toBeTruthy()
-    expect(cards[1]?.querySelector('[data-team-reply]')?.textContent).toBe(zh.noAnswer)
-    expect(within(cards[2]!).getByText(zh.stopAborted)).toBeTruthy()
-    expect(cards[3]?.querySelector('[data-team-task]')?.textContent).toBe('↗ 审核 D47 改动')
-    expect(cards[3]?.querySelector('[data-team-reply]')?.textContent).toBe('结论：3 处边界 已核实无误。')
-    expect(cards[3]?.querySelector('[data-team-released]')?.textContent).toBe(zh.teamRoleReleased)
-    expect(cards[4]?.querySelector('[data-team-hint]')?.textContent).toBe(zh.teamIdleHint)
+    // Verify zh rendered copy (2-line slimmed cards: no standalone teamRunningHint or teamRoleReleased line).
+    expect(pinnedCards[0]?.querySelector('[data-team-task]')?.textContent).toBe('↗ 修复 超时 用例')
+    expect(pinnedCards[0]?.querySelector('[data-team-hint]')).toBeNull()
+    expect(within(pinnedCards[1]!).getByText(zh.stopError)).toBeTruthy()
+    expect(pinnedCards[1]?.querySelector('[data-team-reply]')?.textContent).toBe(zh.noAnswer)
+    expect(within(teamCards[0]!).getByText(zh.stopAborted)).toBeTruthy()
+    expect(teamCards[1]?.querySelector('[data-team-hint]')?.textContent).toBe(zh.teamIdleHint)
 
-    // Verify en rendered copy across all five states.
+    // Released `reviewer` is folded in bottom "已释放 (1)" with a role badge and no standalone released line.
+    const releasedToggle = screen.getByRole('button', { name: '已释放 (1) · 展开' })
+    fireEvent.click(releasedToggle)
+    const reviewerRow = container.querySelector('[data-section="released-chats"] li[data-chat-id="chat-role-done"]') as HTMLElement
+    expect(reviewerRow).toBeTruthy()
+    expect(reviewerRow.querySelector('[data-role-badge="reviewer"]')?.textContent).toBe('reviewer')
+    expect(reviewerRow.querySelector('[data-team-released]')).toBeNull()
+    expect(reviewerRow.querySelector('[data-preview]')?.textContent).toBe('结论：3 处边界 已核实无误。')
+
+    // Verify en rendered copy across pinned, team, and released.
     rerender(<ChatsPanel {...props(ready(fiveStates()), { t: translator(en) })} />)
-    const enCards = [...container.querySelectorAll('[data-team-role]')] as HTMLElement[]
     expect(within(container.querySelector('[data-section="team"]') as HTMLElement).getByRole('heading', { level: 3 }).textContent).toBe(en.teamHeading)
-    expect(enCards[0]?.querySelector('[data-team-hint]')?.textContent).toBe(en.teamRunningHint)
-    expect(within(enCards[1]!).getByText(en.stopError)).toBeTruthy()
-    expect(enCards[1]?.querySelector('[data-team-reply]')?.textContent).toBe(en.noAnswer)
-    expect(within(enCards[2]!).getByText(en.stopAborted)).toBeTruthy()
-    expect(enCards[3]?.querySelector('[data-team-released]')?.textContent).toBe(en.teamRoleReleased)
-    expect(enCards[4]?.querySelector('[data-team-hint]')?.textContent).toBe(en.teamIdleHint)
+    const enPinned = [...container.querySelectorAll('[data-section="running-pinned"] [data-team-role]')] as HTMLElement[]
+    const enTeam = [...container.querySelectorAll('[data-section="team"] [data-team-role]')] as HTMLElement[]
+    expect(within(enPinned[1]!).getByText(en.stopError)).toBeTruthy()
+    expect(enPinned[1]?.querySelector('[data-team-reply]')?.textContent).toBe(en.noAnswer)
+    expect(within(enTeam[0]!).getByText(en.stopAborted)).toBeTruthy()
+    expect(enTeam[1]?.querySelector('[data-team-hint]')?.textContent).toBe(en.teamIdleHint)
   })
 
-  it('mutually excludes team chats from standalone lists, enforces owner isolation, and keeps full 6-section order', () => {
+  it('mutually excludes team chats from standalone lists, enforces owner isolation, unifies released roles at bottom, and keeps 1.3.0 section order', () => {
     const view = { status: 'ready', checking: false, data: backendFixture } as const
     const backendStatus = { getSnapshot: () => view, subscribe: () => () => {}, check: vi.fn(async () => {}) }
     const wfSnapshot: WorkflowsSnapshot = {
@@ -4024,26 +4059,27 @@ describe('TeamSection & mutual exclusion (D47 Step 5)', () => {
     }
     const rows = [
       chat({ chatId: 'chat-role-live', role: 'coder', active: true }),
-      chat({ chatId: 'chat-role-rel', role: 'reviewer', active: false }),
+      chat({ chatId: 'chat-role-rel', role: 'reviewer', active: false, lastActive: NOW - 1_000 }),
       chat({ chatId: 'chat-free-live', active: true, title: '临时会话' }),
-      chat({ chatId: 'chat-free-rel', active: false, title: '旧自由会话' }),
+      chat({ chatId: 'chat-free-rel', active: false, title: '旧自由会话', lastActive: NOW - 2_000 }),
       chat({ chatId: 'chat-other-owner', ownerSessionId: OTHER_SESSION, role: 'alien', active: true }),
     ]
     const { container } = render(<ChatsPanel {...props(ready(rows), {
       backendStatus,
       workflowsFor: () => ({ getSnapshot: () => wfSnapshot, subscribe: () => () => {} }),
     })} />)
-    // Full 6-section authoritative DOM order.
+    // 1.3.0 authoritative DOM order: running-pinned (running workflow) sits above team.
     const order = [...container.querySelectorAll('[data-section]')].map(el => el.getAttribute('data-section'))
-    expect(order).toEqual(['header', 'team', 'workflows', 'active-chats', 'backend', 'released-chats'])
+    expect(order).toEqual(['header', 'running-pinned', 'team', 'active-chats', 'backend', 'released-chats'])
     // Standalone active section title switches to "其他活跃会话".
     expect(within(container.querySelector('[data-section="active-chats"]') as HTMLElement).getByRole('heading', { level: 3 }).textContent).toBe(zh.otherActiveChatsHeading)
 
-    // Expand released standalone chats and assert every chatId appears at most once and cross-owner is absent.
-    fireEvent.click(screen.getByRole('button', { name: '已释放 (1) · 展开' }))
+    // Released team role + released standalone chat both sit under bottom "已释放 (2)"; zero duplicate chatIds and cross-owner absent.
+    fireEvent.click(screen.getByRole('button', { name: '已释放 (2) · 展开' }))
     const allRenderedIds = [...container.querySelectorAll('[data-chat-id]')].map(el => el.getAttribute('data-chat-id'))
     expect(new Set(allRenderedIds).size).toBe(allRenderedIds.length)
-    expect(allRenderedIds).toEqual(['chat-role-live', 'chat-role-rel', 'chat-free-live', 'chat-free-rel'])
+    expect(allRenderedIds).toEqual(['chat-role-live', 'chat-free-live', 'chat-role-rel', 'chat-free-rel'])
+    expect(container.querySelector('[data-section="released-chats"] [data-role-badge="reviewer"]')?.textContent).toBe('reviewer')
     expect(container.querySelector('[data-chat-id="chat-other-owner"]')).toBeNull()
   })
 
@@ -4373,7 +4409,7 @@ describe('TeamSection multi-team switcher and host fallback (D57)', () => {
     await act(async () => { fireEvent.click(items[1]!) })
     expect(selectTeam).toHaveBeenCalledExactlyOnceWith('perf')
 
-    // After switching to `perf`, only `perf`'s cards (`bench` dispatched + `reviewer` unprovisioned) render.
+    // After switching to `perf`, `bench` (running) stays pinned at top with `perf` team hover, and `reviewer` (unprovisioned) appears in `team`.
     const snapPerf: ChatsSnapshot = {
       ...ready([defRev, perfBench, free]),
       teamState: multiState('perf', ['reviewer', 'bench']),
@@ -4381,11 +4417,11 @@ describe('TeamSection multi-team switcher and host fallback (D57)', () => {
     rerender(<ChatsPanel {...props(snapPerf, { currentSessionId: OWNER, selectTeam })} />)
     const perfSection = container.querySelector('[data-section="team"]') as HTMLElement
     expect(perfSection.querySelector('[data-team-active-label]')?.textContent).toBe('性能专项')
-    expect([...perfSection.querySelectorAll('[data-team-role]')].map(el => [el.getAttribute('data-team-role'), el.getAttribute('data-chat-id')])).toEqual([
+    expect([...container.querySelectorAll('[data-team-role]')].map(el => [el.getAttribute('data-team-role'), el.getAttribute('data-chat-id')])).toEqual([
       ['bench', 'chat-perf-bench'],
       ['reviewer', null],
     ])
-    expect((perfSection.querySelector('li[data-chat-id="chat-perf-bench"]') as HTMLElement).getAttribute('title')).toContain('团队 性能专项')
+    expect((container.querySelector('[data-section="running-pinned"] li[data-chat-id="chat-perf-bench"]') as HTMLElement).getAttribute('title')).toContain('团队 性能专项')
   })
 
   it('forces the switcher when no default team exists and >=2 named teams compete (ruling 1)', () => {
@@ -4902,5 +4938,112 @@ describe('1.2.2 settings direct link, task brief, live toggle removal & DSH Turn
     // Prose text block following process blocks receives 8px top margin (+4px flex gap = 12px breathing space).
     const textBlock = container.querySelector('[data-block="text"]') as HTMLElement
     expect(textBlock.style.marginTop).toBe('8px')
+  })
+})
+
+describe('1.3.0 list & monitor IA overhaul', () => {
+  it('① pins running chats and running workflows above all released team roles and folded recent workflows', () => {
+    const releasedRoles = ['architect', 'coder', 'reviewer', 'tester', 'ops'].map((role, i) =>
+      chat({
+        chatId: `chat-rel-role-${i}`,
+        role,
+        active: false,
+        lastActive: NOW - (3 * 86_400_000 + i * 1_000),
+        latestTurn: { seq: 1, startedAt: NOW - 3 * 86_400_000, at: NOW - 3 * 86_400_000, message: `任务 ${i}`, output: `结论 ${i}`, stopReason: 'completed', freshSession: false },
+      }),
+    )
+    const liveFree = chat({
+      chatId: 'chat-live-now',
+      active: true,
+      label: '实时修复',
+      inFlight: { chatId: 'chat-live-now', message: '跑完测试并提交', startedAt: NOW - 12_000 },
+    })
+    const wfSnapshot: WorkflowsSnapshot = {
+      status: 'ready',
+      fetchedAt: NOW,
+      running: [{ runId: 'wf-live', template: 'dual_review', startedAt: NOW - 20_000, currentStep: 'review', steps: [] }],
+      recent: [
+        { runId: 'wf-old-1', template: 'chain', startedAt: NOW - 3 * 86_400_000, endedAt: NOW - 3 * 86_400_000 + 5_000, status: 'completed', steps: [] },
+        { runId: 'wf-old-2', template: 'chain', startedAt: NOW - 4 * 86_400_000, endedAt: NOW - 4 * 86_400_000 + 5_000, status: 'completed', steps: [] },
+        { runId: 'wf-old-3', template: 'chain', startedAt: NOW - 5 * 86_400_000, endedAt: NOW - 5 * 86_400_000 + 5_000, status: 'completed', steps: [] },
+      ],
+    }
+    const activeRole = chat({ chatId: 'chat-idle-role', role: 'planner', active: true, lastActive: NOW - 60_000 })
+    const { container } = render(<ChatsPanel {...props(ready([...releasedRoles, activeRole, liveFree]), {
+      workflowsFor: () => ({ getSnapshot: () => wfSnapshot, subscribe: () => () => {} }),
+    })} />)
+
+    const sections = [...container.querySelectorAll('[data-section]')].map(el => el.getAttribute('data-section'))
+    expect(sections[0]).toBe('header')
+    expect(sections[1]).toBe('running-pinned')
+    expect(sections.indexOf('running-pinned')).toBeLessThan(sections.indexOf('team'))
+    expect(sections.indexOf('running-pinned')).toBeLessThan(sections.indexOf('workflows'))
+    expect(sections.indexOf('running-pinned')).toBeLessThan(sections.indexOf('released-chats'))
+
+    const pinned = container.querySelector('[data-section="running-pinned"]') as HTMLElement
+    expect(pinned.querySelector('[data-workflow="wf-live"]')).not.toBeNull()
+    expect(pinned.querySelector('li[data-chat-id="chat-live-now"]')).not.toBeNull()
+    // Old released team roles and old finished workflows stay collapsed (zero cards mounted until expanded).
+    expect(container.querySelectorAll('[data-section="released-chats"] li[data-chat-id]')).toHaveLength(0)
+    expect(container.querySelectorAll('[data-section="workflows"] [data-workflow]')).toHaveLength(0)
+    expect(screen.getByRole('button', { name: /近期工作流 \(3\)/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '已释放 (5) · 展开' })).toBeTruthy()
+  })
+
+  it('② moves released team roles into bottom "已释放" with role badges and drops standalone released line & list ChatSettings', () => {
+    const releasedRole = chat({
+      chatId: 'chat-role-gone',
+      role: 'reviewer',
+      active: false,
+      lastActive: NOW - 60_000,
+      latestTurn: { seq: 1, startedAt: NOW - 80_000, at: NOW - 60_000, message: '审 PR', output: '全部通过', stopReason: 'completed', freshSession: false },
+    })
+    const activeRole = chat({ chatId: 'chat-role-idle', role: 'coder', active: true, lastActive: NOW - 10_000 })
+    const { container } = render(<ChatsPanel {...props(ready([releasedRole, activeRole]), {
+      settings: { read: vi.fn(), change: vi.fn() },
+    })} />)
+
+    // Active role stays in team section; released role is absent from team section and folded in bottom released-chats.
+    const teamSection = container.querySelector('[data-section="team"]') as HTMLElement
+    expect(teamSection.querySelector('li[data-chat-id="chat-role-idle"]')).not.toBeNull()
+    expect(teamSection.querySelector('li[data-chat-id="chat-role-gone"]')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '已释放 (1) · 展开' }))
+    const releasedCard = container.querySelector('[data-section="released-chats"] li[data-chat-id="chat-role-gone"]') as HTMLElement
+    expect(releasedCard).not.toBeNull()
+    expect(releasedCard.querySelector('[data-role-badge="reviewer"]')?.textContent).toBe('reviewer')
+    expect(releasedCard.querySelector('[data-team-released]')).toBeNull()
+    expect(container.querySelector('[data-chat-settings]')).toBeNull()
+  })
+
+  it('③ renders single-line zero-omitting header stats with total session count in title tooltip', () => {
+    const released = Array.from({ length: 107 }, (_, i) => chat({ chatId: `chat-r-${i}`, active: false, lastActive: NOW - (i + 1) * 1_000 }))
+    const foreign = Array.from({ length: 280 }, (_, i) => chat({ chatId: `chat-f-${i}`, ownerSessionId: OTHER_SESSION, active: false }))
+    const running = chat({ chatId: 'chat-run-1', active: true, inFlight: { chatId: 'chat-run-1', message: '工作中', startedAt: NOW - 5_000 } })
+
+    const { container } = render(<ChatsPanel {...props(ready([running, ...released, ...foreign]))} />)
+    expect(container.querySelector('[data-count="mine"]')).toBeNull()
+    const states = container.querySelector('[data-count="states"]') as HTMLElement
+    expect(states.textContent).toBe('1 进行中 · 107 已释放')
+    expect(states.textContent).not.toContain('0 空闲')
+    expect(states.getAttribute('title')).toBe('本会话 108 条 / 共 388 条')
+  })
+
+  it('④ mounts ChatSettings inside ChatDetail header while keeping ChatsPanel list cards free of it', async () => {
+    const read = vi.fn(async () => ({ backend: 'agy', supported: true, canChange: true, ...readSessionChoices({ configOptions: configOptions(neon) }) }))
+    const change = vi.fn(async () => {})
+    const settings = { read, change }
+
+    const listView = render(<ChatsPanel {...props(ready([chat()]), { settings })} />)
+    expect(listView.container.querySelector('[data-chat-settings]')).toBeNull()
+    listView.unmount()
+
+    const { injected } = detailProps(fakeSource(detailSnapshot({ chat: chat() })), { settings })
+    const detailView = render(<ChatDetail {...injected} />)
+    const header = detailView.container.querySelector('header') as HTMLElement
+    expect(header.querySelector('[data-chat-settings]')).not.toBeNull()
+    fireEvent.click(within(header).getByRole('button', { name: new RegExp(zh.sessionSettings) }))
+    expect(await screen.findByRole('combobox', { name: zh.sessionModel })).toBeTruthy()
+    expect(read).toHaveBeenCalledTimes(1)
   })
 })

@@ -218,7 +218,7 @@ describe('main full-width ACP monitor (D65-A)', () => {
     expect(direct).toEqual([])
   })
 
-  it('② renders cross-session chat list sorted running-first with static list dots (D55/D56)', () => {
+  it('② renders cross-session chat list sorted running-first with static list dots and released folded at bottom (D55/D56/1.3.0)', () => {
     const released = makeChat({ chatId: 'chat-released', label: '已释放任务', active: false, lastActive: NOW - 1_000, ownerSessionId: OWNER_A })
     const idleNew = makeChat({ chatId: 'chat-idle-new', label: '空闲较新', active: true, lastActive: NOW - 2_000, ownerSessionId: OWNER_B })
     const runningOld = makeChat({
@@ -235,6 +235,13 @@ describe('main full-width ACP monitor (D65-A)', () => {
 
     const { container } = render(<MainMonitor {...makeMonitorProps([released, idleNew, runningOld, runningNew], {})} />)
     const list = container.querySelector('[data-monitor-list]') as HTMLElement
+    // Initially only live (running + active idle) rows mount; released sits folded in [data-monitor-released].
+    const initialRows = [...list.querySelectorAll('[data-monitor-chat]')]
+    expect(initialRows.map(r => r.getAttribute('data-monitor-chat'))).toEqual(['chat-run-new', 'chat-run-old', 'chat-idle-new'])
+    expect(list.querySelector('[data-monitor-released]')).not.toBeNull()
+    expect(list.querySelector('[data-monitor-released] [data-monitor-chat]')).toBeNull()
+    // Expand released group and verify all 4 appear with static dots.
+    fireEvent.click(within(list.querySelector('[data-monitor-released]') as HTMLElement).getByRole('button', { name: /已释放 \(1\)/ }))
     const rows = [...list.querySelectorAll('[data-monitor-chat]')]
     expect(rows.map(r => r.getAttribute('data-monitor-chat'))).toEqual(['chat-run-new', 'chat-run-old', 'chat-idle-new', 'chat-released'])
     // Both owners appear together (no single-session filtering).
@@ -476,5 +483,30 @@ describe('main full-width ACP monitor (D65-A)', () => {
     fireEvent.click(link)
     expect(openBundle).toHaveBeenCalledTimes(1)
     expect(openBundle).toHaveBeenCalledWith('dsh-acp-resume')
+  })
+
+  it('⑨ keeps released chats folded at bottom of left rail and never mounts ChatSettings in read-only monitor (1.3.0)', () => {
+    const running = makeChat({
+      chatId: 'chat-live', role: 'coder', active: true, ownerSessionId: OWNER_A,
+      inFlight: { chatId: 'chat-live', message: '执行中', startedAt: NOW - 5_000 },
+    })
+    const relA = makeChat({ chatId: 'chat-rel-a', label: '旧任务A', active: false, lastActive: NOW - 10_000, ownerSessionId: OWNER_A })
+    const relB = makeChat({ chatId: 'chat-rel-b', role: 'reviewer', active: false, lastActive: NOW - 20_000, ownerSessionId: OWNER_B })
+    const details = {
+      'chat-live': detailSource({ status: 'ready', chat: running, entries: [], total: 0, fetchedAt: NOW }),
+    }
+    const { container } = render(<MainMonitor {...makeMonitorProps([running, relA, relB], details)} />)
+    const list = container.querySelector('[data-monitor-list]') as HTMLElement
+    // Zero released rows mounted before expansion; live chat stays visible at top.
+    expect([...list.querySelectorAll('[data-monitor-chat]')].map(r => r.getAttribute('data-monitor-chat'))).toEqual(['chat-live'])
+    const releasedBox = list.querySelector('[data-monitor-released]') as HTMLElement
+    expect(releasedBox).not.toBeNull()
+    expect(releasedBox.querySelectorAll('[data-monitor-chat]')).toHaveLength(0)
+    // Expand released group: both released chats mount with static dots.
+    fireEvent.click(within(releasedBox).getByRole('button', { name: /已释放 \(2\)/ }))
+    expect([...releasedBox.querySelectorAll('[data-monitor-chat]')].map(r => r.getAttribute('data-monitor-chat'))).toEqual(['chat-rel-a', 'chat-rel-b'])
+    expect([...releasedBox.querySelectorAll('[data-dot]')].every(d => d.hasAttribute('data-dot-still'))).toBe(true)
+    // Read-only MainMonitor never mounts per-chat settings (D44).
+    expect(container.querySelector('[data-chat-settings]')).toBeNull()
   })
 })
