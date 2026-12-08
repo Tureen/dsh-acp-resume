@@ -3,7 +3,7 @@
  * from the full log entry, fetched when its row opens — and falls back to plain text for older hosts and records.
  * @module dsh-acp-resume/client/ChatDetail
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, Button, Menu, Modal, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import { DisclosureRow, IconSparkleRegular, IconStopFillRegular, IconThinkOutlineRegular, PanelCard, StatusRail, TextShimmer, Pill, MarkdownCompactStyle, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
@@ -38,7 +38,56 @@ const styles = {
   stopArmed: { color: 'var(--dsw-alias-state-error-primary)', borderColor: 'var(--dsw-alias-state-error-primary)' },
   identity: { flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 8 },
   heading: { minWidth: 0, margin: 0, fontSize: 16, fontWeight: 600, color: 'var(--dsw-alias-label-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-  meta: { display: 'flex', alignItems: 'center', gap: 6, margin: 0, fontSize: 12, color: 'var(--dsw-alias-label-tertiary)' },
+  // D76: meta row shares the secondary 13px tier and 2x2 dot separator with ChatSettings and process rows.
+  meta: {
+    display: 'flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    rowGap: 2,
+    margin: '2px 0 0',
+    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+    lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  metaSep: {
+    flex: 'none',
+    width: 2,
+    height: 2,
+    borderRadius: 1,
+    margin: '0 8px',
+    background: 'var(--dsw-alias-label-caption)',
+  },
+  metaItem: {
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  liveHead: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+    lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
+    color: 'var(--dsw-alias-label-secondary)',
+  },
+  liveWaitingRow: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+    height: 'calc(24px + var(--dsh-content-font-delta, 0px))',
+    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+    lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))',
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  liveStatusNote: {
+    margin: 0,
+    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+    lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
 
   // Dedicated isolated scrollport below the header: single vertical scrollport for the whole tab (D49 / D58 1.0.1).
   bodyWrap: { flex: 1, minHeight: 0, position: 'relative', display: 'flex', flexDirection: 'column' },
@@ -547,7 +596,13 @@ function LiveViewport({ frame, settling, active, scrollRootRef, paused, cwd, onT
   }, [active, paused, frame, settling, scrollRootRef])
   // Hosts older than D58 send only `text`: keep the plain-text view for them.
   const blocks = frame?.blocks
-  const waiting = !settling && <TextShimmer active={active}>{t('liveWaiting')}</TextShimmer>
+  // D76: empty-window running state uses process-row secondary typography + thinking icon + active-gated shimmer (D55/D56).
+  const waiting = !settling && (
+    <div style={styles.liveWaitingRow} data-live-waiting="">
+      <span style={styles.processIcon} aria-hidden="true"><IconThinkOutlineRegular size={14} /></span>
+      <TextShimmer active={active}>{t('liveWaiting')}</TextShimmer>
+    </div>
+  )
   // Plan above and usage below the live output in normal document flow (D58 1.0.1: single vertical scrollport).
   const plan = blocks === undefined ? undefined : frame?.plan
   const usage = blocks === undefined ? undefined : frame?.usage
@@ -650,9 +705,9 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
   }, [settling])
   return <section ref={sectionRef} style={focused ? styles.liveSectionFocused : styles.liveSection} data-live-section="" data-running="" data-detail-offscreen={!liveVisible ? '' : undefined} aria-label={t('liveOutput')}>
     <StatusRail state="running" style={{ ...styles.row, ...(focused ? { flex: '1 0 auto' } : {}), borderRadius: 10, borderTop: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-card-fill)' }}>
-      <div style={styles.line}>
+      <div style={styles.liveHead}>
         <ChatStateDot state="ongoing" />
-        {missing ? <span role="status">{t('liveMissing')}</span> : <TextShimmer active={liveVisible}>{t(settling ? 'liveSettling' : 'liveRunning')}</TextShimmer>}
+        {missing ? <span role="status" style={styles.liveStatusNote}>{t('liveMissing')}</span> : <TextShimmer active={liveVisible}>{t(settling ? 'liveSettling' : 'liveRunning')}</TextShimmer>}
         {!settling && <span style={{ marginLeft: 'auto' }} title={formatTurnTimeTitle(t, item, now)}><LiveElapsed startedAt={item.startedAt} now={now} t={t} /></span>}
       </div>
       <PromptBrief
@@ -664,7 +719,7 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
         mode="running"
         t={t}
       />
-      {stage === 'error' && <p role="status">{t('liveError')}</p>}
+      {stage === 'error' && <p role="status" style={styles.liveStatusNote} data-live-error="">{t('liveError')}</p>}
       {(follow || settling) && (stage !== 'error' || frame) && <LiveViewport frame={frame} settling={settling} active={liveVisible} scrollRootRef={scrollRootRef} paused={scrollPaused} cwd={cwd} onToolToggle={handleToolToggle} t={t} />}
     </StatusRail>
   </section>
@@ -958,6 +1013,20 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
   const inFlightSince = running?.startedAt ?? chat?.inFlight?.startedAt
   const backend = chat !== undefined && (chat.backendCount ?? 1) > 1 && chat.backend !== undefined ? (chat.backendDisplay ?? chat.backend) : undefined
   const turns = chat?.turnCount === undefined ? t('noValue') : String(chat.turnCount)
+  const metaItems: readonly ReactNode[] = chat === undefined
+    ? []
+    : inFlightSince === undefined
+      ? [
+        ...(backend === undefined ? [] : [backend]),
+        t('turns', { count: turns }),
+        formatTurnTime(t, { at: chat.lastActive }, now),
+        cwdName(chat.cwd),
+      ]
+      : [
+        ...(backend === undefined ? [] : [backend]),
+        <LiveElapsed key="elapsed" startedAt={inFlightSince} now={now} t={t} label="inFlightFor" />,
+        cwdName(chat.cwd),
+      ]
   return (
     <section style={styles.root} aria-label={t('viewDetail', { chatId: short })} data-chat-id={chatId}>
       <MarkdownCompactStyle />
@@ -989,9 +1058,12 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
           : (
             <>
               <p style={styles.meta} title={formatTurnTimeTitle(t, inFlightSince === undefined ? { at: chat.lastActive } : { startedAt: inFlightSince }, now)} data-meta>
-                {inFlightSince === undefined
-                  ? [...(backend === undefined ? [] : [backend]), t('turns', { count: turns }), formatTurnTime(t, { at: chat.lastActive }, now), cwdName(chat.cwd)].join(' · ')
-                  : <>{backend === undefined ? null : `${backend} · `}<LiveElapsed startedAt={inFlightSince} now={now} t={t} label="inFlightFor" />{` · ${cwdName(chat.cwd)}`}</>}
+                {metaItems.map((entry, idx) => (
+                  <Fragment key={idx}>
+                    {idx > 0 && <span style={styles.metaSep} data-meta-sep="" aria-hidden="true" />}
+                    <span style={styles.metaItem} data-meta-item="">{entry}</span>
+                  </Fragment>
+                ))}
               </p>
               {!readOnly && settings !== undefined ? (
                 <ChatSettings key={chat.connectionId ?? 'released'} chat={chat} actions={settings} t={t} />

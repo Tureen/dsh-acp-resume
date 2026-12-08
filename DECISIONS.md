@@ -1756,3 +1756,16 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 - 想看被省略的内容:目前没有办法找回,这一版只做到「看得出省略了哪几个调用」。要找回就得另存或放大记录,这次不做。
 
 测试:`turn-events.spec` +4(200 个读文件调用:全部在列、完整保留的个数正好是预算 / 单个正文、被省略的恰好是最旧的且只剩头和短输入;按最后变化省略,晚到的输出恢复、只改状态不恢复、无可省的调用不标;内容块超预算丢最旧、最新的单独超预算也留下;未超预算不报),原「丢最旧」用例补计数断言;`turn-log.spec` +1 并改写 3 例(4 × 40K 只省略最旧的 1 个而不是丢掉末个;7 × 20K 全部在列;130K 的调用被省略而不是丢掉、无输出的调用不标;400 个调用先省略输出再去输入、内存丢弃计数相加、只截文字写零计数);`client.spec` +4(历史轮头部计数提示在计划与块之前;措辞四种情况与旧记录;在途提示在计划之上;被省略的卡片展开见输入与说明)。
+
+## D76 详情页顶栏三行字体统一与在途空窗思考行(2026-12-08,1.4.1)
+
+现象(用户两张截图):① 在途刚派工 9 秒尚未收到首块输出时,指令块下方出现裸黑字「等待会话输出…」,既不走过程行 13px 灰字体系,文案也不真实(后端已在思考,只是首块未到);② 顶栏设置行「仅此会话设置 ·claude-opus-5.5 · xhigh」中 `DisclosureRow` 标题走 13px 次阶,而 `ChatSettings` 的 `collapsedContent` 未设字阶继承 14px 正文,且 `{' · '}` 在 flex 匿名文本节点下尾部空格被吞导致 `·claude-opus-5.5` 与后方 `·` 字号/间距双双失调;③ 元信息行(`backend · N 轮 · 时间 · cwd`)同样用字符串 `·` 拼接并走 12px,与上下行不统一。
+
+决策:
+- **在途空窗与状态行**(`src/client/ChatDetail.tsx`、`src/client/locales.ts`):
+  - 空窗等待态 `[data-live-waiting]` 对齐 DSH `ReasoningRow` / 过程行 24px 次阶体系(`--dsh-content-font-size-secondary` 13px、`--dsw-alias-label-tertiary` + 14px `IconThinkOutlineRegular` + 门控于 `active` 的 `TextShimmer`,守 D55/D56);文案改为真实状态 `正在思考…` / `Thinking…`。
+  - 同步将 `RunningWorkspace` 顶部状态行与 `[data-live-error]` 归入同一 13px 次阶样式,移除 `liveError` 中 1.2.2 后已不存在的「折叠后重新展开」过期指引。
+- **顶栏设置行**(`src/client/ChatSettings.tsx`):`仅此会话设置` 保持 `DisclosureRow` 弱色次阶标签,`currentModel` / `currentEffort` 拆为独立 `[data-settings-value]` 次阶值片段(`--dsh-content-font-size-secondary` / 24px / `--dsw-alias-label-secondary`),以 DSH 2×2 圆形点 `[data-settings-sep]`(`data-shimmer-decoration`)分隔,零 `·` 字符;图标提升为模块级常量并 `useMemo` 稳定 `collapsedContent`(D62)。
+- **顶栏元信息行**(`src/client/ChatDetail.tsx`):`[data-meta]` 同步切至 `--dsh-content-font-size-secondary` 次阶与 `[data-meta-item]` + 2×2 圆形点 `[data-meta-sep]` 分隔,空闲与运行态一致,零 `·` 字符。
+
+验证:`tests/client.spec.tsx` 更新 7 处旧 `·` 断言并新增 D76 4 例(`client.spec.tsx` 252 → 256),单次全量 `client.spec.tsx` + `main-monitor.spec.tsx` 266/266 全绿,`tsc`/`tsdown` 构建通过。

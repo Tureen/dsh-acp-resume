@@ -1,5 +1,5 @@
 /** Connection-local selectors. Fetch on expansion and after an edit. @module */
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { panelActionError } from './chats-source.ts'
 import type { ChatOptions, Selection } from '../chat-options.ts'
 import type { ChatSettingsActions, PanelChat } from './face.ts'
@@ -12,8 +12,23 @@ interface Props {
   t: PanelTranslate
 }
 
+/** Reference-stable icon node for DisclosureRow memo (D62). */
+const SETTINGS_ICON = <IconSlidersTwoOutlineRegular size={14} />
+
 const styles = {
   wrap: { marginTop: 2 },
+  // Matches DSH ReasoningRow / ToolRow 2x2 dot separator and secondary tier 13px/24px axis (D76).
+  sep: { flex: 'none', width: 2, height: 2, borderRadius: 1, margin: '0 8px', background: 'var(--dsw-alias-label-caption)' },
+  summaryValue: {
+    flex: '0 1 auto',
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+    lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))',
+    color: 'var(--dsw-alias-label-secondary)',
+  },
   body: { display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6 },
   field: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, fontSize: 12, color: 'var(--dsw-alias-label-secondary)' },
   select: {
@@ -87,17 +102,32 @@ function SettingsForm({ chat, actions, t }: Props) {
 export function ChatSettings(props: Props) {
   const [expanded, setExpanded] = useState(false)
   const toggle = useCallback(() => { setExpanded(open => !open) }, [])
-  const summary = [props.chat.currentModel, props.chat.currentEffort].filter(Boolean).join(' · ')
+  const model = props.chat.currentModel
+  const effort = props.chat.currentEffort
+  const collapsedContent = useMemo(() => {
+    const parts = [model, effort].filter((part): part is string => part !== undefined && part !== '')
+    if (parts.length === 0) return undefined
+    return (
+      <>
+        {parts.map((part, idx) => (
+          <Fragment key={idx}>
+            <span style={styles.sep} data-settings-sep="" data-shimmer-decoration="" aria-hidden="true" />
+            <span style={styles.summaryValue} data-settings-value="" title={part}>{part}</span>
+          </Fragment>
+        ))}
+      </>
+    )
+  }, [model, effort])
   return (
     <div style={styles.wrap} data-chat-settings="" onClick={event => event.stopPropagation()}>
       <DisclosureRow
-        icon={<IconSlidersTwoOutlineRegular size={14} />}
+        icon={SETTINGS_ICON}
         title={props.t('sessionSettings')}
         open={expanded}
         expandable
         expandOnRowClick
         keepContentWhenOpen
-        collapsedContent={summary !== '' ? <>{' · '}<span>{summary}</span></> : undefined}
+        collapsedContent={collapsedContent}
         onToggle={toggle}
       >
         <SettingsForm {...props} />

@@ -1815,7 +1815,8 @@ describe('ChatDetail (D18, D30 density)', () => {
     const heading = screen.getByRole('heading', { level: 2 })
     expect(heading.textContent).toBe('审阅')
     expect(heading.getAttribute('title')).toBe(`chat-${UUID_A}\nowner test-ses\ncwd /tmp\n远端 4fb07582-1111-4111-8111-111111111111\n活跃`)
-    expect(container.querySelector('[data-meta]')?.textContent).toBe(`2 轮 · ${formatTurnTime(t, { at: chat().lastActive }, NOW)} · tmp`)
+    expect([...container.querySelectorAll('[data-meta] [data-meta-item]')].map(n => n.textContent)).toEqual(['2 轮', formatTurnTime(t, { at: chat().lastActive }, NOW), 'tmp'])
+    expect(container.querySelectorAll('[data-meta] [data-meta-sep]')).toHaveLength(2)
     // Gone from the body: cwd, remote id, first-turn line, the section's turn count, the refresh button, and legacy "轮次记录" heading (1.3.1).
     expect(container.textContent).not.toMatch(/cwd|远端|首轮/)
     expect(screen.queryByRole('button', { name: '刷新会话' })).toBeNull()
@@ -1832,7 +1833,8 @@ describe('ChatDetail (D18, D30 density)', () => {
     expect(name(chat({ title: '首轮问题' }))).toBe('首轮问题')
     expect(name(chat())).toBe('chat-a1b2c3d4')
     const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ chat: chat({ turnCount: 4, backend: 'review', backendDisplay: 'review', backendCount: 2 }) }))).injected} />)
-    expect(container.querySelector('[data-meta]')?.textContent).toBe(`review · 4 轮 · ${formatTurnTime(t, { at: chat().lastActive }, NOW)} · tmp`)
+    expect([...container.querySelectorAll('[data-meta] [data-meta-item]')].map(n => n.textContent)).toEqual(['review', '4 轮', formatTurnTime(t, { at: chat().lastActive }, NOW), 'tmp'])
+    expect(container.querySelectorAll('[data-meta] [data-meta-sep]')).toHaveLength(3)
   })
 
   it('shows the newest settled turn as the focal expanded card below a collapsed top earlier-history bar (1.3.1)', () => {
@@ -1882,7 +1884,8 @@ describe('ChatDetail (D18, D30 density)', () => {
     expect(top.querySelector('[data-dot]')?.getAttribute('data-dot')).toBe('ongoing')
     expect(top.querySelector('[data-running-preview]')?.textContent).toBe('第一行\n第二行…')
     expect(within(top).getByText('已运行 1分20秒')).toBeTruthy()
-    expect(container.querySelector('[data-meta]')?.textContent).toBe('进行中 1分20秒 · tmp')
+    expect([...container.querySelectorAll('[data-meta] [data-meta-item]')].map(n => n.textContent)).toEqual(['进行中 1分20秒', 'tmp'])
+    expect(container.querySelectorAll('[data-meta] [data-meta-sep]')).toHaveLength(1)
     await act(async () => { fireEvent.click(within(top).getByRole('button', { name: zh.liveShowPrompt })) })
     expect(top.querySelector('[data-running-full]')?.textContent).toBe(running.message)
     expect(source.loadEntry).not.toHaveBeenCalled()
@@ -1893,7 +1896,7 @@ describe('ChatDetail (D18, D30 density)', () => {
     const running: RunningItem = { kind: 'running', startedAt: NOW - 80_000, message: 'm' }
     const { container, unmount } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [running] }))).injected} />)
     act(() => { vi.advanceTimersByTime(3_000) })
-    expect(container.querySelector('[data-meta]')?.textContent).toBe('进行中 1分23秒 · tmp')
+    expect([...container.querySelectorAll('[data-meta] [data-meta-item]')].map(n => n.textContent)).toEqual(['进行中 1分23秒', 'tmp'])
     unmount()
     render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [turn(1)] }))).injected} />)
     expect(vi.getTimerCount()).toBe(0)
@@ -1974,7 +1977,7 @@ describe('ChatDetail (D18, D30 density)', () => {
     expect(cwdName('C:\\work\\repo\\')).toBe('repo')
     expect(cwdName('/')).toBe('/')
     const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ chat: chat({ cwd: '/Users/me/Developer/dsh-acp-resume', turnCount: 12 }) }))).injected} />)
-    expect(container.querySelector('[data-meta]')?.textContent).toBe(`12 轮 · ${formatTurnTime(t, { at: chat().lastActive }, NOW)} · dsh-acp-resume`)
+    expect([...container.querySelectorAll('[data-meta] [data-meta-item]')].map(n => n.textContent)).toEqual(['12 轮', formatTurnTime(t, { at: chat().lastActive }, NOW), 'dsh-acp-resume'])
     expect(screen.getByRole('heading', { level: 2 }).getAttribute('title')).toContain('cwd /Users/me/Developer/dsh-acp-resume')
   })
 
@@ -2262,7 +2265,7 @@ describe('ChatDetail (D18, D30 density)', () => {
   it('renders in English too', () => {
     const { injected } = detailProps(fakeSource(detailSnapshot({ entries: [turn(1, { message: 'a\nb', messageMore: true })] })), { t: translator(en) })
     const { container } = render(<ChatDetail {...injected} />)
-    expect(container.querySelector('[data-meta]')?.textContent).toBe(`2 turns · ${formatTurnTime(translator(en), { at: chat().lastActive }, NOW)} · tmp`)
+    expect([...container.querySelectorAll('[data-meta] [data-meta-item]')].map(n => n.textContent)).toEqual(['2 turns', formatTurnTime(translator(en), { at: chat().lastActive }, NOW), 'tmp'])
     expect(within(container.querySelector('[data-seq="1"]') as HTMLElement).getByText(formatTurnTime(translator(en), turn(1), NOW))).toBeTruthy()
     expect(screen.getByRole('button', { name: 'More actions' })).toBeTruthy()
   })
@@ -2731,7 +2734,10 @@ describe('D44 per-chat controls (in ChatDetail header since 1.3.0)', () => {
       expect(document.querySelector('[data-chat-settings] [data-icon="sliders"]')).toBeTruthy()
       expect(document.querySelector('[data-chat-settings]')?.textContent).not.toMatch(/[▾▴]/)
       fireEvent.change(await screen.findByRole('combobox', { name: '模型' }), { target: { value: sonnet } })
-      expect(await screen.findByText(sonnet + ' · high')).toBeTruthy()
+      await vi.waitFor(() => {
+        expect([...document.querySelectorAll('[data-chat-settings] [data-settings-value]')].map(n => n.textContent)).toEqual([sonnet, 'high'])
+      })
+      expect(document.querySelectorAll('[data-chat-settings] [data-settings-sep]')).toHaveLength(2)
       fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
       fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: '释放进程' }))
       expect(await screen.findByText(zh.restartForChatActions)).toBeTruthy()
@@ -5839,5 +5845,104 @@ describe('1.4.0 Commit 2: tool-card IN/OUT caps, suffix slot & turn error/stoppe
     expect(okView.container.querySelector('[data-turn-stopped-tag]')).toBeNull()
     expect(okView.container.querySelector('[data-turn-error-row]')).toBeNull()
     okView.unmount()
+  })
+})
+
+describe('D76: detail header three-line typography and empty-window thinking state', () => {
+  it('① renders empty-window running state as a process-tier thinking row with active-gated shimmer (D55/D56)', () => {
+    const running: RunningItem = { kind: 'running', startedAt: NOW - 9_000, message: '核查性能基线' }
+    const followTurn: FollowTurn = vi.fn(() => () => {})
+    const source = fakeSource(detailSnapshot({ entries: [running] }))
+    const visibleView = render(<ChatDetail {...detailProps(source, { followTurn }).injected} />)
+    const row = visibleView.container.querySelector('[data-live-waiting]') as HTMLElement
+    expect(row).not.toBeNull()
+    expect(row.style.fontSize).toContain('--dsh-content-font-size-secondary')
+    expect(row.style.color).toContain('label-tertiary')
+    expect(row.querySelector('[data-icon="think"]')).not.toBeNull()
+    expect(row.querySelector('[data-shimmer="true"]')?.textContent).toBe('正在思考…')
+    expect(row.textContent).not.toContain('等待会话输出')
+    visibleView.unmount()
+
+    // Hidden tab disables shimmer (D55/D56).
+    const hiddenTab: TabInfoHook = () => ({ tab: { contentId: chatAddress(`chat-${UUID_A}`), visible: false, actions: { openResource: vi.fn(), close: vi.fn() } } })
+    const hiddenView = render(<ChatDetail {...detailProps(source, { followTurn, useTabInfo: hiddenTab }).injected} />)
+    expect(hiddenView.container.querySelector('[data-shimmer="true"]')).toBeNull()
+    hiddenView.unmount()
+  })
+
+  it('② styles live stream error in secondary muted tier without stale collapse/expand copy', async () => {
+    const running: RunningItem = { kind: 'running', startedAt: NOW - 5_000, message: '运行测试' }
+    const followTurn: FollowTurn = vi.fn((_chatId, _startedAt, listener) => {
+      queueMicrotask(() => { listener({ kind: 'error' }) })
+      return () => {}
+    })
+    const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [running] })), { followTurn }).injected} />)
+    const err = await vi.waitFor(() => {
+      const node = container.querySelector('[data-live-error]') as HTMLElement | null
+      expect(node).not.toBeNull()
+      return node!
+    })
+    expect(err.style.fontSize).toContain('--dsh-content-font-size-secondary')
+    expect(err.style.color).toContain('label-tertiary')
+    expect(err.textContent).toBe(zh.liveError)
+    expect(err.textContent).not.toContain('折叠')
+    expect(en.liveWaiting).toBe('Thinking…')
+    expect(en.liveError).not.toMatch(/collapse/i)
+  })
+
+  it('③ renders ChatSettings summary values on one secondary tier joined by 2x2 circular dots, zero middle-dot glyphs', () => {
+    const settings = {
+      read: vi.fn(async () => ({ backend: 'agy', supported: true, canChange: true })),
+      change: vi.fn(async () => {}),
+    }
+    const { container } = render(
+      <ChatDetail {...detailProps(fakeSource(detailSnapshot({ chat: chat({ currentModel: 'claude-opus-5.5', currentEffort: 'xhigh' }) })), { settings }).injected} />,
+    )
+    const row = container.querySelector('[data-chat-settings]') as HTMLElement
+    expect(row).not.toBeNull()
+    expect(row.textContent).not.toContain('·')
+    const seps = [...row.querySelectorAll('[data-settings-sep]')] as HTMLElement[]
+    expect(seps).toHaveLength(2)
+    for (const sep of seps) {
+      expect(sep.style.width).toBe('2px')
+      expect(sep.style.height).toBe('2px')
+      expect(sep.getAttribute('aria-hidden')).toBe('true')
+    }
+    const vals = [...row.querySelectorAll('[data-settings-value]')] as HTMLElement[]
+    expect(vals.map(v => v.textContent)).toEqual(['claude-opus-5.5', 'xhigh'])
+    for (const val of vals) {
+      expect(val.style.fontSize).toContain('--dsh-content-font-size-secondary')
+      expect(val.style.color).toContain('label-secondary')
+    }
+  })
+
+  it('④ aligns detail header meta row to secondary tier and 2x2 circular dots in both idle and running states', () => {
+    const idleView = render(
+      <ChatDetail {...detailProps(fakeSource(detailSnapshot({ chat: chat({ backend: 'kiro', backendDisplay: 'kiro', backendCount: 2, turnCount: 5 }) }))).injected} />,
+    )
+    const meta = idleView.container.querySelector('[data-meta]') as HTMLElement
+    expect(meta.style.fontSize).toContain('--dsh-content-font-size-secondary')
+    expect(meta.textContent).not.toContain('·')
+    const seps = [...meta.querySelectorAll('[data-meta-sep]')] as HTMLElement[]
+    expect(seps).toHaveLength(3)
+    for (const sep of seps) {
+      expect(sep.style.width).toBe('2px')
+      expect(sep.style.height).toBe('2px')
+    }
+    expect([...meta.querySelectorAll('[data-meta-item]')].map(n => n.textContent)).toEqual([
+      'kiro',
+      '5 轮',
+      formatTurnTime(t, { at: chat().lastActive }, NOW),
+      'tmp',
+    ])
+    idleView.unmount()
+
+    const running: RunningItem = { kind: 'running', startedAt: NOW - 15_000, message: 'work' }
+    const runView = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [running] }))).injected} />)
+    const runMeta = runView.container.querySelector('[data-meta]') as HTMLElement
+    expect(runMeta.textContent).not.toContain('·')
+    expect(runMeta.querySelectorAll('[data-meta-sep]')).toHaveLength(1)
+    expect([...runMeta.querySelectorAll('[data-meta-item]')].map(n => n.textContent)).toEqual(['进行中 15秒', 'tmp'])
+    runView.unmount()
   })
 })
