@@ -2,61 +2,77 @@
 
 [English](README.en.md)
 
+让 DeepSeek Harness（DSH）与外部 ACP Agent 保持可续聊的持久会话：进程退出或空闲释放后按远端会话号自动重连，并提供 **ACP Dispatcher** 调度模式、工作区多团队/工作流编排、主对话派工卡、右侧栏会话查看器与全宽监控台。
+
 ## 为什么需要这个插件
 
-### Resume · 让同一个子代理记得上轮工作
-
-DeepSeek Harness（DSH）官方的 ACP 后端采用一次性委派，每次都从新会话开始，追问上轮审核的第二条发现也得重新交代背景。Resume 保留同一个子代理会话，你只需说“再查一下第二条”，它就能沿用读过的代码、找到的证据和之前的判断。插件可与官方后端并用，持久会话池会复用进程并保存远端会话号，进程退出或空闲释放后，下次发送仍会尝试恢复原会话。
-
-### ACP Dispatcher · 在一个对话窗口调度多个子代理
-
-插件让所有模式都能使用 ACP 工具，ACP Dispatcher 则是可选的纯派工预设。在这个模式的默认配置下，主 Agent 没有 bash 和文件操作工具，它在一个对话窗口里拆任务、分派给各个 ACP 会话执行，再收回结果。你可以让 kiro 写代码，同时让 Codex 推演边界条件，也可以让两个引擎独立核查同一结论，或把长任务交给子代理，在原窗口跟进。
-
-### ACP Workflow · 把反复使用的协作步骤写成模板
-
-如果每次审核都需要两人独立检查、再由一人汇总，可以在工作区的 `.agents/acp-team.yml` 里写好角色蓝图和流程模板。角色默认可用，开启 `workflow` 后，模型只需调用一次 `acp_workflow`，执行器就按模板先让两个审核角色并行检查，再把结果交给汇总角色。下次审核可复用同一模板，步骤顺序、并行分工和合并方式都由配置确定，模型无需临场记住并派发每一步。
+- **Resume · 让同一个子代理记得上轮工作**：DSH 官方 ACP 后端采用一次性委派，追问上轮审核的第二条发现也得重新交代背景。本插件独立注册为 `acp-resume`（可与官方 `acp` 并用），维护持久会话池并保存远端会话号；进程退出或空闲释放后，下次发送经 `session/load`（Codex 经 `thread/resume`）自动恢复原会话。
+- **ACP Dispatcher · 一窗调度多个子代理**：所有模式都可使用 ACP 工具；插件另附可选的 **ACP Dispatcher** 纯派工模式——默认主 Agent 无 bash 与文件写工具，专注拆任务、并行派给多个 ACP 子代理执行并收回结果（如让 Kiro 改代码、同时让 Codex 核对边界条件）。
+- **多团队与工作流 · 复用固定协作流程**：在工作区 `.agents/acp-team.yml`（及 `.agents/acp-teams/<name>.yml`）定义角色蓝图与流程模板。角色默认可用，支持按任务临时指定工作目录；开启 `workflow` 后，一次 `acp_workflow` 即可按模板并行派工并合并结果。
+- **全程可见 · 从派工卡到全宽监控台**：主对话直接展示单行派工卡一键跳转；右侧栏可按时间线查看思考过程、工具调用、文件 diff、终端输出、计划与上下文用量；左侧栏「ACP」图标打开全宽只读监控台，跨主会话分组总览全部子代理。
 
 ## 安装
 
-需要 DSH `>=0.2.2-rc.3`、Node.js 24 或更高版本，以及至少一个可用的后端。自动接入请使用[兼容范围内的 CLI](docs/backend-compatibility.md)。Kiro 不是必装依赖；也可以只用 Codex 或 agy。
+需要 DSH `>=0.2.2-rc.5`、Node.js 24 或更高版本，以及至少一个可用后端（[支持的 CLI 版本](docs/backend-compatibility.md)）。`kiro-cli` 不是必装依赖；也可以只用 Codex、Antigravity（`agy`）或自定义 ACP CLI。
 
-从 npm 安装到你的 DSH profile，将 `<name>` 换成实际名称，安装后重启 DSH：
+- **命令行（npm）**：将 `<name>` 换为实际 profile 名称，安装后重启 DSH：
+  ```sh
+  dsh plugin --profile <name> add dsh-acp-resume
+  ```
+  升级或绕过 `minimumReleaseAge` 时可在包名后钉住版本：`dsh-acp-resume@<版本>`。
+- **桌面 Discover 市场**：在 **插件 → 实验性插件** 中开启 **自定义插件索引**，打开 **发现 → 添加索引源** 填入 `https://tureen.github.io/dsh-acp-resume/index.json`，从 `dsh-acp-resume` 卡片安装并重启。[完整安装说明](docs/detail.zh.md#安装)
 
-```sh
-dsh plugin --profile <name> add dsh-acp-resume
-```
+> ⚠️ **不要从 GitHub 地址安装。** 仓库不含 `lib/` 构建产物，也没有 `prepare` 脚本，直接从 `github:` 安装会因缺少 `lib/index.js` 加载失败。离线环境请先 `npm pack dsh-acp-resume` 再从本地 `.tgz` 安装。
 
-升级时在包名后追加 `@<版本>`。如果刚发布的版本被 `minimumReleaseAge` 过滤，也可以这样指定版本安装。桌面 App 可从 Discover 安装，离线环境可从本地 tgz 安装。[市场详情与安装步骤](docs/detail.zh.md#安装)
+**文档分工**：本 `README.md` 面向安装使用者与新后端接入者；插件另随包分发 `acp-resume-docs` skill（见 `skills/acp-resume-docs/`），面向 DSH 内的模型按需检索报错排障、场景配方与完整 profile 模板（标准模式自动可查，Dispatcher 开启 `readOnlyFs: true` 后可加载）。
 
-> ⚠️ **不要从 GitHub 地址安装。** 仓库不含构建产物，也没有安装时编译的 `prepare` 脚本，直接安装会因缺少 `lib/index.js` 加载失败。
+## 快速上手
 
-插件随包提供 **ACP Resume Docs** 使用文档（`acp-resume-docs`）。在标准模式询问插件配置或派工报错时，模型可自动查阅这份 skill；在 Dispatcher 中开启 `readOnlyFs` 即可加载并阅读其参考页。
+在带有工作目录的 DSH 会话里，依次发两条消息（等第一轮结束后再发第二条）：
+
+1. “请用 ACP 子代理阅读当前项目的 README，指出新用户最容易卡住的一步。”
+2. “请让刚才那个子代理针对这一步写一段更清楚的说明。”
+
+第一条消息通过 `acp_chat_start` 建会话并派发任务，第二条复用同一 `chatId` 续聊。主对话里会出现单行派工卡，点击卡片上的 **查看 ↗** 即可在右侧栏直接打开该子代理详情。
+
+### 在界面里跟进与管理任务
+
+- **主对话派工卡**：模型派给角色、会话或工作流时，主对话显示单行静态卡片（动词 · 对象名 · 任务首行）与 **查看 ↗** 按钮，直达右侧栏详情或会话列表；会话记录被删除后按钮自动置灰。
+- **右侧栏「ACP 会话」列表**：
+  - **正在进行置顶**：无论属于团队角色还是独立会话，所有运行中及 24 小时内报错待处理的会话与在途工作流一律置顶，不被历史记录挤出首屏。
+  - **团队派工与多团队切换**：展示当前主会话花名册中的活跃角色与空闲角色；配置多个团队文件时，区块标题右侧提供团队切换器（重启后自动回到上次使用的团队）。
+  - **后端状态与 Codex 额度**：常驻单行折叠，展开可看各后端版本、就绪状态、实际报告的模型/思考强度（与配置不符时并列标出）及 Codex 剩余额度窗口；点同一行的 **重新检测后端** 可不重启刷新状态。
+  - **已释放与近期工作流**：已释放的自由会话与已释放团队角色（保留角色标签）统一折叠在底部 **已释放 (N)**；已结束工作流折叠为 **近期工作流 (N)**。列表区状态点静态展示，避免多任务动画占 CPU。
+  - **Dispatcher 回落提示**：若升级后原 ACP Dispatcher 会话在启动窗口期被宿主回落为标准模式，侧栏顶部会提示并提供一键切回按钮。
+- **右侧栏会话详情页**：
+  - **打开即看实时流**：点进运行中会话直接展示实时输出，无需再点展开；切走页签、隐藏侧栏或离开视口自动断流。
+  - **编辑器级时间线**：在途思考默认收成单行动态摘要，点开进入有界滚窗跟底流逝；连续 ≥2 步思考/工具自动收成二级过程组（在途显示当前动作，结束后按类别聚合）；工具卡展开为独立滚动的 `IN / OUT` 双格（失败时报错置顶）与官方 diff / 终端 / 图片查看器；顶部任务书指令块点「查看指令」一次展开全文（超长走有界滚窗，无二次折叠）；计划默认收成单行进度摘要，底部附上下文窗口用量条。
+  - **轮结束与长轮预算**：轮结束后焦点轮原地定格，过程自动折为正文上方一行「✦ 已调用工具」/「已思考」（中间阶段回复与最终答复保持外显，手动展开过的工具不强行收起）；历史轮收拢在顶部「更早的 N 条记录」。超长单轮超出内存（2M 字符）或落盘（128 KiB）预算时，优先保留全部工具头与输入、省略最旧调用的输出，并在轮次开头明确给出计数说明。
+  - **顶栏操作与单会话设置**：运行中可在顶栏两步确认 **停止本轮**（保留记录，下次发送自动重连）；顶栏下方提供 **仅此会话设置**，可为 Kiro / agy 会话（含已释放会话，记为本次进程重连覆盖）单独切换模型与思考强度；`⋯` 菜单支持释放进程、删除本地记录，以及在后端支持 `session/delete`（如 `kiro-cli >=3.8.0`）时执行 **删除(含远端会话)**。
+  - **失败分类标注**：额度耗尽或后端上游轮前不可用时，详情与卡片以橙色标注并提示可安全重发或切换后端。
+- **左侧栏「ACP」全宽只读监控台**：
+  - 点击左侧栏 **ACP** 图标在主区全宽总览所有 DSH 会话的 ACP 任务，左列按**所属主会话**自动分组（显示主会话标题、进行中/出错/空闲计数及一键 **↗** 跳回所属对话），已释放记录统一收在底部折叠组。
+  - 右栏复用完整只读详情页（含实时流、结构化过程与历史），不含释放/删除/切换模型等写操作，离开监控台立即断流。
+- **插件设置入口**：所有插件配置统一在 **左侧栏 → 插件 → 已安装插件 → `dsh-acp-resume`**（拆为「ACP 会话配置」与「Dispatcher 预设与提示词」两段默认收起），可从右侧栏「后端状态」底行 **前往插件设置 ↗** 或监控台顶栏 **插件设置 ↗** 一步直达。支持热改的字段即改即生效、无需重启；首次写回会提示 DSH 配置编辑器将重建该行 `config`（可能去掉行内注释）。
 
 ## 选择后端
 
-<a id="配置"></a><a id="后端支持等级"></a>
+<a id="后端支持等级"></a>
 
 | 后端 | 支持能力 |
 | --- | --- |
-| **kiro-cli**（默认） | 自带配置使用 `kiro-cli acp` 和 v3 引擎，支持跨进程恢复会话和在当前轮插话；可用 `modelSelect: session` + `effort` 指定思考强度（`low`、`medium`、`high`、`xhigh`、`max`）。 |
-| **Antigravity**（agy） | 自动通过 `agy acp` 接入，支持恢复会话和按会话选择模型、思考强度（具体档位取决于模型）。 |
-| **Codex** | 通过私有 `codex app-server` 协议恢复会话、插话并逐项审批；支持自动接入，也可显式配置命名后端。 |
+| **kiro-cli**（默认） | 自带配置使用 `kiro-cli acp` 和 v3 引擎，支持跨进程 `session/load`、中途插话（`_session/steer`）、远端删除（`>=3.8.0`）；设 `modelSelect: session` 可按会话选模型与 `effort`（`low`、`medium`、`high`、`xhigh`、`max`）。 |
+| **Antigravity**（`agy`） | 自动通过 `agy acp` 接入，支持跨进程 `session/load`、中途插话（`>=1.5.0` 代次接力）和按会话选模型与思考强度 `thought_level`（`low`、`medium`、`high`、`xhigh`，实际档位随模型而异）。 |
+| **Codex** | 通过私有 `codex app-server` 协议支持跨进程 `thread/resume`、原生插话、逐项审批与只读额度读取；支持零配置自动接入或命名后端覆盖。 |
+| **自定义 ACP CLI** | 任意实现标准 stdio ACP 协议的外部 CLI（如 `opencode`、`gemini-cli` 或解释器包装脚本）；须设 `agentEngine: 'none'`，续聊/插话能力取决于目标 CLI。 |
 
-插件默认开启 `discoverBackends`：启动时用 DSH 的 `PATH` 和显式配置路径检测 CLI，按[发布兼容表](docs/backend-compatibility.md)判断版本，并验证符合条件的内置后端。检测不会创建会话或发送提示词；CLI 自身可能联网。在 **右侧栏 → ACP 会话** 展开 **后端状态**，可查看版本、就绪情况和失败原因。升级 CLI、登录或更换默认模型后，可以直接点击同一行的 **重新检测后端**，无需展开或重启 DSH；不会删除会话、退出登录或修改配置。
-
-| 可在侧栏改的配置 | profile 字段 | 生效范围 |
-| --- | --- | --- |
-| 后端缺省模型与强度 | `backendDefaults` | 按后端 id（`default`、具名后端、自动发现的 `agy`/`codex`/`kiro`）覆盖缺省 `model` 与 `effort`，优先于静态配置。新建会话与下次重连生效，在途轮不受影响，无需重启；清除后回落到 profile 静态值。 |
-| 后端检测预算 | `probeTimeoutMs` | Codex 默认 15000 毫秒，其他 ACP 默认 5000 毫秒。可填 1–2147483647 的整数，从下一轮检测起覆盖所有后端。 |
-| 派工与工具 | `defaultBackend`、`roles`、`workflow`、`allowChatJobWait`、`allowUnverifiedBackends` | 默认路由用于新建会话。角色工具、工作流工具及等待策略在当前宿主更新。允许未验证版本后可重新检测。 |
-| 空闲释放 | `idleTimeoutMs` | 下次启动空闲计时器时使用，已经开始的计时器保留原期限。 |
-| ACP Dispatcher | `dispatcherTools` 六项和 `dispatcherPrompt` 两项 | 新绑定的 Agent 使用新工具面和提示词。 |
+插件默认开启 `discoverBackends: true`：启动时沿 DSH 可见 `PATH` 与显式配置检测 CLI，对照[内置后端兼容表](docs/backend-compatibility.md)校验版本（**只设下限、不设上限**，升级新版 CLI 不会被标成未验证；唯一上界是已停更的 Kiro V2 2.x 窗口 `<2.38.0`）。检测不创建会话、不发提示词。升级 CLI、登录或更改默认模型后，在右侧栏「后端状态」行点 **重新检测后端** 即可生效，无需重启。
 
 ### 只用一个后端
 
-确保 DSH 能找到受支持的 CLI，并按需在 CLI 中登录。未显式选择后端或固定默认项时，DSH 找得到配置的 Kiro 就按原配置使用它；版本告警、探测失败或需要登录都不会触发改派。**只有 DSH 确认找不到配置的 Kiro 可执行文件时**，才依次尝试选择就绪的 Codex、Antigravity（`agy`），无需另写 YAML。
+未显式指定 `backend` 且未固定 `defaultBackend` 时，只要 DSH 找得到配置的 Kiro 就按原配置使用（版本告警、握手或登录失败都不会悄悄换后端）。**仅当 DSH 确认找不到配置的 Kiro 可执行文件时**，才自动依次选用已就绪的 Codex 或 Antigravity（`agy`），无需手写 YAML。
 
-自动接入的 Antigravity 使用 `agy acp` 和 CLI 的模型设置，不自动批准权限请求。启动时只握手，不创建会话；若首次建会话返回需要认证，请在 `agy` 中登录，再重新检测。要手动覆盖 Antigravity 的路径、模型或权限，可以定义命名后端：
+自动接入的 `agy` 使用 `agy acp` 与其自身默认模型，默认拒绝权限请求；Codex 自动接入使用 `read-only` 沙箱与 `never` 审批策略。如需固定路径、模型、强度或改用 `permission: ask`，在 `~/.dsh/profiles/<name>/cordis.patch.yml` 顶层覆盖 `subagent-acp-resume`（覆盖会替换整块 `config`，须保留顶层 `command` 与 `args`）：
 
 ```yaml
 - id: subagent-acp-resume
@@ -76,11 +92,11 @@ dsh plugin --profile <name> add dsh-acp-resume
         effort: high
 ```
 
-如修改配置，请重启 DSH。要固定模型，kiro v3 和 agy 都需同时设置 `modelSelect: session` 和 `model`。kiro v3 的持久会话还可在此模式下设置 `effort`：建会话和重连时应用，不追加 `--effort` 启动旗标。可填 `low`、`medium`、`high`、`xhigh`、`max`，其他值会在加载时报配置错误。具体档位随模型而异，模型不支持所选档位时只记告警。agy 1.5.13 通过 `thought_level` 设置强度，可填 `low`、`medium`、`high`、`xhigh`。上例会在新建和重连时先选模型，再设置并核对一次 `high`；模型不提供该档时只告警。插件会自动使用 Codex 已有的用户级模型设置，或在未设置时验证 Codex 唯一明确公布的默认模型。没有可用默认时会明确提示，不会猜一个模型。
+修改静态 profile 字段后请重启 DSH（也可直接在插件详情页用 `backendDefaults` 热覆盖各后端缺省模型与强度）。要为 kiro v3 或 agy 固定模型/强度，须同时设 `modelSelect: session`；若仅需临时切换单条会话，可在详情页顶栏下方的「仅此会话设置」里直接选。
 
 ### 让模型在多个后端中选择
 
-要用 kiro 作为默认后端、Codex 作为备选，在同一处使用下面这份配置。顶层 `command` 和 `args` 定义名为 `default` 的传统后端，`defaultBackend` 选择新会话的默认项。把 `model` 换成你账号在 Codex `model/list` 中可用的 ID。
+顶层 `command` / `args` 定义名为 `default` 的后端，`backends` 下可声明多个命名后端（如 `codex`、`agy` 或自定义名称），`defaultBackend` 固定新会话默认路由：
 
 ```yaml
 - id: subagent-acp-resume
@@ -88,6 +104,7 @@ dsh plugin --profile <name> add dsh-acp-resume
   config:
     command: kiro-cli
     args: [acp]
+    permission: allow
     defaultBackend: default # 只用 Codex 时改为 codex
     backends:
       codex:
@@ -100,107 +117,88 @@ dsh plugin --profile <name> add dsh-acp-resume
         permission: ask
 ```
 
-`acp_backend_status` 只读查询检测结果，不启动 CLI。新会话按以下顺序选后端：
+新会话按以下优先级路由：
+1. 工具调用显式传入 `backend`（最高优先）；
+2. 配置了 `defaultBackend`（不可用时直接报错，不自动改派）；
+3. 使用顶层 `default`（开启 `discoverBackends` 且确认找不到顶层 `kiro-cli` 时，依次回退至就绪的 Codex、`agy`，并在回执中写明）。
 
-1. 调用 `acp_chat_start` 显式传入 `backend`，优先使用该后端。
-2. 否则使用配置中的 `defaultBackend`；该后端不可用时会报错，不会悄悄换后端。
-3. 否则，使用顶层配置的 `default`。开启发现时，只有 DSH 明确找不到顶层配置的 `kiro-cli`（包括指定路径），才依次选择版本在范围内且已就绪的 Codex、`agy`。「找不到」以 DSH 宿主的可执行文件查找结果为准：宿主会把「文件没有执行权限」「同名的是目录」「PATH 中的目录不可读」也报告为找不到，所以这几种情况同样会改派（无执行权限的 Kiro 本来也起不来）；查找超时等其他错误不算找不到。从 macOS Dock 启动的 DSH 常常读不到 shell 里的 `PATH`（例如不含 `~/.local/bin`），装了 Kiro 也可能被判为找不到；改派时 `acp_chat_start` 的回执会写明。找得到 Kiro 就按原来的参数与权限尝试连接；连接失败会报错，不改派。找不到 Kiro 且没有合格的候选时，仍尝试原命令，返回找不到命令的指引。关闭发现或使用自定义包装命令时，保留原来的 `default` 路由。
+- 对**显式配置**的后端（含自定义命令与包装脚本），即使版本未知或低于下限也仅告警并按配置尝试连接。
+- 对**自动发现**且低于兼容下限的 CLI，可在插件设置中开启 `allowUnverifiedBackends: true` 后手动选用或设为 `defaultBackend`（仍不进入自动回退）。
+- 已有 `chatId` 的续聊始终按原绑定后端恢复，不受检测状态影响；设 `discoverBackends: false` 可关闭全部自动发现。
 
-显式配置的后端（包括自定义命令和包装脚本）即使版本未知或超出范围，也会告警并按原配置尝试连接，不保证兼容。Kiro V3 的 3.6.x 已纳入验证范围，3.7.x 仍待验证；若面板把 3.6.x 提示为范围外，先升级本插件并重新检测。对**自动发现**的范围外 CLI，可设 `allowUnverifiedBackends: true`，再通过 `backend` 手动选择，或用 `defaultBackend` 固定它；该开关不会把它加入自动回退顺序。检查结果和单次启动失败不会撤掉工具或阻断旧 `chatId` 的发送与重连；旧会话始终按原绑定续聊。
+### 接入自定义 ACP 后端
 
-设置 `discoverBackends: false` 可关闭额外的 PATH 探测和自动接入，不影响显式配置的后端。自动接入的后端不继承其他后端的显式凭据或权限；Codex 使用 `read-only` 沙箱、`never` 审批策略并拒绝 ACP 权限请求，`agy` 也默认拒绝 ACP 权限请求。如需覆盖路径、模型、环境或权限，请配置命名后端。
+要把其他标准 ACP CLI（或公司内部自研 agent）接进 DSH，只需在 `backends` 下新增一项（或替换顶层 `command` / `args`）：
 
-Codex 的 `effort` 设置每轮推理强度，`sandbox` 可选 `read-only`（默认）、`workspace-write` 或 `danger-full-access`。`approvalPolicy` 决定 Codex 何时请求审批，各后端的 `permission` 决定如何答复，可选 `allow` 自动允许、`reject` 拒绝或 `ask` 逐次询问。自带配置为默认后端设置了 `allow`，命名后端省略此字段时使用 `reject`。
+```yaml
+- id: subagent-acp-resume
+  name: dsh-acp-resume
+  config:
+    command: kiro-cli
+    args: [acp]
+    permission: allow
+    backends:
+      my-agent:
+        command: /abs/path/to/my-acp-cli # 支持绝对路径；也可用解释器包装，如 command: node, args: [/abs/path/cli.js, acp]
+        args: [acp]
+        agentEngine: none               # 必填：避免插件追加 Kiro 专属的 --agent-engine v3
+        permission: ask                 # allow | reject | ask（命名后端默认 reject）
+        modelSelect: session            # 若 CLI 不认 --model/--effort 旗标而支持会话级切换，设为 session
+        env:
+          MY_AGENT_API_KEY: "..."       # 仅注入该子进程（在清洗后的父环境之上叠加）
+        description: "自定义代码审查代理"
+```
 
-## 快速上手
-
-在有工作目录的 DSH 会话里，依次发两条消息。等第一轮回答后再发第二条：
-
-1. “请用 ACP 子代理阅读当前项目的 README，指出新用户最容易卡住的一步。”
-2. “请让刚才那个子代理针对这一步写一段更清楚的说明。”
-
-第一条消息会让模型用 `acp_chat_start` 建立会话，拿到 `chatId` 后用 `acp_chat_send` 派任务。第二条消息复用同一个 `chatId`。打开右侧栏的 **ACP 会话**，点进对应条目，就能看到同一会话里的两轮问答。
-
-### 在面板里跟进任务
-
-- **看团队派工。** 当前 DSH 会话已入花名册的角色集中在面板顶部的「团队派工」区块，按进行中、出错、已取消、已完成、等待派工排序，显示每角色最近任务与回执摘要，点击整卡直达详情；已入团队的角色不会在下方「其他活跃会话」或「已释放」中重复出现。
-- **看进度与区块顺序。** 面板按注意力从高到低排布：顶栏与设置入口（后端不可派工或检测失败时在顶栏下方显示 1 行告警条）→ 团队派工 → 工作流（含展开箭头、状态竖条与总耗时）→ 活跃会话 / 其他活跃会话 → 后端状态与额度（常驻单行折叠，展开看各后端三层状态卡）→ 已释放历史（默认折叠）。旋转圆环表示运行中并显示已用时长，绿点表示正常完成，红点表示出错或重连失败，橙点表示已取消、受阻或新会话，灰实点表示空闲，灰空心点表示进程已释放。
-- **核对模型与思考强度。** 展开「后端状态」可看 Codex 无会话检测报告的默认值，或 Kiro、agy 最近一个活跃会话报告的值和本地混合时间。与插件配置不同时并列显示两者，缺少报告的字段显示「未报告」。
-- **设置。** 在右侧栏 → ACP 会话 → 设置中可以修改这两个插件行的实时字段，包括按后端设置缺省 `model` 与 `effort`（`backendDefaults`，新建与下次重连生效，不打断在途轮；自动发现后端标注「自动发现」，清除后回落到 profile 静态值）。开关与下拉选择后即存，文本、数字与多行规则在离开输入框时保存，无需重启。首次保存会弹出确认框：DSH 配置编辑器会重建该行的 `config` 节点，可能移除行内注释、调整排版，其他字段的解析值保持原样。如需保留注释，请手工编辑 profile。
-- **查看实时输出。** 打开具体 ACP 会话的详情，展开「运行中」条目，即可看到本轮已输出和新到达的文本，保留最近 64 KiB。向上滚动可暂停跟随；折叠或切走页签即停止订阅。轮结束后，原位置显示轮日志中的最终结果。
-- **只改这一条会话。** 在 Kiro 或 agy 会话行（活跃空闲或已释放均可）展开「仅此会话设置」，先选模型，再从后端提供的档位中选思考强度。活跃会话立即生效；已释放会话记为内存重连覆盖（提示「下次重连时生效」，不写注册表），下次重连先应用缺省配置再叠加该覆盖；尚无清单缓存时提示「清单未知，将使用缺省值」。Codex 暂不支持此入口，可在侧栏设置区或后端配置中改缺省模型。
-- **释放或删除。** 在卡片右上角 `⋯` 菜单中执行释放进程或删除记录。释放会保留记录，下次发送时自动重连；若子代理正忙，面板会先请你确认，因为释放会中止当前轮。删除会同时清除本地会话记录和轮次日志。
-- **看 Codex 额度。** 后端状态卡片底栏显示各 Codex 后端可读取的最紧限额窗口的剩余百分比，悬停可看窗口长度和重置时间。成功结果缓存 5 分钟。
-- **关闭功能后。** `workflow: false` 时，打开工作流区块只读一次历史，随后停止轮询；`enableChatTools: false` 时，列表和详情页显示「持久会话已关闭」。
+接入核对清单：
+1. **必设 `agentEngine: 'none'`**：否则插件会追加 `--agent-engine v3`，不认识该参数的 CLI 会直接启动失败。
+2. **协议最低要求**：通过 stdio JSON-RPC 实现 ACP v1 的 `initialize`、`session/new`、`session/prompt`；支持跨进程续聊需在握手能力声明 `loadSession` 并实现 `session/load`。可选支持 `session/set_model` / `session/set_config_option`（单会话模型与强度切换）、`session/delete`（面板一并删远端）、`session_info_update`（会话标题）以及思考/工具/计划/用量/压缩 `session/update`。
+3. **版本探测**：插件通过 `<command> --version` 读取首行版本；对解释器包装命令（如 `node /path/cli.js acp`）自动探测 `[interpreter, script, '--version']`，不会误读裸 `node` 版本。
+4. **环境与权限隔离**：子进程默认在脱敏后的父环境中启动，需传递的 API Key 显式写入该后端的 `env`；桌面从 macOS Dock 启动常缺 `~/.local/bin` 等 PATH，建议 `command` 填绝对路径。
 
 ## 进阶使用
 
 ### ACP Dispatcher 模式
 
-启用 bundle 并重启 DSH，在**新会话的模式菜单**选择 **ACP Dispatcher**。默认配置下，主 Agent 可用 ACP 工具派工、用 web 轻量查证、用 jobs 跟踪任务；它没有 bash 或文件工具，命令执行和文件操作都通过 `acp_chat_send` 派给子代理。任务完成后，主 Agent 收到通知，用 `job_output` 取回结果。适合在一个窗口并行分工、让两个引擎交叉审核，或跟进耗时任务；标准模式同样能用 ACP 工具（D26）。
+在**新会话的模式菜单**选择 **ACP Dispatcher** 即可启用。默认配置下，主 Agent 拥有 ACP 派工工具、轻量 `web`、交付物展示、任务清单、向用户提问和上下文压缩，不直接挂载 bash 或文件读写工具，所有代码与命令执行交由子代理完成。
 
-**选择主 Agent 可用的工具。** 编辑 `~/.dsh/profiles/<name>/cordis.patch.yml`，其中 `<name>` 与安装时的 `--profile <name>` 相同。下面两个工具配置示例是同一条覆盖的两种写法，选用其中一种即可。它位于文件**顶层**，与 `- id: subagent-acp-resume` 并列：`- id:` 顶格，`name:` 和 `config:` 缩进两格，`dispatcherTools:` 缩进四格，各开关缩进六格。
-
-在默认组合上开启只读文件，让主 Agent 核对文件并加载 skill：
+六项工具开关与自定义调度规则均可在 **插件详情页 → Dispatcher 预设与提示词** 热改（新绑定的 Agent 生效，不影响当前运行的 ACP 池）；如需手写 profile，在 `~/.dsh/profiles/<name>/cordis.patch.yml` 顶层配置独立条目 `acp-dispatcher-settings`（改后重启 DSH）：
 
 ```yaml
 - id: acp-dispatcher-settings
   name: dsh-acp-resume/dispatcher-preset
   config:
     dispatcherTools:
-      readOnlyFs: true
-```
-
-如果还要关闭任务清单，把这两项写在同一个 `dispatcherTools` 下。未写的字段使用默认值，无需列全六项：
-
-```yaml
-- id: acp-dispatcher-settings
-  name: dsh-acp-resume/dispatcher-preset
-  config:
-    dispatcherTools:
-      readOnlyFs: true
+      readOnlyFs: true # 开启只读文件检索与 skill 加载
       todo: false
-```
-
-| `dispatcherTools` 字段 | 默认值 | 控制的能力 |
-|---|---|---|
-| `readOnlyFs` | `false` | 读取、搜索文件，并发现和加载 skill。保持图片读取、写入、编辑、补丁关闭。 |
-| `web` | `true` | 轻量联网查证（含 fetch）。 |
-| `present` | `true` | 展示交付物。 |
-| `todo` | `true` | 维护任务清单。 |
-| `askUser` | `true` | 用工具向用户澄清问题。关闭后仍可在对话中提问。 |
-| `compaction` | `true` | 整组启用上下文压缩、手动压缩命令与工具结果裁剪。 |
-
-0.5.1 的 `dispatcherTools.skill` 已弃用。需要文件核对与技能读取时使用 `readOnlyFs: true`。
-
-在 profile 里改完 Dispatcher 配置后，需要重启 DSH 以重新读取配置。在新会话中选择 ACP Dispatcher，新绑定的 Agent 会使用新工具组合及对应的模式说明和 persona。如果仅在运行中的宿主内重载声明，当前进程中已绑定的 Agent 保留原组合，ACP 会话池也继续运行。
-
-这六项开关保留了纯派工的边界：主 Agent 通过 ACP 把执行工作交给 Worker。bash、文件写入与编辑、DSH 内置子代理委派工具都不在开关范围内；开放这些执行入口后，与标准模式的区别就只剩提示词约定。需要这些工具的配置可采用下文的完整自定义声明。
-
-**自定义调度规则。** 下面仍是 profile 的 `cordis.patch.yml` 顶层条目。如果已配置工具开关，将 `dispatcherPrompt` 写在同一条目的 `config` 下，与 `dispatcherTools` 并列。
-
-```yaml
-- id: acp-dispatcher-settings
-  name: dsh-acp-resume/dispatcher-preset
-  config:
     dispatcherPrompt:
       extraRules: |
         Assign one owner per deliverable.
         Ask for the evidence before closing the task.
-      overrideRules: false
+      overrideRules: false # 设为 true 时用非空 extraRules 替换内置调度流程，保留身份与工具指引
 ```
 
-默认保留自带 persona；填写 `extraRules` 会将整段文字追加在结果汇总规则之后。设为 `overrideRules: true` 时必须提供非空文字，它替换后端派工流程、目标目录确认、共享目录写入边界和结果汇总规则，保留调度者身份和按工具开关生成的指引；模式菜单说明仍只随工具开关变化。
+| `dispatcherTools` 字段 | 默认值 | 控制的能力 |
+| --- | --- | --- |
+| `readOnlyFs` | `false` | 只读文件读取/搜索，并发现和加载 skill（保持写文件、编辑、补丁关闭）。 |
+| `web` | `true` | 轻量联网查证（含 fetch）。 |
+| `present` | `true` | 展示交付物。 |
+| `todo` | `true` | 维护任务清单。 |
+| `askUser` | `true` | 用工具向用户澄清问题（关闭后仍可在对话中文字提问）。 |
+| `compaction` | `true` | 启用上下文压缩、手动压缩命令与工具结果裁剪。 |
 
-**从旧的 `preset-acp-dispatcher` 行迁移。** 原先没有覆盖这行的用户无需改配置。用过旧行覆盖的用户，请删除旧覆盖；如果只是增加了只读文件工具，换成第一个示例即可。rc.5 遇到找不到的旧行会记录 `patch: entry "preset-acp-dispatcher" not found` 并跳过这条覆盖，profile 继续加载。忽略这条警告会使旧定制失效。原先禁用旧行的用户改为对 `acp-dispatcher-settings` 设置 `disabled: true`。
+> 旧版本迁移提示：若曾在 profile 里覆盖过早期的 `preset-acp-dispatcher` 行，升级后请删除旧覆盖并改用上述 `acp-dispatcher-settings` 行；`dispatcherTools.skill` 已由 `readOnlyFs` 替代。若需完全自写 persona 或加挂其他工具插件，可对 `acp-dispatcher-settings` 设 `disabled: true` 后自行 `- insert:` `config.id: acp-dispatcher` 的 preset。
 
-如需完全自定义 persona（包括身份和工具指引）或添加额外插件，在同一次 profile 修改中对新行设置 `disabled: true`，再用顶层 `- insert:` 插入自己完整的 `@deepseek-ai/dsh-agent-preset` 声明。可将原行连同完整 `config` 移入 insert 列表，保留 `config.id: acp-dispatcher`。这样只有一个有效声明者，已有会话引用的 preset id 仍可解析。完成迁移后重启 DSH，在新会话选择 ACP Dispatcher。
+### 团队派工、多团队与模板工作流
 
-### ACP Workflow · 按工作区模板派工
+按角色派工默认开启（`roles: true`），模板工作流默认关闭（`workflow: false`，开启前须保持 `roles: true`）。
 
-按角色派工默认开启（`roles: true`）。在工作区根目录的 `.agents/acp-team.yml` 定义角色后，`acp_chat_send` 即可用 `role` 指名派工。`workflow` 默认是 `false`，只控制模板工具 `acp_workflow`；`roles: false` 与 `workflow: true` 同时配置会在加载时报错。
+- **默认团队与多团队**：
+  - 在工作区根目录（向上最多查找 3 层）放置 `.agents/acp-team.yml` 作为默认团队；
+  - 需要多套团队时，在 `.agents/acp-teams/<团队名>.yml` 下新增配置，在右侧栏「团队派工」标题旁切换当前团队（模型不能自行切队，只能按当前激活团队派工）。同名角色可跨队共存，单个坏文件不会拖垮其他团队。
+- **花名册按主会话隔离**：同一工作区的两个 DSH 主会话共享团队蓝图与模板，但各自维护独立花名册（`ownerSessionId` + `team` + `role` → `chatId`），互不串线。
+- **按任务动态传目录（`cwd`）**：`acp_chat_send` 按 `role` 首次建会话、或调用 `acp_workflow` 时均可传入绝对路径 `cwd` 覆盖蓝图目录（适合每任务独立 worktree）；角色已绑定到其他目录时传入不同 `cwd` 会明确报错，先用 `acp_chat_close` 释放该角色即可切到新目录。
 
-要运行下面的模板，请在插件的顶层 `config` 中设置 `workflow: true`，重启 DSH，并将示例保存为工作区的 `.agents/acp-team.yml`。两位审核员用默认后端独立审查，最后把结果交给主模型。要让某个角色改用已配置的 Codex，可在蓝图中添加 `backend: codex`。[更多模板，包括由编辑角色汇总的示例](docs/acp-team.example.yml)
+将下面示例保存为 `.agents/acp-team.yml`（[更多模板示例](docs/acp-team.example.yml)）：
 
 ```yaml
 roles:
@@ -214,37 +212,77 @@ templates:
       - { id: collect, merge: { mode: return_to_model } }
 ```
 
-**运行。** 在主对话里说“用 `dual_review` 审核 `src/pool.ts`”，模型会调用 `acp_workflow({ template: "dual_review", params: { target: "src/pool.ts" } })`。本会话首次用到某角色时，插件按蓝图建 chat、先发 `seeding` 交代职责，再登记到花名册并派发审核任务。对话中的进度卡片显示各步骤和成员状态，侧栏**工作流**区块可查看当前步骤及最近五次结束的运行。
+开启 `workflow: true` 后，在主对话说“用 `dual_review` 审核 `src/pool.ts`”，模型会调用 `acp_workflow({ template: "dual_review", params: { target: "src/pool.ts" } })` 自动完成角色初始化（带队友分工与 `seeding`）、并行执行与结果回收。
 
-| 对象 | 作用域 | 记录什么 |
+## 配置
+
+插件包含两个独立配置行：主行 `subagent-acp-resume`（名称 `dsh-acp-resume`）与 Dispatcher 行 `acp-dispatcher-settings`（名称 `dsh-acp-resume/dispatcher-preset`）。表中标「热改」的字段可在 **插件 → 已安装插件 → `dsh-acp-resume`** 实时修改生效、不重建会话池；其余字段须在 profile 的 `cordis.patch.yml` 中修改并重启 DSH。
+
+### 主插件 `subagent-acp-resume` 全字段
+
+下表对照 `src/index.ts` schema（bundle 层额外为默认行填入 `command: kiro-cli`、`args: [acp]`、`permission: allow`；整块覆盖 `config` 时省略的字段按 schema 默认值生效）：
+
+| 字段 | 默认值 | 热改 | 说明 |
+| --- | --- | --- | --- |
+| `providerName` | `'acp-resume'` | 否 | 一次性子代理 provider 注册名，宿主内须唯一（切勿与官方 `acp` 重名）。 |
+| `command` | 必填（bundle: `kiro-cli`） | 否 | 顶层 `default` 后端可执行文件；桌面 PATH 不全时填绝对路径。 |
+| `args` | `[]`（bundle: `[acp]`） | 否 | 传给 `command` 的启动参数；手写的旗标优先于自动追加项。 |
+| `agentEngine` | `'v3'` | 否 | `'v1' \| 'v2' \| 'v3' \| 'none'`。非 Kiro 后端须设 `'none'` 以免追加 `--agent-engine`。 |
+| `model` | 未设 | 否 | 顶层后端固定模型 ID；省略时使用后端默认。 |
+| `modelSelect` | `'flag'` | 否 | `'flag'` 追加 `--model`/`--effort` 旗标；`'session'` 在建会话/重连后调用会话级设置（kiro v3、agy 选模型必填 `'session'`）。 |
+| `effort` | 未设 | 否 | 思考强度。`modelSelect: 'session'` 时 kiro 允许 `low`/`medium`/`high`/`xhigh`/`max`，agy 允许前四档。 |
+| `permission` | `'reject'`（bundle: `'allow'`） | 否 | 权限请求答复策略：`'allow'` 自动允许、`'reject'` 拒绝、`'ask'` 交给宿主用户确认（无确认服务时安全拒绝）。 |
+| `env` | `{}` | 否 | 叠加到清洗后父环境的子进程环境变量字典。 |
+| `disposeEofGraceMs` | `6000` | 否 | 释放子进程时等待 EOF 落盘与优雅退出的毫秒数（≤ 2147483647）。 |
+| `disposeGraceMs` | `3000` | 否 | 终止信号升级宽限毫秒数（不限制正常推理耗时）。 |
+| `idleTimeoutMs` | `600000` | **是** | 轮结算后空闲多久释放进程（默认 10 分钟，记录保留），下次启动计时生效。 |
+| `probeTimeoutMs` | 未设 | **是** | 覆盖全部后端的检测超时毫秒数（整数 1–2147483647；默认 Codex 15000、其他 ACP 5000）。 |
+| `registryPath` | `''` | 否 | 注册表路径；默认 `$DSH_HOME/storages/acp-resume/registry.json`，自定义须绝对路径。 |
+| `backends` | 未设 | 否 | 命名后端字典（键名 1–32 位 ASCII 字母/数字/`_`/`-`，不可为 `default`），字段见下表。 |
+| `defaultBackend` | 未设 | **是** | 固定新会话的默认后端 ID；不影响已有会话续聊。 |
+| `discoverBackends` | `true` | 否 | 是否自动探测内置 CLI 并零配置接入就绪的 Codex / agy。 |
+| `allowUnverifiedBackends` | `false` | **是** | 是否允许显式选用或固定自动发现的版本范围外 CLI（不加入自动回退）。 |
+| `toolPrefix` | `'acp_chat_'` | 否 | 六个会话工具前缀；`acp_backend_status` / `acp_team_list` 派生时去掉末尾 `chat_`。 |
+| `enableChatTools` | `true` | 否 | 是否注册持久会话工具、池与侧栏业务数据；关闭后仍保留一次性 provider。 |
+| `allowChatJobWait` | `false` | **是** | 是否放行对运行中 `acp-chat` 任务的 `job_output wait:true`（`wait_agent` 始终放行）。 |
+| `roles` | `true` | **是** | 开启工作区角色派工、按主会话隔离的花名册与 `acp_team_list`。 |
+| `workflow` | `false` | **是** | 开启模板工作流工具 `acp_workflow`（须同时 `roles: true`，否则加载报错）。 |
+| `backendDefaults` | `{}` | **是** | 按后端 ID 覆盖缺省 `{ model?, effort? }`，优先于静态配置；新建与下次重连生效，清除即回落。 |
+
+### 命名后端 `backends.<id>` 字段
+
+| 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| 流程模板 `templates` | 工作区，同一工作区的会话共享 | 角色怎么协作，包括步骤顺序、并行成员和合并方式。 |
-| 角色蓝图 `roles` | 工作区，同一工作区的会话共享 | 角色是谁，包括后端 `backend`、工作目录 `cwd` 和首次派工前发送的 `seeding`。 |
-| 花名册实例（roster） | DSH 主会话，每个会话独立 | 插件按 `ownerSessionId` 记录本会话的角色名与 `chatId` 的绑定。 |
+| `command` | 必填 | 后端可执行文件或解释器路径。 |
+| `args` | `[]` | 启动参数数组。 |
+| `agentEngine` | `'v3'` | `'v1' \| 'v2' \| 'v3' \| 'none'`；非 Kiro 务必设为 `'none'`。 |
+| `protocol` | `'acp'` | `'acp'`（标准 ACP）或 `'codex'`（Codex `app-server` 私有协议）。 |
+| `model` / `effort` / `modelSelect` | 未设 / 未设 / `'flag'` | 同顶层定义；Codex 另支持 `effort` 档位 `low`–`ultra`（`ultra` 仅部分模型）。 |
+| `permission` | `'reject'` | `'allow' \| 'reject' \| 'ask'`。 |
+| `env` | `{}` | 该后端专属环境变量。 |
+| `sandbox` | `'read-only'` | 仅 Codex：`'read-only' \| 'workspace-write' \| 'danger-full-access'`。 |
+| `approvalPolicy` | `'never'` | 仅 Codex：`'never' \| 'untrusted' \| 'on-request' \| 'on-failure'`。 |
+| `description` | 未设 | 展示给模型与用户的中性后端说明。 |
 
-蓝图中的 `summary` 是可选的一句话分工说明。角色首次建会话且配置了 `seeding` 时，Worker 先收到自己的角色名、队友及其分工，再收到自己的职责指令；省略 `seeding` 就直接接收首个任务。主模型可用 `acp_team_list` 查看各角色的分工，以及在当前会话中是未建、空闲还是运行中。
-
-例如，同一工作区的主会话 1 和 2 都运行 `dual_review`，读取同一份模板和角色蓝图。审核员 A（`reviewerA`）在两份花名册中绑定的是两个不同的 chat；在会话 1 用 `acp_chat_send` 指定 `role: reviewerA` 追问，只会续上会话 1 的审核。修改蓝图后，可在当前会话用 `acp_chat_close` 按角色解除绑定，下次派工时按新蓝图创建（D27）。
+Dispatcher 行 `acp-dispatcher-settings` 的 `dispatcherTools` 与 `dispatcherPrompt` 字段见上方 [ACP Dispatcher 模式](#acp-dispatcher-模式)。
 
 ## 参考
 
 ### 模型工具
 
-| 工具 | 何时使用 |
+| 工具 | 用途 |
 | --- | --- |
-| `acp_backend_status` | 只读查询支持范围、就绪状态、新会话默认项和建议，不启动外部进程。 |
-| `acp_backend_usage` | 显式配置了 `protocol: codex` 的后端时注册。只读查询套餐、已用比例和重置时间，可用 `refresh: true` 强制刷新。 |
-| `acp_chat_start` | 建立持久会话，返回 `chatId`。配置多个后端后可指定 `backend`。 |
-| `acp_chat_send` | 开始下一轮，自动按需重连。同一会话一次只执行一轮，忙时再次发送会报错。 |
-| `acp_chat_list` | 找回当前 DSH 会话创建的子代理，包括已释放的会话。 |
-| `acp_chat_steer` | 给正在执行的一轮补充指令。后端不支持插话时会返回提示。 |
-| `acp_chat_stop` | 立即停止正在执行的一轮并释放进程，记录保留，下次发送自动重连。没有在途轮时返回 `stopped: false`（D59）。 |
-| `acp_chat_close` | 释放进程以便稍后重连，或用 `purge` 删除本地记录。kiro 远端记录可用 `kiro-cli chat --list-sessions` 查看，用 `--delete-session` 清理。 |
-| `acp_team_list` | 只读查看工作区角色的 summary 与本会话中的状态。`roles: false` 时不注册。 |
-| `acp_workflow` | 开启 `workflow` 后，按模板名和参数执行多角色工作流。 |
+| `acp_backend_status` | 只读查询内置/自定义后端版本、就绪状态与新会话默认项，不启动进程。 |
+| `acp_backend_usage` | 显式配置了 `protocol: codex` 后端时注册；只读查询套餐、用量与重置时间（`refresh: true` 强刷）。 |
+| `acp_chat_start` | 建立持久会话并返回 `chatId`；可指定 `backend`、`cwd`、`label`。 |
+| `acp_chat_send` | 发送下一轮（支持按 `chatId` 或 `role`，首次按 `role` 可传 `cwd`），按需自动重连；忙时拒绝并指向 `steer`。 |
+| `acp_chat_list` | 列出当前 DSH 会话创建的活跃与已释放会话（含 `steer` 能力与工作区角色/模板）。 |
+| `acp_chat_steer` | 向在途轮补充指令（kiro 走 `_session/steer`，agy `>=1.5.0` 走代次接力，Codex 走原生 `turn/steer`）。 |
+| `acp_chat_stop` | 立即停止正在执行的一轮并释放进程，记录保留、下次发送自动重连；无在途轮时返回 `stopped: false`。 |
+| `acp_chat_close` | 释放进程以便后续重连，或传 `purge: true` 删除本地记录（绝不删远端会话，删远端仅通过面板菜单）。 |
+| `acp_team_list` | 只读查看当前激活团队各角色分工与本会话状态（多团队时标出当前队与其他队；`roles: false` 时不注册）。 |
+| `acp_workflow` | 开启 `workflow: true` 后，按模板名、参数与可选整次 `cwd` 执行多角色工作流。 |
 
-**后台任务。** 宿主同时装有 `dsh-jobs-local` 和 `dsh-tool-jobs` 时，发送和工作流会立即返回 `jobId`。模型收到完成通知后用 `job_output` 读取结果，运行中可用 `job_kill` 停止。默认仅拦截对运行中 `acp-chat` 任务的 `job_output wait:true`；设 `allowChatJobWait: true` 可放行。宿主提供 `wait_agent` 时，两种设置下都可用它在本轮等待完成通知，新用户输入也会让它提前返回。没有 jobs 服务时同步返回结果，仅有任务注册表而缺少控制器时会报错（D17、D22）。
-
-**会话恢复。** 插件默认在空闲 10 分钟后释放进程。远端会话明确丢失、后端未声明加载能力，或同一池实例中该会话连续三轮出错后再次发送时，会新开会话并提示补充上下文。原因不明的加载失败会保留原绑定并报错。注册表默认位于 `$DSH_HOME/storages/acp-resume/registry.json`，旁边的 `turns/<chatId>.jsonl` 以明文保存最近 200 条轮次记录。[恢复与日志决策（D6、D18）](DECISIONS.md)
-
-**开发与验证。** 运行 `pnpm install`、`pnpm build`、`pnpm test`。缺少官方源码 checkout 时，24 个真实子进程用例会按 D8 跳过。kiro 已验证进程终止后恢复上下文，完整真机冒烟流程仍待走完。Codex 适配已通过 mock 回归，真机联调仍待验证。[架构设计](DESIGN.md) · [验收进度](IMPLEMENTATION-PLAN.md) · [MIT 许可证](LICENSE)
+- **后台任务与等待**：宿主加载 `dsh-jobs-local` 与 `dsh-tool-jobs` 时，发送与工作流注册为后台任务并立即返回 `jobId`（多团队非默认队标注 `[团队] 角色: 首行`）；完成后由宿主通知模型用 `job_output` 取结果。默认拦截运行中 `acp-chat` 的 `job_output wait:true`（`allowChatJobWait: true` 可放行），`wait_agent` 始终可用。
+- **会话恢复与本地存储**：空闲 10 分钟（可配置）后自动释放进程。远端明确丢失、后端不支持 `session/load`，或同一池内连续 3 轮出错后再发时，自动新开会话并提示补充上下文；原因不明的加载失败保留原绑定并报错。注册表默认位于 `$DSH_HOME/storages/acp-resume/registry.json`，同目录下 `turns/<chatId>.jsonl` 明文保留最近 200 轮（单行上限 128 KiB，超预算先省略早期工具输出再丢块），`workflows/<ownerSessionId>.jsonl` 记录工作流摘要。
+- **开发与贡献**：运行 `pnpm install`、`pnpm build`、`pnpm test`、`pnpm check:compatibility`。缺少官方 DSH 源码 checkout 时，依赖官方 `spawn.ts` 的真实子进程用例会自动跳过。[架构设计](DESIGN.md) · [决策记录](DECISIONS.md) · [更新日志](CHANGELOG.md) · [验收进度](IMPLEMENTATION-PLAN.md) · [MIT 许可证](LICENSE)
