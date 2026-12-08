@@ -124,7 +124,7 @@ pnpm test        # vitest run;pnpm 依赖预检失败时直接 ./node_modules/.b
 
 ### 期望测试基线
 
-- 全绿时的期望回归面为各套件用例之和，当前 1048 例：官方协议面 `subagent-acp.spec.ts` 68(含恢复的 24 例 D8 豁免)+ `connection.spec.ts` 69 + `connection-codex.spec.ts` 52 + `pool.spec.ts` 111 + `tools.spec.ts` 61 + `jobs.spec.ts` 12 + `panel.spec.ts` 37 + `client.spec.tsx` 258 + `steer.spec.ts` 7 + `stop.spec.ts` 7 + `role-cwd.spec.ts` 6 + `mock-store.spec.ts` 1 + `dispatch-card.spec.ts` 4 + `tool-view.spec.tsx` 9 + `main-monitor.spec.tsx` 10 + `engine.spec.ts` 22 + `turn-log.spec.ts` 30 + `job-wait-gate.spec.ts` 15 + `team.spec.ts` 38 + `team-prompt.spec.ts` 6 + `dispatcher-preset.spec.ts` 17 + `skill-docs.spec.ts` 5 + `workflow.spec.ts` 24 + `usage.spec.ts` 8 + `workflow-log.spec.ts` 8 + `backend-verification.spec.ts` 28 + `backend-compatibility.spec.ts` 33 + `live-settings.spec.ts` 17 + `profile-settings.spec.tsx` 7 + `panel-time.spec.ts` 7 + `panel-chrome.spec.tsx` 7 + `live-buffer.spec.ts` 5 + `live-gateway.spec.ts` 2 + `live-gateway-consumer.spec.ts` 2 + `team-view.spec.ts` 8 + `failure-class.spec.ts` 6 + `turn-events.spec.ts` 27 + `turn-status.spec.tsx` 10 + `preset-fallback.spec.ts` 6;新套件落地时在此登记。
+- 全绿时的期望回归面为各套件用例之和，当前 1066 例：;新套件落地时在此登记。
 
 
 
