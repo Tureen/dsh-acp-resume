@@ -223,6 +223,12 @@
     - **现在靠什么防**:凡修改点击展开态、浮层、卡片排版或引入/组合官方原语的 UI 改动，合并前必须用真实 `ui-primitives` + DSH `design-platform.css` / `scrollbar.css` 在真实浏览器（`ego-browser`，416px 侧栏宽）中渲染目标交互态，采集 `scrollWidth > clientWidth` 横滚溢出与各元素计算字号/行高/字体，并用读图工具肉眼检查截图后方可提交（D84 起作为永久验收规矩）。
     - **证据**:D84、`src/client/turn-blocks.tsx`、`src/client/panel-chrome.tsx`、DSH `ToolRow.tsx` / `ToolRow.module.css` / `design-platform.css:243-249`。
 
+16. **官方 primitive 的 CSS module 样式 jsdom 读不到，且 jsdom（`cssstyle`）会把内联 `border: 'none'` 错序列化为 `border: medium` / `borderWidth: medium`——jsdom 断言只验 `variant`/`data-*` 属性与确定保留的内联意图，视觉呈现靠真机截图**。
+    - **违反会怎样**:D86 在 `tests/d86-settings-nav.spec.tsx` 里对 `<Button variant="ghost" style={{ border: 'none', boxShadow: 'none' }}>` 断言 `style.border` 或 `style.borderWidth` 为 `none`/`0px`，jsdom 一律读出 `'medium'`，造成连续猜测（误判为 CSS module 缺失导致退回 UA 默认值或误以为其中一个按钮是自绘的）并堆出重复断言。
+    - **根因**:两层独立原因：① `@deepseek-ai/dsh-client-ui-primitives` 的真实 `Button`（`lib/index.js:1399-1410`）通过 CSS module 类名（`clsx(css.button, css[variant], css[size], className)`）挂无框与变体样式并透传 `...rest`，jsdom 既不加载 CSS module 且单测通常会 mock 原语；② 即使内联 `style={{ border: 'none' }}` 确实生效，jsdom 底层 `cssstyle` 也会按 CSS 初始值把 `border: none` 展开成 `{ borderWidth: 'medium', borderStyle: 'none' }`，并在序列化 `style.border` / `getAttribute('style')` 时丢弃 `none` 只吐出 `'medium'`（仅 `style.borderStyle === 'none'` 保留），而真实 Chromium 在 `border-style: none` 下会把计算 `borderTopWidth` 折算为 `0px`。
+    - **现在靠什么防**:jsdom 单测对官方原语只断言语义属性（如 mock 透出的 `data-variant="ghost"`）与 jsdom 确定保留的内联意图（`style.borderStyle === 'none'`、`style.boxShadow === 'none'`），绝不对 `style.border` / `style.borderWidth` 或 CSS module 计算样式下断言；最终视觉效果统一由真机浏览器截图（第 15 条，如 D86 `04-monitor-ghost-header.png` 实测 `borderTopWidth: 0px`）把关。
+    - **证据**:D86、`node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/index.js:1399-1410`、`tests/d86-settings-nav.spec.tsx`、jsdom 最小复现 `b.style.border = 'none'` → `{ attr: 'border: medium;', border: 'medium', borderWidth: 'medium', borderStyle: 'none' }`。
+
 ## 五、并行开发与合并
 
 > 这两天共做了四次多路并行开发与合并(例如 D47 Step 3–5 与 Step 6–9 并行、D46 与 D47/D48 并行),以下七条全部来自实操返工:
