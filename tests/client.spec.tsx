@@ -3445,18 +3445,21 @@ describe('D58 1.0.1 de-boxing & official primitives alignment', () => {
 
     fireEvent.click(screen.getByRole('button', { name: zh.liveShowPrompt }))
     const runningFull = container.querySelector('[data-running-full]') as HTMLElement
-    expect(runningFull.style.maxHeight).toBe('')
-    expect(runningFull.style.overflowY).toBe('')
+    // D80: expanded PromptBrief caps overflowing prompts in a bounded viewport instead of a second fold.
+    expect(runningFull.style.maxHeight).toBe('min(360px, 45vh)')
+    expect(runningFull.style.overflowY).toBe('auto')
+    expect(runningFull.style.overscrollBehaviorY).toBe('auto')
 
-    // In 1.2.1/1.3.1, prior history starts folded into [data-earlier]; open turn 1 and expand its PromptBrief to verify no maxHeight.
+    // In 1.2.1/1.3.1, prior history starts folded into [data-earlier]; open turn 1 and expand its PromptBrief (D80 bounded viewport).
     const earlier = container.querySelector('[data-earlier]') as HTMLElement
     fireEvent.click(within(earlier).getByRole('button'))
     fireEvent.click(screen.getByRole('button', { name: zh.turnToggle.replace('{seq}', '1') }))
     const li1 = container.querySelector('li[data-seq="1"]') as HTMLElement
     fireEvent.click(within(li1).getByRole('button', { name: zh.liveShowPrompt }))
     const histMsg = li1.querySelector('[data-full="message"]') as HTMLElement
-    expect(histMsg.style.maxHeight).toBe('')
-    expect(histMsg.style.overflowY).toBe('')
+    expect(histMsg.style.maxHeight).toBe('min(360px, 45vh)')
+    expect(histMsg.style.overflowY).toBe('auto')
+    expect(histMsg.style.overscrollBehaviorY).toBe('auto')
   })
 
   it('② auto-opens the live workspace when entering a running chat detail, omits any live toggle button, and aborts on tab hide (1.2.2)', () => {
@@ -4920,7 +4923,7 @@ describe('1.2.2 settings direct link, task brief, live toggle removal & DSH Turn
     expect(openSettingsLink).toHaveBeenCalledTimes(1)
   })
 
-  it('② renders PromptBrief neutrally (no UserMessageBubble), strips grey pill bg on inline code via CSS, and folds long briefs behind 展开全文', () => {
+  it('② renders PromptBrief neutrally (no UserMessageBubble), strips grey pill bg on inline code via CSS, and shows full long brief in a bounded viewport without 展开全文 (D80)', () => {
     const longLines = Array.from({ length: 14 }, (_, i) => `步骤 ${i + 1}: 核对 \`commit-${i + 1}\` 变更`).join('\n')
     const { container } = render(
       <div>
@@ -4934,7 +4937,8 @@ describe('1.2.2 settings direct link, task brief, live toggle removal & DSH Turn
     )
     expect(container.querySelector('[data-user-bubble]')).toBeNull()
     expect(container.querySelector('[data-prompt-brief]')).not.toBeNull()
-    expect(container.querySelector(`[data-brief-body].${PROMPT_BRIEF_CLASS}`)).not.toBeNull()
+    const body = container.querySelector(`[data-brief-body].${PROMPT_BRIEF_CLASS}`) as HTMLElement
+    expect(body).not.toBeNull()
 
     // Scoped stylesheet clears grey pill background on `:not(pre) > code` inside `.acp-prompt-brief` without touching `<pre><code>`.
     const styleCss = [...document.head.querySelectorAll(`style[${COMPACT_STYLE_ATTR}]`)].map(s => s.textContent).join('\n')
@@ -4944,14 +4948,13 @@ describe('1.2.2 settings direct link, task brief, live toggle removal & DSH Turn
     const bg = window.getComputedStyle(inlineCode).backgroundColor
     expect(bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)').toBe(true)
 
-    // Long brief discloses progressively: shows "展开全文" first, then reveals all lines on click.
-    expect(container.textContent).not.toContain('commit-14')
-    const expandBtn = container.querySelector('[data-brief-expand-full]') as HTMLElement
-    expect(expandBtn).not.toBeNull()
-    expect(expandBtn.textContent).toBe(zh.briefExpandFull)
-    fireEvent.click(expandBtn)
+    // D80: expanding reveals every line immediately inside a bounded scroll viewport with no second fold button.
     expect(container.textContent).toContain('commit-14')
-    expect(container.querySelector('[data-brief-collapse-full]')?.textContent).toBe(zh.briefCollapseFull)
+    expect(container.querySelector('[data-brief-expand-full]')).toBeNull()
+    expect(container.querySelector('[data-brief-collapse-full]')).toBeNull()
+    expect(container.textContent).not.toContain(zh.briefExpandFull)
+    expect(body.style.maxHeight).toBe('min(360px, 45vh)')
+    expect(body.style.overflowY).toBe('auto')
   })
 
   it('③ parses Dispatcher key-colon briefs into a field list without misclassifying one-liners, and clips summaries at token boundaries', () => {
@@ -5949,5 +5952,65 @@ describe('D76: detail header three-line typography and empty-window thinking sta
     expect(runMeta.querySelectorAll('[data-meta-sep]')).toHaveLength(1)
     expect([...runMeta.querySelectorAll('[data-meta-item]')].map(n => n.textContent)).toEqual(['进行中 15秒', 'tmp'])
     runView.unmount()
+  })
+})
+
+describe('D80: PromptBrief single-level expand with bounded viewport', () => {
+  it('① reveals all fields and trailing requirements in one click with zero second-level 展开全文/收起全文 fold', () => {
+    const structuredLong = [
+      '把顶栏三行与指令块收口',
+      '目标: 统一字阶',
+      '范围: prompt-brief.tsx',
+      '对象: dsh-acp-resume',
+      '分支: main',
+      '基线: e51530d',
+      '验证: 单次 spec',
+      '变异: 加回第二层必红',
+      '边界: 不碰 ChatDetail.tsx',
+      '',
+      '其余要求不变，完成后本地提交不推送。',
+    ].join('\n')
+    const { container } = render(
+      <PromptBrief text={structuredLong} open={true} collapsible onToggle={() => {}} copyable mode="history" t={t} />,
+    )
+    expect(container.querySelector('[data-brief-expand-full]')).toBeNull()
+    expect(container.querySelector('[data-brief-collapse-full]')).toBeNull()
+    expect(container.textContent).not.toContain(zh.briefExpandFull)
+    expect(container.textContent).not.toContain(zh.briefCollapseFull)
+    expect(container.querySelectorAll('[data-brief-field]')).toHaveLength(8)
+    expect(container.textContent).toContain('其余要求不变，完成后本地提交不推送。')
+    expect(screen.getByRole('button', { name: zh.liveHidePrompt })).toBeTruthy()
+  })
+
+  it('② caps expanded brief inside a borderless bounded viewport with static edge-fade masks and zero sticky (D49)', () => {
+    const longText = Array.from({ length: 24 }, (_, i) => `第 ${i + 1} 行：验证超长指令在有界视窗内滚动`).join('\n')
+    const { container } = render(
+      <PromptBrief text={longText} open={true} collapsible onToggle={() => {}} mode="running" t={t} />,
+    )
+    const viewport = container.querySelector('[data-brief-viewport]') as HTMLElement
+    expect(viewport).not.toBeNull()
+    expect(viewport.style.maxHeight).toBe('min(360px, 45vh)')
+    expect(viewport.style.overflowY).toBe('auto')
+    expect(viewport.style.overscrollBehaviorY).toBe('auto')
+    expect(viewport.style.position).not.toBe('sticky')
+
+    // Simulate vertical overflow: top shows bottom fade only, mid shows both fades, bottom shows top fade only.
+    Object.defineProperty(viewport, 'clientHeight', { value: 240, configurable: true })
+    Object.defineProperty(viewport, 'scrollHeight', { value: 720, configurable: true })
+    Object.defineProperty(viewport, 'scrollTop', { value: 0, writable: true, configurable: true })
+    fireEvent.scroll(viewport)
+    expect(viewport.hasAttribute('data-scroll-down')).toBe(true)
+    expect(viewport.hasAttribute('data-scroll-up')).toBe(false)
+    expect(viewport.style.maskImage).toContain('transparent 100%')
+
+    viewport.scrollTop = 180
+    fireEvent.scroll(viewport)
+    expect(viewport.hasAttribute('data-scroll-up')).toBe(true)
+    expect(viewport.hasAttribute('data-scroll-down')).toBe(true)
+
+    viewport.scrollTop = 480
+    fireEvent.scroll(viewport)
+    expect(viewport.hasAttribute('data-scroll-up')).toBe(true)
+    expect(viewport.hasAttribute('data-scroll-down')).toBe(false)
   })
 })

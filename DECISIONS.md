@@ -1769,3 +1769,14 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 - **顶栏元信息行**(`src/client/ChatDetail.tsx`):`[data-meta]` 同步切至 `--dsh-content-font-size-secondary` 次阶与 `[data-meta-item]` + 2×2 圆形点 `[data-meta-sep]` 分隔,空闲与运行态一致,零 `·` 字符。
 
 验证:`tests/client.spec.tsx` 更新 7 处旧 `·` 断言并新增 D76 4 例(`client.spec.tsx` 252 → 256),单次全量 `client.spec.tsx` + `main-monitor.spec.tsx` 266/266 全绿,`tsc`/`tsdown` 构建通过。
+
+## D80 指令块去掉二次折叠,超长展开改用有界视窗(2026-12-08,1.4.2)
+
+现象:用户截图指令块同时出现「查看指令 / 收起指令」与「展开全文 / 收起全文」两层折叠,且末尾要求(如「其余要求不变」)被第二层截断隐藏,点开一次以为只有这些内容。1.2.2 设第二层是因为当时焦点轮默认展开;1.3.1 后焦点轮指令默认收起、点开即表达看全文意图,第二层成为多余门槛。
+
+决策(`src/client/prompt-brief.tsx`,不动 `ChatDetail.tsx`):
+- **去掉第二层折叠**:删除 `showAll`、`isLongBrief`、`previewSections`、`textLinesTrimmed` 与「展开全文 / 收起全文」按钮;点「查看指令」立即渲染全部 `parsed.sections`,「收起指令」收起。保留 `clipAtBoundary` 供收起态预览使用。
+- **有界滚窗兜底**:展开体 `[data-brief-body][data-brief-viewport]` 采用与 1.3.4 思考块一致的透明有界视窗(`maxHeight: 'min(360px, 45vh)'`、`overflowY: 'auto'`、`overscrollBehaviorY: 'auto'`、随滚动更新静态上下渐隐 mask `data-scroll-up`/`data-scroll-down`、仅展开时挂 `ResizeObserver`、零 `sticky` D49、零动画 D55/D56)。
+- **顺查历史轮折叠卡**:1.3.1 瘦身后的历史折叠卡仅显示单行 `↗` 问题预览与单行答复预览,不套 `PromptBrief`,无二次折叠;点开历史轮后复用同一 `PromptBrief`,同步去掉第二层。
+
+验证:变异加回第二层按钮(`data-brief-expand-full`)→ `D80` 用例 ① 必红,还原后单次全量 `tests/client.spec.tsx` + `tests/perf-d77-batch2.spec.tsx` **264/264 全绿**(`client.spec.tsx` +2 至 258),`tsc`/`tsdown` 构建通过。

@@ -1,5 +1,5 @@
 /**
- * Neutral task-brief renderer for ACP subagent prompts (1.2.2).
+ * Neutral task-brief renderer for ACP subagent prompts (1.2.2 / D80).
  *
  * Replaces the chat-style blue `UserMessageBubble` with a low-saturation
  * structured brief card: inline `<code>` drops heavy grey pill patches via the
@@ -7,10 +7,12 @@
  * conservative leading `Key: value` lines render as a clean field list while
  * ordinary single-sentence prompts pass through as plain lightweight Markdown
  * untouched, collapsed previews clip at token boundaries instead of mid-hash,
- * and very long expanded briefs disclose progressively with a "Show all" fold.
+ * and expanding ("Show prompt") reveals the full brief inside a borderless
+ * viewport-bounded scroll window (`min(360px, 45vh)`, static edge fades,
+ * `overscroll-behavior-y: auto`, no sticky D49, no second "Show all" fold D80).
  * @module dsh-acp-resume/client/prompt-brief
  */
-import { memo, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import { Button, PROMPT_BRIEF_CLASS, cleanPreviewResult, useClipboardCopy } from './panel-chrome.tsx'
 import type { PanelTranslate } from './locales.ts'
@@ -43,11 +45,6 @@ const FENCE_RE = /^\s*(?:`{3,}|~{3,})/
 const MAX_KEY_LENGTH = 16
 /** Minimum matched key-value lines required before treating a prompt as a structured brief. */
 const MIN_STRUCTURED_FIELDS = 2
-/** Long-brief fold thresholds when expanded. */
-const BRIEF_FOLD_LINES = 10
-const BRIEF_FOLD_CHARS = 600
-const BRIEF_FOLD_FIELDS = 6
-const BRIEF_VISIBLE_LINES = 8
 /** Collapsed summary limits. */
 const SUMMARY_LEAD_CHARS = 96
 const SUMMARY_FIELD_VALUE_CHARS = 72
@@ -228,49 +225,16 @@ export function summarizePromptBrief(text: string, maxLines = 2): PromptSummary 
   return { structured: false, fields: [], plainText, clipped: true }
 }
 
-/** Decide whether an expanded brief warrants progressive "Show all" disclosure. */
-function isLongBrief(text: string, parsed: ParsedPromptBrief): boolean {
-  const nonEmptyLines = text.split(/\r?\n/).filter(line => line.trim() !== '').length
-  return nonEmptyLines > BRIEF_FOLD_LINES || text.length > BRIEF_FOLD_CHARS || parsed.fields.length > BRIEF_FOLD_FIELDS
-}
+/** Static edge-fade gradients for an overflowing expanded brief viewport (matching 1.3.4/1.4.0; zero animation, D55/D56). */
+const FADE_TOP_MASK = 'linear-gradient(to bottom, transparent 0, #000 24px, #000 100%)'
+const FADE_BOTTOM_MASK = 'linear-gradient(to bottom, #000 0, #000 calc(100% - 24px), transparent 100%)'
+const FADE_BOTH_MASK = 'linear-gradient(to bottom, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%)'
 
-/** Trim parsed sections to a compact initial window before the reader clicks "Show all". */
-function previewSections(parsed: ParsedPromptBrief): readonly PromptBriefSection[] {
-  if (parsed.structured) {
-    const out: PromptBriefSection[] = []
-    let fieldsLeft = BRIEF_FOLD_FIELDS
-    let proseTaken = 0
-    for (const section of parsed.sections) {
-      if (section.kind === 'fields') {
-        if (fieldsLeft <= 0) break
-        out.push({ kind: 'fields', items: section.items.slice(0, fieldsLeft) })
-        fieldsLeft -= section.items.length
-      } else {
-        if (proseTaken > 0 && fieldsLeft <= 0) break
-        const lines = section.text.split(/\r?\n/)
-        const trimmed = lines.slice(0, 4).join('\n')
-        out.push({ kind: 'markdown', text: trimmed })
-        proseTaken += 1
-      }
-    }
-    return out
-  }
-  const lines = textLinesTrimmed(parsed.sections[0]?.kind === 'markdown' ? parsed.sections[0].text : '', BRIEF_VISIBLE_LINES)
-  return [{ kind: 'markdown', text: lines }]
-}
-
-function textLinesTrimmed(text: string, maxLines: number): string {
-  const lines = text.split(/\r?\n/)
-  const out: string[] = []
-  let inFence = false
-  let nonEmpty = 0
-  for (const line of lines) {
-    if (FENCE_RE.test(line)) inFence = !inFence
-    out.push(line)
-    if (line.trim() !== '') nonEmpty += 1
-    if (nonEmpty >= maxLines && !inFence) break
-  }
-  return out.join('\n')
+function briefViewportMask(canScrollUp: boolean, canScrollDown: boolean): string | undefined {
+  if (canScrollUp && canScrollDown) return FADE_BOTH_MASK
+  if (canScrollUp) return FADE_TOP_MASK
+  if (canScrollDown) return FADE_BOTTOM_MASK
+  return undefined
 }
 
 /** Shared secondary typography tokens so collapsed & expanded briefs stay on the exact same font-size axis (1.3.3). */
@@ -395,10 +359,12 @@ const styles = {
     color: 'var(--dsw-alias-label-primary)',
     overflowWrap: 'anywhere',
   },
-  expandRow: {
-    display: 'flex',
-    justifyContent: 'flex-start',
-    marginTop: 2,
+  // Expanded brief bounded scroll viewport (D80, aligned with 1.3.4 ThoughtView): no second fold, chains cleanly to outer scroll, zero sticky (D49).
+  briefBody: {
+    minWidth: 0,
+    maxHeight: 'min(360px, 45vh)',
+    overflowY: 'auto',
+    overscrollBehaviorY: 'auto',
   },
 } satisfies Record<string, CSSProperties>
 
@@ -428,15 +394,52 @@ export const PromptBrief = memo(function PromptBrief({
   mode,
   t,
 }: PromptBriefProps): ReactNode {
-  const [showAll, setShowAll] = useState(false)
   const copy = useClipboardCopy(text)
   const parsed = useMemo(() => parsePromptBrief(text), [text])
   const summary = useMemo(() => (open ? undefined : summarizePromptBrief(text)), [open, text])
-  const longBrief = useMemo(() => (open ? isLongBrief(text, parsed) : false), [open, text, parsed])
-  const visibleSections = useMemo(
-    () => (open ? (longBrief && !showAll ? previewSections(parsed) : parsed.sections) : []),
-    [open, longBrief, showAll, parsed],
-  )
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const [edges, setEdges] = useState<{ readonly canScrollUp: boolean; readonly canScrollDown: boolean }>({
+    canScrollUp: false,
+    canScrollDown: false,
+  })
+
+  const syncEdges = useCallback((el: HTMLDivElement) => {
+    const canScrollUp = el.scrollTop > 1
+    const canScrollDown = el.scrollHeight - el.scrollTop - el.clientHeight > 1
+    setEdges(prev => (prev.canScrollUp === canScrollUp && prev.canScrollDown === canScrollDown
+      ? prev
+      : { canScrollUp, canScrollDown }))
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setEdges(prev => (!prev.canScrollUp && !prev.canScrollDown ? prev : { canScrollUp: false, canScrollDown: false }))
+      return
+    }
+    const el = bodyRef.current
+    if (el !== null) syncEdges(el)
+  }, [open, text, syncEdges])
+
+  useLayoutEffect(() => {
+    if (!open || typeof ResizeObserver === 'undefined') return
+    const body = bodyRef.current
+    if (body === null) return
+    const observer = new ResizeObserver(() => { syncEdges(body) })
+    observer.observe(body)
+    if (contentRef.current !== null) observer.observe(contentRef.current)
+    return () => { observer.disconnect() }
+  }, [open, syncEdges])
+
+  const onBodyScroll = useCallback(() => {
+    const el = bodyRef.current
+    if (el !== null) syncEdges(el)
+  }, [syncEdges])
+
+  const bodyStyle = useMemo<CSSProperties>(() => {
+    const mask = briefViewportMask(edges.canScrollUp, edges.canScrollDown)
+    return mask === undefined ? styles.briefBody : { ...styles.briefBody, maskImage: mask }
+  }, [edges.canScrollUp, edges.canScrollDown])
 
   const showHeader = open || collapsible
   const fullDataAttr = mode === 'running' ? { 'data-running-full': '' } : { 'data-full': 'message' }
@@ -480,34 +483,33 @@ export const PromptBrief = memo(function PromptBrief({
         )
       )}
       {open && (
-        <div className={PROMPT_BRIEF_CLASS} data-brief-body="" {...fullDataAttr}>
-          {visibleSections.map((section, idx) => (
-            section.kind === 'fields' ? (
-              <dl key={`fields-${idx}`} style={styles.fieldList} data-brief-fields="">
-                {section.items.map((field, fIdx) => (
-                  <div key={`${field.key}-${fIdx}`} style={styles.fieldRow} data-brief-field={field.key}>
-                    <dt style={styles.fieldKey}>{field.key}</dt>
-                    <dd style={styles.fieldValue}><DetailMarkdown text={field.value} variant="compact" t={t} /></dd>
-                  </div>
-                ))}
-              </dl>
-            ) : (
-              <DetailMarkdown key={`md-${idx}`} text={section.text} variant="compact" t={t} />
-            )
-          ))}
-          {longBrief && (
-            <div style={styles.expandRow}>
-              <Button
-                variant="ghost"
-                size="sm"
-                data-brief-expand-full={!showAll ? '' : undefined}
-                data-brief-collapse-full={showAll ? '' : undefined}
-                onClick={() => { setShowAll(v => !v) }}
-              >
-                {t(showAll ? 'briefCollapseFull' : 'briefExpandFull')}
-              </Button>
-            </div>
-          )}
+        <div
+          ref={bodyRef}
+          className={PROMPT_BRIEF_CLASS}
+          style={bodyStyle}
+          data-brief-body=""
+          data-brief-viewport=""
+          data-scroll-up={edges.canScrollUp ? '' : undefined}
+          data-scroll-down={edges.canScrollDown ? '' : undefined}
+          onScroll={onBodyScroll}
+          {...fullDataAttr}
+        >
+          <div ref={contentRef}>
+            {parsed.sections.map((section, idx) => (
+              section.kind === 'fields' ? (
+                <dl key={`fields-${idx}`} style={styles.fieldList} data-brief-fields="">
+                  {section.items.map((field, fIdx) => (
+                    <div key={`${field.key}-${fIdx}`} style={styles.fieldRow} data-brief-field={field.key}>
+                      <dt style={styles.fieldKey}>{field.key}</dt>
+                      <dd style={styles.fieldValue}><DetailMarkdown text={field.value} variant="compact" t={t} /></dd>
+                    </div>
+                  ))}
+                </dl>
+              ) : (
+                <DetailMarkdown key={`md-${idx}`} text={section.text} variant="compact" t={t} />
+              )
+            ))}
+          </div>
         </div>
       )}
     </div>
