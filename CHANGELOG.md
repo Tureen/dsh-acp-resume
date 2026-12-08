@@ -2,6 +2,16 @@
 
 本文件记录每个版本对使用者可见的变化。格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),版本号遵循语义化版本。
 
+## [1.6.0] - 2026-12-08
+
+### 加了
+- **同角色并行多实例（D90）**：同一主会话内可为同一个团队角色显式开启多个独立并行实例（如同一 `reviewer` 同时审两个不同项目目录）：
+  - **独立 `instance` 参数**：`acp_chat_send` / `steer` / `stop` / `close` 在 `roles` 开启时新增可选参数 `instance`（校验沿用 1–32 字符 `NAME_PATTERN`，仅配 `role` 使用，配 `chatId` 报错）；省略时仍指向该角色的默认实例，兼容既有单实例行为。
+  - **按实例隔离花名册、单飞锁与工作区**：花名册唯一键扩为 `(owner, team, role, instance)`，仅新增可选字段 `instance?`（缺省写盘省略，旧单实例 `registry.json` 读写逐字节不变）；D64 `cwd` 校验改为按实例生效，不同目录冲突报错补充提示可传 `instance` 开启独立实例。
+  - **全界面清晰展示 `role · instance`**：派工卡（`AcpToolView`）、右侧栏团队区（`TeamSection`）、已释放徽标（`ChatsPanel`）、监控台（`MainMonitor`）与会话详情标题（`ChatDetail`）统一用共享 `<MetaDot />` 展示 `reviewer · repo-b`（零 `' · '` 字符拼接，守 D88 静态 lint）；同一角色一旦已有任意实例（默认或命名，无论运行、活跃或已释放），团队区不再额外显示该角色的待命卡。`acp_chat_list` 在 `role` 列透出 `(instance <名>)`。
+
+[1.6.0]: https://github.com/Tureen/dsh-acp-resume/compare/v1.5.2...v1.6.0
+
 ## [1.5.2] - 2026-12-08
 
 ### 修了

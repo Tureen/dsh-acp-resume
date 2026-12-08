@@ -29,6 +29,7 @@ import {
   IconChevronDownOutlineRegular,
   IconEllipsisOutlineRegular,
   LiveElapsed,
+  META_DOT_COMPACT_STYLE,
   Menu,
   MetaDot,
   PanelCard,
@@ -46,6 +47,8 @@ import { formatHybridTime, formatTurnTime, formatTurnTimeTitle } from './panel-t
 
 /** Displayed path for the workspace team file inside the unconfigured hint. */
 const TEAM_CONFIG_DISPLAY_PATH = '.agents/acp-team.yml'
+/** Secondary contrast for the instance segment in `role · instance` (D90). */
+const instanceNameStyle: CSSProperties = { fontWeight: 400, color: 'var(--dsw-alias-label-secondary)' }
 
 export interface TeamSectionProps {
   /** Active non-pinned role-bound chats for the current owner session, already sorted by urgency. */
@@ -194,8 +197,12 @@ export function TeamRoleCard({ chat, teamName, now, pending, onOpen, onRelease, 
   const replyText = state === 'error' && turn !== undefined
     ? (replyClean || t('noAnswer'))
     : replyClean
+  const instanceName = chat.instance !== undefined && chat.instance !== '' ? chat.instance : undefined
+  const cardHeadingText = instanceName === undefined
+    ? roleName
+    : `${roleName} · ${instanceName}` // lint-allow: plain-text-dot (native HTML title tooltip)
   const cardTitle = [
-    roleName,
+    cardHeadingText,
     t('teamHoverName', { name: teamName }),
     chat.chatId,
     owner === undefined ? undefined : t('owner', { id: owner }),
@@ -204,7 +211,17 @@ export function TeamRoleCard({ chat, teamName, now, pending, onOpen, onRelease, 
   ].filter(Boolean).join('\n')
 
   return (
-    <li ref={cardRef} style={styles.item} data-chat-id={chat.chatId} data-team-role={roleName} data-team-state={state} data-detail-offscreen={animationsOn && inView ? undefined : ''} title={cardTitle} onClick={() => { onOpen(chat) }}>
+    <li
+      ref={cardRef}
+      style={styles.item}
+      data-chat-id={chat.chatId}
+      data-team-role={roleName}
+      data-team-instance={instanceName}
+      data-team-state={state}
+      data-detail-offscreen={animationsOn && inView ? undefined : ''}
+      title={cardTitle}
+      onClick={() => { onOpen(chat) }}
+    >
       <PanelCard style={styles.card}>
         <div style={styles.head}>
           {/* Still even while visible (D56), like the list cards' ChatStateDot. */}
@@ -212,7 +229,15 @@ export function TeamRoleCard({ chat, teamName, now, pending, onOpen, onRelease, 
             <StateDot state={dotInfo.dot} {...(dotInfo.step ? { appearance: 'step' as const } : {})} />
           </span>
           <button type="button" style={styles.nameButton} aria-label={t('viewDetail', { chatId: short })}>
-            <span style={styles.name} data-name="">{roleName}</span>
+            <span style={styles.name} data-name="">
+              {roleName}
+              {instanceName === undefined ? null : (
+                <>
+                  <MetaDot style={META_DOT_COMPACT_STYLE} data-team-instance-sep="" />
+                  <span style={instanceNameStyle} data-team-instance-label="">{instanceName}</span>
+                </>
+              )}
+            </span>
           </button>
           {tag === undefined ? null : <Tag tone={tag.tone}>{t(tag.key)}</Tag>}
           {(chat.backendCount ?? 1) > 1 && chat.backend !== undefined ? <Tag tone="neutral">{t('backendBadge', { name: chat.backendDisplay ?? chat.backend })}</Tag> : null}
