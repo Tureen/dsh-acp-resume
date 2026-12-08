@@ -28,7 +28,7 @@ import { BackendStatusSource } from '../src/client/backend-status-source.ts'
 import { ChatsPanel, formatDuration, relativeTime, resetChatsPanelViewState, shortChatId, type ChatsPanelProps } from '../src/client/ChatsPanel.tsx'
 import { formatHybridTime, formatSettledDuration, formatTurnTime, formatTurnTimeTitle } from '../src/client/panel-time.ts'
 import { TurnBlocks, omittedNotice, shortenDisplayPath, summarizeProcessGroup, segmentTurnBlocks, type ViewBlock } from '../src/client/turn-blocks.tsx'
-import { MarkdownCompactStyle, PROMPT_BRIEF_CLASS, shortOwner } from '../src/client/panel-chrome.tsx'
+import { COMPACT_STYLE_ATTR, MarkdownCompactStyle, PROMPT_BRIEF_CLASS, shortOwner } from '../src/client/panel-chrome.tsx'
 import { PromptBrief, clipAtBoundary, parsePromptBrief } from '../src/client/prompt-brief.tsx'
 import { ChatsSource, IDLE_POLL_INTERVAL_MS, POLL_INTERVAL_MS, QUIET_POLLS_BEFORE_BACKOFF, type PanelRpc, type PanelRpcResult } from '../src/client/chats-source.ts'
 import { ChatDetail, ChatDetailTitle, cwdName, type ChatDetailProps } from '../src/client/ChatDetail.tsx'
@@ -2283,7 +2283,7 @@ describe('ChatDetail (D18, D30 density)', () => {
     const header = container.querySelector('header') as HTMLElement
     const scrollBody = container.querySelector('[data-detail-scroll]') as HTMLElement
     const liveSection = container.querySelector('[data-live-section]') as HTMLElement
-    const styleEl = container.querySelector('style') as HTMLStyleElement
+    const styleEl = document.head.querySelector(`style[${COMPACT_STYLE_ATTR}]`) as HTMLStyleElement
 
     expect(root.style.overflow).toBe('hidden')
     expect(header.style.position).not.toBe('sticky')
@@ -2297,6 +2297,7 @@ describe('ChatDetail (D18, D30 density)', () => {
     expect(styleEl.textContent).toContain('.md-code-block > :has(> [data-code-block-banner]) { position: static; z-index: auto; }')
     expect(styleEl.textContent).toContain('[data-detail-offscreen]')
     expect(styleEl.textContent).toContain('animation-play-state: paused !important')
+    expect(styleEl.textContent).not.toContain('[data-detail-offscreen] *')
   })
 
   it('pauses RunningWorkspace shimmer/animations and offscreen scroll updates via IntersectionObserver and tab visibility (D49)', () => {
@@ -3973,9 +3974,12 @@ describe('list and team card animation pause (D55)', () => {
   })
 
   it('⑤ injects the pause rule itself, so marked cards stop without a detail tab mounted', () => {
-    const { container } = render(panel(true, [running('chat-run')]))
-    const css = [...container.querySelectorAll('style')].map(el => el.textContent).join('\n')
-    expect(css).toContain('[data-detail-offscreen] *, [data-detail-offscreen] *::before, [data-detail-offscreen] *::after { animation-play-state: paused !important; }')
+    render(panel(true, [running('chat-run')]))
+    const css = [...document.head.querySelectorAll(`style[${COMPACT_STYLE_ATTR}]`)].map(el => el.textContent).join('\n')
+    expect(css).toContain('[data-detail-offscreen] svg[data-state="ongoing"] > g')
+    expect(css).toContain('[data-detail-offscreen] [data-shimmer] > [inert] > span')
+    expect(css).toContain('animation-play-state: paused !important')
+    expect(css).not.toContain('[data-detail-offscreen] *')
   })
 })
 
@@ -4039,9 +4043,10 @@ describe('still running dots outside the detail page (D56)', () => {
   })
 
   it('⑤ removes the animations instead of pausing them, so the loader stops even though StateDot pins its start time on mount', () => {
-    const { container } = render(visiblePanel([running('chat-run')]))
-    const css = [...container.querySelectorAll('style')].map(el => el.textContent).join('\n')
-    expect(css).toContain('[data-dot-still] * { animation: none !important; }')
+    render(visiblePanel([running('chat-run')]))
+    const css = [...document.head.querySelectorAll(`style[${COMPACT_STYLE_ATTR}]`)].map(el => el.textContent).join('\n')
+    expect(css).toContain('[data-dot-still] svg[data-state="ongoing"] > g, [data-dot-still] svg[data-state="ongoing"] > g > circle { animation: none !important; }')
+    expect(css).not.toContain('[data-dot-still] *')
     expect(css).not.toMatch(/\[data-dot-still\][^{]*\{[^}]*animation-play-state/)
   })
 })
@@ -4932,7 +4937,7 @@ describe('1.2.2 settings direct link, task brief, live toggle removal & DSH Turn
     expect(container.querySelector(`[data-brief-body].${PROMPT_BRIEF_CLASS}`)).not.toBeNull()
 
     // Scoped stylesheet clears grey pill background on `:not(pre) > code` inside `.acp-prompt-brief` without touching `<pre><code>`.
-    const styleCss = [...container.querySelectorAll('style')].map(s => s.textContent).join('\n')
+    const styleCss = [...document.head.querySelectorAll(`style[${COMPACT_STYLE_ATTR}]`)].map(s => s.textContent).join('\n')
     expect(styleCss).toContain(`.${PROMPT_BRIEF_CLASS} :not(pre) > code`)
     expect(styleCss).toContain('background: transparent !important')
     const inlineCode = container.querySelector('[data-inline-code-sample]') as HTMLElement
@@ -5404,7 +5409,7 @@ describe('1.3.3 PromptBrief font-size continuity & inline code alignment', () =>
         </div>
       </div>,
     )
-    const css = [...container.querySelectorAll('style')].map(s => s.textContent).join('\n')
+    const css = [...document.head.querySelectorAll(`style[${COMPACT_STYLE_ATTR}]`)].map(s => s.textContent).join('\n')
     expect(css).toContain(`.${PROMPT_BRIEF_CLASS} .acp-detail-md > * { color: var(--dsw-alias-label-primary); }`)
     expect(css).toContain(`.${PROMPT_BRIEF_CLASS} .acp-detail-md :not(pre) > code`)
     expect(css).toContain('display: inline !important')
@@ -5804,7 +5809,7 @@ describe('1.4.0 Commit 2: tool-card IN/OUT caps, suffix slot & turn error/stoppe
     expect(diffStat.textContent).toBe('+2 -1')
     // Muted grey at rest; hover/open rules live in MARKDOWN_COMPACT_CSS.
     expect(diffStat.style.color).toContain('label-tertiary')
-    const css = [...container.querySelectorAll('style')].map(s => s.textContent).join('\n')
+    const css = [...document.head.querySelectorAll(`style[${COMPACT_STYLE_ATTR}]`)].map(s => s.textContent).join('\n')
     expect(css).toContain('.acp-tool-row:hover .acp-diff-added, .acp-tool-row[data-open] .acp-diff-added')
     expect(css).toContain('.acp-tool-row:hover .acp-diff-removed, .acp-tool-row[data-open] .acp-diff-removed')
   })

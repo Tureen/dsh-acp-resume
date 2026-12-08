@@ -11,7 +11,7 @@
  * @module dsh-acp-resume/client/turn-status
  */
 
-import { useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useState, type CSSProperties, type ReactNode } from 'react'
 import type { PlanEntryPriority, PlanEntryStatus, TurnPlan, TurnUsage } from '../turn-events.ts'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import type { PanelTranslate } from './locales.ts'
@@ -310,7 +310,7 @@ function firstNonEmptyPreview(text: string): string {
  * Expanding shows entries in the agent's order with static official {@link StateDot}
  * indicators and a priority tag. Renders nothing when {@link planVisible} says so.
  */
-export function PlanPanel({ plan, defaultOpen = false, t }: PlanPanelProps): ReactNode {
+export const PlanPanel = memo(function PlanPanel({ plan, defaultOpen = false, t }: PlanPanelProps): ReactNode {
   const [open, setOpen] = useState(defaultOpen)
   if (!planVisible(plan)) return null
   if (plan.type === 'markdown') {
@@ -418,14 +418,14 @@ export function PlanPanel({ plan, defaultOpen = false, t }: PlanPanelProps): Rea
       )}
     </section>
   )
-}
+})
 
 /**
  * Single-line context-window usage meter (`used / size` + remaining percentage).
  * Visually distinct from the D28 backend-quota text line: framed as a compact
  * context-window pill with a static fill bar and explicit context label.
  */
-export function UsageBar({ usage, t }: UsageBarProps): ReactNode {
+export const UsageBar = memo(function UsageBar({ usage, t }: UsageBarProps): ReactNode {
   if (!usageVisible(usage)) return null
   const used = Math.max(0, usage.used)
   const size = usage.size
@@ -463,7 +463,7 @@ export function UsageBar({ usage, t }: UsageBarProps): ReactNode {
       </span>
     </div>
   )
-}
+})
 
 /**
  * Centered timeline divider for context compaction. Collapsed by default;

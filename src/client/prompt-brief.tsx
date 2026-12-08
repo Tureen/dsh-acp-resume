@@ -10,7 +10,7 @@
  * and very long expanded briefs disclose progressively with a "Show all" fold.
  * @module dsh-acp-resume/client/prompt-brief
  */
-import { useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import { Button, PROMPT_BRIEF_CLASS, cleanPreviewResult, useClipboardCopy } from './panel-chrome.tsx'
 import type { PanelTranslate } from './locales.ts'
@@ -418,7 +418,7 @@ export interface PromptBriefProps {
  * Neutral task-brief container for both in-flight and history prompts.
  * Never wraps content in `UserMessageBubble`.
  */
-export function PromptBrief({
+export const PromptBrief = memo(function PromptBrief({
   text,
   open,
   collapsible = false,
@@ -512,4 +512,4 @@ export function PromptBrief({
       )}
     </div>
   )
-}
+})

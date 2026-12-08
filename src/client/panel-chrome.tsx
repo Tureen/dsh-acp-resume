@@ -9,7 +9,7 @@
  * @module dsh-acp-resume/client/panel-chrome
  */
 
-import { useEffect, useMemo, useState, type CSSProperties, type HTMLAttributes, type ReactNode, type RefCallback } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useState, type CSSProperties, type HTMLAttributes, type ReactNode, type RefCallback } from 'react'
 import {
   extractMarkdownPlainText,
   type MarkdownLabels,
@@ -206,9 +206,20 @@ export interface CleanPreviewOptions {
 /** Default preview character limit (in Unicode code points). */
 export const DEFAULT_PREVIEW_CHARS = 200
 
+/** Bounded LRU cache for {@link cleanPreviewResult} so repeated card/row renders skip re-parsing Markdown (D77). */
+const CLEAN_PREVIEW_CACHE_MAX = 512
+const CLEAN_PREVIEW_MAX_INPUT = 8192
+const cleanPreviewCache = new Map<string, { readonly text: string; readonly clipped: boolean }>()
+
+/** Clear the {@link cleanPreviewResult} cache (tests only). */
+export function clearCleanPreviewCache(): void {
+  cleanPreviewCache.clear()
+}
+
 /**
  * Strip Markdown syntax via official {@link extractMarkdownPlainText}, normalize
  * table tabs and blank lines, and clamp to `maxLines` / `maxChars` code points.
+ * Results are memoized in a bounded LRU cache keyed by `(mode, maxLines, maxChars, markdown)`.
  * @param markdown - raw Markdown or plain text.
  * @param options - extraction boundary and truncation limits.
  * @returns normalized plain-text preview and whether truncation occurred.
@@ -217,23 +228,46 @@ export function cleanPreviewResult(markdown: string, options: CleanPreviewOption
   if (markdown.trim() === '') return { text: '', clipped: false }
   const mode = options.mode ?? 'all'
   const maxChars = options.maxChars ?? DEFAULT_PREVIEW_CHARS
+  const cacheable = markdown.length <= CLEAN_PREVIEW_MAX_INPUT
+  const cacheKey = cacheable ? `${mode}\0${options.maxLines ?? ''}\0${maxChars}\0${markdown}` : ''
+  if (cacheable) {
+    const hit = cleanPreviewCache.get(cacheKey)
+    if (hit !== undefined) {
+      cleanPreviewCache.delete(cacheKey)
+      cleanPreviewCache.set(cacheKey, hit)
+      return hit
+    }
+  }
   const extracted = extractMarkdownPlainText(markdown, { mode })
   const lines = extracted
     .split('\n')
     .map(line => line.replace(/[ \t]+/g, ' ').trim())
     .filter(line => line !== '')
-  if (lines.length === 0) return { text: '', clipped: false }
-  let clipped = false
-  const limitedLines = options.maxLines !== undefined && lines.length > options.maxLines
-    ? (clipped = true, lines.slice(0, options.maxLines))
-    : lines
-  const joined = limitedLines.join('\n')
-  const chars = Array.from(joined)
-  if (maxChars > 0 && chars.length > maxChars) {
-    const cut = chars.slice(0, maxChars).join('').trimEnd()
-    return { text: `${cut}…`, clipped: true }
+  let result: { readonly text: string; readonly clipped: boolean }
+  if (lines.length === 0) {
+    result = { text: '', clipped: false }
+  } else {
+    let clipped = false
+    const limitedLines = options.maxLines !== undefined && lines.length > options.maxLines
+      ? (clipped = true, lines.slice(0, options.maxLines))
+      : lines
+    const joined = limitedLines.join('\n')
+    const chars = Array.from(joined)
+    if (maxChars > 0 && chars.length > maxChars) {
+      const cut = chars.slice(0, maxChars).join('').trimEnd()
+      result = { text: `${cut}…`, clipped: true }
+    } else {
+      result = { text: clipped ? `${joined}…` : joined, clipped }
+    }
   }
-  return { text: clipped ? `${joined}…` : joined, clipped }
+  if (cacheable) {
+    if (cleanPreviewCache.size >= CLEAN_PREVIEW_CACHE_MAX) {
+      const oldest = cleanPreviewCache.keys().next().value
+      if (oldest !== undefined) cleanPreviewCache.delete(oldest)
+    }
+    cleanPreviewCache.set(cacheKey, result)
+  }
+  return result
 }
 
 /**
@@ -268,6 +302,9 @@ export const MARKDOWN_COMPACT_CLASS = 'acp-detail-md'
 /** Scoped class name for neutral task-brief prompt rendering (strips heavy grey inline-code pills; 1.2.2). */
 export const PROMPT_BRIEF_CLASS = 'acp-prompt-brief'
 
+/** Marker attribute on the single document-head `<style>` managed by {@link MarkdownCompactStyle} (D77). */
+export const COMPACT_STYLE_ATTR = 'data-acp-compact-style'
+
 const MARKDOWN_COMPACT_CSS = `
 .${MARKDOWN_COMPACT_CLASS} > :first-child { margin-top: 0; }
 .${MARKDOWN_COMPACT_CLASS} > :last-child { margin-bottom: 0; }
@@ -279,24 +316,40 @@ const MARKDOWN_COMPACT_CSS = `
 .${PROMPT_BRIEF_CLASS} .${MARKDOWN_COMPACT_CLASS} :not(pre) > code, .${PROMPT_BRIEF_CLASS} :not(pre) > code { display: inline !important; background: transparent !important; background-color: transparent !important; border: none !important; padding: 0 !important; border-radius: 0 !important; box-decoration-break: clone; font-family: var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)); font-size: 0.94em !important; color: var(--dsw-alias-label-secondary); }
 .acp-tool-row:hover .acp-diff-added, .acp-tool-row[data-open] .acp-diff-added { color: var(--dsw-alias-state-success-primary); }
 .acp-tool-row:hover .acp-diff-removed, .acp-tool-row[data-open] .acp-diff-removed { color: var(--dsw-alias-state-error-primary); }
-[data-detail-offscreen] *, [data-detail-offscreen] *::before, [data-detail-offscreen] *::after { animation-play-state: paused !important; }
-[data-dot-still] * { animation: none !important; }
+[data-detail-offscreen] svg[data-state="ongoing"] > g, [data-detail-offscreen] svg[data-state="ongoing"] > g > circle, [data-detail-offscreen] [data-shimmer] > [inert] > span, [data-detail-offscreen] [data-shimmer] > [inert] > span > span { animation-play-state: paused !important; }
+[data-dot-still] svg[data-state="ongoing"] > g, [data-dot-still] svg[data-state="ongoing"] > g > circle { animation: none !important; }
 `
 
+let compactStyleUsers = 0
+let compactStyleNode: HTMLStyleElement | undefined
+
 /**
- * Injects scoped typography rules for `.acp-detail-md`, the global
- * `[data-detail-offscreen]` animation pause (D49 / D55) and the
- * `[data-dot-still]` loader stop (D56). Every view that marks elements renders
- * it, so neither rule depends on another view being mounted.
- *
- * `[data-dot-still]` removes the animations (`animation: none`) rather than
- * pausing them: the official StateDot sets each loader animation's
- * `startTime` on mount, and when it mounts under a paused ancestor that call
- * turns the animation from paused to running, after which
- * `animation-play-state` no longer applies to it (CSS Animations 2 §2).
+ * Reference-counted singleton `<style>` injector in `document.head` (D77):
+ * multiple mounted sidebar/detail/monitor views share one stylesheet instead of
+ * duplicating `<style>` blocks on every tab. Carries `.acp-detail-md`,
+ * `.acp-prompt-brief`, targeted `[data-detail-offscreen]` pause rules (no `*`
+ * universal matcher), and `[data-dot-still]` `animation: none` rules (D56).
  */
 export function MarkdownCompactStyle(): ReactNode {
-  return <style>{MARKDOWN_COMPACT_CSS}</style>
+  useLayoutEffect(() => {
+    if (typeof document === 'undefined') return
+    compactStyleUsers += 1
+    if (compactStyleNode === undefined || !compactStyleNode.isConnected) {
+      const style = document.createElement('style')
+      style.setAttribute(COMPACT_STYLE_ATTR, '')
+      style.textContent = MARKDOWN_COMPACT_CSS
+      document.head.appendChild(style)
+      compactStyleNode = style
+    }
+    return () => {
+      compactStyleUsers = Math.max(0, compactStyleUsers - 1)
+      if (compactStyleUsers === 0) {
+        compactStyleNode?.remove()
+        compactStyleNode = undefined
+      }
+    }
+  }, [])
+  return null
 }
 
 /**
