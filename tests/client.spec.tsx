@@ -1852,7 +1852,9 @@ describe('ChatDetail (D18, D30 density)', () => {
     expect(within(row3).getByText(formatTurnTime(t, turn(3), NOW))).toBeTruthy()
     expect(row3.querySelector('[data-full="output"]')?.textContent).toBe('(无回答文本)')
     expect(within(row3).getByText('#3')).toBeTruthy()
-    expect((row3.querySelector('[data-panel-card]') as HTMLElement).style.borderRadius).toBe('10px')
+    // D79: focal turn flows directly on `bg-base` without a full-height PanelCard grey shell.
+    expect(row3.querySelector('[data-panel-card]')).toBeNull()
+    expect((row3.querySelector('[data-rail]') as HTMLElement).style.background).toBe('transparent')
     const header = container.querySelector('header') as HTMLElement
     const scrollBody = container.querySelector('[data-detail-scroll]') as HTMLElement
     expect(header.style.position).not.toBe('sticky')
@@ -1870,7 +1872,8 @@ describe('ChatDetail (D18, D30 density)', () => {
     const event = container.querySelector('[data-event="session-lost"]') as HTMLElement
     expect(event.querySelector('[data-tag]')).toBeNull()
     expect(event.textContent).toBe('远端会话已丢失,已新开会话' + formatTurnTime(t, lostEvent(2), NOW))
-    expect((event.querySelector('[data-panel-card]') as HTMLElement).style.borderLeft).toMatch(/3px solid/)
+    expect(event.querySelector('[data-panel-card]')).toBeNull()
+    expect((event.querySelector('[data-rail]') as HTMLElement).style.borderLeft).toMatch(/3px solid/)
   })
 
   it('puts a running entry on top with a spinner, its first two lines, and a live timer; the meta line switches to running', async () => {
@@ -1961,7 +1964,7 @@ describe('ChatDetail (D18, D30 density)', () => {
     fireEvent.click(screen.getByRole('button', { name: /更早的 4 条记录/ }))
     const rail = (seq: number): [string | null, string] => {
       const row = container.querySelector(`[data-seq="${seq}"]`) as HTMLElement
-      return [row.getAttribute('data-rail'), (row.querySelector('[data-panel-card]') as HTMLElement).style.borderLeft]
+      return [row.getAttribute('data-rail'), (row.querySelector('[data-rail]') as HTMLElement).style.borderLeft]
     }
     expect(rail(1)[0]).toBeNull()
     expect(rail(2)[0]).toBe('error')
@@ -2067,7 +2070,7 @@ describe('ChatDetail (D18, D30 density)', () => {
     expect(zhTag.textContent).toBe('额度耗尽')
     expect(zhTag.getAttribute('data-tone')).toBe('warning')
     expect(recentQuota.getAttribute('data-rail')).toBe('warn')
-    expect((recentQuota.querySelector('[data-panel-card]') as HTMLElement).style.borderLeft).toMatch(/3px solid var\(--dsw-alias-state-warn-primary\)/)
+    expect((recentQuota.querySelector('[data-rail]') as HTMLElement).style.borderLeft).toMatch(/3px solid var\(--dsw-alias-state-warn-primary\)/)
 
     // Folded earlier history (#1 quota + #2 generic error): 1 failed, 1 need attention (quota counted under warning, not error).
     const earlier = within(view.container.querySelector('[data-earlier]') as HTMLElement)
@@ -2103,7 +2106,7 @@ describe('ChatDetail (D18, D30 density)', () => {
     expect(zhTag.textContent).toBe('上游暂不可用')
     expect(zhTag.getAttribute('data-tone')).toBe('warning')
     expect(recent.getAttribute('data-rail')).toBe('warn')
-    expect((recent.querySelector('[data-panel-card]') as HTMLElement).style.borderLeft).toMatch(/3px solid var\(--dsw-alias-state-warn-primary\)/)
+    expect((recent.querySelector('[data-rail]') as HTMLElement).style.borderLeft).toMatch(/3px solid var\(--dsw-alias-state-warn-primary\)/)
 
     const earlier = within(view.container.querySelector('[data-earlier]') as HTMLElement)
     expect(earlier.getByText('1 出错')).toBeTruthy()

@@ -97,7 +97,8 @@ const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
 
 const styles = {
-  root: { display: 'flex', flexDirection: 'column', gap: 14, padding: 12, height: '100%', overflowY: 'auto', boxSizing: 'border-box' },
+  // D79: explicit `bg-base` ground (matches DSH dockkit right sidebar in light & dark themes); local small cards sit above it.
+  root: { display: 'flex', flexDirection: 'column', gap: 14, padding: 12, height: '100%', overflowY: 'auto', boxSizing: 'border-box', background: 'var(--dsw-alias-bg-base)' },
   headerWrap: { display: 'flex', flexDirection: 'column', gap: 4 },
   header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   heading: { margin: 0, fontSize: 14, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
