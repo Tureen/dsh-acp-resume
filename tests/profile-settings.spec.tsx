@@ -12,8 +12,8 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
     open ? <div role="dialog" aria-modal="true" aria-label={title} data-tone={tone}><h2>{title}</h2>{description ? <p>{description}</p> : null}{footer}</div> : null,
   Switch: ({ checked, onChange, label, disabled, title }: { checked: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean; title?: string }) =>
     <button type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} title={title} onClick={() => onChange(!checked)} />,
-  DisclosureRow: ({ icon, title, open, expandable, onToggle, collapsedContent, keepContentWhenOpen, children }: {
-    icon?: ReactNode; title: string; open: boolean; expandable?: boolean; onToggle?: () => void
+  DisclosureRow: ({ icon, title, titleClassName, open, expandable, onToggle, collapsedContent, keepContentWhenOpen, children }: {
+    icon?: ReactNode; title: string; titleClassName?: string; open: boolean; expandable?: boolean; onToggle?: () => void
     collapsedContent?: ReactNode; keepContentWhenOpen?: boolean; children?: ReactNode
   }) => (
     <div data-disclosure-root="" data-open={open ? '' : undefined}>
@@ -26,7 +26,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
         onClick={onToggle}
       >
         {icon}
-        <span>{title}</span>
+        <span data-disclosure-title="" className={titleClassName}>{title}</span>
         {(!open || keepContentWhenOpen) && collapsedContent}
       </div>
       {open ? children : null}
@@ -261,9 +261,35 @@ it('BundleConfig renders two default-collapsed DisclosureRow sections with live 
   expect(mainRow.getAttribute('aria-expanded')).toBe('false')
   expect(dispRow.getAttribute('aria-expanded')).toBe('false')
   expect(screen.queryAllByRole('switch')).toHaveLength(0)
-  // Live 1-line status summaries sit beside each DisclosureRow title.
-  expect(document.querySelector('[data-config-summary="main"]')?.textContent).toBe(' · 默认后端 kiro-cli · roles 开')
-  expect(document.querySelector('[data-config-summary="dispatcher"]')?.textContent).toBe(' · 工具 2/6 开 · 已附加提示词')
+  // Live 1-line status summaries sit beside each DisclosureRow title using DSH secondary 13px tier + 2x2 circular dots (D76/D86).
+  const mainTitle = mainRow.querySelector('[data-disclosure-title]') as HTMLElement
+  const dispTitle = dispRow.querySelector('[data-disclosure-title]') as HTMLElement
+  expect(mainTitle.className).toBe('acp-config-title')
+  expect(dispTitle.className).toBe('acp-config-title')
+  const styleCss = [...document.head.querySelectorAll('style[data-acp-compact-style]')].map(s => s.textContent).join('\n')
+  expect(styleCss).toContain('.acp-config-title { color: var(--dsw-alias-label-secondary);')
+
+  const mainSummary = document.querySelector('[data-config-summary="main"]') as HTMLElement
+  const dispSummary = document.querySelector('[data-config-summary="dispatcher"]') as HTMLElement
+  expect(mainSummary.textContent).not.toContain('·')
+  expect(dispSummary.textContent).not.toContain('·')
+  const mainItems = [...mainSummary.querySelectorAll('[data-config-summary-item]')] as HTMLElement[]
+  const dispItems = [...dispSummary.querySelectorAll('[data-config-summary-item]')] as HTMLElement[]
+  expect(mainItems.map(el => el.textContent)).toEqual(['默认后端 kiro-cli', 'roles 开'])
+  expect(dispItems.map(el => el.textContent)).toEqual(['工具 2/6 开', '已附加提示词'])
+  for (const item of [...mainItems, ...dispItems]) {
+    expect(item.style.fontSize).toBe('var(--dsh-content-font-size-secondary, 13px)')
+    expect(item.style.color).toBe('var(--dsw-alias-label-tertiary)')
+  }
+  const mainDots = [...mainSummary.querySelectorAll('[data-config-sep][data-shimmer-decoration]')] as HTMLElement[]
+  const dispDots = [...dispSummary.querySelectorAll('[data-config-sep][data-shimmer-decoration]')] as HTMLElement[]
+  expect(mainDots).toHaveLength(2)
+  expect(dispDots).toHaveLength(2)
+  for (const dot of [...mainDots, ...dispDots]) {
+    expect(dot.style.width).toBe('2px')
+    expect(dot.style.height).toBe('2px')
+    expect(dot.style.borderRadius).toBe('1px')
+  }
 
   // Expanding main mounts only main controls (4 switches + backendDefaults), keeping dispatcher collapsed.
   fireEvent.click(mainRow)

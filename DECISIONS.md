@@ -1847,3 +1847,8 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 2. **两个入口两种意图，一次消费不污染（`src/client/ProfileSettings.tsx`）**：
    - 从左侧「插件」图标直接进入详情页：沿用 1.3.2，两段配置默认收起，首屏优先展示组件/版本/README。
    - 从监控台「插件设置 ↗」或右侧栏「前往插件设置 ↗」点击进入：`openPluginBundleSettings` 调用 `openBundle('dsh-acp-resume')` 前写入一次性聚焦标记（内存旗标 + `sessionStorage['dsh-acp-resume/focus-settings']` + 同窗口 `CustomEvent/Event`），`BundleConfig` 挂载或收到事件时立即消费并清除，自动展开「ACP 会话配置」并 `scrollIntoView({ block: 'start', behavior: 'auto' })`（同步 + 一帧 rAF 兼容异步 README 撑高，无平滑动画守 D55/D56；旧宿主/无 `scrollIntoView` 或禁用 `sessionStorage` 时安全降级不报错）。
+3. **补完：插件设置页收起摘要与侧栏次阶信息行字阶/分隔符统一（2026-12-08，1.5.1）**：
+   - 1.5.0 遗漏了插件详情页两段 `DisclosureRow` 收起摘要（`ProfileSettings.tsx` 仍用 `' · '` 字符拼接且未设字阶，继承 14px 正文与 13px 标题混作一层）。
+   - 在 `src/client/panel-chrome.tsx` 抽取共享原语 `MetaDot`（2×2 圆形点 + `data-shimmer-decoration`）、`SECONDARY_ROW_TEXT_STYLE`（`--dsh-content-font-size-secondary` / 24px 行高轴）与 `GHOST_LINK_STYLE`，`ChatSettings`、`ProfileSettings`、`ChatsPanel`、`MainMonitor` 统一复用、零复制。
+   - `ProfileSettings` 挂载 `MarkdownCompactStyle` 并为两段标题挂 `titleClassName="acp-config-title"`（`label-secondary` + `font-weight: 500`），摘要项走次阶 13px + `label-tertiary` + `MetaDot`，`summarizeMain` / `summarizeDispatcher` 改回字符串数组。
+   - 顺手清查侧栏 `ChatsPanel` 同类 `' · '` 与非次阶摘要：顶栏 `[data-count="states"]`、后端状态收起摘要、底部「已释放 (N)」展开行全部切换次阶 13px + `MetaDot`（`DisclosureRow` 保留 flex 零宽空格以维持无障碍可读名）；后端状态底栏「前往插件设置 ↗」复用 `GHOST_LINK_STYLE`。`TeamSection` 团队切换器走官方 `Menu` 纯字符串 `label` 不适用 JSX 圆点，保持不变。

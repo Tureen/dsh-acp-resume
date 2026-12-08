@@ -84,6 +84,47 @@ export const CARD_SURFACE = 'var(--dsw-alias-card-fill)'
 /** Shared card corner radius in pixels. */
 export const CARD_RADIUS = 10
 
+/** Shared DSH 2×2 circular dot separator style (D76 / D86): aligns with ReasoningRow / ToolRow. */
+export const META_DOT_STYLE: CSSProperties = {
+  flex: 'none',
+  width: 2,
+  height: 2,
+  borderRadius: 1,
+  margin: '0 8px',
+  background: 'var(--dsw-alias-label-caption)',
+}
+
+/** Shared DSH secondary-tier row typography (13px / 24px DisclosureRow axis; D76 / D86). */
+export const SECONDARY_ROW_TEXT_STYLE: CSSProperties = {
+  fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+  lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))',
+}
+
+/** Shared flat borderless ghost text-link style for header/footer navigation links (D86). */
+export const GHOST_LINK_STYLE: CSSProperties = {
+  height: 24,
+  padding: '0 6px',
+  fontSize: 12,
+  lineHeight: '18px',
+  fontWeight: 400,
+  color: 'var(--dsw-alias-label-secondary)',
+  border: 'none',
+  boxShadow: 'none',
+  background: 'transparent',
+}
+
+/** Shared DSH 2×2 circular separator dot carrying `data-shimmer-decoration` (D76 / D86). */
+export function MetaDot({ style, ...rest }: HTMLAttributes<HTMLSpanElement>): ReactNode {
+  return (
+    <span
+      {...rest}
+      style={style === undefined ? META_DOT_STYLE : { ...META_DOT_STYLE, ...style }}
+      data-shimmer-decoration=""
+      aria-hidden="true"
+    />
+  )
+}
+
 /** Props for {@link PanelCard}. */
 export interface PanelCardProps extends HTMLAttributes<HTMLDivElement> {
   readonly children?: ReactNode
@@ -276,6 +317,7 @@ const MARKDOWN_COMPACT_CSS = `
 .acp-io-section::-webkit-scrollbar-thumb { border: 2px solid transparent; background-clip: padding-box; border-radius: var(--dsw-radius-sm, 6px); }
 .acp-io-section::-webkit-scrollbar-track { margin: 6px 0; }
 .acp-terminal-body { --dsl-terminal-font: var(--dsw-font-markdown-code-block-small, 400 12px/18px var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace))); --dsl-terminal-line-height: 18px; --dsl-terminal-output-max-height: 224px; --dsl-terminal-gutter: 14px; --dsl-terminal-command-whitespace: pre-wrap; --dsl-terminal-line-whitespace: pre-wrap; margin: 0; border: 0.5px solid var(--dsw-alias-border-l1); }
+.acp-config-title { color: var(--dsw-alias-label-secondary); font-weight: 500; }
 [data-detail-offscreen] svg[data-state="ongoing"] > g, [data-detail-offscreen] svg[data-state="ongoing"] > g > circle, [data-detail-offscreen] [data-shimmer] > [inert] > span, [data-detail-offscreen] [data-shimmer] > [inert] > span > span { animation-play-state: paused !important; }
 [data-dot-still] svg[data-state="ongoing"] > g, [data-dot-still] svg[data-state="ongoing"] > g > circle { animation: none !important; }
 `

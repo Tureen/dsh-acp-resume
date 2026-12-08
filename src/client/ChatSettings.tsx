@@ -4,7 +4,7 @@ import { panelActionError } from './chats-source.ts'
 import type { ChatOptions, Selection } from '../chat-options.ts'
 import type { ChatSettingsActions, PanelChat } from './face.ts'
 import type { PanelTranslate } from './locales.ts'
-import { DisclosureRow, IconSlidersTwoOutlineRegular } from './panel-chrome.tsx'
+import { DisclosureRow, IconSlidersTwoOutlineRegular, MetaDot, SECONDARY_ROW_TEXT_STYLE } from './panel-chrome.tsx'
 
 interface Props {
   chat: PanelChat
@@ -18,15 +18,13 @@ const SETTINGS_ICON = <IconSlidersTwoOutlineRegular size={14} />
 const styles = {
   wrap: { marginTop: 2 },
   // Matches DSH ReasoningRow / ToolRow 2x2 dot separator and secondary tier 13px/24px axis (D76).
-  sep: { flex: 'none', width: 2, height: 2, borderRadius: 1, margin: '0 8px', background: 'var(--dsw-alias-label-caption)' },
   summaryValue: {
     flex: '0 1 auto',
     minWidth: 0,
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
-    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
-    lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))',
+    ...SECONDARY_ROW_TEXT_STYLE,
     color: 'var(--dsw-alias-label-secondary)',
   },
   body: { display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6 },
@@ -111,7 +109,7 @@ export function ChatSettings(props: Props) {
       <>
         {parts.map((part, idx) => (
           <Fragment key={idx}>
-            <span style={styles.sep} data-settings-sep="" data-shimmer-decoration="" aria-hidden="true" />
+            <MetaDot data-settings-sep="" />
             <span style={styles.summaryValue} data-settings-value="" title={part}>{part}</span>
           </Fragment>
         ))}

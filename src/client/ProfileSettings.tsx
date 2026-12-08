@@ -1,9 +1,9 @@
 /** Edit the two live plugin entries using the official revision-fenced ConfigForm inside `plugins.bundle.config` (D45/D48/1.3.2/D86). @module */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { effortLevelsFor, OVERRIDE_REQUIRES_RULES, validateBackendDefaultEffort, WORKFLOW_REQUIRES_ROLES, type EffortKind } from '../settings-rules.ts'
 import type { BackendStatusSourceFace, BackendStatusView } from './face.ts'
 import { PANEL_LOCALE, type PanelCopyKey, type PanelTranslate } from './locales.ts'
-import { Button, DisclosureRow, IconSettingsOutlineRegular, IconSlidersTwoOutlineRegular, Input, Modal, PanelCard, SectionHeading, Switch, Tag } from './panel-chrome.tsx'
+import { Button, DisclosureRow, IconSettingsOutlineRegular, IconSlidersTwoOutlineRegular, Input, MarkdownCompactStyle, MetaDot, Modal, PanelCard, SECONDARY_ROW_TEXT_STYLE, SectionHeading, Switch, Tag } from './panel-chrome.tsx'
 
 type Value = boolean | number | string
 interface Snapshot {
@@ -92,7 +92,17 @@ const styles = {
   drawer: { display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 12px' },
   group: { display: 'flex', flexDirection: 'column', minWidth: 0 },
   groupDivider: { paddingTop: 6, borderTop: '1px solid var(--dsw-alias-border-l2)' },
-  groupSummary: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-tertiary)' },
+  // D76 / D86: secondary 13px/24px tier + tertiary summary values separated by 2x2 circular dots (zero `·` chars).
+  groupSummaryRow: { display: 'inline-flex', alignItems: 'center', minWidth: 0, overflow: 'hidden' },
+  groupSummary: {
+    flex: '0 1 auto',
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    ...SECONDARY_ROW_TEXT_STYLE,
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
   groupBody: { paddingTop: 8, paddingBottom: 4 },
   section: { display: 'flex', flexDirection: 'column', gap: 8 },
   sectionDivider: { paddingTop: 12, borderTop: '1px solid var(--dsw-alias-border-l2)' },
@@ -386,8 +396,8 @@ function resolveBackendLabel(id: string, backends: readonly ProfileBackendInfo[]
   return matched?.label ?? id
 }
 
-function summarizeMain(snapshot: Snapshot, backends: readonly ProfileBackendInfo[], fallbackBackend: string | undefined, t: PanelTranslate): string {
-  if (snapshot.status !== 'ready') return ''
+function summarizeMain(snapshot: Snapshot, backends: readonly ProfileBackendInfo[], fallbackBackend: string | undefined, t: PanelTranslate): readonly string[] {
+  if (snapshot.status !== 'ready') return []
   const configured = typeof snapshot.value?.defaultBackend === 'string' && snapshot.value.defaultBackend !== ''
     ? snapshot.value.defaultBackend
     : fallbackBackend
@@ -400,11 +410,11 @@ function summarizeMain(snapshot: Snapshot, backends: readonly ProfileBackendInfo
     t('profileSummaryBackend', { backend: backendLabel }),
     t(rolesOn ? 'profileSummaryRolesOn' : 'profileSummaryRolesOff'),
     ...(workflowOn ? [t('profileSummaryWorkflowOn')] : []),
-  ].join(' · ')
+  ]
 }
 
-function summarizeDispatcher(snapshot: Snapshot, t: PanelTranslate): string {
-  if (snapshot.status !== 'ready') return ''
+function summarizeDispatcher(snapshot: Snapshot, t: PanelTranslate): readonly string[] {
+  if (snapshot.status !== 'ready') return []
   const enabled = tools.filter(key => at(snapshot.value, ['dispatcherTools', key]) === true).length
   const hasExtra = String(at(snapshot.value, ['dispatcherPrompt', 'extraRules']) ?? '').trim() !== ''
   const override = at(snapshot.value, ['dispatcherPrompt', 'overrideRules']) === true
@@ -416,7 +426,21 @@ function summarizeDispatcher(snapshot: Snapshot, t: PanelTranslate): string {
   return [
     t('profileSummaryToolsCount', { enabled, total: tools.length }),
     promptPart,
-  ].join(' · ')
+  ]
+}
+
+function renderConfigSummary(section: 'main' | 'dispatcher', parts: readonly string[]): ReactNode {
+  if (parts.length === 0) return undefined
+  return (
+    <span style={styles.groupSummaryRow} data-config-summary={section}>
+      {parts.map((part, idx) => (
+        <Fragment key={idx}>
+          <MetaDot data-config-sep="" />
+          <span style={styles.groupSummary} data-config-summary-item="" title={part}>{part}</span>
+        </Fragment>
+      ))}
+    </span>
+  )
 }
 
 function FoldedSections({ forms, backends, defaultBackend, t, onSaved, sessionId, focusTick = 0 }: {
@@ -447,24 +471,21 @@ function FoldedSections({ forms, backends, defaultBackend, t, onSaved, sessionId
   const toggleDispatcher = useCallback(() => { setDispatcherOpen(open => !open) }, [])
   const mainSnap = useFormSnapshot(forms.main)
   const dispatcherSnap = useFormSnapshot(forms.dispatcher)
-  const mainSummary = summarizeMain(mainSnap, backends, defaultBackend, t)
-  const dispatcherSummary = summarizeDispatcher(dispatcherSnap, t)
+  const mainParts = summarizeMain(mainSnap, backends, defaultBackend, t)
+  const dispatcherParts = summarizeDispatcher(dispatcherSnap, t)
+  const mainKey = mainParts.join('\0')
+  const dispatcherKey = dispatcherParts.join('\0')
   const mainIcon = useMemo(() => <IconSlidersTwoOutlineRegular size={14} />, [])
   const dispatcherIcon = useMemo(() => <IconSettingsOutlineRegular size={14} />, [])
-  const mainCollapsed = useMemo(
-    () => (mainSummary === '' ? undefined : <span style={styles.groupSummary} data-config-summary="main">{' · '}{mainSummary}</span>),
-    [mainSummary],
-  )
-  const dispatcherCollapsed = useMemo(
-    () => (dispatcherSummary === '' ? undefined : <span style={styles.groupSummary} data-config-summary="dispatcher">{' · '}{dispatcherSummary}</span>),
-    [dispatcherSummary],
-  )
+  const mainCollapsed = useMemo(() => renderConfigSummary('main', mainParts), [mainKey])
+  const dispatcherCollapsed = useMemo(() => renderConfigSummary('dispatcher', dispatcherParts), [dispatcherKey])
   return (
     <>
       <div ref={mainSectionRef} style={styles.group} data-config-section="main">
         <DisclosureRow
           icon={mainIcon}
           title={t('profileMain')}
+          titleClassName="acp-config-title"
           open={mainOpen}
           expandable
           expandOnRowClick
@@ -482,6 +503,7 @@ function FoldedSections({ forms, backends, defaultBackend, t, onSaved, sessionId
         <DisclosureRow
           icon={dispatcherIcon}
           title={t('profileDispatcher')}
+          titleClassName="acp-config-title"
           open={dispatcherOpen}
           expandable
           expandOnRowClick
@@ -516,6 +538,7 @@ export function ProfileSettings({ forms, backends, defaultBackend, t, onSaved, s
   }, [focusTick, forms])
   return (
     <div ref={cardRef} data-settings-focused={focusTick > 0 ? '' : undefined}>
+      <MarkdownCompactStyle />
       <PanelCard style={styles.drawer} data-profile-settings="">
         {forms
           ? <FoldedSections sessionId={sessionId} forms={forms} backends={normalized} defaultBackend={defaultBackend} t={t} onSaved={onSaved} focusTick={focusTick} />

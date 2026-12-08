@@ -584,7 +584,7 @@ describe('ChatsPanel', () => {
     const titled = chat({ chatId: 'chat-titled', title: '首轮问题', lastActive: NOW - 4 * 60_000 })
     const legacy = chat({ chatId: `chat-${UUID_B}`, remoteSessionId: '9c0d1e2f-2222', cwd: '/work', active: false, lastActive: NOW - 2 * 3_600_000 })
     render(<ChatsPanel {...props(ready([labelled, titled, legacy]))} />)
-    fireEvent.click(screen.getByRole('button', { name: '已释放 (1) · 展开' }))
+    fireEvent.click(screen.getByRole('button', { name: '已释放 (1) 展开' }))
     const cards = screen.getAllByRole('listitem') as HTMLElement[]
     expect(cards).toHaveLength(3)
     const name = (card: HTMLElement): string => (card.querySelector('[data-name]') as HTMLElement).textContent ?? ''
@@ -618,7 +618,7 @@ describe('ChatsPanel', () => {
       chat({ chatId: 'chat-err', active: false, attention: 'error' }),
       chat({ chatId: 'chat-rel', active: false }),
     ]))} />)
-    fireEvent.click(screen.getByRole('button', { name: '已释放 (3) · 展开' }))
+    fireEvent.click(screen.getByRole('button', { name: '已释放 (3) 展开' }))
     const dot = (id: string): [string | null, string | null | undefined] => {
       const el = container.querySelector(`[data-chat-id="${id}"] [data-dot]`) as HTMLElement
       return [el.getAttribute('data-dot'), el.querySelector('[data-state-dot]')?.getAttribute('data-state')]
@@ -803,14 +803,18 @@ describe('ChatsPanel', () => {
   })
 
   it('counts the session chats by state in the header line', () => {
-    render(<ChatsPanel {...props(ready([
+    const { container } = render(<ChatsPanel {...props(ready([
       chat({ chatId: 'chat-run', inFlight: { chatId: 'chat-run', message: 'm', startedAt: NOW - 5_000 } }),
       chat({ chatId: 'chat-act', active: true }),
       chat({ chatId: 'chat-act2', active: true }),
       chat({ chatId: 'chat-rel', active: false }),
       chat({ chatId: 'chat-foreign', ownerSessionId: 'someone-else' }),
     ]))} />)
-    expect(screen.getByText('1 进行中 · 2 空闲 · 1 已释放')).toBeTruthy()
+    const states = container.querySelector('[data-count="states"]') as HTMLElement
+    expect(states.textContent).not.toContain('·')
+    expect([...states.querySelectorAll('[data-count-part]')].map(el => el.textContent)).toEqual(['1 进行中', '2 空闲', '1 已释放'])
+    expect(states.querySelectorAll('[data-stat-sep][data-shimmer-decoration]')).toHaveLength(2)
+    expect(states.style.fontSize).toBe('var(--dsh-content-font-size-secondary, 13px)')
   })
 
   it('folds active chats only past six, showing five and "show the other N"; the released group is untouched', () => {
@@ -822,7 +826,7 @@ describe('ChatsPanel', () => {
     expect(shown()).toBe(8)
     fireEvent.click(screen.getByRole('button', { name: '收起' }))
     expect(shown()).toBe(5)
-    expect(screen.getByRole('button', { name: '已释放 (1) · 展开' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '已释放 (1) 展开' })).toBeTruthy()
     cleanup()
     // Six fit without folding: a toggle would cost a row to hide one chat.
     const { container: six } = render(<ChatsPanel {...props(ready(rows.slice(0, 6)))} />)
@@ -890,11 +894,13 @@ describe('ChatsPanel', () => {
     const { container } = render(<ChatsPanel {...props(ready(rows))} />)
     const ids = (): (string | null)[] => [...container.querySelectorAll('li')].map(li => li.getAttribute('data-chat-id'))
     expect(ids()).toEqual(['chat-a1', 'chat-a2'])
-    const toggle = screen.getByRole('button', { name: '已释放 (3) · 展开' })
+    const toggle = screen.getByRole('button', { name: '已释放 (3) 展开' })
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle.textContent).not.toContain('·')
+    expect(toggle.querySelector('[data-released-sep][data-shimmer-decoration]')).not.toBeNull()
 
     fireEvent.click(toggle)
-    expect(toggle.textContent).toBe('已释放 (3) · 收起')
+    expect(toggle.textContent).toBe('已释放 (3) 收起')
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
     expect(ids()).toEqual(['chat-a1', 'chat-a2', 'chat-r1', 'chat-r2', 'chat-r3'])
     // The group header sits between the two lists.
@@ -904,7 +910,7 @@ describe('ChatsPanel', () => {
     expect(toggle.compareDocumentPosition(lists[1] as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
     fireEvent.click(toggle)
-    expect(toggle.textContent).toBe('已释放 (3) · 展开')
+    expect(toggle.textContent).toBe('已释放 (3) 展开')
     expect(ids()).toEqual(['chat-a1', 'chat-a2'])
   })
 
@@ -918,7 +924,7 @@ describe('ChatsPanel', () => {
     render(<ChatsPanel {...props(ready([chat({ active: false }), chat({ chatId: `chat-${UUID_B}`, active: false })]))} />)
     expect(screen.queryByText('暂无 ACP 会话')).toBeNull()
     expect(screen.queryAllByRole('listitem')).toHaveLength(0)
-    fireEvent.click(screen.getByRole('button', { name: '已释放 (2) · 展开' }))
+    fireEvent.click(screen.getByRole('button', { name: '已释放 (2) 展开' }))
     expect(screen.getAllByRole('listitem')).toHaveLength(2)
   })
 
@@ -929,8 +935,8 @@ describe('ChatsPanel', () => {
     }
     expect(Object.keys(en).sort()).toEqual(Object.keys(zh).sort())
     render(<ChatsPanel {...props(ready([chat({ active: false })]), { t: translator(en) })} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Released (1) · Expand' }))
-    expect(screen.getByRole('button', { name: 'Released (1) · Collapse' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Released (1) Expand' }))
+    expect(screen.getByRole('button', { name: 'Released (1) Collapse' })).toBeTruthy()
   })
 
   const pickCardAction = (label: string): void => {
@@ -3907,7 +3913,7 @@ describe('list and team card animation pause (D55)', () => {
 
   it('① marks running and released chat cards and the workflow block offscreen while the panel tab is hidden', () => {
     const { container } = render(panel(false, [running('chat-run'), chat({ chatId: 'chat-gone', active: false })]))
-    fireEvent.click(screen.getByRole('button', { name: '已释放 (1) · 展开' }))
+    fireEvent.click(screen.getByRole('button', { name: '已释放 (1) 展开' }))
     expect(container.querySelector('li[data-chat-id="chat-run"] [data-dot="ongoing"]')).not.toBeNull()
     expect(offscreen(container.querySelector('li[data-chat-id="chat-run"]'))).toBe(true)
     expect(offscreen(container.querySelector('li[data-chat-id="chat-gone"]'))).toBe(true)
@@ -3916,7 +3922,7 @@ describe('list and team card animation pause (D55)', () => {
 
   it('② leaves the cards and the workflow block unmarked while the tab is visible or has not reported visibility', () => {
     const view = render(panel(true, [running('chat-run'), chat({ chatId: 'chat-gone', active: false })]))
-    fireEvent.click(screen.getByRole('button', { name: '已释放 (1) · 展开' }))
+    fireEvent.click(screen.getByRole('button', { name: '已释放 (1) 展开' }))
     const marks = (): boolean[] => ['li[data-chat-id="chat-run"]', 'li[data-chat-id="chat-gone"]', '[data-workflows]']
       .map(selector => offscreen(view.container.querySelector(selector)))
     expect(marks()).toEqual([false, false, false])
@@ -4044,7 +4050,7 @@ describe('still running dots outside the detail page (D56)', () => {
       chat({ chatId: 'chat-err', attention: 'error' }),
       chat({ chatId: 'chat-gone', active: false }),
     ]))
-    fireEvent.click(screen.getByRole('button', { name: '已释放 (1) · 展开' }))
+    fireEvent.click(screen.getByRole('button', { name: '已释放 (1) 展开' }))
     const dot = (chatId: string): readonly [string | null | undefined, string | null | undefined] => {
       const outer = container.querySelector(`li[data-chat-id="${chatId}"] [data-dot]`)
       return [outer?.getAttribute('data-dot'), outer?.querySelector('[data-state-dot]')?.getAttribute('data-state')]
@@ -4153,7 +4159,7 @@ describe('TeamSection & mutual exclusion (D47 Step 5)', () => {
     expect(teamCards[1]?.querySelector('[data-team-hint]')?.textContent).toBe(zh.teamIdleHint)
 
     // Released `reviewer` is folded in bottom "已释放 (1)" with a role badge and no standalone released line.
-    const releasedToggle = screen.getByRole('button', { name: '已释放 (1) · 展开' })
+    const releasedToggle = screen.getByRole('button', { name: '已释放 (1) 展开' })
     fireEvent.click(releasedToggle)
     const reviewerRow = container.querySelector('[data-section="released-chats"] li[data-chat-id="chat-role-done"]') as HTMLElement
     expect(reviewerRow).toBeTruthy()
@@ -4199,7 +4205,7 @@ describe('TeamSection & mutual exclusion (D47 Step 5)', () => {
     expect(within(container.querySelector('[data-section="active-chats"]') as HTMLElement).getByRole('heading', { level: 3 }).textContent).toBe(zh.otherActiveChatsHeading)
 
     // Released team role + released standalone chat both sit under bottom "已释放 (2)"; zero duplicate chatIds and cross-owner absent.
-    fireEvent.click(screen.getByRole('button', { name: '已释放 (2) · 展开' }))
+    fireEvent.click(screen.getByRole('button', { name: '已释放 (2) 展开' }))
     const allRenderedIds = [...container.querySelectorAll('[data-chat-id]')].map(el => el.getAttribute('data-chat-id'))
     expect(new Set(allRenderedIds).size).toBe(allRenderedIds.length)
     expect(allRenderedIds).toEqual(['chat-role-live', 'chat-free-live', 'chat-role-rel', 'chat-free-rel'])
@@ -4922,11 +4928,14 @@ describe('1.2.2 settings direct link, task brief, live toggle removal & DSH Turn
     expect(within(header).getAllByRole('button')).toHaveLength(1)
     expect(header.querySelector('[data-icon="settings"]')).toBeNull()
 
-    // Outbound link sits inside the Backend status section footer with ↗ copy.
+    // Outbound link sits inside the Backend status section footer with ↗ copy and borderless ghost link styling (D86).
     const backendSection = container.querySelector('[data-section="backend"]') as HTMLElement
+    expect(backendSection.querySelector('[data-backend-sep][data-shimmer-decoration]')).not.toBeNull()
     const link = backendSection.querySelector('[data-backend-settings-link]') as HTMLElement
     expect(link).not.toBeNull()
     expect(link.textContent).toBe(zh.openPluginSettingsLink)
+    expect(link.style.borderStyle).toBe('none')
+    expect(link.style.boxShadow).toBe('none')
     fireEvent.click(link)
     expect(openSettingsLink).toHaveBeenCalledTimes(1)
   })
@@ -5119,7 +5128,7 @@ describe('1.3.0 list & monitor IA overhaul', () => {
     expect(container.querySelectorAll('[data-section="released-chats"] li[data-chat-id]')).toHaveLength(0)
     expect(container.querySelectorAll('[data-section="workflows"] [data-workflow]')).toHaveLength(0)
     expect(screen.getByRole('button', { name: /近期工作流 \(3\)/ })).toBeTruthy()
-    expect(screen.getByRole('button', { name: '已释放 (5) · 展开' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '已释放 (5) 展开' })).toBeTruthy()
   })
 
   it('② moves released team roles into bottom "已释放" with role badges and drops standalone released line & list ChatSettings', () => {
@@ -5140,7 +5149,7 @@ describe('1.3.0 list & monitor IA overhaul', () => {
     expect(teamSection.querySelector('li[data-chat-id="chat-role-idle"]')).not.toBeNull()
     expect(teamSection.querySelector('li[data-chat-id="chat-role-gone"]')).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: '已释放 (1) · 展开' }))
+    fireEvent.click(screen.getByRole('button', { name: '已释放 (1) 展开' }))
     const releasedCard = container.querySelector('[data-section="released-chats"] li[data-chat-id="chat-role-gone"]') as HTMLElement
     expect(releasedCard).not.toBeNull()
     expect(releasedCard.querySelector('[data-role-badge="reviewer"]')?.textContent).toBe('reviewer')
@@ -5156,7 +5165,10 @@ describe('1.3.0 list & monitor IA overhaul', () => {
     const { container } = render(<ChatsPanel {...props(ready([running, ...released, ...foreign]))} />)
     expect(container.querySelector('[data-count="mine"]')).toBeNull()
     const states = container.querySelector('[data-count="states"]') as HTMLElement
-    expect(states.textContent).toBe('1 进行中 · 107 已释放')
+    expect(states.textContent).not.toContain('·')
+    expect([...states.querySelectorAll('[data-count-part]')].map(el => el.textContent)).toEqual(['1 进行中', '107 已释放'])
+    expect(states.querySelectorAll('[data-stat-sep][data-shimmer-decoration]')).toHaveLength(1)
+    expect(states.style.fontSize).toBe('var(--dsh-content-font-size-secondary, 13px)')
     expect(states.textContent).not.toContain('0 空闲')
     expect(states.getAttribute('title')).toBe('本会话 108 条 / 共 388 条')
   })

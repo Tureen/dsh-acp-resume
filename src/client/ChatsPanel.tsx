@@ -28,10 +28,11 @@
  * @module dsh-acp-resume/client/ChatsPanel
  */
 
-import { useCallback, useId, useMemo, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
+import { Fragment, useCallback, useId, useMemo, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
 import {
   Button,
   DisclosureRow,
+  GHOST_LINK_STYLE,
   IconArchiveOutlineRegular,
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
@@ -41,8 +42,10 @@ import {
   LiveElapsed,
   MarkdownCompactStyle,
   Menu,
+  MetaDot,
   Modal,
   PanelCard,
+  SECONDARY_ROW_TEXT_STYLE,
   SectionHeading,
   StateDot,
   Tag,
@@ -118,10 +121,32 @@ const styles = {
   list: { display: 'flex', flexDirection: 'column', gap: 8, margin: 0, padding: 0, listStyle: 'none' },
   groupToggle: { alignSelf: 'flex-start' },
   controls: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
-  countNote: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-label-tertiary)' },
+  // D76 / D86: secondary tier header stats separated by 2x2 circular dots (zero `·` chars).
+  countNote: {
+    margin: 0,
+    display: 'flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+    lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
   backendSection: { flexShrink: 0, overflow: 'hidden' },
   backendHeaderWrap: { padding: '4px 8px' },
-  backendSummary: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12 },
+  backendSummary: {
+    flex: '0 1 auto',
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    ...SECONDARY_ROW_TEXT_STYLE,
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  releasedHint: {
+    flex: 'none',
+    ...SECONDARY_ROW_TEXT_STYLE,
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
   visuallyHidden: { position: 'absolute', width: 1, height: 1, padding: 0, overflow: 'hidden', clipPath: 'inset(50%)', whiteSpace: 'nowrap' },
   backendContent: { display: 'flex', flexDirection: 'column', gap: 8, padding: '8px 10px 10px', borderTop: '1px solid var(--dsw-alias-border-l2)' },
   backendCard: { display: 'flex', flexDirection: 'column', gap: 5, padding: '8px 10px', overflowWrap: 'anywhere' },
@@ -145,7 +170,7 @@ const styles = {
   },
   backendAlertText: { flex: 1, minWidth: 0, overflowWrap: 'anywhere' },
   backendSettingsFooter: { display: 'flex', justifyContent: 'flex-start', padding: '4px 10px 6px', borderTop: '1px solid var(--dsw-alias-border-l2)' },
-  backendSettingsLink: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary)' },
+  backendSettingsLink: { ...GHOST_LINK_STYLE, padding: '0 4px' },
   presetFallbackCard: { display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 10px' },
   presetFallbackHead: { display: 'flex', alignItems: 'center', gap: 6, color: 'var(--dsw-alias-state-warn-primary)' },
   presetFallbackBody: { margin: 0, fontSize: 12, lineHeight: 1.45, color: 'var(--dsw-alias-label-secondary)' },
@@ -497,7 +522,7 @@ function BackendStatusSection({ source, view, visibleChats, usage, now, expanded
             keepContentWhenOpen
             running={animationsOn && (startup || checking)}
             onToggle={onToggle}
-            collapsedContent={<>{' '}<span style={{ ...styles.notice, ...styles.backendSummary }} title={summary}>{summary}</span></>}
+            collapsedContent={summary === '' ? undefined : <>{' '}<MetaDot data-backend-sep="" /><span style={styles.backendSummary} title={summary}>{summary}</span></>}
             headerAccessory={recheckAccessory}
           >
             <div style={styles.backendContent}>
@@ -1087,7 +1112,12 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, openSettingsLi
         </div>
         {snapshot.status !== 'loading' && statParts.length > 0 ? (
           <p style={styles.countNote} data-count="states" title={t('countMine', { count: visible.length, total: snapshot.chats.length })}>
-            {statParts.join(' · ')}
+            {statParts.map((part, idx) => (
+              <Fragment key={idx}>
+                {idx > 0 && <MetaDot data-stat-sep="" />}
+                <span data-count-part="">{part}</span>
+              </Fragment>
+            ))}
           </p>
         ) : null}
       </div>
@@ -1176,7 +1206,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, openSettingsLi
                     expandOnRowClick
                     keepContentWhenOpen
                     onToggle={toggleReleased}
-                    collapsedContent={<>{' · '}{releasedOpen ? t('collapse') : t('expand')}</>}
+                    collapsedContent={<>{' '}<MetaDot data-released-sep="" /><span style={styles.releasedHint}>{releasedOpen ? t('collapse') : t('expand')}</span></>}
                   >
                     {releasedOpen ? cards(releasedChats, true) : null}
                   </DisclosureRow>

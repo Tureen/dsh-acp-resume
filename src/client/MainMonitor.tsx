@@ -25,6 +25,7 @@ import { PANEL_LOCALE, type PanelTranslate } from './locales.ts'
 import {
   Button,
   DisclosureRow,
+  GHOST_LINK_STYLE,
   IconArchiveOutlineRegular,
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
@@ -238,18 +239,8 @@ const styles = {
     fontWeight: 600,
     color: 'var(--dsw-alias-label-primary)',
   },
-  // D86: flat borderless ghost text link matching DSH top-bar actions (no boxed outline).
-  headerLink: {
-    height: 24,
-    padding: '0 6px',
-    fontSize: 12,
-    lineHeight: '18px',
-    fontWeight: 400,
-    color: 'var(--dsw-alias-label-secondary)',
-    border: 'none',
-    boxShadow: 'none',
-    background: 'transparent',
-  },
+  // D86: flat borderless ghost text link matching DSH top-bar actions (shared with ChatsPanel footer link).
+  headerLink: GHOST_LINK_STYLE,
   railSummary: {
     margin: 0,
     fontSize: 12,

@@ -2,6 +2,15 @@
 
 本文件记录每个版本对使用者可见的变化。格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),版本号遵循语义化版本。
 
+## [1.5.1] - 2026-12-08
+
+### 修了
+- **插件设置页收起摘要与侧栏次阶信息行字阶/分隔符统一（D86 补完，对齐 D76）**：
+  - 插件详情页「ACP 会话配置」与「Dispatcher 预设与提示词」两段收起态摘要改用 DSH 次阶字号（`--dsh-content-font-size-secondary`，13px / 24px 行高轴）与弱化三级色（`--dsw-alias-label-tertiary`），标题通过 `.acp-config-title` 保持次级色与中等字重（`label-secondary` / `500`）形成清晰两层层次；`·` 字符分隔符全部替换为与「仅此会话设置」（D76）共享的 DSH 2×2 圆形点（`MetaDot`，带 `data-shimmer-decoration`）。
+  - 同步清查侧栏 `ChatsPanel` 同类次阶摘要行：顶栏状态统计、后端状态收起摘要与底部「已释放 (N)」展开行均改用次阶 13px 字阶与共享 2×2 圆点（零 `·` 字符）；后端状态卡片底部「前往插件设置 ↗」复用无边框扁平 ghost 文字链样式。
+
+[1.5.1]: https://github.com/Tureen/dsh-acp-resume/compare/v1.5.0...v1.5.1
+
 ## [1.5.0] - 2026-12-08
 
 ### 加了
