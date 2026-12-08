@@ -79,12 +79,14 @@ import {
   MONITOR_PANEL_ID,
   MONITOR_PANEL_ORDER,
   MainMonitor,
+  groupMonitorChats,
   openOwnerSession,
+  ownerSessionTitleReader,
   registerMainMonitor,
   sortMonitorChats,
   type MainMonitorProps,
 } from '../src/client/MainMonitor.tsx'
-import { PANEL_LOCALE, zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
+import { PANEL_LOCALE, en, zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
 import type { ChatsSnapshot, DetailSnapshot, DetailSource, FeatureStore, PanelChat } from '../src/client/face.ts'
 
 afterEach(() => { cleanup() })
@@ -218,7 +220,7 @@ describe('main full-width ACP monitor (D65-A)', () => {
     expect(direct).toEqual([])
   })
 
-  it('② renders cross-session chat list sorted running-first with static list dots and released folded at bottom (D55/D56/1.3.0)', () => {
+  it('② renders cross-session chat list grouped by owner with running-first order, static list dots, and released folded at bottom (D55/D56/1.3.0/D81)', () => {
     const released = makeChat({ chatId: 'chat-released', label: '已释放任务', active: false, lastActive: NOW - 1_000, ownerSessionId: OWNER_A })
     const idleNew = makeChat({ chatId: 'chat-idle-new', label: '空闲较新', active: true, lastActive: NOW - 2_000, ownerSessionId: OWNER_B })
     const runningOld = makeChat({
@@ -235,15 +237,23 @@ describe('main full-width ACP monitor (D65-A)', () => {
 
     const { container } = render(<MainMonitor {...makeMonitorProps([released, idleNew, runningOld, runningNew], {})} />)
     const list = container.querySelector('[data-monitor-list]') as HTMLElement
-    // Initially only live (running + active idle) rows mount; released sits folded in [data-monitor-released].
+    // Active/running chats group by owner (OWNER_B newest running group first, then OWNER_A); released stays folded at bottom.
+    const groups = [...list.querySelectorAll('[data-monitor-owner-group]')]
+    expect(groups.map(g => g.getAttribute('data-monitor-owner-group'))).toEqual([OWNER_B, OWNER_A])
     const initialRows = [...list.querySelectorAll('[data-monitor-chat]')]
-    expect(initialRows.map(r => r.getAttribute('data-monitor-chat'))).toEqual(['chat-run-new', 'chat-run-old', 'chat-idle-new'])
+    expect(initialRows.map(r => r.getAttribute('data-monitor-chat'))).toEqual(['chat-run-new', 'chat-idle-new', 'chat-run-old'])
+    // Active rows inside owner groups omit duplicate `owner xxxx` (already in the group header).
+    for (const row of initialRows) {
+      expect(row.textContent).not.toContain('owner aaaa1111')
+      expect(row.textContent).not.toContain('owner bbbb2222')
+    }
     expect(list.querySelector('[data-monitor-released]')).not.toBeNull()
     expect(list.querySelector('[data-monitor-released] [data-monitor-chat]')).toBeNull()
-    // Expand released group and verify all 4 appear with static dots.
+    // Expand released group and verify all 4 appear with static dots; released row keeps owner label.
     fireEvent.click(within(list.querySelector('[data-monitor-released]') as HTMLElement).getByRole('button', { name: /已释放 \(1\)/ }))
     const rows = [...list.querySelectorAll('[data-monitor-chat]')]
-    expect(rows.map(r => r.getAttribute('data-monitor-chat'))).toEqual(['chat-run-new', 'chat-run-old', 'chat-idle-new', 'chat-released'])
+    expect(rows.map(r => r.getAttribute('data-monitor-chat'))).toEqual(['chat-run-new', 'chat-idle-new', 'chat-run-old', 'chat-released'])
+    expect(list.querySelector('[data-monitor-released] [data-monitor-chat="chat-released"]')?.textContent).toContain('owner aaaa1111')
     // Both owners appear together (no single-session filtering).
     expect(list.textContent).toContain('aaaa1111')
     expect(list.textContent).toContain('bbbb2222')
@@ -558,5 +568,168 @@ describe('main full-width ACP monitor (D65-A)', () => {
     expect(focal.querySelector('[data-process-group]')).not.toBeNull()
     fireEvent.click(focal.querySelector('[data-process-group] button') as HTMLElement)
     expect(focal.querySelector('[data-tool-id="t-m1"]')).not.toBeNull()
+  })
+
+  it('⑪ groups active chats by owner (running > error > idle > unowned), forbids empty released-only groups, omits duplicate owner in rows, and wires header jump (D81)', () => {
+    const OWNER_RUN = 'session-1111aaaa-1111-4111-8111-111111111111'
+    const OWNER_ERR = 'session-2222bbbb-2222-4222-8222-222222222222'
+    const OWNER_IDLE = 'session-3333cccc-3333-4333-8333-333333333333'
+    const OWNER_REL_ONLY = 'session-4444dddd-4444-4444-8444-444444444444'
+
+    const runChat = makeChat({
+      chatId: 'chat-r1', role: 'coder', team: 'backend', active: true, ownerSessionId: OWNER_RUN, lastActive: NOW - 15_000,
+      inFlight: { chatId: 'chat-r1', message: '写代码', startedAt: NOW - 4_000 },
+    })
+    const runGroupErr = makeChat({
+      chatId: 'chat-r2', role: 'tester', active: true, ownerSessionId: OWNER_RUN, lastActive: NOW - 8_000, attention: 'error',
+    })
+    const runGroupIdle = makeChat({
+      chatId: 'chat-r3', role: 'reviewer', active: true, ownerSessionId: OWNER_RUN, lastActive: NOW - 2_000,
+    })
+    const errGroupErr = makeChat({
+      chatId: 'chat-e1', role: 'architect', active: true, ownerSessionId: OWNER_ERR, lastActive: NOW - 6_000,
+      latestTurn: { seq: 1, stopReason: 'error', at: NOW - 6_000, preview: '失败' },
+    })
+    const errGroupIdle = makeChat({
+      chatId: 'chat-e2', label: '辅助分析', active: true, ownerSessionId: OWNER_ERR, lastActive: NOW - 1_000,
+    })
+    const idleGroupChat = makeChat({
+      chatId: 'chat-i1', label: '安静会话', active: true, ownerSessionId: OWNER_IDLE, lastActive: NOW - 500,
+    })
+    const unownedChat = makeChat({
+      chatId: 'chat-u1', label: '老记录', active: true, ownerSessionId: undefined, lastActive: NOW - 100,
+    })
+    const relOnlyA = makeChat({
+      chatId: 'chat-rel-only-1', label: '历史任务1', active: false, ownerSessionId: OWNER_REL_ONLY, lastActive: NOW - 1_000,
+    })
+    const relOnlyB = makeChat({
+      chatId: 'chat-rel-only-2', label: '历史任务2', active: false, ownerSessionId: OWNER_REL_ONLY, lastActive: NOW - 2_000,
+    })
+
+    const allChats = [relOnlyA, unownedChat, idleGroupChat, errGroupIdle, runGroupIdle, relOnlyB, errGroupErr, runGroupErr, runChat]
+    const grouped = groupMonitorChats(allChats)
+    expect(grouped.map(g => g.ownerSessionId)).toEqual([OWNER_RUN, OWNER_ERR, OWNER_IDLE, undefined])
+    // Pure released owner never produces an empty group.
+    expect(grouped.some(g => g.ownerSessionId === OWNER_REL_ONLY)).toBe(false)
+    // In-group order: running > error > active idle.
+    expect(grouped[0]!.chats.map(c => c.chatId)).toEqual(['chat-r1', 'chat-r2', 'chat-r3'])
+    expect(grouped[1]!.chats.map(c => c.chatId)).toEqual(['chat-e1', 'chat-e2'])
+    expect(grouped.map(g => g.defaultOpen)).toEqual([true, true, false, false])
+
+    const openSession = vi.fn()
+    const { container } = render(<MainMonitor {...makeMonitorProps(allChats, {}, { openSession })} />)
+    const list = container.querySelector('[data-monitor-list]') as HTMLElement
+
+    const groupEls = [...list.querySelectorAll('[data-monitor-owner-group]')]
+    expect(groupEls.map(el => el.getAttribute('data-monitor-owner-group'))).toEqual([OWNER_RUN, OWNER_ERR, OWNER_IDLE, 'unowned'])
+    expect(list.querySelector(`[data-monitor-owner-group="${OWNER_REL_ONLY}"]`)).toBeNull()
+
+    // Zero-omitting counts and default expand/collapse states.
+    const runGroupEl = groupEls[0] as HTMLElement
+    const errGroupEl = groupEls[1] as HTMLElement
+    const idleGroupEl = groupEls[2] as HTMLElement
+    const unownedGroupEl = groupEls[3] as HTMLElement
+    expect(runGroupEl.hasAttribute('data-open')).toBe(true)
+    expect(errGroupEl.hasAttribute('data-open')).toBe(true)
+    expect(idleGroupEl.hasAttribute('data-open')).toBe(false)
+    expect(unownedGroupEl.hasAttribute('data-open')).toBe(false)
+    expect(runGroupEl.querySelector('[data-monitor-group-counts]')?.textContent).toBe('1 进行中 · 1 出错 · 1 空闲')
+    expect(errGroupEl.querySelector('[data-monitor-group-counts]')?.textContent).toBe('1 出错 · 1 空闲')
+    expect(idleGroupEl.querySelector('[data-monitor-group-counts]')?.textContent).toBe('1 空闲')
+    expect(unownedGroupEl.querySelector('[data-monitor-group-title]')?.textContent).toBe(zh.monitorUnownedGroup)
+    expect(unownedGroupEl.querySelector('[data-monitor-group-open]')).toBeNull()
+    expect(en.monitorUnownedGroup).toBe('Unowned')
+
+    // Active rows inside groups omit repeated owner id, keep non-default team Tag (D57) and static dots (D55/D56).
+    const r1Row = runGroupEl.querySelector('[data-monitor-chat="chat-r1"]') as HTMLElement
+    expect(r1Row.textContent).not.toContain('1111aaaa')
+    expect(r1Row.querySelector('[data-tag]')?.textContent).toBe('backend')
+    expect(r1Row.querySelector('[data-dot]')?.hasAttribute('data-dot-still')).toBe(true)
+
+    // Clicking group header jump calls openSession without collapsing that group.
+    fireEvent.click(errGroupEl.querySelector(`[data-monitor-group-open="${OWNER_ERR}"]`) as HTMLElement)
+    expect(openSession).toHaveBeenCalledTimes(1)
+    expect(openSession).toHaveBeenCalledWith(OWNER_ERR)
+    expect(errGroupEl.hasAttribute('data-open')).toBe(true)
+
+    // Clicking group toggle expands the collapsed idle group and reveals its row.
+    expect(idleGroupEl.querySelector('[data-monitor-chat="chat-i1"]')).toBeNull()
+    fireEvent.click(idleGroupEl.querySelector('[data-monitor-group-toggle]') as HTMLElement)
+    expect(idleGroupEl.hasAttribute('data-open')).toBe(true)
+    expect(idleGroupEl.querySelector('[data-monitor-chat="chat-i1"]')).not.toBeNull()
+
+    // Released-only owner's chats live in bottom folded [data-monitor-released] and retain owner text when expanded.
+    const releasedBox = list.querySelector('[data-monitor-released]') as HTMLElement
+    expect(releasedBox.querySelectorAll('[data-monitor-chat]')).toHaveLength(0)
+    fireEvent.click(within(releasedBox).getByRole('button', { name: /已释放 \(2\)/ }))
+    const releasedRows = [...releasedBox.querySelectorAll('[data-monitor-chat]')]
+    expect(releasedRows.map(r => r.getAttribute('data-monitor-chat'))).toEqual(['chat-rel-only-1', 'chat-rel-only-2'])
+    expect(releasedRows[0]?.textContent).toContain('owner 4444dddd')
+  })
+
+  it('⑫ retains the group header for a single owner and defaults pure-idle groups open (D81)', () => {
+    const solo = makeChat({ chatId: 'chat-solo', role: 'reviewer', active: true, ownerSessionId: OWNER_A, lastActive: NOW - 1_000 })
+    const { container } = render(<MainMonitor {...makeMonitorProps([solo], {})} />)
+    const groupEl = container.querySelector(`[data-monitor-owner-group="${OWNER_A}"]`) as HTMLElement
+    expect(groupEl).not.toBeNull()
+    expect(groupEl.hasAttribute('data-open')).toBe(true)
+    expect(groupEl.querySelector('[data-monitor-group-title]')?.textContent).toBe('owner aaaa1111')
+    expect(groupEl.querySelector('[data-monitor-group-counts]')?.textContent).toBe('1 空闲')
+    expect(groupEl.querySelector('[data-monitor-chat="chat-solo"]')).not.toBeNull()
+  })
+
+  it('⑬ resolves owner titles via sessions service with fallback to owner short id and caches per owner across clicks/polls (D81)', () => {
+    // Unit-check ownerSessionTitleReader against DSH sessions.list.getSnapshot().byId shape.
+    const sessionsById = {
+      [OWNER_A]: { displayTitle: '  重构监控台左列  ', blank: false },
+      [OWNER_B]: { title: '备用标题', blank: false },
+      'session-blank': { displayTitle: '应被忽略', blank: true },
+      'session-rawid': { displayTitle: 'session-rawid', blank: false },
+    }
+    const reader = ownerSessionTitleReader({
+      get: name => name === 'sessions' ? { list: { getSnapshot: () => ({ byId: sessionsById }) } } : undefined,
+    })
+    expect(reader?.(OWNER_A)).toBe('重构监控台左列')
+    expect(reader?.(OWNER_B)).toBe('备用标题')
+    expect(reader?.('session-blank')).toBeUndefined()
+    expect(reader?.('session-rawid')).toBeUndefined()
+    expect(reader?.('session-deleted')).toBeUndefined()
+    expect(ownerSessionTitleReader({ get: () => undefined })).toBeUndefined()
+
+    // Register check: registerMainMonitor wires readSessionTitle from scope.get('sessions').
+    const registered: Array<{ options: Record<string, unknown> }> = []
+    registerMainMonitor({
+      get: name => name === 'sessions' ? { list: { getSnapshot: () => ({ byId: sessionsById }) } } : undefined,
+      locale: { bind: () => t },
+      slots: {
+        inject: (_name, reg) => reg(),
+        register: (opts) => { registered.push({ options: opts as Record<string, unknown> }); return () => {} },
+      },
+    }, {
+      source: { getSnapshot: () => ({ status: 'ready', chats: [] }), subscribe: () => () => {} },
+      features: readyFeatures,
+      sourceFor: () => detailSource({ status: 'ready', entries: [], total: 0 }),
+      followTurn: () => () => {},
+    })
+    const mainInject = registered.find(e => e.options.name === 'main')?.options.inject as () => { readSessionTitle?: (id: string) => string | undefined }
+    expect(mainInject().readSessionTitle?.(OWNER_A)).toBe('重构监控台左列')
+
+    // Component caching check: readSessionTitle called once per distinct owner across selection clicks, group toggles, and poll rerenders.
+    const readSpy = vi.fn((id: string) => (id === OWNER_A ? '重构监控台左列' : undefined))
+    const chatA1 = makeChat({ chatId: 'chat-c1', role: 'coder', active: true, ownerSessionId: OWNER_A, lastActive: NOW - 1_000 })
+    const chatA2 = makeChat({ chatId: 'chat-c2', role: 'tester', active: true, ownerSessionId: OWNER_A, lastActive: NOW - 2_000 })
+    const chatB1 = makeChat({ chatId: 'chat-c3', role: 'reviewer', active: true, ownerSessionId: OWNER_B, lastActive: NOW - 3_000 })
+
+    const view = render(<MainMonitor {...makeMonitorProps([chatA1, chatA2, chatB1], {}, { readSessionTitle: readSpy })} />)
+    expect(readSpy).toHaveBeenCalledTimes(2)
+    expect(view.container.querySelector(`[data-monitor-owner-group="${OWNER_A}"] [data-monitor-group-title]`)?.textContent).toBe('重构监控台左列')
+    expect(view.container.querySelector(`[data-monitor-owner-group="${OWNER_B}"] [data-monitor-group-title]`)?.textContent).toBe('owner bbbb2222')
+
+    // Selecting chats, toggling groups, and polling with a fresh array reference must NOT re-query readSessionTitle.
+    fireEvent.click(view.container.querySelector('[data-monitor-chat="chat-c2"]') as HTMLElement)
+    fireEvent.click(view.container.querySelector(`[data-monitor-owner-group="${OWNER_A}"] [data-monitor-group-toggle]`) as HTMLElement)
+    fireEvent.click(view.container.querySelector(`[data-monitor-owner-group="${OWNER_A}"] [data-monitor-group-toggle]`) as HTMLElement)
+    view.rerender(<MainMonitor {...makeMonitorProps([{ ...chatA1 }, { ...chatA2 }, { ...chatB1 }], {}, { readSessionTitle: readSpy })} />)
+    expect(readSpy).toHaveBeenCalledTimes(2)
   })
 })

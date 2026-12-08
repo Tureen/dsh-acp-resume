@@ -14,7 +14,7 @@
  * @module dsh-acp-resume/client/MainMonitor
  */
 
-import { useCallback, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { ChatDetailBody } from './ChatDetail.tsx'
 import { ChatStateDot, chatDotState, shortChatId } from './ChatsPanel.tsx'
@@ -22,7 +22,16 @@ import { openPluginBundleSettings } from './ProfileSettings.tsx'
 import { PanelFeatureGate } from './PanelFeatureGate.tsx'
 import type { LiveView } from './live-source.ts'
 import { PANEL_LOCALE, type PanelTranslate } from './locales.ts'
-import { Button, DisclosureRow, IconArchiveOutlineRegular, MarkdownCompactStyle, Tag, shortOwner } from './panel-chrome.tsx'
+import {
+  Button,
+  DisclosureRow,
+  IconArchiveOutlineRegular,
+  IconChevronDownOutlineRegular,
+  IconChevronUpOutlineRegular,
+  MarkdownCompactStyle,
+  Tag,
+  shortOwner,
+} from './panel-chrome.tsx'
 import { formatHybridTime } from './panel-time.ts'
 import type { ChatsSnapshot, DetailSource, FeatureStore, Observable, PanelChat, SelectorHook } from './face.ts'
 
@@ -47,6 +56,8 @@ export interface MainMonitorInjected {
   readonly followTurn?: MonitorFollowTurn
   /** Jump to the owning DSH conversation via `uiWorkspace.openSession(sessionId)`. */
   readonly openSession?: (sessionId: string) => void
+  /** Read a DSH session's display title on demand via optional client `sessions` service (D81). */
+  readonly readSessionTitle?: (sessionId: string) => string | undefined
   /** Jump directly to this plugin's bundle settings page via `pluginNavigation.openBundle('dsh-acp-resume')` (1.2.2). */
   readonly openSettings?: () => void
 }
@@ -80,6 +91,108 @@ export function sortMonitorChats(chats: readonly PanelChat[]): readonly PanelCha
     return timeDiff !== 0 ? timeDiff : a.chatId.localeCompare(b.chatId)
   })
 }
+
+/** One active owner-session group in the monitor left rail (D81). */
+export interface MonitorOwnerGroup {
+  /** Owning DSH session id, or `undefined` for legacy chats without an owner. */
+  readonly ownerSessionId: string | undefined
+  /** Stable React key (`owner:<id>` or `'unowned'`). */
+  readonly key: string
+  /** Active / running chats in this group, ordered running > error > active idle. */
+  readonly chats: readonly PanelChat[]
+  readonly runningCount: number
+  readonly errorCount: number
+  readonly idleCount: number
+  /** Most recent activity timestamp across the group's chats. */
+  readonly latestAt: number
+  /** Expanded by default when the group has running/error chats, or when no group in the list has running/error chats. */
+  readonly defaultOpen: boolean
+}
+
+function isErrorChat(chat: PanelChat): boolean {
+  return chat.attention === 'error' || chat.latestTurn?.stopReason === 'error'
+}
+
+function liveChatRank(chat: PanelChat): number {
+  if (chat.inFlight !== undefined) return 0
+  if (isErrorChat(chat)) return 1
+  return 2
+}
+
+function liveChatStamp(chat: PanelChat): number {
+  return chat.inFlight?.startedAt ?? chat.lastActive
+}
+
+/**
+ * Group active/running chats by `ownerSessionId` (D81):
+ * - Pure released chats are excluded so historical owners never create empty groups.
+ * - Group order: owned groups first (`running > error > idle`, newest activity descending);
+ *   unowned legacy chats always trail in one final `'unowned'` group.
+ * - In-group order: `running > error > active idle`, newest activity descending.
+ */
+export function groupMonitorChats(chats: readonly PanelChat[]): readonly MonitorOwnerGroup[] {
+  const buckets = new Map<string, { ownerSessionId: string | undefined; chats: PanelChat[] }>()
+  for (const chat of chats) {
+    if (chat.inFlight === undefined && !chat.active) continue
+    const rawOwner = chat.ownerSessionId?.trim()
+    const ownerSessionId = rawOwner === undefined || rawOwner === '' ? undefined : rawOwner
+    const key = ownerSessionId === undefined ? 'unowned' : `owner:${ownerSessionId}`
+    let bucket = buckets.get(key)
+    if (bucket === undefined) {
+      bucket = { ownerSessionId, chats: [] }
+      buckets.set(key, bucket)
+    }
+    bucket.chats.push(chat)
+  }
+
+  const rawGroups = [...buckets.entries()].map(([key, bucket]) => {
+    const sorted = [...bucket.chats].sort((a, b) => {
+      const diff = liveChatRank(a) - liveChatRank(b)
+      if (diff !== 0) return diff
+      const timeDiff = liveChatStamp(b) - liveChatStamp(a)
+      return timeDiff !== 0 ? timeDiff : a.chatId.localeCompare(b.chatId)
+    })
+    let runningCount = 0
+    let errorCount = 0
+    let idleCount = 0
+    let latestAt = 0
+    for (const chat of sorted) {
+      if (chat.inFlight !== undefined) runningCount += 1
+      else if (isErrorChat(chat)) errorCount += 1
+      else idleCount += 1
+      const stamp = liveChatStamp(chat)
+      if (stamp > latestAt) latestAt = stamp
+    }
+    return { ownerSessionId: bucket.ownerSessionId, key, chats: sorted, runningCount, errorCount, idleCount, latestAt }
+  })
+
+  const groupRank = (g: { readonly runningCount: number; readonly errorCount: number }): number =>
+    g.runningCount > 0 ? 0 : g.errorCount > 0 ? 1 : 2
+
+  rawGroups.sort((a, b) => {
+    const aUnowned = a.ownerSessionId === undefined ? 1 : 0
+    const bUnowned = b.ownerSessionId === undefined ? 1 : 0
+    if (aUnowned !== bUnowned) return aUnowned - bUnowned
+    const rankDiff = groupRank(a) - groupRank(b)
+    if (rankDiff !== 0) return rankDiff
+    const timeDiff = b.latestAt - a.latestAt
+    if (timeDiff !== 0) return timeDiff
+    return (a.ownerSessionId ?? '').localeCompare(b.ownerSessionId ?? '')
+  })
+
+  const hasAnyUrgent = rawGroups.some(g => g.runningCount > 0 || g.errorCount > 0)
+  return rawGroups.map(g => ({
+    ...g,
+    defaultOpen: g.runningCount > 0 || g.errorCount > 0 || !hasAnyUrgent,
+  }))
+}
+
+/** Max cached owner-session title lookups per monitor mount (D81). */
+const SESSION_TITLE_CACHE_MAX = 256
+
+const CHEVRON_OPEN = <IconChevronUpOutlineRegular size={12} />
+const CHEVRON_CLOSED = <IconChevronDownOutlineRegular size={12} />
+const RELEASED_ICON = <IconArchiveOutlineRegular size={14} />
 
 const styles = {
   root: {
@@ -146,6 +259,68 @@ const styles = {
     display: 'flex',
     flexDirection: 'column',
     gap: 4,
+  },
+  ownerGroup: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 4,
+    minWidth: 0,
+  },
+  groupHeaderRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 4,
+    minWidth: 0,
+    padding: '2px 4px',
+  },
+  groupToggle: {
+    flex: 1,
+    minWidth: 0,
+    display: 'flex',
+    alignItems: 'center',
+    gap: 5,
+    padding: '2px 0',
+    border: 'none',
+    background: 'transparent',
+    color: 'var(--dsw-alias-label-secondary)',
+    font: 'inherit',
+    fontSize: 12,
+    lineHeight: '18px',
+    textAlign: 'left',
+    cursor: 'pointer',
+  },
+  groupChevron: {
+    flex: 'none',
+    display: 'inline-flex',
+    alignItems: 'center',
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  groupTitle: {
+    flex: '1 1 auto',
+    minWidth: 0,
+    fontWeight: 600,
+    color: 'var(--dsw-alias-label-secondary)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  groupCounts: {
+    flex: 'none',
+    fontSize: 11,
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontVariantNumeric: 'tabular-nums',
+    whiteSpace: 'nowrap',
+  },
+  groupJump: {
+    flex: 'none',
+    border: 'none',
+    padding: '0 4px',
+    background: 'transparent',
+    color: 'var(--dsw-alias-link, var(--dsw-alias-label-tertiary))',
+    font: 'inherit',
+    fontSize: 12,
+    lineHeight: '18px',
+    cursor: 'pointer',
   },
   releasedWrap: {
     display: 'flex',
@@ -242,22 +417,60 @@ function monitorChatStatus(chat: PanelChat, now: number, t: PanelTranslate): str
   return now > 0 ? formatHybridTime(t, chat.lastActive, now) : t('active')
 }
 
-function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSession, openSettings, t }: Omit<MainMonitorProps, 'features'>): ReactNode {
+function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSession, readSessionTitle, openSettings, t }: Omit<MainMonitorProps, 'features'>): ReactNode {
   const snapshot = useChats(s => s)
   const panelActive = usePanelInfo ? usePanelInfo(info => info.activePanelId === MONITOR_PANEL_ID) : true
   const ordered = useMemo(() => sortMonitorChats(snapshot.chats), [snapshot.chats])
-  const liveChats = useMemo(() => ordered.filter(chat => chat.inFlight !== undefined || chat.active), [ordered])
+  const ownerGroups = useMemo(() => groupMonitorChats(snapshot.chats), [snapshot.chats])
   const releasedChats = useMemo(() => ordered.filter(chat => chat.inFlight === undefined && !chat.active), [ordered])
   const [selectedId, setSelectedId] = useState<string | undefined>(undefined)
   const [releasedOpen, setReleasedOpen] = useState(false)
+  const [groupOpenOverrides, setGroupOpenOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map())
   const toggleReleased = useCallback(() => { setReleasedOpen(open => !open) }, [])
-  const selected = ordered.find(chat => chat.chatId === selectedId) ?? ordered[0]
+  const toggleGroup = useCallback((key: string, currentOpen: boolean) => {
+    setGroupOpenOverrides((prev) => {
+      const next = new Map(prev)
+      next.set(key, !currentOpen)
+      return next
+    })
+  }, [])
+  // On-demand, per-owner cached session title lookup (D81): never re-queries on selection clicks or live frames.
+  const titleCacheRef = useRef<{ reader: typeof readSessionTitle; map: Map<string, string | undefined> }>({
+    reader: readSessionTitle,
+    map: new Map(),
+  })
+  const ownerTitles = useMemo(() => {
+    if (titleCacheRef.current.reader !== readSessionTitle) {
+      titleCacheRef.current = { reader: readSessionTitle, map: new Map() }
+    }
+    const cache = titleCacheRef.current.map
+    const resolved = new Map<string, string | undefined>()
+    for (const group of ownerGroups) {
+      const id = group.ownerSessionId
+      if (id === undefined) continue
+      if (cache.has(id)) {
+        resolved.set(id, cache.get(id))
+        continue
+      }
+      const title = readSessionTitle?.(id)
+      if (cache.size >= SESSION_TITLE_CACHE_MAX) {
+        const oldest = cache.keys().next().value
+        if (oldest !== undefined) cache.delete(oldest)
+      }
+      cache.set(id, title)
+      resolved.set(id, title)
+    }
+    return resolved
+  }, [ownerGroups, readSessionTitle])
+
+  const defaultSelected = ownerGroups[0]?.chats[0] ?? releasedChats[0]
+  const selected = ordered.find(chat => chat.chatId === selectedId) ?? defaultSelected
   const runningCount = ordered.filter(chat => chat.inFlight !== undefined).length
   const now = snapshot.fetchedAt ?? 0
 
-  const renderRow = (chat: PanelChat): ReactNode => {
+  const renderRow = (chat: PanelChat, showOwner: boolean): ReactNode => {
     const isSelected = selected?.chatId === chat.chatId
-    const owner = shortOwner(chat.ownerSessionId)
+    const owner = showOwner ? shortOwner(chat.ownerSessionId) : undefined
     const teamLabel = chat.team !== undefined && chat.team !== 'default' ? chat.team : undefined
     return (
       <li key={chat.chatId}>
@@ -281,6 +494,63 @@ function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSe
           </div>
         </button>
       </li>
+    )
+  }
+
+  const renderOwnerGroup = (group: MonitorOwnerGroup): ReactNode => {
+    const isOpen = groupOpenOverrides.get(group.key) ?? group.defaultOpen
+    const shortId = shortOwner(group.ownerSessionId)
+    const fallbackName = group.ownerSessionId === undefined
+      ? t('monitorUnownedGroup')
+      : t('owner', { id: shortId ?? group.ownerSessionId })
+    const resolvedTitle = group.ownerSessionId === undefined ? undefined : ownerTitles.get(group.ownerSessionId)
+    const groupTitle = resolvedTitle ?? fallbackName
+    const groupHint = resolvedTitle !== undefined && shortId !== undefined
+      ? `${resolvedTitle} · ${t('owner', { id: shortId })}`
+      : groupTitle
+    const countParts = [
+      ...(group.runningCount > 0 ? [t('statRunning', { count: group.runningCount })] : []),
+      ...(group.errorCount > 0 ? [t('detailErrors', { count: group.errorCount })] : []),
+      ...(group.idleCount > 0 ? [t('statIdle', { count: group.idleCount })] : []),
+    ]
+    const countSummary = countParts.join(' · ')
+    return (
+      <section
+        key={group.key}
+        style={styles.ownerGroup}
+        data-monitor-owner-group={group.ownerSessionId ?? 'unowned'}
+        data-open={isOpen ? '' : undefined}
+      >
+        <div style={styles.groupHeaderRow} data-monitor-group-head="">
+          <button
+            type="button"
+            style={styles.groupToggle}
+            aria-expanded={isOpen}
+            data-monitor-group-toggle=""
+            title={groupHint}
+            onClick={() => { toggleGroup(group.key, isOpen) }}
+          >
+            <span style={styles.groupChevron} aria-hidden="true">
+              {isOpen ? CHEVRON_OPEN : CHEVRON_CLOSED}
+            </span>
+            <span style={styles.groupTitle} data-monitor-group-title="">{groupTitle}</span>
+            {countSummary !== '' ? <span style={styles.groupCounts} data-monitor-group-counts="">{countSummary}</span> : null}
+          </button>
+          {group.ownerSessionId !== undefined && openSession !== undefined ? (
+            <button
+              type="button"
+              style={styles.groupJump}
+              data-monitor-group-open={group.ownerSessionId}
+              title={t('monitorBackToSession')}
+              aria-label={`${groupTitle} · ${t('monitorBackToSession')}`}
+              onClick={() => { openSession(group.ownerSessionId!) }}
+            >
+              ↗
+            </button>
+          ) : null}
+        </div>
+        {isOpen ? <ul style={styles.list}>{group.chats.map(chat => renderRow(chat, false))}</ul> : null}
+      </section>
     )
   }
 
@@ -332,18 +602,18 @@ function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSe
           <p style={styles.notice}>{t('monitorEmpty')}</p>
         ) : (
           <div style={styles.listScroll}>
-            {liveChats.length > 0 ? <ul style={styles.list}>{liveChats.map(renderRow)}</ul> : null}
+            {ownerGroups.map(renderOwnerGroup)}
             {releasedChats.length > 0 ? (
               <div style={styles.releasedWrap} data-monitor-released="">
                 <DisclosureRow
-                  icon={<IconArchiveOutlineRegular size={14} />}
+                  icon={RELEASED_ICON}
                   title={t('releasedGroup', { count: releasedChats.length })}
                   open={releasedOpen}
                   expandable
                   expandOnRowClick
                   onToggle={toggleReleased}
                 >
-                  {releasedOpen ? <ul style={styles.list}>{releasedChats.map(renderRow)}</ul> : null}
+                  {releasedOpen ? <ul style={styles.list}>{releasedChats.map(chat => renderRow(chat, true))}</ul> : null}
                 </DisclosureRow>
               </div>
             ) : null}
@@ -399,6 +669,31 @@ export function openOwnerSession(scope: Pick<MainMonitorHostScope, 'get'>): ((se
   return (sessionId: string) => { workspace.openSession?.(sessionId) }
 }
 
+/** Resolve DSH client `sessions` displayTitle lookup on demand when present (D81). */
+export function ownerSessionTitleReader(
+  scope: Pick<MainMonitorHostScope, 'get'>,
+): ((sessionId: string) => string | undefined) | undefined {
+  const sessions = scope.get('sessions') as {
+    readonly list?: {
+      readonly getSnapshot?: () => {
+        readonly byId?: Readonly<Record<string, {
+          readonly displayTitle?: string
+          readonly title?: string
+          readonly blank?: boolean
+        } | undefined>>
+      }
+    }
+  } | undefined
+  if (typeof sessions?.list?.getSnapshot !== 'function') return undefined
+  return (sessionId: string): string | undefined => {
+    const summary = sessions.list?.getSnapshot?.()?.byId?.[sessionId]
+    if (summary === undefined || summary.blank === true) return undefined
+    const raw = (summary.displayTitle ?? summary.title ?? '').trim()
+    if (raw === '' || raw === sessionId) return undefined
+    return raw
+  }
+}
+
 /**
  * Register both the left-sidebar panel launcher (`sidebar.panellist`) and the
  * central full-width monitor (`main`) under {@link MONITOR_PANEL_ID} (D65-A).
@@ -430,6 +725,7 @@ export function registerMainMonitor(
       sourceFor: deps.sourceFor,
       followTurn: deps.followTurn,
       openSession: openOwnerSession(scope),
+      readSessionTitle: ownerSessionTitleReader(scope),
       openSettings: openPluginBundleSettings(scope),
     }),
   }, MainMonitor))
