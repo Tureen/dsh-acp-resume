@@ -42,12 +42,13 @@ function git(...args) {
   return execFileSync('git', args, { encoding: 'utf8' }).trim()
 }
 
-async function github(path) {
+async function github(path, init = {}) {
   if (token === '') fail('GITHUB_TOKEN is not set')
   for (let attempt = 1; ; attempt++) {
     try {
       const response = await fetch(`https://api.github.com/repos/${REPO}${path}`, {
-        headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },
+        ...init,
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', ...init.headers },
       })
       if (response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0') {
         const reset = Number(response.headers.get('x-ratelimit-reset')) * 1000
@@ -231,6 +232,21 @@ const commands = {
       return row.status === 'completed' ? row.conclusion : undefined
     })
     say(`  release run ${run}: ${conclusion}`)
+    // Sigstore transparency log occasionally answers 409 on first write (v1.5.2, run attempt 1). The tag stays
+    // where it is; rerunning the same run produces the same provenance and goes through on attempt 2.
+    if (conclusion !== 'success') {
+      const log0 = await jobLog(run, 'publish')
+      if (/TLOG_CREATE_ENTRY_ERROR|transparency log/.test(log0) && !process.env.RELEASE_NO_RERUN) {
+        say('  npm publish hit a transparency-log 409 — rerunning the failed job once (same tag, same shasum)')
+        const rerun = await github(`/actions/runs/${run}/rerun-failed-jobs`, { method: 'POST' })
+        if (!rerun.ok && rerun.status !== 201) fail(`rerun-failed-jobs → HTTP ${rerun.status}`)
+        await waitFor('release rerun', async () => {
+          const row = await githubJson(`/actions/runs/${run}`)
+          return row.status === 'completed' && row.run_attempt >= 2 ? row.conclusion : undefined
+        }, { minutes: 15 })
+        return npm(version)
+      }
+    }
     const log = await jobLog(run, 'publish')
     for (const line of log.split('\n')) if (/\s(Tests|Test Files)\s/.test(line)) say(`  ${line.replace(/^\S+\s+/, '')}`)
     if (conclusion !== 'success') fail('release did not succeed; inspect the run before retrying')

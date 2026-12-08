@@ -279,6 +279,8 @@
 
 ## 六、发布
 
+**npm publish --provenance 报 `TLOG_CREATE_ENTRY_ERROR`（409）**（2026-12-08，v1.5.2 run attempt 1）：Sigstore 透明日志首次写入偶发 409，npm 上没有半成品、tag 不能挪。**违反会怎样**：当成真失败去改版本号或挪 tag，会制造一个永不发布的 tag。**手法**：`rerun-failed-jobs` 同一个 run——同 commit 同 shasum，attempt 2 过了。`release.mjs npm` 步已自动识别该错误并 rerun 一次。
+
 > 确定性发版步骤全部固化在 `scripts/release.mjs` 的八道门槛(`token` → `preflight` → `ci` → `skipped` → `tag` → `npm` → `verify` → `index`),红了就停、绝不重跑或挪 tag。**完整事故记录与发版前人工判断清单见用户级 skill `release-dsh-plugin`（`~/.agents/skills/release-dsh-plugin/SKILL.md`）**,此处只列六条脚本已堵死的硬坑:
 
 1. **Shell 管道会吞掉上游命令的退出码**。
