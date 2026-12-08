@@ -143,7 +143,7 @@ function failedTurnError(result: PoolSendResult): Error {
 }
 
 /** `<name>: <first message line, capped>`: the job's one-line label. */
-function jobLabel(name: string, message: string): string {
+export function jobLabel(name: string, message: string): string {
   const firstLine = message.trim().split('\n', 1)[0]?.trim() ?? ''
   const chars = Array.from(firstLine)
   const excerpt = chars.length > LABEL_EXCERPT_MAX ? `${chars.slice(0, LABEL_EXCERPT_MAX).join('')}…` : firstLine
@@ -157,20 +157,23 @@ function chatName(pool: AcpSessionPool, chatId: string): string {
 
 /**
  * Run one pooled turn as a job's work. The answer streams into the job's
- * output (the matching fresh-session note first, when the saved session was replaced);
+ * output (an optional leading notice first, e.g. for sidebar-originated sends
+ * per D85, then the matching fresh-session note when the saved session was replaced);
  * the outcome maps the stop reason: `completed` → completed, `aborted` →
  * killed, anything else → failed, with the failure headline as detail. A
  * send that rejects (reconnect failure, single-flight race, failed role
  * provisioning) fails the job, or ends it killed when the job's own
  * cancellation caused it. Never rejects.
  */
-async function runTurnAsJob(
+export async function runTurnAsJob(
   send: (hooks: PoolSendHooks) => Promise<PoolSendResult>,
   signal: AbortSignal,
   job: JobHandle,
   permissionResolver: PermissionRequestResolver | undefined,
+  leadingNotice?: string,
 ): Promise<JobOutcome> {
   try {
+    if (leadingNotice !== undefined && leadingNotice !== '') job.append(leadingNotice)
     const result = await send({
       onBackendFallback: (notice) => { job.append(`[${notice}]\n`) },
       onFreshSession: (reason) => { job.append(`${freshSessionNotice(reason)}\n`) },

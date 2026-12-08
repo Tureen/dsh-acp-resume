@@ -1,5 +1,5 @@
-/** Edit the two live plugin entries using the official revision-fenced ConfigForm inside `plugins.bundle.config` (D45/D48/1.3.2). @module */
-import { useCallback, useMemo, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
+/** Edit the two live plugin entries using the official revision-fenced ConfigForm inside `plugins.bundle.config` (D45/D48/1.3.2/D86). @module */
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { effortLevelsFor, OVERRIDE_REQUIRES_RULES, validateBackendDefaultEffort, WORKFLOW_REQUIRES_ROLES, type EffortKind } from '../settings-rules.ts'
 import type { BackendStatusSourceFace, BackendStatusView } from './face.ts'
 import { PANEL_LOCALE, type PanelCopyKey, type PanelTranslate } from './locales.ts'
@@ -37,6 +37,36 @@ function acknowledged(sessionId?: string) {
 }
 function remember(sessionId?: string) {
   try { localStorage.setItem(acknowledgment, 'true') } catch { sessionAcknowledgments.add(sessionId) }
+}
+
+/** One-shot focus marker set when navigating via a "Plugin settings ↗" entry (D86). */
+export const SETTINGS_FOCUS_KEY = 'dsh-acp-resume/focus-settings'
+/** Same-window notification for when `BundleConfig` is already mounted (D86). */
+export const SETTINGS_FOCUS_EVENT = 'dsh-acp-resume:focus-settings'
+let pendingSettingsFocus = false
+
+/** Mark that the next (or already-mounted) `BundleConfig` should auto-expand and scroll into view (D86). */
+export function requestSettingsFocus(): void {
+  pendingSettingsFocus = true
+  try { sessionStorage.setItem(SETTINGS_FOCUS_KEY, '1') } catch { /* Storage blocked; memory flag covers same-window nav. */ }
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new Event(SETTINGS_FOCUS_EVENT))
+    }
+  } catch { /* Event dispatch unavailable in bare environments. */ }
+}
+
+/** Consume and clear the one-shot settings focus intent (D86). */
+export function consumeSettingsFocus(): boolean {
+  let requested = pendingSettingsFocus
+  pendingSettingsFocus = false
+  try {
+    if (sessionStorage.getItem(SETTINGS_FOCUS_KEY) === '1') {
+      requested = true
+      sessionStorage.removeItem(SETTINGS_FOCUS_KEY)
+    }
+  } catch { /* Storage blocked. */ }
+  return requested
 }
 
 const mainFields = ['defaultBackend', 'roles', 'workflow', 'allowChatJobWait', 'allowUnverifiedBackends', 'idleTimeoutMs', 'probeTimeoutMs'] as const
@@ -389,17 +419,30 @@ function summarizeDispatcher(snapshot: Snapshot, t: PanelTranslate): string {
   ].join(' · ')
 }
 
-function FoldedSections({ forms, backends, defaultBackend, t, onSaved, sessionId }: {
+function FoldedSections({ forms, backends, defaultBackend, t, onSaved, sessionId, focusTick = 0 }: {
   readonly sessionId?: string
   readonly forms: ProfileForms
   readonly backends: readonly ProfileBackendInfo[]
   readonly defaultBackend?: string
   readonly t: PanelTranslate
   readonly onSaved: (path: string) => void
+  readonly focusTick?: number
 }): ReactNode {
   const [locked, setLocked] = useState(false)
-  const [mainOpen, setMainOpen] = useState(false)
+  const [mainOpen, setMainOpen] = useState(() => focusTick > 0)
   const [dispatcherOpen, setDispatcherOpen] = useState(false)
+  const mainSectionRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (focusTick <= 0) return
+    setMainOpen(true)
+    const scrollTarget = () => {
+      try { mainSectionRef.current?.scrollIntoView?.({ block: 'start', behavior: 'auto' }) } catch { /* Older host / test DOM without scrollIntoView. */ }
+    }
+    scrollTarget()
+    if (typeof requestAnimationFrame !== 'function') return
+    const frame = requestAnimationFrame(scrollTarget)
+    return () => { if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame) }
+  }, [focusTick])
   const toggleMain = useCallback(() => { setMainOpen(open => !open) }, [])
   const toggleDispatcher = useCallback(() => { setDispatcherOpen(open => !open) }, [])
   const mainSnap = useFormSnapshot(forms.main)
@@ -418,7 +461,7 @@ function FoldedSections({ forms, backends, defaultBackend, t, onSaved, sessionId
   )
   return (
     <>
-      <div style={styles.group} data-config-section="main">
+      <div ref={mainSectionRef} style={styles.group} data-config-section="main">
         <DisclosureRow
           icon={mainIcon}
           title={t('profileMain')}
@@ -456,21 +499,29 @@ function FoldedSections({ forms, backends, defaultBackend, t, onSaved, sessionId
   )
 }
 
-export function ProfileSettings({ forms, backends, defaultBackend, t, onSaved, sessionId }: {
+export function ProfileSettings({ forms, backends, defaultBackend, t, onSaved, sessionId, focusTick = 0 }: {
   sessionId?: string
   forms?: ProfileForms
   backends: readonly (string | ProfileBackendInfo)[]
   defaultBackend?: string
   t: PanelTranslate
   onSaved: (path: string) => void
+  focusTick?: number
 }) {
   const normalized = useMemo(() => backends.map(normalizeBackend), [backends])
+  const cardRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (focusTick <= 0 || forms !== undefined) return
+    try { cardRef.current?.scrollIntoView?.({ block: 'start', behavior: 'auto' }) } catch { /* Older host / test DOM. */ }
+  }, [focusTick, forms])
   return (
-    <PanelCard style={styles.drawer} data-profile-settings="">
-      {forms
-        ? <FoldedSections sessionId={sessionId} forms={forms} backends={normalized} defaultBackend={defaultBackend} t={t} onSaved={onSaved} />
-        : <p style={styles.status}>{t('profileUnavailable')}</p>}
-    </PanelCard>
+    <div ref={cardRef} data-settings-focused={focusTick > 0 ? '' : undefined}>
+      <PanelCard style={styles.drawer} data-profile-settings="">
+        {forms
+          ? <FoldedSections sessionId={sessionId} forms={forms} backends={normalized} defaultBackend={defaultBackend} t={t} onSaved={onSaved} focusTick={focusTick} />
+          : <p style={styles.status}>{t('profileUnavailable')}</p>}
+      </PanelCard>
+    </div>
   )
 }
 
@@ -498,6 +549,17 @@ export interface BundleConfigProps {
 export function BundleConfig({ profileForms, backendStatus, onSaved, t }: BundleConfigProps): ReactNode {
   const store = backendStatus ?? EMPTY_BACKEND_SOURCE
   const backendView = useSyncExternalStore(store.subscribe, store.getSnapshot)
+  // D86: open collapsed when navigated from the Plugins sidebar icon (1.3.2),
+  // but auto-expand & scroll into view when opened via "Plugin settings ↗".
+  const [focusTick, setFocusTick] = useState(() => (consumeSettingsFocus() ? 1 : 0))
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
+    const onFocus = (): void => {
+      if (consumeSettingsFocus()) setFocusTick(tick => tick + 1)
+    }
+    window.addEventListener(SETTINGS_FOCUS_EVENT, onFocus)
+    return () => { window.removeEventListener(SETTINGS_FOCUS_EVENT, onFocus) }
+  }, [])
   const backends = useMemo<readonly ProfileBackendInfo[]>(() => (
     (backendView.data?.backends ?? [])
       .filter(b => b.configured || b.automatic)
@@ -517,6 +579,7 @@ export function BundleConfig({ profileForms, backendStatus, onSaved, t }: Bundle
       defaultBackend={backendView.data?.defaultBackend}
       t={t}
       onSaved={onSaved ?? noop}
+      focusTick={focusTick}
     />
   )
 }
@@ -524,11 +587,18 @@ export function BundleConfig({ profileForms, backendStatus, onSaved, t }: Bundle
 /** Package name key for `plugins.bundle.config` and `pluginNavigation.openBundle` (1.2.2). */
 export const PLUGINS_BUNDLE_NAME = 'dsh-acp-resume'
 
-/** Resolve DSH's `pluginNavigation.openBundle('dsh-acp-resume')` so outbound settings links land directly on our bundle detail page (1.2.2). */
+/**
+ * Resolve DSH's `pluginNavigation.openBundle('dsh-acp-resume')` so outbound settings links
+ * (MainMonitor & right sidebar) land directly on our bundle detail page, auto-expand the
+ * main configuration section, and scroll it into view (1.2.2 / D86).
+ */
 export function openPluginBundleSettings(scope: { get(name: string): unknown }): (() => void) | undefined {
   const nav = scope.get('pluginNavigation') as { readonly openBundle?: (packageName: string) => void } | undefined
   if (typeof nav?.openBundle !== 'function') return undefined
-  return () => { nav.openBundle?.(PLUGINS_BUNDLE_NAME) }
+  return () => {
+    requestSettingsFocus()
+    nav.openBundle?.(PLUGINS_BUNDLE_NAME)
+  }
 }
 
 /** Minimal Cordis scope slice needed to register `plugins.bundle.config`. */

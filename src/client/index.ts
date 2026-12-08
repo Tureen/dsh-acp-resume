@@ -15,7 +15,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { ChatsPanel, shortChatId } from './ChatsPanel.tsx'
-import { registerMainMonitor } from './MainMonitor.tsx'
+import { openOwnerSession, registerMainMonitor } from './MainMonitor.tsx'
 import { openPluginBundleSettings, registerBundleConfig } from './ProfileSettings.tsx'
 import { ChatDetail, ChatDetailTitle } from './ChatDetail.tsx'
 import { CHAT_ADDRESS_PATTERN, parseChatAddress } from './chat-address.ts'
@@ -229,6 +229,18 @@ export function apply(ctx: Context): void {
       features,
       sourceFor: detailSourceFor,
       settings: settingsFor(sessionId),
+      currentSessionId: sessionId,
+      openSession: openOwnerSession(scope),
+      sendMessage: async (chatId, message) => {
+        const res = await source.send(chatId, message, sessionId)
+        void details.get(chatId)?.refresh()
+        return res
+      },
+      steerTurn: async (chatId, message) => {
+        const res = await source.steer(chatId, message, sessionId)
+        void details.get(chatId)?.refresh()
+        return res
+      },
       close: chatId => source.close(chatId, sessionId),
       purge: (chatId, remote) => source.purge(chatId, sessionId, remote),
     })

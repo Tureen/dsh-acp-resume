@@ -56,6 +56,8 @@ export interface PanelChat {
   readonly latestTurn?: LatestTurnSummary
   /** The backend declared `session/delete` at its latest handshake (D54); absent means the remote-delete menu item stays hidden. */
   readonly remoteDelete?: 'supported'
+  /** Mid-turn steering capability of the chat's backend (D51/D85); absent with older hosts. */
+  readonly steer?: 'supported' | 'unsupported' | 'unknown'
 }
 
 /** One backend's quota as the host reports it (D28; structural twin of the host `BackendUsage`). */
@@ -236,6 +238,14 @@ export interface ChatDetailInjected {
   readonly sourceFor: (chatId: string) => DetailSource
   /** Per-chat model/effort selector actions (moved from list cards into detail header in 1.3.0). */
   readonly settings?: ChatSettingsActions
+  /** The DSH session hosting this right-sidebar detail tab (D44/D85); undefined outside a session seat. */
+  readonly currentSessionId?: string
+  /** Send a new message to an idle/released chat (auto-reconnect + owning-session background job, D85). */
+  readonly sendMessage?: (chatId: string, message: string) => Promise<{ readonly jobId: string }>
+  /** Queue a mid-turn steering instruction into a running turn (D85). */
+  readonly steerTurn?: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
+  /** Jump to the owning DSH conversation via `uiWorkspace.openSession(sessionId)` (D85). */
+  readonly openSession?: (sessionId: string) => void
   readonly close: (chatId: string) => Promise<void>
   readonly purge: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
 }

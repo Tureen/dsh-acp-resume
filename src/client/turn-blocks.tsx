@@ -169,6 +169,35 @@ const styles = {
     color: 'var(--dsw-alias-label-tertiary)',
   },
   errorPreview: { color: 'var(--dsw-alias-state-error-primary)' },
+  // D85: inline narrative steer marker (no 3px colored rail per D84; semantic surface tokens per D79).
+  steerRow: {
+    display: 'flex',
+    alignItems: 'baseline',
+    gap: 8,
+    margin: '6px 0',
+    padding: '6px 10px',
+    borderRadius: 8,
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-alias-card-fill)',
+    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+    lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
+    minWidth: 0,
+  },
+  steerLabel: {
+    flex: 'none',
+    fontSize: 11,
+    fontWeight: 600,
+    color: 'var(--dsw-alias-label-secondary)',
+    whiteSpace: 'nowrap',
+  },
+  steerText: {
+    flex: 1,
+    minWidth: 0,
+    margin: 0,
+    color: 'var(--dsw-alias-label-primary)',
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+  },
 } satisfies Record<string, CSSProperties>
 
 /** Default head + tail line budget before folding long diff resources and raw text blocks (8 head + 8 tail, matching official blocks). */
@@ -1060,9 +1089,9 @@ function sameJson(a: unknown, b: unknown): boolean {
   return keys.every(key => Object.hasOwn(b, key) && sameJson(Reflect.get(a, key), Reflect.get(b, key)))
 }
 
-/** The block's identity across frames: a tool or compaction by id, text, thought and content by their running ordinal (as the React keys). */
+/** The block's identity across frames: a tool or compaction by id, text, thought, content and steer by their running ordinal (as the React keys). */
 function blockKeys(blocks: readonly ViewBlock[]): string[] {
-  const ordinals = { text: 0, thought: 0, content: 0 }
+  const ordinals = { text: 0, thought: 0, content: 0, steer: 0 }
   return blocks.map(block => {
     switch (block.kind) {
       case 'tool': return `tool:${block.toolCallId}`
@@ -1522,6 +1551,21 @@ function useStableSegments(blocks: readonly ViewBlock[], live: boolean): readonl
   }, [blocks, live])
 }
 
+/** Mid-turn user steering narrative marker (D85 / D18 2026-12-08); stays outside process groups. */
+const SteerRow = memo(function SteerRow({ text, part, t }: {
+  readonly text: string
+  readonly part?: 'head' | 'tail'
+  readonly t: PanelTranslate
+}): ReactNode {
+  return (
+    <div style={styles.steerRow} data-block="steer">
+      <span style={styles.steerLabel}>{t('turnBlockSteerLabel')}</span>
+      <p style={styles.steerText}>{text}</p>
+      {part !== undefined && <OmittedNote part={part} t={t} />}
+    </div>
+  )
+})
+
 /**
  * Render a turn's blocks in order, automatically grouping >= 2 contiguous
  * thought/tool steps into a DSH `ChatGroupSeat`-aligned secondary process group
@@ -1599,6 +1643,8 @@ export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = fa
             )
           case 'compaction':
             return <Compaction key={key} summary={block.summary} status={block.status} error={block.error} t={t} />
+          case 'steer':
+            return <SteerRow key={key} text={block.text} part={keptPart(block.truncated)} t={t} />
         }
       })}
     </div>

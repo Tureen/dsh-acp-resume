@@ -651,6 +651,13 @@ export function apply(ctx: Context, config: LiveConfig): void {
         readiness,
         sessionId => sessionWorkingDirectoryById(ctx, sessionId),
         () => resolved.roles.get(),
+        undefined,
+        {
+          jobs: () => scope.get('jobs') as ChatJobsFace | undefined,
+          permissionResolverFor: owner => permissionResolverFor(
+            (ctx.get('agents') as { get(id: string): Agent | undefined } | undefined)?.get(owner),
+          ),
+        },
       )
       if (!checkedAtStartup) {
         checkedAtStartup = true

@@ -1172,7 +1172,11 @@ export class AcpSessionPool {
     if (chat === undefined || !chat.busy || chat.closing !== undefined) {
       throw new Error(`acp-resume: chat ${chatId} has no turn in flight, so there is nothing to steer; use send instead`)
     }
-    return chat.conn.steer(message)
+    const result = await chat.conn.steer(message)
+    if (result.queued && chat.timeline?.recordSteer(message) === true) {
+      chat.buffer?.touch()
+    }
+    return result
   }
 
   /**
