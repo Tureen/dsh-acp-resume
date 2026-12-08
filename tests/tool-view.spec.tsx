@@ -32,7 +32,7 @@ import * as client from '../src/client/index.ts'
 import { chatAddress } from '../src/client/chat-address.ts'
 import type { PanelRpc, PanelRpcResult } from '../src/client/chats-source.ts'
 import {
-  AcpToolView, PRESENCE_GRACE_MS, registerToolViews, toolViewCopy,
+  AcpToolView, ChatPresence, PRESENCE_GRACE_MS, PRESENCE_TTL_MS, registerToolViews, toolViewCopy,
   type ToolViewInjected, type ToolViewScope, type ToolViewTranslate,
 } from '../src/client/tool-view.tsx'
 
@@ -256,5 +256,126 @@ describe('dispatch cards (D63)', () => {
     card('acp_chat_send', sendResult({ chatId: 'chat-b', message: 'b' }, { chatId: 'chat-b' }))
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
     expect(calls.filter(method => method === 'acpResume/list')).toHaveLength(1)
+  })
+
+  it('keeps triedAt internal so failed reads neither replace the snapshot nor notify subscribers (D78)', async () => {
+    let now = 1_000_000
+    let ok = true
+    let listCalls = 0
+    const rpc: PanelRpc = {
+      call: async (): Promise<PanelRpcResult> => {
+        listCalls += 1
+        return ok
+          ? { ok: true, value: [{ chatId: 'chat-1', label: 'alpha' }] }
+          : { ok: false, error: { code: 'gateway/error', message: 'offline' } }
+      },
+    }
+    const presence = new ChatPresence(rpc, () => now)
+    const listener = vi.fn()
+    const unsub = presence.subscribe(listener)
+
+    presence.ensure()
+    await waitFor(() => { expect(presence.getSnapshot().chats?.get('chat-1')).toBe('alpha') })
+    const snapBeforeFail = presence.getSnapshot()
+    expect('triedAt' in snapBeforeFail).toBe(false)
+    expect(listener).toHaveBeenCalledTimes(1)
+
+    // Advance past 30s TTL; failed read throttles retries but keeps snapshot reference & notifies 0 listeners.
+    now += PRESENCE_TTL_MS + 1
+    ok = false
+    presence.ensure()
+    await waitFor(() => { expect(listCalls).toBe(2) })
+    await act(async () => { await Promise.resolve() })
+    expect(presence.getSnapshot()).toBe(snapBeforeFail)
+    expect(listener).toHaveBeenCalledTimes(1)
+
+    // Within TTL after failed read, ensure() does not spam RPC.
+    now += 1000
+    presence.ensure()
+    expect(listCalls).toBe(2)
+    unsub()
+  })
+
+  it('prevents 30s presence refreshes from re-rendering unaffected cards or re-running JSON.parse (D78)', async () => {
+    let now = 10_000_000
+    let chats: { chatId: string; label?: string }[] = Array.from({ length: 20 }, (_, i) => ({
+      chatId: `chat-${i}`,
+      label: `worker-${i}`,
+    }))
+    let listCalls = 0
+    const rpc: PanelRpc = {
+      call: async (): Promise<PanelRpcResult> => {
+        listCalls += 1
+        return { ok: true, value: chats }
+      },
+    }
+    const presence = new ChatPresence(rpc, () => now)
+    const injected: ToolViewInjected = { presence, openChat: () => {}, openPanel: () => {} }
+    const cardSpecs = Array.from({ length: 20 }, (_, i) =>
+      sendResult({ chatId: `chat-${i}`, message: `task ${i}` }, { chatId: `chat-${i}` }, now - PRESENCE_GRACE_MS - 10_000),
+    )
+
+    // Count actual AcpToolView renders via JSON.parse spy & DisclosureRow DOM commit count.
+    const parseSpy = vi.spyOn(JSON, 'parse')
+    const renderCounts = new Array<number>(20).fill(0)
+    let wfRenders = 0
+    const TrackedCard = ({ idx }: { idx: number }) => {
+      const props = { ...cardSpecs[idx]!, ...injected, t } as unknown as Parameters<typeof AcpToolView>[0]
+      return <AcpToolView {...props} />
+    }
+    const { Profiler } = await import('react')
+    render(
+      <div>
+        {cardSpecs.map((_, idx) => (
+          <Profiler key={idx} id={`card-${idx}`} onRender={() => { renderCounts[idx]! += 1 }}>
+            <TrackedCard idx={idx} />
+          </Profiler>
+        ))}
+        <Profiler id="wf" onRender={() => { wfRenders += 1 }}>
+          <AcpToolView
+            toolName="acp_workflow"
+            phase="result"
+            block={{ time: now, call: { argsRaw: JSON.stringify({ template: 'review', params: { p: '1' } }) }, isError: false, meta: { template: 'review' } }}
+            {...injected}
+            t={t}
+          />
+        </Profiler>
+      </div>,
+    )
+    await waitFor(() => { expect(listCalls).toBe(1) })
+    await act(async () => { await Promise.resolve() })
+
+    const rendersAfterInit = [...renderCounts]
+    expect(wfRenders).toBe(1)
+    parseSpy.mockClear()
+
+    // Advance 30s TTL and refresh with identical chats + an unrelated new chat: 0 existing cards re-render, 0 JSON.parse.
+    now += PRESENCE_TTL_MS + 1
+    chats = [...chats, { chatId: 'chat-unrelated', label: 'extra' }]
+    await act(async () => {
+      presence.ensure()
+      await new Promise(resolve => setTimeout(resolve, 10))
+    })
+    expect(listCalls).toBe(2)
+    expect(renderCounts).toEqual(rendersAfterInit)
+    expect(wfRenders).toBe(1)
+    expect(parseSpy).toHaveBeenCalledTimes(0)
+
+    // Advance 30s TTL again and rename ONLY chat-3 + delete ONLY chat-7: only cards 3 and 7 re-render, still 0 JSON.parse.
+    now += PRESENCE_TTL_MS + 1
+    chats = chats
+      .filter(c => c.chatId !== 'chat-7')
+      .map(c => (c.chatId === 'chat-3' ? { ...c, label: 'worker-3-renamed' } : c))
+    await act(async () => {
+      presence.ensure()
+      await new Promise(resolve => setTimeout(resolve, 10))
+    })
+    expect(listCalls).toBe(3)
+    for (let i = 0; i < 20; i++) {
+      expect(renderCounts[i]).toBe(rendersAfterInit[i]! + (i === 3 || i === 7 ? 1 : 0))
+    }
+    expect(wfRenders).toBe(1)
+    expect(parseSpy).toHaveBeenCalledTimes(0)
+    parseSpy.mockRestore()
   })
 })
