@@ -197,6 +197,13 @@ export type TurnBlock<C = TurnContentBlock> =
   | { readonly kind: 'content'; readonly source: 'agent' | 'thought'; readonly block: C }
   | ToolBlock<C>
   | { readonly kind: 'compaction'; readonly compactionId: string; readonly summary: string; readonly status?: string; readonly error?: string }
+  | {
+    /** A mid-turn steering instruction accepted while this turn was in flight (D85 / D18 2026-12-08 revision). */
+    readonly kind: 'steer'
+    readonly text: string
+    readonly at: number
+    readonly truncated?: TextTruncation
+  }
 
 /**
  * What a turn's memory or log bounds left out of its blocks (D75), for the
@@ -263,11 +270,14 @@ export const RAW_STRING_MAX = 4 * 1024
 export const RAW_VALUE_MAX_BYTES = 16 * 1024
 /** Characters (UTF-16 units) kept for an execution-time error note (e.g. compaction error, MCP error message). */
 export const ERROR_NOTE_MAX = 1024
+/** Characters (UTF-16 units) kept for one mid-turn steering block (D85). */
+export const STEER_TEXT_MAX = 8 * 1024
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] }
 type TextBlock = Mutable<Extract<TurnBlock, { kind: 'text' | 'thought' }>>
 type CompactionBlock = Mutable<Extract<TurnBlock, { kind: 'compaction' }>>
-type InternalBlock = TextBlock | Extract<TurnBlock, { kind: 'content' }> | Mutable<ToolBlock> | CompactionBlock
+type SteerBlock = Extract<TurnBlock, { kind: 'steer' }>
+type InternalBlock = TextBlock | Extract<TurnBlock, { kind: 'content' }> | Mutable<ToolBlock> | CompactionBlock | SteerBlock
 
 const PATCHABLE = ['title', 'toolKind', 'name', 'rawInput', 'rawOutput', 'content', 'locations'] as const
 
@@ -617,6 +627,21 @@ export class TurnTimeline {
       ...(this.plan === undefined ? {} : { plan: this.plan }),
       ...(this.usage === undefined ? {} : { usage: this.usage }),
     }
+  }
+
+  /**
+   * Record an accepted mid-turn steering instruction as a narrative block (D85 / D18 2026-12-08).
+   * Ends any open thought block and bounds text to {@link STEER_TEXT_MAX}.
+   */
+  recordSteer(text: string, at: number = this.clock()): boolean {
+    const trimmed = text.trim()
+    if (trimmed === '') return false
+    const cut = trimmed.length > STEER_TEXT_MAX
+    const kept = cut ? head(trimmed, STEER_TEXT_MAX) : trimmed
+    if (cut) this.lossy = true
+    this.endThought(at)
+    this.blocks.push({ kind: 'steer', text: kept, at, ...(cut ? { truncated: 'head' as const } : {}) })
+    return true
   }
 
   /**

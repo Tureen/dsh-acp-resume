@@ -3,8 +3,9 @@
  * holding what the side panel's detail page shows. One line per settled turn
  * (message, answer text, stop reason, timestamps, fresh-session flag) and one
  * per reconnect event (`session-lost`, `session-reset-after-errors`,
- * `reconnect-failed`). Steers are not
- * turns and are never logged. The log is a diagnostic mirror, not state: a
+ * `reconnect-failed`). Accepted mid-turn steers (both panel and tool paths) are
+ * logged inside their turn's `blocks` as `steer` narrative blocks (D18 2026-12-08
+ * revision, D85). The log is a diagnostic mirror, not state: a
  * write that fails is reported through `onWarn` and never throws, so it can
  * never change a turn's outcome; the registry stays the source of truth for
  * the chat itself. Text fields are capped per record, the file is trimmed to
@@ -167,6 +168,10 @@ export function logBlock(block: TurnBlock): LoggedBlock {
     case 'compaction':
       return block.error !== undefined && block.error.length > ERROR_NOTE_MAX
         ? { ...block, error: head(block.error, ERROR_NOTE_MAX) }
+        : block
+    case 'steer':
+      return block.text.length > MESSAGE_MAX_CHARS
+        ? { ...block, text: head(block.text, MESSAGE_MAX_CHARS), truncated: 'head' }
         : block
     default: return block
   }

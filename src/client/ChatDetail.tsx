@@ -12,7 +12,7 @@ import { formatDayHeader, formatTimeRange, formatTurnTime, formatTurnTimeTitle }
 import type { FollowTurn } from './live-source.ts'
 import type { FailureKind } from '../failure-class.ts'
 import type { LiveFrame } from '../live-buffer.ts'
-import { panelActionError } from './chats-source.ts'
+import { panelActionError, panelChatActionError } from './chats-source.ts'
 import { PanelFeatureGate } from './PanelFeatureGate.tsx'
 import { parseChatAddress } from './chat-address.ts'
 import { ChatStateDot, chatDotState, LiveElapsed, shortChatId } from './ChatsPanel.tsx'
@@ -172,6 +172,75 @@ const styles = {
 
   loadMoreWrap: { display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' },
   centered: { display: 'flex', flexDirection: 'column', gap: 8, padding: '32px 8px', textAlign: 'center', alignItems: 'center' },
+  // D85: fixed bottom dock outside the single vertical scrollport (D49 zero sticky, D79 semantic tokens).
+  composerDock: {
+    flex: 'none',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 6,
+    padding: '10px 16px 12px',
+    borderTop: '0.5px solid var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-alias-bg-base)',
+  },
+  composerErrorRow: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  composerBox: {
+    display: 'flex',
+    alignItems: 'flex-end',
+    gap: 8,
+    padding: '8px 8px 8px 12px',
+    borderRadius: 'var(--dsw-radius-panel, 14px)',
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-specific-input-major, var(--dsw-alias-bg-base))',
+    boxShadow: 'var(--dsw-elevation-soft)',
+  },
+  composerBoxDisabled: {
+    opacity: 0.72,
+  },
+  // Aligned 1:1 with DSH ui-conversation InputBar `.primary` (figma 34:10465): round info-fill circle + white upward arrow.
+  composerSubmit: {
+    display: 'grid',
+    placeItems: 'center',
+    flex: 'none',
+    width: 28,
+    height: 28,
+    padding: 0,
+    border: 'none',
+    borderRadius: 999,
+    background: 'var(--dsw-alias-button-info-fill, #3964FE)',
+    color: 'var(--dsw-alias-label-on-color, #ffffff)',
+    cursor: 'pointer',
+  },
+  composerSubmitDisabled: {
+    opacity: 0.4,
+    cursor: 'default',
+  },
+  composerInput: {
+    flex: 1,
+    minWidth: 0,
+    resize: 'none',
+    border: 'none',
+    outline: 'none',
+    background: 'transparent',
+    color: 'var(--dsw-alias-label-primary)',
+    font: 'inherit',
+    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+    lineHeight: '20px',
+    padding: 0,
+    maxHeight: 120,
+    overflowY: 'auto',
+  },
+  composerHint: {
+    margin: 0,
+    fontSize: 11,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
 } satisfies Record<string, CSSProperties>
 
 function failure(error: unknown): string {
@@ -275,7 +344,7 @@ function partitionTurnTimeline(blocks: readonly ViewBlock[]): readonly Narrative
   const segments: NarrativeSegment[] = []
   let current: { kind: 'process' | 'reply'; blocks: ViewBlock[] } | undefined
   for (const block of blocks) {
-    const kind: 'process' | 'reply' = block.kind === 'text' ? 'reply' : 'process'
+    const kind: 'process' | 'reply' = block.kind === 'text' || block.kind === 'steer' ? 'reply' : 'process'
     if (current !== undefined && current.kind === kind) {
       current.blocks.push(block)
     } else {
@@ -893,18 +962,158 @@ function EarlierHistory({ items, unloaded, footer, renderItem, open, toggle, now
   </section>
 }
 
+/** DSH InputBar upward send arrow (ui-conversation InputBar.tsx). */
+const COMPOSER_SEND_ARROW = (
+  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+    <path d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z" fill="currentColor" />
+  </svg>
+)
+
+type ComposerMode = 'send' | 'resume' | 'steer' | 'steer-unsupported'
+
+function DetailComposer({
+  chatId,
+  chat,
+  inFlight,
+  sendMessage,
+  steerTurn,
+  openSession,
+  onSubmitted,
+  t,
+}: {
+  readonly chatId: string
+  readonly chat: PanelChat
+  readonly inFlight: boolean
+  readonly sendMessage?: (chatId: string, message: string) => Promise<{ readonly jobId: string }>
+  readonly steerTurn?: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
+  readonly openSession?: (sessionId: string) => void
+  readonly onSubmitted: () => void
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [draft, setDraft] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState<{ readonly message: string; readonly showOpenOwner?: true } | undefined>(undefined)
+  const submittingRef = useRef(false)
+
+  const mode: ComposerMode = inFlight
+    ? (chat.steer === 'unsupported' || steerTurn === undefined ? 'steer-unsupported' : 'steer')
+    : (chat.active ? 'send' : 'resume')
+  const actionAvailable = mode === 'steer' ? steerTurn !== undefined : (mode === 'send' || mode === 'resume') ? sendMessage !== undefined : false
+  const inputDisabled = submitting || mode === 'steer-unsupported' || !actionAvailable
+  const canSubmit = !inputDisabled && draft.trim() !== ''
+
+  const submit = useCallback(async () => {
+    if (submittingRef.current || inputDisabled) return
+    const text = draft.trim()
+    if (text === '') return
+    submittingRef.current = true
+    setSubmitting(true)
+    setError(undefined)
+    try {
+      if (mode === 'steer') {
+        if (steerTurn === undefined) return
+        await steerTurn(chatId, text)
+      } else {
+        if (sendMessage === undefined) return
+        await sendMessage(chatId, text)
+      }
+      setDraft('')
+      onSubmitted()
+    } catch (err: unknown) {
+      setError(panelChatActionError(err, t))
+    } finally {
+      submittingRef.current = false
+      setSubmitting(false)
+    }
+  }, [chatId, draft, inputDisabled, mode, onSubmitted, sendMessage, steerTurn, t])
+
+  const placeholder = mode === 'steer' || mode === 'steer-unsupported'
+    ? t('composerPlaceholderSteer')
+    : mode === 'resume'
+      ? t('composerPlaceholderReleased')
+      : t('composerPlaceholderIdle')
+
+  return (
+    <div
+      style={styles.composerDock}
+      data-detail-composer=""
+      data-composer-mode={mode}
+      data-submitting={submitting ? '' : undefined}
+    >
+      {error !== undefined ? (
+        <div style={styles.composerErrorRow} role="alert" data-composer-error="">
+          <p style={styles.error}>{error.message}</p>
+          {error.showOpenOwner === true && openSession !== undefined && chat.ownerSessionId !== undefined ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              style={{ height: 22, padding: '0 4px', fontSize: 12, border: 'none', boxShadow: 'none', color: 'var(--dsw-alias-link, var(--dsw-alias-label-secondary))' }}
+              data-composer-open-owner=""
+              onClick={() => { openSession(chat.ownerSessionId!) }}
+            >
+              {t('monitorBackToSession')}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      <div style={{ ...styles.composerBox, ...(inputDisabled ? styles.composerBoxDisabled : {}) }}>
+        <textarea
+          style={styles.composerInput}
+          data-composer-input=""
+          aria-label={t('composerLabel')}
+          rows={2}
+          value={draft}
+          disabled={inputDisabled}
+          placeholder={placeholder}
+          onChange={event => {
+            setDraft(event.target.value)
+            if (error !== undefined) setError(undefined)
+          }}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              void submit()
+            }
+          }}
+        />
+        <button
+          type="button"
+          style={{ ...styles.composerSubmit, ...(!canSubmit ? styles.composerSubmitDisabled : {}) }}
+          data-composer-submit=""
+          aria-label={mode === 'steer' || mode === 'steer-unsupported' ? t('composerSteer') : t('composerSend')}
+          title={mode === 'steer' || mode === 'steer-unsupported' ? t('composerSteer') : t('composerSend')}
+          disabled={!canSubmit}
+          onClick={() => { void submit() }}
+        >
+          {COMPOSER_SEND_ARROW}
+        </button>
+      </div>
+      {mode === 'steer-unsupported' ? (
+        <p style={styles.composerHint} data-composer-unsupported="">{t('composerSteerUnsupported')}</p>
+      ) : (
+        <p style={styles.composerHint}>{t(mode === 'steer' ? 'composerHintSteer' : 'composerHintSend')}</p>
+      )}
+    </div>
+  )
+}
+
 export interface ChatDetailBodyProps {
   readonly tabSignal?: AbortSignal
   readonly tabVisible: boolean
   readonly follow?: FollowTurn
   readonly chatId: string
   readonly source: DetailSource
-  /** Omit all write controls (`StopTurnButton`, `ActionsMenu`, confirmation modal) for read-only hosts like `main` (D44/D65). */
+  /** Omit all write controls (`StopTurnButton`, `ActionsMenu`, confirmation modal, composer) for read-only hosts like `main` (D44/D65/D85). */
   readonly readOnly?: boolean
   /** Optional header action rendered beside the title (e.g. "Back to session" in `MainMonitor`). */
   readonly headerAction?: ReactNode
   /** Per-chat model/effort selector actions (1.3.0: moved from list cards into detail header). */
   readonly settings?: ChatSettingsActions
+  /** The right-sidebar seat's DSH session id (D44/D85); composer mounts only when equal to `chat.ownerSessionId`. */
+  readonly currentSessionId?: string
+  readonly sendMessage?: (chatId: string, message: string) => Promise<{ readonly jobId: string }>
+  readonly steerTurn?: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
+  readonly openSession?: (sessionId: string) => void
   readonly close?: (chatId: string) => Promise<void>
   readonly purge?: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
   readonly closeTab?: () => void
@@ -912,11 +1121,13 @@ export interface ChatDetailBodyProps {
 }
 
 /**
- * Shared chat detail body (D18/D58/D65): used by the right-sidebar detail tab
- * (with write actions) and the `main` full-width monitor (`readOnly: true`,
- * zero write controls).
+ * Shared chat detail body (D18/D58/D65/D85): used by the right-sidebar detail tab
+ * (with write actions and direct composer when `seat === ownerSessionId`) and the
+ * `main` full-width monitor (`readOnly: true`, zero write controls).
  */
-export function ChatDetailBody({ chatId, source, readOnly = false, headerAction, settings, close, purge, closeTab, follow, tabSignal, tabVisible, t }: ChatDetailBodyProps): ReactNode {
+export function ChatDetailBody({
+  chatId, source, readOnly = false, headerAction, settings, currentSessionId, sendMessage, steerTurn, openSession, close, purge, closeTab, follow, tabSignal, tabVisible, t,
+}: ChatDetailBodyProps): ReactNode {
   const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot)
   const scrollRef = useRef<HTMLDivElement>(null)
   // One open history turn at a time inside EarlierHistory.
@@ -1160,6 +1371,19 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
           </Pill>
         )}
       </div>
+      {!readOnly && chat !== undefined && currentSessionId !== undefined && chat.ownerSessionId === currentSessionId
+        && (sendMessage !== undefined || steerTurn !== undefined) ? (
+        <DetailComposer
+          chatId={chatId}
+          chat={chat}
+          inFlight={inFlightSince !== undefined}
+          sendMessage={sendMessage}
+          steerTurn={steerTurn}
+          openSession={openSession}
+          onSubmitted={() => { void source.refresh() }}
+          t={t}
+        />
+      ) : null}
       {!readOnly && close !== undefined && purge !== undefined && (
         <Modal open={confirming !== undefined} onClose={() => { setConfirming(undefined) }} closeLabel={t('dismiss')}
           title={t(confirming === 'release' ? 'stopTurnConfirmTitle' : confirming === 'delete-remote' ? 'remoteDeleteTitle' : 'confirmTitle', { chatId: short, backend: chat?.backendDisplay ?? chat?.backend ?? '' })}
@@ -1186,7 +1410,7 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
  * @param props - the data-source factory, commands, the tab-info hook, and copy.
  * @returns the detail body.
  */
-export function ChatDetail({ useTabInfo, features, sourceFor, settings, close, purge, followTurn, t }: ChatDetailProps): ReactNode {
+export function ChatDetail({ useTabInfo, features, sourceFor, settings, currentSessionId, sendMessage, steerTurn, openSession, close, purge, followTurn, t }: ChatDetailProps): ReactNode {
   const { tab } = useTabInfo()
   const chatId = parseChatAddress(tab.contentId)
   if (chatId === undefined) {
@@ -1194,7 +1418,8 @@ export function ChatDetail({ useTabInfo, features, sourceFor, settings, close, p
   }
   const tabVisible = tab.visible !== false
   return <PanelFeatureGate source={features} t={t}>{() =>
-    <ChatDetailBody key={chatId} chatId={chatId} source={sourceFor(chatId)} tabSignal={tab.signal} tabVisible={tabVisible} follow={tabVisible ? followTurn : undefined} settings={settings} close={close} purge={purge}
+    <ChatDetailBody key={chatId} chatId={chatId} source={sourceFor(chatId)} tabSignal={tab.signal} tabVisible={tabVisible} follow={tabVisible ? followTurn : undefined} settings={settings}
+      currentSessionId={currentSessionId} sendMessage={sendMessage} steerTurn={steerTurn} openSession={openSession} close={close} purge={purge}
       closeTab={() => { tab.actions.close() }} t={t} />
   }</PanelFeatureGate>
 }

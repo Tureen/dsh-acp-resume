@@ -245,7 +245,7 @@ kiro-cli 2.29(v2 引擎):`session/load {sessionId, cwd, mcpServers:[]}` 实测�
 - **日志文件**:`<registryPath 的父目录>/turns/<chatId>.jsonl`,只追加,一行一条 JSON。两类记录,共用每会话递增的 `seq`(从 1 起,裁剪后不复用):
   - `turn`:`startedAt`、`at`(结算时刻)、`message`、`output`(回答文本)、`stopReason`(completed / aborted / error / max-tokens / refusal / …)、`freshSession`、可选 `diagnostic`、可选 `failureKind?: 'quota'`(D50，2026-11-27 补充：老记录无此字段，读出为 `undefined`，不迁移)；每个 `completed` 之外的结局也记。
   - `event`:`session-lost`(`session/load` 被协议拒绝,新开远端会话顶替;随后同一次 send 还会记一条 `freshSession: true` 的 `turn`)、`session-reset-after-errors`(当前池实例同一 chat 连续 3 条 `error` 轮后，下一次 send 主动跳过 load、新开远端会话；它不是 `session-lost`，不表示 load 被拒绝)、`reconnect-failed`(send 在 prompt 发出前失败:load 的非协议类失败、进程起不来、已记录的 agent 指纹与当前配置不符;带上未发出的消息与错误文案)。拆卸引起的中止(`was released before the prompt started`)与池已销毁不记。
-- **不记的**:steer(不是轮)、send 在做任何事之前就被拒绝的情形(未知会话、在途、信号已中止)、启动(start)。
+- **不记的**:send 在做任何事之前就被拒绝的情形(未知会话、在途、信号已中止)、启动(start)。修订（2026-12-08，D85）：此前不记 steer；现改为面板 `acpResume/steer` 与工具 `acp_chat_steer` 两条路径的已受理插话统一记入本轮 `TurnTimeline` 的 `steer` 叙事块（`{ kind: 'steer', text, at }`），实时流立即可见、结算随 `blocks` 写入按轮日志（不进注册表，D6 不变），避免面板有痕、工具没痕的认知分叉。
 - **写入点**:`AcpSessionPool.send` 的轮结算处(紧跟注册表更新,因此 jobs 与同步两种 send 都覆盖,tools.ts 不改)与重连窗口/失败处。写之前复查注册表里该会话还在,与"结算前 purge 不得复活记录"同一条规则,所以 purge 之后不会留下孤儿日志。
 - **与 D6 / D17 的边界**:注册表字段与版本不变;单飞、取消条、空闲释放、释放时序全部不动。两种降级分别为协议级 load 拒绝与当前池实例连续 3 条 `error` 后的主动新会话；后者的计数只存内存、重启从 0 开始，`session-reset-after-errors` 与 `session-lost` 分别记录两种原因。日志写失败**只经 `onWarn` 告警,绝不改变轮的结果**(同 D6 "轮结果优先于拆卸失败");`purge` 在删注册表条目后删日志文件,删失败只告警;`close` 保留日志。
 - **容量**:单条上限——`message` 8192 字符、`output` 32768 字符(按码点截,不拆代理对,截断时记 `messageTruncated` / `outputTruncated`)、`diagnostic` 与 `error` 2000 字符;每会话保留最近 200 条,文件超过 400 条时用"临时文件 + 原子改名"裁回 200 条(条数在进程内计数,首次写入时读一次文件)。
@@ -1822,3 +1822,28 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 - **永久纪律(写入 `docs/LESSONS.md`)**:1.4.0 交付时从未在真实浏览器中点开工具卡截图核验,仅凭 jsdom 属性断言放行。此后凡改动交互展开态/浮层/样式排版,必须在真实浏览器(`ego-browser` 加载真实 DSH `ui-primitives` + `design-platform.css`,416px 侧栏宽)点开截图肉眼验收并量算横滚溢出与计算字体。
 
 验证:真实 Chromium(`ego-browser`,416px 侧栏宽度,实载 DSH `design-platform.css` + `scrollbar.css` + `ui-primitives`)四类展开工具卡(执行 grep+输出 / 通用 JSON+150px 滚动 / 失败报错置顶 / Diff)实机截图验收通过,四卡横滚溢出全为 `[]`、`.ioCard` 标签与正文计算字体完全一致(`12px/18px SF Mono`)。双组变异对照(① 去掉 `extraExecuteInput` 过滤 → `D84` ①② 必红;② 在 `ChatDetail` 加回 `3px solid` 左竖条 → `D84` ⑤ 必红)均确认有效;单次全量 `surface-d79.spec.tsx` + `panel-chrome.spec.tsx` + `client.spec.tsx` **270/270 全绿**(`client.spec.tsx` 258 → 263),另 `main-monitor.spec.tsx` + `perf-d77*.spec.tsx` 均绿,`tsc`/`tsdown` 构建通过。
+
+## D85 右侧栏直接对话与在途插话（2026-12-08，1.5.0）
+
+背景：右侧栏会话详情页此前仅支持查看历史、实时流与修改模型/强度，在途纠偏或结束后继续追问仍需切回主对话让主模型转达，不仅多一层延迟，还易在转述中失真。但若面板直发不走主会话的后台任务链，又会造成主模型对子代理最新状态的认知分叉。
+
+核心原则：**谁发不重要，子会话的 owner 是谁才重要**——从面板发、从工具发，完成通知统一回 owner，不设「是否通知主会话」开关。
+
+决策：
+1. **D44 写边界守恒**：右侧栏详情页（`ChatDetailBody`）仅在 `!readOnly && currentSessionId !== undefined && chat.ownerSessionId === currentSessionId` 时于底部固定停靠区挂载输入框（零 `sticky`，守 D49）；跨会话全宽监控台 `MainMonitor` 无 seat，继续严守只读 +「回所属对话 ↗」。
+2. **宿主新增 2 个写 Remote（`src/panel.ts`）**：
+   - `acpResume/send(chatId, message, sessionId)`：走 `ownedChat`（D44）与 `pool.assertSendable`（D6 单飞：在途拒绝），通过 `index.ts` 动态传入的 `jobs` / `agents` getter 调 `jobs.start({ kind: 'acp-chat', owner, label: '[面板] …', run })` 复用 `runTurnAsJob`（D17），支持空闲与已释放会话自动 `session/load` 重连。job 输出首行先行写入 `[用户从右侧栏直接发送] 指令：<200 字单行截断>\n`，使主会话被完成通知唤醒时知晓触发来源与指令内容。
+   - **冷会话诚实拒绝、绝不静默降级**：当 `jobs.start` 报 `JOB_OWNER_NOT_LIVE`（或 `JOB_CONTROLLER_UNAVAILABLE` / 无 `jobs` 服务）时，映射为固定安全错误码（`acp-resume/owner-not-live` / `acp-resume/job-unavailable` / `acp-resume/job-limit` / `acp-resume/chat-busy`，不回显原始错 D31）直接拒绝，前端行内提示「主会话不活跃，无法挂载后台任务；请回所属对话发送」并附「回所属对话 ↗」按钮，不静默退回无 job 直跑。
+   - `acpResume/steer(chatId, message, sessionId)`：走 `ownedChat`（D44），在途时直调 `pool.steer` 跳过主模型、沿用原在途 job 通知；后端不支持 steer 或无在途轮时映射为安全错误码（`acp-resume/steer-unsupported` / `acp-resume/no-in-flight`）。
+3. **steer 统一留痕（修订 D18）**：`TurnBlock` 新增 `{ kind: 'steer', text, at }` 叙事块，`TurnTimeline.recordSteer` 与 `pool.steer` 联动——**面板 steer 与工具 `acp_chat_steer` 两条路径统一记录**、实时帧立即可见、结算随 `blocks` 落盘 `turns/<chatId>.jsonl`（不改 `registry.json`，D6 不变）；`TurnBlocks` 将 `steer` 视为叙事断点，不被过程组折掉，行内标注「用户插话」。
+4. **输入框分态与旧宿主兼容**：`PanelChat` 补齐 `steer?: 'supported' | 'unsupported' | 'unknown'`（含 `snapshot-equal.ts`）；空闲（对话）、已释放（自动重连对话）、在途支持（插话）、在途不支持（禁用 + 提示）、提交中（锁定防双发）；旧宿主缺 `send`/`steer` 时沿用 D44 `HostReloadRequired` 提示重启 DSH。`src/run.ts` 不动。
+
+## D86 监控台顶栏设置链样式对齐与设置入口自动展开定位（2026-12-08，同进 1.5.0）
+
+背景：监控台顶栏「插件设置 ↗」与右栏「回所属对话 ↗」视觉偏硬（带框方块按钮）；更关键的是，DSH `pluginNavigation.openBundle(packageName)` 仅接受包名、不提供锚点参数，用户从监控台「插件设置 ↗」或右侧栏「前往插件设置 ↗」跳入插件详情页时落到顶部 README，而下方两段配置按 1.3.2 默认收起，难以一眼找到设置。
+
+决策：
+1. **顶栏动作统一扁平 ghost 文字链（`src/client/MainMonitor.tsx`）**：左列「插件设置 ↗」与右栏「回所属对话 ↗」统一改用无边框 `variant="ghost"` 轻文字链（`height: 24px`、`padding: 0 6px`、次级文字色、零边框/阴影），对齐 DSH 顶栏动作风格。
+2. **两个入口两种意图，一次消费不污染（`src/client/ProfileSettings.tsx`）**：
+   - 从左侧「插件」图标直接进入详情页：沿用 1.3.2，两段配置默认收起，首屏优先展示组件/版本/README。
+   - 从监控台「插件设置 ↗」或右侧栏「前往插件设置 ↗」点击进入：`openPluginBundleSettings` 调用 `openBundle('dsh-acp-resume')` 前写入一次性聚焦标记（内存旗标 + `sessionStorage['dsh-acp-resume/focus-settings']` + 同窗口 `CustomEvent/Event`），`BundleConfig` 挂载或收到事件时立即消费并清除，自动展开「ACP 会话配置」并 `scrollIntoView({ block: 'start', behavior: 'auto' })`（同步 + 一帧 rAF 兼容异步 README 撑高，无平滑动画守 D55/D56；旧宿主/无 `scrollIntoView` 或禁用 `sessionStorage` 时安全降级不报错）。
