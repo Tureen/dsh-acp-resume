@@ -88,7 +88,8 @@ const styles = {
     minHeight: 0,
     minWidth: 0,
     overflow: 'hidden',
-    background: 'var(--dsw-alias-bg-layer-1)',
+    // D79: align with DSH main chat / right sidebar `bg-base` in both light and dark themes.
+    background: 'var(--dsw-alias-bg-base)',
   },
   rail: {
     width: 264,
@@ -96,8 +97,8 @@ const styles = {
     display: 'flex',
     flexDirection: 'column',
     minHeight: 0,
-    borderRight: '1px solid var(--dsw-alias-border-l2)',
-    background: 'var(--dsw-alias-bg-layer-1)',
+    borderRight: '0.5px solid var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-alias-bg-base)',
   },
   railHeader: {
     flex: 'none',

@@ -251,7 +251,8 @@ const styles = {
     borderWidth: 1,
     borderStyle: 'solid',
     borderColor: 'var(--dsw-alias-border-l2)',
-    background: 'var(--dsw-alias-bg-layer-2, var(--dsw-alias-card-fill))',
+    // D79: subtle card-fill block over `bg-base` so the task brief floats cleanly in both light and dark themes.
+    background: 'var(--dsw-alias-card-fill)',
     minWidth: 0,
   },
   header: {

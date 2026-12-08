@@ -87,8 +87,8 @@ export const RAIL_COLORS: Readonly<Record<Exclude<RailState, 'none'>, string>> =
   warn: 'var(--dsw-alias-state-warn-primary)',
 }
 
-/** Shared card surface border token (`border-l2` gives contrast in both light and dark themes). */
-export const CARD_BORDER = '1px solid var(--dsw-alias-border-l2)'
+/** Shared card surface border token (`0.5px border-l2` aligns with DSH Deliverables/ChangedFiles on `bg-base`; D79). */
+export const CARD_BORDER = '0.5px solid var(--dsw-alias-border-l2)'
 /** Shared card fill token. */
 export const CARD_SURFACE = 'var(--dsw-alias-card-fill)'
 /** Shared card corner radius in pixels. */
