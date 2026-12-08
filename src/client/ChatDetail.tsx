@@ -193,13 +193,32 @@ const styles = {
     display: 'flex',
     alignItems: 'flex-end',
     gap: 8,
-    padding: '8px 10px',
-    borderRadius: 10,
+    padding: '8px 8px 8px 12px',
+    borderRadius: 'var(--dsw-radius-panel, 14px)',
     border: '0.5px solid var(--dsw-alias-border-l2)',
-    background: 'var(--dsw-alias-card-fill)',
+    background: 'var(--dsw-specific-input-major, var(--dsw-alias-bg-base))',
+    boxShadow: 'var(--dsw-elevation-soft)',
   },
   composerBoxDisabled: {
     opacity: 0.72,
+  },
+  // Aligned 1:1 with DSH ui-conversation InputBar `.primary` (figma 34:10465): round info-fill circle + white upward arrow.
+  composerSubmit: {
+    display: 'grid',
+    placeItems: 'center',
+    flex: 'none',
+    width: 28,
+    height: 28,
+    padding: 0,
+    border: 'none',
+    borderRadius: 999,
+    background: 'var(--dsw-alias-button-info-fill, #3964FE)',
+    color: 'var(--dsw-alias-label-on-color, #ffffff)',
+    cursor: 'pointer',
+  },
+  composerSubmitDisabled: {
+    opacity: 0.4,
+    cursor: 'default',
   },
   composerInput: {
     flex: 1,
@@ -943,6 +962,13 @@ function EarlierHistory({ items, unloaded, footer, renderItem, open, toggle, now
   </section>
 }
 
+/** DSH InputBar upward send arrow (ui-conversation InputBar.tsx). */
+const COMPOSER_SEND_ARROW = (
+  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+    <path d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z" fill="currentColor" />
+  </svg>
+)
+
 type ComposerMode = 'send' | 'resume' | 'steer' | 'steer-unsupported'
 
 function DetailComposer({
@@ -1050,15 +1076,17 @@ function DetailComposer({
             }
           }}
         />
-        <Button
-          size="sm"
-          variant="primary"
+        <button
+          type="button"
+          style={{ ...styles.composerSubmit, ...(!canSubmit ? styles.composerSubmitDisabled : {}) }}
           data-composer-submit=""
+          aria-label={mode === 'steer' || mode === 'steer-unsupported' ? t('composerSteer') : t('composerSend')}
+          title={mode === 'steer' || mode === 'steer-unsupported' ? t('composerSteer') : t('composerSend')}
           disabled={!canSubmit}
           onClick={() => { void submit() }}
         >
-          {mode === 'steer' || mode === 'steer-unsupported' ? t('composerSteer') : t('composerSend')}
-        </Button>
+          {COMPOSER_SEND_ARROW}
+        </button>
       </div>
       {mode === 'steer-unsupported' ? (
         <p style={styles.composerHint} data-composer-unsupported="">{t('composerSteerUnsupported')}</p>

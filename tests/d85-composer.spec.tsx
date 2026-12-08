@@ -194,7 +194,7 @@ describe('D85 right-sidebar composer & steer narrative blocks', () => {
       />,
     )
     expect(dock().getAttribute('data-composer-mode')).toBe('steer')
-    expect(submit().textContent).toBe(zh.composerSteer)
+    expect(submit().getAttribute('aria-label')).toBe(zh.composerSteer)
     fireEvent.change(input(), { target: { value: '顺手补个边界测试' } })
     await act(async () => { fireEvent.click(submit()) })
     expect(steerTurn).toHaveBeenCalledWith(runningChat.chatId, '顺手补个边界测试')
