@@ -105,7 +105,7 @@ const styles = {
   // D84: matches DSH ToolRow.module.css body inset (no outer borderLeft rail).
   toolBody: { display: 'flex', flexDirection: 'column', gap: 6, margin: '4px 0 4px 4px', minWidth: 0 },
   // D84: matches DSH ToolRow.module.css `.ioCard` / `.ioSection` / `.ioLabel` / `.ioText`:
-  // single 12px/18px code font across labels and values, 2-col gutter grid, 150px scroll panes (zero sticky, D49).
+  // single 12px/18px code font across labels and values, stacked label over full-width body (so `{` starts on its own line), 150px scroll panes (zero sticky, D49).
   ioCard: {
     display: 'flex',
     flexDirection: 'column',
@@ -117,11 +117,10 @@ const styles = {
     minWidth: 0,
   },
   ioSection: {
-    display: 'grid',
-    gridTemplateColumns: 'max-content minmax(0, 1fr)',
-    columnGap: 14,
-    alignItems: 'baseline',
-    padding: '12px 16px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 4,
+    padding: '10px 14px',
     maxHeight: 150,
     overflowY: 'auto',
     overscrollBehaviorY: 'auto',
@@ -129,7 +128,6 @@ const styles = {
   },
   ioLabel: {
     margin: 0,
-    alignSelf: 'start',
     color: 'var(--dsw-alias-label-caption)',
     userSelect: 'none',
   },
@@ -347,6 +345,12 @@ const SHELL_INPUT_KEYS = new Set([
   'command', 'cwd', 'workdir', 'working_directory', 'description', 'summary', 'timeout', 'timeoutMs', 'timeout_ms',
 ])
 const SHELL_EXIT_ONLY_KEYS = new Set(['exitCode', 'exit_code', 'durationMs', 'duration_ms'])
+const LEADING_OUTPUT_HEADING = /^(?:输出|Output)[：:][ \t]*(?:\r?\n|$)/
+
+/** Strip redundant leading `输出:` / `Output:` heading emitted by backends like kiro-cli for clean display parity with colon-less `输入` / `输出` labels. */
+function stripLeadingOutputHeading(text: string): string {
+  return text.replace(LEADING_OUTPUT_HEADING, '')
+}
 
 /** Extra non-shell keys from an execute call's `rawInput`, or `undefined` when all fields are already shown in the terminal card/header. */
 function extraExecuteInput(rawInput: unknown): unknown {
@@ -499,9 +503,10 @@ function OmittedNote({ part, t }: { readonly part: 'head' | 'tail' | undefined; 
 }
 
 /** One non-diff item of a tool call's output. */
-function ToolContentItem({ item, block, inFlight, t }: {
+function ToolContentItem({ item, block, cwd, inFlight, t }: {
   readonly item: Exclude<ToolContent<ViewContent>, { type: 'diff' }>
   readonly block: ViewTool
+  readonly cwd?: string
   /** The call is still running in a live turn; a settled view never shows a running terminal. */
   readonly inFlight: boolean
   readonly t: PanelTranslate
@@ -509,13 +514,26 @@ function ToolContentItem({ item, block, inFlight, t }: {
   const labels = usePrimitiveLabels(t)
   switch (item.type) {
     case 'content': return <ContentItem block={item.block} t={t} />
-    case 'terminal':
+    case 'terminal': {
       // ACP names a client-hosted terminal by id; this viewer hosts none, so only inline output can be shown.
       if (item.output === undefined) return <Placeholder kind="terminal">{t('turnRemoteTerminal', { id: item.terminalId })}</Placeholder>
+      const facts = terminalFacts(block, inFlight)
+      const effectiveCwd = cwd ?? facts.cwd
+      const displayOutput = shortenDisplayPath(stripLeadingOutputHeading(item.output), effectiveCwd)
       return (
-        <TerminalBlock className="acp-terminal-body" command={commandOf(block)} output={item.output} running={inFlight} {...terminalFacts(block, inFlight)}
-          runStateDot={false} maxLines={DEFAULT_TERMINAL_MAX_LINES} labels={labels.terminal} />
+        <TerminalBlock
+          className="acp-terminal-body"
+          command={shortenDisplayPath(commandOf(block), effectiveCwd)}
+          output={displayOutput}
+          copyText={item.output}
+          running={inFlight}
+          {...facts}
+          runStateDot={false}
+          maxLines={DEFAULT_TERMINAL_MAX_LINES}
+          labels={labels.terminal}
+        />
       )
+    }
   }
 }
 
@@ -831,9 +849,10 @@ export function toolDiffStats(block: ViewTool): { readonly added: number; readon
  *   JSON/text without `JsonTree`, error OUT above IN on failure), while rich content
  *   items (diffs, images, code resources, links, terminals) keep their official primitives.
  */
-const ToolBody = memo(function ToolBody({ block, command, showRawOutput, inFlight, t }: {
+const ToolBody = memo(function ToolBody({ block, command, cwd, showRawOutput, inFlight, t }: {
   readonly block: ViewTool
   readonly command: string
+  readonly cwd?: string
   readonly showRawOutput: boolean
   readonly inFlight: boolean
   readonly t: PanelTranslate
@@ -860,32 +879,50 @@ const ToolBody = memo(function ToolBody({ block, command, showRawOutput, inFligh
   const isFailed = block.status === 'failed'
   const isExecute = command !== ''
   const useUnifiedTerminal = isExecute && !hasExplicitTerminal
-  const execOutput = useMemo(
+  const facts = useMemo(() => terminalFacts(block, inFlight), [block, inFlight])
+  const effectiveCwd = cwd ?? facts.cwd
+  const rawExecOutput = useMemo(
     () => (useUnifiedTerminal ? extractExecuteOutput(block, textParts, showRawOutput) : undefined),
     [useUnifiedTerminal, block, textParts, showRawOutput],
   )
+  const displayExecOutput = useMemo(
+    () => (rawExecOutput !== undefined ? shortenDisplayPath(stripLeadingOutputHeading(rawExecOutput), effectiveCwd) : undefined),
+    [rawExecOutput, effectiveCwd],
+  )
+  const displayCommand = useMemo(
+    () => (useUnifiedTerminal ? shortenDisplayPath(command, effectiveCwd) : command),
+    [useUnifiedTerminal, command, effectiveCwd],
+  )
   const ioInputValue = isExecute ? extraExecuteInput(block.rawInput) : block.rawInput
-  const ioInputText = useMemo(
+  const ioInputRaw = useMemo(
     () => (ioInputValue !== undefined ? formatIoValue(ioInputValue) : undefined),
     [ioInputValue],
   )
-  const ioOutputText = useMemo(() => {
+  const ioInputDisplay = useMemo(
+    () => (ioInputRaw !== undefined ? shortenDisplayPath(ioInputRaw, effectiveCwd) : undefined),
+    [ioInputRaw, effectiveCwd],
+  )
+  const ioOutputRaw = useMemo(() => {
     if (useUnifiedTerminal) return undefined
     if (textParts.some(part => part !== '')) return formatIoValue(textParts.join('\n'))
     if (showRawOutput && block.rawOutput !== undefined) return formatIoValue(block.rawOutput)
     return undefined
   }, [useUnifiedTerminal, textParts, showRawOutput, block.rawOutput])
-  const hasIoCard = ioInputText !== undefined || ioOutputText !== undefined
-  const inputSection = ioInputText !== undefined ? (
+  const ioOutputDisplay = useMemo(
+    () => (ioOutputRaw !== undefined ? shortenDisplayPath(stripLeadingOutputHeading(ioOutputRaw), effectiveCwd) : undefined),
+    [ioOutputRaw, effectiveCwd],
+  )
+  const hasIoCard = ioInputDisplay !== undefined || ioOutputDisplay !== undefined
+  const inputSection = ioInputDisplay !== undefined ? (
     <section className="acp-io-section" style={styles.ioSection} data-tool-input="">
       <span style={styles.ioLabel}>{t('turnToolInput')}</span>
-      <span style={styles.ioText} data-tool-io-text="">{ioInputText}</span>
+      <span style={styles.ioText} data-tool-io-text="" title={ioInputDisplay !== ioInputRaw ? ioInputRaw : undefined}>{ioInputDisplay}</span>
     </section>
   ) : null
-  const outputSection = ioOutputText !== undefined ? (
+  const outputSection = ioOutputDisplay !== undefined ? (
     <section className="acp-io-section" style={styles.ioSection} data-tool-output="" data-error={isFailed || undefined}>
       <span style={styles.ioLabel}>{t('turnToolOutput')}</span>
-      <span style={isFailed ? styles.ioTextError : styles.ioText} data-tool-io-text="">{ioOutputText}</span>
+      <span style={isFailed ? styles.ioTextError : styles.ioText} data-tool-io-text="" title={ioOutputDisplay !== ioOutputRaw ? ioOutputRaw : undefined}>{ioOutputDisplay}</span>
     </section>
   ) : null
   return (
@@ -895,11 +932,12 @@ const ToolBody = memo(function ToolBody({ block, command, showRawOutput, inFligh
       {useUnifiedTerminal && (
         <TerminalBlock
           className="acp-terminal-body"
-          command={command}
-          output={execOutput}
+          command={displayCommand}
+          output={displayExecOutput}
+          copyText={rawExecOutput}
           running={inFlight}
-          background={block.elided === true && execOutput === undefined}
-          {...terminalFacts(block, inFlight)}
+          background={block.elided === true && rawExecOutput === undefined}
+          {...facts}
           runStateDot={false}
           maxLines={DEFAULT_TERMINAL_MAX_LINES}
           labels={primitives.terminal}
@@ -938,7 +976,7 @@ const ToolBody = memo(function ToolBody({ block, command, showRawOutput, inFligh
             <DiffBlock diffs={group.hunks} labels={primitives.diff} maxLines={DEFAULT_DIFF_MAX_LINES} />
           </div>
         )
-        : <div key={group.index} data-tool-content={group.item.type}><ToolContentItem item={group.item} block={block} inFlight={inFlight} t={t} /></div>)}
+        : <div key={group.index} data-tool-content={group.item.type}><ToolContentItem item={group.item} block={block} cwd={effectiveCwd} inFlight={inFlight} t={t} /></div>)}
     </div>
   )
 })
@@ -1042,7 +1080,7 @@ const ToolCard = memo(function ToolCard({ block, live, active, cwd, defaultOpen 
         onToggle={toggle}
         collapsedContent={collapsedContent}
       />
-      {shown && <ToolBody block={block} command={command} showRawOutput={showRawOutput} inFlight={inFlight} t={t} />}
+      {shown && <ToolBody block={block} command={command} cwd={cwd} showRawOutput={showRawOutput} inFlight={inFlight} t={t} />}
     </div>
   )
 })

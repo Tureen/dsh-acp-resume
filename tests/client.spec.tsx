@@ -74,8 +74,8 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({  Button: ({ children, 
   DEFAULT_TERMINAL_MAX_LINES: 16,
   DiffBlock: ({ diffs, maxLines }: { diffs: { path: string; oldText: string | null; newText: string }[]; maxLines?: number }) =>
     <div data-diff-block={diffs.map(d => d.path).join(',')} data-max-lines={maxLines}>{diffs.map(d => `${d.oldText ?? '∅'}→${d.newText}`).join('|')}</div>,
-  TerminalBlock: ({ command, output, running, background, runStateDot, maxLines, cwd, exitCode, className }: { command: string; output?: string; running?: boolean; background?: boolean; runStateDot?: boolean; maxLines?: number; cwd?: string; exitCode?: number | null; className?: string }) =>
-    <div data-terminal-block={command} className={className} data-running={String(running)} data-background={background ? 'true' : undefined} data-run-dot={String(runStateDot)} data-max-lines={maxLines} data-cwd={cwd} data-exit-code={exitCode === undefined ? undefined : String(exitCode)}>{output}</div>,
+  TerminalBlock: ({ command, output, copyText, running, background, runStateDot, maxLines, cwd, exitCode, className }: { command: string; output?: string; copyText?: string; running?: boolean; background?: boolean; runStateDot?: boolean; maxLines?: number; cwd?: string; exitCode?: number | null; className?: string }) =>
+    <div data-terminal-block={command} data-copy-text={copyText} className={className} data-running={String(running)} data-background={background ? 'true' : undefined} data-run-dot={String(runStateDot)} data-max-lines={maxLines} data-cwd={cwd} data-exit-code={exitCode === undefined ? undefined : String(exitCode)}>{output}</div>,
   ImageLightbox: ({ src, labels, onClose }: { src: string; labels: { dialog: string; close: string }; onClose: () => void }) =>
     <div role="dialog" aria-label={labels.dialog} data-lightbox={src}><button type="button" onClick={onClose}>{labels.close}</button></div>,
   CodeBlock: ({ code, lang }: { code: string; lang?: string }) => <pre data-code-block={lang ?? ''}>{code}</pre>,
@@ -6024,9 +6024,10 @@ describe('D80: PromptBrief single-level expand with bounded viewport', () => {
 })
 
 describe('D84: expanded tool card alignment with DSH ToolRow', () => {
-  it('① renders execute call with plain-text output as ONE unified TerminalBlock without bare CommandText, duplicate ioCard, JsonTree, or 14px Markdown prose', () => {
-    const cmd = 'grep -rl -i "kwork-sbx" /Users/Tulane/Developer/active-projects/kwork-infra-deploy'
-    const textOut = '输出:\n/Users/Tulane/Developer/active-projects/kwork-infra-deploy/envs/kwork-sbx/values.yaml'
+  it('① renders execute call as ONE unified TerminalBlock, strips redundant 输出: heading, shortens display paths while keeping raw copyText, and drops bare CommandText/ioCard/JsonTree/Markdown', () => {
+    const cwd = '/Users/Tulane/Developer/active-projects/kwork-infra-deploy'
+    const cmd = `grep -rl -i "kwork-sbx" ${cwd}/envs /Users/Tulane/notes`
+    const textOut = `输出:\n${cwd}/envs/kwork-sbx/values.yaml\n/Users/Tulane/notes/ref.md`
     const block: ViewBlock = {
       kind: 'tool',
       toolCallId: 'exec-grep',
@@ -6035,10 +6036,10 @@ describe('D84: expanded tool card alignment with DSH ToolRow', () => {
       title: 'Find files mentioning kwork-sbx',
       startedAt: 1_000,
       endedAt: 4_000,
-      rawInput: { command: cmd, cwd: '/Users/Tulane/Developer/active-projects/kwork-infra-deploy' },
+      rawInput: { command: cmd, cwd },
       content: [{ type: 'content', block: { type: 'text', text: textOut } }],
     }
-    const { container } = render(<TurnBlocks blocks={[block]} t={t} />)
+    const { container } = render(<TurnBlocks blocks={[block]} cwd={cwd} t={t} />)
     fireEvent.click(container.querySelector('[data-tool-id="exec-grep"] [data-disclosure-row]') as HTMLElement)
 
     const body = container.querySelector('[data-tool-body]') as HTMLElement
@@ -6047,9 +6048,10 @@ describe('D84: expanded tool card alignment with DSH ToolRow', () => {
     expect(terms).toHaveLength(1)
     const term = terms[0] as HTMLElement
     expect(term.className).toBe('acp-terminal-body')
-    expect(term.getAttribute('data-terminal-block')).toBe(cmd)
-    expect(term.getAttribute('data-cwd')).toBe('/Users/Tulane/Developer/active-projects/kwork-infra-deploy')
-    expect(term.textContent).toBe(textOut)
+    expect(term.getAttribute('data-terminal-block')).toBe('grep -rl -i "kwork-sbx" envs ~/notes')
+    expect(term.getAttribute('data-cwd')).toBe(cwd)
+    expect(term.textContent).toBe('envs/kwork-sbx/values.yaml\n~/notes/ref.md')
+    expect(term.getAttribute('data-copy-text')).toBe(textOut)
     expect(body.querySelector('[data-tool-command]')).toBeNull()
     expect(body.querySelector('[data-command-text]')).toBeNull()
     expect(body.querySelector('[data-tool-io-card]')).toBeNull()
@@ -6080,7 +6082,9 @@ describe('D84: expanded tool card alignment with DSH ToolRow', () => {
     expect(extraIn.textContent).not.toContain('pnpm build')
   })
 
-  it('③ renders non-execute tool IN/OUT in DSH 2-column gutter ioCard with pretty-printed JSON, unified monospace font, zero JsonTree, and zero sticky (D49)', () => {
+  it('③ renders non-execute tool IN/OUT stacked cleanly (colon-less label above full-width body), shortens JSON paths for display with raw hover title, zero JsonTree, and zero sticky (D49)', () => {
+    const cwd = '/Users/Tulane/Developer/active-projects/kwork-infra-deploy'
+    const rawInput = { path: `${cwd}/envs/a.yaml`, line: 10 }
     const block: ViewBlock = {
       kind: 'tool',
       toolCallId: 'mcp-read',
@@ -6089,10 +6093,10 @@ describe('D84: expanded tool card alignment with DSH ToolRow', () => {
       title: 'Read config',
       startedAt: 1_000,
       endedAt: 1_200,
-      rawInput: { path: 'a.yaml', line: 10 },
+      rawInput,
       content: [{ type: 'content', block: { type: 'text', text: '{"ok":true,"count":3}' } }],
     }
-    const { container } = render(<TurnBlocks blocks={[block]} t={t} />)
+    const { container } = render(<TurnBlocks blocks={[block]} cwd={cwd} t={t} />)
     fireEvent.click(container.querySelector('[data-tool-id="mcp-read"] [data-disclosure-row]') as HTMLElement)
 
     const card = container.querySelector('[data-tool-io-card]') as HTMLElement
@@ -6103,11 +6107,17 @@ describe('D84: expanded tool card alignment with DSH ToolRow', () => {
     const outPane = card.querySelector('[data-tool-output]') as HTMLElement
     expect(inPane.className).toBe('acp-io-section')
     expect(outPane.className).toBe('acp-io-section')
-    expect(inPane.style.display).toBe('grid')
-    expect(outPane.style.display).toBe('grid')
+    expect(inPane.style.display).toBe('flex')
+    expect(inPane.style.flexDirection).toBe('column')
+    expect(outPane.style.display).toBe('flex')
+    expect(outPane.style.flexDirection).toBe('column')
+    expect(inPane.firstElementChild?.textContent).toBe('输入')
+    expect(outPane.firstElementChild?.textContent).toBe('输出')
     expect(inPane.style.position).not.toBe('sticky')
     expect((inPane.firstElementChild as HTMLElement).style.position).not.toBe('sticky')
-    expect(inPane.querySelector('[data-tool-io-text]')?.textContent).toBe(JSON.stringify({ path: 'a.yaml', line: 10 }, null, 2))
+    const inText = inPane.querySelector('[data-tool-io-text]') as HTMLElement
+    expect(inText.textContent).toBe(JSON.stringify({ path: 'envs/a.yaml', line: 10 }, null, 2))
+    expect(inText.getAttribute('title')).toBe(JSON.stringify(rawInput, null, 2))
     expect(outPane.querySelector('[data-tool-io-text]')?.textContent).toBe(JSON.stringify({ ok: true, count: 3 }, null, 2))
   })
 
