@@ -986,7 +986,7 @@ describe('D58 structured turn events (onEvent)', () => {
       { kind: 'tool_call', seq: 2, toolCallId: 't1', status: 'in_progress', title: 'Screenshot', toolKind: 'read',
         content: [{ type: 'content', block: { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' } }] },
       { kind: 'tool_update', seq: 3, toolCallId: 't1', patch: { status: 'completed' } },
-      { kind: 'usage', seq: 4, used: 12, size: 100 },
+      { kind: 'usage', seq: 4, usage: { kind: 'tokens', used: 12, size: 100 } },
       { kind: 'text', seq: 5, text: '答复' },
     ])
     expect(order).toEqual(['event:thought', 'event:tool_call', 'event:tool_update', 'event:usage', 'event:text', 'text:答复'])
@@ -1026,6 +1026,38 @@ describe('D58 structured turn events (onEvent)', () => {
     } finally {
       consoleError.mockRestore()
     }
+  })
+  it('parses Kiro _meta.kiro context_usage over session_info_update and preserves out-of-turn summarizationThreshold (D87)', async () => {
+    const newSessionUpdate = {
+      sessionUpdate: 'session_info_update',
+      _meta: { kiro: { kind: 'context_usage', contextUsage: { usagePercentage: 0.9, summarizationThreshold: 80 }, usagePercentage: 0.9, summarizationThreshold: 80 } },
+    }
+    const inTurnUpdates = [
+      {
+        sessionUpdate: 'session_info_update',
+        _meta: { kiro: { kind: 'context_usage', contextUsage: { usagePercentage: 1.3926 }, usagePercentage: 1.3926 } },
+      },
+      {
+        sessionUpdate: 'session_info_update',
+        title: 'Kiro 会话',
+        _meta: { kiro: { kind: 'other_meta', usagePercentage: 99 } },
+      },
+    ]
+    expect(validateSessionUpdate({ method: 'session/update', params: { sessionId: 's', update: newSessionUpdate } })).toBeUndefined()
+    const { spec } = makeSpec({
+      MOCK_TEXT: 'ok',
+      MOCK_NEW_SESSION_RAW_UPDATE: JSON.stringify(newSessionUpdate),
+      MOCK_RAW_SESSION_UPDATE: JSON.stringify(inTurnUpdates),
+    })
+    const conn = await open(spec)
+    const events: unknown[] = []
+    await conn.prompt(ask('hi'), live(), undefined, undefined, event => { events.push(event) })
+    expect(events).toEqual([
+      { kind: 'usage', seq: 1, usage: { kind: 'percent', usedPercent: 1.3926, threshold: 80 } },
+      { kind: 'info', seq: 2, title: 'Kiro 会话' },
+      { kind: 'text', seq: 3, text: 'ok' },
+    ])
+    expect(conn.sessionTitle).toBe('Kiro 会话')
   })
 })
 

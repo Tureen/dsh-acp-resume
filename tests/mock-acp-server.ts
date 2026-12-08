@@ -351,6 +351,13 @@ function makeAgent() {
       const id = process.env.MOCK_SESSION_ID ?? randomUUID()
       sessions.set(id, { cwd: params.cwd, prompts: [] })
       saveTable(sessions)
+      if (process.env.MOCK_NEW_SESSION_RAW_UPDATE !== undefined) {
+        const parsed: unknown = JSON.parse(process.env.MOCK_NEW_SESSION_RAW_UPDATE)
+        const items: unknown[] = Array.isArray(parsed) ? parsed : [parsed]
+        for (const item of items) {
+          process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: id, update: item } })}\n`)
+        }
+      }
       return { sessionId: id, ...(process.env.MOCK_CONFIG_OPTIONS && { configOptions: JSON.parse(process.env.MOCK_CONFIG_OPTIONS) }) }
     },
     async loadSession(params: LoadSessionRequest, conn: AgentContext): Promise<LoadSessionResponse> {

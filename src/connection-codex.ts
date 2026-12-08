@@ -541,7 +541,7 @@ export function codexTurnEvent(notification: CodexNotification, seq: number, acc
       const used = finiteNum(last?.['totalTokens']) ?? finiteNum(total?.['totalTokens'])
       const size = finiteNum(usage['modelContextWindow'])
       if (used === undefined || size === undefined || size <= 0) return undefined
-      return { kind: 'usage', seq, used, size }
+      return { kind: 'usage', seq, usage: { kind: 'tokens', used, size } }
     }
     case 'thread/compacted': {
       const compactionId = acc?.compactionId ?? str(params['turnId']) ?? str(params['threadId']) ?? 'compaction'

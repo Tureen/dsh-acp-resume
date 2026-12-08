@@ -54,9 +54,13 @@ export function planVisible(plan: TurnPlan | undefined): plan is Exclude<TurnPla
   return plan.entries.length > 0
 }
 
-/** Whether {@link UsageBar} would draw anything (finite numbers and a positive window). */
+/** Whether {@link UsageBar} would draw anything (finite percentage, or finite token counts with positive window; D87). */
 export function usageVisible(usage: TurnUsage | undefined): usage is TurnUsage {
-  return usage !== undefined && Number.isFinite(usage.used) && Number.isFinite(usage.size) && usage.size > 0
+  if (usage === undefined) return false
+  if (usage.kind === 'percent') {
+    return Number.isFinite(usage.usedPercent) && usage.usedPercent >= 0
+  }
+  return Number.isFinite(usage.used) && usage.used >= 0 && Number.isFinite(usage.size) && usage.size > 0
 }
 
 /** Map a plan entry status to an official {@link StateDot} state. */
@@ -182,7 +186,7 @@ const styles = {
     color: 'var(--dsw-alias-label-tertiary)',
     wordBreak: 'break-all',
   },
-  // Aligned with DSH TurnUsagePanel (1.3.0): borderless transparent quiet tail row.
+  // Aligned with DSH ContextMeter (1.3.0 / D87): borderless transparent quiet tail row, 4px rounded bar filled by used%.
   usageRow: {
     display: 'inline-flex',
     alignItems: 'center',
@@ -197,30 +201,43 @@ const styles = {
     color: 'var(--dsw-alias-label-tertiary)',
     fontVariantNumeric: 'tabular-nums',
     whiteSpace: 'nowrap',
-    overflow: 'hidden',
-  },
-  usageLabel: {
-    fontWeight: 500,
-    color: 'var(--dsw-alias-label-tertiary)',
-    flex: 'none',
   },
   usageTrack: {
-    width: 40,
-    height: 3,
-    borderRadius: 2,
-    overflow: 'hidden',
-    background: 'var(--dsw-alias-border-l2)',
+    position: 'relative',
+    width: 56,
+    height: 4,
+    borderRadius: 999,
+    background: 'var(--dsw-alias-interactive-bg-hover)',
     flex: 'none',
   },
+  usageTrackClip: {
+    position: 'absolute',
+    inset: 0,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
   usageFillNormal: {
+    display: 'block',
     height: '100%',
+    borderRadius: 999,
     background: 'var(--dsw-alias-label-tertiary)',
   },
   usageFillWarn: {
+    display: 'block',
     height: '100%',
+    borderRadius: 999,
     background: 'var(--dsw-alias-state-warn-primary)',
   },
-  usageMeta: {
+  usageThreshold: {
+    position: 'absolute',
+    top: -1,
+    bottom: -1,
+    width: 1.5,
+    marginLeft: -0.75,
+    borderRadius: 1,
+    background: 'var(--dsw-alias-label-secondary)',
+  },
+  usageText: {
     color: 'var(--dsw-alias-label-tertiary)',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
@@ -420,47 +437,73 @@ export const PlanPanel = memo(function PlanPanel({ plan, defaultOpen = false, t 
   )
 })
 
+/** Format a 0–100 used percentage: clean integer at `0` or `>= 10%` (matching DSH `ContextMeter`), 1 decimal for `0 < p < 10` so early 1M-window turns stay legible. */
+function formatUsedPercent(raw: number): string {
+  const clamped = Math.min(100, Math.max(0, raw))
+  if (clamped === 0) return '0'
+  if (clamped < 10) {
+    const rounded = Math.round(clamped * 10) / 10
+    return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1)
+  }
+  return String(Math.round(clamped))
+}
+
 /**
- * Single-line context-window usage meter (`used / size` + remaining percentage).
- * Visually distinct from the D28 backend-quota text line: framed as a compact
- * context-window pill with a static fill bar and explicit context label.
+ * Single-line context-window usage meter aligned with DSH `ContextMeter` (D87):
+ * left-to-right 4px bar filled by used%, single used-percentage readout
+ * (`上下文已用 48%` / `48% of context used`), optional auto-compaction threshold
+ * tick (kiro `summarizationThreshold`), and raw token counts / threshold / cost
+ * in hover `title`. Supports both `tokens` (agy, codex, pre-D87 logs) and
+ * `percent` (kiro) records without fabricating token numbers.
  */
 export const UsageBar = memo(function UsageBar({ usage, t }: UsageBarProps): ReactNode {
   if (!usageVisible(usage)) return null
-  const used = Math.max(0, usage.used)
-  const size = usage.size
-  const usedPercent = Math.min(100, Math.max(0, Math.round((used / size) * 100)))
-  const remaining = usage.remaining !== undefined && Number.isFinite(usage.remaining)
-    ? Math.max(0, usage.remaining)
-    : Math.max(0, size - used)
-  const remainingPercent = Math.min(100, Math.max(0, Math.round((remaining / size) * 100)))
-  const highUsage = usedPercent >= 85
-  const tooltip = usage.cost === undefined
+  const isPercent = usage.kind === 'percent'
+  const rawPercent = isPercent
+    ? Math.min(100, Math.max(0, usage.usedPercent))
+    : Math.min(100, Math.max(0, (usage.used / usage.size) * 100))
+  const fillPercent = Math.round(rawPercent * 10) / 10
+  const percentLabel = formatUsedPercent(rawPercent)
+  const threshold = isPercent && usage.threshold !== undefined && Number.isFinite(usage.threshold) && usage.threshold > 0 && usage.threshold < 100
+    ? usage.threshold
+    : undefined
+  const warnAt = threshold ?? 85
+  const highUsage = rawPercent >= warnAt
+  const summary = t('turnUsageLabel', { percent: percentLabel })
+  const thresholdLabel = threshold === undefined ? undefined : t('turnUsageThreshold', { percent: formatUsedPercent(threshold) })
+  const countsLabel = isPercent ? undefined : `${formatRawCount(usage.used)} / ${formatRawCount(usage.size)}`
+  const costLabel = usage.cost === undefined
     ? undefined
     : t('turnUsageCost', { amount: usage.cost.amount, currency: usage.cost.currency })
+  const tooltip = [summary, countsLabel, thresholdLabel, costLabel].filter((part): part is string => part !== undefined).join(' · ')
 
   return (
     <div
       data-turn-usage=""
+      data-usage-kind={isPercent ? 'percent' : 'tokens'}
       data-usage-warn={highUsage ? '' : undefined}
       title={tooltip}
       style={styles.usageRow}
     >
-      <span style={styles.usageLabel}>{t('turnUsageLabel')}</span>
-      <span style={styles.usageTrack} aria-hidden="true">
-        <span
-          data-usage-fill=""
-          style={{
-            display: 'block',
-            width: `${usedPercent}%`,
-            ...(highUsage ? styles.usageFillWarn : styles.usageFillNormal),
-          }}
-        />
+      <span style={styles.usageTrack}>
+        <span style={styles.usageTrackClip} aria-hidden="true">
+          <span
+            data-usage-fill=""
+            style={{
+              width: `${fillPercent}%`,
+              ...(highUsage ? styles.usageFillWarn : styles.usageFillNormal),
+            }}
+          />
+        </span>
+        {threshold !== undefined && (
+          <span
+            data-usage-threshold={String(threshold)}
+            title={thresholdLabel}
+            style={{ ...styles.usageThreshold, left: `${threshold}%` }}
+          />
+        )}
       </span>
-      <span data-usage-counts="">{formatRawCount(used)} / {formatRawCount(size)}</span>
-      <span style={styles.usageMeta} data-usage-remaining="">
-        {t('turnUsageRemaining', { percent: remainingPercent })}
-      </span>
+      <span style={styles.usageText} data-usage-used="">{summary}</span>
     </div>
   )
 })

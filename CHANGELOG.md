@@ -4,6 +4,11 @@
 
 ## [1.5.1] - 2026-12-08
 
+### 加了
+- **三端统一上下文占用条并接入 Kiro 私有上下文指标（D87）**：
+  - **补齐 Kiro 上下文窗口展示**：对接 Kiro CLI 经 `session_info_update._meta.kiro`（`kind: "context_usage"`）上报的 `usagePercentage` 与 `summarizationThreshold`，在连接级保留开会话后下发的自动压缩阈值并在轮内合并输出，彻底解决 Kiro 此前 0% 上报上下文的问题。
+  - **展示层对齐 DSH `ContextMeter`**：三端（`agy`、`codex`、`kiro`）统一以 4px 从左到右填充进度条 + 单一已用百分比读数呈现（中文「`上下文已用 48%`」、英文「`48% of context used`」，`<10%` 保留 1 位小数以便 1M 窗口早期轮次可辨）；去掉原先反向的「剩 xx%」读数。`agy`/`codex` 悬停 `title` 保留原始 token 计数（及费用）；Kiro 在进度条 80% 位置绘制自动压缩阈值细刻度（悬停提示「到 80% 自动压缩」）并在达到阈值时提前切警告色。旧日志里无 `kind` 字段的用量记录继续无缝兼容显示。
+
 ### 修了
 - **插件设置页收起摘要与侧栏次阶信息行字阶/分隔符统一（D86 补完，对齐 D76）**：
   - 插件详情页「ACP 会话配置」与「Dispatcher 预设与提示词」两段收起态摘要改用 DSH 次阶字号（`--dsh-content-font-size-secondary`，13px / 24px 行高轴）与弱化三级色（`--dsw-alias-label-tertiary`），标题通过 `.acp-config-title` 保持次级色与中等字重（`label-secondary` / `500`）形成清晰两层层次；`·` 字符分隔符全部替换为与「仅此会话设置」（D76）共享的 DSH 2×2 圆形点（`MetaDot`，带 `data-shimmer-decoration`）。

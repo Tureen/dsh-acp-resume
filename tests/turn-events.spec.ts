@@ -83,11 +83,24 @@ describe('acpTurnEvent: every SDK 1.4.0 sessionUpdate', () => {
     expect(map({ sessionUpdate: 'plan_update', plan: { type: 'markdown', planId: 'p', content: '# 计划' } })).toEqual({ kind: 'plan', seq: 1, plan: { type: 'markdown', planId: 'p', content: '# 计划' } })
     expect(map({ sessionUpdate: 'plan_update', plan: { type: 'file', planId: 'p', uri: 'file:///plan.md' } })).toEqual({ kind: 'plan', seq: 1, plan: { type: 'file', planId: 'p', uri: 'file:///plan.md' } })
     expect(map({ sessionUpdate: 'plan_removed', planId: 'p' })).toEqual({ kind: 'plan', seq: 1, plan: { type: 'removed', planId: 'p' } })
-    expect(map({ sessionUpdate: 'usage_update', used: 10, size: 100, cost: null })).toEqual({ kind: 'usage', seq: 1, used: 10, size: 100 })
-    expect(map({ sessionUpdate: 'usage_update', used: 10, size: 100, cost: { amount: 0.5, currency: 'USD' } })).toEqual({ kind: 'usage', seq: 1, used: 10, size: 100, cost: { amount: 0.5, currency: 'USD' } })
+    expect(map({ sessionUpdate: 'usage_update', used: 10, size: 100, cost: null })).toEqual({ kind: 'usage', seq: 1, usage: { kind: 'tokens', used: 10, size: 100 } })
+    expect(map({ sessionUpdate: 'usage_update', used: 10, size: 100, cost: { amount: 0.5, currency: 'USD' } })).toEqual({ kind: 'usage', seq: 1, usage: { kind: 'tokens', used: 10, size: 100, cost: { amount: 0.5, currency: 'USD' } } })
     expect(map({ sessionUpdate: 'compaction_update', compactionId: 'c', status: 'failed', error: 'too long' })).toEqual({ kind: 'compaction', seq: 1, compactionId: 'c', status: 'failed', error: 'too long' })
     expect(map({ sessionUpdate: 'compaction_summary_chunk', compactionId: 'c', content: { type: 'text', text: '摘要' } })).toEqual({ kind: 'compaction', seq: 1, compactionId: 'c', text: '摘要' })
     expect(map({ sessionUpdate: 'session_info_update', title: '标题', updatedAt: null })).toEqual({ kind: 'info', seq: 1, title: '标题' })
+    // D87: Kiro private _meta.kiro context_usage maps to raw percent usage; other _meta.kiro stays info.
+    expect(map({
+      sessionUpdate: 'session_info_update',
+      _meta: { kiro: { kind: 'context_usage', contextUsage: { usagePercentage: 1.3926, summarizationThreshold: 80 } } },
+    })).toEqual({ kind: 'usage', seq: 1, usage: { kind: 'percent', usedPercent: 1.3926, threshold: 80 } })
+    expect(map({
+      sessionUpdate: 'session_info_update',
+      _meta: { kiro: { kind: 'context_usage', usagePercentage: 12.5 } },
+    })).toEqual({ kind: 'usage', seq: 1, usage: { kind: 'percent', usedPercent: 12.5 } })
+    expect(map({
+      sessionUpdate: 'session_info_update', title: '保留标题',
+      _meta: { kiro: { kind: 'other_event', usagePercentage: 50 } },
+    })).toEqual({ kind: 'info', seq: 1, title: '保留标题' })
     expect(map({ sessionUpdate: 'available_commands_update', availableCommands: [] })).toBeUndefined()
     expect(map({ sessionUpdate: 'current_mode_update', currentModeId: 'code' })).toBeUndefined()
     expect(map({ sessionUpdate: 'config_option_update', configOptions: [] })).toBeUndefined()
@@ -223,7 +236,7 @@ describe('TurnTimeline', () => {
     t.apply(ev({ kind: 'thought', text: 'b' }))
     now = 40
     for (const event of [
-      { kind: 'usage', used: 1, size: 2 }, { kind: 'plan', plan: { type: 'items', entries: [] } }, { kind: 'info', title: 't' },
+      { kind: 'usage', usage: { kind: 'tokens', used: 1, size: 2 } }, { kind: 'plan', plan: { type: 'items', entries: [] } }, { kind: 'info', title: 't' },
       { kind: 'user_text', text: 'echo' }, { kind: 'tool_update', toolCallId: 'r', patch: { status: 'completed' } }, { kind: 'text', text: '' },
     ]) t.apply(ev(event))
     now = 50
@@ -281,8 +294,8 @@ describe('TurnTimeline', () => {
     const t = new TurnTimeline()
     t.apply(ev({ kind: 'plan', plan: { type: 'items', entries: [{ content: 'a', status: 'pending' }] } }))
     t.apply(ev({ kind: 'plan', plan: { type: 'items', entries: [{ content: 'a', status: 'completed' }] } }))
-    t.apply(ev({ kind: 'usage', used: 1, size: 9 }))
-    t.apply(ev({ kind: 'usage', used: 5, size: 9 }))
+    t.apply(ev({ kind: 'usage', usage: { kind: 'tokens', used: 1, size: 9 } }))
+    t.apply(ev({ kind: 'usage', usage: { kind: 'tokens', used: 5, size: 9 } }))
     t.apply(ev({ kind: 'compaction', compactionId: 'c', status: 'in_progress' }))
     t.apply(ev({ kind: 'compaction', compactionId: 'c', text: '摘' }))
     t.apply(ev({ kind: 'compaction', compactionId: 'c', text: '要', status: 'completed' }))
@@ -290,7 +303,7 @@ describe('TurnTimeline', () => {
       blocks: [{ kind: 'compaction', compactionId: 'c', summary: '摘要', status: 'completed' }],
       truncated: false,
       plan: { type: 'items', entries: [{ content: 'a', status: 'completed' }] },
-      usage: { used: 5, size: 9 },
+      usage: { kind: 'tokens', used: 5, size: 9 },
     })
   })
 
@@ -474,10 +487,10 @@ describe('TurnTimeline', () => {
     expect(t.snapshot().plan).toEqual({ type: 'removed', planId: 'p1' })
   })
 
-  it('keeps only the latest raw usage without converting values, supports compaction replacement summary, and accepts info summary (D58 Step 4)', () => {
+  it('keeps only the latest raw usage without converting values, supports compaction replacement summary, and accepts info summary (D58 Step 4 / D87)', () => {
     const t = new TurnTimeline()
-    t.apply(ev({ kind: 'usage', used: 1000, size: 8000, included: 800, remaining: 7000 }))
-    t.apply(ev({ kind: 'usage', used: 2500, size: 8000, remaining: 5500, cost: { amount: 0.03, currency: 'USD' } }))
+    t.apply(ev({ kind: 'usage', usage: { kind: 'tokens', used: 1000, size: 8000, included: 800, remaining: 7000 } }))
+    t.apply(ev({ kind: 'usage', usage: { kind: 'tokens', used: 2500, size: 8000, remaining: 5500, cost: { amount: 0.03, currency: 'USD' } } }))
     // Compaction chunks stream then a final compaction_update summary replaces rather than doubles them.
     t.apply(ev({ kind: 'compaction', compactionId: 'c1', status: 'in_progress' }))
     t.apply(ev({ kind: 'compaction', compactionId: 'c1', text: '草稿' }))
@@ -487,8 +500,13 @@ describe('TurnTimeline', () => {
     expect(t.snapshot()).toEqual({
       blocks: [{ kind: 'compaction', compactionId: 'c1', summary: '完整压缩摘要', status: 'completed' }],
       truncated: false,
-      usage: { used: 2500, size: 8000, remaining: 5500, cost: { amount: 0.03, currency: 'USD' } },
+      usage: { kind: 'tokens', used: 2500, size: 8000, remaining: 5500, cost: { amount: 0.03, currency: 'USD' } },
     })
+    // D87: percent usage also keeps raw latest values without fabricating token counts.
+    const kiro = new TurnTimeline()
+    kiro.apply(ev({ kind: 'usage', usage: { kind: 'percent', usedPercent: 0.9, threshold: 80 } }))
+    kiro.apply(ev({ kind: 'usage', usage: { kind: 'percent', usedPercent: 1.3926, threshold: 80 } }))
+    expect(kiro.snapshot().usage).toEqual({ kind: 'percent', usedPercent: 1.3926, threshold: 80 })
     // Wire mapping for compaction_update with summary emits replacement `summary`.
     expect(map({
       sessionUpdate: 'compaction_update', compactionId: 'c2', status: 'completed',

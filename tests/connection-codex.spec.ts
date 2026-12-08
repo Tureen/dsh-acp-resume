@@ -655,7 +655,7 @@ describe('codexTurnEvent (D58 Step 5)', () => {
         last: { totalTokens: 24529, inputTokens: 24524, cachedInputTokens: 24320, outputTokens: 5, reasoningOutputTokens: 0 },
         modelContextWindow: 828400,
       },
-    }, 7)).toEqual({ kind: 'usage', seq: 7, used: 24529, size: 828400 })
+    }, 7)).toEqual({ kind: 'usage', seq: 7, usage: { kind: 'tokens', used: 24529, size: 828400 } })
     // Null context window cannot form a valid ACP size: skip silently.
     expect(map('thread/tokenUsage/updated', {
       tokenUsage: { last: { totalTokens: 100 }, total: { totalTokens: 100 }, modelContextWindow: null },
@@ -749,7 +749,7 @@ describe('codex structured turn events end-to-end (D58 Step 5)', () => {
         { content: 'Run echo', status: 'in_progress' },
       ],
     })
-    expect(snap.usage).toEqual({ used: 24529, size: 828400 })
+    expect(snap.usage).toEqual({ kind: 'tokens', used: 24529, size: 828400 })
     // turn/diff/updated is skipped (A1) and contextCompaction + thread/compacted fold into one block (A6).
     expect(snap.blocks.map(b => b.kind)).toEqual(['thought', 'tool', 'tool', 'compaction', 'text'])
     expect(snap.blocks[0]).toEqual({ kind: 'thought', text: 'Inspecting \n\nfiles.', startedAt: expect.any(Number), endedAt: expect.any(Number) })

@@ -143,36 +143,69 @@ describe('visibility predicates (D58 review #7)', () => {
     expect([undefined, { type: 'removed', planId: 'p' }, { type: 'items', entries: [] }, { type: 'markdown', planId: 'p', content: ' ' }, { type: 'file', planId: 'p', uri: '' }]
       .map(plan => planVisible(plan as never))).toEqual([false, false, false, false, false])
     expect(planVisible({ type: 'items', entries: [{ content: 'a' }] })).toBe(true)
-    expect([undefined, { used: 1, size: 0 }, { used: Number.NaN, size: 10 }, { used: 1, size: 10 }].map(usage => usageVisible(usage as never)))
-      .toEqual([false, false, false, true])
+    expect([
+      undefined,
+      { used: 1, size: 0 },
+      { used: Number.NaN, size: 10 },
+      { used: 1, size: 10 },
+      { kind: 'tokens', used: 1, size: 10 },
+      { kind: 'percent', usedPercent: -1 },
+      { kind: 'percent', usedPercent: Number.NaN },
+      { kind: 'percent', usedPercent: 0 },
+      { kind: 'percent', usedPercent: 1.4, threshold: 80 },
+    ].map(usage => usageVisible(usage as never)))
+      .toEqual([false, false, false, true, true, false, false, true, true])
   })
 })
 
-describe('UsageBar (D58 Step 4)', () => {
-  it('displays raw used/size counts, remaining percentage, warning threshold, and cost tooltip without converting units', () => {
+describe('UsageBar (D58 Step 4 / D87)', () => {
+  it('aligns with DSH ContextMeter used-percentage copy, warning tone, and raw counts + cost in title (tokens & legacy)', () => {
     const { container, rerender } = render(
-      <UsageBar usage={{ used: 12_000, size: 200_000, cost: { amount: 0.12, currency: 'USD' } }} t={tZh} />,
+      <UsageBar usage={{ kind: 'tokens', used: 12_000, size: 200_000, cost: { amount: 0.12, currency: 'USD' } }} t={tZh} />,
     )
     const root = container.querySelector('[data-turn-usage]') as HTMLElement
     expect(root).not.toBeNull()
     expect(root.hasAttribute('data-usage-warn')).toBe(false)
-    expect(root.getAttribute('title')).toBe('费用 0.12 USD')
-    expect(container.querySelector('[data-usage-counts]')?.textContent).toBe('12,000 / 200,000')
-    expect(container.querySelector('[data-usage-remaining]')?.textContent).toBe('剩 94%')
-    expect(root.textContent).toContain('上下文')
+    expect(container.querySelector('[data-usage-used]')?.textContent).toBe('上下文已用 6%')
+    expect(container.querySelector('[data-usage-threshold]')).toBeNull()
+    expect(root.getAttribute('title')).toBe('上下文已用 6% · 12,000 / 200,000 · 费用 0.12 USD')
 
-    // Explicit remaining overrides derived remaining; >=85% used triggers warning tone.
-    rerender(<UsageBar usage={{ used: 90_000, size: 100_000, remaining: 8_000 }} t={tEn} />)
+    // Legacy tokens record without `kind`, >=85% used triggers warning tone and English ContextMeter copy.
+    rerender(<UsageBar usage={{ used: 90_000, size: 100_000 }} t={tEn} />)
     const warnRoot = container.querySelector('[data-turn-usage]') as HTMLElement
     expect(warnRoot.hasAttribute('data-usage-warn')).toBe(true)
-    expect(container.querySelector('[data-usage-counts]')?.textContent).toBe('90,000 / 100,000')
-    expect(container.querySelector('[data-usage-remaining]')?.textContent).toBe('8% left')
+    expect(container.querySelector('[data-usage-used]')?.textContent).toBe('90% of context used')
+    expect(warnRoot.getAttribute('title')).toBe('90% of context used · 90,000 / 100,000')
+    expect(container.querySelector('[data-usage-threshold]')).toBeNull()
   })
 
-  it('renders nothing when usage is absent or size is non-positive', () => {
+  it('renders Kiro percent usage with one-decimal low values, threshold tick mark, and threshold-aware warning (D87)', () => {
+    const { container, rerender } = render(
+      <UsageBar usage={{ kind: 'percent', usedPercent: 1.3926, threshold: 80 }} t={tZh} />,
+    )
+    const root = container.querySelector('[data-turn-usage]') as HTMLElement
+    expect(root.hasAttribute('data-usage-warn')).toBe(false)
+    expect(container.querySelector('[data-usage-used]')?.textContent).toBe('上下文已用 1.4%')
+    expect(root.getAttribute('title')).toBe('上下文已用 1.4% · 到 80% 自动压缩')
+    const tick = container.querySelector('[data-usage-threshold="80"]') as HTMLElement
+    expect(tick).not.toBeNull()
+    expect(tick.style.left).toBe('80%')
+    expect(tick.getAttribute('title')).toBe('到 80% 自动压缩')
+
+    // Reaching threshold triggers warning tone even below 85%.
+    rerender(<UsageBar usage={{ kind: 'percent', usedPercent: 80, threshold: 80 }} t={tEn} />)
+    const warnRoot = container.querySelector('[data-turn-usage]') as HTMLElement
+    expect(warnRoot.hasAttribute('data-usage-warn')).toBe(true)
+    expect(container.querySelector('[data-usage-used]')?.textContent).toBe('80% of context used')
+    expect(container.querySelector('[data-usage-threshold="80"]')?.getAttribute('title')).toBe('Auto-compacts at 80%')
+  })
+
+  it('renders nothing when usage is absent, size is non-positive, or percent is invalid', () => {
     const { container, rerender } = render(<UsageBar usage={undefined} t={tZh} />)
     expect(container.innerHTML).toBe('')
     rerender(<UsageBar usage={{ used: 10, size: 0 }} t={tZh} />)
+    expect(container.innerHTML).toBe('')
+    rerender(<UsageBar usage={{ kind: 'percent', usedPercent: -5 }} t={tZh} />)
     expect(container.innerHTML).toBe('')
   })
 })

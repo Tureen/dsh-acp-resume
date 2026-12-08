@@ -1852,3 +1852,35 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
    - 在 `src/client/panel-chrome.tsx` 抽取共享原语 `MetaDot`（2×2 圆形点 + `data-shimmer-decoration`）、`SECONDARY_ROW_TEXT_STYLE`（`--dsh-content-font-size-secondary` / 24px 行高轴）与 `GHOST_LINK_STYLE`，`ChatSettings`、`ProfileSettings`、`ChatsPanel`、`MainMonitor` 统一复用、零复制。
    - `ProfileSettings` 挂载 `MarkdownCompactStyle` 并为两段标题挂 `titleClassName="acp-config-title"`（`label-secondary` + `font-weight: 500`），摘要项走次阶 13px + `label-tertiary` + `MetaDot`，`summarizeMain` / `summarizeDispatcher` 改回字符串数组。
    - 顺手清查侧栏 `ChatsPanel` 同类 `' · '` 与非次阶摘要：顶栏 `[data-count="states"]`、后端状态收起摘要、底部「已释放 (N)」展开行全部切换次阶 13px + `MetaDot`（`DisclosureRow` 保留 flex 零宽空格以维持无障碍可读名）；后端状态底栏「前往插件设置 ↗」复用 `GHOST_LINK_STYLE`。`TeamSection` 团队切换器走官方 `Menu` 纯字符串 `label` 不适用 JSX 圆点，保持不变。
+
+
+## D87 三端统一百分比上下文条与 Kiro `_meta.kiro` 接入（2026-12-08，1.5.1）
+
+### 事实查证（实抓线协议 + 真实轮日志统计）
+
+对本机 `~/.dsh/storages/acp-resume/turns/*.jsonl` 按 D58 上线时间点（`2026-12-07 11:20:55`）前后分段统计，并对三个真实 CLI 实抓 JSON-RPC 原始流：
+
+| 后端 | D58 后带 usage 轮数 | 线协议来源 | 关键事实 |
+|---|---|---|---|
+| `agy` (`1.5.20`) | 131 / 131 (100%) | 标准 ACP `usage_update` | `{ used, size }`（如 `{used: 11252, size: 1048576}`）；此前全量 17.6% 仅因 D58 前旧日志不含 `usage` |
+| `codex` (`0.170.0`) | 27 / 27 (100%) | Codex 私有 `thread/tokenUsage/updated` | `last.totalTokens` + `modelContextWindow`（如 `25530 / 828400`）；此前 3.5% 同因 D58 前旧日志 |
+| `kiro-cli` (`3.9.0` V3) | 0 / 83 (0%) | 私有 `session_info_update._meta.kiro` | **从不发标准 `usage_update`**；改为经 `session_info_update._meta.kiro`（`kind: "context_usage"`）发 `usagePercentage`（如 `0.9`、`1.3926`）与 `summarizationThreshold`（`80`），且 `summarizationThreshold` 在 `session/new` 后与 `session/prompt` 结束后下发、轮内帧往往省略 |
+
+### 决策
+
+1. **数据层保持 D58「只存原始协议值，绝不伪造 token 数」（`src/turn-events.ts`、`src/connection.ts`、`src/connection-codex.ts`）**：
+   - `TurnUsage` 扩为判别联合：
+     - `{ kind?: 'tokens', used, size, included?, remaining?, cost? }`（`kind` 可选以无缝兼容 D87 之前落盘的 158 条无 `kind` 旧记录；新产出统一写 `kind: 'tokens'`）。
+     - `{ kind: 'percent', usedPercent, threshold?, cost? }`（`usedPercent` 为 `0–100` 原始百分比，不做反向折算或假造 token 总量）。
+   - `TurnEvent` 的 `usage` 分支由扁平交叉类型改为 `{ kind: 'usage'; seq: number; usage: TurnUsage }`，避免两层 `kind` 键冲突，与 `{ kind: 'plan'; seq; plan }` 对称。
+   - `connection.ts` 新增 `kiroContextUsage` 解析 `session_info_update._meta.kiro`（仅认 `kind === 'context_usage'`，其余 `_meta.kiro` 继续按 `info` 处理，不误吞标题更新）；确认 `validateSessionUpdate` 与 ACP SDK `zod.gen.js` 均原样透传 `_meta`。连接实例在 `observeSessionInfo` 中记录会话级 `kiroCompactionThreshold`（同时在 `remoteSessionId === undefined || params.sessionId === remoteSessionId` 时捕获，消除 `session/new` 同包突发的时序竞态），轮内 `context_usage` 帧省略 `summarizationThreshold` 时自动附带该阈值。
+2. **展示层全面对齐 DSH rc.5 `ContextMeter`（`src/client/turn-status.tsx`、`src/client/locales.ts`）**：
+   - 核实 DSH 官方 `ui-conversation/src/client/skeleton/ContextMeter.tsx` 与 `locales.ts:70,469`：官方只展示**已用百分比**单数字（中文 `上下文已用 {percent}%` / 英文 `{percent}% of context used`），4px 圆角条从左到右按已用比例填充，无反向「剩 xx%」文案。
+   - `UsageBar` 三端统一改按已用百分比渲染：`0` 与 `>=10%` 取整（与 `ContextMeter` 一致），`0 < p < 10%` 保留 1 位小数（兼顾 1M 窗口早期轮次可辨性）；悬停 `title` 保留 `tokens` 模式的原始 `used / size` 计数及费用。
+   - 仅在携带合法 `threshold`（`0 < t < 100`，如 Kiro 的 `80`）时，在进度条对应百分比处绘制 1.5px 竖向刻度（`data-usage-threshold`，悬停提示「到 80% 自动压缩」/「Auto-compacts at 80%」），并在 `rawPercent >= threshold`（无阈值时仍沿用 `>= 85%`）切换警告色；Codex / agy 无阈值则不画刻度。零动画，守 D55/D56。
+
+### 验证
+
+- 真实 Chromium（`ego-browser`，416px 侧栏宽，实载 DSH `design-platform.css` + `ui-primitives`）完成 `agy` / `codex` / `kiro` 三端全状态截图肉眼验收（低占比 / 中占比 / 警告态 / 英文态 / 旧无 `kind` 记录 / Kiro 80% 阈值刻度）。
+- 变异对照：临时禁用 `connection.ts` 的 `kiroContextUsage`（直接返回 `undefined`），D87 Kiro `_meta` 集成测试必红（`kind: 'info'` 而非 `kind: 'usage'`）；恢复后转绿。
+- 受影响 9 个 spec 文件单次运行：`live-buffer.spec.ts` (5/5)、`turn-events.spec.ts` (27/27)、`turn-status.spec.tsx` (11/11)、`perf-d77-batch2.spec.tsx` (6/6)、`main-monitor.spec.tsx` (13/13)、`panel.spec.ts` (37/37)、`client.spec.tsx` (263/263)、`connection.spec.ts` (73/73) 一次性全绿；`connection-codex.spec.ts` 首轮 51/52（仅 1 处测试断言漏补 `kind: 'tokens'`），补齐后该单测定向验证通过。`tsc` + `tsdown` + `tsc client` 零错误。

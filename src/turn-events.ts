@@ -90,14 +90,25 @@ export type TurnPlan =
   | { readonly type: 'file'; readonly planId: string; readonly uri: string }
   | { readonly type: 'removed'; readonly planId: string }
 
-/** Context-window usage as last reported (raw protocol numbers, never converted). */
-export interface TurnUsage {
-  readonly used: number
-  readonly size: number
-  readonly included?: number
-  readonly remaining?: number
-  readonly cost?: { readonly amount: number; readonly currency: string }
-}
+/** Context-window usage as last reported (raw protocol numbers, never converted, D58/D87). */
+export type TurnUsage =
+  | {
+      /** Present on all records written from D87 onward; omitted on pre-D87 token-based records. */
+      readonly kind?: 'tokens'
+      readonly used: number
+      readonly size: number
+      readonly included?: number
+      readonly remaining?: number
+      readonly cost?: { readonly amount: number; readonly currency: string }
+    }
+  | {
+      readonly kind: 'percent'
+      /** Context occupancy percentage reported directly by the backend (`0–100`, not a 0–1 ratio). */
+      readonly usedPercent: number
+      /** Optional auto-compaction threshold percentage (`0–100`, e.g. kiro's `summarizationThreshold: 80`). */
+      readonly threshold?: number
+      readonly cost?: { readonly amount: number; readonly currency: string }
+    }
 
 /** Fields of a newly announced tool call. */
 export interface ToolCallFields {
@@ -125,7 +136,7 @@ export type TurnEvent =
   | ({ readonly kind: 'tool_call'; readonly seq: number } & ToolCallFields)
   | { readonly kind: 'tool_update'; readonly seq: number; readonly toolCallId: string; readonly patch: ToolPatch }
   | { readonly kind: 'plan'; readonly seq: number; readonly plan: TurnPlan }
-  | ({ readonly kind: 'usage'; readonly seq: number } & TurnUsage)
+  | { readonly kind: 'usage'; readonly seq: number; readonly usage: TurnUsage }
   | { readonly kind: 'compaction'; readonly seq: number; readonly compactionId: string; readonly summary?: string; readonly text?: string; readonly status?: string; readonly error?: string }
   | { readonly kind: 'info'; readonly seq: number; readonly title?: string; readonly summary?: string; readonly updatedAt?: string }
 
@@ -562,13 +573,23 @@ export class TurnTimeline {
       case 'tool_update': return this.patchTool(event.toolCallId, event.patch)
       case 'plan': return this.applyPlan(event.plan)
       case 'usage': {
-        const { used, size, included, remaining, cost } = event
-        this.usage = {
-          used,
-          size,
-          ...(included === undefined ? {} : { included }),
-          ...(remaining === undefined ? {} : { remaining }),
-          ...(cost === undefined ? {} : { cost: { ...cost } }),
+        const u = event.usage
+        if (u.kind === 'percent') {
+          this.usage = {
+            kind: 'percent',
+            usedPercent: u.usedPercent,
+            ...(u.threshold === undefined ? {} : { threshold: u.threshold }),
+            ...(u.cost === undefined ? {} : { cost: { ...u.cost } }),
+          }
+        } else {
+          this.usage = {
+            kind: 'tokens',
+            used: u.used,
+            size: u.size,
+            ...(u.included === undefined ? {} : { included: u.included }),
+            ...(u.remaining === undefined ? {} : { remaining: u.remaining }),
+            ...(u.cost === undefined ? {} : { cost: { ...u.cost } }),
+          }
         }
         return true
       }

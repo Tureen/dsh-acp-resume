@@ -3170,8 +3170,9 @@ describe('structured turn blocks (D58 Step 2)', () => {
     // Text and usage: usage below the box, also outside it.
     act(() => { push({ kind: 'snapshot', seq: 2, text: '答', truncated: false, blocks: [text('答')], plan, usage: { used: 24529, size: 828400 } }) })
     expect(box().querySelector('[data-block="text"]')).not.toBeNull()
-    const usageEl = container.querySelector('[data-live-usage] [data-usage-counts]') as HTMLElement
-    expect(usageEl.textContent).toContain('24,529')
+    const usageEl = container.querySelector('[data-live-usage] [data-usage-used]') as HTMLElement
+    expect(usageEl.textContent).toBe('上下文已用 3%')
+    expect(container.querySelector('[data-live-usage] [data-turn-usage]')?.getAttribute('title')).toContain('24,529')
     expect(box().contains(usageEl)).toBe(false)
     const position = (el: Element): number => [...container.querySelectorAll('*')].indexOf(el)
     expect(position(planEl)).toBeLessThan(position(box()))
@@ -3314,7 +3315,7 @@ describe('three-review fixes, rendering (D58 line B)', () => {
       plan: { type: 'items', entries: [{ content: '一步', status: 'completed' }] }, usage: { used: 10, size: 100 } }
     const { loadEntry, row } = await openTurn(entry, { hasMeta: true })
     await vi.waitFor(() => expect(loadEntry).toHaveBeenCalledWith(1))
-    await vi.waitFor(() => expect(row.querySelector('[data-usage-counts]')).not.toBeNull())
+    await vi.waitFor(() => expect(row.querySelector('[data-usage-used]')).not.toBeNull())
     fireEvent.click(row.querySelector('[data-turn-plan] [data-plan-toggle]') as HTMLElement)
     expect(row.querySelector('[data-turn-plan] [data-plan-entry]')?.textContent).toBe('一步')
     expect(row.querySelector('[data-full="output"]')?.textContent).toBe('纯文本答复')
