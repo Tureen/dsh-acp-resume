@@ -28,7 +28,7 @@
  * @module dsh-acp-resume/client/ChatsPanel
  */
 
-import { useCallback, useId, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useId, useMemo, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
 import {
   Button,
   DisclosureRow,
@@ -427,7 +427,7 @@ function BackendStatusRow({ backend, visibleChats, now, t }: {
 }
 
 /** Keep one status line visible via DisclosureRow; mount diagnostics only when expanded, with usage and an outbound settings link in the footer. */
-function BackendStatusSection({ source, view, visibleChats, usage, now, expanded, onToggle, openSettingsLink, t }: {
+function BackendStatusSection({ source, view, visibleChats, usage, now, expanded, onToggle, openSettingsLink, animationsOn, t }: {
   readonly visibleChats: readonly PanelChat[]
   readonly source: BackendStatusSourceFace
   readonly view: BackendStatusView
@@ -436,6 +436,8 @@ function BackendStatusSection({ source, view, visibleChats, usage, now, expanded
   readonly expanded: boolean
   readonly onToggle: () => void
   readonly openSettingsLink?: () => void
+  /** The panel tab is visible (D55/D77); false stills the header dot and turns off header shimmer. */
+  readonly animationsOn: boolean
   readonly t: PanelTranslate
 }): ReactNode {
   const { data, status } = view
@@ -483,18 +485,23 @@ function BackendStatusSection({ source, view, visibleChats, usage, now, expanded
       {t(checking ? 'backendChecking' : 'backendCheck')}
     </Button>
   )
+  const headerIcon = useMemo(() => (
+    <span data-dot={headerDot} {...(!animationsOn ? { 'data-dot-still': '' } : {})} style={styles.dot}>
+      <StateDot state={headerDot} />
+    </span>
+  ), [headerDot, animationsOn])
   return (
     <section aria-label={t('backendStatusHeading')} data-section="backend">
       <PanelCard style={styles.backendSection}>
         <div style={styles.backendHeaderWrap}>
           <DisclosureRow
-            icon={<StateDot state={headerDot} />}
+            icon={headerIcon}
             title={t('backendStatusHeading')}
             open={expanded}
             expandable
             expandOnRowClick
             keepContentWhenOpen
-            running={startup || checking}
+            running={animationsOn && (startup || checking)}
             onToggle={onToggle}
             collapsedContent={<>{' '}<span style={{ ...styles.notice, ...styles.backendSummary }} title={summary}>{summary}</span></>}
             headerAccessory={recheckAccessory}
@@ -1088,7 +1095,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, openSettingsLi
   )
   const backendSection = backendStatus === undefined || backendView === undefined
     ? <UsageLines usage={snapshot.usage} now={now} t={t} />
-    : <BackendStatusSection source={backendStatus} view={backendView} visibleChats={visible} usage={snapshot.usage} now={now} expanded={backendExpanded} onToggle={toggleBackend} openSettingsLink={openSettingsLink} t={t} />
+    : <BackendStatusSection source={backendStatus} view={backendView} visibleChats={visible} usage={snapshot.usage} now={now} expanded={backendExpanded} onToggle={toggleBackend} openSettingsLink={openSettingsLink} animationsOn={tabVisible} t={t} />
   return (
     <section style={styles.root} aria-label={t('title')}>
       {/* Carries the offscreen pause rule (D55): without it the cards' marks do nothing unless a detail tab is mounted. */}

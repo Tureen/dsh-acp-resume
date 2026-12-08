@@ -1252,13 +1252,14 @@ function useStableLiveGroupTitle(desired: ProcessGroupTitle, active: boolean): P
  *   independent bottom-follow while in-flight, opens at top when closed, `overscroll-behavior-y: auto`, zero sticky D49).
  */
 const ProcessGroupRow = memo(function ProcessGroupRow({
-  members, closed, live, active, totalBlocks, cwd, initialOpenTools, onToolToggle, t,
+  members, closed, live, active, hasTail, cwd, initialOpenTools, onToolToggle, t,
 }: {
   readonly members: readonly KeyedProcessMember[]
   readonly closed: boolean
   readonly live: boolean
   readonly active: boolean
-  readonly totalBlocks: number
+  /** True only when no blocks follow this group in the timeline (D77: keeps closed groups memoized as later blocks arrive). */
+  readonly hasTail: boolean
   readonly cwd?: string
   readonly initialOpenTools?: ReadonlySet<string>
   readonly onToolToggle?: (toolCallId: string, open: boolean) => void
@@ -1364,8 +1365,8 @@ const ProcessGroupRow = memo(function ProcessGroupRow({
           onScroll={onBodyScroll}
         >
           <div ref={contentRef} style={styles.processGroupContent}>
-            {members.map(({ key, block, index }) => {
-              const tail = index === totalBlocks - 1
+            {members.map(({ key, block }, memberIndex) => {
+              const tail = hasTail && memberIndex === members.length - 1
               return block.kind === 'thought' ? (
                 <ThoughtView
                   key={key}
@@ -1441,7 +1442,7 @@ export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = fa
   const segments = useStableSegments(blocks, live)
   return (
     <div style={styles.root} data-turn-blocks="">
-      {segments.map((segment) => {
+      {segments.map((segment, segmentIndex) => {
         if (segment.kind === 'group') {
           return (
             <ProcessGroupRow
@@ -1450,7 +1451,7 @@ export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = fa
               closed={segment.closed}
               live={live}
               active={active}
-              totalBlocks={blocks.length}
+              hasTail={segmentIndex === segments.length - 1}
               cwd={cwd}
               initialOpenTools={initialOpenTools}
               onToolToggle={onToolToggle}

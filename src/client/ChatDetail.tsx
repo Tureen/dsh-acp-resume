@@ -648,7 +648,7 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
   return <section ref={sectionRef} style={focused ? styles.liveSectionFocused : styles.liveSection} data-live-section="" data-running="" data-detail-offscreen={!liveVisible ? '' : undefined} aria-label={t('liveOutput')}>
     <StatusRail state="running" style={{ ...styles.row, ...(focused ? { flex: '1 0 auto' } : {}), borderRadius: 10, borderTop: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-card-fill)' }}>
       <div style={styles.line}>
-        <ChatStateDot state="ongoing" />
+        <ChatStateDot state="ongoing" still={!liveVisible || settling} />
         {missing ? <span role="status">{t('liveMissing')}</span> : <TextShimmer active={liveVisible}>{t(settling ? 'liveSettling' : 'liveRunning')}</TextShimmer>}
         {!settling && <span style={{ marginLeft: 'auto' }} title={formatTurnTimeTitle(t, item, now)}><LiveElapsed startedAt={item.startedAt} now={now} t={t} /></span>}
       </div>
@@ -961,7 +961,7 @@ export function ChatDetailBody({ chatId, source, readOnly = false, headerAction,
       <header style={styles.headerBar} data-detail-offscreen={!tabVisible ? '' : undefined}>
         <div style={styles.header}>
           <div style={styles.identity}>
-            {chat === undefined ? null : <ChatStateDot state={chatDotState(chat, running !== undefined)} />}
+            {chat === undefined ? null : <ChatStateDot state={chatDotState(chat, running !== undefined)} still={!tabVisible} />}
             <h2 style={styles.heading} title={identityHint(t, chat, chatId)}>{chatName(chat, chatId)}</h2>
           </div>
           <div style={styles.headerActions}>
