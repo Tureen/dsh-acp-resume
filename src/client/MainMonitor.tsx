@@ -34,6 +34,7 @@ import {
   IconArchiveOutlineRegular,
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
+  META_DOT_COMPACT_STYLE,
   MarkdownCompactStyle,
   MetaDot,
   SECONDARY_INLINE_TEXT_STYLE,
@@ -387,6 +388,10 @@ const styles = {
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
+  rowInstance: {
+    fontWeight: 400,
+    color: 'var(--dsw-alias-label-secondary)',
+  },
   rowMeta: {
     display: 'flex',
     alignItems: 'center',
@@ -507,7 +512,15 @@ function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSe
           <div style={styles.rowTop}>
             {/* Static dot in the list column (D55/D56): only the active detail stream animates. */}
             <ChatStateDot state={chatDotState(chat)} still />
-            <span style={styles.rowName} data-monitor-name="">{monitorChatName(chat)}</span>
+            <span style={styles.rowName} data-monitor-name="">
+              {chat.role !== undefined && chat.role !== '' && chat.instance !== undefined && chat.instance !== '' ? (
+                <>
+                  {chat.role}
+                  <MetaDot style={META_DOT_COMPACT_STYLE} data-monitor-instance-sep="" />
+                  <span style={styles.rowInstance} data-monitor-instance={chat.instance}>{chat.instance}</span>
+                </>
+              ) : monitorChatName(chat)}
+            </span>
             {teamLabel !== undefined ? <Tag tone="neutral">{teamLabel}</Tag> : null}
           </div>
           <div style={styles.rowMeta}>

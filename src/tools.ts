@@ -30,7 +30,7 @@ import { freshSessionNotice, type AcpSessionPool, type PoolSendHooks, type PoolS
 import type { PermissionRequestResolver } from './permission-request.js'
 import { bindParams, runWorkflow, type WorkflowObserver, type WorkflowResult } from './workflow-engine.js'
 import { WorkflowRecorder, type RunStopReason } from './workflow-record.js'
-import { DEFAULT_TEAM_ID, describeTeamConfig, readTeamConfig, readWorkspaceTeams } from './team-config.js'
+import { DEFAULT_TEAM_ID, describeTeamConfig, normalizeInstanceName, readTeamConfig, readWorkspaceTeams } from './team-config.js'
 import type { UsageService } from './usage.js'
 import { describeBackendSnapshot, type BackendStatusService } from './backend-readiness.js'
 
@@ -212,20 +212,36 @@ export interface RoleSupport {
   readonly templates?: boolean
 }
 
-/** A tool call's target: a chat by id, or a role in the calling session's roster. */
-type Target = { readonly kind: 'chat'; readonly chatId: string } | { readonly kind: 'role'; readonly role: string; readonly context: RoleCallContext }
+/** A tool call's target: a chat by id, or a role (with optional parallel instance, D90) in the calling session's roster. */
+type Target =
+  | { readonly kind: 'chat'; readonly chatId: string }
+  | { readonly kind: 'role'; readonly role: string; readonly instance?: string; readonly context: RoleCallContext }
 
-/** Resolve `chatId` / `role` (exactly one) into a target; role needs a calling session. */
-function targetOf(args: { readonly chatId?: string | undefined; readonly role?: string | undefined }, agent: Agent | undefined, roles: RoleSupport | undefined): Target {
+/** Resolve `chatId` / `role` (exactly one) into a target; role needs a calling session, and `instance` applies only to role calls (D90). */
+function targetOf(
+  args: { readonly chatId?: string | undefined; readonly role?: string | undefined; readonly instance?: string | undefined },
+  agent: Agent | undefined,
+  roles: RoleSupport | undefined,
+): Target {
   const chatId = args.chatId === undefined || args.chatId === '' ? undefined : args.chatId
   const role = args.role === undefined || args.role === '' ? undefined : args.role
+  const rawInstance = args.instance === undefined || args.instance === '' ? undefined : args.instance
   if (chatId !== undefined && role !== undefined) throw new Error('pass either chatId or role, not both')
   if (role !== undefined) {
     if (roles === undefined) throw new Error('role is not available: the roles feature is off (Config roles: false); pass chatId instead')
     if (agent === undefined) throw new Error('role needs a calling DSH session (rosters are per session); pass chatId instead')
-    return { kind: 'role', role, context: { ownerSessionId: agent.id, workspaceDir: roles.workspaceDirFor(agent) } }
+    const instance = normalizeInstanceName(rawInstance)
+    return {
+      kind: 'role',
+      role,
+      ...(instance === undefined ? {} : { instance }),
+      context: { ownerSessionId: agent.id, workspaceDir: roles.workspaceDirFor(agent) },
+    }
   }
   if (chatId === undefined) throw new Error(roles === undefined ? 'chatId is required' : 'pass chatId or role')
+  if (rawInstance !== undefined) {
+    throw new Error('instance applies only to a role call (it names a parallel instance of a workspace role); pass role instead of chatId')
+  }
   return { kind: 'chat', chatId }
 }
 
@@ -277,7 +293,7 @@ function roleParameter(toolPrefix: string) {
   } as const
 }
 
-/** Send parameters; with roles, `chatId` becomes optional and `role` is added (exactly one of them per call). */
+/** Send parameters; with roles, `chatId` becomes optional and `role`, `instance`, `cwd` are added. */
 function sendParameters(toolPrefix: string, roles: RoleSupport | undefined) {
   const message = {
     type: 'string',
@@ -290,11 +306,16 @@ function sendParameters(toolPrefix: string, roles: RoleSupport | undefined) {
   return {
     chatId: { type: 'string', description: `The chatId returned by ${toolPrefix}start; omit when passing role.` },
     role: roleParameter(toolPrefix),
+    instance: {
+      type: 'string',
+      description: 'With role only: optional instance name (1-32 letters, digits, "_" or "-") to open or address a separate parallel instance of the same role '
+        + '(for example, one per project directory with cwd). Omit to use the role\'s default instance.',
+    },
     message,
     cwd: {
       type: 'string',
       description: 'With role only: absolute working directory for the role\'s chat when this send creates it, instead of the role\'s configured cwd. '
-        + `Once the role has a chat, the same path is accepted and a different path fails; release the role with ${toolPrefix}close first to move it. `
+        + `Once that role instance has a chat, the same path is accepted and a different path fails; pass instance to open a separate instance, or release with ${toolPrefix}close first to move it. `
         + `Not for chatId sends: a chat's working directory is fixed when it starts (pass cwd to ${toolPrefix}start instead).`,
     },
   } as const
@@ -307,11 +328,12 @@ function sendParameters(toolPrefix: string, roles: RoleSupport | undefined) {
 type SendParameters = {
   readonly chatId: { readonly type: 'string'; readonly description: string }
   readonly role: { readonly type: 'string'; readonly description: string }
+  readonly instance: { readonly type: 'string'; readonly description: string }
   readonly message: { readonly type: 'string'; readonly required: true; readonly description: string }
   readonly cwd: { readonly type: 'string'; readonly description: string }
 }
 
-/** Steer parameters; with roles, `chatId` becomes optional and `role` is added (exactly one of them per call). */
+/** Steer parameters; with roles, `chatId` becomes optional and `role` / `instance` are added. */
 function steerParameters(toolPrefix: string, roles: RoleSupport | undefined): SteerParameters {
   const message = { type: 'string', required: true, description: 'The instruction to add to the running turn.' } as const
   if (roles === undefined) {
@@ -320,6 +342,7 @@ function steerParameters(toolPrefix: string, roles: RoleSupport | undefined): St
   return {
     chatId: { type: 'string', description: `The chatId of a chat with a turn in flight (from ${toolPrefix}start); omit when passing role.` },
     role: { type: 'string', description: 'A workspace role of this session whose turn is in flight, instead of chatId.' + roleScope(toolPrefix) },
+    instance: { type: 'string', description: 'With role only: optional instance name when steering a named parallel instance of that role.' },
     message,
   }
 }
@@ -328,10 +351,11 @@ function steerParameters(toolPrefix: string, roles: RoleSupport | undefined): St
 type SteerParameters = {
   readonly chatId: { readonly type: 'string'; readonly description: string }
   readonly role: { readonly type: 'string'; readonly description: string }
+  readonly instance: { readonly type: 'string'; readonly description: string }
   readonly message: { readonly type: 'string'; readonly required: true; readonly description: string }
 }
 
-/** Stop parameters (D59); with roles, `chatId` becomes optional and `role` is added (exactly one of them per call). */
+/** Stop parameters (D59); with roles, `chatId` becomes optional and `role` / `instance` are added. */
 function stopParameters(toolPrefix: string, roles: RoleSupport | undefined): StopParameters {
   if (roles === undefined) {
     return { chatId: { type: 'string', required: true, description: `The chatId whose running turn to stop (from ${toolPrefix}start).` } } as unknown as StopParameters
@@ -339,6 +363,7 @@ function stopParameters(toolPrefix: string, roles: RoleSupport | undefined): Sto
   return {
     chatId: { type: 'string', description: `The chatId whose running turn to stop (from ${toolPrefix}start); omit when passing role.` },
     role: { type: 'string', description: 'A workspace role of this session whose running turn to stop, instead of chatId.' + roleScope(toolPrefix) },
+    instance: { type: 'string', description: 'With role only: optional instance name when stopping a named parallel instance of that role.' },
   }
 }
 
@@ -346,15 +371,17 @@ function stopParameters(toolPrefix: string, roles: RoleSupport | undefined): Sto
 type StopParameters = {
   readonly chatId: { readonly type: 'string'; readonly description: string }
   readonly role: { readonly type: 'string'; readonly description: string }
+  readonly instance: { readonly type: 'string'; readonly description: string }
 }
 
-/** Close parameters; with roles, `chatId` becomes optional and `role` is added (exactly one of them per call). */
+/** Close parameters; with roles, `chatId` becomes optional and `role` / `instance` are added. */
 function closeParameters(toolPrefix: string, roles: RoleSupport | undefined): CloseParameters {
   const purge = { type: 'boolean', description: 'Also delete the local chat record (default false: keep it for reconnect).' } as const
   if (roles === undefined) return { chatId: { type: 'string', required: true, description: 'The chatId to release.' }, purge } as unknown as CloseParameters
   return {
     chatId: { type: 'string', description: 'The chatId to release; omit when passing role.' },
     role: { type: 'string', description: 'A workspace role of this session to release and unbind, instead of chatId.' + roleScope(toolPrefix) },
+    instance: { type: 'string', description: 'With role only: optional instance name when releasing and unbinding a named parallel instance of that role.' },
     purge,
   }
 }
@@ -363,17 +390,20 @@ function closeParameters(toolPrefix: string, roles: RoleSupport | undefined): Cl
 type CloseParameters = {
   readonly chatId: { readonly type: 'string'; readonly description: string }
   readonly role: { readonly type: 'string'; readonly description: string }
+  readonly instance: { readonly type: 'string'; readonly description: string }
   readonly purge: { readonly type: 'boolean'; readonly description: string }
 }
 
 const ROLE_SEND_NOTE = ' Address a workspace role with role instead of chatId: the first reference sets up its chat, later ones reuse it.'
-  + ' To set that chat up in a specific workspace directory, pass cwd with the first reference.'
+  + ' To set that chat up in a specific workspace directory, pass cwd with the first reference; pass instance alongside role to open a separate parallel instance of the same role.'
 
-/** The dispatch card's data (D63), persisted with the tool result as `presentationMeta`; the model never sees it. */
+/** The dispatch card's data (D63 / D90), persisted with the tool result as `presentationMeta`; the model never sees it. */
 export interface DispatchCardMeta {
   /** The chat the message went to; absent only when the call named neither a chat nor a resolvable role. */
   readonly chatId?: string
   readonly role?: string
+  /** Optional parallel instance name of the role (D90). */
+  readonly instance?: string
   /** Display name of the role's team, set only outside the workspace's default team. */
   readonly team?: string
   /** The working directory a role send asked for (D64), as passed. */
@@ -410,17 +440,20 @@ const SEND_OUTPUT = {
       jobId: { type: 'string' },
       chatId: { type: 'string' },
       role: { type: 'string' },
+      instance: { type: 'string' },
       team: { type: 'string' },
     },
   },
   render: (_args: unknown, value: { text: string }) => [{ type: 'text' as const, text: value.text }],
-  presentationMeta: (args: unknown, value: { chatId?: string; role?: string; team?: string; jobId?: string }) => {
+  presentationMeta: (args: unknown, value: { chatId?: string; role?: string; instance?: string; team?: string; jobId?: string }) => {
     const chatId = value.chatId ?? stringArg(args, 'chatId')
     const role = value.role ?? stringArg(args, 'role')
+    const instance = role === undefined ? undefined : (value.instance ?? stringArg(args, 'instance'))
     const cwd = role === undefined ? undefined : stringArg(args, 'cwd')
     const meta: DispatchCardMeta = {
       ...(chatId === undefined ? {} : { chatId }),
       ...(role === undefined ? {} : { role }),
+      ...(instance === undefined ? {} : { instance }),
       ...(value.team === undefined ? {} : { team: value.team }),
       ...(cwd === undefined ? {} : { cwd }),
       ...(value.jobId === undefined ? {} : { jobId: value.jobId }),
@@ -451,9 +484,15 @@ function nonDefaultTeamName(context: RoleCallContext, teamId: string | undefined
   return team?.label ?? teamId
 }
 
-/** A role's name for job labels and cards: `[team] role` outside the default team (D63). */
-function roleDisplay(role: string, team: string | undefined): string {
-  return team === undefined ? role : `[${team}] ${role}`
+/** A role's name for job labels: `[team] role/instance` outside the default team or instance (D63 / D90). */
+function roleDisplay(role: string, team: string | undefined, instance?: string): string {
+  const base = instance === undefined ? role : `${role}/${instance}`
+  return team === undefined ? base : `[${team}] ${base}`
+}
+
+/** Human-readable role reference for tool receipts and error messages (D90). */
+function roleTargetLabel(role: string, instance?: string): string {
+  return instance === undefined ? `role ${role}` : `role ${role} (instance ${instance})`
 }
 
 /**
@@ -496,15 +535,20 @@ export function chatSendTool(
     return cwd
   }
   const preflight = (target: Target, cwd: string | undefined): void => {
-    if (target.kind === 'role') pool.assertRoleSendable(target.role, target.context, cwd)
+    if (target.kind === 'role') pool.assertRoleSendable(target.role, target.context, cwd, target.instance)
     else if (!pool.knows(target.chatId)) throw unknownChatError(toolPrefix, target.chatId)
   }
   const sendTo = (target: Target, message: string, signal: AbortSignal, hooks: PoolSendHooks, options: RoleSendOptions = {}): Promise<PoolSendResult> =>
-    target.kind === 'role' ? pool.sendByRole(target.role, message, target.context, signal, hooks, options) : pool.send(target.chatId, message, signal, hooks)
+    target.kind === 'role'
+      ? pool.sendByRole(target.role, message, target.context, signal, hooks, {
+          ...options,
+          ...(target.instance === undefined ? {} : { instance: target.instance }),
+        })
+      : pool.send(target.chatId, message, signal, hooks)
   /** Where a role send goes (team, and its chat unless the send sets it up), resolved as the send itself resolves it. */
   const routeOf = (target: Target): { readonly team?: string; readonly chatId?: string } => {
     if (target.kind !== 'role') return {}
-    const route = pool.roleRoute(target.role, target.context)
+    const route = pool.roleRoute(target.role, target.context, target.instance)
     const team = nonDefaultTeamName(target.context, route.teamId)
     return { ...(team === undefined ? {} : { team }), ...(route.chatId === undefined ? {} : { chatId: route.chatId }) }
   }
@@ -534,8 +578,16 @@ export function chatSendTool(
         const body = result.output.trim() === '' ? EMPTY_OUTPUT : result.output
         const fallback = 'fallbackNotice' in result && typeof result.fallbackNotice === 'string' ? `[${result.fallbackNotice}]\n` : ''
         const text = `${fallback}${result.freshSession ? `${resultFreshSessionNotice(result)}\n${body}` : body}`
-        // D63: a role send names the chat it reached, for the dispatch card.
-        return target.kind === 'chat' ? { text } : { text, chatId: result.chatId, role: target.role, ...(team === undefined ? {} : { team }) }
+        // D63 / D90: a role send names the chat (and optional instance) it reached, for the dispatch card.
+        return target.kind === 'chat'
+          ? { text }
+          : {
+              text,
+              chatId: result.chatId,
+              role: target.role,
+              ...(target.instance === undefined ? {} : { instance: target.instance }),
+              ...(team === undefined ? {} : { team }),
+            }
       },
     })
   }
@@ -570,7 +622,7 @@ export function chatSendTool(
       const controller = new AbortController()
       const jobId = jobs.start({
         kind: 'acp-chat',
-        label: jobLabel(target.kind === 'role' ? roleDisplay(target.role, team) : chatName(pool, target.chatId), message),
+        label: jobLabel(target.kind === 'role' ? roleDisplay(target.role, team, target.instance) : chatName(pool, target.chatId), message),
         toolCall: { callId: exec.callId, rootCallId: exec.rootCallId },
         ...(exec.agent === undefined ? {} : { owner: exec.agent.id }),
         // The starter runs synchronously inside start(), and pool.send (or
@@ -585,13 +637,20 @@ export function chatSendTool(
           cancel: (reason) => { controller.abort(new Error(reason ?? 'acp-resume: chat job killed')) },
         }),
       })
-      const what = target.kind === 'role' ? `role ${target.role}` : `chat ${target.chatId}`
+      const what = target.kind === 'role' ? roleTargetLabel(target.role, target.instance) : `chat ${target.chatId}`
       // The tool description carries the rest (ending the turn collects it, job_kill stops it); repeat only what this call decides.
       const text = `message sent to ${what}; the answer runs as background job ${jobId}. `
         + `You are woken in-session when it finishes. Do not send to this ${target.kind} again until then. ${BACKGROUND_RECEIPT_GUIDANCE}`
       if (target.kind === 'chat') return { text, jobId }
       const chatId = roleChat ?? newChatId
-      return { text, jobId, role: target.role, ...(chatId === undefined ? {} : { chatId }), ...(team === undefined ? {} : { team }) }
+      return {
+        text,
+        jobId,
+        role: target.role,
+        ...(target.instance === undefined ? {} : { instance: target.instance }),
+        ...(chatId === undefined ? {} : { chatId }),
+        ...(team === undefined ? {} : { team }),
+      }
     },
   })
 }
@@ -711,7 +770,8 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
         const binding = pool.bindingOf(chatId, ownerSessionId)
         if (binding === undefined) return undefined
         const effectiveActive = activeTeamId ?? DEFAULT_TEAM_ID
-        return binding.team === effectiveActive ? binding.role : `${binding.team}/${binding.role}`
+        const scoped = binding.team === effectiveActive ? binding.role : `${binding.team}/${binding.role}`
+        return binding.instance === undefined ? scoped : `${scoped} (instance ${binding.instance})`
       }
       const rows = chats.length === 0
         ? 'no persistent chats'
@@ -750,9 +810,9 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
       const target = targetOf(args, exec.agent, roles)
       if (target.kind === 'role') {
         const teamId = activeTeamIdFor(pool, target.context)
-        const chatId = await pool.releaseRole(target.role, target.context.ownerSessionId, args.purge === true, teamId)
+        const chatId = await pool.releaseRole(target.role, target.context.ownerSessionId, args.purge === true, teamId, target.instance)
         return {
-          text: `role ${target.role} released (chat ${chatId}${args.purge === true ? ', record deleted' : ''}) and unbound; `
+          text: `${roleTargetLabel(target.role, target.instance)} released (chat ${chatId}${args.purge === true ? ', record deleted' : ''}) and unbound; `
             + `its next reference sets up a new chat from the workspace blueprint`,
         }
       }
@@ -799,8 +859,11 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
       // A role steers its roster chat in the session's active team; a role without one has no turn to steer.
       const chatId = target.kind === 'chat'
         ? target.chatId
-        : pool.resolveRole(target.role, target.context.ownerSessionId, activeTeamIdFor(pool, target.context))
-      if (chatId === undefined) throw new Error(`role ${target.kind === 'role' ? target.role : ''} has no chat in this session, so it has no turn to steer; use ${toolPrefix}send`)
+        : pool.resolveRole(target.role, target.context.ownerSessionId, activeTeamIdFor(pool, target.context), target.instance)
+      if (chatId === undefined) {
+        const who = target.kind === 'role' ? roleTargetLabel(target.role, target.instance) : 'role '
+        throw new Error(`${who} has no chat in this session, so it has no turn to steer; use ${toolPrefix}send`)
+      }
       if (!pool.knows(chatId)) throw unknownChat(chatId)
       let result
       try {
@@ -849,9 +912,12 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
       const target = targetOf(args, exec.agent, roles)
       const chatId = target.kind === 'chat'
         ? target.chatId
-        : pool.resolveRole(target.role, target.context.ownerSessionId, activeTeamIdFor(pool, target.context))
+        : pool.resolveRole(target.role, target.context.ownerSessionId, activeTeamIdFor(pool, target.context), target.instance)
       // As steer: a role without a chat may still be setting one up, and that turn will run, so "nothing stopped" would mislead.
-      if (chatId === undefined) throw new Error(`role ${target.kind === 'role' ? target.role : ''} has no chat in this session, so it has no turn to stop`)
+      if (chatId === undefined) {
+        const who = target.kind === 'role' ? roleTargetLabel(target.role, target.instance) : 'role '
+        throw new Error(`${who} has no chat in this session, so it has no turn to stop`)
+      }
       if (!pool.knows(chatId)) throw unknownChat(chatId)
       const result = await pool.stopTurn(chatId)
       if (!result.stopped) return { text: `chat ${chatId} has no turn in flight; nothing was stopped`, stopped: false }

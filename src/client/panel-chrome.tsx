@@ -97,22 +97,7 @@ export const FONT_SIZE_MICRO = 'calc(var(--dsh-content-font-size-secondary, 13px
 /** Shared `DisclosureRow` title class giving two-tier contrast against `label-tertiary` collapsed summaries (D86 / D88). */
 export const DISCLOSURE_TITLE_CLASS = 'acp-config-title'
 
-/** Shared DSH 2×2 circular dot separator style (D76 / D86 / D88): aligns with ReasoningRow / ToolRow. */
-export const META_DOT_STYLE: CSSProperties = {
-  flex: 'none',
-  width: 2,
-  height: 2,
-  borderRadius: 1,
-  margin: '0 8px',
-  background: 'var(--dsw-alias-label-caption)',
-}
-
-/** Inline-block variant of {@link META_DOT_STYLE} for wrapping multi-line inline prose (help text, event rows). */
-export const META_DOT_INLINE_STYLE: CSSProperties = {
-  ...META_DOT_STYLE,
-  display: 'inline-block',
-  verticalAlign: 'middle',
-}
+export { META_DOT_COMPACT_STYLE, META_DOT_INLINE_STYLE, META_DOT_STYLE, MetaDot } from './meta-dot.tsx'
 
 /** Shared DSH secondary-tier row typography (13px / 24px DisclosureRow axis; D76 / D86 / D88). */
 export const SECONDARY_ROW_TEXT_STYLE: CSSProperties = {
@@ -137,18 +122,6 @@ export const GHOST_LINK_STYLE: CSSProperties = {
   border: 'none',
   boxShadow: 'none',
   background: 'transparent',
-}
-
-/** Shared DSH 2×2 circular separator dot carrying `data-shimmer-decoration` (D76 / D86). */
-export function MetaDot({ style, ...rest }: HTMLAttributes<HTMLSpanElement>): ReactNode {
-  return (
-    <span
-      {...rest}
-      style={style === undefined ? META_DOT_STYLE : { ...META_DOT_STYLE, ...style }}
-      data-shimmer-decoration=""
-      aria-hidden="true"
-    />
-  )
 }
 
 /** Props for {@link PanelCard}. */

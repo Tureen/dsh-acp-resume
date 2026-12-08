@@ -45,6 +45,7 @@ import {
   IconRefreshOutlineRegular,
   IconWarningOutlineRegular,
   LiveElapsed,
+  META_DOT_COMPACT_STYLE,
   MarkdownCompactStyle,
   Menu,
   MetaDot,
@@ -856,7 +857,17 @@ function ChatCard({ chat, now, pending, showRoleBadge = false, onRelease, onDele
             <span style={styles.name} data-name>{name}</span>
           </button>
           {showRoleBadge && chat.role !== undefined && chat.role !== '' ? (
-            <Tag tone="neutral"><span data-role-badge={chat.role}>{chat.role}</span></Tag>
+            <Tag tone="neutral">
+              <span data-role-badge={chat.role}>
+                {chat.role}
+                {chat.instance !== undefined && chat.instance !== '' ? (
+                  <>
+                    <MetaDot style={META_DOT_COMPACT_STYLE} data-role-instance-sep="" />
+                    <span data-role-instance={chat.instance}>{chat.instance}</span>
+                  </>
+                ) : null}
+              </span>
+            </Tag>
           ) : null}
           {(chat.backendCount ?? 1) > 1 && chat.backend !== undefined ? <Tag tone="neutral">{t('backendBadge', { name: chat.backendDisplay ?? chat.backend })}</Tag> : null}
           {chat.inFlight !== undefined
@@ -981,15 +992,16 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, openSettingsLi
   const pinnedChats = visible.filter(c => isPinnedChat(c, now)).sort(comparePinnedChats)
   const pinnedIds = new Set(pinnedChats.map(c => c.chatId))
   const activeTeamId = snapshot.teamState?.activeTeam
+  const activeTeamChats = teamChats.filter(c => c.active && !pinnedIds.has(c.chatId))
+  const activeChats = activeStandalone.filter(c => !pinnedIds.has(c.chatId))
+  const releasedTeamChats = teamChats.filter(c => !c.active && !pinnedIds.has(c.chatId))
+  // D90 rule 3: any bound instance (pinned, active, or released) suppresses the unprovisioned idle card for that role.
   const pinnedRoles = new Set(
-    pinnedChats
+    [...pinnedChats, ...releasedTeamChats]
       .filter(c => snapshot.teamState === undefined || (c.team ?? 'default') === activeTeamId)
       .map(c => c.role?.trim())
       .filter((r): r is string => r !== undefined && r !== ''),
   )
-  const activeTeamChats = teamChats.filter(c => c.active && !pinnedIds.has(c.chatId))
-  const activeChats = activeStandalone.filter(c => !pinnedIds.has(c.chatId))
-  const releasedTeamChats = teamChats.filter(c => !c.active && !pinnedIds.has(c.chatId))
   const releasedChats = [...releasedStandalone, ...releasedTeamChats].sort((a, b) => b.lastActive - a.lastActive)
   const runningWorkflows = workflowsSnapshot.running
   const recentWorkflows = workflowsSnapshot.recent

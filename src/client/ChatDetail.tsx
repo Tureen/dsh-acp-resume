@@ -6,7 +6,7 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, Button, Menu, Modal, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import { DetailMarkdown } from './detail-markdown.tsx'
-import { DisclosureRow, FONT_SIZE_MICRO, FONT_SIZE_SECONDARY, FONT_SIZE_SMALL, IconSparkleRegular, IconStopFillRegular, IconThinkOutlineRegular, META_DOT_INLINE_STYLE, MetaDot, SECONDARY_INLINE_TEXT_STYLE, SECONDARY_ROW_TEXT_STYLE, TextShimmer, Pill, MarkdownCompactStyle, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
+import { DisclosureRow, FONT_SIZE_MICRO, FONT_SIZE_SECONDARY, FONT_SIZE_SMALL, IconSparkleRegular, IconStopFillRegular, IconThinkOutlineRegular, META_DOT_COMPACT_STYLE, META_DOT_INLINE_STYLE, MetaDot, SECONDARY_INLINE_TEXT_STYLE, SECONDARY_ROW_TEXT_STYLE, TextShimmer, Pill, MarkdownCompactStyle, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
 import { PromptBrief } from './prompt-brief.tsx'
 import { formatDayHeader, formatTimeRange, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 import type { FollowTurn } from './live-source.ts'
@@ -39,6 +39,7 @@ const styles = {
   stopArmed: { color: 'var(--dsw-alias-state-error-primary)', borderColor: 'var(--dsw-alias-state-error-primary)' },
   identity: { flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 8 },
   heading: { minWidth: 0, margin: 0, fontSize: 'calc(var(--dsh-content-font-size, 14px) + 2px)', fontWeight: 600, color: 'var(--dsw-alias-label-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  headingInstance: { fontWeight: 400, color: 'var(--dsw-alias-label-secondary)' },
   // D76: meta row shares the secondary 13px tier and 2x2 dot separator with ChatSettings and process rows.
   meta: {
     display: 'flex',
@@ -1266,7 +1267,15 @@ export function ChatDetailBody({
         <div style={styles.header}>
           <div style={styles.identity}>
             {chat === undefined ? null : <ChatStateDot state={chatDotState(chat, running !== undefined)} still={!tabVisible} />}
-            <h2 style={styles.heading} title={identityHint(t, chat, chatId)}>{chatName(chat, chatId)}</h2>
+            <h2 style={styles.heading} title={identityHint(t, chat, chatId)}>
+              {chat?.role !== undefined && chat.role !== '' && chat.instance !== undefined && chat.instance !== '' ? (
+                <>
+                  {chat.role}
+                  <MetaDot style={META_DOT_COMPACT_STYLE} data-detail-instance-sep="" />
+                  <span style={styles.headingInstance} data-detail-instance={chat.instance}>{chat.instance}</span>
+                </>
+              ) : chatName(chat, chatId)}
+            </h2>
           </div>
           <div style={styles.headerActions}>
             {headerAction}

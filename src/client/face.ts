@@ -52,6 +52,8 @@ export interface PanelChat {
   readonly role?: string
   /** Bound team id in this chat's ownerSessionId roster (D57); absent for standalone chats or older hosts. */
   readonly team?: string
+  /** Bound instance id for parallel instances of the same role (D90); absent for the default instance or older hosts. */
+  readonly instance?: string
   /** Latest settled turn summary projected from the cached turn log (D47); absent when no turn settled or with older hosts. */
   readonly latestTurn?: LatestTurnSummary
   /** The backend declared `session/delete` at its latest handshake (D54); absent means the remote-delete menu item stays hidden. */

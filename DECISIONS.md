@@ -63,6 +63,8 @@
 修订(2026-11-27,与 D51 的关系):池层单飞约束仍严格作用于 `send()`——同一会话已有在途轮时新 `send` 一律拒绝、不排队。`agy >= 1.5.0` 的并发 `session/prompt` 仅是连接层内部用于 `steer()` 的传输细节(`steerMode: 'prompt-handoff'`),对池、注册表与按轮日志完全透明;一轮含多次插话仍只记 1 条 `turn`,注册表结构与字节不变。
 
 修订(2026-12-01,D54 探针):kiro-cli 3.8.0 对**已删除**的会话执行 `session/load` 会成功并悄悄新建一个同 id 的空会话——因此「协议级 load 拒绝且能认出会话不存在才降级新会话」这条分支在该版本**永远走不到**;这也是远端删除必须与本地删除绑定的原因(只删远端会让下一次 send 接上空会话而不报错)。
+
+修订(2026-12-08,D90 角色多实例):注册表 `rosters` 节条目仅新增可选字段 `instance?: string`,文件版本仍为 `version: 1`,缺省实例写盘省略 `instance`,既有单实例注册表读写逐字节不变;角色供给单飞锁 `roleKey` 与花名册路由键扩为 `(ownerSessionId, team, role, instance)`。
 ## D7 session/load 参数形状(2026-11-03 实测)
 
 kiro-cli 2.29(v2 引擎):`session/load {sessionId, cwd, mcpServers:[]}` 实测可用;`session/list` v2 无(v3 才有)。重连必须回放原 cwd。
@@ -527,8 +529,8 @@ D26 的 Dispatcher 模式靠 persona 提示词调度，是软约束：双审核�
 
 ### 花名册语义
 
-- 结构:`rosters: { [ownerSessionId]: { entries: [{ role, chatId, backend }] } }`,是注册表文件的字段加法，文件版本仍为 1(同 D24 `backend` 的做法);旧文件没有该节时读作空表;该节结构损坏时只把花名册读作空表并告警，不把整个注册表当损坏件搬走。降级到 0.2.8 之前的插件版本后，下一次注册表写入会丢掉 `rosters` 节(旧代码只写 `sessions`),会话记录不受影响。
-- 同一会话内，一个角色名至多对应一个 chat。实例只属于创建它的 DSH 会话(`exec.agent.id`,与 D20 `ownerSessionId` 同源);role 的解析与路由只查本会话的花名册。没有会话身份的 headless 调用不能用 role(报错)。
+- 结构:`rosters: { [ownerSessionId]: { entries: [{ role, chatId, backend }] } }`,是注册表文件的字段加法，文件版本仍为 1(同 D24 `backend` 的做法);旧文件没有该节时读作空表;该节结构损坏时只把花名册读作空表并告警，不把整个注册表当损坏件搬走。降级到 0.2.8 之前的插件版本后，下一次注册表写入会丢掉 `rosters` 节(旧代码只写 `sessions`),会话记录不受影响。(2026-12-08 D90 修订:条目新增可选 `instance?: string`,默认实例写盘省略,旧文件逐字节兼容。)
+- 同一会话内，一个角色名至多对应一个 chat。(2026-12-08 D90 修订:键由 `(owner, team, role)` 扩为 `(owner, team, role, instance)`,省略 `instance` 时仍为单一默认实例,显式传不同 `instance` 可并行运行多个同角色实例。) 实例只属于创建它的 DSH 会话(`exec.agent.id`,与 D20 `ownerSessionId` 同源);role 的解析与路由只查本会话的花名册。没有会话身份的 headless 调用不能用 role(报错)。
 - 不做跨会话接手：新会话就是新花名册，同名角色会另建一个 chat。D20 的「操作面不设访问控制」不变：别的会话用 chatId 仍可直接操作该 chat,只是不能按角色名找到它。
 - 远端会话中断走既有 D6 降级:D6 换的是注册表里的 `remoteSessionId`,chatId 不变，所以花名册条目不用改，角色名照旧指向同一个 chat。
 - 生命周期:`acp_chat_close` 以 role 调用时，先同步解除该角色的花名册绑定，再释放进程(chat 记录按 `purge` 决定保留或删除),下次引用该角色按当时的蓝图新建;释放期间到达的同角色 send 因此会新建会话，不会重连正在释放的旧会话(2026-11-20 三方审核修订：原先先释放后解绑，并发 send 会把旧会话重连成没有花名册条目指向的活进程);释放失败时角色已解绑、chat 记录保留;以 chatId 关闭一个已入花名册的 chat 只是空闲释放，绑定保留，下次引用经 `session/load` 重连。任何方式 purge 一个 chat,都会删掉所有指向它的花名册条目，不留悬空指针。花名册条目指向的 chat 记录已不在时，按未实例化处理并清掉该条目。
@@ -1320,7 +1322,7 @@ Antigravity 1.5.0 起支持在 `agy acp` 会话在途轮期间通过并发发送
 - **配置载体**:保留 `.agents/acp-team.yml` 作默认队(内部稳定 ID `default`),新增 `.agents/acp-teams/<name>.yml`(仅认 `.yml`,stem 沿用 `NAME_PATTERN`,禁保留字 `default` 与大小写冲突,`.yaml` 显式报错提示改名)。顶层允许可选单行 `name`(至多 32 字符)作展示名,内部 ID 仍绑定文件位置,改展示名不使花名册脱钩。
 - **单锚点发现与故障隔离**:`findTeamWorkspace` 向上至多 3 层命中首个含 `.agents/acp-team.yml` 或 `.agents/acp-teams/` 的目录即停,不跨层混拼;`readWorkspaceTeams` 对每个文件独立走 `parseTeamConfig`,单个坏文件记入 `errors` 而不拖垮同工作区有效团队;`TeamConfigWarnDeduper` 按 `(path, error)` 去重 `onWarn`,避免轮询刷屏。
 - **会话级当前团队(内存 + 重启推导)**:绑定存 `AcpSessionPool` 内存 `Map<ownerSessionId, teamId>`,不落盘 `registry.json`。`resolveActiveTeam` 按三级解析:① 内存显式选择(且仍有效);② 重启恢复——取本会话花名册有效绑定中对应 chat `lastActive` 最大者所属团队;③ 兜底——有合法 `default` 队则取 `default`,无默认文件且仅 1 个有效命名队则直接用它,**无默认文件且有 ≥2 个有效命名队时返回 `undefined`(不按字母序隐式挑第一个,侧栏强制显示切换器由用户选一次)**。
-- **花名册加法兼容**:`RosterEntry` 新增可选 `team?: string`,唯一键由 `(owner, role)` 扩为 `(owner, team, role)`;`registry.json` 保持 `version: 1`,默认队写盘省略 `team`,旧记录缺 `team` 归一化为 `default`。供给单飞锁 `roleKey` 纳入 `team`;`PooledChatInfo` 新增内存投影 `team?`;D32 `teamContext` 只拼当前队队友(默认无自定义名时首行逐字不变)。
+- **花名册加法兼容**:`RosterEntry` 新增可选 `team?: string`,唯一键由 `(owner, role)` 扩为 `(owner, team, role)`(2026-12-08 D90 进一步扩为 `(owner, team, role, instance)`,默认实例省略 `instance`);`registry.json` 保持 `version: 1`,默认队写盘省略 `team`,旧记录缺 `team` 归一化为 `default`。供给单飞锁 `roleKey` 纳入 `team`(D90 同步纳入 `instance`);`PooledChatInfo` 新增内存投影 `team?`(D90 同步新增 `instance?`);D32 `teamContext` 只拼当前队队友(默认无自定义名时首行逐字不变)。
 - **工具层(`src/tools.ts`)**:`send` / `close` / `steer` / `acp_workflow` 不加 `team` 参数,但内部统一通过 `resolveActiveTeam(owner, workspace)` 解析 `teamId` 传给池(覆盖重启后无内存选择);`acp_team_list` 单团队输出逐字不变,多团队首行标 `active team: <id>`、末行列 `other teams in workspace` 及坏文件摘要;跨队误传角色/模板名透传池层报错并指明所属团队与侧栏切换提示。
 - **面板与旧宿主兼容(`src/panel.ts` / `src/client/*`)**:新增 `acpResume/teamState(sessionId)` 与 `acpResume/setTeam(sessionId, teamId)`(均走 D44 `requireSessionId`),保留旧 `acpResume/teamRoles`;客户端对旧宿主 `teamState` 静默回退 `teamRoles`、`setTeam` 走 `HostReloadRequired` 提示重启。`TeamSection` 顶栏 `aside` 用官方 `Menu` + ghost `Button` 作切换器(**零过渡动画**,守 D55/D56):`<2` 有效团队隐藏(单团队零感知),无默认且 ≥2 队强制显示;菜单项标各队 `provisionedCount` / `runningCount`,他队在途在切换器旁静态提示,非当前队已派卡不混入下方自由会话、不加折叠行;`snapshot-equal` 纳入 `chat.team` 与 `teamState`。
 - **附 D57a(0.8.3 owner 悬停)三点收口裁决**:① 团队卡悬停补齐队名(本版在 `TeamRoleCard` 悬停加入 `团队 <名>` 与 `owner <8位>`);② 中文保持 `owner {id}` 不强译;③ `docs/LESSONS.md` 补充「先看真实 ID / 产物路径长什么样」。
@@ -1545,7 +1547,7 @@ B / D 由 agy 实施,细节见其补充。
 需求(武智辉,2026-12-05):「我懒得添加各种目录,实际干活都是在各种工作区目录,一个任务一个工作区大目录。如果角色不能在使用的时候指定工作区,那就太不灵活了」。2026-11-26 他提过同一方向,当时只在 Dispatcher 提示词里要求「显式传 cwd 给 start 工具」(D37 修订);但按 role 的 send 没有 cwd 参数,模型想传也没地方传。D64 补上这一半。
 
 决策:
-- **`<prefix>send` 加可选 `cwd`**(roles 开启时才在 schema 里)。语义:① 传了、角色在本会话(当前团队)还没有会话 → 用它建会话,替代蓝图的 `cwd`;注册表记录的就是它,之后释放再重连都用它。② 传了、角色已绑定且目录不同 → 报错 `acp-resume: role <role> is already bound to a chat at <旧>; to work in <新> release it first or use another role name`,什么都不发、绑定和注册表不动。理由:角色的会话带着远端 session 与历史,换目录等于换项目,不该悄悄发生。③ 传了、目录相同 → 正常。④ 没传 → 与之前一致(蓝图 `cwd`,默认工作区根)。
+- **`<prefix>send` 加可选 `cwd`**(roles 开启时才在 schema 里)。语义:① 传了、角色在本会话(当前团队)还没有会话 → 用它建会话,替代蓝图的 `cwd`;注册表记录的就是它,之后释放再重连都用它。② 传了、角色已绑定且目录不同 → 报错 `acp-resume: role <role> is already bound to a chat at <旧>; to work in <新> release it first or use another role name`,什么都不发、绑定和注册表不动(2026-12-08 D90 修订:`cwd` 校验改为按 `(owner, team, role, instance)` 生效;默认实例冲突报错末尾补充 `(or pass instance to open a separate instance)`,命名实例冲突提示释放或换另一个 `instance`)。理由:角色的会话带着远端 session 与历史,换目录等于换项目,不该悄悄发生。③ 传了、目录相同 → 正常。④ 没传 → 与之前一致(蓝图 `cwd`,默认工作区根)。
 - **比较前 `path.resolve` 归一化**:`/a/`、`/a/.` 与 `/a` 视为同一目录;不解析符号链接(不调 `realpath`),也不做大小写折叠。传入相对路径报 `must be an absolute path`;还没绑定时目录不存在或进不去,报 `is not an accessible directory`。这些检查也在 `assertRoleSendable` 里做,所以后台 send 会在建 job 之前就作为工具错误返回,不会留下一个失败的 job。
 - **按 chatId 发送带 `cwd` → 工具错误**(roles 开关两种情况都是),不静默忽略:会话的工作目录在建立时就固定了(池语义),要换目录请用 `<prefix>start` 新建会话。rc.5 的工具参数校验不拒绝多余的键,所以这条由工具自己检查。
 - **池接口**:`sendByRole` 第 6 个参数从 D63 的 `newChatId` 改为 `RoleSendOptions { newChatId?, cwd? }`;`assertRoleSendable(role, context, cwd?)`、`startForRole(…, cwd?)` 同样加上,`provision` 用覆盖后的蓝图建会话。`RoleCallContext` 不变,注册表结构不变(`cwd` 字段原来就有,只是来源变了)。
@@ -1900,3 +1902,23 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
    - `ChatsPanel`（后端状态/近期工作流/已释放）、`MainMonitor`（已释放）、`TeamSection`（空闲角色）统一为 `DisclosureRow` 挂 `titleClassName={DISCLOSURE_TITLE_CLASS}`，与 D86 插件配置两层标题一致。
 3. **静态 lint 守卫入 CI（`scripts/check-client-style.mjs`）**：
    - 零外部依赖 ESM 脚本检查 `no-middle-dot-join` 与 `no-raw-font-size`，接入 `package.json`（`check:client-style`、`prepack`）与 `.github/workflows/ci.yml`，并配 `tests/check-client-style.spec.ts` 单测。
+
+## D90 角色实例并行（`instance` 参数，2026-12-08，1.6.0）
+
+**背景**：同一主会话跨项目派工时，D27 的 `(owner, team, role)` 单绑定叠加 D64 的 `cwd` 冲突保护，导致同一个角色（如 `reviewer`）无法同时在项目 A 与项目 B 并行工作——要么先释放旧会话丢掉上下文，要么改用无角色约束的自由会话。
+
+**三条用户定案**：
+1. **独立 `instance` 参数**（拒绝 `role#instance` 复合字符串）：`acp_chat_send` / `steer` / `stop` / `close` 在 `roles` 开启时新增可选 `instance?: string`（校验复用 `NAME_PATTERN` `/^[\p{L}\p{N}_-]{1,32}$/u`，仅配 `role` 使用，配 `chatId` 报错）。省略或空串指向默认实例，单实例用法零变化。
+2. **本版不含运行时 `backend` 覆盖**：多实例复用同一角色蓝图的 `backend` 与 `seeding`，配合 D64 `cwd` 区分工作目录，避免跨后端组合导致蓝图失真与 UI 复杂度膨胀。
+3. **待命卡收敛规则**：同一角色在当前团队下只要已有**任意实例**（默认或命名，无论运行置顶、活跃还是已释放），`TeamSection` 均不再为该角色生成未派待命卡。
+
+**实现要点**：
+- **花名册与池（`src/roster.ts` / `src/team-config.ts` / `src/team-view.ts` / `src/pool.ts`）**：
+  - `RosterEntry` 新增可选 `instance?: string`（D6 加法兼容，`version: 1`），默认实例写盘省略，旧单实例 `registry.json` 读写逐字节不变。
+  - `Roster` 的 `resolve` / `register` / `remove` 与池的单飞锁 `roleKey` 均扩为 `(ownerSessionId, team, role, instance)`；`bindingOf` 与 `projectChatTeamView` 投影内存 `instance?` 到 `PooledChatInfo`。
+  - D64 `roleCwd` 按实例生效；默认实例目录冲突报错保留原前半句并在末尾追加 `(or pass instance to open a separate instance)`；命名实例新建会话的 `label` 记为 `${role}/${instance}` 以便纯文本页签区分。
+- **工具层（`src/tools.ts`）**：`send` / `steer` / `stop` / `close` 统一通过 `targetOf` 校验 `instance`（禁止与 `chatId` 混用、校验 `NAME_PATTERN`）；`list` 在 `role` 列输出 `<role> (instance <name>)`；`SEND_OUTPUT` 与 `DispatchCardMeta` 透出 `instance`，后台任务标签为 `role/instance`（非默认团队 `[team] role/instance`）。`acp_workflow` 暂不动，继续使用默认实例。
+- **客户端视图（`src/client/*`）**：
+  - 抽出零依赖 `src/client/meta-dot.tsx`（`panel-chrome.tsx` 原样重导出），供轻量入口 `tool-view.tsx` 与侧栏/监控台共享同一 `<MetaDot />` 2×2 圆点与 `META_DOT_COMPACT_STYLE`（守 D88 静态 lint，渲染态零 `' · '`）。
+  - `TeamSection`（`TeamRoleCard`）、`ChatsPanel`（已释放角色徽标，同时把 `releasedTeamChats` 角色并入待命卡过滤集合落实规则 ③）、`MainMonitor`、`ChatDetail` 标题与 `AcpToolView` 派工卡在存在 `instance` 时统一渲染 `role` + `<MetaDot />` + `instance`；`snapshot-equal.ts` 纳入 `chat.instance` 比较守 D62。
+

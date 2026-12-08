@@ -20,6 +20,7 @@ import { DisclosureRow, IconBranchOutlineRegular, IconSendOutlineRegular } from 
 import { chatAddress } from './chat-address.ts'
 import type { PanelRpc } from './chats-source.ts'
 import { FeaturesSource } from './features-source.ts'
+import { META_DOT_COMPACT_STYLE, MetaDot } from './meta-dot.tsx'
 
 /** Locale namespace of the cards' own copy (the panel's dictionary stays untouched). */
 export const TOOL_VIEW_LOCALE = 'acpResumeToolView'
@@ -300,6 +301,7 @@ export const AcpToolView = memo(function AcpToolView(props: ToolViewProps): Reac
   const failed = phase === 'result' && block.isError === true
   const chatId = workflow ? undefined : stringField(meta, 'chatId') ?? stringField(args, 'chatId')
   const role = stringField(meta, 'role') ?? stringField(args, 'role')
+  const instance = workflow || role === undefined ? undefined : (stringField(meta, 'instance') ?? stringField(args, 'instance'))
   const team = stringField(meta, 'team')
   const dispatchedAt = phase === 'result' ? block.time : undefined
   // Select only this card's (verdict, label) primitive key so 30s presence refreshes
@@ -325,6 +327,9 @@ export const AcpToolView = memo(function AcpToolView(props: ToolViewProps): Reac
     : role !== undefined
       ? (team === undefined ? role : `[${team}] ${role}`)
       : label ?? (chatId === undefined ? undefined : shortChat(chatId))
+  const targetTitle = target !== undefined && instance !== undefined
+    ? `${target} · ${instance}` // lint-allow: plain-text-dot (native HTML title tooltip)
+    : target
   const title = workflow
     ? t('workflow')
     : target === undefined ? t('dispatching') : t('dispatchTo')
@@ -336,7 +341,17 @@ export const AcpToolView = memo(function AcpToolView(props: ToolViewProps): Reac
     const hasTarget = target !== undefined && target !== ''
     return (
       <>
-        {hasTarget ? <span style={styles.target} data-dispatch-target="" title={target}>{target}</span> : null}
+        {hasTarget ? (
+          <span style={styles.target} data-dispatch-target="" title={targetTitle}>
+            {instance === undefined ? target : (
+              <>
+                <span data-dispatch-role="">{target}</span>
+                <MetaDot style={META_DOT_COMPACT_STYLE} data-dispatch-instance-sep="" />
+                <span data-dispatch-instance="">{instance}</span>
+              </>
+            )}
+          </span>
+        ) : null}
         {hasTarget && summary !== '' ? <span style={styles.sep} data-dispatch-sep="" aria-hidden="true" /> : null}
         {summary === '' ? null : (
           <span style={hasTarget ? styles.summary : styles.summaryAlone} data-dispatch-summary="" title={summary}>{summary}</span>
@@ -344,7 +359,7 @@ export const AcpToolView = memo(function AcpToolView(props: ToolViewProps): Reac
         {failed ? <span style={styles.failed} data-dispatch-failed="">{t('failed')}</span> : null}
       </>
     )
-  }, [target, summary, failed, t])
+  }, [target, targetTitle, instance, summary, failed, t])
   const action = useMemo(() => (
     <button
       type="button"
