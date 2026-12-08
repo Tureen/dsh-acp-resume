@@ -78,6 +78,7 @@ scripts/
   release.mjs    发布流水线:九个子命令各是一道门槛;tag 只在 CI 于完整 sha 上 success 时才打 `releases <ver>` 从 CHANGELOG 建 GitHub Release
   changelog-draft.mjs 从 git 历史倒推 CHANGELOG 草稿(release 摘要提交 → PLAN 版本表 → feat/fix 提交);只在补历史时用,新版本手写
   github-releases.mjs 为每个 tag 建/更新 GitHub Release,正文取 CHANGELOG 对应段;幂等
+  check-client-style.mjs D88 客户端样式 lint:`no-middle-dot-join`(渲染态禁 `' · '`,用 MetaDot;纯字符串 tooltip 加 `// lint-allow: plain-text-dot`)与 `no-raw-font-size`(禁裸数字,用 panel-chrome 导出的 FONT_SIZE_* / SECONDARY_ROW_TEXT_STYLE)
 tests/
   subagent-acp.spec.ts   官方协议面回归(含 42 例协议面门槛)
   connection.spec.ts     连接原语
@@ -106,6 +107,7 @@ tests/
   turn-log.spec.ts       按轮日志单元(追加/读/截断/容错/裁剪/删除/写失败)
   panel.spec.ts          面板 host 半 Remote 方法;client.spec.tsx 面板浏览器半(jsdom);panel-time.spec.ts / panel-chrome.spec.tsx 共享时间与视觉原语(D47);team-view.spec.ts 团队派工纯函数(五态/跨 owner/截断/互斥分流,D47);preset-fallback.spec.ts 启动窗口期 Dispatcher 回落检出与切回(D60)
   d85-composer.spec.tsx / d85-panel-chat.spec.ts / d86-settings-nav.spec.tsx   D85/D86:输入框分态与提交锁、冷会话安全拒绝、D44 只读边界、steer 叙事块;面板 send/steer Remote(D44 ownedChat、D6 单飞、job 首行、JOB_OWNER_NOT_LIVE 不降级);设置入口 ghost 与自动展开定位
+  check-client-style.spec.ts   D88 静态 lint:`scripts/check-client-style.mjs` 拦 `src/client/**` 的 `' · '` 字面量与裸 `fontSize` 数字(需走 FONT_SIZE_* token 或 SECONDARY_ROW_TEXT_STYLE),CI 与 prepack 都跑
   mock-codex-server.ts   Codex app-server mock(D25;无 SDK,会话表落文件支持 thread/resume)
   mock-acp-server.ts     扩展了 session/load 的 mock;会话表落文件以支持跨进程重连(D9/D12),写入为临时文件 + 原子改名,`MOCK_STORE_HOLD` 可把写入停在半途(D68)
   mock-store.spec.ts     D68:写入方停在会话表写入半途时,兄弟 mock 进程照常启动、会话表完整(workflow.spec 全量偶发红的回归)
@@ -125,7 +127,7 @@ pnpm test        # vitest run;pnpm 依赖预检失败时直接 ./node_modules/.b
 
 ### 期望测试基线
 
-- 全绿时的期望回归面为各套件用例之和，当前 1089 例：`subagent-acp.spec.ts` 68(含恢复的 24 例 D8 豁免) + `backend-compatibility.spec.ts` 33 + `backend-verification.spec.ts` 28 + `client.spec.tsx` 263 + `connection-codex.spec.ts` 52 + `connection.spec.ts` 73 + `d85-composer.spec.tsx` 4 + `d85-panel-chat.spec.ts` 7 + `d86-settings-nav.spec.tsx` 3 + `dispatch-card.spec.ts` 4 + `dispatcher-preset.spec.ts` 17 + `engine.spec.ts` 22 + `failure-class.spec.ts` 6 + `job-wait-gate.spec.ts` 15 + `jobs.spec.ts` 12 + `live-buffer.spec.ts` 5 + `live-gateway-consumer.spec.ts` 2 + `live-gateway.spec.ts` 2 + `live-settings.spec.ts` 17 + `main-monitor.spec.tsx` 13 + `mock-store.spec.ts` 1 + `panel-chrome.spec.tsx` 3 + `panel-time.spec.ts` 7 + `panel.spec.ts` 37 + `perf-d77-batch2.spec.tsx` 6 + `perf-d77.spec.tsx` 4 + `pool.spec.ts` 111 + `preset-fallback.spec.ts` 6 + `profile-settings.spec.tsx` 7 + `role-cwd.spec.ts` 6 + `skill-docs.spec.ts` 5 + `steer.spec.ts` 7 + `stop.spec.ts` 7 + `surface-d79.spec.tsx` 4 + `team-prompt.spec.ts` 6 + `team-view.spec.ts` 8 + `team.spec.ts` 38 + `tool-view.spec.tsx` 11 + `tools.spec.ts` 61 + `turn-events.spec.ts` 27 + `turn-log.spec.ts` 30 + `turn-status.spec.tsx` 11 + `usage.spec.ts` 8 + `workflow-log.spec.ts` 8 + `workflow.spec.ts` 24;新套件落地时在此登记。
+- 全绿时的期望回归面为各套件用例之和，当前 1092 例：`subagent-acp.spec.ts` 68(含恢复的 24 例 D8 豁免) + `backend-compatibility.spec.ts` 33 + `backend-verification.spec.ts` 28 + `check-client-style.spec.ts` 3 + `client.spec.tsx` 263 + `connection-codex.spec.ts` 52 + `connection.spec.ts` 73 + `d85-composer.spec.tsx` 4 + `d85-panel-chat.spec.ts` 7 + `d86-settings-nav.spec.tsx` 3 + `dispatch-card.spec.ts` 4 + `dispatcher-preset.spec.ts` 17 + `engine.spec.ts` 22 + `failure-class.spec.ts` 6 + `job-wait-gate.spec.ts` 15 + `jobs.spec.ts` 12 + `live-buffer.spec.ts` 5 + `live-gateway-consumer.spec.ts` 2 + `live-gateway.spec.ts` 2 + `live-settings.spec.ts` 17 + `main-monitor.spec.tsx` 13 + `mock-store.spec.ts` 1 + `panel-chrome.spec.tsx` 3 + `panel-time.spec.ts` 7 + `panel.spec.ts` 37 + `perf-d77-batch2.spec.tsx` 6 + `perf-d77.spec.tsx` 4 + `pool.spec.ts` 111 + `preset-fallback.spec.ts` 6 + `profile-settings.spec.tsx` 7 + `role-cwd.spec.ts` 6 + `skill-docs.spec.ts` 5 + `steer.spec.ts` 7 + `stop.spec.ts` 7 + `surface-d79.spec.tsx` 4 + `team-prompt.spec.ts` 6 + `team-view.spec.ts` 8 + `team.spec.ts` 38 + `tool-view.spec.tsx` 11 + `tools.spec.ts` 61 + `turn-events.spec.ts` 27 + `turn-log.spec.ts` 30 + `turn-status.spec.tsx` 11 + `usage.spec.ts` 8 + `workflow-log.spec.ts` 8 + `workflow.spec.ts` 24;新套件落地时在此登记。
 
 
 
