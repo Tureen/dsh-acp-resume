@@ -2,6 +2,13 @@
 
 本文件记录每个版本对使用者可见的变化。格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),版本号遵循语义化版本。
 
+## [1.4.3] - 2026-12-08
+
+### 加了
+- **严格校验 `clientInfo` 的 ACP agent（如字节跳动豆包 CLI）现在能直接接入（D82，PR #2）**：ACP `initialize` 握手（会话、探测、管理连接）与 Codex 传输层统一携带包名与版本号作为 `clientInfo`，不再需要外部 stdio 中间层补字段即可直连严格校验 `Implementation` 结构的后端。
+
+[1.4.3]: https://github.com/Tureen/dsh-acp-resume/compare/v1.4.2...v1.4.3
+
 ## [1.4.2] - 2026-12-08
 
 ### 改了

@@ -10,6 +10,7 @@ import { readSessionChoices } from '../src/acp-reported-settings.ts'
  * @module dsh-acp-resume/tests/connection.spec
  */
 
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -21,6 +22,7 @@ import { Context } from '@deepseek-ai/cordis'
 import UserQuestionService from '@deepseek-ai/dsh-user-questions'
 import { AcpConnectionError, AcpSteerUnsupportedError, isLoadSessionMissing, normalizeInboundMessage, openAcpAdmin, openAcpConnection, validateSessionUpdate, type AcpConnection, type AcpSessionSpec } from '../src/connection.ts'
 import { userQuestionPermissionResolver } from '../src/permission-request.ts'
+import { ACP_CLIENT_INFO } from '../src/client-info.ts'
 import { DEFAULT_DISPOSE_EOF_GRACE_MS, DEFAULT_DISPOSE_GRACE_MS } from '../src/run.ts'
 import { nodeSpawn } from './helpers/node-spawn.ts'
 
@@ -1024,6 +1026,53 @@ describe('D58 structured turn events (onEvent)', () => {
     } finally {
       consoleError.mockRestore()
     }
+  })
+})
+
+describe('clientInfo handshake identity', () => {
+  it('announces name and version on session, admin and probe initialize', async () => {
+    const dir = tempDir('acp-client-info-')
+    const newFile = join(dir, 'new.json')
+    const adminFile = join(dir, 'admin.json')
+    const probeFile = join(dir, 'probe.json')
+
+    const { spec } = makeSpec({ MOCK_CLIENT_INFO_FILE: newFile })
+    await open(spec)
+    expect(JSON.parse(readFileSync(newFile, 'utf8'))).toEqual({ name: 'dsh-acp-resume', version: ACP_CLIENT_INFO.version })
+
+    const { spec: probeSpec } = makeSpec({ MOCK_CLIENT_INFO_FILE: probeFile })
+    await open(probeSpec, { mode: 'probe' })
+    expect(JSON.parse(readFileSync(probeFile, 'utf8'))).toEqual({ name: 'dsh-acp-resume', version: ACP_CLIENT_INFO.version })
+
+    const { spec: adminSpec } = makeSpec({ MOCK_CLIENT_INFO_FILE: adminFile })
+    const admin = await openAcpAdmin(adminSpec, live())
+    try {
+      expect(JSON.parse(readFileSync(adminFile, 'utf8'))).toEqual({ name: 'dsh-acp-resume', version: ACP_CLIENT_INFO.version })
+    } finally {
+      await admin.dispose()
+    }
+  })
+
+  it('opens a session against an agent that refuses a handshake without clientInfo', async () => {
+    // Doubao-style backend: strict validation of the ACP Implementation shape.
+    const { spec } = makeSpec({ MOCK_REQUIRE_CLIENT_INFO: '1' })
+    const conn = await open(spec)
+    expect(conn.remoteSessionId).not.toBe('')
+  })
+
+  it('fails the handshake as initialize/protocol with the JSON-RPC code when no identity is sent', async () => {
+    // Red/green control: the strict mock really does refuse an anonymous
+    // handshake, so the passing case above cannot be the mock being lax. The raw
+    // line is the exact payload the backend used to emit before this change.
+    const env = { ...process.env, MOCK_REQUIRE_CLIENT_INFO: '1' }
+    const reply = spawnSync(process.execPath, [mockServer], {
+      input: `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } })}\n`,
+      env,
+      encoding: 'utf8',
+      timeout: 15_000,
+    })
+    const error = (JSON.parse(reply.stdout.trim().split('\n')[0] as string) as { error?: { code: number } }).error
+    expect(error?.code).toBe(-32602)
   })
 })
 

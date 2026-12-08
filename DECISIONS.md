@@ -1780,3 +1780,31 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 - **顺查历史轮折叠卡**:1.3.1 瘦身后的历史折叠卡仅显示单行 `↗` 问题预览与单行答复预览,不套 `PromptBrief`,无二次折叠;点开历史轮后复用同一 `PromptBrief`,同步去掉第二层。
 
 验证:变异加回第二层按钮(`data-brief-expand-full`)→ `D80` 用例 ① 必红,还原后单次全量 `tests/client.spec.tsx` + `tests/perf-d77-batch2.spec.tsx` **264/264 全绿**(`client.spec.tsx` +2 至 258),`tsc`/`tsdown` 构建通过。
+
+## D82 `initialize` 携带 clientInfo,兼容校验 `Implementation` 的严格 agent(2026-12-08,1.4.3,PR #2 by zhangli85cn)
+
+背景:ACP 1.x 把 `InitializeRequest.clientInfo` 标为可选,本包因此从未发送。字节跳动 `@bytedance/doubao-cli` 2.39.2 会校验整个 ACP `Implementation` 对象,缺字段直接拒绝握手:
+
+```
+-32602 Invalid params: Product name is required. Provide a non-empty clientInfo.name in initialize.
+```
+
+真机探针(2026-12-07,doubao 2.39.2,逐条只改 `clientInfo`)确认要求是 **`Implementation` 的形状**而非「name 非空」这一句文案:
+
+| 发送的 clientInfo | 结果 |
+|---|---|
+| `{name}` | -32602 |
+| `{name, version: null}` / `{name, version: 1}` | -32602 |
+| `{name: " ", version: "1.0.0"}` | -32602 |
+| `{title, version}` | -32602 |
+| `{name, version: ""}` | 通过 |
+| `{name, version: "1.0.0"}` | 通过 |
+
+即 `name` 须为非空白字符串、`version` 须以字符串出现(空串可),与 ACP SDK 1.4.0 `zImplementation`(`name: z.string()`, `version: z.string()` 均为 required;ACP v2 更把 `InitializeRequest.info` 升为必填)一致。此前只能靠外部 stdio 中间层(shim)给 `initialize` 补字段才能接入豆包,多一层进程与维护面。
+
+决策(原 PR 编号 D75,合入时因与 D75 字节预算撞号改编为 D82):
+1. 新增 `src/client-info.ts`,导出 `ACP_CLIENT_INFO`(`Implementation` 类型,`name: 'dsh-acp-resume'`, `version` 取自本包 `package.json`,读取失败回落 `0.0.0` 以免读盘失败拖垮握手)。`connection.ts` 的 2 处 `initialize` 调用点(覆盖会话、probe、admin 三条路径)一律带上它。
+2. `connection-codex.ts` 原本手写 `{name, version: '0.1.0'}`,改指向同一常量,消除版本号长期停滞的重复字面量。
+3. **`src/run.ts` 不动**,继续遵守 D11 逐字基线与其 release preflight 机械门(`scripts/release.mjs:143`)。one-shot provider 因此仍不带 `clientInfo`;豆包这类严格后端走持久会话(池路径 `connection.ts`)即可,而 one-shot 接入严格后端留待 D11 正式修订时再摘入。
+
+测试:`tests/mock-acp-server.ts` 增加 `MOCK_CLIENT_INFO_FILE`(记录收到的 clientInfo)与 `MOCK_REQUIRE_CLIENT_INFO`(按上表实现豆包式严格校验);`tests/connection.spec.ts` 新增 3 例——会话/probe/admin 三条路径均发 `name`+`version`、严格 agent 下能开会话、原始无 clientInfo 报文确实被 -32602 拒绝(红/绿对照)。合并审验复核了 SDK schema、全部 `initialize` 调用点、全套测试与变异对照。
