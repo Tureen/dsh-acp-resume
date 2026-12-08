@@ -12,7 +12,7 @@ import type { BackendStatusSnapshot } from '../backend-status.ts'
 import type { FailureKind } from '../failure-class.ts'
 import type { LatestTurnSummary } from '../team-view.ts'
 import type { LoggedBlock } from '../turn-log.ts'
-import type { TurnPlan, TurnUsage } from '../turn-events.ts'
+import type { BlocksOmitted, TurnPlan, TurnUsage } from '../turn-events.ts'
 
 /**
  * One chat as `acpResume/list` returns it. Mirrors the host `PooledChatInfo`
@@ -198,6 +198,8 @@ export type FullEntry =
     /** The turn's ordered blocks as logged (D58): binary content replaced by references. */
     readonly blocks?: readonly LoggedBlock[]
     readonly blocksTruncated?: true
+    /** What the turn's bounds left out (D75): dropped blocks and tool calls kept without outputs; absent on older records. */
+    readonly blocksOmitted?: BlocksOmitted
     /** The turn's final plan and the latest usage report (D58 Step 4); absent when the agent sent neither. */
     readonly plan?: TurnPlan
     readonly usage?: TurnUsage

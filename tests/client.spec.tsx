@@ -27,7 +27,7 @@ import { FeaturesSource } from '../src/client/features-source.ts'
 import { BackendStatusSource } from '../src/client/backend-status-source.ts'
 import { ChatsPanel, formatDuration, relativeTime, resetChatsPanelViewState, shortChatId, type ChatsPanelProps } from '../src/client/ChatsPanel.tsx'
 import { formatHybridTime, formatSettledDuration, formatTurnTime, formatTurnTimeTitle } from '../src/client/panel-time.ts'
-import { TurnBlocks, shortenDisplayPath, summarizeProcessGroup, segmentTurnBlocks, type ViewBlock } from '../src/client/turn-blocks.tsx'
+import { TurnBlocks, omittedNotice, shortenDisplayPath, summarizeProcessGroup, segmentTurnBlocks, type ViewBlock } from '../src/client/turn-blocks.tsx'
 import { MarkdownCompactStyle, PROMPT_BRIEF_CLASS, shortOwner } from '../src/client/panel-chrome.tsx'
 import { PromptBrief, clipAtBoundary, parsePromptBrief } from '../src/client/prompt-brief.tsx'
 import { ChatsSource, IDLE_POLL_INTERVAL_MS, POLL_INTERVAL_MS, QUIET_POLLS_BEFORE_BACKOFF, type PanelRpc, type PanelRpcResult } from '../src/client/chats-source.ts'
@@ -3064,6 +3064,57 @@ describe('structured turn blocks (D58 Step 2)', () => {
     expect(container.querySelector('[data-blocks-truncated]')?.textContent).toBe(zh.turnBlocksTruncated)
   })
 
+  it('heads a logged turn with the counted notice of what its bounds left out (D75)', async () => {
+    const logged: FullEntry = { seq: 1, kind: 'turn', message: '合并清单', output: '完成', blocksTruncated: true, blocksOmitted: { dropped: 0, elided: 2 },
+      plan: { type: 'items', entries: [{ content: '读文件', status: 'completed' }] },
+      blocks: [
+        { kind: 'tool', toolCallId: 'r1', status: 'completed', startedAt: 1, endedAt: 2, title: 'Read a.ts', toolKind: 'read', rawInput: { path: 'a.ts' }, elided: true },
+        { kind: 'tool', toolCallId: 'r2', status: 'completed', startedAt: 2, endedAt: 3, title: 'Read b.ts', toolKind: 'read', elided: true },
+        { kind: 'tool', toolCallId: 'r3', status: 'completed', startedAt: 3, endedAt: 4, title: 'Read c.ts', toolKind: 'read', content: [{ type: 'content', block: { type: 'text', text: 'c 的正文' } }] },
+        { kind: 'text', text: '完成' },
+      ] }
+    const source = { ...fakeSource(detailSnapshot({ entries: [turn(1, { output: '完成', blockCount: 4 })] })), loadEntry: vi.fn(async () => logged) }
+    const { container } = render(<ChatDetail {...detailProps(source).injected} />)
+    await vi.waitFor(() => expect(container.querySelector('[data-blocks-omitted]')).not.toBeNull())
+    const notice = container.querySelector('[data-blocks-omitted]') as HTMLElement
+    expect(notice.textContent).toBe(zh.turnOmittedElided.replace('{elided}', '2'))
+    // Turn head: before the plan and every block, not beside one of them.
+    for (const later of ['[data-turn-plan]', '[data-full="blocks"]']) {
+      const node = container.querySelector(later)
+      expect(node, later).not.toBeNull()
+      expect(notice.compareDocumentPosition(node as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
+  })
+
+  it('words the notice by what was omitted, and keeps the generic line only for records from before the counts (D75)', () => {
+    expect(omittedNotice(true, undefined, t)).toBe(zh.turnBlocksTruncated)
+    expect(omittedNotice(false, undefined, t)).toBeUndefined()
+    expect(omittedNotice(true, { dropped: 0, elided: 0 }, t)).toBeUndefined()
+    expect(omittedNotice(true, { dropped: 3, elided: 0 }, t)).toBe(zh.turnOmittedDropped.replace('{dropped}', '3'))
+    expect(omittedNotice(true, { dropped: 0, elided: 12 }, t)).toBe(zh.turnOmittedElided.replace('{elided}', '12'))
+    expect(omittedNotice(true, { dropped: 3, elided: 12 }, t)).toBe(zh.turnOmittedBoth.replace('{dropped}', '3').replace('{elided}', '12'))
+    expect(zh.turnBlocksTruncated).not.toContain('未保留')
+  })
+
+  it('heads the live turn with the counted notice above its plan (D75)', () => {
+    const running = { kind: 'running', startedAt: NOW - 1200, message: '合并清单' } as const
+    let push!: (frame: LiveFrame) => void
+    const follow: FollowTurn = (_id, _start, listener) => { push = listener; return () => {} }
+    const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [running] })), { followTurn: follow }).injected} />)
+    act(() => {
+      push({ kind: 'snapshot', seq: 1, text: '', truncated: false, blocksTruncated: true, blocksOmitted: { dropped: 0, elided: 5 },
+        plan: { type: 'items', entries: [{ content: '读文件', status: 'in_progress' }] },
+        blocks: [{ kind: 'thought', text: '先读' }, { kind: 'tool', toolCallId: 'r1', status: 'completed', startedAt: 1, title: 'Read a.ts', elided: true }] })
+    })
+    const notice = container.querySelector('[data-blocks-omitted]') as HTMLElement
+    expect(notice.textContent).toBe(zh.turnOmittedElided.replace('{elided}', '5'))
+    for (const later of ['[data-live-plan]', '[data-live-output]']) {
+      const node = container.querySelector(later)
+      expect(node, later).not.toBeNull()
+      expect(notice.compareDocumentPosition(node as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
+  })
+
   it('⑤ renders a live frame with blocks as the timeline, and an older host\'s text-only frame as plain text', () => {
     const running = { kind: 'running', startedAt: NOW - 1200, message: '检查改动' } as const
     let push!: (frame: LiveFrame) => void
@@ -3122,6 +3173,13 @@ describe('structured turn content (D58 Step 3)', () => {
     fireEvent.click(within(card).getAllByRole('button')[0] as HTMLElement)
     return container
   }
+
+  it('opens an elided call to its kept input and a note that its output was omitted (D75)', () => {
+    const container = openTool([{ kind: 'tool', toolCallId: 'r', status: 'completed', toolKind: 'read', title: 'Read a.ts', startedAt: 1, endedAt: 2, rawInput: { path: 'a.ts' }, elided: true }])
+    expect(container.querySelector('[data-tool-elided]')?.textContent).toBe(zh.turnToolElided)
+    expect(container.querySelector('[data-tool-input] [data-json-tree]')?.textContent).toBe('{"path":"a.ts"}')
+    expect(container.querySelector('[data-tool-output]')).toBeNull()
+  })
 
   it('① renders each diff item as its own official DiffBlock with path, old/new text and the default line cap', () => {
     const container = openTool([{ kind: 'tool', toolCallId: 'e', status: 'completed', toolKind: 'edit', title: 'Edit', startedAt: 1, endedAt: 2, content: [

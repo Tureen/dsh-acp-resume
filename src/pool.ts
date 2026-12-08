@@ -1102,6 +1102,7 @@ export class AcpSessionPool {
         ...(failureKind === undefined ? {} : { failureKind }),
         ...(structured.blocks.length === 0 ? {} : { blocks: structured.blocks }),
         ...(structured.truncated ? { blocksTruncated: true as const } : {}),
+        ...(structured.omitted === undefined ? {} : { blocksOmitted: structured.omitted }),
         ...(structured.plan === undefined ? {} : { plan: structured.plan }),
         ...(structured.usage === undefined ? {} : { usage: structured.usage }),
       })

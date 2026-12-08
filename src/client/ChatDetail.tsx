@@ -17,7 +17,7 @@ import { PanelFeatureGate } from './PanelFeatureGate.tsx'
 import { parseChatAddress } from './chat-address.ts'
 import { ChatStateDot, chatDotState, LiveElapsed, shortChatId } from './ChatsPanel.tsx'
 import { ChatSettings } from './ChatSettings.tsx'
-import { TurnBlocks, keptPart, type ViewBlock } from './turn-blocks.tsx'
+import { TurnBlocks, keptPart, omittedNotice, type ViewBlock } from './turn-blocks.tsx'
 import { PlanPanel, UsageBar, planVisible, usageVisible } from './turn-status.tsx'
 import type { ChatDetailInjected, ChatSettingsActions, DetailSource, EventItem, FullEntry, PanelChat, RunningItem, TabInfoHook, TurnItem } from './face.ts'
 import type { PanelCopyKey, PanelTranslate } from './locales.ts'
@@ -352,6 +352,7 @@ function TurnExpandedBody({ item, full, fallbackFrame, initialOpenTools, promptO
   const plan = fullEntry?.plan ?? (useFallback ? fallbackFrame.plan : undefined)
   const usage = fullEntry?.usage ?? (useFallback ? fallbackFrame.usage : undefined)
   const blocksTruncated = fullEntry?.blocksTruncated === true || (useFallback && fallbackFrame.blocksTruncated === true)
+  const notice = omittedNotice(blocksTruncated, fullEntry !== undefined ? fullEntry.blocksOmitted : useFallback ? fallbackFrame.blocksOmitted : undefined, t)
   // The timeline stands in for the answer when it ends on a whole text block, or on a head-kept text block
   // that follows earlier text blocks (appending full `output` would repeat those earlier blocks). When no
   // prior text exists, drop the truncated tail block and let the full `output` render once below (D58 fix #1).
@@ -381,6 +382,8 @@ function TurnExpandedBody({ item, full, fallbackFrame, initialOpenTools, promptO
         mode="history"
         t={t}
       />
+      {/* D75: what the bounds left out is about the whole turn, so it heads the turn rather than sitting by one block. */}
+      {notice !== undefined && <p style={styles.aside} data-blocks-truncated="" data-blocks-omitted="">{notice}</p>}
       {/* Plan, usage and the cut flag belong to the record, with or without stored blocks (D58 review #6). */}
       <PlanPanel plan={plan} t={t} />
       {effectiveBlocks === undefined
@@ -406,7 +409,6 @@ function TurnExpandedBody({ item, full, fallbackFrame, initialOpenTools, promptO
       )}
       <TurnErrorRow item={item} t={t} />
       <UsageBar usage={usage} t={t} />
-      {blocksTruncated && <p style={styles.aside} data-blocks-truncated="">{t('turnBlocksTruncated')}</p>}
       {full?.status === 'loading' && !useFallback && <p style={styles.notice}>{t('loadingFull')}</p>}
       {full?.status === 'error' && <p role="alert" style={styles.error}>{t('fullFailed', { message: full.message })}</p>}
       {item.diagnostic !== undefined && (
@@ -549,11 +551,12 @@ function LiveViewport({ frame, settling, active, scrollRootRef, paused, cwd, onT
   // Plan above and usage below the live output in normal document flow (D58 1.0.1: single vertical scrollport).
   const plan = blocks === undefined ? undefined : frame?.plan
   const usage = blocks === undefined ? undefined : frame?.usage
+  const notice = blocks === undefined ? undefined : omittedNotice(frame?.blocksTruncated === true, frame?.blocksOmitted, t)
   return <div>
+    {/* D75: the turn-level notice heads the live turn, above the plan, not beside its first block. */}
+    {notice !== undefined && <p style={styles.aside} data-blocks-truncated="" data-blocks-omitted="">{notice}</p>}
     {planVisible(plan) && <div style={styles.livePlan} data-live-plan=""><PlanPanel plan={plan} t={t} /></div>}
-    {blocks === undefined
-      ? frame?.truncated && <p style={styles.aside}>{t('liveOutput')} · {t('liveTail')}</p>
-      : frame?.blocksTruncated && <p style={styles.aside} data-blocks-truncated="">{t('turnBlocksTruncated')}</p>}
+    {blocks === undefined && frame?.truncated && <p style={styles.aside}>{t('liveOutput')} · {t('liveTail')}</p>}
     <div data-live-output style={{ minHeight: 72, overflowWrap: 'anywhere' }}>
       {blocks !== undefined
         ? blocks.length > 0 ? <TurnBlocks blocks={blocks} live={!settling} active={active} cwd={cwd} onToolToggle={onToolToggle} t={t} /> : waiting

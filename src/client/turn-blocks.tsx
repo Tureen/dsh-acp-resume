@@ -178,6 +178,21 @@ const UNFINISHED = { key: 'turnToolUnfinished', tone: 'neutral' } as const satis
 const unfinished = (status: ToolStatus): boolean => status === 'pending' || status === 'in_progress'
 
 /**
+ * The turn-level notice for what the turn's bounds left out (D75), or
+ * undefined when there is nothing to say: counts when the host reported them
+ * (`blocksOmitted`; zeros mean only text was cut, which each block notes
+ * itself), the generic line for a record or frame from before D75.
+ */
+export function omittedNotice(truncated: boolean, omitted: { readonly dropped: number; readonly elided: number } | undefined, t: PanelTranslate): string | undefined {
+  if (omitted === undefined) return truncated ? t('turnBlocksTruncated') : undefined
+  const { dropped, elided } = omitted
+  if (dropped > 0 && elided > 0) return t('turnOmittedBoth', { dropped, elided })
+  if (dropped > 0) return t('turnOmittedDropped', { dropped })
+  if (elided > 0) return t('turnOmittedElided', { elided })
+  return undefined
+}
+
+/**
  * Which part of a cut text block survived. The live timeline keeps the tail
  * (`true` / `'tail'`: earlier text omitted); the log keeps the final answer's
  * head (`'head'`: later text omitted). Read loosely so records from either
@@ -797,6 +812,7 @@ const ToolBody = memo(function ToolBody({ block, command, showRawOutput, inFligh
   ) : null
   return (
     <div style={styles.toolBody} data-tool-body="">
+      {block.elided === true && <p style={styles.note} data-tool-elided="">{t('turnToolElided')}</p>}
       {keptPart(block.truncated) !== undefined && <p style={styles.note} data-tool-truncated="">{t('turnToolTruncated')}</p>}
       {command !== '' && (
         <section style={styles.section} data-tool-command="">
@@ -870,7 +886,7 @@ const ToolCard = memo(function ToolCard({ block, live, active, cwd, defaultOpen 
   const showRawOutput = !hasContent && block.rawOutput !== undefined
   const command = block.toolKind === 'execute' ? commandOf(block) : ''
   const useCommandText = command !== ''
-  const expandable = useCommandText || block.rawInput !== undefined || hasContent || showRawOutput || keptPart(block.truncated) !== undefined
+  const expandable = useCommandText || block.rawInput !== undefined || hasContent || showRawOutput || keptPart(block.truncated) !== undefined || block.elided === true
   const shown = open && expandable
   const inFlight = live && unfinished(block.status)
   const running = inFlight && active

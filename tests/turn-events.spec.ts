@@ -14,6 +14,8 @@ import type { SessionUpdate } from '@agentclientprotocol/sdk'
 import { acpTurnEvent } from '../src/connection.ts'
 import {
   ERROR_NOTE_MAX,
+  BODY_BUDGET_CHARS,
+  ELIDED_INPUT_MAX_BYTES,
   HEAVY_BLOCK_MAX,
   RAW_STRING_MAX,
   RAW_VALUE_MAX_BYTES,
@@ -296,6 +298,8 @@ describe('TurnTimeline', () => {
     const t = new TurnTimeline()
     t.apply(ev({ kind: 'text', text: '开头' }))
     for (let i = 0; i <= HEAVY_BLOCK_MAX; ++i) t.apply(ev({ kind: 'tool_call', toolCallId: `t${i}`, status: 'pending' }))
+    // D75: the drop is counted for the turn-level notice.
+    expect(t.snapshot().omitted).toEqual({ dropped: 1, elided: 0 })
     expect(t.apply(ev({ kind: 'tool_update', toolCallId: 't0', patch: { status: 'completed' } }))).toBe(false)
     const { blocks, truncated } = t.snapshot()
     expect(truncated).toBe(true)
@@ -351,6 +355,84 @@ describe('TurnTimeline', () => {
     expect(fourth[2]).not.toBe(third[2])
     expect(fourth[2]).not.toHaveProperty('endedAt')
     expect(fourth[1]).toBe(first[1])
+  })
+
+  describe('memory budget (D75)', () => {
+    const READ = 'x'.repeat(16 * 1024)
+    const readCall = (i: number): TurnEvent => ev({
+      kind: 'tool_call', toolCallId: `r${i}`, status: 'completed', title: `Read f${i}.ts`, toolKind: 'read',
+      rawInput: { path: `f${i}.ts`, note: 'n'.repeat(600) }, content: [{ type: 'content', block: { type: 'text', text: READ } }],
+    })
+    /** Serialized body size of one readCall, as the budget measures it. */
+    const bodyOf = (i: number): number => {
+      const e = readCall(i) as Extract<TurnEvent, { kind: 'tool_call' }>
+      return JSON.stringify(e.content).length + JSON.stringify(e.rawInput).length
+    }
+    type Tool = Extract<ReturnType<TurnTimeline['snapshot']>['blocks'][number], { kind: 'tool' }>
+
+    it('keeps every call as a header and elides the oldest outputs once the bodies pass the budget; the newest stay whole', () => {
+      const t = new TurnTimeline(() => 1)
+      t.apply(ev({ kind: 'thought', text: '开始' }))
+      const calls = 200
+      for (let i = 0; i < calls; ++i) t.apply(readCall(i))
+      const { blocks, truncated, omitted } = t.snapshot()
+      const tools = blocks.filter((block): block is Tool => block.kind === 'tool')
+      // Every call is still listed, in order.
+      expect(tools.map(tool => tool.toolCallId)).toEqual(Array.from({ length: calls }, (_, i) => `r${i}`))
+      const whole = Math.floor(BODY_BUDGET_CHARS / bodyOf(0))
+      expect(tools.filter(tool => tool.elided !== true)).toHaveLength(whole)
+      // The elided ones are exactly the oldest: header kept, outputs gone, input shortened.
+      const elided = tools.slice(0, calls - whole)
+      expect(elided.every(tool => tool.elided === true && tool.content === undefined && tool.rawOutput === undefined)).toBe(true)
+      expect(elided[0]).toMatchObject({ toolCallId: 'r0', title: 'Read f0.ts', toolKind: 'read', status: 'completed', startedAt: 1, endedAt: 1 })
+      expect(Buffer.byteLength(JSON.stringify(elided[0]!.rawInput))).toBeLessThanOrEqual(ELIDED_INPUT_MAX_BYTES)
+      expect((elided[0]!.rawInput as { path: string }).path).toBe('f0.ts')
+      expect(tools.at(-1)).toMatchObject({ toolCallId: `r${calls - 1}`, content: [{ type: 'content', block: { type: 'text', text: READ } }] })
+      expect(tools.at(-1)!.elided).toBeUndefined()
+      expect(truncated).toBe(true)
+      expect(omitted).toEqual({ dropped: 0, elided: calls - whole })
+      // Text is never part of the budget.
+      expect(blocks[0]).toMatchObject({ kind: 'thought', text: '开始' })
+    })
+
+    it('elides by when a body last changed: a long call whose output lands late is whole again, and an older one gives way', () => {
+      const t = new TurnTimeline(() => 1)
+      t.apply(ev({ kind: 'tool_call', toolCallId: 'build', status: 'in_progress', title: 'pnpm build', toolKind: 'execute', rawInput: { command: 'pnpm build' } }))
+      const calls = Math.floor(BODY_BUDGET_CHARS / bodyOf(0)) + 3
+      for (let i = 0; i < calls; ++i) t.apply(readCall(i))
+      const tool = (id: string): Tool => t.snapshot().blocks.find((block): block is Tool => block.kind === 'tool' && block.toolCallId === id)!
+      // The build call's tiny input is nothing to elide: it is never marked.
+      expect(tool('build').elided).toBeUndefined()
+      expect(tool('r0').elided).toBe(true)
+      const before = t.snapshot().omitted!.elided
+      t.apply(ev({ kind: 'tool_update', toolCallId: 'r0', patch: { status: 'completed', content: [{ type: 'terminal', terminalId: 'x', output: 'late output' }] } }))
+      expect(tool('r0').elided).toBeUndefined()
+      expect(tool('r0').content).toEqual([{ type: 'terminal', terminalId: 'x', output: 'late output' }])
+      // Only a status change does not bring a call back.
+      t.apply(ev({ kind: 'tool_update', toolCallId: 'r1', patch: { status: 'failed' } }))
+      expect(tool('r1')).toMatchObject({ elided: true, status: 'failed' })
+      expect(t.snapshot().omitted!.elided).toBe(before - 1)
+    })
+
+    it('drops the oldest content blocks (images included) when they pass the budget, keeps the newest even alone over it, and counts them', () => {
+      const t = new TurnTimeline(() => 1)
+      const image = (n: number): TurnEvent => ev({ kind: 'content', source: 'agent', block: { type: 'image', mimeType: 'image/png', data: `${n}`.repeat(BODY_BUDGET_CHARS / 2) } })
+      t.apply(image(1))
+      t.apply(image(2))
+      t.apply(image(3))
+      t.apply(ev({ kind: 'content', source: 'agent', block: { type: 'image', mimeType: 'image/png', data: '9'.repeat(BODY_BUDGET_CHARS + 10) } }))
+      const { blocks, omitted } = t.snapshot()
+      expect(blocks).toHaveLength(1)
+      expect((blocks[0] as { block: { data: string } }).block.data[0]).toBe('9')
+      expect(omitted).toEqual({ dropped: 3, elided: 0 })
+    })
+
+    it('reports nothing omitted while the turn is within its bounds', () => {
+      const t = new TurnTimeline(() => 1)
+      for (let i = 0; i < 10; ++i) t.apply(readCall(i))
+      expect(t.snapshot().omitted).toBeUndefined()
+      expect(t.snapshot().truncated).toBe(false)
+    })
   })
 
   it('returns snapshots later events do not change', () => {
