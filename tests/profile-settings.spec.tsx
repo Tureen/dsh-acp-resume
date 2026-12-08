@@ -148,7 +148,10 @@ it.each([zh, en])('renders the editable paths, control types, and per-backend de
   expect(screen.getByText(copy.profileBackendClearFallback)).toBeTruthy()
   expect(screen.getAllByText(copy.profileBackendAutoHint)).toHaveLength(2)
   for (const key of ['command', 'env', 'permission', 'sandbox', 'registryPath', 'model', 'toolPrefix']) expect(screen.queryByText(key)).toBeNull()
-  for (const el of document.querySelectorAll('code')) expect(el.parentElement?.textContent?.split(' · ')[1]?.length).toBeGreaterThan(0)
+  for (const el of document.querySelectorAll('code')) {
+    expect(el.parentElement?.querySelector('[data-help-sep][data-shimmer-decoration]')).not.toBeNull()
+    expect(el.parentElement?.querySelector('[data-help-text]')?.textContent?.length).toBeGreaterThan(0)
+  }
 })
 
 it('rejects conflicting roles and empty override rules before opening confirmation or writing', () => {

@@ -14,7 +14,7 @@
  */
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { DetailMarkdown } from './detail-markdown.tsx'
-import { Button, PROMPT_BRIEF_CLASS, cleanPreviewResult, useClipboardCopy } from './panel-chrome.tsx'
+import { Button, FONT_SIZE_MICRO, FONT_SIZE_SMALL, PROMPT_BRIEF_CLASS, cleanPreviewResult, useClipboardCopy } from './panel-chrome.tsx'
 import type { PanelTranslate } from './locales.ts'
 
 /** A single parsed `Key: value` field row inside a structured task brief. */
@@ -263,7 +263,7 @@ const styles = {
     minWidth: 0,
   },
   label: {
-    fontSize: 11,
+    fontSize: FONT_SIZE_MICRO,
     fontWeight: 600,
     color: 'var(--dsw-alias-label-tertiary)',
     letterSpacing: '0.02em',
@@ -317,7 +317,7 @@ const styles = {
   },
   summaryKey: {
     flex: 'none',
-    fontSize: 12,
+    fontSize: FONT_SIZE_SMALL,
     fontWeight: 600,
     color: 'var(--dsw-alias-label-tertiary)',
   },
@@ -347,7 +347,7 @@ const styles = {
   },
   fieldKey: {
     margin: 0,
-    fontSize: 12,
+    fontSize: FONT_SIZE_SMALL,
     fontWeight: 600,
     color: 'var(--dsw-alias-label-tertiary)',
     whiteSpace: 'nowrap',

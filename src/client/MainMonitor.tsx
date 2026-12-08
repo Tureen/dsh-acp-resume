@@ -14,7 +14,7 @@
  * @module dsh-acp-resume/client/MainMonitor
  */
 
-import { useCallback, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { Fragment, useCallback, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { ChatDetailBody } from './ChatDetail.tsx'
 import { ChatStateDot, chatDotState, shortChatId } from './ChatsPanel.tsx'
@@ -24,12 +24,20 @@ import type { LiveView } from './live-source.ts'
 import { PANEL_LOCALE, type PanelTranslate } from './locales.ts'
 import {
   Button,
+  DISCLOSURE_TITLE_CLASS,
   DisclosureRow,
+  FONT_SIZE_BODY,
+  FONT_SIZE_MICRO,
+  FONT_SIZE_SECONDARY,
+  FONT_SIZE_SMALL,
   GHOST_LINK_STYLE,
   IconArchiveOutlineRegular,
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
   MarkdownCompactStyle,
+  MetaDot,
+  SECONDARY_INLINE_TEXT_STYLE,
+  SECONDARY_ROW_TEXT_STYLE,
   Tag,
   shortOwner,
 } from './panel-chrome.tsx'
@@ -235,15 +243,19 @@ const styles = {
   },
   railTitle: {
     margin: 0,
-    fontSize: 14,
+    fontSize: FONT_SIZE_BODY,
     fontWeight: 600,
     color: 'var(--dsw-alias-label-primary)',
   },
   // D86: flat borderless ghost text link matching DSH top-bar actions (shared with ChatsPanel footer link).
   headerLink: GHOST_LINK_STYLE,
+  // D88: secondary tier summary separated by shared 2x2 circular dot (matches ChatsPanel header stats).
   railSummary: {
     margin: 0,
-    fontSize: 12,
+    display: 'flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    ...SECONDARY_INLINE_TEXT_STYLE,
     color: 'var(--dsw-alias-label-tertiary)',
   },
   listScroll: {
@@ -287,7 +299,7 @@ const styles = {
     background: 'transparent',
     color: 'var(--dsw-alias-label-secondary)',
     font: 'inherit',
-    fontSize: 12,
+    fontSize: FONT_SIZE_SMALL,
     lineHeight: '18px',
     textAlign: 'left',
     cursor: 'pointer',
@@ -309,7 +321,9 @@ const styles = {
   },
   groupCounts: {
     flex: 'none',
-    fontSize: 11,
+    display: 'inline-flex',
+    alignItems: 'center',
+    fontSize: FONT_SIZE_MICRO,
     color: 'var(--dsw-alias-label-tertiary)',
     fontVariantNumeric: 'tabular-nums',
     whiteSpace: 'nowrap',
@@ -321,7 +335,7 @@ const styles = {
     background: 'transparent',
     color: 'var(--dsw-alias-link, var(--dsw-alias-label-tertiary))',
     font: 'inherit',
-    fontSize: 12,
+    fontSize: FONT_SIZE_SMALL,
     lineHeight: '18px',
     cursor: 'pointer',
   },
@@ -331,6 +345,11 @@ const styles = {
     gap: 4,
     paddingTop: 4,
     borderTop: '1px solid var(--dsw-alias-border-l2)',
+  },
+  releasedHint: {
+    flex: 'none',
+    ...SECONDARY_ROW_TEXT_STYLE,
+    color: 'var(--dsw-alias-label-tertiary)',
   },
   rowButton: {
     width: '100%',
@@ -361,7 +380,7 @@ const styles = {
   rowName: {
     flex: 1,
     minWidth: 0,
-    fontSize: 13,
+    fontSize: FONT_SIZE_SECONDARY,
     fontWeight: 500,
     color: 'var(--dsw-alias-label-primary)',
     overflow: 'hidden',
@@ -372,7 +391,7 @@ const styles = {
     display: 'flex',
     alignItems: 'center',
     gap: 6,
-    fontSize: 11,
+    fontSize: FONT_SIZE_MICRO,
     color: 'var(--dsw-alias-label-tertiary)',
     minWidth: 0,
   },
@@ -395,17 +414,17 @@ const styles = {
     alignItems: 'center',
     justifyContent: 'center',
     padding: 24,
-    fontSize: 13,
+    fontSize: FONT_SIZE_SECONDARY,
     color: 'var(--dsw-alias-label-tertiary)',
   },
   notice: {
     margin: '12px 14px',
-    fontSize: 12,
+    fontSize: FONT_SIZE_SMALL,
     color: 'var(--dsw-alias-label-tertiary)',
   },
   error: {
     margin: '12px 14px',
-    fontSize: 12,
+    fontSize: FONT_SIZE_SMALL,
     color: 'var(--dsw-alias-state-error-primary)',
   },
 } satisfies Record<string, CSSProperties>
@@ -509,14 +528,13 @@ function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSe
     const resolvedTitle = group.ownerSessionId === undefined ? undefined : ownerTitles.get(group.ownerSessionId)
     const groupTitle = resolvedTitle ?? fallbackName
     const groupHint = resolvedTitle !== undefined && shortId !== undefined
-      ? `${resolvedTitle} · ${t('owner', { id: shortId })}`
+      ? `${resolvedTitle} · ${t('owner', { id: shortId })}` // lint-allow: plain-text-dot (native HTML title tooltip)
       : groupTitle
     const countParts = [
       ...(group.runningCount > 0 ? [t('statRunning', { count: group.runningCount })] : []),
       ...(group.errorCount > 0 ? [t('detailErrors', { count: group.errorCount })] : []),
       ...(group.idleCount > 0 ? [t('statIdle', { count: group.idleCount })] : []),
     ]
-    const countSummary = countParts.join(' · ')
     return (
       <section
         key={group.key}
@@ -537,7 +555,16 @@ function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSe
               {isOpen ? CHEVRON_OPEN : CHEVRON_CLOSED}
             </span>
             <span style={styles.groupTitle} data-monitor-group-title="">{groupTitle}</span>
-            {countSummary !== '' ? <span style={styles.groupCounts} data-monitor-group-counts="">{countSummary}</span> : null}
+            {countParts.length > 0 ? (
+              <span style={styles.groupCounts} data-monitor-group-counts="">
+                {countParts.map((part, idx) => (
+                  <Fragment key={idx}>
+                    {idx > 0 && <MetaDot data-group-count-sep="" />}
+                    <span data-group-count-part="">{part}</span>
+                  </Fragment>
+                ))}
+              </span>
+            ) : null}
           </button>
           {group.ownerSessionId !== undefined && openSession !== undefined ? (
             <button
@@ -545,7 +572,7 @@ function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSe
               style={styles.groupJump}
               data-monitor-group-open={group.ownerSessionId}
               title={t('monitorBackToSession')}
-              aria-label={`${groupTitle} · ${t('monitorBackToSession')}`}
+              aria-label={`${groupTitle} · ${t('monitorBackToSession')}`} // lint-allow: plain-text-dot (aria-label string)
               onClick={() => { openSession(group.ownerSessionId!) }}
             >
               ↗
@@ -596,7 +623,9 @@ function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSe
             )}
           </div>
           <p style={styles.railSummary} data-monitor-summary="">
-            {t('monitorSummary', { running: runningCount, total: ordered.length })}
+            <span data-monitor-summary-part="">{t('monitorRunning', { running: runningCount })}</span>
+            <MetaDot data-monitor-summary-sep="" />
+            <span data-monitor-summary-part="">{t('monitorTotal', { total: ordered.length })}</span>
           </p>
         </div>
         {snapshot.status === 'loading' && ordered.length === 0 ? (
@@ -613,10 +642,13 @@ function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSe
                 <DisclosureRow
                   icon={RELEASED_ICON}
                   title={t('releasedGroup', { count: releasedChats.length })}
+                  titleClassName={DISCLOSURE_TITLE_CLASS}
                   open={releasedOpen}
                   expandable
                   expandOnRowClick
+                  keepContentWhenOpen
                   onToggle={toggleReleased}
+                  collapsedContent={<>{' '}<MetaDot data-released-sep="" /><span style={styles.releasedHint}>{releasedOpen ? t('collapse') : t('expand')}</span></>}
                 >
                   {releasedOpen ? <ul style={styles.list}>{releasedChats.map(chat => renderRow(chat, true))}</ul> : null}
                 </DisclosureRow>

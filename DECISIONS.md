@@ -1884,3 +1884,19 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 - 真实 Chromium（`ego-browser`，416px 侧栏宽，实载 DSH `design-platform.css` + `ui-primitives`）完成 `agy` / `codex` / `kiro` 三端全状态截图肉眼验收（低占比 / 中占比 / 警告态 / 英文态 / 旧无 `kind` 记录 / Kiro 80% 阈值刻度）。
 - 变异对照：临时禁用 `connection.ts` 的 `kiroContextUsage`（直接返回 `undefined`），D87 Kiro `_meta` 集成测试必红（`kind: 'info'` 而非 `kind: 'usage'`）；恢复后转绿。
 - 受影响 9 个 spec 文件单次运行：`live-buffer.spec.ts` (5/5)、`turn-events.spec.ts` (27/27)、`turn-status.spec.tsx` (11/11)、`perf-d77-batch2.spec.tsx` (6/6)、`main-monitor.spec.tsx` (13/13)、`panel.spec.ts` (37/37)、`client.spec.tsx` (263/263)、`connection.spec.ts` (73/73) 一次性全绿；`connection-codex.spec.ts` 首轮 51/52（仅 1 处测试断言漏补 `kind: 'tokens'`），补齐后该单测定向验证通过。`tsc` + `tsdown` + `tsc client` 零错误。
+
+## D88 全站清除渲染态 `' · '` 与裸像素字号 + CI 静态守卫（2026-12-08，1.5.2）
+
+背景：列表页（1.3.0）、单会话设置行（D76）、插件详情摘要（D86）与底部「已释放 (N) · 展开」先后四次因手写 `' · '` 拼接或硬编码字号出现字体/层次不一致，全靠截图返工。
+
+决策：
+1. **DSH 字阶核查与共享 token 阶梯（`src/client/panel-chrome.tsx`）**：
+   - 查清 DSH `packages/client/ui-theme/src/styles/gradient-shadow-text.css`：官方仅定义 `--dsh-content-font-size`（14px）、`--dsh-content-font-size-secondary`（13px）与 `--dsw-font-markdown-small-font-size`（12px），无 `--dsh-content-font-size-tertiary`。
+   - 统一在 `panel-chrome.tsx` 导出 `FONT_SIZE_BODY` / `FONT_SIZE_SECONDARY` / `FONT_SIZE_SMALL` / `FONT_SIZE_MICRO`（`calc(var(--dsh-content-font-size-secondary, 13px) - 2px)`，沿用 `turn-blocks.tsx` 既有写法）及 `SECONDARY_ROW_TEXT_STYLE` / `SECONDARY_INLINE_TEXT_STYLE` / `DISCLOSURE_TITLE_CLASS` / `META_DOT_INLINE_STYLE`，全 `src/client/*.tsx` 消除所有裸数字 `fontSize`。
+   - 信息主行（`PlanPanel` 折叠进度、`MainMonitor` 顶栏摘要、卡片主名等）归次阶 13px；有意的 12px 弱标注（`sectionCount`、`id`、表单控件、提示、时间）走 `FONT_SIZE_SMALL`；11px 微标注（徽标、代码片段、辅助计数）走 `FONT_SIZE_MICRO`。
+2. **渲染态 `' · '` 一次清零**：
+   - 全部渲染态中点拼接改为共享 `<MetaDot />`：`ChatsPanel`（D28 额度行保留原「剩 X%」文案、工作流运行行与无成员步骤）、`MainMonitor`（顶栏统计拆 `monitorRunning` + `monitorTotal`、分组计数、底部「已释放 (N)」补齐两层标题与圆点副文）、`TeamSection`（实查官方 `MenuItem.label` 为 `ReactNode`，团队切换器下拉项一并改用 `<MetaDot />`）、`turn-status.tsx`（`PlanPanel` 进度摘要并去重 `planSep`）、`ChatDetail`（过程总控、截断提示、重连事件行并去重 `metaSep`）、`ChatSettings`（未提供提示）、`ProfileSettings`（字段帮助说明）、`turn-blocks.tsx`（`ProcessGroupRow` 实时活动行拆为 `title` + `collapsedContent` 省略详情并去重 `styles.sep`）。
+   - 仅原生 HTML `title` / `aria-label` 与纯字符串 `formatTurnTime` 保留纯文本 `' · '` 并加 `// lint-allow: plain-text-dot` 显式豁免。
+   - `ChatsPanel`（后端状态/近期工作流/已释放）、`MainMonitor`（已释放）、`TeamSection`（空闲角色）统一为 `DisclosureRow` 挂 `titleClassName={DISCLOSURE_TITLE_CLASS}`，与 D86 插件配置两层标题一致。
+3. **静态 lint 守卫入 CI（`scripts/check-client-style.mjs`）**：
+   - 零外部依赖 ESM 脚本检查 `no-middle-dot-join` 与 `no-raw-font-size`，接入 `package.json`（`check:client-style`、`prepack`）与 `.github/workflows/ci.yml`，并配 `tests/check-client-style.spec.ts` 单测。

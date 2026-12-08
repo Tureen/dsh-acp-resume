@@ -23,11 +23,11 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   DEFAULT_DIFF_MAX_LINES: 16,
   DEFAULT_TERMINAL_MAX_LINES: 16,
   DiffBlock: ({ diffs }: { diffs: readonly { path: string }[] }) => <div data-diff-block="">{diffs.map(d => d.path).join(',')}</div>,
-  DisclosureRow: ({ icon, title, open, collapsedContent, onToggle, children }: {
-    icon?: ReactNode; title: string; open: boolean; collapsedContent?: ReactNode; onToggle?: () => void; children?: ReactNode
+  DisclosureRow: ({ icon, title, titleClassName, open, collapsedContent, onToggle, children }: {
+    icon?: ReactNode; title: string; titleClassName?: string; open: boolean; collapsedContent?: ReactNode; onToggle?: () => void; children?: ReactNode
   }) => (
     <div data-disclosure="" data-open={open ? '' : undefined}>
-      <button type="button" onClick={onToggle}>{icon}<span>{title}</span>{collapsedContent}</button>
+      <button type="button" onClick={onToggle}>{icon}<span data-disclosure-title="" className={titleClassName}>{title}</span>{collapsedContent}</button>
       {open ? children : null}
     </div>
   ),
@@ -257,7 +257,15 @@ describe('main full-width ACP monitor (D65-A)', () => {
     // Both owners appear together (no single-session filtering).
     expect(list.textContent).toContain('aaaa1111')
     expect(list.textContent).toContain('bbbb2222')
-    expect(list.querySelector('[data-monitor-summary]')?.textContent).toBe('2 运行中 · 共 4 个')
+    const summary = list.querySelector('[data-monitor-summary]') as HTMLElement
+    expect(summary.textContent).not.toContain('·')
+    expect([...summary.querySelectorAll('[data-monitor-summary-part]')].map(el => el.textContent)).toEqual(['2 运行中', '共 4 个'])
+    expect(summary.querySelectorAll('[data-monitor-summary-sep][data-shimmer-decoration]')).toHaveLength(1)
+    expect(summary.style.fontSize).toBe('var(--dsh-content-font-size-secondary, 13px)')
+    // Bottom released DisclosureRow matches D86/D88 two-tier title + MetaDot + 13px hint.
+    const releasedTitle = list.querySelector('[data-monitor-released] [data-disclosure-title]') as HTMLElement
+    expect(releasedTitle.className).toBe('acp-config-title')
+    expect(list.querySelector('[data-monitor-released] [data-released-sep][data-shimmer-decoration]')).not.toBeNull()
     // List dots are static (data-dot-still) per D55/D56.
     const listDots = [...list.querySelectorAll('[data-dot]')]
     expect(listDots).toHaveLength(4)
@@ -633,9 +641,15 @@ describe('main full-width ACP monitor (D65-A)', () => {
     expect(errGroupEl.hasAttribute('data-open')).toBe(true)
     expect(idleGroupEl.hasAttribute('data-open')).toBe(false)
     expect(unownedGroupEl.hasAttribute('data-open')).toBe(false)
-    expect(runGroupEl.querySelector('[data-monitor-group-counts]')?.textContent).toBe('1 进行中 · 1 出错 · 1 空闲')
-    expect(errGroupEl.querySelector('[data-monitor-group-counts]')?.textContent).toBe('1 出错 · 1 空闲')
-    expect(idleGroupEl.querySelector('[data-monitor-group-counts]')?.textContent).toBe('1 空闲')
+    const runCounts = runGroupEl.querySelector('[data-monitor-group-counts]') as HTMLElement
+    expect(runCounts.textContent).not.toContain('·')
+    expect([...runCounts.querySelectorAll('[data-group-count-part]')].map(el => el.textContent)).toEqual(['1 进行中', '1 出错', '1 空闲'])
+    expect(runCounts.querySelectorAll('[data-group-count-sep][data-shimmer-decoration]')).toHaveLength(2)
+    const errCounts = errGroupEl.querySelector('[data-monitor-group-counts]') as HTMLElement
+    expect(errCounts.textContent).not.toContain('·')
+    expect([...errCounts.querySelectorAll('[data-group-count-part]')].map(el => el.textContent)).toEqual(['1 出错', '1 空闲'])
+    expect(errCounts.querySelectorAll('[data-group-count-sep][data-shimmer-decoration]')).toHaveLength(1)
+    expect([...idleGroupEl.querySelectorAll('[data-group-count-part]')].map(el => el.textContent)).toEqual(['1 空闲'])
     expect(unownedGroupEl.querySelector('[data-monitor-group-title]')?.textContent).toBe(zh.monitorUnownedGroup)
     expect(unownedGroupEl.querySelector('[data-monitor-group-open]')).toBeNull()
     expect(en.monitorUnownedGroup).toBe('Unowned')

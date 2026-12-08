@@ -42,6 +42,9 @@ import {
   DEFAULT_TERMINAL_MAX_LINES,
   DiffBlock,
   DisclosureRow,
+  FONT_SIZE_MICRO,
+  FONT_SIZE_SECONDARY,
+  FONT_SIZE_SMALL,
   FileTypeIcon,
   IconApiOutlineRegular,
   IconBrowseOutlineRegular,
@@ -51,7 +54,10 @@ import {
   IconSparkleRegular,
   IconThinkOutlineRegular,
   ImageLightbox,
+  MetaDot,
   PathLabel,
+  SECONDARY_INLINE_TEXT_STYLE,
+  SECONDARY_ROW_TEXT_STYLE,
   Tag,
   TerminalBlock,
   cleanPreview,
@@ -77,12 +83,10 @@ type ViewTool = ToolBlock<ViewContent>
 
 const styles = {
   root: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 },
-  // Official DSH ReasoningRow / ToolRow 2x2 dot separator between title and summary (1.2.2).
-  sep: { flex: 'none', width: 2, height: 2, borderRadius: 1, margin: '0 8px', background: 'var(--dsw-alias-label-caption)' },
   // Matches DSH ReasoningRow.module.css `.summary`: secondary tier 13px, single-line CSS ellipsis.
-  summary: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 'var(--dsh-content-font-size-secondary, 13px)', lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))', color: 'var(--dsw-alias-label-tertiary)' },
+  summary: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', ...SECONDARY_INLINE_TEXT_STYLE, color: 'var(--dsw-alias-label-tertiary)' },
   aside: { display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 8, flex: 'none' },
-  duration: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' },
+  duration: { fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' },
   // Matches DSH ReasoningRow.module.css `.thinkBody`: indent under title (16px icon + 6px gap), paired with `MarkdownText variant="compact"`.
   thoughtBody: { padding: '4px 0 4px calc(22px + var(--dsh-content-font-delta, 0px))', minWidth: 0 },
   // Live-tail thought expanded viewport (1.3.4, matching DSH ChatGroupSeat.module.css): borderless transparent cap, chains cleanly to outer scroll, zero sticky (D49).
@@ -144,11 +148,11 @@ const styles = {
     color: 'var(--dsw-alias-state-error-primary)',
   },
   ioDivider: { flex: 'none', height: 0.5, background: 'var(--dsw-alias-border-l2)' },
-  summarySuffix: { flex: 'none', display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 8, whiteSpace: 'nowrap', fontSize: 'var(--dsh-content-font-size-secondary, 13px)', lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))' },
-  exitBadge: { flex: 'none', padding: '0 5px', borderRadius: 4, fontSize: 11, lineHeight: '18px', fontFamily: 'var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace))', color: 'var(--dsw-alias-state-error-primary)', background: 'var(--dsw-alias-interactive-bg-hover)' },
-  diffStat: { flex: 'none', fontFamily: 'var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace))', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)', color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' },
-  note: { margin: 0, fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' },
-  placeholder: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-label-tertiary)', overflowWrap: 'anywhere' },
+  summarySuffix: { flex: 'none', display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 8, whiteSpace: 'nowrap', ...SECONDARY_ROW_TEXT_STYLE },
+  exitBadge: { flex: 'none', padding: '0 5px', borderRadius: 4, fontSize: FONT_SIZE_MICRO, lineHeight: '18px', fontFamily: 'var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace))', color: 'var(--dsw-alias-state-error-primary)', background: 'var(--dsw-alias-interactive-bg-hover)' },
+  diffStat: { flex: 'none', fontFamily: 'var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace))', fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' },
+  note: { margin: 0, fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-tertiary)' },
+  placeholder: { margin: 0, fontSize: FONT_SIZE_SMALL, color: 'var(--dsw-alias-label-tertiary)', overflowWrap: 'anywhere' },
   thumb: { display: 'block', padding: 0, border: '1px solid var(--dsw-alias-border-l2)', borderRadius: 6, background: 'transparent', cursor: 'zoom-in', maxWidth: '100%', alignSelf: 'flex-start' },
   thumbImage: { display: 'block', maxHeight: 160, maxWidth: '100%', borderRadius: 6 },
   // Single vertical scrollport (D58 1.0.1): long unified-diff text resources fold head/tail instead of scrolling inside fixed boxes.
@@ -162,8 +166,7 @@ const styles = {
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
-    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
-    lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))',
+    ...SECONDARY_ROW_TEXT_STYLE,
     color: 'var(--dsw-alias-label-tertiary)',
   },
   errorPreview: { color: 'var(--dsw-alias-state-error-primary)' },
@@ -177,13 +180,12 @@ const styles = {
     borderRadius: 8,
     border: '0.5px solid var(--dsw-alias-border-l2)',
     background: 'var(--dsw-alias-card-fill)',
-    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
-    lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
+    ...SECONDARY_INLINE_TEXT_STYLE,
     minWidth: 0,
   },
   steerLabel: {
     flex: 'none',
-    fontSize: 11,
+    fontSize: FONT_SIZE_MICRO,
     fontWeight: 600,
     color: 'var(--dsw-alias-label-secondary)',
     whiteSpace: 'nowrap',
@@ -584,7 +586,7 @@ function groupContent(items: readonly ToolContent<ViewContent>[]): ContentGroup[
 }
 
 /** Shared 2x2 dot separator matching DSH `ReasoningRow` and `ToolRow` (1.2.2). */
-const ROW_SEP = <span style={styles.sep} data-row-sep="" aria-hidden="true" />
+const ROW_SEP = <MetaDot data-row-sep="" />
 
 const STREAMING_SUMMARY_STYLE: CSSProperties = {
   ...styles.summary,
@@ -1313,6 +1315,8 @@ export function segmentTurnBlocks(blocks: readonly ViewBlock[], live: boolean): 
 export interface ProcessGroupTitle {
   readonly activity: ProcessHeaderActivity
   readonly title: string
+  /** Optional live activity detail rendered beside the title after a shared 2x2 dot (D88). */
+  readonly detail?: string
 }
 
 /**
@@ -1342,11 +1346,11 @@ export function summarizeProcessGroup(
       const activity = classifyToolActivity(activeTool)
       const verb = t(RUNNING_ACTIVITY_KEYS[activity])
       const detail = liveToolDetail(activeTool, cwd)
-      return { activity, title: detail === '' ? verb : `${verb} · ${detail}` }
+      return detail === '' ? { activity, title: verb } : { activity, title: verb, detail }
     }
     const detail = latestLiveThoughtDetail(blocks)
     const verb = t(RUNNING_ACTIVITY_KEYS.thinking)
-    return { activity: 'thinking', title: detail === '' ? verb : `${verb} · ${detail}` }
+    return detail === '' ? { activity: 'thinking', title: verb } : { activity: 'thinking', title: verb, detail }
   }
 
   const counts = new Map<ProcessActivityKind, number>()
@@ -1394,7 +1398,7 @@ function useStableLiveGroupTitle(desired: ProcessGroupTitle, active: boolean): P
       setDisplayed(desired)
       return
     }
-    if (displayedRef.current.activity === desired.activity && displayedRef.current.title === desired.title) return
+    if (displayedRef.current.activity === desired.activity && displayedRef.current.title === desired.title && displayedRef.current.detail === desired.detail) return
     const remaining = PROCESS_TITLE_MINIMUM_MS - (Date.now() - displayedAtRef.current)
     const commit = (): void => {
       const next = desiredRef.current
@@ -1408,7 +1412,7 @@ function useStableLiveGroupTitle(desired: ProcessGroupTitle, active: boolean): P
     }
     const timer = setTimeout(commit, remaining)
     return () => { clearTimeout(timer) }
-  }, [active, desired.activity, desired.title])
+  }, [active, desired.activity, desired.title, desired.detail])
 
   return active ? displayed : desired
 }
@@ -1517,6 +1521,8 @@ const ProcessGroupRow = memo(function ProcessGroupRow({
       <DisclosureRow
         icon={icon}
         title={shown.title}
+        collapsedContent={shown.detail === undefined ? undefined : <>{' '}{ROW_SEP}<span style={styles.summary} data-process-group-detail="">{shown.detail}</span></>}
+        keepContentWhenOpen
         open={open}
         expandable
         expandOnRowClick

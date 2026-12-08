@@ -11,13 +11,17 @@
  * @module dsh-acp-resume/client/turn-status
  */
 
-import { memo, useState, type CSSProperties, type ReactNode } from 'react'
+import { Fragment, memo, useState, type CSSProperties, type ReactNode } from 'react'
 import type { PlanEntryPriority, PlanEntryStatus, TurnPlan, TurnUsage } from '../turn-events.ts'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import type { PanelTranslate } from './locales.ts'
 import {
+  FONT_SIZE_SECONDARY,
+  FONT_SIZE_SMALL,
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
+  MetaDot,
+  SECONDARY_INLINE_TEXT_STYLE,
   StateDot,
   Tag,
   type StateDotState,
@@ -102,8 +106,7 @@ const styles = {
     border: 'none',
     background: 'transparent',
     color: 'var(--dsw-alias-label-tertiary)',
-    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
-    lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
+    ...SECONDARY_INLINE_TEXT_STYLE,
     textAlign: 'left',
     cursor: 'pointer',
   },
@@ -112,16 +115,14 @@ const styles = {
     fontWeight: 500,
     color: 'var(--dsw-alias-label-secondary)',
   },
-  planSep: {
-    flex: 'none',
-    width: 2,
-    height: 2,
-    borderRadius: 1,
-    background: 'var(--dsw-alias-label-caption)',
+  planDotTight: {
+    margin: 0,
   },
   planCount: {
     flex: 'none',
-    fontSize: 12,
+    display: 'inline-flex',
+    alignItems: 'center',
+    fontSize: FONT_SIZE_SECONDARY,
     fontVariantNumeric: 'tabular-nums',
     color: 'var(--dsw-alias-label-tertiary)',
     whiteSpace: 'nowrap',
@@ -132,7 +133,7 @@ const styles = {
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
-    fontSize: 12,
+    fontSize: FONT_SIZE_SECONDARY,
     color: 'var(--dsw-alias-label-tertiary)',
   },
   planChevron: {
@@ -154,7 +155,7 @@ const styles = {
     display: 'flex',
     alignItems: 'flex-start',
     gap: 6,
-    fontSize: 12,
+    fontSize: FONT_SIZE_SMALL,
     lineHeight: 1.45,
     color: 'var(--dsw-alias-label-secondary)',
   },
@@ -177,12 +178,12 @@ const styles = {
     textDecoration: 'line-through',
   },
   planMarkdown: {
-    fontSize: 12,
+    fontSize: FONT_SIZE_SMALL,
     minWidth: 0,
     color: 'var(--dsw-alias-label-secondary)',
   },
   planFile: {
-    fontSize: 12,
+    fontSize: FONT_SIZE_SMALL,
     color: 'var(--dsw-alias-label-tertiary)',
     wordBreak: 'break-all',
   },
@@ -196,7 +197,7 @@ const styles = {
     padding: '2px 0',
     border: 'none',
     background: 'transparent',
-    fontSize: 12,
+    fontSize: FONT_SIZE_SMALL,
     lineHeight: 1.4,
     color: 'var(--dsw-alias-label-tertiary)',
     fontVariantNumeric: 'tabular-nums',
@@ -295,8 +296,8 @@ const styles = {
   },
 } satisfies Record<string, CSSProperties>
 
-/** Zero-omitting progress summary aligned with DSH `TodoPanel.progressLabel` (1.4.0). */
-function planProgressSummary(entries: readonly { readonly status?: PlanEntryStatus }[], t: PanelTranslate): string {
+/** Zero-omitting progress summary segments aligned with DSH `TodoPanel.progressLabel` (1.4.0 / D88). */
+function planProgressParts(entries: readonly { readonly status?: PlanEntryStatus }[], t: PanelTranslate): readonly string[] {
   let done = 0
   let active = 0
   let pending = 0
@@ -309,7 +310,7 @@ function planProgressSummary(entries: readonly { readonly status?: PlanEntryStat
     ...(done > 0 ? [t('turnPlanProgressDone', { count: done })] : []),
     ...(active > 0 ? [t('turnPlanProgressActive', { count: active })] : []),
     ...(pending > 0 ? [t('turnPlanProgressPending', { count: pending })] : []),
-  ].join(' · ')
+  ]
 }
 
 function firstNonEmptyPreview(text: string): string {
@@ -344,7 +345,7 @@ export const PlanPanel = memo(function PlanPanel({ plan, defaultOpen = false, t 
           <span style={styles.planTitle}>{t('turnPlanHeading')}</span>
           {!open && preview !== '' && (
             <>
-              <span style={styles.planSep} aria-hidden="true" />
+              <MetaDot style={styles.planDotTight} data-plan-sep="" />
               <span style={styles.planActive} title={preview}>{preview}</span>
             </>
           )}
@@ -371,7 +372,7 @@ export const PlanPanel = memo(function PlanPanel({ plan, defaultOpen = false, t 
           <span style={styles.planTitle}>{t('turnPlanHeading')}</span>
           {!open && (
             <>
-              <span style={styles.planSep} aria-hidden="true" />
+              <MetaDot style={styles.planDotTight} data-plan-sep="" />
               <span style={styles.planActive} title={plan.uri}>{plan.uri}</span>
             </>
           )}
@@ -384,7 +385,7 @@ export const PlanPanel = memo(function PlanPanel({ plan, defaultOpen = false, t 
     )
   }
   const ordered = plan.entries
-  const progressText = planProgressSummary(ordered, t)
+  const progressParts = planProgressParts(ordered, t)
   const activeEntry = ordered.find(entry => entry.status === 'in_progress')
   return (
     <section data-turn-plan="" data-plan-type="items" data-open={open ? '' : undefined} style={styles.planCard}>
@@ -396,11 +397,18 @@ export const PlanPanel = memo(function PlanPanel({ plan, defaultOpen = false, t 
         style={styles.planToggle}
       >
         <span style={styles.planTitle}>{t('turnPlanHeading')}</span>
-        <span style={styles.planSep} aria-hidden="true" />
-        <span style={styles.planCount} data-plan-progress="">{progressText}</span>
+        <MetaDot style={styles.planDotTight} data-plan-sep="" />
+        <span style={styles.planCount} data-plan-progress="">
+          {progressParts.map((part, idx) => (
+            <Fragment key={idx}>
+              {idx > 0 && <MetaDot data-plan-progress-sep="" />}
+              <span data-plan-progress-part="">{part}</span>
+            </Fragment>
+          ))}
+        </span>
         {!open && activeEntry !== undefined && (
           <>
-            <span style={styles.planSep} aria-hidden="true" />
+            <MetaDot style={styles.planDotTight} data-plan-sep="" />
             <span style={styles.planActive} data-plan-active="" title={activeEntry.content}>{activeEntry.content}</span>
           </>
         )}
@@ -475,7 +483,7 @@ export const UsageBar = memo(function UsageBar({ usage, t }: UsageBarProps): Rea
   const costLabel = usage.cost === undefined
     ? undefined
     : t('turnUsageCost', { amount: usage.cost.amount, currency: usage.cost.currency })
-  const tooltip = [summary, countsLabel, thresholdLabel, costLabel].filter((part): part is string => part !== undefined).join(' · ')
+  const tooltip = [summary, countsLabel, thresholdLabel, costLabel].filter((part): part is string => part !== undefined).join(' · ') // lint-allow: plain-text-dot (native HTML title tooltip)
 
   return (
     <div

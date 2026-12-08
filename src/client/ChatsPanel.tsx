@@ -31,7 +31,12 @@
 import { Fragment, useCallback, useId, useMemo, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
 import {
   Button,
+  DISCLOSURE_TITLE_CLASS,
   DisclosureRow,
+  FONT_SIZE_BODY,
+  FONT_SIZE_MICRO,
+  FONT_SIZE_SECONDARY,
+  FONT_SIZE_SMALL,
   GHOST_LINK_STYLE,
   IconArchiveOutlineRegular,
   IconChevronDownOutlineRegular,
@@ -45,6 +50,7 @@ import {
   MetaDot,
   Modal,
   PanelCard,
+  SECONDARY_INLINE_TEXT_STYLE,
   SECONDARY_ROW_TEXT_STYLE,
   SectionHeading,
   StateDot,
@@ -103,32 +109,34 @@ const styles = {
   root: { display: 'flex', flexDirection: 'column', gap: 14, padding: 12, height: '100%', overflowY: 'auto', boxSizing: 'border-box', background: 'var(--dsw-alias-bg-base)' },
   headerWrap: { display: 'flex', flexDirection: 'column', gap: 4 },
   header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  heading: { margin: 0, fontSize: 14, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
-  notice: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-label-secondary)' },
-  error: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' },
+  heading: { margin: 0, fontSize: FONT_SIZE_BODY, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
+  notice: { margin: 0, fontSize: FONT_SIZE_SMALL, color: 'var(--dsw-alias-label-secondary)' },
+  error: { margin: 0, fontSize: FONT_SIZE_SMALL, color: 'var(--dsw-alias-state-error-primary)' },
   empty: { display: 'flex', flexDirection: 'column', gap: 4, padding: '24px 4px', textAlign: 'center' },
   section: { display: 'flex', flexDirection: 'column', gap: 8 },
   cardItem: { listStyle: 'none' },
   card: { cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 4, padding: '8px 10px' },
   nameButton: { flex: 1, minWidth: 0, padding: 0, border: 0, background: 'transparent', textAlign: 'left', font: 'inherit', cursor: 'pointer' },
   cardHead: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 },
-  cardMeta: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '2px 8px', fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' },
-  cardPreview: { fontSize: 12, lineHeight: 1.4, color: 'var(--dsw-alias-label-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  cardMeta: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '2px 8px', fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-tertiary)' },
+  cardPreview: { fontSize: FONT_SIZE_SMALL, lineHeight: 1.4, color: 'var(--dsw-alias-label-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   menuWrap: { flex: 'none', display: 'inline-flex', alignItems: 'center' },
-  name: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 13, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
-  id: { fontSize: 12, fontWeight: 400, color: 'var(--dsw-alias-label-tertiary)' },
+  name: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: FONT_SIZE_SECONDARY, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
+  wfNameRow: { flex: 1, minWidth: 0, display: 'inline-flex', alignItems: 'center', overflow: 'hidden', fontSize: FONT_SIZE_SECONDARY, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
+  wfNamePart: { flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  wfStepPart: { flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 400, color: 'var(--dsw-alias-label-secondary)' },
+  id: { fontSize: FONT_SIZE_SMALL, fontWeight: 400, color: 'var(--dsw-alias-label-tertiary)' },
   dot: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 14, flex: 'none' },
   list: { display: 'flex', flexDirection: 'column', gap: 8, margin: 0, padding: 0, listStyle: 'none' },
   groupToggle: { alignSelf: 'flex-start' },
   controls: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
-  // D76 / D86: secondary tier header stats separated by 2x2 circular dots (zero `·` chars).
+  // D76 / D86 / D88: secondary tier header stats separated by 2x2 circular dots.
   countNote: {
     margin: 0,
     display: 'flex',
     alignItems: 'center',
     flexWrap: 'wrap',
-    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
-    lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
+    ...SECONDARY_INLINE_TEXT_STYLE,
     color: 'var(--dsw-alias-label-tertiary)',
   },
   backendSection: { flexShrink: 0, overflow: 'hidden' },
@@ -142,6 +150,15 @@ const styles = {
     ...SECONDARY_ROW_TEXT_STYLE,
     color: 'var(--dsw-alias-label-tertiary)',
   },
+  backendCheckBtn: {
+    flex: 'none',
+    whiteSpace: 'nowrap',
+  },
+  backendCheckBtnBusy: {
+    flex: 'none',
+    whiteSpace: 'nowrap',
+    opacity: 0.6,
+  },
   releasedHint: {
     flex: 'none',
     ...SECONDARY_ROW_TEXT_STYLE,
@@ -152,28 +169,28 @@ const styles = {
   backendCard: { display: 'flex', flexDirection: 'column', gap: 5, padding: '8px 10px', overflowWrap: 'anywhere' },
   backendCardHead: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, minWidth: 0 },
   backendCardIdentity: { display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 0, flexWrap: 'wrap' },
-  backendName: { fontSize: 13, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
-  backendMeta: { display: 'flex', flexWrap: 'wrap', gap: '2px 10px', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' },
-  backendDetail: { display: 'flex', flexWrap: 'wrap', gap: '2px 10px', fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' },
+  backendName: { fontSize: FONT_SIZE_SECONDARY, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
+  backendMeta: { display: 'flex', flexWrap: 'wrap', gap: '2px 10px', fontSize: FONT_SIZE_SMALL, color: 'var(--dsw-alias-label-secondary)' },
+  backendDetail: { display: 'flex', flexWrap: 'wrap', gap: '2px 10px', fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-tertiary)' },
   backendUsageBar: { padding: '6px 10px', borderTop: '1px solid var(--dsw-alias-border-l2)' },
   backendAlertWarn: {
     display: 'flex', alignItems: 'center', gap: 6, width: '100%', padding: '6px 10px', borderRadius: 8,
     border: '1px solid var(--dsw-alias-state-warn-primary)', borderLeft: '3px solid var(--dsw-alias-state-warn-primary)',
     background: 'var(--dsw-alias-card-fill)', color: 'var(--dsw-alias-label-primary)',
-    textAlign: 'left', font: 'inherit', fontSize: 12, cursor: 'pointer', boxSizing: 'border-box',
+    textAlign: 'left', font: 'inherit', fontSize: FONT_SIZE_SMALL, cursor: 'pointer', boxSizing: 'border-box',
   },
   backendAlertError: {
     display: 'flex', alignItems: 'center', gap: 6, width: '100%', padding: '6px 10px', borderRadius: 8,
     border: '1px solid var(--dsw-alias-state-error-primary)', borderLeft: '3px solid var(--dsw-alias-state-error-primary)',
     background: 'var(--dsw-alias-card-fill)', color: 'var(--dsw-alias-state-error-primary)',
-    textAlign: 'left', font: 'inherit', fontSize: 12, cursor: 'pointer', boxSizing: 'border-box',
+    textAlign: 'left', font: 'inherit', fontSize: FONT_SIZE_SMALL, cursor: 'pointer', boxSizing: 'border-box',
   },
   backendAlertText: { flex: 1, minWidth: 0, overflowWrap: 'anywhere' },
   backendSettingsFooter: { display: 'flex', justifyContent: 'flex-start', padding: '4px 10px 6px', borderTop: '1px solid var(--dsw-alias-border-l2)' },
   backendSettingsLink: { ...GHOST_LINK_STYLE, padding: '0 4px' },
   presetFallbackCard: { display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 10px' },
   presetFallbackHead: { display: 'flex', alignItems: 'center', gap: 6, color: 'var(--dsw-alias-state-warn-primary)' },
-  presetFallbackBody: { margin: 0, fontSize: 12, lineHeight: 1.45, color: 'var(--dsw-alias-label-secondary)' },
+  presetFallbackBody: { margin: 0, fontSize: FONT_SIZE_SMALL, lineHeight: 1.45, color: 'var(--dsw-alias-label-secondary)' },
   presetFallbackActions: { display: 'flex', alignItems: 'center', gap: 6 },
   usage: { display: 'flex', flexDirection: 'column', gap: 2 },
   wfSection: { display: 'flex', flexDirection: 'column', gap: 8 },
@@ -181,13 +198,13 @@ const styles = {
   wfHead: { display: 'flex', alignItems: 'center', gap: 6, width: '100%', padding: 0, border: 0, background: 'transparent', textAlign: 'left', font: 'inherit', cursor: 'pointer', minWidth: 0 },
   wfChevron: { flex: 'none', display: 'inline-flex', alignItems: 'center', color: 'var(--dsw-alias-label-tertiary)' },
   wfSteps: { display: 'flex', flexDirection: 'column', gap: 4, margin: 0, paddingLeft: 20, listStyle: 'none' },
-  wfStep: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, fontSize: 12, color: 'var(--dsw-alias-label-secondary)' },
+  wfStep: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, fontSize: FONT_SIZE_SMALL, color: 'var(--dsw-alias-label-secondary)' },
   wfStepId: { fontWeight: 600 },
   wfMeta: { color: 'var(--dsw-alias-label-tertiary)' },
   wfMember: { display: 'inline-flex', alignItems: 'center', gap: 4 },
-  wfMemberButton: { display: 'inline-flex', alignItems: 'center', gap: 4, padding: 0, border: 0, background: 'transparent', font: 'inherit', fontSize: 12, color: 'var(--dsw-alias-label-secondary)', cursor: 'pointer', textDecoration: 'underline' },
-  usageError: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' },
-  elapsed: { flex: 'none', fontSize: 12, color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' },
+  wfMemberButton: { display: 'inline-flex', alignItems: 'center', gap: 4, padding: 0, border: 0, background: 'transparent', font: 'inherit', fontSize: FONT_SIZE_SMALL, color: 'var(--dsw-alias-label-secondary)', cursor: 'pointer', textDecoration: 'underline' },
+  usageError: { margin: 0, display: 'flex', alignItems: 'center', flexWrap: 'wrap', ...SECONDARY_INLINE_TEXT_STYLE, color: 'var(--dsw-alias-state-error-primary)' },
+  elapsed: { flex: 'none', fontSize: FONT_SIZE_SMALL, color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' },
 } satisfies Record<string, CSSProperties>
 
 /**
@@ -327,16 +344,25 @@ function UsageLines({ usage, now, t }: { readonly usage: readonly PanelUsage[] |
   return (
     <div style={styles.usage} data-usage>
       {shown.map((u) => {
-        const text = u.status === 'error'
-          ? [u.backend, t('usageFailed')].join(' · ')
-          : [u.backend, ...(u.plan === undefined ? [] : [u.plan]), ...(u.usedPercent === undefined ? [] : [t('usageRemaining', { percent: u.remainingPercent ?? Math.max(0, Math.round(100 - u.usedPercent)) })])].join(' · ')
+        const parts = u.status === 'error'
+          ? [u.backend, t('usageFailed')]
+          : [u.backend, ...(u.plan === undefined ? [] : [u.plan]), ...(u.usedPercent === undefined ? [] : [t('usageRemaining', { percent: u.remainingPercent ?? Math.max(0, Math.round(100 - u.usedPercent)) })])]
         const hint = u.status === 'error'
           ? u.error ?? ''
           : [
               ...(u.usedPercent === undefined || u.windowMins === undefined ? [] : [t('usageWindow', { window: windowLabel(t, u.windowMins), percent: Math.round(u.usedPercent) })]),
               ...(u.resetsAt === undefined ? [] : [t('usageResets', { time: formatHybridTime(t, u.resetsAt * 1000, now) })]),
-            ].join(' · ')
-        return <p key={u.backend} style={u.status === 'error' ? styles.usageError : styles.countNote} data-usage-backend={u.backend} title={hint}>{text}</p>
+            ].join(' · ') // lint-allow: plain-text-dot (native HTML title tooltip)
+        return (
+          <p key={u.backend} style={u.status === 'error' ? styles.usageError : styles.countNote} data-usage-backend={u.backend} title={hint}>
+            {parts.map((part, idx) => (
+              <Fragment key={idx}>
+                {idx > 0 && <MetaDot data-usage-sep="" />}
+                <span data-usage-part="">{part}</span>
+              </Fragment>
+            ))}
+          </p>
+        )
       })}
     </div>
   )
@@ -496,7 +522,7 @@ function BackendStatusSection({ source, view, visibleChats, usage, now, expanded
     <Button
       size="sm"
       variant="outline"
-      style={checking ? { opacity: 0.6 } : undefined}
+      style={checking ? styles.backendCheckBtnBusy : styles.backendCheckBtn}
       aria-describedby={expanded ? helpId : undefined}
       aria-disabled={checking}
       onClick={() => { if (!checking) void source.check() }}
@@ -516,6 +542,7 @@ function BackendStatusSection({ source, view, visibleChats, usage, now, expanded
           <DisclosureRow
             icon={headerIcon}
             title={t('backendStatusHeading')}
+            titleClassName={DISCLOSURE_TITLE_CLASS}
             open={expanded}
             expandable
             expandOnRowClick
@@ -591,7 +618,7 @@ function WorkflowSteps({ steps, running, onOpenChat, t }: { readonly steps: read
       {steps.map(step => (
         <li key={step.id} style={styles.wfStep}>
           <span style={styles.wfStepId}>{step.id}</span>
-          {step.members.length === 0 ? <span style={styles.wfMeta}> · {t('workflowNoMembers')}</span> : null}
+          {step.members.length === 0 ? <><MetaDot data-wf-sep="" /><span style={styles.wfMeta}>{t('workflowNoMembers')}</span></> : null}
           {step.members.map((member, index) => {
             const dot: ChatDotState = member.outcome === undefined ? (running ? 'ongoing' : 'idle') : MEMBER_DOT[member.outcome]
             const label = member.chatId === undefined ? member.role : `${member.role} ${shortChatId(member.chatId)}`
@@ -683,7 +710,10 @@ function RunningWorkflowsList({
           dot="ongoing"
           body={(
             <>
-              <span style={styles.name}>{run.currentStep === undefined ? run.template : `${run.template} · ${run.currentStep}`}</span>
+              <span style={styles.wfNameRow} data-workflow-name="">
+                <span style={styles.wfNamePart}>{run.template}</span>
+                {run.currentStep !== undefined ? <><MetaDot data-wf-sep="" /><span style={styles.wfStepPart}>{run.currentStep}</span></> : null}
+              </span>
               <LiveElapsed startedAt={run.startedAt} now={now} t={t} />
             </>
           )}
@@ -730,6 +760,7 @@ function RecentWorkflowsSection({
       <DisclosureRow
         icon={<IconChevronDownOutlineRegular size={12} />}
         title={t('recentWorkflowsGroup', { count: runs.length })}
+        titleClassName={DISCLOSURE_TITLE_CLASS}
         open={groupOpen}
         expandable
         expandOnRowClick
@@ -779,7 +810,7 @@ function rowHint(t: PanelTranslate, chat: PanelChat, now: number): string {
   const summary = chat.inFlight !== undefined
     ? t('currentMessage', { message: messageExcerpt(chat.inFlight.message) })
     : chat.title === undefined ? undefined : t('chatTitle', { title: chat.title })
-  const status = [chat.active ? t('active') : t('released'), t('turns', { count: turns }), relativeTime(t, chat.lastActive, now)].join(' · ')
+  const status = [chat.active ? t('active') : t('released'), t('turns', { count: turns }), relativeTime(t, chat.lastActive, now)].join(' · ') // lint-allow: plain-text-dot (native HTML title tooltip)
   const owner = shortOwner(chat.ownerSessionId)
   return [
     ...(summary === undefined ? [] : [summary]),
@@ -1201,6 +1232,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, openSettingsLi
                   <DisclosureRow
                     icon={<IconArchiveOutlineRegular size={14} />}
                     title={t('releasedGroup', { count: releasedChats.length })}
+                    titleClassName={DISCLOSURE_TITLE_CLASS}
                     open={releasedOpen}
                     expandable
                     expandOnRowClick

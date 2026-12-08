@@ -14,18 +14,23 @@
  * @module dsh-acp-resume/client/TeamSection
  */
 
-import { useCallback, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
+import { Fragment, useCallback, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
 import type { FailureKind } from '../failure-class.ts'
 import { buildTeamSectionView, teamCardState, type TeamCardState } from '../team-view.ts'
 import type { PanelChat, PanelTeamOption, PanelTeamState } from './face.ts'
 import type { PanelCopyKey, PanelTranslate } from './locales.ts'
 import {
   Button,
+  DISCLOSURE_TITLE_CLASS,
   DisclosureRow,
+  FONT_SIZE_MICRO,
+  FONT_SIZE_SECONDARY,
+  FONT_SIZE_SMALL,
   IconChevronDownOutlineRegular,
   IconEllipsisOutlineRegular,
   LiveElapsed,
   Menu,
+  MetaDot,
   PanelCard,
   SectionHeading,
   StateDot,
@@ -84,26 +89,27 @@ const styles = {
   head: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 },
   dot: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 14, flex: 'none' },
   nameButton: { flex: 1, minWidth: 0, padding: 0, border: 0, background: 'transparent', textAlign: 'left', font: 'inherit', cursor: 'pointer' },
-  name: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 13, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
-  time: { flex: 'none', fontSize: 12, color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' },
+  name: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: FONT_SIZE_SECONDARY, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
+  time: { flex: 'none', fontSize: FONT_SIZE_SMALL, color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' },
   menuWrap: { flex: 'none', display: 'inline-flex', alignItems: 'center' },
   taskLine: {
-    fontSize: 12, lineHeight: 1.4, color: 'var(--dsw-alias-label-secondary)',
+    fontSize: FONT_SIZE_SMALL, lineHeight: 1.4, color: 'var(--dsw-alias-label-secondary)',
     overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
   },
   replyLine: {
-    fontSize: 12, lineHeight: 1.4, color: 'var(--dsw-alias-label-secondary)',
+    fontSize: FONT_SIZE_SMALL, lineHeight: 1.4, color: 'var(--dsw-alias-label-secondary)',
     overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
   },
-  hintLine: { fontSize: 11, lineHeight: 1.4, color: 'var(--dsw-alias-label-tertiary)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
-  unconfigured: { margin: 0, fontSize: 12, lineHeight: 1.5, color: 'var(--dsw-alias-label-tertiary)' },
-  invalidNotice: { margin: 0, fontSize: 11, lineHeight: 1.4, color: 'var(--dsw-alias-state-warn-primary)' },
+  hintLine: { fontSize: FONT_SIZE_MICRO, lineHeight: 1.4, color: 'var(--dsw-alias-label-tertiary)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  unconfigured: { margin: 0, fontSize: FONT_SIZE_SMALL, lineHeight: 1.5, color: 'var(--dsw-alias-label-tertiary)' },
+  invalidNotice: { margin: 0, fontSize: FONT_SIZE_MICRO, lineHeight: 1.4, color: 'var(--dsw-alias-state-warn-primary)' },
   switcherWrap: { display: 'inline-flex', alignItems: 'center', gap: 6 },
-  switcherLabel: { maxWidth: 110, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 11 },
-  otherRunning: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' },
+  switcherLabel: { maxWidth: 110, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: FONT_SIZE_MICRO },
+  otherRunning: { fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' },
+  teamMenuItem: { display: 'inline-flex', alignItems: 'center', minWidth: 0 },
   codePath: {
     fontFamily: 'var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
-    fontSize: 11,
+    fontSize: FONT_SIZE_MICRO,
     padding: '1px 4px',
     borderRadius: 4,
     background: 'var(--dsw-alias-bg-subtle, rgba(127, 127, 127, 0.12))',
@@ -328,12 +334,23 @@ export function TeamSection({
     const otherRunning = teams.filter(opt => opt.id !== activeTeam).reduce((sum, opt) => sum + opt.runningCount, 0)
     const teamMenuItems: MenuEntry[] = teams.map((opt) => {
       const name = opt.label ?? (opt.id === 'default' ? t('teamDefaultName') : opt.id)
-      const meta = [
+      const parts = [
+        name,
         t('teamMenuRoles', { count: opt.roleCount }),
         ...(opt.provisionedCount > 0 ? [t('teamMenuProvisioned', { count: opt.provisionedCount })] : []),
         ...(opt.runningCount > 0 ? [t('teamMenuRunning', { count: opt.runningCount })] : []),
-      ].join(' · ')
-      return { id: opt.id, label: `${name} · ${meta}`, disabled: switchingTeam }
+      ]
+      const label = (
+        <span style={styles.teamMenuItem}>
+          {parts.map((part, idx) => (
+            <Fragment key={idx}>
+              {idx > 0 && <MetaDot data-team-menu-sep="" />}
+              <span data-team-menu-part="">{part}</span>
+            </Fragment>
+          ))}
+        </span>
+      )
+      return { id: opt.id, label, disabled: switchingTeam }
     })
     return (
       <span style={styles.switcherWrap} data-team-switcher="">
@@ -441,6 +458,7 @@ export function TeamSection({
           <DisclosureRow
             icon={<IconChevronDownOutlineRegular size={12} />}
             title={t('teamIdleRolesGroup', { count: unprovisionedEntries.length })}
+            titleClassName={DISCLOSURE_TITLE_CLASS}
             open={idleOpen}
             expandable
             expandOnRowClick

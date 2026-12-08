@@ -6,7 +6,7 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, Button, Menu, Modal, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import { DetailMarkdown } from './detail-markdown.tsx'
-import { DisclosureRow, IconSparkleRegular, IconStopFillRegular, IconThinkOutlineRegular, TextShimmer, Pill, MarkdownCompactStyle, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
+import { DisclosureRow, FONT_SIZE_MICRO, FONT_SIZE_SECONDARY, FONT_SIZE_SMALL, IconSparkleRegular, IconStopFillRegular, IconThinkOutlineRegular, META_DOT_INLINE_STYLE, MetaDot, SECONDARY_INLINE_TEXT_STYLE, SECONDARY_ROW_TEXT_STYLE, TextShimmer, Pill, MarkdownCompactStyle, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
 import { PromptBrief } from './prompt-brief.tsx'
 import { formatDayHeader, formatTimeRange, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 import type { FollowTurn } from './live-source.ts'
@@ -38,7 +38,7 @@ const styles = {
   headerActions: { display: 'flex', alignItems: 'center', gap: 4, flex: 'none' },
   stopArmed: { color: 'var(--dsw-alias-state-error-primary)', borderColor: 'var(--dsw-alias-state-error-primary)' },
   identity: { flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 8 },
-  heading: { minWidth: 0, margin: 0, fontSize: 16, fontWeight: 600, color: 'var(--dsw-alias-label-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  heading: { minWidth: 0, margin: 0, fontSize: 'calc(var(--dsh-content-font-size, 14px) + 2px)', fontWeight: 600, color: 'var(--dsw-alias-label-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   // D76: meta row shares the secondary 13px tier and 2x2 dot separator with ChatSettings and process rows.
   meta: {
     display: 'flex',
@@ -46,17 +46,8 @@ const styles = {
     flexWrap: 'wrap',
     rowGap: 2,
     margin: '2px 0 0',
-    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
-    lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
+    ...SECONDARY_INLINE_TEXT_STYLE,
     color: 'var(--dsw-alias-label-tertiary)',
-  },
-  metaSep: {
-    flex: 'none',
-    width: 2,
-    height: 2,
-    borderRadius: 1,
-    margin: '0 8px',
-    background: 'var(--dsw-alias-label-caption)',
   },
   metaItem: {
     minWidth: 0,
@@ -69,8 +60,7 @@ const styles = {
     alignItems: 'center',
     gap: 6,
     minWidth: 0,
-    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
-    lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
+    ...SECONDARY_INLINE_TEXT_STYLE,
     color: 'var(--dsw-alias-label-secondary)',
   },
   liveWaitingRow: {
@@ -79,14 +69,12 @@ const styles = {
     gap: 6,
     minWidth: 0,
     height: 'calc(24px + var(--dsh-content-font-delta, 0px))',
-    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
-    lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))',
+    ...SECONDARY_ROW_TEXT_STYLE,
     color: 'var(--dsw-alias-label-tertiary)',
   },
   liveStatusNote: {
     margin: 0,
-    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
-    lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
+    ...SECONDARY_INLINE_TEXT_STYLE,
     color: 'var(--dsw-alias-label-tertiary)',
   },
 
@@ -99,11 +87,11 @@ const styles = {
   focalSection: { flex: '1 0 auto', display: 'flex', flexDirection: 'column' },
   livePlan: { marginBottom: 6 },
 
-  error: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' },
-  notice: { margin: 0, fontSize: 13, color: 'var(--dsw-alias-label-secondary)' },
-  empty: { margin: 0, fontSize: 13, color: 'var(--dsw-alias-label-tertiary)' },
-  subheading: { margin: 0, fontSize: 13, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
-  sectionCount: { fontSize: 12, fontWeight: 400, color: 'var(--dsw-alias-label-tertiary)' },
+  error: { margin: 0, fontSize: FONT_SIZE_SMALL, color: 'var(--dsw-alias-state-error-primary)' },
+  notice: { margin: 0, fontSize: FONT_SIZE_SECONDARY, color: 'var(--dsw-alias-label-secondary)' },
+  empty: { margin: 0, fontSize: FONT_SIZE_SECONDARY, color: 'var(--dsw-alias-label-tertiary)' },
+  subheading: { margin: 0, fontSize: FONT_SIZE_SECONDARY, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
+  sectionCount: { fontSize: FONT_SIZE_SMALL, fontWeight: 400, color: 'var(--dsw-alias-label-tertiary)' },
 
   list: { display: 'flex', flexDirection: 'column', gap: 0, margin: 0, padding: 0, listStyle: 'none' },
   // D79 / D84: de-boxed focal & running flows directly on `bg-base` (matching DSH `ui-subagent` ChatView), zero 3px left status rail.
@@ -115,8 +103,8 @@ const styles = {
   eventRow: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, padding: '6px 2px', borderBottom: '0.5px solid var(--dsw-alias-border-l1)', background: 'transparent' },
   rowHead: { display: 'flex', flexDirection: 'column', gap: 4, cursor: 'pointer', borderRadius: 6, padding: '2px 4px', margin: '-2px -4px' },
   // Slim collapsed history lines (1.3.1): 1-line prompt + 1-line answer preview, no nested PromptBrief box.
-  historyQuestion: { margin: 0, fontSize: 12, lineHeight: 1.4, color: 'var(--dsw-alias-label-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-  historyAnswer: { margin: 0, fontSize: 13, lineHeight: 1.45, color: 'var(--dsw-alias-label-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  historyQuestion: { margin: 0, fontSize: FONT_SIZE_SMALL, lineHeight: 1.4, color: 'var(--dsw-alias-label-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  historyAnswer: { margin: 0, fontSize: FONT_SIZE_SECONDARY, lineHeight: 1.45, color: 'var(--dsw-alias-label-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   // DSH-aligned process disclosure row (1.3.1): 24px single line above the final answer, zero card chrome.
   processWrap: { display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 },
   processToggle: {
@@ -130,17 +118,17 @@ const styles = {
     background: 'transparent',
     color: 'var(--dsw-alias-label-tertiary)',
     font: 'inherit',
-    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
-    lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))',
+    ...SECONDARY_ROW_TEXT_STYLE,
     textAlign: 'left',
     cursor: 'pointer',
   },
   processIcon: { flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 16 },
-  processLabel: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  processLabel: { display: 'inline-flex', alignItems: 'center', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   line: { display: 'flex', alignItems: 'flex-start', gap: 6, minWidth: 0 },
-  aside: { flex: 'none', fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' },
+  aside: { flex: 'none', fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-tertiary)' },
+  asideRow: { margin: 0, display: 'flex', alignItems: 'center', flexWrap: 'wrap', fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-tertiary)' },
 
-  diag: { margin: 0, padding: 8, borderRadius: 6, fontSize: 11, lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', background: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent)', color: 'var(--dsw-alias-state-error-primary)' },
+  diag: { margin: 0, padding: 8, borderRadius: 6, fontSize: FONT_SIZE_MICRO, lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', background: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent)', color: 'var(--dsw-alias-state-error-primary)' },
   // DSH MessageItem.module.css `.turnErrorRow` & AssistantMarkdown.module.css `.stopped` (1.4.0).
   turnErrorRow: {
     display: 'grid',
@@ -148,15 +136,14 @@ const styles = {
     gap: 8,
     alignItems: 'start',
     padding: '2px 0',
-    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
-    lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
+    ...SECONDARY_INLINE_TEXT_STYLE,
   },
   turnErrorDot: { marginTop: 5, display: 'inline-flex' },
   turnErrorCopy: { minWidth: 0, overflowWrap: 'anywhere' },
   turnErrorTitle: { marginRight: 6, color: 'var(--dsw-alias-state-error-primary)', fontWeight: 600 },
   turnWarnTitle: { marginRight: 6, color: 'var(--dsw-alias-state-warn-primary)', fontWeight: 600 },
   turnErrorMessage: { color: 'var(--dsw-alias-label-secondary)' },
-  turnErrorCode: { color: 'var(--dsw-alias-label-tertiary)', fontFamily: 'var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace))', fontSize: 11 },
+  turnErrorCode: { color: 'var(--dsw-alias-label-tertiary)', fontFamily: 'var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace))', fontSize: FONT_SIZE_MICRO },
   stoppedTag: {
     alignSelf: 'flex-start',
     display: 'inline-block',
@@ -164,11 +151,11 @@ const styles = {
     borderRadius: 4,
     background: 'var(--dsw-alias-interactive-bg-hover)',
     color: 'var(--dsw-alias-label-tertiary)',
-    fontSize: 11,
+    fontSize: FONT_SIZE_MICRO,
     lineHeight: '18px',
   },
 
-  eventText: { flex: 1, minWidth: 0, margin: 0, fontSize: 12, color: 'var(--dsw-alias-label-secondary)', overflowWrap: 'anywhere' },
+  eventText: { flex: 1, minWidth: 0, margin: 0, fontSize: FONT_SIZE_SMALL, color: 'var(--dsw-alias-label-secondary)', overflowWrap: 'anywhere' },
 
   loadMoreWrap: { display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' },
   centered: { display: 'flex', flexDirection: 'column', gap: 8, padding: '32px 8px', textAlign: 'center', alignItems: 'center' },
@@ -229,7 +216,7 @@ const styles = {
     background: 'transparent',
     color: 'var(--dsw-alias-label-primary)',
     font: 'inherit',
-    fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+    fontSize: FONT_SIZE_SECONDARY,
     lineHeight: '20px',
     padding: 0,
     maxHeight: 120,
@@ -237,7 +224,7 @@ const styles = {
   },
   composerHint: {
     margin: 0,
-    fontSize: 11,
+    fontSize: FONT_SIZE_MICRO,
     lineHeight: '16px',
     color: 'var(--dsw-alias-label-tertiary)',
   },
@@ -378,7 +365,7 @@ const TurnProcessTimeline = memo(function TurnProcessTimeline({ segments, defaul
     }
   }
   const label = toolCount > 0
-    ? `${t('turnProcessTools')} · ${t('turnProcessToolCount', { count: toolCount })}`
+    ? <><span>{t('turnProcessTools')}</span><MetaDot data-process-sep="" /><span>{t('turnProcessToolCount', { count: toolCount })}</span></>
     : thoughtCount > 0
       ? t('turnProcessThought')
       : t('turnProcessSteps')
@@ -701,7 +688,7 @@ function LiveViewport({ frame, settling, active, scrollRootRef, paused, cwd, onT
     {/* D75: the turn-level notice heads the live turn, above the plan, not beside its first block. */}
     {notice !== undefined && <p style={styles.aside} data-blocks-truncated="" data-blocks-omitted="">{notice}</p>}
     {planVisible(plan) && <div style={styles.livePlan} data-live-plan=""><PlanPanel plan={plan} t={t} /></div>}
-    {blocks === undefined && frame?.truncated && <p style={styles.aside}>{t('liveOutput')} · {t('liveTail')}</p>}
+    {blocks === undefined && frame?.truncated && <p style={styles.asideRow} data-live-truncated=""><span>{t('liveOutput')}</span><MetaDot data-live-sep="" /><span>{t('liveTail')}</span></p>}
     <div data-live-output style={{ minHeight: 72, overflowWrap: 'anywhere' }}>
       {blocks !== undefined
         ? blocks.length > 0 ? <TurnBlocks blocks={blocks} live={!settling} active={active} cwd={cwd} onToolToggle={onToolToggle} t={t} /> : waiting
@@ -816,16 +803,26 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
 }
 
 function EventRow({ item, now, t }: { readonly item: EventItem; readonly now: number; readonly t: PanelTranslate }): ReactNode {
-  const text = item.event === 'session-lost'
+  const content: ReactNode = item.event === 'session-lost'
     ? t('eventSessionLost')
     : item.event === 'session-reset-after-errors'
       ? t('eventSessionResetAfterErrors')
-      : `${t('eventReconnectFailed', { error: item.error ?? '' })}${item.message === undefined ? '' : ` · ${t('failedMessage', { message: cleanPreview(item.message, { maxLines: 2 }) })}`}`
+      : (
+        <>
+          <span>{t('eventReconnectFailed', { error: item.error ?? '' })}</span>
+          {item.message === undefined ? null : (
+            <>
+              <MetaDot style={META_DOT_INLINE_STYLE} data-event-sep="" />
+              <span>{t('failedMessage', { message: cleanPreview(item.message, { maxLines: 2 }) })}</span>
+            </>
+          )}
+        </>
+      )
   return (
     <li data-seq={item.seq} data-event={item.event}>
       <div style={styles.eventRow} data-event-row="">
         <ChatStateDot state={item.event === 'reconnect-failed' ? 'error' : 'warning'} still />
-        <p style={styles.eventText}>{text}</p>
+        <p style={styles.eventText}>{content}</p>
         <span style={styles.aside} title={formatTurnTimeTitle(t, item, now)}>{formatTurnTime(t, item, now)}</span>
       </div>
     </li>
@@ -1047,7 +1044,7 @@ function DetailComposer({
             <Button
               size="sm"
               variant="ghost"
-              style={{ height: 22, padding: '0 4px', fontSize: 12, border: 'none', boxShadow: 'none', color: 'var(--dsw-alias-link, var(--dsw-alias-label-secondary))' }}
+              style={{ height: 22, padding: '0 4px', fontSize: FONT_SIZE_SMALL, border: 'none', boxShadow: 'none', color: 'var(--dsw-alias-link, var(--dsw-alias-label-secondary))' }}
               data-composer-open-owner=""
               onClick={() => { openSession(chat.ownerSessionId!) }}
             >
@@ -1295,7 +1292,7 @@ export function ChatDetailBody({
               <p style={styles.meta} title={formatTurnTimeTitle(t, inFlightSince === undefined ? { at: chat.lastActive } : { startedAt: inFlightSince }, now)} data-meta>
                 {metaItems.map((entry, idx) => (
                   <Fragment key={idx}>
-                    {idx > 0 && <span style={styles.metaSep} data-meta-sep="" aria-hidden="true" />}
+                    {idx > 0 && <MetaDot data-meta-sep="" />}
                     <span style={styles.metaItem} data-meta-item="">{entry}</span>
                   </Fragment>
                 ))}

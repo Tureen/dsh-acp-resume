@@ -74,7 +74,11 @@ describe('PlanPanel (D58 Step 4)', () => {
     // 1.4.0: starts collapsed to 1 row with zero-omitting counts and active in-progress item snippet.
     const toggle = container.querySelector('[data-plan-toggle]') as HTMLElement
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(container.querySelector('[data-plan-progress]')?.textContent).toBe('1 已完成 · 1 进行中 · 3 待办')
+    const progress = container.querySelector('[data-plan-progress]') as HTMLElement
+    expect(progress.textContent).not.toContain('·')
+    expect([...progress.querySelectorAll('[data-plan-progress-part]')].map(el => el.textContent)).toEqual(['1 已完成', '1 进行中', '3 待办'])
+    expect(progress.querySelectorAll('[data-plan-progress-sep][data-shimmer-decoration]')).toHaveLength(2)
+    expect(progress.style.fontSize).toBe('var(--dsh-content-font-size-secondary, 13px)')
     expect(container.querySelector('[data-plan-active]')?.textContent).toBe('中优先级')
     expect(container.querySelectorAll('[data-plan-entry]')).toHaveLength(0)
 
@@ -133,7 +137,10 @@ describe('PlanPanel (D58 Step 4)', () => {
     rerender(
       <PlanPanel plan={{ type: 'items', entries: [{ content: 'Run tests', status: 'in_progress' }, { content: 'Ship', status: 'pending' }] }} t={tEn} />,
     )
-    expect(container.querySelector('[data-plan-progress]')?.textContent).toBe('1 in progress · 1 pending')
+    const enProgress = container.querySelector('[data-plan-progress]') as HTMLElement
+    expect(enProgress.textContent).not.toContain('·')
+    expect([...enProgress.querySelectorAll('[data-plan-progress-part]')].map(el => el.textContent)).toEqual(['1 in progress', '1 pending'])
+    expect(enProgress.querySelectorAll('[data-plan-progress-sep][data-shimmer-decoration]')).toHaveLength(1)
     expect(container.querySelector('[data-plan-active]')?.textContent).toBe('Run tests')
   })
 })

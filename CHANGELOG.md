@@ -2,6 +2,17 @@
 
 本文件记录每个版本对使用者可见的变化。格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),版本号遵循语义化版本。
 
+## [1.5.2] - 2026-12-08
+
+### 修了
+- **全站清除渲染态 `' · '` 字符拼接与裸像素字号，并加静态 lint 规则防再犯（D88）**：
+  - **渲染态零 `' · '` 字符**：将剩余全部渲染态中点拼接统一替换为共享 2×2 圆形点 `<MetaDot />`（带 `data-shimmer-decoration`）——覆盖后端额度行（保留 D28「剩 X%」文案）、工作流运行行与无成员步骤、监控台顶栏统计「N 运行中 · 共 N 个」及分组计数、团队切换器下拉菜单项（`MenuItem.label` 为 `ReactNode`）、`PlanPanel` 进度摘要（同步去重本地圆点）、`ChatDetail` 过程总控/截断提示/重连事件行、`ChatSettings` 未提供提示、`ProfileSettings` 字段帮助说明，以及 `ProcessGroupRow` 实时活动行（拆出 `title` + `collapsedContent` 省略详情）。仅原生 HTML `title` / `aria-label` 与纯字符串时间格式化函数保留纯文本拼接并显式注释豁免。
+  - **统一「已释放 (N)」等折叠区两层字阶**：`ChatsPanel`（后端状态、近期工作流、已释放）、`MainMonitor`（底部「已释放 (N)」补齐展开/收起副文与共享圆点）及 `TeamSection`（空闲角色）统一沿用 D86 两层模式——标题走 `.acp-config-title`（次阶 13px/24px `label-secondary` 500），收起副文走次阶 13px/24px `label-tertiary` 400。
+  - **全站字阶统一走 DSH token 阶梯（零裸 `fontSize: 11/12/13/14`）**：核实 DSH 仅提供 body（`--dsh-content-font-size` 14px）、secondary（`--dsh-content-font-size-secondary` 13px）与 small（`--dsw-font-markdown-small-font-size` 12px）无 tertiary token；在 `panel-chrome.tsx` 导出 `FONT_SIZE_BODY` / `FONT_SIZE_SECONDARY` / `FONT_SIZE_SMALL` / `FONT_SIZE_MICRO` 与 `SECONDARY_INLINE_TEXT_STYLE` 统一全客户端样式，并将 `PlanPanel` 头部进度条与 `MainMonitor` 顶栏摘要升至 13px 次阶。
+  - **CI 静态守卫（`pnpm check:client-style`）**：新增 `scripts/check-client-style.mjs` 并接入 `.github/workflows/ci.yml` 与 `prepack`，拦截 `src/client/**` 新引入的未豁免 `' · '` 拼接与裸数字 `fontSize`。
+
+[1.5.2]: https://github.com/Tureen/dsh-acp-resume/compare/v1.5.1...v1.5.2
+
 ## [1.5.1] - 2026-12-08
 
 ### 加了

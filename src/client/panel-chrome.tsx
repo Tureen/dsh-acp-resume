@@ -84,7 +84,20 @@ export const CARD_SURFACE = 'var(--dsw-alias-card-fill)'
 /** Shared card corner radius in pixels. */
 export const CARD_RADIUS = 10
 
-/** Shared DSH 2×2 circular dot separator style (D76 / D86): aligns with ReasoningRow / ToolRow. */
+/** Shared DSH typography token ladder (D76 / D86 / D88): zero bare numeric font sizes across client views. */
+/** Body text tier (DSH default 14px, tracks user font-size setting). */
+export const FONT_SIZE_BODY = 'var(--dsh-content-font-size, 14px)'
+/** Secondary information tier (DSH default 13px, tracks user font-size setting). */
+export const FONT_SIZE_SECONDARY = 'var(--dsh-content-font-size-secondary, 13px)'
+/** Intentional small chrome tier (DSH official 12px markdown-small token; DSH defines no tertiary content token). */
+export const FONT_SIZE_SMALL = 'var(--dsw-font-markdown-small-font-size, 12px)'
+/** Compact micro caption / badge / code tier (11px default, scales with secondary tier; matches turn-blocks diffStat). */
+export const FONT_SIZE_MICRO = 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)'
+
+/** Shared `DisclosureRow` title class giving two-tier contrast against `label-tertiary` collapsed summaries (D86 / D88). */
+export const DISCLOSURE_TITLE_CLASS = 'acp-config-title'
+
+/** Shared DSH 2×2 circular dot separator style (D76 / D86 / D88): aligns with ReasoningRow / ToolRow. */
 export const META_DOT_STYLE: CSSProperties = {
   flex: 'none',
   width: 2,
@@ -94,17 +107,30 @@ export const META_DOT_STYLE: CSSProperties = {
   background: 'var(--dsw-alias-label-caption)',
 }
 
-/** Shared DSH secondary-tier row typography (13px / 24px DisclosureRow axis; D76 / D86). */
+/** Inline-block variant of {@link META_DOT_STYLE} for wrapping multi-line inline prose (help text, event rows). */
+export const META_DOT_INLINE_STYLE: CSSProperties = {
+  ...META_DOT_STYLE,
+  display: 'inline-block',
+  verticalAlign: 'middle',
+}
+
+/** Shared DSH secondary-tier row typography (13px / 24px DisclosureRow axis; D76 / D86 / D88). */
 export const SECONDARY_ROW_TEXT_STYLE: CSSProperties = {
-  fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+  fontSize: FONT_SIZE_SECONDARY,
   lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))',
 }
 
-/** Shared flat borderless ghost text-link style for header/footer navigation links (D86). */
+/** Shared DSH secondary-tier compact inline typography (13px / 20px; aligns with MarkdownText compact; D88). */
+export const SECONDARY_INLINE_TEXT_STYLE: CSSProperties = {
+  fontSize: FONT_SIZE_SECONDARY,
+  lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
+}
+
+/** Shared flat borderless ghost text-link style for header/footer navigation links (D86 / D88). */
 export const GHOST_LINK_STYLE: CSSProperties = {
   height: 24,
   padding: '0 6px',
-  fontSize: 12,
+  fontSize: FONT_SIZE_SMALL,
   lineHeight: '18px',
   fontWeight: 400,
   color: 'var(--dsw-alias-label-secondary)',
@@ -154,8 +180,8 @@ export function PanelCard({ style, children, ...rest }: PanelCardProps): ReactNo
 
 const sectionHeadingStyles = {
   row: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  title: { margin: 0, fontSize: 12, fontWeight: 600, color: 'var(--dsw-alias-label-secondary)' },
-  aside: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary)', flex: 'none' },
+  title: { margin: 0, fontSize: FONT_SIZE_SMALL, fontWeight: 600, color: 'var(--dsw-alias-label-secondary)' },
+  aside: { fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-tertiary)', flex: 'none' },
 } satisfies Record<string, CSSProperties>
 
 /** Unified 12px/600 sidebar section heading with optional right-aligned summary/count. */
@@ -379,7 +405,7 @@ export function useInView<T extends Element>(): readonly [RefCallback<T>, boolea
 
 const liveElapsedStyle: CSSProperties = {
   flex: 'none',
-  fontSize: 12,
+  fontSize: FONT_SIZE_SMALL,
   color: 'var(--dsw-alias-label-tertiary)',
   fontVariantNumeric: 'tabular-nums',
 }

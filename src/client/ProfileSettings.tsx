@@ -3,7 +3,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExt
 import { effortLevelsFor, OVERRIDE_REQUIRES_RULES, validateBackendDefaultEffort, WORKFLOW_REQUIRES_ROLES, type EffortKind } from '../settings-rules.ts'
 import type { BackendStatusSourceFace, BackendStatusView } from './face.ts'
 import { PANEL_LOCALE, type PanelCopyKey, type PanelTranslate } from './locales.ts'
-import { Button, DisclosureRow, IconSettingsOutlineRegular, IconSlidersTwoOutlineRegular, Input, MarkdownCompactStyle, MetaDot, Modal, PanelCard, SECONDARY_ROW_TEXT_STYLE, SectionHeading, Switch, Tag } from './panel-chrome.tsx'
+import { Button, DISCLOSURE_TITLE_CLASS, DisclosureRow, FONT_SIZE_MICRO, FONT_SIZE_SMALL, IconSettingsOutlineRegular, IconSlidersTwoOutlineRegular, Input, META_DOT_INLINE_STYLE, MarkdownCompactStyle, MetaDot, Modal, PanelCard, SECONDARY_ROW_TEXT_STYLE, SectionHeading, Switch, Tag } from './panel-chrome.tsx'
 
 type Value = boolean | number | string
 interface Snapshot {
@@ -109,29 +109,29 @@ const styles = {
   fieldStack: { display: 'flex', flexDirection: 'column', gap: 4 },
   switchRow: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 },
   switchText: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 },
-  label: { fontSize: 12, fontWeight: 500, color: 'var(--dsw-alias-label-primary)' },
-  help: { fontSize: 11, lineHeight: 1.45, color: 'var(--dsw-alias-label-tertiary)', overflowWrap: 'anywhere' },
-  code: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' },
+  label: { fontSize: FONT_SIZE_SMALL, fontWeight: 500, color: 'var(--dsw-alias-label-primary)' },
+  help: { fontSize: FONT_SIZE_MICRO, lineHeight: 1.45, color: 'var(--dsw-alias-label-tertiary)', overflowWrap: 'anywhere' },
+  code: { fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-tertiary)' },
   select: {
-    width: '100%', boxSizing: 'border-box', padding: '5px 8px', borderRadius: 6, fontSize: 12, font: 'inherit',
+    width: '100%', boxSizing: 'border-box', padding: '5px 8px', borderRadius: 6, fontSize: FONT_SIZE_SMALL, font: 'inherit',
     background: 'var(--dsw-specific-input-major)', color: 'var(--dsw-alias-label-primary)',
     border: '1px solid var(--dsw-alias-border-l3)',
   },
   textarea: {
-    width: '100%', boxSizing: 'border-box', padding: '6px 8px', borderRadius: 6, fontSize: 12, font: 'inherit',
+    width: '100%', boxSizing: 'border-box', padding: '6px 8px', borderRadius: 6, fontSize: FONT_SIZE_SMALL, font: 'inherit',
     lineHeight: 1.5, resize: 'vertical',
     background: 'var(--dsw-specific-input-major)', color: 'var(--dsw-alias-label-primary)',
     border: '1px solid var(--dsw-alias-border-l3)',
   },
-  numberInput: { width: '100%', boxSizing: 'border-box', fontSize: 12 },
+  numberInput: { width: '100%', boxSizing: 'border-box', fontSize: FONT_SIZE_SMALL },
   defaultsList: { display: 'flex', flexDirection: 'column', gap: 8 },
   backendCard: { display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 10px' },
   backendHead: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, minWidth: 0 },
   backendIdentity: { display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 0, flexWrap: 'wrap' },
   backendRow: { display: 'flex', flexDirection: 'column', gap: 3 },
-  subLabel: { fontSize: 11, fontWeight: 500, color: 'var(--dsw-alias-label-secondary)' },
-  status: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-label-secondary)' },
-  error: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' },
+  subLabel: { fontSize: FONT_SIZE_MICRO, fontWeight: 500, color: 'var(--dsw-alias-label-secondary)' },
+  status: { margin: 0, fontSize: FONT_SIZE_SMALL, color: 'var(--dsw-alias-label-secondary)' },
+  error: { margin: 0, fontSize: FONT_SIZE_SMALL, color: 'var(--dsw-alias-state-error-primary)' },
 } satisfies Record<string, CSSProperties>
 
 function Section({ form, fields, backends, t, onSaved, blocked, lock, sessionId, hideHeading = false }: {
@@ -221,7 +221,7 @@ function Section({ form, fields, backends, t, onSaved, blocked, lock, sessionId,
         const key = path.at(-1) as Field
         const value = at(snapshot.value, path)
         const label = t(('pref_' + key) as PanelCopyKey)
-        const help = <div style={styles.help}><code style={styles.code}>{field}</code> · {t(('prefHelp_' + key) as PanelCopyKey)}</div>
+        const help = <div style={styles.help}><code style={styles.code}>{field}</code><MetaDot style={META_DOT_INLINE_STYLE} data-help-sep="" /><span data-help-text="">{t(('prefHelp_' + key) as PanelCopyKey)}</span></div>
         if (key === 'defaultBackend') {
           const names = new Set([...backends.map(b => b.id), ...(typeof value === 'string' ? [value] : [])])
           return (
@@ -268,7 +268,7 @@ function Section({ form, fields, backends, t, onSaved, blocked, lock, sessionId,
       {isMain && backendItems.length > 0 && (
         <div style={{ ...styles.section, ...styles.sectionDivider }} data-backend-defaults-section="">
           <SectionHeading title={t('profileBackendDefaults')} />
-          <div style={styles.help}><code style={styles.code}>backendDefaults</code> · {t('profileBackendDefaultsHelp')}</div>
+          <div style={styles.help}><code style={styles.code}>backendDefaults</code><MetaDot style={META_DOT_INLINE_STYLE} data-help-sep="" /><span data-help-text="">{t('profileBackendDefaultsHelp')}</span></div>
           <div style={styles.defaultsList}>
             {backendItems.map(item => {
               const modelField = `backendDefaults.${item.id}.model`
@@ -485,7 +485,7 @@ function FoldedSections({ forms, backends, defaultBackend, t, onSaved, sessionId
         <DisclosureRow
           icon={mainIcon}
           title={t('profileMain')}
-          titleClassName="acp-config-title"
+          titleClassName={DISCLOSURE_TITLE_CLASS}
           open={mainOpen}
           expandable
           expandOnRowClick
@@ -503,7 +503,7 @@ function FoldedSections({ forms, backends, defaultBackend, t, onSaved, sessionId
         <DisclosureRow
           icon={dispatcherIcon}
           title={t('profileDispatcher')}
-          titleClassName="acp-config-title"
+          titleClassName={DISCLOSURE_TITLE_CLASS}
           open={dispatcherOpen}
           expandable
           expandOnRowClick

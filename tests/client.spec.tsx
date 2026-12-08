@@ -84,8 +84,8 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({  Button: ({ children, 
   UserMessageBubble: ({ children, ...rest }: Record<string, unknown> & { children?: ReactNode }) => <div data-user-bubble="" {...rest}>{children}</div>,
   PathLabel: ({ path }: { path: string }) => <span data-path-label={path}>{path}</span>,
   languageForPath: (path: string) => path.endsWith('.ts') ? 'typescript' : undefined,
-  DisclosureRow: ({ icon, title, open, expandable, onToggle, running, expandOnRowClick, keepContentWhenOpen, collapsedContent, headerAccessory, children }: {
-    icon?: ReactNode; title: string; open: boolean; expandable: boolean; onToggle: () => void;
+  DisclosureRow: ({ icon, title, titleClassName, open, expandable, onToggle, running, expandOnRowClick, keepContentWhenOpen, collapsedContent, headerAccessory, children }: {
+    icon?: ReactNode; title: string; titleClassName?: string; open: boolean; expandable: boolean; onToggle: () => void;
     running?: boolean; expandOnRowClick?: boolean; keepContentWhenOpen?: boolean;
     collapsedContent?: ReactNode; headerAccessory?: ReactNode; children?: ReactNode;
   }) => {
@@ -111,7 +111,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({  Button: ({ children, 
               <span>{icon}</span>
             )}
             <span data-shimmer={running || undefined}>
-              <span>{title}</span>
+              <span data-disclosure-title="" className={titleClassName}>{title}</span>
               {(keepContentWhenOpen || !open) && collapsedContent}
             </span>
           </div>
@@ -451,8 +451,11 @@ describe('backend readiness', () => {
     render(<ChatsPanel {...props({ ...ready([]), usage }, { backendStatus })} />)
     const region = screen.getByRole('region', { name: zh.backendStatusHeading })
     expect(region.querySelector('[data-disclosure-row]')).toBeTruthy()
-    // Usage stays visible inside the backend section card even while collapsed.
-    expect(region.querySelector('[data-usage-backend="codex"]')?.textContent).toBe('codex · prolite · 剩 83%')
+    // Usage stays visible inside the backend section card even while collapsed (D28 copy + D88 MetaDot).
+    const codexUsage = region.querySelector('[data-usage-backend="codex"]') as HTMLElement
+    expect(codexUsage.textContent).not.toContain('·')
+    expect([...codexUsage.querySelectorAll('[data-usage-part]')].map(el => el.textContent)).toEqual(['codex', 'prolite', '剩 83%'])
+    expect(codexUsage.querySelectorAll('[data-usage-sep][data-shimmer-decoration]')).toHaveLength(2)
     expect(region.querySelector('[data-usage-backend="codex"]')?.getAttribute('title')).not.toMatch(/\d{4}-\d{2}-\d{2}T/)
 
     fireEvent.click(within(region).getByRole('button', { name: '后端状态 Codex 就绪' }))
@@ -649,7 +652,13 @@ describe('ChatsPanel', () => {
     ]
     const { container, rerender } = render(<ChatsPanel {...props({ ...ready([chat()]), usage })} />)
     const lines = [...container.querySelectorAll('[data-usage-backend]')] as HTMLElement[]
-    expect(lines.map(l => l.textContent)).toEqual(['codex · prolite · 剩 17%', 'codex2 · 额度读取失败'])
+    expect(lines.every(l => !l.textContent?.includes('·'))).toBe(true)
+    expect(lines.map(l => [...l.querySelectorAll('[data-usage-part]')].map(p => p.textContent))).toEqual([
+      ['codex', 'prolite', '剩 17%'],
+      ['codex2', '额度读取失败'],
+    ])
+    expect(lines[0]?.querySelectorAll('[data-usage-sep][data-shimmer-decoration]')).toHaveLength(2)
+    expect(lines[1]?.querySelectorAll('[data-usage-sep][data-shimmer-decoration]')).toHaveLength(1)
     expect(lines[0]?.getAttribute('title')).toMatch(/^周窗口已用 83% · .+ 重置$/)
     expect(lines[1]?.getAttribute('title')).toBe('usage read timed out after 15000 ms')
     rerender(<ChatsPanel {...props({ ...ready([chat()]), usage: [usage[0]!] })} />)
@@ -702,7 +711,10 @@ describe('ChatsPanel', () => {
       expect(runningRows.map(r => r.getAttribute('data-workflow'))).toEqual(['run-live'])
       expect(runningRows[0]?.querySelector('[data-dot]')?.getAttribute('data-dot')).toBe('ongoing')
       expect((runningRows[0]?.querySelector('[data-panel-card]') as HTMLElement).style.borderLeft).not.toMatch(/3px/)
-      expect(runningRows[0]?.textContent).toBe('dual_review · independent已运行 3分12秒')
+      expect(runningRows[0]?.textContent).not.toContain('·')
+      expect(runningRows[0]?.querySelector('[data-workflow-name]')?.textContent).toBe('dual_reviewindependent')
+      expect(runningRows[0]?.querySelector('[data-wf-sep][data-shimmer-decoration]')).not.toBeNull()
+      expect(runningRows[0]?.querySelector('[data-elapsed]')?.textContent).toBe('已运行 3分12秒')
 
       // Finished workflows sit inside the folded "近期工作流 (3)" group until expanded.
       const recentSection = container.querySelector('[data-section="workflows"]') as HTMLElement
@@ -729,7 +741,9 @@ describe('ChatsPanel', () => {
       fireEvent.click(within(container.querySelector('[data-section="workflows"]') as HTMLElement).getByRole('button', { name: /近期工作流 \(3\)/ }))
       fireEvent.click(within(container.querySelector('[data-workflow="run-ok"]') as HTMLElement).getByRole('button', { name: '展开工作流 chain' }))
       const expanded = container.querySelector('[data-workflow="run-ok"] [data-workflow-steps]') as HTMLElement
-      expect(expanded.textContent).toBe('independent审核员A chat-a1b2c3d4审核员B chat-e5f6a7b8done · 交回模型')
+      expect(expanded.textContent).not.toContain('·')
+      expect(expanded.textContent).toBe('independent审核员A chat-a1b2c3d4审核员B chat-e5f6a7b8done交回模型')
+      expect(expanded.querySelector('[data-wf-sep][data-shimmer-decoration]')).not.toBeNull()
       expect([...expanded.querySelectorAll('[data-member] [data-dot]')].map(d => d.getAttribute('data-dot'))).toEqual(['done', 'error'])
       fireEvent.click(within(expanded).getByRole('button', { name: '打开 审核员B 的会话' }))
       expect(info.openResource).toHaveBeenCalledWith(chatAddress(`chat-${UUID_B}`))
@@ -897,6 +911,7 @@ describe('ChatsPanel', () => {
     const toggle = screen.getByRole('button', { name: '已释放 (3) 展开' })
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(toggle.textContent).not.toContain('·')
+    expect(toggle.querySelector('[data-disclosure-title]')?.className).toBe('acp-config-title')
     expect(toggle.querySelector('[data-released-sep][data-shimmer-decoration]')).not.toBeNull()
 
     fireEvent.click(toggle)
@@ -1919,7 +1934,9 @@ describe('ChatDetail (D18, D30 density)', () => {
   it('shows a reconnect failure with the unsent message', () => {
     const failed: EventItem = { seq: 1, kind: 'event', event: 'reconnect-failed', at: NOW - 60_000 * 2, message: '继续', error: 'process exited' }
     const { container } = render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ entries: [failed] }))).injected} />)
-    expect((container.querySelector('[data-event="reconnect-failed"]') as HTMLElement).textContent).toBe('重连失败:process exited · 未能发送:继续' + formatTurnTime(t, failed, NOW))
+    const eventEl = container.querySelector('[data-event="reconnect-failed"]') as HTMLElement
+    expect(eventEl.querySelector('[data-event-sep][data-shimmer-decoration]')).not.toBeNull()
+    expect(eventEl.textContent).toBe('重连失败:process exited未能发送:继续' + formatTurnTime(t, failed, NOW))
   })
 
   it('shows one grey line for an empty log, and none while loading', () => {
@@ -2666,7 +2683,12 @@ describe('D44 per-chat controls (in ChatDetail header since 1.3.0)', () => {
     await act(async () => { fireEvent.change(modelInput, { target: { value: orchestrator } }) })
     expect((modelInput as HTMLSelectElement).selectedOptions[0]?.text).toBe('Orchestrator (Neon)')
     expect(screen.queryByRole('combobox', { name: copy.sessionEffort })).toBeNull()
-    expect(screen.getByText(copy.sessionEffort + ' · ' + copy.effortNotOffered)).toBeTruthy()
+    const notOffered = document.querySelector('[data-effort-not-offered]') as HTMLElement
+    expect(notOffered).not.toBeNull()
+    expect(notOffered.textContent).not.toContain('·')
+    expect(notOffered.textContent).toContain(copy.sessionEffort)
+    expect(notOffered.textContent).toContain(copy.effortNotOffered)
+    expect(notOffered.querySelector('[data-hint-sep][data-shimmer-decoration]')).not.toBeNull()
     expect(read).toHaveBeenCalledTimes(3)
     expect(change).toHaveBeenCalledTimes(2)
   })
@@ -3635,7 +3657,12 @@ describe('live detail body (D46)', () => {
     expect(opened).not.toHaveBeenCalled()
     view.rerender(renderDetail(true))
     expect(opened).toHaveBeenCalledTimes(1)
-    expect(screen.getByText(copy.liveOutput + ' · ' + copy.liveTail)).toBeTruthy()
+    const truncatedNote = view.container.querySelector('[data-live-truncated]') as HTMLElement
+    expect(truncatedNote).not.toBeNull()
+    expect(truncatedNote.textContent).not.toContain('·')
+    expect(truncatedNote.textContent).toContain(copy.liveOutput)
+    expect(truncatedNote.textContent).toContain(copy.liveTail)
+    expect(truncatedNote.querySelector('[data-live-sep][data-shimmer-decoration]')).not.toBeNull()
     expect(screen.getByText('已读取配置')).toBeTruthy()
     view.rerender(renderDetail(false))
     expect(stop).toHaveBeenCalledTimes(1)
@@ -4530,10 +4557,13 @@ describe('TeamSection multi-team switcher and host fallback (D57)', () => {
     // Open Menu switcher: shows provisionedCount / runningCount per team; selecting `perf` calls selectTeam('perf').
     fireEvent.click(within(teamSection).getByRole('button', { name: zh.teamSwitchLabel }))
     const items = within(teamSection).getAllByRole('menuitem')
-    expect(items.map(i => i.textContent)).toEqual([
-      '主队 · 2 角色 · 1 已派',
-      '性能专项 · 2 角色 · 1 已派 · 1 进行中',
+    expect(items.every(i => !i.textContent?.includes('·'))).toBe(true)
+    expect(items.map(i => [...i.querySelectorAll('[data-team-menu-part]')].map(p => p.textContent))).toEqual([
+      ['主队', '2 角色', '1 已派'],
+      ['性能专项', '2 角色', '1 已派', '1 进行中'],
     ])
+    expect(items[0]?.querySelectorAll('[data-team-menu-sep][data-shimmer-decoration]')).toHaveLength(2)
+    expect(items[1]?.querySelectorAll('[data-team-menu-sep][data-shimmer-decoration]')).toHaveLength(3)
     expect(items[0]?.hasAttribute('data-selected')).toBe(true)
     await act(async () => { fireEvent.click(items[1]!) })
     expect(selectTeam).toHaveBeenCalledExactlyOnceWith('perf')
@@ -5605,7 +5635,10 @@ describe('1.4.0 Commit 1: process groups & visible stage replies', () => {
       const view = render(<TurnBlocks blocks={blocks1} live active cwd="/repo" t={t} />)
       const group = view.container.querySelector('[data-process-group]') as HTMLElement
       expect(group).not.toBeNull()
-      expect(group.textContent).toContain(`${zh.turnGroupRunningRead} · src/app.ts`)
+      expect(group.textContent).not.toContain('·')
+      expect(group.querySelector('[data-disclosure-title]')?.textContent).toBe(zh.turnGroupRunningRead)
+      expect(group.querySelector('[data-process-group-detail]')?.textContent).toBe('src/app.ts')
+      expect(group.querySelector('[data-row-sep][data-shimmer-decoration]')).not.toBeNull()
       expect(group.querySelector('[data-shimmer="true"]')).not.toBeNull()
       // Collapsed by default: inner tool cards are not mounted.
       expect(view.container.querySelector('[data-tool-id]')).toBeNull()
@@ -5616,9 +5649,11 @@ describe('1.4.0 Commit 1: process groups & visible stage replies', () => {
         mkTool('t3', 'execute', { status: 'in_progress', startedAt: 2_050, rawInput: { command: 'pnpm test' } }),
       ]
       view.rerender(<TurnBlocks blocks={blocks2} live active cwd="/repo" t={t} />)
-      expect(group.textContent).toContain(`${zh.turnGroupRunningRead} · src/app.ts`)
+      expect(group.querySelector('[data-disclosure-title]')?.textContent).toBe(zh.turnGroupRunningRead)
+      expect(group.querySelector('[data-process-group-detail]')?.textContent).toBe('src/app.ts')
       act(() => { vi.advanceTimersByTime(160) })
-      expect(group.textContent).toContain(`${zh.turnGroupRunningCommands} · pnpm test`)
+      expect(group.querySelector('[data-disclosure-title]')?.textContent).toBe(zh.turnGroupRunningCommands)
+      expect(group.querySelector('[data-process-group-detail]')?.textContent).toBe('pnpm test')
 
       // When all tools finish in-flight and thinking continues, falls back to live thinking summary.
       const blocks3: ViewBlock[] = [
@@ -5628,7 +5663,8 @@ describe('1.4.0 Commit 1: process groups & visible stage replies', () => {
       ]
       view.rerender(<TurnBlocks blocks={blocks3} live active cwd="/repo" t={t} />)
       act(() => { vi.advanceTimersByTime(160) })
-      expect(group.textContent).toContain(`${zh.turnGroupRunningThinking} · 核对边界条件`)
+      expect(group.querySelector('[data-disclosure-title]')?.textContent).toBe(zh.turnGroupRunningThinking)
+      expect(group.querySelector('[data-process-group-detail]')?.textContent).toBe('核对边界条件')
     } finally {
       vi.useRealTimers()
     }
@@ -5865,7 +5901,7 @@ describe('1.4.0 Commit 2: tool-card IN/OUT caps, suffix slot & turn error/stoppe
     const tag = abortedView.container.querySelector('[data-turn-stopped-tag]') as HTMLElement
     expect(tag).not.toBeNull()
     expect(tag.textContent).toBe(zh.turnStoppedTag)
-    expect(tag.style.fontSize).toBe('11px')
+    expect(tag.style.fontSize).toBe('calc(var(--dsh-content-font-size-secondary, 13px) - 2px)')
     expect(abortedView.container.querySelector('[data-turn-error-row]')).toBeNull()
     abortedView.unmount()
 
