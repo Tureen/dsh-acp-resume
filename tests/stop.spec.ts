@@ -199,7 +199,7 @@ describe('acp_chat_stop', () => {
       { roles: { workspaceDirFor: () => root } })
     type Schema = { properties: Record<string, unknown>; required?: string[] }
     const schema = tools.get('acp_chat_stop')?.parameters as Schema
-    expect(Object.keys(schema.properties).sort()).toEqual(['chatId', 'role'])
+    expect(Object.keys(schema.properties).sort()).toEqual(['chatId', 'instance', 'role'])
     expect(schema.required ?? []).not.toContain('chatId')
     expect(tools.get('acp_chat_stop')?.description).toContain('Pass role instead of chatId to stop the running turn of a workspace role')
 

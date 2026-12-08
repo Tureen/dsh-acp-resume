@@ -337,7 +337,7 @@ describe('acp_workflow and steer by role (D27)', () => {
     await call('acp_chat_send', { role: 'reviewerA', message: 'warm up', cwd: taskA })
     const bound = pool.resolveRole('reviewerA', 'session-a')!
     const turns = pool.turnEntries(bound).length
-    const mismatch = `role reviewerA is already bound to a chat at ${resolve(taskA)}; to work in ${resolve(taskB)} release it first or use another role name`
+    const mismatch = `role reviewerA is already bound to a chat at ${resolve(taskA)}; to work in ${resolve(taskB)} release it first or use another role name (or pass instance to open a separate instance)`
 
     // Engine level: one step with only that role; observer events stay paired and ordered.
     const events: string[] = []
