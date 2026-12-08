@@ -38,7 +38,6 @@ import { DetailMarkdown } from './detail-markdown.tsx'
 import {
   Button,
   CodeBlock,
-  CommandText,
   DEFAULT_DIFF_MAX_LINES,
   DEFAULT_TERMINAL_MAX_LINES,
   DiffBlock,
@@ -52,7 +51,6 @@ import {
   IconSparkleRegular,
   IconThinkOutlineRegular,
   ImageLightbox,
-  JsonTree,
   PathLabel,
   Tag,
   TerminalBlock,
@@ -62,7 +60,6 @@ import {
   type DiffBlockLabels,
   type DiffHunk,
   type ImageLightboxLabels,
-  type JsonTreeLabels,
   type TagTone,
   type TerminalBlockLabels,
 } from './panel-chrome.tsx'
@@ -105,25 +102,59 @@ const styles = {
     overscrollBehaviorY: 'auto',
   },
   processGroupContent: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 },
-  toolBody: { display: 'flex', flexDirection: 'column', gap: 6, margin: '2px 0 6px 7px', padding: '4px 0 4px 12px', borderLeft: '2px solid var(--dsw-alias-border-l2)', minWidth: 0 },
-  // DSH ToolRow.module.css `.ioCard` / `.ioSection` (1.4.0): independent 150px scroll panes with hairline divider (zero sticky, D49).
-  ioCard: { display: 'flex', flexDirection: 'column', border: '0.5px solid var(--dsw-alias-border-l1)', borderRadius: 8, background: 'var(--dsw-alias-markdown-code-block, var(--dsw-alias-card-fill))', overflow: 'hidden', minWidth: 0 },
-  ioSection: { display: 'flex', flexDirection: 'column', gap: 4, padding: '8px 10px', maxHeight: 150, overflowY: 'auto', overscrollBehaviorY: 'auto', minWidth: 0 },
-  ioSectionError: { display: 'flex', flexDirection: 'column', gap: 4, padding: '8px 10px', maxHeight: 150, overflowY: 'auto', overscrollBehaviorY: 'auto', minWidth: 0, color: 'var(--dsw-alias-state-error-primary)' },
+  // D84: matches DSH ToolRow.module.css body inset (no outer borderLeft rail).
+  toolBody: { display: 'flex', flexDirection: 'column', gap: 6, margin: '4px 0 4px 4px', minWidth: 0 },
+  // D84: matches DSH ToolRow.module.css `.ioCard` / `.ioSection` / `.ioLabel` / `.ioText`:
+  // single 12px/18px code font across labels and values, 2-col gutter grid, 150px scroll panes (zero sticky, D49).
+  ioCard: {
+    display: 'flex',
+    flexDirection: 'column',
+    border: '0.5px solid var(--dsw-alias-border-l1)',
+    borderRadius: 'var(--dsw-radius-lg, 10px)',
+    background: 'var(--dsw-alias-markdown-code-block, var(--dsw-alias-card-fill))',
+    font: 'var(--dsw-font-markdown-code-block-small, 400 12px/18px var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)))',
+    overflow: 'hidden',
+    minWidth: 0,
+  },
+  ioSection: {
+    display: 'grid',
+    gridTemplateColumns: 'max-content minmax(0, 1fr)',
+    columnGap: 14,
+    alignItems: 'baseline',
+    padding: '12px 16px',
+    maxHeight: 150,
+    overflowY: 'auto',
+    overscrollBehaviorY: 'auto',
+    minWidth: 0,
+  },
+  ioLabel: {
+    margin: 0,
+    alignSelf: 'start',
+    color: 'var(--dsw-alias-label-caption)',
+    userSelect: 'none',
+  },
+  ioText: {
+    minWidth: 0,
+    whiteSpace: 'pre-wrap',
+    wordBreak: 'break-word',
+    color: 'var(--dsw-alias-label-secondary)',
+  },
+  ioTextError: {
+    minWidth: 0,
+    whiteSpace: 'pre-wrap',
+    wordBreak: 'break-word',
+    color: 'var(--dsw-alias-state-error-primary)',
+  },
   ioDivider: { flex: 'none', height: 0.5, background: 'var(--dsw-alias-border-l2)' },
   summarySuffix: { flex: 'none', display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 8, whiteSpace: 'nowrap', fontSize: 'var(--dsh-content-font-size-secondary, 13px)', lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))' },
   exitBadge: { flex: 'none', padding: '0 5px', borderRadius: 4, fontSize: 11, lineHeight: '18px', fontFamily: 'var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace))', color: 'var(--dsw-alias-state-error-primary)', background: 'var(--dsw-alias-interactive-bg-hover)' },
   diffStat: { flex: 'none', fontFamily: 'var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace))', fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)', color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' },
-  section: { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 },
-  label: { margin: 0, fontSize: 11, fontWeight: 600, color: 'var(--dsw-alias-label-tertiary)' },
   note: { margin: 0, fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' },
   placeholder: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-label-tertiary)', overflowWrap: 'anywhere' },
   thumb: { display: 'block', padding: 0, border: '1px solid var(--dsw-alias-border-l2)', borderRadius: 6, background: 'transparent', cursor: 'zoom-in', maxWidth: '100%', alignSelf: 'flex-start' },
   thumbImage: { display: 'block', maxHeight: 160, maxWidth: '100%', borderRadius: 6 },
-  // Single vertical scrollport (D58 1.0.1): long diffs and raw text fold head/tail instead of scrolling inside fixed boxes.
+  // Single vertical scrollport (D58 1.0.1): long unified-diff text resources fold head/tail instead of scrolling inside fixed boxes.
   diffResource: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 },
-  rawWrap: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 },
-  raw: { margin: 0, overflowX: 'auto', padding: 6, borderRadius: 6, fontSize: 12, lineHeight: 1.45, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontFamily: 'var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)', background: 'var(--dsw-alias-card-fill)' },
   foldToggle: { alignSelf: 'flex-start' },
   pathRow: { display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0, maxWidth: '100%' },
   // Matches DSH ToolRow.module.css `.summary`: secondary tier 13px sans, single-line tail ellipsis, zero inline horizontal scrollbar (1.2.1/1.2.2).
@@ -219,22 +250,6 @@ function toolIcon(kind: ToolKindName | undefined): ReactNode {
   }
 }
 
-/** Localized labels for the official JsonTree, stable per locale. */
-function useJsonLabels(t: PanelTranslate): JsonTreeLabels {
-  return useMemo(() => ({
-    copyValue: t('turnJsonCopyValue'),
-    copyJson: t('turnJsonCopyJson'),
-    copyPath: t('turnJsonCopyPath'),
-    copyPrettyJson: t('turnJsonCopyPretty'),
-    copyCompactJson: t('turnJsonCopyCompact'),
-    copied: t('copiedText'),
-    copyFailed: t('turnJsonCopyFailed'),
-    collapseNode: t('turnJsonCollapse'),
-    expandNode: t('turnJsonExpand'),
-    copyButtonTitle: (action: string) => t('turnJsonCopyTitle', { action }),
-  }), [t])
-}
-
 /** Localized labels for the official DiffBlock, TerminalBlock and ImageLightbox, stable per locale. */
 function usePrimitiveLabels(t: PanelTranslate): { readonly diff: DiffBlockLabels; readonly terminal: TerminalBlockLabels; readonly lightbox: ImageLightboxLabels } {
   return useMemo(() => ({
@@ -303,40 +318,63 @@ function ImageThumb({ src, t }: { readonly src: string; readonly t: PanelTransla
   )
 }
 
-/** Raw text value with head/tail line folding instead of a fixed-height scrollbox (D58 1.0.1). */
-function RawTextPre({ text, t }: { readonly text: string; readonly t: PanelTranslate }): ReactNode {
-  const [expanded, setExpanded] = useState(false)
-  const lines = useMemo(() => splitLines(text), [text])
-  const cap = headTailCap(lines.length, DEFAULT_FOLD_MAX_LINES, expanded)
-  if (cap.capped) {
-    return (
-      <div style={styles.rawWrap} data-raw-folded="">
-        <pre style={styles.raw} data-raw-head="">{lines.slice(0, cap.headLines).join('\n')}</pre>
-        <Button variant="ghost" size="sm" style={styles.foldToggle} data-fold-toggle="" onClick={() => setExpanded(true)}>
-          {t('turnLinesExpand', { count: cap.hidden })}
-        </Button>
-        <pre style={styles.raw} data-raw-tail="">{lines.slice(-cap.tailLines).join('\n')}</pre>
-      </div>
-    )
+/**
+ * Format a tool input/output payload as plain monospace text matching DSH
+ * `tool-call-model.ts` `formatToolBody` (D84): pretty-print JSON objects/arrays
+ * (or JSON-encoded strings) with 2-space indent, keeping non-JSON text verbatim.
+ */
+function formatIoValue(value: unknown): string {
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+      try {
+        return JSON.stringify(JSON.parse(trimmed), null, 2)
+      } catch { /* fall through to verbatim string */ }
+    }
+    return value
   }
-  return (
-    <div style={styles.rawWrap}>
-      <pre style={styles.raw}>{text}</pre>
-      {cap.hidden > 0 && (
-        <Button variant="ghost" size="sm" style={styles.foldToggle} data-fold-toggle="" onClick={() => setExpanded(false)}>
-          {t('turnLinesCollapse')}
-        </Button>
-      )}
-    </div>
-  )
+  if (typeof value === 'object' && value !== null) {
+    try {
+      return JSON.stringify(value, null, 2)
+    } catch {
+      return String(value)
+    }
+  }
+  return String(value)
 }
 
-/** `rawInput` / `rawOutput`: objects and arrays in the official JsonTree, anything else as head/tail-folded preformatted text. */
-function RawValue({ value, labels, t }: { readonly value: unknown; readonly labels: JsonTreeLabels; readonly t: PanelTranslate }): ReactNode {
-  if (typeof value === 'object' && value !== null) {
-    return <JsonTree data={value} label={t('turnJsonRoot')} labels={labels} collapsedStringLines={3} />
+const SHELL_INPUT_KEYS = new Set([
+  'command', 'cwd', 'workdir', 'working_directory', 'description', 'summary', 'timeout', 'timeoutMs', 'timeout_ms',
+])
+const SHELL_EXIT_ONLY_KEYS = new Set(['exitCode', 'exit_code', 'durationMs', 'duration_ms'])
+
+/** Extra non-shell keys from an execute call's `rawInput`, or `undefined` when all fields are already shown in the terminal card/header. */
+function extraExecuteInput(rawInput: unknown): unknown {
+  if (rawInput === undefined) return undefined
+  if (typeof rawInput !== 'object' || rawInput === null || Array.isArray(rawInput)) return rawInput
+  const entries = Object.entries(rawInput).filter(([key]) => !SHELL_INPUT_KEYS.has(key))
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined
+}
+
+/** Output text for a unified execute `TerminalBlock`: prefers plain-text content items, else `stdout`/`stderr`/`output` or formatted `rawOutput`. */
+function extractExecuteOutput(block: ViewTool, textParts: readonly string[], showRawOutput: boolean): string | undefined {
+  if (textParts.some(part => part !== '')) return textParts.join('\n')
+  if (!showRawOutput || block.rawOutput === undefined) return undefined
+  const raw = block.rawOutput
+  if (typeof raw === 'string') return raw
+  if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+    const stdout = Reflect.get(raw, 'stdout')
+    const stderr = Reflect.get(raw, 'stderr')
+    if (typeof stdout === 'string' || typeof stderr === 'string') {
+      const parts = [typeof stdout === 'string' ? stdout : '', typeof stderr === 'string' ? stderr : ''].filter(part => part !== '')
+      return parts.length > 0 ? parts.join('\n') : undefined
+    }
+    const output = Reflect.get(raw, 'output')
+    if (typeof output === 'string') return output
+    const keys = Object.keys(raw)
+    if (keys.length > 0 && keys.every(key => SHELL_EXIT_ONLY_KEYS.has(key))) return undefined
   }
-  return <RawTextPre text={typeof value === 'string' ? value : JSON.stringify(value)} t={t} />
+  return formatIoValue(raw)
 }
 
 /** Unified-diff text resource rendered in official `CodeBlock lang="diff"` with head/tail folding (D58 1.0.1). */
@@ -445,7 +483,7 @@ function commandOf(block: ViewTool): string {
 
 /** The working directory and settled exit code a call reported (`rawInput.cwd`, `rawOutput.exitCode`), for the terminal prompt and status pill. */
 function terminalFacts(block: ViewTool, inFlight: boolean): { cwd?: string; exitCode?: number } {
-  const cwd = rawField(block.rawInput, 'cwd')
+  const cwd = rawField(block.rawInput, 'cwd') ?? rawField(block.rawInput, 'workdir') ?? rawField(block.rawInput, 'working_directory')
   const exitCode = rawField(block.rawOutput, 'exitCode') ?? rawField(block.rawOutput, 'exit_code')
   return {
     ...(typeof cwd === 'string' && cwd !== '' ? { cwd } : {}),
@@ -475,7 +513,7 @@ function ToolContentItem({ item, block, inFlight, t }: {
       // ACP names a client-hosted terminal by id; this viewer hosts none, so only inline output can be shown.
       if (item.output === undefined) return <Placeholder kind="terminal">{t('turnRemoteTerminal', { id: item.terminalId })}</Placeholder>
       return (
-        <TerminalBlock command={commandOf(block)} output={item.output} running={inFlight} {...terminalFacts(block, inFlight)}
+        <TerminalBlock className="acp-terminal-body" command={commandOf(block)} output={item.output} running={inFlight} {...terminalFacts(block, inFlight)}
           runStateDot={false} maxLines={DEFAULT_TERMINAL_MAX_LINES} labels={labels.terminal} />
       )
   }
@@ -783,7 +821,16 @@ export function toolDiffStats(block: ViewTool): { readonly added: number; readon
   return found && (added > 0 || removed > 0) ? { added, removed } : undefined
 }
 
-/** The expanded tool body: full command (if execute), independent 150px IN/OUT card (error output first on failure), and structured content items. */
+/**
+ * The expanded tool body aligned with DSH `ToolRow.tsx` (D84):
+ * - Execute calls render ONE unified `<TerminalBlock className="acp-terminal-body">`
+ *   (wrapping command + divider + output, zero bare `CommandText`, zero duplicate
+ *   `rawInput` `ioCard`, zero 14px prose Markdown).
+ * - Other calls flatten plain-text `content` items and `rawInput`/`rawOutput` into
+ *   DSH's `.ioCard` (single 12px/18px code font, 2-col gutter grid, plain formatted
+ *   JSON/text without `JsonTree`, error OUT above IN on failure), while rich content
+ *   items (diffs, images, code resources, links, terminals) keep their official primitives.
+ */
 const ToolBody = memo(function ToolBody({ block, command, showRawOutput, inFlight, t }: {
   readonly block: ViewTool
   readonly command: string
@@ -791,34 +838,72 @@ const ToolBody = memo(function ToolBody({ block, command, showRawOutput, inFligh
   readonly inFlight: boolean
   readonly t: PanelTranslate
 }): ReactNode {
-  const labels = useJsonLabels(t)
   const primitives = usePrimitiveLabels(t)
-  const groups = useMemo(() => groupContent(block.content ?? []), [block.content])
-  const firstDiff = groups.find(group => group.kind === 'diff')
+  const { textParts, richGroups, hasExplicitTerminal } = useMemo(() => {
+    const items = block.content ?? []
+    const texts: string[] = []
+    const rich: ToolContent<ViewContent>[] = []
+    let explicitTerm = false
+    for (const item of items) {
+      if (item.type === 'terminal') {
+        explicitTerm = true
+        rich.push(item)
+      } else if (item.type === 'content' && item.block.type === 'text') {
+        texts.push(item.block.text)
+      } else {
+        rich.push(item)
+      }
+    }
+    return { textParts: texts, richGroups: groupContent(rich), hasExplicitTerminal: explicitTerm }
+  }, [block.content])
+  const firstDiff = richGroups.find(group => group.kind === 'diff')
   const isFailed = block.status === 'failed'
-  const hasInput = block.rawInput !== undefined
-  const hasIoCard = hasInput || showRawOutput
-  const inputSection = hasInput ? (
-    <section style={styles.ioSection} data-tool-input="">
-      <p style={styles.label}>{t('turnToolInput')}</p>
-      <RawValue value={block.rawInput} labels={labels} t={t} />
+  const isExecute = command !== ''
+  const useUnifiedTerminal = isExecute && !hasExplicitTerminal
+  const execOutput = useMemo(
+    () => (useUnifiedTerminal ? extractExecuteOutput(block, textParts, showRawOutput) : undefined),
+    [useUnifiedTerminal, block, textParts, showRawOutput],
+  )
+  const ioInputValue = isExecute ? extraExecuteInput(block.rawInput) : block.rawInput
+  const ioInputText = useMemo(
+    () => (ioInputValue !== undefined ? formatIoValue(ioInputValue) : undefined),
+    [ioInputValue],
+  )
+  const ioOutputText = useMemo(() => {
+    if (useUnifiedTerminal) return undefined
+    if (textParts.some(part => part !== '')) return formatIoValue(textParts.join('\n'))
+    if (showRawOutput && block.rawOutput !== undefined) return formatIoValue(block.rawOutput)
+    return undefined
+  }, [useUnifiedTerminal, textParts, showRawOutput, block.rawOutput])
+  const hasIoCard = ioInputText !== undefined || ioOutputText !== undefined
+  const inputSection = ioInputText !== undefined ? (
+    <section className="acp-io-section" style={styles.ioSection} data-tool-input="">
+      <span style={styles.ioLabel}>{t('turnToolInput')}</span>
+      <span style={styles.ioText} data-tool-io-text="">{ioInputText}</span>
     </section>
   ) : null
-  const outputSection = showRawOutput ? (
-    <section style={isFailed ? styles.ioSectionError : styles.ioSection} data-tool-output="" data-error={isFailed || undefined}>
-      <p style={styles.label}>{t('turnToolOutput')}</p>
-      <RawValue value={block.rawOutput} labels={labels} t={t} />
+  const outputSection = ioOutputText !== undefined ? (
+    <section className="acp-io-section" style={styles.ioSection} data-tool-output="" data-error={isFailed || undefined}>
+      <span style={styles.ioLabel}>{t('turnToolOutput')}</span>
+      <span style={isFailed ? styles.ioTextError : styles.ioText} data-tool-io-text="">{ioOutputText}</span>
     </section>
   ) : null
   return (
     <div style={styles.toolBody} data-tool-body="">
       {block.elided === true && <p style={styles.note} data-tool-elided="">{t('turnToolElided')}</p>}
       {keptPart(block.truncated) !== undefined && <p style={styles.note} data-tool-truncated="">{t('turnToolTruncated')}</p>}
-      {command !== '' && (
-        <section style={styles.section} data-tool-command="">
-          <p style={styles.label}>{t('turnCommandLabel')}</p>
-          <CommandText text={command} label={t('turnCommandLabel')} />
-        </section>
+      {useUnifiedTerminal && (
+        <TerminalBlock
+          className="acp-terminal-body"
+          command={command}
+          output={execOutput}
+          running={inFlight}
+          background={block.elided === true && execOutput === undefined}
+          {...terminalFacts(block, inFlight)}
+          runStateDot={false}
+          maxLines={DEFAULT_TERMINAL_MAX_LINES}
+          labels={primitives.terminal}
+        />
       )}
       {hasIoCard && (
         <div style={styles.ioCard} data-tool-io-card="">
@@ -839,7 +924,7 @@ const ToolBody = memo(function ToolBody({ block, command, showRawOutput, inFligh
           )}
         </div>
       )}
-      {groups.map(group => group.kind === 'diff'
+      {richGroups.map(group => group.kind === 'diff'
         ? (
           <div key={group.index} data-tool-content="diff">
             {group.hunks[0]?.path !== undefined && (
@@ -862,7 +947,7 @@ const ToolBody = memo(function ToolBody({ block, command, showRawOutput, inFligh
  * A tool call: one folded line by default; the body mounts only while open.
  * Matches DSH `ToolRow` (1.2.2): 2x2 dot separator, secondary sans summary with
  * cwd/home path shortening, silent completed state (no green tag), error tint
- * on failures. Full command stays in `title` hover and expanded `CommandText`.
+ * on failures. Full command stays in `title` hover and expanded `TerminalBlock`.
  */
 const ToolCard = memo(function ToolCard({ block, live, active, cwd, defaultOpen = false, onToggleOpen, t }: {
   readonly block: ViewTool

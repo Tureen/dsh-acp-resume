@@ -6,7 +6,7 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, Button, Menu, Modal, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import { DetailMarkdown } from './detail-markdown.tsx'
-import { DisclosureRow, IconSparkleRegular, IconStopFillRegular, IconThinkOutlineRegular, StatusRail, TextShimmer, Pill, MarkdownCompactStyle, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
+import { DisclosureRow, IconSparkleRegular, IconStopFillRegular, IconThinkOutlineRegular, TextShimmer, Pill, MarkdownCompactStyle, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
 import { PromptBrief } from './prompt-brief.tsx'
 import { formatDayHeader, formatTimeRange, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 import type { FollowTurn } from './live-source.ts'
@@ -106,15 +106,13 @@ const styles = {
   sectionCount: { fontSize: 12, fontWeight: 400, color: 'var(--dsw-alias-label-tertiary)' },
 
   list: { display: 'flex', flexDirection: 'column', gap: 0, margin: 0, padding: 0, listStyle: 'none' },
-  // D79: de-boxed focal & running flows directly on `bg-base` (matching DSH `ui-subagent` ChatView); abnormal/running states keep a thin left rail only.
+  // D79 / D84: de-boxed focal & running flows directly on `bg-base` (matching DSH `ui-subagent` ChatView), zero 3px left status rail.
   focalBody: { display: 'flex', flexDirection: 'column', gap: 10, flex: '1 0 auto', padding: '2px 0', background: 'transparent' },
-  focalBodyRailed: { display: 'flex', flexDirection: 'column', gap: 10, flex: '1 0 auto', padding: '2px 0 2px 10px', background: 'transparent' },
-  liveRail: { display: 'flex', flexDirection: 'column', gap: 8, padding: '2px 0 2px 10px', background: 'transparent' },
-  liveRailFocused: { display: 'flex', flexDirection: 'column', gap: 8, flex: '1 0 auto', padding: '2px 0 2px 10px', background: 'transparent' },
+  liveBody: { display: 'flex', flexDirection: 'column', gap: 8, padding: '2px 0', background: 'transparent' },
+  liveBodyFocused: { display: 'flex', flexDirection: 'column', gap: 8, flex: '1 0 auto', padding: '2px 0', background: 'transparent' },
   earlierSection: { paddingBottom: 8, borderBottom: '0.5px solid var(--dsw-alias-border-l2)' },
   historyRow: { display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 2px', borderBottom: '0.5px solid var(--dsw-alias-border-l1)', background: 'transparent' },
-  historyRowRailed: { display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 2px 8px 10px', borderBottom: '0.5px solid var(--dsw-alias-border-l1)', background: 'transparent' },
-  eventRow: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, padding: '6px 2px 6px 10px', borderBottom: '0.5px solid var(--dsw-alias-border-l1)', background: 'transparent' },
+  eventRow: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, padding: '6px 2px', borderBottom: '0.5px solid var(--dsw-alias-border-l1)', background: 'transparent' },
   rowHead: { display: 'flex', flexDirection: 'column', gap: 4, cursor: 'pointer', borderRadius: 6, padding: '2px 4px', margin: '-2px -4px' },
   // Slim collapsed history lines (1.3.1): 1-line prompt + 1-line answer preview, no nested PromptBrief box.
   historyQuestion: { margin: 0, fontSize: 12, lineHeight: 1.4, color: 'var(--dsw-alias-label-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
@@ -180,8 +178,8 @@ function failure(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** The rail of a turn: red for a generic error, orange for quota exhaustion, upstream unavailability, a stop short of completion, or a fresh-session answer, none otherwise. */
-function turnRail(item: TurnItem): 'error' | 'warn' | undefined {
+/** Severity bucket for summary counts in EarlierHistory: error for generic failure, warn for quota/upstream/non-completed/fresh-session. */
+function turnSeverity(item: TurnItem): 'error' | 'warn' | undefined {
   if (item.stopReason === 'error') {
     return item.failureKind === 'quota' || item.failureKind === 'upstream-unavailable' ? 'warn' : 'error'
   }
@@ -507,11 +505,10 @@ function FocalTurnCard({ item, now, full, initialPromptOpen, fallbackFrame, init
   const fullEntry = full?.status === 'ready' && full.entry.kind === 'turn' ? full.entry : undefined
   const output = fullEntry?.output ?? item.output
   const tag = item.stopReason === 'completed' ? undefined : stopTag(item.stopReason, item.failureKind)
-  const rail = turnRail(item)
   const replyCopy = useClipboardCopy(output)
   return (
-    <section data-focal-turn="" data-seq={item.seq} data-open="" data-rail={rail} style={styles.focalSection}>
-      <StatusRail state={rail ?? 'none'} style={rail === undefined ? styles.focalBody : styles.focalBodyRailed}>
+    <section data-focal-turn="" data-seq={item.seq} data-open="" style={styles.focalSection}>
+      <div style={styles.focalBody} data-focal-body="">
         <div style={{ ...styles.line, alignItems: 'center' }} data-turn-head="">
           <ChatStateDot state={turnDotState(item)} still />
           <strong>#{item.seq}</strong>
@@ -532,7 +529,7 @@ function FocalTurnCard({ item, now, full, initialPromptOpen, fallbackFrame, init
           cwd={cwd}
           t={t}
         />
-      </StatusRail>
+      </div>
     </section>
   )
 }
@@ -555,14 +552,14 @@ function TurnRow({ item, now, open, full, cwd, onToggle, t }: TurnRowProps): Rea
   const tag = item.stopReason === 'completed' ? undefined : stopTag(item.stopReason, item.failureKind)
   const questionLine = cleanPreview(item.message, { maxLines: 1, maxChars: 120 })
   const answerLine = item.output === '' ? t('noAnswer') : cleanPreview(item.output, { maxLines: 1, maxChars: 140 })
-  const rail = turnRail(item)
   const replyCopy = useClipboardCopy(output)
   const toggle = (): void => { onToggle(item) }
   return (
-    <li data-seq={item.seq} data-open={open ? '' : undefined} data-rail={rail}>
-      <StatusRail state={rail ?? 'none'} style={rail === undefined ? styles.historyRow : styles.historyRowRailed}>
+    <li data-seq={item.seq} data-open={open ? '' : undefined}>
+      <div style={styles.historyRow} data-history-row="">
         <div style={styles.rowHead} {...pressable(toggle)} aria-expanded={open} aria-label={t('turnToggle', { seq: item.seq })} data-turn-head="">
           <div style={{ ...styles.line, alignItems: 'center' }}>
+            <ChatStateDot state={turnDotState(item)} still />
             <strong>#{item.seq}</strong>
             {tag ? <Tag tone={tag.tone}>{t(tag.key)}</Tag> : item.stopReason !== 'completed' && <Tag tone="neutral">{item.stopReason}</Tag>}
             {item.freshSession && <Tag tone="info">{t('freshBadge')}</Tag>}
@@ -590,7 +587,7 @@ function TurnRow({ item, now, open, full, cwd, onToggle, t }: TurnRowProps): Rea
             t={t}
           />
         )}
-      </StatusRail>
+      </div>
     </li>
   )
 }
@@ -728,7 +725,7 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
     return () => clearTimeout(timer)
   }, [settling])
   return <section ref={sectionRef} style={focused ? styles.liveSectionFocused : styles.liveSection} data-live-section="" data-running="" data-detail-offscreen={!liveVisible ? '' : undefined} aria-label={t('liveOutput')}>
-    <StatusRail state="running" style={focused ? styles.liveRailFocused : styles.liveRail}>
+    <div style={focused ? styles.liveBodyFocused : styles.liveBody} data-live-body="">
       <div style={styles.liveHead}>
         <ChatStateDot state="ongoing" still={!liveVisible || settling} />
         {missing ? <span role="status" style={styles.liveStatusNote}>{t('liveMissing')}</span> : <TextShimmer active={liveVisible}>{t(settling ? 'liveSettling' : 'liveRunning')}</TextShimmer>}
@@ -745,7 +742,7 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
       />
       {stage === 'error' && <p role="status" style={styles.liveStatusNote} data-live-error="">{t('liveError')}</p>}
       {(follow || settling) && (stage !== 'error' || frame) && <LiveViewport frame={frame} settling={settling} active={liveVisible} scrollRootRef={scrollRootRef} paused={scrollPaused} cwd={cwd} onToolToggle={handleToolToggle} t={t} />}
-    </StatusRail>
+    </div>
   </section>
 }
 
@@ -756,10 +753,13 @@ function EventRow({ item, now, t }: { readonly item: EventItem; readonly now: nu
       ? t('eventSessionResetAfterErrors')
       : `${t('eventReconnectFailed', { error: item.error ?? '' })}${item.message === undefined ? '' : ` · ${t('failedMessage', { message: cleanPreview(item.message, { maxLines: 2 }) })}`}`
   return (
-    <li data-seq={item.seq} data-event={item.event}><StatusRail state={item.event === 'reconnect-failed' ? 'error' : 'warn'} style={styles.eventRow}>
-      <p style={styles.eventText}>{text}</p>
-      <span style={styles.aside} title={formatTurnTimeTitle(t, item, now)}>{formatTurnTime(t, item, now)}</span>
-    </StatusRail></li>
+    <li data-seq={item.seq} data-event={item.event}>
+      <div style={styles.eventRow} data-event-row="">
+        <ChatStateDot state={item.event === 'reconnect-failed' ? 'error' : 'warning'} still />
+        <p style={styles.eventText}>{text}</p>
+        <span style={styles.aside} title={formatTurnTimeTitle(t, item, now)}>{formatTurnTime(t, item, now)}</span>
+      </div>
+    </li>
   )
 }
 
@@ -862,9 +862,9 @@ function EarlierHistory({ items, unloaded, footer, renderItem, open, toggle, now
   for (const item of items) {
     if (item.kind === 'event') events++
     else {
-      const rail = turnRail(item)
-      if (rail === 'error') errors++
-      else if (rail === 'warn') warnings++
+      const severity = turnSeverity(item)
+      if (severity === 'error') errors++
+      else if (severity === 'warn') warnings++
     }
     if (open) {
       const day = formatDayHeader(t, item.at, now)

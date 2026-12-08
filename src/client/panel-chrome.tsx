@@ -77,16 +77,6 @@ export {
   type UserMessageBubbleProps,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 
-/** Four-state left 3px rail semantics across the sidebar (D30 / D47). */
-export type RailState = 'running' | 'error' | 'warn' | 'none'
-
-/** CSS custom properties for the three visible rail states (`none` renders no rail). */
-export const RAIL_COLORS: Readonly<Record<Exclude<RailState, 'none'>, string>> = {
-  running: 'var(--dsw-alias-state-business-primary)',
-  error: 'var(--dsw-alias-state-error-primary)',
-  warn: 'var(--dsw-alias-state-warn-primary)',
-}
-
 /** Shared card surface border token (`0.5px border-l2` aligns with DSH Deliverables/ChangedFiles on `bg-base`; D79). */
 export const CARD_BORDER = '0.5px solid var(--dsw-alias-border-l2)'
 /** Shared card fill token. */
@@ -94,57 +84,24 @@ export const CARD_SURFACE = 'var(--dsw-alias-card-fill)'
 /** Shared card corner radius in pixels. */
 export const CARD_RADIUS = 10
 
-/**
- * Inline border style for a 3px left status rail.
- * @param state - rail state; `'none'` returns an empty style object.
- */
-export function railStyle(state: RailState): CSSProperties {
-  if (state === 'none') return {}
-  return { borderLeft: `3px solid ${RAIL_COLORS[state]}` }
-}
-
-/** Props for {@link StatusRail}. */
-export interface StatusRailProps extends HTMLAttributes<HTMLDivElement> {
-  readonly state?: RailState
-  readonly children?: ReactNode
-}
-
-/**
- * Lightweight 3px left status rail wrapper tagging `data-state` with the rail state.
- * @param props.state - `'running'` (blue), `'error'` (red), `'warn'` (orange), or `'none'` (no rail).
- */
-export function StatusRail({ state = 'none', style, children, ...rest }: StatusRailProps): ReactNode {
-  return (
-    <div {...rest} data-rail="" data-state={state} style={{ ...railStyle(state), ...style }}>
-      {children}
-    </div>
-  )
-}
-
 /** Props for {@link PanelCard}. */
 export interface PanelCardProps extends HTMLAttributes<HTMLDivElement> {
-  /** Optional 3px left status rail; defaults to `'none'`. */
-  readonly rail?: RailState
   readonly children?: ReactNode
 }
 
 /**
- * Unified sidebar card shell: 10px radius, `1px solid var(--dsw-alias-border-l2)`
- * stroke, `--dsw-alias-card-fill` fill, and an optional 3px left status rail.
- * Uses explicit edge borders so toggling the left rail never conflicts with shorthand `border`.
+ * Unified sidebar card shell: 10px radius, `0.5px solid var(--dsw-alias-border-l2)`
+ * stroke, and `--dsw-alias-card-fill` fill (D79 / D84: status is shown by the leading
+ * `StateDot` and tags, never a 3px colored left rail).
  */
-export function PanelCard({ rail = 'none', style, children, ...rest }: PanelCardProps): ReactNode {
+export function PanelCard({ style, children, ...rest }: PanelCardProps): ReactNode {
   return (
     <div
       {...rest}
       data-panel-card=""
-      data-state={rail}
       style={{
         borderRadius: CARD_RADIUS,
-        borderTop: CARD_BORDER,
-        borderRight: CARD_BORDER,
-        borderBottom: CARD_BORDER,
-        borderLeft: rail === 'none' ? CARD_BORDER : `3px solid ${RAIL_COLORS[rail]}`,
+        border: CARD_BORDER,
         background: CARD_SURFACE,
         ...style,
       }}
@@ -316,6 +273,9 @@ const MARKDOWN_COMPACT_CSS = `
 .${PROMPT_BRIEF_CLASS} .${MARKDOWN_COMPACT_CLASS} :not(pre) > code, .${PROMPT_BRIEF_CLASS} :not(pre) > code { display: inline !important; background: transparent !important; background-color: transparent !important; border: none !important; padding: 0 !important; border-radius: 0 !important; box-decoration-break: clone; font-family: var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)); font-size: 0.94em !important; color: var(--dsw-alias-label-secondary); }
 .acp-tool-row:hover .acp-diff-added, .acp-tool-row[data-open] .acp-diff-added { color: var(--dsw-alias-state-success-primary); }
 .acp-tool-row:hover .acp-diff-removed, .acp-tool-row[data-open] .acp-diff-removed { color: var(--dsw-alias-state-error-primary); }
+.acp-io-section::-webkit-scrollbar-thumb { border: 2px solid transparent; background-clip: padding-box; border-radius: var(--dsw-radius-sm, 6px); }
+.acp-io-section::-webkit-scrollbar-track { margin: 6px 0; }
+.acp-terminal-body { --dsl-terminal-font: var(--dsw-font-markdown-code-block-small, 400 12px/18px var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace))); --dsl-terminal-line-height: 18px; --dsl-terminal-output-max-height: 224px; --dsl-terminal-gutter: 14px; --dsl-terminal-command-whitespace: pre-wrap; --dsl-terminal-line-whitespace: pre-wrap; margin: 0; border: 0.5px solid var(--dsw-alias-border-l1); }
 [data-detail-offscreen] svg[data-state="ongoing"] > g, [data-detail-offscreen] svg[data-state="ongoing"] > g > circle, [data-detail-offscreen] [data-shimmer] > [inert] > span, [data-detail-offscreen] [data-shimmer] > [inert] > span > span { animation-play-state: paused !important; }
 [data-dot-still] svg[data-state="ongoing"] > g, [data-dot-still] svg[data-state="ongoing"] > g > circle { animation: none !important; }
 `

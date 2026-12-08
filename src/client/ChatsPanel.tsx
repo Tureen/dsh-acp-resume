@@ -50,7 +50,6 @@ import {
   shortOwner,
   useInView,
   type MenuEntry,
-  type RailState,
   type StateDotState,
   type TagTone,
 } from './panel-chrome.tsx'
@@ -338,11 +337,6 @@ const READINESS_DOT = {
   unverified: 'warning', unavailable: 'error',
 } satisfies Record<BackendStatus['readiness'], StateDotState>
 
-const READINESS_RAIL = {
-  ready: 'none', 'needs-configuration': 'warn', 'needs-login': 'warn',
-  unverified: 'warn', unavailable: 'error',
-} satisfies Record<BackendStatus['readiness'], RailState>
-
 const REMEDIATION_COPY = {
   'missing-executable': 'backendFixMissing', 'version-unreadable': 'backendFixVersionUnreadable',
   'unsupported-version': 'backendFixUnsupportedVersion', 'unsupported-mode': 'backendFixUnsupportedMode',
@@ -384,11 +378,10 @@ function BackendStatusRow({ backend, visibleChats, now, t }: {
   const session = backend.report?.source === 'session' ? backend.report : undefined
   const readinessCopy = copyFor(READINESS_COPY, backend.readiness) ?? 'backendUnverified'
   const dot = READINESS_DOT[backend.readiness] ?? 'warning'
-  const rail = READINESS_RAIL[backend.readiness] ?? 'warn'
   const tone = READINESS_TONE[backend.readiness] ?? 'neutral'
   return (
     <li>
-      <PanelCard rail={rail} style={styles.backendCard} data-backend-id={backend.id}>
+      <PanelCard style={styles.backendCard} data-backend-id={backend.id}>
         <div style={styles.backendCardHead}>
           <div style={styles.backendCardIdentity}>
             <span data-dot={dot} style={styles.dot}><StateDot state={dot} /></span>
@@ -592,17 +585,11 @@ function WorkflowSteps({ steps, running, onOpenChat, t }: { readonly steps: read
   )
 }
 
-/** Left 3px rail for a settled workflow run (D29 / D47). */
-const RUN_RAIL: Readonly<Record<'completed' | 'failed' | 'aborted' | 'interrupted', RailState>> = {
-  completed: 'none', failed: 'error', aborted: 'warn', interrupted: 'warn',
-}
-
 /** One expandable workflow row (running or finished), shared by the pinned running zone and collapsed recent workflows group (1.3.0). */
 function WorkflowRunRow({
   runId,
   template,
   dot,
-  rail,
   body,
   title,
   steps,
@@ -615,7 +602,6 @@ function WorkflowRunRow({
   readonly runId: string
   readonly template: string
   readonly dot: ChatDotState
-  readonly rail: RailState
   readonly body: ReactNode
   readonly title: string | undefined
   readonly steps: readonly PanelWorkflowStep[]
@@ -627,7 +613,7 @@ function WorkflowRunRow({
 }): ReactNode {
   return (
     <li style={styles.cardItem} data-workflow={runId}>
-      <PanelCard rail={rail} style={styles.wfRow}>
+      <PanelCard style={styles.wfRow}>
         <button type="button" style={styles.wfHead} aria-expanded={expanded} title={title}
           aria-label={t(expanded ? 'workflowCollapse' : 'workflowExpand', { template })} onClick={() => { onToggle(runId) }}>
           <ChatStateDot state={dot} still />
@@ -670,7 +656,6 @@ function RunningWorkflowsList({
           runId={run.runId}
           template={run.template}
           dot="ongoing"
-          rail="running"
           body={(
             <>
               <span style={styles.name}>{run.currentStep === undefined ? run.template : `${run.template} · ${run.currentStep}`}</span>
@@ -734,7 +719,6 @@ function RecentWorkflowsSection({
                 runId={run.runId}
                 template={run.template}
                 dot={RUN_DOT[run.status]}
-                rail={RUN_RAIL[run.status]}
                 body={(
                   <>
                     <span style={styles.name}>{run.template}</span>
@@ -779,14 +763,6 @@ function rowHint(t: PanelTranslate, chat: PanelChat, now: number): string {
   ].join('\n')
 }
 
-/** Left 3px rail for a chat card (D30 / D47). */
-function chatRail(chat: Pick<PanelChat, 'inFlight' | 'attention'>): RailState {
-  if (chat.inFlight !== undefined) return 'running'
-  if (chat.attention === 'error') return 'error'
-  if (chat.attention === 'warning') return 'warn'
-  return 'none'
-}
-
 /**
  * Slim 2-line chat card (1.3.0): line 1 = static state dot, name, optional role
  * badge (for released team roles in the bottom Released group), multi-backend
@@ -815,7 +791,7 @@ function ChatCard({ chat, now, pending, showRoleBadge = false, onRelease, onDele
   ]
   return (
     <li ref={cardRef} style={styles.cardItem} data-chat-id={chat.chatId} data-detail-offscreen={animationsOn && inView ? undefined : ''} title={rowHint(t, chat, now)} onClick={() => { onOpen(chat) }}>
-      <PanelCard rail={chatRail(chat)} style={styles.card}>
+      <PanelCard style={styles.card}>
         <div style={styles.cardHead}>
           {/* Still even while visible (D56): six list loaders kept the renderer near one core; the <li>'s offscreen mark (D55) cannot stop a loader that mounts under it. */}
           <ChatStateDot state={chatDotState(chat)} still />
@@ -1116,7 +1092,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, openSettingsLi
         ) : null}
       </div>
       {presetFallback === undefined ? null : (
-        <PanelCard rail="warn" style={styles.presetFallbackCard} data-preset-fallback="">
+        <PanelCard style={styles.presetFallbackCard} data-preset-fallback="">
           <div style={styles.presetFallbackHead}>
             <IconWarningOutlineRegular size={14} />
             <Tag tone="warning">{t('presetFallbackTag')}</Tag>

@@ -132,29 +132,33 @@ describe('D79 surface alignment (bg-base, de-boxed detail flow, semantic tokens)
     expect(header.style.position).not.toBe('sticky')
     expect(root.style.background).not.toMatch(LITERAL_COLOR)
 
-    // Focal turn #3 flows directly on bg-base without a grey PanelCard shell.
+    // Focal turn #3 flows directly on bg-base without a grey PanelCard shell or 3px left rail (D79 / D84).
     const focal = container.querySelector('[data-focal-turn][data-seq="3"]') as HTMLElement
     expect(focal.querySelector('[data-panel-card]')).toBeNull()
-    const focalRail = focal.querySelector('[data-rail]') as HTMLElement
-    expect(focalRail.style.background).toBe('transparent')
-    expect(focalRail.style.background).not.toContain('card-fill')
-    expect(focalRail.style.borderLeft).toBe('')
+    expect(focal.querySelector('[data-rail]')).toBeNull()
+    const focalBody = focal.querySelector('[data-focal-body]') as HTMLElement
+    expect(focalBody.style.background).toBe('transparent')
+    expect(focalBody.style.background).not.toContain('card-fill')
+    expect(focalBody.style.borderLeft).toBe('')
 
-    // EarlierHistory uses a 0.5px bottom hairline; expanded rows use hairline dividers without PanelCard.
+    // EarlierHistory uses a 0.5px bottom hairline; expanded rows use hairline dividers without PanelCard or 3px rail.
     const earlier = container.querySelector('[data-earlier]') as HTMLElement
     expect(earlier.style.borderBottom).toBe('0.5px solid var(--dsw-alias-border-l2)')
     fireEvent.click(getByRole('button', { name: /更早的 2 条记录/ }))
     expect(earlier.querySelector('[data-panel-card]')).toBeNull()
-    const row1Rail = container.querySelector('li[data-seq="1"] [data-rail]') as HTMLElement
-    expect(row1Rail.style.background).toBe('transparent')
-    expect(row1Rail.style.borderBottom).toBe('0.5px solid var(--dsw-alias-border-l1)')
-    const eventRail = container.querySelector('li[data-event="session-lost"] [data-rail]') as HTMLElement
-    expect(eventRail.style.background).toBe('transparent')
-    expect(eventRail.style.borderLeft).toBe('3px solid var(--dsw-alias-state-warn-primary)')
-    expect(eventRail.style.borderBottom).toBe('0.5px solid var(--dsw-alias-border-l1)')
+    expect(earlier.querySelector('[data-rail]')).toBeNull()
+    const row1Body = container.querySelector('li[data-seq="1"] [data-history-row]') as HTMLElement
+    expect(row1Body.style.background).toBe('transparent')
+    expect(row1Body.style.borderBottom).toBe('0.5px solid var(--dsw-alias-border-l1)')
+    expect(row1Body.style.borderLeft).toBe('')
+    const eventRow = container.querySelector('li[data-event="session-lost"] [data-event-row]') as HTMLElement
+    expect(eventRow.style.background).toBe('transparent')
+    expect(eventRow.style.borderLeft).toBe('')
+    expect(eventRow.querySelector('[data-dot="warning"]')).not.toBeNull()
+    expect(eventRow.style.borderBottom).toBe('0.5px solid var(--dsw-alias-border-l1)')
   })
 
-  it('de-boxes RunningWorkspace so live turns flow on bg-base with only a thin left running rail', () => {
+  it('de-boxes RunningWorkspace so live turns flow on bg-base with StateDot and zero 3px left rail (D79 / D84)', () => {
     const running: RunningItem = { kind: 'running', startedAt: NOW - 4_000, message: 'Run audit' }
     const source = makeDetailSource({
       status: 'ready',
@@ -167,13 +171,14 @@ describe('D79 surface alignment (bg-base, de-boxed detail flow, semantic tokens)
 
     const live = container.querySelector('[data-live-section]') as HTMLElement
     expect(live.querySelector('[data-panel-card]')).toBeNull()
-    const rail = live.querySelector('[data-rail]') as HTMLElement
-    expect(rail.getAttribute('data-state')).toBe('running')
-    expect(rail.style.background).toBe('transparent')
-    expect(rail.style.background).not.toContain('card-fill')
-    expect(rail.style.borderRadius).toBe('')
-    expect(rail.style.borderTop).toBe('')
-    expect(rail.style.borderLeft).toBe('3px solid var(--dsw-alias-state-business-primary)')
+    expect(live.querySelector('[data-rail]')).toBeNull()
+    const body = live.querySelector('[data-live-body]') as HTMLElement
+    expect(body.style.background).toBe('transparent')
+    expect(body.style.background).not.toContain('card-fill')
+    expect(body.style.borderRadius).toBe('')
+    expect(body.style.borderTop).toBe('')
+    expect(body.style.borderLeft).toBe('')
+    expect(live.querySelector('[data-dot="ongoing"]')).not.toBeNull()
   })
 
   it('renders PromptBrief with card-fill and border-l2 semantic tokens (never bg-layer-2 or literal colors)', () => {
@@ -229,14 +234,14 @@ describe('D79 surface alignment (bg-base, de-boxed detail flow, semantic tokens)
     const localCard = panel.container.querySelector('[data-chat-id="chat-d79"] [data-panel-card]') as HTMLElement
     expect(localCard).not.toBeNull()
     expect(localCard.style.background).toBe(CARD_SURFACE)
-    expect(localCard.style.borderTop).toBe(CARD_BORDER)
+    expect(localCard.style.border).toBe(CARD_BORDER)
     expect(CARD_BORDER).toBe('0.5px solid var(--dsw-alias-border-l2)')
     expect(CARD_SURFACE).toBe('var(--dsw-alias-card-fill)')
     cleanup()
 
     const standaloneCard = render(<PanelCard>item</PanelCard>)
     const el = standaloneCard.container.firstElementChild as HTMLElement
-    expect(el.style.borderTop).toBe('0.5px solid var(--dsw-alias-border-l2)')
+    expect(el.style.border).toBe('0.5px solid var(--dsw-alias-border-l2)')
     expect(el.style.background).toBe('var(--dsw-alias-card-fill)')
   })
 })

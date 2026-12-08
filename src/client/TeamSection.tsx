@@ -34,7 +34,6 @@ import {
   shortOwner,
   useInView,
   type MenuEntry,
-  type RailState,
   type StateDotState,
   type TagTone,
 } from './panel-chrome.tsx'
@@ -132,16 +131,6 @@ function teamDot(state: TeamCardState, active: boolean, failureKind?: FailureKin
   }
 }
 
-function teamRail(state: TeamCardState, freshSession: boolean, failureKind?: FailureKind): RailState {
-  switch (state) {
-    case 'running': return 'running'
-    case 'error': return failureKind === 'quota' || failureKind === 'upstream-unavailable' ? 'warn' : 'error'
-    case 'cancelled': return 'warn'
-    case 'completed': return freshSession ? 'warn' : 'none'
-    case 'idle': return 'none'
-  }
-}
-
 function teamTag(state: TeamCardState, stopReason: string | undefined, freshSession: boolean, failureKind?: FailureKind): { readonly key: PanelCopyKey; readonly tone: TagTone } | undefined {
   if (state === 'error') {
     if (failureKind === 'quota') return { key: 'stopQuota', tone: 'warning' }
@@ -182,7 +171,6 @@ export function TeamRoleCard({ chat, teamName, now, pending, onOpen, onRelease, 
   const turn = chat.latestTurn
   const fresh = turn?.freshSession === true
   const dotInfo = teamDot(state, chat.active, turn?.failureKind)
-  const rail = teamRail(state, fresh, turn?.failureKind)
   const tag = teamTag(state, turn?.stopReason, fresh, turn?.failureKind)
   const short = shortId(chat.chatId)
   const roleName = chat.role ?? chat.label ?? short
@@ -211,7 +199,7 @@ export function TeamRoleCard({ chat, teamName, now, pending, onOpen, onRelease, 
 
   return (
     <li ref={cardRef} style={styles.item} data-chat-id={chat.chatId} data-team-role={roleName} data-team-state={state} data-detail-offscreen={animationsOn && inView ? undefined : ''} title={cardTitle} onClick={() => { onOpen(chat) }}>
-      <PanelCard rail={rail} style={styles.card}>
+      <PanelCard style={styles.card}>
         <div style={styles.head}>
           {/* Still even while visible (D56), like the list cards' ChatStateDot. */}
           <span data-dot={dotInfo.key} data-dot-still="" style={styles.dot}>
@@ -280,7 +268,7 @@ function UnprovisionedRoleCard({ role, shadowed, t }: { readonly role: string; r
   const hint = shadowed ? t('teamShadowedHint') : t('teamUnprovisionedHint')
   return (
     <li style={styles.item} data-team-role={role} data-team-state="idle" data-team-unprovisioned="" {...(shadowed ? { 'data-team-shadowed': '' } : {})} title={`${role}\n${hint}`}>
-      <PanelCard rail="none" style={styles.unprovisionedCard}>
+      <PanelCard style={styles.unprovisionedCard}>
         <div style={styles.head}>
           <span data-dot="idle" style={styles.dot}>
             <StateDot state="idle" />

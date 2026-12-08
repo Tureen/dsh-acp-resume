@@ -217,6 +217,12 @@
    - **现在靠什么防**:需要引用稳定的官方节点(给 `memo` 组件当 props)时,首次渲染再建、之后缓存(`tool-view.tsx` 的 `cardIcons()`);新增客户端模块被入口引入时,先跑一次加载入口的套件。
    - **证据**:D63、`src/client/tool-view.tsx`、本次 `client` / `live-gateway-consumer` 首跑输出。
 
+15. **凡改动交互展开态、排版字阶、滚动条或官方原语组合的 UI，绝不能只凭 jsdom 单测放行——必须在真实浏览器按侧栏真实宽度点开截图并量算计算样式与横滚溢出**。
+    - **违反会怎样**:1.4.0 重做工具卡 `IN / OUT` 展开态时，只跑了 jsdom 属性断言（测 `maxHeight: 150px` 与顺序），从未在真实浏览器里点开过工具卡。结果真机点开 `Find files mentioning kwork-sbx` 暴露四个一眼可见的渲染缺陷：① 裸 `CommandText` 默认 `white-space: pre` 拖出灰色横滚条；② 标签、命令、`JsonTree`、纯文本 `DetailMarkdown` 四套字体混排；③ `JsonTree` 渲染出 Chrome DevTools 紫键红值（`--dsw-alias-json-tree-property: #881391` / `-string: #c41a16`），与 DSH `ToolRow` 完全违和；④ 折叠行、裸命令区与 `rawInput` 重复展示同一条命令。jsdom 里官方原语全是空壳 mock，这四个问题在单测里一个都看不出来。
+    - **根因**:jsdom 没有真实布局引擎，测试里还 mock 掉了 `@deepseek-ai/dsh-client-ui-primitives` 与 DSH `design-platform.css` / `scrollbar.css`，原语的默认 CSS（如 `CommandText` 的 `pre`、`JsonTree` 的配色、`MarkdownText` 的 14px 正文字阶）与滚动条外观全部被屏蔽。
+    - **现在靠什么防**:凡修改点击展开态、浮层、卡片排版或引入/组合官方原语的 UI 改动，合并前必须用真实 `ui-primitives` + DSH `design-platform.css` / `scrollbar.css` 在真实浏览器（`ego-browser`，416px 侧栏宽）中渲染目标交互态，采集 `scrollWidth > clientWidth` 横滚溢出与各元素计算字号/行高/字体，并用读图工具肉眼检查截图后方可提交（D84 起作为永久验收规矩）。
+    - **证据**:D84、`src/client/turn-blocks.tsx`、`src/client/panel-chrome.tsx`、DSH `ToolRow.tsx` / `ToolRow.module.css` / `design-platform.css:243-249`。
+
 ## 五、并行开发与合并
 
 > 这两天共做了四次多路并行开发与合并(例如 D47 Step 3–5 与 Step 6–9 并行、D46 与 D47/D48 并行),以下七条全部来自实操返工:
@@ -436,3 +442,4 @@
 - **2026-12-04｜新客户端模块顶层读图标,两个入口套件加载即失败**:D63 `tool-view.tsx` 顶层 `<IconSendOutlineRegular />` 让缺该导出的 primitives 替身在导入时抛错,改为首次渲染才建(D63,见第四节第 14 条)。
 - **2026-12-07｜workflow.spec 全量偶发红,根因是 mock 会话表非原子写**:兄弟进程启动时读到被截断的空表、在 initialize 前退出;时间放大探针 100% 复现,改为临时文件 + 改名后消失(D68,见第四节第 3 条补记)。
 - **2026-12-08｜「部分过程未保留」:64 个工具块的上限 25 秒就满,落盘 75% 的轮被截**:改为按正文字节预算先省略输出、再丢块,落盘同序,提示按计数放在轮次头部(D75,见第八节第 6 条)。
+- **2026-12-08｜1.4.0 工具卡展开态仅凭 jsdom 放行致四类渲染失调**:未在真实浏览器点开工具卡验收,导致裸 `CommandText` 横滚、紫红 `JsonTree`、14px 正文输出与命令重复一并上线;1.4.4 对齐 DSH `ToolRow`（执行类统一单张换行 `TerminalBlock`、通用卡单字阶两列 `.ioCard` 配内缩滚动条）并经 `ego-browser` 416px 实机截图验收,确立「交互展开态 UI 改动必真机截图验收」永久规矩(D84,见第四节第 15 条)。
