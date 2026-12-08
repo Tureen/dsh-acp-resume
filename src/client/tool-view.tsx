@@ -70,19 +70,31 @@ export interface PresenceSnapshot {
   readonly chats?: ReadonlyMap<string, string | undefined>
   /** Epoch ms of the last successful read. */
   readonly fetchedAt?: number
-  /** Epoch ms of the last attempt (success or failure). */
-  readonly triedAt?: number
+}
+
+function chatsMapEqual(
+  a: ReadonlyMap<string, string | undefined> | undefined,
+  b: ReadonlyMap<string, string | undefined>,
+): boolean {
+  if (a === b) return true
+  if (a === undefined || a.size !== b.size) return false
+  for (const [id, label] of b) {
+    if (!a.has(id) || a.get(id) !== label) return false
+  }
+  return true
 }
 
 /**
  * One shared, unpolled chat list for every card. {@link ensure} reads again
  * only when the last attempt is older than {@link PRESENCE_TTL_MS} and none is
- * in flight; the snapshot reference changes only when a read lands.
+ * in flight; attempt throttle state (`triedAt`) stays internal so failed reads
+ * never mutate the snapshot or notify subscribers (D78).
  */
 export class ChatPresence {
   private snapshot: PresenceSnapshot = {}
   private readonly listeners = new Set<() => void>()
   private pending = false
+  private triedAt: number | undefined
 
   constructor(private readonly rpc: PanelRpc, private readonly now: () => number = Date.now) {}
 
@@ -95,17 +107,17 @@ export class ChatPresence {
 
   ensure(): void {
     if (this.pending) return
-    const tried = this.snapshot.triedAt
-    if (tried !== undefined && this.now() - tried < PRESENCE_TTL_MS) return
+    if (this.triedAt !== undefined && this.now() - this.triedAt < PRESENCE_TTL_MS) return
     this.pending = true
-    const triedAt = this.now()
+    const attemptAt = this.now()
     void this.read().then((chats) => {
-      this.snapshot = chats === undefined
-        ? { ...this.snapshot, triedAt }
-        : { chats, fetchedAt: triedAt, triedAt }
+      this.triedAt = attemptAt
+      if (chats === undefined) return
+      const nextChats = chatsMapEqual(this.snapshot.chats, chats) ? this.snapshot.chats! : chats
+      this.snapshot = { chats: nextChats, fetchedAt: attemptAt }
+      for (const listener of [...this.listeners]) listener()
     }).finally(() => {
       this.pending = false
-      for (const listener of this.listeners) listener()
     })
   }
 
@@ -242,6 +254,7 @@ const cardIcons = (): { readonly send: ReactNode; readonly workflow: ReactNode }
   icons ??= { send: <IconSendOutlineRegular size={14} />, workflow: <IconBranchOutlineRegular size={14} /> }
 /* v8 ignore next -- a non-expandable row never toggles */
 const noop = (): void => undefined
+const noopSubscribe = (): Disposer => noop
 
 /** A record field when it is a non-empty string. */
 function stringField(source: unknown, key: string): string | undefined {
@@ -249,9 +262,8 @@ function stringField(source: unknown, key: string): string | undefined {
   return typeof value === 'string' && value !== '' ? value : undefined
 }
 
-/** The call's arguments when they are complete JSON; preparing calls have none. */
-function parsedArgs(props: ToolViewCall): unknown {
-  const raw = props.phase === 'result' ? props.block.call?.argsRaw : props.phase === 'start' ? props.block.argsRaw : undefined
+/** Parse complete tool arguments JSON when present; preparing calls have none. */
+function parseArgsRaw(raw: string | undefined): unknown {
   if (raw === undefined || raw === '') return undefined
   try { return JSON.parse(raw) as unknown } catch { return undefined }
 }
@@ -282,16 +294,31 @@ function firstParam(args: unknown): string {
 export const AcpToolView = memo(function AcpToolView(props: ToolViewProps): ReactNode {
   const { toolName, phase, block, presence, openChat, openPanel, t } = props
   const workflow = toolName === WORKFLOW_TOOL_NAME
-  const args = parsedArgs(props)
+  const rawArgs = phase === 'result' ? block.call?.argsRaw : phase === 'start' ? block.argsRaw : undefined
+  const args = useMemo(() => parseArgsRaw(rawArgs), [rawArgs])
   const meta = phase === 'result' ? block.meta : undefined
   const failed = phase === 'result' && block.isError === true
   const chatId = workflow ? undefined : stringField(meta, 'chatId') ?? stringField(args, 'chatId')
   const role = stringField(meta, 'role') ?? stringField(args, 'role')
   const team = stringField(meta, 'team')
-  const snapshot = useSyncExternalStore(presence.subscribe, presence.getSnapshot)
+  const dispatchedAt = phase === 'result' ? block.time : undefined
+  // Select only this card's (verdict, label) primitive key so 30s presence refreshes
+  // never re-render unrelated cards in a long conversation (D78).
+  const presenceKey = useSyncExternalStore(
+    chatId === undefined ? noopSubscribe : presence.subscribe,
+    () => {
+      if (chatId === undefined) return ''
+      const snapshot = presence.getSnapshot()
+      const verdict = chatPresence(snapshot, chatId, dispatchedAt)
+      const label = snapshot.chats?.get(chatId)
+      return `${verdict}\0${label ?? ''}`
+    },
+  )
   useEffect(() => { if (chatId !== undefined) presence.ensure() }, [presence, chatId])
-  const verdict = chatId === undefined ? undefined : chatPresence(snapshot, chatId, phase === 'result' ? block.time : undefined)
-  const label = chatId === undefined ? undefined : snapshot.chats?.get(chatId)
+  const sep = presenceKey.indexOf('\0')
+  const verdict = sep === -1 ? undefined : presenceKey.slice(0, sep) as 'present' | 'gone' | 'unknown'
+  const rawLabel = sep === -1 ? '' : presenceKey.slice(sep + 1)
+  const label = rawLabel === '' ? undefined : rawLabel
 
   const target = workflow
     ? (stringField(meta, 'template') ?? stringField(args, 'template'))
