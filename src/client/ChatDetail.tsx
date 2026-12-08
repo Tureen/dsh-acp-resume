@@ -3,7 +3,7 @@
  * from the full log entry, fetched when its row opens — and falls back to plain text for older hosts and records.
  * @module dsh-acp-resume/client/ChatDetail
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, Button, Menu, Modal, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import { DisclosureRow, IconSparkleRegular, IconStopFillRegular, IconThinkOutlineRegular, PanelCard, StatusRail, TextShimmer, Pill, MarkdownCompactStyle, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
@@ -235,7 +235,7 @@ function partitionTurnTimeline(blocks: readonly ViewBlock[]): readonly Narrative
  * folds every `process` segment across the turn while keeping intermediate stage replies and the final answer visible.
  * Expanding reveals each process segment in its original narrative position (each >=2-step segment renders as one `ProcessGroupRow`).
  */
-function TurnProcessTimeline({ segments, defaultOpen, initialOpenTools, cwd, t }: {
+const TurnProcessTimeline = memo(function TurnProcessTimeline({ segments, defaultOpen, initialOpenTools, cwd, t }: {
   readonly segments: readonly NarrativeSegment[]
   readonly defaultOpen: boolean
   readonly initialOpenTools?: ReadonlySet<string>
@@ -279,7 +279,7 @@ function TurnProcessTimeline({ segments, defaultOpen, initialOpenTools, cwd, t }
           : null)}
     </div>
   )
-}
+})
 
 interface TurnExpandedBodyProps {
   readonly item: TurnItem
@@ -360,8 +360,14 @@ function TurnExpandedBody({ item, full, fallbackFrame, initialOpenTools, promptO
   const hasPriorText = rawBlocks !== undefined && rawBlocks.slice(0, -1).some(block => block.kind === 'text')
   const replaceTailAnswer = lastBlock?.kind === 'text' && lastTextPart === 'head' && !hasPriorText && output !== ''
   const answerInBlocks = lastBlock?.kind === 'text' && (lastTextPart === undefined || (lastTextPart === 'head' && hasPriorText))
-  const effectiveBlocks = rawBlocks === undefined ? undefined : (replaceTailAnswer ? rawBlocks.slice(0, -1) : rawBlocks)
-  const segments = effectiveBlocks === undefined ? undefined : partitionTurnTimeline(effectiveBlocks)
+  const effectiveBlocks = useMemo(
+    () => (rawBlocks === undefined ? undefined : (replaceTailAnswer ? rawBlocks.slice(0, -1) : rawBlocks)),
+    [rawBlocks, replaceTailAnswer],
+  )
+  const segments = useMemo(
+    () => (effectiveBlocks === undefined ? undefined : partitionTurnTimeline(effectiveBlocks)),
+    [effectiveBlocks],
+  )
   const hasProcessSegments = segments !== undefined && segments.some(seg => seg.kind === 'process')
   const hasReplyVisible = (segments !== undefined && segments.some(seg => seg.kind === 'reply')) || (!answerInBlocks && output !== '')
   // DSH TurnProcess rule: auto-fold process on settled completed turns with a visible answer (keeping stage replies outside),
@@ -529,6 +535,15 @@ function TurnRow({ item, now, open, full, cwd, onToggle, t }: TurnRowProps): Rea
   )
 }
 
+/** Stabilize small JSON-shaped live frame fields (`plan` / `usage`) across Gateway frames so memoized widgets skip unchanged ticks (D77). */
+function useStableJsonValue<T>(value: T): T {
+  const ref = useRef<{ readonly key: string | undefined; readonly value: T }>({ key: undefined, value })
+  const key = value === undefined ? undefined : JSON.stringify(value)
+  if (key === ref.current.key) return ref.current.value
+  ref.current = { key, value }
+  return value
+}
+
 function LiveViewport({ frame, settling, active, scrollRootRef, paused, cwd, onToolToggle, t }: {
   frame?: TextFrame
   settling: boolean
@@ -547,8 +562,8 @@ function LiveViewport({ frame, settling, active, scrollRootRef, paused, cwd, onT
   const blocks = frame?.blocks
   const waiting = !settling && <TextShimmer active={active}>{t('liveWaiting')}</TextShimmer>
   // Plan above and usage below the live output in normal document flow (D58 1.0.1: single vertical scrollport).
-  const plan = blocks === undefined ? undefined : frame?.plan
-  const usage = blocks === undefined ? undefined : frame?.usage
+  const plan = useStableJsonValue(blocks === undefined ? undefined : frame?.plan)
+  const usage = useStableJsonValue(blocks === undefined ? undefined : frame?.usage)
   return <div>
     {planVisible(plan) && <div style={styles.livePlan} data-live-plan=""><PlanPanel plan={plan} t={t} /></div>}
     {blocks === undefined
@@ -1100,6 +1115,9 @@ export function ChatDetail({ useTabInfo, features, sourceFor, settings, close, p
   }</PanelFeatureGate>
 }
 
+/** No-op subscription used by {@link ChatDetailTitleText} while its tab is hidden, avoiding background polling (D77). */
+const NOOP_SUBSCRIBE = (): (() => void) => () => {}
+
 /**
  * Chip title of a detail tab: the chat's label, else its short id.
  * @param props - the data-source factory and the tab-info hook.
@@ -1109,12 +1127,14 @@ export function ChatDetailTitle({ useTabInfo, sourceFor, features }: Pick<ChatDe
   const { tab } = useTabInfo()
   const chatId = parseChatAddress(tab.contentId)
   if (chatId === undefined) return tab.contentId
+  const visible = tab.visible !== false
   return <PanelFeatureGate source={features} fallback={shortChatId(chatId)}>{() =>
-    <ChatDetailTitleText chatId={chatId} source={sourceFor(chatId)} />
+    <ChatDetailTitleText chatId={chatId} source={sourceFor(chatId)} visible={visible} />
   }</PanelFeatureGate>
 }
 
-function ChatDetailTitleText({ chatId, source }: { readonly chatId: string; readonly source: DetailSource }): ReactNode {
-  const label = useSyncExternalStore(source.subscribe, () => source.getSnapshot().chat?.label)
+function ChatDetailTitleText({ chatId, source, visible }: { readonly chatId: string; readonly source: DetailSource; readonly visible: boolean }): ReactNode {
+  const subscribe = visible ? source.subscribe : NOOP_SUBSCRIBE
+  const label = useSyncExternalStore(subscribe, () => source.getSnapshot().chat?.label)
   return label ?? shortChatId(chatId)
 }

@@ -206,9 +206,20 @@ export interface CleanPreviewOptions {
 /** Default preview character limit (in Unicode code points). */
 export const DEFAULT_PREVIEW_CHARS = 200
 
+/** Bounded LRU cache for {@link cleanPreviewResult} so repeated card/row renders skip re-parsing Markdown (D77). */
+const CLEAN_PREVIEW_CACHE_MAX = 512
+const CLEAN_PREVIEW_MAX_INPUT = 8192
+const cleanPreviewCache = new Map<string, { readonly text: string; readonly clipped: boolean }>()
+
+/** Clear the {@link cleanPreviewResult} cache (tests only). */
+export function clearCleanPreviewCache(): void {
+  cleanPreviewCache.clear()
+}
+
 /**
  * Strip Markdown syntax via official {@link extractMarkdownPlainText}, normalize
  * table tabs and blank lines, and clamp to `maxLines` / `maxChars` code points.
+ * Results are memoized in a bounded LRU cache keyed by `(mode, maxLines, maxChars, markdown)`.
  * @param markdown - raw Markdown or plain text.
  * @param options - extraction boundary and truncation limits.
  * @returns normalized plain-text preview and whether truncation occurred.
@@ -217,23 +228,46 @@ export function cleanPreviewResult(markdown: string, options: CleanPreviewOption
   if (markdown.trim() === '') return { text: '', clipped: false }
   const mode = options.mode ?? 'all'
   const maxChars = options.maxChars ?? DEFAULT_PREVIEW_CHARS
+  const cacheable = markdown.length <= CLEAN_PREVIEW_MAX_INPUT
+  const cacheKey = cacheable ? `${mode}\0${options.maxLines ?? ''}\0${maxChars}\0${markdown}` : ''
+  if (cacheable) {
+    const hit = cleanPreviewCache.get(cacheKey)
+    if (hit !== undefined) {
+      cleanPreviewCache.delete(cacheKey)
+      cleanPreviewCache.set(cacheKey, hit)
+      return hit
+    }
+  }
   const extracted = extractMarkdownPlainText(markdown, { mode })
   const lines = extracted
     .split('\n')
     .map(line => line.replace(/[ \t]+/g, ' ').trim())
     .filter(line => line !== '')
-  if (lines.length === 0) return { text: '', clipped: false }
-  let clipped = false
-  const limitedLines = options.maxLines !== undefined && lines.length > options.maxLines
-    ? (clipped = true, lines.slice(0, options.maxLines))
-    : lines
-  const joined = limitedLines.join('\n')
-  const chars = Array.from(joined)
-  if (maxChars > 0 && chars.length > maxChars) {
-    const cut = chars.slice(0, maxChars).join('').trimEnd()
-    return { text: `${cut}…`, clipped: true }
+  let result: { readonly text: string; readonly clipped: boolean }
+  if (lines.length === 0) {
+    result = { text: '', clipped: false }
+  } else {
+    let clipped = false
+    const limitedLines = options.maxLines !== undefined && lines.length > options.maxLines
+      ? (clipped = true, lines.slice(0, options.maxLines))
+      : lines
+    const joined = limitedLines.join('\n')
+    const chars = Array.from(joined)
+    if (maxChars > 0 && chars.length > maxChars) {
+      const cut = chars.slice(0, maxChars).join('').trimEnd()
+      result = { text: `${cut}…`, clipped: true }
+    } else {
+      result = { text: clipped ? `${joined}…` : joined, clipped }
+    }
   }
-  return { text: clipped ? `${joined}…` : joined, clipped }
+  if (cacheable) {
+    if (cleanPreviewCache.size >= CLEAN_PREVIEW_CACHE_MAX) {
+      const oldest = cleanPreviewCache.keys().next().value
+      if (oldest !== undefined) cleanPreviewCache.delete(oldest)
+    }
+    cleanPreviewCache.set(cacheKey, result)
+  }
+  return result
 }
 
 /**
