@@ -463,6 +463,25 @@ export const zh = {
   presetFallbackLockedBody: '此会话原为 ACP Dispatcher 模式，打开时插件尚未就绪，已回落为默认模式。会话已开始或预设暂不可用，请新建会话选择 ACP Dispatcher。',
   presetFallbackSwitch: '切回',
   presetFallbackSwitching: '切回中…',
+  // D89: direct ACP chat launcher (guide card + topbar button) and direct-chat badge/hints.
+  newDirectChatTitle: '新建 ACP 对话',
+  newDirectChatDescription: '直接连接 ACP 后端对话，不经过主模型调度',
+  newDirectChatSelectAria: '选择 ACP 后端或角色',
+  directChatBadge: '直聊',
+  directChatDefaultOption: '{name}（默认）',
+  directChatBackendsHeading: '选择后端',
+  directChatRolesHeading: '空闲角色',
+  directChatLoadingBackends: '正在读取可用后端…',
+  directChatNoReadyBackend: '暂无就绪后端，请先在后端状态中检查',
+  directChatStarting: '正在启动 ACP 对话…',
+  directChatRetry: '重试',
+  composerHintSendDirect: 'Enter 发送，Shift+Enter 换行（直聊不通知主会话）',
+  directChatErrorUnknownBackend: '所选后端未配置，请刷新后重试',
+  directChatErrorLoginRequired: '后端需要先登录 CLI，请登录后在后端状态中重新检测',
+  directChatErrorUnavailable: '后端可执行文件不可用，请检查配置与安装状态',
+  directChatErrorWorkspaceRequired: '当前会话没有可用工作区目录，无法按角色启动',
+  directChatErrorBusy: '该角色正在启动会话，请稍候',
+  directChatErrorGeneric: '未能启动 ACP 对话，请稍后重试',
 } satisfies Record<string, string>
 
 /** Panel copy key. */
@@ -924,6 +943,25 @@ export const en: Record<PanelCopyKey, string> = {
   presetFallbackLockedBody: 'This session originally used ACP Dispatcher, but fell back to the default mode before the plugin was ready. Cannot switch in place now; start a new session with ACP Dispatcher.',
   presetFallbackSwitch: 'Switch back',
   presetFallbackSwitching: 'Switching…',
+  // D89: direct ACP chat launcher (guide card + topbar button) and direct-chat badge/hints.
+  newDirectChatTitle: 'New ACP chat',
+  newDirectChatDescription: 'Chat directly with an ACP backend without main-model dispatch',
+  newDirectChatSelectAria: 'Choose ACP backend or role',
+  directChatBadge: 'Direct',
+  directChatDefaultOption: '{name} (default)',
+  directChatBackendsHeading: 'Backends',
+  directChatRolesHeading: 'Idle roles',
+  directChatLoadingBackends: 'Loading ready backends…',
+  directChatNoReadyBackend: 'No ready backend; check Backend status first',
+  directChatStarting: 'Starting ACP chat…',
+  directChatRetry: 'Retry',
+  composerHintSendDirect: 'Enter to send, Shift+Enter for newline (direct chat, no main-session notice)',
+  directChatErrorUnknownBackend: 'Selected backend is not configured; refresh and try again',
+  directChatErrorLoginRequired: 'Sign in with the backend CLI, then recheck Backend status',
+  directChatErrorUnavailable: 'Backend executable is unavailable; check installation and config',
+  directChatErrorWorkspaceRequired: 'Current session has no workspace directory to start a role',
+  directChatErrorBusy: 'This role is already starting a chat; please wait',
+  directChatErrorGeneric: 'Could not start ACP chat; try again later',
 }
 
 /** Structural twin of the locale `t` seat for this namespace. */

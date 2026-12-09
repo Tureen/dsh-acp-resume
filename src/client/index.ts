@@ -15,6 +15,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { ChatsPanel, shortChatId } from './ChatsPanel.tsx'
+import { DirectChatGuideEntry, DirectChatTabStarter, type DirectChatGuideInjected } from './DirectChatLauncher.tsx'
 import { openOwnerSession, registerMainMonitor } from './MainMonitor.tsx'
 import { openPluginBundleSettings, registerBundleConfig } from './ProfileSettings.tsx'
 import { ChatDetail, ChatDetailTitle } from './ChatDetail.tsx'
@@ -37,6 +38,10 @@ const PANEL_KIND = 'acp-resume.chats'
 const DETAIL_ID = 'dsh-acp-resume/chat'
 /** Detail tab type discriminator. */
 const DETAIL_KIND = 'acp-resume.chat'
+/** Direct ACP chat launcher tab id, also the key for `sidebar.right.tab.guide.entry` (D89). */
+const DIRECT_CHAT_ID = 'dsh-acp-resume/direct'
+/** Direct ACP chat launcher tab kind (D89). */
+const DIRECT_CHAT_KIND = 'acp-resume.direct'
 
 type Disposer = () => void
 
@@ -126,6 +131,7 @@ export function apply(ctx: Context): void {
       // The seat is session-scoped: `inject(sessionId)` names the on-screen
       // session, used for filtering and owner-aware panel calls (D20/D44).
       currentSessionId: sessionId,
+      startChat: options => source.start(sessionId, options),
       profileForms: () => {
         const forms = scope.get('configForms') as { get(id: string): import('./ProfileSettings.tsx').SettingsForm } | undefined
         return forms && { main: forms.get('subagent-acp-resume'), dispatcher: forms.get('acp-dispatcher-settings') }
@@ -231,8 +237,8 @@ export function apply(ctx: Context): void {
       settings: settingsFor(sessionId),
       currentSessionId: sessionId,
       openSession: openOwnerSession(scope),
-      sendMessage: async (chatId, message) => {
-        const res = await source.send(chatId, message, sessionId)
+      sendMessage: async (chatId, message, notifyOwner) => {
+        const res = await source.send(chatId, message, sessionId, notifyOwner)
         void details.get(chatId)?.refresh()
         return res
       },
@@ -274,6 +280,29 @@ export function apply(ctx: Context): void {
       { name: 'sidebar.right.pane.tab.title', key: DETAIL_ID, inject: detailInjected },
       ChatDetailTitle,
     )), 'dsh-acp-resume.detail-title')
+    // D89: direct ACP chat launcher card in right-sidebar `+` guide + fallback tab starter.
+    const directGuideInjected = (sessionId?: string): DirectChatGuideInjected => ({
+      features,
+      chats: source.forSession(sessionId),
+      backendStatus,
+      currentSessionId: sessionId,
+      startChat: options => source.start(sessionId, options),
+    })
+    scope.effect(() => scope.sidebarRightTabs.register({
+      id: DIRECT_CHAT_ID,
+      kind: DIRECT_CHAT_KIND,
+      multiple: true,
+      title: () => t('newDirectChatTitle'),
+      guide: [{ id: 'new-direct', order: 91, title: () => t('newDirectChatTitle'), description: () => t('newDirectChatDescription') }],
+    }), 'dsh-acp-resume.direct-tab-type')
+    scope.effect(() => scope.slots.inject('sidebar.right.tab.guide.entry', () => scope.slots.register(
+      { name: 'sidebar.right.tab.guide.entry', key: DIRECT_CHAT_ID, locale: PANEL_LOCALE, inject: directGuideInjected },
+      DirectChatGuideEntry,
+    )), 'dsh-acp-resume.direct-guide-entry')
+    scope.effect(() => scope.slots.inject('sidebar.right.pane.tab', () => scope.slots.register(
+      { name: 'sidebar.right.pane.tab', key: DIRECT_CHAT_ID, locale: PANEL_LOCALE, inject: directGuideInjected },
+      DirectChatTabStarter,
+    )), 'dsh-acp-resume.direct-tab-body')
     // 1.3.2: third-party bundle settings belong exclusively in `plugins.bundle.config` (never `plugins.item`).
     scope.effect(() => registerBundleConfig(scope, {
       profileForms: () => {

@@ -1601,7 +1601,7 @@ describe('apply (client wiring)', () => {
     const fiber = await ctx.plugin(client)
     expect(warn).not.toHaveBeenCalled()
 
-    expect(services.tabs).toHaveLength(2)
+    expect(services.tabs).toHaveLength(3)
     const tab = services.tabs[0] as { id: string; kind: string; title: () => string; guide: { title: () => string }[]; patterns?: unknown; multiple?: unknown }
     expect(tab).toMatchObject({ id: 'dsh-acp-resume', kind: 'acp-resume.chats' })
     expect(tab.patterns).toBeUndefined()
@@ -1609,11 +1609,13 @@ describe('apply (client wiring)', () => {
     expect(tab.title()).toBe('ACP 会话')
     expect(tab.guide.map(entry => entry.title())).toEqual(['ACP 会话'])
     expect(services.dictionaries).toEqual(['acpResumePanel'])
-    // The list body, the detail body, the detail chip title, then bundle config (1.3.2: no plugins.item) and main monitor (D65-A).
+    // The list body, the detail body, the detail chip title, direct-chat guide & starter (D89), then bundle config (1.3.2) and main monitor (D65-A).
     expect(services.bodies.map(b => [b.options.name, b.options.key])).toEqual([
       ['sidebar.right.pane.tab', 'dsh-acp-resume'],
       ['sidebar.right.pane.tab', 'dsh-acp-resume/chat'],
       ['sidebar.right.pane.tab.title', 'dsh-acp-resume/chat'],
+      ['sidebar.right.tab.guide.entry', 'dsh-acp-resume/direct'],
+      ['sidebar.right.pane.tab', 'dsh-acp-resume/direct'],
       ['plugins.bundle.config', 'dsh-acp-resume'],
       ['sidebar.panellist', undefined], // keyed by `id`, not `key`
       ['main', 'acp-monitor'],
@@ -1691,8 +1693,8 @@ describe('apply (client wiring)', () => {
     expect(services.bodies).toHaveLength(0)
 
     ctx.provide('connection', { rpc: mockRpc() })
-    await vi.waitFor(() => { expect(services.tabs).toHaveLength(2) })
-    expect(services.bodies).toHaveLength(6) // 3 sidebar + plugins.bundle.config (1.3.2) + sidebar.panellist + main (D65-A)
+    await vi.waitFor(() => { expect(services.tabs).toHaveLength(3) })
+    expect(services.bodies).toHaveLength(8) // 3 sidebar + 2 direct-chat (D89) + plugins.bundle.config (1.3.2) + sidebar.panellist + main (D65-A)
     expect(warn).toHaveBeenCalledTimes(1)
     await fiber.dispose()
     expect(services.tabs).toHaveLength(0)

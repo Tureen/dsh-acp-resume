@@ -521,6 +521,7 @@ function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSe
                 </>
               ) : monitorChatName(chat)}
             </span>
+            {chat.direct === true ? <Tag tone="neutral"><span data-direct-badge="">{t('directChatBadge')}</span></Tag> : null}
             {teamLabel !== undefined ? <Tag tone="neutral">{teamLabel}</Tag> : null}
           </div>
           <div style={styles.rowMeta}>

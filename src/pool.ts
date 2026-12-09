@@ -155,6 +155,8 @@ export interface PooledChatInfo {
   readonly steer: SteerSupport
   /** Present only when the backend declared `session/delete` (D54); absent means the menu item stays hidden. */
   readonly remoteDelete?: 'supported'
+  /** Opened directly by the user from the right sidebar without main-model dispatch (D89); memory-only panel projection, never persisted to registry.json. */
+  readonly direct?: true
 }
 
 /** Mid-turn steer availability reported by list tools (D51). */

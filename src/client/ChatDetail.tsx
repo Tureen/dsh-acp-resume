@@ -982,7 +982,7 @@ function DetailComposer({
   readonly chatId: string
   readonly chat: PanelChat
   readonly inFlight: boolean
-  readonly sendMessage?: (chatId: string, message: string) => Promise<{ readonly jobId: string }>
+  readonly sendMessage?: (chatId: string, message: string, notifyOwner?: boolean) => Promise<{ readonly jobId?: string; readonly direct?: true }>
   readonly steerTurn?: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
   readonly openSession?: (sessionId: string) => void
   readonly onSubmitted: () => void
@@ -1013,7 +1013,8 @@ function DetailComposer({
         await steerTurn(chatId, text)
       } else {
         if (sendMessage === undefined) return
-        await sendMessage(chatId, text)
+        if (chat.direct === true) await sendMessage(chatId, text, false)
+        else await sendMessage(chatId, text)
       }
       setDraft('')
       onSubmitted()
@@ -1023,7 +1024,7 @@ function DetailComposer({
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [chatId, draft, inputDisabled, mode, onSubmitted, sendMessage, steerTurn, t])
+  }, [chat.direct, chatId, draft, inputDisabled, mode, onSubmitted, sendMessage, steerTurn, t])
 
   const placeholder = mode === 'steer' || mode === 'steer-unsupported'
     ? t('composerPlaceholderSteer')
@@ -1089,7 +1090,9 @@ function DetailComposer({
       {mode === 'steer-unsupported' ? (
         <p style={styles.composerHint} data-composer-unsupported="">{t('composerSteerUnsupported')}</p>
       ) : (
-        <p style={styles.composerHint}>{t(mode === 'steer' ? 'composerHintSteer' : 'composerHintSend')}</p>
+        <p style={styles.composerHint}>
+          {t(mode === 'steer' ? 'composerHintSteer' : chat.direct === true ? 'composerHintSendDirect' : 'composerHintSend')}
+        </p>
       )}
     </div>
   )
@@ -1109,7 +1112,7 @@ export interface ChatDetailBodyProps {
   readonly settings?: ChatSettingsActions
   /** The right-sidebar seat's DSH session id (D44/D85); composer mounts only when equal to `chat.ownerSessionId`. */
   readonly currentSessionId?: string
-  readonly sendMessage?: (chatId: string, message: string) => Promise<{ readonly jobId: string }>
+  readonly sendMessage?: (chatId: string, message: string, notifyOwner?: boolean) => Promise<{ readonly jobId?: string; readonly direct?: true }>
   readonly steerTurn?: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
   readonly openSession?: (sessionId: string) => void
   readonly close?: (chatId: string) => Promise<void>
@@ -1276,6 +1279,7 @@ export function ChatDetailBody({
                 </>
               ) : chatName(chat, chatId)}
             </h2>
+            {chat?.direct === true ? <Tag tone="neutral"><span data-direct-badge="">{t('directChatBadge')}</span></Tag> : null}
           </div>
           <div style={styles.headerActions}>
             {headerAction}

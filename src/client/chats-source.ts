@@ -10,7 +10,7 @@
  */
 
 import type { PanelTranslate } from './locales.ts'
-import type { ChatsSnapshot, Observable, PanelChat, PanelPresetFallback, PanelTeamState, PanelUsage } from './face.ts'
+import type { ChatsSnapshot, Observable, PanelChat, PanelPresetFallback, PanelTeamState, PanelUsage, StartChatOptions, StartChatResult } from './face.ts'
 import { listSnapshotEqual, presetFallbackEqual, teamStateEqual } from './snapshot-equal.ts'
 
 /** Fast poll period while the panel is open and recently changing (§2.4). */
@@ -31,7 +31,7 @@ export interface PanelRpc {
 }
 
 /** Host method names under the `acpResume` namespace (wire `purge`, not `remove`; §3.6.0 #2). */
-export type PanelMethod = 'list' | 'close' | 'purge' | 'turns' | 'turn' | 'usage' | 'workflows' | 'chatOptions' | 'setChatModel' | 'setChatEffort' | 'teamRoles' | 'teamState' | 'setTeam' | 'presetStatus' | 'restoreDispatcher' | 'send' | 'steer'
+export type PanelMethod = 'list' | 'close' | 'purge' | 'turns' | 'turn' | 'usage' | 'workflows' | 'chatOptions' | 'setChatModel' | 'setChatEffort' | 'teamRoles' | 'teamState' | 'setTeam' | 'presetStatus' | 'restoreDispatcher' | 'send' | 'steer' | 'start'
 
 /** The updated panel can only use owner-aware methods on a reloaded host. */
 class HostReloadRequired extends Error {}
@@ -70,6 +70,23 @@ export function panelChatActionError(
 }
 
 /**
+ * Map a direct-chat start failure to fixed safe user copy without echoing raw host errors (D31/D89).
+ */
+export function panelStartActionError(error: unknown, t: PanelTranslate): string {
+  if (error instanceof HostReloadRequired) return t('restartForChatActions')
+  if (error instanceof PanelRemoteError) {
+    switch (error.code) {
+      case 'acp-resume/unknown-backend': return t('directChatErrorUnknownBackend')
+      case 'acp-resume/login-required': return t('directChatErrorLoginRequired')
+      case 'acp-resume/backend-unavailable': return t('directChatErrorUnavailable')
+      case 'acp-resume/workspace-required': return t('directChatErrorWorkspaceRequired')
+      case 'acp-resume/chat-busy': return t('directChatErrorBusy')
+    }
+  }
+  return t('directChatErrorGeneric')
+}
+
+/**
  * Call one host panel method; carrier throws and `ok: false` both reject.
  * @param rpc - the Connection RPC caller.
  * @param method - host method under `acpResume`.
@@ -78,16 +95,16 @@ export function panelChatActionError(
  */
 export async function callPanel(rpc: PanelRpc, method: PanelMethod, args: Readonly<Record<string, unknown>>): Promise<unknown> {
   const setting = method === 'chatOptions' || method === 'setChatModel' || method === 'setChatEffort'
-  const directChat = method === 'send' || method === 'steer'
-  const owned = setting || directChat || method === 'close' || method === 'purge'
-  const sessionScoped = owned || method === 'teamRoles' || method === 'teamState' || method === 'setTeam' || method === 'presetStatus' || method === 'restoreDispatcher'
+  const directChat = method === 'send' || method === 'steer' || method === 'start'
+  const owned = setting || method === 'send' || method === 'steer' || method === 'close' || method === 'purge'
+  const sessionScoped = owned || method === 'start' || method === 'teamRoles' || method === 'teamState' || method === 'setTeam' || method === 'presetStatus' || method === 'restoreDispatcher'
   if (sessionScoped && (typeof args.sessionId !== 'string' || !args.sessionId.trim())) {
     throw new Error('current DSH sessionId is required')
   }
   const result = await rpc.call('/api', `acpResume/${method}`, { args })
   if (!result.ok) {
     const { code, message } = result.error
-    if ((owned && code === 'gateway/arguments-invalid' && message.includes('unexpected "sessionId"'))
+    if ((owned && code === 'gateway/arguments-invalid' && (message.includes('unexpected "sessionId"') || message.includes('unexpected "notifyOwner"')))
       || ((setting || directChat || method === 'setTeam' || method === 'restoreDispatcher') && code === 'gateway/invocation-unavailable')) throw new HostReloadRequired(message)
     throw new PanelRemoteError(code, message)
   }
@@ -391,13 +408,45 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
     return this.command('purge', chatId, sessionId, remote)
   }
 
-  /** Send a new message to an idle/released chat directly from the sidebar (D85), then refresh. */
-  async send(chatId: string, message: string, sessionId: string | undefined): Promise<{ readonly jobId: string }> {
+  /** Open a new direct ACP chat from the right sidebar without going through the main model (D89), then refresh. */
+  async start(sessionId: string | undefined, options?: StartChatOptions): Promise<StartChatResult> {
     try {
-      const result = await callPanel(this.rpc, 'send', { chatId, message, sessionId })
-      return typeof result === 'object' && result !== null && typeof Reflect.get(result, 'jobId') === 'string'
-        ? result as { readonly jobId: string }
-        : { jobId: '' }
+      const payload: Record<string, unknown> = {
+        sessionId,
+        ...(options === undefined ? {} : { options }),
+      }
+      const result = await callPanel(this.rpc, 'start', payload)
+      if (typeof result !== 'object' || result === null || typeof Reflect.get(result, 'chatId') !== 'string') {
+        throw new Error('malformed start response')
+      }
+      return result as StartChatResult
+    } finally {
+      this.quietPolls = 0
+      if (!this.disposed && this.listeners.size > 0 && this.currentInterval !== this.intervalMs) this.arm(this.intervalMs)
+      void this.refresh()
+    }
+  }
+
+  /** Send a new message to an idle/released chat directly from the sidebar (D85/D89), then refresh. */
+  async send(
+    chatId: string,
+    message: string,
+    sessionId: string | undefined,
+    notifyOwner?: boolean,
+  ): Promise<{ readonly jobId?: string; readonly direct?: true }> {
+    try {
+      const payload: Record<string, unknown> = {
+        chatId,
+        message,
+        sessionId,
+        ...(notifyOwner === undefined ? {} : { notifyOwner }),
+      }
+      const result = await callPanel(this.rpc, 'send', payload)
+      if (typeof result === 'object' && result !== null) {
+        if (typeof Reflect.get(result, 'jobId') === 'string') return result as { readonly jobId: string }
+        if (Reflect.get(result, 'direct') === true) return { direct: true }
+      }
+      return notifyOwner === false ? { direct: true } : { jobId: '' }
     } finally {
       this.quietPolls = 0
       if (!this.disposed && this.listeners.size > 0 && this.currentInterval !== this.intervalMs) this.arm(this.intervalMs)
