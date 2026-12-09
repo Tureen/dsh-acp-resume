@@ -1831,6 +1831,8 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 
 核心原则：**谁发不重要，子会话的 owner 是谁才重要**——从面板发、从工具发，完成通知统一回 owner，不设「是否通知主会话」开关。
 
+> **修订（2026-12-09，D89，1.7.0）**：上述「面板发的和工具发的走同一条线」精确为——**对已派工会话**（由主模型工具创建、或已绑定派工的角色）仍走同一条线（`notifyOwner` 默认 `true`，挂 owner job 通知主会话，冷会话诚实拒绝）；**用户从零通过右侧栏「新建 ACP 对话」开启的直聊**（`acpResume/start`）默认 `notifyOwner: false` 不挂 job。理由：用户直接开 ACP 对话的意图是不打扰主模型，且常在空白/未激活主会话下发起，若强挂 job 会直接撞 `JOB_OWNER_NOT_LIVE` 并在活会话上白唤醒主模型。
+
 决策：
 1. **D44 写边界守恒**：右侧栏详情页（`ChatDetailBody`）仅在 `!readOnly && currentSessionId !== undefined && chat.ownerSessionId === currentSessionId` 时于底部固定停靠区挂载输入框（零 `sticky`，守 D49）；跨会话全宽监控台 `MainMonitor` 无 seat，继续严守只读 +「回所属对话 ↗」。
 2. **宿主新增 2 个写 Remote（`src/panel.ts`）**：
@@ -1922,3 +1924,23 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
   - 抽出零依赖 `src/client/meta-dot.tsx`（`panel-chrome.tsx` 原样重导出），供轻量入口 `tool-view.tsx` 与侧栏/监控台共享同一 `<MetaDot />` 2×2 圆点与 `META_DOT_COMPACT_STYLE`（守 D88 静态 lint，渲染态零 `' · '`）。
   - `TeamSection`（`TeamRoleCard`）、`ChatsPanel`（已释放角色徽标，同时把 `releasedTeamChats` 角色并入待命卡过滤集合落实规则 ③）、`MainMonitor`、`ChatDetail` 标题与 `AcpToolView` 派工卡在存在 `instance` 时统一渲染 `role` + `<MetaDot />` + `instance`；`snapshot-equal.ts` 纳入 `chat.instance` 比较守 D62。
 
+
+## D89 右侧栏顶部页签直接开 ACP 对话（方案 C+，2026-12-09，1.7.0）
+
+**背景**：用户希望在右侧栏顶部页签直接发起 ACP 对话，借助右侧栏现有 IDE 页签能力（多开、分屏、浮窗、一键全屏、结构化过程块与上下文进度条）直接与 ACP 后端对话，而不必经过主模型转述或触发主模型推理。经核查 DSH rc.5 `slot-catalog` 与 `ui-sidebar-right` 源码：右侧栏顶部 `+` 按钮硬绑定到 Guide 引导页，原生扩展入口是 `sidebarRightTabs.register({ guide })` + `sidebar.right.tab.guide.entry`（官方 `TerminalGuide` 同款分裂卡：主点开默认，下拉 `▾` 选目标后 `replaceTab: true`）；同时发现若完全沿用 D85 强挂 owner job，空白/未激活主会话会在 `jobs.start` 上直接撞 `JOB_OWNER_NOT_LIVE`，活主会话也会每次白唤醒主模型。
+
+**用户定案（方案 C+）**：① 入口落在右侧栏顶部页签（`+` 引导页卡 + `ChatsPanel` 顶栏 `[+]`）；② 直聊默认不通知主模型，同时保留 `ownerSessionId = currentSessionId`（零新概念，复用 D44 / 工作区 `cwd` / 列表与监控台归属 / D48 `ChatSettings` / D6 `registry.json` 格式不变）。
+
+**实现要点**：
+- **宿主（`src/panel.ts`、`src/pool.ts`）**：
+  - 新增 `@Remote start(sessionId?, options?: { backend?, role? })`：严守 D44 `requireSessionId`，校验参数（拒绝同时传 `backend` 和 `role`），读取 `workspaceDirFor(owner)`（独立直聊在无工作区时回落 `process.cwd()`，按角色启动缺工作区返回 `acp-resume/workspace-required`），调用 `pool.start` 或 `pool.startForRole`（传活会话 `permissionResolver`）。新建会话记入内存集合 `directChats`（不落盘 `registry.json`，守 D6；`purge` 时清理），并在 `list()` / `turns()` 投影内存可选字段 `direct?: true`；已派工角色经 `start({ role })` 重开时保持 D85 属性不转为直聊。失败统一经 `mapStartError` 映射为 D31 安全错误码（不回显原始错误）。
+  - 扩展 `@Remote send(chatId, message, sessionId?, notifyOwner?)`：仍过 D44 `ownedChat` 与 D6 `assertSendable` 单飞守卫；`shouldNotify = notifyOwner ?? !this.directChats.has(id)`——**直聊默认 `false`** 直调 `pool.send`（不触碰 `jobs.start`，空白/冷主会话可聊；`permission: ask` 在活会话仍桥接 `permissionResolverFor(owner)`，冷会话 fail-closed；服务销毁时中止在途直聊控制器）；**D85 已派工会话默认 `true`** 行为零变化（同步修订 D85）。
+- **客户端（`src/client/DirectChatLauncher.tsx`、`index.ts`、`ChatsPanel.tsx`、`ChatDetail.tsx`、`MainMonitor.tsx`、`chats-source.ts`、`face.ts`、`snapshot-equal.ts`、`locales.ts`）**：
+  - 注册 `DIRECT_CHAT_ID`（`dsh-acp-resume/direct`，`kind: 'acp-resume.direct'`，`multiple: true`）到 `sidebarRightTabs`、`sidebar.right.tab.guide.entry`（`DirectChatGuideEntry`）与兜底 `sidebar.right.pane.tab`（`DirectChatTabStarter`，兼容从 Guide「更多」菜单打开）。
+  - 共享 `buildDirectChatMenuEntries` + `unprovisionedRolesOf`：展示 `BackendStatusSource` 中 `readiness === 'ready'` 的后端（默认后端置顶并标「默认」）及当前激活团队下未绑定的空闲角色；`ChatsPanel` 顶栏 `↻` 旁挂载复用同一菜单的 `DirectChatTopbarButton`（`[+]`）。
+  - `ChatDetailBody` 对 `chat.direct === true` 在提交时传 `notifyOwner = false`（已派工会话维持原 2 参调用兼容 D85）并显示直聊提示文案；详情页顶栏、`ChatsPanel` 卡片与 `MainMonitor` 列表行对 `chat.direct === true` 显示轻量化中性 `Tag`「直聊」（`snapshot-equal.ts` 纳入 `chat.direct` 比较守 D62）。新文案与组件全量通过 D88 `check-client-style.mjs`（零 `' · '`、零裸数字 `fontSize`）。`src/run.ts` 与 `registry.json` 格式零改动。
+
+**验证**：
+- 三组变异对照全确认必红：① `panel.ts` 直聊误挂 job（`shouldNotify = notifyOwner ?? true`）→ `d89-direct-chat-host.spec.ts` 直聊用例必红（`owner session is not live`）；② D85 路径默认变 `false`（`shouldNotify = notifyOwner ?? false`）→ D85 守卫用例必红（`jobId` 为 `undefined`）；③ `start` 绕过 `requireSessionId` → D44 守卫用例必红（未抛 `RemoteError`）。
+- 受影响 8 个 spec 文件单次运行：`d85-composer.spec.tsx` (4/4)、`d89-direct-chat-client.spec.tsx` (6/6)、`perf-d77-batch2.spec.tsx` (6/6)、`main-monitor.spec.tsx` (13/13)、`d85-panel-chat.spec.ts` (7/7)、`panel.spec.ts` (37/37)、`client.spec.tsx` (263/263) 一次性全绿；`d89-direct-chat-host.spec.ts` 修正 3 处测试夹具（`sessions` 数组形态、无 `systemPrompt` 轮次计数、`MOCK_PERMISSION` + 嵌套 `outcome`）后定向复跑全绿。
+- 真实 Chromium（`ego-browser`，416px 侧栏宽，实载 DSH CSS + `ui-primitives`）完成 4 场景截图目视验收（引导卡 + 下拉、顶栏 `[+]` + 直聊卡、空白主会话 0 轮直聊详情页、空白主会话发消息成功 `jobs=0 / notifyOwner=false` 零横滚溢出）。`check-client-style.mjs`、`tsc`、`tsdown`、`tsc client` 全绿。

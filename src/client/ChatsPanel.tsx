@@ -68,6 +68,7 @@ import type { BackendStatus } from '../backend-status.ts'
 import { partitionOwnerChats } from '../team-view.ts'
 import { TeamRoleCard, TeamSection } from './TeamSection.tsx'
 import { panelActionError } from './chats-source.ts'
+import { DirectChatTopbarButton, unprovisionedRolesOf } from './DirectChatLauncher.tsx'
 import { PanelFeatureGate } from './PanelFeatureGate.tsx'
 import type { PanelFeatures } from '../panel-features.ts'
 import { chatAddress } from './chat-address.ts'
@@ -869,6 +870,7 @@ function ChatCard({ chat, now, pending, showRoleBadge = false, onRelease, onDele
               </span>
             </Tag>
           ) : null}
+          {chat.direct === true ? <Tag tone="neutral"><span data-direct-badge="">{t('directChatBadge')}</span></Tag> : null}
           {(chat.backendCount ?? 1) > 1 && chat.backend !== undefined ? <Tag tone="neutral">{t('backendBadge', { name: chat.backendDisplay ?? chat.backend })}</Tag> : null}
           {chat.inFlight !== undefined
             ? <LiveElapsed startedAt={chat.inFlight.startedAt} now={now} t={t} />
@@ -936,7 +938,7 @@ export function ChatsPanel(props: ChatsPanelProps): ReactNode {
   </PanelFeatureGate>
 }
 
-function ChatsPanelView({ useChats, useTabInfo, currentSessionId, openSettingsLink, backendStatus, workflowsFor, config, refresh, close, purge, selectTeam, restoreDispatcher, t }:
+function ChatsPanelView({ useChats, useTabInfo, currentSessionId, openSettingsLink, backendStatus, workflowsFor, config, startChat, refresh, close, purge, selectTeam, restoreDispatcher, t }:
   ChatsPanelProps & { config?: PanelFeatures }): ReactNode {
   const [switchingTeam, setSwitchingTeam] = useState(false)
   const [restoringPreset, setRestoringPreset] = useState(false)
@@ -1076,6 +1078,17 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, openSettingsLi
   }
 
   const rolesEnabled = config?.rolesEnabled !== false && currentSessionId !== undefined
+  const unprovisionedRoles = useMemo(
+    () => unprovisionedRolesOf(snapshot, currentSessionId, rolesEnabled),
+    [snapshot, currentSessionId, rolesEnabled],
+  )
+  const handleDirectOpened = useCallback((chatId: string) => {
+    setActionError(undefined)
+    tab.actions.openResource(chatAddress(chatId))
+  }, [tab.actions])
+  const handleDirectError = useCallback((message: string) => {
+    setActionError(message)
+  }, [])
   const teamSection = (
     <TeamSection
       chats={activeTeamChats}
@@ -1149,6 +1162,16 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, openSettingsLi
         <div style={styles.header}>
           <h2 style={styles.heading}>{t('title')}</h2>
           <div style={styles.controls}>
+            {startChat !== undefined && currentSessionId !== undefined ? (
+              <DirectChatTopbarButton
+                backendView={backendView}
+                unprovisionedRoles={unprovisionedRoles}
+                startChat={startChat}
+                onOpened={handleDirectOpened}
+                onError={handleDirectError}
+                t={t}
+              />
+            ) : null}
             <Button size="sm" variant="ghost" icon={<IconRefreshOutlineRegular size={14} />}
               aria-label={t('refresh')} title={t('refresh')} onClick={() => { refresh() }} />
           </div>

@@ -60,6 +60,8 @@ export interface PanelChat {
   readonly remoteDelete?: 'supported'
   /** Mid-turn steering capability of the chat's backend (D51/D85); absent with older hosts. */
   readonly steer?: 'supported' | 'unsupported' | 'unknown'
+  /** Opened directly by the user from the right sidebar without main-model dispatch (D89); memory-only projection. */
+  readonly direct?: true
 }
 
 /** One backend's quota as the host reports it (D28; structural twin of the host `BackendUsage`). */
@@ -150,7 +152,7 @@ export type TabInfoHook = () => {
     readonly visible?: boolean
     readonly contentId: string
     readonly actions: {
-      openResource(address: string): void
+      openResource(address: string, options?: { readonly replaceTab?: boolean }): void
       close(): void
     }
   }
@@ -242,8 +244,8 @@ export interface ChatDetailInjected {
   readonly settings?: ChatSettingsActions
   /** The DSH session hosting this right-sidebar detail tab (D44/D85); undefined outside a session seat. */
   readonly currentSessionId?: string
-  /** Send a new message to an idle/released chat (auto-reconnect + owning-session background job, D85). */
-  readonly sendMessage?: (chatId: string, message: string) => Promise<{ readonly jobId: string }>
+  /** Send a new message to an idle/released chat (auto-reconnect; D85 mounts owner job, D89 direct chat passes `notifyOwner: false`). */
+  readonly sendMessage?: (chatId: string, message: string, notifyOwner?: boolean) => Promise<{ readonly jobId?: string; readonly direct?: true }>
   /** Queue a mid-turn steering instruction into a running turn (D85). */
   readonly steerTurn?: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
   /** Jump to the owning DSH conversation via `uiWorkspace.openSession(sessionId)` (D85). */
@@ -311,6 +313,21 @@ export interface ChatSettingsActions {
   change(chatId: string, field: 'model' | 'effort', value: string): Promise<void>
 }
 
+/** Options passed when starting a direct ACP chat from the sidebar (D89). */
+export interface StartChatOptions {
+  readonly backend?: string
+  readonly role?: string
+}
+
+/** Result returned by `acpResume/start` (D89). */
+export interface StartChatResult {
+  readonly chatId: string
+  readonly backend: string
+  readonly backendDisplay: string
+  readonly role?: string
+  readonly fallbackNotice?: string
+}
+
 export interface ChatsPanelInjected {
   readonly profileForms?: () => import('./ProfileSettings.tsx').ProfileForms | undefined
   /** Low-weight outbound link at the bottom of Backend status jumping to `openBundle('dsh-acp-resume')` (1.2.2; never a header gear). */
@@ -323,6 +340,8 @@ export interface ChatsPanelInjected {
   readonly workflowsFor?: (poll: boolean) => Observable<WorkflowsSnapshot>
   /** The DSH session viewing the panel (the seat's `inject` sessionId); `undefined` when none is on screen. */
   readonly currentSessionId: string | undefined
+  /** Open a new direct ACP chat from the right sidebar without going through the main model (D89). */
+  readonly startChat?: (options?: StartChatOptions) => Promise<StartChatResult>
   /** Fetch now; the result arrives through `chats`. */
   readonly refresh: () => void
   /** Release the chat's process (record kept); rejects with the failure text. */
