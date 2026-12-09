@@ -870,7 +870,7 @@ function ChatCard({ chat, now, pending, showRoleBadge = false, onRelease, onDele
               </span>
             </Tag>
           ) : null}
-          {chat.direct === true ? <Tag tone="neutral"><span data-direct-badge="">{t('directChatBadge')}</span></Tag> : null}
+          {chat.direct === true ? <Tag tone="neutral"><span data-direct-badge="" title={t('directChatBadgeTitle')}>{t('directChatBadge')}</span></Tag> : null}
           {(chat.backendCount ?? 1) > 1 && chat.backend !== undefined ? <Tag tone="neutral">{t('backendBadge', { name: chat.backendDisplay ?? chat.backend })}</Tag> : null}
           {chat.inFlight !== undefined
             ? <LiveElapsed startedAt={chat.inFlight.startedAt} now={now} t={t} />

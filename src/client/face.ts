@@ -153,6 +153,7 @@ export type TabInfoHook = () => {
     readonly contentId: string
     readonly actions: {
       openResource(address: string, options?: { readonly replaceTab?: boolean }): void
+      openTab?(kind: string, options?: { readonly replaceTab?: boolean }): void
       close(): void
     }
   }

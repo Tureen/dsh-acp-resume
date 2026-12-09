@@ -210,6 +210,9 @@ describe('D89 direct chat guide card, topbar launcher, and direct composer', () 
       />,
     )
 
+    // P1-2: Cached default backend name is visible upfront in the card description (without polling).
+    expect(container.querySelector('[data-direct-chat-description]')?.textContent).toBe('直接与 Kiro 对话，不经过主模型')
+
     // 1. Primary click opens default backend and replaces the guide tab.
     await act(async () => {
       fireEvent.click(container.querySelector('[data-direct-chat-launch]') as HTMLButtonElement)
@@ -217,11 +220,12 @@ describe('D89 direct chat guide card, topbar launcher, and direct composer', () 
     expect(startChat).toHaveBeenCalledWith(undefined)
     expect(openResource).toHaveBeenCalledWith(chatAddress('chat-default-1'), { replaceTab: true })
 
-    // 2. Dropdown lists only ready backends (default pinned first, needs-login excluded) + unbound roles (coder already bound -> excluded).
+    // 2. Dropdown lists ready backends first (default pinned), disabled unready backends with reasons (D93 P2), and unbound roles.
     fireEvent.click(container.querySelector('[data-direct-chat-menu-trigger]') as HTMLButtonElement)
     const menu = container.querySelector('[role="menu"]') as HTMLElement
     const items = within(menu).getAllByRole('menuitem')
-    expect(items.map(el => el.textContent)).toEqual(['Kiro（默认）', 'Agy', 'reviewer'])
+    expect(items.map(el => el.textContent)).toEqual(['Kiro（默认）', 'Agy', 'Codex（需登录）', 'reviewer'])
+    expect((items[2] as HTMLButtonElement).disabled).toBe(true)
 
     // 3. Selecting a backend launches it with `{ backend }` and replaces the guide tab.
     await act(async () => { fireEvent.click(items[1]!) })
@@ -234,6 +238,142 @@ describe('D89 direct chat guide card, topbar launcher, and direct composer', () 
     await act(async () => { fireEvent.click(roleItem) })
     expect(startChat).toHaveBeenLastCalledWith({ role: 'reviewer' })
     expect(openResource).toHaveBeenLastCalledWith(chatAddress('chat-role-1'), { replaceTab: true })
+  })
+
+  it('D93 UX: unready default opens menu on primary click, error clears on menu open & links to Backend status, disabled card explains why, role start shows seeding copy, starter failure can switch backend', async () => {
+    const openResource = vi.fn()
+    const openTab = vi.fn()
+    const useTabInfo: TabInfoHook = () => ({
+      tab: { contentId: 'sidebar://guide', visible: true, actions: { openResource, openTab, close: vi.fn() } },
+    })
+
+    // 1. Cached default backend is needs-login -> primary click opens dropdown menu instead of spawning a doomed chat; empty ready list includes Backend status jump.
+    const unreadyDefaultView: BackendStatusView = {
+      status: 'ready',
+      checking: false,
+      data: {
+        checking: false,
+        dispatchEnabled: false,
+        defaultBackend: 'codex',
+        backends: [{ id: 'codex', label: 'Codex', configured: true, compatibility: 'supported', readiness: 'needs-login', reason: 'login-required' }],
+      },
+    }
+    const startFail = vi.fn(async () => { throw new PanelRemoteError('acp-resume/login-required', 'need login') })
+    const g1 = render(
+      <DirectChatGuideEntry
+        features={readyFeatures}
+        backendStatus={makeBackendStore(unreadyDefaultView)}
+        currentSessionId={OWNER_A}
+        startChat={startFail}
+        kind="acp-resume.direct"
+        title={zh.newDirectChatTitle}
+        description={zh.newDirectChatDescription}
+        useTabInfo={useTabInfo}
+        t={t}
+      />,
+    )
+    fireEvent.click(g1.container.querySelector('[data-direct-chat-launch]') as HTMLButtonElement)
+    expect(startFail).not.toHaveBeenCalled()
+    const emptyMenu = g1.container.querySelector('[role="menu"]') as HTMLElement
+    expect(emptyMenu).not.toBeNull()
+    expect(within(emptyMenu).getByRole('menuitem', { name: 'Codex（需登录）' }).hasAttribute('disabled')).toBe(true)
+    fireEvent.click(within(emptyMenu).getByRole('menuitem', { name: zh.directChatOpenBackendStatus }))
+    expect(openTab).toHaveBeenCalledWith('acp-resume.chats', { replaceTab: true })
+    g1.unmount()
+
+    // 2. Error row offers Backend status jump and clears when opening the dropdown menu.
+    openTab.mockClear()
+    const g2 = render(
+      <DirectChatGuideEntry
+        features={readyFeatures}
+        backendStatus={makeBackendStore(backendViewReady)}
+        currentSessionId={OWNER_A}
+        startChat={startFail}
+        kind="acp-resume.direct"
+        title={zh.newDirectChatTitle}
+        description={zh.newDirectChatDescription}
+        useTabInfo={useTabInfo}
+        t={t}
+      />,
+    )
+    await act(async () => { fireEvent.click(g2.container.querySelector('[data-direct-chat-launch]') as HTMLButtonElement) })
+    expect(g2.container.querySelector('[data-direct-chat-error]')?.textContent).toBe(zh.directChatErrorLoginRequired)
+    fireEvent.click(g2.container.querySelector('[data-direct-chat-open-panel]') as HTMLButtonElement)
+    expect(openTab).toHaveBeenCalledWith('acp-resume.chats', { replaceTab: true })
+    // Re-trigger error then open menu -> error clears.
+    await act(async () => { fireEvent.click(g2.container.querySelector('[data-direct-chat-launch]') as HTMLButtonElement) })
+    expect(g2.container.querySelector('[data-direct-chat-error]')).not.toBeNull()
+    fireEvent.click(g2.container.querySelector('[data-direct-chat-menu-trigger]') as HTMLButtonElement)
+    expect(g2.container.querySelector('[data-direct-chat-error]')).toBeNull()
+    g2.unmount()
+
+    // 3. Persistent chats disabled in settings -> card explains why instead of going silently grey.
+    const disabledFeaturesSnap = { status: 'ready' as const, features: { chatToolsEnabled: false, rolesEnabled: false, workflowEnabled: false, startToolName: 'acp_chat_start' } }
+    const disabledFeatures: FeatureStore = { getSnapshot: () => disabledFeaturesSnap, subscribe: () => () => {}, refresh: async () => {} }
+    const g3 = render(
+      <DirectChatGuideEntry
+        features={disabledFeatures}
+        currentSessionId={OWNER_A}
+        startChat={vi.fn()}
+        kind="acp-resume.direct"
+        title={zh.newDirectChatTitle}
+        useTabInfo={useTabInfo}
+        t={t}
+      />,
+    )
+    expect(g3.container.querySelector('[data-direct-chat-description]')?.textContent).toBe(zh.directChatDisabledHint)
+    expect((g3.container.querySelector('[data-direct-chat-launch]') as HTMLButtonElement).disabled).toBe(true)
+    g3.unmount()
+
+    // 4. Role seeding start displays role-specific seeding progress copy while pending.
+    let resolveRole!: (res: { chatId: string; backend: string; backendDisplay: string }) => void
+    const pendingRoleStart = vi.fn(() => new Promise<{ chatId: string; backend: string; backendDisplay: string }>(r => { resolveRole = r }))
+    const roleSnap: ChatsSnapshot = {
+      status: 'ready',
+      chats: [],
+      teamState: { activeTeam: 'default', teams: [], definedRoles: ['reviewer'] },
+    }
+    const g4 = render(
+      <DirectChatGuideEntry
+        features={readyFeatures}
+        chats={makeChatsStore(roleSnap)}
+        backendStatus={makeBackendStore(backendViewReady)}
+        currentSessionId={OWNER_A}
+        startChat={pendingRoleStart}
+        kind="acp-resume.direct"
+        title={zh.newDirectChatTitle}
+        useTabInfo={useTabInfo}
+        t={t}
+      />,
+    )
+    fireEvent.click(g4.container.querySelector('[data-direct-chat-menu-trigger]') as HTMLButtonElement)
+    fireEvent.click(within(g4.container.querySelector('[role="menu"]') as HTMLElement).getByRole('menuitem', { name: 'reviewer' }))
+    expect(g4.container.textContent).toContain(zh.directChatStartingRole)
+    await act(async () => { resolveRole({ chatId: 'chat-role-seeded', backend: 'kiro', backendDisplay: 'kiro-cli' }) })
+    g4.unmount()
+
+    // 5. DirectChatTabStarter failure state lets the user pick another backend via menu.
+    const startSwitch = vi.fn(async (opts?: { backend?: string }) => {
+      if (opts?.backend === 'agy') return { chatId: 'chat-agy-recovered', backend: 'agy', backendDisplay: 'agy' }
+      throw new PanelRemoteError('acp-resume/login-required', 'kiro needs login')
+    })
+    const g5 = render(
+      <DirectChatTabStarter
+        features={readyFeatures}
+        backendStatus={makeBackendStore(backendViewReady)}
+        currentSessionId={OWNER_A}
+        startChat={startSwitch}
+        useTabInfo={useTabInfo}
+        t={t}
+      />,
+    )
+    await act(async () => { await Promise.resolve() })
+    fireEvent.click(g5.container.querySelector('[data-starter-switch-backend]') as HTMLButtonElement)
+    const agyChoice = within(g5.container.querySelector('[role="menu"]') as HTMLElement).getByRole('menuitem', { name: 'Agy' })
+    await act(async () => { fireEvent.click(agyChoice) })
+    expect(startSwitch).toHaveBeenLastCalledWith({ backend: 'agy' })
+    expect(openResource).toHaveBeenLastCalledWith(chatAddress('chat-agy-recovered'), { replaceTab: true })
+    g5.unmount()
   })
 
   it('DirectChatTabStarter auto-starts default direct chat on mount and replaces tab', async () => {
@@ -281,10 +421,14 @@ describe('D89 direct chat guide card, topbar launcher, and direct composer', () 
       />,
     )
 
-    expect(container.querySelector('[data-chat-id="chat-direct-row"] [data-direct-badge]')?.textContent).toBe('直聊')
+    const directBadge = container.querySelector('[data-chat-id="chat-direct-row"] [data-direct-badge]')
+    expect(directBadge?.textContent).toBe('直聊')
+    expect(directBadge?.getAttribute('title')).toBe(zh.directChatBadgeTitle)
 
+    // P1-1: Topbar button uses the 24x24 DirectChatGlyph (chat-bubble+plus), distinct from DSH tab strip's bare `+`.
     const plusBtn = container.querySelector('[data-new-direct-chat]') as HTMLButtonElement
     expect(plusBtn).not.toBeNull()
+    expect(plusBtn.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 24 24')
     fireEvent.click(plusBtn)
     const agyItem = within(container.querySelector('[role="menu"]') as HTMLElement).getByRole('menuitem', { name: 'Agy' })
     await act(async () => { fireEvent.click(agyItem) })
@@ -305,7 +449,9 @@ describe('D89 direct chat guide card, topbar launcher, and direct composer', () 
         t={t}
       />,
     )
-    expect(view.container.querySelector('[data-direct-badge]')?.textContent).toBe('直聊')
+    const detailBadge = view.container.querySelector('[data-direct-badge]')
+    expect(detailBadge?.textContent).toBe('直聊')
+    expect(detailBadge?.getAttribute('title')).toBe(zh.directChatBadgeTitle)
     expect(view.container.querySelector('[data-detail-composer]')?.textContent).toContain(zh.composerHintSendDirect)
 
     const input = view.container.querySelector('[data-composer-input]') as HTMLTextAreaElement
@@ -348,7 +494,9 @@ describe('D89 direct chat guide card, topbar launcher, and direct composer', () 
         t={t}
       />,
     )
-    expect(container.querySelector(`[data-monitor-chat="${directChat.chatId}"] [data-direct-badge]`)?.textContent).toBe('直聊')
+    const monitorBadge = container.querySelector(`[data-monitor-chat="${directChat.chatId}"] [data-direct-badge]`)
+    expect(monitorBadge?.textContent).toBe('直聊')
+    expect(monitorBadge?.getAttribute('title')).toBe(zh.directChatBadgeTitle)
     expect(container.querySelector(`[data-monitor-owner-group="${OWNER_A}"]`)).not.toBeNull()
   })
 
@@ -371,12 +519,15 @@ describe('D89 direct chat guide card, topbar launcher, and direct composer', () 
     expect(unprovisionedRolesOf(snap, OWNER_A, true)).toEqual(['scout', 'reviewer'])
     expect(unprovisionedRolesOf(snap, OWNER_A, false)).toEqual([])
 
-    // D88 zero `·` guard on all new D89 zh & en keys.
+    // D88 zero `·` guard on all new D89/D93 zh & en keys.
     const d89Keys: readonly PanelCopyKey[] = [
-      'newDirectChatTitle', 'newDirectChatDescription', 'newDirectChatSelectAria',
-      'directChatBadge', 'directChatDefaultOption', 'directChatBackendsHeading',
-      'directChatRolesHeading', 'directChatLoadingBackends', 'directChatNoReadyBackend',
-      'directChatStarting', 'directChatRetry', 'composerHintSendDirect',
+      'newDirectChatTitle', 'newDirectChatDescription', 'newDirectChatDescriptionWithBackend', 'newDirectChatSelectAria',
+      'directChatBadge', 'directChatBadgeTitle', 'directChatDefaultOption',
+      'directChatBackendNeedsLogin', 'directChatBackendNeedsConfig', 'directChatBackendUnverified', 'directChatBackendUnavailable',
+      'directChatBackendsHeading', 'directChatRolesHeading', 'directChatLoadingBackends', 'directChatNoReadyBackend',
+      'directChatOpenBackendStatus', 'directChatDisabledHint',
+      'directChatStarting', 'directChatStartingRole', 'directChatStartingRoleElapsed', 'directChatRetry', 'directChatSwitchBackend',
+      'composerHintSendDirect',
       'directChatErrorUnknownBackend', 'directChatErrorLoginRequired', 'directChatErrorUnavailable',
       'directChatErrorWorkspaceRequired', 'directChatErrorBusy', 'directChatErrorGeneric',
     ]

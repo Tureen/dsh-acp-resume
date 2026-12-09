@@ -2009,3 +2009,23 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 - **顶栏 `+` 的订阅**:按钮只吃 `ChatsPanel` 已有订阅传下来的 props,不新增订阅。
 
 **验证**:新增 `tests/d93-direct-chat-audit-host.spec.ts`(3 例)与 `tests/d93-direct-chat-audit-client.spec.tsx`(3 例,真实 `ChatsSource`/`BackendStatusSource` + 计数 RPC + 假时钟);`d89-direct-chat-host.spec.ts` 中「`direct` 不写注册表」的断言按本条改为写入。变异逐一必红并还原:创建写入去掉 `direct`、`markDirect` 不写、`isDirect` 恒假(复现 owner-not-live)、回落改回 `process.cwd()`、`assertSendable` 去掉 `changing`、引导卡改回常驻订阅(115 次调用)、起始页签去掉复用(`start` 2 次)。回归各跑一次:除两个新文件外的全量 50 个文件 1121 例全绿,新文件 6 例全绿,合计 52 个文件 1127 例。
+
+### D93 UX 审阅分诊与改进（2026-12-09，同在 1.7.1，agy）
+
+对 kiro 提交的 10 条 UX 建议（`/tmp/acp-ext-design/D93-UX-NOTES.md`）逐条分诊——**采纳 / 部分采纳 8 条、明确驳回 2 条**：
+
+**采纳（8 条）**：
+1. **P1-1 顶栏 `+` 与 DSH 页签条 `+` 撞形**：`DirectChatTopbarButton` 撤掉裸 `PlusGlyph`，改用与引导卡统一的 `DirectChatGlyph`（对话气泡+加号，14×14）。
+2. **P1-2 引导卡主点击看不到默认后端是谁**：在严格守住 D93「菜单关闭零轮询」前提下，以被动缓存读 `backendStatus?.getSnapshot()`（**不调用 `subscribe()`**）读取已缓存的默认后端名——有缓存时说明行显示「直接与 {name} 对话，不经过主模型」，若缓存已知默认后端未就绪则主点击改为打开下拉菜单而非启动必败会话；尚无缓存时文案清晰提示「按默认后端直接对话，不经过主模型（点右侧菜单可选）」。
+3. **P1-3 「直聊」徽标含义不清**：保留简洁「直聊」/「Direct」短标签（避免撑宽卡片与顶栏），在 `ChatsPanel`、`ChatDetail`、`MainMonitor` 三处 `[data-direct-badge]` 统一补解释性悬停 `title`（「你直接发起的 ACP 对话：在侧栏发消息不会通知主会话」）。
+4. **P2-4 未就绪后端被静默过滤**：`buildDirectChatMenuEntries` 保留非 `ready` 后端，按禁用态排在就绪后端之后并附原因后缀（`（需登录）` / `（待配置）` / `（未验证）` / `（不可用）`）。
+5. **P2-5 报错行无下一步且反复粘住**：展开 `▾` 下拉菜单时自动清除旧错误；引导卡报错行与全未就绪空菜单补「查看后端状态」入口（调 `tab.actions.openTab?.('acp-resume.chats', { replaceTab: true })`）。
+6. **P2-7 角色首轮引导耗时无进度感（部分采纳）**：角色启动切专用文案「正在初始化角色（首轮引导）…」并挂 1 秒耗时计时（`StartingRoleLabel`，复用 `formatPanelDuration`，仅在角色启动中挂载）；**驳回「先开空详情占位页再填内容」方案**（首轮完成前尚无有效会话与消息流，失败回滚复杂且引入过渡伪态）。
+7. **P3-8 关闭持久会话与全未就绪说明不清**：`chatToolsEnabled === false` 时引导卡说明行直接展示「持久会话已在设置中关闭」；全未就绪菜单补「查看后端状态」跳转项。
+8. **P3-9 「更多」菜单起始页签失败后只能盲目重试**：`DirectChatTabStarter` 失败态新增「换个后端」下拉菜单（同样仅在菜单展开时订阅数据源，零空转）与「查看后端状态」按钮。
+
+**明确驳回（2 条）**：
+- **P2-6 在输入框常驻「冷会话下 `permission: ask` 会自动拒绝」警示**：客户端缺少可靠的主会话活/冷 Agent 状态信号，且多数用户配置为 `permission: 'allow'`，在输入框常驻技术前提警示会制造无谓噪音；真正需要改进的是宿主在失败轮记录中明确提示原因，归入后续轮日志改进项。
+- **P3-10 在「新建」菜单里列出已绑定角色供「打开已有会话」**：把「新建直聊」与「切换已有派工会话」混在同一创建菜单会模糊语义——已绑定角色本就在右侧栏 `TeamSection` 置顶展示，且可能是 D85 派工会话（非直聊），亦与 D90 同角色多实例语义冲突。
+
+**验证**：`tests/d89-direct-chat-client.spec.tsx` 扩至 7 例覆盖全部 8 项 UX 改进与新增文案 D88 零 `' · '` 检查；6 个受影响客户端套件单次全绿（`check-client-style.spec.ts` 3/3、`d93-direct-chat-audit-client.spec.tsx` 3/3 确认 10 分钟空闲仍为 0 次宿主调用、`d85-composer.spec.tsx` 4/4、`d89-direct-chat-client.spec.tsx` 7/7、`main-monitor.spec.tsx` 13/13、`client.spec.tsx` 263/263，合计 293/293）；`ego-browser` 416px 实载 DSH CSS + `ui-primitives` 截屏核验引导卡默认后端文案、禁用 `Codex（需登录）` 与顶栏对话+加号图标，零横滚溢出。全量测试基线 1127 → 1128。
