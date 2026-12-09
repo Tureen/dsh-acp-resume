@@ -9,7 +9,7 @@
 
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
@@ -21,6 +21,10 @@ import { registerChatTools, teamListTool, type ToolsRegistryFace } from '../src/
 import { nodeSpawn } from './helpers/node-spawn.ts'
 
 const mockServer = fileURLToPath(new URL('./mock-acp-server.ts', import.meta.url))
+/** D95 team list backend segments for these pools: the top-level backend runs the test's node binary. */
+const UNSET = `backend default (${basename(process.execPath)}): new-chat default, not set in the team file`
+const BOUND = `backend default (${basename(process.execPath)})`
+const reEscape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 const dirs: string[] = []
 const pools: AcpSessionPool[] = []
@@ -585,18 +589,18 @@ describe('acp_team_list (D32)', () => {
     const tool = teamListTool(pool, { workspaceDirFor: () => root })
     expect(tool.name).toBe('acp_team_list')
     expect(teamListTool(pool, { workspaceDirFor: () => root }, 'kc_').name).toBe('kc_team_list')
-    expect(await run(tool, 'session-a')).toBe('scout · Maps the code. · not provisioned\nreviewer · Reviews diffs. · not provisioned\nwriter · (no summary) · not provisioned')
+    expect(await run(tool, 'session-a')).toBe(`scout · Maps the code. · ${UNSET} · not provisioned\nreviewer · Reviews diffs. · ${UNSET} · not provisioned\nwriter · (no summary) · ${UNSET} · not provisioned`)
     await pool.sendByRole('scout', 'p', { ownerSessionId: 'session-a', workspaceDir: root })
     writeFileSync(hold, 'held')
     const running = pool.sendByRole('writer', 'long', { ownerSessionId: 'session-a', workspaceDir: root })
     const deadline = Date.now() + 5000
-    while (!/writer · \(no summary\) · running/.test(await run(tool, 'session-a')) && Date.now() < deadline) await new Promise(r => setTimeout(r, 20))
-    expect(await run(tool, 'session-a')).toMatch(/^scout · Maps the code\. · idle · steer unknown\nreviewer · Reviews diffs\. · not provisioned\nwriter · \(no summary\) · running \(\d+s\) · steer unknown$/)
+    while (!/writer · \(no summary\) · .* · running/.test(await run(tool, 'session-a')) && Date.now() < deadline) await new Promise(r => setTimeout(r, 20))
+    expect(await run(tool, 'session-a')).toMatch(new RegExp(`^scout · Maps the code\\. · ${reEscape(BOUND)} · idle · steer unknown\nreviewer · Reviews diffs\\. · ${reEscape(UNSET)} · not provisioned\nwriter · \\(no summary\\) · ${reEscape(BOUND)} · running \\(\\d+s\\) · steer unknown$`))
     // Rosters are per session: another session sees nothing provisioned.
-    expect(await run(tool, 'session-b')).toContain('scout · Maps the code. · not provisioned')
+    expect(await run(tool, 'session-b')).toContain(`scout · Maps the code. · ${UNSET} · not provisioned`)
     rmSync(hold)
     await running
-    expect(await run(tool, 'session-a')).toContain('writer · (no summary) · idle · steer unknown')
+    expect(await run(tool, 'session-a')).toContain(`writer · (no summary) · ${BOUND} · idle · steer unknown`)
   })
 
   it('reports unknown states without a calling session, and says when there is no or an invalid team file', async () => {
@@ -605,7 +609,7 @@ describe('acp_team_list (D32)', () => {
     const previous = process.cwd()
     process.chdir(root)
     try {
-      expect(await run(teamListTool(pool, { workspaceDirFor: () => root }), null)).toBe('scout · Maps the code. · unknown\nreviewer · Reviews diffs. · unknown\nwriter · (no summary) · unknown\nroles need a calling session')
+      expect(await run(teamListTool(pool, { workspaceDirFor: () => root }), null)).toBe(`scout · Maps the code. · ${UNSET} · unknown\nreviewer · Reviews diffs. · ${UNSET} · unknown\nwriter · (no summary) · ${UNSET} · unknown\nroles need a calling session`)
     } finally {
       process.chdir(previous)
     }
@@ -625,7 +629,7 @@ describe('acp_team_list (D32)', () => {
 
     // Default active team: header + default roles + other teams + invalid config line.
     const defText = await run(tool, 'session-a')
-    expect(defText).toContain('active team: default\nreviewer · Reviews code. · not provisioned\n')
+    expect(defText).toContain(`active team: default\nreviewer · Reviews code. · ${UNSET} · not provisioned\n`)
     expect(defText).toContain('other teams in workspace: perf (性能专项) (2 roles) — ask the user to switch team in the right sidebar')
     expect(defText).toContain('invalid team configs: broken (')
 
@@ -633,7 +637,7 @@ describe('acp_team_list (D32)', () => {
     await pool.sendByRole('reviewer', 'd1', { ownerSessionId: 'session-a', workspaceDir: root })
     pool.setActiveTeam('session-a', 'perf')
     const perfText = await run(tool, 'session-a')
-    expect(perfText).toMatch(/^active team: perf \(性能专项\)\nreviewer · Profiles hot paths\. · not provisioned\nbench · Runs benchmarks\. · not provisioned\n/)
+    expect(perfText).toMatch(new RegExp(`^active team: perf \\(性能专项\\)\nreviewer · Profiles hot paths\\. · ${reEscape(UNSET)} · not provisioned\nbench · Runs benchmarks\\. · ${reEscape(UNSET)} · not provisioned\n`))
     expect(perfText).toContain('other teams in workspace: default (1 role) — ask the user to switch team in the right sidebar')
 
     // Ruling 1: no default file + >=2 named teams + no active selection reports available teams to pick.

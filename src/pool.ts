@@ -280,6 +280,8 @@ export interface PoolOptions {
     /** CLI version observed by startup detection, when available (D51). */
     version?(backend: string): string | undefined
     failure?(backend: string, reason: 'login-required'): void
+    /** Where a new chat that names no backend goes right now, without starting anything (D95). */
+    newChatDefault?(): string | undefined
   }
 }
 
@@ -1752,8 +1754,8 @@ export class AcpSessionPool {
       const scope = workspace.teams.length > 1 || team.id !== DEFAULT_TEAM_ID ? ` in active team ${team.id}` : ''
       throw new Error(`acp-resume: unknown role ${role}${scope}${hint}; roles defined in ${team.path}: ${names === '' ? '(none)' : names}`)
     }
-    const backend = blueprint.backend ?? DEFAULT_BACKEND
-    if (!this.backends.has(backend)) throw new Error(`acp-resume: role ${role} names unknown backend ${backend}`)
+    // Only a written backend is checked here; an omitted one follows the new-chat route (defaultBackend) at start (D95).
+    if (blueprint.backend !== undefined && !this.backends.has(blueprint.backend)) throw new Error(`acp-resume: role ${role} names unknown backend ${blueprint.backend}`)
     const teamName = team.id === DEFAULT_TEAM_ID ? team.label : (team.label ?? team.id)
     return { blueprint, roles: team.roles, teamId: team.id, teamName }
   }
@@ -1807,6 +1809,24 @@ export class AcpSessionPool {
     const { disposeEofGraceMs, disposeGraceMs } = this.opts.specBase
     // Each grace fits a Node timer on its own; their sum may not.
     return Math.min(disposeEofGraceMs + 2 * disposeGraceMs, MAX_TIMER_DELAY_MS)
+  }
+
+  /**
+   * The backend a new chat (or a first role provisioning) that names none uses right
+   * now (D95): the dispatcher's pinned or automatic default; `default` without one.
+   */
+  newChatBackend(): string {
+    const picked = this.opts.dispatch?.newChatDefault?.()
+    return picked !== undefined && this.backends.has(picked) ? picked : DEFAULT_BACKEND
+  }
+
+  /**
+   * A backend id as models and users should read it (D95): `default (kiro-cli)` for the
+   * top-level backend (its id says nothing about which CLI it runs), the bare id otherwise.
+   */
+  backendLabel(name: string): string {
+    const display = this.displayBackend(name)
+    return display === name ? name : `${name} (${display})`
   }
 
   /** A saved session is only reloaded by the agent that created it. */

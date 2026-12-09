@@ -126,6 +126,23 @@ it.each(changes)('saves %s without remounting the pool or interrupting the turn'
   if (field === 'idleTimeoutMs') expect(pool['live'].get(chatId)?.idleTimer?._idleTimeout).toBe(value)
 }, 15_000)
 
+// D95: real sessions saw the start tool switch from "omit for agy" to the top-level default right after a
+// backendDefaults save and stay there until a restart (2026-12-01 to 12-07). Saving another field keeps the pin.
+it('saving backendDefaults keeps the pinned defaultBackend for routing and in the start tool description (D95)', async () => {
+  const { ctx, dir } = await fixture({ defaultBackend: 'alternate' })
+  const service = ctx.get('acpResume')!['pool']['opts'].dispatch
+  const { agent } = await ctx.agents.create({ sessionId: SessionId('d95'), meta: { cwd: dir } })
+  await ctx.agentPresets.select(agent, golden.id)
+  const backendHelp = () => JSON.stringify(ctx.tools.get('acp_chat_start', agent)?.parameters)
+  const describe = () => ctx.settings.describe().find(row => row.ns === main)!
+  expect(backendHelp()).toContain('omit to use alternate.')
+  await ctx.settings.mutate(main, [{ op: 'set', path: ['backendDefaults', 'default', 'effort'], value: 'xhigh' }], describe().revision)
+  expect(describe().value.defaultBackend).toBe('alternate')
+  expect((await service.route()).backend).toBe('alternate')
+  expect(service.newChatDefault()).toBe('alternate')
+  expect(backendHelp()).toContain('omit to use alternate.')
+}, 15_000)
+
 it('preserves accepted settings on conflicts, forbidden paths and invalid combinations', async () => {
   const { ctx, patchPath } = await fixture()
   const revision = ctx.settings.describe().find(row => row.ns === main)!.revision

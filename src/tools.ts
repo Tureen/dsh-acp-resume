@@ -26,13 +26,13 @@ import type { JobHandle, JobOutcome, JobRegistry } from '@deepseek-ai/dsh-jobs'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { AcpSteerUnsupportedError } from './connection.js'
 import { QUOTA_TOOL_GUIDANCE, UPSTREAM_TOOL_GUIDANCE } from './failure-class.js'
-import { freshSessionNotice, type AcpSessionPool, type PoolSendHooks, type PoolSendResult, type PooledChatInfo, type RoleCallContext, type RoleSendOptions } from './pool.js'
+import { DEFAULT_BACKEND, freshSessionNotice, type AcpSessionPool, type PoolSendHooks, type PoolSendResult, type PooledChatInfo, type RoleCallContext, type RoleSendOptions } from './pool.js'
 import type { PermissionRequestResolver } from './permission-request.js'
 import { bindParams, runWorkflow, type WorkflowObserver, type WorkflowResult } from './workflow-engine.js'
 import { WorkflowRecorder, type RunStopReason } from './workflow-record.js'
-import { DEFAULT_TEAM_ID, describeTeamConfig, normalizeInstanceName, readTeamConfig, readWorkspaceTeams } from './team-config.js'
+import { DEFAULT_TEAM_ID, describeTeamConfig, normalizeInstanceName, readTeamConfig, readWorkspaceTeams, type RoleBlueprint } from './team-config.js'
 import type { UsageService } from './usage.js'
-import { describeBackendSnapshot, type BackendStatusService } from './backend-readiness.js'
+import { MISSING_KIRO_FALLBACK_ORDER, describeBackendSnapshot, type BackendStatusService } from './backend-readiness.js'
 
 declare module '@deepseek-ai/dsh-jobs' {
   interface JobKindMap {
@@ -669,6 +669,11 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
   const unknownChat = (chatId: string): Error => unknownChatError(toolPrefix, chatId)
 
   const backendDescription = ` Candidate backends; check the backend status tool for which are ready:\n${backends.map(backend => `${backend.name}: ${backend.description}`).join('\n')}`
+  // D95: `default` alone does not say which CLI it is; its choice description is the top-level command's basename.
+  const backendLabel = (name: string): string => {
+    const shown = name === DEFAULT_BACKEND ? backends.find(backend => backend.name === name)?.description : undefined
+    return shown === undefined || shown === name ? name : `${name} (${shown})`
+  }
   // Keep the legacy single-backend definition literal: D24 promises byte-for-byte
   // compatibility for models that cached the 0.1.20 tool schema.
   const start = backends.length <= 1 && !exposeBackend
@@ -709,8 +714,8 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
         backend: { type: 'string', ...(exposeBackend && defaultBackend === undefined ? { required: true as const } : {}), description: exposeBackend && defaultBackend === undefined
           ? `Select a ready backend explicitly: ${backends.map(backend => backend.name).join(', ')}`
           : automaticPriority
-            ? `Optional backend name. Omit to use configured Kiro; only if its executable is missing does the plugin try ready Codex, then Antigravity. Candidate names: ${backends.map(backend => backend.name).join(', ')}`
-            : `Optional backend name; omit for ${defaultBackend ?? 'default'}. Candidate names: ${backends.map(backend => backend.name).join(', ')}` },
+            ? `Optional backend name. Omit to use ${backendLabel(DEFAULT_BACKEND)}, the top-level command; only if its executable is missing does the plugin try ready ${MISSING_KIRO_FALLBACK_ORDER.map(row => row.label).join(', then ')}. Candidate names: ${backends.map(backend => backend.name).join(', ')}`
+            : `Optional backend name; omit to use ${backendLabel(defaultBackend ?? DEFAULT_BACKEND)}. Candidate names: ${backends.map(backend => backend.name).join(', ')}` },
       },
       output: {
         schema: { type: 'object', additionalProperties: false, properties: { chatId: { type: 'string', required: true }, remoteSessionId: { type: 'string', required: true }, backend: { type: 'string', required: true }, cwd: { type: 'string', required: true }, fallbackNotice: { type: 'string' } } },
@@ -1101,7 +1106,8 @@ export function chatWorkflowTool(
 export function teamListTool(pool: AcpSessionPool, roles: RoleSupport, toolPrefix = 'acp_chat_'): ToolDefinitionOf {
   return defineTool({
     name: teamListName(toolPrefix),
-    description: 'List the workspace ACP team from .agents/acp-team.yml, read-only: one line per role with its summary, whether it can take work now '
+    description: 'List the workspace ACP team from .agents/acp-team.yml, read-only: one line per role with its summary, the backend it runs on '
+      + '(a provisioned role keeps its chat\'s backend; otherwise the backend its entry names, where `default` is the top-level command, or the new-chat default when it names none), whether it can take work now '
       + '(not provisioned: its chat is set up on first use; idle: send to it; running: it has a turn in flight, so steer it or wait for its completion notice), '
       + 'and the steer capability (supported, unsupported, or unknown) of provisioned roles. '
       + 'Use it before choosing a role. Workers do not talk to each other directly: when one needs another\'s result, put it in your dispatch message.',
@@ -1145,18 +1151,29 @@ export function teamListTool(pool: AcpSessionPool, roles: RoleSupport, toolPrefi
       }
       const roster = agent === undefined ? undefined : pool.listRoster(agent.id, active.id)
       const now = Date.now()
-      const state = (role: string): string => {
-        if (roster === undefined) return 'unknown'
-        const entry = roster.find(e => e.role === role)
-        if (entry === undefined) return 'not provisioned'
-        const info = pool.chatInfo(entry.chatId)
-        const inFlight = info?.inFlight
-        const liveState = inFlight === undefined ? 'idle' : `running (${formatElapsed(inFlight.startedAt, now)})`
-        return `${liveState} · steer ${info?.steer ?? 'unknown'}`
+      // D95: name the backend a dispatch to the role actually reaches, so `default` is not read as "the default".
+      const newChat = pool.newChatBackend()
+      const roleLine = (role: RoleBlueprint): string => {
+        const entry = roster?.find(e => e.role === role.name)
+        const info = entry === undefined ? undefined : pool.chatInfo(entry.chatId)
+        const backend = entry !== undefined
+          ? `backend ${pool.backendLabel(info?.backend ?? entry.backend)}`
+          : role.backend === undefined
+            ? `backend ${pool.backendLabel(newChat)}: new-chat default, not set in the team file`
+            : role.backend === DEFAULT_BACKEND && newChat !== DEFAULT_BACKEND
+              ? `backend ${pool.backendLabel(DEFAULT_BACKEND)}: set in the team file, not the new-chat default ${newChat}`
+              : `backend ${pool.backendLabel(role.backend)}`
+        let state = 'unknown'
+        if (roster !== undefined) {
+          const inFlight = info?.inFlight
+          state = entry === undefined ? 'not provisioned'
+            : `${inFlight === undefined ? 'idle' : `running (${formatElapsed(inFlight.startedAt, now)})`} · steer ${info?.steer ?? 'unknown'}`
+        }
+        return `${role.name} · ${role.summary ?? '(no summary)'} · ${backend} · ${state}`
       }
       const roleLines = active.roles.length === 0
         ? [`(no roles defined in ${active.path})`]
-        : active.roles.map(r => `${r.name} · ${r.summary ?? '(no summary)'} · ${state(r.name)}`)
+        : active.roles.map(roleLine)
       if (isSingleDefault) return answer(roleLines.join('\n'))
       const others = workspace.teams.filter(t => t.id !== active.id)
       const lines = [

@@ -184,6 +184,16 @@ async function versionFrom(host: ProbeHost, executable: string, candidate: Backe
   }
 }
 
+/**
+ * D31 fallback order when no `defaultBackend` is pinned and DSH cannot find the
+ * configured Kiro: ready Codex first, then Antigravity. The start tool's
+ * `backend` description is built from this list (D95), so the two cannot drift.
+ */
+export const MISSING_KIRO_FALLBACK_ORDER = [
+  { kind: 'codex', label: 'Codex' },
+  { kind: 'agy', label: 'Antigravity' },
+] as const
+
 /** In-memory state. Boot and manual refresh share one bounded, session-free check. */
 export class BackendReadinessService implements BackendStatusService {
   private readonly life = new AbortController()
@@ -236,6 +246,15 @@ export class BackendReadinessService implements BackendStatusService {
     for (const listener of this.listeners) listener()
   }
 
+  /**
+   * The backend a new chat that names none goes to right now (D95): the pinned
+   * `defaultBackend`, else the automatic default (`default`, or the D31 fallback
+   * when the last check found the configured Kiro missing). Read-only; starts nothing.
+   */
+  newChatDefault(): string | undefined {
+    return this.options.preferred ?? this.automaticDefault()
+  }
+
   private automaticDefault(): string | undefined {
     const primary = this.rows.find(row => row.id === 'default')
     if (primary?.reason !== 'missing-executable') return primary?.id
@@ -243,7 +262,7 @@ export class BackendReadinessService implements BackendStatusService {
   }
 
   private missingKiroFallback(): string | undefined {
-    for (const kind of ['codex', 'agy'] as const) {
+    for (const { kind } of MISSING_KIRO_FALLBACK_ORDER) {
       const candidates = this.options.candidates.filter(candidate => candidate.kind === kind)
       const isVerified = ({ id }: BackendCandidate): boolean => this.rows.some(row => row.id === id && row.readiness === 'ready' && row.compatibility === 'supported')
       const selected = candidates.find(candidate => candidate.configured && isVerified(candidate)) ?? candidates.find(isVerified)

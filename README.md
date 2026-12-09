@@ -280,7 +280,7 @@ Dispatcher 行 `acp-dispatcher-settings` 的 `dispatcherTools` 与 `dispatcherPr
 | `acp_chat_steer` | 向在途轮补充指令（kiro 走 `_session/steer`，agy `>=1.5.0` 走代次接力，Codex 走原生 `turn/steer`）。 |
 | `acp_chat_stop` | 立即停止正在执行的一轮并释放进程，记录保留、下次发送自动重连；无在途轮时返回 `stopped: false`。 |
 | `acp_chat_close` | 释放进程以便后续重连，或传 `purge: true` 删除本地记录（绝不删远端会话，删远端仅通过面板菜单）。 |
-| `acp_team_list` | 只读查看当前激活团队各角色分工与本会话状态（多团队时标出当前队与其他队；`roles: false` 时不注册）。 |
+| `acp_team_list` | 只读查看当前激活团队各角色分工、实际后端与本会话状态（多团队时标出当前队与其他队；`roles: false` 时不注册）。 |
 | `acp_workflow` | 开启 `workflow: true` 后，按模板名、参数与可选整次 `cwd` 执行多角色工作流。 |
 
 - **后台任务与等待**：宿主加载 `dsh-jobs-local` 与 `dsh-tool-jobs` 时，发送与工作流注册为后台任务并立即返回 `jobId`（多团队非默认队标注 `[团队] 角色: 首行`）；完成后由宿主通知模型用 `job_output` 取结果。默认拦截运行中 `acp-chat` 的 `job_output wait:true`（`allowChatJobWait: true` 可放行），`wait_agent` 始终可用。

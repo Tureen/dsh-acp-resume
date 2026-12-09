@@ -239,7 +239,7 @@ For example, when sessions 1 and 2 run `dual_review` in the same workspace, they
 | `acp_chat_list` | Find subagent chats created in the current DSH session, including chats whose processes have been released. |
 | `acp_chat_steer` | Add instructions to a turn in progress. The tool reports when the backend does not support steering. |
 | `acp_chat_close` | Release the process for later reconnection, or use `purge` to delete local records. To manage kiro's remote records, list them with `kiro-cli chat --list-sessions` and remove them with `--delete-session`. |
-| `acp_team_list` | Read-only view of the workspace roles, their summaries, and their state in this session. Not registered with `roles: false`. |
+| `acp_team_list` | Read-only view of the workspace roles, their summaries, the backend each one runs on, and their state in this session. Not registered with `roles: false`. |
 | `acp_workflow` | Run a multi-role workflow by template name and parameters when `workflow` is enabled. |
 
 **Background jobs.** With both `dsh-jobs-local` and `dsh-tool-jobs` installed on the host, sending a message or starting a workflow immediately returns a `jobId`. The model reads the result with `job_output` after the completion notification arrives. It can stop a running job with `job_kill`. By default, the plugin blocks only `job_output` with `wait: true` on running `acp-chat` jobs. Set `allowChatJobWait: true` to allow those reads. Under either setting, the model can use the host’s `wait_agent`, when available, to wait in the current turn for a completion notice or new user input. Without a jobs service, the call returns its result synchronously. Installing only the job registry leaves the controller missing and causes an error (D17, D22).

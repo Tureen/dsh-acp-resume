@@ -2,6 +2,14 @@
 
 本文件记录每个版本对使用者可见的变化。格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),版本号遵循语义化版本。
 
+## [1.8.1] - 2026-12-09
+
+### 修了
+- **模型能看清「不指定后端会派给谁」**:`acp_chat_start` 的后端参数说明以前在默认是顶层后端时写成 `omit for default`,看不出 `default` 是哪个 CLI;现在写 `omit to use default (kiro-cli)`,固定了默认后端时写 `omit to use agy`。
+- **团队列表标出每个角色实际用的后端**:`acp_team_list` 每行多一段后端，例如 `backend default (kiro-cli): set in the team file, not the new-chat default agy`。团队文件里写 `backend: default` 指的是顶层命令(通常是 kiro-cli),不是「跟随默认后端」;想跟随插件设置里的默认后端，就不要写 `backend`。
+
+[1.8.1]: https://github.com/Tureen/dsh-acp-resume/compare/v1.8.0...v1.8.1
+
 ## [1.8.0] - 2026-12-09
 
 ### 改了

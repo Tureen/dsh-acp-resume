@@ -638,6 +638,8 @@ Config `workflow` 的默认值由 `true` 改为 `false`:工作流是独立组件
 
 ### 修订(2026-11-25,蓝图省略 `backend` 时的取值)
 
+> **修订(2026-12-09,D95,1.8.1)**:本段写于没有固定 `defaultBackend` 的场景。准确规则是：不写 `backend` 时按新建会话的路由走——固定了 `defaultBackend` 就用它(例如 `agy`),没固定才是下面的 D31 规则;代码里 `roleAndTeam` 的 `blueprint.backend ?? DEFAULT_BACKEND` 只是存在性校验，真正选路在 `pool.start` → `dispatch.route(undefined)`。写了 `backend: default` 则是字面后端 ID,指顶层 `command`(通常是 kiro-cli),**不是**「跟随默认」;两种写法的实际后端都由 `acp_team_list` 逐角色列出。详见 D95。
+
 角色蓝图不写 `backend` 时，首次供给按新建会话的路由走(D31):找得到 Kiro 时用 `default`;宿主查找明确找不到配置的 Kiro 可执行文件时，改派到就绪的 Codex(只读)或 `agy`,首次供给的回答首行会写明(D31 2026-11-25 修订)。花名册记录的是 chatId,而 chat 的后端在创建时就定下了，所以该角色会**持续绑定在改派后的后端上**,之后即使 Kiro 能找到了也不会自动换回，直到以 role 调 `acp_chat_close` 解绑，下次引用再按当时的路由重建。这是已知行为，不是缺陷;需要固定后端的角色应在蓝图里写明 `backend`。工作流步骤引用的角色同样适用(它们与 send 的 role 共用花名册与自动供给),且 D31 修订注明工作流结果 JSON 暂不标注改派。
 
 ### 修订(2026-11-25,D32 团队上下文)
@@ -2050,3 +2052,26 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 - 9 个受影响套件全绿（`check-client-style.spec.ts` 3/3、`job-wait-gate.spec.ts` 16/16、`dispatcher-preset.spec.ts` 17/17、`d85-panel-chat.spec.ts` 7/7、`d89-direct-chat-host.spec.ts` 6/6、`d93-direct-chat-audit-host.spec.ts` 3/3、`d85-composer.spec.tsx` 4/4、`d89-direct-chat-client.spec.tsx` 7/7、`client.spec.tsx` 263/263；注：`d85-panel-chat.spec.ts` 首跑 1 处测试夹具因释放重连生成 `fresh-session` 事件+轮记录共 2 条，修正断言后定向复跑绿）。
 - 三组变异全确认必红并还原：① `shouldNotify` 改回 `notifyOwner ?? true`（默认误挂 job）→ 红（`expected { jobId: 'acp-user-chat-test1' } to deeply equal { direct: true }`）；② 勾选后 `kind` 改回 `'acp-chat'` → 红（`expected { jobId: 'acp-chat-test1' } to deeply equal { jobId: 'acp-user-chat-test1' }`）；③ `runTurnAsJob` 去掉 `leadingNotice` → 红（`chunks[0]` 丢失非派工边界提示）。
 - `ego-browser` 416px 实载 DSH CSS + `ui-primitives` 截取输入框同步开关关/开两态，首版目视发现勾选态因文案略长导致复选框换行跳动，收短提示文案并取消加粗后复截确认关/开两态同一基线（`hintTop === labelTop === 481px`）、零横滚溢出。全量测试基线 1128 → 1129。
+
+## D95 `defaultBackend` 被绕过的排查:工具说明与团队列表写明实际后端(2026-12-09,1.8.1)
+
+**用户反馈**:「插件设置里配了默认后端是 AGY,有时还是派 Kiro。是提示词写死了 Kiro 吗?」lead 给了两个假设：① `acp_chat_start` 的 `backend` 参数说明写死「Omit to use configured Kiro」;② 角色 YAML 的 `backend: default` 被误读为「跟随默认」。
+
+**实证(读 `~/.dsh/sessions` 下全部 89 个会话日志的 `request/header` 与 `tool/call`、`tool/result`,以及注册表 `rosters`)**:
+- **假设 ① 不成立**。写死 Kiro 的那句只在「没固定 `defaultBackend`、顶层命令是 kiro-cli、开了自动发现」时出现，这个分支里默认后端本来就是 Kiro,句子是对的。真实会话里它只出现在 2026-11-25 20:17 到 11-26 13:47(18 次请求头),即用户加上 `defaultBackend: agy` 之前;此后模型看到的是 `omit for agy`(93 次)。这句由 2026-11-23 `6dd9bf6`(D31「仅在找不到配置的 Kiro 时自动改派」)引入，不是 0.x 只有 kiro 时的遗留。
+- **真正让省略后端落到 Kiro 的是一段配置窗口**:2026-12-01 11:45 到 12-07 13:35,所有会话的工具说明从 `omit for agy` 变成 `omit for default`,窗口内省略 `backend` 的 41 次新建全部落到 `default`(kiro-cli);窗口后唯一一次省略(12-08 11:43)落到 agy。窗口开始前 1 分钟用户说「kiro 思考强度我改成 xhigh 了」(即通过设置写入 `backendDefaults.default.effort`),窗口在 12-07 13:35「已更新并重启」后结束。前后两份请求头只差 `agy`→`default` 这 4 个字符，说明插件版本没变、变的是生效中的 `defaultBackend`。用当前代码 + rc.5 Settings/ConfigEditor 照这个顺序保存两次(含与用户相同的 bundle 插入 + profile 覆盖分层)都**复现不出**:保存后 `defaultBackend` 仍是固定值，选路与说明都不变。窗口的写入路径(当时为 0.7.x)未能还原，作为已过去的事件记录;新增回归用例守住「保存 `backendDefaults` 不丢固定的 `defaultBackend`」。
+- **窗口的后遗症**:模型在那几天学到「省略 = Kiro」,给省略后端的新建贴「(Kiro)」标签;12-08 11:43 又省略一次落到了 agy,随即改为显式 `backend: default` 重开。
+- **假设 ② 成立**。本仓库 `.agents/acp-team.yml` 四个角色里三个写 `backend: default`(调研员、报告员、性能分析师),`kwork-harness-go` 的团队文件七个角色里四个同样如此;注册表现有 7 个角色绑定在 `default` 上。`default` 是顶层 `command` 的后端 ID(D24 起，注册表、花名册、`defaultBackend: default` 都用它),派到这些角色就是 kiro-cli,和 `defaultBackend` 无关。
+- **显式 `backend: default` 的新建**:12-01 之后 21 次(`d6b4502c89ce` 与 `a5bd0e066ab3` 两个会话文件互为副本，有重复),约一半标签直接写着 kiro,其余是多后端并行时分给 kiro 的一路(如 12-08 15:35 专利设计 kiro/agy/codex 同发)。这些是模型显式点名，不是默认路由带偏。
+
+**取舍**:
+- 角色 `backend` 的语义**不改**。备选「让 YAML 里的 `default` 改指 `defaultBackend`」被否：它会让顶层后端在 YAML 里无法点名，并且悄悄改变已经刻意混搭后端的团队(例如审核员 A 用 kiro、B 用 codex)。蓝图省略 `backend` 时跟随 `defaultBackend` **本来就是现状**(lead 提的 `?? DEFAULT_BACKEND` 只是存在性校验),本次补测试钉住，并把校验改成只查写了的值，免得读代码的人误会。
+- 所以做 ①(写清楚)+ ③(列出实际后端),不做 ②(已是现状)。用户团队文件改不改由用户决定。
+
+**修复**:
+1. `acp_chat_start` 的 `backend` 说明改为按数据生成：固定默认时写 `omit to use agy.`;默认是顶层后端时写 `omit to use default (kiro-cli).`(原来是同义反复的 `omit for default`,看不出 `default` 是哪个 CLI);自动改派分支写 `Omit to use default (kiro-cli), the top-level command; … ready Codex, then Antigravity.`,CLI 名取自顶层 `command`,改派顺序取自 `backend-readiness.ts` 导出的 `MISSING_KIRO_FALLBACK_ORDER`(选路代码 `missingKiroFallback` 用同一份列表)。改派顺序是 D31 的固定策略，不是配置项，不改为读 Config。
+2. `acp_team_list` 每个角色加一段后端：已供给的写所绑 chat 的后端;未供给且写了 `backend` 的写该后端，若是 `default` 而新建默认不是它，追加 `set in the team file, not the new-chat default agy`;没写的写 `backend agy: new-chat default, not set in the team file`。后端显示为 `default (kiro-cli)` 或裸 ID。新增 `BackendReadinessService.newChatDefault()`(固定值，否则自动默认，只读不起进程)与 `AcpSessionPool.newChatBackend()` / `backendLabel()`。
+
+**排查「还有哪里默认了 Kiro」**(`grep -i kiro` src/ 中面向模型的文本):`acp_chat_start` 单后端变体的「for example kiro-cli」是举例;`acp_chat_close` 的 `kiro-cli chat --list-sessions` 是手动清理示例;Dispatcher 提示词(D37)的「A non-pinned Kiro default can fall back…」带了「未固定」前提，都准确，不改。`index.ts` 的 `kiro` 自动发现项与 `allowMissingKiroFallback` 是 D31 选路本身。
+
+**验证**:新增 `tests/d95-default-backend.spec.ts`(3 例，用真实 `BackendReadinessService` 固定 `defaultBackend`);`tests/live-settings.spec.ts` 加 1 例(rc.5 Settings 保存 `backendDefaults` 后选路与说明仍是固定值);`tests/team.spec.ts` 团队列表断言随新格式更新。第一次全量回归里 `tools.spec.ts` 红 2 例：两例传假池 `{}`,而说明当时调 `pool.backendLabel`;改为从传入的后端清单取 `default` 的命令名(与 `index.ts` 构造清单的方式一致，`chatStaticTools` 不再依赖池)后重跑该文件 61/61。五组变异逐一必红并还原：说明改回 `omit for <id>`、自动分支改回写死 Kiro、角色省略 `backend` 时写死 `default`、团队列表用 `default` 代替新建默认、`newChatDefault` 不读固定值。

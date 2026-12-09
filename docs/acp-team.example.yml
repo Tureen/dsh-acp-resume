@@ -21,7 +21,8 @@ roles:
   # name: 1-32 Unicode letters, digits, _ or - (Chinese such as 审核员 works), unique. Address it as `role: reviewer` in
   # acp_chat_send / acp_chat_close / acp_chat_steer, or from a template step.
   - name: reviewer
-    # backend: optional; a configured backend name (omit for the default backend).
+    # backend: optional; a configured backend name. Omit it to follow defaultBackend; `default` names the
+    # top-level command (usually kiro-cli), not "the default". acp_team_list shows each role's backend.
     # cwd: optional; relative paths resolve against the workspace root (default: the root itself).
     cwd: .
     # summary: optional; one sentence for the dispatcher and teammates.
