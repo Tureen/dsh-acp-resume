@@ -2,6 +2,16 @@
 
 本文件记录每个版本对使用者可见的变化。格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),版本号遵循语义化版本。
 
+## [1.6.1] - 2026-12-09
+
+### 修了
+- **接入 Codex MCP 授权请求（`mcpServer/elicitation/request`，D91）**：
+  - 修复 Codex 0.170.0 在 `approvalPolicy: on-request` 下触发 Computer Use 或其他 MCP 应用授权（`mcpServer/elicitation/request`）时被适配器回 `-32601 Method not found` 的问题，按 Codex `McpServerElicitationRequestResponse` 协议返回 `{ action, content, _meta }`。
+  - 复用既有单选用户确认桥（`userQuestionPermissionResolver`，无需改造 ask 桥）：空表单确认（如 Codex 内置 Computer Use / MCP 工具审批）在 `allow` / `reject` / `ask` 下正确返回 `accept`（`content: {}`）/ `decline` / `cancel`；单选枚举表单（如 DSH `cua-mcp` 的 `decision` 选项）将每个选项直接呈现给宿主用户并在接受时回填对应 `content`（`allow` 下无 schema 默认值时 fail-closed 为 `decline`）；URL 授权模式仅在 `ask` 下展示安全 `http:`/`https:` 链接（`allow` 不代为确认）；需要自由文本或多字段输入的复杂表单 fail-closed 为 `decline`。
+  - 在自动发现 Codex 后端卡片、工具后端说明与 README 中补充提示：`approvalPolicy: never` 下 Codex 会直接拒绝 MCP 应用授权，需要弹窗授权请为命名 Codex 后端配置 `approvalPolicy: on-request` 与 `permission: ask`。
+
+[1.6.1]: https://github.com/Tureen/dsh-acp-resume/compare/v1.6.0...v1.6.1
+
 ## [1.6.0] - 2026-12-08
 
 ### 加了

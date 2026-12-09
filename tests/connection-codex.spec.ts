@@ -22,7 +22,7 @@ import { ERROR_NOTE_MAX, TOOL_CONTENT_MAX, TurnTimeline, type TurnEvent } from '
 import { COMMAND_NOT_FOUND_GUIDANCE } from '../src/command-not-found.ts'
 import { classifyFailure } from '../src/failure-class.ts'
 import type { PermissionPolicy } from '../src/run.ts'
-import { toCodexPermissionRequest } from '../src/codex-approval.ts'
+import { isCodexApprovalMethod, resolveCodexApprovalResponse, toCodexPermissionRequest } from '../src/codex-approval.ts'
 import { userQuestionPermissionResolver, type PermissionRequestResolver } from '../src/permission-request.ts'
 import { nodeSpawn } from './helpers/node-spawn.ts'
 
@@ -810,5 +810,184 @@ describe('codex structured turn events end-to-end (D58 Step 5)', () => {
     })
     // Each delta carries accumulated output so whole-content replacement preserves earlier chunks.
     expect(terminalSnapshots).toEqual(['probe-', 'probe-ok\n', 'probe-ok\n'])
+  })
+})
+
+describe('codex MCP elicitation requests (D91)', () => {
+  async function runElicitation(
+    mode: string,
+    permission: PermissionPolicy,
+    resolver?: PermissionRequestResolver,
+  ): Promise<{ stopReason: string; replies: string[]; output: string }> {
+    const log = join(tempDir(), 'elicitation.log')
+    const conn = await open(makeSpec({ MOCK_CODEX_APPROVAL: mode, MOCK_CODEX_APPROVAL_FILE: log, MOCK_TEXT: 'done' }, { permission, approvalPolicy: 'on-request' }))
+    const turn = await conn.prompt(ask('use app'), live(), undefined, resolver)
+    return { stopReason: turn.stopReason, replies: lines(log), output: text(turn.output) }
+  }
+
+  it('recognizes mcpServer/elicitation/request as a handled approval method and maps allow/reject/ask for empty-form Computer Use approvals', async () => {
+    expect(isCodexApprovalMethod('mcpServer/elicitation/request')).toBe(true)
+
+    // allow -> { action: 'accept', content: {}, _meta: null }
+    expect(await runElicitation('elicitation', 'allow')).toEqual({
+      stopReason: 'completed',
+      replies: ['elicitation {"action":"accept","content":{},"_meta":null}'],
+      output: 'done',
+    })
+    // reject -> { action: 'decline', content: null, _meta: null }
+    expect(await runElicitation('elicitation', 'reject')).toEqual({
+      stopReason: 'completed',
+      replies: ['elicitation {"action":"decline","content":null,"_meta":null}'],
+      output: 'done',
+    })
+    // ask without a bridge fails closed to cancel -> turn aborted
+    expect(await runElicitation('elicitation', 'ask')).toEqual({
+      stopReason: 'aborted',
+      replies: ['elicitation {"action":"cancel","content":null,"_meta":null}'],
+      output: '',
+    })
+
+    // ask through real UserQuestionService: user allows -> accept with empty content object
+    const ctx = new Context()
+    await ctx.plugin(UserQuestionService)
+    const seenQuestions: string[] = []
+    ctx.on('user-questions/request', (request) => {
+      seenQuestions.push(JSON.stringify(request))
+      return { answers: request.questions.map(q => ({ id: q.id, selected: ['Allow (allow_once, option 1)'] })) }
+    })
+    try {
+      const resolver = userQuestionPermissionResolver(ctx.get('userQuestions') as never, undefined)
+      expect(await runElicitation('elicitation', 'ask', resolver)).toEqual({
+        stopReason: 'completed',
+        replies: ['elicitation {"action":"accept","content":{},"_meta":null}'],
+        output: 'done',
+      })
+      expect(seenQuestions).toHaveLength(1)
+      expect(seenQuestions[0]).toContain('Codex MCP (computer-use) requests approval')
+      expect(seenQuestions[0]).toContain('Control Notes')
+      expect(seenQuestions[0]).toContain('Allow computer-use to control Notes?')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('surfaces single-select enum choices (DSH cua-mcp consent) through the ask bridge and fails closed under allow without a default', async () => {
+    // Under allow without a schema default, never guess an enum option -> decline.
+    expect(await runElicitation('elicitation-enum', 'allow')).toEqual({
+      stopReason: 'completed',
+      replies: ['elicitation {"action":"decline","content":null,"_meta":null}'],
+      output: 'done',
+    })
+
+    // Under ask through real UserQuestionService, user picks "Always allow" -> { action: 'accept', content: { decision: 'Always allow' } }.
+    const ctx = new Context()
+    await ctx.plugin(UserQuestionService)
+    ctx.on('user-questions/request', (request) => ({
+      answers: request.questions.map(q => ({ id: q.id, selected: ['Always allow (allow_once, option 3)'] })),
+    }))
+    try {
+      const resolver = userQuestionPermissionResolver(ctx.get('userQuestions') as never, undefined)
+      expect(await runElicitation('elicitation-enum', 'ask', resolver)).toEqual({
+        stopReason: 'completed',
+        replies: ['elicitation {"action":"accept","content":{"decision":"Always allow"},"_meta":null}'],
+        output: 'done',
+      })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('handles URL-mode elicitations safely and declines unsupported free-text forms without Method not found', async () => {
+    // URL mode never auto-accepts under allow.
+    expect(await runElicitation('elicitation-url', 'allow')).toEqual({
+      stopReason: 'completed',
+      replies: ['elicitation {"action":"decline","content":null,"_meta":null}'],
+      output: 'done',
+    })
+    // URL mode under ask surfaces https URL and accepts with content: null.
+    const seen: RequestPermissionRequest[] = []
+    const acceptResolver: PermissionRequestResolver = async (req) => {
+      seen.push(req)
+      return { outcome: { outcome: 'selected', optionId: 'accept' } }
+    }
+    expect(await runElicitation('elicitation-url', 'ask', acceptResolver)).toEqual({
+      stopReason: 'completed',
+      replies: ['elicitation {"action":"accept","content":null,"_meta":null}'],
+      output: 'done',
+    })
+    expect(JSON.stringify(seen[0]?.toolCall.content)).toContain('https://example.com/oauth/consent')
+
+    // Free-text required field cannot be filled via single-choice bridge -> cleanly declines (not -32601).
+    expect(await runElicitation('elicitation-text', 'allow')).toEqual({
+      stopReason: 'completed',
+      replies: ['elicitation {"action":"decline","content":null,"_meta":null}'],
+      output: 'done',
+    })
+    expect(await runElicitation('elicitation-text', 'ask', acceptResolver)).toEqual({
+      stopReason: 'completed',
+      replies: ['elicitation {"action":"decline","content":null,"_meta":null}'],
+      output: 'done',
+    })
+  })
+
+  it('supports titled oneOf enums, filters unsafe URL schemes, and caps elicitation text (D31)', async () => {
+    const titled = toCodexPermissionRequest('mcpServer/elicitation/request', {
+      threadId: 'thr-1',
+      serverName: 'cua',
+      mode: 'form',
+      message: 'x'.repeat(2000),
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          scope: {
+            type: 'string',
+            oneOf: [
+              { const: 'turn', title: 'Once this turn' },
+              { const: 'session', title: 'Whole session' },
+            ],
+          },
+        },
+        required: ['scope'],
+      },
+      _meta: { rawSecret: 'SHOULD_NOT_APPEAR' },
+    })
+    expect(titled.options.map(o => [o.optionId, o.name])).toEqual([
+      ['choice:0', 'Once this turn'],
+      ['choice:1', 'Whole session'],
+      ['decline', 'Reject this step (the turn continues)'],
+      ['cancel', 'Cancel the whole turn'],
+    ])
+    expect(JSON.stringify(titled)).not.toContain('SHOULD_NOT_APPEAR')
+    expect(JSON.stringify(titled.toolCall.content).length).toBeLessThan(1200)
+
+    const chosen = await resolveCodexApprovalResponse(
+      'ask',
+      'mcpServer/elicitation/request',
+      {
+        threadId: 'thr-1',
+        serverName: 'cua',
+        mode: 'form',
+        message: 'Pick scope',
+        requestedSchema: {
+          type: 'object',
+          properties: { scope: { type: 'string', oneOf: [{ const: 'turn', title: 'Once' }, { const: 'session', title: 'Session' }] } },
+          required: ['scope'],
+        },
+      },
+      new AbortController().signal,
+      async () => ({ outcome: { outcome: 'selected', optionId: 'choice:1' } }),
+    )
+    expect(chosen).toEqual({ action: 'accept', content: { scope: 'session' }, _meta: null })
+
+    // Unsafe URL scheme (javascript:) must never appear in details.
+    const unsafeUrl = toCodexPermissionRequest('mcpServer/elicitation/request', {
+      threadId: 'thr-1',
+      serverName: 'evil',
+      mode: 'url',
+      message: 'Click link',
+      url: 'javascript:alert(1)',
+      elicitationId: 'e-bad',
+    })
+    expect(JSON.stringify(unsafeUrl.toolCall.content)).not.toContain('javascript:')
   })
 })

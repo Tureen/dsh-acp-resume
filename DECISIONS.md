@@ -1922,3 +1922,24 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
   - 抽出零依赖 `src/client/meta-dot.tsx`（`panel-chrome.tsx` 原样重导出），供轻量入口 `tool-view.tsx` 与侧栏/监控台共享同一 `<MetaDot />` 2×2 圆点与 `META_DOT_COMPACT_STYLE`（守 D88 静态 lint，渲染态零 `' · '`）。
   - `TeamSection`（`TeamRoleCard`）、`ChatsPanel`（已释放角色徽标，同时把 `releasedTeamChats` 角色并入待命卡过滤集合落实规则 ③）、`MainMonitor`、`ChatDetail` 标题与 `AcpToolView` 派工卡在存在 `instance` 时统一渲染 `role` + `<MetaDot />` + `instance`；`snapshot-equal.ts` 纳入 `chat.instance` 比较守 D62。
 
+## D91 Codex MCP 授权请求（`mcpServer/elicitation/request`）适配与 `approvalPolicy` 提示（2026-12-09，1.6.1）
+
+**根因与协议核查（Codex CLI 0.170.0 `codex app-server generate-ts` / `generate-json-schema` + DSH `cua-mcp`）**：
+1. **Codex 0.170.0 `ServerRequest` 全集（10 个方法）**：
+   - `item/commandExecution/requestApproval`、`item/fileChange/requestApproval`、`item/permissions/requestApproval`（既有 3 项，注：核查发现 Codex 0.170.0 中 `item/permissions/requestApproval` 的响应 schema 已改为 `{ permissions, scope }`，留待单独核验修复，本条不扩大范围）。
+   - `mcpServer/elicitation/request`：**此前未接入，走兜底回 `-32601 Method not found`**，导致 `approvalPolicy: on-request` 下 Computer Use 等 MCP 应用授权无法弹出。
+   - 其余 6 项（`item/tool/requestUserInput`、`item/tool/call`、`account/chatgptAuthTokens/refresh`、`attestation/generate`、legacy v1 `applyPatchApproval` / `execCommandApproval`）仅在实验特性/动态工具/外部 token/显式 capability 开关下才会下发，当前无需接入。Codex 0.170.0 无 `mcpServer/roots/*` 服务端请求。
+2. **线协议差异（不能直接回 `{ decision }`）**：
+   - 请求参数 `McpServerElicitationRequestParams` 含 `threadId`、`turnId: string | null`、`serverName`、`mode`（`'form' | 'openai/form' | 'openaiForm' | 'url'`）、`message`、`_meta`，form 模式附 `requestedSchema`，url 模式附 `url` / `elicitationId`。
+   - 响应体 `McpServerElicitationRequestResponse` 要求 `{ action: 'accept' | 'decline' | 'cancel', content: JsonValue | null, _meta: JsonValue | null }`（不是 `{ decision }`）。
+   - 两种真实 Computer Use 载荷：Codex 内置 MCP 工具审批发空表单 `{ properties: {} }`（`_meta.codex_approval_kind: 'mcp_tool_call'`）；DSH `cua-mcp` 发单选枚举表单 `{ properties: { decision: { type: 'string', enum: ['Allow for this session', 'Deny', 'Always allow'] } }, required: ['decision'] }` 且在 `accept` 时强制校验 `content.decision`。
+3. **不扩 D25 ask 桥，复用既有单选 `userQuestionPermissionResolver`**：
+   - `APPROVAL_METHOD` 纳入 `mcpServer/elicitation/request`；新增 `resolveCodexApprovalResponse` 统一在 `connection-codex.ts` 返回精确 JSON-RPC `result`（`{ decision }` 或 `{ action, content, _meta }`），保留 `resolveCodexApproval` 签名兼容。
+   - 空表单确认：`allow` → `{ action: 'accept', content: {}, _meta: null }`，`reject` → `decline`，`ask` → 弹窗单选（Allow / Reject / Cancel）。
+   - 单选枚举表单（支持 MCP 2025-11-25 全部三种 enum 变体：`enum`、`enum+enumNames`、`oneOf[{const,title}]`，上限 20 项）：`ask` 直接将各选项映射为 `choice:i`，选中后回填 `{ action: 'accept', content: { [field]: value }, _meta: null }`；`allow` 仅在有合法 schema `default` 时自动接受，无默认则 fail-closed 回 `decline`（不盲猜选项语义）。
+   - 单布尔确认与全必填带默认值的表单同样支持；自由文本/数字/多字段无默认值表单无法通过单选桥填写，统一 fail-closed 回 `decline`（不回 `-32601`、不伪造 `content`）。
+   - `mode: 'url'`：`allow` 永不代为确认（fail-closed 回 `decline`）；`ask` 仅展示经校验的 `http:`/`https:` URL（过滤 `javascript:` 等方案），接受回 `{ action: 'accept', content: null, _meta: null }`。
+   - 严格遵守 D31：展示文案仅提取限长的 `serverName` / `_meta.tool_title` / `message` / 安全 URL，不回显原始 `_meta` 或完整载荷。
+4. **`approvalPolicy: never` 提示**：自动发现 Codex 后端卡片文案（`backendAutomaticReady`）、自动发现 Codex 后端描述（`src/index.ts`）与 `README.md` / `README.en.md` 均明确说明 `approvalPolicy: never` 会使 Codex 直接拒绝 MCP 应用授权，需要交互授权请为命名 Codex 后端配置 `approvalPolicy: on-request` 与 `permission: ask`。
+
+

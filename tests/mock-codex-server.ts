@@ -125,6 +125,8 @@ const APPROVAL_METHODS: Record<string, string> = {
   permissions: 'item/permissions/requestApproval',
 }
 
+const ELICITATION_MODES = new Set(['elicitation', 'elicitation-enum', 'elicitation-url', 'elicitation-text'])
+
 const runTurn = async (turn: ActiveTurn, prompt: string, record: ThreadRecord): Promise<void> => {
   notify('turn/started', { threadId: turn.threadId, turn: { id: turn.turnId, status: 'inProgress' } })
   userMessage(turn, prompt)
@@ -149,6 +151,64 @@ const runTurn = async (turn: ActiveTurn, prompt: string, record: ThreadRecord): 
     const decision = typeof result['decision'] === 'string' ? result['decision'] : 'none'
     log(env['MOCK_CODEX_APPROVAL_FILE'], `decision ${decision}`)
     if (decision === 'cancel' || decision === 'none') return finishTurn(turn, 'interrupted')
+  } else if (approval !== undefined && ELICITATION_MODES.has(approval)) {
+    const params: Json = approval === 'elicitation'
+      ? {
+          threadId: turn.threadId,
+          turnId: turn.turnId,
+          serverName: 'computer-use',
+          mode: 'form',
+          message: 'Allow computer-use to control Notes?',
+          requestedSchema: { type: 'object', properties: {} },
+          _meta: { codex_approval_kind: 'mcp_tool_call', tool_title: 'Control Notes' },
+        }
+      : approval === 'elicitation-enum'
+        ? {
+            threadId: turn.threadId,
+            turnId: turn.turnId,
+            serverName: 'dsh_cua',
+            mode: 'form',
+            message: 'Allow computer use to control Notes?',
+            requestedSchema: {
+              type: 'object',
+              properties: { decision: { type: 'string', title: 'Decision', enum: ['Allow for this session', 'Deny', 'Always allow'] } },
+              required: ['decision'],
+            },
+            _meta: null,
+          }
+        : approval === 'elicitation-url'
+          ? {
+              threadId: turn.threadId,
+              turnId: turn.turnId,
+              serverName: 'oauth-mcp',
+              mode: 'url',
+              message: 'Complete sign-in in your browser.',
+              url: 'https://example.com/oauth/consent',
+              elicitationId: 'elicit-url-1',
+              _meta: null,
+            }
+          : {
+              threadId: turn.threadId,
+              turnId: turn.turnId,
+              serverName: 'custom-mcp',
+              mode: 'form',
+              message: 'Enter your API token',
+              requestedSchema: {
+                type: 'object',
+                properties: { apiKey: { type: 'string', title: 'API Key' } },
+                required: ['apiKey'],
+              },
+              _meta: null,
+            }
+    const answer = await askClient('mcpServer/elicitation/request', params)
+    if (answer['error'] !== undefined) {
+      log(env['MOCK_CODEX_APPROVAL_FILE'], `error ${JSON.stringify(answer['error'])}`)
+      return finishTurn(turn, 'interrupted')
+    }
+    const result = (answer['result'] ?? {}) as Json
+    log(env['MOCK_CODEX_APPROVAL_FILE'], `elicitation ${JSON.stringify(result)}`)
+    const action = typeof result['action'] === 'string' ? result['action'] : 'none'
+    if (action === 'cancel' || action === 'none') return finishTurn(turn, 'interrupted')
   }
   if (turn.interrupted) return finishTurn(turn, 'interrupted')
 

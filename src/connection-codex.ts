@@ -62,7 +62,7 @@ import {
 import { COMMAND_NOT_FOUND_GUIDANCE, isCommandNotFound } from './command-not-found.js'
 import { classifyFailure, type FailureKind } from './failure-class.js'
 import { acpStopReason, disposeAcpChild, type AcpRunSpec } from './run.js'
-import { isCodexApprovalMethod, resolveCodexApproval } from './codex-approval.js'
+import { isCodexApprovalMethod, resolveCodexApprovalResponse } from './codex-approval.js'
 import type { PermissionRequestResolver } from './permission-request.js'
 
 interface CodexConnectionSpec extends AcpRunSpec {
@@ -778,8 +778,8 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
 
   const handleServerRequest = (requestId: unknown, method: string, params: Record<string, unknown>): void => {
     if (isCodexApprovalMethod(method)) {
-      void resolveCodexApproval(spec.permission, method, params, turn === undefined ? undefined : approvalSignal, approvalResolver)
-        .then(decision => { writeLine({ jsonrpc: '2.0', id: requestId, result: { decision } }) })
+      void resolveCodexApprovalResponse(spec.permission, method, params, turn === undefined ? undefined : approvalSignal, approvalResolver)
+        .then(result => { writeLine({ jsonrpc: '2.0', id: requestId, result }) })
         .catch(() => { /* child gone: nothing left to answer */ })
     } else {
       // Unknown server request: answer so the server never waits on us.

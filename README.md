@@ -261,7 +261,7 @@ templates:
 | `permission` | `'reject'` | `'allow' \| 'reject' \| 'ask'`。 |
 | `env` | `{}` | 该后端专属环境变量。 |
 | `sandbox` | `'read-only'` | 仅 Codex：`'read-only' \| 'workspace-write' \| 'danger-full-access'`。 |
-| `approvalPolicy` | `'never'` | 仅 Codex：`'never' \| 'untrusted' \| 'on-request' \| 'on-failure'`。 |
+| `approvalPolicy` | `'never'` | 仅 Codex：`'never' \| 'untrusted' \| 'on-request' \| 'on-failure'`。`never`（含自动发现的 Codex）下 Codex 会直接拒绝 MCP 应用授权（如 Computer Use）；需要弹窗确认请设为 `on-request` 并配 `permission: ask`。 |
 | `description` | 未设 | 展示给模型与用户的中性后端说明。 |
 
 Dispatcher 行 `acp-dispatcher-settings` 的 `dispatcherTools` 与 `dispatcherPrompt` 字段见上方 [ACP Dispatcher 模式](#acp-dispatcher-模式)。
