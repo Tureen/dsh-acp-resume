@@ -229,7 +229,7 @@ describe('D89 acpResume/start and direct chat send (C+)', () => {
     expect(jobsSpy).not.toHaveBeenCalled()
   })
 
-  it('D85 dispatched chat send STILL defaults notifyOwner to true and mounts owner job (mutation guard)', async () => {
+  it('D94 dispatched chat send ALSO defaults notifyOwner to false (cold-safe), while explicit notifyOwner=true mounts acp-user-chat sync job', async () => {
     const { pool } = makePool({ MOCK_TEXT: 'dispatched reply' })
     const { jobs, started } = makeJobsRegistry()
     const panel = makeService(pool, { panelChat: { jobs: () => jobs } })
@@ -238,24 +238,27 @@ describe('D89 acpResume/start and direct chat send (C+)', () => {
     const dispatched = await pool.start(process.cwd(), undefined, { ownerSessionId: OWNER_A, label: 'Dispatched' })
     expect(panel.list().find(c => c.chatId === dispatched.chatId)?.direct).toBeUndefined()
 
-    const res = await panel.send(dispatched.chatId, '按 D85 走 job', OWNER_A)
-    expect(res.jobId).toMatch(/^acp-chat-d89-/)
-    expect(started).toHaveLength(1)
-    expect(started[0]!.spec.owner).toBe(OWNER_A)
-    await started[0]!.done
-
-    // Cold main session on D85 dispatched chat still refuses honestly with owner-not-live.
+    // D94: default sidebar send on dispatched chat stays quiet (no job mounted, works even on cold owner).
     const { jobs: coldJobs } = makeJobsRegistry('JOB_OWNER_NOT_LIVE')
     const coldPanel = makeService(pool, { panelChat: { jobs: () => coldJobs } })
-    await expectRemoteCode(coldPanel.send(dispatched.chatId, '冷会话拒绝', OWNER_A), 'acp-resume/owner-not-live')
+    const quietRes = await coldPanel.send(dispatched.chatId, '冷会话静默追问', OWNER_A)
+    expect(quietRes).toEqual({ direct: true })
+    expect(started).toHaveLength(0)
+    await waitUntil(() => pool.turnEntries(dispatched.chatId).length === 1)
 
-    // Explicit notifyOwner: false bypasses job even when no jobs service is mounted.
-    const directOverride = await coldPanel.send(dispatched.chatId, '显式直聊', OWNER_A, false)
-    expect(directOverride).toEqual({ direct: true })
-    await waitUntil(() => pool.turnEntries(dispatched.chatId).length === 2)
+    // Explicit notifyOwner: true on cold owner refuses honestly with owner-not-live (no silent fallback).
+    await expectRemoteCode(coldPanel.send(dispatched.chatId, '冷会话勾选同步', OWNER_A, true), 'acp-resume/owner-not-live')
+
+    // Explicit notifyOwner: true on live owner mounts acp-user-chat sync job.
+    const syncRes = await panel.send(dispatched.chatId, '勾选同步给主会话', OWNER_A, true)
+    expect(syncRes.jobId).toBeDefined()
+    expect(started).toHaveLength(1)
+    expect(started[0]!.spec.kind).toBe('acp-user-chat')
+    expect(started[0]!.spec.owner).toBe(OWNER_A)
+    await started[0]!.done
   })
 
-  it('start with role provisions unbound workspace role as direct chat, while preserving D85 semantics for already-dispatched role', async () => {
+  it('start with role provisions unbound workspace role as direct chat, while keeping direct=undefined for already-dispatched role', async () => {
     const ws = makeTempDir('d89-role-ws-')
     mkdirSync(join(ws, '.agents'), { recursive: true })
     writeFileSync(join(ws, '.agents', 'acp-team.yml'), 'version: 1\nroles:\n  - name: reviewer\n  - name: coder\n')
@@ -276,14 +279,21 @@ describe('D89 acpResume/start and direct chat send (C+)', () => {
     expect(started).toHaveLength(0)
     await waitUntil(() => pool.turnEntries(directRole.chatId).length >= 1)
 
-    // Already-dispatched role opened via pool.sendByRole stays D85 (not converted to direct).
+    // Already-dispatched role opened via pool.sendByRole keeps direct=undefined (not converted to direct);
+    // D94 default sidebar send is quiet, while explicit notifyOwner=true mounts acp-user-chat sync job.
     const dispatchedRole = await pool.sendByRole('coder', '初始派工', { ownerSessionId: OWNER_A, workspaceDir: ws })
     const reopened = await panel.start(OWNER_A, { role: 'coder' })
     expect(reopened.chatId).toBe(dispatchedRole.chatId)
     expect(panel.list().find(c => c.chatId === dispatchedRole.chatId)?.direct).toBeUndefined()
-    const dispatchedSend = await panel.send(dispatchedRole.chatId, '继续追问', OWNER_A)
-    expect(dispatchedSend.jobId).toBeDefined()
+    const quietRoleSend = await panel.send(dispatchedRole.chatId, '默认静默追问', OWNER_A)
+    expect(quietRoleSend).toEqual({ direct: true })
+    expect(started).toHaveLength(0)
+    await waitUntil(() => pool.turnEntries(dispatchedRole.chatId).length >= 2)
+
+    const syncRoleSend = await panel.send(dispatchedRole.chatId, '勾选同步追问', OWNER_A, true)
+    expect(syncRoleSend.jobId).toBeDefined()
     expect(started).toHaveLength(1)
+    expect(started[0]!.spec.kind).toBe('acp-user-chat')
     await started[0]!.done
 
     // Session without workspace rejects role start cleanly.

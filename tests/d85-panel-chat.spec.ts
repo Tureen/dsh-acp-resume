@@ -1,8 +1,9 @@
 /**
- * D85 host/pool/log tests:
+ * D85/D94 host/pool/log tests:
  * - `acpResume/send` & `acpResume/steer` enforce D44 `ownedChat`, D6 single-flight, D31 safe error mapping
- * - `acpResume/send` mounts an `acp-chat` background job on the owning DSH session (auto-reconnecting released chats)
- *   and prepends `[用户从右侧栏直接发送] 指令：…` to the job output; cold owner (`JOB_OWNER_NOT_LIVE`) is rejected honestly
+ * - D94: `acpResume/send` defaults to quiet direct send (`notifyOwner: false`, no job, works on cold owner);
+ *   explicit `notifyOwner: true` mounts an `acp-user-chat` sync job with `[用户主动对话·仅同步]` label and
+ *   non-dispatch leading notice, rejecting cold owners (`JOB_OWNER_NOT_LIVE`) honestly without fallback
  * - Both panel `acpResume/steer` and tool `pool.steer` record `steer` blocks in `TurnTimeline` (live stream) and `turns/*.jsonl` (D18 2026-12-08)
  *
  * @module dsh-acp-resume/tests/d85-panel-chat.spec
@@ -15,7 +16,13 @@ import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { JobHandle, JobOutcome, JobSpec } from '@deepseek-ai/dsh-jobs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AcpSessionPool } from '../src/pool.js'
-import { AcpResumePanelService, PANEL_SEND_EXCERPT_MAX, formatPanelSendNotice } from '../src/panel.js'
+import {
+  AcpResumePanelService,
+  PANEL_SEND_EXCERPT_MAX,
+  PANEL_SYNC_JOB_KIND,
+  PANEL_SYNC_LABEL_PREFIX,
+  formatPanelSendNotice,
+} from '../src/panel.js'
 import { STEER_TEXT_MAX, TurnTimeline } from '../src/turn-events.js'
 import { TurnLog } from '../src/turn-log.js'
 import type { ChatJobsFace } from '../src/tools.js'
@@ -73,7 +80,7 @@ function makeJobsRegistry(overrides?: { failWithCode?: string; failWithError?: E
         const err = Object.assign(new Error(`internal host failure ${overrides.failWithCode}`), { code: overrides.failWithCode })
         throw err
       }
-      const id = `acp-chat-test${++seq}` as ReturnType<ChatJobsFace['start']>
+      const id = `${spec.kind}-test${++seq}` as ReturnType<ChatJobsFace['start']>
       const chunks: string[] = []
       const handle: JobHandle = {
         id,
@@ -121,12 +128,16 @@ afterEach(async () => {
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true })
 })
 
-describe('D85 panel direct send & steer', () => {
-  it('formats leading job output notice on a single line truncated at 200 code points', () => {
-    expect(formatPanelSendNotice('  第一行\n\n  第二行  ')).toBe('[用户从右侧栏直接发送] 指令：第一行 第二行\n')
+describe('D85/D94 panel direct send, opt-in sync job & steer', () => {
+  it('formats leading job output notice with explicit non-dispatch boundary truncated at 200 code points (D94)', () => {
+    const notice = formatPanelSendNotice('  第一行\n\n  第二行  ')
+    expect(notice).toContain('非你的派工任务')
+    expect(notice).toContain('仅同步结果作背景参考')
+    expect(notice).toContain('不要自行继续派工')
+    expect(notice).toContain('\n指令：第一行 第二行\n')
     const longMsg = '测'.repeat(PANEL_SEND_EXCERPT_MAX + 25)
     const formatted = formatPanelSendNotice(longMsg)
-    expect(formatted).toBe(`[用户从右侧栏直接发送] 指令：${'测'.repeat(PANEL_SEND_EXCERPT_MAX)}…\n`)
+    expect(formatted).toContain(`\n指令：${'测'.repeat(PANEL_SEND_EXCERPT_MAX)}…\n`)
   })
 
   it('send enforces D44 ownedChat (missing sessionId, foreign owner, unowned legacy chat)', async () => {
@@ -144,7 +155,7 @@ describe('D85 panel direct send & steer', () => {
     expect(started).toHaveLength(0)
   })
 
-  it('send works on both idle and released chats (auto-reconnects), mounts owner job with leading context line, and rejects D6 busy race', async () => {
+  it('send defaults to quiet direct turn on dispatched & released chats (D94), while opt-in notifyOwner=true mounts acp-user-chat sync job with semantic label/notice and D6 race guard', async () => {
     const holdDir = makeTempDir('d85-send-hold-')
     const holdFile = join(holdDir, 'hold')
     const { pool } = makePool({ MOCK_TEXT: 'panel reply', MOCK_PROMPT_HOLD: holdFile })
@@ -156,49 +167,62 @@ describe('D85 panel direct send & steer', () => {
     await pool.close(chat.chatId)
     expect(pool.chatInfo(chat.chatId)?.active).toBe(false)
 
+    // 1. Default send (notifyOwner omitted): quiet direct send, zero jobs mounted, auto-reconnects even on dispatched chat.
+    const quietRes = await panel.send(chat.chatId, '顺手查下边界', OWNER_A)
+    expect(quietRes).toEqual({ direct: true })
+    expect(started).toHaveLength(0)
+    await vi.waitFor(() => expect(
+      pool.turnEntries(chat.chatId).some(entry => entry.kind === 'turn' && entry.message === '顺手查下边界'),
+    ).toBe(true))
+    expect(pool.chatInfo(chat.chatId)?.active).toBe(true)
+
+    // 2. Explicit notifyOwner: true: mounts acp-user-chat sync job with semantic label + non-dispatch leading notice.
+    await pool.close(chat.chatId)
     writeFileSync(holdFile, 'hold')
-    const res = await panel.send(chat.chatId, '请检查边界条件\n并补充单测', OWNER_A)
-    expect(res).toEqual({ jobId: 'acp-chat-test1' })
+    const res = await panel.send(chat.chatId, '请检查边界条件\n并补充单测', OWNER_A, true)
+    expect(res).toEqual({ jobId: `${PANEL_SYNC_JOB_KIND}-test1` })
     expect(started).toHaveLength(1)
-    expect(started[0]!.spec.kind).toBe('acp-chat')
+    expect(started[0]!.spec.kind).toBe(PANEL_SYNC_JOB_KIND)
     expect(started[0]!.spec.owner).toBe(OWNER_A)
-    expect(started[0]!.spec.label).toBe('[面板] 研发: 请检查边界条件')
+    expect(started[0]!.spec.label).toBe(`${PANEL_SYNC_LABEL_PREFIX} 研发: 请检查边界条件`)
 
     // D6 single-flight: another send while the turn is starting/running is refused with acp-resume/chat-busy.
-    await expectRemoteCode(panel.send(chat.chatId, 'second send', OWNER_A), 'acp-resume/chat-busy')
+    await expectRemoteCode(panel.send(chat.chatId, 'second send', OWNER_A, true), 'acp-resume/chat-busy')
+    await expectRemoteCode(panel.send(chat.chatId, 'second quiet send', OWNER_A), 'acp-resume/chat-busy')
     expect(started).toHaveLength(1)
 
     rmSync(holdFile, { force: true })
     const outcome = await started[0]!.done
     expect(outcome).toEqual({ status: 'completed' })
-    expect(started[0]!.chunks[0]).toBe('[用户从右侧栏直接发送] 指令：请检查边界条件 并补充单测\n')
+    expect(started[0]!.chunks[0]).toBe(formatPanelSendNotice('请检查边界条件\n并补充单测'))
+    expect(started[0]!.chunks[0]).toContain('非你的派工任务')
     expect(started[0]!.chunks.join('')).toContain('panel reply')
     expect(pool.chatInfo(chat.chatId)?.active).toBe(true)
   })
 
-  it('send honestly rejects JOB_OWNER_NOT_LIVE / JOB_LIMIT_REACHED / missing jobs without falling back to pool.send or leaking raw errors (D31)', async () => {
+  it('opt-in sync send honestly rejects JOB_OWNER_NOT_LIVE / JOB_LIMIT_REACHED / missing jobs without falling back to pool.send or leaking raw errors (D31/D94)', async () => {
     const { pool } = makePool({ MOCK_TEXT: 'must not run' })
     const chat = await pool.start(process.cwd(), undefined, { ownerSessionId: OWNER_A })
     const sendSpy = vi.spyOn(pool, 'send')
 
     const notLive = makeJobsRegistry({ failWithCode: 'JOB_OWNER_NOT_LIVE' })
-    const err1 = await expectRemoteCode(makeService(pool, notLive.jobs).send(chat.chatId, 'ping', OWNER_A), 'acp-resume/owner-not-live')
+    const err1 = await expectRemoteCode(makeService(pool, notLive.jobs).send(chat.chatId, 'ping', OWNER_A, true), 'acp-resume/owner-not-live')
     expect(err1.message).not.toContain('internal host failure')
 
     const limit = makeJobsRegistry({ failWithCode: 'JOB_LIMIT_REACHED' })
-    const err2 = await expectRemoteCode(makeService(pool, limit.jobs).send(chat.chatId, 'ping', OWNER_A), 'acp-resume/job-limit')
+    const err2 = await expectRemoteCode(makeService(pool, limit.jobs).send(chat.chatId, 'ping', OWNER_A, true), 'acp-resume/job-limit')
     expect(err2.message).not.toContain('internal host failure')
 
     const noCtrl = makeJobsRegistry({ failWithCode: 'JOB_CONTROLLER_UNAVAILABLE' })
-    await expectRemoteCode(makeService(pool, noCtrl.jobs).send(chat.chatId, 'ping', OWNER_A), 'acp-resume/job-unavailable')
+    await expectRemoteCode(makeService(pool, noCtrl.jobs).send(chat.chatId, 'ping', OWNER_A, true), 'acp-resume/job-unavailable')
 
-    await expectRemoteCode(makeService(pool, undefined).send(chat.chatId, 'ping', OWNER_A), 'acp-resume/job-unavailable')
+    await expectRemoteCode(makeService(pool, undefined).send(chat.chatId, 'ping', OWNER_A, true), 'acp-resume/job-unavailable')
 
     const unknown = makeJobsRegistry({ failWithError: new Error('SECRET_INTERNAL_STACK_12345') })
-    const err5 = await expectRemoteCode(makeService(pool, unknown.jobs).send(chat.chatId, 'ping', OWNER_A), 'gateway/bad-request')
+    const err5 = await expectRemoteCode(makeService(pool, unknown.jobs).send(chat.chatId, 'ping', OWNER_A, true), 'gateway/bad-request')
     expect(err5.message).not.toContain('SECRET_INTERNAL_STACK_12345')
 
-    // None of these failures ever silently degraded to calling pool.send!
+    // None of these opt-in sync failures ever silently degraded to calling pool.send!
     expect(sendSpy).not.toHaveBeenCalled()
   })
 

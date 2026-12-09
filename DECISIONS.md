@@ -1832,6 +1832,8 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 核心原则：**谁发不重要，子会话的 owner 是谁才重要**——从面板发、从工具发，完成通知统一回 owner，不设「是否通知主会话」开关。
 
 > **修订（2026-12-09，D89，1.7.0）**：上述「面板发的和工具发的走同一条线」精确为——**对已派工会话**（由主模型工具创建、或已绑定派工的角色）仍走同一条线（`notifyOwner` 默认 `true`，挂 owner job 通知主会话，冷会话诚实拒绝）；**用户从零通过右侧栏「新建 ACP 对话」开启的直聊**（`acpResume/start`）默认 `notifyOwner: false` 不挂 job。理由：用户直接开 ACP 对话的意图是不打扰主模型，且常在空白/未激活主会话下发起，若强挂 job 会直接撞 `JOB_OWNER_NOT_LIVE` 并在活会话上白唤醒主模型。
+>
+> **再修订（2026-12-09，D94，1.8.0）**：进一步精确为——**右侧栏输入框主动发新轮（非在途 steer）统一默认静默追问（`notifyOwner: false`）**，不再按「直聊 vs 已派工」出身切默认；**仅已派工（非 `direct`）会话提供「完成后同步给主会话」显式勾选（默认关、发送后复位）**，勾选时才传 `notifyOwner: true` 挂载独立 `kind: 'acp-user-chat'` 同步任务并附 `[用户主动对话·仅同步]` 标签与非派工行为边界提示（冷主会话此时诚实拒绝，不降级）。理由见 D94：DSH `tool-jobs` 无 per-job `quiet` 开关，挂 job 必在空闲主会话触发 `wakeup` 唤醒主模型；且默认静默同时打通冷会话追问并消除「挂 job 叫醒主模型误接手调度」的风险。
 
 决策：
 1. **D44 写边界守恒**：右侧栏详情页（`ChatDetailBody`）仅在 `!readOnly && currentSessionId !== undefined && chat.ownerSessionId === currentSessionId` 时于底部固定停靠区挂载输入框（零 `sticky`，守 D49）；跨会话全宽监控台 `MainMonitor` 无 seat，继续严守只读 +「回所属对话 ↗」。
@@ -2029,3 +2031,22 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 - **P3-10 在「新建」菜单里列出已绑定角色供「打开已有会话」**：把「新建直聊」与「切换已有派工会话」混在同一创建菜单会模糊语义——已绑定角色本就在右侧栏 `TeamSection` 置顶展示，且可能是 D85 派工会话（非直聊），亦与 D90 同角色多实例语义冲突。
 
 **验证**：`tests/d89-direct-chat-client.spec.tsx` 扩至 7 例覆盖全部 8 项 UX 改进与新增文案 D88 零 `' · '` 检查；6 个受影响客户端套件单次全绿（`check-client-style.spec.ts` 3/3、`d93-direct-chat-audit-client.spec.tsx` 3/3 确认 10 分钟空闲仍为 0 次宿主调用、`d85-composer.spec.tsx` 4/4、`d89-direct-chat-client.spec.tsx` 7/7、`main-monitor.spec.tsx` 13/13、`client.spec.tsx` 263/263，合计 293/293）；`ego-browser` 416px 实载 DSH CSS + `ui-primitives` 截屏核验引导卡默认后端文案、禁用 `Codex（需登录）` 与顶栏对话+加号图标，零横滚溢出。全量测试基线 1127 → 1128。
+
+## D94 侧栏主动对话的通知语义与默认静默统一（2026-12-09，1.8.0）
+
+**背景与源码核查（DSH `dsh-v0.2.2-rc.5`）**：
+- 用户指出在右侧栏对已派工 ACP 会话直接发消息时，挂载主会话后台任务会产生反向完成通知——即便标了「用户从右侧栏直接发送」，也存在引导主模型误判为「子代理完成派工、需要接着调度安排」的风险；同时冷会话（如重启后）无法直接追问。
+- 核对 DSH `packages/jobs/jobs/src/types.ts` 与 `packages/jobs/tool-jobs/src/index.ts`：`JobSpec` 无来源或静默字段，`tool-jobs` 也没有 per-job `quiet / noWakeup` 开关；只要挂载 owned job，主会话空闲时默认 `delivery === 'wakeup'` 必调 `owner.followup(message)` 强行开新一轮主模型对话；且 `inlineOutputBytes` 默认仅 `2048` 字节，超长 ACP 回复被折叠成 `background job <id> (<kind>: <label>) finished [status: …]. Read its output with job_output.`，唤醒首行根本看不见原 `leadingNotice`。
+
+**决策**：
+1. **发送路径统一默认静默（`notifyOwner: false`）**：`AcpResumePanelService.send` 改为 `shouldNotify = notifyOwner === true`，不再按 `pool.isDirect(id)` 切默认——无论直聊还是已派工会话，用户在右侧栏主动发新轮（非在途 steer）均默认直调 `pool.send` 不挂 job：空闲主会话不被唤醒、冷会话也能直接追问，`permission: ask` 延续活会话桥接 / 冷会话 fail-closed；在途 `steer` 维持沿用原在途 job 不变。
+2. **已派工会话提供显式「完成后同步给主会话」轻勾选（默认关、发送后复位）**：`ChatDetail.tsx`（`DetailComposer`）仅对非直聊（`chat.direct !== true`）且处于 `send`/`resume` 模式的会话，在底部提示行右侧展示「完成后同步给主会话」复选框（默认不勾选、发送成功后自动复位、切换会话复位；失败时保留草稿与勾选态并在取消勾选时清错）；直聊（`direct: true`）保持纯粹标识语义，不显示该开关。勾选时传 `notifyOwner: true`；主会话未运行时诚实报 `acp-resume/owner-not-live`（「主会话未运行，无法同步；请取消勾选直接发送，或回所属对话操作」），绝不静默降级。
+3. **显式同步通知的三层语义隔离（仅 `notifyOwner: true` 时生效）**：
+   - **独立 `kind: 'acp-user-chat'`**（在 `src/tools.ts` 扩展 `JobKindMap`，并在 `src/job-wait-gate.ts` D22 门禁同步纳管 `acp-chat` 与 `acp-user-chat`）：即便输出 > 2 KB 未内联正文，唤醒首行 `(acp-user-chat: …)` 也能与模型派工的 `acp-chat` 物理区分；
+   - **语义 `label` 前缀**：`[用户主动对话·仅同步] <角色/会话>: <指令摘要>`；
+   - **行为边界 `leadingNotice` + Dispatcher 规则**：`formatPanelSendNotice` 显式写明「用户从右侧栏主动发起对话，非你的派工任务；仅同步结果作背景参考，除非用户在指令中明确要求，否则不要自行继续派工或展开下一步调度」；`src/dispatcher-preset.ts` 的 `dispatchProcedure` 补齐 `acp-user-chat` 对应规则（同步更新 golden fixture `tests/fixtures/dispatcher-preset-46978eb.json`）。
+
+**验证与三组变异对照**：
+- 9 个受影响套件全绿（`check-client-style.spec.ts` 3/3、`job-wait-gate.spec.ts` 16/16、`dispatcher-preset.spec.ts` 17/17、`d85-panel-chat.spec.ts` 7/7、`d89-direct-chat-host.spec.ts` 6/6、`d93-direct-chat-audit-host.spec.ts` 3/3、`d85-composer.spec.tsx` 4/4、`d89-direct-chat-client.spec.tsx` 7/7、`client.spec.tsx` 263/263；注：`d85-panel-chat.spec.ts` 首跑 1 处测试夹具因释放重连生成 `fresh-session` 事件+轮记录共 2 条，修正断言后定向复跑绿）。
+- 三组变异全确认必红并还原：① `shouldNotify` 改回 `notifyOwner ?? true`（默认误挂 job）→ 红（`expected { jobId: 'acp-user-chat-test1' } to deeply equal { direct: true }`）；② 勾选后 `kind` 改回 `'acp-chat'` → 红（`expected { jobId: 'acp-chat-test1' } to deeply equal { jobId: 'acp-user-chat-test1' }`）；③ `runTurnAsJob` 去掉 `leadingNotice` → 红（`chunks[0]` 丢失非派工边界提示）。
+- `ego-browser` 416px 实载 DSH CSS + `ui-primitives` 截取输入框同步开关关/开两态，首版目视发现勾选态因文案略长导致复选框换行跳动，收短提示文案并取消加粗后复截确认关/开两态同一基线（`hintTop === labelTop === 481px`）、零横滚溢出。全量测试基线 1128 → 1129。

@@ -138,23 +138,37 @@ describe('D85 right-sidebar composer & steer narrative blocks', () => {
     const dock = () => view.container.querySelector('[data-detail-composer]') as HTMLElement
     const input = () => view.container.querySelector('[data-composer-input]') as HTMLTextAreaElement
     const submit = () => view.container.querySelector('[data-composer-submit]') as HTMLButtonElement
+    const syncCheckbox = () => view.container.querySelector('[data-composer-sync-checkbox]') as HTMLInputElement | null
 
     expect(dock().getAttribute('data-composer-mode')).toBe('send')
     expect(input().placeholder).toBe(zh.composerPlaceholderIdle)
     expect(submit().disabled).toBe(true)
+    // D94: dispatched chat shows sync toggle unchecked by default.
+    expect(syncCheckbox()?.checked).toBe(false)
+    expect(view.container.querySelector('[data-composer-hint]')?.textContent).toBe(zh.composerHintSend)
 
     fireEvent.change(input(), { target: { value: '继续检查' } })
     expect(submit().disabled).toBe(false)
     // Shift+Enter does not submit.
     fireEvent.keyDown(input(), { key: 'Enter', shiftKey: true })
     expect(sendMessage).not.toHaveBeenCalled()
-    // Plain Enter submits.
+    // Plain Enter submits quietly (notifyOwner=false) when unchecked.
     await act(async () => { fireEvent.keyDown(input(), { key: 'Enter', shiftKey: false }) })
-    expect(sendMessage).toHaveBeenCalledWith(idleChat.chatId, '继续检查')
+    expect(sendMessage).toHaveBeenCalledWith(idleChat.chatId, '继续检查', false)
     expect(input().value).toBe('')
     expect(refresh).toHaveBeenCalled()
 
-    // 2. Released chat -> resume mode
+    // Opt-in sync checkbox: switches hint, passes notifyOwner=true, and resets to unchecked after submit.
+    fireEvent.click(syncCheckbox()!)
+    expect(syncCheckbox()?.checked).toBe(true)
+    expect(view.container.querySelector('[data-composer-hint]')?.textContent).toBe(zh.composerHintSendSync)
+    fireEvent.change(input(), { target: { value: '改完后同步给主会话' } })
+    await act(async () => { fireEvent.keyDown(input(), { key: 'Enter', shiftKey: false }) })
+    expect(sendMessage).toHaveBeenCalledWith(idleChat.chatId, '改完后同步给主会话', true)
+    expect(syncCheckbox()?.checked).toBe(false)
+    expect(view.container.querySelector('[data-composer-hint]')?.textContent).toBe(zh.composerHintSend)
+
+    // 2. Released chat -> resume mode (sync toggle remains available)
     const releasedChat = makeChat({ active: false })
     view.rerender(
       <ChatDetailBody
@@ -169,8 +183,9 @@ describe('D85 right-sidebar composer & steer narrative blocks', () => {
     )
     expect(dock().getAttribute('data-composer-mode')).toBe('resume')
     expect(input().placeholder).toBe(zh.composerPlaceholderReleased)
+    expect(syncCheckbox()?.checked).toBe(false)
 
-    // 3. Running chat with steer supported -> steer mode
+    // 3. Running chat with steer supported -> steer mode (no sync toggle; reuses running turn's job)
     const runningChat = makeChat({
       active: true,
       steer: 'supported',
@@ -194,13 +209,14 @@ describe('D85 right-sidebar composer & steer narrative blocks', () => {
       />,
     )
     expect(dock().getAttribute('data-composer-mode')).toBe('steer')
+    expect(syncCheckbox()).toBeNull()
     expect(submit().getAttribute('aria-label')).toBe(zh.composerSteer)
     fireEvent.change(input(), { target: { value: '顺手补个边界测试' } })
     await act(async () => { fireEvent.click(submit()) })
     expect(steerTurn).toHaveBeenCalledWith(runningChat.chatId, '顺手补个边界测试')
     expect(input().value).toBe('')
 
-    // 4. Running chat with steer unsupported -> disabled + notice
+    // 4. Running chat with steer unsupported -> disabled + notice (no sync toggle)
     const unsupportedChat = makeChat({
       active: true,
       steer: 'unsupported',
@@ -224,6 +240,7 @@ describe('D85 right-sidebar composer & steer narrative blocks', () => {
       />,
     )
     expect(dock().getAttribute('data-composer-mode')).toBe('steer-unsupported')
+    expect(syncCheckbox()).toBeNull()
     expect(input().disabled).toBe(true)
     expect(submit().disabled).toBe(true)
     expect(view.container.querySelector('[data-composer-unsupported]')?.textContent).toBe(zh.composerSteerUnsupported)
@@ -248,26 +265,36 @@ describe('D85 right-sidebar composer & steer narrative blocks', () => {
     )
     const input = container.querySelector('[data-composer-input]') as HTMLTextAreaElement
     const submit = container.querySelector('[data-composer-submit]') as HTMLButtonElement
+    const syncCheckbox = container.querySelector('[data-composer-sync-checkbox]') as HTMLInputElement
 
+    fireEvent.click(syncCheckbox)
+    expect(syncCheckbox.checked).toBe(true)
     fireEvent.change(input, { target: { value: '请把报告发给我' } })
     fireEvent.click(submit)
     expect(container.querySelector('[data-detail-composer]')?.hasAttribute('data-submitting')).toBe(true)
     expect(input.disabled).toBe(true)
+    expect(syncCheckbox.disabled).toBe(true)
     // Duplicate click while submitting is ignored.
     fireEvent.click(submit)
     expect(sendMessage).toHaveBeenCalledTimes(1)
+    expect(sendMessage).toHaveBeenCalledWith(chat.chatId, '请把报告发给我', true)
 
     await act(async () => {
       rejectSend(new PanelRemoteError('acp-resume/owner-not-live', 'RAW_INTERNAL_DETAIL_SHOULD_NOT_SHOW'))
     })
-    // Draft preserved, safe copy shown, no raw error text, 「回所属对话 ↗」 button wired.
+    // Draft & checked sync state preserved on failure, safe copy shown, no raw error text, 「回所属对话 ↗」 wired.
     expect(input.value).toBe('请把报告发给我')
+    expect(syncCheckbox.checked).toBe(true)
     const errBox = container.querySelector('[data-composer-error]') as HTMLElement
     expect(errBox.textContent).toContain(zh.composerErrorOwnerNotLive)
     expect(errBox.textContent).not.toContain('RAW_INTERNAL_DETAIL_SHOULD_NOT_SHOW')
     const jumpBtn = container.querySelector('[data-composer-open-owner]') as HTMLElement
     fireEvent.click(jumpBtn)
     expect(openSession).toHaveBeenCalledWith(OWNER_A)
+    // Unchecking sync clears the error so the user can retry quietly.
+    fireEvent.click(syncCheckbox)
+    expect(syncCheckbox.checked).toBe(false)
+    expect(container.querySelector('[data-composer-error]')).toBeNull()
 
     // Legacy host without acpResume/send triggers HostReloadRequired copy via callPanel.
     const legacySend = async (chatId: string, message: string) => {

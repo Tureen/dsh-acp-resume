@@ -109,10 +109,13 @@ describe('D93 direct chat host fixes', () => {
     }
     expect(jobsSpy).not.toHaveBeenCalled()
 
-    // A chat the main model dispatched (no direct flag) keeps the D85 owner job, refused on a cold owner.
+    // A chat the main model dispatched (no direct flag) keeps isDirect === false;
+    // under D94 default sidebar send stays quiet on cold owners, while opt-in notifyOwner: true refuses honestly.
     const dispatched = await after.start(ws, undefined, { ownerSessionId: OWNER_A })
     expect(after.isDirect(dispatched.chatId)).toBe(false)
-    await expect(panel.send(dispatched.chatId, '派工会话', OWNER_A)).rejects.toMatchObject({ code: 'acp-resume/owner-not-live' })
+    await expect(panel.send(dispatched.chatId, '派工会话同步', OWNER_A, true)).rejects.toMatchObject({ code: 'acp-resume/owner-not-live' })
+    await expect(panel.send(dispatched.chatId, '派工会话静默', OWNER_A)).resolves.toEqual({ direct: true })
+    await waitUntil(() => after.turnEntries(dispatched.chatId).some(entry => entry.kind === 'turn' && entry.message === '派工会话静默'))
   })
 
   it('without a known session workspace, start opens the chat in the home directory, not the host process directory', async () => {

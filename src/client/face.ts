@@ -245,7 +245,7 @@ export interface ChatDetailInjected {
   readonly settings?: ChatSettingsActions
   /** The DSH session hosting this right-sidebar detail tab (D44/D85); undefined outside a session seat. */
   readonly currentSessionId?: string
-  /** Send a new message to an idle/released chat (auto-reconnect; D85 mounts owner job, D89 direct chat passes `notifyOwner: false`). */
+  /** Send a new message to an idle/released chat (auto-reconnect; D94 defaults to quiet `notifyOwner: false`, explicit `true` mounts an `acp-user-chat` sync job). */
   readonly sendMessage?: (chatId: string, message: string, notifyOwner?: boolean) => Promise<{ readonly jobId?: string; readonly direct?: true }>
   /** Queue a mid-turn steering instruction into a running turn (D85). */
   readonly steerTurn?: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>

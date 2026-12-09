@@ -167,13 +167,20 @@ function preview(text: string): { text: string; more: boolean } {
 
 /** Characters of a chat title the panel shows: the registry's first-turn title cap, applied to agent-reported titles too (D58 review #16). */
 export const PANEL_TITLE_MAX_CHARS = 40
-/** Maximum code points of the user's sidebar prompt kept in the leading job output notice (D85). */
+/** Maximum code points of the user's sidebar prompt kept in the leading job output notice (D85/D94). */
 export const PANEL_SEND_EXCERPT_MAX = 200
 
+/** Dedicated job kind for user-initiated sidebar sends synced to the owning session (D94). */
+export const PANEL_SYNC_JOB_KIND = 'acp-user-chat' as const
+
+/** Job label prefix surfacing user-initiated sync semantics even when output is not inlined (D94). */
+export const PANEL_SYNC_LABEL_PREFIX = '[用户主动对话·仅同步]'
+
 /**
- * Leading context line written into the background job output when a turn is
- * sent directly from the right sidebar (D85), so the owning main session knows
- * what prompt triggered the completion notice.
+ * Leading context notice written into the background job output when the user
+ * explicitly opts in to syncing a sidebar turn to the owning main session (D85/D94).
+ * States clearly that this was a user-initiated conversation synced for context
+ * rather than a model-dispatched task to continue scheduling.
  */
 export function formatPanelSendNotice(message: string): string {
   const collapsed = message.trim().replace(/\s+/g, ' ')
@@ -181,7 +188,7 @@ export function formatPanelSendNotice(message: string): string {
   const excerpt = chars.length > PANEL_SEND_EXCERPT_MAX
     ? `${chars.slice(0, PANEL_SEND_EXCERPT_MAX).join('')}…`
     : collapsed
-  return `[用户从右侧栏直接发送] 指令：${excerpt}\n`
+  return `[用户从右侧栏主动发起对话，非你的派工任务；仅同步结果作背景参考，除非用户在指令中明确要求，否则不要自行继续派工或展开下一步调度]\n指令：${excerpt}\n`
 }
 
 /** Optional host dependencies enabling sidebar direct send / steer (D85/D89). */
@@ -622,14 +629,14 @@ export class AcpResumePanelService extends TypertRemoteService {
   }
 
   /**
-   * Send a new message to an idle or released chat directly from the right sidebar (D85/D89).
+   * Send a new message to an idle or released chat directly from the right sidebar (D85/D89/D94).
    * Enforces D44 seat ownership and D6 single-flight.
-   * - Dispatched chats (default `notifyOwner: true`): mount an `acp-chat` background job on the
-   *   owning DSH session so completion notices flow back to the owner (D85).
-   * - Direct chats opened via `acpResume/start` (default `notifyOwner: false`, or explicit
-   *   `notifyOwner: false`): run `pool.send` directly without mounting a job so blank/cold main
-   *   sessions can chat freely without waking the main model (D89). `permission: ask` still bridges
-   *   when the owning Agent is live and fails closed when cold.
+   * - Default (`notifyOwner` omitted or `false`, D94): run `pool.send` directly without mounting a
+   *   host job so both dispatched and direct chats stay quiet on idle/cold main sessions without
+   *   waking the main model. `permission: ask` bridges when the owning Agent is live and fails closed when cold.
+   * - Explicit opt-in (`notifyOwner: true`): mount an `acp-user-chat` sync job on the owning DSH
+   *   session with explicit non-dispatch label/notice semantics; cold owners are rejected honestly
+   *   with `acp-resume/owner-not-live` without silently degrading.
    */
   @Remote
   async send(chatId: string, message: string, sessionId?: string, notifyOwner?: boolean): Promise<PanelSendResult> {
@@ -641,7 +648,7 @@ export class AcpResumePanelService extends TypertRemoteService {
     if (notifyOwner !== undefined && typeof notifyOwner !== 'boolean') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: notifyOwner must be a boolean', {})
     }
-    const shouldNotify = notifyOwner ?? !this.pool.isDirect(id)
+    const shouldNotify = notifyOwner === true
     if (shouldNotify) {
       const jobs = this.panelChat?.jobs?.()
       if (jobs === undefined) {
@@ -658,14 +665,14 @@ export class AcpResumePanelService extends TypertRemoteService {
       }
       const info = this.pool.chatInfo(id)
       const chatDisplay = info?.role ?? info?.label ?? id
-      const label = jobLabel(`[面板] ${chatDisplay}`, message)
+      const label = jobLabel(`${PANEL_SYNC_LABEL_PREFIX} ${chatDisplay}`, message)
       const leadingNotice = formatPanelSendNotice(message)
       const permissionResolver = this.panelChat?.permissionResolverFor?.(owner)
       const controller = new AbortController()
       const ownerId = owner as NonNullable<Parameters<ChatJobsFace['start']>[0]['owner']>
       try {
         const jobId = jobs.start({
-          kind: 'acp-chat',
+          kind: PANEL_SYNC_JOB_KIND,
           label,
           owner: ownerId,
           run: job => ({
@@ -695,7 +702,7 @@ export class AcpResumePanelService extends TypertRemoteService {
       }
     }
 
-    // D89 direct chat path: single-flight guard + direct pool.send without mounting a host job.
+    // D89/D94 quiet direct send path: single-flight guard + direct pool.send without mounting a host job.
     try {
       this.pool.assertSendable(id)
     } catch (error: unknown) {

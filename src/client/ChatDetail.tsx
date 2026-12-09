@@ -229,6 +229,33 @@ const styles = {
     lineHeight: '16px',
     color: 'var(--dsw-alias-label-tertiary)',
   },
+  composerFooterRow: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  composerSyncToggle: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 5,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-tertiary)',
+    cursor: 'pointer',
+    userSelect: 'none',
+  },
+  composerSyncToggleActive: {
+    color: 'var(--dsw-alias-label-secondary)',
+  },
+  composerSyncCheckbox: {
+    margin: 0,
+    width: 13,
+    height: 13,
+    accentColor: 'var(--dsw-alias-button-info-fill, #3964FE)',
+    cursor: 'pointer',
+  },
 } satisfies Record<string, CSSProperties>
 
 function failure(error: unknown): string {
@@ -989,9 +1016,14 @@ function DetailComposer({
   readonly t: PanelTranslate
 }): ReactNode {
   const [draft, setDraft] = useState('')
+  const [syncOwner, setSyncOwner] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<{ readonly message: string; readonly showOpenOwner?: true } | undefined>(undefined)
   const submittingRef = useRef(false)
+
+  useEffect(() => {
+    setSyncOwner(false)
+  }, [chatId])
 
   const mode: ComposerMode = inFlight
     ? (chat.steer === 'unsupported' || steerTurn === undefined ? 'steer-unsupported' : 'steer')
@@ -999,6 +1031,7 @@ function DetailComposer({
   const actionAvailable = mode === 'steer' ? steerTurn !== undefined : (mode === 'send' || mode === 'resume') ? sendMessage !== undefined : false
   const inputDisabled = submitting || mode === 'steer-unsupported' || !actionAvailable
   const canSubmit = !inputDisabled && draft.trim() !== ''
+  const showSyncToggle = chat.direct !== true && (mode === 'send' || mode === 'resume')
 
   const submit = useCallback(async () => {
     if (submittingRef.current || inputDisabled) return
@@ -1013,8 +1046,9 @@ function DetailComposer({
         await steerTurn(chatId, text)
       } else {
         if (sendMessage === undefined) return
-        if (chat.direct === true) await sendMessage(chatId, text, false)
-        else await sendMessage(chatId, text)
+        const shouldNotify = chat.direct !== true && syncOwner
+        await sendMessage(chatId, text, shouldNotify)
+        setSyncOwner(false)
       }
       setDraft('')
       onSubmitted()
@@ -1024,7 +1058,7 @@ function DetailComposer({
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [chat.direct, chatId, draft, inputDisabled, mode, onSubmitted, sendMessage, steerTurn, t])
+  }, [chat.direct, chatId, draft, inputDisabled, mode, onSubmitted, sendMessage, steerTurn, syncOwner, t])
 
   const placeholder = mode === 'steer' || mode === 'steer-unsupported'
     ? t('composerPlaceholderSteer')
@@ -1090,9 +1124,38 @@ function DetailComposer({
       {mode === 'steer-unsupported' ? (
         <p style={styles.composerHint} data-composer-unsupported="">{t('composerSteerUnsupported')}</p>
       ) : (
-        <p style={styles.composerHint}>
-          {t(mode === 'steer' ? 'composerHintSteer' : chat.direct === true ? 'composerHintSendDirect' : 'composerHintSend')}
-        </p>
+        <div style={styles.composerFooterRow}>
+          <p style={styles.composerHint} data-composer-hint="">
+            {t(mode === 'steer'
+              ? 'composerHintSteer'
+              : chat.direct === true
+                ? 'composerHintSendDirect'
+                : syncOwner
+                  ? 'composerHintSendSync'
+                  : 'composerHintSend')}
+          </p>
+          {showSyncToggle ? (
+            <label
+              style={{ ...styles.composerSyncToggle, ...(syncOwner ? styles.composerSyncToggleActive : {}) }}
+              title={t('composerSyncOwnerTitle')}
+              data-composer-sync-owner=""
+              data-sync-checked={syncOwner ? '' : undefined}
+            >
+              <input
+                type="checkbox"
+                style={styles.composerSyncCheckbox}
+                data-composer-sync-checkbox=""
+                checked={syncOwner}
+                disabled={submitting}
+                onChange={event => {
+                  setSyncOwner(event.target.checked)
+                  if (error !== undefined) setError(undefined)
+                }}
+              />
+              <span>{t('composerSyncOwnerLabel')}</span>
+            </label>
+          ) : null}
+        </div>
       )}
     </div>
   )

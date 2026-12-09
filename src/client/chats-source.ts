@@ -446,7 +446,7 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
         if (typeof Reflect.get(result, 'jobId') === 'string') return result as { readonly jobId: string }
         if (Reflect.get(result, 'direct') === true) return { direct: true }
       }
-      return notifyOwner === false ? { direct: true } : { jobId: '' }
+      return notifyOwner === true ? { jobId: '' } : { direct: true }
     } finally {
       this.quietPolls = 0
       if (!this.disposed && this.listeners.size > 0 && this.currentInterval !== this.intervalMs) this.arm(this.intervalMs)

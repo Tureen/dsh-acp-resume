@@ -37,6 +37,7 @@ import { describeBackendSnapshot, type BackendStatusService } from './backend-re
 declare module '@deepseek-ai/dsh-jobs' {
   interface JobKindMap {
     'acp-chat': 'acp-chat'
+    'acp-user-chat': 'acp-user-chat'
   }
 }
 

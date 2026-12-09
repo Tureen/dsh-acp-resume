@@ -436,7 +436,7 @@ describe('D89 direct chat guide card, topbar launcher, and direct composer', () 
     expect(openResource).toHaveBeenCalledWith(chatAddress('chat-topbar-1'))
   })
 
-  it('ChatDetailBody passes notifyOwner=false and renders direct badge/hint for direct chats, while keeping D85 2-arg call for dispatched chats', async () => {
+  it('ChatDetailBody hides sync toggle on direct chats and defaults to notifyOwner=false on both direct and dispatched chats, opting into true only when checked (D89/D94)', async () => {
     const sendMessage = vi.fn(async () => ({ direct: true as const }))
     const directChat = makeChat({ direct: true })
     const view = render(
@@ -453,13 +453,14 @@ describe('D89 direct chat guide card, topbar launcher, and direct composer', () 
     expect(detailBadge?.textContent).toBe('直聊')
     expect(detailBadge?.getAttribute('title')).toBe(zh.directChatBadgeTitle)
     expect(view.container.querySelector('[data-detail-composer]')?.textContent).toContain(zh.composerHintSendDirect)
+    expect(view.container.querySelector('[data-composer-sync-owner]')).toBeNull()
 
     const input = view.container.querySelector('[data-composer-input]') as HTMLTextAreaElement
     fireEvent.change(input, { target: { value: '直聊第一条' } })
     await act(async () => { fireEvent.keyDown(input, { key: 'Enter', shiftKey: false }) })
     expect(sendMessage).toHaveBeenCalledWith(directChat.chatId, '直聊第一条', false)
 
-    // Dispatched chat (no direct flag): keeps exact 2-arg call & D85 hint, no direct badge.
+    // Dispatched chat (no direct flag): no direct badge, sync toggle visible (default unchecked -> notifyOwner=false).
     sendMessage.mockClear()
     const dispatched = makeChat({ direct: undefined })
     view.rerender(
@@ -474,9 +475,21 @@ describe('D89 direct chat guide card, topbar launcher, and direct composer', () 
     )
     expect(view.container.querySelector('[data-direct-badge]')).toBeNull()
     expect(view.container.querySelector('[data-detail-composer]')?.textContent).toContain(zh.composerHintSend)
-    fireEvent.change(view.container.querySelector('[data-composer-input]') as HTMLTextAreaElement, { target: { value: '派工追问' } })
+    const checkbox = view.container.querySelector('[data-composer-sync-checkbox]') as HTMLInputElement
+    expect(checkbox).not.toBeNull()
+    expect(checkbox.checked).toBe(false)
+
+    fireEvent.change(view.container.querySelector('[data-composer-input]') as HTMLTextAreaElement, { target: { value: '派工静默追问' } })
     await act(async () => { fireEvent.keyDown(view.container.querySelector('[data-composer-input]') as HTMLTextAreaElement, { key: 'Enter', shiftKey: false }) })
-    expect(sendMessage).toHaveBeenCalledWith(dispatched.chatId, '派工追问')
+    expect(sendMessage).toHaveBeenCalledWith(dispatched.chatId, '派工静默追问', false)
+
+    // Checking the sync toggle passes notifyOwner=true and resets afterwards.
+    fireEvent.click(checkbox)
+    expect(checkbox.checked).toBe(true)
+    fireEvent.change(view.container.querySelector('[data-composer-input]') as HTMLTextAreaElement, { target: { value: '派工同步追问' } })
+    await act(async () => { fireEvent.keyDown(view.container.querySelector('[data-composer-input]') as HTMLTextAreaElement, { key: 'Enter', shiftKey: false }) })
+    expect(sendMessage).toHaveBeenCalledWith(dispatched.chatId, '派工同步追问', true)
+    expect(checkbox.checked).toBe(false)
   })
 
   it('MainMonitor displays direct badge while keeping normal owner grouping, and chatEqual tracks direct flag', () => {
@@ -527,7 +540,8 @@ describe('D89 direct chat guide card, topbar launcher, and direct composer', () 
       'directChatBackendsHeading', 'directChatRolesHeading', 'directChatLoadingBackends', 'directChatNoReadyBackend',
       'directChatOpenBackendStatus', 'directChatDisabledHint',
       'directChatStarting', 'directChatStartingRole', 'directChatStartingRoleElapsed', 'directChatRetry', 'directChatSwitchBackend',
-      'composerHintSendDirect',
+      'composerHintSend', 'composerHintSendSync', 'composerHintSteer', 'composerHintSendDirect',
+      'composerSyncOwnerLabel', 'composerSyncOwnerTitle', 'composerErrorOwnerNotLive',
       'directChatErrorUnknownBackend', 'directChatErrorLoginRequired', 'directChatErrorUnavailable',
       'directChatErrorWorkspaceRequired', 'directChatErrorBusy', 'directChatErrorGeneric',
     ]
