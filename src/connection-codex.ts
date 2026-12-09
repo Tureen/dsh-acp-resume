@@ -13,7 +13,8 @@
  * `item/<kind>/requestApproval` server requests are answered by the spec's
  * policy (`allow` → `accept`, `reject` → `decline`, `ask` → the host user via the
  * turn's permission resolver, see codex-approval.ts; no bridge and approvals
- * arriving outside a turn → `cancel`).
+ * arriving outside a turn → `cancel`), each in its method's reply shape
+ * (`{ decision }`, `{ permissions, scope }` for permissions grants, D92).
  * The streamed text observer sees every `agentMessage` delta of the in-flight
  * turn; the settled output is the `final_answer` item text when present, else
  * the concatenated deltas. Startup failures reject with the shared

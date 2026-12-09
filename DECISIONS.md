@@ -1948,7 +1948,7 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 
 **根因与协议核查（Codex CLI 0.170.0 `codex app-server generate-ts` / `generate-json-schema` + DSH `cua-mcp`）**：
 1. **Codex 0.170.0 `ServerRequest` 全集（10 个方法）**：
-   - `item/commandExecution/requestApproval`、`item/fileChange/requestApproval`、`item/permissions/requestApproval`（既有 3 项，注：核查发现 Codex 0.170.0 中 `item/permissions/requestApproval` 的响应 schema 已改为 `{ permissions, scope }`，留待单独核验修复，本条不扩大范围）。
+   - `item/commandExecution/requestApproval`、`item/fileChange/requestApproval`、`item/permissions/requestApproval`（既有 3 项，注：核查发现 Codex 0.170.0 中 `item/permissions/requestApproval` 的响应 schema 已改为 `{ permissions, scope }`，留待单独核验修复，本条不扩大范围；2026-12-09 已由 D92 实抓核验并修复）。
    - `mcpServer/elicitation/request`：**此前未接入，走兜底回 `-32601 Method not found`**，导致 `approvalPolicy: on-request` 下 Computer Use 等 MCP 应用授权无法弹出。
    - 其余 6 项（`item/tool/requestUserInput`、`item/tool/call`、`account/chatgptAuthTokens/refresh`、`attestation/generate`、legacy v1 `applyPatchApproval` / `execCommandApproval`）仅在实验特性/动态工具/外部 token/显式 capability 开关下才会下发，当前无需接入。Codex 0.170.0 无 `mcpServer/roots/*` 服务端请求。
 2. **线协议差异（不能直接回 `{ decision }`）**：
@@ -1964,4 +1964,27 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
    - 严格遵守 D31：展示文案仅提取限长的 `serverName` / `_meta.tool_title` / `message` / 安全 URL，不回显原始 `_meta` 或完整载荷。
 4. **`approvalPolicy: never` 提示**：自动发现 Codex 后端卡片文案（`backendAutomaticReady`）、自动发现 Codex 后端描述（`src/index.ts`）与 `README.md` / `README.en.md` 均明确说明 `approvalPolicy: never` 会使 Codex 直接拒绝 MCP 应用授权，需要交互授权请为命名 Codex 后端配置 `approvalPolicy: on-request` 与 `permission: ask`。
 
+## D92 Codex `item/permissions/requestApproval` 回复改为 `{ permissions, scope }`(2026-12-09,1.7.1)
 
+D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求的回复是 `PermissionsRequestApprovalResponse`,不是 `{ decision }`。D92 实抓核验后修复。
+
+**协议定义**(`codex app-server generate-ts`,0.170.0):
+- 请求 `PermissionsRequestApprovalParams`:`{ threadId, turnId, itemId, environmentId: string | null, startedAtMs, cwd, reason: string | null, permissions: RequestPermissionProfile }`,其中 `RequestPermissionProfile = { network: { enabled: boolean | null } | null, fileSystem: { read, write, globScanMaxDepth?, entries? } | null }`。**没有** `availableDecisions`。
+- 回复 `PermissionsRequestApprovalResponse`:`{ permissions: GrantedPermissionProfile, scope: 'turn' | 'session', strictAutoReview?: boolean }`;`permissions` 与 `scope` 必填,`GrantedPermissionProfile = { network?, fileSystem? }`。没有 decline / cancel:拒绝就是授予空集。
+- `item/commandExecution/requestApproval` / `item/fileChange/requestApproval` 的回复仍是 `{ decision }`(`CommandExecutionApprovalDecision` / `FileChangeApprovalDecision`,取值含 `accept` / `acceptForSession` / `decline` / `cancel`,命令另有两种对象形式),我们只发 `accept` / `decline` / `cancel`,**未变,不改**。
+
+**实抓**(`/tmp/d92/probe.mjs`,真实 0.170.0 `app-server --enable request_permissions_tool`,让模型调一次 `request_permissions` 请求网络权限):
+- 触发条件:只有开了 `request_permissions_tool`(0.170.0 标为 under development,默认关)或 `exec_permission_approvals` 时,模型才有这个工具;我们启动 Codex 不开这些开关,所以生产中目前不会收到这个请求。实收参数 `permissions: { network: { enabled: true }, fileSystem: null }`。
+- 回旧形状 `{ decision: 'accept' }`:Codex stderr 打 `ERROR codex_app_server::bespoke_event_handling: failed to deserialize PermissionsRequestApprovalResponse: missing field \`permissions\``,然后**按空授予处理**,工具返回 `{"permissions":{"network":null,"file_system":null},"scope":"turn"}`,轮照常完成。也就是:我们回「允许」,实际被当成拒绝,而且没有任何报错到达我们这侧。
+- 回 `{ permissions: { network: { enabled: true } }, scope: 'turn' }`:无错误,工具返回 `network: { enabled: true }`(已授予)。
+- 回 `{ permissions: {}, scope: 'turn' }`:无错误,工具返回空授予。
+
+**对照**:DSH 官方 checkout(`ff6db9df`,rc.3)有 `packages/subagent/subagent-codex`(依赖 `@openai/codex 0.153.4`,安装版 App 里没有这个包),`src/wire.ts` 对这个请求一律回 `{ permissions: {}, scope: 'turn' }`。说明这个形状至少从 0.153.4 起就如此,D25 的 `{ decision }` 一开始就是错的。
+
+**修复**(`src/codex-approval.ts`):
+- `resolveCodexApprovalResponse` 对 permissions 请求返回 `{ permissions, scope: 'turn' }`:判定为 accept 时授予**恰好请求的** `network` / `fileSystem`(只取对象值,畸形请求不授予);其余(reject、ask 选拒绝、无桥、轮外、解析失败)都授予空集。范围固定 `turn`,不给 `session`,不设 `strictAutoReview`。
+- ask 桥对 permissions 只给「Allow for this turn」与「Reject」两项:这个回复没法取消整轮,不再显示「Cancel the whole turn」。
+- 命令 / 文件改动维持 `{ decision }`;MCP elicitation 维持 D91 的形状。
+- `tests/mock-codex-server.ts` 的 permissions 分支改为按实抓的请求参数发送,并像 Codex 一样严格读回复(缺 `permissions` 记 `error failed to deserialize…` 且不授予,轮照常继续)。
+
+测试:`connection-codex.spec` 净增 3 例(allow 授予所请求的 / reject 授予空集;ask 下接受、拒绝、选未提供的 cancel、无桥四种;选项只有两项;只取对象值、畸形与轮外不授予、命令与文件回复仍是 `{ decision }`)。变异:permissions 回复改回 `{ decision }` → 两例红;accept 也授予空集 → 两例红。

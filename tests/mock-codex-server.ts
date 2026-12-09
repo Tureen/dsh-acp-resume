@@ -22,7 +22,13 @@
  * - `MOCK_CODEX_APPROVAL` — `command` | `file` | `permissions`: before the answer, send the matching
  *                          `item/<kind>/requestApproval` request and apply the decision. `accept` runs on;
  *                          `decline` runs on with the item declined; `cancel` ends the turn `interrupted`.
- * - `MOCK_CODEX_APPROVAL_FILE` — every received approval decision is appended as `decision <value>`.
+ *                          `permissions` follows Codex 0.170.0 (D92): the request carries the requested
+ *                          profile (`permissions: { network: { enabled: true }, fileSystem: null }`), the
+ *                          reply must be `{ permissions, scope }`, a reply without `permissions` is a
+ *                          deserialization error that grants nothing, and the turn runs on either way.
+ * - `MOCK_CODEX_APPROVAL_FILE` — every received approval decision is appended as `decision <value>`;
+ *                          a permissions reply as `grant <permissions JSON> <scope>` or
+ *                          `error failed to deserialize PermissionsRequestApprovalResponse: missing field \`permissions\``.
  * - `MOCK_CODEX_START_REPLY_DELAY_MS` — delay the `turn/start` reply this long (the turn itself starts at once).
  * - `MOCK_CODEX_STEER_UNSUPPORTED` — if `1`, `turn/steer` answers -32601 Method not found.
  * - `MOCK_STEER_FILE`    — every accepted `turn/steer` appends `steer <threadId> <text>`.
@@ -138,7 +144,29 @@ const runTurn = async (turn: ActiveTurn, prompt: string, record: ThreadRecord): 
 
   const approval = env['MOCK_CODEX_APPROVAL']
   const approvalMethod = approval === undefined ? undefined : APPROVAL_METHODS[approval]
-  if (approvalMethod !== undefined) {
+  if (approval === 'permissions') {
+    // Codex 0.170.0 `PermissionsRequestApprovalParams` / `PermissionsRequestApprovalResponse` (D92, real wire capture).
+    const answer = await askClient('item/permissions/requestApproval', {
+      threadId: turn.threadId,
+      turnId: turn.turnId,
+      itemId: `exec-${++itemSeq}`,
+      environmentId: 'local',
+      startedAtMs: Date.now(),
+      cwd: record.cwd,
+      reason: 'mock needs network',
+      permissions: { network: { enabled: true }, fileSystem: null },
+    })
+    const result = (answer['result'] ?? {}) as Json
+    const permissions = result['permissions']
+    const scope = result['scope']
+    if (typeof permissions !== 'object' || permissions === null || Array.isArray(permissions)) {
+      log(env['MOCK_CODEX_APPROVAL_FILE'], 'error failed to deserialize PermissionsRequestApprovalResponse: missing field `permissions`')
+    } else if (scope !== 'turn' && scope !== 'session') {
+      log(env['MOCK_CODEX_APPROVAL_FILE'], 'error failed to deserialize PermissionsRequestApprovalResponse: missing field `scope`')
+    } else {
+      log(env['MOCK_CODEX_APPROVAL_FILE'], `grant ${JSON.stringify(permissions)} ${scope}`)
+    }
+  } else if (approvalMethod !== undefined) {
     const itemId = `item-${++itemSeq}`
     const answer = await askClient(approvalMethod, {
       threadId: turn.threadId,

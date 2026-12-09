@@ -1,9 +1,13 @@
 /**
- * Codex approval policy (D25 / D91). Codex asks before running a command,
+ * Codex approval policy (D25 / D91 / D92). Codex asks before running a command,
  * applying a file change, widening permissions, or handling an MCP server
- * elicitation (`item/commandExecution|fileChange|permissions/requestApproval`
- * answered with `{ decision }`, and `mcpServer/elicitation/request` answered
- * with `{ action, content, _meta }` per Codex 0.170.0 `McpServerElicitationRequestResponse`).
+ * elicitation. Each has its own reply shape (Codex 0.170.0 `generate-ts`):
+ * `item/commandExecution|fileChange/requestApproval` take `{ decision }`;
+ * `item/permissions/requestApproval` takes `{ permissions, scope }`
+ * (`PermissionsRequestApprovalResponse`: the granted subset of the requested
+ * profile, `scope: 'turn' | 'session'`) — a `{ decision }` reply fails
+ * Codex's deserialization (`missing field \`permissions\``) and grants
+ * nothing; `mcpServer/elicitation/request` takes `{ action, content, _meta }`.
  *
  * This module maps the automatic policies (`allow` → `accept`, `reject` → `decline`)
  * and the `ask` bridge: the request becomes an ACP-shaped permission request
@@ -22,8 +26,13 @@
  *   a single-choice bridge cannot fill fail closed as `decline`.
  * - URL-mode elicitations never auto-accept under `allow` (`decline`); under
  *   `ask` they show only safe `http:`/`https:` URLs.
+ * For `item/permissions/requestApproval` an accept grants exactly the requested
+ * `network` / `fileSystem` for this turn only; everything else grants nothing
+ * (`{ permissions: {}, scope: 'turn' }`, the reply DSH's own `subagent-codex`
+ * sends). The reply has no way to cancel the turn, so the ask bridge offers
+ * only Allow and Reject for it.
  * Everything else (no bridge, an aborted turn, an invalid or cancelled answer,
- * a resolver failure) fails closed as `cancel`.
+ * a resolver failure) fails closed as `cancel` (for permissions: no grant).
  *
  * @module dsh-acp-resume/codex-approval
  */
@@ -41,10 +50,23 @@ export interface CodexElicitationResponse {
   readonly _meta: null
 }
 
+/** The profile a permissions grant may carry: the requested fields, copied as Codex sent them. */
+export interface CodexGrantedPermissions {
+  readonly network?: Record<string, unknown>
+  readonly fileSystem?: Record<string, unknown>
+}
+
+/** Wire result for `item/permissions/requestApproval` (`PermissionsRequestApprovalResponse`, D92). */
+export interface CodexPermissionsResponse {
+  readonly permissions: CodexGrantedPermissions
+  readonly scope: 'turn'
+}
+
 /** Wire result returned to Codex app-server for any handled approval server request. */
 export type CodexServerRequestResponse =
   | { readonly decision: CodexDecision }
   | CodexElicitationResponse
+  | CodexPermissionsResponse
 
 const APPROVAL_METHOD = /^(?:item\/(commandExecution|fileChange|permissions)\/requestApproval|mcpServer\/(elicitation)\/request)$/
 
@@ -54,6 +76,23 @@ const MAX_ENUM_CHOICES = 20
 /** Whether `method` is one of the handled Codex approval/elicitation server requests. */
 export function isCodexApprovalMethod(method: string): boolean {
   return APPROVAL_METHOD.test(method)
+}
+
+/** Whether `method` is `item/permissions/requestApproval`. */
+export function isCodexPermissionsMethod(method: string): boolean {
+  return APPROVAL_METHOD.exec(method)?.[1] === 'permissions'
+}
+
+/**
+ * The grant for an accepted permissions request: the requested `network` and
+ * `fileSystem` entries that are objects, nothing else (D92). A malformed
+ * request grants nothing.
+ */
+function requestedGrant(params: Record<string, unknown>): CodexGrantedPermissions {
+  const requested = asRecord(params['permissions'])
+  const network = asRecord(requested?.['network'])
+  const fileSystem = asRecord(requested?.['fileSystem'])
+  return { ...(network === undefined ? {} : { network }), ...(fileSystem === undefined ? {} : { fileSystem }) }
 }
 
 /** Whether `method` is `mcpServer/elicitation/request` (checked through {@link APPROVAL_METHOD}). */
@@ -308,9 +347,10 @@ export function toCodexPermissionRequest(method: string, params: Record<string, 
       content: details.map(detail => ({ type: 'content', content: { type: 'text', text: detail } })),
     },
     options: [
-      ...(acceptOffered(params) ? [{ optionId: 'accept', name: 'Allow', kind: 'allow_once' as const }] : []),
+      ...(acceptOffered(params) ? [{ optionId: 'accept', name: kind === 'permissions' ? 'Allow for this turn' : 'Allow', kind: 'allow_once' as const }] : []),
       { optionId: 'decline', name: 'Reject this step (the turn continues)', kind: 'reject_once' as const },
-      { optionId: 'cancel', name: 'Cancel the whole turn', kind: 'reject_once' as const },
+      // A permissions reply cannot cancel the turn (D92), so it is not offered there.
+      ...(kind === 'permissions' ? [] : [{ optionId: 'cancel', name: 'Cancel the whole turn', kind: 'reject_once' as const }]),
     ],
   }
 }
@@ -356,7 +396,8 @@ async function resolveCodexElicitation(
 
 /**
  * Decide one approval request and return the exact JSON-RPC `result` expected
- * by Codex app-server: `{ decision }` for `item/<kind>/requestApproval` or
+ * by Codex app-server: `{ decision }` for command and file-change approvals,
+ * `{ permissions, scope }` for `item/permissions/requestApproval` (D92), or
  * `{ action, content, _meta }` for `mcpServer/elicitation/request`.
  */
 export async function resolveCodexApprovalResponse(
@@ -369,7 +410,11 @@ export async function resolveCodexApprovalResponse(
   if (isCodexElicitationMethod(method)) {
     return resolveCodexElicitation(policy, params, signal, resolver)
   }
-  return { decision: await resolveCodexApproval(policy, method, params, signal, resolver) }
+  const decision = await resolveCodexApproval(policy, method, params, signal, resolver)
+  if (isCodexPermissionsMethod(method)) {
+    return { permissions: decision === 'accept' ? requestedGrant(params) : {}, scope: 'turn' }
+  }
+  return { decision }
 }
 
 /**

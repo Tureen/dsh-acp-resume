@@ -355,6 +355,17 @@ describe('codex approvals', () => {
     expect((await conn.prompt(ask('p'), live())).stopReason).toBe('completed')
     expect(lines(log)).toEqual(['decision accept'])
   })
+
+  it('answers permissions requests in their own shape: allow grants exactly what was asked for this turn, reject grants nothing (D92)', async () => {
+    for (const [permission, expected] of [['allow', 'grant {"network":{"enabled":true}} turn'], ['reject', 'grant {} turn']] as const) {
+      const log = join(tempDir(), 'approval.log')
+      const conn = await open(makeSpec({ MOCK_CODEX_APPROVAL: 'permissions', MOCK_CODEX_APPROVAL_FILE: log, MOCK_TEXT: 'ran' }, { permission }))
+      const turn = await conn.prompt(ask('p'), live())
+      expect(turn.stopReason, permission).toBe('completed')
+      // Never the old `{ decision }`: Codex 0.170.0 fails to deserialize it and grants nothing.
+      expect(lines(log), permission).toEqual([expected])
+    }
+  })
 })
 
 describe('codex process failure', () => {
@@ -417,9 +428,12 @@ describe('codex approvals under ask (host-user bridge)', () => {
     expect(await askRun('file', select('decline'))).toMatchObject({ stopReason: 'completed', decisions: ['decision decline'] })
   })
 
-  it('asks for permissions approvals', async () => {
-    expect(await askRun('permissions', select('accept'))).toMatchObject({ stopReason: 'completed', decisions: ['decision accept'] })
-    expect(await askRun('permissions', select('cancel'))).toMatchObject({ stopReason: 'aborted', decisions: ['decision cancel'] })
+  it('asks for permissions approvals and replies { permissions, scope }; reject, no answer and no bridge grant nothing and the turn runs on (D92)', async () => {
+    expect(await askRun('permissions', select('accept'))).toEqual({ stopReason: 'completed', decisions: ['grant {"network":{"enabled":true}} turn'], output: 'ran' })
+    expect(await askRun('permissions', select('decline'))).toEqual({ stopReason: 'completed', decisions: ['grant {} turn'], output: 'ran' })
+    // Cancel is not offered for permissions, so selecting it is an unoffered option: no grant.
+    expect((await askRun('permissions', select('cancel'))).decisions).toEqual(['grant {} turn'])
+    expect((await askRun('permissions', undefined)).decisions).toEqual(['grant {} turn'])
   })
 
   it('shows the command and the three options to the resolver', async () => {
@@ -477,6 +491,27 @@ describe('toCodexPermissionRequest', () => {
     expect(file.toolCall).toMatchObject({ kind: 'edit', title: 'Codex requests to change files' })
     expect(JSON.stringify(file.toolCall.content).length).toBeLessThan(2000)
     expect(toCodexPermissionRequest('item/permissions/requestApproval', {}).toolCall.kind).toBe('other')
+  })
+
+  it('offers only a turn-scoped Allow and Reject for permissions, since that reply cannot cancel the turn (D92)', () => {
+    const request = toCodexPermissionRequest('item/permissions/requestApproval', { itemId: 'exec-1', reason: 'needs network', permissions: { network: { enabled: true }, fileSystem: null } })
+    expect(request.options.map(option => [option.optionId, option.name])).toEqual([['accept', 'Allow for this turn'], ['decline', 'Reject this step (the turn continues)']])
+    expect(JSON.stringify(request.toolCall.content)).toContain('reason: needs network')
+  })
+
+  it('grants only object-valued requested fields and nothing for a malformed request (D92)', async () => {
+    const live = new AbortController().signal
+    const grant = (params: Record<string, unknown>) => resolveCodexApprovalResponse('allow', 'item/permissions/requestApproval', params, live, undefined)
+    expect(await grant({ permissions: { network: { enabled: true }, fileSystem: { read: ['/a'], write: null } } }))
+      .toEqual({ permissions: { network: { enabled: true }, fileSystem: { read: ['/a'], write: null } }, scope: 'turn' })
+    expect(await grant({ permissions: { network: null, fileSystem: 'everything' } })).toEqual({ permissions: {}, scope: 'turn' })
+    expect(await grant({})).toEqual({ permissions: {}, scope: 'turn' })
+    // Outside a turn: fail closed with no grant, never `{ decision }`.
+    expect(await resolveCodexApprovalResponse('allow', 'item/permissions/requestApproval', { permissions: { network: { enabled: true } } }, undefined, undefined))
+      .toEqual({ permissions: {}, scope: 'turn' })
+    // Command and file-change replies keep `{ decision }` (unchanged in 0.170.0).
+    expect(await resolveCodexApprovalResponse('allow', 'item/commandExecution/requestApproval', {}, live, undefined)).toEqual({ decision: 'accept' })
+    expect(await resolveCodexApprovalResponse('reject', 'item/fileChange/requestApproval', {}, live, undefined)).toEqual({ decision: 'decline' })
   })
 })
 
