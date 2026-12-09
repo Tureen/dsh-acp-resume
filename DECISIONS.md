@@ -2075,3 +2075,20 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 **排查「还有哪里默认了 Kiro」**(`grep -i kiro` src/ 中面向模型的文本):`acp_chat_start` 单后端变体的「for example kiro-cli」是举例;`acp_chat_close` 的 `kiro-cli chat --list-sessions` 是手动清理示例;Dispatcher 提示词(D37)的「A non-pinned Kiro default can fall back…」带了「未固定」前提，都准确，不改。`index.ts` 的 `kiro` 自动发现项与 `allowMissingKiroFallback` 是 D31 选路本身。
 
 **验证**:新增 `tests/d95-default-backend.spec.ts`(3 例，用真实 `BackendReadinessService` 固定 `defaultBackend`);`tests/live-settings.spec.ts` 加 1 例(rc.5 Settings 保存 `backendDefaults` 后选路与说明仍是固定值);`tests/team.spec.ts` 团队列表断言随新格式更新。第一次全量回归里 `tools.spec.ts` 红 2 例：两例传假池 `{}`,而说明当时调 `pool.backendLabel`;改为从传入的后端清单取 `default` 的命令名(与 `index.ts` 构造清单的方式一致，`chatStaticTools` 不再依赖池)后重跑该文件 61/61。五组变异逐一必红并还原：说明改回 `omit for <id>`、自动分支改回写死 Kiro、角色省略 `backend` 时写死 `default`、团队列表用 `default` 代替新建默认、`newChatDefault` 不读固定值。
+
+## D96 全宽 ACP 工作台与独立无主直聊隔离（2026-12-09，1.8.2 候选，修订 D65-A）
+
+**问题与调研结论（DSH `0.2.2-rc.5`）**：
+- 用户希望无需借助右侧栏、也无需先创建或选中 DSH 主会话即可在全宽主区直接发起 ACP 对话。
+- 实查 DSH rc.5 源码：主对话流的 `agentPreset` 与 `conversation.view` 均绑定 DSH 内置模型/主会话生命周期（空白 Hero 会话隐藏顶部页签且底部常驻 DSH `composerSeat`）；而现有 `sidebar.panellist` + `main` 全宽槽（`acp-monitor`，D65-A）不在 `[data-conversation-session]` 内（`Escape` 快捷键无冲突），天然独立于 DSH 主会话。
+- 实查 `dsh-api-gateway@0.2.2-rc.5`（`src/index.ts:804-858`）与 `dsh-api-remote-access`：DSH 具备宿主强制认证的全局写契约——Gateway 在进程内按连接准入注入不可伪造的 `this.ctx.invocation.peer.principal`（本机用户为 `{ kind: 'owner' }`），非 owner Peer 默认被 `remoteAccess.decide` 拒绝（`remote-access/denied`），方法内也可经 `this.ctx.invocation?.peer.principal.kind === 'owner'` 二次 fail-closed 核验。
+
+**权限与范围隔离（硬约束）**：
+1. **绝不伪造 seat 或借用 `ownerSessionId`**：`main` 槽无会话 seat；严禁在 seat 校验失败后用客户端传来的 `sessionId` 或目标会话的 `ownerSessionId` 充当授权，也严禁仅凭 `direct: true` 允许工作台修改任何已归属 DSH 主会话的侧栏直聊。
+2. **两个互不相交的写范围**：
+   - **已归属会话（`ownerSessionId !== undefined`，含派工与侧栏直聊）**：保留原有 D44 `ownedChat(chatId, sessionId)` 权限不变；在 `main` 工作台一律只读（无输入框、无设置/释放/删除，显示「回所属对话 ↗」），且被所有 `acpResume/workbench*` 端点拒绝。
+   - **独立工作台直聊（`ownerSessionId === undefined && direct === true`）**：由 `acpResume/workbenchStart` 在 `homedir()` 创建（不依赖选中或创建主会话；不假绑依赖 owner 的团队角色；沿用 D93 `RegistryEntry.direct: true` 持久化，零 D6 注册表结构新增）。仅允许经 Gateway 认证的 `owner` Peer 通过隔离的 `acpResume/workbenchStart|workbenchSend|workbenchSteer|workbenchClose|workbenchPurge|workbenchChatOptions|workbenchSetChatModel|workbenchSetChatEffort` 操作；原有会话级写端点因其 `ownerSessionId === undefined !== sessionId` 自动拒绝；历史无主非直聊（`ownerSessionId === undefined && !direct`）同样被两边拒绝、保持只读。
+3. **UI 与既有约束保持**：
+   - 左列顶栏新增「新建 ACP 对话」下拉入口（`WorkbenchDirectChatButton`，复用 `DirectChatLauncher` 后端菜单，仅展开时订阅 `backendStatus` 零空转，不列依赖 owner 的团队角色）；无主独立直聊归入顶部置顶「直聊」组（`kind: 'workbench'`，默认展开）；D81 按主会话分组、运行置顶、底部折叠「已释放 (N)」、历史无主「未归属」末尾组及「插件设置 ↗」全部保留。
+   - 选中独立工作台直聊时，右栏复用 `ChatDetailBody`（显式 `allowStandaloneDirect` 且组件内复查 `direct === true && !ownerSessionId`）提供完整输入框、流式输出（离开 `main` 立即中止，D46）、插话、模型/强度设置与释放/删除；发送静默直发、`permission: ask` 无活主会话 Agent 自动 fail-closed。
+   - 保持 `src/run.ts` 不动、D6 不动、D88 客户端样式 lint 与 D62 稳定引用。

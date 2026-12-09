@@ -189,6 +189,34 @@ const styles = {
     justifyContent: 'center',
     gap: 8,
   },
+  workbenchWrap: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 4,
+    marginTop: 6,
+  },
+  workbenchButton: {
+    width: '100%',
+    justifyContent: 'space-between',
+    gap: 6,
+    fontSize: FONT_SIZE_SMALL,
+    whiteSpace: 'nowrap',
+  },
+  workbenchLabel: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  },
+  workbenchError: {
+    margin: 0,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: 1.4,
+    color: 'var(--dsw-alias-state-error-primary)',
+    overflowWrap: 'anywhere',
+  },
 } satisfies Record<string, CSSProperties>
 
 /** Shared chat-plus glyph used by both the guide card (22/26px) and ChatsPanel topbar (14px), avoiding collision with DSH's bare `+` tab button (D93). */
@@ -440,6 +468,98 @@ export function DirectChatTopbarButton({
         />
       )}
     />
+  )
+}
+
+export interface WorkbenchDirectChatButtonProps {
+  readonly backendStatus?: BackendStatusSourceFace
+  readonly startChat: (options?: { readonly backend?: string }) => Promise<StartChatResult>
+  readonly onOpened: (chatId: string) => void
+  readonly t: PanelTranslate
+}
+
+/**
+ * Full-width workbench left-rail launcher (D96): reuses D89/D93's backend menu
+ * (default backend marked, ready backends, disabled unready backends with reasons)
+ * without binding team roles or requiring a DSH main session. Subscribes to
+ * `backendStatus` only while the menu is open (zero idle polling per D93).
+ */
+export function WorkbenchDirectChatButton({
+  backendStatus,
+  startChat,
+  onOpened,
+  t,
+}: WorkbenchDirectChatButtonProps): ReactNode {
+  const [open, setOpen] = useState(false)
+  const [starting, setStarting] = useState(false)
+  const [error, setError] = useState<string | undefined>(undefined)
+  const startingRef = useRef(false)
+
+  const backendStore = open && backendStatus !== undefined ? backendStatus : NO_BACKENDS
+  const backendView = useSyncExternalStore(backendStore.subscribe, backendStore.getSnapshot)
+
+  const items = useMemo(
+    () => buildDirectChatMenuEntries({ backendView, unprovisionedRoles: [], t }),
+    [backendView, t],
+  )
+
+  const handleSelect = useCallback((id: string) => {
+    const choice = parseDirectChatMenuChoice(id)
+    if (choice === undefined || choice.role !== undefined || startingRef.current) return
+    setOpen(false)
+    setError(undefined)
+    startingRef.current = true
+    setStarting(true)
+    startChat(choice.backend === undefined ? undefined : { backend: choice.backend }).then(
+      (res) => { onOpened(res.chatId) },
+      (err: unknown) => { setError(panelStartActionError(err, t)) },
+    ).finally(() => {
+      startingRef.current = false
+      setStarting(false)
+    })
+  }, [onOpened, startChat, t])
+
+  return (
+    <div style={styles.workbenchWrap} data-workbench-launcher="">
+      <Menu
+        open={open}
+        onClose={() => { setOpen(false) }}
+        portal
+        autoFocus
+        align="start"
+        items={items}
+        onSelect={handleSelect}
+        anchor={(
+          <Button
+            size="sm"
+            variant="outline"
+            style={styles.workbenchButton}
+            disabled={starting}
+            aria-label={t('newDirectChatTitle')}
+            aria-haspopup="menu"
+            aria-expanded={open}
+            title={starting ? t('directChatStarting') : t('newDirectChatTitle')}
+            data-workbench-new-chat=""
+            onClick={() => {
+              setOpen((value) => {
+                const next = !value
+                if (next) setError(undefined)
+                return next
+              })
+            }}
+          >
+            <span style={styles.workbenchLabel}>
+              <DirectChatGlyph size={14} />
+              <span>{starting ? t('directChatStarting') : t('newDirectChatTitle')}</span>
+            </span>
+            <IconChevronDownOutlineRegular size={12} />
+          </Button>
+        )}
+      />
+      {error !== undefined ? (
+        <p style={styles.workbenchError} role="alert" data-workbench-launch-error="">{error}</p>
+      ) : null}
+    </div>
   )
 }
 

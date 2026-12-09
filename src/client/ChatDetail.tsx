@@ -1169,6 +1169,11 @@ export interface ChatDetailBodyProps {
   readonly source: DetailSource
   /** Omit all write controls (`StopTurnButton`, `ActionsMenu`, confirmation modal, composer) for read-only hosts like `main` (D44/D65/D85). */
   readonly readOnly?: boolean
+  /**
+   * Permit the bottom composer for ownerless standalone workbench chats (`direct: true && !ownerSessionId`, D96).
+   * Always `false` in the right sidebar, which requires `currentSessionId === chat.ownerSessionId`.
+   */
+  readonly allowStandaloneDirect?: boolean
   /** Optional header action rendered beside the title (e.g. "Back to session" in `MainMonitor`). */
   readonly headerAction?: ReactNode
   /** Per-chat model/effort selector actions (1.3.0: moved from list cards into detail header). */
@@ -1190,7 +1195,7 @@ export interface ChatDetailBodyProps {
  * `main` full-width monitor (`readOnly: true`, zero write controls).
  */
 export function ChatDetailBody({
-  chatId, source, readOnly = false, headerAction, settings, currentSessionId, sendMessage, steerTurn, openSession, close, purge, closeTab, follow, tabSignal, tabVisible, t,
+  chatId, source, readOnly = false, allowStandaloneDirect = false, headerAction, settings, currentSessionId, sendMessage, steerTurn, openSession, close, purge, closeTab, follow, tabSignal, tabVisible, t,
 }: ChatDetailBodyProps): ReactNode {
   const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -1444,8 +1449,10 @@ export function ChatDetailBody({
           </Pill>
         )}
       </div>
-      {!readOnly && chat !== undefined && currentSessionId !== undefined && chat.ownerSessionId === currentSessionId
-        && (sendMessage !== undefined || steerTurn !== undefined) ? (
+      {!readOnly && chat !== undefined && (sendMessage !== undefined || steerTurn !== undefined) && (
+        (currentSessionId !== undefined && chat.ownerSessionId === currentSessionId)
+        || (allowStandaloneDirect && chat.direct === true && (chat.ownerSessionId === undefined || chat.ownerSessionId.trim() === ''))
+      ) ? (
         <DetailComposer
           chatId={chatId}
           chat={chat}

@@ -55,7 +55,36 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   Input: ({ icon: _icon, ...rest }: Record<string, unknown> & { icon?: ReactNode }) => <span><input {...rest} /></span>,
   JsonTree: ({ data }: { data: unknown }) => <pre data-json-tree="">{JSON.stringify(data)}</pre>,
   MarkdownText: ({ text }: { text: string }) => <div data-md="">{text}</div>,
-  Menu: () => null,
+  Menu: ({ open, anchor, items, onSelect }: {
+    open?: boolean
+    anchor?: ReactNode
+    items?: readonly { readonly id: string; readonly type?: string; readonly text?: string; readonly label?: string; readonly disabled?: boolean }[]
+    onSelect?: (id: string) => void
+  }) => (
+    <div data-menu="">
+      {anchor}
+      {open ? (
+        <div role="menu" data-menu-list="">
+          {(items ?? []).map((item) => {
+            if (item.type === 'separator') return <hr key={item.id} />
+            if (item.type === 'label') return <div key={item.id} data-menu-label="">{item.text}</div>
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="menuitem"
+                data-menu-item={item.id}
+                disabled={item.disabled === true}
+                onClick={() => { if (!item.disabled) onSelect?.(item.id) }}
+              >
+                {item.label}
+              </button>
+            )
+          })}
+        </div>
+      ) : null}
+    </div>
+  ),
   Modal: () => null,
   PathLabel: ({ path }: { path: string }) => <span data-path-label="">{path}</span>,
   Pill: ({ children, onClick, ...rest }: Record<string, unknown> & { children?: ReactNode; onClick?: () => void }) =>
@@ -79,15 +108,18 @@ import {
   MONITOR_PANEL_ID,
   MONITOR_PANEL_ORDER,
   MainMonitor,
+  WORKBENCH_WATCH_SCOPE,
   groupMonitorChats,
+  isWorkbenchChat,
   openOwnerSession,
   ownerSessionTitleReader,
   registerMainMonitor,
   sortMonitorChats,
   type MainMonitorProps,
+  type MainMonitorWorkbenchActions,
 } from '../src/client/MainMonitor.tsx'
 import { PANEL_LOCALE, en, zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
-import type { ChatsSnapshot, DetailSnapshot, DetailSource, FeatureStore, PanelChat } from '../src/client/face.ts'
+import type { BackendStatusSourceFace, BackendStatusView, ChatsSnapshot, DetailSnapshot, DetailSource, FeatureStore, PanelChat } from '../src/client/face.ts'
 
 afterEach(() => { cleanup() })
 
@@ -745,5 +777,213 @@ describe('main full-width ACP monitor (D65-A)', () => {
     fireEvent.click(view.container.querySelector(`[data-monitor-owner-group="${OWNER_A}"] [data-monitor-group-toggle]`) as HTMLElement)
     view.rerender(<MainMonitor {...makeMonitorProps([{ ...chatA1 }, { ...chatA2 }, { ...chatB1 }], {}, { readSessionTitle: readSpy })} />)
     expect(readSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('⑭ pins standalone workbench direct chats in top 「直聊」 group and wires 「新建 ACP 对话」 launcher without polling while closed or fake-binding roles (D96)', async () => {
+    const wbChat = makeChat({
+      chatId: 'chat-wb-1', label: '独立直聊', active: true, ownerSessionId: undefined, direct: true, lastActive: NOW - 5_000,
+    })
+    const ownedDirect = makeChat({
+      chatId: 'chat-owned-direct', label: '侧栏直聊', active: true, ownerSessionId: OWNER_A, direct: true, lastActive: NOW - 3_000,
+    })
+    const dispatchedRunning = makeChat({
+      chatId: 'chat-dispatched-run', role: 'reviewer', active: true, ownerSessionId: OWNER_B, lastActive: NOW - 2_000,
+      inFlight: { chatId: 'chat-dispatched-run', message: '审查', startedAt: NOW - 1_000 },
+    })
+    const legacyUnowned = makeChat({
+      chatId: 'chat-legacy', label: '老记录', active: true, ownerSessionId: undefined, lastActive: NOW - 500,
+    })
+
+    const grouped = groupMonitorChats([legacyUnowned, ownedDirect, dispatchedRunning, wbChat])
+    expect(grouped.map(g => g.key)).toEqual(['workbench', `owner:${OWNER_B}`, `owner:${OWNER_A}`, 'unowned'])
+    expect(grouped[0]).toMatchObject({ kind: 'workbench', defaultOpen: true })
+    expect(grouped[0]!.chats.map(c => c.chatId)).toEqual(['chat-wb-1'])
+    expect(grouped[2]!.chats.map(c => c.chatId)).toEqual(['chat-owned-direct'])
+    expect(grouped[3]).toMatchObject({ kind: 'unowned' })
+    expect(en.monitorDirectGroup).toBe('Direct chats')
+
+    const backendSnapshot: BackendStatusView = {
+      status: 'ready',
+      checking: false,
+      data: {
+        checking: false,
+        dispatchEnabled: true,
+        defaultBackend: 'agy',
+        backends: [
+          { id: 'agy', label: 'Antigravity CLI (agy)', configured: true, compatibility: 'supported', readiness: 'ready' },
+          { id: 'kiro', label: 'Kiro CLI', configured: true, compatibility: 'supported', readiness: 'ready' },
+          { id: 'codex', label: 'Codex CLI', configured: true, compatibility: 'supported', readiness: 'needs-login' },
+        ],
+      },
+    }
+    const subscribeSpy = vi.fn(() => () => {})
+    const backendStatus: BackendStatusSourceFace = {
+      getSnapshot: () => backendSnapshot,
+      subscribe: subscribeSpy,
+      check: async () => {},
+    }
+    const start = vi.fn(async () => ({ chatId: 'chat-wb-created', backend: 'kiro', backendDisplay: 'Kiro CLI' }))
+    const workbench: MainMonitorWorkbenchActions = {
+      start,
+      send: vi.fn(async () => ({ direct: true as const })),
+      steer: vi.fn(async () => ({ queued: true })),
+      close: vi.fn(async () => {}),
+      purge: vi.fn(async () => ({})),
+      settings: { read: vi.fn(async () => ({ chatId: 'chat-wb-1', backend: 'agy', modelSelect: 'session' as const })), change: vi.fn(async () => {}) },
+    }
+
+    const { container } = render(
+      <MainMonitor {...makeMonitorProps([legacyUnowned, ownedDirect, dispatchedRunning, wbChat], {}, { backendStatus, workbench })} />,
+    )
+    // Top group is 「直聊」 (`workbench`), default open, no owner jump link.
+    const groups = [...container.querySelectorAll('[data-monitor-owner-group]')]
+    expect(groups.map(el => el.getAttribute('data-monitor-owner-group'))).toEqual(['workbench', OWNER_B, OWNER_A, 'unowned'])
+    expect(groups[0]?.querySelector('[data-monitor-group-title]')?.textContent).toBe(zh.monitorDirectGroup)
+    expect(groups[0]?.hasAttribute('data-open')).toBe(true)
+    expect(groups[0]?.querySelector('[data-monitor-group-open]')).toBeNull()
+
+    // Closed launcher does not subscribe to backendStatus (zero idle polling per D93).
+    expect(subscribeSpy).toHaveBeenCalledTimes(0)
+    fireEvent.click(container.querySelector('[data-workbench-new-chat]') as HTMLElement)
+    expect(subscribeSpy).toHaveBeenCalledTimes(1)
+
+    // Menu lists default ready backend, other ready backends, disabled unready backend with reason, and zero team roles.
+    const menu = container.querySelector('[data-menu-list]') as HTMLElement
+    expect(menu.querySelector('[data-menu-item="backend:agy"]')?.textContent).toBe('Antigravity CLI (agy)（默认）')
+    expect(menu.querySelector('[data-menu-item="backend:kiro"]')?.textContent).toBe('Kiro CLI')
+    const unready = menu.querySelector('[data-menu-item="unready:codex"]') as HTMLButtonElement
+    expect(unready.disabled).toBe(true)
+    expect(unready.textContent).toContain('需登录')
+    expect(menu.querySelector('[data-menu-item^="role:"]')).toBeNull()
+
+    await act(async () => {
+      fireEvent.click(menu.querySelector('[data-menu-item="backend:kiro"]') as HTMLElement)
+    })
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(start).toHaveBeenCalledWith({ backend: 'kiro' })
+  })
+
+  it('⑮ enables full composer/settings/steer/stream ONLY for isolated standalone workbench direct chats and keeps owned (dispatched & sidebar direct) and legacy unowned chats strictly read-only (D96)', async () => {
+    const wbIdle = makeChat({
+      chatId: 'chat-wb-idle', label: '工作台直聊', active: true, ownerSessionId: undefined, direct: true, steer: 'supported', lastActive: NOW - 1_000,
+    })
+    const wbRun = makeChat({
+      chatId: 'chat-wb-run', label: '工作台运行中', active: true, ownerSessionId: undefined, direct: true, steer: 'supported', lastActive: NOW - 2_000,
+      inFlight: { chatId: 'chat-wb-run', message: '分析日志', startedAt: NOW - 1_500 },
+    })
+    const dispatched = makeChat({
+      chatId: 'chat-dispatched', role: 'reviewer', active: true, ownerSessionId: OWNER_A, lastActive: NOW - 3_000,
+    })
+    const ownedDirect = makeChat({
+      chatId: 'chat-owned-direct', label: '侧栏直聊', active: true, ownerSessionId: OWNER_A, direct: true, lastActive: NOW - 4_000,
+    })
+    const legacyUnowned = makeChat({
+      chatId: 'chat-legacy-unowned', label: '老记录', active: true, ownerSessionId: undefined, lastActive: NOW - 5_000,
+    })
+
+    expect(isWorkbenchChat(wbIdle)).toBe(true)
+    expect(isWorkbenchChat(wbRun)).toBe(true)
+    expect(isWorkbenchChat(dispatched)).toBe(false)
+    expect(isWorkbenchChat(ownedDirect)).toBe(false)
+    expect(isWorkbenchChat(legacyUnowned)).toBe(false)
+
+    const send = vi.fn(async () => ({ direct: true as const }))
+    const steer = vi.fn(async () => ({ queued: true }))
+    const close = vi.fn(async () => {})
+    const purge = vi.fn(async () => ({}))
+    const openSession = vi.fn()
+    const openedStreams: { chatId: string; scope: string; signal: AbortSignal }[] = []
+    const live = new LiveSource(async function* (chatId, scope, signal) {
+      openedStreams.push({ chatId, scope, signal })
+      await new Promise<void>(resolve => { signal.addEventListener('abort', () => resolve(), { once: true }) })
+    }, () => {})
+
+    const workbench: MainMonitorWorkbenchActions = {
+      start: vi.fn(async () => ({ chatId: 'x', backend: 'agy', backendDisplay: 'agy' })),
+      send,
+      steer,
+      close,
+      purge,
+      settings: {
+        read: vi.fn(async () => ({ chatId: 'chat-wb-idle', backend: 'agy', modelSelect: 'session' as const })),
+        change: vi.fn(async () => {}),
+      },
+    }
+    const details: Record<string, DetailSource> = {
+      'chat-wb-idle': detailSource({ status: 'ready', chat: wbIdle, entries: [], total: 0, fetchedAt: NOW }),
+      'chat-wb-run': detailSource({ status: 'ready', chat: wbRun, entries: [{ kind: 'running', message: '分析日志', startedAt: NOW - 1_500 }], total: 0, fetchedAt: NOW }),
+      'chat-dispatched': detailSource({ status: 'ready', chat: dispatched, entries: [], total: 0, fetchedAt: NOW }),
+      'chat-owned-direct': detailSource({ status: 'ready', chat: ownedDirect, entries: [], total: 0, fetchedAt: NOW }),
+      'chat-legacy-unowned': detailSource({ status: 'ready', chat: legacyUnowned, entries: [], total: 0, fetchedAt: NOW }),
+    }
+
+    const { container } = render(
+      <MainMonitor
+        {...makeMonitorProps([wbIdle, wbRun, dispatched, ownedDirect, legacyUnowned], details, {
+          workbench,
+          openSession,
+          followTurn: (chatId, scope, startedAt, listener) => live.subscribe(chatId, scope, startedAt, listener),
+        })}
+      />,
+    )
+
+    // Escape non-conflict: main workbench lives outside `[data-conversation-session]`.
+    expect(container.querySelector('[data-acp-main-monitor]')?.closest('[data-conversation-session]')).toBeNull()
+
+    // 1. Running standalone workbench chat is selected first: composer in steer mode, ChatSettings mounted, live stream open under WORKBENCH_WATCH_SCOPE.
+    const detail = () => container.querySelector('[data-monitor-detail]') as HTMLElement
+    expect(detail().querySelector('[data-detail-composer]')?.getAttribute('data-composer-mode')).toBe('steer')
+    expect(detail().querySelector('[data-chat-settings]')).not.toBeNull()
+    expect(detail().querySelector('[data-open-owner-session]')).toBeNull()
+    expect(detail().querySelector('[data-composer-sync-owner]')).toBeNull()
+    expect(openedStreams).toHaveLength(1)
+    expect(openedStreams[0]).toMatchObject({ chatId: 'chat-wb-run', scope: WORKBENCH_WATCH_SCOPE })
+    expect(openedStreams[0]!.signal.aborted).toBe(false)
+
+    fireEvent.change(detail().querySelector('[data-composer-input]') as HTMLTextAreaElement, { target: { value: '顺便看下测试' } })
+    await act(async () => {
+      fireEvent.click(detail().querySelector('[data-composer-submit]') as HTMLElement)
+    })
+    expect(steer).toHaveBeenCalledTimes(1)
+    expect(steer).toHaveBeenCalledWith('chat-wb-run', '顺便看下测试')
+
+    // 2. Idle standalone workbench chat: stream from previous chat aborts; composer sends quietly via workbench.send.
+    fireEvent.click(container.querySelector('[data-monitor-chat="chat-wb-idle"]') as HTMLElement)
+    expect(openedStreams[0]!.signal.aborted).toBe(true)
+    expect(detail().querySelector('[data-detail-composer]')?.getAttribute('data-composer-mode')).toBe('send')
+    expect(detail().querySelector('[data-composer-sync-owner]')).toBeNull()
+    fireEvent.change(detail().querySelector('[data-composer-input]') as HTMLTextAreaElement, { target: { value: '你好工作台' } })
+    await act(async () => {
+      fireEvent.click(detail().querySelector('[data-composer-submit]') as HTMLElement)
+    })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledWith('chat-wb-idle', '你好工作台')
+
+    // Expand OWNER_A group (collapsed because wbRun is running) to inspect both owned chats.
+    fireEvent.click(container.querySelector(`[data-monitor-owner-group="${OWNER_A}"] [data-monitor-group-toggle]`) as HTMLElement)
+
+    // 3. Dispatched chat (owned) MUST stay strictly read-only in main.
+    fireEvent.click(container.querySelector('[data-monitor-chat="chat-dispatched"]') as HTMLElement)
+    expect(detail().querySelector('[data-detail-composer]')).toBeNull()
+    expect(detail().querySelector('[data-chat-settings]')).toBeNull()
+    expect(detail().querySelector('[data-stop-turn]')).toBeNull()
+    expect(within(detail()).queryByRole('button', { name: zh.moreActions })).toBeNull()
+    expect(detail().querySelector('[data-open-owner-session]')).not.toBeNull()
+
+    // 4. Owned right-sidebar direct chat (`direct: true && ownerSessionId: OWNER_A`) MUST ALSO stay strictly read-only in main.
+    fireEvent.click(container.querySelector('[data-monitor-chat="chat-owned-direct"]') as HTMLElement)
+    expect(detail().querySelector('[data-detail-composer]')).toBeNull()
+    expect(detail().querySelector('[data-chat-settings]')).toBeNull()
+    expect(within(detail()).queryByRole('button', { name: zh.moreActions })).toBeNull()
+    expect(detail().querySelector('[data-open-owner-session]')).not.toBeNull()
+
+    // 5. Legacy unowned non-direct chat MUST ALSO stay strictly read-only in main.
+    fireEvent.click(container.querySelector('[data-monitor-owner-group="unowned"] [data-monitor-group-toggle]') as HTMLElement)
+    fireEvent.click(container.querySelector('[data-monitor-chat="chat-legacy-unowned"]') as HTMLElement)
+    expect(detail().querySelector('[data-detail-composer]')).toBeNull()
+    expect(detail().querySelector('[data-chat-settings]')).toBeNull()
+    expect(within(detail()).queryByRole('button', { name: zh.moreActions })).toBeNull()
+
+    live.dispose()
   })
 })

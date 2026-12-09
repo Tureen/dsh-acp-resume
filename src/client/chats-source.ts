@@ -31,7 +31,13 @@ export interface PanelRpc {
 }
 
 /** Host method names under the `acpResume` namespace (wire `purge`, not `remove`; §3.6.0 #2). */
-export type PanelMethod = 'list' | 'close' | 'purge' | 'turns' | 'turn' | 'usage' | 'workflows' | 'chatOptions' | 'setChatModel' | 'setChatEffort' | 'teamRoles' | 'teamState' | 'setTeam' | 'presetStatus' | 'restoreDispatcher' | 'send' | 'steer' | 'start'
+export type PanelMethod =
+  | 'list' | 'close' | 'purge' | 'turns' | 'turn' | 'usage' | 'workflows'
+  | 'chatOptions' | 'setChatModel' | 'setChatEffort'
+  | 'teamRoles' | 'teamState' | 'setTeam' | 'presetStatus' | 'restoreDispatcher'
+  | 'send' | 'steer' | 'start'
+  | 'workbenchStart' | 'workbenchSend' | 'workbenchSteer' | 'workbenchClose' | 'workbenchPurge'
+  | 'workbenchChatOptions' | 'workbenchSetChatModel' | 'workbenchSetChatEffort'
 
 /** The updated panel can only use owner-aware methods on a reloaded host. */
 class HostReloadRequired extends Error {}
@@ -64,6 +70,8 @@ export function panelChatActionError(
       case 'acp-resume/chat-busy': return { message: t('composerErrorChatBusy') }
       case 'acp-resume/steer-unsupported': return { message: t('composerSteerUnsupported') }
       case 'acp-resume/no-in-flight': return { message: t('composerErrorNoInFlight') }
+      case 'acp-resume/workbench-forbidden':
+      case 'remote-access/denied': return { message: t('composerErrorWorkbenchForbidden'), showOpenOwner: true }
     }
   }
   return { message: t('composerErrorGeneric') }
@@ -81,6 +89,8 @@ export function panelStartActionError(error: unknown, t: PanelTranslate): string
       case 'acp-resume/backend-unavailable': return t('directChatErrorUnavailable')
       case 'acp-resume/workspace-required': return t('directChatErrorWorkspaceRequired')
       case 'acp-resume/chat-busy': return t('directChatErrorBusy')
+      case 'acp-resume/workbench-forbidden':
+      case 'remote-access/denied': return t('directChatErrorForbidden')
     }
   }
   return t('directChatErrorGeneric')
@@ -96,6 +106,9 @@ export function panelStartActionError(error: unknown, t: PanelTranslate): string
 export async function callPanel(rpc: PanelRpc, method: PanelMethod, args: Readonly<Record<string, unknown>>): Promise<unknown> {
   const setting = method === 'chatOptions' || method === 'setChatModel' || method === 'setChatEffort'
   const directChat = method === 'send' || method === 'steer' || method === 'start'
+  const workbench = method === 'workbenchStart' || method === 'workbenchSend' || method === 'workbenchSteer'
+    || method === 'workbenchClose' || method === 'workbenchPurge'
+    || method === 'workbenchChatOptions' || method === 'workbenchSetChatModel' || method === 'workbenchSetChatEffort'
   const owned = setting || method === 'send' || method === 'steer' || method === 'close' || method === 'purge'
   const sessionScoped = owned || method === 'start' || method === 'teamRoles' || method === 'teamState' || method === 'setTeam' || method === 'presetStatus' || method === 'restoreDispatcher'
   if (sessionScoped && (typeof args.sessionId !== 'string' || !args.sessionId.trim())) {
@@ -105,7 +118,7 @@ export async function callPanel(rpc: PanelRpc, method: PanelMethod, args: Readon
   if (!result.ok) {
     const { code, message } = result.error
     if ((owned && code === 'gateway/arguments-invalid' && (message.includes('unexpected "sessionId"') || message.includes('unexpected "notifyOwner"')))
-      || ((setting || directChat || method === 'setTeam' || method === 'restoreDispatcher') && code === 'gateway/invocation-unavailable')) throw new HostReloadRequired(message)
+      || ((setting || directChat || workbench || method === 'setTeam' || method === 'restoreDispatcher') && code === 'gateway/invocation-unavailable')) throw new HostReloadRequired(message)
     throw new PanelRemoteError(code, message)
   }
   return result.value
@@ -461,6 +474,71 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
       return typeof result === 'object' && result !== null && typeof Reflect.get(result, 'queued') === 'boolean'
         ? result as { readonly queued: boolean; readonly messageId?: string }
         : { queued: true }
+    } finally {
+      this.quietPolls = 0
+      if (!this.disposed && this.listeners.size > 0 && this.currentInterval !== this.intervalMs) this.arm(this.intervalMs)
+      void this.refresh()
+    }
+  }
+
+  /** Open an isolated ownerless direct ACP chat from the full-width `main` workbench (D96), then refresh. */
+  async workbenchStart(options?: { readonly backend?: string }): Promise<StartChatResult> {
+    try {
+      const payload: Record<string, unknown> = options === undefined ? {} : { options }
+      const result = await callPanel(this.rpc, 'workbenchStart', payload)
+      if (typeof result !== 'object' || result === null || typeof Reflect.get(result, 'chatId') !== 'string') {
+        throw new Error('malformed workbenchStart response')
+      }
+      return result as StartChatResult
+    } finally {
+      this.quietPolls = 0
+      if (!this.disposed && this.listeners.size > 0 && this.currentInterval !== this.intervalMs) this.arm(this.intervalMs)
+      void this.refresh()
+    }
+  }
+
+  /** Send a quiet direct message to an isolated standalone workbench chat (D96), then refresh. */
+  async workbenchSend(chatId: string, message: string): Promise<{ readonly direct: true }> {
+    try {
+      await callPanel(this.rpc, 'workbenchSend', { chatId, message })
+      return { direct: true }
+    } finally {
+      this.quietPolls = 0
+      if (!this.disposed && this.listeners.size > 0 && this.currentInterval !== this.intervalMs) this.arm(this.intervalMs)
+      void this.refresh()
+    }
+  }
+
+  /** Steer an in-flight turn on an isolated standalone workbench chat (D96), then refresh. */
+  async workbenchSteer(chatId: string, message: string): Promise<{ readonly queued: boolean; readonly messageId?: string }> {
+    try {
+      const result = await callPanel(this.rpc, 'workbenchSteer', { chatId, message })
+      return typeof result === 'object' && result !== null && typeof Reflect.get(result, 'queued') === 'boolean'
+        ? result as { readonly queued: boolean; readonly messageId?: string }
+        : { queued: true }
+    } finally {
+      this.quietPolls = 0
+      if (!this.disposed && this.listeners.size > 0 && this.currentInterval !== this.intervalMs) this.arm(this.intervalMs)
+      void this.refresh()
+    }
+  }
+
+  /** Release the live process of an isolated standalone workbench chat (D96), then refresh. */
+  async workbenchClose(chatId: string): Promise<void> {
+    try {
+      await callPanel(this.rpc, 'workbenchClose', { chatId })
+    } finally {
+      this.quietPolls = 0
+      if (!this.disposed && this.listeners.size > 0 && this.currentInterval !== this.intervalMs) this.arm(this.intervalMs)
+      void this.refresh()
+    }
+  }
+
+  /** Delete an isolated standalone workbench chat locally and optionally remotely (D96/D54), then refresh. */
+  async workbenchPurge(chatId: string, remote?: boolean): Promise<{ readonly remote?: 'deleted' | 'already-gone' }> {
+    try {
+      const result = await callPanel(this.rpc, 'workbenchPurge', { chatId, ...(remote === true ? { remote: true } : {}) })
+      return typeof result === 'object' && result !== null ? result as { readonly remote?: 'deleted' | 'already-gone' } : {}
     } finally {
       this.quietPolls = 0
       if (!this.disposed && this.listeners.size > 0 && this.currentInterval !== this.intervalMs) this.arm(this.intervalMs)
