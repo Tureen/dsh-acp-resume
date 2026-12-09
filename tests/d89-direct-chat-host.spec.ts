@@ -1,8 +1,8 @@
 /**
  * D89 host tests (方案 C+):
  * - `acpResume/start(sessionId, { backend?, role? })` enforces D44 `requireSessionId`,
- *   resolves workspace cwd, supports backend & unbound role start, keeps `registry.json`
- *   format unchanged (D6), and projects memory-only `direct: true` on `list()` / `turns()`.
+ *   resolves workspace cwd, supports backend & unbound role start, and projects `direct: true`
+ *   on `list()` / `turns()` (persisted as an optional registry field since D93).
  * - `acpResume/send(chatId, message, sessionId, notifyOwner?)`:
  *   - Direct chats default `notifyOwner: false` -> runs `pool.send` directly without
  *     mounting a host background job, works even on blank/cold main sessions (no `jobs`
@@ -161,7 +161,7 @@ describe('D89 acpResume/start and direct chat send (C+)', () => {
     expect(pool.listChats()).toHaveLength(0)
   })
 
-  it('start opens a backend direct chat in the session workspace, projects direct: true in memory only (D6 registry clean), and cleans up on purge', async () => {
+  it('start opens a backend direct chat in the session workspace, projects direct: true (persisted since D93), and cleans up on purge', async () => {
     const ws = makeTempDir('d89-ws-')
     const { pool, registryPath } = makePool(
       { MOCK_TEXT: 'from default' },
@@ -177,11 +177,11 @@ describe('D89 acpResume/start and direct chat send (C+)', () => {
     expect(listed).toMatchObject({ chatId: started.chatId, ownerSessionId: OWNER_A, cwd: ws, backend: 'alt', direct: true })
     expect(panel.turns(started.chatId, 10).chat.direct).toBe(true)
 
-    // D6 hard boundary: `direct` is memory-only and NEVER written to registry.json.
+    // D93 revises D89: `direct` is an optional registry field, so it survives restarts (see d93 spec).
     const rawRegistry = JSON.parse(readFileSync(registryPath, 'utf8')) as { sessions: Record<string, unknown>[] }
     const savedRow = rawRegistry.sessions.find(s => s.chatId === started.chatId)
     expect(savedRow).toBeDefined()
-    expect('direct' in savedRow!).toBe(false)
+    expect(savedRow!.direct).toBe(true)
 
     await panel.purge(started.chatId, OWNER_A)
     expect(panel.list().find(c => c.chatId === started.chatId)).toBeUndefined()
@@ -234,7 +234,7 @@ describe('D89 acpResume/start and direct chat send (C+)', () => {
     const { jobs, started } = makeJobsRegistry()
     const panel = makeService(pool, { panelChat: { jobs: () => jobs } })
 
-    // Opened via pool.start (tool dispatch path), NOT panel.start -> NOT in directChats.
+    // Opened via pool.start (tool dispatch path), NOT panel.start -> no direct flag.
     const dispatched = await pool.start(process.cwd(), undefined, { ownerSessionId: OWNER_A, label: 'Dispatched' })
     expect(panel.list().find(c => c.chatId === dispatched.chatId)?.direct).toBeUndefined()
 

@@ -155,7 +155,7 @@ export interface PooledChatInfo {
   readonly steer: SteerSupport
   /** Present only when the backend declared `session/delete` (D54); absent means the menu item stays hidden. */
   readonly remoteDelete?: 'supported'
-  /** Opened directly by the user from the right sidebar without main-model dispatch (D89); memory-only panel projection, never persisted to registry.json. */
+  /** Opened directly by the user from the right sidebar without main-model dispatch (D89); persisted in the registry entry since D93. */
   readonly direct?: true
 }
 
@@ -297,6 +297,12 @@ interface RegistryEntry {
   ownerSessionId?: string
   /** Missing only in version-1 records, which route to the default backend. */
   backend?: string
+  /**
+   * Optional (D93): the user opened this chat directly from the right sidebar (D89).
+   * Persisted so sidebar sends keep the no-owner-notification default across restarts
+   * and pool reloads; older registries omit it and mean a dispatched chat.
+   */
+  direct?: true
   command: string
   args: readonly string[]
   lastActive: number
@@ -316,6 +322,8 @@ export interface PoolStartOptions {
    * starts. Must look like `chat-<id>` and be unknown to the pool.
    */
   readonly chatId?: string
+  /** Record the chat as opened directly from the sidebar (D89/D93), in the same registry write that creates it. */
+  readonly direct?: true
 }
 
 /** One prompt currently running on a pooled chat; a volatile panel projection, not a turn-log record. */
@@ -649,8 +657,27 @@ export class AcpSessionPool {
         lastActive: e.lastActive,
         steer: this.steerSupportFor(e.chatId, backend),
         ...(this.remoteDeleteFor(e.chatId, backend) === undefined ? {} : { remoteDelete: 'supported' as const }),
+        ...(e.direct === true ? { direct: true as const } : {}),
       })
     })
+  }
+
+  /** Whether the user opened this chat directly from the sidebar (D89/D93); read from the registry, so it survives restarts. */
+  isDirect(chatId: string): boolean {
+    return this.registry.get(chatId)?.direct === true
+  }
+
+  /**
+   * Persist that the user opened this chat directly from the sidebar (D93), for chats
+   * created through a path that cannot pass {@link PoolStartOptions.direct} (a role
+   * provisioned by `startForRole`). Idempotent; throws for an unknown chat or a failed write.
+   */
+  markDirect(chatId: string): void {
+    this.assertLive()
+    const entry = this.registry.get(chatId)
+    if (entry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
+    if (entry.direct === true) return
+    this.registry.upsert({ ...entry, direct: true })
   }
 
   /** Memory-only session title projection (D58 Step 4): `session_info_update` title overrides first-turn `entry.title`; registry untouched. */
@@ -941,6 +968,7 @@ export class AcpSessionPool {
           ...(label === '' ? {} : { label }),
           ...(ownerSessionId === '' ? {} : { ownerSessionId }),
           backend,
+          ...(options.direct === true ? { direct: true as const } : {}),
           command: backendSpec.specBase.command,
           args: backendSpec.specBase.args,
           lastActive: now,
@@ -965,7 +993,7 @@ export class AcpSessionPool {
     }
     this.assertLive()
     const fallbackNotice = route.fallbackFrom === undefined ? undefined : this.fallbackNotice(route.fallbackFrom, backend)
-    return { chatId, remoteSessionId: conn.remoteSessionId, cwd, ...(label === '' ? {} : { label }), ...(ownerSessionId === '' ? {} : { ownerSessionId }), backend, backendDisplay: this.displayBackend(backend), backendCount: this.backends.size, active: true, lastActive: now, steer: this.steerSupportFor(chatId, backend), ...(fallbackNotice === undefined ? {} : { fallbackNotice }) }
+    return { chatId, remoteSessionId: conn.remoteSessionId, cwd, ...(label === '' ? {} : { label }), ...(ownerSessionId === '' ? {} : { ownerSessionId }), backend, backendDisplay: this.displayBackend(backend), backendCount: this.backends.size, active: true, lastActive: now, steer: this.steerSupportFor(chatId, backend), ...(options.direct === true ? { direct: true as const } : {}), ...(fallbackNotice === undefined ? {} : { fallbackNotice }) }
   }
 
   /**
@@ -1165,6 +1193,8 @@ export class AcpSessionPool {
     if (existing?.busy === true || this.starting.has(chatId)) {
       throw new Error(`acp-resume: chat ${chatId} already has a prompt in flight. ${BUSY_TURN_GUIDANCE} ${IN_FLIGHT_STEER_HINT}`)
     }
+    // D93: the same refusal send() makes; checked here so a caller that does not await send() cannot lose the message.
+    if (existing?.changing) throw new Error(`chat ${chatId} is changing session settings; try again when it finishes`)
     if (existing === undefined) this.assertSameAgent(entry)
   }
 

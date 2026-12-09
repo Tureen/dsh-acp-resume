@@ -1934,6 +1934,7 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 **实现要点**：
 - **宿主（`src/panel.ts`、`src/pool.ts`）**：
   - 新增 `@Remote start(sessionId?, options?: { backend?, role? })`：严守 D44 `requireSessionId`，校验参数（拒绝同时传 `backend` 和 `role`），读取 `workspaceDirFor(owner)`（独立直聊在无工作区时回落 `process.cwd()`，按角色启动缺工作区返回 `acp-resume/workspace-required`），调用 `pool.start` 或 `pool.startForRole`（传活会话 `permissionResolver`）。新建会话记入内存集合 `directChats`（不落盘 `registry.json`，守 D6；`purge` 时清理），并在 `list()` / `turns()` 投影内存可选字段 `direct?: true`；已派工角色经 `start({ role })` 重开时保持 D85 属性不转为直聊。失败统一经 `mapStartError` 映射为 D31 安全错误码（不回显原始错误）。
+  > **修订(2026-12-09,D93,1.7.1)**:「`directChats` 内存集合、不落盘」改为注册表条目可选字段 `direct: true`(内存集合在 DSH 重启或面板服务重建后丢失,直聊随即退回已派工语义);无工作区时回落 `os.homedir()`,不再用 `process.cwd()`(桌面版宿主进程目录是 `~/.dsh/profiles/desktop`)。详见 D93。
   - 扩展 `@Remote send(chatId, message, sessionId?, notifyOwner?)`：仍过 D44 `ownedChat` 与 D6 `assertSendable` 单飞守卫；`shouldNotify = notifyOwner ?? !this.directChats.has(id)`——**直聊默认 `false`** 直调 `pool.send`（不触碰 `jobs.start`，空白/冷主会话可聊；`permission: ask` 在活会话仍桥接 `permissionResolverFor(owner)`，冷会话 fail-closed；服务销毁时中止在途直聊控制器）；**D85 已派工会话默认 `true`** 行为零变化（同步修订 D85）。
 - **客户端（`src/client/DirectChatLauncher.tsx`、`index.ts`、`ChatsPanel.tsx`、`ChatDetail.tsx`、`MainMonitor.tsx`、`chats-source.ts`、`face.ts`、`snapshot-equal.ts`、`locales.ts`）**：
   - 注册 `DIRECT_CHAT_ID`（`dsh-acp-resume/direct`，`kind: 'acp-resume.direct'`，`multiple: true`）到 `sidebarRightTabs`、`sidebar.right.tab.guide.entry`（`DirectChatGuideEntry`）与兜底 `sidebar.right.pane.tab`（`DirectChatTabStarter`，兼容从 Guide「更多」菜单打开）。
@@ -1988,3 +1989,23 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 - `tests/mock-codex-server.ts` 的 permissions 分支改为按实抓的请求参数发送,并像 Codex 一样严格读回复(缺 `permissions` 记 `error failed to deserialize…` 且不授予,轮照常继续)。
 
 测试:`connection-codex.spec` 净增 3 例(allow 授予所请求的 / reject 授予空集;ask 下接受、拒绝、选未提供的 cancel、无桥四种;选项只有两项;只取对象值、畸形与轮外不授予、命令与文件回复仍是 `{ decision }`)。变异:permissions 回复改回 `{ decision }` → 两例红;accept 也授予空集 → 两例红。
+
+## D93 顶栏直聊(D89)审计:直聊标记落盘、无工作区回落家目录、改设置时拒发、引导卡不空转轮询、起始页签单次启动(2026-12-09,1.7.1)
+
+**审计方法**:kiro 未参与 D89,按"用户承诺是否在所有生命周期里成立"审实现侧(进程、数据、签名),按"界面不可见时是否仍在花宿主调用"审 CPU 侧;每个疑点先在源码或官方 rc.5 源码(`git show dsh-v0.2.2-rc.5:<path>`,checkout 本身仍在 pin)里找到机制,再用测试复现。UX 侧只审不改,建议清单交 agy(`/tmp/acp-ext-design/D93-UX-NOTES.md`)。
+
+**确认的缺陷与修复**:
+1. **直聊标记只在内存,重启后失效**(实现侧,高)。D89 把直聊记在面板服务的内存集合里。DSH 重启或任何触发池重建的非热更配置变更后集合清空,`send` 的缺省 `notifyOwner` 退回 `true`:冷/空白主会话里侧栏发消息报「主会话未运行」(复现:变异 `isDirect → false` 后 `acp-resume/owner-not-live`),活主会话里则挂 job 唤醒主模型,正好违背 D89 的承诺;「直聊」徽标与输入框提示也一并消失。修复:注册表条目加可选字段 `direct: true`(与 `label`/`title`/`ownerSessionId` 等既有可选字段同一演进方式;旧注册表不带即已派工语义,旧版本读到会经 `{...entry}` 原样保留)。后端直聊在创建会话的同一次原子写里带上(`PoolStartOptions.direct`),按角色直聊在 `startForRole` 后用 `pool.markDirect` 补写;`listChats` 投影 `direct`,`send` 读 `pool.isDirect`;`purge` 删条目即清除。面板的 `directChats` 集合删除。
+2. **无工作区时在宿主进程目录启动后端**(实现侧,低频、后果重)。`start` 在 `workspaceDirFor` 返回空(宿主查不到该会话)时用 `process.cwd()`;实测桌面版宿主进程 cwd 为 `~/.dsh/profiles/desktop`(`lsof -d cwd`),里面是 DSH 的 `cordis.patch.yml`、插件 `package.json`/`pnpm-lock.yaml`。带写权限的后端在这里执行安装或改文件会直接改到 DSH 配置。`src/index.ts` 的 `sessionWorkingDirectoryById` 头注本就写明「绝不回落 `process.cwd()`」。修复:回落 `os.homedir()`。
+3. **改会话设置期间的直聊发送被吞**(实现侧,低)。直聊路径不等待 `pool.send`;`assertSendable` 不查 `changing`,而 `pool.send` 在设置变更中会立即拒绝,拒绝被 `.catch` 吃掉,不写轮日志。结果是面板回 `{ direct: true }`、输入框清空、消息消失(复现:变异后 `promise resolved "{ direct: true }"`)。修复:`assertSendable` 与 `send` 同样拒绝 `changing`,面板据此回 `gateway/bad-request`,草稿保留。工具与 D85 路径因此在挂 job 前就拒绝,报错文本与原先 job 里的相同。
+4. **引导卡菜单关着也在轮询**(CPU 侧,中)。`DirectChatGuideEntry` 挂载即订阅 `ChatsSource.forSession`(每轮 `list`+`usage`+`teamState`(读工作区团队文件)+`presetStatus`)和 `BackendStatusSource`(`backends`),而 rc.5 dockkit 在侧栏折叠时仍渲染所选页签正文(`visited && (retained || (active && selected))`,不看 `expanded`)。引导页停在侧栏里(包括折叠时)就一直轮询:实测 10 分钟空闲 5 类方法各 23 次,共 115 次宿主调用;D89 之前引导页对本插件是零调用。官方 `TerminalGuide` 只在菜单打开时加载。修复:两个数据源只在菜单打开时订阅,关闭即退订(10 分钟 0 次)。主点击按默认后端启动,本不需要这两份数据。
+5. **起始页签正文重挂载会再起一个会话**(实现侧,中低)。`DirectChatTabStarter` 挂载即 `start`;rc.5 在会话切走时卸载正文(`active` 为假),切回再挂载就会再调一次 `start`,前一次的结果被丢弃,留下一个多余的进程和一条空直聊。`t` 变化(切语言)也会重跑。修复:按页签记录的生命期信号(`tab.signal`,rc.5 `TabDomain` 每条记录一个、记录消失才 abort)在模块级 `WeakMap` 里记住进行中的启动,重挂载复用;成功由挂载着的正文打开后删除,失败即删除(重试或下次挂载重新启动);effect 只依赖 `attempt` 与记录。
+
+**核查后不是缺陷**:
+- **引导页会不会出两张卡**:`sidebar.right.tab.guide.entry` 是 keyed 插槽,`GuideBody` 每个 guide 条目按 `entryKey: providerId` 渲染一格;本插件的 `dsh-acp-resume/direct` 只声明一个 guide 条目,故只有一张卡。兜底 `sidebar.right.pane.tab` 只在打开该页签时渲染,不在引导页出现;宿主没有 guide.entry 插槽时显示官方默认卡,同样一张。
+- **旧客户端 3 参 `send` 会不会错位**:Gateway 按参数线名取值(`descriptor.parameters.map(p => args[p.wire])`),客户端发具名对象;`callPanel` 在 `notifyOwner` 未定义时不带该键。旧客户端 3 参得到缺省值;新客户端连旧宿主时报 `unexpected "notifyOwner"`,已映射为「需重启」。
+- **连点会起几个进程**:三个入口都在点击处用同步 ref 加禁用按钮挡住重复,连点只起一个(新增双击用例);不同入口各点一次是两个独立意图,宿主不做去重。
+- **列表/监控/释放/删除**:列表与监控台按 `ownerSessionId` 正常归属并显示徽标;角色直聊进团队区;空闲释放只关进程、标记保留;`purge` 删条目即删标记。
+- **顶栏 `+` 的订阅**:按钮只吃 `ChatsPanel` 已有订阅传下来的 props,不新增订阅。
+
+**验证**:新增 `tests/d93-direct-chat-audit-host.spec.ts`(3 例)与 `tests/d93-direct-chat-audit-client.spec.tsx`(3 例,真实 `ChatsSource`/`BackendStatusSource` + 计数 RPC + 假时钟);`d89-direct-chat-host.spec.ts` 中「`direct` 不写注册表」的断言按本条改为写入。变异逐一必红并还原:创建写入去掉 `direct`、`markDirect` 不写、`isDirect` 恒假(复现 owner-not-live)、回落改回 `process.cwd()`、`assertSendable` 去掉 `changing`、引导卡改回常驻订阅(115 次调用)、起始页签去掉复用(`start` 2 次)。回归各跑一次:除两个新文件外的全量 50 个文件 1121 例全绿,新文件 6 例全绿,合计 52 个文件 1127 例。

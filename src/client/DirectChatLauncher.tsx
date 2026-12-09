@@ -11,6 +11,11 @@
  * 3. `DirectChatTabStarter` — fallback body for `sidebar.right.pane.tab` if
  *    opened via Guide's More menu or `openTab('acp-resume.direct')`.
  *
+ * D93: the guide card reads chats and backend readiness only while its menu is
+ * open (a closed card polls nothing, as the official `TerminalGuide` loads only
+ * on open), and a starter tab starts at most one chat per tab record even when
+ * its body unmounts and remounts mid-start.
+ *
  * @module dsh-acp-resume/client/DirectChatLauncher
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
@@ -379,9 +384,12 @@ export function DirectChatGuideEntry({
 }: DirectChatGuideEntryProps): ReactNode {
   const { tab } = useTabInfo()
   const featureView = useSyncExternalStore(features.subscribe, features.getSnapshot)
-  const chatsSnapshot = useSyncExternalStore((chats ?? NO_CHATS).subscribe, (chats ?? NO_CHATS).getSnapshot)
-  const backendView = useSyncExternalStore((backendStatus ?? NO_BACKENDS).subscribe, (backendStatus ?? NO_BACKENDS).getSnapshot)
   const [open, setOpen] = useState(false)
+  // D93: both sources poll while subscribed, and the guide body stays mounted with the sidebar collapsed; read them only for the open menu.
+  const chatsStore = open && chats !== undefined ? chats : NO_CHATS
+  const backendStore = open && backendStatus !== undefined ? backendStatus : NO_BACKENDS
+  const chatsSnapshot = useSyncExternalStore(chatsStore.subscribe, chatsStore.getSnapshot)
+  const backendView = useSyncExternalStore(backendStore.subscribe, backendStore.getSnapshot)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   const startingRef = useRef(false)
@@ -482,6 +490,14 @@ export type DirectChatTabStarterProps = DirectChatGuideInjected & {
 }
 
 /**
+ * Starts by tab record (D93). The key is the tab's record-lifetime signal, stable
+ * across body remounts (session switch) and released with the record. A success
+ * stays until a mounted body opens it; a failure is dropped so Retry or the next
+ * mount starts again.
+ */
+const starterStarts = new WeakMap<AbortSignal, Promise<StartChatResult>>()
+
+/**
  * Fallback tab body when `acp-resume.direct` is opened via Guide's More menu or
  * `openTab`: starts a default direct chat on mount and replaces itself with the
  * opened detail resource tab.
@@ -490,20 +506,32 @@ export function DirectChatTabStarter({ startChat, useTabInfo, t }: DirectChatTab
   const { tab } = useTabInfo()
   const [error, setError] = useState<string | undefined>(undefined)
   const [attempt, setAttempt] = useState(0)
+  const latest = useRef({ startChat, t, actions: tab.actions })
+  latest.current = { startChat, t, actions: tab.actions }
+  const record = tab.signal
 
   useEffect(() => {
     let cancelled = false
     setError(undefined)
-    startChat().then(
+    let pending = record === undefined ? undefined : starterStarts.get(record)
+    if (pending === undefined) {
+      pending = latest.current.startChat()
+      if (record !== undefined) starterStarts.set(record, pending)
+    }
+    const mine = pending
+    mine.then(
       (res) => {
-        if (!cancelled) tab.actions.openResource(chatAddress(res.chatId), { replaceTab: true })
+        if (cancelled) return
+        if (record !== undefined && starterStarts.get(record) === mine) starterStarts.delete(record)
+        latest.current.actions.openResource(chatAddress(res.chatId), { replaceTab: true })
       },
       (err: unknown) => {
-        if (!cancelled) setError(panelStartActionError(err, t))
+        if (record !== undefined && starterStarts.get(record) === mine) starterStarts.delete(record)
+        if (!cancelled) setError(panelStartActionError(err, latest.current.t))
       },
     )
     return () => { cancelled = true }
-  }, [attempt, startChat, t, tab.actions])
+  }, [attempt, record])
 
   return (
     <section style={styles.starterRoot} data-direct-chat-starter="">

@@ -16,6 +16,7 @@
  * @module dsh-acp-resume/panel
  */
 
+import { homedir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { BackendStatusService, BackendStatusSnapshot } from './backend-status.js'
@@ -262,8 +263,6 @@ export class AcpResumeInfoService extends TypertRemoteService {
 
 /** Panel Remote surface over one session pool. */
 export class AcpResumePanelService extends TypertRemoteService {
-  /** Memory-only registry of chats opened directly from the right sidebar (D89; never persisted to registry.json). */
-  private readonly directChats = new Set<string>()
   /** Abort controllers for in-flight direct turns so service teardown cancels cleanly. */
   private readonly directControllers = new Set<AbortController>()
 
@@ -294,13 +293,12 @@ export class AcpResumePanelService extends TypertRemoteService {
     ctx.effect(() => () => {
       for (const controller of this.directControllers) controller.abort(new Error('acp-resume: panel service disposed'))
       this.directControllers.clear()
-      this.directChats.clear()
     }, 'dsh-acp-resume.panel-direct-turns')
   }
 
+  /** The panel row; `direct` comes from the registry through the pool (D93). */
   private projectChat(chat: PooledChatInfo): PooledChatInfo {
-    const trimmed = shownTitle(chat)
-    return this.directChats.has(trimmed.chatId) ? { ...trimmed, direct: true } : trimmed
+    return shownTitle(chat)
   }
 
   /** Read the current readiness snapshot without starting discovery or any process. */
@@ -358,8 +356,10 @@ export class AcpResumePanelService extends TypertRemoteService {
   /**
    * Open a new direct ACP chat from the right sidebar without going through the main model (D89).
    * Enforces D44 `requireSessionId`, resolves the owning session's workspace directory, starts either
-   * a standalone backend chat or an unbound team role, and marks new chats as direct in memory so
-   * subsequent sidebar sends default to `notifyOwner: false` (no main-session background job).
+   * a standalone backend chat or an unbound team role, and records new chats as direct in the
+   * registry (D93) so sidebar sends default to `notifyOwner: false` (no main-session background
+   * job) across restarts. Without a known workspace the chat opens in the user's home directory,
+   * never the host process directory (the DSH profile directory in the desktop app).
    */
   @Remote
   async start(sessionId?: string, options?: PanelStartOptions): Promise<PanelStartResult> {
@@ -393,7 +393,7 @@ export class AcpResumePanelService extends TypertRemoteService {
         const alreadyBound = route.chatId !== undefined
         const permissionResolver = this.panelChat?.permissionResolverFor?.(owner)
         const chat = await this.pool.startForRole(role, { ownerSessionId: owner, workspaceDir: dir }, undefined, permissionResolver)
-        if (!alreadyBound) this.directChats.add(chat.chatId)
+        if (!alreadyBound) this.pool.markDirect(chat.chatId)
         return {
           chatId: chat.chatId,
           backend: chat.backend,
@@ -402,12 +402,13 @@ export class AcpResumePanelService extends TypertRemoteService {
           ...(chat.fallbackNotice === undefined ? {} : { fallbackNotice: chat.fallbackNotice }),
         }
       }
-      const cwd = dir ?? process.cwd()
+      // D93: the host process directory is the DSH profile directory in the desktop app; never start an agent there.
+      const cwd = dir ?? homedir()
       const chat = await this.pool.start(cwd, undefined, {
         ownerSessionId: owner,
         ...(backend === undefined ? {} : { backend }),
+        direct: true,
       })
-      this.directChats.add(chat.chatId)
       return {
         chatId: chat.chatId,
         backend: chat.backend,
@@ -541,9 +542,7 @@ export class AcpResumePanelService extends TypertRemoteService {
   @Remote
   async purge(chatId: string, sessionId?: string, remote?: boolean): Promise<{ readonly remote?: 'deleted' | 'already-gone' }> {
     const id = this.ownedChat(chatId, sessionId)
-    const res = await this.pool.remove(id, remote === true ? { remote: true } : {})
-    this.directChats.delete(id)
-    return res
+    return await this.pool.remove(id, remote === true ? { remote: true } : {})
   }
 
   /**
@@ -642,7 +641,7 @@ export class AcpResumePanelService extends TypertRemoteService {
     if (notifyOwner !== undefined && typeof notifyOwner !== 'boolean') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: notifyOwner must be a boolean', {})
     }
-    const shouldNotify = notifyOwner ?? !this.directChats.has(id)
+    const shouldNotify = notifyOwner ?? !this.pool.isDirect(id)
     if (shouldNotify) {
       const jobs = this.panelChat?.jobs?.()
       if (jobs === undefined) {
