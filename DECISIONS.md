@@ -2092,3 +2092,26 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
    - 左列顶栏新增「新建 ACP 对话」下拉入口（`WorkbenchDirectChatButton`，复用 `DirectChatLauncher` 后端菜单，仅展开时订阅 `backendStatus` 零空转，不列依赖 owner 的团队角色）；无主独立直聊归入顶部置顶「直聊」组（`kind: 'workbench'`，默认展开）；D81 按主会话分组、运行置顶、底部折叠「已释放 (N)」、历史无主「未归属」末尾组及「插件设置 ↗」全部保留。
    - 选中独立工作台直聊时，右栏复用 `ChatDetailBody`（显式 `allowStandaloneDirect` 且组件内复查 `direct === true && !ownerSessionId`）提供完整输入框、流式输出（离开 `main` 立即中止，D46）、插话、模型/强度设置与释放/删除；发送静默直发、`permission: ask` 无活主会话 Agent 自动 fail-closed。
    - 保持 `src/run.ts` 不动、D6 不动、D88 客户端样式 lint 与 D62 稳定引用。
+
+## D97 ACP 工作台更靠前的入口:「新会话」旁的按钮与切换快捷键(2026-12-10,1.8.3)
+
+**背景**:用户装 1.8.2 后说「还是没在顶层看到 ACP 入口」。工作台入口在左侧栏面板列表(`sidebar.panellist` 的 `acp-monitor`,D65-A/D96)。只读调研(读 `dsh-v0.2.2-rc.5` 源码)结论:面板条目注册项只有 `id`/`order`/`label`,没有快捷键字段;主区选中状态是临时的(`ui-layout` `stores.ts` 初值 `null`,不落盘),重启必回会话页;插件可以用 `ctx.layout.selectPanel(id | null)` 切主区;「新会话」那一行有 hoc 槽 `sidebar.session.action`,行 CSS 是横排、间距 6px,侧栏收成窄条时改为竖排,本来就是给并排控件留的;官方 `deepseek-chat-import` 的「导入会话」按钮就是这个槽的占用者。lead 定做两项:按钮 + 快捷键;不做 `conversation.header.leading`(与按钮重复,且只能有一个占用者)。
+
+**做法**(`src/client/AcpWorkbenchEntry.tsx`,由 `src/client/index.ts` 注册):
+1. **「新会话」旁的「ACP」按钮**:占 `sidebar.session.action`,层 id `dsh-acp-resume/workbench`,先原样返回壳的「新会话」内容,再加一个按钮。宽栏是图标 + 「ACP」,窄条只有图标;点了 `selectPanel('acp-monitor')`,已在工作台时不重复切。尺寸与配色照官方占用者 `.trigger`(宽栏 38px 高、`border-l3` + `button-elevated-fill`,窄条 36px 透明),样式经一个引用计数的 `<style>` 注入。图标沿用 `DirectChatGlyph` 的笔画(24 网格、1.6 线宽、圆角端点):对话气泡里一个命令行提示符。左侧栏原有的「ACP」面板条目不动。
+2. **切换快捷键** `acpResume.workbench.toggle`:在工作台时回会话页,否则切到工作台;有别的弹窗(设置等)时让出按键,和官方 `sidebar.left.toggle` 同一规则。默认键:macOS 桌面 **⌘⌥A**,Windows 桌面 Ctrl+Alt+A;Linux 桌面和网页版不给默认键,用户可在快捷键设置里自己绑。
+3. **加载条件**:按钮只在注入了 `layout` 的作用域里注册;快捷键要 `layout` + `shortcuts` + `uiWorkspace` 都在。旧宿主缺这些服务时两者都不出现,也不报错。注册被拒时只 `console.warn` 一条,插件其余部分照常。
+
+**偏离任务书的三处(真机才暴露,改法如下)**:
+- **默认键不是 ⌘⇧A**:rc.5 `ui-workspace` 把 ⌘⇧A(桌面三平台)给了 `session.archive`(归档会话)。我在 D97 调研里列的已占用键漏了它。rc.5 快捷键注册表对重叠默认键的处理是**后注册的抛错**,而抛错会让那个插件整个加载失败:隔离的 DSH web 实测中,我们先注册了 ⌘⇧A,结果是官方 `ui-workspace` 加载失败、整个界面停在「Failed to load plugins」。改用 ⌘⌥A,这正是壳自己给视图类命令用的一族(⌘⌥B 右侧栏、⌘⌥O 在本地打开)。
+- **快捷键等 `uiWorkspace` 出现后才注册**:即使今天不撞,将来 DSH 新增同名默认键时,也要保证抛错的是我们、不是 DSH。实测把默认键故意改回 ⌘⇧A 后,DSH 正常启动,我们这边只多一条 `Conflicting shortcut defaults: acpResume.workbench.toggle and session.archive (desktop:macos)` 警告。
+- **Linux 不给默认键**:rc.5 `bindingIssue` 在 Linux 桌面保留所有不带 Shift 的 Ctrl+A 组合,注册表遇到任一保留默认键就拒绝整条命令。最初带 Linux 默认键时实测得到 `Reserved shortcut default`,命令根本没注册。
+- 另:hoc 槽的注册**必须带 `id`**,不带不报错,只是这一层永远不渲染(真机第一轮按钮没出现，就是这个原因)。
+
+**已知限制**:网页版里 ⌥⌘A 是 `session.archive` 的网页默认键;我们在网页版不给默认键，所以不冲突，但两端同一组合含义不同。Windows 上 Ctrl+Alt+A 常被微信/QQ 截图占成全局热键，被占时按键到不了 DSH,用户可改绑。macOS 桌面的毛玻璃底色没在真机核对(截图用的是网页版)。
+
+**验证**:
+- 新增 `tests/d97-acp-entry.spec.tsx` 9 例:真实 Cordis `Context` 挂载 `src/client/index.ts`,并监听 `internal/status` 抓 Cordis 静默吞掉的失败 fiber。覆盖注册项与层 id、快捷键双向切换和让出弹窗、注册冲突时只警告一次且插件照常加载、缺 `layout` 时两者都不注册、缺 `uiWorkspace` 时快捷键等待、默认键过 rc.5 保留规则且不与 rc.5 桌面默认键重叠、主区键不存在时只警告、宽栏和窄条渲染。
+- 六组变异逐一必红并还原：去掉 try/catch(fiber 以 `Conflicting shortcut defaults` 失败)、不要求 `layout`(fiber 以 `cannot get property "layout" without inject` 失败)、快捷键不等 `uiWorkspace`、层不带 id、默认键改回 ⌘⇧A、加回 Linux 默认键。
+- 隔离的真实 DSH web(rc.5 安装包里的 `dsh --profile web`,临时 `DSH_HOME`,插件包取自桌面 profile 副本，换成本分支构建，关掉后端探测):启动正常;宽栏「新会话」右侧出现「ACP」,窄条在「新会话」图标下;点按钮工作台打开，原面板条目同时高亮;快捷键速查里出现「打开或关闭 ACP 工作台」(网页版显示暂无快捷键);临时绑成 ⌥⇧⌘A 后连按两次，依次切到工作台、切回会话页。截图在 `/tmp/acp-ext-design/d97/`(`d97-wide.png`、`d97-rail.png`)。没有动用户的桌面 profile,桌面版按键未实测。
+- 全量回归一次 55 个文件 1149 例全绿。
