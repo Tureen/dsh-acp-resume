@@ -1004,6 +1004,29 @@ const ToolBody = memo(function ToolBody({ block, command, cwd, showRawOutput, in
  * cwd/home path shortening, silent completed state (no green tag), error tint
  * on failures. Full command stays in `title` hover and expanded `TerminalBlock`.
  */
+/**
+ * Resolve the collapsed row title for one tool call (D101-E):
+ * - `invoke_subagent` with a non-empty `rawInput.Role` displays `派发子 agent · <Role>` so
+ *   `<1s` async dispatch calls are not misread as completed work.
+ * - Execute tools fall back to the localized Command label when the raw title just echoes the command.
+ */
+export function formatToolRowTitle(block: ViewTool, command: string, t: PanelTranslate): string {
+  const lowerName = (block.name ?? '').trim().toLowerCase()
+  const lowerTitle = (block.title ?? '').trim().toLowerCase()
+  if (lowerName === 'invoke_subagent' || lowerTitle === 'run invoke_subagent' || lowerTitle === 'invoke_subagent') {
+    const roleVal = rawField(block.rawInput, 'Role') ?? rawField(block.rawInput, 'role')
+    if (typeof roleVal === 'string' && roleVal.trim() !== '') {
+      return t('turnSubagentDispatch', { role: roleVal.trim() })
+    }
+  }
+  if (command !== '') {
+    return block.title !== undefined && block.title !== command && !block.title.includes(command)
+      ? block.title
+      : t('turnCommandLabel')
+  }
+  return block.title ?? block.name ?? block.toolCallId.slice(0, 8)
+}
+
 const ToolCard = memo(function ToolCard({ block, live, active, cwd, defaultOpen = false, onToggleOpen, t }: {
   readonly block: ViewTool
   readonly live: boolean
@@ -1038,9 +1061,7 @@ const ToolCard = memo(function ToolCard({ block, live, active, cwd, defaultOpen 
   const duration = block.endedAt !== undefined && Number.isFinite(block.startedAt) ? formatSettledDuration(t, block.endedAt - block.startedAt) : undefined
   const commandLine = useCommandText ? command.replace(/[\r\n]+/g, ' ').trim() : ''
   const commandDisplay = useCommandText ? shortenDisplayPath(commandLine, cwd) : ''
-  const rawTitle = useCommandText
-    ? (block.title !== undefined && block.title !== command && !block.title.includes(command) ? block.title : t('turnCommandLabel'))
-    : (block.title ?? block.name ?? block.toolCallId.slice(0, 8))
+  const rawTitle = formatToolRowTitle(block, useCommandText ? command : '', t)
   const rowTitle = shortenDisplayPath(rawTitle, cwd)
   // `DisclosureRow` compares its props shallowly: hand it the same nodes while their inputs are unchanged.
   const icon = useMemo(() => toolIcon(block.toolKind), [block.toolKind])

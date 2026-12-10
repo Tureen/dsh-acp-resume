@@ -1,0 +1,561 @@
+/**
+ * Unified continuous conversation flow primitives shared by both 1:1 `ChatDetail`
+ * and multi-bot `GroupRoomView` (D101-D + D101-D Supplement 3):
+ * - Mirrors DSH `dsh-client-ui-chat` (`ChatView.tsx`, `use-chat-scroll.ts`,
+ *   `use-chat-reading.ts`, `MessageItem.tsx`, `TurnProcessNodeView.tsx`) using
+ *   only public `@deepseek-ai/dsh-client-ui-primitives` and DSH `--dsw-*` tokens.
+ * - Eliminates legacy "EarlierHistory / FocalTurn" splitting in favor of one
+ *   chronological scroll stream centered at 736px (`--dsh-chat-content-width`),
+ *   initial bottom landing, 24px tail-follow threshold, scroll-up unfollow with
+ *   floating Jump-to-latest button, and inline single-line turn process disclosure.
+ *
+ * @module dsh-acp-resume/client/conversation-flow
+ */
+
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import type { PanelTranslate } from './locales.ts'
+import {
+  Button,
+  CARD_BORDER,
+  CARD_SURFACE,
+  FONT_SIZE_BODY,
+  FONT_SIZE_MICRO,
+  FONT_SIZE_SMALL,
+  GHOST_LINK_STYLE,
+  IconChevronDownOutlineRegular,
+  IconChevronRightOutlineRegular,
+  StateDot,
+  type StateDotState,
+} from './panel-chrome.tsx'
+
+/** Matches DSH `use-chat-reading.ts` `FOLLOW_THRESHOLD = 24`. */
+export const FOLLOW_THRESHOLD_PX = 24
+
+/** Matches DSH `ConversationRoot` / Orca `46rem` centered reading column width. */
+export const READING_COLUMN_STYLE: CSSProperties = {
+  maxWidth: 'var(--dsh-chat-content-width, 736px)',
+  width: '100%',
+  marginInline: 'auto',
+  minWidth: 0,
+  boxSizing: 'border-box',
+}
+
+/** Shared body typography matching `DetailMarkdown variant="body"` 100% verbatim (D101-D). */
+export const CONVERSATION_BODY_TYPOGRAPHY: CSSProperties = {
+  fontFamily: 'var(--dsw-font-family)',
+  fontSize: FONT_SIZE_BODY,
+  fontWeight: 400,
+  lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))',
+  color: 'var(--dsw-alias-label-primary)',
+}
+
+const LONG_PROMPT_COLLAPSE_CHARS = 420
+const LONG_PROMPT_COLLAPSE_LINES = 6
+const CHEVRON_DOWN_16 = <IconChevronDownOutlineRegular size={16} />
+const CHEVRON_RIGHT_12 = <IconChevronRightOutlineRegular size={12} />
+
+const styles = {
+  userRowOuter: {
+    ...READING_COLUMN_STYLE,
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'flex-end',
+    gap: 4,
+  },
+  userBubble: {
+    maxWidth: 'min(720px, 82%)',
+    minWidth: 0,
+    padding: '10px 14px',
+    borderRadius: 'var(--dsw-radius-md, 12px)',
+    background: CARD_SURFACE,
+    border: CARD_BORDER,
+    boxSizing: 'border-box',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 6,
+  },
+  userText: {
+    margin: 0,
+    ...CONVERSATION_BODY_TYPOGRAPHY,
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+  },
+  userFoldAction: {
+    alignSelf: 'flex-start',
+    height: 22,
+    padding: '0 4px',
+    fontSize: FONT_SIZE_MICRO,
+  },
+  userFoot: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    flexWrap: 'wrap',
+    gap: 6,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-tertiary)',
+    minHeight: 16,
+  },
+  turnHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 24,
+    minWidth: 0,
+    flexWrap: 'nowrap',
+  },
+  turnHeaderLead: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
+    flex: '1 1 auto',
+    minWidth: 0,
+  },
+  turnHeaderTrail: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    flex: 'none',
+    minWidth: 0,
+  },
+  processToggleBtn: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    height: 24,
+    padding: '0 6px',
+    border: 'none',
+    borderRadius: 'var(--dsw-radius-sm, 6px)',
+    background: 'transparent',
+    color: 'var(--dsw-alias-label-tertiary)',
+    font: 'inherit',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '18px',
+    whiteSpace: 'nowrap',
+    cursor: 'pointer',
+    flex: 'none',
+  },
+  processChevron: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    transition: 'transform 120ms ease',
+    flex: 'none',
+  },
+  processChevronOpen: {
+    transform: 'rotate(90deg)',
+  },
+  toBottomSlot: {
+    position: 'absolute',
+    right: 0,
+    bottom: 16,
+    left: 0,
+    zIndex: 8,
+    height: 0,
+    display: 'flex',
+    justifyContent: 'flex-end',
+    paddingRight: 'max(16px, calc((100% - var(--dsh-chat-content-width, 736px)) / 2))',
+    pointerEvents: 'none',
+  },
+  toBottomBtn: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: 34,
+    height: 34,
+    marginTop: -34,
+    padding: 0,
+    border: '0.5px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l2))',
+    borderRadius: 100,
+    color: 'var(--dsw-alias-label-primary)',
+    background: 'var(--dsw-alias-button-floating-fill, var(--dsw-alias-bg-layer-1))',
+    boxShadow: 'var(--dsw-elevation-panel)',
+    cursor: 'pointer',
+    pointerEvents: 'auto',
+  },
+  olderBar: {
+    ...READING_COLUMN_STYLE,
+    display: 'flex',
+    justifyContent: 'center',
+    paddingBottom: 4,
+  },
+  olderBtn: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    lineHeight: '18px',
+    whiteSpace: 'nowrap',
+    border: 'none',
+    borderRadius: 'var(--dsw-radius-sm, 6px)',
+    padding: '4px 12px',
+    font: 'inherit',
+    fontSize: FONT_SIZE_SMALL,
+    color: 'var(--dsw-alias-label-secondary)',
+    background: 'var(--dsw-alias-interactive-bg-hover-solid, var(--dsw-alias-interactive-bg-hover))',
+    cursor: 'pointer',
+  },
+} satisfies Record<string, CSSProperties>
+
+export interface ContinuousChatScrollOptions {
+  /** Identity of the active conversation (`chatId` or `groupId`); changing resets scroll state. */
+  readonly resetKey: string
+  /** True once initial entries are loaded so initial bottom landing can fire. */
+  readonly ready: boolean
+  /** Opaque value that changes whenever new tail content / streaming frames arrive. */
+  readonly tailSignal: unknown
+  /** Number of items currently rendered; used to detect top-prepend pagination and preserve anchor. */
+  readonly itemCount?: number
+}
+
+export interface ContinuousChatScrollState {
+  readonly scrollRef: RefObject<HTMLDivElement | null>
+  readonly followingTail: boolean
+  readonly onScroll: () => void
+  readonly scrollToBottom: () => void
+  /** Call right before triggering a top "Load earlier" prepend so scrollTop stays anchored. */
+  readonly markPrepending: () => void
+}
+
+/**
+ * Continuous chat scroll controller aligned with DSH `use-chat-scroll.ts` & `use-chat-reading.ts`:
+ * - Lands at the bottom on initial open.
+ * - Auto-follows bottom on new content / streaming frames ONLY while `followingTail === true`.
+ * - User scrolling up beyond `FOLLOW_THRESHOLD_PX` (24px) immediately stops auto-following.
+ * - Preserves viewport anchor when older pages are prepended at the top.
+ */
+export function useContinuousChatScroll({
+  resetKey,
+  ready,
+  tailSignal,
+  itemCount = 0,
+}: ContinuousChatScrollOptions): ContinuousChatScrollState {
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const [followingTail, setFollowingTail] = useState(true)
+  const followingRef = useRef(true)
+  const initializedKeyRef = useRef<string | undefined>(undefined)
+  const prependTargetTopRef = useRef<number | undefined>(undefined)
+  const prependAnchorRef = useRef<{ readonly scrollHeight: number; readonly scrollTop: number; readonly prevCount: number } | undefined>(undefined)
+
+  const jumpNow = useCallback((el: HTMLDivElement) => {
+    prependTargetTopRef.current = undefined
+    el.scrollTop = el.scrollHeight
+  }, [])
+
+  // Reset state whenever switching chats/groups.
+  useLayoutEffect(() => {
+    if (initializedKeyRef.current !== resetKey) {
+      followingRef.current = true
+      setFollowingTail(true)
+      prependAnchorRef.current = undefined
+      prependTargetTopRef.current = undefined
+    }
+  }, [resetKey])
+
+  // Compensate scrollTop when a top-prepend completes so the reader's current line never jumps.
+  useLayoutEffect(() => {
+    const anchor = prependAnchorRef.current
+    const el = scrollRef.current
+    if (anchor === undefined || el === null || itemCount <= anchor.prevCount) return
+    prependAnchorRef.current = undefined
+    const delta = el.scrollHeight - anchor.scrollHeight
+    if (delta > 0) {
+      const target = anchor.scrollTop + delta
+      prependTargetTopRef.current = target
+      el.scrollTop = target
+    }
+  }, [itemCount])
+
+  // Initial open landing: jump immediately to the latest turn at bottom.
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (!ready || el === null) return
+    if (initializedKeyRef.current !== resetKey) {
+      initializedKeyRef.current = resetKey
+      followingRef.current = true
+      setFollowingTail(true)
+      jumpNow(el)
+    }
+  }, [jumpNow, ready, resetKey])
+
+  // Follow tail on streaming / new turn growth ONLY while `followingTail === true`.
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (el === null || !ready || initializedKeyRef.current !== resetKey) return
+    if (!followingRef.current) return
+    jumpNow(el)
+  }, [jumpNow, ready, resetKey, tailSignal])
+
+  // Also keep scroll bottom synced on ResizeObserver growth inside the column when following tail.
+  useEffect(() => {
+    const el = scrollRef.current
+    if (el === null || typeof ResizeObserver === 'undefined') return
+    const firstChild = el.firstElementChild
+    if (firstChild === null) return
+    const observer = new ResizeObserver(() => {
+      if (followingRef.current && prependAnchorRef.current === undefined) {
+        jumpNow(el)
+      }
+    })
+    observer.observe(firstChild)
+    return () => { observer.disconnect() }
+  }, [jumpNow, resetKey])
+
+  const onScroll = useCallback(() => {
+    const el = scrollRef.current
+    if (el === null) return
+    if (prependTargetTopRef.current !== undefined) {
+      const expected = prependTargetTopRef.current
+      prependTargetTopRef.current = undefined
+      if (Math.abs(el.scrollTop - expected) < 2) return
+    }
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+    const nearBottom = distance <= FOLLOW_THRESHOLD_PX
+    if (nearBottom !== followingRef.current) {
+      followingRef.current = nearBottom
+      setFollowingTail(nearBottom)
+    }
+  }, [])
+
+  const scrollToBottom = useCallback(() => {
+    followingRef.current = true
+    setFollowingTail(true)
+    const el = scrollRef.current
+    if (el !== null) jumpNow(el)
+  }, [jumpNow])
+
+  const markPrepending = useCallback(() => {
+    const el = scrollRef.current
+    if (el === null) return
+    prependAnchorRef.current = {
+      scrollHeight: el.scrollHeight,
+      scrollTop: el.scrollTop,
+      prevCount: itemCount,
+    }
+  }, [itemCount])
+
+  return { scrollRef, followingTail, onScroll, scrollToBottom, markPrepending }
+}
+
+/** Floating 34×34 circular "Jump to latest" control matching DSH `ChatView.tsx:301-312`. */
+export const JumpToBottomButton = memo(function JumpToBottomButton({
+  visible,
+  onClick,
+  t,
+}: {
+  readonly visible: boolean
+  readonly onClick: () => void
+  readonly t: PanelTranslate
+}): ReactNode {
+  if (!visible) return null
+  return (
+    <div style={styles.toBottomSlot} data-jump-to-bottom-slot="">
+      <button
+        type="button"
+        style={styles.toBottomBtn}
+        aria-label={t('roomToBottom')}
+        title={t('roomToBottom')}
+        data-jump-to-bottom=""
+        onClick={onClick}
+      >
+        {CHEVRON_DOWN_16}
+      </button>
+    </div>
+  )
+})
+
+/** Top pagination button matching DSH `ChatView.tsx` `.older` control (not a collapsible history drawer). */
+export const LoadOlderBar = memo(function LoadOlderBar({
+  label,
+  disabled = false,
+  onClick,
+}: {
+  readonly label: string
+  readonly disabled?: boolean
+  readonly onClick: () => void
+}): ReactNode {
+  return (
+    <div style={styles.olderBar} data-chat-load-older="">
+      <button type="button" style={styles.olderBtn} disabled={disabled} onClick={onClick}>
+        {label}
+      </button>
+    </div>
+  )
+})
+
+function isLongPrompt(text: string): boolean {
+  if (text.length > LONG_PROMPT_COLLAPSE_CHARS) return true
+  let lines = 1
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      lines += 1
+      if (lines > LONG_PROMPT_COLLAPSE_LINES) return true
+    }
+  }
+  return false
+}
+
+function previewPromptText(text: string): string {
+  const lines = text.split('\n')
+  const slice = lines.slice(0, LONG_PROMPT_COLLAPSE_LINES).join('\n')
+  const chars = Array.from(slice)
+  if (chars.length > LONG_PROMPT_COLLAPSE_CHARS) {
+    return `${chars.slice(0, LONG_PROMPT_COLLAPSE_CHARS).join('').trimEnd()}…`
+  }
+  return lines.length > LONG_PROMPT_COLLAPSE_LINES ? `${slice.trimEnd()}…` : slice
+}
+
+/**
+ * Unified right-aligned user message row shared by `GroupRoomView` and `ChatDetail` (D101-D):
+ * - Zero "你 / You" author top row.
+ * - Neutral DSH surface (`--dsw-alias-card-fill` + `0.5px border-l2` + `--dsw-radius-md`).
+ * - Body typography 100% identical to Bot reply (`--dsw-font-family`, 14px, 400, 24px line-height).
+ * - Timestamp & optional tags live below & outside the bubble, right-aligned (hover-revealed when untagged).
+ */
+export const ConversationUserRow = memo(function ConversationUserRow({
+  children,
+  rawText,
+  collapsibleLongText = false,
+  truncatedOnDisk = false,
+  onRequestFull,
+  footer,
+  alwaysShowFooter = false,
+  dataAttributes,
+  t,
+}: {
+  readonly children?: ReactNode
+  /** Plain text for long-prompt auto-folding (used by 1:1 `ChatDetail` when `children` is omitted). */
+  readonly rawText?: string
+  readonly collapsibleLongText?: boolean
+  readonly truncatedOnDisk?: boolean
+  readonly onRequestFull?: () => void
+  readonly footer?: ReactNode
+  readonly alwaysShowFooter?: boolean
+  readonly dataAttributes?: Readonly<Record<string, string | undefined>>
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [expanded, setExpanded] = useState(false)
+  const long = collapsibleLongText && rawText !== undefined && (truncatedOnDisk || isLongPrompt(rawText))
+  const displayText = rawText === undefined
+    ? undefined
+    : long && !expanded
+      ? previewPromptText(rawText)
+      : rawText
+
+  const handleToggle = useCallback(() => {
+    setExpanded(prev => {
+      const next = !prev
+      if (next && truncatedOnDisk) onRequestFull?.()
+      return next
+    })
+  }, [onRequestFull, truncatedOnDisk])
+
+  return (
+    <div
+      className="acp-room-post"
+      style={styles.userRowOuter}
+      data-conversation-user-row=""
+      data-room-reading-col=""
+      {...dataAttributes}
+    >
+      <div style={styles.userBubble} data-conversation-user-bubble="">
+        <p style={styles.userText} data-conversation-user-text="">
+          {children ?? displayText}
+        </p>
+        {long ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            style={{ ...GHOST_LINK_STYLE, ...styles.userFoldAction }}
+            aria-expanded={expanded}
+            data-user-prompt-toggle=""
+            onClick={handleToggle}
+          >
+            {t(expanded ? 'roomCollapsePrompt' : 'roomExpandPrompt')}
+          </Button>
+        ) : null}
+      </div>
+      {footer !== undefined && footer !== null ? (
+        <div
+          className="acp-room-post-foot"
+          style={styles.userFoot}
+          data-always-visible={alwaysShowFooter ? '' : undefined}
+          data-conversation-user-foot=""
+        >
+          {footer}
+        </div>
+      ) : null}
+    </div>
+  )
+})
+
+/**
+ * Single-line Bot/Assistant turn header shared by `GroupRoomView` and `ChatDetail` (D101-D):
+ * - Replaces the old 2-row `replyMetaBar` layout so collapsed cards strictly stay 2 blocks (Header + Body).
+ * - Embeds the compact process disclosure button (`status · duration ▸`) inline right in the status header.
+ */
+export const ConversationTurnHeader = memo(function ConversationTurnHeader({
+  dotState,
+  stillDot = true,
+  lead,
+  processLabel,
+  processExpanded,
+  processDisabled = false,
+  processTriggerRef,
+  onToggleProcess,
+  onProcessKeyDown,
+  actions,
+  t,
+}: {
+  readonly dotState: StateDotState
+  readonly stillDot?: boolean
+  readonly lead: ReactNode
+  readonly processLabel?: ReactNode
+  readonly processExpanded?: boolean
+  readonly processDisabled?: boolean
+  readonly processTriggerRef?: RefObject<HTMLButtonElement | null>
+  readonly onToggleProcess?: () => void
+  readonly onProcessKeyDown?: (e: KeyboardEvent) => void
+  readonly actions?: ReactNode
+  readonly t: PanelTranslate
+}): ReactNode {
+  return (
+    <div style={styles.turnHeader} data-conversation-turn-header="" data-turn-head="">
+      <div style={styles.turnHeaderLead}>
+        <span data-dot={dotState} data-dot-still={stillDot ? '' : undefined} style={{ display: 'inline-flex', flex: 'none' }}>
+          <StateDot state={dotState} />
+        </span>
+        {lead}
+      </div>
+      <div style={styles.turnHeaderTrail}>
+        {processLabel !== undefined ? (
+          onToggleProcess !== undefined && !processDisabled ? (
+            <button
+              ref={processTriggerRef}
+              type="button"
+              className="acp-room-process-btn"
+              style={styles.processToggleBtn}
+              aria-expanded={processExpanded === true}
+              aria-label={t('roomProcessToggleAria')}
+              data-room-process-toggle=""
+              onClick={onToggleProcess}
+              onKeyDown={onProcessKeyDown}
+            >
+              {processLabel}
+              <span
+                aria-hidden="true"
+                style={processExpanded === true ? { ...styles.processChevron, ...styles.processChevronOpen } : styles.processChevron}
+              >
+                {CHEVRON_RIGHT_12}
+              </span>
+            </button>
+          ) : (
+            <span style={{ ...styles.processToggleBtn, cursor: 'default' }}>{processLabel}</span>
+          )
+        ) : null}
+        {actions}
+      </div>
+    </div>
+  )
+})

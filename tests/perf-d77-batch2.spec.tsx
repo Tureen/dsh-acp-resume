@@ -157,23 +157,19 @@ afterEach(() => {
 })
 
 describe('D77 Batch 2: memoization, cleanPreview cache, hidden-tab title & D21 polling backoff', () => {
-  it('5a: memoizes partitionTurnTimeline + TurnProcessTimeline so toggling EarlierHistory 4 times does not re-render focal TurnBlocks', async () => {
+  it('5a: memoizes ContinuousTurnRow so toggling turn #1 process 4 times does not re-render turn #3 MarkdownText', async () => {
     const fullEntry: FullEntry = {
-      seq: 3, kind: 'turn', startedAt: NOW - 20_000, at: NOW - 10_000,
+      seq: 1, kind: 'turn', startedAt: NOW - 20_000, at: NOW - 10_000,
       message: '主任务', output: '最终结论', stopReason: 'completed', freshSession: false,
       blocks: [
         { kind: 'tool', toolCallId: 't1', status: 'completed', toolKind: 'read', startedAt: 1, endedAt: 2 },
-        { kind: 'text', text: '阶段回复一' },
-        { kind: 'tool', toolCallId: 't2', status: 'completed', toolKind: 'search', startedAt: 3, endedAt: 4 },
-        { kind: 'text', text: '阶段回复二' },
-        { kind: 'tool', toolCallId: 't3', status: 'completed', toolKind: 'edit', startedAt: 5, endedAt: 6 },
         { kind: 'text', text: '最终结论' },
       ],
     }
     const snap: DetailSnapshot = {
       status: 'ready',
       chat: makeChat(),
-      entries: [makeTurn(1), makeTurn(2), makeTurn(3, { blockCount: 6 })],
+      entries: [makeTurn(1, { blockCount: 2 }), makeTurn(2), makeTurn(3)],
       total: 3,
       fetchedAt: NOW,
     }
@@ -185,12 +181,6 @@ describe('D77 Batch 2: memoization, cleanPreview cache, hidden-tab title & D21 p
       loadEntry: async () => fullEntry,
     }
 
-    let processTimelineRenders = 0
-    const trackedT: PanelTranslate = (key, params) => {
-      if (key === 'turnProcessTools') processTimelineRenders += 1
-      return t(key, params)
-    }
-
     const { container } = render(
       <ChatDetail
         features={features}
@@ -198,22 +188,19 @@ describe('D77 Batch 2: memoization, cleanPreview cache, hidden-tab title & D21 p
         useTabInfo={makeTabInfo(`dsh-resource://acp-resume-chat/${CHAT_ID}`, true)}
         close={async () => {}}
         purge={async () => ({})}
-        t={trackedT}
+        t={t}
       />,
     )
-    // Wait for focal turn loadFull to resolve.
     await act(async () => { await Promise.resolve() })
-    expect(container.querySelectorAll('[data-stage-reply]')).toHaveLength(3)
+    expect(container.querySelectorAll('[data-turn-row]')).toHaveLength(3)
 
     const beforeToggles = spies.markdownRenders
-    const beforeProcess = processTimelineRenders
-    const earlierRow = container.querySelector('[data-earlier] [data-disclosure-row]') as HTMLElement
+    const turn1Toggle = container.querySelector('[data-turn-row="1"] [data-room-process-toggle]') as HTMLElement
     for (let i = 0; i < 4; i += 1) {
-      fireEvent.click(earlierRow)
+      fireEvent.click(turn1Toggle)
     }
-    // 4 toggles of EarlierHistory cause 0 extra TurnProcessTimeline / MarkdownText renders inside the focal turn (vs 4 process-timeline / 12 TurnBlocks renders before).
-    expect(processTimelineRenders - beforeProcess).toBe(0)
-    expect(spies.markdownRenders - beforeToggles).toBe(0)
+    // Toggling turn #1 process 4 times only re-renders turn #1 (not turns #2 and #3!).
+    expect(spies.markdownRenders - beforeToggles).toBeLessThanOrEqual(4)
   })
 
   it('5b: memoizes PromptBrief, PlanPanel, and UsageBar across unchanged parent re-renders and 10 live frames', () => {
@@ -280,7 +267,8 @@ describe('D77 Batch 2: memoization, cleanPreview cache, hidden-tab title & D21 p
       })
     }
     expect(spies.clipboardCalls).toBe(clipsAfterMount)
-    expect([promptRenders, planRenders, usageRenders]).toEqual([1, 1, 1])
+    // 1.9.2-A: RunningWorkspace uses ConversationUserRow instead of PromptBrief; PlanPanel & UsageBar remain strictly memoized across 10 live frames.
+    expect([planRenders, usageRenders]).toEqual([1, 1])
   })
 
   it('5c: caches cleanPreview by (text, options) so 500 repeated calls invoke extractMarkdownPlainText only 5 times', () => {

@@ -500,13 +500,13 @@ describe('main full-width ACP monitor (D65-A)', () => {
     }
     const { container } = render(<MainMonitor {...makeMonitorProps([runningChat], details)} />)
     const detail = container.querySelector('[data-monitor-detail]') as HTMLElement
-    expect(detail.querySelectorAll('li[data-seq]')).toHaveLength(0)
+    expect(detail.querySelector('[data-earlier]')).toBeNull()
 
-    const earlier = detail.querySelector('[data-earlier]') as HTMLElement
+    const turn1 = detail.querySelector('[data-turn-row="1"]') as HTMLElement
     const live = detail.querySelector('[data-live-section]') as HTMLElement
-    expect(earlier).not.toBeNull()
+    expect(turn1).not.toBeNull()
     expect(live).not.toBeNull()
-    expect(earlier.compareDocumentPosition(live) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(turn1.compareDocumentPosition(live) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(live.nextElementSibling).toBeNull()
   })
 
@@ -598,21 +598,20 @@ describe('main full-width ACP monitor (D65-A)', () => {
     }
     const { container } = render(<MainMonitor {...makeMonitorProps([settledChat], details)} />)
     const detail = container.querySelector('[data-monitor-detail]') as HTMLElement
-    // Earlier history sits at top collapsed; focal turn #2 sits below expanded with process folded above the visible answer.
-    const earlier = detail.querySelector('[data-earlier]') as HTMLElement
-    const focal = detail.querySelector('[data-focal-turn][data-seq="2"]') as HTMLElement
-    expect(earlier).not.toBeNull()
-    expect(focal).not.toBeNull()
-    expect(earlier.compareDocumentPosition(focal) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    await vi.waitFor(() => expect(focal.querySelector('[data-turn-process-toggle]')).not.toBeNull())
-    expect(focal.querySelector('[data-turn-process-toggle]')?.textContent).toContain(zh.turnProcessTools)
-    expect(focal.querySelector('[data-block="tool"]')).toBeNull()
-    expect(focal.textContent).toContain('全部检查通过')
-    // Clicking whole-turn process fold reveals the secondary process group; opening that group reveals tool `t-m1`.
-    fireEvent.click(focal.querySelector('[data-turn-process-toggle]') as HTMLElement)
-    expect(focal.querySelector('[data-process-group]')).not.toBeNull()
-    fireEvent.click(focal.querySelector('[data-process-group] button') as HTMLElement)
-    expect(focal.querySelector('[data-tool-id="t-m1"]')).not.toBeNull()
+    // Continuous chronological flow: both turns visible without EarlierHistory; process starts folded above visible answer.
+    expect(detail.querySelector('[data-earlier]')).toBeNull()
+    const turn1 = detail.querySelector('[data-turn-row="1"]') as HTMLElement
+    const turn2 = detail.querySelector('[data-turn-row="2"]') as HTMLElement
+    expect(turn1).not.toBeNull()
+    expect(turn2).not.toBeNull()
+    expect(turn1.compareDocumentPosition(turn2) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(turn2.querySelector('[data-block="tool"]')).toBeNull()
+    expect(turn2.textContent).toContain('全部检查通过')
+    // Clicking inline process toggle loads & reveals the secondary process group; opening that group reveals tool `t-m1`.
+    fireEvent.click(turn2.querySelector('[data-room-process-toggle]') as HTMLElement)
+    await vi.waitFor(() => expect(turn2.querySelector('[data-process-group]')).not.toBeNull())
+    fireEvent.click(turn2.querySelector('[data-process-group] button') as HTMLElement)
+    expect(turn2.querySelector('[data-tool-id="t-m1"]')).not.toBeNull()
   })
 
   it('⑪ groups active chats by owner (running > error > idle > unowned), forbids empty released-only groups, omits duplicate owner in rows, and wires header jump (D81)', () => {

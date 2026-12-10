@@ -19,22 +19,27 @@
 import { Fragment, memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import { chatDotState, ChatStateDot, LiveElapsed } from './ChatsPanel.tsx'
+import {
+  ConversationTurnHeader,
+  ConversationUserRow,
+  JumpToBottomButton,
+  READING_COLUMN_STYLE,
+  useContinuousChatScroll,
+} from './conversation-flow.tsx'
 import type { FollowTurn } from './live-source.ts'
 import type { LiveFrame } from '../live-buffer.ts'
 import { parseRoomMentions } from '../room-mentions.ts'
 import type { PanelTranslate } from './locales.ts'
 import {
   Button,
-  DISCLOSURE_TITLE_CLASS,
-  DisclosureRow,
   FONT_SIZE_BODY,
   FONT_SIZE_MICRO,
   FONT_SIZE_SECONDARY,
   FONT_SIZE_SMALL,
   GHOST_LINK_STYLE,
   IconChevronDownOutlineRegular,
+  IconEllipsisOutlineRegular,
   IconSettingsOutlineRegular,
-  IconSparkleRegular,
   IconStopFillRegular,
   META_DOT_COMPACT_STYLE,
   META_DOT_INLINE_STYLE,
@@ -42,7 +47,6 @@ import {
   Menu,
   MenuSurface,
   MetaDot,
-  PanelCard,
   Pill,
   ReplyGlyph,
   SECONDARY_INLINE_TEXT_STYLE,
@@ -53,7 +57,6 @@ import {
 import { formatPanelDuration, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 import { shortenDisplayPath } from './path-display.ts'
 import { TurnBlocks, type ViewBlock } from './turn-blocks.tsx'
-import type { MemoryPreviewPayload } from './WorkbenchModals.tsx'
 import type {
   DetailSource,
   FullEntry,
@@ -65,9 +68,9 @@ import type {
   PanelGroupUserPost,
 } from './face.ts'
 
-const SPARKLE_ICON = <IconSparkleRegular size={13} />
 const STOP_ICON = <IconStopFillRegular size={11} />
 const REPLY_ICON = <ReplyGlyph size={12} />
+const MORE_ICON = <IconEllipsisOutlineRegular size={13} />
 const CHEVRON_DOWN_ICON = <IconChevronDownOutlineRegular size={11} />
 
 /** Resolved group member combining `GroupMember`, `PanelChat`, and optional `PanelBotProfile`. */
@@ -319,12 +322,21 @@ const styles = {
     fontSize: FONT_SIZE_MICRO,
     color: 'var(--dsw-alias-label-tertiary)',
   },
+  scrollFrame: {
+    position: 'relative',
+    flex: 1,
+    minHeight: 0,
+    minWidth: 0,
+    display: 'flex',
+    flexDirection: 'column',
+  },
   scrollBody: {
     flex: 1,
     minHeight: 0,
     minWidth: 0,
     overflowY: 'auto',
-    overflowX: 'hidden',
+    overflowX: 'clip',
+    overscrollBehaviorY: 'none',
     display: 'flex',
     flexDirection: 'column',
     gap: 12,
@@ -334,44 +346,8 @@ const styles = {
   streamList: {
     display: 'flex',
     flexDirection: 'column',
-    gap: 12,
+    gap: 16,
     minWidth: 0,
-  },
-  userPostWrap: {
-    display: 'flex',
-    justifyContent: 'flex-end',
-    minWidth: 0,
-  },
-  userPostCard: {
-    maxWidth: 'min(760px, 92%)',
-    minWidth: 0,
-    padding: '10px 12px',
-    background: 'var(--dsw-alias-bg-layer-2)',
-    display: 'flex',
-    flexDirection: 'column',
-    gap: 6,
-    boxSizing: 'border-box',
-  },
-  userPostMeta: {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    fontSize: FONT_SIZE_MICRO,
-    color: 'var(--dsw-alias-label-tertiary)',
-    minWidth: 0,
-  },
-  userPostAuthor: {
-    fontWeight: 600,
-    color: 'var(--dsw-alias-label-secondary)',
-  },
-  userPostText: {
-    margin: 0,
-    fontSize: FONT_SIZE_BODY,
-    lineHeight: 1.55,
-    color: 'var(--dsw-alias-label-primary)',
-    whiteSpace: 'pre-wrap',
-    overflowWrap: 'anywhere',
   },
   mentionChip: {
     display: 'inline',
@@ -379,25 +355,16 @@ const styles = {
     borderRadius: 4,
     background: 'var(--dsw-alias-interactive-bg-hover)',
     color: 'var(--dsw-alias-brand-primary, var(--dsw-alias-link, var(--dsw-alias-label-primary)))',
-    fontWeight: 500,
+    fontWeight: 400,
   },
   replyRow: {
+    ...READING_COLUMN_STYLE,
     display: 'flex',
     flexDirection: 'column',
-    gap: 6,
-    padding: '10px 2px 12px',
+    gap: 8,
+    padding: '6px 2px 12px',
     borderBottom: '0.5px solid var(--dsw-alias-border-l2)',
-    minWidth: 0,
-    maxWidth: '100%',
-    boxSizing: 'border-box',
     overflow: 'hidden',
-  },
-  replyHeader: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 6,
-    minWidth: 0,
-    flexWrap: 'nowrap',
   },
   replyIconBtn: {
     height: 22,
@@ -405,15 +372,6 @@ const styles = {
     padding: '0 4px',
     flex: 'none',
     color: 'var(--dsw-alias-label-tertiary)',
-  },
-  replyMetaBar: {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    minWidth: 0,
-    width: '100%',
-    flexWrap: 'wrap',
   },
   replyPickerTrigger: {
     maxWidth: 240,
@@ -486,52 +444,20 @@ const styles = {
     whiteSpace: 'nowrap',
   },
   replyBody: {
-    minWidth: 0,
-    maxWidth: '100%',
+    ...READING_COLUMN_STYLE,
     fontSize: FONT_SIZE_BODY,
     overflowWrap: 'anywhere',
   },
-  replyFooter: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: 6,
-    paddingTop: 4,
-    borderTop: '0.5px solid var(--dsw-alias-border-l1)',
-    minWidth: 0,
-    width: '100%',
-  },
-  replyFooterBar: {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    minWidth: 0,
-    width: '100%',
-    flexWrap: 'wrap',
-  },
-  replyProcessWrap: {
-    flex: '1 1 160px',
-    minWidth: 0,
-  },
-  replyActions: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 4,
-    flex: 'none',
-  },
   replyBlocksBox: {
-    width: '100%',
+    ...READING_COLUMN_STYLE,
     paddingTop: 4,
-    minWidth: 0,
-    maxWidth: '100%',
     overflow: 'hidden',
-    boxSizing: 'border-box',
   },
   liveSummaryRow: {
+    ...READING_COLUMN_STYLE,
     display: 'flex',
     alignItems: 'center',
     gap: 6,
-    minWidth: 0,
     fontSize: FONT_SIZE_SECONDARY,
     color: 'var(--dsw-alias-label-secondary)',
     overflow: 'hidden',
@@ -768,28 +694,34 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   const isMemo = entry.mentions.length === 0
   const routedHostName = entry.routedToHost === true ? entry.mentionNames?.[0] : undefined
   const isSteer = entry.steered === true
+  const hasTags = isSteer || routedHostName !== undefined || isMemo
   return (
-    <div style={styles.userPostWrap} data-room-post={entry.seq} data-room-memo={isMemo ? '' : undefined} data-room-steered={isSteer ? '' : undefined}>
-      <PanelCard style={styles.userPostCard}>
-        <div style={styles.userPostMeta}>
-          <span style={styles.userPostAuthor}>{t('roomUserLabel')}</span>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            {isSteer ? (
-              <Tag tone="info"><span data-room-steer-badge="">{t('roomSteerBadge')}</span></Tag>
-            ) : null}
-            {routedHostName !== undefined ? (
-              <Tag tone="info"><span title={routedHostName} data-room-host-badge="">{t('roomRoutedToHostBadge')}</span></Tag>
-            ) : isMemo ? (
-              <Tag tone="neutral">{t('roomMemoBadge')}</Tag>
-            ) : null}
-            <span title={formatTurnTimeTitle(t, { at: entry.at }, now)}>
-              {formatTurnTime(t, { at: entry.at }, now)}
-            </span>
+    <ConversationUserRow
+      alwaysShowFooter={hasTags}
+      dataAttributes={{
+        'data-room-post': String(entry.seq),
+        'data-room-memo': isMemo ? '' : undefined,
+        'data-room-steered': isSteer ? '' : undefined,
+      }}
+      footer={(
+        <>
+          {isSteer ? (
+            <Tag tone="info"><span data-room-steer-badge="">{t('roomSteerBadge')}</span></Tag>
+          ) : null}
+          {routedHostName !== undefined ? (
+            <Tag tone="info"><span title={routedHostName} data-room-host-badge="">{t('roomRoutedToHostBadge')}</span></Tag>
+          ) : isMemo ? (
+            <Tag tone="neutral">{t('roomMemoBadge')}</Tag>
+          ) : null}
+          <span title={formatTurnTimeTitle(t, { at: entry.at }, now)}>
+            {formatTurnTime(t, { at: entry.at }, now)}
           </span>
-        </div>
-        <p style={styles.userPostText}>{renderUserPostText(entry.text, entry.mentionNames)}</p>
-      </PanelCard>
-    </div>
+        </>
+      )}
+      t={t}
+    >
+      {renderUserPostText(entry.text, entry.mentionNames)}
+    </ConversationUserRow>
   )
 })
 
@@ -797,6 +729,51 @@ function failureTagFor(error: string | undefined, t: PanelTranslate): { readonly
   if (error === 'quota') return { tone: 'warning', label: t('roomFailureQuota') }
   if (error === 'upstream-unavailable') return { tone: 'warning', label: t('roomFailureUpstream') }
   return { tone: 'danger', label: t('roomFailureGeneric') }
+}
+
+function ReplyOverflowMenu({
+  chatId,
+  onOpenChat,
+  t,
+}: {
+  readonly chatId: string
+  readonly onOpenChat: () => void
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [open, setOpen] = useState(false)
+  const items = useMemo<readonly MenuEntry[]>(
+    () => [{ id: 'open-chat', label: t('roomOpenFullChat') }],
+    [t],
+  )
+  const handleSelect = useCallback((id: string) => {
+    setOpen(false)
+    if (id === 'open-chat') onOpenChat()
+  }, [onOpenChat])
+  return (
+    <Menu
+      open={open}
+      onClose={() => { setOpen(false) }}
+      portal
+      autoFocus
+      items={items}
+      onSelect={handleSelect}
+      anchor={(
+        <Button
+          size="sm"
+          variant="ghost"
+          style={styles.replyIconBtn}
+          aria-label={t('roomReplyMoreActionsAria')}
+          title={t('roomReplyMoreActionsAria')}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          data-room-reply-more={chatId}
+          onClick={() => { setOpen(v => !v) }}
+        >
+          {MORE_ICON}
+        </Button>
+      )}
+    />
+  )
 }
 
 const GroupReplyCard = memo(function GroupReplyCard({
@@ -807,7 +784,6 @@ const GroupReplyCard = memo(function GroupReplyCard({
   onToggleExpand,
   onOpenChat,
   onQuickReply,
-  onRequestSaveMemory,
   onRetry,
   sourceFor,
   t,
@@ -819,13 +795,12 @@ const GroupReplyCard = memo(function GroupReplyCard({
   readonly onToggleExpand: (key: string) => void
   readonly onOpenChat: (chatId: string) => void
   readonly onQuickReply: (botId: string | undefined, chatId: string, fallbackName: string) => void
-  readonly onRequestSaveMemory?: (payload: MemoryPreviewPayload) => void
   readonly onRetry?: (entry: PanelGroupReplyPost) => void
   readonly sourceFor: (chatId: string) => DetailSource
   readonly t: PanelTranslate
 }): ReactNode {
   const cardKey = `reply:${entry.seq}`
-  const processTriggerRef = useRef<HTMLDivElement>(null)
+  const processTriggerRef = useRef<HTMLButtonElement>(null)
   const [fullState, setFullState] = useState<
     | { readonly status: 'idle' | 'loading' | 'error' }
     | { readonly status: 'ready'; readonly entry: FullEntry }
@@ -854,14 +829,10 @@ const GroupReplyCard = memo(function GroupReplyCard({
     ? fullState.entry.blocks
     : []
   const hasMainOutput = entry.output.trim() !== ''
-  // P0-1: Strip trailing final text block already displayed above so expanded process never duplicates the answer.
+  // P0-1: Strip trailing final text block already displayed below so expanded process never duplicates the answer.
   const processBlocks = useMemo(
     () => extractProcessBlocks(rawBlocks, hasMainOutput),
     [hasMainOutput, rawBlocks],
-  )
-  const stepCount = useMemo(
-    () => processBlocks.filter(b => b.kind === 'tool' || b.kind === 'thought').length,
-    [processBlocks],
   )
 
   const handleToggle = useCallback(() => { onToggleExpand(cardKey) }, [cardKey, onToggleExpand])
@@ -871,111 +842,75 @@ const GroupReplyCard = memo(function GroupReplyCard({
     e.stopPropagation()
     onToggleExpand(cardKey)
     requestAnimationFrame(() => {
-      const trigger = processTriggerRef.current?.querySelector<HTMLElement>('[role="button"], button')
-      trigger?.focus()
+      processTriggerRef.current?.focus()
     })
   }, [cardKey, expanded, onToggleExpand])
   const handleOpenChat = useCallback(() => { onOpenChat(entry.chatId) }, [entry.chatId, onOpenChat])
   const handleQuickReply = useCallback(() => {
     onQuickReply(entry.botId, entry.chatId, entry.authorName)
   }, [entry.authorName, entry.botId, entry.chatId, onQuickReply])
-  const handleSaveMemory = useCallback(() => {
-    if (entry.botId === undefined || onRequestSaveMemory === undefined || !hasMainOutput) return
-    onRequestSaveMemory({
-      botId: entry.botId,
-      text: entry.output,
-      meta: {
-        authorName: entry.authorName,
-        chatId: entry.chatId,
-        turnSeq: entry.turnSeq,
-        at: entry.at,
-      },
-    })
-  }, [entry.at, entry.authorName, entry.botId, entry.chatId, entry.output, entry.turnSeq, hasMainOutput, onRequestSaveMemory])
   const handleRetry = useCallback(() => { onRetry?.(entry) }, [entry, onRetry])
-
-  const processTitle = expanded
-    ? t('roomHideProcess')
-    : stepCount > 0
-      ? t('roomProcessSteps', { count: stepCount })
-      : t('roomToggleProcess')
 
   const errTag = entry.stopReason === 'error' ? failureTagFor(entry.error, t) : undefined
 
+  const processLabel = (
+    <span style={styles.replyStatus}>
+      {entry.turnSeq > 0 ? (
+        <>
+          <span data-room-reply-turn="">#{entry.turnSeq}</span>
+          <MetaDot style={META_DOT_INLINE_STYLE} />
+        </>
+      ) : null}
+      {errTag !== undefined ? <Tag tone={errTag.tone}>{errTag.label}</Tag> : <span>{statusLabel}</span>}
+      {entry.durationMs !== undefined ? (
+        <>
+          <MetaDot style={META_DOT_INLINE_STYLE} />
+          <span>{formatPanelDuration(t, entry.durationMs)}</span>
+        </>
+      ) : null}
+      <MetaDot style={META_DOT_INLINE_STYLE} />
+      <span title={formatTurnTimeTitle(t, { at: entry.at }, now)}>{formatTurnTime(t, { at: entry.at }, now)}</span>
+    </span>
+  )
+
   return (
     <article style={styles.replyRow} data-room-reply={entry.seq} data-room-reply-chat={entry.chatId}>
-      <div style={styles.replyHeader}>
-        <ChatStateDot state={dotState} still />
-        <span style={styles.replyAuthor} title={entry.authorName} data-room-reply-author="">{entry.authorName}</span>
-        <MetaDot style={META_DOT_COMPACT_STYLE} />
-        <span style={styles.replyCwd} title={entry.cwd} data-room-reply-cwd="">{shortenDisplayPath(entry.cwd)}</span>
-        <span style={styles.replyStatus}>
-          {entry.turnSeq > 0 ? (
-            <>
-              <span data-room-reply-turn="">#{entry.turnSeq}</span>
-              <MetaDot style={META_DOT_INLINE_STYLE} />
-            </>
-          ) : null}
-          {errTag !== undefined ? <Tag tone={errTag.tone}>{errTag.label}</Tag> : <span>{statusLabel}</span>}
-          {entry.durationMs !== undefined ? (
-            <>
-              <MetaDot style={META_DOT_INLINE_STYLE} />
-              <span>{formatPanelDuration(t, entry.durationMs)}</span>
-            </>
-          ) : null}
-          <MetaDot style={META_DOT_INLINE_STYLE} />
-          <span title={formatTurnTimeTitle(t, { at: entry.at }, now)}>{formatTurnTime(t, { at: entry.at }, now)}</span>
-        </span>
-        <Button
-          size="sm"
-          variant="ghost"
-          style={styles.replyIconBtn}
-          aria-label={t('roomReplyMemberAria', { name: entry.authorName })}
-          title={t('roomReplyMemberAria', { name: entry.authorName })}
-          data-room-quick-reply={entry.chatId}
-          onClick={handleQuickReply}
-        >
-          {REPLY_ICON}
-        </Button>
-      </div>
-      <div style={styles.replyMetaBar} ref={processTriggerRef} onKeyDown={handleProcessEsc}>
-        <div style={styles.replyProcessWrap}>
-          <DisclosureRow
-            icon={SPARKLE_ICON}
-            title={processTitle}
-            titleClassName={DISCLOSURE_TITLE_CLASS}
-            open={expanded}
-            expandable
-            expandOnRowClick
-            onToggle={handleToggle}
-          />
-        </div>
-        <div style={styles.replyActions}>
-          {entry.botId !== undefined && onRequestSaveMemory !== undefined && hasMainOutput ? (
+      <ConversationTurnHeader
+        dotState={dotState}
+        stillDot
+        lead={(
+          <>
+            <span style={styles.replyAuthor} title={entry.authorName} data-room-reply-author="">{entry.authorName}</span>
+            <MetaDot style={META_DOT_COMPACT_STYLE} />
+            <span style={styles.replyCwd} title={entry.cwd} data-room-reply-cwd="">{shortenDisplayPath(entry.cwd)}</span>
+          </>
+        )}
+        processLabel={processLabel}
+        processExpanded={expanded}
+        processTriggerRef={processTriggerRef}
+        onToggleProcess={handleToggle}
+        onProcessKeyDown={handleProcessEsc}
+        actions={(
+          <>
             <Button
               size="sm"
               variant="ghost"
-              style={GHOST_LINK_STYLE}
-              data-room-save-memory=""
-              onClick={handleSaveMemory}
+              style={styles.replyIconBtn}
+              aria-label={t('roomReplyMemberAria', { name: entry.authorName })}
+              title={t('roomReplyMemberAria', { name: entry.authorName })}
+              data-room-quick-reply={entry.chatId}
+              onClick={handleQuickReply}
             >
-              {t('workbenchBotSaveMemory')}
+              {REPLY_ICON}
             </Button>
-          ) : null}
-          <Button
-            size="sm"
-            variant="ghost"
-            style={GHOST_LINK_STYLE}
-            data-room-open-chat={entry.chatId}
-            onClick={handleOpenChat}
-          >
-            {t('roomOpenFullChat')}
-          </Button>
-        </div>
-      </div>
-      {/* HARD RUBRIC INVARIANT: ZERO TurnBlocks / tool rows mounted while collapsed; full-width when expanded (P0-1); Esc collapses & restores focus! */}
+            <ReplyOverflowMenu chatId={entry.chatId} onOpenChat={handleOpenChat} t={t} />
+          </>
+        )}
+        t={t}
+      />
+      {/* HARD RUBRIC INVARIANT: ZERO TurnBlocks / tool rows mounted while collapsed; 736px reading column; Esc collapses & restores focus! */}
       {expanded ? (
-        <div style={styles.replyBlocksBox} data-room-expanded-process="" tabIndex={-1} onKeyDown={handleProcessEsc}>
+        <div style={styles.replyBlocksBox} data-room-expanded-process="" data-room-reading-col="" tabIndex={-1} onKeyDown={handleProcessEsc}>
           {fullState.status === 'loading' ? (
             <p style={styles.noticeText}>{t('loadingFull')}</p>
           ) : fullState.status === 'error' ? (
@@ -987,7 +922,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
           )}
         </div>
       ) : null}
-      <div style={styles.replyBody} data-room-reply-body="">
+      <div style={styles.replyBody} data-room-reply-body="" data-room-reading-col="">
         {hasMainOutput ? (
           <DetailMarkdown text={entry.output} variant="body" t={t} />
         ) : entry.stopReason === 'completed' ? (
@@ -1009,9 +944,9 @@ const GroupReplyCard = memo(function GroupReplyCard({
 })
 
 /**
- * Lightweight live running member row inside the Group Room (D100 D + Round-3):
- * - 1-line status header with single-bot Stop icon (`■`), quick Reply (`↩`), and expandable process (`Esc` collapses & restores focus).
- * - Subscribes to the live stream while room is visible for 1-line live activity summary without mounting TurnBlocks while collapsed (Rubric G).
+ * Lightweight live running member row inside the Group Room (D100 D + D101-D + D101-E):
+ * - Strictly 2 blocks when collapsed: 1-line status header (with inline elapsed toggle `▸`, Stop `■`, Reply `↩`, `⋯`) + 1-line shimmer summary.
+ * - Expanding process hides `[data-room-live-summary]` (`!expanded` guard, D101-E) so trailing thought is never duplicated.
  */
 const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   member,
@@ -1023,6 +958,7 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   onOpenChat,
   onQuickReply,
   onStopMember,
+  onLiveActivity,
   follow,
   t,
 }: {
@@ -1035,12 +971,13 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   readonly onOpenChat: (chatId: string) => void
   readonly onQuickReply: (botId: string | undefined, chatId: string, fallbackName: string) => void
   readonly onStopMember?: (chatId: string) => void
+  readonly onLiveActivity?: () => void
   readonly follow?: FollowTurn
   readonly t: PanelTranslate
 }): ReactNode {
   const inFlight = member.chat.inFlight
   const cardKey = `live:${member.chatId}`
-  const processTriggerRef = useRef<HTMLDivElement>(null)
+  const processTriggerRef = useRef<HTMLButtonElement>(null)
   const [frame, setFrame] = useState<Extract<LiveFrame, { kind: 'snapshot' }> | undefined>(undefined)
 
   // Observe live stream while visible so the 1-line live summary tracks current action; stops immediately on leave (D46).
@@ -1050,9 +987,12 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
       return
     }
     return follow(member.chatId, inFlight.startedAt, view => {
-      if (view.kind === 'snapshot') setFrame(view)
+      if (view.kind === 'snapshot') {
+        setFrame(view)
+        onLiveActivity?.()
+      }
     })
-  }, [follow, inFlight, member.chatId, tabVisible])
+  }, [follow, inFlight, member.chatId, onLiveActivity, tabVisible])
 
   const handleToggle = useCallback(() => { onToggleExpand(cardKey) }, [cardKey, onToggleExpand])
   const handleProcessEsc = useCallback((e: React.KeyboardEvent) => {
@@ -1061,8 +1001,7 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
     e.stopPropagation()
     onToggleExpand(cardKey)
     requestAnimationFrame(() => {
-      const trigger = processTriggerRef.current?.querySelector<HTMLElement>('[role="button"], button')
-      trigger?.focus()
+      processTriggerRef.current?.focus()
     })
   }, [cardKey, expanded, onToggleExpand])
   const handleOpenChat = useCallback(() => { onOpenChat(member.chatId) }, [member.chatId, onOpenChat])
@@ -1083,75 +1022,66 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
       data-room-running-card={member.chatId}
       data-detail-offscreen={!tabVisible ? '' : undefined}
     >
-      <div style={styles.replyHeader}>
-        <ChatStateDot state="ongoing" still={!tabVisible} />
-        <span style={styles.replyAuthor} title={member.name}>{member.name}</span>
-        <MetaDot style={META_DOT_COMPACT_STYLE} />
-        <span style={styles.replyCwd} title={member.cwd}>{shortenDisplayPath(member.cwd)}</span>
-        <span style={styles.replyStatus}>
-          <LiveElapsed startedAt={inFlight.startedAt} now={now} t={t} />
-        </span>
-        {onStopMember !== undefined ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            style={styles.replyIconBtn}
-            disabled={stopping}
-            aria-label={t('roomStopMemberAria', { name: member.name })}
-            title={t('roomStopMemberAria', { name: member.name })}
-            data-room-stop-member={member.chatId}
-            onClick={handleStop}
-          >
-            {STOP_ICON}
-          </Button>
-        ) : null}
-        <Button
-          size="sm"
-          variant="ghost"
-          style={styles.replyIconBtn}
-          aria-label={t('roomReplyMemberAria', { name: member.name })}
-          title={t('roomReplyMemberAria', { name: member.name })}
-          data-room-quick-reply={member.chatId}
-          onClick={handleQuickReply}
-        >
-          {REPLY_ICON}
-        </Button>
-      </div>
-      <div style={styles.replyMetaBar} ref={processTriggerRef} onKeyDown={handleProcessEsc}>
-        <div style={styles.replyProcessWrap}>
-          <DisclosureRow
-            icon={SPARKLE_ICON}
-            title={t(expanded ? 'roomHideProcess' : 'roomToggleProcess')}
-            titleClassName={DISCLOSURE_TITLE_CLASS}
-            open={expanded}
-            expandable
-            expandOnRowClick
-            onToggle={handleToggle}
-          />
-        </div>
-        <div style={styles.replyActions}>
-          <Button
-            size="sm"
-            variant="ghost"
-            style={GHOST_LINK_STYLE}
-            onClick={handleOpenChat}
-          >
-            {t('roomOpenFullChat')}
-          </Button>
-        </div>
-      </div>
+      <ConversationTurnHeader
+        dotState="ongoing"
+        stillDot={!tabVisible}
+        lead={(
+          <>
+            <span style={styles.replyAuthor} title={member.name}>{member.name}</span>
+            <MetaDot style={META_DOT_COMPACT_STYLE} />
+            <span style={styles.replyCwd} title={member.cwd}>{shortenDisplayPath(member.cwd)}</span>
+          </>
+        )}
+        processLabel={<LiveElapsed startedAt={inFlight.startedAt} now={now} t={t} />}
+        processExpanded={expanded}
+        processTriggerRef={processTriggerRef}
+        onToggleProcess={handleToggle}
+        onProcessKeyDown={handleProcessEsc}
+        actions={(
+          <>
+            {onStopMember !== undefined ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                style={styles.replyIconBtn}
+                disabled={stopping}
+                aria-label={t('roomStopMemberAria', { name: member.name })}
+                title={t('roomStopMemberAria', { name: member.name })}
+                data-room-stop-member={member.chatId}
+                onClick={handleStop}
+              >
+                {STOP_ICON}
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant="ghost"
+              style={styles.replyIconBtn}
+              aria-label={t('roomReplyMemberAria', { name: member.name })}
+              title={t('roomReplyMemberAria', { name: member.name })}
+              data-room-quick-reply={member.chatId}
+              onClick={handleQuickReply}
+            >
+              {REPLY_ICON}
+            </Button>
+            <ReplyOverflowMenu chatId={member.chatId} onOpenChat={handleOpenChat} t={t} />
+          </>
+        )}
+        t={t}
+      />
       {expanded ? (
-        <div style={styles.replyBlocksBox} data-room-live-process="" tabIndex={-1} onKeyDown={handleProcessEsc}>
+        <div style={styles.replyBlocksBox} data-room-live-process="" data-room-reading-col="" tabIndex={-1} onKeyDown={handleProcessEsc}>
           {frame !== undefined && frame.blocks !== undefined && frame.blocks.length > 0 ? (
             <TurnBlocks blocks={frame.blocks} live active={tabVisible} cwd={member.cwd} t={t} />
           ) : (
             <p style={styles.noticeText}>{t('liveRunning')}</p>
           )}
         </div>
-      ) : null}
-      <div style={styles.liveSummaryRow} data-room-live-summary={member.chatId} title={activitySummary}>
-        <TextShimmer active={tabVisible}>{activitySummary}</TextShimmer>
-      </div>
+      ) : (
+        <div style={styles.liveSummaryRow} data-room-live-summary={member.chatId} data-room-reading-col="" title={activitySummary}>
+          <TextShimmer active={tabVisible}>{activitySummary}</TextShimmer>
+        </div>
+      )}
     </article>
   )
 })
@@ -1179,13 +1109,19 @@ export interface GroupRoomViewProps {
   readonly onRefreshGroup?: () => void
   readonly onOpenChat: (chatId: string) => void
   readonly onOpenGroupSettings: () => void
-  readonly onRequestSaveMemory?: (payload: MemoryPreviewPayload) => void
-  /** Transient feedback notice after saving/truncating Bot long-term memory (D100 #6). */
-  readonly memoryNotice?: string
+  readonly onCreateBotInGroup?: (group: PanelGroupRecord) => void
   readonly t: PanelTranslate
 }
 
-/** Single-stream Group Room view for a workbench Group (D100 calibrated + Round-3). */
+function isHostSettingsError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  if (Reflect.get(error, 'code') !== 'acp-resume/host-unavailable') return false
+  const details = Reflect.get(error, 'details') as Record<string, unknown> | undefined
+  const reason = typeof details?.['reason'] === 'string' ? details['reason'] : ''
+  return reason === 'missing' || reason === 'deleted' || reason === 'removed'
+}
+
+/** Single-stream Group Room view for a workbench Group (D100 + D101-D continuous flow). */
 export function GroupRoomView({
   group,
   source,
@@ -1201,8 +1137,7 @@ export function GroupRoomView({
   onRefreshGroup,
   onOpenChat,
   onOpenGroupSettings,
-  onRequestSaveMemory,
-  memoryNotice,
+  onCreateBotInGroup,
   t,
 }: GroupRoomViewProps): ReactNode {
   // Unsubscribe when hidden/leaving room so polling stops immediately (D46).
@@ -1292,12 +1227,22 @@ export function GroupRoomView({
   const [mentionDismissedAt, setMentionDismissedAt] = useState<number | undefined>(undefined)
   const [submitting, setSubmitting] = useState(false)
   const [postError, setPostError] = useState<string | undefined>(undefined)
+  const [postErrorNeedsSettings, setPostErrorNeedsSettings] = useState(false)
   const [statusNotice, setStatusNotice] = useState<string | undefined>(undefined)
+  const [liveTick, setLiveTick] = useState(0)
+  const bumpLiveTick = useCallback(() => { setLiveTick(v => v + 1) }, [])
   const submittingRef = useRef(false)
   const composingRef = useRef(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const composerDockRef = useRef<HTMLDivElement>(null)
-  const scrollRef = useRef<HTMLDivElement>(null)
+
+  const lastEntrySeq = snapshot.entries.at(-1)?.seq ?? 0
+  const roomScroll = useContinuousChatScroll({
+    resetKey: activeGroup.id,
+    ready: snapshot.status !== 'loading',
+    tailSignal: `${snapshot.entries.length}:${lastEntrySeq}:${roomRunningMembers.length}:${liveTick}`,
+    itemCount: snapshot.entries.length,
+  })
 
   const activeQuery = useMemo(() => findActiveMentionQuery(draft, cursorPos), [cursorPos, draft])
   const rawMentionMatches = useMemo(() => {
@@ -1530,9 +1475,17 @@ export function GroupRoomView({
     const trimmed = draft.trim()
     if (trimmed === '') return
     if (activeQuery !== undefined) setMentionDismissedAt(activeQuery.start)
+    // D101 ②: When a group has no Main Bot and the message does not @mention any member, fail immediately with a direct "Open settings" action while keeping the draft.
+    const parsedCheck = analyzeMentionPreview(trimmed, members)
+    if (parsedCheck.unknownLeadingMention === undefined && parsedCheck.targets.length === 0 && activeGroup.hostChatId === undefined) {
+      setPostError(t('roomHostMissing'))
+      setPostErrorNeedsSettings(true)
+      return
+    }
     submittingRef.current = true
     setSubmitting(true)
     setPostError(undefined)
+    setPostErrorNeedsSettings(false)
     setStatusNotice(undefined)
     try {
       const res = await onPostMessage(activeGroup.id, trimmed, activeGroup.revision)
@@ -1557,10 +1510,7 @@ export function GroupRoomView({
       }
       if (notices.length > 0) setStatusNotice(notices.join(t('roomNoticeJoiner')))
       await source.refresh()
-      requestAnimationFrame(() => {
-        const el = scrollRef.current
-        if (el !== null) el.scrollTop = el.scrollHeight
-      })
+      roomScroll.scrollToBottom()
     } catch (error: unknown) {
       // D100 A2 + Round-3: preserve draft verbatim on failure; auto-refresh on revision mismatch.
       if (typeof error === 'object' && error !== null && Reflect.get(error, 'code') === 'acp-resume/group-revision-mismatch') {
@@ -1568,11 +1518,12 @@ export function GroupRoomView({
         onRefreshGroup?.()
       }
       setPostError(mapRoomPostError(error, t))
+      setPostErrorNeedsSettings(isHostSettingsError(error))
     } finally {
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [activeGroup.id, activeGroup.revision, activeQuery, draft, members, onPostMessage, onRefreshGroup, source, t])
+  }, [activeGroup.hostChatId, activeGroup.id, activeGroup.revision, activeQuery, draft, members, onPostMessage, onRefreshGroup, roomScroll, source, t])
 
   // D100 Round-2 P0 #1: Single-bot retry targeting ONLY `reply.chatId` via dedicated host RPC (never re-parses `@`, never duplicates user post).
   const handleRetryReply = useCallback((reply: PanelGroupReplyPost) => {
@@ -1689,114 +1640,131 @@ export function GroupRoomView({
         ) : null}
       </header>
 
-      <div ref={scrollRef} style={styles.scrollBody} data-room-scroll="">
-        {snapshot.status === 'error' ? (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }} role="alert" data-room-load-error="">
-            <p style={styles.errorText}>{t('roomLoadError')}</p>
-            <Button size="sm" variant="outline" onClick={() => { void source.refresh() }}>{t('directChatRetry')}</Button>
-          </div>
-        ) : null}
+      <div style={styles.scrollFrame} data-chat-following-tail={roomScroll.followingTail ? '' : undefined}>
+        <div
+          ref={roomScroll.scrollRef}
+          style={{ ...styles.scrollBody, ...(roomScroll.followingTail ? { overflowAnchor: 'none' } : {}) }}
+          data-room-scroll=""
+          onScroll={roomScroll.onScroll}
+        >
+          {snapshot.status === 'error' ? (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }} role="alert" data-room-load-error="">
+              <p style={styles.errorText}>{t('roomLoadError')}</p>
+              <Button size="sm" variant="outline" onClick={() => { void source.refresh() }}>{t('directChatRetry')}</Button>
+            </div>
+          ) : null}
 
-        {externalRunningMembers.length > 0 ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }} data-room-external-running-list="">
-            {externalRunningMembers.map(member => (
-              <div key={`ext:${member.chatId}`} style={styles.externalRunningBanner} data-room-external-running={member.chatId}>
-                <div style={styles.externalRunningLead}>
-                  <ChatStateDot state="ongoing" still />
-                  <span style={styles.externalRunningText} title={t('roomExternalRunningNotice', { name: member.name })}>
-                    {t('roomExternalRunningNotice', { name: member.name })}
-                  </span>
-                  {member.chat.inFlight !== undefined ? (
-                    <>
-                      <MetaDot style={META_DOT_COMPACT_STYLE} />
-                      <span style={styles.replyStatus}>
-                        <LiveElapsed startedAt={member.chat.inFlight.startedAt} now={now} t={t} />
-                      </span>
-                    </>
-                  ) : null}
+          {externalRunningMembers.length > 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }} data-room-external-running-list="">
+              {externalRunningMembers.map(member => (
+                <div key={`ext:${member.chatId}`} style={styles.externalRunningBanner} data-room-external-running={member.chatId}>
+                  <div style={styles.externalRunningLead}>
+                    <ChatStateDot state="ongoing" still />
+                    <span style={styles.externalRunningText} title={t('roomExternalRunningNotice', { name: member.name })}>
+                      {t('roomExternalRunningNotice', { name: member.name })}
+                    </span>
+                    {member.chat.inFlight !== undefined ? (
+                      <>
+                        <MetaDot style={META_DOT_COMPACT_STYLE} />
+                        <span style={styles.replyStatus}>
+                          <LiveElapsed startedAt={member.chat.inFlight.startedAt} now={now} t={t} />
+                        </span>
+                      </>
+                    ) : null}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    style={GHOST_LINK_STYLE}
+                    data-room-external-open={member.chatId}
+                    onClick={() => { onOpenChat(member.chatId) }}
+                  >
+                    {t('roomOpenFullChat')}
+                  </Button>
                 </div>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  style={GHOST_LINK_STYLE}
-                  data-room-external-open={member.chatId}
-                  onClick={() => { onOpenChat(member.chatId) }}
-                >
-                  {t('roomOpenFullChat')}
-                </Button>
-              </div>
-            ))}
-          </div>
-        ) : null}
+              ))}
+            </div>
+          ) : null}
 
-        {snapshot.status === 'loading' && snapshot.entries.length === 0 ? (
-          <div style={styles.centered} data-room-loading="">
-            <p style={styles.noticeText}>{t('loading')}</p>
-          </div>
-        ) : snapshot.entries.length === 0 && roomRunningMembers.length === 0 ? (
-          <div style={styles.centered} data-room-empty="">
-            <p style={styles.centeredTitle}>{t('roomEmptyTitle')}</p>
-            <p style={styles.centeredBody}>
-              {members.length === 0 ? t('roomEmptyNoMembers') : t('roomEmptyBody')}
-            </p>
-            {members.length === 0 ? (
-              <Button size="sm" variant="outline" onClick={onOpenGroupSettings}>
-                {t('workbenchGroupAddMember')}
-              </Button>
-            ) : (
-              <div style={styles.memberStrip}>
-                {members.map(member => (
-                  <Pill key={member.chatId} onClick={() => { appendMentionChip(member) }}>
-                    @{member.name}
-                  </Pill>
-                ))}
-              </div>
-            )}
-          </div>
-        ) : (
-          <div style={styles.streamList} data-room-stream="">
-            {snapshot.entries.map(entry => (
-              entry.kind === 'post' ? (
-                <GroupUserPostCard key={`post:${entry.seq}`} entry={entry} now={now} t={t} />
+          {snapshot.status === 'loading' && snapshot.entries.length === 0 ? (
+            <div style={styles.centered} data-room-loading="">
+              <p style={styles.noticeText}>{t('loading')}</p>
+            </div>
+          ) : snapshot.entries.length === 0 && roomRunningMembers.length === 0 ? (
+            <div style={styles.centered} data-room-empty="">
+              <p style={styles.centeredTitle}>
+                {members.length === 0 ? t('roomEmptyNoMembersTitle') : t('roomEmptyTitle')}
+              </p>
+              <p style={styles.centeredBody}>
+                {members.length === 0 ? t('roomEmptyNoMembers') : t('roomEmptyBody')}
+              </p>
+              {members.length === 0 ? (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }} data-room-empty-actions="">
+                  {onCreateBotInGroup !== undefined ? (
+                    <Button size="sm" variant="primary" data-room-empty-new-bot="" onClick={() => { onCreateBotInGroup(activeGroup) }}>
+                      {t('roomEmptyNewBot')}
+                    </Button>
+                  ) : null}
+                  <Button size="sm" variant="outline" data-room-empty-add-bot="" onClick={onOpenGroupSettings}>
+                    {t('roomEmptyAddExistingBot')}
+                  </Button>
+                </div>
               ) : (
-                <GroupReplyCard
-                  key={`reply:${entry.seq}`}
-                  entry={entry}
+                <div style={styles.memberStrip}>
+                  {members.map(member => (
+                    <Pill key={member.chatId} onClick={() => { appendMentionChip(member) }}>
+                      @{member.name}
+                    </Pill>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div style={styles.streamList} data-room-stream="">
+              {snapshot.entries.map(entry => (
+                entry.kind === 'post' ? (
+                  <GroupUserPostCard key={`post:${entry.seq}`} entry={entry} now={now} t={t} />
+                ) : (
+                  <GroupReplyCard
+                    key={`reply:${entry.seq}`}
+                    entry={entry}
+                    now={now}
+                    expanded={expandedKey === `reply:${entry.seq}`}
+                    memberInFlight={allRunningMembers.some(m => m.chatId === entry.chatId)}
+                    onToggleExpand={toggleExpanded}
+                    onOpenChat={onOpenChat}
+                    onQuickReply={handleQuickReply}
+                    onRetry={
+                      onRetryReply === undefined || (entry.inReplyToSeq > 0 && succeededReplyKeys.has(`${entry.inReplyToSeq}:${entry.chatId}`))
+                        ? undefined
+                        : handleRetryReply
+                    }
+                    sourceFor={sourceFor}
+                    t={t}
+                  />
+                )
+              ))}
+              {roomRunningMembers.map(member => (
+                <GroupRunningMemberCard
+                  key={`live:${member.chatId}`}
+                  member={member}
                   now={now}
-                  expanded={expandedKey === `reply:${entry.seq}`}
-                  memberInFlight={allRunningMembers.some(m => m.chatId === entry.chatId)}
+                  tabVisible={tabVisible}
+                  expanded={expandedKey === `live:${member.chatId}`}
+                  stopping={stoppingChats.has(member.chatId)}
                   onToggleExpand={toggleExpanded}
                   onOpenChat={onOpenChat}
                   onQuickReply={handleQuickReply}
-                  onRequestSaveMemory={onRequestSaveMemory}
-                  onRetry={
-                    onRetryReply === undefined || (entry.inReplyToSeq > 0 && succeededReplyKeys.has(`${entry.inReplyToSeq}:${entry.chatId}`))
-                      ? undefined
-                      : handleRetryReply
-                  }
-                  sourceFor={sourceFor}
+                  onStopMember={onStopMember === undefined ? undefined : handleStopMember}
+                  onLiveActivity={bumpLiveTick}
+                  follow={tabVisible ? followTurn : undefined}
                   t={t}
                 />
-              )
-            ))}
-            {roomRunningMembers.map(member => (
-              <GroupRunningMemberCard
-                key={`live:${member.chatId}`}
-                member={member}
-                now={now}
-                tabVisible={tabVisible}
-                expanded={expandedKey === `live:${member.chatId}`}
-                stopping={stoppingChats.has(member.chatId)}
-                onToggleExpand={toggleExpanded}
-                onOpenChat={onOpenChat}
-                onQuickReply={handleQuickReply}
-                onStopMember={onStopMember === undefined ? undefined : handleStopMember}
-                follow={tabVisible ? followTurn : undefined}
-                t={t}
-              />
-            ))}
-          </div>
-        )}
+              ))}
+            </div>
+          )}
+        </div>
+        <JumpToBottomButton visible={!roomScroll.followingTail} onClick={roomScroll.scrollToBottom} t={t} />
       </div>
 
       <div ref={composerDockRef} style={styles.composerDock} data-room-composer="">
@@ -1838,9 +1806,17 @@ export function GroupRoomView({
           </MenuSurface>
         ) : null}
 
-        {postError !== undefined ? <p role="alert" style={styles.errorText} data-room-post-error="">{postError}</p> : null}
+        {postError !== undefined ? (
+          <div style={styles.replyErrorRow} role="alert" data-room-post-error-wrap="">
+            <p style={styles.errorText} data-room-post-error="">{postError}</p>
+            {postErrorNeedsSettings ? (
+              <Button size="sm" variant="outline" data-room-error-open-settings="" onClick={onOpenGroupSettings}>
+                {t('roomGoToSettings')}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
         {statusNotice !== undefined ? <p role="status" style={styles.statusNotice} data-room-status-notice="">{statusNotice}</p> : null}
-        {memoryNotice !== undefined ? <p role="status" style={styles.statusNotice} data-memory-saved-notice="">{memoryNotice}</p> : null}
 
         <div style={styles.composerBox}>
           <textarea
