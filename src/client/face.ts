@@ -60,8 +60,10 @@ export interface PanelChat {
   readonly remoteDelete?: 'supported'
   /** Mid-turn steering capability of the chat's backend (D51/D85); absent with older hosts. */
   readonly steer?: 'supported' | 'unsupported' | 'unknown'
-  /** Opened directly by the user from the right sidebar without main-model dispatch (D89); memory-only projection. */
+  /** Opened directly by the user from the right sidebar without main-model dispatch (D89); persisted since D93. */
   readonly direct?: true
+  /** Companion direct chat could not attach the on-demand main-session MCP tool on this backend (D99); memory-only. */
+  readonly mainContextUnavailable?: true
 }
 
 /** One backend's quota as the host reports it (D28; structural twin of the host `BackendUsage`). */

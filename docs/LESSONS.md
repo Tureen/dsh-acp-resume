@@ -175,6 +175,12 @@
    - **现在靠什么防**:① 宿主独立端点 `acpResume/workbench*` 强制双校验——Gateway 认证的 `owner` principal（非 owner 先被 Gateway `remoteAccess` 默认拒绝，方法内 `requireOwnerPrincipal` 兜底 fail-closed）且目标会话严格满足 `ownerSessionId === undefined && isDirect === true`；② 所有有 `ownerSessionId` 的会话（派工或侧栏直聊）及历史无主非直聊继续在工作台只读，且被 `workbench*` 端点拒绝；③ 原有会话级写端点继续严格要求 `ownedChat(chatId, sessionId)`，拒绝无 seat、伪造 owner 与跨 owner；④ 独立新建不依赖选中或创建主会话，也不假绑依赖 owner 的团队角色。由真实 Gateway 正反向测试（`tests/d96-workbench-gateway.spec.ts`）与 UI 变异测试（`tests/main-monitor.spec.tsx`）共同守住。
    - **证据**:D96、`src/panel.ts`、`src/client/MainMonitor.tsx`、`tests/d96-workbench-gateway.spec.ts`、DSH `dsh-api-gateway/src/index.ts:804-858`。
 
+8. **宿主进程内新开回环 HTTP 服务就是新增了一块独立网络攻击面——绝不能只靠「绑 `127.0.0.1` + Bearer 令牌」草草过关（D99 自省）**。
+   - **违反会怎样**:① 桌面版 `process.execPath` 是 Electron 主程序，若给 MCP stdio shim 的 `env` 漏写 `ELECTRON_RUN_AS_NODE=1`，每次建伴随直聊都会弹出一个新的 DSH GUI 窗口；② Bridge 不经 DSH Gateway，缺 `Host` 校验会被网页 DNS rebinding 访问，不拒 `Origin` 会暴露跨源探测面；③ 固定文字的提示词围栏可被主会话原文伪造闭合；④ 事件清洗用黑名单会漏过 `request/header`（系统提示与工具表）与 `agent/inbox/spliced`（别的 ACP 子代理结果）；⑤ 宿主内读 40 MB / 6 万事件冷会话无单飞、无超时、无 revision 缓存或用正则搜索，会被单次工具调用拖垮；⑥ 外部 CLI 会把 `mcpServers[].env` 落盘（真机探针证实 `agy 1.5.20` 将 env 写入 `~/.gemini/antigravity-cli/conversations/<sessionId>.db`），若端口不随机、令牌不在释放/重连时立刻吊销，就会留下持久凭证；⑦ stdio shim 对 HTTP `401` 透传 `id: null` 会导致等待原请求 `id` 的 MCP 客户端永久挂起。
+   - **根因**:方案初稿把「宿主内回环 Bridge」当成内部函数调用来想，只关注了令牌鉴权，忘了它绕过了 DSH Gateway、运行在 Electron 宿主进程内且对接不可信的第三方 CLI 与网页环境。
+   - **现在靠什么防**:`src/main-context-bridge.ts` 强制 `Host === 127.0.0.1:<port>`、拒任何 `Origin` 头与非 `POST /mcp`、`timingSafeEqual` Bearer 令牌、`ELECTRON_RUN_AS_NODE=1`、每令牌单飞 + 5s 超时 + `initialize` 真实握手门控（识破静默忽略 `mcpServers` 的后端）；`src/main-context-reader.ts` 仅走 `ctx.sessionPersistence.stat/open('read')`（禁废弃 `snapshotEvents`/`eventAt`）、rc.5 严格事件白名单、revision LRU 缓存、纯子串搜索、UTF-8 码点安全 12 KiB 截断与随机 16 进制 nonce 围栏 JSON；`src/mcp-main-session-shim.ts` 对非 2xx 精确关联原请求 `id`；`src/pool.ts` 以注册表 `ownerSessionId` 签发令牌并在释放/重连/销毁时立即吊销。由 `tests/d99-companion-mcp.spec.ts`、真实 Gateway 测试 `tests/d99-companion-mcp-gateway.spec.ts`、五组变异必红与 `kiro-cli`/`agy`/`lingee-cli` 三端真机实测共同守住。
+   - **证据**:D99、`src/main-context-bridge.ts`、`src/main-context-reader.ts`、`src/mcp-main-session-shim.ts`、`tests/d99-companion-mcp.spec.ts`、`tests/d99-companion-mcp-gateway.spec.ts`。
+
 ---
 
 ## 四、测试:哪些 bug 在测试里复现不出来,怎么守
@@ -252,6 +258,18 @@
     - **根因**:设计 D89 时把注意力全放在「能否零主会话发消息」的主链路上，复刻 `TerminalGuide` 时直接借用了最简 `+` 图标与「只列 ready」过滤，没有把组件放进 DSH 真实侧栏壳层审视相邻图标，也没有逐条走查「未登录 / 默认不可用 / 角色首轮很慢 / 首次见到新术语」四类非快乐路径。
     - **现在靠什么防**:① 新增任何顶栏按钮前，先对照宿主真实页签条/工具栏相邻图标，避免裸 `+` / 裸 `×` 撞形（D93 改为与引导卡一致的对话+加号图形 `DirectChatGlyph`）；② 下拉菜单对不可用后端改为**禁用态保留并附 3 字原因**（需登录/待配置/未验证/不可用），报错与全未就绪态必须带「查看后端状态」跳转；③ 一键直开卡在遵守零空转轮询的前提下经被动缓存读（`getSnapshot()`，不订阅）标出默认后端名，默认未就绪时改弹菜单；④ 首次引入的新概念短徽标必配解释性 `title`，需要跑模型轮次的慢启动独立文案并附计时。
     - **证据**:D89、D93（`/tmp/acp-ext-design/D93-UX-NOTES.md`）、`src/client/DirectChatLauncher.tsx`、`src/client/locales.ts`。
+
+18. **声称「真机 E2E」之前，数据必须真正经过宿主持久化与真实服务路径，绝不能在最后一层塞假 reader / 不校验参数的 mock**。
+    - **违反会怎样**:D99 初版（`acbb36a`）报告声称「编译后生产代码真机三端 E2E 精确读出 `E2E_OMEGA_991`」，结果 kiro 在隔离 DSH rc.5 真机上一跑即 100% 阻断失败（每次调用均返回 `owning main session could not be read`）。根因是 `src/main-context-reader.ts` 调了 `handle.read({ signal })`，而真实 rc.5 `StorageHandle.read(offset = 0, length, options)` 校验 `offset` 必须是非负安全整数，传入 `{ signal }` 直接抛 `TypeError`；我们的全部单测和 E2E 脚本都用了 `read: async () => ({ events })` 这种不接参数、不校验签名的假持久化，把 100% 必炸的阻断缺陷全部放过了。
+    - **根因**:对接宿主服务（如 `ctx.sessionPersistence`）时凭想象手写了最小接口 `read?(options)`，没有先读官方 `storage.ts` 实现签名，也没有把真实 `JsonlSessionPersistence` 或隔离 DSH 实例纳入 E2E 路径，导致「真机 E2E」实际只验了 CLI→Bridge 这一半、跳过了 Bridge→真实存储这一半。
+    - **现在靠什么防**:① 对接任何宿主服务前必先读真实 `.d.ts` 与实现源码核对参数顺序和校验逻辑；② 单测替身必须严格执行与宿主相同的参数校验，并补跑真实磁盘 `JsonlSessionPersistence`（`tests/d99-companion-mcp.spec.ts` Test 5）+ 对应变异；③ 凡宣称「真机 E2E」，必须在隔离真实 DSH（如 `DSH_HOME=/tmp/... dsh --profile web`）上走完真实磁盘存储与真实后端全链路，绝不把「真 CLI + 假存储」冒充真机 E2E。
+    - **证据**:D99、`/tmp/acp-ext-design/D99-REVIEW.md`、`src/main-context-reader.ts`、`tests/d99-companion-mcp.spec.ts`、DSH `session-persistence-jsonl/src/storage.ts:118-128`。
+
+19. **前置探针必须覆盖「真实数据读出与字段形状」，不能只探「RPC 能不能调通、回一个写死的金丝雀」**。
+    - **违反会怎样**:D99 第 0 步三端探针只验了 `kiro-cli` / `agy` 能拉起 stdio shim 并把 `tools/call` 打到 mock 脚本返回固定金丝雀 `CANARY_MAIN_SESSION_42`，既没有探真实 `sessionPersistence.open('read')` 的读取签名，也没有拿本机真实 `~/.dsh/sessions` 的 Zstd JSONL 文件跑一遍清洗器——结果同时漏掉了 `handle.read(offset, length, options)` 阻断 bug 与 `compaction/summary` 实际存的是 `data.summary = [{ type: 'text', text }]` 数组（代码只认字符串、导致所有真实会话的压缩摘要提取率为 0%）。
+    - **根因**:把探针目标缩窄成了「协议通路可行性」，默认下游数据格式与自己想象的一样，没有把真实线上样本数据喂给清洗/解析代码。
+    - **现在靠什么防**:凡涉及解析宿主持久化、日志或协议载荷的新功能，前置探针必须包含「拿本机真实数据样本跑解析/清洗」这一步，把真实字段形态核实后再写测试夹具与实现代码，绝不凭印象编造夹具（否则夹具与实现互相印证、同时出错）。
+    - **证据**:D99、`/tmp/acp-ext-design/D99-REVIEW.md`、`src/main-context-reader.ts`（`extractCompactionSummary`）、DSH `session-format-v3-to-v4/tests/relationships.spec.ts:42`。
 
 ## 五、并行开发与合并
 
@@ -477,3 +495,4 @@
 - **2026-12-08｜1.4.0 工具卡展开态仅凭 jsdom 放行致四类渲染失调**:未在真实浏览器点开工具卡验收,导致裸 `CommandText` 横滚、紫红 `JsonTree`、14px 正文输出与命令重复一并上线;1.4.4 对齐 DSH `ToolRow`（执行类统一单张换行 `TerminalBlock`、通用卡单字阶两列 `.ioCard` 配内缩滚动条）并经 `ego-browser` 416px 实机截图验收,确立「交互展开态 UI 改动必真机截图验收」永久规矩(D84,见第四节第 15 条)。
 - **2026-12-09｜D89 顶栏直聊独立审计暴露生命周期与非快乐路径 UX 盲区**:kiro 审计查出直聊标记内存态重启丢失、无工作区回落 `process.cwd()`、设置变更中拒发漏判、引导卡关着也轮询 115 次、起始页签重挂载双启动 5 项实现/CPU 缺陷并先行修净;UX 自省分诊 10 条建议后落地 8 项（顶栏图标去撞形、被动缓存标默认后端、未就绪后端灰显附原因、报错/空菜单跳后端状态、角色引导计时、起始页签换后端、「直聊」徽标 `title`、关闭态显式说明）并驳回 2 项,沉淀「入口 UI 必同审宿主邻近图标与非快乐路径」(D93,见第四节第 17 条)。
 - **2026-12-10｜D97 快捷键默认 ⌘⇧A 撞 `session.archive`,隔离 DSH web 整个起不来**:rc.5 注册表让重叠默认键的后注册者抛错，我们先注册，倒下的是官方 `ui-workspace`;同轮还查出 Linux 桌面保留 Ctrl+A 组合、hoc 层缺 `id` 静默不渲染。改 ⌘⌥A、等 `uiWorkspace` 后注册、测试监听失败 fiber(D97,见第一节第 11、12 条)。
+- **2026-12-10｜D99 伴随直聊回环 MCP Bridge 威胁模型自省与隔离真机阻断复盘**:① 初稿只关注 Bearer 令牌，独立审计补齐 `ELECTRON_RUN_AS_NODE=1`、`Host`/`Origin` 防 DNS rebinding、随机 nonce 围栏、rc.5 白名单清洗、单飞/超时/revision 缓存与 `initialize` 真实握手门控；② 提交 `acbb36a` 经 kiro 隔离 DSH 真机复核暴露阻断 bug：`handle.read({ signal })` 违背 rc.5 `read(offset = 0, length, options)` 导致真机 100% 抛 `TypeError`，且 `compaction/summary` 实际存数组 `[{type:'text',text}]` 导致摘要读取率 0%，原因系测试与 E2E 全部使用不校验参数的假持久化且探针未读真实存储数据；补齐真实 `JsonlSessionPersistence` 用例、数组兼容、落盘如实披露、5s 异步初始化宽限、去重 `structuredContent`、shim 10s 超时与 `conn.processDone` 异常退出即时吊销，并在隔离 DSH `0.2.2-rc.5` 真机复验通过(D99,见第三节第 8 条、第四节第 18、19 条)。

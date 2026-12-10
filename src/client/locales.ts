@@ -479,6 +479,7 @@ export const zh = {
   newDirectChatSelectAria: '选择 ACP 后端或角色',
   directChatBadge: '直聊',
   directChatBadgeTitle: '你直接发起的 ACP 对话：在侧栏发消息不会通知主会话',
+  companionDirectBadgeTitle: '你从主会话旁发起的伴随直聊：侧栏发消息不通知主会话；ACP 可按需读取主会话摘录（摘录会存入后端会话记录——agy 的转录文件为 0644、同机其他账号可能读到；agy 另将一次性 MCP 配置明文存入其会话库 .db）',
   directChatDefaultOption: '{name}（默认）',
   directChatBackendNeedsLogin: '{name}（需登录）',
   directChatBackendNeedsConfig: '{name}（待配置）',
@@ -505,6 +506,7 @@ export const zh = {
   directChatErrorBusy: '该角色正在启动会话，请稍候',
   directChatErrorForbidden: '当前连接无权在工作台新建对话',
   directChatErrorGeneric: '未能启动 ACP 对话，请稍后重试',
+  companionMainContextUnavailable: '当前后端暂不支持按需读取主会话上下文',
 } satisfies Record<string, string>
 
 /** Panel copy key. */
@@ -982,6 +984,7 @@ export const en: Record<PanelCopyKey, string> = {
   newDirectChatSelectAria: 'Choose ACP backend or role',
   directChatBadge: 'Direct',
   directChatBadgeTitle: 'Direct ACP chat started by you: sidebar messages do not notify the main session',
+  companionDirectBadgeTitle: "Companion direct ACP chat: sidebar messages do not notify the main session; ACP may read main-session excerpts on demand (excerpts land in the backend's own conversation records — agy transcript files are 0644 and may be readable by other accounts on this machine; agy also stores the one-time MCP config in plaintext in its conversation .db)",
   directChatDefaultOption: '{name} (default)',
   directChatBackendNeedsLogin: '{name} (sign in required)',
   directChatBackendNeedsConfig: '{name} (needs config)',
@@ -1008,6 +1011,7 @@ export const en: Record<PanelCopyKey, string> = {
   directChatErrorBusy: 'This role is already starting a chat; please wait',
   directChatErrorForbidden: 'This connection is not authorized to start a standalone workbench chat',
   directChatErrorGeneric: 'Could not start ACP chat; try again later',
+  companionMainContextUnavailable: 'This backend does not support on-demand main-session context reading yet',
 }
 
 /** Structural twin of the locale `t` seat for this namespace. */

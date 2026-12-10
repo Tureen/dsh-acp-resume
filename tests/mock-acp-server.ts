@@ -339,6 +339,12 @@ function makeAgent() {
     },
     async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
       if (process.env.MOCK_AUTH_REQUIRED === '1') throw RequestError.authRequired()
+      if (process.env.MOCK_CAPTURE_MCP_FILE !== undefined) {
+        appendFileSync(process.env.MOCK_CAPTURE_MCP_FILE, `${JSON.stringify({ op: 'new', mcpServers: params.mcpServers ?? [] })}\n`)
+      }
+      if (process.env.MOCK_REJECT_MCP === '1' && Array.isArray(params.mcpServers) && params.mcpServers.length > 0) {
+        throw new RequestError(-32602, 'mock: mcpServers not supported on this backend')
+      }
       sessionCwd = params.cwd
       // Optionally signal "newSession reached" and block until released, so a
       // test can cancel DURING newSession (the early-cancel race window) on a
@@ -361,6 +367,12 @@ function makeAgent() {
       return { sessionId: id, ...(process.env.MOCK_CONFIG_OPTIONS && { configOptions: JSON.parse(process.env.MOCK_CONFIG_OPTIONS) }) }
     },
     async loadSession(params: LoadSessionRequest, conn: AgentContext): Promise<LoadSessionResponse> {
+      if (process.env.MOCK_CAPTURE_MCP_FILE !== undefined) {
+        appendFileSync(process.env.MOCK_CAPTURE_MCP_FILE, `${JSON.stringify({ op: 'load', mcpServers: params.mcpServers ?? [] })}\n`)
+      }
+      if (process.env.MOCK_REJECT_MCP === '1' && Array.isArray(params.mcpServers) && params.mcpServers.length > 0) {
+        throw new RequestError(-32602, 'mock: mcpServers not supported on load')
+      }
       if (LOAD_GATE !== undefined) {
         writeFileSync(LOAD_GATE.ready, 'at-load')
         while (!existsSync(LOAD_GATE.go)) await new Promise(r => setTimeout(r, 10))

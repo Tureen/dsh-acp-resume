@@ -51,6 +51,7 @@ import type { ChatOptions, SessionChoices } from './chat-options.js'
 import type { AcpConnection, AcpSessionSpec, AcpSteerMode, AcpSteerResult, OpenAcpMode } from './connection.js'
 import { AcpConnectionError, isLoadSessionMissing, openAcpAdmin, openAcpConnection } from './connection.js'
 import { openCodexConnection } from './connection-codex.js'
+import type { MainContextBridge } from './main-context-bridge.js'
 import { assertUsableCwd } from '@deepseek-ai/dsh-subagent'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { buildChildArgs, stripVolatileFlags, type AgentEngineSetting, type ModelSelect } from './engine.js'
@@ -157,6 +158,8 @@ export interface PooledChatInfo {
   readonly remoteDelete?: 'supported'
   /** Opened directly by the user from the right sidebar without main-model dispatch (D89); persisted in the registry entry since D93. */
   readonly direct?: true
+  /** Companion direct chat could not attach the on-demand main-session MCP tool on this backend (D99); memory-only projection. */
+  readonly mainContextUnavailable?: true
 }
 
 /** Mid-turn steer availability reported by list tools (D51). */
@@ -186,6 +189,8 @@ export type FreshSessionReason = 'load-rejected' | 'repeated-errors'
 
 /** Number of consecutive settled `error` turns before the next send starts a fresh remote session (D6). */
 export const CONSECUTIVE_ERROR_FRESH_SESSION_THRESHOLD = 3
+/** Grace window (ms) after opening a companion chat before an uninitialized MCP shim is reported unavailable (D99: prevents false positives on async-init CLIs like kiro-cli). */
+export const MAIN_CONTEXT_INIT_GRACE_MS = 5_000
 /** Stable identity of the legacy top-level backend (D24). */
 export const DEFAULT_BACKEND = 'default'
 
@@ -270,6 +275,10 @@ export interface PoolOptions {
   readonly backendDefaults?: () => Readonly<Record<string, BackendDefault>>
   /** Non-fatal pool conditions (e.g. a corrupt registry file set aside). */
   readonly onWarn?: (message: string) => void
+  /** In-process Host loopback MCP bridge for D99 companion direct chats; absent disables companion MCP mounting. */
+  readonly mainContextBridge?: MainContextBridge
+  /** Override async MCP `initialize` grace window (ms) before reporting `mainContextUnavailable` (default {@link MAIN_CONTEXT_INIT_GRACE_MS}). */
+  readonly mainContextInitGraceMs?: number
   /** Host admission for new chats, independent of existing chats' saved bindings. */
   readonly dispatch?: {
     select(backend?: string, signal?: AbortSignal): string | Promise<string>
@@ -360,6 +369,8 @@ export interface RoleCallContext {
 export interface RoleSendOptions {
   /** Id for the chat if this call provisions the role (D63); ignored when the role already has one. */
   readonly newChatId?: string
+  /** Mark a newly provisioned role chat as a right-sidebar companion direct chat (D89/D93/D99). */
+  readonly direct?: true
   /**
    * Absolute working directory for the role's chat if this call provisions it
    * (D64), instead of the blueprint's `cwd`. A role already bound to a chat
@@ -394,6 +405,8 @@ interface LiveChat {
   receiveEvent(event: TurnEvent): void
   readonly chatId: string
   conn: AcpConnection
+  /** Epoch ms when this live connection was attached (D99 async MCP init grace window). */
+  readonly openedAt: number
   idleTimer: NodeJS.Timeout | undefined
   busy: boolean
   changing?: boolean
@@ -617,6 +630,8 @@ export class AcpSessionPool {
   private readonly backendSteerModeCache = new Map<string, AcpSteerMode>()
   /** Per-chat session-level overrides applied after config defaults on reconnect; memory only, never persisted (D44/D48). */
   private readonly reconnectOverrides = new Map<string, { readonly model?: string; readonly effort?: string }>()
+  /** Companion direct chats whose backend fell back without main-session MCP (D99); memory only, never persisted. */
+  private readonly mainContextFallbackChats = new Set<string>()
   /** Session-scoped active team choice; memory only, never persisted (D57). */
   private readonly activeTeams = new Map<string, string>()
   /** Latest session title reported by `session_info_update` per chat; memory only, never persisted (D58 Step 4). */
@@ -660,6 +675,7 @@ export class AcpSessionPool {
         steer: this.steerSupportFor(e.chatId, backend),
         ...(this.remoteDeleteFor(e.chatId, backend) === undefined ? {} : { remoteDelete: 'supported' as const }),
         ...(e.direct === true ? { direct: true as const } : {}),
+        ...(this.isMainContextUnavailable(e.chatId, e.direct === true, e.ownerSessionId, this.live.has(e.chatId), e.turnCount) ? { mainContextUnavailable: true as const } : {}),
       })
     })
   }
@@ -709,6 +725,29 @@ export class AcpSessionPool {
 
   /** Backends whose latest handshake declared `session/delete` (D54); memory only, refreshed by every live connection. */
   private readonly backendRemoteDelete = new Set<string>()
+
+  /**
+   * Honest availability check for D99 companion MCP:
+   * - Explicit fallback (backend rejected `mcpServers` or Codex MVP) -> unavailable immediately.
+   * - Live companion chat whose shim has NOT sent MCP `initialize` to the Bridge -> unavailable once
+   *   either the async-handshake grace window (`mainContextInitGraceMs`) elapses OR a turn has
+   *   settled without `initialize` (avoids false positives on async-init CLIs like kiro-cli while
+   *   still catching backends that silently ignore `mcpServers`).
+   * - Non-companion chats (workbench direct or D85 dispatched) -> false (not applicable).
+   */
+  private isMainContextUnavailable(chatId: string, direct: boolean, ownerSessionId: string | undefined, active: boolean, turnCount?: number): boolean {
+    if (!direct || ownerSessionId === undefined || ownerSessionId === '') return false
+    if (this.mainContextFallbackChats.has(chatId)) return true
+    if (active && this.opts.mainContextBridge !== undefined && !this.opts.mainContextBridge.isInitialized(chatId)) {
+      const live = this.live.get(chatId)
+      const graceMs = this.opts.mainContextInitGraceMs ?? MAIN_CONTEXT_INIT_GRACE_MS
+      if (live !== undefined && (turnCount ?? 0) === 0 && (Date.now() - live.openedAt) < graceMs) {
+        return false
+      }
+      return true
+    }
+    return false
+  }
 
   /** Whether this chat's backend can delete its remote session: a live connection's word, else the last one remembered. */
   private remoteDeleteFor(chatId: string, backend: string): 'supported' | undefined {
@@ -943,12 +982,14 @@ export class AcpSessionPool {
     }
     const now = Date.now()
     const controller = new AbortController()
+    const companion = options.direct === true && ownerSessionId !== '' ? { chatId, ownerSessionId } : undefined
     const opening = (async (): Promise<AcpConnection> => {
       const startupSignal = windowSignal(controller, signal)
       let conn: AcpConnection
       try {
-        conn = await this.connect(backendSpec, cwd, { mode: 'new' }, startupSignal, 'start')
+        conn = await this.connect(backendSpec, cwd, { mode: 'new' }, startupSignal, 'start', companion)
       } catch (error: unknown) {
+        this.opts.mainContextBridge?.revoke(chatId)
         if (!startupSignal.aborted && error instanceof AcpConnectionError && this.opts.dispatch !== undefined) {
           const needsLogin = backendSpec.protocol !== 'codex' && error.category === 'protocol' && error.jsonRpcCode === -32000 // ACP AuthRequired
           if (needsLogin || error.stage === 'initialize') {
@@ -960,8 +1001,14 @@ export class AcpSessionPool {
         }
         throw error
       }
-      if (this.disposed) await this.discard(conn, 'acp-resume: pool already disposed')
-      if (controller.signal.aborted) await this.discard(conn, `acp-resume: chat ${chatId} was released before it started`)
+      if (this.disposed) {
+        this.opts.mainContextBridge?.revoke(chatId)
+        await this.discard(conn, 'acp-resume: pool already disposed')
+      }
+      if (controller.signal.aborted) {
+        this.opts.mainContextBridge?.revoke(chatId)
+        await this.discard(conn, `acp-resume: chat ${chatId} was released before it started`)
+      }
       try {
         this.registry.upsert({
           chatId,
@@ -977,6 +1024,7 @@ export class AcpSessionPool {
         })
       } catch (error: unknown) {
         // Not tracked yet: without this dispose the child would be an orphan no close or teardown reaches.
+        this.opts.mainContextBridge?.revoke(chatId)
         await this.disposeQuietly(conn)
         throw error
       }
@@ -995,7 +1043,7 @@ export class AcpSessionPool {
     }
     this.assertLive()
     const fallbackNotice = route.fallbackFrom === undefined ? undefined : this.fallbackNotice(route.fallbackFrom, backend)
-    return { chatId, remoteSessionId: conn.remoteSessionId, cwd, ...(label === '' ? {} : { label }), ...(ownerSessionId === '' ? {} : { ownerSessionId }), backend, backendDisplay: this.displayBackend(backend), backendCount: this.backends.size, active: true, lastActive: now, steer: this.steerSupportFor(chatId, backend), ...(options.direct === true ? { direct: true as const } : {}), ...(fallbackNotice === undefined ? {} : { fallbackNotice }) }
+    return { chatId, remoteSessionId: conn.remoteSessionId, cwd, ...(label === '' ? {} : { label }), ...(ownerSessionId === '' ? {} : { ownerSessionId }), backend, backendDisplay: this.displayBackend(backend), backendCount: this.backends.size, active: true, lastActive: now, steer: this.steerSupportFor(chatId, backend), ...(options.direct === true ? { direct: true as const } : {}), ...(this.isMainContextUnavailable(chatId, options.direct === true, ownerSessionId === '' ? undefined : ownerSessionId, true) ? { mainContextUnavailable: true as const } : {}), ...(fallbackNotice === undefined ? {} : { fallbackNotice }) }
   }
 
   /**
@@ -1271,6 +1319,8 @@ export class AcpSessionPool {
     this.registry.remove(chatId)
     this.roster.removeChat(chatId)
     this.consecutiveErrorTurns.delete(chatId)
+    this.mainContextFallbackChats.delete(chatId)
+    this.opts.mainContextBridge?.revoke(chatId)
     this.reconnectOverrides.delete(chatId)
     this.sessionTitles.delete(chatId)
     this.turnLog.remove(chatId)
@@ -1548,7 +1598,7 @@ export class AcpSessionPool {
    * @param cwd - working directory for a chat this call provisions (D64); refused when the instance is bound elsewhere.
    * @param instance - optional instance name (D90) for a parallel instance of the same role.
    */
-  async startForRole(role: string, context: RoleCallContext, signal?: AbortSignal, permissionResolver?: PermissionRequestResolver, cwd?: string, instance?: string): Promise<PooledChatInfo> {
+  async startForRole(role: string, context: RoleCallContext, signal?: AbortSignal, permissionResolver?: PermissionRequestResolver, cwd?: string, instance?: string, direct?: true): Promise<PooledChatInfo> {
     this.assertLive()
     const normInstance = normalizeInstanceName(instance)
     const resolved = this.resolveRoleTarget(role, context, normInstance)
@@ -1557,6 +1607,7 @@ export class AcpSessionPool {
     return this.provision(role, context, signal, permissionResolver, resolved.workspace, {
       ...(wanted === undefined ? {} : { cwd: wanted }),
       ...(normInstance === undefined ? {} : { instance: normInstance }),
+      ...(direct === true ? { direct: true as const } : {}),
     })
   }
 
@@ -1649,7 +1700,7 @@ export class AcpSessionPool {
     if (this.provisioning.has(key)) throw roleInFlight(role, false, instance)
     // D64: a call-time cwd replaces the blueprint's for this chat; the registry records it, so reconnects reuse it.
     const target = options.cwd === undefined ? blueprint : { ...blueprint, cwd: options.cwd }
-    const pending = this.provisionFromBlueprint(target, roles, context.ownerSessionId, teamId, teamName, signal, permissionResolver, options.newChatId, instance)
+    const pending = this.provisionFromBlueprint(target, roles, context.ownerSessionId, teamId, teamName, signal, permissionResolver, options.newChatId, instance, options.direct)
     this.provisioning.set(key, pending)
     try {
       return await pending
@@ -1668,9 +1719,10 @@ export class AcpSessionPool {
     permissionResolver: PermissionRequestResolver | undefined,
     chatId?: string,
     instance?: string,
+    direct?: true,
   ): Promise<PooledChatInfo> {
     const label = instance === undefined ? blueprint.name : `${blueprint.name}/${instance}`
-    const chat = await this.start(blueprint.cwd, signal, { label, ownerSessionId, backend: blueprint.backend, ...(chatId === undefined ? {} : { chatId }) })
+    const chat = await this.start(blueprint.cwd, signal, { label, ownerSessionId, backend: blueprint.backend, ...(chatId === undefined ? {} : { chatId }), ...(direct === true ? { direct: true as const } : {}) })
     const discard = async (reason: string, cause?: unknown): Promise<never> => {
       // A half-built role is not kept: the next reference provisions it again.
       await this.remove(chat.chatId).catch((error: unknown) => { this.report(error) })
@@ -1789,6 +1841,8 @@ export class AcpSessionPool {
     await Promise.allSettled([...this.live.keys()].map(id => this.close(id)))
     this.consecutiveErrorTurns.clear()
     this.reconnectOverrides.clear()
+    this.mainContextFallbackChats.clear()
+    await this.opts.mainContextBridge?.dispose()
     this.backendChoicesCache.clear()
     this.activeTeams.clear()
     this.sessionTitles.clear()
@@ -1903,8 +1957,15 @@ export class AcpSessionPool {
     }
   }
 
-  /** Open the bound backend's wire protocol (D25), applying live `backendDefaults` over static config (D48). */
-  private connect(backend: BackendSpec, cwd: string, open: OpenAcpMode, signal: AbortSignal | undefined, source: 'start' | 'continuation'): Promise<AcpConnection> {
+  /** Open the bound backend's wire protocol (D25), applying live `backendDefaults` over static config (D48) and optional D99 companion MCP. */
+  private async connect(
+    backend: BackendSpec,
+    cwd: string,
+    open: OpenAcpMode,
+    signal: AbortSignal | undefined,
+    source: 'start' | 'continuation',
+    companion?: { readonly chatId: string; readonly ownerSessionId: string },
+  ): Promise<AcpConnection> {
     const checkedCommand = source === 'start' ? this.opts.dispatch?.executable?.(backend.name) : undefined
     const resolvedSteerMode = this.resolveSteerMode(backend)
     if (resolvedSteerMode !== undefined) this.backendSteerModeCache.set(backend.name, resolvedSteerMode)
@@ -1918,34 +1979,63 @@ export class AcpSessionPool {
     const hasLiveDefault = Boolean(liveDefault?.model?.trim() || liveDefault?.effort?.trim())
     const effective = this.effectiveDefaultsFor(backend)
     if (backend.protocol !== 'codex') {
-      if (!hasLiveDefault) return openAcpConnection(base, open, signal)
-      const cli = commandKind(backend.specBase.command)
-      const useSession = backend.modelSelect === 'session'
-        || backend.specBase.sessionModel !== undefined
-        || backend.specBase.sessionEffort !== undefined
-        || cli === 'agy'
-        || (cli === 'kiro-cli' && (backend.agentEngine ?? 'v3') === 'v3')
-      const args = backend.rawArgs !== undefined
-        ? buildChildArgs(backend.rawArgs, {
-            engine: backend.agentEngine ?? 'v3',
-            modelSelect: useSession ? 'session' : 'flag',
-            ...(effective.model === undefined ? {} : { model: effective.model }),
-            ...(effective.effort === undefined ? {} : { effort: effective.effort }),
-          })
-        : base.args
-      const acpSpec: AcpSessionSpec = {
-        ...base,
-        args,
-        ...(useSession ? {
-          ...(effective.model === undefined ? {} : { sessionModel: effective.model }),
-          ...(effective.effort === undefined ? {} : { sessionEffort: effective.effort }),
-          ...(effective.effort === undefined ? {} : { effortOptionId: cli === 'agy' ? 'thought_level' : 'effortLevel' }),
-        } : {}),
+      const grant = companion !== undefined && this.opts.mainContextBridge !== undefined
+        ? await this.opts.mainContextBridge.issue(companion.chatId, companion.ownerSessionId)
+        : undefined
+      const mcpOverride = grant === undefined ? {} : { mcpServers: [grant.mcpServer] }
+      let acpSpec: AcpSessionSpec
+      if (!hasLiveDefault) {
+        acpSpec = { ...base, ...mcpOverride }
+      } else {
+        const cli = commandKind(backend.specBase.command)
+        const useSession = backend.modelSelect === 'session'
+          || backend.specBase.sessionModel !== undefined
+          || backend.specBase.sessionEffort !== undefined
+          || cli === 'agy'
+          || (cli === 'kiro-cli' && (backend.agentEngine ?? 'v3') === 'v3')
+        const args = backend.rawArgs !== undefined
+          ? buildChildArgs(backend.rawArgs, {
+              engine: backend.agentEngine ?? 'v3',
+              modelSelect: useSession ? 'session' : 'flag',
+              ...(effective.model === undefined ? {} : { model: effective.model }),
+              ...(effective.effort === undefined ? {} : { effort: effective.effort }),
+            })
+          : base.args
+        acpSpec = {
+          ...base,
+          args,
+          ...mcpOverride,
+          ...(useSession ? {
+            ...(effective.model === undefined ? {} : { sessionModel: effective.model }),
+            ...(effective.effort === undefined ? {} : { sessionEffort: effective.effort }),
+            ...(effective.effort === undefined ? {} : { effortOptionId: cli === 'agy' ? 'thought_level' : 'effortLevel' }),
+          } : {}),
+        }
       }
-      return openAcpConnection(acpSpec, open, signal)
+      try {
+        const conn = await openAcpConnection(acpSpec, open, signal)
+        if (companion !== undefined && grant !== undefined) {
+          if (conn.mcpFallback === true) {
+            this.opts.mainContextBridge?.revoke(companion.chatId)
+            this.mainContextFallbackChats.add(companion.chatId)
+          } else {
+            this.mainContextFallbackChats.delete(companion.chatId)
+          }
+        }
+        return conn
+      } catch (error: unknown) {
+        if (companion !== undefined && grant !== undefined) {
+          this.opts.mainContextBridge?.revoke(companion.chatId)
+        }
+        throw error
+      }
     }
     const codex = backend.codex
     if (codex === undefined) throw new Error(`acp-resume: missing settings for Codex backend ${backend.name}`)
+    // D99 MVP: Codex app-server MCP tool calls were not verified end-to-end; mark companion chats honestly unavailable.
+    if (companion !== undefined && this.opts.mainContextBridge !== undefined) {
+      this.mainContextFallbackChats.add(companion.chatId)
+    }
     // Resume preserves the thread model unless explicitly overridden. If D6 replaces
     // a lost thread without an override, app-server uses its own model settings.
     const model = effective.model ?? (source === 'start' ? this.opts.dispatch?.model?.(backend.name) : undefined)
@@ -1972,6 +2062,8 @@ export class AcpSessionPool {
   }
 
   private async release(chatId: string, chat: LiveChat): Promise<void> {
+    // D99: revoke the companion MCP capability token immediately as release begins.
+    this.opts.mainContextBridge?.revoke(chatId)
     this.recordBackendChoices(chatId, chat.conn.sessionChoices)
     if (chat.conn.sessionTitle === null) {
       this.sessionTitles.delete(chatId)
@@ -2026,20 +2118,23 @@ export class AcpSessionPool {
   /** Reconnect a saved remote session, or skip load after repeated failed turns (D6). */
   private async reopen(entry: RegistryEntry, signal: AbortSignal | undefined, forceFresh: boolean): Promise<{ conn: AcpConnection; freshSessionReason: FreshSessionReason | undefined; lost?: Error }> {
     const backend = this.backendFor(entry)
+    const companion = entry.direct === true && entry.ownerSessionId !== undefined && entry.ownerSessionId !== ''
+      ? { chatId: entry.chatId, ownerSessionId: entry.ownerSessionId }
+      : undefined
     if (forceFresh) {
-      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation')
+      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', companion)
       await this.applyReconnectOverride(entry.chatId, backend, conn, signal)
       return { conn, freshSessionReason: 'repeated-errors' }
     }
     try {
-      const conn = await this.connect(backend, entry.cwd, { mode: 'load', sessionId: entry.remoteSessionId }, signal, 'continuation')
+      const conn = await this.connect(backend, entry.cwd, { mode: 'load', sessionId: entry.remoteSessionId }, signal, 'continuation', companion)
       await this.applyReconnectOverride(entry.chatId, backend, conn, signal)
       return { conn, freshSessionReason: undefined }
     } catch (error: unknown) {
       // Only a proven missing session is replaced; any other rejection keeps the binding (D6).
       if (!isLoadSessionMissing(error)) throw error
       this.assertLive()
-      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation')
+      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', companion)
       await this.applyReconnectOverride(entry.chatId, backend, conn, signal)
       return { conn, freshSessionReason: 'load-rejected', lost: error }
     }
@@ -2084,10 +2179,17 @@ export class AcpSessionPool {
   }
 
   private track(chatId: string, conn: AcpConnection): void {
-    const chat: LiveChat = { chatId, conn, receiveText, receiveEvent, idleTimer: undefined, busy: false, busyPromise: undefined, inFlight: undefined, closing: undefined }
+    const chat: LiveChat = { chatId, conn, openedAt: Date.now(), receiveText, receiveEvent, idleTimer: undefined, busy: false, busyPromise: undefined, inFlight: undefined, closing: undefined }
     this.live.set(chatId, chat)
     this.recordBackendChoices(chatId, conn.sessionChoices)
     this.armIdle(chat)
+    // D99: revoke the companion token immediately if the backend child dies unexpectedly (e.g. SIGKILL),
+    // instead of leaving it valid until the next send or idle release notices the dead process.
+    void conn.processDone?.then(() => {
+      if (this.live.get(chatId) === chat) {
+        this.opts.mainContextBridge?.revoke(chatId)
+      }
+    })
   }
 
   private armIdle(chat: LiveChat): void {

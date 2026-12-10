@@ -451,9 +451,54 @@ describe('D89 direct chat guide card, topbar launcher, and direct composer', () 
     )
     const detailBadge = view.container.querySelector('[data-direct-badge]')
     expect(detailBadge?.textContent).toBe('直聊')
-    expect(detailBadge?.getAttribute('title')).toBe(zh.directChatBadgeTitle)
+    // Companion direct chat (with ownerSessionId) discloses backend history + agy DB storage in tooltip (D99).
+    expect(detailBadge?.getAttribute('title')).toBe(zh.companionDirectBadgeTitle)
+    expect(zh.companionDirectBadgeTitle).toContain('agy')
+    expect(zh.companionDirectBadgeTitle).toContain('后端会话记录')
     expect(view.container.querySelector('[data-detail-composer]')?.textContent).toContain(zh.composerHintSendDirect)
     expect(view.container.querySelector('[data-composer-sync-owner]')).toBeNull()
+    expect(view.container.querySelector('[data-main-context-unavailable]')).toBeNull()
+
+    // D99: companion direct chat with mainContextUnavailable shows honest notice (hidden on workbench direct chat).
+    const fallbackCompanion = makeChat({ direct: true, ownerSessionId: OWNER_A, mainContextUnavailable: true })
+    expect(chatEqual(directChat, fallbackCompanion)).toBe(false)
+    view.rerender(
+      <ChatDetailBody
+        chatId={fallbackCompanion.chatId}
+        source={makeDetailSource({ status: 'ready', chat: fallbackCompanion, entries: [], total: 0, fetchedAt: NOW })}
+        tabVisible
+        currentSessionId={OWNER_A}
+        sendMessage={sendMessage}
+        t={t}
+      />,
+    )
+    expect(view.container.querySelector('[data-main-context-unavailable]')?.textContent).toBe(zh.companionMainContextUnavailable)
+
+    const workbenchChat = makeChat({ direct: true, ownerSessionId: undefined, mainContextUnavailable: true })
+    view.rerender(
+      <ChatDetailBody
+        chatId={workbenchChat.chatId}
+        source={makeDetailSource({ status: 'ready', chat: workbenchChat, entries: [], total: 0, fetchedAt: NOW })}
+        tabVisible
+        currentSessionId={OWNER_A}
+        sendMessage={sendMessage}
+        t={t}
+      />,
+    )
+    expect(view.container.querySelector('[data-main-context-unavailable]')).toBeNull()
+    expect(view.container.querySelector('[data-direct-badge]')?.getAttribute('title')).toBe(zh.directChatBadgeTitle)
+
+    // Restore original directChat for the rest of the assertions.
+    view.rerender(
+      <ChatDetailBody
+        chatId={directChat.chatId}
+        source={makeDetailSource({ status: 'ready', chat: directChat, entries: [], total: 0, fetchedAt: NOW })}
+        tabVisible
+        currentSessionId={OWNER_A}
+        sendMessage={sendMessage}
+        t={t}
+      />,
+    )
 
     const input = view.container.querySelector('[data-composer-input]') as HTMLTextAreaElement
     fireEvent.change(input, { target: { value: '直聊第一条' } })
@@ -535,7 +580,7 @@ describe('D89 direct chat guide card, topbar launcher, and direct composer', () 
     // D88 zero `·` guard on all new D89/D93 zh & en keys.
     const d89Keys: readonly PanelCopyKey[] = [
       'newDirectChatTitle', 'newDirectChatDescription', 'newDirectChatDescriptionWithBackend', 'newDirectChatSelectAria',
-      'directChatBadge', 'directChatBadgeTitle', 'directChatDefaultOption',
+      'directChatBadge', 'directChatBadgeTitle', 'companionDirectBadgeTitle', 'directChatDefaultOption',
       'directChatBackendNeedsLogin', 'directChatBackendNeedsConfig', 'directChatBackendUnverified', 'directChatBackendUnavailable',
       'directChatBackendsHeading', 'directChatRolesHeading', 'directChatLoadingBackends', 'directChatNoReadyBackend',
       'directChatOpenBackendStatus', 'directChatDisabledHint',
@@ -544,6 +589,7 @@ describe('D89 direct chat guide card, topbar launcher, and direct composer', () 
       'composerSyncOwnerLabel', 'composerSyncOwnerTitle', 'composerErrorOwnerNotLive',
       'directChatErrorUnknownBackend', 'directChatErrorLoginRequired', 'directChatErrorUnavailable',
       'directChatErrorWorkspaceRequired', 'directChatErrorBusy', 'directChatErrorGeneric',
+      'companionMainContextUnavailable',
     ]
     for (const key of d89Keys) {
       expect(zh[key]).not.toContain('·')

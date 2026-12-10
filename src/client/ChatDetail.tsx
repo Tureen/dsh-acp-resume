@@ -257,6 +257,12 @@ const styles = {
     accentColor: 'var(--dsw-alias-button-info-fill, #3964FE)',
     cursor: 'pointer',
   },
+  companionNotice: {
+    margin: 0,
+    fontSize: FONT_SIZE_SMALL,
+    lineHeight: '18px',
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
 } satisfies Record<string, CSSProperties>
 
 function failure(error: unknown): string {
@@ -1353,7 +1359,13 @@ export function ChatDetailBody({
                 </>
               ) : chatName(chat, chatId)}
             </h2>
-            {chat?.direct === true ? <Tag tone="neutral"><span data-direct-badge="" title={t('directChatBadgeTitle')}>{t('directChatBadge')}</span></Tag> : null}
+            {chat?.direct === true ? (
+              <Tag tone="neutral">
+                <span data-direct-badge="" title={t(chat.ownerSessionId !== undefined ? 'companionDirectBadgeTitle' : 'directChatBadgeTitle')}>
+                  {t('directChatBadge')}
+                </span>
+              </Tag>
+            ) : null}
           </div>
           <div style={styles.headerActions}>
             {headerAction}
@@ -1386,6 +1398,11 @@ export function ChatDetailBody({
               </p>
               {!readOnly && settings !== undefined ? (
                 <ChatSettings key={chat.connectionId ?? 'released'} chat={chat} actions={settings} t={t} />
+              ) : null}
+              {chat.direct === true && chat.ownerSessionId !== undefined && chat.mainContextUnavailable === true ? (
+                <p style={styles.companionNotice} data-main-context-unavailable="">
+                  {t('companionMainContextUnavailable')}
+                </p>
               ) : null}
             </>
           )}
