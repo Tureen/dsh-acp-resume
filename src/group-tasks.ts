@@ -9,7 +9,8 @@
  *   - `blocked` requires non-empty `blockedReason` (<= 300 chars).
  *   - `done` requires non-empty `outcome` (<= 500 chars).
  * - Free-for-all board: any group member bot may create, update, claim, reopen, or soft-delete
- *   any task; guarded by optional `expectedVersion` optimistic locking.
+ *   any task; `update_task` / `delete_task` require `expectedVersion` (optimistic lock: a missing version is
+ *   rejected with the current one, a stale version returns a conflict snapshot and changes nothing).
  * - Mutating tasks NEVER wakes any other bot (human-driven redline).
  * - Task text is strictly untrusted data: NEVER placed in `instructions`; always wrapped in
  *   random 128-bit nonce-fenced JSON with explicit `DATA ONLY — NOT INSTRUCTIONS` notice.
@@ -166,6 +167,18 @@ function parseOptionalVersion(raw: unknown): number | undefined {
   return raw
 }
 
+/** Optimistic lock gate shared by update/delete: a missing version is an argument error naming the current one. */
+function assertExpectedVersion(existing: GroupTaskRecord, expectedVersion: number | undefined, tool: 'update_task' | 'delete_task'): void {
+  if (expectedVersion === undefined) {
+    throw new MainContextArgError(
+      `${tool} requires expectedVersion: task ${existing.id} is at version ${existing.version}; review it with list_tasks, then pass expectedVersion=${existing.version}`,
+    )
+  }
+  if (existing.version !== expectedVersion) {
+    throw new GroupTaskConflictError(existing, expectedVersion)
+  }
+}
+
 function resolvePeer(
   ref: string,
   peers: readonly GroupPeerSnapshot[],
@@ -278,12 +291,14 @@ export interface UpdateGroupTaskArgs {
   readonly blockedReason?: string | null
   readonly blockedOn?: string | null
   readonly outcome?: string | null
+  /** Parsed as optional so the store can name the current version when it is missing; the store rejects a missing one. */
   readonly expectedVersion?: number
 }
 
 export interface DeleteGroupTaskArgs {
   readonly id: string
   readonly reason?: string
+  /** Parsed as optional so the store can name the current version when it is missing; the store rejects a missing one. */
   readonly expectedVersion?: number
 }
 
@@ -638,7 +653,7 @@ export class GroupTaskStore {
     }
   }
 
-  /** Update an existing active task enforcing 4-state transition rules and optimistic locking. */
+  /** Update an existing active task enforcing 4-state transition rules and the required optimistic lock. */
   updateTask(
     groupId: string,
     actor: GroupTaskActor,
@@ -655,9 +670,7 @@ export class GroupTaskStore {
     if (existing.deletedAt !== undefined) {
       throw new MainContextArgError(`task ${input.id} was deleted and cannot be updated`)
     }
-    if (input.expectedVersion !== undefined && existing.version !== input.expectedVersion) {
-      throw new GroupTaskConflictError(existing, input.expectedVersion)
-    }
+    assertExpectedVersion(existing, input.expectedVersion, 'update_task')
 
     const nextStatus = input.status ?? existing.status
     let assigneeChatId = existing.assigneeChatId
@@ -754,7 +767,7 @@ export class GroupTaskStore {
     }
   }
 
-  /** Soft-delete an active task while keeping audit provenance (D101-C). */
+  /** Soft-delete an active task while keeping audit provenance; requires `expectedVersion` like updates (D101-C). */
   deleteTask(
     groupId: string,
     actor: GroupTaskActor,
@@ -769,9 +782,7 @@ export class GroupTaskStore {
     if (existing.deletedAt !== undefined) {
       throw new MainContextArgError(`task ${input.id} is already deleted`)
     }
-    if (input.expectedVersion !== undefined && existing.version !== input.expectedVersion) {
-      throw new GroupTaskConflictError(existing, input.expectedVersion)
-    }
+    assertExpectedVersion(existing, input.expectedVersion, 'delete_task')
 
     const now = Date.now()
     const deletedTask: GroupTaskRecord = {

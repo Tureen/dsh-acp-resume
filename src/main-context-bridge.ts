@@ -146,7 +146,7 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'list_tasks',
-    description: 'List shared work items for your group (sorted blocked -> doing -> todo -> done, nonce-fenced JSON data). Read-only.',
+    description: 'List shared work items for your group (sorted blocked -> doing -> todo -> done, nonce-fenced JSON data). Every task carries its current `version`: read it here before `update_task` / `delete_task`. Read-only.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -164,7 +164,7 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'create_task',
-    description: 'Create a shared group work item (any member may create; never wakes other bots). Requires blockedReason for "blocked" and outcome for "done".',
+    description: 'Create a shared group work item (any member may create; never wakes other bots). Requires blockedReason for "blocked" and outcome for "done". The result returns the new task with its `version` (1).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -188,7 +188,7 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'update_task',
-    description: 'Update any shared group work item (status, assignee, notes, title; optional expectedVersion optimistic lock; never wakes other bots).',
+    description: 'Update any shared group work item (status, assignee, notes, title; never wakes other bots). Requires `expectedVersion`: call `list_tasks` first and pass the task\'s current `version`. A stale version changes nothing and returns a conflict with the latest snapshot; re-read it and retry.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -200,9 +200,9 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
         blockedReason: { type: ['string', 'null'], maxLength: 300, description: 'Required when moving to "blocked".' },
         blockedOn: { type: ['string', 'null'], maxLength: 120 },
         outcome: { type: ['string', 'null'], maxLength: 500, description: 'Required when moving to "done".' },
-        expectedVersion: { type: 'integer', minimum: 1, description: 'Optional optimistic lock version.' },
+        expectedVersion: { type: 'integer', minimum: 1, description: 'Required optimistic lock: the task `version` you last read from `list_tasks` (or a create/update result).' },
       },
-      required: ['id'],
+      required: ['id', 'expectedVersion'],
       additionalProperties: false,
     },
     annotations: {
@@ -214,15 +214,15 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'delete_task',
-    description: 'Soft-delete a shared group work item (kept in audit trail; never wakes other bots).',
+    description: 'Soft-delete a shared group work item (kept in audit trail; never wakes other bots). Requires `expectedVersion`: call `list_tasks` first and pass the task\'s current `version`; a stale version deletes nothing and returns a conflict.',
     inputSchema: {
       type: 'object',
       properties: {
         id: { type: 'string', minLength: 2, description: 'Task id such as "T-1".' },
         reason: { type: 'string', maxLength: 200, description: 'Optional short reason for deletion.' },
-        expectedVersion: { type: 'integer', minimum: 1, description: 'Optional optimistic lock version.' },
+        expectedVersion: { type: 'integer', minimum: 1, description: 'Required optimistic lock: the task `version` you last read from `list_tasks`.' },
       },
-      required: ['id'],
+      required: ['id', 'expectedVersion'],
       additionalProperties: false,
     },
     annotations: {
@@ -284,11 +284,11 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'write_own_memory',
-    description: 'Overwrite YOUR OWN cross-group persistent MEMORY.md (max 8 KiB UTF-8, whole-file replace, reusable conclusions only). Shared across all groups you belong to.',
+    description: 'Replace YOUR OWN section of your cross-group persistent MEMORY.md (reusable conclusions only; shared across all groups you belong to). User-authored notes and user-saved excerpts in the same file are kept and are not writable by you. The whole file must stay within 8 KiB UTF-8: if your section does not fit, the call is rejected with the bytes available, so condense it.',
     inputSchema: {
       type: 'object',
       properties: {
-        content: { type: 'string', minLength: 1, description: 'Complete concise markdown content for your own MEMORY.md (<= 8 KiB UTF-8).' },
+        content: { type: 'string', minLength: 1, description: 'Complete concise markdown content for your own memory section (replaces your previous section).' },
       },
       required: ['content'],
       additionalProperties: false,
