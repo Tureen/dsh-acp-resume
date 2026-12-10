@@ -813,4 +813,83 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
     expect(fresh.wokenChatIds).toEqual([chatA.chatId])
     await Promise.all(fresh.wakes)
   })
+
+  it('Round-4 #1 (Blocking fix) & #5c & hostChatId guard: quick direct chat with backend-reported sessionTitle projects displayName as single source of truth and wakes on @; Bot name rejects `/`; non-string hostChatId rejects cleanly', async () => {
+    const dir = makeTempDir('d100-r4-name-ssot-')
+    const BACKEND_TITLE = '在终端运行 Sleep 命令'
+    const titledBackend: BackendSpec = {
+      name: 'titled-quick',
+      description: 'Reports live session_info_update title',
+      protocol: 'acp',
+      specBase: {
+        command: process.execPath,
+        args: [MOCK_SERVER],
+        permission: 'reject',
+        env: {
+          MOCK_SESSION_TITLE: BACKEND_TITLE,
+          MOCK_TEXT: 'Quick chat reply OK',
+          MOCK_SESSION_STORE: join(dir, 'titled-store.json'),
+        },
+        disposeEofGraceMs: 200,
+        disposeGraceMs: 500,
+        spawn: nodeSpawn,
+      },
+    }
+    const { pool, registryPath } = makePool(dir, new Map([['titled-quick', titledBackend]]))
+    const ctx = new Context()
+    Object.defineProperty(ctx, 'invocation', {
+      get: () => ({ peer: { principal: { kind: 'owner' } } }),
+      configurable: true,
+    })
+    const panel = new AcpResumePanelService(ctx, pool)
+
+    // #5c: Bot name containing `/` MUST be rejected on create AND rename!
+    expect(() => pool.createBot({ name: 'web/api', defaultCwd: dir })).toThrow(/must not contain "\/"/)
+    await expect(panel.workbenchCreateBot({ name: 'fe/be', defaultCwd: dir, startChat: false })).rejects.toThrow(/must not contain "\/"/)
+    const hostBot = pool.createBot({ name: 'HostBot', defaultCwd: dir })
+    expect(() => pool.updateBot(hostBot.id, { name: 'host/slash' })).toThrow(/must not contain "\/"/)
+
+    // #1: Start quick direct chat Q (no label, no botId) and run 1 turn so backend reports `BACKEND_TITLE`,
+    // while registry `entry.title` stores the first-turn prompt (`只回复 OK，不要调用工具。`).
+    const hostChat = await pool.startBotChat(hostBot.id)
+    const quickChat = await pool.start(dir, undefined, { backend: 'titled-quick', direct: true })
+    await pool.send(quickChat.chatId, '只回复 OK，不要调用工具。')
+    // Also create a labeled quick direct chat L whose label differs from backend title -> label wins!
+    const labeledQuick = await pool.start(dir, undefined, { backend: 'titled-quick', direct: true, label: 'QuickLabel' })
+    await pool.send(labeledQuick.chatId, 'initial prompt')
+
+    const grp = panel.workbenchCreateGroup({
+      name: 'DirectRoom',
+      hostChatId: hostChat.chatId,
+      members: [{ chatId: hostChat.chatId }, { chatId: quickChat.chatId }, { chatId: labeledQuick.chatId }],
+    })
+
+    // Server projects canonical `displayName` in BOTH workbenchState & workbenchGroupPosts, NEVER persisting it to registry.json!
+    const stateGrp = panel.workbenchState().groups.find(g => g.id === grp.id)!
+    const postsGrp = panel.workbenchGroupPosts(grp.id).group
+    expect(stateGrp.members.find(m => m.chatId === quickChat.chatId)?.displayName).toBe(BACKEND_TITLE)
+    expect(postsGrp.members.find(m => m.chatId === quickChat.chatId)?.displayName).toBe(BACKEND_TITLE)
+    expect(postsGrp.members.find(m => m.chatId === labeledQuick.chatId)?.displayName).toBe('QuickLabel')
+    expect(readFileSync(registryPath, 'utf8')).not.toContain('"displayName"')
+
+    // Mid-body `@在终端运行 Sleep 命令` wakes quickChat (NOT HostBot!)
+    const mid = pool.postToGroupRoom(grp.id, `请 @${BACKEND_TITLE} 只回复 OK`)
+    expect(mid.wokenChatIds).toEqual([quickChat.chatId])
+    expect(mid.post.routedToHost).toBeUndefined()
+    await Promise.all(mid.wakes)
+
+    // Leading `@在终端运行 Sleep 命令` wakes quickChat (NOT rejected as unknown!)
+    const lead = pool.postToGroupRoom(grp.id, `@${BACKEND_TITLE} 句首直达测试`)
+    expect(lead.wokenChatIds).toEqual([quickChat.chatId])
+    await Promise.all(lead.wakes)
+
+    // Labeled quick direct chat wakes by its label (`@QuickLabel`), NOT backend title!
+    const lbl = pool.postToGroupRoom(grp.id, '@QuickLabel 核对标签优先')
+    expect(lbl.wokenChatIds).toEqual([labeledQuick.chatId])
+    await Promise.all(lbl.wakes)
+
+    // Non-string hostChatId returns clean fixed error (never raw `patch.hostChatId.trim is not a function`)!
+    expect(() => panel.workbenchUpdateGroup(grp.id, { hostChatId: 123 as unknown as string })).toThrow(/must be a string/)
+    expect(() => panel.workbenchUpdateGroup(grp.id, { hostChatId: 123 as unknown as string })).not.toThrow(/trim is not a function/)
+  })
 })

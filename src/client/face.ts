@@ -87,6 +87,8 @@ export interface PanelBotProfile {
 export interface PanelGroupMember {
   readonly chatId: string
   readonly roleHint?: string
+  /** Server-computed canonical member name (single source of truth matching host `@` parsing, D100 Round-4). */
+  readonly displayName?: string
 }
 
 /** Persistent workbench Group record (D100; structural twin of `GroupRecord`). */

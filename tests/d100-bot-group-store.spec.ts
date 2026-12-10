@@ -318,6 +318,54 @@ describe('D100 bot-group-store, B1 registry validation, B2 Memory partitioning &
     })
   })
 
+  it('Round-4 #5 & #7: single-line ```code``` does not mask trailing @; apostrophes in contractions do not close opening quotes; 32k unclosed quotes run O(n) < 50ms', () => {
+    const candidates = [
+      { chatId: 'c1', name: 'QA-Verifier' },
+      { chatId: 'c2', name: 'reviewer' },
+    ]
+    // 1. Single-line ```@x``` / ~~~@x~~~ masks ONLY the inline span, NOT trailing mentions!
+    expect(parseRoomMentions('```@x``` 请 @QA-Verifier 看看', candidates)).toEqual({
+      chatIds: ['c1'],
+      names: ['QA-Verifier'],
+    })
+    expect(parseRoomMentions('~~~@x~~~ 请 @reviewer 看看', candidates)).toEqual({
+      chatIds: ['c2'],
+      names: ['reviewer'],
+    })
+    // Multi-line fenced code block STILL masks its contents and leaves text after closing fence active!
+    expect(parseRoomMentions('```ts\n@QA-Verifier\n```\n@reviewer check', candidates)).toEqual({
+      chatIds: ['c2'],
+      names: ['reviewer'],
+    })
+
+    // 2. Contraction apostrophes (`it's`, `don’t`) NEVER close an opening single quote!
+    expect(parseRoomMentions("'@QA-Verifier 看看 it's ok", candidates)).toEqual({
+      chatIds: ['c1'],
+      names: ['QA-Verifier'],
+    })
+    expect(parseRoomMentions('‘@QA-Verifier 看看 don’t', candidates)).toEqual({
+      chatIds: ['c1'],
+      names: ['QA-Verifier'],
+    })
+    // Real closed single/double quotes STILL mask quoted mentions!
+    expect(parseRoomMentions("He wrote '@QA-Verifier' and it's ok", candidates)).toEqual({
+      chatIds: [],
+      names: [],
+    })
+    expect(parseRoomMentions('He wrote "@QA-Verifier" verbatim', candidates)).toEqual({
+      chatIds: [],
+      names: [],
+    })
+
+    // 3. Item #7 O(n) guard: 32,000 unclosed smart quotes MUST finish in well under 50ms!
+    const start = performance.now()
+    const pathological = `${'“'.repeat(32_000)} @reviewer`
+    const parsed = parseRoomMentions(pathological, candidates)
+    const elapsedMs = performance.now() - start
+    expect(parsed.chatIds).toEqual(['c2'])
+    expect(elapsedMs).toBeLessThan(50)
+  })
+
   it('A4 protocol-native builders: buildGroupTrustedSummary holds trusted metadata only; buildGroupRoomDeltaResource fences untrusted delta as ContentBlock::Resource', () => {
     const nonce = 'deadbeef01234567deadbeef01234567'
     const summary = buildGroupTrustedSummary({

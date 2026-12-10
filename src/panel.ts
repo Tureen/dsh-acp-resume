@@ -896,7 +896,7 @@ export class AcpResumePanelService extends TypertRemoteService {
     this.requireOwnerPrincipal()
     return {
       bots: this.pool.listBots(),
-      groups: this.pool.listGroups(),
+      groups: this.pool.listGroups().map(group => this.pool.projectGroup(group)),
     }
   }
 
@@ -918,7 +918,7 @@ export class AcpResumePanelService extends TypertRemoteService {
       throw new RemoteError('gateway/bad-request', `acp-resume: limit must be an integer from 1 to ${MAX_TURNS_LIMIT}`, {})
     }
     return {
-      group,
+      group: this.pool.projectGroup(group),
       entries: this.pool.readGroupPosts(groupId, {
         ...(afterSeq === undefined ? {} : { afterSeq }),
         ...(limit === undefined ? {} : { limit }),
@@ -1080,12 +1080,12 @@ export class AcpResumePanelService extends TypertRemoteService {
       this.workbenchChat(member.chatId)
     }
     try {
-      return this.pool.createGroup({
+      return this.pool.projectGroup(this.pool.createGroup({
         name: typeof input.name === 'string' ? input.name : '',
         ...(defaultCwd === undefined ? {} : { defaultCwd }),
         ...(typeof input.hostChatId === 'string' && input.hostChatId.trim() !== '' ? { hostChatId: input.hostChatId.trim() } : {}),
         ...(input.members === undefined ? {} : { members: input.members }),
-      })
+      }))
     } catch (error: unknown) {
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not create group', {})
     }
@@ -1101,11 +1101,14 @@ export class AcpResumePanelService extends TypertRemoteService {
     if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
       throw new RemoteError('gateway/bad-request', 'acp-resume: group update must be an object', {})
     }
+    if (patch.hostChatId !== undefined && typeof patch.hostChatId !== 'string') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: group main bot (hostChatId) must be a string', {})
+    }
     const defaultCwd = patch.defaultCwd === undefined || patch.defaultCwd === null || patch.defaultCwd === ''
       ? patch.defaultCwd
       : validateWorkbenchCwd(patch.defaultCwd)
     try {
-      return this.pool.updateGroup(groupId, { ...patch, ...(defaultCwd === undefined ? {} : { defaultCwd }) })
+      return this.pool.projectGroup(this.pool.updateGroup(groupId, { ...patch, ...(defaultCwd === undefined ? {} : { defaultCwd }) }))
     } catch (error: unknown) {
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not update group', {})
     }
@@ -1119,7 +1122,7 @@ export class AcpResumePanelService extends TypertRemoteService {
       throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
     }
     try {
-      return this.pool.addGroupMember(groupId, id, typeof roleHint === 'string' ? roleHint : undefined)
+      return this.pool.projectGroup(this.pool.addGroupMember(groupId, id, typeof roleHint === 'string' ? roleHint : undefined))
     } catch (error: unknown) {
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not add member to group', {})
     }
@@ -1133,7 +1136,7 @@ export class AcpResumePanelService extends TypertRemoteService {
       throw new RemoteError('gateway/bad-request', 'acp-resume: groupId and chatId must be non-empty strings', {})
     }
     try {
-      return this.pool.removeGroupMember(groupId, chatId)
+      return this.pool.projectGroup(this.pool.removeGroupMember(groupId, chatId))
     } catch (error: unknown) {
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not remove member from group', {})
     }

@@ -1356,13 +1356,16 @@ function MainMonitorView({
   const settingsGroup = settingsGroupId !== undefined ? groups.find(g => g.id === settingsGroupId) : undefined
   const settingsGroupMemberChats = useMemo(() => {
     if (settingsGroup === undefined) return []
-    return settingsGroup.members
-      .map(m => chatsById.get(m.chatId))
-      .filter((c): c is PanelChat => c !== undefined)
-      .map(c => ({
+    const out: (PanelChat & { readonly displayName: string })[] = []
+    for (const m of settingsGroup.members) {
+      const c = chatsById.get(m.chatId)
+      if (c === undefined) continue
+      out.push({
         ...c,
-        displayName: (c.botId !== undefined ? botsById.get(c.botId)?.name : undefined) ?? monitorChatName(c),
-      }))
+        displayName: m.displayName ?? (c.botId !== undefined ? botsById.get(c.botId)?.name : undefined) ?? monitorChatName(c),
+      })
+    }
+    return out
   }, [botsById, chatsById, settingsGroup])
 
   const hasAnyRailItem = groups.length > 0 || bots.length > 0 || quickDirectChats.length > 0 || nonWorkbenchOwnerGroups.length > 0 || releasedChats.length > 0

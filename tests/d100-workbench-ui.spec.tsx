@@ -56,16 +56,57 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   Input: ({ icon: _i, ...rest }: Record<string, unknown> & { icon?: ReactNode }) => <span><input {...rest} /></span>,
   JsonTree: ({ data }: { data: unknown }) => <pre data-json-tree="">{JSON.stringify(data)}</pre>,
   MarkdownText: ({ text }: { text: string }) => <div data-md="">{text}</div>,
-  Menu: ({ open, anchor, items, children, onSelect }: {
-    open?: boolean; anchor?: ReactNode; items?: readonly { readonly id: string; readonly type?: string; readonly label?: ReactNode; readonly disabled?: boolean; readonly submenu?: readonly { readonly id: string; readonly label?: ReactNode; readonly disabled?: boolean }[] }[]; children?: ReactNode; onSelect?: (id: string) => void
+  Menu: ({ open, anchor, items, children, onSelect, autoFocus, selectedId, side }: {
+    open?: boolean
+    anchor?: ReactNode
+    items?: readonly { readonly id: string; readonly type?: string; readonly text?: string; readonly label?: ReactNode; readonly disabled?: boolean; readonly submenu?: readonly { readonly id: string; readonly label?: ReactNode; readonly disabled?: boolean }[] }[]
+    children?: ReactNode
+    onSelect?: (id: string) => void
+    autoFocus?: boolean
+    selectedId?: string
+    side?: string
   }) => (
-    <div data-menu="">
+    <div data-menu="" data-autofocus={autoFocus ? 'true' : undefined} data-selected-id={selectedId} data-side={side}>
       {anchor}
       {open ? (
-        <div role="menu" data-menu-list="">
-          {(items ?? []).map(item => item.type ? null : (
+        <div
+          role="menu"
+          data-menu-list=""
+          tabIndex={-1}
+          ref={el => {
+            if (el !== null && autoFocus) {
+              const first = el.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')
+              first?.focus()
+            }
+          }}
+          onKeyDown={e => {
+            const list = e.currentTarget
+            const rows = [...list.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])')]
+            if (rows.length === 0) return
+            const idx = rows.indexOf(document.activeElement as HTMLElement)
+            if (e.key === 'ArrowDown') {
+              e.preventDefault()
+              rows[(idx + 1) % rows.length]?.focus()
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault()
+              rows[(idx - 1 + rows.length) % rows.length]?.focus()
+            }
+          }}
+        >
+          {(items ?? []).map(item => item.type === 'label' ? (
+            <div key={item.id} role="presentation" data-menu-label="">{item.text}</div>
+          ) : item.type ? null : (
             <div key={item.id}>
-              <button type="button" role="menuitem" disabled={item.disabled} onClick={() => { onSelect?.(item.id) }}>{item.label}</button>
+              <button
+                type="button"
+                role="menuitem"
+                data-menu-item-id={item.id}
+                aria-checked={selectedId === item.id ? 'true' : undefined}
+                disabled={item.disabled}
+                onClick={() => { onSelect?.(item.id) }}
+              >
+                {item.label}
+              </button>
               {item.submenu?.map(sub => (
                 <button key={sub.id} type="button" role="menuitem" disabled={sub.disabled} onClick={() => { onSelect?.(sub.id) }}>{sub.label}</button>
               ))}
@@ -313,8 +354,8 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(errText).toContain('主 Bot「前端架构与组件规范深度评…」正忙')
     expect(errText).not.toContain(LONG_32)
     expect(errText).not.toBe(zh.roomPostError)
-    // Bottom ReplyPicker hidden while error alert is displayed (#8)!
-    expect(container.querySelector('[data-room-reply-picker]')).toBeNull()
+    // D100 R3-3 (#4): ReplyPicker MUST remain visible during postError so user can immediately switch Main Bot!
+    expect(container.querySelector('[data-room-reply-picker]')).not.toBeNull()
     expect(input.value).toBe('Please review this PR')
 
     // 2. `deleted` via real RemoteError -> callPanel:
@@ -783,5 +824,134 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(container.querySelectorAll('[data-turn-blocks]').length).toBe(0)
     expect(document.activeElement).not.toBe(document.body)
     expect(replyArticle.contains(document.activeElement)).toBe(true)
+  })
+
+  it('Round-4 #1/#2/#3/#4/#7: prefers server displayName; ReplyPicker autoFocus + keyboard switch + selectedId + stays visible on error; first Enter on `@Tpyo ...` submits & previews warning; IME safe; >4k draft skips live parse', async () => {
+    const LONG_32 = '前端架构与组件规范深度评审专家三十二字超长命名边界测试样本一号'
+    const SERVER_QUICK_NAME = '在终端运行 Sleep 命令'
+    const chatHost: PanelChat = {
+      chatId: 'chat-host',
+      remoteSessionId: 'r-h',
+      cwd: '/repo/h',
+      active: true,
+      lastActive: 5000,
+      direct: true,
+      botId: 'bot-h',
+      groupId: 'grp-r4',
+    }
+    const chatQuick: PanelChat = {
+      chatId: 'chat-quick',
+      remoteSessionId: 'r-q',
+      cwd: '/repo/q',
+      title: 'StaleClientLocalTitle',
+      active: true,
+      lastActive: 6000,
+      direct: true,
+      groupId: 'grp-r4',
+    }
+    const bots: PanelBotProfile[] = [
+      { id: 'bot-h', name: LONG_32, purpose: 'Host', defaultCwd: '/repo/h', createdAt: 1, updatedAt: 5000 },
+    ]
+    const group: PanelGroupRecord = {
+      id: 'grp-r4',
+      name: 'FinalGate',
+      hostChatId: 'chat-host',
+      revision: 2,
+      members: [
+        { chatId: 'chat-host', displayName: LONG_32 },
+        { chatId: 'chat-quick', displayName: SERVER_QUICK_NAME },
+      ],
+      createdAt: 1,
+      updatedAt: 6000,
+    }
+    const roomSnap: GroupRoomSnapshot = { status: 'ready', group, entries: [], fetchedAt: 7000 }
+    const roomSource: GroupRoomSourceFace = { getSnapshot: () => roomSnap, subscribe: () => () => {}, refresh: async () => {} }
+
+    const realRpc: PanelRpc = {
+      call: vi.fn(async () => ({
+        ok: false as const,
+        error: {
+          code: 'acp-resume/unknown-mention',
+          message: 'unknown group member mention',
+          details: { mention: 'Tpyo' },
+        },
+      })),
+    }
+    const onPostMessage = vi.fn(async (groupId: string, text: string, expectedRevision?: number) => {
+      return await callPanel(realRpc, 'workbenchPostGroupMessage', { groupId, text, expectedRevision }) as {
+        readonly wokenChatIds: readonly string[]
+        readonly skipped: readonly { readonly chatId: string; readonly reason: string }[]
+      }
+    })
+    const onUpdateGroupHost = vi.fn(async () => {})
+
+    const { container } = render(
+      <GroupRoomView
+        group={group}
+        source={roomSource}
+        chats={[chatHost, chatQuick]}
+        bots={bots}
+        tabVisible
+        sourceFor={() => makeDetailSource(chatHost)}
+        onPostMessage={onPostMessage}
+        onUpdateGroupHost={onUpdateGroupHost}
+        onOpenChat={() => {}}
+        onOpenGroupSettings={() => {}}
+        t={t}
+      />,
+    )
+
+    // #1 Single Source of Truth: member pill uses server `displayName` (`在终端运行 Sleep 命令`), NEVER stale `chat.title`!
+    const quickPill = container.querySelector('[data-room-member-pill="chat-quick"]')!
+    expect(quickPill.textContent).toContain(SERVER_QUICK_NAME)
+    expect(quickPill.textContent).not.toContain('StaleClientLocalTitle')
+
+    // #3 Leading `@Tpyo please check this`: ReplyPicker IMMEDIATELY previews warning AND FIRST Enter triggers submitPost & error!
+    const input = container.querySelector('[data-room-input]') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: '@Tpyo please check this', selectionStart: 23 } })
+    const pickerBtn = container.querySelector('[data-room-reply-picker]') as HTMLButtonElement
+    expect(pickerBtn.hasAttribute('data-room-reply-picker-warning')).toBe(true)
+    expect(pickerBtn.textContent).toContain('未找到成员：@Tpyo')
+    expect(container.querySelector('[data-room-mention-popover]')).toBeNull()
+
+    // Real IME composition guard: Enter during composition MUST NOT submit!
+    fireEvent.compositionStart(input)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onPostMessage).not.toHaveBeenCalled()
+    fireEvent.compositionEnd(input)
+
+    // VERY FIRST real Enter submits immediately and shows error via real callPanel!
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter' })
+    })
+    expect(onPostMessage).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('[data-room-post-error]')?.textContent).toContain('未找到成员「@Tpyo」')
+    // #4: ReplyPicker MUST remain visible during postError!
+    expect(container.querySelector('[data-room-reply-picker]')).not.toBeNull()
+
+    // #7: >4,000-char draft switches ReplyPicker to large-draft indicator without running client parse!
+    fireEvent.change(input, { target: { value: '“'.repeat(4_200), selectionStart: 4_200 } })
+    expect(container.querySelector('[data-room-reply-picker]')?.textContent).toContain(zh.roomReplyPickerLargeDraft)
+    fireEvent.change(input, { target: { value: '', selectionStart: 0 } })
+
+    // #2 & #4: ReplyPicker Menu has `autoFocus`, `selectedId="host:chat-host"`, heading label, fixed `主 Bot` Tag, and keyboard ArrowDown + Enter switches host!
+    const menuWrapper = container.querySelector('[data-menu]')!
+    expect(menuWrapper.getAttribute('data-autofocus')).toBe('true')
+    expect(menuWrapper.getAttribute('data-selected-id')).toBe('host:chat-host')
+    fireEvent.click(pickerBtn)
+    const menuList = container.querySelector('[data-menu-list]') as HTMLElement
+    expect(menuList.querySelector('[data-menu-label]')?.textContent).toBe(zh.roomReplyPickerMenuHeading)
+    const hostItem = menuList.querySelector('[data-menu-item-id="host:chat-host"]') as HTMLElement
+    expect(hostItem.getAttribute('aria-checked')).toBe('true')
+    expect(hostItem.querySelector('[data-tag="info"]')?.textContent).toBe(zh.workbenchGroupHostBadge)
+    // AutoFocus moved focus into menu -> ArrowDown focuses `chat-quick` -> click/Enter selects it!
+    expect(document.activeElement).toBe(hostItem)
+    fireEvent.keyDown(menuList, { key: 'ArrowDown' })
+    const quickItem = menuList.querySelector('[data-menu-item-id="host:chat-quick"]') as HTMLElement
+    expect(document.activeElement).toBe(quickItem)
+    await act(async () => {
+      fireEvent.click(document.activeElement as HTMLElement)
+    })
+    expect(onUpdateGroupHost).toHaveBeenCalledWith('grp-r4', 'chat-quick')
   })
 })

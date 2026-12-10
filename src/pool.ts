@@ -1831,6 +1831,9 @@ export class AcpSessionPool {
   createBot(input: CreateBotInput): BotProfile {
     this.assertLive()
     const name = normalizeSingleLineText(input.name, 'bot name', WORKBENCH_NAME_MAX_CHARS)
+    if (name.includes('/')) {
+      throw new Error('acp-resume: bot name must not contain "/"')
+    }
     const normalizedKey = normalizeBotNameKey(name)
     if (this.registry.bots().some(b => normalizeBotNameKey(b.name) === normalizedKey)) {
       throw new Error(`acp-resume: a bot named "${name}" already exists`)
@@ -1868,6 +1871,9 @@ export class AcpSessionPool {
     const name = patch.name === undefined
       ? existing.name
       : normalizeSingleLineText(patch.name, 'bot name', WORKBENCH_NAME_MAX_CHARS)
+    if (name.includes('/')) {
+      throw new Error('acp-resume: bot name must not contain "/"')
+    }
     const normalizedKey = normalizeBotNameKey(name)
     if (this.registry.bots().some(b => b.id !== botId && normalizeBotNameKey(b.name) === normalizedKey)) {
       throw new Error(`acp-resume: a bot named "${name}" already exists`)
@@ -2045,6 +2051,9 @@ export class AcpSessionPool {
     }
     let hostChatId = existing.hostChatId
     if (patch.hostChatId !== undefined) {
+      if (typeof patch.hostChatId !== 'string') {
+        throw new Error('acp-resume: group main bot (hostChatId) must be a string')
+      }
       const trimmed = patch.hostChatId.trim()
       if (trimmed === '' || !existing.members.some(m => m.chatId === trimmed)) {
         throw new Error('acp-resume: group main bot (hostChatId) must be a current member of the group')
@@ -2575,14 +2584,36 @@ export class AcpSessionPool {
     void this.close(chatId).catch((error: unknown) => { this.report(error) })
   }
 
+  /**
+   * Single source of truth for a group member's canonical display name (D100 Round-4):
+   * uses Bot profile name -> user label -> live backend-reported session title (`titleFor`) -> chatId.
+   * Shared by both server-side `@` mention parsing (`buildGroupPeers`) and panel projections (`projectGroup`).
+   */
   private displayNameForMember(entry: RegistryEntry): string {
     if (entry.botId !== undefined) {
       const bot = this.registry.getBot(entry.botId)
       if (bot !== undefined && bot.name.trim() !== '') return bot.name
     }
     if (typeof entry.label === 'string' && entry.label.trim() !== '') return entry.label.trim()
-    if (typeof entry.title === 'string' && entry.title.trim() !== '') return entry.title.trim()
+    const title = this.titleFor(entry.chatId, entry)
+    if (title !== undefined && title.trim() !== '') return title.trim()
     return entry.chatId
+  }
+
+  /** Memory-only projection attaching server-computed `displayName` to every member (never persisted to `registry.json`). */
+  projectGroup(group: GroupRecord): GroupRecord {
+    return {
+      ...group,
+      members: group.members.map(member => {
+        const entry = this.registry.get(member.chatId)
+        const displayName = entry === undefined ? member.chatId : this.displayNameForMember(entry)
+        return {
+          chatId: member.chatId,
+          ...(member.roleHint === undefined ? {} : { roleHint: member.roleHint }),
+          displayName,
+        }
+      }),
+    }
   }
 
   private buildGroupPeers(group: GroupRecord): readonly GroupPeerSnapshot[] {

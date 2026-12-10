@@ -17,7 +17,7 @@
     - 组令牌暴露只读 `list_group_peers` / `read_room_posts` / `read_peer_turns`（附 `peer_cwd` 与相对路径基准说明）/ `search_group`，每次调用实时校验成员资格、移出/解散/删 Bot 即时吊销；**严格保持 D44/D96 隔离**，任何归属 DSH 主会话的会话永远不能入组且组令牌绝不可读主会话。`codex` 成员因 `approvalPolicy: never` 免批工具调用探针未全通，本版暂不挂载组互读工具并标注「仅接收房间上下文」。
   - **隐私、落盘与兼容性说明**：
     - **入组前私聊可见**：将已有会话加入组后，同组其他成员可按需读取该会话入组前与用户的全部私聊历史（建组、组设置加成员及 Bot 详情 `⋯ → 加入组` 均会明确提示/确认）。
-    - **本地落盘与权限**：使用 `agy` 时，一次性组令牌会随回环 MCP 配置明文存入 `~/.gemini/antigravity-cli/conversations/<id>.db`（`0600`，仅当前用户可读；退组/释放/重连/退出即吊销），**房间数据与 Bot 长期记忆（含用户手写规则）**会写入 `~/.gemini/antigravity-cli/brain/<id>/` 下的本地转录文件（**权限 `0644`，同机其他账号可能读到**）。
+    - **本地落盘与权限**：使用 `agy` 时，一次性组令牌会随回环 MCP 配置明文存入 `~/.gemini/antigravity-cli/conversations/<id>.db`（`0600`，仅当前用户可读；退组/释放/重连/退出即吊销），**房间数据与 Bot 长期记忆（含用户手写规则）**会写入 `~/.gemini/antigravity-cli/brain/<id>/` 下的本地转录文件（**权限 `0644`，同机其他账号可能读到**）；此外 `agy` 会把最近一次连接的**组名、成员名与工作区路径**缓存至 `~/.gemini/antigravity-cli/mcp/dsh_group_context/instructions.md`（**权限 `0644`，按 MCP 服务名全局存放，由最后连接的组覆盖、删组不自动清除，不含令牌或对话正文**）。
     - **删除 Bot 范围**：删除 Bot 级联清理其本地会话、组内关系与本地长期记忆，保留远端后端会话。
     - **D6 注册表兼容与容错**：`registry.json` 保持 `version: 1`，新增可选 `bots` / `groups` 与 `sessions[].botId`（缺省写盘省略，旧文件逐字节不变），并在加载时逐条校验 `bots` / `groups` / `botId`，单条坏记录仅告警跳过、不阻断工作台加载。
 

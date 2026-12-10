@@ -43,6 +43,7 @@ function groupEqual(a: PanelGroupRecord, b: PanelGroupRecord): boolean {
     || a.name !== b.name
     || a.defaultCwd !== b.defaultCwd
     || a.hostChatId !== b.hostChatId
+    || a.revision !== b.revision
     || a.createdAt !== b.createdAt
     || a.updatedAt !== b.updatedAt
     || a.members.length !== b.members.length
@@ -50,7 +51,7 @@ function groupEqual(a: PanelGroupRecord, b: PanelGroupRecord): boolean {
   for (let i = 0; i < a.members.length; i += 1) {
     const am = a.members[i]!
     const bm = b.members[i]!
-    if (am.chatId !== bm.chatId || am.roleHint !== bm.roleHint) return false
+    if (am.chatId !== bm.chatId || am.roleHint !== bm.roleHint || am.displayName !== bm.displayName) return false
   }
   return true
 }
@@ -70,6 +71,7 @@ export function roomEntryEqual(a: PanelGroupRoomEntry, b: PanelGroupRoomEntry): 
   if (a.kind === 'post' && b.kind === 'post') {
     return a.text === b.text
       && a.routedToHost === b.routedToHost
+      && a.steered === b.steered
       && stringListEqual(a.mentions, b.mentions)
       && stringListEqual(a.mentionNames, b.mentionNames)
   }

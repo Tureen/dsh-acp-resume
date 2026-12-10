@@ -95,18 +95,31 @@ export function findActiveMentionQuery(text: string, cursor: number): { readonly
   return { start: atIndex, query }
 }
 
+const LIVE_MENTION_PREVIEW_MAX_CHARS = 4_000
+const LIVE_MENTION_DEBOUNCE_THRESHOLD_CHARS = 256
+const LIVE_MENTION_DEBOUNCE_MS = 150
+
 /** Client-side pure mention preview sharing the exact backend masking & matching engine (`src/room-mentions.ts`). */
-export function detectMentionedMembers(text: string, members: readonly ResolvedRoomMember[]): readonly ResolvedRoomMember[] {
-  if (text === '' || members.length === 0) return []
+export function analyzeMentionPreview(
+  text: string,
+  members: readonly ResolvedRoomMember[],
+): { readonly targets: readonly ResolvedRoomMember[]; readonly unknownLeadingMention?: string } {
+  if (text === '' || members.length === 0) return { targets: [] }
   const parsed = parseRoomMentions(text, members.map(m => ({ chatId: m.chatId, name: m.name, ...(m.botId === undefined ? {} : { botId: m.botId }) })))
-  if (parsed.chatIds.length === 0) return []
   const byId = new Map(members.map(m => [m.chatId, m]))
-  const out: ResolvedRoomMember[] = []
+  const targets: ResolvedRoomMember[] = []
   for (const id of parsed.chatIds) {
     const member = byId.get(id)
-    if (member !== undefined) out.push(member)
+    if (member !== undefined) targets.push(member)
   }
-  return out
+  return parsed.unknownLeadingMention === undefined
+    ? { targets }
+    : { targets, unknownLeadingMention: parsed.unknownLeadingMention }
+}
+
+/** Back-compat helper returning matched members only. */
+export function detectMentionedMembers(text: string, members: readonly ResolvedRoomMember[]): readonly ResolvedRoomMember[] {
+  return analyzeMentionPreview(text, members).targets
 }
 
 /**
@@ -413,11 +426,30 @@ const styles = {
     color: 'var(--dsw-alias-label-secondary)',
     minWidth: 0,
   },
+  replyPickerTriggerWarning: {
+    color: 'var(--dsw-alias-state-error-primary)',
+  },
   replyPickerLabel: {
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
     minWidth: 0,
+  },
+  replyPickerItemRow: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    width: '100%',
+    maxWidth: 260,
+    minWidth: 0,
+  },
+  replyPickerItemName: {
+    flex: '1 1 auto',
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
   },
   composerToolbar: {
     display: 'flex',
@@ -1169,7 +1201,9 @@ export function GroupRoomView({
       const chat = chatsById.get(m.chatId)
       if (chat === undefined) continue
       const bot = chat.botId !== undefined ? botsById.get(chat.botId) : undefined
-      const name = bot?.name ?? chat.label ?? chat.title ?? chat.chatId
+      // D100 Round-4 single source of truth: prefer host-projected `m.displayName` so client UI, `@` autocomplete,
+      // and ReplyPicker match server-side `@` mention resolution 1:1 (including quick direct chats with live titles).
+      const name = m.displayName ?? bot?.name ?? chat.label ?? chat.title ?? chat.chatId
       list.push({
         chatId: chat.chatId,
         name,
@@ -1208,13 +1242,20 @@ export function GroupRoomView({
   const scrollRef = useRef<HTMLDivElement>(null)
 
   const activeQuery = useMemo(() => findActiveMentionQuery(draft, cursorPos), [cursorPos, draft])
-  const mentionOpen = activeQuery !== undefined && mentionDismissedAt !== activeQuery.start && members.length > 0
-  const filteredMembers = useMemo(() => {
-    if (!mentionOpen || activeQuery === undefined) return []
+  const rawMentionMatches = useMemo(() => {
+    if (activeQuery === undefined || members.length === 0) return []
     const q = activeQuery.query.trim().toLowerCase()
     if (q === '') return members
     return members.filter(m => m.name.toLowerCase().includes(q))
-  }, [activeQuery, members, mentionOpen])
+  }, [activeQuery, members])
+  // D100 R3-2: Dismiss `@` popover automatically once the query contains whitespace and matches 0 members
+  // (e.g. `@Tpyo please check this`), so the VERY FIRST Enter submits and shows the unknown-mention error,
+  // while keeping half-typed `@nonexistent` (no whitespace) and multi-word member names (`@Name With Space`) protected.
+  const mentionOpen = activeQuery !== undefined
+    && mentionDismissedAt !== activeQuery.start
+    && members.length > 0
+    && (rawMentionMatches.length > 0 || !/\s/.test(activeQuery.query))
+  const filteredMembers = mentionOpen ? rawMentionMatches : []
 
   useEffect(() => {
     setActiveMentionIndex(0)
@@ -1280,11 +1321,12 @@ export function GroupRoomView({
   const [stoppingChats, setStoppingChats] = useState<ReadonlySet<string>>(() => new Set())
   const [replyPickerOpen, setReplyPickerOpen] = useState(false)
 
-  // D100 Round-3 #1: Quick reply (`↩`) resolves CURRENT Bot name by `botId` (fallback `chatId` -> `fallbackName`) so renames never insert stale names.
+  // D100 Round-3 #1 / Round-4 #1: Quick reply (`↩`) prefers canonical server-projected member name (`currentMember.name`),
+  // falling back to current Bot profile name (if removed from group) or historical `fallbackName`.
   const handleQuickReply = useCallback((botId: string | undefined, chatId: string, fallbackName: string) => {
-    const currentBot = botId === undefined ? undefined : botsById.get(botId)
     const currentMember = members.find(m => m.chatId === chatId)
-    const resolvedName = currentBot?.name ?? currentMember?.name ?? fallbackName
+    const currentBot = botId === undefined ? undefined : botsById.get(botId)
+    const resolvedName = currentMember?.name ?? currentBot?.name ?? fallbackName
     if (resolvedName.trim() === '') return
     const mentionPrefix = `@${resolvedName} `
     const trimmed = draft.trimStart()
@@ -1319,17 +1361,55 @@ export function GroupRoomView({
       })
   }, [onStopMember, source, t])
 
-  const detectedMentions = useMemo(() => detectMentionedMembers(draft, members), [draft, members])
+  // D100 Round-4 #7: Cap live preview parsing at 4,000 chars and debounce longer drafts (150ms) to keep typing responsive.
+  const draftExceedsPreviewLimit = draft.length > LIVE_MENTION_PREVIEW_MAX_CHARS
+  const [previewDraft, setPreviewDraft] = useState('')
+  useEffect(() => {
+    if (draft === '' || draft.length <= LIVE_MENTION_DEBOUNCE_THRESHOLD_CHARS) {
+      setPreviewDraft(draft)
+      return
+    }
+    if (draft.length > LIVE_MENTION_PREVIEW_MAX_CHARS) {
+      setPreviewDraft('')
+      return
+    }
+    const timer = setTimeout(() => { setPreviewDraft(draft) }, LIVE_MENTION_DEBOUNCE_MS)
+    return () => { clearTimeout(timer) }
+  }, [draft])
+
+  const effectivePreviewText = draftExceedsPreviewLimit
+    ? ''
+    : draft.length <= LIVE_MENTION_DEBOUNCE_THRESHOLD_CHARS
+      ? draft
+      : previewDraft
+  const mentionPreview = useMemo(() => analyzeMentionPreview(effectivePreviewText, members), [effectivePreviewText, members])
+  const detectedMentions = mentionPreview.targets
   const wakeTargets = useMemo(() => detectedMentions.filter(m => m.chat.inFlight === undefined), [detectedMentions])
   const steerTargets = useMemo(() => detectedMentions.filter(m => m.chat.inFlight !== undefined), [detectedMentions])
 
   const replyPickerInfo = useMemo(() => {
+    if (draftExceedsPreviewLimit) {
+      return {
+        label: t('roomReplyPickerLargeDraft'),
+        title: t('roomReplyPickerLargeDraft'),
+        warning: false,
+      }
+    }
+    if (mentionPreview.unknownLeadingMention !== undefined) {
+      const unknown = mentionPreview.unknownLeadingMention
+      return {
+        label: t('roomReplyPickerUnknownMention', { mention: shortDisplayName(unknown) }),
+        title: t('roomUnknownMentionError', { mention: unknown }),
+        warning: true,
+      }
+    }
     if (detectedMentions.length === 1) {
       const target = detectedMentions[0]!
       const isSteer = target.chat.inFlight !== undefined
       return {
         label: t(isSteer ? 'roomReplyPickerSteer' : 'roomReplyPickerTarget', { target: target.name }),
         title: target.name,
+        warning: false,
       }
     }
     if (detectedMentions.length > 1) {
@@ -1338,26 +1418,39 @@ export function GroupRoomView({
       return {
         label: t(allSteer ? 'roomReplyPickerSteer' : 'roomReplyPickerTarget', { target: multi }),
         title: detectedMentions.map(m => `@${m.name}`).join(', '),
+        warning: false,
       }
     }
     if (hostMember !== undefined) {
       return {
         label: t('roomReplyPickerHost', { name: hostMember.name }),
         title: hostMember.name,
+        warning: false,
       }
     }
     return {
       label: t('roomReplyPickerNoHost'),
       title: t('roomReplyPickerNoHost'),
+      warning: false,
     }
-  }, [detectedMentions, hostMember, steerTargets.length, t, wakeTargets.length])
+  }, [detectedMentions, draftExceedsPreviewLimit, hostMember, mentionPreview.unknownLeadingMention, steerTargets.length, t, wakeTargets.length])
 
   const replyPickerItems = useMemo<readonly MenuEntry[]>(() => {
-    return members.map(m => ({
-      id: `host:${m.chatId}`,
-      label: m.chatId === activeGroup.hostChatId ? `${m.name} (${t('workbenchGroupHostBadge')})` : m.name,
-      current: m.chatId === activeGroup.hostChatId,
-    }))
+    if (members.length === 0) return []
+    return [
+      { type: 'label', id: 'heading', text: t('roomReplyPickerMenuHeading') },
+      ...members.map(m => ({
+        id: `host:${m.chatId}`,
+        label: (
+          <span style={styles.replyPickerItemRow} title={m.name}>
+            <span style={styles.replyPickerItemName}>{m.name}</span>
+            {m.chatId === activeGroup.hostChatId ? (
+              <Tag tone="info">{t('workbenchGroupHostBadge')}</Tag>
+            ) : null}
+          </span>
+        ),
+      })),
+    ]
   }, [activeGroup.hostChatId, members, t])
 
   const handleReplyPickerSelect = useCallback((id: string) => {
@@ -1737,35 +1830,38 @@ export function GroupRoomView({
           </Button>
         </div>
 
-        {postError === undefined ? (
-          <div style={styles.composerToolbar}>
-            <Menu
-              open={replyPickerOpen}
-              onClose={() => { setReplyPickerOpen(false) }}
-              portal
-              minWidthFromAnchor
-              items={replyPickerItems}
-              onSelect={handleReplyPickerSelect}
-              anchor={(
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  style={styles.replyPickerTrigger}
-                  disabled={members.length === 0 || onUpdateGroupHost === undefined}
-                  title={replyPickerInfo.title}
-                  aria-label={t('roomReplyPickerAria')}
-                  aria-haspopup="menu"
-                  aria-expanded={replyPickerOpen}
-                  data-room-reply-picker=""
-                  onClick={() => { setReplyPickerOpen(v => !v) }}
-                >
-                  <span style={styles.replyPickerLabel} data-room-reply-picker-label="">{replyPickerInfo.label}</span>
-                  {onUpdateGroupHost !== undefined && members.length > 0 ? CHEVRON_DOWN_ICON : null}
-                </Button>
-              )}
-            />
-          </div>
-        ) : null}
+        {/* D100 R3-1/R3-3: Keep ReplyPicker visible even when postError shows (error sits above composer) so users can switch Main Bot immediately; wire official autoFocus & selectedId. */}
+        <div style={styles.composerToolbar}>
+          <Menu
+            open={replyPickerOpen}
+            onClose={() => { setReplyPickerOpen(false) }}
+            portal
+            autoFocus
+            side="top"
+            minWidthFromAnchor
+            selectedId={activeGroup.hostChatId !== undefined ? `host:${activeGroup.hostChatId}` : undefined}
+            items={replyPickerItems}
+            onSelect={handleReplyPickerSelect}
+            anchor={(
+              <Button
+                size="sm"
+                variant="ghost"
+                style={replyPickerInfo.warning ? { ...styles.replyPickerTrigger, ...styles.replyPickerTriggerWarning } : styles.replyPickerTrigger}
+                disabled={members.length === 0 || onUpdateGroupHost === undefined}
+                title={replyPickerInfo.title}
+                aria-label={t('roomReplyPickerAria')}
+                aria-haspopup="menu"
+                aria-expanded={replyPickerOpen}
+                data-room-reply-picker=""
+                data-room-reply-picker-warning={replyPickerInfo.warning ? '' : undefined}
+                onClick={() => { setReplyPickerOpen(v => !v) }}
+              >
+                <span style={styles.replyPickerLabel} data-room-reply-picker-label="">{replyPickerInfo.label}</span>
+                {onUpdateGroupHost !== undefined && members.length > 0 ? CHEVRON_DOWN_ICON : null}
+              </Button>
+            )}
+          />
+        </div>
       </div>
     </section>
   )

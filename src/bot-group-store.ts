@@ -112,6 +112,8 @@ export interface BotProfile {
 export interface GroupMember {
   readonly chatId: string
   readonly roleHint?: string
+  /** Server-computed canonical member name projected on RPC responses only (never persisted to `registry.json`, D100 Round-4). */
+  readonly displayName?: string
 }
 
 /** Persistent Group record stored in `registry.json` (`groups` optional section, D6/D100). */

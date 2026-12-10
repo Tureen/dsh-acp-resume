@@ -34,13 +34,13 @@ export interface ParsedMentions {
 /** Check whether the character immediately before `@` is a valid mention boundary. */
 function isMentionLeadingBoundary(ch: string | undefined): boolean {
   if (ch === undefined) return true
-  return /[\s,，;；:：(（\[【{「『"'\n\r\t]/.test(ch)
+  return /[\s,，;；:：(（\[【{「『“‘"'\n\r\t]/.test(ch)
 }
 
 /** Check whether the character immediately after a matched candidate name is a valid boundary. */
 function isMentionTrailingBoundary(ch: string | undefined): boolean {
   if (ch === undefined) return true
-  return /[\s,，.。!！?？;；:：)）\]】}」』"'\n\r\t]/.test(ch)
+  return /[\s,，.。!！?？;；:：)）\]】}」』”’"'\n\r\t]/.test(ch)
 }
 
 /**
@@ -67,11 +67,16 @@ export function maskNonMentionRegions(text: string): string {
     if (fenceMatch !== null) {
       const marker = fenceMatch[1]!
       const ch = marker[0] as '`' | '~'
+      const rest = line.slice(fenceMatch[0].length)
+      // CommonMark: backtick fence info strings cannot contain backticks (so ```code``` on one line is inline code, not a fence opener).
+      const isInlineSameLine = (ch === '`' && rest.includes('`')) || (ch === '~' && rest.includes(marker))
       if (activeFenceChar === undefined) {
-        activeFenceChar = ch
-        activeFenceLen = marker.length
-        maskRange(lineStart, lineEnd)
-      } else if (activeFenceChar === ch && marker.length >= activeFenceLen && line.slice(fenceMatch[0].length).trim() === '') {
+        if (!isInlineSameLine) {
+          activeFenceChar = ch
+          activeFenceLen = marker.length
+          maskRange(lineStart, lineEnd)
+        }
+      } else if (activeFenceChar === ch && marker.length >= activeFenceLen && rest.trim() === '') {
         activeFenceChar = undefined
         activeFenceLen = 0
         maskRange(lineStart, lineEnd)
@@ -87,32 +92,41 @@ export function maskNonMentionRegions(text: string): string {
     lineStart = nl + 1
   }
 
-  // Pass 3: inline code spans (`...` / ``...``) on non-masked characters.
+  // Pass 3: inline code spans (`...` / ``...``) on non-masked characters (O(n) per line via noCloseTicks cache).
   let i = 0
+  const noCloseTicksOnLine = new Set<number>()
   while (i < buf.length) {
+    if (buf[i] === '\n') {
+      noCloseTicksOnLine.clear()
+      i += 1
+      continue
+    }
     if (buf[i] === '`') {
       let ticks = 0
       while (i + ticks < buf.length && buf[i + ticks] === '`') ticks += 1
-      let j = i + ticks
-      let foundClose = -1
-      while (j < buf.length) {
-        if (buf[j] === '\n') break
-        if (buf[j] === '`') {
-          let closeTicks = 0
-          while (j + closeTicks < buf.length && buf[j + closeTicks] === '`') closeTicks += 1
-          if (closeTicks === ticks) {
-            foundClose = j + closeTicks
-            break
+      if (!noCloseTicksOnLine.has(ticks)) {
+        let j = i + ticks
+        let foundClose = -1
+        while (j < buf.length) {
+          if (buf[j] === '\n') break
+          if (buf[j] === '`') {
+            let closeTicks = 0
+            while (j + closeTicks < buf.length && buf[j + closeTicks] === '`') closeTicks += 1
+            if (closeTicks === ticks) {
+              foundClose = j + closeTicks
+              break
+            }
+            j += closeTicks
+            continue
           }
-          j += closeTicks
+          j += 1
+        }
+        if (foundClose !== -1) {
+          maskRange(i, foundClose)
+          i = foundClose
           continue
         }
-        j += 1
-      }
-      if (foundClose !== -1) {
-        maskRange(i, foundClose)
-        i = foundClose
-        continue
+        noCloseTicksOnLine.add(ticks)
       }
       i += ticks
       continue
@@ -120,7 +134,8 @@ export function maskNonMentionRegions(text: string): string {
     i += 1
   }
 
-  // Pass 4: quoted text (`"..."`, `'...'` at token boundary, `“...”`, `‘...’`, `「...」`, `『...』`).
+  // Pass 4: quoted text (`"..."`, `'...'`, `“...”`, `‘...’`, `「...」`, `『...』`), O(n) per line via noCloseOnLine cache.
+  // Contraction apostrophes (`don't`, `it's`, `don’t`) with ASCII letters on both sides never open OR close single quotes.
   const quotePairs: Readonly<Record<string, string>> = {
     '"': '"',
     '\'': '\'',
@@ -129,14 +144,27 @@ export function maskNonMentionRegions(text: string): string {
     '「': '」',
     '『': '』',
   }
+  const isContractionApostrophe = (pos: number): boolean => (
+    pos > 0
+    && pos + 1 < buf.length
+    && /[A-Za-z]/.test(buf[pos - 1]!)
+    && /[A-Za-z]/.test(buf[pos + 1]!)
+  )
+  const noCloseQuoteOnLine = new Set<string>()
   i = 0
   while (i < buf.length) {
     const open = buf[i]!
+    if (open === '\n') {
+      noCloseQuoteOnLine.clear()
+      i += 1
+      continue
+    }
     const close = quotePairs[open]
-    if (close !== undefined) {
+    if (close !== undefined && !noCloseQuoteOnLine.has(open)) {
       const prev = i > 0 ? buf[i - 1] : undefined
-      // Avoid treating apostrophes inside English contractions (`don't`) as opening single quotes.
-      const validOpen = open !== '\'' || prev === undefined || /[\s,，;；:：(（\[【{\n\r\t]/.test(prev)
+      // Avoid treating apostrophes inside English contractions (`don't`, `it’s`) as opening single quotes.
+      const isSingleQuote = open === '\'' || open === '‘'
+      const validOpen = !isSingleQuote || prev === undefined || /[\s,，;；:：(（\[【{\n\r\t]/.test(prev)
       if (validOpen) {
         let j = i + 1
         let closeIdx = -1
@@ -144,6 +172,10 @@ export function maskNonMentionRegions(text: string): string {
           if (buf[j] === '\n') break
           if (buf[j] === '\\' && open === close) { j += 2; continue }
           if (buf[j] === close) {
+            if ((close === '\'' || close === '’') && isContractionApostrophe(j)) {
+              j += 1
+              continue
+            }
             closeIdx = j + 1
             break
           }
@@ -154,6 +186,7 @@ export function maskNonMentionRegions(text: string): string {
           i = closeIdx
           continue
         }
+        noCloseQuoteOnLine.add(open)
       }
     }
     i += 1
