@@ -18,6 +18,7 @@
 
 import { Fragment, memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { DetailMarkdown } from './detail-markdown.tsx'
+import { AcpMarkdownLinks, type OpenWorkspacePathFn, type WorkbenchFilePreviewRequest } from './markdown-links.tsx'
 import { RoomActivityChips, SharedDomainPanel, type SharedDomainHighlight } from './SharedDomainPanel.tsx'
 import { chatDotState, ChatStateDot, LiveElapsed } from './ChatsPanel.tsx'
 import {
@@ -34,6 +35,7 @@ import type { PanelTranslate } from './locales.ts'
 import {
   Button,
   FONT_SIZE_BODY,
+  FONT_SIZE_HEADING,
   FONT_SIZE_MICRO,
   FONT_SIZE_SECONDARY,
   FONT_SIZE_SMALL,
@@ -245,16 +247,18 @@ const styles = {
     display: 'flex',
     flexDirection: 'column',
     gap: 6,
-    padding: '14px 16px 10px',
+    padding: '10px 16px 8px',
     borderBottom: '0.5px solid var(--dsw-alias-border-l2)',
     background: 'var(--dsw-alias-bg-base)',
     minWidth: 0,
+    boxSizing: 'border-box',
   },
   headerRow: {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
+    minHeight: 28,
     minWidth: 0,
   },
   titleGroup: {
@@ -267,8 +271,9 @@ const styles = {
   heading: {
     margin: 0,
     minWidth: 0,
-    fontSize: 'calc(var(--dsh-content-font-size, 14px) + 2px)',
+    fontSize: FONT_SIZE_HEADING,
     fontWeight: 600,
+    lineHeight: '22px',
     color: 'var(--dsw-alias-label-primary)',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
@@ -362,15 +367,15 @@ const styles = {
   streamList: {
     display: 'flex',
     flexDirection: 'column',
-    gap: 16,
+    gap: 20,
     minWidth: 0,
   },
   mentionChip: {
     display: 'inline',
     padding: '0 4px',
     borderRadius: 4,
-    background: 'var(--dsw-alias-interactive-bg-hover)',
-    color: 'var(--dsw-alias-brand-primary, var(--dsw-alias-link, var(--dsw-alias-label-primary)))',
+    background: 'var(--dsw-alias-state-business-tertiary, var(--dsw-alias-interactive-bg-hover))',
+    color: 'var(--dsw-alias-state-business-primary, var(--dsw-alias-link, var(--dsw-alias-label-primary)))',
     fontWeight: 400,
   },
   replyRow: {
@@ -378,8 +383,7 @@ const styles = {
     display: 'flex',
     flexDirection: 'column',
     gap: 8,
-    padding: '6px 2px 12px',
-    borderBottom: '0.5px solid var(--dsw-alias-border-l2)',
+    padding: '2px 2px 4px',
     overflow: 'hidden',
   },
   replyIconBtn: {
@@ -725,7 +729,7 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
             <Tag tone="info"><span data-room-steer-badge="">{t('roomSteerBadge')}</span></Tag>
           ) : null}
           {routedHostName !== undefined ? (
-            <Tag tone="info"><span title={routedHostName} data-room-host-badge="">{t('roomRoutedToHostBadge')}</span></Tag>
+            <Tag tone="info"><span title={routedHostName} data-room-host-badge="">{t('roomRoutedToHostBadge', { name: shortDisplayName(routedHostName) })}</span></Tag>
           ) : isMemo ? (
             <Tag tone="neutral">{t('roomMemoBadge')}</Tag>
           ) : null}
@@ -742,9 +746,18 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
 })
 
 function failureTagFor(error: string | undefined, t: PanelTranslate): { readonly tone: 'warning' | 'danger'; readonly label: string } {
+  if (error === 'auth-required') return { tone: 'warning', label: t('roomFailureAuth') }
   if (error === 'quota') return { tone: 'warning', label: t('roomFailureQuota') }
   if (error === 'upstream-unavailable') return { tone: 'warning', label: t('roomFailureUpstream') }
   return { tone: 'danger', label: t('roomFailureGeneric') }
+}
+
+function authGuideForBackend(backendDisplay: string | undefined, t: PanelTranslate): string {
+  const name = backendDisplay?.trim() || 'CLI'
+  const lower = name.toLowerCase()
+  if (lower.includes('kiro')) return t('roomReplyAuthGuideKiro', { backend: name })
+  if (lower.includes('agy') || lower.includes('antigravity')) return t('roomReplyAuthGuideAgy', { backend: name })
+  return t('roomReplyAuthGuideGeneric', { backend: name })
 }
 
 function ReplyOverflowMenu({
@@ -777,6 +790,7 @@ function ReplyOverflowMenu({
         <Button
           size="sm"
           variant="ghost"
+          tabIndex={-1}
           style={styles.replyIconBtn}
           aria-label={t('roomReplyMoreActionsAria')}
           title={t('roomReplyMoreActionsAria')}
@@ -797,10 +811,15 @@ const GroupReplyCard = memo(function GroupReplyCard({
   now,
   expanded,
   memberInFlight,
+  authorDeleted,
+  supersededByRetry,
+  backendDisplay,
   onToggleExpand,
   onOpenChat,
   onQuickReply,
   onRetry,
+  onPreviewFile,
+  onOpenWorkspacePath,
   sourceFor,
   t,
 }: {
@@ -808,10 +827,15 @@ const GroupReplyCard = memo(function GroupReplyCard({
   readonly now: number
   readonly expanded: boolean
   readonly memberInFlight: boolean
+  readonly authorDeleted?: boolean
+  readonly supersededByRetry?: boolean
+  readonly backendDisplay?: string
   readonly onToggleExpand: (key: string) => void
   readonly onOpenChat: (chatId: string) => void
   readonly onQuickReply: (botId: string | undefined, chatId: string, fallbackName: string) => void
   readonly onRetry?: (entry: PanelGroupReplyPost) => void
+  readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
+  readonly onOpenWorkspacePath?: OpenWorkspacePathFn
   readonly sourceFor: (chatId: string) => DetailSource
   readonly t: PanelTranslate
 }): ReactNode {
@@ -834,12 +858,16 @@ const GroupReplyCard = memo(function GroupReplyCard({
     return () => { alive = false }
   }, [entry.chatId, entry.turnSeq, expanded, fullState.status, sourceFor])
 
-  const dotState = entry.stopReason === 'error' ? 'error' : entry.stopReason === 'aborted' ? 'warning' : 'done'
-  const statusLabel = entry.stopReason === 'error'
-    ? t('stopError')
-    : entry.stopReason === 'aborted'
-      ? t('stopAborted')
-      : t('stopCompleted')
+  // DESIGN-SYSTEM §八.2 + F12: completed turns & superseded retried errors stay quiet (no dot noise); only active error/aborted show a StateDot.
+  const isSupersededError = entry.stopReason === 'error' && supersededByRetry === true
+  const dotState = isSupersededError ? undefined : entry.stopReason === 'error' ? 'error' : entry.stopReason === 'aborted' ? 'warning' : undefined
+  const statusLabel = isSupersededError
+    ? t('roomReplyRetried')
+    : entry.stopReason === 'error'
+      ? t('stopError')
+      : entry.stopReason === 'aborted'
+        ? t('stopAborted')
+        : t('stopCompleted')
 
   const rawBlocks: readonly ViewBlock[] = fullState.status === 'ready' && fullState.entry.kind === 'turn' && fullState.entry.blocks !== undefined
     ? fullState.entry.blocks
@@ -867,16 +895,14 @@ const GroupReplyCard = memo(function GroupReplyCard({
   }, [entry.authorName, entry.botId, entry.chatId, onQuickReply])
   const handleRetry = useCallback(() => { onRetry?.(entry) }, [entry, onRetry])
 
-  const errTag = entry.stopReason === 'error' ? failureTagFor(entry.error, t) : undefined
+  const errTag = entry.stopReason === 'error' && !isSupersededError ? failureTagFor(entry.error, t) : undefined
+  const shortRepo = entry.cwd.replace(/[/\\]+$/, '').split(/[/\\]/).pop() || shortenDisplayPath(entry.cwd)
+  const turnTimeTooltip = entry.at !== undefined
+    ? `${entry.turnSeq > 0 ? `#${entry.turnSeq} ` : ''}${formatTurnTimeTitle(t, { at: entry.at }, now)}`
+    : (entry.turnSeq > 0 ? `#${entry.turnSeq}` : undefined)
 
   const processLabel = (
-    <span style={styles.replyStatus}>
-      {entry.turnSeq > 0 ? (
-        <>
-          <span data-room-reply-turn="">#{entry.turnSeq}</span>
-          <MetaDot style={META_DOT_INLINE_STYLE} />
-        </>
-      ) : null}
+    <span style={styles.replyStatus} title={turnTimeTooltip}>
       {errTag !== undefined ? <Tag tone={errTag.tone}>{errTag.label}</Tag> : <span>{statusLabel}</span>}
       {entry.durationMs !== undefined ? (
         <>
@@ -884,21 +910,28 @@ const GroupReplyCard = memo(function GroupReplyCard({
           <span>{formatPanelDuration(t, entry.durationMs)}</span>
         </>
       ) : null}
-      <MetaDot style={META_DOT_INLINE_STYLE} />
-      <span title={formatTurnTimeTitle(t, { at: entry.at }, now)}>{formatTurnTime(t, { at: entry.at }, now)}</span>
     </span>
   )
 
   return (
-    <article style={styles.replyRow} data-room-reply={entry.seq} data-room-reply-chat={entry.chatId}>
+    <article
+      className="acp-turn-row"
+      style={isSupersededError || authorDeleted ? { ...styles.replyRow, opacity: 0.65 } : styles.replyRow}
+      data-room-reply={entry.seq}
+      data-room-reply-chat={entry.chatId}
+      data-room-reply-turn={entry.turnSeq > 0 ? entry.turnSeq : undefined}
+      data-room-reply-superseded={isSupersededError ? '' : undefined}
+    >
       <ConversationTurnHeader
         dotState={dotState}
         stillDot
+        alwaysShowActions={false}
         lead={(
           <>
             <span style={styles.replyAuthor} title={entry.authorName} data-room-reply-author="">{entry.authorName}</span>
+            {authorDeleted ? <Tag tone="neutral">{t('roomAuthorDeleted')}</Tag> : null}
             <MetaDot style={META_DOT_COMPACT_STYLE} />
-            <span style={styles.replyCwd} title={entry.cwd} data-room-reply-cwd="">{shortenDisplayPath(entry.cwd)}</span>
+            <span style={styles.replyCwd} title={entry.cwd} data-room-reply-cwd="">{shortRepo}</span>
           </>
         )}
         processLabel={processLabel}
@@ -906,11 +939,12 @@ const GroupReplyCard = memo(function GroupReplyCard({
         processTriggerRef={processTriggerRef}
         onToggleProcess={handleToggle}
         onProcessKeyDown={handleProcessEsc}
-        actions={(
+        actions={authorDeleted ? undefined : (
           <>
             <Button
               size="sm"
               variant="ghost"
+              tabIndex={-1}
               style={styles.replyIconBtn}
               aria-label={t('roomReplyMemberAria', { name: entry.authorName })}
               title={t('roomReplyMemberAria', { name: entry.authorName })}
@@ -940,14 +974,30 @@ const GroupReplyCard = memo(function GroupReplyCard({
       ) : null}
       <div style={styles.replyBody} data-room-reply-body="" data-room-reading-col="">
         {hasMainOutput ? (
-          <DetailMarkdown text={entry.output} variant="body" t={t} />
+          <AcpMarkdownLinks
+            cwd={entry.cwd}
+            chatId={entry.chatId}
+            onPreviewFile={onPreviewFile}
+            onOpenWorkspacePath={onOpenWorkspacePath}
+            t={t}
+          >
+            <DetailMarkdown text={entry.output} variant="body" t={t} />
+          </AcpMarkdownLinks>
         ) : entry.stopReason === 'completed' ? (
           <p style={styles.noticeText} data-room-empty-reply="">{t('roomReplyEmptyText')}</p>
+        ) : entry.stopReason === 'aborted' ? (
+          <p style={styles.noticeText} data-room-aborted-reply="">{t('roomReplyAborted')}</p>
         ) : null}
-        {entry.stopReason === 'error' ? (
-          <div style={styles.replyErrorRow} role="alert">
-            {!hasMainOutput ? <p style={styles.errorText}>{t('roomReplyError')}</p> : null}
-            {onRetry !== undefined && !memberInFlight ? (
+        {entry.stopReason === 'error' && !isSupersededError ? (
+          <div style={styles.replyErrorRow} role="alert" data-room-error-kind={entry.error ?? 'error'}>
+            {!hasMainOutput ? (
+              <p style={styles.errorText}>
+                {entry.error === 'auth-required'
+                  ? authGuideForBackend(backendDisplay, t)
+                  : t('roomReplyError')}
+              </p>
+            ) : null}
+            {onRetry !== undefined && !memberInFlight && !authorDeleted ? (
               <Button size="sm" variant="outline" data-room-retry-reply={entry.seq} onClick={handleRetry}>
                 {t('roomRetrySend')}
               </Button>
@@ -1126,6 +1176,10 @@ export interface GroupRoomViewProps {
   readonly onOpenChat: (chatId: string) => void
   readonly onOpenGroupSettings: () => void
   readonly onCreateBotInGroup?: (group: PanelGroupRecord) => void
+  readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
+  readonly onOpenWorkspacePath?: OpenWorkspacePathFn
+  /** F02: Reports optimistic cold-start connecting chatIds so the left rail shows running status immediately. */
+  readonly onOptimisticRunningChange?: (chatIds: readonly string[]) => void
   readonly t: PanelTranslate
 }
 
@@ -1154,6 +1208,9 @@ export function GroupRoomView({
   onOpenChat,
   onOpenGroupSettings,
   onCreateBotInGroup,
+  onPreviewFile,
+  onOpenWorkspacePath,
+  onOptimisticRunningChange,
   t,
 }: GroupRoomViewProps): ReactNode {
   // Unsubscribe when hidden/leaving room so polling stops immediately (D46).
@@ -1221,6 +1278,64 @@ export function GroupRoomView({
     [activeGroup.id, allRunningMembers],
   )
 
+  // F02: Optimistic "Connecting…" placeholder cards during 10-25s cold-start / reconnect / retry windows
+  // before `chat.inFlight` arrives from the host pool. Clears as soon as real `inFlight` or a new reply lands.
+  const [optimisticPending, setOptimisticPending] = useState<ReadonlyMap<string, { readonly startedAt: number; readonly baselineReplies: number }>>(() => new Map())
+  const replyCountByChat = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const item of snapshot.entries) {
+      if (item.kind === 'reply') counts.set(item.chatId, (counts.get(item.chatId) ?? 0) + 1)
+    }
+    return counts
+  }, [snapshot.entries])
+
+  useEffect(() => {
+    setOptimisticPending(new Map())
+  }, [group.id])
+
+  useEffect(() => {
+    if (optimisticPending.size === 0) return
+    const nowTs = Date.now()
+    let changed = false
+    const next = new Map<string, { readonly startedAt: number; readonly baselineReplies: number }>()
+    for (const [chatId, info] of optimisticPending) {
+      const liveInFlight = chatsById.get(chatId)?.inFlight !== undefined
+      const currentReplies = replyCountByChat.get(chatId) ?? 0
+      const expired = nowTs - info.startedAt > 60_000
+      if (liveInFlight || currentReplies > info.baselineReplies || expired) {
+        changed = true
+      } else {
+        next.set(chatId, info)
+      }
+    }
+    if (changed) setOptimisticPending(next)
+  }, [chatsById, optimisticPending, replyCountByChat])
+
+  const connectingMembers = useMemo(() => {
+    if (optimisticPending.size === 0) return []
+    const out: Array<{ readonly member: ResolvedRoomMember; readonly startedAt: number }> = []
+    for (const m of members) {
+      if (m.chat.inFlight !== undefined) continue
+      const pending = optimisticPending.get(m.chatId)
+      if (pending !== undefined) out.push({ member: m, startedAt: pending.startedAt })
+    }
+    return out
+  }, [members, optimisticPending])
+
+  useEffect(() => {
+    if (onOptimisticRunningChange === undefined) return
+    onOptimisticRunningChange(connectingMembers.map(c => c.member.chatId))
+  }, [connectingMembers, onOptimisticRunningChange])
+
+  useEffect(() => () => {
+    onOptimisticRunningChange?.([])
+  }, [onOptimisticRunningChange])
+
+  const cwdByChatId = useMemo(
+    () => new Map(members.map(m => [m.chatId, m.cwd])),
+    [members],
+  )
+
   // D101-A: Immediately refresh the room stream when any room-running member settles instead of waiting for next poll tick.
   const prevRoomRunningRef = useRef<ReadonlySet<string>>(new Set())
   useEffect(() => {
@@ -1239,15 +1354,13 @@ export function GroupRoomView({
     }
   }, [roomRunningMembers, source])
 
-  // D101-B outer shell: wide (>= 820px) defaults expanded 296px right panel; narrow (< 820px) uses Chat | Shared tab switch.
+  // DESIGN-SYSTEM §七: Shared Domain is ALWAYS a fixed right column (zero toggle button, zero tab switch).
+  // Compact width (248px) kicks in smoothly when the room container is narrower than 920px (e.g. 900px window).
   const rootRef = useRef<HTMLElement>(null)
-  const [wideLayout, setWideLayout] = useState(true)
-  const [domainOpenWide, setDomainOpenWide] = useState(true)
-  const [narrowTab, setNarrowTab] = useState<'chat' | 'domain'>('chat')
+  const [compactDomain, setCompactDomain] = useState(false)
   const [domainHighlight, setDomainHighlight] = useState<SharedDomainHighlight | undefined>(undefined)
 
   useEffect(() => {
-    setNarrowTab('chat')
     setDomainHighlight(undefined)
   }, [group.id])
 
@@ -1255,7 +1368,7 @@ export function GroupRoomView({
     const el = rootRef.current
     if (el === null) return
     const update = (width: number): void => {
-      if (width > 0) setWideLayout(width >= 820)
+      if (width > 0) setCompactDomain(width < 920)
     }
     update(el.getBoundingClientRect().width)
     if (typeof ResizeObserver === 'undefined') return
@@ -1268,10 +1381,8 @@ export function GroupRoomView({
   }, [])
 
   const handleSelectDomainActivity = useCallback((target: { readonly kind: 'task' | 'board'; readonly id: string }) => {
-    if (wideLayout) setDomainOpenWide(true)
-    else setNarrowTab('domain')
     setDomainHighlight({ kind: target.kind, id: target.id, nonce: Date.now() })
-  }, [wideLayout])
+  }, [])
 
   // Composer + `@` autocomplete state (IME-safe, Enter picks without submitting, 0-match never submits).
   const [draft, setDraft] = useState('')
@@ -1293,18 +1404,31 @@ export function GroupRoomView({
   const roomScroll = useContinuousChatScroll({
     resetKey: activeGroup.id,
     ready: snapshot.status !== 'loading',
-    tailSignal: `${snapshot.entries.length}:${lastEntrySeq}:${roomRunningMembers.length}:${liveTick}`,
+    tailSignal: `${snapshot.entries.length}:${lastEntrySeq}:${roomRunningMembers.length}:${connectingMembers.length}:${liveTick}`,
     itemCount: snapshot.entries.length,
   })
 
+  // F18: Focus the group composer on entering/switching groups unless user is inside a dialog or search input.
+  useEffect(() => {
+    if (!tabVisible) return
+    const active = document.activeElement
+    if (active instanceof HTMLElement && (active.closest('[role="dialog"]') !== null || active.matches('input, textarea'))) {
+      return
+    }
+    requestAnimationFrame(() => {
+      const cur = document.activeElement
+      if (cur instanceof HTMLElement && (cur.closest('[role="dialog"]') !== null || cur.matches('input, textarea'))) return
+      textareaRef.current?.focus({ preventScroll: true })
+    })
+  }, [activeGroup.id, tabVisible])
+
   const handleJumpToPost = useCallback((seq: number) => {
-    if (!wideLayout) setNarrowTab('chat')
     requestAnimationFrame(() => {
       const container = roomScroll.scrollRef.current
       const el = container?.querySelector<HTMLElement>(`[data-room-post="${seq}"]`)
       el?.scrollIntoView?.({ block: 'center' })
     })
-  }, [roomScroll.scrollRef, wideLayout])
+  }, [roomScroll.scrollRef])
 
   const activeQuery = useMemo(() => findActiveMentionQuery(draft, cursorPos), [cursorPos, draft])
   const rawMentionMatches = useMemo(() => {
@@ -1544,6 +1668,20 @@ export function GroupRoomView({
       setPostErrorNeedsSettings(true)
       return
     }
+    // F02: Immediately display "Connecting…" placeholder cards for expected woken targets during cold-start / reconnect.
+    const predictedTargets = parsedCheck.targets.length > 0
+      ? parsedCheck.targets.filter(m => m.chat.inFlight === undefined).map(m => m.chatId)
+      : (hostMember !== undefined && hostMember.chat.inFlight === undefined ? [hostMember.chatId] : [])
+    const sentAt = Date.now()
+    if (predictedTargets.length > 0) {
+      setOptimisticPending(prev => {
+        const next = new Map(prev)
+        for (const id of predictedTargets) {
+          next.set(id, { startedAt: sentAt, baselineReplies: replyCountByChat.get(id) ?? 0 })
+        }
+        return next
+      })
+    }
     submittingRef.current = true
     setSubmitting(true)
     setPostError(undefined)
@@ -1554,6 +1692,18 @@ export function GroupRoomView({
       setDraft('')
       setCursorPos(0)
       setMentionDismissedAt(undefined)
+      // Reconcile optimistic connecting cards against actual wokenChatIds returned by host.
+      const wokenSet = new Set(res.wokenChatIds)
+      setOptimisticPending(prev => {
+        const next = new Map(prev)
+        for (const id of predictedTargets) {
+          if (!wokenSet.has(id)) next.delete(id)
+        }
+        for (const id of res.wokenChatIds) {
+          if (!next.has(id)) next.set(id, { startedAt: sentAt, baselineReplies: replyCountByChat.get(id) ?? 0 })
+        }
+        return next
+      })
       const notices: string[] = []
       const steeredIds = res.steeredChatIds ?? []
       if (steeredIds.length > 0) {
@@ -1574,6 +1724,14 @@ export function GroupRoomView({
       await source.refresh()
       roomScroll.scrollToBottom()
     } catch (error: unknown) {
+      // Clear optimistic cards that never started when the post itself was rejected.
+      if (predictedTargets.length > 0) {
+        setOptimisticPending(prev => {
+          const next = new Map(prev)
+          for (const id of predictedTargets) next.delete(id)
+          return next
+        })
+      }
       // D100 A2 + Round-3: preserve draft verbatim on failure; auto-refresh on revision mismatch.
       if (typeof error === 'object' && error !== null && Reflect.get(error, 'code') === 'acp-resume/group-revision-mismatch') {
         void source.refresh()
@@ -1585,17 +1743,30 @@ export function GroupRoomView({
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [activeGroup.hostChatId, activeGroup.id, activeGroup.revision, activeQuery, draft, members, onPostMessage, onRefreshGroup, roomScroll, source, t])
+  }, [activeGroup.hostChatId, activeGroup.id, activeGroup.revision, activeQuery, draft, hostMember, members, onPostMessage, onRefreshGroup, replyCountByChat, roomScroll, source, t])
 
-  // D100 Round-2 P0 #1: Single-bot retry targeting ONLY `reply.chatId` via dedicated host RPC (never re-parses `@`, never duplicates user post).
+  // D100 Round-2 P0 #1 + F02: Single-bot retry targeting ONLY `reply.chatId` via dedicated host RPC with immediate connecting feedback.
   const handleRetryReply = useCallback((reply: PanelGroupReplyPost) => {
     if (onRetryReply === undefined) return
     setPostError(undefined)
     setStatusNotice(undefined)
+    const sentAt = Date.now()
+    setOptimisticPending(prev => {
+      const next = new Map(prev)
+      next.set(reply.chatId, { startedAt: sentAt, baselineReplies: replyCountByChat.get(reply.chatId) ?? 0 })
+      return next
+    })
     void onRetryReply(activeGroup.id, reply.chatId, reply.seq)
       .then(() => source.refresh())
-      .catch((error: unknown) => { setPostError(mapRoomPostError(error, t)) })
-  }, [activeGroup.id, onRetryReply, source, t])
+      .catch((error: unknown) => {
+        setOptimisticPending(prev => {
+          const next = new Map(prev)
+          next.delete(reply.chatId)
+          return next
+        })
+        setPostError(mapRoomPostError(error, t))
+      })
+  }, [activeGroup.id, onRetryReply, replyCountByChat, source, t])
 
   if (snapshot.status === 'gone') {
     return (
@@ -1623,8 +1794,6 @@ export function GroupRoomView({
   }, [snapshot.entries])
 
   const hasDomain = source.domain !== undefined
-  const showDomainPanel = hasDomain && (wideLayout ? domainOpenWide : narrowTab === 'domain')
-  const showStreamColumn = !hasDomain || wideLayout || narrowTab === 'chat'
 
   return (
     <section
@@ -1642,40 +1811,6 @@ export function GroupRoomView({
             <Tag tone="neutral">{t('roomHeaderMembers', { count: members.length })}</Tag>
           </div>
           <div style={styles.headerActions}>
-            {hasDomain && wideLayout ? (
-              <Button
-                size="sm"
-                variant={domainOpenWide ? 'outline' : 'ghost'}
-                aria-label={t('sharedDomainToggleAria')}
-                aria-pressed={domainOpenWide}
-                data-room-domain-toggle=""
-                onClick={() => { setDomainOpenWide(v => !v) }}
-              >
-                {t('sharedDomainToggle')}
-              </Button>
-            ) : null}
-            {hasDomain && !wideLayout ? (
-              <>
-                <Button
-                  size="sm"
-                  variant={narrowTab === 'chat' ? 'outline' : 'ghost'}
-                  aria-pressed={narrowTab === 'chat'}
-                  data-room-tab-chat=""
-                  onClick={() => { setNarrowTab('chat') }}
-                >
-                  {t('sharedDomainTabChat')}
-                </Button>
-                <Button
-                  size="sm"
-                  variant={narrowTab === 'domain' ? 'outline' : 'ghost'}
-                  aria-pressed={narrowTab === 'domain'}
-                  data-room-tab-domain=""
-                  onClick={() => { setNarrowTab('domain') }}
-                >
-                  {t('sharedDomainTabDomain')}
-                </Button>
-              </>
-            ) : null}
             <Button
               size="sm"
               variant="ghost"
@@ -1704,12 +1839,12 @@ export function GroupRoomView({
                 <span key={member.chatId} style={styles.memberChipGroup} data-room-member-group={member.chatId}>
                   <Pill
                     onClick={() => { appendMentionChip(member) }}
-                    title={`${member.name} (${member.cwd})`}
+                    title={t('roomMemberPillTitle', { name: member.name, cwd: shortenDisplayPath(member.cwd) })}
                     data-room-member-pill={member.chatId}
                   >
                     <span style={styles.memberPillInner}>
-                      {/* P0-2: unified chatDotState matching left rail semantics + still per D56. */}
-                      <ChatStateDot state={chatDotState(member.chat)} still />
+                      {/* P0-2 + F02: unified chatDotState matching left rail semantics + optimistic connecting dot + still per D56. */}
+                      <ChatStateDot state={optimisticPending.has(member.chatId) ? 'ongoing' : chatDotState(member.chat)} still />
                       <span style={styles.memberPillName}>{member.name}</span>
                       {isHost ? <Tag tone="info">{t('workbenchGroupHostBadge')}</Tag> : null}
                       {member.chat.inFlight !== undefined ? (
@@ -1722,7 +1857,9 @@ export function GroupRoomView({
                       ) : (
                         <>
                           <MetaDot style={META_DOT_COMPACT_STYLE} />
-                          <span style={styles.memberPillCwd}>{shortenDisplayPath(member.cwd)}</span>
+                          <span style={styles.memberPillCwd}>
+                            {member.cwd.replace(/[/\\]+$/, '').split(/[/\\]/).pop() || shortenDisplayPath(member.cwd)}
+                          </span>
                         </>
                       )}
                     </span>
@@ -1742,7 +1879,6 @@ export function GroupRoomView({
       </header>
 
       <div style={styles.roomBodySplit} data-room-body-split="">
-        {showStreamColumn ? (
           <div style={styles.roomMainCol} data-room-main-col="">
             <div style={styles.scrollFrame} data-chat-following-tail={roomScroll.followingTail ? '' : undefined}>
               <div
@@ -1834,7 +1970,10 @@ export function GroupRoomView({
                       entry={entry}
                       now={now}
                       expanded={expandedKey === `reply:${entry.seq}`}
-                      memberInFlight={allRunningMembers.some(m => m.chatId === entry.chatId)}
+                      memberInFlight={allRunningMembers.some(m => m.chatId === entry.chatId) || optimisticPending.has(entry.chatId)}
+                      authorDeleted={!chatsById.has(entry.chatId)}
+                      supersededByRetry={entry.stopReason === 'error' && entry.inReplyToSeq > 0 && succeededReplyKeys.has(`${entry.inReplyToSeq}:${entry.chatId}`)}
+                      backendDisplay={chatsById.get(entry.chatId)?.backendDisplay}
                       onToggleExpand={toggleExpanded}
                       onOpenChat={onOpenChat}
                       onQuickReply={handleQuickReply}
@@ -1843,6 +1982,8 @@ export function GroupRoomView({
                           ? undefined
                           : handleRetryReply
                       }
+                      onPreviewFile={onPreviewFile}
+                      onOpenWorkspacePath={onOpenWorkspacePath}
                       sourceFor={sourceFor}
                       t={t}
                     />
@@ -1857,6 +1998,41 @@ export function GroupRoomView({
                     ) : null}
                   </Fragment>
                 )
+              ))}
+              {connectingMembers.map(({ member, startedAt }) => (
+                <article
+                  key={`connecting:${member.chatId}`}
+                  className="acp-turn-row"
+                  style={styles.replyRow}
+                  data-room-connecting={member.chatId}
+                >
+                  <ConversationTurnHeader
+                    dotState="ongoing"
+                    stillDot={!tabVisible}
+                    alwaysShowActions={false}
+                    lead={(
+                      <>
+                        <span style={styles.replyAuthor} title={member.name}>{member.name}</span>
+                        <MetaDot style={META_DOT_COMPACT_STYLE} />
+                        <span style={styles.replyCwd} title={member.cwd}>
+                          {member.cwd.replace(/[/\\]+$/, '').split(/[/\\]/).pop() || shortenDisplayPath(member.cwd)}
+                        </span>
+                      </>
+                    )}
+                    processLabel={(
+                      <span style={styles.replyStatus}>
+                        <LiveElapsed startedAt={startedAt} now={now} t={t} />
+                        <MetaDot style={META_DOT_INLINE_STYLE} />
+                        <span>{t('roomConnecting')}</span>
+                      </span>
+                    )}
+                    processExpanded={false}
+                    t={t}
+                  />
+                  <div style={styles.replyBody} data-room-connecting-summary="" data-room-reading-col="">
+                    <TextShimmer active={tabVisible}>{t('roomConnecting')}</TextShimmer>
+                  </div>
+                </article>
               ))}
               {roomRunningMembers.map(member => (
                 <GroupRunningMemberCard
@@ -2044,16 +2220,18 @@ export function GroupRoomView({
         </div>
       </div>
           </div>
-        ) : null}
-        {showDomainPanel && source.domain !== undefined ? (
+        {hasDomain && source.domain !== undefined ? (
           <SharedDomainPanel
             domain={source.domain}
-            wide={wideLayout}
+            wide
+            compact={compactDomain}
+            cwdByChatId={cwdByChatId}
             highlighted={domainHighlight}
             onClearBoard={source.clearBoard}
             onPurgeTask={source.purgeTask}
             onJumpToPost={handleJumpToPost}
-            onCloseNarrow={() => { setNarrowTab('chat') }}
+            onPreviewFile={onPreviewFile}
+            onOpenWorkspacePath={onOpenWorkspacePath}
             t={t}
           />
         ) : null}

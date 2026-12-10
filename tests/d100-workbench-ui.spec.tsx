@@ -351,7 +351,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     })
     expect(onPostMessage).toHaveBeenCalledTimes(1)
     const errText = container.querySelector('[data-room-post-error]')?.textContent ?? ''
-    expect(errText).toContain('主 Bot「前端架构与组件规范深度评…」正忙')
+    expect(errText).toContain('默认接话 Bot「前端架构与组件规范深度评…」正忙')
     expect(errText).not.toContain(LONG_32)
     expect(errText).not.toBe(zh.roomPostError)
     // D100 R3-3 (#4): ReplyPicker MUST remain visible during postError so user can immediately switch Main Bot!
@@ -511,7 +511,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     const r1 = render(
       <CreateGroupModal open candidates={candidates} onCreate={async () => {}} onClose={() => {}} t={t} />,
     )
-    expect(r1.container.querySelector('[data-group-privacy-notice]')?.textContent).toContain('入组前与你的全部私聊历史')
+    expect(r1.container.querySelector('[data-group-privacy-notice]')?.textContent).toContain('此前与你的私聊记录')
     r1.unmount()
 
     const r2 = render(
@@ -528,7 +528,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
         t={t}
       />,
     )
-    expect(r2.container.querySelector('[data-group-privacy-notice]')?.textContent).toContain('入组前与你的全部私聊历史')
+    expect(r2.container.querySelector('[data-group-privacy-notice]')?.textContent).toContain('此前与你的私聊记录')
     expect(r2.container.querySelector('[data-group-remove-member="c2"]')?.textContent).toBe(zh.workbenchGroupRemoveMember)
     expect(r2.container.querySelector('[data-group-remove-member="c2"]')?.textContent).not.toBe(zh.delete)
   })
@@ -618,9 +618,9 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
       />,
     )
 
-    // #8: Main Bot tag is concise (`主 Bot`), NOT concatenated with 32-char name, and carries full name in `title`!
+    // #8 + F22: Routed-to-default tag clearly says `→ <short name>` (never confusingly "主 Bot" on user post), NOT full 32-char name, and carries full name in `title`!
     const hostBadge = container.querySelector('[data-room-host-badge]')!
-    expect(hostBadge.textContent).toBe(zh.roomRoutedToHostBadge)
+    expect(hostBadge.textContent).toBe('→ 前端架构与组件规范深度评…')
     expect(hostBadge.getAttribute('title')).toBe(LONG_32)
 
     // #7: Steered post carries visible `插话` badge!
@@ -643,7 +643,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(joinBtn).toBeDefined()
     fireEvent.click(joinBtn)
     expect(addGroupMember).not.toHaveBeenCalled()
-    expect(container.querySelector('[data-modal-description]')?.textContent).toContain('入组前与你的全部私聊历史')
+    expect(container.querySelector('[data-modal-description]')?.textContent).toContain('此前与你的私聊记录')
     await act(async () => {
       fireEvent.click(container.querySelector('[data-bot-join-confirm]')!)
     })
@@ -765,7 +765,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     fireEvent.change(input, { target: { value: '@NewReviewer @Builder hi', selectionStart: 24 } })
     expect(pickerBtn.textContent).toContain('回复：2 位成员')
     fireEvent.change(input, { target: { value: '', selectionStart: 0 } })
-    expect(pickerBtn.textContent).toContain('主 Bot：NewReviewer')
+    expect(pickerBtn.textContent).toContain('默认接话：NewReviewer')
 
     // 3. Clicking ReplyPicker menu switches default host to `chat-b`!
     fireEvent.click(pickerBtn)
@@ -989,7 +989,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     const extBanner = container.querySelector('[data-room-external-running="chat-solo"]')!
     expect(extBanner).not.toBeNull()
     expect(extBanner.textContent).toContain('Toolhub 主设计架构师')
-    expect(extBanner.textContent).toContain('正在独立会话中运行')
+    expect(extBanner.textContent).toContain('正在私聊中运行')
     fireEvent.click(container.querySelector('[data-room-external-open="chat-solo"]')!)
     expect(onOpenChat).toHaveBeenCalledWith('chat-solo')
 

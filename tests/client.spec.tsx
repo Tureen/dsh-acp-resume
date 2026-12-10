@@ -1880,7 +1880,6 @@ describe('ChatDetail (D18, D30 density)', () => {
     expect(within(row3).getByText('已取消').closest('[data-tag]')?.getAttribute('data-tone')).toBe('neutral')
     expect(within(row3).getByText('新会话').closest('[data-tag]')?.getAttribute('data-tone')).toBe('info')
     expect(row3.querySelector('[data-full="output"]')?.textContent).toBe('(无回答文本)')
-    expect(within(row3).getByText('#3')).toBeTruthy()
     expect(row3.querySelector('[data-panel-card]')).toBeNull()
     expect(row3.querySelector('[data-rail]')).toBeNull()
     const header = container.querySelector('header') as HTMLElement
@@ -1985,11 +1984,12 @@ describe('ChatDetail (D18, D30 density)', () => {
     expect(container.querySelector('[data-rail]')).toBeNull()
     const dotOf = (seq: number): string | null =>
       container.querySelector(`[data-seq="${seq}"] [data-turn-head] [data-dot]`)?.getAttribute('data-dot') ?? null
-    expect(dotOf(1)).toBe('done')
+    // DESIGN-SYSTEM §八.3: plain completed turns stay quiet (no green dot noise); error/aborted/max-tokens/freshSession carry StateDot.
+    expect(dotOf(1)).toBeNull()
     expect(dotOf(2)).toBe('error')
     expect(dotOf(3)).toBe('warning')
     expect(dotOf(4)).toBe('warning')
-    expect(dotOf(5)).toBe('done')
+    expect(dotOf(5)).toBeNull()
   })
 
   it('ends the meta line with the cwd\'s last segment only', () => {

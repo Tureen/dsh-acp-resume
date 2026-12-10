@@ -376,8 +376,8 @@ describe('1.9.2-A Items 2, 3, 4, 6: Left rail purification, tree fold/search, br
     const railTitle = container.querySelector('[data-monitor-rail-title]') as HTMLElement
     const railSummary = container.querySelector('[data-monitor-summary]') as HTMLElement
 
-    // Item 6: Narrow rail width includes `--dsh-frame-leading-clearance`; header paddingLeft is fixed 14px; title/summary nowrap.
-    expect(rail.style.width).toBe('calc(264px + var(--dsh-frame-leading-clearance, 0px))')
+    // Item 6 + DESIGN-SYSTEM §七: Narrow rail width (244px) includes `--dsh-frame-leading-clearance`; header paddingLeft is fixed 14px; title/summary nowrap.
+    expect(rail.style.width).toBe('calc(244px + var(--dsh-frame-leading-clearance, 0px))')
     expect(railHeader.style.paddingLeft).toBe('14px')
     expect(railTitle.style.whiteSpace).toBe('nowrap')
     expect(railSummary.style.whiteSpace).toBe('nowrap')
@@ -425,7 +425,7 @@ describe('1.9.2-A Items 2, 3, 4, 6: Left rail purification, tree fold/search, br
     const breadcrumb = container.querySelector('[data-detail-breadcrumb]') as HTMLElement
     expect(breadcrumb).not.toBeNull()
     expect(breadcrumb.textContent).toContain('Toolhub 专题')
-    expect(breadcrumb.textContent).toContain('竞品分析架构师')
+    expect(container.querySelector('[data-breadcrumb-current]')?.textContent).toContain('竞品分析架构师')
     fireEvent.click(container.querySelector('[data-breadcrumb-group="grp-1"]')!)
     expect(container.querySelector('[data-group-room="grp-1"]')).not.toBeNull()
 
@@ -646,7 +646,7 @@ describe('1.9.2-A Items 5, 7, 8, 9 & Added ②: Message style, Memory read-only,
     fireEvent.click(roomDom.querySelector('[data-room-send]')!)
     expect(onPostMessage).not.toHaveBeenCalled()
     expect(input.value).toBe('没人承接的问题')
-    expect(roomDom.querySelector('[data-room-post-error]')?.textContent).toContain('主 Bot')
+    expect(roomDom.querySelector('[data-room-post-error]')?.textContent).toContain('默认接话')
     fireEvent.click(roomDom.querySelector('[data-room-error-open-settings]')!)
     expect(onOpenGroupSettings).toHaveBeenCalledTimes(2)
   })

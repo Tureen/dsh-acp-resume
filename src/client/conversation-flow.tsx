@@ -51,8 +51,17 @@ export const CONVERSATION_BODY_TYPOGRAPHY: CSSProperties = {
 
 const LONG_PROMPT_COLLAPSE_CHARS = 420
 const LONG_PROMPT_COLLAPSE_LINES = 6
-const CHEVRON_DOWN_16 = <IconChevronDownOutlineRegular size={16} />
-const CHEVRON_RIGHT_12 = <IconChevronRightOutlineRegular size={12} />
+
+let cachedFlowIcons: { readonly chevronDown: ReactNode; readonly chevronRight: ReactNode } | undefined
+function flowIcons() {
+  if (cachedFlowIcons === undefined) {
+    cachedFlowIcons = {
+      chevronDown: <IconChevronDownOutlineRegular size={16} />,
+      chevronRight: <IconChevronRightOutlineRegular size={12} />,
+    }
+  }
+  return cachedFlowIcons
+}
 
 const styles = {
   userRowOuter: {
@@ -359,7 +368,7 @@ export const JumpToBottomButton = memo(function JumpToBottomButton({
         data-jump-to-bottom=""
         onClick={onClick}
       >
-        {CHEVRON_DOWN_16}
+        {flowIcons().chevronDown}
       </button>
     </div>
   )
@@ -506,11 +515,12 @@ export const ConversationTurnHeader = memo(function ConversationTurnHeader({
   onToggleProcess,
   onProcessKeyDown,
   actions,
+  alwaysShowActions = true,
   t,
 }: {
-  readonly dotState: StateDotState
+  readonly dotState?: StateDotState
   readonly stillDot?: boolean
-  readonly lead: ReactNode
+  readonly lead?: ReactNode
   readonly processLabel?: ReactNode
   readonly processExpanded?: boolean
   readonly processDisabled?: boolean
@@ -518,43 +528,58 @@ export const ConversationTurnHeader = memo(function ConversationTurnHeader({
   readonly onToggleProcess?: () => void
   readonly onProcessKeyDown?: (e: KeyboardEvent) => void
   readonly actions?: ReactNode
+  readonly alwaysShowActions?: boolean
   readonly t: PanelTranslate
 }): ReactNode {
+  const icons = flowIcons()
+  const processNode = processLabel !== undefined ? (
+    onToggleProcess !== undefined && !processDisabled ? (
+      <button
+        ref={processTriggerRef}
+        type="button"
+        className="acp-room-process-btn"
+        style={styles.processToggleBtn}
+        aria-expanded={processExpanded === true}
+        aria-label={t('roomProcessToggleAria')}
+        data-room-process-toggle=""
+        onClick={onToggleProcess}
+        onKeyDown={onProcessKeyDown}
+      >
+        {processLabel}
+        <span
+          aria-hidden="true"
+          style={processExpanded === true ? { ...styles.processChevron, ...styles.processChevronOpen } : styles.processChevron}
+        >
+          {icons.chevronRight}
+        </span>
+      </button>
+    ) : (
+      <span style={{ ...styles.processToggleBtn, cursor: 'default' }}>{processLabel}</span>
+    )
+  ) : null
+
   return (
     <div style={styles.turnHeader} data-conversation-turn-header="" data-turn-head="">
       <div style={styles.turnHeaderLead}>
-        <span data-dot={dotState} data-dot-still={stillDot ? '' : undefined} style={{ display: 'inline-flex', flex: 'none' }}>
-          <StateDot state={dotState} />
-        </span>
+        {dotState !== undefined ? (
+          <span data-dot={dotState} data-dot-still={stillDot ? '' : undefined} style={{ display: 'inline-flex', flex: 'none' }}>
+            <StateDot state={dotState} />
+          </span>
+        ) : null}
         {lead}
+        {lead === undefined ? processNode : null}
       </div>
       <div style={styles.turnHeaderTrail}>
-        {processLabel !== undefined ? (
-          onToggleProcess !== undefined && !processDisabled ? (
-            <button
-              ref={processTriggerRef}
-              type="button"
-              className="acp-room-process-btn"
-              style={styles.processToggleBtn}
-              aria-expanded={processExpanded === true}
-              aria-label={t('roomProcessToggleAria')}
-              data-room-process-toggle=""
-              onClick={onToggleProcess}
-              onKeyDown={onProcessKeyDown}
-            >
-              {processLabel}
-              <span
-                aria-hidden="true"
-                style={processExpanded === true ? { ...styles.processChevron, ...styles.processChevronOpen } : styles.processChevron}
-              >
-                {CHEVRON_RIGHT_12}
-              </span>
-            </button>
-          ) : (
-            <span style={{ ...styles.processToggleBtn, cursor: 'default' }}>{processLabel}</span>
-          )
+        {lead !== undefined ? processNode : null}
+        {actions !== undefined && actions !== null ? (
+          <span
+            className={alwaysShowActions ? undefined : 'acp-turn-hover-actions'}
+            data-always-visible={alwaysShowActions ? '' : undefined}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
+          >
+            {actions}
+          </span>
         ) : null}
-        {actions}
       </div>
     </div>
   )

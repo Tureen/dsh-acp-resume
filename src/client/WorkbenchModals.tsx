@@ -242,11 +242,22 @@ function BackendPicker({
   // R2-7: Read cached backend snapshot passively when closed (zero idle polling) so raw `default` displays its resolved CLI label (`kiro-cli`).
   const passiveRows = !open && backendStatus !== undefined ? (backendStatus.getSnapshot().data?.backends ?? []) : []
   const rows = open ? (view?.data?.backends ?? []) : passiveRows
+  const defaultBackendRow = useMemo(() => {
+    const defaultId = (open ? view?.data?.defaultBackend : backendStatus?.getSnapshot().data?.defaultBackend)
+    if (defaultId !== undefined) {
+      const found = rows.find(r => r.id === defaultId)
+      if (found !== undefined) return found
+    }
+    return rows.find(r => r.id === 'default') ?? rows.find(r => r.readiness === 'ready')
+  }, [backendStatus, open, rows, view?.data?.defaultBackend])
+  const defaultOptionLabel = defaultBackendRow !== undefined
+    ? t('workbenchBotBackendDefaultNamed', { name: defaultBackendRow.label })
+    : t('workbenchBotBackendDefault')
   const currentLabel = useMemo(() => {
-    if (value === undefined || value === '') return t('workbenchBotBackendDefault')
+    if (value === undefined || value === '') return defaultOptionLabel
     const found = rows.find(r => r.id === value)
     return found?.label ?? value
-  }, [rows, t, value])
+  }, [defaultOptionLabel, rows, value])
 
   return (
     <Menu
@@ -273,7 +284,7 @@ function BackendPicker({
         current={value === undefined || value === ''}
         onSelect={() => { onChange(undefined); setOpen(false) }}
       >
-        {t('workbenchBotBackendDefault')}
+        {defaultOptionLabel}
       </MenuItemButton>
       {rows.map(row => {
         const ready = row.readiness === 'ready'
@@ -293,13 +304,61 @@ function BackendPicker({
   )
 }
 
-/** Candidate member item shown in CreateGroupModal / GroupSettingsModal (Bots only, D101-B §5.3). */
+/** Candidate member item shown in CreateGroupModal / GroupSettingsModal (Bots only, D101-B §5.3 / F04 multi-group). */
 export interface EligibleGroupCandidate {
   readonly chatId: string
   readonly name: string
   readonly cwd: string
   readonly backendDisplay?: string
   readonly botId: string
+  /** Names of other groups this Bot already belongs to (F04 / D192B ②: triggers group-dedicated session via `addGroupBot`). */
+  readonly otherGroupNames?: readonly string[]
+}
+
+const MEMORY_MARKER_RE = /^\s*<!--\s*dsh-bot-(?:excerpts|self)\s*-->\s*$/gm
+
+/**
+ * Split raw `MEMORY.md` into user-authored notes vs Bot-maintained notes/excerpts (F06 / D192B ③),
+ * hiding raw HTML comment markers from the read-only display.
+ */
+function parseBotMemorySections(raw: string): { readonly userNotes: string; readonly botNotes: string; readonly hasSplit: boolean } {
+  const idxSelf = raw.indexOf('<!-- dsh-bot-self -->')
+  const idxExcerpts = raw.indexOf('<!-- dsh-bot-excerpts -->')
+  const splitAt = idxSelf >= 0 && idxExcerpts >= 0
+    ? Math.min(idxSelf, idxExcerpts)
+    : idxSelf >= 0
+      ? idxSelf
+      : idxExcerpts
+  if (splitAt < 0) {
+    return { userNotes: '', botNotes: raw.trim(), hasSplit: false }
+  }
+  const userNotes = raw.slice(0, splitAt).trim()
+  const botNotes = raw.slice(splitAt).replace(MEMORY_MARKER_RE, '').trim()
+  return { userNotes, botNotes, hasSplit: true }
+}
+
+/** F10: One plain-language privacy sentence with an expandable details drawer for agy technical specifics. */
+function GroupPrivacyNotice({ t }: { readonly t: PanelTranslate }): ReactNode {
+  const [expanded, setExpanded] = useState(false)
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }} data-group-privacy-notice="">
+      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
+        <p style={styles.hint}>{t('workbenchGroupPrivacySummary')}</p>
+        <Button
+          size="sm"
+          variant="ghost"
+          style={{ ...GHOST_LINK_STYLE, flex: 'none', height: 20, fontSize: FONT_SIZE_MICRO }}
+          data-group-privacy-toggle=""
+          onClick={() => { setExpanded(v => !v) }}
+        >
+          {t(expanded ? 'workbenchGroupPrivacyHideDetails' : 'workbenchGroupPrivacyDetails')}
+        </Button>
+      </div>
+      {expanded ? (
+        <p style={styles.hint} data-group-privacy-details="">{t('workbenchGroupPrivacyNotice')}</p>
+      ) : null}
+    </div>
+  )
 }
 
 /** Non-zombie ungrouped standalone quick-direct chat offered as a "Convert to Bot & add" escape hatch (D101-B §5.3). */
@@ -695,11 +754,19 @@ export function CreateGroupModal({
                     <label style={styles.memberCheckLabel}>
                       <input
                         type="checkbox"
+                        aria-label={candidate.name}
                         checked={isChecked}
                         onChange={() => { toggleMember(candidate.chatId) }}
                       />
                       <span style={styles.memberInfo}>
-                        <span style={styles.memberName}>{candidate.name}</span>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                          <span style={styles.memberName}>{candidate.name}</span>
+                          {candidate.otherGroupNames !== undefined && candidate.otherGroupNames.length > 0 ? (
+                            <Tag tone="neutral" data-candidate-other-groups="">
+                              {t('workbenchCandidateAlsoInGroup', { groups: candidate.otherGroupNames.join(', ') })}
+                            </Tag>
+                          ) : null}
+                        </span>
                         <span style={styles.memberCwd} title={candidate.cwd}>
                           {shortenDisplayPath(candidate.cwd)}
                           {candidate.backendDisplay !== undefined ? (
@@ -735,7 +802,7 @@ export function CreateGroupModal({
             onConvert={onConvertQuickDirect === undefined ? undefined : chat => { onClose(); onConvertQuickDirect(chat) }}
             t={t}
           />
-          <p style={styles.hint} data-group-privacy-notice="">{t('workbenchGroupPrivacyNotice')}</p>
+          <GroupPrivacyNotice t={t} />
         </div>
       </div>
     </Modal>
@@ -795,6 +862,7 @@ export function BotSettingsModal({
   }, [bot, open, readMemory])
 
   const memoryBytes = useMemo(() => utf8ByteLength(memory), [memory])
+  const parsedMemory = useMemo(() => parseBotMemorySections(memory), [memory])
 
   const submit = useCallback(async () => {
     if (bot === undefined) return
@@ -903,19 +971,44 @@ export function BotSettingsModal({
           </div>
           <div style={styles.field}>
             <div style={styles.labelRow}>
-              <span style={styles.label}>{t('workbenchBotMemoryLabel')}</span>
+              <span style={styles.label}>{t('workbenchBotMemoryOwnerLabel', { name: bot.name })}</span>
               <Tag tone={memoryBytes > MEMORY_MAX_BYTES ? 'warning' : 'neutral'}>
                 {t('workbenchBotMemoryBytes', { used: formatByteCount(memoryBytes) })}
               </Tag>
             </div>
-            <pre
-              style={styles.memoryReadonlyBox}
-              data-bot-memory-readonly=""
-              aria-label={t('workbenchBotMemoryLabel')}
-            >
-              {loadingMemory ? t('loading') : memory.trim() === '' ? t('workbenchBotMemoryEmpty') : memory}
-            </pre>
-            <p style={styles.hint}>{t('workbenchBotMemoryHint')}</p>
+            {loadingMemory ? (
+              <pre style={styles.memoryReadonlyBox} data-bot-memory-readonly="" aria-label={t('workbenchBotMemoryOwnerLabel', { name: bot.name })}>
+                {t('loading')}
+              </pre>
+            ) : memory.trim() === '' ? (
+              <pre style={styles.memoryReadonlyBox} data-bot-memory-readonly="" aria-label={t('workbenchBotMemoryOwnerLabel', { name: bot.name })}>
+                {t('workbenchBotMemoryEmpty')}
+              </pre>
+            ) : parsedMemory.hasSplit ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }} data-bot-memory-readonly="">
+                {parsedMemory.userNotes !== '' ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }} data-bot-memory-user="">
+                    <span style={styles.hint}>{t('workbenchBotMemoryUserSection')}</span>
+                    <pre style={{ ...styles.memoryReadonlyBox, minHeight: 44 }}>{parsedMemory.userNotes}</pre>
+                  </div>
+                ) : null}
+                {parsedMemory.botNotes !== '' ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }} data-bot-memory-self="">
+                    <span style={styles.hint}>{t('workbenchBotMemorySelfSection')}</span>
+                    <pre style={{ ...styles.memoryReadonlyBox, minHeight: 44 }}>{parsedMemory.botNotes}</pre>
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <pre
+                style={styles.memoryReadonlyBox}
+                data-bot-memory-readonly=""
+                aria-label={t('workbenchBotMemoryOwnerLabel', { name: bot.name })}
+              >
+                {parsedMemory.botNotes}
+              </pre>
+            )}
+            <p style={styles.hint}>{t('workbenchBotMemoryOwnerHint', { name: bot.name })}</p>
           </div>
           <div style={styles.dangerZone}>
             <span style={styles.hint}>{t('workbenchBotDeleteHint')}</span>
@@ -963,7 +1056,7 @@ export interface GroupSettingsModalProps {
   readonly onConvertQuickDirect?: (chat: ConvertibleQuickDirect, group: PanelGroupRecord) => void
   readonly pickDirectory?: () => Promise<string | null>
   readonly onUpdate: (groupId: string, patch: { readonly name: string; readonly defaultCwd: string | null; readonly hostChatId?: string }) => Promise<void>
-  readonly onAddMember: (groupId: string, chatId: string) => Promise<void>
+  readonly onAddMember: (groupId: string, chatId: string, candidate?: EligibleGroupCandidate) => Promise<void>
   readonly onRemoveMember: (groupId: string, chatId: string) => Promise<void>
   readonly onCreateBotInGroup?: (group: PanelGroupRecord) => void
   readonly onDelete: (groupId: string) => Promise<void>
@@ -1189,12 +1282,18 @@ export function GroupSettingsModal({
               <span style={styles.label}>{t('workbenchGroupAddMember')}</span>
               {candidates.length > 0 ? (
                 <>
-                  <p style={styles.hint} data-group-privacy-notice="">{t('workbenchGroupPrivacyNotice')}</p>
                   <div style={styles.memberList} data-group-candidates="">
                     {candidates.map(candidate => (
-                      <PanelCard key={candidate.chatId} style={styles.memberRow} data-group-candidate={candidate.chatId}>
+                      <PanelCard key={candidate.botId} style={styles.memberRow} data-group-candidate={candidate.chatId}>
                         <span style={styles.memberInfo}>
-                          <span style={styles.memberName}>{candidate.name}</span>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                            <span style={styles.memberName}>{candidate.name}</span>
+                            {candidate.otherGroupNames !== undefined && candidate.otherGroupNames.length > 0 ? (
+                              <Tag tone="neutral" data-candidate-other-groups="">
+                                {t('workbenchCandidateAlsoInGroup', { groups: candidate.otherGroupNames.join(', ') })}
+                              </Tag>
+                            ) : null}
+                          </span>
                           <span style={styles.memberCwd} title={candidate.cwd}>{shortenDisplayPath(candidate.cwd)}</span>
                         </span>
                         <Button
@@ -1204,7 +1303,7 @@ export function GroupSettingsModal({
                           onClick={() => {
                             setBusy(true)
                             setError(undefined)
-                            onAddMember(group.id, candidate.chatId)
+                            onAddMember(group.id, candidate.chatId, candidate)
                               .catch(() => { setError(t('workbenchActionFailed')) })
                               .finally(() => { setBusy(false) })
                           }}
@@ -1214,6 +1313,7 @@ export function GroupSettingsModal({
                       </PanelCard>
                     ))}
                   </div>
+                  <GroupPrivacyNotice t={t} />
                 </>
               ) : (
                 <p style={styles.hint}>{t('workbenchGroupNoEligibleMembers')}</p>

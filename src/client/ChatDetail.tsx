@@ -6,6 +6,8 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { IconChevronDownOutlineRegular, Button, Menu, Modal, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import { DetailMarkdown } from './detail-markdown.tsx'
+import { AcpMarkdownLinks, type OpenWorkspacePathFn, type WorkbenchFilePreviewRequest } from './markdown-links.tsx'
+import { isAuthFailure, type FailureKind } from '../failure-class.ts'
 import {
   ConversationTurnHeader,
   ConversationUserRow,
@@ -14,11 +16,10 @@ import {
   READING_COLUMN_STYLE,
   useContinuousChatScroll,
 } from './conversation-flow.tsx'
-import { DisclosureRow, FONT_SIZE_MICRO, FONT_SIZE_SECONDARY, FONT_SIZE_SMALL, GHOST_LINK_STYLE, IconStopFillRegular, IconThinkOutlineRegular, META_DOT_COMPACT_STYLE, META_DOT_INLINE_STYLE, MetaDot, SECONDARY_INLINE_TEXT_STYLE, SECONDARY_ROW_TEXT_STYLE, TextShimmer, MarkdownCompactStyle, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
-import { formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
+import { DisclosureRow, FONT_SIZE_HEADING, FONT_SIZE_MICRO, FONT_SIZE_SECONDARY, FONT_SIZE_SMALL, GHOST_LINK_STYLE, IconStopFillRegular, IconThinkOutlineRegular, META_DOT_COMPACT_STYLE, META_DOT_INLINE_STYLE, MetaDot, SECONDARY_INLINE_TEXT_STYLE, SECONDARY_ROW_TEXT_STYLE, TextShimmer, MarkdownCompactStyle, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
+import { formatPanelDuration, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 import { shortenDisplayPath } from './path-display.ts'
 import type { FollowTurn } from './live-source.ts'
-import type { FailureKind } from '../failure-class.ts'
 import type { LiveFrame } from '../live-buffer.ts'
 import { panelActionError, panelChatActionError } from './chats-source.ts'
 import { PanelFeatureGate } from './PanelFeatureGate.tsx'
@@ -41,13 +42,15 @@ const styles = {
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, overflow: 'hidden', boxSizing: 'border-box', background: 'var(--dsw-alias-bg-base)' },
 
   // Fixed header above the scrollport: avoids sticky + padding top bleed and scroll-layer compositing conflicts (D49).
-  headerBar: { flex: 'none', padding: '16px 16px 8px', background: 'var(--dsw-alias-bg-base)' },
-  header: { display: 'flex', alignItems: 'center', gap: 8 },
+  headerBar: { flex: 'none', padding: '12px 16px 8px', background: 'var(--dsw-alias-bg-base)' },
+  headerBarCompact: { flex: 'none', minHeight: 48, padding: '8px 16px', background: 'var(--dsw-alias-bg-base)', borderBottom: '0.5px solid var(--dsw-alias-border-l2)', display: 'flex', flexDirection: 'column', justifyContent: 'center', boxSizing: 'border-box' },
+  header: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 },
   headerActions: { display: 'flex', alignItems: 'center', gap: 4, flex: 'none' },
   stopArmed: { color: 'var(--dsw-alias-state-error-primary)', borderColor: 'var(--dsw-alias-state-error-primary)' },
-  identity: { flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 8 },
-  heading: { minWidth: 0, margin: 0, fontSize: 'calc(var(--dsh-content-font-size, 14px) + 2px)', fontWeight: 600, color: 'var(--dsw-alias-label-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  identity: { flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6 },
+  heading: { minWidth: 0, margin: 0, fontSize: FONT_SIZE_HEADING, fontWeight: 600, lineHeight: '22px', color: 'var(--dsw-alias-label-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   headingInstance: { fontWeight: 400, color: 'var(--dsw-alias-label-secondary)' },
+  inlineMeta: { display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0, fontSize: FONT_SIZE_SMALL, lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   // D76: meta row shares the secondary 13px tier and 2x2 dot separator with ChatSettings and process rows.
   meta: {
     display: 'flex',
@@ -90,7 +93,7 @@ const styles = {
   // Dedicated isolated scrollport below the header: single vertical scrollport matching DSH `ChatView` (D49 / D101-D).
   bodyWrap: { flex: 1, minHeight: 0, position: 'relative', display: 'flex', flexDirection: 'column' },
   scrollBody: { flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'clip', overscrollBehaviorY: 'none', isolation: 'isolate', display: 'flex', flexDirection: 'column', gap: 16, padding: '12px 16px 20px', boxSizing: 'border-box' },
-  flowColumn: { ...READING_COLUMN_STYLE, display: 'flex', flexDirection: 'column', gap: 16 },
+  flowColumn: { ...READING_COLUMN_STYLE, display: 'flex', flexDirection: 'column', gap: 24 },
   turnBlock: { display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 },
   turnProcessBox: { display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 2, minWidth: 0 },
   turnReplyBody: { minWidth: 0, overflowWrap: 'anywhere' },
@@ -405,6 +408,7 @@ interface ContinuousTurnRowProps {
   readonly now: number
   readonly full: FullState | undefined
   readonly processExpanded: boolean
+  readonly isLastTurn?: boolean
   readonly fallbackFrame?: TextFrame
   readonly initialOpenTools?: ReadonlySet<string>
   readonly cwd?: string
@@ -425,6 +429,7 @@ const ContinuousTurnRow = memo(function ContinuousTurnRow({
   now,
   full,
   processExpanded,
+  isLastTurn = false,
   fallbackFrame,
   initialOpenTools,
   cwd,
@@ -480,15 +485,20 @@ const ContinuousTurnRow = memo(function ContinuousTurnRow({
     requestAnimationFrame(() => { processTriggerRef.current?.focus() })
   }, [item, onToggleProcess, processExpanded])
 
+  const isCompletedPlain = tag === undefined && item.stopReason === 'completed'
+  const statusTooltip = formatTurnTimeTitle(t, item, now)
+  const durationMs = item.startedAt !== undefined && item.at >= item.startedAt ? item.at - item.startedAt : undefined
+  // Avoid duplicating status text when `lead` already displays an error/aborted/stopReason Tag!
+  const hasLeadStatusTag = tag !== undefined || item.stopReason !== 'completed'
   const processLabel = (
-    <span style={{ display: 'inline-flex', alignItems: 'center' }}>
-      {tag === undefined && item.stopReason === 'completed' ? (
+    <span style={{ display: 'inline-flex', alignItems: 'center' }} title={statusTooltip}>
+      {!hasLeadStatusTag ? <span>{statusLabel}</span> : null}
+      {durationMs !== undefined ? (
         <>
-          <span>{statusLabel}</span>
-          <MetaDot style={META_DOT_INLINE_STYLE} />
+          {!hasLeadStatusTag ? <MetaDot style={META_DOT_INLINE_STYLE} /> : null}
+          <span>{formatPanelDuration(t, durationMs)}</span>
         </>
       ) : null}
-      <span title={formatTurnTimeTitle(t, item, now)}>{formatTurnTime(t, item, now)}</span>
     </span>
   )
 
@@ -508,17 +518,17 @@ const ContinuousTurnRow = memo(function ContinuousTurnRow({
           t={t}
         />
       ) : null}
-      <article style={styles.turnBlock} data-turn-reply={item.seq}>
+      <article className="acp-turn-row" style={styles.turnBlock} data-turn-reply={item.seq}>
         <ConversationTurnHeader
-          dotState={turnDotState(item)}
+          dotState={isCompletedPlain ? undefined : turnDotState(item)}
           stillDot
-          lead={(
+          alwaysShowActions={isLastTurn}
+          lead={tag !== undefined || item.stopReason !== 'completed' || item.freshSession ? (
             <>
-              <strong>#{item.seq}</strong>
               {tag ? <Tag tone={tag.tone}>{t(tag.key)}</Tag> : item.stopReason !== 'completed' && <Tag tone="neutral">{item.stopReason}</Tag>}
               {item.freshSession && <Tag tone="info">{t('freshBadge')}</Tag>}
             </>
-          )}
+          ) : undefined}
           processLabel={processLabel}
           processExpanded={processExpanded}
           processDisabled={!hasProcess}
@@ -728,14 +738,23 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
   </section>
 }
 
-function EventRow({ item, now, t }: { readonly item: EventItem; readonly now: number; readonly t: PanelTranslate }): ReactNode {
+function authReconnectGuide(backendDisplay: string | undefined, t: PanelTranslate): string {
+  const name = backendDisplay?.trim() || 'CLI'
+  const lower = name.toLowerCase()
+  if (lower.includes('kiro')) return t('roomReplyAuthGuideKiro', { backend: name })
+  if (lower.includes('agy') || lower.includes('antigravity')) return t('roomReplyAuthGuideAgy', { backend: name })
+  return t('roomReplyAuthGuideGeneric', { backend: name })
+}
+
+function EventRow({ item, now, backendDisplay, t }: { readonly item: EventItem; readonly now: number; readonly backendDisplay?: string; readonly t: PanelTranslate }): ReactNode {
+  const isAuthFailureEvent = item.event === 'reconnect-failed' && isAuthFailure({ message: item.error })
   const content: ReactNode = item.event === 'session-lost'
     ? t('eventSessionLost')
     : item.event === 'session-reset-after-errors'
       ? t('eventSessionResetAfterErrors')
       : (
         <>
-          <span>{t('eventReconnectFailed', { error: item.error ?? '' })}</span>
+          <span>{isAuthFailureEvent ? authReconnectGuide(backendDisplay, t) : t('eventReconnectFailed', { error: item.error ?? '' })}</span>
           {item.message === undefined ? null : (
             <>
               <MetaDot style={META_DOT_INLINE_STYLE} data-event-sep="" />
@@ -864,6 +883,7 @@ type ComposerMode = 'send' | 'resume' | 'steer' | 'steer-unsupported'
 function DetailComposer({
   chatId,
   chat,
+  botDisplayName,
   inFlight,
   sendMessage,
   steerTurn,
@@ -873,6 +893,7 @@ function DetailComposer({
 }: {
   readonly chatId: string
   readonly chat: PanelChat
+  readonly botDisplayName?: string
   readonly inFlight: boolean
   readonly sendMessage?: (chatId: string, message: string, notifyOwner?: boolean) => Promise<{ readonly jobId?: string; readonly direct?: true }>
   readonly steerTurn?: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
@@ -885,10 +906,22 @@ function DetailComposer({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<{ readonly message: string; readonly showOpenOwner?: true } | undefined>(undefined)
   const submittingRef = useRef(false)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
     setSyncOwner(false)
-  }, [chatId])
+    // F16 / F18: Focus composer when opening a Bot chat unless user is inside a dialog or search box.
+    if (botDisplayName !== undefined) {
+      const active = document.activeElement
+      if (!(active instanceof HTMLElement && (active.closest('[role="dialog"]') !== null || active.matches('input, textarea')))) {
+        requestAnimationFrame(() => {
+          const cur = document.activeElement
+          if (cur instanceof HTMLElement && (cur.closest('[role="dialog"]') !== null || cur.matches('input, textarea'))) return
+          inputRef.current?.focus({ preventScroll: true })
+        })
+      }
+    }
+  }, [botDisplayName, chatId])
 
   const mode: ComposerMode = inFlight
     ? (chat.steer === 'unsupported' || steerTurn === undefined ? 'steer-unsupported' : 'steer')
@@ -927,9 +960,11 @@ function DetailComposer({
 
   const placeholder = mode === 'steer' || mode === 'steer-unsupported'
     ? t('composerPlaceholderSteer')
-    : mode === 'resume'
-      ? t('composerPlaceholderReleased')
-      : t('composerPlaceholderIdle')
+    : botDisplayName !== undefined
+      ? t('composerPlaceholderBotPrivate', { name: botDisplayName })
+      : mode === 'resume'
+        ? t('composerPlaceholderReleased')
+        : t('composerPlaceholderIdle')
 
   return (
     <div
@@ -956,6 +991,7 @@ function DetailComposer({
       ) : null}
       <div style={{ ...styles.composerBox, ...(inputDisabled ? styles.composerBoxDisabled : {}) }}>
         <textarea
+          ref={inputRef}
           style={styles.composerInput}
           data-composer-input=""
           aria-label={t('composerLabel')}
@@ -993,11 +1029,13 @@ function DetailComposer({
           <p style={styles.composerHint} data-composer-hint="">
             {t(mode === 'steer'
               ? 'composerHintSteer'
-              : chat.direct === true
+              : chat.direct === true && chat.ownerSessionId !== undefined
                 ? 'composerHintSendDirect'
-                : syncOwner
-                  ? 'composerHintSendSync'
-                  : 'composerHintSend')}
+                : botDisplayName !== undefined && chat.groupId !== undefined
+                  ? 'composerHintBotPrivate'
+                  : syncOwner
+                    ? 'composerHintSendSync'
+                    : 'composerHintSend')}
           </p>
           {showSyncToggle ? (
             <label
@@ -1060,6 +1098,12 @@ export interface ChatDetailBodyProps {
   readonly close?: (chatId: string) => Promise<void>
   readonly purge?: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
   readonly closeTab?: () => void
+  /** D101-G: Open a file path inside the right-sidebar file viewer (only in right-sidebar tab). */
+  readonly onOpenSidebarFile?: (absolutePath: string) => void
+  /** D101-G: Open the read-only workbench file preview modal (only in standalone workbench). */
+  readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
+  /** D101-G: Reveal/open a file path on the host OS via `session/openWorkspacePath`. */
+  readonly onOpenWorkspacePath?: OpenWorkspacePathFn
   readonly t: PanelTranslate
 }
 
@@ -1069,7 +1113,7 @@ export interface ChatDetailBodyProps {
  * `main` full-width monitor (`readOnly: true`, zero write controls).
  */
 export function ChatDetailBody({
-  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, breadcrumb, headerAction, headerSubbar, extraMenuEntries, onExtraMenuSelect, settings, currentSessionId, sendMessage, steerTurn, openSession, close, purge, closeTab, follow, tabSignal, tabVisible, t,
+  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, breadcrumb, headerAction, headerSubbar, extraMenuEntries, onExtraMenuSelect, settings, currentSessionId, sendMessage, steerTurn, openSession, close, purge, closeTab, onOpenSidebarFile, onPreviewFile, onOpenWorkspacePath, follow, tabSignal, tabVisible, t,
 }: ChatDetailBodyProps): ReactNode {
   const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot)
   // At most ONE turn's process timeline is expanded across the whole conversation (D62 / D77 / D101-D).
@@ -1208,15 +1252,25 @@ export function ChatDetailBody({
         <LiveElapsed key="elapsed" startedAt={inFlightSince} now={now} t={t} label="inFlightFor" />,
         cwdMeta,
       ]
+  // DESIGN-SYSTEM §八.3: Bot detail in workbench collapses the old 3-row header into 1 clean 48px bar.
+  const isCompactBotHeader = chat?.botId !== undefined && titleOverride !== undefined && titleOverride !== ''
   return (
     <section style={styles.root} aria-label={t('viewDetail', { chatId: short })} data-chat-id={chatId}>
       <MarkdownCompactStyle />
-      <header style={styles.headerBar} data-detail-offscreen={!tabVisible ? '' : undefined}>
-        {breadcrumb}
+      <header style={isCompactBotHeader ? styles.headerBarCompact : styles.headerBar} data-detail-offscreen={!tabVisible ? '' : undefined}>
+        {!isCompactBotHeader ? breadcrumb : null}
         <div style={styles.header}>
           <div style={styles.identity}>
-            {chat === undefined ? null : <ChatStateDot state={chatDotState(chat, running !== undefined)} still={!tabVisible} />}
-            <h2 style={styles.heading} title={titleOverride ?? identityHint(t, chat, chatId)} data-detail-heading="">
+            {isCompactBotHeader ? breadcrumb : null}
+            {chat === undefined || (isCompactBotHeader && inFlightSince === undefined && chatDotState(chat, false) === 'done') ? null : (
+              <ChatStateDot state={chatDotState(chat, running !== undefined)} still={!tabVisible} />
+            )}
+            <h2
+              style={styles.heading}
+              title={titleOverride ?? identityHint(t, chat, chatId)}
+              data-detail-heading=""
+              data-breadcrumb-current={isCompactBotHeader && breadcrumb !== undefined ? '' : undefined}
+            >
               {titleOverride !== undefined && titleOverride !== '' ? titleOverride : (
                 chat?.role !== undefined && chat.role !== '' && chat.instance !== undefined && chat.instance !== '' ? (
                   <>
@@ -1227,7 +1281,13 @@ export function ChatDetailBody({
                 ) : chatName(chat, chatId)
               )}
             </h2>
-            {chat?.direct === true ? (
+            {isCompactBotHeader && chat !== undefined ? (
+              <span style={styles.inlineMeta} title={chat.cwd} data-meta="">
+                <MetaDot style={META_DOT_COMPACT_STYLE} data-meta-sep="" />
+                <span data-detail-cwd="" data-meta-item="">{cwdName(chat.cwd)}</span>
+              </span>
+            ) : null}
+            {chat?.direct === true && chat.botId === undefined ? (
               <Tag tone="neutral">
                 <span data-direct-badge="" title={t(chat.ownerSessionId !== undefined ? 'companionDirectBadgeTitle' : 'directChatBadgeTitle')}>
                   {t('directChatBadge')}
@@ -1258,14 +1318,16 @@ export function ChatDetailBody({
           ? (snapshot.status === 'loading' ? <p style={styles.notice}>{t('loading')}</p> : null)
           : (
             <>
-              <p style={styles.meta} title={formatTurnTimeTitle(t, inFlightSince === undefined ? { at: chat.lastActive } : { startedAt: inFlightSince }, now)} data-meta>
-                {metaItems.map((entry, idx) => (
-                  <Fragment key={idx}>
-                    {idx > 0 && <MetaDot data-meta-sep="" />}
-                    <span style={styles.metaItem} data-meta-item="">{entry}</span>
-                  </Fragment>
-                ))}
-              </p>
+              {!isCompactBotHeader ? (
+                <p style={styles.meta} title={formatTurnTimeTitle(t, inFlightSince === undefined ? { at: chat.lastActive } : { startedAt: inFlightSince }, now)} data-meta>
+                  {metaItems.map((entry, idx) => (
+                    <Fragment key={idx}>
+                      {idx > 0 && <MetaDot data-meta-sep="" />}
+                      <span style={styles.metaItem} data-meta-item="">{entry}</span>
+                    </Fragment>
+                  ))}
+                </p>
+              ) : null}
               {headerSubbar}
               {!readOnly && settings !== undefined ? (
                 <ChatSettings key={chat.connectionId ?? 'released'} chat={chat} actions={settings} t={t} />
@@ -1301,54 +1363,64 @@ export function ChatDetailBody({
           {historyItems.length === 0 && workspaces.length === 0 && snapshot.status !== 'loading' ? (
             <p style={styles.empty}>{t('noTurns')}</p>
           ) : null}
-          {historyItems.length > 0 ? (
-            <div style={styles.flowColumn} data-chat-flow="">
-              {historyItems.map(item => (
-                item.kind === 'event' ? (
-                  <EventRow key={`event:${item.seq}`} item={item} now={now} t={t} />
-                ) : (
-                  <ContinuousTurnRow
-                    key={`turn:${item.seq}`}
-                    item={item}
-                    now={now}
-                    full={fulls[item.seq]}
-                    processExpanded={expandedProcessSeq === item.seq}
-                    fallbackFrame={settledHandoff?.seq === item.seq
-                      ? settledHandoff.frame
-                      : liveHandoffRef.current !== undefined && liveHandoffRef.current.startedAt === item.startedAt
-                        ? liveHandoffRef.current.frame
-                        : undefined}
-                    initialOpenTools={settledHandoff?.seq === item.seq
-                      ? settledHandoff.expandedTools
-                      : liveHandoffRef.current !== undefined && liveHandoffRef.current.startedAt === item.startedAt
-                        ? liveHandoffRef.current.expandedTools
-                        : undefined}
-                    cwd={chat?.cwd}
-                    onToggleProcess={toggleProcess}
-                    onLoadFull={loadFull}
-                    t={t}
-                  />
-                )
-              ))}
-            </div>
-          ) : null}
-          {workspaces.map(item => (
-            <RunningWorkspace
-              key={item.startedAt}
-              item={item}
-              t={t}
-              now={now}
-              chatId={chatId}
-              follow={follow}
-              signal={tabSignal}
-              scrollRootRef={chatScroll.scrollRef}
-              tabVisible={tabVisible}
-              noLongerRunning={item.startedAt !== running?.startedAt}
-              cwd={chat?.cwd}
-              onHandoffState={handleHandoffState}
-              onLiveActivity={bumpLiveTick}
-            />
-          ))}
+          <AcpMarkdownLinks
+            cwd={chat?.cwd ?? ''}
+            chatId={chatId}
+            onOpenSidebarFile={onOpenSidebarFile}
+            onPreviewFile={onPreviewFile}
+            onOpenWorkspacePath={onOpenWorkspacePath}
+            t={t}
+          >
+            {historyItems.length > 0 ? (
+              <div style={styles.flowColumn} data-chat-flow="">
+                {historyItems.map((item, idx) => (
+                  item.kind === 'event' ? (
+                    <EventRow key={`event:${item.seq}`} item={item} now={now} backendDisplay={chat?.backendDisplay ?? chat?.backend} t={t} />
+                  ) : (
+                    <ContinuousTurnRow
+                      key={`turn:${item.seq}`}
+                      item={item}
+                      now={now}
+                      full={fulls[item.seq]}
+                      processExpanded={expandedProcessSeq === item.seq}
+                      isLastTurn={idx === historyItems.length - 1 && workspaces.length === 0}
+                      fallbackFrame={settledHandoff?.seq === item.seq
+                        ? settledHandoff.frame
+                        : liveHandoffRef.current !== undefined && liveHandoffRef.current.startedAt === item.startedAt
+                          ? liveHandoffRef.current.frame
+                          : undefined}
+                      initialOpenTools={settledHandoff?.seq === item.seq
+                        ? settledHandoff.expandedTools
+                        : liveHandoffRef.current !== undefined && liveHandoffRef.current.startedAt === item.startedAt
+                          ? liveHandoffRef.current.expandedTools
+                          : undefined}
+                      cwd={chat?.cwd}
+                      onToggleProcess={toggleProcess}
+                      onLoadFull={loadFull}
+                      t={t}
+                    />
+                  )
+                ))}
+              </div>
+            ) : null}
+            {workspaces.map(item => (
+              <RunningWorkspace
+                key={item.startedAt}
+                item={item}
+                t={t}
+                now={now}
+                chatId={chatId}
+                follow={follow}
+                signal={tabSignal}
+                scrollRootRef={chatScroll.scrollRef}
+                tabVisible={tabVisible}
+                noLongerRunning={item.startedAt !== running?.startedAt}
+                cwd={chat?.cwd}
+                onHandoffState={handleHandoffState}
+                onLiveActivity={bumpLiveTick}
+              />
+            ))}
+          </AcpMarkdownLinks>
         </div>
         <JumpToBottomButton visible={!chatScroll.followingTail} onClick={chatScroll.scrollToBottom} t={t} />
       </div>
@@ -1359,6 +1431,7 @@ export function ChatDetailBody({
         <DetailComposer
           chatId={chatId}
           chat={chat}
+          botDisplayName={isCompactBotHeader ? titleOverride : undefined}
           inFlight={inFlightSince !== undefined}
           sendMessage={sendMessage}
           steerTurn={steerTurn}
@@ -1372,7 +1445,7 @@ export function ChatDetailBody({
       ) : null}
       {!readOnly && close !== undefined && purge !== undefined && (
         <Modal open={confirming !== undefined} onClose={() => { setConfirming(undefined) }} closeLabel={t('dismiss')}
-          title={t(confirming === 'release' ? 'stopTurnConfirmTitle' : confirming === 'delete-remote' ? 'remoteDeleteTitle' : 'confirmTitle', { chatId: short, backend: chat?.backendDisplay ?? chat?.backend ?? '' })}
+          title={t(confirming === 'release' ? 'stopTurnConfirmTitle' : confirming === 'delete-remote' ? 'remoteDeleteTitle' : 'confirmTitle', { chatId: titleOverride ?? short, backend: chat?.backendDisplay ?? chat?.backend ?? '' })}
           description={t(confirming === 'release' ? 'releaseConfirmBody' : confirming === 'delete-remote' ? 'remoteDeleteBody' : 'confirmBody', { backend: chat?.backendDisplay ?? chat?.backend ?? '' })}
           footer={(
             <>
@@ -1403,9 +1476,16 @@ export function ChatDetail({ useTabInfo, features, sourceFor, settings, currentS
     return <section style={styles.root}><div style={styles.scrollBody} data-detail-scroll=""><p role="alert" style={styles.error}>{t('goneTitle')}</p></div></section>
   }
   const tabVisible = tab.visible !== false
+  const openSidebarFile = typeof (tab.actions as { openResource?: (uri: string) => void }).openResource === 'function'
+    ? (absPath: string) => {
+        const encoded = absPath.startsWith('/') ? encodeURI(absPath) : `/${encodeURI(absPath)}`
+        ;(tab.actions as { openResource: (uri: string) => void }).openResource(`file://${encoded}`)
+      }
+    : undefined
   return <PanelFeatureGate source={features} t={t}>{() =>
     <ChatDetailBody key={chatId} chatId={chatId} source={sourceFor(chatId)} tabSignal={tab.signal} tabVisible={tabVisible} follow={tabVisible ? followTurn : undefined} settings={settings}
       currentSessionId={currentSessionId} sendMessage={sendMessage} steerTurn={steerTurn} openSession={openSession} close={close} purge={purge}
+      onOpenSidebarFile={openSidebarFile}
       closeTab={() => { tab.actions.close() }} t={t} />
   }</PanelFeatureGate>
 }

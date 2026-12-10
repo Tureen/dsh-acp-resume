@@ -23,7 +23,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { BackendStatusService, BackendStatusSnapshot } from './backend-status.js'
 import { AcpSteerUnsupportedError } from './connection.js'
-import type { FailureKind } from './failure-class.js'
+import { classifyFailure, isAuthFailure, type FailureKind } from './failure-class.js'
+import { readWorkbenchFile, type WorkbenchFilePreviewResult } from './workbench-file-reader.js'
 import type { LiveFrame } from './live-buffer.js'
 import type { ChatOptions } from './chat-options.js'
 import type { PermissionRequestResolver } from './permission-request.js'
@@ -929,12 +930,47 @@ export class AcpResumePanelService extends TypertRemoteService {
     if (limit !== undefined && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_TURNS_LIMIT)) {
       throw new RemoteError('gateway/bad-request', `acp-resume: limit must be an integer from 1 to ${MAX_TURNS_LIMIT}`, {})
     }
+    const rawEntries = this.pool.readGroupPosts(groupId, {
+      ...(afterSeq === undefined ? {} : { afterSeq }),
+      ...(limit === undefined ? {} : { limit }),
+    })
+    // F01: Classify generic `turn-failed` / `error` replies when the underlying backend or recent reconnect-failed event
+    // proves authentication is required (or quota / upstream-unavailable) without echoing raw backend text (D31).
+    let chatsById: Map<string, PooledChatInfo> | undefined
+    const backendSnapshot = this.backendStatus?.snapshot()
+    const entries = rawEntries.map((entry): GroupRoomEntry => {
+      if (entry.kind !== 'reply' || entry.stopReason !== 'error') return entry
+      if (entry.error !== undefined && entry.error !== 'turn-failed' && entry.error !== 'error') return entry
+      if (chatsById === undefined) {
+        chatsById = new Map(this.pool.listChats().map(c => [c.chatId, c]))
+      }
+      const chat = chatsById.get(entry.chatId)
+      let classified: FailureKind | 'auth-required' | undefined
+      if (chat !== undefined && backendSnapshot !== undefined) {
+        const status = backendSnapshot.backends.find(b => b.id === chat.backend)
+        if (status !== undefined && (status.readiness === 'needs-login' || status.reason === 'login-required')) {
+          classified = 'auth-required'
+        }
+      }
+      if (classified === undefined && chat !== undefined) {
+        const recent = this.pool.turnEntries(entry.chatId)
+        for (let i = recent.length - 1; i >= 0; i -= 1) {
+          const ev = recent[i]!
+          if (ev.kind === 'event' && ev.event === 'reconnect-failed' && Math.abs(ev.at - entry.at) <= 15_000) {
+            if (isAuthFailure({ message: ev.error })) {
+              classified = 'auth-required'
+              break
+            }
+            classified = classifyFailure({ message: ev.error })
+            if (classified !== undefined) break
+          }
+        }
+      }
+      return classified === undefined ? entry : { ...entry, error: classified }
+    })
     return {
       group: this.pool.projectGroup(group),
-      entries: this.pool.readGroupPosts(groupId, {
-        ...(afterSeq === undefined ? {} : { afterSeq }),
-        ...(limit === undefined ? {} : { limit }),
-      }),
+      entries,
     }
   }
 
@@ -1291,6 +1327,27 @@ export class AcpResumePanelService extends TypertRemoteService {
       return null
     } catch (error: unknown) {
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not purge task', {})
+    }
+  }
+
+  /** Read-only workspace-contained text file preview for workbench Markdown links (D101-G, owner-only). */
+  @Remote
+  workbenchReadFile(
+    chatId: string,
+    path: string,
+  ): WorkbenchFilePreviewResult {
+    const id = this.workbenchChat(chatId)
+    if (typeof path !== 'string' || path.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: file path must be a non-empty string', {})
+    }
+    const chat = this.pool.listChats().find(c => c.chatId === id)
+    if (chat === undefined) {
+      throw new RemoteError('acp-resume/unknown-chat', `acp-resume: unknown chat ${id}`, { chatId: id })
+    }
+    try {
+      return readWorkbenchFile(chat.cwd, path)
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not read file', {})
     }
   }
 

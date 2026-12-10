@@ -436,6 +436,15 @@ export function apply(ctx: Context): void {
           void room?.domain?.refresh()
           return res
         },
+        addGroupBot: async (groupId, botId, roleHint) => {
+          const res = await callPanel(scope.connection.rpc, 'workbenchAddGroupBot', { groupId, botId, ...(roleHint === undefined ? {} : { roleHint }) }) as { readonly group: PanelGroupRecord; readonly chatId: string }
+          void source.refresh()
+          void workbenchState.refresh()
+          const room = groupRooms.get(groupId)
+          void room?.refresh()
+          void room?.domain?.refresh()
+          return res
+        },
         removeGroupMember: async (groupId, chatId) => {
           const res = await callPanel(scope.connection.rpc, 'workbenchRemoveGroupMember', { groupId, chatId }) as PanelGroupRecord
           void source.refresh()
@@ -482,6 +491,15 @@ export function apply(ctx: Context): void {
           void room?.refresh()
           void room?.domain?.refresh()
           return res
+        },
+        readFile: async (chatId, path) => {
+          return await callPanel(scope.connection.rpc, 'workbenchReadFile', { chatId, path }) as import('./markdown-links.tsx').WorkbenchFilePreviewData
+        },
+        openWorkspacePath: async (input) => {
+          await scope.connection.rpc.call('session', 'openWorkspacePath', {
+            path: input.path,
+            action: input.action,
+          })
         },
       },
     }), 'dsh-acp-resume.main-monitor')

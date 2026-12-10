@@ -376,8 +376,9 @@ describe('D101-B / D101-C SharedDomainPanel & GroupRoomView outer shell', () => 
     fireEvent.click(chips[0]!)
     expect(container.querySelector('[data-domain-task="T-2"]')).not.toBeNull()
 
-    // Toggle button hides SharedDomainPanel cleanly
-    fireEvent.click(container.querySelector(`[aria-label="${zh.sharedDomainToggleAria}"]`)!)
-    expect(container.querySelector('[data-shared-domain-panel]')).toBeNull()
+    // DESIGN-SYSTEM §七: SharedDomainPanel is a permanent FIXED right column (ZERO toggle button, ZERO tab switch)!
+    expect(container.querySelector('[data-room-domain-toggle]')).toBeNull()
+    expect(container.querySelector('[data-room-tab-domain]')).toBeNull()
+    expect(container.querySelector('[data-shared-domain-panel]')).not.toBeNull()
   })
 })

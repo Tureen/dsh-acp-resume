@@ -26,6 +26,7 @@ import {
   type ReactNode,
 } from 'react'
 import { DetailMarkdown } from './detail-markdown.tsx'
+import { AcpMarkdownLinks, type OpenWorkspacePathFn, type WorkbenchFilePreviewRequest } from './markdown-links.tsx'
 import type {
   GroupDomainSourceFace,
   PanelGroupBoard,
@@ -54,6 +55,7 @@ import {
   Modal,
   StateDot,
   Tag,
+  cleanPreview,
   type MenuEntry,
   type StateDotState,
   type TagTone,
@@ -89,7 +91,12 @@ const styles = {
     overflow: 'hidden',
   },
   panelWide: {
-    width: 296,
+    width: 288,
+    flex: 'none',
+    borderLeft: CARD_BORDER,
+  },
+  panelCompact: {
+    width: 248,
     flex: 'none',
     borderLeft: CARD_BORDER,
   },
@@ -102,15 +109,19 @@ const styles = {
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    padding: '10px 12px 8px',
+    minHeight: 48,
+    padding: '0 12px',
     borderBottom: CARD_BORDER,
     flex: 'none',
     minWidth: 0,
+    boxSizing: 'border-box',
   },
   headerTitles: {
     display: 'flex',
-    flexDirection: 'column',
-    gap: 2,
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    flex: 1,
     minWidth: 0,
   },
   heading: {
@@ -296,30 +307,32 @@ const styles = {
     display: 'flex',
     flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 6,
-    marginTop: -4,
+    gap: 4,
+    marginTop: 2,
     marginBottom: 4,
-    paddingLeft: 4,
     minWidth: 0,
   },
   chipBtn: {
     display: 'inline-flex',
     alignItems: 'center',
-    gap: 5,
+    gap: 4,
     maxWidth: '100%',
-    padding: '2px 8px',
-    borderRadius: 6,
-    border: CARD_BORDER,
-    background: CARD_SURFACE,
-    color: 'var(--dsw-alias-label-secondary)',
-    fontSize: FONT_SIZE_SMALL,
-    lineHeight: 1.4,
+    height: 22,
+    padding: '0 6px',
+    borderRadius: 'var(--dsw-radius-xs, 4px)',
+    border: 'none',
+    background: 'transparent',
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
     cursor: 'pointer',
     textAlign: 'left',
+    transition: 'background var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease), color var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease)',
   },
   chipBtnBlocked: {
-    borderColor: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-border-l2))',
-    color: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-error-primary))',
+    background: 'var(--dsw-alias-state-warn-tertiary)',
+    color: 'var(--dsw-alias-state-warn-label)',
+    fontWeight: 500,
   },
   chipText: {
     overflow: 'hidden',
@@ -446,17 +459,25 @@ const TaskItemCard = memo(function TaskItemCard({
         {task.assigneeName !== undefined && !deleted ? (
           <>
             <span>{t('taskAssigneeLabel', { name: task.assigneeName })}</span>
-            <MetaDot style={META_DOT_INLINE_STYLE} />
+            {task.updatedBy.name !== task.assigneeName ? (
+              <>
+                <MetaDot style={META_DOT_INLINE_STYLE} />
+                <span>{task.updatedBy.name}</span>
+              </>
+            ) : null}
           </>
-        ) : null}
-        <span>{task.updatedBy.name}</span>
+        ) : (
+          <span>{task.updatedBy.name}</span>
+        )}
         {task.updatedBy.kind === 'bot' ? <Tag tone="neutral">{t('sharedDomainAiBadge')}</Tag> : null}
-        <MetaDot style={META_DOT_INLINE_STYLE} />
-        <span title={formatTurnTimeTitle(t, { at: deleted ? (task.deletedAt ?? task.updatedAt) : task.updatedAt }, now)}>
-          {formatTurnTime(t, { at: deleted ? (task.deletedAt ?? task.updatedAt) : task.updatedAt }, now)}
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>
+          <MetaDot style={META_DOT_INLINE_STYLE} />
+          <span title={formatTurnTimeTitle(t, { at: deleted ? (task.deletedAt ?? task.updatedAt) : task.updatedAt }, now)}>
+            {formatTurnTime(t, { at: deleted ? (task.deletedAt ?? task.updatedAt) : task.updatedAt }, now)}
+          </span>
         </span>
         {task.sourcePostSeq !== undefined && onJumpToPost !== undefined ? (
-          <>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>
             <MetaDot style={META_DOT_INLINE_STYLE} />
             <Button
               size="sm"
@@ -468,7 +489,7 @@ const TaskItemCard = memo(function TaskItemCard({
             >
               {t('sharedDomainJumpToPost')}
             </Button>
-          </>
+          </span>
         ) : null}
       </div>
     </div>
@@ -477,6 +498,7 @@ const TaskItemCard = memo(function TaskItemCard({
 
 const BoardMemberCard = memo(function BoardMemberCard({
   board,
+  cwd,
   expanded,
   highlighted,
   now,
@@ -484,9 +506,12 @@ const BoardMemberCard = memo(function BoardMemberCard({
   onToggleExpand,
   onRequestClear,
   onJumpToPost,
+  onPreviewFile,
+  onOpenWorkspacePath,
   t,
 }: {
   readonly board: PanelGroupBoard
+  readonly cwd?: string
   readonly expanded: boolean
   readonly highlighted: boolean
   readonly now: number
@@ -494,6 +519,8 @@ const BoardMemberCard = memo(function BoardMemberCard({
   readonly onToggleExpand: (chatId: string) => void
   readonly onRequestClear: (board: PanelGroupBoard) => void
   readonly onJumpToPost?: (seq: number) => void
+  readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
+  readonly onOpenWorkspacePath?: OpenWorkspacePathFn
   readonly t: PanelTranslate
 }): ReactNode {
   const [menuOpen, setMenuOpen] = useState(false)
@@ -574,7 +601,15 @@ const BoardMemberCard = memo(function BoardMemberCard({
         <>
           {/* D62 / D77: full Markdown mounts ONLY while this specific board is expanded. */}
           <div style={styles.boardBody} data-domain-board-full={board.chatId}>
-            <DetailMarkdown text={board.content} variant="compact" t={t} />
+            <AcpMarkdownLinks
+              cwd={cwd ?? '/'}
+              chatId={board.chatId}
+              onPreviewFile={onPreviewFile}
+              onOpenWorkspacePath={onOpenWorkspacePath}
+              t={t}
+            >
+              <DetailMarkdown text={board.content} variant="compact" t={t} />
+            </AcpMarkdownLinks>
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
             <Button
@@ -590,7 +625,9 @@ const BoardMemberCard = memo(function BoardMemberCard({
         </>
       ) : (
         <>
-          <p style={styles.boardPreview} data-domain-board-preview={board.chatId}>{board.content}</p>
+          <p style={styles.boardPreview} data-domain-board-preview={board.chatId}>
+            {cleanPreview(board.content, { maxLines: 3, maxChars: 180 }) || board.content}
+          </p>
           <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
             <Button
               size="sm"
@@ -611,10 +648,14 @@ const BoardMemberCard = memo(function BoardMemberCard({
 export interface SharedDomainPanelProps {
   readonly domain: GroupDomainSourceFace
   readonly wide: boolean
+  readonly compact?: boolean
+  readonly cwdByChatId?: ReadonlyMap<string, string>
   readonly highlighted?: SharedDomainHighlight
   readonly onClearBoard?: (chatId: string) => Promise<void>
   readonly onPurgeTask?: (taskId: string) => Promise<void>
   readonly onJumpToPost?: (seq: number) => void
+  readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
+  readonly onOpenWorkspacePath?: OpenWorkspacePathFn
   readonly onCloseNarrow?: () => void
   readonly t: PanelTranslate
 }
@@ -626,10 +667,14 @@ export interface SharedDomainPanelProps {
 export const SharedDomainPanel = memo(function SharedDomainPanel({
   domain,
   wide,
+  compact = false,
+  cwdByChatId,
   highlighted,
   onClearBoard,
   onPurgeTask,
   onJumpToPost,
+  onPreviewFile,
+  onOpenWorkspacePath,
   onCloseNarrow,
   t,
 }: SharedDomainPanelProps): ReactNode {
@@ -716,7 +761,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
 
   return (
     <aside
-      style={{ ...styles.panel, ...(wide ? styles.panelWide : styles.panelFull) }}
+      style={{ ...styles.panel, ...(wide ? (compact ? styles.panelCompact : styles.panelWide) : styles.panelFull) }}
       aria-label={t('sharedDomainHeading')}
       data-shared-domain-panel=""
       data-shared-domain-mode={wide ? 'side' : 'tab'}
@@ -730,7 +775,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
       <div style={styles.header}>
         <div style={styles.headerTitles}>
           <h3 style={styles.heading}>{t('sharedDomainHeading')}</h3>
-          <p style={styles.subHint}>{t('sharedDomainReadOnlyHint')}</p>
+          <span style={styles.subHint} title={t('sharedDomainReadOnlyHint')}>{t('sharedDomainReadOnlyHint')}</span>
         </div>
       </div>
 
@@ -859,6 +904,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                   <BoardMemberCard
                     key={board.chatId}
                     board={board}
+                    cwd={cwdByChatId?.get(board.chatId)}
                     expanded={expandedBoards.has(board.chatId)}
                     highlighted={highlighted?.kind === 'board' && highlighted.id === board.chatId}
                     now={now}
@@ -866,6 +912,8 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                     onToggleExpand={toggleBoard}
                     onRequestClear={setPendingClearBoard}
                     onJumpToPost={onJumpToPost}
+                    onPreviewFile={onPreviewFile}
+                    onOpenWorkspacePath={onOpenWorkspacePath}
                     t={t}
                   />
                 ))
@@ -942,7 +990,20 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   )
 })
 
-function activityChipText(activity: PanelGroupTurnActivity, t: PanelTranslate): string {
+function compactActivityLabel(activity: PanelGroupTurnActivity, t: PanelTranslate): string {
+  const id = activity.taskId
+  switch (activity.kind) {
+    case 'task-created': return id !== undefined ? `${id} ${t('taskStatusTodo')}` : t('taskActivityCreated', { summary: activity.summary })
+    case 'task-updated': return id !== undefined ? `${id} ${t('taskStatusDoing')}` : t('taskActivityUpdated', { summary: activity.summary })
+    case 'task-blocked': return id !== undefined ? `${id} ${t('taskStatusBlocked')}` : t('taskActivityBlocked', { summary: activity.summary })
+    case 'task-done': return id !== undefined ? `${id} ${t('taskStatusDone')}` : t('taskActivityDone', { summary: activity.summary })
+    case 'task-deleted': return id !== undefined ? `${id} ${t('delete')}` : t('taskActivityDeleted', { summary: activity.summary })
+    case 'board-updated': return t('boardActivityUpdated')
+    case 'memory-updated': return t('boardActivityMemoryUpdated')
+  }
+}
+
+function activityChipTitle(activity: PanelGroupTurnActivity, t: PanelTranslate): string {
   switch (activity.kind) {
     case 'task-created': return t('taskActivityCreated', { summary: activity.summary })
     case 'task-updated': return t('taskActivityUpdated', { summary: activity.summary })
@@ -955,9 +1016,9 @@ function activityChipText(activity: PanelGroupTurnActivity, t: PanelTranslate): 
 }
 
 /**
- * Lightweight 1-line activity chips rendered strictly BELOW a `GroupReplyCard` (in the
- * GroupRoomView outer shell, never modifying GroupReplyCard internals) so users see
- * task/board mutations in the stream without staring at the right panel (D101-B / D101-C).
+ * Whisper-quiet inline activity references rendered strictly BELOW a `GroupReplyCard`
+ * so users can jump straight to mutated tasks/boards in the fixed right panel without
+ * duplicating the Bot's reply text (DESIGN-SYSTEM §八.4).
  */
 export const RoomActivityChips = memo(function RoomActivityChips({
   entry,
@@ -974,7 +1035,8 @@ export const RoomActivityChips = memo(function RoomActivityChips({
     <div style={styles.chipsRow} data-room-activity-chips={entry.seq}>
       {activities.map((activity, idx) => {
         const isBlocked = activity.kind === 'task-blocked'
-        const label = activityChipText(activity, t)
+        const label = compactActivityLabel(activity, t)
+        const fullTitle = activityChipTitle(activity, t)
         const target: { readonly kind: 'task' | 'board'; readonly id: string } | undefined =
           activity.taskId !== undefined
             ? { kind: 'task', id: activity.taskId }
@@ -985,14 +1047,15 @@ export const RoomActivityChips = memo(function RoomActivityChips({
           <button
             key={`${activity.kind}:${activity.taskId ?? idx}:${activity.at}`}
             type="button"
+            className="acp-room-activity-link"
             style={{ ...styles.chipBtn, ...(isBlocked ? styles.chipBtnBlocked : {}) }}
             data-room-activity-chip={activity.kind}
             disabled={target === undefined}
-            title={label}
+            title={fullTitle}
             onClick={() => { if (target !== undefined) onSelectActivity(target) }}
           >
-            <StateDot state={isBlocked ? 'warning' : activity.kind === 'task-done' ? 'done' : 'idle'} />
-            <span style={styles.chipText}>{label}</span>
+            {isBlocked ? <StateDot state="warning" /> : null}
+            <span style={styles.chipText}>{label}{target !== undefined ? ' ↗' : ''}</span>
           </button>
         )
       })}

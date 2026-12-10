@@ -439,10 +439,11 @@ export const GROUP_TRUSTED_BOARD_RULES: readonly string[] = [
   '  2. One actionable item per bullet (paths, commands, decisions, pitfalls — self-check: can a peer continue without asking you?).',
   '  3. Overwrite, never append: `write_own_board` replaces your whole board — revise or drop stale items each time.',
   '  4. Fixed sections by purpose: `## 结论` (reusable facts/decisions), `## 进行中` (open/in-progress), `## 坑` (pitfalls). Omit empty sections.',
-  '  5. Hard 6 KiB limit: writes over 6 KiB are rejected — condense or remove old items instead of bloating.',
-  '  6. Do not write every turn: only write when you produced new reusable conclusions (max 2 board writes per turn).',
-  '  7. Task `outcome` (required for `done`, <= 500 chars) follows the same rule: state the conclusion and deliverable location, not steps.',
+  '  5. Keep your board concise: condense or remove stale items instead of bloating.',
+  '  6. Do not write every turn: only update your board when you produced new reusable conclusions.',
+  '  7. Task `outcome` (required for `done`) follows the same rule: state the conclusion and deliverable location, not steps.',
   '  8. Handoff first: when a task becomes `blocked` or reassigned, update your board\'s `进行中` section with current state + next step.',
+  '  9. Do NOT copy group collaboration rules, MCP tool mechanics, or tool quotas/limits into your board — those are provided by the system, not your conclusions.',
 ]
 
 /**
