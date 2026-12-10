@@ -18,6 +18,7 @@
 
 import { Fragment, memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { DetailMarkdown } from './detail-markdown.tsx'
+import { RoomActivityChips, SharedDomainPanel, type SharedDomainHighlight } from './SharedDomainPanel.tsx'
 import { chatDotState, ChatStateDot, LiveElapsed } from './ChatsPanel.tsx'
 import {
   ConversationTurnHeader,
@@ -223,6 +224,21 @@ const styles = {
     overflow: 'hidden',
     boxSizing: 'border-box',
     background: 'var(--dsw-alias-bg-base)',
+  },
+  roomBodySplit: {
+    display: 'flex',
+    flex: 1,
+    minHeight: 0,
+    minWidth: 0,
+    overflow: 'hidden',
+  },
+  roomMainCol: {
+    display: 'flex',
+    flexDirection: 'column',
+    flex: 1,
+    minHeight: 0,
+    minWidth: 0,
+    overflow: 'hidden',
   },
   headerBar: {
     flex: 'none',
@@ -1217,8 +1233,45 @@ export function GroupRoomView({
       }
     }
     prevRoomRunningRef.current = next
-    if (settled) void source.refresh()
+    if (settled) {
+      void source.refresh()
+      void source.domain?.refresh()
+    }
   }, [roomRunningMembers, source])
+
+  // D101-B outer shell: wide (>= 820px) defaults expanded 296px right panel; narrow (< 820px) uses Chat | Shared tab switch.
+  const rootRef = useRef<HTMLElement>(null)
+  const [wideLayout, setWideLayout] = useState(true)
+  const [domainOpenWide, setDomainOpenWide] = useState(true)
+  const [narrowTab, setNarrowTab] = useState<'chat' | 'domain'>('chat')
+  const [domainHighlight, setDomainHighlight] = useState<SharedDomainHighlight | undefined>(undefined)
+
+  useEffect(() => {
+    setNarrowTab('chat')
+    setDomainHighlight(undefined)
+  }, [group.id])
+
+  useEffect(() => {
+    const el = rootRef.current
+    if (el === null) return
+    const update = (width: number): void => {
+      if (width > 0) setWideLayout(width >= 820)
+    }
+    update(el.getBoundingClientRect().width)
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect
+      if (rect !== undefined) update(rect.width)
+    })
+    ro.observe(el)
+    return () => { ro.disconnect() }
+  }, [])
+
+  const handleSelectDomainActivity = useCallback((target: { readonly kind: 'task' | 'board'; readonly id: string }) => {
+    if (wideLayout) setDomainOpenWide(true)
+    else setNarrowTab('domain')
+    setDomainHighlight({ kind: target.kind, id: target.id, nonce: Date.now() })
+  }, [wideLayout])
 
   // Composer + `@` autocomplete state (IME-safe, Enter picks without submitting, 0-match never submits).
   const [draft, setDraft] = useState('')
@@ -1243,6 +1296,15 @@ export function GroupRoomView({
     tailSignal: `${snapshot.entries.length}:${lastEntrySeq}:${roomRunningMembers.length}:${liveTick}`,
     itemCount: snapshot.entries.length,
   })
+
+  const handleJumpToPost = useCallback((seq: number) => {
+    if (!wideLayout) setNarrowTab('chat')
+    requestAnimationFrame(() => {
+      const container = roomScroll.scrollRef.current
+      const el = container?.querySelector<HTMLElement>(`[data-room-post="${seq}"]`)
+      el?.scrollIntoView?.({ block: 'center' })
+    })
+  }, [roomScroll.scrollRef, wideLayout])
 
   const activeQuery = useMemo(() => findActiveMentionQuery(draft, cursorPos), [cursorPos, draft])
   const rawMentionMatches = useMemo(() => {
@@ -1560,8 +1622,13 @@ export function GroupRoomView({
     return keys
   }, [snapshot.entries])
 
+  const hasDomain = source.domain !== undefined
+  const showDomainPanel = hasDomain && (wideLayout ? domainOpenWide : narrowTab === 'domain')
+  const showStreamColumn = !hasDomain || wideLayout || narrowTab === 'chat'
+
   return (
     <section
+      ref={rootRef}
       style={styles.root}
       aria-label={activeGroup.name}
       data-group-room={activeGroup.id}
@@ -1575,6 +1642,40 @@ export function GroupRoomView({
             <Tag tone="neutral">{t('roomHeaderMembers', { count: members.length })}</Tag>
           </div>
           <div style={styles.headerActions}>
+            {hasDomain && wideLayout ? (
+              <Button
+                size="sm"
+                variant={domainOpenWide ? 'outline' : 'ghost'}
+                aria-label={t('sharedDomainToggleAria')}
+                aria-pressed={domainOpenWide}
+                data-room-domain-toggle=""
+                onClick={() => { setDomainOpenWide(v => !v) }}
+              >
+                {t('sharedDomainToggle')}
+              </Button>
+            ) : null}
+            {hasDomain && !wideLayout ? (
+              <>
+                <Button
+                  size="sm"
+                  variant={narrowTab === 'chat' ? 'outline' : 'ghost'}
+                  aria-pressed={narrowTab === 'chat'}
+                  data-room-tab-chat=""
+                  onClick={() => { setNarrowTab('chat') }}
+                >
+                  {t('sharedDomainTabChat')}
+                </Button>
+                <Button
+                  size="sm"
+                  variant={narrowTab === 'domain' ? 'outline' : 'ghost'}
+                  aria-pressed={narrowTab === 'domain'}
+                  data-room-tab-domain=""
+                  onClick={() => { setNarrowTab('domain') }}
+                >
+                  {t('sharedDomainTabDomain')}
+                </Button>
+              </>
+            ) : null}
             <Button
               size="sm"
               variant="ghost"
@@ -1640,19 +1741,22 @@ export function GroupRoomView({
         ) : null}
       </header>
 
-      <div style={styles.scrollFrame} data-chat-following-tail={roomScroll.followingTail ? '' : undefined}>
-        <div
-          ref={roomScroll.scrollRef}
-          style={{ ...styles.scrollBody, ...(roomScroll.followingTail ? { overflowAnchor: 'none' } : {}) }}
-          data-room-scroll=""
-          onScroll={roomScroll.onScroll}
-        >
-          {snapshot.status === 'error' ? (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }} role="alert" data-room-load-error="">
-              <p style={styles.errorText}>{t('roomLoadError')}</p>
-              <Button size="sm" variant="outline" onClick={() => { void source.refresh() }}>{t('directChatRetry')}</Button>
-            </div>
-          ) : null}
+      <div style={styles.roomBodySplit} data-room-body-split="">
+        {showStreamColumn ? (
+          <div style={styles.roomMainCol} data-room-main-col="">
+            <div style={styles.scrollFrame} data-chat-following-tail={roomScroll.followingTail ? '' : undefined}>
+              <div
+                ref={roomScroll.scrollRef}
+                style={{ ...styles.scrollBody, ...(roomScroll.followingTail ? { overflowAnchor: 'none' } : {}) }}
+                data-room-scroll=""
+                onScroll={roomScroll.onScroll}
+              >
+                {snapshot.status === 'error' ? (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }} role="alert" data-room-load-error="">
+                    <p style={styles.errorText}>{t('roomLoadError')}</p>
+                    <Button size="sm" variant="outline" onClick={() => { void source.refresh() }}>{t('directChatRetry')}</Button>
+                  </div>
+                ) : null}
 
           {externalRunningMembers.length > 0 ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }} data-room-external-running-list="">
@@ -1725,23 +1829,33 @@ export function GroupRoomView({
                 entry.kind === 'post' ? (
                   <GroupUserPostCard key={`post:${entry.seq}`} entry={entry} now={now} t={t} />
                 ) : (
-                  <GroupReplyCard
-                    key={`reply:${entry.seq}`}
-                    entry={entry}
-                    now={now}
-                    expanded={expandedKey === `reply:${entry.seq}`}
-                    memberInFlight={allRunningMembers.some(m => m.chatId === entry.chatId)}
-                    onToggleExpand={toggleExpanded}
-                    onOpenChat={onOpenChat}
-                    onQuickReply={handleQuickReply}
-                    onRetry={
-                      onRetryReply === undefined || (entry.inReplyToSeq > 0 && succeededReplyKeys.has(`${entry.inReplyToSeq}:${entry.chatId}`))
-                        ? undefined
-                        : handleRetryReply
-                    }
-                    sourceFor={sourceFor}
-                    t={t}
-                  />
+                  <Fragment key={`reply:${entry.seq}`}>
+                    <GroupReplyCard
+                      entry={entry}
+                      now={now}
+                      expanded={expandedKey === `reply:${entry.seq}`}
+                      memberInFlight={allRunningMembers.some(m => m.chatId === entry.chatId)}
+                      onToggleExpand={toggleExpanded}
+                      onOpenChat={onOpenChat}
+                      onQuickReply={handleQuickReply}
+                      onRetry={
+                        onRetryReply === undefined || (entry.inReplyToSeq > 0 && succeededReplyKeys.has(`${entry.inReplyToSeq}:${entry.chatId}`))
+                          ? undefined
+                          : handleRetryReply
+                      }
+                      sourceFor={sourceFor}
+                      t={t}
+                    />
+                    {entry.activities !== undefined && entry.activities.length > 0 ? (
+                      <div style={READING_COLUMN_STYLE}>
+                        <RoomActivityChips
+                          entry={entry}
+                          onSelectActivity={handleSelectDomainActivity}
+                          t={t}
+                        />
+                      </div>
+                    ) : null}
+                  </Fragment>
                 )
               ))}
               {roomRunningMembers.map(member => (
@@ -1763,9 +1877,9 @@ export function GroupRoomView({
               ))}
             </div>
           )}
-        </div>
-        <JumpToBottomButton visible={!roomScroll.followingTail} onClick={roomScroll.scrollToBottom} t={t} />
-      </div>
+              </div>
+              <JumpToBottomButton visible={!roomScroll.followingTail} onClick={roomScroll.scrollToBottom} t={t} />
+            </div>
 
       <div ref={composerDockRef} style={styles.composerDock} data-room-composer="">
         {mentionOpen ? (
@@ -1928,6 +2042,21 @@ export function GroupRoomView({
             )}
           />
         </div>
+      </div>
+          </div>
+        ) : null}
+        {showDomainPanel && source.domain !== undefined ? (
+          <SharedDomainPanel
+            domain={source.domain}
+            wide={wideLayout}
+            highlighted={domainHighlight}
+            onClearBoard={source.clearBoard}
+            onPurgeTask={source.purgeTask}
+            onJumpToPost={handleJumpToPost}
+            onCloseNarrow={() => { setNarrowTab('chat') }}
+            t={t}
+          />
+        ) : null}
       </div>
     </section>
   )

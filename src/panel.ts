@@ -99,6 +99,18 @@ export interface PanelGroupPostResult {
   readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
 }
 
+import type { GroupBoardRecord } from './group-boards.js'
+import type { GroupTaskRecord } from './group-tasks.js'
+
+/** Snapshot of one group's shared work items and per-member boards over RPC (D101-B / D101-C). */
+export interface PanelGroupDomainResponse {
+  readonly groupId: string
+  readonly tasksRevision: number
+  readonly tasks: readonly GroupTaskRecord[]
+  readonly deletedTasks: readonly GroupTaskRecord[]
+  readonly boards: readonly GroupBoardRecord[]
+}
+
 /** Result of retrying one failed Bot reply in a Group Room over RPC (D100 Round-2 P0 #1). */
 export interface PanelGroupRetryResult {
   readonly retriedChatId: string
@@ -1215,6 +1227,71 @@ export class AcpResumePanelService extends TypertRemoteService {
   async workbenchStopChat(chatId: string): Promise<{ readonly stopped: boolean }> {
     const id = this.workbenchChat(chatId)
     return await this.pool.stopTurn(id)
+  }
+
+  /** Add a persistent Bot to a Group with its own group-dedicated session (D101-F multi-group session model). */
+  @Remote
+  async workbenchAddGroupBot(
+    groupId: string,
+    botId: string,
+    roleHint?: string,
+  ): Promise<{ readonly group: GroupRecord; readonly chatId: string }> {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '' || typeof botId !== 'string' || botId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId and botId must be non-empty strings', {})
+    }
+    try {
+      const res = await this.pool.addGroupBot(groupId, botId, {
+        ...(typeof roleHint === 'string' && roleHint.trim() !== '' ? { roleHint } : {}),
+      })
+      return { group: this.pool.projectGroup(res.group), chatId: res.chatId }
+    } catch (error: unknown) {
+      throw this.mapStartError(error)
+    }
+  }
+
+  /** Read one group's shared work items and per-member boards (read-only panel feed, D101-B / D101-C). */
+  @Remote
+  workbenchGroupDomain(groupId: string): PanelGroupDomainResponse {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
+    }
+    try {
+      return this.pool.getGroupDomain(groupId)
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'unknown group', {})
+    }
+  }
+
+  /** Human safety escape hatch: clear one member's board from disk (D101-C). */
+  @Remote
+  workbenchClearGroupBoard(groupId: string, chatId: string): null {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '' || typeof chatId !== 'string' || chatId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId and chatId must be non-empty strings', {})
+    }
+    try {
+      this.pool.clearGroupBoard(groupId, chatId)
+      return null
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not clear board', {})
+    }
+  }
+
+  /** Human safety escape hatch: physically purge a toxic/corrupt task from disk (D101-C). */
+  @Remote
+  workbenchPurgeGroupTask(groupId: string, taskId: string): null {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '' || typeof taskId !== 'string' || taskId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId and taskId must be non-empty strings', {})
+    }
+    try {
+      this.pool.purgeGroupTask(groupId, taskId)
+      return null
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not purge task', {})
+    }
   }
 
   /** Retry ONE failed Bot reply in a Group Room without re-parsing `@` or adding a duplicate user post (D100 Round-2 P0 #1). */

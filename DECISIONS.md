@@ -2238,3 +2238,16 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 **验证与变异**：真实只读拷贝用户 `registry.json` + `turns/*.jsonl` 复现确认 `startedAt < group.createdAt` 与 `entries.length === 0`；新增真池 22k 长回复 + 1:1/群轮隔离 + 群内 steer 1:1 轮回写用例及客户端 UI 用例，三组变异对照（去掉 `roomRunningMembers` 过滤 / 去掉 `inFlight.groupId` 写入 / 去掉 `steeredGroupReply` 捕获）全部必红并还原。
 
 
+
+## D101 群组共享域（工作事项 + 每成员独立黑板 + 只读右侧面板）与多组专属会话（2026-12-10）
+
+依据：1.9.0 群房间只有发言流，缺少成员沉淀结论与协作主线的共享视图；用户明确拍板：① 共享域分为**一份群组工作事项**（全体 Bot 可读可写、自由看板）和**一组多块黑板**（每成员一块，仅板主可写、全员可读，不设公共黑板与组级约定）；② 面板宽屏默认展开且**对人纯只读**（全由 AI 维护，人只在房间发帖指挥，仅保留二次确认的「清空此黑板 / 彻底清除」安全逃生口）；③ 工作事项四态（`todo / doing / blocked / done`）必须有明确扭转前置、乐观锁、软删追溯与协作融入；④ 同一 Bot 可同时加入多个组且不撞单飞。
+
+设计要点：
+1. **存储与零注册表改动（D6）**：工作事项落 `groups/<id>/tasks.json`（原子写，活跃上限 100、软删保留 50）；黑板落 `groups/<id>/boards/<chatId>.md` + `meta.json`（按组隔离，每板 ≤ 6 KiB UTF-8 硬拒不截断，整板覆写）；`registry.json` 零结构变更，`PooledChatInfo` 内存投影 `groupId` / `groupName`。
+2. **8 个新增组专属 MCP 工具与严格护栏**：在 `MainContextBridge` 的 `group` 令牌下新增 `list_tasks` / `create_task` / `update_task` / `delete_task` / `list_boards` / `read_board` / `write_own_board` / `write_own_memory`（`companion` 令牌全部 `-32601` 不可见）。`write_own_board` 与 `write_own_memory` 严格白名单仅接受 `{ content }`，拒绝任何目标参数，服务端强制按令牌 `grant.chatId` / `botId` 归属；单轮写限流 2 次黑板 / 2 次记忆 / 8 次任务（超限返回 MCP `isError: true`）；任何共享域写入**绝不唤醒**其他 Bot。
+3. **两层注入与防伪造围栏**：受信任协议层（`initialize.instructions` 与 `list_group_peers.description`）仅写入 8 条黑板书写规则、3 条沉淀引导与 1 行纯整数脉冲（`N blocked, M doing (K assigned to you), P todo`），**零不可信正文**；读写工具返回与唤醒增量 `deltaResource`（附调用者 `doing` 与全组 `blocked`）全部走随机 16 字节 hex nonce 围栏 JSON。
+4. **多组专属会话（D101-F）**：`pool.addGroupBot(groupId, botId)` 为每组复用零轮无组直聊或新建独立 `chatId`，保证同一 Bot 在多组并行 `@` 不撞 D6 单飞；`BotMemoryStore.versionOf` + `lastMemoryVersionByChat` 保证任一组 `write_own_memory` 更新后，同 Bot 在其他组下轮自动以不可信 `resource` 块收到最新 `MEMORY.md`。
+5. **只读右侧面板与最小壳层集成**：`SharedDomainPanel.tsx` 挂载于 `GroupRoomView.tsx` 外壳两列布局（右主区 ≥ 820px 默认展开 296px，窄屏切顶栏「对话 | 共享域」），`blocked` 事项客户端与服务端双排序置顶，折叠态（已完成/已删除/收起黑板）卸载子节点（D62/D77），零 `<input>`/`<textarea>`；回复卡下方渲染轻量 `RoomActivityChips`（`task-blocked` 琥珀色高亮）。
+
+后果：保持 D6/D11/D44/D96 全部红线；`src/run.ts` 零改动；与并行 1.9.2-A 分支零文件冲突（`GroupRoomView.tsx` 仅改外层容器）。

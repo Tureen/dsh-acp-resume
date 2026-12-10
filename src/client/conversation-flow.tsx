@@ -210,7 +210,7 @@ export interface ContinuousChatScrollOptions {
 }
 
 export interface ContinuousChatScrollState {
-  readonly scrollRef: RefObject<HTMLDivElement | null>
+  readonly scrollRef: RefObject<HTMLDivElement>
   readonly followingTail: boolean
   readonly onScroll: () => void
   readonly scrollToBottom: () => void
@@ -231,7 +231,7 @@ export function useContinuousChatScroll({
   tailSignal,
   itemCount = 0,
 }: ContinuousChatScrollOptions): ContinuousChatScrollState {
-  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
   const [followingTail, setFollowingTail] = useState(true)
   const followingRef = useRef(true)
   const initializedKeyRef = useRef<string | undefined>(undefined)
@@ -514,7 +514,7 @@ export const ConversationTurnHeader = memo(function ConversationTurnHeader({
   readonly processLabel?: ReactNode
   readonly processExpanded?: boolean
   readonly processDisabled?: boolean
-  readonly processTriggerRef?: RefObject<HTMLButtonElement | null>
+  readonly processTriggerRef?: RefObject<HTMLButtonElement>
   readonly onToggleProcess?: () => void
   readonly onProcessKeyDown?: (e: KeyboardEvent) => void
   readonly actions?: ReactNode
