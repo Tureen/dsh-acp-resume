@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 /**
  * D79 surface & semantic-token alignment tests:
- * - `ChatDetail` / `MainMonitor` / `ChatsPanel` use `--dsw-alias-bg-base` (never `--dsw-alias-bg-layer-1` or literal hex/rgb),
+ * - `ChatDetail` / `MainMonitor` root / `ChatsPanel` use `--dsw-alias-bg-base` (never `--dsw-alias-bg-layer-1` or literal hex/rgb);
+ *   the `MainMonitor` rail uses DSH's sidebar fill `--dsw-specific-sidebar-fill` with a `bg-base` fallback (DESIGN-SYSTEM §四, 1.9.2),
  *   matching DSH main chat & dockkit right sidebar in both light and dark themes (`bg-base` < `card-fill` in dark).
  * - `FocalTurnCard` and `RunningWorkspace` drop the full-height `PanelCard` / `--dsw-alias-card-fill` grey shell and flow
  *   directly on `bg-base`, keeping only a thin left status rail when running/error/warn.
@@ -202,7 +203,9 @@ describe('D79 surface alignment (bg-base, de-boxed detail flow, semantic tokens)
     const monitorRoot = monitor.container.querySelector('[data-acp-main-monitor]') as HTMLElement
     const monitorRail = monitor.container.querySelector('[data-monitor-list]') as HTMLElement
     expect(monitorRoot.style.background).toBe('var(--dsw-alias-bg-base)')
-    expect(monitorRail.style.background).toBe('var(--dsw-alias-bg-base)')
+    // DESIGN-SYSTEM §四 (1.9.2): the workbench rail is a sidebar and takes DSH's own sidebar fill, falling back to
+    // bg-base where the token is undefined. Root and detail stay on bg-base (D79 intent unchanged).
+    expect(monitorRail.style.background).toBe('var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-base))')
     expect(monitorRail.style.borderRight).toBe('0.5px solid var(--dsw-alias-border-l2)')
     expect(monitor.container.querySelector('[data-turn-row="1"] [data-panel-card]')).toBeNull()
     cleanup()
