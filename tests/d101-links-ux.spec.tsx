@@ -270,7 +270,8 @@ describe('F01 + F02 + D101-G GroupRoomView & WorkbenchModals UI', () => {
       fireEvent.keyDown(input, { key: 'Enter' })
     })
     expect(container.querySelector('[data-room-connecting="chat-a"]')).not.toBeNull()
-    expect(container.querySelector('[data-room-connecting-summary]')?.textContent).toContain(zh.roomConnecting)
+    // The body copy says who is being woken (`roomConnectingBody`); the status head keeps `roomConnecting`.
+    expect(container.querySelector('[data-room-connecting-summary]')?.textContent).toContain(zh.roomConnectingBody.replace('{name}', 'Architect'))
     expect(onOptimistic).toHaveBeenCalledWith(['chat-a'])
 
     await act(async () => {
