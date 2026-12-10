@@ -2250,4 +2250,11 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 4. **多组专属会话（D101-F）**：`pool.addGroupBot(groupId, botId)` 为每组复用零轮无组直聊或新建独立 `chatId`，保证同一 Bot 在多组并行 `@` 不撞 D6 单飞；`BotMemoryStore.versionOf` + `lastMemoryVersionByChat` 保证任一组 `write_own_memory` 更新后，同 Bot 在其他组下轮自动以不可信 `resource` 块收到最新 `MEMORY.md`。
 5. **只读右侧面板与最小壳层集成**：`SharedDomainPanel.tsx` 挂载于 `GroupRoomView.tsx` 外壳两列布局（右主区 ≥ 820px 默认展开 296px，窄屏切顶栏「对话 | 共享域」），`blocked` 事项客户端与服务端双排序置顶，折叠态（已完成/已删除/收起黑板）卸载子节点（D62/D77），零 `<input>`/`<textarea>`；回复卡下方渲染轻量 `RoomActivityChips`（`task-blocked` 琥珀色高亮）。
 
+**安全修订（2026-12-10，1.9.2-B 审核阻断 ① ③ 及后端非阻断项）**：
+- **`MEMORY.md` 三区，Bot 只写自己那区（修订第 2、4 点）**：文件按标记分为用户区（首个标记之上，人写的规则；`write_own_memory` 不可写）、Bot 区（`<!-- dsh-bot-managed -->` 之后）和 D100 B2 的摘录区（`<!-- dsh-bot-excerpts -->` 之后）。`writeStrict` 读回原文件，用户区与摘录区逐字保留，只替换 Bot 区；Bot 文本里的 `<!-- dsh-…` 标记会被改写，不能伪造区界。8 KiB 上限按整个文件算，Bot 区放不下就以 `-32602` 拒写并告知可用字节数，绝不截断或挤占用户区；人「记入长期记忆」同样不动 Bot 区。注入时用户区仍在 `user_configured_profile.user_notes`，Bot 区单独成 `dsh://bot/<id>/self-memory` 资源块（随机 nonce 围栏，注明是 Bot 自写、数据非指令、不是用户配置），绝不进 `user_notes`。`workbenchReadBotMemory` 另返回 `sections`（三区拆分），供设置页分区只读展示。起因：真机审核中 Bot 一次 `write_own_memory` 抹掉了用户手写规则，且下轮其文字以 `user_notes` 身份注入所有组。
+- **乐观锁必带（修订第 2 点与 D101-C「所有写操作受乐观锁保护」的落地方式）**：`update_task` / `delete_task` 的 `expectedVersion` 在工具 schema 中改为 `required`；缺失时返回 `-32602`，消息给出当前版本号（`pass expectedVersion=N`），任务不变；`list_tasks` 与写入结果都带每个任务的 `version`。起因：真机 kiro 与 agy 同改一个事项都没传可选版本号，后写覆盖先写，指派人与备注互相矛盾。代价：拿到报错的 Bot 可以不读就按给出的版本号重试，锁只能挡住「读后被别人改过」的情况。
+- **多组记忆重启后同步（修订第 4 点）**：`lastMemoryVersionByChat` 仍只在内存；宿主重启后某会话首轮没有记录时，比较 `MEMORY.md` 版本（写入时刻 / 文件 mtime）与该会话上一次发出提示的时刻（轮日志 `startedAt`，缺失时用注册表 `lastActive`），晚于则重新注入。
+- **一 Bot 一组一会话**：`addGroupBot` 遇到该 Bot 已在本组时直接报错（原为返回已有成员）；`addGroupMember` 与 `createGroup` 也拒绝同一 Bot 的第二个会话进同一组。有任何轮次的会话仍不会被 `addGroupBot` 复用。
+- **「彻底清除」连带清理房间变更提示**：`purgeGroupTask` 之后重写 `groups/<id>.jsonl`，把引用该事项的活动 `summary` 换成 `T-N（已清除）` 并标 `redacted: true`；仍在进行的轮次里攒着的活动同步替换。Bot 回复正文里引用的原文不改写。
+
 后果：保持 D6/D11/D44/D96 全部红线；`src/run.ts` 零改动；与并行 1.9.2-A 分支零文件冲突（`GroupRoomView.tsx` 仅改外层容器）。

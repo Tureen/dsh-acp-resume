@@ -28,7 +28,7 @@ import type { LiveFrame } from './live-buffer.js'
 import type { ChatOptions } from './chat-options.js'
 import type { PermissionRequestResolver } from './permission-request.js'
 import { GroupHostUnavailableError, GroupRevisionMismatchError, GroupUnknownMentionError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHostUnavailableReason, type PooledChatInfo, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
-import type { BotMemoryExcerptMeta, BotProfile, GroupRecord, GroupRoomEntry, GroupUserPost } from './bot-group-store.js'
+import { parseBotMemory, type BotMemoryExcerptMeta, type BotMemorySections, type BotProfile, type GroupRecord, type GroupRoomEntry, type GroupUserPost } from './bot-group-store.js'
 import type { PanelFeatures } from './panel-features.js'
 import { readSessionPresetFallback, restoreSessionDispatcherPreset, type SessionPresetFallback } from './preset-fallback.js'
 import { entryTeam } from './roster.js'
@@ -998,13 +998,15 @@ export class AcpResumePanelService extends TypertRemoteService {
 
   /** Read a Bot's host-managed `MEMORY.md` (D100). */
   @Remote
-  workbenchReadBotMemory(botId: string): { readonly content: string } {
+  workbenchReadBotMemory(botId: string): { readonly content: string; readonly sections: BotMemorySections } {
     this.requireOwnerPrincipal()
     if (typeof botId !== 'string' || botId.trim() === '') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: botId must be a non-empty string', {})
     }
     try {
-      return { content: this.pool.readBotMemory(botId) }
+      // `sections` (D101-B fix) lets the settings view label who wrote what: user notes, the Bot's own section, saved excerpts.
+      const content = this.pool.readBotMemory(botId)
+      return { content, sections: parseBotMemory(content) }
     } catch (error: unknown) {
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'unknown bot', {})
     }

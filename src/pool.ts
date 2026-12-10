@@ -54,11 +54,11 @@ import { AcpConnectionError, AcpSteerUnsupportedError, isLoadSessionMissing, ope
 import { openCodexConnection } from './connection-codex.js'
 import type { MainContextBridge } from './main-context-bridge.js'
 import {
-  BOT_MEMORY_DATA_NOTICE,
   BOT_MEMORY_MAX_BYTES,
+  BOT_SELF_MEMORY_NOTICE,
   BOT_PURPOSE_MAX_CHARS,
   BotMemoryStore,
-  buildBotFirstTurnContextResource,
+  buildBotContextResources,
   buildGroupRoomDeltaResource,
   buildGroupTrustedSummary,
   generateEntityId,
@@ -69,6 +69,7 @@ import {
   normalizeMultilineText,
   normalizeSingleLineText,
   parseRoomMentions,
+  redactTaskActivities,
   renderNonceFencedJson,
   SAFE_ENTITY_ID_PATTERN,
   WORKBENCH_NAME_MAX_CHARS,
@@ -1042,10 +1043,11 @@ export class AcpSessionPool {
   private readonly groupTasks: GroupTaskStore
   /** Per-member group boards store `groups/<id>/boards/<chatId>.md` (D101-B / D101-C). */
   private readonly groupBoards: GroupBoardStore
-  /** Last `BotMemoryStore` version injected into each chatId (for cross-group `write_own_memory` propagation, D101-F). */
+  /**
+   * Last `BotMemoryStore` version injected into each chatId (cross-group `write_own_memory` propagation, D101-F).
+   * Memory only: after a restart the first turn compares the file version with that chat's last prompt time instead.
+   */
   private readonly lastMemoryVersionByChat = new Map<string, number>()
-  /** Bot ids whose `MEMORY.md` was updated during this pool session (triggers refresh on sibling group chats). */
-  private readonly memoryUpdatedBots = new Set<string>()
   /** Active room user post `seq` currently being answered by `chatId` (binds `sourcePostSeq` on MCP writes). */
   private readonly activeRoomPostSeqByChat = new Map<string, number>()
   /** Shared-domain write activities accumulated during the current group turn for `chatId` (attached to `GroupReplyPost`). */
@@ -1642,17 +1644,18 @@ export class AcpSessionPool {
       const hasPriorTurn = !freshSession && ((entry.turnCount ?? 0) > 0 || this.turnLog.read(chatId).some(e => e.kind === 'turn'))
       const memVersion = this.botMemory.versionOf(entry.botId)
       const prevVersion = this.lastMemoryVersionByChat.get(chatId)
+      // Versions are epoch-ms (write time, or file mtime after a restart), so with no in-memory record yet
+      // (first turn since the host started) the memory changed iff it was written after this chat's last prompt.
       const memoryChanged = prevVersion !== undefined
         ? prevVersion !== memVersion
-        : (hasPriorTurn && this.memoryUpdatedBots.has(entry.botId))
+        : (hasPriorTurn && memVersion > this.lastPromptAt(chatId, entry))
       if (!hasPriorTurn || memoryChanged) {
         const bot = this.registry.getBot(entry.botId)
         if (bot !== undefined) {
-          const botResource = buildBotFirstTurnContextResource({
+          promptBlocks.push(...buildBotContextResources({
             bot,
             memory: this.botMemory.read(bot.id),
-          })
-          if (botResource !== undefined) promptBlocks.push(botResource)
+          }))
         }
       }
       this.lastMemoryVersionByChat.set(chatId, memVersion)
@@ -2047,9 +2050,7 @@ export class AcpSessionPool {
   writeBotMemory(botId: string, content: string): { readonly content: string; readonly truncated: boolean } {
     this.assertLive()
     if (this.registry.getBot(botId) === undefined) throw new Error(`acp-resume: unknown bot ${botId}`)
-    const res = this.botMemory.write(botId, content)
-    this.memoryUpdatedBots.add(botId)
-    return res
+    return this.botMemory.write(botId, content)
   }
 
   /** Append one provenance-tagged bot reply excerpt to a Bot's `MEMORY.md` without evicting user-authored rules (D100 B2). */
@@ -2060,9 +2061,7 @@ export class AcpSessionPool {
   ): { readonly content: string; readonly truncated: boolean; readonly droppedExcerpts: number } {
     this.assertLive()
     if (this.registry.getBot(botId) === undefined) throw new Error(`acp-resume: unknown bot ${botId}`)
-    const res = this.botMemory.append(botId, note, meta)
-    this.memoryUpdatedBots.add(botId)
-    return res
+    return this.botMemory.append(botId, note, meta)
   }
 
   /** Start a new ownerless standalone chat session owned by `botId` in its fixed creation workspace (D100 A5). */
@@ -2104,6 +2103,16 @@ export class AcpSessionPool {
     return this.registry.getGroup(groupId)
   }
 
+  /** Reject a second session of the same Bot in one group (D101-F: one dedicated session per Bot per group). */
+  private assertBotNotInGroupTwice(entry: RegistryEntry, memberChatIds: readonly string[]): void {
+    const botId = entry.botId
+    if (botId === undefined || botId === '') return
+    const clash = memberChatIds.find(id => id !== entry.chatId && this.registry.get(id)?.botId === botId)
+    if (clash === undefined) return
+    const name = this.registry.getBot(botId)?.name ?? botId
+    throw new Error(`acp-resume: bot "${name}" already has a session in this group`)
+  }
+
   /** Assert `chatId` is eligible to join a workbench Group: MUST exist, MUST be direct, and MUST have NO `ownerSessionId` (D44/D96/D100). */
   private assertGroupEligibleChat(chatId: string, allowGroupId?: string): RegistryEntry {
     const entry = this.registry.get(chatId)
@@ -2134,7 +2143,8 @@ export class AcpSessionPool {
     for (const raw of input.members ?? []) {
       const chatId = raw.chatId.trim()
       if (seen.has(chatId)) continue
-      this.assertGroupEligibleChat(chatId)
+      const entry = this.assertGroupEligibleChat(chatId)
+      this.assertBotNotInGroupTwice(entry, [...seen])
       const roleHint = raw.roleHint === undefined || raw.roleHint.trim() === ''
         ? undefined
         : normalizeSingleLineText(raw.roleHint, 'roleHint', GROUP_ROLE_HINT_MAX_CHARS, true)
@@ -2211,7 +2221,8 @@ export class AcpSessionPool {
     this.assertLive()
     const group = this.registry.getGroup(groupId)
     if (group === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
-    this.assertGroupEligibleChat(chatId, groupId)
+    const entry = this.assertGroupEligibleChat(chatId, groupId)
+    this.assertBotNotInGroupTwice(entry, group.members.map(m => m.chatId))
     const normalizedHint = roleHint === undefined || roleHint.trim() === ''
       ? undefined
       : normalizeSingleLineText(roleHint, 'roleHint', GROUP_ROLE_HINT_MAX_CHARS, true)
@@ -2255,7 +2266,9 @@ export class AcpSessionPool {
    * Add a Bot to a Group with its own group-dedicated session (D101-F multi-group session model):
    * - Same Bot may belong to multiple groups simultaneously with independent sessions (zero D6 single-flight collision,
    *   strict cross-group isolation, shared `BotProfile` & `MEMORY.md`, separate per-group boards).
-   * - Reuses an ungrouped 0-turn standalone direct chat owned by `botId` if available, else creates a fresh session via `startBotChat`.
+   * - Reuses an ungrouped 0-turn standalone direct chat owned by `botId` if available, else creates a fresh session via `startBotChat`;
+   *   a chat with any turn (pre-group private history) is never reused.
+   * - Rejects a Bot that already has a member session in this group (one session per Bot per group).
    * - Zero `RegistryEntry` schema changes (`groupOfChat(chatId)` remains the single source of truth).
    */
   async addGroupBot(
@@ -2269,14 +2282,8 @@ export class AcpSessionPool {
     const bot = this.registry.getBot(botId)
     if (bot === undefined) throw new Error(`acp-resume: unknown bot ${botId}`)
 
-    for (const member of group.members) {
-      const entry = this.registry.get(member.chatId)
-      if (entry?.botId === botId) {
-        const updated = options.roleHint === undefined
-          ? group
-          : this.addGroupMember(groupId, member.chatId, options.roleHint)
-        return { group: updated, chatId: member.chatId }
-      }
+    if (group.members.some(member => this.registry.get(member.chatId)?.botId === botId)) {
+      throw new Error(`acp-resume: bot "${bot.name}" is already a member of group "${group.name}"`)
     }
 
     const reusable = this.registry.all().find(entry => (
@@ -2327,12 +2334,25 @@ export class AcpSessionPool {
     return this.groupBoards.clear(groupId, chatId)
   }
 
-  /** Human safety escape hatch: physically purge a toxic/corrupt task from disk (D101-C). */
+  /**
+   * Human safety escape hatch: physically purge a toxic/corrupt task from disk (D101-C), and replace the text of
+   * every room activity chip about it (persisted replies and member turns still in flight) with a placeholder.
+   * Bot reply prose that quoted the task is not rewritten.
+   */
   purgeGroupTask(groupId: string, taskId: string): boolean {
     this.assertLive()
     const group = this.registry.getGroup(groupId)
     if (group === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
-    return this.groupTasks.purgeTask(groupId, taskId)
+    const purged = this.groupTasks.purgeTask(groupId, taskId)
+    const normalized = taskId.trim().toUpperCase()
+    this.groupLog.redactTaskActivities(groupId, normalized)
+    for (const member of group.members) {
+      const pending = this.turnActivitiesByChat.get(member.chatId)
+      if (pending !== undefined && pending.some(a => a.taskId === normalized)) {
+        this.turnActivitiesByChat.set(member.chatId, redactTaskActivities(pending, normalized))
+      }
+    }
+    return purged
   }
 
   /** Dissolve a Group, remove its room log, tasks, boards, and immediately revoke every member's group MCP token. */
@@ -2917,6 +2937,16 @@ export class AcpSessionPool {
     return peers
   }
 
+  /** Epoch ms of `chatId`'s last prompt (turn log `startedAt`), falling back to the registry's `lastActive`. */
+  private lastPromptAt(chatId: string, entry: RegistryEntry): number {
+    const turns = this.turnLog.read(chatId)
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      const t = turns[i]!
+      if (t.kind === 'turn') return t.startedAt
+    }
+    return entry.lastActive
+  }
+
   private recordTurnActivity(chatId: string, activity: GroupTurnActivity): void {
     const list = this.turnActivitiesByChat.get(chatId)
     if (list === undefined) {
@@ -3103,13 +3133,12 @@ export class AcpSessionPool {
           return { text: formatWriteOwnBoard(groupMeta, written) }
         }
         if (toolName === 'write_own_memory') {
-          // Strict owner-only enforcement: writes strictly to `caller.botId`'s `MEMORY.md` (<= 8 KiB, whole-file overwrite).
+          // Strict owner-only enforcement: replaces only the Bot-managed section of `caller.botId`'s `MEMORY.md` (whole file <= 8 KiB).
           const { content } = parseWriteOwnMemoryArgs(rawArgs)
           if (caller.botId === undefined || this.registry.getBot(caller.botId) === undefined) {
             return { text: 'This chat is not bound to a persistent Bot profile and has no cross-group MEMORY.md.', isError: true }
           }
           const written = this.botMemory.writeStrict(caller.botId, content)
-          this.memoryUpdatedBots.add(caller.botId)
           this.lastMemoryVersionByChat.set(callerChatId, written.version)
           this.recordTurnActivity(callerChatId, {
             kind: 'memory-updated',
@@ -3118,11 +3147,14 @@ export class AcpSessionPool {
           })
           return {
             text: renderNonceFencedJson('bot-memory-written', 'dsh-bot-memory', 'untrusted-memory-data', {
-              notice: BOT_MEMORY_DATA_NOTICE,
+              notice: BOT_SELF_MEMORY_NOTICE,
               bot_id: caller.botId,
               bot_name: selfPeer.name,
-              bytes: written.bytes,
-              max_bytes: BOT_MEMORY_MAX_BYTES,
+              section: 'bot-managed',
+              user_notes_kept: true,
+              section_bytes: written.bytes,
+              file_bytes: written.fileBytes,
+              max_file_bytes: BOT_MEMORY_MAX_BYTES,
               shared_across_groups: true,
             }),
           }
