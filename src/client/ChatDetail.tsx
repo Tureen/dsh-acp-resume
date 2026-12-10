@@ -9,6 +9,7 @@ import { DetailMarkdown } from './detail-markdown.tsx'
 import { DisclosureRow, FONT_SIZE_MICRO, FONT_SIZE_SECONDARY, FONT_SIZE_SMALL, IconSparkleRegular, IconStopFillRegular, IconThinkOutlineRegular, META_DOT_COMPACT_STYLE, META_DOT_INLINE_STYLE, MetaDot, SECONDARY_INLINE_TEXT_STYLE, SECONDARY_ROW_TEXT_STYLE, TextShimmer, Pill, MarkdownCompactStyle, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
 import { PromptBrief } from './prompt-brief.tsx'
 import { formatDayHeader, formatTimeRange, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
+import { shortenDisplayPath } from './path-display.ts'
 import type { FollowTurn } from './live-source.ts'
 import type { FailureKind } from '../failure-class.ts'
 import type { LiveFrame } from '../live-buffer.ts'
@@ -1317,6 +1318,11 @@ export function ChatDetailBody({
   const inFlightSince = running?.startedAt ?? chat?.inFlight?.startedAt
   const backend = chat !== undefined && (chat.backendCount ?? 1) > 1 && chat.backend !== undefined ? (chat.backendDisplay ?? chat.backend) : undefined
   const turns = chat?.turnCount === undefined ? t('noValue') : String(chat.turnCount)
+  const cwdMeta: ReactNode = chat === undefined
+    ? null
+    : chat.direct === true
+      ? <span key="cwd" data-detail-cwd="" title={chat.cwd}>{shortenDisplayPath(chat.cwd)}</span>
+      : cwdName(chat.cwd)
   const metaItems: readonly ReactNode[] = chat === undefined
     ? []
     : inFlightSince === undefined
@@ -1324,12 +1330,12 @@ export function ChatDetailBody({
         ...(backend === undefined ? [] : [backend]),
         t('turns', { count: turns }),
         formatTurnTime(t, { at: chat.lastActive }, now),
-        cwdName(chat.cwd),
+        cwdMeta,
       ]
       : [
         ...(backend === undefined ? [] : [backend]),
         <LiveElapsed key="elapsed" startedAt={inFlightSince} now={now} t={t} label="inFlightFor" />,
-        cwdName(chat.cwd),
+        cwdMeta,
       ]
   return (
     <section style={styles.root} aria-label={t('viewDetail', { chatId: short })} data-chat-id={chatId}>

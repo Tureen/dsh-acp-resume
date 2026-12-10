@@ -47,6 +47,7 @@ import {
   shortOwner,
 } from './panel-chrome.tsx'
 import { formatHybridTime } from './panel-time.ts'
+import { shortenDisplayPath } from './path-display.ts'
 import type {
   BackendStatusSourceFace,
   ChatSettingsActions,
@@ -79,9 +80,9 @@ export type MonitorFollowTurn = (
   listener: (view: LiveView) => void,
 ) => () => void
 
-/** Owner-authenticated Host workbench actions for isolated standalone direct chats only (D96). */
+/** Owner-authenticated Host workbench actions for isolated standalone direct chats only (D96/D98). */
 export interface MainMonitorWorkbenchActions {
-  readonly start: (options?: { readonly backend?: string }) => Promise<StartChatResult>
+  readonly start: (options?: { readonly backend?: string; readonly cwd?: string }) => Promise<StartChatResult>
   readonly send: (chatId: string, message: string) => Promise<{ readonly direct: true }>
   readonly steer: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
   readonly close: (chatId: string) => Promise<void>
@@ -99,6 +100,8 @@ export interface MainMonitorInjected {
   readonly backendStatus?: BackendStatusSourceFace
   /** Isolated standalone workbench direct-chat actions (D96); never used for session-owned chats. */
   readonly workbench?: MainMonitorWorkbenchActions
+  /** Native directory picker (`uiWorkspace.pickDirectory`) for standalone workbench direct chats (D98). */
+  readonly pickDirectory?: () => Promise<string | null>
   /** Jump to the owning DSH conversation via `uiWorkspace.openSession(sessionId)`. */
   readonly openSession?: (sessionId: string) => void
   /** Read a DSH session's display title on demand via optional client `sessions` service (D81). */
@@ -439,12 +442,17 @@ const styles = {
   rowMeta: {
     display: 'flex',
     alignItems: 'center',
-    gap: 6,
     fontSize: FONT_SIZE_MICRO,
     color: 'var(--dsw-alias-label-tertiary)',
     minWidth: 0,
   },
+  rowMetaStatus: {
+    flex: 'none',
+    whiteSpace: 'nowrap',
+  },
   rowMetaText: {
+    flex: '1 1 0',
+    minWidth: 0,
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
@@ -489,7 +497,7 @@ function monitorChatStatus(chat: PanelChat, now: number, t: PanelTranslate): str
 }
 
 function MainMonitorView({
-  useChats, usePanelInfo, sourceFor, followTurn, backendStatus, workbench, openSession, readSessionTitle, openSettings, t,
+  useChats, usePanelInfo, sourceFor, followTurn, backendStatus, workbench, pickDirectory, openSession, readSessionTitle, openSettings, t,
 }: Omit<MainMonitorProps, 'features'>): ReactNode {
   const snapshot = useChats(s => s)
   const panelActive = usePanelInfo ? usePanelInfo(info => info.activePanelId === MONITOR_PANEL_ID) : true
@@ -555,6 +563,7 @@ function MainMonitorView({
     const isSelected = selected?.chatId === chat.chatId
     const owner = showOwner ? shortOwner(chat.ownerSessionId) : undefined
     const teamLabel = chat.team !== undefined && chat.team !== 'default' ? chat.team : undefined
+    const directCwd = chat.direct === true && chat.cwd !== '' ? shortenDisplayPath(chat.cwd) : undefined
     return (
       <li key={chat.chatId}>
         <button
@@ -581,8 +590,19 @@ function MainMonitorView({
             {teamLabel !== undefined ? <Tag tone="neutral">{teamLabel}</Tag> : null}
           </div>
           <div style={styles.rowMeta}>
-            <span style={styles.rowMetaText}>{monitorChatStatus(chat, now, t)}</span>
-            {owner !== undefined ? <span style={styles.rowMetaText}>{t('owner', { id: owner })}</span> : null}
+            <span style={styles.rowMetaStatus}>{monitorChatStatus(chat, now, t)}</span>
+            {directCwd !== undefined ? (
+              <>
+                <MetaDot style={META_DOT_COMPACT_STYLE} data-monitor-cwd-sep="" />
+                <span style={styles.rowMetaText} data-monitor-cwd="" title={chat.cwd}>{directCwd}</span>
+              </>
+            ) : null}
+            {owner !== undefined ? (
+              <>
+                <MetaDot style={META_DOT_COMPACT_STYLE} />
+                <span style={styles.rowMetaStatus}>{t('owner', { id: owner })}</span>
+              </>
+            ) : null}
           </div>
         </button>
       </li>
@@ -711,6 +731,7 @@ function MainMonitorView({
             <WorkbenchDirectChatButton
               backendStatus={backendStatus}
               startChat={workbench.start}
+              pickDirectory={pickDirectory}
               onOpened={handleWorkbenchOpened}
               t={t}
             />
@@ -811,6 +832,15 @@ export function openOwnerSession(scope: Pick<MainMonitorHostScope, 'get'>): ((se
   return (sessionId: string) => { workspace.openSession?.(sessionId) }
 }
 
+/** Resolve rc.5 `uiWorkspace.pickDirectory` when present (D98). */
+export function pickWorkbenchDirectory(
+  scope: Pick<MainMonitorHostScope, 'get'>,
+): (() => Promise<string | null>) | undefined {
+  const workspace = scope.get('uiWorkspace') as { readonly pickDirectory?: () => Promise<string | null> } | undefined
+  if (typeof workspace?.pickDirectory !== 'function') return undefined
+  return () => workspace.pickDirectory!()
+}
+
 /** Resolve DSH client `sessions` displayTitle lookup on demand when present (D81). */
 export function ownerSessionTitleReader(
   scope: Pick<MainMonitorHostScope, 'get'>,
@@ -870,6 +900,7 @@ export function registerMainMonitor(
       followTurn: deps.followTurn,
       ...(deps.backendStatus === undefined ? {} : { backendStatus: deps.backendStatus }),
       ...(deps.workbench === undefined ? {} : { workbench: deps.workbench }),
+      pickDirectory: pickWorkbenchDirectory(scope),
       openSession: openOwnerSession(scope),
       readSessionTitle: ownerSessionTitleReader(scope),
       openSettings: openPluginBundleSettings(scope),

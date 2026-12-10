@@ -16,7 +16,9 @@
  * @module dsh-acp-resume/panel
  */
 
+import { accessSync, constants as fsConstants, statSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { isAbsolute, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { BackendStatusService, BackendStatusSnapshot } from './backend-status.js'
@@ -207,9 +209,38 @@ export interface PanelStartOptions {
   readonly role?: string
 }
 
-/** Options for opening an ownerless standalone ACP chat from the full-width workbench (D96). */
+/** Options for opening an ownerless standalone ACP chat from the full-width workbench (D96/D98). */
 export interface PanelWorkbenchStartOptions {
   readonly backend?: string
+  readonly cwd?: string
+}
+
+/**
+ * Validate an explicit workspace directory passed to `acpResume/workbenchStart` (D98):
+ * must be an absolute path with no `..` traversal before or after `path.resolve`,
+ * pointing to an existing directory with `X_OK` permission. Rejects with `gateway/bad-request`.
+ */
+export function validateWorkbenchCwd(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.trim() === '' || raw.includes('\0') || !isAbsolute(raw)) {
+    throw new RemoteError('gateway/bad-request', 'acp-resume: cwd must be an absolute directory path', {})
+  }
+  if (raw.split(/[/\\]/).includes('..')) {
+    throw new RemoteError('gateway/bad-request', 'acp-resume: cwd must not contain parent directory traversal', {})
+  }
+  const resolved = resolve(raw)
+  if (!isAbsolute(resolved) || resolved.split(/[/\\]/).includes('..')) {
+    throw new RemoteError('gateway/bad-request', 'acp-resume: cwd must be an absolute directory path', {})
+  }
+  try {
+    if (!statSync(resolved).isDirectory()) {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: cwd must be an existing directory', {})
+    }
+    accessSync(resolved, fsConstants.X_OK)
+  } catch (error: unknown) {
+    if (error instanceof RemoteError) throw error
+    throw new RemoteError('gateway/bad-request', 'acp-resume: cwd must be an accessible directory', {})
+  }
+  return resolved
 }
 
 /** Result returned by `acpResume/start` (D89). */
@@ -744,8 +775,9 @@ export class AcpResumePanelService extends TypertRemoteService {
       throw new RemoteError('gateway/bad-request', 'acp-resume: backend must be a string', {})
     }
     const backend = rawBackend?.trim() || undefined
+    const cwd = options?.cwd === undefined ? homedir() : validateWorkbenchCwd(options.cwd)
     try {
-      const chat = await this.pool.start(homedir(), undefined, {
+      const chat = await this.pool.start(cwd, undefined, {
         ...(backend === undefined ? {} : { backend }),
         direct: true,
       })

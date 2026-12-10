@@ -21,7 +21,9 @@
  *
  * @module dsh-acp-resume/tests/d96-workbench-gateway.spec
  */
-import { homedir } from 'node:os'
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import Gateway from '@deepseek-ai/dsh-api-gateway'
 import { RemoteError, type PeerScope } from '@deepseek-ai/dsh-typert-protocol'
@@ -358,5 +360,67 @@ describe('D96 real Gateway authorization & standalone workbench scope isolation'
       expect(await invoke('send', { chatId: ownedDirectA.chatId, message: 'legit direct', sessionId: OWNER_A }, ownerPeer)).toEqual({ direct: true })
       expect(calls.send).toHaveBeenCalledTimes(2)
     })
+  })
+
+  it('validates explicit cwd on workbenchStart (absolute, no .., existing dir with X_OK) and falls back to homedir when omitted (D98)', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'd98-wb-cwd-'))
+    const validDir = join(base, 'workspace')
+    const filePath = join(base, 'not-a-dir.txt')
+    const noExecDir = join(base, 'no-exec')
+    mkdirSync(validDir)
+    writeFileSync(filePath, 'hi')
+    mkdirSync(noExecDir)
+    chmodSync(noExecDir, 0o644)
+
+    try {
+      await withGateway([], {}, async ({ invoke, calls, chats, ownerPeer, guestPeer }) => {
+        // 1. Omitted cwd falls back to homedir() and keeps ownerless direct isolation.
+        const defaultChat = await invoke('workbenchStart', { options: { backend: 'agy' } }, ownerPeer) as { chatId: string }
+        expect(calls.start).toHaveBeenLastCalledWith(homedir(), { backend: 'agy', direct: true })
+        expect(chats.get(defaultChat.chatId)?.ownerSessionId).toBeUndefined()
+
+        // 2. Valid absolute directory succeeds and resolves cleanly.
+        const pickedChat = await invoke('workbenchStart', { options: { backend: 'kiro', cwd: `${validDir}/` } }, ownerPeer) as { chatId: string }
+        expect(calls.start).toHaveBeenLastCalledWith(resolve(validDir), { backend: 'kiro', direct: true })
+        expect(chats.get(pickedChat.chatId)?.cwd).toBe(resolve(validDir))
+        expect(chats.get(pickedChat.chatId)?.ownerSessionId).toBeUndefined()
+        expect(chats.get(pickedChat.chatId)?.direct).toBe(true)
+
+        // 3. Invalid cwd values are all rejected with gateway/bad-request before pool.start runs.
+        const beforeInvalid = calls.start.mock.calls.length
+        const invalidCwds: unknown[] = [
+          'relative/path',
+          './workspace',
+          `${validDir}/../workspace`,
+          join(base, 'does-not-exist'),
+          filePath,
+          '',
+          '   ',
+          123,
+          `${validDir}\0bad`,
+        ]
+        // Non-root users also enforce X_OK on 0o644 directories.
+        if (typeof process.getuid !== 'function' || process.getuid() !== 0) {
+          invalidCwds.push(noExecDir)
+        }
+        for (const badCwd of invalidCwds) {
+          await expectRemoteCode(
+            invoke('workbenchStart', { options: { cwd: badCwd } }, ownerPeer),
+            'gateway/bad-request',
+          )
+        }
+        expect(calls.start).toHaveBeenCalledTimes(beforeInvalid)
+
+        // 4. Non-owner peer is still denied even with a valid cwd.
+        await expectRemoteCode(
+          invoke('workbenchStart', { options: { cwd: validDir } }, guestPeer),
+          'remote-access/denied',
+        )
+        expect(calls.start).toHaveBeenCalledTimes(beforeInvalid)
+      })
+    } finally {
+      try { chmodSync(noExecDir, 0o755) } catch {}
+      rmSync(base, { recursive: true, force: true })
+    }
   })
 })

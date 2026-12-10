@@ -103,6 +103,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
 import * as client from '../src/client/index.ts'
 import { LiveSource } from '../src/client/live-source.ts'
 import type { LiveFrame } from '../src/live-buffer.ts'
+import { WORKBENCH_CWD_STORAGE_KEY } from '../src/client/DirectChatLauncher.tsx'
 import {
   AcpMonitorIcon,
   MONITOR_PANEL_ID,
@@ -113,6 +114,7 @@ import {
   isWorkbenchChat,
   openOwnerSession,
   ownerSessionTitleReader,
+  pickWorkbenchDirectory,
   registerMainMonitor,
   sortMonitorChats,
   type MainMonitorProps,
@@ -121,7 +123,10 @@ import {
 import { PANEL_LOCALE, en, zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
 import type { BackendStatusSourceFace, BackendStatusView, ChatsSnapshot, DetailSnapshot, DetailSource, FeatureStore, PanelChat } from '../src/client/face.ts'
 
-afterEach(() => { cleanup() })
+afterEach(() => {
+  cleanup()
+  globalThis.localStorage?.removeItem(WORKBENCH_CWD_STORAGE_KEY)
+})
 
 const NOW = 1_760_000_000_000
 const OWNER_A = 'session-aaaa1111-1111-4111-8111-111111111111'
@@ -985,5 +990,105 @@ describe('main full-width ACP monitor (D65-A)', () => {
     expect(within(detail()).queryByRole('button', { name: zh.moreActions })).toBeNull()
 
     live.dispose()
+  })
+
+  it('⑯ adds workspace picker row to workbench launcher menu (persisted in localStorage) and shows ~/ cwd on direct cards & detail header (D98)', async () => {
+    const pickDir = vi.fn<() => Promise<string | null>>()
+    expect(pickWorkbenchDirectory({ get: name => name === 'uiWorkspace' ? { pickDirectory: pickDir } : undefined })).toBeTypeOf('function')
+    expect(pickWorkbenchDirectory({ get: () => undefined })).toBeUndefined()
+
+    const wbChat = makeChat({
+      chatId: 'chat-wb-cwd', label: '项目直聊', cwd: '/Users/alice/Developer/dsh-acp-resume',
+      active: true, ownerSessionId: undefined, direct: true, lastActive: NOW - 1_000,
+    })
+    const wbHome = makeChat({
+      chatId: 'chat-wb-home', label: '家目录直聊', cwd: '/Users/alice',
+      active: true, ownerSessionId: undefined, direct: true, lastActive: NOW - 2_000,
+    })
+    const backendSnapshot: BackendStatusView = {
+      status: 'ready',
+      checking: false,
+      data: {
+        checking: false,
+        dispatchEnabled: true,
+        defaultBackend: 'agy',
+        backends: [
+          { id: 'agy', label: 'Antigravity CLI (agy)', configured: true, compatibility: 'supported', readiness: 'ready' },
+          { id: 'kiro', label: 'Kiro CLI', configured: true, compatibility: 'supported', readiness: 'ready' },
+        ],
+      },
+    }
+    const backendStatus: BackendStatusSourceFace = {
+      getSnapshot: () => backendSnapshot,
+      subscribe: () => () => {},
+      check: async () => {},
+    }
+    const start = vi.fn(async () => ({ chatId: 'chat-wb-picked', backend: 'kiro', backendDisplay: 'Kiro CLI' }))
+    const workbench: MainMonitorWorkbenchActions = {
+      start,
+      send: vi.fn(async () => ({ direct: true as const })),
+      steer: vi.fn(async () => ({ queued: true })),
+      close: vi.fn(async () => {}),
+      purge: vi.fn(async () => ({})),
+      settings: { read: vi.fn(async () => ({ chatId: 'chat-wb-cwd', backend: 'agy', modelSelect: 'session' as const })), change: vi.fn(async () => {}) },
+    }
+    const details: Record<string, DetailSource> = {
+      'chat-wb-cwd': detailSource({ status: 'ready', chat: wbChat, entries: [], total: 0, fetchedAt: NOW }),
+      'chat-wb-home': detailSource({ status: 'ready', chat: wbHome, entries: [], total: 0, fetchedAt: NOW }),
+    }
+
+    const view = render(
+      <MainMonitor
+        {...makeMonitorProps([wbChat, wbHome], details, { backendStatus, workbench, pickDirectory: pickDir })}
+      />,
+    )
+
+    // List cards and detail header display ~/ abbreviated cwd with full path in title and zero literal middle dots.
+    const rowCwd = view.container.querySelector('[data-monitor-chat="chat-wb-cwd"] [data-monitor-cwd]') as HTMLElement
+    expect(rowCwd.textContent).toBe('~/Developer/dsh-acp-resume')
+    expect(rowCwd.getAttribute('title')).toBe('/Users/alice/Developer/dsh-acp-resume')
+    expect(view.container.querySelector('[data-monitor-chat="chat-wb-home"] [data-monitor-cwd]')?.textContent).toBe('~')
+    expect(view.container.querySelector('[data-monitor-chat="chat-wb-cwd"] [data-monitor-cwd-sep][data-shimmer-decoration]')).not.toBeNull()
+
+    const detailCwd = view.container.querySelector('[data-monitor-detail] [data-detail-cwd]') as HTMLElement
+    expect(detailCwd.textContent).toBe('~/Developer/dsh-acp-resume')
+    expect(detailCwd.getAttribute('title')).toBe('/Users/alice/Developer/dsh-acp-resume')
+
+    // Open launcher menu: workspace row defaults to Home (~).
+    fireEvent.click(view.container.querySelector('[data-workbench-new-chat]') as HTMLElement)
+    expect(view.container.querySelector('[data-menu-item="action:pick-workspace"]')?.textContent).toBe(zh.workbenchWorkspaceDefault)
+
+    // Cancel picker (returns null): keeps default.
+    pickDir.mockResolvedValueOnce(null)
+    await act(async () => {
+      fireEvent.click(view.container.querySelector('[data-menu-item="action:pick-workspace"]') as HTMLElement)
+    })
+    expect(pickDir).toHaveBeenCalledTimes(1)
+    expect(globalThis.localStorage.getItem(WORKBENCH_CWD_STORAGE_KEY)).toBeNull()
+
+    // Pick a directory: remembers in localStorage, reopens menu with ~/ path, and passes cwd on backend click.
+    fireEvent.click(view.container.querySelector('[data-workbench-new-chat]') as HTMLElement)
+    pickDir.mockResolvedValueOnce('/Users/alice/Developer/my-app')
+    await act(async () => {
+      fireEvent.click(view.container.querySelector('[data-menu-item="action:pick-workspace"]') as HTMLElement)
+    })
+    expect(globalThis.localStorage.getItem(WORKBENCH_CWD_STORAGE_KEY)).toBe('/Users/alice/Developer/my-app')
+    expect(view.container.querySelector('[data-menu-item="action:pick-workspace"]')?.textContent).toBe('~/Developer/my-app')
+
+    await act(async () => {
+      fireEvent.click(view.container.querySelector('[data-menu-item="backend:kiro"]') as HTMLElement)
+    })
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(start).toHaveBeenCalledWith({ backend: 'kiro', cwd: '/Users/alice/Developer/my-app' })
+
+    // Remounting preserves the remembered workspace directory from localStorage.
+    view.unmount()
+    const remount = render(
+      <MainMonitor
+        {...makeMonitorProps([wbChat], details, { backendStatus, workbench, pickDirectory: pickDir })}
+      />,
+    )
+    fireEvent.click(remount.container.querySelector('[data-workbench-new-chat]') as HTMLElement)
+    expect(remount.container.querySelector('[data-menu-item="action:pick-workspace"]')?.textContent).toBe('~/Developer/my-app')
   })
 })
