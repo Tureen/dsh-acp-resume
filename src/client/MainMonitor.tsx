@@ -1,16 +1,19 @@
 /**
- * Full-width read-only ACP monitor hosted in DSH's `main` slot (D65-A), paired
- * with a left-sidebar entry in `sidebar.panellist`.
+ * Full-width ACP workbench & cross-session monitor hosted in DSH's `main` slot
+ * (D65-A / D81 / D96), paired with a left-sidebar entry in `sidebar.panellist`.
  *
- * Shows every owner's ACP chats in one cross-session list (running first,
- * static dots per D55/D56, no team config / backend diagnostics / write
- * actions) beside a full-width read-only {@link ChatDetailBody} reusing the
- * existing `ChatsSource`, `ChatDetailSource`, `LiveSource`, `TurnBlocks`, and
- * `turn-status` widgets. Live streams pass `chat.ownerSessionId` so they share
- * one subscription with the right sidebar and abort immediately on leaving
- * `main` (D46). Write actions stay absent (D44: `main` has no Session binding);
- * the header offers a single jump back to the owning conversation via
- * `uiWorkspace.openSession(ownerSessionId)`.
+ * Isolation contract (D44 / D65-A / D96):
+ * - Standalone workbench direct chats (`direct: true` with NO DSH `ownerSessionId`)
+ *   are created and operated exclusively through the Gateway owner-authenticated
+ *   `acpResume/workbench*` endpoints. They pin at the top in the 「直聊」 group and
+ *   open in {@link ChatDetailBody} with full composer, streaming, steer, settings,
+ *   and release/delete controls.
+ * - Every session-owned chat (dispatched OR right-sidebar direct with an
+ *   `ownerSessionId`) and every legacy unowned non-direct chat remains strictly
+ *   read-only in `main` (zero write controls, 「回所属对话 ↗」 jump for owned chats).
+ *   `main` never forges a `sessionId` or lifts `chat.ownerSessionId` for authorization.
+ * - Live streams abort immediately on leaving `main` (D46); list dots stay static
+ *   (D55/D56).
  * @module dsh-acp-resume/client/MainMonitor
  */
 
@@ -18,6 +21,7 @@ import { Fragment, useCallback, useMemo, useRef, useState, type CSSProperties, t
 import { IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { ChatDetailBody } from './ChatDetail.tsx'
 import { ChatStateDot, chatDotState, shortChatId } from './ChatsPanel.tsx'
+import { WorkbenchDirectChatButton } from './DirectChatLauncher.tsx'
 import { openPluginBundleSettings } from './ProfileSettings.tsx'
 import { PanelFeatureGate } from './PanelFeatureGate.tsx'
 import type { LiveView } from './live-source.ts'
@@ -43,14 +47,31 @@ import {
   shortOwner,
 } from './panel-chrome.tsx'
 import { formatHybridTime } from './panel-time.ts'
-import type { ChatsSnapshot, DetailSource, FeatureStore, Observable, PanelChat, SelectorHook } from './face.ts'
+import type {
+  BackendStatusSourceFace,
+  ChatSettingsActions,
+  ChatsSnapshot,
+  DetailSource,
+  FeatureStore,
+  Observable,
+  PanelChat,
+  SelectorHook,
+  StartChatResult,
+} from './face.ts'
 
 /** Key shared by `sidebar.panellist` (`id`) and `main` (`key`) per rc.5 `ui-sidebar` / `ui-layout`. */
 export const MONITOR_PANEL_ID = 'acp-monitor'
 /** Sits cleanly after Plugins (0) and Schedules (10) in the left sidebar panel list. */
 export const MONITOR_PANEL_ORDER = 20
+/** Stream viewer scope key for ownerless standalone workbench chats (read-only `watch` endpoint only; never an auth token). */
+export const WORKBENCH_WATCH_SCOPE = 'acp-workbench'
 
-/** Follow callback taking explicit `ownerSessionId` so `LiveSource` shares the stream with the right sidebar (D46/D65). */
+/** True only for isolated standalone workbench direct chats (`direct: true` and NO DSH owner, D96). */
+export function isWorkbenchChat(chat: PanelChat | undefined): boolean {
+  return chat !== undefined && chat.direct === true && (chat.ownerSessionId === undefined || chat.ownerSessionId.trim() === '')
+}
+
+/** Follow callback taking explicit `ownerSessionId` (or {@link WORKBENCH_WATCH_SCOPE}) so `LiveSource` shares the stream and aborts on leave (D46/D65/D96). */
 export type MonitorFollowTurn = (
   chatId: string,
   ownerSessionId: string | undefined,
@@ -58,12 +79,26 @@ export type MonitorFollowTurn = (
   listener: (view: LiveView) => void,
 ) => () => void
 
+/** Owner-authenticated Host workbench actions for isolated standalone direct chats only (D96). */
+export interface MainMonitorWorkbenchActions {
+  readonly start: (options?: { readonly backend?: string }) => Promise<StartChatResult>
+  readonly send: (chatId: string, message: string) => Promise<{ readonly direct: true }>
+  readonly steer: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
+  readonly close: (chatId: string) => Promise<void>
+  readonly purge: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
+  readonly settings: ChatSettingsActions
+}
+
 /** Injected face registered on the `main` slot entry. */
 export interface MainMonitorInjected {
   readonly hooks: { readonly chats: Observable<ChatsSnapshot> }
   readonly features: FeatureStore
   readonly sourceFor: (chatId: string) => DetailSource
   readonly followTurn?: MonitorFollowTurn
+  /** Profile-wide backend readiness source used on demand while the workbench launcher menu is open (D93/D96). */
+  readonly backendStatus?: BackendStatusSourceFace
+  /** Isolated standalone workbench direct-chat actions (D96); never used for session-owned chats. */
+  readonly workbench?: MainMonitorWorkbenchActions
   /** Jump to the owning DSH conversation via `uiWorkspace.openSession(sessionId)`. */
   readonly openSession?: (sessionId: string) => void
   /** Read a DSH session's display title on demand via optional client `sessions` service (D81). */
@@ -102,11 +137,13 @@ export function sortMonitorChats(chats: readonly PanelChat[]): readonly PanelCha
   })
 }
 
-/** One active owner-session group in the monitor left rail (D81). */
+/** One active group in the monitor left rail (D81/D96). */
 export interface MonitorOwnerGroup {
-  /** Owning DSH session id, or `undefined` for legacy chats without an owner. */
+  /** Group classification: pinned standalone workbench direct chats, owned session group, or trailing legacy unowned group. */
+  readonly kind: 'workbench' | 'owner' | 'unowned'
+  /** Owning DSH session id, or `undefined` for workbench direct / legacy unowned chats. */
   readonly ownerSessionId: string | undefined
-  /** Stable React key (`owner:<id>` or `'unowned'`). */
+  /** Stable React key (`'workbench'`, `owner:<id>`, or `'unowned'`). */
   readonly key: string
   /** Active / running chats in this group, ordered running > error > active idle. */
   readonly chats: readonly PanelChat[]
@@ -115,7 +152,7 @@ export interface MonitorOwnerGroup {
   readonly idleCount: number
   /** Most recent activity timestamp across the group's chats. */
   readonly latestAt: number
-  /** Expanded by default when the group has running/error chats, or when no group in the list has running/error chats. */
+  /** Expanded by default for the pinned workbench direct group, groups with running/error chats, or when no group has running/error chats. */
   readonly defaultOpen: boolean
 }
 
@@ -134,22 +171,29 @@ function liveChatStamp(chat: PanelChat): number {
 }
 
 /**
- * Group active/running chats by `ownerSessionId` (D81):
+ * Group active/running chats for the workbench rail (D81/D96):
  * - Pure released chats are excluded so historical owners never create empty groups.
- * - Group order: owned groups first (`running > error > idle`, newest activity descending);
- *   unowned legacy chats always trail in one final `'unowned'` group.
+ * - Group order:
+ *   1. Standalone workbench direct chats (`direct: true && !ownerSessionId`) pinned first (`'workbench'`), default open.
+ *   2. Owned groups (`running > error > idle`, newest activity descending).
+ *   3. Legacy unowned non-direct chats always trail in one final `'unowned'` group.
  * - In-group order: `running > error > active idle`, newest activity descending.
  */
 export function groupMonitorChats(chats: readonly PanelChat[]): readonly MonitorOwnerGroup[] {
-  const buckets = new Map<string, { ownerSessionId: string | undefined; chats: PanelChat[] }>()
+  const buckets = new Map<string, { kind: MonitorOwnerGroup['kind']; ownerSessionId: string | undefined; chats: PanelChat[] }>()
   for (const chat of chats) {
     if (chat.inFlight === undefined && !chat.active) continue
     const rawOwner = chat.ownerSessionId?.trim()
     const ownerSessionId = rawOwner === undefined || rawOwner === '' ? undefined : rawOwner
-    const key = ownerSessionId === undefined ? 'unowned' : `owner:${ownerSessionId}`
+    const kind: MonitorOwnerGroup['kind'] = ownerSessionId !== undefined
+      ? 'owner'
+      : chat.direct === true
+        ? 'workbench'
+        : 'unowned'
+    const key = kind === 'owner' ? `owner:${ownerSessionId}` : kind
     let bucket = buckets.get(key)
     if (bucket === undefined) {
-      bucket = { ownerSessionId, chats: [] }
+      bucket = { kind, ownerSessionId, chats: [] }
       buckets.set(key, bucket)
     }
     bucket.chats.push(chat)
@@ -173,16 +217,16 @@ export function groupMonitorChats(chats: readonly PanelChat[]): readonly Monitor
       const stamp = liveChatStamp(chat)
       if (stamp > latestAt) latestAt = stamp
     }
-    return { ownerSessionId: bucket.ownerSessionId, key, chats: sorted, runningCount, errorCount, idleCount, latestAt }
+    return { kind: bucket.kind, ownerSessionId: bucket.ownerSessionId, key, chats: sorted, runningCount, errorCount, idleCount, latestAt }
   })
 
+  const kindOrder = (kind: MonitorOwnerGroup['kind']): number => (kind === 'workbench' ? 0 : kind === 'owner' ? 1 : 2)
   const groupRank = (g: { readonly runningCount: number; readonly errorCount: number }): number =>
     g.runningCount > 0 ? 0 : g.errorCount > 0 ? 1 : 2
 
   rawGroups.sort((a, b) => {
-    const aUnowned = a.ownerSessionId === undefined ? 1 : 0
-    const bUnowned = b.ownerSessionId === undefined ? 1 : 0
-    if (aUnowned !== bUnowned) return aUnowned - bUnowned
+    const kDiff = kindOrder(a.kind) - kindOrder(b.kind)
+    if (kDiff !== 0) return kDiff
     const rankDiff = groupRank(a) - groupRank(b)
     if (rankDiff !== 0) return rankDiff
     const timeDiff = b.latestAt - a.latestAt
@@ -193,7 +237,7 @@ export function groupMonitorChats(chats: readonly PanelChat[]): readonly Monitor
   const hasAnyUrgent = rawGroups.some(g => g.runningCount > 0 || g.errorCount > 0)
   return rawGroups.map(g => ({
     ...g,
-    defaultOpen: g.runningCount > 0 || g.errorCount > 0 || !hasAnyUrgent,
+    defaultOpen: g.kind === 'workbench' || g.runningCount > 0 || g.errorCount > 0 || !hasAnyUrgent,
   }))
 }
 
@@ -444,7 +488,9 @@ function monitorChatStatus(chat: PanelChat, now: number, t: PanelTranslate): str
   return now > 0 ? formatHybridTime(t, chat.lastActive, now) : t('active')
 }
 
-function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSession, readSessionTitle, openSettings, t }: Omit<MainMonitorProps, 'features'>): ReactNode {
+function MainMonitorView({
+  useChats, usePanelInfo, sourceFor, followTurn, backendStatus, workbench, openSession, readSessionTitle, openSettings, t,
+}: Omit<MainMonitorProps, 'features'>): ReactNode {
   const snapshot = useChats(s => s)
   const panelActive = usePanelInfo ? usePanelInfo(info => info.activePanelId === MONITOR_PANEL_ID) : true
   const ordered = useMemo(() => sortMonitorChats(snapshot.chats), [snapshot.chats])
@@ -461,6 +507,16 @@ function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSe
       return next
     })
   }, [])
+  const handleWorkbenchOpened = useCallback((chatId: string) => {
+    setSelectedId(chatId)
+    setGroupOpenOverrides((prev) => {
+      if (prev.get('workbench') === true || !prev.has('workbench')) return prev
+      const next = new Map(prev)
+      next.set('workbench', true)
+      return next
+    })
+  }, [])
+  const clearSelected = useCallback(() => { setSelectedId(undefined) }, [])
   // On-demand, per-owner cached session title lookup (D81): never re-queries on selection clicks or live frames.
   const titleCacheRef = useRef<{ reader: typeof readSessionTitle; map: Map<string, string | undefined> }>({
     reader: readSessionTitle,
@@ -536,9 +592,11 @@ function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSe
   const renderOwnerGroup = (group: MonitorOwnerGroup): ReactNode => {
     const isOpen = groupOpenOverrides.get(group.key) ?? group.defaultOpen
     const shortId = shortOwner(group.ownerSessionId)
-    const fallbackName = group.ownerSessionId === undefined
-      ? t('monitorUnownedGroup')
-      : t('owner', { id: shortId ?? group.ownerSessionId })
+    const fallbackName = group.kind === 'workbench'
+      ? t('monitorDirectGroup')
+      : group.ownerSessionId === undefined
+        ? t('monitorUnownedGroup')
+        : t('owner', { id: shortId ?? group.ownerSessionId })
     const resolvedTitle = group.ownerSessionId === undefined ? undefined : ownerTitles.get(group.ownerSessionId)
     const groupTitle = resolvedTitle ?? fallbackName
     const groupHint = resolvedTitle !== undefined && shortId !== undefined
@@ -553,7 +611,8 @@ function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSe
       <section
         key={group.key}
         style={styles.ownerGroup}
-        data-monitor-owner-group={group.ownerSessionId ?? 'unowned'}
+        data-monitor-owner-group={group.ownerSessionId ?? group.kind}
+        data-monitor-group-kind={group.kind}
         data-open={isOpen ? '' : undefined}
       >
         <div style={styles.groupHeaderRow} data-monitor-group-head="">
@@ -599,12 +658,14 @@ function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSe
   }
 
   const selectedOwner = selected?.ownerSessionId
+  const selectedIsWorkbench = isWorkbenchChat(selected) && workbench !== undefined
+  const watchScope = selectedIsWorkbench ? WORKBENCH_WATCH_SCOPE : selectedOwner
   const follow = useCallback((chatId: string, startedAt: number, listener: (view: LiveView) => void) => {
-    if (!followTurn || selectedOwner === undefined) return () => {}
-    return followTurn(chatId, selectedOwner, startedAt, listener)
-  }, [followTurn, selectedOwner])
+    if (!followTurn || watchScope === undefined) return () => {}
+    return followTurn(chatId, watchScope, startedAt, listener)
+  }, [followTurn, watchScope])
 
-  const liveFollow = panelActive && followTurn !== undefined && selectedOwner !== undefined ? follow : undefined
+  const liveFollow = panelActive && followTurn !== undefined && watchScope !== undefined ? follow : undefined
   const headerAction = selectedOwner !== undefined && openSession !== undefined ? (
     <Button
       size="sm"
@@ -616,6 +677,11 @@ function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSe
       {t('monitorBackToSession')}
     </Button>
   ) : null
+
+  const workbenchSend = useCallback(
+    (chatId: string, message: string) => workbench!.send(chatId, message),
+    [workbench],
+  )
 
   return (
     <section style={styles.root} aria-label={t('monitorTitle')} data-acp-main-monitor="">
@@ -641,6 +707,14 @@ function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSe
             <MetaDot data-monitor-summary-sep="" />
             <span data-monitor-summary-part="">{t('monitorTotal', { total: ordered.length })}</span>
           </p>
+          {workbench !== undefined ? (
+            <WorkbenchDirectChatButton
+              backendStatus={backendStatus}
+              startChat={workbench.start}
+              onOpened={handleWorkbenchOpened}
+              t={t}
+            />
+          ) : null}
         </div>
         {snapshot.status === 'loading' && ordered.length === 0 ? (
           <p style={styles.notice}>{t('loading')}</p>
@@ -674,6 +748,23 @@ function MainMonitorView({ useChats, usePanelInfo, sourceFor, followTurn, openSe
       <div style={styles.detailPane} data-monitor-detail="">
         {selected === undefined ? (
           <div style={styles.empty}>{t(ordered.length === 0 ? 'monitorEmpty' : 'monitorSelectHint')}</div>
+        ) : selectedIsWorkbench ? (
+          <ChatDetailBody
+            key={selected.chatId}
+            readOnly={false}
+            allowStandaloneDirect
+            chatId={selected.chatId}
+            source={sourceFor(selected.chatId)}
+            tabVisible={panelActive}
+            follow={liveFollow}
+            settings={workbench.settings}
+            sendMessage={workbenchSend}
+            steerTurn={workbench.steer}
+            close={workbench.close}
+            purge={workbench.purge}
+            closeTab={clearSelected}
+            t={t}
+          />
         ) : (
           <ChatDetailBody
             key={selected.chatId}
@@ -756,6 +847,8 @@ export function registerMainMonitor(
     readonly features: FeatureStore
     readonly sourceFor: (chatId: string) => DetailSource
     readonly followTurn: MonitorFollowTurn
+    readonly backendStatus?: BackendStatusSourceFace
+    readonly workbench?: MainMonitorWorkbenchActions
   },
 ): () => void {
   const t = scope.locale.bind(PANEL_LOCALE)
@@ -775,6 +868,8 @@ export function registerMainMonitor(
       features: deps.features,
       sourceFor: deps.sourceFor,
       followTurn: deps.followTurn,
+      ...(deps.backendStatus === undefined ? {} : { backendStatus: deps.backendStatus }),
+      ...(deps.workbench === undefined ? {} : { workbench: deps.workbench }),
       openSession: openOwnerSession(scope),
       readSessionTitle: ownerSessionTitleReader(scope),
       openSettings: openPluginBundleSettings(scope),

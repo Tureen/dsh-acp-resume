@@ -157,6 +157,12 @@
    - **现在靠什么防**:只读接口(`turns`、`turn`、`watch`)统一走 `knownChat(chatId)`;写接口及配套选项查询(`close`、`purge`、`chatOptions`、`setChatModel`、`setChatEffort`)走 `ownedChat(chatId, sessionId)`。由 `tests/panel.spec.ts` 跨会话订阅用例守住。
    - **证据**:0.7.4、提交 `7a1ce33`、D44 2026-11-27 修订、`src/panel.ts:267-269`、`tests/panel.spec.ts:262-285`。
 
+7. **无 seat 的全局 `main` 槽开写口只能走「宿主认证 + 隔离无主直聊」，绝不能靠客户端自报 `sessionId`、抄目标会话 `ownerSessionId` 或凭 `direct: true` 越权改有归属会话（D65-A / D96）**。
+   - **违反会怎样**:若在 `main` 槽缺少 seat 校验时拿客户端提供的 `sessionId` 或目标会话的 `ownerSessionId` 兜底，等于把归属校验退化成客户端自证，任何能调 `/api` 的调用方都能跨会话改写他人的派工或侧栏直聊；若凭 `direct: true` 放开写，则会让无 seat 工作台直接篡改有 DSH owner 的侧栏直聊。
+   - **根因**:`main` 槽属 `scope: 'root'` 无会话 seat，只能凭宿主 Gateway 进程内注入、wire 无法伪造的 `this.ctx.invocation.peer.principal.kind === 'owner'` 证明调用方是本机 owner，而不能伪造某个 DSH 主会话 seat。
+   - **现在靠什么防**:① 宿主独立端点 `acpResume/workbench*` 强制双校验——Gateway 认证的 `owner` principal（非 owner 先被 Gateway `remoteAccess` 默认拒绝，方法内 `requireOwnerPrincipal` 兜底 fail-closed）且目标会话严格满足 `ownerSessionId === undefined && isDirect === true`；② 所有有 `ownerSessionId` 的会话（派工或侧栏直聊）及历史无主非直聊继续在工作台只读，且被 `workbench*` 端点拒绝；③ 原有会话级写端点继续严格要求 `ownedChat(chatId, sessionId)`，拒绝无 seat、伪造 owner 与跨 owner；④ 独立新建不依赖选中或创建主会话，也不假绑依赖 owner 的团队角色。由真实 Gateway 正反向测试（`tests/d96-workbench-gateway.spec.ts`）与 UI 变异测试（`tests/main-monitor.spec.tsx`）共同守住。
+   - **证据**:D96、`src/panel.ts`、`src/client/MainMonitor.tsx`、`tests/d96-workbench-gateway.spec.ts`、DSH `dsh-api-gateway/src/index.ts:804-858`。
+
 ---
 
 ## 四、测试:哪些 bug 在测试里复现不出来,怎么守

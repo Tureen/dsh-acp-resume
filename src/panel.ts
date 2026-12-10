@@ -63,6 +63,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'acp-resume/workspace-required': Record<string, never>
     /** Direct chat start failed for an unclassified reason (D31/D89). */
     'acp-resume/start-failed': Record<string, never>
+    /** Workbench write rejected because caller is not an authenticated owner peer or target is not a standalone workbench chat (D96). */
+    'acp-resume/workbench-forbidden': { readonly chatId?: string; readonly reason: 'owner-required' | 'not-workbench-chat' }
   }
 }
 
@@ -203,6 +205,11 @@ export interface PanelChatDeps {
 export interface PanelStartOptions {
   readonly backend?: string
   readonly role?: string
+}
+
+/** Options for opening an ownerless standalone ACP chat from the full-width workbench (D96). */
+export interface PanelWorkbenchStartOptions {
+  readonly backend?: string
 }
 
 /** Result returned by `acpResume/start` (D89). */
@@ -703,23 +710,8 @@ export class AcpResumePanelService extends TypertRemoteService {
     }
 
     // D89/D94 quiet direct send path: single-flight guard + direct pool.send without mounting a host job.
-    try {
-      this.pool.assertSendable(id)
-    } catch (error: unknown) {
-      if (this.pool.chatInfo(id)?.inFlight !== undefined
-        || (error instanceof Error && error.message.includes('already has a prompt in flight'))) {
-        throw new RemoteError('acp-resume/chat-busy', 'chat already has a turn in flight', { chatId: id })
-      }
-      throw new RemoteError('gateway/bad-request', 'chat cannot accept a new message right now', {})
-    }
     const permissionResolver = this.panelChat?.permissionResolverFor?.(owner)
-    const controller = new AbortController()
-    this.directControllers.add(controller)
-    const pending = this.pool.send(id, message, controller.signal, { permissionResolver })
-    void pending.catch(() => undefined).finally(() => {
-      this.directControllers.delete(controller)
-    })
-    return { direct: true }
+    return this.runDirectSend(id, message, permissionResolver)
   }
 
   /**
@@ -729,6 +721,117 @@ export class AcpResumePanelService extends TypertRemoteService {
   @Remote
   async steer(chatId: string, message: string, sessionId?: string): Promise<{ readonly queued: boolean; readonly messageId?: string }> {
     const id = this.ownedChat(chatId, sessionId)
+    return await this.runSteer(id, message)
+  }
+
+  /**
+   * Open a standalone, ownerless direct ACP chat from the full-width `main` workbench (D96).
+   * Requires a Gateway-authenticated local owner peer (`this.ctx.invocation.peer.principal.kind === 'owner'`)
+   * and creates an isolated `{ direct: true, ownerSessionId: undefined }` chat without touching or
+   * depending on any DSH main conversation or team roster.
+   */
+  @Remote
+  async workbenchStart(options?: PanelWorkbenchStartOptions): Promise<PanelStartResult> {
+    this.requireOwnerPrincipal()
+    if (options !== undefined && (typeof options !== 'object' || options === null || Array.isArray(options))) {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: start options must be an object', {})
+    }
+    if (options !== undefined && Object.hasOwn(options, 'role') && Reflect.get(options, 'role') !== undefined) {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: standalone workbench chats do not bind team roles', {})
+    }
+    const rawBackend = options?.backend
+    if (rawBackend !== undefined && typeof rawBackend !== 'string') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: backend must be a string', {})
+    }
+    const backend = rawBackend?.trim() || undefined
+    try {
+      const chat = await this.pool.start(homedir(), undefined, {
+        ...(backend === undefined ? {} : { backend }),
+        direct: true,
+      })
+      return {
+        chatId: chat.chatId,
+        backend: chat.backend,
+        backendDisplay: chat.backendDisplay,
+        ...(chat.fallbackNotice === undefined ? {} : { fallbackNotice: chat.fallbackNotice }),
+      }
+    } catch (error: unknown) {
+      throw this.mapStartError(error)
+    }
+  }
+
+  /** Send a quiet direct message to an isolated standalone workbench chat (D96). */
+  @Remote
+  async workbenchSend(chatId: string, message: string): Promise<PanelSendResult> {
+    const id = this.workbenchChat(chatId)
+    if (typeof message !== 'string' || message.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: message must be a non-empty string', {})
+    }
+    // Standalone workbench chats have no owning DSH session Agent: no job, fail-closed permission resolver.
+    return this.runDirectSend(id, message, undefined)
+  }
+
+  /** Steer an in-flight turn of an isolated standalone workbench chat (D96). */
+  @Remote
+  async workbenchSteer(chatId: string, message: string): Promise<{ readonly queued: boolean; readonly messageId?: string }> {
+    const id = this.workbenchChat(chatId)
+    return await this.runSteer(id, message)
+  }
+
+  /** Release the live process of an isolated standalone workbench chat (D96). */
+  @Remote
+  async workbenchClose(chatId: string): Promise<null> {
+    await this.pool.close(this.workbenchChat(chatId))
+    return null
+  }
+
+  /** Delete an isolated standalone workbench chat locally and optionally remotely (D96/D54). */
+  @Remote
+  async workbenchPurge(chatId: string, remote?: boolean): Promise<{ readonly remote?: 'deleted' | 'already-gone' }> {
+    const id = this.workbenchChat(chatId)
+    return await this.pool.remove(id, remote === true ? { remote: true } : {})
+  }
+
+  /** Read available model/effort options for an isolated standalone workbench chat (D96). */
+  @Remote
+  workbenchChatOptions(chatId: string): ChatOptions {
+    return this.pool.chatOptions(this.workbenchChat(chatId))
+  }
+
+  /** Change the model of an isolated standalone workbench chat (D96). */
+  @Remote
+  async workbenchSetChatModel(chatId: string, model: string): Promise<null> {
+    const id = this.workbenchChat(chatId)
+    return this.settingResult(this.pool.setChatModel(id, model))
+  }
+
+  /** Change the reasoning effort of an isolated standalone workbench chat (D96). */
+  @Remote
+  async workbenchSetChatEffort(chatId: string, effort: string): Promise<null> {
+    const id = this.workbenchChat(chatId)
+    return this.settingResult(this.pool.setChatEffort(id, effort))
+  }
+
+  private runDirectSend(id: string, message: string, permissionResolver: PermissionRequestResolver | undefined): PanelSendResult {
+    try {
+      this.pool.assertSendable(id)
+    } catch (error: unknown) {
+      if (this.pool.chatInfo(id)?.inFlight !== undefined
+        || (error instanceof Error && error.message.includes('already has a prompt in flight'))) {
+        throw new RemoteError('acp-resume/chat-busy', 'chat already has a turn in flight', { chatId: id })
+      }
+      throw new RemoteError('gateway/bad-request', 'chat cannot accept a new message right now', {})
+    }
+    const controller = new AbortController()
+    this.directControllers.add(controller)
+    const pending = this.pool.send(id, message, controller.signal, { permissionResolver })
+    void pending.catch(() => undefined).finally(() => {
+      this.directControllers.delete(controller)
+    })
+    return { direct: true }
+  }
+
+  private async runSteer(id: string, message: string): Promise<{ readonly queued: boolean; readonly messageId?: string }> {
     if (typeof message !== 'string' || message.trim() === '') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: message must be a non-empty string', {})
     }
@@ -778,6 +881,37 @@ export class AcpResumePanelService extends TypertRemoteService {
       throw new RemoteError('gateway/bad-request', 'current DSH sessionId is required; upgrade the ACP Resume plugin and reopen the panel', {})
     }
     return sessionId
+  }
+
+  /**
+   * Require a Gateway-authenticated local owner peer (`this.ctx.invocation.peer.principal.kind === 'owner'`, D96).
+   * Fails closed for non-owner principals and for calls lacking a Gateway invocation.
+   */
+  private requireOwnerPrincipal(): void {
+    const invocation = this.ctx.invocation
+    if (invocation?.peer.principal.kind !== 'owner') {
+      throw new RemoteError('acp-resume/workbench-forbidden', 'acp-resume: workbench action requires an authenticated owner peer', {
+        reason: 'owner-required',
+      })
+    }
+  }
+
+  /**
+   * Authorize a write or settings read in the isolated standalone workbench scope (D96):
+   * requires a Gateway-certified owner peer AND a durable chat that has NO DSH owner and IS direct.
+   * Any session-owned chat (dispatched or right-sidebar direct) and any legacy unowned non-direct
+   * chat is rejected fail-closed.
+   */
+  private workbenchChat(chatId: unknown): string {
+    this.requireOwnerPrincipal()
+    const id = this.knownChat(chatId)
+    if (this.pool.chatOwner(id) !== undefined || !this.pool.isDirect(id)) {
+      throw new RemoteError('acp-resume/workbench-forbidden', `acp-resume: chat ${id} is not a standalone workbench chat`, {
+        chatId: id,
+        reason: 'not-workbench-chat',
+      })
+    }
+    return id
   }
 
   private ownedChat(chatId: unknown, sessionId: unknown): string {

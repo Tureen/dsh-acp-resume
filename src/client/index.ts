@@ -312,12 +312,42 @@ export function apply(ctx: Context): void {
       backendStatus,
       onSaved: path => { if (path === 'workflow' || path === 'roles') void features.refresh() },
     }), 'dsh-acp-resume.bundle-config')
-    // D65-A: full-width cross-session read-only ACP monitor (`sidebar.panellist` + `main`).
+    // D65-A / D96: full-width cross-session ACP workbench (`sidebar.panellist` + `main`):
+    // isolated ownerless direct chats are writable via owner-authenticated `workbench*` RPCs;
+    // every session-owned chat stays strictly read-only.
+    const workbenchSettings: import('./face.ts').ChatSettingsActions = {
+      read: async chatId => await callPanel(scope.connection.rpc, 'workbenchChatOptions', { chatId }) as import('../chat-options.ts').ChatOptions,
+      change: async (chatId, field, value) => {
+        const method = field === 'model' ? 'workbenchSetChatModel' : 'workbenchSetChatEffort'
+        try { await callPanel(scope.connection.rpc, method, { chatId, [field]: value }) }
+        finally {
+          void source.refresh()
+          void details.get(chatId)?.refresh()
+        }
+      },
+    }
     scope.effect(() => registerMainMonitor(scope, {
       source,
       features,
       sourceFor: detailSourceFor,
       followTurn: (chatId, ownerSessionId, startedAt, listener) => live.subscribe(chatId, ownerSessionId, startedAt, listener),
+      backendStatus,
+      workbench: {
+        start: options => source.workbenchStart(options),
+        send: async (chatId, message) => {
+          const res = await source.workbenchSend(chatId, message)
+          void details.get(chatId)?.refresh()
+          return res
+        },
+        steer: async (chatId, message) => {
+          const res = await source.workbenchSteer(chatId, message)
+          void details.get(chatId)?.refresh()
+          return res
+        },
+        close: chatId => source.workbenchClose(chatId),
+        purge: (chatId, remote) => source.workbenchPurge(chatId, remote),
+        settings: workbenchSettings,
+      },
     }), 'dsh-acp-resume.main-monitor')
     // D63: dispatch cards in the conversation; only with the right sidebar, whose detail tab they open.
     scope.inject(['sidebarRight'], (viewScope) => {

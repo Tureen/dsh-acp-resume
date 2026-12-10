@@ -272,6 +272,7 @@ export const zh = {
   monitorPluginSettings: '插件设置 ↗',
   monitorEmpty: '暂无 ACP 会话',
   monitorSelectHint: '选择一个 ACP 会话查看实时详情',
+  monitorDirectGroup: '直聊',
   monitorUnownedGroup: '未归属',
   composerLabel: '直接发送消息',
   composerPlaceholderIdle: '发送消息继续此会话…',
@@ -290,6 +291,7 @@ export const zh = {
   composerErrorJobLimit: '当前主会话后台任务已达上限，请等待完成或停止后再发',
   composerErrorChatBusy: '该会话正在运行中，请使用插话或等待本轮结束',
   composerErrorNoInFlight: '当前没有运行中的轮次，请改用发送消息',
+  composerErrorWorkbenchForbidden: '仅独立工作台直聊可在此发送，有归属的会话请回所属对话操作',
   composerErrorGeneric: '发送失败，请稍后重试或回所属对话发送',
   turnBlockSteerLabel: '用户插话',
   briefExpandFull: '展开全文',
@@ -495,6 +497,7 @@ export const zh = {
   directChatErrorUnavailable: '后端可执行文件不可用，请检查配置与安装状态',
   directChatErrorWorkspaceRequired: '当前会话没有可用工作区目录，无法按角色启动',
   directChatErrorBusy: '该角色正在启动会话，请稍候',
+  directChatErrorForbidden: '当前连接无权在工作台新建对话',
   directChatErrorGeneric: '未能启动 ACP 对话，请稍后重试',
 } satisfies Record<string, string>
 
@@ -766,6 +769,7 @@ export const en: Record<PanelCopyKey, string> = {
   monitorPluginSettings: 'Plugin settings ↗',
   monitorEmpty: 'No ACP chats yet',
   monitorSelectHint: 'Select an ACP chat to view live details',
+  monitorDirectGroup: 'Direct chats',
   monitorUnownedGroup: 'Unowned',
   composerLabel: 'Send message',
   composerPlaceholderIdle: 'Send a message to continue this chat…',
@@ -784,6 +788,7 @@ export const en: Record<PanelCopyKey, string> = {
   composerErrorJobLimit: 'Background job limit reached for this conversation; wait or stop a job before sending',
   composerErrorChatBusy: 'A turn is already in flight; steer it or wait for it to finish',
   composerErrorNoInFlight: 'No turn is in flight; send a new message instead',
+  composerErrorWorkbenchForbidden: 'Only standalone workbench chats can send here; return to the owning conversation for owned chats',
   composerErrorGeneric: 'Could not send message; retry or send from the owning conversation',
   turnBlockSteerLabel: 'User steer',
   briefExpandFull: 'Show all',
@@ -989,6 +994,7 @@ export const en: Record<PanelCopyKey, string> = {
   directChatErrorUnavailable: 'Backend executable is unavailable; check installation and config',
   directChatErrorWorkspaceRequired: 'Current session has no workspace directory to start a role',
   directChatErrorBusy: 'This role is already starting a chat; please wait',
+  directChatErrorForbidden: 'This connection is not authorized to start a standalone workbench chat',
   directChatErrorGeneric: 'Could not start ACP chat; try again later',
 }
 
