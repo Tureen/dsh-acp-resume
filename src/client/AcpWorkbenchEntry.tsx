@@ -104,7 +104,7 @@ export function registerWorkbenchShortcut(deps: {
     return deps.shortcuts.register({
       id: WORKBENCH_SHORTCUT_ID,
       label: deps.label,
-      aliases: ['acp', 'acp workbench', 'ACP 工作台'],
+      aliases: ['bot 群组', 'bot groups', 'Bot 群组', 'bot', 'acp', 'acp workbench', 'ACP 工作台'],
       defaults: {
         'desktop:macos': WORKBENCH_SHORTCUT_BINDING,
         'desktop:windows': WORKBENCH_SHORTCUT_BINDING,

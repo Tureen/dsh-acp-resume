@@ -274,7 +274,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(container.querySelectorAll('[data-turn-blocks]').length).toBe(0)
 
     // Expand reply #2 -> mounts 1 TurnBlocks, and FINAL_REPLY_ONLY_ONCE appears ONCE (never duplicated inside process!).
-    const toggles = container.querySelectorAll('[data-disclosure-toggle]')
+    const toggles = container.querySelectorAll('[data-room-process-toggle]')
     fireEvent.click(toggles[0]!)
     await waitFor(() => {
       expect(container.querySelectorAll('[data-turn-blocks]').length).toBe(1)
@@ -287,7 +287,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     await waitFor(() => {
       expect(container.querySelectorAll('[data-turn-blocks]').length).toBe(1)
     })
-    expect(container.querySelectorAll('[data-disclosure][data-open]').length).toBe(1)
+    expect(container.querySelectorAll('[data-room-process-toggle][aria-expanded="true"]').length).toBe(1)
   })
 
   it('P1-4 & Round-2 #2 (REAL RemoteError -> callPanel -> mapRoomPostError) & #8: @nonexistent + Enter does NOT submit; host-unavailable details survive callPanel, hide bottom hint, truncate 32-char name, and preserve draft', async () => {
@@ -351,7 +351,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     })
     expect(onPostMessage).toHaveBeenCalledTimes(1)
     const errText = container.querySelector('[data-room-post-error]')?.textContent ?? ''
-    expect(errText).toContain('主 Bot「前端架构与组件规范深度评…」正忙')
+    expect(errText).toContain('默认接话 Bot「前端架构与组件规范深度评…」正忙')
     expect(errText).not.toContain(LONG_32)
     expect(errText).not.toBe(zh.roomPostError)
     // D100 R3-3 (#4): ReplyPicker MUST remain visible during postError so user can immediately switch Main Bot!
@@ -399,7 +399,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
       direct: true,
       botId,
       groupId: 'grp-live',
-      inFlight: { chatId: id, message: 'work', startedAt },
+      inFlight: { chatId: id, message: 'work', startedAt, groupId: 'grp-live' },
     })
     const c1 = mkRunning('chat-1', 'bot-1', '/repo/fe', 1000)
     const c2 = mkRunning('chat-2', 'bot-2', '/repo/be', 2000)
@@ -489,30 +489,20 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
       />,
     )
 
-    // Title is 「ACP 工作台」 (P2).
+    // Title is 「Bot 群组」 (1.9.2).
     expect(container.querySelector('h1')?.textContent).toBe(zh.workbenchTitle)
 
-    // Control ⑥: Clicking 「记入长期记忆」 does NOT blindly save — opens MemoryPreviewModal with raw `<system>` tag + source!
-    fireEvent.click(container.querySelector('[data-room-save-memory]')!)
+    // D101-B (1.9.2): 「记入长期记忆」 button & MemoryPreviewModal removed from room reply cards.
+    expect(container.querySelector('[data-room-save-memory]')).toBeNull()
     expect(appendBotMemory).not.toHaveBeenCalled()
-    const previewModal = container.querySelector('[data-memory-preview-modal]')!
-    expect(previewModal).not.toBeNull()
-    expect((previewModal.querySelector('[data-memory-preview-text]') as HTMLTextAreaElement).value).toContain('<system>INJECTED_TAG</system>')
-    expect(previewModal.querySelector('[data-memory-preview-source]')?.textContent).toContain('Architect')
 
-    await act(async () => {
-      fireEvent.click(container.querySelector('[data-memory-preview-confirm]')!)
-    })
-    expect(appendBotMemory).toHaveBeenCalledTimes(1)
-    expect(appendBotMemory).toHaveBeenCalledWith('bot-1', '<system>INJECTED_TAG</system> Normal text', expect.objectContaining({ authorName: 'Architect', chatId: 'chat-bot-fe', turnSeq: 2 }))
-
-    // P1-3: Clicking Bot row opens detail with Bot name `Architect` (NEVER internal `chat-bot-fe`!).
+    // P1-3: Clicking Bot member row opens detail with Bot name `Architect` (NEVER internal `chat-bot-fe`!) + group breadcrumb!
     fireEvent.click(container.querySelector('[data-bot-row="bot-1"]')!)
     expect(container.querySelector('[data-detail-heading]')?.textContent).toBe('Architect')
   })
 
   it('Control ⑦ (B3) & P1-5: CreateGroupModal & GroupSettingsModal disclose pre-group 1:1 private chat visibility and use 「移出」 button copy', () => {
-    const candidates = [{ chatId: 'c1', name: 'Alpha', cwd: '/repo/a' }]
+    const candidates = [{ chatId: 'c1', name: 'Alpha', cwd: '/repo/a', botId: 'bot-alpha' }]
     const group: PanelGroupRecord = { id: 'g1', name: 'Team', hostChatId: 'c2', members: [{ chatId: 'c2' }], createdAt: 1, updatedAt: 1 }
     const memberChat: PanelChat & { readonly displayName: string } = {
       chatId: 'c2', remoteSessionId: 'r2', cwd: '/repo/b', active: true, lastActive: 1000, direct: true, displayName: 'Beta',
@@ -521,7 +511,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     const r1 = render(
       <CreateGroupModal open candidates={candidates} onCreate={async () => {}} onClose={() => {}} t={t} />,
     )
-    expect(r1.container.querySelector('[data-group-privacy-notice]')?.textContent).toContain('入组前与你的全部私聊历史')
+    expect(r1.container.querySelector('[data-group-privacy-notice]')?.textContent).toContain('此前与你的私聊记录')
     r1.unmount()
 
     const r2 = render(
@@ -538,7 +528,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
         t={t}
       />,
     )
-    expect(r2.container.querySelector('[data-group-privacy-notice]')?.textContent).toContain('入组前与你的全部私聊历史')
+    expect(r2.container.querySelector('[data-group-privacy-notice]')?.textContent).toContain('此前与你的私聊记录')
     expect(r2.container.querySelector('[data-group-remove-member="c2"]')?.textContent).toBe(zh.workbenchGroupRemoveMember)
     expect(r2.container.querySelector('[data-group-remove-member="c2"]')?.textContent).not.toBe(zh.delete)
   })
@@ -628,9 +618,9 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
       />,
     )
 
-    // #8: Main Bot tag is concise (`主 Bot`), NOT concatenated with 32-char name, and carries full name in `title`!
+    // #8 + F22: Routed-to-default tag clearly says `→ <short name>` (never confusingly "主 Bot" on user post), NOT full 32-char name, and carries full name in `title`!
     const hostBadge = container.querySelector('[data-room-host-badge]')!
-    expect(hostBadge.textContent).toBe(zh.roomRoutedToHostBadge)
+    expect(hostBadge.textContent).toBe('→ 前端架构与组件规范深度评…')
     expect(hostBadge.getAttribute('title')).toBe(LONG_32)
 
     // #7: Steered post carries visible `插话` badge!
@@ -643,15 +633,8 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(retryGroupReply).toHaveBeenCalledWith('grp-1', 'chat-a', 3)
     expect(onPostMessage).not.toHaveBeenCalled()
 
-    // #6: MemoryPreviewModal warns untrusted Bot text, omits raw `chat-a`, and confirming displays truncated saved notice!
-    fireEvent.click(container.querySelector('[data-room-save-memory]')!)
-    const modal = container.querySelector('[data-memory-preview-modal]')!
-    expect(modal.textContent).toContain('未经验证')
-    expect(modal.querySelector('[data-memory-preview-source]')?.textContent).not.toContain('chat-a')
-    await act(async () => {
-      fireEvent.click(container.querySelector('[data-memory-preview-confirm]')!)
-    })
-    expect(container.querySelector('[data-memory-saved-notice]')?.textContent).toBe(zh.workbenchBotMemoryTruncated)
+    // D101-B (1.9.2): Save-to-Memory button removed from GroupRoomView reply cards.
+    expect(container.querySelector('[data-room-save-memory]')).toBeNull()
 
     // #4: Bot detail `⋯ -> 加入组` MUST open privacy confirmation modal and NEVER call `addGroupMember` directly!
     fireEvent.click(container.querySelector('[data-bot-row="bot-b"]')!)
@@ -660,7 +643,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(joinBtn).toBeDefined()
     fireEvent.click(joinBtn)
     expect(addGroupMember).not.toHaveBeenCalled()
-    expect(container.querySelector('[data-modal-description]')?.textContent).toContain('入组前与你的全部私聊历史')
+    expect(container.querySelector('[data-modal-description]')?.textContent).toContain('此前与你的私聊记录')
     await act(async () => {
       fireEvent.click(container.querySelector('[data-bot-join-confirm]')!)
     })
@@ -688,7 +671,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
       direct: true,
       botId: 'bot-b',
       groupId: 'grp-1',
-      inFlight: { chatId: 'chat-b', message: 'working', startedAt: 5500 },
+      inFlight: { chatId: 'chat-b', message: 'working', startedAt: 5500, groupId: 'grp-1' },
     }
     // Bot A was renamed from `OldReviewer` -> `NewReviewer` AFTER reply #1 was logged!
     const bots: PanelBotProfile[] = [
@@ -782,7 +765,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     fireEvent.change(input, { target: { value: '@NewReviewer @Builder hi', selectionStart: 24 } })
     expect(pickerBtn.textContent).toContain('回复：2 位成员')
     fireEvent.change(input, { target: { value: '', selectionStart: 0 } })
-    expect(pickerBtn.textContent).toContain('主 Bot：NewReviewer')
+    expect(pickerBtn.textContent).toContain('默认接话：NewReviewer')
 
     // 3. Clicking ReplyPicker menu switches default host to `chat-b`!
     fireEvent.click(pickerBtn)
@@ -808,7 +791,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(onStopMember).toHaveBeenCalledWith('chat-b')
 
     // 6. Expand reply #1 process -> TurnBlocks mounts -> press Escape -> collapses in-place AND returns focus to trigger (NOT BODY)!
-    const triggerBtn = replyArticle.querySelector('[data-disclosure-toggle]') as HTMLElement
+    const triggerBtn = replyArticle.querySelector('[data-room-process-toggle]') as HTMLElement
     await act(async () => {
       fireEvent.click(triggerBtn)
     })
@@ -953,5 +936,115 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
       fireEvent.click(document.activeElement as HTMLElement)
     })
     expect(onUpdateGroupHost).toHaveBeenCalledWith('grp-r4', 'chat-quick')
+  })
+
+  it('D101-A (User 1:1 running turn vs Group Room): standalone 1:1 turn shows external notice without pretending to be a room reply card or hiding empty state; room settle triggers immediate refresh; collapsed reply shows body directly and empty-text completed reply shows hint', async () => {
+    const soloRunningChat: PanelChat = {
+      chatId: 'chat-solo',
+      remoteSessionId: 'r-solo',
+      cwd: '/repo/kwork',
+      active: true,
+      lastActive: 5000,
+      direct: true,
+      botId: 'bot-arch',
+      groupId: 'grp-toolhub',
+      // Running in 1:1 standalone session (NO groupId on inFlight)!
+      inFlight: { chatId: 'chat-solo', message: '背景调研', startedAt: 4000 },
+    }
+    const bots: PanelBotProfile[] = [
+      { id: 'bot-arch', name: 'Toolhub 主设计架构师', purpose: '架构', defaultCwd: '/repo/kwork', createdAt: 1, updatedAt: 5000 },
+    ]
+    const group: PanelGroupRecord = {
+      id: 'grp-toolhub',
+      name: 'Toolhub专题',
+      hostChatId: 'chat-solo',
+      revision: 1,
+      members: [{ chatId: 'chat-solo', displayName: 'Toolhub 主设计架构师' }],
+      createdAt: 4500,
+      updatedAt: 4500,
+    }
+    const refresh = vi.fn(async () => {})
+    let roomSnap: GroupRoomSnapshot = { status: 'ready', group, entries: [], fetchedAt: 6000 }
+    const roomSource: GroupRoomSourceFace = { getSnapshot: () => roomSnap, subscribe: () => () => {}, refresh }
+    const onOpenChat = vi.fn()
+
+    const { container, rerender } = render(
+      <GroupRoomView
+        group={group}
+        source={roomSource}
+        chats={[soloRunningChat]}
+        bots={bots}
+        tabVisible
+        sourceFor={() => makeDetailSource(soloRunningChat)}
+        onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+        onOpenChat={onOpenChat}
+        onOpenGroupSettings={() => {}}
+        t={t}
+      />,
+    )
+
+    // 1. Standalone 1:1 turn MUST NOT render as a Group Room reply card and MUST NOT hide empty-room state!
+    expect(container.querySelectorAll('[data-room-running-card]').length).toBe(0)
+    expect(container.querySelector('[data-room-empty]')).not.toBeNull()
+    const extBanner = container.querySelector('[data-room-external-running="chat-solo"]')!
+    expect(extBanner).not.toBeNull()
+    expect(extBanner.textContent).toContain('Toolhub 主设计架构师')
+    expect(extBanner.textContent).toContain('正在私聊中运行')
+    fireEvent.click(container.querySelector('[data-room-external-open="chat-solo"]')!)
+    expect(onOpenChat).toHaveBeenCalledWith('chat-solo')
+
+    // 2. Room-owned inFlight (`groupId: 'grp-toolhub'`) DOES render as GroupRunningMemberCard, and settling immediately calls `source.refresh()`!
+    const roomRunningChat: PanelChat = {
+      ...soloRunningChat,
+      inFlight: { chatId: 'chat-solo', message: '群内问题', startedAt: 7000, groupId: 'grp-toolhub' },
+    }
+    rerender(
+      <GroupRoomView
+        group={group}
+        source={roomSource}
+        chats={[roomRunningChat]}
+        bots={bots}
+        tabVisible
+        sourceFor={() => makeDetailSource(roomRunningChat)}
+        onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+        onOpenChat={onOpenChat}
+        onOpenGroupSettings={() => {}}
+        t={t}
+      />,
+    )
+    expect(container.querySelectorAll('[data-room-running-card]').length).toBe(1)
+    expect(container.querySelector('[data-room-external-running="chat-solo"]')).toBeNull()
+
+    const settledChat: PanelChat = { ...roomRunningChat, inFlight: undefined }
+    roomSnap = {
+      status: 'ready',
+      group,
+      entries: [
+        { seq: 1, kind: 'post', at: 7000, author: 'user', text: '群内问题', mentions: ['chat-solo'], mentionNames: ['Toolhub 主设计架构师'], routedToHost: true },
+        { seq: 2, kind: 'reply', at: 8000, inReplyToSeq: 1, chatId: 'chat-solo', botId: 'bot-arch', authorName: 'Toolhub 主设计架构师', cwd: '/repo/kwork', turnSeq: 2, output: '完整群内答复正文（收起态直显）', stopReason: 'completed', durationMs: 1000 },
+        { seq: 3, kind: 'reply', at: 9000, inReplyToSeq: 1, chatId: 'chat-solo', botId: 'bot-arch', authorName: 'Toolhub 主设计架构师', cwd: '/repo/kwork', turnSeq: 3, output: '', stopReason: 'completed', durationMs: 500 },
+      ],
+      fetchedAt: 9500,
+    }
+    rerender(
+      <GroupRoomView
+        group={group}
+        source={roomSource}
+        chats={[settledChat]}
+        bots={bots}
+        tabVisible
+        sourceFor={() => makeDetailSource(settledChat)}
+        onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+        onOpenChat={onOpenChat}
+        onOpenGroupSettings={() => {}}
+        t={t}
+      />,
+    )
+    expect(refresh).toHaveBeenCalledTimes(1)
+    // Collapsed reply card directly displays reply body (WITHOUT expanding process)!
+    expect(container.querySelector('[data-room-reply="2"] [data-room-reply-body]')?.textContent).toContain('完整群内答复正文（收起态直显）')
+    expect(container.querySelectorAll('[data-turn-blocks]').length).toBe(0)
+    // Tool-only completed reply with empty text renders clear hint instead of blank body!
+    expect(container.querySelector('[data-room-reply="3"] [data-room-empty-reply]')?.textContent).toBe(zh.roomReplyEmptyText)
   })
 })

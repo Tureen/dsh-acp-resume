@@ -248,9 +248,18 @@ export function chatDotState(chat: Pick<PanelChat, 'inFlight' | 'attention' | 'a
  *   shape and colour but its animations are removed, even while the card is on screen.
  *   List, team and workflow dots pass it; the detail page does not.
  */
-export function ChatStateDot({ state, still = false }: { readonly state: ChatDotState; readonly still?: boolean }): ReactNode {
+const DOT_FALLBACK_TITLE: Record<ChatDotState, string> = {
+  ongoing: '运行中',
+  idle: '进程活跃',
+  done: '进程活跃',
+  released: '已休眠（发送时自动唤醒）',
+  error: '上次执行失败',
+  warning: '已取消',
+}
+
+export function ChatStateDot({ state, still = false, title }: { readonly state: ChatDotState; readonly still?: boolean; readonly title?: string }): ReactNode {
   return (
-    <span data-dot={state} style={styles.dot} {...(still ? { 'data-dot-still': '' } : {})}>
+    <span data-dot={state} title={title ?? DOT_FALLBACK_TITLE[state]} style={styles.dot} {...(still ? { 'data-dot-still': '' } : {})}>
       <StateDot state={STATE_DOT[state]} {...(state === 'released' ? { appearance: 'step' as const } : {})} />
     </span>
   )

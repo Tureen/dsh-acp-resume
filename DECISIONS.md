@@ -2223,3 +2223,38 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 - **变异对照全验**：首轮 8 组 + 二轮 5 组 + 三轮 4 组 + 四轮 6 组（① 前端自算成员名忽略服务端 `displayName` → 必红；② `ReplyPicker` 去 `autoFocus` → 必红；③ `@Tpyo ...` 首次 Enter 不提交报错 → 必红；④ 同行闭合围栏当起点 → 必红；⑤ `it's`/`don’t` 误闭合引号 → 必红；⑥ `createBot` 放行含 `/` 名字 → 必红）全部确认未变异绿、变异必红并逐字还原。
 - **真实 Chromium 截图与八维尺子复测（`ego-browser` + 真实 rc.5 `ui-primitives` + `ICON_SYMBOLS` + `ui-theme`）**：F/H 两维全部收绿——键盘 Enter 打开 `ReplyPicker` 菜单（`focusInsideMenu=true`、`aria-checked` 勾选、固定 `主 Bot` Tag）→ `ArrowDown + Enter` 切主 Bot 至 `Backend-Codex`；`@Tpyo please check this` 实时预警 + 首次 Enter 报错并保留草稿；主 Bot 忙报错时 `ReplyPicker` 常驻下方零叠放。
 
+## D101-A 群房间在途轮来源归属与 1:1 轮次隔离（2026-12-10，1.9.1，修订 D100）
+
+**真机故障复盘**：
+- 1.9.0 桌面端实测：用户 `19:04:24` 在 Bot「Toolhub 主设计架构师」的 **1:1 独立会话**中发起首轮调研，1 分钟后（`19:05:26`）创建组「Toolhub专题」并拉入该 Bot；`19:05:30` 进入群房间时看到「已运行 1 分 6 秒」运行卡片，`19:12:08` 调研结束（`turns/*.jsonl` 完整落盘 21,768 字）后群房间内该卡片瞬间消失、整屏退回「房间里还没有消息」（`groups/` 目录从未创建）。
+- **根因**：① `InFlightTurn` 未区分该在途轮是由群房间发起还是由 1:1 独立会话发起，`GroupRoomView` 把任意 `chat.inFlight !== undefined` 都当成群内运行卡片渲染并隐藏空态，令 1:1 私有轮在群流里冒充群回复并在结束后「凭空消失」；② 连带查出 `postToGroupRoom` 若在群里 `@` 插话一个正在跑 1:1 轮的成员，虽发出 steer 却未挂回复落盘回调，结算后群流同样无答复；③ `GroupReplyCard` 收起态本身直接展示 `DetailMarkdown` 正文（设计一致），但纯工具调用无文字输出的 `completed` 轮正文区留白缺少提示。
+
+**决策与改法（零 D6 注册表变更）**：
+1. **在途轮来源投影**：`InFlightTurn`（内存态，不落盘 `registry.json`）增可选 `groupId?: string`，仅由 `postToGroupRoom` / `retryGroupReply` 传给 `pool.send(..., { groupId })`；`chatEqual` 同步比对 `inFlight?.groupId`。
+2. **群流诚实分流**：`GroupRoomView` 仅将 `inFlight.groupId === activeGroup.id` 的成员渲染为群内 `GroupRunningMemberCard`（且结算瞬间立即触发 `source.refresh()`）；其余 `inFlight.groupId !== activeGroup.id` 的成员绝不冒充群回复也不遮挡空态，改为呈现轻提示条「『{name}』正在独立会话中运行，完成后回复保留在其独立会话中」+「打开完整会话 ↗」。
+3. **群内 `@` 插话接管 1:1 在途轮**：当 `postToGroupRoom(groupId, ...)` 对原本无 `groupId`（或属其他来源）的在途 1:1 轮发出 steer 时，将该轮 `inFlight.groupId` 升级为 `groupId` 并在 `LiveChat.steeredGroupReply` 登记单次回写钩子，轮结算写完按轮日志后自动经 `appendGroupReplySafe`（D18 告警容错）写入 `groups/<groupId>.jsonl`。
+4. **纯工具完成轮提示**：`GroupReplyCard` 在 `stopReason === 'completed' && output.trim() === ''` 时呈现次色提示「本轮未输出文字回复，可展开过程查看调用记录」。
+
+**验证与变异**：真实只读拷贝用户 `registry.json` + `turns/*.jsonl` 复现确认 `startedAt < group.createdAt` 与 `entries.length === 0`；新增真池 22k 长回复 + 1:1/群轮隔离 + 群内 steer 1:1 轮回写用例及客户端 UI 用例，三组变异对照（去掉 `roomRunningMembers` 过滤 / 去掉 `inFlight.groupId` 写入 / 去掉 `steeredGroupReply` 捕获）全部必红并还原。
+
+
+
+## D101 群组共享域（工作事项 + 每成员独立黑板 + 只读右侧面板）与多组专属会话（2026-12-10）
+
+依据：1.9.0 群房间只有发言流，缺少成员沉淀结论与协作主线的共享视图；用户明确拍板：① 共享域分为**一份群组工作事项**（全体 Bot 可读可写、自由看板）和**一组多块黑板**（每成员一块，仅板主可写、全员可读，不设公共黑板与组级约定）；② 面板宽屏默认展开且**对人纯只读**（全由 AI 维护，人只在房间发帖指挥，仅保留二次确认的「清空此黑板 / 彻底清除」安全逃生口）；③ 工作事项四态（`todo / doing / blocked / done`）必须有明确扭转前置、乐观锁、软删追溯与协作融入；④ 同一 Bot 可同时加入多个组且不撞单飞。
+
+设计要点：
+1. **存储与零注册表改动（D6）**：工作事项落 `groups/<id>/tasks.json`（原子写，活跃上限 100、软删保留 50）；黑板落 `groups/<id>/boards/<chatId>.md` + `meta.json`（按组隔离，每板 ≤ 6 KiB UTF-8 硬拒不截断，整板覆写）；`registry.json` 零结构变更，`PooledChatInfo` 内存投影 `groupId` / `groupName`。
+2. **8 个新增组专属 MCP 工具与严格护栏**：在 `MainContextBridge` 的 `group` 令牌下新增 `list_tasks` / `create_task` / `update_task` / `delete_task` / `list_boards` / `read_board` / `write_own_board` / `write_own_memory`（`companion` 令牌全部 `-32601` 不可见）。`write_own_board` 与 `write_own_memory` 严格白名单仅接受 `{ content }`，拒绝任何目标参数，服务端强制按令牌 `grant.chatId` / `botId` 归属；单轮写限流 2 次黑板 / 2 次记忆 / 8 次任务（超限返回 MCP `isError: true`）；任何共享域写入**绝不唤醒**其他 Bot。
+3. **两层注入与防伪造围栏**：受信任协议层（`initialize.instructions` 与 `list_group_peers.description`）仅写入 8 条黑板书写规则、3 条沉淀引导与 1 行纯整数脉冲（`N blocked, M doing (K assigned to you), P todo`），**零不可信正文**；读写工具返回与唤醒增量 `deltaResource`（附调用者 `doing` 与全组 `blocked`）全部走随机 16 字节 hex nonce 围栏 JSON。
+4. **多组专属会话（D101-F）**：`pool.addGroupBot(groupId, botId)` 为每组复用零轮无组直聊或新建独立 `chatId`，保证同一 Bot 在多组并行 `@` 不撞 D6 单飞；`BotMemoryStore.versionOf` + `lastMemoryVersionByChat` 保证任一组 `write_own_memory` 更新后，同 Bot 在其他组下轮自动以不可信 `resource` 块收到最新 `MEMORY.md`。
+5. **只读右侧面板与最小壳层集成**：`SharedDomainPanel.tsx` 挂载于 `GroupRoomView.tsx` 外壳两列布局（右主区 ≥ 820px 默认展开 296px，窄屏切顶栏「对话 | 共享域」），`blocked` 事项客户端与服务端双排序置顶，折叠态（已完成/已删除/收起黑板）卸载子节点（D62/D77），零 `<input>`/`<textarea>`；回复卡下方渲染轻量 `RoomActivityChips`（`task-blocked` 琥珀色高亮）。
+
+**安全修订（2026-12-10，1.9.2-B 审核阻断 ① ③ 及后端非阻断项）**：
+- **`MEMORY.md` 三区，Bot 只写自己那区（修订第 2、4 点）**：文件按标记分为用户区（首个标记之上，人写的规则；`write_own_memory` 不可写）、Bot 区（`<!-- dsh-bot-self -->` 之后）和 D100 B2 的摘录区（`<!-- dsh-bot-excerpts -->` 之后）。`writeStrict` 读回原文件，用户区与摘录区逐字保留，只替换 Bot 区；Bot 文本里的 `<!-- dsh-…` 标记会被改写，不能伪造区界。8 KiB 上限按整个文件算，Bot 区放不下就以 `-32602` 拒写并告知可用字节数，绝不截断或挤占用户区；人「记入长期记忆」同样不动 Bot 区。注入时用户区仍在 `user_configured_profile.user_notes`，Bot 区单独成 `dsh://bot/<id>/self-memory` 资源块（随机 nonce 围栏，注明是 Bot 自写、数据非指令、不是用户配置），绝不进 `user_notes`。`workbenchReadBotMemory` 另返回 `sections`（三区拆分），供设置页分区只读展示。起因：真机审核中 Bot 一次 `write_own_memory` 抹掉了用户手写规则，且下轮其文字以 `user_notes` 身份注入所有组。
+- **乐观锁必带（修订第 2 点与 D101-C「所有写操作受乐观锁保护」的落地方式）**：`update_task` / `delete_task` 的 `expectedVersion` 在工具 schema 中改为 `required`；缺失时返回 `-32602`，消息给出当前版本号（`pass expectedVersion=N`），任务不变；`list_tasks` 与写入结果都带每个任务的 `version`。起因：真机 kiro 与 agy 同改一个事项都没传可选版本号，后写覆盖先写，指派人与备注互相矛盾。代价：拿到报错的 Bot 可以不读就按给出的版本号重试，锁只能挡住「读后被别人改过」的情况。
+- **多组记忆重启后同步（修订第 4 点）**：`lastMemoryVersionByChat` 仍只在内存；宿主重启后某会话首轮没有记录时，比较 `MEMORY.md` 版本（写入时刻 / 文件 mtime）与该会话上一次发出提示的时刻（轮日志 `startedAt`，缺失时用注册表 `lastActive`），晚于则重新注入。
+- **一 Bot 一组一会话**：`addGroupBot` 遇到该 Bot 已在本组时直接报错（原为返回已有成员）；`addGroupMember` 与 `createGroup` 也拒绝同一 Bot 的第二个会话进同一组。有任何轮次的会话仍不会被 `addGroupBot` 复用。
+- **「彻底清除」连带清理房间变更提示**：`purgeGroupTask` 之后重写 `groups/<id>.jsonl`，把引用该事项的活动 `summary` 换成 `T-N（已清除）` 并标 `redacted: true`；仍在进行的轮次里攒着的活动同步替换。Bot 回复正文里引用的原文不改写。
+
+后果：保持 D6/D11/D44/D96 全部红线；`src/run.ts` 零改动；与并行 1.9.2-A 分支零文件冲突（`GroupRoomView.tsx` 仅改外层容器）。

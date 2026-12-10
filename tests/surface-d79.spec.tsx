@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 /**
  * D79 surface & semantic-token alignment tests:
- * - `ChatDetail` / `MainMonitor` / `ChatsPanel` use `--dsw-alias-bg-base` (never `--dsw-alias-bg-layer-1` or literal hex/rgb),
+ * - `ChatDetail` / `MainMonitor` root / `ChatsPanel` use `--dsw-alias-bg-base` (never `--dsw-alias-bg-layer-1` or literal hex/rgb);
+ *   the `MainMonitor` rail uses DSH's sidebar fill `--dsw-specific-sidebar-fill` with a `bg-base` fallback (DESIGN-SYSTEM §四, 1.9.2),
  *   matching DSH main chat & dockkit right sidebar in both light and dark themes (`bg-base` < `card-fill` in dark).
  * - `FocalTurnCard` and `RunningWorkspace` drop the full-height `PanelCard` / `--dsw-alias-card-fill` grey shell and flow
  *   directly on `bg-base`, keeping only a thin left status rail when running/error/warn.
@@ -116,14 +117,14 @@ function makeDetailSource(snapshot: DetailSnapshot): DetailSource {
 afterEach(() => { cleanup() })
 
 describe('D79 surface alignment (bg-base, de-boxed detail flow, semantic tokens)', () => {
-  it('renders ChatDetail root/header on bg-base and de-boxes FocalTurnCard, EarlierHistory, TurnRow, and EventRow', () => {
+  it('renders ChatDetail root/header on bg-base and de-boxes continuous turn rows and EventRow', () => {
     const entries: (TurnItem | EventItem)[] = [
       { kind: 'turn', seq: 1, startedAt: NOW - 30_000, at: NOW - 25_000, message: 'Q1', output: 'A1', messageMore: false, outputMore: false, stopReason: 'completed', freshSession: false },
       { kind: 'event', seq: 2, event: 'session-lost', at: NOW - 20_000 },
       { kind: 'turn', seq: 3, startedAt: NOW - 10_000, at: NOW - 5_000, message: 'Q3', output: 'A3', messageMore: false, outputMore: false, stopReason: 'completed', freshSession: false },
     ]
     const source = makeDetailSource({ status: 'ready', chat: makeChat(), entries, total: 3, fetchedAt: NOW })
-    const { container, getByRole } = render(<ChatDetailBody chatId="chat-d79" source={source} tabVisible t={t} />)
+    const { container } = render(<ChatDetailBody chatId="chat-d79" source={source} tabVisible t={t} />)
 
     const root = container.querySelector('section[data-chat-id="chat-d79"]') as HTMLElement
     const header = root.querySelector('header') as HTMLElement
@@ -132,26 +133,16 @@ describe('D79 surface alignment (bg-base, de-boxed detail flow, semantic tokens)
     expect(header.style.position).not.toBe('sticky')
     expect(root.style.background).not.toMatch(LITERAL_COLOR)
 
-    // Focal turn #3 flows directly on bg-base without a grey PanelCard shell or 3px left rail (D79 / D84).
-    const focal = container.querySelector('[data-focal-turn][data-seq="3"]') as HTMLElement
-    expect(focal.querySelector('[data-panel-card]')).toBeNull()
-    expect(focal.querySelector('[data-rail]')).toBeNull()
-    const focalBody = focal.querySelector('[data-focal-body]') as HTMLElement
-    expect(focalBody.style.background).toBe('transparent')
-    expect(focalBody.style.background).not.toContain('card-fill')
-    expect(focalBody.style.borderLeft).toBe('')
-
-    // EarlierHistory uses a 0.5px bottom hairline; expanded rows use hairline dividers without PanelCard or 3px rail.
-    const earlier = container.querySelector('[data-earlier]') as HTMLElement
-    expect(earlier.style.borderBottom).toBe('0.5px solid var(--dsw-alias-border-l2)')
-    fireEvent.click(getByRole('button', { name: /更早的 2 条记录/ }))
-    expect(earlier.querySelector('[data-panel-card]')).toBeNull()
-    expect(earlier.querySelector('[data-rail]')).toBeNull()
-    const row1Body = container.querySelector('li[data-seq="1"] [data-history-row]') as HTMLElement
-    expect(row1Body.style.background).toBe('transparent')
-    expect(row1Body.style.borderBottom).toBe('0.5px solid var(--dsw-alias-border-l1)')
-    expect(row1Body.style.borderLeft).toBe('')
-    const eventRow = container.querySelector('li[data-event="session-lost"] [data-event-row]') as HTMLElement
+    // Continuous flow renders all turns chronologically directly on bg-base without PanelCard or 3px rail (D79 / D84 / D101-D).
+    expect(container.querySelector('[data-earlier]')).toBeNull()
+    const turn3 = container.querySelector('[data-turn-row="3"]') as HTMLElement
+    expect(turn3).not.toBeNull()
+    expect(turn3.querySelector('[data-panel-card]')).toBeNull()
+    expect(turn3.querySelector('[data-rail]')).toBeNull()
+    const turn1 = container.querySelector('[data-turn-row="1"]') as HTMLElement
+    expect(turn1).not.toBeNull()
+    expect(turn1.querySelector('[data-panel-card]')).toBeNull()
+    const eventRow = container.querySelector('[data-event="session-lost"] [data-event-row]') as HTMLElement
     expect(eventRow.style.background).toBe('transparent')
     expect(eventRow.style.borderLeft).toBe('')
     expect(eventRow.querySelector('[data-dot="warning"]')).not.toBeNull()
@@ -212,9 +203,11 @@ describe('D79 surface alignment (bg-base, de-boxed detail flow, semantic tokens)
     const monitorRoot = monitor.container.querySelector('[data-acp-main-monitor]') as HTMLElement
     const monitorRail = monitor.container.querySelector('[data-monitor-list]') as HTMLElement
     expect(monitorRoot.style.background).toBe('var(--dsw-alias-bg-base)')
-    expect(monitorRail.style.background).toBe('var(--dsw-alias-bg-base)')
+    // DESIGN-SYSTEM §四 (1.9.2): the workbench rail is a sidebar and takes DSH's own sidebar fill, falling back to
+    // bg-base where the token is undefined. Root and detail stay on bg-base (D79 intent unchanged).
+    expect(monitorRail.style.background).toBe('var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-base))')
     expect(monitorRail.style.borderRight).toBe('0.5px solid var(--dsw-alias-border-l2)')
-    expect(monitor.container.querySelector('[data-focal-turn] [data-panel-card]')).toBeNull()
+    expect(monitor.container.querySelector('[data-turn-row="1"] [data-panel-card]')).toBeNull()
     cleanup()
 
     const panel = render(

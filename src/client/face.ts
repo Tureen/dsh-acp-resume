@@ -37,7 +37,7 @@ export interface PanelChat {
   /** The DSH session that opened this chat (D20); absent for chats started before attribution. */
   readonly ownerSessionId?: string
   /** The prompt currently running, supplied from pool memory only. */
-  readonly inFlight?: { readonly chatId: string; readonly message: string; readonly startedAt: number }
+  readonly inFlight?: { readonly chatId: string; readonly message: string; readonly startedAt: number; readonly groupId?: string }
   /** Chat backend identity (`default` or a configured name); absent with an older host. */
   readonly backend?: string
   /** What the newest log entry asks the user to notice (`error` / `warning`); absent when nothing does or with an older host. */
@@ -68,6 +68,8 @@ export interface PanelChat {
   readonly botId?: string
   /** Workbench Group id this ownerless direct chat currently belongs to (D100); memory-only. */
   readonly groupId?: string
+  /** Workbench Group display name this ownerless direct chat currently belongs to (D101-F); memory-only. */
+  readonly groupName?: string
   /** Workbench Group member cannot mount on-demand peer history reading on this backend (D100); memory-only. */
   readonly groupContextUnavailable?: true
 }
@@ -124,6 +126,14 @@ export interface PanelGroupUserPost {
   readonly steered?: true
 }
 
+/** One shared-domain write activity performed during a Bot's group turn (D101-B / D101-C). */
+export interface PanelGroupTurnActivity {
+  readonly kind: 'task-created' | 'task-updated' | 'task-blocked' | 'task-done' | 'task-deleted' | 'board-updated' | 'memory-updated'
+  readonly taskId?: string
+  readonly summary: string
+  readonly at: number
+}
+
 /** Pointer-only Bot reply in a Group Room (`groups/<id>.jsonl`, D100). */
 export interface PanelGroupReplyPost {
   readonly seq: number
@@ -139,6 +149,58 @@ export interface PanelGroupReplyPost {
   readonly stopReason: string
   readonly durationMs?: number
   readonly error?: string
+  readonly activities?: readonly PanelGroupTurnActivity[]
+}
+
+/** One shared work item in a Group's Shared Domain panel (D101-B / D101-C). */
+export interface PanelGroupTask {
+  readonly id: string
+  readonly title: string
+  readonly status: 'todo' | 'doing' | 'blocked' | 'done'
+  readonly assigneeChatId?: string
+  readonly assigneeName?: string
+  readonly notes?: string
+  readonly blockedReason?: string
+  readonly blockedOn?: string
+  readonly outcome?: string
+  readonly createdBy: { readonly kind: 'bot' | 'user'; readonly chatId?: string; readonly name: string }
+  readonly updatedBy: { readonly kind: 'bot' | 'user'; readonly chatId?: string; readonly name: string }
+  readonly sourcePostSeq?: number
+  readonly version: number
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly startedAt?: number
+  readonly completedAt?: number
+  readonly deletedAt?: number
+  readonly deletedBy?: { readonly kind: 'bot' | 'user'; readonly chatId?: string; readonly name: string }
+  readonly deleteReason?: string
+}
+
+/** One member's read-only board entry in a Group's Shared Domain panel (D101-B / D101-C). */
+export interface PanelGroupBoard {
+  readonly chatId: string
+  readonly authorName: string
+  readonly botId?: string
+  readonly content: string
+  readonly bytes: number
+  readonly updatedAt?: number
+  readonly sourcePostSeq?: number
+}
+
+/** Snapshot of one Group's shared domain (tasks + deleted tasks + per-member boards, D101-B / D101-C). */
+export interface GroupDomainSnapshot {
+  readonly status: 'loading' | 'ready' | 'error' | 'gone'
+  readonly tasksRevision: number
+  readonly tasks: readonly PanelGroupTask[]
+  readonly deletedTasks: readonly PanelGroupTask[]
+  readonly boards: readonly PanelGroupBoard[]
+  readonly error?: string
+  readonly fetchedAt?: number
+}
+
+/** Observable source for one Group's Shared Domain (D101-B / D101-C). */
+export interface GroupDomainSourceFace extends Observable<GroupDomainSnapshot> {
+  refresh(): Promise<void>
 }
 
 /** One entry in a Group Room stream (D100). */
@@ -167,9 +229,15 @@ export interface WorkbenchStateSourceFace extends Observable<WorkbenchStateSnaps
   refresh(): Promise<void>
 }
 
-/** Observable source for one Group Room (D100). */
+/** Observable source for one Group Room (D100 / D101-B). */
 export interface GroupRoomSourceFace extends Observable<GroupRoomSnapshot> {
   refresh(): Promise<void>
+  /** Optional paired Shared Domain observable (tasks + per-member boards, D101-B / D101-C). */
+  readonly domain?: GroupDomainSourceFace
+  /** Human safety escape hatch: clear one member's board from disk (D101-C). */
+  readonly clearBoard?: (chatId: string) => Promise<void>
+  /** Human safety escape hatch: physically purge a task from disk (D101-C). */
+  readonly purgeTask?: (taskId: string) => Promise<void>
 }
 
 /** One backend's quota as the host reports it (D28; structural twin of the host `BackendUsage`). */

@@ -1,0 +1,470 @@
+/**
+ * D101-G Markdown link & context menu bridge (`AcpMarkdownLinks`) plus read-only
+ * workbench file preview modal (`WorkbenchFilePreviewModal`).
+ *
+ * Security & host boundaries:
+ * - Left-clicking a file link is strictly READ-ONLY (preview in workbench or DSH sidebar
+ *   preview); "Open with default app" is ONLY exposed in the right-click context menu.
+ * - External links allow ONLY `http:` / `https:` schemes and open with `noopener,noreferrer`.
+ * - Resolves official `MarkdownDelegateProvider` lazily from `@deepseek-ai/dsh-client-ui-primitives`
+ *   so unit-test mocks that omit it degrade gracefully (Lesson 14).
+ *
+ * @module dsh-acp-resume/client/markdown-links
+ */
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type CSSProperties,
+  type MouseEvent,
+  type ReactNode,
+} from 'react'
+import * as UiPrimitives from '@deepseek-ai/dsh-client-ui-primitives'
+import type { PanelTranslate } from './locales.ts'
+import {
+  Button,
+  CARD_BORDER,
+  CodeBlock,
+  FONT_SIZE_MICRO,
+  FONT_SIZE_SECONDARY,
+  FONT_SIZE_SMALL,
+  FileTypeIcon,
+  MarkdownText,
+  MenuSurface,
+  MenuItemButton,
+  Modal,
+  PathLabel,
+  Tag,
+  languageForPath,
+  useClipboardCopy,
+  useMarkdownLabels,
+} from './panel-chrome.tsx'
+
+export interface WorkbenchReadFileResult {
+  readonly path: string
+  readonly relativePath: string
+  readonly content: string
+  readonly bytes: number
+  readonly truncated: boolean
+}
+
+export type WorkbenchFilePreviewData = WorkbenchReadFileResult
+
+export interface WorkbenchFilePreviewRequest {
+  readonly chatId: string
+  readonly path: string
+  readonly line?: number
+}
+
+export type OpenWorkspacePathFn = (args: { readonly path: string; readonly action: 'reveal' | 'open' }) => Promise<unknown> | unknown
+
+/** Normalize a relative or absolute path against an ACP chat's own `cwd` (browser-safe, zero `node:path`). */
+export function resolveChatFilePath(cwd: string, rawPath: string): { readonly absPath: string; readonly line?: number } {
+  let clean = rawPath.trim()
+  let line: number | undefined
+  const hashLine = /#L(\d+)(?:-L?\d+)?$/i.exec(clean)
+  if (hashLine !== null) {
+    line = Number(hashLine[1])
+    clean = clean.slice(0, hashLine.index)
+  } else {
+    const colonLine = /:(\d+)(?::\d+)?$/.exec(clean)
+    if (colonLine !== null) {
+      line = Number(colonLine[1])
+      clean = clean.slice(0, colonLine.index)
+    }
+  }
+  try {
+    clean = decodeURIComponent(clean)
+  } catch { /* keep raw */ }
+
+  const isWinAbs = /^[a-zA-Z]:[\\/]/.test(clean)
+  const isPosixAbs = clean.startsWith('/')
+  const joined = isPosixAbs || isWinAbs
+    ? clean
+    : `${cwd.replace(/[/\\]+$/, '')}/${clean}`
+
+  const normalized = normalizePosixPath(joined)
+  return { absPath: normalized, ...(line !== undefined && Number.isFinite(line) && line > 0 ? { line } : {}) }
+}
+
+function normalizePosixPath(input: string): string {
+  const posix = input.replaceAll('\\', '/')
+  const leadingSlash = posix.startsWith('/')
+  const parts: string[] = []
+  for (const seg of posix.split('/')) {
+    if (seg === '' || seg === '.') continue
+    if (seg === '..') {
+      if (parts.length > 0 && parts[parts.length - 1] !== '..') parts.pop()
+      else if (!leadingSlash) parts.push('..')
+    } else {
+      parts.push(seg)
+    }
+  }
+  return `${leadingSlash ? '/' : ''}${parts.join('/')}`
+}
+
+function isSafeHttpUrl(href: string): boolean {
+  try {
+    const parsed = new URL(href)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+interface FloatingContextMenuState {
+  readonly x: number
+  readonly y: number
+  readonly kind: 'file' | 'url'
+  readonly path?: string
+  readonly line?: number
+  readonly url?: string
+}
+
+export interface AcpMarkdownLinksProps {
+  /** Working directory of the ACP chat whose output is rendered inside `children`. */
+  readonly cwd: string
+  /** Chat id owning this Markdown block (used for workbench `workbenchReadFile`). */
+  readonly chatId?: string
+  /** Workbench mode: left-click opens read-only file preview modal. */
+  readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
+  /** Workbench mode: optional DSH `remote.session.openWorkspacePath` for Finder reveal / default app. */
+  readonly onOpenWorkspacePath?: OpenWorkspacePathFn
+  /** Right-sidebar mode: open file preview resource in the owning session's right sidebar. */
+  readonly onOpenSidebarFile?: (absPath: string, line?: number) => void
+  /** Right-sidebar mode: DSH native `useContextMenu().getTriggerProps` adapter. */
+  readonly sidebarContextMenu?: (target: { readonly kind: 'file'; readonly path: string; readonly line?: number } | { readonly kind: 'url'; readonly url: string }) => Record<string, unknown>
+  readonly t: PanelTranslate
+  readonly children: ReactNode
+}
+
+type OfficialDelegateProvider = (props: {
+  readonly openFile?: (path: string, options?: { readonly line?: number }) => void
+  readonly openExternalLink?: (href: string) => void
+  readonly getTriggerProps?: (target: unknown) => Record<string, unknown>
+  readonly children: ReactNode
+}) => ReactNode
+
+const menuOverlayStyle: CSSProperties = {
+  position: 'fixed',
+  zIndex: 9999,
+  minWidth: 168,
+}
+
+/**
+ * Wraps `MarkdownText` subtrees with DSH `MarkdownDelegateProvider` so local file links
+ * (including rewritten `file://` links) and HTTP links become clickable with native/workbench
+ * context menus (D101-G).
+ */
+export function AcpMarkdownLinks({
+  cwd,
+  chatId,
+  onPreviewFile,
+  onOpenWorkspacePath,
+  onOpenSidebarFile,
+  sidebarContextMenu,
+  t,
+  children,
+}: AcpMarkdownLinksProps): ReactNode {
+  const [ctxMenu, setCtxMenu] = useState<FloatingContextMenuState | undefined>(undefined)
+
+  useEffect(() => {
+    if (ctxMenu === undefined) return
+    const close = () => { setCtxMenu(undefined) }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setCtxMenu(undefined) }
+    window.addEventListener('pointerdown', close)
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('scroll', close, true)
+    return () => {
+      window.removeEventListener('pointerdown', close)
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('scroll', close, true)
+    }
+  }, [ctxMenu])
+
+  const openFile = useCallback((rawPath: string, options?: { readonly line?: number }) => {
+    const resolved = resolveChatFilePath(cwd, rawPath)
+    const line = options?.line ?? resolved.line
+    if (onOpenSidebarFile !== undefined) {
+      onOpenSidebarFile(resolved.absPath, line)
+      return
+    }
+    if (onPreviewFile !== undefined && chatId !== undefined) {
+      onPreviewFile({ chatId, path: resolved.absPath, ...(line === undefined ? {} : { line }) })
+    }
+  }, [chatId, cwd, onOpenSidebarFile, onPreviewFile])
+
+  const openExternalLink = useCallback((href: string) => {
+    if (!isSafeHttpUrl(href)) return
+    window.open(href, '_blank', 'noopener,noreferrer')
+  }, [])
+
+  const getTriggerProps = useCallback((rawTarget: unknown): Record<string, unknown> => {
+    if (rawTarget === null || typeof rawTarget !== 'object') return {}
+    const kind = Reflect.get(rawTarget, 'kind')
+    if (kind === 'file') {
+      const pathVal = Reflect.get(rawTarget, 'path')
+      if (typeof pathVal !== 'string' || pathVal.trim() === '') return {}
+      const lineVal = Reflect.get(rawTarget, 'line')
+      const resolved = resolveChatFilePath(cwd, pathVal)
+      const line = typeof lineVal === 'number' ? lineVal : resolved.line
+      if (sidebarContextMenu !== undefined) {
+        return sidebarContextMenu({ kind: 'file', path: resolved.absPath, ...(line === undefined ? {} : { line }) })
+      }
+      return {
+        onContextMenu: (e: MouseEvent) => {
+          e.preventDefault()
+          e.stopPropagation()
+          setCtxMenu({ x: e.clientX, y: e.clientY, kind: 'file', path: resolved.absPath, ...(line === undefined ? {} : { line }) })
+        },
+      }
+    }
+    if (kind === 'url') {
+      const urlVal = Reflect.get(rawTarget, 'url')
+      if (typeof urlVal !== 'string' || !isSafeHttpUrl(urlVal)) return {}
+      if (sidebarContextMenu !== undefined) {
+        return sidebarContextMenu({ kind: 'url', url: urlVal })
+      }
+      return {
+        onContextMenu: (e: MouseEvent) => {
+          e.preventDefault()
+          e.stopPropagation()
+          setCtxMenu({ x: e.clientX, y: e.clientY, kind: 'url', url: urlVal })
+        },
+      }
+    }
+    return {}
+  }, [cwd, sidebarContextMenu])
+
+  const copyText = useCallback((value: string) => {
+    void navigator.clipboard?.writeText(value).catch(() => undefined)
+  }, [])
+
+  let OfficialProvider: OfficialDelegateProvider | undefined
+  try {
+    const candidate = (UiPrimitives as { readonly MarkdownDelegateProvider?: OfficialDelegateProvider }).MarkdownDelegateProvider
+    if (typeof candidate === 'function') OfficialProvider = candidate
+  } catch {
+    OfficialProvider = undefined
+  }
+  const body = OfficialProvider !== undefined ? (
+    <OfficialProvider
+      openFile={onOpenSidebarFile !== undefined || (onPreviewFile !== undefined && chatId !== undefined) ? openFile : undefined}
+      openExternalLink={openExternalLink}
+      getTriggerProps={getTriggerProps}
+    >
+      {children}
+    </OfficialProvider>
+  ) : children
+
+  return (
+    <>
+      {body}
+      {ctxMenu !== undefined ? (
+        <div
+          style={{ ...menuOverlayStyle, left: Math.min(ctxMenu.x, window.innerWidth - 188), top: Math.min(ctxMenu.y, window.innerHeight - 160) }}
+          data-acp-link-context-menu={ctxMenu.kind}
+          onPointerDown={e => { e.stopPropagation() }}
+        >
+          <MenuSurface compact>
+            {ctxMenu.kind === 'file' && ctxMenu.path !== undefined ? (
+              <>
+                {onPreviewFile !== undefined && chatId !== undefined ? (
+                  <MenuItemButton onSelect={() => {
+                    const p = ctxMenu.path!
+                    const l = ctxMenu.line
+                    setCtxMenu(undefined)
+                    onPreviewFile({ chatId, path: p, ...(l === undefined ? {} : { line: l }) })
+                  }}>
+                    {t('linkMenuPreview')}
+                  </MenuItemButton>
+                ) : null}
+                {onOpenWorkspacePath !== undefined ? (
+                  <>
+                    <MenuItemButton onSelect={() => {
+                      const p = ctxMenu.path!
+                      setCtxMenu(undefined)
+                      void onOpenWorkspacePath({ path: p, action: 'reveal' })
+                    }}>
+                      {t('linkMenuReveal')}
+                    </MenuItemButton>
+                    <MenuItemButton onSelect={() => {
+                      const p = ctxMenu.path!
+                      setCtxMenu(undefined)
+                      void onOpenWorkspacePath({ path: p, action: 'open' })
+                    }}>
+                      {t('linkMenuOpenDefault')}
+                    </MenuItemButton>
+                  </>
+                ) : null}
+                <MenuItemButton onSelect={() => {
+                  const p = ctxMenu.path!
+                  setCtxMenu(undefined)
+                  copyText(p)
+                }}>
+                  {t('linkMenuCopyPath')}
+                </MenuItemButton>
+              </>
+            ) : ctxMenu.kind === 'url' && ctxMenu.url !== undefined ? (
+              <>
+                <MenuItemButton onSelect={() => {
+                  const u = ctxMenu.url!
+                  setCtxMenu(undefined)
+                  openExternalLink(u)
+                }}>
+                  {t('linkMenuOpenBrowser')}
+                </MenuItemButton>
+                <MenuItemButton onSelect={() => {
+                  const u = ctxMenu.url!
+                  setCtxMenu(undefined)
+                  copyText(u)
+                }}>
+                  {t('linkMenuCopyUrl')}
+                </MenuItemButton>
+              </>
+            ) : null}
+          </MenuSurface>
+        </div>
+      ) : null}
+    </>
+  )
+}
+
+const previewStyles = {
+  headerMeta: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingBottom: 8,
+    marginBottom: 8,
+    borderBottom: CARD_BORDER,
+    minWidth: 0,
+  },
+  pathWrap: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+    flex: 1,
+    fontSize: FONT_SIZE_SMALL,
+    color: 'var(--dsw-alias-label-secondary)',
+  },
+  actions: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    flex: 'none',
+  },
+  body: {
+    maxHeight: '62vh',
+    overflowY: 'auto',
+    minWidth: 0,
+  },
+  statusText: {
+    margin: 0,
+    fontSize: FONT_SIZE_SECONDARY,
+    color: 'var(--dsw-alias-label-secondary)',
+  },
+  errorText: {
+    margin: 0,
+    fontSize: FONT_SIZE_SECONDARY,
+    color: 'var(--dsw-alias-state-error-primary)',
+  },
+  truncNotice: {
+    margin: '0 0 8px',
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+} satisfies Record<string, CSSProperties>
+
+/** Read-only inline file preview Modal for workbench links (D101-G). */
+export function WorkbenchFilePreviewModal({
+  request,
+  readFile,
+  onOpenWorkspacePath,
+  onClose,
+  t,
+}: {
+  readonly request: WorkbenchFilePreviewRequest | undefined
+  readonly readFile?: (chatId: string, path: string) => Promise<WorkbenchReadFileResult>
+  readonly onOpenWorkspacePath?: OpenWorkspacePathFn
+  readonly onClose: () => void
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [state, setState] = useState<
+    | { readonly status: 'idle' }
+    | { readonly status: 'loading' }
+    | { readonly status: 'ready'; readonly file: WorkbenchReadFileResult }
+    | { readonly status: 'error' }
+  >({ status: 'idle' })
+
+  const copyPath = useClipboardCopy(request?.path ?? '')
+  const mdLabels = useMarkdownLabels(t)
+
+  useEffect(() => {
+    if (request === undefined || readFile === undefined) {
+      setState({ status: 'idle' })
+      return
+    }
+    let alive = true
+    setState({ status: 'loading' })
+    readFile(request.chatId, request.path).then(
+      file => { if (alive) setState({ status: 'ready', file }) },
+      () => { if (alive) setState({ status: 'error' }) },
+    )
+    return () => { alive = false }
+  }, [readFile, request])
+
+  const filePath = state.status === 'ready' ? state.file.path : (request?.path ?? '')
+  const fileName = useMemo(() => filePath.split(/[/\\]/).pop() || t('linkPreviewTitle'), [filePath, t])
+  const isMarkdown = /\.(md|mdx|markdown)$/i.test(filePath)
+  const lang = useMemo(() => languageForPath(filePath), [filePath])
+
+  return (
+    <Modal
+      open={request !== undefined}
+      onClose={onClose}
+      title={fileName}
+      closeLabel={t('dismiss')}
+      className="acp-file-preview-modal"
+      data-workbench-file-preview=""
+    >
+      <div style={previewStyles.headerMeta}>
+        <span style={previewStyles.pathWrap} title={filePath}>
+          <FileTypeIcon path={filePath} size={14} />
+          <PathLabel path={state.status === 'ready' ? state.file.relativePath : filePath} />
+          {request?.line !== undefined ? <Tag tone="neutral">{t('linkPreviewLine', { line: request.line })}</Tag> : null}
+        </span>
+        <span style={previewStyles.actions}>
+          <Button size="sm" variant="ghost" onClick={copyPath.onCopy}>
+            {t(copyPath.copied ? 'linkPreviewCopied' : 'linkPreviewCopyPath')}
+          </Button>
+          {onOpenWorkspacePath !== undefined && filePath !== '' ? (
+            <Button size="sm" variant="ghost" onClick={() => { void onOpenWorkspacePath({ path: filePath, action: 'reveal' }) }}>
+              {t('linkPreviewReveal')}
+            </Button>
+          ) : null}
+        </span>
+      </div>
+      <div style={previewStyles.body} data-workbench-file-preview-body="">
+        {state.status === 'loading' ? (
+          <p style={previewStyles.statusText}>{t('linkPreviewLoading')}</p>
+        ) : state.status === 'error' ? (
+          <p role="alert" style={previewStyles.errorText}>{t('linkPreviewError')}</p>
+        ) : state.status === 'ready' ? (
+          <>
+            {state.file.truncated ? <p style={previewStyles.truncNotice}>{t('linkPreviewTruncated')}</p> : null}
+            {isMarkdown ? (
+              <MarkdownText text={state.file.content} variant="body" omitHtml labels={mdLabels} />
+            ) : (
+              <CodeBlock code={state.file.content} lang={lang} copyLabel={t('copyText')} copiedLabel={t('copiedText')} />
+            )}
+          </>
+        ) : null}
+      </div>
+    </Modal>
+  )
+}

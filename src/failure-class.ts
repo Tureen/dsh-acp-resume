@@ -28,6 +28,9 @@
 /** Recognized non-generic failure class carried in turn logs and panel DTOs. */
 export type FailureKind = 'quota' | 'upstream-unavailable'
 
+/** ACP JSON-RPC authentication required error code (F01 / D31). */
+export const AUTH_REQUIRED_JSONRPC_CODE = -32000
+
 /** Codex app-server `codexErrorInfo` variant verified on real quota exhaustion. */
 export const CODEX_QUOTA_ERROR_INFO = 'usageLimitExceeded'
 
@@ -37,12 +40,18 @@ export const UPSTREAM_INTERNAL_ERROR_CODE = -32603
 /** Verified lingee-cli `OpenTurn` failure prefix indicating the turn never started (D50). */
 export const UPSTREAM_START_TURN_PREFIX = 'start turn:'
 
+/** High-confidence authentication-required error wording across ACP CLIs (kiro-cli, agy, generic; F01). */
+export const AUTH_REQUIRED_MESSAGE_PATTERN = /not logged in|kiro-cli login|authentication required|auth(?:entication)?\s*required|login[- ]required|please sign in|unauthenticated|\(-32000\)|code:\s*-32000/i
+
 /**
  * Inferred quota message pattern for generic JSON-RPC / HTTP backends.
  * 待真实样本校准: no real agy / kiro quota-exhausted error samples yet; prefer
  * false negatives over false positives.
  */
 export const QUOTA_MESSAGE_PATTERN = /usage limit|rate limit exceeded|quota exceeded|insufficient_quota|overage.*limit|exceeded your usage/i
+
+/** Fixed model-facing guidance prepended to tool errors when authentication is required (never echoes raw text). */
+export const AUTH_REQUIRED_TOOL_GUIDANCE = 'backend is not signed in; run the CLI login command in a terminal and try again'
 
 /** Fixed model-facing guidance prepended to tool errors when quota is exhausted (never echoes raw text). */
 export const QUOTA_TOOL_GUIDANCE = 'backend quota exhausted; wait for the reset or switch backend'
@@ -122,4 +131,35 @@ export function classifyFailure(error: unknown): FailureKind | undefined {
     return 'upstream-unavailable'
   }
   return undefined
+}
+
+/**
+ * Detect high-confidence CLI authentication-required failures (F01: ACP `-32000`, `Not logged in`, `kiro-cli login`, etc.).
+ * Kept separate from D50 {@link classifyFailure} so existing quota/upstream-unavailable turn classification contracts stay untouched.
+ */
+export function isAuthFailure(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || Array.isArray(error)) return false
+  const code: unknown = Reflect.get(error, 'code')
+  const jsonRpcCode: unknown = Reflect.get(error, 'jsonRpcCode')
+  if (code === AUTH_REQUIRED_JSONRPC_CODE || jsonRpcCode === AUTH_REQUIRED_JSONRPC_CODE) {
+    const data = asRecord(Reflect.get(error, 'data'))
+    if (data !== undefined && (data.httpStatus === 503 || data.retryable === true)) return false
+    return true
+  }
+  const texts: string[] = []
+  const message: unknown = Reflect.get(error, 'message')
+  if (typeof message === 'string' && message !== '') texts.push(message)
+  const seen = new Set<object>([error])
+  for (const key of ['data', 'details'] as const) {
+    const value: unknown = Reflect.get(error, key)
+    if (value !== undefined) collectStrings(value, texts, seen, 4)
+  }
+  if (texts.some(text => AUTH_REQUIRED_MESSAGE_PATTERN.test(text))) {
+    return true
+  }
+  const cause: unknown = Reflect.get(error, 'cause')
+  if (cause !== undefined && cause !== error) {
+    return isAuthFailure(cause)
+  }
+  return false
 }

@@ -87,7 +87,9 @@ export const CARD_SURFACE = 'var(--dsw-alias-card-fill)'
 /** Shared card corner radius in pixels. */
 export const CARD_RADIUS = 10
 
-/** Shared DSH typography token ladder (D76 / D86 / D88): zero bare numeric font sizes across client views. */
+/** Shared DSH typography token ladder (D76 / D86 / D88 / DESIGN-SYSTEM): zero bare numeric font sizes across client views. */
+/** Page / modal heading tier (DSH default 15px, tracks user font-size setting). */
+export const FONT_SIZE_HEADING = 'calc(var(--dsh-content-font-size, 14px) + 1px)'
 /** Body text tier (DSH default 14px, tracks user font-size setting). */
 export const FONT_SIZE_BODY = 'var(--dsh-content-font-size, 14px)'
 /** Secondary information tier (DSH default 13px, tracks user font-size setting). */
@@ -127,13 +129,23 @@ export const GHOST_LINK_STYLE: CSSProperties = {
   background: 'transparent',
 }
 
+/** Safely read an optional export from `@deepseek-ai/dsh-client-ui-primitives` without tripping Vitest's strict mock Proxy. */
+function optionalPrimitive<T>(name: string): T | undefined {
+  try {
+    const val = (UiPrimitives as Record<string, unknown>)[name]
+    return typeof val === 'function' ? (val as T) : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Official `MenuItemButton` from `@deepseek-ai/dsh-client-ui-primitives` (supports `disabledReason`),
  * resolved lazily so older unit-test mocks that omit `MenuItemButton` do not crash on module load.
  */
 export function MenuItemButton(props: MenuItemButtonProps): ReactNode {
-  const Official = (UiPrimitives as { readonly MenuItemButton?: (p: MenuItemButtonProps) => ReactNode }).MenuItemButton
-  if (typeof Official === 'function') return <Official {...props} />
+  const Official = optionalPrimitive<(p: MenuItemButtonProps) => ReactNode>('MenuItemButton')
+  if (Official !== undefined) return <Official {...props} />
   const { children, disabled, disabledReason, onSelect } = props
   return (
     <button
@@ -154,8 +166,8 @@ export function MenuItemButton(props: MenuItemButtonProps): ReactNode {
  * unit-test mocks that omit `MenuSurface` keep working cleanly (D100 UI review #4).
  */
 export function MenuSurface(props: MenuSurfaceProps): ReactNode {
-  const Official = (UiPrimitives as { readonly MenuSurface?: (p: MenuSurfaceProps) => ReactNode }).MenuSurface
-  if (typeof Official === 'function') return <Official {...props} />
+  const Official = optionalPrimitive<(p: MenuSurfaceProps) => ReactNode>('MenuSurface')
+  if (Official !== undefined) return <Official {...props} />
   const { compact: _compact, phase: _phase, children, style, ...rest } = props
   return (
     <div
@@ -177,9 +189,29 @@ export function MenuSurface(props: MenuSurfaceProps): ReactNode {
  * so unit-test mocks without it do not fail on load (D100 UI review #7).
  */
 export function IconPlusOutlineRegular({ size = 14 }: { readonly size?: number }): ReactNode {
-  const Official = (UiPrimitives as { readonly IconPlusOutlineRegular?: (p: { readonly size?: number }) => ReactNode }).IconPlusOutlineRegular
-  if (typeof Official === 'function') return <Official size={size} />
+  const Official = optionalPrimitive<(p: { readonly size?: number }) => ReactNode>('IconPlusOutlineRegular')
+  if (Official !== undefined) return <Official size={size} />
   return <span aria-hidden="true" style={{ fontSize: size, lineHeight: 1 }}>+</span>
+}
+
+/**
+ * Official `IconChevronRightOutlineRegular` from `@deepseek-ai/dsh-client-ui-primitives`, resolved lazily
+ * so older unit-test mocks without it do not fail on load (D101-D / D101-F).
+ */
+export function IconChevronRightOutlineRegular({ size = 12 }: { readonly size?: number }): ReactNode {
+  const Official = optionalPrimitive<(p: { readonly size?: number }) => ReactNode>('IconChevronRightOutlineRegular')
+  if (Official !== undefined) return <Official size={size} />
+  return <span aria-hidden="true" style={{ fontSize: size, lineHeight: 1 }}>▸</span>
+}
+
+/**
+ * Official `IconCloseOutlineRegular` from `@deepseek-ai/dsh-client-ui-primitives`, resolved lazily
+ * so older unit-test mocks without it do not fail on load (D101-F search clear).
+ */
+export function IconCloseOutlineRegular({ size = 12 }: { readonly size?: number }): ReactNode {
+  const Official = optionalPrimitive<(p: { readonly size?: number }) => ReactNode>('IconCloseOutlineRegular')
+  if (Official !== undefined) return <Official size={size} />
+  return <span aria-hidden="true" style={{ fontSize: size, lineHeight: 1 }}>×</span>
 }
 
 /** Crisp 24-grid stroke reply-arrow glyph matching DSH iconography (`currentColor`, zero hardcoded colors, D100 Round-3). */
@@ -395,6 +427,13 @@ const MARKDOWN_COMPACT_CSS = `
 .acp-io-section::-webkit-scrollbar-track { margin: 6px 0; }
 .acp-terminal-body { --dsl-terminal-font: var(--dsw-font-markdown-code-block-small, 400 12px/18px var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace))); --dsl-terminal-line-height: 18px; --dsl-terminal-output-max-height: 224px; --dsl-terminal-gutter: 14px; --dsl-terminal-command-whitespace: pre-wrap; --dsl-terminal-line-whitespace: pre-wrap; margin: 0; border: 0.5px solid var(--dsw-alias-border-l1); }
 .acp-config-title { color: var(--dsw-alias-label-secondary); font-weight: 500; }
+.acp-room-post .acp-room-post-foot { opacity: 0; transition: opacity var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease); }
+.acp-room-post:hover .acp-room-post-foot, .acp-room-post:focus-within .acp-room-post-foot, .acp-room-post .acp-room-post-foot[data-always-visible] { opacity: 1; }
+.acp-turn-row .acp-turn-hover-actions { opacity: 0; transition: opacity var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease); }
+.acp-turn-row:hover .acp-turn-hover-actions, .acp-turn-row:focus-within .acp-turn-hover-actions, .acp-turn-row .acp-turn-hover-actions[data-always-visible] { opacity: 1; }
+.acp-room-process-btn:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
+.acp-room-activity-link:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+.acp-file-preview-modal { width: min(680px, 92vw) !important; max-width: min(680px, 92vw) !important; }
 [data-detail-offscreen] svg[data-state="ongoing"] > g, [data-detail-offscreen] svg[data-state="ongoing"] > g > circle, [data-detail-offscreen] [data-shimmer] > [inert] > span, [data-detail-offscreen] [data-shimmer] > [inert] > span > span { animation-play-state: paused !important; }
 [data-dot-still] svg[data-state="ongoing"] > g, [data-dot-still] svg[data-state="ongoing"] > g > circle { animation: none !important; }
 `

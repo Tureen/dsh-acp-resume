@@ -4,21 +4,29 @@
  * @module dsh-acp-resume/client/ChatDetail
  */
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react'
-import { IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, Button, Menu, Modal, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconChevronDownOutlineRegular, Button, Menu, Modal, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 import { DetailMarkdown } from './detail-markdown.tsx'
-import { DisclosureRow, FONT_SIZE_MICRO, FONT_SIZE_SECONDARY, FONT_SIZE_SMALL, IconSparkleRegular, IconStopFillRegular, IconThinkOutlineRegular, META_DOT_COMPACT_STYLE, META_DOT_INLINE_STYLE, MetaDot, SECONDARY_INLINE_TEXT_STYLE, SECONDARY_ROW_TEXT_STYLE, TextShimmer, Pill, MarkdownCompactStyle, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
-import { PromptBrief } from './prompt-brief.tsx'
-import { formatDayHeader, formatTimeRange, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
+import { AcpMarkdownLinks, type OpenWorkspacePathFn, type WorkbenchFilePreviewRequest } from './markdown-links.tsx'
+import { isAuthFailure, type FailureKind } from '../failure-class.ts'
+import {
+  ConversationTurnHeader,
+  ConversationUserRow,
+  JumpToBottomButton,
+  LoadOlderBar,
+  READING_COLUMN_STYLE,
+  useContinuousChatScroll,
+} from './conversation-flow.tsx'
+import { DisclosureRow, FONT_SIZE_HEADING, FONT_SIZE_MICRO, FONT_SIZE_SECONDARY, FONT_SIZE_SMALL, GHOST_LINK_STYLE, IconStopFillRegular, IconThinkOutlineRegular, META_DOT_COMPACT_STYLE, META_DOT_INLINE_STYLE, MetaDot, SECONDARY_INLINE_TEXT_STYLE, SECONDARY_ROW_TEXT_STYLE, TextShimmer, MarkdownCompactStyle, cleanPreview, shortOwner, useClipboardCopy } from './panel-chrome.tsx'
+import { formatPanelDuration, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 import { shortenDisplayPath } from './path-display.ts'
 import type { FollowTurn } from './live-source.ts'
-import type { FailureKind } from '../failure-class.ts'
 import type { LiveFrame } from '../live-buffer.ts'
 import { panelActionError, panelChatActionError } from './chats-source.ts'
 import { PanelFeatureGate } from './PanelFeatureGate.tsx'
 import { parseChatAddress } from './chat-address.ts'
 import { ChatStateDot, chatDotState, LiveElapsed, shortChatId } from './ChatsPanel.tsx'
 import { ChatSettings } from './ChatSettings.tsx'
-import { TurnBlocks, keptPart, omittedNotice, type ViewBlock } from './turn-blocks.tsx'
+import { TurnBlocks, omittedNotice, type ViewBlock } from './turn-blocks.tsx'
 import { PlanPanel, UsageBar, planVisible, usageVisible } from './turn-status.tsx'
 import type { ChatDetailInjected, ChatSettingsActions, DetailSource, EventItem, FullEntry, PanelChat, RunningItem, TabInfoHook, TurnItem } from './face.ts'
 import type { PanelCopyKey, PanelTranslate } from './locales.ts'
@@ -34,13 +42,15 @@ const styles = {
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, overflow: 'hidden', boxSizing: 'border-box', background: 'var(--dsw-alias-bg-base)' },
 
   // Fixed header above the scrollport: avoids sticky + padding top bleed and scroll-layer compositing conflicts (D49).
-  headerBar: { flex: 'none', padding: '16px 16px 8px', background: 'var(--dsw-alias-bg-base)' },
-  header: { display: 'flex', alignItems: 'center', gap: 8 },
+  headerBar: { flex: 'none', padding: '12px 16px 8px', background: 'var(--dsw-alias-bg-base)' },
+  headerBarCompact: { flex: 'none', minHeight: 48, padding: '8px 16px', background: 'var(--dsw-alias-bg-base)', borderBottom: '0.5px solid var(--dsw-alias-border-l2)', display: 'flex', flexDirection: 'column', justifyContent: 'center', boxSizing: 'border-box' },
+  header: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 },
   headerActions: { display: 'flex', alignItems: 'center', gap: 4, flex: 'none' },
   stopArmed: { color: 'var(--dsw-alias-state-error-primary)', borderColor: 'var(--dsw-alias-state-error-primary)' },
-  identity: { flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 8 },
-  heading: { minWidth: 0, margin: 0, fontSize: 'calc(var(--dsh-content-font-size, 14px) + 2px)', fontWeight: 600, color: 'var(--dsw-alias-label-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  identity: { flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6 },
+  heading: { minWidth: 0, margin: 0, fontSize: FONT_SIZE_HEADING, fontWeight: 600, lineHeight: '22px', color: 'var(--dsw-alias-label-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   headingInstance: { fontWeight: 400, color: 'var(--dsw-alias-label-secondary)' },
+  inlineMeta: { display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0, fontSize: FONT_SIZE_SMALL, lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   // D76: meta row shares the secondary 13px tier and 2x2 dot separator with ChatSettings and process rows.
   meta: {
     display: 'flex',
@@ -80,13 +90,14 @@ const styles = {
     color: 'var(--dsw-alias-label-tertiary)',
   },
 
-  // Dedicated isolated scrollport below the header: single vertical scrollport for the whole tab (D49 / D58 1.0.1).
+  // Dedicated isolated scrollport below the header: single vertical scrollport matching DSH `ChatView` (D49 / D101-D).
   bodyWrap: { flex: 1, minHeight: 0, position: 'relative', display: 'flex', flexDirection: 'column' },
-  scrollBody: { flex: 1, minHeight: 0, overflowY: 'auto', isolation: 'isolate', display: 'flex', flexDirection: 'column', gap: 12, padding: '4px 16px 16px', boxSizing: 'border-box' },
-  bottomPill: { position: 'absolute', right: 16, bottom: 12, zIndex: 1 },
-  liveSection: { contain: 'layout paint' },
-  liveSectionFocused: { contain: 'layout paint', flex: '1 0 auto', display: 'flex', flexDirection: 'column' },
-  focalSection: { flex: '1 0 auto', display: 'flex', flexDirection: 'column' },
+  scrollBody: { flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'clip', overscrollBehaviorY: 'none', isolation: 'isolate', display: 'flex', flexDirection: 'column', gap: 16, padding: '12px 16px 20px', boxSizing: 'border-box' },
+  flowColumn: { ...READING_COLUMN_STYLE, display: 'flex', flexDirection: 'column', gap: 24 },
+  turnBlock: { display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 },
+  turnProcessBox: { display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 2, minWidth: 0 },
+  turnReplyBody: { minWidth: 0, overflowWrap: 'anywhere' },
+  liveSection: { ...READING_COLUMN_STYLE, contain: 'layout paint', display: 'flex', flexDirection: 'column', gap: 12 },
   livePlan: { marginBottom: 6 },
 
   error: { margin: 0, fontSize: FONT_SIZE_SMALL, color: 'var(--dsw-alias-state-error-primary)' },
@@ -96,17 +107,9 @@ const styles = {
   sectionCount: { fontSize: FONT_SIZE_SMALL, fontWeight: 400, color: 'var(--dsw-alias-label-tertiary)' },
 
   list: { display: 'flex', flexDirection: 'column', gap: 0, margin: 0, padding: 0, listStyle: 'none' },
-  // D79 / D84: de-boxed focal & running flows directly on `bg-base` (matching DSH `ui-subagent` ChatView), zero 3px left status rail.
-  focalBody: { display: 'flex', flexDirection: 'column', gap: 10, flex: '1 0 auto', padding: '2px 0', background: 'transparent' },
+  // D79 / D84: de-boxed continuous flow directly on `bg-base` (matching DSH `ChatView`), zero 3px left status rail.
   liveBody: { display: 'flex', flexDirection: 'column', gap: 8, padding: '2px 0', background: 'transparent' },
-  liveBodyFocused: { display: 'flex', flexDirection: 'column', gap: 8, flex: '1 0 auto', padding: '2px 0', background: 'transparent' },
-  earlierSection: { paddingBottom: 8, borderBottom: '0.5px solid var(--dsw-alias-border-l2)' },
-  historyRow: { display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 2px', borderBottom: '0.5px solid var(--dsw-alias-border-l1)', background: 'transparent' },
   eventRow: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, padding: '6px 2px', borderBottom: '0.5px solid var(--dsw-alias-border-l1)', background: 'transparent' },
-  rowHead: { display: 'flex', flexDirection: 'column', gap: 4, cursor: 'pointer', borderRadius: 6, padding: '2px 4px', margin: '-2px -4px' },
-  // Slim collapsed history lines (1.3.1): 1-line prompt + 1-line answer preview, no nested PromptBrief box.
-  historyQuestion: { margin: 0, fontSize: FONT_SIZE_SMALL, lineHeight: 1.4, color: 'var(--dsw-alias-label-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-  historyAnswer: { margin: 0, fontSize: FONT_SIZE_SECONDARY, lineHeight: 1.45, color: 'var(--dsw-alias-label-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   // DSH-aligned process disclosure row (1.3.1): 24px single line above the final answer, zero card chrome.
   processWrap: { display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 },
   processToggle: {
@@ -327,24 +330,11 @@ function identityHint(t: PanelTranslate, chat: PanelChat | undefined, chatId: st
   ].join('\n')
 }
 
-/** Toggle on click, Enter, or Space: the row-as-button contract. */
-function pressable(onPress: () => void) {
-  return {
-    role: 'button',
-    tabIndex: 0,
-    onClick: onPress,
-    onKeyDown: (event: { key: string; preventDefault(): void }) => {
-      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onPress() }
-    },
-  } as const
-}
-
 type FullState = { readonly status: 'loading' } | { readonly status: 'ready'; readonly entry: FullEntry } | { readonly status: 'error'; readonly message: string }
 type TextFrame = Extract<LiveFrame, { kind: 'snapshot' }>
 
 interface LiveHandoff {
   readonly startedAt: number
-  readonly promptOpen: boolean
   readonly frame?: TextFrame
   /** Tool call ids the user explicitly expanded while the turn was running (1.3.1). */
   readonly expandedTools?: ReadonlySet<string>
@@ -357,10 +347,9 @@ type NarrativeSegment =
 /**
  * Partition settled turn blocks into alternating narrative segments (1.4.0, matching DSH
  * `TurnProcessNodeView` + `foldedReplies: 'all'`):
- * - Every `text` block (both intermediate stage replies and the final answer) stays in a
- *   `reply` segment that remains visible even when the whole-turn process is folded.
+ * - Every `text` / `steer` block stays in a `reply` segment that remains visible.
  * - Contiguous non-text blocks (`thought` / `tool` / `compaction` / `content`) form `process`
- *   segments controlled together by the single whole-turn process toggle.
+ *   segments revealed on demand when the turn's inline process toggle is expanded.
  */
 function partitionTurnTimeline(blocks: readonly ViewBlock[]): readonly NarrativeSegment[] {
   const segments: NarrativeSegment[] = []
@@ -377,76 +366,6 @@ function partitionTurnTimeline(blocks: readonly ViewBlock[]): readonly Narrative
   return segments
 }
 
-/**
- * DSH-aligned whole-turn collapsible process controller (`✦ 已调用工具 · N 次工具调用` / `已思考`, 1.3.1/1.4.0):
- * folds every `process` segment across the turn while keeping intermediate stage replies and the final answer visible.
- * Expanding reveals each process segment in its original narrative position (each >=2-step segment renders as one `ProcessGroupRow`).
- */
-const TurnProcessTimeline = memo(function TurnProcessTimeline({ segments, defaultOpen, initialOpenTools, cwd, t }: {
-  readonly segments: readonly NarrativeSegment[]
-  readonly defaultOpen: boolean
-  readonly initialOpenTools?: ReadonlySet<string>
-  readonly cwd?: string
-  readonly t: PanelTranslate
-}): ReactNode {
-  const [open, setOpen] = useState(defaultOpen)
-  let toolCount = 0
-  let thoughtCount = 0
-  for (const seg of segments) {
-    if (seg.kind !== 'process') continue
-    for (const block of seg.blocks) {
-      if (block.kind === 'tool') toolCount += 1
-      else if (block.kind === 'thought') thoughtCount += 1
-    }
-  }
-  const label = toolCount > 0
-    ? <><span>{t('turnProcessTools')}</span><MetaDot data-process-sep="" /><span>{t('turnProcessToolCount', { count: toolCount })}</span></>
-    : thoughtCount > 0
-      ? t('turnProcessThought')
-      : t('turnProcessSteps')
-  return (
-    <div style={styles.processWrap} data-turn-process="" data-open={open ? '' : undefined}>
-      <button
-        type="button"
-        style={styles.processToggle}
-        aria-expanded={open}
-        data-turn-process-toggle=""
-        onClick={() => { setOpen(prev => !prev) }}
-      >
-        <span style={styles.processIcon} aria-hidden="true">
-          {toolCount > 0 ? <IconSparkleRegular size={14} /> : <IconThinkOutlineRegular size={14} />}
-        </span>
-        <span style={styles.processLabel}>{label}</span>
-        <span aria-hidden="true">{open ? <IconChevronUpOutlineRegular size={12} /> : <IconChevronDownOutlineRegular size={12} />}</span>
-      </button>
-      {segments.map((seg, idx) => seg.kind === 'reply'
-        ? <div key={`reply-${idx}`} data-stage-reply=""><TurnBlocks blocks={seg.blocks} cwd={cwd} t={t} /></div>
-        : open
-          ? <div key={`proc-${idx}`} data-turn-process-segment=""><TurnBlocks blocks={seg.blocks} initialOpenTools={initialOpenTools} cwd={cwd} t={t} /></div>
-          : null)}
-    </div>
-  )
-})
-
-interface TurnExpandedBodyProps {
-  readonly item: TurnItem
-  readonly full: FullState | undefined
-  /** Last live frame held in memory across running → settled handoff until `loadFull` resolves (1.3.1). */
-  readonly fallbackFrame?: TextFrame
-  /** Tool call ids expanded by the user during live streaming (keeps process open & those tools open, 1.3.1). */
-  readonly initialOpenTools?: ReadonlySet<string>
-  readonly promptOpen: boolean
-  readonly onTogglePrompt: () => void
-  readonly cwd?: string
-  readonly t: PanelTranslate
-}
-
-/**
- * Shared expanded turn body used by both the focal settled turn and expanded
- * history turns (1.3.1): same skeleton as `RunningWorkspace` (`PromptBrief` →
- * `PlanPanel` → DSH-style folded process + visible final answer → `UsageBar` →
- * diagnostics), with zero redundant "Reply [Copy]" bar or bottom collapse button.
- */
 /**
  * DSH `TurnErrorItem` / `TurnMaxTokensItem`-aligned inline turn failure row (1.4.0):
  * static status dot (`data-dot-still`, D56) + colored title + human reason + mono code.
@@ -484,12 +403,45 @@ function TurnErrorRow({ item, t }: { readonly item: TurnItem; readonly t: PanelT
   )
 }
 
-function TurnExpandedBody({ item, full, fallbackFrame, initialOpenTools, promptOpen, onTogglePrompt, cwd, t }: TurnExpandedBodyProps): ReactNode {
+interface ContinuousTurnRowProps {
+  readonly item: TurnItem
+  readonly now: number
+  readonly full: FullState | undefined
+  readonly processExpanded: boolean
+  readonly isLastTurn?: boolean
+  readonly fallbackFrame?: TextFrame
+  readonly initialOpenTools?: ReadonlySet<string>
+  readonly cwd?: string
+  readonly onToggleProcess: (item: TurnItem) => void
+  readonly onLoadFull: (item: TurnItem) => void
+  readonly t: PanelTranslate
+}
+
+/**
+ * One settled turn in the continuous chronological conversation flow (D101-D Supplement 3):
+ * 1. User message rendered via shared {@link ConversationUserRow} (right-aligned, no "You" header).
+ * 2. Assistant turn rendered via shared {@link ConversationTurnHeader} (single-line status + inline `▸` process toggle)
+ *    + always-visible full reply body (`DetailMarkdown variant="body"`).
+ * Process blocks (`TurnBlocks`) stay unmounted while collapsed (at most 1 expanded turn across the whole chat).
+ */
+const ContinuousTurnRow = memo(function ContinuousTurnRow({
+  item,
+  now,
+  full,
+  processExpanded,
+  isLastTurn = false,
+  fallbackFrame,
+  initialOpenTools,
+  cwd,
+  onToggleProcess,
+  onLoadFull,
+  t,
+}: ContinuousTurnRowProps): ReactNode {
   const [diagOpen, setDiagOpen] = useState(false)
+  const processTriggerRef = useRef<HTMLButtonElement>(null)
   const fullEntry = full?.status === 'ready' && full.entry.kind === 'turn' ? full.entry : undefined
   const message = fullEntry?.message ?? item.message
   const output = fullEntry?.output ?? item.output
-  // Hold the last live frame's blocks/plan/usage until the persisted full entry lands so settling never flashes back to plain text.
   const useFallback = fullEntry === undefined && fallbackFrame !== undefined
   const rawBlocks = fullEntry?.blocks !== undefined && fullEntry.blocks.length > 0
     ? fullEntry.blocks
@@ -500,233 +452,142 @@ function TurnExpandedBody({ item, full, fallbackFrame, initialOpenTools, promptO
   const usage = fullEntry?.usage ?? (useFallback ? fallbackFrame.usage : undefined)
   const blocksTruncated = fullEntry?.blocksTruncated === true || (useFallback && fallbackFrame.blocksTruncated === true)
   const notice = omittedNotice(blocksTruncated, fullEntry !== undefined ? fullEntry.blocksOmitted : useFallback ? fallbackFrame.blocksOmitted : undefined, t)
-  // The timeline stands in for the answer when it ends on a whole text block, or on a head-kept text block
-  // that follows earlier text blocks (appending full `output` would repeat those earlier blocks). When no
-  // prior text exists, drop the truncated tail block and let the full `output` render once below (D58 fix #1).
-  const lastBlock = rawBlocks?.at(-1)
-  const lastTextPart = lastBlock?.kind === 'text' ? keptPart(lastBlock.truncated) : undefined
-  const hasPriorText = rawBlocks !== undefined && rawBlocks.slice(0, -1).some(block => block.kind === 'text')
-  const replaceTailAnswer = lastBlock?.kind === 'text' && lastTextPart === 'head' && !hasPriorText && output !== ''
-  const answerInBlocks = lastBlock?.kind === 'text' && (lastTextPart === undefined || (lastTextPart === 'head' && hasPriorText))
-  const effectiveBlocks = useMemo(
-    () => (rawBlocks === undefined ? undefined : (replaceTailAnswer ? rawBlocks.slice(0, -1) : rawBlocks)),
-    [rawBlocks, replaceTailAnswer],
-  )
-  const segments = useMemo(
-    () => (effectiveBlocks === undefined ? undefined : partitionTurnTimeline(effectiveBlocks)),
-    [effectiveBlocks],
-  )
-  const hasProcessSegments = segments !== undefined && segments.some(seg => seg.kind === 'process')
-  const hasReplyVisible = (segments !== undefined && segments.some(seg => seg.kind === 'reply')) || (!answerInBlocks && output !== '')
-  // DSH TurnProcess rule: auto-fold process on settled completed turns with a visible answer (keeping stage replies outside),
-  // unless the user manually expanded a tool card while watching the live run (never override user action).
-  const userInspectedTools = initialOpenTools !== undefined && initialOpenTools.size > 0
-  const foldableProcess = segments !== undefined && hasProcessSegments && item.stopReason === 'completed' && hasReplyVisible
   const fallbackText = useFallback && rawBlocks === undefined && fallbackFrame.text !== '' ? fallbackFrame.text : undefined
-  return (
-    <>
-      <PromptBrief
-        text={message}
-        open={promptOpen}
-        collapsible
-        onToggle={onTogglePrompt}
-        copyable={promptOpen}
-        copyDisabled={item.messageMore && !fullEntry}
-        mode="history"
-        t={t}
-      />
-      {/* D75: what the bounds left out is about the whole turn, so it heads the turn rather than sitting by one block. */}
-      {notice !== undefined && <p style={styles.aside} data-blocks-truncated="" data-blocks-omitted="">{notice}</p>}
-      {/* Plan, usage and the cut flag belong to the record, with or without stored blocks (D58 review #6). */}
-      <PlanPanel plan={plan} t={t} />
-      {effectiveBlocks === undefined
-        ? <div data-full="output"><DetailMarkdown text={output || fallbackText || t('noAnswer')} t={t} /></div>
-        : (
-          <div data-full="blocks">
-            {foldableProcess && segments !== undefined ? (
-              <TurnProcessTimeline
-                segments={segments}
-                defaultOpen={userInspectedTools}
-                initialOpenTools={initialOpenTools}
-                cwd={cwd}
-                t={t}
-              />
-            ) : (
-              <TurnBlocks blocks={effectiveBlocks} initialOpenTools={initialOpenTools} cwd={cwd} t={t} />
-            )}
-            {answerInBlocks ? null : <div data-full="output"><DetailMarkdown text={output || t('noAnswer')} t={t} /></div>}
-          </div>
-        )}
-      {item.stopReason === 'aborted' && (hasReplyVisible || output !== '' || fallbackText !== undefined) && (
-        <span style={styles.stoppedTag} data-turn-stopped-tag="">{t('turnStoppedTag')}</span>
-      )}
-      <TurnErrorRow item={item} t={t} />
-      <UsageBar usage={usage} t={t} />
-      {full?.status === 'loading' && !useFallback && <p style={styles.notice}>{t('loadingFull')}</p>}
-      {full?.status === 'error' && <p role="alert" style={styles.error}>{t('fullFailed', { message: full.message })}</p>}
-      {item.diagnostic !== undefined && (
-        <DisclosureRow icon={<IconChevronDownOutlineRegular size={12} />} expandable expandOnRowClick open={diagOpen}
-          title={t(diagOpen ? 'hideDiagnostic' : 'showDiagnostic')} onToggle={() => setDiagOpen(v => !v)}>
-          <p style={styles.diag} data-diagnostic>{item.diagnostic}</p>
-        </DisclosureRow>
-      )}
-    </>
+
+  const segments = useMemo(
+    () => (rawBlocks === undefined ? undefined : partitionTurnTimeline(rawBlocks)),
+    [rawBlocks],
   )
-}
-
-type SaveMemoryHandler = (
-  text: string,
-  meta?: { readonly turnSeq?: number; readonly at?: number },
-) => Promise<{ readonly truncated?: boolean } | void> | void
-
-function SaveMemoryButton({
-  output,
-  turnSeq,
-  at,
-  disabled,
-  onSave,
-  t,
-}: {
-  readonly output: string
-  readonly turnSeq: number
-  readonly at: number
-  readonly disabled: boolean
-  readonly onSave: SaveMemoryHandler
-  readonly t: PanelTranslate
-}): ReactNode {
-  if (output.trim() === '') return null
-  return (
-    <Button
-      variant="ghost"
-      size="sm"
-      disabled={disabled}
-      data-save-memory=""
-      onClick={event => {
-        event.stopPropagation()
-        void onSave(output, { turnSeq, at })
-      }}
-    >
-      {t('workbenchBotSaveMemory')}
-    </Button>
-  )
-}
-
-interface FocalTurnCardProps {
-  readonly item: TurnItem
-  readonly now: number
-  readonly full: FullState | undefined
-  readonly initialPromptOpen: boolean
-  readonly fallbackFrame?: TextFrame
-  readonly initialOpenTools?: ReadonlySet<string>
-  readonly cwd?: string
-  readonly onSaveToMemory?: SaveMemoryHandler
-  readonly t: PanelTranslate
-}
-
-/**
- * Latest settled turn displayed in-place in the focal zone below the top
- * `EarlierHistory` row (1.3.1): shares the exact visual shell and prompt/block
- * continuity of `RunningWorkspace` so settling never jumps or explodes open.
- */
-function FocalTurnCard({ item, now, full, initialPromptOpen, fallbackFrame, initialOpenTools, cwd, onSaveToMemory, t }: FocalTurnCardProps): ReactNode {
-  const [promptOpen, setPromptOpen] = useState(initialPromptOpen)
-  const togglePrompt = useCallback(() => { setPromptOpen(open => !open) }, [])
-  const fullEntry = full?.status === 'ready' && full.entry.kind === 'turn' ? full.entry : undefined
-  const output = fullEntry?.output ?? item.output
+  const processBlocks = useMemo(() => {
+    if (segments === undefined) return []
+    const out: ViewBlock[] = []
+    for (const seg of segments) {
+      if (seg.kind === 'process') out.push(...seg.blocks)
+    }
+    return out
+  }, [segments])
+  const hasProcess = (item.blockCount ?? 0) > 0 || processBlocks.length > 0 || (useFallback && rawBlocks !== undefined && rawBlocks.length > 0)
   const tag = item.stopReason === 'completed' ? undefined : stopTag(item.stopReason, item.failureKind)
-  const replyCopy = useClipboardCopy(output)
+  const statusLabel = item.stopReason === 'error'
+    ? t('stopError')
+    : item.stopReason === 'aborted'
+      ? t('stopAborted')
+      : t('stopCompleted')
+  const replyCopy = useClipboardCopy(output || fallbackText || '')
+
+  const handleToggleProcess = useCallback(() => { onToggleProcess(item) }, [item, onToggleProcess])
+  const handleLoadFull = useCallback(() => { onLoadFull(item) }, [item, onLoadFull])
+  const handleProcessEsc = useCallback((e: React.KeyboardEvent) => {
+    if (e.key !== 'Escape' || !processExpanded) return
+    e.preventDefault()
+    e.stopPropagation()
+    onToggleProcess(item)
+    requestAnimationFrame(() => { processTriggerRef.current?.focus() })
+  }, [item, onToggleProcess, processExpanded])
+
+  const isCompletedPlain = tag === undefined && item.stopReason === 'completed'
+  const statusTooltip = formatTurnTimeTitle(t, item, now)
+  const durationMs = item.startedAt !== undefined && item.at >= item.startedAt ? item.at - item.startedAt : undefined
+  // Avoid duplicating status text when `lead` already displays an error/aborted/stopReason Tag!
+  const hasLeadStatusTag = tag !== undefined || item.stopReason !== 'completed'
+  const processLabel = (
+    <span style={{ display: 'inline-flex', alignItems: 'center' }} title={statusTooltip}>
+      {!hasLeadStatusTag ? <span>{statusLabel}</span> : null}
+      {durationMs !== undefined ? (
+        <>
+          {!hasLeadStatusTag ? <MetaDot style={META_DOT_INLINE_STYLE} /> : null}
+          <span>{formatPanelDuration(t, durationMs)}</span>
+        </>
+      ) : null}
+    </span>
+  )
+
   return (
-    <section data-focal-turn="" data-seq={item.seq} data-open="" style={styles.focalSection}>
-      <div style={styles.focalBody} data-focal-body="">
-        <div style={{ ...styles.line, alignItems: 'center' }} data-turn-head="">
-          <ChatStateDot state={turnDotState(item)} still />
-          <strong>#{item.seq}</strong>
-          {tag ? <Tag tone={tag.tone}>{t(tag.key)}</Tag> : item.stopReason !== 'completed' && <Tag tone="neutral">{item.stopReason}</Tag>}
-          {item.freshSession && <Tag tone="info">{t('freshBadge')}</Tag>}
-          <span style={{ ...styles.aside, marginLeft: 'auto' }} title={formatTurnTimeTitle(t, item, now)}>{formatTurnTime(t, item, now)}</span>
-          {onSaveToMemory !== undefined ? (
-            <SaveMemoryButton output={output} turnSeq={item.seq} at={item.at} disabled={item.outputMore && !fullEntry} onSave={onSaveToMemory} t={t} />
-          ) : null}
-          <Button variant="ghost" size="sm" disabled={item.outputMore && !fullEntry} onClick={replyCopy.onCopy}>
-            {t(replyCopy.copied ? 'copiedText' : 'copyText')}
-          </Button>
-        </div>
-        <TurnExpandedBody
-          item={item}
-          full={full}
-          fallbackFrame={fallbackFrame}
-          initialOpenTools={initialOpenTools}
-          promptOpen={promptOpen}
-          onTogglePrompt={togglePrompt}
-          cwd={cwd}
+    <div style={styles.turnBlock} data-turn-row={item.seq} data-seq={item.seq}>
+      {message.trim() !== '' ? (
+        <ConversationUserRow
+          rawText={message}
+          collapsibleLongText
+          truncatedOnDisk={item.messageMore && !fullEntry}
+          onRequestFull={handleLoadFull}
+          footer={(
+            <span title={formatTurnTimeTitle(t, item, now)}>
+              {formatTurnTime(t, item, now)}
+            </span>
+          )}
           t={t}
         />
-      </div>
-    </section>
-  )
-}
-
-interface TurnRowProps {
-  readonly item: TurnItem
-  readonly now: number
-  readonly open: boolean
-  readonly full: FullState | undefined
-  readonly cwd?: string
-  readonly onSaveToMemory?: SaveMemoryHandler
-  readonly onToggle: (item: TurnItem) => void
-  readonly t: PanelTranslate
-}
-
-function TurnRow({ item, now, open, full, cwd, onSaveToMemory, onToggle, t }: TurnRowProps): ReactNode {
-  const [promptOpen, setPromptOpen] = useState(false)
-  const togglePrompt = useCallback(() => { setPromptOpen(v => !v) }, [])
-  const fullEntry = full?.status === 'ready' && full.entry.kind === 'turn' ? full.entry : undefined
-  const output = fullEntry?.output ?? item.output
-  const tag = item.stopReason === 'completed' ? undefined : stopTag(item.stopReason, item.failureKind)
-  const questionLine = cleanPreview(item.message, { maxLines: 1, maxChars: 120 })
-  const answerLine = item.output === '' ? t('noAnswer') : cleanPreview(item.output, { maxLines: 1, maxChars: 140 })
-  const replyCopy = useClipboardCopy(output)
-  const toggle = (): void => { onToggle(item) }
-  return (
-    <li data-seq={item.seq} data-open={open ? '' : undefined}>
-      <div style={styles.historyRow} data-history-row="">
-        <div style={styles.rowHead} {...pressable(toggle)} aria-expanded={open} aria-label={t('turnToggle', { seq: item.seq })} data-turn-head="">
-          <div style={{ ...styles.line, alignItems: 'center' }}>
-            <ChatStateDot state={turnDotState(item)} still />
-            <strong>#{item.seq}</strong>
-            {tag ? <Tag tone={tag.tone}>{t(tag.key)}</Tag> : item.stopReason !== 'completed' && <Tag tone="neutral">{item.stopReason}</Tag>}
-            {item.freshSession && <Tag tone="info">{t('freshBadge')}</Tag>}
-            <span style={{ ...styles.aside, marginLeft: 'auto' }} title={formatTurnTimeTitle(t, item, now)}>{formatTurnTime(t, item, now)}</span>
-            {open && onSaveToMemory !== undefined ? (
-              <SaveMemoryButton output={output} turnSeq={item.seq} at={item.at} disabled={item.outputMore && !fullEntry} onSave={onSaveToMemory} t={t} />
+      ) : null}
+      <article className="acp-turn-row" style={styles.turnBlock} data-turn-reply={item.seq}>
+        <ConversationTurnHeader
+          dotState={isCompletedPlain ? undefined : turnDotState(item)}
+          stillDot
+          alwaysShowActions={isLastTurn}
+          lead={tag !== undefined || item.stopReason !== 'completed' || item.freshSession ? (
+            <>
+              {tag ? <Tag tone={tag.tone}>{t(tag.key)}</Tag> : item.stopReason !== 'completed' && <Tag tone="neutral">{item.stopReason}</Tag>}
+              {item.freshSession && <Tag tone="info">{t('freshBadge')}</Tag>}
+            </>
+          ) : undefined}
+          processLabel={processLabel}
+          processExpanded={processExpanded}
+          processDisabled={!hasProcess}
+          processTriggerRef={processTriggerRef}
+          onToggleProcess={hasProcess ? handleToggleProcess : undefined}
+          onProcessKeyDown={handleProcessEsc}
+          actions={(
+            <Button variant="ghost" size="sm" disabled={item.outputMore && !fullEntry} onClick={replyCopy.onCopy}>
+              {t(replyCopy.copied ? 'copiedText' : 'copyText')}
+            </Button>
+          )}
+          t={t}
+        />
+        {processExpanded ? (
+          <div style={styles.turnProcessBox} data-turn-process-body="" tabIndex={-1} onKeyDown={handleProcessEsc}>
+            {notice !== undefined && <p style={styles.aside} data-blocks-truncated="" data-blocks-omitted="">{notice}</p>}
+            <PlanPanel plan={plan} t={t} />
+            {full?.status === 'loading' && !useFallback ? (
+              <p style={styles.notice}>{t('loadingFull')}</p>
+            ) : full?.status === 'error' ? (
+              <p role="alert" style={styles.error}>{t('fullFailed', { message: full.message })}</p>
+            ) : processBlocks.length > 0 ? (
+              <TurnBlocks blocks={processBlocks} live={false} initialOpenTools={initialOpenTools} cwd={cwd} t={t} />
             ) : null}
-            {open && (
-              <Button variant="ghost" size="sm" disabled={item.outputMore && !fullEntry}
-                onClick={event => { event.stopPropagation(); replyCopy.onCopy() }}>
-                {t(replyCopy.copied ? 'copiedText' : 'copyText')}
-              </Button>
-            )}
-            <span aria-hidden="true">{open ? <IconChevronUpOutlineRegular size={12} /> : <IconChevronDownOutlineRegular size={12} />}</span>
           </div>
-          {!open && <>
-            {questionLine !== '' && <p style={styles.historyQuestion} data-question="">↗ {questionLine}</p>}
-            <p style={styles.historyAnswer} data-answer="">{answerLine}</p>
-          </>}
+        ) : null}
+        <div style={styles.turnReplyBody} data-full="output" data-turn-reply-body="">
+          <DetailMarkdown text={output || fallbackText || t('noAnswer')} variant="body" t={t} />
+          {item.outputMore && !fullEntry ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              style={GHOST_LINK_STYLE}
+              data-turn-load-full-output=""
+              disabled={full?.status === 'loading'}
+              onClick={handleLoadFull}
+            >
+              {t(full?.status === 'loading' ? 'loadingFull' : 'roomExpandPrompt')}
+            </Button>
+          ) : null}
+          {!processExpanded && full?.status === 'error' ? (
+            <p role="alert" style={styles.error}>{t('fullFailed', { message: full.message })}</p>
+          ) : null}
         </div>
-        {open && (
-          <TurnExpandedBody
-            item={item}
-            full={full}
-            promptOpen={promptOpen}
-            onTogglePrompt={togglePrompt}
-            cwd={cwd}
-            t={t}
-          />
+        {item.stopReason === 'aborted' && (output !== '' || fallbackText !== undefined) && (
+          <span style={styles.stoppedTag} data-turn-stopped-tag="">{t('turnStoppedTag')}</span>
         )}
-      </div>
-    </li>
+        <TurnErrorRow item={item} t={t} />
+        <UsageBar usage={usage} t={t} />
+        {item.diagnostic !== undefined && (
+          <DisclosureRow icon={<IconChevronDownOutlineRegular size={12} />} expandable expandOnRowClick open={diagOpen}
+            title={t(diagOpen ? 'hideDiagnostic' : 'showDiagnostic')} onToggle={() => setDiagOpen(v => !v)}>
+            <p style={styles.diag} data-diagnostic>{item.diagnostic}</p>
+          </DisclosureRow>
+        )}
+      </article>
+    </div>
   )
-}
+})
 
 /** Stabilize small JSON-shaped live frame fields (`plan` / `usage`) across Gateway frames so memoized widgets skip unchanged ticks (D77). */
 function useStableJsonValue<T>(value: T): T {
@@ -737,20 +598,14 @@ function useStableJsonValue<T>(value: T): T {
   return value
 }
 
-function LiveViewport({ frame, settling, active, scrollRootRef, paused, cwd, onToolToggle, t }: {
+function LiveViewport({ frame, settling, active, cwd, onToolToggle, t }: {
   frame?: TextFrame
   settling: boolean
   active: boolean
-  scrollRootRef: RefObject<HTMLDivElement>
-  paused: boolean
   cwd?: string
   onToolToggle?: (toolCallId: string, open: boolean) => void
   t: PanelTranslate
 }) {
-  useLayoutEffect(() => {
-    const el = scrollRootRef.current
-    if (active && !paused && el) el.scrollTop = el.scrollHeight
-  }, [active, paused, frame, settling, scrollRootRef])
   // Hosts older than D58 send only `text`: keep the plain-text view for them.
   const blocks = frame?.blocks
   // D76: empty-window running state uses process-row secondary typography + thinking icon + active-gated shimmer (D55/D56).
@@ -778,17 +633,18 @@ function LiveViewport({ frame, settling, active, scrollRootRef, paused, cwd, onT
   </div>
 }
 
-function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef, scrollPaused, tabVisible, focused = false, cwd, noLongerRunning, onHandoffState }: {
+function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef, tabVisible, cwd, noLongerRunning, onHandoffState, onLiveActivity }: {
   item: RunningItem; now: number; t: PanelTranslate; chatId: string; follow?: FollowTurn; signal?: AbortSignal
-  scrollRootRef: RefObject<HTMLDivElement>; scrollPaused: boolean; tabVisible: boolean
-  focused?: boolean; cwd?: string; noLongerRunning: boolean
+  scrollRootRef: RefObject<HTMLDivElement | null>; tabVisible: boolean
+  cwd?: string; noLongerRunning: boolean
   onHandoffState?: (state: LiveHandoff) => void
+  onLiveActivity?: () => void
 }) {
   const sectionRef = useRef<HTMLElement>(null)
   const [inView, setInView] = useState(true)
-  const [promptOpen, setPromptOpen] = useState(false)
+  const inViewRef = useRef(true)
+  inViewRef.current = inView
   const [frame, setFrame] = useState<TextFrame>()
-  const promptOpenRef = useRef(promptOpen)
   const frameRef = useRef<TextFrame | undefined>(frame)
   const expandedToolsRef = useRef<Set<string>>(new Set())
   const onHandoffRef = useRef(onHandoffState)
@@ -796,7 +652,6 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
   const publishHandoff = useCallback(() => {
     onHandoffRef.current?.({
       startedAt: item.startedAt,
-      promptOpen: promptOpenRef.current,
       frame: frameRef.current,
       expandedTools: expandedToolsRef.current.size > 0 ? new Set(expandedToolsRef.current) : undefined,
     })
@@ -805,14 +660,6 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
   const [missing, setMissing] = useState(false)
   const settling = noLongerRunning || stage === 'settled'
   const liveVisible = tabVisible && inView
-  const togglePrompt = useCallback(() => {
-    setPromptOpen(prev => {
-      const next = !prev
-      promptOpenRef.current = next
-      publishHandoff()
-      return next
-    })
-  }, [publishHandoff])
   const handleToolToggle = useCallback((toolCallId: string, open: boolean) => {
     if (open) expandedToolsRef.current.add(toolCallId)
     else expandedToolsRef.current.delete(toolCallId)
@@ -826,13 +673,17 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
     const observer = new IntersectionObserver(
       entries => {
         const latest = entries.at(-1)
-        if (latest) setInView(latest.isIntersecting)
+        if (!latest) return
+        const wasVisible = inViewRef.current
+        inViewRef.current = latest.isIntersecting
+        setInView(latest.isIntersecting)
+        if (!wasVisible && latest.isIntersecting) onLiveActivity?.()
       },
       { root: scrollRootRef.current },
     )
     observer.observe(target)
     return () => { observer.disconnect() }
-  }, [scrollRootRef])
+  }, [scrollRootRef, onLiveActivity])
   useEffect(() => {
     // D46 stream cancellation defenses: tab hidden, unmount, or abort signal all immediately unsubscribe.
     if (!tabVisible || !follow || settling || signal?.aborted) return
@@ -844,6 +695,7 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
         publishHandoff()
         setFrame(next)
         setStage('watching')
+        if (inViewRef.current) onLiveActivity?.()
       }
       else setStage(next.kind)
     })
@@ -854,42 +706,55 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
     }
     signal?.addEventListener('abort', stop, { once: true })
     return () => { signal?.removeEventListener('abort', stop); stop() }
-  }, [tabVisible, follow, chatId, item.startedAt, signal, settling, publishHandoff])
+  }, [tabVisible, follow, chatId, item.startedAt, signal, settling, publishHandoff, onLiveActivity])
   useEffect(() => {
     if (!settling) return
     const timer = setTimeout(() => setMissing(true), 3000)
     return () => clearTimeout(timer)
   }, [settling])
-  return <section ref={sectionRef} style={focused ? styles.liveSectionFocused : styles.liveSection} data-live-section="" data-running="" data-detail-offscreen={!liveVisible ? '' : undefined} aria-label={t('liveOutput')}>
-    <div style={focused ? styles.liveBodyFocused : styles.liveBody} data-live-body="">
-      <div style={styles.liveHead}>
-        <ChatStateDot state="ongoing" still={!liveVisible || settling} />
-        {missing ? <span role="status" style={styles.liveStatusNote}>{t('liveMissing')}</span> : <TextShimmer active={liveVisible}>{t(settling ? 'liveSettling' : 'liveRunning')}</TextShimmer>}
-        {!settling && <span style={{ marginLeft: 'auto' }} title={formatTurnTimeTitle(t, item, now)}><LiveElapsed startedAt={item.startedAt} now={now} t={t} /></span>}
-      </div>
-      <PromptBrief
-        text={item.message}
-        open={promptOpen}
-        collapsible
-        onToggle={togglePrompt}
-        copyable={promptOpen}
-        mode="running"
+  return <section ref={sectionRef} style={styles.liveSection} data-live-section="" data-running="" data-detail-offscreen={!liveVisible ? '' : undefined} aria-label={t('liveOutput')}>
+    {item.message.trim() !== '' ? (
+      <ConversationUserRow
+        rawText={item.message}
+        collapsibleLongText
+        footer={<span title={formatTurnTimeTitle(t, item, now)}>{formatTurnTime(t, item, now)}</span>}
+        t={t}
+      />
+    ) : null}
+    <div style={styles.liveBody} data-live-body="">
+      <ConversationTurnHeader
+        dotState="ongoing"
+        stillDot={!liveVisible || settling}
+        lead={missing
+          ? <span role="status" style={styles.liveStatusNote}>{t('liveMissing')}</span>
+          : <TextShimmer active={liveVisible}>{t(settling ? 'liveSettling' : 'liveRunning')}</TextShimmer>}
+        processLabel={!settling ? <span title={formatTurnTimeTitle(t, item, now)}><LiveElapsed startedAt={item.startedAt} now={now} t={t} /></span> : undefined}
+        processDisabled
         t={t}
       />
       {stage === 'error' && <p role="status" style={styles.liveStatusNote} data-live-error="">{t('liveError')}</p>}
-      {(follow || settling) && (stage !== 'error' || frame) && <LiveViewport frame={frame} settling={settling} active={liveVisible} scrollRootRef={scrollRootRef} paused={scrollPaused} cwd={cwd} onToolToggle={handleToolToggle} t={t} />}
+      {(follow || settling) && (stage !== 'error' || frame) && <LiveViewport frame={frame} settling={settling} active={liveVisible} cwd={cwd} onToolToggle={handleToolToggle} t={t} />}
     </div>
   </section>
 }
 
-function EventRow({ item, now, t }: { readonly item: EventItem; readonly now: number; readonly t: PanelTranslate }): ReactNode {
+function authReconnectGuide(backendDisplay: string | undefined, t: PanelTranslate): string {
+  const name = backendDisplay?.trim() || 'CLI'
+  const lower = name.toLowerCase()
+  if (lower.includes('kiro')) return t('roomReplyAuthGuideKiro', { backend: name })
+  if (lower.includes('agy') || lower.includes('antigravity')) return t('roomReplyAuthGuideAgy', { backend: name })
+  return t('roomReplyAuthGuideGeneric', { backend: name })
+}
+
+function EventRow({ item, now, backendDisplay, t }: { readonly item: EventItem; readonly now: number; readonly backendDisplay?: string; readonly t: PanelTranslate }): ReactNode {
+  const isAuthFailureEvent = item.event === 'reconnect-failed' && isAuthFailure({ message: item.error })
   const content: ReactNode = item.event === 'session-lost'
     ? t('eventSessionLost')
     : item.event === 'session-reset-after-errors'
       ? t('eventSessionResetAfterErrors')
       : (
         <>
-          <span>{t('eventReconnectFailed', { error: item.error ?? '' })}</span>
+          <span>{isAuthFailureEvent ? authReconnectGuide(backendDisplay, t) : t('eventReconnectFailed', { error: item.error ?? '' })}</span>
           {item.message === undefined ? null : (
             <>
               <MetaDot style={META_DOT_INLINE_STYLE} data-event-sep="" />
@@ -899,13 +764,13 @@ function EventRow({ item, now, t }: { readonly item: EventItem; readonly now: nu
         </>
       )
   return (
-    <li data-seq={item.seq} data-event={item.event}>
+    <div data-seq={item.seq} data-event={item.event}>
       <div style={styles.eventRow} data-event-row="">
         <ChatStateDot state={item.event === 'reconnect-failed' ? 'error' : 'warning'} still />
         <p style={styles.eventText}>{content}</p>
         <span style={styles.aside} title={formatTurnTimeTitle(t, item, now)}>{formatTurnTime(t, item, now)}</span>
       </div>
-    </li>
+    </div>
   )
 }
 
@@ -1006,46 +871,6 @@ function ActionsMenu({ canRelease, inFlight, canDeleteRemote, disabled, extraEnt
 
 type HistoryItem = TurnItem | EventItem
 
-function EarlierHistory({ items, unloaded, footer, renderItem, open, toggle, now, t }: {
-  open: boolean; toggle(): void
-  items: HistoryItem[]; unloaded: number; footer: ReactNode; renderItem: (item: HistoryItem) => ReactNode; now: number; t: PanelTranslate
-}) {
-  const groups = new Map<string, HistoryItem[]>()
-  let errors = 0, events = 0, warnings = 0
-  for (const item of items) {
-    if (item.kind === 'event') events++
-    else {
-      const severity = turnSeverity(item)
-      if (severity === 'error') errors++
-      else if (severity === 'warn') warnings++
-    }
-    if (open) {
-      const day = formatDayHeader(t, item.at, now)
-      const group = groups.get(day)
-      if (group) group.push(item)
-      else groups.set(day, [item])
-    }
-  }
-  const times = items.map(item => item.at)
-  return <section data-earlier style={styles.earlierSection}>
-    <DisclosureRow icon={<IconChevronDownOutlineRegular size={12} />} expandable expandOnRowClick title={t('detailEarlier', { count: items.length })} open={open} onToggle={toggle}
-      collapsedContent={<span style={styles.aside}>{formatTimeRange(t, Math.min(...times), Math.max(...times), now)}</span>}
-      headerAccessory={<div style={styles.line}>
-        {errors > 0 && <Tag tone="danger">{t('detailErrors', { count: errors })}</Tag>}
-        {warnings > 0 && <Tag tone="warning">{t('detailWarnings', { count: warnings })}</Tag>}
-        {events > 0 && <Tag tone="warning">{t('detailEvents', { count: events })}</Tag>}
-        {unloaded > 0 && <span style={styles.aside}>{t('detailUnloaded', { count: unloaded })}</span>}
-      </div>}>
-      {open && (
-        <>
-          {[...groups].map(([day, rows]) => <section key={day}><h4 style={styles.subheading}>{day}</h4><ul style={styles.list}>{rows.map(renderItem)}</ul></section>)}
-          {footer}
-        </>
-      )}
-    </DisclosureRow>
-  </section>
-}
-
 /** DSH InputBar upward send arrow (ui-conversation InputBar.tsx). */
 const COMPOSER_SEND_ARROW = (
   <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
@@ -1058,6 +883,7 @@ type ComposerMode = 'send' | 'resume' | 'steer' | 'steer-unsupported'
 function DetailComposer({
   chatId,
   chat,
+  botDisplayName,
   inFlight,
   sendMessage,
   steerTurn,
@@ -1067,6 +893,7 @@ function DetailComposer({
 }: {
   readonly chatId: string
   readonly chat: PanelChat
+  readonly botDisplayName?: string
   readonly inFlight: boolean
   readonly sendMessage?: (chatId: string, message: string, notifyOwner?: boolean) => Promise<{ readonly jobId?: string; readonly direct?: true }>
   readonly steerTurn?: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
@@ -1079,10 +906,22 @@ function DetailComposer({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<{ readonly message: string; readonly showOpenOwner?: true } | undefined>(undefined)
   const submittingRef = useRef(false)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
     setSyncOwner(false)
-  }, [chatId])
+    // F16 / F18: Focus composer when opening a Bot chat unless user is inside a dialog or search box.
+    if (botDisplayName !== undefined) {
+      const active = document.activeElement
+      if (!(active instanceof HTMLElement && (active.closest('[role="dialog"]') !== null || active.matches('input, textarea')))) {
+        requestAnimationFrame(() => {
+          const cur = document.activeElement
+          if (cur instanceof HTMLElement && (cur.closest('[role="dialog"]') !== null || cur.matches('input, textarea'))) return
+          inputRef.current?.focus({ preventScroll: true })
+        })
+      }
+    }
+  }, [botDisplayName, chatId])
 
   const mode: ComposerMode = inFlight
     ? (chat.steer === 'unsupported' || steerTurn === undefined ? 'steer-unsupported' : 'steer')
@@ -1121,9 +960,11 @@ function DetailComposer({
 
   const placeholder = mode === 'steer' || mode === 'steer-unsupported'
     ? t('composerPlaceholderSteer')
-    : mode === 'resume'
-      ? t('composerPlaceholderReleased')
-      : t('composerPlaceholderIdle')
+    : botDisplayName !== undefined
+      ? t('composerPlaceholderBotPrivate', { name: botDisplayName })
+      : mode === 'resume'
+        ? t('composerPlaceholderReleased')
+        : t('composerPlaceholderIdle')
 
   return (
     <div
@@ -1150,6 +991,7 @@ function DetailComposer({
       ) : null}
       <div style={{ ...styles.composerBox, ...(inputDisabled ? styles.composerBoxDisabled : {}) }}>
         <textarea
+          ref={inputRef}
           style={styles.composerInput}
           data-composer-input=""
           aria-label={t('composerLabel')}
@@ -1187,11 +1029,13 @@ function DetailComposer({
           <p style={styles.composerHint} data-composer-hint="">
             {t(mode === 'steer'
               ? 'composerHintSteer'
-              : chat.direct === true
+              : chat.direct === true && chat.ownerSessionId !== undefined
                 ? 'composerHintSendDirect'
-                : syncOwner
-                  ? 'composerHintSendSync'
-                  : 'composerHintSend')}
+                : botDisplayName !== undefined
+                  ? (chat.groupId !== undefined ? 'composerHintBotPrivate' : 'composerHintBotSolo')
+                  : syncOwner
+                    ? 'composerHintSendSync'
+                    : 'composerHintSend')}
           </p>
           {showSyncToggle ? (
             <label
@@ -1235,6 +1079,8 @@ export interface ChatDetailBodyProps {
   readonly allowStandaloneDirect?: boolean
   /** Optional display title overriding the chat's own label/chatId (D100 UI review #3: Bot detail shows Bot name, never `chat-...`). */
   readonly titleOverride?: string
+  /** Optional navigation breadcrumb rendered at the top of the fixed header (D101-F: `<Group> › <Bot>`). */
+  readonly breadcrumb?: ReactNode
   /** Optional header action rendered beside the title (e.g. "Back to session" in `MainMonitor`). */
   readonly headerAction?: ReactNode
   /** Optional sub-bar rendered inside the fixed header below the meta row (e.g. D100 Bot session switcher & settings). */
@@ -1242,8 +1088,6 @@ export interface ChatDetailBodyProps {
   /** Optional extra entries placed at the top of the header `⋯` menu (D100 UI review #3: folds low-frequency Bot actions). */
   readonly extraMenuEntries?: readonly MenuEntry[]
   readonly onExtraMenuSelect?: (id: string) => void
-  /** Optional callback to request saving a settled turn's answer into a Bot's long-term Memory via preview modal (D100 B2). */
-  readonly onSaveToMemory?: SaveMemoryHandler
   /** Per-chat model/effort selector actions (1.3.0: moved from list cards into detail header). */
   readonly settings?: ChatSettingsActions
   /** The right-sidebar seat's DSH session id (D44/D85); composer mounts only when equal to `chat.ownerSessionId`. */
@@ -1254,6 +1098,12 @@ export interface ChatDetailBodyProps {
   readonly close?: (chatId: string) => Promise<void>
   readonly purge?: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
   readonly closeTab?: () => void
+  /** D101-G: Open a file path inside the right-sidebar file viewer (only in right-sidebar tab). */
+  readonly onOpenSidebarFile?: (absolutePath: string) => void
+  /** D101-G: Open the read-only workbench file preview modal (only in standalone workbench). */
+  readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
+  /** D101-G: Reveal/open a file path on the host OS via `session/openWorkspacePath`. */
+  readonly onOpenWorkspacePath?: OpenWorkspacePathFn
   readonly t: PanelTranslate
 }
 
@@ -1263,24 +1113,24 @@ export interface ChatDetailBodyProps {
  * `main` full-width monitor (`readOnly: true`, zero write controls).
  */
 export function ChatDetailBody({
-  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, headerAction, headerSubbar, extraMenuEntries, onExtraMenuSelect, onSaveToMemory, settings, currentSessionId, sendMessage, steerTurn, openSession, close, purge, closeTab, follow, tabSignal, tabVisible, t,
+  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, breadcrumb, headerAction, headerSubbar, extraMenuEntries, onExtraMenuSelect, settings, currentSessionId, sendMessage, steerTurn, openSession, close, purge, closeTab, onOpenSidebarFile, onPreviewFile, onOpenWorkspacePath, follow, tabSignal, tabVisible, t,
 }: ChatDetailBodyProps): ReactNode {
   const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot)
-  const scrollRef = useRef<HTMLDivElement>(null)
-  // One open history turn at a time inside EarlierHistory.
-  const [openSeq, setOpenSeq] = useState<number | undefined>(undefined)
+  // At most ONE turn's process timeline is expanded across the whole conversation (D62 / D77 / D101-D).
+  const [expandedProcessSeq, setExpandedProcessSeq] = useState<number | undefined>(undefined)
   const [fulls, setFulls] = useState<Readonly<Record<number, FullState>>>({})
   const [pending, setPending] = useState(false)
   const [confirming, setConfirming] = useState<'delete' | 'delete-remote' | 'release' | undefined>(undefined)
   const [actionError, setActionError] = useState<string | undefined>(undefined)
+  const [liveTick, setLiveTick] = useState(0)
+  const bumpLiveTick = useCallback(() => { setLiveTick(v => v + 1) }, [])
   const short = shortChatId(chatId)
 
   // Running turns open by default on entry to the detail tab (D46 2026-12-04; live toggle removed in 1.2.2).
   const running = snapshot.entries.find((item): item is RunningItem => item.kind === 'running')
   const [viewed, setViewed] = useState<RunningItem | undefined>(() => running)
-  const [scrollPaused, setScrollPaused] = useState(false)
   const liveHandoffRef = useRef<LiveHandoff | undefined>(undefined)
-  const [settledHandoff, setSettledHandoff] = useState<{ readonly seq: number; readonly promptOpen: boolean; readonly frame?: TextFrame; readonly expandedTools?: ReadonlySet<string> } | undefined>(undefined)
+  const [settledHandoff, setSettledHandoff] = useState<{ readonly seq: number; readonly frame?: TextFrame; readonly expandedTools?: ReadonlySet<string> } | undefined>(undefined)
   const handleHandoffState = useCallback((state: LiveHandoff) => { liveHandoffRef.current = state }, [])
   const requested = useRef(new Set<number>())
   const loadFull = useCallback((item: TurnItem) => {
@@ -1292,19 +1142,31 @@ export function ChatDetailBody({
       (error: unknown) => setFulls(current => ({ ...current, [item.seq]: { status: 'error', message: failure(error) } })),
     )
   }, [source])
-  // Shared across running and settled modes so the top EarlierHistory row never jumps or resets on settle (1.3.1).
-  const [earlierOpen, setEarlierOpen] = useState(false)
-  const toggleEarlier = useCallback(() => setEarlierOpen(v => !v), [])
-  const newestFirst = snapshot.entries.filter((item): item is HistoryItem => item.kind !== 'running').reverse()
-  const matched = viewed && newestFirst.find((item): item is TurnItem => item.kind === 'turn' && item.startedAt === viewed.startedAt)
+
+  // Continuous chronological flow (D101-D Supplement 3): oldest -> newest, zero EarlierHistory/FocalTurn splitting.
+  const historyItems = useMemo(
+    () => snapshot.entries.filter((item): item is HistoryItem => item.kind !== 'running'),
+    [snapshot.entries],
+  )
+  const latestTurn = useMemo(() => {
+    for (let i = historyItems.length - 1; i >= 0; i -= 1) {
+      const item = historyItems[i]
+      if (item?.kind === 'turn') return item
+    }
+    return undefined
+  }, [historyItems])
+  const matched = viewed && historyItems.find((item): item is TurnItem => item.kind === 'turn' && item.startedAt === viewed.startedAt)
   const workspaces: RunningItem[] = []
   if (viewed && !matched && viewed.startedAt !== running?.startedAt) workspaces.push(viewed)
   if (running && running.startedAt !== matched?.startedAt) workspaces.push(running)
-  const liveFocused = workspaces.length > 0
-  const focalIndex = !liveFocused ? newestFirst.findIndex((item): item is TurnItem => item.kind === 'turn') : -1
-  const focalTurn = focalIndex >= 0 ? newestFirst[focalIndex] as TurnItem : undefined
-  const newerEvents = focalIndex > 0 ? newestFirst.slice(0, focalIndex) : []
-  const earlierItems = liveFocused ? newestFirst : (focalIndex >= 0 ? newestFirst.slice(focalIndex + 1) : newestFirst)
+
+  const lastSeq = historyItems.at(-1)?.seq ?? 0
+  const chatScroll = useContinuousChatScroll({
+    resetKey: chatId,
+    ready: snapshot.status !== 'loading',
+    tailSignal: `${historyItems.length}:${lastSeq}:${workspaces.length}:${liveTick}`,
+    itemCount: historyItems.length,
+  })
 
   // Open newly observed running turns (after initial loading fetch or when a new turn begins).
   useLayoutEffect(() => {
@@ -1313,28 +1175,34 @@ export function ChatDetailBody({
     if (viewed !== undefined && !matched) return
     setViewed(running)
   }, [running, viewed, matched, snapshot.status])
-  // Hand off live workspace into the focal turn card seamlessly, preserving promptOpen, expandedTools, and last frame (1.3.1).
+  // Hand off live workspace into its settled turn row seamlessly, preserving expanded tools & last frame (1.3.1).
   useLayoutEffect(() => {
     if (!matched || snapshot.status === 'gone') return
     const carried = liveHandoffRef.current?.startedAt === matched.startedAt ? liveHandoffRef.current : undefined
     setSettledHandoff({
       seq: matched.seq,
-      promptOpen: carried?.promptOpen ?? false,
       frame: carried?.frame,
       expandedTools: carried?.expandedTools,
     })
+    if (carried?.expandedTools !== undefined && carried.expandedTools.size > 0) {
+      setExpandedProcessSeq(matched.seq)
+    }
     setViewed(undefined)
-    setScrollPaused(false)
     loadFull(matched)
   }, [matched, snapshot.status, loadFull])
-  // Auto-load full blocks/meta for the focal settled turn on idle entry too.
+  // Auto-load full output/meta for the latest settled turn when truncated on disk so its answer is never cut.
   useEffect(() => {
-    if (focalTurn === undefined || snapshot.status === 'gone') return
-    loadFull(focalTurn)
-  }, [focalTurn, snapshot.status, loadFull])
-  useEffect(() => {
-    if (viewed === undefined) setScrollPaused(false)
-  }, [viewed?.startedAt, viewed === undefined])
+    if (latestTurn === undefined || snapshot.status === 'gone') return
+    if (latestTurn.outputMore || latestTurn.hasMeta === true) loadFull(latestTurn)
+  }, [latestTurn, snapshot.status, loadFull])
+
+  const toggleProcess = useCallback((item: TurnItem) => {
+    setExpandedProcessSeq(prev => {
+      const opening = prev !== item.seq
+      if (opening) loadFull(item)
+      return opening ? item.seq : undefined
+    })
+  }, [loadFull])
 
   if (snapshot.status === 'gone') {
     return (
@@ -1350,12 +1218,6 @@ export function ChatDetailBody({
     )
   }
 
-  const toggle = (item: TurnItem) => {
-    const opening = item.seq !== openSeq
-    setOpenSeq(opening ? item.seq : undefined)
-    if (opening) loadFull(item)
-  }
-
   const run = (action: (id: string) => Promise<void>, afterwards?: () => void): void => {
     setPending(true)
     setActionError(undefined)
@@ -1367,21 +1229,7 @@ export function ChatDetailBody({
 
   const chat = snapshot.chat
   const now = snapshot.fetchedAt ?? 0
-  const renderItem = (item: HistoryItem) => item.kind === 'event'
-    ? <EventRow key={item.seq} item={item} now={now} t={t} />
-    : <TurnRow key={item.seq} item={item} now={now} open={openSeq === item.seq} full={fulls[item.seq]} cwd={chat?.cwd} onSaveToMemory={onSaveToMemory} onToggle={toggle} t={t} />
-  const unloaded = snapshot.total - newestFirst.length
-  const footer = unloaded > 0 && <div style={styles.loadMoreWrap}>
-    <span style={styles.sectionCount}>{t('shownOf', { shown: newestFirst.length, total: snapshot.total })}</span>
-    <Button size="sm" variant="ghost" onClick={() => { void source.loadMore() }}>{t('loadMore')}</Button>
-  </div>
-  const focalHandoff = focalTurn === undefined
-    ? undefined
-    : settledHandoff?.seq === focalTurn.seq
-      ? settledHandoff
-      : liveHandoffRef.current?.startedAt === focalTurn.startedAt
-        ? liveHandoffRef.current
-        : undefined
+  const unloaded = snapshot.total - historyItems.length
   const inFlightSince = running?.startedAt ?? chat?.inFlight?.startedAt
   const backend = chat !== undefined && (chat.backendCount ?? 1) > 1 && chat.backend !== undefined ? (chat.backendDisplay ?? chat.backend) : undefined
   const turns = chat?.turnCount === undefined ? t('noValue') : String(chat.turnCount)
@@ -1404,14 +1252,25 @@ export function ChatDetailBody({
         <LiveElapsed key="elapsed" startedAt={inFlightSince} now={now} t={t} label="inFlightFor" />,
         cwdMeta,
       ]
+  // DESIGN-SYSTEM §八.3: Bot detail in workbench collapses the old 3-row header into 1 clean 48px bar.
+  const isCompactBotHeader = chat?.botId !== undefined && titleOverride !== undefined && titleOverride !== ''
   return (
     <section style={styles.root} aria-label={t('viewDetail', { chatId: short })} data-chat-id={chatId}>
       <MarkdownCompactStyle />
-      <header style={styles.headerBar} data-detail-offscreen={!tabVisible ? '' : undefined}>
+      <header style={isCompactBotHeader ? styles.headerBarCompact : styles.headerBar} data-detail-offscreen={!tabVisible ? '' : undefined}>
+        {!isCompactBotHeader ? breadcrumb : null}
         <div style={styles.header}>
           <div style={styles.identity}>
-            {chat === undefined ? null : <ChatStateDot state={chatDotState(chat, running !== undefined)} still={!tabVisible} />}
-            <h2 style={styles.heading} title={titleOverride ?? identityHint(t, chat, chatId)} data-detail-heading="">
+            {isCompactBotHeader ? breadcrumb : null}
+            {chat === undefined || (isCompactBotHeader && inFlightSince === undefined && chatDotState(chat, false) === 'done') ? null : (
+              <ChatStateDot state={chatDotState(chat, running !== undefined)} still={!tabVisible} />
+            )}
+            <h2
+              style={styles.heading}
+              title={titleOverride ?? identityHint(t, chat, chatId)}
+              data-detail-heading=""
+              data-breadcrumb-current={isCompactBotHeader && breadcrumb !== undefined ? '' : undefined}
+            >
               {titleOverride !== undefined && titleOverride !== '' ? titleOverride : (
                 chat?.role !== undefined && chat.role !== '' && chat.instance !== undefined && chat.instance !== '' ? (
                   <>
@@ -1422,7 +1281,13 @@ export function ChatDetailBody({
                 ) : chatName(chat, chatId)
               )}
             </h2>
-            {chat?.direct === true ? (
+            {isCompactBotHeader && chat !== undefined ? (
+              <span style={styles.inlineMeta} title={chat.cwd} data-meta="">
+                <MetaDot style={META_DOT_COMPACT_STYLE} data-meta-sep="" />
+                <span data-detail-cwd="" data-meta-item="">{cwdName(chat.cwd)}</span>
+              </span>
+            ) : null}
+            {chat?.direct === true && chat.botId === undefined ? (
               <Tag tone="neutral">
                 <span data-direct-badge="" title={t(chat.ownerSessionId !== undefined ? 'companionDirectBadgeTitle' : 'directChatBadgeTitle')}>
                   {t('directChatBadge')}
@@ -1453,14 +1318,16 @@ export function ChatDetailBody({
           ? (snapshot.status === 'loading' ? <p style={styles.notice}>{t('loading')}</p> : null)
           : (
             <>
-              <p style={styles.meta} title={formatTurnTimeTitle(t, inFlightSince === undefined ? { at: chat.lastActive } : { startedAt: inFlightSince }, now)} data-meta>
-                {metaItems.map((entry, idx) => (
-                  <Fragment key={idx}>
-                    {idx > 0 && <MetaDot data-meta-sep="" />}
-                    <span style={styles.metaItem} data-meta-item="">{entry}</span>
-                  </Fragment>
-                ))}
-              </p>
+              {!isCompactBotHeader ? (
+                <p style={styles.meta} title={formatTurnTimeTitle(t, inFlightSince === undefined ? { at: chat.lastActive } : { startedAt: inFlightSince }, now)} data-meta>
+                  {metaItems.map((entry, idx) => (
+                    <Fragment key={idx}>
+                      {idx > 0 && <MetaDot data-meta-sep="" />}
+                      <span style={styles.metaItem} data-meta-item="">{entry}</span>
+                    </Fragment>
+                  ))}
+                </p>
+              ) : null}
               {headerSubbar}
               {!readOnly && settings !== undefined ? (
                 <ChatSettings key={chat.connectionId ?? 'released'} chat={chat} actions={settings} t={t} />
@@ -1473,71 +1340,89 @@ export function ChatDetailBody({
             </>
           )}
       </header>
-      <div style={styles.bodyWrap}>
+      <div style={styles.bodyWrap} data-chat-following-tail={chatScroll.followingTail ? '' : undefined}>
         <div
-          ref={scrollRef}
-          style={styles.scrollBody}
+          ref={chatScroll.scrollRef}
+          style={{ ...styles.scrollBody, ...(chatScroll.followingTail ? { overflowAnchor: 'none' } : {}) }}
           data-detail-scroll=""
-          onScroll={event => {
-            const el = event.currentTarget
-            setScrollPaused(el.scrollHeight - el.scrollTop - el.clientHeight > 24)
-          }}
+          onScroll={chatScroll.onScroll}
         >
           {snapshot.status === 'error' && snapshot.error !== undefined
             ? <p role="alert" style={styles.error}>{t('loadFailed', { message: snapshot.error })}</p>
             : null}
           {actionError === undefined ? null : <p role="alert" style={styles.error}>{actionError}</p>}
-          {/* Two-part invariant layout (1.3.1): top EarlierHistory never moves when a turn settles; focal turn sits below. */}
-          {(liveFocused || focalTurn !== undefined) && earlierItems.length > 0 && (
-            <EarlierHistory open={earlierOpen} toggle={toggleEarlier} items={earlierItems} unloaded={unloaded} footer={footer} renderItem={renderItem} now={now} t={t} />
-          )}
-          {(liveFocused || focalTurn !== undefined) && earlierItems.length === 0 && footer}
-          {workspaces.map(item =>
-            <RunningWorkspace key={item.startedAt} item={item} t={t} now={now} chatId={chatId} follow={follow} signal={tabSignal}
-              scrollRootRef={scrollRef} scrollPaused={scrollPaused} tabVisible={tabVisible}
-              noLongerRunning={item.startedAt !== running?.startedAt}
-              focused={liveFocused && item.startedAt === (viewed?.startedAt ?? running?.startedAt)}
-              cwd={chat?.cwd}
-              onHandoffState={handleHandoffState} />)}
-          {!liveFocused && focalTurn !== undefined && (
-            <FocalTurnCard
-              key={focalTurn.seq}
-              item={focalTurn}
-              now={now}
-              full={fulls[focalTurn.seq]}
-              initialPromptOpen={focalHandoff?.promptOpen ?? false}
-              fallbackFrame={focalHandoff?.frame}
-              initialOpenTools={focalHandoff?.expandedTools}
-              cwd={chat?.cwd}
-              onSaveToMemory={onSaveToMemory}
-              t={t}
+          {unloaded > 0 ? (
+            <LoadOlderBar
+              label={t('roomLoadOlder')}
+              onClick={() => {
+                chatScroll.markPrepending()
+                void source.loadMore()
+              }}
             />
-          )}
-          {!liveFocused && newerEvents.length > 0 && (
-            <ul style={styles.list}>{newerEvents.map(renderItem)}</ul>
-          )}
-          {!liveFocused && focalTurn === undefined && (
-            <>
-              {snapshot.status !== 'loading' && newestFirst.length === 0 ? <p style={styles.empty}>{t('noTurns')}</p> : null}
-              {newestFirst.length > 0 && (
-                <ul style={styles.list}>{newestFirst.map(renderItem)}</ul>
-              )}
-              {footer}
-            </>
-          )}
-        </div>
-        {viewed !== undefined && scrollPaused && (
-          <Pill
-            style={styles.bottomPill}
-            onClick={() => {
-              setScrollPaused(false)
-              const el = scrollRef.current
-              if (el) el.scrollTop = el.scrollHeight
-            }}
+          ) : null}
+          {historyItems.length === 0 && workspaces.length === 0 && snapshot.status !== 'loading' ? (
+            <p style={styles.empty}>{t('noTurns')}</p>
+          ) : null}
+          <AcpMarkdownLinks
+            cwd={chat?.cwd ?? ''}
+            chatId={chatId}
+            onOpenSidebarFile={onOpenSidebarFile}
+            onPreviewFile={onPreviewFile}
+            onOpenWorkspacePath={onOpenWorkspacePath}
+            t={t}
           >
-            {t('liveBottom')}
-          </Pill>
-        )}
+            {historyItems.length > 0 ? (
+              <div style={styles.flowColumn} data-chat-flow="">
+                {historyItems.map((item, idx) => (
+                  item.kind === 'event' ? (
+                    <EventRow key={`event:${item.seq}`} item={item} now={now} backendDisplay={chat?.backendDisplay ?? chat?.backend} t={t} />
+                  ) : (
+                    <ContinuousTurnRow
+                      key={`turn:${item.seq}`}
+                      item={item}
+                      now={now}
+                      full={fulls[item.seq]}
+                      processExpanded={expandedProcessSeq === item.seq}
+                      isLastTurn={idx === historyItems.length - 1 && workspaces.length === 0}
+                      fallbackFrame={settledHandoff?.seq === item.seq
+                        ? settledHandoff.frame
+                        : liveHandoffRef.current !== undefined && liveHandoffRef.current.startedAt === item.startedAt
+                          ? liveHandoffRef.current.frame
+                          : undefined}
+                      initialOpenTools={settledHandoff?.seq === item.seq
+                        ? settledHandoff.expandedTools
+                        : liveHandoffRef.current !== undefined && liveHandoffRef.current.startedAt === item.startedAt
+                          ? liveHandoffRef.current.expandedTools
+                          : undefined}
+                      cwd={chat?.cwd}
+                      onToggleProcess={toggleProcess}
+                      onLoadFull={loadFull}
+                      t={t}
+                    />
+                  )
+                ))}
+              </div>
+            ) : null}
+            {workspaces.map(item => (
+              <RunningWorkspace
+                key={item.startedAt}
+                item={item}
+                t={t}
+                now={now}
+                chatId={chatId}
+                follow={follow}
+                signal={tabSignal}
+                scrollRootRef={chatScroll.scrollRef}
+                tabVisible={tabVisible}
+                noLongerRunning={item.startedAt !== running?.startedAt}
+                cwd={chat?.cwd}
+                onHandoffState={handleHandoffState}
+                onLiveActivity={bumpLiveTick}
+              />
+            ))}
+          </AcpMarkdownLinks>
+        </div>
+        <JumpToBottomButton visible={!chatScroll.followingTail} onClick={chatScroll.scrollToBottom} t={t} />
       </div>
       {!readOnly && chat !== undefined && (sendMessage !== undefined || steerTurn !== undefined) && (
         (currentSessionId !== undefined && chat.ownerSessionId === currentSessionId)
@@ -1546,17 +1431,21 @@ export function ChatDetailBody({
         <DetailComposer
           chatId={chatId}
           chat={chat}
+          botDisplayName={isCompactBotHeader ? titleOverride : undefined}
           inFlight={inFlightSince !== undefined}
           sendMessage={sendMessage}
           steerTurn={steerTurn}
           openSession={openSession}
-          onSubmitted={() => { void source.refresh() }}
+          onSubmitted={() => {
+            chatScroll.scrollToBottom()
+            void source.refresh()
+          }}
           t={t}
         />
       ) : null}
       {!readOnly && close !== undefined && purge !== undefined && (
         <Modal open={confirming !== undefined} onClose={() => { setConfirming(undefined) }} closeLabel={t('dismiss')}
-          title={t(confirming === 'release' ? 'stopTurnConfirmTitle' : confirming === 'delete-remote' ? 'remoteDeleteTitle' : 'confirmTitle', { chatId: short, backend: chat?.backendDisplay ?? chat?.backend ?? '' })}
+          title={t(confirming === 'release' ? 'stopTurnConfirmTitle' : confirming === 'delete-remote' ? 'remoteDeleteTitle' : 'confirmTitle', { chatId: titleOverride ?? short, backend: chat?.backendDisplay ?? chat?.backend ?? '' })}
           description={t(confirming === 'release' ? 'releaseConfirmBody' : confirming === 'delete-remote' ? 'remoteDeleteBody' : 'confirmBody', { backend: chat?.backendDisplay ?? chat?.backend ?? '' })}
           footer={(
             <>
@@ -1587,9 +1476,16 @@ export function ChatDetail({ useTabInfo, features, sourceFor, settings, currentS
     return <section style={styles.root}><div style={styles.scrollBody} data-detail-scroll=""><p role="alert" style={styles.error}>{t('goneTitle')}</p></div></section>
   }
   const tabVisible = tab.visible !== false
+  const openSidebarFile = typeof (tab.actions as { openResource?: (uri: string) => void }).openResource === 'function'
+    ? (absPath: string) => {
+        const encoded = absPath.startsWith('/') ? encodeURI(absPath) : `/${encodeURI(absPath)}`
+        ;(tab.actions as { openResource: (uri: string) => void }).openResource(`file://${encoded}`)
+      }
+    : undefined
   return <PanelFeatureGate source={features} t={t}>{() =>
     <ChatDetailBody key={chatId} chatId={chatId} source={sourceFor(chatId)} tabSignal={tab.signal} tabVisible={tabVisible} follow={tabVisible ? followTurn : undefined} settings={settings}
       currentSessionId={currentSessionId} sendMessage={sendMessage} steerTurn={steerTurn} openSession={openSession} close={close} purge={purge}
+      onOpenSidebarFile={openSidebarFile}
       closeTab={() => { tab.actions.close() }} t={t} />
   }</PanelFeatureGate>
 }

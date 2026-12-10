@@ -23,12 +23,13 @@ import type { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { BackendStatusService, BackendStatusSnapshot } from './backend-status.js'
 import { AcpSteerUnsupportedError } from './connection.js'
-import type { FailureKind } from './failure-class.js'
+import { classifyFailure, isAuthFailure, type FailureKind } from './failure-class.js'
+import { readWorkbenchFile, type WorkbenchFilePreviewResult } from './workbench-file-reader.js'
 import type { LiveFrame } from './live-buffer.js'
 import type { ChatOptions } from './chat-options.js'
 import type { PermissionRequestResolver } from './permission-request.js'
-import { GroupHostUnavailableError, GroupRevisionMismatchError, GroupUnknownMentionError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHostUnavailableReason, type PooledChatInfo, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
-import type { BotMemoryExcerptMeta, BotProfile, GroupRecord, GroupRoomEntry, GroupUserPost } from './bot-group-store.js'
+import { GroupBotDuplicateError, GroupHostUnavailableError, GroupRevisionMismatchError, GroupUnknownMentionError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHostUnavailableReason, type PooledChatInfo, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
+import { parseBotMemory, type BotMemoryExcerptMeta, type BotMemorySections, type BotProfile, type GroupRecord, type GroupRoomEntry, type GroupUserPost } from './bot-group-store.js'
 import type { PanelFeatures } from './panel-features.js'
 import { readSessionPresetFallback, restoreSessionDispatcherPreset, type SessionPresetFallback } from './preset-fallback.js'
 import { entryTeam } from './roster.js'
@@ -97,6 +98,18 @@ export interface PanelGroupPostResult {
   readonly wokenChatIds: readonly string[]
   readonly steeredChatIds: readonly string[]
   readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
+}
+
+import type { GroupBoardRecord } from './group-boards.js'
+import type { GroupTaskRecord } from './group-tasks.js'
+
+/** Snapshot of one group's shared work items and per-member boards over RPC (D101-B / D101-C). */
+export interface PanelGroupDomainResponse {
+  readonly groupId: string
+  readonly tasksRevision: number
+  readonly tasks: readonly GroupTaskRecord[]
+  readonly deletedTasks: readonly GroupTaskRecord[]
+  readonly boards: readonly GroupBoardRecord[]
 }
 
 /** Result of retrying one failed Bot reply in a Group Room over RPC (D100 Round-2 P0 #1). */
@@ -917,12 +930,47 @@ export class AcpResumePanelService extends TypertRemoteService {
     if (limit !== undefined && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_TURNS_LIMIT)) {
       throw new RemoteError('gateway/bad-request', `acp-resume: limit must be an integer from 1 to ${MAX_TURNS_LIMIT}`, {})
     }
+    const rawEntries = this.pool.readGroupPosts(groupId, {
+      ...(afterSeq === undefined ? {} : { afterSeq }),
+      ...(limit === undefined ? {} : { limit }),
+    })
+    // F01: Classify generic `turn-failed` / `error` replies when the underlying backend or recent reconnect-failed event
+    // proves authentication is required (or quota / upstream-unavailable) without echoing raw backend text (D31).
+    let chatsById: Map<string, PooledChatInfo> | undefined
+    const backendSnapshot = this.backendStatus?.snapshot()
+    const entries = rawEntries.map((entry): GroupRoomEntry => {
+      if (entry.kind !== 'reply' || entry.stopReason !== 'error') return entry
+      if (entry.error !== undefined && entry.error !== 'turn-failed' && entry.error !== 'error') return entry
+      if (chatsById === undefined) {
+        chatsById = new Map(this.pool.listChats().map(c => [c.chatId, c]))
+      }
+      const chat = chatsById.get(entry.chatId)
+      let classified: FailureKind | 'auth-required' | undefined
+      if (chat !== undefined && backendSnapshot !== undefined) {
+        const status = backendSnapshot.backends.find(b => b.id === chat.backend)
+        if (status !== undefined && (status.readiness === 'needs-login' || status.reason === 'login-required')) {
+          classified = 'auth-required'
+        }
+      }
+      if (classified === undefined && chat !== undefined) {
+        const recent = this.pool.turnEntries(entry.chatId)
+        for (let i = recent.length - 1; i >= 0; i -= 1) {
+          const ev = recent[i]!
+          if (ev.kind === 'event' && ev.event === 'reconnect-failed' && Math.abs(ev.at - entry.at) <= 15_000) {
+            if (isAuthFailure({ message: ev.error })) {
+              classified = 'auth-required'
+              break
+            }
+            classified = classifyFailure({ message: ev.error })
+            if (classified !== undefined) break
+          }
+        }
+      }
+      return classified === undefined ? entry : { ...entry, error: classified }
+    })
     return {
       group: this.pool.projectGroup(group),
-      entries: this.pool.readGroupPosts(groupId, {
-        ...(afterSeq === undefined ? {} : { afterSeq }),
-        ...(limit === undefined ? {} : { limit }),
-      }),
+      entries,
     }
   }
 
@@ -986,13 +1034,15 @@ export class AcpResumePanelService extends TypertRemoteService {
 
   /** Read a Bot's host-managed `MEMORY.md` (D100). */
   @Remote
-  workbenchReadBotMemory(botId: string): { readonly content: string } {
+  workbenchReadBotMemory(botId: string): { readonly content: string; readonly sections: BotMemorySections } {
     this.requireOwnerPrincipal()
     if (typeof botId !== 'string' || botId.trim() === '') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: botId must be a non-empty string', {})
     }
     try {
-      return { content: this.pool.readBotMemory(botId) }
+      // `sections` (D101-B fix) lets the settings view label who wrote what: user notes, the Bot's own section, saved excerpts.
+      const content = this.pool.readBotMemory(botId)
+      return { content, sections: parseBotMemory(content) }
     } catch (error: unknown) {
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'unknown bot', {})
     }
@@ -1215,6 +1265,93 @@ export class AcpResumePanelService extends TypertRemoteService {
   async workbenchStopChat(chatId: string): Promise<{ readonly stopped: boolean }> {
     const id = this.workbenchChat(chatId)
     return await this.pool.stopTurn(id)
+  }
+
+  /** Add a persistent Bot to a Group with its own group-dedicated session (D101-F multi-group session model). */
+  @Remote
+  async workbenchAddGroupBot(
+    groupId: string,
+    botId: string,
+    roleHint?: string,
+  ): Promise<{ readonly group: GroupRecord; readonly chatId: string }> {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '' || typeof botId !== 'string' || botId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId and botId must be non-empty strings', {})
+    }
+    try {
+      const res = await this.pool.addGroupBot(groupId, botId, {
+        ...(typeof roleHint === 'string' && roleHint.trim() !== '' ? { roleHint } : {}),
+      })
+      return { group: this.pool.projectGroup(res.group), chatId: res.chatId }
+    } catch (error: unknown) {
+      if (error instanceof GroupBotDuplicateError) throw new RemoteError('gateway/bad-request', error.message, {})
+      throw this.mapStartError(error)
+    }
+  }
+
+  /** Read one group's shared work items and per-member boards (read-only panel feed, D101-B / D101-C). */
+  @Remote
+  workbenchGroupDomain(groupId: string): PanelGroupDomainResponse {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
+    }
+    try {
+      return this.pool.getGroupDomain(groupId)
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'unknown group', {})
+    }
+  }
+
+  /** Human safety escape hatch: clear one member's board from disk (D101-C). */
+  @Remote
+  workbenchClearGroupBoard(groupId: string, chatId: string): null {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '' || typeof chatId !== 'string' || chatId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId and chatId must be non-empty strings', {})
+    }
+    try {
+      this.pool.clearGroupBoard(groupId, chatId)
+      return null
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not clear board', {})
+    }
+  }
+
+  /** Human safety escape hatch: physically purge a toxic/corrupt task from disk (D101-C). */
+  @Remote
+  workbenchPurgeGroupTask(groupId: string, taskId: string): null {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '' || typeof taskId !== 'string' || taskId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId and taskId must be non-empty strings', {})
+    }
+    try {
+      this.pool.purgeGroupTask(groupId, taskId)
+      return null
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not purge task', {})
+    }
+  }
+
+  /** Read-only workspace-contained text file preview for workbench Markdown links (D101-G, owner-only). */
+  @Remote
+  workbenchReadFile(
+    chatId: string,
+    path: string,
+  ): WorkbenchFilePreviewResult {
+    const id = this.workbenchChat(chatId)
+    if (typeof path !== 'string' || path.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: file path must be a non-empty string', {})
+    }
+    const chat = this.pool.listChats().find(c => c.chatId === id)
+    if (chat === undefined) {
+      throw new RemoteError('acp-resume/unknown-chat', `acp-resume: unknown chat ${id}`, { chatId: id })
+    }
+    try {
+      return readWorkbenchFile(chat.cwd, path)
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not read file', {})
+    }
   }
 
   /** Retry ONE failed Bot reply in a Group Room without re-parsing `@` or adding a duplicate user post (D100 Round-2 P0 #1). */

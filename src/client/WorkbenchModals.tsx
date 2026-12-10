@@ -14,7 +14,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import type { BackendStatus } from '../backend-status.ts'
-import { formatTurnTime } from './panel-time.ts'
 import type {
   BackendStatusSourceFace,
   BackendStatusView,
@@ -22,7 +21,6 @@ import type {
   PanelBotProfile,
   PanelChat,
   PanelGroupRecord,
-  PanelMemoryExcerptMeta,
 } from './face.ts'
 import type { PanelTranslate } from './locales.ts'
 import {
@@ -30,6 +28,7 @@ import {
   FONT_SIZE_MICRO,
   FONT_SIZE_SECONDARY,
   FONT_SIZE_SMALL,
+  GHOST_LINK_STYLE,
   IconChevronDownOutlineRegular,
   Input,
   META_DOT_COMPACT_STYLE,
@@ -115,19 +114,29 @@ const styles = {
     lineHeight: 1.45,
     resize: 'vertical',
   },
-  memoryTextarea: {
+  memoryReadonlyBox: {
     width: '100%',
-    minHeight: 140,
+    minHeight: 84,
+    maxHeight: 200,
+    overflowY: 'auto',
     boxSizing: 'border-box',
+    margin: 0,
     padding: '8px 10px',
     borderRadius: 8,
     border: '0.5px solid var(--dsw-alias-border-l2)',
     background: 'var(--dsw-alias-bg-layer-1)',
-    color: 'var(--dsw-alias-label-primary)',
+    color: 'var(--dsw-alias-label-secondary)',
     fontFamily: 'var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace))',
     fontSize: FONT_SIZE_SMALL,
     lineHeight: 1.5,
-    resize: 'vertical',
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+  },
+  convertLinkRow: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'flex-start',
+    paddingTop: 2,
   },
   cwdRow: {
     display: 'flex',
@@ -233,11 +242,22 @@ function BackendPicker({
   // R2-7: Read cached backend snapshot passively when closed (zero idle polling) so raw `default` displays its resolved CLI label (`kiro-cli`).
   const passiveRows = !open && backendStatus !== undefined ? (backendStatus.getSnapshot().data?.backends ?? []) : []
   const rows = open ? (view?.data?.backends ?? []) : passiveRows
+  const defaultBackendRow = useMemo(() => {
+    const defaultId = (open ? view?.data?.defaultBackend : backendStatus?.getSnapshot().data?.defaultBackend)
+    if (defaultId !== undefined) {
+      const found = rows.find(r => r.id === defaultId)
+      if (found !== undefined) return found
+    }
+    return rows.find(r => r.id === 'default') ?? rows.find(r => r.readiness === 'ready')
+  }, [backendStatus, open, rows, view?.data?.defaultBackend])
+  const defaultOptionLabel = defaultBackendRow !== undefined
+    ? t('workbenchBotBackendDefaultNamed', { name: defaultBackendRow.label })
+    : t('workbenchBotBackendDefault')
   const currentLabel = useMemo(() => {
-    if (value === undefined || value === '') return t('workbenchBotBackendDefault')
+    if (value === undefined || value === '') return defaultOptionLabel
     const found = rows.find(r => r.id === value)
     return found?.label ?? value
-  }, [rows, t, value])
+  }, [defaultOptionLabel, rows, value])
 
   return (
     <Menu
@@ -264,7 +284,7 @@ function BackendPicker({
         current={value === undefined || value === ''}
         onSelect={() => { onChange(undefined); setOpen(false) }}
       >
-        {t('workbenchBotBackendDefault')}
+        {defaultOptionLabel}
       </MenuItemButton>
       {rows.map(row => {
         const ready = row.readiness === 'ready'
@@ -284,17 +304,73 @@ function BackendPicker({
   )
 }
 
-/** Candidate member item shown in CreateGroupModal / GroupSettingsModal. */
+/** Candidate member item shown in CreateGroupModal / GroupSettingsModal (Bots only, D101-B §5.3 / F04 multi-group). */
 export interface EligibleGroupCandidate {
   readonly chatId: string
   readonly name: string
   readonly cwd: string
   readonly backendDisplay?: string
-  readonly botId?: string
+  readonly botId: string
+  /** Names of other groups this Bot already belongs to (F04 / D192B ②: triggers group-dedicated session via `addGroupBot`). */
+  readonly otherGroupNames?: readonly string[]
+}
+
+const MEMORY_MARKER_RE = /^\s*<!--\s*dsh-bot-(?:excerpts|self)\s*-->\s*$/gm
+
+/**
+ * Split raw `MEMORY.md` into user-authored notes vs Bot-maintained notes/excerpts (F06 / D192B ③),
+ * hiding raw HTML comment markers from the read-only display.
+ */
+function parseBotMemorySections(raw: string): { readonly userNotes: string; readonly botNotes: string; readonly hasSplit: boolean } {
+  const idxSelf = raw.indexOf('<!-- dsh-bot-self -->')
+  const idxExcerpts = raw.indexOf('<!-- dsh-bot-excerpts -->')
+  const splitAt = idxSelf >= 0 && idxExcerpts >= 0
+    ? Math.min(idxSelf, idxExcerpts)
+    : idxSelf >= 0
+      ? idxSelf
+      : idxExcerpts
+  if (splitAt < 0) {
+    return { userNotes: '', botNotes: raw.trim(), hasSplit: false }
+  }
+  const userNotes = raw.slice(0, splitAt).trim()
+  const botNotes = raw.slice(splitAt).replace(MEMORY_MARKER_RE, '').trim()
+  return { userNotes, botNotes, hasSplit: true }
+}
+
+/** F10: One plain-language privacy sentence with an expandable details drawer for agy technical specifics. */
+function GroupPrivacyNotice({ t }: { readonly t: PanelTranslate }): ReactNode {
+  const [expanded, setExpanded] = useState(false)
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }} data-group-privacy-notice="">
+      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
+        <p style={styles.hint}>{t('workbenchGroupPrivacySummary')}</p>
+        <Button
+          size="sm"
+          variant="ghost"
+          style={{ ...GHOST_LINK_STYLE, flex: 'none', height: 20, fontSize: FONT_SIZE_MICRO }}
+          data-group-privacy-toggle=""
+          onClick={() => { setExpanded(v => !v) }}
+        >
+          {t(expanded ? 'workbenchGroupPrivacyHideDetails' : 'workbenchGroupPrivacyDetails')}
+        </Button>
+      </div>
+      {expanded ? (
+        <p style={styles.hint} data-group-privacy-details="">{t('workbenchGroupPrivacyNotice')}</p>
+      ) : null}
+    </div>
+  )
+}
+
+/** Non-zombie ungrouped standalone quick-direct chat offered as a "Convert to Bot & add" escape hatch (D101-B §5.3). */
+export interface ConvertibleQuickDirect {
+  readonly chatId: string
+  readonly name: string
+  readonly cwd: string
 }
 
 export interface CreateBotModalProps {
   readonly open: boolean
+  readonly initialName?: string
   readonly initialCwd?: string
   readonly backendStatus?: BackendStatusSourceFace
   readonly pickDirectory?: () => Promise<string | null>
@@ -311,6 +387,7 @@ export interface CreateBotModalProps {
 /** Official Modal for creating a persistent D100 Bot. */
 export function CreateBotModal({
   open,
+  initialName,
   initialCwd,
   backendStatus,
   pickDirectory,
@@ -318,7 +395,7 @@ export function CreateBotModal({
   onClose,
   t,
 }: CreateBotModalProps): ReactNode {
-  const [name, setName] = useState('')
+  const [name, setName] = useState(initialName ?? '')
   const [purpose, setPurpose] = useState('')
   const [backend, setBackend] = useState<string | undefined>(undefined)
   const [cwd, setCwd] = useState<string | undefined>(initialCwd)
@@ -328,13 +405,13 @@ export function CreateBotModal({
 
   useEffect(() => {
     if (!open) return
-    setName('')
+    setName(initialName ?? '')
     setPurpose('')
     setBackend(undefined)
     setCwd(initialCwd)
     setError(undefined)
     setSubmitting(false)
-  }, [open, initialCwd])
+  }, [open, initialCwd, initialName])
 
   const handlePickCwd = useCallback(async () => {
     if (!pickDirectory) return
@@ -451,6 +528,8 @@ export function CreateBotModal({
 export interface CreateGroupModalProps {
   readonly open: boolean
   readonly candidates: readonly EligibleGroupCandidate[]
+  readonly convertibleQuickDirects?: readonly ConvertibleQuickDirect[]
+  readonly onConvertQuickDirect?: (chat: ConvertibleQuickDirect) => void
   readonly pickDirectory?: () => Promise<string | null>
   readonly onCreate: (input: {
     readonly name: string
@@ -462,10 +541,74 @@ export interface CreateGroupModalProps {
   readonly t: PanelTranslate
 }
 
-/** Official Modal for creating a workbench Group with required Main Bot selection (D100 A1 + B3). */
+function ConvertQuickDirectLink({
+  items,
+  onConvert,
+  t,
+}: {
+  readonly items: readonly ConvertibleQuickDirect[] | undefined
+  readonly onConvert: ((chat: ConvertibleQuickDirect) => void) | undefined
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [menuOpen, setMenuOpen] = useState(false)
+  if (items === undefined || items.length === 0 || onConvert === undefined) return null
+  if (items.length === 1) {
+    const only = items[0]!
+    return (
+      <div style={styles.convertLinkRow}>
+        <Button
+          size="sm"
+          variant="ghost"
+          style={GHOST_LINK_STYLE}
+          data-convert-quick-direct=""
+          onClick={() => { onConvert(only) }}
+        >
+          {t('workbenchConvertQuickDirect')}
+        </Button>
+      </div>
+    )
+  }
+  return (
+    <div style={styles.convertLinkRow}>
+      <Menu
+        open={menuOpen}
+        onClose={() => { setMenuOpen(false) }}
+        portal
+        anchor={(
+          <Button
+            size="sm"
+            variant="ghost"
+            style={GHOST_LINK_STYLE}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            data-convert-quick-direct=""
+            onClick={() => { setMenuOpen(v => !v) }}
+          >
+            {t('workbenchConvertQuickDirect')}
+          </Button>
+        )}
+      >
+        {items.map(item => (
+          <MenuItemButton
+            key={item.chatId}
+            onSelect={() => { setMenuOpen(false); onConvert(item) }}
+          >
+            <span>{item.name}</span>
+            <MetaDot style={META_DOT_COMPACT_STYLE} />
+            <span>{shortenDisplayPath(item.cwd)}</span>
+          </MenuItemButton>
+        ))}
+      </Menu>
+    </div>
+  )
+}
+
+/** Official Modal for creating a workbench Group with required Main Bot selection (D100 A1 + B3 + D101-B §5.3). */
 export function CreateGroupModal({
   open,
   candidates,
+  convertibleQuickDirects,
+  onConvertQuickDirect,
   pickDirectory,
   onCreate,
   onClose,
@@ -516,18 +659,14 @@ export function CreateGroupModal({
       setError(t('workbenchInvalidName'))
       return
     }
-    const effectiveHost = hostChatId !== undefined && selected.has(hostChatId) ? hostChatId : [...selected][0]
-    if (selected.size === 0 || effectiveHost === undefined) {
-      setError(t('workbenchGroupHostRequired'))
-      return
-    }
+    const effectiveHost = hostChatId !== undefined && selected.has(hostChatId) ? hostChatId : undefined
     setSubmitting(true)
     setError(undefined)
     try {
       await onCreate({
         name: trimmed,
         ...(cwd === undefined ? {} : { defaultCwd: cwd }),
-        hostChatId: effectiveHost,
+        ...(effectiveHost === undefined ? {} : { hostChatId: effectiveHost }),
         memberChatIds: [...selected],
       })
       onClose()
@@ -538,7 +677,7 @@ export function CreateGroupModal({
     }
   }, [cwd, hostChatId, name, onClose, onCreate, selected, t])
 
-  const canCreate = !submitting && name.trim() !== '' && selected.size > 0 && hostChatId !== undefined && selected.has(hostChatId)
+  const canCreate = !submitting && name.trim() !== ''
 
   return (
     <Modal
@@ -606,20 +745,28 @@ export function CreateGroupModal({
           {candidates.length === 0 ? (
             <p style={styles.hint}>{t('workbenchGroupNoEligibleMembers')}</p>
           ) : (
-            <div style={styles.memberList}>
+            <div style={styles.memberList} data-group-candidates="">
               {candidates.map(candidate => {
                 const isChecked = selected.has(candidate.chatId)
                 const isHost = isChecked && hostChatId === candidate.chatId
                 return (
-                  <PanelCard key={candidate.chatId} style={styles.memberRow}>
+                  <PanelCard key={candidate.chatId} style={styles.memberRow} data-group-candidate={candidate.chatId}>
                     <label style={styles.memberCheckLabel}>
                       <input
                         type="checkbox"
+                        aria-label={candidate.name}
                         checked={isChecked}
                         onChange={() => { toggleMember(candidate.chatId) }}
                       />
                       <span style={styles.memberInfo}>
-                        <span style={styles.memberName}>{candidate.name}</span>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                          <span style={styles.memberName}>{candidate.name}</span>
+                          {candidate.otherGroupNames !== undefined && candidate.otherGroupNames.length > 0 ? (
+                            <Tag tone="neutral" data-candidate-other-groups="">
+                              {t('workbenchCandidateAlsoInGroup', { groups: candidate.otherGroupNames.join(', ') })}
+                            </Tag>
+                          ) : null}
+                        </span>
                         <span style={styles.memberCwd} title={candidate.cwd}>
                           {shortenDisplayPath(candidate.cwd)}
                           {candidate.backendDisplay !== undefined ? (
@@ -650,7 +797,12 @@ export function CreateGroupModal({
               })}
             </div>
           )}
-          <p style={styles.hint} data-group-privacy-notice="">{t('workbenchGroupPrivacyNotice')}</p>
+          <ConvertQuickDirectLink
+            items={convertibleQuickDirects}
+            onConvert={onConvertQuickDirect === undefined ? undefined : chat => { onClose(); onConvertQuickDirect(chat) }}
+            t={t}
+          />
+          <GroupPrivacyNotice t={t} />
         </div>
       </div>
     </Modal>
@@ -666,7 +818,6 @@ export interface BotSettingsModalProps {
     readonly name: string
     readonly purpose: string
     readonly backend: string | null
-    readonly memory: string
   }) => Promise<void>
   readonly onDelete: (botId: string) => Promise<void>
   readonly onClose: () => void
@@ -711,6 +862,7 @@ export function BotSettingsModal({
   }, [bot, open, readMemory])
 
   const memoryBytes = useMemo(() => utf8ByteLength(memory), [memory])
+  const parsedMemory = useMemo(() => parseBotMemorySections(memory), [memory])
 
   const submit = useCallback(async () => {
     if (bot === undefined) return
@@ -726,7 +878,6 @@ export function BotSettingsModal({
         name: trimmed,
         purpose: purpose.trim(),
         backend: backend ?? null,
-        memory,
       })
       onClose()
     } catch (err: unknown) {
@@ -734,7 +885,7 @@ export function BotSettingsModal({
     } finally {
       setSaving(false)
     }
-  }, [backend, bot, memory, name, onClose, onSave, purpose, t])
+  }, [backend, bot, name, onClose, onSave, purpose, t])
 
   const handleDelete = useCallback(async () => {
     if (bot === undefined) return
@@ -820,20 +971,44 @@ export function BotSettingsModal({
           </div>
           <div style={styles.field}>
             <div style={styles.labelRow}>
-              <label style={styles.label} htmlFor="acp-edit-bot-memory">{t('workbenchBotMemoryLabel')}</label>
+              <span style={styles.label}>{t('workbenchBotMemoryOwnerLabel', { name: bot.name })}</span>
               <Tag tone={memoryBytes > MEMORY_MAX_BYTES ? 'warning' : 'neutral'}>
                 {t('workbenchBotMemoryBytes', { used: formatByteCount(memoryBytes) })}
               </Tag>
             </div>
-            <textarea
-              id="acp-edit-bot-memory"
-              style={styles.memoryTextarea}
-              data-bot-memory-input=""
-              disabled={loadingMemory}
-              value={loadingMemory ? t('loading') : memory}
-              onChange={e => { setMemory(e.target.value) }}
-            />
-            <p style={styles.hint}>{t('workbenchBotMemoryHint')}</p>
+            {loadingMemory ? (
+              <pre style={styles.memoryReadonlyBox} data-bot-memory-readonly="" aria-label={t('workbenchBotMemoryOwnerLabel', { name: bot.name })}>
+                {t('loading')}
+              </pre>
+            ) : memory.trim() === '' ? (
+              <pre style={styles.memoryReadonlyBox} data-bot-memory-readonly="" aria-label={t('workbenchBotMemoryOwnerLabel', { name: bot.name })}>
+                {t('workbenchBotMemoryEmpty')}
+              </pre>
+            ) : parsedMemory.hasSplit ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }} data-bot-memory-readonly="">
+                {parsedMemory.userNotes !== '' ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }} data-bot-memory-user="">
+                    <span style={styles.hint}>{t('workbenchBotMemoryUserSection')}</span>
+                    <pre style={{ ...styles.memoryReadonlyBox, minHeight: 44 }}>{parsedMemory.userNotes}</pre>
+                  </div>
+                ) : null}
+                {parsedMemory.botNotes !== '' ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }} data-bot-memory-self="">
+                    <span style={styles.hint}>{t('workbenchBotMemorySelfSection')}</span>
+                    <pre style={{ ...styles.memoryReadonlyBox, minHeight: 44 }}>{parsedMemory.botNotes}</pre>
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <pre
+                style={styles.memoryReadonlyBox}
+                data-bot-memory-readonly=""
+                aria-label={t('workbenchBotMemoryOwnerLabel', { name: bot.name })}
+              >
+                {parsedMemory.botNotes}
+              </pre>
+            )}
+            <p style={styles.hint}>{t('workbenchBotMemoryOwnerHint', { name: bot.name })}</p>
           </div>
           <div style={styles.dangerZone}>
             <span style={styles.hint}>{t('workbenchBotDeleteHint')}</span>
@@ -877,9 +1052,11 @@ export interface GroupSettingsModalProps {
   readonly group: PanelGroupRecord | undefined
   readonly memberChats: readonly (PanelChat & { readonly displayName: string })[]
   readonly candidates: readonly EligibleGroupCandidate[]
+  readonly convertibleQuickDirects?: readonly ConvertibleQuickDirect[]
+  readonly onConvertQuickDirect?: (chat: ConvertibleQuickDirect, group: PanelGroupRecord) => void
   readonly pickDirectory?: () => Promise<string | null>
   readonly onUpdate: (groupId: string, patch: { readonly name: string; readonly defaultCwd: string | null; readonly hostChatId?: string }) => Promise<void>
-  readonly onAddMember: (groupId: string, chatId: string) => Promise<void>
+  readonly onAddMember: (groupId: string, chatId: string, candidate?: EligibleGroupCandidate) => Promise<void>
   readonly onRemoveMember: (groupId: string, chatId: string) => Promise<void>
   readonly onCreateBotInGroup?: (group: PanelGroupRecord) => void
   readonly onDelete: (groupId: string) => Promise<void>
@@ -893,6 +1070,8 @@ export function GroupSettingsModal({
   group,
   memberChats,
   candidates,
+  convertibleQuickDirects,
+  onConvertQuickDirect,
   pickDirectory,
   onUpdate,
   onAddMember,
@@ -1098,34 +1277,52 @@ export function GroupSettingsModal({
               </div>
             )}
           </div>
-          {candidates.length > 0 ? (
+          {candidates.length > 0 || (convertibleQuickDirects !== undefined && convertibleQuickDirects.length > 0) ? (
             <div style={styles.field}>
               <span style={styles.label}>{t('workbenchGroupAddMember')}</span>
-              <p style={styles.hint} data-group-privacy-notice="">{t('workbenchGroupPrivacyNotice')}</p>
-              <div style={styles.memberList}>
-                {candidates.map(candidate => (
-                  <PanelCard key={candidate.chatId} style={styles.memberRow}>
-                    <span style={styles.memberInfo}>
-                      <span style={styles.memberName}>{candidate.name}</span>
-                      <span style={styles.memberCwd} title={candidate.cwd}>{shortenDisplayPath(candidate.cwd)}</span>
-                    </span>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => {
-                        setBusy(true)
-                        setError(undefined)
-                        onAddMember(group.id, candidate.chatId)
-                          .catch(() => { setError(t('workbenchActionFailed')) })
-                          .finally(() => { setBusy(false) })
-                      }}
-                    >
-                      {t('workbenchGroupAddMember')}
-                    </Button>
-                  </PanelCard>
-                ))}
-              </div>
+              {candidates.length > 0 ? (
+                <>
+                  <div style={styles.memberList} data-group-candidates="">
+                    {candidates.map(candidate => (
+                      <PanelCard key={candidate.botId} style={styles.memberRow} data-group-candidate={candidate.chatId}>
+                        <span style={styles.memberInfo}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                            <span style={styles.memberName}>{candidate.name}</span>
+                            {candidate.otherGroupNames !== undefined && candidate.otherGroupNames.length > 0 ? (
+                              <Tag tone="neutral" data-candidate-other-groups="">
+                                {t('workbenchCandidateAlsoInGroup', { groups: candidate.otherGroupNames.join(', ') })}
+                              </Tag>
+                            ) : null}
+                          </span>
+                          <span style={styles.memberCwd} title={candidate.cwd}>{shortenDisplayPath(candidate.cwd)}</span>
+                        </span>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => {
+                            setBusy(true)
+                            setError(undefined)
+                            onAddMember(group.id, candidate.chatId, candidate)
+                              .catch(() => { setError(t('workbenchActionFailed')) })
+                              .finally(() => { setBusy(false) })
+                          }}
+                        >
+                          {t('workbenchGroupAddMember')}
+                        </Button>
+                      </PanelCard>
+                    ))}
+                  </div>
+                  <GroupPrivacyNotice t={t} />
+                </>
+              ) : (
+                <p style={styles.hint}>{t('workbenchGroupNoEligibleMembers')}</p>
+              )}
+              <ConvertQuickDirectLink
+                items={convertibleQuickDirects}
+                onConvert={onConvertQuickDirect === undefined ? undefined : chat => { onClose(); onConvertQuickDirect(chat, group) }}
+                t={t}
+              />
             </div>
           ) : null}
           <div style={styles.dangerZone}>
@@ -1155,108 +1352,5 @@ export function GroupSettingsModal({
         )}
       />
     </>
-  )
-}
-
-export interface MemoryPreviewPayload {
-  readonly botId: string
-  readonly text: string
-  readonly meta: PanelMemoryExcerptMeta
-}
-
-export interface MemoryPreviewModalProps {
-  readonly payload: MemoryPreviewPayload | undefined
-  readonly onConfirm: (botId: string, text: string, meta: PanelMemoryExcerptMeta) => Promise<void>
-  readonly onClose: () => void
-  readonly t: PanelTranslate
-}
-
-/**
- * Confirmation & verbatim preview modal before appending any Bot reply excerpt into `MEMORY.md` (D100 B2).
- * Renders raw text inside a monospace `<textarea>` so angle-bracket tags (e.g. `<system>`) are always
- * visible and editable — never swallowed by Markdown/HTML rendering.
- */
-export function MemoryPreviewModal({
-  payload,
-  onConfirm,
-  onClose,
-  t,
-}: MemoryPreviewModalProps): ReactNode {
-  const [draft, setDraft] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
-
-  useEffect(() => {
-    if (payload === undefined) return
-    setDraft(payload.text)
-    setError(undefined)
-    setSaving(false)
-  }, [payload])
-
-  const sourceLine = useMemo(() => {
-    if (payload === undefined) return ''
-    const parts: string[] = []
-    if (payload.meta.authorName) parts.push(payload.meta.authorName)
-    if (payload.meta.turnSeq !== undefined && payload.meta.turnSeq > 0) parts.push(`#${payload.meta.turnSeq}`)
-    if (payload.meta.at !== undefined && Number.isFinite(payload.meta.at)) {
-      parts.push(formatTurnTime(t, { at: payload.meta.at }, Date.now()))
-    }
-    return parts.join(' / ')
-  }, [payload, t])
-
-  const submit = useCallback(async () => {
-    if (payload === undefined || draft.trim() === '') return
-    setSaving(true)
-    setError(undefined)
-    try {
-      await onConfirm(payload.botId, draft, payload.meta)
-      onClose()
-    } catch {
-      setError(t('workbenchActionFailed'))
-    } finally {
-      setSaving(false)
-    }
-  }, [draft, onClose, onConfirm, payload, t])
-
-  return (
-    <Modal
-      open={payload !== undefined}
-      onClose={onClose}
-      title={t('workbenchMemoryPreviewTitle')}
-      closeLabel={t('dismiss')}
-      footer={(
-        <>
-          <Button variant="outline" disabled={saving} onClick={onClose}>{t('cancel')}</Button>
-          <Button
-            variant="primary"
-            disabled={saving || draft.trim() === ''}
-            data-memory-preview-confirm=""
-            onClick={() => { void submit() }}
-          >
-            {saving ? t('workbenchGroupSaving') : t('workbenchMemoryPreviewSave')}
-          </Button>
-        </>
-      )}
-    >
-      <div style={styles.form} data-memory-preview-modal="">
-        {error !== undefined ? <p role="alert" style={styles.error}>{error}</p> : null}
-        <p style={styles.hint}>{t('workbenchMemoryPreviewHint')}</p>
-        {sourceLine !== '' ? (
-          <Tag tone="neutral">
-            <span data-memory-preview-source="">
-              {t('workbenchMemoryPreviewSource', { source: sourceLine })}
-            </span>
-          </Tag>
-        ) : null}
-        <textarea
-          style={styles.memoryTextarea}
-          data-modal-autofocus=""
-          data-memory-preview-text=""
-          aria-label={t('workbenchBotMemoryLabel')}
-          value={draft}
-          onChange={e => { setDraft(e.target.value) }}
-        />
-      </div>
-    </Modal>
   )
 }

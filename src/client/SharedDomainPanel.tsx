@@ -1,0 +1,1064 @@
+/**
+ * Read-only Group Shared Domain right panel (`SharedDomainPanel`) and lightweight
+ * reply-footer activity chips (`RoomActivityChips`) for D101-B / D101-C.
+ *
+ * Hard invariants:
+ * - Strictly read-only for humans: ZERO text inputs, ZERO create/edit forms.
+ * - Safety escape hatch ONLY: `⋯` Menu -> `Modal(tone="warning")` to clear a board or
+ *   permanently purge a toxic/corrupt task (zero editing).
+ * - Performance (D62 / D77): folded sections & collapsed boards UNMOUNT children
+ *   (never `display: none`); static `StateDot` (`still`, D56); lazy icon construction
+ *   (Lesson 14 — never read primitive icons at module top level).
+ * - Typography & lint (D88): zero bare font sizes, zero literal middle-dot characters.
+ *
+ * @module dsh-acp-resume/client/SharedDomainPanel
+ */
+
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type ReactNode,
+} from 'react'
+import { DetailMarkdown } from './detail-markdown.tsx'
+import { AcpMarkdownLinks, type OpenWorkspacePathFn, type WorkbenchFilePreviewRequest } from './markdown-links.tsx'
+import type {
+  GroupDomainSourceFace,
+  PanelGroupBoard,
+  PanelGroupReplyPost,
+  PanelGroupTask,
+  PanelGroupTurnActivity,
+} from './face.ts'
+import type { PanelTranslate } from './locales.ts'
+import {
+  Button,
+  CARD_BORDER,
+  CARD_RADIUS,
+  CARD_SURFACE,
+  DISCLOSURE_TITLE_CLASS,
+  DisclosureRow,
+  FONT_SIZE_BODY,
+  FONT_SIZE_MICRO,
+  FONT_SIZE_SECONDARY,
+  FONT_SIZE_SMALL,
+  GHOST_LINK_STYLE,
+  IconEllipsisOutlineRegular,
+  IconSparkleRegular,
+  META_DOT_INLINE_STYLE,
+  Menu,
+  MetaDot,
+  Modal,
+  StateDot,
+  Tag,
+  cleanPreview,
+  type MenuEntry,
+  type StateDotState,
+  type TagTone,
+} from './panel-chrome.tsx'
+import { formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
+
+export interface SharedDomainHighlight {
+  readonly kind: 'task' | 'board'
+  readonly id: string
+  readonly nonce: number
+}
+
+// Lesson 14: build official icon nodes lazily inside render, never at module top level.
+let cachedIcons: { readonly sparkle: ReactNode; readonly more: ReactNode } | undefined
+function domainIcons(): { readonly sparkle: ReactNode; readonly more: ReactNode } {
+  if (cachedIcons === undefined) {
+    cachedIcons = {
+      sparkle: <IconSparkleRegular size={13} />,
+      more: <IconEllipsisOutlineRegular size={13} />,
+    }
+  }
+  return cachedIcons
+}
+
+const styles = {
+  panel: {
+    display: 'flex',
+    flexDirection: 'column',
+    minHeight: 0,
+    minWidth: 0,
+    background: 'var(--dsw-alias-bg-base)',
+    boxSizing: 'border-box',
+    overflow: 'hidden',
+  },
+  panelWide: {
+    width: 288,
+    flex: 'none',
+    borderLeft: CARD_BORDER,
+  },
+  panelCompact: {
+    width: 248,
+    flex: 'none',
+    borderLeft: CARD_BORDER,
+  },
+  panelFull: {
+    flex: 1,
+    width: '100%',
+  },
+  header: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    minHeight: 48,
+    padding: '0 12px',
+    borderBottom: CARD_BORDER,
+    flex: 'none',
+    minWidth: 0,
+    boxSizing: 'border-box',
+  },
+  headerTitles: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    flex: 1,
+    minWidth: 0,
+  },
+  heading: {
+    margin: 0,
+    fontSize: FONT_SIZE_SECONDARY,
+    fontWeight: 600,
+    color: 'var(--dsw-alias-label-primary)',
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  },
+  subHint: {
+    margin: 0,
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  },
+  scroll: {
+    flex: 1,
+    minHeight: 0,
+    overflowY: 'auto',
+    overflowX: 'hidden',
+    padding: '8px 10px 16px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 12,
+    boxSizing: 'border-box',
+  },
+  section: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 6,
+    minWidth: 0,
+  },
+  sectionBody: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 6,
+    paddingLeft: 2,
+    minWidth: 0,
+  },
+  sectionSubtitle: {
+    margin: '0 0 2px 2px',
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  emptyText: {
+    margin: '2px 4px',
+    fontSize: FONT_SIZE_SMALL,
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  errorRow: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+    padding: '6px 8px',
+    borderRadius: 8,
+    border: CARD_BORDER,
+    background: CARD_SURFACE,
+  },
+  errorText: {
+    margin: 0,
+    fontSize: FONT_SIZE_SMALL,
+    color: 'var(--dsw-alias-state-error-primary)',
+  },
+  itemCard: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 4,
+    padding: '8px 10px',
+    borderRadius: CARD_RADIUS,
+    border: CARD_BORDER,
+    background: CARD_SURFACE,
+    minWidth: 0,
+    boxSizing: 'border-box',
+  },
+  itemCardBlocked: {
+    borderColor: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-border-l2))',
+  },
+  itemCardHighlighted: {
+    outline: '1.5px solid var(--dsw-alias-brand-primary, var(--dsw-alias-link))',
+    outlineOffset: 1,
+  },
+  itemHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+  },
+  taskId: {
+    flex: 'none',
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 600,
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontVariantNumeric: 'tabular-nums',
+  },
+  taskTitle: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: FONT_SIZE_SMALL,
+    fontWeight: 500,
+    color: 'var(--dsw-alias-label-primary)',
+    overflowWrap: 'anywhere',
+  },
+  taskDetail: {
+    margin: 0,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: 1.45,
+    color: 'var(--dsw-alias-label-secondary)',
+    overflowWrap: 'anywhere',
+  },
+  taskBlockedDetail: {
+    margin: 0,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: 1.45,
+    color: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-error-primary))',
+    overflowWrap: 'anywhere',
+  },
+  metaLine: {
+    display: 'flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 4,
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+    minWidth: 0,
+  },
+  iconBtn: {
+    height: 22,
+    minWidth: 22,
+    padding: '0 4px',
+    flex: 'none',
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  boardOwner: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: FONT_SIZE_SMALL,
+    fontWeight: 600,
+    color: 'var(--dsw-alias-label-primary)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  boardPreview: {
+    margin: 0,
+    fontSize: FONT_SIZE_SMALL,
+    lineHeight: 1.5,
+    color: 'var(--dsw-alias-label-secondary)',
+    whiteSpace: 'pre-line',
+    overflowWrap: 'anywhere',
+    overflow: 'hidden',
+    display: '-webkit-box',
+    WebkitBoxOrient: 'vertical',
+    WebkitLineClamp: 3,
+  },
+  boardBody: {
+    minWidth: 0,
+    maxHeight: 320,
+    overflowY: 'auto',
+    fontSize: FONT_SIZE_BODY,
+  },
+  subFoldWrap: {
+    marginTop: 2,
+    minWidth: 0,
+  },
+  modalBody: {
+    margin: 0,
+    fontSize: FONT_SIZE_SECONDARY,
+    lineHeight: 1.5,
+    color: 'var(--dsw-alias-label-secondary)',
+  },
+  modalFooter: {
+    display: 'flex',
+    justifyContent: 'flex-end',
+    gap: 8,
+    marginTop: 14,
+  },
+  chipsRow: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 2,
+    marginBottom: 4,
+    minWidth: 0,
+  },
+  chipBtn: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    maxWidth: '100%',
+    height: 22,
+    padding: '0 6px',
+    borderRadius: 'var(--dsw-radius-xs, 4px)',
+    border: 'none',
+    background: 'transparent',
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    cursor: 'pointer',
+    textAlign: 'left',
+    transition: 'background var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease), color var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease)',
+  },
+  chipBtnBlocked: {
+    background: 'var(--dsw-alias-state-warn-tertiary)',
+    color: 'var(--dsw-alias-state-warn-label)',
+    fontWeight: 500,
+  },
+  chipText: {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    minWidth: 0,
+  },
+} satisfies Record<string, CSSProperties>
+
+function taskDotState(status: PanelGroupTask['status']): StateDotState {
+  switch (status) {
+    case 'blocked': return 'warning'
+    case 'doing': return 'ongoing'
+    case 'done': return 'done'
+    case 'todo': return 'idle'
+  }
+}
+
+function taskStatusMeta(status: PanelGroupTask['status'], t: PanelTranslate): { readonly label: string; readonly tone: TagTone } {
+  switch (status) {
+    case 'blocked': return { label: t('taskStatusBlocked'), tone: 'warning' }
+    case 'doing': return { label: t('taskStatusDoing'), tone: 'info' }
+    case 'done': return { label: t('taskStatusDone'), tone: 'neutral' }
+    case 'todo': return { label: t('taskStatusTodo'), tone: 'neutral' }
+  }
+}
+
+const TaskItemCard = memo(function TaskItemCard({
+  task,
+  deleted,
+  highlighted,
+  now,
+  canPurge,
+  onRequestPurge,
+  onJumpToPost,
+  t,
+}: {
+  readonly task: PanelGroupTask
+  readonly deleted: boolean
+  readonly highlighted: boolean
+  readonly now: number
+  readonly canPurge: boolean
+  readonly onRequestPurge: (task: PanelGroupTask) => void
+  readonly onJumpToPost?: (seq: number) => void
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [menuOpen, setMenuOpen] = useState(false)
+  const icons = domainIcons()
+  const statusInfo = taskStatusMeta(task.status, t)
+  const menuItems = useMemo<readonly MenuEntry[]>(() => [
+    { id: 'purge', label: t('taskPurgeAction'), danger: true },
+  ], [t])
+
+  const cardStyle: CSSProperties = {
+    ...styles.itemCard,
+    ...(task.status === 'blocked' && !deleted ? styles.itemCardBlocked : {}),
+    ...(highlighted ? styles.itemCardHighlighted : {}),
+  }
+
+  return (
+    <div
+      style={cardStyle}
+      data-domain-task={task.id}
+      data-domain-task-status={deleted ? 'deleted' : task.status}
+    >
+      <div style={styles.itemHeader}>
+        <StateDot state={deleted ? 'idle' : taskDotState(task.status)} />
+        <span style={styles.taskId}>{task.id}</span>
+        <span style={styles.taskTitle}>{task.title}</span>
+        {!deleted ? <Tag tone={statusInfo.tone}>{statusInfo.label}</Tag> : null}
+        {canPurge ? (
+          <Menu
+            open={menuOpen}
+            onClose={() => { setMenuOpen(false) }}
+            portal
+            autoFocus
+            align="end"
+            items={menuItems}
+            onSelect={(id) => {
+              setMenuOpen(false)
+              if (id === 'purge') onRequestPurge(task)
+            }}
+            anchor={(
+              <Button
+                size="sm"
+                variant="ghost"
+                style={styles.iconBtn}
+                aria-label={t('sharedDomainMoreActionsAria')}
+                data-domain-task-menu={task.id}
+                onClick={() => { setMenuOpen(v => !v) }}
+              >
+                {icons.more}
+              </Button>
+            )}
+          />
+        ) : null}
+      </div>
+
+      {!deleted && task.status === 'blocked' && task.blockedReason !== undefined ? (
+        <p style={styles.taskBlockedDetail} data-domain-task-blocked-reason={task.id}>
+          {task.blockedReason}
+          {task.blockedOn !== undefined ? ` (${t('taskBlockedOnLabel', { target: task.blockedOn })})` : ''}
+        </p>
+      ) : null}
+
+      {!deleted && task.status === 'done' && task.outcome !== undefined ? (
+        <p style={styles.taskDetail} data-domain-task-outcome={task.id}>
+          {t('taskOutcomeLabel', { text: task.outcome })}
+        </p>
+      ) : null}
+
+      {!deleted && task.notes !== undefined && task.status !== 'done' ? (
+        <p style={styles.taskDetail}>{task.notes}</p>
+      ) : null}
+
+      {deleted ? (
+        <p style={styles.taskDetail}>
+          {t('taskDeletedByLabel', { name: task.deletedBy?.name ?? task.updatedBy.name })}
+          {task.deleteReason !== undefined ? ` — ${task.deleteReason}` : ''}
+        </p>
+      ) : null}
+
+      <div style={styles.metaLine}>
+        {task.assigneeName !== undefined && !deleted ? (
+          <>
+            <span>{t('taskAssigneeLabel', { name: task.assigneeName })}</span>
+            {task.updatedBy.name !== task.assigneeName ? (
+              <>
+                <MetaDot style={META_DOT_INLINE_STYLE} />
+                <span>{task.updatedBy.name}</span>
+              </>
+            ) : null}
+          </>
+        ) : (
+          <span>{task.updatedBy.name}</span>
+        )}
+        {task.updatedBy.kind === 'bot' ? <Tag tone="neutral">{t('sharedDomainAiBadge')}</Tag> : null}
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>
+          <MetaDot style={META_DOT_INLINE_STYLE} />
+          <span title={formatTurnTimeTitle(t, { at: deleted ? (task.deletedAt ?? task.updatedAt) : task.updatedAt }, now)}>
+            {formatTurnTime(t, { at: deleted ? (task.deletedAt ?? task.updatedAt) : task.updatedAt }, now)}
+          </span>
+        </span>
+        {task.sourcePostSeq !== undefined && onJumpToPost !== undefined ? (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>
+            <MetaDot style={META_DOT_INLINE_STYLE} />
+            <Button
+              size="sm"
+              variant="ghost"
+              style={GHOST_LINK_STYLE}
+              aria-label={t('sharedDomainJumpToPostAria')}
+              data-domain-jump-post={task.sourcePostSeq}
+              onClick={() => { onJumpToPost(task.sourcePostSeq!) }}
+            >
+              {t('sharedDomainJumpToPost')}
+            </Button>
+          </span>
+        ) : null}
+      </div>
+    </div>
+  )
+})
+
+const BoardMemberCard = memo(function BoardMemberCard({
+  board,
+  cwd,
+  expanded,
+  highlighted,
+  now,
+  canClear,
+  onToggleExpand,
+  onRequestClear,
+  onJumpToPost,
+  onPreviewFile,
+  onOpenWorkspacePath,
+  t,
+}: {
+  readonly board: PanelGroupBoard
+  readonly cwd?: string
+  readonly expanded: boolean
+  readonly highlighted: boolean
+  readonly now: number
+  readonly canClear: boolean
+  readonly onToggleExpand: (chatId: string) => void
+  readonly onRequestClear: (board: PanelGroupBoard) => void
+  readonly onJumpToPost?: (seq: number) => void
+  readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
+  readonly onOpenWorkspacePath?: OpenWorkspacePathFn
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [menuOpen, setMenuOpen] = useState(false)
+  const icons = domainIcons()
+  const isEmpty = board.bytes === 0 || board.content.trim() === ''
+  const menuItems = useMemo<readonly MenuEntry[]>(() => [
+    { id: 'clear', label: t('boardClearAction'), danger: true, disabled: isEmpty },
+  ], [isEmpty, t])
+
+  const cardStyle: CSSProperties = {
+    ...styles.itemCard,
+    ...(highlighted ? styles.itemCardHighlighted : {}),
+  }
+
+  return (
+    <div style={cardStyle} data-domain-board={board.chatId}>
+      <div style={styles.itemHeader}>
+        <span style={styles.boardOwner} title={board.authorName}>{board.authorName}</span>
+        {!isEmpty ? <Tag tone="neutral">{t('sharedDomainAiBadge')}</Tag> : null}
+        {canClear && !isEmpty ? (
+          <Menu
+            open={menuOpen}
+            onClose={() => { setMenuOpen(false) }}
+            portal
+            autoFocus
+            align="end"
+            items={menuItems}
+            onSelect={(id) => {
+              setMenuOpen(false)
+              if (id === 'clear') onRequestClear(board)
+            }}
+            anchor={(
+              <Button
+                size="sm"
+                variant="ghost"
+                style={styles.iconBtn}
+                aria-label={t('sharedDomainMoreActionsAria')}
+                data-domain-board-menu={board.chatId}
+                onClick={() => { setMenuOpen(v => !v) }}
+              >
+                {icons.more}
+              </Button>
+            )}
+          />
+        ) : null}
+      </div>
+
+      <div style={styles.metaLine}>
+        <span>{t('boardOwnerWritable')}</span>
+        {board.updatedAt !== undefined ? (
+          <>
+            <MetaDot style={META_DOT_INLINE_STYLE} />
+            <span title={formatTurnTimeTitle(t, { at: board.updatedAt }, now)}>
+              {formatTurnTime(t, { at: board.updatedAt }, now)}
+            </span>
+          </>
+        ) : null}
+        {board.sourcePostSeq !== undefined && onJumpToPost !== undefined ? (
+          <>
+            <MetaDot style={META_DOT_INLINE_STYLE} />
+            <Button
+              size="sm"
+              variant="ghost"
+              style={GHOST_LINK_STYLE}
+              aria-label={t('sharedDomainJumpToPostAria')}
+              data-domain-jump-post={board.sourcePostSeq}
+              onClick={() => { onJumpToPost(board.sourcePostSeq!) }}
+            >
+              {t('sharedDomainJumpToPost')}
+            </Button>
+          </>
+        ) : null}
+      </div>
+
+      {isEmpty ? (
+        <p style={styles.emptyText} data-domain-board-empty={board.chatId}>{t('boardEmpty')}</p>
+      ) : expanded ? (
+        <>
+          {/* D62 / D77: full Markdown mounts ONLY while this specific board is expanded. */}
+          <div style={styles.boardBody} data-domain-board-full={board.chatId}>
+            <AcpMarkdownLinks
+              cwd={cwd ?? '/'}
+              chatId={board.chatId}
+              onPreviewFile={onPreviewFile}
+              onOpenWorkspacePath={onOpenWorkspacePath}
+              t={t}
+            >
+              <DetailMarkdown text={board.content} variant="compact" t={t} />
+            </AcpMarkdownLinks>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
+            <Button
+              size="sm"
+              variant="ghost"
+              style={GHOST_LINK_STYLE}
+              data-domain-board-toggle={board.chatId}
+              onClick={() => { onToggleExpand(board.chatId) }}
+            >
+              {t('boardCollapse')}
+            </Button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p style={styles.boardPreview} data-domain-board-preview={board.chatId}>
+            {cleanPreview(board.content, { maxLines: 3, maxChars: 180 }) || board.content}
+          </p>
+          <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
+            <Button
+              size="sm"
+              variant="ghost"
+              style={GHOST_LINK_STYLE}
+              data-domain-board-toggle={board.chatId}
+              onClick={() => { onToggleExpand(board.chatId) }}
+            >
+              {t('boardExpand')}
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  )
+})
+
+export interface SharedDomainPanelProps {
+  readonly domain: GroupDomainSourceFace
+  readonly wide: boolean
+  readonly compact?: boolean
+  readonly cwdByChatId?: ReadonlyMap<string, string>
+  readonly highlighted?: SharedDomainHighlight
+  readonly onClearBoard?: (chatId: string) => Promise<void>
+  readonly onPurgeTask?: (taskId: string) => Promise<void>
+  readonly onJumpToPost?: (seq: number) => void
+  readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
+  readonly onOpenWorkspacePath?: OpenWorkspacePathFn
+  readonly onCloseNarrow?: () => void
+  readonly t: PanelTranslate
+}
+
+/**
+ * Read-only right panel for one Group's Shared Domain (Work Items + Per-Bot Boards).
+ * Contains ZERO editing controls for humans; exposes only warning-confirmed safety escape hatches.
+ */
+export const SharedDomainPanel = memo(function SharedDomainPanel({
+  domain,
+  wide,
+  compact = false,
+  cwdByChatId,
+  highlighted,
+  onClearBoard,
+  onPurgeTask,
+  onJumpToPost,
+  onPreviewFile,
+  onOpenWorkspacePath,
+  onCloseNarrow,
+  t,
+}: SharedDomainPanelProps): ReactNode {
+  const snap = useSyncExternalStore(domain.subscribe, domain.getSnapshot)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const icons = domainIcons()
+
+  const [tasksOpen, setTasksOpen] = useState(true)
+  const [doneOpen, setDoneOpen] = useState(false)
+  const [deletedOpen, setDeletedOpen] = useState(false)
+  const [boardsOpen, setBoardsOpen] = useState(true)
+  const [expandedBoards, setExpandedBoards] = useState<ReadonlySet<string>>(() => new Set())
+  const [pendingClearBoard, setPendingClearBoard] = useState<PanelGroupBoard | undefined>(undefined)
+  const [pendingPurgeTask, setPendingPurgeTask] = useState<PanelGroupTask | undefined>(undefined)
+  const [actionBusy, setActionBusy] = useState(false)
+
+  const openTasks = useMemo(() => {
+    const rank: Record<PanelGroupTask['status'], number> = { blocked: 0, doing: 1, todo: 2, done: 3 }
+    return snap.tasks
+      .filter(item => item.status !== 'done')
+      .slice()
+      .sort((a, b) => (rank[a.status] - rank[b.status]) || (b.updatedAt - a.updatedAt))
+  }, [snap.tasks])
+  const doneTasks = useMemo(() => snap.tasks.filter(item => item.status === 'done'), [snap.tasks])
+
+  // Auto-open section & scroll to highlighted task/board when user clicks a room activity chip.
+  useEffect(() => {
+    if (highlighted === undefined) return
+    if (highlighted.kind === 'task') {
+      setTasksOpen(true)
+      if (doneTasks.some(item => item.id === highlighted.id)) setDoneOpen(true)
+      if (snap.deletedTasks.some(item => item.id === highlighted.id)) setDeletedOpen(true)
+    } else {
+      setBoardsOpen(true)
+      setExpandedBoards(prev => new Set(prev).add(highlighted.id))
+    }
+    requestAnimationFrame(() => {
+      const root = scrollRef.current
+      if (root === null) return
+      const selector = highlighted.kind === 'task'
+        ? `[data-domain-task="${highlighted.id}"]`
+        : `[data-domain-board="${highlighted.id}"]`
+      const el = root.querySelector<HTMLElement>(selector)
+      el?.scrollIntoView?.({ block: 'nearest' })
+    })
+  }, [doneTasks, highlighted, snap.deletedTasks])
+
+  const toggleBoard = useCallback((chatId: string) => {
+    setExpandedBoards(prev => {
+      const next = new Set(prev)
+      if (next.has(chatId)) next.delete(chatId)
+      else next.add(chatId)
+      return next
+    })
+  }, [])
+
+  const confirmClearBoard = useCallback(async () => {
+    if (pendingClearBoard === undefined || onClearBoard === undefined || actionBusy) return
+    setActionBusy(true)
+    try {
+      await onClearBoard(pendingClearBoard.chatId)
+      setPendingClearBoard(undefined)
+    } finally {
+      setActionBusy(false)
+    }
+  }, [actionBusy, onClearBoard, pendingClearBoard])
+
+  const confirmPurgeTask = useCallback(async () => {
+    if (pendingPurgeTask === undefined || onPurgeTask === undefined || actionBusy) return
+    setActionBusy(true)
+    try {
+      await onPurgeTask(pendingPurgeTask.id)
+      setPendingPurgeTask(undefined)
+    } finally {
+      setActionBusy(false)
+    }
+  }, [actionBusy, onPurgeTask, pendingPurgeTask])
+
+  const now = snap.fetchedAt ?? Date.now()
+  const nonEmptyBoardsCount = useMemo(
+    () => snap.boards.filter(b => b.bytes > 0).length,
+    [snap.boards],
+  )
+
+  return (
+    <aside
+      style={{ ...styles.panel, ...(wide ? (compact ? styles.panelCompact : styles.panelWide) : styles.panelFull) }}
+      aria-label={t('sharedDomainHeading')}
+      data-shared-domain-panel=""
+      data-shared-domain-mode={wide ? 'side' : 'tab'}
+      data-dot-still=""
+      onKeyDown={(e) => {
+        if (!wide && e.key === 'Escape' && pendingClearBoard === undefined && pendingPurgeTask === undefined) {
+          onCloseNarrow?.()
+        }
+      }}
+    >
+      <div style={styles.header}>
+        <div style={styles.headerTitles}>
+          <h3 style={styles.heading}>{t('sharedDomainHeading')}</h3>
+          <span style={styles.subHint} title={t('sharedDomainReadOnlyHint')}>{t('sharedDomainReadOnlyHint')}</span>
+        </div>
+      </div>
+
+      <div ref={scrollRef} style={styles.scroll} data-shared-domain-scroll="">
+        {snap.status === 'error' ? (
+          <div style={styles.errorRow} role="alert" data-shared-domain-error="">
+            <p style={styles.errorText}>{t('sharedDomainLoadError')}</p>
+            <Button size="sm" variant="outline" onClick={() => { void domain.refresh() }}>
+              {t('directChatRetry')}
+            </Button>
+          </div>
+        ) : null}
+
+        {/* Section 1: Group Work Items */}
+        <section style={styles.section} data-shared-domain-section="tasks">
+          <DisclosureRow
+            icon={icons.sparkle}
+            title={`${t('sharedDomainTasksHeading')} (${snap.tasks.length})`}
+            titleClassName={DISCLOSURE_TITLE_CLASS}
+            open={tasksOpen}
+            expandable
+            expandOnRowClick
+            onToggle={() => { setTasksOpen(v => !v) }}
+          />
+          {tasksOpen ? (
+            <div style={styles.sectionBody} data-shared-domain-tasks-body="">
+              <p style={styles.sectionSubtitle}>{t('sharedDomainTasksSubtitle')}</p>
+              {openTasks.length === 0 && doneTasks.length === 0 && snap.deletedTasks.length === 0 ? (
+                <p style={styles.emptyText} data-shared-domain-tasks-empty="">{t('sharedDomainTasksEmpty')}</p>
+              ) : null}
+              {openTasks.map(task => (
+                <TaskItemCard
+                  key={task.id}
+                  task={task}
+                  deleted={false}
+                  highlighted={highlighted?.kind === 'task' && highlighted.id === task.id}
+                  now={now}
+                  canPurge={onPurgeTask !== undefined}
+                  onRequestPurge={setPendingPurgeTask}
+                  onJumpToPost={onJumpToPost}
+                  t={t}
+                />
+              ))}
+              {doneTasks.length > 0 ? (
+                <div style={styles.subFoldWrap} data-shared-domain-done-fold="">
+                  <DisclosureRow
+                    icon={null}
+                    title={t('sharedDomainTasksDoneFold', { count: doneTasks.length })}
+                    titleClassName={DISCLOSURE_TITLE_CLASS}
+                    open={doneOpen}
+                    expandable
+                    expandOnRowClick
+                    onToggle={() => { setDoneOpen(v => !v) }}
+                  />
+                  {doneOpen ? (
+                    <div style={{ ...styles.sectionBody, marginTop: 6 }}>
+                      {doneTasks.map(task => (
+                        <TaskItemCard
+                          key={task.id}
+                          task={task}
+                          deleted={false}
+                          highlighted={highlighted?.kind === 'task' && highlighted.id === task.id}
+                          now={now}
+                          canPurge={onPurgeTask !== undefined}
+                          onRequestPurge={setPendingPurgeTask}
+                          onJumpToPost={onJumpToPost}
+                          t={t}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+              {snap.deletedTasks.length > 0 ? (
+                <div style={styles.subFoldWrap} data-shared-domain-deleted-fold="">
+                  <DisclosureRow
+                    icon={null}
+                    title={t('sharedDomainTasksDeletedFold', { count: snap.deletedTasks.length })}
+                    titleClassName={DISCLOSURE_TITLE_CLASS}
+                    open={deletedOpen}
+                    expandable
+                    expandOnRowClick
+                    onToggle={() => { setDeletedOpen(v => !v) }}
+                  />
+                  {deletedOpen ? (
+                    <div style={{ ...styles.sectionBody, marginTop: 6 }}>
+                      {snap.deletedTasks.map(task => (
+                        <TaskItemCard
+                          key={task.id}
+                          task={task}
+                          deleted
+                          highlighted={highlighted?.kind === 'task' && highlighted.id === task.id}
+                          now={now}
+                          canPurge={onPurgeTask !== undefined}
+                          onRequestPurge={setPendingPurgeTask}
+                          onJumpToPost={onJumpToPost}
+                          t={t}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </section>
+
+        {/* Section 2: Per-Bot Boards */}
+        <section style={styles.section} data-shared-domain-section="boards">
+          <DisclosureRow
+            icon={icons.sparkle}
+            title={`${t('sharedDomainBoardsHeading')} (${nonEmptyBoardsCount}/${snap.boards.length})`}
+            titleClassName={DISCLOSURE_TITLE_CLASS}
+            open={boardsOpen}
+            expandable
+            expandOnRowClick
+            onToggle={() => { setBoardsOpen(v => !v) }}
+          />
+          {boardsOpen ? (
+            <div style={styles.sectionBody} data-shared-domain-boards-body="">
+              <p style={styles.sectionSubtitle}>{t('sharedDomainBoardsSubtitle')}</p>
+              {snap.boards.length === 0 ? (
+                <p style={styles.emptyText}>{t('sharedDomainBoardsEmpty')}</p>
+              ) : (
+                snap.boards.map(board => (
+                  <BoardMemberCard
+                    key={board.chatId}
+                    board={board}
+                    cwd={cwdByChatId?.get(board.chatId)}
+                    expanded={expandedBoards.has(board.chatId)}
+                    highlighted={highlighted?.kind === 'board' && highlighted.id === board.chatId}
+                    now={now}
+                    canClear={onClearBoard !== undefined}
+                    onToggleExpand={toggleBoard}
+                    onRequestClear={setPendingClearBoard}
+                    onJumpToPost={onJumpToPost}
+                    onPreviewFile={onPreviewFile}
+                    onOpenWorkspacePath={onOpenWorkspacePath}
+                    t={t}
+                  />
+                ))
+              )}
+            </div>
+          ) : null}
+        </section>
+      </div>
+
+      {/* Safety escape hatch Modal: Clear Board (no text inputs — strictly clear only) */}
+      <Modal
+        open={pendingClearBoard !== undefined}
+        onClose={() => { if (!actionBusy) setPendingClearBoard(undefined) }}
+        tone="warning"
+        closeLabel={t('cancel')}
+        title={pendingClearBoard === undefined ? '' : t('boardClearTitle', { name: pendingClearBoard.authorName })}
+      >
+        <p style={styles.modalBody}>{t('boardClearBody')}</p>
+        <div style={styles.modalFooter}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={actionBusy}
+            data-modal-autofocus=""
+            onClick={() => { setPendingClearBoard(undefined) }}
+          >
+            {t('cancel')}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            style={{ color: 'var(--dsw-alias-state-error-primary)' }}
+            disabled={actionBusy}
+            data-domain-confirm-clear-board=""
+            onClick={() => { void confirmClearBoard() }}
+          >
+            {t('boardClearConfirm')}
+          </Button>
+        </div>
+      </Modal>
+
+      {/* Safety escape hatch Modal: Permanently Purge Task (no text inputs — strictly purge only) */}
+      <Modal
+        open={pendingPurgeTask !== undefined}
+        onClose={() => { if (!actionBusy) setPendingPurgeTask(undefined) }}
+        tone="warning"
+        closeLabel={t('cancel')}
+        title={pendingPurgeTask === undefined ? '' : t('taskPurgeTitle', { id: pendingPurgeTask.id })}
+      >
+        <p style={styles.modalBody}>{t('taskPurgeBody')}</p>
+        <div style={styles.modalFooter}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={actionBusy}
+            data-modal-autofocus=""
+            onClick={() => { setPendingPurgeTask(undefined) }}
+          >
+            {t('cancel')}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            style={{ color: 'var(--dsw-alias-state-error-primary)' }}
+            disabled={actionBusy}
+            data-domain-confirm-purge-task=""
+            onClick={() => { void confirmPurgeTask() }}
+          >
+            {t('taskPurgeConfirm')}
+          </Button>
+        </div>
+      </Modal>
+    </aside>
+  )
+})
+
+function compactActivityLabel(activity: PanelGroupTurnActivity, t: PanelTranslate): string {
+  const id = activity.taskId
+  switch (activity.kind) {
+    case 'task-created': return id !== undefined ? `${id} ${t('taskStatusTodo')}` : t('taskActivityCreated', { summary: activity.summary })
+    case 'task-updated': return id !== undefined ? `${id} ${t('taskStatusDoing')}` : t('taskActivityUpdated', { summary: activity.summary })
+    case 'task-blocked': return id !== undefined ? `${id} ${t('taskStatusBlocked')}` : t('taskActivityBlocked', { summary: activity.summary })
+    case 'task-done': return id !== undefined ? `${id} ${t('taskStatusDone')}` : t('taskActivityDone', { summary: activity.summary })
+    case 'task-deleted': return id !== undefined ? `${id} ${t('delete')}` : t('taskActivityDeleted', { summary: activity.summary })
+    case 'board-updated': return t('boardActivityUpdated')
+    case 'memory-updated': return t('boardActivityMemoryUpdated')
+  }
+}
+
+function activityChipTitle(activity: PanelGroupTurnActivity, t: PanelTranslate): string {
+  switch (activity.kind) {
+    case 'task-created': return t('taskActivityCreated', { summary: activity.summary })
+    case 'task-updated': return t('taskActivityUpdated', { summary: activity.summary })
+    case 'task-blocked': return t('taskActivityBlocked', { summary: activity.summary })
+    case 'task-done': return t('taskActivityDone', { summary: activity.summary })
+    case 'task-deleted': return t('taskActivityDeleted', { summary: activity.summary })
+    case 'board-updated': return t('boardActivityUpdated')
+    case 'memory-updated': return t('boardActivityMemoryUpdated')
+  }
+}
+
+/**
+ * Whisper-quiet inline activity references rendered strictly BELOW a `GroupReplyCard`
+ * so users can jump straight to mutated tasks/boards in the fixed right panel without
+ * duplicating the Bot's reply text (DESIGN-SYSTEM §八.4).
+ */
+export const RoomActivityChips = memo(function RoomActivityChips({
+  entry,
+  onSelectActivity,
+  t,
+}: {
+  readonly entry: PanelGroupReplyPost
+  readonly onSelectActivity: (target: { readonly kind: 'task' | 'board'; readonly id: string }) => void
+  readonly t: PanelTranslate
+}): ReactNode {
+  const activities = entry.activities
+  if (activities === undefined || activities.length === 0) return null
+  return (
+    <div style={styles.chipsRow} data-room-activity-chips={entry.seq}>
+      {activities.map((activity, idx) => {
+        const isBlocked = activity.kind === 'task-blocked'
+        const label = compactActivityLabel(activity, t)
+        const fullTitle = activityChipTitle(activity, t)
+        const target: { readonly kind: 'task' | 'board'; readonly id: string } | undefined =
+          activity.taskId !== undefined
+            ? { kind: 'task', id: activity.taskId }
+            : activity.kind === 'board-updated'
+              ? { kind: 'board', id: entry.chatId }
+              : undefined
+        return (
+          <button
+            key={`${activity.kind}:${activity.taskId ?? idx}:${activity.at}`}
+            type="button"
+            className="acp-room-activity-link"
+            style={{ ...styles.chipBtn, ...(isBlocked ? styles.chipBtnBlocked : {}) }}
+            data-room-activity-chip={activity.kind}
+            disabled={target === undefined}
+            title={fullTitle}
+            onClick={() => { if (target !== undefined) onSelectActivity(target) }}
+          >
+            {isBlocked ? <StateDot state="warning" /> : null}
+            <span style={styles.chipText}>{label}{target !== undefined ? ' ↗' : ''}</span>
+          </button>
+        )
+      })}
+    </div>
+  )
+})

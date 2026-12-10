@@ -342,7 +342,7 @@ export function apply(ctx: Context): void {
     const groupRoomSourceFor = (groupId: string): GroupRoomSourceFace => {
       let room = groupRooms.get(groupId)
       if (room === undefined) {
-        room = new GroupRoomSource(scope.connection.rpc, groupId)
+        room = new GroupRoomSource(scope.connection.rpc, groupId, undefined, { withDomain: true })
         groupRooms.set(groupId, room)
       }
       return room
@@ -431,14 +431,27 @@ export function apply(ctx: Context): void {
           const res = await callPanel(scope.connection.rpc, 'workbenchAddGroupMember', { groupId, chatId, ...(roleHint === undefined ? {} : { roleHint }) }) as PanelGroupRecord
           void source.refresh()
           void workbenchState.refresh()
-          void groupRooms.get(groupId)?.refresh()
+          const room = groupRooms.get(groupId)
+          void room?.refresh()
+          void room?.domain?.refresh()
+          return res
+        },
+        addGroupBot: async (groupId, botId, roleHint) => {
+          const res = await callPanel(scope.connection.rpc, 'workbenchAddGroupBot', { groupId, botId, ...(roleHint === undefined ? {} : { roleHint }) }) as { readonly group: PanelGroupRecord; readonly chatId: string }
+          void source.refresh()
+          void workbenchState.refresh()
+          const room = groupRooms.get(groupId)
+          void room?.refresh()
+          void room?.domain?.refresh()
           return res
         },
         removeGroupMember: async (groupId, chatId) => {
           const res = await callPanel(scope.connection.rpc, 'workbenchRemoveGroupMember', { groupId, chatId }) as PanelGroupRecord
           void source.refresh()
           void workbenchState.refresh()
-          void groupRooms.get(groupId)?.refresh()
+          const room = groupRooms.get(groupId)
+          void room?.refresh()
+          void room?.domain?.refresh()
           return res
         },
         deleteGroup: async (groupId) => {
@@ -459,7 +472,9 @@ export function apply(ctx: Context): void {
             readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
           }
           void source.refresh()
-          void groupRooms.get(groupId)?.refresh()
+          const room = groupRooms.get(groupId)
+          void room?.refresh()
+          void room?.domain?.refresh()
           return {
             wokenChatIds: res.wokenChatIds,
             steeredChatIds: res.steeredChatIds ?? [],
@@ -472,8 +487,19 @@ export function apply(ctx: Context): void {
             readonly inReplyToSeq: number
           }
           void source.refresh()
-          void groupRooms.get(groupId)?.refresh()
+          const room = groupRooms.get(groupId)
+          void room?.refresh()
+          void room?.domain?.refresh()
           return res
+        },
+        readFile: async (chatId, path) => {
+          return await callPanel(scope.connection.rpc, 'workbenchReadFile', { chatId, path }) as import('./markdown-links.tsx').WorkbenchFilePreviewData
+        },
+        openWorkspacePath: async (input) => {
+          await scope.connection.rpc.call('session', 'openWorkspacePath', {
+            path: input.path,
+            action: input.action,
+          })
         },
       },
     }), 'dsh-acp-resume.main-monitor')
