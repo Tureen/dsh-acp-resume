@@ -53,6 +53,7 @@ export function chatEqual(a: PanelChat, b: PanelChat): boolean {
     && a.remoteDelete === b.remoteDelete
     && a.steer === b.steer
     && a.direct === b.direct
+    && a.mainContextUnavailable === b.mainContextUnavailable
     && latestTurnEqual(a.latestTurn, b.latestTurn)
 }
 

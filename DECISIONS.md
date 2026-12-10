@@ -1836,6 +1836,8 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 > **修订（2026-12-09，D89，1.7.0）**：上述「面板发的和工具发的走同一条线」精确为——**对已派工会话**（由主模型工具创建、或已绑定派工的角色）仍走同一条线（`notifyOwner` 默认 `true`，挂 owner job 通知主会话，冷会话诚实拒绝）；**用户从零通过右侧栏「新建 ACP 对话」开启的直聊**（`acpResume/start`）默认 `notifyOwner: false` 不挂 job。理由：用户直接开 ACP 对话的意图是不打扰主模型，且常在空白/未激活主会话下发起，若强挂 job 会直接撞 `JOB_OWNER_NOT_LIVE` 并在活会话上白唤醒主模型。
 >
 > **再修订（2026-12-09，D94，1.8.0）**：进一步精确为——**右侧栏输入框主动发新轮（非在途 steer）统一默认静默追问（`notifyOwner: false`）**，不再按「直聊 vs 已派工」出身切默认；**仅已派工（非 `direct`）会话提供「完成后同步给主会话」显式勾选（默认关、发送后复位）**，勾选时才传 `notifyOwner: true` 挂载独立 `kind: 'acp-user-chat'` 同步任务并附 `[用户主动对话·仅同步]` 标签与非派工行为边界提示（冷主会话此时诚实拒绝，不降级）。理由见 D94：DSH `tool-jobs` 无 per-job `quiet` 开关，挂 job 必在空闲主会话触发 `wakeup` 唤醒主模型；且默认静默同时打通冷会话追问并消除「挂 job 叫醒主模型误接手调度」的风险。
+>
+> **再修订（2026-12-10，D99，1.8.4）**：已派工会话（`direct !== true`）**MVP 阶段不挂载**伴随主会话读取 MCP 工具（`dsh_main_session`），保持 worker 上下文隔离边界——派工任务由主模型精准投喂所需背景，不让子代理反向窥探主会话其余分支。
 
 决策：
 1. **D44 写边界守恒**：右侧栏详情页（`ChatDetailBody`）仅在 `!readOnly && currentSessionId !== undefined && chat.ownerSessionId === currentSessionId` 时于底部固定停靠区挂载输入框（零 `sticky`，守 D49）；跨会话全宽监控台 `MainMonitor` 无 seat，继续严守只读 +「回所属对话 ↗」。
@@ -1939,6 +1941,8 @@ D64 的剩余一半:`acp_workflow` 的模板步骤派给角色时,角色仍用�
 - **宿主（`src/panel.ts`、`src/pool.ts`）**：
   - 新增 `@Remote start(sessionId?, options?: { backend?, role? })`：严守 D44 `requireSessionId`，校验参数（拒绝同时传 `backend` 和 `role`），读取 `workspaceDirFor(owner)`（独立直聊在无工作区时回落 `process.cwd()`，按角色启动缺工作区返回 `acp-resume/workspace-required`），调用 `pool.start` 或 `pool.startForRole`（传活会话 `permissionResolver`）。新建会话记入内存集合 `directChats`（不落盘 `registry.json`，守 D6；`purge` 时清理），并在 `list()` / `turns()` 投影内存可选字段 `direct?: true`；已派工角色经 `start({ role })` 重开时保持 D85 属性不转为直聊。失败统一经 `mapStartError` 映射为 D31 安全错误码（不回显原始错误）。
   > **修订(2026-12-09,D93,1.7.1)**:「`directChats` 内存集合、不落盘」改为注册表条目可选字段 `direct: true`(内存集合在 DSH 重启或面板服务重建后丢失,直聊随即退回已派工语义);无工作区时回落 `os.homedir()`,不再用 `process.cwd()`(桌面版宿主进程目录是 `~/.dsh/profiles/desktop`)。详见 D93。
+  >
+  > **再修订(2026-12-10,D99,1.8.4)**:明确产品形态边界——从主会话右侧栏开启的有归属直聊（`ownerSessionId` 且 `direct: true`）固化为**伴随直聊**，自动挂载按需读取当前主会话上下文的只读 MCP 工具（`dsh_main_session`）；左侧栏全宽工作台开启的无主直聊（`ownerSessionId === undefined && direct === true`，D96）保持**纯直聊**，不挂载该工具。`start` 同步收紧非 owner Gateway Peer 准入（`assertNotNonOwnerPeer`）。详见 D99。
   - 扩展 `@Remote send(chatId, message, sessionId?, notifyOwner?)`：仍过 D44 `ownedChat` 与 D6 `assertSendable` 单飞守卫；`shouldNotify = notifyOwner ?? !this.directChats.has(id)`——**直聊默认 `false`** 直调 `pool.send`（不触碰 `jobs.start`，空白/冷主会话可聊；`permission: ask` 在活会话仍桥接 `permissionResolverFor(owner)`，冷会话 fail-closed；服务销毁时中止在途直聊控制器）；**D85 已派工会话默认 `true`** 行为零变化（同步修订 D85）。
 - **客户端（`src/client/DirectChatLauncher.tsx`、`index.ts`、`ChatsPanel.tsx`、`ChatDetail.tsx`、`MainMonitor.tsx`、`chats-source.ts`、`face.ts`、`snapshot-equal.ts`、`locales.ts`）**：
   - 注册 `DIRECT_CHAT_ID`（`dsh-acp-resume/direct`，`kind: 'acp-resume.direct'`，`multiple: true`）到 `sidebarRightTabs`、`sidebar.right.tab.guide.entry`（`DirectChatGuideEntry`）与兜底 `sidebar.right.pane.tab`（`DirectChatTabStarter`，兼容从 Guide「更多」菜单打开）。
@@ -2115,3 +2119,47 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 - 六组变异逐一必红并还原：去掉 try/catch(fiber 以 `Conflicting shortcut defaults` 失败)、不要求 `layout`(fiber 以 `cannot get property "layout" without inject` 失败)、快捷键不等 `uiWorkspace`、层不带 id、默认键改回 ⌘⇧A、加回 Linux 默认键。
 - 隔离的真实 DSH web(rc.5 安装包里的 `dsh --profile web`,临时 `DSH_HOME`,插件包取自桌面 profile 副本，换成本分支构建，关掉后端探测):启动正常;宽栏「新会话」右侧出现「ACP」,窄条在「新会话」图标下;点按钮工作台打开，原面板条目同时高亮;快捷键速查里出现「打开或关闭 ACP 工作台」(网页版显示暂无快捷键);临时绑成 ⌥⇧⌘A 后连按两次，依次切到工作台、切回会话页。截图在 `/tmp/acp-ext-design/d97/`(`d97-wide.png`、`d97-rail.png`)。没有动用户的桌面 profile,桌面版按键未实测。
 - 全量回归一次 55 个文件 1149 例全绿。
+
+## D99 伴随直聊按需读取主会话上下文（只读 MCP 工具 + 回环桥接，2026-12-10，1.8.4，修订 D85 / D89）
+
+**背景与形态定案**：
+- 用户在 DSH 主会话旁的右侧栏开启 ACP 直聊（伴随直聊）时，希望 ACP 在需要了解主会话背景时能读到主会话信息，但**不能由宿主每次发消息强塞全量/增量简报**——应做成「ACP 想读就读、不想读零开销」的按需工具形态。
+- 产品形态与既有入口严格区分：
+  - **右侧栏有归属直聊（`ownerSessionId` 且 `direct: true`）= 伴随直聊**：自动挂载只读 `dsh_main_session` MCP 工具；
+  - **左侧栏全宽「ACP」工作台无主直聊（`ownerSessionId === undefined && direct === true`，D96）= 纯直聊**：无主会话，不挂载；
+  - **主模型派工会话（`direct !== true`，D85）**：MVP 不挂载，维持 worker 上下文隔离。
+
+**第 0 步真机探针结果（`/tmp/d99-probe/`，开工前实测四后端）**：
+| 后端（实测版本） | `mcpServers` 支持 | 实测链路与关键发现 | Token 落盘审计 |
+|---|---|---|---|
+| `kiro-cli` (`3.9.0`) | **完整支持** | 宣称 `mcpCapabilities: { http: true, sse: true }`，但 stdio 同样原生支持；先发 `server/discover`（回 `-32601`）再起第二个 shim 异步完成 `initialize` → `tools/list` → `tools/call`，跨进程 `session/load` 同样重新拉起新令牌 shim | `~/.kiro` 检索**无落盘**（日志仅记服务器数量） |
+| `agy` (`1.5.20`) | **完整支持** | `mcpCapabilities` 未宣称但 stdio 原生支持；`session/new` 同步完成 `initialize` → `tools/list` → `tools/call` | **发现落盘**：`agy` 会把 `session/new` 的 `mcpServers[].env` 写入 `~/.gemini/antigravity-cli/conversations/<sessionId>.db`；由本方案随机临时端口 + 会话释放/重连/池销毁即时吊销令牌完全封口 |
+| `lingee-cli` | **显式拒绝** | `session/new` 直接返回 `-32602 Session-scoped MCP servers are not supported in this release.`，精确验证本方案的 `-32602` 同进程回退路径 | 检索**无落盘** |
+| `codex` (`0.170.0`) | **本版 MVP 跳过** | `-c mcp_servers.dsh_main_session.*` 可完成 `initialize` + `tools/list`，但本机账号触发 `usageLimitExceeded` 未能完成 `tools/call`；按「探针未全通不硬凑」原则本版 MVP 跳过 Codex，直走 `mainContextUnavailable: true` 诚实提示 | — |
+
+**架构与安全加固（全面合入独立威胁模型审计 7+ 条要求）**：
+1. **宿主进程内回环 MCP 桥（`src/main-context-bridge.ts`）+ 零依赖 stdio shim（`src/mcp-main-session-shim.ts` → `lib/mcp-main-session-shim.js`）**：
+   - 池级共享、懒启动，仅监听 `127.0.0.1:0`（绝不绑 `0.0.0.0` / `::`），随 `pool.disposeAll()` 关闭。
+   - **独立网络面防线**：拒绝任何携带 `Origin` 头的请求（`403`，零 CORS 头）；严格校验 `Host === 127.0.0.1:<port>`（`403`，防 DNS rebinding）；仅接受精确路径 `POST /mcp`（禁查询串令牌、`404`/`405` 挡 `OPTIONS`）；256-bit 随机令牌按 `timingSafeEqual` 校验 `Authorization: Bearer <token>`（`401` 且永不回显令牌）。
+   - **Electron 桌面防弹窗**：`McpServerStdio.env` 显式注入 `ELECTRON_RUN_AS_NODE=1`（同时传 `DSH_MAIN_CTX_URL` 与 `DSH_MAIN_CTX_TOKEN`，绝不放进 `args`），防止 DSH Desktop 的 Electron `process.execPath` 拉起第二个 GUI 窗口。
+   - **防 DoS**：每令牌单飞锁（并发 `tools/call` 立即返 `-32002`）+ 5 秒读超时（`AbortSignal.timeout`）；请求体限 64 KiB。
+   - **shim 响应关联**：对非 2xx（如令牌吊销后 `401`）精确回填原请求 `id`（不透传 `id: null`），捕获 `stdout` EPIPE 静默退出，`stdin` 关闭即以 `0` 退出。
+2. **只读清洗与防提示注入（`src/main-context-reader.ts`）**：
+   - **零废弃 API**：仅调 `ctx.sessionPersistence.stat(id)` + `ctx.sessionPersistence.open(id, 'read')`（不占写锁，绝不调 rc.5 已废弃的 `snapshotEvents`/`eventAt`）；拒绝已删（`stat === undefined`）或已归档（`ctx.workspaceRegistry.archivedSessionIds`）的主会话；按 `stat.revision` 做有界 LRU 缓存（上限 8 会话）避免大冷会话重复解压扫描。
+   - **rc.5 事件类型严格白名单**：仅保留人类 `user/message`（`source` 缺省/`'user'`/`'user-rpc'`）、`assistant/message` 纯 `text` 块与 `compaction/summary`；剔除 `request/header`（系统提示与工具表）、`system/message`、`developer/message`、`agent/inbox/spliced`（其他 ACP 子代理结果）、`tool/call`、`tool/result`、`assistant/attempt`、思考块与图片/附件原始载荷。
+   - **两个只读工具（`readOnlyHint: true`，`additionalProperties: false`）**：`read_main_session({ afterSeq?, beforeSeq?, limit? })` 与 `search_main_session({ query, limit? })`（纯子串 `.includes()` 无正则 ReDoS，`query ≤ 200` 字符）；**严禁任何 `sessionId` / `session_id` 入参**（传入直接 `-32602`）。
+   - **12 KiB 字节硬帽与不可伪造围栏**：按 UTF-8 字节与完整 Unicode 码点安全截断（不切裂中文/emoji）；每次响应生成 16 位随机 hex nonce 标签 `<main-session-data-${nonce} ...>` 包裹结构化 JSON `{ notice, meta, records }`，防主会话文本伪造闭合标记把数据伪装成指令。
+3. **池生命周期、静默忽略检测与回退（`src/connection.ts`、`src/pool.ts`、`src/panel.ts`、`src/client/ChatDetail.tsx`）**：
+   - 令牌绑定源严格取自注册表条目 `ownerSessionId`（绝不采用客户端自报参数）；`panel.start()` 额外执行 `assertNotNonOwnerPeer()` 拦截非 owner Gateway Peer（如 `share-viewer`）。
+   - `close` / `remove` / 空闲释放 / `session/load` 重连 / 建连失败 / `disposeAll` 立即吊销旧令牌；不修改 `registry.json` 格式（D6）。
+   - `connection.ts` 仅对 MCP 相关拒绝（`-32602`、`-32601` 或消息含 `mcp` 的 `-32603`；绝不吞 `-32000` 认证失败或 `isLoadSessionMissing`）在**同一子进程**重试 `mcpServers: []`（D6），避免额外拉进程，并由 `pool` 在内存投影 `mainContextUnavailable: true`（不落盘）。
+   - **静默忽略检测**：`MainContextBridge` 仅在收到该会话带合法令牌的 MCP `initialize` 请求后才记入 `initializedChats`；活伴随直聊尚未完成 `initialize` 或已触发回退时，`PooledChatInfo.mainContextUnavailable = true`，详情页顶栏诚实呈现次阶轻提示「当前后端暂不支持按需读取主会话上下文」（纯直聊与派工会话绝不显示）。`src/run.ts` 保持零改动。
+
+**验证、五组变异与真机实测**：
+- **受影响 9 个测试文件一次性全绿（367/367）**：`d99-companion-mcp.spec.ts` (4/4)、`d99-companion-mcp-gateway.spec.ts` (2/2，真实 `Gateway` + `RemoteAccess` 非 owner 拦截)、`d89-direct-chat-client.spec.tsx` (7/7)、`d89-direct-chat-host.spec.ts` (6/6)、`d93-direct-chat-audit-host.spec.ts` (3/3)、`d96-workbench-gateway.spec.ts` (6/6)、`connection.spec.ts` (73/73)、`client.spec.tsx` (263/263)、`check-client-style.spec.ts` (3/3)。基线 1151 → 1157。
+- **五组变异全确认必红并还原**：① 绕过 Bridge Bearer 令牌校验 → 跨会话读返回 `200` 而非 `401`（红）；② 放开 `sessionId` 参数校验 → 未抛错（红）；③ `pool.release` 不吊销令牌 → 释放后仍可读（红）；④ 去掉非指令数据围栏 → 断言必红；⑤ 关掉 `connection.ts` MCP 回退 → `MOCK_REJECT_MCP=1` 建连直接抛 `AcpConnectionError`（红）。
+- **编译后生产代码真机三端 E2E 实测**：
+  - `kiro-cli 3.9.0`：`initializedDuring: true`、`unavailableAfter: false`、`foundMarker: true`（精确读出 `E2E_OMEGA_991`）、`leakedSystemPrompt: false`、`initializedAfterClose: false`（并实证 kiro 异步初始化会在 `session/new` 返回瞬间短暂 `unavailableBefore: true`，初始化就绪后自动转 `false`）；
+  - `agy 1.5.20`：`initializedDuring: true`、`unavailableBefore: false`、`unavailableAfter: false`、`foundMarker: true`（精确读出 `E2E_OMEGA_991`）、`leakedSystemPrompt: false`、`initializedAfterClose: false`；
+  - `lingee-cli`：`initializedDuring: false`、`unavailableBefore: true`、`unavailableAfter: true`，`-32602` 同进程回退建连成功。
+- **真实 Chromium 视觉验收**：`ego-browser` 416px 实载 DSH `design-platform.css` + `ui-primitives` 截取伴随直聊回退轻提示（`/private/tmp/d99-visual-verify/d99-companion-fallback-notice.png`），确认字阶统一、对齐清晰、零横滚溢出。

@@ -505,6 +505,7 @@ export const zh = {
   directChatErrorBusy: '该角色正在启动会话，请稍候',
   directChatErrorForbidden: '当前连接无权在工作台新建对话',
   directChatErrorGeneric: '未能启动 ACP 对话，请稍后重试',
+  companionMainContextUnavailable: '当前后端暂不支持按需读取主会话上下文',
 } satisfies Record<string, string>
 
 /** Panel copy key. */
@@ -1008,6 +1009,7 @@ export const en: Record<PanelCopyKey, string> = {
   directChatErrorBusy: 'This role is already starting a chat; please wait',
   directChatErrorForbidden: 'This connection is not authorized to start a standalone workbench chat',
   directChatErrorGeneric: 'Could not start ACP chat; try again later',
+  companionMainContextUnavailable: 'This backend does not support on-demand main-session context reading yet',
 }
 
 /** Structural twin of the locale `t` seat for this namespace. */

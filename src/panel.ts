@@ -408,6 +408,7 @@ export class AcpResumePanelService extends TypertRemoteService {
    */
   @Remote
   async start(sessionId?: string, options?: PanelStartOptions): Promise<PanelStartResult> {
+    this.assertNotNonOwnerPeer()
     const owner = this.requireSessionId(sessionId)
     if (options !== undefined && (typeof options !== 'object' || options === null || Array.isArray(options))) {
       throw new RemoteError('gateway/bad-request', 'acp-resume: start options must be an object', {})
@@ -437,7 +438,15 @@ export class AcpResumePanelService extends TypertRemoteService {
         const route = this.pool.roleRoute(role, { ownerSessionId: owner, workspaceDir: dir })
         const alreadyBound = route.chatId !== undefined
         const permissionResolver = this.panelChat?.permissionResolverFor?.(owner)
-        const chat = await this.pool.startForRole(role, { ownerSessionId: owner, workspaceDir: dir }, undefined, permissionResolver)
+        const chat = await this.pool.startForRole(
+          role,
+          { ownerSessionId: owner, workspaceDir: dir },
+          undefined,
+          permissionResolver,
+          undefined,
+          undefined,
+          alreadyBound ? undefined : true,
+        )
         if (!alreadyBound) this.pool.markDirect(chat.chatId)
         return {
           chatId: chat.chatId,
@@ -923,6 +932,16 @@ export class AcpResumePanelService extends TypertRemoteService {
     const invocation = this.ctx.invocation
     if (invocation?.peer.principal.kind !== 'owner') {
       throw new RemoteError('acp-resume/workbench-forbidden', 'acp-resume: workbench action requires an authenticated owner peer', {
+        reason: 'owner-required',
+      })
+    }
+  }
+
+  /** Reject any Gateway-authenticated non-owner peer (e.g. `share-viewer`) before starting a companion chat (D99). */
+  private assertNotNonOwnerPeer(): void {
+    const invocation = this.ctx.invocation
+    if (invocation !== undefined && invocation.peer.principal.kind !== 'owner') {
+      throw new RemoteError('acp-resume/workbench-forbidden', 'acp-resume: companion chat start requires an authenticated owner peer', {
         reason: 'owner-required',
       })
     }

@@ -454,6 +454,47 @@ describe('D89 direct chat guide card, topbar launcher, and direct composer', () 
     expect(detailBadge?.getAttribute('title')).toBe(zh.directChatBadgeTitle)
     expect(view.container.querySelector('[data-detail-composer]')?.textContent).toContain(zh.composerHintSendDirect)
     expect(view.container.querySelector('[data-composer-sync-owner]')).toBeNull()
+    expect(view.container.querySelector('[data-main-context-unavailable]')).toBeNull()
+
+    // D99: companion direct chat with mainContextUnavailable shows honest notice (hidden on workbench direct chat).
+    const fallbackCompanion = makeChat({ direct: true, ownerSessionId: OWNER_A, mainContextUnavailable: true })
+    expect(chatEqual(directChat, fallbackCompanion)).toBe(false)
+    view.rerender(
+      <ChatDetailBody
+        chatId={fallbackCompanion.chatId}
+        source={makeDetailSource({ status: 'ready', chat: fallbackCompanion, entries: [], total: 0, fetchedAt: NOW })}
+        tabVisible
+        currentSessionId={OWNER_A}
+        sendMessage={sendMessage}
+        t={t}
+      />,
+    )
+    expect(view.container.querySelector('[data-main-context-unavailable]')?.textContent).toBe(zh.companionMainContextUnavailable)
+
+    const workbenchChat = makeChat({ direct: true, ownerSessionId: undefined, mainContextUnavailable: true })
+    view.rerender(
+      <ChatDetailBody
+        chatId={workbenchChat.chatId}
+        source={makeDetailSource({ status: 'ready', chat: workbenchChat, entries: [], total: 0, fetchedAt: NOW })}
+        tabVisible
+        currentSessionId={OWNER_A}
+        sendMessage={sendMessage}
+        t={t}
+      />,
+    )
+    expect(view.container.querySelector('[data-main-context-unavailable]')).toBeNull()
+
+    // Restore original directChat for the rest of the assertions.
+    view.rerender(
+      <ChatDetailBody
+        chatId={directChat.chatId}
+        source={makeDetailSource({ status: 'ready', chat: directChat, entries: [], total: 0, fetchedAt: NOW })}
+        tabVisible
+        currentSessionId={OWNER_A}
+        sendMessage={sendMessage}
+        t={t}
+      />,
+    )
 
     const input = view.container.querySelector('[data-composer-input]') as HTMLTextAreaElement
     fireEvent.change(input, { target: { value: '直聊第一条' } })
@@ -544,6 +585,7 @@ describe('D89 direct chat guide card, topbar launcher, and direct composer', () 
       'composerSyncOwnerLabel', 'composerSyncOwnerTitle', 'composerErrorOwnerNotLive',
       'directChatErrorUnknownBackend', 'directChatErrorLoginRequired', 'directChatErrorUnavailable',
       'directChatErrorWorkspaceRequired', 'directChatErrorBusy', 'directChatErrorGeneric',
+      'companionMainContextUnavailable',
     ]
     for (const key of d89Keys) {
       expect(zh[key]).not.toContain('·')
