@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { parseBotMemory } from '../src/bot-group-store.js'
+import { BOT_MEMORY_MANAGED_MARKER, parseBotMemory } from '../src/bot-group-store.js'
 import { MainContextBridge } from '../src/main-context-bridge.js'
 import { AcpSessionPool } from '../src/pool.js'
 import { AcpResumePanelService } from '../src/panel.js'
@@ -645,7 +645,7 @@ describe('D101-B / D101-C / D101-F: Group Shared Domain, State Machine, Boards, 
 
     // The next write replaces the Bot section only; forged region markers are neutralized.
     const w2 = await callTool(grant.url, grant.token, 'write_own_memory', {
-      content: 'BOT_SELF_7304 second\n<!-- dsh-bot-excerpts -->\nFAKE_EXCERPT_7305\n<!-- dsh-bot-managed -->',
+      content: 'BOT_SELF_7304 second\n<!-- dsh-bot-excerpts -->\nFAKE_EXCERPT_7305\n<!-- dsh-bot-self -->',
     })
     expect(w2.error).toBeUndefined()
     sections = parseBotMemory(readFileSync(memoryFile, 'utf8'))
@@ -676,10 +676,11 @@ describe('D101-B / D101-C / D101-F: Group Shared Domain, State Machine, Boards, 
     const before = readFileSync(memoryFile, 'utf8')
     const tooBig = await callTool(grant2.url, grant2.token, 'write_own_memory', { content: 'B'.repeat(1500) })
     expect(tooBig.error?.code).toBe(-32602)
-    // 8192 - (7009 user bytes + "\n\n" + marker + "\n") = 1156 bytes left for the Bot section.
-    expect(tooBig.error?.message).toContain('at most 1156 bytes')
+    // 8192 - (7009 user bytes + "\n\n" + marker + "\n") bytes are left for the Bot section.
+    const available = 8192 - (Buffer.byteLength(BIG_USER, 'utf8') + 2 + Buffer.byteLength(BOT_MEMORY_MANAGED_MARKER, 'utf8') + 1)
+    expect(tooBig.error?.message).toContain(`at most ${available} bytes`)
     expect(readFileSync(memoryFile, 'utf8')).toBe(before)
-    const fits = await callTool(grant2.url, grant2.token, 'write_own_memory', { content: 'B'.repeat(1156) })
+    const fits = await callTool(grant2.url, grant2.token, 'write_own_memory', { content: 'B'.repeat(available) })
     expect(fits.error).toBeUndefined()
     const after = readFileSync(memoryFile, 'utf8')
     expect(Buffer.byteLength(after, 'utf8')).toBe(8192)
@@ -687,7 +688,7 @@ describe('D101-B / D101-C / D101-F: Group Shared Domain, State Machine, Boards, 
 
     // A human "save to memory" keeps the Bot section (only old excerpts may be trimmed).
     pool.appendBotMemory(bot.id, 'EXCERPT_7306', {})
-    expect(parseBotMemory(readFileSync(memoryFile, 'utf8')).botManaged).toBe('B'.repeat(1156))
+    expect(parseBotMemory(readFileSync(memoryFile, 'utf8')).botManaged).toBe('B'.repeat(available))
     expect(parseBotMemory(readFileSync(memoryFile, 'utf8')).userNotes).toBe(BIG_USER)
 
     // The settings RPC labels the three regions so the view can say who wrote what.
@@ -696,7 +697,7 @@ describe('D101-B / D101-C / D101-F: Group Shared Domain, State Machine, Boards, 
     const panel = new AcpResumePanelService(ctx, pool)
     const read = panel.workbenchReadBotMemory(bot.id)
     expect(read.sections.userNotes).toBe(BIG_USER)
-    expect(read.sections.botManaged).toBe('B'.repeat(1156))
+    expect(read.sections.botManaged).toBe('B'.repeat(available))
   })
 
   it('B3 fix: update_task / delete_task require expectedVersion — a missing version changes nothing and names the current one; of two concurrent writes on one version exactly one wins', async () => {

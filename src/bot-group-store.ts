@@ -83,7 +83,7 @@ export const BOT_MEMORY_EXCERPT_SEPARATOR = '\n<!-- dsh-excerpt -->\n'
  * Marker opening the Bot-managed section of `bots/<id>/MEMORY.md` (D101-B fix): the only region
  * `write_own_memory` may replace. Text above the first marker is user-authored and never Bot-writable.
  */
-export const BOT_MEMORY_MANAGED_MARKER = '<!-- dsh-bot-managed -->'
+export const BOT_MEMORY_MANAGED_MARKER = '<!-- dsh-bot-self -->'
 
 /** Anti-injection data notice for user-configured Bot profile & notes. */
 export const BOT_MEMORY_DATA_NOTICE =
