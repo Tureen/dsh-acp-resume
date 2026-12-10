@@ -265,6 +265,10 @@ export const zh = {
   openPluginSettings: '前往插件设置',
   openPluginSettingsLink: '前往插件设置 ↗',
   monitorPanelLabel: 'ACP',
+  // D97: New-session row button and the workbench toggle shortcut.
+  workbenchEntryLabel: 'ACP',
+  workbenchEntryTitle: '打开 ACP 工作台',
+  workbenchShortcutLabel: '打开或关闭 ACP 工作台',
   monitorTitle: 'ACP 实时监控',
   monitorRunning: '{running} 运行中',
   monitorTotal: '共 {total} 个',
@@ -762,6 +766,10 @@ export const en: Record<PanelCopyKey, string> = {
   openPluginSettings: 'Open plugin settings',
   openPluginSettingsLink: 'Plugin settings ↗',
   monitorPanelLabel: 'ACP',
+  // D97: New-session row button and the workbench toggle shortcut.
+  workbenchEntryLabel: 'ACP',
+  workbenchEntryTitle: 'Open ACP workbench',
+  workbenchShortcutLabel: 'Toggle ACP workbench',
   monitorTitle: 'ACP Live Monitor',
   monitorRunning: '{running} running',
   monitorTotal: '{total} total',

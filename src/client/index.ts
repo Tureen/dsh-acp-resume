@@ -15,6 +15,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { ChatsPanel, shortChatId } from './ChatsPanel.tsx'
+import { AcpWorkbenchSessionAction, WORKBENCH_ENTRY_LAYER_ID, registerWorkbenchShortcut, workbenchEntryInjected, type WorkbenchLayoutFace, type WorkbenchShortcutsFace } from './AcpWorkbenchEntry.tsx'
 import { DirectChatGuideEntry, DirectChatTabStarter, type DirectChatGuideInjected } from './DirectChatLauncher.tsx'
 import { openOwnerSession, registerMainMonitor } from './MainMonitor.tsx'
 import { openPluginBundleSettings, registerBundleConfig } from './ProfileSettings.tsx'
@@ -70,6 +71,10 @@ declare module '@deepseek-ai/cordis' {
     }
     /** Client Remote service carrying the mounted stream namespace. */
     remote: WatchRemote
+    /** rc.5 `ui-layout` main-panel selection; optional, read only inside a scope that injected it (D97). */
+    layout: WorkbenchLayoutFace
+    /** rc.5 keyboard command registry; optional, read only inside a scope that injected it (D97). */
+    shortcuts: WorkbenchShortcutsFace
   }
 }
 
@@ -349,6 +354,24 @@ export function apply(ctx: Context): void {
         settings: workbenchSettings,
       },
     }), 'dsh-acp-resume.main-monitor')
+    // D97: quicker ways into that workbench, only on hosts with rc.5 `ui-layout` (older hosts get neither, silently).
+    scope.inject(['layout'], (navScope) => {
+      const layout = navScope.layout
+      navScope.effect(() => navScope.slots.inject('sidebar.session.action', () => navScope.slots.register({
+        name: 'sidebar.session.action',
+        id: WORKBENCH_ENTRY_LAYER_ID,
+        locale: PANEL_LOCALE,
+        inject: () => workbenchEntryInjected(layout, navScope.get('shortcuts') as WorkbenchShortcutsFace | undefined),
+      }, AcpWorkbenchSessionAction)), 'dsh-acp-resume.workbench-entry')
+      // After `uiWorkspace`: the registry fails the later of two overlapping defaults, and that must be ours, never DSH's.
+      navScope.inject(['shortcuts', 'uiWorkspace'], (keyScope) => {
+        keyScope.effect(() => registerWorkbenchShortcut({
+          shortcuts: keyScope.shortcuts,
+          layout,
+          label: () => t('workbenchShortcutLabel'),
+        }), 'dsh-acp-resume.workbench-shortcut')
+      })
+    })
     // D63: dispatch cards in the conversation; only with the right sidebar, whose detail tab they open.
     scope.inject(['sidebarRight'], (viewScope) => {
       viewScope.effect(() => viewScope.locale.register(TOOL_VIEW_LOCALE, toolViewCopy), 'dsh-acp-resume.tool-view-copy')
