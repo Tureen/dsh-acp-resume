@@ -2223,3 +2223,18 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 - **变异对照全验**：首轮 8 组 + 二轮 5 组 + 三轮 4 组 + 四轮 6 组（① 前端自算成员名忽略服务端 `displayName` → 必红；② `ReplyPicker` 去 `autoFocus` → 必红；③ `@Tpyo ...` 首次 Enter 不提交报错 → 必红；④ 同行闭合围栏当起点 → 必红；⑤ `it's`/`don’t` 误闭合引号 → 必红；⑥ `createBot` 放行含 `/` 名字 → 必红）全部确认未变异绿、变异必红并逐字还原。
 - **真实 Chromium 截图与八维尺子复测（`ego-browser` + 真实 rc.5 `ui-primitives` + `ICON_SYMBOLS` + `ui-theme`）**：F/H 两维全部收绿——键盘 Enter 打开 `ReplyPicker` 菜单（`focusInsideMenu=true`、`aria-checked` 勾选、固定 `主 Bot` Tag）→ `ArrowDown + Enter` 切主 Bot 至 `Backend-Codex`；`@Tpyo please check this` 实时预警 + 首次 Enter 报错并保留草稿；主 Bot 忙报错时 `ReplyPicker` 常驻下方零叠放。
 
+## D101-A 群房间在途轮来源归属与 1:1 轮次隔离（2026-12-10，1.9.1，修订 D100）
+
+**真机故障复盘**：
+- 1.9.0 桌面端实测：用户 `19:04:24` 在 Bot「Toolhub 主设计架构师」的 **1:1 独立会话**中发起首轮调研，1 分钟后（`19:05:26`）创建组「Toolhub专题」并拉入该 Bot；`19:05:30` 进入群房间时看到「已运行 1 分 6 秒」运行卡片，`19:12:08` 调研结束（`turns/*.jsonl` 完整落盘 21,768 字）后群房间内该卡片瞬间消失、整屏退回「房间里还没有消息」（`groups/` 目录从未创建）。
+- **根因**：① `InFlightTurn` 未区分该在途轮是由群房间发起还是由 1:1 独立会话发起，`GroupRoomView` 把任意 `chat.inFlight !== undefined` 都当成群内运行卡片渲染并隐藏空态，令 1:1 私有轮在群流里冒充群回复并在结束后「凭空消失」；② 连带查出 `postToGroupRoom` 若在群里 `@` 插话一个正在跑 1:1 轮的成员，虽发出 steer 却未挂回复落盘回调，结算后群流同样无答复；③ `GroupReplyCard` 收起态本身直接展示 `DetailMarkdown` 正文（设计一致），但纯工具调用无文字输出的 `completed` 轮正文区留白缺少提示。
+
+**决策与改法（零 D6 注册表变更）**：
+1. **在途轮来源投影**：`InFlightTurn`（内存态，不落盘 `registry.json`）增可选 `groupId?: string`，仅由 `postToGroupRoom` / `retryGroupReply` 传给 `pool.send(..., { groupId })`；`chatEqual` 同步比对 `inFlight?.groupId`。
+2. **群流诚实分流**：`GroupRoomView` 仅将 `inFlight.groupId === activeGroup.id` 的成员渲染为群内 `GroupRunningMemberCard`（且结算瞬间立即触发 `source.refresh()`）；其余 `inFlight.groupId !== activeGroup.id` 的成员绝不冒充群回复也不遮挡空态，改为呈现轻提示条「『{name}』正在独立会话中运行，完成后回复保留在其独立会话中」+「打开完整会话 ↗」。
+3. **群内 `@` 插话接管 1:1 在途轮**：当 `postToGroupRoom(groupId, ...)` 对原本无 `groupId`（或属其他来源）的在途 1:1 轮发出 steer 时，将该轮 `inFlight.groupId` 升级为 `groupId` 并在 `LiveChat.steeredGroupReply` 登记单次回写钩子，轮结算写完按轮日志后自动经 `appendGroupReplySafe`（D18 告警容错）写入 `groups/<groupId>.jsonl`。
+4. **纯工具完成轮提示**：`GroupReplyCard` 在 `stopReason === 'completed' && output.trim() === ''` 时呈现次色提示「本轮未输出文字回复，可展开过程查看调用记录」。
+
+**验证与变异**：真实只读拷贝用户 `registry.json` + `turns/*.jsonl` 复现确认 `startedAt < group.createdAt` 与 `entries.length === 0`；新增真池 22k 长回复 + 1:1/群轮隔离 + 群内 steer 1:1 轮回写用例及客户端 UI 用例，三组变异对照（去掉 `roomRunningMembers` 过滤 / 去掉 `inFlight.groupId` 写入 / 去掉 `steeredGroupReply` 捕获）全部必红并还原。
+
+

@@ -42,6 +42,7 @@ export function chatEqual(a: PanelChat, b: PanelChat): boolean {
     && a.inFlight?.chatId === b.inFlight?.chatId
     && a.inFlight?.message === b.inFlight?.message
     && a.inFlight?.startedAt === b.inFlight?.startedAt
+    && a.inFlight?.groupId === b.inFlight?.groupId
     && a.backend === b.backend
     && a.backendDisplay === b.backendDisplay
     && a.attention === b.attention

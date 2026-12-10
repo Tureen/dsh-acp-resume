@@ -370,6 +370,8 @@ export interface PoolSendHooks {
   readonly permissionResolver?: PermissionRequestResolver
   /** Optional protocol-native ACP `ContentBlock::Resource` blocks sent ahead of the clean user text block (D100 A4). */
   readonly contextResources?: readonly AcpContentBlock[]
+  /** Group Room id that initiated this turn (D101-A volatile projection; absent for 1:1 standalone sends). */
+  readonly groupId?: string
 }
 
 /** Pool construction inputs: the spawn base plus durability knobs. */
@@ -484,6 +486,8 @@ export interface InFlightTurn {
   readonly chatId: string
   readonly message: string
   readonly startedAt: number
+  /** Present ONLY when this turn belongs to a Group Room (started or steered from that room, D101-A). */
+  readonly groupId?: string
 }
 
 /** An open window (`start` or reconnect) and the controller teardown aborts it with. */
@@ -562,6 +566,14 @@ interface LiveChat {
   busyPromise: Promise<unknown> | undefined
   /** The in-flight prompt's volatile panel projection; removed when this turn settles. */
   inFlight: InFlightTurn | undefined
+  /** Set when a Group Room steers an in-flight 1:1 turn so its settled reply is written back to that room (D101-A). */
+  steeredGroupReply?: {
+    readonly groupId: string
+    readonly inReplyToSeq: number
+    readonly authorName: string
+    readonly botId?: string
+    readonly cwd: string
+  }
   /** Set once a release started; concurrent closes share it. */
   closing: Promise<void> | undefined
 }
@@ -1566,8 +1578,14 @@ export class AcpSessionPool {
     chat.busy = true
     this.clearIdleTimer(chat)
     const startedAt = Date.now()
-    const inFlight: InFlightTurn = { chatId, message, startedAt }
+    const inFlight: InFlightTurn = {
+      chatId,
+      message,
+      startedAt,
+      ...(hooks.groupId === undefined ? {} : { groupId: hooks.groupId }),
+    }
     chat.inFlight = inFlight
+    chat.steeredGroupReply = undefined
     chat.jobText = hooks.onText
     const timeline = new TurnTimeline()
     chat.timeline = timeline
@@ -1624,6 +1642,29 @@ export class AcpSessionPool {
         ...(structured.plan === undefined ? {} : { plan: structured.plan }),
         ...(structured.usage === undefined ? {} : { usage: structured.usage }),
       })
+      // D101-A: If a Group Room steered this originally 1:1 turn mid-flight, persist its settled reply to that room log.
+      const steeredOnSettle = this.takeSteeredGroupReply(chat)
+      if (steeredOnSettle !== undefined) {
+        if (this.registry.getGroup(steeredOnSettle.groupId) !== undefined) {
+          const turnEntries = this.turnLog.read(chatId)
+          const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
+          const turnSeq = lastTurn?.seq ?? 0
+          this.appendGroupReplySafe(steeredOnSettle.groupId, {
+            kind: 'reply',
+            at: settledAt,
+            inReplyToSeq: steeredOnSettle.inReplyToSeq,
+            chatId,
+            ...(steeredOnSettle.botId === undefined ? {} : { botId: steeredOnSettle.botId }),
+            authorName: steeredOnSettle.authorName,
+            cwd: steeredOnSettle.cwd,
+            turnSeq,
+            output,
+            stopReason: turn.stopReason,
+            durationMs: Math.max(0, settledAt - startedAt),
+            ...(turn.stopReason === 'error' ? { error: failureKind ?? 'error' } : {}),
+          })
+        }
+      }
       // A cancelled turn leaves the connection's stream state indeterminate: ACP
       // updates carry no turn identity, so a late chunk from the cancelled turn
       // would pollute the next turn on the SAME connection. A failed turn usually
@@ -1644,12 +1685,35 @@ export class AcpSessionPool {
         ...(failureKind === undefined ? {} : { failureKind }),
       }
     } finally {
+      const steeredOnError = this.takeSteeredGroupReply(chat)
+      if (steeredOnError !== undefined) {
+        if (this.registry.getGroup(steeredOnError.groupId) !== undefined) {
+          const turnEntries = this.turnLog.read(chatId)
+          const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
+          const turnSeq = lastTurn?.seq ?? 0
+          const now = Date.now()
+          this.appendGroupReplySafe(steeredOnError.groupId, {
+            kind: 'reply',
+            at: now,
+            inReplyToSeq: steeredOnError.inReplyToSeq,
+            chatId,
+            ...(steeredOnError.botId === undefined ? {} : { botId: steeredOnError.botId }),
+            authorName: steeredOnError.authorName,
+            cwd: steeredOnError.cwd,
+            turnSeq,
+            output: '',
+            stopReason: 'error',
+            durationMs: Math.max(0, now - startedAt),
+            error: 'turn-failed',
+          })
+        }
+      }
       this.recordBackendChoices(chatId, chat.conn.sessionChoices)
       chat.turnsOnConnection += 1
       chat.busy = false
       chat.busyPromise = undefined
       chat.jobText = undefined
-      if (chat.inFlight === inFlight) chat.inFlight = undefined
+      if (chat.inFlight?.startedAt === startedAt) chat.inFlight = undefined
       if (chat.timeline === timeline) chat.timeline = undefined
       chat.buffer?.settle()
       chat.buffer = undefined
@@ -2288,6 +2352,19 @@ export class AcpSessionPool {
           continue
         }
         steeredChatIds.push(targetChatId)
+        // D101-A: If this in-flight turn originated in a 1:1 standalone chat (not this Group Room),
+        // bind its volatile inFlight projection to this group and record a single room-reply hook
+        // so its settled reply lands in `groups/<groupId>.jsonl` instead of disappearing.
+        if (live.inFlight !== undefined && live.inFlight.groupId !== groupId && live.steeredGroupReply === undefined) {
+          live.inFlight = { ...live.inFlight, groupId }
+          live.steeredGroupReply = {
+            groupId,
+            inReplyToSeq: post.seq,
+            authorName: targetPeer.name,
+            ...(entry.botId === undefined ? {} : { botId: entry.botId }),
+            cwd: entry.cwd,
+          }
+        }
         const steerPromise = this.steer(targetChatId, text)
           .then(() => undefined)
           .catch((error: unknown) => {
@@ -2332,6 +2409,7 @@ export class AcpSessionPool {
       const startedAt = Date.now()
       wokenChatIds.push(targetChatId)
       const wakePromise = this.send(targetChatId, text, options.signal, {
+        groupId,
         ...(deltaResource === undefined ? {} : { contextResources: [deltaResource] }),
       })
         .then(result => {
@@ -2340,7 +2418,7 @@ export class AcpSessionPool {
           const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
           const turnSeq = lastTurn?.seq ?? 0
           const now = Date.now()
-          this.groupLog.append(groupId, {
+          this.appendGroupReplySafe(groupId, {
             kind: 'reply',
             at: now,
             inReplyToSeq: post.seq,
@@ -2362,7 +2440,7 @@ export class AcpSessionPool {
           const turnSeq = lastTurn?.seq ?? 0
           const now = Date.now()
           // D31: never echo raw internal errors into the room log.
-          this.groupLog.append(groupId, {
+          this.appendGroupReplySafe(groupId, {
             kind: 'reply',
             at: now,
             inReplyToSeq: post.seq,
@@ -2457,6 +2535,7 @@ export class AcpSessionPool {
 
     const startedAt = Date.now()
     const wake = this.send(chatId, origPost.text, options.signal, {
+      groupId,
       ...(deltaResource === undefined ? {} : { contextResources: [deltaResource] }),
     })
       .then(result => {
@@ -2465,7 +2544,7 @@ export class AcpSessionPool {
         const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
         const turnSeq = lastTurn?.seq ?? 0
         const now = Date.now()
-        this.groupLog.append(groupId, {
+        this.appendGroupReplySafe(groupId, {
           kind: 'reply',
           at: now,
           inReplyToSeq: origPost.seq,
@@ -2486,7 +2565,7 @@ export class AcpSessionPool {
         const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
         const turnSeq = lastTurn?.seq ?? 0
         const now = Date.now()
-        this.groupLog.append(groupId, {
+        this.appendGroupReplySafe(groupId, {
           kind: 'reply',
           at: now,
           inReplyToSeq: origPost.seq,
@@ -2503,6 +2582,22 @@ export class AcpSessionPool {
       })
 
     return { retriedChatId: chatId, inReplyToSeq: origPost.seq, wake }
+  }
+
+  /** Consume and clear a pending room-steered reply attachment on `chat` (avoids TS CFA narrowing across await). */
+  private takeSteeredGroupReply(chat: LiveChat): LiveChat['steeredGroupReply'] {
+    const pending = chat.steeredGroupReply
+    chat.steeredGroupReply = undefined
+    return pending
+  }
+
+  /** Append one group reply with D18 log-failure containment so disk warnings never double-append fake error entries. */
+  private appendGroupReplySafe(groupId: string, entry: Omit<GroupReplyPost, 'seq'>): void {
+    try {
+      this.groupLog.append(groupId, entry)
+    } catch (error: unknown) {
+      this.opts.onWarn?.(`acp-resume: failed to write group reply for ${groupId}: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   /** Refresh protocol-level group membership context across all affected ACP & Codex members without interrupting in-flight turns (D100 A4 / Round-2 #3). */

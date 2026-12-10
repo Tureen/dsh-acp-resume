@@ -399,7 +399,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
       direct: true,
       botId,
       groupId: 'grp-live',
-      inFlight: { chatId: id, message: 'work', startedAt },
+      inFlight: { chatId: id, message: 'work', startedAt, groupId: 'grp-live' },
     })
     const c1 = mkRunning('chat-1', 'bot-1', '/repo/fe', 1000)
     const c2 = mkRunning('chat-2', 'bot-2', '/repo/be', 2000)
@@ -688,7 +688,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
       direct: true,
       botId: 'bot-b',
       groupId: 'grp-1',
-      inFlight: { chatId: 'chat-b', message: 'working', startedAt: 5500 },
+      inFlight: { chatId: 'chat-b', message: 'working', startedAt: 5500, groupId: 'grp-1' },
     }
     // Bot A was renamed from `OldReviewer` -> `NewReviewer` AFTER reply #1 was logged!
     const bots: PanelBotProfile[] = [
@@ -953,5 +953,115 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
       fireEvent.click(document.activeElement as HTMLElement)
     })
     expect(onUpdateGroupHost).toHaveBeenCalledWith('grp-r4', 'chat-quick')
+  })
+
+  it('D101-A (User 1:1 running turn vs Group Room): standalone 1:1 turn shows external notice without pretending to be a room reply card or hiding empty state; room settle triggers immediate refresh; collapsed reply shows body directly and empty-text completed reply shows hint', async () => {
+    const soloRunningChat: PanelChat = {
+      chatId: 'chat-solo',
+      remoteSessionId: 'r-solo',
+      cwd: '/repo/kwork',
+      active: true,
+      lastActive: 5000,
+      direct: true,
+      botId: 'bot-arch',
+      groupId: 'grp-toolhub',
+      // Running in 1:1 standalone session (NO groupId on inFlight)!
+      inFlight: { chatId: 'chat-solo', message: '背景调研', startedAt: 4000 },
+    }
+    const bots: PanelBotProfile[] = [
+      { id: 'bot-arch', name: 'Toolhub 主设计架构师', purpose: '架构', defaultCwd: '/repo/kwork', createdAt: 1, updatedAt: 5000 },
+    ]
+    const group: PanelGroupRecord = {
+      id: 'grp-toolhub',
+      name: 'Toolhub专题',
+      hostChatId: 'chat-solo',
+      revision: 1,
+      members: [{ chatId: 'chat-solo', displayName: 'Toolhub 主设计架构师' }],
+      createdAt: 4500,
+      updatedAt: 4500,
+    }
+    const refresh = vi.fn(async () => {})
+    let roomSnap: GroupRoomSnapshot = { status: 'ready', group, entries: [], fetchedAt: 6000 }
+    const roomSource: GroupRoomSourceFace = { getSnapshot: () => roomSnap, subscribe: () => () => {}, refresh }
+    const onOpenChat = vi.fn()
+
+    const { container, rerender } = render(
+      <GroupRoomView
+        group={group}
+        source={roomSource}
+        chats={[soloRunningChat]}
+        bots={bots}
+        tabVisible
+        sourceFor={() => makeDetailSource(soloRunningChat)}
+        onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+        onOpenChat={onOpenChat}
+        onOpenGroupSettings={() => {}}
+        t={t}
+      />,
+    )
+
+    // 1. Standalone 1:1 turn MUST NOT render as a Group Room reply card and MUST NOT hide empty-room state!
+    expect(container.querySelectorAll('[data-room-running-card]').length).toBe(0)
+    expect(container.querySelector('[data-room-empty]')).not.toBeNull()
+    const extBanner = container.querySelector('[data-room-external-running="chat-solo"]')!
+    expect(extBanner).not.toBeNull()
+    expect(extBanner.textContent).toContain('Toolhub 主设计架构师')
+    expect(extBanner.textContent).toContain('正在独立会话中运行')
+    fireEvent.click(container.querySelector('[data-room-external-open="chat-solo"]')!)
+    expect(onOpenChat).toHaveBeenCalledWith('chat-solo')
+
+    // 2. Room-owned inFlight (`groupId: 'grp-toolhub'`) DOES render as GroupRunningMemberCard, and settling immediately calls `source.refresh()`!
+    const roomRunningChat: PanelChat = {
+      ...soloRunningChat,
+      inFlight: { chatId: 'chat-solo', message: '群内问题', startedAt: 7000, groupId: 'grp-toolhub' },
+    }
+    rerender(
+      <GroupRoomView
+        group={group}
+        source={roomSource}
+        chats={[roomRunningChat]}
+        bots={bots}
+        tabVisible
+        sourceFor={() => makeDetailSource(roomRunningChat)}
+        onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+        onOpenChat={onOpenChat}
+        onOpenGroupSettings={() => {}}
+        t={t}
+      />,
+    )
+    expect(container.querySelectorAll('[data-room-running-card]').length).toBe(1)
+    expect(container.querySelector('[data-room-external-running="chat-solo"]')).toBeNull()
+
+    const settledChat: PanelChat = { ...roomRunningChat, inFlight: undefined }
+    roomSnap = {
+      status: 'ready',
+      group,
+      entries: [
+        { seq: 1, kind: 'post', at: 7000, author: 'user', text: '群内问题', mentions: ['chat-solo'], mentionNames: ['Toolhub 主设计架构师'], routedToHost: true },
+        { seq: 2, kind: 'reply', at: 8000, inReplyToSeq: 1, chatId: 'chat-solo', botId: 'bot-arch', authorName: 'Toolhub 主设计架构师', cwd: '/repo/kwork', turnSeq: 2, output: '完整群内答复正文（收起态直显）', stopReason: 'completed', durationMs: 1000 },
+        { seq: 3, kind: 'reply', at: 9000, inReplyToSeq: 1, chatId: 'chat-solo', botId: 'bot-arch', authorName: 'Toolhub 主设计架构师', cwd: '/repo/kwork', turnSeq: 3, output: '', stopReason: 'completed', durationMs: 500 },
+      ],
+      fetchedAt: 9500,
+    }
+    rerender(
+      <GroupRoomView
+        group={group}
+        source={roomSource}
+        chats={[settledChat]}
+        bots={bots}
+        tabVisible
+        sourceFor={() => makeDetailSource(settledChat)}
+        onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+        onOpenChat={onOpenChat}
+        onOpenGroupSettings={() => {}}
+        t={t}
+      />,
+    )
+    expect(refresh).toHaveBeenCalledTimes(1)
+    // Collapsed reply card directly displays reply body (WITHOUT expanding process)!
+    expect(container.querySelector('[data-room-reply="2"] [data-room-reply-body]')?.textContent).toContain('完整群内答复正文（收起态直显）')
+    expect(container.querySelectorAll('[data-turn-blocks]').length).toBe(0)
+    // Tool-only completed reply with empty text renders clear hint instead of blank body!
+    expect(container.querySelector('[data-room-reply="3"] [data-room-empty-reply]')?.textContent).toBe(zh.roomReplyEmptyText)
   })
 })

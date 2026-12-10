@@ -892,4 +892,86 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
     expect(() => panel.workbenchUpdateGroup(grp.id, { hostChatId: 123 as unknown as string })).toThrow(/must be a string/)
     expect(() => panel.workbenchUpdateGroup(grp.id, { hostChatId: 123 as unknown as string })).not.toThrow(/trim is not a function/)
   })
+
+  it('D101-A (1:1 vs Group Room turn attribution & long 22k reply persistence): 1:1 turn has inFlight.groupId === undefined even after joining a group; room turn tags inFlight.groupId and persists full 22k reply; room-steered 1:1 turn writes reply back to the room', async () => {
+    const dir = makeTempDir('d101-a-room-reply-')
+    const holdFile = join(dir, 'hold.flag')
+    const LONG_22K = `调研结论头段：${'A'.repeat(21_990)}`
+    const { pool } = makePool(dir, undefined, {
+      MOCK_PROMPT_HOLD: holdFile,
+      MOCK_TEXT: LONG_22K,
+      MOCK_SESSION_STORE: join(dir, 'store.json'),
+    })
+    const ctx = new Context()
+    Object.defineProperty(ctx, 'invocation', {
+      get: () => ({ peer: { principal: { kind: 'owner' } } }),
+      configurable: true,
+    })
+    const panel = new AcpResumePanelService(ctx, pool)
+
+    const botA = pool.createBot({ name: 'Toolhub 主设计架构师', defaultCwd: dir })
+    const botB = pool.createBot({ name: 'Toolhub 竞品分析架构师', defaultCwd: dir })
+    const chatA = await pool.startBotChat(botA.id)
+    const chatB = await pool.startBotChat(botB.id)
+
+    // 1. Reproduce exact user timeline: start a 1:1 Bot turn BEFORE creating the group!
+    writeFileSync(holdFile, 'hold')
+    const soloTurn = pool.send(chatA.chatId, '现在我们要做一个背景了解')
+    await waitUntil(() => pool.chatInfo(chatA.chatId)?.inFlight !== undefined)
+
+    // Create the group while Bot A's 1:1 turn is STILL running -> inFlight.groupId MUST stay undefined!
+    const grp = panel.workbenchCreateGroup({
+      name: 'Toolhub专题',
+      hostChatId: chatA.chatId,
+      members: [{ chatId: chatA.chatId }, { chatId: chatB.chatId }],
+    })
+    expect(pool.chatInfo(chatA.chatId)?.inFlight?.groupId).toBeUndefined()
+
+    // Release 1:1 turn -> persists in turns/<chatA>.jsonl (22k chars), does NOT leak into groups/<grp>.jsonl!
+    unlinkSync(holdFile)
+    const soloResult = await soloTurn
+    expect(soloResult.output.length).toBe(LONG_22K.length)
+    expect(panel.workbenchGroupPosts(grp.id).entries).toHaveLength(0)
+
+    // 2. Now post INSIDE the Group Room -> inFlight.groupId === grp.id while running, and full 22k reply lands in groups/<grp>.jsonl!
+    writeFileSync(holdFile, 'hold')
+    const roomPost = pool.postToGroupRoom(grp.id, '在群里汇总调研结论')
+    await waitUntil(() => pool.chatInfo(chatA.chatId)?.inFlight !== undefined)
+    expect(pool.chatInfo(chatA.chatId)?.inFlight?.groupId).toBe(grp.id)
+    unlinkSync(holdFile)
+    await Promise.all(roomPost.wakes)
+
+    const afterRoom = panel.workbenchGroupPosts(grp.id).entries
+    expect(afterRoom).toHaveLength(2)
+    expect(afterRoom[0]!.kind).toBe('post')
+    expect(afterRoom[1]!.kind).toBe('reply')
+    if (afterRoom[1]!.kind === 'reply') {
+      expect(afterRoom[1]!.stopReason).toBe('completed')
+      expect(afterRoom[1]!.output.length).toBe(LONG_22K.length)
+      expect(afterRoom[1]!.output).toContain('调研结论头段：')
+    }
+
+    // 3. Room-steered 1:1 turn: start a 1:1 turn, then steer `@Toolhub 主设计架构师` from the Group Room ->
+    // inFlight.groupId upgrades to grp.id AND the settled reply IS persisted into groups/<grp>.jsonl!
+    writeFileSync(holdFile, 'hold')
+    const soloSteered = pool.send(chatA.chatId, 'standalone task 2')
+    await waitUntil(() => pool.chatInfo(chatA.chatId)?.inFlight !== undefined)
+    expect(pool.chatInfo(chatA.chatId)?.inFlight?.groupId).toBeUndefined()
+
+    const steerPost = pool.postToGroupRoom(grp.id, '@Toolhub 主设计架构师 请把结果同步发到群里')
+    expect(steerPost.steeredChatIds).toEqual([chatA.chatId])
+    expect(pool.chatInfo(chatA.chatId)?.inFlight?.groupId).toBe(grp.id)
+
+    unlinkSync(holdFile)
+    await soloSteered
+    await Promise.all(steerPost.wakes)
+
+    const afterSteer = panel.workbenchGroupPosts(grp.id).entries
+    const steerReply = afterSteer.find(e => e.kind === 'reply' && e.inReplyToSeq === steerPost.post.seq)
+    expect(steerReply).toBeDefined()
+    if (steerReply?.kind === 'reply') {
+      expect(steerReply.stopReason).toBe('completed')
+      expect(steerReply.output).toContain('调研结论头段：')
+    }
+  })
 })

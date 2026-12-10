@@ -37,7 +37,7 @@ export interface PanelChat {
   /** The DSH session that opened this chat (D20); absent for chats started before attribution. */
   readonly ownerSessionId?: string
   /** The prompt currently running, supplied from pool memory only. */
-  readonly inFlight?: { readonly chatId: string; readonly message: string; readonly startedAt: number }
+  readonly inFlight?: { readonly chatId: string; readonly message: string; readonly startedAt: number; readonly groupId?: string }
   /** Chat backend identity (`default` or a configured name); absent with an older host. */
   readonly backend?: string
   /** What the newest log entry asks the user to notice (`error` / `warning`); absent when nothing does or with an older host. */

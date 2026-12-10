@@ -538,6 +538,32 @@ const styles = {
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
+  externalRunningBanner: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    padding: '8px 12px',
+    borderRadius: 10,
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-alias-card-fill, var(--dsw-alias-bg-layer-1))',
+    minWidth: 0,
+  },
+  externalRunningLead: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 6,
+    flex: '1 1 auto',
+    minWidth: 0,
+    fontSize: FONT_SIZE_SMALL,
+    color: 'var(--dsw-alias-label-secondary)',
+  },
+  externalRunningText: {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    minWidth: 0,
+  },
   replyErrorRow: {
     display: 'flex',
     alignItems: 'center',
@@ -962,7 +988,11 @@ const GroupReplyCard = memo(function GroupReplyCard({
         </div>
       ) : null}
       <div style={styles.replyBody} data-room-reply-body="">
-        {hasMainOutput ? <DetailMarkdown text={entry.output} variant="body" t={t} /> : null}
+        {hasMainOutput ? (
+          <DetailMarkdown text={entry.output} variant="body" t={t} />
+        ) : entry.stopReason === 'completed' ? (
+          <p style={styles.noticeText} data-room-empty-reply="">{t('roomReplyEmptyText')}</p>
+        ) : null}
         {entry.stopReason === 'error' ? (
           <div style={styles.replyErrorRow} role="alert">
             {!hasMainOutput ? <p style={styles.errorText}>{t('roomReplyError')}</p> : null}
@@ -1222,10 +1252,38 @@ export function GroupRoomView({
     [activeGroup.hostChatId, members],
   )
 
-  const runningMembers = useMemo(
+  const allRunningMembers = useMemo(
     () => members.filter(m => m.chat.inFlight !== undefined),
     [members],
   )
+
+  // D101-A: ONLY render in-flight turns initiated by (or steered from) THIS Group Room as live room reply cards.
+  // Standalone 1:1 Bot turns running outside this room show an honest notice linking to their standalone session
+  // instead of pretending to be a room reply that vanishes on completion!
+  const roomRunningMembers = useMemo(
+    () => allRunningMembers.filter(m => m.chat.inFlight?.groupId === activeGroup.id),
+    [activeGroup.id, allRunningMembers],
+  )
+
+  const externalRunningMembers = useMemo(
+    () => allRunningMembers.filter(m => m.chat.inFlight?.groupId !== activeGroup.id),
+    [activeGroup.id, allRunningMembers],
+  )
+
+  // D101-A: Immediately refresh the room stream when any room-running member settles instead of waiting for next poll tick.
+  const prevRoomRunningRef = useRef<ReadonlySet<string>>(new Set())
+  useEffect(() => {
+    const next = new Set(roomRunningMembers.map(m => m.chatId))
+    let settled = false
+    for (const prevId of prevRoomRunningRef.current) {
+      if (!next.has(prevId)) {
+        settled = true
+        break
+      }
+    }
+    prevRoomRunningRef.current = next
+    if (settled) void source.refresh()
+  }, [roomRunningMembers, source])
 
   // Composer + `@` autocomplete state (IME-safe, Enter picks without submitting, 0-match never submits).
   const [draft, setDraft] = useState('')
@@ -1639,11 +1697,43 @@ export function GroupRoomView({
           </div>
         ) : null}
 
+        {externalRunningMembers.length > 0 ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }} data-room-external-running-list="">
+            {externalRunningMembers.map(member => (
+              <div key={`ext:${member.chatId}`} style={styles.externalRunningBanner} data-room-external-running={member.chatId}>
+                <div style={styles.externalRunningLead}>
+                  <ChatStateDot state="ongoing" still />
+                  <span style={styles.externalRunningText} title={t('roomExternalRunningNotice', { name: member.name })}>
+                    {t('roomExternalRunningNotice', { name: member.name })}
+                  </span>
+                  {member.chat.inFlight !== undefined ? (
+                    <>
+                      <MetaDot style={META_DOT_COMPACT_STYLE} />
+                      <span style={styles.replyStatus}>
+                        <LiveElapsed startedAt={member.chat.inFlight.startedAt} now={now} t={t} />
+                      </span>
+                    </>
+                  ) : null}
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  style={GHOST_LINK_STYLE}
+                  data-room-external-open={member.chatId}
+                  onClick={() => { onOpenChat(member.chatId) }}
+                >
+                  {t('roomOpenFullChat')}
+                </Button>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
         {snapshot.status === 'loading' && snapshot.entries.length === 0 ? (
           <div style={styles.centered} data-room-loading="">
             <p style={styles.noticeText}>{t('loading')}</p>
           </div>
-        ) : snapshot.entries.length === 0 && runningMembers.length === 0 ? (
+        ) : snapshot.entries.length === 0 && roomRunningMembers.length === 0 ? (
           <div style={styles.centered} data-room-empty="">
             <p style={styles.centeredTitle}>{t('roomEmptyTitle')}</p>
             <p style={styles.centeredBody}>
@@ -1674,7 +1764,7 @@ export function GroupRoomView({
                   entry={entry}
                   now={now}
                   expanded={expandedKey === `reply:${entry.seq}`}
-                  memberInFlight={runningMembers.some(m => m.chatId === entry.chatId)}
+                  memberInFlight={allRunningMembers.some(m => m.chatId === entry.chatId)}
                   onToggleExpand={toggleExpanded}
                   onOpenChat={onOpenChat}
                   onQuickReply={handleQuickReply}
@@ -1689,7 +1779,7 @@ export function GroupRoomView({
                 />
               )
             ))}
-            {runningMembers.map(member => (
+            {roomRunningMembers.map(member => (
               <GroupRunningMemberCard
                 key={`live:${member.chatId}`}
                 member={member}
