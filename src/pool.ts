@@ -168,6 +168,14 @@ export type GroupHostUnavailableReason =
   | 'backend-timeout'
   | 'backend-unready'
 
+/** Thrown when a Bot would get a second session in one group (D101-F: one dedicated session per Bot per group). */
+export class GroupBotDuplicateError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'GroupBotDuplicateError'
+  }
+}
+
 /** Thrown when an unmentioned group post cannot be delivered to the group's Main Bot (never queued or downgraded). */
 export class GroupHostUnavailableError extends Error {
   readonly reason: GroupHostUnavailableReason
@@ -2110,7 +2118,7 @@ export class AcpSessionPool {
     const clash = memberChatIds.find(id => id !== entry.chatId && this.registry.get(id)?.botId === botId)
     if (clash === undefined) return
     const name = this.registry.getBot(botId)?.name ?? botId
-    throw new Error(`acp-resume: bot "${name}" already has a session in this group`)
+    throw new GroupBotDuplicateError(`acp-resume: bot "${name}" already has a session in this group`)
   }
 
   /** Assert `chatId` is eligible to join a workbench Group: MUST exist, MUST be direct, and MUST have NO `ownerSessionId` (D44/D96/D100). */
@@ -2283,7 +2291,7 @@ export class AcpSessionPool {
     if (bot === undefined) throw new Error(`acp-resume: unknown bot ${botId}`)
 
     if (group.members.some(member => this.registry.get(member.chatId)?.botId === botId)) {
-      throw new Error(`acp-resume: bot "${bot.name}" is already a member of group "${group.name}"`)
+      throw new GroupBotDuplicateError(`acp-resume: bot "${bot.name}" is already a member of group "${group.name}"`)
     }
 
     const reusable = this.registry.all().find(entry => (

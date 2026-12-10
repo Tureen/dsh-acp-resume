@@ -594,6 +594,8 @@ describe('D101-B / D101-C / D101-F: Group Shared Domain, State Machine, Boards, 
     principalKind = 'owner'
     const added = await panel.workbenchAddGroupBot(grp.id, botB.id)
     expect(added.chatId).toBeTruthy()
+    // A second add of the same Bot is refused with the real reason, not a generic start failure.
+    await expect(panel.workbenchAddGroupBot(grp.id, botB.id)).rejects.toThrow(/already a member/)
     const grantA = await bridge.issueGroup(chatA.chatId)
     await callTool(grantA.url, grantA.token, 'create_task', { title: 'Check auth' })
     await callTool(grantA.url, grantA.token, 'write_own_board', { content: '## 结论\nOK\n' })
