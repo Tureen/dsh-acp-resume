@@ -64,6 +64,98 @@ export interface PanelChat {
   readonly direct?: true
   /** Companion direct chat could not attach the on-demand main-session MCP tool on this backend (D99); memory-only. */
   readonly mainContextUnavailable?: true
+  /** Persistent Bot profile id owning this standalone workbench chat (D100). */
+  readonly botId?: string
+  /** Workbench Group id this ownerless direct chat currently belongs to (D100); memory-only. */
+  readonly groupId?: string
+  /** Workbench Group member cannot mount on-demand peer history reading on this backend (D100); memory-only. */
+  readonly groupContextUnavailable?: true
+}
+
+/** Persistent workbench Bot profile (D100; structural twin of `BotProfile`). */
+export interface PanelBotProfile {
+  readonly id: string
+  readonly name: string
+  readonly purpose: string
+  readonly backend?: string
+  readonly defaultCwd?: string
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+/** One member inside a workbench Group (D100; structural twin of `GroupMember`). */
+export interface PanelGroupMember {
+  readonly chatId: string
+  readonly roleHint?: string
+}
+
+/** Persistent workbench Group record (D100; structural twin of `GroupRecord`). */
+export interface PanelGroupRecord {
+  readonly id: string
+  readonly name: string
+  readonly defaultCwd?: string
+  readonly members: readonly PanelGroupMember[]
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+/** User post in a Group Room (`groups/<id>.jsonl`, D100). */
+export interface PanelGroupUserPost {
+  readonly seq: number
+  readonly kind: 'post'
+  readonly at: number
+  readonly author: 'user'
+  readonly text: string
+  readonly mentions: readonly string[]
+  readonly mentionNames?: readonly string[]
+}
+
+/** Pointer-only Bot reply in a Group Room (`groups/<id>.jsonl`, D100). */
+export interface PanelGroupReplyPost {
+  readonly seq: number
+  readonly kind: 'reply'
+  readonly at: number
+  readonly inReplyToSeq: number
+  readonly chatId: string
+  readonly botId?: string
+  readonly authorName: string
+  readonly cwd: string
+  readonly turnSeq: number
+  readonly output: string
+  readonly stopReason: string
+  readonly durationMs?: number
+  readonly error?: string
+}
+
+/** One entry in a Group Room stream (D100). */
+export type PanelGroupRoomEntry = PanelGroupUserPost | PanelGroupReplyPost
+
+/** Snapshot of persistent workbench Bots and Groups (D100). */
+export interface WorkbenchStateSnapshot {
+  readonly status: 'loading' | 'ready' | 'error'
+  readonly bots: readonly PanelBotProfile[]
+  readonly groups: readonly PanelGroupRecord[]
+  readonly error?: string
+  readonly fetchedAt?: number
+}
+
+/** Snapshot of one Group Room's stream (D100). */
+export interface GroupRoomSnapshot {
+  readonly status: 'loading' | 'ready' | 'error' | 'gone'
+  readonly group?: PanelGroupRecord
+  readonly entries: readonly PanelGroupRoomEntry[]
+  readonly error?: string
+  readonly fetchedAt?: number
+}
+
+/** Observable source for workbench Bots & Groups (D100). */
+export interface WorkbenchStateSourceFace extends Observable<WorkbenchStateSnapshot> {
+  refresh(): Promise<void>
+}
+
+/** Observable source for one Group Room (D100). */
+export interface GroupRoomSourceFace extends Observable<GroupRoomSnapshot> {
+  refresh(): Promise<void>
 }
 
 /** One backend's quota as the host reports it (D28; structural twin of the host `BackendUsage`). */

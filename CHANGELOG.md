@@ -2,6 +2,18 @@
 
 本文件记录每个版本对使用者可见的变化。格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),版本号遵循语义化版本。
 
+## [1.9.0] - 2026-12-10
+
+### 加了
+- **纯 ACP 工作台升级：持久 Bot、自由组队与单流 Group Room（D100，修订 D6 / D96）**：
+  - **统一「+ 新建」入口与左列三段结构**：全宽「ACP」工作台左列顶部合并为统一「新建」菜单（新建 Bot / 新建组 / 快速直聊，保留 D98 工作区目录选择），左列按「组 / Bots / 快速直聊」三段展示（空段隐藏），既有无主直聊自动归入「快速直聊」不丢失；每个 Bot 在左列仅占一行，点进右栏后通过顶栏「新会话 / 历史会话 / Bot 设置 / 加入组」切换会话与管理。
+  - **持久 Bot 身份与宿主托管 Memory（`bots/<id>/MEMORY.md`）**：创建 Bot 可配置名称、职责说明、默认后端与默认工作区；每次新会话首轮由宿主自动以不可伪造随机围栏注入职责与 `MEMORY.md`（上限 8 KiB，支持 kiro / agy / codex 三端，不依赖 MCP）；支持在 Bot 设置弹窗直接编辑 Memory，也支持在已结算回复上点击「记入 Memory」一键追加；删除 Bot 级联清理其会话、组内成员关系与 `MEMORY.md`。
+  - **单流 Group Room 与人驱动 `@` 协作**：把任意无主直聊或 Bot 关联成组后，进入共享 Group Room 对话流（`groups/<id>.jsonl` 仅存消息与回复指针 `{ chatId, turnSeq }`，绝不复制工具块）。输入 `@` 弹出当前组成员补全（键盘 `↑/↓/Enter/Tab/Esc` 选择不误发，兼容中文输入法组字态），仅唤醒被 `@` 的 Bot 并行回复，未 `@` 成员的帖子仅记为房间备忘、零唤醒、零自动 Bot 互唤；回复以折叠卡呈现最终正文与工作区路径，点「展开过程」按需加载执行过程（收起态 DOM 零挂载、房间内同时至多挂 1 份 `TurnBlocks`）或「打开完整会话 ↗」。
+  - **组内按需互读（复用 D99 回环桥接）与跨工作区消歧**：`MainContextBridge` 扩展组作用域令牌，向 ACP 组成员暴露只读 `list_group_peers` / `read_room_posts` / `read_peer_turns`（附 `peer_cwd` 与相对路径基准说明）/ `search_group`；每次调用实时校验成员资格，移出组、解散组或删 Bot 即刻吊销令牌并热切换连接；**严格保持 D44/D96 隔离**，任何归属 DSH 主会话的会话永远不能入组且无法被组令牌读取。`codex` 成员因 `approvalPolicy: never` 免批工具调用探针未全通，本版 MVP 不挂载组互读工具、诚实标注「仅接收房间上下文」，仍完整支持房间新帖与 Bot Memory 注入。
+  - **D6 注册表兼容**：`registry.json` 保持 `version: 1`，新增可选 `bots` / `groups` 与 `sessions[].botId`（为空或缺失时写盘省略，旧注册表读写逐字节不变）。
+
+[1.9.0]: https://github.com/Tureen/dsh-acp-resume/compare/v1.8.4...v1.9.0
+
 ## [1.8.4] - 2026-12-10
 
 ### 加了

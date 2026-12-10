@@ -52,6 +52,28 @@ import type { AcpConnection, AcpSessionSpec, AcpSteerMode, AcpSteerResult, OpenA
 import { AcpConnectionError, isLoadSessionMissing, openAcpAdmin, openAcpConnection } from './connection.js'
 import { openCodexConnection } from './connection-codex.js'
 import type { MainContextBridge } from './main-context-bridge.js'
+import {
+  BOT_PURPOSE_MAX_CHARS,
+  BotMemoryStore,
+  buildBotFirstTurnMessage,
+  buildGroupRoomWakeMessage,
+  generateEntityId,
+  GROUP_ROLE_HINT_MAX_CHARS,
+  GroupRoomLog,
+  normalizeMultilineText,
+  normalizeSingleLineText,
+  parseRoomMentions,
+  WORKBENCH_NAME_MAX_CHARS,
+  type BotProfile,
+  type GroupContextProvider,
+  type GroupContextSnapshot,
+  type GroupMember,
+  type GroupPeerSnapshot,
+  type GroupPeerTurnSnapshot,
+  type GroupRecord,
+  type GroupRoomEntry,
+  type GroupUserPost,
+} from './bot-group-store.js'
 import { assertUsableCwd } from '@deepseek-ai/dsh-subagent'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { buildChildArgs, stripVolatileFlags, type AgentEngineSetting, type ModelSelect } from './engine.js'
@@ -66,6 +88,45 @@ import { DEFAULT_TEAM_ID, TeamConfigWarnDeduper, normalizeInstanceName, readWork
 import { WorkflowLog, type WorkflowRunRecord, type WorkflowStepSummary } from './workflow-log.js'
 import type { WorkflowObserver, WorkflowResult } from './workflow-engine.js'
 import type { MemberOutcome } from './workflow-record.js'
+
+/** Input for creating a persistent D100 workbench Bot. */
+export interface CreateBotInput {
+  readonly name: string
+  readonly purpose?: string
+  readonly backend?: string
+  readonly defaultCwd?: string
+}
+
+/** Patch input for updating a persistent D100 workbench Bot. */
+export interface UpdateBotInput {
+  readonly name?: string
+  readonly purpose?: string
+  readonly backend?: string | null
+  readonly defaultCwd?: string | null
+  readonly memory?: string
+}
+
+/** Input for creating a D100 workbench Group. */
+export interface CreateGroupInput {
+  readonly name: string
+  readonly defaultCwd?: string
+  readonly members?: readonly GroupMember[]
+}
+
+/** Patch input for updating a D100 workbench Group. */
+export interface UpdateGroupInput {
+  readonly name?: string
+  readonly defaultCwd?: string | null
+}
+
+/** Result of posting a human message into a D100 Group Room. */
+export interface GroupPostResult {
+  readonly post: GroupUserPost
+  readonly wokenChatIds: readonly string[]
+  readonly skipped: readonly { readonly chatId: string; readonly reason: string }[]
+  /** Settling promises for each woken bot turn (returns after its pointer-only reply is appended). */
+  readonly wakes: readonly Promise<void>[]
+}
 
 /** A workflow running in this pool instance (D29), as the panel sees it; memory only. */
 export interface RunningWorkflow {
@@ -160,6 +221,12 @@ export interface PooledChatInfo {
   readonly direct?: true
   /** Companion direct chat could not attach the on-demand main-session MCP tool on this backend (D99); memory-only projection. */
   readonly mainContextUnavailable?: true
+  /** Persistent Bot identity owning this standalone workbench chat (D100); optional additive registry field. */
+  readonly botId?: string
+  /** Workbench group id this ownerless chat currently belongs to (D100); memory-only projection from `registry.groups`. */
+  readonly groupId?: string
+  /** Workbench group member cannot mount read-only peer MCP tools on this backend (e.g., Codex MVP per D100 probe); memory-only projection. */
+  readonly groupContextUnavailable?: true
 }
 
 /** Mid-turn steer availability reported by list tools (D51). */
@@ -234,6 +301,8 @@ export interface PoolSendHooks {
   readonly onText?: (text: string) => void
   /** Resolves this turn's ACP permission request under `permission: ask`; absent fails closed. */
   readonly permissionResolver?: PermissionRequestResolver
+  /** Optional wire-level prompt sent to the backend instead of the user-facing display `message` (D100 room wake framing). */
+  readonly wireMessage?: string
 }
 
 /** Pool construction inputs: the spawn base plus durability knobs. */
@@ -314,6 +383,8 @@ interface RegistryEntry {
    * and pool reloads; older registries omit it and mean a dispatched chat.
    */
   direct?: true
+  /** Optional (D100): persistent Bot profile id owning this standalone workbench chat; omitted when absent. */
+  botId?: string
   command: string
   args: readonly string[]
   lastActive: number
@@ -335,6 +406,8 @@ export interface PoolStartOptions {
   readonly chatId?: string
   /** Record the chat as opened directly from the sidebar (D89/D93), in the same registry write that creates it. */
   readonly direct?: true
+  /** Bind this new ownerless standalone chat to a persistent Bot profile (D100). */
+  readonly botId?: string
 }
 
 /** One prompt currently running on a pooled chat; a volatile panel projection, not a turn-log record. */
@@ -355,6 +428,10 @@ interface RegistryFile {
   sessions: RegistryEntry[]
   /** D27 role rosters by owner session; absent in registries written before rosters. */
   rosters?: RosterTable
+  /** D100 persistent workbench Bots; omitted when empty so pre-D100 registries round-trip byte-identical. */
+  bots?: BotProfile[]
+  /** D100 persistent workbench Groups; omitted when empty so pre-D100 registries round-trip byte-identical. */
+  groups?: GroupRecord[]
 }
 
 /** Who addresses a role and where its workspace team file is looked up from (D27). */
@@ -586,13 +663,82 @@ class ChatRegistry implements RosterStore {
     this.write({ ...this.file, sessions: next })
   }
 
+  bots(): readonly BotProfile[] {
+    return Array.isArray(this.file.bots) ? this.file.bots : []
+  }
+
+  getBot(botId: string): BotProfile | undefined {
+    return this.bots().find(bot => bot.id === botId)
+  }
+
+  upsertBot(bot: BotProfile): void {
+    const next = this.bots().filter(existing => existing.id !== bot.id)
+    next.push(bot)
+    this.write({ ...this.file, bots: next })
+  }
+
+  removeBot(botId: string): void {
+    const current = this.bots()
+    if (!current.some(bot => bot.id === botId)) return
+    const next = current.filter(bot => bot.id !== botId)
+    const file: RegistryFile = { ...this.file }
+    if (next.length === 0) delete file.bots
+    else file.bots = next
+    this.write(file)
+  }
+
+  groups(): readonly GroupRecord[] {
+    return Array.isArray(this.file.groups) ? this.file.groups : []
+  }
+
+  getGroup(groupId: string): GroupRecord | undefined {
+    return this.groups().find(group => group.id === groupId)
+  }
+
+  groupOfChat(chatId: string): GroupRecord | undefined {
+    return this.groups().find(group => group.members.some(m => m.chatId === chatId))
+  }
+
+  upsertGroup(group: GroupRecord): void {
+    const next = this.groups().filter(existing => existing.id !== group.id)
+    next.push(group)
+    this.write({ ...this.file, groups: next })
+  }
+
+  removeGroup(groupId: string): void {
+    const current = this.groups()
+    if (!current.some(group => group.id === groupId)) return
+    const next = current.filter(group => group.id !== groupId)
+    const file: RegistryFile = { ...this.file }
+    if (next.length === 0) delete file.groups
+    else file.groups = next
+    this.write(file)
+  }
+
+  removeChatFromGroups(chatId: string): readonly string[] {
+    const current = this.groups()
+    if (current.length === 0) return []
+    const affected: string[] = []
+    const next = current.map(group => {
+      if (!group.members.some(m => m.chatId === chatId)) return group
+      affected.push(group.id)
+      return { ...group, members: group.members.filter(m => m.chatId !== chatId), updatedAt: Date.now() }
+    })
+    if (affected.length === 0) return []
+    this.write({ ...this.file, groups: next })
+    return affected
+  }
+
   /** Disk first, then memory: a failed write throws and leaves both at the previous state. */
   private write(next: RegistryFile): void {
+    const clean: RegistryFile = { ...next }
+    if (clean.bots !== undefined && clean.bots.length === 0) delete clean.bots
+    if (clean.groups !== undefined && clean.groups.length === 0) delete clean.groups
     mkdirSync(dirname(this.path), { recursive: true })
     const tmp = `${this.path}.tmp`
-    writeFileSync(tmp, JSON.stringify(next, undefined, 2))
+    writeFileSync(tmp, JSON.stringify(clean, undefined, 2))
     renameSync(tmp, this.path)
-    this.file = next
+    this.file = clean
   }
 }
 
@@ -632,6 +778,14 @@ export class AcpSessionPool {
   private readonly reconnectOverrides = new Map<string, { readonly model?: string; readonly effort?: string }>()
   /** Companion direct chats whose backend fell back without main-session MCP (D99); memory only, never persisted. */
   private readonly mainContextFallbackChats = new Set<string>()
+  /** Workbench group members whose backend cannot mount group MCP (Codex MVP or rejected mcpServers, D100); memory only. */
+  private readonly groupContextFallbackChats = new Set<string>()
+  /** Chats whose group membership changed while a turn was in flight; released on turn settle so next turn refreshes MCP (D100). */
+  private readonly dirtyMcpChats = new Set<string>()
+  /** Host-managed `bots/<id>/MEMORY.md` store (D100). */
+  private readonly botMemory: BotMemoryStore
+  /** Pointer-only `groups/<id>.jsonl` room log (D100). */
+  private readonly groupLog: GroupRoomLog
   /** Session-scoped active team choice; memory only, never persisted (D57). */
   private readonly activeTeams = new Map<string, string>()
   /** Latest session title reported by `session_info_update` per chat; memory only, never persisted (D58 Step 4). */
@@ -650,6 +804,9 @@ export class AcpSessionPool {
     this.roster = new Roster(this.registry)
     this.turnLog = new TurnLog(join(dirname(opts.registryPath), 'turns'), opts.onWarn)
     this.workflowLog = new WorkflowLog(join(dirname(opts.registryPath), 'workflows'), opts.onWarn)
+    this.botMemory = new BotMemoryStore(opts.registryPath)
+    this.groupLog = new GroupRoomLog(opts.registryPath, opts.onWarn)
+    this.opts.mainContextBridge?.setGroupProvider(this.createGroupContextProvider())
   }
 
   /** Registry rows (durable chats, live or released). */
@@ -657,6 +814,10 @@ export class AcpSessionPool {
     return this.registry.all().map(e => {
       const backend = this.backendName(e)
       const title = this.titleFor(e.chatId, e)
+      const groupId = e.direct === true && (e.ownerSessionId === undefined || e.ownerSessionId === '')
+        ? this.registry.groupOfChat(e.chatId)?.id
+        : undefined
+      const active = this.live.has(e.chatId)
       return this.withAttention(e.chatId, {
         chatId: e.chatId,
         remoteSessionId: e.remoteSessionId,
@@ -670,12 +831,15 @@ export class AcpSessionPool {
         backendCount: this.backends.size,
         ...(this.live.get(e.chatId)?.inFlight === undefined ? {} : { inFlight: this.live.get(e.chatId)?.inFlight }),
         ...this.rowSettings(e.chatId),
-        active: this.live.has(e.chatId),
+        active,
         lastActive: e.lastActive,
         steer: this.steerSupportFor(e.chatId, backend),
         ...(this.remoteDeleteFor(e.chatId, backend) === undefined ? {} : { remoteDelete: 'supported' as const }),
         ...(e.direct === true ? { direct: true as const } : {}),
-        ...(this.isMainContextUnavailable(e.chatId, e.direct === true, e.ownerSessionId, this.live.has(e.chatId), e.turnCount) ? { mainContextUnavailable: true as const } : {}),
+        ...(typeof e.botId === 'string' && e.botId !== '' ? { botId: e.botId } : {}),
+        ...(groupId === undefined ? {} : { groupId }),
+        ...(this.isMainContextUnavailable(e.chatId, e.direct === true, e.ownerSessionId, active, e.turnCount) ? { mainContextUnavailable: true as const } : {}),
+        ...(this.isGroupContextUnavailable(e.chatId, backend, groupId, active, e.turnCount) ? { groupContextUnavailable: true as const } : {}),
       })
     })
   }
@@ -739,6 +903,28 @@ export class AcpSessionPool {
     if (!direct || ownerSessionId === undefined || ownerSessionId === '') return false
     if (this.mainContextFallbackChats.has(chatId)) return true
     if (active && this.opts.mainContextBridge !== undefined && !this.opts.mainContextBridge.isInitialized(chatId)) {
+      const live = this.live.get(chatId)
+      const graceMs = this.opts.mainContextInitGraceMs ?? MAIN_CONTEXT_INIT_GRACE_MS
+      if (live !== undefined && (turnCount ?? 0) === 0 && (Date.now() - live.openedAt) < graceMs) {
+        return false
+      }
+      return true
+    }
+    return false
+  }
+
+  /**
+   * Honest availability check for D100 group peer-reading tools:
+   * - Codex backend -> unavailable (fail-closed per Step 0 probe; still gets direct room-header & MEMORY.md injection).
+   * - Explicit fallback (backend rejected MCP) -> unavailable.
+   * - Live ACP group member whose shim did not initialize within the grace window or after a turn -> unavailable.
+   */
+  private isGroupContextUnavailable(chatId: string, backend: string, groupId: string | undefined, active: boolean, turnCount?: number): boolean {
+    if (groupId === undefined) return false
+    if (this.backends.get(backend)?.protocol === 'codex') return true
+    if (this.opts.mainContextBridge === undefined) return true
+    if (this.groupContextFallbackChats.has(chatId)) return true
+    if (active && this.opts.mainContextBridge.tokenKind(chatId) === 'group' && !this.opts.mainContextBridge.isInitialized(chatId)) {
       const live = this.live.get(chatId)
       const graceMs = this.opts.mainContextInitGraceMs ?? MAIN_CONTEXT_INIT_GRACE_MS
       if (live !== undefined && (turnCount ?? 0) === 0 && (Date.now() - live.openedAt) < graceMs) {
@@ -976,18 +1162,29 @@ export class AcpSessionPool {
     const backendSpec = this.backends.get(backend)
     if (backendSpec === undefined) throw new Error(`acp-resume: unknown backend ${backend}`)
     const ownerSessionId = options.ownerSessionId?.trim() ?? ''
+    const botId = options.botId?.trim() ?? ''
+    if (botId !== '') {
+      if (options.direct !== true || ownerSessionId !== '') {
+        throw new Error('acp-resume: bot chats must be ownerless direct workbench chats')
+      }
+      if (this.registry.getBot(botId) === undefined) {
+        throw new Error(`acp-resume: unknown bot ${botId}`)
+      }
+    }
     const chatId = options.chatId ?? `chat-${randomUUID()}`
     if (options.chatId !== undefined && (!/^chat-[\w-]+$/.test(chatId) || this.registry.get(chatId) !== undefined || this.starting.has(chatId))) {
       throw new Error(`acp-resume: chat id ${chatId} is malformed or already in use`)
     }
     const now = Date.now()
     const controller = new AbortController()
-    const companion = options.direct === true && ownerSessionId !== '' ? { chatId, ownerSessionId } : undefined
+    const mcpScope = options.direct === true && ownerSessionId !== ''
+      ? { kind: 'companion' as const, chatId, ownerSessionId }
+      : undefined
     const opening = (async (): Promise<AcpConnection> => {
       const startupSignal = windowSignal(controller, signal)
       let conn: AcpConnection
       try {
-        conn = await this.connect(backendSpec, cwd, { mode: 'new' }, startupSignal, 'start', companion)
+        conn = await this.connect(backendSpec, cwd, { mode: 'new' }, startupSignal, 'start', mcpScope)
       } catch (error: unknown) {
         this.opts.mainContextBridge?.revoke(chatId)
         if (!startupSignal.aborted && error instanceof AcpConnectionError && this.opts.dispatch !== undefined) {
@@ -1018,6 +1215,7 @@ export class AcpSessionPool {
           ...(ownerSessionId === '' ? {} : { ownerSessionId }),
           backend,
           ...(options.direct === true ? { direct: true as const } : {}),
+          ...(botId === '' ? {} : { botId }),
           command: backendSpec.specBase.command,
           args: backendSpec.specBase.args,
           lastActive: now,
@@ -1043,7 +1241,7 @@ export class AcpSessionPool {
     }
     this.assertLive()
     const fallbackNotice = route.fallbackFrom === undefined ? undefined : this.fallbackNotice(route.fallbackFrom, backend)
-    return { chatId, remoteSessionId: conn.remoteSessionId, cwd, ...(label === '' ? {} : { label }), ...(ownerSessionId === '' ? {} : { ownerSessionId }), backend, backendDisplay: this.displayBackend(backend), backendCount: this.backends.size, active: true, lastActive: now, steer: this.steerSupportFor(chatId, backend), ...(options.direct === true ? { direct: true as const } : {}), ...(this.isMainContextUnavailable(chatId, options.direct === true, ownerSessionId === '' ? undefined : ownerSessionId, true) ? { mainContextUnavailable: true as const } : {}), ...(fallbackNotice === undefined ? {} : { fallbackNotice }) }
+    return { chatId, remoteSessionId: conn.remoteSessionId, cwd, ...(label === '' ? {} : { label }), ...(ownerSessionId === '' ? {} : { ownerSessionId }), backend, backendDisplay: this.displayBackend(backend), backendCount: this.backends.size, active: true, lastActive: now, steer: this.steerSupportFor(chatId, backend), ...(options.direct === true ? { direct: true as const } : {}), ...(botId === '' ? {} : { botId }), ...(this.isMainContextUnavailable(chatId, options.direct === true, ownerSessionId === '' ? undefined : ownerSessionId, true) ? { mainContextUnavailable: true as const } : {}), ...(fallbackNotice === undefined ? {} : { fallbackNotice }) }
   }
 
   /**
@@ -1162,8 +1360,22 @@ export class AcpSessionPool {
     chat.jobText = hooks.onText
     const timeline = new TurnTimeline()
     chat.timeline = timeline
+    let wirePrompt = hooks.wireMessage ?? message
+    if (entry.botId !== undefined) {
+      const hasPriorTurn = !freshSession && ((entry.turnCount ?? 0) > 0 || this.turnLog.read(chatId).some(e => e.kind === 'turn'))
+      if (!hasPriorTurn) {
+        const bot = this.registry.getBot(entry.botId)
+        if (bot !== undefined) {
+          wirePrompt = buildBotFirstTurnMessage({
+            bot,
+            memory: this.botMemory.read(bot.id),
+            userMessage: wirePrompt,
+          })
+        }
+      }
+    }
     const turnPromise = conn.prompt(
-      [{ type: 'text', text: message }],
+      [{ type: 'text', text: wirePrompt }],
       signal ?? new AbortController().signal,
       chat,
       hooks.permissionResolver,
@@ -1224,7 +1436,11 @@ export class AcpSessionPool {
       if (chat.timeline === timeline) chat.timeline = undefined
       chat.buffer?.settle()
       chat.buffer = undefined
-      if (!this.disposed) this.armIdle(chat)
+      if (this.dirtyMcpChats.delete(chatId) && !this.disposed && this.live.get(chatId) === chat && chat.closing === undefined) {
+        void this.close(chatId).catch((error: unknown) => { this.report(error) })
+      } else if (!this.disposed) {
+        this.armIdle(chat)
+      }
     }
   }
 
@@ -1317,9 +1533,12 @@ export class AcpSessionPool {
     if (options.remote === true && entry !== undefined) remote = await this.deleteRemoteSession(entry)
     const owner = entry?.ownerSessionId
     this.registry.remove(chatId)
+    this.registry.removeChatFromGroups(chatId)
     this.roster.removeChat(chatId)
     this.consecutiveErrorTurns.delete(chatId)
     this.mainContextFallbackChats.delete(chatId)
+    this.groupContextFallbackChats.delete(chatId)
+    this.dirtyMcpChats.delete(chatId)
     this.opts.mainContextBridge?.revoke(chatId)
     this.reconnectOverrides.delete(chatId)
     this.sessionTitles.delete(chatId)
@@ -1367,6 +1586,504 @@ export class AcpSessionPool {
       if (error instanceof RemoteDeleteRefused) throw new Error(`acp-resume: ${error.message}; the local record is kept`, { cause: error })
       const category = error instanceof AcpConnectionError ? error.category : 'transport'
       throw new Error(`acp-resume: deleting the remote session for chat ${entry.chatId} failed (stage: remote-delete; category: ${category}); the local record is kept`, { cause: error })
+    }
+  }
+
+  // ---- D100 Pure ACP Bots, Groups & Group Rooms -------------------------
+
+  /** All persistent workbench Bots (sorted by most recently updated first). */
+  listBots(): readonly BotProfile[] {
+    return [...this.registry.bots()].sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  /** One persistent workbench Bot by id. */
+  getBot(botId: string): BotProfile | undefined {
+    return this.registry.getBot(botId)
+  }
+
+  /** Create a persistent workbench Bot profile (`registry.bots`, D100). */
+  createBot(input: CreateBotInput): BotProfile {
+    this.assertLive()
+    const name = normalizeSingleLineText(input.name, 'bot name', WORKBENCH_NAME_MAX_CHARS)
+    const purpose = input.purpose === undefined
+      ? ''
+      : normalizeMultilineText(input.purpose, 'bot purpose', BOT_PURPOSE_MAX_CHARS)
+    const backend = input.backend?.trim() || undefined
+    if (backend !== undefined && !this.backends.has(backend)) {
+      throw new Error(`acp-resume: unknown backend ${backend}`)
+    }
+    const defaultCwd = input.defaultCwd?.trim() || undefined
+    if (defaultCwd !== undefined) {
+      assertUsableCwd('acp-resume', 'bot defaultCwd', defaultCwd)
+    }
+    const now = Date.now()
+    const bot: BotProfile = {
+      id: generateEntityId('bot'),
+      name,
+      purpose,
+      ...(backend === undefined ? {} : { backend }),
+      ...(defaultCwd === undefined ? {} : { defaultCwd }),
+      createdAt: now,
+      updatedAt: now,
+    }
+    this.registry.upsertBot(bot)
+    return bot
+  }
+
+  /** Update a persistent Bot profile and optionally overwrite its `MEMORY.md`. */
+  updateBot(botId: string, patch: UpdateBotInput): BotProfile {
+    this.assertLive()
+    const existing = this.registry.getBot(botId)
+    if (existing === undefined) throw new Error(`acp-resume: unknown bot ${botId}`)
+    const name = patch.name === undefined
+      ? existing.name
+      : normalizeSingleLineText(patch.name, 'bot name', WORKBENCH_NAME_MAX_CHARS)
+    const purpose = patch.purpose === undefined
+      ? existing.purpose
+      : normalizeMultilineText(patch.purpose, 'bot purpose', BOT_PURPOSE_MAX_CHARS)
+    let backend = existing.backend
+    if (patch.backend === null || patch.backend === '') {
+      backend = undefined
+    } else if (patch.backend !== undefined) {
+      const trimmed = patch.backend.trim()
+      if (!this.backends.has(trimmed)) throw new Error(`acp-resume: unknown backend ${trimmed}`)
+      backend = trimmed
+    }
+    let defaultCwd = existing.defaultCwd
+    if (patch.defaultCwd === null || patch.defaultCwd === '') {
+      defaultCwd = undefined
+    } else if (patch.defaultCwd !== undefined) {
+      const trimmed = patch.defaultCwd.trim()
+      assertUsableCwd('acp-resume', 'bot defaultCwd', trimmed)
+      defaultCwd = trimmed
+    }
+    if (patch.memory !== undefined) {
+      this.botMemory.write(botId, patch.memory)
+    }
+    const updated: BotProfile = {
+      id: existing.id,
+      name,
+      purpose,
+      ...(backend === undefined ? {} : { backend }),
+      ...(defaultCwd === undefined ? {} : { defaultCwd }),
+      createdAt: existing.createdAt,
+      updatedAt: Date.now(),
+    }
+    this.registry.upsertBot(updated)
+    return updated
+  }
+
+  /** Read a Bot's host-managed `bots/<id>/MEMORY.md` (empty when absent, ≤ 8 KiB). */
+  readBotMemory(botId: string): string {
+    if (this.registry.getBot(botId) === undefined) throw new Error(`acp-resume: unknown bot ${botId}`)
+    return this.botMemory.read(botId)
+  }
+
+  /** Overwrite a Bot's host-managed `bots/<id>/MEMORY.md` (≤ 8 KiB UTF-8, atomic). */
+  writeBotMemory(botId: string, content: string): { readonly content: string; readonly truncated: boolean } {
+    this.assertLive()
+    if (this.registry.getBot(botId) === undefined) throw new Error(`acp-resume: unknown bot ${botId}`)
+    return this.botMemory.write(botId, content)
+  }
+
+  /** Append one note to a Bot's host-managed `bots/<id>/MEMORY.md` (≤ 8 KiB UTF-8). */
+  appendBotMemory(botId: string, note: string): { readonly content: string; readonly truncated: boolean } {
+    this.assertLive()
+    if (this.registry.getBot(botId) === undefined) throw new Error(`acp-resume: unknown bot ${botId}`)
+    return this.botMemory.append(botId, note)
+  }
+
+  /** Start a new ownerless standalone chat session owned by `botId`. */
+  async startBotChat(botId: string, options: { readonly cwd?: string; readonly signal?: AbortSignal } = {}): Promise<PooledChatInfo> {
+    this.assertLive()
+    const bot = this.registry.getBot(botId)
+    if (bot === undefined) throw new Error(`acp-resume: unknown bot ${botId}`)
+    const cwd = options.cwd?.trim() || bot.defaultCwd || homedir()
+    return this.start(cwd, options.signal, {
+      direct: true,
+      botId: bot.id,
+      label: bot.name,
+      ...(bot.backend === undefined ? {} : { backend: bot.backend }),
+    })
+  }
+
+  /** Delete a persistent Bot, cascading deletion of all its chats (and removing them from groups) + its `MEMORY.md`. */
+  async deleteBot(botId: string): Promise<void> {
+    this.assertLive()
+    if (this.registry.getBot(botId) === undefined) throw new Error(`acp-resume: unknown bot ${botId}`)
+    const ownedChats = this.registry.all().filter(entry => entry.botId === botId).map(entry => entry.chatId)
+    for (const chatId of ownedChats) {
+      await this.remove(chatId)
+    }
+    this.registry.removeBot(botId)
+    this.botMemory.remove(botId)
+  }
+
+  /** All persistent workbench Groups (sorted by most recently updated first). */
+  listGroups(): readonly GroupRecord[] {
+    return [...this.registry.groups()].sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  /** One persistent workbench Group by id. */
+  getGroup(groupId: string): GroupRecord | undefined {
+    return this.registry.getGroup(groupId)
+  }
+
+  /** Assert `chatId` is eligible to join a workbench Group: MUST exist, MUST be direct, and MUST have NO `ownerSessionId` (D44/D96/D100). */
+  private assertGroupEligibleChat(chatId: string, allowGroupId?: string): RegistryEntry {
+    const entry = this.registry.get(chatId)
+    if (entry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
+    if (entry.ownerSessionId !== undefined && entry.ownerSessionId !== '') {
+      throw new Error('acp-resume: chats bound to a main session cannot join a workbench group')
+    }
+    if (entry.direct !== true) {
+      throw new Error('acp-resume: only standalone direct workbench chats can join a group')
+    }
+    const currentGroup = this.registry.groupOfChat(chatId)
+    if (currentGroup !== undefined && currentGroup.id !== allowGroupId) {
+      throw new Error(`acp-resume: chat ${chatId} already belongs to group "${currentGroup.name}"`)
+    }
+    return entry
+  }
+
+  /** Create a workbench Group (`registry.groups`, D100). */
+  createGroup(input: CreateGroupInput): GroupRecord {
+    this.assertLive()
+    const name = normalizeSingleLineText(input.name, 'group name', WORKBENCH_NAME_MAX_CHARS)
+    const defaultCwd = input.defaultCwd?.trim() || undefined
+    if (defaultCwd !== undefined) {
+      assertUsableCwd('acp-resume', 'group defaultCwd', defaultCwd)
+    }
+    const members: GroupMember[] = []
+    const seen = new Set<string>()
+    for (const raw of input.members ?? []) {
+      const chatId = raw.chatId.trim()
+      if (seen.has(chatId)) continue
+      this.assertGroupEligibleChat(chatId)
+      const roleHint = raw.roleHint === undefined || raw.roleHint.trim() === ''
+        ? undefined
+        : normalizeSingleLineText(raw.roleHint, 'roleHint', GROUP_ROLE_HINT_MAX_CHARS, true)
+      seen.add(chatId)
+      members.push(roleHint === undefined ? { chatId } : { chatId, roleHint })
+    }
+    const now = Date.now()
+    const group: GroupRecord = {
+      id: generateEntityId('grp'),
+      name,
+      ...(defaultCwd === undefined ? {} : { defaultCwd }),
+      members,
+      createdAt: now,
+      updatedAt: now,
+    }
+    this.registry.upsertGroup(group)
+    for (const member of members) {
+      this.scheduleMcpRefresh(member.chatId)
+    }
+    return group
+  }
+
+  /** Update a Group's name or defaultCwd. */
+  updateGroup(groupId: string, patch: UpdateGroupInput): GroupRecord {
+    this.assertLive()
+    const existing = this.registry.getGroup(groupId)
+    if (existing === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
+    const name = patch.name === undefined
+      ? existing.name
+      : normalizeSingleLineText(patch.name, 'group name', WORKBENCH_NAME_MAX_CHARS)
+    let defaultCwd = existing.defaultCwd
+    if (patch.defaultCwd === null || patch.defaultCwd === '') {
+      defaultCwd = undefined
+    } else if (patch.defaultCwd !== undefined) {
+      const trimmed = patch.defaultCwd.trim()
+      assertUsableCwd('acp-resume', 'group defaultCwd', trimmed)
+      defaultCwd = trimmed
+    }
+    const updated: GroupRecord = {
+      ...existing,
+      name,
+      ...(defaultCwd === undefined ? {} : { defaultCwd }),
+      updatedAt: Date.now(),
+    }
+    if (defaultCwd === undefined) delete (updated as { defaultCwd?: string }).defaultCwd
+    this.registry.upsertGroup(updated)
+    return updated
+  }
+
+  /** Add an ownerless standalone direct chat to a Group and refresh its MCP scope. */
+  addGroupMember(groupId: string, chatId: string, roleHint?: string): GroupRecord {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
+    this.assertGroupEligibleChat(chatId, groupId)
+    const normalizedHint = roleHint === undefined || roleHint.trim() === ''
+      ? undefined
+      : normalizeSingleLineText(roleHint, 'roleHint', GROUP_ROLE_HINT_MAX_CHARS, true)
+    const alreadyMember = group.members.some(m => m.chatId === chatId)
+    const nextMembers: GroupMember[] = alreadyMember
+      ? group.members.map(m => m.chatId === chatId ? (normalizedHint === undefined ? { chatId } : { chatId, roleHint: normalizedHint }) : m)
+      : [...group.members, normalizedHint === undefined ? { chatId } : { chatId, roleHint: normalizedHint }]
+    const updated: GroupRecord = { ...group, members: nextMembers, updatedAt: Date.now() }
+    this.registry.upsertGroup(updated)
+    if (!alreadyMember) this.scheduleMcpRefresh(chatId)
+    return updated
+  }
+
+  /** Remove a member from a Group, immediately revoking its group MCP token and refreshing its live connection. */
+  removeGroupMember(groupId: string, chatId: string): GroupRecord {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
+    if (!group.members.some(m => m.chatId === chatId)) return group
+    const updated: GroupRecord = {
+      ...group,
+      members: group.members.filter(m => m.chatId !== chatId),
+      updatedAt: Date.now(),
+    }
+    this.registry.upsertGroup(updated)
+    this.scheduleMcpRefresh(chatId)
+    return updated
+  }
+
+  /** Dissolve a Group, remove its room log, and immediately revoke every member's group MCP token. */
+  deleteGroup(groupId: string): void {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
+    const formerMembers = group.members.map(m => m.chatId)
+    this.registry.removeGroup(groupId)
+    this.groupLog.remove(groupId)
+    for (const chatId of formerMembers) {
+      this.scheduleMcpRefresh(chatId)
+    }
+  }
+
+  /** Read persisted pointer-only entries of a Group Room (`groups/<groupId>.jsonl`). */
+  readGroupPosts(groupId: string, options?: { readonly afterSeq?: number; readonly limit?: number }): readonly GroupRoomEntry[] {
+    if (this.registry.getGroup(groupId) === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
+    return this.groupLog.read(groupId, options)
+  }
+
+  /**
+   * Post one human message to a Group Room (D100).
+   * - Explicit `@name` mentions wake ONLY those members in parallel with nonce-fenced JSON room context.
+   * - Zero mentions => memo-only post, ZERO bots woken.
+   * - Human-driven invariant: bot replies NEVER trigger another wake.
+   */
+  postToGroupRoom(groupId: string, rawText: string, options: { readonly signal?: AbortSignal } = {}): GroupPostResult {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
+    const text = rawText.trim()
+    if (text === '') throw new Error('acp-resume: message must not be empty')
+
+    const peers = this.buildGroupPeers(group)
+    const parsed = parseRoomMentions(text, peers.map(p => ({ chatId: p.chatId, name: p.name, ...(p.botId === undefined ? {} : { botId: p.botId }) })))
+    const existingPosts = this.groupLog.read(groupId)
+    const post = this.groupLog.append(groupId, {
+      kind: 'post',
+      at: Date.now(),
+      author: 'user',
+      text,
+      mentions: parsed.chatIds,
+      ...(parsed.names.length > 0 ? { mentionNames: parsed.names } : {}),
+    }) as GroupUserPost
+
+    if (parsed.chatIds.length === 0) {
+      return { post, wokenChatIds: [], skipped: [], wakes: [] }
+    }
+
+    const wokenChatIds: string[] = []
+    const skipped: Array<{ readonly chatId: string; readonly reason: string }> = []
+    const wakes: Promise<void>[] = []
+
+    for (const targetChatId of parsed.chatIds) {
+      const targetPeer = peers.find(p => p.chatId === targetChatId)
+      const entry = this.registry.get(targetChatId)
+      if (targetPeer === undefined || entry === undefined) {
+        skipped.push({ chatId: targetChatId, reason: 'member unavailable' })
+        continue
+      }
+      try {
+        this.assertSendable(targetChatId)
+      } catch (error: unknown) {
+        skipped.push({ chatId: targetChatId, reason: toError(error).message })
+        continue
+      }
+      // Delta posts strictly after this member's last reply in this room and before `post`.
+      let lastReplyIndex = -1
+      for (let i = existingPosts.length - 1; i >= 0; i -= 1) {
+        const item = existingPosts[i]!
+        if (item.kind === 'reply' && item.chatId === targetChatId) {
+          lastReplyIndex = i
+          break
+        }
+      }
+      const deltaPosts = lastReplyIndex >= 0 ? existingPosts.slice(lastReplyIndex + 1) : existingPosts
+      const backendSpec = this.backendFor(entry)
+      const hasGroupMcp = this.opts.mainContextBridge !== undefined
+        && backendSpec.protocol !== 'codex'
+        && !this.groupContextFallbackChats.has(targetChatId)
+      const wireMessage = buildGroupRoomWakeMessage({
+        group,
+        target: targetPeer,
+        peers,
+        deltaPosts,
+        triggerPost: post,
+        hasGroupMcp,
+      })
+
+      const startedAt = Date.now()
+      wokenChatIds.push(targetChatId)
+      const wakePromise = this.send(targetChatId, text, options.signal, { wireMessage })
+        .then(result => {
+          if (this.registry.getGroup(groupId) === undefined) return
+          const turnEntries = this.turnLog.read(targetChatId)
+          const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
+          const turnSeq = lastTurn?.seq ?? 0
+          const now = Date.now()
+          this.groupLog.append(groupId, {
+            kind: 'reply',
+            at: now,
+            inReplyToSeq: post.seq,
+            chatId: targetChatId,
+            ...(entry.botId === undefined ? {} : { botId: entry.botId }),
+            authorName: targetPeer.name,
+            cwd: entry.cwd,
+            turnSeq,
+            output: result.output,
+            stopReason: result.stopReason,
+            durationMs: Math.max(0, now - startedAt),
+            ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
+          })
+        })
+        .catch(() => {
+          if (this.registry.getGroup(groupId) === undefined) return
+          const turnEntries = this.turnLog.read(targetChatId)
+          const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
+          const turnSeq = lastTurn?.seq ?? 0
+          const now = Date.now()
+          // D31: never echo raw internal errors into the room log.
+          this.groupLog.append(groupId, {
+            kind: 'reply',
+            at: now,
+            inReplyToSeq: post.seq,
+            chatId: targetChatId,
+            ...(entry.botId === undefined ? {} : { botId: entry.botId }),
+            authorName: targetPeer.name,
+            cwd: entry.cwd,
+            turnSeq,
+            output: '',
+            stopReason: 'error',
+            durationMs: Math.max(0, now - startedAt),
+            error: 'turn-failed',
+          })
+        })
+      wakes.push(wakePromise)
+    }
+
+    return { post, wokenChatIds, skipped, wakes }
+  }
+
+  /**
+   * Hot-swap group MCP attachment when a chat joins/leaves a group or its group is dissolved (D100):
+   * - Immediately revokes any active bridge token.
+   * - If live and idle, silently closes so the next turn reconnects via `session/load` with the updated MCP scope.
+   * - If a turn is in flight, marks dirty so `send()` releases right after the turn settles.
+   */
+  private scheduleMcpRefresh(chatId: string): void {
+    this.opts.mainContextBridge?.revoke(chatId)
+    this.groupContextFallbackChats.delete(chatId)
+    const live = this.live.get(chatId)
+    if (live === undefined || live.closing !== undefined) return
+    if (live.busy || this.starting.has(chatId)) {
+      this.dirtyMcpChats.add(chatId)
+      return
+    }
+    void this.close(chatId).catch((error: unknown) => { this.report(error) })
+  }
+
+  private displayNameForMember(entry: RegistryEntry): string {
+    if (entry.botId !== undefined) {
+      const bot = this.registry.getBot(entry.botId)
+      if (bot !== undefined && bot.name.trim() !== '') return bot.name
+    }
+    if (typeof entry.label === 'string' && entry.label.trim() !== '') return entry.label.trim()
+    if (typeof entry.title === 'string' && entry.title.trim() !== '') return entry.title.trim()
+    return entry.chatId
+  }
+
+  private buildGroupPeers(group: GroupRecord): readonly GroupPeerSnapshot[] {
+    const peers: GroupPeerSnapshot[] = []
+    for (const member of group.members) {
+      const entry = this.registry.get(member.chatId)
+      // Hard D44/D96 defense-in-depth: NEVER expose any owned or non-direct chat in group peers.
+      if (entry === undefined || entry.direct !== true || (entry.ownerSessionId !== undefined && entry.ownerSessionId !== '')) {
+        continue
+      }
+      const live = this.live.get(entry.chatId)
+      peers.push({
+        chatId: entry.chatId,
+        name: this.displayNameForMember(entry),
+        ...(entry.botId === undefined ? {} : { botId: entry.botId }),
+        cwd: entry.cwd,
+        ...(member.roleHint === undefined ? {} : { roleHint: member.roleHint }),
+        backend: this.backendName(entry),
+        active: live !== undefined && live.closing === undefined,
+        inFlight: live?.inFlight !== undefined,
+      })
+    }
+    return peers
+  }
+
+  private createGroupContextProvider(): GroupContextProvider {
+    return {
+      resolveGroupContext: (callerChatId: string): GroupContextSnapshot | undefined => {
+        if (this.disposed) return undefined
+        const caller = this.registry.get(callerChatId)
+        if (caller === undefined || caller.direct !== true || (caller.ownerSessionId !== undefined && caller.ownerSessionId !== '')) {
+          return undefined
+        }
+        const group = this.registry.groupOfChat(callerChatId)
+        if (group === undefined) return undefined
+        const peers = this.buildGroupPeers(group)
+        if (!peers.some(p => p.chatId === callerChatId)) return undefined
+        return {
+          groupId: group.id,
+          groupName: group.name,
+          ...(group.defaultCwd === undefined ? {} : { defaultCwd: group.defaultCwd }),
+          callerChatId,
+          peers,
+          roomPosts: this.groupLog.read(group.id),
+        }
+      },
+      readPeerTurns: (callerChatId: string, peerChatId: string, limit: number): { readonly peer: GroupPeerSnapshot; readonly turns: readonly GroupPeerTurnSnapshot[] } | undefined => {
+        if (this.disposed) return undefined
+        const caller = this.registry.get(callerChatId)
+        if (caller === undefined || caller.direct !== true || (caller.ownerSessionId !== undefined && caller.ownerSessionId !== '')) {
+          return undefined
+        }
+        const group = this.registry.groupOfChat(callerChatId)
+        if (group === undefined) return undefined
+        const peers = this.buildGroupPeers(group)
+        const target = peers.find(p => p.chatId === peerChatId)
+        if (target === undefined) return undefined
+        // Double-check target entry directly for D44/D96 isolation.
+        const peerEntry = this.registry.get(peerChatId)
+        if (peerEntry === undefined || peerEntry.direct !== true || (peerEntry.ownerSessionId !== undefined && peerEntry.ownerSessionId !== '')) {
+          return undefined
+        }
+        const rawTurns = this.turnLog.read(peerChatId).filter(entry => entry.kind === 'turn')
+        const sliced = rawTurns.length > limit ? rawTurns.slice(rawTurns.length - limit) : rawTurns
+        const turns: GroupPeerTurnSnapshot[] = sliced.map(t => ({
+          seq: t.seq,
+          at: t.at,
+          message: t.message,
+          output: t.output,
+          stopReason: t.stopReason,
+          ...(t.startedAt !== undefined ? { durationMs: Math.max(0, t.at - t.startedAt) } : {}),
+        }))
+        return { peer: target, turns }
+      },
     }
   }
 
@@ -1957,14 +2674,16 @@ export class AcpSessionPool {
     }
   }
 
-  /** Open the bound backend's wire protocol (D25), applying live `backendDefaults` over static config (D48) and optional D99 companion MCP. */
+  /** Open the bound backend's wire protocol (D25), applying live `backendDefaults` over static config (D48) and optional D99 companion / D100 group MCP. */
   private async connect(
     backend: BackendSpec,
     cwd: string,
     open: OpenAcpMode,
     signal: AbortSignal | undefined,
     source: 'start' | 'continuation',
-    companion?: { readonly chatId: string; readonly ownerSessionId: string },
+    mcpScope?:
+      | { readonly kind: 'companion'; readonly chatId: string; readonly ownerSessionId: string }
+      | { readonly kind: 'group'; readonly chatId: string },
   ): Promise<AcpConnection> {
     const checkedCommand = source === 'start' ? this.opts.dispatch?.executable?.(backend.name) : undefined
     const resolvedSteerMode = this.resolveSteerMode(backend)
@@ -1979,8 +2698,10 @@ export class AcpSessionPool {
     const hasLiveDefault = Boolean(liveDefault?.model?.trim() || liveDefault?.effort?.trim())
     const effective = this.effectiveDefaultsFor(backend)
     if (backend.protocol !== 'codex') {
-      const grant = companion !== undefined && this.opts.mainContextBridge !== undefined
-        ? await this.opts.mainContextBridge.issue(companion.chatId, companion.ownerSessionId)
+      const grant = mcpScope !== undefined && this.opts.mainContextBridge !== undefined
+        ? (mcpScope.kind === 'companion'
+            ? await this.opts.mainContextBridge.issue(mcpScope.chatId, mcpScope.ownerSessionId)
+            : await this.opts.mainContextBridge.issueGroup(mcpScope.chatId))
         : undefined
       const mcpOverride = grant === undefined ? {} : { mcpServers: [grant.mcpServer] }
       let acpSpec: AcpSessionSpec
@@ -2014,27 +2735,30 @@ export class AcpSessionPool {
       }
       try {
         const conn = await openAcpConnection(acpSpec, open, signal)
-        if (companion !== undefined && grant !== undefined) {
+        if (mcpScope !== undefined && grant !== undefined) {
           if (conn.mcpFallback === true) {
-            this.opts.mainContextBridge?.revoke(companion.chatId)
-            this.mainContextFallbackChats.add(companion.chatId)
+            this.opts.mainContextBridge?.revoke(mcpScope.chatId)
+            if (mcpScope.kind === 'companion') this.mainContextFallbackChats.add(mcpScope.chatId)
+            else this.groupContextFallbackChats.add(mcpScope.chatId)
           } else {
-            this.mainContextFallbackChats.delete(companion.chatId)
+            if (mcpScope.kind === 'companion') this.mainContextFallbackChats.delete(mcpScope.chatId)
+            else this.groupContextFallbackChats.delete(mcpScope.chatId)
           }
         }
         return conn
       } catch (error: unknown) {
-        if (companion !== undefined && grant !== undefined) {
-          this.opts.mainContextBridge?.revoke(companion.chatId)
+        if (mcpScope !== undefined && grant !== undefined) {
+          this.opts.mainContextBridge?.revoke(mcpScope.chatId)
         }
         throw error
       }
     }
     const codex = backend.codex
     if (codex === undefined) throw new Error(`acp-resume: missing settings for Codex backend ${backend.name}`)
-    // D99 MVP: Codex app-server MCP tool calls were not verified end-to-end; mark companion chats honestly unavailable.
-    if (companion !== undefined && this.opts.mainContextBridge !== undefined) {
-      this.mainContextFallbackChats.add(companion.chatId)
+    // D99 / D100 MVP: Codex app-server MCP tool calls under `approvalPolicy: never` are unverified/fail-closed; mark honestly unavailable.
+    if (mcpScope !== undefined && this.opts.mainContextBridge !== undefined) {
+      if (mcpScope.kind === 'companion') this.mainContextFallbackChats.add(mcpScope.chatId)
+      else this.groupContextFallbackChats.add(mcpScope.chatId)
     }
     // Resume preserves the thread model unless explicitly overridden. If D6 replaces
     // a lost thread without an override, app-server uses its own model settings.
@@ -2118,23 +2842,25 @@ export class AcpSessionPool {
   /** Reconnect a saved remote session, or skip load after repeated failed turns (D6). */
   private async reopen(entry: RegistryEntry, signal: AbortSignal | undefined, forceFresh: boolean): Promise<{ conn: AcpConnection; freshSessionReason: FreshSessionReason | undefined; lost?: Error }> {
     const backend = this.backendFor(entry)
-    const companion = entry.direct === true && entry.ownerSessionId !== undefined && entry.ownerSessionId !== ''
-      ? { chatId: entry.chatId, ownerSessionId: entry.ownerSessionId }
-      : undefined
+    const mcpScope = entry.direct === true && entry.ownerSessionId !== undefined && entry.ownerSessionId !== ''
+      ? { kind: 'companion' as const, chatId: entry.chatId, ownerSessionId: entry.ownerSessionId }
+      : entry.direct === true && (entry.ownerSessionId === undefined || entry.ownerSessionId === '') && this.registry.groupOfChat(entry.chatId) !== undefined
+        ? { kind: 'group' as const, chatId: entry.chatId }
+        : undefined
     if (forceFresh) {
-      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', companion)
+      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', mcpScope)
       await this.applyReconnectOverride(entry.chatId, backend, conn, signal)
       return { conn, freshSessionReason: 'repeated-errors' }
     }
     try {
-      const conn = await this.connect(backend, entry.cwd, { mode: 'load', sessionId: entry.remoteSessionId }, signal, 'continuation', companion)
+      const conn = await this.connect(backend, entry.cwd, { mode: 'load', sessionId: entry.remoteSessionId }, signal, 'continuation', mcpScope)
       await this.applyReconnectOverride(entry.chatId, backend, conn, signal)
       return { conn, freshSessionReason: undefined }
     } catch (error: unknown) {
       // Only a proven missing session is replaced; any other rejection keeps the binding (D6).
       if (!isLoadSessionMissing(error)) throw error
       this.assertLive()
-      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', companion)
+      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', mcpScope)
       await this.applyReconnectOverride(entry.chatId, backend, conn, signal)
       return { conn, freshSessionReason: 'load-rejected', lost: error }
     }

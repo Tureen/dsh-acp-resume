@@ -38,6 +38,9 @@ export type PanelMethod =
   | 'send' | 'steer' | 'start'
   | 'workbenchStart' | 'workbenchSend' | 'workbenchSteer' | 'workbenchClose' | 'workbenchPurge'
   | 'workbenchChatOptions' | 'workbenchSetChatModel' | 'workbenchSetChatEffort'
+  | 'workbenchState' | 'workbenchGroupPosts'
+  | 'workbenchCreateBot' | 'workbenchUpdateBot' | 'workbenchReadBotMemory' | 'workbenchAppendBotMemory' | 'workbenchStartBotChat' | 'workbenchDeleteBot'
+  | 'workbenchCreateGroup' | 'workbenchUpdateGroup' | 'workbenchAddGroupMember' | 'workbenchRemoveGroupMember' | 'workbenchDeleteGroup' | 'workbenchPostGroupMessage'
 
 /** The updated panel can only use owner-aware methods on a reloaded host. */
 class HostReloadRequired extends Error {}

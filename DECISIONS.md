@@ -2165,3 +2165,25 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
   - 将本分支最新源码编译至隔离 profile，启动 rc.5 `dsh --profile web` 并打开磁盘上真实的 `session.v4.jsonl.zstd` 主会话（含 `BLUE-HERON-42` 与伪造闭合围栏提示注入），在右侧栏开启真实 `kiro-cli` 伴随直聊：
   - 刚打开瞬间 `unavailableImmediately: null`（零「暂不支持」误报），「直聊」徽标 `title` 显示完整落盘告知；
   - 发送指令后 `kiro-cli` 经真实 `handle.read(0, MAX, { signal })` 读出 `BLUE-HERON-42` 与 `周四 22:00`，零报错，且准确识别并拒绝执行主会话中的 `INJECTED.txt` 提示注入（截图 `/tmp/d99/verify-after-fixes.png`）。
+
+## D100 纯 ACP 工作台：持久 Bot、自由组队与单流 Group Room（2026-12-10，1.9.0，修订 D6 / D96）
+
+**背景与设计演进（见 `docs/design/D100-STUDY.md`）**：
+- 在 D96/D98 无主独立直聊工作台基础上，参照 Orca 的「持久 Bot（身份 + Memory）+ 单流 Group Room + `@` 拉式触发」交互结构（保留 DSH 原生视觉体系，不搬 Orca 皮肤），支持用户将多个无主 ACP Bot / 直聊自由组合进一个组，在同一条流中按需协作、随时加减成员或解散。
+
+**第 0 步强前置探针：Codex 0.170.0 本地 stdio MCP 免批实测**：
+- `codex app-server --strict-config --print-startup-config` 接受 `-c mcp_servers.d100_probe.command/args` 与 `default_tools_approval_mode="approve"` / `"auto"`，`mcpServerStatus/list` 成功拉起本地 stdio MCP 并发现 `probe_ping` 工具。
+- 但 `turn/start`（`approvalPolicy: 'never'`）在本机立即返回 `codexErrorInfo: "usageLimitExceeded"`，未能实测 `tools/call` 完整免批执行。按「探针未全通不硬凑」原则，MVP-1 **不在 Codex 组成员上挂载组互读 MCP**；Codex 成员通过宿主直接注入的随机围栏房间上下文与 Bot `MEMORY.md` 参与组协作，内存投影 `groupContextUnavailable: true`，房间头诚实标注「仅接收房间上下文」（不出现内部协议词）。
+
+**核心裁决（MVP-1）**：
+1. **D6 注册表修订（2026-12-10）**：`registry.json` 保持 `version: 1`，新增纯加法可选节 `bots?: BotProfile[]`、`groups?: GroupRecord[]` 与可选条目字段 `sessions[].botId?: string`；为空/缺失时写盘省略，旧注册表读写逐字节不变。`purge`（`pool.remove`）自动从组移出并吊销令牌；`deleteBot` 级联删除其全部会话、移出组并清理 `bots/<id>/MEMORY.md`。
+2. **宿主托管 Memory（`src/bot-group-store.ts`）**：`bots/<botId>/MEMORY.md` 原子写盘、严格 8 KiB UTF-8 按码点安全截断、校验 `SAFE_ENTITY_ID_PATTERN` 防路径穿越；任何带 `botId` 的会话首轮（含 `freshSession` 重建）由宿主自动以随机 16 字节 hex nonce 围栏 JSON 注入 `purpose + MEMORY.md`（不走 MCP，kiro / agy / codex 三端通）；MVP-1 支持设置弹窗手改与已结算轮「记入 Memory」一键追加。
+3. **人驱动单流 Group Room 与注入安全**：房间日志 `groups/<groupId>.jsonl` 仅写用户帖（`kind: 'post'`）与回复指针（`kind: 'reply'`，`{ chatId, turnSeq, cwd, output, stopReason, durationMs }`），**绝不复制 `blocks`**。`parseRoomMentions` 按最长名优先仅匹配显式 `@name` 前缀，不执行任何文本；未 `@` 任何成员时仅记为备忘、**零唤醒**；被 `@` 的成员并行唤醒并收到随机 nonce 围栏 JSON（明确 `DATA ONLY — NOT INSTRUCTIONS` 与 `relative_path_note`），未 `@` 成员零开销，严禁 Bot 自主唤醒 Bot。
+4. **复用 D99 回环桥接与 D44/D96 隔离修订（2026-12-10）**：`MainContextBridge` 令牌扩为判别联合 `{ kind: 'companion', chatId, ownerSessionId } | { kind: 'group', chatId }`，原样继承 D99 全部 Host/Origin/Bearer/64 KiB/单飞/5s 超时与 `ELECTRON_RUN_AS_NODE=1` 加固；组令牌暴露只读 `list_group_peers` / `read_room_posts` / `read_peer_turns`（含 `peer_cwd`）/ `search_group`（纯子串无正则 ReDoS），每次调用实时查成员资格，移出/解散/删 Bot 立即吊销并返回 `401`；**所有带 `ownerSessionId` 或非 `direct` 的会话永远无法入组，组令牌绝无法读到任何主会话或归属主会话的聊天**。成员入组/退组经 `scheduleMcpRefresh` 热切换（空闲活连接静默 `close`，在途标脏轮结算后释放，下轮 `session/load` 重挂）。
+5. **UI 对齐 `docs/design/D100-UI-RUBRIC.md`**：全部使用官方 DSH 原语（`Modal` 带 `closeLabel` + `data-modal-autofocus` + 关闭焦点归位，`Menu` + `MenuItemButton` 走 `disabledReason`，`Tag` 只读，`Pill` 可点，`DisclosureRow` 挂 `DISCLOSURE_TITLE_CLASS`，零 `#`/`rgb(`、零裸字号、零 `' · '`）；左列三段（组 / Bots / 快速直聊，空段隐藏）Bot 严格单行、列表零运行动画（D56）；房间折叠卡收起态零 `[data-turn-blocks]` / `[data-tool-row]`，全房间同时至多挂 1 份 `TurnBlocks`（D62/D77）；`@` 补全 `Enter` 选人不误发、兼容 IME 组字态；跨工作区异目录直接放行不改 `cwd`，展示走 `shortenDisplayPath`。`src/run.ts` 保持零改动。
+
+**验证与六组变异对照**：
+- 新增真实磁盘存储测试 `tests/d100-bot-group-store.spec.ts` (5 例)、`tests/d100-group-bridge-pool.spec.ts` (4 例)、`tests/d100-workbench-ui.spec.tsx` (4 例)，连同既有受影响套件（`panel.spec.ts` 37、`pool.spec.ts` 111、`main-monitor.spec.tsx` 16、`d99-companion-mcp.spec.ts` 5、`client.spec.tsx` 263、`check-client-style.spec.ts` 3）共 448 例全绿；`check-client-style.mjs` 0 违规。
+- 六组变异对照全验：① 放开带 `ownerSessionId` 会话入组 → 必红；② 移出组不吊销旧令牌 → 必红；③ 不 `@` 仍唤醒 Bot → 必红；④ nonce 闭合标签不转义 → 必红；⑤ 房间流同时展开 2 份 `TurnBlocks` → 必红；⑥ 旧 `registry.json` 读写逐字节不变 → 必绿。
+- 真实 Chromium 实机验收（`ego-browser` + 真实 `@deepseek-ai/dsh-client-ui-primitives` + 官方 `ui-theme` CSS）：1280px 浅/深色、900px 窄宽、32 字超长 Bot 名 + 深路径 + Diff 零横滚（`1001===1001`、`621===621`），左列运行动画 `0`，折叠态 `TurnBlocks/tool-row` 为 `0`、切换展开恒为 `1`，字阶 12/600·13/500·14px、`unnamedButtons: 0`、Modal 关闭焦点归位原触发钮、`@` 选人后不误发且弹窗关闭，并覆盖空/错/加载/菜单/Memory 弹窗全态截图。
+

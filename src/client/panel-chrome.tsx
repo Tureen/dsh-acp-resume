@@ -10,10 +10,12 @@
  */
 
 import { useEffect, useLayoutEffect, useMemo, useState, type CSSProperties, type HTMLAttributes, type ReactNode, type RefCallback } from 'react'
+import * as UiPrimitives from '@deepseek-ai/dsh-client-ui-primitives'
 import {
   extractMarkdownPlainText,
   type MarkdownLabels,
   type MarkdownPlainTextMode,
+  type MenuItemButtonProps,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PanelTranslate } from './locales.ts'
 import { formatPanelDuration } from './panel-time.ts'
@@ -122,6 +124,28 @@ export const GHOST_LINK_STYLE: CSSProperties = {
   border: 'none',
   boxShadow: 'none',
   background: 'transparent',
+}
+
+/**
+ * Official `MenuItemButton` from `@deepseek-ai/dsh-client-ui-primitives` (supports `disabledReason`),
+ * resolved lazily so older unit-test mocks that omit `MenuItemButton` do not crash on module load.
+ */
+export function MenuItemButton(props: MenuItemButtonProps): ReactNode {
+  const Official = (UiPrimitives as { readonly MenuItemButton?: (p: MenuItemButtonProps) => ReactNode }).MenuItemButton
+  if (typeof Official === 'function') return <Official {...props} />
+  const { children, disabled, disabledReason, onSelect } = props
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      disabled={disabled === true}
+      title={disabled ? disabledReason : undefined}
+      aria-description={disabled ? disabledReason : undefined}
+      onClick={() => { if (!disabled) onSelect() }}
+    >
+      {children}
+    </button>
+  )
 }
 
 /** Props for {@link PanelCard}. */

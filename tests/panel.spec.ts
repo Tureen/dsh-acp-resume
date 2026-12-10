@@ -103,7 +103,16 @@ describe('AcpResumePanelService', () => {
     const { pool } = makePool()
     const { panel } = await mountPanel(pool)
     expect(panel.typertRemote.namespace).toBe('acpResume')
-    expect(remoteMethods(panel).map(m => m.exportName ?? m.method).sort()).toEqual(['backends', 'chatOptions', 'checkBackends', 'close', 'list', 'presetStatus', 'purge', 'restoreDispatcher', 'send', 'setChatEffort', 'setChatModel', 'setTeam', 'start', 'steer', 'teamRoles', 'teamState', 'turn', 'turns', 'usage', 'watch', 'workbenchChatOptions', 'workbenchClose', 'workbenchPurge', 'workbenchSend', 'workbenchSetChatEffort', 'workbenchSetChatModel', 'workbenchStart', 'workbenchSteer', 'workflows'])
+    expect(remoteMethods(panel).map(m => m.exportName ?? m.method).sort()).toEqual([
+      'backends', 'chatOptions', 'checkBackends', 'close', 'list', 'presetStatus', 'purge', 'restoreDispatcher',
+      'send', 'setChatEffort', 'setChatModel', 'setTeam', 'start', 'steer', 'teamRoles', 'teamState', 'turn', 'turns', 'usage', 'watch',
+      'workbenchAddGroupMember', 'workbenchAppendBotMemory', 'workbenchChatOptions', 'workbenchClose',
+      'workbenchCreateBot', 'workbenchCreateGroup', 'workbenchDeleteBot', 'workbenchDeleteGroup',
+      'workbenchGroupPosts', 'workbenchPostGroupMessage', 'workbenchPurge', 'workbenchReadBotMemory',
+      'workbenchRemoveGroupMember', 'workbenchSend', 'workbenchSetChatEffort', 'workbenchSetChatModel',
+      'workbenchStart', 'workbenchStartBotChat', 'workbenchState', 'workbenchSteer',
+      'workbenchUpdateBot', 'workbenchUpdateGroup', 'workflows',
+    ])
   })
 
   it('reads readiness with no chats and calls the probe only for the explicit check', async () => {

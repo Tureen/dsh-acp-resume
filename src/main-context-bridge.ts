@@ -30,9 +30,19 @@ import {
   type CleanedMainSessionItem,
   type MainSessionEventLike,
 } from './main-context-reader.js'
+import {
+  formatListGroupPeers,
+  formatReadPeerTurns,
+  formatReadRoomPosts,
+  formatSearchGroup,
+  parseReadPeerTurnsArgs,
+  type GroupContextProvider,
+} from './bot-group-store.js'
 
-/** MCP server name advertised to ACP agents. */
+/** MCP server name advertised to ACP agents for D99 companion chats. */
 export const MAIN_SESSION_MCP_SERVER_NAME = 'dsh_main_session'
+/** MCP server name advertised to ACP agents for D100 workbench group members. */
+export const GROUP_CONTEXT_MCP_SERVER_NAME = 'dsh_group_context'
 /** Environment variable carrying the loopback bridge URL into the stdio shim. */
 export const MAIN_CTX_URL_ENV = 'DSH_MAIN_CTX_URL'
 /** Environment variable carrying the per-chat 256-bit capability token (never argv). */
@@ -41,6 +51,81 @@ export const MAIN_CTX_TOKEN_ENV = 'DSH_MAIN_CTX_TOKEN'
 const MAX_REQUEST_BYTES = 64 * 1024
 /** Maximum duration (ms) one Bridge tool call may spend reading a DSH session. */
 export const MAIN_CONTEXT_READ_TIMEOUT_MS = 5_000
+
+/** Read-only MCP tool definitions exposed to D100 group members. */
+export const GROUP_CONTEXT_MCP_TOOLS = [
+  {
+    name: 'list_group_peers',
+    description: 'List the current members of your ACP workbench group, including each peer\'s display name, chat_id, peer_cwd (working directory), and optional role_hint. Read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: 'read_room_posts',
+    description: 'Read recent user posts and peer reply summaries from your shared group room (max 12 KiB, nonce-fenced JSON data). Read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        afterSeq: { type: 'integer', minimum: 0, description: 'Return room entries strictly after this sequence number.' },
+        limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Maximum number of room entries to return (default 20).' },
+      },
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: 'read_peer_turns',
+    description: 'Read recent settled turn summaries of a specific peer in your group by peer name or chat_id (max 12 KiB). Returns peer_cwd so relative file paths can be disambiguated. Read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        peer: { type: 'string', minLength: 1, description: 'Peer display name or chat_id from list_group_peers.' },
+        limit: { type: 'integer', minimum: 1, maximum: 20, description: 'Maximum number of recent turns to return (default 5).' },
+      },
+      required: ['peer'],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: 'search_group',
+    description: 'Search posts and peer replies inside your current group room by case-insensitive plain substring (max 12 KiB). Read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', minLength: 1, maxLength: 200, description: 'Case-insensitive plain substring to search within the group room.' },
+        limit: { type: 'integer', minimum: 1, maximum: 30, description: 'Maximum matching entries to return (default 10).' },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+] as const
 
 /** Read-only MCP tool definitions exposed by the companion main-session server. */
 export const MAIN_SESSION_MCP_TOOLS = [
@@ -84,13 +169,20 @@ export const MAIN_SESSION_MCP_TOOLS = [
   },
 ] as const
 
-interface TokenGrant {
-  readonly chatId: string
-  readonly ownerSessionId: string
-  readonly tokenBuffer: Buffer
-}
+type TokenGrant =
+  | {
+      readonly kind: 'companion'
+      readonly chatId: string
+      readonly ownerSessionId: string
+      readonly tokenBuffer: Buffer
+    }
+  | {
+      readonly kind: 'group'
+      readonly chatId: string
+      readonly tokenBuffer: Buffer
+    }
 
-/** Issued companion MCP mount descriptor for one live chat connection. */
+/** Issued companion or group MCP mount descriptor for one live chat connection. */
 export interface MainContextGrant {
   readonly url: string
   readonly token: string
@@ -112,6 +204,8 @@ export interface MainContextBridgeOptions {
   readonly readTimeoutMs?: number
   /** Optional cleanup hook invoked on bridge disposal (e.g., clearing the revision cache). */
   readonly onDispose?: () => void
+  /** Optional live group context provider (D100); can also be bound later via {@link MainContextBridge.setGroupProvider}. */
+  readonly groupProvider?: GroupContextProvider
 }
 
 function defaultShimPath(): string {
@@ -169,6 +263,7 @@ export class MainContextBridge {
   private readonly shimPath: string
   private readonly readTimeoutMs: number
   private readonly onDispose?: () => void
+  private groupProvider: GroupContextProvider | undefined
   private server: Server | undefined
   private boundPort: number | undefined
   private startPromise: Promise<string> | undefined
@@ -183,11 +278,23 @@ export class MainContextBridge {
     this.shimPath = options.shimPath ?? defaultShimPath()
     this.readTimeoutMs = options.readTimeoutMs ?? MAIN_CONTEXT_READ_TIMEOUT_MS
     this.onDispose = options.onDispose
+    this.groupProvider = options.groupProvider
+  }
+
+  /** Bind or replace the live D100 group context provider (called by `AcpSessionPool` on startup). */
+  setGroupProvider(provider: GroupContextProvider | undefined): void {
+    this.groupProvider = provider
   }
 
   /** Whether the bridge currently holds an active capability token for `chatId`. */
   hasActiveToken(chatId: string): boolean {
     return this.tokenByChat.has(chatId)
+  }
+
+  /** Scope kind of the active token for `chatId`, if any. */
+  tokenKind(chatId: string): TokenGrant['kind'] | undefined {
+    const token = this.tokenByChat.get(chatId)
+    return token === undefined ? undefined : this.grantsByToken.get(token)?.kind
   }
 
   /** Whether `chatId`'s ACP backend actually launched the shim and completed MCP `initialize`. */
@@ -244,10 +351,40 @@ export class MainContextBridge {
     this.revoke(chatId)
     const token = randomBytes(32).toString('hex')
     const tokenBuffer = Buffer.from(token, 'utf8')
-    this.grantsByToken.set(token, { chatId, ownerSessionId: owner, tokenBuffer })
+    this.grantsByToken.set(token, { kind: 'companion', chatId, ownerSessionId: owner, tokenBuffer })
     this.tokenByChat.set(chatId, token)
     const mcpServer: McpServer = {
       name: MAIN_SESSION_MCP_SERVER_NAME,
+      command: process.execPath,
+      args: [this.shimPath],
+      env: [
+        { name: 'ELECTRON_RUN_AS_NODE', value: '1' },
+        { name: MAIN_CTX_URL_ENV, value: url },
+        { name: MAIN_CTX_TOKEN_ENV, value: token },
+      ],
+    }
+    return { url, token, mcpServer }
+  }
+
+  /**
+   * Issue a fresh 256-bit group capability token bound strictly to an ownerless group member `chatId` (D100).
+   * Fails closed if no group provider is wired or `chatId` is not currently an eligible group member.
+   */
+  async issueGroup(chatId: string): Promise<MainContextGrant> {
+    if (this.disposed) throw new Error('acp-resume: main-context bridge is disposed')
+    const trimmed = chatId.trim()
+    if (trimmed === '') throw new Error('acp-resume: group MCP bridge requires a non-empty chatId')
+    if (this.groupProvider === undefined || this.groupProvider.resolveGroupContext(trimmed) === undefined) {
+      throw new Error('acp-resume: chat is not an eligible ownerless group member')
+    }
+    const url = await this.ensureStarted()
+    this.revoke(trimmed)
+    const token = randomBytes(32).toString('hex')
+    const tokenBuffer = Buffer.from(token, 'utf8')
+    this.grantsByToken.set(token, { kind: 'group', chatId: trimmed, tokenBuffer })
+    this.tokenByChat.set(trimmed, token)
+    const mcpServer: McpServer = {
+      name: GROUP_CONTEXT_MCP_SERVER_NAME,
       command: process.execPath,
       args: [this.shimPath],
       env: [
@@ -357,6 +494,14 @@ export class MainContextBridge {
     }
 
     if (method === 'initialize') {
+      if (grant.kind === 'group') {
+        const snapshot = this.groupProvider?.resolveGroupContext(grant.chatId)
+        if (snapshot === undefined) {
+          this.revoke(grant.chatId)
+          sendJson(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized or revoked group token' } })
+          return
+        }
+      }
       this.initializedChats.add(grant.chatId)
       const reqProto = typeof (params as Record<string, unknown> | undefined)?.['protocolVersion'] === 'string'
         ? (params as Record<string, unknown>)['protocolVersion'] as string
@@ -367,7 +512,10 @@ export class MainContextBridge {
         result: {
           protocolVersion: reqProto,
           capabilities: { tools: {} },
-          serverInfo: { name: MAIN_SESSION_MCP_SERVER_NAME, version: '1.0.0' },
+          serverInfo: {
+            name: grant.kind === 'group' ? GROUP_CONTEXT_MCP_SERVER_NAME : MAIN_SESSION_MCP_SERVER_NAME,
+            version: '1.0.0',
+          },
         },
       })
       return
@@ -379,6 +527,16 @@ export class MainContextBridge {
     }
 
     if (method === 'tools/list') {
+      if (grant.kind === 'group') {
+        const snapshot = this.groupProvider?.resolveGroupContext(grant.chatId)
+        if (snapshot === undefined) {
+          this.revoke(grant.chatId)
+          sendJson(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized or revoked group token' } })
+          return
+        }
+        sendJson(res, 200, { jsonrpc: '2.0', id, result: { tools: GROUP_CONTEXT_MCP_TOOLS } })
+        return
+      }
       sendJson(res, 200, { jsonrpc: '2.0', id, result: { tools: MAIN_SESSION_MCP_TOOLS } })
       return
     }
@@ -389,6 +547,10 @@ export class MainContextBridge {
         : undefined
       const toolName = typeof callParams?.['name'] === 'string' ? callParams['name'] : ''
       const toolArgs = callParams?.['arguments']
+      if (grant.kind === 'group') {
+        await this.handleGroupToolCall(res, id, token, grant.chatId, toolName, toolArgs)
+        return
+      }
       if (toolName !== 'read_main_session' && toolName !== 'search_main_session') {
         sendJson(res, 200, {
           jsonrpc: '2.0',
@@ -461,6 +623,113 @@ export class MainContextBridge {
       id,
       error: { code: -32601, message: `Method not found: ${method}` },
     })
+  }
+
+  private async handleGroupToolCall(
+    res: ServerResponse,
+    id: unknown,
+    token: string,
+    chatId: string,
+    toolName: string,
+    toolArgs: unknown,
+  ): Promise<void> {
+    if (
+      toolName !== 'list_group_peers'
+      && toolName !== 'read_room_posts'
+      && toolName !== 'read_peer_turns'
+      && toolName !== 'search_group'
+    ) {
+      sendJson(res, 200, {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32601, message: `unknown tool: ${toolName}` },
+      })
+      return
+    }
+    // Live membership check on every call (D100): immediately revoke & deny if removed or dissolved.
+    const provider = this.groupProvider
+    const snapshot = provider?.resolveGroupContext(chatId)
+    if (provider === undefined || snapshot === undefined) {
+      this.revoke(chatId)
+      sendJson(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized or revoked group token' } })
+      return
+    }
+    // Per-token single-flight DoS protection (same as D99).
+    if (this.inFlightTokens.has(token)) {
+      sendJson(res, 200, {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32002, message: 'another group context request is already in flight' },
+      })
+      return
+    }
+    this.inFlightTokens.add(token)
+    try {
+      let text: string
+      if (toolName === 'list_group_peers') {
+        text = formatListGroupPeers(snapshot, toolArgs)
+      } else if (toolName === 'read_room_posts') {
+        text = formatReadRoomPosts(snapshot, toolArgs)
+      } else if (toolName === 'search_group') {
+        text = formatSearchGroup(snapshot, toolArgs)
+      } else {
+        const { peer: peerQuery, limit } = parseReadPeerTurnsArgs(toolArgs)
+        const lower = peerQuery.toLowerCase()
+        const target = snapshot.peers.find(p => p.chatId === peerQuery)
+          ?? snapshot.peers.find(p => p.name.toLowerCase() === lower)
+        if (target === undefined) {
+          sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: 'Requested peer is not a member of your current group.' }],
+            },
+          })
+          return
+        }
+        const turnsResult = provider.readPeerTurns(chatId, target.chatId, limit)
+        if (turnsResult === undefined) {
+          sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: 'Requested peer is no longer accessible in your group.' }],
+            },
+          })
+          return
+        }
+        text = formatReadPeerTurns(
+          { groupId: snapshot.groupId, groupName: snapshot.groupName },
+          turnsResult.peer,
+          turnsResult.turns,
+        )
+      }
+      sendJson(res, 200, {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: [{ type: 'text', text }],
+        },
+      })
+    } catch (error: unknown) {
+      if (error instanceof MainContextArgError) {
+        sendJson(res, 200, { jsonrpc: '2.0', id, error: { code: -32602, message: error.message } })
+        return
+      }
+      // D31: never echo raw internal errors or stack traces.
+      sendJson(res, 200, {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          isError: true,
+          content: [{ type: 'text', text: 'Unable to read group context right now.' }],
+        },
+      })
+    } finally {
+      this.inFlightTokens.delete(token)
+    }
   }
 
   private async readWithTimeout(

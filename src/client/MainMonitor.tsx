@@ -17,11 +17,13 @@
  * @module dsh-acp-resume/client/MainMonitor
  */
 
-import { Fragment, useCallback, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { Fragment, useCallback, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { ChatDetailBody } from './ChatDetail.tsx'
 import { ChatStateDot, chatDotState, shortChatId } from './ChatsPanel.tsx'
-import { WorkbenchDirectChatButton } from './DirectChatLauncher.tsx'
+import { WorkbenchDirectChatButton, WORKBENCH_CWD_STORAGE_KEY } from './DirectChatLauncher.tsx'
+import { GroupRoomView } from './GroupRoomView.tsx'
+import { BotSettingsModal, CreateBotModal, CreateGroupModal, GroupSettingsModal, type EligibleGroupCandidate } from './WorkbenchModals.tsx'
 import { openPluginBundleSettings } from './ProfileSettings.tsx'
 import { PanelFeatureGate } from './PanelFeatureGate.tsx'
 import type { LiveView } from './live-source.ts'
@@ -38,11 +40,15 @@ import {
   IconArchiveOutlineRegular,
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
+  IconSettingsOutlineRegular,
   META_DOT_COMPACT_STYLE,
   MarkdownCompactStyle,
+  Menu,
+  MenuItemButton,
   MetaDot,
   SECONDARY_INLINE_TEXT_STYLE,
   SECONDARY_ROW_TEXT_STYLE,
+  SectionHeading,
   Tag,
   shortOwner,
 } from './panel-chrome.tsx'
@@ -54,10 +60,15 @@ import type {
   ChatsSnapshot,
   DetailSource,
   FeatureStore,
+  GroupRoomSourceFace,
   Observable,
+  PanelBotProfile,
   PanelChat,
+  PanelGroupRecord,
   SelectorHook,
   StartChatResult,
+  WorkbenchStateSnapshot,
+  WorkbenchStateSourceFace,
 } from './face.ts'
 
 /** Key shared by `sidebar.panellist` (`id`) and `main` (`key`) per rc.5 `ui-sidebar` / `ui-layout`. */
@@ -80,7 +91,7 @@ export type MonitorFollowTurn = (
   listener: (view: LiveView) => void,
 ) => () => void
 
-/** Owner-authenticated Host workbench actions for isolated standalone direct chats only (D96/D98). */
+/** Owner-authenticated Host workbench actions for isolated standalone direct chats, Bots, and Groups (D96/D98/D100). */
 export interface MainMonitorWorkbenchActions {
   readonly start: (options?: { readonly backend?: string; readonly cwd?: string }) => Promise<StartChatResult>
   readonly send: (chatId: string, message: string) => Promise<{ readonly direct: true }>
@@ -88,6 +99,19 @@ export interface MainMonitorWorkbenchActions {
   readonly close: (chatId: string) => Promise<void>
   readonly purge: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
   readonly settings: ChatSettingsActions
+  /** D100 Bot & Group actions (optional for backward compatibility with D96-only fixtures). */
+  readonly createBot?: (input: { readonly name: string; readonly purpose?: string; readonly backend?: string; readonly defaultCwd?: string; readonly startChat?: boolean }) => Promise<{ readonly bot: PanelBotProfile; readonly chat?: StartChatResult }>
+  readonly updateBot?: (botId: string, patch: { readonly name?: string; readonly purpose?: string; readonly backend?: string | null; readonly defaultCwd?: string | null; readonly memory?: string }) => Promise<PanelBotProfile>
+  readonly readBotMemory?: (botId: string) => Promise<string>
+  readonly appendBotMemory?: (botId: string, note: string) => Promise<{ readonly content: string; readonly truncated: boolean }>
+  readonly startBotChat?: (botId: string, options?: { readonly cwd?: string }) => Promise<StartChatResult>
+  readonly deleteBot?: (botId: string) => Promise<void>
+  readonly createGroup?: (input: { readonly name: string; readonly defaultCwd?: string; readonly members?: readonly { readonly chatId: string; readonly roleHint?: string }[] }) => Promise<PanelGroupRecord>
+  readonly updateGroup?: (groupId: string, patch: { readonly name?: string; readonly defaultCwd?: string | null }) => Promise<PanelGroupRecord>
+  readonly addGroupMember?: (groupId: string, chatId: string, roleHint?: string) => Promise<PanelGroupRecord>
+  readonly removeGroupMember?: (groupId: string, chatId: string) => Promise<PanelGroupRecord>
+  readonly deleteGroup?: (groupId: string) => Promise<void>
+  readonly postGroupMessage?: (groupId: string, text: string) => Promise<{ readonly wokenChatIds: readonly string[]; readonly skipped: readonly { readonly chatId: string; readonly reason: string }[] }>
 }
 
 /** Injected face registered on the `main` slot entry. */
@@ -95,10 +119,14 @@ export interface MainMonitorInjected {
   readonly hooks: { readonly chats: Observable<ChatsSnapshot> }
   readonly features: FeatureStore
   readonly sourceFor: (chatId: string) => DetailSource
+  /** D100 observable workbench state (`bots` & `groups`); optional for legacy/D96-only callers. */
+  readonly workbenchState?: WorkbenchStateSourceFace
+  /** D100 per-group Group Room stream source factory; optional for legacy/D96-only callers. */
+  readonly groupRoomSourceFor?: (groupId: string) => GroupRoomSourceFace
   readonly followTurn?: MonitorFollowTurn
   /** Profile-wide backend readiness source used on demand while the workbench launcher menu is open (D93/D96). */
   readonly backendStatus?: BackendStatusSourceFace
-  /** Isolated standalone workbench direct-chat actions (D96); never used for session-owned chats. */
+  /** Isolated standalone workbench direct-chat actions (D96/D100); never used for session-owned chats. */
   readonly workbench?: MainMonitorWorkbenchActions
   /** Native directory picker (`uiWorkspace.pickDirectory`) for standalone workbench direct chats (D98). */
   readonly pickDirectory?: () => Promise<string | null>
@@ -484,7 +512,326 @@ const styles = {
     fontSize: FONT_SIZE_SMALL,
     color: 'var(--dsw-alias-state-error-primary)',
   },
+  workbenchSection: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 4,
+    minWidth: 0,
+  },
+  workbenchSectionHead: {
+    padding: '2px 4px',
+  },
+  newMenuWrap: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 4,
+    marginTop: 6,
+  },
+  newMenuTrigger: {
+    width: '100%',
+    justifyContent: 'space-between',
+    gap: 6,
+    fontSize: FONT_SIZE_SMALL,
+    whiteSpace: 'nowrap',
+  },
+  newMenuLabel: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  },
+  botSubbar: {
+    display: 'flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 6,
+    paddingTop: 6,
+    borderTop: '0.5px solid var(--dsw-alias-border-l1)',
+  },
+  botEmptyRoot: {
+    flex: 1,
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    padding: 24,
+    textAlign: 'center',
+  },
+  botEmptyTitle: {
+    margin: 0,
+    fontSize: FONT_SIZE_BODY,
+    fontWeight: 600,
+    color: 'var(--dsw-alias-label-primary)',
+  },
+  botEmptyPurpose: {
+    margin: 0,
+    maxWidth: 440,
+    fontSize: FONT_SIZE_SECONDARY,
+    lineHeight: 1.5,
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  botEmptyActions: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+  },
 } satisfies Record<string, CSSProperties>
+
+const NO_WORKBENCH_STATE: WorkbenchStateSnapshot = { status: 'ready', bots: [], groups: [] }
+const NO_WORKBENCH_SOURCE: Observable<WorkbenchStateSnapshot> = {
+  getSnapshot: () => NO_WORKBENCH_STATE,
+  subscribe: () => () => {},
+}
+
+function readSavedCwd(): string | undefined {
+  try {
+    const raw = globalThis.localStorage?.getItem(WORKBENCH_CWD_STORAGE_KEY)
+    if (typeof raw !== 'string') return undefined
+    const trimmed = raw.trim()
+    return trimmed !== '' && (trimmed.startsWith('/') || /^[A-Za-z]:[\\/]/.test(trimmed)) ? trimmed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function saveCwd(cwd: string | undefined): void {
+  try {
+    if (cwd === undefined) globalThis.localStorage?.removeItem(WORKBENCH_CWD_STORAGE_KEY)
+    else globalThis.localStorage?.setItem(WORKBENCH_CWD_STORAGE_KEY, cwd)
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function PlusGlyph(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M8 2.5V13.5M2.5 8H13.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+/** Unified `+` menu at the top of the D100 workbench left rail: New Bot / New Group / Quick Direct Chat (D100). */
+function WorkbenchNewMenu({
+  onNewBot,
+  onNewGroup,
+  onQuickDirect,
+  pickDirectory,
+  busy,
+  error,
+  t,
+}: {
+  readonly onNewBot: () => void
+  readonly onNewGroup: () => void
+  readonly onQuickDirect: (cwd?: string) => void
+  readonly pickDirectory?: () => Promise<string | null>
+  readonly busy: boolean
+  readonly error?: string
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [open, setOpen] = useState(false)
+  const [cwd, setCwd] = useState<string | undefined>(() => readSavedCwd())
+
+  const handlePickCwd = useCallback(async () => {
+    setOpen(false)
+    if (!pickDirectory) return
+    const picked = await pickDirectory().catch(() => null)
+    if (typeof picked === 'string' && picked.trim() !== '') {
+      const next = picked.trim()
+      setCwd(next)
+      saveCwd(next)
+      onQuickDirect(next)
+    }
+  }, [onQuickDirect, pickDirectory])
+
+  return (
+    <div style={styles.newMenuWrap} data-workbench-new-menu="">
+      <Menu
+        open={open}
+        onClose={() => { setOpen(false) }}
+        portal
+        minWidthFromAnchor
+        anchor={(
+          <Button
+            size="sm"
+            variant="outline"
+            style={styles.newMenuTrigger}
+            disabled={busy}
+            data-workbench-new-trigger=""
+            aria-label={t('workbenchNewMenuAria')}
+            aria-haspopup="menu"
+            aria-expanded={open}
+            onClick={() => { setOpen(v => !v) }}
+          >
+            <span style={styles.newMenuLabel}>
+              <PlusGlyph />
+              <span>{busy ? t('directChatStarting') : t('workbenchNewMenu')}</span>
+            </span>
+            <IconChevronDownOutlineRegular size={12} />
+          </Button>
+        )}
+      >
+        <MenuItemButton onSelect={() => { setOpen(false); onNewBot() }}>
+          {t('workbenchNewBot')}
+        </MenuItemButton>
+        <MenuItemButton onSelect={() => { setOpen(false); onNewGroup() }}>
+          {t('workbenchNewGroup')}
+        </MenuItemButton>
+        <MenuItemButton separatorBefore onSelect={() => { setOpen(false); onQuickDirect(cwd) }}>
+          {t('workbenchQuickDirect')}
+        </MenuItemButton>
+        {pickDirectory !== undefined ? (
+          <MenuItemButton onSelect={() => { void handlePickCwd() }}>
+            {`${t('workbenchWorkspaceHeading')}: ${cwd === undefined ? t('workbenchWorkspaceDefault') : shortenDisplayPath(cwd)}`}
+          </MenuItemButton>
+        ) : null}
+      </Menu>
+      {error !== undefined ? <p role="alert" style={styles.error}>{error}</p> : null}
+    </div>
+  )
+}
+
+/** Top header sub-bar for a persistent Bot: + New Session, History switcher, Bot Settings/Memory, Add to Group (D100). */
+function BotDetailSubbar({
+  bot,
+  currentChat,
+  botChats,
+  groups,
+  now,
+  onSelectChat,
+  onStartNewSession,
+  onOpenSettings,
+  onAddToGroup,
+  onOpenGroup,
+  starting,
+  t,
+}: {
+  readonly bot: PanelBotProfile
+  readonly currentChat: PanelChat
+  readonly botChats: readonly PanelChat[]
+  readonly groups: readonly PanelGroupRecord[]
+  readonly now: number
+  readonly onSelectChat: (chatId: string) => void
+  readonly onStartNewSession: () => void
+  readonly onOpenSettings: () => void
+  readonly onAddToGroup: (groupId: string) => void
+  readonly onOpenGroup: (groupId: string) => void
+  readonly starting: boolean
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [groupMenuOpen, setGroupMenuOpen] = useState(false)
+  const currentGroup = currentChat.groupId !== undefined
+    ? groups.find(g => g.id === currentChat.groupId)
+    : undefined
+
+  return (
+    <div style={styles.botSubbar} data-bot-header-bar={bot.id}>
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={starting}
+        data-bot-new-session=""
+        onClick={onStartNewSession}
+      >
+        {t('workbenchBotNewSession')}
+      </Button>
+      <Menu
+        open={historyOpen}
+        onClose={() => { setHistoryOpen(false) }}
+        portal
+        anchor={(
+          <Button
+            size="sm"
+            variant="ghost"
+            style={GHOST_LINK_STYLE}
+            aria-label={t('workbenchBotHistoryAria')}
+            aria-haspopup="menu"
+            aria-expanded={historyOpen}
+            data-bot-history-trigger=""
+            onClick={() => { setHistoryOpen(v => !v) }}
+          >
+            <span>{t('workbenchBotHistory', { count: botChats.length })}</span>
+            <IconChevronDownOutlineRegular size={12} />
+          </Button>
+        )}
+      >
+        {botChats.map(chat => (
+          <MenuItemButton
+            key={chat.chatId}
+            current={chat.chatId === currentChat.chatId}
+            onSelect={() => { setHistoryOpen(false); onSelectChat(chat.chatId) }}
+          >
+            <span>{shortenDisplayPath(chat.cwd)}</span>
+            <MetaDot style={META_DOT_COMPACT_STYLE} />
+            <span>{now > 0 ? formatHybridTime(t, chat.lastActive, now) : shortChatId(chat.chatId)}</span>
+          </MenuItemButton>
+        ))}
+      </Menu>
+      {currentGroup !== undefined ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          style={GHOST_LINK_STYLE}
+          data-bot-open-group={currentGroup.id}
+          onClick={() => { onOpenGroup(currentGroup.id) }}
+        >
+          {t('workbenchBotInGroup', { name: currentGroup.name })}
+        </Button>
+      ) : (
+        <Menu
+          open={groupMenuOpen}
+          onClose={() => { setGroupMenuOpen(false) }}
+          portal
+          anchor={(
+            <Button
+              size="sm"
+              variant="ghost"
+              style={GHOST_LINK_STYLE}
+              aria-haspopup="menu"
+              aria-expanded={groupMenuOpen}
+              data-bot-join-group=""
+              onClick={() => { setGroupMenuOpen(v => !v) }}
+            >
+              <span>{t('workbenchBotJoinGroup')}</span>
+              <IconChevronDownOutlineRegular size={12} />
+            </Button>
+          )}
+        >
+          {groups.length === 0 ? (
+            <MenuItemButton disabled disabledReason={t('workbenchBotNoGroups')} onSelect={() => {}}>
+              {t('workbenchBotNoGroups')}
+            </MenuItemButton>
+          ) : (
+            groups.map(group => (
+              <MenuItemButton
+                key={group.id}
+                onSelect={() => { setGroupMenuOpen(false); onAddToGroup(group.id) }}
+              >
+                {group.name}
+              </MenuItemButton>
+            ))
+          )}
+        </Menu>
+      )}
+      <Button
+        size="sm"
+        variant="ghost"
+        style={GHOST_LINK_STYLE}
+        icon={<IconSettingsOutlineRegular size={13} />}
+        aria-label={t('workbenchBotSettingsAria')}
+        data-bot-settings-trigger=""
+        onClick={onOpenSettings}
+      >
+        {t('workbenchBotSettings')}
+      </Button>
+    </div>
+  )
+}
 
 function monitorChatName(chat: PanelChat): string {
   return chat.role ?? chat.label ?? chat.title ?? shortChatId(chat.chatId)
@@ -496,17 +843,82 @@ function monitorChatStatus(chat: PanelChat, now: number, t: PanelTranslate): str
   return now > 0 ? formatHybridTime(t, chat.lastActive, now) : t('active')
 }
 
+type MainSelection =
+  | { readonly kind: 'chat'; readonly chatId: string }
+  | { readonly kind: 'bot'; readonly botId: string; readonly chatId?: string }
+  | { readonly kind: 'group'; readonly groupId: string }
+
 function MainMonitorView({
-  useChats, usePanelInfo, sourceFor, followTurn, backendStatus, workbench, pickDirectory, openSession, readSessionTitle, openSettings, t,
+  useChats, usePanelInfo, sourceFor, workbenchState, groupRoomSourceFor, followTurn, backendStatus, workbench, pickDirectory, openSession, readSessionTitle, openSettings, t,
 }: Omit<MainMonitorProps, 'features'>): ReactNode {
   const snapshot = useChats(s => s)
   const panelActive = usePanelInfo ? usePanelInfo(info => info.activePanelId === MONITOR_PANEL_ID) : true
+  const d100Enabled = workbenchState !== undefined || workbench?.createBot !== undefined
+  const wbSource = panelActive && workbenchState !== undefined ? workbenchState : NO_WORKBENCH_SOURCE
+  const wbSnap = useSyncExternalStore(wbSource.subscribe, wbSource.getSnapshot)
+  const bots = wbSnap.bots
+  const groups = wbSnap.groups
+
   const ordered = useMemo(() => sortMonitorChats(snapshot.chats), [snapshot.chats])
   const ownerGroups = useMemo(() => groupMonitorChats(snapshot.chats), [snapshot.chats])
-  const releasedChats = useMemo(() => ordered.filter(chat => chat.inFlight === undefined && !chat.active), [ordered])
-  const [selectedId, setSelectedId] = useState<string | undefined>(undefined)
+  const chatsById = useMemo(() => new Map(ordered.map(c => [c.chatId, c])), [ordered])
+  const botsById = useMemo(() => new Map(bots.map(b => [b.id, b])), [bots])
+  const chatsByBotId = useMemo(() => {
+    const map = new Map<string, PanelChat[]>()
+    for (const chat of ordered) {
+      if (chat.botId === undefined) continue
+      const list = map.get(chat.botId)
+      if (list === undefined) map.set(chat.botId, [chat])
+      else list.push(chat)
+    }
+    return map
+  }, [ordered])
+
+  // D100 three rail sections (when D100 mode is active):
+  // 1. Groups (`groups`), 2. Bots (`bots`, strictly 1 row each), 3. Quick Direct (`quickDirectChats` = active ownerless direct chats without `botId`).
+  const quickDirectChats = useMemo(
+    () => ordered.filter(chat => isWorkbenchChat(chat) && chat.botId === undefined && (chat.inFlight !== undefined || chat.active)),
+    [ordered],
+  )
+  const nonWorkbenchOwnerGroups = useMemo(
+    () => (d100Enabled ? ownerGroups.filter(g => g.kind !== 'workbench') : ownerGroups),
+    [d100Enabled, ownerGroups],
+  )
+  const releasedChats = useMemo(
+    () => ordered.filter(chat => chat.inFlight === undefined && !chat.active && (!d100Enabled || chat.botId === undefined)),
+    [d100Enabled, ordered],
+  )
+
+  const [selection, setSelection] = useState<MainSelection | undefined>(undefined)
   const [releasedOpen, setReleasedOpen] = useState(false)
   const [groupOpenOverrides, setGroupOpenOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map())
+  const [quickStarting, setQuickStarting] = useState(false)
+  const [quickStartError, setQuickStartError] = useState<string | undefined>(undefined)
+  const [botStarting, setBotStarting] = useState(false)
+
+  // Modal states & trigger focus restoration (Rubric H).
+  const [createBotModal, setCreateBotModal] = useState<{ readonly open: boolean; readonly forGroup?: PanelGroupRecord }>({ open: false })
+  const [createGroupOpen, setCreateGroupOpen] = useState(false)
+  const [settingsBotId, setSettingsBotId] = useState<string | undefined>(undefined)
+  const [settingsGroupId, setSettingsGroupId] = useState<string | undefined>(undefined)
+  const modalTriggerRef = useRef<HTMLElement | null>(null)
+
+  const captureFocusTrigger = useCallback(() => {
+    const active = document.activeElement
+    modalTriggerRef.current = active instanceof HTMLElement ? active : null
+  }, [])
+
+  const restoreFocusTrigger = useCallback(() => {
+    const target = modalTriggerRef.current
+    modalTriggerRef.current = null
+    if (target === null) return
+    requestAnimationFrame(() => {
+      if ((document.activeElement === null || document.activeElement === document.body) && document.contains(target)) {
+        target.focus()
+      }
+    })
+  }, [])
+
   const toggleReleased = useCallback(() => { setReleasedOpen(open => !open) }, [])
   const toggleGroup = useCallback((key: string, currentOpen: boolean) => {
     setGroupOpenOverrides((prev) => {
@@ -516,7 +928,7 @@ function MainMonitorView({
     })
   }, [])
   const handleWorkbenchOpened = useCallback((chatId: string) => {
-    setSelectedId(chatId)
+    setSelection({ kind: 'chat', chatId })
     setGroupOpenOverrides((prev) => {
       if (prev.get('workbench') === true || !prev.has('workbench')) return prev
       const next = new Map(prev)
@@ -524,7 +936,7 @@ function MainMonitorView({
       return next
     })
   }, [])
-  const clearSelected = useCallback(() => { setSelectedId(undefined) }, [])
+  const clearSelected = useCallback(() => { setSelection(undefined) }, [])
   // On-demand, per-owner cached session title lookup (D81): never re-queries on selection clicks or live frames.
   const titleCacheRef = useRef<{ reader: typeof readSessionTitle; map: Map<string, string | undefined> }>({
     reader: readSessionTitle,
@@ -554,13 +966,73 @@ function MainMonitorView({
     return resolved
   }, [ownerGroups, readSessionTitle])
 
-  const defaultSelected = ownerGroups[0]?.chats[0] ?? releasedChats[0]
-  const selected = ordered.find(chat => chat.chatId === selectedId) ?? defaultSelected
+  // Eligible standalone ownerless chats that are not yet in a group (for CreateGroup / GroupSettings).
+  const eligibleGroupCandidates = useMemo<readonly EligibleGroupCandidate[]>(() => {
+    const taken = new Set<string>()
+    for (const g of groups) {
+      for (const m of g.members) taken.add(m.chatId)
+    }
+    const result: EligibleGroupCandidate[] = []
+    for (const chat of ordered) {
+      if (!isWorkbenchChat(chat) || taken.has(chat.chatId)) continue
+      const bot = chat.botId !== undefined ? botsById.get(chat.botId) : undefined
+      result.push({
+        chatId: chat.chatId,
+        name: bot?.name ?? monitorChatName(chat),
+        cwd: chat.cwd,
+        ...(chat.backendDisplay === undefined ? {} : { backendDisplay: chat.backendDisplay }),
+        ...(chat.botId === undefined ? {} : { botId: chat.botId }),
+      })
+    }
+    return result
+  }, [botsById, groups, ordered])
+
+  // Resolve effective active selection (Group > Bot > Chat fallback).
+  const activeSelection = useMemo<MainSelection | undefined>(() => {
+    if (selection?.kind === 'group') {
+      if (groups.some(g => g.id === selection.groupId)) return selection
+    } else if (selection?.kind === 'bot') {
+      if (botsById.has(selection.botId)) {
+        const botList = chatsByBotId.get(selection.botId) ?? []
+        const chatId = selection.chatId !== undefined && botList.some(c => c.chatId === selection.chatId)
+          ? selection.chatId
+          : botList[0]?.chatId
+        return { kind: 'bot', botId: selection.botId, ...(chatId === undefined ? {} : { chatId }) }
+      }
+    } else if (selection?.kind === 'chat') {
+      const chat = chatsById.get(selection.chatId)
+      if (chat !== undefined) {
+        if (d100Enabled && chat.botId !== undefined && botsById.has(chat.botId)) {
+          return { kind: 'bot', botId: chat.botId, chatId: chat.chatId }
+        }
+        return selection
+      }
+    }
+    if (d100Enabled) {
+      if (groups[0] !== undefined) return { kind: 'group', groupId: groups[0].id }
+      if (bots[0] !== undefined) {
+        const firstChat = chatsByBotId.get(bots[0].id)?.[0]
+        return { kind: 'bot', botId: bots[0].id, ...(firstChat === undefined ? {} : { chatId: firstChat.chatId }) }
+      }
+      if (quickDirectChats[0] !== undefined) return { kind: 'chat', chatId: quickDirectChats[0].chatId }
+    }
+    const defaultChat = nonWorkbenchOwnerGroups[0]?.chats[0] ?? releasedChats[0]
+    return defaultChat === undefined ? undefined : { kind: 'chat', chatId: defaultChat.chatId }
+  }, [bots, botsById, chatsByBotId, chatsById, d100Enabled, groups, nonWorkbenchOwnerGroups, quickDirectChats, releasedChats, selection])
+
+  const selectedGroup = activeSelection?.kind === 'group' ? groups.find(g => g.id === activeSelection.groupId) : undefined
+  const selectedBot = activeSelection?.kind === 'bot' ? botsById.get(activeSelection.botId) : undefined
+  const selectedChatId = activeSelection?.kind === 'chat'
+    ? activeSelection.chatId
+    : activeSelection?.kind === 'bot'
+      ? activeSelection.chatId
+      : undefined
+  const selected = selectedChatId !== undefined ? chatsById.get(selectedChatId) : undefined
   const runningCount = ordered.filter(chat => chat.inFlight !== undefined).length
   const now = snapshot.fetchedAt ?? 0
 
   const renderRow = (chat: PanelChat, showOwner: boolean): ReactNode => {
-    const isSelected = selected?.chatId === chat.chatId
+    const isSelected = selected?.chatId === chat.chatId && selectedGroup === undefined
     const owner = showOwner ? shortOwner(chat.ownerSessionId) : undefined
     const teamLabel = chat.team !== undefined && chat.team !== 'default' ? chat.team : undefined
     const directCwd = chat.direct === true && chat.cwd !== '' ? shortenDisplayPath(chat.cwd) : undefined
@@ -572,7 +1044,7 @@ function MainMonitorView({
           data-running={chat.inFlight !== undefined ? '' : undefined}
           aria-current={isSelected ? 'true' : undefined}
           style={{ ...styles.rowButton, ...(isSelected ? styles.rowSelected : {}) }}
-          onClick={() => { setSelectedId(chat.chatId) }}
+          onClick={() => { setSelection({ kind: 'chat', chatId: chat.chatId }) }}
         >
           <div style={styles.rowTop}>
             {/* Static dot in the list column (D55/D56): only the active detail stream animates. */}
@@ -603,6 +1075,73 @@ function MainMonitorView({
                 <span style={styles.rowMetaStatus}>{t('owner', { id: owner })}</span>
               </>
             ) : null}
+          </div>
+        </button>
+      </li>
+    )
+  }
+
+  const renderGroupRow = (group: PanelGroupRecord): ReactNode => {
+    const isSelected = selectedGroup?.id === group.id
+    const memberChats = group.members.map(m => chatsById.get(m.chatId)).filter((c): c is PanelChat => c !== undefined)
+    const anyRunning = memberChats.some(c => c.inFlight !== undefined)
+    const anyError = memberChats.some(c => isErrorChat(c))
+    const dotState = anyRunning ? 'ongoing' : anyError ? 'error' : memberChats.some(c => c.active) ? 'done' : 'idle'
+    return (
+      <li key={group.id}>
+        <button
+          type="button"
+          data-group-row={group.id}
+          aria-current={isSelected ? 'true' : undefined}
+          style={{ ...styles.rowButton, ...(isSelected ? styles.rowSelected : {}) }}
+          onClick={() => { setSelection({ kind: 'group', groupId: group.id }) }}
+        >
+          <div style={styles.rowTop}>
+            <ChatStateDot state={dotState} still />
+            <span style={styles.rowName} title={group.name} data-group-row-name="">{group.name}</span>
+          </div>
+          <div style={styles.rowMeta}>
+            <span style={styles.rowMetaStatus}>{t('workbenchMemberCount', { count: memberChats.length })}</span>
+            {group.defaultCwd !== undefined ? (
+              <>
+                <MetaDot style={META_DOT_COMPACT_STYLE} />
+                <span style={styles.rowMetaText} title={group.defaultCwd}>{shortenDisplayPath(group.defaultCwd)}</span>
+              </>
+            ) : null}
+          </div>
+        </button>
+      </li>
+    )
+  }
+
+  const renderBotRow = (bot: PanelBotProfile): ReactNode => {
+    const isSelected = selectedBot?.id === bot.id
+    const botChats = chatsByBotId.get(bot.id) ?? []
+    const primary = botChats[0]
+    const dotState = primary === undefined ? 'idle' : chatDotState(primary)
+    const cwd = primary?.cwd ?? bot.defaultCwd
+    const secondaryText = bot.purpose.trim() !== ''
+      ? bot.purpose.trim()
+      : cwd !== undefined
+        ? shortenDisplayPath(cwd)
+        : t('workbenchBotNoSessions')
+    return (
+      <li key={bot.id}>
+        <button
+          type="button"
+          data-bot-row={bot.id}
+          aria-current={isSelected ? 'true' : undefined}
+          style={{ ...styles.rowButton, ...(isSelected ? styles.rowSelected : {}) }}
+          onClick={() => {
+            setSelection({ kind: 'bot', botId: bot.id, ...(primary === undefined ? {} : { chatId: primary.chatId }) })
+          }}
+        >
+          <div style={styles.rowTop}>
+            <ChatStateDot state={dotState} still />
+            <span style={styles.rowName} title={bot.name} data-bot-row-name="">{bot.name}</span>
+          </div>
+          <div style={styles.rowMeta}>
+            <span style={styles.rowMetaText} title={secondaryText}>{secondaryText}</span>
           </div>
         </button>
       </li>
@@ -679,7 +1218,7 @@ function MainMonitorView({
 
   const selectedOwner = selected?.ownerSessionId
   const selectedIsWorkbench = isWorkbenchChat(selected) && workbench !== undefined
-  const watchScope = selectedIsWorkbench ? WORKBENCH_WATCH_SCOPE : selectedOwner
+  const watchScope = selectedIsWorkbench || selectedGroup !== undefined ? WORKBENCH_WATCH_SCOPE : selectedOwner
   const follow = useCallback((chatId: string, startedAt: number, listener: (view: LiveView) => void) => {
     if (!followTurn || watchScope === undefined) return () => {}
     return followTurn(chatId, watchScope, startedAt, listener)
@@ -702,6 +1241,99 @@ function MainMonitorView({
     (chatId: string, message: string) => workbench!.send(chatId, message),
     [workbench],
   )
+
+  const handleQuickDirect = useCallback(async (cwd?: string) => {
+    if (workbench === undefined) return
+    setQuickStarting(true)
+    setQuickStartError(undefined)
+    try {
+      const started = await workbench.start(cwd === undefined ? undefined : { cwd })
+      setSelection({ kind: 'chat', chatId: started.chatId })
+    } catch {
+      setQuickStartError(t('directChatErrorGeneric'))
+    } finally {
+      setQuickStarting(false)
+    }
+  }, [t, workbench])
+
+  const handleCreateBot = useCallback(async (input: { readonly name: string; readonly purpose: string; readonly backend?: string; readonly defaultCwd?: string }) => {
+    if (workbench?.createBot === undefined) return
+    const targetGroup = createBotModal.forGroup
+    const created = await workbench.createBot({ ...input, startChat: true })
+    if (targetGroup !== undefined && created.chat !== undefined && workbench.addGroupMember !== undefined) {
+      await workbench.addGroupMember(targetGroup.id, created.chat.chatId)
+      setSelection({ kind: 'group', groupId: targetGroup.id })
+    } else {
+      setSelection({ kind: 'bot', botId: created.bot.id, ...(created.chat === undefined ? {} : { chatId: created.chat.chatId }) })
+    }
+    void workbenchState?.refresh()
+  }, [createBotModal.forGroup, workbench, workbenchState])
+
+  const handleCreateGroup = useCallback(async (input: { readonly name: string; readonly defaultCwd?: string; readonly memberChatIds: readonly string[] }) => {
+    if (workbench?.createGroup === undefined) return
+    const created = await workbench.createGroup({
+      name: input.name,
+      ...(input.defaultCwd === undefined ? {} : { defaultCwd: input.defaultCwd }),
+      ...(input.memberChatIds.length > 0 ? { members: input.memberChatIds.map(chatId => ({ chatId })) } : {}),
+    })
+    setSelection({ kind: 'group', groupId: created.id })
+    void workbenchState?.refresh()
+  }, [workbench, workbenchState])
+
+  const handleStartBotNewSession = useCallback(async (bot: PanelBotProfile) => {
+    if (workbench?.startBotChat === undefined) return
+    setBotStarting(true)
+    try {
+      const started = await workbench.startBotChat(bot.id)
+      setSelection({ kind: 'bot', botId: bot.id, chatId: started.chatId })
+      void workbenchState?.refresh()
+    } finally {
+      setBotStarting(false)
+    }
+  }, [workbench, workbenchState])
+
+  const settingsBot = settingsBotId !== undefined ? botsById.get(settingsBotId) : undefined
+  const settingsGroup = settingsGroupId !== undefined ? groups.find(g => g.id === settingsGroupId) : undefined
+  const settingsGroupMemberChats = useMemo(() => {
+    if (settingsGroup === undefined) return []
+    return settingsGroup.members
+      .map(m => chatsById.get(m.chatId))
+      .filter((c): c is PanelChat => c !== undefined)
+      .map(c => ({
+        ...c,
+        displayName: (c.botId !== undefined ? botsById.get(c.botId)?.name : undefined) ?? monitorChatName(c),
+      }))
+  }, [botsById, chatsById, settingsGroup])
+
+  const hasAnyRailItem = groups.length > 0 || bots.length > 0 || quickDirectChats.length > 0 || nonWorkbenchOwnerGroups.length > 0 || releasedChats.length > 0
+
+  const selectedBotChats = selectedBot !== undefined ? (chatsByBotId.get(selectedBot.id) ?? []) : []
+  const botHeaderSubbar = selectedBot !== undefined && selected !== undefined && workbench !== undefined ? (
+    <BotDetailSubbar
+      bot={selectedBot}
+      currentChat={selected}
+      botChats={selectedBotChats}
+      groups={groups}
+      now={now}
+      starting={botStarting}
+      onSelectChat={chatId => { setSelection({ kind: 'bot', botId: selectedBot.id, chatId }) }}
+      onStartNewSession={() => { void handleStartBotNewSession(selectedBot) }}
+      onOpenSettings={() => { captureFocusTrigger(); setSettingsBotId(selectedBot.id) }}
+      onAddToGroup={groupId => {
+        if (workbench.addGroupMember === undefined) return
+        void workbench.addGroupMember(groupId, selected.chatId).then(() => {
+          void workbenchState?.refresh()
+          setSelection({ kind: 'group', groupId })
+        })
+      }}
+      onOpenGroup={groupId => { setSelection({ kind: 'group', groupId }) }}
+      t={t}
+    />
+  ) : undefined
+
+  const saveMemoryForSelectedBot = selectedBot !== undefined && workbench?.appendBotMemory !== undefined
+    ? (text: string) => workbench.appendBotMemory!(selectedBot.id, text)
+    : undefined
 
   return (
     <section style={styles.root} aria-label={t('monitorTitle')} data-acp-main-monitor="">
@@ -728,24 +1360,60 @@ function MainMonitorView({
             <span data-monitor-summary-part="">{t('monitorTotal', { total: ordered.length })}</span>
           </p>
           {workbench !== undefined ? (
-            <WorkbenchDirectChatButton
-              backendStatus={backendStatus}
-              startChat={workbench.start}
-              pickDirectory={pickDirectory}
-              onOpened={handleWorkbenchOpened}
-              t={t}
-            />
+            d100Enabled && workbench.createBot !== undefined && workbench.createGroup !== undefined ? (
+              <WorkbenchNewMenu
+                busy={quickStarting}
+                error={quickStartError}
+                pickDirectory={pickDirectory}
+                onNewBot={() => { captureFocusTrigger(); setCreateBotModal({ open: true }) }}
+                onNewGroup={() => { captureFocusTrigger(); setCreateGroupOpen(true) }}
+                onQuickDirect={cwd => { void handleQuickDirect(cwd) }}
+                t={t}
+              />
+            ) : (
+              <WorkbenchDirectChatButton
+                backendStatus={backendStatus}
+                startChat={workbench.start}
+                pickDirectory={pickDirectory}
+                onOpened={handleWorkbenchOpened}
+                t={t}
+              />
+            )
           ) : null}
         </div>
-        {snapshot.status === 'loading' && ordered.length === 0 ? (
+        {snapshot.status === 'loading' && !hasAnyRailItem ? (
           <p style={styles.notice}>{t('loading')}</p>
-        ) : snapshot.status === 'error' && ordered.length === 0 ? (
+        ) : snapshot.status === 'error' && !hasAnyRailItem ? (
           <p role="alert" style={styles.error}>{t('loadFailed', { message: snapshot.error ?? '' })}</p>
-        ) : ordered.length === 0 ? (
-          <p style={styles.notice}>{t('monitorEmpty')}</p>
+        ) : !hasAnyRailItem ? (
+          <p style={styles.notice} data-workbench-empty="">{t(d100Enabled ? 'workbenchEmptyGuide' : 'monitorEmpty')}</p>
         ) : (
           <div style={styles.listScroll}>
-            {ownerGroups.map(renderOwnerGroup)}
+            {d100Enabled && groups.length > 0 ? (
+              <section style={styles.workbenchSection} data-workbench-section="groups">
+                <div style={styles.workbenchSectionHead}>
+                  <SectionHeading title={t('workbenchSectionGroups')} aside={groups.length} />
+                </div>
+                <ul style={styles.list}>{groups.map(renderGroupRow)}</ul>
+              </section>
+            ) : null}
+            {d100Enabled && bots.length > 0 ? (
+              <section style={styles.workbenchSection} data-workbench-section="bots">
+                <div style={styles.workbenchSectionHead}>
+                  <SectionHeading title={t('workbenchSectionBots')} aside={bots.length} />
+                </div>
+                <ul style={styles.list}>{bots.map(renderBotRow)}</ul>
+              </section>
+            ) : null}
+            {d100Enabled && quickDirectChats.length > 0 ? (
+              <section style={styles.workbenchSection} data-workbench-section="quick-direct">
+                <div style={styles.workbenchSectionHead}>
+                  <SectionHeading title={t('workbenchSectionQuickDirect')} aside={quickDirectChats.length} />
+                </div>
+                <ul style={styles.list}>{quickDirectChats.map(chat => renderRow(chat, false))}</ul>
+              </section>
+            ) : null}
+            {nonWorkbenchOwnerGroups.map(renderOwnerGroup)}
             {releasedChats.length > 0 ? (
               <div style={styles.releasedWrap} data-monitor-released="">
                 <DisclosureRow
@@ -767,8 +1435,52 @@ function MainMonitorView({
         )}
       </aside>
       <div style={styles.detailPane} data-monitor-detail="">
-        {selected === undefined ? (
-          <div style={styles.empty}>{t(ordered.length === 0 ? 'monitorEmpty' : 'monitorSelectHint')}</div>
+        {selectedGroup !== undefined && groupRoomSourceFor !== undefined && workbench?.postGroupMessage !== undefined ? (
+          <GroupRoomView
+            key={selectedGroup.id}
+            group={selectedGroup}
+            source={groupRoomSourceFor(selectedGroup.id)}
+            chats={ordered}
+            bots={bots}
+            tabVisible={panelActive}
+            sourceFor={sourceFor}
+            followTurn={liveFollow}
+            onPostMessage={(groupId, text) => workbench.postGroupMessage!(groupId, text)}
+            onOpenChat={chatId => {
+              const target = chatsById.get(chatId)
+              if (target?.botId !== undefined) setSelection({ kind: 'bot', botId: target.botId, chatId })
+              else setSelection({ kind: 'chat', chatId })
+            }}
+            onOpenGroupSettings={() => { captureFocusTrigger(); setSettingsGroupId(selectedGroup.id) }}
+            onSaveMemory={workbench.appendBotMemory === undefined ? undefined : async (botId, note) => {
+              await workbench.appendBotMemory!(botId, note)
+            }}
+            t={t}
+          />
+        ) : selectedBot !== undefined && selected === undefined ? (
+          <div style={styles.botEmptyRoot} data-bot-empty-state={selectedBot.id}>
+            <h2 style={styles.botEmptyTitle}>{selectedBot.name}</h2>
+            {selectedBot.purpose !== '' ? <p style={styles.botEmptyPurpose}>{selectedBot.purpose}</p> : null}
+            <div style={styles.botEmptyActions}>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={botStarting}
+                onClick={() => { void handleStartBotNewSession(selectedBot) }}
+              >
+                {t('workbenchBotNewSession')}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => { captureFocusTrigger(); setSettingsBotId(selectedBot.id) }}
+              >
+                {t('workbenchBotSettings')}
+              </Button>
+            </div>
+          </div>
+        ) : selected === undefined ? (
+          <div style={styles.empty}>{t(!hasAnyRailItem ? (d100Enabled ? 'workbenchEmptyGuide' : 'monitorEmpty') : 'monitorSelectHint')}</div>
         ) : selectedIsWorkbench ? (
           <ChatDetailBody
             key={selected.chatId}
@@ -778,6 +1490,8 @@ function MainMonitorView({
             source={sourceFor(selected.chatId)}
             tabVisible={panelActive}
             follow={liveFollow}
+            headerSubbar={botHeaderSubbar}
+            onSaveToMemory={saveMemoryForSelectedBot}
             settings={workbench.settings}
             sendMessage={workbenchSend}
             steerTurn={workbench.steer}
@@ -799,6 +1513,82 @@ function MainMonitorView({
           />
         )}
       </div>
+      {d100Enabled && workbench !== undefined ? (
+        <>
+          <CreateBotModal
+            open={createBotModal.open}
+            initialCwd={createBotModal.forGroup?.defaultCwd}
+            backendStatus={backendStatus}
+            pickDirectory={pickDirectory}
+            onCreate={handleCreateBot}
+            onClose={() => { setCreateBotModal({ open: false }); restoreFocusTrigger() }}
+            t={t}
+          />
+          <CreateGroupModal
+            open={createGroupOpen}
+            candidates={eligibleGroupCandidates}
+            pickDirectory={pickDirectory}
+            onCreate={handleCreateGroup}
+            onClose={() => { setCreateGroupOpen(false); restoreFocusTrigger() }}
+            t={t}
+          />
+          {workbench.readBotMemory !== undefined && workbench.updateBot !== undefined && workbench.deleteBot !== undefined ? (
+            <BotSettingsModal
+              open={settingsBot !== undefined}
+              bot={settingsBot}
+              backendStatus={backendStatus}
+              pickDirectory={pickDirectory}
+              readMemory={workbench.readBotMemory}
+              onSave={async (botId, patch) => {
+                await workbench.updateBot!(botId, patch)
+                void workbenchState?.refresh()
+              }}
+              onDelete={async (botId) => {
+                await workbench.deleteBot!(botId)
+                setSelection(undefined)
+                void workbenchState?.refresh()
+              }}
+              onClose={() => { setSettingsBotId(undefined); restoreFocusTrigger() }}
+              t={t}
+            />
+          ) : null}
+          {workbench.updateGroup !== undefined && workbench.addGroupMember !== undefined && workbench.removeGroupMember !== undefined && workbench.deleteGroup !== undefined ? (
+            <GroupSettingsModal
+              open={settingsGroup !== undefined}
+              group={settingsGroup}
+              memberChats={settingsGroupMemberChats}
+              candidates={eligibleGroupCandidates}
+              pickDirectory={pickDirectory}
+              onUpdate={async (groupId, patch) => {
+                await workbench.updateGroup!(groupId, patch)
+                void workbenchState?.refresh()
+                void groupRoomSourceFor?.(groupId).refresh()
+              }}
+              onAddMember={async (groupId, chatId) => {
+                await workbench.addGroupMember!(groupId, chatId)
+                void workbenchState?.refresh()
+                void groupRoomSourceFor?.(groupId).refresh()
+              }}
+              onRemoveMember={async (groupId, chatId) => {
+                await workbench.removeGroupMember!(groupId, chatId)
+                void workbenchState?.refresh()
+                void groupRoomSourceFor?.(groupId).refresh()
+              }}
+              onCreateBotInGroup={group => {
+                setSettingsGroupId(undefined)
+                setCreateBotModal({ open: true, forGroup: group })
+              }}
+              onDelete={async (groupId) => {
+                await workbench.deleteGroup!(groupId)
+                setSelection(undefined)
+                void workbenchState?.refresh()
+              }}
+              onClose={() => { setSettingsGroupId(undefined); restoreFocusTrigger() }}
+              t={t}
+            />
+          ) : null}
+        </>
+      ) : null}
     </section>
   )
 }
@@ -876,6 +1666,8 @@ export function registerMainMonitor(
     readonly source: Observable<ChatsSnapshot>
     readonly features: FeatureStore
     readonly sourceFor: (chatId: string) => DetailSource
+    readonly workbenchState?: WorkbenchStateSourceFace
+    readonly groupRoomSourceFor?: (groupId: string) => GroupRoomSourceFace
     readonly followTurn: MonitorFollowTurn
     readonly backendStatus?: BackendStatusSourceFace
     readonly workbench?: MainMonitorWorkbenchActions
@@ -897,6 +1689,8 @@ export function registerMainMonitor(
       hooks: { chats: deps.source },
       features: deps.features,
       sourceFor: deps.sourceFor,
+      ...(deps.workbenchState === undefined ? {} : { workbenchState: deps.workbenchState }),
+      ...(deps.groupRoomSourceFor === undefined ? {} : { groupRoomSourceFor: deps.groupRoomSourceFor }),
       followTurn: deps.followTurn,
       ...(deps.backendStatus === undefined ? {} : { backendStatus: deps.backendStatus }),
       ...(deps.workbench === undefined ? {} : { workbench: deps.workbench }),

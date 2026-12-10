@@ -574,6 +574,39 @@ function TurnExpandedBody({ item, full, fallbackFrame, initialOpenTools, promptO
   )
 }
 
+function SaveMemoryButton({
+  output,
+  disabled,
+  onSave,
+  t,
+}: {
+  readonly output: string
+  readonly disabled: boolean
+  readonly onSave: (text: string) => Promise<{ readonly truncated?: boolean } | void>
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'truncated'>('idle')
+  if (output.trim() === '') return null
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      disabled={disabled || status === 'saving' || status === 'saved' || status === 'truncated'}
+      data-save-memory=""
+      onClick={event => {
+        event.stopPropagation()
+        setStatus('saving')
+        onSave(output).then(
+          res => { setStatus(res?.truncated === true ? 'truncated' : 'saved') },
+          () => { setStatus('idle') },
+        )
+      }}
+    >
+      {t(status === 'truncated' ? 'workbenchBotMemoryTruncated' : status === 'saved' ? 'workbenchBotSavedMemory' : 'workbenchBotSaveMemory')}
+    </Button>
+  )
+}
+
 interface FocalTurnCardProps {
   readonly item: TurnItem
   readonly now: number
@@ -582,6 +615,7 @@ interface FocalTurnCardProps {
   readonly fallbackFrame?: TextFrame
   readonly initialOpenTools?: ReadonlySet<string>
   readonly cwd?: string
+  readonly onSaveToMemory?: (text: string) => Promise<{ readonly truncated?: boolean } | void>
   readonly t: PanelTranslate
 }
 
@@ -590,7 +624,7 @@ interface FocalTurnCardProps {
  * `EarlierHistory` row (1.3.1): shares the exact visual shell and prompt/block
  * continuity of `RunningWorkspace` so settling never jumps or explodes open.
  */
-function FocalTurnCard({ item, now, full, initialPromptOpen, fallbackFrame, initialOpenTools, cwd, t }: FocalTurnCardProps): ReactNode {
+function FocalTurnCard({ item, now, full, initialPromptOpen, fallbackFrame, initialOpenTools, cwd, onSaveToMemory, t }: FocalTurnCardProps): ReactNode {
   const [promptOpen, setPromptOpen] = useState(initialPromptOpen)
   const togglePrompt = useCallback(() => { setPromptOpen(open => !open) }, [])
   const fullEntry = full?.status === 'ready' && full.entry.kind === 'turn' ? full.entry : undefined
@@ -606,6 +640,9 @@ function FocalTurnCard({ item, now, full, initialPromptOpen, fallbackFrame, init
           {tag ? <Tag tone={tag.tone}>{t(tag.key)}</Tag> : item.stopReason !== 'completed' && <Tag tone="neutral">{item.stopReason}</Tag>}
           {item.freshSession && <Tag tone="info">{t('freshBadge')}</Tag>}
           <span style={{ ...styles.aside, marginLeft: 'auto' }} title={formatTurnTimeTitle(t, item, now)}>{formatTurnTime(t, item, now)}</span>
+          {onSaveToMemory !== undefined ? (
+            <SaveMemoryButton output={output} disabled={item.outputMore && !fullEntry} onSave={onSaveToMemory} t={t} />
+          ) : null}
           <Button variant="ghost" size="sm" disabled={item.outputMore && !fullEntry} onClick={replyCopy.onCopy}>
             {t(replyCopy.copied ? 'copiedText' : 'copyText')}
           </Button>
@@ -631,11 +668,12 @@ interface TurnRowProps {
   readonly open: boolean
   readonly full: FullState | undefined
   readonly cwd?: string
+  readonly onSaveToMemory?: (text: string) => Promise<{ readonly truncated?: boolean } | void>
   readonly onToggle: (item: TurnItem) => void
   readonly t: PanelTranslate
 }
 
-function TurnRow({ item, now, open, full, cwd, onToggle, t }: TurnRowProps): ReactNode {
+function TurnRow({ item, now, open, full, cwd, onSaveToMemory, onToggle, t }: TurnRowProps): ReactNode {
   const [promptOpen, setPromptOpen] = useState(false)
   const togglePrompt = useCallback(() => { setPromptOpen(v => !v) }, [])
   const fullEntry = full?.status === 'ready' && full.entry.kind === 'turn' ? full.entry : undefined
@@ -655,6 +693,9 @@ function TurnRow({ item, now, open, full, cwd, onToggle, t }: TurnRowProps): Rea
             {tag ? <Tag tone={tag.tone}>{t(tag.key)}</Tag> : item.stopReason !== 'completed' && <Tag tone="neutral">{item.stopReason}</Tag>}
             {item.freshSession && <Tag tone="info">{t('freshBadge')}</Tag>}
             <span style={{ ...styles.aside, marginLeft: 'auto' }} title={formatTurnTimeTitle(t, item, now)}>{formatTurnTime(t, item, now)}</span>
+            {open && onSaveToMemory !== undefined ? (
+              <SaveMemoryButton output={output} disabled={item.outputMore && !fullEntry} onSave={onSaveToMemory} t={t} />
+            ) : null}
             {open && (
               <Button variant="ghost" size="sm" disabled={item.outputMore && !fullEntry}
                 onClick={event => { event.stopPropagation(); replyCopy.onCopy() }}>
@@ -1183,6 +1224,10 @@ export interface ChatDetailBodyProps {
   readonly allowStandaloneDirect?: boolean
   /** Optional header action rendered beside the title (e.g. "Back to session" in `MainMonitor`). */
   readonly headerAction?: ReactNode
+  /** Optional sub-bar rendered inside the fixed header below the meta row (e.g. D100 Bot session switcher & settings). */
+  readonly headerSubbar?: ReactNode
+  /** Optional callback to append a settled turn's answer into a Bot's host-managed `MEMORY.md` (D100). */
+  readonly onSaveToMemory?: (text: string) => Promise<{ readonly truncated?: boolean } | void>
   /** Per-chat model/effort selector actions (1.3.0: moved from list cards into detail header). */
   readonly settings?: ChatSettingsActions
   /** The right-sidebar seat's DSH session id (D44/D85); composer mounts only when equal to `chat.ownerSessionId`. */
@@ -1202,7 +1247,7 @@ export interface ChatDetailBodyProps {
  * `main` full-width monitor (`readOnly: true`, zero write controls).
  */
 export function ChatDetailBody({
-  chatId, source, readOnly = false, allowStandaloneDirect = false, headerAction, settings, currentSessionId, sendMessage, steerTurn, openSession, close, purge, closeTab, follow, tabSignal, tabVisible, t,
+  chatId, source, readOnly = false, allowStandaloneDirect = false, headerAction, headerSubbar, onSaveToMemory, settings, currentSessionId, sendMessage, steerTurn, openSession, close, purge, closeTab, follow, tabSignal, tabVisible, t,
 }: ChatDetailBodyProps): ReactNode {
   const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -1308,7 +1353,7 @@ export function ChatDetailBody({
   const now = snapshot.fetchedAt ?? 0
   const renderItem = (item: HistoryItem) => item.kind === 'event'
     ? <EventRow key={item.seq} item={item} now={now} t={t} />
-    : <TurnRow key={item.seq} item={item} now={now} open={openSeq === item.seq} full={fulls[item.seq]} cwd={chat?.cwd} onToggle={toggle} t={t} />
+    : <TurnRow key={item.seq} item={item} now={now} open={openSeq === item.seq} full={fulls[item.seq]} cwd={chat?.cwd} onSaveToMemory={onSaveToMemory} onToggle={toggle} t={t} />
   const unloaded = snapshot.total - newestFirst.length
   const footer = unloaded > 0 && <div style={styles.loadMoreWrap}>
     <span style={styles.sectionCount}>{t('shownOf', { shown: newestFirst.length, total: snapshot.total })}</span>
@@ -1396,6 +1441,7 @@ export function ChatDetailBody({
                   </Fragment>
                 ))}
               </p>
+              {headerSubbar}
               {!readOnly && settings !== undefined ? (
                 <ChatSettings key={chat.connectionId ?? 'released'} chat={chat} actions={settings} t={t} />
               ) : null}
@@ -1443,6 +1489,7 @@ export function ChatDetailBody({
               fallbackFrame={focalHandoff?.frame}
               initialOpenTools={focalHandoff?.expandedTools}
               cwd={chat?.cwd}
+              onSaveToMemory={onSaveToMemory}
               t={t}
             />
           )}

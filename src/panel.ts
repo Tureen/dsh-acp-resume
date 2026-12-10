@@ -27,7 +27,8 @@ import type { FailureKind } from './failure-class.js'
 import type { LiveFrame } from './live-buffer.js'
 import type { ChatOptions } from './chat-options.js'
 import type { PermissionRequestResolver } from './permission-request.js'
-import type { AcpSessionPool, PooledChatInfo, SessionWorkflows } from './pool.js'
+import type { AcpSessionPool, CreateBotInput, CreateGroupInput, PooledChatInfo, SessionWorkflows, UpdateBotInput, UpdateGroupInput } from './pool.js'
+import type { BotProfile, GroupRecord, GroupRoomEntry, GroupUserPost } from './bot-group-store.js'
 import type { PanelFeatures } from './panel-features.js'
 import { readSessionPresetFallback, restoreSessionDispatcherPreset, type SessionPresetFallback } from './preset-fallback.js'
 import { entryTeam } from './roster.js'
@@ -68,6 +69,25 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     /** Workbench write rejected because caller is not an authenticated owner peer or target is not a standalone workbench chat (D96). */
     'acp-resume/workbench-forbidden': { readonly chatId?: string; readonly reason: 'owner-required' | 'not-workbench-chat' }
   }
+}
+
+/** Read-only snapshot of workbench Bots & Groups (D100). */
+export interface PanelWorkbenchState {
+  readonly bots: readonly BotProfile[]
+  readonly groups: readonly GroupRecord[]
+}
+
+/** Read-only snapshot of a Group Room's pointer-only log (D100). */
+export interface PanelGroupPostsResult {
+  readonly group: GroupRecord
+  readonly entries: readonly GroupRoomEntry[]
+}
+
+/** Result of posting a message to a Group Room over RPC (D100). */
+export interface PanelGroupPostResult {
+  readonly post: GroupUserPost
+  readonly wokenChatIds: readonly string[]
+  readonly skipped: readonly { readonly chatId: string; readonly reason: string }[]
 }
 
 /** Cordis service key and wire namespace of the panel Remote methods. */
@@ -851,6 +871,282 @@ export class AcpResumePanelService extends TypertRemoteService {
   async workbenchSetChatEffort(chatId: string, effort: string): Promise<null> {
     const id = this.workbenchChat(chatId)
     return this.settingResult(this.pool.setChatEffort(id, effort))
+  }
+
+  // ---- D100 Pure ACP Bots, Groups & Group Rooms -------------------------
+
+  /** Read-only snapshot of persistent workbench Bots and Groups (D100). */
+  @Remote
+  workbenchState(): PanelWorkbenchState {
+    return {
+      bots: this.pool.listBots(),
+      groups: this.pool.listGroups(),
+    }
+  }
+
+  /** Read pointer-only entries of one Group Room (D100). */
+  @Remote
+  workbenchGroupPosts(groupId: string, afterSeq?: number, limit?: number): PanelGroupPostsResult {
+    if (typeof groupId !== 'string' || groupId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
+    }
+    const group = this.pool.getGroup(groupId)
+    if (group === undefined) {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: unknown group', {})
+    }
+    if (afterSeq !== undefined && (typeof afterSeq !== 'number' || !Number.isSafeInteger(afterSeq) || afterSeq < 0)) {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: afterSeq must be a non-negative integer', {})
+    }
+    if (limit !== undefined && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_TURNS_LIMIT)) {
+      throw new RemoteError('gateway/bad-request', `acp-resume: limit must be an integer from 1 to ${MAX_TURNS_LIMIT}`, {})
+    }
+    return {
+      group,
+      entries: this.pool.readGroupPosts(groupId, {
+        ...(afterSeq === undefined ? {} : { afterSeq }),
+        ...(limit === undefined ? {} : { limit }),
+      }),
+    }
+  }
+
+  /** Create a persistent workbench Bot and optionally open its first chat session (D100). */
+  @Remote
+  async workbenchCreateBot(input: CreateBotInput & { readonly startChat?: boolean }): Promise<{ readonly bot: BotProfile; readonly chat?: PanelStartResult }> {
+    this.requireOwnerPrincipal()
+    if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: bot input must be an object', {})
+    }
+    const defaultCwd = input.defaultCwd === undefined || input.defaultCwd.trim() === ''
+      ? undefined
+      : validateWorkbenchCwd(input.defaultCwd)
+    let bot: BotProfile
+    try {
+      bot = this.pool.createBot({
+        name: typeof input.name === 'string' ? input.name : '',
+        ...(typeof input.purpose === 'string' ? { purpose: input.purpose } : {}),
+        ...(typeof input.backend === 'string' && input.backend.trim() !== '' ? { backend: input.backend } : {}),
+        ...(defaultCwd === undefined ? {} : { defaultCwd }),
+      })
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not create bot', {})
+    }
+    if (input.startChat === false) return { bot }
+    try {
+      const chat = await this.pool.startBotChat(bot.id, { ...(defaultCwd === undefined ? {} : { cwd: defaultCwd }) })
+      return {
+        bot,
+        chat: {
+          chatId: chat.chatId,
+          backend: chat.backend,
+          backendDisplay: chat.backendDisplay,
+          ...(chat.fallbackNotice === undefined ? {} : { fallbackNotice: chat.fallbackNotice }),
+        },
+      }
+    } catch (error: unknown) {
+      throw this.mapStartError(error)
+    }
+  }
+
+  /** Update a persistent Bot profile and/or its `MEMORY.md` (D100). */
+  @Remote
+  workbenchUpdateBot(botId: string, patch: UpdateBotInput): BotProfile {
+    this.requireOwnerPrincipal()
+    if (typeof botId !== 'string' || botId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: botId must be a non-empty string', {})
+    }
+    if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: bot update must be an object', {})
+    }
+    const defaultCwd = patch.defaultCwd === undefined || patch.defaultCwd === null || patch.defaultCwd === ''
+      ? patch.defaultCwd
+      : validateWorkbenchCwd(patch.defaultCwd)
+    try {
+      return this.pool.updateBot(botId, { ...patch, ...(defaultCwd === undefined ? {} : { defaultCwd }) })
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not update bot', {})
+    }
+  }
+
+  /** Read a Bot's host-managed `MEMORY.md` (D100). */
+  @Remote
+  workbenchReadBotMemory(botId: string): { readonly content: string } {
+    this.requireOwnerPrincipal()
+    if (typeof botId !== 'string' || botId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: botId must be a non-empty string', {})
+    }
+    try {
+      return { content: this.pool.readBotMemory(botId) }
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'unknown bot', {})
+    }
+  }
+
+  /** Append one note to a Bot's host-managed `MEMORY.md` (D100). */
+  @Remote
+  workbenchAppendBotMemory(botId: string, note: string): { readonly content: string; readonly truncated: boolean } {
+    this.requireOwnerPrincipal()
+    if (typeof botId !== 'string' || botId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: botId must be a non-empty string', {})
+    }
+    if (typeof note !== 'string' || note.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: memory note must be a non-empty string', {})
+    }
+    try {
+      return this.pool.appendBotMemory(botId, note)
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not save memory note', {})
+    }
+  }
+
+  /** Open a new standalone chat session owned by an existing Bot (D100). */
+  @Remote
+  async workbenchStartBotChat(botId: string, options?: { readonly cwd?: string }): Promise<PanelStartResult> {
+    this.requireOwnerPrincipal()
+    if (typeof botId !== 'string' || botId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: botId must be a non-empty string', {})
+    }
+    const cwd = options?.cwd === undefined || options.cwd.trim() === ''
+      ? undefined
+      : validateWorkbenchCwd(options.cwd)
+    try {
+      const chat = await this.pool.startBotChat(botId, { ...(cwd === undefined ? {} : { cwd }) })
+      return {
+        chatId: chat.chatId,
+        backend: chat.backend,
+        backendDisplay: chat.backendDisplay,
+        ...(chat.fallbackNotice === undefined ? {} : { fallbackNotice: chat.fallbackNotice }),
+      }
+    } catch (error: unknown) {
+      throw this.mapStartError(error)
+    }
+  }
+
+  /** Delete a persistent Bot and cascade-delete all of its chats and `MEMORY.md` (D100). */
+  @Remote
+  async workbenchDeleteBot(botId: string): Promise<null> {
+    this.requireOwnerPrincipal()
+    if (typeof botId !== 'string' || botId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: botId must be a non-empty string', {})
+    }
+    try {
+      await this.pool.deleteBot(botId)
+      return null
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not delete bot', {})
+    }
+  }
+
+  /** Create a workbench Group (ownerless direct members only, D100). */
+  @Remote
+  workbenchCreateGroup(input: CreateGroupInput): GroupRecord {
+    this.requireOwnerPrincipal()
+    if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: group input must be an object', {})
+    }
+    const defaultCwd = input.defaultCwd === undefined || input.defaultCwd.trim() === ''
+      ? undefined
+      : validateWorkbenchCwd(input.defaultCwd)
+    for (const member of input.members ?? []) {
+      // Reuse strict D96 ownerless direct-chat gate before hitting the pool.
+      this.workbenchChat(member.chatId)
+    }
+    try {
+      return this.pool.createGroup({
+        name: typeof input.name === 'string' ? input.name : '',
+        ...(defaultCwd === undefined ? {} : { defaultCwd }),
+        ...(input.members === undefined ? {} : { members: input.members }),
+      })
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not create group', {})
+    }
+  }
+
+  /** Update a Group's name or defaultCwd (D100). */
+  @Remote
+  workbenchUpdateGroup(groupId: string, patch: UpdateGroupInput): GroupRecord {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
+    }
+    if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: group update must be an object', {})
+    }
+    const defaultCwd = patch.defaultCwd === undefined || patch.defaultCwd === null || patch.defaultCwd === ''
+      ? patch.defaultCwd
+      : validateWorkbenchCwd(patch.defaultCwd)
+    try {
+      return this.pool.updateGroup(groupId, { ...patch, ...(defaultCwd === undefined ? {} : { defaultCwd }) })
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not update group', {})
+    }
+  }
+
+  /** Add an ownerless standalone direct chat to a Group (D100). */
+  @Remote
+  workbenchAddGroupMember(groupId: string, chatId: string, roleHint?: string): GroupRecord {
+    const id = this.workbenchChat(chatId)
+    if (typeof groupId !== 'string' || groupId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
+    }
+    try {
+      return this.pool.addGroupMember(groupId, id, typeof roleHint === 'string' ? roleHint : undefined)
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not add member to group', {})
+    }
+  }
+
+  /** Remove a member from a Group and immediately revoke its group MCP token (D100). */
+  @Remote
+  workbenchRemoveGroupMember(groupId: string, chatId: string): GroupRecord {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '' || typeof chatId !== 'string' || chatId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId and chatId must be non-empty strings', {})
+    }
+    try {
+      return this.pool.removeGroupMember(groupId, chatId)
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not remove member from group', {})
+    }
+  }
+
+  /** Dissolve a Group, remove its room log, and revoke every former member's group MCP token (D100). */
+  @Remote
+  workbenchDeleteGroup(groupId: string): null {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
+    }
+    try {
+      this.pool.deleteGroup(groupId)
+      return null
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not delete group', {})
+    }
+  }
+
+  /**
+   * Post one human message to a Group Room (D100):
+   * explicit `@name` mentions wake ONLY those members in parallel; zero mentions stores a memo only.
+   */
+  @Remote
+  workbenchPostGroupMessage(groupId: string, text: string): PanelGroupPostResult {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
+    }
+    if (typeof text !== 'string' || text.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: message must be a non-empty string', {})
+    }
+    try {
+      const result = this.pool.postToGroupRoom(groupId, text)
+      return {
+        post: result.post,
+        wokenChatIds: result.wokenChatIds,
+        skipped: result.skipped,
+      }
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not post message to group room', {})
+    }
   }
 
   private runDirectSend(id: string, message: string, permissionResolver: PermissionRequestResolver | undefined): PanelSendResult {
