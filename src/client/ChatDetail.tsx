@@ -1031,8 +1031,8 @@ function DetailComposer({
               ? 'composerHintSteer'
               : chat.direct === true && chat.ownerSessionId !== undefined
                 ? 'composerHintSendDirect'
-                : botDisplayName !== undefined && chat.groupId !== undefined
-                  ? 'composerHintBotPrivate'
+                : botDisplayName !== undefined
+                  ? (chat.groupId !== undefined ? 'composerHintBotPrivate' : 'composerHintBotSolo')
                   : syncOwner
                     ? 'composerHintSendSync'
                     : 'composerHintSend')}

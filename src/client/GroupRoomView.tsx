@@ -2030,7 +2030,7 @@ export function GroupRoomView({
                     t={t}
                   />
                   <div style={styles.replyBody} data-room-connecting-summary="" data-room-reading-col="">
-                    <TextShimmer active={tabVisible}>{t('roomConnecting')}</TextShimmer>
+                    <TextShimmer active={tabVisible}>{t('roomConnectingBody', { name: member.name })}</TextShimmer>
                   </div>
                 </article>
               ))}
