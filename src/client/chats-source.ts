@@ -481,8 +481,8 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
     }
   }
 
-  /** Open an isolated ownerless direct ACP chat from the full-width `main` workbench (D96), then refresh. */
-  async workbenchStart(options?: { readonly backend?: string }): Promise<StartChatResult> {
+  /** Open an isolated ownerless direct ACP chat from the full-width `main` workbench (D96/D98), then refresh. */
+  async workbenchStart(options?: { readonly backend?: string; readonly cwd?: string }): Promise<StartChatResult> {
     try {
       const payload: Record<string, unknown> = options === undefined ? {} : { options }
       const result = await callPanel(this.rpc, 'workbenchStart', payload)

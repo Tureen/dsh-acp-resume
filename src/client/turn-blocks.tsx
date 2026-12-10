@@ -35,6 +35,9 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { DetailMarkdown } from './detail-markdown.tsx'
+import { shortenDisplayPath } from './path-display.ts'
+
+export { shortenDisplayPath } from './path-display.ts'
 import {
   Button,
   CodeBlock,
@@ -591,23 +594,6 @@ const ROW_SEP = <MetaDot data-row-sep="" />
 const STREAMING_SUMMARY_STYLE: CSSProperties = {
   ...styles.summary,
   maskImage: 'linear-gradient(to right, black calc(100% - 48px), transparent)',
-}
-
-/**
- * Shorten absolute paths in folded tool rows the way DSH `ToolRow` does:
- * strip the active workspace `cwd` prefix to a relative path, then abbreviate
- * `/Users/<name>/` and `/home/<name>/` to `~/` (full text stays in `title`).
- */
-export function shortenDisplayPath(text: string, cwd?: string): string {
-  let out = text
-  if (cwd !== undefined && cwd !== '') {
-    const base = cwd.replace(/\/+$/, '')
-    if (base !== '' && base !== '/') {
-      const prefix = `${base}/`
-      if (out.includes(prefix)) out = out.split(prefix).join('')
-    }
-  }
-  return out.replace(/\/(?:Users|home)\/[^/\s"'`]+\//g, '~/')
 }
 
 function firstNonEmptyLine(text: string): string {

@@ -39,6 +39,7 @@ import type {
 import type { PanelTranslate } from './locales.ts'
 import { FONT_SIZE_BODY, FONT_SIZE_MICRO, FONT_SIZE_SECONDARY, FONT_SIZE_SMALL } from './panel-chrome.tsx'
 import { formatPanelDuration } from './panel-time.ts'
+import { shortenDisplayPath } from './path-display.ts'
 
 /** Stable id prefix for ready backend menu rows. */
 const BACKEND_PREFIX = 'backend:'
@@ -48,6 +49,31 @@ const UNREADY_PREFIX = 'unready:'
 const ROLE_PREFIX = 'role:'
 /** Action menu row id jumping to the ACP chats tab's Backend status (D93). */
 const OPEN_PANEL_ID = 'action:open-backend-status'
+/** Action menu row id opening the native directory picker for workbench direct chats (D98). */
+const PICK_WORKSPACE_ID = 'action:pick-workspace'
+/** `localStorage` key remembering the last workspace directory picked for workbench direct chats (D98). */
+export const WORKBENCH_CWD_STORAGE_KEY = 'dsh-acp-resume:workbench-cwd'
+
+function readSavedWorkbenchCwd(): string | undefined {
+  try {
+    const raw = globalThis.localStorage?.getItem(WORKBENCH_CWD_STORAGE_KEY)
+    if (typeof raw !== 'string') return undefined
+    const trimmed = raw.trim()
+    if (trimmed === '' || (!trimmed.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(trimmed))) return undefined
+    return trimmed
+  } catch {
+    return undefined
+  }
+}
+
+function writeSavedWorkbenchCwd(cwd: string | undefined): void {
+  try {
+    if (cwd === undefined) globalThis.localStorage?.removeItem(WORKBENCH_CWD_STORAGE_KEY)
+    else globalThis.localStorage?.setItem(WORKBENCH_CWD_STORAGE_KEY, cwd)
+  } catch {
+    // Ignore storage errors (private mode / quota / non-browser environments).
+  }
+}
 /** Kind of the `ChatsPanel` page tab registered in `src/client/index.ts`. */
 const CHATS_PANEL_KIND = 'acp-resume.chats'
 
@@ -473,51 +499,99 @@ export function DirectChatTopbarButton({
 
 export interface WorkbenchDirectChatButtonProps {
   readonly backendStatus?: BackendStatusSourceFace
-  readonly startChat: (options?: { readonly backend?: string }) => Promise<StartChatResult>
+  readonly startChat: (options?: { readonly backend?: string; readonly cwd?: string }) => Promise<StartChatResult>
+  /** Open DSH's native directory picker (`uiWorkspace.pickDirectory`); `null` means cancelled (D98). */
+  readonly pickDirectory?: () => Promise<string | null>
   readonly onOpened: (chatId: string) => void
   readonly t: PanelTranslate
 }
 
 /**
- * Full-width workbench left-rail launcher (D96): reuses D89/D93's backend menu
+ * Full-width workbench left-rail launcher (D96/D98): reuses D89/D93's backend menu
  * (default backend marked, ready backends, disabled unready backends with reasons)
- * without binding team roles or requiring a DSH main session. Subscribes to
- * `backendStatus` only while the menu is open (zero idle polling per D93).
+ * with a top workspace picker row (default home `~`, persisted in `localStorage`
+ * when picked via `uiWorkspace.pickDirectory`) without binding team roles or
+ * requiring a DSH main session. Subscribes to `backendStatus` only while the menu
+ * is open (zero idle polling per D93).
  */
 export function WorkbenchDirectChatButton({
   backendStatus,
   startChat,
+  pickDirectory,
   onOpened,
   t,
 }: WorkbenchDirectChatButtonProps): ReactNode {
   const [open, setOpen] = useState(false)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
+  const [selectedCwd, setSelectedCwd] = useState<string | undefined>(() => readSavedWorkbenchCwd())
   const startingRef = useRef(false)
+  const pickingRef = useRef(false)
 
   const backendStore = open && backendStatus !== undefined ? backendStatus : NO_BACKENDS
   const backendView = useSyncExternalStore(backendStore.subscribe, backendStore.getSnapshot)
 
-  const items = useMemo(
-    () => buildDirectChatMenuEntries({ backendView, unprovisionedRoles: [], t }),
-    [backendView, t],
-  )
+  const items = useMemo((): readonly MenuEntry[] => {
+    const backendItems = buildDirectChatMenuEntries({ backendView, unprovisionedRoles: [], t })
+    if (pickDirectory === undefined && selectedCwd === undefined) return backendItems
+    return [
+      { type: 'label', id: 'label-workspace', text: t('workbenchWorkspaceHeading') },
+      {
+        id: PICK_WORKSPACE_ID,
+        label: selectedCwd !== undefined ? shortenDisplayPath(selectedCwd) : t('workbenchWorkspaceDefault'),
+        ...(pickDirectory === undefined ? { disabled: true } : {}),
+      },
+      { type: 'separator', id: 'sep-workspace' },
+      ...backendItems,
+    ]
+  }, [backendView, pickDirectory, selectedCwd, t])
 
   const handleSelect = useCallback((id: string) => {
+    if (id === PICK_WORKSPACE_ID) {
+      if (pickDirectory === undefined || pickingRef.current) return
+      setOpen(false)
+      pickingRef.current = true
+      pickDirectory().then(
+        (picked) => {
+          if (typeof picked === 'string' && picked.trim() !== '') {
+            const next = picked.trim()
+            setSelectedCwd(next)
+            writeSavedWorkbenchCwd(next)
+            setOpen(true)
+          }
+        },
+        () => {
+          // Directory picker errors keep the current workspace selection intact.
+        },
+      ).finally(() => {
+        pickingRef.current = false
+      })
+      return
+    }
     const choice = parseDirectChatMenuChoice(id)
     if (choice === undefined || choice.role !== undefined || startingRef.current) return
     setOpen(false)
     setError(undefined)
     startingRef.current = true
     setStarting(true)
-    startChat(choice.backend === undefined ? undefined : { backend: choice.backend }).then(
+    const startOpts: { readonly backend?: string; readonly cwd?: string } = {
+      ...(choice.backend === undefined ? {} : { backend: choice.backend }),
+      ...(selectedCwd === undefined ? {} : { cwd: selectedCwd }),
+    }
+    startChat(Object.keys(startOpts).length === 0 ? undefined : startOpts).then(
       (res) => { onOpened(res.chatId) },
       (err: unknown) => { setError(panelStartActionError(err, t)) },
     ).finally(() => {
       startingRef.current = false
       setStarting(false)
     })
-  }, [onOpened, startChat, t])
+  }, [onOpened, pickDirectory, selectedCwd, startChat, t])
+
+  const buttonTitle = starting
+    ? t('directChatStarting')
+    : selectedCwd !== undefined
+      ? `${t('newDirectChatTitle')} (${shortenDisplayPath(selectedCwd)})`
+      : t('newDirectChatTitle')
 
   return (
     <div style={styles.workbenchWrap} data-workbench-launcher="">
@@ -538,7 +612,7 @@ export function WorkbenchDirectChatButton({
             aria-label={t('newDirectChatTitle')}
             aria-haspopup="menu"
             aria-expanded={open}
-            title={starting ? t('directChatStarting') : t('newDirectChatTitle')}
+            title={buttonTitle}
             data-workbench-new-chat=""
             onClick={() => {
               setOpen((value) => {

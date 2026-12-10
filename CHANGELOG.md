@@ -2,6 +2,16 @@
 
 本文件记录每个版本对使用者可见的变化。格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),版本号遵循语义化版本。
 
+## [1.8.3] - 2026-12-10
+
+### 加了
+- **工作台独立直聊支持选择工作区目录（D98，修订 D96）**：
+  - 工作台左列「新建 ACP 对话」菜单顶部新增「工作区」行：默认显示「主目录 (~)」，点击调用 DSH 原生目录选择器（`uiWorkspace.pickDirectory`）；选定后跨重启记住（`localStorage`），取消则保持原值，选择后端时自动带上该目录。
+  - 宿主 `acpResume/workbenchStart` 支持可选 `cwd` 并严格校验（绝对路径、不含 `..` 穿越、存在且为可进入目录 `X_OK`，不合法拒绝为 `gateway/bad-request`；未传时仍回落用户主目录；owner 认证与 D44 无主隔离不变）。
+  - 工作台列表卡与详情顶栏对直聊会话以 `~/` 缩写展示其工作区路径（悬停保留完整路径）。
+
+[1.8.3]: https://github.com/Tureen/dsh-acp-resume/compare/v1.8.2...v1.8.3
+
 ## [1.8.2] - 2026-12-09
 
 ### 加了
