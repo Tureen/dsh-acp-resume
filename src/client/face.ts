@@ -95,6 +95,7 @@ export interface PanelGroupRecord {
   readonly name: string
   readonly defaultCwd?: string
   readonly hostChatId?: string
+  readonly revision?: number
   readonly members: readonly PanelGroupMember[]
   readonly createdAt: number
   readonly updatedAt: number

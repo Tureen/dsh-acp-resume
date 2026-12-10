@@ -182,6 +182,26 @@ export function IconPlusOutlineRegular({ size = 14 }: { readonly size?: number }
   return <span aria-hidden="true" style={{ fontSize: size, lineHeight: 1 }}>+</span>
 }
 
+/** Crisp 24-grid stroke reply-arrow glyph matching DSH iconography (`currentColor`, zero hardcoded colors, D100 Round-3). */
+export function ReplyGlyph({ size = 13 }: { readonly size?: number }): ReactNode {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polyline points="9 14 4 9 9 4" />
+      <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+    </svg>
+  )
+}
+
 /** Props for {@link PanelCard}. */
 export interface PanelCardProps extends HTMLAttributes<HTMLDivElement> {
   readonly children?: ReactNode

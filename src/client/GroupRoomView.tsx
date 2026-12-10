@@ -21,6 +21,7 @@ import { DetailMarkdown } from './detail-markdown.tsx'
 import { chatDotState, ChatStateDot, LiveElapsed } from './ChatsPanel.tsx'
 import type { FollowTurn } from './live-source.ts'
 import type { LiveFrame } from '../live-buffer.ts'
+import { parseRoomMentions } from '../room-mentions.ts'
 import type { PanelTranslate } from './locales.ts'
 import {
   Button,
@@ -31,18 +32,23 @@ import {
   FONT_SIZE_SECONDARY,
   FONT_SIZE_SMALL,
   GHOST_LINK_STYLE,
+  IconChevronDownOutlineRegular,
   IconSettingsOutlineRegular,
   IconSparkleRegular,
+  IconStopFillRegular,
   META_DOT_COMPACT_STYLE,
   META_DOT_INLINE_STYLE,
   MarkdownCompactStyle,
+  Menu,
   MenuSurface,
   MetaDot,
   PanelCard,
   Pill,
+  ReplyGlyph,
   SECONDARY_INLINE_TEXT_STYLE,
   Tag,
   TextShimmer,
+  type MenuEntry,
 } from './panel-chrome.tsx'
 import { formatPanelDuration, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 import { shortenDisplayPath } from './path-display.ts'
@@ -60,6 +66,9 @@ import type {
 } from './face.ts'
 
 const SPARKLE_ICON = <IconSparkleRegular size={13} />
+const STOP_ICON = <IconStopFillRegular size={11} />
+const REPLY_ICON = <ReplyGlyph size={12} />
+const CHEVRON_DOWN_ICON = <IconChevronDownOutlineRegular size={11} />
 
 /** Resolved group member combining `GroupMember`, `PanelChat`, and optional `PanelBotProfile`. */
 export interface ResolvedRoomMember {
@@ -86,74 +95,16 @@ export function findActiveMentionQuery(text: string, cursor: number): { readonly
   return { start: atIndex, query }
 }
 
-/** Client-side pure mention preview matching the backend's explicit `@name` rule (skips fenced & inline code). */
+/** Client-side pure mention preview sharing the exact backend masking & matching engine (`src/room-mentions.ts`). */
 export function detectMentionedMembers(text: string, members: readonly ResolvedRoomMember[]): readonly ResolvedRoomMember[] {
   if (text === '' || members.length === 0) return []
-  const sorted = [...members]
-    .filter(m => m.name.trim() !== '')
-    .sort((a, b) => b.name.length - a.name.length)
-    .map(member => ({ member, lower: member.name.toLowerCase(), len: member.name.length }))
+  const parsed = parseRoomMentions(text, members.map(m => ({ chatId: m.chatId, name: m.name, ...(m.botId === undefined ? {} : { botId: m.botId }) })))
+  if (parsed.chatIds.length === 0) return []
+  const byId = new Map(members.map(m => [m.chatId, m]))
   const out: ResolvedRoomMember[] = []
-  const seen = new Set<string>()
-  const lines = text.split('\n')
-  let activeFenceChar: '`' | '~' | undefined
-  let activeFenceLen = 0
-  for (const line of lines) {
-    const fenceMatch = /^[ ]{0,3}(`{3,}|~{3,})/.exec(line)
-    if (fenceMatch !== null) {
-      const marker = fenceMatch[1]!
-      const ch = marker[0] as '`' | '~'
-      if (activeFenceChar === undefined) {
-        activeFenceChar = ch
-        activeFenceLen = marker.length
-        continue
-      }
-      if (activeFenceChar === ch && marker.length >= activeFenceLen && line.slice(fenceMatch[0].length).trim() === '') {
-        activeFenceChar = undefined
-        activeFenceLen = 0
-        continue
-      }
-    }
-    if (activeFenceChar !== undefined) continue
-    let i = 0
-    let inInlineCode = false
-    let inlineTicks = 0
-    while (i < line.length) {
-      if (line[i] === '`') {
-        let count = 0
-        while (i + count < line.length && line[i + count] === '`') count += 1
-        if (!inInlineCode) { inInlineCode = true; inlineTicks = count }
-        else if (count === inlineTicks) { inInlineCode = false; inlineTicks = 0 }
-        i += count
-        continue
-      }
-      if (inInlineCode || line[i] !== '@') { i += 1; continue }
-      const prev = i > 0 ? line[i - 1] : undefined
-      if (prev !== undefined && !/[\s,，;；:：(（\[【{「『"'\n\r\t]/.test(prev)) { i += 1; continue }
-      const afterAt = i + 1
-      let found: ResolvedRoomMember | undefined
-      let foundLen = 0
-      for (const item of sorted) {
-        if (afterAt + item.len > line.length) continue
-        if (line.slice(afterAt, afterAt + item.len).toLowerCase() === item.lower) {
-          const next = line[afterAt + item.len]
-          if (next === undefined || /[\s,，.。!！?？;；:：)）\]】}」』"'\n\r\t]/.test(next)) {
-            found = item.member
-            foundLen = item.len
-            break
-          }
-        }
-      }
-      if (found !== undefined) {
-        if (!seen.has(found.chatId)) {
-          seen.add(found.chatId)
-          out.push(found)
-        }
-        i = afterAt + foundLen
-      } else {
-        i = afterAt
-      }
-    }
+  for (const id of parsed.chatIds) {
+    const member = byId.get(id)
+    if (member !== undefined) out.push(member)
   }
   return out
 }
@@ -217,6 +168,13 @@ export function mapRoomPostError(error: unknown, t: PanelTranslate): string {
     if (code === 'acp-resume/post-too-long') return t('roomPostTooLong')
     if (code === 'acp-resume/chat-busy') return t('roomRetryBusy')
     const details = Reflect.get(error, 'details') as Record<string, unknown> | undefined
+    if (code === 'acp-resume/unknown-mention') {
+      const mention = typeof details?.['mention'] === 'string' && details['mention'] !== '' ? details['mention'] : ''
+      return mention !== '' ? t('roomUnknownMentionError', { mention: shortDisplayName(mention, 24) }) : t('roomPostError')
+    }
+    if (code === 'acp-resume/group-revision-mismatch') {
+      return t('roomRevisionMismatchError')
+    }
     if (code === 'acp-resume/host-unavailable' && details !== undefined) {
       const reason = typeof details['reason'] === 'string' ? details['reason'] : ''
       const rawName = typeof details['hostName'] === 'string' && details['hostName'] !== '' ? details['hostName'] : 'Bot'
@@ -410,11 +368,12 @@ const styles = {
     color: 'var(--dsw-alias-brand-primary, var(--dsw-alias-link, var(--dsw-alias-label-primary)))',
     fontWeight: 500,
   },
-  replyCard: {
-    padding: '10px 12px',
+  replyRow: {
     display: 'flex',
     flexDirection: 'column',
-    gap: 8,
+    gap: 6,
+    padding: '10px 2px 12px',
+    borderBottom: '0.5px solid var(--dsw-alias-border-l2)',
     minWidth: 0,
     maxWidth: '100%',
     boxSizing: 'border-box',
@@ -426,6 +385,46 @@ const styles = {
     gap: 6,
     minWidth: 0,
     flexWrap: 'nowrap',
+  },
+  replyIconBtn: {
+    height: 22,
+    minWidth: 22,
+    padding: '0 4px',
+    flex: 'none',
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  replyMetaBar: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    minWidth: 0,
+    width: '100%',
+    flexWrap: 'wrap',
+  },
+  replyPickerTrigger: {
+    maxWidth: 240,
+    height: 24,
+    padding: '0 8px',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-secondary)',
+    minWidth: 0,
+  },
+  replyPickerLabel: {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    minWidth: 0,
+  },
+  composerToolbar: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    minWidth: 0,
   },
   replyAuthor: {
     fontSize: FONT_SIZE_SECONDARY,
@@ -749,6 +748,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
   memberInFlight,
   onToggleExpand,
   onOpenChat,
+  onQuickReply,
   onRequestSaveMemory,
   onRetry,
   sourceFor,
@@ -760,12 +760,14 @@ const GroupReplyCard = memo(function GroupReplyCard({
   readonly memberInFlight: boolean
   readonly onToggleExpand: (key: string) => void
   readonly onOpenChat: (chatId: string) => void
+  readonly onQuickReply: (botId: string | undefined, chatId: string, fallbackName: string) => void
   readonly onRequestSaveMemory?: (payload: MemoryPreviewPayload) => void
   readonly onRetry?: (entry: PanelGroupReplyPost) => void
   readonly sourceFor: (chatId: string) => DetailSource
   readonly t: PanelTranslate
 }): ReactNode {
   const cardKey = `reply:${entry.seq}`
+  const processTriggerRef = useRef<HTMLDivElement>(null)
   const [fullState, setFullState] = useState<
     | { readonly status: 'idle' | 'loading' | 'error' }
     | { readonly status: 'ready'; readonly entry: FullEntry }
@@ -805,7 +807,20 @@ const GroupReplyCard = memo(function GroupReplyCard({
   )
 
   const handleToggle = useCallback(() => { onToggleExpand(cardKey) }, [cardKey, onToggleExpand])
+  const handleProcessEsc = useCallback((e: React.KeyboardEvent) => {
+    if (e.key !== 'Escape' || !expanded) return
+    e.preventDefault()
+    e.stopPropagation()
+    onToggleExpand(cardKey)
+    requestAnimationFrame(() => {
+      const trigger = processTriggerRef.current?.querySelector<HTMLElement>('[role="button"], button')
+      trigger?.focus()
+    })
+  }, [cardKey, expanded, onToggleExpand])
   const handleOpenChat = useCallback(() => { onOpenChat(entry.chatId) }, [entry.chatId, onOpenChat])
+  const handleQuickReply = useCallback(() => {
+    onQuickReply(entry.botId, entry.chatId, entry.authorName)
+  }, [entry.authorName, entry.botId, entry.chatId, onQuickReply])
   const handleSaveMemory = useCallback(() => {
     if (entry.botId === undefined || onRequestSaveMemory === undefined || !hasMainOutput) return
     onRequestSaveMemory({
@@ -830,7 +845,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
   const errTag = entry.stopReason === 'error' ? failureTagFor(entry.error, t) : undefined
 
   return (
-    <PanelCard style={styles.replyCard} data-room-reply={entry.seq} data-room-reply-chat={entry.chatId}>
+    <article style={styles.replyRow} data-room-reply={entry.seq} data-room-reply-chat={entry.chatId}>
       <div style={styles.replyHeader}>
         <ChatStateDot state={dotState} still />
         <span style={styles.replyAuthor} title={entry.authorName} data-room-reply-author="">{entry.authorName}</span>
@@ -853,7 +868,67 @@ const GroupReplyCard = memo(function GroupReplyCard({
           <MetaDot style={META_DOT_INLINE_STYLE} />
           <span title={formatTurnTimeTitle(t, { at: entry.at }, now)}>{formatTurnTime(t, { at: entry.at }, now)}</span>
         </span>
+        <Button
+          size="sm"
+          variant="ghost"
+          style={styles.replyIconBtn}
+          aria-label={t('roomReplyMemberAria', { name: entry.authorName })}
+          title={t('roomReplyMemberAria', { name: entry.authorName })}
+          data-room-quick-reply={entry.chatId}
+          onClick={handleQuickReply}
+        >
+          {REPLY_ICON}
+        </Button>
       </div>
+      <div style={styles.replyMetaBar} ref={processTriggerRef} onKeyDown={handleProcessEsc}>
+        <div style={styles.replyProcessWrap}>
+          <DisclosureRow
+            icon={SPARKLE_ICON}
+            title={processTitle}
+            titleClassName={DISCLOSURE_TITLE_CLASS}
+            open={expanded}
+            expandable
+            expandOnRowClick
+            onToggle={handleToggle}
+          />
+        </div>
+        <div style={styles.replyActions}>
+          {entry.botId !== undefined && onRequestSaveMemory !== undefined && hasMainOutput ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              style={GHOST_LINK_STYLE}
+              data-room-save-memory=""
+              onClick={handleSaveMemory}
+            >
+              {t('workbenchBotSaveMemory')}
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant="ghost"
+            style={GHOST_LINK_STYLE}
+            data-room-open-chat={entry.chatId}
+            onClick={handleOpenChat}
+          >
+            {t('roomOpenFullChat')}
+          </Button>
+        </div>
+      </div>
+      {/* HARD RUBRIC INVARIANT: ZERO TurnBlocks / tool rows mounted while collapsed; full-width when expanded (P0-1); Esc collapses & restores focus! */}
+      {expanded ? (
+        <div style={styles.replyBlocksBox} data-room-expanded-process="" tabIndex={-1} onKeyDown={handleProcessEsc}>
+          {fullState.status === 'loading' ? (
+            <p style={styles.noticeText}>{t('loadingFull')}</p>
+          ) : fullState.status === 'error' ? (
+            <p role="alert" style={styles.errorText}>{t('roomLoadError')}</p>
+          ) : processBlocks.length > 0 ? (
+            <TurnBlocks blocks={processBlocks} live={false} cwd={entry.cwd} t={t} />
+          ) : (
+            <p style={styles.noticeText}>{t('noTurns')}</p>
+          )}
+        </div>
+      ) : null}
       <div style={styles.replyBody} data-room-reply-body="">
         {hasMainOutput ? <DetailMarkdown text={entry.output} variant="body" t={t} /> : null}
         {entry.stopReason === 'error' ? (
@@ -867,74 +942,25 @@ const GroupReplyCard = memo(function GroupReplyCard({
           </div>
         ) : null}
       </div>
-      <div style={styles.replyFooter}>
-        <div style={styles.replyFooterBar}>
-          <div style={styles.replyProcessWrap}>
-            <DisclosureRow
-              icon={SPARKLE_ICON}
-              title={processTitle}
-              titleClassName={DISCLOSURE_TITLE_CLASS}
-              open={expanded}
-              expandable
-              expandOnRowClick
-              onToggle={handleToggle}
-            />
-          </div>
-          <div style={styles.replyActions}>
-            {entry.botId !== undefined && onRequestSaveMemory !== undefined && hasMainOutput ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                style={GHOST_LINK_STYLE}
-                data-room-save-memory=""
-                onClick={handleSaveMemory}
-              >
-                {t('workbenchBotSaveMemory')}
-              </Button>
-            ) : null}
-            <Button
-              size="sm"
-              variant="ghost"
-              style={GHOST_LINK_STYLE}
-              data-room-open-chat={entry.chatId}
-              onClick={handleOpenChat}
-            >
-              {t('roomOpenFullChat')}
-            </Button>
-          </div>
-        </div>
-        {/* HARD RUBRIC INVARIANT: ZERO TurnBlocks / tool rows mounted while collapsed; full-width when expanded (P0-1)! */}
-        {expanded ? (
-          <div style={styles.replyBlocksBox} data-room-expanded-process="">
-            {fullState.status === 'loading' ? (
-              <p style={styles.noticeText}>{t('loadingFull')}</p>
-            ) : fullState.status === 'error' ? (
-              <p role="alert" style={styles.errorText}>{t('roomLoadError')}</p>
-            ) : processBlocks.length > 0 ? (
-              <TurnBlocks blocks={processBlocks} live={false} cwd={entry.cwd} t={t} />
-            ) : (
-              <p style={styles.noticeText}>{t('noTurns')}</p>
-            )}
-          </div>
-        ) : null}
-      </div>
-    </PanelCard>
+    </article>
   )
 })
 
 /**
- * Live running member card inside the Group Room (D100 D):
- * - Subscribes to the live stream while room is visible to render a 1-line live activity summary
- *   (current tool / thinking / replying) without mounting TurnBlocks while collapsed (Rubric G).
- * - Each running bot owns isolated state; at most 1 card in the entire room may expand TurnBlocks.
+ * Lightweight live running member row inside the Group Room (D100 D + Round-3):
+ * - 1-line status header with single-bot Stop icon (`■`), quick Reply (`↩`), and expandable process (`Esc` collapses & restores focus).
+ * - Subscribes to the live stream while room is visible for 1-line live activity summary without mounting TurnBlocks while collapsed (Rubric G).
  */
 const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   member,
   now,
   tabVisible,
   expanded,
+  stopping,
   onToggleExpand,
   onOpenChat,
+  onQuickReply,
+  onStopMember,
   follow,
   t,
 }: {
@@ -942,13 +968,17 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   readonly now: number
   readonly tabVisible: boolean
   readonly expanded: boolean
+  readonly stopping: boolean
   readonly onToggleExpand: (key: string) => void
   readonly onOpenChat: (chatId: string) => void
+  readonly onQuickReply: (botId: string | undefined, chatId: string, fallbackName: string) => void
+  readonly onStopMember?: (chatId: string) => void
   readonly follow?: FollowTurn
   readonly t: PanelTranslate
 }): ReactNode {
   const inFlight = member.chat.inFlight
   const cardKey = `live:${member.chatId}`
+  const processTriggerRef = useRef<HTMLDivElement>(null)
   const [frame, setFrame] = useState<Extract<LiveFrame, { kind: 'snapshot' }> | undefined>(undefined)
 
   // Observe live stream while visible so the 1-line live summary tracks current action; stops immediately on leave (D46).
@@ -963,7 +993,21 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   }, [follow, inFlight, member.chatId, tabVisible])
 
   const handleToggle = useCallback(() => { onToggleExpand(cardKey) }, [cardKey, onToggleExpand])
+  const handleProcessEsc = useCallback((e: React.KeyboardEvent) => {
+    if (e.key !== 'Escape' || !expanded) return
+    e.preventDefault()
+    e.stopPropagation()
+    onToggleExpand(cardKey)
+    requestAnimationFrame(() => {
+      const trigger = processTriggerRef.current?.querySelector<HTMLElement>('[role="button"], button')
+      trigger?.focus()
+    })
+  }, [cardKey, expanded, onToggleExpand])
   const handleOpenChat = useCallback(() => { onOpenChat(member.chatId) }, [member.chatId, onOpenChat])
+  const handleQuickReply = useCallback(() => {
+    onQuickReply(member.botId, member.chatId, member.name)
+  }, [member.botId, member.chatId, member.name, onQuickReply])
+  const handleStop = useCallback(() => { onStopMember?.(member.chatId) }, [member.chatId, onStopMember])
   const activitySummary = useMemo(
     () => summarizeLiveActivity(frame?.blocks, t),
     [frame?.blocks, t],
@@ -972,8 +1016,8 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   if (inFlight === undefined) return null
 
   return (
-    <PanelCard
-      style={styles.replyCard}
+    <article
+      style={styles.replyRow}
       data-room-running-card={member.chatId}
       data-detail-offscreen={!tabVisible ? '' : undefined}
     >
@@ -985,45 +1029,68 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
         <span style={styles.replyStatus}>
           <LiveElapsed startedAt={inFlight.startedAt} now={now} t={t} />
         </span>
+        {onStopMember !== undefined ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            style={styles.replyIconBtn}
+            disabled={stopping}
+            aria-label={t('roomStopMemberAria', { name: member.name })}
+            title={t('roomStopMemberAria', { name: member.name })}
+            data-room-stop-member={member.chatId}
+            onClick={handleStop}
+          >
+            {STOP_ICON}
+          </Button>
+        ) : null}
+        <Button
+          size="sm"
+          variant="ghost"
+          style={styles.replyIconBtn}
+          aria-label={t('roomReplyMemberAria', { name: member.name })}
+          title={t('roomReplyMemberAria', { name: member.name })}
+          data-room-quick-reply={member.chatId}
+          onClick={handleQuickReply}
+        >
+          {REPLY_ICON}
+        </Button>
       </div>
+      <div style={styles.replyMetaBar} ref={processTriggerRef} onKeyDown={handleProcessEsc}>
+        <div style={styles.replyProcessWrap}>
+          <DisclosureRow
+            icon={SPARKLE_ICON}
+            title={t(expanded ? 'roomHideProcess' : 'roomToggleProcess')}
+            titleClassName={DISCLOSURE_TITLE_CLASS}
+            open={expanded}
+            expandable
+            expandOnRowClick
+            onToggle={handleToggle}
+          />
+        </div>
+        <div style={styles.replyActions}>
+          <Button
+            size="sm"
+            variant="ghost"
+            style={GHOST_LINK_STYLE}
+            onClick={handleOpenChat}
+          >
+            {t('roomOpenFullChat')}
+          </Button>
+        </div>
+      </div>
+      {expanded ? (
+        <div style={styles.replyBlocksBox} data-room-live-process="" tabIndex={-1} onKeyDown={handleProcessEsc}>
+          {frame !== undefined && frame.blocks !== undefined && frame.blocks.length > 0 ? (
+            <TurnBlocks blocks={frame.blocks} live active={tabVisible} cwd={member.cwd} t={t} />
+          ) : (
+            <p style={styles.noticeText}>{t('liveRunning')}</p>
+          )}
+        </div>
+      ) : null}
       <div style={styles.liveSummaryRow} data-room-live-summary={member.chatId} title={activitySummary}>
         <TextShimmer active={tabVisible}>{activitySummary}</TextShimmer>
       </div>
-      <div style={styles.replyFooter}>
-        <div style={styles.replyFooterBar}>
-          <div style={styles.replyProcessWrap}>
-            <DisclosureRow
-              icon={SPARKLE_ICON}
-              title={t(expanded ? 'roomHideProcess' : 'roomToggleProcess')}
-              titleClassName={DISCLOSURE_TITLE_CLASS}
-              open={expanded}
-              expandable
-              expandOnRowClick
-              onToggle={handleToggle}
-            />
-          </div>
-          <div style={styles.replyActions}>
-            <Button
-              size="sm"
-              variant="ghost"
-              style={GHOST_LINK_STYLE}
-              onClick={handleOpenChat}
-            >
-              {t('roomOpenFullChat')}
-            </Button>
-          </div>
-        </div>
-        {expanded ? (
-          <div style={styles.replyBlocksBox} data-room-live-process="">
-            {frame !== undefined && frame.blocks !== undefined && frame.blocks.length > 0 ? (
-              <TurnBlocks blocks={frame.blocks} live active={tabVisible} cwd={member.cwd} t={t} />
-            ) : (
-              <p style={styles.noticeText}>{t('liveRunning')}</p>
-            )}
-          </div>
-        ) : null}
-      </div>
-    </PanelCard>
+    </article>
   )
 })
 
@@ -1035,13 +1102,19 @@ export interface GroupRoomViewProps {
   readonly tabVisible: boolean
   readonly sourceFor: (chatId: string) => DetailSource
   readonly followTurn?: FollowTurn
-  readonly onPostMessage: (groupId: string, text: string) => Promise<{
+  readonly onPostMessage: (groupId: string, text: string, expectedRevision?: number) => Promise<{
     readonly wokenChatIds: readonly string[]
     readonly steeredChatIds?: readonly string[]
     readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
   }>
   /** Single-bot retry for a failed reply card without re-parsing `@` or duplicating the user post (D100 Round-2 P0 #1). */
   readonly onRetryReply?: (groupId: string, chatId: string, replySeq: number) => Promise<unknown>
+  /** Stop ONLY one running member chat without disturbing sibling bots (D100 Round-3). */
+  readonly onStopMember?: (chatId: string) => Promise<unknown>
+  /** Switch the group's default Main Bot (`hostChatId`) directly from the composer reply picker (D100 Round-3). */
+  readonly onUpdateGroupHost?: (groupId: string, hostChatId: string) => Promise<unknown>
+  /** Refresh workbench state when optimistic `revision` detects a concurrent membership change (D100 Round-3). */
+  readonly onRefreshGroup?: () => void
   readonly onOpenChat: (chatId: string) => void
   readonly onOpenGroupSettings: () => void
   readonly onRequestSaveMemory?: (payload: MemoryPreviewPayload) => void
@@ -1050,7 +1123,7 @@ export interface GroupRoomViewProps {
   readonly t: PanelTranslate
 }
 
-/** Single-stream Group Room view for a workbench Group (D100 calibrated). */
+/** Single-stream Group Room view for a workbench Group (D100 calibrated + Round-3). */
 export function GroupRoomView({
   group,
   source,
@@ -1061,6 +1134,9 @@ export function GroupRoomView({
   followTurn,
   onPostMessage,
   onRetryReply,
+  onStopMember,
+  onUpdateGroupHost,
+  onRefreshGroup,
   onOpenChat,
   onOpenGroupSettings,
   onRequestSaveMemory,
@@ -1201,20 +1277,114 @@ export function GroupRoomView({
     })
   }, [draft])
 
+  const [stoppingChats, setStoppingChats] = useState<ReadonlySet<string>>(() => new Set())
+  const [replyPickerOpen, setReplyPickerOpen] = useState(false)
+
+  // D100 Round-3 #1: Quick reply (`↩`) resolves CURRENT Bot name by `botId` (fallback `chatId` -> `fallbackName`) so renames never insert stale names.
+  const handleQuickReply = useCallback((botId: string | undefined, chatId: string, fallbackName: string) => {
+    const currentBot = botId === undefined ? undefined : botsById.get(botId)
+    const currentMember = members.find(m => m.chatId === chatId)
+    const resolvedName = currentBot?.name ?? currentMember?.name ?? fallbackName
+    if (resolvedName.trim() === '') return
+    const mentionPrefix = `@${resolvedName} `
+    const trimmed = draft.trimStart()
+    const nextText = trimmed.toLowerCase().startsWith(mentionPrefix.toLowerCase())
+      ? draft
+      : `${mentionPrefix}${trimmed}`
+    setDraft(nextText)
+    setCursorPos(nextText.length)
+    setMentionDismissedAt(undefined)
+    requestAnimationFrame(() => {
+      const el = textareaRef.current
+      if (el !== null) {
+        el.focus()
+        el.setSelectionRange(nextText.length, nextText.length)
+      }
+    })
+  }, [botsById, draft, members])
+
+  const handleStopMember = useCallback((chatId: string) => {
+    if (onStopMember === undefined) return
+    setStoppingChats(prev => new Set(prev).add(chatId))
+    void onStopMember(chatId)
+      .then(() => source.refresh())
+      .catch((error: unknown) => { setPostError(mapRoomPostError(error, t)) })
+      .finally(() => {
+        setStoppingChats(prev => {
+          if (!prev.has(chatId)) return prev
+          const next = new Set(prev)
+          next.delete(chatId)
+          return next
+        })
+      })
+  }, [onStopMember, source, t])
+
   const detectedMentions = useMemo(() => detectMentionedMembers(draft, members), [draft, members])
   const wakeTargets = useMemo(() => detectedMentions.filter(m => m.chat.inFlight === undefined), [detectedMentions])
   const steerTargets = useMemo(() => detectedMentions.filter(m => m.chat.inFlight !== undefined), [detectedMentions])
+
+  const replyPickerInfo = useMemo(() => {
+    if (detectedMentions.length === 1) {
+      const target = detectedMentions[0]!
+      const isSteer = target.chat.inFlight !== undefined
+      return {
+        label: t(isSteer ? 'roomReplyPickerSteer' : 'roomReplyPickerTarget', { target: target.name }),
+        title: target.name,
+      }
+    }
+    if (detectedMentions.length > 1) {
+      const allSteer = wakeTargets.length === 0 && steerTargets.length > 0
+      const multi = t('roomReplyPickerMulti', { count: detectedMentions.length })
+      return {
+        label: t(allSteer ? 'roomReplyPickerSteer' : 'roomReplyPickerTarget', { target: multi }),
+        title: detectedMentions.map(m => `@${m.name}`).join(', '),
+      }
+    }
+    if (hostMember !== undefined) {
+      return {
+        label: t('roomReplyPickerHost', { name: hostMember.name }),
+        title: hostMember.name,
+      }
+    }
+    return {
+      label: t('roomReplyPickerNoHost'),
+      title: t('roomReplyPickerNoHost'),
+    }
+  }, [detectedMentions, hostMember, steerTargets.length, t, wakeTargets.length])
+
+  const replyPickerItems = useMemo<readonly MenuEntry[]>(() => {
+    return members.map(m => ({
+      id: `host:${m.chatId}`,
+      label: m.chatId === activeGroup.hostChatId ? `${m.name} (${t('workbenchGroupHostBadge')})` : m.name,
+      current: m.chatId === activeGroup.hostChatId,
+    }))
+  }, [activeGroup.hostChatId, members, t])
+
+  const handleReplyPickerSelect = useCallback((id: string) => {
+    setReplyPickerOpen(false)
+    if (!id.startsWith('host:') || onUpdateGroupHost === undefined) return
+    const nextHost = id.slice('host:'.length)
+    if (nextHost === activeGroup.hostChatId) return
+    setPostError(undefined)
+    void onUpdateGroupHost(activeGroup.id, nextHost)
+      .then(() => {
+        void source.refresh()
+        onRefreshGroup?.()
+      })
+      .catch((error: unknown) => { setPostError(mapRoomPostError(error, t)) })
+  }, [activeGroup.hostChatId, activeGroup.id, onRefreshGroup, onUpdateGroupHost, source, t])
 
   const submitPost = useCallback(async () => {
     if (submittingRef.current) return
     const trimmed = draft.trim()
     if (trimmed === '') return
+    if (activeQuery !== undefined) setMentionDismissedAt(activeQuery.start)
     submittingRef.current = true
     setSubmitting(true)
     setPostError(undefined)
     setStatusNotice(undefined)
     try {
-      const res = await onPostMessage(activeGroup.id, trimmed)
+      const res = await onPostMessage(activeGroup.id, trimmed, activeGroup.revision)
       setDraft('')
       setCursorPos(0)
       setMentionDismissedAt(undefined)
@@ -1241,13 +1411,17 @@ export function GroupRoomView({
         if (el !== null) el.scrollTop = el.scrollHeight
       })
     } catch (error: unknown) {
-      // D100 A2: preserve draft verbatim on failure and show D31-safe error above composer.
+      // D100 A2 + Round-3: preserve draft verbatim on failure; auto-refresh on revision mismatch.
+      if (typeof error === 'object' && error !== null && Reflect.get(error, 'code') === 'acp-resume/group-revision-mismatch') {
+        void source.refresh()
+        onRefreshGroup?.()
+      }
       setPostError(mapRoomPostError(error, t))
     } finally {
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [activeGroup.id, draft, members, onPostMessage, source, t])
+  }, [activeGroup.id, activeGroup.revision, activeQuery, draft, members, onPostMessage, onRefreshGroup, source, t])
 
   // D100 Round-2 P0 #1: Single-bot retry targeting ONLY `reply.chatId` via dedicated host RPC (never re-parses `@`, never duplicates user post).
   const handleRetryReply = useCallback((reply: PanelGroupReplyPost) => {
@@ -1272,10 +1446,17 @@ export function GroupRoomView({
 
   const now = snapshot.fetchedAt ?? Date.now()
   const canSubmit = !submitting && draft.trim() !== ''
-  const shortHostName = hostMember !== undefined ? shortDisplayName(hostMember.name, 12) : undefined
-  const composerPlaceholder = shortHostName !== undefined
-    ? t('roomComposerHostPlaceholder', { name: shortHostName })
-    : t('roomComposerPlaceholder')
+  const composerPlaceholder = t('roomComposerPlaceholder')
+
+  const succeededReplyKeys = useMemo(() => {
+    const keys = new Set<string>()
+    for (const item of snapshot.entries) {
+      if (item.kind === 'reply' && item.inReplyToSeq > 0 && item.stopReason === 'completed') {
+        keys.add(`${item.inReplyToSeq}:${item.chatId}`)
+      }
+    }
+    return keys
+  }, [snapshot.entries])
 
   return (
     <section
@@ -1403,8 +1584,13 @@ export function GroupRoomView({
                   memberInFlight={runningMembers.some(m => m.chatId === entry.chatId)}
                   onToggleExpand={toggleExpanded}
                   onOpenChat={onOpenChat}
+                  onQuickReply={handleQuickReply}
                   onRequestSaveMemory={onRequestSaveMemory}
-                  onRetry={onRetryReply === undefined ? undefined : handleRetryReply}
+                  onRetry={
+                    onRetryReply === undefined || (entry.inReplyToSeq > 0 && succeededReplyKeys.has(`${entry.inReplyToSeq}:${entry.chatId}`))
+                      ? undefined
+                      : handleRetryReply
+                  }
                   sourceFor={sourceFor}
                   t={t}
                 />
@@ -1417,8 +1603,11 @@ export function GroupRoomView({
                 now={now}
                 tabVisible={tabVisible}
                 expanded={expandedKey === `live:${member.chatId}`}
+                stopping={stoppingChats.has(member.chatId)}
                 onToggleExpand={toggleExpanded}
                 onOpenChat={onOpenChat}
+                onQuickReply={handleQuickReply}
+                onStopMember={onStopMember === undefined ? undefined : handleStopMember}
                 follow={tabVisible ? followTurn : undefined}
                 t={t}
               />
@@ -1549,40 +1738,32 @@ export function GroupRoomView({
         </div>
 
         {postError === undefined ? (
-          <div style={styles.composerHintRow}>
-            <p style={styles.composerHint} data-room-wake-hint="">
-              {detectedMentions.length > 0 ? (
-                <>
-                  {wakeTargets.length > 0 ? (
-                    <>
-                      <span>{t('roomComposerWillWake', { names: '' })}</span>
-                      {wakeTargets.map((m, idx) => (
-                        <Fragment key={m.chatId}>
-                          {idx > 0 && <MetaDot style={META_DOT_INLINE_STYLE} />}
-                          <span>@{m.name}</span>
-                        </Fragment>
-                      ))}
-                    </>
-                  ) : null}
-                  {wakeTargets.length > 0 && steerTargets.length > 0 ? <MetaDot style={META_DOT_INLINE_STYLE} /> : null}
-                  {steerTargets.length > 0 ? (
-                    <>
-                      <span>{t('roomComposerWillSteer', { names: '' })}</span>
-                      {steerTargets.map((m, idx) => (
-                        <Fragment key={m.chatId}>
-                          {idx > 0 && <MetaDot style={META_DOT_INLINE_STYLE} />}
-                          <span>@{m.name}</span>
-                        </Fragment>
-                      ))}
-                    </>
-                  ) : null}
-                </>
-              ) : shortHostName !== undefined ? (
-                t('roomComposerHostHint', { name: shortHostName })
-              ) : (
-                t('roomComposerNoHostHint')
+          <div style={styles.composerToolbar}>
+            <Menu
+              open={replyPickerOpen}
+              onClose={() => { setReplyPickerOpen(false) }}
+              portal
+              minWidthFromAnchor
+              items={replyPickerItems}
+              onSelect={handleReplyPickerSelect}
+              anchor={(
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  style={styles.replyPickerTrigger}
+                  disabled={members.length === 0 || onUpdateGroupHost === undefined}
+                  title={replyPickerInfo.title}
+                  aria-label={t('roomReplyPickerAria')}
+                  aria-haspopup="menu"
+                  aria-expanded={replyPickerOpen}
+                  data-room-reply-picker=""
+                  onClick={() => { setReplyPickerOpen(v => !v) }}
+                >
+                  <span style={styles.replyPickerLabel} data-room-reply-picker-label="">{replyPickerInfo.label}</span>
+                  {onUpdateGroupHost !== undefined && members.length > 0 ? CHEVRON_DOWN_ICON : null}
+                </Button>
               )}
-            </p>
+            />
           </div>
         ) : null}
       </div>

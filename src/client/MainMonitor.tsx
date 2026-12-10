@@ -113,6 +113,8 @@ export interface MainMonitorWorkbenchActions {
   readonly start: (options?: { readonly backend?: string; readonly cwd?: string }) => Promise<StartChatResult>
   readonly send: (chatId: string, message: string) => Promise<{ readonly direct: true }>
   readonly steer: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
+  /** Stop ONLY one in-flight standalone workbench / group member chat without disturbing sibling bots (D100 Round-3). */
+  readonly stopChat?: (chatId: string) => Promise<{ readonly stopped: boolean }>
   readonly close: (chatId: string) => Promise<void>
   readonly purge: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
   readonly settings: ChatSettingsActions
@@ -128,7 +130,7 @@ export interface MainMonitorWorkbenchActions {
   readonly addGroupMember?: (groupId: string, chatId: string, roleHint?: string) => Promise<PanelGroupRecord>
   readonly removeGroupMember?: (groupId: string, chatId: string) => Promise<PanelGroupRecord>
   readonly deleteGroup?: (groupId: string) => Promise<void>
-  readonly postGroupMessage?: (groupId: string, text: string) => Promise<{ readonly wokenChatIds: readonly string[]; readonly steeredChatIds?: readonly string[]; readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[] }>
+  readonly postGroupMessage?: (groupId: string, text: string, expectedRevision?: number) => Promise<{ readonly wokenChatIds: readonly string[]; readonly steeredChatIds?: readonly string[]; readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[] }>
   /** Retry ONE failed Bot reply in a Group Room without re-parsing `@` or duplicating the user post (D100 Round-2 P0 #1). */
   readonly retryGroupReply?: (groupId: string, chatId: string, replySeq: number) => Promise<{ readonly retriedChatId: string; readonly inReplyToSeq: number }>
 }
@@ -1568,10 +1570,20 @@ function MainMonitorView({
             tabVisible={panelActive}
             sourceFor={sourceFor}
             followTurn={liveFollow}
-            onPostMessage={(groupId, text) => workbench.postGroupMessage!(groupId, text)}
+            onPostMessage={(groupId, text, expectedRevision) => workbench.postGroupMessage!(groupId, text, expectedRevision)}
             onRetryReply={workbench.retryGroupReply === undefined
               ? undefined
               : (groupId, chatId, replySeq) => workbench.retryGroupReply!(groupId, chatId, replySeq)}
+            onStopMember={workbench.stopChat === undefined
+              ? undefined
+              : chatId => workbench.stopChat!(chatId)}
+            onUpdateGroupHost={workbench.updateGroup === undefined
+              ? undefined
+              : async (groupId, hostChatId) => {
+                  await workbench.updateGroup!(groupId, { hostChatId })
+                  void workbenchState?.refresh()
+                }}
+            onRefreshGroup={() => { void workbenchState?.refresh() }}
             onOpenChat={chatId => {
               const target = chatsById.get(chatId)
               if (target?.botId !== undefined) setSelection({ kind: 'bot', botId: target.botId, chatId })

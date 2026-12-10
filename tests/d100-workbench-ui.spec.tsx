@@ -313,8 +313,8 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(errText).toContain('主 Bot「前端架构与组件规范深度评…」正忙')
     expect(errText).not.toContain(LONG_32)
     expect(errText).not.toBe(zh.roomPostError)
-    // Bottom default host hint hidden while error alert is displayed (#8)!
-    expect(container.querySelector('[data-room-wake-hint]')).toBeNull()
+    // Bottom ReplyPicker hidden while error alert is displayed (#8)!
+    expect(container.querySelector('[data-room-reply-picker]')).toBeNull()
     expect(input.value).toBe('Please review this PR')
 
     // 2. `deleted` via real RemoteError -> callPanel:
@@ -330,6 +330,22 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
       fireEvent.keyDown(input, { key: 'Enter' })
     })
     expect(container.querySelector('[data-room-post-error]')?.textContent).toBe(zh.roomPostTooLong)
+
+    // 4. Round-3 `unknown-mention` via real RemoteError -> callPanel:
+    nextRemoteError = new RemoteError('acp-resume/unknown-mention', 'unknown leading mention', { mention: 'Tpyo' })
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter' })
+    })
+    expect(container.querySelector('[data-room-post-error]')?.textContent).toContain('@Tpyo')
+    expect(input.value).toBe('Please review this PR')
+
+    // 5. Round-3 `group-revision-mismatch` via real RemoteError -> callPanel:
+    nextRemoteError = new RemoteError('acp-resume/group-revision-mismatch', 'group revision mismatch', { expected: 1, actual: 2 })
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter' })
+    })
+    expect(container.querySelector('[data-room-post-error]')?.textContent).toBe(zh.roomRevisionMismatchError)
+    expect(input.value).toBe('Please review this PR')
   })
 
   it('D (Running-state visibility): 3 bots running simultaneously render 3 independent live cards with 1-line summaries and 0 mounted TurnBlocks while collapsed', () => {
@@ -609,5 +625,163 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     })
     expect(addGroupMember).toHaveBeenCalledTimes(1)
     expect(addGroupMember).toHaveBeenCalledWith('grp-1', 'chat-b')
+  })
+
+  it('Round-3 ①②⑤ + Section II: Quick Reply resolves renamed Bot current name; Stop targets single member; ReplyPicker previews audience & switches host; Esc collapses expanded process and restores focus to trigger', async () => {
+    const chatA: PanelChat = {
+      chatId: 'chat-a',
+      remoteSessionId: 'r-a',
+      cwd: '/repo/a',
+      active: true,
+      lastActive: 5000,
+      direct: true,
+      botId: 'bot-a',
+      groupId: 'grp-1',
+    }
+    const chatB: PanelChat = {
+      chatId: 'chat-b',
+      remoteSessionId: 'r-b',
+      cwd: '/repo/b',
+      active: true,
+      lastActive: 6000,
+      direct: true,
+      botId: 'bot-b',
+      groupId: 'grp-1',
+      inFlight: { chatId: 'chat-b', message: 'working', startedAt: 5500 },
+    }
+    // Bot A was renamed from `OldReviewer` -> `NewReviewer` AFTER reply #1 was logged!
+    const bots: PanelBotProfile[] = [
+      { id: 'bot-a', name: 'NewReviewer', purpose: 'Reviews', defaultCwd: '/repo/a', createdAt: 1, updatedAt: 5000 },
+      { id: 'bot-b', name: 'Builder', purpose: 'Builds', defaultCwd: '/repo/b', createdAt: 1, updatedAt: 6000 },
+    ]
+    const group: PanelGroupRecord = {
+      id: 'grp-1',
+      name: 'Release',
+      hostChatId: 'chat-a',
+      revision: 3,
+      members: [{ chatId: 'chat-a' }, { chatId: 'chat-b' }],
+      createdAt: 1,
+      updatedAt: 6000,
+    }
+    const entries: PanelGroupRoomEntry[] = [
+      {
+        seq: 1,
+        kind: 'reply',
+        at: 2000,
+        inReplyToSeq: 10,
+        chatId: 'chat-a',
+        botId: 'bot-a',
+        authorName: 'OldReviewer',
+        cwd: '/repo/a',
+        turnSeq: 1,
+        output: 'First attempt failed.',
+        stopReason: 'error',
+        error: 'upstream-unavailable',
+        durationMs: 120,
+      },
+      {
+        seq: 2,
+        kind: 'reply',
+        at: 2500,
+        inReplyToSeq: 10,
+        chatId: 'chat-a',
+        botId: 'bot-a',
+        authorName: 'OldReviewer',
+        cwd: '/repo/a',
+        turnSeq: 2,
+        output: 'Looks good.',
+        stopReason: 'completed',
+        durationMs: 320,
+      },
+    ]
+    const roomSnap: GroupRoomSnapshot = { status: 'ready', group, entries, fetchedAt: 7000 }
+    const roomSource: GroupRoomSourceFace = { getSnapshot: () => roomSnap, subscribe: () => () => {}, refresh: async () => {} }
+    const onStopMember = vi.fn(async () => ({ stopped: true }))
+    const onUpdateGroupHost = vi.fn(async () => {})
+    const onPostMessage = vi.fn(async () => ({ wokenChatIds: ['chat-a'], skipped: [] }))
+    const onRefreshGroup = vi.fn(async () => {})
+
+    const { container } = render(
+      <GroupRoomView
+        group={group}
+        source={roomSource}
+        chats={[chatA, chatB]}
+        bots={bots}
+        tabVisible
+        sourceFor={id => makeDetailSource(id === 'chat-a' ? chatA : chatB, 2)}
+        onPostMessage={onPostMessage}
+        onStopMember={onStopMember}
+        onRetryReply={async () => ({ retriedChatId: 'chat-a', inReplyToSeq: 10 })}
+        onUpdateGroupHost={onUpdateGroupHost}
+        onRefreshGroup={onRefreshGroup}
+        onOpenChat={() => {}}
+        onOpenGroupSettings={() => {}}
+        t={t}
+      />,
+    )
+
+    // 1. Lightweight reply row is a borderless `<article>` (no PanelCard box), and clicking `↩` fills `@NewReviewer ` (CURRENT name, NOT `OldReviewer`)!
+    // Also D100 Review-3 fix: old failed reply #1 hides Retry button because reply #2 already succeeded for (post #10, chat-a)!
+    expect(container.querySelector('[data-room-retry-reply="1"]')).toBeNull()
+    const replyArticle = container.querySelector('[data-room-reply="2"]')!
+    expect(replyArticle.tagName).toBe('ARTICLE')
+    await act(async () => {
+      fireEvent.click(container.querySelector('[data-room-quick-reply="chat-a"]')!)
+      await new Promise(r => requestAnimationFrame(r))
+    })
+    const input = container.querySelector('[data-room-input]') as HTMLTextAreaElement
+    expect(input.value).toBe('@NewReviewer ')
+    expect(document.activeElement).toBe(input)
+
+    // 2. ReplyPicker dynamically reflects audience: `@NewReviewer ` -> `回复：NewReviewer`; `@Builder ` -> `插话：Builder`; empty -> `主 Bot：NewReviewer`.
+    const pickerBtn = container.querySelector('[data-room-reply-picker]')!
+    expect(pickerBtn.textContent).toContain('回复：NewReviewer')
+    fireEvent.change(input, { target: { value: '@Builder ', selectionStart: 9 } })
+    expect(pickerBtn.textContent).toContain('插话：Builder')
+    fireEvent.change(input, { target: { value: '@NewReviewer @Builder hi', selectionStart: 24 } })
+    expect(pickerBtn.textContent).toContain('回复：2 位成员')
+    fireEvent.change(input, { target: { value: '', selectionStart: 0 } })
+    expect(pickerBtn.textContent).toContain('主 Bot：NewReviewer')
+
+    // 3. Clicking ReplyPicker menu switches default host to `chat-b`!
+    fireEvent.click(pickerBtn)
+    const builderMenuItem = [...container.querySelectorAll('[role="menuitem"]')].find(el => el.textContent?.includes('Builder'))!
+    expect(builderMenuItem).toBeDefined()
+    await act(async () => {
+      fireEvent.click(builderMenuItem)
+    })
+    expect(onUpdateGroupHost).toHaveBeenCalledWith('grp-1', 'chat-b')
+
+    // 4. Submitting passes `expectedRevision: 3`!
+    fireEvent.change(input, { target: { value: 'hello host', selectionStart: 10 } })
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter' })
+    })
+    expect(onPostMessage).toHaveBeenCalledWith('grp-1', 'hello host', 3)
+
+    // 5. Clicking `■` Stop on running card B calls `onStopMember('chat-b')` ONLY!
+    await act(async () => {
+      fireEvent.click(container.querySelector('[data-room-stop-member="chat-b"]')!)
+    })
+    expect(onStopMember).toHaveBeenCalledTimes(1)
+    expect(onStopMember).toHaveBeenCalledWith('chat-b')
+
+    // 6. Expand reply #1 process -> TurnBlocks mounts -> press Escape -> collapses in-place AND returns focus to trigger (NOT BODY)!
+    const triggerBtn = replyArticle.querySelector('[data-disclosure-toggle]') as HTMLElement
+    await act(async () => {
+      fireEvent.click(triggerBtn)
+    })
+    await waitFor(() => {
+      expect(container.querySelectorAll('[data-turn-blocks]').length).toBe(1)
+    })
+    const expanded = container.querySelector('[data-room-expanded-process]') as HTMLElement
+    expect(expanded).not.toBeNull()
+    await act(async () => {
+      fireEvent.keyDown(expanded, { key: 'Escape' })
+      await new Promise(r => requestAnimationFrame(r))
+    })
+    expect(container.querySelectorAll('[data-turn-blocks]').length).toBe(0)
+    expect(document.activeElement).not.toBe(document.body)
+    expect(replyArticle.contains(document.activeElement)).toBe(true)
   })
 })

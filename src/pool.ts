@@ -151,6 +151,28 @@ export class GroupHostUnavailableError extends Error {
   }
 }
 
+/** Thrown when a Group Room post starts with an unrecognized `@mention` typo (D100 Round-3). */
+export class GroupUnknownMentionError extends Error {
+  readonly mention: string
+  constructor(mention: string) {
+    super(`acp-resume: unknown group member mention "@${mention}"`)
+    this.name = 'GroupUnknownMentionError'
+    this.mention = mention
+  }
+}
+
+/** Thrown when a Group Room post's expected `revision` is stale after membership or Main Bot changed (D100 Round-3). */
+export class GroupRevisionMismatchError extends Error {
+  readonly expectedRevision: number
+  readonly currentRevision: number
+  constructor(expectedRevision: number, currentRevision: number) {
+    super(`acp-resume: group revision mismatch (expected ${expectedRevision}, current ${currentRevision})`)
+    this.name = 'GroupRevisionMismatchError'
+    this.expectedRevision = expectedRevision
+    this.currentRevision = currentRevision
+  }
+}
+
 /** Result of posting a human message into a D100 Group Room. */
 export interface GroupPostResult {
   readonly post: GroupUserPost
@@ -697,12 +719,15 @@ function sanitizeGroupRecord(raw: unknown): { readonly record?: GroupRecord; rea
   }
   const defaultCwd = typeof rec['defaultCwd'] === 'string' && rec['defaultCwd'].trim() !== '' ? rec['defaultCwd'] : undefined
   const hostChatId = typeof rec['hostChatId'] === 'string' && rec['hostChatId'].trim() !== '' ? rec['hostChatId'] : undefined
+  const rawRev = rec['revision']
+  const revision = typeof rawRev === 'number' && Number.isSafeInteger(rawRev) && rawRev >= 0 ? rawRev : undefined
   return {
     record: {
       id,
       name,
       ...(defaultCwd === undefined ? {} : { defaultCwd }),
       ...(hostChatId === undefined ? {} : { hostChatId }),
+      ...(revision === undefined ? {} : { revision }),
       members,
       createdAt,
       updatedAt,
@@ -900,7 +925,12 @@ class ChatRegistry implements RosterStore {
     const next = current.map(group => {
       if (!group.members.some(m => m.chatId === chatId)) return group
       affected.push(group.id)
-      return { ...group, members: group.members.filter(m => m.chatId !== chatId), updatedAt: Date.now() }
+      return {
+        ...group,
+        members: group.members.filter(m => m.chatId !== chatId),
+        revision: (group.revision ?? 0) + 1,
+        updatedAt: Date.now(),
+      }
     })
     if (affected.length === 0) return []
     this.write({ ...this.file, groups: next })
@@ -1987,6 +2017,7 @@ export class AcpSessionPool {
       name,
       ...(defaultCwd === undefined ? {} : { defaultCwd }),
       ...(hostChatId === undefined ? {} : { hostChatId }),
+      revision: 1,
       members,
       createdAt: now,
       updatedAt: now,
@@ -2020,11 +2051,14 @@ export class AcpSessionPool {
       }
       hostChatId = trimmed
     }
+    const hostChanged = hostChatId !== existing.hostChatId
+    const nextRevision = hostChanged ? (existing.revision ?? 0) + 1 : existing.revision
     const updated: GroupRecord = {
       ...existing,
       name,
       ...(defaultCwd === undefined ? {} : { defaultCwd }),
       ...(hostChatId === undefined ? {} : { hostChatId }),
+      ...(nextRevision === undefined ? {} : { revision: nextRevision }),
       updatedAt: Date.now(),
     }
     if (defaultCwd === undefined) delete (updated as { defaultCwd?: string }).defaultCwd
@@ -2048,7 +2082,12 @@ export class AcpSessionPool {
     const nextMembers: GroupMember[] = alreadyMember
       ? group.members.map(m => m.chatId === chatId ? (normalizedHint === undefined ? { chatId } : { chatId, roleHint: normalizedHint }) : m)
       : [...group.members, normalizedHint === undefined ? { chatId } : { chatId, roleHint: normalizedHint }]
-    const updated: GroupRecord = { ...group, members: nextMembers, updatedAt: Date.now() }
+    const updated: GroupRecord = {
+      ...group,
+      members: nextMembers,
+      revision: (group.revision ?? 0) + 1,
+      updatedAt: Date.now(),
+    }
     this.registry.upsertGroup(updated)
     // Refresh all members (new + existing) so every peer's MCP instructions/description or Codex developer context reflects the new member list.
     this.refreshGroupMembersContext(nextMembers.map(m => m.chatId))
@@ -2065,6 +2104,7 @@ export class AcpSessionPool {
     const updated: GroupRecord = {
       ...group,
       members: remaining,
+      revision: (group.revision ?? 0) + 1,
       updatedAt: Date.now(),
     }
     this.registry.upsertGroup(updated)
@@ -2154,11 +2194,14 @@ export class AcpSessionPool {
   postToGroupRoom(
     groupId: string,
     rawText: string,
-    options: { readonly signal?: AbortSignal; readonly backendStatus?: BackendStatusSnapshot } = {},
+    options: { readonly signal?: AbortSignal; readonly backendStatus?: BackendStatusSnapshot; readonly expectedRevision?: number } = {},
   ): GroupPostResult {
     this.assertLive()
     const group = this.registry.getGroup(groupId)
     if (group === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
+    if (options.expectedRevision !== undefined && (group.revision ?? 0) !== options.expectedRevision) {
+      throw new GroupRevisionMismatchError(options.expectedRevision, group.revision ?? 0)
+    }
     const text = rawText.trim()
     if (text === '') throw new Error('acp-resume: message must not be empty')
     if (Array.from(text).length > GROUP_POST_MAX_CHARS) {
@@ -2167,6 +2210,9 @@ export class AcpSessionPool {
 
     const peers = this.buildGroupPeers(group)
     const parsed = parseRoomMentions(text, peers.map(p => ({ chatId: p.chatId, name: p.name, ...(p.botId === undefined ? {} : { botId: p.botId }) })))
+    if (parsed.unknownLeadingMention !== undefined) {
+      throw new GroupUnknownMentionError(parsed.unknownLeadingMention)
+    }
 
     let targetChatIds: readonly string[]
     let targetNames: readonly string[]
@@ -2361,6 +2407,12 @@ export class AcpSessionPool {
     )
     if (origPost === undefined || origPost.text.trim() === '') {
       throw new Error(`acp-resume: original post #${failedReply.inReplyToSeq} is no longer available for retry`)
+    }
+    const alreadySucceeded = existingPosts.some(
+      item => item.kind === 'reply' && item.chatId === chatId && item.inReplyToSeq === origPost.seq && item.stopReason === 'completed',
+    )
+    if (alreadySucceeded) {
+      throw new Error(`acp-resume: post #${origPost.seq} already has a completed reply from ${chatId}`)
     }
 
     this.assertSendable(chatId)

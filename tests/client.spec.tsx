@@ -579,7 +579,7 @@ describe('ChatsPanel', () => {
     expect(screen.getByText('正在读取…')).toBeTruthy()
     unmount()
     render(<ChatsPanel {...props({ status: 'error', chats: [], error: 'gateway/internal: boom', fetchedAt: NOW })} />)
-    expect(screen.getByRole('alert').textContent).toBe('读取失败:gateway/internal: boom')
+    expect(screen.getByRole('alert').textContent).toBe('读取失败：gateway/internal: boom')
   })
 
   it('renders one card per chat: full-width name (label, else title, else short id), clean preview, and release/delete inside the ⋯ menu', () => {
@@ -2197,7 +2197,7 @@ describe('ChatDetail (D18, D30 density)', () => {
 
   it('shows a load error above the kept data', () => {
     render(<ChatDetail {...detailProps(fakeSource(detailSnapshot({ status: 'error', error: 'HTTP 502', entries: [turn(1)] }))).injected} />)
-    expect(screen.getByRole('alert').textContent).toBe('读取失败:HTTP 502')
+    expect(screen.getByRole('alert').textContent).toBe('读取失败：HTTP 502')
     expect(screen.getByText('问题1')).toBeTruthy()
   })
 

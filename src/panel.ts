@@ -27,7 +27,7 @@ import type { FailureKind } from './failure-class.js'
 import type { LiveFrame } from './live-buffer.js'
 import type { ChatOptions } from './chat-options.js'
 import type { PermissionRequestResolver } from './permission-request.js'
-import { GroupHostUnavailableError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHostUnavailableReason, type PooledChatInfo, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
+import { GroupHostUnavailableError, GroupRevisionMismatchError, GroupUnknownMentionError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHostUnavailableReason, type PooledChatInfo, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
 import type { BotMemoryExcerptMeta, BotProfile, GroupRecord, GroupRoomEntry, GroupUserPost } from './bot-group-store.js'
 import type { PanelFeatures } from './panel-features.js'
 import { readSessionPresetFallback, restoreSessionDispatcherPreset, type SessionPresetFallback } from './preset-fallback.js'
@@ -72,6 +72,10 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'acp-resume/host-unavailable': { readonly reason: GroupHostUnavailableReason; readonly hostName?: string }
     /** Group post rejected because it exceeds GROUP_POST_MAX_CHARS (D100). */
     'acp-resume/post-too-long': Record<string, never>
+    /** Group post rejected because it began with an unrecognized `@mention` typo (D100 Round-3). */
+    'acp-resume/unknown-mention': { readonly mention: string }
+    /** Group post rejected because membership or Main Bot changed since the client loaded the group (D100 Round-3). */
+    'acp-resume/group-revision-mismatch': { readonly expectedRevision: number; readonly currentRevision: number }
   }
 }
 
@@ -1156,7 +1160,7 @@ export class AcpResumePanelService extends TypertRemoteService {
    * - Zero explicit `@` mentions -> route to the group's Main Bot (`hostChatId`); refuses with D31 `host-unavailable` when offline/busy/deleted/removed.
    */
   @Remote
-  workbenchPostGroupMessage(groupId: string, text: string): PanelGroupPostResult {
+  workbenchPostGroupMessage(groupId: string, text: string, expectedRevision?: number): PanelGroupPostResult {
     this.requireOwnerPrincipal()
     if (typeof groupId !== 'string' || groupId.trim() === '') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
@@ -1164,9 +1168,13 @@ export class AcpResumePanelService extends TypertRemoteService {
     if (typeof text !== 'string' || text.trim() === '') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: message must be a non-empty string', {})
     }
+    if (expectedRevision !== undefined && (typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0)) {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: expectedRevision must be a non-negative integer', {})
+    }
     try {
       const result = this.pool.postToGroupRoom(groupId, text, {
         ...(this.backendStatus === undefined ? {} : { backendStatus: this.backendStatus.snapshot() }),
+        ...(expectedRevision === undefined ? {} : { expectedRevision }),
       })
       return {
         post: result.post,
@@ -1181,11 +1189,29 @@ export class AcpResumePanelService extends TypertRemoteService {
           ...(error.hostName === undefined ? {} : { hostName: error.hostName }),
         })
       }
+      if (error instanceof GroupUnknownMentionError) {
+        throw new RemoteError('acp-resume/unknown-mention', 'unknown group member mention', {
+          mention: error.mention,
+        })
+      }
+      if (error instanceof GroupRevisionMismatchError) {
+        throw new RemoteError('acp-resume/group-revision-mismatch', 'group membership or main bot changed before send', {
+          expectedRevision: error.expectedRevision,
+          currentRevision: error.currentRevision,
+        })
+      }
       if (error instanceof Error && error.message.includes('exceeds maximum length')) {
         throw new RemoteError('acp-resume/post-too-long', 'group post exceeds maximum length', {})
       }
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not post message to group room', {})
     }
+  }
+
+  /** Stop ONLY one in-flight standalone workbench / group member chat without disturbing sibling bots (D100 Round-3). */
+  @Remote
+  async workbenchStopChat(chatId: string): Promise<{ readonly stopped: boolean }> {
+    const id = this.workbenchChat(chatId)
+    return await this.pool.stopTurn(id)
   }
 
   /** Retry ONE failed Bot reply in a Group Room without re-parsing `@` or adding a duplicate user post (D100 Round-2 P0 #1). */

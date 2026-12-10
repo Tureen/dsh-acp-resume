@@ -2203,9 +2203,18 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
    - **结构化错误端到端透传（#2）**：`PanelRemoteError` 与 `callPanel` 保留 `result.error.details`，确保主 Bot 不可用 8 种分原因与 `acp-resume/post-too-long`（超 32,000 字符拒发）在真实客户端全部正确展示；单测改为从真实 `RemoteError` 经 `callPanel` 全链验证。
    - **在途成员令牌保活（#3）**：`scheduleMcpRefresh(chatId, { revokeNow })` 区分「被移出/解散成员（`revokeNow: true`，立即吊销返 `401`）」与「留组剩余成员（`revokeNow: false`，在途期间保持令牌有效持续返回 `200`，仅标脏待本轮结算后再释放换新）」，严格兑现「不强断在途轮、用旧名单跑完」契约。
    - **隐私确认、长期记忆反馈与交互打磨（#4–#10）**：Bot 详情 `⋯ → 加入组` 补齐 `Modal(tone="warning")` 隐私确认；修正界面权限表述（0600 仅当前用户可读 DB vs 同机可读转录文件，Codex 提示不再提及 agy，README/CHANGELOG 补写用户手写长期记忆也会写入 agy 0644 转录）；Memory 预览补「Bot 生成、未经验证」警示、去原始 `chatId` 并接回保存/8 KB 裁剪提示；插话帖落盘 `steered: true` 并显「插话」Tag；32 字主 Bot 名截断 ≤12 字、用户帖 Tag 仅显「主 Bot」（`title` 悬停全称）、报错时隐藏下方提示；修复下拉菜单拉起 Modal 按 Esc 焦点归位触发钮（不跌回 `BODY`）；Bot 重名校验加 Unicode NFKC 归一（拦截全角 `ｋｉｒｏ-rev`）；修「删除 Bot」单行不折行、未展开后端选择显示解析名 `kiro-cli`、中英文分隔符与冒号统一。
+8. **Round-3 借 Orca 查缺补漏 + 复审收口（`ORCA-COMPARE.md` / `D100-REVIEW-3.md`，2026-12-10）**：
+   - **借鉴落地 4 项（保留 DSH 原生皮肤，不抄 Orca 外观）**：
+     1. **单 Bot 停止与按现名快捷回复**：新增 owner-only RPC `workbenchStopChat(chatId)`（复用 `pool.stopTurn` + `workbenchChat` 无主隔离校验），只停止指定成员、不波及同组并行队友；运行行头部增「停止」图标钮，所有回复行头部增「回复」图标钮（按 `botId` 解析 Bot 当前现名，防改名串台，自动填入 `@现名 ` 并聚焦输入框）。
+     2. **输入框左下角「回复：对象 ▾」单控件**：单个 `maxWidth: 240` 截断按钮（全称仅入 `title`）同时承担实时受众预览（`@` 命中单人/插话/多人或默认主 Bot）与一键切换 `hostChatId`，取代原底部长提示行。
+     3. **`@` 解析双加固（抽出零 Node 依赖共享模块 `src/room-mentions.ts`）**：等长空格 1:1 原位遮蔽围栏代码、行内代码、引号（含中文引号且不误吞英文撇号缩写如 `don't`）、Markdown 引用块 `>` 与 `@/路径` / `@scope/pkg`；句首未知 `@word` 经 `GroupUnknownMentionError`（`acp-resume/unknown-mention`）拒发并保留草稿（防拼错静默路由主 Bot），正文中间的 `@types/react` 等保留为纯文本不拒。
+     4. **发帖乐观版本锁 `GroupRecord.revision`（D6 纯加法可选字段）**：增删成员、purge 移除成员或切换主 Bot 时递增 `revision`；`postToGroupRoom` / `workbenchPostGroupMessage` 接收可选 `expectedRevision`，不符返回 `acp-resume/group-revision-mismatch` 拒发、自动刷新组状态并保留草稿。
+   - **轻量回复行与键盘回焦**：去掉回复卡重外框，改为轻量编辑流 `<article>` 行（1 行状态头 + 极小停/回图标 + 折叠过程 + 纯净正文），保持原位单展开（`≤1`），展开态按 `Esc` 原位收起并将焦点还给触发行；补齐 `locales.ts` 最后一处 ASCII 冒号（`loadFailed`）。
+   - **顺手修 `D100-REVIEW-3.md` 低危项**：原帖对同一成员已有 `stopReason === 'completed'` 成功回复时，`pool.retryGroupReply` 拒绝再次重试旧报错卡，前端同步隐藏旧报错卡的「重新发送」按钮。
+   - **明确不借项与下一步**：不借任务项 handoff（撞人驱动红线）、不借 worktree worker（不耦合用户 git）、不借夜间 LLM 自动整理记忆（本实现硬分区更安全）、不做三层侧栏树与第三栏、不做跨机/外部连接器；**群内审批停靠条（`BotGroupApprovalDock`）因触碰权限决策器，留作 `1.9.x` 独立安全审计版本**。继续守住三项既有优势：协议原生两层上下文 + 随机 nonce 围栏（绝不退回正文拼接）、Loopback Bridge 实时成员鉴权、长期记忆硬分区 + 原文预览。
 
-**验证、真机探针与八组变异对照**：
+**验证、真机探针与变异对照**：
 - **真机 E2E 协议探针（`/tmp/d100-ctx-probe/probe-real-d100-e2e.mjs`，直连编译后 `lib/main-context-bridge.js` + `lib/connection.js`）**：`kiro-cli 3.10.1` 与 `agy 1.5.20` 均测得 `embeddedContext=true, mcpFallback=false, initSeen=true`，两后端均真实读出 `PEER: YES`（信任指令层成员）与 `DELTA: YES`（`resource` 块房间增量）。
-- **八组变异对照全验**：①a 去掉 `initialize.instructions` → kiro 不知成员必红；①b 去掉 `list_group_peers.description` → agy 不知成员必红；② 正文拼接背景 → 必红；③ 主 Bot 正忙仍发送 → 必红；④ `@` 在途 Bot 走新开轮而非 steer → 必红；⑤ 注册表含坏组记录 → 面板照常打开必绿；⑥ 「记入长期记忆」跳过预览/来源 → 必红；⑦ 去掉入组前私聊告知 → 必红。
-- **真实 Chromium 前后截图与八维尺子复测（`ego-browser` + 真实 rc.5 `ui-primitives` + `ui-theme`）**：1280px 浅/深色、900px 窄宽、32 字超长名 + 深路径 + Diff 零横滚；展开过程重复正文 `2 → 1`、宽度占比 `0.22 → 0.97`；左列/房间状态点一致；Bot 详情去 `chat-bot-fe`、`subbarHeight: 31`；`@nonexistent_bot` 按 Enter 不提交；`MemoryPreviewModal` 原样显示 `<system>` + 来源；3 Bot 并行运行态 3 张活摘要卡 + 3 项成员耗时 + 0 折叠态 `TurnBlocks` + 失败卡 D50 标签与就地重试 + 主 Bot 正忙报错保留草稿。
+- **变异对照全验**：首轮 8 组 + 二轮 5 组 + 三轮 4 组（单停波及队友 → 必红；句首未知 `@` 放行 → 必红；`revision` 跳过校验 → 必红；原帖已成功仍可重试旧报错卡 → 必红）全部确认未变异绿、变异必红并逐字还原。
+- **真实 Chromium 截图与八维尺子复测（`ego-browser` + 真实 rc.5 `ui-primitives` + `ICON_SYMBOLS` + `ui-theme`）**：1280px 浅/深色、900px 窄宽、32 字超长名 + 深路径 + Diff 零横滚；轻量回复行 + `■` 停 / `↩` 回图标 + `回复：▾` 240px 截断单控件 + 句首 `@Tpyo` 真 `callPanel` 拒发（自动收起 `@` 浮层、保留草稿）+ 展开过程按 `Esc` 归焦触发行（不跌回 `BODY`）全部通过。
 

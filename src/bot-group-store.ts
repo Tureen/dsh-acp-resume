@@ -17,6 +17,12 @@
 import { randomBytes } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+export {
+  maskNonMentionRegions,
+  parseRoomMentions,
+  type MentionCandidate,
+  type ParsedMentions,
+} from './room-mentions.js'
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
 import { MainContextArgError, truncateUtf8Safe } from './main-context-reader.js'
 
@@ -115,6 +121,8 @@ export interface GroupRecord {
   readonly defaultCwd?: string
   /** Designated Main Bot member chatId for default routing of unmentioned posts (D100 calibration). */
   readonly hostChatId?: string
+  /** Monotonic optimistic-lock revision bumped on membership or host changes (D100 Round-3, D6 optional). */
+  readonly revision?: number
   readonly members: readonly GroupMember[]
   readonly createdAt: number
   readonly updatedAt: number
@@ -164,19 +172,6 @@ export type GroupRoomEntry = GroupUserPost | GroupReplyPost
 export type NewGroupRoomEntry =
   | Omit<GroupUserPost, 'seq'>
   | Omit<GroupReplyPost, 'seq'>
-
-/** Candidate descriptor passed to {@link parseRoomMentions}. */
-export interface MentionCandidate {
-  readonly chatId: string
-  readonly name: string
-  readonly botId?: string
-}
-
-/** Result of parsing explicit `@` mentions from a user room post. */
-export interface ParsedMentions {
-  readonly chatIds: readonly string[]
-  readonly names: readonly string[]
-}
 
 /** Read-only summary of a group peer returned by `list_group_peers`. */
 export interface GroupPeerSnapshot {
@@ -312,124 +307,6 @@ export function renderNonceFencedJson(
   const escaped = escapeNonceInValue(payload, tag, `${tagPrefix}-escaped`)
   const json = JSON.stringify(escaped)
   return `<${tag} source="${source}" kind="${kind}">\n${json}\n</${tag}>`
-}
-
-/**
- * Check whether the character immediately before `@` is a valid mention boundary
- * (start of text, whitespace, or common punctuation — avoids matching emails like `a@b`).
- */
-function isMentionLeadingBoundary(ch: string | undefined): boolean {
-  if (ch === undefined) return true
-  return /[\s,，;；:：(（\[【{「『"'\n\r\t]/.test(ch)
-}
-
-/**
- * Check whether the character immediately after a matched candidate name is a valid boundary.
- */
-function isMentionTrailingBoundary(ch: string | undefined): boolean {
-  if (ch === undefined) return true
-  return /[\s,，.。!！?？;；:：)）\]】}」』"'\n\r\t]/.test(ch)
-}
-
-/**
- * Parse explicit `@name` mentions from a user room post.
- *
- * Security & semantics:
- * - Strictly declarative token lookup against current group members only.
- * - Matches longest candidate names first (case-insensitive) at clean token boundaries.
- * - Ignores `@` inside Markdown fenced code blocks (``` / ~~~) and inline code spans (`...`).
- * - Compares slices directly on the original string to avoid Unicode case-folding offset drift (e.g., `İ`).
- * - Never executes, evaluates, or strips commands; content remains inert text.
- */
-export function parseRoomMentions(text: string, candidates: readonly MentionCandidate[]): ParsedMentions {
-  if (text === '' || candidates.length === 0) return { chatIds: [], names: [] }
-  // Sort longest display name first so `@reviewer-b` beats `@reviewer`.
-  const sorted = [...candidates]
-    .filter(c => c.name.trim() !== '')
-    .sort((a, b) => b.name.length - a.name.length)
-  if (sorted.length === 0) return { chatIds: [], names: [] }
-
-  const candidateLower = sorted.map(c => ({ candidate: c, lower: c.name.toLowerCase(), len: c.name.length }))
-  const matchedIds: string[] = []
-  const matchedNames: string[] = []
-  const seen = new Set<string>()
-
-  // Scan line by line to ignore fenced code blocks (` ``` ` / `~~~`), and track inline backticks per line.
-  const lines = text.split('\n')
-  let activeFenceChar: '`' | '~' | undefined
-  let activeFenceLen = 0
-
-  for (const line of lines) {
-    const fenceMatch = /^[ ]{0,3}(`{3,}|~{3,})/.exec(line)
-    if (fenceMatch !== null) {
-      const marker = fenceMatch[1]!
-      const ch = marker[0] as '`' | '~'
-      if (activeFenceChar === undefined) {
-        activeFenceChar = ch
-        activeFenceLen = marker.length
-        continue
-      }
-      if (activeFenceChar === ch && marker.length >= activeFenceLen && line.slice(fenceMatch[0].length).trim() === '') {
-        activeFenceChar = undefined
-        activeFenceLen = 0
-        continue
-      }
-    }
-    if (activeFenceChar !== undefined) continue
-
-    let i = 0
-    let inInlineCode = false
-    let inlineTicks = 0
-    while (i < line.length) {
-      if (line[i] === '`') {
-        let count = 0
-        while (i + count < line.length && line[i + count] === '`') count += 1
-        if (!inInlineCode) {
-          inInlineCode = true
-          inlineTicks = count
-        } else if (count === inlineTicks) {
-          inInlineCode = false
-          inlineTicks = 0
-        }
-        i += count
-        continue
-      }
-      if (inInlineCode || line[i] !== '@') {
-        i += 1
-        continue
-      }
-      const prev = i > 0 ? line[i - 1] : undefined
-      if (!isMentionLeadingBoundary(prev)) {
-        i += 1
-        continue
-      }
-      const afterAt = i + 1
-      let matched: MentionCandidate | undefined
-      let matchedLen = 0
-      for (const item of candidateLower) {
-        if (afterAt + item.len > line.length) continue
-        if (line.slice(afterAt, afterAt + item.len).toLowerCase() === item.lower) {
-          const nextChar = line[afterAt + item.len]
-          if (isMentionTrailingBoundary(nextChar)) {
-            matched = item.candidate
-            matchedLen = item.len
-            break
-          }
-        }
-      }
-      if (matched !== undefined) {
-        if (!seen.has(matched.chatId)) {
-          seen.add(matched.chatId)
-          matchedIds.push(matched.chatId)
-          matchedNames.push(matched.name)
-        }
-        i = afterAt + matchedLen
-      } else {
-        i = afterAt
-      }
-    }
-  }
-  return { chatIds: matchedIds, names: matchedNames }
 }
 
 /** Split `MEMORY.md` into user-authored notes (top) and saved bot reply excerpts (bottom). */

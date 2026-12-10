@@ -277,6 +277,47 @@ describe('D100 bot-group-store, B1 registry validation, B2 Memory partitioning &
     expect(parseRoomMentions('alice@reviewer.dev', candidates).chatIds).toEqual([])
   })
 
+  it('Round-3 @ parsing: masks quotes, > blockquotes, and @paths at 1:1 offset; flags leading unknown @word but allows mid-body @types/react', () => {
+    const candidates = [
+      { chatId: 'c1', name: 'reviewer' },
+      { chatId: 'c2', name: 'frontend' },
+    ]
+    // Quoted, blockquoted, and @path mentions MUST NOT wake bots.
+    expect(parseRoomMentions('He wrote "@reviewer" and \'@frontend\' and 「@reviewer」', candidates)).toEqual({
+      chatIds: [],
+      names: [],
+    })
+    expect(parseRoomMentions('> @reviewer quoted line\nplain follow-up', candidates)).toEqual({
+      chatIds: [],
+      names: [],
+    })
+    expect(parseRoomMentions('Check @/path/to/reviewer and @./frontend and @../reviewer and @~/frontend', candidates)).toEqual({
+      chatIds: [],
+      names: [],
+    })
+    // Apostrophe contraction must NOT swallow a following real mention!
+    expect(parseRoomMentions("don't forget @reviewer please", candidates)).toEqual({
+      chatIds: ['c1'],
+      names: ['reviewer'],
+    })
+    // Leading unknown @word -> rejected via unknownLeadingMention.
+    expect(parseRoomMentions('@Tpyo please review this', candidates)).toEqual({
+      chatIds: [],
+      names: [],
+      unknownLeadingMention: 'Tpyo',
+    })
+    // Leading @/path is NOT a typo mention.
+    expect(parseRoomMentions('@/Users/a/file.ts check this', candidates)).toEqual({
+      chatIds: [],
+      names: [],
+    })
+    // Mid-body @types/react and mid-body @unknown stay inert plain text!
+    expect(parseRoomMentions('Please install @types/react and check @unknown later', candidates)).toEqual({
+      chatIds: [],
+      names: [],
+    })
+  })
+
   it('A4 protocol-native builders: buildGroupTrustedSummary holds trusted metadata only; buildGroupRoomDeltaResource fences untrusted delta as ContentBlock::Resource', () => {
     const nonce = 'deadbeef01234567deadbeef01234567'
     const summary = buildGroupTrustedSummary({

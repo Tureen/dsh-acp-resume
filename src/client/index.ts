@@ -367,6 +367,13 @@ export function apply(ctx: Context): void {
           void details.get(chatId)?.refresh()
           return res
         },
+        stopChat: async (chatId) => {
+          const res = await callPanel(scope.connection.rpc, 'workbenchStopChat', { chatId }) as { readonly stopped: boolean }
+          void source.refresh()
+          void details.get(chatId)?.refresh()
+          for (const room of groupRooms.values()) void room.refresh()
+          return res
+        },
         close: chatId => source.workbenchClose(chatId),
         purge: async (chatId, remote) => {
           const res = await source.workbenchPurge(chatId, remote)
@@ -441,8 +448,12 @@ export function apply(ctx: Context): void {
           void source.refresh()
           void workbenchState.refresh()
         },
-        postGroupMessage: async (groupId, text) => {
-          const res = await callPanel(scope.connection.rpc, 'workbenchPostGroupMessage', { groupId, text }) as {
+        postGroupMessage: async (groupId, text, expectedRevision) => {
+          const res = await callPanel(scope.connection.rpc, 'workbenchPostGroupMessage', {
+            groupId,
+            text,
+            ...(expectedRevision === undefined ? {} : { expectedRevision }),
+          }) as {
             readonly wokenChatIds: readonly string[]
             readonly steeredChatIds?: readonly string[]
             readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]

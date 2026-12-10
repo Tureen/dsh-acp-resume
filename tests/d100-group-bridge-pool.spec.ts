@@ -16,7 +16,13 @@ import {
   GROUP_CONTEXT_MCP_SERVER_NAME,
   MainContextBridge,
 } from '../src/main-context-bridge.js'
-import { AcpSessionPool, GroupHostUnavailableError, type BackendSpec } from '../src/pool.js'
+import {
+  AcpSessionPool,
+  GroupHostUnavailableError,
+  GroupRevisionMismatchError,
+  GroupUnknownMentionError,
+  type BackendSpec,
+} from '../src/pool.js'
 import { AcpResumePanelService } from '../src/panel.js'
 import { Context } from '@deepseek-ai/cordis'
 import { nodeSpawn } from './helpers/node-spawn.js'
@@ -576,6 +582,10 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
     expect(repliesA[1]!.stopReason).toBe('completed')
     expect(repliesA[1]!.output).toContain('Bot A recovered')
     expect(repliesA[1]!.inReplyToSeq).toBe(initial.post.seq)
+
+    // 4. D100 Review-3 fix: once Bot A already has a completed reply for the original post, retrying the old failed reply MUST be rejected!
+    expect(() => pool.retryGroupReply(group.id, chatA.chatId, failedReplyA!.seq)).toThrow(/already has a completed reply/)
+    expect(pool.turnEntries(chatA.chatId).filter(e => e.kind === 'turn')).toHaveLength(2)
   })
 
   it('Round-2 #3 (In-flight token preservation): removing member C revokes C immediately (401) while in-flight member A keeps HTTP 200 until its turn settles, then rotates', async () => {
@@ -646,5 +656,161 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
     expect(() => pool.updateBot(bot2.id, { name: 'ｋｉｒｏ-rev' })).toThrow(/already exists/)
     // Self-update with same name remains allowed.
     expect(pool.updateBot(bot1.id, { purpose: 'updated' }).name).toBe('kiro-rev')
+  })
+
+  it('Round-3 ① (Single-bot stop): stopping A via workbenchStopChat while @A @B run in parallel stops ONLY A and lets B complete normally', async () => {
+    const dir = makeTempDir('d100-stop-one-')
+    const holdA = join(dir, 'hold-a.flag')
+    const holdB = join(dir, 'hold-b.flag')
+    const backendA: BackendSpec = {
+      name: 'stop-a',
+      description: 'Slow A',
+      protocol: 'acp',
+      specBase: {
+        command: process.execPath,
+        args: [MOCK_SERVER],
+        permission: 'reject',
+        env: { MOCK_PROMPT_HOLD: holdA, MOCK_TEXT: 'Bot A done', MOCK_SESSION_STORE: join(dir, 'store-a.json') },
+        disposeEofGraceMs: 200,
+        disposeGraceMs: 500,
+        spawn: nodeSpawn,
+      },
+    }
+    const backendB: BackendSpec = {
+      name: 'stop-b',
+      description: 'Slow B',
+      protocol: 'acp',
+      specBase: {
+        command: process.execPath,
+        args: [MOCK_SERVER],
+        permission: 'reject',
+        env: { MOCK_PROMPT_HOLD: holdB, MOCK_TEXT: 'Bot B done', MOCK_SESSION_STORE: join(dir, 'store-b.json') },
+        disposeEofGraceMs: 200,
+        disposeGraceMs: 500,
+        spawn: nodeSpawn,
+      },
+    }
+    const { pool } = makePool(dir, new Map([['stop-a', backendA], ['stop-b', backendB]]))
+    const ctx = new Context()
+    let principalKind: 'owner' | 'share-viewer' = 'owner'
+    Object.defineProperty(ctx, 'invocation', {
+      get: () => ({ peer: { principal: { kind: principalKind } } }),
+      configurable: true,
+    })
+    const panel = new AcpResumePanelService(ctx, pool)
+
+    const botA = pool.createBot({ name: 'BotA', backend: 'stop-a', defaultCwd: dir })
+    const botB = pool.createBot({ name: 'BotB', backend: 'stop-b', defaultCwd: dir })
+    const chatA = await pool.startBotChat(botA.id)
+    const chatB = await pool.startBotChat(botB.id)
+    const ownedChat = await pool.start(dir, undefined, { ownerSessionId: 'session-owner-1', direct: true })
+    const group = pool.createGroup({
+      name: 'ParallelStop',
+      hostChatId: chatA.chatId,
+      members: [{ chatId: chatA.chatId }, { chatId: chatB.chatId }],
+    })
+    await new Promise(r => setTimeout(r, 80))
+
+    // Non-owner and owned sessions MUST be rejected fail-closed.
+    principalKind = 'share-viewer'
+    await expect(panel.workbenchStopChat(chatA.chatId)).rejects.toThrow(/owner peer/)
+    principalKind = 'owner'
+    await expect(panel.workbenchStopChat(ownedChat.chatId)).rejects.toThrow()
+
+    writeFileSync(holdA, 'hold')
+    writeFileSync(holdB, 'hold')
+    const res = pool.postToGroupRoom(group.id, '@BotA @BotB run in parallel')
+    await waitUntil(() =>
+      pool.chatInfo(chatA.chatId)?.inFlight !== undefined
+      && pool.chatInfo(chatB.chatId)?.inFlight !== undefined,
+    )
+
+    // Stop ONLY A while B stays held!
+    const stopRes = await panel.workbenchStopChat(chatA.chatId)
+    expect(stopRes.stopped).toBe(true)
+    await waitUntil(() => pool.chatInfo(chatA.chatId)?.inFlight === undefined)
+    // B MUST STILL be running undisturbed!
+    expect(pool.chatInfo(chatB.chatId)?.inFlight).toBeDefined()
+
+    // Release B -> B finishes cleanly!
+    unlinkSync(holdB)
+    await Promise.all(res.wakes)
+    if (existsSync(holdA)) unlinkSync(holdA)
+
+    const replies = pool.readGroupPosts(group.id).filter(e => e.kind === 'reply')
+    const replyB = replies.find(r => r.chatId === chatB.chatId)
+    expect(replyB).toBeDefined()
+    expect(replyB!.stopReason).toBe('completed')
+    expect(replyB!.output).toContain('Bot B done')
+    const replyA = replies.find(r => r.chatId === chatA.chatId)
+    expect(replyA?.stopReason).not.toBe('completed')
+  })
+
+  it('Round-3 ②③④ (Leading unknown @, masking, & revision lock): rejects leading @Tpyo, allows mid-body @types/react, masks quotes/>/@path, and enforces GroupRecord.revision via panel RPC', async () => {
+    const dir = makeTempDir('d100-r3-guards-')
+    const { pool } = makePool(dir)
+    const ctx = new Context()
+    Object.defineProperty(ctx, 'invocation', {
+      get: () => ({ peer: { principal: { kind: 'owner' } } }),
+      configurable: true,
+    })
+    const panel = new AcpResumePanelService(ctx, pool)
+
+    const botA = pool.createBot({ name: 'Alpha', defaultCwd: dir })
+    const botB = pool.createBot({ name: 'Beta', defaultCwd: dir })
+    const botC = pool.createBot({ name: 'Gamma', defaultCwd: dir })
+    const chatA = await pool.startBotChat(botA.id)
+    const chatB = await pool.startBotChat(botB.id)
+    const chatC = await pool.startBotChat(botC.id)
+
+    const created = panel.workbenchCreateGroup({
+      name: 'Guarded',
+      hostChatId: chatB.chatId,
+      members: [{ chatId: chatA.chatId }, { chatId: chatB.chatId }],
+    })
+    expect(created.revision).toBe(1)
+
+    // ② Leading unknown @Tpyo rejected via pool AND panel RemoteError('acp-resume/unknown-mention'), zero posts logged!
+    expect(() => pool.postToGroupRoom(created.id, '@Tpyo fix this')).toThrow(GroupUnknownMentionError)
+    try {
+      panel.workbenchPostGroupMessage(created.id, '@Tpyo fix this', 1)
+      expect.unreachable('should reject leading unknown mention')
+    } catch (error: unknown) {
+      expect(Reflect.get(error as object, 'code')).toBe('acp-resume/unknown-mention')
+      expect((Reflect.get(error as object, 'details') as { mention: string }).mention).toBe('Tpyo')
+    }
+    expect(pool.readGroupPosts(created.id)).toHaveLength(0)
+
+    // ② + ③ Mid-body `@types/react` and masked `"@Alpha"`, `> @Alpha`, `@/path/to/Alpha`, fenced ```@Alpha``` do NOT reject and do NOT wake Alpha (only host Beta)!
+    const maskedText = 'Install @types/react.\n```\n@Alpha\n```\n> @Alpha\n"@Alpha" and @/path/to/Alpha'
+    const okPost = pool.postToGroupRoom(created.id, maskedText, { expectedRevision: 1 })
+    expect(okPost.wokenChatIds).toEqual([chatB.chatId])
+    expect(okPost.post.routedToHost).toBe(true)
+    await Promise.all(okPost.wakes)
+    expect(pool.turnEntries(chatA.chatId).filter(e => e.kind === 'turn')).toHaveLength(0)
+    expect(pool.turnEntries(chatB.chatId).filter(e => e.kind === 'turn')).toHaveLength(1)
+
+    // ④ Member add / host switch / member remove bump revision monotonically; stale expectedRevision rejected!
+    const rev2 = panel.workbenchAddGroupMember(created.id, chatC.chatId)
+    expect(rev2.revision).toBe(2)
+    const rev3 = panel.workbenchUpdateGroup(created.id, { hostChatId: chatA.chatId })
+    expect(rev3.revision).toBe(3)
+    const rev4 = panel.workbenchRemoveGroupMember(created.id, chatC.chatId)
+    expect(rev4.revision).toBe(4)
+
+    const countBeforeStale = pool.readGroupPosts(created.id).length
+    expect(() => pool.postToGroupRoom(created.id, 'stale post', { expectedRevision: 1 })).toThrow(GroupRevisionMismatchError)
+    try {
+      panel.workbenchPostGroupMessage(created.id, 'stale post', 2)
+      expect.unreachable('should reject stale revision')
+    } catch (error: unknown) {
+      expect(Reflect.get(error as object, 'code')).toBe('acp-resume/group-revision-mismatch')
+    }
+    expect(pool.readGroupPosts(created.id)).toHaveLength(countBeforeStale)
+
+    // Posting with up-to-date revision 4 succeeds and routes to new host Alpha!
+    const fresh = pool.postToGroupRoom(created.id, 'fresh post', { expectedRevision: 4 })
+    expect(fresh.wokenChatIds).toEqual([chatA.chatId])
+    await Promise.all(fresh.wakes)
   })
 })
