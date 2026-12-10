@@ -139,6 +139,10 @@ function extractCompactionSummary(data: Record<string, unknown>): string {
   for (const key of ['summary', 'text']) {
     const val = data[key]
     if (typeof val === 'string' && val.trim() !== '') return val.trim()
+    if (Array.isArray(val)) {
+      const extracted = extractTextBlocks(val)
+      if (extracted !== '') return extracted
+    }
   }
   const msg = asRecord(data['message'])
   if (msg !== undefined) {
@@ -442,7 +446,11 @@ export function formatSearchMainSession(
 }
 
 interface PersistenceHandleLike {
-  read?(options?: { readonly signal?: AbortSignal }): Promise<{ readonly events?: readonly MainSessionEventLike[] }>
+  read?(
+    offset?: number,
+    length?: number,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<{ readonly events?: readonly MainSessionEventLike[] }>
   close?(): Promise<void>
 }
 
@@ -504,7 +512,7 @@ export function createDshSessionItemsReader(ctx: Context): {
     let handle: PersistenceHandleLike | undefined
     try {
       handle = await persistence.open(sessionId, 'read', signal === undefined ? undefined : { signal })
-      const res = await handle.read?.(signal === undefined ? undefined : { signal })
+      const res = await handle.read?.(0, Number.MAX_SAFE_INTEGER, signal === undefined ? undefined : { signal })
       const events = Array.isArray(res?.events) ? res.events : []
       const cleaned = extractMainSessionItems(events)
       if (revision !== undefined) {

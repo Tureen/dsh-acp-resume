@@ -451,7 +451,10 @@ describe('D89 direct chat guide card, topbar launcher, and direct composer', () 
     )
     const detailBadge = view.container.querySelector('[data-direct-badge]')
     expect(detailBadge?.textContent).toBe('直聊')
-    expect(detailBadge?.getAttribute('title')).toBe(zh.directChatBadgeTitle)
+    // Companion direct chat (with ownerSessionId) discloses backend history + agy DB storage in tooltip (D99).
+    expect(detailBadge?.getAttribute('title')).toBe(zh.companionDirectBadgeTitle)
+    expect(zh.companionDirectBadgeTitle).toContain('agy')
+    expect(zh.companionDirectBadgeTitle).toContain('后端会话记录')
     expect(view.container.querySelector('[data-detail-composer]')?.textContent).toContain(zh.composerHintSendDirect)
     expect(view.container.querySelector('[data-composer-sync-owner]')).toBeNull()
     expect(view.container.querySelector('[data-main-context-unavailable]')).toBeNull()
@@ -483,6 +486,7 @@ describe('D89 direct chat guide card, topbar launcher, and direct composer', () 
       />,
     )
     expect(view.container.querySelector('[data-main-context-unavailable]')).toBeNull()
+    expect(view.container.querySelector('[data-direct-badge]')?.getAttribute('title')).toBe(zh.directChatBadgeTitle)
 
     // Restore original directChat for the rest of the assertions.
     view.rerender(
@@ -576,7 +580,7 @@ describe('D89 direct chat guide card, topbar launcher, and direct composer', () 
     // D88 zero `·` guard on all new D89/D93 zh & en keys.
     const d89Keys: readonly PanelCopyKey[] = [
       'newDirectChatTitle', 'newDirectChatDescription', 'newDirectChatDescriptionWithBackend', 'newDirectChatSelectAria',
-      'directChatBadge', 'directChatBadgeTitle', 'directChatDefaultOption',
+      'directChatBadge', 'directChatBadgeTitle', 'companionDirectBadgeTitle', 'directChatDefaultOption',
       'directChatBackendNeedsLogin', 'directChatBackendNeedsConfig', 'directChatBackendUnverified', 'directChatBackendUnavailable',
       'directChatBackendsHeading', 'directChatRolesHeading', 'directChatLoadingBackends', 'directChatNoReadyBackend',
       'directChatOpenBackendStatus', 'directChatDisabledHint',

@@ -21,12 +21,15 @@
  * @module dsh-acp-resume/tests/d99-companion-mcp.spec
  */
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { request as httpRequest } from 'node:http'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createServer, request as httpRequest, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
+import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
+import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   MAIN_CONTEXT_DATA_NOTICE,
@@ -50,12 +53,15 @@ import { nodeSpawn } from './helpers/node-spawn.js'
 
 const MOCK_SERVER = resolve(import.meta.dirname, 'mock-acp-server.ts')
 const MOCK_CODEX = resolve(import.meta.dirname, 'mock-codex-server.ts')
+const OFFICIAL_CHECKOUT = process.env['DSH_OFFICIAL_CHECKOUT'] ?? join(homedir(), 'Developer', 'open-source-projects', 'deepseek-harness')
+const OFFICIAL_JSONL_PERSISTENCE = join(OFFICIAL_CHECKOUT, 'packages', 'session', 'session-persistence-jsonl', 'lib', 'index.js')
 const OWNER_A = 'session-aaaa1111-1111-4111-8111-111111111111'
 const OWNER_B = 'session-bbbb2222-2222-4222-8222-222222222222'
 
 const tempDirs: string[] = []
 const pools: AcpSessionPool[] = []
 const bridges: MainContextBridge[] = []
+const extraServers: Server[] = []
 
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -97,6 +103,10 @@ function rawHttpPost(
 afterEach(async () => {
   while (pools.length > 0) await pools.pop()!.disposeAll()
   while (bridges.length > 0) await bridges.pop()!.dispose()
+  while (extraServers.length > 0) {
+    const s = extraServers.pop()!
+    await new Promise<void>(resolveClose => s.close(() => resolveClose()))
+  }
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true })
 })
 
@@ -108,7 +118,8 @@ describe('D99 main-context reader, bridge security/DoS, stdio shim, and pool sco
       { seq: 3, type: 'developer/message', data: { message: { content: 'SECRET_DEVELOPER_RULE' } } },
       { seq: 4, type: 'agent/inbox/spliced', data: { message: { content: 'OTHER_ACP_CHAT_OUTPUT_LEAK' } } },
       { seq: 5, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '旧问题：先帮我查部署日志' }] } },
-      { seq: 6, type: 'compaction/summary', data: { summary: '压缩摘要：已定位线上网关 502 在连接池超时。' } },
+      // rc.5 stores compaction/summary `data.summary` as an array of content blocks.
+      { seq: 6, type: 'compaction/summary', data: { summary: [{ type: 'text', text: '压缩摘要：已定位线上网关 502 在连接池超时。' }] } },
       { seq: 7, type: 'user/message', data: { source: { kind: 'tool-jobs' }, content: [{ type: 'text', text: 'background job finished noise' }] } },
       {
         seq: 8,
@@ -204,14 +215,25 @@ describe('D99 main-context reader, bridge security/DoS, stdio shim, and pool sco
     expect(Buffer.byteLength(clippedEmoji, 'utf8')).toBeLessThanOrEqual(7)
     expect(clippedEmoji).not.toContain('\uFFFD')
 
-    // createDshSessionItemsReader: uses ONLY sessionPersistence (no snapshotEvents), caches by revision, blocks archived/deleted.
+    // createDshSessionItemsReader: uses ONLY sessionPersistence (no snapshotEvents), strictly matches
+    // rc.5 `read(offset = 0, length = Number.MAX_SAFE_INTEGER, options)`, caches by revision, blocks archived/deleted.
     const ctx = new Context()
     let currentRev = 'rev-1'
     let archivedIds: string[] = []
+    const readSpy = vi.fn(async (offset: unknown = 0, length: unknown = Number.MAX_SAFE_INTEGER, options?: { signal?: AbortSignal }) => {
+      if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) {
+        throw new TypeError(`read offset must be a non-negative safe integer, got ${String(offset)}`)
+      }
+      if (typeof length !== 'number' || !Number.isSafeInteger(length) || length < 0) {
+        throw new TypeError(`read length must be a non-negative safe integer, got ${String(length)}`)
+      }
+      options?.signal?.throwIfAborted()
+      return {
+        events: [{ seq: 1, type: 'user/message', data: { content: `data-${OWNER_A}-${currentRev}` } }],
+      }
+    })
     const openSpy = vi.fn(async (id: string) => ({
-      read: async () => ({
-        events: [{ seq: 1, type: 'user/message', data: { content: `data-${id}-${currentRev}` } }],
-      }),
+      read: (offset?: unknown, length?: unknown, options?: { signal?: AbortSignal }) => readSpy(offset, length, options),
       close: async () => {},
     }))
     ctx.provide('workspaceRegistry', {
@@ -222,11 +244,13 @@ describe('D99 main-context reader, bridge security/DoS, stdio shim, and pool sco
       open: openSpy,
     } as never)
     const reader = createDshSessionItemsReader(ctx)
-    const first = await reader.readItems(OWNER_A)
-    const second = await reader.readItems(OWNER_A)
+    const ac = new AbortController()
+    const first = await reader.readItems(OWNER_A, ac.signal)
+    const second = await reader.readItems(OWNER_A, ac.signal)
     expect(first[0]?.text).toBe(`data-${OWNER_A}-rev-1`)
     expect(second).toBe(first)
     expect(openSpy).toHaveBeenCalledTimes(1)
+    expect(readSpy).toHaveBeenCalledWith(0, Number.MAX_SAFE_INTEGER, { signal: ac.signal })
 
     // Revision change invalidates cache.
     currentRev = 'rev-2'
@@ -390,7 +414,10 @@ describe('D99 main-context reader, bridge security/DoS, stdio shim, and pool sco
     }
 
     const readCall = await rpc(4, 'tools/call', { name: 'read_main_session', arguments: {} })
-    const readText = (readCall['result'] as { content: { text: string }[] }).content[0]!.text
+    const readResult = readCall['result'] as { content: { text: string }[]; structuredContent?: unknown }
+    // No duplicate `structuredContent` blob (keeps wire payload <= 12 KiB instead of ~24 KiB).
+    expect(readResult.structuredContent).toBeUndefined()
+    const readText = readResult.content[0]!.text
     expect(readText).toContain(MAIN_CONTEXT_DATA_NOTICE)
     expect(readText).toContain('OWNER_A_CANARY_ALPHA')
     expect(readText).not.toContain('OWNER_B_SECRET_DO_NOT_LEAK')
@@ -409,6 +436,35 @@ describe('D99 main-context reader, bridge security/DoS, stdio shim, and pool sco
       shimChild.stdin.end()
     })
     expect(exitCode).toBe(0)
+
+    // Shim fetch timeout guard: when host hangs without responding (e.g. SIGSTOP), shim times out and exits cleanly on stdin close.
+    const hangingServer = createServer((_req, _res) => { /* intentionally never respond */ })
+    extraServers.push(hangingServer)
+    await new Promise<void>(resolveListen => hangingServer.listen(0, '127.0.0.1', () => resolveListen()))
+    const hangingPort = (hangingServer.address() as AddressInfo).port
+    const hangingShim = spawn(stdio.command, stdio.args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        ELECTRON_RUN_AS_NODE: '1',
+        [MAIN_CTX_URL_ENV]: `http://127.0.0.1:${hangingPort}/mcp`,
+        [MAIN_CTX_TOKEN_ENV]: 'dummy-token',
+        DSH_MAIN_CTX_FETCH_TIMEOUT_MS: '150',
+      },
+    })
+    const hangingRl = createInterface({ input: hangingShim.stdout })
+    const hangingReply = new Promise<Record<string, unknown>>(resolveLine => {
+      hangingRl.once('line', line => resolveLine(JSON.parse(line) as Record<string, unknown>))
+    })
+    hangingShim.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/list', params: {} })}\n`)
+    hangingShim.stdin.end()
+    const [timeoutMsg, hangingExit] = await Promise.all([
+      hangingReply,
+      new Promise<number | null>(resolveExit => hangingShim.once('exit', code => resolveExit(code))),
+    ])
+    expect(timeoutMsg['id']).toBe(9)
+    expect((timeoutMsg['error'] as { code: number }).code).toBe(-32000)
+    expect(hangingExit).toBe(0)
   })
 
   it('mounts companion MCP only on companion direct chats, tracks silent-ignore via initialize, revokes on close/purge, re-issues on reconnect, and keeps registry clean (D6)', async () => {
@@ -419,6 +475,12 @@ describe('D99 main-context reader, bridge security/DoS, stdio shim, and pool sco
     const bridge = new MainContextBridge(id => id === OWNER_A ? [{ seq: 1, type: 'user/message', data: { content: 'MAIN_CONTEXT_OK' } }] : [])
     bridges.push(bridge)
 
+    let lastChildKill: (() => void) | undefined
+    const trackingSpawn: typeof nodeSpawn = (spec) => {
+      const handle = nodeSpawn(spec)
+      lastChildKill = () => { handle.terminate() }
+      return handle
+    }
     const pool = new AcpSessionPool({
       specBase: {
         command: process.execPath,
@@ -427,11 +489,12 @@ describe('D99 main-context reader, bridge security/DoS, stdio shim, and pool sco
         env: { MOCK_TEXT: 'ok', MOCK_CAPTURE_MCP_FILE: captureFile, MOCK_SESSION_STORE: sessionStore },
         disposeEofGraceMs: 500,
         disposeGraceMs: 500,
-        spawn: nodeSpawn,
+        spawn: trackingSpawn,
       },
       registryPath,
       idleTimeoutMs: 60_000,
       mainContextBridge: bridge,
+      mainContextInitGraceMs: 120,
     })
     pools.push(pool)
 
@@ -440,10 +503,13 @@ describe('D99 main-context reader, bridge security/DoS, stdio shim, and pool sco
       mcpServers: { name: string; command: string; args: string[]; env: { name: string; value: string }[] }[]
     })
 
-    // 1. Companion direct chat mounts dsh_main_session; before MCP initialize arrives, silent-ignore guard marks unavailable.
+    // 1. Companion direct chat mounts dsh_main_session; within async-init grace window it does NOT flash unavailable
+    // (prevents false positive on async-init CLIs like kiro-cli), and flips to unavailable once grace elapses without initialize.
     const companion = await pool.start(process.cwd(), undefined, { ownerSessionId: OWNER_A, direct: true })
     expect(bridge.hasActiveToken(companion.chatId)).toBe(true)
-    expect(companion.mainContextUnavailable).toBe(true)
+    expect(companion.mainContextUnavailable).toBeUndefined()
+    await new Promise(resolveWait => setTimeout(resolveWait, 150))
+    expect(pool.chatInfo(companion.chatId)?.mainContextUnavailable).toBe(true)
     const firstCapture = readCaptures().at(-1)!
     expect(firstCapture.op).toBe('new')
     expect(firstCapture.mcpServers).toHaveLength(1)
@@ -485,6 +551,18 @@ describe('D99 main-context reader, bridge security/DoS, stdio shim, and pool sco
     expect(loadCapture.mcpServers).toHaveLength(1)
     const reissuedToken = loadCapture.mcpServers[0]!.env.find(e => e.name === MAIN_CTX_TOKEN_ENV)!.value
     expect(reissuedToken).not.toBe(issuedToken)
+
+    // Unexpected child process exit (e.g. kill -9 / SIGTERM) revokes the companion token immediately without waiting for close/send.
+    lastChildKill?.()
+    await vi.waitFor(() => {
+      expect(bridge.hasActiveToken(companion.chatId)).toBe(false)
+    }, { timeout: 3_000 })
+    const afterUnexpectedExit = await fetch(issuedUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${reissuedToken}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'read_main_session', arguments: {} } }),
+    })
+    expect(afterUnexpectedExit.status).toBe(401)
 
     // Purge revokes token too.
     await pool.remove(companion.chatId)
@@ -582,5 +660,149 @@ describe('D99 main-context reader, bridge security/DoS, stdio shim, and pool sco
     // 3. AuthRequired (-32000) does NOT fall back to []; it rejects and cleans up the issued token (D31).
     await expect(pool.start(process.cwd(), undefined, { backend: 'auth-fail', ownerSessionId: OWNER_A, direct: true })).rejects.toThrow()
     expect(bridge.activeTokenCount).toBe(0)
+  })
+
+  it.skipIf(!existsSync(OFFICIAL_JSONL_PERSISTENCE))('reads real on-disk DSH JsonlSessionPersistence sessions including array compaction/summary via handle.read(0, MAX, { signal })', async () => {
+    const root = makeTempDir('d99-real-persistence-')
+    const ctx = new Context()
+    try {
+      const jsonlPlugin = await import(pathToFileURL(OFFICIAL_JSONL_PERSISTENCE).href) as Parameters<Context['plugin']>[0]
+      await ctx.plugin(jsonlPlugin, { root })
+      const persistence = ctx.get('sessionPersistence') as {
+        create(header: Record<string, unknown>): Promise<{
+          append(events: readonly Record<string, unknown>[]): Promise<void>
+          flush(): Promise<void>
+          close(): Promise<void>
+        }>
+      }
+      const writer = await persistence.create({
+        version: SESSION_FORMAT_VERSION,
+        id: OWNER_A,
+        createdAt: 1000,
+        isSeeded: false,
+      })
+      try {
+        await writer.append([
+          { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } },
+          {
+            type: 'user/message',
+            seq: 1,
+            time: 2,
+            data: { id: 'u1', role: 'user', content: [{ type: 'text', text: '旧问题：先帮我定位数据库连接泄漏' }], source: { kind: 'user' } },
+            surfaceOp: 'append',
+          },
+          { type: 'compaction/start', seq: 2, time: 3, data: { compactionId: 'cmp-1', turn: 1, sourceCommandId: 'cmd-1' } },
+          {
+            type: 'compaction/summary',
+            seq: 3,
+            time: 4,
+            data: {
+              compactionId: 'cmp-1',
+              sourceCommandId: 'cmd-1',
+              summary: [{ type: 'text', text: '真实压缩摘要：已确认连接泄漏源于未关闭的读句柄。' }],
+              shadowedRange: { start: 1, end: 1 },
+              shadowedSeqs: [1],
+              shadowedTokenCount: 10,
+              provider: 'mock',
+              model: 'mock',
+            },
+          },
+          {
+            type: 'user/message',
+            seq: 4,
+            time: 5,
+            data: {
+              id: 'checkpoint-1',
+              role: 'user',
+              content: [{ type: 'text', text: 'INTERNAL_COMPACT_CHECKPOINT_NOISE' }],
+              source: { kind: 'compact-checkpoint', compactionId: 'cmp-1', sourceCommandId: 'cmd-1' },
+            },
+            surfaceOp: { op: 'replace', startSeq: 1, endSeq: 1 },
+            sourceEventSeqs: [1, 2, 3],
+          },
+          { type: 'compaction/end', seq: 5, time: 6, data: { compactionId: 'cmp-1', sourceCommandId: 'cmd-1', turn: 1 } },
+          { type: 'step/start', seq: 6, time: 7, data: { turn: 1, step: 1 } },
+          {
+            type: 'request/header',
+            seq: 7,
+            time: 8,
+            data: { reason: 'initial', header: { config: { provider: 'mock', model: 'mock', systemPrompt: 'REAL_PERSIST_SYSTEM_SECRET' } } },
+          },
+          {
+            type: 'user/message',
+            seq: 8,
+            time: 9,
+            data: { id: 'u2', role: 'user', content: [{ type: 'text', text: '请继续跟进 REAL_STORAGE_CANARY_777 的修复方案' }], source: { kind: 'user' } },
+            surfaceOp: 'append',
+          },
+          {
+            type: 'user/message',
+            seq: 9,
+            time: 10,
+            data: { id: 'u-job', role: 'user', content: [{ type: 'text', text: 'REAL_PERSIST_OTHER_AGENT_SECRET' }], source: { kind: 'tool-jobs' } },
+            surfaceOp: 'append',
+          },
+          {
+            type: 'assistant/message',
+            seq: 10,
+            time: 11,
+            data: {
+              turn: 1,
+              step: 1,
+              stream: [],
+              message: {
+                id: 'a1',
+                role: 'assistant',
+                content: [
+                  { type: 'reasoning', text: 'REAL_PERSIST_THINKING_SECRET' },
+                  { type: 'text', text: '已完成 REAL_STORAGE_CANARY_777 句柄关闭补丁。' },
+                ],
+                source: { kind: 'model', provider: 'mock', model: 'mock' },
+              },
+            },
+            surfaceOp: 'append',
+          },
+          { type: 'step/end', seq: 11, time: 12, data: { turn: 1, step: 1 } },
+          { type: 'turn/end', seq: 12, time: 13, data: { turn: 1, reason: { kind: 'completed' } } },
+        ])
+        await writer.flush()
+      } finally {
+        await writer.close()
+      }
+
+      const reader = createDshSessionItemsReader(ctx)
+      const bridge = new MainContextBridge(reader.readItems, { preCleaned: true, onDispose: reader.clearCache })
+      bridges.push(bridge)
+      const grant = await bridge.issue('chat-real-persist', OWNER_A)
+
+      const res = await fetch(grant.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${grant.token}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_main_session', arguments: {} } }),
+      })
+      expect(res.status).toBe(200)
+      const body = await res.json() as { result: { isError?: boolean; content: { text: string }[]; structuredContent?: unknown } }
+      expect(body.result.isError).toBeUndefined()
+      expect(body.result.structuredContent).toBeUndefined()
+      const text = body.result.content[0]!.text
+      // Compaction summary array AND user/assistant turns are read cleanly from real Zstd JSONL on disk.
+      expect(text).toContain('真实压缩摘要：已确认连接泄漏源于未关闭的读句柄。')
+      expect(text).toContain('REAL_STORAGE_CANARY_777')
+      // Whitelist strips system header, inbox splice, and thinking blocks.
+      expect(text).not.toContain('REAL_PERSIST_SYSTEM_SECRET')
+      expect(text).not.toContain('REAL_PERSIST_OTHER_AGENT_SECRET')
+      expect(text).not.toContain('REAL_PERSIST_THINKING_SECRET')
+
+      // Search hits real on-disk session too.
+      const searchRes = await fetch(grant.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${grant.token}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'search_main_session', arguments: { query: 'REAL_STORAGE_CANARY_777' } } }),
+      })
+      const searchBody = await searchRes.json() as { result: { content: { text: string }[] } }
+      expect(searchBody.result.content[0]!.text).toContain('已完成 REAL_STORAGE_CANARY_777 句柄关闭补丁')
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 })

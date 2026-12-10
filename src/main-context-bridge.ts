@@ -422,7 +422,6 @@ export class MainContextBridge {
           id,
           result: {
             content: [{ type: 'text', text: formatted.content }],
-            structuredContent: formatted,
           },
         })
       } catch (error: unknown) {

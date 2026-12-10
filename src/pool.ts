@@ -189,6 +189,8 @@ export type FreshSessionReason = 'load-rejected' | 'repeated-errors'
 
 /** Number of consecutive settled `error` turns before the next send starts a fresh remote session (D6). */
 export const CONSECUTIVE_ERROR_FRESH_SESSION_THRESHOLD = 3
+/** Grace window (ms) after opening a companion chat before an uninitialized MCP shim is reported unavailable (D99: prevents false positives on async-init CLIs like kiro-cli). */
+export const MAIN_CONTEXT_INIT_GRACE_MS = 5_000
 /** Stable identity of the legacy top-level backend (D24). */
 export const DEFAULT_BACKEND = 'default'
 
@@ -275,6 +277,8 @@ export interface PoolOptions {
   readonly onWarn?: (message: string) => void
   /** In-process Host loopback MCP bridge for D99 companion direct chats; absent disables companion MCP mounting. */
   readonly mainContextBridge?: MainContextBridge
+  /** Override async MCP `initialize` grace window (ms) before reporting `mainContextUnavailable` (default {@link MAIN_CONTEXT_INIT_GRACE_MS}). */
+  readonly mainContextInitGraceMs?: number
   /** Host admission for new chats, independent of existing chats' saved bindings. */
   readonly dispatch?: {
     select(backend?: string, signal?: AbortSignal): string | Promise<string>
@@ -401,6 +405,8 @@ interface LiveChat {
   receiveEvent(event: TurnEvent): void
   readonly chatId: string
   conn: AcpConnection
+  /** Epoch ms when this live connection was attached (D99 async MCP init grace window). */
+  readonly openedAt: number
   idleTimer: NodeJS.Timeout | undefined
   busy: boolean
   changing?: boolean
@@ -669,7 +675,7 @@ export class AcpSessionPool {
         steer: this.steerSupportFor(e.chatId, backend),
         ...(this.remoteDeleteFor(e.chatId, backend) === undefined ? {} : { remoteDelete: 'supported' as const }),
         ...(e.direct === true ? { direct: true as const } : {}),
-        ...(this.isMainContextUnavailable(e.chatId, e.direct === true, e.ownerSessionId, this.live.has(e.chatId)) ? { mainContextUnavailable: true as const } : {}),
+        ...(this.isMainContextUnavailable(e.chatId, e.direct === true, e.ownerSessionId, this.live.has(e.chatId), e.turnCount) ? { mainContextUnavailable: true as const } : {}),
       })
     })
   }
@@ -722,14 +728,24 @@ export class AcpSessionPool {
 
   /**
    * Honest availability check for D99 companion MCP:
-   * - Explicit fallback (backend rejected `mcpServers` or Codex MVP) -> unavailable.
-   * - Live companion chat whose shim has NOT sent MCP `initialize` to the Bridge -> unavailable (catches silent ignore).
+   * - Explicit fallback (backend rejected `mcpServers` or Codex MVP) -> unavailable immediately.
+   * - Live companion chat whose shim has NOT sent MCP `initialize` to the Bridge -> unavailable once
+   *   either the async-handshake grace window (`mainContextInitGraceMs`) elapses OR a turn has
+   *   settled without `initialize` (avoids false positives on async-init CLIs like kiro-cli while
+   *   still catching backends that silently ignore `mcpServers`).
    * - Non-companion chats (workbench direct or D85 dispatched) -> false (not applicable).
    */
-  private isMainContextUnavailable(chatId: string, direct: boolean, ownerSessionId: string | undefined, active: boolean): boolean {
+  private isMainContextUnavailable(chatId: string, direct: boolean, ownerSessionId: string | undefined, active: boolean, turnCount?: number): boolean {
     if (!direct || ownerSessionId === undefined || ownerSessionId === '') return false
     if (this.mainContextFallbackChats.has(chatId)) return true
-    if (active && this.opts.mainContextBridge !== undefined && !this.opts.mainContextBridge.isInitialized(chatId)) return true
+    if (active && this.opts.mainContextBridge !== undefined && !this.opts.mainContextBridge.isInitialized(chatId)) {
+      const live = this.live.get(chatId)
+      const graceMs = this.opts.mainContextInitGraceMs ?? MAIN_CONTEXT_INIT_GRACE_MS
+      if (live !== undefined && (turnCount ?? 0) === 0 && (Date.now() - live.openedAt) < graceMs) {
+        return false
+      }
+      return true
+    }
     return false
   }
 
@@ -2163,10 +2179,17 @@ export class AcpSessionPool {
   }
 
   private track(chatId: string, conn: AcpConnection): void {
-    const chat: LiveChat = { chatId, conn, receiveText, receiveEvent, idleTimer: undefined, busy: false, busyPromise: undefined, inFlight: undefined, closing: undefined }
+    const chat: LiveChat = { chatId, conn, openedAt: Date.now(), receiveText, receiveEvent, idleTimer: undefined, busy: false, busyPromise: undefined, inFlight: undefined, closing: undefined }
     this.live.set(chatId, chat)
     this.recordBackendChoices(chatId, conn.sessionChoices)
     this.armIdle(chat)
+    // D99: revoke the companion token immediately if the backend child dies unexpectedly (e.g. SIGKILL),
+    // instead of leaving it valid until the next send or idle release notices the dead process.
+    void conn.processDone?.then(() => {
+      if (this.live.get(chatId) === chat) {
+        this.opts.mainContextBridge?.revoke(chatId)
+      }
+    })
   }
 
   private armIdle(chat: LiveChat): void {

@@ -13,6 +13,11 @@ import { createInterface } from 'node:readline'
 
 const url = process.env['DSH_MAIN_CTX_URL']
 const token = process.env['DSH_MAIN_CTX_TOKEN']
+const DEFAULT_FETCH_TIMEOUT_MS = 10_000
+const rawTimeout = Number(process.env['DSH_MAIN_CTX_FETCH_TIMEOUT_MS'])
+const fetchTimeoutMs = Number.isFinite(rawTimeout) && rawTimeout >= 50 && rawTimeout <= 60_000
+  ? Math.floor(rawTimeout)
+  : DEFAULT_FETCH_TIMEOUT_MS
 
 // Handle broken stdout pipe (e.g. parent ACP process killed with SIGKILL) without crashing.
 process.stdout.on('error', () => { process.exit(0) })
@@ -51,6 +56,7 @@ async function forward(line: string): Promise<void> {
         authorization: `Bearer ${token}`,
       },
       body: trimmed,
+      signal: AbortSignal.timeout(fetchTimeoutMs),
     })
     if (res.status === 204 || id === undefined) return
     const text = await res.text()
