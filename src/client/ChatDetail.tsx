@@ -1359,7 +1359,13 @@ export function ChatDetailBody({
                 </>
               ) : chatName(chat, chatId)}
             </h2>
-            {chat?.direct === true ? <Tag tone="neutral"><span data-direct-badge="" title={t('directChatBadgeTitle')}>{t('directChatBadge')}</span></Tag> : null}
+            {chat?.direct === true ? (
+              <Tag tone="neutral">
+                <span data-direct-badge="" title={t(chat.ownerSessionId !== undefined ? 'companionDirectBadgeTitle' : 'directChatBadgeTitle')}>
+                  {t('directChatBadge')}
+                </span>
+              </Tag>
+            ) : null}
           </div>
           <div style={styles.headerActions}>
             {headerAction}

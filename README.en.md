@@ -16,6 +16,10 @@ The plugin makes ACP tools available in every mode, and ACP Dispatcher is an opt
 
 If every review calls for two independent reviewers and an editor to combine their findings, define those roles and the workflow template in your workspace’s `.agents/acp-team.yml`. Roles are available by default; with `workflow` enabled, a single `acp_workflow` call runs the steps in the declared order, dispatches the designated roles in parallel, and merges their results as specified. Reuse the template for each review and the engine follows the same sequence without relying on the model to remember and dispatch every step.
 
+### Companion Direct Chat · On-demand main-session context (D99)
+
+Direct ACP chats started from the right sidebar next to a DSH main session stay silent to the main model and automatically mount a read-only `dsh_main_session` MCP tool (`read_main_session` and `search_main_session`, 12 KiB cap, cleaned user/assistant text and compaction summaries only; system prompts, thinking, and raw tool outputs are stripped). Supported on `kiro-cli` and `agy`; `codex` (MVP skipped) and backends without session-scoped `mcpServers` fall back cleanly with an inline notice. **Storage notice**: excerpts read by ACP become part of each backend's own conversation history on disk (e.g. kiro `messages.jsonl`, agy `.db`), and `agy` also writes the per-session ephemeral loopback MCP config (including its one-time token) in plaintext into `~/.gemini/antigravity-cli/conversations/<id>.db` (mode `0600`; tokens are revoked immediately on release, reconnect, unexpected process exit, or host restart). Standalone direct chats opened from the left-sidebar `ACP` workbench and dispatched worker chats never mount this tool.
+
 ## Installation
 
 You need DSH `>=0.2.2-rc.3`, Node.js 24 or later, and at least one usable backend. Automatic setup expects a CLI in the [published version ranges](docs/backend-compatibility.md). Kiro is optional. You can use Codex or agy on its own.

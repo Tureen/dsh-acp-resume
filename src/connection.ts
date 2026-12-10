@@ -171,6 +171,8 @@ export interface AcpConnection {
   readonly remoteSessionId: string
   /** True once the child's fate is known (exited, or `done` rejected); false while live. */
   readonly processSettled: boolean
+  /** Resolves as soon as the child process exits or fails (D99: enables immediate companion-token revocation on unexpected exit / SIGKILL). */
+  readonly processDone?: Promise<void>
   readonly sessionChoices?: SessionChoices
   setSelection?(field: 'model' | 'effort', value: string): Promise<void>
   /** Latest backend report on this live connection (D41). */
@@ -1212,6 +1214,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
     get processSettled(): boolean {
       return processOutcome !== undefined || processFailure !== undefined
     },
+    processDone: child.done.then(() => undefined, () => undefined),
     observeOutcome,
     notifyCancel: requestCancel,
     dispose,

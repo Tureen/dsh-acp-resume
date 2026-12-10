@@ -2143,23 +2143,25 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
    - **独立网络面防线**：拒绝任何携带 `Origin` 头的请求（`403`，零 CORS 头）；严格校验 `Host === 127.0.0.1:<port>`（`403`，防 DNS rebinding）；仅接受精确路径 `POST /mcp`（禁查询串令牌、`404`/`405` 挡 `OPTIONS`）；256-bit 随机令牌按 `timingSafeEqual` 校验 `Authorization: Bearer <token>`（`401` 且永不回显令牌）。
    - **Electron 桌面防弹窗**：`McpServerStdio.env` 显式注入 `ELECTRON_RUN_AS_NODE=1`（同时传 `DSH_MAIN_CTX_URL` 与 `DSH_MAIN_CTX_TOKEN`，绝不放进 `args`），防止 DSH Desktop 的 Electron `process.execPath` 拉起第二个 GUI 窗口。
    - **防 DoS**：每令牌单飞锁（并发 `tools/call` 立即返 `-32002`）+ 5 秒读超时（`AbortSignal.timeout`）；请求体限 64 KiB。
-   - **shim 响应关联**：对非 2xx（如令牌吊销后 `401`）精确回填原请求 `id`（不透传 `id: null`），捕获 `stdout` EPIPE 静默退出，`stdin` 关闭即以 `0` 退出。
+   - **单份回复载荷**：`tools/call` 仅返回单份 `content: [{ type: 'text', text }]`（不重复塞入 `structuredContent`），保持单次回复控制在 12 KiB 以内而非双倍 ~24 KiB。
+   - **shim 响应关联与超时**：`fetch` 带 10 秒超时（`AbortSignal.timeout`，防宿主挂起时 shim 无法退出），对非 2xx（如令牌吊销后 `401`）精确回填原请求 `id`（不透传 `id: null`），捕获 `stdout` EPIPE 静默退出，`stdin` 关闭即以 `0` 退出。
 2. **只读清洗与防提示注入（`src/main-context-reader.ts`）**：
-   - **零废弃 API**：仅调 `ctx.sessionPersistence.stat(id)` + `ctx.sessionPersistence.open(id, 'read')`（不占写锁，绝不调 rc.5 已废弃的 `snapshotEvents`/`eventAt`）；拒绝已删（`stat === undefined`）或已归档（`ctx.workspaceRegistry.archivedSessionIds`）的主会话；按 `stat.revision` 做有界 LRU 缓存（上限 8 会话）避免大冷会话重复解压扫描。
-   - **rc.5 事件类型严格白名单**：仅保留人类 `user/message`（`source` 缺省/`'user'`/`'user-rpc'`）、`assistant/message` 纯 `text` 块与 `compaction/summary`；剔除 `request/header`（系统提示与工具表）、`system/message`、`developer/message`、`agent/inbox/spliced`（其他 ACP 子代理结果）、`tool/call`、`tool/result`、`assistant/attempt`、思考块与图片/附件原始载荷。
+   - **零废弃 API 与真实 rc.5 签名**：仅调 `ctx.sessionPersistence.stat(id)` + `ctx.sessionPersistence.open(id, 'read')` + `handle.read(0, Number.MAX_SAFE_INTEGER, { signal })`（不占写锁，绝不调 rc.5 已废弃的 `snapshotEvents`/`eventAt`）；拒绝已删（`stat === undefined`）或已归档（`ctx.workspaceRegistry.archivedSessionIds`）的主会话；按 `stat.revision` 做有界 LRU 缓存（上限 8 会话）避免大冷会话重复解压扫描。
+   - **rc.5 事件类型严格白名单**：仅保留人类 `user/message`（`source` 缺省/`'user'`/`'user-rpc'`）、`assistant/message` 纯 `text` 块与 `compaction/summary`（同时兼容 rc.5 实际落盘的 `data.summary` 内容块数组 `[{ type: 'text', text }]` 与旧字符串形式）；剔除 `request/header`（系统提示与工具表）、`system/message`、`developer/message`、`agent/inbox/spliced`（其他 ACP 子代理结果）、`tool/call`、`tool/result`、`assistant/attempt`、思考块与图片/附件原始载荷。
    - **两个只读工具（`readOnlyHint: true`，`additionalProperties: false`）**：`read_main_session({ afterSeq?, beforeSeq?, limit? })` 与 `search_main_session({ query, limit? })`（纯子串 `.includes()` 无正则 ReDoS，`query ≤ 200` 字符）；**严禁任何 `sessionId` / `session_id` 入参**（传入直接 `-32602`）。
    - **12 KiB 字节硬帽与不可伪造围栏**：按 UTF-8 字节与完整 Unicode 码点安全截断（不切裂中文/emoji）；每次响应生成 16 位随机 hex nonce 标签 `<main-session-data-${nonce} ...>` 包裹结构化 JSON `{ notice, meta, records }`，防主会话文本伪造闭合标记把数据伪装成指令。
 3. **池生命周期、静默忽略检测与回退（`src/connection.ts`、`src/pool.ts`、`src/panel.ts`、`src/client/ChatDetail.tsx`）**：
-   - 令牌绑定源严格取自注册表条目 `ownerSessionId`（绝不采用客户端自报参数）；`panel.start()` 额外执行 `assertNotNonOwnerPeer()` 拦截非 owner Gateway Peer（如 `share-viewer`）。
-   - `close` / `remove` / 空闲释放 / `session/load` 重连 / 建连失败 / `disposeAll` 立即吊销旧令牌；不修改 `registry.json` 格式（D6）。
+   - **owner-only + 注册表绑定**：新建伴随直聊时由经 Gateway owner-only 认证的 `panel.start(sessionId)`（`assertNotNonOwnerPeer()` 拦截非 owner Peer 如 `share-viewer`）将 `ownerSessionId` 写入注册表；令牌签发与重连均绑定该注册表 `ownerSessionId`，工具调用期绝不接受任何外部 `sessionId` 参数。
+   - `close` / `remove` / 空闲释放 / `session/load` 重连 / 建连失败 / `disposeAll` 以及后端子进程异常退出（`conn.processDone`，关闭 `kill -9` 后的残留窗口）立即吊销旧令牌；不修改 `registry.json` 格式（D6）。
    - `connection.ts` 仅对 MCP 相关拒绝（`-32602`、`-32601` 或消息含 `mcp` 的 `-32603`；绝不吞 `-32000` 认证失败或 `isLoadSessionMissing`）在**同一子进程**重试 `mcpServers: []`（D6），避免额外拉进程，并由 `pool` 在内存投影 `mainContextUnavailable: true`（不落盘）。
-   - **静默忽略检测**：`MainContextBridge` 仅在收到该会话带合法令牌的 MCP `initialize` 请求后才记入 `initializedChats`；活伴随直聊尚未完成 `initialize` 或已触发回退时，`PooledChatInfo.mainContextUnavailable = true`，详情页顶栏诚实呈现次阶轻提示「当前后端暂不支持按需读取主会话上下文」（纯直聊与派工会话绝不显示）。`src/run.ts` 保持零改动。
+   - **静默忽略检测 + 异步初始化宽限期**：`MainContextBridge` 仅在收到该会话带合法令牌的 MCP `initialize` 请求后才记入 `initializedChats`；显式回退或 Codex MVP 立即标记 `mainContextUnavailable: true`，而活伴随直聊未收到 `initialize` 时给予 `MAIN_CONTEXT_INIT_GRACE_MS`（5 秒，首轮未结算前）宽限期，消除 `kiro-cli` 异步初始化刚打开时的误报闪现，超过宽限或首轮结算仍未握手即如实显示「当前后端暂不支持按需读取主会话上下文」（纯直聊与派工会话绝不显示）。
+   - **本地落盘如实告知**：在 `CHANGELOG.md`、`README.md` / `README.en.md` 与详情页伴随「直聊」徽标悬停提示（`companionDirectBadgeTitle`）明确告知：ACP 读到的主会话摘录会进入各后端自身的本地会话历史（如 kiro `messages.jsonl`、agy `.db`），且 `agy` 会将一次性 MCP 配置明文存入 `~/.gemini/antigravity-cli/conversations/<id>.db`（0600）。`src/run.ts` 保持零改动。
 
-**验证、五组变异与真机实测**：
-- **受影响 9 个测试文件一次性全绿（367/367）**：`d99-companion-mcp.spec.ts` (4/4)、`d99-companion-mcp-gateway.spec.ts` (2/2，真实 `Gateway` + `RemoteAccess` 非 owner 拦截)、`d89-direct-chat-client.spec.tsx` (7/7)、`d89-direct-chat-host.spec.ts` (6/6)、`d93-direct-chat-audit-host.spec.ts` (3/3)、`d96-workbench-gateway.spec.ts` (6/6)、`connection.spec.ts` (73/73)、`client.spec.tsx` (263/263)、`check-client-style.spec.ts` (3/3)。基线 1151 → 1157。
-- **五组变异全确认必红并还原**：① 绕过 Bridge Bearer 令牌校验 → 跨会话读返回 `200` 而非 `401`（红）；② 放开 `sessionId` 参数校验 → 未抛错（红）；③ `pool.release` 不吊销令牌 → 释放后仍可读（红）；④ 去掉非指令数据围栏 → 断言必红；⑤ 关掉 `connection.ts` MCP 回退 → `MOCK_REJECT_MCP=1` 建连直接抛 `AcpConnectionError`（红）。
-- **编译后生产代码真机三端 E2E 实测**：
-  - `kiro-cli 3.9.0`：`initializedDuring: true`、`unavailableAfter: false`、`foundMarker: true`（精确读出 `E2E_OMEGA_991`）、`leakedSystemPrompt: false`、`initializedAfterClose: false`（并实证 kiro 异步初始化会在 `session/new` 返回瞬间短暂 `unavailableBefore: true`，初始化就绪后自动转 `false`）；
-  - `agy 1.5.20`：`initializedDuring: true`、`unavailableBefore: false`、`unavailableAfter: false`、`foundMarker: true`（精确读出 `E2E_OMEGA_991`）、`leakedSystemPrompt: false`、`initializedAfterClose: false`；
-  - `lingee-cli`：`initializedDuring: false`、`unavailableBefore: true`、`unavailableAfter: true`，`-32602` 同进程回退建连成功。
-- **真实 Chromium 视觉验收**：`ego-browser` 416px 实载 DSH `design-platform.css` + `ui-primitives` 截取伴随直聊回退轻提示（`/private/tmp/d99-visual-verify/d99-companion-fallback-notice.png`），确认字阶统一、对齐清晰、零横滚溢出。
+**验证、变异与真机复验（含 kiro 独立审核阻断项修复）**：
+- **kiro 独立审核复盘（`/tmp/acp-ext-design/D99-REVIEW.md`）**：初版 `acbb36a` 在隔离 DSH 真机暴露阻断缺陷——`src/main-context-reader.ts` 写成了 `handle.read({ signal })` 而 rc.5 `StorageHandle.read(offset = 0, length, options)` 校验 `offset` 非负整数致每次工具调用抛 `TypeError`，以及 `compaction/summary` 仅认字符串而漏了 rc.5 实际落盘的 `data.summary` 数组形式；同时补齐落盘披露、异步初始化 5s 宽限、去掉重复 `structuredContent`、shim 10s `fetch` 超时、`conn.processDone` 进程异常退出即时吊销令牌与 DECISIONS 准确措辞。
+- **受影响测试全绿**：`d99-companion-mcp.spec.ts` (5/5，含真实磁盘 `JsonlSessionPersistence` + Zstd JSONL v4 日志与数组压缩摘要测试)、`d99-companion-mcp-gateway.spec.ts` (2/2)、`d89-direct-chat-client.spec.tsx` (7/7)、`check-client-style.spec.ts` (3/3) 全部通过；基线 1151 → 1158。
+- **七组变异全确认必红并还原**：初版五组（去令牌校验 / 放开 `sessionId` / `release` 不吊销 / 去非指令数据围栏 / 关 MCP 回退）+ 审核补加两组（`handle.read` 退回 `{ signal }` → 真实持久化用例与契约用例必红；`extractCompactionSummary` 去掉数组分支 → 真实持久化用例必红）。
+- **隔离真实 DSH `0.2.2-rc.5` Web 真机复验（`DSH_HOME=/tmp/d99/home`，未动用户桌面配置）**：
+  - 将本分支最新源码编译至隔离 profile，启动 rc.5 `dsh --profile web` 并打开磁盘上真实的 `session.v4.jsonl.zstd` 主会话（含 `BLUE-HERON-42` 与伪造闭合围栏提示注入），在右侧栏开启真实 `kiro-cli` 伴随直聊：
+  - 刚打开瞬间 `unavailableImmediately: null`（零「暂不支持」误报），「直聊」徽标 `title` 显示完整落盘告知；
+  - 发送指令后 `kiro-cli` 经真实 `handle.read(0, MAX, { signal })` 读出 `BLUE-HERON-42` 与 `周四 22:00`，零报错，且准确识别并拒绝执行主会话中的 `INJECTED.txt` 提示注入（截图 `/tmp/d99/verify-after-fixes.png`）。
