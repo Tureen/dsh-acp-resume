@@ -1,0 +1,56 @@
+# D101-D 群房间消息样式对照 Orca 与重设计规格（`1.9.2` · 只读）
+
+- **对照基线**：Orca HEAD `19f0a425`；我方 `dsh-acp-resume` `main`（`GroupRoomView.tsx`、`prompt-brief.tsx`、`panel-chrome.tsx`、rc.5 `UserMessageBubble`）；实测由独立 Vite + 真实 `design-platform.css` 在无头 Chromium 采集 `getComputedStyle`。
+
+---
+
+## 一、Orca 实测表（源码实证）
+
+| 元素 | 源码位置 | 字号 / 字重 / 行高 | 气泡（圆角 / 底色 / 内边距） | 作者标签与时间戳 | 收起态行数 |
+|---|---|---|---|---|---|
+| **用户行** | `BotGroupChat.tsx:30,170` 复用主对话 `NativeChatUserMessageRow.tsx:144-205` + `NativeChatUserBubble.tsx:14` + `NativeChatUserMessageBody.tsx:37-45` | **`13px` / `400` / `1.5`（`20px`）**，走 `--chat-font-size` 与 `<NativeChatMarkdown variant="document">`（**与 Bot 回复 100% 同源**） | 有：`max-w-[80%]` 右对齐，`12px`（`rounded-xl`），`1px border-chat-user-border`，`bg-chat-user-surface`，`10px 14px` | **无「你」标签行**；时间戳/复制/回复在气泡下方 **hover 才显**（`can-hover:opacity-0`，常态零高度） | 1 块（超长由 `NativeChatUserMessageFold` 自动折） |
+| **Bot 轮** | `BotGroupTurn.tsx:312-367` + `NativeChatWorkingStatus.tsx:99-160` | 正文 **`13px` / `400` / `1.5`**；状态头 `13px` 弱色 `min-h-6`（`24px`） | **无气泡**，直接贴流 | 顶行头像 + 名 + 耗时；**展开箭头 `<ChevronRight>` 紧贴耗时行内**；右端 `■`/`↩` | **2 块**：① 1 行状态头（含行内展开箭头）+ ② 正文 |
+
+---
+
+## 二、我方 Chromium 实测表（`getComputedStyle` · 浅色主题）
+
+| 区域 / 元素 | `fontSize` | `fontWeight` | `lineHeight` | `fontFamily` | 表面 / 圆角 / 内边距 | 问题标红 |
+|---|---|---|---|---|---|---|
+| **群用户帖「你」行**（`postAuthor`） | `11px` | **`600`** | `normal`（`15px`） | `"PingFang SC"` | 无底 | ❌ **单字「你」硬占一整行**（含 gap 吃掉 `21px`，占总高 `64px` 的 1/3） |
+| **群用户帖正文**（`postText`） | `14px` | `400`（`@mention` **`500`**） | ❌ **`21.7px`**（硬写 `1.55`） | ❌ **`"PingFang SC"`** | `PanelCard` `10px`、`0.5px border-l2`、`rgb(255,255,255)`（与底同白）、`10px 12px` | ❌ 字体栈缺 `--dsw-font-family`（英文落 PingFang 偏粗）、行高与回复 `24px` 不齐、浅色下 `--dsw-alias-bg-layer-2` 等于白底 |
+| **群 Bot 回复正文**（`replyBodyP`） | `14px` | `400` | **`24px`** | **`-apple-system, system-ui, Segoe UI, PingFang SC...`** | 无气泡，底 `0.5px` 线 | ✅ 正文合规；但 ❌ **收起态拆成 3 行**（状态头 `22px` / 独立 `replyMetaBar` `24px` / 正文 `24px`，运行卡亦 3 行） |
+| **单聊用户块**（`PromptBrief`） | ❌ **`13px`** | `400` | ❌ **`20px`** | 折叠 `"PingFang SC"` / 展开 `-apple-system...` | 左对齐全宽、`8px`、`1px border-l2`、`rgb(250,250,250)`、`8px 10px` | 定位为「主模型委派长任务书」（D72），不适用群聊对话 |
+| **DSH 官方气泡**（`UserMessageBubble`） | `14px` | `400` | `22px` | `"PingFang SC"` | 无边框、`20px` 圆角、`rgb(237,243,254)` 浅蓝底、`10px 16px` | 蓝底会吃掉 `@Bot` 品牌色高亮，且 20px 药丸过像 IM |
+
+---
+
+## 三、设计决策：学什么、不学什么、与 DSH 对齐
+
+- **结论：取「Orca 的聊天流几何结构」×「DSH 的中性低饱和皮肤与 Markdown 正文字阶」**。
+  - **为什么不套单聊 `PromptBrief`**：`PromptBrief`（D72）服务的是主模型下发的几十行结构化派工任务书，左对齐折叠框会破坏群聊「我问 / Bot 答」的对话节奏。
+  - **为什么不直接套 DSH 蓝底 `UserMessageBubble`**：群帖内含 `@Bot` 语义高亮与插话/主 Bot 轻标，浅蓝底（`--dsw-specific-bubble`）会削弱 `@` 对比度，且 20px 药丸与编辑器式 `0.5px` 轻流风格冲突。
+  - **直接学 Orca 的 3 点**：① 删「你」独立顶行（右对齐 + 气泡已自明身份），时间戳退至气泡外下方右对齐（无标签时 hover 才显）；② 用户正文与 Bot 回复**100% 共用同一套字体栈/字号/字重/行高**；③ Bot 回复卡与运行卡**砍掉独立的第 2 行 `replyMetaBar`**，把过程展开收进状态头行内，收起态严守 **2 块（状态头 + 正文）**。
+  - **用 DSH 皮肤不抄 Orca 配色**：用户气泡改用 `--dsw-alias-card-fill`（浅色 `#fafafa` / 深色 `neutral-850`，与白底清晰分离）+ `0.5px solid var(--dsw-alias-border-l2)` + `12px`（`var(--dsw-radius-md)`），全走 `panel-chrome` token 与 D88 lint（零 `·`、零裸字号）。
+
+---
+
+## 四、`GroupRoomView.tsx` 具体修清单与结构草图
+
+| 目标位置（`main` `GroupRoomView.tsx`） | 具体改法 |
+|---|---|
+| `GroupUserPostCard`（`:745-767`）+ `styles.userPost*`（`:340-375`） | 1. **删除 `userPostMeta` 顶行与 `userPostAuthor`（「你」）**。<br>2. 气泡容器改 `maxWidth: 'min(720px, 82%)'`、`borderRadius: 'var(--dsw-radius-md, 12px)'`、`padding: '10px 14px'`、`background: CARD_SURFACE`（`--dsw-alias-card-fill`）、`border: CARD_BORDER`。<br>3. `userPostText` 统一对齐 Bot 正文：`fontFamily: 'var(--dsw-font-family)'`、`fontSize: FONT_SIZE_BODY`、`fontWeight: 400`、`lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))'`；`mentionChip` 改 `fontWeight: 400`（靠浅品牌底色+品牌文字色区分，不加粗）。<br>4. 时间戳与可选 Tag（`插话` / `主 Bot` / `备忘`）移至**气泡下方右对齐**次色单行（`11px`）：无 Tag 时通过 CSS class `.acp-room-post:hover .acp-room-post-foot` 默认 `opacity: 0`（高度收紧或贴底），悬停/聚焦显示。 |
+| `GroupReplyCard`（`:879-977`）+ `GroupRunningMemberCard`（`:1050-1126`） | 1. **删除独立的第 2 行 `replyMetaBar`**，收起态仅留「行 1 状态头 + 行 2 正文/运行摘要」。<br>2. 状态头中将「状态 + 耗时」包成行内紧凑按钮（后接 `IconChevronRightOutlineRegular` 12px，展开旋 90°，带 `aria-expanded`、`data-room-process-toggle` 与 `Esc` 归焦 ref），直接点击切换展开 `TurnBlocks`。<br>3. 原 `replyMetaBar` 右侧低频动作（「记入长期记忆」「打开完整会话 ↗」）收进状态头最右端官方 `Menu`（`⋯` 按钮，紧挨 `■` / `↩`），状态头维持单行 `24px`。 |
+
+```text
+用户帖（无「你」顶行，常态干净，hover 露时间）：
+                                        ┌─────────────────────────────────────────┐
+                                        │ @Frontend-Bot 请核对一下顶部消息样式和    │
+                                        │ 正文是否同一套字号字重。                  │
+                                        └─────────────────────────────────────────┘
+                                                      [插话]  1分钟前 (无标时 hover 显)
+
+Bot 回复 / 运行卡（收起态严格 2 块，过程展开在状态头行内）：
+● Frontend-Bot  ·  ~/Developer/app          #1  ·  已完成  ·  4秒 ▸   [↩]  [⋯]
+已经核对完毕，这里是 Bot 的常规回复正文（与用户帖同用 14px / 400 / 24px 行高）。
+```

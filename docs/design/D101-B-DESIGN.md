@@ -59,19 +59,23 @@
 
 ---
 
-## 五、定位改名与左列净化（并入同一面板改造）
+## 五、定位改名、左列净化与组设置弹窗候选（并入同一面板改造）
 
 1. **命名定案：选「Bot 群组 / `Bot Groups`」**（不选「Bot 团队」——易与 `.agents/acp-team.yml` 团队派工撞名；不选「Bot 协作」——偏抽象且不如名词直觉；4 字短名在左侧栏与宽/窄按钮均不截断）。
    - **只改文案，不改注册 ID**：`MONITOR_PANEL_ID = 'acp-monitor'`、`WORKBENCH_ENTRY_LAYER_ID`、`WORKBENCH_SHORTCUT_ID` 与 `⌘⌥A` / `Ctrl+Alt+A` 键位全部不变。
    - **同步改全套中英 locale 与命令别名**（`locales.ts`、`AcpWorkbenchEntry.tsx:107`）：`monitorPanelLabel` / `workbenchEntryLabel` / `workbenchTitle` → `Bot 群组` / `Bot Groups`；`workbenchEntryTitle` → `打开 Bot 群组` / `Open Bot Groups`；`workbenchShortcutLabel` → `打开或关闭 Bot 群组` / `Toggle Bot Groups`；快捷键 `aliases` 增 `['bot', 'bot groups', 'Bot 群组']` 并保留旧 `'acp'`/`'ACP 工作台'` 防老用户搜不到；`monitorTitle` 仅在 `d100Enabled===false` 旧监控台模式保留。
-2. **左列净化（`MainMonitor.tsx:896–908`，仅 `d100Enabled === true` 生效）**：
-   - **彻底移走有 `ownerSessionId` 的会话**（派工/伴随直聊）：**不再渲染 `nonWorkbenchOwnerGroups` 的 `owner` 组，且 `releasedChats` 过滤掉所有带 `ownerSessionId` 的会话**（即消除底部「已释放 (445)」噪音；数据不动，它们仍在各主会话右侧栏）。
-   - **左列四段清晰归属**：① **群组**（`groups`）→ ② **Bots**（`bots`，每 Bot 1 行，已释放历史随 Bot 顶栏切换）→ ③ **快速直聊**（活跃无主非 Bot 直聊 + **段内折叠「已释放 (N)」**仅收无主快速直聊）→ ④ 底部可展开 **「其他 (N)」**（仅当存在历史无主非直聊 `kind==='unowned'` 时出现，防找不到旧会话）。
-   - **`d100Enabled === false` 时**：保持现有监控台全量行为与 `ACP 实时监控` 标题零变更。
+2. **左列净化与僵尸空壳治理（`MainMonitor.tsx:896–908`，仅 `d100Enabled === true` 生效）**：
+   - **彻底移走有 `ownerSessionId` 的会话**（派工/伴随直聊）：**不再渲染 `nonWorkbenchOwnerGroups` 的 `owner` 组，且 `releasedChats` 过滤掉所有带 `ownerSessionId` 的会话**（消除底部「已释放 (445)」噪音；数据不动，仍在各主会话右侧栏）。
+   - **治理僵尸空壳**：零轮、无 `label`/`title` 且已释放的裸快速直聊（`turnCount===0 && !label && !inFlight && !active`）**默认不进「快速直聊」段**，静默归入底部可折叠「其他 (N)」（记录不删，只是不占视线）。
+   - **左列四段归属**：① **群组**（`groups`）→ ② **Bots**（`bots`，每 Bot 1 行，历史随顶栏切换）→ ③ **快速直聊**（活跃无主直聊 + 段内折叠有内容的已释放直聊）→ ④ 底部可展开 **「其他 (N)」**（历史无主非直聊 + 僵尸空壳直聊）。`d100Enabled === false` 时旧监控台零变更。
+3. **组设置 / 建组弹窗候选（`MainMonitor.tsx:1019–1047`、`WorkbenchModals.tsx`）**：
+   - **只从 `bots` 里选未入组 Bot**：`eligibleGroupCandidates` 改为遍历 `bots`（过滤 `takenBotIds`，每个 Bot 严格 1 条，取其当前活跃/最新会话，**彻底剔除无 `botId` 的裸 `chat-*` 直聊**）。
+   - **给旧直聊留出路**：候选区底部放一行轻操作「把快速直聊转为 Bot 后加入 →」（仅当存在有轮次或有标题的未入组裸直聊时显示），点击复用「新建 Bot」弹窗预填该会话名与 `cwd`、创建后直接入组。
+   - **已入组成员列表**：每条显 `Bot 名 + 缩写 cwd`；历史已入组的裸直聊强制走服务端下发的 `member.displayName`（`MainMonitor.tsx:1365`），绝不裸露 `chat-xxxxxxxx`。
 
 ---
 
-## 六、MVP 切法与版本号（`1.10.0`）
+## 六、MVP 切法与版本号（`1.9.2`）
 
-- **版本 `1.10.0`**（独立 minor 新能力，零破坏兼容）：一次交付 `tasks.json` + `boards/<chatId>.md` 存储、6 个组 MCP 工具（含 Codex 摘要兜底）、引导词、宽屏默认展开/窄屏切页右侧栏、人类直接编辑与「由你代写」留痕、回复卡底部活动芯片联动、以及「Bot 群组」改名与左列净化 + 全量安全/变异单测与真机验证。
+- **版本 `1.9.2`**（1.9.0 群组能力的完善补齐，接在 1.9.1 回复渲染修复之后，零破坏兼容、不升 minor）：一次交付 `tasks.json` + `boards/<chatId>.md` 存储、7 个组 MCP 工具（含 `delete_task` 软删与 Codex 摘要兜底）、引导词、宽屏默认展开/窄屏切页纯只读右侧栏（人类不编辑、仅保留「清空/彻底清除」安全逃生口，完整状态机与只读收口见 [D101-C-STATE-MACHINE.md](./D101-C-STATE-MACHINE.md)）、回复卡底部活动芯片联动、以及「Bot 群组」改名与左列净化 + 全量安全/变异单测与真机验证。
 - **延后另版**：群房审批停靠条（`BotGroupApprovalDock` 形态）、任务筛选排序与变更历史 Diff。
