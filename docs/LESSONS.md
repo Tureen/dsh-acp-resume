@@ -273,6 +273,12 @@
 
 ## 五、并行开发与合并
 
+> **隔离 DSH 做真机测试的硬前提(2026-12-10 事故)**:`dsh --profile web` 起的隔离实例,**默认的目录选择器在 macOS 上是原生实现**——`directory-picker-auto` 检测到「macOS + 本机回环地址」就选 `NSOpenPanel`,**系统对话框直接弹到用户桌面**,和 `DSH_HOME` 隔不隔离无关。1.9.0 的体验审查在隔离实例里点「选择目录」,最多弹了 6 次,用户以为自己桌面 DSH 出了问题、替它选了目录。五轮 D99/D100 审核都走过隔离环境,没暴露只因为**没人走过「选目录」这条路**。
+> - **违反会怎样**:用户屏幕上冒出来路不明的系统对话框;他选的目录进了隔离实例的工作区列表;更糟的是**信任**——「ACP 在动我的桌面」。
+> - **规矩**:① 隔离环境**启动前**先在 `cordis.patch.yml` 里把 `directory-picker` 换成 `@deepseek-ai/dsh-host-directory-picker-browse`(+ 客户端 `dsh-client-ui-directory-picker-browse`),并**验证**不透传——光配不算,1.9.0 审查配了但 `insert` 位置不对没生效;② 测试任务**不点任何「选择目录 / 添加工作区」**,工作区在 `localStorage` 预置;③ 每次重启隔离实例后、操作前 `pgrep -fl osascript`,有就先杀;④ **发现影响了用户就停**,不是修了再试——该审查发现弹窗后又重启了两次重试,那几次是多余的;⑤ 发现后如实报(它做到了):哪个实例、几个端口、弹了几次、用户选的目录写到了哪。
+> - **证据**:`/tmp/acp-ext-design/1.9.0-UX-AUDIT.md`「隔离环境事故」节;DSH `ui-directory-picker-native/src/client/index.ts:27`(`desktop === undefined ? ctx.uiWorkspace.pickDirectory() : desktop.pick()`)。
+
+
 > 这两天共做了四次多路并行开发与合并(例如 D47 Step 3–5 与 Step 6–9 并行、D46 与 D47/D48 并行),以下七条全部来自实操返工:
 
 1. **用独立 git worktree（共享同一 `.git` 对象的独立工作目录）+ 软链主仓 `node_modules`,不要在 worktree 里跑 `pnpm build`**。
