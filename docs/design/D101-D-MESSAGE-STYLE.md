@@ -54,3 +54,11 @@ Bot 回复 / 运行卡（收起态严格 2 块，过程展开在状态头行内�
 ● Frontend-Bot  ·  ~/Developer/app          #1  ·  已完成  ·  4秒 ▸   [↩]  [⋯]
 已经核对完毕，这里是 Bot 的常规回复正文（与用户帖同用 14px / 400 / 24px 行高）。
 ```
+
+## 补充(用户 1.9.0 真机截图后追加):正文列限宽
+
+**现象**:bot 回复正文**撑满整个右主区**——2728px 屏上一行 100+ 汉字(`GroupRoomView.tsx` 的 `replyBody` 没有 `maxWidth`)。
+
+**Orca 实测**(`native-chat-appearance-style.ts:39-40`、`main.css:349`):时间线列 `mx-auto w-full max-w-(--chat-content-max-width)`,**默认 `46rem`(736px)居中**;该变量用户可调(`full` → 无限制 / `wide` → 更宽 / 默认)。
+
+**修**:房间流的帖子与回复正文列统一 `maxWidth: 736px; marginInline: 'auto'`(和 DSH 主对话的阅读列宽对齐);**状态头、成员条、输入框不受此限**(撑满,操作件靠右)。代码块 / Diff / 终端块**随正文列限宽**,内部横滚。长路径仍走 `shortenDisplayPath`。
