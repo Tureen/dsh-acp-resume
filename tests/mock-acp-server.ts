@@ -416,6 +416,9 @@ function makeAgent() {
     },
     async prompt(params: PromptRequest, conn: AgentContext): Promise<PromptResponse> {
       promptCount += 1
+      if (process.env.MOCK_PROMPT_BLOCKS_FILE !== undefined) {
+        appendFileSync(process.env.MOCK_PROMPT_BLOCKS_FILE, `${JSON.stringify(params.prompt)}\n`)
+      }
       if (process.env.MOCK_UPDATED_OPTIONS) {
         await conn.notify(methods.client.session.update, { sessionId: params.sessionId, update: {
           sessionUpdate: 'config_option_update', configOptions: JSON.parse(process.env.MOCK_UPDATED_OPTIONS),

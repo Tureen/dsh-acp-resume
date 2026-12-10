@@ -54,6 +54,9 @@ export function chatEqual(a: PanelChat, b: PanelChat): boolean {
     && a.steer === b.steer
     && a.direct === b.direct
     && a.mainContextUnavailable === b.mainContextUnavailable
+    && a.botId === b.botId
+    && a.groupId === b.groupId
+    && a.groupContextUnavailable === b.groupContextUnavailable
     && latestTurnEqual(a.latestTurn, b.latestTurn)
 }
 

@@ -27,7 +27,8 @@ import { LiveSource, watchDescriptor, type WatchRemote } from './live-source.ts'
 import { callPanel, ChatsSource, type PanelRpc } from './chats-source.ts'
 import { ChatDetailSource } from './detail-source.ts'
 import { WorkflowsSource } from './workflows-source.ts'
-import type { ChatDetailInjected, ChatsPanelInjected, DetailSource } from './face.ts'
+import { GroupRoomSource, WorkbenchStateSource } from './workbench-source.ts'
+import type { ChatDetailInjected, ChatsPanelInjected, DetailSource, GroupRoomSourceFace, PanelBotProfile, PanelGroupRecord, StartChatResult } from './face.ts'
 import { en, PANEL_LOCALE, zh, type PanelCopyKey } from './locales.ts'
 import { registerToolViews, TOOL_VIEW_LOCALE, toolViewCopy, type ToolViewScope } from './tool-view.tsx'
 
@@ -331,10 +332,27 @@ export function apply(ctx: Context): void {
         }
       },
     }
+    const workbenchState = new WorkbenchStateSource(scope.connection.rpc)
+    scope.effect(() => () => { workbenchState.dispose() }, 'dsh-acp-resume.workbench-state')
+    const groupRooms = new Map<string, GroupRoomSource>()
+    scope.effect(() => () => {
+      for (const room of groupRooms.values()) room.dispose()
+      groupRooms.clear()
+    }, 'dsh-acp-resume.group-room-sources')
+    const groupRoomSourceFor = (groupId: string): GroupRoomSourceFace => {
+      let room = groupRooms.get(groupId)
+      if (room === undefined) {
+        room = new GroupRoomSource(scope.connection.rpc, groupId)
+        groupRooms.set(groupId, room)
+      }
+      return room
+    }
     scope.effect(() => registerMainMonitor(scope, {
       source,
       features,
       sourceFor: detailSourceFor,
+      workbenchState,
+      groupRoomSourceFor,
       followTurn: (chatId, ownerSessionId, startedAt, listener) => live.subscribe(chatId, ownerSessionId, startedAt, listener),
       backendStatus,
       workbench: {
@@ -349,9 +367,114 @@ export function apply(ctx: Context): void {
           void details.get(chatId)?.refresh()
           return res
         },
+        stopChat: async (chatId) => {
+          const res = await callPanel(scope.connection.rpc, 'workbenchStopChat', { chatId }) as { readonly stopped: boolean }
+          void source.refresh()
+          void details.get(chatId)?.refresh()
+          for (const room of groupRooms.values()) void room.refresh()
+          return res
+        },
         close: chatId => source.workbenchClose(chatId),
-        purge: (chatId, remote) => source.workbenchPurge(chatId, remote),
+        purge: async (chatId, remote) => {
+          const res = await source.workbenchPurge(chatId, remote)
+          void workbenchState.refresh()
+          return res
+        },
         settings: workbenchSettings,
+        createBot: async (input) => {
+          const res = await callPanel(scope.connection.rpc, 'workbenchCreateBot', { input }) as { readonly bot: PanelBotProfile; readonly chat?: StartChatResult }
+          void source.refresh()
+          void workbenchState.refresh()
+          return res
+        },
+        updateBot: async (botId, patch) => {
+          const res = await callPanel(scope.connection.rpc, 'workbenchUpdateBot', { botId, patch }) as PanelBotProfile
+          void source.refresh()
+          void workbenchState.refresh()
+          return res
+        },
+        readBotMemory: async (botId) => {
+          const res = await callPanel(scope.connection.rpc, 'workbenchReadBotMemory', { botId }) as { readonly content?: string }
+          return res?.content ?? ''
+        },
+        appendBotMemory: async (botId, note, meta) => {
+          return await callPanel(scope.connection.rpc, 'workbenchAppendBotMemory', {
+            botId,
+            note,
+            ...(meta === undefined ? {} : { meta }),
+          }) as { readonly content: string; readonly truncated: boolean; readonly droppedExcerpts?: number }
+        },
+        startBotChat: async (botId, options) => {
+          const res = await callPanel(scope.connection.rpc, 'workbenchStartBotChat', { botId, ...(options === undefined ? {} : { options }) }) as StartChatResult
+          void source.refresh()
+          void workbenchState.refresh()
+          return res
+        },
+        deleteBot: async (botId) => {
+          await callPanel(scope.connection.rpc, 'workbenchDeleteBot', { botId })
+          void source.refresh()
+          void workbenchState.refresh()
+        },
+        createGroup: async (input) => {
+          const res = await callPanel(scope.connection.rpc, 'workbenchCreateGroup', { input }) as PanelGroupRecord
+          void source.refresh()
+          void workbenchState.refresh()
+          return res
+        },
+        updateGroup: async (groupId, patch) => {
+          const res = await callPanel(scope.connection.rpc, 'workbenchUpdateGroup', { groupId, patch }) as PanelGroupRecord
+          void workbenchState.refresh()
+          void groupRooms.get(groupId)?.refresh()
+          return res
+        },
+        addGroupMember: async (groupId, chatId, roleHint) => {
+          const res = await callPanel(scope.connection.rpc, 'workbenchAddGroupMember', { groupId, chatId, ...(roleHint === undefined ? {} : { roleHint }) }) as PanelGroupRecord
+          void source.refresh()
+          void workbenchState.refresh()
+          void groupRooms.get(groupId)?.refresh()
+          return res
+        },
+        removeGroupMember: async (groupId, chatId) => {
+          const res = await callPanel(scope.connection.rpc, 'workbenchRemoveGroupMember', { groupId, chatId }) as PanelGroupRecord
+          void source.refresh()
+          void workbenchState.refresh()
+          void groupRooms.get(groupId)?.refresh()
+          return res
+        },
+        deleteGroup: async (groupId) => {
+          await callPanel(scope.connection.rpc, 'workbenchDeleteGroup', { groupId })
+          groupRooms.get(groupId)?.dispose()
+          groupRooms.delete(groupId)
+          void source.refresh()
+          void workbenchState.refresh()
+        },
+        postGroupMessage: async (groupId, text, expectedRevision) => {
+          const res = await callPanel(scope.connection.rpc, 'workbenchPostGroupMessage', {
+            groupId,
+            text,
+            ...(expectedRevision === undefined ? {} : { expectedRevision }),
+          }) as {
+            readonly wokenChatIds: readonly string[]
+            readonly steeredChatIds?: readonly string[]
+            readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
+          }
+          void source.refresh()
+          void groupRooms.get(groupId)?.refresh()
+          return {
+            wokenChatIds: res.wokenChatIds,
+            steeredChatIds: res.steeredChatIds ?? [],
+            skipped: res.skipped,
+          }
+        },
+        retryGroupReply: async (groupId, chatId, replySeq) => {
+          const res = await callPanel(scope.connection.rpc, 'workbenchRetryGroupReply', { groupId, chatId, replySeq }) as {
+            readonly retriedChatId: string
+            readonly inReplyToSeq: number
+          }
+          void source.refresh()
+          void groupRooms.get(groupId)?.refresh()
+          return res
+        },
       },
     }), 'dsh-acp-resume.main-monitor')
     // D97: quicker ways into that workbench, only on hosts with rc.5 `ui-layout` (older hosts get neither, silently).

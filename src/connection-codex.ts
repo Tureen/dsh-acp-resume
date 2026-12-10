@@ -75,6 +75,8 @@ interface CodexConnectionSpec extends AcpRunSpec {
   readonly approvalPolicy?: string
   /** Reasoning effort passed on every `turn/start`, when set. */
   readonly codexEffort?: string
+  /** Optional trusted developer-role instructions passed on `thread/start` (D100 group membership / Bot profile). */
+  readonly developerInstructions?: string
 }
 
 /** The Codex spawn and thread settings with a selected model for a new thread. */
@@ -578,10 +580,17 @@ function connectionError(
   )
 }
 
-/** Join the text blocks of an ACP prompt into Codex user-input items. */
+/** Convert ACP prompt blocks (text + embedded text resources) into separate Codex user-input items without concatenating them into the user text. */
 function toCodexInput(blocks: readonly AcpContentBlock[]): Array<{ type: 'text'; text: string; text_elements: [] }> {
-  const text = blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')
-  return [{ type: 'text', text, text_elements: [] }]
+  const items: Array<{ type: 'text'; text: string; text_elements: [] }> = []
+  for (const block of blocks) {
+    if (block.type === 'text') {
+      items.push({ type: 'text', text: block.text, text_elements: [] })
+    } else if (block.type === 'resource' && 'text' in block.resource && typeof block.resource.text === 'string') {
+      items.push({ type: 'text', text: block.resource.text, text_elements: [] })
+    }
+  }
+  return items.length > 0 ? items : [{ type: 'text', text: '', text_elements: [] }]
 }
 
 /** Terminal payload captured from a `turn/completed` notification. */
@@ -880,7 +889,14 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
           remoteThreadId = ''
         } else if (open.mode === 'new') {
           startupStage = 'new-session'
-          const reply = asRecord(await request('thread/start', { cwd: spec.cwd, ...threadParams, ephemeral: false }))
+          const reply = asRecord(await request('thread/start', {
+            cwd: spec.cwd,
+            ...threadParams,
+            ephemeral: false,
+            ...(spec.developerInstructions !== undefined && spec.developerInstructions.trim() !== ''
+              ? { developerInstructions: spec.developerInstructions }
+              : {}),
+          }))
           const threadId = str(asRecord(reply?.['thread'])?.['id'])
           if (threadId === undefined) {
             throw connectionError({ stage: 'new-session', category: 'protocol' }, new Error('Codex thread/start returned no thread id'))
@@ -951,6 +967,13 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
     // D28 read-only allowlist: exactly these two account methods, never a generic request.
     readAccount: () => request('account/read', {}),
     readRateLimits: () => request('account/rateLimits/read', { excludeResetCreditDetails: true }),
+    async injectDeveloperContext(text: string): Promise<void> {
+      if (text.trim() === '') return
+      await request('thread/inject_items', {
+        threadId,
+        items: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text }] }],
+      })
+    },
     async steer(message: string): Promise<AcpSteerResult> {
       const expectedTurnId = turn?.turnId
       if (expectedTurnId === undefined) throw new Error('acp-resume: no Codex turn is in flight to steer')

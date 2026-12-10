@@ -44,14 +44,43 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import type { BackendReport } from './backend-status.js'
+import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
+import type { BackendReport, BackendStatusSnapshot } from './backend-status.js'
 import { LiveBuffer, type LiveSubscription } from './live-buffer.js'
 import { TurnTimeline, type TurnEvent } from './turn-events.js'
 import type { ChatOptions, SessionChoices } from './chat-options.js'
 import type { AcpConnection, AcpSessionSpec, AcpSteerMode, AcpSteerResult, OpenAcpMode } from './connection.js'
-import { AcpConnectionError, isLoadSessionMissing, openAcpAdmin, openAcpConnection } from './connection.js'
+import { AcpConnectionError, AcpSteerUnsupportedError, isLoadSessionMissing, openAcpAdmin, openAcpConnection } from './connection.js'
 import { openCodexConnection } from './connection-codex.js'
 import type { MainContextBridge } from './main-context-bridge.js'
+import {
+  BOT_PURPOSE_MAX_CHARS,
+  BotMemoryStore,
+  buildBotFirstTurnContextResource,
+  buildGroupRoomDeltaResource,
+  buildGroupTrustedSummary,
+  generateEntityId,
+  GROUP_MAX_CONCURRENT_WAKES,
+  GROUP_POST_MAX_CHARS,
+  GROUP_ROLE_HINT_MAX_CHARS,
+  GroupRoomLog,
+  normalizeMultilineText,
+  normalizeSingleLineText,
+  parseRoomMentions,
+  SAFE_ENTITY_ID_PATTERN,
+  WORKBENCH_NAME_MAX_CHARS,
+  type BotMemoryExcerptMeta,
+  type BotProfile,
+  type GroupContextProvider,
+  type GroupContextSnapshot,
+  type GroupMember,
+  type GroupPeerSnapshot,
+  type GroupPeerTurnSnapshot,
+  type GroupRecord,
+  type GroupReplyPost,
+  type GroupRoomEntry,
+  type GroupUserPost,
+} from './bot-group-store.js'
 import { assertUsableCwd } from '@deepseek-ai/dsh-subagent'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { buildChildArgs, stripVolatileFlags, type AgentEngineSetting, type ModelSelect } from './engine.js'
@@ -66,6 +95,105 @@ import { DEFAULT_TEAM_ID, TeamConfigWarnDeduper, normalizeInstanceName, readWork
 import { WorkflowLog, type WorkflowRunRecord, type WorkflowStepSummary } from './workflow-log.js'
 import type { WorkflowObserver, WorkflowResult } from './workflow-engine.js'
 import type { MemberOutcome } from './workflow-record.js'
+
+/** Input for creating a persistent D100 workbench Bot. */
+export interface CreateBotInput {
+  readonly name: string
+  readonly purpose?: string
+  readonly backend?: string
+  readonly defaultCwd?: string
+}
+
+/** Patch input for updating a persistent D100 workbench Bot. */
+export interface UpdateBotInput {
+  readonly name?: string
+  readonly purpose?: string
+  readonly backend?: string | null
+  readonly defaultCwd?: string | null
+  readonly memory?: string
+}
+
+/** Input for creating a D100 workbench Group. */
+export interface CreateGroupInput {
+  readonly name: string
+  readonly defaultCwd?: string
+  readonly hostChatId?: string
+  readonly members?: readonly GroupMember[]
+}
+
+/** Patch input for updating a D100 workbench Group. */
+export interface UpdateGroupInput {
+  readonly name?: string
+  readonly defaultCwd?: string | null
+  readonly hostChatId?: string
+}
+
+/** Structured D31-safe reason why an unmentioned post could not route to the group's Main Bot (D100 A2). */
+export type GroupHostUnavailableReason =
+  | 'missing'
+  | 'deleted'
+  | 'removed'
+  | 'busy'
+  | 'backend-missing'
+  | 'backend-login'
+  | 'backend-timeout'
+  | 'backend-unready'
+
+/** Thrown when an unmentioned group post cannot be delivered to the group's Main Bot (never queued or downgraded). */
+export class GroupHostUnavailableError extends Error {
+  readonly reason: GroupHostUnavailableReason
+  readonly hostName?: string
+  constructor(reason: GroupHostUnavailableReason, hostName?: string) {
+    super(`acp-resume: group main bot unavailable (${reason})`)
+    this.name = 'GroupHostUnavailableError'
+    this.reason = reason
+    if (hostName !== undefined) this.hostName = hostName
+  }
+}
+
+/** Thrown when a Group Room post starts with an unrecognized `@mention` typo (D100 Round-3). */
+export class GroupUnknownMentionError extends Error {
+  readonly mention: string
+  constructor(mention: string) {
+    super(`acp-resume: unknown group member mention "@${mention}"`)
+    this.name = 'GroupUnknownMentionError'
+    this.mention = mention
+  }
+}
+
+/** Thrown when a Group Room post's expected `revision` is stale after membership or Main Bot changed (D100 Round-3). */
+export class GroupRevisionMismatchError extends Error {
+  readonly expectedRevision: number
+  readonly currentRevision: number
+  constructor(expectedRevision: number, currentRevision: number) {
+    super(`acp-resume: group revision mismatch (expected ${expectedRevision}, current ${currentRevision})`)
+    this.name = 'GroupRevisionMismatchError'
+    this.expectedRevision = expectedRevision
+    this.currentRevision = currentRevision
+  }
+}
+
+/** Result of posting a human message into a D100 Group Room. */
+export interface GroupPostResult {
+  readonly post: GroupUserPost
+  readonly wokenChatIds: readonly string[]
+  readonly steeredChatIds: readonly string[]
+  readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
+  /** Settling promises for each woken/steered bot turn. */
+  readonly wakes: readonly Promise<void>[]
+}
+
+/** Result of retrying a single failed Bot reply in a D100 Group Room without re-parsing `@` or duplicating the user post. */
+export interface GroupRetryResult {
+  readonly retriedChatId: string
+  readonly inReplyToSeq: number
+  readonly wake: Promise<void>
+}
+
+/** Normalize a Bot display name for duplicate checks (Unicode NFKC + trim + lowercase, D100). */
+export function normalizeBotNameKey(name: string): string {
+  return name.normalize('NFKC').trim().toLowerCase()
+}
 
 /** A workflow running in this pool instance (D29), as the panel sees it; memory only. */
 export interface RunningWorkflow {
@@ -160,6 +288,12 @@ export interface PooledChatInfo {
   readonly direct?: true
   /** Companion direct chat could not attach the on-demand main-session MCP tool on this backend (D99); memory-only projection. */
   readonly mainContextUnavailable?: true
+  /** Persistent Bot identity owning this standalone workbench chat (D100); optional additive registry field. */
+  readonly botId?: string
+  /** Workbench group id this ownerless chat currently belongs to (D100); memory-only projection from `registry.groups`. */
+  readonly groupId?: string
+  /** Workbench group member cannot mount read-only peer MCP tools on this backend (e.g., Codex MVP per D100 probe); memory-only projection. */
+  readonly groupContextUnavailable?: true
 }
 
 /** Mid-turn steer availability reported by list tools (D51). */
@@ -234,6 +368,8 @@ export interface PoolSendHooks {
   readonly onText?: (text: string) => void
   /** Resolves this turn's ACP permission request under `permission: ask`; absent fails closed. */
   readonly permissionResolver?: PermissionRequestResolver
+  /** Optional protocol-native ACP `ContentBlock::Resource` blocks sent ahead of the clean user text block (D100 A4). */
+  readonly contextResources?: readonly AcpContentBlock[]
 }
 
 /** Pool construction inputs: the spawn base plus durability knobs. */
@@ -279,6 +415,8 @@ export interface PoolOptions {
   readonly mainContextBridge?: MainContextBridge
   /** Override async MCP `initialize` grace window (ms) before reporting `mainContextUnavailable` (default {@link MAIN_CONTEXT_INIT_GRACE_MS}). */
   readonly mainContextInitGraceMs?: number
+  /** Optional read-only backend readiness snapshot provider for Main Bot availability checks (D100 A2). */
+  readonly backendStatus?: () => BackendStatusSnapshot
   /** Host admission for new chats, independent of existing chats' saved bindings. */
   readonly dispatch?: {
     select(backend?: string, signal?: AbortSignal): string | Promise<string>
@@ -314,6 +452,8 @@ interface RegistryEntry {
    * and pool reloads; older registries omit it and mean a dispatched chat.
    */
   direct?: true
+  /** Optional (D100): persistent Bot profile id owning this standalone workbench chat; omitted when absent. */
+  botId?: string
   command: string
   args: readonly string[]
   lastActive: number
@@ -335,6 +475,8 @@ export interface PoolStartOptions {
   readonly chatId?: string
   /** Record the chat as opened directly from the sidebar (D89/D93), in the same registry write that creates it. */
   readonly direct?: true
+  /** Bind this new ownerless standalone chat to a persistent Bot profile (D100). */
+  readonly botId?: string
 }
 
 /** One prompt currently running on a pooled chat; a volatile panel projection, not a turn-log record. */
@@ -355,6 +497,10 @@ interface RegistryFile {
   sessions: RegistryEntry[]
   /** D27 role rosters by owner session; absent in registries written before rosters. */
   rosters?: RosterTable
+  /** D100 persistent workbench Bots; omitted when empty so pre-D100 registries round-trip byte-identical. */
+  bots?: BotProfile[]
+  /** D100 persistent workbench Groups; omitted when empty so pre-D100 registries round-trip byte-identical. */
+  groups?: GroupRecord[]
 }
 
 /** Who addresses a role and where its workspace team file is looked up from (D27). */
@@ -407,6 +553,8 @@ interface LiveChat {
   conn: AcpConnection
   /** Epoch ms when this live connection was attached (D99 async MCP init grace window). */
   readonly openedAt: number
+  /** Turns settled on this specific connection instance (for D99/D100 post-reconnect MCP init grace). */
+  turnsOnConnection: number
   idleTimer: NodeJS.Timeout | undefined
   busy: boolean
   changing?: boolean
@@ -512,6 +660,82 @@ function isRegistryFile(value: unknown): value is RegistryFile {
     && Array.isArray(Reflect.get(value, 'sessions'))
 }
 
+function sanitizeBotProfile(raw: unknown): BotProfile | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
+  const rec = raw as Record<string, unknown>
+  const id = rec['id']
+  const name = rec['name']
+  const purpose = rec['purpose']
+  const createdAt = rec['createdAt']
+  const updatedAt = rec['updatedAt']
+  if (typeof id !== 'string' || !SAFE_ENTITY_ID_PATTERN.test(id)) return undefined
+  if (typeof name !== 'string' || name.trim() === '') return undefined
+  if (typeof purpose !== 'string') return undefined
+  if (typeof createdAt !== 'number' || !Number.isFinite(createdAt)) return undefined
+  if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)) return undefined
+  const backend = typeof rec['backend'] === 'string' && rec['backend'].trim() !== '' ? rec['backend'] : undefined
+  const defaultCwd = typeof rec['defaultCwd'] === 'string' && rec['defaultCwd'].trim() !== '' ? rec['defaultCwd'] : undefined
+  return {
+    id,
+    name,
+    purpose,
+    ...(backend === undefined ? {} : { backend }),
+    ...(defaultCwd === undefined ? {} : { defaultCwd }),
+    createdAt,
+    updatedAt,
+  }
+}
+
+function sanitizeGroupRecord(raw: unknown): { readonly record?: GroupRecord; readonly droppedMembers: number } {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { droppedMembers: 0 }
+  const rec = raw as Record<string, unknown>
+  const id = rec['id']
+  const name = rec['name']
+  const rawMembers = rec['members']
+  const createdAt = rec['createdAt']
+  const updatedAt = rec['updatedAt']
+  if (typeof id !== 'string' || !SAFE_ENTITY_ID_PATTERN.test(id)) return { droppedMembers: 0 }
+  if (typeof name !== 'string' || name.trim() === '') return { droppedMembers: 0 }
+  if (!Array.isArray(rawMembers)) return { droppedMembers: 0 }
+  if (typeof createdAt !== 'number' || !Number.isFinite(createdAt)) return { droppedMembers: 0 }
+  if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)) return { droppedMembers: 0 }
+  const members: GroupMember[] = []
+  const seen = new Set<string>()
+  let droppedMembers = 0
+  for (const item of rawMembers) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      droppedMembers += 1
+      continue
+    }
+    const m = item as Record<string, unknown>
+    const chatId = m['chatId']
+    if (typeof chatId !== 'string' || chatId.trim() === '' || seen.has(chatId)) {
+      droppedMembers += 1
+      continue
+    }
+    seen.add(chatId)
+    const roleHint = typeof m['roleHint'] === 'string' && m['roleHint'].trim() !== '' ? m['roleHint'] : undefined
+    members.push(roleHint === undefined ? { chatId } : { chatId, roleHint })
+  }
+  const defaultCwd = typeof rec['defaultCwd'] === 'string' && rec['defaultCwd'].trim() !== '' ? rec['defaultCwd'] : undefined
+  const hostChatId = typeof rec['hostChatId'] === 'string' && rec['hostChatId'].trim() !== '' ? rec['hostChatId'] : undefined
+  const rawRev = rec['revision']
+  const revision = typeof rawRev === 'number' && Number.isSafeInteger(rawRev) && rawRev >= 0 ? rawRev : undefined
+  return {
+    record: {
+      id,
+      name,
+      ...(defaultCwd === undefined ? {} : { defaultCwd }),
+      ...(hostChatId === undefined ? {} : { hostChatId }),
+      ...(revision === undefined ? {} : { revision }),
+      members,
+      createdAt,
+      updatedAt,
+    },
+    droppedMembers,
+  }
+}
+
 /**
  * Durable, atomically-written chat registry. Single-writer (this pool).
  * A missing file is an empty registry. An unreadable, unparsable, or
@@ -546,6 +770,62 @@ class ChatRegistry implements RosterStore {
     const rosters = this.file.rosters
     if (rosters !== undefined && Object.keys(toRosterTable(rosters)).length !== Object.keys(rosters).length) {
       onWarn?.(`acp-resume: registry ${path} has a malformed rosters section; unreadable rosters are treated as empty`)
+    }
+    // D100 B1: validate every Bot, Group, and session.botId entry on load; skip corrupt items with onWarn
+    // so a single malformed record can never crash listChats() or lock the panel.
+    const rawBots: unknown = this.file.bots
+    if (rawBots !== undefined) {
+      if (!Array.isArray(rawBots)) {
+        delete this.file.bots
+        onWarn?.(`acp-resume: registry ${path} has a malformed bots section; treating as empty`)
+      } else {
+        const cleanBots: BotProfile[] = []
+        let dropped = 0
+        for (const item of rawBots) {
+          const valid = sanitizeBotProfile(item)
+          if (valid !== undefined) cleanBots.push(valid)
+          else dropped += 1
+        }
+        if (dropped > 0) {
+          onWarn?.(`acp-resume: registry ${path} skipped ${dropped} malformed bot entry(ies)`)
+        }
+        if (cleanBots.length === 0) delete this.file.bots
+        else this.file.bots = cleanBots
+      }
+    }
+    const rawGroups: unknown = this.file.groups
+    if (rawGroups !== undefined) {
+      if (!Array.isArray(rawGroups)) {
+        delete this.file.groups
+        onWarn?.(`acp-resume: registry ${path} has a malformed groups section; treating as empty`)
+      } else {
+        const cleanGroups: GroupRecord[] = []
+        let droppedGroups = 0
+        let droppedMembers = 0
+        for (const item of rawGroups) {
+          const res = sanitizeGroupRecord(item)
+          droppedMembers += res.droppedMembers
+          if (res.record !== undefined) cleanGroups.push(res.record)
+          else droppedGroups += 1
+        }
+        if (droppedGroups > 0 || droppedMembers > 0) {
+          onWarn?.(`acp-resume: registry ${path} skipped ${droppedGroups} malformed group(s) and ${droppedMembers} malformed member entry(ies)`)
+        }
+        if (cleanGroups.length === 0) delete this.file.groups
+        else this.file.groups = cleanGroups
+      }
+    }
+    let invalidSessionBotIds = 0
+    for (const session of this.file.sessions) {
+      if (typeof session !== 'object' || session === null) continue
+      const rawBotId: unknown = Reflect.get(session, 'botId')
+      if (rawBotId !== undefined && (typeof rawBotId !== 'string' || !SAFE_ENTITY_ID_PATTERN.test(rawBotId))) {
+        delete (session as { botId?: unknown }).botId
+        invalidSessionBotIds += 1
+      }
+    }
+    if (invalidSessionBotIds > 0) {
+      onWarn?.(`acp-resume: registry ${path} cleared ${invalidSessionBotIds} invalid session botId reference(s)`)
     }
   }
 
@@ -586,13 +866,87 @@ class ChatRegistry implements RosterStore {
     this.write({ ...this.file, sessions: next })
   }
 
+  bots(): readonly BotProfile[] {
+    return Array.isArray(this.file.bots) ? this.file.bots : []
+  }
+
+  getBot(botId: string): BotProfile | undefined {
+    return this.bots().find(bot => bot.id === botId)
+  }
+
+  upsertBot(bot: BotProfile): void {
+    const next = this.bots().filter(existing => existing.id !== bot.id)
+    next.push(bot)
+    this.write({ ...this.file, bots: next })
+  }
+
+  removeBot(botId: string): void {
+    const current = this.bots()
+    if (!current.some(bot => bot.id === botId)) return
+    const next = current.filter(bot => bot.id !== botId)
+    const file: RegistryFile = { ...this.file }
+    if (next.length === 0) delete file.bots
+    else file.bots = next
+    this.write(file)
+  }
+
+  groups(): readonly GroupRecord[] {
+    return Array.isArray(this.file.groups) ? this.file.groups : []
+  }
+
+  getGroup(groupId: string): GroupRecord | undefined {
+    return this.groups().find(group => group.id === groupId)
+  }
+
+  groupOfChat(chatId: string): GroupRecord | undefined {
+    return this.groups().find(group => group.members.some(m => m.chatId === chatId))
+  }
+
+  upsertGroup(group: GroupRecord): void {
+    const next = this.groups().filter(existing => existing.id !== group.id)
+    next.push(group)
+    this.write({ ...this.file, groups: next })
+  }
+
+  removeGroup(groupId: string): void {
+    const current = this.groups()
+    if (!current.some(group => group.id === groupId)) return
+    const next = current.filter(group => group.id !== groupId)
+    const file: RegistryFile = { ...this.file }
+    if (next.length === 0) delete file.groups
+    else file.groups = next
+    this.write(file)
+  }
+
+  removeChatFromGroups(chatId: string): readonly string[] {
+    const current = this.groups()
+    if (current.length === 0) return []
+    const affected: string[] = []
+    const next = current.map(group => {
+      if (!group.members.some(m => m.chatId === chatId)) return group
+      affected.push(group.id)
+      return {
+        ...group,
+        members: group.members.filter(m => m.chatId !== chatId),
+        revision: (group.revision ?? 0) + 1,
+        updatedAt: Date.now(),
+      }
+    })
+    if (affected.length === 0) return []
+    this.write({ ...this.file, groups: next })
+    return affected
+  }
+
   /** Disk first, then memory: a failed write throws and leaves both at the previous state. */
   private write(next: RegistryFile): void {
+    const clean: RegistryFile = { ...next }
+    if (clean.bots !== undefined && clean.bots.length === 0) delete clean.bots
+    if (clean.groups !== undefined && clean.groups.length === 0) delete clean.groups
     mkdirSync(dirname(this.path), { recursive: true })
     const tmp = `${this.path}.tmp`
-    writeFileSync(tmp, JSON.stringify(next, undefined, 2))
+    writeFileSync(tmp, JSON.stringify(clean, undefined, 2))
     renameSync(tmp, this.path)
-    this.file = next
+    this.file = clean
   }
 }
 
@@ -632,6 +986,16 @@ export class AcpSessionPool {
   private readonly reconnectOverrides = new Map<string, { readonly model?: string; readonly effort?: string }>()
   /** Companion direct chats whose backend fell back without main-session MCP (D99); memory only, never persisted. */
   private readonly mainContextFallbackChats = new Set<string>()
+  /** Workbench group members whose backend cannot mount group MCP (Codex MVP or rejected mcpServers, D100); memory only. */
+  private readonly groupContextFallbackChats = new Set<string>()
+  /** Chats whose group membership changed while a turn was in flight; released on turn settle so next turn refreshes MCP (D100). */
+  private readonly dirtyMcpChats = new Set<string>()
+  /** Codex group chats whose membership changed while busy; injected via `thread/inject_items` after turn settle (D100 A4). */
+  private readonly dirtyCodexContextChats = new Set<string>()
+  /** Host-managed `bots/<id>/MEMORY.md` store (D100). */
+  private readonly botMemory: BotMemoryStore
+  /** Pointer-only `groups/<id>.jsonl` room log (D100). */
+  private readonly groupLog: GroupRoomLog
   /** Session-scoped active team choice; memory only, never persisted (D57). */
   private readonly activeTeams = new Map<string, string>()
   /** Latest session title reported by `session_info_update` per chat; memory only, never persisted (D58 Step 4). */
@@ -650,6 +1014,9 @@ export class AcpSessionPool {
     this.roster = new Roster(this.registry)
     this.turnLog = new TurnLog(join(dirname(opts.registryPath), 'turns'), opts.onWarn)
     this.workflowLog = new WorkflowLog(join(dirname(opts.registryPath), 'workflows'), opts.onWarn)
+    this.botMemory = new BotMemoryStore(opts.registryPath)
+    this.groupLog = new GroupRoomLog(opts.registryPath, opts.onWarn)
+    this.opts.mainContextBridge?.setGroupProvider(this.createGroupContextProvider())
   }
 
   /** Registry rows (durable chats, live or released). */
@@ -657,6 +1024,10 @@ export class AcpSessionPool {
     return this.registry.all().map(e => {
       const backend = this.backendName(e)
       const title = this.titleFor(e.chatId, e)
+      const groupId = e.direct === true && (e.ownerSessionId === undefined || e.ownerSessionId === '')
+        ? this.registry.groupOfChat(e.chatId)?.id
+        : undefined
+      const active = this.live.has(e.chatId)
       return this.withAttention(e.chatId, {
         chatId: e.chatId,
         remoteSessionId: e.remoteSessionId,
@@ -670,12 +1041,15 @@ export class AcpSessionPool {
         backendCount: this.backends.size,
         ...(this.live.get(e.chatId)?.inFlight === undefined ? {} : { inFlight: this.live.get(e.chatId)?.inFlight }),
         ...this.rowSettings(e.chatId),
-        active: this.live.has(e.chatId),
+        active,
         lastActive: e.lastActive,
         steer: this.steerSupportFor(e.chatId, backend),
         ...(this.remoteDeleteFor(e.chatId, backend) === undefined ? {} : { remoteDelete: 'supported' as const }),
         ...(e.direct === true ? { direct: true as const } : {}),
-        ...(this.isMainContextUnavailable(e.chatId, e.direct === true, e.ownerSessionId, this.live.has(e.chatId), e.turnCount) ? { mainContextUnavailable: true as const } : {}),
+        ...(typeof e.botId === 'string' && e.botId !== '' ? { botId: e.botId } : {}),
+        ...(groupId === undefined ? {} : { groupId }),
+        ...(this.isMainContextUnavailable(e.chatId, e.direct === true, e.ownerSessionId, active, e.turnCount) ? { mainContextUnavailable: true as const } : {}),
+        ...(this.isGroupContextUnavailable(e.chatId, backend, groupId, active, e.turnCount) ? { groupContextUnavailable: true as const } : {}),
       })
     })
   }
@@ -742,6 +1116,29 @@ export class AcpSessionPool {
       const live = this.live.get(chatId)
       const graceMs = this.opts.mainContextInitGraceMs ?? MAIN_CONTEXT_INIT_GRACE_MS
       if (live !== undefined && (turnCount ?? 0) === 0 && (Date.now() - live.openedAt) < graceMs) {
+        return false
+      }
+      return true
+    }
+    return false
+  }
+
+  /**
+   * Honest availability check for D100 group peer-reading tools:
+   * - Codex backend -> unavailable (fail-closed per Step 0 probe; still gets direct room-header & MEMORY.md injection).
+   * - Explicit fallback (backend rejected MCP) -> unavailable.
+   * - Live ACP group member whose shim did not initialize within the grace window or after a turn -> unavailable.
+   */
+  private isGroupContextUnavailable(chatId: string, backend: string, groupId: string | undefined, active: boolean, _turnCount?: number): boolean {
+    if (groupId === undefined) return false
+    if (this.backends.get(backend)?.protocol === 'codex') return true
+    if (this.opts.mainContextBridge === undefined) return true
+    if (this.groupContextFallbackChats.has(chatId)) return true
+    if (active && this.opts.mainContextBridge.tokenKind(chatId) === 'group' && !this.opts.mainContextBridge.isInitialized(chatId)) {
+      const live = this.live.get(chatId)
+      const graceMs = this.opts.mainContextInitGraceMs ?? MAIN_CONTEXT_INIT_GRACE_MS
+      // Allow the async-init grace window after every new connection or reconnect before any turn settles on it.
+      if (live !== undefined && live.turnsOnConnection === 0 && (Date.now() - live.openedAt) < graceMs) {
         return false
       }
       return true
@@ -976,18 +1373,29 @@ export class AcpSessionPool {
     const backendSpec = this.backends.get(backend)
     if (backendSpec === undefined) throw new Error(`acp-resume: unknown backend ${backend}`)
     const ownerSessionId = options.ownerSessionId?.trim() ?? ''
+    const botId = options.botId?.trim() ?? ''
+    if (botId !== '') {
+      if (options.direct !== true || ownerSessionId !== '') {
+        throw new Error('acp-resume: bot chats must be ownerless direct workbench chats')
+      }
+      if (this.registry.getBot(botId) === undefined) {
+        throw new Error(`acp-resume: unknown bot ${botId}`)
+      }
+    }
     const chatId = options.chatId ?? `chat-${randomUUID()}`
     if (options.chatId !== undefined && (!/^chat-[\w-]+$/.test(chatId) || this.registry.get(chatId) !== undefined || this.starting.has(chatId))) {
       throw new Error(`acp-resume: chat id ${chatId} is malformed or already in use`)
     }
     const now = Date.now()
     const controller = new AbortController()
-    const companion = options.direct === true && ownerSessionId !== '' ? { chatId, ownerSessionId } : undefined
+    const mcpScope = options.direct === true && ownerSessionId !== ''
+      ? { kind: 'companion' as const, chatId, ownerSessionId }
+      : undefined
     const opening = (async (): Promise<AcpConnection> => {
       const startupSignal = windowSignal(controller, signal)
       let conn: AcpConnection
       try {
-        conn = await this.connect(backendSpec, cwd, { mode: 'new' }, startupSignal, 'start', companion)
+        conn = await this.connect(backendSpec, cwd, { mode: 'new' }, startupSignal, 'start', mcpScope)
       } catch (error: unknown) {
         this.opts.mainContextBridge?.revoke(chatId)
         if (!startupSignal.aborted && error instanceof AcpConnectionError && this.opts.dispatch !== undefined) {
@@ -1018,6 +1426,7 @@ export class AcpSessionPool {
           ...(ownerSessionId === '' ? {} : { ownerSessionId }),
           backend,
           ...(options.direct === true ? { direct: true as const } : {}),
+          ...(botId === '' ? {} : { botId }),
           command: backendSpec.specBase.command,
           args: backendSpec.specBase.args,
           lastActive: now,
@@ -1043,7 +1452,7 @@ export class AcpSessionPool {
     }
     this.assertLive()
     const fallbackNotice = route.fallbackFrom === undefined ? undefined : this.fallbackNotice(route.fallbackFrom, backend)
-    return { chatId, remoteSessionId: conn.remoteSessionId, cwd, ...(label === '' ? {} : { label }), ...(ownerSessionId === '' ? {} : { ownerSessionId }), backend, backendDisplay: this.displayBackend(backend), backendCount: this.backends.size, active: true, lastActive: now, steer: this.steerSupportFor(chatId, backend), ...(options.direct === true ? { direct: true as const } : {}), ...(this.isMainContextUnavailable(chatId, options.direct === true, ownerSessionId === '' ? undefined : ownerSessionId, true) ? { mainContextUnavailable: true as const } : {}), ...(fallbackNotice === undefined ? {} : { fallbackNotice }) }
+    return { chatId, remoteSessionId: conn.remoteSessionId, cwd, ...(label === '' ? {} : { label }), ...(ownerSessionId === '' ? {} : { ownerSessionId }), backend, backendDisplay: this.displayBackend(backend), backendCount: this.backends.size, active: true, lastActive: now, steer: this.steerSupportFor(chatId, backend), ...(options.direct === true ? { direct: true as const } : {}), ...(botId === '' ? {} : { botId }), ...(this.isMainContextUnavailable(chatId, options.direct === true, ownerSessionId === '' ? undefined : ownerSessionId, true) ? { mainContextUnavailable: true as const } : {}), ...(fallbackNotice === undefined ? {} : { fallbackNotice }) }
   }
 
   /**
@@ -1162,8 +1571,27 @@ export class AcpSessionPool {
     chat.jobText = hooks.onText
     const timeline = new TurnTimeline()
     chat.timeline = timeline
+    const promptBlocks: AcpContentBlock[] = []
+    if (entry.botId !== undefined) {
+      const hasPriorTurn = !freshSession && ((entry.turnCount ?? 0) > 0 || this.turnLog.read(chatId).some(e => e.kind === 'turn'))
+      if (!hasPriorTurn) {
+        const bot = this.registry.getBot(entry.botId)
+        if (bot !== undefined) {
+          const botResource = buildBotFirstTurnContextResource({
+            bot,
+            memory: this.botMemory.read(bot.id),
+          })
+          if (botResource !== undefined) promptBlocks.push(botResource)
+        }
+      }
+    }
+    if (hooks.contextResources !== undefined && hooks.contextResources.length > 0) {
+      promptBlocks.push(...hooks.contextResources)
+    }
+    // D100 A4: User prompt text block stays 100% pure — never prepend background strings onto user text.
+    promptBlocks.push({ type: 'text', text: message })
     const turnPromise = conn.prompt(
-      [{ type: 'text', text: message }],
+      promptBlocks,
       signal ?? new AbortController().signal,
       chat,
       hooks.permissionResolver,
@@ -1217,6 +1645,7 @@ export class AcpSessionPool {
       }
     } finally {
       this.recordBackendChoices(chatId, chat.conn.sessionChoices)
+      chat.turnsOnConnection += 1
       chat.busy = false
       chat.busyPromise = undefined
       chat.jobText = undefined
@@ -1224,7 +1653,14 @@ export class AcpSessionPool {
       if (chat.timeline === timeline) chat.timeline = undefined
       chat.buffer?.settle()
       chat.buffer = undefined
-      if (!this.disposed) this.armIdle(chat)
+      if (this.dirtyMcpChats.delete(chatId) && !this.disposed && this.live.get(chatId) === chat && chat.closing === undefined) {
+        void this.close(chatId).catch((error: unknown) => { this.report(error) })
+      } else {
+        if (this.dirtyCodexContextChats.delete(chatId) && !this.disposed && this.live.get(chatId) === chat && chat.closing === undefined) {
+          this.injectCodexGroupContext(chatId, chat)
+        }
+        if (!this.disposed) this.armIdle(chat)
+      }
     }
   }
 
@@ -1316,11 +1752,20 @@ export class AcpSessionPool {
     let remote: 'deleted' | 'already-gone' | undefined
     if (options.remote === true && entry !== undefined) remote = await this.deleteRemoteSession(entry)
     const owner = entry?.ownerSessionId
+    const affectedGroup = this.registry.groupOfChat(chatId)
+    const remainingPeers = affectedGroup === undefined ? [] : affectedGroup.members.map(m => m.chatId).filter(id => id !== chatId)
     this.registry.remove(chatId)
+    this.registry.removeChatFromGroups(chatId)
     this.roster.removeChat(chatId)
     this.consecutiveErrorTurns.delete(chatId)
     this.mainContextFallbackChats.delete(chatId)
+    this.groupContextFallbackChats.delete(chatId)
+    this.dirtyMcpChats.delete(chatId)
+    this.dirtyCodexContextChats.delete(chatId)
     this.opts.mainContextBridge?.revoke(chatId)
+    if (remainingPeers.length > 0) {
+      this.refreshGroupMembersContext(remainingPeers, { revokeNow: false })
+    }
     this.reconnectOverrides.delete(chatId)
     this.sessionTitles.delete(chatId)
     this.turnLog.remove(chatId)
@@ -1367,6 +1812,882 @@ export class AcpSessionPool {
       if (error instanceof RemoteDeleteRefused) throw new Error(`acp-resume: ${error.message}; the local record is kept`, { cause: error })
       const category = error instanceof AcpConnectionError ? error.category : 'transport'
       throw new Error(`acp-resume: deleting the remote session for chat ${entry.chatId} failed (stage: remote-delete; category: ${category}); the local record is kept`, { cause: error })
+    }
+  }
+
+  // ---- D100 Pure ACP Bots, Groups & Group Rooms -------------------------
+
+  /** All persistent workbench Bots (sorted by most recently updated first). */
+  listBots(): readonly BotProfile[] {
+    return [...this.registry.bots()].sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  /** One persistent workbench Bot by id. */
+  getBot(botId: string): BotProfile | undefined {
+    return this.registry.getBot(botId)
+  }
+
+  /** Create a persistent workbench Bot profile (`registry.bots`, D100). */
+  createBot(input: CreateBotInput): BotProfile {
+    this.assertLive()
+    const name = normalizeSingleLineText(input.name, 'bot name', WORKBENCH_NAME_MAX_CHARS)
+    if (name.includes('/')) {
+      throw new Error('acp-resume: bot name must not contain "/"')
+    }
+    const normalizedKey = normalizeBotNameKey(name)
+    if (this.registry.bots().some(b => normalizeBotNameKey(b.name) === normalizedKey)) {
+      throw new Error(`acp-resume: a bot named "${name}" already exists`)
+    }
+    const purpose = input.purpose === undefined
+      ? ''
+      : normalizeMultilineText(input.purpose, 'bot purpose', BOT_PURPOSE_MAX_CHARS)
+    const backend = input.backend?.trim() || undefined
+    if (backend !== undefined && !this.backends.has(backend)) {
+      throw new Error(`acp-resume: unknown backend ${backend}`)
+    }
+    const defaultCwd = input.defaultCwd?.trim() || undefined
+    if (defaultCwd !== undefined) {
+      assertUsableCwd('acp-resume', 'bot defaultCwd', defaultCwd)
+    }
+    const now = Date.now()
+    const bot: BotProfile = {
+      id: generateEntityId('bot'),
+      name,
+      purpose,
+      ...(backend === undefined ? {} : { backend }),
+      ...(defaultCwd === undefined ? {} : { defaultCwd }),
+      createdAt: now,
+      updatedAt: now,
+    }
+    this.registry.upsertBot(bot)
+    return bot
+  }
+
+  /** Update a persistent Bot profile and optionally overwrite its `MEMORY.md`. Workspace (`defaultCwd`) is immutable after creation (D100 A5). */
+  updateBot(botId: string, patch: UpdateBotInput): BotProfile {
+    this.assertLive()
+    const existing = this.registry.getBot(botId)
+    if (existing === undefined) throw new Error(`acp-resume: unknown bot ${botId}`)
+    const name = patch.name === undefined
+      ? existing.name
+      : normalizeSingleLineText(patch.name, 'bot name', WORKBENCH_NAME_MAX_CHARS)
+    if (name.includes('/')) {
+      throw new Error('acp-resume: bot name must not contain "/"')
+    }
+    const normalizedKey = normalizeBotNameKey(name)
+    if (this.registry.bots().some(b => b.id !== botId && normalizeBotNameKey(b.name) === normalizedKey)) {
+      throw new Error(`acp-resume: a bot named "${name}" already exists`)
+    }
+    const purpose = patch.purpose === undefined
+      ? existing.purpose
+      : normalizeMultilineText(patch.purpose, 'bot purpose', BOT_PURPOSE_MAX_CHARS)
+    let backend = existing.backend
+    if (patch.backend === null || patch.backend === '') {
+      backend = undefined
+    } else if (patch.backend !== undefined) {
+      const trimmed = patch.backend.trim()
+      if (!this.backends.has(trimmed)) throw new Error(`acp-resume: unknown backend ${trimmed}`)
+      backend = trimmed
+    }
+    // D100 A5: Bot workspace (`defaultCwd`) is fixed after creation to keep AGENTS.md and workspace skills consistent.
+    if (patch.defaultCwd !== undefined) {
+      const requested = patch.defaultCwd === null || patch.defaultCwd.trim() === '' ? undefined : patch.defaultCwd.trim()
+      if (requested !== existing.defaultCwd) {
+        throw new Error('acp-resume: bot workspace cannot be changed after creation')
+      }
+    }
+    const defaultCwd = existing.defaultCwd
+    if (patch.memory !== undefined) {
+      this.botMemory.write(botId, patch.memory)
+    }
+    const updated: BotProfile = {
+      id: existing.id,
+      name,
+      purpose,
+      ...(backend === undefined ? {} : { backend }),
+      ...(defaultCwd === undefined ? {} : { defaultCwd }),
+      createdAt: existing.createdAt,
+      updatedAt: Date.now(),
+    }
+    this.registry.upsertBot(updated)
+    return updated
+  }
+
+  /** Read a Bot's host-managed `bots/<id>/MEMORY.md` (empty when absent, ≤ 8 KiB). */
+  readBotMemory(botId: string): string {
+    if (this.registry.getBot(botId) === undefined) throw new Error(`acp-resume: unknown bot ${botId}`)
+    return this.botMemory.read(botId)
+  }
+
+  /** Overwrite a Bot's host-managed `bots/<id>/MEMORY.md` (≤ 8 KiB UTF-8, atomic). */
+  writeBotMemory(botId: string, content: string): { readonly content: string; readonly truncated: boolean } {
+    this.assertLive()
+    if (this.registry.getBot(botId) === undefined) throw new Error(`acp-resume: unknown bot ${botId}`)
+    return this.botMemory.write(botId, content)
+  }
+
+  /** Append one provenance-tagged bot reply excerpt to a Bot's `MEMORY.md` without evicting user-authored rules (D100 B2). */
+  appendBotMemory(
+    botId: string,
+    note: string,
+    meta?: BotMemoryExcerptMeta,
+  ): { readonly content: string; readonly truncated: boolean; readonly droppedExcerpts: number } {
+    this.assertLive()
+    if (this.registry.getBot(botId) === undefined) throw new Error(`acp-resume: unknown bot ${botId}`)
+    return this.botMemory.append(botId, note, meta)
+  }
+
+  /** Start a new ownerless standalone chat session owned by `botId` in its fixed creation workspace (D100 A5). */
+  async startBotChat(botId: string, options: { readonly cwd?: string; readonly signal?: AbortSignal } = {}): Promise<PooledChatInfo> {
+    this.assertLive()
+    const bot = this.registry.getBot(botId)
+    if (bot === undefined) throw new Error(`acp-resume: unknown bot ${botId}`)
+    const fixedCwd = bot.defaultCwd ?? homedir()
+    if (options.cwd !== undefined && options.cwd.trim() !== '' && resolve(options.cwd.trim()) !== resolve(fixedCwd)) {
+      throw new Error('acp-resume: bot workspace is fixed after creation')
+    }
+    return this.start(fixedCwd, options.signal, {
+      direct: true,
+      botId: bot.id,
+      label: bot.name,
+      ...(bot.backend === undefined ? {} : { backend: bot.backend }),
+    })
+  }
+
+  /** Delete a persistent Bot, cascading deletion of all its chats (and removing them from groups) + its `MEMORY.md`. */
+  async deleteBot(botId: string): Promise<void> {
+    this.assertLive()
+    if (this.registry.getBot(botId) === undefined) throw new Error(`acp-resume: unknown bot ${botId}`)
+    const ownedChats = this.registry.all().filter(entry => entry.botId === botId).map(entry => entry.chatId)
+    for (const chatId of ownedChats) {
+      await this.remove(chatId)
+    }
+    this.registry.removeBot(botId)
+    this.botMemory.remove(botId)
+  }
+
+  /** All persistent workbench Groups (sorted by most recently updated first). */
+  listGroups(): readonly GroupRecord[] {
+    return [...this.registry.groups()].sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  /** One persistent workbench Group by id. */
+  getGroup(groupId: string): GroupRecord | undefined {
+    return this.registry.getGroup(groupId)
+  }
+
+  /** Assert `chatId` is eligible to join a workbench Group: MUST exist, MUST be direct, and MUST have NO `ownerSessionId` (D44/D96/D100). */
+  private assertGroupEligibleChat(chatId: string, allowGroupId?: string): RegistryEntry {
+    const entry = this.registry.get(chatId)
+    if (entry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
+    if (entry.ownerSessionId !== undefined && entry.ownerSessionId !== '') {
+      throw new Error('acp-resume: chats bound to a main session cannot join a workbench group')
+    }
+    if (entry.direct !== true) {
+      throw new Error('acp-resume: only standalone direct workbench chats can join a group')
+    }
+    const currentGroup = this.registry.groupOfChat(chatId)
+    if (currentGroup !== undefined && currentGroup.id !== allowGroupId) {
+      throw new Error(`acp-resume: chat ${chatId} already belongs to group "${currentGroup.name}"`)
+    }
+    return entry
+  }
+
+  /** Create a workbench Group (`registry.groups`, D100). */
+  createGroup(input: CreateGroupInput): GroupRecord {
+    this.assertLive()
+    const name = normalizeSingleLineText(input.name, 'group name', WORKBENCH_NAME_MAX_CHARS)
+    const defaultCwd = input.defaultCwd?.trim() || undefined
+    if (defaultCwd !== undefined) {
+      assertUsableCwd('acp-resume', 'group defaultCwd', defaultCwd)
+    }
+    const members: GroupMember[] = []
+    const seen = new Set<string>()
+    for (const raw of input.members ?? []) {
+      const chatId = raw.chatId.trim()
+      if (seen.has(chatId)) continue
+      this.assertGroupEligibleChat(chatId)
+      const roleHint = raw.roleHint === undefined || raw.roleHint.trim() === ''
+        ? undefined
+        : normalizeSingleLineText(raw.roleHint, 'roleHint', GROUP_ROLE_HINT_MAX_CHARS, true)
+      seen.add(chatId)
+      members.push(roleHint === undefined ? { chatId } : { chatId, roleHint })
+    }
+    const hostChatId = input.hostChatId?.trim() || undefined
+    if (hostChatId !== undefined && !seen.has(hostChatId)) {
+      throw new Error('acp-resume: group main bot (hostChatId) must be one of the group members')
+    }
+    const now = Date.now()
+    const group: GroupRecord = {
+      id: generateEntityId('grp'),
+      name,
+      ...(defaultCwd === undefined ? {} : { defaultCwd }),
+      ...(hostChatId === undefined ? {} : { hostChatId }),
+      revision: 1,
+      members,
+      createdAt: now,
+      updatedAt: now,
+    }
+    this.registry.upsertGroup(group)
+    this.refreshGroupMembersContext(members.map(m => m.chatId))
+    return group
+  }
+
+  /** Update a Group's name, defaultCwd, or designated Main Bot (`hostChatId`). */
+  updateGroup(groupId: string, patch: UpdateGroupInput): GroupRecord {
+    this.assertLive()
+    const existing = this.registry.getGroup(groupId)
+    if (existing === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
+    const name = patch.name === undefined
+      ? existing.name
+      : normalizeSingleLineText(patch.name, 'group name', WORKBENCH_NAME_MAX_CHARS)
+    let defaultCwd = existing.defaultCwd
+    if (patch.defaultCwd === null || patch.defaultCwd === '') {
+      defaultCwd = undefined
+    } else if (patch.defaultCwd !== undefined) {
+      const trimmed = patch.defaultCwd.trim()
+      assertUsableCwd('acp-resume', 'group defaultCwd', trimmed)
+      defaultCwd = trimmed
+    }
+    let hostChatId = existing.hostChatId
+    if (patch.hostChatId !== undefined) {
+      if (typeof patch.hostChatId !== 'string') {
+        throw new Error('acp-resume: group main bot (hostChatId) must be a string')
+      }
+      const trimmed = patch.hostChatId.trim()
+      if (trimmed === '' || !existing.members.some(m => m.chatId === trimmed)) {
+        throw new Error('acp-resume: group main bot (hostChatId) must be a current member of the group')
+      }
+      hostChatId = trimmed
+    }
+    const hostChanged = hostChatId !== existing.hostChatId
+    const nextRevision = hostChanged ? (existing.revision ?? 0) + 1 : existing.revision
+    const updated: GroupRecord = {
+      ...existing,
+      name,
+      ...(defaultCwd === undefined ? {} : { defaultCwd }),
+      ...(hostChatId === undefined ? {} : { hostChatId }),
+      ...(nextRevision === undefined ? {} : { revision: nextRevision }),
+      updatedAt: Date.now(),
+    }
+    if (defaultCwd === undefined) delete (updated as { defaultCwd?: string }).defaultCwd
+    this.registry.upsertGroup(updated)
+    if (name !== existing.name) {
+      this.refreshGroupMembersContext(updated.members.map(m => m.chatId))
+    }
+    return updated
+  }
+
+  /** Add an ownerless standalone direct chat to a Group and refresh every member's protocol context. */
+  addGroupMember(groupId: string, chatId: string, roleHint?: string): GroupRecord {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
+    this.assertGroupEligibleChat(chatId, groupId)
+    const normalizedHint = roleHint === undefined || roleHint.trim() === ''
+      ? undefined
+      : normalizeSingleLineText(roleHint, 'roleHint', GROUP_ROLE_HINT_MAX_CHARS, true)
+    const alreadyMember = group.members.some(m => m.chatId === chatId)
+    const nextMembers: GroupMember[] = alreadyMember
+      ? group.members.map(m => m.chatId === chatId ? (normalizedHint === undefined ? { chatId } : { chatId, roleHint: normalizedHint }) : m)
+      : [...group.members, normalizedHint === undefined ? { chatId } : { chatId, roleHint: normalizedHint }]
+    const updated: GroupRecord = {
+      ...group,
+      members: nextMembers,
+      revision: (group.revision ?? 0) + 1,
+      updatedAt: Date.now(),
+    }
+    this.registry.upsertGroup(updated)
+    // Refresh all members (new + existing) so every peer's MCP instructions/description or Codex developer context reflects the new member list.
+    this.refreshGroupMembersContext(nextMembers.map(m => m.chatId))
+    return updated
+  }
+
+  /** Remove a member from a Group, revoking its group MCP token and refreshing remaining members (keeps `hostChatId` intact so dangling host is honestly diagnosed). */
+  removeGroupMember(groupId: string, chatId: string): GroupRecord {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
+    if (!group.members.some(m => m.chatId === chatId)) return group
+    const remaining = group.members.filter(m => m.chatId !== chatId)
+    const updated: GroupRecord = {
+      ...group,
+      members: remaining,
+      revision: (group.revision ?? 0) + 1,
+      updatedAt: Date.now(),
+    }
+    this.registry.upsertGroup(updated)
+    // D100 Round-2 #3: immediately revoke ONLY the removed member's token; keep remaining in-flight members' tokens valid until their turn settles.
+    this.refreshGroupMembersContext([chatId], { revokeNow: true })
+    this.refreshGroupMembersContext(remaining.map(m => m.chatId), { revokeNow: false })
+    return updated
+  }
+
+  /** Dissolve a Group, remove its room log, and immediately revoke every member's group MCP token. */
+  deleteGroup(groupId: string): void {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
+    const formerMembers = group.members.map(m => m.chatId)
+    this.registry.removeGroup(groupId)
+    this.groupLog.remove(groupId)
+    this.refreshGroupMembersContext(formerMembers, { revokeNow: true })
+  }
+
+  /** Read persisted pointer-only entries of a Group Room (`groups/<groupId>.jsonl`). */
+  readGroupPosts(groupId: string, options?: { readonly afterSeq?: number; readonly limit?: number }): readonly GroupRoomEntry[] {
+    if (this.registry.getGroup(groupId) === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
+    return this.groupLog.read(groupId, options)
+  }
+
+  /**
+   * Check whether a group's designated Main Bot is available to receive an unmentioned post (D100 A2).
+   * Distinguishes: missing / deleted / removed / busy / backend-unready (missing/login/timeout).
+   * Idle-released chats with a valid registry entry, in-group membership, non-busy state, and ready backend ARE AVAILABLE (Case ⑤).
+   */
+  private assertGroupHostAvailable(
+    group: GroupRecord,
+    backendSnapshot: BackendStatusSnapshot | undefined,
+  ): { readonly chatId: string; readonly name: string } {
+    const hostChatId = group.hostChatId
+    if (hostChatId === undefined || hostChatId.trim() === '') {
+      throw new GroupHostUnavailableError('missing')
+    }
+    const entry = this.registry.get(hostChatId)
+    if (entry === undefined) {
+      throw new GroupHostUnavailableError('deleted')
+    }
+    const hostName = this.displayNameForMember(entry)
+    if (!group.members.some(m => m.chatId === hostChatId)) {
+      throw new GroupHostUnavailableError('removed', hostName)
+    }
+    const live = this.live.get(hostChatId)
+    if (live?.busy === true || this.starting.has(hostChatId) || live?.changing === true) {
+      throw new GroupHostUnavailableError('busy', hostName)
+    }
+    const backendName = this.backendName(entry)
+    if (!this.backends.has(backendName)) {
+      throw new GroupHostUnavailableError('backend-unready', hostName)
+    }
+    const status = backendSnapshot?.backends.find(b => b.id === backendName)
+    if (status !== undefined && status.readiness !== 'ready') {
+      if (status.reason === 'missing-executable') {
+        throw new GroupHostUnavailableError('backend-missing', hostName)
+      }
+      if (status.readiness === 'needs-login' || status.reason === 'login-required') {
+        throw new GroupHostUnavailableError('backend-login', hostName)
+      }
+      if (status.reason === 'probe-timeout') {
+        throw new GroupHostUnavailableError('backend-timeout', hostName)
+      }
+      throw new GroupHostUnavailableError('backend-unready', hostName)
+    }
+    if (live === undefined) {
+      try {
+        this.assertSameAgent(entry)
+      } catch {
+        throw new GroupHostUnavailableError('backend-unready', hostName)
+      }
+    }
+    return { chatId: hostChatId, name: hostName }
+  }
+
+  /**
+   * Post one human message to a Group Room (D100 calibrated):
+   * - Explicit `@name` mentions address ONLY those members (idle/released -> new turn via protocol-native context;
+   *   in-flight -> steer/插话 when supported, else D31 `steer-unsupported` skip for Codex/unsupported).
+   * - Zero explicit `@` mentions -> route to the group's designated Main Bot (`hostChatId`);
+   *   refuse with {@link GroupHostUnavailableError} (WITHOUT logging/sending) if Main Bot is unavailable/busy/deleted/removed.
+   * - Human-driven invariant: bot replies NEVER trigger another wake; Main Bot never forwards to other bots.
+   */
+  postToGroupRoom(
+    groupId: string,
+    rawText: string,
+    options: { readonly signal?: AbortSignal; readonly backendStatus?: BackendStatusSnapshot; readonly expectedRevision?: number } = {},
+  ): GroupPostResult {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
+    if (options.expectedRevision !== undefined && (group.revision ?? 0) !== options.expectedRevision) {
+      throw new GroupRevisionMismatchError(options.expectedRevision, group.revision ?? 0)
+    }
+    const text = rawText.trim()
+    if (text === '') throw new Error('acp-resume: message must not be empty')
+    if (Array.from(text).length > GROUP_POST_MAX_CHARS) {
+      throw new Error(`acp-resume: group post exceeds maximum length of ${GROUP_POST_MAX_CHARS} characters`)
+    }
+
+    const peers = this.buildGroupPeers(group)
+    const parsed = parseRoomMentions(text, peers.map(p => ({ chatId: p.chatId, name: p.name, ...(p.botId === undefined ? {} : { botId: p.botId }) })))
+    if (parsed.unknownLeadingMention !== undefined) {
+      throw new GroupUnknownMentionError(parsed.unknownLeadingMention)
+    }
+
+    let targetChatIds: readonly string[]
+    let targetNames: readonly string[]
+    let routedToHost = false
+
+    if (parsed.chatIds.length === 0) {
+      // D100 A2: unmentioned post routes strictly to the group's Main Bot; unavailable -> error before writing room log.
+      const host = this.assertGroupHostAvailable(group, options.backendStatus ?? this.opts.backendStatus?.())
+      targetChatIds = [host.chatId]
+      targetNames = [host.name]
+      routedToHost = true
+    } else {
+      if (parsed.chatIds.length > GROUP_MAX_CONCURRENT_WAKES) {
+        throw new Error(`acp-resume: at most ${GROUP_MAX_CONCURRENT_WAKES} bots may be mentioned in a single post`)
+      }
+      targetChatIds = parsed.chatIds
+      targetNames = parsed.names
+    }
+
+    const existingPosts = this.groupLog.read(groupId)
+    // Pre-check whether any explicit `@` target will be steered mid-turn so the persisted user post carries `steered: true` (D100 #7).
+    const willSteerAny = !routedToHost && targetChatIds.some(targetChatId => {
+      const entry = this.registry.get(targetChatId)
+      if (entry === undefined) return false
+      const live = this.live.get(targetChatId)
+      if (live === undefined || !live.busy || live.closing !== undefined) return false
+      const backendName = this.backendName(entry)
+      const backendSpec = this.backendFor(entry)
+      const steerSupport = this.steerSupportFor(targetChatId, backendName)
+      return backendSpec.protocol !== 'codex' && steerSupport !== 'unsupported'
+    })
+    const post = this.groupLog.append(groupId, {
+      kind: 'post',
+      at: Date.now(),
+      author: 'user',
+      text,
+      mentions: targetChatIds,
+      ...(targetNames.length > 0 ? { mentionNames: targetNames } : {}),
+      ...(routedToHost ? { routedToHost: true as const } : {}),
+      ...(willSteerAny ? { steered: true as const } : {}),
+    }) as GroupUserPost
+
+    const wokenChatIds: string[] = []
+    const steeredChatIds: string[] = []
+    const skipped: Array<{ readonly chatId: string; readonly name?: string; readonly reason: string }> = []
+    const wakes: Promise<void>[] = []
+
+    for (const targetChatId of targetChatIds) {
+      const targetPeer = peers.find(p => p.chatId === targetChatId)
+      const entry = this.registry.get(targetChatId)
+      if (targetPeer === undefined || entry === undefined) {
+        skipped.push({ chatId: targetChatId, reason: 'member-unavailable' })
+        continue
+      }
+      const backendName = this.backendName(entry)
+      const backendSpec = this.backendFor(entry)
+      const live = this.live.get(targetChatId)
+
+      // D100 A3: explicit `@` targeting an in-flight bot => mid-turn steer (插话), never for unmentioned Main Bot.
+      if (!routedToHost && live !== undefined && live.busy && live.closing === undefined) {
+        const steerSupport = this.steerSupportFor(targetChatId, backendName)
+        if (backendSpec.protocol === 'codex' || steerSupport === 'unsupported') {
+          skipped.push({ chatId: targetChatId, name: targetPeer.name, reason: 'steer-unsupported' })
+          continue
+        }
+        steeredChatIds.push(targetChatId)
+        const steerPromise = this.steer(targetChatId, text)
+          .then(() => undefined)
+          .catch((error: unknown) => {
+            if (error instanceof AcpSteerUnsupportedError) {
+              this.report(error)
+            } else {
+              this.report(error)
+            }
+          })
+        wakes.push(steerPromise)
+        continue
+      }
+
+      try {
+        this.assertSendable(targetChatId)
+      } catch {
+        skipped.push({ chatId: targetChatId, name: targetPeer.name, reason: 'busy' })
+        continue
+      }
+
+      // Delta posts strictly after this member's last reply in this room and before `post`.
+      let lastReplyIndex = -1
+      for (let i = existingPosts.length - 1; i >= 0; i -= 1) {
+        const item = existingPosts[i]!
+        if (item.kind === 'reply' && item.chatId === targetChatId) {
+          lastReplyIndex = i
+          break
+        }
+      }
+      const deltaPosts = lastReplyIndex >= 0 ? existingPosts.slice(lastReplyIndex + 1) : existingPosts
+      const hasGroupMcp = this.opts.mainContextBridge !== undefined
+        && backendSpec.protocol !== 'codex'
+        && !this.groupContextFallbackChats.has(targetChatId)
+      const deltaResource = buildGroupRoomDeltaResource({
+        group,
+        target: targetPeer,
+        peers,
+        deltaPosts,
+        hasGroupMcp,
+      })
+
+      const startedAt = Date.now()
+      wokenChatIds.push(targetChatId)
+      const wakePromise = this.send(targetChatId, text, options.signal, {
+        ...(deltaResource === undefined ? {} : { contextResources: [deltaResource] }),
+      })
+        .then(result => {
+          if (this.registry.getGroup(groupId) === undefined) return
+          const turnEntries = this.turnLog.read(targetChatId)
+          const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
+          const turnSeq = lastTurn?.seq ?? 0
+          const now = Date.now()
+          this.groupLog.append(groupId, {
+            kind: 'reply',
+            at: now,
+            inReplyToSeq: post.seq,
+            chatId: targetChatId,
+            ...(entry.botId === undefined ? {} : { botId: entry.botId }),
+            authorName: targetPeer.name,
+            cwd: entry.cwd,
+            turnSeq,
+            output: result.output,
+            stopReason: result.stopReason,
+            durationMs: Math.max(0, now - startedAt),
+            ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
+          })
+        })
+        .catch(() => {
+          if (this.registry.getGroup(groupId) === undefined) return
+          const turnEntries = this.turnLog.read(targetChatId)
+          const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
+          const turnSeq = lastTurn?.seq ?? 0
+          const now = Date.now()
+          // D31: never echo raw internal errors into the room log.
+          this.groupLog.append(groupId, {
+            kind: 'reply',
+            at: now,
+            inReplyToSeq: post.seq,
+            chatId: targetChatId,
+            ...(entry.botId === undefined ? {} : { botId: entry.botId }),
+            authorName: targetPeer.name,
+            cwd: entry.cwd,
+            turnSeq,
+            output: '',
+            stopReason: 'error',
+            durationMs: Math.max(0, now - startedAt),
+            error: 'turn-failed',
+          })
+        })
+      wakes.push(wakePromise)
+    }
+
+    return { post, wokenChatIds, steeredChatIds, skipped, wakes }
+  }
+
+  /**
+   * Retry ONE failed Bot reply in a Group Room (D100 Round-2 P0 #1):
+   * - Targets ONLY `chatId` directly — NEVER re-parses `@mentions` and NEVER wakes/steers sibling bots from the original post.
+   * - Does NOT append a duplicate user `post` entry into `groups/<groupId>.jsonl`.
+   * - Rejects via `assertSendable(chatId)` when that Bot is already running or changing settings.
+   */
+  retryGroupReply(
+    groupId: string,
+    chatId: string,
+    replySeq: number,
+    options: { readonly signal?: AbortSignal } = {},
+  ): GroupRetryResult {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
+    if (!group.members.some(m => m.chatId === chatId)) {
+      throw new Error(`acp-resume: chat ${chatId} is not a member of group ${groupId}`)
+    }
+    const entry = this.registry.get(chatId)
+    if (entry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
+
+    const existingPosts = this.groupLog.read(groupId)
+    const failedReply = existingPosts.find(
+      (item): item is GroupReplyPost => item.kind === 'reply' && item.seq === replySeq && item.chatId === chatId,
+    )
+    if (failedReply === undefined || failedReply.stopReason !== 'error') {
+      throw new Error(`acp-resume: reply #${replySeq} is not a retryable failed reply for ${chatId}`)
+    }
+    const origPost = existingPosts.find(
+      (item): item is GroupUserPost => item.kind === 'post' && item.seq === failedReply.inReplyToSeq,
+    )
+    if (origPost === undefined || origPost.text.trim() === '') {
+      throw new Error(`acp-resume: original post #${failedReply.inReplyToSeq} is no longer available for retry`)
+    }
+    const alreadySucceeded = existingPosts.some(
+      item => item.kind === 'reply' && item.chatId === chatId && item.inReplyToSeq === origPost.seq && item.stopReason === 'completed',
+    )
+    if (alreadySucceeded) {
+      throw new Error(`acp-resume: post #${origPost.seq} already has a completed reply from ${chatId}`)
+    }
+
+    this.assertSendable(chatId)
+
+    const peers = this.buildGroupPeers(group)
+    const targetPeer = peers.find(p => p.chatId === chatId)
+    if (targetPeer === undefined) throw new Error(`acp-resume: unknown member ${chatId}`)
+
+    // Room delta since this member's last reply before the original post, excluding the original post itself and this failed reply.
+    let lastReplyIndex = -1
+    for (let i = existingPosts.length - 1; i >= 0; i -= 1) {
+      const item = existingPosts[i]!
+      if (item.seq >= origPost.seq) continue
+      if (item.kind === 'reply' && item.chatId === chatId) {
+        lastReplyIndex = i
+        break
+      }
+    }
+    const deltaPosts = (lastReplyIndex >= 0 ? existingPosts.slice(lastReplyIndex + 1) : existingPosts)
+      .filter(item => item.seq !== origPost.seq && item.seq !== replySeq)
+
+    const backendSpec = this.backendFor(entry)
+    const hasGroupMcp = this.opts.mainContextBridge !== undefined
+      && backendSpec.protocol !== 'codex'
+      && !this.groupContextFallbackChats.has(chatId)
+    const deltaResource = buildGroupRoomDeltaResource({
+      group,
+      target: targetPeer,
+      peers,
+      deltaPosts,
+      hasGroupMcp,
+    })
+
+    const startedAt = Date.now()
+    const wake = this.send(chatId, origPost.text, options.signal, {
+      ...(deltaResource === undefined ? {} : { contextResources: [deltaResource] }),
+    })
+      .then(result => {
+        if (this.registry.getGroup(groupId) === undefined) return
+        const turnEntries = this.turnLog.read(chatId)
+        const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
+        const turnSeq = lastTurn?.seq ?? 0
+        const now = Date.now()
+        this.groupLog.append(groupId, {
+          kind: 'reply',
+          at: now,
+          inReplyToSeq: origPost.seq,
+          chatId,
+          ...(entry.botId === undefined ? {} : { botId: entry.botId }),
+          authorName: targetPeer.name,
+          cwd: entry.cwd,
+          turnSeq,
+          output: result.output,
+          stopReason: result.stopReason,
+          durationMs: Math.max(0, now - startedAt),
+          ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
+        })
+      })
+      .catch(() => {
+        if (this.registry.getGroup(groupId) === undefined) return
+        const turnEntries = this.turnLog.read(chatId)
+        const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
+        const turnSeq = lastTurn?.seq ?? 0
+        const now = Date.now()
+        this.groupLog.append(groupId, {
+          kind: 'reply',
+          at: now,
+          inReplyToSeq: origPost.seq,
+          chatId,
+          ...(entry.botId === undefined ? {} : { botId: entry.botId }),
+          authorName: targetPeer.name,
+          cwd: entry.cwd,
+          turnSeq,
+          output: '',
+          stopReason: 'error',
+          durationMs: Math.max(0, now - startedAt),
+          error: 'turn-failed',
+        })
+      })
+
+    return { retriedChatId: chatId, inReplyToSeq: origPost.seq, wake }
+  }
+
+  /** Refresh protocol-level group membership context across all affected ACP & Codex members without interrupting in-flight turns (D100 A4 / Round-2 #3). */
+  private refreshGroupMembersContext(chatIds: readonly string[], options?: { readonly revokeNow?: boolean }): void {
+    const revokeNow = options?.revokeNow === true
+    const seen = new Set<string>()
+    for (const chatId of chatIds) {
+      if (seen.has(chatId)) continue
+      seen.add(chatId)
+      const entry = this.registry.get(chatId)
+      const isCodex = entry !== undefined && this.backends.get(this.backendName(entry))?.protocol === 'codex'
+      if (isCodex) {
+        const live = this.live.get(chatId)
+        if (live === undefined || live.closing !== undefined) continue
+        if (live.busy || this.starting.has(chatId)) {
+          this.dirtyCodexContextChats.add(chatId)
+          continue
+        }
+        this.injectCodexGroupContext(chatId, live)
+      } else {
+        this.scheduleMcpRefresh(chatId, { revokeNow })
+      }
+    }
+  }
+
+  /** Push updated trusted group membership into an idle Codex thread via `thread/inject_items` (D100 A4). */
+  private injectCodexGroupContext(chatId: string, chat: LiveChat): void {
+    if (chat.conn.injectDeveloperContext === undefined || chat.conn.processSettled) return
+    const summary = this.codexGroupDeveloperSummary(chatId)
+    if (summary === undefined) return
+    void chat.conn.injectDeveloperContext(summary).catch((error: unknown) => { this.report(error) })
+  }
+
+  /** Build Codex developer-role summary for a group member (or departure notice when removed). */
+  private codexGroupDeveloperSummary(chatId: string): string | undefined {
+    const group = this.registry.groupOfChat(chatId)
+    if (group === undefined) {
+      return 'ACP Group Context Update: You are no longer a member of any ACP workbench group.'
+    }
+    const peers = this.buildGroupPeers(group)
+    return buildGroupTrustedSummary({
+      groupId: group.id,
+      groupName: group.name,
+      ...(group.defaultCwd === undefined ? {} : { defaultCwd: group.defaultCwd }),
+      selfChatId: chatId,
+      peers,
+      hasGroupMcp: false,
+    })
+  }
+
+  /**
+   * Hot-swap group MCP attachment when a chat joins/leaves a group or its group membership changes (D100 / Round-2 #3):
+   * - When `revokeNow === true` (removed member or dissolved group): immediately revokes the bridge token so removed members lose access at once.
+   * - When `revokeNow !== true` (remaining member during a roster change): if `starting` or `live.busy`, keeps the current token valid until the in-flight turn finishes (`dirtyMcpChats` releases & rotates on settle).
+   * - If live and idle, immediately revokes and silently closes so the next turn reconnects via `session/load` with the updated MCP scope & instructions.
+   */
+  private scheduleMcpRefresh(chatId: string, options?: { readonly revokeNow?: boolean }): void {
+    const revokeNow = options?.revokeNow === true
+    if (revokeNow) {
+      this.opts.mainContextBridge?.revoke(chatId)
+    }
+    this.groupContextFallbackChats.delete(chatId)
+    if (this.starting.has(chatId)) {
+      this.dirtyMcpChats.add(chatId)
+      return
+    }
+    const live = this.live.get(chatId)
+    if (live === undefined || live.closing !== undefined) {
+      if (!revokeNow) this.opts.mainContextBridge?.revoke(chatId)
+      return
+    }
+    if (live.busy) {
+      this.dirtyMcpChats.add(chatId)
+      return
+    }
+    if (!revokeNow) {
+      this.opts.mainContextBridge?.revoke(chatId)
+    }
+    void this.close(chatId).catch((error: unknown) => { this.report(error) })
+  }
+
+  /**
+   * Single source of truth for a group member's canonical display name (D100 Round-4):
+   * uses Bot profile name -> user label -> live backend-reported session title (`titleFor`) -> chatId.
+   * Shared by both server-side `@` mention parsing (`buildGroupPeers`) and panel projections (`projectGroup`).
+   */
+  private displayNameForMember(entry: RegistryEntry): string {
+    if (entry.botId !== undefined) {
+      const bot = this.registry.getBot(entry.botId)
+      if (bot !== undefined && bot.name.trim() !== '') return bot.name
+    }
+    if (typeof entry.label === 'string' && entry.label.trim() !== '') return entry.label.trim()
+    const title = this.titleFor(entry.chatId, entry)
+    if (title !== undefined && title.trim() !== '') return title.trim()
+    return entry.chatId
+  }
+
+  /** Memory-only projection attaching server-computed `displayName` to every member (never persisted to `registry.json`). */
+  projectGroup(group: GroupRecord): GroupRecord {
+    return {
+      ...group,
+      members: group.members.map(member => {
+        const entry = this.registry.get(member.chatId)
+        const displayName = entry === undefined ? member.chatId : this.displayNameForMember(entry)
+        return {
+          chatId: member.chatId,
+          ...(member.roleHint === undefined ? {} : { roleHint: member.roleHint }),
+          displayName,
+        }
+      }),
+    }
+  }
+
+  private buildGroupPeers(group: GroupRecord): readonly GroupPeerSnapshot[] {
+    const peers: GroupPeerSnapshot[] = []
+    for (const member of group.members) {
+      const entry = this.registry.get(member.chatId)
+      // Hard D44/D96 defense-in-depth: NEVER expose any owned or non-direct chat in group peers.
+      if (entry === undefined || entry.direct !== true || (entry.ownerSessionId !== undefined && entry.ownerSessionId !== '')) {
+        continue
+      }
+      const live = this.live.get(entry.chatId)
+      peers.push({
+        chatId: entry.chatId,
+        name: this.displayNameForMember(entry),
+        ...(entry.botId === undefined ? {} : { botId: entry.botId }),
+        cwd: entry.cwd,
+        ...(member.roleHint === undefined ? {} : { roleHint: member.roleHint }),
+        backend: this.backendName(entry),
+        active: live !== undefined && live.closing === undefined,
+        inFlight: live?.inFlight !== undefined,
+      })
+    }
+    return peers
+  }
+
+  private createGroupContextProvider(): GroupContextProvider {
+    return {
+      resolveGroupContext: (callerChatId: string): GroupContextSnapshot | undefined => {
+        if (this.disposed) return undefined
+        const caller = this.registry.get(callerChatId)
+        if (caller === undefined || caller.direct !== true || (caller.ownerSessionId !== undefined && caller.ownerSessionId !== '')) {
+          return undefined
+        }
+        const group = this.registry.groupOfChat(callerChatId)
+        if (group === undefined) return undefined
+        const peers = this.buildGroupPeers(group)
+        if (!peers.some(p => p.chatId === callerChatId)) return undefined
+        return {
+          groupId: group.id,
+          groupName: group.name,
+          ...(group.defaultCwd === undefined ? {} : { defaultCwd: group.defaultCwd }),
+          callerChatId,
+          peers,
+          roomPosts: this.groupLog.read(group.id),
+        }
+      },
+      readPeerTurns: (callerChatId: string, peerChatId: string, limit: number): { readonly peer: GroupPeerSnapshot; readonly turns: readonly GroupPeerTurnSnapshot[] } | undefined => {
+        if (this.disposed) return undefined
+        const caller = this.registry.get(callerChatId)
+        if (caller === undefined || caller.direct !== true || (caller.ownerSessionId !== undefined && caller.ownerSessionId !== '')) {
+          return undefined
+        }
+        const group = this.registry.groupOfChat(callerChatId)
+        if (group === undefined) return undefined
+        const peers = this.buildGroupPeers(group)
+        const target = peers.find(p => p.chatId === peerChatId)
+        if (target === undefined) return undefined
+        // Double-check target entry directly for D44/D96 isolation.
+        const peerEntry = this.registry.get(peerChatId)
+        if (peerEntry === undefined || peerEntry.direct !== true || (peerEntry.ownerSessionId !== undefined && peerEntry.ownerSessionId !== '')) {
+          return undefined
+        }
+        const rawTurns = this.turnLog.read(peerChatId).filter(entry => entry.kind === 'turn')
+        const sliced = rawTurns.length > limit ? rawTurns.slice(rawTurns.length - limit) : rawTurns
+        const turns: GroupPeerTurnSnapshot[] = sliced.map(t => ({
+          seq: t.seq,
+          at: t.at,
+          message: t.message,
+          output: t.output,
+          stopReason: t.stopReason,
+          ...(t.startedAt !== undefined ? { durationMs: Math.max(0, t.at - t.startedAt) } : {}),
+        }))
+        return { peer: target, turns }
+      },
     }
   }
 
@@ -1842,6 +3163,9 @@ export class AcpSessionPool {
     this.consecutiveErrorTurns.clear()
     this.reconnectOverrides.clear()
     this.mainContextFallbackChats.clear()
+    this.groupContextFallbackChats.clear()
+    this.dirtyMcpChats.clear()
+    this.dirtyCodexContextChats.clear()
     await this.opts.mainContextBridge?.dispose()
     this.backendChoicesCache.clear()
     this.activeTeams.clear()
@@ -1957,14 +3281,16 @@ export class AcpSessionPool {
     }
   }
 
-  /** Open the bound backend's wire protocol (D25), applying live `backendDefaults` over static config (D48) and optional D99 companion MCP. */
+  /** Open the bound backend's wire protocol (D25), applying live `backendDefaults` over static config (D48) and optional D99 companion / D100 group MCP. */
   private async connect(
     backend: BackendSpec,
     cwd: string,
     open: OpenAcpMode,
     signal: AbortSignal | undefined,
     source: 'start' | 'continuation',
-    companion?: { readonly chatId: string; readonly ownerSessionId: string },
+    mcpScope?:
+      | { readonly kind: 'companion'; readonly chatId: string; readonly ownerSessionId: string }
+      | { readonly kind: 'group'; readonly chatId: string },
   ): Promise<AcpConnection> {
     const checkedCommand = source === 'start' ? this.opts.dispatch?.executable?.(backend.name) : undefined
     const resolvedSteerMode = this.resolveSteerMode(backend)
@@ -1979,8 +3305,10 @@ export class AcpSessionPool {
     const hasLiveDefault = Boolean(liveDefault?.model?.trim() || liveDefault?.effort?.trim())
     const effective = this.effectiveDefaultsFor(backend)
     if (backend.protocol !== 'codex') {
-      const grant = companion !== undefined && this.opts.mainContextBridge !== undefined
-        ? await this.opts.mainContextBridge.issue(companion.chatId, companion.ownerSessionId)
+      const grant = mcpScope !== undefined && this.opts.mainContextBridge !== undefined
+        ? (mcpScope.kind === 'companion'
+            ? await this.opts.mainContextBridge.issue(mcpScope.chatId, mcpScope.ownerSessionId)
+            : await this.opts.mainContextBridge.issueGroup(mcpScope.chatId))
         : undefined
       const mcpOverride = grant === undefined ? {} : { mcpServers: [grant.mcpServer] }
       let acpSpec: AcpSessionSpec
@@ -2014,38 +3342,45 @@ export class AcpSessionPool {
       }
       try {
         const conn = await openAcpConnection(acpSpec, open, signal)
-        if (companion !== undefined && grant !== undefined) {
+        if (mcpScope !== undefined && grant !== undefined) {
           if (conn.mcpFallback === true) {
-            this.opts.mainContextBridge?.revoke(companion.chatId)
-            this.mainContextFallbackChats.add(companion.chatId)
+            this.opts.mainContextBridge?.revoke(mcpScope.chatId)
+            if (mcpScope.kind === 'companion') this.mainContextFallbackChats.add(mcpScope.chatId)
+            else this.groupContextFallbackChats.add(mcpScope.chatId)
           } else {
-            this.mainContextFallbackChats.delete(companion.chatId)
+            if (mcpScope.kind === 'companion') this.mainContextFallbackChats.delete(mcpScope.chatId)
+            else this.groupContextFallbackChats.delete(mcpScope.chatId)
           }
         }
         return conn
       } catch (error: unknown) {
-        if (companion !== undefined && grant !== undefined) {
-          this.opts.mainContextBridge?.revoke(companion.chatId)
+        if (mcpScope !== undefined && grant !== undefined) {
+          this.opts.mainContextBridge?.revoke(mcpScope.chatId)
         }
         throw error
       }
     }
     const codex = backend.codex
     if (codex === undefined) throw new Error(`acp-resume: missing settings for Codex backend ${backend.name}`)
-    // D99 MVP: Codex app-server MCP tool calls were not verified end-to-end; mark companion chats honestly unavailable.
-    if (companion !== undefined && this.opts.mainContextBridge !== undefined) {
-      this.mainContextFallbackChats.add(companion.chatId)
+    // D99 / D100 MVP: Codex app-server MCP tool calls under `approvalPolicy: never` are unverified/fail-closed; mark honestly unavailable.
+    if (mcpScope !== undefined && this.opts.mainContextBridge !== undefined) {
+      if (mcpScope.kind === 'companion') this.mainContextFallbackChats.add(mcpScope.chatId)
+      else this.groupContextFallbackChats.add(mcpScope.chatId)
     }
     // Resume preserves the thread model unless explicitly overridden. If D6 replaces
     // a lost thread without an override, app-server uses its own model settings.
     const model = effective.model ?? (source === 'start' ? this.opts.dispatch?.model?.(backend.name) : undefined)
     if (source === 'start' && backend.automatic && model === undefined) throw new Error(`acp-resume: no usable default model for Codex backend ${backend.name}`)
+    const developerInstructions = open.mode === 'new' && mcpScope?.kind === 'group'
+      ? this.codexGroupDeveloperSummary(mcpScope.chatId)
+      : undefined
     return openCodexConnection({
       ...base,
       ...(model === undefined ? {} : { codexModel: model }),
       ...(codex.sandbox === undefined ? {} : { sandbox: codex.sandbox }),
       ...(codex.approvalPolicy === undefined ? {} : { approvalPolicy: codex.approvalPolicy }),
       ...(effective.effort === undefined ? {} : { codexEffort: effective.effort }),
+      ...(developerInstructions === undefined ? {} : { developerInstructions }),
     }, open, signal)
   }
 
@@ -2118,23 +3453,25 @@ export class AcpSessionPool {
   /** Reconnect a saved remote session, or skip load after repeated failed turns (D6). */
   private async reopen(entry: RegistryEntry, signal: AbortSignal | undefined, forceFresh: boolean): Promise<{ conn: AcpConnection; freshSessionReason: FreshSessionReason | undefined; lost?: Error }> {
     const backend = this.backendFor(entry)
-    const companion = entry.direct === true && entry.ownerSessionId !== undefined && entry.ownerSessionId !== ''
-      ? { chatId: entry.chatId, ownerSessionId: entry.ownerSessionId }
-      : undefined
+    const mcpScope = entry.direct === true && entry.ownerSessionId !== undefined && entry.ownerSessionId !== ''
+      ? { kind: 'companion' as const, chatId: entry.chatId, ownerSessionId: entry.ownerSessionId }
+      : entry.direct === true && (entry.ownerSessionId === undefined || entry.ownerSessionId === '') && this.registry.groupOfChat(entry.chatId) !== undefined
+        ? { kind: 'group' as const, chatId: entry.chatId }
+        : undefined
     if (forceFresh) {
-      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', companion)
+      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', mcpScope)
       await this.applyReconnectOverride(entry.chatId, backend, conn, signal)
       return { conn, freshSessionReason: 'repeated-errors' }
     }
     try {
-      const conn = await this.connect(backend, entry.cwd, { mode: 'load', sessionId: entry.remoteSessionId }, signal, 'continuation', companion)
+      const conn = await this.connect(backend, entry.cwd, { mode: 'load', sessionId: entry.remoteSessionId }, signal, 'continuation', mcpScope)
       await this.applyReconnectOverride(entry.chatId, backend, conn, signal)
       return { conn, freshSessionReason: undefined }
     } catch (error: unknown) {
       // Only a proven missing session is replaced; any other rejection keeps the binding (D6).
       if (!isLoadSessionMissing(error)) throw error
       this.assertLive()
-      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', companion)
+      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', mcpScope)
       await this.applyReconnectOverride(entry.chatId, backend, conn, signal)
       return { conn, freshSessionReason: 'load-rejected', lost: error }
     }
@@ -2179,7 +3516,7 @@ export class AcpSessionPool {
   }
 
   private track(chatId: string, conn: AcpConnection): void {
-    const chat: LiveChat = { chatId, conn, openedAt: Date.now(), receiveText, receiveEvent, idleTimer: undefined, busy: false, busyPromise: undefined, inFlight: undefined, closing: undefined }
+    const chat: LiveChat = { chatId, conn, openedAt: Date.now(), turnsOnConnection: 0, receiveText, receiveEvent, idleTimer: undefined, busy: false, busyPromise: undefined, inFlight: undefined, closing: undefined }
     this.live.set(chatId, chat)
     this.recordBackendChoices(chatId, conn.sessionChoices)
     this.armIdle(chat)

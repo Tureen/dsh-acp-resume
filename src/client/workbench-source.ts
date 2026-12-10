@@ -1,0 +1,335 @@
+/**
+ * Reference-stable observables for D100 workbench state (`workbenchState`) and
+ * per-room Group Room streams (`workbenchGroupPosts`).
+ *
+ * Performance & lifecycle guarantees (D21 / D46 / D62):
+ * - Polls ONLY while at least one subscriber is mounted; stops immediately when
+ *   the last subscriber leaves.
+ * - Preserves prior item object references across JSON deserialization when an
+ *   entry is unchanged (`reconcileByKey`) so `memo`-wrapped cards do not re-render.
+ * - Uses D21 exponential backoff on failure without dropping the last good data.
+ *
+ * @module dsh-acp-resume/client/workbench-source
+ */
+
+import { callPanel, type PanelRpc } from './chats-source.ts'
+import type {
+  GroupRoomSnapshot,
+  GroupRoomSourceFace,
+  PanelBotProfile,
+  PanelGroupRecord,
+  PanelGroupRoomEntry,
+  WorkbenchStateSnapshot,
+  WorkbenchStateSourceFace,
+} from './face.ts'
+
+const POLL_MS = 3_000
+const ROOM_POLL_MS = 1_500
+const MAX_BACKOFF_MS = 30_000
+
+function botEqual(a: PanelBotProfile, b: PanelBotProfile): boolean {
+  return a.id === b.id
+    && a.name === b.name
+    && a.purpose === b.purpose
+    && a.backend === b.backend
+    && a.defaultCwd === b.defaultCwd
+    && a.createdAt === b.createdAt
+    && a.updatedAt === b.updatedAt
+}
+
+function groupEqual(a: PanelGroupRecord, b: PanelGroupRecord): boolean {
+  if (
+    a.id !== b.id
+    || a.name !== b.name
+    || a.defaultCwd !== b.defaultCwd
+    || a.hostChatId !== b.hostChatId
+    || a.revision !== b.revision
+    || a.createdAt !== b.createdAt
+    || a.updatedAt !== b.updatedAt
+    || a.members.length !== b.members.length
+  ) return false
+  for (let i = 0; i < a.members.length; i += 1) {
+    const am = a.members[i]!
+    const bm = b.members[i]!
+    if (am.chatId !== bm.chatId || am.roleHint !== bm.roleHint || am.displayName !== bm.displayName) return false
+  }
+  return true
+}
+
+function stringListEqual(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+/** Structural equality for one Group Room entry (preserves object identity across polls, D62). */
+export function roomEntryEqual(a: PanelGroupRoomEntry, b: PanelGroupRoomEntry): boolean {
+  if (a.kind !== b.kind || a.seq !== b.seq || a.at !== b.at) return false
+  if (a.kind === 'post' && b.kind === 'post') {
+    return a.text === b.text
+      && a.routedToHost === b.routedToHost
+      && a.steered === b.steered
+      && stringListEqual(a.mentions, b.mentions)
+      && stringListEqual(a.mentionNames, b.mentionNames)
+  }
+  if (a.kind === 'reply' && b.kind === 'reply') {
+    return a.inReplyToSeq === b.inReplyToSeq
+      && a.chatId === b.chatId
+      && a.botId === b.botId
+      && a.authorName === b.authorName
+      && a.cwd === b.cwd
+      && a.turnSeq === b.turnSeq
+      && a.output === b.output
+      && a.stopReason === b.stopReason
+      && a.durationMs === b.durationMs
+      && a.error === b.error
+  }
+  return false
+}
+
+/** Reuse previous item references for unchanged entries so `memo` cards skip re-rendering (D62). */
+export function reconcileList<T>(
+  prev: readonly T[],
+  next: readonly T[],
+  keyOf: (item: T) => string | number,
+  equal: (a: T, b: T) => boolean,
+): { readonly items: readonly T[]; readonly changed: boolean } {
+  const prevByKey = new Map<string | number, T>()
+  for (const item of prev) prevByKey.set(keyOf(item), item)
+  let changed = prev.length !== next.length
+  const merged: T[] = new Array(next.length)
+  for (let i = 0; i < next.length; i += 1) {
+    const item = next[i]!
+    const existing = prevByKey.get(keyOf(item))
+    if (existing !== undefined && equal(existing, item)) {
+      merged[i] = existing
+      if (prev[i] !== existing) changed = true
+    } else {
+      merged[i] = item
+      changed = true
+    }
+  }
+  return changed ? { items: merged, changed: true } : { items: prev, changed: false }
+}
+
+/** Observable source for `acpResume/workbenchState` (`bots` and `groups`). */
+export class WorkbenchStateSource implements WorkbenchStateSourceFace {
+  private snapshot: WorkbenchStateSnapshot = { status: 'loading', bots: [], groups: [] }
+  private readonly listeners = new Set<() => void>()
+  private timer: ReturnType<typeof setTimeout> | undefined
+  private inFlight: Promise<void> | undefined
+  private failures = 0
+  private disposed = false
+
+  constructor(private readonly rpc: PanelRpc, private readonly pollMs = POLL_MS) {}
+
+  getSnapshot = (): WorkbenchStateSnapshot => this.snapshot
+
+  subscribe = (listener: () => void): (() => void) => {
+    if (this.disposed) return () => {}
+    this.listeners.add(listener)
+    if (this.listeners.size === 1) {
+      void this.refresh()
+    }
+    return () => {
+      this.listeners.delete(listener)
+      if (this.listeners.size === 0) this.clearTimer()
+    }
+  }
+
+  refresh = (): Promise<void> => {
+    if (this.disposed) return Promise.resolve()
+    if (this.inFlight !== undefined) return this.inFlight
+    this.clearTimer()
+    const run = (async () => {
+      try {
+        const raw = await callPanel(this.rpc, 'workbenchState', {}) as {
+          readonly bots?: readonly PanelBotProfile[]
+          readonly groups?: readonly PanelGroupRecord[]
+        } | undefined
+        if (this.disposed) return
+        this.failures = 0
+        const nextBots = Array.isArray(raw?.bots) ? raw.bots : []
+        const nextGroups = Array.isArray(raw?.groups) ? raw.groups : []
+        const botsRec = reconcileList(this.snapshot.bots, nextBots, b => b.id, botEqual)
+        const groupsRec = reconcileList(this.snapshot.groups, nextGroups, g => g.id, groupEqual)
+        if (this.snapshot.status === 'ready' && !botsRec.changed && !groupsRec.changed) {
+          return
+        }
+        this.snapshot = {
+          status: 'ready',
+          bots: botsRec.items,
+          groups: groupsRec.items,
+          fetchedAt: Date.now(),
+        }
+        this.emit()
+      } catch {
+        if (this.disposed) return
+        this.failures += 1
+        // D31: never expose raw internal errors; keep last good snapshot rows.
+        if (this.snapshot.status !== 'error') {
+          this.snapshot = {
+            ...this.snapshot,
+            status: 'error',
+            error: 'load-failed',
+          }
+          this.emit()
+        }
+      } finally {
+        this.inFlight = undefined
+        if (!this.disposed && this.listeners.size > 0) this.scheduleNext()
+      }
+    })()
+    this.inFlight = run
+    return run
+  }
+
+  dispose(): void {
+    this.disposed = true
+    this.clearTimer()
+    this.listeners.clear()
+  }
+
+  private scheduleNext(): void {
+    this.clearTimer()
+    const delay = this.failures === 0
+      ? this.pollMs
+      : Math.min(MAX_BACKOFF_MS, this.pollMs * (2 ** Math.min(this.failures, 4)))
+    this.timer = setTimeout(() => {
+      this.timer = undefined
+      if (!this.disposed && this.listeners.size > 0) void this.refresh()
+    }, delay)
+  }
+
+  private clearTimer(): void {
+    if (this.timer !== undefined) {
+      clearTimeout(this.timer)
+      this.timer = undefined
+    }
+  }
+
+  private emit(): void {
+    for (const listener of this.listeners) {
+      try { listener() } catch { /* isolate failing subscriber */ }
+    }
+  }
+}
+
+/** Observable source for one Group Room (`acpResume/workbenchGroupPosts`). */
+export class GroupRoomSource implements GroupRoomSourceFace {
+  private snapshot: GroupRoomSnapshot = { status: 'loading', entries: [] }
+  private readonly listeners = new Set<() => void>()
+  private timer: ReturnType<typeof setTimeout> | undefined
+  private inFlight: Promise<void> | undefined
+  private failures = 0
+  private disposed = false
+
+  constructor(
+    private readonly rpc: PanelRpc,
+    readonly groupId: string,
+    private readonly pollMs = ROOM_POLL_MS,
+  ) {}
+
+  getSnapshot = (): GroupRoomSnapshot => this.snapshot
+
+  subscribe = (listener: () => void): (() => void) => {
+    if (this.disposed) return () => {}
+    this.listeners.add(listener)
+    if (this.listeners.size === 1) {
+      void this.refresh()
+    }
+    return () => {
+      this.listeners.delete(listener)
+      if (this.listeners.size === 0) this.clearTimer()
+    }
+  }
+
+  refresh = (): Promise<void> => {
+    if (this.disposed) return Promise.resolve()
+    if (this.inFlight !== undefined) return this.inFlight
+    this.clearTimer()
+    const run = (async () => {
+      try {
+        const raw = await callPanel(this.rpc, 'workbenchGroupPosts', { groupId: this.groupId }) as {
+          readonly group?: PanelGroupRecord
+          readonly entries?: readonly PanelGroupRoomEntry[]
+        } | undefined
+        if (this.disposed) return
+        this.failures = 0
+        if (raw?.group === undefined) {
+          this.snapshot = { status: 'gone', entries: [] }
+          this.emit()
+          return
+        }
+        const nextEntries = Array.isArray(raw.entries) ? raw.entries : []
+        const entriesRec = reconcileList(this.snapshot.entries, nextEntries, e => e.seq, roomEntryEqual)
+        const groupUnchanged = this.snapshot.group !== undefined && groupEqual(this.snapshot.group, raw.group)
+        if (this.snapshot.status === 'ready' && groupUnchanged && !entriesRec.changed) {
+          return
+        }
+        this.snapshot = {
+          status: 'ready',
+          group: groupUnchanged ? this.snapshot.group : raw.group,
+          entries: entriesRec.items,
+          fetchedAt: Date.now(),
+        }
+        this.emit()
+      } catch (error: unknown) {
+        if (this.disposed) return
+        const msg = error instanceof Error ? error.message : ''
+        if (msg.includes('unknown group')) {
+          this.snapshot = { status: 'gone', entries: [] }
+          this.emit()
+          return
+        }
+        this.failures += 1
+        if (this.snapshot.status !== 'error') {
+          this.snapshot = {
+            ...this.snapshot,
+            status: 'error',
+            error: 'load-failed',
+          }
+          this.emit()
+        }
+      } finally {
+        this.inFlight = undefined
+        if (!this.disposed && this.listeners.size > 0 && this.snapshot.status !== 'gone') this.scheduleNext()
+      }
+    })()
+    this.inFlight = run
+    return run
+  }
+
+  dispose(): void {
+    this.disposed = true
+    this.clearTimer()
+    this.listeners.clear()
+  }
+
+  private scheduleNext(): void {
+    this.clearTimer()
+    const delay = this.failures === 0
+      ? this.pollMs
+      : Math.min(MAX_BACKOFF_MS, this.pollMs * (2 ** Math.min(this.failures, 4)))
+    this.timer = setTimeout(() => {
+      this.timer = undefined
+      if (!this.disposed && this.listeners.size > 0) void this.refresh()
+    }, delay)
+  }
+
+  private clearTimer(): void {
+    if (this.timer !== undefined) {
+      clearTimeout(this.timer)
+      this.timer = undefined
+    }
+  }
+
+  private emit(): void {
+    for (const listener of this.listeners) {
+      try { listener() } catch { /* isolate failing subscriber */ }
+    }
+  }
+}
