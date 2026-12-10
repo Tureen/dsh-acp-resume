@@ -23,6 +23,7 @@ import {
   PROTOCOL_VERSION,
   RequestError,
   type ClientCapabilities,
+  type McpServer,
   type ContentBlock as AcpContentBlock,
   type SessionUpdate,
   type StopReason,
@@ -64,6 +65,8 @@ export type AcpSessionSpec = AcpRunSpec & {
   effortOptionId?: 'effortLevel' | 'thought_level'
   /** Steer transport: `'ext'` (default `_session/steer`), `'prompt-handoff'` (agy >= 1.5.0), or `'unsupported'`. */
   steerMode?: AcpSteerMode
+  /** Optional MCP servers attached to `session/new` and `session/load` (D99 companion main-session context). */
+  mcpServers?: readonly McpServer[]
 }
 
 export type AcpStartupStage = 'initialize' | 'new-session' | 'load-session'
@@ -172,6 +175,8 @@ export interface AcpConnection {
   setSelection?(field: 'model' | 'effort', value: string): Promise<void>
   /** Latest backend report on this live connection (D41). */
   readonly settingsReport?: ReportedSettings & { readonly at: number }
+  /** True when non-empty `mcpServers` was rejected at session start/load and fell back cleanly to `[]` (D99). */
+  readonly mcpFallback?: true
   /** Configured steer transport for this live connection, when explicitly known (D51). */
   readonly steerMode?: AcpSteerMode
   /** Present only when the agent declared `session/delete` at handshake (D54); absent means not supported. */
@@ -971,6 +976,18 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
     }
   })())
 
+  let mcpFallback: true | undefined
+  const requestedMcpServers: McpServer[] = spec.mcpServers === undefined ? [] : [...spec.mcpServers]
+  const canFallbackMcp = (error: unknown, mode: 'new' | 'load'): boolean => {
+    if (requestedMcpServers.length === 0 || flags.cancelled || processOutcome !== undefined) return false
+    if (!(error instanceof RequestError)) return false
+    if (error.code === -32000) return false
+    if (mode === 'load' && isLoadSessionMissing(error)) return false
+    // Only retry on MCP-related rejections (Invalid params -32602, Method not found -32601, or MCP-named internal error).
+    if (error.code === -32602 || error.code === METHOD_NOT_FOUND) return true
+    return error.code === INTERNAL_ERROR && /mcp/i.test(error.message)
+  }
+
   try {
     await Promise.race([
       (async (): Promise<void> => {
@@ -987,8 +1004,16 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
         }
         if (open.mode === 'new') {
           startupStage = 'new-session'
-          const session = await agent.request(methods.agent.session.new, { cwd: spec.cwd, mcpServers: [] })
-          const returned: unknown = Reflect.get(session, 'sessionId')
+          let session: unknown
+          try {
+            session = await agent.request(methods.agent.session.new, { cwd: spec.cwd, mcpServers: requestedMcpServers })
+          } catch (error: unknown) {
+            if (!canFallbackMcp(error, 'new')) throw error
+            mcpFallback = true
+            try { spec.onError?.(new Error('acp-resume: session/new rejected mcpServers; fell back to empty mcpServers'), 'error') } catch { /* ignore */ }
+            session = await agent.request(methods.agent.session.new, { cwd: spec.cwd, mcpServers: [] })
+          }
+          const returned: unknown = Reflect.get(session as object, 'sessionId')
           if (typeof returned !== 'string') {
             throw connectionError(
               { stage: 'new-session', category: 'protocol' },
@@ -1009,11 +1034,23 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
           // Reconnect a persisted remote session. The load call repeats the
           // client-owned session inputs (cwd), matching the measured kiro-cli
           // v2 wire: { sessionId, cwd, mcpServers }.
-          const loaded = await agent.request(methods.agent.session.load, {
-            sessionId: open.sessionId,
-            cwd: spec.cwd,
-            mcpServers: [],
-          })
+          let loaded: unknown
+          try {
+            loaded = await agent.request(methods.agent.session.load, {
+              sessionId: open.sessionId,
+              cwd: spec.cwd,
+              mcpServers: requestedMcpServers,
+            })
+          } catch (error: unknown) {
+            if (!canFallbackMcp(error, 'load')) throw error
+            mcpFallback = true
+            try { spec.onError?.(new Error('acp-resume: session/load rejected mcpServers; fell back to empty mcpServers'), 'error') } catch { /* ignore */ }
+            loaded = await agent.request(methods.agent.session.load, {
+              sessionId: open.sessionId,
+              cwd: spec.cwd,
+              mcpServers: [],
+            })
+          }
           observeSettings(loaded)
         }
         const warn = (message: string): void => {
@@ -1134,6 +1171,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
     ...(spec.steerMode === undefined ? {} : { steerMode: spec.steerMode }),
     ...(remoteDelete === undefined ? {} : { remoteDelete }),
     ...(agentCapabilities === undefined ? {} : { agentCapabilities }),
+    ...(mcpFallback === true ? { mcpFallback } : {}),
     get sessionTitle() { return sessionTitle },
     get sessionChoices() { return sessionChoices },
     async setSelection(field, value) {

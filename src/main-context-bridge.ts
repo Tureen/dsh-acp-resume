@@ -1,0 +1,483 @@
+/**
+ * In-process Host Loopback MCP Bridge for D99 companion direct chats.
+ *
+ * Security & DoS hardening (incorporating D99 threat-model audit):
+ * - Binds strictly to `127.0.0.1:0` (never `0.0.0.0` / `::`).
+ * - Rejects ANY request carrying an `Origin` header (`403`, zero CORS headers)
+ *   and validates `Host === 127.0.0.1:<port>` (`403`, blocks DNS rebinding).
+ * - Rejects query-string tokens (exact path `/mcp` only) and non-`POST` methods (`405`).
+ * - Explicit `ELECTRON_RUN_AS_NODE=1` in `McpServerStdio.env` so DSH Desktop's
+ *   Electron binary runs the shim as Node rather than spawning a second GUI window.
+ * - 256-bit constant-time Bearer token bound to `(chatId, ownerSessionId)` in memory
+ *   only (D6), never echoed in logs or errors, revoked on close/purge/idle/dispose.
+ * - Per-token single-flight guard + 5 s request timeout protect the Host from DoS.
+ * - Records `initializedChats` ONLY after an authenticated MCP `initialize` request
+ *   arrives from that chat's shim, catching backends that silently ignore `mcpServers`.
+ *
+ * @module dsh-acp-resume/main-context-bridge
+ */
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { fileURLToPath } from 'node:url'
+import type { McpServer } from '@agentclientprotocol/sdk'
+import {
+  MainContextArgError,
+  MainContextUnavailableError,
+  extractMainSessionItems,
+  formatReadMainSession,
+  formatSearchMainSession,
+  type CleanedMainSessionItem,
+  type MainSessionEventLike,
+} from './main-context-reader.js'
+
+/** MCP server name advertised to ACP agents. */
+export const MAIN_SESSION_MCP_SERVER_NAME = 'dsh_main_session'
+/** Environment variable carrying the loopback bridge URL into the stdio shim. */
+export const MAIN_CTX_URL_ENV = 'DSH_MAIN_CTX_URL'
+/** Environment variable carrying the per-chat 256-bit capability token (never argv). */
+export const MAIN_CTX_TOKEN_ENV = 'DSH_MAIN_CTX_TOKEN'
+
+const MAX_REQUEST_BYTES = 64 * 1024
+/** Maximum duration (ms) one Bridge tool call may spend reading a DSH session. */
+export const MAIN_CONTEXT_READ_TIMEOUT_MS = 5_000
+
+/** Read-only MCP tool definitions exposed by the companion main-session server. */
+export const MAIN_SESSION_MCP_TOOLS = [
+  {
+    name: 'read_main_session',
+    description: 'Read read-only conversation history from the owning DSH main session (latest compaction summary and recent user/assistant turns, max 12 KiB, thinking and tool outputs stripped). Call ONLY when the user references the main session or you need background context from it; otherwise do not call.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        afterSeq: { type: 'integer', minimum: 0, description: 'Return items strictly after this sequence number (for incremental updates).' },
+        beforeSeq: { type: 'integer', minimum: 0, description: 'Return earlier items strictly before this sequence number (for paging backward).' },
+        limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Maximum number of cleaned items to return (default 20).' },
+      },
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: 'search_main_session',
+    description: 'Search read-only cleaned user/assistant messages inside the owning DSH main session by plain substring (max 12 KiB). Call ONLY when looking for specific details mentioned in the main session.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', minLength: 1, maxLength: 200, description: 'Case-insensitive plain substring to search within the owning main session.' },
+        limit: { type: 'integer', minimum: 1, maximum: 20, description: 'Maximum matching items to return (default 10).' },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+] as const
+
+interface TokenGrant {
+  readonly chatId: string
+  readonly ownerSessionId: string
+  readonly tokenBuffer: Buffer
+}
+
+/** Issued companion MCP mount descriptor for one live chat connection. */
+export interface MainContextGrant {
+  readonly url: string
+  readonly token: string
+  readonly mcpServer: McpServer
+}
+
+/** Reader callback injected by the Host plugin to fetch one DSH session's events or pre-cleaned items. */
+export type MainSessionBridgeReader = (
+  sessionId: string,
+  signal?: AbortSignal,
+) => Promise<readonly MainSessionEventLike[] | readonly CleanedMainSessionItem[]> | readonly MainSessionEventLike[] | readonly CleanedMainSessionItem[]
+
+export interface MainContextBridgeOptions {
+  /** Whether the injected reader already returns {@link CleanedMainSessionItem} entries. */
+  readonly preCleaned?: boolean
+  /** Override shim path (primarily for tests). */
+  readonly shimPath?: string
+  /** Optional timeout override in ms (default {@link MAIN_CONTEXT_READ_TIMEOUT_MS}). */
+  readonly readTimeoutMs?: number
+  /** Optional cleanup hook invoked on bridge disposal (e.g., clearing the revision cache). */
+  readonly onDispose?: () => void
+}
+
+function defaultShimPath(): string {
+  const filename = import.meta.url.endsWith('.ts')
+    ? './mcp-main-session-shim.ts'
+    : './mcp-main-session-shim.js'
+  return fileURLToPath(new URL(filename, import.meta.url))
+}
+
+function readBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let total = 0
+    req.on('data', (chunk: Buffer) => {
+      total += chunk.byteLength
+      if (total > MAX_REQUEST_BYTES) {
+        reject(new Error('request body too large'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => { resolve(Buffer.concat(chunks).toString('utf8')) })
+    req.on('error', reject)
+  })
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  const body = JSON.stringify(payload)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(body),
+  })
+  res.end(body)
+}
+
+function extractBearer(header: string | undefined): string | undefined {
+  if (header === undefined) return undefined
+  const match = /^Bearer\s+([0-9a-f]{64})$/i.exec(header.trim())
+  return match?.[1]
+}
+
+/**
+ * Per-pool in-process loopback bridge serving `read_main_session` and
+ * `search_main_session` over MCP JSON-RPC to companion direct chats.
+ */
+export class MainContextBridge {
+  private readonly grantsByToken = new Map<string, TokenGrant>()
+  private readonly tokenByChat = new Map<string, string>()
+  /** Chats whose shim has sent an authenticated MCP `initialize` request (catches silent ignore). */
+  private readonly initializedChats = new Set<string>()
+  /** Tokens currently executing a `tools/call` (per-token single-flight DoS guard). */
+  private readonly inFlightTokens = new Set<string>()
+  private readonly preCleaned: boolean
+  private readonly shimPath: string
+  private readonly readTimeoutMs: number
+  private readonly onDispose?: () => void
+  private server: Server | undefined
+  private boundPort: number | undefined
+  private startPromise: Promise<string> | undefined
+  private endpointUrl: string | undefined
+  private disposed = false
+
+  constructor(
+    private readonly readData: MainSessionBridgeReader,
+    options: MainContextBridgeOptions = {},
+  ) {
+    this.preCleaned = options.preCleaned === true
+    this.shimPath = options.shimPath ?? defaultShimPath()
+    this.readTimeoutMs = options.readTimeoutMs ?? MAIN_CONTEXT_READ_TIMEOUT_MS
+    this.onDispose = options.onDispose
+  }
+
+  /** Whether the bridge currently holds an active capability token for `chatId`. */
+  hasActiveToken(chatId: string): boolean {
+    return this.tokenByChat.has(chatId)
+  }
+
+  /** Whether `chatId`'s ACP backend actually launched the shim and completed MCP `initialize`. */
+  isInitialized(chatId: string): boolean {
+    return this.tokenByChat.has(chatId) && this.initializedChats.has(chatId)
+  }
+
+  /** Number of active tokens currently held (bounded by live companion chats). */
+  get activeTokenCount(): number {
+    return this.grantsByToken.size
+  }
+
+  /** Lazily start the `127.0.0.1:0` loopback HTTP server. */
+  async ensureStarted(): Promise<string> {
+    if (this.disposed) throw new Error('acp-resume: main-context bridge is disposed')
+    if (this.endpointUrl !== undefined) return this.endpointUrl
+    return (this.startPromise ??= new Promise<string>((resolve, reject) => {
+      const server = createServer((req, res) => {
+        void this.handleRequest(req, res).catch(() => {
+          if (!res.headersSent) sendJson(res, 500, { jsonrpc: '2.0', id: null, error: { code: -32603, message: 'internal bridge error' } })
+        })
+      })
+      server.once('error', (err) => {
+        this.startPromise = undefined
+        reject(err)
+      })
+      server.listen(0, '127.0.0.1', () => {
+        server.unref()
+        const addr = server.address() as AddressInfo | null
+        if (addr === null || typeof addr === 'string') {
+          server.close()
+          this.startPromise = undefined
+          reject(new Error('acp-resume: main-context bridge failed to bind loopback port'))
+          return
+        }
+        this.server = server
+        this.boundPort = addr.port
+        this.endpointUrl = `http://127.0.0.1:${addr.port}/mcp`
+        resolve(this.endpointUrl)
+      })
+    }))
+  }
+
+  /**
+   * Issue a fresh 256-bit capability token bound strictly to `(chatId, ownerSessionId)`.
+   * Any prior token (and prior initialized flag) for `chatId` is revoked immediately.
+   * Explicitly includes `ELECTRON_RUN_AS_NODE=1` in `env` for DSH Desktop.
+   */
+  async issue(chatId: string, ownerSessionId: string): Promise<MainContextGrant> {
+    if (this.disposed) throw new Error('acp-resume: main-context bridge is disposed')
+    const owner = ownerSessionId.trim()
+    if (owner === '') throw new Error('acp-resume: companion MCP bridge requires a non-empty ownerSessionId')
+    const url = await this.ensureStarted()
+    this.revoke(chatId)
+    const token = randomBytes(32).toString('hex')
+    const tokenBuffer = Buffer.from(token, 'utf8')
+    this.grantsByToken.set(token, { chatId, ownerSessionId: owner, tokenBuffer })
+    this.tokenByChat.set(chatId, token)
+    const mcpServer: McpServer = {
+      name: MAIN_SESSION_MCP_SERVER_NAME,
+      command: process.execPath,
+      args: [this.shimPath],
+      env: [
+        { name: 'ELECTRON_RUN_AS_NODE', value: '1' },
+        { name: MAIN_CTX_URL_ENV, value: url },
+        { name: MAIN_CTX_TOKEN_ENV, value: token },
+      ],
+    }
+    return { url, token, mcpServer }
+  }
+
+  /** Immediately revoke any active token and initialized state for `chatId`. */
+  revoke(chatId: string): void {
+    this.initializedChats.delete(chatId)
+    const existing = this.tokenByChat.get(chatId)
+    if (existing !== undefined) {
+      this.tokenByChat.delete(chatId)
+      this.grantsByToken.delete(existing)
+      this.inFlightTokens.delete(existing)
+    }
+  }
+
+  /** Revoke all tokens, clear caches, and close the loopback HTTP server. */
+  async dispose(): Promise<void> {
+    this.disposed = true
+    this.grantsByToken.clear()
+    this.tokenByChat.clear()
+    this.initializedChats.clear()
+    this.inFlightTokens.clear()
+    try { this.onDispose?.() } catch { /* ignore */ }
+    const server = this.server
+    this.server = undefined
+    this.boundPort = undefined
+    this.endpointUrl = undefined
+    this.startPromise = undefined
+    if (server === undefined) return
+    await new Promise<void>((resolve) => {
+      server.close(() => { resolve() })
+      server.closeAllConnections?.()
+    })
+  }
+
+  private authenticate(header: string | undefined): { readonly token: string; readonly grant: TokenGrant } | undefined {
+    const token = extractBearer(header)
+    if (token === undefined) return undefined
+    const grant = this.grantsByToken.get(token)
+    if (grant === undefined) return undefined
+    const supplied = Buffer.from(token, 'utf8')
+    if (supplied.byteLength !== grant.tokenBuffer.byteLength || !timingSafeEqual(supplied, grant.tokenBuffer)) {
+      return undefined
+    }
+    return { token, grant }
+  }
+
+  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    // Reject any browser cross-origin request immediately (no CORS preflight or headers).
+    if (req.headers.origin !== undefined) {
+      sendJson(res, 403, { error: 'cross-origin requests are forbidden' })
+      return
+    }
+    // Validate Host header strictly against `127.0.0.1:<port>` to block DNS rebinding.
+    const expectedHost = this.boundPort === undefined ? undefined : `127.0.0.1:${this.boundPort}`
+    if (expectedHost === undefined || req.headers.host !== expectedHost) {
+      sendJson(res, 403, { error: 'invalid host header' })
+      return
+    }
+    // Exact path `/mcp` only (also rejects query-string tokens like `/mcp?token=...`).
+    if (req.url !== '/mcp') {
+      sendJson(res, 404, { error: 'not found' })
+      return
+    }
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'method not allowed' })
+      return
+    }
+    const auth = this.authenticate(req.headers.authorization)
+    if (auth === undefined) {
+      sendJson(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized or revoked companion token' } })
+      return
+    }
+    const { token, grant } = auth
+    let raw: string
+    try {
+      raw = await readBody(req)
+    } catch {
+      sendJson(res, 413, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'request too large' } })
+      return
+    }
+    let msg: Record<string, unknown>
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('not object')
+      msg = parsed as Record<string, unknown>
+    } catch {
+      sendJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } })
+      return
+    }
+    const id = msg['id']
+    const method = typeof msg['method'] === 'string' ? msg['method'] : ''
+    const params = msg['params']
+
+    // JSON-RPC notification (no id): acknowledge with 204 No Content.
+    if (id === undefined) {
+      res.writeHead(204)
+      res.end()
+      return
+    }
+
+    if (method === 'initialize') {
+      this.initializedChats.add(grant.chatId)
+      const reqProto = typeof (params as Record<string, unknown> | undefined)?.['protocolVersion'] === 'string'
+        ? (params as Record<string, unknown>)['protocolVersion'] as string
+        : '2024-11-05'
+      sendJson(res, 200, {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: reqProto,
+          capabilities: { tools: {} },
+          serverInfo: { name: MAIN_SESSION_MCP_SERVER_NAME, version: '1.0.0' },
+        },
+      })
+      return
+    }
+
+    if (method === 'ping') {
+      sendJson(res, 200, { jsonrpc: '2.0', id, result: {} })
+      return
+    }
+
+    if (method === 'tools/list') {
+      sendJson(res, 200, { jsonrpc: '2.0', id, result: { tools: MAIN_SESSION_MCP_TOOLS } })
+      return
+    }
+
+    if (method === 'tools/call') {
+      const callParams = typeof params === 'object' && params !== null && !Array.isArray(params)
+        ? params as Record<string, unknown>
+        : undefined
+      const toolName = typeof callParams?.['name'] === 'string' ? callParams['name'] : ''
+      const toolArgs = callParams?.['arguments']
+      if (toolName !== 'read_main_session' && toolName !== 'search_main_session') {
+        sendJson(res, 200, {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32601, message: `unknown tool: ${toolName}` },
+        })
+        return
+      }
+      // Per-token single-flight DoS protection.
+      if (this.inFlightTokens.has(token)) {
+        sendJson(res, 200, {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32002, message: 'another main-session context request is already in flight' },
+        })
+        return
+      }
+      this.inFlightTokens.add(token)
+      const timeoutSignal = AbortSignal.timeout(this.readTimeoutMs)
+      try {
+        // Always read strictly the token-bound ownerSessionId; never any external sessionId.
+        const data = await this.readWithTimeout(grant.ownerSessionId, timeoutSignal)
+        const items: readonly CleanedMainSessionItem[] = this.preCleaned
+          ? data as readonly CleanedMainSessionItem[]
+          : extractMainSessionItems(data as readonly MainSessionEventLike[])
+        const formatted = toolName === 'read_main_session'
+          ? formatReadMainSession(items, toolArgs, true)
+          : formatSearchMainSession(items, toolArgs, true)
+        sendJson(res, 200, {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: formatted.content }],
+            structuredContent: formatted,
+          },
+        })
+      } catch (error: unknown) {
+        if (error instanceof MainContextArgError) {
+          sendJson(res, 200, { jsonrpc: '2.0', id, error: { code: -32602, message: error.message } })
+          return
+        }
+        if (error instanceof MainContextUnavailableError) {
+          sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: error.message }],
+            },
+          })
+          return
+        }
+        // D31: never echo raw internal errors or stack traces.
+        sendJson(res, 200, {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            isError: true,
+            content: [{ type: 'text', text: timeoutSignal.aborted ? 'Reading the owning main session timed out.' : 'Unable to read the owning main session right now.' }],
+          },
+        })
+      } finally {
+        this.inFlightTokens.delete(token)
+      }
+      return
+    }
+
+    // Standard JSON-RPC method-not-found (e.g., kiro-cli/agy `server/discover` probe).
+    sendJson(res, 200, {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32601, message: `Method not found: ${method}` },
+    })
+  }
+
+  private async readWithTimeout(
+    ownerSessionId: string,
+    signal: AbortSignal,
+  ): Promise<readonly MainSessionEventLike[] | readonly CleanedMainSessionItem[]> {
+    let onAbort: (() => void) | undefined
+    const aborted = new Promise<never>((_resolve, reject) => {
+      if (signal.aborted) { reject(new Error('timeout')); return }
+      onAbort = () => { reject(new Error('timeout')) }
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+    try {
+      return await Promise.race([Promise.resolve(this.readData(ownerSessionId, signal)), aborted])
+    } finally {
+      if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
+    }
+  }
+}

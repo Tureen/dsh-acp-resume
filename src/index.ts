@@ -37,6 +37,8 @@ import type { AcpSessionSpec, AcpSteerMode } from './connection.js'
 import { backendSteerModeFor } from './backend-compatibility.js'
 import { type AgentEngineSetting, buildChildArgs, type ModelSelect } from './engine.js'
 import { decideJobWait } from './job-wait-gate.js'
+import { MainContextBridge } from './main-context-bridge.js'
+import { createDshSessionItemsReader } from './main-context-reader.js'
 import { userQuestionPermissionResolver, type PermissionRequestResolver } from './permission-request.js'
 import { BackendReadinessService, backendPathEnv, type BackendCandidate } from './backend-readiness.js'
 import { WORKFLOW_REQUIRES_ROLES, AGY_EFFORT_LEVELS, KIRO_EFFORT_LEVELS, commandKind, effortKindFor, resolveEffectiveBackendDefault, validateBackendDefaultEffort, type BackendDefault, type EffortKind } from './settings-rules.js'
@@ -588,6 +590,7 @@ export function apply(ctx: Context, config: LiveConfig): void {
     let checkedAtStartup = false
     diagnostics.effect(() => () => readiness.dispose())
     diagnostics.inject(['tools'], (scope) => {
+      const mainContextReader = createDshSessionItemsReader(ctx)
       pool ??= new AcpSessionPool({
         specBase: backends.get(DEFAULT_BACKEND)!.specBase,
         backends,
@@ -596,6 +599,10 @@ export function apply(ctx: Context, config: LiveConfig): void {
         backendDefaults: () => resolved.backendDefaults.get(),
         onWarn: message => { ctx.logger.warn(message) },
         dispatch: readiness,
+        mainContextBridge: new MainContextBridge(mainContextReader.readItems, {
+          preCleaned: true,
+          onDispose: mainContextReader.clearCache,
+        }),
       })
       // Registered in the tools scope: the tools are revoked when the service goes away.
       const chatPool = pool
