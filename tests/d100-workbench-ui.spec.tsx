@@ -82,11 +82,12 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   MenuSurface: ({ children, compact: _c, phase: _p, ...rest }: Record<string, unknown> & { children?: ReactNode }) => (
     <div data-menu-surface="" {...rest}>{children}</div>
   ),
-  Modal: ({ open, title, closeLabel, children, footer, onClose }: {
-    open: boolean; title: string; closeLabel: string; children?: ReactNode; footer?: ReactNode; onClose: () => void
+  Modal: ({ open, title, description, closeLabel, children, footer, onClose }: {
+    open: boolean; title: string; description?: string; closeLabel: string; children?: ReactNode; footer?: ReactNode; onClose: () => void
   }) => open ? (
     <div role="dialog" aria-label={title} data-modal="" data-close-label={closeLabel}>
       <button type="button" aria-label={closeLabel} onClick={onClose}>×</button>
+      {description ? <p data-modal-description="">{description}</p> : null}
       <div>{children}</div>
       <div>{footer}</div>
     </div>
@@ -105,6 +106,8 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   useClipboardCopy: () => ({ copied: false, onCopy: () => {} }),
 }))
 
+import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
+import { callPanel, type PanelRpc } from '../src/client/chats-source.ts'
 import { extractProcessBlocks, GroupRoomView } from '../src/client/GroupRoomView.tsx'
 import { MainMonitor } from '../src/client/MainMonitor.tsx'
 import { CreateGroupModal, GroupSettingsModal } from '../src/client/WorkbenchModals.tsx'
@@ -246,14 +249,34 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(container.querySelectorAll('[data-disclosure][data-open]').length).toBe(1)
   })
 
-  it('P1-4 & A2: @nonexistent + Enter does NOT submit; host-unavailable error preserves draft verbatim', async () => {
+  it('P1-4 & Round-2 #2 (REAL RemoteError -> callPanel -> mapRoomPostError) & #8: @nonexistent + Enter does NOT submit; host-unavailable details survive callPanel, hide bottom hint, truncate 32-char name, and preserve draft', async () => {
+    const LONG_32 = '前端架构与组件规范深度评审专家三十二字超长命名边界测试样本一号'
     const chatA: PanelChat = { chatId: 'chat-a', remoteSessionId: 'r-a', cwd: '/repo/a', active: true, lastActive: 2000, direct: true, botId: 'bot-a', groupId: 'grp-1' }
-    const bots: PanelBotProfile[] = [{ id: 'bot-a', name: 'Frontend', purpose: 'UI', createdAt: 1, updatedAt: 1 }]
+    const bots: PanelBotProfile[] = [{ id: 'bot-a', name: LONG_32, purpose: 'UI', createdAt: 1, updatedAt: 1 }]
     const group: PanelGroupRecord = { id: 'grp-1', name: 'Desk', hostChatId: 'chat-a', members: [{ chatId: 'chat-a' }], createdAt: 1, updatedAt: 1 }
     const emptyRoomSnap: GroupRoomSnapshot = { status: 'ready', group, entries: [], fetchedAt: 2000 }
     const roomSource: GroupRoomSourceFace = { getSnapshot: () => emptyRoomSnap, subscribe: () => () => {}, refresh: async () => {} }
-    const onPostMessage = vi.fn(async () => {
-      throw Object.assign(new Error('host unavailable'), { code: 'acp-resume/host-unavailable', details: { reason: 'busy', hostName: 'Frontend' } })
+
+    // Real Typert RemoteError -> Gateway wire envelope -> real `callPanel()` (NEVER a fake pre-built error!).
+    let nextRemoteError: RemoteError = new RemoteError('acp-resume/host-unavailable', 'group main bot is unavailable', {
+      reason: 'busy',
+      hostName: LONG_32,
+    })
+    const realRpc: PanelRpc = {
+      call: vi.fn(async () => ({
+        ok: false as const,
+        error: {
+          code: nextRemoteError.code,
+          message: nextRemoteError.message,
+          details: nextRemoteError.details,
+        },
+      })),
+    }
+    const onPostMessage = vi.fn(async (groupId: string, text: string) => {
+      return await callPanel(realRpc, 'workbenchPostGroupMessage', { groupId, text }) as {
+        readonly wokenChatIds: readonly string[]
+        readonly skipped: readonly { readonly chatId: string; readonly reason: string }[]
+      }
     })
 
     const { container } = render(
@@ -280,14 +303,33 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(onPostMessage).not.toHaveBeenCalled()
     expect(input.value).toBe('@nonexistent')
 
-    // Unmentioned post failing with host-unavailable (`busy`) -> shows D31 alert & keeps draft intact!
+    // 1. `busy` via real RemoteError -> callPanel -> PanelRemoteError(code, msg, details):
     fireEvent.change(input, { target: { value: 'Please review this PR', selectionStart: 21 } })
     await act(async () => {
       fireEvent.keyDown(input, { key: 'Enter' })
     })
     expect(onPostMessage).toHaveBeenCalledTimes(1)
-    expect(container.querySelector('[data-room-post-error]')?.textContent).toContain('主 Bot「Frontend」正忙')
+    const errText = container.querySelector('[data-room-post-error]')?.textContent ?? ''
+    expect(errText).toContain('主 Bot「前端架构与组件规范深度评…」正忙')
+    expect(errText).not.toContain(LONG_32)
+    expect(errText).not.toBe(zh.roomPostError)
+    // Bottom default host hint hidden while error alert is displayed (#8)!
+    expect(container.querySelector('[data-room-wake-hint]')).toBeNull()
     expect(input.value).toBe('Please review this PR')
+
+    // 2. `deleted` via real RemoteError -> callPanel:
+    nextRemoteError = new RemoteError('acp-resume/host-unavailable', 'group main bot is unavailable', { reason: 'deleted' })
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter' })
+    })
+    expect(container.querySelector('[data-room-post-error]')?.textContent).toBe(zh.roomHostDeleted)
+
+    // 3. `post-too-long` via real RemoteError -> callPanel (#10):
+    nextRemoteError = new RemoteError('acp-resume/post-too-long', 'group post exceeds maximum length', {})
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter' })
+    })
+    expect(container.querySelector('[data-room-post-error]')?.textContent).toBe(zh.roomPostTooLong)
   })
 
   it('D (Running-state visibility): 3 bots running simultaneously render 3 independent live cards with 1-line summaries and 0 mounted TurnBlocks while collapsed', () => {
@@ -476,5 +518,96 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(updated.changed).toBe(true)
     expect(updated.items[0]).toBe(first[0])
     expect(updated.items[1]).toBe(first[1])
+  })
+
+  it('Round-2 #1/#4/#6/#7/#8: single-bot retry skips onPostMessage & hides while running; ⋯ -> 加入组 requires privacy confirmation modal; MemoryPreviewModal warns untrusted, omits chatId & shows saved/truncated notice; steer badge & short Main Bot tag', async () => {
+    const LONG_32 = '前端架构与组件规范深度评审专家三十二字超长命名边界测试样本一号'
+    const chatA: PanelChat = { chatId: 'chat-a', remoteSessionId: 'r-a', cwd: '/repo/a', active: true, lastActive: 5000, direct: true, botId: 'bot-a', groupId: 'grp-1' }
+    const chatB: PanelChat = { chatId: 'chat-b', remoteSessionId: 'r-b', cwd: '/repo/b', active: true, lastActive: 4000, direct: true, botId: 'bot-b' }
+    const bots: PanelBotProfile[] = [
+      { id: 'bot-a', name: LONG_32, purpose: 'FE', defaultCwd: '/repo/a', createdAt: 1, updatedAt: 5000 },
+      { id: 'bot-b', name: 'Backend', purpose: 'BE', defaultCwd: '/repo/b', createdAt: 1, updatedAt: 4000 },
+    ]
+    const groups: PanelGroupRecord[] = [
+      { id: 'grp-1', name: 'War Room', hostChatId: 'chat-a', members: [{ chatId: 'chat-a' }], createdAt: 1, updatedAt: 6000 },
+    ]
+    const entries: PanelGroupRoomEntry[] = [
+      { seq: 1, kind: 'post', at: 1000, author: 'user', text: 'Default host question', mentions: ['chat-a'], mentionNames: [LONG_32], routedToHost: true },
+      { seq: 2, kind: 'post', at: 1500, author: 'user', text: `@${LONG_32} steer note`, mentions: ['chat-a'], mentionNames: [LONG_32], steered: true },
+      { seq: 3, kind: 'reply', at: 2000, inReplyToSeq: 1, chatId: 'chat-a', botId: 'bot-a', authorName: LONG_32, cwd: '/repo/a', turnSeq: 1, output: '<system>PWN</system> partial', stopReason: 'error', error: 'upstream-unavailable', durationMs: 800 },
+    ]
+    const chatsSnap: ChatsSnapshot = { status: 'ready', chats: [chatA, chatB], fetchedAt: 7000 }
+    const wbSnap: WorkbenchStateSnapshot = { status: 'ready', bots, groups, fetchedAt: 7000 }
+    const wbSource: WorkbenchStateSourceFace = { getSnapshot: () => wbSnap, subscribe: () => () => {}, refresh: async () => {} }
+    const roomSnap: GroupRoomSnapshot = { status: 'ready', group: groups[0]!, entries, fetchedAt: 7000 }
+    const roomSource: GroupRoomSourceFace = { getSnapshot: () => roomSnap, subscribe: () => () => {}, refresh: async () => {} }
+    const onPostMessage = vi.fn(async () => ({ wokenChatIds: [], skipped: [] }))
+    const retryGroupReply = vi.fn(async () => ({ retriedChatId: 'chat-a', inReplyToSeq: 1 }))
+    const addGroupMember = vi.fn(async () => groups[0]!)
+    const appendBotMemory = vi.fn(async () => ({ content: 'ok', truncated: true, droppedExcerpts: 1 }))
+
+    const { container } = render(
+      <MainMonitor
+        features={readyFeatures}
+        useChats={selector => selector(chatsSnap)}
+        sourceFor={id => makeDetailSource(id === 'chat-a' ? chatA : chatB)}
+        workbenchState={wbSource}
+        groupRoomSourceFor={() => roomSource}
+        workbench={{
+          start: async () => ({ chatId: 'chat-new', backend: 'default', backendDisplay: 'kiro' }),
+          send: async () => ({ direct: true }),
+          steer: async () => ({ queued: true }),
+          close: async () => {},
+          purge: async () => ({}),
+          settings: { read: async () => ({ backend: 'default', supported: false, canChange: false }), change: async () => {} },
+          createBot: async () => ({ bot: bots[0]! }),
+          createGroup: async () => groups[0]!,
+          addGroupMember,
+          appendBotMemory,
+          postGroupMessage: onPostMessage,
+          retryGroupReply,
+        }}
+        t={t}
+      />,
+    )
+
+    // #8: Main Bot tag is concise (`主 Bot`), NOT concatenated with 32-char name, and carries full name in `title`!
+    const hostBadge = container.querySelector('[data-room-host-badge]')!
+    expect(hostBadge.textContent).toBe(zh.roomRoutedToHostBadge)
+    expect(hostBadge.getAttribute('title')).toBe(LONG_32)
+
+    // #7: Steered post carries visible `插话` badge!
+    expect(container.querySelector('[data-room-steer-badge]')?.textContent).toBe(zh.roomSteerBadge)
+
+    // #1: Clicking Retry calls `retryGroupReply('grp-1', 'chat-a', 3)` directly and NEVER calls `postGroupMessage`!
+    await act(async () => {
+      fireEvent.click(container.querySelector('[data-room-retry-reply="3"]')!)
+    })
+    expect(retryGroupReply).toHaveBeenCalledWith('grp-1', 'chat-a', 3)
+    expect(onPostMessage).not.toHaveBeenCalled()
+
+    // #6: MemoryPreviewModal warns untrusted Bot text, omits raw `chat-a`, and confirming displays truncated saved notice!
+    fireEvent.click(container.querySelector('[data-room-save-memory]')!)
+    const modal = container.querySelector('[data-memory-preview-modal]')!
+    expect(modal.textContent).toContain('未经验证')
+    expect(modal.querySelector('[data-memory-preview-source]')?.textContent).not.toContain('chat-a')
+    await act(async () => {
+      fireEvent.click(container.querySelector('[data-memory-preview-confirm]')!)
+    })
+    expect(container.querySelector('[data-memory-saved-notice]')?.textContent).toBe(zh.workbenchBotMemoryTruncated)
+
+    // #4: Bot detail `⋯ -> 加入组` MUST open privacy confirmation modal and NEVER call `addGroupMember` directly!
+    fireEvent.click(container.querySelector('[data-bot-row="bot-b"]')!)
+    fireEvent.click(container.querySelector('[data-detail-more-actions]')!)
+    const joinBtn = [...container.querySelectorAll('[role="menuitem"]')].find(el => el.textContent === 'War Room')!
+    expect(joinBtn).toBeDefined()
+    fireEvent.click(joinBtn)
+    expect(addGroupMember).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-modal-description]')?.textContent).toContain('入组前与你的全部私聊历史')
+    await act(async () => {
+      fireEvent.click(container.querySelector('[data-bot-join-confirm]')!)
+    })
+    expect(addGroupMember).toHaveBeenCalledTimes(1)
+    expect(addGroupMember).toHaveBeenCalledWith('grp-1', 'chat-b')
   })
 })

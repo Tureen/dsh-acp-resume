@@ -405,6 +405,7 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
     const steered = pool.postToGroupRoom(group.id, '@KiroBot also check edge case 42')
     expect(steered.steeredChatIds).toEqual([chatKiro.chatId])
     expect(steered.wokenChatIds).toEqual([])
+    expect(steered.post.steered).toBe(true)
     await Promise.all(steered.wakes)
     expect(readFileSync(steerFile, 'utf8')).toContain('also check edge case 42')
 
@@ -498,5 +499,152 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
       expect(Reflect.get(error as object, 'code')).toBe('acp-resume/host-unavailable')
       expect((Reflect.get(error as object, 'details') as { reason: string }).reason).toBe('removed')
     }
+  })
+
+  it('Round-2 P0 #1 (Single-bot retry): retrying failed Bot A on `@BotA @BotB` wakes ONLY Bot A with ZERO extra calls to Bot B and NO duplicate user post', async () => {
+    const dir = makeTempDir('d100-single-retry-')
+    const crashFlagA = join(dir, 'crash-a.flag')
+    const storeA = join(dir, 'store-a.json')
+    const storeB = join(dir, 'store-b.json')
+    const backendA: BackendSpec = {
+      name: 'backend-a',
+      description: 'Flaky Bot A',
+      protocol: 'acp',
+      specBase: {
+        command: process.execPath,
+        args: [MOCK_SERVER],
+        permission: 'reject',
+        env: { MOCK_CRASH_ON_PROMPT_FILE: crashFlagA, MOCK_SESSION_STORE: storeA, MOCK_TEXT: 'Bot A recovered' },
+        disposeEofGraceMs: 200,
+        disposeGraceMs: 500,
+        spawn: nodeSpawn,
+      },
+    }
+    const backendB: BackendSpec = {
+      name: 'backend-b',
+      description: 'Healthy Bot B',
+      protocol: 'acp',
+      specBase: {
+        command: process.execPath,
+        args: [MOCK_SERVER],
+        permission: 'reject',
+        env: { MOCK_SESSION_STORE: storeB, MOCK_TEXT: 'Bot B ok' },
+        disposeEofGraceMs: 200,
+        disposeGraceMs: 500,
+        spawn: nodeSpawn,
+      },
+    }
+    const { pool } = makePool(dir, new Map([['backend-a', backendA], ['backend-b', backendB]]))
+    const botA = pool.createBot({ name: 'BotA', backend: 'backend-a', defaultCwd: dir })
+    const botB = pool.createBot({ name: 'BotB', backend: 'backend-b', defaultCwd: dir })
+    const chatA = await pool.startBotChat(botA.id)
+    const chatB = await pool.startBotChat(botB.id)
+    const group = pool.createGroup({
+      name: 'RetryRoom',
+      hostChatId: chatA.chatId,
+      members: [{ chatId: chatA.chatId }, { chatId: chatB.chatId }],
+    })
+    await new Promise(r => setTimeout(r, 80))
+
+    // Make Bot A fail on turn 1 while Bot B succeeds.
+    writeFileSync(crashFlagA, 'crash')
+    const initial = pool.postToGroupRoom(group.id, '@BotA @BotB inspect both repos')
+    await Promise.all(initial.wakes)
+    expect(pool.turnEntries(chatB.chatId).filter(e => e.kind === 'turn')).toHaveLength(1)
+
+    const entriesBeforeRetry = pool.readGroupPosts(group.id)
+    expect(entriesBeforeRetry.filter(e => e.kind === 'post')).toHaveLength(1)
+    const failedReplyA = entriesBeforeRetry.find(e => e.kind === 'reply' && e.chatId === chatA.chatId && e.stopReason === 'error')
+    expect(failedReplyA).toBeDefined()
+
+    // Clear crash flag and retry ONLY Bot A via dedicated single-bot retry!
+    unlinkSync(crashFlagA)
+    const retried = pool.retryGroupReply(group.id, chatA.chatId, failedReplyA!.seq)
+    expect(retried.retriedChatId).toBe(chatA.chatId)
+    expect(retried.inReplyToSeq).toBe(initial.post.seq)
+    await retried.wake
+
+    // HARD INVARIANTS:
+    // 1. Bot B had ZERO extra turns!
+    expect(pool.turnEntries(chatB.chatId).filter(e => e.kind === 'turn')).toHaveLength(1)
+    // 2. Room log has NO duplicate `kind: 'post'` user entry!
+    const entriesAfterRetry = pool.readGroupPosts(group.id)
+    expect(entriesAfterRetry.filter(e => e.kind === 'post')).toHaveLength(1)
+    // 3. Bot A appended a new completed reply linked to the original post!
+    const repliesA = entriesAfterRetry.filter(e => e.kind === 'reply' && e.chatId === chatA.chatId)
+    expect(repliesA).toHaveLength(2)
+    expect(repliesA[1]!.stopReason).toBe('completed')
+    expect(repliesA[1]!.output).toContain('Bot A recovered')
+    expect(repliesA[1]!.inReplyToSeq).toBe(initial.post.seq)
+  })
+
+  it('Round-2 #3 (In-flight token preservation): removing member C revokes C immediately (401) while in-flight member A keeps HTTP 200 until its turn settles, then rotates', async () => {
+    const dir = makeTempDir('d100-inflight-token-')
+    const holdA = join(dir, 'hold-a.flag')
+    const { pool, bridge } = makePool(dir, undefined, {
+      MOCK_PROMPT_HOLD: holdA,
+      MOCK_SESSION_STORE: join(dir, 'mock-sessions.json'),
+    })
+    const botA = pool.createBot({ name: 'Alpha', defaultCwd: dir })
+    const botB = pool.createBot({ name: 'Beta', defaultCwd: dir })
+    const botC = pool.createBot({ name: 'Gamma', defaultCwd: dir })
+    const chatA = await pool.startBotChat(botA.id)
+    const chatB = await pool.startBotChat(botB.id)
+    const chatC = await pool.startBotChat(botC.id)
+    const group = pool.createGroup({
+      name: 'LiveRoster',
+      hostChatId: chatA.chatId,
+      members: [{ chatId: chatA.chatId }, { chatId: chatB.chatId }, { chatId: chatC.chatId }],
+    })
+    await new Promise(r => setTimeout(r, 80))
+
+    // Start an in-flight turn on A (held) and also issue a live token for C (simulate active peer).
+    writeFileSync(holdA, 'hold')
+    const wakeA = pool.postToGroupRoom(group.id, '@Alpha check peers, wait, check again')
+    await waitUntil(() => pool.chatInfo(chatA.chatId)?.inFlight !== undefined)
+
+    // Locate A's real bridge token issued during connect, and also issue a real token for C.
+    const grantC = await bridge.issueGroup(chatC.chatId)
+    const url = grantC.url
+    const tokenC = grantC.token
+    // Grab A's real active token issued when A connected for its in-flight turn.
+    const activeTokenA = (bridge as unknown as { tokenByChat: Map<string, string> }).tokenByChat.get(chatA.chatId)
+    expect(activeTokenA).toBeTruthy()
+
+    // 1. Before removal: A's first list_group_peers call returns 200 OK with all 3 members!
+    const call1A = await mcpPost(url, activeTokenA!, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_group_peers', arguments: {} } })
+    expect(call1A.status).toBe(200)
+    expect(JSON.stringify(call1A.body)).toContain('Gamma')
+
+    // 2. While A is STILL in-flight, remove member C!
+    pool.removeGroupMember(group.id, chatC.chatId)
+
+    // 3. C's token MUST be immediately revoked -> HTTP 401!
+    const callC = await mcpPost(url, tokenC, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'list_group_peers', arguments: {} } })
+    expect(callC.status).toBe(401)
+
+    // 4. A's in-flight turn MUST STILL get HTTP 200 on its second list_group_peers call (NOT 401)!
+    const call2A = await mcpPost(url, activeTokenA!, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'list_group_peers', arguments: {} } })
+    expect(call2A.status).toBe(200)
+    expect(JSON.stringify(call2A.body)).not.toContain('Gamma')
+
+    // 5. Release A's hold -> turn finishes cleanly -> dirtyMcpChats closes A & revokes old token -> now 401!
+    unlinkSync(holdA)
+    await Promise.all(wakeA.wakes)
+    await waitUntil(() => pool.chatInfo(chatA.chatId)?.active === false)
+    const callAfterSettleA = await mcpPost(url, activeTokenA!, { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'list_group_peers', arguments: {} } })
+    expect(callAfterSettleA.status).toBe(401)
+  })
+
+  it('Round-2 #10 (NFKC duplicate Bot name): full-width `ｋｉｒｏ-rev` collides with `kiro-rev` on create and rename', () => {
+    const dir = makeTempDir('d100-nfkc-name-')
+    const { pool } = makePool(dir)
+    const bot1 = pool.createBot({ name: 'kiro-rev', defaultCwd: dir })
+    expect(() => pool.createBot({ name: 'ｋｉｒｏ-rev', defaultCwd: dir })).toThrow(/already exists/)
+    expect(() => pool.createBot({ name: 'ＫＩＲＯ-REV', defaultCwd: dir })).toThrow(/already exists/)
+    const bot2 = pool.createBot({ name: 'other-bot', defaultCwd: dir })
+    expect(() => pool.updateBot(bot2.id, { name: 'ｋｉｒｏ-rev' })).toThrow(/already exists/)
+    // Self-update with same name remains allowed.
+    expect(pool.updateBot(bot1.id, { purpose: 'updated' }).name).toBe('kiro-rev')
   })
 })

@@ -2195,9 +2195,14 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
    - **B1 注册表逐条容错**：`loadRegistry` 对 `bots` / `groups` / `sessions[].botId` 逐条校验，坏条目跳过并 `onWarn`，不拖垮整个工作台加载；补齐 `workbenchState` / `workbenchGroupPosts` 的 `requireOwnerPrincipal()`；修复 `starting` 竞态脏刷新与重连后 MCP 初始化宽限期（`turnsOnConnection`）。
    - **B2 「记入长期记忆」防注入持久化**：写入前经 `MemoryPreviewModal` 原样展示全文（含 `<system>` 标签不吞噬）并附来源元信息；`MEMORY.md` 按 `BOT_MEMORY_EXCERPTS_MARKER` 分「用户规则区 / Bot 摘录区」，8 KiB 超限时先丢最旧摘录、绝不挤掉用户手写规则；首轮 `resource` 明确区分用户配置与不可信摘录。
    - **B3 透明披露与低危加固**：建组/加成员 UI、README（中英）与 CHANGELOG 如实告知入组前私聊可见、`agy` 组令牌明文库（0600）与转录文件（0644）、`deleteBot` 保留远端会话；新增 32k 帖子与回复截断、房间日志上限（500 条 / 4 MiB）、单帖最多唤醒 10 个 Bot、Bot 重名拦截、围栏/行内代码 `@` 忽略与土耳其语 `İ` 索引安全匹配。
-   - **低危遗留登记**：① 超大房间日志全量读改尾读流（当前有 500 条 / 4 MiB 上限护底）；② `deleteBot` 可选联动远端 `session/delete`（需支持 D54 的后端逐会话确认，留后续版本）；③ Codex `approvalPolicy: never` 下 MCP `tools/call` 免批待账号额度恢复后另测。
+   - **低危遗留登记**：① 加载注册表时不校验同一会话跨组重复出现（写路径已拒绝，仅手改/旧文件可能发生）；② `botId` 指向已删 Bot 的孤立会话从左列消失（仅组成员可见）；③ 超大房间日志全量读改尾读流（当前有 500 条 / 4 MiB 上限护底）；④ `deleteBot` 可选联动远端 `session/delete`（需支持 D54 的后端逐会话确认，留后续版本）；⑤ Codex `approvalPolicy: never` 下 MCP `tools/call` 免批待账号额度恢复后另测。
 6. **UI 阻断修复（`D100-UI-REVIEW.md` P0–P2）与运行态可视化**：
    - 清理全部 P0/P1/P2 项（展开过程剥离末尾正文且满宽对齐、900px 窄宽 Codex 标签不漂移且左右状态点统一走 `chatDotState`、Bot 详情传 `titleOverride` 并收口低频操作进 `⋯`、`@` 补全改官方 `MenuSurface` + `aria-activedescendant` 且无匹配按 Enter 不误发、报错/加载右栏镜像状态、按钮统一「移出」且候选按 `botId` 去重、恢复 `+ 新建` 快速直聊子菜单、去黑话、补 IME 守卫），并补齐多 Bot 同时运行态 1 行活摘要、成员耗时、失败回复 D50 分类标签与就地「重新发送」。
+7. **Round-2 独立复审收口（`D100-REVIEW-2.md` / `D100-UI-REVIEW-2.md`，2026-12-10）**：
+   - **单点重试（P0 #1）**：新增宿主 owner-only RPC `workbenchRetryGroupReply(groupId, chatId, replySeq)` 与 `pool.retryGroupReply`，仅针对失败的该 `chatId` 发起重跑——绝不重新解析原帖 `@`、绝不唤醒同帖已成功的其他 Bot、绝不在房间流插入重复用户帖；UI 失败卡标 `#turnSeq` 并在该 Bot 运行中隐藏「重新发送」。
+   - **结构化错误端到端透传（#2）**：`PanelRemoteError` 与 `callPanel` 保留 `result.error.details`，确保主 Bot 不可用 8 种分原因与 `acp-resume/post-too-long`（超 32,000 字符拒发）在真实客户端全部正确展示；单测改为从真实 `RemoteError` 经 `callPanel` 全链验证。
+   - **在途成员令牌保活（#3）**：`scheduleMcpRefresh(chatId, { revokeNow })` 区分「被移出/解散成员（`revokeNow: true`，立即吊销返 `401`）」与「留组剩余成员（`revokeNow: false`，在途期间保持令牌有效持续返回 `200`，仅标脏待本轮结算后再释放换新）」，严格兑现「不强断在途轮、用旧名单跑完」契约。
+   - **隐私确认、长期记忆反馈与交互打磨（#4–#10）**：Bot 详情 `⋯ → 加入组` 补齐 `Modal(tone="warning")` 隐私确认；修正界面权限表述（0600 仅当前用户可读 DB vs 同机可读转录文件，Codex 提示不再提及 agy，README/CHANGELOG 补写用户手写长期记忆也会写入 agy 0644 转录）；Memory 预览补「Bot 生成、未经验证」警示、去原始 `chatId` 并接回保存/8 KB 裁剪提示；插话帖落盘 `steered: true` 并显「插话」Tag；32 字主 Bot 名截断 ≤12 字、用户帖 Tag 仅显「主 Bot」（`title` 悬停全称）、报错时隐藏下方提示；修复下拉菜单拉起 Modal 按 Esc 焦点归位触发钮（不跌回 `BODY`）；Bot 重名校验加 Unicode NFKC 归一（拦截全角 `ｋｉｒｏ-rev`）；修「删除 Bot」单行不折行、未展开后端选择显示解析名 `kiro-cli`、中英文分隔符与冒号统一。
 
 **验证、真机探针与八组变异对照**：
 - **真机 E2E 协议探针（`/tmp/d100-ctx-probe/probe-real-d100-e2e.mjs`，直连编译后 `lib/main-context-bridge.js` + `lib/connection.js`）**：`kiro-cli 3.10.1` 与 `agy 1.5.20` 均测得 `embeddedContext=true, mcpFallback=false, initSeen=true`，两后端均真实读出 `PEER: YES`（信任指令层成员）与 `DELTA: YES`（`resource` 块房间增量）。

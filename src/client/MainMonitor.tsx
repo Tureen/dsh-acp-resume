@@ -17,7 +17,7 @@
  * @module dsh-acp-resume/client/MainMonitor
  */
 
-import { Fragment, useCallback, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { ChatDetailBody } from './ChatDetail.tsx'
 import { ChatStateDot, chatDotState, shortChatId } from './ChatsPanel.tsx'
@@ -59,6 +59,7 @@ import {
   Menu,
   MenuItemButton,
   MetaDot,
+  Modal,
   SECONDARY_INLINE_TEXT_STYLE,
   SECONDARY_ROW_TEXT_STYLE,
   SectionHeading,
@@ -128,6 +129,8 @@ export interface MainMonitorWorkbenchActions {
   readonly removeGroupMember?: (groupId: string, chatId: string) => Promise<PanelGroupRecord>
   readonly deleteGroup?: (groupId: string) => Promise<void>
   readonly postGroupMessage?: (groupId: string, text: string) => Promise<{ readonly wokenChatIds: readonly string[]; readonly steeredChatIds?: readonly string[]; readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[] }>
+  /** Retry ONE failed Bot reply in a Group Room without re-parsing `@` or duplicating the user post (D100 Round-2 P0 #1). */
+  readonly retryGroupReply?: (groupId: string, chatId: string, replySeq: number) => Promise<{ readonly retriedChatId: string; readonly inReplyToSeq: number }>
 }
 
 /** Injected face registered on the `main` slot entry. */
@@ -689,7 +692,9 @@ function WorkbenchNewMenu({
       ...(pickDirectory !== undefined
         ? [{
             id: NEW_MENU_PICK_CWD_ID,
-            label: `${t('workbenchWorkspaceHeading')}: ${cwd === undefined ? t('workbenchWorkspaceDefault') : shortenDisplayPath(cwd)}`,
+            label: t('workbenchWorkspaceMenuItem', {
+              path: cwd === undefined ? t('workbenchWorkspaceDefault') : shortenDisplayPath(cwd),
+            }),
           }]
         : []),
     ]
@@ -906,17 +911,48 @@ function MainMonitorView({
   const [quickStartError, setQuickStartError] = useState<string | undefined>(undefined)
   const [botStarting, setBotStarting] = useState(false)
 
-  // Modal states & trigger focus restoration (Rubric H + D100 B2 Memory Preview).
+  // Modal states & trigger focus restoration (Rubric H + D100 B2 Memory Preview + Round-2 #4/#6/#9).
   const [createBotModal, setCreateBotModal] = useState<{ readonly open: boolean; readonly forGroup?: PanelGroupRecord }>({ open: false })
   const [createGroupOpen, setCreateGroupOpen] = useState(false)
   const [settingsBotId, setSettingsBotId] = useState<string | undefined>(undefined)
   const [settingsGroupId, setSettingsGroupId] = useState<string | undefined>(undefined)
   const [memoryPreview, setMemoryPreview] = useState<MemoryPreviewPayload | undefined>(undefined)
+  const [pendingJoinGroup, setPendingJoinGroup] = useState<{
+    readonly groupId: string
+    readonly groupName: string
+    readonly botName: string
+    readonly chatId: string
+  } | undefined>(undefined)
+  const [joiningGroup, setJoiningGroup] = useState(false)
+  const [memoryNotice, setMemoryNotice] = useState<string | undefined>(undefined)
+  const memoryNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const modalTriggerRef = useRef<HTMLElement | null>(null)
 
-  const captureFocusTrigger = useCallback(() => {
+  useEffect(() => () => {
+    if (memoryNoticeTimerRef.current !== undefined) clearTimeout(memoryNoticeTimerRef.current)
+  }, [])
+
+  const showMemoryNotice = useCallback((text: string) => {
+    setMemoryNotice(text)
+    if (memoryNoticeTimerRef.current !== undefined) clearTimeout(memoryNoticeTimerRef.current)
+    memoryNoticeTimerRef.current = setTimeout(() => {
+      setMemoryNotice(undefined)
+      memoryNoticeTimerRef.current = undefined
+    }, 5_000)
+  }, [])
+
+  const captureFocusTrigger = useCallback((explicitTarget?: HTMLElement | null) => {
+    if (explicitTarget !== undefined && explicitTarget !== null) {
+      modalTriggerRef.current = explicitTarget
+      return
+    }
     const active = document.activeElement
-    modalTriggerRef.current = active instanceof HTMLElement ? active : null
+    // R2-3 (#9): Portal menu items unmount before Modal closes — never store a doomed menuitem as focus target.
+    if (active instanceof HTMLElement && active.closest('[role="menu"]') === null) {
+      modalTriggerRef.current = active
+      return
+    }
+    modalTriggerRef.current = document.querySelector<HTMLElement>('[data-workbench-new-trigger]')
   }, [])
 
   const restoreFocusTrigger = useCallback(() => {
@@ -1359,23 +1395,44 @@ function MainMonitorView({
 
   const handleBotExtraMenuSelect = useCallback((id: string) => {
     if (selectedBot === undefined || selected === undefined || workbench === undefined) return
+    const moreBtn = document.querySelector<HTMLElement>('[data-detail-more-actions]')
     if (id === 'bot:new-session') {
       void handleStartBotNewSession(selectedBot)
       return
     }
     if (id === 'bot:settings') {
-      captureFocusTrigger()
+      captureFocusTrigger(moreBtn)
       setSettingsBotId(selectedBot.id)
       return
     }
     if (id.startsWith('bot:join:') && workbench.addGroupMember !== undefined) {
+      // R2-2 (#4): ALWAYS require explicit privacy disclosure confirmation before joining a group from `⋯` menu.
       const groupId = id.slice('bot:join:'.length)
-      void workbench.addGroupMember(groupId, selected.chatId).then(() => {
-        void workbenchState?.refresh()
-        setSelection({ kind: 'group', groupId })
+      const targetGroup = groups.find(g => g.id === groupId)
+      if (targetGroup === undefined) return
+      captureFocusTrigger(moreBtn)
+      setPendingJoinGroup({
+        groupId: targetGroup.id,
+        groupName: targetGroup.name,
+        botName: selectedBot.name,
+        chatId: selected.chatId,
       })
     }
-  }, [captureFocusTrigger, handleStartBotNewSession, selected, selectedBot, workbench, workbenchState])
+  }, [captureFocusTrigger, groups, handleStartBotNewSession, selected, selectedBot, workbench])
+
+  const handleConfirmJoinGroup = useCallback(async () => {
+    if (pendingJoinGroup === undefined || workbench?.addGroupMember === undefined) return
+    setJoiningGroup(true)
+    try {
+      await workbench.addGroupMember(pendingJoinGroup.groupId, pendingJoinGroup.chatId)
+      const targetGroupId = pendingJoinGroup.groupId
+      setPendingJoinGroup(undefined)
+      void workbenchState?.refresh()
+      setSelection({ kind: 'group', groupId: targetGroupId })
+    } finally {
+      setJoiningGroup(false)
+    }
+  }, [pendingJoinGroup, workbench, workbenchState])
 
   const requestSaveMemoryForSelectedBot = useCallback((text: string, meta?: { readonly turnSeq?: number; readonly at?: number }) => {
     if (selectedBot === undefined || selected === undefined) return
@@ -1425,8 +1482,14 @@ function MainMonitorView({
                 busy={quickStarting}
                 error={quickStartError}
                 pickDirectory={pickDirectory}
-                onNewBot={() => { captureFocusTrigger(); setCreateBotModal({ open: true }) }}
-                onNewGroup={() => { captureFocusTrigger(); setCreateGroupOpen(true) }}
+                onNewBot={() => {
+                  captureFocusTrigger(document.querySelector<HTMLElement>('[data-workbench-new-trigger]'))
+                  setCreateBotModal({ open: true })
+                }}
+                onNewGroup={() => {
+                  captureFocusTrigger(document.querySelector<HTMLElement>('[data-workbench-new-trigger]'))
+                  setCreateGroupOpen(true)
+                }}
                 onQuickDirect={opts => { void handleQuickDirect(opts) }}
                 t={t}
               />
@@ -1506,6 +1569,9 @@ function MainMonitorView({
             sourceFor={sourceFor}
             followTurn={liveFollow}
             onPostMessage={(groupId, text) => workbench.postGroupMessage!(groupId, text)}
+            onRetryReply={workbench.retryGroupReply === undefined
+              ? undefined
+              : (groupId, chatId, replySeq) => workbench.retryGroupReply!(groupId, chatId, replySeq)}
             onOpenChat={chatId => {
               const target = chatsById.get(chatId)
               if (target?.botId !== undefined) setSelection({ kind: 'bot', botId: target.botId, chatId })
@@ -1516,6 +1582,7 @@ function MainMonitorView({
               captureFocusTrigger()
               setMemoryPreview(payload)
             }}
+            memoryNotice={memoryNotice}
             t={t}
           />
         ) : selectedBot !== undefined && selected === undefined ? (
@@ -1565,7 +1632,14 @@ function MainMonitorView({
             source={sourceFor(selected.chatId)}
             tabVisible={panelActive}
             follow={liveFollow}
-            headerSubbar={botHeaderSubbar}
+            headerSubbar={(
+              <>
+                {botHeaderSubbar}
+                {memoryNotice !== undefined ? (
+                  <p role="status" style={styles.notice} data-memory-saved-notice="">{memoryNotice}</p>
+                ) : null}
+              </>
+            )}
             extraMenuEntries={botExtraMenuEntries}
             onExtraMenuSelect={handleBotExtraMenuSelect}
             onSaveToMemory={selectedBot !== undefined && workbench.appendBotMemory !== undefined ? requestSaveMemoryForSelectedBot : undefined}
@@ -1632,12 +1706,52 @@ function MainMonitorView({
             <MemoryPreviewModal
               payload={memoryPreview}
               onConfirm={async (botId, text, meta) => {
-                await workbench.appendBotMemory!(botId, text, meta)
+                const res = await workbench.appendBotMemory!(botId, text, meta)
+                showMemoryNotice(res?.truncated === true ? t('workbenchBotMemoryTruncated') : t('workbenchBotSavedMemory'))
               }}
               onClose={() => { setMemoryPreview(undefined); restoreFocusTrigger() }}
               t={t}
             />
           ) : null}
+          <Modal
+            open={pendingJoinGroup !== undefined}
+            tone="warning"
+            onClose={() => {
+              if (!joiningGroup) {
+                setPendingJoinGroup(undefined)
+                restoreFocusTrigger()
+              }
+            }}
+            title={pendingJoinGroup === undefined ? '' : t('workbenchJoinGroupConfirmTitle', {
+              bot: pendingJoinGroup.botName,
+              group: pendingJoinGroup.groupName,
+            })}
+            description={t('workbenchGroupPrivacyNotice')}
+            closeLabel={t('dismiss')}
+            footer={(
+              <>
+                <Button
+                  variant="outline"
+                  data-modal-autofocus=""
+                  disabled={joiningGroup}
+                  onClick={() => {
+                    setPendingJoinGroup(undefined)
+                    restoreFocusTrigger()
+                  }}
+                >
+                  {t('cancel')}
+                </Button>
+                <Button
+                  variant="primary"
+                  disabled={joiningGroup}
+                  data-bot-join-confirm=""
+                  onClick={() => { void handleConfirmJoinGroup() }}
+                >
+                  {t('workbenchJoinGroupConfirmSubmit')}
+                </Button>
+              </>
+            )}
+          />
           {workbench.updateGroup !== undefined && workbench.addGroupMember !== undefined && workbench.removeGroupMember !== undefined && workbench.deleteGroup !== undefined ? (
             <GroupSettingsModal
               open={settingsGroup !== undefined}

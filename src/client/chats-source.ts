@@ -23,7 +23,7 @@ export const QUIET_POLLS_BEFORE_BACKOFF = 3
 /** Connection RPC result as the carrier returns it. */
 export type PanelRpcResult =
   | { readonly ok: true; readonly value?: unknown }
-  | { readonly ok: false; readonly error: { readonly code: string; readonly message: string } }
+  | { readonly ok: false; readonly error: { readonly code: string; readonly message: string; readonly details?: unknown } }
 
 /** The slice of the official `ClientConnectionRpc` the panel uses. */
 export interface PanelRpc {
@@ -40,14 +40,14 @@ export type PanelMethod =
   | 'workbenchChatOptions' | 'workbenchSetChatModel' | 'workbenchSetChatEffort'
   | 'workbenchState' | 'workbenchGroupPosts'
   | 'workbenchCreateBot' | 'workbenchUpdateBot' | 'workbenchReadBotMemory' | 'workbenchAppendBotMemory' | 'workbenchStartBotChat' | 'workbenchDeleteBot'
-  | 'workbenchCreateGroup' | 'workbenchUpdateGroup' | 'workbenchAddGroupMember' | 'workbenchRemoveGroupMember' | 'workbenchDeleteGroup' | 'workbenchPostGroupMessage'
+  | 'workbenchCreateGroup' | 'workbenchUpdateGroup' | 'workbenchAddGroupMember' | 'workbenchRemoveGroupMember' | 'workbenchDeleteGroup' | 'workbenchPostGroupMessage' | 'workbenchRetryGroupReply'
 
 /** The updated panel can only use owner-aware methods on a reloaded host. */
 class HostReloadRequired extends Error {}
 
-/** Typed RPC error from `acpResume/*` preserving the host error code for safe client mapping (D31/D85). */
+/** Typed RPC error from `acpResume/*` preserving the host error code and structured details for safe client mapping (D31/D85/D100). */
 export class PanelRemoteError extends Error {
-  constructor(readonly code: string, message: string) {
+  constructor(readonly code: string, message: string, readonly details?: unknown) {
     super(`${code}: ${message}`)
   }
 }
@@ -112,6 +112,7 @@ export async function callPanel(rpc: PanelRpc, method: PanelMethod, args: Readon
   const workbench = method === 'workbenchStart' || method === 'workbenchSend' || method === 'workbenchSteer'
     || method === 'workbenchClose' || method === 'workbenchPurge'
     || method === 'workbenchChatOptions' || method === 'workbenchSetChatModel' || method === 'workbenchSetChatEffort'
+    || method === 'workbenchRetryGroupReply'
   const owned = setting || method === 'send' || method === 'steer' || method === 'close' || method === 'purge'
   const sessionScoped = owned || method === 'start' || method === 'teamRoles' || method === 'teamState' || method === 'setTeam' || method === 'presetStatus' || method === 'restoreDispatcher'
   if (sessionScoped && (typeof args.sessionId !== 'string' || !args.sessionId.trim())) {
@@ -119,10 +120,10 @@ export async function callPanel(rpc: PanelRpc, method: PanelMethod, args: Readon
   }
   const result = await rpc.call('/api', `acpResume/${method}`, { args })
   if (!result.ok) {
-    const { code, message } = result.error
+    const { code, message, details } = result.error
     if ((owned && code === 'gateway/arguments-invalid' && (message.includes('unexpected "sessionId"') || message.includes('unexpected "notifyOwner"')))
       || ((setting || directChat || workbench || method === 'setTeam' || method === 'restoreDispatcher') && code === 'gateway/invocation-unavailable')) throw new HostReloadRequired(message)
-    throw new PanelRemoteError(code, message)
+    throw new PanelRemoteError(code, message, details)
   }
   return result.value
 }

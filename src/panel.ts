@@ -70,6 +70,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'acp-resume/workbench-forbidden': { readonly chatId?: string; readonly reason: 'owner-required' | 'not-workbench-chat' }
     /** Unmentioned group post refused because the group's Main Bot is unavailable/busy/deleted/removed (D100 A2, D31 safe). */
     'acp-resume/host-unavailable': { readonly reason: GroupHostUnavailableReason; readonly hostName?: string }
+    /** Group post rejected because it exceeds GROUP_POST_MAX_CHARS (D100). */
+    'acp-resume/post-too-long': Record<string, never>
   }
 }
 
@@ -91,6 +93,12 @@ export interface PanelGroupPostResult {
   readonly wokenChatIds: readonly string[]
   readonly steeredChatIds: readonly string[]
   readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
+}
+
+/** Result of retrying one failed Bot reply in a Group Room over RPC (D100 Round-2 P0 #1). */
+export interface PanelGroupRetryResult {
+  readonly retriedChatId: string
+  readonly inReplyToSeq: number
 }
 
 /** Cordis service key and wire namespace of the panel Remote methods. */
@@ -1173,7 +1181,35 @@ export class AcpResumePanelService extends TypertRemoteService {
           ...(error.hostName === undefined ? {} : { hostName: error.hostName }),
         })
       }
+      if (error instanceof Error && error.message.includes('exceeds maximum length')) {
+        throw new RemoteError('acp-resume/post-too-long', 'group post exceeds maximum length', {})
+      }
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not post message to group room', {})
+    }
+  }
+
+  /** Retry ONE failed Bot reply in a Group Room without re-parsing `@` or adding a duplicate user post (D100 Round-2 P0 #1). */
+  @Remote
+  workbenchRetryGroupReply(groupId: string, chatId: string, replySeq: number): PanelGroupRetryResult {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
+    }
+    if (typeof chatId !== 'string' || chatId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: chatId must be a non-empty string', {})
+    }
+    if (typeof replySeq !== 'number' || !Number.isSafeInteger(replySeq) || replySeq < 1) {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: replySeq must be a positive integer', {})
+    }
+    try {
+      const result = this.pool.retryGroupReply(groupId, chatId, replySeq)
+      return { retriedChatId: result.retriedChatId, inReplyToSeq: result.inReplyToSeq }
+    } catch (error: unknown) {
+      if (this.pool.chatInfo(chatId)?.inFlight !== undefined
+        || (error instanceof Error && error.message.includes('already has a prompt in flight'))) {
+        throw new RemoteError('acp-resume/chat-busy', 'chat already has a turn in flight', { chatId })
+      }
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not retry group reply', {})
     }
   }
 

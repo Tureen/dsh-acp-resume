@@ -14,6 +14,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import type { BackendStatus } from '../backend-status.ts'
+import { formatTurnTime } from './panel-time.ts'
 import type {
   BackendStatusSourceFace,
   BackendStatusView,
@@ -229,7 +230,9 @@ function BackendPicker({
   const [open, setOpen] = useState(false)
   const source = open && backendStatus !== undefined ? backendStatus : NO_BACKENDS
   const view = useSyncExternalStore(source.subscribe, source.getSnapshot)
-  const rows = view?.data?.backends ?? []
+  // R2-7: Read cached backend snapshot passively when closed (zero idle polling) so raw `default` displays its resolved CLI label (`kiro-cli`).
+  const passiveRows = !open && backendStatus !== undefined ? (backendStatus.getSnapshot().data?.backends ?? []) : []
+  const rows = open ? (view?.data?.backends ?? []) : passiveRows
   const currentLabel = useMemo(() => {
     if (value === undefined || value === '') return t('workbenchBotBackendDefault')
     const found = rows.find(r => r.id === value)
@@ -834,7 +837,14 @@ export function BotSettingsModal({
           </div>
           <div style={styles.dangerZone}>
             <span style={styles.hint}>{t('workbenchBotDeleteHint')}</span>
-            <Button size="sm" variant="outline" disabled={saving} data-bot-delete-trigger="" onClick={() => { setConfirmDelete(true) }}>
+            <Button
+              size="sm"
+              variant="outline"
+              style={{ flex: 'none', whiteSpace: 'nowrap' }}
+              disabled={saving}
+              data-bot-delete-trigger=""
+              onClick={() => { setConfirmDelete(true) }}
+            >
               {t('workbenchBotDelete')}
             </Button>
           </div>
@@ -1188,9 +1198,11 @@ export function MemoryPreviewModal({
     const parts: string[] = []
     if (payload.meta.authorName) parts.push(payload.meta.authorName)
     if (payload.meta.turnSeq !== undefined && payload.meta.turnSeq > 0) parts.push(`#${payload.meta.turnSeq}`)
-    if (payload.meta.chatId) parts.push(payload.meta.chatId)
+    if (payload.meta.at !== undefined && Number.isFinite(payload.meta.at)) {
+      parts.push(formatTurnTime(t, { at: payload.meta.at }, Date.now()))
+    }
     return parts.join(' / ')
-  }, [payload])
+  }, [payload, t])
 
   const submit = useCallback(async () => {
     if (payload === undefined || draft.trim() === '') return

@@ -66,7 +66,7 @@ async function forward(line: string): Promise<void> {
     }
     const code = res.status === 401 ? -32001 : -32000
     const message = res.status === 401
-      ? 'unauthorized or revoked companion token'
+      ? 'unauthorized or revoked context token'
       : `bridge returned HTTP ${res.status}`
     writeLine({ jsonrpc: '2.0', id, error: { code, message } })
   } catch {

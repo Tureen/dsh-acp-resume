@@ -455,6 +455,15 @@ export function apply(ctx: Context): void {
             skipped: res.skipped,
           }
         },
+        retryGroupReply: async (groupId, chatId, replySeq) => {
+          const res = await callPanel(scope.connection.rpc, 'workbenchRetryGroupReply', { groupId, chatId, replySeq }) as {
+            readonly retriedChatId: string
+            readonly inReplyToSeq: number
+          }
+          void source.refresh()
+          void groupRooms.get(groupId)?.refresh()
+          return res
+        },
       },
     }), 'dsh-acp-resume.main-monitor')
     // D97: quicker ways into that workbench, only on hosts with rc.5 `ui-layout` (older hosts get neither, silently).

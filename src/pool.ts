@@ -77,6 +77,7 @@ import {
   type GroupPeerSnapshot,
   type GroupPeerTurnSnapshot,
   type GroupRecord,
+  type GroupReplyPost,
   type GroupRoomEntry,
   type GroupUserPost,
 } from './bot-group-store.js'
@@ -158,6 +159,18 @@ export interface GroupPostResult {
   readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
   /** Settling promises for each woken/steered bot turn. */
   readonly wakes: readonly Promise<void>[]
+}
+
+/** Result of retrying a single failed Bot reply in a D100 Group Room without re-parsing `@` or duplicating the user post. */
+export interface GroupRetryResult {
+  readonly retriedChatId: string
+  readonly inReplyToSeq: number
+  readonly wake: Promise<void>
+}
+
+/** Normalize a Bot display name for duplicate checks (Unicode NFKC + trim + lowercase, D100). */
+export function normalizeBotNameKey(name: string): string {
+  return name.normalize('NFKC').trim().toLowerCase()
 }
 
 /** A workflow running in this pool instance (D29), as the panel sees it; memory only. */
@@ -1709,6 +1722,8 @@ export class AcpSessionPool {
     let remote: 'deleted' | 'already-gone' | undefined
     if (options.remote === true && entry !== undefined) remote = await this.deleteRemoteSession(entry)
     const owner = entry?.ownerSessionId
+    const affectedGroup = this.registry.groupOfChat(chatId)
+    const remainingPeers = affectedGroup === undefined ? [] : affectedGroup.members.map(m => m.chatId).filter(id => id !== chatId)
     this.registry.remove(chatId)
     this.registry.removeChatFromGroups(chatId)
     this.roster.removeChat(chatId)
@@ -1718,6 +1733,9 @@ export class AcpSessionPool {
     this.dirtyMcpChats.delete(chatId)
     this.dirtyCodexContextChats.delete(chatId)
     this.opts.mainContextBridge?.revoke(chatId)
+    if (remainingPeers.length > 0) {
+      this.refreshGroupMembersContext(remainingPeers, { revokeNow: false })
+    }
     this.reconnectOverrides.delete(chatId)
     this.sessionTitles.delete(chatId)
     this.turnLog.remove(chatId)
@@ -1783,8 +1801,8 @@ export class AcpSessionPool {
   createBot(input: CreateBotInput): BotProfile {
     this.assertLive()
     const name = normalizeSingleLineText(input.name, 'bot name', WORKBENCH_NAME_MAX_CHARS)
-    const lowerName = name.toLowerCase()
-    if (this.registry.bots().some(b => b.name.trim().toLowerCase() === lowerName)) {
+    const normalizedKey = normalizeBotNameKey(name)
+    if (this.registry.bots().some(b => normalizeBotNameKey(b.name) === normalizedKey)) {
       throw new Error(`acp-resume: a bot named "${name}" already exists`)
     }
     const purpose = input.purpose === undefined
@@ -1820,8 +1838,8 @@ export class AcpSessionPool {
     const name = patch.name === undefined
       ? existing.name
       : normalizeSingleLineText(patch.name, 'bot name', WORKBENCH_NAME_MAX_CHARS)
-    const lowerName = name.toLowerCase()
-    if (this.registry.bots().some(b => b.id !== botId && b.name.trim().toLowerCase() === lowerName)) {
+    const normalizedKey = normalizeBotNameKey(name)
+    if (this.registry.bots().some(b => b.id !== botId && normalizeBotNameKey(b.name) === normalizedKey)) {
       throw new Error(`acp-resume: a bot named "${name}" already exists`)
     }
     const purpose = patch.purpose === undefined
@@ -2050,7 +2068,9 @@ export class AcpSessionPool {
       updatedAt: Date.now(),
     }
     this.registry.upsertGroup(updated)
-    this.refreshGroupMembersContext([chatId, ...remaining.map(m => m.chatId)])
+    // D100 Round-2 #3: immediately revoke ONLY the removed member's token; keep remaining in-flight members' tokens valid until their turn settles.
+    this.refreshGroupMembersContext([chatId], { revokeNow: true })
+    this.refreshGroupMembersContext(remaining.map(m => m.chatId), { revokeNow: false })
     return updated
   }
 
@@ -2062,7 +2082,7 @@ export class AcpSessionPool {
     const formerMembers = group.members.map(m => m.chatId)
     this.registry.removeGroup(groupId)
     this.groupLog.remove(groupId)
-    this.refreshGroupMembersContext(formerMembers)
+    this.refreshGroupMembersContext(formerMembers, { revokeNow: true })
   }
 
   /** Read persisted pointer-only entries of a Group Room (`groups/<groupId>.jsonl`). */
@@ -2167,6 +2187,17 @@ export class AcpSessionPool {
     }
 
     const existingPosts = this.groupLog.read(groupId)
+    // Pre-check whether any explicit `@` target will be steered mid-turn so the persisted user post carries `steered: true` (D100 #7).
+    const willSteerAny = !routedToHost && targetChatIds.some(targetChatId => {
+      const entry = this.registry.get(targetChatId)
+      if (entry === undefined) return false
+      const live = this.live.get(targetChatId)
+      if (live === undefined || !live.busy || live.closing !== undefined) return false
+      const backendName = this.backendName(entry)
+      const backendSpec = this.backendFor(entry)
+      const steerSupport = this.steerSupportFor(targetChatId, backendName)
+      return backendSpec.protocol !== 'codex' && steerSupport !== 'unsupported'
+    })
     const post = this.groupLog.append(groupId, {
       kind: 'post',
       at: Date.now(),
@@ -2175,6 +2206,7 @@ export class AcpSessionPool {
       mentions: targetChatIds,
       ...(targetNames.length > 0 ? { mentionNames: targetNames } : {}),
       ...(routedToHost ? { routedToHost: true as const } : {}),
+      ...(willSteerAny ? { steered: true as const } : {}),
     }) as GroupUserPost
 
     const wokenChatIds: string[] = []
@@ -2296,8 +2328,125 @@ export class AcpSessionPool {
     return { post, wokenChatIds, steeredChatIds, skipped, wakes }
   }
 
-  /** Refresh protocol-level group membership context across all affected ACP & Codex members without interrupting in-flight turns (D100 A4). */
-  private refreshGroupMembersContext(chatIds: readonly string[]): void {
+  /**
+   * Retry ONE failed Bot reply in a Group Room (D100 Round-2 P0 #1):
+   * - Targets ONLY `chatId` directly — NEVER re-parses `@mentions` and NEVER wakes/steers sibling bots from the original post.
+   * - Does NOT append a duplicate user `post` entry into `groups/<groupId>.jsonl`.
+   * - Rejects via `assertSendable(chatId)` when that Bot is already running or changing settings.
+   */
+  retryGroupReply(
+    groupId: string,
+    chatId: string,
+    replySeq: number,
+    options: { readonly signal?: AbortSignal } = {},
+  ): GroupRetryResult {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
+    if (!group.members.some(m => m.chatId === chatId)) {
+      throw new Error(`acp-resume: chat ${chatId} is not a member of group ${groupId}`)
+    }
+    const entry = this.registry.get(chatId)
+    if (entry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
+
+    const existingPosts = this.groupLog.read(groupId)
+    const failedReply = existingPosts.find(
+      (item): item is GroupReplyPost => item.kind === 'reply' && item.seq === replySeq && item.chatId === chatId,
+    )
+    if (failedReply === undefined || failedReply.stopReason !== 'error') {
+      throw new Error(`acp-resume: reply #${replySeq} is not a retryable failed reply for ${chatId}`)
+    }
+    const origPost = existingPosts.find(
+      (item): item is GroupUserPost => item.kind === 'post' && item.seq === failedReply.inReplyToSeq,
+    )
+    if (origPost === undefined || origPost.text.trim() === '') {
+      throw new Error(`acp-resume: original post #${failedReply.inReplyToSeq} is no longer available for retry`)
+    }
+
+    this.assertSendable(chatId)
+
+    const peers = this.buildGroupPeers(group)
+    const targetPeer = peers.find(p => p.chatId === chatId)
+    if (targetPeer === undefined) throw new Error(`acp-resume: unknown member ${chatId}`)
+
+    // Room delta since this member's last reply before the original post, excluding the original post itself and this failed reply.
+    let lastReplyIndex = -1
+    for (let i = existingPosts.length - 1; i >= 0; i -= 1) {
+      const item = existingPosts[i]!
+      if (item.seq >= origPost.seq) continue
+      if (item.kind === 'reply' && item.chatId === chatId) {
+        lastReplyIndex = i
+        break
+      }
+    }
+    const deltaPosts = (lastReplyIndex >= 0 ? existingPosts.slice(lastReplyIndex + 1) : existingPosts)
+      .filter(item => item.seq !== origPost.seq && item.seq !== replySeq)
+
+    const backendSpec = this.backendFor(entry)
+    const hasGroupMcp = this.opts.mainContextBridge !== undefined
+      && backendSpec.protocol !== 'codex'
+      && !this.groupContextFallbackChats.has(chatId)
+    const deltaResource = buildGroupRoomDeltaResource({
+      group,
+      target: targetPeer,
+      peers,
+      deltaPosts,
+      hasGroupMcp,
+    })
+
+    const startedAt = Date.now()
+    const wake = this.send(chatId, origPost.text, options.signal, {
+      ...(deltaResource === undefined ? {} : { contextResources: [deltaResource] }),
+    })
+      .then(result => {
+        if (this.registry.getGroup(groupId) === undefined) return
+        const turnEntries = this.turnLog.read(chatId)
+        const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
+        const turnSeq = lastTurn?.seq ?? 0
+        const now = Date.now()
+        this.groupLog.append(groupId, {
+          kind: 'reply',
+          at: now,
+          inReplyToSeq: origPost.seq,
+          chatId,
+          ...(entry.botId === undefined ? {} : { botId: entry.botId }),
+          authorName: targetPeer.name,
+          cwd: entry.cwd,
+          turnSeq,
+          output: result.output,
+          stopReason: result.stopReason,
+          durationMs: Math.max(0, now - startedAt),
+          ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
+        })
+      })
+      .catch(() => {
+        if (this.registry.getGroup(groupId) === undefined) return
+        const turnEntries = this.turnLog.read(chatId)
+        const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
+        const turnSeq = lastTurn?.seq ?? 0
+        const now = Date.now()
+        this.groupLog.append(groupId, {
+          kind: 'reply',
+          at: now,
+          inReplyToSeq: origPost.seq,
+          chatId,
+          ...(entry.botId === undefined ? {} : { botId: entry.botId }),
+          authorName: targetPeer.name,
+          cwd: entry.cwd,
+          turnSeq,
+          output: '',
+          stopReason: 'error',
+          durationMs: Math.max(0, now - startedAt),
+          error: 'turn-failed',
+        })
+      })
+
+    return { retriedChatId: chatId, inReplyToSeq: origPost.seq, wake }
+  }
+
+  /** Refresh protocol-level group membership context across all affected ACP & Codex members without interrupting in-flight turns (D100 A4 / Round-2 #3). */
+  private refreshGroupMembersContext(chatIds: readonly string[], options?: { readonly revokeNow?: boolean }): void {
+    const revokeNow = options?.revokeNow === true
     const seen = new Set<string>()
     for (const chatId of chatIds) {
       if (seen.has(chatId)) continue
@@ -2313,7 +2462,7 @@ export class AcpSessionPool {
         }
         this.injectCodexGroupContext(chatId, live)
       } else {
-        this.scheduleMcpRefresh(chatId)
+        this.scheduleMcpRefresh(chatId, { revokeNow })
       }
     }
   }
@@ -2344,23 +2493,32 @@ export class AcpSessionPool {
   }
 
   /**
-   * Hot-swap group MCP attachment when a chat joins/leaves a group or its group membership changes (D100):
-   * - Immediately revokes any active bridge token.
-   * - If `starting` (`session/load` in progress) or a turn is in flight, marks dirty so `send()` releases after settle (never interrupts in-flight turns).
-   * - If live and idle, silently closes so the next turn reconnects via `session/load` with the updated MCP scope & instructions.
+   * Hot-swap group MCP attachment when a chat joins/leaves a group or its group membership changes (D100 / Round-2 #3):
+   * - When `revokeNow === true` (removed member or dissolved group): immediately revokes the bridge token so removed members lose access at once.
+   * - When `revokeNow !== true` (remaining member during a roster change): if `starting` or `live.busy`, keeps the current token valid until the in-flight turn finishes (`dirtyMcpChats` releases & rotates on settle).
+   * - If live and idle, immediately revokes and silently closes so the next turn reconnects via `session/load` with the updated MCP scope & instructions.
    */
-  private scheduleMcpRefresh(chatId: string): void {
-    this.opts.mainContextBridge?.revoke(chatId)
+  private scheduleMcpRefresh(chatId: string, options?: { readonly revokeNow?: boolean }): void {
+    const revokeNow = options?.revokeNow === true
+    if (revokeNow) {
+      this.opts.mainContextBridge?.revoke(chatId)
+    }
     this.groupContextFallbackChats.delete(chatId)
     if (this.starting.has(chatId)) {
       this.dirtyMcpChats.add(chatId)
       return
     }
     const live = this.live.get(chatId)
-    if (live === undefined || live.closing !== undefined) return
+    if (live === undefined || live.closing !== undefined) {
+      if (!revokeNow) this.opts.mainContextBridge?.revoke(chatId)
+      return
+    }
     if (live.busy) {
       this.dirtyMcpChats.add(chatId)
       return
+    }
+    if (!revokeNow) {
+      this.opts.mainContextBridge?.revoke(chatId)
     }
     void this.close(chatId).catch((error: unknown) => { this.report(error) })
   }

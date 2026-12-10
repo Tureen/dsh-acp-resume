@@ -118,6 +118,7 @@ export interface PanelGroupUserPost {
   readonly mentions: readonly string[]
   readonly mentionNames?: readonly string[]
   readonly routedToHost?: true
+  readonly steered?: true
 }
 
 /** Pointer-only Bot reply in a Group Room (`groups/<id>.jsonl`, D100). */

@@ -133,6 +133,8 @@ export interface GroupUserPost {
   readonly mentionNames?: readonly string[]
   /** True when the post had no explicit `@` and was routed to the group's Main Bot (D100). */
   readonly routedToHost?: true
+  /** True when the post steered one or more in-flight members mid-turn (D100). */
+  readonly steered?: true
 }
 
 /**
@@ -845,6 +847,7 @@ export class GroupRoomLog {
             ? { mentionNames: [...draft.mentionNames] }
             : {}),
           ...(draft.routedToHost === true ? { routedToHost: true as const } : {}),
+          ...(draft.steered === true ? { steered: true as const } : {}),
         }
       : {
           seq: nextSeq,
@@ -916,6 +919,7 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       mentions,
       ...(mentionNames !== undefined && mentionNames.length > 0 ? { mentionNames } : {}),
       ...(raw['routedToHost'] === true ? { routedToHost: true as const } : {}),
+      ...(raw['steered'] === true ? { steered: true as const } : {}),
     }
   }
   if (raw['kind'] === 'reply') {

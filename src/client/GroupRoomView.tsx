@@ -203,14 +203,24 @@ export function summarizeLiveActivity(blocks: readonly ViewBlock[] | undefined, 
   return t('roomRunningStatus')
 }
 
-/** D31-safe error copy mapping for Group Room posting failures (preserves draft, never echoes raw errors). */
+/** Codepoint-safe display truncation for long Bot names inside compact badges, placeholders, and error banners (D100 #8). */
+export function shortDisplayName(name: string, maxChars = 12): string {
+  const chars = Array.from(name.trim())
+  if (chars.length <= maxChars) return chars.join('')
+  return `${chars.slice(0, maxChars).join('')}…`
+}
+
+/** D31-safe error copy mapping for Group Room posting/retry failures (preserves draft, never echoes raw errors). */
 export function mapRoomPostError(error: unknown, t: PanelTranslate): string {
   if (typeof error === 'object' && error !== null) {
     const code = Reflect.get(error, 'code')
+    if (code === 'acp-resume/post-too-long') return t('roomPostTooLong')
+    if (code === 'acp-resume/chat-busy') return t('roomRetryBusy')
     const details = Reflect.get(error, 'details') as Record<string, unknown> | undefined
     if (code === 'acp-resume/host-unavailable' && details !== undefined) {
       const reason = typeof details['reason'] === 'string' ? details['reason'] : ''
-      const name = typeof details['hostName'] === 'string' && details['hostName'] !== '' ? details['hostName'] : 'Bot'
+      const rawName = typeof details['hostName'] === 'string' && details['hostName'] !== '' ? details['hostName'] : 'Bot'
+      const name = shortDisplayName(rawName, 12)
       switch (reason) {
         case 'missing': return t('roomHostMissing')
         case 'deleted': return t('roomHostDeleted')
@@ -640,6 +650,13 @@ const styles = {
     color: 'var(--dsw-alias-label-tertiary)',
     minWidth: 0,
   },
+  statusNotice: {
+    margin: 0,
+    fontSize: FONT_SIZE_SMALL,
+    lineHeight: 1.45,
+    color: 'var(--dsw-alias-label-secondary)',
+    minWidth: 0,
+  },
 } satisfies Record<string, CSSProperties>
 
 /** Render user post text with subtle semantic highlighting on matched `@name` mentions. */
@@ -693,14 +710,18 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
 }): ReactNode {
   const isMemo = entry.mentions.length === 0
   const routedHostName = entry.routedToHost === true ? entry.mentionNames?.[0] : undefined
+  const isSteer = entry.steered === true
   return (
-    <div style={styles.userPostWrap} data-room-post={entry.seq} data-room-memo={isMemo ? '' : undefined}>
+    <div style={styles.userPostWrap} data-room-post={entry.seq} data-room-memo={isMemo ? '' : undefined} data-room-steered={isSteer ? '' : undefined}>
       <PanelCard style={styles.userPostCard}>
         <div style={styles.userPostMeta}>
           <span style={styles.userPostAuthor}>{t('roomUserLabel')}</span>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            {isSteer ? (
+              <Tag tone="info"><span data-room-steer-badge="">{t('roomSteerBadge')}</span></Tag>
+            ) : null}
             {routedHostName !== undefined ? (
-              <Tag tone="info">{`${t('roomRoutedToHostBadge')}: ${routedHostName}`}</Tag>
+              <Tag tone="info"><span title={routedHostName} data-room-host-badge="">{t('roomRoutedToHostBadge')}</span></Tag>
             ) : isMemo ? (
               <Tag tone="neutral">{t('roomMemoBadge')}</Tag>
             ) : null}
@@ -725,6 +746,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
   entry,
   now,
   expanded,
+  memberInFlight,
   onToggleExpand,
   onOpenChat,
   onRequestSaveMemory,
@@ -735,6 +757,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
   readonly entry: PanelGroupReplyPost
   readonly now: number
   readonly expanded: boolean
+  readonly memberInFlight: boolean
   readonly onToggleExpand: (key: string) => void
   readonly onOpenChat: (chatId: string) => void
   readonly onRequestSaveMemory?: (payload: MemoryPreviewPayload) => void
@@ -814,6 +837,12 @@ const GroupReplyCard = memo(function GroupReplyCard({
         <MetaDot style={META_DOT_COMPACT_STYLE} />
         <span style={styles.replyCwd} title={entry.cwd} data-room-reply-cwd="">{shortenDisplayPath(entry.cwd)}</span>
         <span style={styles.replyStatus}>
+          {entry.turnSeq > 0 ? (
+            <>
+              <span data-room-reply-turn="">#{entry.turnSeq}</span>
+              <MetaDot style={META_DOT_INLINE_STYLE} />
+            </>
+          ) : null}
           {errTag !== undefined ? <Tag tone={errTag.tone}>{errTag.label}</Tag> : <span>{statusLabel}</span>}
           {entry.durationMs !== undefined ? (
             <>
@@ -830,7 +859,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
         {entry.stopReason === 'error' ? (
           <div style={styles.replyErrorRow} role="alert">
             {!hasMainOutput ? <p style={styles.errorText}>{t('roomReplyError')}</p> : null}
-            {onRetry !== undefined ? (
+            {onRetry !== undefined && !memberInFlight ? (
               <Button size="sm" variant="outline" data-room-retry-reply={entry.seq} onClick={handleRetry}>
                 {t('roomRetrySend')}
               </Button>
@@ -1011,9 +1040,13 @@ export interface GroupRoomViewProps {
     readonly steeredChatIds?: readonly string[]
     readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
   }>
+  /** Single-bot retry for a failed reply card without re-parsing `@` or duplicating the user post (D100 Round-2 P0 #1). */
+  readonly onRetryReply?: (groupId: string, chatId: string, replySeq: number) => Promise<unknown>
   readonly onOpenChat: (chatId: string) => void
   readonly onOpenGroupSettings: () => void
   readonly onRequestSaveMemory?: (payload: MemoryPreviewPayload) => void
+  /** Transient feedback notice after saving/truncating Bot long-term memory (D100 #6). */
+  readonly memoryNotice?: string
   readonly t: PanelTranslate
 }
 
@@ -1027,9 +1060,11 @@ export function GroupRoomView({
   sourceFor,
   followTurn,
   onPostMessage,
+  onRetryReply,
   onOpenChat,
   onOpenGroupSettings,
   onRequestSaveMemory,
+  memoryNotice,
   t,
 }: GroupRoomViewProps): ReactNode {
   // Unsubscribe when hidden/leaving room so polling stops immediately (D46).
@@ -1199,7 +1234,7 @@ export function GroupRoomView({
           notices.push(t('roomSkippedBusy'))
         }
       }
-      if (notices.length > 0) setStatusNotice(notices.join('；'))
+      if (notices.length > 0) setStatusNotice(notices.join(t('roomNoticeJoiner')))
       await source.refresh()
       requestAnimationFrame(() => {
         const el = scrollRef.current
@@ -1214,21 +1249,15 @@ export function GroupRoomView({
     }
   }, [activeGroup.id, draft, members, onPostMessage, source, t])
 
-  // Safe in-place retry for a failed reply card without disturbing other bots (D100 D).
+  // D100 Round-2 P0 #1: Single-bot retry targeting ONLY `reply.chatId` via dedicated host RPC (never re-parses `@`, never duplicates user post).
   const handleRetryReply = useCallback((reply: PanelGroupReplyPost) => {
-    const orig = snapshot.entries.find(
-      (e): e is PanelGroupUserPost => e.kind === 'post' && e.seq === reply.inReplyToSeq,
-    )
-    const body = orig !== undefined ? orig.text : ''
-    const hasMention = detectMentionedMembers(body, members).some(m => m.chatId === reply.chatId)
-    const retryText = hasMention ? body : `@${reply.authorName} ${body}`.trim()
-    if (retryText === '') return
+    if (onRetryReply === undefined) return
     setPostError(undefined)
     setStatusNotice(undefined)
-    void onPostMessage(activeGroup.id, retryText)
+    void onRetryReply(activeGroup.id, reply.chatId, reply.seq)
       .then(() => source.refresh())
       .catch((error: unknown) => { setPostError(mapRoomPostError(error, t)) })
-  }, [activeGroup.id, members, onPostMessage, snapshot.entries, source, t])
+  }, [activeGroup.id, onRetryReply, source, t])
 
   if (snapshot.status === 'gone') {
     return (
@@ -1243,8 +1272,9 @@ export function GroupRoomView({
 
   const now = snapshot.fetchedAt ?? Date.now()
   const canSubmit = !submitting && draft.trim() !== ''
-  const composerPlaceholder = hostMember !== undefined
-    ? t('roomComposerHostPlaceholder', { name: hostMember.name })
+  const shortHostName = hostMember !== undefined ? shortDisplayName(hostMember.name, 12) : undefined
+  const composerPlaceholder = shortHostName !== undefined
+    ? t('roomComposerHostPlaceholder', { name: shortHostName })
     : t('roomComposerPlaceholder')
 
   return (
@@ -1370,10 +1400,11 @@ export function GroupRoomView({
                   entry={entry}
                   now={now}
                   expanded={expandedKey === `reply:${entry.seq}`}
+                  memberInFlight={runningMembers.some(m => m.chatId === entry.chatId)}
                   onToggleExpand={toggleExpanded}
                   onOpenChat={onOpenChat}
                   onRequestSaveMemory={onRequestSaveMemory}
-                  onRetry={handleRetryReply}
+                  onRetry={onRetryReply === undefined ? undefined : handleRetryReply}
                   sourceFor={sourceFor}
                   t={t}
                 />
@@ -1436,7 +1467,8 @@ export function GroupRoomView({
         ) : null}
 
         {postError !== undefined ? <p role="alert" style={styles.errorText} data-room-post-error="">{postError}</p> : null}
-        {statusNotice !== undefined ? <p role="status" style={styles.composerHint} data-room-status-notice="">{statusNotice}</p> : null}
+        {statusNotice !== undefined ? <p role="status" style={styles.statusNotice} data-room-status-notice="">{statusNotice}</p> : null}
+        {memoryNotice !== undefined ? <p role="status" style={styles.statusNotice} data-memory-saved-notice="">{memoryNotice}</p> : null}
 
         <div style={styles.composerBox}>
           <textarea
@@ -1516,41 +1548,43 @@ export function GroupRoomView({
           </Button>
         </div>
 
-        <div style={styles.composerHintRow}>
-          <p style={styles.composerHint} data-room-wake-hint="">
-            {detectedMentions.length > 0 ? (
-              <>
-                {wakeTargets.length > 0 ? (
-                  <>
-                    <span>{t('roomComposerWillWake', { names: '' })}</span>
-                    {wakeTargets.map((m, idx) => (
-                      <Fragment key={m.chatId}>
-                        {idx > 0 && <MetaDot style={META_DOT_INLINE_STYLE} />}
-                        <span>@{m.name}</span>
-                      </Fragment>
-                    ))}
-                  </>
-                ) : null}
-                {wakeTargets.length > 0 && steerTargets.length > 0 ? <MetaDot style={META_DOT_INLINE_STYLE} /> : null}
-                {steerTargets.length > 0 ? (
-                  <>
-                    <span>{t('roomComposerWillSteer', { names: '' })}</span>
-                    {steerTargets.map((m, idx) => (
-                      <Fragment key={m.chatId}>
-                        {idx > 0 && <MetaDot style={META_DOT_INLINE_STYLE} />}
-                        <span>@{m.name}</span>
-                      </Fragment>
-                    ))}
-                  </>
-                ) : null}
-              </>
-            ) : hostMember !== undefined ? (
-              t('roomComposerHostHint', { name: hostMember.name })
-            ) : (
-              t('roomComposerNoHostHint')
-            )}
-          </p>
-        </div>
+        {postError === undefined ? (
+          <div style={styles.composerHintRow}>
+            <p style={styles.composerHint} data-room-wake-hint="">
+              {detectedMentions.length > 0 ? (
+                <>
+                  {wakeTargets.length > 0 ? (
+                    <>
+                      <span>{t('roomComposerWillWake', { names: '' })}</span>
+                      {wakeTargets.map((m, idx) => (
+                        <Fragment key={m.chatId}>
+                          {idx > 0 && <MetaDot style={META_DOT_INLINE_STYLE} />}
+                          <span>@{m.name}</span>
+                        </Fragment>
+                      ))}
+                    </>
+                  ) : null}
+                  {wakeTargets.length > 0 && steerTargets.length > 0 ? <MetaDot style={META_DOT_INLINE_STYLE} /> : null}
+                  {steerTargets.length > 0 ? (
+                    <>
+                      <span>{t('roomComposerWillSteer', { names: '' })}</span>
+                      {steerTargets.map((m, idx) => (
+                        <Fragment key={m.chatId}>
+                          {idx > 0 && <MetaDot style={META_DOT_INLINE_STYLE} />}
+                          <span>@{m.name}</span>
+                        </Fragment>
+                      ))}
+                    </>
+                  ) : null}
+                </>
+              ) : shortHostName !== undefined ? (
+                t('roomComposerHostHint', { name: shortHostName })
+              ) : (
+                t('roomComposerNoHostHint')
+              )}
+            </p>
+          </div>
+        ) : null}
       </div>
     </section>
   )
