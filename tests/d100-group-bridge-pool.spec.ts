@@ -176,7 +176,20 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
     // Layer 2 (agy): MCP `tools/list` embeds trusted group & member summary inside `list_group_peers.description`!
     const listTools = await mcpPost(grant.url, grant.token, { jsonrpc: '2.0', id: 3, method: 'tools/list' })
     const tools = (listTools.body['result'] as { tools: { name: string; description: string }[] }).tools
-    expect(tools.map(t => t.name)).toEqual(['list_group_peers', 'read_room_posts', 'read_peer_turns', 'search_group'])
+    expect(tools.map(t => t.name)).toEqual([
+      'list_group_peers',
+      'read_room_posts',
+      'read_peer_turns',
+      'search_group',
+      'list_tasks',
+      'create_task',
+      'update_task',
+      'delete_task',
+      'list_boards',
+      'read_board',
+      'write_own_board',
+      'write_own_memory',
+    ])
     const listPeersDesc = tools.find(t => t.name === 'list_group_peers')!.description
     expect(listPeersDesc).toContain('Release Desk')
     expect(listPeersDesc).toContain('Backend')

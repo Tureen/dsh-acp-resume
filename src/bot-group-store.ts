@@ -25,6 +25,7 @@ export {
 } from './room-mentions.js'
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
 import { MainContextArgError, truncateUtf8Safe } from './main-context-reader.js'
+import type { GroupTaskDeltaSlice, GroupTaskPulse } from './group-tasks.js'
 
 /** Maximum UTF-8 byte size for a Bot's `MEMORY.md` (D100 MVP-1: 8 KiB). */
 export const BOT_MEMORY_MAX_BYTES = 8 * 1024
@@ -147,6 +148,14 @@ export interface GroupUserPost {
   readonly steered?: true
 }
 
+/** One shared-domain write activity recorded during a member's group turn (D101-B / D101-C). */
+export interface GroupTurnActivity {
+  readonly kind: 'task-created' | 'task-updated' | 'task-blocked' | 'task-done' | 'task-deleted' | 'board-updated' | 'memory-updated'
+  readonly taskId?: string
+  readonly summary: string
+  readonly at: number
+}
+
 /**
  * Pointer-only Bot reply entry in `groups/<groupId>.jsonl`.
  * Deliberately NEVER stores `blocks` — detailed process blocks live exclusively in `turns/<chatId>.jsonl`.
@@ -165,6 +174,8 @@ export interface GroupReplyPost {
   readonly stopReason: string
   readonly durationMs?: number
   readonly error?: string
+  /** Optional shared-domain write activities performed during this turn (D101-B / D101-C). */
+  readonly activities?: readonly GroupTurnActivity[]
 }
 
 /** One persisted line in `groups/<groupId>.jsonl`. */
@@ -205,6 +216,14 @@ export interface GroupContextSnapshot {
   readonly callerChatId: string
   readonly peers: readonly GroupPeerSnapshot[]
   readonly roomPosts: readonly GroupRoomEntry[]
+  /** Pure host-computed integer counts for trusted instructions (zero untrusted text, D101-C). */
+  readonly taskPulse?: GroupTaskPulse
+}
+
+/** Result returned by a group shared-domain MCP tool handler on `GroupContextProvider`. */
+export interface GroupDomainToolResult {
+  readonly text: string
+  readonly isError?: boolean
 }
 
 /** Live provider interface implemented by `AcpSessionPool` and consumed by `MainContextBridge`. */
@@ -224,6 +243,8 @@ export interface GroupContextProvider {
     readonly peer: GroupPeerSnapshot
     readonly turns: readonly GroupPeerTurnSnapshot[]
   } | undefined
+  /** Execute one of the D101 shared-domain tools (`list_tasks`, `create_task`, `update_task`, `delete_task`, `list_boards`, `read_board`, `write_own_board`, `write_own_memory`). */
+  handleDomainTool?(callerChatId: string, toolName: string, rawArgs: unknown): GroupDomainToolResult | undefined
 }
 
 function utf8Bytes(text: string): number {
@@ -406,10 +427,29 @@ export function buildBotFirstTurnContextResource(options: {
 }
 
 /**
- * Build the concise, trusted group membership summary injected at the protocol layer (D100 A4):
+ * Host-authored board writing rules (8 rules from D101-C) + concise distillation guidance injected into
+ * `buildGroupTrustedSummary` (`initialize.instructions` / `list_group_peers.description`).
+ * Contains ZERO untrusted board or task text.
+ */
+export const GROUP_TRUSTED_BOARD_RULES: readonly string[] = [
+  'Group Shared Domain (Shared Work Items + Per-Bot Boards):',
+  '- Distillation guidance: (1) After completing substantive work that peers can reuse, write conclusions to your own board (`write_own_board`) following the rules below; (2) When collaborative work or handoffs arise, create/update shared work items (`create_task` / `update_task` / `delete_task`); (3) Before handing off a task or marking it `blocked`, update your board\'s `进行中` section first. Writing tasks, boards, or memory NEVER wakes other bots.',
+  '- Board writing rules (your board is for teammates taking over — conclusions only, never logs):',
+  '  1. Conclusions only, no process logs (write "Root cause is Y, fix Z", never "first I read A then grepped B").',
+  '  2. One actionable item per bullet (paths, commands, decisions, pitfalls — self-check: can a peer continue without asking you?).',
+  '  3. Overwrite, never append: `write_own_board` replaces your whole board — revise or drop stale items each time.',
+  '  4. Fixed sections by purpose: `## 结论` (reusable facts/decisions), `## 进行中` (open/in-progress), `## 坑` (pitfalls). Omit empty sections.',
+  '  5. Hard 6 KiB limit: writes over 6 KiB are rejected — condense or remove old items instead of bloating.',
+  '  6. Do not write every turn: only write when you produced new reusable conclusions (max 2 board writes per turn).',
+  '  7. Task `outcome` (required for `done`, <= 500 chars) follows the same rule: state the conclusion and deliverable location, not steps.',
+  '  8. Handoff first: when a task becomes `blocked` or reassigned, update your board\'s `进行中` section with current state + next step.',
+]
+
+/**
+ * Build the concise, trusted group membership summary injected at the protocol layer (D100 A4 / D101-C):
  * - ACP: MCP `initialize.result.instructions` (kiro-cli) AND `list_group_peers.description` (agy).
  * - Codex: `thread/start.developerInstructions` AND `thread/inject_items(role: developer)`.
- * Contains ONLY host-trusted structural metadata — NEVER untrusted room post content.
+ * Contains ONLY host-trusted structural metadata, integer task counts, and writing rules — NEVER untrusted room/board/task content.
  */
 export function buildGroupTrustedSummary(options: {
   readonly groupId: string
@@ -418,6 +458,7 @@ export function buildGroupTrustedSummary(options: {
   readonly selfChatId: string
   readonly peers: readonly GroupPeerSnapshot[]
   readonly hasGroupMcp: boolean
+  readonly taskPulse?: GroupTaskPulse
 }): string {
   const self = options.peers.find(p => p.chatId === options.selfChatId)
   const peerLines = options.peers.map((p) => {
@@ -427,25 +468,33 @@ export function buildGroupTrustedSummary(options: {
     const suffix = tags.length > 0 ? ` (${tags.join('; ')})` : ''
     return `- ${p.name}${suffix} [cwd: ${p.cwd}]`
   })
+  const pulse = options.taskPulse
+  const pulseLine = pulse === undefined
+    ? undefined
+    : `Group tasks: ${pulse.blocked} blocked, ${pulse.doing} doing (${pulse.assignedDoing} assigned to you), ${pulse.todo} todo.`
   const lines = [
     `ACP Group Context: You are a member of group "${options.groupName}" (id: ${options.groupId}).`,
     ...(self === undefined ? [] : [`Your identity in this group: ${self.name} (cwd: ${self.cwd}).`]),
     ...(options.defaultCwd === undefined ? [] : [`Group default workspace: ${options.defaultCwd}.`]),
     `Members (${options.peers.length}):`,
     ...peerLines,
+    ...(pulseLine === undefined ? [] : [pulseLine]),
     GROUP_RELATIVE_PATH_NOTE,
     'All group members are equal peers. Answer the user directly; never attempt to trigger or message other bots.',
     ...(options.hasGroupMcp
-      ? ['Use the read-only group MCP tools (`list_group_peers`, `read_room_posts`, `read_peer_turns`, `search_group`) when you need peers\' context or room history.']
-      : ['Read-only peer MCP tools are unavailable on this backend; rely on the structured room delta attached to turns.']),
+      ? [
+          'Group MCP tools available: read-only context (`list_group_peers`, `read_room_posts`, `read_peer_turns`, `search_group`), shared work items (`list_tasks`, `create_task`, `update_task`, `delete_task`), per-bot boards (`list_boards`, `read_board`, `write_own_board`), and your cross-group long-term memory (`write_own_memory`, <= 8 KiB whole-file overwrite, conclusions only).',
+          ...GROUP_TRUSTED_BOARD_RULES,
+        ]
+      : ['Group MCP tools are unavailable on this backend; rely on the structured room & task delta attached to turns.']),
   ]
   return lines.join('\n')
 }
 
 /**
  * Build an ACP `ContentBlock::Resource` carrying ONLY the untrusted room delta posts since
- * this member's last reply (D100 A4). Never concatenates onto the user's prompt `text` block.
- * Returns `undefined` when there are no delta posts and the backend already has group MCP context.
+ * this member's last reply, plus high-value active task slices (`myDoing` + `groupBlocked`) (D100 A4 / D101-C).
+ * Never concatenates onto the user's prompt `text` block.
  */
 export function buildGroupRoomDeltaResource(options: {
   readonly group: GroupRecord
@@ -453,9 +502,13 @@ export function buildGroupRoomDeltaResource(options: {
   readonly peers: readonly GroupPeerSnapshot[]
   readonly deltaPosts: readonly GroupRoomEntry[]
   readonly hasGroupMcp: boolean
+  readonly taskSlice?: GroupTaskDeltaSlice
+  readonly boardPreviews?: readonly { readonly owner: string; readonly preview: string }[]
   readonly nonce?: string
 }): AcpContentBlock | undefined {
-  if (options.hasGroupMcp && options.deltaPosts.length === 0) {
+  const hasTasks = (options.taskSlice?.myDoing.length ?? 0) > 0 || (options.taskSlice?.groupBlocked.length ?? 0) > 0
+  const hasBoards = !options.hasGroupMcp && (options.boardPreviews?.length ?? 0) > 0
+  if (options.hasGroupMcp && options.deltaPosts.length === 0 && !hasTasks) {
     return undefined
   }
   const nonce = options.nonce ?? generateFenceNonce()
@@ -484,6 +537,13 @@ export function buildGroupRoomDeltaResource(options: {
       ...(options.target.roleHint === undefined ? {} : { role_hint: options.target.roleHint }),
     },
     ...(options.hasGroupMcp ? {} : { peers: peersMeta }),
+    ...(hasTasks ? {
+      active_tasks_slice: {
+        ...(options.taskSlice!.myDoing.length > 0 ? { your_doing: options.taskSlice!.myDoing } : {}),
+        ...(options.taskSlice!.groupBlocked.length > 0 ? { group_blocked: options.taskSlice!.groupBlocked } : {}),
+      },
+    } : {}),
+    ...(hasBoards ? { peer_board_previews: options.boardPreviews } : {}),
     delta_truncated: truncated,
     recent_room_posts: posts,
   })
@@ -541,9 +601,32 @@ export function buildGroupRoomDeltaResource(options: {
  */
 export class BotMemoryStore {
   private readonly botsDir: string
+  private readonly versions = new Map<string, number>()
 
   constructor(registryPath: string) {
     this.botsDir = join(dirname(registryPath), 'bots')
+  }
+
+  /** Monotonic version for cross-group memory sync (bumps on every write/append/remove). */
+  versionOf(botId: string): number {
+    const cached = this.versions.get(botId)
+    if (cached !== undefined) return cached
+    const file = this.pathFor(botId)
+    if (!existsSync(file)) return 0
+    try {
+      const mtime = Math.trunc(statSync(file).mtimeMs)
+      const v = mtime > 0 ? mtime : 1
+      this.versions.set(botId, v)
+      return v
+    } catch {
+      return 0
+    }
+  }
+
+  private bumpVersion(botId: string): number {
+    const next = Math.max(this.versionOf(botId) + 1, Date.now())
+    this.versions.set(botId, next)
+    return next
   }
 
   /** Resolved safe path for a bot's `MEMORY.md`. */
@@ -580,7 +663,35 @@ export class BotMemoryStore {
     const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
     writeFileSync(tmp, capped, 'utf8')
     renameSync(tmp, file)
+    this.bumpVersion(botId)
     return { content: capped, truncated }
+  }
+
+  /**
+   * Strict whole-file overwrite for Bot self-managed `write_own_memory` (D101-B):
+   * rejects payloads exceeding 8 KiB UTF-8 without silent truncation so the bot condenses its memory.
+   */
+  writeStrict(botId: string, rawContent: string): { readonly content: string; readonly bytes: number; readonly version: number } {
+    const normalized = rawContent
+      .replace(/\r\n/g, '\n')
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+      .trim()
+    if (normalized === '') {
+      throw new MainContextArgError('memory content must not be empty')
+    }
+    const bytes = utf8Bytes(normalized)
+    if (bytes > BOT_MEMORY_MAX_BYTES) {
+      throw new MainContextArgError(
+        `memory content (${bytes} bytes) exceeds the ${BOT_MEMORY_MAX_BYTES}-byte (8 KiB) limit; condense or remove obsolete items and retry`,
+      )
+    }
+    const file = this.pathFor(botId)
+    mkdirSync(dirname(file), { recursive: true })
+    const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+    writeFileSync(tmp, `${normalized}\n`, 'utf8')
+    renameSync(tmp, file)
+    const version = this.bumpVersion(botId)
+    return { content: normalized, bytes, version }
   }
 
   /**
@@ -638,6 +749,7 @@ export class BotMemoryStore {
 
   /** Remove the bot's `bots/<botId>` directory and `MEMORY.md`. */
   remove(botId: string): void {
+    this.versions.delete(botId)
     const file = this.pathFor(botId)
     rmSync(dirname(file), { recursive: true, force: true })
   }
@@ -742,6 +854,9 @@ export class GroupRoomLog {
           stopReason: draft.stopReason,
           ...(draft.durationMs === undefined ? {} : { durationMs: draft.durationMs }),
           ...(draft.error === undefined ? {} : { error: draft.error }),
+          ...(draft.activities !== undefined && draft.activities.length > 0
+            ? { activities: draft.activities.slice(0, 12) }
+            : {}),
         }
     mkdirSync(dirname(file), { recursive: true })
     appendFileSync(file, `${JSON.stringify(entry)}\n`, 'utf8')
@@ -811,6 +926,30 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       || typeof raw['output'] !== 'string'
       || typeof raw['stopReason'] !== 'string'
     ) return undefined
+    const rawActivities = Array.isArray(raw['activities']) ? raw['activities'] : undefined
+    const activities = rawActivities === undefined
+      ? undefined
+      : rawActivities.flatMap((item): GroupTurnActivity[] => {
+          if (typeof item !== 'object' || item === null || Array.isArray(item)) return []
+          const obj = item as Record<string, unknown>
+          const kind = obj['kind']
+          if (
+            kind !== 'task-created'
+            && kind !== 'task-updated'
+            && kind !== 'task-blocked'
+            && kind !== 'task-done'
+            && kind !== 'task-deleted'
+            && kind !== 'board-updated'
+            && kind !== 'memory-updated'
+          ) return []
+          if (typeof obj['summary'] !== 'string' || typeof obj['at'] !== 'number' || !Number.isFinite(obj['at'])) return []
+          return [{
+            kind,
+            ...(typeof obj['taskId'] === 'string' && obj['taskId'] !== '' ? { taskId: obj['taskId'] } : {}),
+            summary: obj['summary'],
+            at: obj['at'],
+          }]
+        })
     return {
       seq: raw['seq'],
       kind: 'reply',
@@ -825,6 +964,7 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       stopReason: raw['stopReason'],
       ...(typeof raw['durationMs'] === 'number' && Number.isFinite(raw['durationMs']) ? { durationMs: raw['durationMs'] } : {}),
       ...(typeof raw['error'] === 'string' ? { error: raw['error'] } : {}),
+      ...(activities !== undefined && activities.length > 0 ? { activities } : {}),
     }
   }
   return undefined

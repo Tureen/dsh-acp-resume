@@ -53,7 +53,25 @@ const MAX_REQUEST_BYTES = 64 * 1024
 /** Maximum duration (ms) one Bridge tool call may spend reading a DSH session. */
 export const MAIN_CONTEXT_READ_TIMEOUT_MS = 5_000
 
-/** Read-only MCP tool definitions exposed to D100 group members. */
+/** Maximum board overwrites allowed per member per turn (D101-C Rule 6). */
+export const GROUP_BOARD_WRITES_PER_TURN = 2
+/** Maximum long-term memory overwrites allowed per member per turn (D101-B). */
+export const GROUP_MEMORY_WRITES_PER_TURN = 2
+/** Maximum shared task mutations allowed per member per turn (D101-B). */
+export const GROUP_TASK_WRITES_PER_TURN = 8
+
+const GROUP_DOMAIN_TOOL_NAMES = new Set([
+  'list_tasks',
+  'create_task',
+  'update_task',
+  'delete_task',
+  'list_boards',
+  'read_board',
+  'write_own_board',
+  'write_own_memory',
+])
+
+/** MCP tool definitions exposed exclusively to D100/D101 group members (never companion chats). */
 export const GROUP_CONTEXT_MCP_TOOLS = [
   {
     name: 'list_group_peers',
@@ -121,6 +139,162 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
     },
     annotations: {
       readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: 'list_tasks',
+    description: 'List shared work items for your group (sorted blocked -> doing -> todo -> done, nonce-fenced JSON data). Read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['todo', 'doing', 'blocked', 'done'], description: 'Optional status filter.' },
+        includeDeleted: { type: 'boolean', description: 'When true, also include soft-deleted tasks for audit.' },
+      },
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: 'create_task',
+    description: 'Create a shared group work item (any member may create; never wakes other bots). Requires blockedReason for "blocked" and outcome for "done".',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', minLength: 1, maxLength: 120, description: 'Concise task title.' },
+        status: { type: 'string', enum: ['todo', 'doing', 'blocked', 'done'], description: 'Initial status (default "todo").' },
+        assignee: { type: 'string', description: 'Optional member display name or chat_id.' },
+        notes: { type: 'string', maxLength: 1000, description: 'Optional progress or context notes.' },
+        blockedReason: { type: 'string', maxLength: 300, description: 'Required when status is "blocked".' },
+        blockedOn: { type: 'string', maxLength: 120, description: 'Optional blocker owner (e.g. "user" or peer name).' },
+        outcome: { type: 'string', maxLength: 500, description: 'Required when status is "done": conclusion and deliverable location.' },
+      },
+      required: ['title'],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: 'update_task',
+    description: 'Update any shared group work item (status, assignee, notes, title; optional expectedVersion optimistic lock; never wakes other bots).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', minLength: 2, description: 'Task id such as "T-1".' },
+        title: { type: 'string', minLength: 1, maxLength: 120 },
+        status: { type: 'string', enum: ['todo', 'doing', 'blocked', 'done'] },
+        assignee: { type: ['string', 'null'], description: 'Peer display name/chat_id, or null to unassign.' },
+        notes: { type: ['string', 'null'], maxLength: 1000 },
+        blockedReason: { type: ['string', 'null'], maxLength: 300, description: 'Required when moving to "blocked".' },
+        blockedOn: { type: ['string', 'null'], maxLength: 120 },
+        outcome: { type: ['string', 'null'], maxLength: 500, description: 'Required when moving to "done".' },
+        expectedVersion: { type: 'integer', minimum: 1, description: 'Optional optimistic lock version.' },
+      },
+      required: ['id'],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: 'delete_task',
+    description: 'Soft-delete a shared group work item (kept in audit trail; never wakes other bots).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', minLength: 2, description: 'Task id such as "T-1".' },
+        reason: { type: 'string', maxLength: 200, description: 'Optional short reason for deletion.' },
+        expectedVersion: { type: 'integer', minimum: 1, description: 'Optional optimistic lock version.' },
+      },
+      required: ['id'],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: 'list_boards',
+    description: 'List all member boards in your group (owner, preview, size, updated time). Every member owns one board; everyone can read all boards. Read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: 'read_board',
+    description: 'Read a member\'s board in your group (nonce-fenced JSON data). Omit `bot` to read your own board. Read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        bot: { type: 'string', minLength: 1, description: 'Optional peer display name or chat_id; omit to read your own board.' },
+      },
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: 'write_own_board',
+    description: 'Overwrite YOUR OWN group board (max 6 KiB UTF-8, whole-board replace, conclusions only — use fixed sections `## 结论`, `## 进行中`, `## 坑`). You can only write your own board.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        content: { type: 'string', minLength: 1, description: 'Complete concise markdown content for your own board (<= 6 KiB UTF-8).' },
+      },
+      required: ['content'],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: 'write_own_memory',
+    description: 'Overwrite YOUR OWN cross-group persistent MEMORY.md (max 8 KiB UTF-8, whole-file replace, reusable conclusions only). Shared across all groups you belong to.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        content: { type: 'string', minLength: 1, description: 'Complete concise markdown content for your own MEMORY.md (<= 8 KiB UTF-8).' },
+      },
+      required: ['content'],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: true,
       openWorldHint: false,
@@ -260,6 +434,8 @@ export class MainContextBridge {
   private readonly initializedChats = new Set<string>()
   /** Tokens currently executing a `tools/call` (per-token single-flight DoS guard). */
   private readonly inFlightTokens = new Set<string>()
+  /** Per-chat write counts for the current turn (D101-B / D101-C rate limits). */
+  private readonly turnWritesByChat = new Map<string, { board: number; memory: number; task: number }>()
   private readonly preCleaned: boolean
   private readonly shimPath: string
   private readonly readTimeoutMs: number
@@ -397,9 +573,15 @@ export class MainContextBridge {
     return { url, token, mcpServer }
   }
 
+  /** Reset per-turn shared-domain write counters at the start of a new turn (D101-C). */
+  resetTurnWriteBudget(chatId: string): void {
+    this.turnWritesByChat.delete(chatId)
+  }
+
   /** Immediately revoke any active token and initialized state for `chatId`. */
   revoke(chatId: string): void {
     this.initializedChats.delete(chatId)
+    this.turnWritesByChat.delete(chatId)
     const existing = this.tokenByChat.get(chatId)
     if (existing !== undefined) {
       this.tokenByChat.delete(chatId)
@@ -415,6 +597,7 @@ export class MainContextBridge {
     this.tokenByChat.clear()
     this.initializedChats.clear()
     this.inFlightTokens.clear()
+    this.turnWritesByChat.clear()
     try { this.onDispose?.() } catch { /* ignore */ }
     const server = this.server
     this.server = undefined
@@ -503,7 +686,7 @@ export class MainContextBridge {
           sendJson(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized or revoked group token' } })
           return
         }
-        // D100 A4: kiro-cli reads MCP `initialize.result.instructions` and cleanly replaces it on `session/load`.
+        // D100 A4 / D101-C: kiro-cli reads MCP `initialize.result.instructions` and cleanly replaces it on `session/load`.
         groupInstructions = buildGroupTrustedSummary({
           groupId: snapshot.groupId,
           groupName: snapshot.groupName,
@@ -511,6 +694,7 @@ export class MainContextBridge {
           selfChatId: snapshot.callerChatId,
           peers: snapshot.peers,
           hasGroupMcp: true,
+          ...(snapshot.taskPulse === undefined ? {} : { taskPulse: snapshot.taskPulse }),
         })
       }
       this.initializedChats.add(grant.chatId)
@@ -546,7 +730,7 @@ export class MainContextBridge {
           sendJson(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized or revoked group token' } })
           return
         }
-        // D100 A4: agy ignores MCP `initialize.instructions` but reads `tools/list` descriptions and cleanly replaces them on `session/load`.
+        // D100 A4 / D101-C: agy ignores MCP `initialize.instructions` but reads `tools/list` descriptions and cleanly replaces them on `session/load`.
         const summary = buildGroupTrustedSummary({
           groupId: snapshot.groupId,
           groupName: snapshot.groupName,
@@ -554,6 +738,7 @@ export class MainContextBridge {
           selfChatId: snapshot.callerChatId,
           peers: snapshot.peers,
           hasGroupMcp: true,
+          ...(snapshot.taskPulse === undefined ? {} : { taskPulse: snapshot.taskPulse }),
         })
         const dynamicTools = GROUP_CONTEXT_MCP_TOOLS.map(tool => (
           tool.name === 'list_group_peers'
@@ -659,12 +844,13 @@ export class MainContextBridge {
     toolName: string,
     toolArgs: unknown,
   ): Promise<void> {
-    if (
-      toolName !== 'list_group_peers'
-      && toolName !== 'read_room_posts'
-      && toolName !== 'read_peer_turns'
-      && toolName !== 'search_group'
-    ) {
+    const isLegacyGroupTool =
+      toolName === 'list_group_peers'
+      || toolName === 'read_room_posts'
+      || toolName === 'read_peer_turns'
+      || toolName === 'search_group'
+    const isDomainTool = GROUP_DOMAIN_TOOL_NAMES.has(toolName)
+    if (!isLegacyGroupTool && !isDomainTool) {
       sendJson(res, 200, {
         jsonrpc: '2.0',
         id,
@@ -691,6 +877,69 @@ export class MainContextBridge {
     }
     this.inFlightTokens.add(token)
     try {
+      if (isDomainTool) {
+        const budget = this.turnWritesByChat.get(chatId) ?? { board: 0, memory: 0, task: 0 }
+        if (toolName === 'write_own_board' && budget.board >= GROUP_BOARD_WRITES_PER_TURN) {
+          sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: `Per-turn board write limit (${GROUP_BOARD_WRITES_PER_TURN}) reached; consolidate updates in a future turn.` }],
+            },
+          })
+          return
+        }
+        if (toolName === 'write_own_memory' && budget.memory >= GROUP_MEMORY_WRITES_PER_TURN) {
+          sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: `Per-turn memory write limit (${GROUP_MEMORY_WRITES_PER_TURN}) reached; consolidate updates in a future turn.` }],
+            },
+          })
+          return
+        }
+        if ((toolName === 'create_task' || toolName === 'update_task' || toolName === 'delete_task') && budget.task >= GROUP_TASK_WRITES_PER_TURN) {
+          sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: `Per-turn task write limit (${GROUP_TASK_WRITES_PER_TURN}) reached; consolidate updates in a future turn.` }],
+            },
+          })
+          return
+        }
+        const domainRes = provider.handleDomainTool?.(chatId, toolName, toolArgs)
+        if (domainRes === undefined) {
+          sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: 'Group shared domain tools are unavailable right now.' }],
+            },
+          })
+          return
+        }
+        if (domainRes.isError !== true) {
+          if (toolName === 'write_own_board') budget.board += 1
+          else if (toolName === 'write_own_memory') budget.memory += 1
+          else if (toolName === 'create_task' || toolName === 'update_task' || toolName === 'delete_task') budget.task += 1
+          this.turnWritesByChat.set(chatId, budget)
+        }
+        sendJson(res, 200, {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            ...(domainRes.isError === true ? { isError: true } : {}),
+            content: [{ type: 'text', text: domainRes.text }],
+          },
+        })
+        return
+      }
       let text: string
       if (toolName === 'list_group_peers') {
         text = formatListGroupPeers(snapshot, toolArgs)

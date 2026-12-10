@@ -14,11 +14,16 @@
 
 import { callPanel, type PanelRpc } from './chats-source.ts'
 import type {
+  GroupDomainSnapshot,
+  GroupDomainSourceFace,
   GroupRoomSnapshot,
   GroupRoomSourceFace,
   PanelBotProfile,
+  PanelGroupBoard,
   PanelGroupRecord,
   PanelGroupRoomEntry,
+  PanelGroupTask,
+  PanelGroupTurnActivity,
   WorkbenchStateSnapshot,
   WorkbenchStateSourceFace,
 } from './face.ts'
@@ -65,6 +70,48 @@ function stringListEqual(a: readonly string[] | undefined, b: readonly string[] 
   return true
 }
 
+function activitiesEqual(
+  a: readonly PanelGroupTurnActivity[] | undefined,
+  b: readonly PanelGroupTurnActivity[] | undefined,
+): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    const ai = a[i]!
+    const bi = b[i]!
+    if (ai.kind !== bi.kind || ai.taskId !== bi.taskId || ai.summary !== bi.summary || ai.at !== bi.at) return false
+  }
+  return true
+}
+
+function taskEqual(a: PanelGroupTask, b: PanelGroupTask): boolean {
+  return a.id === b.id
+    && a.title === b.title
+    && a.status === b.status
+    && a.version === b.version
+    && a.assigneeChatId === b.assigneeChatId
+    && a.assigneeName === b.assigneeName
+    && a.notes === b.notes
+    && a.blockedReason === b.blockedReason
+    && a.blockedOn === b.blockedOn
+    && a.outcome === b.outcome
+    && a.updatedAt === b.updatedAt
+    && a.updatedBy.name === b.updatedBy.name
+    && a.deletedAt === b.deletedAt
+    && a.deleteReason === b.deleteReason
+    && a.sourcePostSeq === b.sourcePostSeq
+}
+
+function boardEqual(a: PanelGroupBoard, b: PanelGroupBoard): boolean {
+  return a.chatId === b.chatId
+    && a.authorName === b.authorName
+    && a.botId === b.botId
+    && a.content === b.content
+    && a.bytes === b.bytes
+    && a.updatedAt === b.updatedAt
+    && a.sourcePostSeq === b.sourcePostSeq
+}
+
 /** Structural equality for one Group Room entry (preserves object identity across polls, D62). */
 export function roomEntryEqual(a: PanelGroupRoomEntry, b: PanelGroupRoomEntry): boolean {
   if (a.kind !== b.kind || a.seq !== b.seq || a.at !== b.at) return false
@@ -86,6 +133,7 @@ export function roomEntryEqual(a: PanelGroupRoomEntry, b: PanelGroupRoomEntry): 
       && a.stopReason === b.stopReason
       && a.durationMs === b.durationMs
       && a.error === b.error
+      && activitiesEqual(a.activities, b.activities)
   }
   return false
 }
@@ -218,9 +266,15 @@ export class WorkbenchStateSource implements WorkbenchStateSourceFace {
   }
 }
 
-/** Observable source for one Group Room (`acpResume/workbenchGroupPosts`). */
-export class GroupRoomSource implements GroupRoomSourceFace {
-  private snapshot: GroupRoomSnapshot = { status: 'loading', entries: [] }
+/** Observable source for one Group's Shared Domain (`acpResume/workbenchGroupDomain`, D101-B / D101-C). */
+export class GroupDomainSource implements GroupDomainSourceFace {
+  private snapshot: GroupDomainSnapshot = {
+    status: 'loading',
+    tasksRevision: 0,
+    tasks: [],
+    deletedTasks: [],
+    boards: [],
+  }
   private readonly listeners = new Set<() => void>()
   private timer: ReturnType<typeof setTimeout> | undefined
   private inFlight: Promise<void> | undefined
@@ -230,8 +284,146 @@ export class GroupRoomSource implements GroupRoomSourceFace {
   constructor(
     private readonly rpc: PanelRpc,
     readonly groupId: string,
-    private readonly pollMs = ROOM_POLL_MS,
+    private readonly pollMs = POLL_MS,
   ) {}
+
+  getSnapshot = (): GroupDomainSnapshot => this.snapshot
+
+  subscribe = (listener: () => void): (() => void) => {
+    if (this.disposed) return () => {}
+    this.listeners.add(listener)
+    if (this.listeners.size === 1) {
+      void this.refresh()
+    }
+    return () => {
+      this.listeners.delete(listener)
+      if (this.listeners.size === 0) this.clearTimer()
+    }
+  }
+
+  refresh = (): Promise<void> => {
+    if (this.disposed) return Promise.resolve()
+    if (this.inFlight !== undefined) return this.inFlight
+    this.clearTimer()
+    const run = (async () => {
+      try {
+        const raw = await callPanel(this.rpc, 'workbenchGroupDomain', { groupId: this.groupId }) as {
+          readonly tasksRevision?: number
+          readonly tasks?: readonly PanelGroupTask[]
+          readonly deletedTasks?: readonly PanelGroupTask[]
+          readonly boards?: readonly PanelGroupBoard[]
+        } | undefined
+        if (this.disposed) return
+        this.failures = 0
+        const nextTasks = Array.isArray(raw?.tasks) ? raw.tasks : []
+        const nextDeleted = Array.isArray(raw?.deletedTasks) ? raw.deletedTasks : []
+        const nextBoards = Array.isArray(raw?.boards) ? raw.boards : []
+        const nextRevision = typeof raw?.tasksRevision === 'number' ? raw.tasksRevision : 0
+        const tasksRec = reconcileList(this.snapshot.tasks, nextTasks, t => t.id, taskEqual)
+        const deletedRec = reconcileList(this.snapshot.deletedTasks, nextDeleted, t => t.id, taskEqual)
+        const boardsRec = reconcileList(this.snapshot.boards, nextBoards, b => b.chatId, boardEqual)
+        if (
+          this.snapshot.status === 'ready'
+          && this.snapshot.tasksRevision === nextRevision
+          && !tasksRec.changed
+          && !deletedRec.changed
+          && !boardsRec.changed
+        ) {
+          return
+        }
+        this.snapshot = {
+          status: 'ready',
+          tasksRevision: nextRevision,
+          tasks: tasksRec.items,
+          deletedTasks: deletedRec.items,
+          boards: boardsRec.items,
+          fetchedAt: Date.now(),
+        }
+        this.emit()
+      } catch (error: unknown) {
+        if (this.disposed) return
+        const msg = error instanceof Error ? error.message : ''
+        if (msg.includes('unknown group')) {
+          this.snapshot = { status: 'gone', tasksRevision: 0, tasks: [], deletedTasks: [], boards: [] }
+          this.emit()
+          return
+        }
+        this.failures += 1
+        if (this.snapshot.status !== 'error') {
+          this.snapshot = { ...this.snapshot, status: 'error', error: 'load-failed' }
+          this.emit()
+        }
+      } finally {
+        this.inFlight = undefined
+        if (!this.disposed && this.listeners.size > 0 && this.snapshot.status !== 'gone') this.scheduleNext()
+      }
+    })()
+    this.inFlight = run
+    return run
+  }
+
+  dispose(): void {
+    this.disposed = true
+    this.clearTimer()
+    this.listeners.clear()
+  }
+
+  private scheduleNext(): void {
+    this.clearTimer()
+    const delay = this.failures === 0
+      ? this.pollMs
+      : Math.min(MAX_BACKOFF_MS, this.pollMs * (2 ** Math.min(this.failures, 4)))
+    this.timer = setTimeout(() => {
+      this.timer = undefined
+      if (!this.disposed && this.listeners.size > 0) void this.refresh()
+    }, delay)
+  }
+
+  private clearTimer(): void {
+    if (this.timer !== undefined) {
+      clearTimeout(this.timer)
+      this.timer = undefined
+    }
+  }
+
+  private emit(): void {
+    for (const listener of this.listeners) {
+      try { listener() } catch { /* isolate failing subscriber */ }
+    }
+  }
+}
+
+/** Observable source for one Group Room (`acpResume/workbenchGroupPosts`). */
+export class GroupRoomSource implements GroupRoomSourceFace {
+  private snapshot: GroupRoomSnapshot = { status: 'loading', entries: [] }
+  private readonly listeners = new Set<() => void>()
+  private timer: ReturnType<typeof setTimeout> | undefined
+  private inFlight: Promise<void> | undefined
+  private failures = 0
+  private disposed = false
+  readonly domain?: GroupDomainSource
+  readonly clearBoard?: (chatId: string) => Promise<void>
+  readonly purgeTask?: (taskId: string) => Promise<void>
+
+  constructor(
+    private readonly rpc: PanelRpc,
+    readonly groupId: string,
+    private readonly pollMs = ROOM_POLL_MS,
+    options?: { readonly withDomain?: boolean },
+  ) {
+    if (options?.withDomain === true) {
+      const domain = new GroupDomainSource(rpc, groupId)
+      this.domain = domain
+      this.clearBoard = async (chatId: string) => {
+        await callPanel(rpc, 'workbenchClearGroupBoard', { groupId, chatId })
+        await domain.refresh()
+      }
+      this.purgeTask = async (taskId: string) => {
+        await callPanel(rpc, 'workbenchPurgeGroupTask', { groupId, taskId })
+        await domain.refresh()
+      }
+    }
+  }
 
   getSnapshot = (): GroupRoomSnapshot => this.snapshot
 
@@ -307,6 +499,7 @@ export class GroupRoomSource implements GroupRoomSourceFace {
     this.disposed = true
     this.clearTimer()
     this.listeners.clear()
+    this.domain?.dispose()
   }
 
   private scheduleNext(): void {
