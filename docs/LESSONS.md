@@ -273,6 +273,14 @@
 
 ## 五、并行开发与合并
 
+> **带 merge commit 的 main 不要 rebase(2026-12-10,1.9.2 发版)**:main 上有三路并行开发的**真合并提交**(各含手工解过的冲突),`preflight` 报「远端多 1 个提交」时若 `git rebase origin/main`,git 会把每个合并提交摊平重放——早已解过的冲突原样再冒一遍(1.9.2 那次 `c158f64` 撞了 4 处)。**做法**:`git rebase --abort`,改 `git merge --no-ff origin/main`(远端多的通常只是 bot 生成的市场索引,不碰代码)。只有线性历史才能 rebase。
+> - **违反会怎样**:半小时白费、差点在冲突里误删别人的改动;更糟的是重放后合并提交的「双亲」语义丢了,`merge-base --is-ancestor` 找不到分支。
+> - **证据**:1.9.2 发版 `ebd9d18..3091c80`。
+
+> **`RELEASE_MARKERS` 只能写产物里真有的字符串(第二次踩)**:1.9.0 记过「标识符会被 mangle」,1.9.2 又写了 `lib/client.js: ["conversation-flow"]`——那是**源文件名**,打包后根本不存在,verify 必红。**做法**:写 marker 前 `grep -cF "<marker>" lib/<x>.js` 核一遍,只用在产物里 ≥1 的;组件名/导出名通常留着(`useContinuousChatScroll` 3 处),文件名/路径一定没。红了**只重跑 `verify` 及之后的步**,npm 已发的不动。
+> - **证据**:`verify 1.9.2` 第一轮红在 `conversation-flow`。
+
+
 > **隔离 DSH 做真机测试的硬前提(2026-12-10 事故)**:`dsh --profile web` 起的隔离实例,**默认的目录选择器在 macOS 上是原生实现**——`directory-picker-auto` 检测到「macOS + 本机回环地址」就选 `NSOpenPanel`,**系统对话框直接弹到用户桌面**,和 `DSH_HOME` 隔不隔离无关。1.9.0 的体验审查在隔离实例里点「选择目录」,最多弹了 6 次,用户以为自己桌面 DSH 出了问题、替它选了目录。五轮 D99/D100 审核都走过隔离环境,没暴露只因为**没人走过「选目录」这条路**。
 > - **违反会怎样**:用户屏幕上冒出来路不明的系统对话框;他选的目录进了隔离实例的工作区列表;更糟的是**信任**——「ACP 在动我的桌面」。
 > - **规矩**:① 隔离环境**启动前**先在 `cordis.patch.yml` 里把 `directory-picker` 换成 `@deepseek-ai/dsh-host-directory-picker-browse`(+ 客户端 `dsh-client-ui-directory-picker-browse`),并**验证**不透传——光配不算,1.9.0 审查配了但 `insert` 位置不对没生效;② 测试任务**不点任何「选择目录 / 添加工作区」**,工作区在 `localStorage` 预置;③ 每次重启隔离实例后、操作前 `pgrep -fl osascript`,有就先杀;④ **发现影响了用户就停**,不是修了再试——该审查发现弹窗后又重启了两次重试,那几次是多余的;⑤ 发现后如实报(它做到了):哪个实例、几个端口、弹了几次、用户选的目录写到了哪。
