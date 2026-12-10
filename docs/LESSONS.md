@@ -68,6 +68,18 @@
     - **现在靠什么防**:`src/failure-class.ts` 的 `upstream-unavailable` 只认实发验证过的 `code === -32603 && message.startsWith('start turn:')`,并单独预留结构化 `data.httpStatus === 503 || data.retryable === true`;同时不做自动重试,改给模型固定指引(D50 2026-11-30 修订),由 `tests/failure-class.spec.ts` 的「不误认」用例与红/绿变异对照守住。
     - **证据**:D50(2026-11-30 修订)、`src/failure-class.ts`、`tests/failure-class.spec.ts`。
 
+11. **rc.5 快捷键注册表让重叠默认键的「后注册者」抛错，抛错会让那个插件整个加载失败——第三方插件先注册，倒霉的可能是 DSH 自己**。
+    - **违反会怎样**:D97 按任务书给工作台快捷键默认 ⌘⇧A,隔离的 DSH web 一启动就停在「Failed to load plugins」:`@deepseek-ai/dsh-client-ui-workspace: failed: Error: Conflicting shortcut defaults: session.archive and acpResume.workbench.toggle`。我们的插件先加载、先注册，抛错的是官方 `ui-workspace`,侧栏、会话页随之全部挂起。
+    - **根因**:`shortcuts/src/client/registry.ts` 的 `register()` 对每个 runtime × platform 的默认键查重叠与保留(`bindingIssue`:Linux 桌面保留不带 Shift 的 Ctrl+A 组合等),任一不合格就抛 `Conflicting shortcut defaults` / `Reserved shortcut default`,整条命令不注册。调研时只读了 `ui-workspace/shortcuts.ts` 前半截，漏了第 111 行的 `session.archive`。
+    - **现在靠什么防**:快捷键在 `inject(['shortcuts', 'uiWorkspace'])` 里注册，保证 DSH 的工作区命令先占位;注册自己 try/catch 只警告一次;默认键选 ⌘⌥A,并且不给 Linux 默认;`tests/d97-acp-entry.spec.tsx` 用 rc.5 保留规则的副本和 rc.5 桌面默认键全表校验我们的默认键。
+    - **证据**:D97、`src/client/AcpWorkbenchEntry.tsx`、`tests/d97-acp-entry.spec.tsx`。
+
+12. **Cordis 把 inject 回调和 effect 里的异常静默吞掉:fiber 变成失败态(state 3),没有日志、没有 warn**。
+    - **违反会怎样**:D97 的 hoc 层漏了必填的 `id`,按钮在真机上就是不出现，控制台什么也没有;单测里去掉 `layout` 守卫的变异也一直是绿的，因为读 `navScope.layout` 抛的 `cannot get property "layout" without inject` 被吞了，看起来就像「没注册」。
+    - **根因**:Cordis `Fiber` 把错误存进 `_error`,只发一次 `internal/status` 事件，不打印任何东西;slot 注册缺必填项时同样不报错。
+    - **现在靠什么防**:挂载真实 `client` 的测试监听 `ctx.on('internal/status', …)`,把 state 为 3 的 fiber 和它的 `_error` 收集起来，断言为空(`tests/d97-acp-entry.spec.tsx` 的 `mount`);hoc 层断言 `options.id`;新 UI 入口必须在真实 DSH(至少隔离的 `dsh --profile web`)里看到渲染后才算完成。
+    - **证据**:D97、`tests/d97-acp-entry.spec.tsx`。
+
 ---
 
 ## 二、官方组件:以类型声明为准
@@ -464,3 +476,4 @@
 - **2026-12-08｜「部分过程未保留」:64 个工具块的上限 25 秒就满,落盘 75% 的轮被截**:改为按正文字节预算先省略输出、再丢块,落盘同序,提示按计数放在轮次头部(D75,见第八节第 6 条)。
 - **2026-12-08｜1.4.0 工具卡展开态仅凭 jsdom 放行致四类渲染失调**:未在真实浏览器点开工具卡验收,导致裸 `CommandText` 横滚、紫红 `JsonTree`、14px 正文输出与命令重复一并上线;1.4.4 对齐 DSH `ToolRow`（执行类统一单张换行 `TerminalBlock`、通用卡单字阶两列 `.ioCard` 配内缩滚动条）并经 `ego-browser` 416px 实机截图验收,确立「交互展开态 UI 改动必真机截图验收」永久规矩(D84,见第四节第 15 条)。
 - **2026-12-09｜D89 顶栏直聊独立审计暴露生命周期与非快乐路径 UX 盲区**:kiro 审计查出直聊标记内存态重启丢失、无工作区回落 `process.cwd()`、设置变更中拒发漏判、引导卡关着也轮询 115 次、起始页签重挂载双启动 5 项实现/CPU 缺陷并先行修净;UX 自省分诊 10 条建议后落地 8 项（顶栏图标去撞形、被动缓存标默认后端、未就绪后端灰显附原因、报错/空菜单跳后端状态、角色引导计时、起始页签换后端、「直聊」徽标 `title`、关闭态显式说明）并驳回 2 项,沉淀「入口 UI 必同审宿主邻近图标与非快乐路径」(D93,见第四节第 17 条)。
+- **2026-12-10｜D97 快捷键默认 ⌘⇧A 撞 `session.archive`,隔离 DSH web 整个起不来**:rc.5 注册表让重叠默认键的后注册者抛错，我们先注册，倒下的是官方 `ui-workspace`;同轮还查出 Linux 桌面保留 Ctrl+A 组合、hoc 层缺 `id` 静默不渲染。改 ⌘⌥A、等 `uiWorkspace` 后注册、测试监听失败 fiber(D97,见第一节第 11、12 条)。
