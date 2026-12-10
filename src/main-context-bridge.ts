@@ -31,6 +31,7 @@ import {
   type MainSessionEventLike,
 } from './main-context-reader.js'
 import {
+  buildGroupTrustedSummary,
   formatListGroupPeers,
   formatReadPeerTurns,
   formatReadRoomPosts,
@@ -462,7 +463,7 @@ export class MainContextBridge {
     }
     const auth = this.authenticate(req.headers.authorization)
     if (auth === undefined) {
-      sendJson(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized or revoked companion token' } })
+      sendJson(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized or revoked context token' } })
       return
     }
     const { token, grant } = auth
@@ -494,6 +495,7 @@ export class MainContextBridge {
     }
 
     if (method === 'initialize') {
+      let groupInstructions: string | undefined
       if (grant.kind === 'group') {
         const snapshot = this.groupProvider?.resolveGroupContext(grant.chatId)
         if (snapshot === undefined) {
@@ -501,6 +503,15 @@ export class MainContextBridge {
           sendJson(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized or revoked group token' } })
           return
         }
+        // D100 A4: kiro-cli reads MCP `initialize.result.instructions` and cleanly replaces it on `session/load`.
+        groupInstructions = buildGroupTrustedSummary({
+          groupId: snapshot.groupId,
+          groupName: snapshot.groupName,
+          ...(snapshot.defaultCwd === undefined ? {} : { defaultCwd: snapshot.defaultCwd }),
+          selfChatId: snapshot.callerChatId,
+          peers: snapshot.peers,
+          hasGroupMcp: true,
+        })
       }
       this.initializedChats.add(grant.chatId)
       const reqProto = typeof (params as Record<string, unknown> | undefined)?.['protocolVersion'] === 'string'
@@ -516,6 +527,7 @@ export class MainContextBridge {
             name: grant.kind === 'group' ? GROUP_CONTEXT_MCP_SERVER_NAME : MAIN_SESSION_MCP_SERVER_NAME,
             version: '1.0.0',
           },
+          ...(groupInstructions === undefined ? {} : { instructions: groupInstructions }),
         },
       })
       return
@@ -534,7 +546,21 @@ export class MainContextBridge {
           sendJson(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized or revoked group token' } })
           return
         }
-        sendJson(res, 200, { jsonrpc: '2.0', id, result: { tools: GROUP_CONTEXT_MCP_TOOLS } })
+        // D100 A4: agy ignores MCP `initialize.instructions` but reads `tools/list` descriptions and cleanly replaces them on `session/load`.
+        const summary = buildGroupTrustedSummary({
+          groupId: snapshot.groupId,
+          groupName: snapshot.groupName,
+          ...(snapshot.defaultCwd === undefined ? {} : { defaultCwd: snapshot.defaultCwd }),
+          selfChatId: snapshot.callerChatId,
+          peers: snapshot.peers,
+          hasGroupMcp: true,
+        })
+        const dynamicTools = GROUP_CONTEXT_MCP_TOOLS.map(tool => (
+          tool.name === 'list_group_peers'
+            ? { ...tool, description: `${tool.description}\n\n${summary}` }
+            : tool
+        ))
+        sendJson(res, 200, { jsonrpc: '2.0', id, result: { tools: dynamicTools } })
         return
       }
       sendJson(res, 200, { jsonrpc: '2.0', id, result: { tools: MAIN_SESSION_MCP_TOOLS } })

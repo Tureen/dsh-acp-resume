@@ -12,7 +12,7 @@
  * @module dsh-acp-resume/client/WorkbenchModals
  */
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import type { BackendStatus } from '../backend-status.ts'
 import type {
   BackendStatusSourceFace,
@@ -21,6 +21,7 @@ import type {
   PanelBotProfile,
   PanelChat,
   PanelGroupRecord,
+  PanelMemoryExcerptMeta,
 } from './face.ts'
 import type { PanelTranslate } from './locales.ts'
 import {
@@ -56,7 +57,11 @@ function utf8ByteLength(text: string): number {
 
 function formatByteCount(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
-  return `${(bytes / 1024).toFixed(1)} KiB`
+  return `${(bytes / 1024).toFixed(1)} KB`
+}
+
+function isDuplicateBotError(error: unknown): boolean {
+  return error instanceof Error && error.message.toLowerCase().includes('already exists')
 }
 
 const styles = {
@@ -316,6 +321,7 @@ export function CreateBotModal({
   const [cwd, setCwd] = useState<string | undefined>(initialCwd)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
+  const composingRef = useRef(false)
 
   useEffect(() => {
     if (!open) return
@@ -351,8 +357,8 @@ export function CreateBotModal({
         ...(cwd === undefined ? {} : { defaultCwd: cwd }),
       })
       onClose()
-    } catch {
-      setError(t('workbenchActionFailed'))
+    } catch (err: unknown) {
+      setError(isDuplicateBotError(err) ? t('workbenchBotDuplicateName') : t('workbenchActionFailed'))
     } finally {
       setSubmitting(false)
     }
@@ -389,9 +395,11 @@ export function CreateBotModal({
             value={name}
             maxLength={64}
             placeholder={t('workbenchBotNamePlaceholder')}
+            onCompositionStart={() => { composingRef.current = true }}
+            onCompositionEnd={() => { composingRef.current = false }}
             onChange={e => { setName(e.target.value); if (error !== undefined) setError(undefined) }}
             onKeyDown={e => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              if (e.key === 'Enter' && !composingRef.current && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                 e.preventDefault()
                 void submit()
               }
@@ -430,6 +438,7 @@ export function CreateBotModal({
               </Button>
             ) : null}
           </div>
+          <p style={styles.hint}>{t('workbenchBotCwdFixedHint')}</p>
         </div>
       </div>
     </Modal>
@@ -443,13 +452,14 @@ export interface CreateGroupModalProps {
   readonly onCreate: (input: {
     readonly name: string
     readonly defaultCwd?: string
+    readonly hostChatId?: string
     readonly memberChatIds: readonly string[]
   }) => Promise<void>
   readonly onClose: () => void
   readonly t: PanelTranslate
 }
 
-/** Official Modal for creating a workbench Group. */
+/** Official Modal for creating a workbench Group with required Main Bot selection (D100 A1 + B3). */
 export function CreateGroupModal({
   open,
   candidates,
@@ -461,14 +471,17 @@ export function CreateGroupModal({
   const [name, setName] = useState('')
   const [cwd, setCwd] = useState<string | undefined>(undefined)
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
+  const [hostChatId, setHostChatId] = useState<string | undefined>(undefined)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
+  const composingRef = useRef(false)
 
   useEffect(() => {
     if (!open) return
     setName('')
     setCwd(undefined)
     setSelected(new Set())
+    setHostChatId(undefined)
     setError(undefined)
     setSubmitting(false)
   }, [open])
@@ -476,10 +489,16 @@ export function CreateGroupModal({
   const toggleMember = (chatId: string) => {
     setSelected(prev => {
       const next = new Set(prev)
-      if (next.has(chatId)) next.delete(chatId)
-      else next.add(chatId)
+      if (next.has(chatId)) {
+        next.delete(chatId)
+        setHostChatId(current => (current === chatId ? [...next][0] : current))
+      } else {
+        next.add(chatId)
+        setHostChatId(current => current ?? chatId)
+      }
       return next
     })
+    if (error !== undefined) setError(undefined)
   }
 
   const handlePickCwd = useCallback(async () => {
@@ -494,12 +513,18 @@ export function CreateGroupModal({
       setError(t('workbenchInvalidName'))
       return
     }
+    const effectiveHost = hostChatId !== undefined && selected.has(hostChatId) ? hostChatId : [...selected][0]
+    if (selected.size === 0 || effectiveHost === undefined) {
+      setError(t('workbenchGroupHostRequired'))
+      return
+    }
     setSubmitting(true)
     setError(undefined)
     try {
       await onCreate({
         name: trimmed,
         ...(cwd === undefined ? {} : { defaultCwd: cwd }),
+        hostChatId: effectiveHost,
         memberChatIds: [...selected],
       })
       onClose()
@@ -508,7 +533,9 @@ export function CreateGroupModal({
     } finally {
       setSubmitting(false)
     }
-  }, [cwd, name, onClose, onCreate, selected, t])
+  }, [cwd, hostChatId, name, onClose, onCreate, selected, t])
+
+  const canCreate = !submitting && name.trim() !== '' && selected.size > 0 && hostChatId !== undefined && selected.has(hostChatId)
 
   return (
     <Modal
@@ -521,7 +548,7 @@ export function CreateGroupModal({
           <Button variant="outline" disabled={submitting} onClick={onClose}>{t('cancel')}</Button>
           <Button
             variant="primary"
-            disabled={submitting || name.trim() === ''}
+            disabled={!canCreate}
             data-create-group-submit=""
             onClick={() => { void submit() }}
           >
@@ -541,9 +568,11 @@ export function CreateGroupModal({
             value={name}
             maxLength={64}
             placeholder={t('workbenchGroupNamePlaceholder')}
+            onCompositionStart={() => { composingRef.current = true }}
+            onCompositionEnd={() => { composingRef.current = false }}
             onChange={e => { setName(e.target.value); if (error !== undefined) setError(undefined) }}
             onKeyDown={e => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              if (e.key === 'Enter' && !composingRef.current && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                 e.preventDefault()
                 void submit()
               }
@@ -575,31 +604,50 @@ export function CreateGroupModal({
             <p style={styles.hint}>{t('workbenchGroupNoEligibleMembers')}</p>
           ) : (
             <div style={styles.memberList}>
-              {candidates.map(candidate => (
-                <PanelCard key={candidate.chatId} style={styles.memberRow}>
-                  <label style={styles.memberCheckLabel}>
-                    <input
-                      type="checkbox"
-                      checked={selected.has(candidate.chatId)}
-                      onChange={() => { toggleMember(candidate.chatId) }}
-                    />
-                    <span style={styles.memberInfo}>
-                      <span style={styles.memberName}>{candidate.name}</span>
-                      <span style={styles.memberCwd} title={candidate.cwd}>
-                        {shortenDisplayPath(candidate.cwd)}
-                        {candidate.backendDisplay !== undefined ? (
-                          <>
-                            <MetaDot style={META_DOT_COMPACT_STYLE} />
-                            {candidate.backendDisplay}
-                          </>
-                        ) : null}
+              {candidates.map(candidate => {
+                const isChecked = selected.has(candidate.chatId)
+                const isHost = isChecked && hostChatId === candidate.chatId
+                return (
+                  <PanelCard key={candidate.chatId} style={styles.memberRow}>
+                    <label style={styles.memberCheckLabel}>
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => { toggleMember(candidate.chatId) }}
+                      />
+                      <span style={styles.memberInfo}>
+                        <span style={styles.memberName}>{candidate.name}</span>
+                        <span style={styles.memberCwd} title={candidate.cwd}>
+                          {shortenDisplayPath(candidate.cwd)}
+                          {candidate.backendDisplay !== undefined ? (
+                            <>
+                              <MetaDot style={META_DOT_COMPACT_STYLE} />
+                              {candidate.backendDisplay}
+                            </>
+                          ) : null}
+                        </span>
                       </span>
-                    </span>
-                  </label>
-                </PanelCard>
-              ))}
+                    </label>
+                    {isChecked ? (
+                      isHost ? (
+                        <Tag tone="info">{t('workbenchGroupHostBadge')}</Tag>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          data-create-group-set-host={candidate.chatId}
+                          onClick={() => { setHostChatId(candidate.chatId) }}
+                        >
+                          {t('workbenchGroupSetHost')}
+                        </Button>
+                      )
+                    ) : null}
+                  </PanelCard>
+                )
+              })}
             </div>
           )}
+          <p style={styles.hint} data-group-privacy-notice="">{t('workbenchGroupPrivacyNotice')}</p>
         </div>
       </div>
     </Modal>
@@ -610,13 +658,11 @@ export interface BotSettingsModalProps {
   readonly open: boolean
   readonly bot: PanelBotProfile | undefined
   readonly backendStatus?: BackendStatusSourceFace
-  readonly pickDirectory?: () => Promise<string | null>
   readonly readMemory: (botId: string) => Promise<string>
   readonly onSave: (botId: string, patch: {
     readonly name: string
     readonly purpose: string
     readonly backend: string | null
-    readonly defaultCwd: string | null
     readonly memory: string
   }) => Promise<void>
   readonly onDelete: (botId: string) => Promise<void>
@@ -624,12 +670,11 @@ export interface BotSettingsModalProps {
   readonly t: PanelTranslate
 }
 
-/** Official Modal for editing a Bot's profile, `MEMORY.md`, and deleting the Bot. */
+/** Official Modal for editing a Bot's profile, long-term Memory, and deleting the Bot (workspace is read-only per D100 A5). */
 export function BotSettingsModal({
   open,
   bot,
   backendStatus,
-  pickDirectory,
   readMemory,
   onSave,
   onDelete,
@@ -639,19 +684,18 @@ export function BotSettingsModal({
   const [name, setName] = useState('')
   const [purpose, setPurpose] = useState('')
   const [backend, setBackend] = useState<string | undefined>(undefined)
-  const [cwd, setCwd] = useState<string | undefined>(undefined)
   const [memory, setMemory] = useState('')
   const [loadingMemory, setLoadingMemory] = useState(false)
   const [saving, setSaving] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
+  const composingRef = useRef(false)
 
   useEffect(() => {
     if (!open || bot === undefined) return
     setName(bot.name)
     setPurpose(bot.purpose)
     setBackend(bot.backend)
-    setCwd(bot.defaultCwd)
     setError(undefined)
     setConfirmDelete(false)
     setLoadingMemory(true)
@@ -664,12 +708,6 @@ export function BotSettingsModal({
   }, [bot, open, readMemory])
 
   const memoryBytes = useMemo(() => utf8ByteLength(memory), [memory])
-
-  const handlePickCwd = useCallback(async () => {
-    if (!pickDirectory) return
-    const picked = await pickDirectory().catch(() => null)
-    if (typeof picked === 'string' && picked.trim() !== '') setCwd(picked.trim())
-  }, [pickDirectory])
 
   const submit = useCallback(async () => {
     if (bot === undefined) return
@@ -685,16 +723,15 @@ export function BotSettingsModal({
         name: trimmed,
         purpose: purpose.trim(),
         backend: backend ?? null,
-        defaultCwd: cwd ?? null,
         memory,
       })
       onClose()
-    } catch {
-      setError(t('workbenchActionFailed'))
+    } catch (err: unknown) {
+      setError(isDuplicateBotError(err) ? t('workbenchBotDuplicateName') : t('workbenchActionFailed'))
     } finally {
       setSaving(false)
     }
-  }, [backend, bot, cwd, memory, name, onClose, onSave, purpose, t])
+  }, [backend, bot, memory, name, onClose, onSave, purpose, t])
 
   const handleDelete = useCallback(async () => {
     if (bot === undefined) return
@@ -744,7 +781,15 @@ export function BotSettingsModal({
               data-modal-autofocus=""
               value={name}
               maxLength={64}
+              onCompositionStart={() => { composingRef.current = true }}
+              onCompositionEnd={() => { composingRef.current = false }}
               onChange={e => { setName(e.target.value); if (error !== undefined) setError(undefined) }}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !composingRef.current && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                  e.preventDefault()
+                  void submit()
+                }
+              }}
             />
           </div>
           <div style={styles.field}>
@@ -764,20 +809,11 @@ export function BotSettingsModal({
           <div style={styles.field}>
             <span style={styles.label}>{t('workbenchBotCwdLabel')}</span>
             <div style={styles.cwdRow}>
-              <span style={styles.cwdDisplay} title={cwd ?? t('workbenchWorkspaceDefault')}>
-                {cwd === undefined ? t('workbenchWorkspaceDefault') : shortenDisplayPath(cwd)}
+              <span style={styles.cwdDisplay} data-bot-cwd-readonly="" title={bot.defaultCwd ?? t('workbenchWorkspaceDefault')}>
+                {bot.defaultCwd === undefined ? t('workbenchWorkspaceDefault') : shortenDisplayPath(bot.defaultCwd)}
               </span>
-              {pickDirectory !== undefined ? (
-                <Button size="sm" variant="outline" onClick={() => { void handlePickCwd() }}>
-                  {t('workbenchBotCwdPick')}
-                </Button>
-              ) : null}
-              {cwd !== undefined ? (
-                <Button size="sm" variant="ghost" onClick={() => { setCwd(undefined) }}>
-                  {t('workbenchBotCwdClear')}
-                </Button>
-              ) : null}
             </div>
+            <p style={styles.hint}>{t('workbenchBotCwdFixedHint')}</p>
           </div>
           <div style={styles.field}>
             <div style={styles.labelRow}>
@@ -797,7 +833,7 @@ export function BotSettingsModal({
             <p style={styles.hint}>{t('workbenchBotMemoryHint')}</p>
           </div>
           <div style={styles.dangerZone}>
-            <span style={styles.hint}>{t('workbenchBotDelete')}</span>
+            <span style={styles.hint}>{t('workbenchBotDeleteHint')}</span>
             <Button size="sm" variant="outline" disabled={saving} data-bot-delete-trigger="" onClick={() => { setConfirmDelete(true) }}>
               {t('workbenchBotDelete')}
             </Button>
@@ -832,7 +868,7 @@ export interface GroupSettingsModalProps {
   readonly memberChats: readonly (PanelChat & { readonly displayName: string })[]
   readonly candidates: readonly EligibleGroupCandidate[]
   readonly pickDirectory?: () => Promise<string | null>
-  readonly onUpdate: (groupId: string, patch: { readonly name: string; readonly defaultCwd: string | null }) => Promise<void>
+  readonly onUpdate: (groupId: string, patch: { readonly name: string; readonly defaultCwd: string | null; readonly hostChatId?: string }) => Promise<void>
   readonly onAddMember: (groupId: string, chatId: string) => Promise<void>
   readonly onRemoveMember: (groupId: string, chatId: string) => Promise<void>
   readonly onCreateBotInGroup?: (group: PanelGroupRecord) => void
@@ -841,7 +877,7 @@ export interface GroupSettingsModalProps {
   readonly t: PanelTranslate
 }
 
-/** Official Modal for editing a Group's settings, managing members, and dissolving the Group. */
+/** Official Modal for editing a Group's settings, Main Bot, managing members, and dissolving the Group. */
 export function GroupSettingsModal({
   open,
   group,
@@ -858,14 +894,17 @@ export function GroupSettingsModal({
 }: GroupSettingsModalProps): ReactNode {
   const [name, setName] = useState('')
   const [cwd, setCwd] = useState<string | undefined>(undefined)
+  const [hostChatId, setHostChatId] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
+  const composingRef = useRef(false)
 
   useEffect(() => {
     if (!open || group === undefined) return
     setName(group.name)
     setCwd(group.defaultCwd)
+    setHostChatId(group.hostChatId)
     setError(undefined)
     setConfirmDelete(false)
     setBusy(false)
@@ -887,14 +926,19 @@ export function GroupSettingsModal({
     setBusy(true)
     setError(undefined)
     try {
-      await onUpdate(group.id, { name: trimmed, defaultCwd: cwd ?? null })
+      const validHost = hostChatId !== undefined && memberChats.some(m => m.chatId === hostChatId) ? hostChatId : undefined
+      await onUpdate(group.id, {
+        name: trimmed,
+        defaultCwd: cwd ?? null,
+        ...(validHost === undefined ? {} : { hostChatId: validHost }),
+      })
       onClose()
     } catch {
       setError(t('workbenchActionFailed'))
     } finally {
       setBusy(false)
     }
-  }, [cwd, group, name, onClose, onUpdate, t])
+  }, [cwd, group, hostChatId, memberChats, name, onClose, onUpdate, t])
 
   const handleDelete = useCallback(async () => {
     if (group === undefined) return
@@ -944,7 +988,15 @@ export function GroupSettingsModal({
               data-modal-autofocus=""
               value={name}
               maxLength={64}
+              onCompositionStart={() => { composingRef.current = true }}
+              onCompositionEnd={() => { composingRef.current = false }}
               onChange={e => { setName(e.target.value); if (error !== undefined) setError(undefined) }}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !composingRef.current && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                  e.preventDefault()
+                  void save()
+                }
+              }}
             />
           </div>
           <div style={styles.field}>
@@ -983,43 +1035,63 @@ export function GroupSettingsModal({
               <p style={styles.hint}>{t('workbenchNoMembers')}</p>
             ) : (
               <div style={styles.memberList}>
-                {memberChats.map(member => (
-                  <PanelCard key={member.chatId} style={styles.memberRow}>
-                    <span style={styles.memberInfo}>
-                      <span style={styles.memberName}>{member.displayName}</span>
-                      <span style={styles.memberCwd} title={member.cwd}>
-                        {shortenDisplayPath(member.cwd)}
-                        {member.backendDisplay !== undefined ? (
-                          <>
-                            <MetaDot style={META_DOT_COMPACT_STYLE} />
-                            {member.backendDisplay}
-                          </>
-                        ) : null}
+                {memberChats.map(member => {
+                  const isHost = hostChatId === member.chatId
+                  return (
+                    <PanelCard key={member.chatId} style={styles.memberRow}>
+                      <span style={styles.memberInfo}>
+                        <span style={styles.memberName}>{member.displayName}</span>
+                        <span style={styles.memberCwd} title={member.cwd}>
+                          {shortenDisplayPath(member.cwd)}
+                          {member.backendDisplay !== undefined ? (
+                            <>
+                              <MetaDot style={META_DOT_COMPACT_STYLE} />
+                              {member.backendDisplay}
+                            </>
+                          ) : null}
+                        </span>
                       </span>
-                    </span>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy}
-                      aria-label={t('workbenchGroupRemoveMemberAria', { name: member.displayName })}
-                      onClick={() => {
-                        setBusy(true)
-                        setError(undefined)
-                        onRemoveMember(group.id, member.chatId)
-                          .catch(() => { setError(t('workbenchActionFailed')) })
-                          .finally(() => { setBusy(false) })
-                      }}
-                    >
-                      {t('delete')}
-                    </Button>
-                  </PanelCard>
-                ))}
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flex: 'none' }}>
+                        {isHost ? (
+                          <Tag tone="info">{t('workbenchGroupHostBadge')}</Tag>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={busy}
+                            data-group-set-host={member.chatId}
+                            onClick={() => { setHostChatId(member.chatId) }}
+                          >
+                            {t('workbenchGroupSetHost')}
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy}
+                          data-group-remove-member={member.chatId}
+                          aria-label={t('workbenchGroupRemoveMemberAria', { name: member.displayName })}
+                          onClick={() => {
+                            setBusy(true)
+                            setError(undefined)
+                            onRemoveMember(group.id, member.chatId)
+                              .catch(() => { setError(t('workbenchActionFailed')) })
+                              .finally(() => { setBusy(false) })
+                          }}
+                        >
+                          {t('workbenchGroupRemoveMember')}
+                        </Button>
+                      </span>
+                    </PanelCard>
+                  )
+                })}
               </div>
             )}
           </div>
           {candidates.length > 0 ? (
             <div style={styles.field}>
               <span style={styles.label}>{t('workbenchGroupAddMember')}</span>
+              <p style={styles.hint} data-group-privacy-notice="">{t('workbenchGroupPrivacyNotice')}</p>
               <div style={styles.memberList}>
                 {candidates.map(candidate => (
                   <PanelCard key={candidate.chatId} style={styles.memberRow}>
@@ -1047,7 +1119,7 @@ export function GroupSettingsModal({
             </div>
           ) : null}
           <div style={styles.dangerZone}>
-            <span style={styles.hint}>{t('workbenchGroupDelete')}</span>
+            <span style={styles.hint}>{t('workbenchGroupDeleteHint')}</span>
             <Button size="sm" variant="outline" disabled={busy} data-group-delete-trigger="" onClick={() => { setConfirmDelete(true) }}>
               {t('workbenchGroupDelete')}
             </Button>
@@ -1073,5 +1145,106 @@ export function GroupSettingsModal({
         )}
       />
     </>
+  )
+}
+
+export interface MemoryPreviewPayload {
+  readonly botId: string
+  readonly text: string
+  readonly meta: PanelMemoryExcerptMeta
+}
+
+export interface MemoryPreviewModalProps {
+  readonly payload: MemoryPreviewPayload | undefined
+  readonly onConfirm: (botId: string, text: string, meta: PanelMemoryExcerptMeta) => Promise<void>
+  readonly onClose: () => void
+  readonly t: PanelTranslate
+}
+
+/**
+ * Confirmation & verbatim preview modal before appending any Bot reply excerpt into `MEMORY.md` (D100 B2).
+ * Renders raw text inside a monospace `<textarea>` so angle-bracket tags (e.g. `<system>`) are always
+ * visible and editable — never swallowed by Markdown/HTML rendering.
+ */
+export function MemoryPreviewModal({
+  payload,
+  onConfirm,
+  onClose,
+  t,
+}: MemoryPreviewModalProps): ReactNode {
+  const [draft, setDraft] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | undefined>(undefined)
+
+  useEffect(() => {
+    if (payload === undefined) return
+    setDraft(payload.text)
+    setError(undefined)
+    setSaving(false)
+  }, [payload])
+
+  const sourceLine = useMemo(() => {
+    if (payload === undefined) return ''
+    const parts: string[] = []
+    if (payload.meta.authorName) parts.push(payload.meta.authorName)
+    if (payload.meta.turnSeq !== undefined && payload.meta.turnSeq > 0) parts.push(`#${payload.meta.turnSeq}`)
+    if (payload.meta.chatId) parts.push(payload.meta.chatId)
+    return parts.join(' / ')
+  }, [payload])
+
+  const submit = useCallback(async () => {
+    if (payload === undefined || draft.trim() === '') return
+    setSaving(true)
+    setError(undefined)
+    try {
+      await onConfirm(payload.botId, draft, payload.meta)
+      onClose()
+    } catch {
+      setError(t('workbenchActionFailed'))
+    } finally {
+      setSaving(false)
+    }
+  }, [draft, onClose, onConfirm, payload, t])
+
+  return (
+    <Modal
+      open={payload !== undefined}
+      onClose={onClose}
+      title={t('workbenchMemoryPreviewTitle')}
+      closeLabel={t('dismiss')}
+      footer={(
+        <>
+          <Button variant="outline" disabled={saving} onClick={onClose}>{t('cancel')}</Button>
+          <Button
+            variant="primary"
+            disabled={saving || draft.trim() === ''}
+            data-memory-preview-confirm=""
+            onClick={() => { void submit() }}
+          >
+            {saving ? t('workbenchGroupSaving') : t('workbenchMemoryPreviewSave')}
+          </Button>
+        </>
+      )}
+    >
+      <div style={styles.form} data-memory-preview-modal="">
+        {error !== undefined ? <p role="alert" style={styles.error}>{error}</p> : null}
+        <p style={styles.hint}>{t('workbenchMemoryPreviewHint')}</p>
+        {sourceLine !== '' ? (
+          <Tag tone="neutral">
+            <span data-memory-preview-source="">
+              {t('workbenchMemoryPreviewSource', { source: sourceLine })}
+            </span>
+          </Tag>
+        ) : null}
+        <textarea
+          style={styles.memoryTextarea}
+          data-modal-autofocus=""
+          data-memory-preview-text=""
+          aria-label={t('workbenchBotMemoryLabel')}
+          value={draft}
+          onChange={e => { setDraft(e.target.value) }}
+        />
+      </div>
+    </Modal>
   )
 }

@@ -42,6 +42,7 @@ function groupEqual(a: PanelGroupRecord, b: PanelGroupRecord): boolean {
     a.id !== b.id
     || a.name !== b.name
     || a.defaultCwd !== b.defaultCwd
+    || a.hostChatId !== b.hostChatId
     || a.createdAt !== b.createdAt
     || a.updatedAt !== b.updatedAt
     || a.members.length !== b.members.length
@@ -68,6 +69,7 @@ export function roomEntryEqual(a: PanelGroupRoomEntry, b: PanelGroupRoomEntry): 
   if (a.kind !== b.kind || a.seq !== b.seq || a.at !== b.at) return false
   if (a.kind === 'post' && b.kind === 'post') {
     return a.text === b.text
+      && a.routedToHost === b.routedToHost
       && stringListEqual(a.mentions, b.mentions)
       && stringListEqual(a.mentionNames, b.mentionNames)
   }

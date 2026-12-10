@@ -390,8 +390,12 @@ export function apply(ctx: Context): void {
           const res = await callPanel(scope.connection.rpc, 'workbenchReadBotMemory', { botId }) as { readonly content?: string }
           return res?.content ?? ''
         },
-        appendBotMemory: async (botId, note) => {
-          return await callPanel(scope.connection.rpc, 'workbenchAppendBotMemory', { botId, note }) as { readonly content: string; readonly truncated: boolean }
+        appendBotMemory: async (botId, note, meta) => {
+          return await callPanel(scope.connection.rpc, 'workbenchAppendBotMemory', {
+            botId,
+            note,
+            ...(meta === undefined ? {} : { meta }),
+          }) as { readonly content: string; readonly truncated: boolean; readonly droppedExcerpts?: number }
         },
         startBotChat: async (botId, options) => {
           const res = await callPanel(scope.connection.rpc, 'workbenchStartBotChat', { botId, ...(options === undefined ? {} : { options }) }) as StartChatResult
@@ -440,11 +444,16 @@ export function apply(ctx: Context): void {
         postGroupMessage: async (groupId, text) => {
           const res = await callPanel(scope.connection.rpc, 'workbenchPostGroupMessage', { groupId, text }) as {
             readonly wokenChatIds: readonly string[]
-            readonly skipped: readonly { readonly chatId: string; readonly reason: string }[]
+            readonly steeredChatIds?: readonly string[]
+            readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
           }
           void source.refresh()
           void groupRooms.get(groupId)?.refresh()
-          return res
+          return {
+            wokenChatIds: res.wokenChatIds,
+            steeredChatIds: res.steeredChatIds ?? [],
+            skipped: res.skipped,
+          }
         },
       },
     }), 'dsh-acp-resume.main-monitor')

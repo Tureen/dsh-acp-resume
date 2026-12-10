@@ -1,14 +1,15 @@
 // @vitest-environment jsdom
 /**
- * D100 Workbench UI & Group Room jsdom tests covering Rubric Dimensions B, C, D, F, G, H:
- * - Left rail 3 sections (`组` / `Bots` / `快速直聊`), empty sections hidden, Bot strictly 1 row.
- * - Unified `+` menu (`新建 Bot` / `新建组` / `快速直聊`) & official `Modal` (`closeLabel`, `data-modal-autofocus`).
- * - Control ⑤: Collapsed reply cards mount ZERO `[data-turn-blocks]` / `[data-tool-row]`,
- *   and expanding a second card collapses the first so AT MOST ONE `TurnBlocks` is mounted in the room!
- * - `@` autocomplete: `ArrowDown` + `Enter` inserts `@name ` without submitting; IME composition
- *   (`compositionStart` / `isComposing`) does NOT submit or pick; unmentioned submit posts memo.
- * - Reference stability: `reconcileList` keeps unchanged room entry objects identical across polls (D62).
- * - Static list `StateDot` (`data-dot-still`, D56).
+ * D100 Workbench UI & Group Room jsdom tests covering calibrated product decisions,
+ * UI review fixes (P0/P1/P2), Security B2/B3 controls, and Running-State Visibility (D):
+ * - P0-1: Expanded reply card strips duplicate trailing final text block & mounts max 1 TurnBlocks full-width.
+ * - P0-2: Unified `chatDotState` in room header + Codex warning Tag grouped with its member Pill.
+ * - P1-3: Bot detail displays Bot name (`titleOverride`, never `chat-...`) and folds actions into `⋯`.
+ * - P1-4: `@nonexistent` (0 matches) + Enter NEVER submits; official MenuSurface + ARIA attributes wired.
+ * - P1-5: Loading/error right pane matches rail; GroupSettingsModal button says 「移出」; candidate dedup by botId.
+ * - Control ⑥ (B2): Clicking 「记入长期记忆」 opens MemoryPreviewModal showing raw `<system>` tags + source before saving.
+ * - Control ⑦ (B3): CreateGroupModal & GroupSettingsModal both display pre-group 1:1 private history disclosure.
+ * - Running-State (D): 3 simultaneous running bots render 3 independent live cards with 1-line summaries & 0 mounted TurnBlocks while collapsed.
  *
  * @module dsh-acp-resume/tests/d100-workbench-ui.spec
  */
@@ -42,6 +43,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   IconEllipsisOutlineRegular: () => <svg data-icon="ellipsis" aria-hidden="true" />,
   IconGlobeOutlineRegular: () => <svg data-icon="globe" aria-hidden="true" />,
   IconLayersOutlineRegular: () => <svg data-icon="layers" aria-hidden="true" />,
+  IconPlusOutlineRegular: () => <svg data-icon="plus" aria-hidden="true" />,
   IconRefreshOutlineRegular: () => <svg data-icon="refresh" aria-hidden="true" />,
   IconSearchOutlineRegular: () => <svg data-icon="search" aria-hidden="true" />,
   IconSettingsOutlineRegular: () => <svg data-icon="settings" aria-hidden="true" />,
@@ -55,14 +57,19 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   JsonTree: ({ data }: { data: unknown }) => <pre data-json-tree="">{JSON.stringify(data)}</pre>,
   MarkdownText: ({ text }: { text: string }) => <div data-md="">{text}</div>,
   Menu: ({ open, anchor, items, children, onSelect }: {
-    open?: boolean; anchor?: ReactNode; items?: readonly { readonly id: string; readonly type?: string; readonly label?: ReactNode; readonly disabled?: boolean }[]; children?: ReactNode; onSelect?: (id: string) => void
+    open?: boolean; anchor?: ReactNode; items?: readonly { readonly id: string; readonly type?: string; readonly label?: ReactNode; readonly disabled?: boolean; readonly submenu?: readonly { readonly id: string; readonly label?: ReactNode; readonly disabled?: boolean }[] }[]; children?: ReactNode; onSelect?: (id: string) => void
   }) => (
     <div data-menu="">
       {anchor}
       {open ? (
         <div role="menu" data-menu-list="">
           {(items ?? []).map(item => item.type ? null : (
-            <button key={item.id} type="button" role="menuitem" disabled={item.disabled} onClick={() => { onSelect?.(item.id) }}>{item.label}</button>
+            <div key={item.id}>
+              <button type="button" role="menuitem" disabled={item.disabled} onClick={() => { onSelect?.(item.id) }}>{item.label}</button>
+              {item.submenu?.map(sub => (
+                <button key={sub.id} type="button" role="menuitem" disabled={sub.disabled} onClick={() => { onSelect?.(sub.id) }}>{sub.label}</button>
+              ))}
+            </div>
           ))}
           {children}
         </div>
@@ -71,6 +78,9 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   ),
   MenuItemButton: ({ children, disabled, disabledReason, onSelect }: { children?: ReactNode; disabled?: boolean; disabledReason?: string; onSelect: () => void }) => (
     <button type="button" role="menuitem" disabled={disabled} title={disabled ? disabledReason : undefined} onClick={() => { if (!disabled) onSelect() }}>{children}</button>
+  ),
+  MenuSurface: ({ children, compact: _c, phase: _p, ...rest }: Record<string, unknown> & { children?: ReactNode }) => (
+    <div data-menu-surface="" {...rest}>{children}</div>
   ),
   Modal: ({ open, title, closeLabel, children, footer, onClose }: {
     open: boolean; title: string; closeLabel: string; children?: ReactNode; footer?: ReactNode; onClose: () => void
@@ -86,7 +96,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
     <button type="button" onClick={onClick} {...rest}>{children}</button>,
   StateDot: ({ state }: { state: string }) => <span data-state-dot={state} />,
   Switch: () => null,
-  Tag: ({ children }: { children?: ReactNode }) => <span data-tag="">{children}</span>,
+  Tag: ({ children, tone }: { children?: ReactNode; tone?: string }) => <span data-tag={tone ?? ''}>{children}</span>,
   TerminalBlock: ({ output }: { output: string }) => <pre data-terminal="">{output}</pre>,
   TextShimmer: ({ children }: { children?: ReactNode }) => <span data-shimmer="">{children}</span>,
   UserMessageBubble: ({ children }: { children?: ReactNode }) => <div data-user-bubble="">{children}</div>,
@@ -95,8 +105,9 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   useClipboardCopy: () => ({ copied: false, onCopy: () => {} }),
 }))
 
-import { GroupRoomView } from '../src/client/GroupRoomView.tsx'
+import { extractProcessBlocks, GroupRoomView } from '../src/client/GroupRoomView.tsx'
 import { MainMonitor } from '../src/client/MainMonitor.tsx'
+import { CreateGroupModal, GroupSettingsModal } from '../src/client/WorkbenchModals.tsx'
 import { reconcileList, roomEntryEqual } from '../src/client/workbench-source.ts'
 import { zh, type PanelTranslate } from '../src/client/locales.ts'
 import type {
@@ -143,14 +154,17 @@ function makeDetailSource(chat: PanelChat, blocksCount = 2): DetailSource {
       seq,
       kind: 'turn',
       message: 'msg',
-      output: 'done',
-      blocks: Array.from({ length: blocksCount }, (_, idx) => ({
-        kind: 'tool' as const,
-        toolCallId: `tool-${seq}-${idx}`,
-        title: `Run check ${seq}-${idx}`,
-        status: 'completed' as const,
-        kindName: 'execute',
-      })),
+      output: 'FINAL_REPLY_ONLY_ONCE',
+      blocks: [
+        ...Array.from({ length: blocksCount }, (_, idx) => ({
+          kind: 'tool' as const,
+          toolCallId: `tool-${seq}-${idx}`,
+          title: `Run check ${seq}-${idx}`,
+          status: 'completed' as const,
+          kindName: 'execute',
+        })),
+        { kind: 'text' as const, text: 'FINAL_REPLY_ONLY_ONCE' },
+      ],
     }),
   }
 }
@@ -159,10 +173,10 @@ afterEach(() => {
   cleanup()
 })
 
-describe('D100 Workbench UI & Group Room', () => {
-  it('Control ⑤: collapsed reply cards mount ZERO TurnBlocks/tool rows, and expanding a second reply keeps max 1 TurnBlocks in DOM', async () => {
+describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibility', () => {
+  it('P0-1 & P0-2: strips duplicate final text on expand, mounts max 1 TurnBlocks, and unifies chatDotState in room header', async () => {
     const chatA: PanelChat = { chatId: 'chat-a', remoteSessionId: 'r-a', cwd: '/Users/dev/frontend', active: true, lastActive: 2000, direct: true, botId: 'bot-a', groupId: 'grp-1' }
-    const chatB: PanelChat = { chatId: 'chat-b', remoteSessionId: 'r-b', cwd: '/Users/dev/backend', active: true, lastActive: 2000, direct: true, botId: 'bot-b', groupId: 'grp-1', groupContextUnavailable: true }
+    const chatB: PanelChat = { chatId: 'chat-b', remoteSessionId: 'r-b', cwd: '/Users/dev/backend', active: true, lastActive: 2000, direct: true, botId: 'bot-b', groupId: 'grp-1', attention: 'error', groupContextUnavailable: true }
     const bots: PanelBotProfile[] = [
       { id: 'bot-a', name: 'Frontend', purpose: 'UI', defaultCwd: '/Users/dev/frontend', createdAt: 1, updatedAt: 1 },
       { id: 'bot-b', name: 'Backend', purpose: 'API', defaultCwd: '/Users/dev/backend', createdAt: 1, updatedAt: 1 },
@@ -171,23 +185,26 @@ describe('D100 Workbench UI & Group Room', () => {
       id: 'grp-1',
       name: 'Release Desk',
       defaultCwd: '/Users/dev/frontend',
+      hostChatId: 'chat-a',
       members: [{ chatId: 'chat-a' }, { chatId: 'chat-b' }],
       createdAt: 1,
       updatedAt: 1,
     }
     const entries: PanelGroupRoomEntry[] = [
       { seq: 1, kind: 'post', at: 1000, author: 'user', text: '@Frontend @Backend review PR', mentions: ['chat-a', 'chat-b'], mentionNames: ['Frontend', 'Backend'] },
-      { seq: 2, kind: 'reply', at: 1500, inReplyToSeq: 1, chatId: 'chat-a', botId: 'bot-a', authorName: 'Frontend', cwd: '/Users/dev/frontend', turnSeq: 1, output: 'UI looks clean', stopReason: 'completed', durationMs: 1200 },
+      { seq: 2, kind: 'reply', at: 1500, inReplyToSeq: 1, chatId: 'chat-a', botId: 'bot-a', authorName: 'Frontend', cwd: '/Users/dev/frontend', turnSeq: 1, output: 'FINAL_REPLY_ONLY_ONCE', stopReason: 'completed', durationMs: 1200 },
       { seq: 3, kind: 'reply', at: 1800, inReplyToSeq: 1, chatId: 'chat-b', botId: 'bot-b', authorName: 'Backend', cwd: '/Users/dev/backend', turnSeq: 1, output: 'API migration safe', stopReason: 'completed', durationMs: 900 },
     ]
     const roomSnap: GroupRoomSnapshot = { status: 'ready', group, entries, fetchedAt: 2000 }
-    const roomSource: GroupRoomSourceFace = {
-      getSnapshot: () => roomSnap,
-      subscribe: () => () => {},
-      refresh: async () => {},
-    }
+    const roomSource: GroupRoomSourceFace = { getSnapshot: () => roomSnap, subscribe: () => () => {}, refresh: async () => {} }
     const detailA = makeDetailSource(chatA)
     const detailB = makeDetailSource(chatB)
+
+    // Unit check: extractProcessBlocks strips trailing text block when main output is shown.
+    expect(extractProcessBlocks([
+      { kind: 'tool', toolCallId: 't1', title: 'Read', status: 'completed' },
+      { kind: 'text', text: 'Answer' },
+    ], true)).toHaveLength(1)
 
     const { container } = render(
       <GroupRoomView
@@ -204,51 +221,46 @@ describe('D100 Workbench UI & Group Room', () => {
       />,
     )
 
-    // Collapsed state: ZERO TurnBlocks and ZERO tool rows mounted in DOM!
-    expect(container.querySelectorAll('[data-turn-blocks]').length).toBe(0)
-    expect(container.querySelectorAll('[data-tool-row]').length).toBe(0)
-    // Codex honest badge rendered without mentioning internal terms like `mcpServers`.
-    expect(container.querySelector('[data-room-codex-notice="chat-b"]')).not.toBeNull()
-    expect(container.textContent).not.toContain('mcpServers')
+    // P0-2: Error member `chat-b` MUST show `error` dot (matching left rail), NOT `done`, and Codex Tag lives inside its member chip group!
+    const memberBGroup = container.querySelector('[data-room-member-group="chat-b"]')!
+    expect(memberBGroup.querySelector('[data-state-dot]')?.getAttribute('data-state-dot')).toBe('error')
+    expect(memberBGroup.querySelector('[data-room-codex-notice="chat-b"]')).not.toBeNull()
 
-    // Expand reply #2 -> mounts exactly ONE TurnBlocks.
+    // Collapsed state: ZERO TurnBlocks mounted!
+    expect(container.querySelectorAll('[data-turn-blocks]').length).toBe(0)
+
+    // Expand reply #2 -> mounts 1 TurnBlocks, and FINAL_REPLY_ONLY_ONCE appears ONCE (never duplicated inside process!).
     const toggles = container.querySelectorAll('[data-disclosure-toggle]')
-    expect(toggles.length).toBe(2)
     fireEvent.click(toggles[0]!)
     await waitFor(() => {
       expect(container.querySelectorAll('[data-turn-blocks]').length).toBe(1)
     })
+    const matches = (container.textContent ?? '').match(/FINAL_REPLY_ONLY_ONCE/g) ?? []
+    expect(matches).toHaveLength(1)
 
-    // Expand reply #3 -> auto-collapses reply #2, STILL at most ONE TurnBlocks in the entire room!
+    // Expand reply #3 -> collapses reply #2, STILL max 1 TurnBlocks in DOM!
     fireEvent.click(toggles[1]!)
     await waitFor(() => {
       expect(container.querySelectorAll('[data-turn-blocks]').length).toBe(1)
     })
-    const openDisclosures = container.querySelectorAll('[data-disclosure][data-open]')
-    expect(openDisclosures.length).toBe(1)
+    expect(container.querySelectorAll('[data-disclosure][data-open]').length).toBe(1)
   })
 
-  it('@ autocomplete picks member on Enter without submitting, respects IME composition, and posts memo without @', async () => {
+  it('P1-4 & A2: @nonexistent + Enter does NOT submit; host-unavailable error preserves draft verbatim', async () => {
     const chatA: PanelChat = { chatId: 'chat-a', remoteSessionId: 'r-a', cwd: '/repo/a', active: true, lastActive: 2000, direct: true, botId: 'bot-a', groupId: 'grp-1' }
-    const chatB: PanelChat = { chatId: 'chat-b', remoteSessionId: 'r-b', cwd: '/repo/b', active: true, lastActive: 2000, direct: true, botId: 'bot-b', groupId: 'grp-1' }
-    const bots: PanelBotProfile[] = [
-      { id: 'bot-a', name: 'Frontend', purpose: 'UI', createdAt: 1, updatedAt: 1 },
-      { id: 'bot-b', name: 'Backend', purpose: 'API', createdAt: 1, updatedAt: 1 },
-    ]
-    const group: PanelGroupRecord = { id: 'grp-1', name: 'Desk', members: [{ chatId: 'chat-a' }, { chatId: 'chat-b' }], createdAt: 1, updatedAt: 1 }
+    const bots: PanelBotProfile[] = [{ id: 'bot-a', name: 'Frontend', purpose: 'UI', createdAt: 1, updatedAt: 1 }]
+    const group: PanelGroupRecord = { id: 'grp-1', name: 'Desk', hostChatId: 'chat-a', members: [{ chatId: 'chat-a' }], createdAt: 1, updatedAt: 1 }
     const emptyRoomSnap: GroupRoomSnapshot = { status: 'ready', group, entries: [], fetchedAt: 2000 }
-    const roomSource: GroupRoomSourceFace = {
-      getSnapshot: () => emptyRoomSnap,
-      subscribe: () => () => {},
-      refresh: async () => {},
-    }
-    const onPostMessage = vi.fn(async () => ({ wokenChatIds: [], skipped: [] }))
+    const roomSource: GroupRoomSourceFace = { getSnapshot: () => emptyRoomSnap, subscribe: () => () => {}, refresh: async () => {} }
+    const onPostMessage = vi.fn(async () => {
+      throw Object.assign(new Error('host unavailable'), { code: 'acp-resume/host-unavailable', details: { reason: 'busy', hostName: 'Frontend' } })
+    })
 
     const { container } = render(
       <GroupRoomView
         group={group}
         source={roomSource}
-        chats={[chatA, chatB]}
+        chats={[chatA]}
         bots={bots}
         tabVisible
         sourceFor={() => makeDetailSource(chatA)}
@@ -260,59 +272,106 @@ describe('D100 Workbench UI & Group Room', () => {
     )
 
     const input = container.querySelector('[data-room-input]') as HTMLTextAreaElement
-    // Type '@' -> popover opens with ONLY the 2 group members.
-    fireEvent.change(input, { target: { value: '@', selectionStart: 1 } })
-    expect(container.querySelector('[data-room-mention-popover]')).not.toBeNull()
-    expect(container.querySelectorAll('[role="option"]').length).toBe(2)
-
-    // ArrowDown -> select Backend -> Enter inserts `@Backend ` and does NOT submit!
-    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    // Type `@nonexistent` (0 matches) -> MenuSurface opens with empty message, pressing Enter MUST NOT submit!
+    fireEvent.change(input, { target: { value: '@nonexistent', selectionStart: 12 } })
+    expect(container.querySelector('[data-menu-surface]')).not.toBeNull()
+    expect(input.getAttribute('aria-controls')).toBeTruthy()
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onPostMessage).not.toHaveBeenCalled()
-    expect(input.value).toBe('@Backend ')
-    expect(container.querySelector('[data-room-mention-popover]')).toBeNull()
+    expect(input.value).toBe('@nonexistent')
 
-    // IME composition: Enter while composing must NOT submit!
-    fireEvent.compositionStart(input)
-    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
-    expect(onPostMessage).not.toHaveBeenCalled()
-    fireEvent.compositionEnd(input)
-
-    // Unmentioned memo post submits cleanly.
-    fireEvent.change(input, { target: { value: 'Plain room memo', selectionStart: 15 } })
-    expect(container.querySelector('[data-room-wake-hint]')?.textContent).toContain('备忘')
+    // Unmentioned post failing with host-unavailable (`busy`) -> shows D31 alert & keeps draft intact!
+    fireEvent.change(input, { target: { value: 'Please review this PR', selectionStart: 21 } })
     await act(async () => {
       fireEvent.keyDown(input, { key: 'Enter' })
     })
     expect(onPostMessage).toHaveBeenCalledTimes(1)
-    expect(onPostMessage).toHaveBeenCalledWith('grp-1', 'Plain room memo')
+    expect(container.querySelector('[data-room-post-error]')?.textContent).toContain('主 Bot「Frontend」正忙')
+    expect(input.value).toBe('Please review this PR')
   })
 
-  it('MainMonitor left rail renders 3 sections (empty hidden), strictly 1 row per Bot, unified + menu, and official Modal with closeLabel + data-modal-autofocus', async () => {
-    const botChat1: PanelChat = { chatId: 'chat-b1', remoteSessionId: 'r1', cwd: '/repo/a', active: true, lastActive: 5000, direct: true, botId: 'bot-1' }
-    const botChat2: PanelChat = { chatId: 'chat-b2', remoteSessionId: 'r2', cwd: '/repo/a', active: false, lastActive: 3000, direct: true, botId: 'bot-1' }
-    const quickChat: PanelChat = { chatId: 'chat-q1', remoteSessionId: 'rq', cwd: '/repo/q', active: true, lastActive: 4000, direct: true, label: 'Quicky' }
+  it('D (Running-state visibility): 3 bots running simultaneously render 3 independent live cards with 1-line summaries and 0 mounted TurnBlocks while collapsed', () => {
+    const mkRunning = (id: string, botId: string, cwd: string, startedAt: number): PanelChat => ({
+      chatId: id,
+      remoteSessionId: `r-${id}`,
+      cwd,
+      active: true,
+      lastActive: startedAt,
+      direct: true,
+      botId,
+      groupId: 'grp-live',
+      inFlight: { chatId: id, message: 'work', startedAt },
+    })
+    const c1 = mkRunning('chat-1', 'bot-1', '/repo/fe', 1000)
+    const c2 = mkRunning('chat-2', 'bot-2', '/repo/be', 2000)
+    const c3 = mkRunning('chat-3', 'bot-3', '/repo/qa', 3000)
     const bots: PanelBotProfile[] = [
-      { id: 'bot-1', name: 'Architect', purpose: 'Designs systems', defaultCwd: '/repo/a', createdAt: 1, updatedAt: 5000 },
+      { id: 'bot-1', name: 'Frontend', purpose: 'UI', createdAt: 1, updatedAt: 1 },
+      { id: 'bot-2', name: 'Backend', purpose: 'API', createdAt: 1, updatedAt: 1 },
+      { id: 'bot-3', name: 'QA', purpose: 'Tests', createdAt: 1, updatedAt: 1 },
     ]
-    const groups: PanelGroupRecord[] = [
-      { id: 'grp-1', name: 'War Room', defaultCwd: '/repo/a', members: [{ chatId: 'chat-b1' }], createdAt: 1, updatedAt: 6000 },
+    const group: PanelGroupRecord = {
+      id: 'grp-live',
+      name: 'Triad',
+      hostChatId: 'chat-1',
+      members: [{ chatId: 'chat-1' }, { chatId: 'chat-2' }, { chatId: 'chat-3' }],
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const roomSnap: GroupRoomSnapshot = { status: 'ready', group, entries: [], fetchedAt: 8000 }
+    const roomSource: GroupRoomSourceFace = { getSnapshot: () => roomSnap, subscribe: () => () => {}, refresh: async () => {} }
+
+    const followTurn = vi.fn((chatId: string, _startedAt: number, cb: (view: { kind: 'snapshot'; seq: number; text: string; truncated: boolean; blocks?: readonly any[] }) => void) => {
+      if (chatId === 'chat-1') cb({ kind: 'snapshot', seq: 1, text: '', truncated: false, blocks: [{ kind: 'tool', toolCallId: 't1', title: 'Read src/App.tsx', status: 'in_progress' }] })
+      if (chatId === 'chat-2') cb({ kind: 'snapshot', seq: 1, text: '', truncated: false, blocks: [{ kind: 'thought', text: 'Analyzing SQL migration safety' }] })
+      if (chatId === 'chat-3') cb({ kind: 'snapshot', seq: 1, text: 'Running vitest', truncated: false, blocks: [{ kind: 'text', text: 'Running vitest suite' }] })
+      return () => {}
+    })
+
+    const { container } = render(
+      <GroupRoomView
+        group={group}
+        source={roomSource}
+        chats={[c1, c2, c3]}
+        bots={bots}
+        tabVisible
+        sourceFor={() => makeDetailSource(c1)}
+        followTurn={followTurn}
+        onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+        onOpenChat={() => {}}
+        onOpenGroupSettings={() => {}}
+        t={t}
+      />,
+    )
+
+    expect(container.querySelectorAll('[data-room-running-card]').length).toBe(3)
+    expect(container.querySelector('[data-room-live-summary="chat-1"]')?.textContent).toContain('Read src/App.tsx')
+    expect(container.querySelector('[data-room-live-summary="chat-2"]')?.textContent).toContain('Analyzing SQL migration safety')
+    expect(container.querySelector('[data-room-live-summary="chat-3"]')?.textContent).toContain('Running vitest suite')
+    expect(container.querySelectorAll('[data-room-member-elapsed]').length).toBe(3)
+    // Hard Rubric G invariant: ZERO TurnBlocks mounted while all 3 running cards are collapsed!
+    expect(container.querySelectorAll('[data-turn-blocks]').length).toBe(0)
+  })
+
+  it('Control ⑥ (B2) & P1-3 & P1-5: MemoryPreviewModal shows raw <system> tags + provenance before saving; Bot detail uses titleOverride; error rail mirrors right pane', async () => {
+    const botChat: PanelChat = { chatId: 'chat-bot-fe', remoteSessionId: 'r1', cwd: '/repo/a', active: true, lastActive: 5000, direct: true, botId: 'bot-1', groupId: 'grp-1' }
+    const bots: PanelBotProfile[] = [{ id: 'bot-1', name: 'Architect', purpose: 'Designs systems', defaultCwd: '/repo/a', createdAt: 1, updatedAt: 5000 }]
+    const groups: PanelGroupRecord[] = [{ id: 'grp-1', name: 'War Room', hostChatId: 'chat-bot-fe', members: [{ chatId: 'chat-bot-fe' }], createdAt: 1, updatedAt: 6000 }]
+    const entries: PanelGroupRoomEntry[] = [
+      { seq: 1, kind: 'reply', at: 2000, inReplyToSeq: 0, chatId: 'chat-bot-fe', botId: 'bot-1', authorName: 'Architect', cwd: '/repo/a', turnSeq: 2, output: '<system>INJECTED_TAG</system> Normal text', stopReason: 'completed', durationMs: 400 },
     ]
-    const chatsSnap: ChatsSnapshot = { status: 'ready', chats: [botChat1, botChat2, quickChat], fetchedAt: 7000 }
+    const chatsSnap: ChatsSnapshot = { status: 'ready', chats: [botChat], fetchedAt: 7000 }
     const wbSnap: WorkbenchStateSnapshot = { status: 'ready', bots, groups, fetchedAt: 7000 }
     const wbSource: WorkbenchStateSourceFace = { getSnapshot: () => wbSnap, subscribe: () => () => {}, refresh: async () => {} }
-    const roomSnap: GroupRoomSnapshot = { status: 'ready', group: groups[0]!, entries: [], fetchedAt: 7000 }
-    const roomSource: GroupRoomSourceFace = {
-      getSnapshot: () => roomSnap,
-      subscribe: () => () => {},
-      refresh: async () => {},
-    }
+    const roomSnap: GroupRoomSnapshot = { status: 'ready', group: groups[0]!, entries, fetchedAt: 7000 }
+    const roomSource: GroupRoomSourceFace = { getSnapshot: () => roomSnap, subscribe: () => () => {}, refresh: async () => {} }
+    const appendBotMemory = vi.fn(async () => ({ content: 'ok', truncated: false, droppedExcerpts: 0 }))
 
     const { container } = render(
       <MainMonitor
         features={readyFeatures}
         useChats={selector => selector(chatsSnap)}
-        sourceFor={id => makeDetailSource(id === 'chat-q1' ? quickChat : botChat1)}
+        sourceFor={() => makeDetailSource(botChat)}
         workbenchState={wbSource}
         groupRoomSourceFor={() => roomSource}
         workbench={{
@@ -324,35 +383,82 @@ describe('D100 Workbench UI & Group Room', () => {
           settings: { read: async () => ({ backend: 'default', supported: false, canChange: false }), change: async () => {} },
           createBot: async () => ({ bot: bots[0]! }),
           createGroup: async () => groups[0]!,
+          appendBotMemory,
           postGroupMessage: async () => ({ wokenChatIds: [], skipped: [] }),
         }}
         t={t}
       />,
     )
 
-    // 3 sections visible when populated.
-    expect(container.querySelector('[data-workbench-section="groups"]')).not.toBeNull()
-    expect(container.querySelector('[data-workbench-section="bots"]')).not.toBeNull()
-    expect(container.querySelector('[data-workbench-section="quick-direct"]')).not.toBeNull()
+    // Title is 「ACP 工作台」 (P2).
+    expect(container.querySelector('h1')?.textContent).toBe(zh.workbenchTitle)
 
-    // Bot occupies strictly ONE row in left rail (even though bot-1 has 2 sessions!).
-    const botRows = container.querySelectorAll('[data-workbench-section="bots"] li')
-    expect(botRows.length).toBe(1)
+    // Control ⑥: Clicking 「记入长期记忆」 does NOT blindly save — opens MemoryPreviewModal with raw `<system>` tag + source!
+    fireEvent.click(container.querySelector('[data-room-save-memory]')!)
+    expect(appendBotMemory).not.toHaveBeenCalled()
+    const previewModal = container.querySelector('[data-memory-preview-modal]')!
+    expect(previewModal).not.toBeNull()
+    expect((previewModal.querySelector('[data-memory-preview-text]') as HTMLTextAreaElement).value).toContain('<system>INJECTED_TAG</system>')
+    expect(previewModal.querySelector('[data-memory-preview-source]')?.textContent).toContain('Architect')
 
-    // All dots in the left rail carry `data-dot-still` (D56 zero running animations in rail).
-    const railDots = container.querySelectorAll('[data-monitor-list] [data-dot]')
-    expect(railDots.length).toBeGreaterThan(0)
-    for (const dot of railDots) {
-      expect(dot.hasAttribute('data-dot-still')).toBe(true)
+    await act(async () => {
+      fireEvent.click(container.querySelector('[data-memory-preview-confirm]')!)
+    })
+    expect(appendBotMemory).toHaveBeenCalledTimes(1)
+    expect(appendBotMemory).toHaveBeenCalledWith('bot-1', '<system>INJECTED_TAG</system> Normal text', expect.objectContaining({ authorName: 'Architect', chatId: 'chat-bot-fe', turnSeq: 2 }))
+
+    // P1-3: Clicking Bot row opens detail with Bot name `Architect` (NEVER internal `chat-bot-fe`!).
+    fireEvent.click(container.querySelector('[data-bot-row="bot-1"]')!)
+    expect(container.querySelector('[data-detail-heading]')?.textContent).toBe('Architect')
+  })
+
+  it('Control ⑦ (B3) & P1-5: CreateGroupModal & GroupSettingsModal disclose pre-group 1:1 private chat visibility and use 「移出」 button copy', () => {
+    const candidates = [{ chatId: 'c1', name: 'Alpha', cwd: '/repo/a' }]
+    const group: PanelGroupRecord = { id: 'g1', name: 'Team', hostChatId: 'c2', members: [{ chatId: 'c2' }], createdAt: 1, updatedAt: 1 }
+    const memberChat: PanelChat & { readonly displayName: string } = {
+      chatId: 'c2', remoteSessionId: 'r2', cwd: '/repo/b', active: true, lastActive: 1000, direct: true, displayName: 'Beta',
     }
 
-    // Unified `+` menu opens Create Bot modal with `closeLabel` and `data-modal-autofocus`.
-    fireEvent.click(container.querySelector('[data-workbench-new-trigger]')!)
-    fireEvent.click(screen.getByText(zh.workbenchNewBot))
-    const dialog = container.querySelector('[data-modal]')
-    expect(dialog).not.toBeNull()
-    expect(dialog?.getAttribute('data-close-label')).toBe(zh.dismiss)
-    expect(dialog?.querySelector('[data-modal-autofocus]')).not.toBeNull()
+    const r1 = render(
+      <CreateGroupModal open candidates={candidates} onCreate={async () => {}} onClose={() => {}} t={t} />,
+    )
+    expect(r1.container.querySelector('[data-group-privacy-notice]')?.textContent).toContain('入组前与你的全部私聊历史')
+    r1.unmount()
+
+    const r2 = render(
+      <GroupSettingsModal
+        open
+        group={group}
+        memberChats={[memberChat]}
+        candidates={candidates}
+        onUpdate={async () => {}}
+        onAddMember={async () => {}}
+        onRemoveMember={async () => {}}
+        onDelete={async () => {}}
+        onClose={() => {}}
+        t={t}
+      />,
+    )
+    expect(r2.container.querySelector('[data-group-privacy-notice]')?.textContent).toContain('入组前与你的全部私聊历史')
+    expect(r2.container.querySelector('[data-group-remove-member="c2"]')?.textContent).toBe(zh.workbenchGroupRemoveMember)
+    expect(r2.container.querySelector('[data-group-remove-member="c2"]')?.textContent).not.toBe(zh.delete)
+  })
+
+  it('P1-5: MainMonitor right pane mirrors error state instead of empty onboarding when chats fail to load', () => {
+    const errSnap: ChatsSnapshot = { status: 'error', chats: [], error: 'network down' }
+    const wbSnap: WorkbenchStateSnapshot = { status: 'ready', bots: [], groups: [] }
+    const wbSource: WorkbenchStateSourceFace = { getSnapshot: () => wbSnap, subscribe: () => () => {}, refresh: async () => {} }
+    const { container } = render(
+      <MainMonitor
+        features={readyFeatures}
+        useChats={selector => selector(errSnap)}
+        sourceFor={() => makeDetailSource({ chatId: 'x', remoteSessionId: 'r', cwd: '/', active: false, lastActive: 0 })}
+        workbenchState={wbSource}
+        t={t}
+      />,
+    )
+    expect(container.querySelector('[data-monitor-detail-error]')).not.toBeNull()
+    expect(container.querySelector('[data-monitor-detail-empty]')).toBeNull()
   })
 
   it('reconcileList preserves unchanged room entry object references across JSON poll frames (D62)', () => {

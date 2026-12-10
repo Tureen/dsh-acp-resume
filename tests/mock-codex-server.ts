@@ -137,6 +137,12 @@ const runTurn = async (turn: ActiveTurn, prompt: string, record: ThreadRecord): 
   notify('turn/started', { threadId: turn.threadId, turn: { id: turn.turnId, status: 'inProgress' } })
   userMessage(turn, prompt)
   if (env['MOCK_READY_FILE'] !== undefined) writeFileSync(env['MOCK_READY_FILE'], 'ready')
+  const hold = env['MOCK_PROMPT_HOLD']
+  if (hold !== undefined) {
+    while (existsSync(hold) && !turn.interrupted) {
+      await interruptibleWait(turn, 20)
+    }
+  }
   const delay = env['MOCK_CODEX_DELAY_MS']
   if (env['MOCK_HANG'] === '1') await interruptibleWait(turn, undefined)
   else if (delay !== undefined) await interruptibleWait(turn, Number(delay))
@@ -390,6 +396,10 @@ const handle = (id: unknown, method: string, params: Json): void => {
       const threadId = String(params['threadId'] ?? '')
       if (env['MOCK_LOAD_MISSING'] === '1' || !threads.has(threadId)) return fail(id, -32600, `no rollout found for thread id ${threadId}`)
       return reply(id, { thread: { id: threadId, turns: threads.get(threadId)?.prompts.map((_, index) => ({ id: `old-${index}` })) ?? [] } })
+    }
+    case 'thread/inject_items': {
+      log(env['MOCK_REQUEST_FILE'], `thread/inject_items ${JSON.stringify(params)}`)
+      return reply(id, {})
     }
     case 'turn/start': {
       log(env['MOCK_REQUEST_FILE'], `turn/start ${JSON.stringify(params)}`)

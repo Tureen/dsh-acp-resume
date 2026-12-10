@@ -16,6 +16,7 @@ import {
   type MarkdownLabels,
   type MarkdownPlainTextMode,
   type MenuItemButtonProps,
+  type MenuSurfaceProps,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PanelTranslate } from './locales.ts'
 import { formatPanelDuration } from './panel-time.ts'
@@ -146,6 +147,39 @@ export function MenuItemButton(props: MenuItemButtonProps): ReactNode {
       {children}
     </button>
   )
+}
+
+/**
+ * Official `MenuSurface` from `@deepseek-ai/dsh-client-ui-primitives`, resolved lazily so
+ * unit-test mocks that omit `MenuSurface` keep working cleanly (D100 UI review #4).
+ */
+export function MenuSurface(props: MenuSurfaceProps): ReactNode {
+  const Official = (UiPrimitives as { readonly MenuSurface?: (p: MenuSurfaceProps) => ReactNode }).MenuSurface
+  if (typeof Official === 'function') return <Official {...props} />
+  const { compact: _compact, phase: _phase, children, style, ...rest } = props
+  return (
+    <div
+      {...rest}
+      style={{
+        borderRadius: 10,
+        border: CARD_BORDER,
+        background: 'var(--dsw-alias-bg-layer-1)',
+        ...style,
+      }}
+    >
+      {children}
+    </div>
+  )
+}
+
+/**
+ * Official `IconPlusOutlineRegular` from `@deepseek-ai/dsh-client-ui-primitives`, resolved lazily
+ * so unit-test mocks without it do not fail on load (D100 UI review #7).
+ */
+export function IconPlusOutlineRegular({ size = 14 }: { readonly size?: number }): ReactNode {
+  const Official = (UiPrimitives as { readonly IconPlusOutlineRegular?: (p: { readonly size?: number }) => ReactNode }).IconPlusOutlineRegular
+  if (typeof Official === 'function') return <Official size={size} />
+  return <span aria-hidden="true" style={{ fontSize: size, lineHeight: 1 }}>+</span>
 }
 
 /** Props for {@link PanelCard}. */

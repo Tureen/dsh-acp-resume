@@ -599,6 +599,7 @@ export function apply(ctx: Context, config: LiveConfig): void {
         backendDefaults: () => resolved.backendDefaults.get(),
         onWarn: message => { ctx.logger.warn(message) },
         dispatch: readiness,
+        backendStatus: () => readiness.snapshot(),
         mainContextBridge: new MainContextBridge(mainContextReader.readItems, {
           preCleaned: true,
           onDispose: mainContextReader.clearCache,

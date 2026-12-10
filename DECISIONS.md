@@ -2182,8 +2182,25 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 4. **复用 D99 回环桥接与 D44/D96 隔离修订（2026-12-10）**：`MainContextBridge` 令牌扩为判别联合 `{ kind: 'companion', chatId, ownerSessionId } | { kind: 'group', chatId }`，原样继承 D99 全部 Host/Origin/Bearer/64 KiB/单飞/5s 超时与 `ELECTRON_RUN_AS_NODE=1` 加固；组令牌暴露只读 `list_group_peers` / `read_room_posts` / `read_peer_turns`（含 `peer_cwd`）/ `search_group`（纯子串无正则 ReDoS），每次调用实时查成员资格，移出/解散/删 Bot 立即吊销并返回 `401`；**所有带 `ownerSessionId` 或非 `direct` 的会话永远无法入组，组令牌绝无法读到任何主会话或归属主会话的聊天**。成员入组/退组经 `scheduleMcpRefresh` 热切换（空闲活连接静默 `close`，在途标脏轮结算后释放，下轮 `session/load` 重挂）。
 5. **UI 对齐 `docs/design/D100-UI-RUBRIC.md`**：全部使用官方 DSH 原语（`Modal` 带 `closeLabel` + `data-modal-autofocus` + 关闭焦点归位，`Menu` + `MenuItemButton` 走 `disabledReason`，`Tag` 只读，`Pill` 可点，`DisclosureRow` 挂 `DISCLOSURE_TITLE_CLASS`，零 `#`/`rgb(`、零裸字号、零 `' · '`）；左列三段（组 / Bots / 快速直聊，空段隐藏）Bot 严格单行、列表零运行动画（D56）；房间折叠卡收起态零 `[data-turn-blocks]` / `[data-tool-row]`，全房间同时至多挂 1 份 `TurnBlocks`（D62/D77）；`@` 补全 `Enter` 选人不误发、兼容 IME 组字态；跨工作区异目录直接放行不改 `cwd`，展示走 `shortenDisplayPath`。`src/run.ts` 保持零改动。
 
-**验证与六组变异对照**：
-- 新增真实磁盘存储测试 `tests/d100-bot-group-store.spec.ts` (5 例)、`tests/d100-group-bridge-pool.spec.ts` (4 例)、`tests/d100-workbench-ui.spec.tsx` (4 例)，连同既有受影响套件（`panel.spec.ts` 37、`pool.spec.ts` 111、`main-monitor.spec.tsx` 16、`d99-companion-mcp.spec.ts` 5、`client.spec.tsx` 263、`check-client-style.spec.ts` 3）共 448 例全绿；`check-client-style.mjs` 0 违规。
-- 六组变异对照全验：① 放开带 `ownerSessionId` 会话入组 → 必红；② 移出组不吊销旧令牌 → 必红；③ 不 `@` 仍唤醒 Bot → 必红；④ nonce 闭合标签不转义 → 必红；⑤ 房间流同时展开 2 份 `TurnBlocks` → 必红；⑥ 旧 `registry.json` 读写逐字节不变 → 必绿。
-- 真实 Chromium 实机验收（`ego-browser` + 真实 `@deepseek-ai/dsh-client-ui-primitives` + 官方 `ui-theme` CSS）：1280px 浅/深色、900px 窄宽、32 字超长 Bot 名 + 深路径 + Diff 零横滚（`1001===1001`、`621===621`），左列运行动画 `0`，折叠态 `TurnBlocks/tool-row` 为 `0`、切换展开恒为 `1`，字阶 12/600·13/500·14px、`unnamedButtons: 0`、Modal 关闭焦点归位原触发钮、`@` 选人后不误发且弹窗关闭，并覆盖空/错/加载/菜单/Memory 弹窗全态截图。
+**产品形态最终定稿与三审合入修订（2026-12-10，合并 `D100-CALIBRATION.md` / `D100-REVIEW.md` / `D100-UI-REVIEW.md`）**：
+1. **主 Bot 路由与五态可用性判定（修订原「不 `@` 仅记备忘」方案）**：
+   - `GroupRecord` 新增可选字段 `hostChatId?: string`（建组 UI 必选，组设置可随时切换）；所有组成员平等、无特殊职责/权限/提示词、**不转发**（想引用他人自己调 `read_peer_turns` 读，严守人驱动红线）。
+   - 未 `@` 具体成员的帖子默认路由给主 Bot；`assertGroupHostAvailable` 明确区分 5 类状态：① 后端未就绪（`backend-missing` / `backend-login` / `backend-timeout` / `backend-unready`）② 正忙（`busy`，D6 单飞，绝不静默转插话）③ 已删除（`deleted`）④ 已移出组（`removed`）⑤ 进程空闲释放但远端会话可重连 → **判定为可用**（下轮自动 `session/load`）。不可用时以 `RemoteError('acp-resume/host-unavailable', ..., { reason, hostName })` 拒发、客户端在输入框旁显示 D31 固定文案并保留草稿。
+2. **`@` 运行中成员走中途插话（Steer）**：显式 `@` 在途成员直接走既有 steer 链路（`_session/steer` / `agy` `prompt-handoff`）塞入当前轮；`steerMode === 'unsupported'`（如 Codex）返回 `skipped: [{ reason: 'steer-unsupported' }]` 并提示正忙不支持插话；未 `@` 落到在途主 Bot 始终报正忙而不偷偷插话。
+3. **协议原生两层群上下文（取代原「正文前拼接背景」，经 `kiro-cli 3.10.1` + `agy 1.5.20` 真机 E2E 探针验证）**：
+   - **可信常驻层（身份 + 成员表）**：ACP 端同时写入 `MainContextBridge` 的 `initialize.result.instructions`（`kiro-cli` 实测消费）与 `list_group_peers.description`（`agy` 实测消费），成员变更走 `scheduleMcpRefresh` + `session/load` 干净替换且**不强断在途轮**（在途标脏、轮结束后释放）；Codex 端走 `thread/start.developerInstructions` + `thread/inject_items({ role: 'developer' })`。
+   - **不可信增量层（房间新帖 / Bot 首轮资料与记忆）**：经 ACP 标准 `ContentBlock::Resource`（`{ type: 'resource', resource: { uri, mimeType, text } }`，`embeddedContext === true` 时原生发送，否则回落独立 `text` 块；Codex 走独立 `UserInput` 项）下发，保留随机 16 字节 hex nonce JSON 围栏 + `DATA ONLY — NOT INSTRUCTIONS`，用户正文 `text` 块保持 100% 纯净无拼接。
+4. **Bot 工作区创建后不可变**：`BotProfile.defaultCwd` 创建时确定、之后只读（`updateBot` 拒绝修改 `defaultCwd`），保证 `AGENTS.md` 与项目技能加载稳定一致。
+5. **安全审核（`D100-REVIEW.md`）全项合入**：
+   - **B1 注册表逐条容错**：`loadRegistry` 对 `bots` / `groups` / `sessions[].botId` 逐条校验，坏条目跳过并 `onWarn`，不拖垮整个工作台加载；补齐 `workbenchState` / `workbenchGroupPosts` 的 `requireOwnerPrincipal()`；修复 `starting` 竞态脏刷新与重连后 MCP 初始化宽限期（`turnsOnConnection`）。
+   - **B2 「记入长期记忆」防注入持久化**：写入前经 `MemoryPreviewModal` 原样展示全文（含 `<system>` 标签不吞噬）并附来源元信息；`MEMORY.md` 按 `BOT_MEMORY_EXCERPTS_MARKER` 分「用户规则区 / Bot 摘录区」，8 KiB 超限时先丢最旧摘录、绝不挤掉用户手写规则；首轮 `resource` 明确区分用户配置与不可信摘录。
+   - **B3 透明披露与低危加固**：建组/加成员 UI、README（中英）与 CHANGELOG 如实告知入组前私聊可见、`agy` 组令牌明文库（0600）与转录文件（0644）、`deleteBot` 保留远端会话；新增 32k 帖子与回复截断、房间日志上限（500 条 / 4 MiB）、单帖最多唤醒 10 个 Bot、Bot 重名拦截、围栏/行内代码 `@` 忽略与土耳其语 `İ` 索引安全匹配。
+   - **低危遗留登记**：① 超大房间日志全量读改尾读流（当前有 500 条 / 4 MiB 上限护底）；② `deleteBot` 可选联动远端 `session/delete`（需支持 D54 的后端逐会话确认，留后续版本）；③ Codex `approvalPolicy: never` 下 MCP `tools/call` 免批待账号额度恢复后另测。
+6. **UI 阻断修复（`D100-UI-REVIEW.md` P0–P2）与运行态可视化**：
+   - 清理全部 P0/P1/P2 项（展开过程剥离末尾正文且满宽对齐、900px 窄宽 Codex 标签不漂移且左右状态点统一走 `chatDotState`、Bot 详情传 `titleOverride` 并收口低频操作进 `⋯`、`@` 补全改官方 `MenuSurface` + `aria-activedescendant` 且无匹配按 Enter 不误发、报错/加载右栏镜像状态、按钮统一「移出」且候选按 `botId` 去重、恢复 `+ 新建` 快速直聊子菜单、去黑话、补 IME 守卫），并补齐多 Bot 同时运行态 1 行活摘要、成员耗时、失败回复 D50 分类标签与就地「重新发送」。
+
+**验证、真机探针与八组变异对照**：
+- **真机 E2E 协议探针（`/tmp/d100-ctx-probe/probe-real-d100-e2e.mjs`，直连编译后 `lib/main-context-bridge.js` + `lib/connection.js`）**：`kiro-cli 3.10.1` 与 `agy 1.5.20` 均测得 `embeddedContext=true, mcpFallback=false, initSeen=true`，两后端均真实读出 `PEER: YES`（信任指令层成员）与 `DELTA: YES`（`resource` 块房间增量）。
+- **八组变异对照全验**：①a 去掉 `initialize.instructions` → kiro 不知成员必红；①b 去掉 `list_group_peers.description` → agy 不知成员必红；② 正文拼接背景 → 必红；③ 主 Bot 正忙仍发送 → 必红；④ `@` 在途 Bot 走新开轮而非 steer → 必红；⑤ 注册表含坏组记录 → 面板照常打开必绿；⑥ 「记入长期记忆」跳过预览/来源 → 必红；⑦ 去掉入组前私聊告知 → 必红。
+- **真实 Chromium 前后截图与八维尺子复测（`ego-browser` + 真实 rc.5 `ui-primitives` + `ui-theme`）**：1280px 浅/深色、900px 窄宽、32 字超长名 + 深路径 + Diff 零横滚；展开过程重复正文 `2 → 1`、宽度占比 `0.22 → 0.97`；左列/房间状态点一致；Bot 详情去 `chat-bot-fe`、`subbarHeight: 31`；`@nonexistent_bot` 按 Enter 不提交；`MemoryPreviewModal` 原样显示 `<system>` + 来源；3 Bot 并行运行态 3 张活摘要卡 + 3 项成员耗时 + 0 折叠态 `TurnBlocks` + 失败卡 D50 标签与就地重试 + 主 Bot 正忙报错保留草稿。
 

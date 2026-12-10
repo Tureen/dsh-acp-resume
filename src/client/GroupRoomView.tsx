@@ -16,9 +16,9 @@
  * @module dsh-acp-resume/client/GroupRoomView
  */
 
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
+import { Fragment, memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { DetailMarkdown } from './detail-markdown.tsx'
-import { ChatStateDot, LiveElapsed } from './ChatsPanel.tsx'
+import { chatDotState, ChatStateDot, LiveElapsed } from './ChatsPanel.tsx'
 import type { FollowTurn } from './live-source.ts'
 import type { LiveFrame } from '../live-buffer.ts'
 import type { PanelTranslate } from './locales.ts'
@@ -31,11 +31,12 @@ import {
   FONT_SIZE_SECONDARY,
   FONT_SIZE_SMALL,
   GHOST_LINK_STYLE,
-  IconChevronDownOutlineRegular,
   IconSettingsOutlineRegular,
+  IconSparkleRegular,
   META_DOT_COMPACT_STYLE,
   META_DOT_INLINE_STYLE,
   MarkdownCompactStyle,
+  MenuSurface,
   MetaDot,
   PanelCard,
   Pill,
@@ -46,6 +47,7 @@ import {
 import { formatPanelDuration, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 import { shortenDisplayPath } from './path-display.ts'
 import { TurnBlocks, type ViewBlock } from './turn-blocks.tsx'
+import type { MemoryPreviewPayload } from './WorkbenchModals.tsx'
 import type {
   DetailSource,
   FullEntry,
@@ -56,6 +58,8 @@ import type {
   PanelGroupReplyPost,
   PanelGroupUserPost,
 } from './face.ts'
+
+const SPARKLE_ICON = <IconSparkleRegular size={13} />
 
 /** Resolved group member combining `GroupMember`, `PanelChat`, and optional `PanelBotProfile`. */
 export interface ResolvedRoomMember {
@@ -82,44 +86,145 @@ export function findActiveMentionQuery(text: string, cursor: number): { readonly
   return { start: atIndex, query }
 }
 
-/** Client-side pure mention preview matching the backend's explicit `@name` rule. */
+/** Client-side pure mention preview matching the backend's explicit `@name` rule (skips fenced & inline code). */
 export function detectMentionedMembers(text: string, members: readonly ResolvedRoomMember[]): readonly ResolvedRoomMember[] {
   if (text === '' || members.length === 0) return []
-  const sorted = [...members].sort((a, b) => b.name.length - a.name.length)
-  const lower = text.toLowerCase()
+  const sorted = [...members]
+    .filter(m => m.name.trim() !== '')
+    .sort((a, b) => b.name.length - a.name.length)
+    .map(member => ({ member, lower: member.name.toLowerCase(), len: member.name.length }))
   const out: ResolvedRoomMember[] = []
   const seen = new Set<string>()
-  let i = 0
-  while (i < text.length) {
-    const at = text.indexOf('@', i)
-    if (at === -1) break
-    const prev = at > 0 ? text[at - 1] : undefined
-    if (prev !== undefined && !/[\s,，;；:：(（\[【{「『"'\n\r\t]/.test(prev)) {
-      i = at + 1
-      continue
+  const lines = text.split('\n')
+  let activeFenceChar: '`' | '~' | undefined
+  let activeFenceLen = 0
+  for (const line of lines) {
+    const fenceMatch = /^[ ]{0,3}(`{3,}|~{3,})/.exec(line)
+    if (fenceMatch !== null) {
+      const marker = fenceMatch[1]!
+      const ch = marker[0] as '`' | '~'
+      if (activeFenceChar === undefined) {
+        activeFenceChar = ch
+        activeFenceLen = marker.length
+        continue
+      }
+      if (activeFenceChar === ch && marker.length >= activeFenceLen && line.slice(fenceMatch[0].length).trim() === '') {
+        activeFenceChar = undefined
+        activeFenceLen = 0
+        continue
+      }
     }
-    const afterAt = at + 1
-    let found: ResolvedRoomMember | undefined
-    for (const member of sorted) {
-      if (lower.startsWith(member.name.toLowerCase(), afterAt)) {
-        const next = text[afterAt + member.name.length]
-        if (next === undefined || /[\s,，.。!！?？;；:：)）\]】}」』"'\n\r\t]/.test(next)) {
-          found = member
-          break
+    if (activeFenceChar !== undefined) continue
+    let i = 0
+    let inInlineCode = false
+    let inlineTicks = 0
+    while (i < line.length) {
+      if (line[i] === '`') {
+        let count = 0
+        while (i + count < line.length && line[i + count] === '`') count += 1
+        if (!inInlineCode) { inInlineCode = true; inlineTicks = count }
+        else if (count === inlineTicks) { inInlineCode = false; inlineTicks = 0 }
+        i += count
+        continue
+      }
+      if (inInlineCode || line[i] !== '@') { i += 1; continue }
+      const prev = i > 0 ? line[i - 1] : undefined
+      if (prev !== undefined && !/[\s,，;；:：(（\[【{「『"'\n\r\t]/.test(prev)) { i += 1; continue }
+      const afterAt = i + 1
+      let found: ResolvedRoomMember | undefined
+      let foundLen = 0
+      for (const item of sorted) {
+        if (afterAt + item.len > line.length) continue
+        if (line.slice(afterAt, afterAt + item.len).toLowerCase() === item.lower) {
+          const next = line[afterAt + item.len]
+          if (next === undefined || /[\s,，.。!！?？;；:：)）\]】}」』"'\n\r\t]/.test(next)) {
+            found = item.member
+            foundLen = item.len
+            break
+          }
         }
       }
-    }
-    if (found !== undefined) {
-      if (!seen.has(found.chatId)) {
-        seen.add(found.chatId)
-        out.push(found)
+      if (found !== undefined) {
+        if (!seen.has(found.chatId)) {
+          seen.add(found.chatId)
+          out.push(found)
+        }
+        i = afterAt + foundLen
+      } else {
+        i = afterAt
       }
-      i = afterAt + found.name.length
-    } else {
-      i = afterAt
     }
   }
   return out
+}
+
+/**
+ * Strip the trailing final answer `text` block(s) already rendered in the reply card body
+ * so expanding "Show process" never duplicates the main reply (D100 UI review P0-1).
+ */
+export function extractProcessBlocks(blocks: readonly ViewBlock[], hasMainOutput: boolean): readonly ViewBlock[] {
+  if (!hasMainOutput || blocks.length === 0) return blocks
+  let end = blocks.length
+  while (end > 0 && blocks[end - 1]?.kind === 'text') {
+    end -= 1
+  }
+  return end === blocks.length ? blocks : blocks.slice(0, end)
+}
+
+/** Single-line live activity summary for a running Bot card in the room stream (D100 D). */
+export function summarizeLiveActivity(blocks: readonly ViewBlock[] | undefined, t: PanelTranslate): string {
+  if (blocks === undefined || blocks.length === 0) return t('roomRunningStatus')
+  const firstLineOf = (text: string): string => {
+    const line = text.split('\n').map(s => s.trim()).find(s => s !== '') ?? ''
+    return line.length > 72 ? `${line.slice(0, 72)}…` : line
+  }
+  // Prefer an actively running tool, then latest tool/thought/text at the tail.
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    const block = blocks[i]!
+    if (block.kind === 'tool' && (block.status === 'in_progress' || block.status === 'pending')) {
+      const title = block.title?.trim()
+      if (title) return title.length > 72 ? `${title.slice(0, 72)}…` : title
+      return t('roomRunningStatus')
+    }
+  }
+  const tail = blocks[blocks.length - 1]!
+  if (tail.kind === 'tool') {
+    const title = tail.title?.trim()
+    return title ? (title.length > 72 ? `${title.slice(0, 72)}…` : title) : t('roomRunningStatus')
+  }
+  if (tail.kind === 'thought') {
+    const snippet = firstLineOf(tail.text)
+    return snippet !== '' ? `${t('roomProcessThinking')} ${snippet}` : t('roomProcessThinking')
+  }
+  if (tail.kind === 'text') {
+    const snippet = firstLineOf(tail.text)
+    return snippet !== '' ? `${t('roomProcessReplying')} ${snippet}` : t('roomProcessReplying')
+  }
+  return t('roomRunningStatus')
+}
+
+/** D31-safe error copy mapping for Group Room posting failures (preserves draft, never echoes raw errors). */
+export function mapRoomPostError(error: unknown, t: PanelTranslate): string {
+  if (typeof error === 'object' && error !== null) {
+    const code = Reflect.get(error, 'code')
+    const details = Reflect.get(error, 'details') as Record<string, unknown> | undefined
+    if (code === 'acp-resume/host-unavailable' && details !== undefined) {
+      const reason = typeof details['reason'] === 'string' ? details['reason'] : ''
+      const name = typeof details['hostName'] === 'string' && details['hostName'] !== '' ? details['hostName'] : 'Bot'
+      switch (reason) {
+        case 'missing': return t('roomHostMissing')
+        case 'deleted': return t('roomHostDeleted')
+        case 'removed': return t('roomHostRemoved', { name })
+        case 'busy': return t('roomHostBusy', { name })
+        case 'backend-missing': return t('roomHostBackendMissing', { name })
+        case 'backend-login': return t('roomHostBackendLogin', { name })
+        case 'backend-timeout': return t('roomHostBackendTimeout', { name })
+        case 'backend-unready': return t('roomHostBackendUnready', { name })
+        default: return t('roomPostError')
+      }
+    }
+  }
+  return t('roomPostError')
 }
 
 const NOOP_SUBSCRIBE = (): (() => void) => () => {}
@@ -192,12 +297,26 @@ const styles = {
     gap: 6,
     minWidth: 0,
   },
+  memberChipGroup: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    maxWidth: '100%',
+    minWidth: 0,
+    flexWrap: 'nowrap',
+  },
   memberPillInner: {
     display: 'inline-flex',
     alignItems: 'center',
     gap: 4,
     maxWidth: 280,
     minWidth: 0,
+  },
+  memberPillElapsed: {
+    flex: 'none',
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+    whiteSpace: 'nowrap',
   },
   memberPillName: {
     flex: '0 1 auto',
@@ -333,16 +452,24 @@ const styles = {
   },
   replyFooter: {
     display: 'flex',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 8,
+    flexDirection: 'column',
+    gap: 6,
     paddingTop: 4,
     borderTop: '0.5px solid var(--dsw-alias-border-l1)',
     minWidth: 0,
+    width: '100%',
+  },
+  replyFooterBar: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    minWidth: 0,
+    width: '100%',
     flexWrap: 'wrap',
   },
   replyProcessWrap: {
-    flex: '1 1 220px',
+    flex: '1 1 160px',
     minWidth: 0,
   },
   replyActions: {
@@ -352,10 +479,30 @@ const styles = {
     flex: 'none',
   },
   replyBlocksBox: {
-    paddingTop: 8,
+    width: '100%',
+    paddingTop: 4,
     minWidth: 0,
     maxWidth: '100%',
     overflow: 'hidden',
+    boxSizing: 'border-box',
+  },
+  liveSummaryRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+    fontSize: FONT_SIZE_SECONDARY,
+    color: 'var(--dsw-alias-label-secondary)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  replyErrorRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
+    minWidth: 0,
   },
   errorText: {
     margin: 0,
@@ -545,13 +692,18 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   readonly t: PanelTranslate
 }): ReactNode {
   const isMemo = entry.mentions.length === 0
+  const routedHostName = entry.routedToHost === true ? entry.mentionNames?.[0] : undefined
   return (
     <div style={styles.userPostWrap} data-room-post={entry.seq} data-room-memo={isMemo ? '' : undefined}>
       <PanelCard style={styles.userPostCard}>
         <div style={styles.userPostMeta}>
           <span style={styles.userPostAuthor}>{t('roomUserLabel')}</span>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            {isMemo ? <Tag tone="neutral">{t('roomMemoBadge')}</Tag> : null}
+            {routedHostName !== undefined ? (
+              <Tag tone="info">{`${t('roomRoutedToHostBadge')}: ${routedHostName}`}</Tag>
+            ) : isMemo ? (
+              <Tag tone="neutral">{t('roomMemoBadge')}</Tag>
+            ) : null}
             <span title={formatTurnTimeTitle(t, { at: entry.at }, now)}>
               {formatTurnTime(t, { at: entry.at }, now)}
             </span>
@@ -563,13 +715,20 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   )
 })
 
+function failureTagFor(error: string | undefined, t: PanelTranslate): { readonly tone: 'warning' | 'danger'; readonly label: string } {
+  if (error === 'quota') return { tone: 'warning', label: t('roomFailureQuota') }
+  if (error === 'upstream-unavailable') return { tone: 'warning', label: t('roomFailureUpstream') }
+  return { tone: 'danger', label: t('roomFailureGeneric') }
+}
+
 const GroupReplyCard = memo(function GroupReplyCard({
   entry,
   now,
   expanded,
   onToggleExpand,
   onOpenChat,
-  onSaveMemory,
+  onRequestSaveMemory,
+  onRetry,
   sourceFor,
   t,
 }: {
@@ -578,7 +737,8 @@ const GroupReplyCard = memo(function GroupReplyCard({
   readonly expanded: boolean
   readonly onToggleExpand: (key: string) => void
   readonly onOpenChat: (chatId: string) => void
-  readonly onSaveMemory?: (botId: string, output: string) => Promise<void>
+  readonly onRequestSaveMemory?: (payload: MemoryPreviewPayload) => void
+  readonly onRetry?: (entry: PanelGroupReplyPost) => void
   readonly sourceFor: (chatId: string) => DetailSource
   readonly t: PanelTranslate
 }): ReactNode {
@@ -587,7 +747,6 @@ const GroupReplyCard = memo(function GroupReplyCard({
     | { readonly status: 'idle' | 'loading' | 'error' }
     | { readonly status: 'ready'; readonly entry: FullEntry }
   >({ status: 'idle' })
-  const [memoryState, setMemoryState] = useState<'idle' | 'saving' | 'saved'>('idle')
 
   // Load full turn blocks ONLY when the user expands this specific reply card (D47/D58/D100).
   useEffect(() => {
@@ -608,18 +767,44 @@ const GroupReplyCard = memo(function GroupReplyCard({
       ? t('stopAborted')
       : t('stopCompleted')
 
-  const blocks: readonly ViewBlock[] = fullState.status === 'ready' && fullState.entry.kind === 'turn' && fullState.entry.blocks !== undefined
+  const rawBlocks: readonly ViewBlock[] = fullState.status === 'ready' && fullState.entry.kind === 'turn' && fullState.entry.blocks !== undefined
     ? fullState.entry.blocks
     : []
+  const hasMainOutput = entry.output.trim() !== ''
+  // P0-1: Strip trailing final text block already displayed above so expanded process never duplicates the answer.
+  const processBlocks = useMemo(
+    () => extractProcessBlocks(rawBlocks, hasMainOutput),
+    [hasMainOutput, rawBlocks],
+  )
+  const stepCount = useMemo(
+    () => processBlocks.filter(b => b.kind === 'tool' || b.kind === 'thought').length,
+    [processBlocks],
+  )
 
+  const handleToggle = useCallback(() => { onToggleExpand(cardKey) }, [cardKey, onToggleExpand])
+  const handleOpenChat = useCallback(() => { onOpenChat(entry.chatId) }, [entry.chatId, onOpenChat])
   const handleSaveMemory = useCallback(() => {
-    if (entry.botId === undefined || onSaveMemory === undefined || entry.output.trim() === '') return
-    setMemoryState('saving')
-    onSaveMemory(entry.botId, entry.output).then(
-      () => { setMemoryState('saved') },
-      () => { setMemoryState('idle') },
-    )
-  }, [entry.botId, entry.output, onSaveMemory])
+    if (entry.botId === undefined || onRequestSaveMemory === undefined || !hasMainOutput) return
+    onRequestSaveMemory({
+      botId: entry.botId,
+      text: entry.output,
+      meta: {
+        authorName: entry.authorName,
+        chatId: entry.chatId,
+        turnSeq: entry.turnSeq,
+        at: entry.at,
+      },
+    })
+  }, [entry.at, entry.authorName, entry.botId, entry.chatId, entry.output, entry.turnSeq, hasMainOutput, onRequestSaveMemory])
+  const handleRetry = useCallback(() => { onRetry?.(entry) }, [entry, onRetry])
+
+  const processTitle = expanded
+    ? t('roomHideProcess')
+    : stepCount > 0
+      ? t('roomProcessSteps', { count: stepCount })
+      : t('roomToggleProcess')
+
+  const errTag = entry.stopReason === 'error' ? failureTagFor(entry.error, t) : undefined
 
   return (
     <PanelCard style={styles.replyCard} data-room-reply={entry.seq} data-room-reply-chat={entry.chatId}>
@@ -629,7 +814,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
         <MetaDot style={META_DOT_COMPACT_STYLE} />
         <span style={styles.replyCwd} title={entry.cwd} data-room-reply-cwd="">{shortenDisplayPath(entry.cwd)}</span>
         <span style={styles.replyStatus}>
-          <span>{statusLabel}</span>
+          {errTag !== undefined ? <Tag tone={errTag.tone}>{errTag.label}</Tag> : <span>{statusLabel}</span>}
           {entry.durationMs !== undefined ? (
             <>
               <MetaDot style={META_DOT_INLINE_STYLE} />
@@ -641,69 +826,80 @@ const GroupReplyCard = memo(function GroupReplyCard({
         </span>
       </div>
       <div style={styles.replyBody} data-room-reply-body="">
-        {entry.stopReason === 'error' && entry.output.trim() === '' ? (
-          <p role="alert" style={styles.errorText}>{t('roomReplyError')}</p>
-        ) : (
-          <DetailMarkdown text={entry.output} variant="body" t={t} />
-        )}
+        {hasMainOutput ? <DetailMarkdown text={entry.output} variant="body" t={t} /> : null}
+        {entry.stopReason === 'error' ? (
+          <div style={styles.replyErrorRow} role="alert">
+            {!hasMainOutput ? <p style={styles.errorText}>{t('roomReplyError')}</p> : null}
+            {onRetry !== undefined ? (
+              <Button size="sm" variant="outline" data-room-retry-reply={entry.seq} onClick={handleRetry}>
+                {t('roomRetrySend')}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
       <div style={styles.replyFooter}>
-        <div style={styles.replyProcessWrap}>
-          <DisclosureRow
-            icon={<IconChevronDownOutlineRegular size={12} />}
-            title={t(expanded ? 'roomHideProcess' : 'roomToggleProcess')}
-            titleClassName={DISCLOSURE_TITLE_CLASS}
-            open={expanded}
-            expandable
-            expandOnRowClick
-            onToggle={() => { onToggleExpand(cardKey) }}
-          >
-            {/* HARD RUBRIC INVARIANT: ZERO TurnBlocks / tool rows mounted while collapsed! */}
-            {expanded ? (
-              <div style={styles.replyBlocksBox} data-room-expanded-process="">
-                {fullState.status === 'loading' ? (
-                  <p style={styles.noticeText}>{t('loadingFull')}</p>
-                ) : fullState.status === 'error' ? (
-                  <p role="alert" style={styles.errorText}>{t('roomLoadError')}</p>
-                ) : blocks.length > 0 ? (
-                  <TurnBlocks blocks={blocks} live={false} cwd={entry.cwd} t={t} />
-                ) : (
-                  <p style={styles.noticeText}>{t('noTurns')}</p>
-                )}
-              </div>
+        <div style={styles.replyFooterBar}>
+          <div style={styles.replyProcessWrap}>
+            <DisclosureRow
+              icon={SPARKLE_ICON}
+              title={processTitle}
+              titleClassName={DISCLOSURE_TITLE_CLASS}
+              open={expanded}
+              expandable
+              expandOnRowClick
+              onToggle={handleToggle}
+            />
+          </div>
+          <div style={styles.replyActions}>
+            {entry.botId !== undefined && onRequestSaveMemory !== undefined && hasMainOutput ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                style={GHOST_LINK_STYLE}
+                data-room-save-memory=""
+                onClick={handleSaveMemory}
+              >
+                {t('workbenchBotSaveMemory')}
+              </Button>
             ) : null}
-          </DisclosureRow>
-        </div>
-        <div style={styles.replyActions}>
-          {entry.botId !== undefined && onSaveMemory !== undefined && entry.output.trim() !== '' ? (
             <Button
               size="sm"
               variant="ghost"
               style={GHOST_LINK_STYLE}
-              disabled={memoryState === 'saving' || memoryState === 'saved'}
-              data-room-save-memory=""
-              onClick={handleSaveMemory}
+              data-room-open-chat={entry.chatId}
+              onClick={handleOpenChat}
             >
-              {t(memoryState === 'saved' ? 'workbenchBotSavedMemory' : 'workbenchBotSaveMemory')}
+              {t('roomOpenFullChat')}
             </Button>
-          ) : null}
-          <Button
-            size="sm"
-            variant="ghost"
-            style={GHOST_LINK_STYLE}
-            data-room-open-chat={entry.chatId}
-            onClick={() => { onOpenChat(entry.chatId) }}
-          >
-            {t('roomOpenFullChat')}
-          </Button>
+          </div>
         </div>
+        {/* HARD RUBRIC INVARIANT: ZERO TurnBlocks / tool rows mounted while collapsed; full-width when expanded (P0-1)! */}
+        {expanded ? (
+          <div style={styles.replyBlocksBox} data-room-expanded-process="">
+            {fullState.status === 'loading' ? (
+              <p style={styles.noticeText}>{t('loadingFull')}</p>
+            ) : fullState.status === 'error' ? (
+              <p role="alert" style={styles.errorText}>{t('roomLoadError')}</p>
+            ) : processBlocks.length > 0 ? (
+              <TurnBlocks blocks={processBlocks} live={false} cwd={entry.cwd} t={t} />
+            ) : (
+              <p style={styles.noticeText}>{t('noTurns')}</p>
+            )}
+          </div>
+        ) : null}
       </div>
     </PanelCard>
   )
 })
 
-/** Live running member card inside the Group Room; mounts TurnBlocks ONLY when expanded (max 1 in room). */
-function GroupRunningMemberCard({
+/**
+ * Live running member card inside the Group Room (D100 D):
+ * - Subscribes to the live stream while room is visible to render a 1-line live activity summary
+ *   (current tool / thinking / replying) without mounting TurnBlocks while collapsed (Rubric G).
+ * - Each running bot owns isolated state; at most 1 card in the entire room may expand TurnBlocks.
+ */
+const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   member,
   now,
   tabVisible,
@@ -726,16 +922,23 @@ function GroupRunningMemberCard({
   const cardKey = `live:${member.chatId}`
   const [frame, setFrame] = useState<Extract<LiveFrame, { kind: 'snapshot' }> | undefined>(undefined)
 
-  // Only open a live watch stream while this card is actively expanded AND visible (D46/D100).
+  // Observe live stream while visible so the 1-line live summary tracks current action; stops immediately on leave (D46).
   useEffect(() => {
-    if (!expanded || !tabVisible || follow === undefined || inFlight === undefined) {
+    if (!tabVisible || follow === undefined || inFlight === undefined) {
       setFrame(undefined)
       return
     }
     return follow(member.chatId, inFlight.startedAt, view => {
       if (view.kind === 'snapshot') setFrame(view)
     })
-  }, [expanded, follow, inFlight, member.chatId, tabVisible])
+  }, [follow, inFlight, member.chatId, tabVisible])
+
+  const handleToggle = useCallback(() => { onToggleExpand(cardKey) }, [cardKey, onToggleExpand])
+  const handleOpenChat = useCallback(() => { onOpenChat(member.chatId) }, [member.chatId, onOpenChat])
+  const activitySummary = useMemo(
+    () => summarizeLiveActivity(frame?.blocks, t),
+    [frame?.blocks, t],
+  )
 
   if (inFlight === undefined) return null
 
@@ -751,47 +954,49 @@ function GroupRunningMemberCard({
         <MetaDot style={META_DOT_COMPACT_STYLE} />
         <span style={styles.replyCwd} title={member.cwd}>{shortenDisplayPath(member.cwd)}</span>
         <span style={styles.replyStatus}>
-          <TextShimmer active={tabVisible}>{t('roomRunningStatus')}</TextShimmer>
-          <MetaDot style={META_DOT_INLINE_STYLE} />
           <LiveElapsed startedAt={inFlight.startedAt} now={now} t={t} />
         </span>
       </div>
+      <div style={styles.liveSummaryRow} data-room-live-summary={member.chatId} title={activitySummary}>
+        <TextShimmer active={tabVisible}>{activitySummary}</TextShimmer>
+      </div>
       <div style={styles.replyFooter}>
-        <div style={styles.replyProcessWrap}>
-          <DisclosureRow
-            icon={<IconChevronDownOutlineRegular size={12} />}
-            title={t(expanded ? 'roomHideProcess' : 'roomToggleProcess')}
-            titleClassName={DISCLOSURE_TITLE_CLASS}
-            open={expanded}
-            expandable
-            expandOnRowClick
-            onToggle={() => { onToggleExpand(cardKey) }}
-          >
-            {expanded ? (
-              <div style={styles.replyBlocksBox} data-room-live-process="">
-                {frame !== undefined && frame.blocks !== undefined && frame.blocks.length > 0 ? (
-                  <TurnBlocks blocks={frame.blocks} live active={tabVisible} cwd={member.cwd} t={t} />
-                ) : (
-                  <p style={styles.noticeText}>{t('liveRunning')}</p>
-                )}
-              </div>
-            ) : null}
-          </DisclosureRow>
+        <div style={styles.replyFooterBar}>
+          <div style={styles.replyProcessWrap}>
+            <DisclosureRow
+              icon={SPARKLE_ICON}
+              title={t(expanded ? 'roomHideProcess' : 'roomToggleProcess')}
+              titleClassName={DISCLOSURE_TITLE_CLASS}
+              open={expanded}
+              expandable
+              expandOnRowClick
+              onToggle={handleToggle}
+            />
+          </div>
+          <div style={styles.replyActions}>
+            <Button
+              size="sm"
+              variant="ghost"
+              style={GHOST_LINK_STYLE}
+              onClick={handleOpenChat}
+            >
+              {t('roomOpenFullChat')}
+            </Button>
+          </div>
         </div>
-        <div style={styles.replyActions}>
-          <Button
-            size="sm"
-            variant="ghost"
-            style={GHOST_LINK_STYLE}
-            onClick={() => { onOpenChat(member.chatId) }}
-          >
-            {t('roomOpenFullChat')}
-          </Button>
-        </div>
+        {expanded ? (
+          <div style={styles.replyBlocksBox} data-room-live-process="">
+            {frame !== undefined && frame.blocks !== undefined && frame.blocks.length > 0 ? (
+              <TurnBlocks blocks={frame.blocks} live active={tabVisible} cwd={member.cwd} t={t} />
+            ) : (
+              <p style={styles.noticeText}>{t('liveRunning')}</p>
+            )}
+          </div>
+        ) : null}
       </div>
     </PanelCard>
   )
-}
+})
 
 export interface GroupRoomViewProps {
   readonly group: PanelGroupRecord
@@ -803,15 +1008,16 @@ export interface GroupRoomViewProps {
   readonly followTurn?: FollowTurn
   readonly onPostMessage: (groupId: string, text: string) => Promise<{
     readonly wokenChatIds: readonly string[]
-    readonly skipped: readonly { readonly chatId: string; readonly reason: string }[]
+    readonly steeredChatIds?: readonly string[]
+    readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
   }>
   readonly onOpenChat: (chatId: string) => void
   readonly onOpenGroupSettings: () => void
-  readonly onSaveMemory?: (botId: string, note: string) => Promise<void>
+  readonly onRequestSaveMemory?: (payload: MemoryPreviewPayload) => void
   readonly t: PanelTranslate
 }
 
-/** Single-stream Group Room view for a workbench Group (D100). */
+/** Single-stream Group Room view for a workbench Group (D100 calibrated). */
 export function GroupRoomView({
   group,
   source,
@@ -823,12 +1029,13 @@ export function GroupRoomView({
   onPostMessage,
   onOpenChat,
   onOpenGroupSettings,
-  onSaveMemory,
+  onRequestSaveMemory,
   t,
 }: GroupRoomViewProps): ReactNode {
   // Unsubscribe when hidden/leaving room so polling stops immediately (D46).
   const subscribe = tabVisible ? source.subscribe : NOOP_SUBSCRIBE
   const snapshot = useSyncExternalStore(subscribe, source.getSnapshot)
+  const mentionListId = useId()
 
   // Single expanded process card across the entire room -> guarantees at most 1 mounted TurnBlocks!
   const [expandedKey, setExpandedKey] = useState<string | undefined>(undefined)
@@ -865,22 +1072,28 @@ export function GroupRoomView({
     return list
   }, [activeGroup.members, botsById, chatsById])
 
+  const hostMember = useMemo(
+    () => (activeGroup.hostChatId === undefined ? undefined : members.find(m => m.chatId === activeGroup.hostChatId)),
+    [activeGroup.hostChatId, members],
+  )
+
   const runningMembers = useMemo(
     () => members.filter(m => m.chat.inFlight !== undefined),
     [members],
   )
 
-  // Composer + `@` autocomplete state (IME-safe, Enter picks without submitting).
+  // Composer + `@` autocomplete state (IME-safe, Enter picks without submitting, 0-match never submits).
   const [draft, setDraft] = useState('')
   const [cursorPos, setCursorPos] = useState(0)
   const [activeMentionIndex, setActiveMentionIndex] = useState(0)
   const [mentionDismissedAt, setMentionDismissedAt] = useState<number | undefined>(undefined)
   const [submitting, setSubmitting] = useState(false)
   const [postError, setPostError] = useState<string | undefined>(undefined)
-  const [skippedNotice, setSkippedNotice] = useState(false)
+  const [statusNotice, setStatusNotice] = useState<string | undefined>(undefined)
   const submittingRef = useRef(false)
   const composingRef = useRef(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const composerDockRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
 
   const activeQuery = useMemo(() => findActiveMentionQuery(draft, cursorPos), [cursorPos, draft])
@@ -895,6 +1108,29 @@ export function GroupRoomView({
   useEffect(() => {
     setActiveMentionIndex(0)
   }, [activeQuery?.query, mentionOpen])
+
+  // Close `@` popover on outside pointerdown (P1-4).
+  useEffect(() => {
+    if (!mentionOpen || activeQuery === undefined) return
+    const handlePointerDown = (event: PointerEvent) => {
+      const dock = composerDockRef.current
+      if (dock !== null && event.target instanceof Node && !dock.contains(event.target)) {
+        setMentionDismissedAt(activeQuery.start)
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    return () => { document.removeEventListener('pointerdown', handlePointerDown) }
+  }, [activeQuery, mentionOpen])
+
+  // Keep active `@` option scrolled into view (P1-4).
+  const activeOptionId = mentionOpen && filteredMembers[activeMentionIndex] !== undefined
+    ? `${mentionListId}-opt-${filteredMembers[activeMentionIndex]!.chatId}`
+    : undefined
+  useEffect(() => {
+    if (activeOptionId === undefined) return
+    const el = document.getElementById(activeOptionId)
+    el?.scrollIntoView?.({ block: 'nearest' })
+  }, [activeOptionId])
 
   const insertMention = useCallback((member: ResolvedRoomMember) => {
     if (activeQuery === undefined) return
@@ -931,6 +1167,8 @@ export function GroupRoomView({
   }, [draft])
 
   const detectedMentions = useMemo(() => detectMentionedMembers(draft, members), [draft, members])
+  const wakeTargets = useMemo(() => detectedMentions.filter(m => m.chat.inFlight === undefined), [detectedMentions])
+  const steerTargets = useMemo(() => detectedMentions.filter(m => m.chat.inFlight !== undefined), [detectedMentions])
 
   const submitPost = useCallback(async () => {
     if (submittingRef.current) return
@@ -939,25 +1177,58 @@ export function GroupRoomView({
     submittingRef.current = true
     setSubmitting(true)
     setPostError(undefined)
-    setSkippedNotice(false)
+    setStatusNotice(undefined)
     try {
       const res = await onPostMessage(activeGroup.id, trimmed)
       setDraft('')
       setCursorPos(0)
       setMentionDismissedAt(undefined)
-      if (res.skipped.length > 0) setSkippedNotice(true)
+      const notices: string[] = []
+      const steeredIds = res.steeredChatIds ?? []
+      if (steeredIds.length > 0) {
+        const steeredNames = steeredIds
+          .map(id => members.find(m => m.chatId === id)?.name ?? id)
+          .join(', ')
+        notices.push(t('roomSteerSent', { names: steeredNames }))
+      }
+      for (const skip of res.skipped) {
+        const skipName = skip.name ?? members.find(m => m.chatId === skip.chatId)?.name ?? skip.chatId
+        if (skip.reason === 'steer-unsupported') {
+          notices.push(t('roomSteerUnsupported', { name: skipName }))
+        } else {
+          notices.push(t('roomSkippedBusy'))
+        }
+      }
+      if (notices.length > 0) setStatusNotice(notices.join('；'))
       await source.refresh()
       requestAnimationFrame(() => {
         const el = scrollRef.current
         if (el !== null) el.scrollTop = el.scrollHeight
       })
-    } catch {
-      setPostError(t('roomPostError'))
+    } catch (error: unknown) {
+      // D100 A2: preserve draft verbatim on failure and show D31-safe error above composer.
+      setPostError(mapRoomPostError(error, t))
     } finally {
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [activeGroup.id, draft, onPostMessage, source, t])
+  }, [activeGroup.id, draft, members, onPostMessage, source, t])
+
+  // Safe in-place retry for a failed reply card without disturbing other bots (D100 D).
+  const handleRetryReply = useCallback((reply: PanelGroupReplyPost) => {
+    const orig = snapshot.entries.find(
+      (e): e is PanelGroupUserPost => e.kind === 'post' && e.seq === reply.inReplyToSeq,
+    )
+    const body = orig !== undefined ? orig.text : ''
+    const hasMention = detectMentionedMembers(body, members).some(m => m.chatId === reply.chatId)
+    const retryText = hasMention ? body : `@${reply.authorName} ${body}`.trim()
+    if (retryText === '') return
+    setPostError(undefined)
+    setStatusNotice(undefined)
+    void onPostMessage(activeGroup.id, retryText)
+      .then(() => source.refresh())
+      .catch((error: unknown) => { setPostError(mapRoomPostError(error, t)) })
+  }, [activeGroup.id, members, onPostMessage, snapshot.entries, source, t])
 
   if (snapshot.status === 'gone') {
     return (
@@ -972,6 +1243,9 @@ export function GroupRoomView({
 
   const now = snapshot.fetchedAt ?? Date.now()
   const canSubmit = !submitting && draft.trim() !== ''
+  const composerPlaceholder = hostMember !== undefined
+    ? t('roomComposerHostPlaceholder', { name: hostMember.name })
+    : t('roomComposerPlaceholder')
 
   return (
     <section
@@ -991,22 +1265,14 @@ export function GroupRoomView({
             <Button
               size="sm"
               variant="ghost"
-              style={GHOST_LINK_STYLE}
-              aria-label={t('workbenchGroupAddMemberAria')}
-              data-room-add-member=""
-              onClick={onOpenGroupSettings}
-            >
-              {t('workbenchGroupAddMember')}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
               icon={<IconSettingsOutlineRegular size={14} />}
               aria-label={t('workbenchGroupSettingsAria')}
               title={t('workbenchGroupSettings')}
               data-room-settings=""
               onClick={onOpenGroupSettings}
-            />
+            >
+              {t('workbenchGroupSettings')}
+            </Button>
           </div>
         </div>
         {activeGroup.defaultCwd !== undefined ? (
@@ -1018,29 +1284,45 @@ export function GroupRoomView({
         ) : null}
         {members.length > 0 ? (
           <div style={styles.memberStrip} data-room-members="">
-            {members.map(member => (
-              <Fragment key={member.chatId}>
-                <Pill
-                  onClick={() => { appendMentionChip(member) }}
-                  title={`${member.name} (${member.cwd})`}
-                  data-room-member-pill={member.chatId}
-                >
-                  <span style={styles.memberPillInner}>
-                    <ChatStateDot state={member.chat.inFlight !== undefined ? 'ongoing' : member.chat.active ? 'done' : 'idle'} still />
-                    <span style={styles.memberPillName}>{member.name}</span>
-                    <MetaDot style={META_DOT_COMPACT_STYLE} />
-                    <span style={styles.memberPillCwd}>{shortenDisplayPath(member.cwd)}</span>
-                  </span>
-                </Pill>
-                {member.chat.groupContextUnavailable === true ? (
-                  <Tag tone="warning">
-                    <span title={t('roomCodexNoticeTitle')} data-room-codex-notice={member.chatId}>
-                      {t('roomCodexNotice')}
+            {members.map(member => {
+              const isHost = activeGroup.hostChatId === member.chatId
+              return (
+                <span key={member.chatId} style={styles.memberChipGroup} data-room-member-group={member.chatId}>
+                  <Pill
+                    onClick={() => { appendMentionChip(member) }}
+                    title={`${member.name} (${member.cwd})`}
+                    data-room-member-pill={member.chatId}
+                  >
+                    <span style={styles.memberPillInner}>
+                      {/* P0-2: unified chatDotState matching left rail semantics + still per D56. */}
+                      <ChatStateDot state={chatDotState(member.chat)} still />
+                      <span style={styles.memberPillName}>{member.name}</span>
+                      {isHost ? <Tag tone="info">{t('workbenchGroupHostBadge')}</Tag> : null}
+                      {member.chat.inFlight !== undefined ? (
+                        <>
+                          <MetaDot style={META_DOT_COMPACT_STYLE} />
+                          <span style={styles.memberPillElapsed} data-room-member-elapsed={member.chatId}>
+                            <LiveElapsed startedAt={member.chat.inFlight.startedAt} now={now} t={t} />
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <MetaDot style={META_DOT_COMPACT_STYLE} />
+                          <span style={styles.memberPillCwd}>{shortenDisplayPath(member.cwd)}</span>
+                        </>
+                      )}
                     </span>
-                  </Tag>
-                ) : null}
-              </Fragment>
-            ))}
+                  </Pill>
+                  {member.chat.groupContextUnavailable === true ? (
+                    <Tag tone="warning">
+                      <span title={t('roomCodexNoticeTitle')} data-room-codex-notice={member.chatId}>
+                        {t('roomCodexNotice')}
+                      </span>
+                    </Tag>
+                  ) : null}
+                </span>
+              )
+            })}
           </div>
         ) : null}
       </header>
@@ -1090,7 +1372,8 @@ export function GroupRoomView({
                   expanded={expandedKey === `reply:${entry.seq}`}
                   onToggleExpand={toggleExpanded}
                   onOpenChat={onOpenChat}
-                  onSaveMemory={onSaveMemory}
+                  onRequestSaveMemory={onRequestSaveMemory}
+                  onRetry={handleRetryReply}
                   sourceFor={sourceFor}
                   t={t}
                 />
@@ -1113,22 +1396,26 @@ export function GroupRoomView({
         )}
       </div>
 
-      <div style={styles.composerDock} data-room-composer="">
+      <div ref={composerDockRef} style={styles.composerDock} data-room-composer="">
         {mentionOpen ? (
-          <div
+          <MenuSurface
+            compact
+            id={mentionListId}
             role="listbox"
             aria-label={t('roomMentionListAria')}
             style={styles.mentionPopover}
             data-room-mention-popover=""
           >
             {filteredMembers.length === 0 ? (
-              <p style={{ ...styles.noticeText, padding: '6px 10px' }}>{t('roomMentionNoMatch')}</p>
+              <p style={{ ...styles.noticeText, padding: '6px 10px' }} data-room-mention-empty="">{t('roomMentionNoMatch')}</p>
             ) : (
               filteredMembers.map((member, index) => {
                 const isSelected = index === activeMentionIndex
+                const optId = `${mentionListId}-opt-${member.chatId}`
                 return (
                   <button
                     key={member.chatId}
+                    id={optId}
                     type="button"
                     role="option"
                     aria-selected={isSelected}
@@ -1145,11 +1432,11 @@ export function GroupRoomView({
                 )
               })
             )}
-          </div>
+          </MenuSurface>
         ) : null}
 
         {postError !== undefined ? <p role="alert" style={styles.errorText} data-room-post-error="">{postError}</p> : null}
-        {skippedNotice ? <p role="status" style={styles.composerHint}>{t('roomSkippedBusy')}</p> : null}
+        {statusNotice !== undefined ? <p role="status" style={styles.composerHint} data-room-status-notice="">{statusNotice}</p> : null}
 
         <div style={styles.composerBox}>
           <textarea
@@ -1158,10 +1445,12 @@ export function GroupRoomView({
             rows={2}
             value={draft}
             disabled={submitting}
-            placeholder={t('roomComposerPlaceholder')}
+            placeholder={composerPlaceholder}
             aria-label={t('roomComposerAria')}
             aria-autocomplete="list"
             aria-expanded={mentionOpen}
+            aria-controls={mentionOpen ? mentionListId : undefined}
+            aria-activedescendant={activeOptionId}
             data-room-input=""
             onCompositionStart={() => { composingRef.current = true }}
             onCompositionEnd={() => { composingRef.current = false }}
@@ -1169,7 +1458,7 @@ export function GroupRoomView({
               setDraft(e.target.value)
               setCursorPos(e.target.selectionStart ?? e.target.value.length)
               if (postError !== undefined) setPostError(undefined)
-              if (skippedNotice) setSkippedNotice(false)
+              if (statusNotice !== undefined) setStatusNotice(undefined)
             }}
             onClick={e => {
               setCursorPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length)
@@ -1180,33 +1469,35 @@ export function GroupRoomView({
             onKeyDown={e => {
               const composing = composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229
               if (composing) return
-              if (mentionOpen && filteredMembers.length > 0) {
-                if (e.key === 'ArrowDown') {
-                  e.preventDefault()
-                  setActiveMentionIndex(prev => (prev + 1) % filteredMembers.length)
-                  return
-                }
-                if (e.key === 'ArrowUp') {
-                  e.preventDefault()
-                  setActiveMentionIndex(prev => (prev - 1 + filteredMembers.length) % filteredMembers.length)
-                  return
-                }
-                if (e.key === 'Enter' || e.key === 'Tab') {
-                  e.preventDefault()
-                  const chosen = filteredMembers[activeMentionIndex] ?? filteredMembers[0]
-                  if (chosen !== undefined) insertMention(chosen)
-                  return
-                }
+              if (mentionOpen) {
                 if (e.key === 'Escape') {
                   e.preventDefault()
                   if (activeQuery !== undefined) setMentionDismissedAt(activeQuery.start)
                   return
                 }
-              }
-              if (e.key === 'Escape' && mentionOpen && activeQuery !== undefined) {
-                e.preventDefault()
-                setMentionDismissedAt(activeQuery.start)
-                return
+                if (filteredMembers.length > 0) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault()
+                    setActiveMentionIndex(prev => (prev + 1) % filteredMembers.length)
+                    return
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault()
+                    setActiveMentionIndex(prev => (prev - 1 + filteredMembers.length) % filteredMembers.length)
+                    return
+                  }
+                }
+                // P1-4: NEVER submit a half-typed post while `@` popover is open — even with 0 matches!
+                if (e.key === 'Enter' || e.key === 'Tab') {
+                  e.preventDefault()
+                  if (filteredMembers.length > 0) {
+                    const chosen = filteredMembers[activeMentionIndex] ?? filteredMembers[0]
+                    if (chosen !== undefined) insertMention(chosen)
+                  } else if (activeQuery !== undefined) {
+                    setMentionDismissedAt(activeQuery.start)
+                  }
+                  return
+                }
               }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
@@ -1229,16 +1520,34 @@ export function GroupRoomView({
           <p style={styles.composerHint} data-room-wake-hint="">
             {detectedMentions.length > 0 ? (
               <>
-                <span>{t('roomComposerWillWake', { names: '' })}</span>
-                {detectedMentions.map((m, idx) => (
-                  <Fragment key={m.chatId}>
-                    {idx > 0 && <MetaDot style={META_DOT_INLINE_STYLE} />}
-                    <span>@{m.name}</span>
-                  </Fragment>
-                ))}
+                {wakeTargets.length > 0 ? (
+                  <>
+                    <span>{t('roomComposerWillWake', { names: '' })}</span>
+                    {wakeTargets.map((m, idx) => (
+                      <Fragment key={m.chatId}>
+                        {idx > 0 && <MetaDot style={META_DOT_INLINE_STYLE} />}
+                        <span>@{m.name}</span>
+                      </Fragment>
+                    ))}
+                  </>
+                ) : null}
+                {wakeTargets.length > 0 && steerTargets.length > 0 ? <MetaDot style={META_DOT_INLINE_STYLE} /> : null}
+                {steerTargets.length > 0 ? (
+                  <>
+                    <span>{t('roomComposerWillSteer', { names: '' })}</span>
+                    {steerTargets.map((m, idx) => (
+                      <Fragment key={m.chatId}>
+                        {idx > 0 && <MetaDot style={META_DOT_INLINE_STYLE} />}
+                        <span>@{m.name}</span>
+                      </Fragment>
+                    ))}
+                  </>
+                ) : null}
               </>
+            ) : hostMember !== undefined ? (
+              t('roomComposerHostHint', { name: hostMember.name })
             ) : (
-              t('roomComposerMemoHint')
+              t('roomComposerNoHostHint')
             )}
           </p>
         </div>

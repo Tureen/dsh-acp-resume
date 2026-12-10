@@ -94,9 +94,18 @@ export interface PanelGroupRecord {
   readonly id: string
   readonly name: string
   readonly defaultCwd?: string
+  readonly hostChatId?: string
   readonly members: readonly PanelGroupMember[]
   readonly createdAt: number
   readonly updatedAt: number
+}
+
+/** Provenance metadata when saving a Bot reply excerpt to Memory (D100 B2). */
+export interface PanelMemoryExcerptMeta {
+  readonly authorName?: string
+  readonly chatId?: string
+  readonly turnSeq?: number
+  readonly at?: number
 }
 
 /** User post in a Group Room (`groups/<id>.jsonl`, D100). */
@@ -108,6 +117,7 @@ export interface PanelGroupUserPost {
   readonly text: string
   readonly mentions: readonly string[]
   readonly mentionNames?: readonly string[]
+  readonly routedToHost?: true
 }
 
 /** Pointer-only Bot reply in a Group Room (`groups/<id>.jsonl`, D100). */

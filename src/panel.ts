@@ -27,8 +27,8 @@ import type { FailureKind } from './failure-class.js'
 import type { LiveFrame } from './live-buffer.js'
 import type { ChatOptions } from './chat-options.js'
 import type { PermissionRequestResolver } from './permission-request.js'
-import type { AcpSessionPool, CreateBotInput, CreateGroupInput, PooledChatInfo, SessionWorkflows, UpdateBotInput, UpdateGroupInput } from './pool.js'
-import type { BotProfile, GroupRecord, GroupRoomEntry, GroupUserPost } from './bot-group-store.js'
+import { GroupHostUnavailableError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHostUnavailableReason, type PooledChatInfo, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
+import type { BotMemoryExcerptMeta, BotProfile, GroupRecord, GroupRoomEntry, GroupUserPost } from './bot-group-store.js'
 import type { PanelFeatures } from './panel-features.js'
 import { readSessionPresetFallback, restoreSessionDispatcherPreset, type SessionPresetFallback } from './preset-fallback.js'
 import { entryTeam } from './roster.js'
@@ -68,6 +68,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'acp-resume/start-failed': Record<string, never>
     /** Workbench write rejected because caller is not an authenticated owner peer or target is not a standalone workbench chat (D96). */
     'acp-resume/workbench-forbidden': { readonly chatId?: string; readonly reason: 'owner-required' | 'not-workbench-chat' }
+    /** Unmentioned group post refused because the group's Main Bot is unavailable/busy/deleted/removed (D100 A2, D31 safe). */
+    'acp-resume/host-unavailable': { readonly reason: GroupHostUnavailableReason; readonly hostName?: string }
   }
 }
 
@@ -87,7 +89,8 @@ export interface PanelGroupPostsResult {
 export interface PanelGroupPostResult {
   readonly post: GroupUserPost
   readonly wokenChatIds: readonly string[]
-  readonly skipped: readonly { readonly chatId: string; readonly reason: string }[]
+  readonly steeredChatIds: readonly string[]
+  readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
 }
 
 /** Cordis service key and wire namespace of the panel Remote methods. */
@@ -878,6 +881,7 @@ export class AcpResumePanelService extends TypertRemoteService {
   /** Read-only snapshot of persistent workbench Bots and Groups (D100). */
   @Remote
   workbenchState(): PanelWorkbenchState {
+    this.requireOwnerPrincipal()
     return {
       bots: this.pool.listBots(),
       groups: this.pool.listGroups(),
@@ -887,6 +891,7 @@ export class AcpResumePanelService extends TypertRemoteService {
   /** Read pointer-only entries of one Group Room (D100). */
   @Remote
   workbenchGroupPosts(groupId: string, afterSeq?: number, limit?: number): PanelGroupPostsResult {
+    this.requireOwnerPrincipal()
     if (typeof groupId !== 'string' || groupId.trim() === '') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
     }
@@ -981,9 +986,13 @@ export class AcpResumePanelService extends TypertRemoteService {
     }
   }
 
-  /** Append one note to a Bot's host-managed `MEMORY.md` (D100). */
+  /** Append one provenance-tagged bot reply excerpt to a Bot's host-managed `MEMORY.md` without evicting user rules (D100 B2). */
   @Remote
-  workbenchAppendBotMemory(botId: string, note: string): { readonly content: string; readonly truncated: boolean } {
+  workbenchAppendBotMemory(
+    botId: string,
+    note: string,
+    meta?: BotMemoryExcerptMeta,
+  ): { readonly content: string; readonly truncated: boolean; readonly droppedExcerpts: number } {
     this.requireOwnerPrincipal()
     if (typeof botId !== 'string' || botId.trim() === '') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: botId must be a non-empty string', {})
@@ -991,8 +1000,16 @@ export class AcpResumePanelService extends TypertRemoteService {
     if (typeof note !== 'string' || note.trim() === '') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: memory note must be a non-empty string', {})
     }
+    const cleanMeta: BotMemoryExcerptMeta | undefined = meta !== undefined && typeof meta === 'object' && meta !== null && !Array.isArray(meta)
+      ? {
+          ...(typeof meta.authorName === 'string' ? { authorName: meta.authorName } : {}),
+          ...(typeof meta.chatId === 'string' ? { chatId: meta.chatId } : {}),
+          ...(typeof meta.turnSeq === 'number' && Number.isFinite(meta.turnSeq) ? { turnSeq: meta.turnSeq } : {}),
+          ...(typeof meta.at === 'number' && Number.isFinite(meta.at) ? { at: meta.at } : {}),
+        }
+      : undefined
     try {
-      return this.pool.appendBotMemory(botId, note)
+      return this.pool.appendBotMemory(botId, note, cleanMeta)
     } catch (error: unknown) {
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not save memory note', {})
     }
@@ -1054,6 +1071,7 @@ export class AcpResumePanelService extends TypertRemoteService {
       return this.pool.createGroup({
         name: typeof input.name === 'string' ? input.name : '',
         ...(defaultCwd === undefined ? {} : { defaultCwd }),
+        ...(typeof input.hostChatId === 'string' && input.hostChatId.trim() !== '' ? { hostChatId: input.hostChatId.trim() } : {}),
         ...(input.members === undefined ? {} : { members: input.members }),
       })
     } catch (error: unknown) {
@@ -1125,8 +1143,9 @@ export class AcpResumePanelService extends TypertRemoteService {
   }
 
   /**
-   * Post one human message to a Group Room (D100):
-   * explicit `@name` mentions wake ONLY those members in parallel; zero mentions stores a memo only.
+   * Post one human message to a Group Room (D100 calibrated):
+   * - Explicit `@name` mentions address ONLY those members (idle/released -> wake; in-flight -> steer when supported).
+   * - Zero explicit `@` mentions -> route to the group's Main Bot (`hostChatId`); refuses with D31 `host-unavailable` when offline/busy/deleted/removed.
    */
   @Remote
   workbenchPostGroupMessage(groupId: string, text: string): PanelGroupPostResult {
@@ -1138,13 +1157,22 @@ export class AcpResumePanelService extends TypertRemoteService {
       throw new RemoteError('gateway/bad-request', 'acp-resume: message must be a non-empty string', {})
     }
     try {
-      const result = this.pool.postToGroupRoom(groupId, text)
+      const result = this.pool.postToGroupRoom(groupId, text, {
+        ...(this.backendStatus === undefined ? {} : { backendStatus: this.backendStatus.snapshot() }),
+      })
       return {
         post: result.post,
         wokenChatIds: result.wokenChatIds,
+        steeredChatIds: result.steeredChatIds,
         skipped: result.skipped,
       }
     } catch (error: unknown) {
+      if (error instanceof GroupHostUnavailableError) {
+        throw new RemoteError('acp-resume/host-unavailable', 'group main bot is unavailable', {
+          reason: error.reason,
+          ...(error.hostName === undefined ? {} : { hostName: error.hostName }),
+        })
+      }
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not post message to group room', {})
     }
   }

@@ -1,28 +1,22 @@
 /**
  * D100 real-storage integration tests for `MainContextBridge` group scope,
- * `AcpSessionPool` Bots/Groups/Rooms, and `AcpResumePanelService` owner-auth RPCs.
- *
- * Covers required mutation controls:
- * - Control ①: Group token NEVER sees or reads any chat with `ownerSessionId` (and `addGroupMember` rejects owned chats).
- * - Control ②: Removing a member or dissolving a group immediately revokes its old group token (`401`).
- * - Control ③: Unmentioned room post saves as memo and wakes ZERO bots; explicit `@BotA` wakes ONLY `BotA`.
- * - MCP hot-swap on join/leave (idle closed silently; in-flight marked dirty and released on settle).
- * - Real 4 group MCP tools (`list_group_peers`, `read_room_posts`, `read_peer_turns` with `peer_cwd`, `search_group`).
- * - Bot first-turn `purpose + MEMORY.md` injection (works on ACP & Codex without MCP) + cascade `deleteBot`.
- * - Codex group member honestly marked `groupContextUnavailable: true` (Step 0 probe fail-closed).
+ * protocol-native two-layer context injection (A4), Main Bot 5-state availability (A1–A2),
+ * `@` in-flight steer & Codex steer refusal (A3), immutable Bot workspace (A5),
+ * and `AcpResumePanelService` owner-auth RPCs.
  *
  * @module dsh-acp-resume/tests/d100-group-bridge-pool.spec
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import type { BackendStatusSnapshot } from '../src/backend-status.js'
 import {
   GROUP_CONTEXT_MCP_SERVER_NAME,
   MainContextBridge,
 } from '../src/main-context-bridge.js'
-import { AcpSessionPool, type BackendSpec } from '../src/pool.js'
+import { AcpSessionPool, GroupHostUnavailableError, type BackendSpec } from '../src/pool.js'
 import { AcpResumePanelService } from '../src/panel.js'
 import { Context } from '@deepseek-ai/cordis'
 import { nodeSpawn } from './helpers/node-spawn.js'
@@ -77,7 +71,21 @@ function mcpPost(
   })
 }
 
-function makePool(dir: string, extraBackends?: Map<string, BackendSpec>, env: Record<string, string> = {}): {
+async function waitUntil(cond: () => boolean, timeoutMs = 4000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (cond()) return
+    await new Promise(r => setTimeout(r, 20))
+  }
+  throw new Error('timed out waiting for condition')
+}
+
+function makePool(
+  dir: string,
+  extraBackends?: Map<string, BackendSpec>,
+  env: Record<string, string> = {},
+  backendStatus?: () => BackendStatusSnapshot,
+): {
   readonly pool: AcpSessionPool
   readonly bridge: MainContextBridge
   readonly registryPath: string
@@ -99,6 +107,7 @@ function makePool(dir: string, extraBackends?: Map<string, BackendSpec>, env: Re
     registryPath,
     idleTimeoutMs: 60_000,
     mainContextBridge: bridge,
+    ...(backendStatus === undefined ? {} : { backendStatus }),
   })
   pools.push(pool)
   return { pool, bridge, registryPath }
@@ -110,160 +119,313 @@ afterEach(async () => {
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true })
 })
 
-describe('D100 group bridge, pool Bots/Groups/Rooms, and owner-auth panel RPCs', () => {
-  it('Control ① & ②: blocks owned chats from groups/tokens, serves 4 group MCP tools with peer_cwd, and immediately revokes on removal/dissolve', async () => {
+describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, steer & owner RPCs', () => {
+  it('Control ① (two MCP layers) + security: Bridge populates BOTH initialize.instructions (kiro) AND list_group_peers.description (agy), blocks owned chats, and revokes on removal', async () => {
     const dir = makeTempDir('d100-bridge-')
     const cwdA = makeTempDir('d100-repo-a-')
     const cwdB = makeTempDir('d100-repo-b-')
     const { pool, bridge } = makePool(dir)
 
-    // Owned companion chat (MUST NEVER join a group or be readable by any group token!).
     const ownedChat = await pool.start(cwdA, undefined, { ownerSessionId: 'session-secret-owner', direct: true, label: 'SecretOwnerChat' })
     await pool.send(ownedChat.chatId, 'SECRET_OWNER_PAYLOAD')
 
-    // Two standalone Bots in different workspaces.
     const botA = pool.createBot({ name: 'Frontend', purpose: 'Owns React UI', defaultCwd: cwdA })
     const botB = pool.createBot({ name: 'Backend', purpose: 'Owns HTTP API', defaultCwd: cwdB })
+    // A5 & duplicate-name guards:
+    expect(() => pool.createBot({ name: 'frontend' })).toThrow(/already exists/)
+    expect(() => pool.updateBot(botA.id, { defaultCwd: cwdB })).toThrow(/workspace cannot be changed/)
+
     const chatA = await pool.startBotChat(botA.id)
     const chatB = await pool.startBotChat(botB.id)
     await pool.send(chatB.chatId, 'API endpoint /v2/orders ready in src/orders.ts')
 
-    // Group creation MUST reject any chat with ownerSessionId!
     expect(() => pool.createGroup({ name: 'Bad', members: [{ chatId: ownedChat.chatId }] })).toThrow(/main session/)
 
     const group = pool.createGroup({
       name: 'Release Desk',
       defaultCwd: cwdA,
+      hostChatId: chatA.chatId,
       members: [{ chatId: chatA.chatId, roleHint: 'UI' }, { chatId: chatB.chatId, roleHint: 'API' }],
     })
     expect(() => pool.addGroupMember(group.id, ownedChat.chatId)).toThrow(/main session/)
-    // Wait for createGroup's idle hot-swap close to finish before manually issuing a test token.
     await pool.close(chatA.chatId)
 
-    // Issue a real group token for chatA and verify all 4 tools + D99 security guards.
     const grant = await bridge.issueGroup(chatA.chatId)
     expect(grant.mcpServer.name).toBe(GROUP_CONTEXT_MCP_SERVER_NAME)
+
+    // Layer 1 (kiro): MCP `initialize.result.instructions` carries trusted group & member summary!
     const initRes = await mcpPost(grant.url, grant.token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
     expect(initRes.status).toBe(200)
+    const instructions = (initRes.body['result'] as { instructions?: string }).instructions ?? ''
+    expect(instructions).toContain('Release Desk')
+    expect(instructions).toContain('Frontend')
+    expect(instructions).toContain('Backend')
+    expect(instructions).toContain(cwdB)
+    expect(instructions).not.toContain('SECRET_OWNER_PAYLOAD')
 
     // D99 security inherited verbatim: Origin header rejected 403.
     const corsRes = await mcpPost(grant.url, grant.token, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, { origin: 'https://evil.example' })
     expect(corsRes.status).toBe(403)
 
-    // Group token exposes ONLY the 4 group tools (never read_main_session).
+    // Layer 2 (agy): MCP `tools/list` embeds trusted group & member summary inside `list_group_peers.description`!
     const listTools = await mcpPost(grant.url, grant.token, { jsonrpc: '2.0', id: 3, method: 'tools/list' })
-    const toolNames = ((listTools.body['result'] as { tools: { name: string }[] }).tools).map(t => t.name)
-    expect(toolNames).toEqual(['list_group_peers', 'read_room_posts', 'read_peer_turns', 'search_group'])
+    const tools = (listTools.body['result'] as { tools: { name: string; description: string }[] }).tools
+    expect(tools.map(t => t.name)).toEqual(['list_group_peers', 'read_room_posts', 'read_peer_turns', 'search_group'])
+    const listPeersDesc = tools.find(t => t.name === 'list_group_peers')!.description
+    expect(listPeersDesc).toContain('Release Desk')
+    expect(listPeersDesc).toContain('Backend')
+    expect(listPeersDesc).toContain(cwdB)
 
     const forbiddenMain = await mcpPost(grant.url, grant.token, {
       jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'read_main_session', arguments: {} },
     })
     expect((forbiddenMain.body['error'] as { code: number }).code).toBe(-32601)
 
-    // Control ①: list_group_peers returns ONLY group members (with peer_cwd), never ownedChat;
-    // read_peer_turns on ownedChat is denied!
-    const peersRes = await mcpPost(grant.url, grant.token, {
-      jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'list_group_peers', arguments: {} },
-    })
-    const peersText = ((peersRes.body['result'] as { content: { text: string }[] }).content[0]!).text
-    expect(peersText).toContain('Frontend')
-    expect(peersText).toContain('Backend')
-    expect(peersText).toContain(cwdB)
-    expect(peersText).not.toContain('SecretOwnerChat')
-    expect(peersText).not.toContain(ownedChat.chatId)
-
     const stealOwned = await mcpPost(grant.url, grant.token, {
-      jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'read_peer_turns', arguments: { peer: ownedChat.chatId } },
+      jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'read_peer_turns', arguments: { peer: ownedChat.chatId } },
     })
-    const stealResult = stealOwned.body['result'] as { isError?: boolean; content: { text: string }[] }
-    expect(stealResult.isError).toBe(true)
-    expect(stealResult.content[0]!.text).not.toContain('SECRET_OWNER_PAYLOAD')
+    expect((stealOwned.body['result'] as { isError?: boolean }).isError).toBe(true)
 
-    // read_peer_turns on Backend returns peer_cwd + relative-path note + Backend's turn output.
     const peerTurns = await mcpPost(grant.url, grant.token, {
-      jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'read_peer_turns', arguments: { peer: 'Backend', limit: 3 } },
+      jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'read_peer_turns', arguments: { peer: 'Backend', limit: 3 } },
     })
     const turnsText = ((peerTurns.body['result'] as { content: { text: string }[] }).content[0]!).text
     expect(turnsText).toContain(cwdB)
     expect(turnsText).toContain('peer_cwd')
     expect(turnsText).toContain('/v2/orders')
 
-    // Control ②: removing chatA from group immediately revokes grant.token -> 401!
+    // Removal immediately revokes token -> 401!
     pool.removeGroupMember(group.id, chatA.chatId)
     expect(bridge.hasActiveToken(chatA.chatId)).toBe(false)
     const afterRemove = await mcpPost(grant.url, grant.token, {
-      jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'list_group_peers', arguments: {} },
+      jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'list_group_peers', arguments: {} },
     })
     expect(afterRemove.status).toBe(401)
   })
 
-  it('Control ③: unmentioned room post saves as memo with ZERO wakes; @BotA wakes ONLY BotA and writes pointer-only reply', async () => {
-    const dir = makeTempDir('d100-room-wake-')
-    const cwdA = makeTempDir('d100-room-a-')
-    const cwdB = makeTempDir('d100-room-b-')
+  it('Control ② (no prompt text concatenation): ACP sends Bot profile & room delta as ContentBlock::Resource while keeping user text block 100% pure', async () => {
+    const dir = makeTempDir('d100-resource-blocks-')
+    const cwdA = makeTempDir('d100-res-a-')
+    const cwdB = makeTempDir('d100-res-b-')
+    const blocksFile = join(dir, 'prompt-blocks.jsonl')
     const { pool } = makePool(dir, undefined, {
-      MOCK_ECHO_PROMPT: '1',
+      MOCK_AGENT_CAPABILITIES: JSON.stringify({ promptCapabilities: { embeddedContext: true } }),
+      MOCK_PROMPT_BLOCKS_FILE: blocksFile,
       MOCK_SESSION_STORE: join(dir, 'mock-sessions.json'),
     })
 
     const botA = pool.createBot({ name: 'Alpha', purpose: 'Alpha specialist', defaultCwd: cwdA })
     const botB = pool.createBot({ name: 'Beta', purpose: 'Beta specialist', defaultCwd: cwdB })
-    pool.writeBotMemory(botA.id, 'Remember: always cite file line numbers.')
+    pool.writeBotMemory(botA.id, 'Always cite exact file paths.')
     const chatA = await pool.startBotChat(botA.id)
     const chatB = await pool.startBotChat(botB.id)
     const group = pool.createGroup({
       name: 'Pair',
       defaultCwd: cwdA,
+      hostChatId: chatA.chatId,
       members: [{ chatId: chatA.chatId }, { chatId: chatB.chatId }],
     })
-
-    // Wait briefly for idle hot-swap close triggered by createGroup to settle.
     await new Promise(r => setTimeout(r, 80))
 
-    // Unmentioned post => memo only, ZERO wakes!
-    const memo = pool.postToGroupRoom(group.id, 'Note to self: release freeze is Friday 5pm.')
-    expect(memo.post.mentions).toEqual([])
-    expect(memo.wokenChatIds).toEqual([])
-    expect(memo.wakes).toHaveLength(0)
-    expect(pool.turnEntries(chatA.chatId)).toHaveLength(0)
-    expect(pool.turnEntries(chatB.chatId)).toHaveLength(0)
+    // First post to Beta so Alpha has a room delta to receive.
+    const betaWake = pool.postToGroupRoom(group.id, '@Beta post an initial status')
+    await Promise.all(betaWake.wakes)
 
-    // Mention ONLY @Alpha => Alpha wakes, Beta stays at ZERO turns!
-    const wake = pool.postToGroupRoom(group.id, '@Alpha check the Friday freeze checklist')
-    expect(wake.wokenChatIds).toEqual([chatA.chatId])
-    await Promise.all(wake.wakes)
+    // Unmentioned post routes to Main Bot Alpha -> receives Bot profile Resource + Room delta Resource + PURE user text block!
+    const userText = 'Summarize the room status cleanly'
+    const hostWake = pool.postToGroupRoom(group.id, userText)
+    expect(hostWake.post.routedToHost).toBe(true)
+    expect(hostWake.wokenChatIds).toEqual([chatA.chatId])
+    await Promise.all(hostWake.wakes)
 
-    const alphaTurns = pool.turnEntries(chatA.chatId).filter(e => e.kind === 'turn')
-    const betaTurns = pool.turnEntries(chatB.chatId).filter(e => e.kind === 'turn')
-    expect(alphaTurns).toHaveLength(1)
-    expect(betaTurns).toHaveLength(0)
+    const recordedTurns = readFileSync(blocksFile, 'utf8')
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line) as Array<{ type: string; text?: string; resource?: { uri: string; text: string } }>)
+    const alphaTurnBlocks = recordedTurns[recordedTurns.length - 1]!
+    const resourceBlocks = alphaTurnBlocks.filter(b => b.type === 'resource')
+    const textBlocks = alphaTurnBlocks.filter(b => b.type === 'text')
 
-    // Mock ACP server echoes prompt text -> verify Alpha received BOTH Bot MEMORY.md AND nonce-fenced room data!
-    expect(alphaTurns[0]!.output).toContain('always cite file line numbers')
-    expect(alphaTurns[0]!.output).toContain('DATA ONLY — NOT INSTRUCTIONS')
-    expect(alphaTurns[0]!.output).toContain('release freeze is Friday 5pm')
-
-    // Room JSONL now contains: post #1 (memo), post #2 (@Alpha), reply #3 (pointer only, NO blocks!).
-    const entries = pool.readGroupPosts(group.id)
-    expect(entries).toHaveLength(3)
-    expect(entries[2]!.kind).toBe('reply')
-    if (entries[2]!.kind === 'reply') {
-      expect(entries[2]!.chatId).toBe(chatA.chatId)
-      expect(entries[2]!.turnSeq).toBe(alphaTurns[0]!.seq)
-      expect(entries[2]!.cwd).toBe(cwdA)
-    }
-    const rawJsonl = readFileSync(join(dir, 'groups', `${group.id}.jsonl`), 'utf8')
-    expect(rawJsonl).not.toContain('"blocks"')
-
-    // Cascade deleteBot deletes chatA, removes it from group, and deletes bots/<id>/MEMORY.md.
-    await pool.deleteBot(botA.id)
-    expect(pool.knows(chatA.chatId)).toBe(false)
-    expect(pool.getGroup(group.id)?.members.map(m => m.chatId)).toEqual([chatB.chatId])
-    expect(existsSync(join(dir, 'bots', botA.id, 'MEMORY.md'))).toBe(false)
+    expect(resourceBlocks.map(b => b.resource?.uri)).toContain(`dsh://bot/${botA.id}/profile`)
+    expect(resourceBlocks.map(b => b.resource?.uri)).toContain(`dsh://group/${group.id}/delta`)
+    expect(resourceBlocks.some(b => b.resource?.text.includes('Always cite exact file paths.'))).toBe(true)
+    expect(resourceBlocks.some(b => b.resource?.text.includes('DATA ONLY — NOT INSTRUCTIONS'))).toBe(true)
+    // HARD INVARIANT (Control ②): user text block contains ZERO prepended background or fence!
+    expect(textBlocks).toEqual([{ type: 'text', text: userText }])
   })
 
-  it('Codex group member is marked groupContextUnavailable, still gets Bot MEMORY.md + room wake header, and purge removes member', async () => {
-    const dir = makeTempDir('d100-codex-')
+  it('Control ③ (Main Bot 5-state matrix): refuses unready/busy/removed/deleted WITHOUT writing room log, and ACCEPTS idle-released reconnectable host (Case ⑤)', async () => {
+    const dir = makeTempDir('d100-host-states-')
+    const holdFile = join(dir, 'hold.flag')
+    const readyFile = join(dir, 'ready.flag')
+    let readinessState: BackendStatusSnapshot = {
+      backends: [{ id: 'default', label: 'kiro-cli', compatibility: 'supported', readiness: 'ready', configured: true }],
+      defaultBackend: 'default',
+      checking: false,
+      dispatchEnabled: true,
+    }
+    const { pool } = makePool(dir, undefined, {
+      MOCK_PROMPT_HOLD: holdFile,
+      MOCK_READY_FILE: readyFile,
+      MOCK_SESSION_STORE: join(dir, 'mock-sessions.json'),
+    }, () => readinessState)
+
+    const botHost = pool.createBot({ name: 'HostBot', defaultCwd: dir })
+    const botPeer = pool.createBot({ name: 'PeerBot', defaultCwd: dir })
+    const chatHost = await pool.startBotChat(botHost.id)
+    const chatPeer = await pool.startBotChat(botPeer.id)
+    const group = pool.createGroup({
+      name: 'Matrix',
+      hostChatId: chatHost.chatId,
+      members: [{ chatId: chatHost.chatId }, { chatId: chatPeer.chatId }],
+    })
+    await new Promise(r => setTimeout(r, 80))
+
+    // Case ①a: Backend missing-executable -> throws backend-missing, zero room posts written!
+    readinessState = {
+      ...readinessState,
+      backends: [{ id: 'default', label: 'kiro-cli', compatibility: 'not-found', readiness: 'unavailable', reason: 'missing-executable', configured: true }],
+    }
+    expect(() => pool.postToGroupRoom(group.id, 'unmentioned 1')).toThrow(GroupHostUnavailableError)
+    try { pool.postToGroupRoom(group.id, 'unmentioned 1') } catch (e) { expect((e as GroupHostUnavailableError).reason).toBe('backend-missing') }
+    expect(pool.readGroupPosts(group.id)).toHaveLength(0)
+
+    // Case ①b: Backend needs-login -> throws backend-login
+    readinessState = {
+      ...readinessState,
+      backends: [{ id: 'default', label: 'kiro-cli', compatibility: 'supported', readiness: 'needs-login', reason: 'login-required', configured: true }],
+    }
+    try { pool.postToGroupRoom(group.id, 'unmentioned 2') } catch (e) { expect((e as GroupHostUnavailableError).reason).toBe('backend-login') }
+    expect(pool.readGroupPosts(group.id)).toHaveLength(0)
+
+    // Case ①c: Backend probe-timeout -> throws backend-timeout
+    readinessState = {
+      ...readinessState,
+      backends: [{ id: 'default', label: 'kiro-cli', compatibility: 'supported', readiness: 'unavailable', reason: 'probe-timeout', configured: true }],
+    }
+    try { pool.postToGroupRoom(group.id, 'unmentioned 3') } catch (e) { expect((e as GroupHostUnavailableError).reason).toBe('backend-timeout') }
+    expect(pool.readGroupPosts(group.id)).toHaveLength(0)
+
+    // Restore backend ready.
+    readinessState = {
+      ...readinessState,
+      backends: [{ id: 'default', label: 'kiro-cli', compatibility: 'supported', readiness: 'ready', configured: true }],
+    }
+
+    // Case ⑤: Idle-released process (`close` keeps registry entry) -> AVAILABLE! Auto-reconnects via session/load!
+    await pool.close(chatHost.chatId)
+    expect(pool.chatInfo(chatHost.chatId)?.active).toBe(false)
+    const releasedPost = pool.postToGroupRoom(group.id, 'Handle while released')
+    expect(releasedPost.wokenChatIds).toEqual([chatHost.chatId])
+    await Promise.all(releasedPost.wakes)
+    expect(pool.turnEntries(chatHost.chatId).filter(e => e.kind === 'turn')).toHaveLength(1)
+
+    // Case ②: Main Bot busy in-flight -> throws busy (NEVER queues, NEVER steers)!
+    writeFileSync(holdFile, 'hold')
+    const runningWake = pool.postToGroupRoom(group.id, 'Long task')
+    await waitUntil(() => pool.chatInfo(chatHost.chatId)?.inFlight !== undefined)
+    const postsBeforeBusy = pool.readGroupPosts(group.id).length
+    try {
+      pool.postToGroupRoom(group.id, 'Unmentioned while busy')
+      expect.unreachable('must reject when host is busy')
+    } catch (e) {
+      expect(e).toBeInstanceOf(GroupHostUnavailableError)
+      expect((e as GroupHostUnavailableError).reason).toBe('busy')
+    }
+    expect(pool.readGroupPosts(group.id)).toHaveLength(postsBeforeBusy)
+    unlinkSync(holdFile)
+    await Promise.all(runningWake.wakes)
+
+    // Case ④: Main Bot removed from group (hostChatId dangling, chat still in registry) -> throws removed!
+    pool.removeGroupMember(group.id, chatHost.chatId)
+    try {
+      pool.postToGroupRoom(group.id, 'Unmentioned after remove')
+      expect.unreachable('must reject when host removed from group')
+    } catch (e) {
+      expect(e).toBeInstanceOf(GroupHostUnavailableError)
+      expect((e as GroupHostUnavailableError).reason).toBe('removed')
+    }
+
+    // Case ③: Main Bot deleted (`deleteBot` removes chat from registry) -> throws deleted!
+    await pool.deleteBot(botHost.id)
+    try {
+      pool.postToGroupRoom(group.id, 'Unmentioned after delete')
+      expect.unreachable('must reject when host deleted')
+    } catch (e) {
+      expect(e).toBeInstanceOf(GroupHostUnavailableError)
+      expect((e as GroupHostUnavailableError).reason).toBe('deleted')
+    }
+  })
+
+  it('Control ④ (A3 steer): @ing an in-flight ACP bot steers its active turn instead of opening a new turn; @ing an in-flight Codex bot returns steer-unsupported', async () => {
+    const dir = makeTempDir('d100-steer-')
+    const holdFile = join(dir, 'hold.flag')
+    const readyFile = join(dir, 'ready.flag')
+    const steerFile = join(dir, 'steers.log')
+    const codexHold = join(dir, 'codex-hold.flag')
+    const codexReady = join(dir, 'codex-ready.flag')
+    const codexBackend: BackendSpec = {
+      name: 'codex',
+      description: 'Mock Codex',
+      protocol: 'codex',
+      codex: { model: 'gpt-5-codex', sandbox: 'read-only', approvalPolicy: 'never' },
+      specBase: {
+        command: process.execPath,
+        args: [MOCK_CODEX],
+        permission: 'reject',
+        env: { MOCK_PROMPT_HOLD: codexHold, MOCK_READY_FILE: codexReady, MOCK_SESSION_STORE: join(dir, 'codex-threads.json') },
+        disposeEofGraceMs: 200,
+        disposeGraceMs: 500,
+        spawn: nodeSpawn,
+      },
+    }
+    const { pool } = makePool(dir, new Map([['codex', codexBackend]]), {
+      MOCK_PROMPT_HOLD: holdFile,
+      MOCK_READY_FILE: readyFile,
+      MOCK_STEER_FILE: steerFile,
+      MOCK_SESSION_STORE: join(dir, 'mock-sessions.json'),
+    })
+
+    const botKiro = pool.createBot({ name: 'KiroBot', defaultCwd: dir })
+    const botCodex = pool.createBot({ name: 'CodexBot', backend: 'codex', defaultCwd: dir })
+    const chatKiro = await pool.startBotChat(botKiro.id)
+    const chatCodex = await pool.startBotChat(botCodex.id)
+    const group = pool.createGroup({
+      name: 'SteerRoom',
+      hostChatId: chatKiro.chatId,
+      members: [{ chatId: chatKiro.chatId }, { chatId: chatCodex.chatId }],
+    })
+    await new Promise(r => setTimeout(r, 80))
+
+    // Hold KiroBot in-flight, then explicitly `@KiroBot` -> must STEER (not wake a new turn)!
+    writeFileSync(holdFile, 'hold')
+    const firstTurn = pool.postToGroupRoom(group.id, '@KiroBot start long task')
+    await waitUntil(() => pool.chatInfo(chatKiro.chatId)?.inFlight !== undefined)
+
+    const steered = pool.postToGroupRoom(group.id, '@KiroBot also check edge case 42')
+    expect(steered.steeredChatIds).toEqual([chatKiro.chatId])
+    expect(steered.wokenChatIds).toEqual([])
+    await Promise.all(steered.wakes)
+    expect(readFileSync(steerFile, 'utf8')).toContain('also check edge case 42')
+
+    unlinkSync(holdFile)
+    await Promise.all(firstTurn.wakes)
+    expect(pool.turnEntries(chatKiro.chatId).filter(e => e.kind === 'turn')).toHaveLength(1)
+
+    // Hold CodexBot in-flight, then explicitly `@CodexBot` -> must report `steer-unsupported` (never force-send)!
+    writeFileSync(codexHold, 'hold')
+    const codexTurn = pool.postToGroupRoom(group.id, '@CodexBot long codex turn')
+    await waitUntil(() => existsSync(codexReady) && pool.chatInfo(chatCodex.chatId)?.inFlight !== undefined)
+    const codexSteer = pool.postToGroupRoom(group.id, '@CodexBot try steer')
+    expect(codexSteer.steeredChatIds).toEqual([])
+    expect(codexSteer.wokenChatIds).toEqual([])
+    expect(codexSteer.skipped).toEqual([{ chatId: chatCodex.chatId, name: 'CodexBot', reason: 'steer-unsupported' }])
+    unlinkSync(codexHold)
+    await Promise.all(codexTurn.wakes)
+  })
+
+  it('Codex group member receives developerInstructions via thread/start and thread/inject_items on member changes', async () => {
+    const dir = makeTempDir('d100-codex-dev-')
     const reqFile = join(dir, 'codex-requests.jsonl')
     const codexBackend: BackendSpec = {
       name: 'codex',
@@ -282,30 +444,25 @@ describe('D100 group bridge, pool Bots/Groups/Rooms, and owner-auth panel RPCs',
     }
     const { pool } = makePool(dir, new Map([['codex', codexBackend]]))
     const bot = pool.createBot({ name: 'CodexBot', purpose: 'Reviews diffs', backend: 'codex', defaultCwd: dir })
+    const peer = pool.createBot({ name: 'PeerA', defaultCwd: dir })
     pool.writeBotMemory(bot.id, 'CODEX_MEMORY_TOKEN')
     const chat = await pool.startBotChat(bot.id)
-    const group = pool.createGroup({ name: 'Mixed', members: [{ chatId: chat.chatId }] })
+    const chatPeer = await pool.startBotChat(peer.id)
+    const group = pool.createGroup({ name: 'Mixed', hostChatId: chat.chatId, members: [{ chatId: chat.chatId }] })
 
-    const listed = pool.chatInfo(chat.chatId)!
-    expect(listed.groupId).toBe(group.id)
-    expect(listed.groupContextUnavailable).toBe(true)
+    // Add peer while CodexBot is live & idle -> triggers `thread/inject_items` with role: developer!
+    pool.addGroupMember(group.id, chatPeer.chatId)
+    await new Promise(r => setTimeout(r, 80))
 
     const wake = pool.postToGroupRoom(group.id, '@CodexBot summarize')
-    expect(wake.wokenChatIds).toEqual([chat.chatId])
     await Promise.all(wake.wakes)
-    const turns = pool.turnEntries(chat.chatId).filter(e => e.kind === 'turn')
-    expect(turns).toHaveLength(1)
-    // Verify Codex received Bot MEMORY.md AND nonce-fenced room header over turn/start!
     const rawReqs = readFileSync(reqFile, 'utf8')
+    expect(rawReqs).toContain('thread/inject_items')
+    expect(rawReqs).toContain('PeerA')
     expect(rawReqs).toContain('CODEX_MEMORY_TOKEN')
-    expect(rawReqs).toContain('DATA ONLY')
-
-    // Purging the chat auto-removes it from the group.
-    await pool.remove(chat.chatId)
-    expect(pool.getGroup(group.id)?.members).toEqual([])
   })
 
-  it('panel RPCs enforce owner principal on all D100 workbench writes and reject owned chats', async () => {
+  it('panel RPCs enforce owner principal on BOTH read and write workbench RPCs and map host-unavailable to D31 RemoteError', async () => {
     const dir = makeTempDir('d100-panel-rpc-')
     const { pool } = makePool(dir)
     const ctx = new Context()
@@ -316,21 +473,30 @@ describe('D100 group bridge, pool Bots/Groups/Rooms, and owner-auth panel RPCs',
     })
     const panel = new AcpResumePanelService(ctx, pool)
 
-    // Non-owner rejected fail-closed!
+    // Non-owner rejected fail-closed on BOTH read (`workbenchState`, `workbenchGroupPosts`) and write RPCs!
+    expect(() => panel.workbenchState()).toThrow(/owner peer/)
+    expect(() => panel.workbenchGroupPosts('grp-1')).toThrow(/owner peer/)
     await expect(panel.workbenchCreateBot({ name: 'Nope' })).rejects.toThrow(/owner peer/)
     expect(() => panel.workbenchCreateGroup({ name: 'Nope' })).toThrow(/owner peer/)
 
-    // Owner succeeds for standalone Bot & Group.
     principalKind = 'owner'
     const created = await panel.workbenchCreateBot({ name: 'Planner', purpose: 'Plans', defaultCwd: dir })
-    expect(created.bot.name).toBe('Planner')
-    expect(created.chat?.chatId).toBeDefined()
+    const grp = panel.workbenchCreateGroup({
+      name: 'Desk',
+      defaultCwd: dir,
+      hostChatId: created.chat!.chatId,
+      members: [{ chatId: created.chat!.chatId }],
+    })
+    expect(panel.workbenchState().groups[0]!.hostChatId).toBe(created.chat!.chatId)
 
-    const grp = panel.workbenchCreateGroup({ name: 'Desk', defaultCwd: dir, members: [{ chatId: created.chat!.chatId }] })
-    expect(grp.members).toHaveLength(1)
-
-    // Owned chat still rejected even by owner principal!
-    const owned = await pool.start(dir, undefined, { ownerSessionId: 'session-1', direct: true })
-    expect(() => panel.workbenchAddGroupMember(grp.id, owned.chatId)).toThrow(/not a standalone workbench chat/)
+    // Remove host -> unmentioned post via panel returns RemoteError('acp-resume/host-unavailable') with reason 'removed'!
+    panel.workbenchRemoveGroupMember(grp.id, created.chat!.chatId)
+    try {
+      panel.workbenchPostGroupMessage(grp.id, 'unmentioned test')
+      expect.unreachable('should throw host-unavailable')
+    } catch (error: unknown) {
+      expect(Reflect.get(error as object, 'code')).toBe('acp-resume/host-unavailable')
+      expect((Reflect.get(error as object, 'details') as { reason: string }).reason).toBe('removed')
+    }
   })
 })

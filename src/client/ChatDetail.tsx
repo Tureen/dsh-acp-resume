@@ -574,35 +574,39 @@ function TurnExpandedBody({ item, full, fallbackFrame, initialOpenTools, promptO
   )
 }
 
+type SaveMemoryHandler = (
+  text: string,
+  meta?: { readonly turnSeq?: number; readonly at?: number },
+) => Promise<{ readonly truncated?: boolean } | void> | void
+
 function SaveMemoryButton({
   output,
+  turnSeq,
+  at,
   disabled,
   onSave,
   t,
 }: {
   readonly output: string
+  readonly turnSeq: number
+  readonly at: number
   readonly disabled: boolean
-  readonly onSave: (text: string) => Promise<{ readonly truncated?: boolean } | void>
+  readonly onSave: SaveMemoryHandler
   readonly t: PanelTranslate
 }): ReactNode {
-  const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'truncated'>('idle')
   if (output.trim() === '') return null
   return (
     <Button
       variant="ghost"
       size="sm"
-      disabled={disabled || status === 'saving' || status === 'saved' || status === 'truncated'}
+      disabled={disabled}
       data-save-memory=""
       onClick={event => {
         event.stopPropagation()
-        setStatus('saving')
-        onSave(output).then(
-          res => { setStatus(res?.truncated === true ? 'truncated' : 'saved') },
-          () => { setStatus('idle') },
-        )
+        void onSave(output, { turnSeq, at })
       }}
     >
-      {t(status === 'truncated' ? 'workbenchBotMemoryTruncated' : status === 'saved' ? 'workbenchBotSavedMemory' : 'workbenchBotSaveMemory')}
+      {t('workbenchBotSaveMemory')}
     </Button>
   )
 }
@@ -615,7 +619,7 @@ interface FocalTurnCardProps {
   readonly fallbackFrame?: TextFrame
   readonly initialOpenTools?: ReadonlySet<string>
   readonly cwd?: string
-  readonly onSaveToMemory?: (text: string) => Promise<{ readonly truncated?: boolean } | void>
+  readonly onSaveToMemory?: SaveMemoryHandler
   readonly t: PanelTranslate
 }
 
@@ -641,7 +645,7 @@ function FocalTurnCard({ item, now, full, initialPromptOpen, fallbackFrame, init
           {item.freshSession && <Tag tone="info">{t('freshBadge')}</Tag>}
           <span style={{ ...styles.aside, marginLeft: 'auto' }} title={formatTurnTimeTitle(t, item, now)}>{formatTurnTime(t, item, now)}</span>
           {onSaveToMemory !== undefined ? (
-            <SaveMemoryButton output={output} disabled={item.outputMore && !fullEntry} onSave={onSaveToMemory} t={t} />
+            <SaveMemoryButton output={output} turnSeq={item.seq} at={item.at} disabled={item.outputMore && !fullEntry} onSave={onSaveToMemory} t={t} />
           ) : null}
           <Button variant="ghost" size="sm" disabled={item.outputMore && !fullEntry} onClick={replyCopy.onCopy}>
             {t(replyCopy.copied ? 'copiedText' : 'copyText')}
@@ -668,7 +672,7 @@ interface TurnRowProps {
   readonly open: boolean
   readonly full: FullState | undefined
   readonly cwd?: string
-  readonly onSaveToMemory?: (text: string) => Promise<{ readonly truncated?: boolean } | void>
+  readonly onSaveToMemory?: SaveMemoryHandler
   readonly onToggle: (item: TurnItem) => void
   readonly t: PanelTranslate
 }
@@ -694,7 +698,7 @@ function TurnRow({ item, now, open, full, cwd, onSaveToMemory, onToggle, t }: Tu
             {item.freshSession && <Tag tone="info">{t('freshBadge')}</Tag>}
             <span style={{ ...styles.aside, marginLeft: 'auto' }} title={formatTurnTimeTitle(t, item, now)}>{formatTurnTime(t, item, now)}</span>
             {open && onSaveToMemory !== undefined ? (
-              <SaveMemoryButton output={output} disabled={item.outputMore && !fullEntry} onSave={onSaveToMemory} t={t} />
+              <SaveMemoryButton output={output} turnSeq={item.seq} at={item.at} disabled={item.outputMore && !fullEntry} onSave={onSaveToMemory} t={t} />
             ) : null}
             {open && (
               <Button variant="ghost" size="sm" disabled={item.outputMore && !fullEntry}
@@ -958,14 +962,16 @@ function StopTurnButton({ disabled, onStop, t }: {
   )
 }
 
-/** The header's "⋯" menu: stop turn / release process, then (after a separator) delete the record. */
-function ActionsMenu({ canRelease, inFlight, canDeleteRemote, disabled, onRelease, onDelete, onDeleteRemote, t }: {
+/** The header's "⋯" menu: optional Bot/host extra actions, stop turn / release process, then delete. */
+function ActionsMenu({ canRelease, inFlight, canDeleteRemote, disabled, extraEntries, onExtraSelect, onRelease, onDelete, onDeleteRemote, t }: {
   readonly canRelease: boolean
   /** A turn is currently running; switches the menu label from "Release process" to "Stop turn" (D63-B). */
   readonly inFlight: boolean
   /** The backend declared `session/delete` (D54); the item is hidden otherwise. */
   readonly canDeleteRemote: boolean
   readonly disabled: boolean
+  readonly extraEntries?: readonly MenuEntry[]
+  readonly onExtraSelect?: (id: string) => void
   readonly onRelease: () => void
   readonly onDelete: () => void
   readonly onDeleteRemote: () => void
@@ -973,6 +979,9 @@ function ActionsMenu({ canRelease, inFlight, canDeleteRemote, disabled, onReleas
 }): ReactNode {
   const [open, setOpen] = useState(false)
   const items: MenuEntry[] = [
+    ...(extraEntries !== undefined && extraEntries.length > 0
+      ? [...extraEntries, { type: 'separator' as const, id: 'sep-extra' }]
+      : []),
     { id: 'release', label: t(inFlight ? 'stopTurn' : 'releaseProcess'), disabled: !canRelease },
     { type: 'separator', id: 'sep' },
     { id: 'delete', label: t('deleteRecord'), danger: true },
@@ -985,9 +994,11 @@ function ActionsMenu({ canRelease, inFlight, canDeleteRemote, disabled, onReleas
         if (id === 'release') onRelease()
         else if (id === 'delete') onDelete()
         else if (id === 'delete-remote') onDeleteRemote()
+        else onExtraSelect?.(id)
       }}
       anchor={(
         <Button size="sm" variant="ghost" disabled={disabled} aria-label={t('moreActions')} aria-haspopup="menu" aria-expanded={open}
+          data-detail-more-actions=""
           onClick={() => { setOpen(value => !value) }}>⋯</Button>
       )} />
   )
@@ -1222,12 +1233,17 @@ export interface ChatDetailBodyProps {
    * Always `false` in the right sidebar, which requires `currentSessionId === chat.ownerSessionId`.
    */
   readonly allowStandaloneDirect?: boolean
+  /** Optional display title overriding the chat's own label/chatId (D100 UI review #3: Bot detail shows Bot name, never `chat-...`). */
+  readonly titleOverride?: string
   /** Optional header action rendered beside the title (e.g. "Back to session" in `MainMonitor`). */
   readonly headerAction?: ReactNode
   /** Optional sub-bar rendered inside the fixed header below the meta row (e.g. D100 Bot session switcher & settings). */
   readonly headerSubbar?: ReactNode
-  /** Optional callback to append a settled turn's answer into a Bot's host-managed `MEMORY.md` (D100). */
-  readonly onSaveToMemory?: (text: string) => Promise<{ readonly truncated?: boolean } | void>
+  /** Optional extra entries placed at the top of the header `⋯` menu (D100 UI review #3: folds low-frequency Bot actions). */
+  readonly extraMenuEntries?: readonly MenuEntry[]
+  readonly onExtraMenuSelect?: (id: string) => void
+  /** Optional callback to request saving a settled turn's answer into a Bot's long-term Memory via preview modal (D100 B2). */
+  readonly onSaveToMemory?: SaveMemoryHandler
   /** Per-chat model/effort selector actions (1.3.0: moved from list cards into detail header). */
   readonly settings?: ChatSettingsActions
   /** The right-sidebar seat's DSH session id (D44/D85); composer mounts only when equal to `chat.ownerSessionId`. */
@@ -1247,7 +1263,7 @@ export interface ChatDetailBodyProps {
  * `main` full-width monitor (`readOnly: true`, zero write controls).
  */
 export function ChatDetailBody({
-  chatId, source, readOnly = false, allowStandaloneDirect = false, headerAction, headerSubbar, onSaveToMemory, settings, currentSessionId, sendMessage, steerTurn, openSession, close, purge, closeTab, follow, tabSignal, tabVisible, t,
+  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, headerAction, headerSubbar, extraMenuEntries, onExtraMenuSelect, onSaveToMemory, settings, currentSessionId, sendMessage, steerTurn, openSession, close, purge, closeTab, follow, tabSignal, tabVisible, t,
 }: ChatDetailBodyProps): ReactNode {
   const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -1395,14 +1411,16 @@ export function ChatDetailBody({
         <div style={styles.header}>
           <div style={styles.identity}>
             {chat === undefined ? null : <ChatStateDot state={chatDotState(chat, running !== undefined)} still={!tabVisible} />}
-            <h2 style={styles.heading} title={identityHint(t, chat, chatId)}>
-              {chat?.role !== undefined && chat.role !== '' && chat.instance !== undefined && chat.instance !== '' ? (
-                <>
-                  {chat.role}
-                  <MetaDot style={META_DOT_COMPACT_STYLE} data-detail-instance-sep="" />
-                  <span style={styles.headingInstance} data-detail-instance={chat.instance}>{chat.instance}</span>
-                </>
-              ) : chatName(chat, chatId)}
+            <h2 style={styles.heading} title={titleOverride ?? identityHint(t, chat, chatId)} data-detail-heading="">
+              {titleOverride !== undefined && titleOverride !== '' ? titleOverride : (
+                chat?.role !== undefined && chat.role !== '' && chat.instance !== undefined && chat.instance !== '' ? (
+                  <>
+                    {chat.role}
+                    <MetaDot style={META_DOT_COMPACT_STYLE} data-detail-instance-sep="" />
+                    <span style={styles.headingInstance} data-detail-instance={chat.instance}>{chat.instance}</span>
+                  </>
+                ) : chatName(chat, chatId)
+              )}
             </h2>
             {chat?.direct === true ? (
               <Tag tone="neutral">
@@ -1419,6 +1437,8 @@ export function ChatDetailBody({
             ) : null}
             {!readOnly && close !== undefined && purge !== undefined ? (
               <ActionsMenu t={t} disabled={pending || chat === undefined} canRelease={chat?.active === true} inFlight={inFlightSince !== undefined}
+                extraEntries={extraMenuEntries}
+                onExtraSelect={onExtraMenuSelect}
                 onRelease={() => {
                   // Releasing cancels an in-flight turn: ask first. An idle chat releases at once.
                   if (inFlightSince === undefined) run(close)
