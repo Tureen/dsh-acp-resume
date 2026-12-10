@@ -10,10 +10,13 @@
  */
 
 import { useEffect, useLayoutEffect, useMemo, useState, type CSSProperties, type HTMLAttributes, type ReactNode, type RefCallback } from 'react'
+import * as UiPrimitives from '@deepseek-ai/dsh-client-ui-primitives'
 import {
   extractMarkdownPlainText,
   type MarkdownLabels,
   type MarkdownPlainTextMode,
+  type MenuItemButtonProps,
+  type MenuSurfaceProps,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PanelTranslate } from './locales.ts'
 import { formatPanelDuration } from './panel-time.ts'
@@ -122,6 +125,81 @@ export const GHOST_LINK_STYLE: CSSProperties = {
   border: 'none',
   boxShadow: 'none',
   background: 'transparent',
+}
+
+/**
+ * Official `MenuItemButton` from `@deepseek-ai/dsh-client-ui-primitives` (supports `disabledReason`),
+ * resolved lazily so older unit-test mocks that omit `MenuItemButton` do not crash on module load.
+ */
+export function MenuItemButton(props: MenuItemButtonProps): ReactNode {
+  const Official = (UiPrimitives as { readonly MenuItemButton?: (p: MenuItemButtonProps) => ReactNode }).MenuItemButton
+  if (typeof Official === 'function') return <Official {...props} />
+  const { children, disabled, disabledReason, onSelect } = props
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      disabled={disabled === true}
+      title={disabled ? disabledReason : undefined}
+      aria-description={disabled ? disabledReason : undefined}
+      onClick={() => { if (!disabled) onSelect() }}
+    >
+      {children}
+    </button>
+  )
+}
+
+/**
+ * Official `MenuSurface` from `@deepseek-ai/dsh-client-ui-primitives`, resolved lazily so
+ * unit-test mocks that omit `MenuSurface` keep working cleanly (D100 UI review #4).
+ */
+export function MenuSurface(props: MenuSurfaceProps): ReactNode {
+  const Official = (UiPrimitives as { readonly MenuSurface?: (p: MenuSurfaceProps) => ReactNode }).MenuSurface
+  if (typeof Official === 'function') return <Official {...props} />
+  const { compact: _compact, phase: _phase, children, style, ...rest } = props
+  return (
+    <div
+      {...rest}
+      style={{
+        borderRadius: 10,
+        border: CARD_BORDER,
+        background: 'var(--dsw-alias-bg-layer-1)',
+        ...style,
+      }}
+    >
+      {children}
+    </div>
+  )
+}
+
+/**
+ * Official `IconPlusOutlineRegular` from `@deepseek-ai/dsh-client-ui-primitives`, resolved lazily
+ * so unit-test mocks without it do not fail on load (D100 UI review #7).
+ */
+export function IconPlusOutlineRegular({ size = 14 }: { readonly size?: number }): ReactNode {
+  const Official = (UiPrimitives as { readonly IconPlusOutlineRegular?: (p: { readonly size?: number }) => ReactNode }).IconPlusOutlineRegular
+  if (typeof Official === 'function') return <Official size={size} />
+  return <span aria-hidden="true" style={{ fontSize: size, lineHeight: 1 }}>+</span>
+}
+
+/** Crisp 24-grid stroke reply-arrow glyph matching DSH iconography (`currentColor`, zero hardcoded colors, D100 Round-3). */
+export function ReplyGlyph({ size = 13 }: { readonly size?: number }): ReactNode {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polyline points="9 14 4 9 9 4" />
+      <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+    </svg>
+  )
 }
 
 /** Props for {@link PanelCard}. */

@@ -220,6 +220,11 @@ export interface AcpConnection {
    * reply (`excludeResetCreditDetails: true`), raw. Absent on ACP connections.
    */
   readonly readRateLimits?: () => Promise<unknown>
+  /**
+   * Codex connections only (D100): inject a trusted developer-role context message
+   * into an idle thread via `thread/inject_items`. Absent on ACP connections.
+   */
+  injectDeveloperContext?(text: string): Promise<void>
   /** Observe the process outcome for failure classification (bounded by the spec grace). */
   observeOutcome(signal?: AbortSignal): Promise<SubprocessOutcome | undefined>
   /** Best-effort `session/cancel` notification for the remote session. */
@@ -255,6 +260,8 @@ export const ACP_CLIENT_CAPABILITIES: ClientCapabilities = {
 export interface AcpAgentCapabilities {
   readonly plan: boolean
   readonly compaction: boolean
+  /** True when the agent advertises `promptCapabilities.embeddedContext: true` (ACP v1 `ContentBlock::Resource`, D100). */
+  readonly embeddedContext?: boolean
 }
 
 /**
@@ -296,9 +303,12 @@ const readSessionManagement = (init: unknown): AcpSessionManagement => {
 const readAgentCapabilities = (init: unknown): AcpAgentCapabilities => {
   const caps = typeof init === 'object' && init !== null ? Reflect.get(init, 'agentCapabilities') : undefined
   const session = typeof caps === 'object' && caps !== null ? Reflect.get(caps, 'sessionCapabilities') : undefined
+  const promptCaps = typeof caps === 'object' && caps !== null ? Reflect.get(caps, 'promptCapabilities') : undefined
+  const embeddedContext = isCapabilityAdvertised(promptCaps, 'embeddedContext')
   return {
     plan: isCapabilityAdvertised(caps, 'plan'),
     compaction: isCapabilityAdvertised(session, 'compaction'),
+    ...(embeddedContext ? { embeddedContext: true } : {}),
   }
 }
 
@@ -1341,9 +1351,17 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
       try {
         // An already-aborted turn never reaches the agent.
         if (turnCancelled) throw new Error('subagent cancelled before the ACP prompt was sent')
+        const wireBlocks: AcpContentBlock[] = agentCapabilities?.embeddedContext === true
+          ? [...blocks]
+          : blocks.map((block): AcpContentBlock => {
+              if (block.type === 'resource' && 'text' in block.resource && typeof block.resource.text === 'string') {
+                return { type: 'text', text: block.resource.text }
+              }
+              return block
+            })
         const initialRequest = agent.request(methods.agent.session.prompt, {
           sessionId,
-          prompt: [...blocks],
+          prompt: wireBlocks,
         }) as Promise<PromptReply>
         initialRequest.catch(() => {})
         let wakeSignal = Promise.withResolvers<void>()
