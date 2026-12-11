@@ -339,7 +339,7 @@ export interface GroupSystemNotice {
   readonly seq: number
   readonly kind: 'system'
   readonly at: number
-  readonly event: 'member-background-activity' | 'member-released-out-of-turn-cap'
+  readonly event: 'member-background-activity' | 'member-released-out-of-turn-cap' | 'member-closed-bg-work'
   readonly chatId: string
   readonly authorName: string
   /** Concise 1-line background progress summary for `member-background-activity`. */
@@ -2062,7 +2062,7 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
   if (raw['kind'] === 'system') {
     const ev = raw['event']
     if (
-      (ev !== 'member-background-activity' && ev !== 'member-released-out-of-turn-cap')
+      (ev !== 'member-background-activity' && ev !== 'member-released-out-of-turn-cap' && ev !== 'member-closed-bg-work')
       || typeof raw['chatId'] !== 'string'
       || typeof raw['authorName'] !== 'string'
     ) return undefined

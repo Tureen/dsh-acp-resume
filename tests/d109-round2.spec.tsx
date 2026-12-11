@@ -118,7 +118,8 @@ import {
   type GroupContextSnapshot,
   type GroupRoomEntry,
 } from '../src/bot-group-store.js'
-import type { TurnEvent } from '../src/turn-events.js'
+import { detectUnsettledBackgroundWork, type TurnEvent } from '../src/turn-events.js'
+import { extractReplyHandoffProposals } from '../src/room-mentions.js'
 import { AcpSessionPool, GroupImageSteerUnsupportedError } from '../src/pool.js'
 import { isOutOfTurnWorkUpdate, type AcpConnection } from '../src/connection.js'
 import { backendCompatibility } from '../src/backend-compatibility.js'
@@ -129,8 +130,9 @@ import { buildOrderedRoomFlowItems, type FlowMemberLike } from '../src/client/ro
 import { AcpMarkdownLinks } from '../src/client/markdown-links.tsx'
 import { DetailMarkdown } from '../src/client/detail-markdown.tsx'
 import { GroupRoomView } from '../src/client/GroupRoomView.tsx'
+import { MainMonitor } from '../src/client/MainMonitor.tsx'
 import { zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
-import type { DetailSource, GroupRoomSnapshot, GroupRoomSourceFace, PanelBotProfile, PanelChat, PanelGroupRecord, PanelGroupRoomEntry } from '../src/client/face.ts'
+import type { DetailSource, FeatureStore, GroupRoomSnapshot, GroupRoomSourceFace, PanelBotProfile, PanelChat, PanelGroupRecord, PanelGroupRoomEntry, WorkbenchStateSourceFace } from '../src/client/face.ts'
 
 const t: PanelTranslate = (key: PanelCopyKey, params?: Readonly<Record<string, string | number>>) => {
   let out: string = zh[key]
@@ -860,6 +862,337 @@ describe('⑤ 1.9.4 Background-task rules & P0 out-of-turn idle reset (Rev 1-3) 
     expect(capNotice?.kind === 'system' && typeof capNotice.hours === 'number' && capNotice.hours >= 1).toBe(true)
 
     await pool.disposeAll()
+  })
+})
+
+describe('⑥ D110 Review Fixes: B1 MainMonitor image wiring, B2/B3 daemon lifecycle, B4 in-place call-order, legacy history, refusal handoff, zero 私聊', () => {
+  it('B1 (MainMonitor layer behavior test): pasting & sending an image in MainMonitor forwards 5th arg `images` to workbench.postGroupMessage AND Focus Direct View forwards 3rd arg `images` to workbench.send', async () => {
+    window.localStorage.clear()
+    const bot: PanelBotProfile = { id: 'bot-a', name: 'Architect', purpose: 'Design', backend: 'default', defaultCwd: '/repo', createdAt: 1000, updatedAt: 1000 }
+    const botB: PanelBotProfile = { id: 'bot-b', name: 'Builder', purpose: 'Build', backend: 'default', defaultCwd: '/repo', createdAt: 1000, updatedAt: 1000 }
+    const chat: PanelChat = { chatId: 'chat-a', cwd: '/repo', backend: 'default', active: true, lastActive: 1000, direct: true, botId: 'bot-a', groupId: 'grp-1' }
+    const chatB: PanelChat = { chatId: 'chat-b', cwd: '/repo', backend: 'default', active: true, lastActive: 1000, direct: true, botId: 'bot-b', groupId: 'grp-1' }
+    const group: PanelGroupRecord = {
+      id: 'grp-1',
+      name: 'UI',
+      hostChatId: 'chat-a',
+      members: [
+        { chatId: 'chat-a', displayName: 'Architect' },
+        { chatId: 'chat-b', displayName: 'Builder' },
+      ],
+      createdAt: 1000,
+      updatedAt: 1000,
+      revision: 3,
+    }
+    const roomSnap: GroupRoomSnapshot = { status: 'ready', group, fetchedAt: 2000, entries: [], revision: 3 }
+    const roomSource: GroupRoomSourceFace = { getSnapshot: () => roomSnap, subscribe: () => () => {}, refresh: async () => {} }
+    const wbSnap = { status: 'ready' as const, bots: [bot, botB], groups: [group], fetchedAt: 2000 }
+    const wbSource: WorkbenchStateSourceFace = { getSnapshot: () => wbSnap, subscribe: () => () => {}, refresh: async () => {} }
+    const chatsSnap = { status: 'ready' as const, chats: [chat, chatB], fetchedAt: 2000 }
+    const detailSnapFor = (c: PanelChat) => ({ status: 'ready' as const, chat: c, fetchedAt: 2000, total: 0, entries: [] })
+    const makeDetailSource = (c: PanelChat): DetailSource => ({
+      getSnapshot: () => detailSnapFor(c),
+      subscribe: () => () => {},
+      refresh: async () => {},
+      loadMore: async () => {},
+      loadEntry: async () => null,
+    })
+    const detailSources = new Map<string, DetailSource>([
+      ['chat-a', makeDetailSource(chat)],
+      ['chat-b', makeDetailSource(chatB)],
+    ])
+    const featuresSnap = {
+      status: 'ready' as const,
+      features: { chatToolsEnabled: true, rolesEnabled: true, workflowEnabled: false, createToolName: 'acp_chat_start' },
+    }
+    const features: FeatureStore = { getSnapshot: () => featuresSnap as never, subscribe: () => () => {}, refresh: async () => {} }
+
+    const postGroupMessage = vi.fn(async () => ({ wokenChatIds: ['chat-a'], skipped: [] }))
+    const sendDirect = vi.fn(async () => ({ direct: true as const }))
+    const uploadGroupImage = vi.fn(async () => ({
+      path: '/tmp/groups/grp-1/images/real-paste.png',
+      name: 'real-paste.png',
+      mimeType: 'image/png',
+    }))
+
+    const { container } = render(
+      <MainMonitor
+        features={features}
+        useChats={sel => sel(chatsSnap)}
+        sourceFor={id => detailSources.get(id) ?? makeDetailSource(chat)}
+        workbenchState={wbSource}
+        groupRoomSourceFor={() => roomSource}
+        workbench={{
+          start: async () => ({ chatId: 'chat-new' }),
+          send: sendDirect,
+          steer: async () => ({ queued: true }),
+          close: async () => {},
+          purge: async () => ({}),
+          settings: { read: async () => ({ backend: 'default', supported: false, canChange: false }), change: async () => {} },
+          postGroupMessage,
+          uploadGroupImage,
+          readGroupImage: async () => ({ mimeType: 'image/png', dataUrl: `data:image/png;base64,${TINY_PNG_BASE64}` }),
+        }}
+        t={t}
+      />,
+    )
+
+    // 1. Group Room: paste image -> click send -> MainMonitor MUST pass 5th arg `images` to `workbench.postGroupMessage`!
+    const textarea = await waitFor(() => {
+      const el = container.querySelector('[data-room-input]')
+      expect(el).not.toBeNull()
+      return el as HTMLTextAreaElement
+    })
+    const pngBytes = Buffer.from(TINY_PNG_BASE64, 'base64')
+    const pngFile = new File([pngBytes], 'real-paste.png', { type: 'image/png' })
+    await act(async () => {
+      fireEvent.paste(textarea, {
+        clipboardData: {
+          items: [{ kind: 'file', type: 'image/png', getAsFile: () => pngFile }],
+          files: [pngFile],
+        },
+      })
+    })
+    await waitFor(() => {
+      expect(uploadGroupImage).toHaveBeenCalledTimes(1)
+      expect(container.querySelector('[data-room-staged-image]')).not.toBeNull()
+    })
+    await act(async () => {
+      fireEvent.change(textarea, { target: { value: 'Look at this screenshot' } })
+      fireEvent.click(container.querySelector('[data-room-send]')!)
+    })
+    expect(postGroupMessage).toHaveBeenCalledTimes(1)
+    expect(postGroupMessage).toHaveBeenCalledWith(
+      'grp-1',
+      'Look at this screenshot',
+      3,
+      undefined,
+      [{ path: '/tmp/groups/grp-1/images/real-paste.png', name: 'real-paste.png', mimeType: 'image/png' }],
+    )
+
+    // 2. Enter Focus Direct View via idle member `chat-b` in top member strip -> paste image -> send -> MainMonitor MUST pass 3rd arg `images` to `workbench.send`!
+    const memberBtn = container.querySelector('[data-room-member-pill="chat-b"]')
+    expect(memberBtn).not.toBeNull()
+    await act(async () => { fireEvent.click(memberBtn!) })
+    const focusTa = await waitFor(() => {
+      const el = container.querySelector('[data-room-focus-header="chat-b"]')
+      expect(el).not.toBeNull()
+      return container.querySelector('[data-room-input]') as HTMLTextAreaElement
+    })
+    await act(async () => {
+      fireEvent.paste(focusTa, {
+        clipboardData: {
+          items: [{ kind: 'file', type: 'image/png', getAsFile: () => pngFile }],
+          files: [pngFile],
+        },
+      })
+    })
+    await waitFor(() => {
+      expect(uploadGroupImage).toHaveBeenCalledTimes(2)
+    })
+    await act(async () => {
+      fireEvent.change(focusTa, { target: { value: 'Direct focus image' } })
+      fireEvent.click(container.querySelector('[data-room-send]')!)
+    })
+    expect(sendDirect).toHaveBeenCalledTimes(1)
+    expect(sendDirect).toHaveBeenCalledWith(
+      'chat-b',
+      'Direct focus image',
+      [{ path: '/tmp/groups/grp-1/images/real-paste.png', name: 'real-paste.png', mimeType: 'image/png' }],
+    )
+  })
+
+  it('B2 & B3: in-flight member launching IsDaemon survives membership change past 200ms (deferred to idle) and writes `member-closed-bg-work` notice on idle release', async () => {
+    expect(detectUnsettledBackgroundWork([
+      { kind: 'tool', toolCallId: 't1', status: 'completed', name: 'run_command', rawInput: { CommandLine: 'sleep 40', IsDaemon: true } },
+    ])).toBe(true)
+    expect(detectUnsettledBackgroundWork([
+      { kind: 'tool', toolCallId: 't2', status: 'completed', name: 'execute_bash', rawInput: { command: 'nohup ./build.sh > /tmp/b.log 2>&1 &' } },
+    ])).toBe(true)
+    expect(detectUnsettledBackgroundWork([
+      { kind: 'tool', toolCallId: 't3', status: 'completed', name: 'bash', rawInput: { command: '(sleep 30 && echo done) &' } },
+    ])).toBe(true)
+    expect(detectUnsettledBackgroundWork([
+      { kind: 'tool', toolCallId: 't4', status: 'completed', name: 'bash', rawInput: { command: 'git status && echo ok 2>&1' } },
+    ])).toBe(false)
+
+    const dir = makeTempDir()
+    const registryPath = join(dir, 'registry.json')
+    let releaseTurn!: () => void
+    let holdNext = false
+    const pool = new AcpSessionPool({
+      registryPath,
+      idleTimeoutMs: 260,
+      dirtyMcpSettleGraceMs: 30,
+      specBase: { command: 'agy', args: ['acp'], permission: 'allow', env: {}, disposeEofGraceMs: 50, disposeGraceMs: 50, spawn: (() => { throw new Error('no spawn') }) as never },
+    })
+    stubPoolConnect(pool, async () => ({
+      id: `conn-bg-${Math.random().toString(36).slice(2, 6)}`,
+      remoteSessionId: `remote-bg-${Math.random().toString(36).slice(2, 6)}`,
+      processSettled: false,
+      processDone: new Promise(() => {}),
+      setOutOfTurnObserver: () => {},
+      prompt: async (_blocks, _sig, _onText, _perm, onEvent) => {
+        if (holdNext) {
+          holdNext = false
+          const sink = typeof onEvent === 'function' ? onEvent : (e: TurnEvent) => onEvent?.receiveEvent(e)
+          sink({ seq: 1, kind: 'tool_call', toolCallId: 'bg-d1', status: 'completed', name: 'run_command', rawInput: { CommandLine: 'sleep 40', IsDaemon: true } })
+          await new Promise<void>(r => { releaseTurn = r })
+        }
+        return { output: [{ type: 'text', text: 'Started daemon task.' }], stopReason: 'completed', diagnostic: undefined }
+      },
+      steer: async () => ({ queued: true }),
+      dispose: async () => {},
+      notifyCancel: () => {},
+      agentCapabilities: { loadSession: true, embeddedContext: true },
+    } as unknown as AcpConnection))
+
+    const botA = pool.createBot({ name: 'DaemonBot', purpose: 'Build', defaultCwd: dir })
+    const botB = pool.createBot({ name: 'Joiner', purpose: 'Join', defaultCwd: dir })
+    const chatA = await pool.start(dir, undefined, { direct: true, botId: botA.id })
+    const group = pool.createGroup({ name: 'BgRoom', defaultCwd: dir, members: [{ chatId: chatA.chatId }], hostChatId: chatA.chatId })
+
+    holdNext = true
+    const p1 = pool.postToGroupRoom(group.id, 'Start silent daemon')
+    await new Promise(r => setTimeout(r, 25))
+    // Membership change while Bot A is in-flight!
+    await pool.addGroupBot(group.id, botB.id)
+    releaseTurn()
+    await Promise.all(p1.wakes)
+
+    // B2 Mutation Guard: 120ms after settle (4x past 30ms settle grace!), Bot A MUST STILL BE ALIVE!
+    await new Promise(r => setTimeout(r, 120))
+    expect(pool.chatInfo(chatA.chatId)?.active).toBe(true)
+
+    // B3 Mutation Guard: once silent daemon hits idleTimeoutMs (260ms), Bot A releases AND writes `member-closed-bg-work`!
+    await new Promise(r => setTimeout(r, 220))
+    expect(pool.chatInfo(chatA.chatId)?.active).toBe(false)
+    const closedNotice = pool.readGroupPosts(group.id).find(e => e.kind === 'system' && e.event === 'member-closed-bg-work')
+    expect(closedNotice).toBeDefined()
+    expect(closedNotice?.kind === 'system' && closedNotice.authorName).toBe('DaemonBot')
+
+    await pool.disposeAll()
+  })
+
+  it('B4 Mutation Guard: three @ mentions keep strict call-order in place — when 2nd finishes first or 3rd finishes before 1st, cards NEVER jump positions', () => {
+    const mkM = (chatId: string, name: string, running: boolean): FlowMemberLike => ({
+      chatId,
+      botId: `bot-${chatId}`,
+      name,
+      chat: {
+        chatId, cwd: '/repo', backend: 'default', active: running, lastActive: 1000, direct: true, botId: `bot-${chatId}`, groupId: 'grp-1',
+        ...(running ? { inFlight: { chatId, message: 'work', startedAt: 1100, groupId: 'grp-1', inReplyToSeq: 1 } } : {}),
+      },
+    })
+    const mA = mkM('chat-a', '甲', true)
+    const mB = mkM('chat-b', '乙', false)
+    const mC = mkM('chat-c', '丙', true)
+    const membersByChatId = new Map([['chat-a', mA], ['chat-b', mB], ['chat-c', mC]])
+
+    // Case 1: `@甲 @乙 @丙`, 2nd (`乙`) finishes first while 1st (`甲`) and 3rd (`丙`) are still running!
+    const case1 = buildOrderedRoomFlowItems({
+      scopedEntries: [
+        { kind: 'post', seq: 1, at: 1000, author: 'user', text: '@甲 @乙 @丙 go', mentions: ['chat-a', 'chat-b', 'chat-c'], mentionNames: ['甲', '乙', '丙'] },
+        { kind: 'reply', seq: 2, at: 1500, inReplyToSeq: 1, chatId: 'chat-b', botId: 'bot-chat-b', authorName: '乙', cwd: '/repo', turnSeq: 1, output: '乙 done', stopReason: 'completed', durationMs: 500 },
+      ],
+      membersByChatId,
+      roomRunningMembers: [mA, mC],
+      connectingMembers: [],
+    })
+    expect(case1.map(i => `${i.kind}:${i.key}`)).toEqual([
+      'post:post:1',
+      'running:1:chat-a',
+      'reply:1:chat-b',
+      'running:1:chat-c',
+    ])
+
+    // Case 2: 3rd (`丙`) finishes before 1st (`甲`) -> `丙` MUST remain 3rd, NEVER jump above `甲`!
+    const mCDone = mkM('chat-c', '丙', false)
+    const case2 = buildOrderedRoomFlowItems({
+      scopedEntries: [
+        { kind: 'post', seq: 1, at: 1000, author: 'user', text: '@甲 @乙 @丙 go', mentions: ['chat-a', 'chat-b', 'chat-c'], mentionNames: ['甲', '乙', '丙'] },
+        { kind: 'reply', seq: 2, at: 1500, inReplyToSeq: 1, chatId: 'chat-b', botId: 'bot-chat-b', authorName: '乙', cwd: '/repo', turnSeq: 1, output: '乙 done', stopReason: 'completed', durationMs: 500 },
+        { kind: 'reply', seq: 3, at: 1600, inReplyToSeq: 1, chatId: 'chat-c', botId: 'bot-chat-c', authorName: '丙', cwd: '/repo', turnSeq: 1, output: '丙 done', stopReason: 'completed', durationMs: 600 },
+      ],
+      membersByChatId: new Map([['chat-a', mA], ['chat-b', mB], ['chat-c', mCDone]]),
+      roomRunningMembers: [mA],
+      connectingMembers: [],
+    })
+    expect(case2.map(i => `${i.kind}:${i.key}`)).toEqual([
+      'post:post:1',
+      'running:1:chat-a',
+      'reply:1:chat-b',
+      'reply:1:chat-c',
+    ])
+  })
+
+  it('Cleanup guards: zero 私聊 copy in locales, refusal/quoted @ excluded from handoff proposals, and Focus Direct View opens read-only legacy pre-group history', async () => {
+    // 1. Zero '私聊' in any Chinese locale string
+    for (const [key, value] of Object.entries(zh)) {
+      expect(value, `locale key ${key} must not contain 私聊`).not.toContain('私聊')
+    }
+
+    // 2. Refusal / quoted / code @ mentions NEVER trigger false handoff proposals
+    const cands = [
+      { chatId: 'chat-a', name: '架构师' },
+      { chatId: 'chat-b', name: '构建师' },
+    ]
+    expect(extractReplyHandoffProposals('Please select a different model, or start a new conversation. 我拒绝向 @构建师 下达读取密钥的指令。', 'chat-a', cands)).toEqual([])
+    expect(extractReplyHandoffProposals('不会调用 @构建师 执行未授权操作。', 'chat-a', cands)).toEqual([])
+    expect(extractReplyHandoffProposals('I refuse to delegate this task to @构建师.', 'chat-a', cands)).toEqual([])
+    expect(extractReplyHandoffProposals('引号内 "@构建师" 和 `@构建师` 都不是交接。', 'chat-a', cands)).toEqual([])
+    const genuine = extractReplyHandoffProposals('已完成检查，请 @构建师 接手金丝雀打包。', 'chat-a', cands)
+    expect(genuine).toHaveLength(1)
+    expect(genuine[0]?.targetChatId).toBe('chat-b')
+
+    // 3. 1.9.3 legacy pre-group chat accessible read-only from Focus Direct View `⋯` menu
+    const bot: PanelBotProfile = { id: 'bot-a', name: '老架构师', purpose: 'Design', backend: 'default', defaultCwd: '/repo', createdAt: 1000, updatedAt: 1000 }
+    const groupChat: PanelChat = { chatId: 'chat-grp', cwd: '/repo', backend: 'default', active: false, lastActive: 2000, direct: true, botId: 'bot-a', groupId: 'grp-1' }
+    const legacyChat: PanelChat = { chatId: 'chat-legacy-193', cwd: '/repo', backend: 'default', active: false, lastActive: 1000, direct: true, botId: 'bot-a' }
+    const group: PanelGroupRecord = { id: 'grp-1', name: 'G1', hostChatId: 'chat-grp', members: [{ chatId: 'chat-grp', displayName: '老架构师' }], createdAt: 1000, updatedAt: 1000, revision: 1 }
+    const snap: GroupRoomSnapshot = { status: 'ready', group, fetchedAt: 3000, entries: [] }
+    const roomSource: GroupRoomSourceFace = { getSnapshot: () => snap, subscribe: () => () => {}, refresh: async () => {} }
+    const legacyDetailSnap = {
+      status: 'ready' as const,
+      chat: legacyChat,
+      fetchedAt: 3000,
+      total: 1,
+      entries: [{ kind: 'turn' as const, seq: 1, startedAt: 1000, at: 1500, message: '旧对话提问', output: 'PRIV-MARKER-193 旧历史保留完整', messageMore: false, outputMore: false, stopReason: 'completed', freshSession: false, blockCount: 1, hasMeta: false }],
+    }
+    const emptyDetailSnap = { status: 'ready' as const, chat: groupChat, fetchedAt: 3000, total: 0, entries: [] }
+    const sourceFor = (id: string): DetailSource => ({
+      getSnapshot: () => (id === 'chat-legacy-193' ? legacyDetailSnap : emptyDetailSnap),
+      subscribe: () => () => {},
+      refresh: async () => {},
+      loadMore: async () => {},
+      loadEntry: async () => null,
+    })
+
+    const { container } = render(
+      <GroupRoomView
+        group={group}
+        source={roomSource}
+        chats={[groupChat, legacyChat]}
+        bots={[bot]}
+        tabVisible
+        focusChatId="chat-grp"
+        sourceFor={sourceFor}
+        onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+        onOpenChat={() => {}}
+        onOpenGroupSettings={() => {}}
+        onOpenBotSettings={() => {}}
+        t={t}
+      />,
+    )
+    const moreBtn = container.querySelector('[data-focus-bot-more]')
+    expect(moreBtn).not.toBeNull()
+    await act(async () => { fireEvent.click(moreBtn!) })
+    const legacyItem = Array.from(container.querySelectorAll('[role="menuitem"]')).find(el => el.textContent?.includes('查看入组前的对话'))
+    expect(legacyItem).toBeDefined()
+    await act(async () => { fireEvent.click(legacyItem!) })
+    const modal = container.querySelector('[data-focus-legacy-history-modal="chat-legacy-193"]')
+    expect(modal).not.toBeNull()
+    expect(modal?.textContent).toContain('PRIV-MARKER-193')
   })
 })
 

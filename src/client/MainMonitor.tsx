@@ -2818,8 +2818,8 @@ function MainMonitorView({
             }}
             sourceFor={sourceFor}
             followTurn={liveFollow}
-            onPostMessage={(groupId, text, expectedRevision, explicitMentions) => workbench.postGroupMessage!(groupId, text, expectedRevision, explicitMentions)}
-            onSendDirectMessage={workbenchSend}
+            onPostMessage={(groupId, text, expectedRevision, explicitMentions, images) => workbench.postGroupMessage!(groupId, text, expectedRevision, explicitMentions, images)}
+            onSendDirectMessage={(chatId, message, images) => workbench.send(chatId, message, images)}
             onSteerMember={workbench.steer}
             readBotMemory={workbench.readBotMemory}
             settings={workbench.settings}

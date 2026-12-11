@@ -194,7 +194,7 @@ export function resolveWorkbenchPath(
   if (realTarget === undefined) {
     const primary = candidates[0] ?? cleaned
     if (isWithinDir(realHome, primary) && isSensitiveWorkbenchPath(realHome, primary)) {
-      throw new WorkbenchFileReadError('sensitive', 'acp-resume: sensitive file cannot be previewed', cleaned)
+      throw new WorkbenchFileReadError('sensitive', 'acp-resume: sensitive file cannot be accessed', cleaned)
     }
     if (lastPermissionError) {
       throw new WorkbenchFileReadError('sensitive', 'acp-resume: file is not readable for preview', cleaned)
@@ -207,7 +207,7 @@ export function resolveWorkbenchPath(
   }
 
   if (isSensitiveWorkbenchPath(realHome, realTarget)) {
-    throw new WorkbenchFileReadError('sensitive', 'acp-resume: sensitive file cannot be previewed', realTarget)
+    throw new WorkbenchFileReadError('sensitive', 'acp-resume: sensitive file cannot be accessed', realTarget)
   }
 
   let displayRel: string

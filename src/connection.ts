@@ -793,6 +793,17 @@ export const OUT_OF_TURN_WORK_UPDATES: ReadonlySet<string> = new Set([
   'usage_update',
 ])
 
+/**
+ * Out-of-turn drain thresholds before starting a new `session/prompt` (D110 review):
+ * If an active out-of-turn work stream emitted a frame within `OUT_OF_TURN_ACTIVE_WINDOW_MS`,
+ * wait while `acceptingUpdates === false` until the stream stays quiet for `OUT_OF_TURN_QUIET_MS`
+ * (capped at `OUT_OF_TURN_DRAIN_MAX_MS`) so trailing out-of-turn frames land in
+ * `member-background-activity` instead of leaking into the new turn's `output`.
+ */
+const OUT_OF_TURN_ACTIVE_WINDOW_MS = 1_500
+const OUT_OF_TURN_QUIET_MS = 800
+const OUT_OF_TURN_DRAIN_MAX_MS = 12_000
+
 /** True iff `sessionUpdate` represents active work that should extend idle eviction out-of-turn (1.9.4 P0). */
 export function isOutOfTurnWorkUpdate(sessionUpdate: string): boolean {
   return OUT_OF_TURN_WORK_UPDATES.has(sessionUpdate)
@@ -903,6 +914,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
   let sessionChoices: SessionChoices | undefined
   let onChoices: (() => void) | undefined
   let sessionOpen = false
+  let lastOutOfTurnWorkAt = 0
   let outOfTurnObserver: ((event: TurnEvent) => void) | undefined
   const observeSettings = (reply: unknown): void => {
     const choices = readSessionChoices(reply)
@@ -938,6 +950,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
           // 1.9.4 P0: Forward out-of-turn work-class `session/update` frames (e.g. agy continuing
           // background work after an early `session/prompt` settle) so the pool resets idle eviction
           // and surfaces a 1-line background-activity notice. Metadata frames are ignored.
+          lastOutOfTurnWorkAt = Date.now()
           const oot = outOfTurnObserver
           if (oot !== undefined) {
             try {
@@ -1356,6 +1369,26 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
     async prompt(blocks: readonly AcpContentBlock[], promptSignal: AbortSignal, onText?: TextSink, permissionResolver?: PermissionRequestResolver, onEvent?: TurnEventSink): Promise<AcpTurnResult> {
       if (activeTurn !== undefined && !activeTurn.settled) {
         throw new Error('acp-resume: a prompt is already in flight on this connection')
+      }
+      // D110 review: if an out-of-turn background stream is actively emitting right now, keep
+      // `acceptingUpdates === false` while it drains into `outOfTurnObserver` (quiet for 800ms,
+      // capped at 12s, abortable) so its tail never leaks into this new turn's output.
+      if (lastOutOfTurnWorkAt > 0 && Date.now() - lastOutOfTurnWorkAt < OUT_OF_TURN_ACTIVE_WINDOW_MS) {
+        const deadline = Date.now() + OUT_OF_TURN_DRAIN_MAX_MS
+        while (!promptSignal.aborted && processOutcome === undefined && processFailure === undefined && Date.now() < deadline) {
+          const quietElapsed = Date.now() - lastOutOfTurnWorkAt
+          if (quietElapsed >= OUT_OF_TURN_QUIET_MS) break
+          const stepMs = Math.min(OUT_OF_TURN_QUIET_MS - quietElapsed, deadline - Date.now(), 250)
+          if (stepMs <= 0) break
+          await new Promise<void>(resolve => {
+            const onAbort = () => { clearTimeout(timer); resolve() }
+            const timer = setTimeout(() => {
+              promptSignal.removeEventListener('abort', onAbort)
+              resolve()
+            }, stepMs)
+            promptSignal.addEventListener('abort', onAbort, { once: true })
+          })
+        }
       }
       // Per-turn state: a notifyCancel between turns or a previous turn's
       // permission decision must not leak into this turn.

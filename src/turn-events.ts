@@ -955,3 +955,47 @@ export class TurnTimeline {
     return true
   }
 }
+
+const SHELL_BG_CMD_RE = /(?:^|[;&|]\s*)nohup\b|\([^)]*\)\s*&\s*(?:$|;)|(?:^|[^>&])\s*&\s*(?:$|#)/
+
+/**
+ * Detect whether a settled turn's tool calls launched a background/daemon task or timer
+ * (`IsDaemon: true`, `run_in_background: true`, `schedule`, `nohup ... &`, or `( ... ) &`).
+ * Used by `pool.ts` (D110 B2/B3) to defer membership-change close until idle expiry and
+ * emit a 1-line `member-closed-bg-work` notice if the process is later released.
+ */
+export function detectUnsettledBackgroundWork(blocks: readonly TurnBlock[]): boolean {
+  for (const block of blocks) {
+    if (block.kind !== 'tool') continue
+    const input = typeof block.rawInput === 'object' && block.rawInput !== null
+      ? (block.rawInput as Readonly<Record<string, unknown>>)
+      : undefined
+    if (input !== undefined) {
+      if (
+        input['IsDaemon'] === true
+        || input['isDaemon'] === true
+        || input['run_in_background'] === true
+        || input['runInBackground'] === true
+      ) {
+        return true
+      }
+      const cmdRaw = input['CommandLine'] ?? input['command'] ?? input['cmd']
+      if (typeof cmdRaw === 'string' && cmdRaw.trim() !== '') {
+        // Strip redirections like `2>&1`, `>&2`, `&>` before testing for trailing `&`.
+        const cleaned = cmdRaw.replace(/\d*>&\d+|&>/g, ' ')
+        if (SHELL_BG_CMD_RE.test(cleaned)) return true
+      }
+      if (
+        (block.name === 'schedule' || block.title === 'schedule')
+        && (typeof input['DurationSeconds'] === 'number' || typeof input['CronExpression'] === 'string')
+      ) {
+        return true
+      }
+    }
+    if (typeof block.title === 'string' && block.title.trim() !== '') {
+      const cleanedTitle = block.title.replace(/\d*>&\d+|&>/g, ' ')
+      if (SHELL_BG_CMD_RE.test(cleanedTitle)) return true
+    }
+  }
+  return false
+}

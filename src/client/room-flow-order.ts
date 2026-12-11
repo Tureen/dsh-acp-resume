@@ -356,66 +356,103 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
     out.push({ kind: 'post', key: `post:${post.seq}`, entry: post })
 
     const replies = [...(blockReplies.get(post.seq) ?? [])]
-    replies.sort((a, b) => (a.entry.at - b.entry.at) || (a.entry.seq - b.entry.seq))
-
     const actives = [...(blockActives.get(post.seq) ?? [])]
     const activeChatsInBlock = new Set(actives.map(a => a.member.chatId))
 
-    // Sort active cards by `@` order in `post.mentions`; implicit/handoff cards come after explicit mentions.
+    // D110 (B4): In-place ordering within each post block is determined strictly by CALL ORDER
+    // (`@` mention index in `post.mentions`; implicit/handoff cards come after explicit mentions).
+    // Completion status NEVER moves a card's position — a card transforms in place from
+    // connecting -> running -> reply without jumping above earlier still-running siblings!
     const isImplicitPost = post.routedToHost === true || post.routedToLastReplier === true
-    const mentionRank = (chatId: string): number => {
-      if (isImplicitPost) return Number.MAX_SAFE_INTEGER
+    const callOrderRank = (chatId: string, isHandoff: boolean): number => {
+      if (isImplicitPost || isHandoff) return Number.MAX_SAFE_INTEGER
       const idx = post.mentions.indexOf(chatId)
       return idx >= 0 ? idx : Number.MAX_SAFE_INTEGER
     }
-    actives.sort((a, b) => {
-      const ra = mentionRank(a.member.chatId)
-      const rb = mentionRank(b.member.chatId)
-      if (ra !== rb) return ra - rb
-      return a.startedAt - b.startedAt
-    })
 
     // Track the latest settled reply seq per chatId in this block so ONLY the canonical slot owns `${post.seq}:${chatId}`.
     const latestReplySeqByChat = new Map<string, number>()
     for (const r of replies) {
-      latestReplySeqByChat.set(r.entry.chatId, r.entry.seq)
+      const prev = latestReplySeqByChat.get(r.entry.chatId)
+      if (prev === undefined || r.entry.seq > prev) {
+        latestReplySeqByChat.set(r.entry.chatId, r.entry.seq)
+      }
     }
 
+    type BlockCard =
+      | {
+          readonly kind: 'reply'
+          readonly rank: number
+          readonly time: number
+          readonly seq: number
+          readonly item: Extract<OrderedRoomFlowItem<M>, { readonly kind: 'reply' }>
+        }
+      | {
+          readonly kind: 'active'
+          readonly rank: number
+          readonly time: number
+          readonly seq: number
+          readonly item: Extract<OrderedRoomFlowItem<M>, { readonly kind: 'running' | 'connecting' }>
+        }
+
+    const blockCards: BlockCard[] = []
     for (const r of replies) {
       const isCanonical = !activeChatsInBlock.has(r.entry.chatId)
         && latestReplySeqByChat.get(r.entry.chatId) === r.entry.seq
       const key = isCanonical
         ? `${post.seq}:${r.entry.chatId}`
         : `${post.seq}:${r.entry.chatId}:old:${r.entry.seq}`
-      out.push({
+      blockCards.push({
         kind: 'reply',
-        key,
-        postSeq: post.seq,
-        entry: r.entry,
-        ...(r.handoffFromName === undefined ? {} : { handoffFromName: r.handoffFromName }),
+        rank: callOrderRank(r.entry.chatId, r.handoffFromName !== undefined),
+        time: r.entry.at,
+        seq: r.entry.seq,
+        item: {
+          kind: 'reply',
+          key,
+          postSeq: post.seq,
+          entry: r.entry,
+          ...(r.handoffFromName === undefined ? {} : { handoffFromName: r.handoffFromName }),
+        },
       })
     }
 
     for (const a of actives) {
       const key = `${post.seq}:${a.member.chatId}`
-      if (a.kind === 'running') {
-        out.push({
-          kind: 'running',
-          key,
-          postSeq: post.seq,
-          member: a.member,
-          ...(a.handoffFromName === undefined ? {} : { handoffFromName: a.handoffFromName }),
-        })
-      } else {
-        out.push({
-          kind: 'connecting',
-          key,
-          postSeq: post.seq,
-          member: a.member,
-          startedAt: a.startedAt,
-          ...(a.handoffFromName === undefined ? {} : { handoffFromName: a.handoffFromName }),
-        })
-      }
+      const item: Extract<OrderedRoomFlowItem<M>, { readonly kind: 'running' | 'connecting' }> = a.kind === 'running'
+        ? {
+            kind: 'running',
+            key,
+            postSeq: post.seq,
+            member: a.member,
+            ...(a.handoffFromName === undefined ? {} : { handoffFromName: a.handoffFromName }),
+          }
+        : {
+            kind: 'connecting',
+            key,
+            postSeq: post.seq,
+            member: a.member,
+            startedAt: a.startedAt,
+            ...(a.handoffFromName === undefined ? {} : { handoffFromName: a.handoffFromName }),
+          }
+      blockCards.push({
+        kind: 'active',
+        rank: callOrderRank(a.member.chatId, a.handoffFromName !== undefined),
+        time: a.startedAt,
+        seq: Number.MAX_SAFE_INTEGER,
+        item,
+      })
+    }
+
+    blockCards.sort((a, b) => {
+      if (a.rank !== b.rank) return a.rank - b.rank
+      // Same rank (e.g. retries of the same member, or multiple handoff/implicit cards): keep chronological/seq order.
+      if (a.time !== b.time) return a.time - b.time
+      return a.seq - b.seq
+    })
+
+    for (const card of blockCards) {
+      out.push(card.item)
     }
   }
 

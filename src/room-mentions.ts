@@ -266,7 +266,7 @@ function extractSentenceAround(text: string, startIdx: number, endIdx: number): 
       sentStart = i + 1
       break
     }
-    if (ch === '.' && (i + 1 >= line.length || /\s/.test(line[i + 1]!))) {
+    if (ch === '.' && (i + 1 >= line.length || /[\s\u4e00-\u9fff]/.test(line[i + 1]!))) {
       sentStart = i + 1
       break
     }
@@ -278,12 +278,28 @@ function extractSentenceAround(text: string, startIdx: number, endIdx: number): 
       sentEnd = i + 1
       break
     }
-    if (ch === '.' && (i + 1 >= line.length || /\s/.test(line[i + 1]!))) {
+    if (ch === '.' && (i + 1 >= line.length || /[\s\u4e00-\u9fff]/.test(line[i + 1]!))) {
       sentEnd = i + 1
       break
     }
   }
   return line.slice(sentStart, sentEnd).trim()
+}
+
+/** Refusal / negation cues within 40 characters before `@Peer` that indicate quoting/refusing an action rather than proposing a handoff (D110 review). */
+const HANDOFF_REFUSAL_WINDOW_CHARS = 40
+const HANDOFF_REFUSAL_RE = /(?:拒绝|不会|不执行|不要|不能|无法|严禁|无权|不予|不允许|停止|切勿|绝不|\b(?:refuse|refused|refusing|cannot|can't|won't|will\s+not|do\s+not|don't|decline|declined|reject|rejected|unable\s+to|not\s+going\s+to)\b)/i
+
+/** True when `@Peer` appears within 40 chars after a refusal/negation cue inside the same sentence (so refusal replies never trigger false handoff bars). */
+function isRefusalMentionContext(text: string, startIdx: number, endIdx: number): boolean {
+  const sentence = extractSentenceAround(text, startIdx, endIdx)
+  const lineStart = text.lastIndexOf('\n', startIdx) + 1
+  const beforeOnLine = text.slice(lineStart, startIdx)
+  // Narrow prefix to the same sentence before `@`, capped to the last 40 chars (by code points).
+  const mentionPosInSentence = sentence.lastIndexOf(text.slice(startIdx, endIdx))
+  const prefixInSentence = mentionPosInSentence >= 0 ? sentence.slice(0, mentionPosInSentence) : beforeOnLine
+  const tailChars = Array.from(prefixInSentence).slice(-HANDOFF_REFUSAL_WINDOW_CHARS).join('')
+  return HANDOFF_REFUSAL_RE.test(tailChars)
 }
 
 /**
@@ -332,7 +348,7 @@ export function extractReplyHandoffProposals(
     }
     if (matched !== undefined) {
       const endIdx = afterAt + matched.len
-      if (!seen.has(matched.candidate.chatId)) {
+      if (!seen.has(matched.candidate.chatId) && !isRefusalMentionContext(text, i, endIdx)) {
         seen.add(matched.candidate.chatId)
         const sentence = extractSentenceAround(text, i, endIdx)
         proposals.push({

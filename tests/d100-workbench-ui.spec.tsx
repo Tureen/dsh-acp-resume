@@ -994,7 +994,8 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     const extBanner = container.querySelector('[data-room-external-running="chat-solo"]')!
     expect(extBanner).not.toBeNull()
     expect(extBanner.textContent).toContain('Toolhub 主设计架构师')
-    expect(extBanner.textContent).toContain('正在私聊中运行')
+    expect(extBanner.textContent).toContain('正在其他会话中运行')
+    expect(extBanner.textContent).not.toContain('私聊')
     fireEvent.click(container.querySelector('[data-room-external-open="chat-solo"]')!)
     expect(onOpenChat).toHaveBeenCalledWith('chat-solo')
 

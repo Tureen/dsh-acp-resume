@@ -47,7 +47,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
 import type { BackendReport, BackendStatusSnapshot } from './backend-status.js'
 import { LiveBuffer, type LiveSubscription } from './live-buffer.js'
-import { TurnTimeline, type TurnEvent, type TurnUsage } from './turn-events.js'
+import { detectUnsettledBackgroundWork, TurnTimeline, type TurnEvent, type TurnUsage } from './turn-events.js'
 import { extractChangedFilesFromBlocks, type TurnChangedFile } from './turn-deliverables.js'
 import type { BackendSelectableOptions, ChatOptions, SessionChoices } from './chat-options.js'
 import type { AcpConnection, AcpSessionSpec, AcpSteerMode, AcpSteerResult, OpenAcpMode } from './connection.js'
@@ -749,6 +749,8 @@ interface LiveChat {
   outOfTurnCapHit?: boolean
   /** Count of debounced out-of-turn background activity bursts flushed since the last turn (1.9.4 P0). */
   outOfTurnNoticeCount?: number
+  /** True when the most recent completed turn launched a daemon/background task (D110 B2/B3). */
+  hasBackgroundWorkFlag?: boolean
   /** Short grace timer before closing a remaining member queued in `dirtyMcpChats` on turn settle (1.9.4 P0 Rev 3). */
   dirtyMcpCloseTimer?: NodeJS.Timeout
   /** Set once a release started; concurrent closes share it. */
@@ -1873,6 +1875,7 @@ export class AcpSessionPool {
     chat.outOfTurnLastActivityAt = undefined
     chat.outOfTurnNoticeCount = 0
     chat.outOfTurnCapHit = undefined
+    chat.hasBackgroundWorkFlag = false
     chat.outOfTurnGroupId = hooks.groupId ?? this.registry.groupOfChat(chatId)?.id
     chat.busy = true
     this.clearIdleTimer(chat)
@@ -1953,6 +1956,9 @@ export class AcpSessionPool {
       // A thought still open at settle ends at the turn's settle time (D59).
       timeline.settle(settledAt)
       const structured = timeline.snapshot()
+      if (turn.stopReason === 'completed') {
+        chat.hasBackgroundWorkFlag = detectUnsettledBackgroundWork(structured.blocks)
+      }
       if (structured.usage !== undefined) this.latestUsageByChat.set(chatId, structured.usage)
       const changedFiles = extractChangedFilesFromBlocks(structured.blocks, entry.cwd)
       this.logEntry(chatId, {
@@ -2050,8 +2056,10 @@ export class AcpSessionPool {
           // Member removed or group dissolved: enforce security boundary immediately.
           this.dirtyMcpChats.delete(chatId)
           void this.close(chatId).catch((error: unknown) => { this.report(error) })
-        } else if (this.hasRecentOutOfTurnActivity(chat)) {
-          // 1.9.4 P0 (Rev 3): member is actively doing out-of-turn background work — defer close until idle/cap.
+        } else if (this.hasRecentOutOfTurnActivity(chat) || chat.hasBackgroundWorkFlag === true) {
+          // D110 B2: member either has active out-of-turn updates OR launched a background/daemon task
+          // this turn (e.g. agy IsDaemon whose first out-of-turn frame arrives +20~40s later) — defer
+          // membership-change close until idle expiry (30 min) or 2h cap instead of cutting off at 200ms!
           this.armIdle(chat)
           this.armGroupIdleTimersIfQuiet(chatId)
         } else {
@@ -3796,9 +3804,9 @@ export class AcpSessionPool {
       this.dirtyMcpChats.add(chatId)
       return
     }
-    // 1.9.4 P0 (Rev 3): if a remaining idle member has active out-of-turn background work (not yet
-    // quiet for idleTimeoutMs and not at the 2h cap), keep its token & process alive and defer close to idle/cap!
-    if (!revokeNow && this.hasRecentOutOfTurnActivity(live)) {
+    // D110 B2: if a remaining idle member has active out-of-turn work OR launched a background/daemon task
+    // in its last turn, keep its token & process alive and defer close to idle/cap!
+    if (!revokeNow && (this.hasRecentOutOfTurnActivity(live) || live.hasBackgroundWorkFlag === true)) {
       this.dirtyMcpChats.add(chatId)
       this.armIdle(live)
       return
@@ -4828,6 +4836,27 @@ export class AcpSessionPool {
     chat.onOutOfTurn = undefined
     this.clearDirtyMcpTimer(chat)
     this.flushOutOfTurnActivity(chatId, chat)
+    // D110 B3: if closing a group member whose last turn launched a silent background/daemon task (and it did
+    // not already emit a cap-release notice), leave a subtle 1-line warning in the group room.
+    if (!this.disposed && chat.hasBackgroundWorkFlag === true && chat.outOfTurnCapHit !== true) {
+      chat.hasBackgroundWorkFlag = false
+      const noticeGroupId = this.registry.groupOfChat(chatId)?.id ?? chat.outOfTurnGroupId
+      if (noticeGroupId !== undefined && this.registry.getGroup(noticeGroupId) !== undefined) {
+        const entry = this.registry.get(chatId)
+        const authorName = entry !== undefined ? this.displayNameForMember(entry) : chatId
+        try {
+          this.groupLog.append(noticeGroupId, {
+            kind: 'system',
+            at: Date.now(),
+            event: 'member-closed-bg-work',
+            chatId,
+            authorName,
+          })
+        } catch (error: unknown) {
+          this.report(error)
+        }
+      }
+    }
     this.recordBackendChoices(chatId, chat.conn.sessionChoices)
     if (chat.conn.sessionTitle === null) {
       this.sessionTitles.delete(chatId)
@@ -5087,7 +5116,7 @@ export class AcpSessionPool {
    * 4. Buffers visible text/tool updates and flushes them as a 1-line secondary system notice with cumulative count (zero turnLog write).
    */
   private handleOutOfTurnEvent(chatId: string, chat: LiveChat, event: TurnEvent): void {
-    if (this.disposed || chat.busy || chat.closing !== undefined || this.live.get(chatId) !== chat) return
+    if (this.disposed || chat.closing !== undefined || this.live.get(chatId) !== chat) return
     if (chat.outOfTurnCapHit === true) return
     // Defense-in-depth work-class filter (connection.ts already filters ACP sessionUpdate kinds).
     if (event.kind === 'info' || event.kind === 'user_text') return
@@ -5099,37 +5128,39 @@ export class AcpSessionPool {
     // Active out-of-turn work cancels any pending post-settle membership-change close timer (1.9.4 P0 Rev 3).
     this.clearDirtyMcpTimer(chat)
 
-    const maxExtendMs = this.opts.maxOutOfTurnExtendMs ?? DEFAULT_MAX_OUT_OF_TURN_EXTEND_MS
-    const elapsedMs = now - chat.outOfTurnWindowStart
-    if (elapsedMs >= maxExtendMs) {
-      chat.outOfTurnCapHit = true
-      this.flushOutOfTurnActivity(chatId, chat)
-      this.clearIdleTimer(chat)
-      const noticeGroupId = this.registry.groupOfChat(chatId)?.id ?? chat.outOfTurnGroupId
-      if (noticeGroupId !== undefined && this.registry.getGroup(noticeGroupId) !== undefined) {
-        const entry = this.registry.get(chatId)
-        const authorName = entry !== undefined ? this.displayNameForMember(entry) : chatId
-        const hours = Math.max(1, Math.round(elapsedMs / 3_600_000))
-        try {
-          this.groupLog.append(noticeGroupId, {
-            kind: 'system',
-            at: now,
-            event: 'member-released-out-of-turn-cap',
-            chatId,
-            authorName,
-            hours,
-          })
-        } catch (error: unknown) {
-          this.report(error)
+    if (!chat.busy) {
+      const maxExtendMs = this.opts.maxOutOfTurnExtendMs ?? DEFAULT_MAX_OUT_OF_TURN_EXTEND_MS
+      const elapsedMs = now - chat.outOfTurnWindowStart
+      if (elapsedMs >= maxExtendMs) {
+        chat.outOfTurnCapHit = true
+        this.flushOutOfTurnActivity(chatId, chat)
+        this.clearIdleTimer(chat)
+        const noticeGroupId = this.registry.groupOfChat(chatId)?.id ?? chat.outOfTurnGroupId
+        if (noticeGroupId !== undefined && this.registry.getGroup(noticeGroupId) !== undefined) {
+          const entry = this.registry.get(chatId)
+          const authorName = entry !== undefined ? this.displayNameForMember(entry) : chatId
+          const hours = Math.max(1, Math.round(elapsedMs / 3_600_000))
+          try {
+            this.groupLog.append(noticeGroupId, {
+              kind: 'system',
+              at: now,
+              event: 'member-released-out-of-turn-cap',
+              chatId,
+              authorName,
+              hours,
+            })
+          } catch (error: unknown) {
+            this.report(error)
+          }
         }
+        this.dirtyMcpChats.delete(chatId)
+        void this.close(chatId).catch((error: unknown) => { this.report(error) })
+        return
       }
-      this.dirtyMcpChats.delete(chatId)
-      void this.close(chatId).catch((error: unknown) => { this.report(error) })
-      return
-    }
 
-    // Active background work: keep the process alive by resetting the idle timer.
-    this.armIdle(chat)
+      // Active background work: keep the process alive by resetting the idle timer.
+      this.armIdle(chat)
+    }
 
     let hasVisibleUpdate = false
     if (event.kind === 'text' && event.text !== '') {

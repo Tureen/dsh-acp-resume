@@ -64,6 +64,7 @@ import {
   Menu,
   MenuSurface,
   MetaDot,
+  Modal,
   Pill,
   ReplyGlyph,
   SECONDARY_INLINE_TEXT_STYLE,
@@ -92,6 +93,106 @@ const STOP_ICON = <IconStopFillRegular size={11} />
 const REPLY_ICON = <ReplyGlyph size={12} />
 const MORE_ICON = <IconEllipsisOutlineRegular size={13} />
 const CHEVRON_DOWN_ICON = <IconChevronDownOutlineRegular size={11} />
+
+/** Format a Group Room 1-line system notice cleanly across all three D110 events. */
+function formatRoomSystemNoticeText(
+  t: PanelTranslate,
+  entry: Extract<PanelGroupRoomEntry, { readonly kind: 'system' }>,
+): string {
+  if (entry.event === 'member-closed-bg-work') {
+    return t('roomSystemMemberClosedBgWork', { name: entry.authorName })
+  }
+  if (entry.event === 'member-released-out-of-turn-cap') {
+    const hours = entry.hours ?? Math.max(1, Math.round((entry.minutes ?? 60) / 60))
+    return t('roomSystemOutOfTurnCap', { name: entry.authorName, hours })
+  }
+  if (entry.count !== undefined && entry.count > 1) {
+    return t('roomSystemBgActivityCount', { name: entry.authorName, count: entry.count, summary: entry.summary ?? '' })
+  }
+  return t('roomSystemBgActivity', { name: entry.authorName, summary: entry.summary ?? '' })
+}
+
+/**
+ * Read-only modal displaying a 1.9.3 legacy pre-group chat belonging to a grouped Bot (D109 §1 / D110 review).
+ * Subscribes to `source` only while mounted so closed modals have zero background polling cost.
+ */
+function LegacyPreGroupHistoryModal({
+  open,
+  botName,
+  chatId,
+  source,
+  onClose,
+  t,
+}: {
+  readonly open: boolean
+  readonly botName: string
+  readonly chatId: string
+  readonly source: DetailSource
+  readonly onClose: () => void
+  readonly t: PanelTranslate
+}): ReactNode {
+  const subscribe = open ? source.subscribe : NOOP_SUBSCRIBE
+  const snap = useSyncExternalStore(subscribe, source.getSnapshot)
+  const turns = useMemo(
+    () => snap.entries.filter((e): e is Extract<typeof snap.entries[number], { readonly kind: 'turn' }> => e.kind === 'turn'),
+    [snap.entries],
+  )
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={t('roomFocusLegacyHistoryTitle', { name: botName })}
+      closeLabel={t('dismiss')}
+    >
+      <div
+        data-focus-legacy-history-modal={chatId}
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 14,
+          maxHeight: '65vh',
+          overflowY: 'auto',
+          padding: '4px 2px',
+        }}
+      >
+        {snap.status === 'loading' && turns.length === 0 ? (
+          <p style={{ margin: 0, fontSize: FONT_SIZE_SECONDARY, color: 'var(--dsw-alias-label-tertiary)' }}>
+            {t('loading')}
+          </p>
+        ) : turns.length === 0 ? (
+          <p style={{ margin: 0, fontSize: FONT_SIZE_SECONDARY, color: 'var(--dsw-alias-label-tertiary)' }}>
+            {t('roomFocusLegacyHistoryEmpty')}
+          </p>
+        ) : (
+          turns.map(turn => (
+            <div
+              key={turn.seq}
+              data-legacy-turn={turn.seq}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                paddingBottom: 12,
+                borderBottom: '0.5px solid var(--dsw-alias-border-l2)',
+              }}
+            >
+              <div style={{ fontSize: FONT_SIZE_SMALL, fontWeight: 600, color: 'var(--dsw-alias-label-secondary)' }}>
+                {turn.message}
+              </div>
+              {turn.output !== '' ? (
+                <DetailMarkdown text={turn.output} t={t} />
+              ) : (
+                <p style={{ margin: 0, fontSize: FONT_SIZE_SECONDARY, color: 'var(--dsw-alias-label-tertiary)' }}>
+                  {t('roomReplyEmptyText')}
+                </p>
+              )}
+            </div>
+          ))
+        )}
+      </div>
+    </Modal>
+  )
+}
 
 /** Resolved group member combining `GroupMember`, `PanelChat`, and optional `PanelBotProfile`. */
 export interface ResolvedRoomMember {
@@ -2425,10 +2526,20 @@ export function GroupRoomView({
     [members],
   )
   const [focusSettingsOpen, setFocusSettingsOpen] = useState(false)
+  const [focusMoreOpen, setFocusMoreOpen] = useState(false)
+  const [legacyHistoryChatId, setLegacyHistoryChatId] = useState<string | undefined>(undefined)
   const focusSettingsRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     setFocusSettingsOpen(false)
+    setFocusMoreOpen(false)
+    setLegacyHistoryChatId(undefined)
   }, [activeGroup.id, focusChatId])
+  const legacyBotChats = useMemo(
+    () => focusedMember?.botId === undefined
+      ? []
+      : chats.filter(c => c.botId === focusedMember.botId && c.chatId !== focusedMember.chatId && c.groupId === undefined),
+    [chats, focusedMember?.botId, focusedMember?.chatId],
+  )
   useEffect(() => {
     if (!focusSettingsOpen) return
     const handleOutside = (e: PointerEvent) => {
@@ -3594,16 +3705,12 @@ export function GroupRoomView({
         }
       }
       if (item.kind === 'system') {
-        const noticeText = item.entry.event === 'member-released-out-of-turn-cap'
-          ? t('roomSystemOutOfTurnCap', { name: item.entry.authorName, hours: item.entry.hours ?? Math.max(1, Math.round((item.entry.minutes ?? 60) / 60)) })
-          : (item.entry.count !== undefined && item.entry.count > 1)
-            ? t('roomSystemBgActivityCount', { name: item.entry.authorName, count: item.entry.count, summary: item.entry.summary ?? '' })
-            : t('roomSystemBgActivity', { name: item.entry.authorName, summary: item.entry.summary ?? '' })
+        const noticeText = formatRoomSystemNoticeText(t, item.entry)
         return {
           key: item.key,
           label: item.entry.authorName,
           preview: noticeText,
-          tone: item.entry.event === 'member-released-out-of-turn-cap' ? 'warning' : 'reply',
+          tone: item.entry.event === 'member-background-activity' ? 'reply' : 'warning',
           weight: 32,
         }
       }
@@ -3812,11 +3919,7 @@ export function GroupRoomView({
       )
     }
     if (item.kind === 'system') {
-      const noticeText = item.entry.event === 'member-released-out-of-turn-cap'
-        ? t('roomSystemOutOfTurnCap', { name: item.entry.authorName, hours: item.entry.hours ?? Math.max(1, Math.round((item.entry.minutes ?? 60) / 60)) })
-        : (item.entry.count !== undefined && item.entry.count > 1)
-          ? t('roomSystemBgActivityCount', { name: item.entry.authorName, count: item.entry.count, summary: item.entry.summary ?? '' })
-          : t('roomSystemBgActivity', { name: item.entry.authorName, summary: item.entry.summary ?? '' })
+      const noticeText = formatRoomSystemNoticeText(t, item.entry)
       return (
         <div
           style={{
@@ -4107,7 +4210,43 @@ export function GroupRoomView({
                   ) : null}
                 </div>
               ) : null}
-              {focusedMember.botId !== undefined && onOpenBotSettings !== undefined ? (
+              {legacyBotChats.length > 0 ? (
+                <Menu
+                  open={focusMoreOpen}
+                  onClose={() => { setFocusMoreOpen(false) }}
+                  align="end"
+                  items={[
+                    ...(focusedMember.botId !== undefined && onOpenBotSettings !== undefined
+                      ? [{ id: 'bot-settings', label: t('workbenchBotSettings') }]
+                      : []),
+                    ...legacyBotChats.map((legacy, idx) => ({
+                      id: `legacy:${legacy.chatId}`,
+                      label: legacyBotChats.length === 1
+                        ? t('roomFocusLegacyHistoryMenu')
+                        : `${t('roomFocusLegacyHistoryMenu')} #${idx + 1}`,
+                    })),
+                  ]}
+                  onSelect={id => {
+                    setFocusMoreOpen(false)
+                    if (id === 'bot-settings' && focusedMember.botId !== undefined) {
+                      onOpenBotSettings?.(focusedMember.botId)
+                    } else if (id.startsWith('legacy:')) {
+                      setLegacyHistoryChatId(id.slice('legacy:'.length))
+                    }
+                  }}
+                  anchor={(
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon={<IconEllipsisOutlineRegular size={14} />}
+                      aria-label={t('workbenchBotSettings')}
+                      title={t('workbenchBotSettings')}
+                      data-focus-bot-more=""
+                      onClick={() => { setFocusMoreOpen(v => !v) }}
+                    />
+                  )}
+                />
+              ) : focusedMember.botId !== undefined && onOpenBotSettings !== undefined ? (
                 <Button
                   size="sm"
                   variant="ghost"
@@ -4723,6 +4862,16 @@ export function GroupRoomView({
           alt={lightboxImage.alt}
           labels={{ dialog: t('roomImageLightboxLabel'), close: t('dismiss') }}
           onClose={() => { setLightboxImage(undefined) }}
+        />
+      ) : null}
+      {legacyHistoryChatId !== undefined && focusedMember !== undefined ? (
+        <LegacyPreGroupHistoryModal
+          open
+          botName={focusedMember.name}
+          chatId={legacyHistoryChatId}
+          source={sourceFor(legacyHistoryChatId)}
+          onClose={() => { setLegacyHistoryChatId(undefined) }}
+          t={t}
         />
       ) : null}
     </section>
