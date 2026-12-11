@@ -23,7 +23,7 @@ const MAX_DRAFT_CHARS = 32_000
 
 /** Runtime selection union mirrored by `MainMonitor`. */
 export type PersistedMainSelection =
-  | { readonly kind: 'group'; readonly groupId: string }
+  | { readonly kind: 'group'; readonly groupId: string; readonly focusChatId?: string }
   | { readonly kind: 'bot'; readonly botId: string; readonly chatId?: string; readonly fromGroupId?: string }
   | { readonly kind: 'chat'; readonly chatId: string; readonly fromGroupId?: string }
 
@@ -31,6 +31,7 @@ interface StoredSelectionPayload {
   readonly view: 'group' | 'bot' | 'quick'
   readonly id: string
   readonly chatId?: string
+  readonly focusChatId?: string
   readonly fromGroupId?: string
 }
 
@@ -55,7 +56,10 @@ export function readSavedMainSelection(storageKey: string): PersistedMainSelecti
     if (id === undefined) return undefined
     const fromGroupId = nonEmptyString(parsed['fromGroupId'])
     if (view === 'group') {
-      return { kind: 'group', groupId: id }
+      const focusChatId = nonEmptyString(parsed['focusChatId'])
+      return focusChatId === undefined
+        ? { kind: 'group', groupId: id }
+        : { kind: 'group', groupId: id, focusChatId }
     }
     if (view === 'bot') {
       const chatId = nonEmptyString(parsed['chatId'])
@@ -87,7 +91,11 @@ export function saveMainSelection(storageKey: string, selection: PersistedMainSe
       return
     }
     const payload: StoredSelectionPayload = selection.kind === 'group'
-      ? { view: 'group', id: selection.groupId }
+      ? {
+          view: 'group',
+          id: selection.groupId,
+          ...(selection.focusChatId === undefined ? {} : { focusChatId: selection.focusChatId }),
+        }
       : selection.kind === 'bot'
         ? {
             view: 'bot',

@@ -244,7 +244,7 @@ templates:
 | `env` | `{}` | 否 | 叠加到清洗后父环境的子进程环境变量字典。 |
 | `disposeEofGraceMs` | `6000` | 否 | 释放子进程时等待 EOF 落盘与优雅退出的毫秒数（≤ 2147483647）。 |
 | `disposeGraceMs` | `3000` | 否 | 终止信号升级宽限毫秒数（不限制正常推理耗时）。 |
-| `idleTimeoutMs` | `600000` | **是** | 轮结算后空闲多久释放进程（默认 10 分钟，记录保留），下次启动计时生效。 |
+| `idleTimeoutMs` | `1800000` | **是** | 轮结算后空闲多久释放进程（默认 30 分钟，记录保留；群组内有同组成员在途时自动顺延），下次启动计时生效。 |
 | `probeTimeoutMs` | 未设 | **是** | 覆盖全部后端的检测超时毫秒数（整数 1–2147483647；默认 Codex 15000、其他 ACP 5000）。 |
 | `registryPath` | `''` | 否 | 注册表路径；默认 `$DSH_HOME/storages/acp-resume/registry.json`，自定义须绝对路径。 |
 | `backends` | 未设 | 否 | 命名后端字典（键名 1–32 位 ASCII 字母/数字/`_`/`-`，不可为 `default`），字段见下表。 |
@@ -293,5 +293,5 @@ Dispatcher 行 `acp-dispatcher-settings` 的 `dispatcherTools` 与 `dispatcherPr
 | `acp_workflow` | 开启 `workflow: true` 后，按模板名、参数与可选整次 `cwd` 执行多角色工作流。 |
 
 - **后台任务与等待**：宿主加载 `dsh-jobs-local` 与 `dsh-tool-jobs` 时，发送与工作流注册为后台任务并立即返回 `jobId`（多团队非默认队标注 `[团队] 角色: 首行`）；完成后由宿主通知模型用 `job_output` 取结果。默认拦截运行中 `acp-chat` 的 `job_output wait:true`（`allowChatJobWait: true` 可放行），`wait_agent` 始终可用。
-- **会话恢复与本地存储**：空闲 10 分钟（可配置）后自动释放进程。远端明确丢失、后端不支持 `session/load`，或同一池内连续 3 轮出错后再发时，自动新开会话并提示补充上下文；原因不明的加载失败保留原绑定并报错。注册表默认位于 `$DSH_HOME/storages/acp-resume/registry.json`，同目录下 `turns/<chatId>.jsonl` 明文保留最近 200 轮（单行上限 128 KiB，超预算先省略早期工具输出再丢块），`workflows/<ownerSessionId>.jsonl` 记录工作流摘要。
+- **会话恢复与本地存储**：空闲 30 分钟（可配置，同组有成员在途时顺延）后自动释放进程。远端明确丢失、后端不支持 `session/load`，或同一池内连续 3 轮出错后再发时，自动新开会话并提示补充上下文；原因不明的加载失败保留原绑定并报错。注册表默认位于 `$DSH_HOME/storages/acp-resume/registry.json`，同目录下 `turns/<chatId>.jsonl` 明文保留最近 200 轮（单行上限 128 KiB，超预算先省略早期工具输出再丢块），`workflows/<ownerSessionId>.jsonl` 记录工作流摘要。
 - **开发与贡献**：运行 `pnpm install`、`pnpm build`、`pnpm test`、`pnpm check:compatibility`。缺少官方 DSH 源码 checkout 时，依赖官方 `spawn.ts` 的真实子进程用例会自动跳过。[架构设计](DESIGN.md) · [决策记录](DECISIONS.md) · [更新日志](CHANGELOG.md) · [验收进度](IMPLEMENTATION-PLAN.md) · [MIT 许可证](LICENSE)

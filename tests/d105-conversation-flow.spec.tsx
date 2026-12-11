@@ -324,8 +324,8 @@ describe('D105 Conversation Flow Stance, Element Subtraction, Deliverables, Runn
     const pillB = container.querySelector('[data-room-member-pill="chat-b"]')!
     expect(pillA.querySelector('[data-room-member-cwd-diff]')).toBeNull()
     expect(pillA.querySelector('[data-room-member-host="chat-a"]')?.textContent).toBe(zh.workbenchGroupHostBadge)
-    expect(pillA.querySelector('[data-state-dot]')).toBeNull()
-    expect(pillB.querySelector('[data-state-dot="ongoing"]')).not.toBeNull()
+    expect(pillA.querySelector('[data-bot-avatar-badge]')).toBeNull()
+    expect(pillB.querySelector('[data-bot-avatar-badge="running"]')).not.toBeNull()
 
     const composerInput = container.querySelector('[data-room-input]') as HTMLTextAreaElement
     fireEvent.click(pillB)

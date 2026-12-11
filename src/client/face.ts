@@ -89,6 +89,8 @@ export interface PanelBotProfile {
   readonly model?: string
   readonly effort?: string
   readonly defaultCwd?: string
+  /** Optional single-emoji avatar override (S3; deterministic SVG identicon when absent). */
+  readonly avatar?: string
   /** Source Bot id when this Bot was forked into a new group (D106). */
   readonly forkedFrom?: string
   readonly createdAt: number
@@ -145,6 +147,8 @@ export interface PanelGroupUserPost {
   readonly routedToHost?: true
   readonly routedToLastReplier?: true
   readonly steered?: true
+  /** Posted from Focus Direct View (`focusBotId`, D107); collapsed into a single summary strip in group room stream. */
+  readonly direct?: true
   readonly handoff?: PanelGroupHandoffMeta
   readonly handoffChain?: readonly string[]
 }
@@ -209,11 +213,22 @@ export interface PanelGroupTask {
   readonly deleteReason?: string
 }
 
-/** One member's read-only board entry in a Group's Shared Domain panel (D101-B / D101-C). */
+/** One tiered entry on a member's group board (D108). */
+export interface PanelGroupBoardEntry {
+  readonly id: string
+  readonly at: number
+  readonly kind: 'current' | 'done' | 'pitfall'
+  readonly text: string
+  readonly compressedFrom?: string
+  readonly sourcePostSeq?: number
+}
+
+/** One member's read-only board entry in a Group's Shared Domain panel (D101-B / D101-C / D108). */
 export interface PanelGroupBoard {
   readonly chatId: string
   readonly authorName: string
   readonly botId?: string
+  readonly entries?: readonly PanelGroupBoardEntry[]
   readonly content: string
   readonly bytes: number
   readonly updatedAt?: number

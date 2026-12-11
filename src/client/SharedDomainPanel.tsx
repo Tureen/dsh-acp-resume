@@ -25,11 +25,13 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react'
+import { BotAvatar, type BotAvatarBadgeKind } from './bot-avatar.tsx'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import { AcpMarkdownLinks, type OpenWorkspacePathFn, type WorkbenchFilePreviewRequest } from './markdown-links.tsx'
 import type {
   GroupDomainSourceFace,
   PanelGroupBoard,
+  PanelGroupBoardEntry,
   PanelGroupReplyPost,
   PanelGroupTask,
   PanelGroupTurnActivity,
@@ -211,14 +213,78 @@ const styles = {
     borderLeftColor: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-error-primary))',
   },
   taskAccentTodo: {
-    borderLeftWidth: 2,
-    borderLeftStyle: 'solid',
-    borderLeftColor: 'var(--dsw-alias-border-l3, var(--dsw-alias-border-l2))',
+    border: 'none',
+    borderBottom: CARD_BORDER,
+    borderRadius: 0,
+    background: 'transparent',
+    padding: '6px 4px',
   },
   taskAccentDone: {
-    borderLeftWidth: 2,
-    borderLeftStyle: 'solid',
-    borderLeftColor: 'var(--dsw-alias-state-success-primary, var(--dsw-alias-state-business-primary))',
+    border: 'none',
+    borderBottom: CARD_BORDER,
+    borderRadius: 0,
+    background: 'transparent',
+  },
+  boardTierBlock: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 3,
+    minWidth: 0,
+  },
+  boardTierLabel: {
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 600,
+    lineHeight: '15px',
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  boardTierLabelPitfall: {
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 600,
+    lineHeight: '15px',
+    color: 'var(--dsw-alias-state-warning-primary, #D97706)',
+  },
+  boardCurrentText: {
+    margin: 0,
+    fontSize: FONT_SIZE_SMALL,
+    lineHeight: 1.5,
+    color: 'var(--dsw-alias-label-primary)',
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+  },
+  boardTierList: {
+    margin: 0,
+    paddingLeft: 14,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 2,
+    minWidth: 0,
+  },
+  boardDoneItem: {
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: 1.45,
+    color: 'var(--dsw-alias-label-tertiary)',
+    overflowWrap: 'anywhere',
+  },
+  boardPitfallItem: {
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: 1.45,
+    color: 'var(--dsw-alias-label-secondary)',
+    overflowWrap: 'anywhere',
+  },
+  memoryBox: {
+    margin: 0,
+    padding: '8px 10px',
+    borderRadius: CARD_RADIUS,
+    border: CARD_BORDER,
+    background: CARD_SURFACE,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: 1.5,
+    color: 'var(--dsw-alias-label-secondary)',
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+    maxHeight: 220,
+    overflowY: 'auto',
+    fontFamily: 'inherit',
   },
   taskDoneCompactCard: {
     padding: '5px 8px 5px 9px',
@@ -906,8 +972,13 @@ const TaskItemCard = memo(function TaskItemCard({
   )
 })
 
+const BOARD_DONE_VISIBLE_LIMIT = 3
+const BOARD_PITFALL_VISIBLE_LIMIT = 2
+
 const BoardMemberCard = memo(function BoardMemberCard({
   board,
+  avatar,
+  avatarBadge,
   cwd,
   expanded,
   highlighted,
@@ -921,6 +992,8 @@ const BoardMemberCard = memo(function BoardMemberCard({
   t,
 }: {
   readonly board: PanelGroupBoard
+  readonly avatar?: string
+  readonly avatarBadge?: BotAvatarBadgeKind
   readonly cwd?: string
   readonly expanded: boolean
   readonly highlighted: boolean
@@ -934,8 +1007,12 @@ const BoardMemberCard = memo(function BoardMemberCard({
   readonly t: PanelTranslate
 }): ReactNode {
   const [menuOpen, setMenuOpen] = useState(false)
+  const [showAllDone, setShowAllDone] = useState(false)
+  const [showAllPitfalls, setShowAllPitfalls] = useState(false)
   const icons = domainIcons()
-  const isEmpty = board.bytes === 0 || board.content.trim() === ''
+  const entries: readonly PanelGroupBoardEntry[] = board.entries ?? []
+  const hasTiered = entries.length > 0
+  const isEmpty = !hasTiered && board.content.trim() === ''
   const hasJump = !isEmpty && board.sourcePostSeq !== undefined && onJumpToPost !== undefined
   const menuItems = useMemo<readonly MenuEntry[]>(() => {
     const out: MenuEntry[] = []
@@ -943,6 +1020,18 @@ const BoardMemberCard = memo(function BoardMemberCard({
     if (canClear && !isEmpty) out.push({ id: 'clear', label: t('boardClearAction'), danger: true })
     return out
   }, [canClear, hasJump, isEmpty, t])
+
+  const tiered = useMemo(() => {
+    let current: PanelGroupBoardEntry | undefined
+    const done: PanelGroupBoardEntry[] = []
+    const pitfalls: PanelGroupBoardEntry[] = []
+    for (const e of entries) {
+      if (e.kind === 'current' && current === undefined) current = e
+      else if (e.kind === 'done') done.push(e)
+      else if (e.kind === 'pitfall') pitfalls.push(e)
+    }
+    return { current, done, pitfalls }
+  }, [entries])
 
   // D103 information density: empty boards collapse to a single quiet line instead of occupying a full card.
   if (isEmpty) {
@@ -953,6 +1042,7 @@ const BoardMemberCard = memo(function BoardMemberCard({
         data-domain-board={board.chatId}
         data-domain-board-empty={board.chatId}
       >
+        <BotAvatar botId={board.botId} chatId={board.chatId} name={board.authorName} avatar={avatar} size={18} badge={avatarBadge} still />
         <span style={styles.emptyBoardOwner} title={board.authorName}>{board.authorName}</span>
         <MetaDot style={META_DOT_INLINE_STYLE} />
         <span style={styles.emptyBoardLabel}>{t('boardEmpty')}</span>
@@ -965,10 +1055,16 @@ const BoardMemberCard = memo(function BoardMemberCard({
     ...(highlighted ? styles.itemCardHighlighted : {}),
   }
 
+  const visibleDone = showAllDone ? tiered.done : tiered.done.slice(0, BOARD_DONE_VISIBLE_LIMIT)
+  const hiddenDoneCount = Math.max(0, tiered.done.length - visibleDone.length)
+  const visiblePitfalls = showAllPitfalls ? tiered.pitfalls : tiered.pitfalls.slice(0, BOARD_PITFALL_VISIBLE_LIMIT)
+  const hiddenPitfallCount = Math.max(0, tiered.pitfalls.length - visiblePitfalls.length)
+
   return (
     <div style={cardStyle} data-domain-board={board.chatId}>
       <div style={{ ...styles.itemHeader, alignItems: 'center' }} title={t('boardOwnerWritable')}>
         <div style={styles.boardTitleGroup}>
+          <BotAvatar botId={board.botId} chatId={board.chatId} name={board.authorName} avatar={avatar} size={18} badge={avatarBadge} still />
           <span style={styles.boardOwner} title={board.authorName}>{board.authorName}</span>
           {board.updatedAt !== undefined ? (
             <>
@@ -979,7 +1075,6 @@ const BoardMemberCard = memo(function BoardMemberCard({
             </>
           ) : null}
         </div>
-        <Tag tone="neutral">{t('sharedDomainAiBadge')}</Tag>
         {menuItems.length > 0 ? (
           <Menu
             open={menuOpen}
@@ -1011,9 +1106,68 @@ const BoardMemberCard = memo(function BoardMemberCard({
         ) : null}
       </div>
 
-      {expanded ? (
+      {hasTiered ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }} data-domain-board-tiered={board.chatId}>
+          {tiered.current !== undefined ? (
+            <div style={styles.boardTierBlock} data-board-tier-current={board.chatId}>
+              <span style={styles.boardTierLabel}>{t('boardTierCurrent')}</span>
+              <p style={styles.boardCurrentText}>{tiered.current.text}</p>
+            </div>
+          ) : null}
+          {tiered.done.length > 0 ? (
+            <div style={styles.boardTierBlock} data-board-tier-done={board.chatId}>
+              <span style={styles.boardTierLabel}>{`${t('boardTierDone')} (${tiered.done.length})`}</span>
+              <ul style={styles.boardTierList}>
+                {visibleDone.map(item => (
+                  <li key={item.id} style={styles.boardDoneItem} data-board-done-entry={item.id}>
+                    {item.text}
+                  </li>
+                ))}
+              </ul>
+              {tiered.done.length > BOARD_DONE_VISIBLE_LIMIT ? (
+                <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    style={styles.boardLinkBtn}
+                    data-board-done-toggle={board.chatId}
+                    onClick={() => { setShowAllDone(v => !v) }}
+                  >
+                    {showAllDone ? t('boardCollapse') : t('boardDoneShowMore', { count: hiddenDoneCount })}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          {tiered.pitfalls.length > 0 ? (
+            <div style={styles.boardTierBlock} data-board-tier-pitfall={board.chatId}>
+              <span style={styles.boardTierLabelPitfall}>{`${t('boardTierPitfall')} (${tiered.pitfalls.length})`}</span>
+              <ul style={styles.boardTierList}>
+                {visiblePitfalls.map(item => (
+                  <li key={item.id} style={styles.boardPitfallItem} data-board-pitfall-entry={item.id}>
+                    {item.text}
+                  </li>
+                ))}
+              </ul>
+              {tiered.pitfalls.length > BOARD_PITFALL_VISIBLE_LIMIT ? (
+                <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    style={styles.boardLinkBtn}
+                    data-board-pitfall-toggle={board.chatId}
+                    onClick={() => { setShowAllPitfalls(v => !v) }}
+                  >
+                    {showAllPitfalls ? t('boardCollapse') : t('boardPitfallShowMore', { count: hiddenPitfallCount })}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : expanded ? (
         <>
-          {/* D62 / D77: full Markdown mounts ONLY while this specific board is expanded. */}
+          {/* Legacy markdown fallback (D62 / D77): full Markdown mounts ONLY while expanded. */}
           <div style={styles.boardBody} data-domain-board-full={board.chatId}>
             <AcpMarkdownLinks
               cwd={cwd ?? '/'}
@@ -1065,11 +1219,22 @@ export interface SharedDomainHandoffMember {
   readonly busy: boolean
 }
 
+export interface SharedDomainFocusBotInfo {
+  readonly chatId: string
+  readonly botId?: string
+  readonly name: string
+  readonly avatar?: string
+  readonly memory?: string
+  readonly memoryLoading?: boolean
+}
+
 export interface SharedDomainPanelProps {
   readonly domain: GroupDomainSourceFace
   readonly wide: boolean
   readonly compact?: boolean
   readonly cwdByChatId?: ReadonlyMap<string, string>
+  readonly memberAvatars?: ReadonlyMap<string, { readonly avatar?: string; readonly badge?: BotAvatarBadgeKind }>
+  readonly focusBot?: SharedDomainFocusBotInfo
   readonly highlighted?: SharedDomainHighlight
   readonly handoffMembers?: readonly SharedDomainHandoffMember[]
   readonly isTaskHandoffApproved?: (task: PanelGroupTask) => boolean
@@ -1084,7 +1249,7 @@ export interface SharedDomainPanelProps {
 }
 
 /**
- * Read-only right panel for one Group's Shared Domain (Work Items + Per-Bot Boards).
+ * Read-only right panel for one Group's Shared Domain (Work Items + Per-Bot Boards + Focus Bot Memory).
  * Contains ZERO editing controls for humans; exposes only warning-confirmed safety escape hatches.
  */
 export const SharedDomainPanel = memo(function SharedDomainPanel({
@@ -1092,6 +1257,8 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   wide,
   compact = false,
   cwdByChatId,
+  memberAvatars,
+  focusBot,
   highlighted,
   handoffMembers,
   isTaskHandoffApproved,
@@ -1112,6 +1279,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   const [doneShowAll, setDoneShowAll] = useState(false)
   const [deletedOpen, setDeletedOpen] = useState(false)
   const [boardsOpen, setBoardsOpen] = useState(true)
+  const [memoryOpen, setMemoryOpen] = useState(true)
   const [expandedBoards, setExpandedBoards] = useState<ReadonlySet<string>>(() => new Set())
   const [pendingClearBoard, setPendingClearBoard] = useState<PanelGroupBoard | undefined>(undefined)
   const [pendingPurgeTask, setPendingPurgeTask] = useState<PanelGroupTask | undefined>(undefined)
@@ -1250,9 +1418,15 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
 
   const now = snap.fetchedAt ?? Date.now()
   const nonEmptyBoardsCount = useMemo(
-    () => snap.boards.filter(b => b.bytes > 0).length,
+    () => snap.boards.filter(b => (b.entries?.length ?? 0) > 0 || b.content.trim() !== '').length,
     [snap.boards],
   )
+  const orderedBoards = useMemo(() => {
+    if (focusBot === undefined) return snap.boards
+    const focused = snap.boards.filter(b => b.chatId === focusBot.chatId)
+    const rest = snap.boards.filter(b => b.chatId !== focusBot.chatId)
+    return [...focused, ...rest]
+  }, [focusBot, snap.boards])
 
   return (
     <aside
@@ -1284,6 +1458,34 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
           </div>
         ) : null}
 
+        {/* S1 (D107): Read-only Memory section for the focused Bot in Focus Direct View. */}
+        {focusBot !== undefined ? (
+          <section style={styles.section} data-shared-domain-section="memory" data-focus-bot-memory={focusBot.chatId}>
+            <DisclosureRow
+              icon={icons.sparkle}
+              title={t('sharedDomainMemoryHeading', { name: focusBot.name })}
+              titleClassName={DISCLOSURE_TITLE_CLASS}
+              open={memoryOpen}
+              expandable
+              expandOnRowClick
+              onToggle={() => { setMemoryOpen(v => !v) }}
+            />
+            {memoryOpen ? (
+              <div style={styles.sectionBody} data-shared-domain-memory-body="">
+                {focusBot.memoryLoading === true ? (
+                  <p style={styles.emptyText}>{t('loading')}</p>
+                ) : focusBot.memory !== undefined && focusBot.memory.trim() !== '' ? (
+                  <pre style={styles.memoryBox} data-focus-bot-memory-text="">
+                    {focusBot.memory.replace(/^\s*<!--\s*dsh-bot-(?:excerpts|self)\s*-->\s*$/gm, '').trim()}
+                  </pre>
+                ) : (
+                  <p style={styles.emptyText} data-focus-bot-memory-empty="">{t('sharedDomainMemoryEmpty')}</p>
+                )}
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+
         {/* Section 1: Group Work Items */}
         <section style={styles.section} data-shared-domain-section="tasks">
           <DisclosureRow
@@ -1297,7 +1499,6 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
           />
           {tasksOpen ? (
             <div style={styles.sectionBody} data-shared-domain-tasks-body="">
-              <p style={styles.sectionSubtitle}>{t('sharedDomainTasksSubtitle')}</p>
               {totalTasksCount > 0 ? (
                 <div
                   style={styles.kanbanProgressRow}
@@ -1424,27 +1625,31 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
           />
           {boardsOpen ? (
             <div style={styles.sectionBody} data-shared-domain-boards-body="">
-              <p style={styles.sectionSubtitle}>{t('sharedDomainBoardsSubtitle')}</p>
-              {snap.boards.length === 0 ? (
+              {orderedBoards.length === 0 ? (
                 <p style={styles.emptyText}>{t('sharedDomainBoardsEmpty')}</p>
               ) : (
-                snap.boards.map(board => (
-                  <BoardMemberCard
-                    key={board.chatId}
-                    board={board}
-                    cwd={cwdByChatId?.get(board.chatId)}
-                    expanded={expandedBoards.has(board.chatId)}
-                    highlighted={highlighted?.kind === 'board' && highlighted.id === board.chatId}
-                    now={now}
-                    canClear={onClearBoard !== undefined}
-                    onToggleExpand={toggleBoard}
-                    onRequestClear={setPendingClearBoard}
-                    onJumpToPost={onJumpToPost}
-                    onPreviewFile={onPreviewFile}
-                    onOpenWorkspacePath={onOpenWorkspacePath}
-                    t={t}
-                  />
-                ))
+                orderedBoards.map(board => {
+                  const avatarInfo = memberAvatars?.get(board.chatId)
+                  return (
+                    <BoardMemberCard
+                      key={board.chatId}
+                      board={board}
+                      avatar={avatarInfo?.avatar}
+                      avatarBadge={avatarInfo?.badge}
+                      cwd={cwdByChatId?.get(board.chatId)}
+                      expanded={expandedBoards.has(board.chatId)}
+                      highlighted={(highlighted?.kind === 'board' && highlighted.id === board.chatId) || focusBot?.chatId === board.chatId}
+                      now={now}
+                      canClear={onClearBoard !== undefined}
+                      onToggleExpand={toggleBoard}
+                      onRequestClear={setPendingClearBoard}
+                      onJumpToPost={onJumpToPost}
+                      onPreviewFile={onPreviewFile}
+                      onOpenWorkspacePath={onOpenWorkspacePath}
+                      t={t}
+                    />
+                  )
+                })
               )}
             </div>
           ) : null}

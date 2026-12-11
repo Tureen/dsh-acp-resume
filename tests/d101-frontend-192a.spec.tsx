@@ -416,15 +416,15 @@ describe('1.9.2-A Items 2, 3, 4, 6: Left rail purification, tree fold/search, br
     fireEvent.keyDown(searchInput, { key: 'Escape' })
     expect(searchInput.value).toBe('')
 
-    // Clicking an idle member's mini avatar opens Bot group session with `← 回到组` breadcrumb & `<Group> · <Bot>` heading; clicking returns to room!
+    // S1 (D107): Clicking an idle member's avatar enters Focus Direct View inside the SAME group with `← 回到群` button; clicking returns to group room!
     fireEvent.click(rail.querySelector('[data-group-avatar="chat-b"]')!)
-    const breadcrumb = container.querySelector('[data-detail-breadcrumb]') as HTMLElement
-    expect(breadcrumb).not.toBeNull()
-    expect(breadcrumb.textContent).toContain(zh.workbenchBackToGroup)
-    expect(container.querySelector('[data-breadcrumb-current]')?.textContent).toContain('Toolhub 专题')
-    expect(container.querySelector('[data-breadcrumb-current]')?.textContent).toContain('竞品分析架构师')
-    fireEvent.click(container.querySelector('[data-breadcrumb-group="grp-1"]')!)
+    expect(container.querySelector('[data-room-focus-header="chat-b"]')).not.toBeNull()
+    expect(container.querySelector('[data-room-title]')?.textContent).toContain('竞品分析架构师')
+    const backBtn = container.querySelector('[data-focus-back-to-group]') as HTMLElement
+    expect(backBtn).not.toBeNull()
+    fireEvent.click(backBtn)
     expect(container.querySelector('[data-group-room="grp-1"]')).not.toBeNull()
+    expect(container.querySelector('[data-room-focus-header]')).toBeNull()
 
     // Item 4: Group settings candidates contain ONLY ungrouped Bots (ZERO bare quick-direct `chat-quick`!), plus "Convert quick direct" link.
     fireEvent.click(container.querySelector('[data-room-settings]')!)

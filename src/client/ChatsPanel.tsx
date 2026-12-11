@@ -190,6 +190,29 @@ const styles = {
   backendAlertText: { flex: 1, minWidth: 0, overflowWrap: 'anywhere' },
   backendSettingsFooter: { display: 'flex', justifyContent: 'flex-start', padding: '4px 10px 6px', borderTop: '1px solid var(--dsw-alias-border-l2)' },
   backendSettingsLink: { ...GHOST_LINK_STYLE, padding: '0 4px' },
+  backendCompactFooter: {
+    display: 'flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 2,
+    padding: '2px 2px 0',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '20px',
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  backendCompactTrigger: {
+    ...GHOST_LINK_STYLE,
+    padding: '0 2px',
+    height: 20,
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  subtleBadge: {
+    flex: 'none',
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+    whiteSpace: 'nowrap',
+  },
   presetFallbackCard: { display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 10px' },
   presetFallbackHead: { display: 'flex', alignItems: 'center', gap: 6, color: 'var(--dsw-alias-state-warn-primary)' },
   presetFallbackBody: { margin: 0, fontSize: FONT_SIZE_SMALL, lineHeight: 1.45, color: 'var(--dsw-alias-label-secondary)' },
@@ -546,6 +569,50 @@ function BackendStatusSection({ source, view, visibleChats, usage, now, expanded
       <StateDot state={headerDot} />
     </span>
   ), [headerDot, animationsOn])
+  // R1 3A: When every configured backend is ready and no usage/alert needs space, collapse into a quiet 1-line T5 footer strip.
+  const allBackendsReady = status === 'ready'
+    && !checking
+    && !startup
+    && !view.checkFailed
+    && data?.dispatchEnabled === true
+    && data.backends.length > 0
+    && data.backends.every(backend => backend.readiness === 'ready')
+    && !expanded
+    && !hasUsage
+  if (allBackendsReady) {
+    return (
+      <section aria-label={t('backendStatusHeading')} data-section="backend" data-backend-compact-footer="">
+        <div style={styles.backendCompactFooter}>
+          <Button
+            size="sm"
+            variant="ghost"
+            style={styles.backendCompactTrigger}
+            data-backend-compact-trigger=""
+            aria-label={summary === '' ? t('backendStatusHeading') : `${t('backendStatusHeading')} ${summary}`}
+            aria-expanded={false}
+            onClick={onToggle}
+          >
+            {t('backendCompactReadyFooter', { count: readyNames.length })}
+          </Button>
+          {openSettingsLink !== undefined ? (
+            <>
+              <MetaDot style={META_DOT_COMPACT_STYLE} />
+              <Button
+                size="sm"
+                variant="ghost"
+                style={styles.backendCompactTrigger}
+                data-backend-settings-link=""
+                onClick={() => { openSettingsLink() }}
+              >
+                {t('openPluginSettingsLink')}
+              </Button>
+            </>
+          ) : null}
+        </div>
+        <div role="status" style={styles.visuallyHidden}>{view.checkCompleted && !checking && !view.checkFailed && status === 'ready' ? checkResult : summary}</div>
+      </section>
+    )
+  }
   return (
     <section aria-label={t('backendStatusHeading')} data-section="backend">
       <PanelCard style={styles.backendSection}>
@@ -857,7 +924,7 @@ function ChatCard({ chat, now, pending, showRoleBadge = false, onRelease, onDele
     ...(chat.remoteDelete === 'supported' ? [{ id: 'delete-remote', label: t('remoteDeleteMenu'), disabled: pending, danger: true }] : []),
   ]
   return (
-    <li ref={cardRef} style={styles.cardItem} data-chat-id={chat.chatId} data-detail-offscreen={animationsOn && inView ? undefined : ''} title={rowHint(t, chat, now)} onClick={() => { onOpen(chat) }}>
+    <li ref={cardRef} className="acp-sidebar-card" style={styles.cardItem} data-chat-id={chat.chatId} data-detail-offscreen={animationsOn && inView ? undefined : ''} title={rowHint(t, chat, now)} onClick={() => { onOpen(chat) }}>
       <PanelCard style={styles.card}>
         <div style={styles.cardHead}>
           {/* Still even while visible (D56): six list loaders kept the renderer near one core; the <li>'s offscreen mark (D55) cannot stop a loader that mounts under it. */}
@@ -867,24 +934,28 @@ function ChatCard({ chat, now, pending, showRoleBadge = false, onRelease, onDele
             <span style={styles.name} data-name>{name}</span>
           </button>
           {showRoleBadge && chat.role !== undefined && chat.role !== '' ? (
-            <Tag tone="neutral">
-              <span data-role-badge={chat.role}>
-                {chat.role}
-                {chat.instance !== undefined && chat.instance !== '' ? (
-                  <>
-                    <MetaDot style={META_DOT_COMPACT_STYLE} data-role-instance-sep="" />
-                    <span data-role-instance={chat.instance}>{chat.instance}</span>
-                  </>
-                ) : null}
-              </span>
-            </Tag>
+            <span style={styles.subtleBadge} data-role-badge={chat.role}>
+              {chat.role}
+              {chat.instance !== undefined && chat.instance !== '' ? (
+                <>
+                  <MetaDot style={META_DOT_COMPACT_STYLE} data-role-instance-sep="" />
+                  <span data-role-instance={chat.instance}>{chat.instance}</span>
+                </>
+              ) : null}
+            </span>
           ) : null}
-          {chat.direct === true ? <Tag tone="neutral"><span data-direct-badge="" title={t('directChatBadgeTitle')}>{t('directChatBadge')}</span></Tag> : null}
-          {(chat.backendCount ?? 1) > 1 && chat.backend !== undefined ? <Tag tone="neutral">{t('backendBadge', { name: chat.backendDisplay ?? chat.backend })}</Tag> : null}
+          {chat.direct === true ? (
+            <span style={styles.subtleBadge} data-direct-badge="" title={t('directChatBadgeTitle')}>
+              {t('directChatBadge')}
+            </span>
+          ) : null}
+          {(chat.backendCount ?? 1) > 1 && chat.backend !== undefined ? (
+            <span style={styles.subtleBadge}>{t('backendBadge', { name: chat.backendDisplay ?? chat.backend })}</span>
+          ) : null}
           {chat.inFlight !== undefined
             ? <LiveElapsed startedAt={chat.inFlight.startedAt} now={now} t={t} />
             : <span style={styles.elapsed} data-time="" title={formatTurnTimeTitle(t, { at: chat.lastActive }, now)}>{formatHybridTime(t, chat.lastActive, now)}</span>}
-          <div style={styles.menuWrap} onClick={(event: MouseEvent) => { event.stopPropagation() }}>
+          <div className="acp-card-hover-menu" data-menu-open={menuOpen ? '' : undefined} style={styles.menuWrap} onClick={(event: MouseEvent) => { event.stopPropagation() }}>
             <Menu
               open={menuOpen}
               align="end"

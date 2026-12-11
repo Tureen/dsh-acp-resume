@@ -431,6 +431,8 @@ const MARKDOWN_COMPACT_CSS = `
 .acp-room-post:hover .acp-room-post-foot, .acp-room-post:focus-within .acp-room-post-foot, .acp-room-post .acp-room-post-foot[data-always-visible] { opacity: 1; }
 .acp-turn-row .acp-turn-hover-actions { opacity: 0; transition: opacity var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease); }
 .acp-turn-row:hover .acp-turn-hover-actions, .acp-turn-row:focus-within .acp-turn-hover-actions, .acp-turn-row .acp-turn-hover-actions[data-always-visible] { opacity: 1; }
+.acp-sidebar-card .acp-card-hover-menu { opacity: 0; transition: opacity var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease); }
+.acp-sidebar-card:hover .acp-card-hover-menu, .acp-sidebar-card:focus-within .acp-card-hover-menu, .acp-sidebar-card .acp-card-hover-menu[data-menu-open] { opacity: 1; }
 .acp-room-process-btn:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
 .acp-room-activity-link:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .acp-file-preview-modal { width: min(680px, 92vw) !important; max-width: min(680px, 92vw) !important; }

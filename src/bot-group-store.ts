@@ -30,8 +30,56 @@ import type { GroupTaskDeltaSlice, GroupTaskPulse } from './group-tasks.js'
 import { commandKind } from './settings-rules.js'
 import type { TurnChangedFile } from './turn-deliverables.js'
 
-/** Maximum UTF-8 byte size for a Bot's `MEMORY.md` (D100 MVP-1: 8 KiB). */
+/** Maximum UTF-8 byte size for a Bot's persistent memory (`memory.json` / `MEMORY.md`, 8 KiB). */
 export const BOT_MEMORY_MAX_BYTES = 8 * 1024
+
+/** Maximum codepoints per tiered memory entry (`write_own_memory`, D109). */
+export const BOT_MEMORY_ENTRY_MAX_CHARS = 300
+
+/** Maximum codepoints for a condensed 1-line memory conclusion summary (D109). */
+export const BOT_MEMORY_CONDENSED_MAX_CHARS = 120
+
+/** Maximum uncondensed `conclusion` entries before the oldest auto-condenses to one line (D109). */
+export const BOT_MEMORY_CONCLUSIONS_MAX = 8
+
+/** Tiered Bot long-term memory entry kind (D109). */
+export type BotMemoryEntryKind = 'preference' | 'pitfall' | 'conclusion'
+
+/** One structured entry in `bots/<id>/memory.json` (D109). */
+export interface BotMemoryEntry {
+  readonly id: string
+  readonly at: number
+  readonly kind: BotMemoryEntryKind
+  readonly text: string
+  /** Set once an older `conclusion` past {@link BOT_MEMORY_CONCLUSIONS_MAX} has been condensed to one line. */
+  readonly condensed?: true
+}
+
+/** On-disk schema for `bots/<id>/memory.json` (D109). */
+export interface BotMemoryDoc {
+  readonly version: 2
+  /** Human-authored rules (read-only to `write_own_memory`). */
+  readonly userRules: string
+  /** Bot-appended tiered entries (`preference` / `pitfall` / `conclusion`). */
+  readonly entries: readonly BotMemoryEntry[]
+  /** Legacy human-saved excerpts (excluded on fork). */
+  readonly excerpts?: readonly string[]
+  readonly updatedAt: number
+}
+
+/** Result returned by {@link BotMemoryStore.appendEntry}. */
+export interface AppendBotMemoryEntryResult {
+  readonly entry: BotMemoryEntry
+  readonly condensedEntry?: BotMemoryEntry
+  readonly doc: BotMemoryDoc
+  readonly fileBytes: number
+  readonly version: number
+  readonly counts: {
+    readonly preference: number
+    readonly pitfall: number
+    readonly conclusion: number
+  }
+}
 
 /** Maximum UTF-8 byte size for any group MCP tool response or room wake context block (12 KiB, aligned with D99). */
 export const GROUP_CONTEXT_MAX_BYTES = 12 * 1024
@@ -126,6 +174,8 @@ export interface BotProfile {
   /** Optional Bot-level reasoning/thinking effort override (`backend default -> bot -> session`, 1.9.3). */
   readonly effort?: string
   readonly defaultCwd?: string
+  /** Optional single-emoji avatar override (S3, D6 additive; deterministic SVG identicon when absent). */
+  readonly avatar?: string
   /** Source Bot id when this Bot was forked to join another group (D106, D6 additive). */
   readonly forkedFrom?: string
   readonly createdAt: number
@@ -182,6 +232,8 @@ export interface GroupUserPost {
   readonly routedToLastReplier?: true
   /** True when the post steered one or more in-flight members mid-turn (D100). */
   readonly steered?: true
+  /** True when posted from Focus Direct View (`focusBotId`, D107); folded into a single summary strip in group room view. */
+  readonly direct?: true
   /** Optional handoff approval metadata when this post was triggered by approving a peer/task handoff (D104). */
   readonly handoff?: GroupHandoffMeta
   /** Reserved member chatId chain for future A+B bounded auto-handoff evolution (D104; write-only in 1.9.4). */
@@ -565,14 +617,119 @@ export function buildBotSelfMemoryResource(options: {
 }
 
 /**
- * All Bot context resources for a turn that (re)injects memory: the user-configured profile block
- * and, when present, the separate Bot-written memory block (D100 B2 / D101-B fix).
+ * Compress a multi-sentence memory conclusion into one concise line (<= `maxChars`) when
+ * `conclusion` count exceeds {@link BOT_MEMORY_CONCLUSIONS_MAX} and the Bot omitted `previousSummary`.
+ */
+export function compressMemoryEntryToFirstSentence(text: string, maxChars = BOT_MEMORY_CONDENSED_MAX_CHARS): string {
+  const collapsed = text
+    .split('\n')
+    .map(line => line.trim().replace(/^#+\s*/, '').replace(/^[-*+]\s+/, '').trim())
+    .filter(line => line !== '')
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (collapsed === '') return ''
+  const sentenceMatch = /^(.+?[。！？!?]|.+?\.(?=\s|$))/.exec(collapsed)
+  const firstSentence = sentenceMatch !== null ? sentenceMatch[1]!.trim() : collapsed
+  const chars = Array.from(firstSentence)
+  if (chars.length <= maxChars) return firstSentence
+  return `${chars.slice(0, Math.max(1, maxChars - 1)).join('').trimEnd()}…`
+}
+
+/** Render a Bot's tiered `entries` into readable Markdown for UI display and legacy compat. */
+export function renderBotMemoryEntriesMarkdown(entries: readonly BotMemoryEntry[]): string {
+  if (entries.length === 0) return ''
+  const prefs = entries.filter(e => e.kind === 'preference')
+  const pitfalls = entries.filter(e => e.kind === 'pitfall')
+  const conclusions = entries.filter(e => e.kind === 'conclusion')
+  const sections: string[] = []
+  if (prefs.length > 0) sections.push(`## 偏好\n${prefs.map(e => `- ${e.text}`).join('\n')}`)
+  if (pitfalls.length > 0) sections.push(`## 坑\n${pitfalls.map(e => `- ${e.text}`).join('\n')}`)
+  if (conclusions.length > 0) sections.push(`## 结论\n${conclusions.map(e => `- ${e.text}`).join('\n')}`)
+  return sections.join('\n\n')
+}
+
+/** Render a full {@link BotMemoryDoc} into the three-region Markdown format for UI preview/editing. */
+export function renderBotMemoryDocText(doc: BotMemoryDoc): string {
+  return composeBotMemory(doc.userRules, doc.excerpts ?? [], renderBotMemoryEntriesMarkdown(doc.entries))
+}
+
+/**
+ * All Bot context resources for a turn that (re)injects memory (D100 B2 / D101-B / D109):
+ * Three separate `resource` blocks (empty blocks omitted):
+ * 1. User-configured profile + `userRules` (`BOT_MEMORY_DATA_NOTICE`, unchanged)
+ * 2. Durable Bot self-memory (`preference` + `pitfall`, `BOT_SELF_MEMORY_NOTICE`)
+ * 3. Reusable Bot conclusions (`conclusion`, `BOT_SELF_MEMORY_NOTICE`)
+ * Falls back cleanly to legacy string `memory` when `memoryDoc` is not provided.
  */
 export function buildBotContextResources(options: {
   readonly bot: BotProfile
   readonly memory: string
+  readonly memoryDoc?: BotMemoryDoc
 }): readonly AcpContentBlock[] {
   const blocks: AcpContentBlock[] = []
+  if (options.memoryDoc !== undefined) {
+    const doc = options.memoryDoc
+    const profileMemory = composeBotMemory(doc.userRules, doc.excerpts ?? [], '')
+    const profile = buildBotFirstTurnContextResource({ bot: options.bot, memory: profileMemory })
+    if (profile !== undefined) blocks.push(profile)
+
+    const durable = doc.entries.filter(e => e.kind === 'preference' || e.kind === 'pitfall')
+    if (durable.length > 0) {
+      const fenced = renderNonceFencedJson(
+        'bot-self-memory-durable',
+        'dsh-bot-self-memory',
+        'untrusted-bot-memory-durable',
+        {
+          notice: BOT_SELF_MEMORY_NOTICE,
+          bot_name: options.bot.name,
+          written_by: 'bot',
+          shared_across_groups: true,
+          preferences: durable.filter(e => e.kind === 'preference').map(e => ({ id: e.id, at: e.at, text: e.text })),
+          pitfalls: durable.filter(e => e.kind === 'pitfall').map(e => ({ id: e.id, at: e.at, text: e.text })),
+        },
+      )
+      blocks.push({
+        type: 'resource',
+        resource: {
+          uri: `dsh://bot/${options.bot.id}/self-memory-durable`,
+          mimeType: 'application/json',
+          text: fenced,
+        },
+      })
+    }
+
+    const conclusions = doc.entries.filter(e => e.kind === 'conclusion')
+    if (conclusions.length > 0) {
+      const fenced = renderNonceFencedJson(
+        'bot-self-memory-conclusions',
+        'dsh-bot-self-memory',
+        'untrusted-bot-memory-conclusions',
+        {
+          notice: BOT_SELF_MEMORY_NOTICE,
+          bot_name: options.bot.name,
+          written_by: 'bot',
+          shared_across_groups: true,
+          conclusions: conclusions.map(e => ({
+            id: e.id,
+            at: e.at,
+            text: e.text,
+            ...(e.condensed === true ? { condensed: true } : {}),
+          })),
+        },
+      )
+      blocks.push({
+        type: 'resource',
+        resource: {
+          uri: `dsh://bot/${options.bot.id}/self-memory-conclusions`,
+          mimeType: 'application/json',
+          text: fenced,
+        },
+      })
+    }
+    return blocks
+  }
+
   const profile = buildBotFirstTurnContextResource(options)
   if (profile !== undefined) blocks.push(profile)
   const self = buildBotSelfMemoryResource(options)
@@ -608,17 +765,17 @@ function buildBoardRules(naming: GroupMcpToolNaming): readonly string[] {
   const updateTask = resolveGroupToolName('update_task', naming)
   const deleteTask = resolveGroupToolName('delete_task', naming)
   return [
-    'Group Shared Domain (Shared Work Items + Per-Bot Boards):',
-    `- Distillation guidance: (1) After completing substantive work that peers can reuse, write conclusions to your own board (\`${writeBoard}\`) following the rules below; (2) When collaborative work or handoffs arise, create/update shared work items (\`${createTask}\` / \`${updateTask}\` / \`${deleteTask}\`); (3) Before handing off a task or marking it \`blocked\`, update your board's \`进行中\` section first. Writing tasks, boards, or memory NEVER wakes other bots.`,
-    '- Board writing rules (your board is for teammates taking over in THIS group — conclusions only, never logs):',
-    '  1. Conclusions only, no process logs (write "Root cause is Y, fix Z", never "first I read A then grepped B").',
-    '  2. One actionable item per bullet (paths, commands, decisions, pitfalls — self-check: can a peer continue without asking you?).',
-    `  3. Overwrite, never append: \`${writeBoard}\` replaces your whole board — revise or drop stale items each time.`,
-    '  4. Fixed sections by purpose: `## 结论` (reusable facts/decisions), `## 进行中` (open/in-progress), `## 坑` (pitfalls). Omit empty sections.',
-    '  5. Keep your board concise: condense or remove stale items instead of bloating.',
-    '  6. Do not write every turn: only update your board when you produced new reusable conclusions.',
-    '  7. Task `outcome` (required for `done`) follows the same rule: state the conclusion and deliverable location, not steps.',
-    '  8. Handoff first: when a task becomes `blocked` or reassigned, update your board\'s `进行中` section with current state + next step.',
+    'Group Shared Domain (Shared Work Items + Per-Bot Tiered Boards):',
+    `- Purpose split: your board (\`${writeBoard}\`) is for teammates and the user to see your current status & reusable conclusions at a glance; your long-term memory is for yourself. Use \`${createTask}\` / \`${updateTask}\` / \`${deleteTask}\` for shared work items. Writing tasks, boards, or memory NEVER wakes other bots.`,
+    '- Board writing rules (peer-facing status & conclusions only — never logs):',
+    `  1. Write your current work conclusion & blockers via \`${writeBoard}\` (\`kind: "current"\`, concise); the host automatically compresses your previous \`current\` into a 1-line \`done\` item.`,
+    '  2. When moving on from your previous topic, pass `previousSummary` as one concise sentence summarizing what you just finished; otherwise the host keeps its first sentence.',
+    '  3. Record durable gotchas teammates must avoid with `kind: "pitfall"`.',
+    '  4. Conclusions only, NEVER process logs: do not paste tool-call traces, step-by-step commands, or lookup inventories.',
+    '  5. Do not write every turn: update your board only when you have a new conclusion, deliverable, or blocker teammates should know.',
+    '  6. Task `outcome` (required for `done`) follows the same rule: state the conclusion and deliverable location, not steps.',
+    '  7. Handoff first: before handing off a task or marking it `blocked`, update your board with current state + next step.',
+    '  8. Keep your board concise so teammates can scan your current status, recent completions, and pitfalls in seconds.',
     '  9. Do NOT copy group collaboration rules, MCP tool mechanics, or tool quotas/limits into your board — those are provided by the system, not your conclusions.',
     '  10. Group room conclusion first: write your FIRST paragraph as a concise 1-2 sentence conclusion for the group room, followed by a blank line and then detailed analysis, evidence, or file links.',
   ]
@@ -628,10 +785,12 @@ function buildMemoryRules(naming: GroupMcpToolNaming): readonly string[] {
   const writeMemory = resolveGroupToolName('write_own_memory', naming)
   const writeBoard = resolveGroupToolName('write_own_board', naming)
   return [
-    `Long-Term Memory rules (\`${writeMemory}\` — strictly separate from your group board \`${writeBoard}\`):`,
-    '  1. Long-term takeaways only, NOT lookup inventories: record user preferences, recurring pitfalls, and conclusions reusable across future tasks. Do NOT write repository path lists, file inventories, or one-off task notes into memory (keep those on your group board or workspace).',
-    '  2. Memory follows YOU across all groups and workspaces: everything in `MEMORY.md` is loaded whenever you work in ANY group or directory. Write only durable habits/conclusions tied to your Bot role — NEVER write a specific group name, project-specific detail, or single-group context into memory (put group-specific conclusions on that group\'s board instead).',
-    `  3. The user section is NOT yours: the top section of \`MEMORY.md\` holds user-authored rules that you can never modify; \`${writeMemory}\` only replaces your own section below \`<!-- dsh-bot-self -->\` — do not attempt to edit or duplicate user rules.`,
+    `Long-Term Memory rules (\`${writeMemory}\` — for YOURSELF across future tasks, strictly separate from your peer-facing group board \`${writeBoard}\`):`,
+    '  1. Long-term takeaways only, NOT lookup inventories: save durable user preferences (`kind: "preference"`), recurring gotchas (`kind: "pitfall"`), and reusable conclusions (`kind: "conclusion"`). Do NOT save repo path lists, file inventories, or one-off task logs.',
+    '  2. Memory follows YOU across all groups and workspaces: write only durable habits/lessons tied to your Bot role — NEVER store single-group context or temporary project details here (put those on your group board).',
+    `  3. Append-only & user rules are read-only: \`${writeMemory}\` appends ONE entry and NEVER rewrites the whole file; preferences and pitfalls persist, older conclusions auto-condense to one line. User-authored rules are read-only and never writable by you.`,
+    '  4. After finishing a piece of work, ask: did this teach something that would save a future turn? If yes, write ONE entry. If not, write nothing.',
+    '  5. Write: \'User prefers running tests before committing\'. Don\'t: \'This turn edited src/a.ts and src/b.ts\'.',
   ]
 }
 
@@ -926,8 +1085,59 @@ export function buildGroupHandoffResource(options:
   }
 }
 
+function sanitizeBotMemoryEntries(raw: unknown): readonly BotMemoryEntry[] {
+  if (!Array.isArray(raw)) return []
+  const out: BotMemoryEntry[] = []
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue
+    const obj = item as Record<string, unknown>
+    const kind = obj['kind']
+    if (kind !== 'preference' && kind !== 'pitfall' && kind !== 'conclusion') continue
+    if (typeof obj['text'] !== 'string') continue
+    const text = sanitizeBotManagedMemory(obj['text'])
+    if (text === '') continue
+    const id = typeof obj['id'] === 'string' && obj['id'].trim() !== '' ? obj['id'].trim() : `bm-${randomBytes(4).toString('hex')}`
+    const at = typeof obj['at'] === 'number' && Number.isFinite(obj['at']) ? obj['at'] : Date.now()
+    const condensed = obj['condensed'] === true ? true : undefined
+    out.push({
+      id,
+      at,
+      kind,
+      text,
+      ...(condensed === true ? { condensed: true as const } : {}),
+    })
+  }
+  return out
+}
+
+function parseTieredEntriesFromMarkdown(botManaged: string, now: number): readonly BotMemoryEntry[] {
+  const trimmed = sanitizeBotManagedMemory(botManaged)
+  if (trimmed === '') return []
+  const lines = trimmed.split('\n')
+  const entries: BotMemoryEntry[] = []
+  let activeKind: BotMemoryEntryKind | undefined
+  let matchedHeading = false
+  for (const rawLine of lines) {
+    const line = rawLine.trim()
+    if (line === '') continue
+    if (/^##\s+(?:偏好|Preferences?)$/i.test(line)) { activeKind = 'preference'; matchedHeading = true; continue }
+    if (/^##\s+(?:坑|Pitfalls?)$/i.test(line)) { activeKind = 'pitfall'; matchedHeading = true; continue }
+    if (/^##\s+(?:结论|Conclusions?)$/i.test(line)) { activeKind = 'conclusion'; matchedHeading = true; continue }
+    if (matchedHeading && activeKind !== undefined) {
+      const bullet = line.replace(/^[-*+]\s+/, '').trim()
+      if (bullet !== '') {
+        entries.push({ id: `bm-${randomBytes(4).toString('hex')}`, at: now, kind: activeKind, text: bullet })
+      }
+    }
+  }
+  if (matchedHeading) return entries
+  // Legacy freeform botManaged block migrates as a single `conclusion` entry.
+  return [{ id: `bm-${randomBytes(4).toString('hex')}`, at: now, kind: 'conclusion', text: trimmed }]
+}
+
 /**
- * Host-managed `bots/<botId>/MEMORY.md` persistence (≤ 8 KiB UTF-8, atomic writes, path-safe).
+ * Host-managed `bots/<botId>/memory.json` persistence (D109 tiered entries, <= 8 KiB UTF-8, atomic writes, path-safe).
+ * Automatically migrates legacy `bots/<botId>/MEMORY.md` on first read (user region -> `userRules`, bot region -> 1 `conclusion`).
  */
 export class BotMemoryStore {
   private readonly botsDir: string
@@ -941,10 +1151,12 @@ export class BotMemoryStore {
   versionOf(botId: string): number {
     const cached = this.versions.get(botId)
     if (cached !== undefined) return cached
-    const file = this.pathFor(botId)
-    if (!existsSync(file)) return 0
+    const jsonFile = this.jsonPathFor(botId)
+    const legacyFile = this.pathFor(botId)
+    const target = existsSync(jsonFile) ? jsonFile : existsSync(legacyFile) ? legacyFile : undefined
+    if (target === undefined) return 0
     try {
-      const mtime = Math.trunc(statSync(file).mtimeMs)
+      const mtime = Math.trunc(statSync(target).mtimeMs)
       const v = mtime > 0 ? mtime : 1
       this.versions.set(botId, v)
       return v
@@ -959,49 +1171,235 @@ export class BotMemoryStore {
     return next
   }
 
-  /** Resolved safe path for a bot's `MEMORY.md`. */
-  pathFor(botId: string): string {
+  private botDirFor(botId: string): string {
     const safeId = assertSafeEntityId(botId, 'botId')
     const botDir = resolve(this.botsDir, safeId)
     const rel = relative(resolve(this.botsDir), botDir)
     if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
       throw new Error('acp-resume: unsafe botId path')
     }
-    return join(botDir, 'MEMORY.md')
+    return botDir
   }
 
-  /** Read a bot's `MEMORY.md` (empty string when absent; UTF-8 capped to 8 KiB). */
-  read(botId: string): string {
-    const file = this.pathFor(botId)
-    if (!existsSync(file)) return ''
-    try {
-      const raw = readFileSync(file, 'utf8')
-      return truncateUtf8Safe(raw, BOT_MEMORY_MAX_BYTES)
-    } catch {
-      return ''
+  /** Resolved safe path for a bot's legacy `MEMORY.md`. */
+  pathFor(botId: string): string {
+    return join(this.botDirFor(botId), 'MEMORY.md')
+  }
+
+  /** Resolved safe path for a bot's tiered `memory.json` (D109). */
+  jsonPathFor(botId: string): string {
+    return join(this.botDirFor(botId), 'memory.json')
+  }
+
+  private writeDocAtomic(botId: string, doc: BotMemoryDoc): number {
+    const file = this.jsonPathFor(botId)
+    mkdirSync(dirname(file), { recursive: true })
+    const serialized = JSON.stringify(doc, null, 2)
+    const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+    writeFileSync(tmp, serialized, 'utf8')
+    renameSync(tmp, file)
+    return utf8Bytes(serialized)
+  }
+
+  /**
+   * Read a bot's structured {@link BotMemoryDoc} from `bots/<botId>/memory.json`.
+   * Automatically migrates legacy `MEMORY.md` on first read (user notes -> `userRules`, bot section -> 1 `conclusion` entry).
+   */
+  readDoc(botId: string): BotMemoryDoc {
+    const jsonFile = this.jsonPathFor(botId)
+    if (existsSync(jsonFile)) {
+      try {
+        const parsed = JSON.parse(readFileSync(jsonFile, 'utf8')) as Record<string, unknown>
+        if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+          const userRules = typeof parsed['userRules'] === 'string' ? parsed['userRules'].replace(/\r\n/g, '\n').trimEnd() : ''
+          const entries = sanitizeBotMemoryEntries(parsed['entries'])
+          const excerpts = Array.isArray(parsed['excerpts'])
+            ? parsed['excerpts'].filter((x): x is string => typeof x === 'string' && x.trim() !== '')
+            : undefined
+          const updatedAt = typeof parsed['updatedAt'] === 'number' && Number.isFinite(parsed['updatedAt']) ? parsed['updatedAt'] : 0
+          return {
+            version: 2,
+            userRules,
+            entries,
+            ...(excerpts !== undefined && excerpts.length > 0 ? { excerpts } : {}),
+            updatedAt,
+          }
+        }
+      } catch {
+        // Fall through to legacy migration or empty doc.
+      }
     }
+
+    const legacyFile = this.pathFor(botId)
+    if (existsSync(legacyFile)) {
+      try {
+        const raw = truncateUtf8Safe(readFileSync(legacyFile, 'utf8'), BOT_MEMORY_MAX_BYTES)
+        const { userNotes, botManaged, excerpts } = parseBotMemory(raw)
+        const at = (() => {
+          try { return Math.trunc(statSync(legacyFile).mtimeMs) || Date.now() } catch { return Date.now() }
+        })()
+        const entries: BotMemoryEntry[] = botManaged.trim() === ''
+          ? []
+          : [{ id: `bm-${randomBytes(4).toString('hex')}`, at, kind: 'conclusion', text: sanitizeBotManagedMemory(botManaged) }]
+        const doc: BotMemoryDoc = {
+          version: 2,
+          userRules: userNotes,
+          entries,
+          ...(excerpts.length > 0 ? { excerpts } : {}),
+          updatedAt: at,
+        }
+        try { this.writeDocAtomic(botId, doc) } catch { /* best-effort migration persist */ }
+        return doc
+      } catch {
+        return { version: 2, userRules: '', entries: [], updatedAt: 0 }
+      }
+    }
+
+    return { version: 2, userRules: '', entries: [], updatedAt: 0 }
   }
 
-  /** Atomically overwrite a bot's `MEMORY.md`, safely truncating to 8 KiB UTF-8. */
+  /** Read a bot's rendered Markdown memory view (empty string when absent; UTF-8 capped to 8 KiB). */
+  read(botId: string): string {
+    const doc = this.readDoc(botId)
+    const rendered = renderBotMemoryDocText(doc)
+    if (rendered === '') return ''
+    return truncateUtf8Safe(rendered, BOT_MEMORY_MAX_BYTES)
+  }
+
+  /**
+   * Human-initiated overwrite from Bot Settings (or test setup): updates `bots/<botId>/memory.json`
+   * atomically while preserving structured entries when only `userRules` changed.
+   */
   write(botId: string, content: string): { readonly content: string; readonly truncated: boolean } {
     const normalized = content.replace(/\r\n/g, '\n')
     const truncated = utf8Bytes(normalized) > BOT_MEMORY_MAX_BYTES
     const capped = truncated ? truncateUtf8Safe(normalized, BOT_MEMORY_MAX_BYTES) : normalized
-    const file = this.pathFor(botId)
-    const dir = dirname(file)
-    mkdirSync(dir, { recursive: true })
-    const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-    writeFileSync(tmp, capped, 'utf8')
-    renameSync(tmp, file)
+    const existing = this.readDoc(botId)
+    const { userNotes, botManaged, excerpts } = parseBotMemory(capped)
+    const now = Date.now()
+    const prevRenderedManaged = renderBotMemoryEntriesMarkdown(existing.entries)
+    const nextEntries = botManaged.trim() === ''
+      ? []
+      : botManaged.trim() === prevRenderedManaged.trim()
+        ? existing.entries
+        : parseTieredEntriesFromMarkdown(botManaged, now)
+    const doc: BotMemoryDoc = {
+      version: 2,
+      userRules: userNotes,
+      entries: nextEntries,
+      ...(excerpts.length > 0 ? { excerpts } : {}),
+      updatedAt: now,
+    }
+    this.writeDocAtomic(botId, doc)
     this.bumpVersion(botId)
-    return { content: capped, truncated }
+    return { content: renderBotMemoryDocText(doc), truncated }
   }
 
   /**
-   * Replace ONLY the Bot-managed section for `write_own_memory` (D101-B fix):
-   * - User-authored notes and user-saved excerpts are read back and kept byte-for-byte; the Bot can never write them.
-   * - The 8 KiB UTF-8 cap applies to the whole file; when the new section does not fit, the call is rejected
-   *   (never truncated, never trims the user regions) so the Bot condenses its own section.
+   * Tiered append-only Bot memory write (`write_own_memory`, D109):
+   * - Appends ONE entry (`preference` | `pitfall` | `conclusion`, <= 300 chars).
+   * - NEVER modifies `userRules` or human-saved `excerpts`.
+   * - `preference` and `pitfall` persist without auto-compression.
+   * - When `conclusion` count exceeds 8 ({@link BOT_MEMORY_CONCLUSIONS_MAX}), auto-condenses
+   *   the oldest uncondensed `conclusion` into 1 sentence (`previousSummary` or first-sentence fallback).
+   * - Enforces the 8 KiB whole-file cap (`memory.json` UTF-8 bytes <= 8192); evicts oldest condensed
+   *   conclusions if needed before rejecting, NEVER squeezing `userRules`, `preference`, or `pitfall`.
+   */
+  appendEntry(
+    botId: string,
+    input: { readonly kind: BotMemoryEntryKind; readonly text: string; readonly previousSummary?: string },
+  ): AppendBotMemoryEntryResult {
+    const text = sanitizeBotManagedMemory(input.text)
+    if (text === '') {
+      throw new MainContextArgError('memory entry text must not be empty')
+    }
+    const textLen = Array.from(text).length
+    if (textLen > BOT_MEMORY_ENTRY_MAX_CHARS) {
+      throw new MainContextArgError(
+        `memory entry text (${textLen} chars) exceeds the ${BOT_MEMORY_ENTRY_MAX_CHARS}-character limit`,
+      )
+    }
+
+    const prevDoc = this.readDoc(botId)
+    const now = Date.now()
+    const newEntry: BotMemoryEntry = {
+      id: `bm-${randomBytes(4).toString('hex')}`,
+      at: now,
+      kind: input.kind,
+      text,
+    }
+    let nextEntries: BotMemoryEntry[] = [...prevDoc.entries, newEntry]
+    let condensedEntry: BotMemoryEntry | undefined
+
+    // Auto-condense oldest uncondensed `conclusion` when total conclusions exceed 8.
+    const conclusionCount = nextEntries.filter(e => e.kind === 'conclusion').length
+    if (input.kind === 'conclusion' && conclusionCount > BOT_MEMORY_CONCLUSIONS_MAX) {
+      let remainingExcess = nextEntries.filter(e => e.kind === 'conclusion' && e.condensed !== true).length - BOT_MEMORY_CONCLUSIONS_MAX
+      let usedPrevSummary = false
+      nextEntries = nextEntries.map(entry => {
+        if (remainingExcess <= 0 || entry.kind !== 'conclusion' || entry.condensed === true || entry.id === newEntry.id) {
+          return entry
+        }
+        remainingExcess -= 1
+        const summary = !usedPrevSummary && input.previousSummary !== undefined && input.previousSummary.trim() !== ''
+          ? sanitizeBotManagedMemory(input.previousSummary)
+          : compressMemoryEntryToFirstSentence(entry.text, BOT_MEMORY_CONDENSED_MAX_CHARS)
+        usedPrevSummary = true
+        const condensed: BotMemoryEntry = {
+          ...entry,
+          text: summary !== '' ? summary : entry.text,
+          condensed: true,
+        }
+        if (condensedEntry === undefined) condensedEntry = condensed
+        return condensed
+      })
+    }
+
+    const buildDoc = (entries: readonly BotMemoryEntry[]): BotMemoryDoc => ({
+      version: 2,
+      userRules: prevDoc.userRules,
+      entries,
+      ...(prevDoc.excerpts !== undefined && prevDoc.excerpts.length > 0 ? { excerpts: prevDoc.excerpts } : {}),
+      updatedAt: now,
+    })
+
+    // Enforce 8 KiB whole-file cap: first drop oldest condensed conclusions, NEVER touching userRules / preference / pitfall.
+    let doc = buildDoc(nextEntries)
+    let serialized = JSON.stringify(doc, null, 2)
+    while (utf8Bytes(serialized) > BOT_MEMORY_MAX_BYTES) {
+      const oldestCondensedIdx = nextEntries.findIndex(e => e.kind === 'conclusion' && e.condensed === true && e.id !== newEntry.id)
+      if (oldestCondensedIdx === -1) break
+      nextEntries = [...nextEntries.slice(0, oldestCondensedIdx), ...nextEntries.slice(oldestCondensedIdx + 1)]
+      doc = buildDoc(nextEntries)
+      serialized = JSON.stringify(doc, null, 2)
+    }
+
+    const fileBytes = utf8Bytes(serialized)
+    if (fileBytes > BOT_MEMORY_MAX_BYTES) {
+      throw new MainContextArgError(
+        `memory file would be ${fileBytes} bytes, over the ${BOT_MEMORY_MAX_BYTES}-byte (8 KiB) whole-file limit; user-authored rules, preferences, and pitfalls are never trimmed automatically`,
+      )
+    }
+
+    this.writeDocAtomic(botId, doc)
+    const version = this.bumpVersion(botId)
+    return {
+      entry: newEntry,
+      ...(condensedEntry === undefined ? {} : { condensedEntry }),
+      doc,
+      fileBytes,
+      version,
+      counts: {
+        preference: doc.entries.filter(e => e.kind === 'preference').length,
+        pitfall: doc.entries.filter(e => e.kind === 'pitfall').length,
+        conclusion: doc.entries.filter(e => e.kind === 'conclusion').length,
+      },
+    }
+  }
+
+  /**
+   * Legacy helper kept for existing unit tests: appends one `conclusion` entry (or replaces legacy bot section
+   * when text exceeds 300 chars in legacy test fixtures) while keeping `userRules` and `excerpts` untouched.
    */
   writeStrict(botId: string, rawContent: string): {
     readonly content: string
@@ -1013,31 +1411,31 @@ export class BotMemoryStore {
     if (managed === '') {
       throw new MainContextArgError('memory content must not be empty')
     }
-    const bytes = utf8Bytes(managed)
-    const { userNotes, excerpts } = parseBotMemory(this.read(botId))
-    const next = composeBotMemory(userNotes, excerpts, managed)
-    const fileBytes = utf8Bytes(next)
+    const prevDoc = this.readDoc(botId)
+    const now = Date.now()
+    const nextEntries: readonly BotMemoryEntry[] = [{ id: `bm-${randomBytes(4).toString('hex')}`, at: now, kind: 'conclusion', text: managed }]
+    const doc: BotMemoryDoc = {
+      version: 2,
+      userRules: prevDoc.userRules,
+      entries: nextEntries,
+      ...(prevDoc.excerpts !== undefined && prevDoc.excerpts.length > 0 ? { excerpts: prevDoc.excerpts } : {}),
+      updatedAt: now,
+    }
+    const serialized = JSON.stringify(doc, null, 2)
+    const fileBytes = utf8Bytes(serialized)
     if (fileBytes > BOT_MEMORY_MAX_BYTES) {
-      const reserved = utf8Bytes(composeBotMemory(userNotes, excerpts, 'x')) - 1
-      const available = Math.max(0, BOT_MEMORY_MAX_BYTES - reserved)
       throw new MainContextArgError(
-        `your memory section (${bytes} bytes) does not fit: MEMORY.md would be ${fileBytes} bytes, over the ${BOT_MEMORY_MAX_BYTES}-byte (8 KiB) limit for the whole file; user-authored notes and saved excerpts are kept and never trimmed for you, so condense your section to at most ${available} bytes and retry`,
+        `your memory section (${utf8Bytes(managed)} bytes) does not fit: memory.json would be ${fileBytes} bytes, over the ${BOT_MEMORY_MAX_BYTES}-byte (8 KiB) limit for the whole file`,
       )
     }
-    const file = this.pathFor(botId)
-    mkdirSync(dirname(file), { recursive: true })
-    const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-    writeFileSync(tmp, next, 'utf8')
-    renameSync(tmp, file)
+    this.writeDocAtomic(botId, doc)
     const version = this.bumpVersion(botId)
-    return { content: managed, bytes, fileBytes, version }
+    return { content: managed, bytes: utf8Bytes(managed), fileBytes, version }
   }
 
   /**
-   * Append one saved bot reply excerpt to a bot's `MEMORY.md` within the 8 KiB UTF-8 cap (D100 B2).
-   * - Tags the excerpt with provenance metadata (`formatBotMemoryExcerpt`) while preserving `<`/`>`.
-   * - Partitioned from user-authored notes and the Bot-managed section: NEVER evicts or truncates either.
-   * - When over 8 KiB, drops oldest bot excerpts first, then truncates only the new excerpt if needed.
+   * Append one saved bot reply excerpt within the 8 KiB UTF-8 cap (D100 B2).
+   * Partitioned from `userRules` and Bot `entries`: NEVER evicts or truncates either.
    */
   append(
     botId: string,
@@ -1049,60 +1447,69 @@ export class BotMemoryStore {
       const current = this.read(botId)
       return { content: current, truncated: false, droppedExcerpts: 0 }
     }
-    const existing = this.read(botId)
-    const { userNotes, botManaged, excerpts } = parseBotMemory(existing)
-    const compose = (items: readonly string[]): string => composeBotMemory(userNotes, items, botManaged)
-    const nextExcerpts = [...excerpts, formatted]
+    const existing = this.readDoc(botId)
+    const botManaged = renderBotMemoryEntriesMarkdown(existing.entries)
+    const compose = (items: readonly string[]): string => composeBotMemory(existing.userRules, items, botManaged)
+    const nextExcerpts = [...(existing.excerpts ?? []), formatted]
     let droppedExcerpts = 0
-
-    let candidate = compose(nextExcerpts)
-    if (utf8Bytes(candidate) <= BOT_MEMORY_MAX_BYTES) {
-      const res = this.write(botId, candidate)
-      return { content: res.content, truncated: res.truncated, droppedExcerpts: 0 }
+    const now = Date.now()
+    const persist = (items: readonly string[], truncated: boolean): { readonly content: string; readonly truncated: boolean; readonly droppedExcerpts: number } => {
+      const doc: BotMemoryDoc = {
+        version: 2,
+        userRules: existing.userRules,
+        entries: existing.entries,
+        ...(items.length > 0 ? { excerpts: items } : {}),
+        updatedAt: now,
+      }
+      this.writeDocAtomic(botId, doc)
+      this.bumpVersion(botId)
+      return { content: renderBotMemoryDocText(doc), truncated, droppedExcerpts }
     }
 
-    // Drop oldest bot excerpts first, NEVER touching `userNotes` or `botManaged`.
+    if (utf8Bytes(compose(nextExcerpts)) <= BOT_MEMORY_MAX_BYTES) {
+      return persist(nextExcerpts, false)
+    }
+
     while (nextExcerpts.length > 1 && utf8Bytes(compose(nextExcerpts)) > BOT_MEMORY_MAX_BYTES) {
       nextExcerpts.shift()
       droppedExcerpts += 1
     }
-    candidate = compose(nextExcerpts)
-    if (utf8Bytes(candidate) > BOT_MEMORY_MAX_BYTES) {
-      // Only the new excerpt remains beside the fixed regions: fit ONLY the new excerpt into remaining budget.
+    if (utf8Bytes(compose(nextExcerpts)) > BOT_MEMORY_MAX_BYTES) {
       const fixedBytes = utf8Bytes(compose([]))
       const overhead = utf8Bytes(BOT_MEMORY_EXCERPTS_MARKER) + 8
       const remaining = BOT_MEMORY_MAX_BYTES - fixedBytes - overhead
       if (remaining <= 64) {
-        // User notes and the Bot-managed section already fill the budget; keep them 100% untouched.
-        const res = this.write(botId, compose([]))
-        return { content: res.content, truncated: true, droppedExcerpts: droppedExcerpts + 1 }
+        droppedExcerpts += 1
+        return persist([], true)
       }
-      candidate = compose([truncateUtf8Safe(formatted, remaining)])
+      return persist([truncateUtf8Safe(formatted, remaining)], true)
     }
-    const res = this.write(botId, candidate)
-    return { content: res.content, truncated: true, droppedExcerpts }
+    return persist(nextExcerpts, true)
   }
 
   /**
-   * Copy ONLY the user-authored section and Bot-managed section (explicitly EXCLUDING saved excerpts)
-   * from `sourceBotId` to a newly forked `targetBotId` (D106). Returns `true` when non-empty memory was copied.
+   * Copy ONLY `userRules` and Bot `entries` (explicitly EXCLUDING saved `excerpts`)
+   * from `sourceBotId` to a newly forked `targetBotId` (D106 / D109).
    */
   copyForFork(sourceBotId: string, targetBotId: string): boolean {
-    const raw = this.read(sourceBotId)
-    if (raw.trim() === '') return false
-    const { userNotes, botManaged } = parseBotMemory(raw)
-    if (userNotes.trim() === '' && botManaged.trim() === '') return false
-    const composed = composeBotMemory(userNotes, [], botManaged)
-    if (composed.trim() === '') return false
-    this.write(targetBotId, composed)
+    const src = this.readDoc(sourceBotId)
+    if (src.userRules.trim() === '' && src.entries.length === 0) return false
+    const now = Date.now()
+    const copied: BotMemoryDoc = {
+      version: 2,
+      userRules: src.userRules,
+      entries: src.entries.map(e => ({ ...e })),
+      updatedAt: now,
+    }
+    this.writeDocAtomic(targetBotId, copied)
+    this.bumpVersion(targetBotId)
     return true
   }
 
-  /** Remove the bot's `bots/<botId>` directory and `MEMORY.md`. */
+  /** Remove the bot's `bots/<botId>` directory (`memory.json` and any legacy `MEMORY.md`). */
   remove(botId: string): void {
     this.versions.delete(botId)
-    const file = this.pathFor(botId)
-    rmSync(dirname(file), { recursive: true, force: true })
+    rmSync(this.botDirFor(botId), { recursive: true, force: true })
   }
 }
 
@@ -1191,6 +1598,7 @@ export class GroupRoomLog {
           ...(draft.routedToHost === true ? { routedToHost: true as const } : {}),
           ...(draft.routedToLastReplier === true ? { routedToLastReplier: true as const } : {}),
           ...(draft.steered === true ? { steered: true as const } : {}),
+          ...(draft.direct === true ? { direct: true as const } : {}),
           ...(draft.handoff !== undefined ? { handoff: sanitizeHandoffMeta(draft.handoff) } : {}),
           ...(draft.handoffChain !== undefined && draft.handoffChain.length > 0
             ? { handoffChain: [...draft.handoffChain].slice(0, 16) }
@@ -1360,6 +1768,7 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       ...(raw['routedToHost'] === true ? { routedToHost: true as const } : {}),
       ...(raw['routedToLastReplier'] === true ? { routedToLastReplier: true as const } : {}),
       ...(raw['steered'] === true ? { steered: true as const } : {}),
+      ...(raw['direct'] === true ? { direct: true as const } : {}),
       ...(handoff === undefined ? {} : { handoff }),
       ...(handoffChain === undefined ? {} : { handoffChain }),
     }

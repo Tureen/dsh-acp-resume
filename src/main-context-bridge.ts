@@ -204,7 +204,7 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
         blockedReason: { type: ['string', 'null'], maxLength: 300, description: 'Required when moving to "blocked" (<= 300 chars).' },
         blockedOn: { type: ['string', 'null'], maxLength: 120, description: 'Optional blocker owner (<= 120 chars), or null to clear.' },
         outcome: { type: ['string', 'null'], maxLength: 500, description: 'Required when moving to "done" (<= 500 chars).' },
-        expectedVersion: { type: 'integer', minimum: 1, description: 'Required optimistic lock: the task `version` you last read from `list_tasks` (or a create/update result).' },
+        expectedVersion: { type: 'integer', minimum: 1, description: 'Required optimistic lock: pass the task `version` from `list_tasks`. If you do not know the version, call `list_tasks` first; a version conflict response returns `actual_version` so you can retry.' },
       },
       required: ['id', 'expectedVersion'],
       additionalProperties: false,
@@ -218,13 +218,13 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'delete_task',
-    description: 'Soft-delete a shared group work item (kept in audit trail; never wakes other bots). Requires `expectedVersion`: call `list_tasks` first and pass the task\'s current `version`; a stale version deletes nothing and returns a conflict.',
+    description: 'Soft-delete a shared group work item (kept in audit trail; never wakes other bots). Requires `expectedVersion`: if you do not know the version, call `list_tasks` first; a version conflict response returns `actual_version` so you can retry.',
     inputSchema: {
       type: 'object',
       properties: {
         id: { type: 'string', minLength: 2, description: 'Task id such as "T-1".' },
-        reason: { type: 'string', maxLength: 200, description: 'Optional short reason for deletion.' },
-        expectedVersion: { type: 'integer', minimum: 1, description: 'Required optimistic lock: the task `version` you last read from `list_tasks`.' },
+        reason: { type: 'string', maxLength: 200, description: 'Optional short reason for deletion (<= 200 chars).' },
+        expectedVersion: { type: 'integer', minimum: 1, description: 'Required optimistic lock: pass the task `version` from `list_tasks`. If you do not know the version, call `list_tasks` first; a version conflict response returns `actual_version` so you can retry.' },
       },
       required: ['id', 'expectedVersion'],
       additionalProperties: false,
@@ -238,7 +238,7 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'list_boards',
-    description: 'List all member boards in your group (owner, preview, size, updated time). Every member owns one board; everyone can read all boards. Read-only.',
+    description: 'List all member boards in your group (owner, current preview, done/pitfall counts, updated time). Every member owns one tiered board; everyone can read all boards. Read-only.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -253,7 +253,7 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'read_board',
-    description: 'Read a member\'s board in your group (nonce-fenced JSON data). Omit `bot` to read your own board. Read-only.',
+    description: 'Read a member\'s tiered board (`current`, `done`, `pitfalls` in nonce-fenced JSON data). Omit `bot` to read your own board. Read-only.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -270,37 +270,41 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'write_own_board',
-    description: 'Overwrite YOUR OWN group board (max 6 KiB UTF-8, whole-board replace, conclusions only — use fixed sections `## 结论`, `## 进行中`, `## 坑`). You can only write your own board.',
+    description: 'Update YOUR OWN peer-facing group board (tiered compression — NEVER whole-board overwrite). Writing `kind: "current"` (default, <= 500 chars) automatically compresses your previous `current` into a 1-line `done` item (pass `previousSummary` <= 120 chars to summarize what you just finished; oldest `done` items beyond 10 are evicted). Use `kind: "pitfall"` (<= 500 chars) for durable gotchas peers must avoid. Conclusions and blockers only — tool/process logs are rejected.',
     inputSchema: {
       type: 'object',
       properties: {
-        content: { type: 'string', minLength: 1, description: 'Complete concise markdown content for your own board (<= 6 KiB UTF-8).' },
+        text: { type: 'string', minLength: 1, maxLength: 500, description: 'Concise peer-facing conclusion, current state/blocker, or pitfall (<= 500 chars, never tool-call logs).' },
+        kind: { type: 'string', enum: ['current', 'pitfall'], description: 'Entry tier: "current" (default; demotes prior current to 1-line done) or "pitfall" (durable gotcha).' },
+        previousSummary: { type: 'string', minLength: 1, maxLength: 120, description: 'Optional 1-sentence summary (<= 120 chars) of your previous current entry when writing a new current entry.' },
       },
-      required: ['content'],
+      required: ['text'],
       additionalProperties: false,
     },
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
-      idempotentHint: true,
+      idempotentHint: false,
       openWorldHint: false,
     },
   },
   {
     name: 'write_own_memory',
-    description: 'Replace YOUR OWN section (below `<!-- dsh-bot-self -->`) of your cross-group persistent MEMORY.md. Save ONLY durable user preferences, recurring pitfalls, and cross-task/cross-group reusable conclusions — never repo path inventories or single-group details (put those on your group board). User-authored rules above stay untouched and are not writable by you; whole file must stay within 8 KiB UTF-8.',
+    description: 'Append ONE concise entry (<= 300 chars) to your cross-group long-term memory. Tiered: preferences/pitfalls persist; conclusions beyond 8 auto-condense to one line. Never rewrite the whole section. User-authored rules stay read-only and untouched; whole file must stay within 8 KiB UTF-8.',
     inputSchema: {
       type: 'object',
       properties: {
-        content: { type: 'string', minLength: 1, description: 'Complete concise markdown content for your own memory section (replaces your previous section).' },
+        kind: { type: 'string', enum: ['preference', 'pitfall', 'conclusion'], description: 'Memory tier: "preference" (durable user/workflow habit, persists), "pitfall" (durable gotcha to avoid, persists), or "conclusion" (reusable takeaway; beyond 8 oldest auto-condense to one line).' },
+        text: { type: 'string', minLength: 1, maxLength: 300, description: 'One concise durable takeaway (<= 300 chars). No file inventories, path lists, or tool traces.' },
+        previousSummary: { type: 'string', minLength: 1, maxLength: 120, description: 'Optional 1-line summary (<= 120 chars) used when condensing the oldest conclusion past 8.' },
       },
-      required: ['content'],
+      required: ['kind', 'text'],
       additionalProperties: false,
     },
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
-      idempotentHint: true,
+      idempotentHint: false,
       openWorldHint: false,
     },
   },

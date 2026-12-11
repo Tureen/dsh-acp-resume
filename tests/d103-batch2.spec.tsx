@@ -505,10 +505,10 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
     expect(kiroSummary).toContain('`mcp_dsh_group_context_create_task`')
     expect(kiroSummary).not.toContain('`write_own_board`')
     expect(kiroSummary).not.toContain('`write_own_memory`')
-    // 3 dedicated memory rules (cross-group, no path inventories, user section untouchable)
+    // 5 dedicated tiered memory rules (cross-group, append-only, trigger timing #4, positive/negative example #5)
     expect(kiroSummary).toContain('across all groups and workspaces')
-    expect(kiroSummary).toContain('<!-- dsh-bot-self -->')
-    expect(kiroSummary).toContain('NEVER write a specific group name')
+    expect(kiroSummary).toContain('Append-only & user rules are read-only')
+    expect(kiroSummary).toContain('After finishing a piece of work')
 
     const agySummary = buildGroupTrustedSummary({ ...baseOpts, toolNaming: 'bare' })
     expect(agySummary).toContain('`write_own_board`')
@@ -715,10 +715,10 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
     )
 
     const taskCard = container.querySelector('[data-domain-task="T-1"]') as HTMLElement
-    // Kanban status: NO text status tag (`待办`) next to title; 2px left status border + persistent group header carry status.
+    // Kanban status (R1 1C): NO text status tag (`待办`) next to title; quiet `todo` task drops heavy boxed border while `doing`/`blocked` keep 2px accent border.
     const statusTags = [...taskCard.querySelectorAll('[data-tag]')].filter(el => el.textContent === zh.taskStatusTodo)
     expect(statusTags).toHaveLength(0)
-    expect(taskCard.style.borderLeftWidth).toBe('2px')
+    expect(taskCard.getAttribute('data-domain-task-status')).toBe('todo')
     // Collapsed overview: title clamped to 3 lines (D105 fluid right rail), summary clamped to 1 line, full detail UNMOUNTED.
     const titleEl = taskCard.querySelector<HTMLElement>('[data-domain-task-title="T-1"]')!
     expect(titleEl.style.WebkitLineClamp).toBe('3')

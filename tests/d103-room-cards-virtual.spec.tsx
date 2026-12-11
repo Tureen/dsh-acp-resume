@@ -489,25 +489,15 @@ describe('D103 Group Room Conclusion Cards, Virtualization & User Long-Post Fold
     expect(openFullItem.textContent).toBe(zh.roomOpenFullChat)
     await act(async () => { fireEvent.click(openFullItem) })
 
-    // MUST open `chat-b` (group-dedicated session, groupId === 'grp-1'), NEVER `chat-b-private`!
-    const detailRoot = container.querySelector('[data-chat-id]')!
-    expect(detailRoot.getAttribute('data-chat-id')).toBe('chat-b')
-    expect(container.querySelector('[data-detail-scope]')?.getAttribute('data-detail-scope')).toBe('group-sync')
-    expect(container.querySelector('[data-detail-composer]')?.getAttribute('data-composer-scope')).toBe('group-sync')
-    expect(container.querySelector('[data-composer-hint]')?.textContent).toBe(zh.composerHintBotGroupSync)
-    expect(container.querySelector('[data-detail-breadcrumb]')?.textContent).toContain(zh.workbenchBackToGroup)
-
-    // Explicit switch via `⋯ → 与 竞品分析师 私聊` opens `chat-b-private` with private hint!
-    const detailMore = container.querySelector('[data-detail-more-actions]') as HTMLButtonElement
-    fireEvent.click(detailMore)
-    const openPrivate = container.querySelector('[data-menu-item-id="bot:open-private"]') as HTMLButtonElement
-    expect(openPrivate).not.toBeNull()
-    await act(async () => { fireEvent.click(openPrivate) })
-
-    expect(container.querySelector('[data-chat-id]')?.getAttribute('data-chat-id')).toBe('chat-b-private')
-    expect(container.querySelector('[data-detail-scope]')?.getAttribute('data-detail-scope')).toBe('private')
-    expect(container.querySelector('[data-detail-composer]')?.getAttribute('data-composer-scope')).toBe('private')
-    expect(container.querySelector('[data-composer-hint]')?.textContent).toBe(zh.composerHintBotSolo)
+    // S1 (D107): MUST enter Focus Direct View on `chat-b` inside the SAME group (NEVER detached private chat!),
+    // with `← 回到群` breadcrumb, locked direct target, and ZERO `bot:open-private` option!
+    expect(container.querySelector('[data-room-focus-header="chat-b"]')).not.toBeNull()
+    expect(container.querySelector('[data-room-focus-bot="chat-b"]')).not.toBeNull()
+    expect(container.querySelector('[data-focus-back-to-group]')).not.toBeNull()
+    expect(container.querySelector('[data-room-reply-picker]')?.getAttribute('data-room-reply-target')).toBe('chat-b')
+    expect(container.querySelector('[data-room-reply-picker]')?.getAttribute('data-room-reply-reason')).toBe('focus-direct')
+    expect(container.querySelector('[data-menu-item-id="bot:open-private"]')).toBeNull()
+    expect(container.textContent).not.toContain('私聊，群里看不到')
   })
 
   it('D103 Running-status typography guard (1.9.2 regression fix): right-sidebar dispatched running row uses dedicated 13px/400 status row, never ConversationTurnHeader lead or >13px font', () => {

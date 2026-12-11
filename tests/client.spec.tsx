@@ -4141,7 +4141,7 @@ describe('TeamSection & mutual exclusion (D47 Step 5)', () => {
     const { container } = render(<ChatsPanel {...props(snapshot)} />)
     const card = container.querySelector('[data-team-role="impl-storage"]') as HTMLElement
     expect(card.getAttribute('data-team-shadowed')).toBe('')
-    expect(card.querySelector('[data-team-hint]')?.textContent).toBe('角色未派工——下方有一个同名的普通会话,它不是团队成员;要派工请用 send 的 role 参数')
+    expect(card.getAttribute('title')).toContain('角色未派工——下方有一个同名的普通会话,它不是团队成员;要派工请用 send 的 role 参数')
     // The bound role card keeps the ordinary copy.
     expect(container.querySelector('[data-team-role="reviewer"] [data-team-hint]')?.textContent).not.toBe('角色未派工——下方有一个同名的普通会话,它不是团队成员;要派工请用 send 的 role 参数')
   })
@@ -4257,12 +4257,14 @@ describe('TeamSection & mutual exclusion (D47 Step 5)', () => {
     expect(teamZh.textContent).toContain('2 角色')
     const idleCardsZh = [...teamZh.querySelectorAll('[data-team-role]')] as HTMLElement[]
     expect(idleCardsZh.map(c => c.getAttribute('data-team-role'))).toEqual(['coder', 'reviewer'])
+    expect(teamZh.querySelector('[data-team-standby-inline]')).not.toBeNull()
+    expect(teamZh.textContent).toContain(zh.teamStandbyInlineLabel)
     for (const card of idleCardsZh) {
       expect(card.getAttribute('data-team-state')).toBe('idle')
       expect(card.hasAttribute('data-chat-id')).toBe(false)
-      expect(card.querySelector('[data-dot]')?.getAttribute('data-dot')).toBe('idle')
-      expect(card.querySelector('[data-state-dot]')?.getAttribute('data-state')).toBe('idle')
-      expect(card.querySelector('[data-team-hint]')?.textContent).toBe('空闲 · 等待派工')
+      // R1 3A: standby roles fold into a quiet 1-line inline list with zero idle dots or action buttons.
+      expect(card.querySelector('[data-state-dot]')).toBeNull()
+      expect(card.getAttribute('title')).toContain('空闲 · 等待派工')
       expect(within(card).queryByRole('button', { name: zh.moreActions })).toBeNull()
       expect(within(card).queryByText(zh.releaseProcess)).toBeNull()
       expect(within(card).queryByText(zh.deleteRecord)).toBeNull()
@@ -4275,7 +4277,7 @@ describe('TeamSection & mutual exclusion (D47 Step 5)', () => {
     const teamEn = container.querySelector('[data-section="team"]') as HTMLElement
     expect(within(teamEn).getByRole('heading', { level: 3 }).textContent).toBe('Team dispatch')
     expect(teamEn.textContent).toContain('2 roles')
-    expect(teamEn.querySelector('[data-team-role="coder"] [data-team-hint]')?.textContent).toBe('Idle · awaiting task')
+    expect(teamEn.querySelector('[data-team-role="coder"]')?.getAttribute('title')).toContain('Idle · awaiting task')
 
     // State 1b: Mixed dispatched + unprovisioned defined roles (no duplicates; dispatched clickable, idle not).
     const mixedSnapshot: ChatsSnapshot = {

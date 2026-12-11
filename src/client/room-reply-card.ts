@@ -63,21 +63,27 @@ function isFencedOrTableBlock(block: string): boolean {
 
 function stripInlineMarkdown(text: string): string {
   return text
+    // Normalize HTML `<br>` breaks into newlines
+    .replace(/<br\s*\/?>/gi, '\n')
     // Strip leading heading markers if a fallback heading is rendered
     .replace(/^#{1,6}\s+/gm, '')
     // Strip leading list bullet markers (`- `, `* `, `+ `) on summary bullets
     .replace(/^[ \t]*[-*+]\s+/gm, '')
     // Strip leading blockquote markers
     .replace(/^[ \t]*>\s?/gm, '')
-    // Markdown links `[label](href)` -> `label`
+    // Markdown links `[label](href)` and reference links `[label][ref]` -> `label`
     .replace(/!?\[([^\]]+)\]\((?:[^()\s]+|\([^)]*\))+\)/g, '$1')
-    // Inline code `` `code` `` -> `code`
-    .replace(/`([^`]+)`/g, '$1')
-    // Bold / italic / strikethrough markers
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
-    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/!?\[([^\]]+)\]\[[^\]]*\]/g, '$1')
+    // Inline code `` `code` `` -> `code` (including multi-backtick spans)
+    .replace(/`+([^`\n]+)`+/g, '$1')
+    // Bold / italic / strikethrough markers (including multiline bold spans)
+    .replace(/\*\*([\s\S]+?)\*\*/g, '$1')
+    .replace(/__([\s\S]+?)__/g, '$1')
+    .replace(/~~([\s\S]+?)~~/g, '$1')
     .replace(/(^|[\s(（【「])\*([^*\n]+)\*(?=[\s,，.。!！?？)）】」]|$)/g, '$1$2')
+    // Strip any stray unmatched `**` or `__` tokens left by truncated/nested Markdown
+    .replace(/\*\*/g, '')
+    .replace(/(^|\s)__(?=\S)|(?<=\S)__(\s|$)/g, '$1$2')
     .replace(/[ \t]+\n/g, '\n')
     .trim()
 }

@@ -142,6 +142,7 @@ export interface CreateBotInput {
   readonly model?: string
   readonly effort?: string
   readonly defaultCwd?: string
+  readonly avatar?: string
 }
 
 /** Patch input for updating a persistent D100 workbench Bot. */
@@ -152,6 +153,7 @@ export interface UpdateBotInput {
   readonly model?: string | null
   readonly effort?: string | null
   readonly defaultCwd?: string | null
+  readonly avatar?: string | null
   readonly memory?: string
 }
 
@@ -782,6 +784,14 @@ function isRegistryFile(value: unknown): value is RegistryFile {
     && Array.isArray(Reflect.get(value, 'sessions'))
 }
 
+function sanitizeBotAvatar(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (trimmed === '' || trimmed.length > 16) return undefined
+  if (/[<>&"'\u0000-\u001f\u007f]/.test(trimmed)) return undefined
+  return trimmed
+}
+
 function sanitizeBotProfile(raw: unknown): BotProfile | undefined {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
   const rec = raw as Record<string, unknown>
@@ -799,6 +809,7 @@ function sanitizeBotProfile(raw: unknown): BotProfile | undefined {
   const model = typeof rec['model'] === 'string' && rec['model'].trim() !== '' ? rec['model'].trim() : undefined
   const effort = typeof rec['effort'] === 'string' && rec['effort'].trim() !== '' ? rec['effort'].trim() : undefined
   const defaultCwd = typeof rec['defaultCwd'] === 'string' && rec['defaultCwd'].trim() !== '' ? rec['defaultCwd'] : undefined
+  const avatar = sanitizeBotAvatar(rec['avatar'])
   const forkedFrom = typeof rec['forkedFrom'] === 'string' && SAFE_ENTITY_ID_PATTERN.test(rec['forkedFrom']) ? rec['forkedFrom'] : undefined
   return {
     id,
@@ -808,6 +819,7 @@ function sanitizeBotProfile(raw: unknown): BotProfile | undefined {
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
     ...(defaultCwd === undefined ? {} : { defaultCwd }),
+    ...(avatar === undefined ? {} : { avatar }),
     ...(forkedFrom === undefined ? {} : { forkedFrom }),
     createdAt,
     updatedAt,
@@ -1806,9 +1818,11 @@ export class AcpSessionPool {
       if (!hasPriorTurn || memoryChanged) {
         const bot = this.registry.getBot(entry.botId)
         if (bot !== undefined) {
+          const memoryDoc = this.botMemory.readDoc(bot.id)
           promptBlocks.push(...buildBotContextResources({
             bot,
             memory: this.botMemory.read(bot.id),
+            memoryDoc,
           }))
         }
       }
@@ -2167,6 +2181,7 @@ export class AcpSessionPool {
     if (defaultCwd !== undefined) {
       assertUsableCwd('acp-resume', 'bot defaultCwd', defaultCwd)
     }
+    const avatar = sanitizeBotAvatar(input.avatar)
     const now = Date.now()
     const bot: BotProfile = {
       id: generateEntityId('bot'),
@@ -2176,6 +2191,7 @@ export class AcpSessionPool {
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
       ...(defaultCwd === undefined ? {} : { defaultCwd }),
+      ...(avatar === undefined ? {} : { avatar }),
       createdAt: now,
       updatedAt: now,
     }
@@ -2234,6 +2250,12 @@ export class AcpSessionPool {
       }
     }
     const defaultCwd = existing.defaultCwd
+    let avatar = existing.avatar
+    if (patch.avatar === null || patch.avatar === '') {
+      avatar = undefined
+    } else if (patch.avatar !== undefined) {
+      avatar = sanitizeBotAvatar(patch.avatar)
+    }
     if (patch.memory !== undefined) {
       this.botMemory.write(botId, patch.memory)
     }
@@ -2245,6 +2267,7 @@ export class AcpSessionPool {
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
       ...(defaultCwd === undefined ? {} : { defaultCwd }),
+      ...(avatar === undefined ? {} : { avatar }),
       ...(existing.forkedFrom === undefined ? {} : { forkedFrom: existing.forkedFrom }),
       createdAt: existing.createdAt,
       updatedAt: Date.now(),
@@ -2535,15 +2558,19 @@ export class AcpSessionPool {
       }
     }
 
-    const reusable = this.registry.all().find(entry => (
-      entry.botId === botId
-      && entry.direct === true
-      && (entry.ownerSessionId === undefined || entry.ownerSessionId === '')
-      && this.registry.groupOfChat(entry.chatId) === undefined
-      && (entry.turnCount ?? 0) === 0
-      && this.turnLog.read(entry.chatId).length === 0
-      && !this.live.get(entry.chatId)?.busy
-    ))
+    // D107 (S1): An ungrouped Bot owns ONE active session — joining its first group takes over that session
+    // (join confirmation modal discloses that prior conversation history becomes readable to teammates).
+    // Prefer the most recently active ungrouped session if legacy data had >1; create one if none exists.
+    const ungroupedChats = this.registry.all()
+      .filter(entry => (
+        entry.botId === botId
+        && entry.direct === true
+        && (entry.ownerSessionId === undefined || entry.ownerSessionId === '')
+        && this.registry.groupOfChat(entry.chatId) === undefined
+        && !this.live.get(entry.chatId)?.busy
+      ))
+      .sort((a, b) => b.lastActive - a.lastActive)
+    const reusable = ungroupedChats[0]
 
     const chatId = reusable !== undefined
       ? reusable.chatId
@@ -2951,7 +2978,7 @@ export class AcpSessionPool {
     groupId: string,
     chatId: string,
     rawText: string,
-    options: { readonly signal?: AbortSignal } = {},
+    options: { readonly signal?: AbortSignal; readonly direct?: boolean } = {},
   ): { readonly post: GroupUserPost; readonly wake: Promise<void> } {
     this.assertLive()
     const group = this.registry.getGroup(groupId)
@@ -3010,6 +3037,7 @@ export class AcpSessionPool {
       text,
       mentions: [chatId],
       mentionNames: [targetPeer.name],
+      ...(options.direct === true ? { direct: true as const } : {}),
     }) as GroupUserPost
 
     const startedAt = Date.now()
@@ -3843,23 +3871,24 @@ export class AcpSessionPool {
           return { text: formatReadBoard(groupMeta, callerChatId, board) }
         }
         if (toolName === 'write_own_board') {
-          // Strict owner-only enforcement: `parseWriteOwnBoardArgs` rejects any bot/chatId param; write strictly to `callerChatId`.
-          const { content } = parseWriteOwnBoardArgs(rawArgs)
-          const written = this.groupBoards.writeOwn(group.id, callerChatId, selfPeer.name, content, sourcePostSeq, caller.botId)
+          // Strict owner-only tiered board write (D108): rejects target/content params & process logs; auto-demotes previous current to done.
+          const args = parseWriteOwnBoardArgs(rawArgs)
+          const written = this.groupBoards.writeOwn(group.id, callerChatId, selfPeer.name, args, sourcePostSeq, caller.botId)
           this.recordTurnActivity(callerChatId, {
             kind: 'board-updated',
             summary: selfPeer.name,
-            at: written.updatedAt ?? Date.now(),
+            at: written.board.updatedAt ?? Date.now(),
           })
           return { text: formatWriteOwnBoard(groupMeta, written) }
         }
         if (toolName === 'write_own_memory') {
-          // Strict owner-only enforcement: replaces only the Bot-managed section of `caller.botId`'s `MEMORY.md` (whole file <= 8 KiB).
-          const { content } = parseWriteOwnMemoryArgs(rawArgs)
+          // Strict owner-only tiered append (D109): appends ONE entry (`preference`|`pitfall`|`conclusion`),
+          // auto-condenses conclusions past 8, keeps userRules untouched, enforces 8 KiB whole-file limit.
+          const args = parseWriteOwnMemoryArgs(rawArgs)
           if (caller.botId === undefined || this.registry.getBot(caller.botId) === undefined) {
-            return { text: 'This chat is not bound to a persistent Bot profile and has no cross-group MEMORY.md.', isError: true }
+            return { text: 'This chat is not bound to a persistent Bot profile and has no cross-group memory.', isError: true }
           }
-          const written = this.botMemory.writeStrict(caller.botId, content)
+          const written = this.botMemory.appendEntry(caller.botId, args)
           this.lastMemoryVersionByChat.set(callerChatId, written.version)
           this.recordTurnActivity(callerChatId, {
             kind: 'memory-updated',
@@ -3871,9 +3900,10 @@ export class AcpSessionPool {
               notice: BOT_SELF_MEMORY_NOTICE,
               bot_id: caller.botId,
               bot_name: selfPeer.name,
-              section: 'bot-managed',
-              user_notes_kept: true,
-              section_bytes: written.bytes,
+              written_entry: written.entry,
+              ...(written.condensedEntry === undefined ? {} : { condensed_entry: written.condensedEntry }),
+              counts: written.counts,
+              user_rules_kept: true,
               file_bytes: written.fileBytes,
               max_file_bytes: BOT_MEMORY_MAX_BYTES,
               shared_across_groups: true,

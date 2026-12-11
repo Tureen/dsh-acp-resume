@@ -251,9 +251,9 @@ describe('D101-B / D101-C SharedDomainPanel & GroupRoomView outer shell', () => 
     // Internal T-N IDs never surface as visible text in task cards (D105).
     expect(container.querySelector('[data-shared-domain-section="tasks"]')?.textContent).not.toMatch(/\bT-\d+\b/)
 
-    // AI provenance badge (`AI`) present on tasks and non-empty board
+    // AI provenance badge (`AI`) present on tasks (R1 1C slimmed redundant tags on boards)
     const aiTags = [...container.querySelectorAll('[data-tag]')].filter(el => el.textContent === zh.sharedDomainAiBadge)
-    expect(aiTags.length).toBeGreaterThanOrEqual(4)
+    expect(aiTags.length).toBeGreaterThanOrEqual(3)
 
     // Collapsed board MUST NOT mount full markdown body (D62/D77), expanding mounts it!
     expect(container.querySelector('[data-domain-board-full="chat-a"]')).toBeNull()

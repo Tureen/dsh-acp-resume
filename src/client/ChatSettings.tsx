@@ -98,6 +98,14 @@ function SettingsForm({ chat, actions, t }: Props) {
   )
 }
 
+export function ChatSettingsForm(props: Props) {
+  return (
+    <div style={styles.wrap} data-chat-settings="" onClick={event => event.stopPropagation()}>
+      <SettingsForm {...props} />
+    </div>
+  )
+}
+
 export function ChatSettings(props: Props) {
   const [expanded, setExpanded] = useState(false)
   const toggle = useCallback(() => { setExpanded(open => !open) }, [])

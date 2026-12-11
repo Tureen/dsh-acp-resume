@@ -30,7 +30,7 @@ import { PanelFeatureGate } from './PanelFeatureGate.tsx'
 import { parseChatAddress } from './chat-address.ts'
 import { chatDraftKey, readComposerDraft, writeComposerDraft } from './draft-storage.ts'
 import { ChatStateDot, chatDotState, LiveElapsed, shortChatId } from './ChatsPanel.tsx'
-import { ChatSettings } from './ChatSettings.tsx'
+import { ChatSettings, ChatSettingsForm } from './ChatSettings.tsx'
 import { TurnBlocks, omittedNotice, type ViewBlock } from './turn-blocks.tsx'
 import { PlanPanel, UsageBar, planVisible, usageVisible } from './turn-status.tsx'
 import type { TurnUsage } from '../turn-events.ts'
@@ -48,8 +48,35 @@ const styles = {
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, overflow: 'hidden', boxSizing: 'border-box', background: 'var(--dsw-alias-bg-base)' },
 
   // Fixed header above the scrollport: avoids sticky + padding top bleed and scroll-layer compositing conflicts (D49).
-  headerBar: { flex: 'none', padding: '12px 16px 8px', background: 'var(--dsw-alias-bg-base)' },
+  headerBar: { flex: 'none', padding: '8px 14px 6px', background: 'var(--dsw-alias-bg-base)', borderBottom: '0.5px solid var(--dsw-alias-border-l2)' },
   headerBarCompact: { flex: 'none', minHeight: 48, padding: '8px 16px', background: 'var(--dsw-alias-bg-base)', borderBottom: '0.5px solid var(--dsw-alias-border-l2)', display: 'flex', flexDirection: 'column', justifyContent: 'center', boxSizing: 'border-box' },
+  compactSettingsTrigger: {
+    ...GHOST_LINK_STYLE,
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    height: 24,
+    padding: '0 8px',
+    borderRadius: 6,
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-secondary)',
+    maxWidth: 196,
+    overflow: 'hidden',
+  },
+  compactSettingsPopover: {
+    position: 'absolute',
+    top: 'calc(100% + 4px)',
+    right: 0,
+    width: 280,
+    maxWidth: 'calc(100vw - 32px)',
+    padding: '8px 10px',
+    borderRadius: 10,
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-alias-bg-layer-1)',
+    boxShadow: 'var(--dsw-alias-elevation-2, var(--dsw-shadow-md, none))',
+    zIndex: 20,
+  },
   header: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 },
   headerActions: { display: 'flex', alignItems: 'center', gap: 4, flex: 'none' },
   stopArmed: { color: 'var(--dsw-alias-state-error-primary)', borderColor: 'var(--dsw-alias-state-error-primary)' },
@@ -1268,6 +1295,21 @@ export function ChatDetailBody({
   const [pending, setPending] = useState(false)
   const [confirming, setConfirming] = useState<'delete' | 'delete-remote' | 'release' | undefined>(undefined)
   const [actionError, setActionError] = useState<string | undefined>(undefined)
+  const [botSettingsPopoverOpen, setBotSettingsPopoverOpen] = useState(false)
+  const botSettingsPopoverRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    setBotSettingsPopoverOpen(false)
+  }, [chatId])
+  useEffect(() => {
+    if (!botSettingsPopoverOpen) return
+    const handleOutside = (e: PointerEvent) => {
+      if (botSettingsPopoverRef.current !== null && e.target instanceof Node && !botSettingsPopoverRef.current.contains(e.target)) {
+        setBotSettingsPopoverOpen(false)
+      }
+    }
+    document.addEventListener('pointerdown', handleOutside)
+    return () => { document.removeEventListener('pointerdown', handleOutside) }
+  }, [botSettingsPopoverOpen])
   const [liveTick, setLiveTick] = useState(0)
   const bumpLiveTick = useCallback(() => { setLiveTick(v => v + 1) }, [])
   const [flashKey, setFlashKey] = useState<string | undefined>(undefined)
@@ -1309,6 +1351,12 @@ export function ChatDetailBody({
     () => snapshot.entries.filter((item): item is HistoryItem => item.kind !== 'running'),
     [snapshot.entries],
   )
+  const firstTurnTitle = useMemo(() => {
+    const firstTurn = historyItems.find((item): item is TurnItem => item.kind === 'turn' && item.message.trim() !== '')
+    if (firstTurn === undefined) return undefined
+    const cleaned = cleanPreview(firstTurn.message, { maxLines: 1, maxChars: 42 }).trim()
+    return cleaned === '' ? undefined : cleaned
+  }, [historyItems])
   const latestTurn = useMemo(() => {
     for (let i = historyItems.length - 1; i >= 0; i -= 1) {
       const item = historyItems[i]
@@ -1611,9 +1659,12 @@ export function ChatDetailBody({
         <LiveElapsed key="elapsed" startedAt={inFlightSince} now={now} t={t} label="inFlightFor" />,
         cwdMeta,
       ]
-  // DESIGN-SYSTEM §八.3 + D103 Node 12: Bot detail distinguishes Group Session (`<组名> · <Bot 名>`) vs Private Chat (`与 <Bot 名> 的私聊`).
+  // DESIGN-SYSTEM §八.3 + S1 (D107) + R1 3C:
+  // - Bot detail shows `<Group> · <Bot>` (or `<Bot>` while ungrouped; zero private-chat wording).
+  // - Untitled chats with turns prefer the first turn's cleaned summary over raw `chat-*` IDs.
   const isCompactBotHeader = chat?.botId !== undefined && titleOverride !== undefined && titleOverride !== ''
   const activeGroupName = chat?.groupId !== undefined ? (groupNameOverride ?? chat.groupName) : undefined
+  const resolvedFallbackName = chat?.role ?? chat?.label ?? chat?.title ?? firstTurnTitle ?? chatName(chat, chatId)
   const headingDisplay: ReactNode = isCompactBotHeader && titleOverride !== undefined
     ? activeGroupName !== undefined && activeGroupName !== ''
       ? (
@@ -1624,7 +1675,7 @@ export function ChatDetailBody({
           </span>
         )
       : (
-          <span data-detail-scope="private">{t('workbenchBotPrivateTitle', { name: titleOverride })}</span>
+          <span data-detail-scope="ungrouped">{titleOverride}</span>
         )
     : titleOverride !== undefined && titleOverride !== ''
       ? titleOverride
@@ -1636,7 +1687,7 @@ export function ChatDetailBody({
               <span style={styles.headingInstance} data-detail-instance={chat.instance}>{chat.instance}</span>
             </>
           )
-        : chatName(chat, chatId)
+        : resolvedFallbackName
   return (
     <section style={styles.root} aria-label={t('viewDetail', { chatId: short })} data-chat-id={chatId}>
       <MarkdownCompactStyle />
@@ -1672,6 +1723,36 @@ export function ChatDetailBody({
           </div>
           <div style={styles.headerActions}>
             {headerAction}
+            {isCompactBotHeader && !readOnly && settings !== undefined && chat !== undefined ? (
+              <div ref={botSettingsPopoverRef} style={{ position: 'relative', display: 'inline-flex' }} data-chat-settings="">
+                <button
+                  type="button"
+                  style={styles.compactSettingsTrigger}
+                  data-bot-settings-trigger=""
+                  aria-label={t('sessionSettings')}
+                  aria-expanded={botSettingsPopoverOpen}
+                  aria-haspopup="dialog"
+                  title={[chat.currentModel, chat.currentEffort].filter(Boolean).join(' / ') || t('sessionSettings')}
+                  onClick={() => { setBotSettingsPopoverOpen(v => !v) }}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
+                    {chat.currentModel ?? t('sessionSettings')}
+                  </span>
+                  {chat.currentEffort !== undefined && chat.currentEffort !== '' ? (
+                    <>
+                      <MetaDot style={META_DOT_COMPACT_STYLE} />
+                      <span style={{ flex: 'none', color: 'var(--dsw-alias-label-tertiary)', whiteSpace: 'nowrap' }}>{chat.currentEffort}</span>
+                    </>
+                  ) : null}
+                  <IconChevronDownOutlineRegular size={12} />
+                </button>
+                {botSettingsPopoverOpen ? (
+                  <div style={styles.compactSettingsPopover} role="dialog" aria-label={t('sessionSettings')}>
+                    <ChatSettingsForm key={chat.connectionId ?? 'released'} chat={chat} actions={settings} t={t} />
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             {!readOnly && close !== undefined && inFlightSince !== undefined && chat?.active === true ? (
               <StopTurnButton key={inFlightSince} disabled={pending} onStop={() => { run(close) }} t={t} />
             ) : null}
@@ -1704,7 +1785,7 @@ export function ChatDetailBody({
                 </p>
               ) : null}
               {headerSubbar}
-              {!readOnly && settings !== undefined ? (
+              {!isCompactBotHeader && !readOnly && settings !== undefined ? (
                 <ChatSettings key={chat.connectionId ?? 'released'} chat={chat} actions={settings} t={t} />
               ) : null}
               {chat.direct === true && chat.ownerSessionId !== undefined && chat.mainContextUnavailable === true ? (

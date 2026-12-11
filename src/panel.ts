@@ -1022,6 +1022,7 @@ export class AcpResumePanelService extends TypertRemoteService {
         ...(typeof input.backend === 'string' && input.backend.trim() !== '' ? { backend: input.backend } : {}),
         ...(typeof input.model === 'string' && input.model.trim() !== '' ? { model: input.model } : {}),
         ...(typeof input.effort === 'string' && input.effort.trim() !== '' ? { effort: input.effort } : {}),
+        ...(typeof input.avatar === 'string' && input.avatar.trim() !== '' ? { avatar: input.avatar } : {}),
         ...(defaultCwd === undefined ? {} : { defaultCwd }),
       })
     } catch (error: unknown) {
@@ -1521,7 +1522,7 @@ export class AcpResumePanelService extends TypertRemoteService {
     const controller = new AbortController()
     this.directControllers.add(controller)
     try {
-      const { wake } = this.pool.postToGroupMember(groupId, id, message, { signal: controller.signal })
+      const { wake } = this.pool.postToGroupMember(groupId, id, message, { signal: controller.signal, direct: true })
       void wake.catch(() => undefined).finally(() => {
         this.directControllers.delete(controller)
       })

@@ -18,9 +18,11 @@
 
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import type { Virtualizer } from '@tanstack/react-virtual'
+import { BotAvatar, type BotAvatarBadgeKind } from './bot-avatar.tsx'
+import { ChatSettingsForm } from './ChatSettings.tsx'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import { AcpMarkdownLinks, resolveChatFilePath, type OpenWorkspacePathFn, type WorkbenchFilePreviewRequest } from './markdown-links.tsx'
-import { RoomActivityChips, SharedDomainPanel, type SharedDomainHandoffMember, type SharedDomainHighlight } from './SharedDomainPanel.tsx'
+import { RoomActivityChips, SharedDomainPanel, type SharedDomainFocusBotInfo, type SharedDomainHandoffMember, type SharedDomainHighlight } from './SharedDomainPanel.tsx'
 import { chatDotState, ChatStateDot, LiveElapsed } from './ChatsPanel.tsx'
 import {
   CONVERSATION_BODY_TYPOGRAPHY,
@@ -71,6 +73,7 @@ import { formatPanelDuration, formatTurnTime, formatTurnTimeTitle } from './pane
 import { shortenDisplayPath } from './path-display.ts'
 import { TurnBlocks, type ViewBlock } from './turn-blocks.tsx'
 import type {
+  ChatSettingsActions,
   DetailSource,
   FullEntry,
   GroupRoomSourceFace,
@@ -79,6 +82,7 @@ import type {
   PanelGroupChangedFile,
   PanelGroupRecord,
   PanelGroupReplyPost,
+  PanelGroupRoomEntry,
   PanelGroupUserPost,
 } from './face.ts'
 
@@ -92,10 +96,21 @@ export interface ResolvedRoomMember {
   readonly chatId: string
   readonly name: string
   readonly botId?: string
+  readonly avatar?: string
+  readonly model?: string
+  readonly effort?: string
   readonly cwd: string
   readonly roleHint?: string
   readonly backendDisplay?: string
   readonly chat: PanelChat
+}
+
+function avatarBadgeForMember(chat: PanelChat, optimisticPending: boolean): BotAvatarBadgeKind {
+  if (chat.inFlight !== undefined || optimisticPending) return 'running'
+  const dot = chatDotState(chat)
+  if (dot === 'error') return 'error'
+  if (dot === 'warning') return 'needs-you'
+  return 'idle'
 }
 
 /** Detect an active `@query` mention token ending at `cursor` in `text`. */
@@ -993,6 +1008,121 @@ const styles = {
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
+  directClusterRow: {
+    ...READING_COLUMN_STYLE,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    width: '100%',
+    padding: '7px 12px',
+    borderRadius: 8,
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    background: 'transparent',
+    color: 'var(--dsw-alias-label-secondary)',
+    fontFamily: 'inherit',
+    fontSize: FONT_SIZE_SMALL,
+    lineHeight: '20px',
+    cursor: 'pointer',
+    textAlign: 'left',
+    boxSizing: 'border-box',
+  },
+  directClusterLead: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+    flex: 1,
+    overflow: 'hidden',
+  },
+  directClusterText: {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    minWidth: 0,
+  },
+  directClusterTail: {
+    flex: 'none',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+    whiteSpace: 'nowrap',
+  },
+  directClusterMeta: {
+    flex: 'none',
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+    whiteSpace: 'nowrap',
+  },
+  directClusterChevron: {
+    flex: 'none',
+    marginLeft: 'auto',
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  focusHeaderBreadcrumb: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+    flex: 1,
+    overflow: 'hidden',
+  },
+  focusHeaderSep: {
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontSize: FONT_SIZE_SMALL,
+    userSelect: 'none',
+  },
+  focusModelTrigger: {
+    ...GHOST_LINK_STYLE,
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    height: 24,
+    padding: '0 8px',
+    borderRadius: 6,
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-secondary)',
+    maxWidth: 200,
+    overflow: 'hidden',
+  },
+  focusModelTriggerText: {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    minWidth: 0,
+  },
+  focusModelTriggerEffort: {
+    flex: 'none',
+    color: 'var(--dsw-alias-label-tertiary)',
+    whiteSpace: 'nowrap',
+  },
+  focusSettingsPopover: {
+    position: 'absolute',
+    top: 'calc(100% + 4px)',
+    right: 0,
+    width: 280,
+    maxWidth: 'calc(100vw - 32px)',
+    padding: '8px 10px',
+    borderRadius: 10,
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-alias-bg-layer-1)',
+    boxShadow: 'var(--dsw-alias-elevation-2, var(--dsw-shadow-md, none))',
+    zIndex: 20,
+  },
+  focusReplyFoldBtn: {
+    ...GHOST_LINK_STYLE,
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    padding: '2px 0',
+    height: 24,
+    fontSize: FONT_SIZE_SMALL,
+    color: 'var(--dsw-alias-label-secondary)',
+  },
 } satisfies Record<string, CSSProperties>
 
 const GROUP_USER_FOLD_LINES = 3
@@ -1309,6 +1439,8 @@ const GroupReplyCard = memo(function GroupReplyCard({
   entry,
   now,
   expanded,
+  focusMode = false,
+  avatar,
   flashHighlight = false,
   defaultExpandProcess = false,
   memberInFlight,
@@ -1331,6 +1463,8 @@ const GroupReplyCard = memo(function GroupReplyCard({
   readonly entry: PanelGroupReplyPost
   readonly now: number
   readonly expanded: boolean
+  readonly focusMode?: boolean
+  readonly avatar?: string
   readonly flashHighlight?: boolean
   readonly defaultExpandProcess?: boolean
   readonly memberInFlight: boolean
@@ -1352,14 +1486,15 @@ const GroupReplyCard = memo(function GroupReplyCard({
 }): ReactNode {
   const cardKey = `reply:${entry.seq}`
   const processTriggerRef = useRef<HTMLButtonElement>(null)
+  const [focusReplyOpen, setFocusReplyOpen] = useState(false)
   const [fullState, setFullState] = useState<
     | { readonly status: 'idle' | 'loading' | 'error' }
     | { readonly status: 'ready'; readonly entry: FullEntry }
   >({ status: 'idle' })
 
-  // Load full turn blocks ONLY when the user expands this specific reply card (D47/D58/D100/D103).
+  // Load full turn blocks when expanded OR in S1 Focus Direct View (process-first, D105/D107).
   useEffect(() => {
-    if (!expanded || entry.turnSeq <= 0 || fullState.status === 'ready') return
+    if ((!expanded && !focusMode) || entry.turnSeq <= 0 || fullState.status === 'ready') return
     let alive = true
     setFullState({ status: 'loading' })
     sourceFor(entry.chatId).loadEntry(entry.turnSeq).then(
@@ -1367,12 +1502,11 @@ const GroupReplyCard = memo(function GroupReplyCard({
       () => { if (alive) setFullState({ status: 'error' }) },
     )
     return () => { alive = false }
-  }, [entry.chatId, entry.turnSeq, expanded, fullState.status, sourceFor])
+  }, [entry.chatId, entry.turnSeq, expanded, focusMode, fullState.status, sourceFor])
 
-  // DESIGN-SYSTEM §八.2 + F12: completed turns & superseded retried errors stay quiet (no dot noise); only active error/aborted show a StateDot.
+  // DESIGN-SYSTEM §八.2 + F12: completed turns & superseded retried errors stay quiet (no dot noise); only active error/aborted show a badge.
   const isSupersededError = entry.stopReason === 'error' && supersededByRetry === true
   const isActiveError = entry.stopReason === 'error' && !isSupersededError
-  const dotState = isSupersededError ? undefined : entry.stopReason === 'error' ? 'error' : entry.stopReason === 'aborted' ? 'warning' : undefined
   const statusLabel = isSupersededError
     ? t('roomReplyRetried')
     : entry.stopReason === 'error'
@@ -1446,13 +1580,16 @@ const GroupReplyCard = memo(function GroupReplyCard({
     ...(isSupersededError || authorDeleted ? { opacity: 0.65 } : {}),
   }
 
+  const replyAvatarBadge: BotAvatarBadgeKind = isActiveError ? 'error' : entry.stopReason === 'aborted' ? 'needs-you' : 'idle'
+
   const headerNode = (
     <ConversationTurnHeader
-      dotState={dotState}
+      dotState={undefined}
       stillDot
       alwaysShowActions={false}
       lead={(
         <>
+          <BotAvatar botId={entry.botId} chatId={entry.chatId} name={entry.authorName} avatar={avatar} size={18} badge={replyAvatarBadge} still />
           <span style={styles.replyAuthor} title={entry.authorName} data-room-reply-author="">{entry.authorName}</span>
           {authorDeleted ? <Tag tone="neutral">{t('roomAuthorDeleted')}</Tag> : null}
           <MetaDot style={META_DOT_COMPACT_STYLE} />
@@ -1460,11 +1597,11 @@ const GroupReplyCard = memo(function GroupReplyCard({
         </>
       )}
       processLabel={processLabel}
-      processExpanded={expanded}
+      processExpanded={focusMode ? true : expanded}
       processTriggerRef={processTriggerRef}
-      onToggleProcess={handleToggleProcess}
-      onProcessKeyDown={handleProcessEsc}
-      actions={!authorDeleted ? (
+      onToggleProcess={focusMode ? undefined : handleToggleProcess}
+      onProcessKeyDown={focusMode ? undefined : handleProcessEsc}
+      actions={!authorDeleted && !focusMode ? (
         <>
           <Button
             size="sm"
@@ -1492,20 +1629,73 @@ const GroupReplyCard = memo(function GroupReplyCard({
       data-room-reply={entry.seq}
       data-room-reply-chat={entry.chatId}
       data-room-reply-turn={entry.turnSeq > 0 ? entry.turnSeq : undefined}
-      data-room-reply-expanded={expanded ? '' : undefined}
+      data-room-reply-expanded={!focusMode && expanded ? '' : undefined}
+      data-room-reply-focus-mode={focusMode ? '' : undefined}
       data-room-reply-superseded={isSupersededError ? '' : undefined}
       data-room-flash-highlight={flashHighlight ? '' : undefined}
-      onKeyDown={expanded ? handleProcessEsc : undefined}
+      onKeyDown={!focusMode && expanded ? handleProcessEsc : undefined}
     >
       <div
-        style={expanded ? styles.replyHeaderExpanded : undefined}
-        data-room-sticky-header={expanded ? '' : undefined}
-        onClick={expanded ? handleExpandedHeaderClick : undefined}
+        style={!focusMode && expanded ? styles.replyHeaderExpanded : undefined}
+        data-room-sticky-header={!focusMode && expanded ? '' : undefined}
+        onClick={!focusMode && expanded ? handleExpandedHeaderClick : undefined}
       >
         {headerNode}
       </div>
-      {/* HARD RUBRIC INVARIANT: ZERO TurnBlocks / tool rows mounted while collapsed; at most 1 card expanded across the whole room (D100/D103). */}
-      {expanded ? (
+      {/* S1 Focus Direct View: process expanded by default, final reply folded behind `回复（N 字）▸` (D105/D107). */}
+      {focusMode ? (
+        <>
+          <div style={styles.replyBlocksBox} data-room-focus-process="" data-room-reading-col="">
+            {fullState.status === 'loading' ? (
+              <p style={styles.noticeText}>{t('loadingFull')}</p>
+            ) : fullState.status === 'error' ? (
+              <p role="alert" style={styles.errorText}>{t('roomLoadError')}</p>
+            ) : processBlocks.length > 0 ? (
+              <TurnBlocks
+                blocks={processBlocks}
+                live={false}
+                cwd={entry.cwd}
+                defaultExpandProcess
+                t={t}
+              />
+            ) : null}
+          </div>
+          <div style={styles.replyBody} data-room-reply-body="" data-room-reading-col="">
+            {hasMainOutput ? (
+              <>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  style={styles.focusReplyFoldBtn}
+                  data-focus-reply-toggle={entry.seq}
+                  aria-expanded={focusReplyOpen}
+                  onClick={() => { setFocusReplyOpen(v => !v) }}
+                >
+                  <span>{focusReplyOpen ? '▾' : '▸'}</span>
+                  <span>{t('botDetailReplyFold', { count: totalChars })}</span>
+                </Button>
+                {focusReplyOpen ? (
+                  <div data-room-reply-full="">
+                    <AcpMarkdownLinks
+                      cwd={entry.cwd}
+                      chatId={entry.chatId}
+                      onPreviewFile={onPreviewFile}
+                      onOpenWorkspacePath={onOpenWorkspacePath}
+                      t={t}
+                    >
+                      <DetailMarkdown text={entry.output} variant="body" t={t} />
+                    </AcpMarkdownLinks>
+                  </div>
+                ) : null}
+              </>
+            ) : entry.stopReason === 'completed' ? (
+              <p style={styles.noticeText} data-room-empty-reply="">{t('roomReplyEmptyText')}</p>
+            ) : entry.stopReason === 'aborted' ? (
+              <p style={styles.noticeText} data-room-aborted-reply="">{t('roomReplyAborted')}</p>
+            ) : null}
+          </div>
+        </>
+      ) : expanded ? (
         <>
           <div style={styles.replyBlocksBox} data-room-expanded-process="" data-room-reading-col="" tabIndex={-1}>
             {fullState.status === 'loading' ? (
@@ -1772,11 +1962,12 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   const shortRepo = shortRepoName(member.cwd)
   const headerNode = (
     <ConversationTurnHeader
-      dotState="ongoing"
+      dotState={undefined}
       stillDot={!tabVisible}
       alwaysShowActions
       lead={(
         <>
+          <BotAvatar botId={member.botId} chatId={member.chatId} name={member.name} avatar={member.avatar} size={18} badge="running" still={!tabVisible} />
           <span style={styles.replyAuthor} title={member.name}>{member.name}</span>
           <MetaDot style={META_DOT_COMPACT_STYLE} />
           <span style={styles.replyCwd} title={member.cwd} data-room-running-cwd="">{shortRepo}</span>
@@ -1932,6 +2123,20 @@ export interface GroupRoomViewProps {
   readonly onOpenChat: (chatId: string) => void
   readonly onOpenGroupSettings: () => void
   readonly onCreateBotInGroup?: (group: PanelGroupRecord) => void
+  /** S1 (D107): Focused Bot `chatId` for Focus Direct View inside the SAME `GroupRoomView` (undefined = group room stream). */
+  readonly focusChatId?: string
+  /** S1 (D107): Switch between group room (`undefined`) and Focus Direct View (`chatId`). */
+  readonly onFocusChat?: (chatId: string | undefined) => void
+  /** S1 (D107): Post directly to the focused Bot (`postToGroupMember` with `direct: true`). */
+  readonly onSendDirectMessage?: (chatId: string, text: string) => Promise<unknown>
+  /** S1 (D107): Mid-turn steer for the focused Bot when running in Focus Direct View. */
+  readonly onSteerMember?: (chatId: string, text: string) => Promise<unknown>
+  /** S1 (D107): Load read-only `MEMORY.md` for the focused Bot in the Shared Domain right rail. */
+  readonly readBotMemory?: (botId: string) => Promise<string>
+  /** S1 + R1 2A: Compact single-row model/effort settings popover in Focus Direct View header. */
+  readonly settings?: ChatSettingsActions
+  /** S1: Open Bot Settings modal from Focus Direct View header. */
+  readonly onOpenBotSettings?: (botId: string) => void
   readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
   readonly onOpenWorkspacePath?: OpenWorkspacePathFn
   /** F02: Reports optimistic cold-start connecting chatIds so the left rail shows running status immediately. */
@@ -1985,6 +2190,13 @@ export function GroupRoomView({
   onOpenChat,
   onOpenGroupSettings,
   onCreateBotInGroup,
+  focusChatId,
+  onFocusChat,
+  onSendDirectMessage,
+  onSteerMember,
+  readBotMemory,
+  settings,
+  onOpenBotSettings,
   onPreviewFile,
   onOpenWorkspacePath,
   onOptimisticRunningChange,
@@ -2002,10 +2214,10 @@ export function GroupRoomView({
     setExpandedState(prev => (prev?.key === key ? undefined : { key, openProcess: opts?.openProcess === true }))
   }, [])
 
-  // Reset expanded card when switching groups.
+  // Reset expanded card when switching groups or toggling Focus Direct View (S1).
   useEffect(() => {
     setExpandedState(undefined)
-  }, [group.id])
+  }, [focusChatId, group.id])
 
   const botsById = useMemo(() => new Map(bots.map(b => [b.id, b])), [bots])
   const chatsById = useMemo(() => new Map(chats.map(c => [c.chatId, c])), [chats])
@@ -2025,10 +2237,15 @@ export function GroupRoomView({
       // D100 Round-4 single source of truth: prefer host-projected `m.displayName` so client UI, `@` autocomplete,
       // and ReplyPicker match server-side `@` mention resolution 1:1 (including quick direct chats with live titles).
       const name = m.displayName ?? bot?.name ?? chat.label ?? chat.title ?? chat.chatId
+      const resolvedModel = chat.currentModel ?? bot?.model
+      const resolvedEffort = chat.currentEffort ?? bot?.effort
       list.push({
         chatId: chat.chatId,
         name,
         ...(chat.botId === undefined ? {} : { botId: chat.botId }),
+        ...(bot?.avatar === undefined ? {} : { avatar: bot.avatar }),
+        ...(resolvedModel === undefined ? {} : { model: resolvedModel }),
+        ...(resolvedEffort === undefined ? {} : { effort: resolvedEffort }),
         cwd: chat.cwd,
         ...(m.roleHint === undefined ? {} : { roleHint: m.roleHint }),
         ...(chat.backendDisplay === undefined ? {} : { backendDisplay: chat.backendDisplay }),
@@ -2037,6 +2254,49 @@ export function GroupRoomView({
     }
     return list
   }, [activeGroup.members, botsById, chatsById])
+
+  const focusedMember = useMemo(
+    () => (focusChatId === undefined ? undefined : members.find(m => m.chatId === focusChatId)),
+    [focusChatId, members],
+  )
+  const membersByChatId = useMemo(
+    () => new Map(members.map(m => [m.chatId, m])),
+    [members],
+  )
+  const [focusSettingsOpen, setFocusSettingsOpen] = useState(false)
+  const focusSettingsRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    setFocusSettingsOpen(false)
+  }, [activeGroup.id, focusChatId])
+  useEffect(() => {
+    if (!focusSettingsOpen) return
+    const handleOutside = (e: PointerEvent) => {
+      if (focusSettingsRef.current !== null && e.target instanceof Node && !focusSettingsRef.current.contains(e.target)) {
+        setFocusSettingsOpen(false)
+      }
+    }
+    document.addEventListener('pointerdown', handleOutside)
+    return () => { document.removeEventListener('pointerdown', handleOutside) }
+  }, [focusSettingsOpen])
+
+  const [focusMemoryState, setFocusMemoryState] = useState<{ readonly botId?: string; readonly content: string; readonly loading: boolean }>({
+    content: '',
+    loading: false,
+  })
+  useEffect(() => {
+    const botId = focusedMember?.botId
+    if (botId === undefined || readBotMemory === undefined) {
+      setFocusMemoryState({ content: '', loading: false })
+      return
+    }
+    let alive = true
+    setFocusMemoryState(prev => ({ botId, content: prev.botId === botId ? prev.content : '', loading: true }))
+    void readBotMemory(botId).then(
+      content => { if (alive) setFocusMemoryState({ botId, content, loading: false }) },
+      () => { if (alive) setFocusMemoryState({ botId, content: '', loading: false }) },
+    )
+    return () => { alive = false }
+  }, [focusedMember?.botId, readBotMemory, snapshot.entries.length])
 
   const hostMember = useMemo(
     () => (activeGroup.hostChatId === undefined ? undefined : members.find(m => m.chatId === activeGroup.hostChatId)),
@@ -2268,6 +2528,16 @@ export function GroupRoomView({
     () => new Map(members.map(m => [m.chatId, m.cwd])),
     [members],
   )
+  const memberAvatars = useMemo(
+    () => new Map(members.map(m => [
+      m.chatId,
+      {
+        ...(m.avatar === undefined ? {} : { avatar: m.avatar }),
+        badge: avatarBadgeForMember(m.chat, optimisticPending.has(m.chatId)),
+      },
+    ])),
+    [members, optimisticPending],
+  )
 
   // D101-A: Immediately refresh the room stream when any room-running member settles instead of waiting for next poll tick.
   const prevRoomRunningRef = useRef<ReadonlySet<string>>(new Set())
@@ -2364,9 +2634,9 @@ export function GroupRoomView({
   const lastEntrySeq = snapshot.entries.at(-1)?.seq ?? 0
   const roomVirtualizerRef = useRef<Virtualizer<HTMLDivElement, Element> | null>(null)
   const roomScroll = useContinuousChatScroll({
-    resetKey: activeGroup.id,
+    resetKey: `${activeGroup.id}:${focusChatId ?? ''}`,
     ready: snapshot.status !== 'loading',
-    tailSignal: `${snapshot.entries.length}:${lastEntrySeq}:${roomRunningMembers.length}:${connectingMembers.length}:${liveTick}`,
+    tailSignal: `${snapshot.entries.length}:${lastEntrySeq}:${roomRunningMembers.length}:${connectingMembers.length}:${liveTick}:${focusChatId ?? ''}`,
     itemCount: snapshot.entries.length,
     freezeTail: expandedKey !== undefined,
     virtualized: true,
@@ -2386,16 +2656,99 @@ export function GroupRoomView({
     })
   }, [activeGroup.id, tabVisible])
 
+  type DirectClusterFlowItem = {
+    readonly kind: 'direct-cluster'
+    readonly key: string
+    readonly chatId: string
+    readonly botId?: string
+    readonly name: string
+    readonly avatar?: string
+    readonly turnCount: number
+    readonly lastAt: number
+    readonly lastSeq: number
+    readonly running: boolean
+  }
+
   type RoomFlowItem =
     | { readonly kind: 'post'; readonly entry: PanelGroupUserPost }
     | { readonly kind: 'reply'; readonly entry: PanelGroupReplyPost }
+    | DirectClusterFlowItem
     | { readonly kind: 'connecting'; readonly member: ResolvedRoomMember; readonly startedAt: number }
     | { readonly kind: 'running'; readonly member: ResolvedRoomMember }
 
   const flowItems = useMemo<readonly RoomFlowItem[]>(() => {
-    const out: RoomFlowItem[] = snapshot.entries.map(entry => (
-      entry.kind === 'post' ? { kind: 'post', entry } : { kind: 'reply', entry }
-    ))
+    const out: RoomFlowItem[] = []
+    if (focusedMember !== undefined) {
+      const targetId = focusedMember.chatId
+      for (const entry of scopedEntries) {
+        if (entry.kind === 'post') {
+          if (entry.mentions.includes(targetId)) out.push({ kind: 'post', entry })
+        } else if (entry.chatId === targetId) {
+          out.push({ kind: 'reply', entry })
+        }
+      }
+      for (const item of connectingMembers) {
+        if (item.member.chatId === targetId) out.push({ kind: 'connecting', member: item.member, startedAt: item.startedAt })
+      }
+      for (const member of roomRunningMembers) {
+        if (member.chatId === targetId) out.push({ kind: 'running', member })
+      }
+      return out
+    }
+
+    // Group Room View (S1 / D107): collapse consecutive `direct: true` posts + their replies for the same Bot
+    // into ONE compact 1-line strip (name, count, MetaDot, last time) instead of replaying every direct turn!
+    const directPostTarget = new Map<number, string>()
+    for (const entry of scopedEntries) {
+      if (entry.kind === 'post' && entry.direct === true && entry.mentions.length === 1) {
+        directPostTarget.set(entry.seq, entry.mentions[0]!)
+      }
+    }
+    const runningSet = new Set<string>([
+      ...roomRunningMembers.map(m => m.chatId),
+      ...connectingMembers.map(c => c.member.chatId),
+    ])
+    for (const entry of scopedEntries) {
+      let directChatId: string | undefined
+      let isPostTurn = false
+      let fallbackName: string | undefined
+      if (entry.kind === 'post' && entry.direct === true && entry.mentions.length === 1) {
+        directChatId = entry.mentions[0]!
+        isPostTurn = true
+        fallbackName = entry.mentionNames?.[0]
+      } else if (entry.kind === 'reply' && entry.inReplyToSeq > 0 && directPostTarget.get(entry.inReplyToSeq) === entry.chatId) {
+        directChatId = entry.chatId
+        fallbackName = entry.authorName
+      }
+      if (directChatId !== undefined) {
+        const prev = out.at(-1)
+        const member = membersByChatId.get(directChatId)
+        const name = member?.name ?? fallbackName ?? directChatId
+        if (prev !== undefined && prev.kind === 'direct-cluster' && prev.chatId === directChatId) {
+          out[out.length - 1] = {
+            ...prev,
+            turnCount: prev.turnCount + (isPostTurn ? 1 : 0),
+            lastAt: Math.max(prev.lastAt, entry.at),
+            lastSeq: Math.max(prev.lastSeq, entry.seq),
+          }
+        } else {
+          out.push({
+            kind: 'direct-cluster',
+            key: `direct:${directChatId}:${entry.seq}`,
+            chatId: directChatId,
+            ...(member?.botId === undefined ? {} : { botId: member.botId }),
+            name,
+            ...(member?.avatar === undefined ? {} : { avatar: member.avatar }),
+            turnCount: isPostTurn ? 1 : 1,
+            lastAt: entry.at,
+            lastSeq: entry.seq,
+            running: runningSet.has(directChatId),
+          })
+        }
+        continue
+      }
+      out.push(entry.kind === 'post' ? { kind: 'post', entry } : { kind: 'reply', entry })
+    }
     for (const item of connectingMembers) {
       out.push({ kind: 'connecting', member: item.member, startedAt: item.startedAt })
     }
@@ -2403,7 +2756,7 @@ export function GroupRoomView({
       out.push({ kind: 'running', member })
     }
     return out
-  }, [connectingMembers, roomRunningMembers, snapshot.entries])
+  }, [connectingMembers, focusedMember, membersByChatId, roomRunningMembers, scopedEntries])
 
   // Track whether the expanded card's own header has scrolled above the top of scrollBody so we can pin a clean top collapse bar
   // inside `scrollFrame` (immune to VirtualizedFlowList's `transform: translateY` positioning!).
@@ -2493,7 +2846,9 @@ export function GroupRoomView({
   // D100 R3-2: Dismiss `@` popover automatically once the query contains whitespace and matches 0 members
   // (e.g. `@Tpyo please check this`), so the VERY FIRST Enter submits and shows the unknown-mention error,
   // while keeping half-typed `@nonexistent` (no whitespace) and multi-word member names (`@Name With Space`) protected.
-  const mentionOpen = activeQuery !== undefined
+  // S1 (D107): Suppress `@` popover in Focus Direct View since all messages address only the focused Bot.
+  const mentionOpen = focusedMember === undefined
+    && activeQuery !== undefined
     && mentionDismissedAt !== activeQuery.start
     && members.length > 0
     && (rawMentionMatches.length > 0 || !/\s/.test(activeQuery.query))
@@ -2672,6 +3027,11 @@ export function GroupRoomView({
   )
 
   const replyPickerInfo = useMemo(() => {
+    if (focusedMember !== undefined) {
+      const isSteer = focusedMember.chat.inFlight !== undefined
+      const label = t(isSteer ? 'roomFocusDirectSteerTarget' : 'roomFocusDirectFixedTarget', { name: focusedMember.name })
+      return { label, title: label, warning: false }
+    }
     if (draftExceedsPreviewLimit) {
       return {
         label: t('roomReplyPickerLargeDraft'),
@@ -2734,7 +3094,7 @@ export function GroupRoomView({
       title: t('roomReplyPickerNoHost'),
       warning: false,
     }
-  }, [detectedMentions, draftExceedsPreviewLimit, hostMember, implicitMember, implicitTarget?.reason, mentionPreview.ambiguousMentions, mentionPreview.unknownLeadingMention, steerTargets.length, t, wakeTargets.length])
+  }, [detectedMentions, draftExceedsPreviewLimit, focusedMember, hostMember, implicitMember, implicitTarget?.reason, mentionPreview.ambiguousMentions, mentionPreview.unknownLeadingMention, steerTargets.length, t, wakeTargets.length])
 
   const isFollowUpMode = implicitTarget?.reason === 'last-replier'
     && implicitTarget.chatId !== activeGroup.hostChatId
@@ -2824,6 +3184,55 @@ export function GroupRoomView({
     const trimmed = draft.trim()
     if (trimmed === '') return
     if (activeQuery !== undefined) setMentionDismissedAt(activeQuery.start)
+
+    // S1 (D107): In Focus Direct View, ALWAYS address ONLY `focusedMember` via `onSendDirectMessage` (tags `direct: true`)
+    // or steer it if currently running.
+    if (focusedMember !== undefined) {
+      const targetId = focusedMember.chatId
+      const isRunning = focusedMember.chat.inFlight !== undefined
+      const sentAt = Date.now()
+      if (!isRunning) {
+        setOptimisticPending(prev => {
+          const next = new Map(prev)
+          next.set(targetId, { startedAt: sentAt, baselineReplies: replyCountByChat.get(targetId) ?? 0 })
+          return next
+        })
+      }
+      submittingRef.current = true
+      setSubmitting(true)
+      setPostError(undefined)
+      setPostErrorNeedsSettings(false)
+      setStatusNotice(undefined)
+      try {
+        if (isRunning && onSteerMember !== undefined) {
+          await onSteerMember(targetId, trimmed)
+        } else if (onSendDirectMessage !== undefined) {
+          await onSendDirectMessage(targetId, trimmed)
+        } else {
+          await onPostMessage(activeGroup.id, `@${focusedMember.name} ${trimmed}`, activeGroup.revision, [targetId])
+        }
+        setDraft('')
+        setCursorPos(0)
+        setMentionDismissedAt(undefined)
+        setExplicitMentionPicks([])
+        await source.refresh()
+        scrollRoomToBottom()
+      } catch (error: unknown) {
+        if (!isRunning) {
+          setOptimisticPending(prev => {
+            const next = new Map(prev)
+            next.delete(targetId)
+            return next
+          })
+        }
+        setPostError(mapRoomPostError(error, t))
+      } finally {
+        submittingRef.current = false
+        setSubmitting(false)
+      }
+      return
+    }
+
     // D101 ② + D103 Node 15 + D106: When no explicit `@`, route to implicitTarget (last replier -> Main Bot); fail immediately only if none exists.
     const parsedCheck = analyzeMentionPreview(trimmed, members, activeExplicitMentionIds)
     if (parsedCheck.ambiguousMentions.length > 0) {
@@ -2908,7 +3317,7 @@ export function GroupRoomView({
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [activeExplicitMentionIds, activeGroup.hostChatId, activeGroup.id, activeGroup.revision, activeQuery, draft, hostMember, implicitMember, implicitTarget, members, onPostMessage, onRefreshGroup, replyCountByChat, scrollRoomToBottom, setDraft, source, t])
+  }, [activeExplicitMentionIds, activeGroup.hostChatId, activeGroup.id, activeGroup.revision, activeQuery, draft, focusedMember, hostMember, implicitMember, implicitTarget, members, onPostMessage, onRefreshGroup, onSendDirectMessage, onSteerMember, replyCountByChat, scrollRoomToBottom, setDraft, source, t])
 
   // D100 Round-2 P0 #1 + F02: Single-bot retry targeting ONLY `reply.chatId` via dedicated host RPC with immediate connecting feedback.
   const handleRetryReply = useCallback((reply: PanelGroupReplyPost) => {
@@ -2948,18 +3357,20 @@ export function GroupRoomView({
     const item = flowItems[index]
     if (item === undefined) return 120
     if (item.kind === 'post') return 64
+    if (item.kind === 'direct-cluster') return 42
     if (item.kind === 'connecting') return 68
     if (item.kind === 'running') {
       return expandedKey === `live:${item.member.chatId}` ? 320 : 152
     }
-    return expandedKey === `reply:${item.entry.seq}` ? 480 : 124
-  }, [expandedKey, flowItems])
+    return focusedMember !== undefined ? 260 : (expandedKey === `reply:${item.entry.seq}` ? 480 : 124)
+  }, [expandedKey, flowItems, focusedMember])
 
   const getFlowItemKey = useCallback((index: number): string => {
     const item = flowItems[index]
     if (item === undefined) return String(index)
     if (item.kind === 'post') return `post:${item.entry.seq}`
     if (item.kind === 'reply') return `reply:${item.entry.seq}`
+    if (item.kind === 'direct-cluster') return item.key
     if (item.kind === 'connecting') return `connecting:${item.member.chatId}`
     return `live:${item.member.chatId}`
   }, [flowItems])
@@ -3004,6 +3415,15 @@ export function GroupRoomView({
           preview: extractUserPostPreview(item.entry.text, recipients),
           tone: 'post',
           weight: Math.min(180, Math.max(56, Math.round(item.entry.text.length / 4))),
+        }
+      }
+      if (item.kind === 'direct-cluster') {
+        return {
+          key: item.key,
+          label: item.name,
+          preview: t('roomDirectClusterText', { name: item.name, count: item.turnCount }),
+          tone: item.running ? 'running' : 'reply',
+          weight: 44,
         }
       }
       if (item.kind === 'connecting') {
@@ -3194,10 +3614,45 @@ export function GroupRoomView({
         </div>
       )
     }
+    if (item.kind === 'direct-cluster') {
+      const timePart = item.running
+        ? t('roomDirectClusterRunning')
+        : t('roomDirectClusterLastAt', { time: formatTurnTime(t, { at: item.lastAt }, now) })
+      return (
+        <button
+          type="button"
+          style={styles.directClusterRow}
+          data-room-direct-cluster={item.chatId}
+          data-direct-turn-count={item.turnCount}
+          title={t('roomDirectClusterOpenTitle', { name: item.name })}
+          onClick={() => {
+            if (onFocusChat !== undefined) onFocusChat(item.chatId)
+            else onOpenChat(item.chatId)
+          }}
+        >
+          <BotAvatar
+            botId={item.botId}
+            chatId={item.chatId}
+            name={item.name}
+            avatar={item.avatar}
+            size={18}
+            badge={item.running ? 'running' : 'idle'}
+            still
+          />
+          <span style={styles.directClusterText}>
+            {t('roomDirectClusterText', { name: item.name, count: item.turnCount })}
+          </span>
+          <MetaDot style={META_DOT_COMPACT_STYLE} />
+          <span style={styles.directClusterMeta}>{timePart}</span>
+          <span style={styles.directClusterChevron} aria-hidden="true">▸</span>
+        </button>
+      )
+    }
     if (item.kind === 'reply') {
       const entry = item.entry
       const key = `reply:${entry.seq}`
       const isExpanded = expandedKey === key
+      const member = membersByChatId.get(entry.chatId)
       const proposals = entry.stopReason === 'completed' && mentionCandidates.length > 1
         ? extractReplyHandoffProposals(entry.output, entry.chatId, mentionCandidates)
         : []
@@ -3219,6 +3674,8 @@ export function GroupRoomView({
       return (
         <GroupReplyCard
           entry={entry}
+          avatar={member?.avatar}
+          focusMode={focusedMember !== undefined}
           now={now}
           expanded={isExpanded}
           flashHighlight={flashKey === key}
@@ -3258,11 +3715,18 @@ export function GroupRoomView({
           data-room-flash-highlight={flashKey === key ? '' : undefined}
         >
           <ConversationTurnHeader
-            dotState="ongoing"
-            stillDot={!tabVisible}
             alwaysShowActions={false}
             lead={(
               <>
+                <BotAvatar
+                  botId={member.botId}
+                  chatId={member.chatId}
+                  name={member.name}
+                  avatar={member.avatar}
+                  size={20}
+                  badge="running"
+                  still={!tabVisible}
+                />
                 <span style={styles.replyAuthor} title={member.name}>{member.name}</span>
                 <MetaDot style={META_DOT_COMPACT_STYLE} />
                 <span style={styles.replyCwd} title={member.cwd}>
@@ -3309,7 +3773,7 @@ export function GroupRoomView({
         t={t}
       />
     )
-  }, [allRunningMembers, approvingHandoffs, bumpLiveTick, busyChatIds, chatsById, dismissedHandoffs, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, followTurn, handleApproveReplyHandoff, handleDismissHandoff, handleQuickReply, handleRetryReply, handleSelectDomainActivity, handleStopMember, handoffApprovalSets, handoffErrors, mentionCandidates, now, onApproveHandoff, onOpenChat, onOpenWorkspacePath, onPreviewFile, onRetryReply, onStopMember, optimisticPending, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
+  }, [allRunningMembers, approvingHandoffs, bumpLiveTick, busyChatIds, chatsById, dismissedHandoffs, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, handleApproveReplyHandoff, handleDismissHandoff, handleQuickReply, handleRetryReply, handleSelectDomainActivity, handleStopMember, handoffApprovalSets, handoffErrors, membersByChatId, mentionCandidates, now, onApproveHandoff, onFocusChat, onOpenChat, onOpenWorkspacePath, onPreviewFile, onRetryReply, onStopMember, optimisticPending, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
 
   if (snapshot.status === 'gone') {
     return (
@@ -3323,20 +3787,107 @@ export function GroupRoomView({
   }
 
   const canSubmit = !submitting && draft.trim() !== ''
-  const composerPlaceholder = t('roomComposerPlaceholder')
+  const composerPlaceholder = focusedMember !== undefined
+    ? t('roomFocusDirectPlaceholder', { name: focusedMember.name })
+    : t('roomComposerPlaceholder')
   const hasDomain = source.domain !== undefined
-  const activeTargetMember = detectedMentions[0] ?? implicitMember ?? hostMember
+  const activeTargetMember = focusedMember ?? detectedMentions[0] ?? implicitMember ?? hostMember
   const activeTargetUsage = activeTargetMember?.chat.latestUsage
+  const focusModelSummary = focusedMember === undefined
+    ? ''
+    : [focusedMember.model, focusedMember.effort].filter((v): v is string => v !== undefined && v.trim() !== '').join(' / ')
+  const focusBotInfo = useMemo<SharedDomainFocusBotInfo | undefined>(() => {
+    if (focusedMember === undefined) return undefined
+    return {
+      chatId: focusedMember.chatId,
+      ...(focusedMember.botId === undefined ? {} : { botId: focusedMember.botId }),
+      name: focusedMember.name,
+      ...(focusedMember.avatar === undefined ? {} : { avatar: focusedMember.avatar }),
+      memory: focusMemoryState.content,
+      memoryLoading: focusMemoryState.loading,
+    }
+  }, [focusMemoryState.content, focusMemoryState.loading, focusedMember])
 
   return (
     <section
       ref={rootRef}
       style={styles.root}
-      aria-label={activeGroup.name}
+      aria-label={focusedMember !== undefined ? `${activeGroup.name} / ${focusedMember.name}` : activeGroup.name}
       data-group-room={activeGroup.id}
+      data-room-focus-bot={focusedMember?.chatId}
       data-detail-offscreen={!tabVisible ? '' : undefined}
     >
       <MarkdownCompactStyle />
+      {focusedMember !== undefined ? (
+        <header style={styles.headerBar} data-room-focus-header={focusedMember.chatId}>
+          <div style={styles.headerRow}>
+            <div style={styles.focusHeaderBreadcrumb}>
+              <Button
+                size="sm"
+                variant="ghost"
+                style={{ ...GHOST_LINK_STYLE, padding: '0 6px', height: 26, flex: 'none' }}
+                data-focus-back-to-group=""
+                onClick={() => { onFocusChat?.(undefined) }}
+              >
+                {t('roomFocusBackToGroup')}
+              </Button>
+              <span style={styles.focusHeaderSep} aria-hidden="true">›</span>
+              <BotAvatar
+                botId={focusedMember.botId}
+                chatId={focusedMember.chatId}
+                name={focusedMember.name}
+                avatar={focusedMember.avatar}
+                size={20}
+                badge={avatarBadgeForMember(focusedMember.chat, optimisticPending.has(focusedMember.chatId))}
+                still
+              />
+              <h2 style={styles.heading} title={focusedMember.name} data-room-title="">{focusedMember.name}</h2>
+            </div>
+            <div style={styles.headerActions}>
+              {settings !== undefined ? (
+                <div ref={focusSettingsRef} style={{ position: 'relative', display: 'inline-flex' }}>
+                  <button
+                    type="button"
+                    style={styles.focusModelTrigger}
+                    data-focus-model-trigger=""
+                    aria-expanded={focusSettingsOpen}
+                    aria-haspopup="dialog"
+                    title={focusModelSummary || t('sessionSettings')}
+                    onClick={() => { setFocusSettingsOpen(v => !v) }}
+                  >
+                    <span style={styles.focusModelTriggerText}>
+                      {focusedMember.model ?? t('sessionSettings')}
+                    </span>
+                    {focusedMember.effort !== undefined && focusedMember.effort.trim() !== '' ? (
+                      <>
+                        <MetaDot style={META_DOT_COMPACT_STYLE} />
+                        <span style={styles.focusModelTriggerEffort}>{focusedMember.effort}</span>
+                      </>
+                    ) : null}
+                    {CHEVRON_DOWN_ICON}
+                  </button>
+                  {focusSettingsOpen ? (
+                    <div style={styles.focusSettingsPopover} role="dialog" aria-label={t('sessionSettings')} data-focus-settings-popover="">
+                      <ChatSettingsForm chat={focusedMember.chat} actions={settings} t={t} />
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+              {focusedMember.botId !== undefined && onOpenBotSettings !== undefined ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon={<IconEllipsisOutlineRegular size={14} />}
+                  aria-label={t('workbenchBotSettings')}
+                  title={t('workbenchBotSettings')}
+                  data-focus-bot-settings=""
+                  onClick={() => { onOpenBotSettings(focusedMember.botId!) }}
+                />
+              ) : null}
+            </div>
+          </div>
+        </header>
+      ) : (
       <header style={styles.headerBar}>
         <div style={styles.headerRow}>
           <div style={styles.titleGroup}>
@@ -3369,8 +3920,7 @@ export function GroupRoomView({
             {members.slice(0, 4).map(member => {
               const isRunning = member.chat.inFlight !== undefined || optimisticPending.has(member.chatId)
               const isHost = member.chatId === activeGroup.hostChatId
-              const dotState = optimisticPending.has(member.chatId) ? 'ongoing' : chatDotState(member.chat)
-              const showDot = isRunning || dotState === 'error' || dotState === 'warning'
+              const memberBadge = avatarBadgeForMember(member.chat, optimisticPending.has(member.chatId))
               const shortCwd = shortenDisplayPath(member.cwd)
               const normalizeDir = (p: string | undefined): string => (p ?? '').trim().replace(/\/+$/, '')
               const differsFromGroupCwd = activeGroup.defaultCwd !== undefined
@@ -3391,7 +3941,15 @@ export function GroupRoomView({
                     data-room-member-action={isRunning ? 'locate' : 'open'}
                   >
                     <span style={styles.memberPillInner}>
-                      {showDot ? <ChatStateDot state={dotState} still /> : null}
+                      <BotAvatar
+                        botId={member.botId}
+                        chatId={member.chatId}
+                        name={member.name}
+                        avatar={member.avatar}
+                        size={18}
+                        badge={memberBadge}
+                        still
+                      />
                       <span style={styles.memberPillName}>{member.name}</span>
                       {isHost ? (
                         <span style={styles.memberPillHostTag} data-room-member-host={member.chatId}>
@@ -3438,6 +3996,7 @@ export function GroupRoomView({
           </div>
         ) : null}
       </header>
+      )}
 
       <div style={styles.roomBodySplit} data-room-body-split="">
           <div style={styles.roomMainCol} data-room-main-col="">
@@ -3512,7 +4071,12 @@ export function GroupRoomView({
             <div style={styles.centered} data-room-loading="">
               <p style={styles.noticeText}>{t('loading')}</p>
             </div>
-          ) : snapshot.entries.length === 0 && roomRunningMembers.length === 0 ? (
+          ) : flowItems.length === 0 ? (
+            focusedMember !== undefined ? (
+              <div style={styles.centered} data-room-focus-empty="">
+                <p style={styles.centeredBody}>{t('roomFocusDirectEmpty', { name: focusedMember.name })}</p>
+              </div>
+            ) : (
             <div style={styles.centered} data-room-empty="">
               <p style={styles.centeredTitle}>
                 {members.length === 0 ? t('roomEmptyNoMembersTitle') : t('roomEmptyTitle')}
@@ -3541,6 +4105,7 @@ export function GroupRoomView({
                 </div>
               )}
             </div>
+            )
           ) : (
             <VirtualizedFlowList
               count={flowItems.length}
@@ -3606,7 +4171,18 @@ export function GroupRoomView({
                     }}
                     title={member.backendDisplay !== undefined ? `${member.name} (${member.cwd}, ${member.backendDisplay})` : `${member.name} (${member.cwd})`}
                   >
-                    <span style={styles.mentionOptionName}>@{member.name}</span>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden' }}>
+                      <BotAvatar
+                        botId={member.botId}
+                        chatId={member.chatId}
+                        name={member.name}
+                        avatar={member.avatar}
+                        size={18}
+                        badge={avatarBadgeForMember(member.chat, optimisticPending.has(member.chatId))}
+                        still
+                      />
+                      <span style={styles.mentionOptionName}>@{member.name}</span>
+                    </span>
                     <span style={styles.mentionOptionCwd} data-mention-option-cwd="">{shortenDisplayPath(member.cwd)}</span>
                   </button>
                 )
@@ -3710,6 +4286,17 @@ export function GroupRoomView({
 
         {/* D100 R3-1/R3-3 + D105: Composer dock holds ReplyPicker + compact ContextMeter ring (DSH InputBar aligned). */}
         <div style={styles.composerToolbar} data-composer-dock="">
+          {focusedMember !== undefined ? (
+            <span
+              style={{ ...styles.replyPickerTrigger, cursor: 'default', opacity: 0.9 }}
+              title={replyPickerInfo.title}
+              data-room-reply-picker=""
+              data-room-reply-target={focusedMember.chatId}
+              data-room-reply-reason="focus-direct"
+            >
+              <span style={styles.replyPickerLabel} data-room-reply-picker-label="">{replyPickerInfo.label}</span>
+            </span>
+          ) : (
           <Menu
             open={replyPickerOpen}
             onClose={() => { setReplyPickerOpen(false) }}
@@ -3741,6 +4328,7 @@ export function GroupRoomView({
               </Button>
             )}
           />
+          )}
           {usageVisible(activeTargetUsage) ? (
             <UsageBar usage={activeTargetUsage} compact t={t} />
           ) : null}
@@ -3753,6 +4341,8 @@ export function GroupRoomView({
             wide
             compact={compactDomain}
             cwdByChatId={cwdByChatId}
+            memberAvatars={memberAvatars}
+            focusBot={focusBotInfo}
             highlighted={domainHighlight}
             handoffMembers={handoffMembers}
             isTaskHandoffApproved={isTaskHandoffApproved}
