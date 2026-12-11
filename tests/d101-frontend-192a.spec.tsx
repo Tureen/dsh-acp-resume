@@ -420,11 +420,12 @@ describe('1.9.2-A Items 2, 3, 4, 6: Left rail purification, tree fold/search, br
     fireEvent.keyDown(searchInput, { key: 'Escape' })
     expect(searchInput.value).toBe('')
 
-    // Clicking a member row under a group opens Bot detail with `<Group> › <Bot>` breadcrumb; clicking `<Group>` returns to room!
+    // Clicking a member row under a group opens Bot group session with `← 回到组` breadcrumb & `<Group> · <Bot>` heading; clicking returns to room!
     fireEvent.click(rail.querySelector('[data-group-member-row="chat-b"]')!)
     const breadcrumb = container.querySelector('[data-detail-breadcrumb]') as HTMLElement
     expect(breadcrumb).not.toBeNull()
-    expect(breadcrumb.textContent).toContain('Toolhub 专题')
+    expect(breadcrumb.textContent).toContain(zh.workbenchBackToGroup)
+    expect(container.querySelector('[data-breadcrumb-current]')?.textContent).toContain('Toolhub 专题')
     expect(container.querySelector('[data-breadcrumb-current]')?.textContent).toContain('竞品分析架构师')
     fireEvent.click(container.querySelector('[data-breadcrumb-group="grp-1"]')!)
     expect(container.querySelector('[data-group-room="grp-1"]')).not.toBeNull()
@@ -791,7 +792,12 @@ describe('1.9.2-A Added ①: Continuous chronological conversation flow in ChatD
     const { container } = render(
       <ChatDetailBody chatId="chat-50" source={source} tabVisible t={t} />,
     )
-    expect(container.querySelectorAll('[data-turn-row]').length).toBe(50)
+    // D103 virtualization: total=50 turns tracked, off-viewport turns unmounted (< 25 mounted in DOM) with zero TurnBlocks mounted!
+    const vFlow = container.querySelector('[data-virtual-flow]')!
+    expect(Number(vFlow.getAttribute('data-virtual-total'))).toBe(50)
+    const mountedTurns = container.querySelectorAll('[data-turn-row]').length
+    expect(mountedTurns).toBeGreaterThan(0)
+    expect(mountedTurns).toBeLessThan(25)
     expect(container.querySelectorAll('[data-turn-process-body]').length).toBe(0)
     const olderBtn = container.querySelector('[data-chat-load-older] button') as HTMLButtonElement
     expect(olderBtn).not.toBeNull()

@@ -359,12 +359,15 @@ export function apply(ctx: Context): void {
         start: options => source.workbenchStart(options),
         send: async (chatId, message) => {
           const res = await source.workbenchSend(chatId, message)
+          void source.refresh()
           void details.get(chatId)?.refresh()
+          for (const room of groupRooms.values()) void room.refresh()
           return res
         },
         steer: async (chatId, message) => {
           const res = await source.workbenchSteer(chatId, message)
           void details.get(chatId)?.refresh()
+          for (const room of groupRooms.values()) void room.refresh()
           return res
         },
         stopChat: async (chatId) => {

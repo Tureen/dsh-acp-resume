@@ -849,12 +849,16 @@ export class AcpResumePanelService extends TypertRemoteService {
     }
   }
 
-  /** Send a quiet direct message to an isolated standalone workbench chat (D96). */
+  /** Send a quiet direct message to an isolated standalone workbench chat (D96); group-dedicated sessions sync to their Group Room (D103). */
   @Remote
   async workbenchSend(chatId: string, message: string): Promise<PanelSendResult> {
     const id = this.workbenchChat(chatId)
     if (typeof message !== 'string' || message.trim() === '') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: message must be a non-empty string', {})
+    }
+    const group = this.pool.groupOfChat(id)
+    if (group !== undefined) {
+      return this.runGroupMemberSend(group.id, id, message)
     }
     // Standalone workbench chats have no owning DSH session Agent: no job, fail-closed permission resolver.
     return this.runDirectSend(id, message, undefined)
@@ -1396,6 +1400,33 @@ export class AcpResumePanelService extends TypertRemoteService {
       this.directControllers.delete(controller)
     })
     return { direct: true }
+  }
+
+  private runGroupMemberSend(groupId: string, id: string, message: string): PanelSendResult {
+    try {
+      this.pool.assertSendable(id)
+    } catch (error: unknown) {
+      if (this.pool.chatInfo(id)?.inFlight !== undefined
+        || (error instanceof Error && error.message.includes('already has a prompt in flight'))) {
+        throw new RemoteError('acp-resume/chat-busy', 'chat already has a turn in flight', { chatId: id })
+      }
+      throw new RemoteError('gateway/bad-request', 'chat cannot accept a new message right now', {})
+    }
+    const controller = new AbortController()
+    this.directControllers.add(controller)
+    try {
+      const { wake } = this.pool.postToGroupMember(groupId, id, message, { signal: controller.signal })
+      void wake.catch(() => undefined).finally(() => {
+        this.directControllers.delete(controller)
+      })
+      return { direct: true }
+    } catch (error: unknown) {
+      this.directControllers.delete(controller)
+      if (error instanceof Error && error.message.includes('exceeds maximum length')) {
+        throw new RemoteError('acp-resume/post-too-long', 'group post exceeds maximum length', {})
+      }
+      throw new RemoteError('gateway/bad-request', 'chat cannot accept a new message right now', {})
+    }
   }
 
   private async runSteer(id: string, message: string): Promise<{ readonly queued: boolean; readonly messageId?: string }> {

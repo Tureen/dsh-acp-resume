@@ -1569,12 +1569,17 @@ function MainMonitorView({
     } else if (selection?.kind === 'bot') {
       if (botsById.has(selection.botId)) {
         const botList = chatsByBotId.get(selection.botId) ?? []
-        const chatId = selection.chatId !== undefined && botList.some(c => c.chatId === selection.chatId)
-          ? selection.chatId
-          : botList[0]?.chatId
         const fromGroupId = selection.fromGroupId !== undefined && groups.some(g => g.id === selection.fromGroupId)
           ? selection.fromGroupId
           : undefined
+        // D103 Node 11/12: Opening a Bot from a Group MUST resolve its group-dedicated session (`groupId === fromGroupId`);
+        // opening a Bot outside a group prefers its private (`groupId === undefined`) session.
+        const explicitChat = selection.chatId !== undefined ? botList.find(c => c.chatId === selection.chatId) : undefined
+        const chatId = fromGroupId !== undefined
+          ? (explicitChat?.groupId === fromGroupId
+              ? explicitChat.chatId
+              : (botList.find(c => c.groupId === fromGroupId)?.chatId ?? explicitChat?.chatId ?? botList[0]?.chatId))
+          : (explicitChat?.chatId ?? botList.find(c => c.groupId === undefined)?.chatId ?? botList[0]?.chatId)
         return {
           kind: 'bot',
           botId: selection.botId,
@@ -2054,6 +2059,9 @@ function MainMonitorView({
     : (ownerGroups.length > 0 || releasedChats.length > 0)
 
   const selectedBotChats = selectedBot !== undefined ? (chatsByBotId.get(selectedBot.id) ?? []) : []
+  const effectiveFromGroup = selected?.groupId !== undefined
+    ? (groups.find(g => g.id === selected.groupId) ?? selectedFromGroup)
+    : selectedFromGroup
   const botHeaderSubbar = selectedBot !== undefined && selected !== undefined && workbench !== undefined ? (
     <BotDetailSubbar
       bot={selectedBot}
@@ -2061,30 +2069,38 @@ function MainMonitorView({
       botChats={selectedBotChats}
       groups={groups}
       now={now}
-      onSelectChat={chatId => { setSelection({ kind: 'bot', botId: selectedBot.id, chatId, ...(selectedFromGroupId === undefined ? {} : { fromGroupId: selectedFromGroupId }) }) }}
+      onSelectChat={chatId => {
+        const chosen = chatsById.get(chatId)
+        setSelection({
+          kind: 'bot',
+          botId: selectedBot.id,
+          chatId,
+          ...(chosen?.groupId !== undefined ? { fromGroupId: chosen.groupId } : {}),
+        })
+      }}
       onOpenGroup={groupId => { setSelection({ kind: 'group', groupId }) }}
-      hideGroupButton={selectedFromGroup !== undefined}
+      hideGroupButton={effectiveFromGroup !== undefined}
       t={t}
     />
   ) : undefined
 
-  // F08: Clear, unmistakable "← Back to {group}" button when viewing a Bot's private chat from a group.
-  const detailBreadcrumb = selectedFromGroup !== undefined && selected !== undefined ? (
-    <nav style={{ ...styles.breadcrumbNav, marginBottom: 0, flex: 'none' }} aria-label={t('workbenchBreadcrumbBackAria', { name: selectedFromGroup.name })} data-detail-breadcrumb="">
+  // F08 + D103 Node 12: Clear "← Back to {group}" button whenever viewing a Bot's group-dedicated session.
+  const detailBreadcrumb = effectiveFromGroup !== undefined && selected !== undefined ? (
+    <nav style={{ ...styles.breadcrumbNav, marginBottom: 0, flex: 'none' }} aria-label={t('workbenchBreadcrumbBackAria', { name: effectiveFromGroup.name })} data-detail-breadcrumb="">
       <Button
         size="sm"
         variant="ghost"
         style={GHOST_LINK_STYLE}
-        data-breadcrumb-group={selectedFromGroup.id}
-        onClick={() => { setSelection({ kind: 'group', groupId: selectedFromGroup.id }) }}
+        data-breadcrumb-group={effectiveFromGroup.id}
+        onClick={() => { setSelection({ kind: 'group', groupId: effectiveFromGroup.id }) }}
       >
-        {t('workbenchBackToGroup', { name: selectedFromGroup.name })}
+        {t('workbenchBackToGroup', { name: effectiveFromGroup.name })}
       </Button>
       <span style={styles.breadcrumbSep} aria-hidden="true">›</span>
     </nav>
   ) : undefined
 
-  // P1-3 + F04: Fold low-frequency Bot actions into `ChatDetailBody`'s top-right `⋯` menu; allow joining other groups via multi-group `addGroupBot`.
+  // P1-3 + F04 + D103: Fold low-frequency Bot actions into `ChatDetailBody`'s top-right `⋯` menu; offer explicit 1:1 private chat switch when viewing a group session.
   const botExtraMenuEntries = useMemo<readonly MenuEntry[] | undefined>(() => {
     if (selectedBot === undefined || selected === undefined || workbench === undefined) return undefined
     const joinedGroupIds = new Set((groupsByBotId.get(selectedBot.id) ?? []).map(g => g.id))
@@ -2094,6 +2110,9 @@ function MainMonitorView({
       ? [{ id: 'bot:join-none', label: t('workbenchBotNoGroups'), disabled: true }]
       : joinableGroups.map(g => ({ id: `bot:join:${g.id}`, label: g.name }))
     return [
+      ...(selected.groupId !== undefined
+        ? [{ id: 'bot:open-private', label: t('workbenchBotOpenPrivate', { name: selectedBot.name }), disabled: botStarting }]
+        : []),
       { id: 'bot:new-session', label: t('workbenchBotNewSession'), disabled: botStarting },
       ...(canJoinMore ? [{ id: 'bot:join-group', label: t('workbenchBotJoinGroup'), submenu: joinSubmenu }] : []),
       { id: 'bot:settings', label: t('workbenchBotSettings') },
@@ -2103,6 +2122,15 @@ function MainMonitorView({
   const handleBotExtraMenuSelect = useCallback((id: string) => {
     if (selectedBot === undefined || selected === undefined || workbench === undefined) return
     const moreBtn = document.querySelector<HTMLElement>('[data-detail-more-actions]')
+    if (id === 'bot:open-private') {
+      const existingPrivate = selectedBotChats.find(c => c.groupId === undefined)
+      if (existingPrivate !== undefined) {
+        setSelection({ kind: 'bot', botId: selectedBot.id, chatId: existingPrivate.chatId })
+      } else {
+        void handleStartBotNewSession(selectedBot)
+      }
+      return
+    }
     if (id === 'bot:new-session') {
       void handleStartBotNewSession(selectedBot)
       return
@@ -2126,7 +2154,7 @@ function MainMonitorView({
         chatId: selected.chatId,
       })
     }
-  }, [captureFocusTrigger, groups, handleStartBotNewSession, selected, selectedBot, workbench])
+  }, [captureFocusTrigger, groups, handleStartBotNewSession, selected, selectedBot, selectedBotChats, workbench])
 
   const handleConfirmJoinGroup = useCallback(async () => {
     if (pendingJoinGroup === undefined || workbench === undefined) return
@@ -2418,8 +2446,17 @@ function MainMonitorView({
             onRefreshGroup={() => { void workbenchState?.refresh() }}
             onOpenChat={chatId => {
               const target = chatsById.get(chatId)
-              if (target?.botId !== undefined) setSelection({ kind: 'bot', botId: target.botId, chatId, fromGroupId: selectedGroup.id })
-              else setSelection({ kind: 'chat', chatId, fromGroupId: selectedGroup.id })
+              if (target?.botId !== undefined) {
+                const groupDedicated = chatsByBotId.get(target.botId)?.find(c => c.groupId === selectedGroup.id)
+                setSelection({
+                  kind: 'bot',
+                  botId: target.botId,
+                  chatId: groupDedicated?.chatId ?? chatId,
+                  fromGroupId: selectedGroup.id,
+                })
+              } else {
+                setSelection({ kind: 'chat', chatId, fromGroupId: selectedGroup.id })
+              }
             }}
             onOpenGroupSettings={() => { captureFocusTrigger(); setSettingsGroupId(selectedGroup.id) }}
             onCreateBotInGroup={group => { captureFocusTrigger(); setCreateBotModal({ open: true, forGroup: group }) }}
@@ -2521,6 +2558,7 @@ function MainMonitorView({
             allowStandaloneDirect
             chatId={selected.chatId}
             titleOverride={selectedBot?.name}
+            groupNameOverride={selected.groupId !== undefined ? (effectiveFromGroup?.name ?? selected.groupName) : undefined}
             breadcrumb={detailBreadcrumb}
             source={sourceFor(selected.chatId)}
             tabVisible={panelActive}

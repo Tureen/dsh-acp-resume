@@ -155,6 +155,8 @@ export interface GroupUserPost {
   readonly mentionNames?: readonly string[]
   /** True when the post had no explicit `@` and was routed to the group's Main Bot (D100). */
   readonly routedToHost?: true
+  /** True when the post had no explicit `@` and followed up with the most recent completed replier (D103). */
+  readonly routedToLastReplier?: true
   /** True when the post steered one or more in-flight members mid-turn (D100). */
   readonly steered?: true
 }
@@ -563,6 +565,7 @@ export const GROUP_TRUSTED_BOARD_RULES: readonly string[] = [
   '  7. Task `outcome` (required for `done`) follows the same rule: state the conclusion and deliverable location, not steps.',
   '  8. Handoff first: when a task becomes `blocked` or reassigned, update your board\'s `进行中` section with current state + next step.',
   '  9. Do NOT copy group collaboration rules, MCP tool mechanics, or tool quotas/limits into your board — those are provided by the system, not your conclusions.',
+  '  10. Group room conclusion first: write your FIRST paragraph as a concise 1-2 sentence conclusion for the group room, followed by a blank line and then detailed analysis, evidence, or file links.',
 ]
 
 /**
@@ -964,6 +967,7 @@ export class GroupRoomLog {
             ? { mentionNames: [...draft.mentionNames] }
             : {}),
           ...(draft.routedToHost === true ? { routedToHost: true as const } : {}),
+          ...(draft.routedToLastReplier === true ? { routedToLastReplier: true as const } : {}),
           ...(draft.steered === true ? { steered: true as const } : {}),
         }
       : {
@@ -1084,6 +1088,7 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       mentions,
       ...(mentionNames !== undefined && mentionNames.length > 0 ? { mentionNames } : {}),
       ...(raw['routedToHost'] === true ? { routedToHost: true as const } : {}),
+      ...(raw['routedToLastReplier'] === true ? { routedToLastReplier: true as const } : {}),
       ...(raw['steered'] === true ? { steered: true as const } : {}),
     }
   }

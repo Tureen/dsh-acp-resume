@@ -87,6 +87,7 @@ import {
   type GroupTurnActivity,
   type GroupUserPost,
 } from './bot-group-store.js'
+import { resolveImplicitGroupReplyTarget } from './group-reply-target.js'
 import {
   formatListTasks,
   formatTaskConflict,
@@ -2376,6 +2377,11 @@ export class AcpSessionPool {
     this.refreshGroupMembersContext(formerMembers, { revokeNow: true })
   }
 
+  /** Find the Group that currently contains `chatId`, if any (D103). */
+  groupOfChat(chatId: string): GroupRecord | undefined {
+    return this.listGroups().find(g => g.members.some(m => m.chatId === chatId))
+  }
+
   /** Read persisted pointer-only entries of a Group Room (`groups/<groupId>.jsonl`). */
   readGroupPosts(groupId: string, options?: { readonly afterSeq?: number; readonly limit?: number }): readonly GroupRoomEntry[] {
     if (this.registry.getGroup(groupId) === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
@@ -2383,64 +2389,66 @@ export class AcpSessionPool {
   }
 
   /**
-   * Check whether a group's designated Main Bot is available to receive an unmentioned post (D100 A2).
+   * Check whether a group's implicit target Bot (last completed replier or designated Main Bot) is available
+   * to receive an unmentioned post (D100 A2 / D103 Node 15).
    * Distinguishes: missing / deleted / removed / busy / backend-unready (missing/login/timeout).
    * Idle-released chats with a valid registry entry, in-group membership, non-busy state, and ready backend ARE AVAILABLE (Case ⑤).
    */
-  private assertGroupHostAvailable(
+  private assertGroupTargetAvailable(
     group: GroupRecord,
+    targetChatId: string | undefined,
     backendSnapshot: BackendStatusSnapshot | undefined,
   ): { readonly chatId: string; readonly name: string } {
-    const hostChatId = group.hostChatId
-    if (hostChatId === undefined || hostChatId.trim() === '') {
+    if (targetChatId === undefined || targetChatId.trim() === '') {
       throw new GroupHostUnavailableError('missing')
     }
-    const entry = this.registry.get(hostChatId)
+    const entry = this.registry.get(targetChatId)
     if (entry === undefined) {
       throw new GroupHostUnavailableError('deleted')
     }
-    const hostName = this.displayNameForMember(entry)
-    if (!group.members.some(m => m.chatId === hostChatId)) {
-      throw new GroupHostUnavailableError('removed', hostName)
+    const targetName = this.displayNameForMember(entry)
+    if (!group.members.some(m => m.chatId === targetChatId)) {
+      throw new GroupHostUnavailableError('removed', targetName)
     }
-    const live = this.live.get(hostChatId)
-    if (live?.busy === true || this.starting.has(hostChatId) || live?.changing === true) {
-      throw new GroupHostUnavailableError('busy', hostName)
+    const live = this.live.get(targetChatId)
+    if (live?.busy === true || this.starting.has(targetChatId) || live?.changing === true) {
+      throw new GroupHostUnavailableError('busy', targetName)
     }
     const backendName = this.backendName(entry)
     if (!this.backends.has(backendName)) {
-      throw new GroupHostUnavailableError('backend-unready', hostName)
+      throw new GroupHostUnavailableError('backend-unready', targetName)
     }
     const status = backendSnapshot?.backends.find(b => b.id === backendName)
     if (status !== undefined && status.readiness !== 'ready') {
       if (status.reason === 'missing-executable') {
-        throw new GroupHostUnavailableError('backend-missing', hostName)
+        throw new GroupHostUnavailableError('backend-missing', targetName)
       }
       if (status.readiness === 'needs-login' || status.reason === 'login-required') {
-        throw new GroupHostUnavailableError('backend-login', hostName)
+        throw new GroupHostUnavailableError('backend-login', targetName)
       }
       if (status.reason === 'probe-timeout') {
-        throw new GroupHostUnavailableError('backend-timeout', hostName)
+        throw new GroupHostUnavailableError('backend-timeout', targetName)
       }
-      throw new GroupHostUnavailableError('backend-unready', hostName)
+      throw new GroupHostUnavailableError('backend-unready', targetName)
     }
     if (live === undefined) {
       try {
         this.assertSameAgent(entry)
       } catch {
-        throw new GroupHostUnavailableError('backend-unready', hostName)
+        throw new GroupHostUnavailableError('backend-unready', targetName)
       }
     }
-    return { chatId: hostChatId, name: hostName }
+    return { chatId: targetChatId, name: targetName }
   }
 
   /**
-   * Post one human message to a Group Room (D100 calibrated):
+   * Post one human message to a Group Room (D100 calibrated / D103 Node 15):
    * - Explicit `@name` mentions address ONLY those members (idle/released -> new turn via protocol-native context;
    *   in-flight -> steer/插话 when supported, else D31 `steer-unsupported` skip for Codex/unsupported).
-   * - Zero explicit `@` mentions -> route to the group's designated Main Bot (`hostChatId`);
-   *   refuse with {@link GroupHostUnavailableError} (WITHOUT logging/sending) if Main Bot is unavailable/busy/deleted/removed.
-   * - Human-driven invariant: bot replies NEVER trigger another wake; Main Bot never forwards to other bots.
+   * - Zero explicit `@` mentions -> resolve via shared `resolveImplicitGroupReplyTarget`:
+   *   most recent `completed` replier after the last user post, falling back to `hostChatId`;
+   *   refuse with {@link GroupHostUnavailableError} (WITHOUT logging/sending) if that target is unavailable/busy/deleted/removed.
+   * - Human-driven invariant: bot replies NEVER trigger another wake; bots never forward to other bots.
    */
   postToGroupRoom(
     groupId: string,
@@ -2465,16 +2473,26 @@ export class AcpSessionPool {
       throw new GroupUnknownMentionError(parsed.unknownLeadingMention)
     }
 
+    const existingPosts = this.groupLog.read(groupId)
+
     let targetChatIds: readonly string[]
     let targetNames: readonly string[]
     let routedToHost = false
+    let routedToLastReplier = false
 
     if (parsed.chatIds.length === 0) {
-      // D100 A2: unmentioned post routes strictly to the group's Main Bot; unavailable -> error before writing room log.
-      const host = this.assertGroupHostAvailable(group, options.backendStatus ?? this.opts.backendStatus?.())
-      targetChatIds = [host.chatId]
-      targetNames = [host.name]
-      routedToHost = true
+      // D103 Node 15 + D100 A2: unmentioned post routes to the most recent completed replier, falling back to Main Bot.
+      const memberIds = new Set(group.members.map(m => m.chatId))
+      const implicit = resolveImplicitGroupReplyTarget(existingPosts, memberIds, group.hostChatId)
+      const resolved = this.assertGroupTargetAvailable(
+        group,
+        implicit?.chatId ?? group.hostChatId,
+        options.backendStatus ?? this.opts.backendStatus?.(),
+      )
+      targetChatIds = [resolved.chatId]
+      targetNames = [resolved.name]
+      if (implicit?.reason === 'last-replier') routedToLastReplier = true
+      else routedToHost = true
     } else {
       if (parsed.chatIds.length > GROUP_MAX_CONCURRENT_WAKES) {
         throw new Error(`acp-resume: at most ${GROUP_MAX_CONCURRENT_WAKES} bots may be mentioned in a single post`)
@@ -2483,9 +2501,9 @@ export class AcpSessionPool {
       targetNames = parsed.names
     }
 
-    const existingPosts = this.groupLog.read(groupId)
+    const isImplicitRoute = routedToHost || routedToLastReplier
     // Pre-check whether any explicit `@` target will be steered mid-turn so the persisted user post carries `steered: true` (D100 #7).
-    const willSteerAny = !routedToHost && targetChatIds.some(targetChatId => {
+    const willSteerAny = !isImplicitRoute && targetChatIds.some(targetChatId => {
       const entry = this.registry.get(targetChatId)
       if (entry === undefined) return false
       const live = this.live.get(targetChatId)
@@ -2503,6 +2521,7 @@ export class AcpSessionPool {
       mentions: targetChatIds,
       ...(targetNames.length > 0 ? { mentionNames: targetNames } : {}),
       ...(routedToHost ? { routedToHost: true as const } : {}),
+      ...(routedToLastReplier ? { routedToLastReplier: true as const } : {}),
       ...(willSteerAny ? { steered: true as const } : {}),
     }) as GroupUserPost
 
@@ -2522,8 +2541,8 @@ export class AcpSessionPool {
       const backendSpec = this.backendFor(entry)
       const live = this.live.get(targetChatId)
 
-      // D100 A3: explicit `@` targeting an in-flight bot => mid-turn steer (插话), never for unmentioned Main Bot.
-      if (!routedToHost && live !== undefined && live.busy && live.closing === undefined) {
+      // D100 A3: explicit `@` targeting an in-flight bot => mid-turn steer (插话), never for implicit routes.
+      if (!isImplicitRoute && live !== undefined && live.busy && live.closing === undefined) {
         const steerSupport = this.steerSupportFor(targetChatId, backendName)
         if (backendSpec.protocol === 'codex' || steerSupport === 'unsupported') {
           skipped.push({ chatId: targetChatId, name: targetPeer.name, reason: 'steer-unsupported' })
@@ -2653,6 +2672,137 @@ export class AcpSessionPool {
     }
 
     return { post, wokenChatIds, steeredChatIds, skipped, wakes }
+  }
+
+  /**
+   * Send a human message directly inside one Bot's group-dedicated session detail page (D103 Node 12):
+   * - Targets ONLY `chatId` (NEVER parses `@` to wake or steer sibling bots).
+   * - Writes BOTH the user `post` and the settled Bot `reply` (including activities) into `groups/<groupId>.jsonl`
+   *   so returning to the Group Room reflects the full exchange seamlessly.
+   * - Rejects via `assertSendable(chatId)` BEFORE mutating the room log when busy or changing settings.
+   */
+  postToGroupMember(
+    groupId: string,
+    chatId: string,
+    rawText: string,
+    options: { readonly signal?: AbortSignal } = {},
+  ): { readonly post: GroupUserPost; readonly wake: Promise<void> } {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
+    if (!group.members.some(m => m.chatId === chatId)) {
+      throw new Error(`acp-resume: chat ${chatId} is not a member of group ${groupId}`)
+    }
+    const entry = this.registry.get(chatId)
+    if (entry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
+    const text = rawText.trim()
+    if (text === '') throw new Error('acp-resume: message must not be empty')
+    if (Array.from(text).length > GROUP_POST_MAX_CHARS) {
+      throw new Error(`acp-resume: group post exceeds maximum length of ${GROUP_POST_MAX_CHARS} characters`)
+    }
+
+    this.assertSendable(chatId)
+
+    const peers = this.buildGroupPeers(group)
+    const targetPeer = peers.find(p => p.chatId === chatId)
+    if (targetPeer === undefined) throw new Error(`acp-resume: unknown member ${chatId}`)
+
+    const existingPosts = this.groupLog.read(groupId)
+    let lastReplyIndex = -1
+    for (let i = existingPosts.length - 1; i >= 0; i -= 1) {
+      const item = existingPosts[i]!
+      if (item.kind === 'reply' && item.chatId === chatId) {
+        lastReplyIndex = i
+        break
+      }
+    }
+    const deltaPosts = lastReplyIndex >= 0 ? existingPosts.slice(lastReplyIndex + 1) : existingPosts
+    const backendSpec = this.backendFor(entry)
+    const hasGroupMcp = this.opts.mainContextBridge !== undefined
+      && backendSpec.protocol !== 'codex'
+      && !this.groupContextFallbackChats.has(chatId)
+    const taskSlice = this.groupTasks.buildDeltaSlice(groupId, chatId)
+    const boardPreviews = hasGroupMcp
+      ? undefined
+      : this.groupBoards.list(groupId, peers)
+          .filter(b => b.bytes > 0)
+          .map(b => ({ owner: b.authorName, preview: b.content.slice(0, 320) }))
+    const deltaResource = buildGroupRoomDeltaResource({
+      group,
+      target: targetPeer,
+      peers,
+      deltaPosts,
+      hasGroupMcp,
+      taskSlice,
+      ...(boardPreviews === undefined || boardPreviews.length === 0 ? {} : { boardPreviews }),
+    })
+
+    const post = this.groupLog.append(groupId, {
+      kind: 'post',
+      at: Date.now(),
+      author: 'user',
+      text,
+      mentions: [chatId],
+      mentionNames: [targetPeer.name],
+    }) as GroupUserPost
+
+    const startedAt = Date.now()
+    this.activeRoomPostSeqByChat.set(chatId, post.seq)
+    this.turnActivitiesByChat.delete(chatId)
+    const wake = this.send(chatId, text, options.signal, {
+      groupId,
+      ...(deltaResource === undefined ? {} : { contextResources: [deltaResource] }),
+    })
+      .then(result => {
+        const activities = this.takeTurnActivities(chatId)
+        this.activeRoomPostSeqByChat.delete(chatId)
+        if (this.registry.getGroup(groupId) === undefined) return
+        const turnEntries = this.turnLog.read(chatId)
+        const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
+        const turnSeq = lastTurn?.seq ?? 0
+        const now = Date.now()
+        this.appendGroupReplySafe(groupId, {
+          kind: 'reply',
+          at: now,
+          inReplyToSeq: post.seq,
+          chatId,
+          ...(entry.botId === undefined ? {} : { botId: entry.botId }),
+          authorName: targetPeer.name,
+          cwd: entry.cwd,
+          turnSeq,
+          output: result.output,
+          stopReason: result.stopReason,
+          durationMs: Math.max(0, now - startedAt),
+          ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
+          ...(activities.length > 0 ? { activities } : {}),
+        })
+      })
+      .catch(() => {
+        const activities = this.takeTurnActivities(chatId)
+        this.activeRoomPostSeqByChat.delete(chatId)
+        if (this.registry.getGroup(groupId) === undefined) return
+        const turnEntries = this.turnLog.read(chatId)
+        const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
+        const turnSeq = lastTurn?.seq ?? 0
+        const now = Date.now()
+        this.appendGroupReplySafe(groupId, {
+          kind: 'reply',
+          at: now,
+          inReplyToSeq: post.seq,
+          chatId,
+          ...(entry.botId === undefined ? {} : { botId: entry.botId }),
+          authorName: targetPeer.name,
+          cwd: entry.cwd,
+          turnSeq,
+          output: '',
+          stopReason: 'error',
+          durationMs: Math.max(0, now - startedAt),
+          error: 'turn-failed',
+          ...(activities.length > 0 ? { activities } : {}),
+        })
+      })
+
+    return { post, wake }
   }
 
   /**

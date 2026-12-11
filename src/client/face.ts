@@ -123,6 +123,7 @@ export interface PanelGroupUserPost {
   readonly mentions: readonly string[]
   readonly mentionNames?: readonly string[]
   readonly routedToHost?: true
+  readonly routedToLastReplier?: true
   readonly steered?: true
 }
 
