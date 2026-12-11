@@ -250,14 +250,30 @@ const commands = {
     if (conclusion !== 'success') {
       const log0 = await jobLog(run, 'publish')
       if (/TLOG_CREATE_ENTRY_ERROR|transparency log/.test(log0) && !process.env.RELEASE_NO_RERUN) {
-        say('  npm publish hit a transparency-log 409 — rerunning the failed job once (same tag, same shasum)')
+        say('  npm publish hit a transparency-log error — rerunning the failed job once (same tag, same shasum)')
         const rerun = await github(`/actions/runs/${run}/rerun-failed-jobs`, { method: 'POST' })
         if (!rerun.ok && rerun.status !== 201) fail(`rerun-failed-jobs → HTTP ${rerun.status}`)
         await waitFor('release rerun', async () => {
           const row = await githubJson(`/actions/runs/${run}`)
           return row.status === 'completed' && row.run_attempt >= 2 ? row.conclusion : undefined
         }, { minutes: 15 })
-        return npm(version)
+        // 2026-12-11: the rerun itself failed with TLOG (500). The transparency log is npm infrastructure;
+        // the package and tag are fine. Rerunning the SAME job again is the documented recovery, so loop
+        // with a bounded count instead of recursing once (and `npm is not defined` here was a plain bug).
+        for (let attempt = 3; attempt <= Number(process.env.RELEASE_RERUN_MAX ?? 4); attempt += 1) {
+          const last = await githubJson(`/actions/runs/${run}`)
+          if (last.conclusion === 'success') break
+          const logN = await jobLog(run, 'publish')
+          if (!/TLOG_CREATE_ENTRY_ERROR|transparency log/.test(logN)) break
+          say(`  transparency log still failing (attempt ${attempt - 1}) — rerunning once more`)
+          const again = await github(`/actions/runs/${run}/rerun-failed-jobs`, { method: 'POST' })
+          if (!again.ok && again.status !== 201) fail(`rerun-failed-jobs → HTTP ${again.status}`)
+          await waitFor('release rerun', async () => {
+            const row = await githubJson(`/actions/runs/${run}`)
+            return row.status === 'completed' && row.run_attempt >= attempt ? row.conclusion : undefined
+          }, { minutes: 15 })
+        }
+        return this.npm(version)
       }
     }
     const log = await jobLog(run, 'publish')
