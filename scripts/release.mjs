@@ -25,6 +25,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { homedir, loadavg, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const REGISTRY = 'https://registry.npmjs.org'
 const INDEX = 'https://tureen.github.io/dsh-acp-resume/index.json'
@@ -146,6 +147,18 @@ const commands = {
     const deps = Object.keys(pkg().dependencies ?? {})
     if (deps.length !== 5 && process.env.RELEASE_ALLOW_DEP_CHANGE !== '1') fail(`production dependencies went from 5 to ${deps.length}; set RELEASE_ALLOW_DEP_CHANGE=1 only if that is intended`)
     say(`  production dependencies: ${deps.join(', ')}`)
+    // 1.9.3: every package the bundle still `require`s must exist in the user's DSH install, host half and browser half.
+    // Runs only where the desktop app is present (the release machine); elsewhere it would be a false red.
+    const desktopDsh = '/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh'
+    const desktopElectron = '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness'
+    if (process.env.DSH_INSTALL_DIR && process.env.DSH_NODE_EXECUTABLE && existsSync('lib')) {
+      execFileSync(process.execPath, [fileURLToPath(new URL('./check-platform-deps.mjs', import.meta.url))], { stdio: 'inherit' })
+    } else if (existsSync(desktopDsh) && existsSync(desktopElectron) && existsSync('lib')) {
+      execFileSync(process.execPath, [fileURLToPath(new URL('./check-platform-deps.mjs', import.meta.url))], {
+        stdio: 'inherit',
+        env: { ...process.env, DSH_INSTALL_DIR: desktopDsh, DSH_NODE_EXECUTABLE: desktopElectron },
+      })
+    } else say('  platform deps check skipped (no desktop DSH / no lib/ here; CI covers bundle only)')
     for (const file of ['cordis.patch.yml', '.github/workflows/release.yml']) {
       if (!existsSync(new URL(`../${file}`, import.meta.url))) fail(`missing ${file}`)
     }
