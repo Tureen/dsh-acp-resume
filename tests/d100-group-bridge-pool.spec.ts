@@ -338,21 +338,16 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
     await Promise.all(releasedPost.wakes)
     expect(pool.turnEntries(chatHost.chatId).filter(e => e.kind === 'turn')).toHaveLength(1)
 
-    // Case ②: Main Bot busy in-flight -> throws busy (NEVER queues, NEVER steers)!
+    // Case ② (1.9.3): Main Bot busy in-flight -> implicit post steers the active turn (same as `@` steer, NEVER throws busy)!
     writeFileSync(holdFile, 'hold')
     const runningWake = pool.postToGroupRoom(group.id, 'Long task')
     await waitUntil(() => pool.chatInfo(chatHost.chatId)?.inFlight !== undefined)
-    const postsBeforeBusy = pool.readGroupPosts(group.id).length
-    try {
-      pool.postToGroupRoom(group.id, 'Unmentioned while busy')
-      expect.unreachable('must reject when host is busy')
-    } catch (e) {
-      expect(e).toBeInstanceOf(GroupHostUnavailableError)
-      expect((e as GroupHostUnavailableError).reason).toBe('busy')
-    }
-    expect(pool.readGroupPosts(group.id)).toHaveLength(postsBeforeBusy)
+    const implicitSteer = pool.postToGroupRoom(group.id, 'Unmentioned while busy')
+    expect(implicitSteer.steeredChatIds).toEqual([chatHost.chatId])
+    expect(implicitSteer.wokenChatIds).toEqual([])
+    expect(implicitSteer.post.steered).toBe(true)
     unlinkSync(holdFile)
-    await Promise.all(runningWake.wakes)
+    await Promise.all([...runningWake.wakes, ...implicitSteer.wakes])
 
     // Case ④: Main Bot removed from group (hostChatId dangling, chat still in registry) -> throws removed!
     pool.removeGroupMember(group.id, chatHost.chatId)

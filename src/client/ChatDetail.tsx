@@ -1222,6 +1222,7 @@ export function ChatDetailBody({
     tailSignal: `${historyItems.length}:${lastSeq}:${workspaces.length}:${liveTick}`,
     itemCount: historyItems.length,
     freezeTail: expandedProcessSeq !== undefined,
+    virtualized: true,
   })
 
   type ChatFlowEntry =
@@ -1235,11 +1236,8 @@ export function ChatDetailBody({
   }, [historyItems, workspaces])
 
   const scrollChatToBottom = useCallback(() => {
-    if (chatFlowItems.length > 0) {
-      chatVirtualizerRef.current?.scrollToIndex(chatFlowItems.length - 1, { align: 'end' })
-    }
     chatScroll.scrollToBottom()
-  }, [chatFlowItems.length, chatScroll])
+  }, [chatScroll])
 
   // Open newly observed running turns (after initial loading fetch or when a new turn begins).
   useLayoutEffect(() => {
@@ -1538,6 +1536,7 @@ export function ChatDetailBody({
                 overscan={5}
                 paddingEnd={48}
                 followBottom={chatScroll.followingTail && expandedProcessSeq === undefined}
+                jumpNonce={chatScroll.jumpNonce}
                 resetKey={chatId}
                 tailSignal={`${chatFlowItems.length}:${lastSeq}:${liveTick}`}
                 virtualizerRef={chatVirtualizerRef}

@@ -2120,6 +2120,8 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 - 隔离的真实 DSH web(rc.5 安装包里的 `dsh --profile web`,临时 `DSH_HOME`,插件包取自桌面 profile 副本，换成本分支构建，关掉后端探测):启动正常;宽栏「新会话」右侧出现「ACP」,窄条在「新会话」图标下;点按钮工作台打开，原面板条目同时高亮;快捷键速查里出现「打开或关闭 ACP 工作台」(网页版显示暂无快捷键);临时绑成 ⌥⇧⌘A 后连按两次，依次切到工作台、切回会话页。截图在 `/tmp/acp-ext-design/d97/`(`d97-wide.png`、`d97-rail.png`)。没有动用户的桌面 profile,桌面版按键未实测。
 - 全量回归一次 55 个文件 1149 例全绿。
 
+**修订（2026-12-11，1.9.3）**：用户实测指出在 DSH 左上「新会话」按钮旁插入「Bot 群组」按钮属于过度干预宿主主导航（多个插件如此叠加会挤占「新会话」行），且左侧边栏 `sidebar.panellist` 已有独立「Bot 群组」入口。因此彻底移除 `AcpWorkbenchEntry.tsx` 中的 `sidebar.session.action` HOC 按钮与对应样式注入；保留与左栏入口配套的 **⌘⌥A / Ctrl+Alt+A 切换快捷键**（仍等 `uiWorkspace` 后注册并吞错告警）。`tests/d97-acp-entry.spec.tsx` 调整为 7 例并显式断言 `sidebar.session.action` 零注册、快捷键仍正常注册。
+
 ## D99 伴随直聊按需读取主会话上下文（只读 MCP 工具 + 回环桥接，2026-12-10，1.8.4，修订 D85 / D89）
 
 **背景与形态定案**：
@@ -2258,3 +2260,19 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 - **「彻底清除」连带清理房间变更提示**：`purgeGroupTask` 之后重写 `groups/<id>.jsonl`，把引用该事项的活动 `summary` 换成 `T-N（已清除）` 并标 `redacted: true`；仍在进行的轮次里攒着的活动同步替换。Bot 回复正文里引用的原文不改写。
 
 后果：保持 D6/D11/D44/D96 全部红线；`src/run.ts` 零改动；与并行 1.9.2-A 分支零文件冲突（`GroupRoomView.tsx` 仅改外层容器）。
+
+## D101-G 工作台只读文件预览范围放宽至家目录 + 显式敏感路径拒绝（2026-12-11，1.9.3 修订）
+
+**起因**：1.9.2 初版为防范 Bot 不可信输出将 `workbench-file-reader.ts` 严格限制在会话 `workspaceCwd` 之内，导致用户点击 Bot 回复中相邻仓库（如 `~/Developer/.../README.public.md`）的文件链接时被误拒，且把「文件不存在 / 超出范围 / 非文本」混成同一句模糊报错。
+
+**决策**：
+1. **读取范围放宽至用户家目录**（`os.homedir()`，`realpathSync` 后强校验 `startsWith(realHome + sep)`）：允许用户点击预览家目录下相邻仓库/文档，家目录外（`/etc/passwd`、`/Applications`、`/tmp` 等系统路径与符号链接逃逸）仍严格拒绝（`outside-home`）。
+2. **显式敏感子路径黑名单**（家目录内同样拒绝，返回 `sensitive`；含符号链接目标检测）：`.ssh`、`.gnupg`、`.aws`、`.kube`、`.config/gcloud`、`.docker/config.json`、`.netrc`、`.npmrc`、`.env*` 以及文件名含 `credentials` / `secret` / `token` / `id_rsa`（不区分大小写）。
+3. **相对路径兜底与四分拆报错**：相对路径先按会话 `cwd` 解析，找不到时回落至所属 Bot 的 `defaultCwd`；`workbenchReadFile` 抛出结构化 `RemoteError('acp-resume/file-preview-error', ..., { reason, path })`，预览弹窗精确展示四类独立提示（`not-found` / `outside-home` / `sensitive` / `not-text`）。
+
+## D103-B Bot 级模型/强度、MCP 工具名后端适配与长期记忆规则、隐式插话与阅读空间（2026-12-11，1.9.3）
+
+1. **Bot 级 `model` / `effort` 三级优先级（D6 加法）**：`BotProfile` 新增可选 `model?: string` / `effort?: string`（旧注册表逐字节兼容）；优先级固定为「后端生效默认（`backendDefaults` → 静态） → Bot 级覆盖 → 会话级覆盖（`reconnectOverrides`）」，新建会话、多组 `addGroupBot`、重连与活会话下轮同步均遵守，且切模型后若无会话级强度覆盖自动重补有效强度；新增只读 `workbenchBackendOptions` RPC 供建/改 Bot 弹窗展示活连接/缓存目录或「后端默认 + 自定义输入」兜底。
+2. **后端感知 Group MCP 工具名 + 长期记忆 3 条专规 + 静默 `unknown tool` / 懒加载 UI**：`buildGroupTrustedSummary` 与 `formatGroupToolDescription` 按后端命令自动生成调用真名（真机实测 `kiro-cli` 与 `agy` 均走 `mcp_dsh_group_context_<name>`，自定义标准 ACP 后端走裸名）并在每个工具 `description` 末尾附 `Invocation name`；为 `write_own_memory` 独立增设 3 条长期记忆规则（只记跨任务复用的偏好/踩坑/结论，不写仓库路径清单与某组细节，严禁碰用户区），压缩同步进工具描述；`TurnBlocks` 对良性 `unknown tool` 及 Kiro v3.9+ 懒加载 `has not been loaded yet` 重试渲染静默灰行（去红「失败」标），真实工具失败保持红色。
+3. **隐式路由在途插话与用户帖统一标签**：`postToGroupRoom` 解除隐式路由的 `busy` 拦截，目标在途时走与 `@` 相同的 steer / `steer-unsupported` 路径，`ReplyPicker` 在目标运行时显示「插话：`<名>`」；用户气泡统一纯正文（取消气泡内蓝色 `@` 胶囊），收件人/插话/备忘/时间统一为气泡外右下标签行。
+4. **真实规模右栏总览 + 左列静默闲置点 + DSH 对齐阅读空间**：右栏工作事项卡改为 ≤4 行总览（去文字状态胶囊改用状态点、标题 2 行 clamp、摘要 1 行 clamp、元信息单行 `主认领人 +1`、点击/菜单原位展开有界详情），黑板 3 行预览剥离首行冗余裸 `## 结论` 标题；左列组/Bot 行仅在运行/报错/告警态画点，消除数十个闲置空心圆噪音；`VirtualizedFlowList` 预留约 50% 视口高的动态尾部阅读空间，新回复落于视口上 1/3 处、流式增长处于 ≤78% 阅读区内保持视口静止，超出后再温和跟随。

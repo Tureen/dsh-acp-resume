@@ -86,6 +86,7 @@ import {
 import { formatHybridTime } from './panel-time.ts'
 import { shortenDisplayPath } from './path-display.ts'
 import type {
+  BackendSelectableOptions,
   BackendStatusSourceFace,
   BackendStatusView,
   ChatSettingsActions,
@@ -149,8 +150,9 @@ export interface MainMonitorWorkbenchActions {
   readonly purge: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
   readonly settings: ChatSettingsActions
   /** D100 Bot & Group actions (optional for backward compatibility with D96-only fixtures). */
-  readonly createBot?: (input: { readonly name: string; readonly purpose?: string; readonly backend?: string; readonly defaultCwd?: string; readonly startChat?: boolean }) => Promise<{ readonly bot: PanelBotProfile; readonly chat?: StartChatResult }>
-  readonly updateBot?: (botId: string, patch: { readonly name?: string; readonly purpose?: string; readonly backend?: string | null; readonly defaultCwd?: string | null; readonly memory?: string }) => Promise<PanelBotProfile>
+  readonly createBot?: (input: { readonly name: string; readonly purpose?: string; readonly backend?: string; readonly model?: string; readonly effort?: string; readonly defaultCwd?: string; readonly startChat?: boolean }) => Promise<{ readonly bot: PanelBotProfile; readonly chat?: StartChatResult }>
+  readonly updateBot?: (botId: string, patch: { readonly name?: string; readonly purpose?: string; readonly backend?: string | null; readonly model?: string | null; readonly effort?: string | null; readonly defaultCwd?: string | null; readonly memory?: string }) => Promise<PanelBotProfile>
+  readonly readBackendOptions?: (backend?: string) => Promise<BackendSelectableOptions>
   readonly readBotMemory?: (botId: string) => Promise<string>
   readonly appendBotMemory?: (botId: string, note: string, meta?: PanelMemoryExcerptMeta) => Promise<{ readonly content: string; readonly truncated: boolean; readonly droppedExcerpts?: number }>
   readonly startBotChat?: (botId: string, options?: { readonly cwd?: string }) => Promise<StartChatResult>
@@ -899,10 +901,22 @@ interface ResolvedTreeMember {
   readonly displayName: string
   readonly cwd: string
   readonly purpose: string
+  readonly model?: string
+  readonly effort?: string
   readonly isHost: boolean
   readonly dotState: ReturnType<typeof chatDotState>
   readonly running: boolean
   readonly hasError: boolean
+}
+
+/**
+ * Unified left-rail status silence (1.9.3): only render a colored status dot when a
+ * group or Bot needs active attention (`ongoing`, `error`, `warning`). Quiet `idle` /
+ * `done` / `released` rows stay dot-free so 10 groups × 10 Bots never turn into a
+ * wall of hollow circles, while running or errored items pop immediately.
+ */
+function isAttentionRailDot(state: ReturnType<typeof chatDotState>): boolean {
+  return state === 'ongoing' || state === 'error' || state === 'warning'
 }
 
 const GroupMemberRow = memo(function GroupMemberRow({
@@ -919,6 +933,8 @@ const GroupMemberRow = memo(function GroupMemberRow({
   readonly t: PanelTranslate
 }): ReactNode {
   const handleClick = useCallback(() => { onSelect(groupId, member) }, [groupId, member, onSelect])
+  const hasModelOrEffort = (member.model !== undefined && member.model !== '') || (member.effort !== undefined && member.effort !== '')
+  const modelEffortTitle = [member.model, member.effort].filter((v): v is string => v !== undefined && v !== '').join(' · ') // lint-allow: plain-text-dot (native HTML title tooltip)
   return (
     <li key={member.chatId}>
       <button
@@ -928,18 +944,48 @@ const GroupMemberRow = memo(function GroupMemberRow({
         data-bot-row={member.botId}
         data-running={member.running ? '' : undefined}
         aria-current={selected ? 'true' : undefined}
-        style={{ ...styles.groupMemberBtn, ...(selected ? styles.rowSelected : {}) }}
+        style={{
+          ...styles.groupMemberBtn,
+          ...(hasModelOrEffort ? { flexDirection: 'column', alignItems: 'stretch', gap: 2 } : {}),
+          ...(selected ? styles.rowSelected : {}),
+        }}
         onClick={handleClick}
       >
-        <ChatStateDot state={member.dotState} still />
-        <span style={styles.groupMemberName} title={member.displayName} data-group-member-name="">
-          {member.displayName}
-        </span>
-        {member.isHost ? <Tag tone="info">{t('workbenchGroupHostBadge')}</Tag> : null}
-        {!member.isHost && member.cwd !== '' ? (
-          <span style={styles.groupMemberCwd} title={member.cwd} data-group-member-cwd="">
-            {cwdName(member.cwd)}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, width: '100%' }}>
+          {isAttentionRailDot(member.dotState) ? <ChatStateDot state={member.dotState} still /> : null}
+          <span style={styles.groupMemberName} title={member.displayName} data-group-member-name="">
+            {member.displayName}
           </span>
+          {member.isHost ? <Tag tone="info">{t('workbenchGroupHostBadge')}</Tag> : null}
+          {!member.isHost && member.cwd !== '' ? (
+            <span style={styles.groupMemberCwd} title={member.cwd} data-group-member-cwd="">
+              {cwdName(member.cwd)}
+            </span>
+          ) : null}
+        </div>
+        {hasModelOrEffort ? (
+          <div
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              ...(isAttentionRailDot(member.dotState) ? { paddingLeft: 14 } : {}),
+              fontSize: FONT_SIZE_MICRO,
+              color: 'var(--dsw-alias-label-tertiary)',
+              minWidth: 0,
+              overflow: 'hidden',
+            }}
+            title={modelEffortTitle}
+            data-bot-rail-model-effort=""
+          >
+            {member.model ? (
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
+                {member.model}
+              </span>
+            ) : null}
+            {member.model && member.effort ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
+            {member.effort ? <span style={{ flex: 'none', whiteSpace: 'nowrap' }}>{member.effort}</span> : null}
+          </div>
         ) : null}
       </button>
     </li>
@@ -1006,7 +1052,7 @@ const GroupTreeRow = memo(function GroupTreeRow({
           onClick={handleSelect}
           onKeyDown={handleKeyDown}
         >
-          <ChatStateDot state={dotState} still />
+          {isAttentionRailDot(dotState) ? <ChatStateDot state={dotState} still /> : null}
           <span style={styles.rowName} title={group.name} data-group-row-name="">{group.name}</span>
           <span style={styles.groupCounts} data-group-row-counts="">
             <span>{t('workbenchMemberCount', { count: totalMemberCount })}</span>
@@ -1219,11 +1265,40 @@ function BotDetailSubbar({
   const currentGroup = currentChat.groupId !== undefined
     ? groups.find(g => g.id === currentChat.groupId)
     : undefined
+  const displayModel = currentChat.currentModel ?? bot.model
+  const displayEffort = currentChat.currentEffort ?? bot.effort
+  const hasModelOrEffort = (displayModel !== undefined && displayModel !== '') || (displayEffort !== undefined && displayEffort !== '')
 
-  if (botChats.length <= 1 && (currentGroup === undefined || hideGroupButton)) return null
+  if (!hasModelOrEffort && botChats.length <= 1 && (currentGroup === undefined || hideGroupButton)) return null
 
   return (
     <div style={styles.botSubbar} data-bot-header-bar={bot.id}>
+      {hasModelOrEffort ? (
+        <span
+          style={{
+            ...SECONDARY_ROW_TEXT_STYLE,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            color: 'var(--dsw-alias-label-tertiary)',
+            minWidth: 0,
+            overflow: 'hidden',
+          }}
+          title={t('workbenchBotModelEffortHover')}
+          data-bot-detail-model-effort=""
+        >
+          {displayModel ? (
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
+              {displayModel}
+            </span>
+          ) : null}
+          {displayModel && displayEffort ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
+          {displayEffort ? <span style={{ flex: 'none', whiteSpace: 'nowrap' }}>{displayEffort}</span> : null}
+        </span>
+      ) : null}
+      {hasModelOrEffort && (botChats.length > 1 || (currentGroup !== undefined && !hideGroupButton)) ? (
+        <MetaDot style={META_DOT_COMPACT_STYLE} />
+      ) : null}
       {botChats.length > 1 ? (
         <Menu
           open={historyOpen}
@@ -1692,12 +1767,16 @@ function MainMonitorView({
         if (running) gRunning += 1
         else if (hasError) gError += 1
         if (chat.active) gActive += 1
+        const memberModel = chat.currentModel ?? bot?.model
+        const memberEffort = chat.currentEffort ?? bot?.effort
         allMembers.push({
           chatId: chat.chatId,
           ...(chat.botId === undefined ? {} : { botId: chat.botId }),
           displayName: m.displayName ?? bot?.name ?? monitorChatName(chat),
           cwd: chat.cwd,
           purpose: bot?.purpose ?? '',
+          ...(memberModel === undefined ? {} : { model: memberModel }),
+          ...(memberEffort === undefined ? {} : { effort: memberEffort }),
           isHost: group.hostChatId === chat.chatId,
           dotState: chatDotState(chat),
           running,
@@ -1857,6 +1936,9 @@ function MainMonitorView({
     const primary = botChats[0]
     const dotState = primary === undefined ? 'idle' : chatDotState(primary)
     const cwd = primary?.cwd ?? bot.defaultCwd
+    const botModel = primary?.currentModel ?? bot.model
+    const botEffort = primary?.currentEffort ?? bot.effort
+    const hasBotModelOrEffort = (botModel !== undefined && botModel !== '') || (botEffort !== undefined && botEffort !== '')
     const secondaryText = bot.purpose.trim() !== ''
       ? bot.purpose.trim()
       : cwd !== undefined
@@ -1874,12 +1956,20 @@ function MainMonitorView({
           }}
         >
           <div style={styles.rowTop}>
-            <ChatStateDot state={dotState} still />
+            {isAttentionRailDot(dotState) ? <ChatStateDot state={dotState} still /> : null}
             <span style={styles.rowName} title={bot.name} data-bot-row-name="">{bot.name}</span>
           </div>
-          <div style={styles.rowMeta}>
-            <span style={styles.rowMetaText} title={secondaryText}>{secondaryText}</span>
-          </div>
+          {hasBotModelOrEffort ? (
+            <div style={styles.rowMeta} data-bot-rail-model-effort="">
+              {botModel ? <span style={styles.rowMetaText} title={botModel}>{botModel}</span> : null}
+              {botModel && botEffort ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
+              {botEffort ? <span style={{ flex: 'none', whiteSpace: 'nowrap' }}>{botEffort}</span> : null}
+            </div>
+          ) : (
+            <div style={styles.rowMeta}>
+              <span style={styles.rowMetaText} title={secondaryText}>{secondaryText}</span>
+            </div>
+          )}
         </button>
       </li>
     )
@@ -1993,7 +2083,7 @@ function MainMonitorView({
     }
   }, [t, workbench])
 
-  const handleCreateBot = useCallback(async (input: { readonly name: string; readonly purpose: string; readonly backend?: string; readonly defaultCwd?: string }) => {
+  const handleCreateBot = useCallback(async (input: { readonly name: string; readonly purpose: string; readonly backend?: string; readonly model?: string; readonly effort?: string; readonly defaultCwd?: string }) => {
     if (workbench?.createBot === undefined) return
     const targetGroup = createBotModal.forGroup
     const created = await workbench.createBot({ ...input, startChat: true })
@@ -2625,6 +2715,7 @@ function MainMonitorView({
             initialName={createBotModal.initialName}
             initialCwd={createBotModal.initialCwd ?? createBotModal.forGroup?.defaultCwd}
             backendStatus={backendStatus}
+            readBackendOptions={workbench.readBackendOptions}
             pickDirectory={pickDirectory}
             onCreate={handleCreateBot}
             onClose={() => { setCreateBotModal({ open: false }); restoreFocusTrigger() }}
@@ -2647,6 +2738,7 @@ function MainMonitorView({
               open={settingsBot !== undefined}
               bot={settingsBot}
               backendStatus={backendStatus}
+              readBackendOptions={workbench.readBackendOptions}
               readMemory={workbench.readBotMemory}
               onSave={async (botId, patch) => {
                 await workbench.updateBot!(botId, patch)

@@ -380,6 +380,28 @@ const previewStyles = {
   },
 } satisfies Record<string, CSSProperties>
 
+type FilePreviewErrorReason = 'not-found' | 'outside-home' | 'sensitive' | 'not-text' | 'generic'
+
+function parseFilePreviewError(error: unknown, fallbackPath: string): { readonly reason: FilePreviewErrorReason; readonly path: string } {
+  if (typeof error === 'object' && error !== null) {
+    const details = Reflect.get(error, 'details')
+    if (typeof details === 'object' && details !== null) {
+      const r = Reflect.get(details, 'reason')
+      const p = Reflect.get(details, 'path')
+      const resolvedPath = typeof p === 'string' && p.trim() !== '' ? p : fallbackPath
+      if (r === 'not-found' || r === 'outside-home' || r === 'sensitive' || r === 'not-text') {
+        return { reason: r, path: resolvedPath }
+      }
+    }
+    const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase()
+    if (msg.includes('outside user home') || msg.includes('outside home')) return { reason: 'outside-home', path: fallbackPath }
+    if (msg.includes('sensitive') || msg.includes('not readable for preview')) return { reason: 'sensitive', path: fallbackPath }
+    if (msg.includes('not found') || msg.includes('enoent')) return { reason: 'not-found', path: fallbackPath }
+    if (msg.includes('binary') || msg.includes('not a regular file')) return { reason: 'not-text', path: fallbackPath }
+  }
+  return { reason: 'generic', path: fallbackPath }
+}
+
 /** Read-only inline file preview Modal for workbench links (D101-G). */
 export function WorkbenchFilePreviewModal({
   request,
@@ -398,7 +420,7 @@ export function WorkbenchFilePreviewModal({
     | { readonly status: 'idle' }
     | { readonly status: 'loading' }
     | { readonly status: 'ready'; readonly file: WorkbenchReadFileResult }
-    | { readonly status: 'error' }
+    | { readonly status: 'error'; readonly reason: FilePreviewErrorReason; readonly path: string }
   >({ status: 'idle' })
 
   const copyPath = useClipboardCopy(request?.path ?? '')
@@ -413,7 +435,11 @@ export function WorkbenchFilePreviewModal({
     setState({ status: 'loading' })
     readFile(request.chatId, request.path).then(
       file => { if (alive) setState({ status: 'ready', file }) },
-      () => { if (alive) setState({ status: 'error' }) },
+      (err: unknown) => {
+        if (!alive) return
+        const parsed = parseFilePreviewError(err, request.path)
+        setState({ status: 'error', reason: parsed.reason, path: parsed.path })
+      },
     )
     return () => { alive = false }
   }, [readFile, request])
@@ -422,6 +448,17 @@ export function WorkbenchFilePreviewModal({
   const fileName = useMemo(() => filePath.split(/[/\\]/).pop() || t('linkPreviewTitle'), [filePath, t])
   const isMarkdown = /\.(md|mdx|markdown)$/i.test(filePath)
   const lang = useMemo(() => languageForPath(filePath), [filePath])
+  const errorText = state.status !== 'error'
+    ? undefined
+    : state.reason === 'not-found'
+      ? t('linkPreviewErrorNotFound', { path: state.path })
+      : state.reason === 'outside-home'
+        ? t('linkPreviewErrorOutsideHome')
+        : state.reason === 'sensitive'
+          ? t('linkPreviewErrorSensitive')
+          : state.reason === 'not-text'
+            ? t('linkPreviewErrorNotText')
+            : t('linkPreviewError')
 
   return (
     <Modal
@@ -453,7 +490,7 @@ export function WorkbenchFilePreviewModal({
         {state.status === 'loading' ? (
           <p style={previewStyles.statusText}>{t('linkPreviewLoading')}</p>
         ) : state.status === 'error' ? (
-          <p role="alert" style={previewStyles.errorText}>{t('linkPreviewError')}</p>
+          <p role="alert" style={previewStyles.errorText} data-file-preview-error={state.reason}>{errorText}</p>
         ) : state.status === 'ready' ? (
           <>
             {state.file.truncated ? <p style={previewStyles.truncNotice}>{t('linkPreviewTruncated')}</p> : null}

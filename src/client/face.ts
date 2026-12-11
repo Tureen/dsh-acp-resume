@@ -13,6 +13,8 @@ import type { FailureKind } from '../failure-class.ts'
 import type { LatestTurnSummary } from '../team-view.ts'
 import type { LoggedBlock } from '../turn-log.ts'
 import type { BlocksOmitted, TurnPlan, TurnUsage } from '../turn-events.ts'
+import type { BackendSelectableOptions } from '../chat-options.ts'
+export type { BackendSelectableOptions }
 
 /**
  * One chat as `acpResume/list` returns it. Mirrors the host `PooledChatInfo`
@@ -74,12 +76,14 @@ export interface PanelChat {
   readonly groupContextUnavailable?: true
 }
 
-/** Persistent workbench Bot profile (D100; structural twin of `BotProfile`). */
+/** Persistent workbench Bot profile (D100 / 1.9.3; structural twin of `BotProfile`). */
 export interface PanelBotProfile {
   readonly id: string
   readonly name: string
   readonly purpose: string
   readonly backend?: string
+  readonly model?: string
+  readonly effort?: string
   readonly defaultCwd?: string
   readonly createdAt: number
   readonly updatedAt: number

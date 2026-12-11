@@ -27,6 +27,7 @@ export {
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
 import { MainContextArgError, truncateUtf8Safe } from './main-context-reader.js'
 import type { GroupTaskDeltaSlice, GroupTaskPulse } from './group-tasks.js'
+import { commandKind } from './settings-rules.js'
 
 /** Maximum UTF-8 byte size for a Bot's `MEMORY.md` (D100 MVP-1: 8 KiB). */
 export const BOT_MEMORY_MAX_BYTES = 8 * 1024
@@ -109,12 +110,16 @@ export interface BotMemoryExcerptMeta {
   readonly at?: number
 }
 
-/** Persistent Bot identity stored in `registry.json` (`bots` optional section, D6/D100). */
+/** Persistent Bot identity stored in `registry.json` (`bots` optional section, D6/D100/1.9.3). */
 export interface BotProfile {
   readonly id: string
   readonly name: string
   readonly purpose: string
   readonly backend?: string
+  /** Optional Bot-level model override (`backend default -> bot -> session`, 1.9.3). */
+  readonly model?: string
+  /** Optional Bot-level reasoning/thinking effort override (`backend default -> bot -> session`, 1.9.3). */
+  readonly effort?: string
   readonly defaultCwd?: string
   readonly createdAt: number
   readonly updatedAt: number
@@ -547,32 +552,78 @@ export function buildBotContextResources(options: {
   return blocks
 }
 
-/**
- * Host-authored board writing rules (8 rules from D101-C) + concise distillation guidance injected into
- * `buildGroupTrustedSummary` (`initialize.instructions` / `list_group_peers.description`).
- * Contains ZERO untrusted board or task text.
- */
-export const GROUP_TRUSTED_BOARD_RULES: readonly string[] = [
-  'Group Shared Domain (Shared Work Items + Per-Bot Boards):',
-  '- Distillation guidance: (1) After completing substantive work that peers can reuse, write conclusions to your own board (`write_own_board`) following the rules below; (2) When collaborative work or handoffs arise, create/update shared work items (`create_task` / `update_task` / `delete_task`); (3) Before handing off a task or marking it `blocked`, update your board\'s `进行中` section first. Writing tasks, boards, or memory NEVER wakes other bots.',
-  '- Board writing rules (your board is for teammates taking over — conclusions only, never logs):',
-  '  1. Conclusions only, no process logs (write "Root cause is Y, fix Z", never "first I read A then grepped B").',
-  '  2. One actionable item per bullet (paths, commands, decisions, pitfalls — self-check: can a peer continue without asking you?).',
-  '  3. Overwrite, never append: `write_own_board` replaces your whole board — revise or drop stale items each time.',
-  '  4. Fixed sections by purpose: `## 结论` (reusable facts/decisions), `## 进行中` (open/in-progress), `## 坑` (pitfalls). Omit empty sections.',
-  '  5. Keep your board concise: condense or remove stale items instead of bloating.',
-  '  6. Do not write every turn: only update your board when you produced new reusable conclusions.',
-  '  7. Task `outcome` (required for `done`) follows the same rule: state the conclusion and deliverable location, not steps.',
-  '  8. Handoff first: when a task becomes `blocked` or reassigned, update your board\'s `进行中` section with current state + next step.',
-  '  9. Do NOT copy group collaboration rules, MCP tool mechanics, or tool quotas/limits into your board — those are provided by the system, not your conclusions.',
-  '  10. Group room conclusion first: write your FIRST paragraph as a concise 1-2 sentence conclusion for the group room, followed by a blank line and then detailed analysis, evidence, or file links.',
-]
+/** MCP server name exposed to ACP group members (`mcp_<server>_<tool>` on kiro-cli, bare on agy). */
+export const GROUP_MCP_SERVER_NAME = 'dsh_group_context'
 
 /**
- * Build the concise, trusted group membership summary injected at the protocol layer (D100 A4 / D101-C):
+ * Tool naming convention expected by the receiving ACP client (1.9.3):
+ * - `'kiro'`: clients that prefix MCP tool calls with `mcp_<server>_` (verified live on both `kiro-cli` and `agy`).
+ * - `'bare'`: custom/standard clients that invoke the registered MCP tool name directly.
+ */
+export type GroupMcpToolNaming = 'kiro' | 'bare'
+
+/** Resolve the exact invocation name a Bot should pass for a group MCP tool on its backend. */
+export function resolveGroupToolName(bareName: string, naming: GroupMcpToolNaming = 'bare'): string {
+  return naming === 'kiro' ? `mcp_${GROUP_MCP_SERVER_NAME}_${bareName}` : bareName
+}
+
+/** Determine group MCP tool naming convention from a backend CLI command string. */
+export function groupToolNamingForCommand(command: string | undefined): GroupMcpToolNaming {
+  if (command === undefined) return 'bare'
+  const kind = commandKind(command)
+  return kind === 'kiro-cli' || kind === 'agy' ? 'kiro' : 'bare'
+}
+
+function buildBoardRules(naming: GroupMcpToolNaming): readonly string[] {
+  const writeBoard = resolveGroupToolName('write_own_board', naming)
+  const createTask = resolveGroupToolName('create_task', naming)
+  const updateTask = resolveGroupToolName('update_task', naming)
+  const deleteTask = resolveGroupToolName('delete_task', naming)
+  return [
+    'Group Shared Domain (Shared Work Items + Per-Bot Boards):',
+    `- Distillation guidance: (1) After completing substantive work that peers can reuse, write conclusions to your own board (\`${writeBoard}\`) following the rules below; (2) When collaborative work or handoffs arise, create/update shared work items (\`${createTask}\` / \`${updateTask}\` / \`${deleteTask}\`); (3) Before handing off a task or marking it \`blocked\`, update your board's \`进行中\` section first. Writing tasks, boards, or memory NEVER wakes other bots.`,
+    '- Board writing rules (your board is for teammates taking over in THIS group — conclusions only, never logs):',
+    '  1. Conclusions only, no process logs (write "Root cause is Y, fix Z", never "first I read A then grepped B").',
+    '  2. One actionable item per bullet (paths, commands, decisions, pitfalls — self-check: can a peer continue without asking you?).',
+    `  3. Overwrite, never append: \`${writeBoard}\` replaces your whole board — revise or drop stale items each time.`,
+    '  4. Fixed sections by purpose: `## 结论` (reusable facts/decisions), `## 进行中` (open/in-progress), `## 坑` (pitfalls). Omit empty sections.',
+    '  5. Keep your board concise: condense or remove stale items instead of bloating.',
+    '  6. Do not write every turn: only update your board when you produced new reusable conclusions.',
+    '  7. Task `outcome` (required for `done`) follows the same rule: state the conclusion and deliverable location, not steps.',
+    '  8. Handoff first: when a task becomes `blocked` or reassigned, update your board\'s `进行中` section with current state + next step.',
+    '  9. Do NOT copy group collaboration rules, MCP tool mechanics, or tool quotas/limits into your board — those are provided by the system, not your conclusions.',
+    '  10. Group room conclusion first: write your FIRST paragraph as a concise 1-2 sentence conclusion for the group room, followed by a blank line and then detailed analysis, evidence, or file links.',
+  ]
+}
+
+function buildMemoryRules(naming: GroupMcpToolNaming): readonly string[] {
+  const writeMemory = resolveGroupToolName('write_own_memory', naming)
+  const writeBoard = resolveGroupToolName('write_own_board', naming)
+  return [
+    `Long-Term Memory rules (\`${writeMemory}\` — strictly separate from your group board \`${writeBoard}\`):`,
+    '  1. Long-term takeaways only, NOT lookup inventories: record user preferences, recurring pitfalls, and conclusions reusable across future tasks. Do NOT write repository path lists, file inventories, or one-off task notes into memory (keep those on your group board or workspace).',
+    '  2. Memory follows YOU across all groups and workspaces: everything in `MEMORY.md` is loaded whenever you work in ANY group or directory. Write only durable habits/conclusions tied to your Bot role — NEVER write a specific group name, project-specific detail, or single-group context into memory (put group-specific conclusions on that group\'s board instead).',
+    `  3. The user section is NOT yours: the top section of \`MEMORY.md\` holds user-authored rules that you can never modify; \`${writeMemory}\` only replaces your own section below \`<!-- dsh-bot-self -->\` — do not attempt to edit or duplicate user rules.`,
+  ]
+}
+
+/**
+ * Host-authored board writing rules (D101-C + D103) using bare tool names.
+ * Contains ZERO untrusted board or task text and ZERO concrete quota numbers.
+ */
+export const GROUP_TRUSTED_BOARD_RULES: readonly string[] = buildBoardRules('bare')
+
+/**
+ * Host-authored long-term memory writing rules (1.9.3) using bare tool names.
+ * Clearly separates cross-group `MEMORY.md` from per-group boards.
+ */
+export const GROUP_TRUSTED_MEMORY_RULES: readonly string[] = buildMemoryRules('bare')
+
+/**
+ * Build the concise, trusted group membership summary injected at the protocol layer (D100 A4 / D101-C / 1.9.3):
  * - ACP: MCP `initialize.result.instructions` (kiro-cli) AND `list_group_peers.description` (agy).
  * - Codex: `thread/start.developerInstructions` AND `thread/inject_items(role: developer)`.
- * Contains ONLY host-trusted structural metadata, integer task counts, and writing rules — NEVER untrusted room/board/task content.
+ * Contains ONLY host-trusted structural metadata, integer task counts, and backend-matched writing rules — NEVER untrusted room/board/task content.
  */
 export function buildGroupTrustedSummary(options: {
   readonly groupId: string
@@ -582,7 +633,11 @@ export function buildGroupTrustedSummary(options: {
   readonly peers: readonly GroupPeerSnapshot[]
   readonly hasGroupMcp: boolean
   readonly taskPulse?: GroupTaskPulse
+  /** Backend MCP tool naming (`'kiro'` -> `mcp_dsh_group_context_*`, `'bare'` -> bare name). */
+  readonly toolNaming?: GroupMcpToolNaming
 }): string {
+  const naming: GroupMcpToolNaming = options.toolNaming ?? 'bare'
+  const tn = (name: string): string => `\`${resolveGroupToolName(name, naming)}\``
   const self = options.peers.find(p => p.chatId === options.selfChatId)
   const peerLines = options.peers.map((p) => {
     const tags: string[] = []
@@ -606,8 +661,9 @@ export function buildGroupTrustedSummary(options: {
     'All group members are equal peers. Answer the user directly; never attempt to trigger or message other bots.',
     ...(options.hasGroupMcp
       ? [
-          'Group MCP tools available: read-only context (`list_group_peers`, `read_room_posts`, `read_peer_turns`, `search_group`), shared work items (`list_tasks`, `create_task`, `update_task`, `delete_task`), per-bot boards (`list_boards`, `read_board`, `write_own_board`), and your own section of your cross-group long-term memory (`write_own_memory`; replaces only your section, user-authored notes stay untouched; conclusions only).',
-          ...GROUP_TRUSTED_BOARD_RULES,
+          `Group MCP tools available (use these exact invocation names): read-only context (${tn('list_group_peers')}, ${tn('read_room_posts')}, ${tn('read_peer_turns')}, ${tn('search_group')}), shared work items (${tn('list_tasks')}, ${tn('create_task')}, ${tn('update_task')}, ${tn('delete_task')}), per-bot boards (${tn('list_boards')}, ${tn('read_board')}, ${tn('write_own_board')}), and cross-group long-term memory (${tn('write_own_memory')}).`,
+          ...buildBoardRules(naming),
+          ...buildMemoryRules(naming),
         ]
       : ['Group MCP tools are unavailable on this backend; rely on the structured room & task delta attached to turns.']),
   ]

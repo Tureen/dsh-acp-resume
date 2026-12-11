@@ -24,9 +24,9 @@ import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typer
 import type { BackendStatusService, BackendStatusSnapshot } from './backend-status.js'
 import { AcpSteerUnsupportedError } from './connection.js'
 import { classifyFailure, isAuthFailure, type FailureKind } from './failure-class.js'
-import { readWorkbenchFile, type WorkbenchFilePreviewResult } from './workbench-file-reader.js'
+import { readWorkbenchFile, WorkbenchFileReadError, type WorkbenchFileErrorCode, type WorkbenchFilePreviewResult } from './workbench-file-reader.js'
 import type { LiveFrame } from './live-buffer.js'
-import type { ChatOptions } from './chat-options.js'
+import type { BackendSelectableOptions, ChatOptions } from './chat-options.js'
 import type { PermissionRequestResolver } from './permission-request.js'
 import { GroupBotDuplicateError, GroupHostUnavailableError, GroupRevisionMismatchError, GroupUnknownMentionError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHostUnavailableReason, type PooledChatInfo, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
 import { parseBotMemory, type BotMemoryExcerptMeta, type BotMemorySections, type BotProfile, type GroupRecord, type GroupRoomEntry, type GroupUserPost } from './bot-group-store.js'
@@ -63,6 +63,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'acp-resume/login-required': Record<string, never>
     /** Direct chat start failed because the backend executable is unavailable (D89). */
     'acp-resume/backend-unavailable': Record<string, never>
+    /** Workbench file preview failed with a structured D101-G reason (1.9.3). */
+    'acp-resume/file-preview-error': { readonly reason: WorkbenchFileErrorCode; readonly path?: string }
     /** Direct role start requires a session workspace directory (D89). */
     'acp-resume/workspace-required': Record<string, never>
     /** Direct chat start failed for an unclassified reason (D31/D89). */
@@ -891,6 +893,20 @@ export class AcpResumePanelService extends TypertRemoteService {
     return this.pool.chatOptions(this.workbenchChat(chatId))
   }
 
+  /** Read backend-level model/effort catalog and configured defaults for Bot creation/settings modals (1.9.3, owner-only). */
+  @Remote
+  workbenchBackendOptions(backend?: string): BackendSelectableOptions {
+    this.requireOwnerPrincipal()
+    if (backend !== undefined && typeof backend !== 'string') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: backend must be a string', {})
+    }
+    try {
+      return this.pool.backendOptions(backend)
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'unknown backend', {})
+    }
+  }
+
   /** Change the model of an isolated standalone workbench chat (D96). */
   @Remote
   async workbenchSetChatModel(chatId: string, model: string): Promise<null> {
@@ -994,6 +1010,8 @@ export class AcpResumePanelService extends TypertRemoteService {
         name: typeof input.name === 'string' ? input.name : '',
         ...(typeof input.purpose === 'string' ? { purpose: input.purpose } : {}),
         ...(typeof input.backend === 'string' && input.backend.trim() !== '' ? { backend: input.backend } : {}),
+        ...(typeof input.model === 'string' && input.model.trim() !== '' ? { model: input.model } : {}),
+        ...(typeof input.effort === 'string' && input.effort.trim() !== '' ? { effort: input.effort } : {}),
         ...(defaultCwd === undefined ? {} : { defaultCwd }),
       })
     } catch (error: unknown) {
@@ -1337,7 +1355,7 @@ export class AcpResumePanelService extends TypertRemoteService {
     }
   }
 
-  /** Read-only workspace-contained text file preview for workbench Markdown links (D101-G, owner-only). */
+  /** Read-only home-contained, non-sensitive text file preview for workbench Markdown links (D101-G 1.9.3, owner-only). */
   @Remote
   workbenchReadFile(
     chatId: string,
@@ -1351,9 +1369,17 @@ export class AcpResumePanelService extends TypertRemoteService {
     if (chat === undefined) {
       throw new RemoteError('acp-resume/unknown-chat', `acp-resume: unknown chat ${id}`, { chatId: id })
     }
+    const bot = chat.botId !== undefined ? this.pool.getBot(chat.botId) : undefined
+    const fallbackCwds = bot?.defaultCwd !== undefined && bot.defaultCwd !== chat.cwd ? [bot.defaultCwd] : undefined
     try {
-      return readWorkbenchFile(chat.cwd, path)
+      return readWorkbenchFile(chat.cwd, path, fallbackCwds === undefined ? undefined : { fallbackCwds })
     } catch (error: unknown) {
+      if (error instanceof WorkbenchFileReadError) {
+        throw new RemoteError('acp-resume/file-preview-error', error.message, {
+          reason: error.code,
+          ...(error.targetPath === undefined ? {} : { path: error.targetPath }),
+        })
+      }
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not read file', {})
     }
   }

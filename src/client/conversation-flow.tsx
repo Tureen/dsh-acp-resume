@@ -33,6 +33,56 @@ import {
 /** Matches DSH `use-chat-reading.ts` `FOLLOW_THRESHOLD = 24`. */
 export const FOLLOW_THRESHOLD_PX = 24
 
+/**
+ * Dynamic bottom reading space ratio (1.9.3, aligned with DSH `use-chat-viewport.ts`
+ * `.turnSpacer`): reserves ~50% of viewport height below the final message so new
+ * replies land in the upper-middle reading zone (~32%–42% from top) instead of
+ * jamming against the composer's top edge.
+ */
+export const READING_SPACER_RATIO = 0.5
+
+/** Target vertical landing ratio from top of scrollport when anchoring a new reply (~1/3). */
+export const READING_ANCHOR_TOP_RATIO = 0.3
+
+/**
+ * While a live reply grows inside the reading zone (`contentEnd - scrollTop <= 78%` of
+ * viewport height), keep the viewport rock-still; only once content grows past this
+ * threshold do we gently follow downward, keeping comfortable margin above the composer.
+ */
+export const READING_GROWTH_LIMIT_RATIO = 0.78
+
+/** Pure reading-space scroll target calculator shared by `VirtualizedFlowList` and unit tests. */
+export function computeReadingScrollTarget(args: {
+  readonly mode: 'anchor' | 'grow'
+  readonly viewportHeight: number
+  readonly currentScrollTop: number
+  readonly totalSize: number
+  readonly readingSpacerPx: number
+  readonly lastItemStart: number | undefined
+  readonly lastItemSize: number | undefined
+}): number | undefined {
+  const { mode, viewportHeight, currentScrollTop, totalSize, readingSpacerPx, lastItemStart, lastItemSize } = args
+  if (viewportHeight <= 0) return undefined
+  const contentEnd = Math.max(0, totalSize - readingSpacerPx)
+  const maxScroll = Math.max(0, totalSize - viewportHeight)
+  const growthLimitPx = Math.round(viewportHeight * READING_GROWTH_LIMIT_RATIO)
+
+  if (mode === 'anchor') {
+    if (lastItemStart !== undefined && lastItemSize !== undefined && lastItemSize <= viewportHeight * 0.55) {
+      const desired = Math.max(0, Math.round(lastItemStart - viewportHeight * READING_ANCHOR_TOP_RATIO))
+      return Math.min(maxScroll, desired)
+    }
+    const desired = Math.max(0, Math.round(contentEnd - growthLimitPx))
+    return Math.min(maxScroll, desired)
+  }
+
+  // `grow` mode: hold viewport completely still while streaming fits inside the reading zone.
+  const contentBottomInViewport = contentEnd - currentScrollTop
+  if (contentBottomInViewport <= growthLimitPx) return undefined
+  const desired = Math.max(0, Math.round(contentEnd - growthLimitPx))
+  return Math.min(maxScroll, desired)
+}
+
 /** Matches DSH `ConversationRoot` / Orca `46rem` centered reading column width. */
 export const READING_COLUMN_STYLE: CSSProperties = {
   maxWidth: 'var(--dsh-chat-content-width, 736px)',
@@ -240,11 +290,19 @@ export interface ContinuousChatScrollOptions {
   readonly itemCount?: number
   /** When true (e.g. a Conclusion Card or process panel is expanded), freeze automatic tail-following (D103 Node 5). */
   readonly freezeTail?: boolean
+  /**
+   * When true, delegate tail landing & growth following to `VirtualizedFlowList`'s
+   * reading-space controller (dynamic bottom spacer + upper-third anchor + hold-still
+   * while growing) instead of slamming `scrollTop = scrollHeight` on every tick.
+   */
+  readonly virtualized?: boolean
 }
 
 export interface ContinuousChatScrollState {
   readonly scrollRef: RefObject<HTMLDivElement>
   readonly followingTail: boolean
+  /** Monotonic counter incremented when caller requests an explicit jump to the reading tail. */
+  readonly jumpNonce: number
   readonly onScroll: () => void
   readonly scrollToBottom: () => void
   /** Call right before triggering a top "Load earlier" prepend so scrollTop stays anchored. */
@@ -253,8 +311,9 @@ export interface ContinuousChatScrollState {
 
 /**
  * Continuous chat scroll controller aligned with DSH `use-chat-scroll.ts` & `use-chat-reading.ts`:
- * - Lands at the bottom on initial open.
- * - Auto-follows bottom on new content / streaming frames ONLY while `followingTail === true` and `!freezeTail`.
+ * - Lands at the reading tail on initial open.
+ * - In `virtualized` mode, cooperates with `VirtualizedFlowList`'s dynamic bottom reading spacer
+ *   (upper-third landing + hold-still while streaming fits in viewport).
  * - User scrolling up beyond `FOLLOW_THRESHOLD_PX` (24px) immediately stops auto-following.
  * - Preserves viewport anchor when older pages are prepended at the top.
  */
@@ -264,9 +323,11 @@ export function useContinuousChatScroll({
   tailSignal,
   itemCount = 0,
   freezeTail = false,
+  virtualized = false,
 }: ContinuousChatScrollOptions): ContinuousChatScrollState {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [followingTail, setFollowingTail] = useState(true)
+  const [jumpNonce, setJumpNonce] = useState(0)
   const followingRef = useRef(true)
   const freezeTailRef = useRef(freezeTail)
   freezeTailRef.current = freezeTail
@@ -303,7 +364,10 @@ export function useContinuousChatScroll({
     }
   }, [itemCount])
 
-  // Initial open landing: jump immediately to the latest turn at bottom.
+  // Initial open landing: jump immediately to the latest turn.
+  // For virtualized callers, bump `jumpNonce` from this parent layout effect AFTER
+  // `<div ref={scrollRef}>` is guaranteed attached (React 18 runs child layout effects
+  // before parent host refs attach), waking up both `useVirtualizer` and upper-third landing!
   useLayoutEffect(() => {
     const el = scrollRef.current
     if (!ready || el === null) return
@@ -311,20 +375,23 @@ export function useContinuousChatScroll({
       initializedKeyRef.current = resetKey
       followingRef.current = true
       setFollowingTail(true)
-      jumpNow(el)
+      if (virtualized) setJumpNonce(n => n + 1)
+      else jumpNow(el)
     }
-  }, [jumpNow, ready, resetKey])
+  }, [jumpNow, ready, resetKey, virtualized])
 
   // Follow tail on streaming / new turn growth ONLY while `followingTail === true` and not frozen.
   useLayoutEffect(() => {
+    if (virtualized) return
     const el = scrollRef.current
     if (el === null || !ready || initializedKeyRef.current !== resetKey) return
     if (!followingRef.current || freezeTailRef.current) return
     jumpNow(el)
-  }, [jumpNow, ready, resetKey, tailSignal])
+  }, [jumpNow, ready, resetKey, tailSignal, virtualized])
 
-  // Also keep scroll bottom synced on ResizeObserver growth inside the column when following tail.
+  // Also keep scroll bottom synced on ResizeObserver growth inside non-virtualized columns.
   useEffect(() => {
+    if (virtualized) return
     const el = scrollRef.current
     if (el === null || typeof ResizeObserver === 'undefined') return
     const firstChild = el.firstElementChild
@@ -336,7 +403,7 @@ export function useContinuousChatScroll({
     })
     observer.observe(firstChild)
     return () => { observer.disconnect() }
-  }, [jumpNow, resetKey])
+  }, [jumpNow, resetKey, virtualized])
 
   const onScroll = useCallback(() => {
     const el = scrollRef.current
@@ -346,20 +413,34 @@ export function useContinuousChatScroll({
       prependTargetTopRef.current = undefined
       if (Math.abs(el.scrollTop - expected) < 2) return
     }
-    const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+    if (el.dataset.acpProgrammaticTop !== undefined) {
+      const expected = Number(el.dataset.acpProgrammaticTop)
+      delete el.dataset.acpProgrammaticTop
+      if (Number.isFinite(expected) && Math.abs(el.scrollTop - expected) < 2) return
+    }
+    const spacerAttr = virtualized
+      ? el.querySelector<HTMLElement>('[data-reading-spacer]')?.getAttribute('data-reading-spacer')
+      : null
+    const readingSpacerPx = spacerAttr !== null && spacerAttr !== undefined ? (Number(spacerAttr) || 0) : 0
+    const contentEnd = Math.max(0, el.scrollHeight - readingSpacerPx)
+    const distance = contentEnd - el.scrollTop - el.clientHeight
     const nearBottom = distance <= FOLLOW_THRESHOLD_PX
     if (nearBottom !== followingRef.current) {
       followingRef.current = nearBottom
       setFollowingTail(nearBottom)
     }
-  }, [])
+  }, [virtualized])
 
   const scrollToBottom = useCallback(() => {
     followingRef.current = true
     setFollowingTail(true)
+    if (virtualized) {
+      setJumpNonce(n => n + 1)
+      return
+    }
     const el = scrollRef.current
     if (el !== null) jumpNow(el)
-  }, [jumpNow])
+  }, [jumpNow, virtualized])
 
   const markPrepending = useCallback(() => {
     const el = scrollRef.current
@@ -371,7 +452,7 @@ export function useContinuousChatScroll({
     }
   }, [itemCount])
 
-  return { scrollRef, followingTail, onScroll, scrollToBottom, markPrepending }
+  return { scrollRef, followingTail, jumpNonce, onScroll, scrollToBottom, markPrepending }
 }
 
 /** Floating 34×34 circular "Jump to latest" control matching DSH `ChatView.tsx:301-312`. */
@@ -650,7 +731,11 @@ export interface VirtualizedFlowListProps {
   readonly gap?: number
   readonly overscan?: number
   readonly paddingEnd?: number
+  /** Reserve dynamic reading space (~50% of viewport height) below the last item (1.9.3). Default true. */
+  readonly dynamicReadingSpacer?: boolean
   readonly followBottom?: boolean
+  /** Monotonic counter from `useContinuousChatScroll.jumpNonce` to re-anchor at upper third on `↓` / send. */
+  readonly jumpNonce?: number
   readonly resetKey?: string
   readonly tailSignal?: unknown
   readonly virtualizerRef?: MutableRefObject<Virtualizer<HTMLDivElement, Element> | null>
@@ -660,10 +745,12 @@ export interface VirtualizedFlowListProps {
 const DEFAULT_INITIAL_RECT = { width: 800, height: 600 }
 
 /**
- * `@tanstack/react-virtual` vertical flow container shared by `GroupRoomView` and `ChatDetail` (D103).
+ * `@tanstack/react-virtual` vertical flow container shared by `GroupRoomView` and `ChatDetail` (D103 / 1.9.3).
  * - Unmounts off-viewport items so 10–50+ rounds of long multi-bot replies stay fast (~8–12 DOM rows mounted).
  * - Measures real heights via `ResizeObserver` in browsers and falls back to `estimateSize` in layout-less jsdom.
- * - Reserves `paddingEnd` (default 48px) so the centered floating `↓` button never overlaps the bottom item.
+ * - Reserves dynamic bottom reading space (~50% of viewport height) so newly arrived replies land in the
+ *   upper ~1/3 reading zone instead of pressing against the composer, and holds the viewport still while
+ *   streaming growth stays comfortably within the reading zone (`<= 78%` of viewport height).
  */
 export function VirtualizedFlowList({
   count,
@@ -674,22 +761,27 @@ export function VirtualizedFlowList({
   gap = 20,
   overscan = 5,
   paddingEnd = 48,
+  dynamicReadingSpacer = true,
   followBottom = false,
+  jumpNonce = 0,
   resetKey,
   tailSignal,
   virtualizerRef,
   dataAttributes,
 }: VirtualizedFlowListProps): ReactNode {
+  const [viewportHeight, setViewportHeight] = useState(0)
+
   const observeElementRect = useCallback(
     (instance: Virtualizer<HTMLDivElement, Element>, cb: (rect: { width: number; height: number }) => void) => {
       const el = instance.scrollElement
       if (el === null) return
       const emit = () => {
         const rect = el.getBoundingClientRect()
-        if (rect.height > 0) {
-          cb({ width: rect.width || 800, height: rect.height })
-        } else if (el.clientHeight > 0) {
-          cb({ width: el.clientWidth || 800, height: el.clientHeight })
+        const h = rect.height > 0 ? rect.height : el.clientHeight
+        const w = rect.width > 0 ? rect.width : el.clientWidth
+        if (h > 0) {
+          setViewportHeight(prev => (Math.abs(prev - Math.round(h)) >= 2 ? Math.round(h) : prev))
+          cb({ width: w || 800, height: h })
         }
       }
       emit()
@@ -711,6 +803,10 @@ export function VirtualizedFlowList({
     [],
   )
 
+  const effectivePaddingEnd = dynamicReadingSpacer
+    ? Math.max(paddingEnd, viewportHeight > 0 ? Math.round(viewportHeight * READING_SPACER_RATIO) : 240)
+    : paddingEnd
+
   const virtualizer = useVirtualizer({
     count,
     getScrollElement: () => scrollRef.current,
@@ -718,7 +814,7 @@ export function VirtualizedFlowList({
     getItemKey,
     gap,
     overscan,
-    paddingEnd,
+    paddingEnd: effectivePaddingEnd,
     initialRect: DEFAULT_INITIAL_RECT,
     observeElementRect,
     measureElement,
@@ -731,16 +827,80 @@ export function VirtualizedFlowList({
 
   const items = virtualizer.getVirtualItems()
   const totalSize = virtualizer.getTotalSize()
+  const lastItemKey = count > 0 ? getItemKey(count - 1) : undefined
 
-  // Keep virtualizer anchored at the bottom on initial open, dynamic measure growth (`totalSize`), and live tail updates.
+  const prevStateRef = useRef<{
+    resetKey?: string
+    count: number
+    lastItemKey?: string | number
+    jumpNonce: number
+  }>({ resetKey: undefined, count: 0, lastItemKey: undefined, jumpNonce: -1 })
+  const pendingAnchorRef = useRef(false)
+
+  // Reading-space positioning:
+  // - Initial open, new item appended, or explicit `↓` jump -> anchor latest item in upper ~1/3.
+  // - Streaming growth within the same item -> hold viewport still until content exceeds 78% of viewport.
   useLayoutEffect(() => {
     if (!followBottom || count <= 0) return
-    virtualizer.scrollToIndex(count - 1, { align: 'end' })
     const el = scrollRef.current
-    if (el !== null) {
-      el.scrollTop = el.scrollHeight
+    if (el === null) return
+
+    const prev = prevStateRef.current
+    const isAnchorTrigger = prev.resetKey !== resetKey
+      || prev.jumpNonce !== jumpNonce
+      || count > prev.count
+      || prev.lastItemKey !== lastItemKey
+    prevStateRef.current = { resetKey, count, lastItemKey, jumpNonce }
+
+    if (isAnchorTrigger) {
+      pendingAnchorRef.current = true
     }
-  }, [count, followBottom, resetKey, scrollRef, tailSignal, totalSize, virtualizer])
+
+    const activeHeight = el.clientHeight > 0 ? el.clientHeight : (viewportHeight > 0 ? viewportHeight : DEFAULT_INITIAL_RECT.height)
+    const lastVItem = items.find(v => v.index === count - 1)
+    const effectiveTotalSize = Math.max(totalSize, el.scrollHeight)
+
+    if (pendingAnchorRef.current && lastVItem === undefined) {
+      // Last item is currently unmounted (e.g. jumping down from Turn 1): move scrollport into its vicinity first.
+      const coarse = computeReadingScrollTarget({
+        mode: 'anchor',
+        viewportHeight: activeHeight,
+        currentScrollTop: el.scrollTop,
+        totalSize: effectiveTotalSize,
+        readingSpacerPx: effectivePaddingEnd,
+        lastItemStart: undefined,
+        lastItemSize: undefined,
+      })
+      if (coarse !== undefined && Math.abs(el.scrollTop - coarse) >= 1) {
+        el.dataset.acpProgrammaticTop = String(coarse)
+        el.scrollTop = coarse
+      }
+      if (totalSize >= effectiveTotalSize) {
+        virtualizer.scrollToIndex(count - 1, { align: 'start' })
+      }
+      return
+    }
+
+    const mode: 'anchor' | 'grow' = pendingAnchorRef.current ? 'anchor' : 'grow'
+    const target = computeReadingScrollTarget({
+      mode,
+      viewportHeight: activeHeight,
+      currentScrollTop: el.scrollTop,
+      totalSize: effectiveTotalSize,
+      readingSpacerPx: effectivePaddingEnd,
+      lastItemStart: effectiveTotalSize > totalSize ? undefined : lastVItem?.start,
+      lastItemSize: effectiveTotalSize > totalSize ? undefined : lastVItem?.size,
+    })
+
+    if (pendingAnchorRef.current && lastVItem !== undefined) {
+      pendingAnchorRef.current = false
+    }
+
+    if (target !== undefined && Math.abs(el.scrollTop - target) >= 1) {
+      el.dataset.acpProgrammaticTop = String(target)
+      el.scrollTop = target
+    }
+  }, [count, effectivePaddingEnd, followBottom, items, jumpNonce, lastItemKey, resetKey, scrollRef, tailSignal, totalSize, viewportHeight, virtualizer])
 
   return (
     <div
@@ -754,6 +914,7 @@ export function VirtualizedFlowList({
       data-virtual-flow=""
       data-virtual-total={count}
       data-virtual-mounted={items.length}
+      data-reading-spacer={effectivePaddingEnd}
       {...dataAttributes}
     >
       {items.map(vItem => (

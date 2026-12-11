@@ -732,46 +732,6 @@ const styles = {
   },
 } satisfies Record<string, CSSProperties>
 
-/** Render user post text with subtle semantic highlighting on matched `@name` mentions. */
-function renderUserPostText(text: string, mentionNames: readonly string[] | undefined): ReactNode {
-  if (mentionNames === undefined || mentionNames.length === 0) return text
-  const sorted = [...mentionNames].filter(n => n.trim() !== '').sort((a, b) => b.length - a.length)
-  if (sorted.length === 0) return text
-  const parts: ReactNode[] = []
-  const lower = text.toLowerCase()
-  let cursor = 0
-  let key = 0
-  while (cursor < text.length) {
-    const at = text.indexOf('@', cursor)
-    if (at === -1) {
-      parts.push(text.slice(cursor))
-      break
-    }
-    const prev = at > 0 ? text[at - 1] : undefined
-    let matchedName: string | undefined
-    if (prev === undefined || /[\s,，;；:：(（\[【{「『"'\n\r\t]/.test(prev)) {
-      for (const name of sorted) {
-        if (lower.startsWith(name.toLowerCase(), at + 1)) {
-          const next = text[at + 1 + name.length]
-          if (next === undefined || /[\s,，.。!！?？;；:：)）\]】}」』"'\n\r\t]/.test(next)) {
-            matchedName = text.slice(at, at + 1 + name.length)
-            break
-          }
-        }
-      }
-    }
-    if (matchedName !== undefined) {
-      if (at > cursor) parts.push(text.slice(cursor, at))
-      parts.push(<span key={key++} style={styles.mentionChip} data-room-mention="">{matchedName}</span>)
-      cursor = at + matchedName.length
-    } else {
-      parts.push(text.slice(cursor, at + 1))
-      cursor = at + 1
-    }
-  }
-  return parts
-}
-
 const GROUP_USER_FOLD_LINES = 3
 const GROUP_USER_FOLD_CHARS = 160
 
@@ -785,14 +745,16 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   readonly t: PanelTranslate
 }): ReactNode {
   const isMemo = entry.mentions.length === 0
-  const routedHostName = entry.routedToHost === true ? entry.mentionNames?.[0] : undefined
-  const routedLastReplierName = entry.routedToLastReplier === true ? entry.mentionNames?.[0] : undefined
+  const recipients = useMemo<readonly string[]>(() => {
+    if (entry.mentionNames !== undefined && entry.mentionNames.length > 0) return entry.mentionNames
+    return entry.mentions
+  }, [entry.mentionNames, entry.mentions])
   const isSteer = entry.steered === true
-  const hasTags = isSteer || routedHostName !== undefined || routedLastReplierName !== undefined || isMemo
-  const firstLine = useMemo(() => {
-    const first = entry.text.split('\n').find(line => line.trim() !== '') ?? entry.text
-    return renderUserPostText(first, entry.mentionNames)
-  }, [entry.mentionNames, entry.text])
+  const hasTags = recipients.length > 0 || isSteer || isMemo
+  const firstLine = useMemo(
+    () => entry.text.split('\n').find(line => line.trim() !== '') ?? entry.text,
+    [entry.text],
+  )
   return (
     <ConversationUserRow
       rawText={entry.text}
@@ -808,16 +770,34 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
       }}
       footer={(
         <>
-          {isSteer ? (
-            <Tag tone="info"><span data-room-steer-badge="">{t('roomSteerBadge')}</span></Tag>
-          ) : null}
-          {routedLastReplierName !== undefined ? (
-            <Tag tone="neutral"><span title={routedLastReplierName} data-room-last-replier-badge="">{t('roomRoutedToLastReplierBadge', { name: shortDisplayName(routedLastReplierName) })}</span></Tag>
-          ) : routedHostName !== undefined ? (
-            <Tag tone="info"><span title={routedHostName} data-room-host-badge="">{t('roomRoutedToHostBadge', { name: shortDisplayName(routedHostName) })}</span></Tag>
+          {recipients.length > 0 ? (
+            <Tag tone="info">
+              <span
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                title={recipients.join(', ')}
+                data-room-target-badge=""
+                data-room-host-badge={entry.routedToHost === true ? '' : undefined}
+                data-room-last-replier-badge={entry.routedToLastReplier === true ? '' : undefined}
+              >
+                <span>{'→ '}</span>
+                {recipients.map((name, idx) => (
+                  <span key={`${name}-${idx}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    {idx > 0 ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
+                    <span>{shortDisplayName(name)}</span>
+                  </span>
+                ))}
+              </span>
+            </Tag>
           ) : isMemo ? (
-            <Tag tone="neutral">{t('roomMemoBadge')}</Tag>
+            <Tag tone="neutral"><span data-room-memo-badge="">{t('roomMemoBadge')}</span></Tag>
           ) : null}
+          {isSteer ? (
+            <>
+              {recipients.length > 0 || isMemo ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
+              <Tag tone="info"><span data-room-steer-badge="">{t('roomSteerBadge')}</span></Tag>
+            </>
+          ) : null}
+          {hasTags ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
           <span title={formatTurnTimeTitle(t, { at: entry.at }, now)}>
             {formatTurnTime(t, { at: entry.at }, now)}
           </span>
@@ -825,7 +805,7 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
       )}
       t={t}
     >
-      {renderUserPostText(entry.text, entry.mentionNames)}
+      {entry.text}
     </ConversationUserRow>
   )
 })
@@ -1677,6 +1657,7 @@ export function GroupRoomView({
     tailSignal: `${snapshot.entries.length}:${lastEntrySeq}:${roomRunningMembers.length}:${connectingMembers.length}:${liveTick}`,
     itemCount: snapshot.entries.length,
     freezeTail: expandedKey !== undefined,
+    virtualized: true,
   })
 
   // F18: Focus the group composer on entering/switching groups unless user is inside a dialog or search input.
@@ -1713,11 +1694,8 @@ export function GroupRoomView({
   }, [connectingMembers, roomRunningMembers, snapshot.entries])
 
   const scrollRoomToBottom = useCallback(() => {
-    if (flowItems.length > 0) {
-      roomVirtualizerRef.current?.scrollToIndex(flowItems.length - 1, { align: 'end' })
-    }
     roomScroll.scrollToBottom()
-  }, [flowItems.length, roomScroll])
+  }, [roomScroll])
 
   const handleJumpToPost = useCallback((seq: number) => {
     const idx = flowItems.findIndex(item => item.kind === 'post' && item.entry.seq === seq)
@@ -1924,15 +1902,17 @@ export function GroupRoomView({
       }
     }
     if (implicitTarget?.reason === 'last-replier' && implicitMember !== undefined) {
+      const isSteer = implicitMember.chat.inFlight !== undefined
       return {
-        label: t('roomReplyPickerFollowUp', { name: implicitMember.name }),
+        label: t(isSteer ? 'roomReplyPickerSteer' : 'roomReplyPickerFollowUp', isSteer ? { target: implicitMember.name } : { name: implicitMember.name }),
         title: t('roomReplyPickerFollowUpTitle', { name: implicitMember.name }),
         warning: false,
       }
     }
     if (hostMember !== undefined) {
+      const isSteer = hostMember.chat.inFlight !== undefined
       return {
-        label: t('roomReplyPickerHost', { name: hostMember.name }),
+        label: t(isSteer ? 'roomReplyPickerSteer' : 'roomReplyPickerHost', isSteer ? { target: hostMember.name } : { name: hostMember.name }),
         title: t('roomReplyPickerHostTitle', { name: hostMember.name }),
         warning: false,
       }
@@ -2450,6 +2430,7 @@ export function GroupRoomView({
               overscan={5}
               paddingEnd={48}
               followBottom={roomScroll.followingTail && expandedKey === undefined}
+              jumpNonce={roomScroll.jumpNonce}
               resetKey={activeGroup.id}
               tailSignal={`${flowItems.length}:${lastEntrySeq}:${liveTick}`}
               virtualizerRef={roomVirtualizerRef}

@@ -1,20 +1,44 @@
 /**
- * Read-only bounded UTF-8 file reader for standalone workbench inline file preview (D101-G).
+ * Read-only bounded UTF-8 file reader for standalone workbench inline file preview (D101-G, 1.9.3 revision).
  *
  * Security invariants:
- * - Resolves symlinks (`realpathSync`) on BOTH `workspaceCwd` and `rawPath`.
- * - Fails closed if the resolved target escapes `workspaceCwd`, is not a regular file,
- *   does not exist, or contains NUL bytes (binary).
- * - Caps reads at 256 KiB UTF-8 so a large file cannot stall the host process.
+ * - Scope: user home directory (`os.homedir()`, or explicit `options.homeDir` in tests).
+ *   Resolves symlinks (`realpathSync`) on BOTH `homeDir` and the target path; fails closed
+ *   if the resolved target escapes `homeDir` (`outside-home`, e.g. `/etc/hosts`, `/Applications`, `/tmp`).
+ * - Sensitive path denylist (rejected even inside `homeDir`, including symlink targets, with `sensitive`):
+ *   - Directories: `.ssh`, `.gnupg`, `.aws`, `.kube`, `.config/gcloud`
+ *   - Files: `.docker/config.json`, `.netrc`, `.npmrc`, `.env*`
+ *   - Any filename containing `credentials`, `secret`, `token`, or `id_rsa` (case-insensitive)
+ * - Relative paths resolve against the chat's `cwd` first, then fall back to `options.fallbackCwds`
+ *   (e.g. the Bot's `defaultCwd`) when not found in `cwd`.
+ * - Rejects non-regular files and files containing NUL bytes (`not-text`).
+ * - Caps reads at 256 KiB UTF-8 (`truncated: true`) so large text files cannot stall the host process.
  *
  * @module dsh-acp-resume/workbench-file-reader
  */
 
 import { closeSync, openSync, readSync, realpathSync, statSync } from 'node:fs'
-import { isAbsolute, relative, resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
 
 /** Maximum UTF-8 bytes returned by {@link readWorkbenchFile} (256 KiB). */
 export const WORKBENCH_FILE_PREVIEW_MAX_BYTES = 256 * 1024
+
+/** Structured failure reason surfaced to the workbench preview modal (D101-G 1.9.3). */
+export type WorkbenchFileErrorCode = 'not-found' | 'outside-home' | 'sensitive' | 'not-text' | 'empty-path'
+
+/** Structured error thrown by {@link readWorkbenchFile}. */
+export class WorkbenchFileReadError extends Error {
+  readonly code: WorkbenchFileErrorCode
+  readonly targetPath?: string
+
+  constructor(code: WorkbenchFileErrorCode, message: string, targetPath?: string) {
+    super(message)
+    this.name = 'WorkbenchFileReadError'
+    this.code = code
+    if (targetPath !== undefined) this.targetPath = targetPath
+  }
+}
 
 export interface WorkbenchFilePreviewResult {
   readonly path: string
@@ -24,31 +48,146 @@ export interface WorkbenchFilePreviewResult {
   readonly truncated: boolean
 }
 
-/**
- * Read a workspace-contained UTF-8 text file for read-only workbench preview.
- * @param workspaceCwd - Trusted chat working directory from the pool registry.
- * @param rawPath - Absolute or workspace-relative path (optional `#L..` / `:line` suffix stripped).
- */
-export function readWorkbenchFile(workspaceCwd: string, rawPath: string): WorkbenchFilePreviewResult {
-  const cleaned = rawPath.trim().replace(/#.*$/, '').replace(/:(\d+)(?::\d+)?$/, '')
-  if (cleaned === '') throw new Error('acp-resume: file path must not be empty')
-  const candidate = isAbsolute(cleaned) ? resolve(cleaned) : resolve(workspaceCwd, cleaned)
-  let realRoot: string
-  let realTarget: string
-  try {
-    realRoot = realpathSync(workspaceCwd)
-    realTarget = realpathSync(candidate)
-  } catch {
-    throw new Error('acp-resume: file not found')
-  }
+export interface ReadWorkbenchFileOptions {
+  /** Override home directory boundary (defaults to `os.homedir()`; primarily for deterministic tests). */
+  readonly homeDir?: string
+  /** Fallback working directories tried for relative paths when missing under `workspaceCwd` (e.g. Bot `defaultCwd`). */
+  readonly fallbackCwds?: readonly string[]
+}
+
+const SENSITIVE_DIR_SEGMENTS = new Set(['.ssh', '.gnupg', '.aws', '.kube'])
+const SENSITIVE_EXACT_NAMES = new Set(['.netrc', '.npmrc'])
+const SENSITIVE_FILENAME_KEYWORDS = ['credentials', 'secret', 'token', 'id_rsa'] as const
+
+function isWithinDir(realRoot: string, realTarget: string): boolean {
   const rel = relative(realRoot, realTarget)
-  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
-    throw new Error('acp-resume: file path is outside chat workspace')
+  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return false
+  const prefix = realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`
+  return realTarget.startsWith(prefix)
+}
+
+/** True when a resolved path inside home matches any sensitive directory, dotfile, or credential filename pattern. */
+export function isSensitiveWorkbenchPath(realHome: string, targetPath: string): boolean {
+  const rel = relative(realHome, targetPath)
+  const segments = rel.split(/[\\/]+/).filter(s => s !== '' && s !== '.')
+  const lowerSegments = segments.map(s => s.toLowerCase())
+
+  for (let i = 0; i < lowerSegments.length; i += 1) {
+    const seg = lowerSegments[i]!
+    if (SENSITIVE_DIR_SEGMENTS.has(seg)) return true
+    if (seg === '.config' && lowerSegments[i + 1] === 'gcloud') return true
+    if (seg === '.docker' && lowerSegments[i + 1] === 'config.json') return true
   }
+
+  const base = basename(targetPath).toLowerCase()
+  if (SENSITIVE_EXACT_NAMES.has(base)) return true
+  if (base.startsWith('.env')) return true
+  for (const kw of SENSITIVE_FILENAME_KEYWORDS) {
+    if (base.includes(kw)) return true
+  }
+  return false
+}
+
+function expandTilde(cleaned: string, homeDir: string): string {
+  if (cleaned === '~') return homeDir
+  if (cleaned.startsWith('~/') || cleaned.startsWith('~\\')) {
+    return resolve(homeDir, cleaned.slice(2))
+  }
+  return cleaned
+}
+
+function buildCandidates(workspaceCwd: string, rawCleaned: string, homeDir: string, fallbackCwds?: readonly string[]): readonly string[] {
+  const expanded = expandTilde(rawCleaned, homeDir)
+  const out: string[] = []
+  const pushUnique = (p: string): void => {
+    const resolved = resolve(p)
+    if (!out.includes(resolved)) out.push(resolved)
+  }
+
+  if (isAbsolute(expanded)) {
+    pushUnique(expanded)
+    // If the client already resolved a relative link against `workspaceCwd`, also try the same relative tail under `fallbackCwds`.
+    if (fallbackCwds !== undefined && fallbackCwds.length > 0 && workspaceCwd.trim() !== '') {
+      const wsResolved = resolve(workspaceCwd)
+      const relFromWs = relative(wsResolved, resolve(expanded))
+      if (relFromWs !== '' && !relFromWs.startsWith('..') && !isAbsolute(relFromWs)) {
+        for (const fb of fallbackCwds) {
+          if (fb.trim() !== '') pushUnique(resolve(fb, relFromWs))
+        }
+      }
+    }
+  } else {
+    if (workspaceCwd.trim() !== '') pushUnique(resolve(workspaceCwd, expanded))
+    if (fallbackCwds !== undefined) {
+      for (const fb of fallbackCwds) {
+        if (fb.trim() !== '') pushUnique(resolve(fb, expanded))
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * Read a home-directory-contained, non-sensitive UTF-8 text file for read-only workbench preview.
+ * @param workspaceCwd - Trusted chat working directory from the pool registry.
+ * @param rawPath - Absolute, `~/`, or workspace-relative path (optional `#L..` / `:line` suffix stripped).
+ * @param options - Optional home directory override and fallback working directories.
+ */
+export function readWorkbenchFile(
+  workspaceCwd: string,
+  rawPath: string,
+  options: ReadWorkbenchFileOptions = {},
+): WorkbenchFilePreviewResult {
+  const cleaned = rawPath.trim().replace(/#.*$/, '').replace(/:(\d+)(?::\d+)?$/, '')
+  if (cleaned === '') {
+    throw new WorkbenchFileReadError('empty-path', 'acp-resume: file path must not be empty')
+  }
+
+  const effectiveHome = options.homeDir ?? homedir()
+  let realHome: string
+  try {
+    realHome = realpathSync(effectiveHome)
+  } catch {
+    throw new WorkbenchFileReadError('outside-home', 'acp-resume: home directory is unavailable', cleaned)
+  }
+
+  const candidates = buildCandidates(workspaceCwd, cleaned, realHome, options.fallbackCwds)
+  let realTarget: string | undefined
+  let lastPermissionError = false
+  for (const candidate of candidates) {
+    try {
+      realTarget = realpathSync(candidate)
+      break
+    } catch (error: unknown) {
+      const code = typeof error === 'object' && error !== null ? Reflect.get(error, 'code') : undefined
+      if (code === 'EACCES' || code === 'EPERM') lastPermissionError = true
+    }
+  }
+
+  if (realTarget === undefined) {
+    const primary = candidates[0] ?? cleaned
+    if (isWithinDir(realHome, primary) && isSensitiveWorkbenchPath(realHome, primary)) {
+      throw new WorkbenchFileReadError('sensitive', 'acp-resume: sensitive file cannot be previewed', cleaned)
+    }
+    if (lastPermissionError) {
+      throw new WorkbenchFileReadError('sensitive', 'acp-resume: file is not readable for preview', cleaned)
+    }
+    throw new WorkbenchFileReadError('not-found', `acp-resume: file not found: ${cleaned}`, cleaned)
+  }
+
+  if (!isWithinDir(realHome, realTarget)) {
+    throw new WorkbenchFileReadError('outside-home', 'acp-resume: file path is outside user home directory', realTarget)
+  }
+
+  if (isSensitiveWorkbenchPath(realHome, realTarget)) {
+    throw new WorkbenchFileReadError('sensitive', 'acp-resume: sensitive file cannot be previewed', realTarget)
+  }
+
   const stat = statSync(realTarget)
   if (!stat.isFile()) {
-    throw new Error('acp-resume: target path is not a regular file')
+    throw new WorkbenchFileReadError('not-text', 'acp-resume: target path is not a regular file', realTarget)
   }
+
   const toRead = Math.min(stat.size, WORKBENCH_FILE_PREVIEW_MAX_BYTES)
   const buf = Buffer.alloc(toRead)
   const fd = openSync(realTarget, 'r')
@@ -58,17 +197,31 @@ export function readWorkbenchFile(workspaceCwd: string, rawPath: string): Workbe
   } finally {
     closeSync(fd)
   }
+
   const slice = buf.subarray(0, bytesRead)
   const probeLen = Math.min(slice.length, 8192)
   for (let i = 0; i < probeLen; i += 1) {
     if (slice[i] === 0) {
-      throw new Error('acp-resume: binary files cannot be previewed as text')
+      throw new WorkbenchFileReadError('not-text', 'acp-resume: binary files cannot be previewed as text', realTarget)
     }
   }
+
+  let displayRel: string
+  try {
+    const realWorkspace = workspaceCwd.trim() !== '' ? realpathSync(workspaceCwd) : undefined
+    if (realWorkspace !== undefined && isWithinDir(realWorkspace, realTarget)) {
+      displayRel = relative(realWorkspace, realTarget).split('\\').join('/')
+    } else {
+      displayRel = `~/${relative(realHome, realTarget).split('\\').join('/')}`
+    }
+  } catch {
+    displayRel = `~/${relative(realHome, realTarget).split('\\').join('/')}`
+  }
+
   const truncated = stat.size > WORKBENCH_FILE_PREVIEW_MAX_BYTES
   return {
     path: realTarget,
-    relativePath: rel.split('\\').join('/'),
+    relativePath: displayRel,
     content: slice.toString('utf8'),
     bytes: stat.size,
     truncated,

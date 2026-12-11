@@ -149,28 +149,40 @@ describe('D101-G rewriteFileSchemeLinks & resolveChatFilePath', () => {
 })
 
 describe('D101-G readWorkbenchFile security invariants', () => {
-  it('reads UTF-8 workspace files, truncates above 256 KiB, and rejects traversal / symlink escape / binary', () => {
-    const root = makeTempDir()
+  it('reads UTF-8 workspace & sibling home files, truncates above 256 KiB, and rejects outside-home / sensitive / binary', () => {
+    const fakeHome = makeTempDir()
+    const root = join(fakeHome, 'Developer', 'app')
+    const sibling = join(fakeHome, 'Developer', 'sibling')
     const outside = makeTempDir()
     mkdirSync(join(root, 'src'), { recursive: true })
+    mkdirSync(sibling, { recursive: true })
+    mkdirSync(join(fakeHome, '.ssh'), { recursive: true })
     writeFileSync(join(root, 'src', 'ok.ts'), 'export const x = 1\n', 'utf8')
-    writeFileSync(join(outside, 'secret.txt'), 'TOP_SECRET', 'utf8')
-    symlinkSync(join(outside, 'secret.txt'), join(root, 'src', 'escape-link.txt'))
+    writeFileSync(join(sibling, 'README.md'), '# Sibling Doc\n', 'utf8')
+    writeFileSync(join(fakeHome, '.ssh', 'id_rsa'), 'PRIVATE KEY', 'utf8')
+    writeFileSync(join(outside, 'outside.txt'), 'OUTSIDE_HOME', 'utf8')
+    symlinkSync(join(outside, 'outside.txt'), join(root, 'src', 'escape-link.txt'))
     writeFileSync(join(root, 'src', 'bin.dat'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]))
     writeFileSync(join(root, 'src', 'big.txt'), 'a'.repeat(WORKBENCH_FILE_PREVIEW_MAX_BYTES + 128), 'utf8')
 
-    const ok = readWorkbenchFile(root, './src/ok.ts#L1')
+    const ok = readWorkbenchFile(root, './src/ok.ts#L1', { homeDir: fakeHome })
     expect(ok.relativePath).toBe('src/ok.ts')
     expect(ok.content).toBe('export const x = 1\n')
     expect(ok.truncated).toBe(false)
 
-    const big = readWorkbenchFile(root, 'src/big.txt')
+    // 1.9.3: Sibling project file inside user home directory IS previewable.
+    const sib = readWorkbenchFile(root, join(sibling, 'README.md'), { homeDir: fakeHome })
+    expect(sib.relativePath).toBe('~/Developer/sibling/README.md')
+    expect(sib.content).toBe('# Sibling Doc\n')
+
+    const big = readWorkbenchFile(root, 'src/big.txt', { homeDir: fakeHome })
     expect(big.truncated).toBe(true)
     expect(Buffer.byteLength(big.content, 'utf8')).toBe(WORKBENCH_FILE_PREVIEW_MAX_BYTES)
 
-    expect(() => readWorkbenchFile(root, '../secret.txt')).toThrow(/outside|not found/i)
-    expect(() => readWorkbenchFile(root, 'src/escape-link.txt')).toThrow(/outside/i)
-    expect(() => readWorkbenchFile(root, 'src/bin.dat')).toThrow(/binary/i)
+    expect(() => readWorkbenchFile(root, join(outside, 'outside.txt'), { homeDir: fakeHome })).toThrow(/outside/i)
+    expect(() => readWorkbenchFile(root, 'src/escape-link.txt', { homeDir: fakeHome })).toThrow(/outside/i)
+    expect(() => readWorkbenchFile(root, join(fakeHome, '.ssh', 'id_rsa'), { homeDir: fakeHome })).toThrow(/sensitive/i)
+    expect(() => readWorkbenchFile(root, 'src/bin.dat', { homeDir: fakeHome })).toThrow(/binary/i)
   })
 })
 
