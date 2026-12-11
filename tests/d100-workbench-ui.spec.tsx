@@ -760,7 +760,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(input.value).toBe('@NewReviewer ')
     expect(document.activeElement).toBe(input)
 
-    // 2. ReplyPicker dynamically reflects audience: `@NewReviewer ` -> `回复：NewReviewer`; `@Builder ` -> `插话：Builder`; empty -> `主 Bot：NewReviewer`.
+    // 2. ReplyPicker dynamically reflects audience: `@NewReviewer ` -> `回复：NewReviewer`; `@Builder ` -> `插话：Builder`; empty -> D105 Rule 2 routes to in-flight Builder (`插话：Builder`)!
     const pickerBtn = container.querySelector('[data-room-reply-picker]')!
     expect(pickerBtn.textContent).toContain('回复：NewReviewer')
     fireEvent.change(input, { target: { value: '@Builder ', selectionStart: 9 } })
@@ -768,9 +768,11 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     fireEvent.change(input, { target: { value: '@NewReviewer @Builder hi', selectionStart: 24 } })
     expect(pickerBtn.textContent).toContain('将回复：2 位成员')
     fireEvent.change(input, { target: { value: '', selectionStart: 0 } })
-    expect(pickerBtn.textContent).toContain('将回复：NewReviewer')
+    expect(pickerBtn.textContent).toContain('插话：Builder')
 
     // 3. Clicking ReplyPicker menu switches default host to `chat-b`!
+    // (When input has explicit `@NewReviewer `, ReplyPicker shows direct host list; when empty with Builder running, it's in follow-up mode.)
+    fireEvent.change(input, { target: { value: '@NewReviewer ', selectionStart: 13 } })
     fireEvent.click(pickerBtn)
     const builderMenuItem = [...container.querySelectorAll('[role="menuitem"]')].find(el => el.textContent?.includes('Builder'))!
     expect(builderMenuItem).toBeDefined()

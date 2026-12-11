@@ -983,10 +983,15 @@ const GroupMemberRow = memo(function GroupMemberRow({
   const handleClick = useCallback(() => { onSelect(groupId, member) }, [groupId, member, onSelect])
   const hasModelOrEffort = (member.model !== undefined && member.model !== '') || (member.effort !== undefined && member.effort !== '')
   const modelEffortTitle = [member.model, member.effort].filter((v): v is string => v !== undefined && v !== '').join(' · ') // lint-allow: plain-text-dot (native HTML title tooltip)
+  // D105: Workspace is a Bot attribute, not row identity — show only name + status signal in rail, full path in hover title.
+  const memberTitle = member.cwd !== ''
+    ? `${member.displayName} · ${member.cwd}` // lint-allow: plain-text-dot (native HTML title tooltip)
+    : member.displayName
   return (
     <li key={member.chatId}>
       <button
         type="button"
+        title={memberTitle}
         data-group-member-row={member.chatId}
         data-group-member-group={groupId}
         data-bot-row={member.botId}
@@ -1000,14 +1005,9 @@ const GroupMemberRow = memo(function GroupMemberRow({
         onClick={handleClick}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, width: '100%' }}>
-          <span style={styles.groupMemberName} title={member.displayName} data-group-member-name="">
+          <span style={styles.groupMemberName} title={memberTitle} data-group-member-name="">
             {member.displayName}
           </span>
-          {member.cwd !== '' ? (
-            <span style={styles.groupMemberCwd} title={member.cwd} data-group-member-cwd="">
-              {cwdName(member.cwd)}
-            </span>
-          ) : null}
           <RailStatusSignal state={member.dotState} />
         </div>
         {hasModelOrEffort ? (

@@ -208,26 +208,25 @@ describe('D103 Pure Helpers (Summary, Deliverables, Implicit Reply Target)', () 
     expect(files.map(f => f.label)).toEqual(['架构报告.md', 'pool.ts'])
   })
 
-  it('Node 15: resolveImplicitGroupReplyTarget routes to last completed replier, skips errors, falls back to host after user post', () => {
+  it('Node 15 / D105: resolveImplicitGroupReplyTarget routes to last completed replier, does NOT reset on unmentioned user post, and skips errors', () => {
     const members = new Set(['chat-a', 'chat-b', 'chat-c'])
     // Empty room -> host
     expect(resolveImplicitGroupReplyTarget([], members, 'chat-a')).toEqual({ chatId: 'chat-a', reason: 'host' })
-    // Last entry is user post -> host
+    // D105 Rule 3: unmentioned follow-up user post after Bot B's completed reply keeps Bot B!
     expect(resolveImplicitGroupReplyTarget([
       { kind: 'reply', chatId: 'chat-b', stopReason: 'completed' },
       { kind: 'post' },
-    ], members, 'chat-a')).toEqual({ chatId: 'chat-a', reason: 'host' })
+    ], members, 'chat-a')).toEqual({ chatId: 'chat-b', reason: 'last-replier' })
     // Bot B completed, then Bot C errored -> still Bot B!
     expect(resolveImplicitGroupReplyTarget([
       { kind: 'post' },
       { kind: 'reply', chatId: 'chat-b', stopReason: 'completed' },
       { kind: 'reply', chatId: 'chat-c', stopReason: 'error' },
     ], members, 'chat-a')).toEqual({ chatId: 'chat-b', reason: 'last-replier' })
-    // Only failed reply after post -> host
+    // Explicit `@C` post followed by C erroring -> skips failed C, falls back to host
     expect(resolveImplicitGroupReplyTarget([
-      { kind: 'reply', chatId: 'chat-b', stopReason: 'completed' },
-      { kind: 'post' },
-      { kind: 'reply', chatId: 'chat-c', stopReason: 'error' },
+      { kind: 'post', seq: 1, mentions: ['chat-c'] },
+      { kind: 'reply', seq: 2, inReplyToSeq: 1, chatId: 'chat-c', stopReason: 'error' },
     ], members, 'chat-a')).toEqual({ chatId: 'chat-a', reason: 'host' })
   })
 })
@@ -281,6 +280,7 @@ describe('D103 Group Room Conclusion Cards, Virtualization & User Long-Post Fold
         output: '主架构首段结论。\n\nDETAILED_ARCH_BODY_SHOULD_HIDE_WHEN_COLLAPSED\n见 [design.md](./docs/design.md)',
         stopReason: 'completed',
         durationMs: 12_000,
+        changedFiles: [{ path: './docs/design.md', addedLines: 42, removedLines: 3 }],
       },
       {
         kind: 'reply',
@@ -295,6 +295,10 @@ describe('D103 Group Room Conclusion Cards, Virtualization & User Long-Post Fold
         output: '竞品首段结论。\n\nDETAILED_COMP_BODY_SHOULD_HIDE_WHEN_COLLAPSED\n见 [r1.md](./r1.md) 和 [r2.md](./r2.md)',
         stopReason: 'completed',
         durationMs: 18_000,
+        changedFiles: [
+          { path: './r1.md', addedLines: 12, removedLines: 0 },
+          { path: './r2.md', addedLines: 8, removedLines: 4 },
+        ],
       },
     ]
 

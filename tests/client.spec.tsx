@@ -3264,12 +3264,13 @@ describe('three-review fixes, rendering (D58 line B)', () => {
     return { view, loadEntry, row: view.container.querySelector('[data-turn-row="1"]') as HTMLElement }
   }
 
-  it('B3 fetches a turn that carries only a plan or usage and shows usage on the continuous turn', async () => {
+  it('B3 fetches a turn that carries only a plan or usage and shows usage in the composer dock', async () => {
     const entry: FullEntry = { seq: 1, kind: 'turn', message: '问题1', output: '纯文本答复',
       plan: { type: 'items', entries: [{ content: '一步', status: 'completed' }] }, usage: { used: 10, size: 100 } }
-    const { loadEntry, row } = await openTurn(entry, { hasMeta: true })
+    const { view, loadEntry, row } = await openTurn(entry, { hasMeta: true })
     await vi.waitFor(() => expect(loadEntry).toHaveBeenCalledWith(1))
-    await vi.waitFor(() => expect(row.querySelector('[data-usage-used]')).not.toBeNull())
+    await vi.waitFor(() => expect(view.container.querySelector('[data-composer-dock] [data-usage-used]')).not.toBeNull())
+    expect(row.querySelector('[data-turn-usage]')).toBeNull()
     expect(row.querySelector('[data-full="output"]')?.textContent).toBe('纯文本答复')
     expect(row.querySelector('[data-turn-blocks]')).toBeNull()
     expect(detailSnapshotEqual(detailSnapshot({ entries: [turn(1)] }), detailSnapshot({ entries: [turn(1, { hasMeta: true })] }))).toBe(false)
@@ -5133,9 +5134,10 @@ describe('1.3.1 focal turn continuity, DSH process fold & slim history', () => {
 
     const row2 = container.querySelector('[data-turn-row="2"]') as HTMLElement
     expect(row2).not.toBeNull()
-    // 1) Last live frame holds answer/usage in-place BEFORE loadEntry resolves, and process stays collapsed by default.
+    // 1) Last live frame holds answer/usage in-place BEFORE loadEntry resolves (usage in composer dock per D105), and process stays collapsed by default.
     expect(row2.querySelector('[data-full="output"]')?.textContent).toBe('本地 dev 栈已重新拉起。')
-    expect(row2.querySelector('[data-turn-usage]')).not.toBeNull()
+    expect(container.querySelector('[data-composer-dock] [data-turn-usage]')).not.toBeNull()
+    expect(row2.querySelector('[data-turn-usage]')).toBeNull()
     expect(row2.querySelector('[data-turn-process-body]')).toBeNull()
     // 2) Turn #1 stays ABOVE turn #2 in chronological order.
     const row1 = container.querySelector('[data-turn-row="1"]') as HTMLElement

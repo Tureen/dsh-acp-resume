@@ -682,7 +682,7 @@ function liveViewportMask(canScrollUp: boolean, canScrollDown: boolean): string 
  *   it collapses back to one row + settled duration (D59); opening any non-tail,
  *   settled, or history thought renders uncapped in the 1.0.1 single-scroll flow.
  */
-const ThoughtView = memo(function ThoughtView({ text, part, liveTail, shimmer, duration, t }: {
+const ThoughtView = memo(function ThoughtView({ text, part, liveTail, shimmer, duration, defaultOpen = false, boundedViewport = false, t }: {
   readonly text: string
   readonly part: 'head' | 'tail' | undefined
   /** True only while this thought is the live turn's trailing block. */
@@ -691,13 +691,17 @@ const ThoughtView = memo(function ThoughtView({ text, part, liveTail, shimmer, d
   readonly shimmer: boolean
   /** Settled duration text; absent for records before D59 and for a thought still running. */
   readonly duration: string | undefined
+  /** Bot full-session Process-First mode (D105): start expanded so thinking text is immediately readable. */
+  readonly defaultOpen?: boolean
+  /** Keep expanded settled thoughts inside a bounded scroll viewport (D105 Process-First mode). */
+  readonly boundedViewport?: boolean
   readonly t: PanelTranslate
 }): ReactNode {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(defaultOpen)
   const [prevLiveTail, setPrevLiveTail] = useState(liveTail)
   if (prevLiveTail !== liveTail) {
     setPrevLiveTail(liveTail)
-    if (prevLiveTail && !liveTail && open) setOpen(false)
+    if (prevLiveTail && !liveTail && open && !defaultOpen) setOpen(false)
   }
 
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -708,7 +712,7 @@ const ThoughtView = memo(function ThoughtView({ text, part, liveTail, shimmer, d
     canScrollDown: false,
   })
 
-  const bounded = open && liveTail
+  const bounded = open && (liveTail || boundedViewport)
 
   const toggle = useCallback(() => {
     setOpen(prev => {
@@ -1669,7 +1673,7 @@ const SteerRow = memo(function SteerRow({ text, part, t }: {
  * thought/tool steps into a DSH `ChatGroupSeat`-aligned secondary process group
  * while keeping single steps ungrouped and stage-reply text visible outside groups (1.4.0).
  */
-export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = false, active = live, cwd, initialOpenTools, defaultExpandProcess = false, onToolToggle, t }: {
+export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = false, active = live, cwd, initialOpenTools, defaultExpandProcess = false, ungroupedProcess = false, onToolToggle, t }: {
   readonly blocks: readonly ViewBlock[]
   readonly live?: boolean
   readonly active?: boolean
@@ -1679,75 +1683,91 @@ export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = fa
   readonly initialOpenTools?: ReadonlySet<string>
   /** Open process groups immediately on mount (used when user explicitly clicks the process toggle on a room reply card). */
   readonly defaultExpandProcess?: boolean
+  /** Bot full-session Process-First mode (D105): render thoughts (expanded, bounded) & tools directly without ProcessGroupRow summary wrapper. */
+  readonly ungroupedProcess?: boolean
   /** Notifies parent when a user manually expands/collapses a tool card (1.3.1). */
   readonly onToolToggle?: (toolCallId: string, open: boolean) => void
   readonly t: PanelTranslate
 }): ReactNode {
   const blocks = useStableBlocks(incoming)
   const segments = useStableSegments(blocks, live)
+  const flatKeys = useMemo(() => (ungroupedProcess ? blockKeys(blocks) : undefined), [blocks, ungroupedProcess])
+  const renderSingleBlock = (key: string, block: ViewBlock, index: number): ReactNode => {
+    const tail = index === blocks.length - 1
+    const prev = index > 0 ? blocks[index - 1] : undefined
+    const next = index < blocks.length - 1 ? blocks[index + 1] : undefined
+    switch (block.kind) {
+      case 'text':
+        return (
+          <TextView
+            key={key}
+            text={block.text}
+            part={keptPart(block.truncated)}
+            streaming={live && tail}
+            padTop={prev !== undefined && prev.kind !== 'text'}
+            padBottom={next !== undefined && next.kind !== 'text'}
+            t={t}
+          />
+        )
+      case 'thought':
+        return (
+          <ThoughtView
+            key={key}
+            text={block.text}
+            part={keptPart(block.truncated)}
+            liveTail={live && tail}
+            shimmer={live && active && tail}
+            duration={thoughtDuration(block, t)}
+            defaultOpen={ungroupedProcess}
+            boundedViewport={ungroupedProcess}
+            t={t}
+          />
+        )
+      case 'content':
+        return <div key={key} data-block="content" data-source={block.source}><ContentItem block={block.block} t={t} /></div>
+      case 'tool':
+        return (
+          <ToolCard
+            key={key}
+            block={block}
+            live={live}
+            active={active}
+            cwd={cwd}
+            defaultOpen={initialOpenTools?.has(block.toolCallId) === true}
+            onToggleOpen={onToolToggle}
+            t={t}
+          />
+        )
+      case 'compaction':
+        return <Compaction key={key} summary={block.summary} status={block.status} error={block.error} t={t} />
+      case 'steer':
+        return <SteerRow key={key} text={block.text} part={keptPart(block.truncated)} t={t} />
+    }
+  }
   return (
-    <div style={styles.root} data-turn-blocks="">
-      {segments.map((segment, segmentIndex) => {
-        if (segment.kind === 'group') {
-          return (
-            <ProcessGroupRow
-              key={segment.key}
-              members={segment.members}
-              closed={segment.closed}
-              live={live}
-              active={active}
-              hasTail={segmentIndex === segments.length - 1}
-              cwd={cwd}
-              initialOpenTools={initialOpenTools}
-              defaultOpen={defaultExpandProcess}
-              onToolToggle={onToolToggle}
-              t={t}
-            />
-          )
-        }
-        const { key, block, index } = segment
-        const tail = index === blocks.length - 1
-        const prev = index > 0 ? blocks[index - 1] : undefined
-        const next = index < blocks.length - 1 ? blocks[index + 1] : undefined
-        switch (block.kind) {
-          case 'text':
-            return (
-              <TextView
-                key={key}
-                text={block.text}
-                part={keptPart(block.truncated)}
-                streaming={live && tail}
-                padTop={prev !== undefined && prev.kind !== 'text'}
-                padBottom={next !== undefined && next.kind !== 'text'}
-                t={t}
-              />
-            )
-          case 'thought':
-            return (
-              <ThoughtView key={key} text={block.text} part={keptPart(block.truncated)}
-                liveTail={live && tail} shimmer={live && active && tail} duration={thoughtDuration(block, t)} t={t} />
-            )
-          case 'content':
-            return <div key={key} data-block="content" data-source={block.source}><ContentItem block={block.block} t={t} /></div>
-          case 'tool':
-            return (
-              <ToolCard
-                key={key}
-                block={block}
-                live={live}
-                active={active}
-                cwd={cwd}
-                defaultOpen={initialOpenTools?.has(block.toolCallId) === true}
-                onToggleOpen={onToolToggle}
-                t={t}
-              />
-            )
-          case 'compaction':
-            return <Compaction key={key} summary={block.summary} status={block.status} error={block.error} t={t} />
-          case 'steer':
-            return <SteerRow key={key} text={block.text} part={keptPart(block.truncated)} t={t} />
-        }
-      })}
+    <div style={styles.root} data-turn-blocks="" data-ungrouped-process={ungroupedProcess ? '' : undefined}>
+      {ungroupedProcess && flatKeys !== undefined
+        ? blocks.map((block, index) => renderSingleBlock(flatKeys[index]!, block, index))
+        : segments.map((segment, segmentIndex) => {
+            if (segment.kind === 'group') {
+              return (
+                <ProcessGroupRow
+                  key={segment.key}
+                  members={segment.members}
+                  closed={segment.closed}
+                  live={live}
+                  active={active}
+                  hasTail={segmentIndex === segments.length - 1}
+                  cwd={cwd}
+                  initialOpenTools={initialOpenTools}
+                  defaultOpen={defaultExpandProcess}
+                  onToolToggle={onToolToggle}
+                  t={t}
+                />
+              )
+            }
+            return renderSingleBlock(segment.key, segment.block, segment.index)
+          })}
     </div>
   )
 })

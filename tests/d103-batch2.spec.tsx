@@ -644,9 +644,9 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
 
     const p1 = container.querySelector('[data-room-post="1"]')!
     const p2 = container.querySelector('[data-room-post="2"]')!
-    // Mutation ① guard: ZERO `@` blue capsules inside user bubble!
+    // Mutation ① guard: ZERO `@` blue capsules inside user bubble, AND D105 strips leading routing `@Architect `!
     expect(p1.querySelector('[data-room-mention]')).toBeNull()
-    expect(p1.querySelector('[data-conversation-user-text]')?.textContent).toBe('@Architect 顺便看一下边界')
+    expect(p1.querySelector('[data-conversation-user-text]')?.textContent).toBe('顺便看一下边界')
     // Mutation ② guard: BOTH `@` post and non-`@` post share identical `[data-room-target-badge]` outside bubble!
     expect(p1.querySelector('[data-room-target-badge]')?.textContent).toContain('→')
     expect(p1.querySelector('[data-room-target-badge]')?.textContent).toContain('Architect')
@@ -710,14 +710,14 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
       <SharedDomainPanel domain={domain} wide onJumpToPost={() => {}} t={t} />,
     )
 
-    const taskCard = container.querySelector('[data-domain-task="T-1"]')!
-    // Shape-only status: NO text status tag (`待办`) next to title; StateDot carries status.
+    const taskCard = container.querySelector('[data-domain-task="T-1"]') as HTMLElement
+    // Kanban status: NO text status tag (`待办`) next to title; 2px left status border + persistent group header carry status.
     const statusTags = [...taskCard.querySelectorAll('[data-tag]')].filter(el => el.textContent === zh.taskStatusTodo)
     expect(statusTags).toHaveLength(0)
-    expect(taskCard.querySelector('[data-state-dot="idle"]')).not.toBeNull()
-    // Collapsed overview: title clamped to 2 lines, summary clamped to 1 line, full detail UNMOUNTED.
+    expect(taskCard.style.borderLeftWidth).toBe('2px')
+    // Collapsed overview: title clamped to 3 lines (D105 fluid right rail), summary clamped to 1 line, full detail UNMOUNTED.
     const titleEl = taskCard.querySelector<HTMLElement>('[data-domain-task-title="T-1"]')!
-    expect(titleEl.style.WebkitLineClamp).toBe('2')
+    expect(titleEl.style.WebkitLineClamp).toBe('3')
     const summaryEl = taskCard.querySelector<HTMLElement>('[data-domain-task-summary="T-1"]')!
     expect(summaryEl.style.WebkitLineClamp).toBe('1')
     expect(taskCard.querySelector('[data-domain-task-detail-full="T-1"]')).toBeNull()
@@ -917,13 +917,14 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
     const expandBtn = view.container.querySelector('[data-room-expand-btn="2"]')
     expect(expandBtn?.textContent).toContain('展开全文')
 
-    // Click process toggle on seq 2 -> opens card + sticky collapse header + 1-click ProcessGroup auto-open!
+    // Click process toggle on seq 2 -> opens card + neutral expanded header + 1-click ProcessGroup auto-open (no duplicate sticky-collapse button per D105)!
     await act(async () => {
       fireEvent.click(view.container.querySelector('[data-room-reply="2"] [data-room-process-toggle]')!)
     })
     await waitFor(() => {
       expect(view.container.querySelector('[data-room-reply="2"][data-room-reply-expanded]')).not.toBeNull()
-      expect(view.container.querySelector('[data-room-reply="2"] [data-room-sticky-collapse]')).not.toBeNull()
+      expect(view.container.querySelector('[data-room-reply="2"] [data-room-sticky-header]')).not.toBeNull()
+      expect(view.container.querySelector('[data-room-reply="2"] [data-room-sticky-collapse]')).toBeNull()
       expect(view.container.querySelector('[data-room-reply="2"] [data-process-group][data-open]')).not.toBeNull()
     })
 

@@ -16,6 +16,7 @@ import type { PlanEntryPriority, PlanEntryStatus, TurnPlan, TurnUsage } from '..
 import { DetailMarkdown } from './detail-markdown.tsx'
 import type { PanelTranslate } from './locales.ts'
 import {
+  FONT_SIZE_MICRO,
   FONT_SIZE_SECONDARY,
   FONT_SIZE_SMALL,
   IconChevronDownOutlineRegular,
@@ -38,6 +39,8 @@ export interface PlanPanelProps {
 /** Props for {@link UsageBar}. */
 export interface UsageBarProps {
   readonly usage: TurnUsage | undefined
+  /** Compact circular ring + percentage matching DSH `ContextMeter` inside `data-composer-dock` (D105). */
+  readonly compact?: boolean
   readonly t: PanelTranslate
 }
 
@@ -464,7 +467,10 @@ function formatUsedPercent(raw: number): string {
  * in hover `title`. Supports both `tokens` (agy, codex, pre-D87 logs) and
  * `percent` (kiro) records without fabricating token numbers.
  */
-export const UsageBar = memo(function UsageBar({ usage, t }: UsageBarProps): ReactNode {
+const CONTEXT_RING_RADIUS = 5.5
+const CONTEXT_RING_CIRCUMFERENCE = 2 * Math.PI * CONTEXT_RING_RADIUS
+
+export const UsageBar = memo(function UsageBar({ usage, compact = false, t }: UsageBarProps): ReactNode {
   if (!usageVisible(usage)) return null
   const isPercent = usage.kind === 'percent'
   const rawPercent = isPercent
@@ -484,6 +490,51 @@ export const UsageBar = memo(function UsageBar({ usage, t }: UsageBarProps): Rea
     ? undefined
     : t('turnUsageCost', { amount: usage.cost.amount, currency: usage.cost.currency })
   const tooltip = [summary, countsLabel, thresholdLabel, costLabel].filter((part): part is string => part !== undefined).join(' · ') // lint-allow: plain-text-dot (native HTML title tooltip)
+
+  if (compact) {
+    const strokeColor = highUsage
+      ? 'var(--dsw-alias-state-warn-primary, var(--dsw-alias-state-error-primary))'
+      : 'var(--dsw-alias-label-secondary)'
+    return (
+      <span
+        data-turn-usage=""
+        data-usage-compact=""
+        data-usage-kind={isPercent ? 'percent' : 'tokens'}
+        data-usage-warn={highUsage ? '' : undefined}
+        data-usage-threshold={threshold === undefined ? undefined : String(threshold)}
+        title={tooltip}
+        aria-label={summary}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 5,
+          flex: 'none',
+          fontSize: FONT_SIZE_MICRO,
+          lineHeight: '16px',
+          color: highUsage ? strokeColor : 'var(--dsw-alias-label-tertiary)',
+          fontVariantNumeric: 'tabular-nums',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        <svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" style={{ flex: 'none' }}>
+          <circle cx="7" cy="7" r={CONTEXT_RING_RADIUS} fill="none" stroke="var(--dsw-alias-border-l2)" strokeWidth="2" />
+          <circle
+            data-usage-fill=""
+            cx="7"
+            cy="7"
+            r={CONTEXT_RING_RADIUS}
+            fill="none"
+            stroke={strokeColor}
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeDasharray={`${(CONTEXT_RING_CIRCUMFERENCE * fillPercent) / 100} ${CONTEXT_RING_CIRCUMFERENCE}`}
+            transform="rotate(-90 7 7)"
+          />
+        </svg>
+        <span data-usage-used="">{summary}</span>
+      </span>
+    )
+  }
 
   return (
     <div

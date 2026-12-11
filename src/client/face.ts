@@ -74,6 +74,8 @@ export interface PanelChat {
   readonly groupName?: string
   /** Workbench Group member cannot mount on-demand peer history reading on this backend (D100); memory-only. */
   readonly groupContextUnavailable?: true
+  /** Latest reported context usage for this chat (D105); memory-only projection for composer dock ring. */
+  readonly latestUsage?: TurnUsage
 }
 
 /** Persistent workbench Bot profile (D100 / 1.9.3; structural twin of `BotProfile`). */
@@ -140,6 +142,13 @@ export interface PanelGroupTurnActivity {
   readonly at: number
 }
 
+/** One file modified by a write/edit tool call during a Bot's group turn (D105). */
+export interface PanelGroupChangedFile {
+  readonly path: string
+  readonly addedLines?: number
+  readonly removedLines?: number
+}
+
 /** Pointer-only Bot reply in a Group Room (`groups/<id>.jsonl`, D100). */
 export interface PanelGroupReplyPost {
   readonly seq: number
@@ -156,6 +165,7 @@ export interface PanelGroupReplyPost {
   readonly durationMs?: number
   readonly error?: string
   readonly activities?: readonly PanelGroupTurnActivity[]
+  readonly changedFiles?: readonly PanelGroupChangedFile[]
 }
 
 /** One shared work item in a Group's Shared Domain panel (D101-B / D101-C). */

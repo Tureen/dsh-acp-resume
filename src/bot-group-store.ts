@@ -28,6 +28,7 @@ import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
 import { MainContextArgError, truncateUtf8Safe } from './main-context-reader.js'
 import type { GroupTaskDeltaSlice, GroupTaskPulse } from './group-tasks.js'
 import { commandKind } from './settings-rules.js'
+import type { TurnChangedFile } from './turn-deliverables.js'
 
 /** Maximum UTF-8 byte size for a Bot's `MEMORY.md` (D100 MVP-1: 8 KiB). */
 export const BOT_MEMORY_MAX_BYTES = 8 * 1024
@@ -178,9 +179,9 @@ export interface GroupTurnActivity {
   readonly redacted?: true
 }
 
-/** Placeholder summary left in room history after a human purges a task (no task text survives). */
-export function redactedActivitySummary(taskId: string): string {
-  return `${taskId}（已清除）`
+/** Placeholder summary left in room history after a human purges a task (no task text or internal id survives, D105). */
+export function redactedActivitySummary(_taskId: string): string {
+  return '已清除的工作事项'
 }
 
 /** Copy of `activities` with the text of every activity referring to `taskId` replaced by the purge placeholder. */
@@ -210,6 +211,8 @@ export interface GroupReplyPost {
   readonly error?: string
   /** Optional shared-domain write activities performed during this turn (D101-B / D101-C). */
   readonly activities?: readonly GroupTurnActivity[]
+  /** Optional files actually modified by write/edit tool calls during this turn (D105; never prose links). */
+  readonly changedFiles?: readonly TurnChangedFile[]
 }
 
 /** One persisted line in `groups/<groupId>.jsonl`. */
@@ -1046,6 +1049,9 @@ export class GroupRoomLog {
           ...(draft.activities !== undefined && draft.activities.length > 0
             ? { activities: draft.activities.slice(0, 12) }
             : {}),
+          ...(draft.changedFiles !== undefined && draft.changedFiles.length > 0
+            ? { changedFiles: draft.changedFiles.slice(0, 64) }
+            : {}),
         }
     mkdirSync(dirname(file), { recursive: true })
     appendFileSync(file, `${JSON.stringify(entry)}\n`, 'utf8')
@@ -1186,6 +1192,25 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
             ...(obj['redacted'] === true ? { redacted: true as const } : {}),
           }]
         })
+    const rawChangedFiles = Array.isArray(raw['changedFiles']) ? raw['changedFiles'] : undefined
+    const changedFiles = rawChangedFiles === undefined
+      ? undefined
+      : rawChangedFiles.flatMap((item): TurnChangedFile[] => {
+          if (typeof item !== 'object' || item === null || Array.isArray(item)) return []
+          const obj = item as Record<string, unknown>
+          if (typeof obj['path'] !== 'string' || obj['path'].trim() === '') return []
+          const addedLines = typeof obj['addedLines'] === 'number' && Number.isFinite(obj['addedLines']) && obj['addedLines'] >= 0
+            ? Math.floor(obj['addedLines'])
+            : undefined
+          const removedLines = typeof obj['removedLines'] === 'number' && Number.isFinite(obj['removedLines']) && obj['removedLines'] >= 0
+            ? Math.floor(obj['removedLines'])
+            : undefined
+          return [{
+            path: obj['path'].trim(),
+            ...(addedLines === undefined ? {} : { addedLines }),
+            ...(removedLines === undefined ? {} : { removedLines }),
+          }]
+        })
     return {
       seq: raw['seq'],
       kind: 'reply',
@@ -1201,6 +1226,7 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       ...(typeof raw['durationMs'] === 'number' && Number.isFinite(raw['durationMs']) ? { durationMs: raw['durationMs'] } : {}),
       ...(typeof raw['error'] === 'string' ? { error: raw['error'] } : {}),
       ...(activities !== undefined && activities.length > 0 ? { activities } : {}),
+      ...(changedFiles !== undefined && changedFiles.length > 0 ? { changedFiles } : {}),
     }
   }
   return undefined

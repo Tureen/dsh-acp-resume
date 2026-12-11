@@ -47,7 +47,8 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
 import type { BackendReport, BackendStatusSnapshot } from './backend-status.js'
 import { LiveBuffer, type LiveSubscription } from './live-buffer.js'
-import { TurnTimeline, type TurnEvent } from './turn-events.js'
+import { TurnTimeline, type TurnEvent, type TurnUsage } from './turn-events.js'
+import { extractChangedFilesFromBlocks, type TurnChangedFile } from './turn-deliverables.js'
 import type { BackendSelectableOptions, ChatOptions, SessionChoices } from './chat-options.js'
 import type { AcpConnection, AcpSessionSpec, AcpSteerMode, AcpSteerResult, OpenAcpMode } from './connection.js'
 import { AcpConnectionError, AcpSteerUnsupportedError, isLoadSessionMissing, openAcpAdmin, openAcpConnection } from './connection.js'
@@ -339,6 +340,8 @@ export interface PooledChatInfo {
   readonly groupName?: string
   /** Workbench group member cannot mount read-only peer MCP tools on this backend (e.g., Codex MVP per D100 probe); memory-only projection. */
   readonly groupContextUnavailable?: true
+  /** Latest reported context usage for this chat (live or most recent settled turn); memory-only projection (D105). */
+  readonly latestUsage?: TurnUsage
 }
 
 /** Mid-turn steer availability reported by list tools (D51). */
@@ -394,6 +397,8 @@ export interface PoolSendResult {
   readonly diagnostic: string | undefined
   /** Host-classified failure reason when `stopReason === 'error'` (D50); absent otherwise. */
   readonly failureKind?: FailureKind
+  /** Files actually modified by write/edit tool calls in this turn (D105); absent when none. */
+  readonly changedFiles?: readonly TurnChangedFile[]
 }
 
 /**
@@ -1077,6 +1082,8 @@ export class AcpSessionPool {
   private readonly activeTeams = new Map<string, string>()
   /** Latest session title reported by `session_info_update` per chat; memory only, never persisted (D58 Step 4). */
   private readonly sessionTitles = new Map<string, string>()
+  /** Latest context usage reported per chat; memory only, never persisted (D105). */
+  private readonly latestUsageByChat = new Map<string, TurnUsage>()
   /** Deduplicates repeated team-config warnings per `(path, error)` across calls (D57). */
   private readonly teamWarnDeduper = new TeamConfigWarnDeduper()
   private disposed = false
@@ -1132,6 +1139,7 @@ export class AcpSessionPool {
         ...(groupName === undefined ? {} : { groupName }),
         ...(this.isMainContextUnavailable(e.chatId, e.direct === true, e.ownerSessionId, active, e.turnCount) ? { mainContextUnavailable: true as const } : {}),
         ...(this.isGroupContextUnavailable(e.chatId, backend, groupId, active, e.turnCount) ? { groupContextUnavailable: true as const } : {}),
+        ...(this.latestUsageFor(e.chatId) === undefined ? {} : { latestUsage: this.latestUsageFor(e.chatId) }),
       })
     })
   }
@@ -1226,6 +1234,17 @@ export class AcpSessionPool {
       return true
     }
     return false
+  }
+
+  /** Latest reported context usage for `chatId` (live turn snapshot if in-flight, else last cached turn usage; D105). */
+  private latestUsageFor(chatId: string): TurnUsage | undefined {
+    const live = this.live.get(chatId)
+    const liveUsage = live?.timeline?.snapshot().usage
+    if (liveUsage !== undefined) {
+      this.latestUsageByChat.set(chatId, liveUsage)
+      return liveUsage
+    }
+    return this.latestUsageByChat.get(chatId)
   }
 
   /** Whether this chat's backend can delete its remote session: a live connection's word, else the last one remembered. */
@@ -1766,6 +1785,8 @@ export class AcpSessionPool {
       // A thought still open at settle ends at the turn's settle time (D59).
       timeline.settle(settledAt)
       const structured = timeline.snapshot()
+      if (structured.usage !== undefined) this.latestUsageByChat.set(chatId, structured.usage)
+      const changedFiles = extractChangedFilesFromBlocks(structured.blocks, entry.cwd)
       this.logEntry(chatId, {
         kind: 'turn', startedAt, at: settledAt, message, output, stopReason: turn.stopReason, freshSession,
         ...(turn.diagnostic === undefined ? {} : { diagnostic: turn.diagnostic }),
@@ -1799,6 +1820,7 @@ export class AcpSessionPool {
             durationMs: Math.max(0, settledAt - startedAt),
             ...(turn.stopReason === 'error' ? { error: failureKind ?? 'error' } : {}),
             ...(steeredActivities.length > 0 ? { activities: steeredActivities } : {}),
+            ...(changedFiles.length > 0 ? { changedFiles } : {}),
           })
         }
       }
@@ -1820,6 +1842,7 @@ export class AcpSessionPool {
         freshSessionReason,
         diagnostic: turn.diagnostic,
         ...(failureKind === undefined ? {} : { failureKind }),
+        ...(changedFiles.length > 0 ? { changedFiles } : {}),
       }
     } finally {
       const steeredOnError = this.takeSteeredGroupReply(chat)
@@ -1969,6 +1992,7 @@ export class AcpSessionPool {
     }
     this.reconnectOverrides.delete(chatId)
     this.sessionTitles.delete(chatId)
+    this.latestUsageByChat.delete(chatId)
     this.turnLog.remove(chatId)
     this.lastMemoryVersionByChat.delete(chatId)
     this.activeRoomPostSeqByChat.delete(chatId)
@@ -2605,9 +2629,16 @@ export class AcpSessionPool {
     let routedToLastReplier = false
 
     if (parsed.chatIds.length === 0) {
-      // D103 Node 15 + D100 A2: unmentioned post routes to the most recent completed replier, falling back to Main Bot.
+      // D103 Node 15 + D105: unmentioned post routes via 4-tier priority (explicit tail @ -> in-flight -> last completed replier -> Main Bot).
       const memberIds = new Set(group.members.map(m => m.chatId))
-      const implicit = resolveImplicitGroupReplyTarget(existingPosts, memberIds, group.hostChatId)
+      const inFlightInGroup: { readonly chatId: string; readonly startedAt: number }[] = []
+      for (const m of group.members) {
+        const inf = this.live.get(m.chatId)?.inFlight
+        if (inf !== undefined && inf.groupId === groupId) {
+          inFlightInGroup.push({ chatId: m.chatId, startedAt: inf.startedAt })
+        }
+      }
+      const implicit = resolveImplicitGroupReplyTarget(existingPosts, memberIds, group.hostChatId, inFlightInGroup)
       const resolved = this.assertGroupTargetAvailable(
         group,
         implicit?.chatId ?? group.hostChatId,
@@ -2766,6 +2797,7 @@ export class AcpSessionPool {
             durationMs: Math.max(0, now - startedAt),
             ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
             ...(activities.length > 0 ? { activities } : {}),
+            ...(result.changedFiles !== undefined && result.changedFiles.length > 0 ? { changedFiles: result.changedFiles } : {}),
           })
         })
         .catch(() => {
@@ -2900,6 +2932,7 @@ export class AcpSessionPool {
           durationMs: Math.max(0, now - startedAt),
           ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
           ...(activities.length > 0 ? { activities } : {}),
+          ...(result.changedFiles !== undefined && result.changedFiles.length > 0 ? { changedFiles: result.changedFiles } : {}),
         })
       })
       .catch(() => {
@@ -3039,6 +3072,7 @@ export class AcpSessionPool {
           durationMs: Math.max(0, now - startedAt),
           ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
           ...(activities.length > 0 ? { activities } : {}),
+          ...(result.changedFiles !== undefined && result.changedFiles.length > 0 ? { changedFiles: result.changedFiles } : {}),
         })
       })
       .catch(() => {
@@ -3319,20 +3353,22 @@ export class AcpSessionPool {
         if (toolName === 'create_task') {
           const args = parseCreateTaskArgs(rawArgs)
           const outcome = this.groupTasks.createTask(group.id, actor, args, peers, sourcePostSeq)
-          const hints: string[] = []
+          const hints: string[] = [
+            'When mentioning this task to the user in room replies, refer to it by its title—NEVER by its internal id (such as T-1). Keep the id for MCP tool calls only.',
+          ]
           if (outcome.transitionedToDone) {
             hints.push('Task completed. If this produced reusable conclusions for peers, distill them into your own board via `write_own_board`.')
           } else if (outcome.transitionedToBlocked) {
             hints.push('Task marked blocked. Update your own board\'s `## 进行中` section with current status and next step so a peer or user can unblock it.')
           }
+          const clipTaskTitle = (raw: string): string => {
+            const chars = Array.from(raw.trim())
+            return chars.length <= 20 ? chars.join('') : `${chars.slice(0, 20).join('')}…`
+          }
           this.recordTurnActivity(callerChatId, {
             kind: outcome.task.status === 'blocked' ? 'task-blocked' : outcome.task.status === 'done' ? 'task-done' : 'task-created',
             taskId: outcome.task.id,
-            summary: outcome.task.status === 'blocked'
-              ? `${outcome.task.id} ${outcome.task.blockedReason ?? outcome.task.title}`
-              : outcome.task.status === 'done'
-                ? `${outcome.task.id} ${outcome.task.outcome ?? outcome.task.title}`
-                : `${outcome.task.id} ${outcome.task.title}`,
+            summary: clipTaskTitle(outcome.task.title),
             at: outcome.task.updatedAt,
           })
           return { text: formatTaskMutation(groupMeta, 'created', outcome.task, outcome.revision, hints) }
@@ -3341,7 +3377,9 @@ export class AcpSessionPool {
           const args = parseUpdateTaskArgs(rawArgs)
           try {
             const outcome = this.groupTasks.updateTask(group.id, actor, args, peers, sourcePostSeq)
-            const hints: string[] = []
+            const hints: string[] = [
+              'When mentioning this task to the user in room replies, refer to it by its title—NEVER by its internal id (such as T-1). Keep the id for MCP tool calls only.',
+            ]
             if (outcome.transitionedToDone) {
               hints.push('Task completed. If this produced reusable conclusions for peers, distill them into your own board via `write_own_board`.')
             }
@@ -3353,14 +3391,14 @@ export class AcpSessionPool {
               : outcome.transitionedToDone
                 ? 'task-done'
                 : 'task-updated'
+            const clipTaskTitle = (raw: string): string => {
+              const chars = Array.from(raw.trim())
+              return chars.length <= 20 ? chars.join('') : `${chars.slice(0, 20).join('')}…`
+            }
             this.recordTurnActivity(callerChatId, {
               kind: actKind,
               taskId: outcome.task.id,
-              summary: actKind === 'task-blocked'
-                ? `${outcome.task.id} ${outcome.task.blockedReason ?? outcome.task.title}`
-                : actKind === 'task-done'
-                  ? `${outcome.task.id} ${outcome.task.outcome ?? outcome.task.title}`
-                  : `${outcome.task.id} ${outcome.task.title}`,
+              summary: clipTaskTitle(outcome.task.title),
               at: outcome.task.updatedAt,
             })
             return { text: formatTaskMutation(groupMeta, 'updated', outcome.task, outcome.revision, hints) }
@@ -3375,10 +3413,14 @@ export class AcpSessionPool {
           const args = parseDeleteTaskArgs(rawArgs)
           try {
             const deleted = this.groupTasks.deleteTask(group.id, actor, args)
+            const clipTaskTitle = (raw: string): string => {
+              const chars = Array.from(raw.trim())
+              return chars.length <= 20 ? chars.join('') : `${chars.slice(0, 20).join('')}…`
+            }
             this.recordTurnActivity(callerChatId, {
               kind: 'task-deleted',
               taskId: deleted.task.id,
-              summary: `${deleted.task.id} ${deleted.task.title}`,
+              summary: clipTaskTitle(deleted.task.title),
               at: deleted.task.updatedAt,
             })
             return { text: formatTaskMutation(groupMeta, 'deleted', deleted.task, deleted.revision) }

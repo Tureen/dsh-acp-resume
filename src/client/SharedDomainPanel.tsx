@@ -90,7 +90,7 @@ const styles = {
     overflow: 'hidden',
   },
   panelWide: {
-    width: 288,
+    width: 'clamp(288px, 22vw, 400px)',
     flex: 'none',
     borderLeft: CARD_BORDER,
   },
@@ -200,6 +200,110 @@ const styles = {
     minWidth: 0,
     boxSizing: 'border-box',
   },
+  taskAccentDoing: {
+    borderLeftWidth: 2,
+    borderLeftStyle: 'solid',
+    borderLeftColor: 'var(--dsw-alias-state-business-primary)',
+  },
+  taskAccentBlocked: {
+    borderLeftWidth: 2,
+    borderLeftStyle: 'solid',
+    borderLeftColor: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-error-primary))',
+  },
+  taskAccentTodo: {
+    borderLeftWidth: 2,
+    borderLeftStyle: 'solid',
+    borderLeftColor: 'var(--dsw-alias-border-l3, var(--dsw-alias-border-l2))',
+  },
+  taskAccentDone: {
+    borderLeftWidth: 2,
+    borderLeftStyle: 'solid',
+    borderLeftColor: 'var(--dsw-alias-state-success-primary, var(--dsw-alias-state-business-primary))',
+  },
+  taskDoneCompactCard: {
+    padding: '5px 8px 5px 9px',
+    gap: 3,
+  },
+  taskDoneCompactRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+  },
+  taskDoneCheck: {
+    flex: 'none',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    color: 'var(--dsw-alias-state-success-primary, var(--dsw-alias-state-business-primary))',
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 700,
+    lineHeight: '16px',
+  },
+  taskDoneTitleSingle: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: FONT_SIZE_SMALL,
+    fontWeight: 400,
+    lineHeight: '17px',
+    color: 'var(--dsw-alias-label-secondary)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  kanbanProgressRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    padding: '2px 2px 4px',
+    minWidth: 0,
+  },
+  kanbanProgressTrack: {
+    flex: 1,
+    minWidth: 0,
+    height: 4,
+    borderRadius: 999,
+    background: 'var(--dsw-alias-border-l2)',
+    overflow: 'hidden',
+  },
+  kanbanProgressFill: {
+    height: '100%',
+    borderRadius: 999,
+    background: 'var(--dsw-alias-state-success-primary, var(--dsw-alias-state-business-primary))',
+    transition: 'width 200ms cubic-bezier(0.2, 0.8, 0.2, 1)',
+  },
+  kanbanProgressCount: {
+    flex: 'none',
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 500,
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontVariantNumeric: 'tabular-nums',
+  },
+  kanbanGroup: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 5,
+    minWidth: 0,
+  },
+  kanbanGroupHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+    padding: '2px 2px 0',
+    minWidth: 0,
+  },
+  kanbanGroupLabel: {
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 600,
+    color: 'var(--dsw-alias-label-tertiary)',
+    letterSpacing: '0.01em',
+  },
+  kanbanGroupCount: {
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontVariantNumeric: 'tabular-nums',
+  },
   itemCardBlocked: {
     borderColor: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-border-l2))',
   },
@@ -219,14 +323,6 @@ const styles = {
     justifyContent: 'center',
     height: 17,
     flex: 'none',
-  },
-  taskId: {
-    flex: 'none',
-    fontSize: FONT_SIZE_MICRO,
-    fontWeight: 600,
-    lineHeight: '17px',
-    color: 'var(--dsw-alias-label-tertiary)',
-    fontVariantNumeric: 'tabular-nums',
   },
   taskToggleBtn: {
     flex: 1,
@@ -260,7 +356,7 @@ const styles = {
     overflow: 'hidden',
     display: '-webkit-box',
     WebkitBoxOrient: 'vertical',
-    WebkitLineClamp: 2,
+    WebkitLineClamp: 3,
   },
   taskTitleExpanded: {
     flex: 1,
@@ -411,7 +507,7 @@ const styles = {
     overflow: 'hidden',
     display: '-webkit-box',
     WebkitBoxOrient: 'vertical',
-    WebkitLineClamp: 3,
+    WebkitLineClamp: 4,
   },
   boardBody: {
     minWidth: 0,
@@ -499,13 +595,26 @@ function taskStatusLabel(status: PanelGroupTask['status'], t: PanelTranslate): s
  */
 function boardPreviewContent(content: string): string {
   const stripped = content.replace(/^\s*#{1,6}\s*(?:结论|核心结论|摘要|总结|Conclusion|Summary)\s*(?:\r?\n)+/i, '')
-  return cleanPreview(stripped, { maxLines: 3, maxChars: 180 }) || cleanPreview(content, { maxLines: 3, maxChars: 180 }) || content
+  return cleanPreview(stripped, { maxLines: 4, maxChars: 240 }) || cleanPreview(content, { maxLines: 4, maxChars: 240 }) || content
+}
+
+const DONE_VISIBLE_LIMIT = 5
+
+function taskAccentStyle(status: PanelGroupTask['status'], deleted: boolean): CSSProperties {
+  if (deleted) return styles.taskAccentTodo
+  switch (status) {
+    case 'doing': return styles.taskAccentDoing
+    case 'blocked': return styles.taskAccentBlocked
+    case 'done': return styles.taskAccentDone
+    case 'todo': return styles.taskAccentTodo
+  }
 }
 
 const TaskItemCard = memo(function TaskItemCard({
   task,
   deleted,
   highlighted,
+  justSettled = false,
   now,
   canPurge,
   onRequestPurge,
@@ -515,6 +624,7 @@ const TaskItemCard = memo(function TaskItemCard({
   readonly task: PanelGroupTask
   readonly deleted: boolean
   readonly highlighted: boolean
+  readonly justSettled?: boolean
   readonly now: number
   readonly canPurge: boolean
   readonly onRequestPurge: (task: PanelGroupTask) => void
@@ -526,6 +636,7 @@ const TaskItemCard = memo(function TaskItemCard({
   const icons = domainIcons()
   const statusLabel = taskStatusLabel(task.status, t)
   const hasJump = task.sourcePostSeq !== undefined && onJumpToPost !== undefined
+  const isDoneCompact = !deleted && task.status === 'done'
 
   const blockedLine = !deleted && task.status === 'blocked' && task.blockedReason !== undefined
     ? `${task.blockedReason}${task.blockedOn !== undefined ? ` (${t('taskBlockedOnLabel', { target: task.blockedOn })})` : ''}`
@@ -558,7 +669,8 @@ const TaskItemCard = memo(function TaskItemCard({
 
   const cardStyle: CSSProperties = {
     ...styles.itemCard,
-    ...(task.status === 'blocked' && !deleted ? styles.itemCardBlocked : {}),
+    ...taskAccentStyle(task.status, deleted),
+    ...(isDoneCompact ? styles.taskDoneCompactCard : {}),
     ...(highlighted ? styles.itemCardHighlighted : {}),
   }
 
@@ -567,6 +679,88 @@ const TaskItemCard = memo(function TaskItemCard({
   const actorTitle = hasExtraActor
     ? t('taskMetaParticipantsTitle', { assignee: task.assigneeName!, updater: task.updatedBy.name })
     : (!deleted && task.assigneeName !== undefined ? t('taskAssigneeLabel', { name: task.assigneeName }) : primaryName)
+
+  const menuNode = menuItems.length > 0 ? (
+    <Menu
+      open={menuOpen}
+      onClose={() => { setMenuOpen(false) }}
+      portal
+      autoFocus
+      align="end"
+      items={menuItems}
+      onSelect={(id) => {
+        setMenuOpen(false)
+        if (id === 'toggle-detail') setExpanded(v => !v)
+        else if (id === 'jump-post' && task.sourcePostSeq !== undefined) onJumpToPost?.(task.sourcePostSeq)
+        else if (id === 'purge') onRequestPurge(task)
+      }}
+      anchor={(
+        <Button
+          size="sm"
+          variant="ghost"
+          className="acp-kanban-more-btn"
+          style={styles.iconBtn}
+          aria-label={t('sharedDomainMoreActionsAria')}
+          data-domain-task-menu={task.id}
+          data-kanban-more-visible=""
+          onClick={() => { setMenuOpen(v => !v) }}
+        >
+          {icons.more}
+        </Button>
+      )}
+    />
+  ) : null
+
+  if (isDoneCompact) {
+    return (
+      <div
+        className={justSettled ? 'acp-kanban-settled' : undefined}
+        style={cardStyle}
+        data-domain-task={task.id}
+        data-domain-task-status="done"
+        data-domain-task-compact=""
+        data-domain-task-settled={justSettled ? '' : undefined}
+        data-domain-task-expanded={expanded ? task.id : undefined}
+      >
+        <div style={styles.taskDoneCompactRow}>
+          <button
+            type="button"
+            style={{ ...styles.taskToggleBtn, flexDirection: 'row', alignItems: 'center', gap: 6 }}
+            aria-expanded={canExpand ? expanded : undefined}
+            data-domain-task-toggle={task.id}
+            onClick={() => { if (canExpand) setExpanded(v => !v) }}
+          >
+            <span style={styles.taskDoneCheck} aria-label={statusLabel} title={statusLabel}>✓</span>
+            <span
+              style={expanded ? styles.taskTitleExpanded : styles.taskDoneTitleSingle}
+              title={task.title}
+              data-domain-task-title={task.id}
+            >
+              {task.title}
+            </span>
+          </button>
+          <span
+            style={styles.boardTime}
+            title={formatTurnTimeTitle(t, { at: task.updatedAt }, now)}
+          >
+            {formatTurnTime(t, { at: task.updatedAt }, now)}
+          </span>
+          {menuNode}
+        </div>
+        {expanded ? (
+          <div style={styles.taskDetailExpandedBox} data-domain-task-detail-full={task.id}>
+            {outcomeLine !== undefined ? (
+              <p style={styles.taskDetail} data-domain-task-outcome={task.id}>{outcomeLine}</p>
+            ) : null}
+            <div style={styles.metaLine} data-domain-task-meta={task.id}>
+              <span style={styles.metaName} title={actorTitle}>{primaryName}</span>
+              {task.updatedBy.kind === 'bot' ? <Tag tone="neutral">{t('sharedDomainAiBadge')}</Tag> : null}
+            </div>
+          </div>
+        ) : null}
+      </div>
+    )
+  }
 
   return (
     <div
@@ -584,26 +778,9 @@ const TaskItemCard = memo(function TaskItemCard({
           onClick={() => { if (canExpand) setExpanded(v => !v) }}
         >
           <div style={styles.taskTitleRow}>
-            <span style={styles.taskDotWrap} title={statusLabel} aria-label={statusLabel}>
-              {!deleted && task.status === 'doing' ? (
-                <span
-                  data-state-dot="ongoing"
-                  style={{
-                    display: 'inline-block',
-                    width: 6,
-                    height: 6,
-                    borderRadius: '50%',
-                    background: 'var(--dsw-alias-state-business-primary)',
-                  }}
-                />
-              ) : (
-                <StateDot state={deleted ? 'idle' : taskDotState(task.status)} />
-              )}
-            </span>
-            <span style={styles.taskId}>{task.id}</span>
             <span
               style={expanded ? styles.taskTitleExpanded : styles.taskTitleClamped}
-              title={task.title}
+              title={`${statusLabel} — ${task.title}`}
               data-domain-task-title={task.id}
             >
               {task.title}
@@ -622,34 +799,7 @@ const TaskItemCard = memo(function TaskItemCard({
           ) : null}
         </button>
 
-        {menuItems.length > 0 ? (
-          <Menu
-            open={menuOpen}
-            onClose={() => { setMenuOpen(false) }}
-            portal
-            autoFocus
-            align="end"
-            items={menuItems}
-            onSelect={(id) => {
-              setMenuOpen(false)
-              if (id === 'toggle-detail') setExpanded(v => !v)
-              else if (id === 'jump-post' && task.sourcePostSeq !== undefined) onJumpToPost?.(task.sourcePostSeq)
-              else if (id === 'purge') onRequestPurge(task)
-            }}
-            anchor={(
-              <Button
-                size="sm"
-                variant="ghost"
-                style={styles.iconBtn}
-                aria-label={t('sharedDomainMoreActionsAria')}
-                data-domain-task-menu={task.id}
-                onClick={() => { setMenuOpen(v => !v) }}
-              >
-                {icons.more}
-              </Button>
-            )}
-          />
-        ) : null}
+        {menuNode}
       </div>
 
       {/* D62 / D77: full task details mount ONLY while expanded (bounded scroll box). */}
@@ -777,9 +927,11 @@ const BoardMemberCard = memo(function BoardMemberCard({
               <Button
                 size="sm"
                 variant="ghost"
+                className="acp-kanban-more-btn"
                 style={styles.iconBtn}
                 aria-label={t('sharedDomainMoreActionsAria')}
                 data-domain-board-menu={board.chatId}
+                data-kanban-more-visible=""
                 onClick={() => { setMenuOpen(v => !v) }}
               >
                 {icons.more}
@@ -875,7 +1027,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   const icons = domainIcons()
 
   const [tasksOpen, setTasksOpen] = useState(true)
-  const [doneOpen, setDoneOpen] = useState(false)
+  const [doneShowAll, setDoneShowAll] = useState(false)
   const [deletedOpen, setDeletedOpen] = useState(false)
   const [boardsOpen, setBoardsOpen] = useState(true)
   const [expandedBoards, setExpandedBoards] = useState<ReadonlySet<string>>(() => new Set())
@@ -883,21 +1035,57 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   const [pendingPurgeTask, setPendingPurgeTask] = useState<PanelGroupTask | undefined>(undefined)
   const [actionBusy, setActionBusy] = useState(false)
 
-  const openTasks = useMemo(() => {
-    const rank: Record<PanelGroupTask['status'], number> = { blocked: 0, doing: 1, todo: 2, done: 3 }
-    return snap.tasks
-      .filter(item => item.status !== 'done')
-      .slice()
-      .sort((a, b) => (rank[a.status] - rank[b.status]) || (b.updatedAt - a.updatedAt))
+  // Track non-done -> done transitions to play a 200ms Kanban settle animation (reduced-motion safe via CSS).
+  const prevStatusByIdRef = useRef<Map<string, PanelGroupTask['status']>>(new Map())
+  const [recentlySettledIds, setRecentlySettledIds] = useState<ReadonlySet<string>>(() => new Set())
+  useEffect(() => {
+    const prev = prevStatusByIdRef.current
+    const newlyDone: string[] = []
+    for (const item of snap.tasks) {
+      const oldStatus = prev.get(item.id)
+      if (oldStatus !== undefined && oldStatus !== 'done' && item.status === 'done') {
+        newlyDone.push(item.id)
+      }
+    }
+    const nextMap = new Map<string, PanelGroupTask['status']>()
+    for (const item of snap.tasks) nextMap.set(item.id, item.status)
+    prevStatusByIdRef.current = nextMap
+    if (newlyDone.length === 0) return
+    setRecentlySettledIds(curr => {
+      const next = new Set(curr)
+      for (const id of newlyDone) next.add(id)
+      return next
+    })
+    const timer = setTimeout(() => {
+      setRecentlySettledIds(curr => {
+        const next = new Set(curr)
+        for (const id of newlyDone) next.delete(id)
+        return next
+      })
+    }, 260)
+    return () => { clearTimeout(timer) }
   }, [snap.tasks])
-  const doneTasks = useMemo(() => snap.tasks.filter(item => item.status === 'done'), [snap.tasks])
+
+  const kanbanGroups = useMemo(() => {
+    const sortDesc = (list: readonly PanelGroupTask[]): readonly PanelGroupTask[] =>
+      list.slice().sort((a, b) => b.updatedAt - a.updatedAt)
+    const doing = sortDesc(snap.tasks.filter(item => item.status === 'doing'))
+    const blocked = sortDesc(snap.tasks.filter(item => item.status === 'blocked'))
+    const todo = sortDesc(snap.tasks.filter(item => item.status === 'todo'))
+    const done = sortDesc(snap.tasks.filter(item => item.status === 'done'))
+    return { doing, blocked, todo, done }
+  }, [snap.tasks])
+  const doneTasks = kanbanGroups.done
+  const totalTasksCount = snap.tasks.length
+  const progressPct = totalTasksCount > 0 ? Math.round((doneTasks.length / totalTasksCount) * 100) : 0
 
   // Auto-open section & scroll to highlighted task/board when user clicks a room activity chip.
   useEffect(() => {
     if (highlighted === undefined) return
     if (highlighted.kind === 'task') {
       setTasksOpen(true)
-      if (doneTasks.some(item => item.id === highlighted.id)) setDoneOpen(true)
+      const doneIdx = doneTasks.findIndex(item => item.id === highlighted.id)
+      if (doneIdx >= DONE_VISIBLE_LIMIT) setDoneShowAll(true)
       if (snap.deletedTasks.some(item => item.id === highlighted.id)) setDeletedOpen(true)
     } else {
       setBoardsOpen(true)
@@ -995,52 +1183,75 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
           {tasksOpen ? (
             <div style={styles.sectionBody} data-shared-domain-tasks-body="">
               <p style={styles.sectionSubtitle}>{t('sharedDomainTasksSubtitle')}</p>
-              {openTasks.length === 0 && doneTasks.length === 0 && snap.deletedTasks.length === 0 ? (
-                <p style={styles.emptyText} data-shared-domain-tasks-empty="">{t('sharedDomainTasksEmpty')}</p>
-              ) : null}
-              {openTasks.map(task => (
-                <TaskItemCard
-                  key={task.id}
-                  task={task}
-                  deleted={false}
-                  highlighted={highlighted?.kind === 'task' && highlighted.id === task.id}
-                  now={now}
-                  canPurge={onPurgeTask !== undefined}
-                  onRequestPurge={setPendingPurgeTask}
-                  onJumpToPost={onJumpToPost}
-                  t={t}
-                />
-              ))}
-              {doneTasks.length > 0 ? (
-                <div style={styles.subFoldWrap} data-shared-domain-done-fold="">
-                  <DisclosureRow
-                    icon={null}
-                    title={t('sharedDomainTasksDoneFold', { count: doneTasks.length })}
-                    titleClassName={DISCLOSURE_TITLE_CLASS}
-                    open={doneOpen}
-                    expandable
-                    expandOnRowClick
-                    onToggle={() => { setDoneOpen(v => !v) }}
-                  />
-                  {doneOpen ? (
-                    <div style={{ ...styles.sectionBody, marginTop: 6 }}>
-                      {doneTasks.map(task => (
-                        <TaskItemCard
-                          key={task.id}
-                          task={task}
-                          deleted={false}
-                          highlighted={highlighted?.kind === 'task' && highlighted.id === task.id}
-                          now={now}
-                          canPurge={onPurgeTask !== undefined}
-                          onRequestPurge={setPendingPurgeTask}
-                          onJumpToPost={onJumpToPost}
-                          t={t}
-                        />
-                      ))}
-                    </div>
-                  ) : null}
+              {totalTasksCount > 0 ? (
+                <div
+                  style={styles.kanbanProgressRow}
+                  data-domain-tasks-progress=""
+                  aria-label={t('kanbanProgressCount', { done: doneTasks.length, total: totalTasksCount })}
+                >
+                  <div style={styles.kanbanProgressTrack}>
+                    <div
+                      style={{ ...styles.kanbanProgressFill, width: `${progressPct}%` }}
+                      data-domain-tasks-progress-fill=""
+                    />
+                  </div>
+                  <span style={styles.kanbanProgressCount} data-domain-tasks-progress-count="">
+                    {t('kanbanProgressCount', { done: doneTasks.length, total: totalTasksCount })}
+                  </span>
                 </div>
               ) : null}
+              {totalTasksCount === 0 && snap.deletedTasks.length === 0 ? (
+                <p style={styles.emptyText} data-shared-domain-tasks-empty="">{t('sharedDomainTasksEmpty')}</p>
+              ) : null}
+              {(
+                [
+                  { key: 'doing', label: t('taskStatusDoing'), items: kanbanGroups.doing },
+                  { key: 'blocked', label: t('taskStatusBlocked'), items: kanbanGroups.blocked },
+                  { key: 'todo', label: t('taskStatusTodo'), items: kanbanGroups.todo },
+                  { key: 'done', label: t('taskStatusDone'), items: kanbanGroups.done },
+                ] as const
+              ).map(group => {
+                if (group.items.length === 0) return null
+                const visibleItems = group.key === 'done' && !doneShowAll
+                  ? group.items.slice(0, DONE_VISIBLE_LIMIT)
+                  : group.items
+                const hiddenDone = group.key === 'done' ? Math.max(0, group.items.length - visibleItems.length) : 0
+                return (
+                  <div key={group.key} style={styles.kanbanGroup} data-domain-task-group={group.key}>
+                    <div style={styles.kanbanGroupHeader} data-domain-task-group-header={group.key}>
+                      <span style={styles.kanbanGroupLabel}>{group.label}</span>
+                      <span style={styles.kanbanGroupCount}>{group.items.length}</span>
+                    </div>
+                    {visibleItems.map(task => (
+                      <TaskItemCard
+                        key={task.id}
+                        task={task}
+                        deleted={false}
+                        highlighted={highlighted?.kind === 'task' && highlighted.id === task.id}
+                        justSettled={recentlySettledIds.has(task.id)}
+                        now={now}
+                        canPurge={onPurgeTask !== undefined}
+                        onRequestPurge={setPendingPurgeTask}
+                        onJumpToPost={onJumpToPost}
+                        t={t}
+                      />
+                    ))}
+                    {group.key === 'done' && group.items.length > DONE_VISIBLE_LIMIT ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        style={styles.boardLinkBtn}
+                        data-domain-done-show-more=""
+                        onClick={() => { setDoneShowAll(v => !v) }}
+                      >
+                        {doneShowAll
+                          ? t('kanbanDoneCollapse')
+                          : t('kanbanDoneShowMore', { count: hiddenDone })}
+                      </Button>
+                    ) : null}
+                  </div>
+                )
+              })}
               {snap.deletedTasks.length > 0 ? (
                 <div style={styles.subFoldWrap} data-shared-domain-deleted-fold="">
                   <DisclosureRow
@@ -1153,7 +1364,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
         onClose={() => { if (!actionBusy) setPendingPurgeTask(undefined) }}
         tone="warning"
         closeLabel={t('cancel')}
-        title={pendingPurgeTask === undefined ? '' : t('taskPurgeTitle', { id: pendingPurgeTask.id })}
+        title={pendingPurgeTask === undefined ? '' : t('taskPurgeTitle', { title: pendingPurgeTask.title })}
       >
         <p style={styles.modalBody}>{t('taskPurgeBody')}</p>
         <div style={styles.modalFooter}>
@@ -1182,26 +1393,39 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   )
 })
 
+/** Strip legacy internal `T-N` prefix from activity summaries so internal IDs never surface in human UI (D105). */
+function sanitizeActivitySummary(summary: string): string {
+  const cleaned = summary.replace(/^T-\d+\s*(?:[:：\-—·]\s*)?/, '').trim()
+  return cleaned !== '' ? cleaned : summary.trim()
+}
+
+function clipActivityTitle(text: string, maxChars = 20): string {
+  const chars = Array.from(text)
+  if (chars.length <= maxChars) return chars.join('')
+  return `${chars.slice(0, maxChars).join('')}…`
+}
+
 function compactActivityLabel(activity: PanelGroupTurnActivity, t: PanelTranslate): string {
-  const id = activity.taskId
+  const short = clipActivityTitle(sanitizeActivitySummary(activity.summary), 20)
   switch (activity.kind) {
-    case 'task-created': return id !== undefined ? `${id} ${t('taskStatusTodo')}` : t('taskActivityCreated', { summary: activity.summary })
-    case 'task-updated': return id !== undefined ? `${id} ${t('taskStatusDoing')}` : t('taskActivityUpdated', { summary: activity.summary })
-    case 'task-blocked': return id !== undefined ? `${id} ${t('taskStatusBlocked')}` : t('taskActivityBlocked', { summary: activity.summary })
-    case 'task-done': return id !== undefined ? `${id} ${t('taskStatusDone')}` : t('taskActivityDone', { summary: activity.summary })
-    case 'task-deleted': return id !== undefined ? `${id} ${t('delete')}` : t('taskActivityDeleted', { summary: activity.summary })
+    case 'task-created': return t('taskActivityCreated', { summary: short })
+    case 'task-updated': return t('taskActivityUpdated', { summary: short })
+    case 'task-blocked': return t('taskActivityBlocked', { summary: short })
+    case 'task-done': return t('taskActivityDone', { summary: short })
+    case 'task-deleted': return t('taskActivityDeleted', { summary: short })
     case 'board-updated': return t('boardActivityUpdated')
     case 'memory-updated': return t('boardActivityMemoryUpdated')
   }
 }
 
 function activityChipTitle(activity: PanelGroupTurnActivity, t: PanelTranslate): string {
+  const clean = sanitizeActivitySummary(activity.summary)
   switch (activity.kind) {
-    case 'task-created': return t('taskActivityCreated', { summary: activity.summary })
-    case 'task-updated': return t('taskActivityUpdated', { summary: activity.summary })
-    case 'task-blocked': return t('taskActivityBlocked', { summary: activity.summary })
-    case 'task-done': return t('taskActivityDone', { summary: activity.summary })
-    case 'task-deleted': return t('taskActivityDeleted', { summary: activity.summary })
+    case 'task-created': return t('taskActivityCreated', { summary: clean })
+    case 'task-updated': return t('taskActivityUpdated', { summary: clean })
+    case 'task-blocked': return t('taskActivityBlocked', { summary: clean })
+    case 'task-done': return t('taskActivityDone', { summary: clean })
+    case 'task-deleted': return t('taskActivityDeleted', { summary: clean })
     case 'board-updated': return t('boardActivityUpdated')
     case 'memory-updated': return t('boardActivityMemoryUpdated')
   }

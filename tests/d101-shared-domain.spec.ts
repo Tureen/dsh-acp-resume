@@ -781,7 +781,7 @@ describe('D101-B / D101-C / D101-F: Group Shared Domain, State Machine, Boards, 
     const wake = pool.postToGroupRoom(grp.id, '@Writer track the blockers')
     await waitUntil(() => pool.chatInfo(chatId)?.inFlight !== undefined)
     const grant = await bridge.issueGroup(chatId)
-    for (const [title, reason] of [['Wait for creds', 'SENSITIVE_PURGE_42'], ['Wait for key', 'SENSITIVE_INFLIGHT_43']] as const) {
+    for (const [title, reason] of [['SENSITIVE_PURGE_42', 'wait creds'], ['SENSITIVE_INFLIGHT_43', 'wait key']] as const) {
       const r = await callTool(grant.url, grant.token, 'create_task', { title, status: 'blocked', blockedReason: reason })
       expect(r.error).toBeUndefined()
     }
@@ -793,15 +793,14 @@ describe('D101-B / D101-C / D101-F: Group Shared Domain, State Machine, Boards, 
     expect(readFileSync(logFile, 'utf8')).toContain('SENSITIVE_PURGE_42')
     expect(readFileSync(logFile, 'utf8')).not.toContain('SENSITIVE_INFLIGHT_43')
 
-    // Purged after the reply was persisted: the log is rewritten in place.
+    // Purged after the reply was persisted: the log is rewritten in place with clean placeholder (zero internal T-N id).
     pool.purgeGroupTask(grp.id, 'T-1')
     const log = readFileSync(logFile, 'utf8')
     expect(log).not.toContain('SENSITIVE_PURGE_42')
-    expect(log).not.toContain('Wait for creds')
     const reply = pool.readGroupPosts(grp.id).find(e => e.kind === 'reply')
     expect(reply?.kind === 'reply' ? reply.activities : undefined).toEqual([
-      expect.objectContaining({ kind: 'task-blocked', taskId: 'T-1', summary: 'T-1（已清除）', redacted: true }),
-      expect.objectContaining({ kind: 'task-blocked', taskId: 'T-2', summary: 'T-2（已清除）', redacted: true }),
+      expect.objectContaining({ kind: 'task-blocked', taskId: 'T-1', summary: '已清除的工作事项', redacted: true }),
+      expect.objectContaining({ kind: 'task-blocked', taskId: 'T-2', summary: '已清除的工作事项', redacted: true }),
     ])
   })
 

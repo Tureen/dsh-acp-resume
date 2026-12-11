@@ -167,7 +167,7 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'create_task',
-    description: 'Create a shared group work item (any member may create; never wakes other bots). Requires blockedReason for "blocked" and outcome for "done". The result returns the new task with its `version` (1).',
+    description: 'Create a shared group work item (any member may create; never wakes other bots). Requires blockedReason for "blocked" and outcome for "done". The result returns the new task with its internal `id` (for MCP tool calls only) and `version` (1). When referencing a task in human-facing room replies, always use its `title` (from `list_tasks`), NEVER its internal id (such as T-1).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -191,7 +191,7 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'update_task',
-    description: 'Update any shared group work item (status, assignee, notes, title; never wakes other bots). Requires `expectedVersion`: call `list_tasks` first and pass the task\'s current `version`. A stale version changes nothing and returns a conflict with the latest snapshot; re-read it and retry.',
+    description: 'Update any shared group work item (status, assignee, notes, title; never wakes other bots). Requires `expectedVersion`: call `list_tasks` first and pass the task\'s current `version`. A stale version changes nothing and returns a conflict with the latest snapshot; re-read it and retry. When referencing a task in human-facing room replies, always use its `title`, NEVER its internal id.',
     inputSchema: {
       type: 'object',
       properties: {

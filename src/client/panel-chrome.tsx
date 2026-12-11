@@ -434,6 +434,18 @@ const MARKDOWN_COMPACT_CSS = `
 .acp-room-process-btn:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
 .acp-room-activity-link:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .acp-file-preview-modal { width: min(680px, 92vw) !important; max-width: min(680px, 92vw) !important; }
+.acp-kanban-more-btn { opacity: 0.65; transition: opacity 120ms ease; }
+.acp-kanban-more-btn:hover, .acp-kanban-more-btn:focus-visible { opacity: 1; }
+@keyframes acp-kanban-settle { from { opacity: 0.35; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
+.acp-kanban-settled { animation: acp-kanban-settle 200ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.acp-flow-scroll-rail { scrollbar-width: none; }
+.acp-flow-scroll-rail::-webkit-scrollbar { display: none; }
+.acp-turn-rail-scroller { scrollbar-width: none; }
+.acp-turn-rail-scroller::-webkit-scrollbar { display: none; }
+.acp-turn-rail-seg:hover > span, .acp-turn-rail-seg:focus-visible > span { transform: scaleX(1.35); opacity: 1; }
+@keyframes acp-turn-locate-flash { 0% { background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent); } 100% { background: transparent; } }
+.acp-turn-locate-flash { animation: acp-turn-locate-flash 1000ms ease-out; border-radius: 8px; }
+@media (prefers-reduced-motion: reduce) { .acp-kanban-settled, .acp-turn-locate-flash { animation: none !important; } }
 [data-detail-offscreen] svg[data-state="ongoing"] > g, [data-detail-offscreen] svg[data-state="ongoing"] > g > circle, [data-detail-offscreen] [data-shimmer] > [inert] > span, [data-detail-offscreen] [data-shimmer] > [inert] > span > span { animation-play-state: paused !important; }
 [data-dot-still] svg[data-state="ongoing"] > g, [data-dot-still] svg[data-state="ongoing"] > g > circle { animation: none !important; }
 `
@@ -508,8 +520,8 @@ export function LiveElapsed({ startedAt, now, t, label = 'runningFor' }: {
   readonly startedAt: number
   readonly now: number
   readonly t: PanelTranslate
-  /** Copy key taking `{duration}`; `runningFor` (`已运行 …`) by default. */
-  readonly label?: 'runningFor' | 'inFlightFor'
+  /** Copy key taking `{duration}` (`runningFor` by default), or `'bare'` for plain duration matching settled headers (D105). */
+  readonly label?: 'runningFor' | 'inFlightFor' | 'bare'
 }): ReactNode {
   const [drift, setDrift] = useState(0)
   useEffect(() => {
@@ -518,5 +530,6 @@ export function LiveElapsed({ startedAt, now, t, label = 'runningFor' }: {
     const timer = setInterval(() => { setDrift(Date.now() - base) }, 1000)
     return () => { clearInterval(timer) }
   }, [now, startedAt])
-  return <span style={liveElapsedStyle} data-elapsed>{t(label, { duration: formatPanelDuration(t, now + drift - startedAt) })}</span>
+  const duration = formatPanelDuration(t, now + drift - startedAt)
+  return <span style={liveElapsedStyle} data-elapsed>{label === 'bare' ? duration : t(label, { duration })}</span>
 }
