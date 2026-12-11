@@ -910,13 +910,61 @@ interface ResolvedTreeMember {
 }
 
 /**
- * Unified left-rail status silence (1.9.3): only render a colored status dot when a
- * group or Bot needs active attention (`ongoing`, `error`, `warning`). Quiet `idle` /
- * `done` / `released` rows stay dot-free so 10 groups × 10 Bots never turn into a
- * wall of hollow circles, while running or errored items pop immediately.
+ * Unified left-rail status indicator (1.9.3, Orca + DSH aligned):
+ * - Quiet/healthy rows (`idle` / `done` / `released`) stay completely unmarked (zero circles).
+ * - Only 3 actionable signals appear at the trailing edge of a row (≤2 symbols/row):
+ *   1. `ongoing` -> crisp static brand-blue dot (D56/D77 zero rail CSS animations, legible in both light/dark)
+ *   2. `error`   -> red StateDot
+ *   3. `warning` -> amber StateDot ("needs you": blocked group tasks or attention)
  */
-function isAttentionRailDot(state: ReturnType<typeof chatDotState>): boolean {
-  return state === 'ongoing' || state === 'error' || state === 'warning'
+function RailStatusSignal({
+  state,
+  title,
+  dataAttr,
+}: {
+  readonly state: ReturnType<typeof chatDotState>
+  readonly title?: string
+  readonly dataAttr?: string
+}): ReactNode {
+  if (state !== 'ongoing' && state !== 'error' && state !== 'warning') return null
+  if (state === 'ongoing') {
+    return (
+      <span
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          width: 12,
+          height: 12,
+          flex: 'none',
+        }}
+        title={title}
+        data-rail-signal="ongoing"
+        {...(dataAttr === undefined ? {} : { 'data-group-blocked-signal': dataAttr })}
+      >
+        <span
+          data-state-dot="ongoing"
+          style={{
+            display: 'inline-block',
+            width: 6,
+            height: 6,
+            borderRadius: '50%',
+            background: 'var(--dsw-alias-state-business-primary)',
+          }}
+        />
+      </span>
+    )
+  }
+  return (
+    <span
+      style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 12, height: 12, flex: 'none' }}
+      title={title}
+      data-rail-signal={state}
+      {...(dataAttr === undefined ? {} : { 'data-group-blocked-signal': dataAttr })}
+    >
+      <ChatStateDot state={state} still />
+    </span>
+  )
 }
 
 const GroupMemberRow = memo(function GroupMemberRow({
@@ -952,16 +1000,15 @@ const GroupMemberRow = memo(function GroupMemberRow({
         onClick={handleClick}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, width: '100%' }}>
-          {isAttentionRailDot(member.dotState) ? <ChatStateDot state={member.dotState} still /> : null}
           <span style={styles.groupMemberName} title={member.displayName} data-group-member-name="">
             {member.displayName}
           </span>
-          {member.isHost ? <Tag tone="info">{t('workbenchGroupHostBadge')}</Tag> : null}
-          {!member.isHost && member.cwd !== '' ? (
+          {member.cwd !== '' ? (
             <span style={styles.groupMemberCwd} title={member.cwd} data-group-member-cwd="">
               {cwdName(member.cwd)}
             </span>
           ) : null}
+          <RailStatusSignal state={member.dotState} />
         </div>
         {hasModelOrEffort ? (
           <div
@@ -969,7 +1016,6 @@ const GroupMemberRow = memo(function GroupMemberRow({
               display: 'inline-flex',
               alignItems: 'center',
               gap: 4,
-              ...(isAttentionRailDot(member.dotState) ? { paddingLeft: 14 } : {}),
               fontSize: FONT_SIZE_MICRO,
               color: 'var(--dsw-alias-label-tertiary)',
               minWidth: 0,
@@ -995,7 +1041,7 @@ const GroupMemberRow = memo(function GroupMemberRow({
 const GroupTreeRow = memo(function GroupTreeRow({
   group,
   members,
-  totalMemberCount,
+  totalMemberCount: _totalMemberCount,
   runningCount,
   dotState,
   expanded,
@@ -1052,17 +1098,18 @@ const GroupTreeRow = memo(function GroupTreeRow({
           onClick={handleSelect}
           onKeyDown={handleKeyDown}
         >
-          {isAttentionRailDot(dotState) ? <ChatStateDot state={dotState} still /> : null}
           <span style={styles.rowName} title={group.name} data-group-row-name="">{group.name}</span>
-          <span style={styles.groupCounts} data-group-row-counts="">
-            <span>{t('workbenchMemberCount', { count: totalMemberCount })}</span>
-            {runningCount > 0 ? (
-              <>
-                <MetaDot style={META_DOT_COMPACT_STYLE} />
-                <span>{t('workbenchGroupRunningCount', { count: runningCount })}</span>
-              </>
-            ) : null}
-          </span>
+          <RailStatusSignal
+            state={dotState}
+            title={
+              dotState === 'ongoing'
+                ? t('workbenchGroupRunningCount', { count: runningCount })
+                : dotState === 'warning' && (group.blockedTaskCount ?? 0) > 0
+                  ? t('workbenchGroupBlockedTasksTitle', { count: group.blockedTaskCount ?? 0 })
+                  : undefined
+            }
+            dataAttr={dotState === 'warning' && (group.blockedTaskCount ?? 0) > 0 ? group.id : undefined}
+          />
         </button>
       </div>
       {/* HARD D62/D77 INVARIANT: conditionally UNMOUNT member rows when group is collapsed (never display:none). */}
@@ -1795,19 +1842,25 @@ function MainMonitorView({
           )
       if (searching && !groupMatches && visibleMembers.length === 0) continue
 
+      const blockedTaskCount = group.blockedTaskCount ?? 0
       const dotState: ReturnType<typeof chatDotState> = gRunning > 0
         ? 'ongoing'
         : gError > 0
           ? 'error'
-          : gActive > 0
-            ? 'done'
-            : 'idle'
+          : blockedTaskCount > 0
+            ? 'warning'
+            : gActive > 0
+              ? 'done'
+              : 'idle'
 
-      // D101-F default expand rule: selected group, group of selected member, or running/error group expands; all-idle collapses.
+      // D101-F default expand rule: selected group, group of selected member/bot, or running/error/blocked group expands; all-idle collapses.
+      const containsSelectedBot = selectedBot !== undefined && allMembers.some(m => m.botId === selectedBot.id)
       const defaultExpanded = selectedGroup?.id === group.id
         || selectedFromGroupId === group.id
+        || containsSelectedBot
         || gRunning > 0
         || gError > 0
+        || blockedTaskCount > 0
       const expanded = searching
         ? true
         : (groupRailOverrides.get(group.id) ?? defaultExpanded)
@@ -1956,8 +2009,8 @@ function MainMonitorView({
           }}
         >
           <div style={styles.rowTop}>
-            {isAttentionRailDot(dotState) ? <ChatStateDot state={dotState} still /> : null}
             <span style={styles.rowName} title={bot.name} data-bot-row-name="">{bot.name}</span>
+            <RailStatusSignal state={dotState} />
           </div>
           {hasBotModelOrEffort ? (
             <div style={styles.rowMeta} data-bot-rail-model-effort="">
@@ -2203,17 +2256,20 @@ function MainMonitorView({
     />
   ) : undefined
 
-  // F08 + D103 Node 12: Clear "← Back to {group}" button whenever viewing a Bot's group-dedicated session.
-  const detailBreadcrumb = effectiveFromGroup !== undefined && selected !== undefined ? (
-    <nav style={{ ...styles.breadcrumbNav, marginBottom: 0, flex: 'none' }} aria-label={t('workbenchBreadcrumbBackAria', { name: effectiveFromGroup.name })} data-detail-breadcrumb="">
+  // F08 + D103 Node 12: Clear "← Back to {group}" button whenever viewing a Bot's group-dedicated session
+  // OR a standalone private chat of a Bot belonging to a group (so the user never feels lost in private chat).
+  const returnGroup = effectiveFromGroup
+    ?? (selectedBot !== undefined ? groups.find(g => g.members.some(m => chatsById.get(m.chatId)?.botId === selectedBot.id)) : undefined)
+  const detailBreadcrumb = returnGroup !== undefined && selected !== undefined ? (
+    <nav style={{ ...styles.breadcrumbNav, marginBottom: 0, flex: 'none' }} aria-label={t('workbenchBreadcrumbBackAria', { name: returnGroup.name })} data-detail-breadcrumb="">
       <Button
         size="sm"
         variant="ghost"
         style={GHOST_LINK_STYLE}
-        data-breadcrumb-group={effectiveFromGroup.id}
-        onClick={() => { setSelection({ kind: 'group', groupId: effectiveFromGroup.id }) }}
+        data-breadcrumb-group={returnGroup.id}
+        onClick={() => { setSelection({ kind: 'group', groupId: returnGroup.id }) }}
       >
-        {t('workbenchBackToGroup', { name: effectiveFromGroup.name })}
+        {t('workbenchBackToGroup', { name: returnGroup.name })}
       </Button>
       <span style={styles.breadcrumbSep} aria-hidden="true">›</span>
     </nav>

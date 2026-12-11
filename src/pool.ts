@@ -3183,8 +3183,10 @@ export class AcpSessionPool {
 
   /** Memory-only projection attaching server-computed `displayName` to every member (never persisted to `registry.json`). */
   projectGroup(group: GroupRecord): GroupRecord {
+    const blocked = this.groupTasks.summarizePulse(group.id, '').blocked
     return {
       ...group,
+      ...(blocked > 0 ? { blockedTaskCount: blocked } : {}),
       members: group.members.map(member => {
         const entry = this.registry.get(member.chatId)
         const displayName = entry === undefined ? member.chatId : this.displayNameForMember(entry)

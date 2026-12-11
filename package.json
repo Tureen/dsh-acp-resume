@@ -23,6 +23,8 @@
     "icon.svg",
     "locale/*.json",
     "docs",
+    "!docs/design/ux-shots-*/**",
+    "!docs/design/D103-shots/**",
     "skills",
     "README.en.md",
     "lib/*.js",

@@ -259,7 +259,8 @@ const styles = {
     fontSize: FONT_SIZE_SECONDARY,
     lineHeight: '20px',
     padding: 0,
-    maxHeight: 120,
+    minHeight: 40,
+    maxHeight: 176,
     overflowY: 'auto',
   },
   composerHint: {
@@ -957,6 +958,14 @@ function DetailComposer({
   const submittingRef = useRef(false)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
+  useLayoutEffect(() => {
+    const el = inputRef.current
+    if (el === null) return
+    el.style.height = 'auto'
+    const nextH = Math.min(176, Math.max(40, el.scrollHeight))
+    el.style.height = `${nextH}px`
+  }, [draft])
+
   useEffect(() => {
     setSyncOwner(false)
     // F16 / F18: Focus composer when opening a Bot chat unless user is inside a dialog or search box.
@@ -1235,7 +1244,35 @@ export function ChatDetailBody({
     return out
   }, [historyItems, workspaces])
 
+  // Auto-clear expandedProcessSeq if its turn disappears (e.g. session reset/reload).
+  useEffect(() => {
+    if (expandedProcessSeq === undefined) return
+    if (!historyItems.some(item => item.kind === 'turn' && item.seq === expandedProcessSeq)) {
+      setExpandedProcessSeq(undefined)
+    }
+  }, [expandedProcessSeq, historyItems])
+
+  // Track unseen turns arriving while tail-follow is frozen by an expanded process row.
+  const frozenBaselineSeqRef = useRef<number | undefined>(undefined)
+  const prevExpandedSeqRef = useRef<number | undefined>(undefined)
+  if (expandedProcessSeq !== undefined && prevExpandedSeqRef.current === undefined) {
+    frozenBaselineSeqRef.current = lastSeq
+  } else if (expandedProcessSeq === undefined && prevExpandedSeqRef.current !== undefined) {
+    frozenBaselineSeqRef.current = undefined
+  }
+  prevExpandedSeqRef.current = expandedProcessSeq
+  const frozenNewTurns = useMemo(() => {
+    if (expandedProcessSeq === undefined || frozenBaselineSeqRef.current === undefined) return 0
+    const baseline = frozenBaselineSeqRef.current
+    let count = 0
+    for (const item of historyItems) {
+      if (item.kind === 'turn' && item.seq > baseline) count += 1
+    }
+    return count
+  }, [expandedProcessSeq, historyItems])
+
   const scrollChatToBottom = useCallback(() => {
+    setExpandedProcessSeq(undefined)
     chatScroll.scrollToBottom()
   }, [chatScroll])
 
@@ -1545,7 +1582,12 @@ export function ChatDetailBody({
             ) : null}
           </AcpMarkdownLinks>
         </div>
-        <JumpToBottomButton visible={!chatScroll.followingTail} onClick={scrollChatToBottom} t={t} />
+        <JumpToBottomButton
+          visible={!chatScroll.followingTail || frozenNewTurns > 0}
+          badge={frozenNewTurns > 0 ? t('roomNewRepliesBadge', { count: frozenNewTurns }) : undefined}
+          onClick={scrollChatToBottom}
+          t={t}
+        />
       </div>
       {!readOnly && chat !== undefined && (sendMessage !== undefined || steerTurn !== undefined) && (
         (currentSessionId !== undefined && chat.ownerSessionId === currentSessionId)

@@ -142,6 +142,8 @@ export interface GroupRecord {
   readonly hostChatId?: string
   /** Monotonic optimistic-lock revision bumped on membership or host changes (D100 Round-3, D6 optional). */
   readonly revision?: number
+  /** Memory-only projected count of currently blocked shared work items (1.9.3; never persisted to registry). */
+  readonly blockedTaskCount?: number
   readonly members: readonly GroupMember[]
   readonly createdAt: number
   readonly updatedAt: number
@@ -659,6 +661,7 @@ export function buildGroupTrustedSummary(options: {
     ...(pulseLine === undefined ? [] : [pulseLine]),
     GROUP_RELATIVE_PATH_NOTE,
     'All group members are equal peers. Answer the user directly; never attempt to trigger or message other bots.',
+    'Group Room Reply Format (MANDATORY for every reply you send in this group room): Your VERY FIRST line MUST be a 1-2 sentence plain-text conclusion stating your key finding, decision, or deliverable. NEVER begin a reply with a Markdown heading (# / ## / ###), numbered section title (一、 / 1.), horizontal rule, or standalone bold title line. Put detailed sections, headings, tables, evidence, and file links AFTER a blank line.',
     ...(options.hasGroupMcp
       ? [
           `Group MCP tools available (use these exact invocation names): read-only context (${tn('list_group_peers')}, ${tn('read_room_posts')}, ${tn('read_peer_turns')}, ${tn('search_group')}), shared work items (${tn('list_tasks')}, ${tn('create_task')}, ${tn('update_task')}, ${tn('delete_task')}), per-bot boards (${tn('list_boards')}, ${tn('read_board')}, ${tn('write_own_board')}), and cross-group long-term memory (${tn('write_own_memory')}).`,

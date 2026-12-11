@@ -122,7 +122,9 @@ import { SharedDomainPanel } from '../src/client/SharedDomainPanel.tsx'
 import { computeReadingScrollTarget, READING_SPACER_RATIO } from '../src/client/conversation-flow.tsx'
 import { WorkbenchFilePreviewModal } from '../src/client/markdown-links.tsx'
 import { isUnknownToolFailure, TurnBlocks } from '../src/client/turn-blocks.tsx'
+import { extractReplySummary, extractUserPostPreview } from '../src/client/room-reply-card.ts'
 import { GroupRoomView } from '../src/client/GroupRoomView.tsx'
+import { MainMonitor } from '../src/client/MainMonitor.tsx'
 import { zh, type PanelTranslate } from '../src/client/locales.ts'
 import type {
   BackendSelectableOptions,
@@ -780,5 +782,245 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
     })
     expect(growPast).toBeDefined()
     expect(growPast!).toBeGreaterThan(anchorScrollTop)
+  })
+
+  it('Round-2 B2/B3 + UX guards: stacked-heading extractor, @-stripped user preview, frozen ↓ badge & running-settle auto-unfreeze, global Esc, sticky collapse, 1-click process, ghost dedupe, +N strip, and left-rail blocked-task signal', async () => {
+    // 1. B3: extractReplySummary skips ALL consecutive stacked headings, numbered titles, bold titles, dividers & code fences.
+    const stackedKiro = [
+      '# 架构师视角：0.1.0 风险清单',
+      '',
+      '## 一、核心结论与现状',
+      '',
+      '---',
+      '',
+      '三项阻断已全部定位：全量测试假池缺方法、冻结态下新回复无回底提示、以及结论卡误取二级标题。',
+      '',
+      '## 二、逐项详细取证',
+      '以下是超过两百字的详细取证正文，用于确认 hasMore 为 true 且总字数准确统计。'.repeat(4),
+    ].join('\n')
+    const sum1 = extractReplySummary(stackedKiro)
+    expect(sum1.summary).toBe('三项阻断已全部定位：全量测试假池缺方法、冻结态下新回复无回底提示、以及结论卡误取二级标题。')
+    expect(sum1.hasMore).toBe(true)
+    expect(sum1.totalChars).toBeGreaterThan(150)
+
+    const boldAndNumbered = '**评审摘要**\n1. 现状盘点\n真实结论：建议保留 248px 固定右栏并用全局 Esc 退出展开态。\n\n详细说明略。'
+    expect(extractReplySummary(boldAndNumbered).summary).toBe('真实结论：建议保留 248px 固定右栏并用全局 Esc 退出展开态。')
+
+    const codeThenProse = '```bash\npnpm test\n```\n\n全部 1230 项测试通过，无回归。'
+    expect(extractReplySummary(codeThenProse).summary).toBe('全部 1230 项测试通过，无回归。')
+
+    const headingOnly = '# 仅标题无正文\n## 二级标题'
+    expect(extractReplySummary(headingOnly).summary).toBe('仅标题无正文')
+
+    // 2. User post folded preview strips ALL leading `@member` tokens and lands on real task line.
+    const longMentionPost = '@Toolhub 主设计架构师 @Toolhub 竞品分析架构师 @Toolhub 测试与验收\n\n【只读探索任务】请分别核对三端实现并沉淀黑板。\n1. 详情 A\n2. 详情 B'
+    expect(extractUserPostPreview(longMentionPost, ['Toolhub 主设计架构师', 'Toolhub 竞品分析架构师', 'Toolhub 测试与验收']))
+      .toBe('【只读探索任务】请分别核对三端实现并沉淀黑板。')
+
+    // 3. B2 + UX: Frozen `↓ N 条新回复` badge, running-card settle auto-unfreeze, global Esc, sticky collapse, 1-click process, ghost dedupe & +N member strip.
+    const makeMemberChat = (id: string, name: string, inFlight?: PanelChat['inFlight']): PanelChat => ({
+      chatId: id,
+      cwd: `/repo/${name}`,
+      backend: 'default',
+      backendDisplay: 'kiro-cli',
+      active: true,
+      lastActive: 2000,
+      direct: true,
+      botId: `bot-${id}`,
+      groupId: 'grp-r2',
+      ...(inFlight === undefined ? {} : { inFlight }),
+    })
+    const sixChats: PanelChat[] = [
+      makeMemberChat('c1', 'Arch'),
+      makeMemberChat('c2', 'Comp', { chatId: 'c2', message: 'work', startedAt: 2500, groupId: 'grp-r2' }),
+      makeMemberChat('c3', 'QA', { chatId: 'c3', message: 'ghost', startedAt: 1800, groupId: 'grp-r2' }),
+      makeMemberChat('c4', 'Ops'),
+      makeMemberChat('c5', 'Docs'),
+      makeMemberChat('c6', 'Sec'),
+    ]
+    const sixBots: PanelBotProfile[] = sixChats.map((c, idx) => ({
+      id: c.botId!,
+      name: `Bot${idx + 1}`,
+      purpose: '',
+      backend: 'default',
+      createdAt: 1,
+      updatedAt: 1,
+    }))
+    const grpR2: PanelGroupRecord = {
+      id: 'grp-r2',
+      name: 'Round2Group',
+      hostChatId: 'c1',
+      members: sixChats.map((c, idx) => ({ chatId: c.chatId, displayName: `Bot${idx + 1}` })),
+      blockedTaskCount: 2,
+      createdAt: 1,
+      updatedAt: 2,
+      revision: 1,
+    }
+    let currentSnap: GroupRoomSnapshot = {
+      status: 'ready',
+      group: grpR2,
+      fetchedAt: 5000,
+      entries: [
+        { kind: 'post', seq: 1, at: 1500, author: 'user', text: longMentionPost, mentions: ['c1', 'c2', 'c3'], mentionNames: ['Bot1', 'Bot2', 'Bot3'] },
+        { kind: 'reply', seq: 2, at: 2000, inReplyToSeq: 1, chatId: 'c1', botId: 'bot-c1', authorName: 'Bot1', cwd: '/repo/Arch', turnSeq: 1, output: stackedKiro, stopReason: 'completed', durationMs: 3000 },
+        // Settled reply for `c3` at 2100 >= c3.inFlight.startedAt (1800) -> ghost running card for c3 MUST be deduped!
+        { kind: 'reply', seq: 3, at: 2100, inReplyToSeq: 1, chatId: 'c3', botId: 'bot-c3', authorName: 'Bot3', cwd: '/repo/QA', turnSeq: 1, output: '已完成压测。', stopReason: 'completed', durationMs: 2000 },
+      ],
+    }
+    const listeners = new Set<() => void>()
+    const roomSource: GroupRoomSourceFace = {
+      getSnapshot: () => currentSnap,
+      subscribe: fn => { listeners.add(fn); return () => { listeners.delete(fn) } },
+      refresh: async () => {},
+    }
+    const detailWithBlocks: DetailSource = {
+      getSnapshot: () => ({ status: 'ready', chat: sixChats[0], entries: [], total: 0, olderCount: 0, loadingOlder: false }),
+      subscribe: () => () => {},
+      refresh: async () => {},
+      loadMore: async () => {},
+      loadEntry: async () => ({
+        kind: 'turn',
+        seq: 1,
+        at: 2000,
+        message: 'hi',
+        output: stackedKiro,
+        stopReason: 'completed',
+        blocks: [
+          { kind: 'thought', text: 'Inspecting files' },
+          { kind: 'tool', toolCallId: 't1', title: 'Read pool.ts', status: 'completed' },
+          { kind: 'text', text: stackedKiro },
+        ],
+      }),
+    }
+
+    const view = render(
+      <GroupRoomView
+        group={grpR2}
+        source={roomSource}
+        chats={sixChats}
+        bots={sixBots}
+        tabVisible
+        sourceFor={() => detailWithBlocks}
+        onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+        onOpenChat={() => {}}
+        onOpenGroupSettings={() => {}}
+        t={t}
+      />,
+    )
+
+    // Header member strip collapses 6 members into 4 + `+2`!
+    expect(view.container.querySelector('[data-room-members-more="2"]')?.textContent).toBe('+2')
+    // Ghost double-card dedupe: c3 has settled reply at 2100 >= 1800 so ZERO running card for c3; c2 IS running!
+    expect(view.container.querySelector('[data-room-running-card="c3"]')).toBeNull()
+    expect(view.container.querySelector('[data-room-running-card="c2"]')).not.toBeNull()
+    // Expandable affordance button with char count renders on long reply seq 2!
+    const expandBtn = view.container.querySelector('[data-room-expand-btn="2"]')
+    expect(expandBtn?.textContent).toContain('展开全文')
+
+    // Click process toggle on seq 2 -> opens card + sticky collapse header + 1-click ProcessGroup auto-open!
+    await act(async () => {
+      fireEvent.click(view.container.querySelector('[data-room-reply="2"] [data-room-process-toggle]')!)
+    })
+    await waitFor(() => {
+      expect(view.container.querySelector('[data-room-reply="2"][data-room-reply-expanded]')).not.toBeNull()
+      expect(view.container.querySelector('[data-room-reply="2"] [data-room-sticky-collapse]')).not.toBeNull()
+      expect(view.container.querySelector('[data-room-reply="2"] [data-process-group][data-open]')).not.toBeNull()
+    })
+
+    // B2-B: While seq 2 is expanded (frozen), a new reply seq 4 lands -> `↓ 1 条新回复` MUST appear!
+    currentSnap = {
+      ...currentSnap,
+      entries: [
+        ...currentSnap.entries,
+        { kind: 'reply', seq: 4, at: 4000, inReplyToSeq: 1, chatId: 'c4', botId: 'bot-c4', authorName: 'Bot4', cwd: '/repo/Ops', turnSeq: 1, output: '新回复已送达。', stopReason: 'completed', durationMs: 1200 },
+      ],
+    }
+    await act(async () => { for (const fn of listeners) fn() })
+    const jumpBtn = view.container.querySelector('[data-jump-to-bottom]')
+    expect(jumpBtn).not.toBeNull()
+    expect(jumpBtn?.getAttribute('data-jump-badge')).toContain('1 条新回复')
+    expect(jumpBtn?.textContent).toContain('1 条新回复')
+
+    // Clicking `↓` unfreezes (collapses expanded card) and clears the badge!
+    await act(async () => { fireEvent.click(jumpBtn!) })
+    expect(view.container.querySelector('[data-room-reply-expanded]')).toBeNull()
+    expect(view.container.querySelector('[data-jump-badge]')).toBeNull()
+
+    // Global Esc from document.body collapses expanded card!
+    await act(async () => { fireEvent.click(view.container.querySelector('[data-room-expand-btn="2"]')!) })
+    expect(view.container.querySelector('[data-room-reply="2"][data-room-reply-expanded]')).not.toBeNull()
+    ;(document.activeElement as HTMLElement | null)?.blur?.()
+    await act(async () => { fireEvent.keyDown(window, { key: 'Escape' }) })
+    expect(view.container.querySelector('[data-room-reply-expanded]')).toBeNull()
+
+    // B2-A: Expanding a RUNNING card (`live:c2`) and then settling c2 MUST auto-clear expandedKey (never deadlock freeze)!
+    await act(async () => {
+      fireEvent.click(view.container.querySelector('[data-room-running-card="c2"] [data-room-process-toggle]')!)
+    })
+    expect(view.container.querySelector('[data-room-running-expanded]')).not.toBeNull()
+
+    const settledChats = sixChats.map(c => (c.chatId === 'c2' ? { ...c, inFlight: undefined } : c))
+    currentSnap = {
+      ...currentSnap,
+      entries: [
+        ...currentSnap.entries,
+        { kind: 'reply', seq: 5, at: 5500, inReplyToSeq: 1, chatId: 'c2', botId: 'bot-c2', authorName: 'Bot2', cwd: '/repo/Comp', turnSeq: 1, output: 'c2 已完成。', stopReason: 'completed', durationMs: 3000 },
+      ],
+    }
+    view.rerender(
+      <GroupRoomView
+        group={grpR2}
+        source={roomSource}
+        chats={settledChats}
+        bots={sixBots}
+        tabVisible
+        sourceFor={() => detailWithBlocks}
+        onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+        onOpenChat={() => {}}
+        onOpenGroupSettings={() => {}}
+        t={t}
+      />,
+    )
+    await waitFor(() => {
+      expect(view.container.querySelector('[data-room-running-expanded]')).toBeNull()
+      expect(view.container.querySelector('[data-room-reply-expanded]')).toBeNull()
+    })
+    view.unmount()
+
+    // 4. Left Rail Orca-aligned 3-signal language: amber blocked-task dot, ZERO `默认接话` pill, ZERO `N 名成员` count.
+    const wbSnap = {
+      status: 'ready' as const,
+      bots: sixBots.slice(0, 2),
+      groups: [{ ...grpR2, members: grpR2.members.slice(0, 2), blockedTaskCount: 2 }],
+      fetchedAt: 5000,
+    }
+    const chatsSnap = { status: 'ready' as const, chats: settledChats.slice(0, 2), fetchedAt: 5000 }
+    const featuresSnap = {
+      status: 'ready' as const,
+      features: { chatToolsEnabled: true, roles: false, workflow: false, d100Enabled: true },
+    }
+    const mon = render(
+      <MainMonitor
+        useChats={sel => sel(chatsSnap)}
+        sourceFor={() => detailWithBlocks}
+        features={{
+          getSnapshot: () => featuresSnap,
+          subscribe: () => () => {},
+        }}
+        workbenchState={{
+          getSnapshot: () => wbSnap,
+          subscribe: () => () => {},
+          refresh: async () => {},
+        }}
+        groupRoomSourceFor={() => roomSource}
+        t={t}
+      />,
+    )
+    expect(mon.container.querySelector('[data-group-blocked-signal]')).not.toBeNull()
+    expect(mon.container.querySelector('[data-group-row="grp-r2"]')?.textContent).not.toContain('名成员')
+    const railHostBadges = [...mon.container.querySelectorAll('[data-group-member-row] [data-tag="info"]')]
+      .filter(el => el.textContent === zh.workbenchGroupHostBadge)
+    expect(railHostBadges).toHaveLength(0)
+    mon.unmount()
   })
 })

@@ -1477,7 +1477,7 @@ function useStableLiveGroupTitle(desired: ProcessGroupTitle, active: boolean): P
  *   independent bottom-follow while in-flight, opens at top when closed, `overscroll-behavior-y: auto`, zero sticky D49).
  */
 const ProcessGroupRow = memo(function ProcessGroupRow({
-  members, closed, live, active, hasTail, cwd, initialOpenTools, onToolToggle, t,
+  members, closed, live, active, hasTail, cwd, initialOpenTools, defaultOpen, onToolToggle, t,
 }: {
   readonly members: readonly KeyedProcessMember[]
   readonly closed: boolean
@@ -1487,12 +1487,13 @@ const ProcessGroupRow = memo(function ProcessGroupRow({
   readonly hasTail: boolean
   readonly cwd?: string
   readonly initialOpenTools?: ReadonlySet<string>
+  readonly defaultOpen?: boolean
   readonly onToolToggle?: (toolCallId: string, open: boolean) => void
   readonly t: PanelTranslate
 }): ReactNode {
   const hasInspectedTool = initialOpenTools !== undefined && initialOpenTools.size > 0
     && members.some(m => m.block.kind === 'tool' && initialOpenTools.has(m.block.toolCallId))
-  const [open, setOpen] = useState(hasInspectedTool)
+  const [open, setOpen] = useState(defaultOpen === true || hasInspectedTool)
   const bodyRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   // In-flight group opens pinned to bottom and follows growth; closed group opens at top with no follow.
@@ -1668,7 +1669,7 @@ const SteerRow = memo(function SteerRow({ text, part, t }: {
  * thought/tool steps into a DSH `ChatGroupSeat`-aligned secondary process group
  * while keeping single steps ungrouped and stage-reply text visible outside groups (1.4.0).
  */
-export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = false, active = live, cwd, initialOpenTools, onToolToggle, t }: {
+export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = false, active = live, cwd, initialOpenTools, defaultExpandProcess = false, onToolToggle, t }: {
   readonly blocks: readonly ViewBlock[]
   readonly live?: boolean
   readonly active?: boolean
@@ -1676,6 +1677,8 @@ export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = fa
   readonly cwd?: string
   /** Tool call ids expanded by the user during live streaming that stay expanded after handoff (1.3.1). */
   readonly initialOpenTools?: ReadonlySet<string>
+  /** Open process groups immediately on mount (used when user explicitly clicks the process toggle on a room reply card). */
+  readonly defaultExpandProcess?: boolean
   /** Notifies parent when a user manually expands/collapses a tool card (1.3.1). */
   readonly onToolToggle?: (toolCallId: string, open: boolean) => void
   readonly t: PanelTranslate
@@ -1696,6 +1699,7 @@ export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = fa
               hasTail={segmentIndex === segments.length - 1}
               cwd={cwd}
               initialOpenTools={initialOpenTools}
+              defaultOpen={defaultExpandProcess}
               onToolToggle={onToolToggle}
               t={t}
             />

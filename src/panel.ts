@@ -858,7 +858,7 @@ export class AcpResumePanelService extends TypertRemoteService {
     if (typeof message !== 'string' || message.trim() === '') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: message must be a non-empty string', {})
     }
-    const group = this.pool.groupOfChat(id)
+    const group = this.pool.groupOfChat?.(id)
     if (group !== undefined) {
       return this.runGroupMemberSend(group.id, id, message)
     }

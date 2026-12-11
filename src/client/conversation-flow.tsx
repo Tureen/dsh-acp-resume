@@ -230,20 +230,21 @@ const styles = {
   },
   toBottomSlot: {
     position: 'absolute',
-    right: 0,
-    bottom: 12,
-    left: 0,
+    right: 16,
+    bottom: 10,
+    left: 16,
     zIndex: 8,
     height: 0,
     display: 'flex',
-    justifyContent: 'center',
+    justifyContent: 'flex-end',
     pointerEvents: 'none',
   },
   toBottomBtn: {
-    display: 'flex',
+    display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
-    width: 34,
+    gap: 5,
+    minWidth: 34,
     height: 34,
     marginTop: -34,
     padding: 0,
@@ -251,9 +252,29 @@ const styles = {
     borderRadius: 100,
     color: 'var(--dsw-alias-label-primary)',
     background: 'var(--dsw-alias-button-floating-fill, var(--dsw-alias-bg-layer-1))',
+    backdropFilter: 'blur(8px)',
     boxShadow: 'var(--dsw-elevation-panel)',
+    fontSize: FONT_SIZE_SMALL,
+    fontWeight: 500,
     cursor: 'pointer',
     pointerEvents: 'auto',
+  },
+  toBottomBtnWithBadge: {
+    padding: '0 12px 0 10px',
+  },
+  userExpandedTopBar: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 6,
+    paddingBottom: 4,
+    borderBottom: CARD_BORDER,
+  },
+  userExpandedBody: {
+    maxHeight: 'min(360px, 45vh)',
+    overflowY: 'auto',
+    overscrollBehaviorY: 'auto',
+    minWidth: 0,
   },
   olderBar: {
     ...READING_COLUMN_STYLE,
@@ -421,10 +442,19 @@ export function useContinuousChatScroll({
     const spacerAttr = virtualized
       ? el.querySelector<HTMLElement>('[data-reading-spacer]')?.getAttribute('data-reading-spacer')
       : null
-    const readingSpacerPx = spacerAttr !== null && spacerAttr !== undefined ? (Number(spacerAttr) || 0) : 0
+    const rawSpacerPx = spacerAttr !== null && spacerAttr !== undefined ? (Number(spacerAttr) || 0) : 0
+    // Cap reading spacer against actual `clientHeight` so a fallback spacer never exceeds the viewport.
+    const readingSpacerPx = el.clientHeight > 0
+      ? Math.min(rawSpacerPx, Math.round(el.clientHeight * READING_SPACER_RATIO))
+      : rawSpacerPx
     const contentEnd = Math.max(0, el.scrollHeight - readingSpacerPx)
     const distance = contentEnd - el.scrollTop - el.clientHeight
-    const nearBottom = distance <= FOLLOW_THRESHOLD_PX
+    const anchoredTop = el.dataset.acpAnchoredTop !== undefined ? Number(el.dataset.acpAnchoredTop) : Number.NaN
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+    const scrolledUpFromAnchor = Number.isFinite(anchoredTop)
+      && (anchoredTop - el.scrollTop) > FOLLOW_THRESHOLD_PX
+      && el.scrollTop < (maxScroll - FOLLOW_THRESHOLD_PX)
+    const nearBottom = distance <= FOLLOW_THRESHOLD_PX && !scrolledUpFromAnchor
     if (nearBottom !== followingRef.current) {
       followingRef.current = nearBottom
       setFollowingTail(nearBottom)
@@ -455,28 +485,33 @@ export function useContinuousChatScroll({
   return { scrollRef, followingTail, jumpNonce, onScroll, scrollToBottom, markPrepending }
 }
 
-/** Floating 34×34 circular "Jump to latest" control matching DSH `ChatView.tsx:301-312`. */
+/** Floating bottom-right "Jump to latest" control (with optional unseen-reply count badge during freeze, D103 B2). */
 export const JumpToBottomButton = memo(function JumpToBottomButton({
   visible,
+  badge,
   onClick,
   t,
 }: {
   readonly visible: boolean
+  readonly badge?: string
   readonly onClick: () => void
   readonly t: PanelTranslate
 }): ReactNode {
   if (!visible) return null
+  const hasBadge = badge !== undefined && badge !== ''
   return (
     <div style={styles.toBottomSlot} data-jump-to-bottom-slot="">
       <button
         type="button"
-        style={styles.toBottomBtn}
+        style={hasBadge ? { ...styles.toBottomBtn, ...styles.toBottomBtnWithBadge } : styles.toBottomBtn}
         aria-label={t('roomToBottom')}
-        title={t('roomToBottom')}
+        title={hasBadge ? `${t('roomToBottom')} (${badge})` : t('roomToBottom')}
         data-jump-to-bottom=""
+        data-jump-badge={hasBadge ? badge : undefined}
         onClick={onClick}
       >
         {flowIcons().chevronDown}
+        {hasBadge ? <span>{badge}</span> : null}
       </button>
     </div>
   )
@@ -560,6 +595,8 @@ export const ConversationUserRow = memo(function ConversationUserRow({
   readonly t: PanelTranslate
 }): ReactNode {
   const [expanded, setExpanded] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const rawCharCount = rawText === undefined ? 0 : Array.from(rawText.trim()).length
   const long = collapsibleLongText && rawText !== undefined && (truncatedOnDisk || isLongPrompt(rawText, collapseLines, collapseChars))
   const compactSingleLine = long && !expanded && collapseLines <= 3
   const displayText = rawText === undefined
@@ -575,6 +612,17 @@ export const ConversationUserRow = memo(function ConversationUserRow({
       return next
     })
   }, [onRequestFull, truncatedOnDisk])
+
+  const handleCopy = useCallback(() => {
+    if (rawText === undefined || rawText === '') return
+    try { void navigator.clipboard?.writeText(rawText) } catch { /* ignore */ }
+    setCopied(true)
+    setTimeout(() => { setCopied(false) }, 1500)
+  }, [rawText])
+
+  const expandLabel = rawCharCount > 120
+    ? t('roomExpandPromptWithChars', { count: rawCharCount })
+    : t('roomExpandPrompt')
 
   return (
     <div
@@ -599,9 +647,38 @@ export const ConversationUserRow = memo(function ConversationUserRow({
               data-user-prompt-toggle=""
               onClick={handleToggle}
             >
-              {t('roomExpandPrompt')}
+              {expandLabel}
             </Button>
           </div>
+        ) : long && expanded ? (
+          <>
+            <div style={styles.userExpandedTopBar} data-user-prompt-topbar="">
+              <Button
+                size="sm"
+                variant="ghost"
+                style={{ ...GHOST_LINK_STYLE, ...styles.userFoldAction }}
+                data-user-prompt-copy=""
+                onClick={handleCopy}
+              >
+                {t(copied ? 'roomCopiedPrompt' : 'roomCopyPrompt')}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                style={{ ...GHOST_LINK_STYLE, ...styles.userFoldAction }}
+                aria-expanded={true}
+                data-user-prompt-toggle=""
+                onClick={handleToggle}
+              >
+                {t('roomCollapsePrompt')}
+              </Button>
+            </div>
+            <div style={styles.userExpandedBody} data-user-prompt-expanded-body="">
+              <p style={styles.userText} data-conversation-user-text="">
+                {children ?? displayText}
+              </p>
+            </div>
+          </>
         ) : (
           <>
             <p style={styles.userText} data-conversation-user-text="">
@@ -616,7 +693,7 @@ export const ConversationUserRow = memo(function ConversationUserRow({
                 data-user-prompt-toggle=""
                 onClick={handleToggle}
               >
-                {t(expanded ? 'roomCollapsePrompt' : 'roomExpandPrompt')}
+                {expandLabel}
               </Button>
             ) : null}
           </>
@@ -857,6 +934,7 @@ export function VirtualizedFlowList({
     }
 
     const activeHeight = el.clientHeight > 0 ? el.clientHeight : (viewportHeight > 0 ? viewportHeight : DEFAULT_INITIAL_RECT.height)
+    const activeSpacerPx = Math.min(effectivePaddingEnd, Math.round(activeHeight * READING_SPACER_RATIO))
     const lastVItem = items.find(v => v.index === count - 1)
     const effectiveTotalSize = Math.max(totalSize, el.scrollHeight)
 
@@ -867,12 +945,13 @@ export function VirtualizedFlowList({
         viewportHeight: activeHeight,
         currentScrollTop: el.scrollTop,
         totalSize: effectiveTotalSize,
-        readingSpacerPx: effectivePaddingEnd,
+        readingSpacerPx: activeSpacerPx,
         lastItemStart: undefined,
         lastItemSize: undefined,
       })
       if (coarse !== undefined && Math.abs(el.scrollTop - coarse) >= 1) {
         el.dataset.acpProgrammaticTop = String(coarse)
+        el.dataset.acpAnchoredTop = String(coarse)
         el.scrollTop = coarse
       }
       if (totalSize >= effectiveTotalSize) {
@@ -887,7 +966,7 @@ export function VirtualizedFlowList({
       viewportHeight: activeHeight,
       currentScrollTop: el.scrollTop,
       totalSize: effectiveTotalSize,
-      readingSpacerPx: effectivePaddingEnd,
+      readingSpacerPx: activeSpacerPx,
       lastItemStart: effectiveTotalSize > totalSize ? undefined : lastVItem?.start,
       lastItemSize: effectiveTotalSize > totalSize ? undefined : lastVItem?.size,
     })
@@ -898,6 +977,7 @@ export function VirtualizedFlowList({
 
     if (target !== undefined && Math.abs(el.scrollTop - target) >= 1) {
       el.dataset.acpProgrammaticTop = String(target)
+      el.dataset.acpAnchoredTop = String(target)
       el.scrollTop = target
     }
   }, [count, effectivePaddingEnd, followBottom, items, jumpNonce, lastItemKey, resetKey, scrollRef, tailSignal, totalSize, viewportHeight, virtualizer])

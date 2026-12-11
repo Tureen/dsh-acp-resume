@@ -178,25 +178,21 @@ describe('D103 Group-Session Bidirectional Sync & Node 15 Implicit Reply Routing
     const first = slowPool.postToGroupRoom(sGroup.id, '@ReplierB first')
     await Promise.all(first.wakes)
     // Start a slow direct/explicit turn on ReplierB without writing a newer post? Actually trigger explicit @ReplierB
-    // Wait: if we start a turn on ReplierB via `slowPool.send` (so room tail is STILL ReplierB's completed reply),
-    // an unmentioned post MUST see ReplierB as busy and name ReplierB!
+    // 1.9.3: when the implicit follow-up target (ReplierB) is currently running, an unmentioned
+    // post routes directly into ReplierB's mid-turn steer path (instead of throwing `busy`).
     const inFlightSend = slowPool.send(scB, 'background work')
     await waitUntil(() => slowPool.chatInfo(scB)?.inFlight !== undefined)
-    let caught: unknown
-    try {
-      slowPool.postToGroupRoom(sGroup.id, '忘 at 追问')
-    } catch (e) {
-      caught = e
-    }
-    expect(caught).toBeInstanceOf(GroupHostUnavailableError)
-    expect((caught as GroupHostUnavailableError).reason).toBe('busy')
-    expect((caught as GroupHostUnavailableError).hostName).toBe('ReplierB')
+    const steered = slowPool.postToGroupRoom(sGroup.id, '忘 at 追问')
+    expect(steered.steeredChatIds).toEqual([scB])
+    expect(steered.post.steered).toBe(true)
+    expect(steered.post.routedToLastReplier).toBe(true)
     await inFlightSend
+    await Promise.all(steered.wakes)
     await slowPool.disposeAll()
     rmSync(slowPoolDir, { recursive: true, force: true })
   })
 
-  it('buildGroupTrustedSummary includes Rule 10 (first-paragraph group conclusion) and zero untrusted text', () => {
+  it('buildGroupTrustedSummary includes mandatory top-level Group Room Reply Format + Rule 10 and zero untrusted text', () => {
     const summary = buildGroupTrustedSummary({
       groupId: 'grp-1',
       groupName: 'Toolhub',
@@ -204,6 +200,8 @@ describe('D103 Group-Session Bidirectional Sync & Node 15 Implicit Reply Routing
       peers: [{ chatId: 'chat-a', name: 'ArchBot', cwd: '/repo/a' }],
       hasGroupMcp: true,
     })
+    expect(summary).toContain('Group Room Reply Format (MANDATORY')
+    expect(summary).toContain('NEVER begin a reply with a Markdown heading')
     expect(summary).toContain('10. Group room conclusion first')
     expect(summary).toContain('FIRST paragraph')
   })

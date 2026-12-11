@@ -454,7 +454,7 @@ describe('1.9.2-A Items 5, 7, 8, 9 & Added ②: Message style, Memory read-only,
       botId: 'bot-a',
       groupId: 'grp-1',
       cwd: '/Users/dev/app',
-      inFlight: { message: 'check', startedAt: 1_700_000_000_000, groupId: 'grp-1' },
+      inFlight: { message: 'check', startedAt: 1_700_000_006_000, groupId: 'grp-1' },
     })
     const group: PanelGroupRecord = {
       id: 'grp-1',

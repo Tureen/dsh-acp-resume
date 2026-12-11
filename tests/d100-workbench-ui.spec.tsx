@@ -352,7 +352,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     })
     expect(onPostMessage).toHaveBeenCalledTimes(1)
     const errText = container.querySelector('[data-room-post-error]')?.textContent ?? ''
-    expect(errText).toContain('默认接话 Bot「前端架构与组件规范深度评…」正忙')
+    expect(errText).toContain('「前端架构与组件规范深度评…」正忙')
     expect(errText).not.toContain(LONG_32)
     expect(errText).not.toBe(zh.roomPostError)
     // D100 R3-3 (#4): ReplyPicker MUST remain visible during postError so user can immediately switch Main Bot!
@@ -448,7 +448,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(container.querySelector('[data-room-live-summary="chat-1"]')?.textContent).toContain('Read src/App.tsx')
     expect(container.querySelector('[data-room-live-summary="chat-2"]')?.textContent).toContain('Analyzing SQL migration safety')
     expect(container.querySelector('[data-room-live-summary="chat-3"]')?.textContent).toContain('Running vitest suite')
-    expect(container.querySelectorAll('[data-room-member-elapsed]').length).toBe(3)
+    expect(container.querySelectorAll('[data-room-member-running]').length).toBe(3)
     // Hard Rubric G invariant: ZERO TurnBlocks mounted while all 3 running cards are collapsed!
     expect(container.querySelectorAll('[data-turn-blocks]').length).toBe(0)
   })

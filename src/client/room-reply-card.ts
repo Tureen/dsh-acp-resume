@@ -8,10 +8,12 @@
  */
 
 export interface ReplySummaryResult {
-  /** Plain single/multi-line summary from the reply's first paragraph (untrusted display only). */
+  /** Plain single/multi-line summary from the reply's first real prose paragraph (untrusted display only). */
   readonly summary: string
   /** True when the full reply contains additional paragraphs, blocks, or length beyond the collapsed preview. */
   readonly hasMore: boolean
+  /** Total codepoint length of the trimmed full reply (for "展开全文 · N 字" affordance). */
+  readonly totalChars: number
 }
 
 export interface ReplyDeliverableFile {
@@ -23,13 +25,50 @@ export interface ReplyDeliverableFile {
   readonly path: string
 }
 
-const STANDALONE_HEADING_RE = /^#{1,6}\s+\S[^\n]*$/
 const EXTERNAL_URI_RE = /^(?:https?:|mailto:|tel:|data:|javascript:|#)/i
+const ATX_HEADING_RE = /^#{1,6}\s+\S/
+const HR_OR_SETEXT_RE = /^(?:[-=*_]{3,}|={2,})\s*$/
+const BOLD_ONLY_LINE_RE = /^\*\*[^*\n]{1,64}\*\*[：:]?\s*$/
+const SECTION_TITLE_RE = /^(?:[一二三四五六七八九十百]+[、.．]\s*|(?:（|\()[一二三四五六七八九十\d]+(?:）|\))\s*|第[一二三四五六七八九十\d]+[章节部分步点条]\s*|\d+(?:\.\d+)*[、.)）]\s*)/
+const COLON_LABEL_LINE_RE = /^[^\n。！？.!?]{2,36}[：:]\s*$/
+
+/**
+ * True when a single line is a structural heading/section title rather than prose conclusion text.
+ * Used to skip ALL leading heading lines (e.g. `# 架构师视角：0.1.0 风险清单`, `## 一、现状`, `**核心总结**`, `---`)
+ * so kiro-cli replies that open with stacked titles still display their first real prose conclusion (D103 B3).
+ */
+function isStructuralHeadingLine(rawLine: string): boolean {
+  const line = rawLine.trim()
+  if (line === '') return true
+  if (ATX_HEADING_RE.test(line)) return true
+  if (HR_OR_SETEXT_RE.test(line)) return true
+  if (BOLD_ONLY_LINE_RE.test(line)) return true
+  if (COLON_LABEL_LINE_RE.test(line)) return true
+  // Short numbered/Chinese-numeral section title without sentence-ending punctuation (e.g. "一、现状", "1. 架构背景").
+  if (SECTION_TITLE_RE.test(line)) {
+    const plain = stripInlineMarkdown(line)
+    if (Array.from(plain).length <= 42 && !/[。！？!?]/.test(plain)) {
+      return true
+    }
+  }
+  return false
+}
+
+function isFencedOrTableBlock(block: string): boolean {
+  const first = block.split('\n')[0]?.trim() ?? ''
+  if (/^(`{3,}|~{3,})/.test(first)) return true
+  const lines = block.split('\n').map(l => l.trim()).filter(l => l !== '')
+  return lines.length >= 2 && lines.every(l => l.startsWith('|'))
+}
 
 function stripInlineMarkdown(text: string): string {
   return text
-    // Strip leading heading markers if a paragraph starts with `# `
+    // Strip leading heading markers if a fallback heading is rendered
     .replace(/^#{1,6}\s+/gm, '')
+    // Strip leading list bullet markers (`- `, `* `, `+ `) on summary bullets
+    .replace(/^[ \t]*[-*+]\s+/gm, '')
+    // Strip leading blockquote markers
+    .replace(/^[ \t]*>\s?/gm, '')
     // Markdown links `[label](href)` -> `label`
     .replace(/!?\[([^\]]+)\]\((?:[^()\s]+|\([^)]*\))+\)/g, '$1')
     // Inline code `` `code` `` -> `code`
@@ -44,28 +83,107 @@ function stripInlineMarkdown(text: string): string {
 }
 
 /**
- * Extract the first paragraph (before the first blank line) of a Bot reply for the collapsed Conclusion Card.
- * - If the first block is a standalone Markdown heading (e.g. `## 结论`) followed by a prose paragraph,
- *   uses that prose paragraph as the conclusion so headings never waste the 3-line summary slot.
- * - Marks `hasMore: true` whenever additional paragraphs exist, or the first paragraph exceeds 3 lines / 220 chars.
+ * Extract the first real prose conclusion paragraph of a Bot reply for the collapsed Conclusion Card (D103 B3).
+ * - Skips ALL consecutive leading structural headings/titles (`#`, `##`, `一、`, `1.`, `**title**`, `---`, `label:`),
+ *   both across separate blocks and at the top of a multi-line block, plus leading code fences/tables when prose follows.
+ * - Falls back to the first heading ONLY when the entire reply has no prose body at all.
+ * - Marks `hasMore: true` whenever additional blocks/headings were skipped, or summary exceeds 3 lines / 220 chars.
  */
 export function extractReplySummary(rawOutput: string): ReplySummaryResult {
   const normalized = rawOutput.replace(/\r\n/g, '\n').trim()
-  if (normalized === '') return { summary: '', hasMore: false }
+  if (normalized === '') return { summary: '', hasMore: false, totalChars: 0 }
+  const totalChars = Array.from(normalized).length
 
   const rawBlocks = normalized.split(/\n[ \t]*\n+/).map(b => b.trim()).filter(b => b !== '')
-  if (rawBlocks.length === 0) return { summary: '', hasMore: false }
+  if (rawBlocks.length === 0) return { summary: '', hasMore: false, totalChars }
 
+  let chosenSummary: string | undefined
   let chosenIndex = 0
-  if (rawBlocks.length > 1 && STANDALONE_HEADING_RE.test(rawBlocks[0]!)) {
-    chosenIndex = 1
-  }
-  const rawPara = rawBlocks[chosenIndex]!
-  const summary = stripInlineMarkdown(rawPara)
-  const lineCount = summary === '' ? 0 : summary.split('\n').length
-  const hasMore = rawBlocks.length > chosenIndex + 1 || lineCount > 3 || Array.from(summary).length > 220
+  let skippedLeading = false
 
-  return { summary, hasMore }
+  for (let i = 0; i < rawBlocks.length; i += 1) {
+    const block = rawBlocks[i]!
+    if (isFencedOrTableBlock(block)) {
+      skippedLeading = true
+      continue
+    }
+    const lines = block.split('\n')
+    let firstBodyLine = 0
+    while (firstBodyLine < lines.length && isStructuralHeadingLine(lines[firstBodyLine]!)) {
+      firstBodyLine += 1
+    }
+    if (firstBodyLine >= lines.length) {
+      skippedLeading = true
+      continue
+    }
+    if (firstBodyLine > 0) skippedLeading = true
+    const candidate = stripInlineMarkdown(lines.slice(firstBodyLine).join('\n'))
+    if (candidate !== '') {
+      chosenSummary = candidate
+      chosenIndex = i
+      break
+    }
+    skippedLeading = true
+  }
+
+  // Fallback: reply consists solely of headings/titles or a code block with zero prose.
+  const fallbackFirstLine = rawBlocks[0]!.split('\n').find(l => l.trim() !== '') ?? rawBlocks[0]!
+  const summary = chosenSummary ?? stripInlineMarkdown(fallbackFirstLine)
+  const lineCount = summary === '' ? 0 : summary.split('\n').length
+  const hasMore = skippedLeading
+    || rawBlocks.length > chosenIndex + 1
+    || lineCount > 3
+    || Array.from(summary).length > 220
+
+  return { summary, hasMore, totalChars }
+}
+
+/**
+ * Build the folded 1-line preview for a long user post in the Group Room (D103 R2):
+ * strips ALL leading `@member` tokens and blank lines so the folded line shows the
+ * actual task title / first prose sentence instead of `@A @B @C`.
+ */
+export function extractUserPostPreview(rawText: string, mentionNames: readonly string[] = []): string {
+  const normalized = rawText.replace(/\r\n/g, '\n').trim()
+  if (normalized === '') return ''
+  // Sort longest mention names first so multi-word / prefixed names strip cleanly.
+  const sortedNames = [...mentionNames]
+    .map(n => n.trim())
+    .filter(n => n !== '')
+    .sort((a, b) => b.length - a.length)
+
+  const stripLeadingMentions = (line: string): string => {
+    let rest = line.trim()
+    let changed = true
+    while (changed && rest.startsWith('@')) {
+      changed = false
+      for (const name of sortedNames) {
+        if (rest.slice(1).startsWith(name)) {
+          const after = rest.slice(1 + name.length)
+          if (after === '' || /^[\s,，;；:：]/.test(after)) {
+            rest = after.replace(/^[\s,，;；:：]+/, '')
+            changed = true
+            break
+          }
+        }
+      }
+      if (!changed) {
+        const generic = /^@[^\s,，;；:：]+[\s,，;；:：]*/.exec(rest)
+        if (generic !== null) {
+          rest = rest.slice(generic[0].length)
+          changed = true
+        }
+      }
+    }
+    return rest.trim()
+  }
+
+  const lines = normalized.split('\n')
+  for (const rawLine of lines) {
+    const cleaned = stripLeadingMentions(rawLine)
+    if (cleaned !== '') return cleaned
+  }
+  return lines.find(l => l.trim() !== '')?.trim() ?? normalized
 }
 
 function decodeFileHref(href: string): string {
