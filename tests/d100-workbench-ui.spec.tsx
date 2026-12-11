@@ -215,6 +215,7 @@ function makeDetailSource(chat: PanelChat, blocksCount = 2): DetailSource {
 
 afterEach(() => {
   cleanup()
+  globalThis.localStorage?.clear()
 })
 
 describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibility', () => {

@@ -26,6 +26,7 @@ import type { LiveFrame } from '../live-buffer.ts'
 import { panelActionError, panelChatActionError } from './chats-source.ts'
 import { PanelFeatureGate } from './PanelFeatureGate.tsx'
 import { parseChatAddress } from './chat-address.ts'
+import { chatDraftKey, readComposerDraft, writeComposerDraft } from './draft-storage.ts'
 import { ChatStateDot, chatDotState, LiveElapsed, shortChatId } from './ChatsPanel.tsx'
 import { ChatSettings } from './ChatSettings.tsx'
 import { TurnBlocks, omittedNotice, type ViewBlock } from './turn-blocks.tsx'
@@ -938,7 +939,18 @@ function DetailComposer({
   readonly onSubmitted: () => void
   readonly t: PanelTranslate
 }): ReactNode {
-  const [draft, setDraft] = useState('')
+  const draftKey = chatDraftKey(chatId)
+  const [draft, setDraftState] = useState<string>(() => readComposerDraft(draftKey))
+  const setDraft = useCallback((next: string) => {
+    setDraftState(next)
+    writeComposerDraft(draftKey, next)
+  }, [draftKey])
+  const prevDraftKeyRef = useRef(draftKey)
+  useEffect(() => {
+    if (prevDraftKeyRef.current === draftKey) return
+    prevDraftKeyRef.current = draftKey
+    setDraftState(readComposerDraft(draftKey))
+  }, [draftKey])
   const [syncOwner, setSyncOwner] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<{ readonly message: string; readonly showOpenOwner?: true } | undefined>(undefined)

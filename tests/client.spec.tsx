@@ -153,6 +153,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({  Button: ({ children, 
 
 afterEach(() => {
   cleanup()
+  globalThis.localStorage?.clear()
   resetChatsPanelViewState()
   vi.useRealTimers()
   vi.unstubAllGlobals()

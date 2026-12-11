@@ -258,8 +258,15 @@ describe('D101-B / D101-C SharedDomainPanel & GroupRoomView outer shell', () => 
     fireEvent.click(container.querySelector('[data-domain-board-toggle="chat-a"]')!)
     expect(container.querySelector('[data-domain-board-full="chat-a"]')?.textContent).toContain('API schema frozen')
 
-    // Jump to source post button calls onJumpToPost(1)
-    fireEvent.click(container.querySelector('[data-domain-task="T-2"] [data-domain-jump-post="1"]')!)
+    // D103 information density: permission rule stated ONCE in header only; zero repeated permission text in subtitles/cards.
+    expect(container.textContent).toContain(zh.sharedDomainReadOnlyHint)
+    expect(container.textContent).not.toContain('所有人可读写')
+    expect(container.textContent).not.toContain(zh.boardOwnerWritable)
+    expect(container.textContent).not.toContain('认领：')
+
+    // Jump to source post moved into `⋯` menu (D103) and still calls onJumpToPost(1).
+    fireEvent.click(container.querySelector('[data-domain-task-menu="T-2"]')!)
+    fireEvent.click(container.querySelector('[data-menu-item-id="jump-post"]')!)
     expect(jumpToPost).toHaveBeenCalledWith(1)
 
     // Safety escape hatch: open `⋯` menu on Lead's board -> click「清空此黑板」-> opens warning Modal -> confirm triggers clearBoard

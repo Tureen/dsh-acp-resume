@@ -125,7 +125,7 @@ import type { BackendStatusSourceFace, BackendStatusView, ChatsSnapshot, DetailS
 
 afterEach(() => {
   cleanup()
-  globalThis.localStorage?.removeItem(WORKBENCH_CWD_STORAGE_KEY)
+  globalThis.localStorage?.clear()
 })
 
 const NOW = 1_760_000_000_000

@@ -32,6 +32,7 @@ import {
   VirtualizedFlowList,
 } from './conversation-flow.tsx'
 import { extractReplyFileLinks, extractReplySummary, type ReplyDeliverableFile } from './room-reply-card.ts'
+import { groupDraftKey, readComposerDraft, writeComposerDraft } from './draft-storage.ts'
 import type { FollowTurn } from './live-source.ts'
 import type { LiveFrame } from '../live-buffer.ts'
 import { resolveImplicitGroupReplyTarget } from '../group-reply-target.ts'
@@ -1639,8 +1640,22 @@ export function GroupRoomView({
   }, [])
 
   // Composer + `@` autocomplete state (IME-safe, Enter picks without submitting, 0-match never submits).
-  const [draft, setDraft] = useState('')
-  const [cursorPos, setCursorPos] = useState(0)
+  // D103: Draft persists per group across panel unmount/remount and clears on successful submit.
+  const draftKey = groupDraftKey(group.id)
+  const [draft, setDraftState] = useState<string>(() => readComposerDraft(draftKey))
+  const [cursorPos, setCursorPos] = useState<number>(() => readComposerDraft(draftKey).length)
+  const setDraft = useCallback((next: string) => {
+    setDraftState(next)
+    writeComposerDraft(draftKey, next)
+  }, [draftKey])
+  const prevDraftKeyRef = useRef(draftKey)
+  useEffect(() => {
+    if (prevDraftKeyRef.current === draftKey) return
+    prevDraftKeyRef.current = draftKey
+    const saved = readComposerDraft(draftKey)
+    setDraftState(saved)
+    setCursorPos(saved.length)
+  }, [draftKey])
   const [activeMentionIndex, setActiveMentionIndex] = useState(0)
   const [mentionDismissedAt, setMentionDismissedAt] = useState<number | undefined>(undefined)
   const [submitting, setSubmitting] = useState(false)

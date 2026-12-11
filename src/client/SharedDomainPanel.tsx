@@ -259,8 +259,14 @@ const styles = {
     flex: 'none',
     color: 'var(--dsw-alias-label-tertiary)',
   },
-  boardOwner: {
+  boardTitleGroup: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 4,
     flex: 1,
+    minWidth: 0,
+  },
+  boardOwner: {
     minWidth: 0,
     fontSize: FONT_SIZE_SMALL,
     fontWeight: 600,
@@ -268,6 +274,43 @@ const styles = {
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
+  },
+  boardTime: {
+    flex: 'none',
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+    whiteSpace: 'nowrap',
+    fontVariantNumeric: 'tabular-nums',
+  },
+  emptyBoardRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 5,
+    padding: '6px 10px',
+    borderRadius: CARD_RADIUS,
+    border: CARD_BORDER,
+    background: 'transparent',
+    minWidth: 0,
+    boxSizing: 'border-box',
+  },
+  emptyBoardOwner: {
+    minWidth: 0,
+    fontSize: FONT_SIZE_SMALL,
+    fontWeight: 500,
+    color: 'var(--dsw-alias-label-secondary)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  emptyBoardLabel: {
+    flex: 'none',
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+    whiteSpace: 'nowrap',
+  },
+  boardLinkBtn: {
+    ...GHOST_LINK_STYLE,
+    padding: 0,
   },
   boardPreview: {
     margin: 0,
@@ -382,9 +425,13 @@ const TaskItemCard = memo(function TaskItemCard({
   const [menuOpen, setMenuOpen] = useState(false)
   const icons = domainIcons()
   const statusInfo = taskStatusMeta(task.status, t)
-  const menuItems = useMemo<readonly MenuEntry[]>(() => [
-    { id: 'purge', label: t('taskPurgeAction'), danger: true },
-  ], [t])
+  const hasJump = task.sourcePostSeq !== undefined && onJumpToPost !== undefined
+  const menuItems = useMemo<readonly MenuEntry[]>(() => {
+    const out: MenuEntry[] = []
+    if (hasJump) out.push({ id: 'jump-post', label: t('sharedDomainJumpToPost') })
+    if (canPurge) out.push({ id: 'purge', label: t('taskPurgeAction'), danger: true })
+    return out
+  }, [canPurge, hasJump, t])
 
   const cardStyle: CSSProperties = {
     ...styles.itemCard,
@@ -403,7 +450,7 @@ const TaskItemCard = memo(function TaskItemCard({
         <span style={styles.taskId}>{task.id}</span>
         <span style={styles.taskTitle}>{task.title}</span>
         {!deleted ? <Tag tone={statusInfo.tone}>{statusInfo.label}</Tag> : null}
-        {canPurge ? (
+        {menuItems.length > 0 ? (
           <Menu
             open={menuOpen}
             onClose={() => { setMenuOpen(false) }}
@@ -413,7 +460,8 @@ const TaskItemCard = memo(function TaskItemCard({
             items={menuItems}
             onSelect={(id) => {
               setMenuOpen(false)
-              if (id === 'purge') onRequestPurge(task)
+              if (id === 'jump-post' && task.sourcePostSeq !== undefined) onJumpToPost?.(task.sourcePostSeq)
+              else if (id === 'purge') onRequestPurge(task)
             }}
             anchor={(
               <Button
@@ -458,7 +506,7 @@ const TaskItemCard = memo(function TaskItemCard({
       <div style={styles.metaLine}>
         {task.assigneeName !== undefined && !deleted ? (
           <>
-            <span>{t('taskAssigneeLabel', { name: task.assigneeName })}</span>
+            <span title={t('taskAssigneeLabel', { name: task.assigneeName })}>{task.assigneeName}</span>
             {task.updatedBy.name !== task.assigneeName ? (
               <>
                 <MetaDot style={META_DOT_INLINE_STYLE} />
@@ -476,21 +524,6 @@ const TaskItemCard = memo(function TaskItemCard({
             {formatTurnTime(t, { at: deleted ? (task.deletedAt ?? task.updatedAt) : task.updatedAt }, now)}
           </span>
         </span>
-        {task.sourcePostSeq !== undefined && onJumpToPost !== undefined ? (
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>
-            <MetaDot style={META_DOT_INLINE_STYLE} />
-            <Button
-              size="sm"
-              variant="ghost"
-              style={GHOST_LINK_STYLE}
-              aria-label={t('sharedDomainJumpToPostAria')}
-              data-domain-jump-post={task.sourcePostSeq}
-              onClick={() => { onJumpToPost(task.sourcePostSeq!) }}
-            >
-              {t('sharedDomainJumpToPost')}
-            </Button>
-          </span>
-        ) : null}
       </div>
     </div>
   )
@@ -526,9 +559,29 @@ const BoardMemberCard = memo(function BoardMemberCard({
   const [menuOpen, setMenuOpen] = useState(false)
   const icons = domainIcons()
   const isEmpty = board.bytes === 0 || board.content.trim() === ''
-  const menuItems = useMemo<readonly MenuEntry[]>(() => [
-    { id: 'clear', label: t('boardClearAction'), danger: true, disabled: isEmpty },
-  ], [isEmpty, t])
+  const hasJump = !isEmpty && board.sourcePostSeq !== undefined && onJumpToPost !== undefined
+  const menuItems = useMemo<readonly MenuEntry[]>(() => {
+    const out: MenuEntry[] = []
+    if (hasJump) out.push({ id: 'jump-post', label: t('sharedDomainJumpToPost') })
+    if (canClear && !isEmpty) out.push({ id: 'clear', label: t('boardClearAction'), danger: true })
+    return out
+  }, [canClear, hasJump, isEmpty, t])
+
+  // D103 information density: empty boards collapse to a single quiet line instead of occupying a full card.
+  if (isEmpty) {
+    return (
+      <div
+        style={{ ...styles.emptyBoardRow, ...(highlighted ? styles.itemCardHighlighted : {}) }}
+        title={t('boardOwnerWritable')}
+        data-domain-board={board.chatId}
+        data-domain-board-empty={board.chatId}
+      >
+        <span style={styles.emptyBoardOwner} title={board.authorName}>{board.authorName}</span>
+        <MetaDot style={META_DOT_INLINE_STYLE} />
+        <span style={styles.emptyBoardLabel}>{t('boardEmpty')}</span>
+      </div>
+    )
+  }
 
   const cardStyle: CSSProperties = {
     ...styles.itemCard,
@@ -537,10 +590,20 @@ const BoardMemberCard = memo(function BoardMemberCard({
 
   return (
     <div style={cardStyle} data-domain-board={board.chatId}>
-      <div style={styles.itemHeader}>
-        <span style={styles.boardOwner} title={board.authorName}>{board.authorName}</span>
-        {!isEmpty ? <Tag tone="neutral">{t('sharedDomainAiBadge')}</Tag> : null}
-        {canClear && !isEmpty ? (
+      <div style={styles.itemHeader} title={t('boardOwnerWritable')}>
+        <div style={styles.boardTitleGroup}>
+          <span style={styles.boardOwner} title={board.authorName}>{board.authorName}</span>
+          {board.updatedAt !== undefined ? (
+            <>
+              <MetaDot style={META_DOT_INLINE_STYLE} />
+              <span style={styles.boardTime} title={formatTurnTimeTitle(t, { at: board.updatedAt }, now)}>
+                {formatTurnTime(t, { at: board.updatedAt }, now)}
+              </span>
+            </>
+          ) : null}
+        </div>
+        <Tag tone="neutral">{t('sharedDomainAiBadge')}</Tag>
+        {menuItems.length > 0 ? (
           <Menu
             open={menuOpen}
             onClose={() => { setMenuOpen(false) }}
@@ -550,7 +613,8 @@ const BoardMemberCard = memo(function BoardMemberCard({
             items={menuItems}
             onSelect={(id) => {
               setMenuOpen(false)
-              if (id === 'clear') onRequestClear(board)
+              if (id === 'jump-post' && board.sourcePostSeq !== undefined) onJumpToPost?.(board.sourcePostSeq)
+              else if (id === 'clear') onRequestClear(board)
             }}
             anchor={(
               <Button
@@ -568,36 +632,7 @@ const BoardMemberCard = memo(function BoardMemberCard({
         ) : null}
       </div>
 
-      <div style={styles.metaLine}>
-        <span>{t('boardOwnerWritable')}</span>
-        {board.updatedAt !== undefined ? (
-          <>
-            <MetaDot style={META_DOT_INLINE_STYLE} />
-            <span title={formatTurnTimeTitle(t, { at: board.updatedAt }, now)}>
-              {formatTurnTime(t, { at: board.updatedAt }, now)}
-            </span>
-          </>
-        ) : null}
-        {board.sourcePostSeq !== undefined && onJumpToPost !== undefined ? (
-          <>
-            <MetaDot style={META_DOT_INLINE_STYLE} />
-            <Button
-              size="sm"
-              variant="ghost"
-              style={GHOST_LINK_STYLE}
-              aria-label={t('sharedDomainJumpToPostAria')}
-              data-domain-jump-post={board.sourcePostSeq}
-              onClick={() => { onJumpToPost(board.sourcePostSeq!) }}
-            >
-              {t('sharedDomainJumpToPost')}
-            </Button>
-          </>
-        ) : null}
-      </div>
-
-      {isEmpty ? (
-        <p style={styles.emptyText} data-domain-board-empty={board.chatId}>{t('boardEmpty')}</p>
-      ) : expanded ? (
+      {expanded ? (
         <>
           {/* D62 / D77: full Markdown mounts ONLY while this specific board is expanded. */}
           <div style={styles.boardBody} data-domain-board-full={board.chatId}>
@@ -615,7 +650,7 @@ const BoardMemberCard = memo(function BoardMemberCard({
             <Button
               size="sm"
               variant="ghost"
-              style={GHOST_LINK_STYLE}
+              style={styles.boardLinkBtn}
               data-domain-board-toggle={board.chatId}
               onClick={() => { onToggleExpand(board.chatId) }}
             >
@@ -632,7 +667,7 @@ const BoardMemberCard = memo(function BoardMemberCard({
             <Button
               size="sm"
               variant="ghost"
-              style={GHOST_LINK_STYLE}
+              style={styles.boardLinkBtn}
               data-domain-board-toggle={board.chatId}
               onClick={() => { onToggleExpand(board.chatId) }}
             >

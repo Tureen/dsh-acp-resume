@@ -27,6 +27,13 @@ import {
   WorkbenchDirectChatButton,
   WORKBENCH_CWD_STORAGE_KEY,
 } from './DirectChatLauncher.tsx'
+import {
+  MONITOR_SELECTION_STORAGE_KEY,
+  WORKBENCH_SELECTION_STORAGE_KEY,
+  readSavedMainSelection,
+  saveMainSelection,
+  type PersistedMainSelection,
+} from './draft-storage.ts'
 import { GroupRoomView } from './GroupRoomView.tsx'
 import {
   WorkbenchFilePreviewModal,
@@ -1282,10 +1289,9 @@ function monitorChatStatus(chat: PanelChat, now: number, t: PanelTranslate): str
   return now > 0 ? formatHybridTime(t, chat.lastActive, now) : t('active')
 }
 
-type MainSelection =
-  | { readonly kind: 'chat'; readonly chatId: string; readonly fromGroupId?: string }
-  | { readonly kind: 'bot'; readonly botId: string; readonly chatId?: string; readonly fromGroupId?: string }
-  | { readonly kind: 'group'; readonly groupId: string }
+type MainSelection = PersistedMainSelection
+
+export { MONITOR_SELECTION_STORAGE_KEY, WORKBENCH_SELECTION_STORAGE_KEY }
 
 const EMPTY_OWNER_GROUPS: readonly MonitorOwnerGroup[] = []
 const EMPTY_OWNER_TITLES: ReadonlyMap<string, string | undefined> = new Map()
@@ -1372,7 +1378,12 @@ function MainMonitorView({
     [d100Enabled, ordered],
   )
 
-  const [selection, setSelection] = useState<MainSelection | undefined>(undefined)
+  const selectionStorageKey = d100Enabled ? WORKBENCH_SELECTION_STORAGE_KEY : MONITOR_SELECTION_STORAGE_KEY
+  const [selection, setSelectionState] = useState<MainSelection | undefined>(() => readSavedMainSelection(selectionStorageKey))
+  const setSelection = useCallback((next: MainSelection | undefined) => {
+    setSelectionState(next)
+    saveMainSelection(selectionStorageKey, next)
+  }, [selectionStorageKey])
   const [releasedOpen, setReleasedOpen] = useState(false)
   const [otherOpen, setOtherOpen] = useState(false)
   const [groupOpenOverrides, setGroupOpenOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map())
@@ -1620,6 +1631,24 @@ function MainMonitorView({
 
   const selectedGroup = activeSelection?.kind === 'group' ? groups.find(g => g.id === activeSelection.groupId) : undefined
   const selectedBot = activeSelection?.kind === 'bot' ? botsById.get(activeSelection.botId) : undefined
+
+  // Clean up a stale persisted selection only after both chats and workbench state finish loading,
+  // so transient loading snapshots never wipe the user's remembered group/bot on remount.
+  const dataReady = snapshot.status === 'ready' && (!d100Enabled || wbSnap.status === 'ready')
+  useEffect(() => {
+    if (!dataReady || selection === undefined) return
+    const exists = selection.kind === 'group'
+      ? groups.some(g => g.id === selection.groupId)
+      : selection.kind === 'bot'
+        ? botsById.has(selection.botId)
+        : (() => {
+            const chat = chatsById.get(selection.chatId)
+            return chat !== undefined && (!d100Enabled || chat.ownerSessionId === undefined || chat.ownerSessionId.trim() === '')
+          })()
+    if (!exists) {
+      saveMainSelection(selectionStorageKey, activeSelection)
+    }
+  }, [activeSelection, botsById, chatsById, d100Enabled, dataReady, groups, selection, selectionStorageKey])
   const selectedFromGroupId = activeSelection?.kind === 'bot' || activeSelection?.kind === 'chat'
     ? activeSelection.fromGroupId
     : undefined
