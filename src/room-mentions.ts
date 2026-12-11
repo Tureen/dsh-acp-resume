@@ -23,12 +23,27 @@ export interface MentionCandidate {
   readonly botId?: string
 }
 
+/** Ambiguous `@name` mention when >=2 group members share a name and user didn't pick from autocomplete (D106). */
+export interface AmbiguousMention {
+  readonly name: string
+  readonly count: number
+}
+
 /** Result of parsing explicit `@` mentions from a user room post. */
 export interface ParsedMentions {
   readonly chatIds: readonly string[]
   readonly names: readonly string[]
   /** First unrecognized `@token` found in the leading mention cluster at start of message (D100 Round-3). */
   readonly unknownLeadingMention?: string
+  /** Ambiguous `@name` mentions matching >=2 members in the same group without explicit autocomplete disambiguation (D106). */
+  readonly ambiguousMentions?: readonly AmbiguousMention[]
+}
+
+const INVISIBLE_MENTION_CHARS = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g
+
+/** Canonical identity key for duplicate-name and homoglyph/full-width spoofing detection (D106). */
+export function normalizeMentionIdentity(name: string): string {
+  return name.normalize('NFKC').replace(INVISIBLE_MENTION_CHARS, '').replace(/\s+/g, ' ').trim().toLowerCase()
 }
 
 /** Check whether the character immediately before `@` is a valid mention boundary. */
@@ -334,35 +349,71 @@ export function extractReplyHandoffProposals(
   return proposals
 }
 
-/** Parse explicit `@name` mentions from a user room post. */
-export function parseRoomMentions(text: string, candidates: readonly MentionCandidate[]): ParsedMentions {
+/** Parse explicit `@name` mentions from a user room post, enforcing D106 disambiguation for same-name group members. */
+export function parseRoomMentions(
+  text: string,
+  candidates: readonly MentionCandidate[],
+  explicitTargetChatIds?: readonly string[],
+): ParsedMentions {
   if (text === '') return { chatIds: [], names: [] }
   const masked = maskNonMentionRegions(text)
-  const sorted = [...candidates]
-    .filter(c => c.name.trim() !== '')
-    .sort((a, b) => b.name.length - a.name.length)
-  const candidateLower = sorted.map(c => ({ candidate: c, lower: c.name.toLowerCase(), len: c.name.length }))
+  const validCandidates = candidates.filter(c => c.name.trim() !== '')
+  const sorted = [...validCandidates].sort((a, b) => b.name.length - a.name.length)
+  const candidateLower = sorted.map(c => ({
+    candidate: c,
+    lower: c.name.toLowerCase(),
+    normKey: normalizeMentionIdentity(c.name),
+    len: c.name.length,
+  }))
 
-  const matchCandidateAt = (afterAt: number): { readonly candidate: MentionCandidate; readonly len: number } | undefined => {
+  // Group candidates by normalized identity so duplicate names (and full-width/zero-width variants) are detected cleanly.
+  const groupByNormKey = new Map<string, MentionCandidate[]>()
+  for (const item of candidateLower) {
+    const arr = groupByNormKey.get(item.normKey) ?? []
+    arr.push(item.candidate)
+    groupByNormKey.set(item.normKey, arr)
+  }
+
+  // Queue explicit chatIds provided by `@` autocomplete selection, grouped by candidate normalized name.
+  const explicitByNormKey = new Map<string, MentionCandidate[]>()
+  if (explicitTargetChatIds !== undefined && explicitTargetChatIds.length > 0) {
+    const byId = new Map(validCandidates.map(c => [c.chatId, c]))
+    for (const chatId of explicitTargetChatIds) {
+      const cand = byId.get(chatId)
+      if (cand === undefined) continue
+      const key = normalizeMentionIdentity(cand.name)
+      const arr = explicitByNormKey.get(key) ?? []
+      arr.push(cand)
+      explicitByNormKey.set(key, arr)
+    }
+  }
+
+  const matchGroupAt = (afterAt: number): {
+    readonly candidates: readonly MentionCandidate[]
+    readonly normKey: string
+    readonly displayName: string
+    readonly len: number
+  } | undefined => {
     for (const item of candidateLower) {
       if (afterAt + item.len > masked.length) continue
       if (masked.slice(afterAt, afterAt + item.len).toLowerCase() === item.lower) {
         const nextChar = masked[afterAt + item.len]
         if (isMentionTrailingBoundary(nextChar)) {
-          return { candidate: item.candidate, len: item.len }
+          const group = groupByNormKey.get(item.normKey) ?? [item.candidate]
+          return { candidates: group, normKey: item.normKey, displayName: item.candidate.name, len: item.len }
         }
       }
     }
     return undefined
   }
 
-  // Check leading mention cluster at start of message for unknown `@word` typos.
+  // Check leading mention cluster at start of message for unknown `@word` typos (incl. full-width/zero-width spoofs!).
   let unknownLeadingMention: string | undefined
   let leadPos = 0
   while (leadPos < text.length && /\s/.test(text[leadPos]!)) leadPos += 1
   while (leadPos < masked.length && masked[leadPos] === '@') {
     const afterAt = leadPos + 1
-    const hit = matchCandidateAt(afterAt)
+    const hit = matchGroupAt(afterAt)
     if (hit !== undefined) {
       leadPos = afterAt + hit.len
       while (leadPos < masked.length && /[\s,，;；:：]/.test(masked[leadPos]!)) leadPos += 1
@@ -382,6 +433,8 @@ export function parseRoomMentions(text: string, candidates: readonly MentionCand
   const matchedIds: string[] = []
   const matchedNames: string[] = []
   const seen = new Set<string>()
+  const ambiguous: AmbiguousMention[] = []
+  const seenAmbiguous = new Set<string>()
 
   let i = 0
   while (i < masked.length) {
@@ -395,19 +448,39 @@ export function parseRoomMentions(text: string, candidates: readonly MentionCand
       continue
     }
     const afterAt = i + 1
-    const hit = matchCandidateAt(afterAt)
+    const hit = matchGroupAt(afterAt)
     if (hit !== undefined) {
-      if (!seen.has(hit.candidate.chatId)) {
-        seen.add(hit.candidate.chatId)
-        matchedIds.push(hit.candidate.chatId)
-        matchedNames.push(hit.candidate.name)
+      if (hit.candidates.length === 1) {
+        const only = hit.candidates[0]!
+        if (!seen.has(only.chatId)) {
+          seen.add(only.chatId)
+          matchedIds.push(only.chatId)
+          matchedNames.push(only.name)
+        }
+      } else {
+        // D106: >=2 group members share this name -> REQUIRE explicit autocomplete selection; NEVER silently wake the first!
+        const explicitQueue = explicitByNormKey.get(hit.normKey)
+        const chosen = explicitQueue?.shift()
+        if (chosen !== undefined) {
+          if (!seen.has(chosen.chatId)) {
+            seen.add(chosen.chatId)
+            matchedIds.push(chosen.chatId)
+            matchedNames.push(chosen.name)
+          }
+        } else if (!seenAmbiguous.has(hit.normKey)) {
+          seenAmbiguous.add(hit.normKey)
+          ambiguous.push({ name: hit.displayName, count: hit.candidates.length })
+        }
       }
       i = afterAt + hit.len
     } else {
       i = afterAt
     }
   }
-  return unknownLeadingMention === undefined
-    ? { chatIds: matchedIds, names: matchedNames }
-    : { chatIds: matchedIds, names: matchedNames, unknownLeadingMention }
+  return {
+    chatIds: matchedIds,
+    names: matchedNames,
+    ...(unknownLeadingMention === undefined ? {} : { unknownLeadingMention }),
+    ...(ambiguous.length === 0 ? {} : { ambiguousMentions: ambiguous }),
+  }
 }

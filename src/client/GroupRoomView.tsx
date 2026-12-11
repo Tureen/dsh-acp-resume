@@ -39,7 +39,7 @@ import { groupDraftKey, readComposerDraft, writeComposerDraft } from './draft-st
 import type { FollowTurn } from './live-source.ts'
 import type { LiveFrame } from '../live-buffer.ts'
 import { resolveImplicitGroupReplyTarget } from '../group-reply-target.ts'
-import { extractReplyHandoffProposals, parseRoomMentions, type ReplyHandoffProposal } from '../room-mentions.ts'
+import { extractReplyHandoffProposals, parseRoomMentions, type AmbiguousMention, type ReplyHandoffProposal } from '../room-mentions.ts'
 import type { PanelTranslate } from './locales.ts'
 import {
   Button,
@@ -120,18 +120,50 @@ const LIVE_MENTION_DEBOUNCE_MS = 150
 export function analyzeMentionPreview(
   text: string,
   members: readonly ResolvedRoomMember[],
-): { readonly targets: readonly ResolvedRoomMember[]; readonly unknownLeadingMention?: string } {
-  if (text === '' || members.length === 0) return { targets: [] }
-  const parsed = parseRoomMentions(text, members.map(m => ({ chatId: m.chatId, name: m.name, ...(m.botId === undefined ? {} : { botId: m.botId }) })))
+  explicitTargetChatIds?: readonly string[],
+): {
+  readonly targets: readonly ResolvedRoomMember[]
+  readonly unknownLeadingMention?: string
+  readonly ambiguousMentions: readonly AmbiguousMention[]
+} {
+  if (text === '' || members.length === 0) return { targets: [], ambiguousMentions: [] }
+  const parsed = parseRoomMentions(
+    text,
+    members.map(m => ({ chatId: m.chatId, name: m.name, ...(m.botId === undefined ? {} : { botId: m.botId }) })),
+    explicitTargetChatIds,
+  )
   const byId = new Map(members.map(m => [m.chatId, m]))
   const targets: ResolvedRoomMember[] = []
   for (const id of parsed.chatIds) {
     const member = byId.get(id)
     if (member !== undefined) targets.push(member)
   }
-  return parsed.unknownLeadingMention === undefined
-    ? { targets }
-    : { targets, unknownLeadingMention: parsed.unknownLeadingMention }
+  return {
+    targets,
+    ...(parsed.unknownLeadingMention === undefined ? {} : { unknownLeadingMention: parsed.unknownLeadingMention }),
+    ambiguousMentions: parsed.ambiguousMentions ?? [],
+  }
+}
+
+/**
+ * Dynamic, honest connecting-card copy based on process state and idle release time (1.9.4):
+ * - First-ever turn on a non-live chat: "首次连接 <名>…"
+ * - Released after idle with known `releasedAt`: "唤醒 <名>（空闲了 N 分钟）…"
+ * - Released without `releasedAt` (e.g. after DSH restart): "重新连接 <名>…"
+ * - Warm live process: "正在唤醒 <名>…"
+ */
+export function formatConnectingCopy(member: ResolvedRoomMember, now: number, t: PanelTranslate): string {
+  if (!member.chat.active) {
+    if ((member.chat.turnCount ?? 0) === 0) {
+      return t('roomConnectingFirstTime', { name: member.name })
+    }
+    if (member.chat.releasedAt !== undefined && Number.isFinite(member.chat.releasedAt) && now >= member.chat.releasedAt) {
+      const minutes = Math.max(1, Math.round((now - member.chat.releasedAt) / 60_000))
+      return t('roomConnectingIdleMinutes', { name: member.name, minutes })
+    }
+    return t('roomConnectingReconnect', { name: member.name })
+  }
+  return t('roomConnectingWarm', { name: member.name })
 }
 
 /** Back-compat helper returning matched members only. */
@@ -276,6 +308,11 @@ export function mapRoomPostError(error: unknown, t: PanelTranslate): string {
     if (code === 'acp-resume/unknown-mention') {
       const mention = typeof details?.['mention'] === 'string' && details['mention'] !== '' ? details['mention'] : ''
       return mention !== '' ? t('roomUnknownMentionError', { mention: shortDisplayName(mention, 24) }) : t('roomPostError')
+    }
+    if (code === 'acp-resume/ambiguous-mention') {
+      const mention = typeof details?.['mention'] === 'string' && details['mention'] !== '' ? details['mention'] : ''
+      const count = typeof details?.['count'] === 'number' && Number.isFinite(details['count']) ? details['count'] : 2
+      return mention !== '' ? t('roomAmbiguousMentionError', { mention: shortDisplayName(mention, 24), count }) : t('roomPostError')
     }
     if (code === 'acp-resume/group-revision-mismatch') {
       return t('roomRevisionMismatchError')
@@ -1866,7 +1903,12 @@ export interface GroupRoomViewProps {
   readonly tabVisible: boolean
   readonly sourceFor: (chatId: string) => DetailSource
   readonly followTurn?: FollowTurn
-  readonly onPostMessage: (groupId: string, text: string, expectedRevision?: number) => Promise<{
+  readonly onPostMessage: (
+    groupId: string,
+    text: string,
+    expectedRevision?: number,
+    explicitMentions?: readonly string[],
+  ) => Promise<{
     readonly wokenChatIds: readonly string[]
     readonly steeredChatIds?: readonly string[]
     readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
@@ -2294,6 +2336,20 @@ export function GroupRoomView({
   }, [draftKey])
   const [activeMentionIndex, setActiveMentionIndex] = useState(0)
   const [mentionDismissedAt, setMentionDismissedAt] = useState<number | undefined>(undefined)
+  // D106: Track chatIds explicitly picked via `@` autocomplete or quick-reply so duplicate-name Bots disambiguate cleanly.
+  const [explicitMentionPicks, setExplicitMentionPicks] = useState<readonly { readonly chatId: string; readonly name: string }[]>([])
+  useEffect(() => {
+    setExplicitMentionPicks([])
+  }, [group.id])
+  useEffect(() => {
+    if (draft.trim() === '') setExplicitMentionPicks([])
+  }, [draft])
+  const recordExplicitMentionPick = useCallback((chatId: string, name: string) => {
+    setExplicitMentionPicks(prev => {
+      if (prev.some(p => p.chatId === chatId)) return prev
+      return [...prev, { chatId, name }]
+    })
+  }, [])
   const [submitting, setSubmitting] = useState(false)
   const [postError, setPostError] = useState<string | undefined>(undefined)
   const [postErrorNeedsSettings, setPostErrorNeedsSettings] = useState(false)
@@ -2480,6 +2536,7 @@ export function GroupRoomView({
     setDraft(nextText)
     setCursorPos(nextCursor)
     setMentionDismissedAt(activeQuery.start)
+    recordExplicitMentionPick(member.chatId, member.name)
     requestAnimationFrame(() => {
       const el = textareaRef.current
       if (el !== null) {
@@ -2487,7 +2544,7 @@ export function GroupRoomView({
         el.setSelectionRange(nextCursor, nextCursor)
       }
     })
-  }, [activeQuery, cursorPos, draft])
+  }, [activeQuery, cursorPos, draft, recordExplicitMentionPick, setDraft])
 
   const appendMentionChip = useCallback((member: ResolvedRoomMember) => {
     const prefix = draft === '' || /\s$/.test(draft) ? '' : ' '
@@ -2495,6 +2552,7 @@ export function GroupRoomView({
     setDraft(nextText)
     setCursorPos(nextText.length)
     setMentionDismissedAt(undefined)
+    recordExplicitMentionPick(member.chatId, member.name)
     requestAnimationFrame(() => {
       const el = textareaRef.current
       if (el !== null) {
@@ -2502,7 +2560,7 @@ export function GroupRoomView({
         el.setSelectionRange(nextText.length, nextText.length)
       }
     })
-  }, [draft])
+  }, [draft, recordExplicitMentionPick, setDraft])
 
   const [stoppingChats, setStoppingChats] = useState<ReadonlySet<string>>(() => new Set())
   const [replyPickerOpen, setReplyPickerOpen] = useState(false)
@@ -2522,6 +2580,7 @@ export function GroupRoomView({
     setDraft(nextText)
     setCursorPos(nextText.length)
     setMentionDismissedAt(undefined)
+    if (currentMember !== undefined) recordExplicitMentionPick(currentMember.chatId, currentMember.name)
     requestAnimationFrame(() => {
       const el = textareaRef.current
       if (el !== null) {
@@ -2529,7 +2588,7 @@ export function GroupRoomView({
         el.setSelectionRange(nextText.length, nextText.length)
       }
     })
-  }, [botsById, draft, members])
+  }, [botsById, draft, members, recordExplicitMentionPick, setDraft])
 
   const handleStopMember = useCallback((chatId: string) => {
     if (onStopMember === undefined) return
@@ -2563,12 +2622,29 @@ export function GroupRoomView({
     return () => { clearTimeout(timer) }
   }, [draft])
 
+  const activeExplicitMentionIds = useMemo<readonly string[]>(() => {
+    if (explicitMentionPicks.length === 0 || draft.trim() === '') return []
+    const lowerDraft = draft.toLowerCase()
+    const memberSet = new Set(members.map(m => m.chatId))
+    const ids: string[] = []
+    for (const pick of explicitMentionPicks) {
+      if (!memberSet.has(pick.chatId)) continue
+      if (lowerDraft.includes(`@${pick.name.toLowerCase()}`)) {
+        ids.push(pick.chatId)
+      }
+    }
+    return ids
+  }, [draft, explicitMentionPicks, members])
+
   const effectivePreviewText = draftExceedsPreviewLimit
     ? ''
     : draft.length <= LIVE_MENTION_DEBOUNCE_THRESHOLD_CHARS
       ? draft
       : previewDraft
-  const mentionPreview = useMemo(() => analyzeMentionPreview(effectivePreviewText, members), [effectivePreviewText, members])
+  const mentionPreview = useMemo(
+    () => analyzeMentionPreview(effectivePreviewText, members, activeExplicitMentionIds),
+    [activeExplicitMentionIds, effectivePreviewText, members],
+  )
   const detectedMentions = mentionPreview.targets
   const wakeTargets = useMemo(() => detectedMentions.filter(m => m.chat.inFlight === undefined), [detectedMentions])
   const steerTargets = useMemo(() => detectedMentions.filter(m => m.chat.inFlight !== undefined), [detectedMentions])
@@ -2611,6 +2687,14 @@ export function GroupRoomView({
         warning: true,
       }
     }
+    if (mentionPreview.ambiguousMentions.length > 0) {
+      const first = mentionPreview.ambiguousMentions[0]!
+      return {
+        label: t('roomReplyPickerAmbiguousMention', { mention: shortDisplayName(first.name) }),
+        title: t('roomAmbiguousMentionError', { mention: first.name, count: first.count }),
+        warning: true,
+      }
+    }
     if (detectedMentions.length === 1) {
       const target = detectedMentions[0]!
       const isSteer = target.chat.inFlight !== undefined
@@ -2650,7 +2734,7 @@ export function GroupRoomView({
       title: t('roomReplyPickerNoHost'),
       warning: false,
     }
-  }, [detectedMentions, draftExceedsPreviewLimit, hostMember, implicitMember, implicitTarget?.reason, mentionPreview.unknownLeadingMention, steerTargets.length, t, wakeTargets.length])
+  }, [detectedMentions, draftExceedsPreviewLimit, hostMember, implicitMember, implicitTarget?.reason, mentionPreview.ambiguousMentions, mentionPreview.unknownLeadingMention, steerTargets.length, t, wakeTargets.length])
 
   const isFollowUpMode = implicitTarget?.reason === 'last-replier'
     && implicitTarget.chatId !== activeGroup.hostChatId
@@ -2740,8 +2824,13 @@ export function GroupRoomView({
     const trimmed = draft.trim()
     if (trimmed === '') return
     if (activeQuery !== undefined) setMentionDismissedAt(activeQuery.start)
-    // D101 ② + D103 Node 15: When no explicit `@`, route to implicitTarget (last replier -> Main Bot); fail immediately only if none exists.
-    const parsedCheck = analyzeMentionPreview(trimmed, members)
+    // D101 ② + D103 Node 15 + D106: When no explicit `@`, route to implicitTarget (last replier -> Main Bot); fail immediately only if none exists.
+    const parsedCheck = analyzeMentionPreview(trimmed, members, activeExplicitMentionIds)
+    if (parsedCheck.ambiguousMentions.length > 0) {
+      const first = parsedCheck.ambiguousMentions[0]!
+      setPostError(t('roomAmbiguousMentionError', { mention: shortDisplayName(first.name, 24), count: first.count }))
+      return
+    }
     if (parsedCheck.unknownLeadingMention === undefined && parsedCheck.targets.length === 0 && implicitTarget === undefined && activeGroup.hostChatId === undefined) {
       setPostError(t('roomHostMissing'))
       setPostErrorNeedsSettings(true)
@@ -2768,10 +2857,13 @@ export function GroupRoomView({
     setPostErrorNeedsSettings(false)
     setStatusNotice(undefined)
     try {
-      const res = await onPostMessage(activeGroup.id, trimmed, activeGroup.revision)
+      const res = activeExplicitMentionIds.length > 0
+        ? await onPostMessage(activeGroup.id, trimmed, activeGroup.revision, activeExplicitMentionIds)
+        : await onPostMessage(activeGroup.id, trimmed, activeGroup.revision)
       setDraft('')
       setCursorPos(0)
       setMentionDismissedAt(undefined)
+      setExplicitMentionPicks([])
       // Reconcile optimistic connecting cards against actual wokenChatIds returned by host.
       const wokenSet = new Set(res.wokenChatIds)
       setOptimisticPending(prev => {
@@ -2816,7 +2908,7 @@ export function GroupRoomView({
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [activeGroup.hostChatId, activeGroup.id, activeGroup.revision, activeQuery, draft, hostMember, implicitMember, implicitTarget, members, onPostMessage, onRefreshGroup, replyCountByChat, scrollRoomToBottom, source, t])
+  }, [activeExplicitMentionIds, activeGroup.hostChatId, activeGroup.id, activeGroup.revision, activeQuery, draft, hostMember, implicitMember, implicitTarget, members, onPostMessage, onRefreshGroup, replyCountByChat, scrollRoomToBottom, setDraft, source, t])
 
   // D100 Round-2 P0 #1 + F02: Single-bot retry targeting ONLY `reply.chatId` via dedicated host RPC with immediate connecting feedback.
   const handleRetryReply = useCallback((reply: PanelGroupReplyPost) => {
@@ -2918,7 +3010,7 @@ export function GroupRoomView({
         return {
           key: `connecting:${item.member.chatId}`,
           label: `${item.member.name} (${t('roomConnectingShort')})`,
-          preview: t('roomConnectingBody', { name: item.member.name }),
+          preview: formatConnectingCopy(item.member, now, t),
           tone: 'running',
           weight: 72,
         }
@@ -2948,7 +3040,7 @@ export function GroupRoomView({
         weight: Math.min(360, Math.max(84, Math.round(item.entry.output.length / 8))),
       }
     })
-  ), [flowItems, succeededReplyKeys, t])
+  ), [flowItems, now, succeededReplyKeys, t])
 
   const domainSubscribe = tabVisible && source.domain !== undefined ? source.domain.subscribe : NOOP_SUBSCRIBE
   const domainGetSnapshot = source.domain !== undefined ? source.domain.getSnapshot : EMPTY_DOMAIN_GET
@@ -3190,7 +3282,7 @@ export function GroupRoomView({
           />
           <div style={styles.liveSummaryRow} data-room-connecting-summary="" data-room-reading-col="">
             <span style={styles.liveSummaryInner}>
-              <TextShimmer active={tabVisible}>{t('roomConnectingBody', { name: member.name })}</TextShimmer>
+              <TextShimmer active={tabVisible}>{formatConnectingCopy(member, now, t)}</TextShimmer>
             </span>
           </div>
         </article>
@@ -3512,9 +3604,10 @@ export function GroupRoomView({
                       e.preventDefault()
                       insertMention(member)
                     }}
+                    title={member.backendDisplay !== undefined ? `${member.name} (${member.cwd}, ${member.backendDisplay})` : `${member.name} (${member.cwd})`}
                   >
                     <span style={styles.mentionOptionName}>@{member.name}</span>
-                    <span style={styles.mentionOptionCwd}>{shortenDisplayPath(member.cwd)}</span>
+                    <span style={styles.mentionOptionCwd} data-mention-option-cwd="">{shortenDisplayPath(member.cwd)}</span>
                   </button>
                 )
               })
@@ -3551,8 +3644,11 @@ export function GroupRoomView({
             onCompositionStart={() => { composingRef.current = true }}
             onCompositionEnd={() => { composingRef.current = false }}
             onChange={e => {
-              setDraft(e.target.value)
-              setCursorPos(e.target.selectionStart ?? e.target.value.length)
+              const nextVal = e.target.value
+              const nextPos = e.target.selectionStart ?? nextVal.length
+              setDraft(nextVal)
+              setCursorPos(nextPos)
+              if (mentionDismissedAt !== undefined) setMentionDismissedAt(undefined)
               if (postError !== undefined) setPostError(undefined)
               if (statusNotice !== undefined) setStatusNotice(undefined)
             }}

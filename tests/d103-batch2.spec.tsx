@@ -287,13 +287,16 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
     expect(warmOpts.catalogKnown).toBe(true)
     expect(warmOpts.model?.options.map(o => o.value)).toEqual(['claude-opus-4', 'claude-sonnet-4', 'claude-haiku-4'])
 
-    // Multi-group `addGroupBot` opens a dedicated second session (released until first group turn
-    // so it reconnects with group MCP), and BOTH its released `chatOptions` AND its live reconnected
-    // session honor Bot model/effort (NOT backend default)!
+    // D106: Adding a Bot already in Group1 to Group2 forks into a new independent Bot inheriting model/effort!
     const g1 = pool.createGroup({ name: 'Group1', hostChatId: c1.chatId, members: [{ chatId: c1.chatId }] })
     const g2 = pool.createGroup({ name: 'Group2', members: [] })
     const added = await pool.addGroupBot(g2.id, bot.id)
     expect(added.chatId).not.toBe(c1.chatId)
+    expect(added.forkedBot).toBeDefined()
+    expect(added.forkedBot?.id).not.toBe(bot.id)
+    expect(added.forkedBot?.forkedFrom).toBe(bot.id)
+    expect(added.forkedBot?.model).toBe('claude-sonnet-4')
+    expect(added.forkedBot?.effort).toBe('medium')
     const addedOpts = pool.chatOptions(added.chatId)
     expect(addedOpts.model?.current).toBe('claude-sonnet-4')
     expect(addedOpts.effort !== 'not-offered' ? addedOpts.effort?.current : undefined).toBe('medium')
@@ -305,9 +308,10 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
     await pool.setChatModel(c1.chatId, 'claude-haiku-4')
     expect(pool.chatOptions(c1.chatId).model?.current).toBe('claude-haiku-4')
 
-    // Update Bot model/effort -> next turn on `added.chatId` (no session override) adopts new Bot model/effort,
-    // while `c1` (has session model override) keeps `claude-haiku-4` and adopts new Bot effort `xhigh`!
+    // Update original Bot model/effort -> `c1` keeps session model `claude-haiku-4` and adopts effort `xhigh`,
+    // while the forked Bot in Group2 stays independent until explicitly updated!
     pool.updateBot(bot.id, { model: 'claude-opus-4', effort: 'xhigh' })
+    pool.updateBot(added.forkedBot!.id, { model: 'claude-opus-4', effort: 'xhigh' })
     await pool.send(added.chatId, 'Hello group 2')
     expect(pool.chatInfo(added.chatId)?.currentModel).toBe('claude-opus-4')
     expect(pool.chatInfo(added.chatId)?.currentEffort).toBe('xhigh')

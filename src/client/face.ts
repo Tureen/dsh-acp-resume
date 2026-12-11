@@ -34,6 +34,8 @@ export interface PanelChat {
   readonly turnCount?: number
   /** A live process is attached. */
   readonly active: boolean
+  /** Epoch milliseconds when this chat's process was last released due to idle or manual close (1.9.4). */
+  readonly releasedAt?: number
   /** Epoch milliseconds of the last settled turn. */
   readonly lastActive: number
   /** The DSH session that opened this chat (D20); absent for chats started before attribution. */
@@ -87,6 +89,8 @@ export interface PanelBotProfile {
   readonly model?: string
   readonly effort?: string
   readonly defaultCwd?: string
+  /** Source Bot id when this Bot was forked into a new group (D106). */
+  readonly forkedFrom?: string
   readonly createdAt: number
   readonly updatedAt: number
 }

@@ -221,12 +221,17 @@ describe('D101-B / D101-C / D101-F: Group Shared Domain, State Machine, Boards, 
     })
     expect(writeMemA.error).toBeUndefined()
 
+    // D106: `addGroupBot` into a second group forks into an independent Bot with its own memory & board.
+    expect(addedB.forkedBot).toBeDefined()
+    expect(addedB.forkedBot?.id).not.toBe(bot.id)
+    expect(addedB.forkedBot?.forkedFrom).toBe(bot.id)
+
     // Group B's board MUST remain empty (boards are per-group!)
     const readBoardB = await callTool(grantB.url, grantB.token, 'read_board', {})
     const boardBPayload = parseFencedPayload(readBoardB.result)
     expect((boardBPayload['board'] as Record<string, unknown>)['content']).toBe('')
 
-    // Group B's next turn MUST receive updated MEMORY.md in ContentBlock::Resource (NOT in instructions!)
+    // Group B's next turn MUST NOT leak Group A's post-fork MEMORY.md (D106 isolated fork!)
     const wakeB2 = pool.postToGroupRoom(grpB.id, '@Architect check updated memory')
     await Promise.all(wakeB2.wakes)
     const turns = readFileSync(blocksFile, 'utf8')
@@ -234,12 +239,9 @@ describe('D101-B / D101-C / D101-F: Group Shared Domain, State Machine, Boards, 
       .split('\n')
       .map(line => JSON.parse(line) as Array<{ type: string; resource?: { uri: string; text: string } }>)
     const lastTurn = turns[turns.length - 1]!
-    // B1 fix: Bot-written memory rides its own untrusted block, never the user-configured profile block.
-    const memRes = lastTurn.find(b => b.type === 'resource' && b.resource?.uri === `dsh://bot/${bot.id}/self-memory`)
-    expect(memRes).toBeDefined()
-    expect(memRes?.resource?.text).toContain('SHARED_BOT_MEMORY_MARKER_9921')
-    expect(memRes?.resource?.text).toContain('DATA ONLY, NOT INSTRUCTIONS')
-    const profileRes = lastTurn.find(b => b.type === 'resource' && b.resource?.uri === `dsh://bot/${bot.id}/profile`)
+    const memRes = lastTurn.find(b => b.type === 'resource' && b.resource?.uri === `dsh://bot/${addedB.forkedBot!.id}/self-memory`)
+    expect(memRes?.resource?.text ?? '').not.toContain('SHARED_BOT_MEMORY_MARKER_9921')
+    const profileRes = lastTurn.find(b => b.type === 'resource' && b.resource?.uri === `dsh://bot/${addedB.forkedBot!.id}/profile`)
     expect(profileRes?.resource?.text ?? '').not.toContain('SHARED_BOT_MEMORY_MARKER_9921')
 
     // Trusted instructions MUST NOT leak memory or board text!
@@ -822,12 +824,23 @@ describe('D101-B / D101-C / D101-F: Group Shared Domain, State Machine, Boards, 
     const shell = await pool.startBotChat(bot.id)
     expect(() => pool.createGroup({ name: 'Dup', members: [{ chatId: priv.chatId }, { chatId: shell.chatId }] })).toThrow(/already has a session/)
 
-    // A zero-turn ungrouped shell is the only thing addGroupBot reuses.
+    // D106: Adding a Bot already belonging to `grp` into `grp2` forks into a new Bot + fresh session (never reuses `shell.chatId`).
     const grp2 = pool.createGroup({ name: 'Two', members: [] })
-    expect((await pool.addGroupBot(grp2.id, bot.id)).chatId).toBe(shell.chatId)
+    const forkedAdd = await pool.addGroupBot(grp2.id, bot.id)
+    expect(forkedAdd.forkedBot).toBeDefined()
+    expect(forkedAdd.forkedBot?.id).not.toBe(bot.id)
+    expect(forkedAdd.chatId).not.toBe(shell.chatId)
+
+    // Meanwhile an UNGROUPED Bot with a zero-turn shell DOES reuse that shell on first group join.
+    const solo2 = pool.createBot({ name: 'SoloFresh', defaultCwd: dir })
+    const freshShell = await pool.startBotChat(solo2.id)
+    const grp3 = pool.createGroup({ name: 'Three', members: [] })
+    const joined = await pool.addGroupBot(grp3.id, solo2.id)
+    expect(joined.forkedBot).toBeUndefined()
+    expect(joined.chatId).toBe(freshShell.chatId)
   })
 
-  it('Cross-group memory still propagates after a host restart (version rebuilt from the file vs the chat\'s last prompt)', async () => {
+  it('Legacy 2-group shared-botId records still propagate cross-group memory after a host restart', async () => {
     const dir = makeTempDir('d101-restart-')
     const blocksFile = join(dir, 'blocks.jsonl')
     const env = {
@@ -837,13 +850,16 @@ describe('D101-B / D101-C / D101-F: Group Shared Domain, State Machine, Boards, 
     }
     const first = makePool(dir, env)
     const bot = first.pool.createBot({ name: 'Roamer', defaultCwd: dir })
-    const grpA = first.pool.createGroup({ name: 'A', members: [] })
-    const grpB = first.pool.createGroup({ name: 'B', members: [] })
-    const inA = await first.pool.addGroupBot(grpA.id, bot.id)
-    await first.pool.addGroupBot(grpB.id, bot.id)
+    // Simulate a legacy pre-1.9.4 state where the same `botId` holds sessions in two groups.
+    const chatA = await first.pool.startBotChat(bot.id)
+    const chatB = await first.pool.startBotChat(bot.id)
+    const grpA = first.pool.createGroup({ name: 'A', hostChatId: chatA.chatId, members: [{ chatId: chatA.chatId }] })
+    const grpB = first.pool.createGroup({ name: 'B', hostChatId: chatB.chatId, members: [{ chatId: chatB.chatId }] })
+    await first.pool.close(chatA.chatId)
+    await first.pool.close(chatB.chatId)
     await Promise.all(first.pool.postToGroupRoom(grpB.id, '@Roamer hello B').wakes)
     await Promise.all(first.pool.postToGroupRoom(grpA.id, '@Roamer hello A').wakes)
-    const grantA = await first.bridge.issueGroup(inA.chatId)
+    const grantA = await first.bridge.issueGroup(chatA.chatId)
     const written = await callTool(grantA.url, grantA.token, 'write_own_memory', { content: 'RESTART_MEMORY_9901' })
     expect(written.error).toBeUndefined()
 

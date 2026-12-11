@@ -28,7 +28,7 @@ import { readWorkbenchFile, WorkbenchFileReadError, type WorkbenchFileErrorCode,
 import type { LiveFrame } from './live-buffer.js'
 import type { BackendSelectableOptions, ChatOptions } from './chat-options.js'
 import type { PermissionRequestResolver } from './permission-request.js'
-import { GroupBotDuplicateError, GroupHandoffError, GroupHostUnavailableError, GroupRevisionMismatchError, GroupUnknownMentionError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHandoffErrorReason, type GroupHostUnavailableReason, type PooledChatInfo, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
+import { GroupAmbiguousMentionError, GroupBotDuplicateError, GroupHandoffError, GroupHostUnavailableError, GroupRevisionMismatchError, GroupUnknownMentionError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHandoffErrorReason, type GroupHostUnavailableReason, type PooledChatInfo, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
 import { parseBotMemory, type BotMemoryExcerptMeta, type BotMemorySections, type BotProfile, type GroupRecord, type GroupRoomEntry, type GroupUserPost } from './bot-group-store.js'
 import type { PanelFeatures } from './panel-features.js'
 import { readSessionPresetFallback, restoreSessionDispatcherPreset, type SessionPresetFallback } from './preset-fallback.js'
@@ -77,6 +77,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'acp-resume/post-too-long': Record<string, never>
     /** Group post rejected because it began with an unrecognized `@mention` typo (D100 Round-3). */
     'acp-resume/unknown-mention': { readonly mention: string }
+    /** Group post rejected because an `@mention` matched multiple same-name Bots without autocomplete disambiguation (D106). */
+    'acp-resume/ambiguous-mention': { readonly mention: string; readonly count: number }
     /** Group post rejected because membership or Main Bot changed since the client loaded the group (D100 Round-3). */
     'acp-resume/group-revision-mismatch': { readonly expectedRevision: number; readonly currentRevision: number }
     /** Human-approved handoff rejected with a structured D104 reason. */
@@ -1243,7 +1245,12 @@ export class AcpResumePanelService extends TypertRemoteService {
    * - Zero explicit `@` mentions -> route to the group's Main Bot (`hostChatId`); refuses with D31 `host-unavailable` when offline/busy/deleted/removed.
    */
   @Remote
-  workbenchPostGroupMessage(groupId: string, text: string, expectedRevision?: number): PanelGroupPostResult {
+  workbenchPostGroupMessage(
+    groupId: string,
+    text: string,
+    expectedRevision?: number,
+    explicitMentions?: readonly string[],
+  ): PanelGroupPostResult {
     this.requireOwnerPrincipal()
     if (typeof groupId !== 'string' || groupId.trim() === '') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
@@ -1254,10 +1261,18 @@ export class AcpResumePanelService extends TypertRemoteService {
     if (expectedRevision !== undefined && (typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0)) {
       throw new RemoteError('gateway/bad-request', 'acp-resume: expectedRevision must be a non-negative integer', {})
     }
+    let validatedExplicitMentions: readonly string[] | undefined
+    if (explicitMentions !== undefined) {
+      if (!Array.isArray(explicitMentions) || explicitMentions.some(id => typeof id !== 'string' || id.trim() === '')) {
+        throw new RemoteError('gateway/bad-request', 'acp-resume: explicitMentions must be an array of non-empty strings', {})
+      }
+      validatedExplicitMentions = explicitMentions.map(id => id.trim())
+    }
     try {
       const result = this.pool.postToGroupRoom(groupId, text, {
         ...(this.backendStatus === undefined ? {} : { backendStatus: this.backendStatus.snapshot() }),
         ...(expectedRevision === undefined ? {} : { expectedRevision }),
+        ...(validatedExplicitMentions === undefined ? {} : { explicitMentions: validatedExplicitMentions }),
       })
       return {
         post: result.post,
@@ -1275,6 +1290,12 @@ export class AcpResumePanelService extends TypertRemoteService {
       if (error instanceof GroupUnknownMentionError) {
         throw new RemoteError('acp-resume/unknown-mention', 'unknown group member mention', {
           mention: error.mention,
+        })
+      }
+      if (error instanceof GroupAmbiguousMentionError) {
+        throw new RemoteError('acp-resume/ambiguous-mention', 'ambiguous group member mention', {
+          mention: error.mention,
+          count: error.count,
         })
       }
       if (error instanceof GroupRevisionMismatchError) {
@@ -1344,13 +1365,13 @@ export class AcpResumePanelService extends TypertRemoteService {
     return await this.pool.stopTurn(id)
   }
 
-  /** Add a persistent Bot to a Group with its own group-dedicated session (D101-F multi-group session model). */
+  /** Add a persistent Bot to a Group; forks into a new independent Bot when already belonging to another Group (D106). */
   @Remote
   async workbenchAddGroupBot(
     groupId: string,
     botId: string,
     roleHint?: string,
-  ): Promise<{ readonly group: GroupRecord; readonly chatId: string }> {
+  ): Promise<{ readonly group: GroupRecord; readonly chatId: string; readonly forkedBot?: BotProfile }> {
     this.requireOwnerPrincipal()
     if (typeof groupId !== 'string' || groupId.trim() === '' || typeof botId !== 'string' || botId.trim() === '') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: groupId and botId must be non-empty strings', {})
@@ -1359,7 +1380,11 @@ export class AcpResumePanelService extends TypertRemoteService {
       const res = await this.pool.addGroupBot(groupId, botId, {
         ...(typeof roleHint === 'string' && roleHint.trim() !== '' ? { roleHint } : {}),
       })
-      return { group: this.pool.projectGroup(res.group), chatId: res.chatId }
+      return {
+        group: this.pool.projectGroup(res.group),
+        chatId: res.chatId,
+        ...(res.forkedBot === undefined ? {} : { forkedBot: res.forkedBot }),
+      }
     } catch (error: unknown) {
       if (error instanceof GroupBotDuplicateError) throw new RemoteError('gateway/bad-request', error.message, {})
       throw this.mapStartError(error)

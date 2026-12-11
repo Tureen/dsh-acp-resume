@@ -440,7 +440,11 @@ export function apply(ctx: Context): void {
           return res
         },
         addGroupBot: async (groupId, botId, roleHint) => {
-          const res = await callPanel(scope.connection.rpc, 'workbenchAddGroupBot', { groupId, botId, ...(roleHint === undefined ? {} : { roleHint }) }) as { readonly group: PanelGroupRecord; readonly chatId: string }
+          const res = await callPanel(scope.connection.rpc, 'workbenchAddGroupBot', { groupId, botId, ...(roleHint === undefined ? {} : { roleHint }) }) as {
+            readonly group: PanelGroupRecord
+            readonly chatId: string
+            readonly forkedBot?: PanelBotProfile
+          }
           void source.refresh()
           void workbenchState.refresh()
           const room = groupRooms.get(groupId)
@@ -464,11 +468,12 @@ export function apply(ctx: Context): void {
           void source.refresh()
           void workbenchState.refresh()
         },
-        postGroupMessage: async (groupId, text, expectedRevision) => {
+        postGroupMessage: async (groupId, text, expectedRevision, explicitMentions) => {
           const res = await callPanel(scope.connection.rpc, 'workbenchPostGroupMessage', {
             groupId,
             text,
             ...(expectedRevision === undefined ? {} : { expectedRevision }),
+            ...(explicitMentions === undefined || explicitMentions.length === 0 ? {} : { explicitMentions }),
           }) as {
             readonly wokenChatIds: readonly string[]
             readonly steeredChatIds?: readonly string[]

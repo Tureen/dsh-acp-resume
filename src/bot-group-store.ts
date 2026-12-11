@@ -126,6 +126,8 @@ export interface BotProfile {
   /** Optional Bot-level reasoning/thinking effort override (`backend default -> bot -> session`, 1.9.3). */
   readonly effort?: string
   readonly defaultCwd?: string
+  /** Source Bot id when this Bot was forked to join another group (D106, D6 additive). */
+  readonly forkedFrom?: string
   readonly createdAt: number
   readonly updatedAt: number
 }
@@ -1079,6 +1081,21 @@ export class BotMemoryStore {
     }
     const res = this.write(botId, candidate)
     return { content: res.content, truncated: true, droppedExcerpts }
+  }
+
+  /**
+   * Copy ONLY the user-authored section and Bot-managed section (explicitly EXCLUDING saved excerpts)
+   * from `sourceBotId` to a newly forked `targetBotId` (D106). Returns `true` when non-empty memory was copied.
+   */
+  copyForFork(sourceBotId: string, targetBotId: string): boolean {
+    const raw = this.read(sourceBotId)
+    if (raw.trim() === '') return false
+    const { userNotes, botManaged } = parseBotMemory(raw)
+    if (userNotes.trim() === '' && botManaged.trim() === '') return false
+    const composed = composeBotMemory(userNotes, [], botManaged)
+    if (composed.trim() === '') return false
+    this.write(targetBotId, composed)
+    return true
   }
 
   /** Remove the bot's `bots/<botId>` directory and `MEMORY.md`. */

@@ -282,8 +282,8 @@ describe('F01 + F02 + D101-G GroupRoomView & WorkbenchModals UI', () => {
       fireEvent.keyDown(input, { key: 'Enter' })
     })
     expect(container.querySelector('[data-room-connecting="chat-a"]')).not.toBeNull()
-    // The body copy says who is being woken (`roomConnectingBody`); the status head keeps `roomConnecting`.
-    expect(container.querySelector('[data-room-connecting-summary]')?.textContent).toContain(zh.roomConnectingBody.replace('{name}', 'Architect'))
+    // The body copy dynamically reflects first-time connection (`roomConnectingFirstTime`); the status head keeps `roomConnectingShort`.
+    expect(container.querySelector('[data-room-connecting-summary]')?.textContent).toContain(zh.roomConnectingFirstTime.replace('{name}', 'Architect'))
     expect(onOptimistic).toHaveBeenCalledWith(['chat-a'])
 
     await act(async () => {

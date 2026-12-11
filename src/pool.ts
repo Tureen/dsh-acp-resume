@@ -211,6 +211,18 @@ export class GroupUnknownMentionError extends Error {
   }
 }
 
+/** Thrown when a Group Room post uses raw `@name` while >=2 members share that name without autocomplete disambiguation (D106). */
+export class GroupAmbiguousMentionError extends Error {
+  readonly mention: string
+  readonly count: number
+  constructor(mention: string, count: number) {
+    super(`acp-resume: ambiguous group member mention "@${mention}" (${count} members share this name)`)
+    this.name = 'GroupAmbiguousMentionError'
+    this.mention = mention
+    this.count = count
+  }
+}
+
 /** Thrown when a Group Room post's expected `revision` is stale after membership or Main Bot changed (D100 Round-3). */
 export class GroupRevisionMismatchError extends Error {
   readonly expectedRevision: number
@@ -334,6 +346,8 @@ export interface PooledChatInfo {
   /** A live process is attached (false once idle-released or after a restart). */
   readonly active: boolean
   readonly lastActive: number
+  /** Epoch ms when this chat's live process was last released (absent while live or never released; 1.9.4 dynamic connecting copy). */
+  readonly releasedAt?: number
   /** Session id of the DSH chat that opened this chat (D20); absent for chats started before attribution, or without a calling session. */
   readonly ownerSessionId?: string
   /** Backend that owns this chat, as a name `start` accepts back; old records read as `default`. */
@@ -785,6 +799,7 @@ function sanitizeBotProfile(raw: unknown): BotProfile | undefined {
   const model = typeof rec['model'] === 'string' && rec['model'].trim() !== '' ? rec['model'].trim() : undefined
   const effort = typeof rec['effort'] === 'string' && rec['effort'].trim() !== '' ? rec['effort'].trim() : undefined
   const defaultCwd = typeof rec['defaultCwd'] === 'string' && rec['defaultCwd'].trim() !== '' ? rec['defaultCwd'] : undefined
+  const forkedFrom = typeof rec['forkedFrom'] === 'string' && SAFE_ENTITY_ID_PATTERN.test(rec['forkedFrom']) ? rec['forkedFrom'] : undefined
   return {
     id,
     name,
@@ -793,6 +808,7 @@ function sanitizeBotProfile(raw: unknown): BotProfile | undefined {
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
     ...(defaultCwd === undefined ? {} : { defaultCwd }),
+    ...(forkedFrom === undefined ? {} : { forkedFrom }),
     createdAt,
     updatedAt,
   }
@@ -1127,6 +1143,8 @@ export class AcpSessionPool {
   private readonly sessionTitles = new Map<string, string>()
   /** Latest context usage reported per chat; memory only, never persisted (D105). */
   private readonly latestUsageByChat = new Map<string, TurnUsage>()
+  /** Epoch milliseconds when each chat's live process was last released; memory only, never persisted (1.9.4). */
+  private readonly releasedAtByChat = new Map<string, number>()
   /** Deduplicates repeated team-config warnings per `(path, error)` across calls (D57). */
   private readonly teamWarnDeduper = new TeamConfigWarnDeduper()
   private disposed = false
@@ -1174,6 +1192,7 @@ export class AcpSessionPool {
         ...this.rowSettings(e.chatId),
         active,
         lastActive: e.lastActive,
+        ...(!active && this.releasedAtByChat.has(e.chatId) ? { releasedAt: this.releasedAtByChat.get(e.chatId)! } : {}),
         steer: this.steerSupportFor(e.chatId, backend),
         ...(this.remoteDeleteFor(e.chatId, backend) === undefined ? {} : { remoteDelete: 'supported' as const }),
         ...(e.direct === true ? { direct: true as const } : {}),
@@ -1760,6 +1779,7 @@ export class AcpSessionPool {
     const conn = chat.conn
     chat.busy = true
     this.clearIdleTimer(chat)
+    this.disarmGroupIdleTimers(chatId)
     this.opts.mainContextBridge?.resetTurnWriteBudget(chatId)
     const startedAt = Date.now()
     const inFlight: InFlightTurn = {
@@ -1926,7 +1946,10 @@ export class AcpSessionPool {
         if (this.dirtyCodexContextChats.delete(chatId) && !this.disposed && this.live.get(chatId) === chat && chat.closing === undefined) {
           this.injectCodexGroupContext(chatId, chat)
         }
-        if (!this.disposed) this.armIdle(chat)
+        if (!this.disposed) {
+          this.armIdle(chat)
+          this.armGroupIdleTimersIfQuiet(chatId)
+        }
       }
     }
   }
@@ -2124,16 +2147,12 @@ export class AcpSessionPool {
     return this.backends.get(DEFAULT_BACKEND) ?? this.backends.values().next().value
   }
 
-  /** Create a persistent workbench Bot profile (`registry.bots`, D100 / 1.9.3). */
+  /** Create a persistent workbench Bot profile (`registry.bots`, D100 / 1.9.3 / D106 duplicate names allowed). */
   createBot(input: CreateBotInput): BotProfile {
     this.assertLive()
     const name = normalizeSingleLineText(input.name, 'bot name', WORKBENCH_NAME_MAX_CHARS)
     if (name.includes('/')) {
       throw new Error('acp-resume: bot name must not contain "/"')
-    }
-    const normalizedKey = normalizeBotNameKey(name)
-    if (this.registry.bots().some(b => normalizeBotNameKey(b.name) === normalizedKey)) {
-      throw new Error(`acp-resume: a bot named "${name}" already exists`)
     }
     const purpose = input.purpose === undefined
       ? ''
@@ -2174,10 +2193,6 @@ export class AcpSessionPool {
       : normalizeSingleLineText(patch.name, 'bot name', WORKBENCH_NAME_MAX_CHARS)
     if (name.includes('/')) {
       throw new Error('acp-resume: bot name must not contain "/"')
-    }
-    const normalizedKey = normalizeBotNameKey(name)
-    if (this.registry.bots().some(b => b.id !== botId && normalizeBotNameKey(b.name) === normalizedKey)) {
-      throw new Error(`acp-resume: a bot named "${name}" already exists`)
     }
     const purpose = patch.purpose === undefined
       ? existing.purpose
@@ -2230,6 +2245,7 @@ export class AcpSessionPool {
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
       ...(defaultCwd === undefined ? {} : { defaultCwd }),
+      ...(existing.forkedFrom === undefined ? {} : { forkedFrom: existing.forkedFrom }),
       createdAt: existing.createdAt,
       updatedAt: Date.now(),
     }
@@ -2460,19 +2476,20 @@ export class AcpSessionPool {
   }
 
   /**
-   * Add a Bot to a Group with its own group-dedicated session (D101-F multi-group session model):
-   * - Same Bot may belong to multiple groups simultaneously with independent sessions (zero D6 single-flight collision,
-   *   strict cross-group isolation, shared `BotProfile` & `MEMORY.md`, separate per-group boards).
-   * - Reuses an ungrouped 0-turn standalone direct chat owned by `botId` if available, else creates a fresh session via `startBotChat`;
-   *   a chat with any turn (pre-group private history) is never reused.
-   * - Rejects a Bot that already has a member session in this group (one session per Bot per group).
-   * - Zero `RegistryEntry` schema changes (`groupOfChat(chatId)` remains the single source of truth).
+   * Add a Bot to a Group (D106 single-group ownership + fork):
+   * - One `botId` belongs to at most one group.
+   * - If `botId` is already a member of `groupId`, throws {@link GroupBotDuplicateError}.
+   * - If `botId` already belongs to another group, forks a new independent `BotProfile` (`forkedFrom: bot.id`,
+   *   copying name/purpose/backend/model/effort/defaultCwd + `MEMORY.md` user & bot sections ONLY, excluding excerpts),
+   *   starts a brand-new session with an empty board, and adds the fork to `groupId`.
+   * - Legacy pre-1.9.4 multi-group records load untouched without migration; attempting to add a legacy multi-group
+   *   Bot into a new group cleanly forks it.
    */
   async addGroupBot(
     groupId: string,
     botId: string,
     options: { readonly roleHint?: string; readonly signal?: AbortSignal } = {},
-  ): Promise<{ readonly group: GroupRecord; readonly chatId: string }> {
+  ): Promise<{ readonly group: GroupRecord; readonly chatId: string; readonly forkedBot?: BotProfile }> {
     this.assertLive()
     const group = this.registry.getGroup(groupId)
     if (group === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
@@ -2481,6 +2498,41 @@ export class AcpSessionPool {
 
     if (group.members.some(member => this.registry.get(member.chatId)?.botId === botId)) {
       throw new GroupBotDuplicateError(`acp-resume: bot "${bot.name}" is already a member of group "${group.name}"`)
+    }
+
+    // D106: Check whether `botId` already belongs to any OTHER group -> if so, fork a brand-new independent Bot!
+    const belongsToOtherGroup = this.registry.groups().some(g =>
+      g.id !== groupId && g.members.some(member => this.registry.get(member.chatId)?.botId === botId),
+    )
+    if (belongsToOtherGroup) {
+      const now = Date.now()
+      const forkedBot: BotProfile = {
+        id: generateEntityId('bot'),
+        name: bot.name,
+        purpose: bot.purpose,
+        ...(bot.backend === undefined ? {} : { backend: bot.backend }),
+        ...(bot.model === undefined ? {} : { model: bot.model }),
+        ...(bot.effort === undefined ? {} : { effort: bot.effort }),
+        ...(bot.defaultCwd === undefined ? {} : { defaultCwd: bot.defaultCwd }),
+        forkedFrom: bot.id,
+        createdAt: now,
+        updatedAt: now,
+      }
+      this.registry.upsertBot(forkedBot)
+      // Copy ONLY user-authored & bot-managed memory sections (zero excerpts, zero board history).
+      this.botMemory.copyForFork(bot.id, forkedBot.id)
+      try {
+        const started = await this.startBotChat(forkedBot.id, {
+          ...(options.signal === undefined ? {} : { signal: options.signal }),
+        })
+        const updated = this.addGroupMember(groupId, started.chatId, options.roleHint)
+        return { group: updated, chatId: started.chatId, forkedBot }
+      } catch (error: unknown) {
+        // Roll back the forked Bot cleanly if starting its initial session failed.
+        this.registry.removeBot(forkedBot.id)
+        this.botMemory.remove(forkedBot.id)
+        throw error
+      }
     }
 
     const reusable = this.registry.all().find(entry => (
@@ -2644,7 +2696,13 @@ export class AcpSessionPool {
   postToGroupRoom(
     groupId: string,
     rawText: string,
-    options: { readonly signal?: AbortSignal; readonly backendStatus?: BackendStatusSnapshot; readonly expectedRevision?: number } = {},
+    options: {
+      readonly signal?: AbortSignal
+      readonly backendStatus?: BackendStatusSnapshot
+      readonly expectedRevision?: number
+      /** Explicit member chatIds chosen via `@` autocomplete to disambiguate duplicate Bot names in the group (D106). */
+      readonly explicitMentions?: readonly string[]
+    } = {},
   ): GroupPostResult {
     this.assertLive()
     const group = this.registry.getGroup(groupId)
@@ -2659,9 +2717,17 @@ export class AcpSessionPool {
     }
 
     const peers = this.buildGroupPeers(group)
-    const parsed = parseRoomMentions(text, peers.map(p => ({ chatId: p.chatId, name: p.name, ...(p.botId === undefined ? {} : { botId: p.botId }) })))
+    const parsed = parseRoomMentions(
+      text,
+      peers.map(p => ({ chatId: p.chatId, name: p.name, ...(p.botId === undefined ? {} : { botId: p.botId }) })),
+      options.explicitMentions,
+    )
     if (parsed.unknownLeadingMention !== undefined) {
       throw new GroupUnknownMentionError(parsed.unknownLeadingMention)
+    }
+    if (parsed.ambiguousMentions !== undefined && parsed.ambiguousMentions.length > 0) {
+      const first = parsed.ambiguousMentions[0]!
+      throw new GroupAmbiguousMentionError(first.name, first.count)
     }
 
     const existingPosts = this.groupLog.read(groupId)
@@ -4550,7 +4616,12 @@ export class AcpSessionPool {
       // Leave the live table only after the process is gone (or its teardown
       // failed): until then a send sees `closing` and waits instead of opening
       // a second process on the same remote session.
-      if (this.live.get(chatId) === chat) this.live.delete(chatId)
+      if (this.live.get(chatId) === chat) {
+        this.live.delete(chatId)
+        if (!this.disposed && this.registry.get(chatId) !== undefined) {
+          this.releasedAtByChat.set(chatId, Date.now())
+        }
+      }
     }
   }
 
@@ -4733,6 +4804,7 @@ export class AcpSessionPool {
       closing: undefined,
     }
     this.live.set(chatId, chat)
+    this.releasedAtByChat.delete(chatId)
     this.recordBackendChoices(chatId, conn.sessionChoices)
     this.armIdle(chat)
     // D99: revoke the companion token immediately if the backend child dies unexpectedly (e.g. SIGKILL),
@@ -4744,10 +4816,48 @@ export class AcpSessionPool {
     })
   }
 
+  /** True when `chatId` belongs to a Group Room where ANY member currently has an in-flight turn (1.9.4 keep-alive). */
+  private hasGroupPeerInFlight(chatId: string): boolean {
+    const group = this.registry.groupOfChat(chatId)
+    if (group === undefined) return false
+    for (const member of group.members) {
+      const peer = this.live.get(member.chatId)
+      if (peer !== undefined && peer.busy && peer.closing === undefined) return true
+    }
+    return false
+  }
+
+  /** Pause idle timers for every live member in `chatId`'s group while any peer is running (1.9.4 keep-alive). */
+  private disarmGroupIdleTimers(chatId: string): void {
+    const group = this.registry.groupOfChat(chatId)
+    if (group === undefined) return
+    for (const member of group.members) {
+      const peer = this.live.get(member.chatId)
+      if (peer !== undefined) this.clearIdleTimer(peer)
+    }
+  }
+
+  /** Once the entire group is quiet, arm idle timers for all idle live members in `chatId`'s group (1.9.4 keep-alive). */
+  private armGroupIdleTimersIfQuiet(chatId: string): void {
+    if (this.disposed) return
+    const group = this.registry.groupOfChat(chatId)
+    if (group === undefined) return
+    if (this.hasGroupPeerInFlight(chatId)) return
+    for (const member of group.members) {
+      if (member.chatId === chatId) continue
+      const peer = this.live.get(member.chatId)
+      if (peer !== undefined && !peer.busy && peer.closing === undefined && peer.idleTimer === undefined) {
+        this.armIdle(peer)
+      }
+    }
+  }
+
   private armIdle(chat: LiveChat): void {
     // A released (or replaced) chat object must not re-arm a timer.
     if (chat.busy || chat.closing !== undefined || this.live.get(chat.chatId) !== chat) return
     this.clearIdleTimer(chat)
+    // 1.9.4 keep-alive: while ANY peer in this chat's group is running, defer idle eviction until the whole group is quiet.
+    if (this.hasGroupPeerInFlight(chat.chatId)) return
     chat.idleTimer = setTimeout(() => {
       this.close(chat.chatId).catch((error: unknown) => { this.report(error) })
     }, this.opts.idleTimeoutMs)

@@ -137,8 +137,7 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
 
     const botA = pool.createBot({ name: 'Frontend', purpose: 'Owns React UI', defaultCwd: cwdA })
     const botB = pool.createBot({ name: 'Backend', purpose: 'Owns HTTP API', defaultCwd: cwdB })
-    // A5 & duplicate-name guards:
-    expect(() => pool.createBot({ name: 'frontend' })).toThrow(/already exists/)
+    // A5 immutable workspace guard (D106 allows duplicate Bot names globally):
     expect(() => pool.updateBot(botA.id, { defaultCwd: cwdB })).toThrow(/workspace cannot be changed/)
 
     const chatA = await pool.startBotChat(botA.id)
@@ -653,14 +652,22 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
     expect(callAfterSettleA.status).toBe(401)
   })
 
-  it('Round-2 #10 (NFKC duplicate Bot name): full-width `ｋｉｒｏ-rev` collides with `kiro-rev` on create and rename', () => {
+  it('D106 (NFKC duplicate Bot names): allows duplicate names globally, while group `@` rejects ambiguous full-width / duplicate mentions', async () => {
     const dir = makeTempDir('d100-nfkc-name-')
     const { pool } = makePool(dir)
     const bot1 = pool.createBot({ name: 'kiro-rev', defaultCwd: dir })
-    expect(() => pool.createBot({ name: 'ｋｉｒｏ-rev', defaultCwd: dir })).toThrow(/already exists/)
-    expect(() => pool.createBot({ name: 'ＫＩＲＯ-REV', defaultCwd: dir })).toThrow(/already exists/)
-    const bot2 = pool.createBot({ name: 'other-bot', defaultCwd: dir })
-    expect(() => pool.updateBot(bot2.id, { name: 'ｋｉｒｏ-rev' })).toThrow(/already exists/)
+    const bot2 = pool.createBot({ name: 'ｋｉｒｏ-rev', defaultCwd: dir })
+    expect(bot2.id).not.toBe(bot1.id)
+    const chat1 = await pool.startBotChat(bot1.id)
+    const chat2 = await pool.startBotChat(bot2.id)
+    const grp = pool.createGroup({
+      name: 'DupGroup',
+      hostChatId: chat1.chatId,
+      members: [{ chatId: chat1.chatId }, { chatId: chat2.chatId }],
+    })
+    // Raw `@kiro-rev` or full-width `@ｋｉｒｏ-rev` MUST be rejected as ambiguous instead of silently waking the first member.
+    expect(() => pool.postToGroupRoom(grp.id, '@kiro-rev check')).toThrow(/ambiguous/i)
+    expect(() => pool.postToGroupRoom(grp.id, '@ｋｉｒｏ-rev check')).toThrow(/ambiguous/i)
     // Self-update with same name remains allowed.
     expect(pool.updateBot(bot1.id, { purpose: 'updated' }).name).toBe('kiro-rev')
   })

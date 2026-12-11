@@ -1042,8 +1042,8 @@ export function CreateGroupModal({
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                           <span style={styles.memberName}>{candidate.name}</span>
                           {candidate.otherGroupNames !== undefined && candidate.otherGroupNames.length > 0 ? (
-                            <Tag tone="neutral" data-candidate-other-groups="">
-                              {t('workbenchCandidateAlsoInGroup', { groups: candidate.otherGroupNames.join(', ') })}
+                            <Tag tone="neutral" data-candidate-other-groups="" data-group-candidate-fork="">
+                              {t('workbenchCandidateInGroupFork', { groups: candidate.otherGroupNames.join(', ') })}
                             </Tag>
                           ) : null}
                         </span>
@@ -1396,6 +1396,7 @@ export function GroupSettingsModal({
   const [hostChatId, setHostChatId] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [pendingForkCandidate, setPendingForkCandidate] = useState<EligibleGroupCandidate | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
   const composingRef = useRef(false)
 
@@ -1406,6 +1407,7 @@ export function GroupSettingsModal({
     setHostChatId(group.hostChatId)
     setError(undefined)
     setConfirmDelete(false)
+    setPendingForkCandidate(undefined)
     setBusy(false)
   }, [group, open])
 
@@ -1457,10 +1459,22 @@ export function GroupSettingsModal({
 
   if (group === undefined) return null
 
+  const runAddMember = (candidate: EligibleGroupCandidate) => {
+    setBusy(true)
+    setError(undefined)
+    onAddMember(group.id, candidate.chatId, candidate)
+      .then(() => { setPendingForkCandidate(undefined) })
+      .catch(() => {
+        setPendingForkCandidate(undefined)
+        setError(t('workbenchActionFailed'))
+      })
+      .finally(() => { setBusy(false) })
+  }
+
   return (
     <>
       <Modal
-        open={open && !confirmDelete}
+        open={open && !confirmDelete && pendingForkCandidate === undefined}
         onClose={onClose}
         title={t('workbenchGroupSettings')}
         closeLabel={t('dismiss')}
@@ -1599,8 +1613,8 @@ export function GroupSettingsModal({
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                             <span style={styles.memberName}>{candidate.name}</span>
                             {candidate.otherGroupNames !== undefined && candidate.otherGroupNames.length > 0 ? (
-                              <Tag tone="neutral" data-candidate-other-groups="">
-                                {t('workbenchCandidateAlsoInGroup', { groups: candidate.otherGroupNames.join(', ') })}
+                              <Tag tone="neutral" data-candidate-other-groups="" data-group-candidate-fork="">
+                                {t('workbenchCandidateInGroupFork', { groups: candidate.otherGroupNames.join(', ') })}
                               </Tag>
                             ) : null}
                           </span>
@@ -1610,12 +1624,13 @@ export function GroupSettingsModal({
                           size="sm"
                           variant="outline"
                           disabled={busy}
+                          data-group-candidate-add={candidate.botId}
                           onClick={() => {
-                            setBusy(true)
-                            setError(undefined)
-                            onAddMember(group.id, candidate.chatId, candidate)
-                              .catch(() => { setError(t('workbenchActionFailed')) })
-                              .finally(() => { setBusy(false) })
+                            if (candidate.otherGroupNames !== undefined && candidate.otherGroupNames.length > 0) {
+                              setPendingForkCandidate(candidate)
+                              return
+                            }
+                            runAddMember(candidate)
                           }}
                         >
                           {t('workbenchGroupAddMember')}
@@ -1643,6 +1658,35 @@ export function GroupSettingsModal({
           </div>
         </div>
       </Modal>
+      <Modal
+        open={open && pendingForkCandidate !== undefined}
+        onClose={() => { if (!busy) setPendingForkCandidate(undefined) }}
+        title={pendingForkCandidate === undefined ? '' : t('workbenchForkConfirmTitle', {
+          bot: pendingForkCandidate.name,
+          group: group.name,
+        })}
+        description={pendingForkCandidate === undefined ? '' : t('workbenchForkConfirmBody', {
+          sourceGroups: (pendingForkCandidate.otherGroupNames ?? []).join(', '),
+        })}
+        closeLabel={t('dismiss')}
+        footer={(
+          <>
+            <Button variant="outline" data-modal-autofocus="" disabled={busy} onClick={() => { setPendingForkCandidate(undefined) }}>
+              {t('cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              disabled={busy}
+              data-group-fork-confirm=""
+              onClick={() => {
+                if (pendingForkCandidate !== undefined) runAddMember(pendingForkCandidate)
+              }}
+            >
+              {t('workbenchForkConfirmSubmit')}
+            </Button>
+          </>
+        )}
+      />
       <Modal
         open={open && confirmDelete}
         tone="warning"
