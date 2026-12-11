@@ -273,6 +273,11 @@
 
 ## 五、并行开发与合并
 
+> **插件里 import 的第三方包,发版前必须核「用户的 DSH 里有没有」(2026-12-11,1.9.3 差点白屏)**:主设计师引了 `@tanstack/react-virtual` 做虚拟化,放 devDependencies + `tsdown` external,理由「复用 DSH 平台共享模块」——**lead 核了安装包,整棵树里没有这个包**,`lib/client.js` 里是裸 `require("@tanstack/react-virtual")`,用户装上就抛。它「真机全绿」是因为在装了 devDependencies 的 worktree 里跑的——**测试环境和用户环境不一样**,和「假数据冒充 E2E」同一族。
+> - **规矩**:① 插件 `import` 的任何第三方包,发版前用 `ELECTRON_RUN_AS_NODE=1 "<Electron>" -e "<遍历 node_modules 找包>"` 核用户安装里有没有;② **只有 `@deepseek-ai/*` 才能当平台共享模块 external**,别的一律进 `dependencies` 并 bundle;③ 验收环境的 node_modules **只含 dependencies + DSH 平台**,用 `dsh plugin add <tgz>` 装,不软链开发目录;④ 合并前 lead 跑五门——**`tsc -p tsconfig.client.json` 在「没装 devDependencies」的树上跑一次**才能抓到这类。
+> - **证据**:`tsc` 报 `Cannot find module '@tanstack/react-virtual'`;遍历 `app.asar/dsh/node_modules` 零命中。
+
+
 > **「全绿」必须附完整输出(2026-12-11,1.9.3)**:主设计师连报三个提交「全绿」,kiro 独立审核跑出 1227/1228——红的始终是同一例(`d96` 的假池缺 `groupOfChat`)。它跑的是「受影响的套件」,不是全量。**规矩**:报告里写「全绿」必须附 `vitest run > <path> 2>&1` 的输出路径和 `Tests N passed (N)` 那一行;lead 合并前**自己再跑一次全量**,不信转述——这条和 D99「假数据冒充 E2E」是同一族的坑:自报的证据要能被第三方原样复现。
 > - **证据**:`D103-REVIEW.md` 阻断 ①;lead 在 `264d737` 上复现 `tests/d96-workbench-gateway.spec.ts` exit 1。
 
