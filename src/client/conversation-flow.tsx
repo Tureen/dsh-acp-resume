@@ -21,6 +21,7 @@ import {
   CARD_SURFACE,
   FONT_SIZE_BODY,
   FONT_SIZE_MICRO,
+  FONT_SIZE_SECONDARY,
   FONT_SIZE_SMALL,
   GHOST_LINK_STYLE,
   IconChevronDownOutlineRegular,
@@ -131,6 +132,8 @@ const styles = {
     minHeight: 24,
     minWidth: 0,
     flexWrap: 'nowrap',
+    fontSize: FONT_SIZE_SECONDARY,
+    lineHeight: '20px',
   },
   turnHeaderLead: {
     display: 'inline-flex',
@@ -138,6 +141,8 @@ const styles = {
     gap: 6,
     flex: '1 1 auto',
     minWidth: 0,
+    fontSize: FONT_SIZE_SECONDARY,
+    lineHeight: '20px',
   },
   turnHeaderTrail: {
     display: 'inline-flex',

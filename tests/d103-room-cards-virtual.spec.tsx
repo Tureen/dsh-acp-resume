@@ -505,4 +505,64 @@ describe('D103 Group Room Conclusion Cards, Virtualization & User Long-Post Fold
     expect(container.querySelector('[data-detail-composer]')?.getAttribute('data-composer-scope')).toBe('private')
     expect(container.querySelector('[data-composer-hint]')?.textContent).toBe(zh.composerHintBotSolo)
   })
+
+  it('D103 Running-status typography guard (1.9.2 regression fix): right-sidebar dispatched running row uses dedicated 13px/400 status row, never ConversationTurnHeader lead or >13px font', () => {
+    const dispatchedChat: PanelChat = {
+      chatId: 'chat-dispatch-1',
+      cwd: '/repo/a',
+      active: true,
+      lastActive: 90_000,
+      ownerSessionId: 'session-main-1',
+      role: 'reviewer',
+      inFlight: { chatId: 'chat-dispatch-1', message: '请核查这次发布回归', startedAt: 90_000 - 622_000 },
+    }
+    const runningSnap: DetailSnapshot = {
+      status: 'ready',
+      chat: dispatchedChat,
+      entries: [
+        { kind: 'running', message: '请核查这次发布回归', startedAt: 90_000 - 622_000 },
+      ],
+      total: 0,
+      olderCount: 0,
+      loadingOlder: false,
+      fetchedAt: 90_000,
+    }
+    const runningSource: DetailSource = {
+      getSnapshot: () => runningSnap,
+      subscribe: () => () => {},
+      refresh: async () => {},
+      loadMore: async () => {},
+      loadEntry: async () => { throw new Error('unused') },
+    }
+    const { container } = render(
+      <ChatDetailBody
+        chatId="chat-dispatch-1"
+        source={runningSource}
+        tabVisible
+        currentSessionId="session-main-1"
+        t={t}
+      />,
+    )
+    const liveSection = container.querySelector('[data-live-section]')!
+    // Must NOT put in-flight status into ConversationTurnHeader's heading `lead` slot!
+    expect(liveSection.querySelector('[data-conversation-turn-header]')).toBeNull()
+    const statusRow = liveSection.querySelector('[data-live-status-row]') as HTMLElement
+    const statusText = liveSection.querySelector('[data-live-status-text]') as HTMLElement
+    const elapsedEl = liveSection.querySelector('[data-live-elapsed]') as HTMLElement
+    expect(statusRow).not.toBeNull()
+    expect(statusText.textContent).toContain(zh.liveRunning)
+    expect(elapsedEl.textContent).toContain('10')
+
+    // Assert explicit secondary 13px token (<=13px, NEVER bare >13px, body 14px, heading 15px, or unset 16px fallback!)
+    const parseDefaultPx = (fontSize: string): number => {
+      const m = /,\s*(\d+(?:\.\d+)?)px\)|^(\d+(?:\.\d+)?)px$/.exec(fontSize.trim())
+      return m ? Number(m[1] ?? m[2]) : Number.NaN
+    }
+    for (const el of [statusRow, statusText, elapsedEl]) {
+      const px = parseDefaultPx(el.style.fontSize)
+      expect(Number.isFinite(px)).toBe(true)
+      expect(px).toBeLessThanOrEqual(13)
+      expect(el.style.fontWeight).toBe('400')
+    }
+  })
 })

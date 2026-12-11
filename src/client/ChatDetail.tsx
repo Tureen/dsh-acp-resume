@@ -91,6 +91,38 @@ const styles = {
     ...SECONDARY_INLINE_TEXT_STYLE,
     color: 'var(--dsw-alias-label-tertiary)',
   },
+  // D103 (1.9.3 fix): In-flight turn status row uses dedicated secondary 13px/400 muted typography
+  // (matching `liveWaitingRow` & DSH `ReasoningRow`), NEVER `ConversationTurnHeader`'s heading `lead` slot.
+  liveStatusRow: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    minHeight: 24,
+    minWidth: 0,
+    ...SECONDARY_ROW_TEXT_STYLE,
+    fontWeight: 400,
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  liveStatusLead: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+  },
+  liveStatusText: {
+    ...SECONDARY_ROW_TEXT_STYLE,
+    fontWeight: 400,
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  liveStatusElapsed: {
+    flex: 'none',
+    ...SECONDARY_ROW_TEXT_STYLE,
+    fontWeight: 400,
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontVariantNumeric: 'tabular-nums',
+    whiteSpace: 'nowrap',
+  },
 
   // Dedicated isolated scrollport below the header: single vertical scrollport matching DSH `ChatView` (D49 / D101-D).
   bodyWrap: { flex: 1, minHeight: 0, position: 'relative', display: 'flex', flexDirection: 'column' },
@@ -724,16 +756,19 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
       />
     ) : null}
     <div style={styles.liveBody} data-live-body="">
-      <ConversationTurnHeader
-        dotState="ongoing"
-        stillDot={!liveVisible || settling}
-        lead={missing
-          ? <span role="status" style={styles.liveStatusNote}>{t('liveMissing')}</span>
-          : <TextShimmer active={liveVisible}>{t(settling ? 'liveSettling' : 'liveRunning')}</TextShimmer>}
-        processLabel={!settling ? <span title={formatTurnTimeTitle(t, item, now)}><LiveElapsed startedAt={item.startedAt} now={now} t={t} /></span> : undefined}
-        processDisabled
-        t={t}
-      />
+      <div style={styles.liveStatusRow} data-live-status-row="">
+        <span style={styles.liveStatusLead}>
+          <ChatStateDot state="ongoing" still={!liveVisible || settling} />
+          {missing
+            ? <span role="status" style={styles.liveStatusNote} data-live-status-text="">{t('liveMissing')}</span>
+            : <span style={styles.liveStatusText} data-live-status-text=""><TextShimmer active={liveVisible}>{t(settling ? 'liveSettling' : 'liveRunning')}</TextShimmer></span>}
+        </span>
+        {!settling ? (
+          <span style={styles.liveStatusElapsed} data-live-elapsed="" title={formatTurnTimeTitle(t, item, now)}>
+            <LiveElapsed startedAt={item.startedAt} now={now} t={t} />
+          </span>
+        ) : null}
+      </div>
       {stage === 'error' && <p role="status" style={styles.liveStatusNote} data-live-error="">{t('liveError')}</p>}
       {(follow || settling) && (stage !== 'error' || frame) && <LiveViewport frame={frame} settling={settling} active={liveVisible} cwd={cwd} onToolToggle={handleToolToggle} t={t} />}
     </div>
