@@ -76,6 +76,7 @@ function makeFakePool(initial: FakeChatRecord[]) {
     knows: (id: string) => chats.has(id),
     chatOwner: (id: string) => chats.get(id)?.ownerSessionId,
     isDirect: (id: string) => chats.get(id)?.direct === true,
+    groupOfChat: () => undefined,
     chatInfo: (id: string) => {
       const c = chats.get(id)
       return c === undefined ? undefined : infoOf(c)

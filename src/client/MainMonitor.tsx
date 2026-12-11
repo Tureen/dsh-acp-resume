@@ -27,6 +27,13 @@ import {
   WorkbenchDirectChatButton,
   WORKBENCH_CWD_STORAGE_KEY,
 } from './DirectChatLauncher.tsx'
+import {
+  MONITOR_SELECTION_STORAGE_KEY,
+  WORKBENCH_SELECTION_STORAGE_KEY,
+  readSavedMainSelection,
+  saveMainSelection,
+  type PersistedMainSelection,
+} from './draft-storage.ts'
 import { GroupRoomView } from './GroupRoomView.tsx'
 import {
   WorkbenchFilePreviewModal,
@@ -79,6 +86,7 @@ import {
 import { formatHybridTime } from './panel-time.ts'
 import { shortenDisplayPath } from './path-display.ts'
 import type {
+  BackendSelectableOptions,
   BackendStatusSourceFace,
   BackendStatusView,
   ChatSettingsActions,
@@ -142,8 +150,9 @@ export interface MainMonitorWorkbenchActions {
   readonly purge: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
   readonly settings: ChatSettingsActions
   /** D100 Bot & Group actions (optional for backward compatibility with D96-only fixtures). */
-  readonly createBot?: (input: { readonly name: string; readonly purpose?: string; readonly backend?: string; readonly defaultCwd?: string; readonly startChat?: boolean }) => Promise<{ readonly bot: PanelBotProfile; readonly chat?: StartChatResult }>
-  readonly updateBot?: (botId: string, patch: { readonly name?: string; readonly purpose?: string; readonly backend?: string | null; readonly defaultCwd?: string | null; readonly memory?: string }) => Promise<PanelBotProfile>
+  readonly createBot?: (input: { readonly name: string; readonly purpose?: string; readonly backend?: string; readonly model?: string; readonly effort?: string; readonly defaultCwd?: string; readonly startChat?: boolean }) => Promise<{ readonly bot: PanelBotProfile; readonly chat?: StartChatResult }>
+  readonly updateBot?: (botId: string, patch: { readonly name?: string; readonly purpose?: string; readonly backend?: string | null; readonly model?: string | null; readonly effort?: string | null; readonly defaultCwd?: string | null; readonly memory?: string }) => Promise<PanelBotProfile>
+  readonly readBackendOptions?: (backend?: string) => Promise<BackendSelectableOptions>
   readonly readBotMemory?: (botId: string) => Promise<string>
   readonly appendBotMemory?: (botId: string, note: string, meta?: PanelMemoryExcerptMeta) => Promise<{ readonly content: string; readonly truncated: boolean; readonly droppedExcerpts?: number }>
   readonly startBotChat?: (botId: string, options?: { readonly cwd?: string }) => Promise<StartChatResult>
@@ -892,10 +901,70 @@ interface ResolvedTreeMember {
   readonly displayName: string
   readonly cwd: string
   readonly purpose: string
+  readonly model?: string
+  readonly effort?: string
   readonly isHost: boolean
   readonly dotState: ReturnType<typeof chatDotState>
   readonly running: boolean
   readonly hasError: boolean
+}
+
+/**
+ * Unified left-rail status indicator (1.9.3, Orca + DSH aligned):
+ * - Quiet/healthy rows (`idle` / `done` / `released`) stay completely unmarked (zero circles).
+ * - Only 3 actionable signals appear at the trailing edge of a row (≤2 symbols/row):
+ *   1. `ongoing` -> crisp static brand-blue dot (D56/D77 zero rail CSS animations, legible in both light/dark)
+ *   2. `error`   -> red StateDot
+ *   3. `warning` -> amber StateDot ("needs you": blocked group tasks or attention)
+ */
+function RailStatusSignal({
+  state,
+  title,
+  dataAttr,
+}: {
+  readonly state: ReturnType<typeof chatDotState>
+  readonly title?: string
+  readonly dataAttr?: string
+}): ReactNode {
+  if (state !== 'ongoing' && state !== 'error' && state !== 'warning') return null
+  if (state === 'ongoing') {
+    return (
+      <span
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          width: 12,
+          height: 12,
+          flex: 'none',
+        }}
+        title={title}
+        data-rail-signal="ongoing"
+        {...(dataAttr === undefined ? {} : { 'data-group-blocked-signal': dataAttr })}
+      >
+        <span
+          data-state-dot="ongoing"
+          style={{
+            display: 'inline-block',
+            width: 6,
+            height: 6,
+            borderRadius: '50%',
+            background: 'var(--dsw-alias-state-business-primary)',
+          }}
+        />
+      </span>
+    )
+  }
+  return (
+    <span
+      style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 12, height: 12, flex: 'none' }}
+      title={title}
+      data-rail-signal={state}
+      {...(dataAttr === undefined ? {} : { 'data-group-blocked-signal': dataAttr })}
+    >
+      <ChatStateDot state={state} still />
+    </span>
+  )
 }
 
 const GroupMemberRow = memo(function GroupMemberRow({
@@ -912,6 +981,8 @@ const GroupMemberRow = memo(function GroupMemberRow({
   readonly t: PanelTranslate
 }): ReactNode {
   const handleClick = useCallback(() => { onSelect(groupId, member) }, [groupId, member, onSelect])
+  const hasModelOrEffort = (member.model !== undefined && member.model !== '') || (member.effort !== undefined && member.effort !== '')
+  const modelEffortTitle = [member.model, member.effort].filter((v): v is string => v !== undefined && v !== '').join(' · ') // lint-allow: plain-text-dot (native HTML title tooltip)
   return (
     <li key={member.chatId}>
       <button
@@ -921,18 +992,46 @@ const GroupMemberRow = memo(function GroupMemberRow({
         data-bot-row={member.botId}
         data-running={member.running ? '' : undefined}
         aria-current={selected ? 'true' : undefined}
-        style={{ ...styles.groupMemberBtn, ...(selected ? styles.rowSelected : {}) }}
+        style={{
+          ...styles.groupMemberBtn,
+          ...(hasModelOrEffort ? { flexDirection: 'column', alignItems: 'stretch', gap: 2 } : {}),
+          ...(selected ? styles.rowSelected : {}),
+        }}
         onClick={handleClick}
       >
-        <ChatStateDot state={member.dotState} still />
-        <span style={styles.groupMemberName} title={member.displayName} data-group-member-name="">
-          {member.displayName}
-        </span>
-        {member.isHost ? <Tag tone="info">{t('workbenchGroupHostBadge')}</Tag> : null}
-        {!member.isHost && member.cwd !== '' ? (
-          <span style={styles.groupMemberCwd} title={member.cwd} data-group-member-cwd="">
-            {cwdName(member.cwd)}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, width: '100%' }}>
+          <span style={styles.groupMemberName} title={member.displayName} data-group-member-name="">
+            {member.displayName}
           </span>
+          {member.cwd !== '' ? (
+            <span style={styles.groupMemberCwd} title={member.cwd} data-group-member-cwd="">
+              {cwdName(member.cwd)}
+            </span>
+          ) : null}
+          <RailStatusSignal state={member.dotState} />
+        </div>
+        {hasModelOrEffort ? (
+          <div
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              fontSize: FONT_SIZE_MICRO,
+              color: 'var(--dsw-alias-label-tertiary)',
+              minWidth: 0,
+              overflow: 'hidden',
+            }}
+            title={modelEffortTitle}
+            data-bot-rail-model-effort=""
+          >
+            {member.model ? (
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
+                {member.model}
+              </span>
+            ) : null}
+            {member.model && member.effort ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
+            {member.effort ? <span style={{ flex: 'none', whiteSpace: 'nowrap' }}>{member.effort}</span> : null}
+          </div>
         ) : null}
       </button>
     </li>
@@ -942,7 +1041,7 @@ const GroupMemberRow = memo(function GroupMemberRow({
 const GroupTreeRow = memo(function GroupTreeRow({
   group,
   members,
-  totalMemberCount,
+  totalMemberCount: _totalMemberCount,
   runningCount,
   dotState,
   expanded,
@@ -999,17 +1098,18 @@ const GroupTreeRow = memo(function GroupTreeRow({
           onClick={handleSelect}
           onKeyDown={handleKeyDown}
         >
-          <ChatStateDot state={dotState} still />
           <span style={styles.rowName} title={group.name} data-group-row-name="">{group.name}</span>
-          <span style={styles.groupCounts} data-group-row-counts="">
-            <span>{t('workbenchMemberCount', { count: totalMemberCount })}</span>
-            {runningCount > 0 ? (
-              <>
-                <MetaDot style={META_DOT_COMPACT_STYLE} />
-                <span>{t('workbenchGroupRunningCount', { count: runningCount })}</span>
-              </>
-            ) : null}
-          </span>
+          <RailStatusSignal
+            state={dotState}
+            title={
+              dotState === 'ongoing'
+                ? t('workbenchGroupRunningCount', { count: runningCount })
+                : dotState === 'warning' && (group.blockedTaskCount ?? 0) > 0
+                  ? t('workbenchGroupBlockedTasksTitle', { count: group.blockedTaskCount ?? 0 })
+                  : undefined
+            }
+            dataAttr={dotState === 'warning' && (group.blockedTaskCount ?? 0) > 0 ? group.id : undefined}
+          />
         </button>
       </div>
       {/* HARD D62/D77 INVARIANT: conditionally UNMOUNT member rows when group is collapsed (never display:none). */}
@@ -1212,11 +1312,40 @@ function BotDetailSubbar({
   const currentGroup = currentChat.groupId !== undefined
     ? groups.find(g => g.id === currentChat.groupId)
     : undefined
+  const displayModel = currentChat.currentModel ?? bot.model
+  const displayEffort = currentChat.currentEffort ?? bot.effort
+  const hasModelOrEffort = (displayModel !== undefined && displayModel !== '') || (displayEffort !== undefined && displayEffort !== '')
 
-  if (botChats.length <= 1 && (currentGroup === undefined || hideGroupButton)) return null
+  if (!hasModelOrEffort && botChats.length <= 1 && (currentGroup === undefined || hideGroupButton)) return null
 
   return (
     <div style={styles.botSubbar} data-bot-header-bar={bot.id}>
+      {hasModelOrEffort ? (
+        <span
+          style={{
+            ...SECONDARY_ROW_TEXT_STYLE,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            color: 'var(--dsw-alias-label-tertiary)',
+            minWidth: 0,
+            overflow: 'hidden',
+          }}
+          title={t('workbenchBotModelEffortHover')}
+          data-bot-detail-model-effort=""
+        >
+          {displayModel ? (
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
+              {displayModel}
+            </span>
+          ) : null}
+          {displayModel && displayEffort ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
+          {displayEffort ? <span style={{ flex: 'none', whiteSpace: 'nowrap' }}>{displayEffort}</span> : null}
+        </span>
+      ) : null}
+      {hasModelOrEffort && (botChats.length > 1 || (currentGroup !== undefined && !hideGroupButton)) ? (
+        <MetaDot style={META_DOT_COMPACT_STYLE} />
+      ) : null}
       {botChats.length > 1 ? (
         <Menu
           open={historyOpen}
@@ -1282,10 +1411,9 @@ function monitorChatStatus(chat: PanelChat, now: number, t: PanelTranslate): str
   return now > 0 ? formatHybridTime(t, chat.lastActive, now) : t('active')
 }
 
-type MainSelection =
-  | { readonly kind: 'chat'; readonly chatId: string; readonly fromGroupId?: string }
-  | { readonly kind: 'bot'; readonly botId: string; readonly chatId?: string; readonly fromGroupId?: string }
-  | { readonly kind: 'group'; readonly groupId: string }
+type MainSelection = PersistedMainSelection
+
+export { MONITOR_SELECTION_STORAGE_KEY, WORKBENCH_SELECTION_STORAGE_KEY }
 
 const EMPTY_OWNER_GROUPS: readonly MonitorOwnerGroup[] = []
 const EMPTY_OWNER_TITLES: ReadonlyMap<string, string | undefined> = new Map()
@@ -1372,7 +1500,12 @@ function MainMonitorView({
     [d100Enabled, ordered],
   )
 
-  const [selection, setSelection] = useState<MainSelection | undefined>(undefined)
+  const selectionStorageKey = d100Enabled ? WORKBENCH_SELECTION_STORAGE_KEY : MONITOR_SELECTION_STORAGE_KEY
+  const [selection, setSelectionState] = useState<MainSelection | undefined>(() => readSavedMainSelection(selectionStorageKey))
+  const setSelection = useCallback((next: MainSelection | undefined) => {
+    setSelectionState(next)
+    saveMainSelection(selectionStorageKey, next)
+  }, [selectionStorageKey])
   const [releasedOpen, setReleasedOpen] = useState(false)
   const [otherOpen, setOtherOpen] = useState(false)
   const [groupOpenOverrides, setGroupOpenOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map())
@@ -1569,12 +1702,17 @@ function MainMonitorView({
     } else if (selection?.kind === 'bot') {
       if (botsById.has(selection.botId)) {
         const botList = chatsByBotId.get(selection.botId) ?? []
-        const chatId = selection.chatId !== undefined && botList.some(c => c.chatId === selection.chatId)
-          ? selection.chatId
-          : botList[0]?.chatId
         const fromGroupId = selection.fromGroupId !== undefined && groups.some(g => g.id === selection.fromGroupId)
           ? selection.fromGroupId
           : undefined
+        // D103 Node 11/12: Opening a Bot from a Group MUST resolve its group-dedicated session (`groupId === fromGroupId`);
+        // opening a Bot outside a group prefers its private (`groupId === undefined`) session.
+        const explicitChat = selection.chatId !== undefined ? botList.find(c => c.chatId === selection.chatId) : undefined
+        const chatId = fromGroupId !== undefined
+          ? (explicitChat?.groupId === fromGroupId
+              ? explicitChat.chatId
+              : (botList.find(c => c.groupId === fromGroupId)?.chatId ?? explicitChat?.chatId ?? botList[0]?.chatId))
+          : (explicitChat?.chatId ?? botList.find(c => c.groupId === undefined)?.chatId ?? botList[0]?.chatId)
         return {
           kind: 'bot',
           botId: selection.botId,
@@ -1615,6 +1753,24 @@ function MainMonitorView({
 
   const selectedGroup = activeSelection?.kind === 'group' ? groups.find(g => g.id === activeSelection.groupId) : undefined
   const selectedBot = activeSelection?.kind === 'bot' ? botsById.get(activeSelection.botId) : undefined
+
+  // Clean up a stale persisted selection only after both chats and workbench state finish loading,
+  // so transient loading snapshots never wipe the user's remembered group/bot on remount.
+  const dataReady = snapshot.status === 'ready' && (!d100Enabled || wbSnap.status === 'ready')
+  useEffect(() => {
+    if (!dataReady || selection === undefined) return
+    const exists = selection.kind === 'group'
+      ? groups.some(g => g.id === selection.groupId)
+      : selection.kind === 'bot'
+        ? botsById.has(selection.botId)
+        : (() => {
+            const chat = chatsById.get(selection.chatId)
+            return chat !== undefined && (!d100Enabled || chat.ownerSessionId === undefined || chat.ownerSessionId.trim() === '')
+          })()
+    if (!exists) {
+      saveMainSelection(selectionStorageKey, activeSelection)
+    }
+  }, [activeSelection, botsById, chatsById, d100Enabled, dataReady, groups, selection, selectionStorageKey])
   const selectedFromGroupId = activeSelection?.kind === 'bot' || activeSelection?.kind === 'chat'
     ? activeSelection.fromGroupId
     : undefined
@@ -1658,12 +1814,16 @@ function MainMonitorView({
         if (running) gRunning += 1
         else if (hasError) gError += 1
         if (chat.active) gActive += 1
+        const memberModel = chat.currentModel ?? bot?.model
+        const memberEffort = chat.currentEffort ?? bot?.effort
         allMembers.push({
           chatId: chat.chatId,
           ...(chat.botId === undefined ? {} : { botId: chat.botId }),
           displayName: m.displayName ?? bot?.name ?? monitorChatName(chat),
           cwd: chat.cwd,
           purpose: bot?.purpose ?? '',
+          ...(memberModel === undefined ? {} : { model: memberModel }),
+          ...(memberEffort === undefined ? {} : { effort: memberEffort }),
           isHost: group.hostChatId === chat.chatId,
           dotState: chatDotState(chat),
           running,
@@ -1682,19 +1842,25 @@ function MainMonitorView({
           )
       if (searching && !groupMatches && visibleMembers.length === 0) continue
 
+      const blockedTaskCount = group.blockedTaskCount ?? 0
       const dotState: ReturnType<typeof chatDotState> = gRunning > 0
         ? 'ongoing'
         : gError > 0
           ? 'error'
-          : gActive > 0
-            ? 'done'
-            : 'idle'
+          : blockedTaskCount > 0
+            ? 'warning'
+            : gActive > 0
+              ? 'done'
+              : 'idle'
 
-      // D101-F default expand rule: selected group, group of selected member, or running/error group expands; all-idle collapses.
+      // D101-F default expand rule: selected group, group of selected member/bot, or running/error/blocked group expands; all-idle collapses.
+      const containsSelectedBot = selectedBot !== undefined && allMembers.some(m => m.botId === selectedBot.id)
       const defaultExpanded = selectedGroup?.id === group.id
         || selectedFromGroupId === group.id
+        || containsSelectedBot
         || gRunning > 0
         || gError > 0
+        || blockedTaskCount > 0
       const expanded = searching
         ? true
         : (groupRailOverrides.get(group.id) ?? defaultExpanded)
@@ -1823,6 +1989,9 @@ function MainMonitorView({
     const primary = botChats[0]
     const dotState = primary === undefined ? 'idle' : chatDotState(primary)
     const cwd = primary?.cwd ?? bot.defaultCwd
+    const botModel = primary?.currentModel ?? bot.model
+    const botEffort = primary?.currentEffort ?? bot.effort
+    const hasBotModelOrEffort = (botModel !== undefined && botModel !== '') || (botEffort !== undefined && botEffort !== '')
     const secondaryText = bot.purpose.trim() !== ''
       ? bot.purpose.trim()
       : cwd !== undefined
@@ -1840,12 +2009,20 @@ function MainMonitorView({
           }}
         >
           <div style={styles.rowTop}>
-            <ChatStateDot state={dotState} still />
             <span style={styles.rowName} title={bot.name} data-bot-row-name="">{bot.name}</span>
+            <RailStatusSignal state={dotState} />
           </div>
-          <div style={styles.rowMeta}>
-            <span style={styles.rowMetaText} title={secondaryText}>{secondaryText}</span>
-          </div>
+          {hasBotModelOrEffort ? (
+            <div style={styles.rowMeta} data-bot-rail-model-effort="">
+              {botModel ? <span style={styles.rowMetaText} title={botModel}>{botModel}</span> : null}
+              {botModel && botEffort ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
+              {botEffort ? <span style={{ flex: 'none', whiteSpace: 'nowrap' }}>{botEffort}</span> : null}
+            </div>
+          ) : (
+            <div style={styles.rowMeta}>
+              <span style={styles.rowMetaText} title={secondaryText}>{secondaryText}</span>
+            </div>
+          )}
         </button>
       </li>
     )
@@ -1959,7 +2136,7 @@ function MainMonitorView({
     }
   }, [t, workbench])
 
-  const handleCreateBot = useCallback(async (input: { readonly name: string; readonly purpose: string; readonly backend?: string; readonly defaultCwd?: string }) => {
+  const handleCreateBot = useCallback(async (input: { readonly name: string; readonly purpose: string; readonly backend?: string; readonly model?: string; readonly effort?: string; readonly defaultCwd?: string }) => {
     if (workbench?.createBot === undefined) return
     const targetGroup = createBotModal.forGroup
     const created = await workbench.createBot({ ...input, startChat: true })
@@ -2054,6 +2231,9 @@ function MainMonitorView({
     : (ownerGroups.length > 0 || releasedChats.length > 0)
 
   const selectedBotChats = selectedBot !== undefined ? (chatsByBotId.get(selectedBot.id) ?? []) : []
+  const effectiveFromGroup = selected?.groupId !== undefined
+    ? (groups.find(g => g.id === selected.groupId) ?? selectedFromGroup)
+    : selectedFromGroup
   const botHeaderSubbar = selectedBot !== undefined && selected !== undefined && workbench !== undefined ? (
     <BotDetailSubbar
       bot={selectedBot}
@@ -2061,30 +2241,41 @@ function MainMonitorView({
       botChats={selectedBotChats}
       groups={groups}
       now={now}
-      onSelectChat={chatId => { setSelection({ kind: 'bot', botId: selectedBot.id, chatId, ...(selectedFromGroupId === undefined ? {} : { fromGroupId: selectedFromGroupId }) }) }}
+      onSelectChat={chatId => {
+        const chosen = chatsById.get(chatId)
+        setSelection({
+          kind: 'bot',
+          botId: selectedBot.id,
+          chatId,
+          ...(chosen?.groupId !== undefined ? { fromGroupId: chosen.groupId } : {}),
+        })
+      }}
       onOpenGroup={groupId => { setSelection({ kind: 'group', groupId }) }}
-      hideGroupButton={selectedFromGroup !== undefined}
+      hideGroupButton={effectiveFromGroup !== undefined}
       t={t}
     />
   ) : undefined
 
-  // F08: Clear, unmistakable "← Back to {group}" button when viewing a Bot's private chat from a group.
-  const detailBreadcrumb = selectedFromGroup !== undefined && selected !== undefined ? (
-    <nav style={{ ...styles.breadcrumbNav, marginBottom: 0, flex: 'none' }} aria-label={t('workbenchBreadcrumbBackAria', { name: selectedFromGroup.name })} data-detail-breadcrumb="">
+  // F08 + D103 Node 12: Clear "← Back to {group}" button whenever viewing a Bot's group-dedicated session
+  // OR a standalone private chat of a Bot belonging to a group (so the user never feels lost in private chat).
+  const returnGroup = effectiveFromGroup
+    ?? (selectedBot !== undefined ? groups.find(g => g.members.some(m => chatsById.get(m.chatId)?.botId === selectedBot.id)) : undefined)
+  const detailBreadcrumb = returnGroup !== undefined && selected !== undefined ? (
+    <nav style={{ ...styles.breadcrumbNav, marginBottom: 0, flex: 'none' }} aria-label={t('workbenchBreadcrumbBackAria', { name: returnGroup.name })} data-detail-breadcrumb="">
       <Button
         size="sm"
         variant="ghost"
         style={GHOST_LINK_STYLE}
-        data-breadcrumb-group={selectedFromGroup.id}
-        onClick={() => { setSelection({ kind: 'group', groupId: selectedFromGroup.id }) }}
+        data-breadcrumb-group={returnGroup.id}
+        onClick={() => { setSelection({ kind: 'group', groupId: returnGroup.id }) }}
       >
-        {t('workbenchBackToGroup', { name: selectedFromGroup.name })}
+        {t('workbenchBackToGroup', { name: returnGroup.name })}
       </Button>
       <span style={styles.breadcrumbSep} aria-hidden="true">›</span>
     </nav>
   ) : undefined
 
-  // P1-3 + F04: Fold low-frequency Bot actions into `ChatDetailBody`'s top-right `⋯` menu; allow joining other groups via multi-group `addGroupBot`.
+  // P1-3 + F04 + D103: Fold low-frequency Bot actions into `ChatDetailBody`'s top-right `⋯` menu; offer explicit 1:1 private chat switch when viewing a group session.
   const botExtraMenuEntries = useMemo<readonly MenuEntry[] | undefined>(() => {
     if (selectedBot === undefined || selected === undefined || workbench === undefined) return undefined
     const joinedGroupIds = new Set((groupsByBotId.get(selectedBot.id) ?? []).map(g => g.id))
@@ -2094,6 +2285,9 @@ function MainMonitorView({
       ? [{ id: 'bot:join-none', label: t('workbenchBotNoGroups'), disabled: true }]
       : joinableGroups.map(g => ({ id: `bot:join:${g.id}`, label: g.name }))
     return [
+      ...(selected.groupId !== undefined
+        ? [{ id: 'bot:open-private', label: t('workbenchBotOpenPrivate', { name: selectedBot.name }), disabled: botStarting }]
+        : []),
       { id: 'bot:new-session', label: t('workbenchBotNewSession'), disabled: botStarting },
       ...(canJoinMore ? [{ id: 'bot:join-group', label: t('workbenchBotJoinGroup'), submenu: joinSubmenu }] : []),
       { id: 'bot:settings', label: t('workbenchBotSettings') },
@@ -2103,6 +2297,15 @@ function MainMonitorView({
   const handleBotExtraMenuSelect = useCallback((id: string) => {
     if (selectedBot === undefined || selected === undefined || workbench === undefined) return
     const moreBtn = document.querySelector<HTMLElement>('[data-detail-more-actions]')
+    if (id === 'bot:open-private') {
+      const existingPrivate = selectedBotChats.find(c => c.groupId === undefined)
+      if (existingPrivate !== undefined) {
+        setSelection({ kind: 'bot', botId: selectedBot.id, chatId: existingPrivate.chatId })
+      } else {
+        void handleStartBotNewSession(selectedBot)
+      }
+      return
+    }
     if (id === 'bot:new-session') {
       void handleStartBotNewSession(selectedBot)
       return
@@ -2126,7 +2329,7 @@ function MainMonitorView({
         chatId: selected.chatId,
       })
     }
-  }, [captureFocusTrigger, groups, handleStartBotNewSession, selected, selectedBot, workbench])
+  }, [captureFocusTrigger, groups, handleStartBotNewSession, selected, selectedBot, selectedBotChats, workbench])
 
   const handleConfirmJoinGroup = useCallback(async () => {
     if (pendingJoinGroup === undefined || workbench === undefined) return
@@ -2418,8 +2621,17 @@ function MainMonitorView({
             onRefreshGroup={() => { void workbenchState?.refresh() }}
             onOpenChat={chatId => {
               const target = chatsById.get(chatId)
-              if (target?.botId !== undefined) setSelection({ kind: 'bot', botId: target.botId, chatId, fromGroupId: selectedGroup.id })
-              else setSelection({ kind: 'chat', chatId, fromGroupId: selectedGroup.id })
+              if (target?.botId !== undefined) {
+                const groupDedicated = chatsByBotId.get(target.botId)?.find(c => c.groupId === selectedGroup.id)
+                setSelection({
+                  kind: 'bot',
+                  botId: target.botId,
+                  chatId: groupDedicated?.chatId ?? chatId,
+                  fromGroupId: selectedGroup.id,
+                })
+              } else {
+                setSelection({ kind: 'chat', chatId, fromGroupId: selectedGroup.id })
+              }
             }}
             onOpenGroupSettings={() => { captureFocusTrigger(); setSettingsGroupId(selectedGroup.id) }}
             onCreateBotInGroup={group => { captureFocusTrigger(); setCreateBotModal({ open: true, forGroup: group }) }}
@@ -2521,6 +2733,7 @@ function MainMonitorView({
             allowStandaloneDirect
             chatId={selected.chatId}
             titleOverride={selectedBot?.name}
+            groupNameOverride={selected.groupId !== undefined ? (effectiveFromGroup?.name ?? selected.groupName) : undefined}
             breadcrumb={detailBreadcrumb}
             source={sourceFor(selected.chatId)}
             tabVisible={panelActive}
@@ -2558,6 +2771,7 @@ function MainMonitorView({
             initialName={createBotModal.initialName}
             initialCwd={createBotModal.initialCwd ?? createBotModal.forGroup?.defaultCwd}
             backendStatus={backendStatus}
+            readBackendOptions={workbench.readBackendOptions}
             pickDirectory={pickDirectory}
             onCreate={handleCreateBot}
             onClose={() => { setCreateBotModal({ open: false }); restoreFocusTrigger() }}
@@ -2580,6 +2794,7 @@ function MainMonitorView({
               open={settingsBot !== undefined}
               bot={settingsBot}
               backendStatus={backendStatus}
+              readBackendOptions={workbench.readBackendOptions}
               readMemory={workbench.readBotMemory}
               onSave={async (botId, patch) => {
                 await workbench.updateBot!(botId, patch)

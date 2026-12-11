@@ -12,7 +12,8 @@
  * @module dsh-acp-resume/client/conversation-flow
  */
 
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react'
+import { useVirtualizer, type Virtualizer } from '@tanstack/react-virtual'
 import type { PanelTranslate } from './locales.ts'
 import {
   Button,
@@ -20,6 +21,7 @@ import {
   CARD_SURFACE,
   FONT_SIZE_BODY,
   FONT_SIZE_MICRO,
+  FONT_SIZE_SECONDARY,
   FONT_SIZE_SMALL,
   GHOST_LINK_STYLE,
   IconChevronDownOutlineRegular,
@@ -30,6 +32,56 @@ import {
 
 /** Matches DSH `use-chat-reading.ts` `FOLLOW_THRESHOLD = 24`. */
 export const FOLLOW_THRESHOLD_PX = 24
+
+/**
+ * Dynamic bottom reading space ratio (1.9.3, aligned with DSH `use-chat-viewport.ts`
+ * `.turnSpacer`): reserves ~50% of viewport height below the final message so new
+ * replies land in the upper-middle reading zone (~32%–42% from top) instead of
+ * jamming against the composer's top edge.
+ */
+export const READING_SPACER_RATIO = 0.5
+
+/** Target vertical landing ratio from top of scrollport when anchoring a new reply (~1/3). */
+export const READING_ANCHOR_TOP_RATIO = 0.3
+
+/**
+ * While a live reply grows inside the reading zone (`contentEnd - scrollTop <= 78%` of
+ * viewport height), keep the viewport rock-still; only once content grows past this
+ * threshold do we gently follow downward, keeping comfortable margin above the composer.
+ */
+export const READING_GROWTH_LIMIT_RATIO = 0.78
+
+/** Pure reading-space scroll target calculator shared by `VirtualizedFlowList` and unit tests. */
+export function computeReadingScrollTarget(args: {
+  readonly mode: 'anchor' | 'grow'
+  readonly viewportHeight: number
+  readonly currentScrollTop: number
+  readonly totalSize: number
+  readonly readingSpacerPx: number
+  readonly lastItemStart: number | undefined
+  readonly lastItemSize: number | undefined
+}): number | undefined {
+  const { mode, viewportHeight, currentScrollTop, totalSize, readingSpacerPx, lastItemStart, lastItemSize } = args
+  if (viewportHeight <= 0) return undefined
+  const contentEnd = Math.max(0, totalSize - readingSpacerPx)
+  const maxScroll = Math.max(0, totalSize - viewportHeight)
+  const growthLimitPx = Math.round(viewportHeight * READING_GROWTH_LIMIT_RATIO)
+
+  if (mode === 'anchor') {
+    if (lastItemStart !== undefined && lastItemSize !== undefined && lastItemSize <= viewportHeight * 0.55) {
+      const desired = Math.max(0, Math.round(lastItemStart - viewportHeight * READING_ANCHOR_TOP_RATIO))
+      return Math.min(maxScroll, desired)
+    }
+    const desired = Math.max(0, Math.round(contentEnd - growthLimitPx))
+    return Math.min(maxScroll, desired)
+  }
+
+  // `grow` mode: hold viewport completely still while streaming fits inside the reading zone.
+  const contentBottomInViewport = contentEnd - currentScrollTop
+  if (contentBottomInViewport <= growthLimitPx) return undefined
+  const desired = Math.max(0, Math.round(contentEnd - growthLimitPx))
+  return Math.min(maxScroll, desired)
+}
 
 /** Matches DSH `ConversationRoot` / Orca `46rem` centered reading column width. */
 export const READING_COLUMN_STYLE: CSSProperties = {
@@ -89,11 +141,28 @@ const styles = {
     whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
   },
+  userTextSingleLine: {
+    margin: 0,
+    ...CONVERSATION_BODY_TYPOGRAPHY,
+    display: '-webkit-box',
+    WebkitLineClamp: 1,
+    WebkitBoxOrient: 'vertical',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    overflowWrap: 'anywhere',
+  },
+  userBubbleCompactRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    minWidth: 0,
+  },
   userFoldAction: {
     alignSelf: 'flex-start',
     height: 22,
     padding: '0 4px',
     fontSize: FONT_SIZE_MICRO,
+    flex: 'none',
   },
   userFoot: {
     display: 'inline-flex',
@@ -113,6 +182,8 @@ const styles = {
     minHeight: 24,
     minWidth: 0,
     flexWrap: 'nowrap',
+    fontSize: FONT_SIZE_SECONDARY,
+    lineHeight: '20px',
   },
   turnHeaderLead: {
     display: 'inline-flex',
@@ -120,6 +191,8 @@ const styles = {
     gap: 6,
     flex: '1 1 auto',
     minWidth: 0,
+    fontSize: FONT_SIZE_SECONDARY,
+    lineHeight: '20px',
   },
   turnHeaderTrail: {
     display: 'inline-flex',
@@ -157,21 +230,21 @@ const styles = {
   },
   toBottomSlot: {
     position: 'absolute',
-    right: 0,
-    bottom: 16,
-    left: 0,
+    right: 16,
+    bottom: 10,
+    left: 16,
     zIndex: 8,
     height: 0,
     display: 'flex',
     justifyContent: 'flex-end',
-    paddingRight: 'max(16px, calc((100% - var(--dsh-chat-content-width, 736px)) / 2))',
     pointerEvents: 'none',
   },
   toBottomBtn: {
-    display: 'flex',
+    display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
-    width: 34,
+    gap: 5,
+    minWidth: 34,
     height: 34,
     marginTop: -34,
     padding: 0,
@@ -179,9 +252,29 @@ const styles = {
     borderRadius: 100,
     color: 'var(--dsw-alias-label-primary)',
     background: 'var(--dsw-alias-button-floating-fill, var(--dsw-alias-bg-layer-1))',
+    backdropFilter: 'blur(8px)',
     boxShadow: 'var(--dsw-elevation-panel)',
+    fontSize: FONT_SIZE_SMALL,
+    fontWeight: 500,
     cursor: 'pointer',
     pointerEvents: 'auto',
+  },
+  toBottomBtnWithBadge: {
+    padding: '0 12px 0 10px',
+  },
+  userExpandedTopBar: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 6,
+    paddingBottom: 4,
+    borderBottom: CARD_BORDER,
+  },
+  userExpandedBody: {
+    maxHeight: 'min(360px, 45vh)',
+    overflowY: 'auto',
+    overscrollBehaviorY: 'auto',
+    minWidth: 0,
   },
   olderBar: {
     ...READING_COLUMN_STYLE,
@@ -216,11 +309,21 @@ export interface ContinuousChatScrollOptions {
   readonly tailSignal: unknown
   /** Number of items currently rendered; used to detect top-prepend pagination and preserve anchor. */
   readonly itemCount?: number
+  /** When true (e.g. a Conclusion Card or process panel is expanded), freeze automatic tail-following (D103 Node 5). */
+  readonly freezeTail?: boolean
+  /**
+   * When true, delegate tail landing & growth following to `VirtualizedFlowList`'s
+   * reading-space controller (dynamic bottom spacer + upper-third anchor + hold-still
+   * while growing) instead of slamming `scrollTop = scrollHeight` on every tick.
+   */
+  readonly virtualized?: boolean
 }
 
 export interface ContinuousChatScrollState {
   readonly scrollRef: RefObject<HTMLDivElement>
   readonly followingTail: boolean
+  /** Monotonic counter incremented when caller requests an explicit jump to the reading tail. */
+  readonly jumpNonce: number
   readonly onScroll: () => void
   readonly scrollToBottom: () => void
   /** Call right before triggering a top "Load earlier" prepend so scrollTop stays anchored. */
@@ -229,8 +332,9 @@ export interface ContinuousChatScrollState {
 
 /**
  * Continuous chat scroll controller aligned with DSH `use-chat-scroll.ts` & `use-chat-reading.ts`:
- * - Lands at the bottom on initial open.
- * - Auto-follows bottom on new content / streaming frames ONLY while `followingTail === true`.
+ * - Lands at the reading tail on initial open.
+ * - In `virtualized` mode, cooperates with `VirtualizedFlowList`'s dynamic bottom reading spacer
+ *   (upper-third landing + hold-still while streaming fits in viewport).
  * - User scrolling up beyond `FOLLOW_THRESHOLD_PX` (24px) immediately stops auto-following.
  * - Preserves viewport anchor when older pages are prepended at the top.
  */
@@ -239,10 +343,15 @@ export function useContinuousChatScroll({
   ready,
   tailSignal,
   itemCount = 0,
+  freezeTail = false,
+  virtualized = false,
 }: ContinuousChatScrollOptions): ContinuousChatScrollState {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [followingTail, setFollowingTail] = useState(true)
+  const [jumpNonce, setJumpNonce] = useState(0)
   const followingRef = useRef(true)
+  const freezeTailRef = useRef(freezeTail)
+  freezeTailRef.current = freezeTail
   const initializedKeyRef = useRef<string | undefined>(undefined)
   const prependTargetTopRef = useRef<number | undefined>(undefined)
   const prependAnchorRef = useRef<{ readonly scrollHeight: number; readonly scrollTop: number; readonly prevCount: number } | undefined>(undefined)
@@ -276,7 +385,10 @@ export function useContinuousChatScroll({
     }
   }, [itemCount])
 
-  // Initial open landing: jump immediately to the latest turn at bottom.
+  // Initial open landing: jump immediately to the latest turn.
+  // For virtualized callers, bump `jumpNonce` from this parent layout effect AFTER
+  // `<div ref={scrollRef}>` is guaranteed attached (React 18 runs child layout effects
+  // before parent host refs attach), waking up both `useVirtualizer` and upper-third landing!
   useLayoutEffect(() => {
     const el = scrollRef.current
     if (!ready || el === null) return
@@ -284,32 +396,35 @@ export function useContinuousChatScroll({
       initializedKeyRef.current = resetKey
       followingRef.current = true
       setFollowingTail(true)
-      jumpNow(el)
+      if (virtualized) setJumpNonce(n => n + 1)
+      else jumpNow(el)
     }
-  }, [jumpNow, ready, resetKey])
+  }, [jumpNow, ready, resetKey, virtualized])
 
-  // Follow tail on streaming / new turn growth ONLY while `followingTail === true`.
+  // Follow tail on streaming / new turn growth ONLY while `followingTail === true` and not frozen.
   useLayoutEffect(() => {
+    if (virtualized) return
     const el = scrollRef.current
     if (el === null || !ready || initializedKeyRef.current !== resetKey) return
-    if (!followingRef.current) return
+    if (!followingRef.current || freezeTailRef.current) return
     jumpNow(el)
-  }, [jumpNow, ready, resetKey, tailSignal])
+  }, [jumpNow, ready, resetKey, tailSignal, virtualized])
 
-  // Also keep scroll bottom synced on ResizeObserver growth inside the column when following tail.
+  // Also keep scroll bottom synced on ResizeObserver growth inside non-virtualized columns.
   useEffect(() => {
+    if (virtualized) return
     const el = scrollRef.current
     if (el === null || typeof ResizeObserver === 'undefined') return
     const firstChild = el.firstElementChild
     if (firstChild === null) return
     const observer = new ResizeObserver(() => {
-      if (followingRef.current && prependAnchorRef.current === undefined) {
+      if (followingRef.current && !freezeTailRef.current && prependAnchorRef.current === undefined) {
         jumpNow(el)
       }
     })
     observer.observe(firstChild)
     return () => { observer.disconnect() }
-  }, [jumpNow, resetKey])
+  }, [jumpNow, resetKey, virtualized])
 
   const onScroll = useCallback(() => {
     const el = scrollRef.current
@@ -319,20 +434,43 @@ export function useContinuousChatScroll({
       prependTargetTopRef.current = undefined
       if (Math.abs(el.scrollTop - expected) < 2) return
     }
-    const distance = el.scrollHeight - el.scrollTop - el.clientHeight
-    const nearBottom = distance <= FOLLOW_THRESHOLD_PX
+    if (el.dataset.acpProgrammaticTop !== undefined) {
+      const expected = Number(el.dataset.acpProgrammaticTop)
+      delete el.dataset.acpProgrammaticTop
+      if (Number.isFinite(expected) && Math.abs(el.scrollTop - expected) < 2) return
+    }
+    const spacerAttr = virtualized
+      ? el.querySelector<HTMLElement>('[data-reading-spacer]')?.getAttribute('data-reading-spacer')
+      : null
+    const rawSpacerPx = spacerAttr !== null && spacerAttr !== undefined ? (Number(spacerAttr) || 0) : 0
+    // Cap reading spacer against actual `clientHeight` so a fallback spacer never exceeds the viewport.
+    const readingSpacerPx = el.clientHeight > 0
+      ? Math.min(rawSpacerPx, Math.round(el.clientHeight * READING_SPACER_RATIO))
+      : rawSpacerPx
+    const contentEnd = Math.max(0, el.scrollHeight - readingSpacerPx)
+    const distance = contentEnd - el.scrollTop - el.clientHeight
+    const anchoredTop = el.dataset.acpAnchoredTop !== undefined ? Number(el.dataset.acpAnchoredTop) : Number.NaN
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+    const scrolledUpFromAnchor = Number.isFinite(anchoredTop)
+      && (anchoredTop - el.scrollTop) > FOLLOW_THRESHOLD_PX
+      && el.scrollTop < (maxScroll - FOLLOW_THRESHOLD_PX)
+    const nearBottom = distance <= FOLLOW_THRESHOLD_PX && !scrolledUpFromAnchor
     if (nearBottom !== followingRef.current) {
       followingRef.current = nearBottom
       setFollowingTail(nearBottom)
     }
-  }, [])
+  }, [virtualized])
 
   const scrollToBottom = useCallback(() => {
     followingRef.current = true
     setFollowingTail(true)
+    if (virtualized) {
+      setJumpNonce(n => n + 1)
+      return
+    }
     const el = scrollRef.current
     if (el !== null) jumpNow(el)
-  }, [jumpNow])
+  }, [jumpNow, virtualized])
 
   const markPrepending = useCallback(() => {
     const el = scrollRef.current
@@ -344,31 +482,36 @@ export function useContinuousChatScroll({
     }
   }, [itemCount])
 
-  return { scrollRef, followingTail, onScroll, scrollToBottom, markPrepending }
+  return { scrollRef, followingTail, jumpNonce, onScroll, scrollToBottom, markPrepending }
 }
 
-/** Floating 34×34 circular "Jump to latest" control matching DSH `ChatView.tsx:301-312`. */
+/** Floating bottom-right "Jump to latest" control (with optional unseen-reply count badge during freeze, D103 B2). */
 export const JumpToBottomButton = memo(function JumpToBottomButton({
   visible,
+  badge,
   onClick,
   t,
 }: {
   readonly visible: boolean
+  readonly badge?: string
   readonly onClick: () => void
   readonly t: PanelTranslate
 }): ReactNode {
   if (!visible) return null
+  const hasBadge = badge !== undefined && badge !== ''
   return (
     <div style={styles.toBottomSlot} data-jump-to-bottom-slot="">
       <button
         type="button"
-        style={styles.toBottomBtn}
+        style={hasBadge ? { ...styles.toBottomBtn, ...styles.toBottomBtnWithBadge } : styles.toBottomBtn}
         aria-label={t('roomToBottom')}
-        title={t('roomToBottom')}
+        title={hasBadge ? `${t('roomToBottom')} (${badge})` : t('roomToBottom')}
         data-jump-to-bottom=""
+        data-jump-badge={hasBadge ? badge : undefined}
         onClick={onClick}
       >
         {flowIcons().chevronDown}
+        {hasBadge ? <span>{badge}</span> : null}
       </button>
     </div>
   )
@@ -393,39 +536,42 @@ export const LoadOlderBar = memo(function LoadOlderBar({
   )
 })
 
-function isLongPrompt(text: string): boolean {
-  if (text.length > LONG_PROMPT_COLLAPSE_CHARS) return true
+function isLongPrompt(text: string, maxLines = LONG_PROMPT_COLLAPSE_LINES, maxChars = LONG_PROMPT_COLLAPSE_CHARS): boolean {
+  if (Array.from(text).length > maxChars) return true
   let lines = 1
   for (let i = 0; i < text.length; i += 1) {
     if (text.charCodeAt(i) === 10) {
       lines += 1
-      if (lines > LONG_PROMPT_COLLAPSE_LINES) return true
+      if (lines >= maxLines) return true
     }
   }
   return false
 }
 
-function previewPromptText(text: string): string {
+function previewPromptText(text: string, maxLines = LONG_PROMPT_COLLAPSE_LINES, maxChars = LONG_PROMPT_COLLAPSE_CHARS): string {
   const lines = text.split('\n')
-  const slice = lines.slice(0, LONG_PROMPT_COLLAPSE_LINES).join('\n')
+  const slice = lines.slice(0, maxLines).join('\n')
   const chars = Array.from(slice)
-  if (chars.length > LONG_PROMPT_COLLAPSE_CHARS) {
-    return `${chars.slice(0, LONG_PROMPT_COLLAPSE_CHARS).join('').trimEnd()}…`
+  if (chars.length > maxChars) {
+    return `${chars.slice(0, maxChars).join('').trimEnd()}…`
   }
-  return lines.length > LONG_PROMPT_COLLAPSE_LINES ? `${slice.trimEnd()}…` : slice
+  return lines.length > maxLines ? `${slice.trimEnd()}…` : slice
 }
 
 /**
- * Unified right-aligned user message row shared by `GroupRoomView` and `ChatDetail` (D101-D):
+ * Unified right-aligned user message row shared by `GroupRoomView` and `ChatDetail` (D101-D / D103):
  * - Zero "你 / You" author top row.
  * - Neutral DSH surface (`--dsw-alias-card-fill` + `0.5px border-l2` + `--dsw-radius-md`).
  * - Body typography 100% identical to Bot reply (`--dsw-font-family`, 14px, 400, 24px line-height).
- * - Timestamp & optional tags live below & outside the bubble, right-aligned (hover-revealed when untagged).
+ * - Long prompts fold cleanly (Group Room: ≥3 lines or >160 chars -> 1st line + 「查看指令」; 1:1 ChatDetail: ≥6 lines or >420 chars).
  */
 export const ConversationUserRow = memo(function ConversationUserRow({
   children,
+  collapsedPreview,
   rawText,
   collapsibleLongText = false,
+  collapseLines = LONG_PROMPT_COLLAPSE_LINES,
+  collapseChars = LONG_PROMPT_COLLAPSE_CHARS,
   truncatedOnDisk = false,
   onRequestFull,
   footer,
@@ -434,9 +580,13 @@ export const ConversationUserRow = memo(function ConversationUserRow({
   t,
 }: {
   readonly children?: ReactNode
-  /** Plain text for long-prompt auto-folding (used by 1:1 `ChatDetail` when `children` is omitted). */
+  /** Optional formatted 1-line preview used when `children` is supplied and the prompt is folded (e.g. `@mention` chips). */
+  readonly collapsedPreview?: ReactNode
+  /** Plain text for long-prompt auto-folding (used by both `GroupRoomView` and `ChatDetail`). */
   readonly rawText?: string
   readonly collapsibleLongText?: boolean
+  readonly collapseLines?: number
+  readonly collapseChars?: number
   readonly truncatedOnDisk?: boolean
   readonly onRequestFull?: () => void
   readonly footer?: ReactNode
@@ -445,11 +595,14 @@ export const ConversationUserRow = memo(function ConversationUserRow({
   readonly t: PanelTranslate
 }): ReactNode {
   const [expanded, setExpanded] = useState(false)
-  const long = collapsibleLongText && rawText !== undefined && (truncatedOnDisk || isLongPrompt(rawText))
+  const [copied, setCopied] = useState(false)
+  const rawCharCount = rawText === undefined ? 0 : Array.from(rawText.trim()).length
+  const long = collapsibleLongText && rawText !== undefined && (truncatedOnDisk || isLongPrompt(rawText, collapseLines, collapseChars))
+  const compactSingleLine = long && !expanded && collapseLines <= 3
   const displayText = rawText === undefined
     ? undefined
     : long && !expanded
-      ? previewPromptText(rawText)
+      ? previewPromptText(rawText, compactSingleLine ? 1 : collapseLines, collapseChars)
       : rawText
 
   const handleToggle = useCallback(() => {
@@ -460,30 +613,91 @@ export const ConversationUserRow = memo(function ConversationUserRow({
     })
   }, [onRequestFull, truncatedOnDisk])
 
+  const handleCopy = useCallback(() => {
+    if (rawText === undefined || rawText === '') return
+    try { void navigator.clipboard?.writeText(rawText) } catch { /* ignore */ }
+    setCopied(true)
+    setTimeout(() => { setCopied(false) }, 1500)
+  }, [rawText])
+
+  const expandLabel = rawCharCount > 120
+    ? t('roomExpandPromptWithChars', { count: rawCharCount })
+    : t('roomExpandPrompt')
+
   return (
     <div
       className="acp-room-post"
       style={styles.userRowOuter}
       data-conversation-user-row=""
+      data-user-prompt-folded={long && !expanded ? '' : undefined}
       data-room-reading-col=""
       {...dataAttributes}
     >
       <div style={styles.userBubble} data-conversation-user-bubble="">
-        <p style={styles.userText} data-conversation-user-text="">
-          {children ?? displayText}
-        </p>
-        {long ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            style={{ ...GHOST_LINK_STYLE, ...styles.userFoldAction }}
-            aria-expanded={expanded}
-            data-user-prompt-toggle=""
-            onClick={handleToggle}
-          >
-            {t(expanded ? 'roomCollapsePrompt' : 'roomExpandPrompt')}
-          </Button>
-        ) : null}
+        {compactSingleLine ? (
+          <div style={styles.userBubbleCompactRow}>
+            <p style={styles.userTextSingleLine} data-conversation-user-text="">
+              {collapsedPreview ?? displayText}
+            </p>
+            <Button
+              size="sm"
+              variant="ghost"
+              style={{ ...GHOST_LINK_STYLE, ...styles.userFoldAction }}
+              aria-expanded={false}
+              data-user-prompt-toggle=""
+              onClick={handleToggle}
+            >
+              {expandLabel}
+            </Button>
+          </div>
+        ) : long && expanded ? (
+          <>
+            <div style={styles.userExpandedTopBar} data-user-prompt-topbar="">
+              <Button
+                size="sm"
+                variant="ghost"
+                style={{ ...GHOST_LINK_STYLE, ...styles.userFoldAction }}
+                data-user-prompt-copy=""
+                onClick={handleCopy}
+              >
+                {t(copied ? 'roomCopiedPrompt' : 'roomCopyPrompt')}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                style={{ ...GHOST_LINK_STYLE, ...styles.userFoldAction }}
+                aria-expanded={true}
+                data-user-prompt-toggle=""
+                onClick={handleToggle}
+              >
+                {t('roomCollapsePrompt')}
+              </Button>
+            </div>
+            <div style={styles.userExpandedBody} data-user-prompt-expanded-body="">
+              <p style={styles.userText} data-conversation-user-text="">
+                {children ?? displayText}
+              </p>
+            </div>
+          </>
+        ) : (
+          <>
+            <p style={styles.userText} data-conversation-user-text="">
+              {children ?? displayText}
+            </p>
+            {long ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                style={{ ...GHOST_LINK_STYLE, ...styles.userFoldAction }}
+                aria-expanded={expanded}
+                data-user-prompt-toggle=""
+                onClick={handleToggle}
+              >
+                {expandLabel}
+              </Button>
+            ) : null}
+          </>
+        )}
       </div>
       {footer !== undefined && footer !== null ? (
         <div
@@ -584,3 +798,224 @@ export const ConversationTurnHeader = memo(function ConversationTurnHeader({
     </div>
   )
 })
+
+export interface VirtualizedFlowListProps {
+  readonly count: number
+  readonly scrollRef: RefObject<HTMLDivElement>
+  readonly estimateSize: (index: number) => number
+  readonly getItemKey: (index: number) => string | number
+  readonly renderItem: (index: number) => ReactNode
+  readonly gap?: number
+  readonly overscan?: number
+  readonly paddingEnd?: number
+  /** Reserve dynamic reading space (~50% of viewport height) below the last item (1.9.3). Default true. */
+  readonly dynamicReadingSpacer?: boolean
+  readonly followBottom?: boolean
+  /** Monotonic counter from `useContinuousChatScroll.jumpNonce` to re-anchor at upper third on `↓` / send. */
+  readonly jumpNonce?: number
+  readonly resetKey?: string
+  readonly tailSignal?: unknown
+  readonly virtualizerRef?: MutableRefObject<Virtualizer<HTMLDivElement, Element> | null>
+  readonly dataAttributes?: Readonly<Record<string, string | undefined>>
+}
+
+const DEFAULT_INITIAL_RECT = { width: 800, height: 600 }
+
+/**
+ * `@tanstack/react-virtual` vertical flow container shared by `GroupRoomView` and `ChatDetail` (D103 / 1.9.3).
+ * - Unmounts off-viewport items so 10–50+ rounds of long multi-bot replies stay fast (~8–12 DOM rows mounted).
+ * - Measures real heights via `ResizeObserver` in browsers and falls back to `estimateSize` in layout-less jsdom.
+ * - Reserves dynamic bottom reading space (~50% of viewport height) so newly arrived replies land in the
+ *   upper ~1/3 reading zone instead of pressing against the composer, and holds the viewport still while
+ *   streaming growth stays comfortably within the reading zone (`<= 78%` of viewport height).
+ */
+export function VirtualizedFlowList({
+  count,
+  scrollRef,
+  estimateSize,
+  getItemKey,
+  renderItem,
+  gap = 20,
+  overscan = 5,
+  paddingEnd = 48,
+  dynamicReadingSpacer = true,
+  followBottom = false,
+  jumpNonce = 0,
+  resetKey,
+  tailSignal,
+  virtualizerRef,
+  dataAttributes,
+}: VirtualizedFlowListProps): ReactNode {
+  const [viewportHeight, setViewportHeight] = useState(0)
+
+  const observeElementRect = useCallback(
+    (instance: Virtualizer<HTMLDivElement, Element>, cb: (rect: { width: number; height: number }) => void) => {
+      const el = instance.scrollElement
+      if (el === null) return
+      const emit = () => {
+        const rect = el.getBoundingClientRect()
+        const h = rect.height > 0 ? rect.height : el.clientHeight
+        const w = rect.width > 0 ? rect.width : el.clientWidth
+        if (h > 0) {
+          setViewportHeight(prev => (Math.abs(prev - Math.round(h)) >= 2 ? Math.round(h) : prev))
+          cb({ width: w || 800, height: h })
+        }
+      }
+      emit()
+      if (typeof ResizeObserver === 'undefined') return
+      const observer = new ResizeObserver(emit)
+      observer.observe(el)
+      return () => { observer.disconnect() }
+    },
+    [],
+  )
+
+  const measureElement = useCallback(
+    (el: Element, _entry: ResizeObserverEntry | undefined, instance: Virtualizer<HTMLDivElement, Element>): number => {
+      const height = el.getBoundingClientRect().height
+      if (height > 0) return height
+      const idx = Number(el.getAttribute('data-index'))
+      return Number.isFinite(idx) ? instance.options.estimateSize(idx) : 120
+    },
+    [],
+  )
+
+  const effectivePaddingEnd = dynamicReadingSpacer
+    ? Math.max(paddingEnd, viewportHeight > 0 ? Math.round(viewportHeight * READING_SPACER_RATIO) : 240)
+    : paddingEnd
+
+  const virtualizer = useVirtualizer({
+    count,
+    getScrollElement: () => scrollRef.current,
+    estimateSize,
+    getItemKey,
+    gap,
+    overscan,
+    paddingEnd: effectivePaddingEnd,
+    initialRect: DEFAULT_INITIAL_RECT,
+    observeElementRect,
+    measureElement,
+    useFlushSync: false,
+  })
+
+  if (virtualizerRef !== undefined) {
+    virtualizerRef.current = virtualizer
+  }
+
+  const items = virtualizer.getVirtualItems()
+  const totalSize = virtualizer.getTotalSize()
+  const lastItemKey = count > 0 ? getItemKey(count - 1) : undefined
+
+  const prevStateRef = useRef<{
+    resetKey?: string
+    count: number
+    lastItemKey?: string | number
+    jumpNonce: number
+  }>({ resetKey: undefined, count: 0, lastItemKey: undefined, jumpNonce: -1 })
+  const pendingAnchorRef = useRef(false)
+
+  // Reading-space positioning:
+  // - Initial open, new item appended, or explicit `↓` jump -> anchor latest item in upper ~1/3.
+  // - Streaming growth within the same item -> hold viewport still until content exceeds 78% of viewport.
+  useLayoutEffect(() => {
+    if (!followBottom || count <= 0) return
+    const el = scrollRef.current
+    if (el === null) return
+
+    const prev = prevStateRef.current
+    const isAnchorTrigger = prev.resetKey !== resetKey
+      || prev.jumpNonce !== jumpNonce
+      || count > prev.count
+      || prev.lastItemKey !== lastItemKey
+    prevStateRef.current = { resetKey, count, lastItemKey, jumpNonce }
+
+    if (isAnchorTrigger) {
+      pendingAnchorRef.current = true
+    }
+
+    const activeHeight = el.clientHeight > 0 ? el.clientHeight : (viewportHeight > 0 ? viewportHeight : DEFAULT_INITIAL_RECT.height)
+    const activeSpacerPx = Math.min(effectivePaddingEnd, Math.round(activeHeight * READING_SPACER_RATIO))
+    const lastVItem = items.find(v => v.index === count - 1)
+    const effectiveTotalSize = Math.max(totalSize, el.scrollHeight)
+
+    if (pendingAnchorRef.current && lastVItem === undefined) {
+      // Last item is currently unmounted (e.g. jumping down from Turn 1): move scrollport into its vicinity first.
+      const coarse = computeReadingScrollTarget({
+        mode: 'anchor',
+        viewportHeight: activeHeight,
+        currentScrollTop: el.scrollTop,
+        totalSize: effectiveTotalSize,
+        readingSpacerPx: activeSpacerPx,
+        lastItemStart: undefined,
+        lastItemSize: undefined,
+      })
+      if (coarse !== undefined && Math.abs(el.scrollTop - coarse) >= 1) {
+        el.dataset.acpProgrammaticTop = String(coarse)
+        el.dataset.acpAnchoredTop = String(coarse)
+        el.scrollTop = coarse
+      }
+      if (totalSize >= effectiveTotalSize) {
+        virtualizer.scrollToIndex(count - 1, { align: 'start' })
+      }
+      return
+    }
+
+    const mode: 'anchor' | 'grow' = pendingAnchorRef.current ? 'anchor' : 'grow'
+    const target = computeReadingScrollTarget({
+      mode,
+      viewportHeight: activeHeight,
+      currentScrollTop: el.scrollTop,
+      totalSize: effectiveTotalSize,
+      readingSpacerPx: activeSpacerPx,
+      lastItemStart: effectiveTotalSize > totalSize ? undefined : lastVItem?.start,
+      lastItemSize: effectiveTotalSize > totalSize ? undefined : lastVItem?.size,
+    })
+
+    if (pendingAnchorRef.current && lastVItem !== undefined) {
+      pendingAnchorRef.current = false
+    }
+
+    if (target !== undefined && Math.abs(el.scrollTop - target) >= 1) {
+      el.dataset.acpProgrammaticTop = String(target)
+      el.dataset.acpAnchoredTop = String(target)
+      el.scrollTop = target
+    }
+  }, [count, effectivePaddingEnd, followBottom, items, jumpNonce, lastItemKey, resetKey, scrollRef, tailSignal, totalSize, viewportHeight, virtualizer])
+
+  return (
+    <div
+      style={{
+        position: 'relative',
+        flex: 'none',
+        width: '100%',
+        height: totalSize,
+        minWidth: 0,
+      }}
+      data-virtual-flow=""
+      data-virtual-total={count}
+      data-virtual-mounted={items.length}
+      data-reading-spacer={effectivePaddingEnd}
+      {...dataAttributes}
+    >
+      {items.map(vItem => (
+        <div
+          key={vItem.key}
+          data-index={vItem.index}
+          data-virtual-row={vItem.index}
+          ref={virtualizer.measureElement}
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width: '100%',
+            transform: `translateY(${vItem.start}px)`,
+            minWidth: 0,
+            boxSizing: 'border-box',
+          }}
+        >
+          {renderItem(vItem.index)}
+        </div>
+      ))}
+    </div>
+  )
+}

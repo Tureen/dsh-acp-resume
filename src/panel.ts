@@ -24,9 +24,9 @@ import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typer
 import type { BackendStatusService, BackendStatusSnapshot } from './backend-status.js'
 import { AcpSteerUnsupportedError } from './connection.js'
 import { classifyFailure, isAuthFailure, type FailureKind } from './failure-class.js'
-import { readWorkbenchFile, type WorkbenchFilePreviewResult } from './workbench-file-reader.js'
+import { readWorkbenchFile, WorkbenchFileReadError, type WorkbenchFileErrorCode, type WorkbenchFilePreviewResult } from './workbench-file-reader.js'
 import type { LiveFrame } from './live-buffer.js'
-import type { ChatOptions } from './chat-options.js'
+import type { BackendSelectableOptions, ChatOptions } from './chat-options.js'
 import type { PermissionRequestResolver } from './permission-request.js'
 import { GroupBotDuplicateError, GroupHostUnavailableError, GroupRevisionMismatchError, GroupUnknownMentionError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHostUnavailableReason, type PooledChatInfo, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
 import { parseBotMemory, type BotMemoryExcerptMeta, type BotMemorySections, type BotProfile, type GroupRecord, type GroupRoomEntry, type GroupUserPost } from './bot-group-store.js'
@@ -63,6 +63,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'acp-resume/login-required': Record<string, never>
     /** Direct chat start failed because the backend executable is unavailable (D89). */
     'acp-resume/backend-unavailable': Record<string, never>
+    /** Workbench file preview failed with a structured D101-G reason (1.9.3). */
+    'acp-resume/file-preview-error': { readonly reason: WorkbenchFileErrorCode; readonly path?: string }
     /** Direct role start requires a session workspace directory (D89). */
     'acp-resume/workspace-required': Record<string, never>
     /** Direct chat start failed for an unclassified reason (D31/D89). */
@@ -849,12 +851,16 @@ export class AcpResumePanelService extends TypertRemoteService {
     }
   }
 
-  /** Send a quiet direct message to an isolated standalone workbench chat (D96). */
+  /** Send a quiet direct message to an isolated standalone workbench chat (D96); group-dedicated sessions sync to their Group Room (D103). */
   @Remote
   async workbenchSend(chatId: string, message: string): Promise<PanelSendResult> {
     const id = this.workbenchChat(chatId)
     if (typeof message !== 'string' || message.trim() === '') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: message must be a non-empty string', {})
+    }
+    const group = this.pool.groupOfChat?.(id)
+    if (group !== undefined) {
+      return this.runGroupMemberSend(group.id, id, message)
     }
     // Standalone workbench chats have no owning DSH session Agent: no job, fail-closed permission resolver.
     return this.runDirectSend(id, message, undefined)
@@ -885,6 +891,20 @@ export class AcpResumePanelService extends TypertRemoteService {
   @Remote
   workbenchChatOptions(chatId: string): ChatOptions {
     return this.pool.chatOptions(this.workbenchChat(chatId))
+  }
+
+  /** Read backend-level model/effort catalog and configured defaults for Bot creation/settings modals (1.9.3, owner-only). */
+  @Remote
+  workbenchBackendOptions(backend?: string): BackendSelectableOptions {
+    this.requireOwnerPrincipal()
+    if (backend !== undefined && typeof backend !== 'string') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: backend must be a string', {})
+    }
+    try {
+      return this.pool.backendOptions(backend)
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'unknown backend', {})
+    }
   }
 
   /** Change the model of an isolated standalone workbench chat (D96). */
@@ -990,6 +1010,8 @@ export class AcpResumePanelService extends TypertRemoteService {
         name: typeof input.name === 'string' ? input.name : '',
         ...(typeof input.purpose === 'string' ? { purpose: input.purpose } : {}),
         ...(typeof input.backend === 'string' && input.backend.trim() !== '' ? { backend: input.backend } : {}),
+        ...(typeof input.model === 'string' && input.model.trim() !== '' ? { model: input.model } : {}),
+        ...(typeof input.effort === 'string' && input.effort.trim() !== '' ? { effort: input.effort } : {}),
         ...(defaultCwd === undefined ? {} : { defaultCwd }),
       })
     } catch (error: unknown) {
@@ -1333,7 +1355,7 @@ export class AcpResumePanelService extends TypertRemoteService {
     }
   }
 
-  /** Read-only workspace-contained text file preview for workbench Markdown links (D101-G, owner-only). */
+  /** Read-only home-contained, non-sensitive text file preview for workbench Markdown links (D101-G 1.9.3, owner-only). */
   @Remote
   workbenchReadFile(
     chatId: string,
@@ -1347,9 +1369,17 @@ export class AcpResumePanelService extends TypertRemoteService {
     if (chat === undefined) {
       throw new RemoteError('acp-resume/unknown-chat', `acp-resume: unknown chat ${id}`, { chatId: id })
     }
+    const bot = chat.botId !== undefined ? this.pool.getBot(chat.botId) : undefined
+    const fallbackCwds = bot?.defaultCwd !== undefined && bot.defaultCwd !== chat.cwd ? [bot.defaultCwd] : undefined
     try {
-      return readWorkbenchFile(chat.cwd, path)
+      return readWorkbenchFile(chat.cwd, path, fallbackCwds === undefined ? undefined : { fallbackCwds })
     } catch (error: unknown) {
+      if (error instanceof WorkbenchFileReadError) {
+        throw new RemoteError('acp-resume/file-preview-error', error.message, {
+          reason: error.code,
+          ...(error.targetPath === undefined ? {} : { path: error.targetPath }),
+        })
+      }
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not read file', {})
     }
   }
@@ -1396,6 +1426,33 @@ export class AcpResumePanelService extends TypertRemoteService {
       this.directControllers.delete(controller)
     })
     return { direct: true }
+  }
+
+  private runGroupMemberSend(groupId: string, id: string, message: string): PanelSendResult {
+    try {
+      this.pool.assertSendable(id)
+    } catch (error: unknown) {
+      if (this.pool.chatInfo(id)?.inFlight !== undefined
+        || (error instanceof Error && error.message.includes('already has a prompt in flight'))) {
+        throw new RemoteError('acp-resume/chat-busy', 'chat already has a turn in flight', { chatId: id })
+      }
+      throw new RemoteError('gateway/bad-request', 'chat cannot accept a new message right now', {})
+    }
+    const controller = new AbortController()
+    this.directControllers.add(controller)
+    try {
+      const { wake } = this.pool.postToGroupMember(groupId, id, message, { signal: controller.signal })
+      void wake.catch(() => undefined).finally(() => {
+        this.directControllers.delete(controller)
+      })
+      return { direct: true }
+    } catch (error: unknown) {
+      this.directControllers.delete(controller)
+      if (error instanceof Error && error.message.includes('exceeds maximum length')) {
+        throw new RemoteError('acp-resume/post-too-long', 'group post exceeds maximum length', {})
+      }
+      throw new RemoteError('gateway/bad-request', 'chat cannot accept a new message right now', {})
+    }
   }
 
   private async runSteer(id: string, message: string): Promise<{ readonly queued: boolean; readonly messageId?: string }> {

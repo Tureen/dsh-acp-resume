@@ -15,7 +15,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { ChatsPanel, shortChatId } from './ChatsPanel.tsx'
-import { AcpWorkbenchSessionAction, WORKBENCH_ENTRY_LAYER_ID, registerWorkbenchShortcut, workbenchEntryInjected, type WorkbenchLayoutFace, type WorkbenchShortcutsFace } from './AcpWorkbenchEntry.tsx'
+import { registerWorkbenchShortcut, type WorkbenchLayoutFace, type WorkbenchShortcutsFace } from './AcpWorkbenchEntry.tsx'
 import { DirectChatGuideEntry, DirectChatTabStarter, type DirectChatGuideInjected } from './DirectChatLauncher.tsx'
 import { openOwnerSession, registerMainMonitor } from './MainMonitor.tsx'
 import { openPluginBundleSettings, registerBundleConfig } from './ProfileSettings.tsx'
@@ -359,12 +359,15 @@ export function apply(ctx: Context): void {
         start: options => source.workbenchStart(options),
         send: async (chatId, message) => {
           const res = await source.workbenchSend(chatId, message)
+          void source.refresh()
           void details.get(chatId)?.refresh()
+          for (const room of groupRooms.values()) void room.refresh()
           return res
         },
         steer: async (chatId, message) => {
           const res = await source.workbenchSteer(chatId, message)
           void details.get(chatId)?.refresh()
+          for (const room of groupRooms.values()) void room.refresh()
           return res
         },
         stopChat: async (chatId) => {
@@ -495,6 +498,9 @@ export function apply(ctx: Context): void {
         readFile: async (chatId, path) => {
           return await callPanel(scope.connection.rpc, 'workbenchReadFile', { chatId, path }) as import('./markdown-links.tsx').WorkbenchFilePreviewData
         },
+        readBackendOptions: async (backend) => {
+          return await callPanel(scope.connection.rpc, 'workbenchBackendOptions', backend === undefined ? {} : { backend }) as import('./face.ts').BackendSelectableOptions
+        },
         openWorkspacePath: async (input) => {
           await scope.connection.rpc.call('session', 'openWorkspacePath', {
             path: input.path,
@@ -503,15 +509,9 @@ export function apply(ctx: Context): void {
         },
       },
     }), 'dsh-acp-resume.main-monitor')
-    // D97: quicker ways into that workbench, only on hosts with rc.5 `ui-layout` (older hosts get neither, silently).
+    // D97 (1.9.3): ⌘⌥A toggle shortcut pairing with the sole left-sidebar panel row (zero `sidebar.session.action` button).
     scope.inject(['layout'], (navScope) => {
       const layout = navScope.layout
-      navScope.effect(() => navScope.slots.inject('sidebar.session.action', () => navScope.slots.register({
-        name: 'sidebar.session.action',
-        id: WORKBENCH_ENTRY_LAYER_ID,
-        locale: PANEL_LOCALE,
-        inject: () => workbenchEntryInjected(layout, navScope.get('shortcuts') as WorkbenchShortcutsFace | undefined),
-      }, AcpWorkbenchSessionAction)), 'dsh-acp-resume.workbench-entry')
       // After `uiWorkspace`: the registry fails the later of two overlapping defaults, and that must be ours, never DSH's.
       navScope.inject(['shortcuts', 'uiWorkspace'], (keyScope) => {
         keyScope.effect(() => registerWorkbenchShortcut({

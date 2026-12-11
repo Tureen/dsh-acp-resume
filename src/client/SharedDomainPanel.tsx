@@ -58,7 +58,6 @@ import {
   cleanPreview,
   type MenuEntry,
   type StateDotState,
-  type TagTone,
 } from './panel-chrome.tsx'
 import { formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 
@@ -210,30 +209,104 @@ const styles = {
   },
   itemHeader: {
     display: 'flex',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 6,
     minWidth: 0,
+  },
+  taskDotWrap: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: 17,
+    flex: 'none',
   },
   taskId: {
     flex: 'none',
     fontSize: FONT_SIZE_MICRO,
     fontWeight: 600,
+    lineHeight: '17px',
     color: 'var(--dsw-alias-label-tertiary)',
     fontVariantNumeric: 'tabular-nums',
   },
-  taskTitle: {
+  taskToggleBtn: {
+    flex: 1,
+    minWidth: 0,
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    gap: 3,
+    padding: 0,
+    border: 'none',
+    background: 'transparent',
+    textAlign: 'left',
+    font: 'inherit',
+    cursor: 'pointer',
+    color: 'inherit',
+  },
+  taskTitleRow: {
+    display: 'flex',
+    alignItems: 'flex-start',
+    gap: 5,
+    minWidth: 0,
+  },
+  taskTitleClamped: {
     flex: 1,
     minWidth: 0,
     fontSize: FONT_SIZE_SMALL,
     fontWeight: 500,
+    lineHeight: '17px',
     color: 'var(--dsw-alias-label-primary)',
     overflowWrap: 'anywhere',
+    overflow: 'hidden',
+    display: '-webkit-box',
+    WebkitBoxOrient: 'vertical',
+    WebkitLineClamp: 2,
+  },
+  taskTitleExpanded: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: FONT_SIZE_SMALL,
+    fontWeight: 500,
+    lineHeight: '17px',
+    color: 'var(--dsw-alias-label-primary)',
+    overflowWrap: 'anywhere',
+  },
+  taskDetailClamped: {
+    margin: 0,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: 1.4,
+    color: 'var(--dsw-alias-label-secondary)',
+    overflowWrap: 'anywhere',
+    overflow: 'hidden',
+    display: '-webkit-box',
+    WebkitBoxOrient: 'vertical',
+    WebkitLineClamp: 1,
+  },
+  taskBlockedDetailClamped: {
+    margin: 0,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: 1.4,
+    color: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-error-primary))',
+    overflowWrap: 'anywhere',
+    overflow: 'hidden',
+    display: '-webkit-box',
+    WebkitBoxOrient: 'vertical',
+    WebkitLineClamp: 1,
+  },
+  taskDetailExpandedBox: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 4,
+    maxHeight: 240,
+    overflowY: 'auto',
+    minWidth: 0,
   },
   taskDetail: {
     margin: 0,
     fontSize: FONT_SIZE_MICRO,
     lineHeight: 1.45,
     color: 'var(--dsw-alias-label-secondary)',
+    whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
   },
   taskBlockedDetail: {
@@ -241,16 +314,32 @@ const styles = {
     fontSize: FONT_SIZE_MICRO,
     lineHeight: 1.45,
     color: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-error-primary))',
+    whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
   },
   metaLine: {
     display: 'flex',
     alignItems: 'center',
-    flexWrap: 'wrap',
+    flexWrap: 'nowrap',
     gap: 4,
     fontSize: FONT_SIZE_MICRO,
     color: 'var(--dsw-alias-label-tertiary)',
     minWidth: 0,
+    overflow: 'hidden',
+  },
+  metaName: {
+    flex: '0 1 auto',
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  metaExtra: {
+    flex: 'none',
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+    whiteSpace: 'nowrap',
+    fontVariantNumeric: 'tabular-nums',
   },
   iconBtn: {
     height: 22,
@@ -259,8 +348,14 @@ const styles = {
     flex: 'none',
     color: 'var(--dsw-alias-label-tertiary)',
   },
-  boardOwner: {
+  boardTitleGroup: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 4,
     flex: 1,
+    minWidth: 0,
+  },
+  boardOwner: {
     minWidth: 0,
     fontSize: FONT_SIZE_SMALL,
     fontWeight: 600,
@@ -268,6 +363,43 @@ const styles = {
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
+  },
+  boardTime: {
+    flex: 'none',
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+    whiteSpace: 'nowrap',
+    fontVariantNumeric: 'tabular-nums',
+  },
+  emptyBoardRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 5,
+    padding: '6px 10px',
+    borderRadius: CARD_RADIUS,
+    border: CARD_BORDER,
+    background: 'transparent',
+    minWidth: 0,
+    boxSizing: 'border-box',
+  },
+  emptyBoardOwner: {
+    minWidth: 0,
+    fontSize: FONT_SIZE_SMALL,
+    fontWeight: 500,
+    color: 'var(--dsw-alias-label-secondary)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  emptyBoardLabel: {
+    flex: 'none',
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+    whiteSpace: 'nowrap',
+  },
+  boardLinkBtn: {
+    ...GHOST_LINK_STYLE,
+    padding: 0,
   },
   boardPreview: {
     margin: 0,
@@ -351,13 +483,23 @@ function taskDotState(status: PanelGroupTask['status']): StateDotState {
   }
 }
 
-function taskStatusMeta(status: PanelGroupTask['status'], t: PanelTranslate): { readonly label: string; readonly tone: TagTone } {
+function taskStatusLabel(status: PanelGroupTask['status'], t: PanelTranslate): string {
   switch (status) {
-    case 'blocked': return { label: t('taskStatusBlocked'), tone: 'warning' }
-    case 'doing': return { label: t('taskStatusDoing'), tone: 'info' }
-    case 'done': return { label: t('taskStatusDone'), tone: 'neutral' }
-    case 'todo': return { label: t('taskStatusTodo'), tone: 'neutral' }
+    case 'blocked': return t('taskStatusBlocked')
+    case 'doing': return t('taskStatusDoing')
+    case 'done': return t('taskStatusDone')
+    case 'todo': return t('taskStatusTodo')
   }
+}
+
+/**
+ * Strip a redundant bare leading heading line (e.g. `## 结论` / `### Summary`) from
+ * a collapsed 3-line board preview so all 3 lines carry actual substance instead of
+ * spending line 1 on a section title; expanded Markdown keeps original content verbatim.
+ */
+function boardPreviewContent(content: string): string {
+  const stripped = content.replace(/^\s*#{1,6}\s*(?:结论|核心结论|摘要|总结|Conclusion|Summary)\s*(?:\r?\n)+/i, '')
+  return cleanPreview(stripped, { maxLines: 3, maxChars: 180 }) || cleanPreview(content, { maxLines: 3, maxChars: 180 }) || content
 }
 
 const TaskItemCard = memo(function TaskItemCard({
@@ -380,11 +522,39 @@ const TaskItemCard = memo(function TaskItemCard({
   readonly t: PanelTranslate
 }): ReactNode {
   const [menuOpen, setMenuOpen] = useState(false)
+  const [expanded, setExpanded] = useState(false)
   const icons = domainIcons()
-  const statusInfo = taskStatusMeta(task.status, t)
-  const menuItems = useMemo<readonly MenuEntry[]>(() => [
-    { id: 'purge', label: t('taskPurgeAction'), danger: true },
-  ], [t])
+  const statusLabel = taskStatusLabel(task.status, t)
+  const hasJump = task.sourcePostSeq !== undefined && onJumpToPost !== undefined
+
+  const blockedLine = !deleted && task.status === 'blocked' && task.blockedReason !== undefined
+    ? `${task.blockedReason}${task.blockedOn !== undefined ? ` (${t('taskBlockedOnLabel', { target: task.blockedOn })})` : ''}`
+    : undefined
+  const outcomeLine = !deleted && task.status === 'done' && task.outcome !== undefined
+    ? t('taskOutcomeLabel', { text: task.outcome })
+    : undefined
+  const notesLine = !deleted && task.notes !== undefined && task.status !== 'done'
+    ? task.notes
+    : undefined
+  const deletedLine = deleted
+    ? `${t('taskDeletedByLabel', { name: task.deletedBy?.name ?? task.updatedBy.name })}${task.deleteReason !== undefined ? ` — ${task.deleteReason}` : ''}`
+    : undefined
+
+  // Collapsed overview shows at most 1 summary line (priority: deleted > blocked > outcome > notes).
+  const collapsedSummary = deletedLine ?? blockedLine ?? outcomeLine ?? notesLine
+  const collapsedSummaryPreview = collapsedSummary === undefined
+    ? undefined
+    : (cleanPreview(collapsedSummary, { maxLines: 1, maxChars: 140 }) || collapsedSummary)
+  const collapsedIsBlocked = !deleted && blockedLine !== undefined
+  const canExpand = (collapsedSummary !== undefined && collapsedSummary.length > 0) || task.title.length > 24
+
+  const menuItems = useMemo<readonly MenuEntry[]>(() => {
+    const out: MenuEntry[] = []
+    if (canExpand) out.push({ id: 'toggle-detail', label: t(expanded ? 'taskCollapseDetail' : 'taskExpandDetail') })
+    if (hasJump) out.push({ id: 'jump-post', label: t('sharedDomainJumpToPost') })
+    if (canPurge) out.push({ id: 'purge', label: t('taskPurgeAction'), danger: true })
+    return out
+  }, [canExpand, canPurge, expanded, hasJump, t])
 
   const cardStyle: CSSProperties = {
     ...styles.itemCard,
@@ -392,18 +562,67 @@ const TaskItemCard = memo(function TaskItemCard({
     ...(highlighted ? styles.itemCardHighlighted : {}),
   }
 
+  const primaryName = !deleted && task.assigneeName !== undefined ? task.assigneeName : task.updatedBy.name
+  const hasExtraActor = !deleted && task.assigneeName !== undefined && task.updatedBy.name !== task.assigneeName
+  const actorTitle = hasExtraActor
+    ? t('taskMetaParticipantsTitle', { assignee: task.assigneeName!, updater: task.updatedBy.name })
+    : (!deleted && task.assigneeName !== undefined ? t('taskAssigneeLabel', { name: task.assigneeName }) : primaryName)
+
   return (
     <div
       style={cardStyle}
       data-domain-task={task.id}
       data-domain-task-status={deleted ? 'deleted' : task.status}
+      data-domain-task-expanded={expanded ? task.id : undefined}
     >
       <div style={styles.itemHeader}>
-        <StateDot state={deleted ? 'idle' : taskDotState(task.status)} />
-        <span style={styles.taskId}>{task.id}</span>
-        <span style={styles.taskTitle}>{task.title}</span>
-        {!deleted ? <Tag tone={statusInfo.tone}>{statusInfo.label}</Tag> : null}
-        {canPurge ? (
+        <button
+          type="button"
+          style={styles.taskToggleBtn}
+          aria-expanded={canExpand ? expanded : undefined}
+          data-domain-task-toggle={task.id}
+          onClick={() => { if (canExpand) setExpanded(v => !v) }}
+        >
+          <div style={styles.taskTitleRow}>
+            <span style={styles.taskDotWrap} title={statusLabel} aria-label={statusLabel}>
+              {!deleted && task.status === 'doing' ? (
+                <span
+                  data-state-dot="ongoing"
+                  style={{
+                    display: 'inline-block',
+                    width: 6,
+                    height: 6,
+                    borderRadius: '50%',
+                    background: 'var(--dsw-alias-state-business-primary)',
+                  }}
+                />
+              ) : (
+                <StateDot state={deleted ? 'idle' : taskDotState(task.status)} />
+              )}
+            </span>
+            <span style={styles.taskId}>{task.id}</span>
+            <span
+              style={expanded ? styles.taskTitleExpanded : styles.taskTitleClamped}
+              title={task.title}
+              data-domain-task-title={task.id}
+            >
+              {task.title}
+            </span>
+          </div>
+
+          {!expanded && collapsedSummaryPreview !== undefined ? (
+            <p
+              style={collapsedIsBlocked ? styles.taskBlockedDetailClamped : styles.taskDetailClamped}
+              data-domain-task-summary={task.id}
+              data-domain-task-blocked-reason={collapsedIsBlocked ? task.id : undefined}
+              data-domain-task-outcome={!deleted && outcomeLine !== undefined ? task.id : undefined}
+            >
+              {collapsedSummaryPreview}
+            </p>
+          ) : null}
+        </button>
+
+        {menuItems.length > 0 ? (
           <Menu
             open={menuOpen}
             onClose={() => { setMenuOpen(false) }}
@@ -413,7 +632,9 @@ const TaskItemCard = memo(function TaskItemCard({
             items={menuItems}
             onSelect={(id) => {
               setMenuOpen(false)
-              if (id === 'purge') onRequestPurge(task)
+              if (id === 'toggle-detail') setExpanded(v => !v)
+              else if (id === 'jump-post' && task.sourcePostSeq !== undefined) onJumpToPost?.(task.sourcePostSeq)
+              else if (id === 'purge') onRequestPurge(task)
             }}
             anchor={(
               <Button
@@ -431,66 +652,35 @@ const TaskItemCard = memo(function TaskItemCard({
         ) : null}
       </div>
 
-      {!deleted && task.status === 'blocked' && task.blockedReason !== undefined ? (
-        <p style={styles.taskBlockedDetail} data-domain-task-blocked-reason={task.id}>
-          {task.blockedReason}
-          {task.blockedOn !== undefined ? ` (${t('taskBlockedOnLabel', { target: task.blockedOn })})` : ''}
-        </p>
+      {/* D62 / D77: full task details mount ONLY while expanded (bounded scroll box). */}
+      {expanded ? (
+        <div style={styles.taskDetailExpandedBox} data-domain-task-detail-full={task.id}>
+          {blockedLine !== undefined ? (
+            <p style={styles.taskBlockedDetail} data-domain-task-blocked-reason={task.id}>{blockedLine}</p>
+          ) : null}
+          {outcomeLine !== undefined ? (
+            <p style={styles.taskDetail} data-domain-task-outcome={task.id}>{outcomeLine}</p>
+          ) : null}
+          {notesLine !== undefined ? (
+            <p style={styles.taskDetail}>{notesLine}</p>
+          ) : null}
+          {deletedLine !== undefined ? (
+            <p style={styles.taskDetail}>{deletedLine}</p>
+          ) : null}
+        </div>
       ) : null}
 
-      {!deleted && task.status === 'done' && task.outcome !== undefined ? (
-        <p style={styles.taskDetail} data-domain-task-outcome={task.id}>
-          {t('taskOutcomeLabel', { text: task.outcome })}
-        </p>
-      ) : null}
-
-      {!deleted && task.notes !== undefined && task.status !== 'done' ? (
-        <p style={styles.taskDetail}>{task.notes}</p>
-      ) : null}
-
-      {deleted ? (
-        <p style={styles.taskDetail}>
-          {t('taskDeletedByLabel', { name: task.deletedBy?.name ?? task.updatedBy.name })}
-          {task.deleteReason !== undefined ? ` — ${task.deleteReason}` : ''}
-        </p>
-      ) : null}
-
-      <div style={styles.metaLine}>
-        {task.assigneeName !== undefined && !deleted ? (
-          <>
-            <span>{t('taskAssigneeLabel', { name: task.assigneeName })}</span>
-            {task.updatedBy.name !== task.assigneeName ? (
-              <>
-                <MetaDot style={META_DOT_INLINE_STYLE} />
-                <span>{task.updatedBy.name}</span>
-              </>
-            ) : null}
-          </>
-        ) : (
-          <span>{task.updatedBy.name}</span>
-        )}
+      <div style={styles.metaLine} data-domain-task-meta={task.id}>
+        <span style={styles.metaName} title={actorTitle}>{primaryName}</span>
+        {hasExtraActor ? <span style={styles.metaExtra} title={actorTitle}>+1</span> : null}
         {task.updatedBy.kind === 'bot' ? <Tag tone="neutral">{t('sharedDomainAiBadge')}</Tag> : null}
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>
-          <MetaDot style={META_DOT_INLINE_STYLE} />
-          <span title={formatTurnTimeTitle(t, { at: deleted ? (task.deletedAt ?? task.updatedAt) : task.updatedAt }, now)}>
-            {formatTurnTime(t, { at: deleted ? (task.deletedAt ?? task.updatedAt) : task.updatedAt }, now)}
-          </span>
+        <MetaDot style={META_DOT_INLINE_STYLE} />
+        <span
+          style={styles.boardTime}
+          title={formatTurnTimeTitle(t, { at: deleted ? (task.deletedAt ?? task.updatedAt) : task.updatedAt }, now)}
+        >
+          {formatTurnTime(t, { at: deleted ? (task.deletedAt ?? task.updatedAt) : task.updatedAt }, now)}
         </span>
-        {task.sourcePostSeq !== undefined && onJumpToPost !== undefined ? (
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>
-            <MetaDot style={META_DOT_INLINE_STYLE} />
-            <Button
-              size="sm"
-              variant="ghost"
-              style={GHOST_LINK_STYLE}
-              aria-label={t('sharedDomainJumpToPostAria')}
-              data-domain-jump-post={task.sourcePostSeq}
-              onClick={() => { onJumpToPost(task.sourcePostSeq!) }}
-            >
-              {t('sharedDomainJumpToPost')}
-            </Button>
-          </span>
-        ) : null}
       </div>
     </div>
   )
@@ -526,9 +716,29 @@ const BoardMemberCard = memo(function BoardMemberCard({
   const [menuOpen, setMenuOpen] = useState(false)
   const icons = domainIcons()
   const isEmpty = board.bytes === 0 || board.content.trim() === ''
-  const menuItems = useMemo<readonly MenuEntry[]>(() => [
-    { id: 'clear', label: t('boardClearAction'), danger: true, disabled: isEmpty },
-  ], [isEmpty, t])
+  const hasJump = !isEmpty && board.sourcePostSeq !== undefined && onJumpToPost !== undefined
+  const menuItems = useMemo<readonly MenuEntry[]>(() => {
+    const out: MenuEntry[] = []
+    if (hasJump) out.push({ id: 'jump-post', label: t('sharedDomainJumpToPost') })
+    if (canClear && !isEmpty) out.push({ id: 'clear', label: t('boardClearAction'), danger: true })
+    return out
+  }, [canClear, hasJump, isEmpty, t])
+
+  // D103 information density: empty boards collapse to a single quiet line instead of occupying a full card.
+  if (isEmpty) {
+    return (
+      <div
+        style={{ ...styles.emptyBoardRow, ...(highlighted ? styles.itemCardHighlighted : {}) }}
+        title={t('boardOwnerWritable')}
+        data-domain-board={board.chatId}
+        data-domain-board-empty={board.chatId}
+      >
+        <span style={styles.emptyBoardOwner} title={board.authorName}>{board.authorName}</span>
+        <MetaDot style={META_DOT_INLINE_STYLE} />
+        <span style={styles.emptyBoardLabel}>{t('boardEmpty')}</span>
+      </div>
+    )
+  }
 
   const cardStyle: CSSProperties = {
     ...styles.itemCard,
@@ -537,10 +747,20 @@ const BoardMemberCard = memo(function BoardMemberCard({
 
   return (
     <div style={cardStyle} data-domain-board={board.chatId}>
-      <div style={styles.itemHeader}>
-        <span style={styles.boardOwner} title={board.authorName}>{board.authorName}</span>
-        {!isEmpty ? <Tag tone="neutral">{t('sharedDomainAiBadge')}</Tag> : null}
-        {canClear && !isEmpty ? (
+      <div style={{ ...styles.itemHeader, alignItems: 'center' }} title={t('boardOwnerWritable')}>
+        <div style={styles.boardTitleGroup}>
+          <span style={styles.boardOwner} title={board.authorName}>{board.authorName}</span>
+          {board.updatedAt !== undefined ? (
+            <>
+              <MetaDot style={META_DOT_INLINE_STYLE} />
+              <span style={styles.boardTime} title={formatTurnTimeTitle(t, { at: board.updatedAt }, now)}>
+                {formatTurnTime(t, { at: board.updatedAt }, now)}
+              </span>
+            </>
+          ) : null}
+        </div>
+        <Tag tone="neutral">{t('sharedDomainAiBadge')}</Tag>
+        {menuItems.length > 0 ? (
           <Menu
             open={menuOpen}
             onClose={() => { setMenuOpen(false) }}
@@ -550,7 +770,8 @@ const BoardMemberCard = memo(function BoardMemberCard({
             items={menuItems}
             onSelect={(id) => {
               setMenuOpen(false)
-              if (id === 'clear') onRequestClear(board)
+              if (id === 'jump-post' && board.sourcePostSeq !== undefined) onJumpToPost?.(board.sourcePostSeq)
+              else if (id === 'clear') onRequestClear(board)
             }}
             anchor={(
               <Button
@@ -568,36 +789,7 @@ const BoardMemberCard = memo(function BoardMemberCard({
         ) : null}
       </div>
 
-      <div style={styles.metaLine}>
-        <span>{t('boardOwnerWritable')}</span>
-        {board.updatedAt !== undefined ? (
-          <>
-            <MetaDot style={META_DOT_INLINE_STYLE} />
-            <span title={formatTurnTimeTitle(t, { at: board.updatedAt }, now)}>
-              {formatTurnTime(t, { at: board.updatedAt }, now)}
-            </span>
-          </>
-        ) : null}
-        {board.sourcePostSeq !== undefined && onJumpToPost !== undefined ? (
-          <>
-            <MetaDot style={META_DOT_INLINE_STYLE} />
-            <Button
-              size="sm"
-              variant="ghost"
-              style={GHOST_LINK_STYLE}
-              aria-label={t('sharedDomainJumpToPostAria')}
-              data-domain-jump-post={board.sourcePostSeq}
-              onClick={() => { onJumpToPost(board.sourcePostSeq!) }}
-            >
-              {t('sharedDomainJumpToPost')}
-            </Button>
-          </>
-        ) : null}
-      </div>
-
-      {isEmpty ? (
-        <p style={styles.emptyText} data-domain-board-empty={board.chatId}>{t('boardEmpty')}</p>
-      ) : expanded ? (
+      {expanded ? (
         <>
           {/* D62 / D77: full Markdown mounts ONLY while this specific board is expanded. */}
           <div style={styles.boardBody} data-domain-board-full={board.chatId}>
@@ -615,7 +807,7 @@ const BoardMemberCard = memo(function BoardMemberCard({
             <Button
               size="sm"
               variant="ghost"
-              style={GHOST_LINK_STYLE}
+              style={styles.boardLinkBtn}
               data-domain-board-toggle={board.chatId}
               onClick={() => { onToggleExpand(board.chatId) }}
             >
@@ -626,13 +818,13 @@ const BoardMemberCard = memo(function BoardMemberCard({
       ) : (
         <>
           <p style={styles.boardPreview} data-domain-board-preview={board.chatId}>
-            {cleanPreview(board.content, { maxLines: 3, maxChars: 180 }) || board.content}
+            {boardPreviewContent(board.content)}
           </p>
           <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
             <Button
               size="sm"
               variant="ghost"
-              style={GHOST_LINK_STYLE}
+              style={styles.boardLinkBtn}
               data-domain-board-toggle={board.chatId}
               onClick={() => { onToggleExpand(board.chatId) }}
             >

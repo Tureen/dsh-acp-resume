@@ -215,6 +215,7 @@ function makeDetailSource(chat: PanelChat, blocksCount = 2): DetailSource {
 
 afterEach(() => {
   cleanup()
+  globalThis.localStorage?.clear()
 })
 
 describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibility', () => {
@@ -351,7 +352,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     })
     expect(onPostMessage).toHaveBeenCalledTimes(1)
     const errText = container.querySelector('[data-room-post-error]')?.textContent ?? ''
-    expect(errText).toContain('默认接话 Bot「前端架构与组件规范深度评…」正忙')
+    expect(errText).toContain('「前端架构与组件规范深度评…」正忙')
     expect(errText).not.toContain(LONG_32)
     expect(errText).not.toBe(zh.roomPostError)
     // D100 R3-3 (#4): ReplyPicker MUST remain visible during postError so user can immediately switch Main Bot!
@@ -447,7 +448,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(container.querySelector('[data-room-live-summary="chat-1"]')?.textContent).toContain('Read src/App.tsx')
     expect(container.querySelector('[data-room-live-summary="chat-2"]')?.textContent).toContain('Analyzing SQL migration safety')
     expect(container.querySelector('[data-room-live-summary="chat-3"]')?.textContent).toContain('Running vitest suite')
-    expect(container.querySelectorAll('[data-room-member-elapsed]').length).toBe(3)
+    expect(container.querySelectorAll('[data-room-member-running]').length).toBe(3)
     // Hard Rubric G invariant: ZERO TurnBlocks mounted while all 3 running cards are collapsed!
     expect(container.querySelectorAll('[data-turn-blocks]').length).toBe(0)
   })
@@ -496,9 +497,11 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(container.querySelector('[data-room-save-memory]')).toBeNull()
     expect(appendBotMemory).not.toHaveBeenCalled()
 
-    // P1-3: Clicking Bot member row opens detail with Bot name `Architect` (NEVER internal `chat-bot-fe`!) + group breadcrumb!
+    // P1-3 + D103 Node 12: Clicking Bot member row under a Group opens its group-dedicated session with `<组名> · <Bot 名>` heading (NEVER internal `chat-bot-fe`!) + group breadcrumb!
     fireEvent.click(container.querySelector('[data-bot-row="bot-1"]')!)
-    expect(container.querySelector('[data-detail-heading]')?.textContent).toBe('Architect')
+    const headingText = container.querySelector('[data-detail-heading]')?.textContent ?? ''
+    expect(headingText).toContain('War Room')
+    expect(headingText).toContain('Architect')
   })
 
   it('Control ⑦ (B3) & P1-5: CreateGroupModal & GroupSettingsModal disclose pre-group 1:1 private chat visibility and use 「移出」 button copy', () => {
@@ -763,9 +766,9 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     fireEvent.change(input, { target: { value: '@Builder ', selectionStart: 9 } })
     expect(pickerBtn.textContent).toContain('插话：Builder')
     fireEvent.change(input, { target: { value: '@NewReviewer @Builder hi', selectionStart: 24 } })
-    expect(pickerBtn.textContent).toContain('回复：2 位成员')
+    expect(pickerBtn.textContent).toContain('将回复：2 位成员')
     fireEvent.change(input, { target: { value: '', selectionStart: 0 } })
-    expect(pickerBtn.textContent).toContain('默认接话：NewReviewer')
+    expect(pickerBtn.textContent).toContain('将回复：NewReviewer')
 
     // 3. Clicking ReplyPicker menu switches default host to `chat-b`!
     fireEvent.click(pickerBtn)

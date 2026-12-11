@@ -31,19 +31,22 @@ import {
   type MainSessionEventLike,
 } from './main-context-reader.js'
 import {
+  GROUP_MCP_SERVER_NAME,
   buildGroupTrustedSummary,
   formatListGroupPeers,
   formatReadPeerTurns,
   formatReadRoomPosts,
   formatSearchGroup,
   parseReadPeerTurnsArgs,
+  resolveGroupToolName,
   type GroupContextProvider,
+  type GroupMcpToolNaming,
 } from './bot-group-store.js'
 
 /** MCP server name advertised to ACP agents for D99 companion chats. */
 export const MAIN_SESSION_MCP_SERVER_NAME = 'dsh_main_session'
 /** MCP server name advertised to ACP agents for D100 workbench group members. */
-export const GROUP_CONTEXT_MCP_SERVER_NAME = 'dsh_group_context'
+export const GROUP_CONTEXT_MCP_SERVER_NAME = GROUP_MCP_SERVER_NAME
 /** Environment variable carrying the loopback bridge URL into the stdio shim. */
 export const MAIN_CTX_URL_ENV = 'DSH_MAIN_CTX_URL'
 /** Environment variable carrying the per-chat 256-bit capability token (never argv). */
@@ -284,7 +287,7 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'write_own_memory',
-    description: 'Replace YOUR OWN section of your cross-group persistent MEMORY.md (reusable conclusions only; shared across all groups you belong to). User-authored notes and user-saved excerpts in the same file are kept and are not writable by you. The whole file must stay within 8 KiB UTF-8: if your section does not fit, the call is rejected with the bytes available, so condense it.',
+    description: 'Replace YOUR OWN section (below `<!-- dsh-bot-self -->`) of your cross-group persistent MEMORY.md. Save ONLY durable user preferences, recurring pitfalls, and cross-task/cross-group reusable conclusions — never repo path inventories or single-group details (put those on your group board). User-authored rules above stay untouched and are not writable by you; whole file must stay within 8 KiB UTF-8.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -355,7 +358,33 @@ type TokenGrant =
       readonly kind: 'group'
       readonly chatId: string
       readonly tokenBuffer: Buffer
+      readonly toolNaming: GroupMcpToolNaming
     }
+
+const ALL_GROUP_MCP_TOOL_NAMES = GROUP_CONTEXT_MCP_TOOLS.map(t => t.name)
+
+/**
+ * Render one group MCP tool's description adapted to the client's invocation naming
+ * (`mcp_dsh_group_context_<name>` on kiro-cli, bare `<name>` on agy), appending
+ * the exact invocation name so the model never guesses the wrong tool name (1.9.3).
+ */
+export function formatGroupToolDescription(
+  toolName: string,
+  baseDescription: string,
+  naming: GroupMcpToolNaming,
+): string {
+  let desc = baseDescription
+  if (naming === 'kiro') {
+    for (const name of ALL_GROUP_MCP_TOOL_NAMES) {
+      const resolved = resolveGroupToolName(name, naming)
+      desc = desc.replaceAll(`\`${name}\``, `\`${resolved}\``)
+      // Also rewrite un-backticked exact mentions like "from list_group_peers."
+      desc = desc.replace(new RegExp(`(?<![\\w\`])${name}(?![\\w\`])`, 'g'), resolved)
+    }
+  }
+  const invocationName = resolveGroupToolName(toolName, naming)
+  return `${desc}\nInvocation name: \`${invocationName}\``
+}
 
 /** Issued companion or group MCP mount descriptor for one live chat connection. */
 export interface MainContextGrant {
@@ -547,7 +576,7 @@ export class MainContextBridge {
    * Issue a fresh 256-bit group capability token bound strictly to an ownerless group member `chatId` (D100).
    * Fails closed if no group provider is wired or `chatId` is not currently an eligible group member.
    */
-  async issueGroup(chatId: string): Promise<MainContextGrant> {
+  async issueGroup(chatId: string, options: { readonly toolNaming?: GroupMcpToolNaming } = {}): Promise<MainContextGrant> {
     if (this.disposed) throw new Error('acp-resume: main-context bridge is disposed')
     const trimmed = chatId.trim()
     if (trimmed === '') throw new Error('acp-resume: group MCP bridge requires a non-empty chatId')
@@ -558,7 +587,8 @@ export class MainContextBridge {
     this.revoke(trimmed)
     const token = randomBytes(32).toString('hex')
     const tokenBuffer = Buffer.from(token, 'utf8')
-    this.grantsByToken.set(token, { kind: 'group', chatId: trimmed, tokenBuffer })
+    const toolNaming: GroupMcpToolNaming = options.toolNaming ?? 'bare'
+    this.grantsByToken.set(token, { kind: 'group', chatId: trimmed, tokenBuffer, toolNaming })
     this.tokenByChat.set(trimmed, token)
     const mcpServer: McpServer = {
       name: GROUP_CONTEXT_MCP_SERVER_NAME,
@@ -686,7 +716,7 @@ export class MainContextBridge {
           sendJson(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized or revoked group token' } })
           return
         }
-        // D100 A4 / D101-C: kiro-cli reads MCP `initialize.result.instructions` and cleanly replaces it on `session/load`.
+        // D100 A4 / D101-C / 1.9.3: kiro-cli reads MCP `initialize.result.instructions` and cleanly replaces it on `session/load`.
         groupInstructions = buildGroupTrustedSummary({
           groupId: snapshot.groupId,
           groupName: snapshot.groupName,
@@ -695,6 +725,7 @@ export class MainContextBridge {
           peers: snapshot.peers,
           hasGroupMcp: true,
           ...(snapshot.taskPulse === undefined ? {} : { taskPulse: snapshot.taskPulse }),
+          toolNaming: grant.toolNaming,
         })
       }
       this.initializedChats.add(grant.chatId)
@@ -730,7 +761,7 @@ export class MainContextBridge {
           sendJson(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized or revoked group token' } })
           return
         }
-        // D100 A4 / D101-C: agy ignores MCP `initialize.instructions` but reads `tools/list` descriptions and cleanly replaces them on `session/load`.
+        // D100 A4 / D101-C / 1.9.3: agy ignores MCP `initialize.instructions` but reads `tools/list` descriptions and cleanly replaces them on `session/load`.
         const summary = buildGroupTrustedSummary({
           groupId: snapshot.groupId,
           groupName: snapshot.groupName,
@@ -739,12 +770,14 @@ export class MainContextBridge {
           peers: snapshot.peers,
           hasGroupMcp: true,
           ...(snapshot.taskPulse === undefined ? {} : { taskPulse: snapshot.taskPulse }),
+          toolNaming: grant.toolNaming,
         })
-        const dynamicTools = GROUP_CONTEXT_MCP_TOOLS.map(tool => (
-          tool.name === 'list_group_peers'
-            ? { ...tool, description: `${tool.description}\n\n${summary}` }
-            : tool
-        ))
+        const dynamicTools = GROUP_CONTEXT_MCP_TOOLS.map((tool) => {
+          const base = formatGroupToolDescription(tool.name, tool.description, grant.toolNaming)
+          return tool.name === 'list_group_peers'
+            ? { ...tool, description: `${base}\n\n${summary}` }
+            : { ...tool, description: base }
+        })
         sendJson(res, 200, { jsonrpc: '2.0', id, result: { tools: dynamicTools } })
         return
       }

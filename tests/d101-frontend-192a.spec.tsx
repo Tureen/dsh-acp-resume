@@ -420,11 +420,12 @@ describe('1.9.2-A Items 2, 3, 4, 6: Left rail purification, tree fold/search, br
     fireEvent.keyDown(searchInput, { key: 'Escape' })
     expect(searchInput.value).toBe('')
 
-    // Clicking a member row under a group opens Bot detail with `<Group> › <Bot>` breadcrumb; clicking `<Group>` returns to room!
+    // Clicking a member row under a group opens Bot group session with `← 回到组` breadcrumb & `<Group> · <Bot>` heading; clicking returns to room!
     fireEvent.click(rail.querySelector('[data-group-member-row="chat-b"]')!)
     const breadcrumb = container.querySelector('[data-detail-breadcrumb]') as HTMLElement
     expect(breadcrumb).not.toBeNull()
-    expect(breadcrumb.textContent).toContain('Toolhub 专题')
+    expect(breadcrumb.textContent).toContain(zh.workbenchBackToGroup)
+    expect(container.querySelector('[data-breadcrumb-current]')?.textContent).toContain('Toolhub 专题')
     expect(container.querySelector('[data-breadcrumb-current]')?.textContent).toContain('竞品分析架构师')
     fireEvent.click(container.querySelector('[data-breadcrumb-group="grp-1"]')!)
     expect(container.querySelector('[data-group-room="grp-1"]')).not.toBeNull()
@@ -453,7 +454,7 @@ describe('1.9.2-A Items 5, 7, 8, 9 & Added ②: Message style, Memory read-only,
       botId: 'bot-a',
       groupId: 'grp-1',
       cwd: '/Users/dev/app',
-      inFlight: { message: 'check', startedAt: 1_700_000_000_000, groupId: 'grp-1' },
+      inFlight: { message: 'check', startedAt: 1_700_000_006_000, groupId: 'grp-1' },
     })
     const group: PanelGroupRecord = {
       id: 'grp-1',
@@ -519,8 +520,9 @@ describe('1.9.2-A Items 5, 7, 8, 9 & Added ②: Message style, Memory read-only,
     const userText = postRow.querySelector('[data-conversation-user-text]') as HTMLElement
     expect(userText.style.fontWeight).toBe('400')
     expect(userText.style.fontFamily).toBe('var(--dsw-font-family)')
-    const mention = postRow.querySelector('[data-room-mention]') as HTMLElement
-    expect(mention.style.fontWeight).toBe('400')
+    // 1.9.3: Bubble contains pure user text (ZERO `@` capsules inside bubble); target moves to outside footer tag.
+    expect(postRow.querySelector('[data-room-mention]')).toBeNull()
+    expect(postRow.querySelector('[data-room-target-badge]')?.textContent).toContain('架构师')
     expect(postRow.style.maxWidth).toBe('var(--dsh-chat-content-width, 736px)')
 
     // Settled reply card: collapsed has strictly 2 direct children (header + body), zero save-memory button!
@@ -560,7 +562,7 @@ describe('1.9.2-A Items 5, 7, 8, 9 & Added ②: Message style, Memory read-only,
     expect(container.querySelector('[data-bot-memory-input]')).toBeNull()
     fireEvent.click(container.querySelector('[data-bot-settings-save]')!)
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
-    expect(onSave).toHaveBeenCalledWith('bot-1', { name: '架构师', purpose: '设计', backend: null })
+    expect(onSave).toHaveBeenCalledWith('bot-1', { name: '架构师', purpose: '设计', backend: null, model: null, effort: null })
     expect(Object.keys((onSave.mock.calls[0] as unknown[])[1] as Record<string, unknown>)).not.toContain('memory')
   })
 
@@ -732,39 +734,42 @@ describe('1.9.2-A Added ①: Continuous chronological conversation flow in ChatD
           t={t}
         />,
       )
-      // Initial open MUST land at bottom (scrollTop === scrollHeight, NOT stuck at 0)!
-      expect(scrollTopValue).toBe(2000)
+      // Initial open MUST land in the reading zone (NOT stuck at 0, and NOT slammed flush to scrollHeight)!
+      expect(scrollTopValue).toBeGreaterThan(0)
+      expect(scrollTopValue).toBeLessThan(mockScrollHeight)
+      const initialLandingTop = scrollTopValue
 
-      // Live frame while following tail tracks the growing scrollHeight.
-      mockScrollHeight = 2300
+      // Live frame growing past the 78% reading limit gently tracks downward while following tail.
+      mockScrollHeight = 2600
       act(() => {
         pushFrame({ kind: 'snapshot', seq: 1, text: '第一段流式输出', truncated: false, blocks: [{ kind: 'text', text: '第一段流式输出' }] })
       })
-      expect(scrollTopValue).toBe(2300)
+      expect(scrollTopValue).toBeGreaterThan(initialLandingTop)
 
-      // User scrolls up to read turn 1 (distance from bottom = 2300 - 100 - 800 = 1400 > 24).
+      // User scrolls up to read turn 1 (contentEnd well below viewport bottom).
       const scroller = liveDom.querySelector('[data-detail-scroll]') as HTMLDivElement
       scrollTopValue = 100
       fireEvent.scroll(scroller)
       expect(liveDom.querySelector('[data-jump-to-bottom]')).not.toBeNull()
 
       // Subsequent live frame MUST NOT force scroll back to bottom while user is reading history!
-      mockScrollHeight = 2600
+      mockScrollHeight = 2900
       act(() => {
         pushFrame({ kind: 'snapshot', seq: 2, text: '第二段流式输出', truncated: false, blocks: [{ kind: 'text', text: '第二段流式输出' }] })
       })
       expect(scrollTopValue).toBe(100)
       expect(liveDom.querySelector('[data-jump-to-bottom]')).not.toBeNull()
 
-      // Clicking JumpToBottom returns to bottom, hides the floating button, and re-enables tail following.
+      // Clicking JumpToBottom returns to the reading zone, hides the floating button, and re-enables tail following.
       fireEvent.click(liveDom.querySelector('[data-jump-to-bottom]')!)
-      expect(scrollTopValue).toBe(2600)
+      expect(scrollTopValue).toBeGreaterThan(100)
       expect(liveDom.querySelector('[data-jump-to-bottom]')).toBeNull()
-      mockScrollHeight = 2900
+      const afterJumpTop = scrollTopValue
+      mockScrollHeight = 3400
       act(() => {
         pushFrame({ kind: 'snapshot', seq: 3, text: '第三段流式输出', truncated: false, blocks: [{ kind: 'text', text: '第三段流式输出' }] })
       })
-      expect(scrollTopValue).toBe(2900)
+      expect(scrollTopValue).toBeGreaterThan(afterJumpTop)
     } finally {
       if (origScrollHeight) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', origScrollHeight)
       if (origClientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', origClientHeight)
@@ -791,7 +796,12 @@ describe('1.9.2-A Added ①: Continuous chronological conversation flow in ChatD
     const { container } = render(
       <ChatDetailBody chatId="chat-50" source={source} tabVisible t={t} />,
     )
-    expect(container.querySelectorAll('[data-turn-row]').length).toBe(50)
+    // D103 virtualization: total=50 turns tracked, off-viewport turns unmounted (< 25 mounted in DOM) with zero TurnBlocks mounted!
+    const vFlow = container.querySelector('[data-virtual-flow]')!
+    expect(Number(vFlow.getAttribute('data-virtual-total'))).toBe(50)
+    const mountedTurns = container.querySelectorAll('[data-turn-row]').length
+    expect(mountedTurns).toBeGreaterThan(0)
+    expect(mountedTurns).toBeLessThan(25)
     expect(container.querySelectorAll('[data-turn-process-body]').length).toBe(0)
     const olderBtn = container.querySelector('[data-chat-load-older] button') as HTMLButtonElement
     expect(olderBtn).not.toBeNull()

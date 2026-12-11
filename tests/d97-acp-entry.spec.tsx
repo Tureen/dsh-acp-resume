@@ -16,7 +16,7 @@
  * @module dsh-acp-resume/tests/d97-acp-entry.spec
  */
 import type { ReactNode } from 'react'
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { cleanup } from '@testing-library/react'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -109,17 +109,14 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
 
 import * as client from '../src/client/index.ts'
 import {
-  AcpWorkbenchSessionAction,
-  WORKBENCH_ENTRY_LAYER_ID,
   WORKBENCH_SHORTCUT_BINDING,
   WORKBENCH_SHORTCUT_ID,
   registerWorkbenchShortcut,
   toggleWorkbench,
-  type AcpWorkbenchEntryInjected,
   type WorkbenchShortcutRow,
 } from '../src/client/AcpWorkbenchEntry.tsx'
 import { MONITOR_PANEL_ID } from '../src/client/MainMonitor.tsx'
-import { PANEL_LOCALE, zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
+import { zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
 
 afterEach(() => {
   cleanup()
@@ -219,28 +216,17 @@ function entryWarnings(warn: ReturnType<typeof vi.spyOn>): string[] {
 }
 
 describe('D97 ACP workbench entry: client registration', () => {
-  it('registers the New-session row button and a ⌘⌥A toggle next to the unchanged panel row; the toggle goes both ways', async () => {
+  it('registers ONLY the panel row and ⌘⌥A toggle (NEVER injects a sidebar.session.action HOC button); the toggle goes both ways', async () => {
     const layout = fakeLayout()
     const shortcuts = fakeShortcuts()
     const { fiber, named, registered } = await mount({ layout, shortcuts })
 
     expect(named('sidebar.panellist').map(entry => entry.options.id)).toEqual([MONITOR_PANEL_ID])
     expect(named('main').map(entry => entry.options.key)).toEqual([MONITOR_PANEL_ID])
-    const action = named('sidebar.session.action')
-    expect(action).toHaveLength(1)
-    expect(action[0]!.component).toBe(AcpWorkbenchSessionAction)
-    expect(action[0]!.options.locale).toBe(PANEL_LOCALE)
-    // rc.5 requires an id per hoc layer; without one the layer silently never renders (found on a real DSH web boot).
-    expect(action[0]!.options.id).toBe(WORKBENCH_ENTRY_LAYER_ID)
-    const injected = (action[0]!.options.inject as () => AcpWorkbenchEntryInjected)()
-    expect(injected.hooks?.shortcuts).toBe(shortcuts.catalog)
-    injected.open()
-    expect(layout.selectPanel).toHaveBeenLastCalledWith(MONITOR_PANEL_ID)
-    injected.open() // already shown: no second selection
-    expect(layout.selectPanel).toHaveBeenCalledTimes(1)
-    layout.selectPanel(null)
-    layout.selectPanel.mockClear()
+    // 1.9.3 Mutation ① guard: MUST NOT inject any button into DSH's New-session row (`sidebar.session.action`).
+    expect(named('sidebar.session.action')).toHaveLength(0)
 
+    // 1.9.3 Mutation ② guard: ⌘⌥A shortcut MUST still register cleanly.
     expect(shortcuts.commands).toHaveLength(1)
     const command = shortcuts.commands[0]!
     expect(command.id).toBe(WORKBENCH_SHORTCUT_ID)
@@ -263,7 +249,7 @@ describe('D97 ACP workbench entry: client registration', () => {
     expect(shortcuts.disposed).toEqual([WORKBENCH_SHORTCUT_ID])
   })
 
-  it('a rejected shortcut registration is warned once and the plugin still loads, button included', async () => {
+  it('a rejected shortcut registration is warned once and the plugin still loads with the panel row', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const layout = fakeLayout()
     const shortcuts = fakeShortcuts(`Conflicting shortcut defaults: ${WORKBENCH_SHORTCUT_ID} and other.plugin.command (desktop:macos)`)
@@ -273,14 +259,14 @@ describe('D97 ACP workbench entry: client registration', () => {
     expect(shortcuts.register).toHaveBeenCalledTimes(1)
     expect(named('main')).toHaveLength(1)
     expect(named('sidebar.panellist')).toHaveLength(1)
-    expect(named('sidebar.session.action')).toHaveLength(1)
+    expect(named('sidebar.session.action')).toHaveLength(0)
     expect(named('sidebar.right.pane.tab').length).toBeGreaterThan(0)
     expect(entryWarnings(warn)).toEqual([
       `dsh-acp-resume: the ACP workbench shortcut was not registered: Conflicting shortcut defaults: ${WORKBENCH_SHORTCUT_ID} and other.plugin.command (desktop:macos)`,
     ])
   })
 
-  it('without ctx.layout neither the button nor the shortcut registers, and nothing throws or warns', async () => {
+  it('without ctx.layout the shortcut does not register, and nothing throws or warns', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const shortcuts = fakeShortcuts()
     const { named, failed } = await mount({ shortcuts })
@@ -293,10 +279,10 @@ describe('D97 ACP workbench entry: client registration', () => {
     expect(entryWarnings(warn)).toEqual([])
   })
 
-  it('without uiWorkspace the button registers but the shortcut waits, so DSH workspace defaults always register first', async () => {
+  it('without uiWorkspace the shortcut waits, so DSH workspace defaults always register first', async () => {
     const shortcuts = fakeShortcuts()
     const { named } = await mount({ layout: fakeLayout(), shortcuts, workspace: false })
-    expect(named('sidebar.session.action')).toHaveLength(1)
+    expect(named('sidebar.session.action')).toHaveLength(0)
     expect(shortcuts.register).not.toHaveBeenCalled()
   })
 
@@ -328,38 +314,5 @@ describe('D97 ACP workbench entry: client registration', () => {
     layout.selectPanel.mockImplementation(() => { throw new Error('layout.selectPanel: main panel "acp-monitor" is not registered') })
     expect(() => { toggleWorkbench(layout, warn) }).not.toThrow()
     expect(warn).toHaveBeenCalledWith('dsh-acp-resume: could not switch to the ACP workbench: layout.selectPanel: main panel "acp-monitor" is not registered')
-  })
-})
-
-describe('D97 ACP workbench entry: New-session row occupant', () => {
-  const shell = <button type="button" data-shell-new-session="">新会话</button>
-  const keys = <R,>(selector: (rows: readonly WorkbenchShortcutRow[]) => R): R => selector([{ id: WORKBENCH_SHORTCUT_ID, keys: ['⌘', '⇧', 'A'] }])
-
-  it('wide: keeps the shell content first and unchanged, then an icon + label button with the shortcut in its tooltip', () => {
-    const open = vi.fn()
-    const { container } = render(<AcpWorkbenchSessionAction wide open={open} t={t} useShortcuts={keys}>{shell}</AcpWorkbenchSessionAction>)
-    const children = [...container.children]
-    expect(children[0]!.matches('[data-shell-new-session]')).toBe(true)
-    const entry = container.querySelector('[data-acp-workbench-entry]') as HTMLButtonElement
-    expect(entry.dataset.acpWorkbenchEntry).toBe('wide')
-    expect(entry.textContent).toBe(zh.workbenchEntryLabel)
-    expect(entry.getAttribute('aria-label')).toBe(zh.workbenchEntryTitle)
-    expect(entry.querySelector('[data-acp-workbench-glyph]')?.getAttribute('width')).toBe('14')
-    expect(entry.closest('[data-tooltip]')?.getAttribute('data-keys')).toBe('⌘+⇧+A')
-    expect(entry.getAttribute('aria-current')).toBeNull()
-    fireEvent.click(entry)
-    expect(open).toHaveBeenCalledTimes(1)
-  })
-
-  it('rail: icon only, and marked current while the workbench is shown', () => {
-    const shown = <R,>(selector: (info: { readonly activePanelId: string | null }) => R): R => selector({ activePanelId: MONITOR_PANEL_ID })
-    const { container } = render(<AcpWorkbenchSessionAction wide={false} open={() => {}} t={t} usePanelInfo={shown}>{shell}</AcpWorkbenchSessionAction>)
-    const entry = container.querySelector('[data-acp-workbench-entry]') as HTMLButtonElement
-    expect(entry.dataset.acpWorkbenchEntry).toBe('rail')
-    expect(entry.textContent).toBe('')
-    expect(entry.getAttribute('aria-label')).toBe(zh.workbenchEntryTitle)
-    expect(entry.querySelector('[data-acp-workbench-glyph]')?.getAttribute('width')).toBe('18')
-    expect(entry.getAttribute('aria-current')).toBe('page')
-    expect(container.querySelector('[data-shell-new-session]')).not.toBeNull()
   })
 })

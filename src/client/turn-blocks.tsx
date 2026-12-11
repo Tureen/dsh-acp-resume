@@ -893,7 +893,8 @@ const ToolBody = memo(function ToolBody({ block, command, cwd, showRawOutput, in
     return { textParts: texts, richGroups: groupContent(rich), hasExplicitTerminal: explicitTerm }
   }, [block.content])
   const firstDiff = richGroups.find(group => group.kind === 'diff')
-  const isFailed = block.status === 'failed'
+  const isUnknownTool = isUnknownToolFailure(block)
+  const isFailed = block.status === 'failed' && !isUnknownTool
   const isExecute = command !== ''
   const useUnifiedTerminal = isExecute && !hasExplicitTerminal
   const facts = useMemo(() => terminalFacts(block, inFlight), [block, inFlight])
@@ -1005,6 +1006,41 @@ const ToolBody = memo(function ToolBody({ block, command, cwd, showRawOutput, in
  * on failures. Full command stays in `title` hover and expanded `TerminalBlock`.
  */
 /**
+ * Detect a benign "unknown tool" tool-name retry failure (1.9.3).
+ *
+ * ACP `tool_call_update` carries no distinct status code for tool-not-found vs real execution
+ * failures, so we fall back to matching the concise failure text for `unknown tool` / `tool ... not found`
+ * (capped to non-execute calls or short error payloads so real command output logs are never muted).
+ */
+export function isUnknownToolFailure(block: ViewTool): boolean {
+  if (block.status !== 'failed') return false
+  const parts: string[] = []
+  for (const item of block.content ?? []) {
+    if (item.type === 'content' && item.block.type === 'text') {
+      parts.push(item.block.text)
+    }
+  }
+  if (parts.length === 0 && block.rawOutput !== undefined) {
+    if (typeof block.rawOutput === 'string') {
+      parts.push(block.rawOutput)
+    } else if (typeof block.rawOutput === 'object' && block.rawOutput !== null) {
+      const rec = block.rawOutput as Record<string, unknown>
+      for (const key of ['error', 'message', 'text']) {
+        if (typeof rec[key] === 'string') parts.push(rec[key] as string)
+      }
+    }
+  }
+  if (parts.length === 0) return false
+  const combined = parts.join('\n').trim()
+  if (combined === '') return false
+  // Guard: never mute a real shell command failure whose long log merely mentions "unknown tool".
+  if (block.toolKind === 'execute' && combined.length > 240) return false
+  return /\bunknown tool\b/i.test(combined)
+    || /\btool\b[^.\n]{0,48}\bnot found\b/i.test(combined)
+    || /\bhas not been loaded yet\b/i.test(combined)
+}
+
+/**
  * Resolve the collapsed row title for one tool call (D101-E):
  * - `invoke_subagent` with a non-empty `rawInput.Role` displays `派发子 agent · <Role>` so
  *   `<1s` async dispatch calls are not misread as completed work.
@@ -1055,9 +1091,11 @@ const ToolCard = memo(function ToolCard({ block, live, active, cwd, defaultOpen 
   const running = inFlight && active
   // A settled turn's call that never reported an end is not "running" any more; the record keeps its status.
   const status = !live && unfinished(block.status) ? UNFINISHED : STATUS[block.status] ?? STATUS.pending
-  // DSH ToolRow rule: completed tool calls stay silent (zero green pills); only non-completed states tag.
-  const showStatusTag = block.status !== 'completed'
-  const isFailed = block.status === 'failed'
+  // 1.9.3: Benign "unknown tool" name retries stay quiet gray (same tier as completed calls) instead of flashing red "失败".
+  const isUnknownTool = isUnknownToolFailure(block)
+  // DSH ToolRow rule: completed tool calls stay silent (zero green pills); only non-completed real failures/running states tag.
+  const showStatusTag = block.status !== 'completed' && !isUnknownTool
+  const isFailed = block.status === 'failed' && !isUnknownTool
   const duration = block.endedAt !== undefined && Number.isFinite(block.startedAt) ? formatSettledDuration(t, block.endedAt - block.startedAt) : undefined
   const commandLine = useCommandText ? command.replace(/[\r\n]+/g, ' ').trim() : ''
   const commandDisplay = useCommandText ? shortenDisplayPath(commandLine, cwd) : ''
@@ -1106,7 +1144,15 @@ const ToolCard = memo(function ToolCard({ block, live, active, cwd, defaultOpen 
     )
   ), [useCommandText, command, commandDisplay, isFailed, hasSuffix, showExitBadge, exitCode, diffStat, showStatusTag, statusKey, statusTone, duration, t])
   return (
-    <div className="acp-tool-row" data-block="tool" data-tool-id={block.toolCallId} data-tool-status={block.status} data-open={shown || undefined}>
+    <div
+      className="acp-tool-row"
+      data-block="tool"
+      data-tool-id={block.toolCallId}
+      data-tool-status={block.status}
+      data-tool-unknown-retry={isUnknownTool ? '' : undefined}
+      data-open={shown || undefined}
+      style={isUnknownTool ? { color: 'var(--dsw-alias-label-tertiary)' } : undefined}
+    >
       <DisclosureRow
         icon={icon}
         title={rowTitle}
@@ -1431,7 +1477,7 @@ function useStableLiveGroupTitle(desired: ProcessGroupTitle, active: boolean): P
  *   independent bottom-follow while in-flight, opens at top when closed, `overscroll-behavior-y: auto`, zero sticky D49).
  */
 const ProcessGroupRow = memo(function ProcessGroupRow({
-  members, closed, live, active, hasTail, cwd, initialOpenTools, onToolToggle, t,
+  members, closed, live, active, hasTail, cwd, initialOpenTools, defaultOpen, onToolToggle, t,
 }: {
   readonly members: readonly KeyedProcessMember[]
   readonly closed: boolean
@@ -1441,12 +1487,13 @@ const ProcessGroupRow = memo(function ProcessGroupRow({
   readonly hasTail: boolean
   readonly cwd?: string
   readonly initialOpenTools?: ReadonlySet<string>
+  readonly defaultOpen?: boolean
   readonly onToolToggle?: (toolCallId: string, open: boolean) => void
   readonly t: PanelTranslate
 }): ReactNode {
   const hasInspectedTool = initialOpenTools !== undefined && initialOpenTools.size > 0
     && members.some(m => m.block.kind === 'tool' && initialOpenTools.has(m.block.toolCallId))
-  const [open, setOpen] = useState(hasInspectedTool)
+  const [open, setOpen] = useState(defaultOpen === true || hasInspectedTool)
   const bodyRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   // In-flight group opens pinned to bottom and follows growth; closed group opens at top with no follow.
@@ -1622,7 +1669,7 @@ const SteerRow = memo(function SteerRow({ text, part, t }: {
  * thought/tool steps into a DSH `ChatGroupSeat`-aligned secondary process group
  * while keeping single steps ungrouped and stage-reply text visible outside groups (1.4.0).
  */
-export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = false, active = live, cwd, initialOpenTools, onToolToggle, t }: {
+export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = false, active = live, cwd, initialOpenTools, defaultExpandProcess = false, onToolToggle, t }: {
   readonly blocks: readonly ViewBlock[]
   readonly live?: boolean
   readonly active?: boolean
@@ -1630,6 +1677,8 @@ export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = fa
   readonly cwd?: string
   /** Tool call ids expanded by the user during live streaming that stay expanded after handoff (1.3.1). */
   readonly initialOpenTools?: ReadonlySet<string>
+  /** Open process groups immediately on mount (used when user explicitly clicks the process toggle on a room reply card). */
+  readonly defaultExpandProcess?: boolean
   /** Notifies parent when a user manually expands/collapses a tool card (1.3.1). */
   readonly onToolToggle?: (toolCallId: string, open: boolean) => void
   readonly t: PanelTranslate
@@ -1650,6 +1699,7 @@ export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = fa
               hasTail={segmentIndex === segments.length - 1}
               cwd={cwd}
               initialOpenTools={initialOpenTools}
+              defaultOpen={defaultExpandProcess}
               onToolToggle={onToolToggle}
               t={t}
             />

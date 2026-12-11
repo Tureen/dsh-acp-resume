@@ -37,7 +37,7 @@ export type PanelMethod =
   | 'teamRoles' | 'teamState' | 'setTeam' | 'presetStatus' | 'restoreDispatcher'
   | 'send' | 'steer' | 'start'
   | 'workbenchStart' | 'workbenchSend' | 'workbenchSteer' | 'workbenchStopChat' | 'workbenchClose' | 'workbenchPurge'
-  | 'workbenchChatOptions' | 'workbenchSetChatModel' | 'workbenchSetChatEffort'
+  | 'workbenchChatOptions' | 'workbenchSetChatModel' | 'workbenchSetChatEffort' | 'workbenchBackendOptions'
   | 'workbenchState' | 'workbenchGroupPosts'
   | 'workbenchCreateBot' | 'workbenchUpdateBot' | 'workbenchReadBotMemory' | 'workbenchAppendBotMemory' | 'workbenchStartBotChat' | 'workbenchDeleteBot'
   | 'workbenchCreateGroup' | 'workbenchUpdateGroup' | 'workbenchAddGroupMember' | 'workbenchAddGroupBot' | 'workbenchRemoveGroupMember' | 'workbenchDeleteGroup' | 'workbenchPostGroupMessage' | 'workbenchRetryGroupReply'

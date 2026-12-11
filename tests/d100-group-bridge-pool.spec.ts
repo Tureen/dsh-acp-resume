@@ -250,12 +250,11 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
     const betaWake = pool.postToGroupRoom(group.id, '@Beta post an initial status')
     await Promise.all(betaWake.wakes)
 
-    // Unmentioned post routes to Main Bot Alpha -> receives Bot profile Resource + Room delta Resource + PURE user text block!
-    const userText = 'Summarize the room status cleanly'
-    const hostWake = pool.postToGroupRoom(group.id, userText)
-    expect(hostWake.post.routedToHost).toBe(true)
-    expect(hostWake.wokenChatIds).toEqual([chatA.chatId])
-    await Promise.all(hostWake.wakes)
+    // D103 Node 15: After Beta replied, explicitly target Alpha so Alpha receives Bot profile Resource + Room delta Resource + PURE user text block!
+    const userText = '@Alpha Summarize the room status cleanly'
+    const alphaWake = pool.postToGroupRoom(group.id, userText)
+    expect(alphaWake.wokenChatIds).toEqual([chatA.chatId])
+    await Promise.all(alphaWake.wakes)
 
     const recordedTurns = readFileSync(blocksFile, 'utf8')
       .trim()
@@ -339,21 +338,16 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
     await Promise.all(releasedPost.wakes)
     expect(pool.turnEntries(chatHost.chatId).filter(e => e.kind === 'turn')).toHaveLength(1)
 
-    // Case ②: Main Bot busy in-flight -> throws busy (NEVER queues, NEVER steers)!
+    // Case ② (1.9.3): Main Bot busy in-flight -> implicit post steers the active turn (same as `@` steer, NEVER throws busy)!
     writeFileSync(holdFile, 'hold')
     const runningWake = pool.postToGroupRoom(group.id, 'Long task')
     await waitUntil(() => pool.chatInfo(chatHost.chatId)?.inFlight !== undefined)
-    const postsBeforeBusy = pool.readGroupPosts(group.id).length
-    try {
-      pool.postToGroupRoom(group.id, 'Unmentioned while busy')
-      expect.unreachable('must reject when host is busy')
-    } catch (e) {
-      expect(e).toBeInstanceOf(GroupHostUnavailableError)
-      expect((e as GroupHostUnavailableError).reason).toBe('busy')
-    }
-    expect(pool.readGroupPosts(group.id)).toHaveLength(postsBeforeBusy)
+    const implicitSteer = pool.postToGroupRoom(group.id, 'Unmentioned while busy')
+    expect(implicitSteer.steeredChatIds).toEqual([chatHost.chatId])
+    expect(implicitSteer.wokenChatIds).toEqual([])
+    expect(implicitSteer.post.steered).toBe(true)
     unlinkSync(holdFile)
-    await Promise.all(runningWake.wakes)
+    await Promise.all([...runningWake.wakes, ...implicitSteer.wakes])
 
     // Case ④: Main Bot removed from group (hostChatId dangling, chat still in registry) -> throws removed!
     pool.removeGroupMember(group.id, chatHost.chatId)
@@ -821,9 +815,10 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
     }
     expect(pool.readGroupPosts(created.id)).toHaveLength(countBeforeStale)
 
-    // Posting with up-to-date revision 4 succeeds and routes to new host Alpha!
+    // Posting with up-to-date revision 4 succeeds (D103 Node 15: Beta was the last completed replier so unmentioned follow-up targets Beta)!
     const fresh = pool.postToGroupRoom(created.id, 'fresh post', { expectedRevision: 4 })
-    expect(fresh.wokenChatIds).toEqual([chatA.chatId])
+    expect(fresh.wokenChatIds).toEqual([chatB.chatId])
+    expect(fresh.post.routedToLastReplier).toBe(true)
     await Promise.all(fresh.wakes)
   })
 

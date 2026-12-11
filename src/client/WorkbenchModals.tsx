@@ -14,7 +14,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import type { BackendStatus } from '../backend-status.ts'
+import { effortKindFor, effortLevelsFor } from '../settings-rules.ts'
 import type {
+  BackendSelectableOptions,
   BackendStatusSourceFace,
   BackendStatusView,
   Observable,
@@ -216,6 +218,18 @@ const styles = {
     width: '100%',
     justifyContent: 'space-between',
   },
+  twoColRow: {
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+    gap: 10,
+    minWidth: 0,
+  },
+  pickerText: {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    minWidth: 0,
+  },
 } satisfies Record<string, CSSProperties>
 
 function unreadyReasonText(row: BackendStatus, t: PanelTranslate): string {
@@ -304,6 +318,243 @@ function BackendPicker({
   )
 }
 
+function fallbackBackendOptions(backend: string | undefined, backendStatus?: BackendStatusSourceFace): BackendSelectableOptions {
+  const rows = backendStatus?.getSnapshot().data?.backends ?? []
+  const targetId = backend ?? backendStatus?.getSnapshot().data?.defaultBackend ?? 'default'
+  const matched = rows.find(r => r.id === targetId)
+  const label = matched?.label ?? targetId
+  const kind = effortKindFor({ command: label })
+  const levels = effortLevelsFor(kind)
+  return {
+    backend: targetId,
+    protocol: kind === 'codex' ? 'codex' : 'acp',
+    effortKind: kind,
+    ...(levels === undefined ? {} : { effortLevels: levels }),
+    catalogKnown: false,
+  }
+}
+
+function BotModelEffortFields({
+  open,
+  backend,
+  backendStatus,
+  model,
+  effort,
+  onModelChange,
+  onEffortChange,
+  readBackendOptions,
+  showNextTurnHint = false,
+  t,
+}: {
+  readonly open: boolean
+  readonly backend: string | undefined
+  readonly backendStatus?: BackendStatusSourceFace
+  readonly model: string | undefined
+  readonly effort: string | undefined
+  readonly onModelChange: (next: string | undefined) => void
+  readonly onEffortChange: (next: string | undefined) => void
+  readonly readBackendOptions?: (backend?: string) => Promise<BackendSelectableOptions>
+  readonly showNextTurnHint?: boolean
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [opts, setOpts] = useState<BackendSelectableOptions>(() => fallbackBackendOptions(backend, backendStatus))
+  const [modelOpen, setModelOpen] = useState(false)
+  const [effortOpen, setEffortOpen] = useState(false)
+  const [customModelMode, setCustomModelMode] = useState(false)
+
+  useEffect(() => {
+    if (!open) return
+    let alive = true
+    setCustomModelMode(false)
+    if (readBackendOptions === undefined) {
+      setOpts(fallbackBackendOptions(backend, backendStatus))
+      return
+    }
+    readBackendOptions(backend).then(
+      loaded => {
+        if (!alive) return
+        setOpts(loaded)
+        // Drop any inherited effort value that is invalid for the newly selected backend family.
+        if (effort !== undefined && effort.trim() !== '') {
+          const validValues = loaded.effort && loaded.effort !== 'not-offered' && loaded.effort.options.length > 0
+            ? loaded.effort.options.map(o => o.value)
+            : loaded.effortLevels
+          if (validValues !== undefined && !validValues.includes(effort)) {
+            onEffortChange(undefined)
+          }
+        }
+      },
+      () => { if (alive) setOpts(fallbackBackendOptions(backend, backendStatus)) },
+    )
+    return () => { alive = false }
+  }, [backend, backendStatus, open, readBackendOptions])
+
+  const modelOptions = opts.model?.options ?? []
+  const modelInList = model !== undefined && model !== '' && modelOptions.some(o => o.value === model)
+  const showCustomModelInput = customModelMode || (model !== undefined && model !== '' && !modelInList)
+  const modelDefaultLabel = opts.defaultModel !== undefined && opts.defaultModel !== ''
+    ? t('workbenchBotFollowDefaultNamed', { value: opts.defaultModel })
+    : t('workbenchBotFollowDefault')
+  const modelTriggerLabel = showCustomModelInput
+    ? (model !== undefined && model.trim() !== '' ? model : t('workbenchBotCustomOption'))
+    : modelInList
+      ? (modelOptions.find(o => o.value === model)?.name ?? model!)
+      : modelDefaultLabel
+
+  const effortSelection = opts.effort && opts.effort !== 'not-offered' && opts.effort.options.length > 0
+    ? opts.effort.options
+    : opts.effortLevels !== undefined
+      ? opts.effortLevels.map(level => ({ value: level, name: level }))
+      : undefined
+  const effortDefaultLabel = opts.defaultEffort !== undefined && opts.defaultEffort !== ''
+    ? t('workbenchBotFollowDefaultNamed', { value: opts.defaultEffort })
+    : t('workbenchBotFollowDefault')
+  const effortTriggerLabel = effort !== undefined && effort.trim() !== ''
+    ? (effortSelection?.find(o => o.value === effort)?.name ?? effort)
+    : effortDefaultLabel
+
+  return (
+    <div style={styles.field} data-bot-model-effort-fields="">
+      <div style={styles.twoColRow}>
+        <div style={styles.field}>
+          <span style={styles.label}>{t('workbenchBotModelLabel')}</span>
+          <Menu
+            open={modelOpen}
+            onClose={() => { setModelOpen(false) }}
+            portal
+            minWidthFromAnchor
+            anchor={(
+              <Button
+                size="sm"
+                variant="outline"
+                style={styles.backendTrigger}
+                data-bot-model-picker=""
+                aria-haspopup="menu"
+                aria-expanded={modelOpen}
+                onClick={() => { setModelOpen(v => !v) }}
+              >
+                <span style={styles.pickerText} title={modelTriggerLabel}>{modelTriggerLabel}</span>
+                <IconChevronDownOutlineRegular size={12} />
+              </Button>
+            )}
+          >
+            <MenuItemButton
+              current={!showCustomModelInput && (model === undefined || model === '')}
+              onSelect={() => {
+                setCustomModelMode(false)
+                onModelChange(undefined)
+                setModelOpen(false)
+              }}
+            >
+              {modelDefaultLabel}
+            </MenuItemButton>
+            {modelOptions.map(opt => (
+              <MenuItemButton
+                key={opt.value}
+                current={!showCustomModelInput && model === opt.value}
+                onSelect={() => {
+                  setCustomModelMode(false)
+                  onModelChange(opt.value)
+                  setModelOpen(false)
+                }}
+              >
+                {opt.name}
+              </MenuItemButton>
+            ))}
+            <MenuItemButton
+              current={showCustomModelInput}
+              onSelect={() => {
+                setCustomModelMode(true)
+                setModelOpen(false)
+              }}
+            >
+              {t('workbenchBotCustomOption')}
+            </MenuItemButton>
+          </Menu>
+        </div>
+
+        {opts.effort !== 'not-offered' ? (
+          <div style={styles.field}>
+            <span style={styles.label}>{t('workbenchBotEffortLabel')}</span>
+            {effortSelection !== undefined ? (
+              <Menu
+                open={effortOpen}
+                onClose={() => { setEffortOpen(false) }}
+                portal
+                minWidthFromAnchor
+                anchor={(
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    style={styles.backendTrigger}
+                    data-bot-effort-picker=""
+                    aria-haspopup="menu"
+                    aria-expanded={effortOpen}
+                    onClick={() => { setEffortOpen(v => !v) }}
+                  >
+                    <span style={styles.pickerText} title={effortTriggerLabel}>{effortTriggerLabel}</span>
+                    <IconChevronDownOutlineRegular size={12} />
+                  </Button>
+                )}
+              >
+                <MenuItemButton
+                  current={effort === undefined || effort === ''}
+                  onSelect={() => {
+                    onEffortChange(undefined)
+                    setEffortOpen(false)
+                  }}
+                >
+                  {effortDefaultLabel}
+                </MenuItemButton>
+                {effortSelection.map(opt => (
+                  <MenuItemButton
+                    key={opt.value}
+                    current={effort === opt.value}
+                    onSelect={() => {
+                      onEffortChange(opt.value)
+                      setEffortOpen(false)
+                    }}
+                  >
+                    {opt.name}
+                  </MenuItemButton>
+                ))}
+              </Menu>
+            ) : (
+              <Input
+                data-bot-effort-custom-input=""
+                value={effort ?? ''}
+                maxLength={64}
+                placeholder={opts.defaultEffort ? effortDefaultLabel : t('workbenchBotEffortCustomPlaceholder')}
+                onChange={e => { onEffortChange(e.target.value.trim() === '' ? undefined : e.target.value) }}
+              />
+            )}
+          </div>
+        ) : null}
+      </div>
+
+      {showCustomModelInput ? (
+        <Input
+          data-bot-model-custom-input=""
+          value={model ?? ''}
+          maxLength={128}
+          placeholder={t('workbenchBotModelCustomPlaceholder')}
+          onChange={e => { onModelChange(e.target.value) }}
+        />
+      ) : null}
+
+      {!opts.catalogKnown ? (
+        <p style={styles.hint} data-bot-model-no-catalog-hint="">{t('workbenchBotModelNoCatalogHint')}</p>
+      ) : null}
+      {effortSelection === undefined && opts.effort !== 'not-offered' ? (
+        <p style={styles.hint}>{t('workbenchBotEffortCodexHint')}</p>
+      ) : null}
+      {showNextTurnHint ? (
+        <p style={styles.hint} data-bot-settings-next-turn-hint="">{t('workbenchBotSettingsNextTurnHint')}</p>
+      ) : null}
+    </div>
+  )
+}
+
 /** Candidate member item shown in CreateGroupModal / GroupSettingsModal (Bots only, D101-B §5.3 / F04 multi-group). */
 export interface EligibleGroupCandidate {
   readonly chatId: string
@@ -373,11 +624,14 @@ export interface CreateBotModalProps {
   readonly initialName?: string
   readonly initialCwd?: string
   readonly backendStatus?: BackendStatusSourceFace
+  readonly readBackendOptions?: (backend?: string) => Promise<BackendSelectableOptions>
   readonly pickDirectory?: () => Promise<string | null>
   readonly onCreate: (input: {
     readonly name: string
     readonly purpose: string
     readonly backend?: string
+    readonly model?: string
+    readonly effort?: string
     readonly defaultCwd?: string
   }) => Promise<void>
   readonly onClose: () => void
@@ -390,6 +644,7 @@ export function CreateBotModal({
   initialName,
   initialCwd,
   backendStatus,
+  readBackendOptions,
   pickDirectory,
   onCreate,
   onClose,
@@ -398,6 +653,8 @@ export function CreateBotModal({
   const [name, setName] = useState(initialName ?? '')
   const [purpose, setPurpose] = useState('')
   const [backend, setBackend] = useState<string | undefined>(undefined)
+  const [model, setModel] = useState<string | undefined>(undefined)
+  const [effort, setEffort] = useState<string | undefined>(undefined)
   const [cwd, setCwd] = useState<string | undefined>(initialCwd)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
@@ -408,10 +665,18 @@ export function CreateBotModal({
     setName(initialName ?? '')
     setPurpose('')
     setBackend(undefined)
+    setModel(undefined)
+    setEffort(undefined)
     setCwd(initialCwd)
     setError(undefined)
     setSubmitting(false)
   }, [open, initialCwd, initialName])
+
+  const handleBackendChange = useCallback((next: string | undefined) => {
+    setBackend(next)
+    setModel(undefined)
+    setEffort(undefined)
+  }, [])
 
   const handlePickCwd = useCallback(async () => {
     if (!pickDirectory) return
@@ -427,6 +692,8 @@ export function CreateBotModal({
       setError(t('workbenchInvalidName'))
       return
     }
+    const cleanModel = model?.trim() || undefined
+    const cleanEffort = effort?.trim() || undefined
     setSubmitting(true)
     setError(undefined)
     try {
@@ -434,6 +701,8 @@ export function CreateBotModal({
         name: trimmed,
         purpose: purpose.trim(),
         ...(backend === undefined ? {} : { backend }),
+        ...(cleanModel === undefined ? {} : { model: cleanModel }),
+        ...(cleanEffort === undefined ? {} : { effort: cleanEffort }),
         ...(cwd === undefined ? {} : { defaultCwd: cwd }),
       })
       onClose()
@@ -442,7 +711,7 @@ export function CreateBotModal({
     } finally {
       setSubmitting(false)
     }
-  }, [backend, cwd, name, onClose, onCreate, purpose, t])
+  }, [backend, cwd, effort, model, name, onClose, onCreate, purpose, t])
 
   return (
     <Modal
@@ -499,8 +768,19 @@ export function CreateBotModal({
         </div>
         <div style={styles.field}>
           <span style={styles.label}>{t('workbenchBotBackendLabel')}</span>
-          <BackendPicker backendStatus={backendStatus} value={backend} onChange={setBackend} t={t} />
+          <BackendPicker backendStatus={backendStatus} value={backend} onChange={handleBackendChange} t={t} />
         </div>
+        <BotModelEffortFields
+          open={open}
+          backend={backend}
+          backendStatus={backendStatus}
+          model={model}
+          effort={effort}
+          onModelChange={setModel}
+          onEffortChange={setEffort}
+          readBackendOptions={readBackendOptions}
+          t={t}
+        />
         <div style={styles.field}>
           <span style={styles.label}>{t('workbenchBotCwdLabel')}</span>
           <div style={styles.cwdRow}>
@@ -813,22 +1093,26 @@ export interface BotSettingsModalProps {
   readonly open: boolean
   readonly bot: PanelBotProfile | undefined
   readonly backendStatus?: BackendStatusSourceFace
+  readonly readBackendOptions?: (backend?: string) => Promise<BackendSelectableOptions>
   readonly readMemory: (botId: string) => Promise<string>
   readonly onSave: (botId: string, patch: {
     readonly name: string
     readonly purpose: string
     readonly backend: string | null
+    readonly model: string | null
+    readonly effort: string | null
   }) => Promise<void>
   readonly onDelete: (botId: string) => Promise<void>
   readonly onClose: () => void
   readonly t: PanelTranslate
 }
 
-/** Official Modal for editing a Bot's profile, long-term Memory, and deleting the Bot (workspace is read-only per D100 A5). */
+/** Official Modal for editing a Bot's profile, model/effort, long-term Memory, and deleting the Bot (workspace is read-only per D100 A5). */
 export function BotSettingsModal({
   open,
   bot,
   backendStatus,
+  readBackendOptions,
   readMemory,
   onSave,
   onDelete,
@@ -838,6 +1122,8 @@ export function BotSettingsModal({
   const [name, setName] = useState('')
   const [purpose, setPurpose] = useState('')
   const [backend, setBackend] = useState<string | undefined>(undefined)
+  const [model, setModel] = useState<string | undefined>(undefined)
+  const [effort, setEffort] = useState<string | undefined>(undefined)
   const [memory, setMemory] = useState('')
   const [loadingMemory, setLoadingMemory] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -850,6 +1136,8 @@ export function BotSettingsModal({
     setName(bot.name)
     setPurpose(bot.purpose)
     setBackend(bot.backend)
+    setModel(bot.model)
+    setEffort(bot.effort)
     setError(undefined)
     setConfirmDelete(false)
     setLoadingMemory(true)
@@ -861,6 +1149,12 @@ export function BotSettingsModal({
     return () => { alive = false }
   }, [bot, open, readMemory])
 
+  const handleBackendChange = useCallback((next: string | undefined) => {
+    setBackend(next)
+    setModel(undefined)
+    setEffort(undefined)
+  }, [])
+
   const memoryBytes = useMemo(() => utf8ByteLength(memory), [memory])
   const parsedMemory = useMemo(() => parseBotMemorySections(memory), [memory])
 
@@ -871,6 +1165,8 @@ export function BotSettingsModal({
       setError(t('workbenchInvalidName'))
       return
     }
+    const cleanModel = model?.trim() || null
+    const cleanEffort = effort?.trim() || null
     setSaving(true)
     setError(undefined)
     try {
@@ -878,6 +1174,8 @@ export function BotSettingsModal({
         name: trimmed,
         purpose: purpose.trim(),
         backend: backend ?? null,
+        model: cleanModel,
+        effort: cleanEffort,
       })
       onClose()
     } catch (err: unknown) {
@@ -885,7 +1183,7 @@ export function BotSettingsModal({
     } finally {
       setSaving(false)
     }
-  }, [backend, bot, name, onClose, onSave, purpose, t])
+  }, [backend, bot, effort, model, name, onClose, onSave, purpose, t])
 
   const handleDelete = useCallback(async () => {
     if (bot === undefined) return
@@ -958,8 +1256,20 @@ export function BotSettingsModal({
           </div>
           <div style={styles.field}>
             <span style={styles.label}>{t('workbenchBotBackendLabel')}</span>
-            <BackendPicker backendStatus={backendStatus} value={backend} onChange={setBackend} t={t} />
+            <BackendPicker backendStatus={backendStatus} value={backend} onChange={handleBackendChange} t={t} />
           </div>
+          <BotModelEffortFields
+            open={open && !confirmDelete}
+            backend={backend}
+            backendStatus={backendStatus}
+            model={model}
+            effort={effort}
+            onModelChange={setModel}
+            onEffortChange={setEffort}
+            readBackendOptions={readBackendOptions}
+            showNextTurnHint
+            t={t}
+          />
           <div style={styles.field}>
             <span style={styles.label}>{t('workbenchBotCwdLabel')}</span>
             <div style={styles.cwdRow}>
