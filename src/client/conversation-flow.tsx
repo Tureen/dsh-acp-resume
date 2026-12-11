@@ -12,7 +12,7 @@
  * @module dsh-acp-resume/client/conversation-flow
  */
 
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 import { useVirtualizer, type Virtualizer } from '@tanstack/react-virtual'
 import type { PanelTranslate } from './locales.ts'
 import {
@@ -674,16 +674,16 @@ export const ConversationUserRow = memo(function ConversationUserRow({
               </Button>
             </div>
             <div style={styles.userExpandedBody} data-user-prompt-expanded-body="">
-              <p style={styles.userText} data-conversation-user-text="">
+              <div style={styles.userText} data-conversation-user-text="">
                 {children ?? displayText}
-              </p>
+              </div>
             </div>
           </>
         ) : (
           <>
-            <p style={styles.userText} data-conversation-user-text="">
+            <div style={styles.userText} data-conversation-user-text="">
               {children ?? displayText}
-            </p>
+            </div>
             {long ? (
               <Button
                 size="sm"
@@ -1019,3 +1019,266 @@ export function VirtualizedFlowList({
     </div>
   )
 }
+
+/** One proportional segment in {@link FlowTurnRail} (D105, aligned with DSH `TurnNavigator`). */
+export interface FlowTurnRailItem {
+  readonly key: string
+  readonly label: string
+  readonly preview?: string
+  readonly tone: 'post' | 'reply' | 'running' | 'error' | 'warning'
+  /** Relative size hint (e.g. estimated px height) used before virtualizer measures the row. */
+  readonly weight: number
+}
+
+export interface FlowTurnRailProps {
+  readonly items: readonly FlowTurnRailItem[]
+  readonly scrollRef: RefObject<HTMLDivElement | null>
+  readonly virtualizerRef?: RefObject<Virtualizer<HTMLDivElement, Element> | null>
+  readonly onNavigate: (index: number) => void
+  readonly t: PanelTranslate
+}
+
+function railSegmentColor(tone: FlowTurnRailItem['tone'], active: boolean): string {
+  switch (tone) {
+    case 'running': return 'var(--dsw-alias-state-business-primary)'
+    case 'error': return 'var(--dsw-alias-state-error-primary)'
+    case 'warning': return 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-error-primary))'
+    case 'post': return active ? 'var(--dsw-alias-label-primary)' : 'var(--dsw-alias-border-l4, var(--dsw-alias-label-tertiary))'
+    case 'reply': return active ? 'var(--dsw-alias-label-primary)' : 'var(--dsw-alias-border-l3, var(--dsw-alias-border-l2))'
+  }
+}
+
+/**
+ * Compute proportional clickable segment heights (4–26px) for every item in a virtualized flow
+ * using virtualizer measurements when available and `item.weight` as fallback.
+ */
+export function computeTurnRailHeights(
+  items: readonly FlowTurnRailItem[],
+  measuredSizes?: readonly number[],
+): readonly number[] {
+  if (items.length === 0) return []
+  const raw = items.map((item, i) => {
+    const m = measuredSizes?.[i]
+    return m !== undefined && Number.isFinite(m) && m > 0 ? m : Math.max(40, item.weight)
+  })
+  const minVal = Math.min(...raw)
+  const maxVal = Math.max(...raw)
+  const span = Math.max(1, maxVal - minVal)
+  return raw.map(val => {
+    if (maxVal === minVal) return 10
+    const norm = (val - minVal) / span
+    return Math.round(5 + norm * 19)
+  })
+}
+
+const railStyles = {
+  frame: {
+    position: 'absolute',
+    top: '50%',
+    right: 6,
+    transform: 'translateY(-50%)',
+    zIndex: 7,
+    width: 20,
+    maxHeight: 'min(calc(100% - 48px), 420px)',
+    display: 'flex',
+    flexDirection: 'column',
+    pointerEvents: 'auto',
+    contain: 'layout',
+  },
+  scroller: {
+    position: 'relative',
+    maxHeight: 'inherit',
+    overflowY: 'auto',
+    overscrollBehavior: 'contain',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 3,
+    padding: '4px 0',
+    boxSizing: 'border-box',
+  },
+  segmentBtn: {
+    position: 'relative',
+    width: '100%',
+    padding: '1px 2px',
+    border: 'none',
+    background: 'transparent',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    cursor: 'pointer',
+    flex: 'none',
+    boxSizing: 'border-box',
+  },
+  segmentBar: {
+    display: 'block',
+    height: '100%',
+    borderRadius: 999,
+    transformOrigin: 'right center',
+    transition: 'transform 140ms ease, background-color 140ms ease, opacity 140ms ease',
+  },
+  preview: {
+    position: 'absolute',
+    right: 'calc(100% + 8px)',
+    top: '50%',
+    transform: 'translateY(-50%)',
+    width: 240,
+    maxWidth: 'min(240px, 50vw)',
+    padding: '8px 10px',
+    borderRadius: 'var(--dsw-radius-lg, 10px)',
+    background: 'var(--dsw-alias-bg-layer-1)',
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    boxShadow: 'var(--dsw-elevation-panel)',
+    color: 'var(--dsw-alias-label-primary)',
+    pointerEvents: 'none',
+    zIndex: 8,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 3,
+  },
+  previewTitle: {
+    fontSize: FONT_SIZE_SMALL,
+    fontWeight: 600,
+    lineHeight: '17px',
+    color: 'var(--dsw-alias-label-primary)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  previewBody: {
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-tertiary)',
+    display: '-webkit-box',
+    WebkitLineClamp: 2,
+    WebkitBoxOrient: 'vertical',
+    overflow: 'hidden',
+    overflowWrap: 'anywhere',
+  },
+} satisfies Record<string, CSSProperties>
+
+/**
+ * Shared DSH-aligned Turn Rail for Group Room and Bot Full Session (D105):
+ * - Strictly 1 segment per flow item, proportional to virtualized row height.
+ * - Status-colored segments (running blue / error red / warning amber) sync with header pills & cards.
+ * - Active viewport range highlighted; hover shows compact preview; click jumps & flashes target row.
+ * - Zero continuous CSS animations (D56/D62/D77 compliant).
+ */
+export const FlowTurnRail = memo(function FlowTurnRail({
+  items,
+  scrollRef,
+  virtualizerRef,
+  onNavigate,
+  t,
+}: FlowTurnRailProps): ReactNode {
+  const [activeRange, setActiveRange] = useState<readonly [number, number]>(() => [
+    Math.max(0, items.length - 1),
+    Math.max(0, items.length - 1),
+  ])
+  const [previewIdx, setPreviewIdx] = useState<number | undefined>(undefined)
+
+  useEffect(() => {
+    const sc = scrollRef.current
+    if (sc === null || items.length < 2) return
+    let rafId: number | undefined
+    const syncActive = (): void => {
+      rafId = undefined
+      const top = sc.scrollTop
+      const viewH = sc.clientHeight > 0 ? sc.clientHeight : 600
+      const bottom = top + viewH
+      const cache = virtualizerRef?.current?.measurementsCache
+      if (cache !== undefined && cache.length >= items.length) {
+        let first = -1
+        let last = -1
+        for (let i = 0; i < items.length; i += 1) {
+          const m = cache[i]
+          if (m === undefined) continue
+          const end = m.start + m.size
+          if (end >= top + 8 && m.start <= bottom - 8) {
+            if (first === -1) first = i
+            last = i
+          }
+        }
+        if (first !== -1) {
+          setActiveRange(prev => (prev[0] === first && prev[1] === last ? prev : [first, last]))
+          return
+        }
+      }
+      const maxScroll = Math.max(1, sc.scrollHeight - viewH)
+      const ratio = Math.min(1, Math.max(0, top / maxScroll))
+      const approx = Math.min(items.length - 1, Math.round(ratio * (items.length - 1)))
+      setActiveRange(prev => (prev[0] === approx && prev[1] === approx ? prev : [approx, approx]))
+    }
+    const onScroll = (): void => {
+      if (rafId === undefined) rafId = requestAnimationFrame(syncActive)
+    }
+    syncActive()
+    sc.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      sc.removeEventListener('scroll', onScroll)
+      if (rafId !== undefined) cancelAnimationFrame(rafId)
+    }
+  }, [items.length, scrollRef, virtualizerRef])
+
+  const measuredSizes = virtualizerRef?.current?.measurementsCache?.map(m => m.size)
+  const heights = useMemo(
+    () => computeTurnRailHeights(items, measuredSizes),
+    [items, measuredSizes],
+  )
+
+  if (items.length < 2) return null
+
+  const previewItem = previewIdx !== undefined ? items[previewIdx] : undefined
+
+  return (
+    <nav
+      style={railStyles.frame}
+      aria-label={t('turnRailAria')}
+      data-turn-rail=""
+      data-turn-rail-count={items.length}
+      onPointerLeave={() => { setPreviewIdx(undefined) }}
+    >
+      <div className="acp-turn-rail-scroller" style={railStyles.scroller} data-turn-rail-scroller="">
+        {items.map((item, idx) => {
+          const active = idx >= activeRange[0] && idx <= activeRange[1]
+          const isStatusTone = item.tone === 'running' || item.tone === 'error' || item.tone === 'warning'
+          const barHeight = heights[idx] ?? 10
+          const barWidth = active ? 8 : isStatusTone ? 7 : item.tone === 'post' ? 6 : 5
+          return (
+            <button
+              key={item.key}
+              type="button"
+              className="acp-turn-rail-seg"
+              style={{ ...railStyles.segmentBtn, height: Math.max(6, barHeight) }}
+              aria-label={t('turnRailJumpAria', { index: idx + 1, label: item.label })}
+              aria-current={active ? 'true' : undefined}
+              data-turn-rail-segment={idx}
+              data-turn-rail-tone={item.tone}
+              data-turn-rail-active={active ? '' : undefined}
+              onPointerEnter={() => { setPreviewIdx(idx) }}
+              onFocus={() => { setPreviewIdx(idx) }}
+              onBlur={() => { setPreviewIdx(prev => (prev === idx ? undefined : prev)) }}
+              onClick={() => { onNavigate(idx) }}
+            >
+              <span
+                style={{
+                  ...railStyles.segmentBar,
+                  width: barWidth,
+                  background: railSegmentColor(item.tone, active),
+                  opacity: active || isStatusTone ? 1 : 0.72,
+                }}
+              />
+            </button>
+          )
+        })}
+      </div>
+      {previewItem !== undefined ? (
+        <div role="tooltip" style={railStyles.preview} data-turn-rail-preview="">
+          <span style={railStyles.previewTitle}>{previewItem.label}</span>
+          {previewItem.preview !== undefined && previewItem.preview !== '' ? (
+            <span style={railStyles.previewBody}>{previewItem.preview}</span>
+          ) : null}
+        </div>
+      ) : null}
+    </nav>
+  )
+})

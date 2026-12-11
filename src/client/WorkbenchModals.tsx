@@ -41,6 +41,7 @@ import {
   PanelCard,
   Tag,
 } from './panel-chrome.tsx'
+import { BOT_AVATAR_EMOJI_PRESETS, BotAvatar } from './bot-avatar.tsx'
 import { shortenDisplayPath } from './path-display.ts'
 
 const MEMORY_MAX_BYTES = 8 * 1024
@@ -562,8 +563,74 @@ export interface EligibleGroupCandidate {
   readonly cwd: string
   readonly backendDisplay?: string
   readonly botId: string
-  /** Names of other groups this Bot already belongs to (F04 / D192B ②: triggers group-dedicated session via `addGroupBot`). */
+  readonly avatar?: string
+  /** Names of other groups this Bot already belongs to (F04 / D106: triggers independent fork via `addGroupBot`). */
   readonly otherGroupNames?: readonly string[]
+}
+
+function BotAvatarPicker({
+  seed,
+  name,
+  value,
+  onChange,
+  t,
+}: {
+  readonly seed: string
+  readonly name: string
+  readonly value: string | undefined
+  readonly onChange: (next: string | undefined) => void
+  readonly t: PanelTranslate
+}): ReactNode {
+  return (
+    <div style={styles.field} data-bot-avatar-picker="">
+      <div style={styles.labelRow}>
+        <span style={styles.label}>{t('workbenchBotAvatarLabel')}</span>
+        {value !== undefined ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            style={{ ...GHOST_LINK_STYLE, height: 20, fontSize: FONT_SIZE_MICRO }}
+            data-bot-avatar-clear=""
+            onClick={() => { onChange(undefined) }}
+          >
+            {t('workbenchBotAvatarAuto')}
+          </Button>
+        ) : null}
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        <BotAvatar botId={seed} name={name || 'Bot'} avatar={value} size={24} still />
+        {BOT_AVATAR_EMOJI_PRESETS.map(emoji => {
+          const active = value === emoji
+          return (
+            <button
+              key={emoji}
+              type="button"
+              data-bot-avatar-option={emoji}
+              aria-pressed={active}
+              style={{
+                width: 26,
+                height: 26,
+                borderRadius: 6,
+                border: active ? '1px solid var(--dsw-alias-state-business-primary)' : '0.5px solid var(--dsw-alias-border-l2)',
+                background: active ? 'var(--dsw-alias-interactive-bg-selected, var(--dsw-alias-bg-layer-2))' : 'transparent',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                padding: 0,
+                fontSize: FONT_SIZE_SECONDARY,
+                lineHeight: 1,
+              }}
+              onClick={() => { onChange(active ? undefined : emoji) }}
+            >
+              {emoji}
+            </button>
+          )
+        })}
+      </div>
+      <p style={styles.hint}>{t('workbenchBotAvatarHint')}</p>
+    </div>
+  )
 }
 
 const MEMORY_MARKER_RE = /^\s*<!--\s*dsh-bot-(?:excerpts|self)\s*-->\s*$/gm
@@ -632,6 +699,7 @@ export interface CreateBotModalProps {
     readonly backend?: string
     readonly model?: string
     readonly effort?: string
+    readonly avatar?: string
     readonly defaultCwd?: string
   }) => Promise<void>
   readonly onClose: () => void
@@ -655,6 +723,7 @@ export function CreateBotModal({
   const [backend, setBackend] = useState<string | undefined>(undefined)
   const [model, setModel] = useState<string | undefined>(undefined)
   const [effort, setEffort] = useState<string | undefined>(undefined)
+  const [avatar, setAvatar] = useState<string | undefined>(undefined)
   const [cwd, setCwd] = useState<string | undefined>(initialCwd)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
@@ -667,6 +736,7 @@ export function CreateBotModal({
     setBackend(undefined)
     setModel(undefined)
     setEffort(undefined)
+    setAvatar(undefined)
     setCwd(initialCwd)
     setError(undefined)
     setSubmitting(false)
@@ -703,6 +773,7 @@ export function CreateBotModal({
         ...(backend === undefined ? {} : { backend }),
         ...(cleanModel === undefined ? {} : { model: cleanModel }),
         ...(cleanEffort === undefined ? {} : { effort: cleanEffort }),
+        ...(avatar === undefined ? {} : { avatar }),
         ...(cwd === undefined ? {} : { defaultCwd: cwd }),
       })
       onClose()
@@ -711,7 +782,7 @@ export function CreateBotModal({
     } finally {
       setSubmitting(false)
     }
-  }, [backend, cwd, effort, model, name, onClose, onCreate, purpose, t])
+  }, [avatar, backend, cwd, effort, model, name, onClose, onCreate, purpose, t])
 
   return (
     <Modal
@@ -755,6 +826,7 @@ export function CreateBotModal({
             }}
           />
         </div>
+        <BotAvatarPicker seed={name || 'new-bot'} name={name} value={avatar} onChange={setAvatar} t={t} />
         <div style={styles.field}>
           <label style={styles.label} htmlFor="acp-create-bot-purpose">{t('workbenchBotPurposeLabel')}</label>
           <textarea
@@ -1042,8 +1114,8 @@ export function CreateGroupModal({
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                           <span style={styles.memberName}>{candidate.name}</span>
                           {candidate.otherGroupNames !== undefined && candidate.otherGroupNames.length > 0 ? (
-                            <Tag tone="neutral" data-candidate-other-groups="">
-                              {t('workbenchCandidateAlsoInGroup', { groups: candidate.otherGroupNames.join(', ') })}
+                            <Tag tone="neutral" data-candidate-other-groups="" data-group-candidate-fork="">
+                              {t('workbenchCandidateInGroupFork', { groups: candidate.otherGroupNames.join(', ') })}
                             </Tag>
                           ) : null}
                         </span>
@@ -1101,6 +1173,7 @@ export interface BotSettingsModalProps {
     readonly backend: string | null
     readonly model: string | null
     readonly effort: string | null
+    readonly avatar?: string | null
   }) => Promise<void>
   readonly onDelete: (botId: string) => Promise<void>
   readonly onClose: () => void
@@ -1124,6 +1197,7 @@ export function BotSettingsModal({
   const [backend, setBackend] = useState<string | undefined>(undefined)
   const [model, setModel] = useState<string | undefined>(undefined)
   const [effort, setEffort] = useState<string | undefined>(undefined)
+  const [avatar, setAvatar] = useState<string | undefined>(undefined)
   const [memory, setMemory] = useState('')
   const [loadingMemory, setLoadingMemory] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -1138,6 +1212,7 @@ export function BotSettingsModal({
     setBackend(bot.backend)
     setModel(bot.model)
     setEffort(bot.effort)
+    setAvatar(bot.avatar)
     setError(undefined)
     setConfirmDelete(false)
     setLoadingMemory(true)
@@ -1167,6 +1242,7 @@ export function BotSettingsModal({
     }
     const cleanModel = model?.trim() || null
     const cleanEffort = effort?.trim() || null
+    const avatarChanged = (avatar ?? undefined) !== (bot.avatar ?? undefined)
     setSaving(true)
     setError(undefined)
     try {
@@ -1176,6 +1252,7 @@ export function BotSettingsModal({
         backend: backend ?? null,
         model: cleanModel,
         effort: cleanEffort,
+        ...(avatarChanged ? { avatar: avatar ?? null } : {}),
       })
       onClose()
     } catch (err: unknown) {
@@ -1183,7 +1260,7 @@ export function BotSettingsModal({
     } finally {
       setSaving(false)
     }
-  }, [backend, bot, effort, model, name, onClose, onSave, purpose, t])
+  }, [avatar, backend, bot, effort, model, name, onClose, onSave, purpose, t])
 
   const handleDelete = useCallback(async () => {
     if (bot === undefined) return
@@ -1244,6 +1321,7 @@ export function BotSettingsModal({
               }}
             />
           </div>
+          <BotAvatarPicker seed={bot.id} name={name || bot.name} value={avatar} onChange={setAvatar} t={t} />
           <div style={styles.field}>
             <label style={styles.label} htmlFor="acp-edit-bot-purpose">{t('workbenchBotPurposeLabel')}</label>
             <textarea
@@ -1396,6 +1474,8 @@ export function GroupSettingsModal({
   const [hostChatId, setHostChatId] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [pendingForkCandidate, setPendingForkCandidate] = useState<EligibleGroupCandidate | undefined>(undefined)
+  const [pendingJoinCandidate, setPendingJoinCandidate] = useState<EligibleGroupCandidate | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
   const composingRef = useRef(false)
 
@@ -1406,6 +1486,8 @@ export function GroupSettingsModal({
     setHostChatId(group.hostChatId)
     setError(undefined)
     setConfirmDelete(false)
+    setPendingForkCandidate(undefined)
+    setPendingJoinCandidate(undefined)
     setBusy(false)
   }, [group, open])
 
@@ -1457,10 +1539,26 @@ export function GroupSettingsModal({
 
   if (group === undefined) return null
 
+  const runAddMember = (candidate: EligibleGroupCandidate) => {
+    setBusy(true)
+    setError(undefined)
+    onAddMember(group.id, candidate.chatId, candidate)
+      .then(() => {
+        setPendingForkCandidate(undefined)
+        setPendingJoinCandidate(undefined)
+      })
+      .catch(() => {
+        setPendingForkCandidate(undefined)
+        setPendingJoinCandidate(undefined)
+        setError(t('workbenchActionFailed'))
+      })
+      .finally(() => { setBusy(false) })
+  }
+
   return (
     <>
       <Modal
-        open={open && !confirmDelete}
+        open={open && !confirmDelete && pendingForkCandidate === undefined && pendingJoinCandidate === undefined}
         onClose={onClose}
         title={t('workbenchGroupSettings')}
         closeLabel={t('dismiss')}
@@ -1599,8 +1697,8 @@ export function GroupSettingsModal({
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                             <span style={styles.memberName}>{candidate.name}</span>
                             {candidate.otherGroupNames !== undefined && candidate.otherGroupNames.length > 0 ? (
-                              <Tag tone="neutral" data-candidate-other-groups="">
-                                {t('workbenchCandidateAlsoInGroup', { groups: candidate.otherGroupNames.join(', ') })}
+                              <Tag tone="neutral" data-candidate-other-groups="" data-group-candidate-fork="">
+                                {t('workbenchCandidateInGroupFork', { groups: candidate.otherGroupNames.join(', ') })}
                               </Tag>
                             ) : null}
                           </span>
@@ -1610,12 +1708,13 @@ export function GroupSettingsModal({
                           size="sm"
                           variant="outline"
                           disabled={busy}
+                          data-group-candidate-add={candidate.botId}
                           onClick={() => {
-                            setBusy(true)
-                            setError(undefined)
-                            onAddMember(group.id, candidate.chatId, candidate)
-                              .catch(() => { setError(t('workbenchActionFailed')) })
-                              .finally(() => { setBusy(false) })
+                            if (candidate.otherGroupNames !== undefined && candidate.otherGroupNames.length > 0) {
+                              setPendingForkCandidate(candidate)
+                              return
+                            }
+                            setPendingJoinCandidate(candidate)
                           }}
                         >
                           {t('workbenchGroupAddMember')}
@@ -1643,6 +1742,63 @@ export function GroupSettingsModal({
           </div>
         </div>
       </Modal>
+      <Modal
+        open={open && pendingJoinCandidate !== undefined}
+        tone="warning"
+        onClose={() => { if (!busy) setPendingJoinCandidate(undefined) }}
+        title={pendingJoinCandidate === undefined ? '' : t('workbenchJoinGroupConfirmTitle', {
+          bot: pendingJoinCandidate.name,
+          group: group.name,
+        })}
+        description={t('workbenchJoinGroupHistoryBody')}
+        closeLabel={t('dismiss')}
+        footer={(
+          <>
+            <Button variant="outline" data-modal-autofocus="" disabled={busy} onClick={() => { setPendingJoinCandidate(undefined) }}>
+              {t('cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              disabled={busy}
+              data-group-join-history-confirm=""
+              onClick={() => {
+                if (pendingJoinCandidate !== undefined) runAddMember(pendingJoinCandidate)
+              }}
+            >
+              {t('workbenchJoinGroupConfirmSubmit')}
+            </Button>
+          </>
+        )}
+      />
+      <Modal
+        open={open && pendingForkCandidate !== undefined}
+        onClose={() => { if (!busy) setPendingForkCandidate(undefined) }}
+        title={pendingForkCandidate === undefined ? '' : t('workbenchForkConfirmTitle', {
+          bot: pendingForkCandidate.name,
+          group: group.name,
+        })}
+        description={pendingForkCandidate === undefined ? '' : t('workbenchForkConfirmBody', {
+          sourceGroups: (pendingForkCandidate.otherGroupNames ?? []).join(', '),
+        })}
+        closeLabel={t('dismiss')}
+        footer={(
+          <>
+            <Button variant="outline" data-modal-autofocus="" disabled={busy} onClick={() => { setPendingForkCandidate(undefined) }}>
+              {t('cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              disabled={busy}
+              data-group-fork-confirm=""
+              onClick={() => {
+                if (pendingForkCandidate !== undefined) runAddMember(pendingForkCandidate)
+              }}
+            >
+              {t('workbenchForkConfirmSubmit')}
+            </Button>
+          </>
+        )}
+      />
       <Modal
         open={open && confirmDelete}
         tone="warning"

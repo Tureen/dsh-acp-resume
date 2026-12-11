@@ -40,8 +40,9 @@ export type PanelMethod =
   | 'workbenchChatOptions' | 'workbenchSetChatModel' | 'workbenchSetChatEffort' | 'workbenchBackendOptions'
   | 'workbenchState' | 'workbenchGroupPosts'
   | 'workbenchCreateBot' | 'workbenchUpdateBot' | 'workbenchReadBotMemory' | 'workbenchAppendBotMemory' | 'workbenchStartBotChat' | 'workbenchDeleteBot'
-  | 'workbenchCreateGroup' | 'workbenchUpdateGroup' | 'workbenchAddGroupMember' | 'workbenchAddGroupBot' | 'workbenchRemoveGroupMember' | 'workbenchDeleteGroup' | 'workbenchPostGroupMessage' | 'workbenchRetryGroupReply'
-  | 'workbenchGroupDomain' | 'workbenchClearGroupBoard' | 'workbenchPurgeGroupTask' | 'workbenchReadFile'
+  | 'workbenchCreateGroup' | 'workbenchUpdateGroup' | 'workbenchAddGroupMember' | 'workbenchAddGroupBot' | 'workbenchRemoveGroupMember' | 'workbenchDeleteGroup' | 'workbenchPostGroupMessage' | 'workbenchRetryGroupReply' | 'workbenchApproveHandoff'
+  | 'workbenchGroupDomain' | 'workbenchClearGroupBoard' | 'workbenchPurgeGroupTask' | 'workbenchReadFile' | 'workbenchOpenPath'
+  | 'workbenchUploadGroupImage' | 'workbenchReadGroupImage'
 
 /** The updated panel can only use owner-aware methods on a reloaded host. */
 class HostReloadRequired extends Error {}
@@ -114,6 +115,10 @@ export async function callPanel(rpc: PanelRpc, method: PanelMethod, args: Readon
     || method === 'workbenchStopChat' || method === 'workbenchClose' || method === 'workbenchPurge'
     || method === 'workbenchChatOptions' || method === 'workbenchSetChatModel' || method === 'workbenchSetChatEffort'
     || method === 'workbenchRetryGroupReply'
+    || method === 'workbenchApproveHandoff'
+    || method === 'workbenchOpenPath'
+    || method === 'workbenchUploadGroupImage'
+    || method === 'workbenchReadGroupImage'
   const owned = setting || method === 'send' || method === 'steer' || method === 'close' || method === 'purge'
   const sessionScoped = owned || method === 'start' || method === 'teamRoles' || method === 'teamState' || method === 'setTeam' || method === 'presetStatus' || method === 'restoreDispatcher'
   if (sessionScoped && (typeof args.sessionId !== 'string' || !args.sessionId.trim())) {
@@ -503,9 +508,13 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
   }
 
   /** Send a quiet direct message to an isolated standalone workbench chat (D96), then refresh. */
-  async workbenchSend(chatId: string, message: string): Promise<{ readonly direct: true }> {
+  async workbenchSend(chatId: string, message: string, images?: readonly import('./face.ts').PanelGroupPostImage[]): Promise<{ readonly direct: true }> {
     try {
-      await callPanel(this.rpc, 'workbenchSend', { chatId, message })
+      await callPanel(this.rpc, 'workbenchSend', {
+        chatId,
+        message,
+        ...(images === undefined || images.length === 0 ? {} : { images }),
+      })
       return { direct: true }
     } finally {
       this.quietPolls = 0

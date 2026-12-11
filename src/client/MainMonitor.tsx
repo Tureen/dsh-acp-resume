@@ -19,6 +19,7 @@
 
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { BotAvatar } from './bot-avatar.tsx'
 import { ChatDetailBody, cwdName } from './ChatDetail.tsx'
 import { ChatStateDot, chatDotState, shortChatId } from './ChatsPanel.tsx'
 import {
@@ -142,7 +143,7 @@ export type MonitorFollowTurn = (
 /** Owner-authenticated Host workbench actions for isolated standalone direct chats, Bots, and Groups (D96/D98/D100). */
 export interface MainMonitorWorkbenchActions {
   readonly start: (options?: { readonly backend?: string; readonly cwd?: string }) => Promise<StartChatResult>
-  readonly send: (chatId: string, message: string) => Promise<{ readonly direct: true }>
+  readonly send: (chatId: string, message: string, images?: readonly import('./face.ts').PanelGroupPostImage[]) => Promise<{ readonly direct: true }>
   readonly steer: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
   /** Stop ONLY one in-flight standalone workbench / group member chat without disturbing sibling bots (D100 Round-3). */
   readonly stopChat?: (chatId: string) => Promise<{ readonly stopped: boolean }>
@@ -150,8 +151,8 @@ export interface MainMonitorWorkbenchActions {
   readonly purge: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
   readonly settings: ChatSettingsActions
   /** D100 Bot & Group actions (optional for backward compatibility with D96-only fixtures). */
-  readonly createBot?: (input: { readonly name: string; readonly purpose?: string; readonly backend?: string; readonly model?: string; readonly effort?: string; readonly defaultCwd?: string; readonly startChat?: boolean }) => Promise<{ readonly bot: PanelBotProfile; readonly chat?: StartChatResult }>
-  readonly updateBot?: (botId: string, patch: { readonly name?: string; readonly purpose?: string; readonly backend?: string | null; readonly model?: string | null; readonly effort?: string | null; readonly defaultCwd?: string | null; readonly memory?: string }) => Promise<PanelBotProfile>
+  readonly createBot?: (input: { readonly name: string; readonly purpose?: string; readonly avatar?: string; readonly backend?: string; readonly model?: string; readonly effort?: string; readonly defaultCwd?: string; readonly startChat?: boolean }) => Promise<{ readonly bot: PanelBotProfile; readonly chat?: StartChatResult }>
+  readonly updateBot?: (botId: string, patch: { readonly name?: string; readonly purpose?: string; readonly avatar?: string | null; readonly backend?: string | null; readonly model?: string | null; readonly effort?: string | null; readonly defaultCwd?: string | null; readonly memory?: string }) => Promise<PanelBotProfile>
   readonly readBackendOptions?: (backend?: string) => Promise<BackendSelectableOptions>
   readonly readBotMemory?: (botId: string) => Promise<string>
   readonly appendBotMemory?: (botId: string, note: string, meta?: PanelMemoryExcerptMeta) => Promise<{ readonly content: string; readonly truncated: boolean; readonly droppedExcerpts?: number }>
@@ -160,13 +161,37 @@ export interface MainMonitorWorkbenchActions {
   readonly createGroup?: (input: { readonly name: string; readonly defaultCwd?: string; readonly hostChatId?: string; readonly members?: readonly { readonly chatId: string; readonly roleHint?: string }[] }) => Promise<PanelGroupRecord>
   readonly updateGroup?: (groupId: string, patch: { readonly name?: string; readonly defaultCwd?: string | null; readonly hostChatId?: string }) => Promise<PanelGroupRecord>
   readonly addGroupMember?: (groupId: string, chatId: string, roleHint?: string) => Promise<PanelGroupRecord>
-  /** Multi-group Bot enrollment with group-dedicated session (D101-F / F04 / D192B ②). */
-  readonly addGroupBot?: (groupId: string, botId: string, roleHint?: string) => Promise<{ readonly group: PanelGroupRecord; readonly chatId: string }>
+  /** Multi-group Bot enrollment — forks into a new independent Bot when already in another group (D106). */
+  readonly addGroupBot?: (groupId: string, botId: string, roleHint?: string) => Promise<{ readonly group: PanelGroupRecord; readonly chatId: string; readonly forkedBot?: PanelBotProfile }>
   readonly removeGroupMember?: (groupId: string, chatId: string) => Promise<PanelGroupRecord>
   readonly deleteGroup?: (groupId: string) => Promise<void>
-  readonly postGroupMessage?: (groupId: string, text: string, expectedRevision?: number) => Promise<{ readonly wokenChatIds: readonly string[]; readonly steeredChatIds?: readonly string[]; readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[] }>
+  readonly postGroupMessage?: (
+    groupId: string,
+    text: string,
+    expectedRevision?: number,
+    explicitMentions?: readonly string[],
+    images?: readonly import('./face.ts').PanelGroupPostImage[],
+  ) => Promise<{
+    readonly post?: { readonly seq: number }
+    readonly wokenChatIds: readonly string[]
+    readonly steeredChatIds?: readonly string[]
+    readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
+  }>
+  /** Save a pasted/dropped/picked image under `groups/<groupId>/images/<uuid>.<ext>` (1.9.4). */
+  readonly uploadGroupImage?: (
+    groupId: string,
+    input: { readonly name: string; readonly mimeType: string; readonly base64: string; readonly width?: number; readonly height?: number },
+  ) => Promise<import('./face.ts').PanelGroupPostImage>
+  /** Read a saved group image as a `data:` URL for thumbnail/lightbox rendering (1.9.4). */
+  readonly readGroupImage?: (groupId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
   /** Retry ONE failed Bot reply in a Group Room without re-parsing `@` or duplicating the user post (D100 Round-2 P0 #1). */
   readonly retryGroupReply?: (groupId: string, chatId: string, replySeq: number) => Promise<{ readonly retriedChatId: string; readonly inReplyToSeq: number }>
+  /** Human-approved peer or shared-task handoff inside a Group Room (D104). */
+  readonly approveGroupHandoff?: (groupId: string, input: {
+    readonly targetChatId: string
+    readonly sourceReplySeq?: number
+    readonly taskId?: string
+  }) => Promise<{ readonly alreadyApproved: boolean }>
   /** D101-G: Read-only workspace-contained text file preview for standalone workbench Markdown links. */
   readonly readFile?: (chatId: string, path: string) => Promise<WorkbenchFilePreviewData>
   /** D101-G: Reveal or open a file path on the host OS via `session/openWorkspacePath`. */
@@ -470,43 +495,80 @@ const styles = {
   },
   groupTreeRow: {
     display: 'flex',
-    alignItems: 'center',
-    gap: 2,
+    flexDirection: 'column',
+    gap: 5,
     borderRadius: 8,
     borderWidth: 1,
     borderStyle: 'solid',
     borderColor: 'transparent',
-    padding: '4px 6px 4px 4px',
+    padding: '7px 8px',
     minWidth: 0,
     boxSizing: 'border-box',
-  },
-  groupChevronBtn: {
-    flex: 'none',
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    width: 20,
-    height: 22,
-    padding: 0,
-    border: 'none',
-    borderRadius: 4,
-    background: 'transparent',
-    color: 'var(--dsw-alias-label-tertiary)',
     cursor: 'pointer',
+  },
+  groupPrimaryLine: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+    minWidth: 0,
+    width: '100%',
   },
   groupSelectBtn: {
     flex: 1,
     minWidth: 0,
     display: 'flex',
     alignItems: 'center',
+    justifyContent: 'space-between',
     gap: 6,
-    padding: '2px 2px',
     border: 'none',
     background: 'transparent',
-    color: 'inherit',
-    font: 'inherit',
+    padding: 0,
     textAlign: 'left',
     cursor: 'pointer',
+    color: 'inherit',
+  },
+  groupAvatarRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 4,
+    minWidth: 0,
+    paddingLeft: 1,
+  },
+  groupAvatarBtn: {
+    flex: 'none',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: 20,
+    height: 20,
+    padding: 0,
+    borderRadius: 6,
+    border: 'none',
+    background: 'transparent',
+    cursor: 'pointer',
+    boxSizing: 'border-box',
+  },
+  groupAvatarSelected: {
+    outline: '1.5px solid var(--dsw-alias-label-primary)',
+    outlineOffset: 1,
+  },
+  groupAvatarOverflow: {
+    flex: 'none',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: 18,
+    padding: '0 5px',
+    marginLeft: 4,
+    borderRadius: 999,
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-alias-bg-layer-2)',
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 500,
+    lineHeight: '16px',
+    fontVariantNumeric: 'tabular-nums',
   },
   groupMemberList: {
     listStyle: 'none',
@@ -898,6 +960,7 @@ function includesFold(haystack: string | undefined, needleLower: string): boolea
 interface ResolvedTreeMember {
   readonly chatId: string
   readonly botId?: string
+  readonly avatar?: string
   readonly displayName: string
   readonly cwd: string
   readonly purpose: string
@@ -983,10 +1046,15 @@ const GroupMemberRow = memo(function GroupMemberRow({
   const handleClick = useCallback(() => { onSelect(groupId, member) }, [groupId, member, onSelect])
   const hasModelOrEffort = (member.model !== undefined && member.model !== '') || (member.effort !== undefined && member.effort !== '')
   const modelEffortTitle = [member.model, member.effort].filter((v): v is string => v !== undefined && v !== '').join(' · ') // lint-allow: plain-text-dot (native HTML title tooltip)
+  // D105: Workspace is a Bot attribute, not row identity — show only name + status signal in rail, full path in hover title.
+  const memberTitle = member.cwd !== ''
+    ? `${member.displayName} · ${member.cwd}` // lint-allow: plain-text-dot (native HTML title tooltip)
+    : member.displayName
   return (
     <li key={member.chatId}>
       <button
         type="button"
+        title={memberTitle}
         data-group-member-row={member.chatId}
         data-group-member-group={groupId}
         data-bot-row={member.botId}
@@ -1000,14 +1068,9 @@ const GroupMemberRow = memo(function GroupMemberRow({
         onClick={handleClick}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, width: '100%' }}>
-          <span style={styles.groupMemberName} title={member.displayName} data-group-member-name="">
+          <span style={styles.groupMemberName} title={memberTitle} data-group-member-name="">
             {member.displayName}
           </span>
-          {member.cwd !== '' ? (
-            <span style={styles.groupMemberCwd} title={member.cwd} data-group-member-cwd="">
-              {cwdName(member.cwd)}
-            </span>
-          ) : null}
           <RailStatusSignal state={member.dotState} />
         </div>
         {hasModelOrEffort ? (
@@ -1038,18 +1101,24 @@ const GroupMemberRow = memo(function GroupMemberRow({
   )
 })
 
+/**
+ * D105 §0 + S3 Primary-vs-Secondary Group Row (`BotGroupFaces`):
+ * - Line 1 (Primary): Full-width group name + trailing actionable status dot (running blue / error red / blocked amber).
+ * - Line 2 (Secondary · 缩略): 18px deterministic identicon/emoji avatars with cutout corner status badges (≤4 shown; >4 shows 3 + `+N`).
+ * - Clicking a running avatar locates its card in the room; clicking an idle/error avatar opens Focus Direct View inside that group (S1 / D107).
+ */
+const MAX_VISIBLE_AVATARS = 4
+
 const GroupTreeRow = memo(function GroupTreeRow({
   group,
   members,
-  totalMemberCount: _totalMemberCount,
   runningCount,
   dotState,
-  expanded,
   selected,
   selectedMemberChatId,
-  onToggle,
+  duplicateBotNames,
   onSelectGroup,
-  onSelectMember,
+  onClickAvatar,
   t,
 }: {
   readonly group: PanelGroupRecord
@@ -1060,73 +1129,120 @@ const GroupTreeRow = memo(function GroupTreeRow({
   readonly expanded: boolean
   readonly selected: boolean
   readonly selectedMemberChatId: string | undefined
+  readonly duplicateBotNames?: ReadonlySet<string>
   readonly onToggle: (groupId: string, nextOpen: boolean) => void
   readonly onSelectGroup: (groupId: string) => void
-  readonly onSelectMember: (groupId: string, member: ResolvedTreeMember) => void
+  readonly onClickAvatar: (groupId: string, member: ResolvedTreeMember) => void
   readonly t: PanelTranslate
 }): ReactNode {
-  const handleToggle = useCallback(() => { onToggle(group.id, !expanded) }, [expanded, group.id, onToggle])
   const handleSelect = useCallback(() => { onSelectGroup(group.id) }, [group.id, onSelectGroup])
-  const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if (e.key === 'ArrowRight' && !expanded) {
-      e.preventDefault()
-      onToggle(group.id, true)
-    } else if (e.key === 'ArrowLeft' && expanded) {
-      e.preventDefault()
-      onToggle(group.id, false)
-    }
-  }, [expanded, group.id, onToggle])
+  // Prioritize running & error members so active bots are always visible in the avatar strip.
+  const orderedMembers = useMemo(() => {
+    if (members.length <= MAX_VISIBLE_AVATARS) return members
+    return [...members].sort((a, b) => {
+      const rank = (m: ResolvedTreeMember): number => (m.running ? 0 : m.hasError ? 1 : m.isHost ? 2 : 3)
+      return rank(a) - rank(b)
+    })
+  }, [members])
+  const visibleAvatars = orderedMembers.length > MAX_VISIBLE_AVATARS
+    ? orderedMembers.slice(0, MAX_VISIBLE_AVATARS - 1)
+    : orderedMembers
+  const overflowMembers = orderedMembers.length > MAX_VISIBLE_AVATARS
+    ? orderedMembers.slice(MAX_VISIBLE_AVATARS - 1)
+    : []
 
   return (
-    <li data-group-tree={group.id} data-open={expanded ? '' : undefined}>
-      <div style={{ ...styles.groupTreeRow, ...(selected ? styles.rowSelected : {}) }}>
-        <button
-          type="button"
-          style={styles.groupChevronBtn}
-          aria-expanded={expanded}
-          aria-label={t('workbenchGroupToggleAria', { name: group.name })}
-          data-group-toggle={group.id}
-          onClick={handleToggle}
-        >
-          {expanded ? TREE_EXPANDED : TREE_COLLAPSED}
-        </button>
-        <button
-          type="button"
-          style={styles.groupSelectBtn}
-          data-group-row={group.id}
-          aria-current={selected ? 'true' : undefined}
-          onClick={handleSelect}
-          onKeyDown={handleKeyDown}
-        >
-          <span style={styles.rowName} title={group.name} data-group-row-name="">{group.name}</span>
-          <RailStatusSignal
-            state={dotState}
-            title={
-              dotState === 'ongoing'
-                ? t('workbenchGroupRunningCount', { count: runningCount })
-                : dotState === 'warning' && (group.blockedTaskCount ?? 0) > 0
-                  ? t('workbenchGroupBlockedTasksTitle', { count: group.blockedTaskCount ?? 0 })
-                  : undefined
-            }
-            dataAttr={dotState === 'warning' && (group.blockedTaskCount ?? 0) > 0 ? group.id : undefined}
-          />
-        </button>
-      </div>
-      {/* HARD D62/D77 INVARIANT: conditionally UNMOUNT member rows when group is collapsed (never display:none). */}
-      {expanded && members.length > 0 ? (
-        <ul style={styles.groupMemberList} data-group-member-list={group.id}>
-          {members.map(member => (
-            <GroupMemberRow
-              key={member.chatId}
-              groupId={group.id}
-              member={member}
-              selected={selectedMemberChatId === member.chatId}
-              onSelect={onSelectMember}
-              t={t}
+    <li data-group-tree={group.id}>
+      <div
+        style={{ ...styles.groupTreeRow, ...(selected ? styles.rowSelected : {}) }}
+        data-group-card={group.id}
+        onClick={handleSelect}
+      >
+        <div style={styles.groupPrimaryLine}>
+          <button
+            type="button"
+            style={styles.groupSelectBtn}
+            data-group-row={group.id}
+            aria-current={selected ? 'true' : undefined}
+            onClick={(e) => {
+              e.stopPropagation()
+              handleSelect()
+            }}
+          >
+            <span style={styles.rowName} title={group.name} data-group-row-name="">{group.name}</span>
+            <RailStatusSignal
+              state={dotState}
+              title={
+                dotState === 'ongoing'
+                  ? t('workbenchGroupRunningCount', { count: runningCount })
+                  : dotState === 'warning' && (group.blockedTaskCount ?? 0) > 0
+                    ? t('workbenchGroupBlockedTasksTitle', { count: group.blockedTaskCount ?? 0 })
+                    : undefined
+              }
+              dataAttr={dotState === 'warning' && (group.blockedTaskCount ?? 0) > 0 ? group.id : undefined}
             />
-          ))}
-        </ul>
-      ) : null}
+          </button>
+        </div>
+        {visibleAvatars.length > 0 ? (
+          <div style={styles.groupAvatarRow} data-group-avatars={group.id}>
+            {visibleAvatars.map((member) => {
+              const avatarState = member.running ? 'running' : member.hasError ? 'error' : 'idle'
+              const isSelectedAvatar = selectedMemberChatId === member.chatId
+              const isDupName = duplicateBotNames?.has(member.displayName.trim().toLowerCase()) === true
+              const nameWithContext = isDupName && member.cwd !== ''
+                ? `${member.displayName} (${shortenDisplayPath(member.cwd)})`
+                : member.displayName
+              const title = member.running
+                ? t('railAvatarRunningTitle', { name: nameWithContext })
+                : member.hasError
+                  ? t('railAvatarErrorTitle', { name: nameWithContext })
+                  : t('railAvatarIdleTitle', { name: nameWithContext })
+              return (
+                <button
+                  key={member.chatId}
+                  type="button"
+                  style={{
+                    ...styles.groupAvatarBtn,
+                    ...(isSelectedAvatar ? styles.groupAvatarSelected : {}),
+                  }}
+                  title={title}
+                  aria-label={title}
+                  data-group-avatar={member.chatId}
+                  data-group-avatar-group={group.id}
+                  data-group-avatar-state={avatarState}
+                  data-bot-avatar={member.botId}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onClickAvatar(group.id, member)
+                  }}
+                >
+                  <BotAvatar
+                    botId={member.botId}
+                    chatId={member.chatId}
+                    name={member.displayName}
+                    avatar={member.avatar}
+                    size={18}
+                    badge={avatarState}
+                    still
+                  />
+                </button>
+              )
+            })}
+            {overflowMembers.length > 0 ? (
+              <span
+                style={styles.groupAvatarOverflow}
+                data-group-avatar-overflow={group.id}
+                title={t('railAvatarOverflowTitle', {
+                  count: overflowMembers.length,
+                  names: overflowMembers.map(m => m.displayName).join('、'),
+                })}
+              >
+                +{overflowMembers.length}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
     </li>
   )
 })
@@ -1295,6 +1411,7 @@ function BotDetailSubbar({
   now,
   onSelectChat,
   onOpenGroup,
+  onRequestJoinGroup,
   hideGroupButton = false,
   t,
 }: {
@@ -1305,46 +1422,65 @@ function BotDetailSubbar({
   readonly now: number
   readonly onSelectChat: (chatId: string) => void
   readonly onOpenGroup: (groupId: string) => void
+  readonly onRequestJoinGroup?: (group: PanelGroupRecord) => void
   readonly hideGroupButton?: boolean
   readonly t: PanelTranslate
 }): ReactNode {
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [joinOpen, setJoinOpen] = useState(false)
   const currentGroup = currentChat.groupId !== undefined
     ? groups.find(g => g.id === currentChat.groupId)
     : undefined
-  const displayModel = currentChat.currentModel ?? bot.model
-  const displayEffort = currentChat.currentEffort ?? bot.effort
-  const hasModelOrEffort = (displayModel !== undefined && displayModel !== '') || (displayEffort !== undefined && displayEffort !== '')
+  const isUngrouped = currentGroup === undefined && !groups.some(g => g.members.some(m => m.chatId === currentChat.chatId))
 
-  if (!hasModelOrEffort && botChats.length <= 1 && (currentGroup === undefined || hideGroupButton)) return null
+  if (!isUngrouped && botChats.length <= 1 && (currentGroup === undefined || hideGroupButton)) return null
 
   return (
     <div style={styles.botSubbar} data-bot-header-bar={bot.id}>
-      {hasModelOrEffort ? (
-        <span
+      {isUngrouped ? (
+        <div
           style={{
-            ...SECONDARY_ROW_TEXT_STYLE,
             display: 'inline-flex',
             alignItems: 'center',
-            gap: 5,
-            color: 'var(--dsw-alias-label-tertiary)',
-            minWidth: 0,
-            overflow: 'hidden',
+            gap: 8,
+            flexWrap: 'wrap',
+            fontSize: FONT_SIZE_SMALL,
+            color: 'var(--dsw-alias-label-secondary)',
           }}
-          title={t('workbenchBotModelEffortHover')}
-          data-bot-detail-model-effort=""
+          data-bot-pending-group-banner={bot.id}
         >
-          {displayModel ? (
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
-              {displayModel}
-            </span>
+          <span>{t('workbenchBotPendingGroupBanner')}</span>
+          {groups.length > 0 && onRequestJoinGroup !== undefined ? (
+            <Menu
+              open={joinOpen}
+              onClose={() => { setJoinOpen(false) }}
+              portal
+              anchor={(
+                <Button
+                  size="sm"
+                  variant="outline"
+                  style={{ height: 22, padding: '0 8px', fontSize: FONT_SIZE_MICRO }}
+                  data-bot-pending-join-trigger=""
+                  onClick={() => { setJoinOpen(v => !v) }}
+                >
+                  {t('workbenchBotJoinGroupNow')}
+                </Button>
+              )}
+            >
+              {groups.map(g => (
+                <MenuItemButton
+                  key={g.id}
+                  onSelect={() => {
+                    setJoinOpen(false)
+                    onRequestJoinGroup(g)
+                  }}
+                >
+                  {g.name}
+                </MenuItemButton>
+              ))}
+            </Menu>
           ) : null}
-          {displayModel && displayEffort ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
-          {displayEffort ? <span style={{ flex: 'none', whiteSpace: 'nowrap' }}>{displayEffort}</span> : null}
-        </span>
-      ) : null}
-      {hasModelOrEffort && (botChats.length > 1 || (currentGroup !== undefined && !hideGroupButton)) ? (
-        <MetaDot style={META_DOT_COMPACT_STYLE} />
+        </div>
       ) : null}
       {botChats.length > 1 ? (
         <Menu
@@ -1594,16 +1730,31 @@ function MainMonitorView({
       return next
     })
   }, [])
+  const [locateChatRequest, setLocateChatRequest] = useState<{ readonly groupId: string; readonly chatId: string; readonly nonce: number } | undefined>(undefined)
   const handleSelectGroup = useCallback((groupId: string) => {
     setSelection({ kind: 'group', groupId })
   }, [])
   const handleSelectGroupMember = useCallback((groupId: string, member: ResolvedTreeMember) => {
+    // S1 (D107): Focusing a member inside a Group opens Focus Direct View inside GroupRoomView
+    // (keeping Shared Domain right rail + read-only Memory) instead of detaching into a separate private chat.
+    if (groupRoomSourceFor !== undefined && workbench?.postGroupMessage !== undefined) {
+      setSelection({ kind: 'group', groupId, focusChatId: member.chatId })
+      return
+    }
     if (member.botId !== undefined) {
       setSelection({ kind: 'bot', botId: member.botId, chatId: member.chatId, fromGroupId: groupId })
     } else {
       setSelection({ kind: 'chat', chatId: member.chatId, fromGroupId: groupId })
     }
-  }, [])
+  }, [groupRoomSourceFor, workbench?.postGroupMessage])
+  const handleClickGroupAvatar = useCallback((groupId: string, member: ResolvedTreeMember) => {
+    if (member.running) {
+      setSelection({ kind: 'group', groupId })
+      setLocateChatRequest({ groupId, chatId: member.chatId, nonce: Date.now() })
+      return
+    }
+    handleSelectGroupMember(groupId, member)
+  }, [handleSelectGroupMember])
   const handleWorkbenchOpened = useCallback((chatId: string) => {
     setSelection({ kind: 'chat', chatId })
     setGroupOpenOverrides((prev) => {
@@ -1645,7 +1796,22 @@ function MainMonitorView({
     return resolved
   }, [d100Enabled, ownerGroups, readSessionTitle])
 
-  // Map each Bot to the groups it already belongs to (F04 / D192B ② multi-group candidate awareness).
+  // D106: Detect duplicate Bot names so left rail surfaces short cwd ONLY when needed for disambiguation.
+  const duplicateBotNames = useMemo<ReadonlySet<string>>(() => {
+    const counts = new Map<string, number>()
+    for (const bot of bots) {
+      const key = bot.name.trim().toLowerCase()
+      if (key === '') continue
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    const dups = new Set<string>()
+    for (const [key, count] of counts) {
+      if (count > 1) dups.add(key)
+    }
+    return dups
+  }, [bots])
+
+  // Map each Bot to the groups it already belongs to (F04 / D106 single-group ownership + fork awareness).
   const groupsByBotId = useMemo(() => {
     const map = new Map<string, PanelGroupRecord[]>()
     for (const g of groups) {
@@ -1698,7 +1864,13 @@ function MainMonitorView({
   // Resolve effective active selection (Group > Bot > Chat fallback; never auto-select owned chats in D100 mode).
   const activeSelection = useMemo<MainSelection | undefined>(() => {
     if (selection?.kind === 'group') {
-      if (groups.some(g => g.id === selection.groupId)) return selection
+      const matchedGroup = groups.find(g => g.id === selection.groupId)
+      if (matchedGroup !== undefined) {
+        if (selection.focusChatId !== undefined && !matchedGroup.members.some(m => m.chatId === selection.focusChatId)) {
+          return { kind: 'group', groupId: matchedGroup.id }
+        }
+        return selection
+      }
     } else if (selection?.kind === 'bot') {
       if (botsById.has(selection.botId)) {
         const botList = chatsByBotId.get(selection.botId) ?? []
@@ -1819,6 +1991,7 @@ function MainMonitorView({
         allMembers.push({
           chatId: chat.chatId,
           ...(chat.botId === undefined ? {} : { botId: chat.botId }),
+          ...(bot?.avatar === undefined ? {} : { avatar: bot.avatar }),
           displayName: m.displayName ?? bot?.name ?? monitorChatName(chat),
           cwd: chat.cwd,
           purpose: bot?.purpose ?? '',
@@ -1907,8 +2080,13 @@ function MainMonitorView({
     for (const item of resolvedGroupTrees) {
       hits.push({ kind: 'group', groupId: item.group.id })
       for (const m of item.members) {
-        if (m.botId !== undefined) hits.push({ kind: 'bot', botId: m.botId, chatId: m.chatId, fromGroupId: item.group.id })
-        else hits.push({ kind: 'chat', chatId: m.chatId, fromGroupId: item.group.id })
+        if (groupRoomSourceFor !== undefined && workbench?.postGroupMessage !== undefined) {
+          hits.push({ kind: 'group', groupId: item.group.id, focusChatId: m.chatId })
+        } else if (m.botId !== undefined) {
+          hits.push({ kind: 'bot', botId: m.botId, chatId: m.chatId, fromGroupId: item.group.id })
+        } else {
+          hits.push({ kind: 'chat', chatId: m.chatId, fromGroupId: item.group.id })
+        }
       }
     }
     for (const bot of filteredUngroupedBots) {
@@ -1987,16 +2165,23 @@ function MainMonitorView({
     const isSelected = selectedBot?.id === bot.id && selectedFromGroupId === undefined
     const botChats = chatsByBotId.get(bot.id) ?? []
     const primary = botChats[0]
-    const dotState = primary === undefined ? 'idle' : chatDotState(primary)
+    const botBadge = primary?.inFlight !== undefined
+      ? 'running'
+      : primary !== undefined && isErrorChat(primary)
+        ? 'error'
+        : 'idle'
     const cwd = primary?.cwd ?? bot.defaultCwd
+    const isDupName = duplicateBotNames.has(bot.name.trim().toLowerCase())
     const botModel = primary?.currentModel ?? bot.model
     const botEffort = primary?.currentEffort ?? bot.effort
     const hasBotModelOrEffort = (botModel !== undefined && botModel !== '') || (botEffort !== undefined && botEffort !== '')
-    const secondaryText = bot.purpose.trim() !== ''
-      ? bot.purpose.trim()
-      : cwd !== undefined
-        ? shortenDisplayPath(cwd)
-        : t('workbenchBotNoSessions')
+    const secondaryText = isDupName && cwd !== undefined
+      ? shortenDisplayPath(cwd)
+      : bot.purpose.trim() !== ''
+        ? bot.purpose.trim()
+        : cwd !== undefined
+          ? shortenDisplayPath(cwd)
+          : t('workbenchBotNoSessions')
     return (
       <li key={bot.id}>
         <button
@@ -2009,10 +2194,28 @@ function MainMonitorView({
           }}
         >
           <div style={styles.rowTop}>
+            <BotAvatar
+              botId={bot.id}
+              chatId={primary?.chatId}
+              name={bot.name}
+              avatar={bot.avatar}
+              size={18}
+              badge={botBadge}
+              still
+            />
             <span style={styles.rowName} title={bot.name} data-bot-row-name="">{bot.name}</span>
-            <RailStatusSignal state={dotState} />
           </div>
-          {hasBotModelOrEffort ? (
+          {isDupName && cwd !== undefined ? (
+            <div style={styles.rowMeta} data-bot-duplicate-cwd="">
+              <span style={styles.rowMetaText} title={cwd}>{shortenDisplayPath(cwd)}</span>
+              {botModel ? (
+                <>
+                  <MetaDot style={META_DOT_COMPACT_STYLE} />
+                  <span style={{ flex: '0 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={botModel}>{botModel}</span>
+                </>
+              ) : null}
+            </div>
+          ) : hasBotModelOrEffort ? (
             <div style={styles.rowMeta} data-bot-rail-model-effort="">
               {botModel ? <span style={styles.rowMetaText} title={botModel}>{botModel}</span> : null}
               {botModel && botEffort ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
@@ -2136,7 +2339,7 @@ function MainMonitorView({
     }
   }, [t, workbench])
 
-  const handleCreateBot = useCallback(async (input: { readonly name: string; readonly purpose: string; readonly backend?: string; readonly model?: string; readonly effort?: string; readonly defaultCwd?: string }) => {
+  const handleCreateBot = useCallback(async (input: { readonly name: string; readonly purpose: string; readonly avatar?: string; readonly backend?: string; readonly model?: string; readonly effort?: string; readonly defaultCwd?: string }) => {
     if (workbench?.createBot === undefined) return
     const targetGroup = createBotModal.forGroup
     const created = await workbench.createBot({ ...input, startChat: true })
@@ -2251,6 +2454,16 @@ function MainMonitorView({
         })
       }}
       onOpenGroup={groupId => { setSelection({ kind: 'group', groupId }) }}
+      onRequestJoinGroup={targetGroup => {
+        captureFocusTrigger()
+        setPendingJoinGroup({
+          groupId: targetGroup.id,
+          groupName: targetGroup.name,
+          botId: selectedBot.id,
+          botName: selectedBot.name,
+          chatId: selected.chatId,
+        })
+      }}
       hideGroupButton={effectiveFromGroup !== undefined}
       t={t}
     />
@@ -2275,7 +2488,8 @@ function MainMonitorView({
     </nav>
   ) : undefined
 
-  // P1-3 + F04 + D103: Fold low-frequency Bot actions into `ChatDetailBody`'s top-right `⋯` menu; offer explicit 1:1 private chat switch when viewing a group session.
+  // P1-3 + F04 + S1 (D107): Fold low-frequency Bot actions into `ChatDetailBody`'s top-right `⋯` menu.
+  // Private-chat entry is removed (D107: Bots belong to their group; ungrouped Bots show "Join group").
   const botExtraMenuEntries = useMemo<readonly MenuEntry[] | undefined>(() => {
     if (selectedBot === undefined || selected === undefined || workbench === undefined) return undefined
     const joinedGroupIds = new Set((groupsByBotId.get(selectedBot.id) ?? []).map(g => g.id))
@@ -2285,9 +2499,6 @@ function MainMonitorView({
       ? [{ id: 'bot:join-none', label: t('workbenchBotNoGroups'), disabled: true }]
       : joinableGroups.map(g => ({ id: `bot:join:${g.id}`, label: g.name }))
     return [
-      ...(selected.groupId !== undefined
-        ? [{ id: 'bot:open-private', label: t('workbenchBotOpenPrivate', { name: selectedBot.name }), disabled: botStarting }]
-        : []),
       { id: 'bot:new-session', label: t('workbenchBotNewSession'), disabled: botStarting },
       ...(canJoinMore ? [{ id: 'bot:join-group', label: t('workbenchBotJoinGroup'), submenu: joinSubmenu }] : []),
       { id: 'bot:settings', label: t('workbenchBotSettings') },
@@ -2297,15 +2508,6 @@ function MainMonitorView({
   const handleBotExtraMenuSelect = useCallback((id: string) => {
     if (selectedBot === undefined || selected === undefined || workbench === undefined) return
     const moreBtn = document.querySelector<HTMLElement>('[data-detail-more-actions]')
-    if (id === 'bot:open-private') {
-      const existingPrivate = selectedBotChats.find(c => c.groupId === undefined)
-      if (existingPrivate !== undefined) {
-        setSelection({ kind: 'bot', botId: selectedBot.id, chatId: existingPrivate.chatId })
-      } else {
-        void handleStartBotNewSession(selectedBot)
-      }
-      return
-    }
     if (id === 'bot:new-session') {
       void handleStartBotNewSession(selectedBot)
       return
@@ -2329,7 +2531,7 @@ function MainMonitorView({
         chatId: selected.chatId,
       })
     }
-  }, [captureFocusTrigger, groups, handleStartBotNewSession, selected, selectedBot, selectedBotChats, workbench])
+  }, [captureFocusTrigger, groups, handleStartBotNewSession, selected, selectedBot, workbench])
 
   const handleConfirmJoinGroup = useCallback(async () => {
     if (pendingJoinGroup === undefined || workbench === undefined) return
@@ -2525,10 +2727,15 @@ function MainMonitorView({
                           dotState={item.dotState}
                           expanded={item.expanded}
                           selected={selectedGroup?.id === item.group.id}
-                          selectedMemberChatId={selectedFromGroupId === item.group.id ? selected?.chatId : undefined}
+                          selectedMemberChatId={
+                            activeSelection?.kind === 'group' && activeSelection.groupId === item.group.id
+                              ? activeSelection.focusChatId
+                              : (selectedFromGroupId === item.group.id ? selected?.chatId : undefined)
+                          }
+                          duplicateBotNames={duplicateBotNames}
                           onToggle={toggleGroupTree}
                           onSelectGroup={handleSelectGroup}
-                          onSelectMember={handleSelectGroupMember}
+                          onClickAvatar={handleClickGroupAvatar}
                           t={t}
                         />
                       ))}
@@ -2603,12 +2810,27 @@ function MainMonitorView({
             chats={ownerlessOrdered}
             bots={bots}
             tabVisible={panelActive}
+            focusChatId={activeSelection?.kind === 'group' ? activeSelection.focusChatId : undefined}
+            onFocusChat={chatId => {
+              setSelection(chatId === undefined
+                ? { kind: 'group', groupId: selectedGroup.id }
+                : { kind: 'group', groupId: selectedGroup.id, focusChatId: chatId })
+            }}
             sourceFor={sourceFor}
             followTurn={liveFollow}
-            onPostMessage={(groupId, text, expectedRevision) => workbench.postGroupMessage!(groupId, text, expectedRevision)}
+            onPostMessage={(groupId, text, expectedRevision, explicitMentions, images) => workbench.postGroupMessage!(groupId, text, expectedRevision, explicitMentions, images)}
+            onSendDirectMessage={(chatId, message, images) => workbench.send(chatId, message, images)}
+            onSteerMember={workbench.steer}
+            readBotMemory={workbench.readBotMemory}
+            settings={workbench.settings}
+            onOpenBotSettings={botId => { captureFocusTrigger(); setSettingsBotId(botId) }}
             onRetryReply={workbench.retryGroupReply === undefined
               ? undefined
               : (groupId, chatId, replySeq) => workbench.retryGroupReply!(groupId, chatId, replySeq)}
+            onApproveHandoff={workbench.approveGroupHandoff === undefined
+              ? undefined
+              : (groupId, input) => workbench.approveGroupHandoff!(groupId, input)}
+            locateRunningChat={locateChatRequest?.groupId === selectedGroup.id ? locateChatRequest : undefined}
             onStopMember={workbench.stopChat === undefined
               ? undefined
               : chatId => workbench.stopChat!(chatId)}
@@ -2620,9 +2842,18 @@ function MainMonitorView({
                 }}
             onRefreshGroup={() => { void workbenchState?.refresh() }}
             onOpenChat={chatId => {
+              // S1 (D107): Opening a group member enters Focus Direct View inside the SAME group (keeping right rail + Memory).
+              if (selectedGroup.members.some(m => m.chatId === chatId)) {
+                setSelection({ kind: 'group', groupId: selectedGroup.id, focusChatId: chatId })
+                return
+              }
               const target = chatsById.get(chatId)
               if (target?.botId !== undefined) {
                 const groupDedicated = chatsByBotId.get(target.botId)?.find(c => c.groupId === selectedGroup.id)
+                if (groupDedicated !== undefined && selectedGroup.members.some(m => m.chatId === groupDedicated.chatId)) {
+                  setSelection({ kind: 'group', groupId: selectedGroup.id, focusChatId: groupDedicated.chatId })
+                  return
+                }
                 setSelection({
                   kind: 'bot',
                   botId: target.botId,
@@ -2637,6 +2868,8 @@ function MainMonitorView({
             onCreateBotInGroup={group => { captureFocusTrigger(); setCreateBotModal({ open: true, forGroup: group }) }}
             onPreviewFile={workbench.readFile === undefined ? undefined : setPreviewFile}
             onOpenWorkspacePath={workbench.openWorkspacePath}
+            onUploadImage={workbench.uploadGroupImage}
+            onReadImage={workbench.readGroupImage}
             onOptimisticRunningChange={setOptimisticRunningIds}
             t={t}
           />
@@ -2811,45 +3044,53 @@ function MainMonitorView({
               t={t}
             />
           ) : null}
-          <Modal
-            open={pendingJoinGroup !== undefined}
-            tone="warning"
-            onClose={() => {
-              if (!joiningGroup) {
-                setPendingJoinGroup(undefined)
-                restoreFocusTrigger()
-              }
-            }}
-            title={pendingJoinGroup === undefined ? '' : t('workbenchJoinGroupConfirmTitle', {
-              bot: pendingJoinGroup.botName,
-              group: pendingJoinGroup.groupName,
-            })}
-            description={t('workbenchGroupPrivacySummary')}
-            closeLabel={t('dismiss')}
-            footer={(
-              <>
-                <Button
-                  variant="outline"
-                  data-modal-autofocus=""
-                  disabled={joiningGroup}
-                  onClick={() => {
+          {(() => {
+            const existingGroups = pendingJoinGroup === undefined ? [] : (groupsByBotId.get(pendingJoinGroup.botId) ?? [])
+            const willFork = existingGroups.length > 0
+            return (
+              <Modal
+                open={pendingJoinGroup !== undefined}
+                tone="warning"
+                onClose={() => {
+                  if (!joiningGroup) {
                     setPendingJoinGroup(undefined)
                     restoreFocusTrigger()
-                  }}
-                >
-                  {t('cancel')}
-                </Button>
-                <Button
-                  variant="primary"
-                  disabled={joiningGroup}
-                  data-bot-join-confirm=""
-                  onClick={() => { void handleConfirmJoinGroup() }}
-                >
-                  {t('workbenchJoinGroupConfirmSubmit')}
-                </Button>
-              </>
-            )}
-          />
+                  }
+                }}
+                title={pendingJoinGroup === undefined ? '' : t(willFork ? 'workbenchForkConfirmTitle' : 'workbenchJoinGroupConfirmTitle', {
+                  bot: pendingJoinGroup.botName,
+                  group: pendingJoinGroup.groupName,
+                })}
+                description={willFork
+                  ? t('workbenchForkConfirmBody', { sourceGroups: existingGroups.map(g => g.name).join(', ') })
+                  : t('workbenchJoinGroupHistoryBody')}
+                closeLabel={t('dismiss')}
+                footer={(
+                  <>
+                    <Button
+                      variant="outline"
+                      data-modal-autofocus=""
+                      disabled={joiningGroup}
+                      onClick={() => {
+                        setPendingJoinGroup(undefined)
+                        restoreFocusTrigger()
+                      }}
+                    >
+                      {t('cancel')}
+                    </Button>
+                    <Button
+                      variant="primary"
+                      disabled={joiningGroup}
+                      data-bot-join-confirm=""
+                      onClick={() => { void handleConfirmJoinGroup() }}
+                    >
+                      {t(willFork ? 'workbenchForkConfirmSubmit' : 'workbenchJoinGroupConfirmSubmit')}
+                    </Button>
+                  </>
+                )}
+              />
+            )
+          })()}
           {workbench.updateGroup !== undefined && workbench.addGroupMember !== undefined && workbench.removeGroupMember !== undefined && workbench.deleteGroup !== undefined ? (
             <GroupSettingsModal
               open={settingsGroup !== undefined}

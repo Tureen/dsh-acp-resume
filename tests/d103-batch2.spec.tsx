@@ -287,13 +287,16 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
     expect(warmOpts.catalogKnown).toBe(true)
     expect(warmOpts.model?.options.map(o => o.value)).toEqual(['claude-opus-4', 'claude-sonnet-4', 'claude-haiku-4'])
 
-    // Multi-group `addGroupBot` opens a dedicated second session (released until first group turn
-    // so it reconnects with group MCP), and BOTH its released `chatOptions` AND its live reconnected
-    // session honor Bot model/effort (NOT backend default)!
+    // D106: Adding a Bot already in Group1 to Group2 forks into a new independent Bot inheriting model/effort!
     const g1 = pool.createGroup({ name: 'Group1', hostChatId: c1.chatId, members: [{ chatId: c1.chatId }] })
     const g2 = pool.createGroup({ name: 'Group2', members: [] })
     const added = await pool.addGroupBot(g2.id, bot.id)
     expect(added.chatId).not.toBe(c1.chatId)
+    expect(added.forkedBot).toBeDefined()
+    expect(added.forkedBot?.id).not.toBe(bot.id)
+    expect(added.forkedBot?.forkedFrom).toBe(bot.id)
+    expect(added.forkedBot?.model).toBe('claude-sonnet-4')
+    expect(added.forkedBot?.effort).toBe('medium')
     const addedOpts = pool.chatOptions(added.chatId)
     expect(addedOpts.model?.current).toBe('claude-sonnet-4')
     expect(addedOpts.effort !== 'not-offered' ? addedOpts.effort?.current : undefined).toBe('medium')
@@ -305,9 +308,10 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
     await pool.setChatModel(c1.chatId, 'claude-haiku-4')
     expect(pool.chatOptions(c1.chatId).model?.current).toBe('claude-haiku-4')
 
-    // Update Bot model/effort -> next turn on `added.chatId` (no session override) adopts new Bot model/effort,
-    // while `c1` (has session model override) keeps `claude-haiku-4` and adopts new Bot effort `xhigh`!
+    // Update original Bot model/effort -> `c1` keeps session model `claude-haiku-4` and adopts effort `xhigh`,
+    // while the forked Bot in Group2 stays independent until explicitly updated!
     pool.updateBot(bot.id, { model: 'claude-opus-4', effort: 'xhigh' })
+    pool.updateBot(added.forkedBot!.id, { model: 'claude-opus-4', effort: 'xhigh' })
     await pool.send(added.chatId, 'Hello group 2')
     expect(pool.chatInfo(added.chatId)?.currentModel).toBe('claude-opus-4')
     expect(pool.chatInfo(added.chatId)?.currentEffort).toBe('xhigh')
@@ -501,10 +505,10 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
     expect(kiroSummary).toContain('`mcp_dsh_group_context_create_task`')
     expect(kiroSummary).not.toContain('`write_own_board`')
     expect(kiroSummary).not.toContain('`write_own_memory`')
-    // 3 dedicated memory rules (cross-group, no path inventories, user section untouchable)
+    // 5 dedicated tiered memory rules (cross-group, append-only, trigger timing #4, positive/negative example #5)
     expect(kiroSummary).toContain('across all groups and workspaces')
-    expect(kiroSummary).toContain('<!-- dsh-bot-self -->')
-    expect(kiroSummary).toContain('NEVER write a specific group name')
+    expect(kiroSummary).toContain('Append-only & user rules are read-only')
+    expect(kiroSummary).toContain('After finishing a piece of work')
 
     const agySummary = buildGroupTrustedSummary({ ...baseOpts, toolNaming: 'bare' })
     expect(agySummary).toContain('`write_own_board`')
@@ -644,9 +648,9 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
 
     const p1 = container.querySelector('[data-room-post="1"]')!
     const p2 = container.querySelector('[data-room-post="2"]')!
-    // Mutation ① guard: ZERO `@` blue capsules inside user bubble!
+    // Mutation ① guard: ZERO `@` blue capsules inside user bubble, AND D105 strips leading routing `@Architect `!
     expect(p1.querySelector('[data-room-mention]')).toBeNull()
-    expect(p1.querySelector('[data-conversation-user-text]')?.textContent).toBe('@Architect 顺便看一下边界')
+    expect(p1.querySelector('[data-conversation-user-text]')?.textContent).toBe('顺便看一下边界')
     // Mutation ② guard: BOTH `@` post and non-`@` post share identical `[data-room-target-badge]` outside bubble!
     expect(p1.querySelector('[data-room-target-badge]')?.textContent).toContain('→')
     expect(p1.querySelector('[data-room-target-badge]')?.textContent).toContain('Architect')
@@ -710,14 +714,14 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
       <SharedDomainPanel domain={domain} wide onJumpToPost={() => {}} t={t} />,
     )
 
-    const taskCard = container.querySelector('[data-domain-task="T-1"]')!
-    // Shape-only status: NO text status tag (`待办`) next to title; StateDot carries status.
+    const taskCard = container.querySelector('[data-domain-task="T-1"]') as HTMLElement
+    // Kanban status (R1 1C): NO text status tag (`待办`) next to title; quiet `todo` task drops heavy boxed border while `doing`/`blocked` keep 2px accent border.
     const statusTags = [...taskCard.querySelectorAll('[data-tag]')].filter(el => el.textContent === zh.taskStatusTodo)
     expect(statusTags).toHaveLength(0)
-    expect(taskCard.querySelector('[data-state-dot="idle"]')).not.toBeNull()
-    // Collapsed overview: title clamped to 2 lines, summary clamped to 1 line, full detail UNMOUNTED.
+    expect(taskCard.getAttribute('data-domain-task-status')).toBe('todo')
+    // Collapsed overview: title clamped to 3 lines (D105 fluid right rail), summary clamped to 1 line, full detail UNMOUNTED.
     const titleEl = taskCard.querySelector<HTMLElement>('[data-domain-task-title="T-1"]')!
-    expect(titleEl.style.WebkitLineClamp).toBe('2')
+    expect(titleEl.style.WebkitLineClamp).toBe('3')
     const summaryEl = taskCard.querySelector<HTMLElement>('[data-domain-task-summary="T-1"]')!
     expect(summaryEl.style.WebkitLineClamp).toBe('1')
     expect(taskCard.querySelector('[data-domain-task-detail-full="T-1"]')).toBeNull()
@@ -917,13 +921,14 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
     const expandBtn = view.container.querySelector('[data-room-expand-btn="2"]')
     expect(expandBtn?.textContent).toContain('展开全文')
 
-    // Click process toggle on seq 2 -> opens card + sticky collapse header + 1-click ProcessGroup auto-open!
+    // Click process toggle on seq 2 -> opens card + neutral expanded header + 1-click ProcessGroup auto-open (no duplicate sticky-collapse button per D105)!
     await act(async () => {
       fireEvent.click(view.container.querySelector('[data-room-reply="2"] [data-room-process-toggle]')!)
     })
     await waitFor(() => {
       expect(view.container.querySelector('[data-room-reply="2"][data-room-reply-expanded]')).not.toBeNull()
-      expect(view.container.querySelector('[data-room-reply="2"] [data-room-sticky-collapse]')).not.toBeNull()
+      expect(view.container.querySelector('[data-room-reply="2"] [data-room-sticky-header]')).not.toBeNull()
+      expect(view.container.querySelector('[data-room-reply="2"] [data-room-sticky-collapse]')).toBeNull()
       expect(view.container.querySelector('[data-room-reply="2"] [data-process-group][data-open]')).not.toBeNull()
     })
 

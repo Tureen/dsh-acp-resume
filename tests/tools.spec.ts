@@ -684,7 +684,7 @@ exec ${quote(process.execPath)} ${quote(mockServer)}
     expect(panel.backends().backends).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: 'default', compatibility: 'not-found', reason: 'missing-executable' }),
       expect.objectContaining({ id: 'codex', version: '0.155.1', compatibility: 'supported', readiness: 'ready', automatic: true, configured: false }),
-      expect.objectContaining({ id: 'agy', label: 'Antigravity CLI (agy)', compatibility: 'not-found', reason: 'missing-executable', range: '>=1.5.4' }),
+      expect.objectContaining({ id: 'agy', label: 'Antigravity CLI (agy)', compatibility: 'not-found', reason: 'missing-executable', range: '>=1.5.15' }),
     ]))
     const status = await tools.get('acp_backend_status')!.execute({}, exec()) as { text: string }
     expect(status.text).toContain('agy — Antigravity CLI (agy): not-found, unavailable')
@@ -784,7 +784,7 @@ exec ${quote(process.execPath)} ${quote(mockServer)}
     expect(start.output.render({ cwd: process.cwd() }, chat)[0]?.text).not.toContain('was not found')
   }, CASE_TIMEOUT_MS)
 
-  it.skipIf(process.platform === 'win32')('auto-discovers agy 1.5.14, reports auth failure on first start, and retries after sign-in', async () => {
+  it.skipIf(process.platform === 'win32')('auto-discovers agy 1.5.15, reports auth failure on first start, and retries after sign-in', async () => {
     const ctx = await host()
     const fixture = autoFixture()
     const dir = fixture.config.env.PATH
@@ -797,19 +797,19 @@ export MOCK_AUTH_REQUIRED=${signedOut ? 1 : 0} MOCK_PERMISSION=1 MOCK_PERMISSION
 exec "${process.execPath}" "${mockServer}"
 `, { mode: 0o755 })
     fixture.writeCodex('0.153.0')
-    writeAgy('1.5.14', true)
+    writeAgy('1.5.15', true)
     const fiber = await ctx.plugin(acp, { ...fixture.config, permission: 'allow' })
     cleanups.push(() => fiber.dispose())
     const panel = ctx.get('acpResume')!
     const tools = stubTools(ctx).registered
     await until(() => panel.backends().defaultBackend === 'agy' && !panel.backends().checking, 'automatic agy check', WAIT_MS)
     expect(panel.backends()).toMatchObject({ defaultBackend: 'agy', dispatchEnabled: true })
-    expect(panel.backends().backends).toContainEqual(expect.objectContaining({ id: 'agy', version: '1.5.14', readiness: 'ready', automatic: true, configured: false }))
+    expect(panel.backends().backends).toContainEqual(expect.objectContaining({ id: 'agy', version: '1.5.15', readiness: 'ready', automatic: true, configured: false }))
     expect(existsSync(fixture.registryPath)).toBe(false)
     await expect(tools.get('acp_chat_start')!.execute({ cwd: process.cwd() }, exec())).rejects.toThrow('Sign in using the backend CLI')
     expect(panel.backends().backends).toContainEqual(expect.objectContaining({ id: 'agy', readiness: 'needs-login', reason: 'login-required' }))
     expect(tools.has('acp_chat_start')).toBe(true)
-    writeAgy('1.5.14')
+    writeAgy('1.5.15')
     expect(await panel.checkBackends()).toMatchObject({ defaultBackend: 'agy', dispatchEnabled: true })
     const chat = await tools.get('acp_chat_start')!.execute({ cwd: process.cwd() }, exec()) as { backend: string; chatId: string }
     expect(chat.backend).toBe('agy')

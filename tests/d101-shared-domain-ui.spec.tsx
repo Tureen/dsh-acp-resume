@@ -241,17 +241,19 @@ describe('D101-B / D101-C SharedDomainPanel & GroupRoomView outer shell', () => 
     // Mutation ⑤ HARD INVARIANT: ZERO editable form controls or contenteditable elements for humans!
     expect(container.querySelectorAll('input, textarea, select, [contenteditable="true"]')).toHaveLength(0)
 
-    // Blocked task T-2 MUST be pinned FIRST above doing (T-3) and todo (T-1)!
+    // D105 Kanban order: doing (T-3) -> blocked (T-2) -> todo (T-1) -> done (T-4 visible as compact row)!
     const renderedTaskIds = [...container.querySelectorAll('[data-domain-task]')].map(el => el.getAttribute('data-domain-task'))
-    expect(renderedTaskIds).toEqual(['T-2', 'T-3', 'T-1'])
+    expect(renderedTaskIds).toEqual(['T-3', 'T-2', 'T-1', 'T-4'])
 
-    // Done (T-4) and Deleted (T-5) MUST be unmounted while folded (D62/D77)!
-    expect(container.querySelector('[data-domain-task="T-4"]')).toBeNull()
+    // Done (T-4) is visible in compact 1-line Kanban row; Deleted (T-5) stays unmounted while folded!
+    expect(container.querySelector('[data-domain-task="T-4"][data-domain-task-compact]')).not.toBeNull()
     expect(container.querySelector('[data-domain-task="T-5"]')).toBeNull()
+    // Internal T-N IDs never surface as visible text in task cards (D105).
+    expect(container.querySelector('[data-shared-domain-section="tasks"]')?.textContent).not.toMatch(/\bT-\d+\b/)
 
-    // AI provenance badge (`AI`) present on tasks and non-empty board
+    // AI provenance badge (`AI`) present on tasks (R1 1C slimmed redundant tags on boards)
     const aiTags = [...container.querySelectorAll('[data-tag]')].filter(el => el.textContent === zh.sharedDomainAiBadge)
-    expect(aiTags.length).toBeGreaterThanOrEqual(4)
+    expect(aiTags.length).toBeGreaterThanOrEqual(3)
 
     // Collapsed board MUST NOT mount full markdown body (D62/D77), expanding mounts it!
     expect(container.querySelector('[data-domain-board-full="chat-a"]')).toBeNull()
@@ -373,11 +375,12 @@ describe('D101-B / D101-C SharedDomainPanel & GroupRoomView outer shell', () => 
     // Wide layout (default in jsdom when no ResizeObserver shrinks it): SharedDomainPanel is mounted & expanded!
     expect(container.querySelector('[data-shared-domain-panel]')).not.toBeNull()
 
-    // Activity chips render strictly BELOW reply with task-blocked chip!
+    // Activity chips render strictly BELOW reply with task-blocked chip showing clean title (zero T-N internal ID per D105)!
     const chips = container.querySelectorAll('[data-room-activity-chip]')
     expect(chips).toHaveLength(2)
     expect(chips[0]?.getAttribute('data-room-activity-chip')).toBe('task-blocked')
-    expect(chips[0]?.textContent).toContain('T-2')
+    expect(chips[0]?.textContent).toContain('Deploy DB migration')
+    expect(chips[0]?.textContent).not.toMatch(/\bT-\d+\b/)
 
     // Clicking activity chip opens SharedDomainPanel (already open) & does not crash
     fireEvent.click(chips[0]!)

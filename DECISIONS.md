@@ -2276,3 +2276,70 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 2. **后端感知 Group MCP 工具名 + 长期记忆 3 条专规 + 静默 `unknown tool` / 懒加载 UI**：`buildGroupTrustedSummary` 与 `formatGroupToolDescription` 按后端命令自动生成调用真名（真机实测 `kiro-cli` 与 `agy` 均走 `mcp_dsh_group_context_<name>`，自定义标准 ACP 后端走裸名）并在每个工具 `description` 末尾附 `Invocation name`；为 `write_own_memory` 独立增设 3 条长期记忆规则（只记跨任务复用的偏好/踩坑/结论，不写仓库路径清单与某组细节，严禁碰用户区），压缩同步进工具描述；`TurnBlocks` 对良性 `unknown tool` 及 Kiro v3.9+ 懒加载 `has not been loaded yet` 重试渲染静默灰行（去红「失败」标），真实工具失败保持红色。
 3. **隐式路由在途插话与用户帖统一标签**：`postToGroupRoom` 解除隐式路由的 `busy` 拦截，目标在途时走与 `@` 相同的 steer / `steer-unsupported` 路径，`ReplyPicker` 在目标运行时显示「插话：`<名>`」；用户气泡统一纯正文（取消气泡内蓝色 `@` 胶囊），收件人/插话/备忘/时间统一为气泡外右下标签行。
 4. **真实规模右栏总览 + 左列静默闲置点 + DSH 对齐阅读空间**：右栏工作事项卡改为 ≤4 行总览（去文字状态胶囊改用状态点、标题 2 行 clamp、摘要 1 行 clamp、元信息单行 `主认领人 +1`、点击/菜单原位展开有界详情），黑板 3 行预览剥离首行冗余裸 `## 结论` 标题；左列组/Bot 行仅在运行/报错/告警态画点，消除数十个闲置空心圆噪音；`VirtualizedFlowList` 预留约 50% 视口高的动态尾部阅读空间，新回复落于视口上 1/3 处、流式增长处于 ≤78% 阅读区内保持视口静止，超出后再温和跟随。
+
+## D104 群组一键交接确认与受阻任务卡联动（2026-12-11，1.9.4，修订 D100）
+
+**依据**：1.9.0 将「人驱动」一刀切为「禁止 Bot 提及唤醒同组 Bot」，虽防住了无人循环，却迫使 Bot 给用户手写转述稿。协作需要区分「Bot 自主乒乓」与「Bot 提议交接、人点一下确认」。
+**决策**：
+1. **零新 MCP 工具，沿用 `@` 解析检测交接意图**：复用 `room-mentions.ts` 解析 Bot 回复中的 `@<同组成员名>`（保持围栏/行内代码/引号屏蔽）；若指向同组其他成员，回复卡底部展示 `→ 请 <B> 接手：<意图摘要>  [允许] [忽略]`，绝不自动唤醒。
+2. **宿主鉴权与防注入**：点「允许」经 `workbenchApproveHandoff` RPC 校验发起者、目标与原帖归属同一群组、拒绝非组成员或恶意目标，交接帖按普通用户确认帖写入 `groups/<id>.jsonl` 并唤醒目标成员。
+3. **受阻任务卡联动**：共享域右栏 `blocked` 态任务卡若有认领成员，同步提供 `请 <成员> 接手` 快捷入口，复用同一交接确认链路。
+
+## D105 对话视角流重构、看板右栏、交互点功能对齐与 MCP 审计修复（2026-12-11，1.9.4）
+
+**依据**：从 1.x「派工运维视角」全面转向「和 Bot 协作的对话视角」，以「主次分级（主信息正常清晰、次信息靠缩小/缩略/静默而非堆叠折叠）」为总原则，并修复真实 1.9.3 会话审计（`docs/design/MCP-FIELD-AUDIT.md`）暴露的参数描述缺口与报错被裁问题。
+**决策**：
+1. **运行态 vs 完成态分治，群房间 vs 完整会话互补**：群房间运行卡展示多行有界滚动过程窗（4–5 行实时工具/阶段输出），完成后收拢回 ≤5 行结论卡；Bot 完整会话 / 专注直聊默认「过程展开、正文折为 `▸ 回复（N 字）`」，全列统一 736px 居中；展开回复卡去掉左侧品牌蓝竖条，支持原位点击收起。
+2. **上下文用量条归位输入底栏 + `FlowTurnRail`**：群房间、专注直聊与右侧栏详情页的上下文进度统一移入输入框底栏右下角；流右侧新增对齐 DSH 的迷你对话导航轨 `FlowTurnRail` 支持点击跳转与运行/出错定位。
+3. **交互点职责纠偏**：顶栏成员条点击**运行中**成员定位到对应运行卡并高亮、点击**空闲**成员进入专注直聊，不再塞 `@`；成员条仅在工作区与组工作区不同时显目录；交付物严格从本轮文件写/改类工具调用提取，不再聚合正文链接；用户气泡自动剥离句首路由 `@` 前缀并移除输入框上方重复「已向运行中的 X 补充消息」；更新前后端共用隐式路由函数，优先承接最近一条 `@` 帖的目标（运行中直接「插话」）。
+4. **右栏看板化与流式加宽**：右栏宽改为 `clamp(288px, 22vw, 400px)`（`<920px` 退 248px）；工作事项按「进行中 / 受阻 / 待办 / 已完成」状态分组常驻、去 `T-N` 编号、按受阻优先与更新时间排序、常驻 `⋯` 操作钮。
+5. **MCP 审计 6 项收口**：轮日志裁剪失败工具调用保留前 300 字错误文本；所有组 MCP 工具 `inputSchema` 与描述写明字段字数上限与 `expectedVersion` 冲突提示。
+
+## D106 Bot 单组归属唯一、跨组 Fork、允许同名消歧与 30 分钟群保活（2026-12-11，1.9.4，修订 D6 / D100 / D101-F）
+
+**依据**：同一 `botId` 跨组虽各自独立 `chatId`，但共享记忆与跨组认知分裂易引发交接混乱；限制全局 Bot 不可同名阻碍多仓库同名角色（如多个 `Reviewer`）；10 分钟空闲释放对全天对话的群 Bot 过短。
+**决策**：
+1. **单组归属 + 跨组 Fork**：每个 `botId` 至多归属一个群组；在组设置将已归属他组的 Bot 加入当前组时，弹出确认弹窗执行 `fork`——新建独立 `botId`（记 `forkedFrom`）与全新会话，拷贝简介/工作区/后端/模型/强度与独立长期记忆快照，不带原组黑板与原会话历史。同步探针实测 ACP `session/fork`：`kiro-cli 3.10.2` 在有有效消息后原生支持 `session/fork`，`agy 1.5.20` 返回 `-32601`，故本版跨组统一走稳定新会话 + 记忆克隆，留待后续按能力增强。
+2. **放开同名 + `explicitMentions` 消歧**：允许不同组或同组内存在同名 Bot；同组同名时，`@` 补全浮层右侧展示工作区路径，选中后以精确 `explicitMentions`（按 `chatId`）提交；纯手打模糊 `@同名` 由服务端拒发并提示从补全列表选择。
+3. **30 分钟默认保活 + 组活跃顺延**：`idleTimeoutMs` 默认值由 `600000`（10 分钟）调至 `1800000`（30 分钟，仍为 `volatile` 字段，老用户未显式配置则升级后自动生效）；同组内只要有任一成员正在运行，其余空闲成员的空闲释放自动顺延至全组安静后重新计时，进程释放时间 `releasedAt` 仅内存投影不落盘注册表（守 D50）。
+
+## D107 专注直聊视图收口单聊、取消私聊概念与首次入组隐私告知（2026-12-11，1.9.4，修订 D100 / D103）
+
+**依据**：Bot 是群组的私有成员，对单个 Bot 的 1:1 追问本质是「带着群组共享上下文、聚焦看它完整过程」的视图切换，而非独立于群之外的「私聊」。
+**决策**：
+1. **一 Bot 一组一 `chatId` + `focusChatId` 视图态**：在 `GroupRoomView` 内通过 `focusChatId` 直接切入该 Bot 的专注直聊视图（47px 单行顶栏 `← 回到群 › [头像] <名>` + 模型/强度切换 + `⋯`），右侧「共享域」栏保持常驻并在顶部展示该 Bot 的只读长期记忆；不再存在独立「私聊」概念与文案。
+2. **直聊双向落群 + 连续直聊折叠条**：专注直聊发出的消息写入同一 `chatId` 与群房间日志并标 `direct: true`（仅唤醒该 Bot）；回到群房间流时，同一 Bot 连续的 `direct: true` 轮次自动折叠为 1 条紧凑摘要条（`与 <名> 直聊了 N 轮 · 最后 HH:MM ▸`），点开可原位查看全部直聊记录。
+3. **首次入组接管与隐私告知**：未入组 Bot 首次加入群组时直接接管其现有 `chatId`；`GroupSettingsModal` 与 `⋯ → 加入组` 两处均弹出确认弹窗明确告知「加入后，这个 Bot 之前的对话记录将对同组成员可读」（跨组 Fork 新会话无此历史泄露，走 Fork 确认弹窗）。
+
+## D108 分层群组黑板（`groups/<id>/boards/<chatId>.json` v2，2026-12-11，1.9.4，修订 D101-B/C）
+
+**依据**：1.9.2 整板覆写黑板导致 Bot 易把工具日志、完整清单或整份交接说明一股脑写进黑板，甚至改坏已沉淀条目。
+**决策**：
+1. **分层结构与平滑迁移**：黑板改为 `groups/<id>/boards/<chatId>.json`（`version: 2`，含 `current` / `done[]` / `pitfall[]`），读到旧 `.md` 文件时自动迁移至 `current` 并保留内容，向后兼容零数据丢失。
+2. **语义增量写入与污渍拦截**：`write_own_board` 接受 `{ text, kind?: 'current' | 'pitfall', previousSummary? }`，严格拒绝整板覆写键（`content` / `replace` / `entries`）、目标成员参数、>500 字文本以及原始工具/过程日志片段；写入新 `current` 时由宿主自动把旧 `current` 降级归档进 `done`（默认单行），强制上限 `current ≤ 1`、`done ≤ 10`、`pitfall ≤ 10`。
+3. **分层呈现与统计**：右侧共享域黑板按「近况 / 已完成 (N) / 坑 (N)」分层渲染，段头显示 `已沉淀/总成员`（如 `2/3`）。
+
+## D109 分层 Bot 长期记忆、Bot 确定性头像、右侧栏主次收口与参数错误通道（2026-12-11，1.9.4，修订 D100 / D103-B）
+
+**依据**：与黑板同源，Bot 长期记忆过去缺少「何时写」与「如何精简」机制，真实会话出现 4238 字节路径清单塞爆记忆；同时完成 1.9.4 整体设计文档 `docs/design/D109-INTEGRATED-DESIGN.md` 中的头像体系与右侧栏主次打磨。
+**决策**：
+1. **分层长期记忆（`bots/<id>/memory.json` v2）**：结构为 `{ version: 2, userRules, entries: [{ id, at, kind: 'preference' | 'pitfall' | 'conclusion', text }] }`，自动迁移旧 `MEMORY.md`（用户区原样入只读 `userRules`，Bot 区迁为初始 `conclusion`）；`write_own_memory` 接受 `{ kind, text, previousSummary? }`，单条硬限 300 字、整文件 8 KiB、拒绝整段覆写与过程日志、严禁修改 `userRules`；`preference` / `pitfall` 持久保留，`conclusion` 超 8 条自动压旧为单行；首轮/重连拆为 3 个独立 `resource` 块注入；受信任引导新增事件触发沉淀时机（Rule #4）与正反例示范（Rule #5），具体字数上限只写入 `inputSchema` / 工具描述，不写入 `instructions`（守 D192B-REVIEW ①）。
+2. **保留 `-32602` 参数错误通道**：`MainContextArgError` 继续经既有 JSON-RPC `-32602` 返回，通过补齐 `inputSchema` 的 `required` / `maxLength` 与清晰工具描述降低模型参数试错（实机 `kiro-cli` + `agy` 自主调用零误错）。
+3. **确定性 Bot 头像与切口角标（S3）**：新增 `src/client/bot-avatar.tsx`，基于 `botId` 生成确定性 5×5 对称几何 SVG 头像并支持 `BotProfile.avatar` 自定义 Emoji 覆盖，附 2px 切口角标状态点（空闲零角标 DOM、`still` 守 D56 静态零动画），贯通左列头像排、房间顶栏、回复卡、专注直聊、黑板与 `@` 补全浮层。
+4. **右侧栏主次与 Markdown 净化（R1）**：右侧栏健康态后端收为单行底栏 `后端就绪（N） · 前往插件设置 ↗`（带 `aria-label` 保持可访问性），未派角色合并为紧凑待命行，详情页优先展示首轮指令标题替代 `chat-*` 原始 ID；加强 `stripInlineMarkdown` 清理跨行/孤立 `**` 残留。
+
+## D110 群房间图片附件、帖子块排序、宿主访达打开与轮次外保活 P0 修复（2026-12-11，1.9.4）
+
+**依据**：用户 1.9.4 第二轮实测反馈（无图片粘贴、运行卡堆底、含空行 `mermaid` 泄入摘要、文件右键访达/默认应用静默失败）及 2026-12-11 `agy` 600s 空闲释放误杀真实事故（`docs/design/RESTART-INCIDENT-ANALYSIS.md`、`docs/design/BG-TASK-PROBE.md`）。
+**决策**：
+1. **三层图片附件（D6 加法）**：`GroupImageStore` 校验 MIME 白名单（`png`/`jpeg`/`webp`/`gif`）+ 文件头魔数 + 5 MB 硬限后原子落盘 `groups/<id>/images/<uuid>.<ext>`；`GroupUserPost.images` 仅存路径与元数据；发送转 ACP `ContentBlock::Image`（`kiro-cli` / `agy` 真机均验证识别），`read_room_posts` 与 delta 仅回放路径与文件名（零 base64）；带图帖子拒绝向运行中成员插话（`GroupImageSteerUnsupportedError`）；气泡缩略图 ≤160px + 官方 `ImageLightbox`。
+2. **帖子块排序与稳定键 `postSeq:chatId`（含 D110 审核修订 B4）**：`src/client/room-flow-order.ts` 以每条用户帖为块，块内所有成员回复与运行/连接卡片统一严格按**调用顺序**排列（`@` 提及先后次序，隐式/交接排后），先结算的卡片原地由运行中变为已结算、**永不跳位**；连接中 → 运行中 → 已结算共享稳定键 `${postSeq}:${chatId}`（零重挂），交接回复附回源帖块并标 `← 由 <A> 交接`；`expandedState` 记录 `itemKind` 守 D103-R2 运行卡结算自动解除冻结。
+3. **Markdown 围栏感知摘要 + 未知语言 `CodeBlock` + 宿主 `workbenchOpenPath`**：`room-reply-card.ts` 围栏感知切块防含空行 `mermaid`/`flowchart` 泄入摘要；`AcpMarkdownLinks` 通过 `MarkdownDelegateProvider.renderCode` 保留 `mermaid`/`flowchart` 标签并通过 `createPortal(..., document.body)` 防虚拟列表裁切；宿主新增 owner 鉴权 `@Remote workbenchOpenPath`（复用 `resolveWorkbenchPath` 家目录 + 敏感路径黑名单 + 无 shell 系统调用），宿主缺失时按钮置灰并带 tooltip 解释。
+4. **P0 连接层干活类轮次外更新保活 + 2h 上限 + 后台特征推迟关闭 + 释放提示 + 轮次前排水 + `agy >= 1.5.15`（含 D110 审核修订 B2/B3/Cleanup 4）**：
+   - `connection.ts` `!acceptingUpdates` 仅放行干活类更新（`OUT_OF_TURN_WORK_UPDATES`: `agent_message_chunk` / `agent_thought_chunk` / `tool_call` / `tool_call_update` / `plan` / `usage_update`），严格过滤元数据更新（`session_info_update` / `available_commands_update` / `config_option_update` / `current_mode_update` / `user_message_chunk`）；`pool.ts` 据此重置 `armIdle`、将轮次外顺延总时长封顶 **2 小时**（超限释放并记 `member-released-out-of-turn-cap`），并在**空闲成员立即关闭**（`scheduleMcpRefresh`）与**在途成员轮次结算关闭**（`dirtyMcpChats`）两条成员变动路径同步保护活跃成员（移出/解散仍即时吊销关闭）；轮次外可见内容节流写入 `member-background-activity`（前端折叠为仅最新一条 + 计数，不写 `turns/*.jsonl`、不影响 D6 单飞）。
+   - **B2 后台任务特征推迟关闭（诚实边界）**：`detectUnsettledBackgroundWork` 识别本轮结算工具调用中起后台/守护任务特征（`IsDaemon: true` / `run_in_background: true` / `schedule` / `nohup ... &` / `( ... ) &`），在途成员结算时不再 200ms 立即关闭，而是将成员变动关闭推迟至完整 `idleTimeoutMs`（30 分钟，非后台轮维持 200ms 宽限）。**诚实边界**：推迟期间该成员进程继续沿用变动前的同组名单，直至下一次发帖按 dirty 重连或空闲期满释放。
+   - **B3 静默后台任务关闭提示**：当带有未决后台任务特征的成员因空闲期满释放（非 2h 封顶）时，向群房间写入 1 行弱提示系统事件 `member-closed-bg-work`（`<Bot> 已关闭，后台任务可能未完成`），避免静默中断零提示。
+   - **Cleanup 4 轮次前轮次外排水**：`connection.ts` `prompt()` 在切换 `acceptingUpdates = true` 前，若最近 1.5s 内有活跃轮次外更新，先在 `acceptingUpdates === false` 状态等待安静 800ms（上限 12s、支持 abort 与进程退出中断），将活跃轮次外尾巴完整导入 `outOfTurnObserver`（进 `member-background-activity`），防止混入新一轮 `output`（常规静默轮零延迟）。
+   - **B1 / Cleanup 1–3 收口**：`MainMonitor.tsx` 补齐 `onPostMessage` 第 5 参数 `images` 与专注直聊 `onSendDirectMessage` 第 3 参数 `images`；全客户端清除最后一处 `私聊` 文案；专注直聊顶栏 `⋯` 仅在存在 1.9.3 遗留未入组 `chatId` 时提供「查看入组前的对话（只读）」只读弹窗；`extractReplyHandoffProposals` 排除 40 字内含否定/拒绝语气的 `@Peer` 并修复中英文混排切句。
+   - `backend-compatibility.ts` 将 `agy` 下限由 `1.5.4` 提至 `1.5.15`；`buildGroupTrustedSummary` 新增后台任务诚实与禁止对有限结束命令设 `IsDaemon=true` 的规则。
+   - **明确留 1.9.5**：残缺回放识别（c，agy 1.5.20 未复现、提版本下限已覆盖）、释放前检查子进程存活、以及将轮次外输出完整接进房间流/轮日志（BG-TASK-PROBE B）均不在 1.9.4 实现，留待 1.9.5 评估。

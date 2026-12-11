@@ -63,23 +63,76 @@ function isFencedOrTableBlock(block: string): boolean {
 
 function stripInlineMarkdown(text: string): string {
   return text
+    // Normalize HTML `<br>` breaks into newlines
+    .replace(/<br\s*\/?>/gi, '\n')
     // Strip leading heading markers if a fallback heading is rendered
     .replace(/^#{1,6}\s+/gm, '')
     // Strip leading list bullet markers (`- `, `* `, `+ `) on summary bullets
     .replace(/^[ \t]*[-*+]\s+/gm, '')
     // Strip leading blockquote markers
     .replace(/^[ \t]*>\s?/gm, '')
-    // Markdown links `[label](href)` -> `label`
+    // Markdown links `[label](href)` and reference links `[label][ref]` -> `label`
     .replace(/!?\[([^\]]+)\]\((?:[^()\s]+|\([^)]*\))+\)/g, '$1')
-    // Inline code `` `code` `` -> `code`
-    .replace(/`([^`]+)`/g, '$1')
-    // Bold / italic / strikethrough markers
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
-    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/!?\[([^\]]+)\]\[[^\]]*\]/g, '$1')
+    // Inline code `` `code` `` -> `code` (including multi-backtick spans)
+    .replace(/`+([^`\n]+)`+/g, '$1')
+    // Bold / italic / strikethrough markers (including multiline bold spans)
+    .replace(/\*\*([\s\S]+?)\*\*/g, '$1')
+    .replace(/__([\s\S]+?)__/g, '$1')
+    .replace(/~~([\s\S]+?)~~/g, '$1')
     .replace(/(^|[\s(（【「])\*([^*\n]+)\*(?=[\s,，.。!！?？)）】」]|$)/g, '$1$2')
+    // Strip any stray unmatched `**` or `__` tokens left by truncated/nested Markdown
+    .replace(/\*\*/g, '')
+    .replace(/(^|\s)__(?=\S)|(?<=\S)__(\s|$)/g, '$1$2')
     .replace(/[ \t]+\n/g, '\n')
     .trim()
+}
+
+/**
+ * Split normalized Markdown into top-level blank-line-separated blocks WITHOUT splitting inside
+ * fenced code blocks (```` ``` ```` / `~~~`), so blank lines inside `mermaid` / `flowchart` fences
+ * can never leak into collapsed conclusion summaries (1.9.4).
+ */
+function splitTopLevelMarkdownBlocks(normalized: string): string[] {
+  const lines = normalized.split('\n')
+  const blocks: string[] = []
+  let current: string[] = []
+  let fenceChar: '`' | '~' | undefined
+  let fenceLen = 0
+
+  const flush = () => {
+    const joined = current.join('\n').trim()
+    if (joined !== '') blocks.push(joined)
+    current = []
+  }
+
+  for (const line of lines) {
+    const trimmed = line.trimStart()
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed)
+    if (fenceMatch !== null) {
+      const ch = fenceMatch[1]![0] as '`' | '~'
+      const len = fenceMatch[1]!.length
+      if (fenceChar === undefined) {
+        const rest = trimmed.slice(len)
+        if (!rest.includes(fenceMatch[1]!)) {
+          fenceChar = ch
+          fenceLen = len
+        }
+      } else if (ch === fenceChar && len >= fenceLen && trimmed.slice(len).trim() === '') {
+        fenceChar = undefined
+        fenceLen = 0
+      }
+      current.push(line)
+      continue
+    }
+    if (fenceChar === undefined && line.trim() === '') {
+      flush()
+      continue
+    }
+    current.push(line)
+  }
+  flush()
+  return blocks
 }
 
 /**
@@ -94,7 +147,7 @@ export function extractReplySummary(rawOutput: string): ReplySummaryResult {
   if (normalized === '') return { summary: '', hasMore: false, totalChars: 0 }
   const totalChars = Array.from(normalized).length
 
-  const rawBlocks = normalized.split(/\n[ \t]*\n+/).map(b => b.trim()).filter(b => b !== '')
+  const rawBlocks = splitTopLevelMarkdownBlocks(normalized)
   if (rawBlocks.length === 0) return { summary: '', hasMore: false, totalChars }
 
   let chosenSummary: string | undefined
@@ -127,7 +180,8 @@ export function extractReplySummary(rawOutput: string): ReplySummaryResult {
   }
 
   // Fallback: reply consists solely of headings/titles or a code block with zero prose.
-  const fallbackFirstLine = rawBlocks[0]!.split('\n').find(l => l.trim() !== '') ?? rawBlocks[0]!
+  const firstBlockLines = rawBlocks[0]!.split('\n').map(l => l.trim()).filter(l => l !== '' && !/^(`{3,}|~{3,})/.test(l))
+  const fallbackFirstLine = firstBlockLines[0] ?? rawBlocks[0]!.split('\n').find(l => l.trim() !== '') ?? rawBlocks[0]!
   const summary = chosenSummary ?? stripInlineMarkdown(fallbackFirstLine)
   const lineCount = summary === '' ? 0 : summary.split('\n').length
   const hasMore = skippedLeading
@@ -138,52 +192,61 @@ export function extractReplySummary(rawOutput: string): ReplySummaryResult {
   return { summary, hasMore, totalChars }
 }
 
+const MENTION_BOUNDARY_RE = /^[\s,，;；:：!！?？.。、)）\]】}」』"'\n\r\t]/
+
 /**
- * Build the folded 1-line preview for a long user post in the Group Room (D103 R2):
- * strips ALL leading `@member` tokens and blank lines so the folded line shows the
- * actual task title / first prose sentence instead of `@A @B @C`.
+ * Strip ONLY leading routing `@<member>` tokens that correspond 1:1 to `mentionNames`
+ * (the recipients already shown in the `→ <recipients>` tag outside the bubble, D105).
+ *
+ * Strictly preserves:
+ * - Mid-text `@member` references (e.g. `让 @构建师 看一下`)
+ * - Non-member `@` tokens (e.g. `@types/react`, `user@example.com`)
+ * - Inline code or fenced code blocks (e.g. `` `@验证官` 请看 ``)
+ * Never mutates persisted `groups/<id>.jsonl` text; display-layer only.
  */
-export function extractUserPostPreview(rawText: string, mentionNames: readonly string[] = []): string {
-  const normalized = rawText.replace(/\r\n/g, '\n').trim()
-  if (normalized === '') return ''
-  // Sort longest mention names first so multi-word / prefixed names strip cleanly.
+export function stripLeadingRoutingMentions(rawText: string, mentionNames: readonly string[] = []): string {
+  if (rawText === '' || mentionNames.length === 0) return rawText.trim()
   const sortedNames = [...mentionNames]
     .map(n => n.trim())
     .filter(n => n !== '')
     .sort((a, b) => b.length - a.length)
+  if (sortedNames.length === 0) return rawText.trim()
 
-  const stripLeadingMentions = (line: string): string => {
-    let rest = line.trim()
-    let changed = true
-    while (changed && rest.startsWith('@')) {
-      changed = false
-      for (const name of sortedNames) {
-        if (rest.slice(1).startsWith(name)) {
-          const after = rest.slice(1 + name.length)
-          if (after === '' || /^[\s,，;；:：]/.test(after)) {
-            rest = after.replace(/^[\s,，;；:：]+/, '')
-            changed = true
-            break
-          }
-        }
-      }
-      if (!changed) {
-        const generic = /^@[^\s,，;；:：]+[\s,，;；:：]*/.exec(rest)
-        if (generic !== null) {
-          rest = rest.slice(generic[0].length)
-          changed = true
+  const normalized = rawText.replace(/\r\n/g, '\n')
+  let rest = normalized.replace(/^[ \t\n]+/, '')
+  let matchedAny = false
+
+  while (rest.startsWith('@')) {
+    const afterAt = rest.slice(1)
+    const afterAtLower = afterAt.toLowerCase()
+    let matchedLen: number | undefined
+    for (const name of sortedNames) {
+      if (afterAtLower.startsWith(name.toLowerCase())) {
+        const tail = afterAt.slice(name.length)
+        if (tail === '' || MENTION_BOUNDARY_RE.test(tail)) {
+          matchedLen = 1 + name.length
+          break
         }
       }
     }
-    return rest.trim()
+    if (matchedLen === undefined) break
+    matchedAny = true
+    rest = rest.slice(matchedLen).replace(/^[ \t,，;；:：、\n]+/, '')
   }
 
-  const lines = normalized.split('\n')
-  for (const rawLine of lines) {
-    const cleaned = stripLeadingMentions(rawLine)
-    if (cleaned !== '') return cleaned
-  }
-  return lines.find(l => l.trim() !== '')?.trim() ?? normalized
+  return matchedAny ? rest.trimEnd() : normalized.trim()
+}
+
+/**
+ * Build the folded 1-line preview for a long user post in the Group Room (D103 R2 + D105):
+ * strips leading routing `@member` tokens and blank lines so the folded line shows the
+ * actual task title / first prose sentence instead of `@A @B @C`.
+ */
+export function extractUserPostPreview(rawText: string, mentionNames: readonly string[] = []): string {
+  const stripped = stripLeadingRoutingMentions(rawText, mentionNames)
+  if (stripped === '') return ''
+  const firstLine = stripped.split('\n').map(l => l.trim()).find(l => l !== '')
+  return firstLine ?? stripped
 }
 
 function decodeFileHref(href: string): string {

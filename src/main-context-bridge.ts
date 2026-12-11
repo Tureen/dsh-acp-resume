@@ -93,11 +93,12 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'read_room_posts',
-    description: 'Read recent user posts and peer reply summaries from your shared group room (max 12 KiB, nonce-fenced JSON data). Read-only.',
+    description: 'Read recent user posts and concise first-paragraph peer reply conclusions from your shared group room (max 8 KiB, nonce-fenced JSON data). Supports afterSeq (newer) and beforeSeq (older pagination); for a peer\'s full reply prose, call read_peer_turns. Read-only.',
     inputSchema: {
       type: 'object',
       properties: {
         afterSeq: { type: 'integer', minimum: 0, description: 'Return room entries strictly after this sequence number.' },
+        beforeSeq: { type: 'integer', minimum: 1, description: 'Return earlier room entries strictly before this sequence number (for paging backward).' },
         limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Maximum number of room entries to return (default 20).' },
       },
       additionalProperties: false,
@@ -167,17 +168,17 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'create_task',
-    description: 'Create a shared group work item (any member may create; never wakes other bots). Requires blockedReason for "blocked" and outcome for "done". The result returns the new task with its `version` (1).',
+    description: 'Create a shared group work item (any member may create; never wakes other bots). Field limits: title <= 120 chars, notes <= 1000 chars (put long briefs/details on your own board and keep notes a 1-sentence pointer), blockedReason <= 300 chars (required for "blocked"), outcome <= 500 chars (required for "done"). The result returns the new task with its internal `id` (for tool calls only) and `version` (1). When referencing a task in human-facing room replies, always use its `title`, NEVER its internal id (such as T-1).',
     inputSchema: {
       type: 'object',
       properties: {
-        title: { type: 'string', minLength: 1, maxLength: 120, description: 'Concise task title.' },
+        title: { type: 'string', minLength: 1, maxLength: 120, description: 'Concise task title (<= 120 chars).' },
         status: { type: 'string', enum: ['todo', 'doing', 'blocked', 'done'], description: 'Initial status (default "todo").' },
         assignee: { type: 'string', description: 'Optional member display name or chat_id.' },
-        notes: { type: 'string', maxLength: 1000, description: 'Optional progress or context notes.' },
-        blockedReason: { type: 'string', maxLength: 300, description: 'Required when status is "blocked".' },
-        blockedOn: { type: 'string', maxLength: 120, description: 'Optional blocker owner (e.g. "user" or peer name).' },
-        outcome: { type: 'string', maxLength: 500, description: 'Required when status is "done": conclusion and deliverable location.' },
+        notes: { type: 'string', maxLength: 1000, description: 'Optional progress or context notes (<= 1000 chars; put long briefs/details on your own board and keep notes a 1-sentence pointer).' },
+        blockedReason: { type: 'string', maxLength: 300, description: 'Required when status is "blocked" (<= 300 chars).' },
+        blockedOn: { type: 'string', maxLength: 120, description: 'Optional blocker owner (<= 120 chars, e.g. "user" or peer name).' },
+        outcome: { type: 'string', maxLength: 500, description: 'Required when status is "done" (<= 500 chars): conclusion and deliverable location.' },
       },
       required: ['title'],
       additionalProperties: false,
@@ -191,19 +192,19 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'update_task',
-    description: 'Update any shared group work item (status, assignee, notes, title; never wakes other bots). Requires `expectedVersion`: call `list_tasks` first and pass the task\'s current `version`. A stale version changes nothing and returns a conflict with the latest snapshot; re-read it and retry.',
+    description: 'Update any shared group work item (status, assignee, notes, title; never wakes other bots). Field limits: title <= 120 chars, notes <= 1000 chars (put long briefs/details on your own board and keep notes a 1-sentence pointer), blockedReason <= 300 chars, outcome <= 500 chars. Requires `expectedVersion`: read the current task list first and pass its current `version`. A stale version changes nothing and returns a conflict with the latest snapshot; re-read it and retry. When referencing a task in human-facing room replies, always use its `title`, NEVER its internal id.',
     inputSchema: {
       type: 'object',
       properties: {
         id: { type: 'string', minLength: 2, description: 'Task id such as "T-1".' },
-        title: { type: 'string', minLength: 1, maxLength: 120 },
+        title: { type: 'string', minLength: 1, maxLength: 120, description: 'Updated concise task title (<= 120 chars).' },
         status: { type: 'string', enum: ['todo', 'doing', 'blocked', 'done'] },
         assignee: { type: ['string', 'null'], description: 'Peer display name/chat_id, or null to unassign.' },
-        notes: { type: ['string', 'null'], maxLength: 1000 },
-        blockedReason: { type: ['string', 'null'], maxLength: 300, description: 'Required when moving to "blocked".' },
-        blockedOn: { type: ['string', 'null'], maxLength: 120 },
-        outcome: { type: ['string', 'null'], maxLength: 500, description: 'Required when moving to "done".' },
-        expectedVersion: { type: 'integer', minimum: 1, description: 'Required optimistic lock: the task `version` you last read from `list_tasks` (or a create/update result).' },
+        notes: { type: ['string', 'null'], maxLength: 1000, description: 'Updated notes (<= 1000 chars; put long details on your own board and keep notes a 1-sentence pointer), or null to clear.' },
+        blockedReason: { type: ['string', 'null'], maxLength: 300, description: 'Required when moving to "blocked" (<= 300 chars).' },
+        blockedOn: { type: ['string', 'null'], maxLength: 120, description: 'Optional blocker owner (<= 120 chars), or null to clear.' },
+        outcome: { type: ['string', 'null'], maxLength: 500, description: 'Required when moving to "done" (<= 500 chars).' },
+        expectedVersion: { type: 'integer', minimum: 1, description: 'Required optimistic lock: pass the task `version` from `list_tasks`. If you do not know the version, call `list_tasks` first; a version conflict response returns `actual_version` so you can retry.' },
       },
       required: ['id', 'expectedVersion'],
       additionalProperties: false,
@@ -217,13 +218,13 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'delete_task',
-    description: 'Soft-delete a shared group work item (kept in audit trail; never wakes other bots). Requires `expectedVersion`: call `list_tasks` first and pass the task\'s current `version`; a stale version deletes nothing and returns a conflict.',
+    description: 'Soft-delete a shared group work item (kept in audit trail; never wakes other bots). Requires `expectedVersion`: if you do not know the version, call `list_tasks` first; a version conflict response returns `actual_version` so you can retry.',
     inputSchema: {
       type: 'object',
       properties: {
         id: { type: 'string', minLength: 2, description: 'Task id such as "T-1".' },
-        reason: { type: 'string', maxLength: 200, description: 'Optional short reason for deletion.' },
-        expectedVersion: { type: 'integer', minimum: 1, description: 'Required optimistic lock: the task `version` you last read from `list_tasks`.' },
+        reason: { type: 'string', maxLength: 200, description: 'Optional short reason for deletion (<= 200 chars).' },
+        expectedVersion: { type: 'integer', minimum: 1, description: 'Required optimistic lock: pass the task `version` from `list_tasks`. If you do not know the version, call `list_tasks` first; a version conflict response returns `actual_version` so you can retry.' },
       },
       required: ['id', 'expectedVersion'],
       additionalProperties: false,
@@ -237,7 +238,7 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'list_boards',
-    description: 'List all member boards in your group (owner, preview, size, updated time). Every member owns one board; everyone can read all boards. Read-only.',
+    description: 'List all member boards in your group (owner, current preview, done/pitfall counts, updated time). Every member owns one tiered board; everyone can read all boards. Read-only.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -252,7 +253,7 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'read_board',
-    description: 'Read a member\'s board in your group (nonce-fenced JSON data). Omit `bot` to read your own board. Read-only.',
+    description: 'Read a member\'s tiered board (`current`, `done`, `pitfalls` in nonce-fenced JSON data). Omit `bot` to read your own board. Read-only.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -269,37 +270,41 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'write_own_board',
-    description: 'Overwrite YOUR OWN group board (max 6 KiB UTF-8, whole-board replace, conclusions only — use fixed sections `## 结论`, `## 进行中`, `## 坑`). You can only write your own board.',
+    description: 'Update YOUR OWN peer-facing group board (tiered compression — NEVER whole-board overwrite). Writing `kind: "current"` (default, <= 500 chars) automatically compresses your previous `current` into a 1-line `done` item (pass `previousSummary` <= 120 chars to summarize what you just finished; oldest `done` items beyond 10 are evicted). Use `kind: "pitfall"` (<= 500 chars) for durable gotchas peers must avoid. Conclusions and blockers only — tool/process logs are rejected.',
     inputSchema: {
       type: 'object',
       properties: {
-        content: { type: 'string', minLength: 1, description: 'Complete concise markdown content for your own board (<= 6 KiB UTF-8).' },
+        text: { type: 'string', minLength: 1, maxLength: 500, description: 'Concise peer-facing conclusion, current state/blocker, or pitfall (<= 500 chars, never tool-call logs).' },
+        kind: { type: 'string', enum: ['current', 'pitfall'], description: 'Entry tier: "current" (default; demotes prior current to 1-line done) or "pitfall" (durable gotcha).' },
+        previousSummary: { type: 'string', minLength: 1, maxLength: 120, description: 'Optional 1-sentence summary (<= 120 chars) of your previous current entry when writing a new current entry.' },
       },
-      required: ['content'],
+      required: ['text'],
       additionalProperties: false,
     },
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
-      idempotentHint: true,
+      idempotentHint: false,
       openWorldHint: false,
     },
   },
   {
     name: 'write_own_memory',
-    description: 'Replace YOUR OWN section (below `<!-- dsh-bot-self -->`) of your cross-group persistent MEMORY.md. Save ONLY durable user preferences, recurring pitfalls, and cross-task/cross-group reusable conclusions — never repo path inventories or single-group details (put those on your group board). User-authored rules above stay untouched and are not writable by you; whole file must stay within 8 KiB UTF-8.',
+    description: 'Append ONE concise entry (<= 300 chars) to your cross-group long-term memory. Tiered: preferences/pitfalls persist; conclusions beyond 8 auto-condense to one line. Never rewrite the whole section. User-authored rules stay read-only and untouched; whole file must stay within 8 KiB UTF-8.',
     inputSchema: {
       type: 'object',
       properties: {
-        content: { type: 'string', minLength: 1, description: 'Complete concise markdown content for your own memory section (replaces your previous section).' },
+        kind: { type: 'string', enum: ['preference', 'pitfall', 'conclusion'], description: 'Memory tier: "preference" (durable user/workflow habit, persists), "pitfall" (durable gotcha to avoid, persists), or "conclusion" (reusable takeaway; beyond 8 oldest auto-condense to one line).' },
+        text: { type: 'string', minLength: 1, maxLength: 300, description: 'One concise durable takeaway (<= 300 chars). No file inventories, path lists, or tool traces.' },
+        previousSummary: { type: 'string', minLength: 1, maxLength: 120, description: 'Optional 1-line summary (<= 120 chars) used when condensing the oldest conclusion past 8.' },
       },
-      required: ['content'],
+      required: ['kind', 'text'],
       additionalProperties: false,
     },
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
-      idempotentHint: true,
+      idempotentHint: false,
       openWorldHint: false,
     },
   },
@@ -363,25 +368,51 @@ type TokenGrant =
 
 const ALL_GROUP_MCP_TOOL_NAMES = GROUP_CONTEXT_MCP_TOOLS.map(t => t.name)
 
+function rewriteGroupToolMentions(text: string, naming: GroupMcpToolNaming): string {
+  if (naming !== 'kiro') return text
+  let out = text
+  for (const name of ALL_GROUP_MCP_TOOL_NAMES) {
+    const resolved = resolveGroupToolName(name, naming)
+    out = out.replaceAll(`\`${name}\``, `\`${resolved}\``)
+    // Also rewrite un-backticked exact mentions like "from list_group_peers."
+    out = out.replace(new RegExp(`(?<![\\w\`])${name}(?![\\w\`])`, 'g'), resolved)
+  }
+  return out
+}
+
+function formatGroupToolInputSchema(
+  schema: Record<string, unknown>,
+  naming: GroupMcpToolNaming,
+): Record<string, unknown> {
+  if (naming !== 'kiro') return schema
+  const rawProps = schema['properties']
+  if (typeof rawProps !== 'object' || rawProps === null || Array.isArray(rawProps)) return schema
+  const nextProps: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(rawProps as Record<string, unknown>)) {
+    if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+      const rec = value as Record<string, unknown>
+      if (typeof rec['description'] === 'string') {
+        nextProps[key] = { ...rec, description: rewriteGroupToolMentions(rec['description'], naming) }
+        continue
+      }
+    }
+    nextProps[key] = value
+  }
+  return { ...schema, properties: nextProps }
+}
+
 /**
  * Render one group MCP tool's description adapted to the client's invocation naming
- * (`mcp_dsh_group_context_<name>` on kiro-cli, bare `<name>` on agy), appending
- * the exact invocation name so the model never guesses the wrong tool name (1.9.3).
+ * (`mcp_dsh_group_context_<name>` on BOTH kiro-cli and agy — confirmed in real sessions;
+ * `'bare'` only for clients that expose unprefixed MCP tool names), appending the exact
+ * invocation name so the model never guesses a wrong bare tool name (1.9.3 / MCP Audit #4).
  */
 export function formatGroupToolDescription(
   toolName: string,
   baseDescription: string,
   naming: GroupMcpToolNaming,
 ): string {
-  let desc = baseDescription
-  if (naming === 'kiro') {
-    for (const name of ALL_GROUP_MCP_TOOL_NAMES) {
-      const resolved = resolveGroupToolName(name, naming)
-      desc = desc.replaceAll(`\`${name}\``, `\`${resolved}\``)
-      // Also rewrite un-backticked exact mentions like "from list_group_peers."
-      desc = desc.replace(new RegExp(`(?<![\\w\`])${name}(?![\\w\`])`, 'g'), resolved)
-    }
-  }
+  const desc = rewriteGroupToolMentions(baseDescription, naming)
   const invocationName = resolveGroupToolName(toolName, naming)
   return `${desc}\nInvocation name: \`${invocationName}\``
 }
@@ -774,9 +805,10 @@ export class MainContextBridge {
         })
         const dynamicTools = GROUP_CONTEXT_MCP_TOOLS.map((tool) => {
           const base = formatGroupToolDescription(tool.name, tool.description, grant.toolNaming)
+          const inputSchema = formatGroupToolInputSchema(tool.inputSchema, grant.toolNaming)
           return tool.name === 'list_group_peers'
-            ? { ...tool, description: `${base}\n\n${summary}` }
-            : { ...tool, description: base }
+            ? { ...tool, inputSchema, description: `${base}\n\n${summary}` }
+            : { ...tool, inputSchema, description: base }
         })
         sendJson(res, 200, { jsonrpc: '2.0', id, result: { tools: dynamicTools } })
         return
@@ -792,7 +824,7 @@ export class MainContextBridge {
       const toolName = typeof callParams?.['name'] === 'string' ? callParams['name'] : ''
       const toolArgs = callParams?.['arguments']
       if (grant.kind === 'group') {
-        await this.handleGroupToolCall(res, id, token, grant.chatId, toolName, toolArgs)
+        await this.handleGroupToolCall(res, id, token, grant.chatId, grant.toolNaming, toolName, toolArgs)
         return
       }
       if (toolName !== 'read_main_session' && toolName !== 'search_main_session') {
@@ -874,6 +906,7 @@ export class MainContextBridge {
     id: unknown,
     token: string,
     chatId: string,
+    toolNaming: GroupMcpToolNaming,
     toolName: string,
     toolArgs: unknown,
   ): Promise<void> {
@@ -945,7 +978,7 @@ export class MainContextBridge {
           })
           return
         }
-        const domainRes = provider.handleDomainTool?.(chatId, toolName, toolArgs)
+        const domainRes = provider.handleDomainTool?.(chatId, toolName, toolArgs, toolNaming)
         if (domainRes === undefined) {
           sendJson(res, 200, {
             jsonrpc: '2.0',
@@ -977,7 +1010,7 @@ export class MainContextBridge {
       if (toolName === 'list_group_peers') {
         text = formatListGroupPeers(snapshot, toolArgs)
       } else if (toolName === 'read_room_posts') {
-        text = formatReadRoomPosts(snapshot, toolArgs)
+        text = formatReadRoomPosts(snapshot, toolArgs, toolNaming)
       } else if (toolName === 'search_group') {
         text = formatSearchGroup(snapshot, toolArgs)
       } else {

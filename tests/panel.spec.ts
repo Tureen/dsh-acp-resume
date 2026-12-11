@@ -106,13 +106,13 @@ describe('AcpResumePanelService', () => {
     expect(remoteMethods(panel).map(m => m.exportName ?? m.method).sort()).toEqual([
       'backends', 'chatOptions', 'checkBackends', 'close', 'list', 'presetStatus', 'purge', 'restoreDispatcher',
       'send', 'setChatEffort', 'setChatModel', 'setTeam', 'start', 'steer', 'teamRoles', 'teamState', 'turn', 'turns', 'usage', 'watch',
-      'workbenchAddGroupBot', 'workbenchAddGroupMember', 'workbenchAppendBotMemory', 'workbenchBackendOptions', 'workbenchChatOptions',
+      'workbenchAddGroupBot', 'workbenchAddGroupMember', 'workbenchAppendBotMemory', 'workbenchApproveHandoff', 'workbenchBackendOptions', 'workbenchChatOptions',
       'workbenchClearGroupBoard', 'workbenchClose', 'workbenchCreateBot', 'workbenchCreateGroup',
-      'workbenchDeleteBot', 'workbenchDeleteGroup', 'workbenchGroupDomain', 'workbenchGroupPosts',
-      'workbenchPostGroupMessage', 'workbenchPurge', 'workbenchPurgeGroupTask', 'workbenchReadBotMemory', 'workbenchReadFile',
+      'workbenchDeleteBot', 'workbenchDeleteGroup', 'workbenchGroupDomain', 'workbenchGroupPosts', 'workbenchOpenPath',
+      'workbenchPostGroupMessage', 'workbenchPurge', 'workbenchPurgeGroupTask', 'workbenchReadBotMemory', 'workbenchReadFile', 'workbenchReadGroupImage',
       'workbenchRemoveGroupMember', 'workbenchRetryGroupReply', 'workbenchSend', 'workbenchSetChatEffort', 'workbenchSetChatModel',
       'workbenchStart', 'workbenchStartBotChat', 'workbenchState', 'workbenchSteer', 'workbenchStopChat',
-      'workbenchUpdateBot', 'workbenchUpdateGroup', 'workflows',
+      'workbenchUpdateBot', 'workbenchUpdateGroup', 'workbenchUploadGroupImage', 'workflows',
     ])
   })
 

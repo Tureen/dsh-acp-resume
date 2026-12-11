@@ -61,7 +61,17 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   Menu: ({ open, anchor, items, onSelect }: { open?: boolean; anchor?: ReactNode; items?: readonly { readonly id: string; readonly type?: string; readonly label?: ReactNode }[]; onSelect?: (id: string) => void }) => (
     <div>{anchor}{open ? <div role="menu">{(items ?? []).map(i => i.type ? null : <button key={i.id} type="button" role="menuitem" onClick={() => { onSelect?.(i.id) }}>{i.label}</button>)}</div> : null}</div>
   ),
-  MenuItemButton: ({ children, onSelect }: { children?: ReactNode; onSelect: () => void }) => <button type="button" role="menuitem" onClick={onSelect}>{children}</button>,
+  MenuItemButton: ({ children, disabled, disabledReason, onSelect }: { children?: ReactNode; disabled?: boolean; disabledReason?: string; onSelect: () => void }) => (
+    <button
+      type="button"
+      role="menuitem"
+      disabled={disabled === true}
+      title={disabled ? disabledReason : undefined}
+      onClick={() => { if (!disabled) onSelect() }}
+    >
+      {children}
+    </button>
+  ),
   MenuSurface: ({ children, ...rest }: Record<string, unknown> & { children?: ReactNode }) => <div data-menu-surface="" {...rest}>{children}</div>,
   Modal: ({ open, title, description, closeLabel, children, footer, onClose }: { open: boolean; title: string; description?: string; closeLabel: string; children?: ReactNode; footer?: ReactNode; onClose: () => void }) => open ? (
     <div role="dialog" aria-label={title}>
@@ -282,8 +292,8 @@ describe('F01 + F02 + D101-G GroupRoomView & WorkbenchModals UI', () => {
       fireEvent.keyDown(input, { key: 'Enter' })
     })
     expect(container.querySelector('[data-room-connecting="chat-a"]')).not.toBeNull()
-    // The body copy says who is being woken (`roomConnectingBody`); the status head keeps `roomConnecting`.
-    expect(container.querySelector('[data-room-connecting-summary]')?.textContent).toContain(zh.roomConnectingBody.replace('{name}', 'Architect'))
+    // The body copy dynamically reflects first-time connection (`roomConnectingFirstTime`); the status head keeps `roomConnectingShort`.
+    expect(container.querySelector('[data-room-connecting-summary]')?.textContent).toContain(zh.roomConnectingFirstTime.replace('{name}', 'Architect'))
     expect(onOptimistic).toHaveBeenCalledWith(['chat-a'])
 
     await act(async () => {
@@ -291,9 +301,9 @@ describe('F01 + F02 + D101-G GroupRoomView & WorkbenchModals UI', () => {
     })
   })
 
-  it('D101-G AcpMarkdownLinks left-click previews file and right-click opens floating context menu', () => {
+  it('D101-G AcpMarkdownLinks left-click previews file, right-click invokes reveal/open with chatId, and disables with tooltip when host unsupported', async () => {
     const onPreviewFile = vi.fn()
-    const onOpenWorkspacePath = vi.fn()
+    const onOpenWorkspacePath = vi.fn().mockResolvedValue(undefined)
     function FakeFileTrigger() {
       const delegate = useContext(MockDelegateCtx)
       const props = delegate.getTriggerProps?.({ kind: 'file', path: './src/app.ts#L10' }) ?? {}
@@ -308,7 +318,7 @@ describe('F01 + F02 + D101-G GroupRoomView & WorkbenchModals UI', () => {
         </button>
       )
     }
-    const { container } = render(
+    const { container, rerender } = render(
       <AcpMarkdownLinks
         cwd="/repo"
         chatId="chat-a"
@@ -323,13 +333,43 @@ describe('F01 + F02 + D101-G GroupRoomView & WorkbenchModals UI', () => {
     fireEvent.click(linkBtn)
     expect(onPreviewFile).toHaveBeenCalledWith({ chatId: 'chat-a', path: '/repo/src/app.ts', line: 10 })
 
+    // Behavior assertion: clicking "在访达中显示" ACTUALLY invokes host reveal with `{ path, action: 'reveal', chatId }`!
     fireEvent.contextMenu(linkBtn, { clientX: 120, clientY: 80 })
-    const menu = container.querySelector('[data-acp-link-context-menu]')
+    const menu = document.body.querySelector('[data-acp-link-context-menu]')!
     expect(menu).not.toBeNull()
-    expect(menu?.textContent).toContain(zh.linkMenuPreview)
-    expect(menu?.textContent).toContain(zh.linkMenuReveal)
-    expect(menu?.textContent).toContain(zh.linkMenuOpenDefault)
-    expect(menu?.textContent).toContain(zh.linkMenuCopyPath)
+    const revealBtn = Array.from(menu.querySelectorAll('button[role="menuitem"]')).find(b => b.textContent === zh.linkMenuReveal) as HTMLButtonElement
+    expect(revealBtn).toBeDefined()
+    expect(revealBtn.disabled).toBe(false)
+    await act(async () => { fireEvent.click(revealBtn) })
+    expect(onOpenWorkspacePath).toHaveBeenCalledWith({ path: '/repo/src/app.ts', action: 'reveal', chatId: 'chat-a' })
+
+    // Behavior assertion: clicking "用默认应用打开" invokes host open with `{ path, action: 'open', chatId }`!
+    fireEvent.contextMenu(linkBtn, { clientX: 120, clientY: 80 })
+    const menu2 = document.body.querySelector('[data-acp-link-context-menu]')!
+    const openBtn = Array.from(menu2.querySelectorAll('button[role="menuitem"]')).find(b => b.textContent === zh.linkMenuOpenDefault) as HTMLButtonElement
+    await act(async () => { fireEvent.click(openBtn) })
+    expect(onOpenWorkspacePath).toHaveBeenCalledWith({ path: '/repo/src/app.ts', action: 'open', chatId: 'chat-a' })
+
+    // Mutation guard: when host does NOT provide `onOpenWorkspacePath`, buttons stay visible, disabled, with tooltip explaining why!
+    rerender(
+      <AcpMarkdownLinks
+        cwd="/repo"
+        chatId="chat-a"
+        onPreviewFile={onPreviewFile}
+        onOpenWorkspacePath={undefined}
+        t={t}
+      >
+        <FakeFileTrigger />
+      </AcpMarkdownLinks>,
+    )
+    fireEvent.contextMenu(container.querySelector('[data-fake-file-link]')!, { clientX: 120, clientY: 80 })
+    const menu3 = document.body.querySelector('[data-acp-link-context-menu]')!
+    const disabledReveal = Array.from(menu3.querySelectorAll('button[role="menuitem"]')).find(b => b.textContent === zh.linkMenuReveal) as HTMLButtonElement
+    const disabledOpen = Array.from(menu3.querySelectorAll('button[role="menuitem"]')).find(b => b.textContent === zh.linkMenuOpenDefault) as HTMLButtonElement
+    expect(disabledReveal.disabled).toBe(true)
+    expect(disabledReveal.title).toBe(zh.linkMenuHostUnsupported)
+    expect(disabledOpen.disabled).toBe(true)
+    expect(disabledOpen.title).toBe(zh.linkMenuHostUnsupported)
   })
 
   it('F06 dual-section Bot memory strips raw markers and F10 privacy notice collapses technical details', async () => {

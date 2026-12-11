@@ -265,14 +265,16 @@ describe('D103 SharedDomainPanel de-duplication & MainMonitor persistence', () =
     const second = render(<MainMonitor {...props} />)
     expect(second.container.querySelector('[data-group-room]')?.getAttribute('data-group-room')).toBe('grp-2')
 
-    // Click Bot member Reviewer inside Beta -> unmount -> remount MUST restore Reviewer!
-    fireEvent.click(second.container.querySelector('[data-group-member-row="chat-b"]')!)
-    expect(second.container.querySelector('[data-group-room]')).toBeNull()
+    // S1 (D107): Click Bot member avatar Reviewer inside Beta -> enters Focus Direct View -> unmount -> remount MUST restore Focus Direct View on Reviewer!
+    fireEvent.click(second.container.querySelector('[data-group-avatar="chat-b"]')!)
+    expect(second.container.querySelector('[data-group-room="grp-2"]')).not.toBeNull()
+    expect(second.container.querySelector('[data-room-focus-header="chat-b"]')).not.toBeNull()
     expect(second.container.textContent).toContain('Reviewer')
     second.unmount()
 
     const third = render(<MainMonitor {...props} />)
-    expect(third.container.querySelector('[data-group-room]')).toBeNull()
+    expect(third.container.querySelector('[data-group-room="grp-2"]')).not.toBeNull()
+    expect(third.container.querySelector('[data-room-focus-header="chat-b"]')).not.toBeNull()
     expect(third.container.textContent).toContain('Reviewer')
     third.unmount()
   })

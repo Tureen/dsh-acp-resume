@@ -210,6 +210,9 @@ type LiveConfig = Omit<Config, LiveField> & {
   [K in LiveField]-?: { get(): K extends 'probeTimeoutMs' | 'defaultBackend' ? Config[K] : NonNullable<Config[K]> }
 }
 
+/** Default idle timeout before releasing an inactive ACP process (30 minutes; 1.9.4, up from 10 minutes). */
+export const DEFAULT_IDLE_TIMEOUT_MS = 1_800_000
+
 export const Config: z<Config, LiveConfig> = z.object({
   providerName: z.string().default('acp-resume'),
   command: z.string().required(),
@@ -224,7 +227,7 @@ export const Config: z<Config, LiveConfig> = z.object({
   env: z.dict(z.string()).default({}),
   disposeEofGraceMs: z.number().default(DEFAULT_DISPOSE_EOF_GRACE_MS),
   disposeGraceMs: z.number().default(DEFAULT_DISPOSE_GRACE_MS),
-  idleTimeoutMs: z.number().max(MAX_TIMER_DELAY_MS).default(600_000).volatile(),
+  idleTimeoutMs: z.number().max(MAX_TIMER_DELAY_MS).default(DEFAULT_IDLE_TIMEOUT_MS).volatile(),
   probeTimeoutMs: z.number().min(1).max(MAX_TIMER_DELAY_MS).step(1).volatile(),
   registryPath: z.string().default(''),
   backends: z.dict(z.object({

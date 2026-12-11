@@ -3264,12 +3264,13 @@ describe('three-review fixes, rendering (D58 line B)', () => {
     return { view, loadEntry, row: view.container.querySelector('[data-turn-row="1"]') as HTMLElement }
   }
 
-  it('B3 fetches a turn that carries only a plan or usage and shows usage on the continuous turn', async () => {
+  it('B3 fetches a turn that carries only a plan or usage and shows usage in the composer dock', async () => {
     const entry: FullEntry = { seq: 1, kind: 'turn', message: '问题1', output: '纯文本答复',
       plan: { type: 'items', entries: [{ content: '一步', status: 'completed' }] }, usage: { used: 10, size: 100 } }
-    const { loadEntry, row } = await openTurn(entry, { hasMeta: true })
+    const { view, loadEntry, row } = await openTurn(entry, { hasMeta: true })
     await vi.waitFor(() => expect(loadEntry).toHaveBeenCalledWith(1))
-    await vi.waitFor(() => expect(row.querySelector('[data-usage-used]')).not.toBeNull())
+    await vi.waitFor(() => expect(view.container.querySelector('[data-composer-dock] [data-usage-used]')).not.toBeNull())
+    expect(row.querySelector('[data-turn-usage]')).toBeNull()
     expect(row.querySelector('[data-full="output"]')?.textContent).toBe('纯文本答复')
     expect(row.querySelector('[data-turn-blocks]')).toBeNull()
     expect(detailSnapshotEqual(detailSnapshot({ entries: [turn(1)] }), detailSnapshot({ entries: [turn(1, { hasMeta: true })] }))).toBe(false)
@@ -4140,7 +4141,7 @@ describe('TeamSection & mutual exclusion (D47 Step 5)', () => {
     const { container } = render(<ChatsPanel {...props(snapshot)} />)
     const card = container.querySelector('[data-team-role="impl-storage"]') as HTMLElement
     expect(card.getAttribute('data-team-shadowed')).toBe('')
-    expect(card.querySelector('[data-team-hint]')?.textContent).toBe('角色未派工——下方有一个同名的普通会话,它不是团队成员;要派工请用 send 的 role 参数')
+    expect(card.getAttribute('title')).toContain('角色未派工——下方有一个同名的普通会话,它不是团队成员;要派工请用 send 的 role 参数')
     // The bound role card keeps the ordinary copy.
     expect(container.querySelector('[data-team-role="reviewer"] [data-team-hint]')?.textContent).not.toBe('角色未派工——下方有一个同名的普通会话,它不是团队成员;要派工请用 send 的 role 参数')
   })
@@ -4256,12 +4257,14 @@ describe('TeamSection & mutual exclusion (D47 Step 5)', () => {
     expect(teamZh.textContent).toContain('2 角色')
     const idleCardsZh = [...teamZh.querySelectorAll('[data-team-role]')] as HTMLElement[]
     expect(idleCardsZh.map(c => c.getAttribute('data-team-role'))).toEqual(['coder', 'reviewer'])
+    expect(teamZh.querySelector('[data-team-standby-inline]')).not.toBeNull()
+    expect(teamZh.textContent).toContain(zh.teamStandbyInlineLabel)
     for (const card of idleCardsZh) {
       expect(card.getAttribute('data-team-state')).toBe('idle')
       expect(card.hasAttribute('data-chat-id')).toBe(false)
-      expect(card.querySelector('[data-dot]')?.getAttribute('data-dot')).toBe('idle')
-      expect(card.querySelector('[data-state-dot]')?.getAttribute('data-state')).toBe('idle')
-      expect(card.querySelector('[data-team-hint]')?.textContent).toBe('空闲 · 等待派工')
+      // R1 3A: standby roles fold into a quiet 1-line inline list with zero idle dots or action buttons.
+      expect(card.querySelector('[data-state-dot]')).toBeNull()
+      expect(card.getAttribute('title')).toContain('空闲 · 等待派工')
       expect(within(card).queryByRole('button', { name: zh.moreActions })).toBeNull()
       expect(within(card).queryByText(zh.releaseProcess)).toBeNull()
       expect(within(card).queryByText(zh.deleteRecord)).toBeNull()
@@ -4274,7 +4277,7 @@ describe('TeamSection & mutual exclusion (D47 Step 5)', () => {
     const teamEn = container.querySelector('[data-section="team"]') as HTMLElement
     expect(within(teamEn).getByRole('heading', { level: 3 }).textContent).toBe('Team dispatch')
     expect(teamEn.textContent).toContain('2 roles')
-    expect(teamEn.querySelector('[data-team-role="coder"] [data-team-hint]')?.textContent).toBe('Idle · awaiting task')
+    expect(teamEn.querySelector('[data-team-role="coder"]')?.getAttribute('title')).toContain('Idle · awaiting task')
 
     // State 1b: Mixed dispatched + unprovisioned defined roles (no duplicates; dispatched clickable, idle not).
     const mixedSnapshot: ChatsSnapshot = {
@@ -5133,9 +5136,10 @@ describe('1.3.1 focal turn continuity, DSH process fold & slim history', () => {
 
     const row2 = container.querySelector('[data-turn-row="2"]') as HTMLElement
     expect(row2).not.toBeNull()
-    // 1) Last live frame holds answer/usage in-place BEFORE loadEntry resolves, and process stays collapsed by default.
+    // 1) Last live frame holds answer/usage in-place BEFORE loadEntry resolves (usage in composer dock per D105), and process stays collapsed by default.
     expect(row2.querySelector('[data-full="output"]')?.textContent).toBe('本地 dev 栈已重新拉起。')
-    expect(row2.querySelector('[data-turn-usage]')).not.toBeNull()
+    expect(container.querySelector('[data-composer-dock] [data-turn-usage]')).not.toBeNull()
+    expect(row2.querySelector('[data-turn-usage]')).toBeNull()
     expect(row2.querySelector('[data-turn-process-body]')).toBeNull()
     // 2) Turn #1 stays ABOVE turn #2 in chronological order.
     const row1 = container.querySelector('[data-turn-row="1"]') as HTMLElement

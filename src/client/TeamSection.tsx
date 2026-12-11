@@ -105,6 +105,37 @@ const styles = {
   },
   hintLine: { fontSize: FONT_SIZE_MICRO, lineHeight: 1.4, color: 'var(--dsw-alias-label-tertiary)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
   unconfigured: { margin: 0, fontSize: FONT_SIZE_SMALL, lineHeight: 1.5, color: 'var(--dsw-alias-label-tertiary)' },
+  standbyRow: {
+    display: 'flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '2px 0',
+    margin: 0,
+    padding: '2px 2px 0',
+    fontSize: FONT_SIZE_SMALL,
+    lineHeight: '20px',
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  standbyLabel: {
+    flex: 'none',
+    color: 'var(--dsw-alias-label-tertiary)',
+    marginRight: 4,
+  },
+  standbyInlineList: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 0,
+    margin: 0,
+    padding: 0,
+    listStyle: 'none',
+  },
+  standbyInlineItem: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    listStyle: 'none',
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
   invalidNotice: { margin: 0, fontSize: FONT_SIZE_MICRO, lineHeight: 1.4, color: 'var(--dsw-alias-state-warn-primary)' },
   switcherWrap: { display: 'inline-flex', alignItems: 'center', gap: 6 },
   switcherLabel: { maxWidth: 110, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: FONT_SIZE_MICRO },
@@ -213,6 +244,7 @@ export function TeamRoleCard({ chat, teamName, now, pending, onOpen, onRelease, 
   return (
     <li
       ref={cardRef}
+      className="acp-sidebar-card"
       style={styles.item}
       data-chat-id={chat.chatId}
       data-team-role={roleName}
@@ -252,7 +284,7 @@ export function TeamRoleCard({ chat, teamName, now, pending, onOpen, onRelease, 
               {formatHybridTime(t, chat.lastActive, now)}
             </span>
           )}
-          <div style={styles.menuWrap} onClick={(event: MouseEvent) => { event.stopPropagation() }}>
+          <div className="acp-card-hover-menu" data-menu-open={menuOpen ? '' : undefined} style={styles.menuWrap} onClick={(event: MouseEvent) => { event.stopPropagation() }}>
             <Menu
               open={menuOpen}
               align="end"
@@ -294,21 +326,36 @@ export function TeamRoleCard({ chat, teamName, now, pending, onOpen, onRelease, 
   )
 }
 
-/** Memory-only idle card for a defined workspace role that has not been dispatched yet (D47 2026-11-27). */
-function UnprovisionedRoleCard({ role, shadowed, t }: { readonly role: string; readonly shadowed: boolean; readonly t: PanelTranslate }): ReactNode {
-  const hint = shadowed ? t('teamShadowedHint') : t('teamUnprovisionedHint')
+/** Compact 1-line T4/tertiary standby list for unprovisioned workspace roles (R1 3A). */
+function StandbyRolesInlineList({ entries, t }: {
+  readonly entries: readonly { readonly role: string; readonly shadowedBy?: 'standalone-label' }[]
+  readonly t: PanelTranslate
+}): ReactNode {
+  if (entries.length === 0) return null
   return (
-    <li style={styles.item} data-team-role={role} data-team-state="idle" data-team-unprovisioned="" {...(shadowed ? { 'data-team-shadowed': '' } : {})} title={`${role}\n${hint}`}>
-      <PanelCard style={styles.unprovisionedCard}>
-        <div style={styles.head}>
-          <span data-dot="idle" style={styles.dot}>
-            <StateDot state="idle" />
-          </span>
-          <span style={styles.name} data-name="">{role}</span>
-        </div>
-        <div style={styles.hintLine} data-team-hint="">{hint}</div>
-      </PanelCard>
-    </li>
+    <div style={styles.standbyRow} data-team-standby-inline="">
+      <span style={styles.standbyLabel}>{t('teamStandbyInlineLabel')}</span>
+      <ul style={styles.standbyInlineList}>
+        {entries.map((entry, idx) => {
+          const shadowed = entry.shadowedBy === 'standalone-label'
+          const hint = shadowed ? t('teamShadowedHint') : t('teamUnprovisionedHint')
+          return (
+            <li
+              key={`role:${entry.role}`}
+              style={styles.standbyInlineItem}
+              data-team-role={entry.role}
+              data-team-state="idle"
+              data-team-unprovisioned=""
+              {...(shadowed ? { 'data-team-shadowed': '' } : {})}
+              title={`${entry.role}\n${hint}`}
+            >
+              {idx > 0 ? <MetaDot style={META_DOT_COMPACT_STYLE} data-standby-sep="" /> : null}
+              <span data-name="">{entry.role}</span>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
   )
 }
 
@@ -456,7 +503,7 @@ export function TeamSection({
   return (
     <section style={styles.section} data-section="team" data-team="" data-team-mode="roles">
       <SectionHeading title={t('teamHeading')} aside={switcherAside ?? t('teamRoleCount', { count: view.entries.length })} />
-      {chatEntries.length > 0 || !foldUnprovisioned ? (
+      {chatEntries.length > 0 ? (
         <ul style={styles.list}>
           {chatEntries.map(entry => (
             <TeamRoleCard
@@ -473,10 +520,10 @@ export function TeamSection({
               t={t}
             />
           ))}
-          {!foldUnprovisioned && unprovisionedEntries.map(entry => (
-            <UnprovisionedRoleCard key={`role:${entry.role}`} role={entry.role} shadowed={entry.shadowedBy === 'standalone-label'} t={t} />
-          ))}
         </ul>
+      ) : null}
+      {!foldUnprovisioned && unprovisionedEntries.length > 0 ? (
+        <StandbyRolesInlineList entries={unprovisionedEntries} t={t} />
       ) : null}
       {foldUnprovisioned ? (
         <div data-team-idle-group="">
@@ -489,13 +536,7 @@ export function TeamSection({
             expandOnRowClick
             onToggle={toggleIdle}
           >
-            {idleOpen ? (
-              <ul style={styles.list}>
-                {unprovisionedEntries.map(entry => (
-                  <UnprovisionedRoleCard key={`role:${entry.role}`} role={entry.role} shadowed={entry.shadowedBy === 'standalone-label'} t={t} />
-                ))}
-              </ul>
-            ) : null}
+            {idleOpen ? <StandbyRolesInlineList entries={unprovisionedEntries} t={t} /> : null}
           </DisclosureRow>
         </div>
       ) : null}

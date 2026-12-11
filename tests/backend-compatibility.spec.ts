@@ -29,9 +29,9 @@ const cases: readonly {
     outside: ['0.153.99', '0.153.100'],
   },
   {
-    kind: 'agy', range: '>=1.5.4',
-    within: ['1.5.4', '1.5.9', '1.5.10', '1.5.12', '1.5.13', '1.5.14', '1.5.18', '1.6.0', '2.0.0'],
-    outside: ['1.5.3', '1.4.99'],
+    kind: 'agy', range: '>=1.5.15',
+    within: ['1.5.15', '1.5.18', '1.5.20', '1.6.0', '2.0.0'],
+    outside: ['1.5.14', '1.5.10', '1.5.4', '1.5.3', '1.4.99'],
   },
 ]
 
@@ -50,7 +50,8 @@ describe('backendCompatibility', () => {
   })
 
   it('allows a conventional v prefix and compares numeric components', () => {
-    expect(backendCompatibility('agy', 'v1.5.10').supported).toBe(true)
+    expect(backendCompatibility('agy', 'v1.5.15').supported).toBe(true)
+    expect(backendCompatibility('agy', 'v1.5.10').supported).toBe(false)
     expect(backendCompatibility('agy', '1.5.10000000000000000').supported).toBe(true)
     // Numeric component comparison still holds (1.50.0 > 1.5.x) and, with no cap, a far-future release is admitted.
     expect(backendCompatibility('agy', '1.50.0').supported).toBe(true)

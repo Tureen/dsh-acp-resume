@@ -14,6 +14,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AcpContentBlock } from '@agentclientprotocol/sdk'
@@ -1157,5 +1158,80 @@ describe('D58 Step 4 capability handshake & session title', () => {
     const { spec: loadSpec } = makeSpec({ MOCK_SESSION_STORE: store, MOCK_LOAD_SESSION_TITLE: 'Loaded title' })
     const reloaded = await open(loadSpec, { mode: 'load', sessionId: savedId })
     expect(reloaded.sessionTitle).toBe('Loaded title')
+  })
+
+  it('D110 Cleanup 4: pre-prompt out-of-turn drain keeps active background chunks in outOfTurnObserver and out of the next turn output', async () => {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const stderr = new PassThrough()
+    let resolveExit!: (v: { kind: 'exited'; exitCode: number }) => void
+    const done = new Promise<{ kind: 'exited'; exitCode: number }>(r => { resolveExit = r })
+    let lineBuf = ''
+    const sendRpc = (msg: Record<string, unknown>) => { stdout.write(`${JSON.stringify(msg)}\n`) }
+    const finishChild = () => { stdout.end(); stderr.end(); resolveExit({ kind: 'exited', exitCode: 0 }) }
+    stdin.on('finish', finishChild)
+    stdin.on('end', finishChild)
+    stdin.on('data', (chunk: Buffer) => {
+      lineBuf += chunk.toString('utf8')
+      let nl = lineBuf.indexOf('\n')
+      while (nl !== -1) {
+        const line = lineBuf.slice(0, nl).trim()
+        lineBuf = lineBuf.slice(nl + 1)
+        if (line !== '') {
+          const req = JSON.parse(line) as { id?: number | string; method?: string }
+          if (req.method === 'initialize') {
+            sendRpc({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 1, agentCapabilities: {} } })
+          } else if (req.method === 'session/new') {
+            sendRpc({ jsonrpc: '2.0', id: req.id, result: { sessionId: 'remote-drain-1' } })
+          } else if (req.method === 'session/prompt') {
+            sendRpc({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'remote-drain-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '17:54:40' } } } })
+            sendRpc({ jsonrpc: '2.0', id: req.id, result: { stopReason: 'end_turn' } })
+          }
+        }
+        nl = lineBuf.indexOf('\n')
+      }
+    })
+    const conn = await openAcpConnection(
+      {
+        command: 'mock-agy',
+        args: [],
+        cwd: '/tmp',
+        env: {},
+        permission: 'allow',
+        disposeEofGraceMs: 50,
+        disposeGraceMs: 50,
+        spawn: () => ({
+          stdin,
+          stdout,
+          stderr,
+          done,
+          terminate: () => { stdout.end(); stderr.end(); resolveExit({ kind: 'exited', exitCode: 0 }) },
+          waitForExit: async () => { await done },
+        }) as unknown as SubprocessHandle,
+      },
+      { mode: 'new' },
+    )
+    const ootTexts: string[] = []
+    conn.setOutOfTurnObserver((ev) => {
+      if (ev.kind === 'text') ootTexts.push(ev.text)
+    })
+
+    const emitOot = (text: string) => sendRpc({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: 'remote-drain-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } },
+    })
+    emitOot('BG_TAIL_1 ')
+    setTimeout(() => emitOot('BG_TAIL_2 '), 100)
+    setTimeout(() => emitOot('BG_TAIL_3'), 200)
+    await new Promise(r => setTimeout(r, 30))
+
+    const res = await conn.prompt(ask('What time is it?'), live())
+    const outText = res.output.map(b => b.type === 'text' ? b.text : '').join('')
+    expect(outText).toBe('17:54:40')
+    expect(outText).not.toContain('BG_TAIL')
+    expect(ootTexts.join('')).toBe('BG_TAIL_1 BG_TAIL_2 BG_TAIL_3')
+
+    await conn.dispose()
   })
 })

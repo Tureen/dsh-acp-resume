@@ -23,12 +23,27 @@ export interface MentionCandidate {
   readonly botId?: string
 }
 
+/** Ambiguous `@name` mention when >=2 group members share a name and user didn't pick from autocomplete (D106). */
+export interface AmbiguousMention {
+  readonly name: string
+  readonly count: number
+}
+
 /** Result of parsing explicit `@` mentions from a user room post. */
 export interface ParsedMentions {
   readonly chatIds: readonly string[]
   readonly names: readonly string[]
   /** First unrecognized `@token` found in the leading mention cluster at start of message (D100 Round-3). */
   readonly unknownLeadingMention?: string
+  /** Ambiguous `@name` mentions matching >=2 members in the same group without explicit autocomplete disambiguation (D106). */
+  readonly ambiguousMentions?: readonly AmbiguousMention[]
+}
+
+const INVISIBLE_MENTION_CHARS = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g
+
+/** Canonical identity key for duplicate-name and homoglyph/full-width spoofing detection (D106). */
+export function normalizeMentionIdentity(name: string): string {
+  return name.normalize('NFKC').replace(INVISIBLE_MENTION_CHARS, '').replace(/\s+/g, ' ').trim().toLowerCase()
 }
 
 /** Check whether the character immediately before `@` is a valid mention boundary. */
@@ -207,35 +222,214 @@ export function maskNonMentionRegions(text: string): string {
   return buf.join('')
 }
 
-/** Parse explicit `@name` mentions from a user room post. */
-export function parseRoomMentions(text: string, candidates: readonly MentionCandidate[]): ParsedMentions {
-  if (text === '') return { chatIds: [], names: [] }
+/** One handoff proposal detected from a Bot reply's `@<PeerName>` mention (D104). */
+export interface ReplyHandoffProposal {
+  readonly targetChatId: string
+  readonly targetName: string
+  /** Concise one-line handoff intent extracted from the sentence containing `@<PeerName>` (<= ~60 chars). */
+  readonly intent: string
+}
+
+function cleanHandoffIntent(raw: string, targetName: string, maxChars: number): string {
+  // Strip leading list markers / headings / quote markers and strip the `@<targetName>` token itself.
+  let s = raw
+    .replace(/^[ \t]*(?:[-*+]|\d+[.、)）]|#{1,6})\s+/, '')
+    .trim()
+  const escaped = targetName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  s = s.replace(new RegExp(`@${escaped}(?=[\\s,，.。!！?？;；:：)）\\]】}」』”’"']|$)`, 'i'), '').trim()
+  // Trim redundant leading/trailing connectors after removing `@Name` (e.g. `请  接手：` -> `接手…`).
+  s = s
+    .replace(/^(?:请|让|麻烦|交由|交给|由)?\s*(?:[,，:：;；—–-]+\s*)*/, '')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const chars = Array.from(s)
+  if (chars.length <= maxChars) return s
+  return `${chars.slice(0, maxChars).join('')}…`
+}
+
+function extractSentenceAround(text: string, startIdx: number, endIdx: number): string {
+  // Bound to the single line first, then narrow to sentence punctuation around the mention.
+  const lineStart = text.lastIndexOf('\n', startIdx) + 1
+  const nextNl = text.indexOf('\n', endIdx)
+  const lineEnd = nextNl === -1 ? text.length : nextNl
+  const line = text.slice(lineStart, lineEnd)
+  const relStart = startIdx - lineStart
+  const relEnd = endIdx - lineStart
+
+  let sentStart = 0
+  for (let i = relStart - 1; i >= 0; i -= 1) {
+    const ch = line[i]!
+    if (ch === '。' || ch === '！' || ch === '？' || ch === '；' || ch === ';' || ch === '!' || ch === '?') {
+      sentStart = i + 1
+      break
+    }
+    if (ch === '.' && (i + 1 >= line.length || /[\s\u4e00-\u9fff]/.test(line[i + 1]!))) {
+      sentStart = i + 1
+      break
+    }
+  }
+  let sentEnd = line.length
+  for (let i = relEnd; i < line.length; i += 1) {
+    const ch = line[i]!
+    if (ch === '。' || ch === '！' || ch === '？' || ch === '；' || ch === ';' || ch === '!' || ch === '?') {
+      sentEnd = i + 1
+      break
+    }
+    if (ch === '.' && (i + 1 >= line.length || /[\s\u4e00-\u9fff]/.test(line[i + 1]!))) {
+      sentEnd = i + 1
+      break
+    }
+  }
+  return line.slice(sentStart, sentEnd).trim()
+}
+
+/** Refusal / negation cues within 40 characters before `@Peer` that indicate quoting/refusing an action rather than proposing a handoff (D110 review). */
+const HANDOFF_REFUSAL_WINDOW_CHARS = 40
+const HANDOFF_REFUSAL_RE = /(?:拒绝|不会|不执行|不要|不能|无法|严禁|无权|不予|不允许|停止|切勿|绝不|\b(?:refuse|refused|refusing|cannot|can't|won't|will\s+not|do\s+not|don't|decline|declined|reject|rejected|unable\s+to|not\s+going\s+to)\b)/i
+
+/** True when `@Peer` appears within 40 chars after a refusal/negation cue inside the same sentence (so refusal replies never trigger false handoff bars). */
+function isRefusalMentionContext(text: string, startIdx: number, endIdx: number): boolean {
+  const sentence = extractSentenceAround(text, startIdx, endIdx)
+  const lineStart = text.lastIndexOf('\n', startIdx) + 1
+  const beforeOnLine = text.slice(lineStart, startIdx)
+  // Narrow prefix to the same sentence before `@`, capped to the last 40 chars (by code points).
+  const mentionPosInSentence = sentence.lastIndexOf(text.slice(startIdx, endIdx))
+  const prefixInSentence = mentionPosInSentence >= 0 ? sentence.slice(0, mentionPosInSentence) : beforeOnLine
+  const tailChars = Array.from(prefixInSentence).slice(-HANDOFF_REFUSAL_WINDOW_CHARS).join('')
+  return HANDOFF_REFUSAL_RE.test(tailChars)
+}
+
+/**
+ * Detect peer handoff proposals inside a Bot reply using the exact same masking & matching
+ * rules as {@link parseRoomMentions} (fenced code blocks, blockquotes, inline code, quoted
+ * strings, and `@path`/`@scope/pkg` tokens NEVER trigger handoff proposals).
+ * Never proposes a handoff to `authorChatId` itself.
+ */
+export function extractReplyHandoffProposals(
+  text: string,
+  authorChatId: string,
+  candidates: readonly MentionCandidate[],
+  maxIntentChars = 60,
+): readonly ReplyHandoffProposal[] {
+  if (text === '' || candidates.length === 0) return []
   const masked = maskNonMentionRegions(text)
   const sorted = [...candidates]
-    .filter(c => c.name.trim() !== '')
+    .filter(c => c.chatId !== authorChatId && c.name.trim() !== '')
     .sort((a, b) => b.name.length - a.name.length)
+  if (sorted.length === 0) return []
   const candidateLower = sorted.map(c => ({ candidate: c, lower: c.name.toLowerCase(), len: c.name.length }))
 
-  const matchCandidateAt = (afterAt: number): { readonly candidate: MentionCandidate; readonly len: number } | undefined => {
+  const proposals: ReplyHandoffProposal[] = []
+  const seen = new Set<string>()
+  let i = 0
+  while (i < masked.length) {
+    if (masked[i] !== '@') {
+      i += 1
+      continue
+    }
+    const prev = i > 0 ? masked[i - 1] : undefined
+    if (!isMentionLeadingBoundary(prev)) {
+      i += 1
+      continue
+    }
+    const afterAt = i + 1
+    let matched: { readonly candidate: MentionCandidate; readonly len: number } | undefined
+    for (const item of candidateLower) {
+      if (afterAt + item.len > masked.length) continue
+      if (masked.slice(afterAt, afterAt + item.len).toLowerCase() === item.lower) {
+        if (isMentionTrailingBoundary(masked[afterAt + item.len])) {
+          matched = { candidate: item.candidate, len: item.len }
+          break
+        }
+      }
+    }
+    if (matched !== undefined) {
+      const endIdx = afterAt + matched.len
+      if (!seen.has(matched.candidate.chatId) && !isRefusalMentionContext(text, i, endIdx)) {
+        seen.add(matched.candidate.chatId)
+        const sentence = extractSentenceAround(text, i, endIdx)
+        proposals.push({
+          targetChatId: matched.candidate.chatId,
+          targetName: matched.candidate.name,
+          intent: cleanHandoffIntent(sentence, matched.candidate.name, maxIntentChars),
+        })
+      }
+      i = endIdx
+    } else {
+      i = afterAt
+    }
+  }
+  return proposals
+}
+
+/** Parse explicit `@name` mentions from a user room post, enforcing D106 disambiguation for same-name group members. */
+export function parseRoomMentions(
+  text: string,
+  candidates: readonly MentionCandidate[],
+  explicitTargetChatIds?: readonly string[],
+): ParsedMentions {
+  if (text === '') return { chatIds: [], names: [] }
+  const masked = maskNonMentionRegions(text)
+  const validCandidates = candidates.filter(c => c.name.trim() !== '')
+  const sorted = [...validCandidates].sort((a, b) => b.name.length - a.name.length)
+  const candidateLower = sorted.map(c => ({
+    candidate: c,
+    lower: c.name.toLowerCase(),
+    normKey: normalizeMentionIdentity(c.name),
+    len: c.name.length,
+  }))
+
+  // Group candidates by normalized identity so duplicate names (and full-width/zero-width variants) are detected cleanly.
+  const groupByNormKey = new Map<string, MentionCandidate[]>()
+  for (const item of candidateLower) {
+    const arr = groupByNormKey.get(item.normKey) ?? []
+    arr.push(item.candidate)
+    groupByNormKey.set(item.normKey, arr)
+  }
+
+  // Queue explicit chatIds provided by `@` autocomplete selection, grouped by candidate normalized name.
+  const explicitByNormKey = new Map<string, MentionCandidate[]>()
+  if (explicitTargetChatIds !== undefined && explicitTargetChatIds.length > 0) {
+    const byId = new Map(validCandidates.map(c => [c.chatId, c]))
+    for (const chatId of explicitTargetChatIds) {
+      const cand = byId.get(chatId)
+      if (cand === undefined) continue
+      const key = normalizeMentionIdentity(cand.name)
+      const arr = explicitByNormKey.get(key) ?? []
+      arr.push(cand)
+      explicitByNormKey.set(key, arr)
+    }
+  }
+
+  const matchGroupAt = (afterAt: number): {
+    readonly candidates: readonly MentionCandidate[]
+    readonly normKey: string
+    readonly displayName: string
+    readonly len: number
+  } | undefined => {
     for (const item of candidateLower) {
       if (afterAt + item.len > masked.length) continue
       if (masked.slice(afterAt, afterAt + item.len).toLowerCase() === item.lower) {
         const nextChar = masked[afterAt + item.len]
         if (isMentionTrailingBoundary(nextChar)) {
-          return { candidate: item.candidate, len: item.len }
+          const group = groupByNormKey.get(item.normKey) ?? [item.candidate]
+          return { candidates: group, normKey: item.normKey, displayName: item.candidate.name, len: item.len }
         }
       }
     }
     return undefined
   }
 
-  // Check leading mention cluster at start of message for unknown `@word` typos.
+  // Check leading mention cluster at start of message for unknown `@word` typos (incl. full-width/zero-width spoofs!).
   let unknownLeadingMention: string | undefined
   let leadPos = 0
   while (leadPos < text.length && /\s/.test(text[leadPos]!)) leadPos += 1
   while (leadPos < masked.length && masked[leadPos] === '@') {
     const afterAt = leadPos + 1
-    const hit = matchCandidateAt(afterAt)
+    const hit = matchGroupAt(afterAt)
     if (hit !== undefined) {
       leadPos = afterAt + hit.len
       while (leadPos < masked.length && /[\s,，;；:：]/.test(masked[leadPos]!)) leadPos += 1
@@ -255,6 +449,8 @@ export function parseRoomMentions(text: string, candidates: readonly MentionCand
   const matchedIds: string[] = []
   const matchedNames: string[] = []
   const seen = new Set<string>()
+  const ambiguous: AmbiguousMention[] = []
+  const seenAmbiguous = new Set<string>()
 
   let i = 0
   while (i < masked.length) {
@@ -268,19 +464,39 @@ export function parseRoomMentions(text: string, candidates: readonly MentionCand
       continue
     }
     const afterAt = i + 1
-    const hit = matchCandidateAt(afterAt)
+    const hit = matchGroupAt(afterAt)
     if (hit !== undefined) {
-      if (!seen.has(hit.candidate.chatId)) {
-        seen.add(hit.candidate.chatId)
-        matchedIds.push(hit.candidate.chatId)
-        matchedNames.push(hit.candidate.name)
+      if (hit.candidates.length === 1) {
+        const only = hit.candidates[0]!
+        if (!seen.has(only.chatId)) {
+          seen.add(only.chatId)
+          matchedIds.push(only.chatId)
+          matchedNames.push(only.name)
+        }
+      } else {
+        // D106: >=2 group members share this name -> REQUIRE explicit autocomplete selection; NEVER silently wake the first!
+        const explicitQueue = explicitByNormKey.get(hit.normKey)
+        const chosen = explicitQueue?.shift()
+        if (chosen !== undefined) {
+          if (!seen.has(chosen.chatId)) {
+            seen.add(chosen.chatId)
+            matchedIds.push(chosen.chatId)
+            matchedNames.push(chosen.name)
+          }
+        } else if (!seenAmbiguous.has(hit.normKey)) {
+          seenAmbiguous.add(hit.normKey)
+          ambiguous.push({ name: hit.displayName, count: hit.candidates.length })
+        }
       }
       i = afterAt + hit.len
     } else {
       i = afterAt
     }
   }
-  return unknownLeadingMention === undefined
-    ? { chatIds: matchedIds, names: matchedNames }
-    : { chatIds: matchedIds, names: matchedNames, unknownLeadingMention }
+  return {
+    chatIds: matchedIds,
+    names: matchedNames,
+    ...(unknownLeadingMention === undefined ? {} : { unknownLeadingMention }),
+    ...(ambiguous.length === 0 ? {} : { ambiguousMentions: ambiguous }),
+  }
 }

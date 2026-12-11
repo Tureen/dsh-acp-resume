@@ -266,9 +266,9 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
       />,
     )
 
-    // P0-2: Error member `chat-b` MUST show `error` dot (matching left rail), NOT `done`, and Codex Tag lives inside its member chip group!
+    // P0-2 + S3: Error member `chat-b` MUST show `error` cutout badge on BotAvatar (matching left rail), NOT `done`, and Codex Tag lives inside its member chip group!
     const memberBGroup = container.querySelector('[data-room-member-group="chat-b"]')!
-    expect(memberBGroup.querySelector('[data-state-dot]')?.getAttribute('data-state-dot')).toBe('error')
+    expect(memberBGroup.querySelector('[data-bot-avatar-badge="error"]')).not.toBeNull()
     expect(memberBGroup.querySelector('[data-room-codex-notice="chat-b"]')).not.toBeNull()
 
     // Collapsed state: ZERO TurnBlocks mounted!
@@ -497,14 +497,14 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(container.querySelector('[data-room-save-memory]')).toBeNull()
     expect(appendBotMemory).not.toHaveBeenCalled()
 
-    // P1-3 + D103 Node 12: Clicking Bot member row under a Group opens its group-dedicated session with `<组名> · <Bot 名>` heading (NEVER internal `chat-bot-fe`!) + group breadcrumb!
-    fireEvent.click(container.querySelector('[data-bot-row="bot-1"]')!)
-    const headingText = container.querySelector('[data-detail-heading]')?.textContent ?? ''
-    expect(headingText).toContain('War Room')
-    expect(headingText).toContain('Architect')
+    // S1 (D107): Clicking Bot mini avatar under a Group opens Focus Direct View inside the SAME group (single-row header with `← 回到群` + Bot name, NEVER internal `chat-bot-fe`!).
+    fireEvent.click(container.querySelector('[data-bot-avatar="bot-1"]')!)
+    expect(container.querySelector('[data-room-focus-header="chat-bot-fe"]')).not.toBeNull()
+    expect(container.querySelector('[data-room-title]')?.textContent).toContain('Architect')
+    expect(container.querySelector('[data-focus-back-to-group]')).not.toBeNull()
   })
 
-  it('Control ⑦ (B3) & P1-5: CreateGroupModal & GroupSettingsModal disclose pre-group 1:1 private chat visibility and use 「移出」 button copy', () => {
+  it('Control ⑦ (B3) & Amendment ①: CreateGroupModal & GroupSettingsModal disclose prior conversation visibility on join and use 「移出」 button copy', () => {
     const candidates = [{ chatId: 'c1', name: 'Alpha', cwd: '/repo/a', botId: 'bot-alpha' }]
     const group: PanelGroupRecord = { id: 'g1', name: 'Team', hostChatId: 'c2', members: [{ chatId: 'c2' }], createdAt: 1, updatedAt: 1 }
     const memberChat: PanelChat & { readonly displayName: string } = {
@@ -514,7 +514,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     const r1 = render(
       <CreateGroupModal open candidates={candidates} onCreate={async () => {}} onClose={() => {}} t={t} />,
     )
-    expect(r1.container.querySelector('[data-group-privacy-notice]')?.textContent).toContain('此前与你的私聊记录')
+    expect(r1.container.querySelector('[data-group-privacy-notice]')?.textContent).toContain('之前的对话记录将对同组成员可读')
     r1.unmount()
 
     const r2 = render(
@@ -531,7 +531,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
         t={t}
       />,
     )
-    expect(r2.container.querySelector('[data-group-privacy-notice]')?.textContent).toContain('此前与你的私聊记录')
+    expect(r2.container.querySelector('[data-group-privacy-notice]')?.textContent).toContain('之前的对话记录将对同组成员可读')
     expect(r2.container.querySelector('[data-group-remove-member="c2"]')?.textContent).toBe(zh.workbenchGroupRemoveMember)
     expect(r2.container.querySelector('[data-group-remove-member="c2"]')?.textContent).not.toBe(zh.delete)
   })
@@ -646,7 +646,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(joinBtn).toBeDefined()
     fireEvent.click(joinBtn)
     expect(addGroupMember).not.toHaveBeenCalled()
-    expect(container.querySelector('[data-modal-description]')?.textContent).toContain('此前与你的私聊记录')
+    expect(container.querySelector('[data-modal-description]')?.textContent).toContain('之前的对话记录将对同组成员可读')
     await act(async () => {
       fireEvent.click(container.querySelector('[data-bot-join-confirm]')!)
     })
@@ -760,7 +760,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(input.value).toBe('@NewReviewer ')
     expect(document.activeElement).toBe(input)
 
-    // 2. ReplyPicker dynamically reflects audience: `@NewReviewer ` -> `回复：NewReviewer`; `@Builder ` -> `插话：Builder`; empty -> `主 Bot：NewReviewer`.
+    // 2. ReplyPicker dynamically reflects audience: `@NewReviewer ` -> `回复：NewReviewer`; `@Builder ` -> `插话：Builder`; empty -> D105 Rule 2 routes to in-flight Builder (`插话：Builder`)!
     const pickerBtn = container.querySelector('[data-room-reply-picker]')!
     expect(pickerBtn.textContent).toContain('回复：NewReviewer')
     fireEvent.change(input, { target: { value: '@Builder ', selectionStart: 9 } })
@@ -768,9 +768,11 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     fireEvent.change(input, { target: { value: '@NewReviewer @Builder hi', selectionStart: 24 } })
     expect(pickerBtn.textContent).toContain('将回复：2 位成员')
     fireEvent.change(input, { target: { value: '', selectionStart: 0 } })
-    expect(pickerBtn.textContent).toContain('将回复：NewReviewer')
+    expect(pickerBtn.textContent).toContain('插话：Builder')
 
     // 3. Clicking ReplyPicker menu switches default host to `chat-b`!
+    // (When input has explicit `@NewReviewer `, ReplyPicker shows direct host list; when empty with Builder running, it's in follow-up mode.)
+    fireEvent.change(input, { target: { value: '@NewReviewer ', selectionStart: 13 } })
     fireEvent.click(pickerBtn)
     const builderMenuItem = [...container.querySelectorAll('[role="menuitem"]')].find(el => el.textContent?.includes('Builder'))!
     expect(builderMenuItem).toBeDefined()
@@ -992,7 +994,8 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     const extBanner = container.querySelector('[data-room-external-running="chat-solo"]')!
     expect(extBanner).not.toBeNull()
     expect(extBanner.textContent).toContain('Toolhub 主设计架构师')
-    expect(extBanner.textContent).toContain('正在私聊中运行')
+    expect(extBanner.textContent).toContain('正在其他会话中运行')
+    expect(extBanner.textContent).not.toContain('私聊')
     fireEvent.click(container.querySelector('[data-room-external-open="chat-solo"]')!)
     expect(onOpenChat).toHaveBeenCalledWith('chat-solo')
 

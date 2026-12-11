@@ -25,11 +25,13 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react'
+import { BotAvatar, type BotAvatarBadgeKind } from './bot-avatar.tsx'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import { AcpMarkdownLinks, type OpenWorkspacePathFn, type WorkbenchFilePreviewRequest } from './markdown-links.tsx'
 import type {
   GroupDomainSourceFace,
   PanelGroupBoard,
+  PanelGroupBoardEntry,
   PanelGroupReplyPost,
   PanelGroupTask,
   PanelGroupTurnActivity,
@@ -90,7 +92,7 @@ const styles = {
     overflow: 'hidden',
   },
   panelWide: {
-    width: 288,
+    width: 'clamp(288px, 22vw, 400px)',
     flex: 'none',
     borderLeft: CARD_BORDER,
   },
@@ -200,6 +202,174 @@ const styles = {
     minWidth: 0,
     boxSizing: 'border-box',
   },
+  taskAccentDoing: {
+    borderLeftWidth: 2,
+    borderLeftStyle: 'solid',
+    borderLeftColor: 'var(--dsw-alias-state-business-primary)',
+  },
+  taskAccentBlocked: {
+    borderLeftWidth: 2,
+    borderLeftStyle: 'solid',
+    borderLeftColor: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-error-primary))',
+  },
+  taskAccentTodo: {
+    border: 'none',
+    borderBottom: CARD_BORDER,
+    borderRadius: 0,
+    background: 'transparent',
+    padding: '6px 4px',
+  },
+  taskAccentDone: {
+    border: 'none',
+    borderBottom: CARD_BORDER,
+    borderRadius: 0,
+    background: 'transparent',
+  },
+  boardTierBlock: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 3,
+    minWidth: 0,
+  },
+  boardTierLabel: {
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 600,
+    lineHeight: '15px',
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  boardTierLabelPitfall: {
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 600,
+    lineHeight: '15px',
+    color: 'var(--dsw-alias-state-warning-primary, #D97706)',
+  },
+  boardCurrentText: {
+    margin: 0,
+    fontSize: FONT_SIZE_SMALL,
+    lineHeight: 1.5,
+    color: 'var(--dsw-alias-label-primary)',
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+  },
+  boardTierList: {
+    margin: 0,
+    paddingLeft: 14,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 2,
+    minWidth: 0,
+  },
+  boardDoneItem: {
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: 1.45,
+    color: 'var(--dsw-alias-label-tertiary)',
+    overflowWrap: 'anywhere',
+  },
+  boardPitfallItem: {
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: 1.45,
+    color: 'var(--dsw-alias-label-secondary)',
+    overflowWrap: 'anywhere',
+  },
+  memoryBox: {
+    margin: 0,
+    padding: '8px 10px',
+    borderRadius: CARD_RADIUS,
+    border: CARD_BORDER,
+    background: CARD_SURFACE,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: 1.5,
+    color: 'var(--dsw-alias-label-secondary)',
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+    maxHeight: 220,
+    overflowY: 'auto',
+    fontFamily: 'inherit',
+  },
+  taskDoneCompactCard: {
+    padding: '5px 8px 5px 9px',
+    gap: 3,
+  },
+  taskDoneCompactRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+  },
+  taskDoneCheck: {
+    flex: 'none',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    color: 'var(--dsw-alias-state-success-primary, var(--dsw-alias-state-business-primary))',
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 700,
+    lineHeight: '16px',
+  },
+  taskDoneTitleSingle: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: FONT_SIZE_SMALL,
+    fontWeight: 400,
+    lineHeight: '17px',
+    color: 'var(--dsw-alias-label-secondary)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  kanbanProgressRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    padding: '2px 2px 4px',
+    minWidth: 0,
+  },
+  kanbanProgressTrack: {
+    flex: 1,
+    minWidth: 0,
+    height: 4,
+    borderRadius: 999,
+    background: 'var(--dsw-alias-border-l2)',
+    overflow: 'hidden',
+  },
+  kanbanProgressFill: {
+    height: '100%',
+    borderRadius: 999,
+    background: 'var(--dsw-alias-state-success-primary, var(--dsw-alias-state-business-primary))',
+    transition: 'width 200ms cubic-bezier(0.2, 0.8, 0.2, 1)',
+  },
+  kanbanProgressCount: {
+    flex: 'none',
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 500,
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontVariantNumeric: 'tabular-nums',
+  },
+  kanbanGroup: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 5,
+    minWidth: 0,
+  },
+  kanbanGroupHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+    padding: '2px 2px 0',
+    minWidth: 0,
+  },
+  kanbanGroupLabel: {
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 600,
+    color: 'var(--dsw-alias-label-tertiary)',
+    letterSpacing: '0.01em',
+  },
+  kanbanGroupCount: {
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontVariantNumeric: 'tabular-nums',
+  },
   itemCardBlocked: {
     borderColor: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-border-l2))',
   },
@@ -219,14 +389,6 @@ const styles = {
     justifyContent: 'center',
     height: 17,
     flex: 'none',
-  },
-  taskId: {
-    flex: 'none',
-    fontSize: FONT_SIZE_MICRO,
-    fontWeight: 600,
-    lineHeight: '17px',
-    color: 'var(--dsw-alias-label-tertiary)',
-    fontVariantNumeric: 'tabular-nums',
   },
   taskToggleBtn: {
     flex: 1,
@@ -260,7 +422,7 @@ const styles = {
     overflow: 'hidden',
     display: '-webkit-box',
     WebkitBoxOrient: 'vertical',
-    WebkitLineClamp: 2,
+    WebkitLineClamp: 3,
   },
   taskTitleExpanded: {
     flex: 1,
@@ -411,7 +573,7 @@ const styles = {
     overflow: 'hidden',
     display: '-webkit-box',
     WebkitBoxOrient: 'vertical',
-    WebkitLineClamp: 3,
+    WebkitLineClamp: 4,
   },
   boardBody: {
     minWidth: 0,
@@ -472,6 +634,37 @@ const styles = {
     whiteSpace: 'nowrap',
     minWidth: 0,
   },
+  taskHandoffRow: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+    marginTop: 4,
+    paddingTop: 4,
+    borderTop: '0.5px solid var(--dsw-alias-border-l2)',
+    minWidth: 0,
+  },
+  taskHandoffApproved: {
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+    lineHeight: '18px',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  taskHandoffBtn: {
+    height: 22,
+    padding: '0 8px',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    flex: 'none',
+  },
+  taskHandoffErr: {
+    margin: 0,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: 1.4,
+    color: 'var(--dsw-alias-state-error-label)',
+  },
 } satisfies Record<string, CSSProperties>
 
 function taskDotState(status: PanelGroupTask['status']): StateDotState {
@@ -499,15 +692,33 @@ function taskStatusLabel(status: PanelGroupTask['status'], t: PanelTranslate): s
  */
 function boardPreviewContent(content: string): string {
   const stripped = content.replace(/^\s*#{1,6}\s*(?:结论|核心结论|摘要|总结|Conclusion|Summary)\s*(?:\r?\n)+/i, '')
-  return cleanPreview(stripped, { maxLines: 3, maxChars: 180 }) || cleanPreview(content, { maxLines: 3, maxChars: 180 }) || content
+  return cleanPreview(stripped, { maxLines: 4, maxChars: 240 }) || cleanPreview(content, { maxLines: 4, maxChars: 240 }) || content
+}
+
+const DONE_VISIBLE_LIMIT = 5
+
+function taskAccentStyle(status: PanelGroupTask['status'], deleted: boolean): CSSProperties {
+  if (deleted) return styles.taskAccentTodo
+  switch (status) {
+    case 'doing': return styles.taskAccentDoing
+    case 'blocked': return styles.taskAccentBlocked
+    case 'done': return styles.taskAccentDone
+    case 'todo': return styles.taskAccentTodo
+  }
 }
 
 const TaskItemCard = memo(function TaskItemCard({
   task,
   deleted,
   highlighted,
+  justSettled = false,
   now,
   canPurge,
+  handoffTarget,
+  handoffApproved = false,
+  handoffApproving = false,
+  handoffError,
+  onApproveHandoff,
   onRequestPurge,
   onJumpToPost,
   t,
@@ -515,8 +726,14 @@ const TaskItemCard = memo(function TaskItemCard({
   readonly task: PanelGroupTask
   readonly deleted: boolean
   readonly highlighted: boolean
+  readonly justSettled?: boolean
   readonly now: number
   readonly canPurge: boolean
+  readonly handoffTarget?: { readonly chatId: string; readonly name: string; readonly busy: boolean }
+  readonly handoffApproved?: boolean
+  readonly handoffApproving?: boolean
+  readonly handoffError?: string
+  readonly onApproveHandoff?: (task: PanelGroupTask, targetChatId: string) => void
   readonly onRequestPurge: (task: PanelGroupTask) => void
   readonly onJumpToPost?: (seq: number) => void
   readonly t: PanelTranslate
@@ -526,6 +743,7 @@ const TaskItemCard = memo(function TaskItemCard({
   const icons = domainIcons()
   const statusLabel = taskStatusLabel(task.status, t)
   const hasJump = task.sourcePostSeq !== undefined && onJumpToPost !== undefined
+  const isDoneCompact = !deleted && task.status === 'done'
 
   const blockedLine = !deleted && task.status === 'blocked' && task.blockedReason !== undefined
     ? `${task.blockedReason}${task.blockedOn !== undefined ? ` (${t('taskBlockedOnLabel', { target: task.blockedOn })})` : ''}`
@@ -558,7 +776,8 @@ const TaskItemCard = memo(function TaskItemCard({
 
   const cardStyle: CSSProperties = {
     ...styles.itemCard,
-    ...(task.status === 'blocked' && !deleted ? styles.itemCardBlocked : {}),
+    ...taskAccentStyle(task.status, deleted),
+    ...(isDoneCompact ? styles.taskDoneCompactCard : {}),
     ...(highlighted ? styles.itemCardHighlighted : {}),
   }
 
@@ -567,6 +786,88 @@ const TaskItemCard = memo(function TaskItemCard({
   const actorTitle = hasExtraActor
     ? t('taskMetaParticipantsTitle', { assignee: task.assigneeName!, updater: task.updatedBy.name })
     : (!deleted && task.assigneeName !== undefined ? t('taskAssigneeLabel', { name: task.assigneeName }) : primaryName)
+
+  const menuNode = menuItems.length > 0 ? (
+    <Menu
+      open={menuOpen}
+      onClose={() => { setMenuOpen(false) }}
+      portal
+      autoFocus
+      align="end"
+      items={menuItems}
+      onSelect={(id) => {
+        setMenuOpen(false)
+        if (id === 'toggle-detail') setExpanded(v => !v)
+        else if (id === 'jump-post' && task.sourcePostSeq !== undefined) onJumpToPost?.(task.sourcePostSeq)
+        else if (id === 'purge') onRequestPurge(task)
+      }}
+      anchor={(
+        <Button
+          size="sm"
+          variant="ghost"
+          className="acp-kanban-more-btn"
+          style={styles.iconBtn}
+          aria-label={t('sharedDomainMoreActionsAria')}
+          data-domain-task-menu={task.id}
+          data-kanban-more-visible=""
+          onClick={() => { setMenuOpen(v => !v) }}
+        >
+          {icons.more}
+        </Button>
+      )}
+    />
+  ) : null
+
+  if (isDoneCompact) {
+    return (
+      <div
+        className={justSettled ? 'acp-kanban-settled' : undefined}
+        style={cardStyle}
+        data-domain-task={task.id}
+        data-domain-task-status="done"
+        data-domain-task-compact=""
+        data-domain-task-settled={justSettled ? '' : undefined}
+        data-domain-task-expanded={expanded ? task.id : undefined}
+      >
+        <div style={styles.taskDoneCompactRow}>
+          <button
+            type="button"
+            style={{ ...styles.taskToggleBtn, flexDirection: 'row', alignItems: 'center', gap: 6 }}
+            aria-expanded={canExpand ? expanded : undefined}
+            data-domain-task-toggle={task.id}
+            onClick={() => { if (canExpand) setExpanded(v => !v) }}
+          >
+            <span style={styles.taskDoneCheck} aria-label={statusLabel} title={statusLabel}>✓</span>
+            <span
+              style={expanded ? styles.taskTitleExpanded : styles.taskDoneTitleSingle}
+              title={task.title}
+              data-domain-task-title={task.id}
+            >
+              {task.title}
+            </span>
+          </button>
+          <span
+            style={styles.boardTime}
+            title={formatTurnTimeTitle(t, { at: task.updatedAt }, now)}
+          >
+            {formatTurnTime(t, { at: task.updatedAt }, now)}
+          </span>
+          {menuNode}
+        </div>
+        {expanded ? (
+          <div style={styles.taskDetailExpandedBox} data-domain-task-detail-full={task.id}>
+            {outcomeLine !== undefined ? (
+              <p style={styles.taskDetail} data-domain-task-outcome={task.id}>{outcomeLine}</p>
+            ) : null}
+            <div style={styles.metaLine} data-domain-task-meta={task.id}>
+              <span style={styles.metaName} title={actorTitle}>{primaryName}</span>
+              {task.updatedBy.kind === 'bot' ? <Tag tone="neutral">{t('sharedDomainAiBadge')}</Tag> : null}
+            </div>
+          </div>
+        ) : null}
+      </div>
+    )
+  }
 
   return (
     <div
@@ -584,26 +885,9 @@ const TaskItemCard = memo(function TaskItemCard({
           onClick={() => { if (canExpand) setExpanded(v => !v) }}
         >
           <div style={styles.taskTitleRow}>
-            <span style={styles.taskDotWrap} title={statusLabel} aria-label={statusLabel}>
-              {!deleted && task.status === 'doing' ? (
-                <span
-                  data-state-dot="ongoing"
-                  style={{
-                    display: 'inline-block',
-                    width: 6,
-                    height: 6,
-                    borderRadius: '50%',
-                    background: 'var(--dsw-alias-state-business-primary)',
-                  }}
-                />
-              ) : (
-                <StateDot state={deleted ? 'idle' : taskDotState(task.status)} />
-              )}
-            </span>
-            <span style={styles.taskId}>{task.id}</span>
             <span
               style={expanded ? styles.taskTitleExpanded : styles.taskTitleClamped}
-              title={task.title}
+              title={`${statusLabel} — ${task.title}`}
               data-domain-task-title={task.id}
             >
               {task.title}
@@ -622,34 +906,7 @@ const TaskItemCard = memo(function TaskItemCard({
           ) : null}
         </button>
 
-        {menuItems.length > 0 ? (
-          <Menu
-            open={menuOpen}
-            onClose={() => { setMenuOpen(false) }}
-            portal
-            autoFocus
-            align="end"
-            items={menuItems}
-            onSelect={(id) => {
-              setMenuOpen(false)
-              if (id === 'toggle-detail') setExpanded(v => !v)
-              else if (id === 'jump-post' && task.sourcePostSeq !== undefined) onJumpToPost?.(task.sourcePostSeq)
-              else if (id === 'purge') onRequestPurge(task)
-            }}
-            anchor={(
-              <Button
-                size="sm"
-                variant="ghost"
-                style={styles.iconBtn}
-                aria-label={t('sharedDomainMoreActionsAria')}
-                data-domain-task-menu={task.id}
-                onClick={() => { setMenuOpen(v => !v) }}
-              >
-                {icons.more}
-              </Button>
-            )}
-          />
-        ) : null}
+        {menuNode}
       </div>
 
       {/* D62 / D77: full task details mount ONLY while expanded (bounded scroll box). */}
@@ -682,12 +939,46 @@ const TaskItemCard = memo(function TaskItemCard({
           {formatTurnTime(t, { at: deleted ? (task.deletedAt ?? task.updatedAt) : task.updatedAt }, now)}
         </span>
       </div>
+
+      {/* D104: Lightweight handoff approval button on actionable tasks assigned to an idle peer (synced with reply card). */}
+      {!deleted && (task.status === 'todo' || task.status === 'blocked') && handoffTarget !== undefined && (handoffApproved || (!handoffTarget.busy && onApproveHandoff !== undefined)) ? (
+        <div style={styles.taskHandoffRow} data-domain-task-handoff-row={task.id}>
+          {handoffApproved ? (
+            <span style={styles.taskHandoffApproved} data-domain-task-handoff-approved={task.id}>
+              {t('roomHandoffApproved', { name: handoffTarget.name })}
+            </span>
+          ) : (
+            <Button
+              size="sm"
+              variant="outline"
+              style={styles.taskHandoffBtn}
+              disabled={handoffApproving}
+              data-domain-task-handoff={task.id}
+              onClick={() => { onApproveHandoff?.(task, handoffTarget.chatId) }}
+            >
+              {handoffApproving
+                ? t('roomHandoffApproving')
+                : t('roomHandoffTaskButton', { name: handoffTarget.name })}
+            </Button>
+          )}
+        </div>
+      ) : null}
+      {handoffError !== undefined ? (
+        <p style={styles.taskHandoffErr} role="alert" data-domain-task-handoff-error={task.id}>
+          {handoffError}
+        </p>
+      ) : null}
     </div>
   )
 })
 
+const BOARD_DONE_VISIBLE_LIMIT = 3
+const BOARD_PITFALL_VISIBLE_LIMIT = 2
+
 const BoardMemberCard = memo(function BoardMemberCard({
   board,
+  avatar,
+  avatarBadge,
   cwd,
   expanded,
   highlighted,
@@ -701,6 +992,8 @@ const BoardMemberCard = memo(function BoardMemberCard({
   t,
 }: {
   readonly board: PanelGroupBoard
+  readonly avatar?: string
+  readonly avatarBadge?: BotAvatarBadgeKind
   readonly cwd?: string
   readonly expanded: boolean
   readonly highlighted: boolean
@@ -714,8 +1007,12 @@ const BoardMemberCard = memo(function BoardMemberCard({
   readonly t: PanelTranslate
 }): ReactNode {
   const [menuOpen, setMenuOpen] = useState(false)
+  const [showAllDone, setShowAllDone] = useState(false)
+  const [showAllPitfalls, setShowAllPitfalls] = useState(false)
   const icons = domainIcons()
-  const isEmpty = board.bytes === 0 || board.content.trim() === ''
+  const entries: readonly PanelGroupBoardEntry[] = board.entries ?? []
+  const hasTiered = entries.length > 0
+  const isEmpty = !hasTiered && board.content.trim() === ''
   const hasJump = !isEmpty && board.sourcePostSeq !== undefined && onJumpToPost !== undefined
   const menuItems = useMemo<readonly MenuEntry[]>(() => {
     const out: MenuEntry[] = []
@@ -723,6 +1020,18 @@ const BoardMemberCard = memo(function BoardMemberCard({
     if (canClear && !isEmpty) out.push({ id: 'clear', label: t('boardClearAction'), danger: true })
     return out
   }, [canClear, hasJump, isEmpty, t])
+
+  const tiered = useMemo(() => {
+    let current: PanelGroupBoardEntry | undefined
+    const done: PanelGroupBoardEntry[] = []
+    const pitfalls: PanelGroupBoardEntry[] = []
+    for (const e of entries) {
+      if (e.kind === 'current' && current === undefined) current = e
+      else if (e.kind === 'done') done.push(e)
+      else if (e.kind === 'pitfall') pitfalls.push(e)
+    }
+    return { current, done, pitfalls }
+  }, [entries])
 
   // D103 information density: empty boards collapse to a single quiet line instead of occupying a full card.
   if (isEmpty) {
@@ -733,6 +1042,7 @@ const BoardMemberCard = memo(function BoardMemberCard({
         data-domain-board={board.chatId}
         data-domain-board-empty={board.chatId}
       >
+        <BotAvatar botId={board.botId} chatId={board.chatId} name={board.authorName} avatar={avatar} size={18} badge={avatarBadge} still />
         <span style={styles.emptyBoardOwner} title={board.authorName}>{board.authorName}</span>
         <MetaDot style={META_DOT_INLINE_STYLE} />
         <span style={styles.emptyBoardLabel}>{t('boardEmpty')}</span>
@@ -745,10 +1055,16 @@ const BoardMemberCard = memo(function BoardMemberCard({
     ...(highlighted ? styles.itemCardHighlighted : {}),
   }
 
+  const visibleDone = showAllDone ? tiered.done : tiered.done.slice(0, BOARD_DONE_VISIBLE_LIMIT)
+  const hiddenDoneCount = Math.max(0, tiered.done.length - visibleDone.length)
+  const visiblePitfalls = showAllPitfalls ? tiered.pitfalls : tiered.pitfalls.slice(0, BOARD_PITFALL_VISIBLE_LIMIT)
+  const hiddenPitfallCount = Math.max(0, tiered.pitfalls.length - visiblePitfalls.length)
+
   return (
     <div style={cardStyle} data-domain-board={board.chatId}>
       <div style={{ ...styles.itemHeader, alignItems: 'center' }} title={t('boardOwnerWritable')}>
         <div style={styles.boardTitleGroup}>
+          <BotAvatar botId={board.botId} chatId={board.chatId} name={board.authorName} avatar={avatar} size={18} badge={avatarBadge} still />
           <span style={styles.boardOwner} title={board.authorName}>{board.authorName}</span>
           {board.updatedAt !== undefined ? (
             <>
@@ -759,7 +1075,6 @@ const BoardMemberCard = memo(function BoardMemberCard({
             </>
           ) : null}
         </div>
-        <Tag tone="neutral">{t('sharedDomainAiBadge')}</Tag>
         {menuItems.length > 0 ? (
           <Menu
             open={menuOpen}
@@ -777,9 +1092,11 @@ const BoardMemberCard = memo(function BoardMemberCard({
               <Button
                 size="sm"
                 variant="ghost"
+                className="acp-kanban-more-btn"
                 style={styles.iconBtn}
                 aria-label={t('sharedDomainMoreActionsAria')}
                 data-domain-board-menu={board.chatId}
+                data-kanban-more-visible=""
                 onClick={() => { setMenuOpen(v => !v) }}
               >
                 {icons.more}
@@ -789,9 +1106,68 @@ const BoardMemberCard = memo(function BoardMemberCard({
         ) : null}
       </div>
 
-      {expanded ? (
+      {hasTiered ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }} data-domain-board-tiered={board.chatId}>
+          {tiered.current !== undefined ? (
+            <div style={styles.boardTierBlock} data-board-tier-current={board.chatId}>
+              <span style={styles.boardTierLabel}>{t('boardTierCurrent')}</span>
+              <p style={styles.boardCurrentText}>{tiered.current.text}</p>
+            </div>
+          ) : null}
+          {tiered.done.length > 0 ? (
+            <div style={styles.boardTierBlock} data-board-tier-done={board.chatId}>
+              <span style={styles.boardTierLabel}>{`${t('boardTierDone')} (${tiered.done.length})`}</span>
+              <ul style={styles.boardTierList}>
+                {visibleDone.map(item => (
+                  <li key={item.id} style={styles.boardDoneItem} data-board-done-entry={item.id}>
+                    {item.text}
+                  </li>
+                ))}
+              </ul>
+              {tiered.done.length > BOARD_DONE_VISIBLE_LIMIT ? (
+                <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    style={styles.boardLinkBtn}
+                    data-board-done-toggle={board.chatId}
+                    onClick={() => { setShowAllDone(v => !v) }}
+                  >
+                    {showAllDone ? t('boardCollapse') : t('boardDoneShowMore', { count: hiddenDoneCount })}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          {tiered.pitfalls.length > 0 ? (
+            <div style={styles.boardTierBlock} data-board-tier-pitfall={board.chatId}>
+              <span style={styles.boardTierLabelPitfall}>{`${t('boardTierPitfall')} (${tiered.pitfalls.length})`}</span>
+              <ul style={styles.boardTierList}>
+                {visiblePitfalls.map(item => (
+                  <li key={item.id} style={styles.boardPitfallItem} data-board-pitfall-entry={item.id}>
+                    {item.text}
+                  </li>
+                ))}
+              </ul>
+              {tiered.pitfalls.length > BOARD_PITFALL_VISIBLE_LIMIT ? (
+                <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    style={styles.boardLinkBtn}
+                    data-board-pitfall-toggle={board.chatId}
+                    onClick={() => { setShowAllPitfalls(v => !v) }}
+                  >
+                    {showAllPitfalls ? t('boardCollapse') : t('boardPitfallShowMore', { count: hiddenPitfallCount })}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : expanded ? (
         <>
-          {/* D62 / D77: full Markdown mounts ONLY while this specific board is expanded. */}
+          {/* Legacy markdown fallback (D62 / D77): full Markdown mounts ONLY while expanded. */}
           <div style={styles.boardBody} data-domain-board-full={board.chatId}>
             <AcpMarkdownLinks
               cwd={cwd ?? '/'}
@@ -837,12 +1213,32 @@ const BoardMemberCard = memo(function BoardMemberCard({
   )
 })
 
+export interface SharedDomainHandoffMember {
+  readonly chatId: string
+  readonly name: string
+  readonly busy: boolean
+}
+
+export interface SharedDomainFocusBotInfo {
+  readonly chatId: string
+  readonly botId?: string
+  readonly name: string
+  readonly avatar?: string
+  readonly memory?: string
+  readonly memoryLoading?: boolean
+}
+
 export interface SharedDomainPanelProps {
   readonly domain: GroupDomainSourceFace
   readonly wide: boolean
   readonly compact?: boolean
   readonly cwdByChatId?: ReadonlyMap<string, string>
+  readonly memberAvatars?: ReadonlyMap<string, { readonly avatar?: string; readonly badge?: BotAvatarBadgeKind }>
+  readonly focusBot?: SharedDomainFocusBotInfo
   readonly highlighted?: SharedDomainHighlight
+  readonly handoffMembers?: readonly SharedDomainHandoffMember[]
+  readonly isTaskHandoffApproved?: (task: PanelGroupTask) => boolean
+  readonly onApproveTaskHandoff?: (task: PanelGroupTask, targetChatId: string) => Promise<void>
   readonly onClearBoard?: (chatId: string) => Promise<void>
   readonly onPurgeTask?: (taskId: string) => Promise<void>
   readonly onJumpToPost?: (seq: number) => void
@@ -853,7 +1249,7 @@ export interface SharedDomainPanelProps {
 }
 
 /**
- * Read-only right panel for one Group's Shared Domain (Work Items + Per-Bot Boards).
+ * Read-only right panel for one Group's Shared Domain (Work Items + Per-Bot Boards + Focus Bot Memory).
  * Contains ZERO editing controls for humans; exposes only warning-confirmed safety escape hatches.
  */
 export const SharedDomainPanel = memo(function SharedDomainPanel({
@@ -861,7 +1257,12 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   wide,
   compact = false,
   cwdByChatId,
+  memberAvatars,
+  focusBot,
   highlighted,
+  handoffMembers,
+  isTaskHandoffApproved,
+  onApproveTaskHandoff,
   onClearBoard,
   onPurgeTask,
   onJumpToPost,
@@ -875,29 +1276,99 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   const icons = domainIcons()
 
   const [tasksOpen, setTasksOpen] = useState(true)
-  const [doneOpen, setDoneOpen] = useState(false)
+  const [doneShowAll, setDoneShowAll] = useState(false)
   const [deletedOpen, setDeletedOpen] = useState(false)
   const [boardsOpen, setBoardsOpen] = useState(true)
+  const [memoryOpen, setMemoryOpen] = useState(true)
   const [expandedBoards, setExpandedBoards] = useState<ReadonlySet<string>>(() => new Set())
   const [pendingClearBoard, setPendingClearBoard] = useState<PanelGroupBoard | undefined>(undefined)
   const [pendingPurgeTask, setPendingPurgeTask] = useState<PanelGroupTask | undefined>(undefined)
   const [actionBusy, setActionBusy] = useState(false)
+  const [approvingTasks, setApprovingTasks] = useState<ReadonlySet<string>>(() => new Set())
+  const [taskHandoffErrors, setTaskHandoffErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
 
-  const openTasks = useMemo(() => {
-    const rank: Record<PanelGroupTask['status'], number> = { blocked: 0, doing: 1, todo: 2, done: 3 }
-    return snap.tasks
-      .filter(item => item.status !== 'done')
-      .slice()
-      .sort((a, b) => (rank[a.status] - rank[b.status]) || (b.updatedAt - a.updatedAt))
+  const handoffMemberById = useMemo(
+    () => new Map((handoffMembers ?? []).map(m => [m.chatId, m])),
+    [handoffMembers],
+  )
+
+  const handleApproveTaskHandoff = useCallback((task: PanelGroupTask, targetChatId: string) => {
+    if (onApproveTaskHandoff === undefined || approvingTasks.has(task.id)) return
+    setApprovingTasks(prev => new Set(prev).add(task.id))
+    setTaskHandoffErrors(prev => {
+      if (!prev.has(task.id)) return prev
+      const next = new Map(prev)
+      next.delete(task.id)
+      return next
+    })
+    void onApproveTaskHandoff(task, targetChatId)
+      .catch((error: unknown) => {
+        const msg = error instanceof Error && error.message.trim() !== ''
+          ? error.message
+          : t('roomHandoffErrorGeneric')
+        setTaskHandoffErrors(prev => new Map(prev).set(task.id, msg))
+      })
+      .finally(() => {
+        setApprovingTasks(prev => {
+          if (!prev.has(task.id)) return prev
+          const next = new Set(prev)
+          next.delete(task.id)
+          return next
+        })
+      })
+  }, [approvingTasks, onApproveTaskHandoff, t])
+
+  // Track non-done -> done transitions to play a 200ms Kanban settle animation (reduced-motion safe via CSS).
+  const prevStatusByIdRef = useRef<Map<string, PanelGroupTask['status']>>(new Map())
+  const [recentlySettledIds, setRecentlySettledIds] = useState<ReadonlySet<string>>(() => new Set())
+  useEffect(() => {
+    const prev = prevStatusByIdRef.current
+    const newlyDone: string[] = []
+    for (const item of snap.tasks) {
+      const oldStatus = prev.get(item.id)
+      if (oldStatus !== undefined && oldStatus !== 'done' && item.status === 'done') {
+        newlyDone.push(item.id)
+      }
+    }
+    const nextMap = new Map<string, PanelGroupTask['status']>()
+    for (const item of snap.tasks) nextMap.set(item.id, item.status)
+    prevStatusByIdRef.current = nextMap
+    if (newlyDone.length === 0) return
+    setRecentlySettledIds(curr => {
+      const next = new Set(curr)
+      for (const id of newlyDone) next.add(id)
+      return next
+    })
+    const timer = setTimeout(() => {
+      setRecentlySettledIds(curr => {
+        const next = new Set(curr)
+        for (const id of newlyDone) next.delete(id)
+        return next
+      })
+    }, 260)
+    return () => { clearTimeout(timer) }
   }, [snap.tasks])
-  const doneTasks = useMemo(() => snap.tasks.filter(item => item.status === 'done'), [snap.tasks])
+
+  const kanbanGroups = useMemo(() => {
+    const sortDesc = (list: readonly PanelGroupTask[]): readonly PanelGroupTask[] =>
+      list.slice().sort((a, b) => b.updatedAt - a.updatedAt)
+    const doing = sortDesc(snap.tasks.filter(item => item.status === 'doing'))
+    const blocked = sortDesc(snap.tasks.filter(item => item.status === 'blocked'))
+    const todo = sortDesc(snap.tasks.filter(item => item.status === 'todo'))
+    const done = sortDesc(snap.tasks.filter(item => item.status === 'done'))
+    return { doing, blocked, todo, done }
+  }, [snap.tasks])
+  const doneTasks = kanbanGroups.done
+  const totalTasksCount = snap.tasks.length
+  const progressPct = totalTasksCount > 0 ? Math.round((doneTasks.length / totalTasksCount) * 100) : 0
 
   // Auto-open section & scroll to highlighted task/board when user clicks a room activity chip.
   useEffect(() => {
     if (highlighted === undefined) return
     if (highlighted.kind === 'task') {
       setTasksOpen(true)
-      if (doneTasks.some(item => item.id === highlighted.id)) setDoneOpen(true)
+      const doneIdx = doneTasks.findIndex(item => item.id === highlighted.id)
+      if (doneIdx >= DONE_VISIBLE_LIMIT) setDoneShowAll(true)
       if (snap.deletedTasks.some(item => item.id === highlighted.id)) setDeletedOpen(true)
     } else {
       setBoardsOpen(true)
@@ -947,9 +1418,15 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
 
   const now = snap.fetchedAt ?? Date.now()
   const nonEmptyBoardsCount = useMemo(
-    () => snap.boards.filter(b => b.bytes > 0).length,
+    () => snap.boards.filter(b => (b.entries?.length ?? 0) > 0 || b.content.trim() !== '').length,
     [snap.boards],
   )
+  const orderedBoards = useMemo(() => {
+    if (focusBot === undefined) return snap.boards
+    const focused = snap.boards.filter(b => b.chatId === focusBot.chatId)
+    const rest = snap.boards.filter(b => b.chatId !== focusBot.chatId)
+    return [...focused, ...rest]
+  }, [focusBot, snap.boards])
 
   return (
     <aside
@@ -981,6 +1458,34 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
           </div>
         ) : null}
 
+        {/* S1 (D107): Read-only Memory section for the focused Bot in Focus Direct View. */}
+        {focusBot !== undefined ? (
+          <section style={styles.section} data-shared-domain-section="memory" data-focus-bot-memory={focusBot.chatId}>
+            <DisclosureRow
+              icon={icons.sparkle}
+              title={t('sharedDomainMemoryHeading', { name: focusBot.name })}
+              titleClassName={DISCLOSURE_TITLE_CLASS}
+              open={memoryOpen}
+              expandable
+              expandOnRowClick
+              onToggle={() => { setMemoryOpen(v => !v) }}
+            />
+            {memoryOpen ? (
+              <div style={styles.sectionBody} data-shared-domain-memory-body="">
+                {focusBot.memoryLoading === true ? (
+                  <p style={styles.emptyText}>{t('loading')}</p>
+                ) : focusBot.memory !== undefined && focusBot.memory.trim() !== '' ? (
+                  <pre style={styles.memoryBox} data-focus-bot-memory-text="">
+                    {focusBot.memory.replace(/^\s*<!--\s*dsh-bot-(?:excerpts|self)\s*-->\s*$/gm, '').trim()}
+                  </pre>
+                ) : (
+                  <p style={styles.emptyText} data-focus-bot-memory-empty="">{t('sharedDomainMemoryEmpty')}</p>
+                )}
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+
         {/* Section 1: Group Work Items */}
         <section style={styles.section} data-shared-domain-section="tasks">
           <DisclosureRow
@@ -994,53 +1499,85 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
           />
           {tasksOpen ? (
             <div style={styles.sectionBody} data-shared-domain-tasks-body="">
-              <p style={styles.sectionSubtitle}>{t('sharedDomainTasksSubtitle')}</p>
-              {openTasks.length === 0 && doneTasks.length === 0 && snap.deletedTasks.length === 0 ? (
+              {totalTasksCount > 0 ? (
+                <div
+                  style={styles.kanbanProgressRow}
+                  data-domain-tasks-progress=""
+                  aria-label={t('kanbanProgressCount', { done: doneTasks.length, total: totalTasksCount })}
+                >
+                  <div style={styles.kanbanProgressTrack}>
+                    <div
+                      style={{ ...styles.kanbanProgressFill, width: `${progressPct}%` }}
+                      data-domain-tasks-progress-fill=""
+                    />
+                  </div>
+                  <span style={styles.kanbanProgressCount} data-domain-tasks-progress-count="">
+                    {t('kanbanProgressCount', { done: doneTasks.length, total: totalTasksCount })}
+                  </span>
+                </div>
+              ) : null}
+              {totalTasksCount === 0 && snap.deletedTasks.length === 0 ? (
                 <p style={styles.emptyText} data-shared-domain-tasks-empty="">{t('sharedDomainTasksEmpty')}</p>
               ) : null}
-              {openTasks.map(task => (
-                <TaskItemCard
-                  key={task.id}
-                  task={task}
-                  deleted={false}
-                  highlighted={highlighted?.kind === 'task' && highlighted.id === task.id}
-                  now={now}
-                  canPurge={onPurgeTask !== undefined}
-                  onRequestPurge={setPendingPurgeTask}
-                  onJumpToPost={onJumpToPost}
-                  t={t}
-                />
-              ))}
-              {doneTasks.length > 0 ? (
-                <div style={styles.subFoldWrap} data-shared-domain-done-fold="">
-                  <DisclosureRow
-                    icon={null}
-                    title={t('sharedDomainTasksDoneFold', { count: doneTasks.length })}
-                    titleClassName={DISCLOSURE_TITLE_CLASS}
-                    open={doneOpen}
-                    expandable
-                    expandOnRowClick
-                    onToggle={() => { setDoneOpen(v => !v) }}
-                  />
-                  {doneOpen ? (
-                    <div style={{ ...styles.sectionBody, marginTop: 6 }}>
-                      {doneTasks.map(task => (
+              {(
+                [
+                  { key: 'doing', label: t('taskStatusDoing'), items: kanbanGroups.doing },
+                  { key: 'blocked', label: t('taskStatusBlocked'), items: kanbanGroups.blocked },
+                  { key: 'todo', label: t('taskStatusTodo'), items: kanbanGroups.todo },
+                  { key: 'done', label: t('taskStatusDone'), items: kanbanGroups.done },
+                ] as const
+              ).map(group => {
+                if (group.items.length === 0) return null
+                const visibleItems = group.key === 'done' && !doneShowAll
+                  ? group.items.slice(0, DONE_VISIBLE_LIMIT)
+                  : group.items
+                const hiddenDone = group.key === 'done' ? Math.max(0, group.items.length - visibleItems.length) : 0
+                return (
+                  <div key={group.key} style={styles.kanbanGroup} data-domain-task-group={group.key}>
+                    <div style={styles.kanbanGroupHeader} data-domain-task-group-header={group.key}>
+                      <span style={styles.kanbanGroupLabel}>{group.label}</span>
+                      <span style={styles.kanbanGroupCount}>{group.items.length}</span>
+                    </div>
+                    {visibleItems.map(task => {
+                      const handoffTarget = task.assigneeChatId === undefined
+                        ? undefined
+                        : handoffMemberById.get(task.assigneeChatId)
+                      return (
                         <TaskItemCard
                           key={task.id}
                           task={task}
                           deleted={false}
                           highlighted={highlighted?.kind === 'task' && highlighted.id === task.id}
+                          justSettled={recentlySettledIds.has(task.id)}
                           now={now}
                           canPurge={onPurgeTask !== undefined}
+                          handoffTarget={handoffTarget}
+                          handoffApproved={isTaskHandoffApproved?.(task) === true}
+                          handoffApproving={approvingTasks.has(task.id)}
+                          handoffError={taskHandoffErrors.get(task.id)}
+                          onApproveHandoff={onApproveTaskHandoff === undefined ? undefined : handleApproveTaskHandoff}
                           onRequestPurge={setPendingPurgeTask}
                           onJumpToPost={onJumpToPost}
                           t={t}
                         />
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
+                      )
+                    })}
+                    {group.key === 'done' && group.items.length > DONE_VISIBLE_LIMIT ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        style={styles.boardLinkBtn}
+                        data-domain-done-show-more=""
+                        onClick={() => { setDoneShowAll(v => !v) }}
+                      >
+                        {doneShowAll
+                          ? t('kanbanDoneCollapse')
+                          : t('kanbanDoneShowMore', { count: hiddenDone })}
+                      </Button>
+                    ) : null}
+                  </div>
+                )
+              })}
               {snap.deletedTasks.length > 0 ? (
                 <div style={styles.subFoldWrap} data-shared-domain-deleted-fold="">
                   <DisclosureRow
@@ -1088,27 +1625,31 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
           />
           {boardsOpen ? (
             <div style={styles.sectionBody} data-shared-domain-boards-body="">
-              <p style={styles.sectionSubtitle}>{t('sharedDomainBoardsSubtitle')}</p>
-              {snap.boards.length === 0 ? (
+              {orderedBoards.length === 0 ? (
                 <p style={styles.emptyText}>{t('sharedDomainBoardsEmpty')}</p>
               ) : (
-                snap.boards.map(board => (
-                  <BoardMemberCard
-                    key={board.chatId}
-                    board={board}
-                    cwd={cwdByChatId?.get(board.chatId)}
-                    expanded={expandedBoards.has(board.chatId)}
-                    highlighted={highlighted?.kind === 'board' && highlighted.id === board.chatId}
-                    now={now}
-                    canClear={onClearBoard !== undefined}
-                    onToggleExpand={toggleBoard}
-                    onRequestClear={setPendingClearBoard}
-                    onJumpToPost={onJumpToPost}
-                    onPreviewFile={onPreviewFile}
-                    onOpenWorkspacePath={onOpenWorkspacePath}
-                    t={t}
-                  />
-                ))
+                orderedBoards.map(board => {
+                  const avatarInfo = memberAvatars?.get(board.chatId)
+                  return (
+                    <BoardMemberCard
+                      key={board.chatId}
+                      board={board}
+                      avatar={avatarInfo?.avatar}
+                      avatarBadge={avatarInfo?.badge}
+                      cwd={cwdByChatId?.get(board.chatId)}
+                      expanded={expandedBoards.has(board.chatId)}
+                      highlighted={(highlighted?.kind === 'board' && highlighted.id === board.chatId) || focusBot?.chatId === board.chatId}
+                      now={now}
+                      canClear={onClearBoard !== undefined}
+                      onToggleExpand={toggleBoard}
+                      onRequestClear={setPendingClearBoard}
+                      onJumpToPost={onJumpToPost}
+                      onPreviewFile={onPreviewFile}
+                      onOpenWorkspacePath={onOpenWorkspacePath}
+                      t={t}
+                    />
+                  )
+                })
               )}
             </div>
           ) : null}
@@ -1153,7 +1694,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
         onClose={() => { if (!actionBusy) setPendingPurgeTask(undefined) }}
         tone="warning"
         closeLabel={t('cancel')}
-        title={pendingPurgeTask === undefined ? '' : t('taskPurgeTitle', { id: pendingPurgeTask.id })}
+        title={pendingPurgeTask === undefined ? '' : t('taskPurgeTitle', { title: pendingPurgeTask.title })}
       >
         <p style={styles.modalBody}>{t('taskPurgeBody')}</p>
         <div style={styles.modalFooter}>
@@ -1182,26 +1723,39 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   )
 })
 
+/** Strip legacy internal `T-N` prefix from activity summaries so internal IDs never surface in human UI (D105). */
+function sanitizeActivitySummary(summary: string): string {
+  const cleaned = summary.replace(/^T-\d+\s*(?:[:：\-—·]\s*)?/, '').trim()
+  return cleaned !== '' ? cleaned : summary.trim()
+}
+
+function clipActivityTitle(text: string, maxChars = 20): string {
+  const chars = Array.from(text)
+  if (chars.length <= maxChars) return chars.join('')
+  return `${chars.slice(0, maxChars).join('')}…`
+}
+
 function compactActivityLabel(activity: PanelGroupTurnActivity, t: PanelTranslate): string {
-  const id = activity.taskId
+  const short = clipActivityTitle(sanitizeActivitySummary(activity.summary), 20)
   switch (activity.kind) {
-    case 'task-created': return id !== undefined ? `${id} ${t('taskStatusTodo')}` : t('taskActivityCreated', { summary: activity.summary })
-    case 'task-updated': return id !== undefined ? `${id} ${t('taskStatusDoing')}` : t('taskActivityUpdated', { summary: activity.summary })
-    case 'task-blocked': return id !== undefined ? `${id} ${t('taskStatusBlocked')}` : t('taskActivityBlocked', { summary: activity.summary })
-    case 'task-done': return id !== undefined ? `${id} ${t('taskStatusDone')}` : t('taskActivityDone', { summary: activity.summary })
-    case 'task-deleted': return id !== undefined ? `${id} ${t('delete')}` : t('taskActivityDeleted', { summary: activity.summary })
+    case 'task-created': return t('taskActivityCreated', { summary: short })
+    case 'task-updated': return t('taskActivityUpdated', { summary: short })
+    case 'task-blocked': return t('taskActivityBlocked', { summary: short })
+    case 'task-done': return t('taskActivityDone', { summary: short })
+    case 'task-deleted': return t('taskActivityDeleted', { summary: short })
     case 'board-updated': return t('boardActivityUpdated')
     case 'memory-updated': return t('boardActivityMemoryUpdated')
   }
 }
 
 function activityChipTitle(activity: PanelGroupTurnActivity, t: PanelTranslate): string {
+  const clean = sanitizeActivitySummary(activity.summary)
   switch (activity.kind) {
-    case 'task-created': return t('taskActivityCreated', { summary: activity.summary })
-    case 'task-updated': return t('taskActivityUpdated', { summary: activity.summary })
-    case 'task-blocked': return t('taskActivityBlocked', { summary: activity.summary })
-    case 'task-done': return t('taskActivityDone', { summary: activity.summary })
-    case 'task-deleted': return t('taskActivityDeleted', { summary: activity.summary })
+    case 'task-created': return t('taskActivityCreated', { summary: clean })
+    case 'task-updated': return t('taskActivityUpdated', { summary: clean })
+    case 'task-blocked': return t('taskActivityBlocked', { summary: clean })
+    case 'task-done': return t('taskActivityDone', { summary: clean })
+    case 'task-deleted': return t('taskActivityDeleted', { summary: clean })
     case 'board-updated': return t('boardActivityUpdated')
     case 'memory-updated': return t('boardActivityMemoryUpdated')
   }
