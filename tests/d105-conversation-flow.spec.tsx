@@ -318,12 +318,12 @@ describe('D105 Conversation Flow Stance, Element Subtraction, Deliverables, Runn
     expect(tailBox.querySelectorAll('[data-room-live-tail-line]').length).toBeGreaterThanOrEqual(5)
     expect(tailBox.querySelector('[data-room-live-tail-latest]')?.textContent).toContain('All 1230 tests passed')
 
-    // 4. Header member strip: ZERO cwd, ZERO idle dot on Architect, ZERO 默认接话 tag;
+    // 4. Header member strip: exception-only cwd (same as group default hidden), soft 默认接话 on host, ZERO idle dot;
     //    clicking RUNNING Builder locates card (NEVER inserts @ into composer); clicking IDLE Architect calls onOpenChat!
     const pillA = container.querySelector('[data-room-member-pill="chat-a"]')!
     const pillB = container.querySelector('[data-room-member-pill="chat-b"]')!
-    expect(pillA.textContent).not.toContain('alpha')
-    expect(pillA.textContent).not.toContain(zh.workbenchGroupHostBadge)
+    expect(pillA.querySelector('[data-room-member-cwd-diff]')).toBeNull()
+    expect(pillA.querySelector('[data-room-member-host="chat-a"]')?.textContent).toBe(zh.workbenchGroupHostBadge)
     expect(pillA.querySelector('[data-state-dot]')).toBeNull()
     expect(pillB.querySelector('[data-state-dot="ongoing"]')).not.toBeNull()
 

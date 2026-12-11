@@ -58,8 +58,12 @@ import {
   BOT_MEMORY_MAX_BYTES,
   BOT_SELF_MEMORY_NOTICE,
   BOT_PURPOSE_MAX_CHARS,
+  resolveGroupToolName,
+  type GroupMcpToolNaming,
   BotMemoryStore,
   buildBotContextResources,
+  buildGroupHandoffPrompt,
+  buildGroupHandoffResource,
   buildGroupRoomDeltaResource,
   buildGroupTrustedSummary,
   generateEntityId,
@@ -80,6 +84,7 @@ import {
   type GroupContextProvider,
   type GroupContextSnapshot,
   type GroupDomainToolResult,
+  type GroupHandoffMeta,
   type GroupMember,
   type GroupPeerSnapshot,
   type GroupPeerTurnSnapshot,
@@ -90,6 +95,7 @@ import {
   type GroupUserPost,
 } from './bot-group-store.js'
 import { resolveImplicitGroupReplyTarget } from './group-reply-target.js'
+import { extractReplyHandoffProposals } from './room-mentions.js'
 import {
   formatListTasks,
   formatTaskConflict,
@@ -215,6 +221,43 @@ export class GroupRevisionMismatchError extends Error {
     this.expectedRevision = expectedRevision
     this.currentRevision = currentRevision
   }
+}
+
+/** Reason a human-approved Group Room handoff cannot proceed (D104). */
+export type GroupHandoffErrorReason =
+  | 'invalid-group'
+  | 'invalid-target'
+  | 'self-handoff'
+  | 'source-not-found'
+  | 'task-not-actionable'
+  | 'target-busy'
+
+/** Structured error thrown by {@link AcpSessionPool.approveGroupHandoff} (D104). */
+export class GroupHandoffError extends Error {
+  readonly reason: GroupHandoffErrorReason
+  readonly targetName?: string
+  constructor(reason: GroupHandoffErrorReason, message: string, targetName?: string) {
+    super(`acp-resume: ${message}`)
+    this.name = 'GroupHandoffError'
+    this.reason = reason
+    if (targetName !== undefined) this.targetName = targetName
+  }
+}
+
+/** Input for {@link AcpSessionPool.approveGroupHandoff} (D104). */
+export interface ApproveGroupHandoffInput {
+  readonly groupId: string
+  readonly targetChatId: string
+  readonly sourceReplySeq?: number
+  readonly taskId?: string
+  readonly signal?: AbortSignal
+}
+
+/** Result of {@link AcpSessionPool.approveGroupHandoff} (D104). */
+export interface ApproveGroupHandoffResult {
+  readonly post: GroupUserPost
+  readonly alreadyApproved: boolean
+  readonly wake?: Promise<void>
 }
 
 /** Result of posting a human message into a D100 Group Room. */
@@ -2964,6 +3007,290 @@ export class AcpSessionPool {
   }
 
   /**
+   * Human-approved handoff to ONE group member B from either a peer reply (`sourceReplySeq`)
+   * or a shared work item (`taskId`) (D104 Option A + Task Card Integration):
+   * - Strictly requires `targetChatId` to be a current member of `groupId` (cross-group rejected).
+   * - Idempotent on `(sourceReplySeq, targetChatId)`, `(taskId, targetChatId)`, AND merged across
+   *   same-turn `(sourcePostSeq, targetChatId)`: approving twice wakes B at most once.
+   * - Rejects with `GroupHandoffError('target-busy')` when B is already running (D6 single-flight, no queue).
+   * - Delivers untrusted peer/task text EXCLUSIVELY in a random 16-byte hex nonce-fenced
+   *   `ContentBlock::Resource` (never in `instructions` or the user text block).
+   * - Records a user-style handoff post (`handoff`, `handoffChain`) and wakes ONLY B.
+   */
+  approveGroupHandoff(input: ApproveGroupHandoffInput): ApproveGroupHandoffResult {
+    this.assertLive()
+    const { groupId, targetChatId, sourceReplySeq, taskId, signal } = input
+    const hasReplySource = sourceReplySeq !== undefined
+    const hasTaskSource = taskId !== undefined && taskId.trim() !== ''
+    if (hasReplySource === hasTaskSource) {
+      throw new GroupHandoffError('source-not-found', 'exactly one of sourceReplySeq or taskId must be provided')
+    }
+
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) {
+      throw new GroupHandoffError('invalid-group', `unknown group ${groupId}`)
+    }
+    if (!group.members.some(m => m.chatId === targetChatId)) {
+      throw new GroupHandoffError('invalid-target', `chat ${targetChatId} is not a member of group ${groupId}`)
+    }
+    const targetEntry = this.registry.get(targetChatId)
+    if (targetEntry === undefined) {
+      throw new GroupHandoffError('invalid-target', `unknown chat ${targetChatId}`)
+    }
+    const peers = this.buildGroupPeers(group)
+    const targetPeer = peers.find(p => p.chatId === targetChatId)
+    if (targetPeer === undefined) {
+      throw new GroupHandoffError('invalid-target', `unknown member ${targetChatId}`)
+    }
+
+    const existingPosts = this.groupLog.read(groupId)
+    const taskSnap = this.groupTasks.snapshot(groupId)
+    const replyInReplyToBySeq = new Map<number, number>()
+    for (const item of existingPosts) {
+      if (item.kind === 'reply' && item.inReplyToSeq > 0) {
+        replyInReplyToBySeq.set(item.seq, item.inReplyToSeq)
+      }
+    }
+    const taskSourcePostById = new Map<string, number>()
+    for (const item of [...taskSnap.active, ...taskSnap.deleted]) {
+      if (item.sourcePostSeq !== undefined && item.sourcePostSeq > 0) {
+        taskSourcePostById.set(item.id, item.sourcePostSeq)
+      }
+    }
+
+    let sourceReply: GroupReplyPost | undefined
+    let sourceTask: GroupTaskRecord | undefined
+    let sourcePostSeq: number | undefined
+    let sourceChatId: string | undefined
+
+    if (hasReplySource) {
+      sourceReply = existingPosts.find(
+        (item): item is GroupReplyPost => item.kind === 'reply' && item.seq === sourceReplySeq,
+      )
+      if (sourceReply === undefined) {
+        throw new GroupHandoffError('source-not-found', `reply #${sourceReplySeq} not found in group ${groupId}`)
+      }
+      if (sourceReply.chatId === targetChatId) {
+        throw new GroupHandoffError('self-handoff', 'cannot hand off a reply to its own author', targetPeer.name)
+      }
+      sourcePostSeq = sourceReply.inReplyToSeq > 0 ? sourceReply.inReplyToSeq : undefined
+      sourceChatId = sourceReply.chatId
+    } else {
+      sourceTask = taskSnap.active.find(t => t.id === taskId!.trim())
+      if (sourceTask === undefined) {
+        throw new GroupHandoffError('source-not-found', `task ${taskId} not found in group ${groupId}`)
+      }
+      if (sourceTask.status !== 'todo' && sourceTask.status !== 'blocked') {
+        throw new GroupHandoffError('task-not-actionable', `task ${sourceTask.id} is ${sourceTask.status} and cannot be handed off`, targetPeer.name)
+      }
+      sourcePostSeq = sourceTask.sourcePostSeq !== undefined && sourceTask.sourcePostSeq > 0 ? sourceTask.sourcePostSeq : undefined
+      sourceChatId = sourceTask.updatedBy.chatId ?? sourceTask.createdBy.chatId
+    }
+
+    // Persistent + same-turn merged idempotency:
+    // Approving `(sourceReplySeq, B)` or `(taskId, B)` twice—or approving the reply and then the task created in the same turn—wakes B at most once.
+    const priorApproved = existingPosts.find((item): item is GroupUserPost => {
+      if (item.kind !== 'post' || item.handoff === undefined) return false
+      if (item.handoff.targetChatId !== targetChatId) return false
+      if (sourceReply !== undefined && item.handoff.sourceReplySeq === sourceReply.seq) return true
+      if (sourceTask !== undefined && item.handoff.taskId === sourceTask.id) return true
+      if (sourcePostSeq !== undefined) {
+        const priorPostSeq = item.handoff.sourceReplySeq !== undefined
+          ? replyInReplyToBySeq.get(item.handoff.sourceReplySeq)
+          : item.handoff.taskId !== undefined
+            ? taskSourcePostById.get(item.handoff.taskId)
+            : undefined
+        if (priorPostSeq === sourcePostSeq) return true
+      }
+      return false
+    })
+    if (priorApproved !== undefined) {
+      return { post: priorApproved, alreadyApproved: true }
+    }
+
+    // D6 single-flight: if target B is currently running or changing settings, reject cleanly without queueing.
+    try {
+      this.assertSendable(targetChatId)
+    } catch {
+      throw new GroupHandoffError('target-busy', `member ${targetPeer.name} is busy`, targetPeer.name)
+    }
+
+    const now = Date.now()
+    const handoffMeta: GroupHandoffMeta = {
+      ...(sourceReply !== undefined ? { sourceReplySeq: sourceReply.seq } : {}),
+      ...(sourceTask !== undefined ? { taskId: sourceTask.id } : {}),
+      targetChatId,
+      approvedAt: now,
+      by: 'user',
+    }
+    const handoffChain = sourceChatId !== undefined && sourceChatId !== targetChatId
+      ? [sourceChatId, targetChatId]
+      : [targetChatId]
+
+    // Build concise human-readable room post text (NEVER exposing internal `T-N` task id).
+    const clipLabel = (s: string, max: number): string => {
+      const chars = Array.from(s.trim())
+      return chars.length <= max ? chars.join('') : `${chars.slice(0, max).join('')}…`
+    }
+    let postDisplayText: string
+    if (sourceReply !== undefined) {
+      const proposal = extractReplyHandoffProposals(sourceReply.output, sourceReply.chatId, peers)
+        .find(p => p.targetChatId === targetChatId)
+      postDisplayText = proposal !== undefined && proposal.intent !== ''
+        ? `→ 已交接给 ${targetPeer.name}：${proposal.intent}`
+        : `→ 已交接给 ${targetPeer.name}`
+    } else {
+      postDisplayText = `→ 已交接「${clipLabel(sourceTask!.title, 24)}」给 ${targetPeer.name}`
+    }
+
+    // Build untrusted nonce-fenced handoff resource + narrow-scope host prompt (zero untrusted text in prompt or instructions!).
+    const boards = this.groupBoards.list(groupId, peers)
+    const handoffResource = sourceReply !== undefined
+      ? buildGroupHandoffResource({
+          kind: 'reply',
+          group,
+          target: targetPeer,
+          sourceReply,
+        })
+      : buildGroupHandoffResource({
+          kind: 'task',
+          group,
+          target: targetPeer,
+          task: {
+            id: sourceTask!.id,
+            title: sourceTask!.title,
+            status: sourceTask!.status,
+            ...(sourceTask!.notes === undefined ? {} : { notes: sourceTask!.notes }),
+            ...(sourceTask!.blockedReason === undefined ? {} : { blockedReason: sourceTask!.blockedReason }),
+            ...(sourceTask!.blockedOn === undefined ? {} : { blockedOn: sourceTask!.blockedOn }),
+            ...(sourceTask!.sourcePostSeq === undefined ? {} : { sourcePostSeq: sourceTask!.sourcePostSeq }),
+            updatedByName: sourceTask!.updatedBy.name,
+          },
+          boardPointers: boards.map(b => ({ chatId: b.chatId, ownerName: b.authorName, bytes: b.bytes })),
+        })
+    const handoffPrompt = sourceReply !== undefined
+      ? buildGroupHandoffPrompt({
+          kind: 'reply',
+          fromName: sourceReply.authorName,
+          sourceReplySeq: sourceReply.seq,
+          groupName: group.name,
+        })
+      : buildGroupHandoffPrompt({
+          kind: 'task',
+          taskId: sourceTask!.id,
+          assignedBy: sourceTask!.updatedBy.name,
+          groupName: group.name,
+        })
+
+    // Include normal room delta (excluding `sourceReply` already attached in `handoffResource` to avoid duplicating it).
+    let lastReplyIndex = -1
+    for (let i = existingPosts.length - 1; i >= 0; i -= 1) {
+      const item = existingPosts[i]!
+      if (item.kind === 'reply' && item.chatId === targetChatId) {
+        lastReplyIndex = i
+        break
+      }
+    }
+    const rawDelta = lastReplyIndex >= 0 ? existingPosts.slice(lastReplyIndex + 1) : existingPosts
+    const deltaPosts = sourceReply === undefined
+      ? rawDelta
+      : rawDelta.filter(item => !(item.kind === 'reply' && item.seq === sourceReply.seq))
+    const backendSpec = this.backendFor(targetEntry)
+    const hasGroupMcp = this.opts.mainContextBridge !== undefined
+      && backendSpec.protocol !== 'codex'
+      && !this.groupContextFallbackChats.has(targetChatId)
+    const taskSlice = this.groupTasks.buildDeltaSlice(groupId, targetChatId)
+    const boardPreviews = hasGroupMcp
+      ? undefined
+      : boards
+          .filter(b => b.bytes > 0)
+          .map(b => ({ owner: b.authorName, preview: b.content.slice(0, 320) }))
+    const deltaResource = buildGroupRoomDeltaResource({
+      group,
+      target: targetPeer,
+      peers,
+      deltaPosts,
+      hasGroupMcp,
+      taskSlice,
+      ...(boardPreviews === undefined || boardPreviews.length === 0 ? {} : { boardPreviews }),
+    })
+
+    const post = this.groupLog.append(groupId, {
+      kind: 'post',
+      at: now,
+      author: 'user',
+      text: postDisplayText,
+      mentions: [targetChatId],
+      mentionNames: [targetPeer.name],
+      handoff: handoffMeta,
+      handoffChain,
+    }) as GroupUserPost
+
+    const startedAt = Date.now()
+    this.activeRoomPostSeqByChat.set(targetChatId, post.seq)
+    this.turnActivitiesByChat.delete(targetChatId)
+    const contextResources = deltaResource === undefined ? [handoffResource] : [handoffResource, deltaResource]
+    const wake = this.send(targetChatId, handoffPrompt, signal, {
+      groupId,
+      contextResources,
+    })
+      .then(result => {
+        const activities = this.takeTurnActivities(targetChatId)
+        this.activeRoomPostSeqByChat.delete(targetChatId)
+        if (this.registry.getGroup(groupId) === undefined) return
+        const turnEntries = this.turnLog.read(targetChatId)
+        const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
+        const turnSeq = lastTurn?.seq ?? 0
+        const settledAt = Date.now()
+        this.appendGroupReplySafe(groupId, {
+          kind: 'reply',
+          at: settledAt,
+          inReplyToSeq: post.seq,
+          chatId: targetChatId,
+          ...(targetEntry.botId === undefined ? {} : { botId: targetEntry.botId }),
+          authorName: targetPeer.name,
+          cwd: targetEntry.cwd,
+          turnSeq,
+          output: result.output,
+          stopReason: result.stopReason,
+          durationMs: Math.max(0, settledAt - startedAt),
+          ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
+          ...(activities.length > 0 ? { activities } : {}),
+          handoff: handoffMeta,
+          handoffChain,
+        })
+      })
+      .catch(() => {
+        const activities = this.takeTurnActivities(targetChatId)
+        this.activeRoomPostSeqByChat.delete(targetChatId)
+        if (this.registry.getGroup(groupId) === undefined) return
+        const turnEntries = this.turnLog.read(targetChatId)
+        const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
+        const turnSeq = lastTurn?.seq ?? 0
+        const settledAt = Date.now()
+        this.appendGroupReplySafe(groupId, {
+          kind: 'reply',
+          at: settledAt,
+          inReplyToSeq: post.seq,
+          chatId: targetChatId,
+          ...(targetEntry.botId === undefined ? {} : { botId: targetEntry.botId }),
+          authorName: targetPeer.name,
+          cwd: targetEntry.cwd,
+          turnSeq,
+          output: '',
+          stopReason: 'error',
+          durationMs: Math.max(0, settledAt - startedAt),
+          error: 'turn-failed',
+          ...(activities.length > 0 ? { activities } : {}),
+          handoff: handoffMeta,
+          handoffChain,
+        })
+      })
+
+    return { post, alreadyApproved: false, wake }
+  }
+
+  /**
    * Retry ONE failed Bot reply in a Group Room (D100 Round-2 P0 #1):
    * - Targets ONLY `chatId` directly — NEVER re-parses `@mentions` and NEVER wakes/steers sibling bots from the original post.
    * - Does NOT append a duplicate user `post` entry into `groups/<groupId>.jsonl`.
@@ -3331,7 +3658,7 @@ export class AcpSessionPool {
         }))
         return { peer: target, turns }
       },
-      handleDomainTool: (callerChatId: string, toolName: string, rawArgs: unknown): GroupDomainToolResult | undefined => {
+      handleDomainTool: (callerChatId: string, toolName: string, rawArgs: unknown, naming: GroupMcpToolNaming = 'bare'): GroupDomainToolResult | undefined => {
         if (this.disposed) return undefined
         const caller = this.registry.get(callerChatId)
         if (caller === undefined || caller.direct !== true || (caller.ownerSessionId !== undefined && caller.ownerSessionId !== '')) {
@@ -3345,6 +3672,7 @@ export class AcpSessionPool {
         const groupMeta = { groupId: group.id, groupName: group.name }
         const actor = { kind: 'bot' as const, chatId: callerChatId, name: selfPeer.name }
         const sourcePostSeq = this.activeRoomPostSeqByChat.get(callerChatId)
+        const writeBoardTool = resolveGroupToolName('write_own_board', naming)
 
         if (toolName === 'list_tasks') {
           const args = parseListTasksArgs(rawArgs)
@@ -3357,7 +3685,7 @@ export class AcpSessionPool {
             'When mentioning this task to the user in room replies, refer to it by its title—NEVER by its internal id (such as T-1). Keep the id for MCP tool calls only.',
           ]
           if (outcome.transitionedToDone) {
-            hints.push('Task completed. If this produced reusable conclusions for peers, distill them into your own board via `write_own_board`.')
+            hints.push(`Task completed. If this produced reusable conclusions for peers, distill them into your own board via \`${writeBoardTool}\`.`)
           } else if (outcome.transitionedToBlocked) {
             hints.push('Task marked blocked. Update your own board\'s `## 进行中` section with current status and next step so a peer or user can unblock it.')
           }
@@ -3376,12 +3704,12 @@ export class AcpSessionPool {
         if (toolName === 'update_task') {
           const args = parseUpdateTaskArgs(rawArgs)
           try {
-            const outcome = this.groupTasks.updateTask(group.id, actor, args, peers, sourcePostSeq)
+            const outcome = this.groupTasks.updateTask(group.id, actor, args, peers, sourcePostSeq, naming)
             const hints: string[] = [
               'When mentioning this task to the user in room replies, refer to it by its title—NEVER by its internal id (such as T-1). Keep the id for MCP tool calls only.',
             ]
             if (outcome.transitionedToDone) {
-              hints.push('Task completed. If this produced reusable conclusions for peers, distill them into your own board via `write_own_board`.')
+              hints.push(`Task completed. If this produced reusable conclusions for peers, distill them into your own board via \`${writeBoardTool}\`.`)
             }
             if (outcome.transitionedToBlocked || outcome.handedOff) {
               hints.push('Handoff rule (D101-C #8): update your own board\'s `## 进行中` section with current status and next step before handing off.')
@@ -3412,7 +3740,7 @@ export class AcpSessionPool {
         if (toolName === 'delete_task') {
           const args = parseDeleteTaskArgs(rawArgs)
           try {
-            const deleted = this.groupTasks.deleteTask(group.id, actor, args)
+            const deleted = this.groupTasks.deleteTask(group.id, actor, args, naming)
             const clipTaskTitle = (raw: string): string => {
               const chars = Array.from(raw.trim())
               return chars.length <= 20 ? chars.join('') : `${chars.slice(0, 20).join('')}…`

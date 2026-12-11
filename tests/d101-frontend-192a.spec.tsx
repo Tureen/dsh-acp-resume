@@ -389,16 +389,12 @@ describe('1.9.2-A Items 2, 3, 4, 6: Left rail purification, tree fold/search, br
     expect(rail.querySelector('[data-monitor-released]')).toBeNull()
     expect(readSessionTitle).not.toHaveBeenCalled()
 
-    // Group 1 (selected & running) is expanded by default; Group 2 (all-idle non-selected) is collapsed & UNMOUNTED (D62/D77)!
-    expect(rail.querySelector('[data-group-member-list="grp-1"]')).not.toBeNull()
-    expect(rail.querySelector('[data-group-member-row="chat-a"]')).not.toBeNull()
-    expect(rail.querySelector('[data-group-member-list="grp-2"]')).toBeNull()
-    expect(rail.querySelector('[data-group-member-row="chat-g2"]')).toBeNull()
-
-    // Manual toggle persists to localStorage.
-    fireEvent.click(rail.querySelector('[data-group-toggle="grp-2"]')!)
-    expect(rail.querySelector('[data-group-member-list="grp-2"]')).not.toBeNull()
-    expect(JSON.parse(globalThis.localStorage.getItem(GROUP_RAIL_OPEN_STORAGE_KEY) ?? '{}')['grp-2']).toBe(true)
+    // D105 §0: Left rail uses 2-line Group Name + 18px mini avatar strip (ZERO tree chevron, ZERO indented member rows)!
+    expect(rail.querySelector('[data-group-toggle]')).toBeNull()
+    expect(rail.querySelector('[data-group-member-list]')).toBeNull()
+    expect(rail.querySelector('[data-group-member-row]')).toBeNull()
+    expect(rail.querySelector('[data-group-avatars="grp-1"] [data-group-avatar="chat-a"]')).not.toBeNull()
+    expect(rail.querySelector('[data-group-avatars="grp-2"] [data-group-avatar="chat-g2"]')).not.toBeNull()
 
     // Ungrouped bot section shows ONLY ungrouped bots; zombie quick direct folds into collapsed "Other".
     expect(rail.querySelector('[data-workbench-section="ungrouped-bots"] [data-bot-row="bot-idle"]')).not.toBeNull()
@@ -408,20 +404,20 @@ describe('1.9.2-A Items 2, 3, 4, 6: Left rail purification, tree fold/search, br
     expect(rail.querySelector('[data-workbench-section="other"]')).not.toBeNull()
     expect(rail.querySelector('[data-workbench-section="other"] [data-monitor-chat="chat-zombie"]')).toBeNull()
 
-    // Search via `/` shortcut temporarily expands matching group and filters members; Esc clears.
+    // Search via `/` shortcut filters groups & matching member avatars; Esc clears.
     const root = container.querySelector('[data-acp-main-monitor]') as HTMLElement
     fireEvent.keyDown(root, { key: '/' })
     const searchInput = rail.querySelector('[data-workbench-search]') as HTMLInputElement
     expect(document.activeElement).toBe(searchInput)
     fireEvent.change(searchInput, { target: { value: '源码取证' } })
-    expect(rail.querySelector('[data-group-member-row="chat-b"]')).not.toBeNull()
-    expect(rail.querySelector('[data-group-member-row="chat-a"]')).toBeNull()
+    expect(rail.querySelector('[data-group-avatar="chat-b"]')).not.toBeNull()
+    expect(rail.querySelector('[data-group-avatar="chat-a"]')).toBeNull()
     expect(rail.querySelector('[data-group-tree="grp-2"]')).toBeNull()
     fireEvent.keyDown(searchInput, { key: 'Escape' })
     expect(searchInput.value).toBe('')
 
-    // Clicking a member row under a group opens Bot group session with `← 回到组` breadcrumb & `<Group> · <Bot>` heading; clicking returns to room!
-    fireEvent.click(rail.querySelector('[data-group-member-row="chat-b"]')!)
+    // Clicking an idle member's mini avatar opens Bot group session with `← 回到组` breadcrumb & `<Group> · <Bot>` heading; clicking returns to room!
+    fireEvent.click(rail.querySelector('[data-group-avatar="chat-b"]')!)
     const breadcrumb = container.querySelector('[data-detail-breadcrumb]') as HTMLElement
     expect(breadcrumb).not.toBeNull()
     expect(breadcrumb.textContent).toContain(zh.workbenchBackToGroup)

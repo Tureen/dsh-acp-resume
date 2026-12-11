@@ -120,6 +120,15 @@ export interface PanelMemoryExcerptMeta {
   readonly at?: number
 }
 
+/** Metadata recorded on a human-approved handoff post or its resulting Bot reply (D104). */
+export interface PanelGroupHandoffMeta {
+  readonly sourceReplySeq?: number
+  readonly taskId?: string
+  readonly targetChatId: string
+  readonly approvedAt: number
+  readonly by: 'user'
+}
+
 /** User post in a Group Room (`groups/<id>.jsonl`, D100). */
 export interface PanelGroupUserPost {
   readonly seq: number
@@ -132,6 +141,8 @@ export interface PanelGroupUserPost {
   readonly routedToHost?: true
   readonly routedToLastReplier?: true
   readonly steered?: true
+  readonly handoff?: PanelGroupHandoffMeta
+  readonly handoffChain?: readonly string[]
 }
 
 /** One shared-domain write activity performed during a Bot's group turn (D101-B / D101-C). */
@@ -166,6 +177,8 @@ export interface PanelGroupReplyPost {
   readonly error?: string
   readonly activities?: readonly PanelGroupTurnActivity[]
   readonly changedFiles?: readonly PanelGroupChangedFile[]
+  readonly handoff?: PanelGroupHandoffMeta
+  readonly handoffChain?: readonly string[]
 }
 
 /** One shared work item in a Group's Shared Domain panel (D101-B / D101-C). */

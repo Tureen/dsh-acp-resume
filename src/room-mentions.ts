@@ -207,6 +207,133 @@ export function maskNonMentionRegions(text: string): string {
   return buf.join('')
 }
 
+/** One handoff proposal detected from a Bot reply's `@<PeerName>` mention (D104). */
+export interface ReplyHandoffProposal {
+  readonly targetChatId: string
+  readonly targetName: string
+  /** Concise one-line handoff intent extracted from the sentence containing `@<PeerName>` (<= ~60 chars). */
+  readonly intent: string
+}
+
+function cleanHandoffIntent(raw: string, targetName: string, maxChars: number): string {
+  // Strip leading list markers / headings / quote markers and strip the `@<targetName>` token itself.
+  let s = raw
+    .replace(/^[ \t]*(?:[-*+]|\d+[.、)）]|#{1,6})\s+/, '')
+    .trim()
+  const escaped = targetName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  s = s.replace(new RegExp(`@${escaped}(?=[\\s,，.。!！?？;；:：)）\\]】}」』”’"']|$)`, 'i'), '').trim()
+  // Trim redundant leading/trailing connectors after removing `@Name` (e.g. `请  接手：` -> `接手…`).
+  s = s
+    .replace(/^(?:请|让|麻烦|交由|交给|由)?\s*(?:[,，:：;；—–-]+\s*)*/, '')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const chars = Array.from(s)
+  if (chars.length <= maxChars) return s
+  return `${chars.slice(0, maxChars).join('')}…`
+}
+
+function extractSentenceAround(text: string, startIdx: number, endIdx: number): string {
+  // Bound to the single line first, then narrow to sentence punctuation around the mention.
+  const lineStart = text.lastIndexOf('\n', startIdx) + 1
+  const nextNl = text.indexOf('\n', endIdx)
+  const lineEnd = nextNl === -1 ? text.length : nextNl
+  const line = text.slice(lineStart, lineEnd)
+  const relStart = startIdx - lineStart
+  const relEnd = endIdx - lineStart
+
+  let sentStart = 0
+  for (let i = relStart - 1; i >= 0; i -= 1) {
+    const ch = line[i]!
+    if (ch === '。' || ch === '！' || ch === '？' || ch === '；' || ch === ';' || ch === '!' || ch === '?') {
+      sentStart = i + 1
+      break
+    }
+    if (ch === '.' && (i + 1 >= line.length || /\s/.test(line[i + 1]!))) {
+      sentStart = i + 1
+      break
+    }
+  }
+  let sentEnd = line.length
+  for (let i = relEnd; i < line.length; i += 1) {
+    const ch = line[i]!
+    if (ch === '。' || ch === '！' || ch === '？' || ch === '；' || ch === ';' || ch === '!' || ch === '?') {
+      sentEnd = i + 1
+      break
+    }
+    if (ch === '.' && (i + 1 >= line.length || /\s/.test(line[i + 1]!))) {
+      sentEnd = i + 1
+      break
+    }
+  }
+  return line.slice(sentStart, sentEnd).trim()
+}
+
+/**
+ * Detect peer handoff proposals inside a Bot reply using the exact same masking & matching
+ * rules as {@link parseRoomMentions} (fenced code blocks, blockquotes, inline code, quoted
+ * strings, and `@path`/`@scope/pkg` tokens NEVER trigger handoff proposals).
+ * Never proposes a handoff to `authorChatId` itself.
+ */
+export function extractReplyHandoffProposals(
+  text: string,
+  authorChatId: string,
+  candidates: readonly MentionCandidate[],
+  maxIntentChars = 60,
+): readonly ReplyHandoffProposal[] {
+  if (text === '' || candidates.length === 0) return []
+  const masked = maskNonMentionRegions(text)
+  const sorted = [...candidates]
+    .filter(c => c.chatId !== authorChatId && c.name.trim() !== '')
+    .sort((a, b) => b.name.length - a.name.length)
+  if (sorted.length === 0) return []
+  const candidateLower = sorted.map(c => ({ candidate: c, lower: c.name.toLowerCase(), len: c.name.length }))
+
+  const proposals: ReplyHandoffProposal[] = []
+  const seen = new Set<string>()
+  let i = 0
+  while (i < masked.length) {
+    if (masked[i] !== '@') {
+      i += 1
+      continue
+    }
+    const prev = i > 0 ? masked[i - 1] : undefined
+    if (!isMentionLeadingBoundary(prev)) {
+      i += 1
+      continue
+    }
+    const afterAt = i + 1
+    let matched: { readonly candidate: MentionCandidate; readonly len: number } | undefined
+    for (const item of candidateLower) {
+      if (afterAt + item.len > masked.length) continue
+      if (masked.slice(afterAt, afterAt + item.len).toLowerCase() === item.lower) {
+        if (isMentionTrailingBoundary(masked[afterAt + item.len])) {
+          matched = { candidate: item.candidate, len: item.len }
+          break
+        }
+      }
+    }
+    if (matched !== undefined) {
+      const endIdx = afterAt + matched.len
+      if (!seen.has(matched.candidate.chatId)) {
+        seen.add(matched.candidate.chatId)
+        const sentence = extractSentenceAround(text, i, endIdx)
+        proposals.push({
+          targetChatId: matched.candidate.chatId,
+          targetName: matched.candidate.name,
+          intent: cleanHandoffIntent(sentence, matched.candidate.name, maxIntentChars),
+        })
+      }
+      i = endIdx
+    } else {
+      i = afterAt
+    }
+  }
+  return proposals
+}
+
 /** Parse explicit `@name` mentions from a user room post. */
 export function parseRoomMentions(text: string, candidates: readonly MentionCandidate[]): ParsedMentions {
   if (text === '') return { chatIds: [], names: [] }

@@ -568,6 +568,37 @@ const styles = {
     whiteSpace: 'nowrap',
     minWidth: 0,
   },
+  taskHandoffRow: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+    marginTop: 4,
+    paddingTop: 4,
+    borderTop: '0.5px solid var(--dsw-alias-border-l2)',
+    minWidth: 0,
+  },
+  taskHandoffApproved: {
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+    lineHeight: '18px',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  taskHandoffBtn: {
+    height: 22,
+    padding: '0 8px',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    flex: 'none',
+  },
+  taskHandoffErr: {
+    margin: 0,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: 1.4,
+    color: 'var(--dsw-alias-state-error-label)',
+  },
 } satisfies Record<string, CSSProperties>
 
 function taskDotState(status: PanelGroupTask['status']): StateDotState {
@@ -617,6 +648,11 @@ const TaskItemCard = memo(function TaskItemCard({
   justSettled = false,
   now,
   canPurge,
+  handoffTarget,
+  handoffApproved = false,
+  handoffApproving = false,
+  handoffError,
+  onApproveHandoff,
   onRequestPurge,
   onJumpToPost,
   t,
@@ -627,6 +663,11 @@ const TaskItemCard = memo(function TaskItemCard({
   readonly justSettled?: boolean
   readonly now: number
   readonly canPurge: boolean
+  readonly handoffTarget?: { readonly chatId: string; readonly name: string; readonly busy: boolean }
+  readonly handoffApproved?: boolean
+  readonly handoffApproving?: boolean
+  readonly handoffError?: string
+  readonly onApproveHandoff?: (task: PanelGroupTask, targetChatId: string) => void
   readonly onRequestPurge: (task: PanelGroupTask) => void
   readonly onJumpToPost?: (seq: number) => void
   readonly t: PanelTranslate
@@ -832,6 +873,35 @@ const TaskItemCard = memo(function TaskItemCard({
           {formatTurnTime(t, { at: deleted ? (task.deletedAt ?? task.updatedAt) : task.updatedAt }, now)}
         </span>
       </div>
+
+      {/* D104: Lightweight handoff approval button on actionable tasks assigned to an idle peer (synced with reply card). */}
+      {!deleted && (task.status === 'todo' || task.status === 'blocked') && handoffTarget !== undefined && (handoffApproved || (!handoffTarget.busy && onApproveHandoff !== undefined)) ? (
+        <div style={styles.taskHandoffRow} data-domain-task-handoff-row={task.id}>
+          {handoffApproved ? (
+            <span style={styles.taskHandoffApproved} data-domain-task-handoff-approved={task.id}>
+              {t('roomHandoffApproved', { name: handoffTarget.name })}
+            </span>
+          ) : (
+            <Button
+              size="sm"
+              variant="outline"
+              style={styles.taskHandoffBtn}
+              disabled={handoffApproving}
+              data-domain-task-handoff={task.id}
+              onClick={() => { onApproveHandoff?.(task, handoffTarget.chatId) }}
+            >
+              {handoffApproving
+                ? t('roomHandoffApproving')
+                : t('roomHandoffTaskButton', { name: handoffTarget.name })}
+            </Button>
+          )}
+        </div>
+      ) : null}
+      {handoffError !== undefined ? (
+        <p style={styles.taskHandoffErr} role="alert" data-domain-task-handoff-error={task.id}>
+          {handoffError}
+        </p>
+      ) : null}
     </div>
   )
 })
@@ -989,12 +1059,21 @@ const BoardMemberCard = memo(function BoardMemberCard({
   )
 })
 
+export interface SharedDomainHandoffMember {
+  readonly chatId: string
+  readonly name: string
+  readonly busy: boolean
+}
+
 export interface SharedDomainPanelProps {
   readonly domain: GroupDomainSourceFace
   readonly wide: boolean
   readonly compact?: boolean
   readonly cwdByChatId?: ReadonlyMap<string, string>
   readonly highlighted?: SharedDomainHighlight
+  readonly handoffMembers?: readonly SharedDomainHandoffMember[]
+  readonly isTaskHandoffApproved?: (task: PanelGroupTask) => boolean
+  readonly onApproveTaskHandoff?: (task: PanelGroupTask, targetChatId: string) => Promise<void>
   readonly onClearBoard?: (chatId: string) => Promise<void>
   readonly onPurgeTask?: (taskId: string) => Promise<void>
   readonly onJumpToPost?: (seq: number) => void
@@ -1014,6 +1093,9 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   compact = false,
   cwdByChatId,
   highlighted,
+  handoffMembers,
+  isTaskHandoffApproved,
+  onApproveTaskHandoff,
   onClearBoard,
   onPurgeTask,
   onJumpToPost,
@@ -1034,6 +1116,39 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   const [pendingClearBoard, setPendingClearBoard] = useState<PanelGroupBoard | undefined>(undefined)
   const [pendingPurgeTask, setPendingPurgeTask] = useState<PanelGroupTask | undefined>(undefined)
   const [actionBusy, setActionBusy] = useState(false)
+  const [approvingTasks, setApprovingTasks] = useState<ReadonlySet<string>>(() => new Set())
+  const [taskHandoffErrors, setTaskHandoffErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
+
+  const handoffMemberById = useMemo(
+    () => new Map((handoffMembers ?? []).map(m => [m.chatId, m])),
+    [handoffMembers],
+  )
+
+  const handleApproveTaskHandoff = useCallback((task: PanelGroupTask, targetChatId: string) => {
+    if (onApproveTaskHandoff === undefined || approvingTasks.has(task.id)) return
+    setApprovingTasks(prev => new Set(prev).add(task.id))
+    setTaskHandoffErrors(prev => {
+      if (!prev.has(task.id)) return prev
+      const next = new Map(prev)
+      next.delete(task.id)
+      return next
+    })
+    void onApproveTaskHandoff(task, targetChatId)
+      .catch((error: unknown) => {
+        const msg = error instanceof Error && error.message.trim() !== ''
+          ? error.message
+          : t('roomHandoffErrorGeneric')
+        setTaskHandoffErrors(prev => new Map(prev).set(task.id, msg))
+      })
+      .finally(() => {
+        setApprovingTasks(prev => {
+          if (!prev.has(task.id)) return prev
+          const next = new Set(prev)
+          next.delete(task.id)
+          return next
+        })
+      })
+  }, [approvingTasks, onApproveTaskHandoff, t])
 
   // Track non-done -> done transitions to play a 200ms Kanban settle animation (reduced-motion safe via CSS).
   const prevStatusByIdRef = useRef<Map<string, PanelGroupTask['status']>>(new Map())
@@ -1222,20 +1337,30 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                       <span style={styles.kanbanGroupLabel}>{group.label}</span>
                       <span style={styles.kanbanGroupCount}>{group.items.length}</span>
                     </div>
-                    {visibleItems.map(task => (
-                      <TaskItemCard
-                        key={task.id}
-                        task={task}
-                        deleted={false}
-                        highlighted={highlighted?.kind === 'task' && highlighted.id === task.id}
-                        justSettled={recentlySettledIds.has(task.id)}
-                        now={now}
-                        canPurge={onPurgeTask !== undefined}
-                        onRequestPurge={setPendingPurgeTask}
-                        onJumpToPost={onJumpToPost}
-                        t={t}
-                      />
-                    ))}
+                    {visibleItems.map(task => {
+                      const handoffTarget = task.assigneeChatId === undefined
+                        ? undefined
+                        : handoffMemberById.get(task.assigneeChatId)
+                      return (
+                        <TaskItemCard
+                          key={task.id}
+                          task={task}
+                          deleted={false}
+                          highlighted={highlighted?.kind === 'task' && highlighted.id === task.id}
+                          justSettled={recentlySettledIds.has(task.id)}
+                          now={now}
+                          canPurge={onPurgeTask !== undefined}
+                          handoffTarget={handoffTarget}
+                          handoffApproved={isTaskHandoffApproved?.(task) === true}
+                          handoffApproving={approvingTasks.has(task.id)}
+                          handoffError={taskHandoffErrors.get(task.id)}
+                          onApproveHandoff={onApproveTaskHandoff === undefined ? undefined : handleApproveTaskHandoff}
+                          onRequestPurge={setPendingPurgeTask}
+                          onJumpToPost={onJumpToPost}
+                          t={t}
+                        />
+                      )
+                    })}
                     {group.key === 'done' && group.items.length > DONE_VISIBLE_LIMIT ? (
                       <Button
                         size="sm"

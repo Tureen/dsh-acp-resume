@@ -497,8 +497,8 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(container.querySelector('[data-room-save-memory]')).toBeNull()
     expect(appendBotMemory).not.toHaveBeenCalled()
 
-    // P1-3 + D103 Node 12: Clicking Bot member row under a Group opens its group-dedicated session with `<组名> · <Bot 名>` heading (NEVER internal `chat-bot-fe`!) + group breadcrumb!
-    fireEvent.click(container.querySelector('[data-bot-row="bot-1"]')!)
+    // P1-3 + D103 Node 12 + D105 §0: Clicking Bot mini avatar under a Group opens its group-dedicated session with `<组名> · <Bot 名>` heading (NEVER internal `chat-bot-fe`!) + group breadcrumb!
+    fireEvent.click(container.querySelector('[data-bot-avatar="bot-1"]')!)
     const headingText = container.querySelector('[data-detail-heading]')?.textContent ?? ''
     expect(headingText).toContain('War Room')
     expect(headingText).toContain('Architect')

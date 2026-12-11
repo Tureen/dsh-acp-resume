@@ -497,16 +497,73 @@ function toolBodyChars(block: { readonly content?: unknown; readonly rawInput?: 
   return jsonChars(block.content) + jsonChars(block.rawInput) + jsonChars(block.rawOutput)
 }
 
+/** Max characters of error text preserved when eliding a failed tool call (MCP Audit #1). */
+export const ELIDED_FAILED_OUTPUT_MAX = 300
+
+function extractFailedErrorSnippet(block: ToolBlock<unknown>, maxChars = ELIDED_FAILED_OUTPUT_MAX): string | undefined {
+  const parts: string[] = []
+  if (block.content !== undefined) {
+    for (const item of block.content) {
+      if (item.type === 'content') {
+        const inner = item.block as { readonly type?: string; readonly text?: unknown } | undefined
+        if (inner !== undefined && typeof inner.text === 'string' && inner.text.trim() !== '') {
+          parts.push(inner.text.trim())
+        }
+      } else if (item.type === 'terminal' && typeof item.output === 'string' && item.output.trim() !== '') {
+        parts.push(item.output.trim())
+      }
+    }
+  }
+  if (parts.length === 0 && block.rawOutput !== undefined) {
+    if (typeof block.rawOutput === 'string' && block.rawOutput.trim() !== '') {
+      parts.push(block.rawOutput.trim())
+    } else if (typeof block.rawOutput === 'object' && block.rawOutput !== null) {
+      const rec = block.rawOutput as Record<string, unknown>
+      for (const key of ['error', 'message', 'text', 'stderr']) {
+        const v = rec[key]
+        if (typeof v === 'string' && v.trim() !== '') {
+          parts.push(v.trim())
+          break
+        }
+      }
+      if (parts.length === 0) {
+        try {
+          const json = JSON.stringify(block.rawOutput)
+          if (json !== undefined && json !== '{}' && json !== '[]') parts.push(json)
+        } catch { /* ignore unserializable */ }
+      }
+    }
+  }
+  if (parts.length === 0) return undefined
+  const joined = parts.join('\n')
+  return joined.length <= maxChars ? joined : head(joined, maxChars)
+}
+
+function isAlreadyCompactFailedContent(content: readonly ToolContent<unknown>[]): boolean {
+  if (content.length !== 1) return false
+  const only = content[0]
+  if (only === undefined || only.type !== 'content') return false
+  const inner = only.block as { readonly type?: string; readonly text?: unknown } | undefined
+  return inner !== undefined && inner.type === 'text' && typeof inner.text === 'string' && inner.text.length <= ELIDED_FAILED_OUTPUT_MAX
+}
+
 /** Whether eliding the call frees anything: it has outputs, or an input longer than an elided one keeps (D75). */
 export function hasElidableBody(block: ToolBlock<unknown>): boolean {
   if (block.elided === true) return false
+  if (block.status === 'failed') {
+    if (block.rawOutput !== undefined) return true
+    if (block.content !== undefined && !isAlreadyCompactFailedContent(block.content)) return true
+    return block.rawInput !== undefined && capRawValue(block.rawInput, ELIDED_INPUT_STRING_MAX, ELIDED_INPUT_MAX_BYTES).cut
+  }
   if (block.content !== undefined || block.rawOutput !== undefined) return true
   return block.rawInput !== undefined && capRawValue(block.rawInput, ELIDED_INPUT_STRING_MAX, ELIDED_INPUT_MAX_BYTES).cut
 }
 
 /**
  * A tool call with its outputs left out (D75): `content` and `rawOutput`
- * removed, `rawInput` cut to {@link ELIDED_INPUT_STRING_MAX} per string and
+ * removed (except failed calls keep up to {@link ELIDED_FAILED_OUTPUT_MAX} chars
+ * of error text so the user always sees why a call failed — MCP Audit #1),
+ * `rawInput` cut to {@link ELIDED_INPUT_STRING_MAX} per string and
  * {@link ELIDED_INPUT_MAX_BYTES} in all, `truncated` cleared (it described
  * the removed content), `elided` set. The header fields stay. Pure; shared by
  * the in-memory timeline and the turn log. A call with nothing to elide
@@ -516,7 +573,15 @@ export function elidedTool<T extends ToolBlock<unknown>>(block: T): T {
   if (!hasElidableBody(block)) return block
   const { content: _content, rawOutput: _rawOutput, rawInput, truncated: _truncated, ...header } = block
   const input = rawInput === undefined ? undefined : capRawValue(rawInput, ELIDED_INPUT_STRING_MAX, ELIDED_INPUT_MAX_BYTES).value
-  return { ...header, ...(input === undefined ? {} : { rawInput: input }), elided: true } as unknown as T
+  const failedSnippet = block.status === 'failed' ? extractFailedErrorSnippet(block) : undefined
+  return {
+    ...header,
+    ...(input === undefined ? {} : { rawInput: input }),
+    ...(failedSnippet === undefined
+      ? {}
+      : { content: [{ type: 'content', block: { type: 'text', text: failedSnippet } }] }),
+    elided: true,
+  } as unknown as T
 }
 
 /** Same own keys holding identical values (`===`): one level only, since nested values are replaced, never edited. */

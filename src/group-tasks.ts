@@ -28,6 +28,8 @@ import {
   normalizeMultilineText,
   normalizeSingleLineText,
   renderNonceFencedJson,
+  resolveGroupToolName,
+  type GroupMcpToolNaming,
   type GroupPeerSnapshot,
 } from './bot-group-store.js'
 
@@ -168,10 +170,17 @@ function parseOptionalVersion(raw: unknown): number | undefined {
 }
 
 /** Optimistic lock gate shared by update/delete: a missing version is an argument error naming the current one. */
-function assertExpectedVersion(existing: GroupTaskRecord, expectedVersion: number | undefined, tool: 'update_task' | 'delete_task'): void {
+function assertExpectedVersion(
+  existing: GroupTaskRecord,
+  expectedVersion: number | undefined,
+  tool: 'update_task' | 'delete_task',
+  naming: GroupMcpToolNaming = 'bare',
+): void {
   if (expectedVersion === undefined) {
+    const resolvedTool = resolveGroupToolName(tool, naming)
+    const resolvedList = resolveGroupToolName('list_tasks', naming)
     throw new MainContextArgError(
-      `${tool} requires expectedVersion: task ${existing.id} is at version ${existing.version}; review it with list_tasks, then pass expectedVersion=${existing.version}`,
+      `${resolvedTool} requires expectedVersion: task ${existing.id} is at version ${existing.version}; review it with ${resolvedList}, then pass expectedVersion=${existing.version}`,
     )
   }
   if (existing.version !== expectedVersion) {
@@ -351,6 +360,13 @@ export function parseCreateTaskArgs(raw: unknown): CreateGroupTaskArgs {
     if (val === undefined) return undefined
     if (typeof val !== 'string') throw new MainContextArgError(`${field} must be a string`)
     if (val.trim() === '') return undefined
+    const actualChars = Array.from(val.trim()).length
+    if (actualChars > maxChars) {
+      const guidance = field === 'notes'
+        ? ' Shorten it to a 1-sentence summary, or put longer details on your own group board and point to it here.'
+        : ' Shorten it and retry.'
+      throw new MainContextArgError(`${field} is ${actualChars} characters (limit ${maxChars}).${guidance}`)
+    }
     try {
       return multiline
         ? normalizeMultilineText(val, field, maxChars)
@@ -403,6 +419,13 @@ export function parseUpdateTaskArgs(raw: unknown): UpdateGroupTaskArgs {
     if (val === null || val === '') return null
     if (typeof val !== 'string') throw new MainContextArgError(`${field} must be a string or null`)
     if (val.trim() === '') return null
+    const actualChars = Array.from(val.trim()).length
+    if (actualChars > maxChars) {
+      const guidance = field === 'notes'
+        ? ' Shorten it to a 1-sentence summary, or put longer details on your own group board and point to it here.'
+        : ' Shorten it and retry.'
+      throw new MainContextArgError(`${field} is ${actualChars} characters (limit ${maxChars}).${guidance}`)
+    }
     try {
       return multiline
         ? normalizeMultilineText(val, field, maxChars)
@@ -660,6 +683,7 @@ export class GroupTaskStore {
     input: UpdateGroupTaskArgs,
     peers: readonly GroupPeerSnapshot[],
     sourcePostSeq?: number,
+    naming: GroupMcpToolNaming = 'bare',
   ): GroupTaskMutationOutcome {
     const file = this.readFile(groupId)
     const idx = file.tasks.findIndex(t => t.id === input.id)
@@ -670,7 +694,7 @@ export class GroupTaskStore {
     if (existing.deletedAt !== undefined) {
       throw new MainContextArgError(`task ${input.id} was deleted and cannot be updated`)
     }
-    assertExpectedVersion(existing, input.expectedVersion, 'update_task')
+    assertExpectedVersion(existing, input.expectedVersion, 'update_task', naming)
 
     const nextStatus = input.status ?? existing.status
     let assigneeChatId = existing.assigneeChatId
@@ -772,6 +796,7 @@ export class GroupTaskStore {
     groupId: string,
     actor: GroupTaskActor,
     input: DeleteGroupTaskArgs,
+    naming: GroupMcpToolNaming = 'bare',
   ): { readonly task: GroupTaskRecord; readonly revision: number } {
     const file = this.readFile(groupId)
     const idx = file.tasks.findIndex(t => t.id === input.id)
@@ -782,7 +807,7 @@ export class GroupTaskStore {
     if (existing.deletedAt !== undefined) {
       throw new MainContextArgError(`task ${input.id} is already deleted`)
     }
-    assertExpectedVersion(existing, input.expectedVersion, 'delete_task')
+    assertExpectedVersion(existing, input.expectedVersion, 'delete_task', naming)
 
     const now = Date.now()
     const deletedTask: GroupTaskRecord = {

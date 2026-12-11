@@ -167,6 +167,12 @@ export interface MainMonitorWorkbenchActions {
   readonly postGroupMessage?: (groupId: string, text: string, expectedRevision?: number) => Promise<{ readonly wokenChatIds: readonly string[]; readonly steeredChatIds?: readonly string[]; readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[] }>
   /** Retry ONE failed Bot reply in a Group Room without re-parsing `@` or duplicating the user post (D100 Round-2 P0 #1). */
   readonly retryGroupReply?: (groupId: string, chatId: string, replySeq: number) => Promise<{ readonly retriedChatId: string; readonly inReplyToSeq: number }>
+  /** Human-approved peer or shared-task handoff inside a Group Room (D104). */
+  readonly approveGroupHandoff?: (groupId: string, input: {
+    readonly targetChatId: string
+    readonly sourceReplySeq?: number
+    readonly taskId?: string
+  }) => Promise<{ readonly alreadyApproved: boolean }>
   /** D101-G: Read-only workspace-contained text file preview for standalone workbench Markdown links. */
   readonly readFile?: (chatId: string, path: string) => Promise<WorkbenchFilePreviewData>
   /** D101-G: Reveal or open a file path on the host OS via `session/openWorkspacePath`. */
@@ -470,43 +476,96 @@ const styles = {
   },
   groupTreeRow: {
     display: 'flex',
-    alignItems: 'center',
-    gap: 2,
+    flexDirection: 'column',
+    gap: 5,
     borderRadius: 8,
     borderWidth: 1,
     borderStyle: 'solid',
     borderColor: 'transparent',
-    padding: '4px 6px 4px 4px',
+    padding: '7px 8px',
     minWidth: 0,
     boxSizing: 'border-box',
-  },
-  groupChevronBtn: {
-    flex: 'none',
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    width: 20,
-    height: 22,
-    padding: 0,
-    border: 'none',
-    borderRadius: 4,
-    background: 'transparent',
-    color: 'var(--dsw-alias-label-tertiary)',
     cursor: 'pointer',
+  },
+  groupPrimaryLine: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+    minWidth: 0,
+    width: '100%',
   },
   groupSelectBtn: {
     flex: 1,
     minWidth: 0,
     display: 'flex',
     alignItems: 'center',
+    justifyContent: 'space-between',
     gap: 6,
-    padding: '2px 2px',
     border: 'none',
     background: 'transparent',
-    color: 'inherit',
-    font: 'inherit',
+    padding: 0,
     textAlign: 'left',
     cursor: 'pointer',
+    color: 'inherit',
+  },
+  groupAvatarRow: {
+    display: 'flex',
+    alignItems: 'center',
+    minWidth: 0,
+    paddingLeft: 1,
+  },
+  groupAvatarBtn: {
+    flex: 'none',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: 18,
+    height: 18,
+    padding: 0,
+    borderRadius: '50%',
+    borderWidth: 1.5,
+    borderStyle: 'solid',
+    borderColor: 'var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-alias-bg-layer-2)',
+    color: 'var(--dsw-alias-label-secondary)',
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 600,
+    lineHeight: '16px',
+    cursor: 'pointer',
+    boxSizing: 'border-box',
+    boxShadow: '0 0 0 1.5px var(--dsw-alias-bg-layer-1)',
+  },
+  groupAvatarRunning: {
+    borderColor: 'var(--dsw-alias-state-business-primary)',
+    background: 'var(--dsw-alias-state-business-tertiary, var(--dsw-alias-bg-layer-2))',
+    color: 'var(--dsw-alias-state-business-primary)',
+  },
+  groupAvatarError: {
+    borderColor: 'var(--dsw-alias-state-error-primary)',
+    background: 'var(--dsw-alias-state-error-tertiary, var(--dsw-alias-bg-layer-2))',
+    color: 'var(--dsw-alias-state-error-label)',
+  },
+  groupAvatarSelected: {
+    borderColor: 'var(--dsw-alias-label-primary)',
+    color: 'var(--dsw-alias-label-primary)',
+  },
+  groupAvatarOverflow: {
+    flex: 'none',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: 18,
+    padding: '0 5px',
+    marginLeft: 4,
+    borderRadius: 999,
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-alias-bg-layer-2)',
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 500,
+    lineHeight: '16px',
+    fontVariantNumeric: 'tabular-nums',
   },
   groupMemberList: {
     listStyle: 'none',
@@ -1038,18 +1097,30 @@ const GroupMemberRow = memo(function GroupMemberRow({
   )
 })
 
+function avatarInitial(name: string): string {
+  const chars = Array.from(name.trim())
+  const first = chars[0]
+  return first === undefined ? '?' : first.toUpperCase()
+}
+
+/**
+ * D105 §0 Primary-vs-Secondary Group Row (`BotGroupFaces`):
+ * - Line 1 (Primary): Full-width group name + trailing actionable status dot (running blue / error red / blocked amber).
+ * - Line 2 (Secondary · 缩略): Overlapping 18px monogram avatars (≤4 shown directly; >4 shows 3 prioritized + `+N` pill).
+ * - Zero tree chevron, zero indented member rows. Clicking a running avatar locates its card in the room;
+ *   clicking an idle/error avatar opens that Bot's Full Session directly.
+ */
+const MAX_VISIBLE_AVATARS = 4
+
 const GroupTreeRow = memo(function GroupTreeRow({
   group,
   members,
-  totalMemberCount: _totalMemberCount,
   runningCount,
   dotState,
-  expanded,
   selected,
   selectedMemberChatId,
-  onToggle,
   onSelectGroup,
-  onSelectMember,
+  onClickAvatar,
   t,
 }: {
   readonly group: PanelGroupRecord
@@ -1062,71 +1133,107 @@ const GroupTreeRow = memo(function GroupTreeRow({
   readonly selectedMemberChatId: string | undefined
   readonly onToggle: (groupId: string, nextOpen: boolean) => void
   readonly onSelectGroup: (groupId: string) => void
-  readonly onSelectMember: (groupId: string, member: ResolvedTreeMember) => void
+  readonly onClickAvatar: (groupId: string, member: ResolvedTreeMember) => void
   readonly t: PanelTranslate
 }): ReactNode {
-  const handleToggle = useCallback(() => { onToggle(group.id, !expanded) }, [expanded, group.id, onToggle])
   const handleSelect = useCallback(() => { onSelectGroup(group.id) }, [group.id, onSelectGroup])
-  const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if (e.key === 'ArrowRight' && !expanded) {
-      e.preventDefault()
-      onToggle(group.id, true)
-    } else if (e.key === 'ArrowLeft' && expanded) {
-      e.preventDefault()
-      onToggle(group.id, false)
-    }
-  }, [expanded, group.id, onToggle])
+  // Prioritize running & error members so active bots are always visible in the avatar strip.
+  const orderedMembers = useMemo(() => {
+    if (members.length <= MAX_VISIBLE_AVATARS) return members
+    return [...members].sort((a, b) => {
+      const rank = (m: ResolvedTreeMember): number => (m.running ? 0 : m.hasError ? 1 : m.isHost ? 2 : 3)
+      return rank(a) - rank(b)
+    })
+  }, [members])
+  const visibleAvatars = orderedMembers.length > MAX_VISIBLE_AVATARS
+    ? orderedMembers.slice(0, MAX_VISIBLE_AVATARS - 1)
+    : orderedMembers
+  const overflowMembers = orderedMembers.length > MAX_VISIBLE_AVATARS
+    ? orderedMembers.slice(MAX_VISIBLE_AVATARS - 1)
+    : []
 
   return (
-    <li data-group-tree={group.id} data-open={expanded ? '' : undefined}>
-      <div style={{ ...styles.groupTreeRow, ...(selected ? styles.rowSelected : {}) }}>
-        <button
-          type="button"
-          style={styles.groupChevronBtn}
-          aria-expanded={expanded}
-          aria-label={t('workbenchGroupToggleAria', { name: group.name })}
-          data-group-toggle={group.id}
-          onClick={handleToggle}
-        >
-          {expanded ? TREE_EXPANDED : TREE_COLLAPSED}
-        </button>
-        <button
-          type="button"
-          style={styles.groupSelectBtn}
-          data-group-row={group.id}
-          aria-current={selected ? 'true' : undefined}
-          onClick={handleSelect}
-          onKeyDown={handleKeyDown}
-        >
-          <span style={styles.rowName} title={group.name} data-group-row-name="">{group.name}</span>
-          <RailStatusSignal
-            state={dotState}
-            title={
-              dotState === 'ongoing'
-                ? t('workbenchGroupRunningCount', { count: runningCount })
-                : dotState === 'warning' && (group.blockedTaskCount ?? 0) > 0
-                  ? t('workbenchGroupBlockedTasksTitle', { count: group.blockedTaskCount ?? 0 })
-                  : undefined
-            }
-            dataAttr={dotState === 'warning' && (group.blockedTaskCount ?? 0) > 0 ? group.id : undefined}
-          />
-        </button>
-      </div>
-      {/* HARD D62/D77 INVARIANT: conditionally UNMOUNT member rows when group is collapsed (never display:none). */}
-      {expanded && members.length > 0 ? (
-        <ul style={styles.groupMemberList} data-group-member-list={group.id}>
-          {members.map(member => (
-            <GroupMemberRow
-              key={member.chatId}
-              groupId={group.id}
-              member={member}
-              selected={selectedMemberChatId === member.chatId}
-              onSelect={onSelectMember}
-              t={t}
+    <li data-group-tree={group.id}>
+      <div
+        style={{ ...styles.groupTreeRow, ...(selected ? styles.rowSelected : {}) }}
+        data-group-card={group.id}
+        onClick={handleSelect}
+      >
+        <div style={styles.groupPrimaryLine}>
+          <button
+            type="button"
+            style={styles.groupSelectBtn}
+            data-group-row={group.id}
+            aria-current={selected ? 'true' : undefined}
+            onClick={(e) => {
+              e.stopPropagation()
+              handleSelect()
+            }}
+          >
+            <span style={styles.rowName} title={group.name} data-group-row-name="">{group.name}</span>
+            <RailStatusSignal
+              state={dotState}
+              title={
+                dotState === 'ongoing'
+                  ? t('workbenchGroupRunningCount', { count: runningCount })
+                  : dotState === 'warning' && (group.blockedTaskCount ?? 0) > 0
+                    ? t('workbenchGroupBlockedTasksTitle', { count: group.blockedTaskCount ?? 0 })
+                    : undefined
+              }
+              dataAttr={dotState === 'warning' && (group.blockedTaskCount ?? 0) > 0 ? group.id : undefined}
             />
-          ))}
-        </ul>
-      ) : null}
+          </button>
+        </div>
+        {visibleAvatars.length > 0 ? (
+          <div style={styles.groupAvatarRow} data-group-avatars={group.id}>
+            {visibleAvatars.map((member, idx) => {
+              const avatarState = member.running ? 'running' : member.hasError ? 'error' : 'idle'
+              const isSelectedAvatar = selectedMemberChatId === member.chatId
+              const title = member.running
+                ? t('railAvatarRunningTitle', { name: member.displayName })
+                : member.hasError
+                  ? t('railAvatarErrorTitle', { name: member.displayName })
+                  : t('railAvatarIdleTitle', { name: member.displayName })
+              return (
+                <button
+                  key={member.chatId}
+                  type="button"
+                  style={{
+                    ...styles.groupAvatarBtn,
+                    ...(member.running ? styles.groupAvatarRunning : member.hasError ? styles.groupAvatarError : {}),
+                    ...(isSelectedAvatar ? styles.groupAvatarSelected : {}),
+                    ...(idx > 0 ? { marginLeft: -4 } : {}),
+                  }}
+                  title={title}
+                  aria-label={title}
+                  data-group-avatar={member.chatId}
+                  data-group-avatar-group={group.id}
+                  data-group-avatar-state={avatarState}
+                  data-bot-avatar={member.botId}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onClickAvatar(group.id, member)
+                  }}
+                >
+                  {avatarInitial(member.displayName)}
+                </button>
+              )
+            })}
+            {overflowMembers.length > 0 ? (
+              <span
+                style={styles.groupAvatarOverflow}
+                data-group-avatar-overflow={group.id}
+                title={t('railAvatarOverflowTitle', {
+                  count: overflowMembers.length,
+                  names: overflowMembers.map(m => m.displayName).join('、'),
+                })}
+              >
+                +{overflowMembers.length}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
     </li>
   )
 })
@@ -1594,6 +1701,7 @@ function MainMonitorView({
       return next
     })
   }, [])
+  const [locateChatRequest, setLocateChatRequest] = useState<{ readonly groupId: string; readonly chatId: string; readonly nonce: number } | undefined>(undefined)
   const handleSelectGroup = useCallback((groupId: string) => {
     setSelection({ kind: 'group', groupId })
   }, [])
@@ -1604,6 +1712,14 @@ function MainMonitorView({
       setSelection({ kind: 'chat', chatId: member.chatId, fromGroupId: groupId })
     }
   }, [])
+  const handleClickGroupAvatar = useCallback((groupId: string, member: ResolvedTreeMember) => {
+    if (member.running) {
+      setSelection({ kind: 'group', groupId })
+      setLocateChatRequest({ groupId, chatId: member.chatId, nonce: Date.now() })
+      return
+    }
+    handleSelectGroupMember(groupId, member)
+  }, [handleSelectGroupMember])
   const handleWorkbenchOpened = useCallback((chatId: string) => {
     setSelection({ kind: 'chat', chatId })
     setGroupOpenOverrides((prev) => {
@@ -2528,7 +2644,7 @@ function MainMonitorView({
                           selectedMemberChatId={selectedFromGroupId === item.group.id ? selected?.chatId : undefined}
                           onToggle={toggleGroupTree}
                           onSelectGroup={handleSelectGroup}
-                          onSelectMember={handleSelectGroupMember}
+                          onClickAvatar={handleClickGroupAvatar}
                           t={t}
                         />
                       ))}
@@ -2609,6 +2725,10 @@ function MainMonitorView({
             onRetryReply={workbench.retryGroupReply === undefined
               ? undefined
               : (groupId, chatId, replySeq) => workbench.retryGroupReply!(groupId, chatId, replySeq)}
+            onApproveHandoff={workbench.approveGroupHandoff === undefined
+              ? undefined
+              : (groupId, input) => workbench.approveGroupHandoff!(groupId, input)}
+            locateRunningChat={locateChatRequest?.groupId === selectedGroup.id ? locateChatRequest : undefined}
             onStopMember={workbench.stopChat === undefined
               ? undefined
               : chatId => workbench.stopChat!(chatId)}

@@ -28,7 +28,7 @@ import { readWorkbenchFile, WorkbenchFileReadError, type WorkbenchFileErrorCode,
 import type { LiveFrame } from './live-buffer.js'
 import type { BackendSelectableOptions, ChatOptions } from './chat-options.js'
 import type { PermissionRequestResolver } from './permission-request.js'
-import { GroupBotDuplicateError, GroupHostUnavailableError, GroupRevisionMismatchError, GroupUnknownMentionError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHostUnavailableReason, type PooledChatInfo, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
+import { GroupBotDuplicateError, GroupHandoffError, GroupHostUnavailableError, GroupRevisionMismatchError, GroupUnknownMentionError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHandoffErrorReason, type GroupHostUnavailableReason, type PooledChatInfo, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
 import { parseBotMemory, type BotMemoryExcerptMeta, type BotMemorySections, type BotProfile, type GroupRecord, type GroupRoomEntry, type GroupUserPost } from './bot-group-store.js'
 import type { PanelFeatures } from './panel-features.js'
 import { readSessionPresetFallback, restoreSessionDispatcherPreset, type SessionPresetFallback } from './preset-fallback.js'
@@ -79,6 +79,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'acp-resume/unknown-mention': { readonly mention: string }
     /** Group post rejected because membership or Main Bot changed since the client loaded the group (D100 Round-3). */
     'acp-resume/group-revision-mismatch': { readonly expectedRevision: number; readonly currentRevision: number }
+    /** Human-approved handoff rejected with a structured D104 reason. */
+    'acp-resume/handoff-rejected': { readonly reason: GroupHandoffErrorReason; readonly targetName?: string }
   }
 }
 
@@ -104,6 +106,12 @@ export interface PanelGroupPostResult {
 
 import type { GroupBoardRecord } from './group-boards.js'
 import type { GroupTaskRecord } from './group-tasks.js'
+
+/** Result of approving a peer or task handoff in a Group Room over RPC (D104). */
+export interface PanelGroupHandoffResult {
+  readonly post: GroupUserPost
+  readonly alreadyApproved: boolean
+}
 
 /** Snapshot of one group's shared work items and per-member boards over RPC (D101-B / D101-C). */
 export interface PanelGroupDomainResponse {
@@ -1279,6 +1287,53 @@ export class AcpResumePanelService extends TypertRemoteService {
         throw new RemoteError('acp-resume/post-too-long', 'group post exceeds maximum length', {})
       }
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not post message to group room', {})
+    }
+  }
+
+  /**
+   * Approve a human-confirmed peer or shared-task handoff inside a Group Room (D104):
+   * wakes ONLY the requested member `targetChatId` with a nonce-fenced untrusted resource block,
+   * never modifies trusted instructions, and deduplicates repeat/same-turn approvals idempotently.
+   */
+  @Remote
+  workbenchApproveHandoff(
+    groupId: string,
+    targetChatId: string,
+    sourceReplySeq?: number,
+    taskId?: string,
+  ): PanelGroupHandoffResult {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
+    }
+    if (typeof targetChatId !== 'string' || targetChatId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: targetChatId must be a non-empty string', {})
+    }
+    if (sourceReplySeq !== undefined && (typeof sourceReplySeq !== 'number' || !Number.isSafeInteger(sourceReplySeq) || sourceReplySeq < 1)) {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: sourceReplySeq must be a positive integer', {})
+    }
+    if (taskId !== undefined && (typeof taskId !== 'string' || taskId.trim() === '')) {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: taskId must be a non-empty string', {})
+    }
+    try {
+      const result = this.pool.approveGroupHandoff({
+        groupId: groupId.trim(),
+        targetChatId: targetChatId.trim(),
+        ...(sourceReplySeq === undefined ? {} : { sourceReplySeq }),
+        ...(taskId === undefined ? {} : { taskId: taskId.trim() }),
+      })
+      return {
+        post: result.post,
+        alreadyApproved: result.alreadyApproved,
+      }
+    } catch (error: unknown) {
+      if (error instanceof GroupHandoffError) {
+        throw new RemoteError('acp-resume/handoff-rejected', error.message, {
+          reason: error.reason,
+          ...(error.targetName === undefined ? {} : { targetName: error.targetName }),
+        })
+      }
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not approve handoff', {})
     }
   }
 
