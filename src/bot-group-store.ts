@@ -15,9 +15,9 @@
  * @module dsh-acp-resume/bot-group-store
  */
 
-import { randomBytes } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 export {
   maskNonMentionRegions,
   parseRoomMentions,
@@ -215,6 +215,48 @@ export interface GroupHandoffMeta {
   readonly by: 'user'
 }
 
+/** Maximum byte size per pasted/uploaded Group Room image attachment (5 MiB, 1.9.4). */
+export const GROUP_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+
+/** Maximum images attached to a single Group Room user post (1.9.4). */
+export const GROUP_POST_MAX_IMAGES = 6
+
+/** Allowed image MIME types mapped to canonical file extensions (1.9.4). */
+export const GROUP_IMAGE_MIME_TO_EXT: Readonly<Record<string, string>> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+}
+
+const GROUP_IMAGE_EXT_TO_MIME: Readonly<Record<string, string>> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+}
+
+/** Structured error thrown by {@link GroupImageStore} validation or reads (1.9.4). */
+export class GroupImageError extends Error {
+  readonly reason: 'too-large' | 'unsupported-type' | 'invalid-data' | 'not-found'
+
+  constructor(reason: 'too-large' | 'unsupported-type' | 'invalid-data' | 'not-found', message: string) {
+    super(message)
+    this.name = 'GroupImageError'
+    this.reason = reason
+  }
+}
+
+/** One persisted image attachment referenced by a {@link GroupUserPost} (D6 additive, 1.9.4). */
+export interface GroupPostImage {
+  readonly path: string
+  readonly name: string
+  readonly mimeType?: string
+  readonly width?: number
+  readonly height?: number
+}
+
 /** User message posted to a Group Room (`groups/<groupId>.jsonl`). */
 export interface GroupUserPost {
   readonly seq: number
@@ -226,6 +268,8 @@ export interface GroupUserPost {
   readonly mentions: readonly string[]
   /** Matched display names for rendering/inspection. */
   readonly mentionNames?: readonly string[]
+  /** Optional image attachments stored under `groups/<groupId>/images/<uuid>.<ext>` (D6 additive, 1.9.4). */
+  readonly images?: readonly GroupPostImage[]
   /** True when the post had no explicit `@` and was routed to the group's Main Bot (D100). */
   readonly routedToHost?: true
   /** True when the post had no explicit `@` and followed up with the most recent completed replier (D103). */
@@ -290,13 +334,32 @@ export interface GroupReplyPost {
   readonly handoffChain?: readonly string[]
 }
 
-/** One persisted line in `groups/<groupId>.jsonl`. */
-export type GroupRoomEntry = GroupUserPost | GroupReplyPost
+/** Lightweight 1-line system notice persisted in `groups/<groupId>.jsonl` (1.9.4 P0, D6 additive). */
+export interface GroupSystemNotice {
+  readonly seq: number
+  readonly kind: 'system'
+  readonly at: number
+  readonly event: 'member-background-activity' | 'member-released-out-of-turn-cap'
+  readonly chatId: string
+  readonly authorName: string
+  /** Concise 1-line background progress summary for `member-background-activity`. */
+  readonly summary?: string
+  /** Cumulative count of out-of-turn background activity updates since last turn for `member-background-activity`. */
+  readonly count?: number
+  /** Total out-of-turn activity duration in hours for `member-released-out-of-turn-cap`. */
+  readonly hours?: number
+  /** Optional minutes duration (legacy read compatibility). */
+  readonly minutes?: number
+}
 
-/** Input shape for creating a new GroupUserPost or GroupReplyPost (seq assigned by store). */
+/** One persisted line in `groups/<groupId>.jsonl`. */
+export type GroupRoomEntry = GroupUserPost | GroupReplyPost | GroupSystemNotice
+
+/** Input shape for creating a new GroupUserPost, GroupReplyPost, or GroupSystemNotice (seq assigned by store). */
 export type NewGroupRoomEntry =
   | Omit<GroupUserPost, 'seq'>
   | Omit<GroupReplyPost, 'seq'>
+  | Omit<GroupSystemNotice, 'seq'>
 
 /** Read-only summary of a group peer returned by `list_group_peers`. */
 export interface GroupPeerSnapshot {
@@ -847,6 +910,7 @@ export function buildGroupTrustedSummary(options: {
     GROUP_RELATIVE_PATH_NOTE,
     'All group members are equal peers. Answer the user directly. When another member\'s expertise or workspace is needed, propose a handoff by mentioning @<PeerName> with a concise one-line goal (and update shared tasks / your board first). The user will approve the handoff with one click—do NOT draft copy-paste relay prompts for the user.',
     'Group Room Reply Format (MANDATORY for every reply you send in this group room): Your VERY FIRST line MUST be a 1-2 sentence plain-text conclusion stating your key finding, decision, or deliverable. Anything requiring user action—such as proposing a handoff (@<PeerName>) or requesting user input/approval—MUST appear in this FIRST paragraph so it is immediately visible on the collapsed conclusion card. NEVER begin a reply with a Markdown heading (# / ## / ###), numbered section title (一、 / 1.), horizontal rule, or standalone bold title line. Put detailed sections, headings, tables, evidence, and file links AFTER a blank line.',
+    'Background Tasks & Follow-up Honesty (MANDATORY): NEVER promise "I will check back automatically in N minutes" or "I will automatically re-check" unless a timer actually fired and finished inside this turn. NEVER set IsDaemon=true on commands that naturally terminate (tests, builds, type-checks, scripts)—IsDaemon is ONLY for long-running servers or watchers. Any output emitted after a background task finishes will NOT automatically appear as a group room reply; the user must ask you again to see it. Whenever you start a long-running task, state clearly in your FIRST paragraph how long it takes and ask the user to send a follow-up message once ready.',
     ...(options.hasGroupMcp
       ? [
           `Group MCP tools available (use these exact invocation names): read-only context (${tn('list_group_peers')}, ${tn('read_room_posts')}, ${tn('read_peer_turns')}, ${tn('search_group')}), shared work items (${tn('list_tasks')}, ${tn('create_task')}, ${tn('update_task')}, ${tn('delete_task')}), per-bot boards (${tn('list_boards')}, ${tn('read_board')}, ${tn('write_own_board')}), and cross-group long-term memory (${tn('write_own_memory')}).`,
@@ -924,6 +988,19 @@ export function buildGroupRoomDeltaResource(options: {
         author: 'user',
         mentions: entry.mentionNames ?? entry.mentions,
         text: clipChars(entry.text, 1_500),
+        ...(entry.images !== undefined && entry.images.length > 0
+          ? { images: entry.images.map(img => ({ path: img.path, name: img.name })) }
+          : {}),
+      }
+    }
+    if (entry.kind === 'system') {
+      return {
+        seq: entry.seq,
+        kind: 'system',
+        at: entry.at,
+        event: entry.event,
+        author: entry.authorName,
+        chat_id: entry.chatId,
       }
     }
     return {
@@ -1595,6 +1672,9 @@ export class GroupRoomLog {
           ...(draft.mentionNames !== undefined && draft.mentionNames.length > 0
             ? { mentionNames: [...draft.mentionNames] }
             : {}),
+          ...(draft.images !== undefined && draft.images.length > 0
+            ? { images: sanitizePostImages(draft.images) }
+            : {}),
           ...(draft.routedToHost === true ? { routedToHost: true as const } : {}),
           ...(draft.routedToLastReplier === true ? { routedToLastReplier: true as const } : {}),
           ...(draft.steered === true ? { steered: true as const } : {}),
@@ -1604,6 +1684,19 @@ export class GroupRoomLog {
             ? { handoffChain: [...draft.handoffChain].slice(0, 16) }
             : {}),
         }
+      : draft.kind === 'system'
+        ? {
+            seq: nextSeq,
+            kind: 'system',
+            at: draft.at,
+            event: draft.event,
+            chatId: draft.chatId,
+            authorName: draft.authorName,
+            ...(draft.summary === undefined || draft.summary.trim() === '' ? {} : { summary: clipChars(draft.summary.trim(), 240) }),
+            ...(draft.count === undefined ? {} : { count: Math.max(1, Math.round(draft.count)) }),
+            ...(draft.hours === undefined ? {} : { hours: Math.max(1, Math.round(draft.hours)) }),
+            ...(draft.minutes === undefined ? {} : { minutes: Math.max(1, Math.round(draft.minutes)) }),
+          }
       : {
           seq: nextSeq,
           kind: 'reply',
@@ -1711,6 +1804,197 @@ export class GroupRoomLog {
   }
 }
 
+function sniffImageMime(buf: Buffer): string | undefined {
+  if (buf.length >= 8
+    && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47
+    && buf[4] === 0x0D && buf[5] === 0x0A && buf[6] === 0x1A && buf[7] === 0x0A) {
+    return 'image/png'
+  }
+  if (buf.length >= 3 && buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) {
+    return 'image/jpeg'
+  }
+  if (buf.length >= 4 && buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) {
+    return 'image/gif'
+  }
+  if (buf.length >= 12
+    && buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46
+    && buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50) {
+    return 'image/webp'
+  }
+  return undefined
+}
+
+function sanitizeImageName(rawName: string | undefined, ext: string): string {
+  const clean = (rawName ?? '').replace(/[\r\n\t\0]/g, '').trim()
+  const base = clean === '' ? '' : basename(clean)
+  if (base === '' || base === '.' || base === '..') return `image${ext}`
+  return clipChars(base, 120)
+}
+
+function sanitizePostImages(images: readonly GroupPostImage[]): readonly GroupPostImage[] {
+  const out: GroupPostImage[] = []
+  for (const img of images) {
+    if (typeof img.path !== 'string' || img.path.trim() === '') continue
+    const ext = extname(img.path).toLowerCase()
+    const name = sanitizeImageName(img.name, ext || '.png')
+    const width = typeof img.width === 'number' && Number.isFinite(img.width) && img.width > 0 ? Math.round(img.width) : undefined
+    const height = typeof img.height === 'number' && Number.isFinite(img.height) && img.height > 0 ? Math.round(img.height) : undefined
+    const mimeType = typeof img.mimeType === 'string' && GROUP_IMAGE_MIME_TO_EXT[img.mimeType.toLowerCase()] !== undefined
+      ? img.mimeType.toLowerCase()
+      : GROUP_IMAGE_EXT_TO_MIME[ext]
+    out.push({
+      path: img.path,
+      name,
+      ...(mimeType === undefined ? {} : { mimeType }),
+      ...(width === undefined ? {} : { width }),
+      ...(height === undefined ? {} : { height }),
+    })
+    if (out.length >= GROUP_POST_MAX_IMAGES) break
+  }
+  return out
+}
+
+function parsePostImages(raw: unknown): readonly GroupPostImage[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: GroupPostImage[] = []
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue
+    const obj = item as Record<string, unknown>
+    if (typeof obj['path'] !== 'string' || obj['path'].trim() === '') continue
+    if (typeof obj['name'] !== 'string' || obj['name'].trim() === '') continue
+    const width = typeof obj['width'] === 'number' && Number.isFinite(obj['width']) && obj['width'] > 0 ? Math.round(obj['width']) : undefined
+    const height = typeof obj['height'] === 'number' && Number.isFinite(obj['height']) && obj['height'] > 0 ? Math.round(obj['height']) : undefined
+    const mimeType = typeof obj['mimeType'] === 'string' && GROUP_IMAGE_MIME_TO_EXT[obj['mimeType'].toLowerCase()] !== undefined
+      ? obj['mimeType'].toLowerCase()
+      : undefined
+    out.push({
+      path: obj['path'],
+      name: obj['name'],
+      ...(mimeType === undefined ? {} : { mimeType }),
+      ...(width === undefined ? {} : { width }),
+      ...(height === undefined ? {} : { height }),
+    })
+    if (out.length >= GROUP_POST_MAX_IMAGES) break
+  }
+  return out.length > 0 ? out : undefined
+}
+
+export interface SaveGroupImageInput {
+  readonly name?: string
+  readonly mimeType: string
+  /** Raw base64 payload (or `data:image/...;base64,...` URL). */
+  readonly base64: string
+  readonly width?: number
+  readonly height?: number
+}
+
+/**
+ * File-backed image attachment store under `storages/acp-resume/groups/<groupId>/images/<uuid>.<ext>` (1.9.4).
+ * Enforces strict MIME allowlist (png/jpeg/webp/gif), magic-byte validation, 5 MiB cap, and directory containment.
+ */
+export class GroupImageStore {
+  private readonly groupsDir: string
+
+  constructor(registryPath: string) {
+    this.groupsDir = join(dirname(registryPath), 'groups')
+  }
+
+  dirFor(groupId: string): string {
+    if (!SAFE_ENTITY_ID_PATTERN.test(groupId)) throw new Error(`acp-resume: invalid group id ${groupId}`)
+    return join(this.groupsDir, groupId, 'images')
+  }
+
+  /** Validate and atomically save one pasted/dropped/picked image for a Group Room. */
+  save(groupId: string, input: SaveGroupImageInput): GroupPostImage {
+    const normalizedMime = typeof input.mimeType === 'string' ? input.mimeType.trim().toLowerCase() : ''
+    const ext = GROUP_IMAGE_MIME_TO_EXT[normalizedMime]
+    if (ext === undefined) {
+      throw new GroupImageError('unsupported-type', `acp-resume: unsupported image type ${normalizedMime || '(empty)'}; allowed: png, jpeg, webp, gif`)
+    }
+    if (typeof input.base64 !== 'string' || input.base64.trim() === '') {
+      throw new GroupImageError('invalid-data', 'acp-resume: image data must not be empty')
+    }
+    const stripped = input.base64.trim().replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '')
+    if (stripped === '' || !/^[A-Za-z0-9+/=]+$/.test(stripped)) {
+      throw new GroupImageError('invalid-data', 'acp-resume: invalid base64 image payload')
+    }
+    // Quick upper-bound check before allocating full buffer (base64 expands 4/3).
+    const estimatedBytes = Math.floor((stripped.length * 3) / 4)
+    if (estimatedBytes > GROUP_IMAGE_MAX_BYTES + 4) {
+      throw new GroupImageError('too-large', `acp-resume: image exceeds maximum size of ${GROUP_IMAGE_MAX_BYTES} bytes`)
+    }
+    const buf = Buffer.from(stripped, 'base64')
+    if (buf.byteLength === 0) {
+      throw new GroupImageError('invalid-data', 'acp-resume: decoded image is empty')
+    }
+    if (buf.byteLength > GROUP_IMAGE_MAX_BYTES) {
+      throw new GroupImageError('too-large', `acp-resume: image exceeds maximum size of ${GROUP_IMAGE_MAX_BYTES} bytes`)
+    }
+    const sniffed = sniffImageMime(buf)
+    if (sniffed === undefined) {
+      throw new GroupImageError('unsupported-type', 'acp-resume: file content is not a valid png/jpeg/webp/gif image')
+    }
+    const finalMime = sniffed
+    const finalExt = GROUP_IMAGE_MIME_TO_EXT[finalMime] ?? ext
+    const dir = this.dirFor(groupId)
+    mkdirSync(dir, { recursive: true })
+    const filePath = join(dir, `${randomUUID()}${finalExt}`)
+    const tmp = `${filePath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+    writeFileSync(tmp, buf)
+    renameSync(tmp, filePath)
+    const width = typeof input.width === 'number' && Number.isFinite(input.width) && input.width > 0 ? Math.round(input.width) : undefined
+    const height = typeof input.height === 'number' && Number.isFinite(input.height) && input.height > 0 ? Math.round(input.height) : undefined
+    return {
+      path: filePath,
+      name: sanitizeImageName(input.name, finalExt),
+      mimeType: finalMime,
+      ...(width === undefined ? {} : { width }),
+      ...(height === undefined ? {} : { height }),
+    }
+  }
+
+  /** Read a previously saved group image strictly contained inside `groups/<groupId>/images/`. */
+  read(groupId: string, imagePath: string): { readonly mimeType: string; readonly data: string } {
+    if (typeof imagePath !== 'string' || imagePath.trim() === '') {
+      throw new GroupImageError('not-found', 'acp-resume: image path is empty')
+    }
+    const dir = this.dirFor(groupId)
+    let realDir: string
+    let realTarget: string
+    try {
+      realDir = realpathSync(dir)
+      realTarget = realpathSync(imagePath)
+    } catch {
+      throw new GroupImageError('not-found', 'acp-resume: group image not found')
+    }
+    const rel = relative(realDir, realTarget)
+    const prefix = realDir.endsWith(sep) ? realDir : `${realDir}${sep}`
+    if (rel === '' || rel.startsWith('..') || isAbsolute(rel) || !realTarget.startsWith(prefix)) {
+      throw new GroupImageError('not-found', 'acp-resume: image path is outside group images directory')
+    }
+    const stat = statSync(realTarget)
+    if (!stat.isFile()) {
+      throw new GroupImageError('not-found', 'acp-resume: image path is not a file')
+    }
+    if (stat.size <= 0 || stat.size > GROUP_IMAGE_MAX_BYTES) {
+      throw new GroupImageError('too-large', `acp-resume: image exceeds maximum size of ${GROUP_IMAGE_MAX_BYTES} bytes`)
+    }
+    const buf = readFileSync(realTarget)
+    const mimeType = sniffImageMime(buf) ?? GROUP_IMAGE_EXT_TO_MIME[extname(realTarget).toLowerCase()]
+    if (mimeType === undefined) {
+      throw new GroupImageError('unsupported-type', 'acp-resume: unsupported stored image type')
+    }
+    return { mimeType, data: buf.toString('base64') }
+  }
+
+  /** Remove all stored images for a deleted group. */
+  removeGroup(groupId: string): void {
+    try {
+      rmSync(this.dirFor(groupId), { recursive: true, force: true })
+    } catch { /* best-effort */ }
+  }
+}
+
 function sanitizeHandoffMeta(meta: GroupHandoffMeta): GroupHandoffMeta {
   return {
     ...(meta.sourceReplySeq !== undefined ? { sourceReplySeq: meta.sourceReplySeq } : {}),
@@ -1757,6 +2041,7 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
     const mentionNames = Array.isArray(raw['mentionNames'])
       ? raw['mentionNames'].filter((m): m is string => typeof m === 'string')
       : undefined
+    const images = parsePostImages(raw['images'])
     return {
       seq: raw['seq'],
       kind: 'post',
@@ -1765,12 +2050,43 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       text: raw['text'],
       mentions,
       ...(mentionNames !== undefined && mentionNames.length > 0 ? { mentionNames } : {}),
+      ...(images !== undefined && images.length > 0 ? { images } : {}),
       ...(raw['routedToHost'] === true ? { routedToHost: true as const } : {}),
       ...(raw['routedToLastReplier'] === true ? { routedToLastReplier: true as const } : {}),
       ...(raw['steered'] === true ? { steered: true as const } : {}),
       ...(raw['direct'] === true ? { direct: true as const } : {}),
       ...(handoff === undefined ? {} : { handoff }),
       ...(handoffChain === undefined ? {} : { handoffChain }),
+    }
+  }
+  if (raw['kind'] === 'system') {
+    const ev = raw['event']
+    if (
+      (ev !== 'member-background-activity' && ev !== 'member-released-out-of-turn-cap')
+      || typeof raw['chatId'] !== 'string'
+      || typeof raw['authorName'] !== 'string'
+    ) return undefined
+    const summary = typeof raw['summary'] === 'string' && raw['summary'].trim() !== '' ? raw['summary'].trim() : undefined
+    const count = typeof raw['count'] === 'number' && Number.isFinite(raw['count']) && raw['count'] > 0
+      ? Math.round(raw['count'])
+      : undefined
+    const hours = typeof raw['hours'] === 'number' && Number.isFinite(raw['hours']) && raw['hours'] > 0
+      ? Math.round(raw['hours'])
+      : undefined
+    const minutes = typeof raw['minutes'] === 'number' && Number.isFinite(raw['minutes']) && raw['minutes'] > 0
+      ? Math.round(raw['minutes'])
+      : undefined
+    return {
+      seq: raw['seq'],
+      kind: 'system',
+      at: raw['at'],
+      event: ev,
+      chatId: raw['chatId'],
+      authorName: raw['authorName'],
+      ...(summary === undefined ? {} : { summary }),
+      ...(count === undefined ? {} : { count }),
+      ...(hours === undefined ? {} : { hours }),
+      ...(minutes === undefined ? {} : { minutes }),
     }
   }
   if (raw['kind'] === 'reply') {
@@ -2023,6 +2339,19 @@ export function formatReadRoomPosts(
         author: 'user',
         mentions: entry.mentionNames ?? entry.mentions,
         text: clipChars(entry.text, 600),
+        ...(entry.images !== undefined && entry.images.length > 0
+          ? { images: entry.images.map(img => ({ path: img.path, name: img.name })) }
+          : {}),
+      }
+    }
+    if (entry.kind === 'system') {
+      return {
+        seq: entry.seq,
+        kind: 'system',
+        at: entry.at,
+        event: entry.event,
+        author: entry.authorName,
+        chat_id: entry.chatId,
       }
     }
     const { summary, truncated: summaryTruncated } = summarizeRoomReplyFirstParagraph(entry.output)
@@ -2167,6 +2496,7 @@ export function formatSearchGroup(snapshot: GroupContextSnapshot, rawArgs: unkno
   const matches: Record<string, unknown>[] = []
   for (let i = snapshot.roomPosts.length - 1; i >= 0 && matches.length < limit; i -= 1) {
     const entry = snapshot.roomPosts[i]!
+    if (entry.kind === 'system') continue
     const haystack = entry.kind === 'post' ? entry.text : `${entry.authorName}\n${entry.output}`
     if (!haystack.toLowerCase().includes(needle)) continue
     matches.push(entry.kind === 'post'

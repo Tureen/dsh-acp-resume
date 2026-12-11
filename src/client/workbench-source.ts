@@ -112,15 +112,43 @@ function boardEqual(a: PanelGroupBoard, b: PanelGroupBoard): boolean {
     && a.sourcePostSeq === b.sourcePostSeq
 }
 
+function imagesEqual(
+  a: readonly import('./face.ts').PanelGroupPostImage[] | undefined,
+  b: readonly import('./face.ts').PanelGroupPostImage[] | undefined,
+): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    const ai = a[i]!
+    const bi = b[i]!
+    if (ai.path !== bi.path || ai.name !== bi.name || ai.mimeType !== bi.mimeType || ai.width !== bi.width || ai.height !== bi.height) {
+      return false
+    }
+  }
+  return true
+}
+
 /** Structural equality for one Group Room entry (preserves object identity across polls, D62). */
 export function roomEntryEqual(a: PanelGroupRoomEntry, b: PanelGroupRoomEntry): boolean {
   if (a.kind !== b.kind || a.seq !== b.seq || a.at !== b.at) return false
   if (a.kind === 'post' && b.kind === 'post') {
     return a.text === b.text
       && a.routedToHost === b.routedToHost
+      && a.routedToLastReplier === b.routedToLastReplier
       && a.steered === b.steered
+      && a.direct === b.direct
       && stringListEqual(a.mentions, b.mentions)
       && stringListEqual(a.mentionNames, b.mentionNames)
+      && imagesEqual(a.images, b.images)
+  }
+  if (a.kind === 'system' && b.kind === 'system') {
+    return a.event === b.event
+      && a.chatId === b.chatId
+      && a.authorName === b.authorName
+      && a.summary === b.summary
+      && a.count === b.count
+      && a.hours === b.hours
+      && a.minutes === b.minutes
   }
   if (a.kind === 'reply' && b.kind === 'reply') {
     return a.inReplyToSeq === b.inReplyToSeq

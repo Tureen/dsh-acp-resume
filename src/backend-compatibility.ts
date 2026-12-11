@@ -24,12 +24,12 @@ type VersionInterval = readonly [minInclusive: string, maxExclusive?: string]
 const KIRO_V2_2_X: VersionInterval = ['2.36.0', '2.38.0']
 // Every other line is open-ended. Lower bounds are the releases actually verified:
 // kiro-cli 3.6.0 (D34, 2026-11-25; 3.7.0 re-probed 2026-12-01 — handshake, configOptions, `_session/steer` unchanged),
-// codex 0.154.0 (D25), agy 1.5.4 (D40).
+// codex 0.154.0 (D25), agy 1.5.15 (1.9.4: fixes early session/prompt settlement on normal background tasks and session/load replay leaking into the next turn).
 const RELEASES = {
   'kiro-v2': [KIRO_V2_2_X, ['3.0.0']],
   'kiro-v3': [KIRO_V2_2_X, ['3.0.0']],
   codex: [['0.154.0']],
-  agy: [['1.5.4']],
+  agy: [['1.5.15']],
 } as const satisfies Readonly<Record<KnownBackendKind, readonly VersionInterval[]>>
 
 export const KNOWN_BACKEND_KINDS: readonly KnownBackendKind[] = Object.freeze(Object.keys(RELEASES) as KnownBackendKind[])

@@ -187,6 +187,8 @@ export interface AcpConnection {
   readonly agentCapabilities?: AcpAgentCapabilities
   /** Latest session title reported by `session_info_update` on this connection (`null` = explicitly cleared, `undefined` = unreported; D58 Step 4). */
   readonly sessionTitle?: string | null
+  /** Register an observer for out-of-turn work-class `session/update` events after session open (1.9.4 P0). */
+  setOutOfTurnObserver?(observer: ((event: TurnEvent) => void) | undefined): void
   /**
    * Run one prompt turn to its terminal. Never rejects on a child-level
    * failure: a cancelled turn settles `aborted`, a remote failure settles
@@ -776,6 +778,27 @@ function hasProcessErrorCode(error: Error | undefined): error is Error {
 }
 
 /**
+ * Work-class ACP `session/update` kinds that indicate an agent is actively performing background work
+ * outside an open `session/prompt` turn (1.9.4 P0).
+ * Metadata notifications (`session_info_update`, `available_commands_update`, `config_option_update`,
+ * `current_mode_update`, `user_message_chunk`) are strictly excluded so idle kiro/other processes
+ * never get kept alive by metadata chatter.
+ */
+export const OUT_OF_TURN_WORK_UPDATES: ReadonlySet<string> = new Set([
+  'agent_message_chunk',
+  'agent_thought_chunk',
+  'tool_call',
+  'tool_call_update',
+  'plan',
+  'usage_update',
+])
+
+/** True iff `sessionUpdate` represents active work that should extend idle eviction out-of-turn (1.9.4 P0). */
+export function isOutOfTurnWorkUpdate(sessionUpdate: string): boolean {
+  return OUT_OF_TURN_WORK_UPDATES.has(sessionUpdate)
+}
+
+/**
  * Open one ACP connection: spawn the child, wire the client app, run the
  * startup transaction (`initialize` then `session/new` or `session/load`),
  * and return the live connection. Any startup failure first cleans up the
@@ -879,6 +902,8 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
   let settingsReport: AcpConnection['settingsReport']
   let sessionChoices: SessionChoices | undefined
   let onChoices: (() => void) | undefined
+  let sessionOpen = false
+  let outOfTurnObserver: ((event: TurnEvent) => void) | undefined
   const observeSettings = (reply: unknown): void => {
     const choices = readSessionChoices(reply)
     if (choices) { sessionChoices = choices; onChoices?.() }
@@ -904,7 +929,25 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
       } else if (update.sessionUpdate === 'session_info_update' && (remoteSessionId === undefined || params.sessionId === remoteSessionId)) {
         observeSessionInfo(update)
       }
-      if (!acceptingUpdates) return Promise.resolve()
+      if (!acceptingUpdates) {
+        if (
+          sessionOpen
+          && (remoteSessionId === undefined || params.sessionId === remoteSessionId)
+          && isOutOfTurnWorkUpdate(update.sessionUpdate)
+        ) {
+          // 1.9.4 P0: Forward out-of-turn work-class `session/update` frames (e.g. agy continuing
+          // background work after an early `session/prompt` settle) so the pool resets idle eviction
+          // and surfaces a 1-line background-activity notice. Metadata frames are ignored.
+          const oot = outOfTurnObserver
+          if (oot !== undefined) {
+            try {
+              const ev = acpTurnEvent(update, 0)
+              if (ev !== undefined) oot(ev)
+            } catch { /* observer error cannot break connection */ }
+          }
+        }
+        return Promise.resolve()
+      }
       const text = update.sessionUpdate === 'agent_message_chunk' ? acpContentText(update.content) : ''
       turnText += text
       // Structured observers see the event before the text observer sees its chunk,
@@ -1164,6 +1207,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
   signal?.removeEventListener('abort', onAbort)
   if (remoteSessionId === undefined) throw new Error('unreachable: ACP startup fulfilled without a session id')
   const sessionId = remoteSessionId
+  sessionOpen = true
   const STEER_ACCEPT_WINDOW_MS = 150
   type PromptReply = { stopReason: StopReason }
   interface ActiveTurn {
@@ -1185,6 +1229,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
     ...(agentCapabilities === undefined ? {} : { agentCapabilities }),
     ...(mcpFallback === true ? { mcpFallback } : {}),
     get sessionTitle() { return sessionTitle },
+    setOutOfTurnObserver(observer) { outOfTurnObserver = observer },
     get sessionChoices() { return sessionChoices },
     async setSelection(field, value) {
       const previous = sessionChoices

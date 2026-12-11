@@ -41,7 +41,15 @@ export interface PanelChat {
   /** The DSH session that opened this chat (D20); absent for chats started before attribution. */
   readonly ownerSessionId?: string
   /** The prompt currently running, supplied from pool memory only. */
-  readonly inFlight?: { readonly chatId: string; readonly message: string; readonly startedAt: number; readonly groupId?: string }
+  readonly inFlight?: {
+    readonly chatId: string
+    readonly message: string
+    readonly startedAt: number
+    readonly groupId?: string
+    readonly inReplyToSeq?: number
+    readonly handoffFromName?: string
+    readonly handoffRootPostSeq?: number
+  }
   /** Chat backend identity (`default` or a configured name); absent with an older host. */
   readonly backend?: string
   /** What the newest log entry asks the user to notice (`error` / `warning`); absent when nothing does or with an older host. */
@@ -135,6 +143,15 @@ export interface PanelGroupHandoffMeta {
   readonly by: 'user'
 }
 
+/** One persisted image attachment on a Group Room user post (1.9.4). */
+export interface PanelGroupPostImage {
+  readonly path: string
+  readonly name: string
+  readonly mimeType?: string
+  readonly width?: number
+  readonly height?: number
+}
+
 /** User post in a Group Room (`groups/<id>.jsonl`, D100). */
 export interface PanelGroupUserPost {
   readonly seq: number
@@ -144,6 +161,7 @@ export interface PanelGroupUserPost {
   readonly text: string
   readonly mentions: readonly string[]
   readonly mentionNames?: readonly string[]
+  readonly images?: readonly PanelGroupPostImage[]
   readonly routedToHost?: true
   readonly routedToLastReplier?: true
   readonly steered?: true
@@ -251,8 +269,26 @@ export interface GroupDomainSourceFace extends Observable<GroupDomainSnapshot> {
   refresh(): Promise<void>
 }
 
-/** One entry in a Group Room stream (D100). */
-export type PanelGroupRoomEntry = PanelGroupUserPost | PanelGroupReplyPost
+/** Lightweight 1-line system notice in a Group Room stream (1.9.4 P0 out-of-turn background visibility & cap release). */
+export interface PanelGroupSystemNotice {
+  readonly seq: number
+  readonly kind: 'system'
+  readonly at: number
+  readonly event: 'member-background-activity' | 'member-released-out-of-turn-cap'
+  readonly chatId: string
+  readonly authorName: string
+  /** Concise 1-line summary of out-of-turn assistant/tool activity. */
+  readonly summary?: string
+  /** Cumulative count of out-of-turn background updates since the last turn. */
+  readonly count?: number
+  /** Hours of out-of-turn activity before the safety cap forced release. */
+  readonly hours?: number
+  /** Optional minutes duration (legacy compatibility). */
+  readonly minutes?: number
+}
+
+/** One entry in a Group Room stream (D100 / 1.9.4). */
+export type PanelGroupRoomEntry = PanelGroupUserPost | PanelGroupReplyPost | PanelGroupSystemNotice
 
 /** Snapshot of persistent workbench Bots and Groups (D100). */
 export interface WorkbenchStateSnapshot {

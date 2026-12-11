@@ -21,6 +21,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from 'react'
+import { createPortal } from 'react-dom'
 import * as UiPrimitives from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PanelTranslate } from './locales.ts'
 import {
@@ -58,7 +59,11 @@ export interface WorkbenchFilePreviewRequest {
   readonly line?: number
 }
 
-export type OpenWorkspacePathFn = (args: { readonly path: string; readonly action: 'reveal' | 'open' }) => Promise<unknown> | unknown
+export type OpenWorkspacePathFn = (args: {
+  readonly path: string
+  readonly action: 'reveal' | 'open'
+  readonly chatId?: string
+}) => Promise<unknown> | unknown
 
 /** Normalize a relative or absolute path against an ACP chat's own `cwd` (browser-safe, zero `node:path`). */
 export function resolveChatFilePath(cwd: string, rawPath: string): { readonly absPath: string; readonly line?: number } {
@@ -144,8 +149,28 @@ type OfficialDelegateProvider = (props: {
   readonly openFile?: (path: string, options?: { readonly line?: number }) => void
   readonly openExternalLink?: (href: string) => void
   readonly getTriggerProps?: (target: unknown) => Record<string, unknown>
+  readonly renderCode?: (fence: { readonly lang: string; readonly code: string; readonly streaming: boolean; readonly meta?: string }) => ReactNode
   readonly children: ReactNode
 }) => ReactNode
+
+type OfficialFenceMathBlock = (props: { readonly code: string }) => ReactNode
+
+function mapOpenPathError(error: unknown, t: PanelTranslate): string {
+  if (typeof error === 'object' && error !== null) {
+    const details = Reflect.get(error, 'details')
+    if (typeof details === 'object' && details !== null) {
+      const reason = Reflect.get(details, 'reason')
+      if (reason === 'outside-home') return t('linkOpenPathOutsideHome')
+      if (reason === 'sensitive') return t('linkOpenPathSensitive')
+      if (reason === 'not-found') return t('linkOpenPathNotFound')
+    }
+    const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase()
+    if (msg.includes('outside user home') || msg.includes('outside home')) return t('linkOpenPathOutsideHome')
+    if (msg.includes('sensitive')) return t('linkOpenPathSensitive')
+    if (msg.includes('not found') || msg.includes('enoent')) return t('linkOpenPathNotFound')
+  }
+  return t('linkOpenPathFailed')
+}
 
 const menuOverlayStyle: CSSProperties = {
   position: 'fixed',
@@ -169,6 +194,14 @@ export function AcpMarkdownLinks({
   children,
 }: AcpMarkdownLinksProps): ReactNode {
   const [ctxMenu, setCtxMenu] = useState<FloatingContextMenuState | undefined>(undefined)
+  const [openPathError, setOpenPathError] = useState<string | undefined>(undefined)
+  const mdLabels = useMarkdownLabels(t)
+
+  useEffect(() => {
+    if (openPathError === undefined) return
+    const timer = window.setTimeout(() => { setOpenPathError(undefined) }, 5000)
+    return () => { window.clearTimeout(timer) }
+  }, [openPathError])
 
   useEffect(() => {
     if (ctxMenu === undefined) return
@@ -183,6 +216,48 @@ export function AcpMarkdownLinks({
       window.removeEventListener('scroll', close, true)
     }
   }, [ctxMenu])
+
+  const invokeOpenPath = useCallback((targetPath: string, action: 'reveal' | 'open') => {
+    if (onOpenWorkspacePath === undefined) {
+      setOpenPathError(t('linkMenuHostUnsupported'))
+      return
+    }
+    setOpenPathError(undefined)
+    Promise.resolve(
+      onOpenWorkspacePath({ path: targetPath, action, ...(chatId === undefined ? {} : { chatId }) }),
+    ).catch((err: unknown) => {
+      setOpenPathError(mapOpenPathError(err, t))
+    })
+  }, [chatId, onOpenWorkspacePath, t])
+
+  // Preserve the fence's own language tag (e.g. `mermaid`, `flowchart`) on unknown languages
+  // instead of collapsing to generic "代码", while keeping DSH's official CodeBlock shell (1.9.4).
+  const renderCode = useCallback((fence: { readonly lang: string; readonly code: string; readonly streaming: boolean }) => {
+    let MathBlock: OfficialFenceMathBlock | undefined
+    if (!fence.streaming && fence.lang === 'math') {
+      try {
+        const candidate = (UiPrimitives as { readonly FenceMathBlock?: OfficialFenceMathBlock }).FenceMathBlock
+        if (typeof candidate === 'function') MathBlock = candidate
+      } catch {
+        MathBlock = undefined
+      }
+    }
+    if (MathBlock !== undefined) return <MathBlock code={fence.code} />
+    const baseToolbar = mdLabels.code.toolbarLabels
+    const toolbarLabels = baseToolbar === undefined
+      ? undefined
+      : { ...baseToolbar, codeLabel: fence.lang || baseToolbar.codeLabel }
+    return (
+      <CodeBlock
+        code={`${fence.code}\n`}
+        lang={fence.lang}
+        streaming={fence.streaming}
+        copyLabel={mdLabels.code.copyLabel}
+        copiedLabel={mdLabels.code.copiedLabel}
+        toolbarLabels={toolbarLabels}
+      />
+    )
+  }, [mdLabels])
 
   const openFile = useCallback((rawPath: string, options?: { readonly line?: number }) => {
     const resolved = resolveChatFilePath(cwd, rawPath)
@@ -254,80 +329,92 @@ export function AcpMarkdownLinks({
       openFile={onOpenSidebarFile !== undefined || (onPreviewFile !== undefined && chatId !== undefined) ? openFile : undefined}
       openExternalLink={openExternalLink}
       getTriggerProps={getTriggerProps}
+      renderCode={renderCode}
     >
       {children}
     </OfficialProvider>
   ) : children
 
+  const ctxMenuNode = ctxMenu !== undefined ? (
+    <div
+      style={{ ...menuOverlayStyle, left: Math.min(ctxMenu.x, window.innerWidth - 188), top: Math.min(ctxMenu.y, window.innerHeight - 160) }}
+      data-acp-link-context-menu={ctxMenu.kind}
+      onPointerDown={e => { e.stopPropagation() }}
+    >
+      <MenuSurface compact>
+        {ctxMenu.kind === 'file' && ctxMenu.path !== undefined ? (
+          <>
+            {onPreviewFile !== undefined && chatId !== undefined ? (
+              <MenuItemButton onSelect={() => {
+                const p = ctxMenu.path!
+                const l = ctxMenu.line
+                setCtxMenu(undefined)
+                onPreviewFile({ chatId, path: p, ...(l === undefined ? {} : { line: l }) })
+              }}>
+                {t('linkMenuPreview')}
+              </MenuItemButton>
+            ) : null}
+            <MenuItemButton
+              disabled={onOpenWorkspacePath === undefined}
+              disabledReason={onOpenWorkspacePath === undefined ? t('linkMenuHostUnsupported') : undefined}
+              onSelect={() => {
+                const p = ctxMenu.path!
+                setCtxMenu(undefined)
+                invokeOpenPath(p, 'reveal')
+              }}
+            >
+              {t('linkMenuReveal')}
+            </MenuItemButton>
+            <MenuItemButton
+              disabled={onOpenWorkspacePath === undefined}
+              disabledReason={onOpenWorkspacePath === undefined ? t('linkMenuHostUnsupported') : undefined}
+              onSelect={() => {
+                const p = ctxMenu.path!
+                setCtxMenu(undefined)
+                invokeOpenPath(p, 'open')
+              }}
+            >
+              {t('linkMenuOpenDefault')}
+            </MenuItemButton>
+            <MenuItemButton onSelect={() => {
+              const p = ctxMenu.path!
+              setCtxMenu(undefined)
+              copyText(p)
+            }}>
+              {t('linkMenuCopyPath')}
+            </MenuItemButton>
+          </>
+        ) : ctxMenu.kind === 'url' && ctxMenu.url !== undefined ? (
+          <>
+            <MenuItemButton onSelect={() => {
+              const u = ctxMenu.url!
+              setCtxMenu(undefined)
+              openExternalLink(u)
+            }}>
+              {t('linkMenuOpenBrowser')}
+            </MenuItemButton>
+            <MenuItemButton onSelect={() => {
+              const u = ctxMenu.url!
+              setCtxMenu(undefined)
+              copyText(u)
+            }}>
+              {t('linkMenuCopyUrl')}
+            </MenuItemButton>
+          </>
+        ) : null}
+      </MenuSurface>
+    </div>
+  ) : null
+
   return (
     <>
       {body}
-      {ctxMenu !== undefined ? (
-        <div
-          style={{ ...menuOverlayStyle, left: Math.min(ctxMenu.x, window.innerWidth - 188), top: Math.min(ctxMenu.y, window.innerHeight - 160) }}
-          data-acp-link-context-menu={ctxMenu.kind}
-          onPointerDown={e => { e.stopPropagation() }}
-        >
-          <MenuSurface compact>
-            {ctxMenu.kind === 'file' && ctxMenu.path !== undefined ? (
-              <>
-                {onPreviewFile !== undefined && chatId !== undefined ? (
-                  <MenuItemButton onSelect={() => {
-                    const p = ctxMenu.path!
-                    const l = ctxMenu.line
-                    setCtxMenu(undefined)
-                    onPreviewFile({ chatId, path: p, ...(l === undefined ? {} : { line: l }) })
-                  }}>
-                    {t('linkMenuPreview')}
-                  </MenuItemButton>
-                ) : null}
-                {onOpenWorkspacePath !== undefined ? (
-                  <>
-                    <MenuItemButton onSelect={() => {
-                      const p = ctxMenu.path!
-                      setCtxMenu(undefined)
-                      void onOpenWorkspacePath({ path: p, action: 'reveal' })
-                    }}>
-                      {t('linkMenuReveal')}
-                    </MenuItemButton>
-                    <MenuItemButton onSelect={() => {
-                      const p = ctxMenu.path!
-                      setCtxMenu(undefined)
-                      void onOpenWorkspacePath({ path: p, action: 'open' })
-                    }}>
-                      {t('linkMenuOpenDefault')}
-                    </MenuItemButton>
-                  </>
-                ) : null}
-                <MenuItemButton onSelect={() => {
-                  const p = ctxMenu.path!
-                  setCtxMenu(undefined)
-                  copyText(p)
-                }}>
-                  {t('linkMenuCopyPath')}
-                </MenuItemButton>
-              </>
-            ) : ctxMenu.kind === 'url' && ctxMenu.url !== undefined ? (
-              <>
-                <MenuItemButton onSelect={() => {
-                  const u = ctxMenu.url!
-                  setCtxMenu(undefined)
-                  openExternalLink(u)
-                }}>
-                  {t('linkMenuOpenBrowser')}
-                </MenuItemButton>
-                <MenuItemButton onSelect={() => {
-                  const u = ctxMenu.url!
-                  setCtxMenu(undefined)
-                  copyText(u)
-                }}>
-                  {t('linkMenuCopyUrl')}
-                </MenuItemButton>
-              </>
-            ) : null}
-          </MenuSurface>
-        </div>
+      {openPathError !== undefined ? (
+        <p role="alert" style={previewStyles.errorText} data-open-path-error="">
+          {openPathError}
+        </p>
       ) : null}
+      {ctxMenuNode !== null && typeof document !== 'undefined' ? createPortal(ctxMenuNode, document.body) : ctxMenuNode}
     </>
   )
 }
@@ -423,10 +510,13 @@ export function WorkbenchFilePreviewModal({
     | { readonly status: 'error'; readonly reason: FilePreviewErrorReason; readonly path: string }
   >({ status: 'idle' })
 
+  const [openError, setOpenError] = useState<string | undefined>(undefined)
+
   const copyPath = useClipboardCopy(request?.path ?? '')
   const mdLabels = useMarkdownLabels(t)
 
   useEffect(() => {
+    setOpenError(undefined)
     if (request === undefined || readFile === undefined) {
       setState({ status: 'idle' })
       return
@@ -479,13 +569,33 @@ export function WorkbenchFilePreviewModal({
           <Button size="sm" variant="ghost" onClick={copyPath.onCopy}>
             {t(copyPath.copied ? 'linkPreviewCopied' : 'linkPreviewCopyPath')}
           </Button>
-          {onOpenWorkspacePath !== undefined && filePath !== '' ? (
-            <Button size="sm" variant="ghost" onClick={() => { void onOpenWorkspacePath({ path: filePath, action: 'reveal' }) }}>
+          {filePath !== '' ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={onOpenWorkspacePath === undefined}
+              title={onOpenWorkspacePath === undefined ? t('linkMenuHostUnsupported') : t('linkPreviewReveal')}
+              data-file-preview-reveal=""
+              onClick={() => {
+                if (onOpenWorkspacePath === undefined) return
+                setOpenError(undefined)
+                Promise.resolve(
+                  onOpenWorkspacePath({ path: filePath, action: 'reveal', ...(request?.chatId === undefined ? {} : { chatId: request.chatId }) }),
+                ).catch((err: unknown) => {
+                  setOpenError(mapOpenPathError(err, t))
+                })
+              }}
+            >
               {t('linkPreviewReveal')}
             </Button>
           ) : null}
         </span>
       </div>
+      {openError !== undefined ? (
+        <p role="alert" style={{ ...previewStyles.errorText, marginBottom: 8 }} data-file-preview-open-error="">
+          {openError}
+        </p>
+      ) : null}
       <div style={previewStyles.body} data-workbench-file-preview-body="">
         {state.status === 'loading' ? (
           <p style={previewStyles.statusText}>{t('linkPreviewLoading')}</p>

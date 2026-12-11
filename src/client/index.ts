@@ -357,8 +357,8 @@ export function apply(ctx: Context): void {
       backendStatus,
       workbench: {
         start: options => source.workbenchStart(options),
-        send: async (chatId, message) => {
-          const res = await source.workbenchSend(chatId, message)
+        send: async (chatId, message, images) => {
+          const res = await source.workbenchSend(chatId, message, images)
           void source.refresh()
           void details.get(chatId)?.refresh()
           for (const room of groupRooms.values()) void room.refresh()
@@ -468,13 +468,15 @@ export function apply(ctx: Context): void {
           void source.refresh()
           void workbenchState.refresh()
         },
-        postGroupMessage: async (groupId, text, expectedRevision, explicitMentions) => {
+        postGroupMessage: async (groupId, text, expectedRevision, explicitMentions, images) => {
           const res = await callPanel(scope.connection.rpc, 'workbenchPostGroupMessage', {
             groupId,
             text,
             ...(expectedRevision === undefined ? {} : { expectedRevision }),
             ...(explicitMentions === undefined || explicitMentions.length === 0 ? {} : { explicitMentions }),
+            ...(images === undefined || images.length === 0 ? {} : { images }),
           }) as {
+            readonly post?: { readonly seq: number }
             readonly wokenChatIds: readonly string[]
             readonly steeredChatIds?: readonly string[]
             readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
@@ -484,10 +486,24 @@ export function apply(ctx: Context): void {
           void room?.refresh()
           void room?.domain?.refresh()
           return {
+            ...(res.post === undefined ? {} : { post: res.post }),
             wokenChatIds: res.wokenChatIds,
             steeredChatIds: res.steeredChatIds ?? [],
             skipped: res.skipped,
           }
+        },
+        uploadGroupImage: async (groupId, input) => {
+          return await callPanel(scope.connection.rpc, 'workbenchUploadGroupImage', {
+            groupId,
+            name: input.name,
+            mimeType: input.mimeType,
+            base64: input.base64,
+            ...(input.width === undefined ? {} : { width: input.width }),
+            ...(input.height === undefined ? {} : { height: input.height }),
+          }) as import('./face.ts').PanelGroupPostImage
+        },
+        readGroupImage: async (groupId, path) => {
+          return await callPanel(scope.connection.rpc, 'workbenchReadGroupImage', { groupId, path }) as { readonly mimeType: string; readonly dataUrl: string }
         },
         retryGroupReply: async (groupId, chatId, replySeq) => {
           const res = await callPanel(scope.connection.rpc, 'workbenchRetryGroupReply', { groupId, chatId, replySeq }) as {
@@ -520,9 +536,10 @@ export function apply(ctx: Context): void {
           return await callPanel(scope.connection.rpc, 'workbenchBackendOptions', backend === undefined ? {} : { backend }) as import('./face.ts').BackendSelectableOptions
         },
         openWorkspacePath: async (input) => {
-          await scope.connection.rpc.call('session', 'openWorkspacePath', {
+          await callPanel(scope.connection.rpc, 'workbenchOpenPath', {
             path: input.path,
             action: input.action,
+            ...(input.chatId === undefined ? {} : { chatId: input.chatId }),
           })
         },
       },

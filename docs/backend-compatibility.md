@@ -8,7 +8,7 @@
 | Kiro ACP V2 | `>=2.36.0 <2.38.0` 或 `>=3.0.0` |
 | Kiro ACP V3 | `>=2.36.0 <2.38.0` 或 `>=3.0.0` |
 | Codex app-server | `>=0.154.0` |
-| Google Antigravity CLI (`agy acp`) | `>=1.5.4` |
+| Google Antigravity CLI (`agy acp`) | `>=1.5.15` |
 <!-- compatibility:end -->
 
 [兼容表](../src/backend-compatibility.ts)以数字比较三段式版本；预发行版及带 `+` 构建标记的版本不计入正式版。是否属于内置后端，由调用方先确定；表不按输出中的产品名识别可执行文件。版本符合范围也不保证登录、模型授权、任意 argv 或非标准部署可用。
@@ -38,4 +38,4 @@
 
 - [CLI ACP 文档](https://antigravity.google/docs/cli/acp/)说明 `agy acp` 用 stdio JSON-RPC 做编辑器后端；[1.5.0 发行说明](https://antigravity.google/docs/changelog/#rel-cli-1.5.0)首次推出此子命令。只看子命令出现不够：[1.5.1](https://antigravity.google/docs/changelog/#rel-cli-1.5.1)修复取消边界和 `session/update` 顺序，[1.5.3](https://antigravity.google/docs/changelog/#rel-cli-1.5.3)修复断开 ACP 时保存可能被中断，[1.5.4](https://antigravity.google/docs/changelog/#rel-cli-1.5.4)修复会话加载/恢复时丢失模式以及二次工具审批导致整轮挂起。这些直接关系到本插件轮次、释放后重连及权限交互，因此下界为 1.5.4。
 - [D24](../DECISIONS.md#d24-多后端命名空间2026-11-17已实施)实测 macOS 上 1.5.9：握手声明 `loadSession`，文本块数组 prompt 的两轮对话成功，杀进程后用 `session/load` 恢复会话；`session/update` 内容在 `params.update` 内。后续公开记录中，[1.5.10](https://antigravity.google/docs/changelog/#rel-cli-1.5.10)仍明确说明 ACP 会话和取消相关修复，[1.5.12](https://antigravity.google/docs/changelog/#rel-cli-1.5.12)是本次可核对的最新公开 CLI 发行说明。版本范围不将上游以新 prompt 实现的插话等同于本插件的可选私有 `_session/steer`。
-- Google 的 [macOS ARM64 更新清单](https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json)本次已指向 1.5.14。仅下载该上游包、按清单 SHA-512 校验并在临时 HOME 下运行 `--version`，得到裸版本行 `1.5.14`。未安装，也未读取/变更本地会话、账号或模型。更新清单和版本行只证明发布与版本输出。`1.5.13`、`1.5.14` 随同 `1.5.x` 正式补丁版进入运行时检查，不标作已实测的协议版本。
+- Google 的 [macOS ARM64 更新清单](https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json)本次已指向 1.5.14。2026-12-11（v1.9.4）复盘 600s 空闲释放事故后，实测 `agy 1.5.20` 并核对 1.5.15 变更记录：1.5.15 修复了「普通后台任务导致 `session/prompt` 提前结算」与「`session/load` 历史回放漏进下一轮」两类直接影响持久会话与群组协作的缺陷，因此自 1.9.4 起将 `agy` 下界从 `1.5.4` 提高到 `1.5.15`（低于 1.5.15 标为未验证）。

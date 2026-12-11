@@ -1,0 +1,539 @@
+/**
+ * Pure post-grouped Group Room stream ordering with stable `postSeq:chatId` keys (1.9.4).
+ *
+ * Invariants:
+ * 1. Post = block: a user post and ALL its replies (settled + running + connecting) stay grouped
+ *    together; blocks are ordered strictly by post sequence / creation time.
+ * 2. Within each block: post -> settled replies (by completion time `at`, then `seq`) -> active
+ *    running/connecting cards (ordered by `@` mention order in `post.mentions`, with implicit/handoff
+ *    targets last).
+ * 3. Stable key across lifecycle: `connecting` -> `running` -> settled `reply` for `(postSeq, chatId)`
+ *    share the EXACT SAME key `${postSeq}:${chatId}` so virtualized rows transform in-place without
+ *    remounting or jumping from the bottom of the stream.
+ * 4. Handoff grouping: a handoff reply (and its running/connecting card) triggered from peer A's reply
+ *    attaches into peer A's post block with `handoffFromName = A`, never detached at the bottom.
+ * 5. Direct-chat folding (D107): consecutive `direct: true` posts/replies for the same Bot in the
+ *    Group Room collapse into one compact `direct-cluster` strip.
+ *
+ * @module dsh-acp-resume/client/room-flow-order
+ */
+
+import type { PanelChat, PanelGroupReplyPost, PanelGroupRoomEntry, PanelGroupSystemNotice, PanelGroupUserPost } from './face.ts'
+
+export interface FlowMemberLike {
+  readonly chatId: string
+  readonly botId?: string
+  readonly name: string
+  readonly avatar?: string
+  readonly chat: PanelChat
+}
+
+export interface FlowConnectingInput<M extends FlowMemberLike = FlowMemberLike> {
+  readonly member: M
+  readonly startedAt: number
+  readonly postSeq?: number
+  readonly handoffFromName?: string
+  readonly handoffRootPostSeq?: number
+}
+
+export interface DirectClusterFlowItem {
+  readonly kind: 'direct-cluster'
+  readonly key: string
+  readonly chatId: string
+  readonly botId?: string
+  readonly name: string
+  readonly avatar?: string
+  readonly turnCount: number
+  readonly lastAt: number
+  readonly lastSeq: number
+  readonly running: boolean
+}
+
+export type OrderedRoomFlowItem<M extends FlowMemberLike = FlowMemberLike> =
+  | { readonly kind: 'post'; readonly key: string; readonly entry: PanelGroupUserPost }
+  | { readonly kind: 'system'; readonly key: string; readonly entry: PanelGroupSystemNotice }
+  | {
+      readonly kind: 'reply'
+      readonly key: string
+      readonly postSeq: number
+      readonly entry: PanelGroupReplyPost
+      readonly handoffFromName?: string
+    }
+  | DirectClusterFlowItem
+  | {
+      readonly kind: 'connecting'
+      readonly key: string
+      readonly postSeq: number
+      readonly member: M
+      readonly startedAt: number
+      readonly handoffFromName?: string
+    }
+  | {
+      readonly kind: 'running'
+      readonly key: string
+      readonly postSeq: number
+      readonly member: M
+      readonly handoffFromName?: string
+    }
+
+interface ActiveSlot<M extends FlowMemberLike> {
+  readonly kind: 'running' | 'connecting'
+  readonly member: M
+  readonly startedAt: number
+  readonly postSeq: number
+  readonly handoffFromName?: string
+}
+
+/**
+ * Compute post-grouped Group Room (or Focus Direct View) flow items with stable `postSeq:chatId` keys.
+ */
+export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
+  scopedEntries,
+  membersByChatId,
+  connectingMembers,
+  roomRunningMembers,
+  focusedMember,
+}: {
+  readonly scopedEntries: readonly PanelGroupRoomEntry[]
+  readonly membersByChatId: ReadonlyMap<string, M>
+  readonly connectingMembers: readonly FlowConnectingInput<M>[]
+  readonly roomRunningMembers: readonly M[]
+  readonly focusedMember?: M
+}): readonly OrderedRoomFlowItem<M>[] {
+  if (focusedMember !== undefined) {
+    return buildFocusedFlowItems(scopedEntries, connectingMembers, roomRunningMembers, focusedMember)
+  }
+
+  // 1. Identify direct: true posts (S1 / D107) that collapse into compact strips.
+  const directPostTarget = new Map<number, string>()
+  for (const entry of scopedEntries) {
+    if (entry.kind === 'post' && entry.direct === true && entry.mentions.length === 1) {
+      directPostTarget.set(entry.seq, entry.mentions[0]!)
+    }
+  }
+
+  // 2. Index replies by seq so handoff posts/replies can attach into their source reply's root post block.
+  const replyBySeq = new Map<number, PanelGroupReplyPost>()
+  const postBySeq = new Map<number, PanelGroupUserPost>()
+  for (const entry of scopedEntries) {
+    if (entry.kind === 'reply') replyBySeq.set(entry.seq, entry)
+    else if (entry.kind === 'post') postBySeq.set(entry.seq, entry)
+  }
+
+  // Map a synthetic handoff post `seq` -> { rootPostSeq, fromName } when its sourceReply belongs to a visible post block.
+  const foldedHandoffPost = new Map<number, { readonly rootPostSeq: number; readonly fromName: string }>()
+  for (const entry of scopedEntries) {
+    if (entry.kind !== 'post' || entry.handoff?.sourceReplySeq === undefined) continue
+    const srcReply = replyBySeq.get(entry.handoff.sourceReplySeq)
+    if (srcReply === undefined) continue
+    const rootSeq = resolveRootPostSeq(srcReply, postBySeq, replyBySeq)
+    if (rootSeq !== undefined && postBySeq.has(rootSeq)) {
+      foldedHandoffPost.set(entry.seq, { rootPostSeq: rootSeq, fromName: srcReply.authorName })
+    }
+  }
+
+  // 3. Collect root posts and cluster consecutive direct entries into timeline slots.
+  type TimelineSlot =
+    | { readonly kind: 'post-block'; readonly post: PanelGroupUserPost }
+    | { readonly kind: 'direct-cluster'; readonly item: DirectClusterFlowItem }
+    | { readonly kind: 'orphan-reply'; readonly entry: PanelGroupReplyPost }
+    | { readonly kind: 'system'; readonly entry: PanelGroupSystemNotice }
+
+  const activeSet = new Set<string>([
+    ...roomRunningMembers.map(m => m.chatId),
+    ...connectingMembers.map(c => c.member.chatId),
+  ])
+
+  const slots: TimelineSlot[] = []
+  const blockReplies = new Map<number, { readonly entry: PanelGroupReplyPost; readonly handoffFromName?: string }[]>()
+  const blockPostOrder: PanelGroupUserPost[] = []
+  /** Tracks the slot index of each member's active `member-background-activity` notice so only the latest + count shows (1.9.4 P0). */
+  const bgNoticeSlotByChat = new Map<string, { readonly index: number; readonly count: number }>()
+
+  for (const entry of scopedEntries) {
+    // S1 direct-chat collapsing
+    let directChatId: string | undefined
+    let isPostTurn = false
+    let fallbackName: string | undefined
+    if (entry.kind === 'post' && entry.direct === true && entry.mentions.length === 1) {
+      directChatId = entry.mentions[0]!
+      isPostTurn = true
+      fallbackName = entry.mentionNames?.[0]
+    } else if (entry.kind === 'reply' && entry.inReplyToSeq > 0 && directPostTarget.get(entry.inReplyToSeq) === entry.chatId) {
+      directChatId = entry.chatId
+      fallbackName = entry.authorName
+    }
+    if (directChatId !== undefined) {
+      const prev = slots.at(-1)
+      const member = membersByChatId.get(directChatId)
+      const name = member?.name ?? fallbackName ?? directChatId
+      if (prev !== undefined && prev.kind === 'direct-cluster' && prev.item.chatId === directChatId) {
+        slots[slots.length - 1] = {
+          kind: 'direct-cluster',
+          item: {
+            ...prev.item,
+            turnCount: prev.item.turnCount + (isPostTurn ? 1 : 0),
+            lastAt: Math.max(prev.item.lastAt, entry.at),
+            lastSeq: Math.max(prev.item.lastSeq, entry.seq),
+          },
+        }
+      } else {
+        slots.push({
+          kind: 'direct-cluster',
+          item: {
+            kind: 'direct-cluster',
+            key: `direct:${directChatId}:${entry.seq}`,
+            chatId: directChatId,
+            ...(member?.botId === undefined ? {} : { botId: member.botId }),
+            name,
+            ...(member?.avatar === undefined ? {} : { avatar: member.avatar }),
+            turnCount: 1,
+            lastAt: entry.at,
+            lastSeq: entry.seq,
+            running: activeSet.has(directChatId),
+          },
+        })
+      }
+      continue
+    }
+
+    if (entry.kind === 'system') {
+      if (entry.event === 'member-background-activity') {
+        const prev = bgNoticeSlotByChat.get(entry.chatId)
+        if (prev !== undefined) {
+          const nextCount = Math.max(entry.count ?? 1, prev.count + 1)
+          slots[prev.index] = { kind: 'system', entry: { ...entry, count: nextCount } }
+          bgNoticeSlotByChat.set(entry.chatId, { index: prev.index, count: nextCount })
+          continue
+        }
+        const initialCount = entry.count ?? 1
+        bgNoticeSlotByChat.set(entry.chatId, { index: slots.length, count: initialCount })
+        slots.push({ kind: 'system', entry: { ...entry, count: initialCount } })
+        continue
+      }
+      if (entry.event === 'member-released-out-of-turn-cap') {
+        bgNoticeSlotByChat.delete(entry.chatId)
+      }
+      slots.push({ kind: 'system', entry })
+      continue
+    }
+
+    if (entry.kind === 'post') {
+      // Handoff post whose sourceReply is in a visible block does not create a separate detached block.
+      if (foldedHandoffPost.has(entry.seq)) continue
+      slots.push({ kind: 'post-block', post: entry })
+      blockReplies.set(entry.seq, [])
+      blockPostOrder.push(entry)
+      continue
+    }
+
+    // Settled reply: resets any prior out-of-turn background notice accumulation for this member.
+    bgNoticeSlotByChat.delete(entry.chatId)
+    const handoffInfo = foldedHandoffPost.get(entry.inReplyToSeq)
+      ?? (entry.handoff?.sourceReplySeq !== undefined
+        ? (() => {
+            const src = replyBySeq.get(entry.handoff!.sourceReplySeq!)
+            if (src === undefined) return undefined
+            const root = resolveRootPostSeq(src, postBySeq, replyBySeq)
+            return root !== undefined && blockReplies.has(root) ? { rootPostSeq: root, fromName: src.authorName } : undefined
+          })()
+        : undefined)
+
+    if (handoffInfo !== undefined && blockReplies.has(handoffInfo.rootPostSeq)) {
+      blockReplies.get(handoffInfo.rootPostSeq)!.push({ entry, handoffFromName: handoffInfo.fromName })
+      continue
+    }
+    if (entry.inReplyToSeq > 0 && blockReplies.has(entry.inReplyToSeq)) {
+      blockReplies.get(entry.inReplyToSeq)!.push({ entry })
+      continue
+    }
+    // Reply whose original post is outside the loaded window: preserve in place.
+    slots.push({ kind: 'orphan-reply', entry })
+  }
+
+  // 4. Attach active running / connecting cards to their owning post blocks (never piling at bottom!).
+  const blockActives = new Map<number, ActiveSlot<M>[]>()
+  const orphanActives: ActiveSlot<M>[] = []
+
+  const resolveBlockForActive = (
+    chatId: string,
+    explicitRootSeq?: number,
+    explicitReplyToSeq?: number,
+  ): { readonly postSeq: number | undefined; readonly handoffFromName?: string } => {
+    if (explicitRootSeq !== undefined && blockReplies.has(explicitRootSeq)) {
+      return { postSeq: explicitRootSeq }
+    }
+    if (explicitReplyToSeq !== undefined) {
+      const folded = foldedHandoffPost.get(explicitReplyToSeq)
+      if (folded !== undefined && blockReplies.has(folded.rootPostSeq)) {
+        return { postSeq: folded.rootPostSeq, handoffFromName: folded.fromName }
+      }
+      if (blockReplies.has(explicitReplyToSeq)) {
+        return { postSeq: explicitReplyToSeq }
+      }
+    }
+    // Fallback when host snapshot lacks `inReplyToSeq` (e.g. older host or optimistic connecting before RPC reply):
+    // find the newest post mentioning `chatId`, otherwise the newest visible post in the room.
+    for (let i = blockPostOrder.length - 1; i >= 0; i -= 1) {
+      const p = blockPostOrder[i]!
+      if (p.mentions.includes(chatId)) return { postSeq: p.seq }
+    }
+    const newest = blockPostOrder.at(-1)
+    return { postSeq: newest?.seq }
+  }
+
+  // Running members first (they supersede connecting placeholders for the same chatId).
+  const placedActiveChatIds = new Set<string>()
+  for (const member of roomRunningMembers) {
+    const inf = member.chat.inFlight
+    const resolved = resolveBlockForActive(member.chatId, inf?.handoffRootPostSeq, inf?.inReplyToSeq)
+    const handoffFromName = inf?.handoffFromName ?? resolved.handoffFromName
+    // Do not render a separate running card in the room for a member whose active turn belongs to a collapsed direct post.
+    if (inf?.inReplyToSeq !== undefined && directPostTarget.get(inf.inReplyToSeq) === member.chatId) {
+      continue
+    }
+    placedActiveChatIds.add(member.chatId)
+    const slot: ActiveSlot<M> = {
+      kind: 'running',
+      member,
+      startedAt: inf?.startedAt ?? 0,
+      postSeq: resolved.postSeq ?? 0,
+      ...(handoffFromName === undefined ? {} : { handoffFromName }),
+    }
+    if (resolved.postSeq !== undefined) {
+      const list = blockActives.get(resolved.postSeq) ?? []
+      list.push(slot)
+      blockActives.set(resolved.postSeq, list)
+    } else {
+      orphanActives.push(slot)
+    }
+  }
+
+  for (const item of connectingMembers) {
+    if (placedActiveChatIds.has(item.member.chatId)) continue
+    const resolved = resolveBlockForActive(item.member.chatId, item.handoffRootPostSeq, item.postSeq)
+    const handoffFromName = item.handoffFromName ?? resolved.handoffFromName
+    placedActiveChatIds.add(item.member.chatId)
+    const slot: ActiveSlot<M> = {
+      kind: 'connecting',
+      member: item.member,
+      startedAt: item.startedAt,
+      postSeq: resolved.postSeq ?? 0,
+      ...(handoffFromName === undefined ? {} : { handoffFromName }),
+    }
+    if (resolved.postSeq !== undefined) {
+      const list = blockActives.get(resolved.postSeq) ?? []
+      list.push(slot)
+      blockActives.set(resolved.postSeq, list)
+    } else {
+      orphanActives.push(slot)
+    }
+  }
+
+  // 5. Emit flattened ordered items with stable `postSeq:chatId` keys!
+  const out: OrderedRoomFlowItem<M>[] = []
+  for (const slot of slots) {
+    if (slot.kind === 'direct-cluster') {
+      out.push(slot.item)
+      continue
+    }
+    if (slot.kind === 'system') {
+      out.push({ kind: 'system', key: `system:${slot.entry.seq}`, entry: slot.entry })
+      continue
+    }
+    if (slot.kind === 'orphan-reply') {
+      const pSeq = slot.entry.inReplyToSeq > 0 ? slot.entry.inReplyToSeq : slot.entry.seq
+      out.push({
+        kind: 'reply',
+        key: `${pSeq}:${slot.entry.chatId}:orphan:${slot.entry.seq}`,
+        postSeq: pSeq,
+        entry: slot.entry,
+      })
+      continue
+    }
+
+    const post = slot.post
+    out.push({ kind: 'post', key: `post:${post.seq}`, entry: post })
+
+    const replies = [...(blockReplies.get(post.seq) ?? [])]
+    replies.sort((a, b) => (a.entry.at - b.entry.at) || (a.entry.seq - b.entry.seq))
+
+    const actives = [...(blockActives.get(post.seq) ?? [])]
+    const activeChatsInBlock = new Set(actives.map(a => a.member.chatId))
+
+    // Sort active cards by `@` order in `post.mentions`; implicit/handoff cards come after explicit mentions.
+    const isImplicitPost = post.routedToHost === true || post.routedToLastReplier === true
+    const mentionRank = (chatId: string): number => {
+      if (isImplicitPost) return Number.MAX_SAFE_INTEGER
+      const idx = post.mentions.indexOf(chatId)
+      return idx >= 0 ? idx : Number.MAX_SAFE_INTEGER
+    }
+    actives.sort((a, b) => {
+      const ra = mentionRank(a.member.chatId)
+      const rb = mentionRank(b.member.chatId)
+      if (ra !== rb) return ra - rb
+      return a.startedAt - b.startedAt
+    })
+
+    // Track the latest settled reply seq per chatId in this block so ONLY the canonical slot owns `${post.seq}:${chatId}`.
+    const latestReplySeqByChat = new Map<string, number>()
+    for (const r of replies) {
+      latestReplySeqByChat.set(r.entry.chatId, r.entry.seq)
+    }
+
+    for (const r of replies) {
+      const isCanonical = !activeChatsInBlock.has(r.entry.chatId)
+        && latestReplySeqByChat.get(r.entry.chatId) === r.entry.seq
+      const key = isCanonical
+        ? `${post.seq}:${r.entry.chatId}`
+        : `${post.seq}:${r.entry.chatId}:old:${r.entry.seq}`
+      out.push({
+        kind: 'reply',
+        key,
+        postSeq: post.seq,
+        entry: r.entry,
+        ...(r.handoffFromName === undefined ? {} : { handoffFromName: r.handoffFromName }),
+      })
+    }
+
+    for (const a of actives) {
+      const key = `${post.seq}:${a.member.chatId}`
+      if (a.kind === 'running') {
+        out.push({
+          kind: 'running',
+          key,
+          postSeq: post.seq,
+          member: a.member,
+          ...(a.handoffFromName === undefined ? {} : { handoffFromName: a.handoffFromName }),
+        })
+      } else {
+        out.push({
+          kind: 'connecting',
+          key,
+          postSeq: post.seq,
+          member: a.member,
+          startedAt: a.startedAt,
+          ...(a.handoffFromName === undefined ? {} : { handoffFromName: a.handoffFromName }),
+        })
+      }
+    }
+  }
+
+  for (const a of orphanActives) {
+    const key = `0:${a.member.chatId}`
+    if (a.kind === 'running') {
+      out.push({
+        kind: 'running',
+        key,
+        postSeq: 0,
+        member: a.member,
+        ...(a.handoffFromName === undefined ? {} : { handoffFromName: a.handoffFromName }),
+      })
+    } else {
+      out.push({
+        kind: 'connecting',
+        key,
+        postSeq: 0,
+        member: a.member,
+        startedAt: a.startedAt,
+        ...(a.handoffFromName === undefined ? {} : { handoffFromName: a.handoffFromName }),
+      })
+    }
+  }
+
+  return out
+}
+
+function resolveRootPostSeq(
+  reply: PanelGroupReplyPost,
+  postBySeq: ReadonlyMap<number, PanelGroupUserPost>,
+  replyBySeq: ReadonlyMap<number, PanelGroupReplyPost>,
+): number | undefined {
+  let cursor: PanelGroupReplyPost | undefined = reply
+  const seen = new Set<number>()
+  while (cursor !== undefined && !seen.has(cursor.seq)) {
+    seen.add(cursor.seq)
+    if (cursor.handoff?.sourceReplySeq !== undefined) {
+      const parentReply = replyBySeq.get(cursor.handoff.sourceReplySeq)
+      if (parentReply !== undefined) {
+        cursor = parentReply
+        continue
+      }
+    }
+    const post = postBySeq.get(cursor.inReplyToSeq)
+    if (post?.handoff?.sourceReplySeq !== undefined) {
+      const parentReply = replyBySeq.get(post.handoff.sourceReplySeq)
+      if (parentReply !== undefined) {
+        cursor = parentReply
+        continue
+      }
+    }
+    return cursor.inReplyToSeq > 0 ? cursor.inReplyToSeq : undefined
+  }
+  return reply.inReplyToSeq > 0 ? reply.inReplyToSeq : undefined
+}
+
+function buildFocusedFlowItems<M extends FlowMemberLike>(
+  scopedEntries: readonly PanelGroupRoomEntry[],
+  connectingMembers: readonly FlowConnectingInput<M>[],
+  roomRunningMembers: readonly M[],
+  focusedMember: M,
+): readonly OrderedRoomFlowItem<M>[] {
+  const targetId = focusedMember.chatId
+  const posts: PanelGroupUserPost[] = []
+  const repliesByPost = new Map<number, PanelGroupReplyPost[]>()
+  const orphanReplies: PanelGroupReplyPost[] = []
+
+  for (const entry of scopedEntries) {
+    if (entry.kind === 'system') continue
+    if (entry.kind === 'post') {
+      if (entry.mentions.includes(targetId)) {
+        posts.push(entry)
+        repliesByPost.set(entry.seq, [])
+      }
+    } else if (entry.chatId === targetId) {
+      if (entry.inReplyToSeq > 0 && repliesByPost.has(entry.inReplyToSeq)) {
+        repliesByPost.get(entry.inReplyToSeq)!.push(entry)
+      } else {
+        orphanReplies.push(entry)
+      }
+    }
+  }
+
+  const runningMember = roomRunningMembers.find(m => m.chatId === targetId)
+  const connectingItem = runningMember === undefined ? connectingMembers.find(c => c.member.chatId === targetId) : undefined
+  const activePostSeq = runningMember?.chat.inFlight?.inReplyToSeq
+    ?? connectingItem?.postSeq
+    ?? posts.at(-1)?.seq
+
+  const out: OrderedRoomFlowItem<M>[] = []
+  for (const orphan of orphanReplies) {
+    const pSeq = orphan.inReplyToSeq > 0 ? orphan.inReplyToSeq : orphan.seq
+    out.push({ kind: 'reply', key: `${pSeq}:${targetId}:orphan:${orphan.seq}`, postSeq: pSeq, entry: orphan })
+  }
+  for (const post of posts) {
+    out.push({ kind: 'post', key: `post:${post.seq}`, entry: post })
+    const replies = [...(repliesByPost.get(post.seq) ?? [])].sort((a, b) => (a.at - b.at) || (a.seq - b.seq))
+    const hasActiveHere = activePostSeq === post.seq && (runningMember !== undefined || connectingItem !== undefined)
+    const latestSeq = replies.at(-1)?.seq
+    for (const r of replies) {
+      const key = !hasActiveHere && r.seq === latestSeq ? `${post.seq}:${targetId}` : `${post.seq}:${targetId}:old:${r.seq}`
+      out.push({ kind: 'reply', key, postSeq: post.seq, entry: r })
+    }
+    if (hasActiveHere) {
+      if (runningMember !== undefined) {
+        out.push({ kind: 'running', key: `${post.seq}:${targetId}`, postSeq: post.seq, member: runningMember })
+      } else if (connectingItem !== undefined) {
+        out.push({ kind: 'connecting', key: `${post.seq}:${targetId}`, postSeq: post.seq, member: connectingItem.member, startedAt: connectingItem.startedAt })
+      }
+    }
+  }
+  if (activePostSeq === undefined || !repliesByPost.has(activePostSeq)) {
+    if (runningMember !== undefined) {
+      out.push({ kind: 'running', key: `0:${targetId}`, postSeq: 0, member: runningMember })
+    } else if (connectingItem !== undefined) {
+      out.push({ kind: 'connecting', key: `0:${targetId}`, postSeq: 0, member: connectingItem.member, startedAt: connectingItem.startedAt })
+    }
+  }
+  return out
+}

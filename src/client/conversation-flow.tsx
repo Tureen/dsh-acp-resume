@@ -674,16 +674,16 @@ export const ConversationUserRow = memo(function ConversationUserRow({
               </Button>
             </div>
             <div style={styles.userExpandedBody} data-user-prompt-expanded-body="">
-              <p style={styles.userText} data-conversation-user-text="">
+              <div style={styles.userText} data-conversation-user-text="">
                 {children ?? displayText}
-              </p>
+              </div>
             </div>
           </>
         ) : (
           <>
-            <p style={styles.userText} data-conversation-user-text="">
+            <div style={styles.userText} data-conversation-user-text="">
               {children ?? displayText}
-            </p>
+            </div>
             {long ? (
               <Button
                 size="sm"

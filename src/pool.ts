@@ -72,6 +72,9 @@ import {
   GROUP_ROLE_HINT_MAX_CHARS,
   GroupRoomLog,
   groupToolNamingForCommand,
+  GROUP_POST_MAX_IMAGES,
+  GroupImageError,
+  GroupImageStore,
   normalizeMultilineText,
   normalizeSingleLineText,
   parseRoomMentions,
@@ -88,11 +91,13 @@ import {
   type GroupMember,
   type GroupPeerSnapshot,
   type GroupPeerTurnSnapshot,
+  type GroupPostImage,
   type GroupRecord,
   type GroupReplyPost,
   type GroupRoomEntry,
   type GroupTurnActivity,
   type GroupUserPost,
+  type SaveGroupImageInput,
 } from './bot-group-store.js'
 import { resolveImplicitGroupReplyTarget } from './group-reply-target.js'
 import { extractReplyHandoffProposals } from './room-mentions.js'
@@ -442,6 +447,18 @@ export function freshSessionNotice(reason: FreshSessionReason): string {
     : '[remote session failed repeatedly, started fresh — prior context is gone; restate what matters and re-ask]'
 }
 
+/**
+ * Default maximum total wall-clock window (2 hours) that out-of-turn `session/update`
+ * activity may extend an idle process before forced release (1.9.4 P0).
+ * Chosen over an update-count cap because a legitimate background build/test + SSE summary
+ * easily emits 130+ steps and hundreds of text chunks inside 10 minutes.
+ */
+export const DEFAULT_MAX_OUT_OF_TURN_EXTEND_MS = 2 * 60 * 60 * 1000
+/** Default quiet debounce (ms) before flushing buffered out-of-turn background text to the group room. */
+export const DEFAULT_OUT_OF_TURN_FLUSH_MS = 1_200
+/** Default settle grace (ms) before closing a remaining group member queued for MCP refresh (1.9.4 P0 Rev 3). */
+export const DEFAULT_DIRTY_MCP_SETTLE_GRACE_MS = 200
+
 /** Terminal result of one pooled send. */
 export interface PoolSendResult {
   readonly chatId: string
@@ -467,6 +484,14 @@ export interface PoolSendResult {
  */
 export type PoolStopResult = { readonly stopped: true; readonly stopReason: 'aborted' } | { readonly stopped: false }
 
+/** Thrown when a Group Room post carrying images attempts to steer an in-flight member (1.9.4). */
+export class GroupImageSteerUnsupportedError extends Error {
+  constructor(readonly chatId: string, readonly memberName?: string) {
+    super(`acp-resume: posts with images cannot steer in-flight member ${memberName ?? chatId}`)
+    this.name = 'GroupImageSteerUnsupportedError'
+  }
+}
+
 /** Optional observers of one {@link AcpSessionPool.send}; a throwing observer is contained. */
 export interface PoolSendHooks {
   /** Called once, before the message is sent, when a role was just provisioned on a fallback backend (D31); receives the fixed notice. */
@@ -479,8 +504,16 @@ export interface PoolSendHooks {
   readonly permissionResolver?: PermissionRequestResolver
   /** Optional protocol-native ACP `ContentBlock::Resource` blocks sent ahead of the clean user text block (D100 A4). */
   readonly contextResources?: readonly AcpContentBlock[]
+  /** Optional protocol-native ACP `ContentBlock::Image` blocks attached after the user text block (1.9.4). */
+  readonly imageBlocks?: readonly AcpContentBlock[]
   /** Group Room id that initiated this turn (D101-A volatile projection; absent for 1:1 standalone sends). */
   readonly groupId?: string
+  /** Group Room user post `seq` this turn is replying to (1.9.4 volatile projection for post-grouped ordering). */
+  readonly inReplyToSeq?: number
+  /** Peer author name when this turn was triggered by human-approved handoff (1.9.4 volatile projection). */
+  readonly handoffFromName?: string
+  /** Root post `seq` of the peer reply that proposed this handoff (1.9.4 volatile projection). */
+  readonly handoffRootPostSeq?: number
 }
 
 /** Pool construction inputs: the spawn base plus durability knobs. */
@@ -526,6 +559,12 @@ export interface PoolOptions {
   readonly mainContextBridge?: MainContextBridge
   /** Override async MCP `initialize` grace window (ms) before reporting `mainContextUnavailable` (default {@link MAIN_CONTEXT_INIT_GRACE_MS}). */
   readonly mainContextInitGraceMs?: number
+  /** Cap total wall-clock duration (ms) out-of-turn updates may extend idle eviction (default 2 hours, 1.9.4 P0). */
+  readonly maxOutOfTurnExtendMs?: number
+  /** Debounce window (ms) before flushing out-of-turn background text into the group room (default 1200ms, 1.9.4 P0). */
+  readonly outOfTurnFlushMs?: number
+  /** Grace window (ms) after turn settle before closing a remaining group member queued for MCP refresh (default 200ms, 1.9.4 P0 Rev 3). */
+  readonly dirtyMcpSettleGraceMs?: number
   /** Optional read-only backend readiness snapshot provider for Main Bot availability checks (D100 A2). */
   readonly backendStatus?: () => BackendStatusSnapshot
   /** Host admission for new chats, independent of existing chats' saved bindings. */
@@ -597,6 +636,12 @@ export interface InFlightTurn {
   readonly startedAt: number
   /** Present ONLY when this turn belongs to a Group Room (started or steered from that room, D101-A). */
   readonly groupId?: string
+  /** Group Room post `seq` this running turn belongs to (1.9.4 volatile projection). */
+  readonly inReplyToSeq?: number
+  /** Source peer display name when woken via human-approved handoff (1.9.4 volatile projection). */
+  readonly handoffFromName?: string
+  /** Root post `seq` of the handoff's source reply so running & settled cards attach to that block (1.9.4). */
+  readonly handoffRootPostSeq?: number
 }
 
 /** An open window (`start` or reconnect) and the controller teardown aborts it with. */
@@ -686,6 +731,26 @@ interface LiveChat {
   /** Bot-level model/effort last applied on this live connection (used to detect `updateBot` changes on next turn, 1.9.3). */
   appliedBotModel?: string
   appliedBotEffort?: string
+  /** Callback invoked when a `session/update` arrives outside an active prompt turn (1.9.4 P0). */
+  onOutOfTurn?: (event: TurnEvent) => void
+  /** Epoch ms when the current out-of-turn activity burst started after turn settlement (1.9.4 P0). */
+  outOfTurnWindowStart?: number
+  /** Epoch ms of the most recent out-of-turn `session/update` (1.9.4 P0). */
+  outOfTurnLastActivityAt?: number
+  /** Buffered out-of-turn assistant text waiting to be flushed as a 1-line background-activity notice (1.9.4 P0). */
+  outOfTurnTextBuf?: string
+  /** Latest out-of-turn tool title observed when no text arrived yet (1.9.4 P0). */
+  outOfTurnToolLabel?: string
+  /** Debounce timer flushing buffered out-of-turn activity to the group room (1.9.4 P0). */
+  outOfTurnFlushTimer?: NodeJS.Timeout
+  /** Last known group id for this live process so out-of-turn notices land in the right room (1.9.4 P0). */
+  outOfTurnGroupId?: string
+  /** True once this live connection hit `maxOutOfTurnExtendMs` and triggered forced release (1.9.4 P0). */
+  outOfTurnCapHit?: boolean
+  /** Count of debounced out-of-turn background activity bursts flushed since the last turn (1.9.4 P0). */
+  outOfTurnNoticeCount?: number
+  /** Short grace timer before closing a remaining member queued in `dirtyMcpChats` on turn settle (1.9.4 P0 Rev 3). */
+  dirtyMcpCloseTimer?: NodeJS.Timeout
   /** Set once a release started; concurrent closes share it. */
   closing: Promise<void> | undefined
 }
@@ -695,10 +760,14 @@ function receiveText(this: LiveChat, text: string): void {
   try { this.jobText?.(text) } catch { /* A failing job observer cannot starve the panel. */ }
 }
 
-/** Shared function: fold the event into the turn's timeline; wake viewers only when one exists (D46). */
+/** Shared function: fold the event into the turn's timeline; out-of-turn events reset idle eviction (D46 / 1.9.4 P0). */
 function receiveEvent(this: LiveChat, event: TurnEvent): void {
   const timeline = this.timeline
-  if (timeline === undefined || !timeline.apply(event)) return
+  if (timeline === undefined) {
+    try { this.onOutOfTurn?.(event) } catch { /* out-of-turn observer cannot break connection */ }
+    return
+  }
+  if (!timeline.apply(event)) return
   try { this.buffer?.touch() } catch { /* A failing viewer cannot break the turn or the job observer. */ }
 }
 
@@ -1138,8 +1207,10 @@ export class AcpSessionPool {
   private readonly groupLog: GroupRoomLog
   /** Group shared work items store `groups/<id>/tasks.json` (D101-B / D101-C). */
   private readonly groupTasks: GroupTaskStore
-  /** Per-member group boards store `groups/<id>/boards/<chatId>.md` (D101-B / D101-C). */
+  /** Per-member group boards store `groups/<id>/boards/<chatId>.json` (D101-B / D101-C / D108). */
   private readonly groupBoards: GroupBoardStore
+  /** Per-group image attachment store `groups/<id>/images/<uuid>.<ext>` (1.9.4). */
+  private readonly groupImages: GroupImageStore
   /**
    * Last `BotMemoryStore` version injected into each chatId (cross-group `write_own_memory` propagation, D101-F).
    * Memory only: after a restart the first turn compares the file version with that chat's last prompt time instead.
@@ -1175,6 +1246,7 @@ export class AcpSessionPool {
     this.groupLog = new GroupRoomLog(opts.registryPath, opts.onWarn)
     this.groupTasks = new GroupTaskStore(opts.registryPath, opts.onWarn)
     this.groupBoards = new GroupBoardStore(opts.registryPath, opts.onWarn)
+    this.groupImages = new GroupImageStore(opts.registryPath)
     this.opts.mainContextBridge?.setGroupProvider(this.createGroupContextProvider())
   }
 
@@ -1725,6 +1797,12 @@ export class AcpSessionPool {
       await this.close(chatId).catch((error: unknown) => { this.report(error) })
       return this.send(chatId, message, signal, hooks)
     }
+    if (existing !== undefined && this.dirtyMcpChats.delete(chatId)) {
+      // Deferred MCP refresh from a prior membership change (1.9.4 P0 Rev 3): refresh cleanly before prompting.
+      this.clearDirtyMcpTimer(existing)
+      await this.close(chatId).catch((error: unknown) => { this.report(error) })
+      return this.send(chatId, message, signal, hooks)
+    }
 
     let freshSession = false
     let freshSessionReason: FreshSessionReason | undefined
@@ -1789,6 +1867,13 @@ export class AcpSessionPool {
       throw new Error(`acp-resume: chat ${chatId} was released before the prompt started`)
     }
     const conn = chat.conn
+    this.flushOutOfTurnActivity(chatId, chat)
+    this.clearDirtyMcpTimer(chat)
+    chat.outOfTurnWindowStart = undefined
+    chat.outOfTurnLastActivityAt = undefined
+    chat.outOfTurnNoticeCount = 0
+    chat.outOfTurnCapHit = undefined
+    chat.outOfTurnGroupId = hooks.groupId ?? this.registry.groupOfChat(chatId)?.id
     chat.busy = true
     this.clearIdleTimer(chat)
     this.disarmGroupIdleTimers(chatId)
@@ -1799,6 +1884,9 @@ export class AcpSessionPool {
       message,
       startedAt,
       ...(hooks.groupId === undefined ? {} : { groupId: hooks.groupId }),
+      ...(hooks.inReplyToSeq === undefined ? {} : { inReplyToSeq: hooks.inReplyToSeq }),
+      ...(hooks.handoffFromName === undefined ? {} : { handoffFromName: hooks.handoffFromName }),
+      ...(hooks.handoffRootPostSeq === undefined ? {} : { handoffRootPostSeq: hooks.handoffRootPostSeq }),
     }
     chat.inFlight = inFlight
     chat.steeredGroupReply = undefined
@@ -1833,6 +1921,9 @@ export class AcpSessionPool {
     }
     // D100 A4: User prompt text block stays 100% pure — never prepend background strings onto user text.
     promptBlocks.push({ type: 'text', text: message })
+    if (hooks.imageBlocks !== undefined && hooks.imageBlocks.length > 0) {
+      promptBlocks.push(...hooks.imageBlocks)
+    }
     try {
       // 1.9.3: When a Bot's model/effort was edited after this live session opened, apply the updated Bot
       // preference before the next turn unless this specific chat already has a per-session override.
@@ -1954,8 +2045,22 @@ export class AcpSessionPool {
       if (chat.timeline === timeline) chat.timeline = undefined
       chat.buffer?.settle()
       chat.buffer = undefined
-      if (this.dirtyMcpChats.delete(chatId) && !this.disposed && this.live.get(chatId) === chat && chat.closing === undefined) {
-        void this.close(chatId).catch((error: unknown) => { this.report(error) })
+      if (this.dirtyMcpChats.has(chatId) && !this.disposed && this.live.get(chatId) === chat && chat.closing === undefined) {
+        if (this.registry.groupOfChat(chatId) === undefined) {
+          // Member removed or group dissolved: enforce security boundary immediately.
+          this.dirtyMcpChats.delete(chatId)
+          void this.close(chatId).catch((error: unknown) => { this.report(error) })
+        } else if (this.hasRecentOutOfTurnActivity(chat)) {
+          // 1.9.4 P0 (Rev 3): member is actively doing out-of-turn background work — defer close until idle/cap.
+          this.armIdle(chat)
+          this.armGroupIdleTimersIfQuiet(chatId)
+        } else {
+          // 1.9.4 P0 (Rev 3): allow a brief settle grace so an immediate post-settle out-of-turn wake
+          // cancels the close; otherwise rotate cleanly so fresh MCP applies on next turn.
+          this.scheduleDirtyMcpSettleClose(chatId, chat)
+          this.armIdle(chat)
+          this.armGroupIdleTimersIfQuiet(chatId)
+        }
       } else {
         if (this.dirtyCodexContextChats.delete(chatId) && !this.disposed && this.live.get(chatId) === chat && chat.closing === undefined) {
           this.injectCodexGroupContext(chatId, chat)
@@ -2641,7 +2746,55 @@ export class AcpSessionPool {
     this.groupLog.remove(groupId)
     this.groupTasks.removeGroup(groupId)
     this.groupBoards.removeGroup(groupId)
+    this.groupImages.removeGroup(groupId)
     this.refreshGroupMembersContext(formerMembers, { revokeNow: true })
+  }
+
+  /** Save one pasted/dropped/picked image under `groups/<groupId>/images/<uuid>.<ext>` (1.9.4). */
+  saveGroupImage(groupId: string, input: SaveGroupImageInput): GroupPostImage {
+    this.assertLive()
+    if (this.registry.getGroup(groupId) === undefined) {
+      throw new Error(`acp-resume: unknown group ${groupId}`)
+    }
+    return this.groupImages.save(groupId, input)
+  }
+
+  /** Read one persisted group image (contained strictly inside `groups/<groupId>/images/`, 1.9.4). */
+  readGroupImage(groupId: string, imagePath: string): { readonly mimeType: string; readonly data: string } {
+    this.assertLive()
+    if (this.registry.getGroup(groupId) === undefined) {
+      throw new Error(`acp-resume: unknown group ${groupId}`)
+    }
+    return this.groupImages.read(groupId, imagePath)
+  }
+
+  /** Build ACP `ContentBlock::Image` blocks for a validated list of group image references. */
+  private loadGroupImageBlocks(groupId: string, images: readonly GroupPostImage[] | undefined): {
+    readonly images: readonly GroupPostImage[]
+    readonly blocks: readonly AcpContentBlock[]
+  } {
+    if (images === undefined || images.length === 0) {
+      return { images: [], blocks: [] }
+    }
+    const capped = images.slice(0, GROUP_POST_MAX_IMAGES)
+    const normalized: GroupPostImage[] = []
+    const blocks: AcpContentBlock[] = []
+    for (const img of capped) {
+      const loaded = this.groupImages.read(groupId, img.path)
+      normalized.push({
+        path: img.path,
+        name: img.name,
+        mimeType: loaded.mimeType,
+        ...(img.width === undefined ? {} : { width: img.width }),
+        ...(img.height === undefined ? {} : { height: img.height }),
+      })
+      blocks.push({
+        type: 'image',
+        mimeType: loaded.mimeType,
+        data: loaded.data,
+      })
+    }
+    return { images: normalized, blocks }
   }
 
   /** Find the Group that currently contains `chatId`, if any (D103). */
@@ -2729,6 +2882,8 @@ export class AcpSessionPool {
       readonly expectedRevision?: number
       /** Explicit member chatIds chosen via `@` autocomplete to disambiguate duplicate Bot names in the group (D106). */
       readonly explicitMentions?: readonly string[]
+      /** Persisted image attachments saved under `groups/<groupId>/images/` (1.9.4). */
+      readonly images?: readonly GroupPostImage[]
     } = {},
   ): GroupPostResult {
     this.assertLive()
@@ -2738,7 +2893,8 @@ export class AcpSessionPool {
       throw new GroupRevisionMismatchError(options.expectedRevision, group.revision ?? 0)
     }
     const text = rawText.trim()
-    if (text === '') throw new Error('acp-resume: message must not be empty')
+    const { images: validatedImages, blocks: imageBlocks } = this.loadGroupImageBlocks(groupId, options.images)
+    if (text === '' && validatedImages.length === 0) throw new Error('acp-resume: message must not be empty')
     if (Array.from(text).length > GROUP_POST_MAX_CHARS) {
       throw new Error(`acp-resume: group post exceeds maximum length of ${GROUP_POST_MAX_CHARS} characters`)
     }
@@ -2792,6 +2948,18 @@ export class AcpSessionPool {
       targetNames = parsed.names
     }
 
+    // 1.9.4: If this post carries images and any addressed target is currently in-flight,
+    // fail explicitly before appending the post (never silently drop images on steer).
+    if (imageBlocks.length > 0) {
+      for (const targetChatId of targetChatIds) {
+        const live = this.live.get(targetChatId)
+        if (live !== undefined && live.busy && live.closing === undefined) {
+          const targetPeer = peers.find(p => p.chatId === targetChatId)
+          throw new GroupImageSteerUnsupportedError(targetChatId, targetPeer?.name)
+        }
+      }
+    }
+
     // Pre-check whether any target (explicit `@` or implicit follow-up/host) will be steered mid-turn
     // so the persisted user post carries `steered: true` (D100 #7 / 1.9.3 implicit steer).
     const willSteerAny = targetChatIds.some(targetChatId => {
@@ -2811,6 +2979,7 @@ export class AcpSessionPool {
       text,
       mentions: targetChatIds,
       ...(targetNames.length > 0 ? { mentionNames: targetNames } : {}),
+      ...(validatedImages.length > 0 ? { images: validatedImages } : {}),
       ...(routedToHost ? { routedToHost: true as const } : {}),
       ...(routedToLastReplier ? { routedToLastReplier: true as const } : {}),
       ...(willSteerAny ? { steered: true as const } : {}),
@@ -2909,7 +3078,9 @@ export class AcpSessionPool {
       wokenChatIds.push(targetChatId)
       const wakePromise = this.send(targetChatId, text, options.signal, {
         groupId,
+        inReplyToSeq: post.seq,
         ...(deltaResource === undefined ? {} : { contextResources: [deltaResource] }),
+        ...(imageBlocks.length > 0 ? { imageBlocks } : {}),
       })
         .then(result => {
           const activities = this.takeTurnActivities(targetChatId)
@@ -2978,7 +3149,7 @@ export class AcpSessionPool {
     groupId: string,
     chatId: string,
     rawText: string,
-    options: { readonly signal?: AbortSignal; readonly direct?: boolean } = {},
+    options: { readonly signal?: AbortSignal; readonly direct?: boolean; readonly images?: readonly GroupPostImage[] } = {},
   ): { readonly post: GroupUserPost; readonly wake: Promise<void> } {
     this.assertLive()
     const group = this.registry.getGroup(groupId)
@@ -2989,7 +3160,8 @@ export class AcpSessionPool {
     const entry = this.registry.get(chatId)
     if (entry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
     const text = rawText.trim()
-    if (text === '') throw new Error('acp-resume: message must not be empty')
+    const { images: validatedImages, blocks: imageBlocks } = this.loadGroupImageBlocks(groupId, options.images)
+    if (text === '' && validatedImages.length === 0) throw new Error('acp-resume: message must not be empty')
     if (Array.from(text).length > GROUP_POST_MAX_CHARS) {
       throw new Error(`acp-resume: group post exceeds maximum length of ${GROUP_POST_MAX_CHARS} characters`)
     }
@@ -3037,6 +3209,7 @@ export class AcpSessionPool {
       text,
       mentions: [chatId],
       mentionNames: [targetPeer.name],
+      ...(validatedImages.length > 0 ? { images: validatedImages } : {}),
       ...(options.direct === true ? { direct: true as const } : {}),
     }) as GroupUserPost
 
@@ -3045,7 +3218,9 @@ export class AcpSessionPool {
     this.turnActivitiesByChat.delete(chatId)
     const wake = this.send(chatId, text, options.signal, {
       groupId,
+      inReplyToSeq: post.seq,
       ...(deltaResource === undefined ? {} : { contextResources: [deltaResource] }),
+      ...(imageBlocks.length > 0 ? { imageBlocks } : {}),
     })
       .then(result => {
         const activities = this.takeTurnActivities(chatId)
@@ -3324,8 +3499,12 @@ export class AcpSessionPool {
     this.activeRoomPostSeqByChat.set(targetChatId, post.seq)
     this.turnActivitiesByChat.delete(targetChatId)
     const contextResources = deltaResource === undefined ? [handoffResource] : [handoffResource, deltaResource]
+    const handoffRootPostSeq = sourceReply !== undefined && sourceReply.inReplyToSeq > 0 ? sourceReply.inReplyToSeq : post.seq
     const wake = this.send(targetChatId, handoffPrompt, signal, {
       groupId,
+      inReplyToSeq: post.seq,
+      ...(sourceReply === undefined ? {} : { handoffFromName: sourceReply.authorName }),
+      handoffRootPostSeq,
       contextResources,
     })
       .then(result => {
@@ -3415,7 +3594,7 @@ export class AcpSessionPool {
     const origPost = existingPosts.find(
       (item): item is GroupUserPost => item.kind === 'post' && item.seq === failedReply.inReplyToSeq,
     )
-    if (origPost === undefined || origPost.text.trim() === '') {
+    if (origPost === undefined || (origPost.text.trim() === '' && (origPost.images === undefined || origPost.images.length === 0))) {
       throw new Error(`acp-resume: original post #${failedReply.inReplyToSeq} is no longer available for retry`)
     }
     const alreadySucceeded = existingPosts.some(
@@ -3464,12 +3643,15 @@ export class AcpSessionPool {
       ...(boardPreviews === undefined || boardPreviews.length === 0 ? {} : { boardPreviews }),
     })
 
+    const retryImages = this.loadGroupImageBlocks(groupId, origPost.images)
     const startedAt = Date.now()
     this.activeRoomPostSeqByChat.set(chatId, origPost.seq)
     this.turnActivitiesByChat.delete(chatId)
     const wake = this.send(chatId, origPost.text, options.signal, {
       groupId,
+      inReplyToSeq: origPost.seq,
       ...(deltaResource === undefined ? {} : { contextResources: [deltaResource] }),
+      ...(retryImages.blocks.length > 0 ? { imageBlocks: retryImages.blocks } : {}),
     })
       .then(result => {
         const activities = this.takeTurnActivities(chatId)
@@ -3614,9 +3796,18 @@ export class AcpSessionPool {
       this.dirtyMcpChats.add(chatId)
       return
     }
+    // 1.9.4 P0 (Rev 3): if a remaining idle member has active out-of-turn background work (not yet
+    // quiet for idleTimeoutMs and not at the 2h cap), keep its token & process alive and defer close to idle/cap!
+    if (!revokeNow && this.hasRecentOutOfTurnActivity(live)) {
+      this.dirtyMcpChats.add(chatId)
+      this.armIdle(live)
+      return
+    }
     if (!revokeNow) {
       this.opts.mainContextBridge?.revoke(chatId)
     }
+    this.dirtyMcpChats.delete(chatId)
+    this.clearDirtyMcpTimer(live)
     void this.close(chatId).catch((error: unknown) => { this.report(error) })
   }
 
@@ -4632,6 +4823,11 @@ export class AcpSessionPool {
   private async release(chatId: string, chat: LiveChat): Promise<void> {
     // D99: revoke the companion MCP capability token immediately as release begins.
     this.opts.mainContextBridge?.revoke(chatId)
+    // 1.9.4 P0: detach out-of-turn observer, cancel any pending settle-grace close timer, and flush buffered activity.
+    chat.conn.setOutOfTurnObserver?.(undefined)
+    chat.onOutOfTurn = undefined
+    this.clearDirtyMcpTimer(chat)
+    this.flushOutOfTurnActivity(chatId, chat)
     this.recordBackendChoices(chatId, chat.conn.sessionChoices)
     if (chat.conn.sessionTitle === null) {
       this.sessionTitles.delete(chatId)
@@ -4817,7 +5013,11 @@ export class AcpSessionPool {
     if (this.disposed) throw new Error('acp-resume: pool already disposed')
   }
 
-  private track(chatId: string, conn: AcpConnection, botOverride?: { readonly model?: string; readonly effort?: string }): void {
+  private track(
+    chatId: string,
+    conn: AcpConnection,
+    botOverride?: { readonly model?: string; readonly effort?: string },
+  ): void {
     const chat: LiveChat = {
       chatId,
       conn,
@@ -4833,6 +5033,10 @@ export class AcpSessionPool {
       ...(botOverride?.effort === undefined ? {} : { appliedBotEffort: botOverride.effort }),
       closing: undefined,
     }
+    chat.onOutOfTurn = (event: TurnEvent) => {
+      this.handleOutOfTurnEvent(chatId, chat, event)
+    }
+    conn.setOutOfTurnObserver?.(chat.onOutOfTurn)
     this.live.set(chatId, chat)
     this.releasedAtByChat.delete(chatId)
     this.recordBackendChoices(chatId, conn.sessionChoices)
@@ -4844,6 +5048,145 @@ export class AcpSessionPool {
         this.opts.mainContextBridge?.revoke(chatId)
       }
     })
+  }
+
+  /** True when `chat` has emitted out-of-turn work activity within the current idle window and has not hit its cap (1.9.4 P0 Rev 3). */
+  private hasRecentOutOfTurnActivity(chat: LiveChat): boolean {
+    return chat.outOfTurnCapHit !== true
+      && chat.outOfTurnLastActivityAt !== undefined
+      && Date.now() - chat.outOfTurnLastActivityAt < this.opts.idleTimeoutMs
+  }
+
+  private clearDirtyMcpTimer(chat: LiveChat): void {
+    if (chat.dirtyMcpCloseTimer !== undefined) {
+      clearTimeout(chat.dirtyMcpCloseTimer)
+      chat.dirtyMcpCloseTimer = undefined
+    }
+  }
+
+  /** Defer turn-settle MCP refresh close by a brief grace so immediate post-settle out-of-turn work is never cut off (1.9.4 P0 Rev 3). */
+  private scheduleDirtyMcpSettleClose(chatId: string, chat: LiveChat): void {
+    this.clearDirtyMcpTimer(chat)
+    const graceMs = this.opts.dirtyMcpSettleGraceMs ?? DEFAULT_DIRTY_MCP_SETTLE_GRACE_MS
+    chat.dirtyMcpCloseTimer = setTimeout(() => {
+      chat.dirtyMcpCloseTimer = undefined
+      if (this.disposed || chat.busy || chat.closing !== undefined || this.live.get(chatId) !== chat) return
+      if (!this.dirtyMcpChats.has(chatId)) return
+      if (this.hasRecentOutOfTurnActivity(chat)) return
+      this.dirtyMcpChats.delete(chatId)
+      void this.close(chatId).catch((error: unknown) => { this.report(error) })
+    }, graceMs)
+    chat.dirtyMcpCloseTimer.unref()
+  }
+
+  /**
+   * Handle a work-class `session/update` emitted by a live backend outside any active prompt turn (1.9.4 P0):
+   * 1. Rejects non-work metadata events (`info`, `user_text`) so idle processes are never extended by metadata chatter.
+   * 2. Resets the idle timer & cancels any pending settle-grace MCP refresh close so active background work finishes.
+   * 3. Caps total out-of-turn extension at `maxOutOfTurnExtendMs` (default 2 hours) to bound runaway loops.
+   * 4. Buffers visible text/tool updates and flushes them as a 1-line secondary system notice with cumulative count (zero turnLog write).
+   */
+  private handleOutOfTurnEvent(chatId: string, chat: LiveChat, event: TurnEvent): void {
+    if (this.disposed || chat.busy || chat.closing !== undefined || this.live.get(chatId) !== chat) return
+    if (chat.outOfTurnCapHit === true) return
+    // Defense-in-depth work-class filter (connection.ts already filters ACP sessionUpdate kinds).
+    if (event.kind === 'info' || event.kind === 'user_text') return
+    const now = Date.now()
+    if (chat.outOfTurnWindowStart === undefined) {
+      chat.outOfTurnWindowStart = now
+    }
+    chat.outOfTurnLastActivityAt = now
+    // Active out-of-turn work cancels any pending post-settle membership-change close timer (1.9.4 P0 Rev 3).
+    this.clearDirtyMcpTimer(chat)
+
+    const maxExtendMs = this.opts.maxOutOfTurnExtendMs ?? DEFAULT_MAX_OUT_OF_TURN_EXTEND_MS
+    const elapsedMs = now - chat.outOfTurnWindowStart
+    if (elapsedMs >= maxExtendMs) {
+      chat.outOfTurnCapHit = true
+      this.flushOutOfTurnActivity(chatId, chat)
+      this.clearIdleTimer(chat)
+      const noticeGroupId = this.registry.groupOfChat(chatId)?.id ?? chat.outOfTurnGroupId
+      if (noticeGroupId !== undefined && this.registry.getGroup(noticeGroupId) !== undefined) {
+        const entry = this.registry.get(chatId)
+        const authorName = entry !== undefined ? this.displayNameForMember(entry) : chatId
+        const hours = Math.max(1, Math.round(elapsedMs / 3_600_000))
+        try {
+          this.groupLog.append(noticeGroupId, {
+            kind: 'system',
+            at: now,
+            event: 'member-released-out-of-turn-cap',
+            chatId,
+            authorName,
+            hours,
+          })
+        } catch (error: unknown) {
+          this.report(error)
+        }
+      }
+      this.dirtyMcpChats.delete(chatId)
+      void this.close(chatId).catch((error: unknown) => { this.report(error) })
+      return
+    }
+
+    // Active background work: keep the process alive by resetting the idle timer.
+    this.armIdle(chat)
+
+    let hasVisibleUpdate = false
+    if (event.kind === 'text' && event.text !== '') {
+      chat.outOfTurnTextBuf = ((chat.outOfTurnTextBuf ?? '') + event.text).slice(-4096)
+      hasVisibleUpdate = true
+    } else if (event.kind === 'tool_call' && typeof event.title === 'string' && event.title.trim() !== '') {
+      chat.outOfTurnToolLabel = event.title.trim().slice(0, 120)
+      hasVisibleUpdate = true
+    }
+
+    if (hasVisibleUpdate) {
+      if (chat.outOfTurnFlushTimer !== undefined) {
+        clearTimeout(chat.outOfTurnFlushTimer)
+      }
+      const flushMs = this.opts.outOfTurnFlushMs ?? DEFAULT_OUT_OF_TURN_FLUSH_MS
+      chat.outOfTurnFlushTimer = setTimeout(() => {
+        chat.outOfTurnFlushTimer = undefined
+        this.flushOutOfTurnActivity(chatId, chat)
+      }, flushMs)
+      chat.outOfTurnFlushTimer.unref()
+    }
+  }
+
+  /** Flush buffered out-of-turn text/tool activity into a 1-line secondary system notice in the group room (1.9.4 P0). */
+  private flushOutOfTurnActivity(chatId: string, chat: LiveChat): void {
+    if (chat.outOfTurnFlushTimer !== undefined) {
+      clearTimeout(chat.outOfTurnFlushTimer)
+      chat.outOfTurnFlushTimer = undefined
+    }
+    const rawText = (chat.outOfTurnTextBuf ?? '').trim()
+    const toolLabel = (chat.outOfTurnToolLabel ?? '').trim()
+    chat.outOfTurnTextBuf = undefined
+    chat.outOfTurnToolLabel = undefined
+    if (this.disposed || (rawText === '' && toolLabel === '')) return
+    const noticeGroupId = this.registry.groupOfChat(chatId)?.id ?? chat.outOfTurnGroupId
+    if (noticeGroupId === undefined || this.registry.getGroup(noticeGroupId) === undefined) return
+    const normalized = (rawText !== '' ? rawText : toolLabel).replace(/\s+/g, ' ').trim()
+    if (normalized === '') return
+    const chars = Array.from(normalized)
+    const summary = chars.length > 120 ? `${chars.slice(0, 120).join('')}…` : normalized
+    const nextCount = (chat.outOfTurnNoticeCount ?? 0) + 1
+    chat.outOfTurnNoticeCount = nextCount
+    const entry = this.registry.get(chatId)
+    const authorName = entry !== undefined ? this.displayNameForMember(entry) : chatId
+    try {
+      this.groupLog.append(noticeGroupId, {
+        kind: 'system',
+        at: Date.now(),
+        event: 'member-background-activity',
+        chatId,
+        authorName,
+        summary,
+        count: nextCount,
+      })
+    } catch (error: unknown) {
+      this.report(error)
+    }
   }
 
   /** True when `chatId` belongs to a Group Room where ANY member currently has an in-flight turn (1.9.4 keep-alive). */
@@ -4889,6 +5232,7 @@ export class AcpSessionPool {
     // 1.9.4 keep-alive: while ANY peer in this chat's group is running, defer idle eviction until the whole group is quiet.
     if (this.hasGroupPeerInFlight(chat.chatId)) return
     chat.idleTimer = setTimeout(() => {
+      this.dirtyMcpChats.delete(chat.chatId)
       this.close(chat.chatId).catch((error: unknown) => { this.report(error) })
     }, this.opts.idleTimeoutMs)
     chat.idleTimer.unref()

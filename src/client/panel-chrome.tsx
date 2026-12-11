@@ -46,7 +46,6 @@ export {
   IconSlidersTwoOutlineRegular,
   IconStopFillRegular,
   IconWarningOutlineRegular,
-  ImageLightbox,
   Input,
   JsonTree,
   MarkdownText,
@@ -180,6 +179,52 @@ export function MenuSurface(props: MenuSurfaceProps): ReactNode {
       }}
     >
       {children}
+    </div>
+  )
+}
+
+/**
+ * Official `ImageLightbox` from `@deepseek-ai/dsh-client-ui-primitives`, resolved lazily so
+ * unit-test mocks that omit `ImageLightbox` still render a clean accessible dialog fallback (1.9.4).
+ */
+export function ImageLightbox(props: {
+  readonly src: string
+  readonly alt: string
+  readonly labels: { readonly dialog: string; readonly close: string }
+  readonly onClose: () => void
+}): ReactNode {
+  const Official = optionalPrimitive<(p: typeof props) => ReactNode>('ImageLightbox')
+  if (Official !== undefined) return <Official {...props} />
+  return (
+    <div
+      role="dialog"
+      aria-label={props.labels.dialog}
+      data-acp-image-lightbox=""
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 10000,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: 'rgba(0, 0, 0, 0.72)',
+      }}
+      onClick={props.onClose}
+    >
+      <img
+        src={props.src}
+        alt={props.alt}
+        style={{ maxWidth: '90vw', maxHeight: '85vh', borderRadius: 8 }}
+        onClick={e => { e.stopPropagation() }}
+      />
+      <button
+        type="button"
+        aria-label={props.labels.close}
+        onClick={props.onClose}
+        style={{ position: 'fixed', top: 16, right: 16 }}
+      >
+        ×
+      </button>
     </div>
   )
 }

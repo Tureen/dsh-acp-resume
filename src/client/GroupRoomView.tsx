@@ -36,6 +36,7 @@ import {
   type FlowTurnRailItem,
 } from './conversation-flow.tsx'
 import { extractReplySummary, extractUserPostPreview, stripLeadingRoutingMentions } from './room-reply-card.ts'
+import { buildOrderedRoomFlowItems, type OrderedRoomFlowItem } from './room-flow-order.ts'
 import { UsageBar, usageVisible } from './turn-status.tsx'
 import { groupDraftKey, readComposerDraft, writeComposerDraft } from './draft-storage.ts'
 import type { FollowTurn } from './live-source.ts'
@@ -56,6 +57,7 @@ import {
   IconEllipsisOutlineRegular,
   IconSettingsOutlineRegular,
   IconStopFillRegular,
+  ImageLightbox,
   META_DOT_COMPACT_STYLE,
   META_DOT_INLINE_STYLE,
   MarkdownCompactStyle,
@@ -319,7 +321,14 @@ export function mapRoomPostError(error: unknown, t: PanelTranslate): string {
     const code = Reflect.get(error, 'code')
     if (code === 'acp-resume/post-too-long') return t('roomPostTooLong')
     if (code === 'acp-resume/chat-busy') return t('roomRetryBusy')
+    if (code === 'acp-resume/image-steer-unsupported') return t('roomImageSteerUnsupported')
     const details = Reflect.get(error, 'details') as Record<string, unknown> | undefined
+    if (code === 'acp-resume/group-image-error') {
+      const reason = typeof details?.['reason'] === 'string' ? details['reason'] : ''
+      if (reason === 'too-large') return t('roomImageTooLarge', { name: '' })
+      if (reason === 'unsupported-type') return t('roomImageUnsupportedType')
+      return t('roomImageUploadFailed')
+    }
     if (code === 'acp-resume/unknown-mention') {
       const mention = typeof details?.['mention'] === 'string' && details['mention'] !== '' ? details['mention'] : ''
       return mention !== '' ? t('roomUnknownMentionError', { mention: shortDisplayName(mention, 24) }) : t('roomPostError')
@@ -1127,14 +1136,117 @@ const styles = {
 
 const GROUP_USER_FOLD_LINES = 3
 const GROUP_USER_FOLD_CHARS = 160
+const ROOM_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+const ROOM_IMAGE_MAX_COUNT = 6
+const ROOM_IMAGE_ALLOWED_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+
+interface StagedRoomImage {
+  readonly id: string
+  readonly name: string
+  readonly mimeType: string
+  readonly previewUrl: string
+  readonly uploaded?: import('./face.ts').PanelGroupPostImage
+  readonly uploading: boolean
+}
+
+const roomImageDataUrlCache = new Map<string, string>()
+
+function cacheRoomImageDataUrl(key: string, dataUrl: string): void {
+  if (roomImageDataUrlCache.size >= 64) {
+    const oldest = roomImageDataUrlCache.keys().next().value
+    if (oldest !== undefined) roomImageDataUrlCache.delete(oldest)
+  }
+  roomImageDataUrlCache.set(key, dataUrl)
+}
+
+function readFileAsDataUrl(file: Blob): Promise<string> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolvePromise(reader.result)
+      else rejectPromise(new Error('Could not read image file'))
+    }
+    reader.onerror = () => { rejectPromise(reader.error ?? new Error('Could not read image file')) }
+    reader.readAsDataURL(file)
+  })
+}
+
+const GroupPostImageThumb = memo(function GroupPostImageThumb({
+  groupId,
+  image,
+  onReadImage,
+  onOpenLightbox,
+}: {
+  readonly groupId: string
+  readonly image: import('./face.ts').PanelGroupPostImage
+  readonly onReadImage?: (groupId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
+  readonly onOpenLightbox: (src: string, alt: string) => void
+}): ReactNode {
+  const cacheKey = `${groupId}:${image.path}`
+  const [src, setSrc] = useState<string | undefined>(() => roomImageDataUrlCache.get(cacheKey))
+
+  useEffect(() => {
+    if (src !== undefined || onReadImage === undefined) return
+    let alive = true
+    void onReadImage(groupId, image.path).then(
+      res => {
+        if (!alive) return
+        cacheRoomImageDataUrl(cacheKey, res.dataUrl)
+        setSrc(res.dataUrl)
+      },
+      () => undefined,
+    )
+    return () => { alive = false }
+  }, [cacheKey, groupId, image.path, onReadImage, src])
+
+  return (
+    <button
+      type="button"
+      data-room-post-image={image.path}
+      title={image.name}
+      style={{
+        padding: 0,
+        border: '0.5px solid var(--dsw-alias-border-l2)',
+        borderRadius: 8,
+        overflow: 'hidden',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        cursor: src !== undefined ? 'zoom-in' : 'default',
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        maxWidth: 160,
+        maxHeight: 160,
+      }}
+      onClick={() => { if (src !== undefined) onOpenLightbox(src, image.name) }}
+    >
+      {src !== undefined ? (
+        <img
+          src={src}
+          alt={image.name}
+          style={{ display: 'block', maxWidth: 160, maxHeight: 160, objectFit: 'cover' }}
+        />
+      ) : (
+        <span style={{ padding: '10px 12px', fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-secondary)' }}>
+          {image.name}
+        </span>
+      )}
+    </button>
+  )
+})
 
 const GroupUserPostCard = memo(function GroupUserPostCard({
+  groupId,
   entry,
   now,
+  onReadImage,
+  onOpenLightbox,
   t,
 }: {
+  readonly groupId: string
   readonly entry: PanelGroupUserPost
   readonly now: number
+  readonly onReadImage?: (groupId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
+  readonly onOpenLightbox: (src: string, alt: string) => void
   readonly t: PanelTranslate
 }): ReactNode {
   const isMemo = entry.mentions.length === 0
@@ -1145,6 +1257,7 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   const isSteer = entry.steered === true
   const isHandoff = entry.handoff !== undefined
   const hasTags = recipients.length > 0 || isSteer || isHandoff || isMemo
+  const images = entry.images ?? []
   // D105: Strip leading routing `@member` tokens already shown in the `→ <recipients>` tag outside the bubble.
   const displayText = useMemo(
     () => stripLeadingRoutingMentions(entry.text, recipients),
@@ -1154,6 +1267,19 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
     () => extractUserPostPreview(entry.text, recipients),
     [entry.text, recipients],
   )
+  const imagesNode = images.length > 0 ? (
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: displayText !== '' ? 6 : 0 }} data-room-post-images="">
+      {images.map((img, idx) => (
+        <GroupPostImageThumb
+          key={`${img.path}:${idx}`}
+          groupId={groupId}
+          image={img}
+          onReadImage={onReadImage}
+          onOpenLightbox={onOpenLightbox}
+        />
+      ))}
+    </div>
+  ) : null
   const footerNode = (
     <>
       {recipients.length > 0 ? (
@@ -1196,8 +1322,8 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
     </>
   )
 
-  // D105: Mention-only post (e.g. `@验证官` with no prose) renders ONLY the right-aligned tag row, zero empty bubble.
-  if (displayText === '') {
+  // D105: Mention-only post (e.g. `@验证官` with no prose and no images) renders ONLY the right-aligned tag row, zero empty bubble.
+  if (displayText === '' && images.length === 0) {
     return (
       <div
         className="acp-room-post"
@@ -1235,7 +1361,7 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   return (
     <ConversationUserRow
       rawText={displayText}
-      collapsibleLongText
+      collapsibleLongText={images.length === 0}
       collapseLines={GROUP_USER_FOLD_LINES}
       collapseChars={GROUP_USER_FOLD_CHARS}
       collapsedPreview={firstLine}
@@ -1248,7 +1374,8 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
       footer={footerNode}
       t={t}
     >
-      {displayText}
+      {displayText !== '' ? <span>{displayText}</span> : null}
+      {imagesNode}
     </ConversationUserRow>
   )
 })
@@ -1345,7 +1472,7 @@ function ReplyDeliverablesFiles({
     if (onPreviewFile !== undefined) {
       onPreviewFile({ chatId, path: resolved.absPath, ...(resolved.line === undefined ? {} : { line: resolved.line }) })
     } else if (onOpenWorkspacePath !== undefined) {
-      void onOpenWorkspacePath({ path: resolved.absPath, action: 'reveal' })
+      void Promise.resolve(onOpenWorkspacePath({ path: resolved.absPath, action: 'reveal', chatId })).catch(() => undefined)
     }
   }, [chatId, cwd, onOpenWorkspacePath, onPreviewFile])
 
@@ -1436,6 +1563,8 @@ export interface RoomReplyHandoffItem {
 }
 
 const GroupReplyCard = memo(function GroupReplyCard({
+  cardKey: explicitCardKey,
+  handoffFromName,
   entry,
   now,
   expanded,
@@ -1460,6 +1589,8 @@ const GroupReplyCard = memo(function GroupReplyCard({
   sourceFor,
   t,
 }: {
+  readonly cardKey?: string
+  readonly handoffFromName?: string
   readonly entry: PanelGroupReplyPost
   readonly now: number
   readonly expanded: boolean
@@ -1484,7 +1615,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
   readonly sourceFor: (chatId: string) => DetailSource
   readonly t: PanelTranslate
 }): ReactNode {
-  const cardKey = `reply:${entry.seq}`
+  const cardKey = explicitCardKey ?? `${entry.inReplyToSeq > 0 ? entry.inReplyToSeq : entry.seq}:${entry.chatId}`
   const processTriggerRef = useRef<HTMLButtonElement>(null)
   const [focusReplyOpen, setFocusReplyOpen] = useState(false)
   const [fullState, setFullState] = useState<
@@ -1592,6 +1723,9 @@ const GroupReplyCard = memo(function GroupReplyCard({
           <BotAvatar botId={entry.botId} chatId={entry.chatId} name={entry.authorName} avatar={avatar} size={18} badge={replyAvatarBadge} still />
           <span style={styles.replyAuthor} title={entry.authorName} data-room-reply-author="">{entry.authorName}</span>
           {authorDeleted ? <Tag tone="neutral">{t('roomAuthorDeleted')}</Tag> : null}
+          {handoffFromName !== undefined ? (
+            <Tag tone="info"><span data-room-handoff-from={handoffFromName}>{t('roomHandoffFromBadge', { name: handoffFromName })}</span></Tag>
+          ) : null}
           <MetaDot style={META_DOT_COMPACT_STYLE} />
           <span style={styles.replyCwd} title={entry.cwd} data-room-reply-cwd="">{shortRepo}</span>
         </>
@@ -1626,6 +1760,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
     <article
       className={flashHighlight ? 'acp-turn-row acp-turn-locate-flash' : 'acp-turn-row'}
       style={rowStyle}
+      data-room-card-key={cardKey}
       data-room-reply={entry.seq}
       data-room-reply-chat={entry.chatId}
       data-room-reply-turn={entry.turnSeq > 0 ? entry.turnSeq : undefined}
@@ -1864,6 +1999,8 @@ const GroupReplyCard = memo(function GroupReplyCard({
  * - Expanded: full `TurnBlocks` process view (with `steer` blocks stripped) and neutral header tint.
  */
 const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
+  cardKey: explicitCardKey,
+  handoffFromName,
   member,
   effectiveStartedAt,
   now,
@@ -1879,6 +2016,8 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   follow,
   t,
 }: {
+  readonly cardKey?: string
+  readonly handoffFromName?: string
   readonly member: ResolvedRoomMember
   readonly effectiveStartedAt: number
   readonly now: number
@@ -1895,7 +2034,7 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   readonly t: PanelTranslate
 }): ReactNode {
   const inFlight = member.chat.inFlight
-  const cardKey = `live:${member.chatId}`
+  const cardKey = explicitCardKey ?? `${inFlight?.handoffRootPostSeq ?? inFlight?.inReplyToSeq ?? 0}:${member.chatId}`
   const processTriggerRef = useRef<HTMLButtonElement>(null)
   const tailScrollRef = useRef<HTMLDivElement>(null)
   const tailPinnedRef = useRef(true)
@@ -1969,6 +2108,9 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
         <>
           <BotAvatar botId={member.botId} chatId={member.chatId} name={member.name} avatar={member.avatar} size={18} badge="running" still={!tabVisible} />
           <span style={styles.replyAuthor} title={member.name}>{member.name}</span>
+          {handoffFromName !== undefined ? (
+            <Tag tone="info"><span data-room-handoff-from={handoffFromName}>{t('roomHandoffFromBadge', { name: handoffFromName })}</span></Tag>
+          ) : null}
           <MetaDot style={META_DOT_COMPACT_STYLE} />
           <span style={styles.replyCwd} title={member.cwd} data-room-running-cwd="">{shortRepo}</span>
         </>
@@ -2022,6 +2164,7 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
     <article
       className={flashHighlight ? 'acp-turn-row acp-turn-locate-flash' : 'acp-turn-row'}
       style={styles.replyRow}
+      data-room-card-key={cardKey}
       data-room-running-card={member.chatId}
       data-room-running-expanded={expanded ? '' : undefined}
       data-room-flash-highlight={flashHighlight ? '' : undefined}
@@ -2099,7 +2242,9 @@ export interface GroupRoomViewProps {
     text: string,
     expectedRevision?: number,
     explicitMentions?: readonly string[],
+    images?: readonly import('./face.ts').PanelGroupPostImage[],
   ) => Promise<{
+    readonly post?: { readonly seq: number }
     readonly wokenChatIds: readonly string[]
     readonly steeredChatIds?: readonly string[]
     readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
@@ -2128,7 +2273,7 @@ export interface GroupRoomViewProps {
   /** S1 (D107): Switch between group room (`undefined`) and Focus Direct View (`chatId`). */
   readonly onFocusChat?: (chatId: string | undefined) => void
   /** S1 (D107): Post directly to the focused Bot (`postToGroupMember` with `direct: true`). */
-  readonly onSendDirectMessage?: (chatId: string, text: string) => Promise<unknown>
+  readonly onSendDirectMessage?: (chatId: string, text: string, images?: readonly import('./face.ts').PanelGroupPostImage[]) => Promise<unknown>
   /** S1 (D107): Mid-turn steer for the focused Bot when running in Focus Direct View. */
   readonly onSteerMember?: (chatId: string, text: string) => Promise<unknown>
   /** S1 (D107): Load read-only `MEMORY.md` for the focused Bot in the Shared Domain right rail. */
@@ -2139,6 +2284,13 @@ export interface GroupRoomViewProps {
   readonly onOpenBotSettings?: (botId: string) => void
   readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
   readonly onOpenWorkspacePath?: OpenWorkspacePathFn
+  /** 1.9.4: Save a pasted/dropped/picked image under `groups/<groupId>/images/<uuid>.<ext>`. */
+  readonly onUploadImage?: (
+    groupId: string,
+    input: { readonly name: string; readonly mimeType: string; readonly base64: string; readonly width?: number; readonly height?: number },
+  ) => Promise<import('./face.ts').PanelGroupPostImage>
+  /** 1.9.4: Load a saved group image as a `data:` URL for thumbnail/lightbox rendering. */
+  readonly onReadImage?: (groupId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
   /** F02: Reports optimistic cold-start connecting chatIds so the left rail shows running status immediately. */
   readonly onOptimisticRunningChange?: (chatIds: readonly string[]) => void
   readonly t: PanelTranslate
@@ -2199,6 +2351,8 @@ export function GroupRoomView({
   onOpenBotSettings,
   onPreviewFile,
   onOpenWorkspacePath,
+  onUploadImage,
+  onReadImage,
   onOptimisticRunningChange,
   t,
 }: GroupRoomViewProps): ReactNode {
@@ -2208,10 +2362,17 @@ export function GroupRoomView({
   const mentionListId = useId()
 
   // Single expanded process card across the entire room -> guarantees at most 1 mounted TurnBlocks!
-  const [expandedState, setExpandedState] = useState<{ readonly key: string; readonly openProcess: boolean } | undefined>(undefined)
+  const [expandedState, setExpandedState] = useState<{
+    readonly key: string
+    readonly openProcess: boolean
+    readonly itemKind?: 'running' | 'reply'
+  } | undefined>(undefined)
   const expandedKey = expandedState?.key
+  const flowItemsRef = useRef<readonly OrderedRoomFlowItem<ResolvedRoomMember>[]>([])
   const toggleExpanded = useCallback((key: string, opts?: { readonly openProcess?: boolean }) => {
-    setExpandedState(prev => (prev?.key === key ? undefined : { key, openProcess: opts?.openProcess === true }))
+    const matched = flowItemsRef.current.find(item => item.key === key)
+    const itemKind = matched?.kind === 'running' ? 'running' : matched?.kind === 'reply' ? 'reply' : undefined
+    setExpandedState(prev => (prev?.key === key ? undefined : { key, openProcess: opts?.openProcess === true, itemKind }))
   }, [])
 
   // Reset expanded card when switching groups or toggling Focus Direct View (S1).
@@ -2337,9 +2498,16 @@ export function GroupRoomView({
     [activeGroup.id, allRunningMembers],
   )
 
-  // F02: Optimistic "Connecting…" placeholder cards during 10-25s cold-start / reconnect / retry windows
-  // before `chat.inFlight` arrives from the host pool. Clears as soon as real `inFlight` or a new reply lands.
-  const [optimisticPending, setOptimisticPending] = useState<ReadonlyMap<string, { readonly startedAt: number; readonly baselineReplies: number }>>(() => new Map())
+  // F02 + 1.9.4: Optimistic "Connecting…" placeholder cards during cold-start / reconnect / retry windows
+  // carry optional `postSeq` / handoff metadata so they attach under their owning post block immediately.
+  type OptimisticPendingEntry = {
+    readonly startedAt: number
+    readonly baselineReplies: number
+    readonly postSeq?: number
+    readonly handoffFromName?: string
+    readonly handoffRootPostSeq?: number
+  }
+  const [optimisticPending, setOptimisticPending] = useState<ReadonlyMap<string, OptimisticPendingEntry>>(() => new Map())
   const replyCountByChat = useMemo(() => {
     const counts = new Map<string, number>()
     for (const item of snapshot.entries) {
@@ -2356,7 +2524,7 @@ export function GroupRoomView({
     if (optimisticPending.size === 0) return
     const nowTs = Date.now()
     let changed = false
-    const next = new Map<string, { readonly startedAt: number; readonly baselineReplies: number }>()
+    const next = new Map<string, OptimisticPendingEntry>()
     for (const [chatId, info] of optimisticPending) {
       const liveInFlight = chatsById.get(chatId)?.inFlight !== undefined
       const currentReplies = replyCountByChat.get(chatId) ?? 0
@@ -2372,11 +2540,25 @@ export function GroupRoomView({
 
   const connectingMembers = useMemo(() => {
     if (optimisticPending.size === 0) return []
-    const out: Array<{ readonly member: ResolvedRoomMember; readonly startedAt: number }> = []
+    const out: Array<{
+      readonly member: ResolvedRoomMember
+      readonly startedAt: number
+      readonly postSeq?: number
+      readonly handoffFromName?: string
+      readonly handoffRootPostSeq?: number
+    }> = []
     for (const m of members) {
       if (m.chat.inFlight !== undefined) continue
       const pending = optimisticPending.get(m.chatId)
-      if (pending !== undefined) out.push({ member: m, startedAt: pending.startedAt })
+      if (pending !== undefined) {
+        out.push({
+          member: m,
+          startedAt: pending.startedAt,
+          ...(pending.postSeq === undefined ? {} : { postSeq: pending.postSeq }),
+          ...(pending.handoffFromName === undefined ? {} : { handoffFromName: pending.handoffFromName }),
+          ...(pending.handoffRootPostSeq === undefined ? {} : { handoffRootPostSeq: pending.handoffRootPostSeq }),
+        })
+      }
     }
     return out
   }, [members, optimisticPending])
@@ -2416,24 +2598,7 @@ export function GroupRoomView({
     return new Map(cache)
   }, [connectingMembers, roomRunningMembers])
 
-  // B2-A: Auto-clear stale expandedKey when an expanded running card settles or an expanded reply disappears,
-  // preventing permanent tail-follow deadlock!
-  useEffect(() => {
-    if (expandedKey === undefined) return
-    if (expandedKey.startsWith('live:')) {
-      const chatId = expandedKey.slice('live:'.length)
-      if (!roomRunningMembers.some(m => m.chatId === chatId)) {
-        setExpandedState(undefined)
-      }
-      return
-    }
-    if (expandedKey.startsWith('reply:')) {
-      const seq = Number(expandedKey.slice('reply:'.length))
-      if (!snapshot.entries.some(e => e.kind === 'reply' && e.seq === seq)) {
-        setExpandedState(undefined)
-      }
-    }
-  }, [expandedKey, roomRunningMembers, snapshot.entries])
+  // B2-A auto-unfreeze effect runs below once `flowItems` is built with stable `postSeq:chatId` keys.
 
   // B2-B: Track replies landing below while tail-following is frozen by an expanded card so `↓ N 条新回复` always appears.
   const latestReplySeq = useMemo(() => {
@@ -2656,107 +2821,31 @@ export function GroupRoomView({
     })
   }, [activeGroup.id, tabVisible])
 
-  type DirectClusterFlowItem = {
-    readonly kind: 'direct-cluster'
-    readonly key: string
-    readonly chatId: string
-    readonly botId?: string
-    readonly name: string
-    readonly avatar?: string
-    readonly turnCount: number
-    readonly lastAt: number
-    readonly lastSeq: number
-    readonly running: boolean
-  }
+  const flowItems = useMemo<readonly OrderedRoomFlowItem<ResolvedRoomMember>[]>(
+    () => buildOrderedRoomFlowItems({
+      scopedEntries,
+      membersByChatId,
+      connectingMembers,
+      roomRunningMembers,
+      focusedMember,
+    }),
+    [connectingMembers, focusedMember, membersByChatId, roomRunningMembers, scopedEntries],
+  )
+  flowItemsRef.current = flowItems
 
-  type RoomFlowItem =
-    | { readonly kind: 'post'; readonly entry: PanelGroupUserPost }
-    | { readonly kind: 'reply'; readonly entry: PanelGroupReplyPost }
-    | DirectClusterFlowItem
-    | { readonly kind: 'connecting'; readonly member: ResolvedRoomMember; readonly startedAt: number }
-    | { readonly kind: 'running'; readonly member: ResolvedRoomMember }
-
-  const flowItems = useMemo<readonly RoomFlowItem[]>(() => {
-    const out: RoomFlowItem[] = []
-    if (focusedMember !== undefined) {
-      const targetId = focusedMember.chatId
-      for (const entry of scopedEntries) {
-        if (entry.kind === 'post') {
-          if (entry.mentions.includes(targetId)) out.push({ kind: 'post', entry })
-        } else if (entry.chatId === targetId) {
-          out.push({ kind: 'reply', entry })
-        }
-      }
-      for (const item of connectingMembers) {
-        if (item.member.chatId === targetId) out.push({ kind: 'connecting', member: item.member, startedAt: item.startedAt })
-      }
-      for (const member of roomRunningMembers) {
-        if (member.chatId === targetId) out.push({ kind: 'running', member })
-      }
-      return out
+  // B2-A: Auto-clear stale expandedState when an expanded running card settles into a reply (same stable `postSeq:chatId` key!)
+  // or when the expanded item disappears, preventing permanent tail-follow deadlock!
+  useEffect(() => {
+    if (expandedState === undefined) return
+    const current = flowItems.find(item => item.key === expandedState.key)
+    if (current === undefined) {
+      setExpandedState(undefined)
+      return
     }
-
-    // Group Room View (S1 / D107): collapse consecutive `direct: true` posts + their replies for the same Bot
-    // into ONE compact 1-line strip (name, count, MetaDot, last time) instead of replaying every direct turn!
-    const directPostTarget = new Map<number, string>()
-    for (const entry of scopedEntries) {
-      if (entry.kind === 'post' && entry.direct === true && entry.mentions.length === 1) {
-        directPostTarget.set(entry.seq, entry.mentions[0]!)
-      }
+    if (expandedState.itemKind !== undefined && current.kind !== expandedState.itemKind) {
+      setExpandedState(undefined)
     }
-    const runningSet = new Set<string>([
-      ...roomRunningMembers.map(m => m.chatId),
-      ...connectingMembers.map(c => c.member.chatId),
-    ])
-    for (const entry of scopedEntries) {
-      let directChatId: string | undefined
-      let isPostTurn = false
-      let fallbackName: string | undefined
-      if (entry.kind === 'post' && entry.direct === true && entry.mentions.length === 1) {
-        directChatId = entry.mentions[0]!
-        isPostTurn = true
-        fallbackName = entry.mentionNames?.[0]
-      } else if (entry.kind === 'reply' && entry.inReplyToSeq > 0 && directPostTarget.get(entry.inReplyToSeq) === entry.chatId) {
-        directChatId = entry.chatId
-        fallbackName = entry.authorName
-      }
-      if (directChatId !== undefined) {
-        const prev = out.at(-1)
-        const member = membersByChatId.get(directChatId)
-        const name = member?.name ?? fallbackName ?? directChatId
-        if (prev !== undefined && prev.kind === 'direct-cluster' && prev.chatId === directChatId) {
-          out[out.length - 1] = {
-            ...prev,
-            turnCount: prev.turnCount + (isPostTurn ? 1 : 0),
-            lastAt: Math.max(prev.lastAt, entry.at),
-            lastSeq: Math.max(prev.lastSeq, entry.seq),
-          }
-        } else {
-          out.push({
-            kind: 'direct-cluster',
-            key: `direct:${directChatId}:${entry.seq}`,
-            chatId: directChatId,
-            ...(member?.botId === undefined ? {} : { botId: member.botId }),
-            name,
-            ...(member?.avatar === undefined ? {} : { avatar: member.avatar }),
-            turnCount: isPostTurn ? 1 : 1,
-            lastAt: entry.at,
-            lastSeq: entry.seq,
-            running: runningSet.has(directChatId),
-          })
-        }
-        continue
-      }
-      out.push(entry.kind === 'post' ? { kind: 'post', entry } : { kind: 'reply', entry })
-    }
-    for (const item of connectingMembers) {
-      out.push({ kind: 'connecting', member: item.member, startedAt: item.startedAt })
-    }
-    for (const member of roomRunningMembers) {
-      out.push({ kind: 'running', member })
-    }
-    return out
-  }, [connectingMembers, focusedMember, membersByChatId, roomRunningMembers, scopedEntries])
+  }, [expandedState, flowItems])
 
   // Track whether the expanded card's own header has scrolled above the top of scrollBody so we can pin a clean top collapse bar
   // inside `scrollFrame` (immune to VirtualizedFlowList's `transform: translateY` positioning!).
@@ -2771,12 +2860,8 @@ export function GroupRoomView({
       setExpandedHeaderPinned(false)
       return
     }
-    const headerSelector = expandedKey.startsWith('reply:')
-      ? `[data-room-reply="${expandedKey.slice('reply:'.length)}"] [data-room-sticky-header]`
-      : expandedKey.startsWith('live:')
-        ? `[data-room-running-card="${expandedKey.slice('live:'.length)}"] [data-room-sticky-header]`
-        : undefined
-    const headerEl = headerSelector === undefined ? null : sc.querySelector<HTMLElement>(headerSelector)
+    const escapedKey = expandedKey.replaceAll('"', '\\"')
+    const headerEl = sc.querySelector<HTMLElement>(`[data-room-card-key="${escapedKey}"] [data-room-sticky-header]`)
     if (headerEl === null) {
       setExpandedHeaderPinned(sc.scrollTop > 40)
       return
@@ -2792,17 +2877,12 @@ export function GroupRoomView({
 
   const expandedCardMeta = useMemo(() => {
     if (expandedKey === undefined) return undefined
-    if (expandedKey.startsWith('reply:')) {
-      const seq = Number(expandedKey.slice('reply:'.length))
-      const entry = snapshot.entries.find((e): e is PanelGroupReplyPost => e.kind === 'reply' && e.seq === seq)
-      if (entry !== undefined) return { authorName: entry.authorName, cwd: entry.cwd }
-    } else if (expandedKey.startsWith('live:')) {
-      const chatId = expandedKey.slice('live:'.length)
-      const member = roomRunningMembers.find(m => m.chatId === chatId)
-      if (member !== undefined) return { authorName: member.name, cwd: member.cwd }
-    }
+    const matched = flowItems.find(item => item.key === expandedKey)
+    if (matched === undefined) return undefined
+    if (matched.kind === 'reply') return { authorName: matched.entry.authorName, cwd: matched.entry.cwd }
+    if (matched.kind === 'running' || matched.kind === 'connecting') return { authorName: matched.member.name, cwd: matched.member.cwd }
     return undefined
-  }, [expandedKey, roomRunningMembers, snapshot.entries])
+  }, [expandedKey, flowItems])
 
   const handleRoomScroll = useCallback(() => {
     roomScroll.onScroll()
@@ -3179,10 +3259,84 @@ export function GroupRoomView({
       .catch((error: unknown) => { setPostError(mapRoomPostError(error, t)) })
   }, [activeGroup.hostChatId, activeGroup.id, handleQuickReply, implicitTarget?.chatId, members, onRefreshGroup, onUpdateGroupHost, source, t])
 
+  // 1.9.4: Image paste / drag-and-drop / file picker state & Lightbox viewer (shared by Group Room + Focus Direct View).
+  const [stagedImages, setStagedImages] = useState<readonly StagedRoomImage[]>([])
+  const [draggingFiles, setDraggingFiles] = useState(false)
+  const [lightboxImage, setLightboxImage] = useState<{ readonly src: string; readonly alt: string } | undefined>(undefined)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const imageSeqRef = useRef(0)
+
+  useEffect(() => {
+    setStagedImages([])
+    setDraggingFiles(false)
+    setLightboxImage(undefined)
+  }, [group.id])
+
+  const openLightbox = useCallback((src: string, alt: string) => {
+    setLightboxImage({ src, alt })
+  }, [])
+
+  const removeStagedImage = useCallback((id: string) => {
+    setStagedImages(prev => prev.filter(item => item.id !== id))
+  }, [])
+
+  const handleAttachFiles = useCallback(async (rawFiles: FileList | readonly File[]) => {
+    const files = Array.from(rawFiles)
+    if (files.length === 0) return
+    setPostError(undefined)
+    let remainingSlots = Math.max(0, ROOM_IMAGE_MAX_COUNT - stagedImages.length)
+    for (const file of files) {
+      const mime = file.type.trim().toLowerCase()
+      if (!ROOM_IMAGE_ALLOWED_MIMES.has(mime)) {
+        setPostError(t('roomImageUnsupportedType'))
+        continue
+      }
+      if (file.size > ROOM_IMAGE_MAX_BYTES) {
+        setPostError(t('roomImageTooLarge', { name: file.name || 'image' }))
+        continue
+      }
+      if (remainingSlots <= 0) {
+        setPostError(t('roomImageTooMany'))
+        break
+      }
+      remainingSlots -= 1
+      const id = `img-${Date.now()}-${imageSeqRef.current += 1}`
+      let dataUrl: string
+      try {
+        dataUrl = await readFileAsDataUrl(file)
+      } catch {
+        setPostError(t('roomImageUploadFailed'))
+        continue
+      }
+      const baseName = file.name && file.name.trim() !== '' ? file.name.trim() : `image.${mime.split('/')[1] ?? 'png'}`
+      setStagedImages(prev => [
+        ...prev,
+        { id, name: baseName, mimeType: mime, previewUrl: dataUrl, uploading: onUploadImage !== undefined },
+      ])
+      if (onUploadImage === undefined) continue
+      const base64 = dataUrl.replace(/^data:[^;]+;base64,/i, '')
+      void onUploadImage(activeGroup.id, { name: baseName, mimeType: mime, base64 }).then(
+        uploaded => {
+          cacheRoomImageDataUrl(`${activeGroup.id}:${uploaded.path}`, dataUrl)
+          setStagedImages(prev => prev.map(item => (item.id === id ? { ...item, uploaded, uploading: false } : item)))
+        },
+        (err: unknown) => {
+          setStagedImages(prev => prev.filter(item => item.id !== id))
+          setPostError(mapRoomPostError(err, t))
+        },
+      )
+    }
+  }, [activeGroup.id, onUploadImage, stagedImages.length, t])
+
   const submitPost = useCallback(async () => {
     if (submittingRef.current) return
     const trimmed = draft.trim()
-    if (trimmed === '') return
+    const uploadingAny = stagedImages.some(img => img.uploading)
+    if (uploadingAny) return
+    const readyImages = stagedImages
+      .map(img => img.uploaded)
+      .filter((img): img is import('./face.ts').PanelGroupPostImage => img !== undefined)
+    if (trimmed === '' && readyImages.length === 0) return
     if (activeQuery !== undefined) setMentionDismissedAt(activeQuery.start)
 
     // S1 (D107): In Focus Direct View, ALWAYS address ONLY `focusedMember` via `onSendDirectMessage` (tags `direct: true`)
@@ -3190,6 +3344,10 @@ export function GroupRoomView({
     if (focusedMember !== undefined) {
       const targetId = focusedMember.chatId
       const isRunning = focusedMember.chat.inFlight !== undefined
+      if (isRunning && readyImages.length > 0) {
+        setPostError(t('roomImageSteerUnsupported'))
+        return
+      }
       const sentAt = Date.now()
       if (!isRunning) {
         setOptimisticPending(prev => {
@@ -3207,11 +3365,14 @@ export function GroupRoomView({
         if (isRunning && onSteerMember !== undefined) {
           await onSteerMember(targetId, trimmed)
         } else if (onSendDirectMessage !== undefined) {
-          await onSendDirectMessage(targetId, trimmed)
+          await (readyImages.length > 0 ? onSendDirectMessage(targetId, trimmed, readyImages) : onSendDirectMessage(targetId, trimmed))
         } else {
-          await onPostMessage(activeGroup.id, `@${focusedMember.name} ${trimmed}`, activeGroup.revision, [targetId])
+          await (readyImages.length > 0
+            ? onPostMessage(activeGroup.id, `@${focusedMember.name} ${trimmed}`, activeGroup.revision, [targetId], readyImages)
+            : onPostMessage(activeGroup.id, `@${focusedMember.name} ${trimmed}`, activeGroup.revision, [targetId]))
         }
         setDraft('')
+        setStagedImages([])
         setCursorPos(0)
         setMentionDismissedAt(undefined)
         setExplicitMentionPicks([])
@@ -3266,22 +3427,37 @@ export function GroupRoomView({
     setPostErrorNeedsSettings(false)
     setStatusNotice(undefined)
     try {
-      const res = activeExplicitMentionIds.length > 0
-        ? await onPostMessage(activeGroup.id, trimmed, activeGroup.revision, activeExplicitMentionIds)
-        : await onPostMessage(activeGroup.id, trimmed, activeGroup.revision)
+      const res = readyImages.length > 0
+        ? await onPostMessage(
+            activeGroup.id,
+            trimmed,
+            activeGroup.revision,
+            activeExplicitMentionIds.length > 0 ? activeExplicitMentionIds : undefined,
+            readyImages,
+          )
+        : activeExplicitMentionIds.length > 0
+          ? await onPostMessage(activeGroup.id, trimmed, activeGroup.revision, activeExplicitMentionIds)
+          : await onPostMessage(activeGroup.id, trimmed, activeGroup.revision)
       setDraft('')
+      setStagedImages([])
       setCursorPos(0)
       setMentionDismissedAt(undefined)
       setExplicitMentionPicks([])
-      // Reconcile optimistic connecting cards against actual wokenChatIds returned by host.
+      // Reconcile optimistic connecting cards against actual wokenChatIds & post.seq returned by host.
       const wokenSet = new Set(res.wokenChatIds)
+      const createdPostSeq = res.post?.seq
       setOptimisticPending(prev => {
         const next = new Map(prev)
         for (const id of predictedTargets) {
           if (!wokenSet.has(id)) next.delete(id)
         }
         for (const id of res.wokenChatIds) {
-          if (!next.has(id)) next.set(id, { startedAt: sentAt, baselineReplies: replyCountByChat.get(id) ?? 0 })
+          const cur = next.get(id)
+          next.set(id, {
+            startedAt: cur?.startedAt ?? sentAt,
+            baselineReplies: cur?.baselineReplies ?? (replyCountByChat.get(id) ?? 0),
+            ...(createdPostSeq === undefined ? {} : { postSeq: createdPostSeq }),
+          })
         }
         return next
       })
@@ -3317,7 +3493,7 @@ export function GroupRoomView({
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [activeExplicitMentionIds, activeGroup.hostChatId, activeGroup.id, activeGroup.revision, activeQuery, draft, focusedMember, hostMember, implicitMember, implicitTarget, members, onPostMessage, onRefreshGroup, onSendDirectMessage, onSteerMember, replyCountByChat, scrollRoomToBottom, setDraft, source, t])
+  }, [activeExplicitMentionIds, activeGroup.hostChatId, activeGroup.id, activeGroup.revision, activeQuery, draft, focusedMember, hostMember, implicitMember, implicitTarget, members, onPostMessage, onRefreshGroup, onSendDirectMessage, onSteerMember, replyCountByChat, scrollRoomToBottom, setDraft, source, stagedImages, t])
 
   // D100 Round-2 P0 #1 + F02: Single-bot retry targeting ONLY `reply.chatId` via dedicated host RPC with immediate connecting feedback.
   const handleRetryReply = useCallback((reply: PanelGroupReplyPost) => {
@@ -3327,7 +3503,11 @@ export function GroupRoomView({
     const sentAt = Date.now()
     setOptimisticPending(prev => {
       const next = new Map(prev)
-      next.set(reply.chatId, { startedAt: sentAt, baselineReplies: replyCountByChat.get(reply.chatId) ?? 0 })
+      next.set(reply.chatId, {
+        startedAt: sentAt,
+        baselineReplies: replyCountByChat.get(reply.chatId) ?? 0,
+        ...(reply.inReplyToSeq > 0 ? { postSeq: reply.inReplyToSeq } : {}),
+      })
       return next
     })
     void onRetryReply(activeGroup.id, reply.chatId, reply.seq)
@@ -3356,23 +3536,19 @@ export function GroupRoomView({
   const estimateFlowItemSize = useCallback((index: number): number => {
     const item = flowItems[index]
     if (item === undefined) return 120
-    if (item.kind === 'post') return 64
+    if (item.kind === 'post') return (item.entry.images?.length ?? 0) > 0 ? 180 : 64
+    if (item.kind === 'system') return 32
     if (item.kind === 'direct-cluster') return 42
     if (item.kind === 'connecting') return 68
     if (item.kind === 'running') {
-      return expandedKey === `live:${item.member.chatId}` ? 320 : 152
+      return expandedKey === item.key ? 320 : 152
     }
-    return focusedMember !== undefined ? 260 : (expandedKey === `reply:${item.entry.seq}` ? 480 : 124)
+    return focusedMember !== undefined ? 260 : (expandedKey === item.key ? 480 : 124)
   }, [expandedKey, flowItems, focusedMember])
 
   const getFlowItemKey = useCallback((index: number): string => {
     const item = flowItems[index]
-    if (item === undefined) return String(index)
-    if (item.kind === 'post') return `post:${item.entry.seq}`
-    if (item.kind === 'reply') return `reply:${item.entry.seq}`
-    if (item.kind === 'direct-cluster') return item.key
-    if (item.kind === 'connecting') return `connecting:${item.member.chatId}`
-    return `live:${item.member.chatId}`
+    return item === undefined ? String(index) : item.key
   }, [flowItems])
 
   const locateFlowIndex = useCallback((index: number) => {
@@ -3417,6 +3593,20 @@ export function GroupRoomView({
           weight: Math.min(180, Math.max(56, Math.round(item.entry.text.length / 4))),
         }
       }
+      if (item.kind === 'system') {
+        const noticeText = item.entry.event === 'member-released-out-of-turn-cap'
+          ? t('roomSystemOutOfTurnCap', { name: item.entry.authorName, hours: item.entry.hours ?? Math.max(1, Math.round((item.entry.minutes ?? 60) / 60)) })
+          : (item.entry.count !== undefined && item.entry.count > 1)
+            ? t('roomSystemBgActivityCount', { name: item.entry.authorName, count: item.entry.count, summary: item.entry.summary ?? '' })
+            : t('roomSystemBgActivity', { name: item.entry.authorName, summary: item.entry.summary ?? '' })
+        return {
+          key: item.key,
+          label: item.entry.authorName,
+          preview: noticeText,
+          tone: item.entry.event === 'member-released-out-of-turn-cap' ? 'warning' : 'reply',
+          weight: 32,
+        }
+      }
       if (item.kind === 'direct-cluster') {
         return {
           key: item.key,
@@ -3428,7 +3618,7 @@ export function GroupRoomView({
       }
       if (item.kind === 'connecting') {
         return {
-          key: `connecting:${item.member.chatId}`,
+          key: item.key,
           label: `${item.member.name} (${t('roomConnectingShort')})`,
           preview: formatConnectingCopy(item.member, now, t),
           tone: 'running',
@@ -3437,7 +3627,7 @@ export function GroupRoomView({
       }
       if (item.kind === 'running') {
         return {
-          key: `live:${item.member.chatId}`,
+          key: item.key,
           label: `${item.member.name} (${t('dotTitleRunning')})`,
           tone: 'running',
           weight: 152,
@@ -3453,7 +3643,7 @@ export function GroupRoomView({
           : 'reply'
       const { summary } = extractReplySummary(item.entry.output)
       return {
-        key: `reply:${item.entry.seq}`,
+        key: item.key,
         label: item.entry.authorName,
         preview: summary,
         tone,
@@ -3607,10 +3797,44 @@ export function GroupRoomView({
     const item = flowItems[index]
     if (item === undefined) return null
     if (item.kind === 'post') {
-      const key = `post:${item.entry.seq}`
+      const key = item.key
       return (
         <div className={flashKey === key ? 'acp-turn-locate-flash' : undefined} data-room-flash-highlight={flashKey === key ? '' : undefined}>
-          <GroupUserPostCard entry={item.entry} now={now} t={t} />
+          <GroupUserPostCard
+            groupId={activeGroup.id}
+            entry={item.entry}
+            now={now}
+            onReadImage={onReadImage}
+            onOpenLightbox={openLightbox}
+            t={t}
+          />
+        </div>
+      )
+    }
+    if (item.kind === 'system') {
+      const noticeText = item.entry.event === 'member-released-out-of-turn-cap'
+        ? t('roomSystemOutOfTurnCap', { name: item.entry.authorName, hours: item.entry.hours ?? Math.max(1, Math.round((item.entry.minutes ?? 60) / 60)) })
+        : (item.entry.count !== undefined && item.entry.count > 1)
+          ? t('roomSystemBgActivityCount', { name: item.entry.authorName, count: item.entry.count, summary: item.entry.summary ?? '' })
+          : t('roomSystemBgActivity', { name: item.entry.authorName, summary: item.entry.summary ?? '' })
+      return (
+        <div
+          style={{
+            ...READING_COLUMN_STYLE,
+            fontSize: FONT_SIZE_MICRO,
+            lineHeight: '20px',
+            color: 'var(--dsw-alias-label-tertiary)',
+            textAlign: 'center',
+            padding: '2px 8px',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+          title={noticeText}
+          data-room-system-notice={item.entry.event}
+          data-room-system-chat={item.entry.chatId}
+        >
+          {noticeText}
         </div>
       )
     }
@@ -3650,7 +3874,7 @@ export function GroupRoomView({
     }
     if (item.kind === 'reply') {
       const entry = item.entry
-      const key = `reply:${entry.seq}`
+      const key = item.key
       const isExpanded = expandedKey === key
       const member = membersByChatId.get(entry.chatId)
       const proposals = entry.stopReason === 'completed' && mentionCandidates.length > 1
@@ -3673,6 +3897,8 @@ export function GroupRoomView({
           })
       return (
         <GroupReplyCard
+          cardKey={key}
+          handoffFromName={item.handoffFromName}
           entry={entry}
           avatar={member?.avatar}
           focusMode={focusedMember !== undefined}
@@ -3705,12 +3931,13 @@ export function GroupRoomView({
     }
     if (item.kind === 'connecting') {
       const { member, startedAt } = item
-      const key = `connecting:${member.chatId}`
+      const key = item.key
       const monotonicStartedAt = effectiveStartByChat.get(member.chatId) ?? startedAt
       return (
         <article
           className={flashKey === key ? 'acp-turn-row acp-turn-locate-flash' : 'acp-turn-row'}
           style={styles.replyRow}
+          data-room-card-key={key}
           data-room-connecting={member.chatId}
           data-room-flash-highlight={flashKey === key ? '' : undefined}
         >
@@ -3728,6 +3955,9 @@ export function GroupRoomView({
                   still={!tabVisible}
                 />
                 <span style={styles.replyAuthor} title={member.name}>{member.name}</span>
+                {item.handoffFromName !== undefined ? (
+                  <Tag tone="info"><span data-room-handoff-from={item.handoffFromName}>{t('roomHandoffFromBadge', { name: item.handoffFromName })}</span></Tag>
+                ) : null}
                 <MetaDot style={META_DOT_COMPACT_STYLE} />
                 <span style={styles.replyCwd} title={member.cwd}>
                   {shortRepoName(member.cwd)}
@@ -3753,10 +3983,12 @@ export function GroupRoomView({
       )
     }
     const { member } = item
-    const key = `live:${member.chatId}`
+    const key = item.key
     const monotonicStartedAt = effectiveStartByChat.get(member.chatId) ?? member.chat.inFlight?.startedAt ?? now
     return (
       <GroupRunningMemberCard
+        cardKey={key}
+        handoffFromName={item.handoffFromName}
         member={member}
         effectiveStartedAt={monotonicStartedAt}
         now={now}
@@ -3773,7 +4005,7 @@ export function GroupRoomView({
         t={t}
       />
     )
-  }, [allRunningMembers, approvingHandoffs, bumpLiveTick, busyChatIds, chatsById, dismissedHandoffs, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, handleApproveReplyHandoff, handleDismissHandoff, handleQuickReply, handleRetryReply, handleSelectDomainActivity, handleStopMember, handoffApprovalSets, handoffErrors, membersByChatId, mentionCandidates, now, onApproveHandoff, onFocusChat, onOpenChat, onOpenWorkspacePath, onPreviewFile, onRetryReply, onStopMember, optimisticPending, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
+  }, [activeGroup.id, allRunningMembers, approvingHandoffs, bumpLiveTick, busyChatIds, chatsById, dismissedHandoffs, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, handleApproveReplyHandoff, handleDismissHandoff, handleQuickReply, handleRetryReply, handleSelectDomainActivity, handleStopMember, handoffApprovalSets, handoffErrors, membersByChatId, mentionCandidates, now, onApproveHandoff, onFocusChat, onOpenChat, onOpenWorkspacePath, onPreviewFile, onReadImage, onRetryReply, onStopMember, openLightbox, optimisticPending, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
 
   if (snapshot.status === 'gone') {
     return (
@@ -3786,7 +4018,9 @@ export function GroupRoomView({
     )
   }
 
-  const canSubmit = !submitting && draft.trim() !== ''
+  const hasUploadingImage = stagedImages.some(img => img.uploading)
+  const hasReadyImage = stagedImages.some(img => img.uploaded !== undefined)
+  const canSubmit = !submitting && !hasUploadingImage && (draft.trim() !== '' || hasReadyImage)
   const composerPlaceholder = focusedMember !== undefined
     ? t('roomFocusDirectPlaceholder', { name: focusedMember.name })
     : t('roomComposerPlaceholder')
@@ -4203,7 +4437,87 @@ export function GroupRoomView({
         ) : null}
         {statusNotice !== undefined ? <p role="status" style={styles.statusNotice} data-room-status-notice="">{statusNotice}</p> : null}
 
-        <div style={styles.composerBox}>
+        <div
+          style={{
+            ...styles.composerBox,
+            ...(draggingFiles ? { borderColor: 'var(--dsw-alias-brand-primary)', background: 'var(--dsw-alias-bg-layer-2)' } : {}),
+            flexDirection: 'column',
+            alignItems: 'stretch',
+            gap: 6,
+          }}
+          data-room-composer-dropzone=""
+          data-dragging={draggingFiles ? '' : undefined}
+          onDragOver={e => {
+            if (e.dataTransfer.types.includes('Files')) {
+              e.preventDefault()
+              setDraggingFiles(true)
+            }
+          }}
+          onDragLeave={e => {
+            if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+            setDraggingFiles(false)
+          }}
+          onDrop={e => {
+            setDraggingFiles(false)
+            if (e.dataTransfer.files.length > 0) {
+              e.preventDefault()
+              void handleAttachFiles(e.dataTransfer.files)
+            }
+          }}
+        >
+          {stagedImages.length > 0 ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingTop: 2 }} data-room-staged-images="">
+              {stagedImages.map(img => (
+                <div
+                  key={img.id}
+                  data-room-staged-image={img.id}
+                  style={{
+                    position: 'relative',
+                    width: 48,
+                    height: 48,
+                    borderRadius: 6,
+                    overflow: 'hidden',
+                    border: '0.5px solid var(--dsw-alias-border-l2)',
+                    background: 'var(--dsw-alias-bg-layer-1)',
+                    opacity: img.uploading ? 0.6 : 1,
+                  }}
+                >
+                  <img
+                    src={img.previewUrl}
+                    alt={img.name}
+                    style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                  />
+                  <button
+                    type="button"
+                    aria-label={t('roomRemoveImageAria', { name: img.name })}
+                    data-room-remove-staged-image={img.id}
+                    onClick={() => { removeStagedImage(img.id) }}
+                    style={{
+                      position: 'absolute',
+                      top: 2,
+                      right: 2,
+                      width: 16,
+                      height: 16,
+                      borderRadius: '50%',
+                      border: 'none',
+                      background: 'rgba(0, 0, 0, 0.65)',
+                      color: '#fff',
+                      fontSize: FONT_SIZE_MICRO,
+                      lineHeight: '14px',
+                      padding: 0,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
+          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8, width: '100%', minWidth: 0 }}>
           <textarea
             ref={textareaRef}
             style={styles.composerInput}
@@ -4219,6 +4533,26 @@ export function GroupRoomView({
             data-room-input=""
             onCompositionStart={() => { composingRef.current = true }}
             onCompositionEnd={() => { composingRef.current = false }}
+            onPaste={e => {
+              const items = e.clipboardData?.items
+              const imageFiles: File[] = []
+              if (items !== undefined) {
+                for (let i = 0; i < items.length; i += 1) {
+                  const item = items[i]
+                  if (item !== undefined && item.kind === 'file') {
+                    const f = item.getAsFile()
+                    if (f !== null) imageFiles.push(f)
+                  }
+                }
+              }
+              if (imageFiles.length === 0 && e.clipboardData?.files && e.clipboardData.files.length > 0) {
+                imageFiles.push(...Array.from(e.clipboardData.files))
+              }
+              if (imageFiles.length > 0) {
+                e.preventDefault()
+                void handleAttachFiles(imageFiles)
+              }
+            }}
             onChange={e => {
               const nextVal = e.target.value
               const nextPos = e.target.selectionStart ?? nextVal.length
@@ -4273,6 +4607,32 @@ export function GroupRoomView({
               }
             }}
           />
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            style={{ display: 'none' }}
+            data-room-image-input=""
+            onChange={e => {
+              if (e.currentTarget.files !== null && e.currentTarget.files.length > 0) {
+                void handleAttachFiles(e.currentTarget.files)
+              }
+              e.currentTarget.value = ''
+            }}
+          />
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={submitting || stagedImages.length >= ROOM_IMAGE_MAX_COUNT}
+            aria-label={t('roomAttachImageAria')}
+            title={t('roomAttachImageAria')}
+            data-room-attach-image=""
+            style={{ ...GHOST_LINK_STYLE, padding: '0 6px', height: 28, flex: 'none' }}
+            onClick={() => { fileInputRef.current?.click() }}
+          >
+            📎
+          </Button>
           <Button
             size="sm"
             variant="primary"
@@ -4282,6 +4642,7 @@ export function GroupRoomView({
           >
             {t('roomComposerSend')}
           </Button>
+          </div>
         </div>
 
         {/* D100 R3-1/R3-3 + D105: Composer dock holds ReplyPicker + compact ContextMeter ring (DSH InputBar aligned). */}
@@ -4356,6 +4717,14 @@ export function GroupRoomView({
           />
         ) : null}
       </div>
+      {lightboxImage !== undefined ? (
+        <ImageLightbox
+          src={lightboxImage.src}
+          alt={lightboxImage.alt}
+          labels={{ dialog: t('roomImageLightboxLabel'), close: t('dismiss') }}
+          onClose={() => { setLightboxImage(undefined) }}
+        />
+      ) : null}
     </section>
   )
 }

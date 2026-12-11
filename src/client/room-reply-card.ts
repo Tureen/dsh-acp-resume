@@ -89,6 +89,53 @@ function stripInlineMarkdown(text: string): string {
 }
 
 /**
+ * Split normalized Markdown into top-level blank-line-separated blocks WITHOUT splitting inside
+ * fenced code blocks (```` ``` ```` / `~~~`), so blank lines inside `mermaid` / `flowchart` fences
+ * can never leak into collapsed conclusion summaries (1.9.4).
+ */
+function splitTopLevelMarkdownBlocks(normalized: string): string[] {
+  const lines = normalized.split('\n')
+  const blocks: string[] = []
+  let current: string[] = []
+  let fenceChar: '`' | '~' | undefined
+  let fenceLen = 0
+
+  const flush = () => {
+    const joined = current.join('\n').trim()
+    if (joined !== '') blocks.push(joined)
+    current = []
+  }
+
+  for (const line of lines) {
+    const trimmed = line.trimStart()
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed)
+    if (fenceMatch !== null) {
+      const ch = fenceMatch[1]![0] as '`' | '~'
+      const len = fenceMatch[1]!.length
+      if (fenceChar === undefined) {
+        const rest = trimmed.slice(len)
+        if (!rest.includes(fenceMatch[1]!)) {
+          fenceChar = ch
+          fenceLen = len
+        }
+      } else if (ch === fenceChar && len >= fenceLen && trimmed.slice(len).trim() === '') {
+        fenceChar = undefined
+        fenceLen = 0
+      }
+      current.push(line)
+      continue
+    }
+    if (fenceChar === undefined && line.trim() === '') {
+      flush()
+      continue
+    }
+    current.push(line)
+  }
+  flush()
+  return blocks
+}
+
+/**
  * Extract the first real prose conclusion paragraph of a Bot reply for the collapsed Conclusion Card (D103 B3).
  * - Skips ALL consecutive leading structural headings/titles (`#`, `##`, `一、`, `1.`, `**title**`, `---`, `label:`),
  *   both across separate blocks and at the top of a multi-line block, plus leading code fences/tables when prose follows.
@@ -100,7 +147,7 @@ export function extractReplySummary(rawOutput: string): ReplySummaryResult {
   if (normalized === '') return { summary: '', hasMore: false, totalChars: 0 }
   const totalChars = Array.from(normalized).length
 
-  const rawBlocks = normalized.split(/\n[ \t]*\n+/).map(b => b.trim()).filter(b => b !== '')
+  const rawBlocks = splitTopLevelMarkdownBlocks(normalized)
   if (rawBlocks.length === 0) return { summary: '', hasMore: false, totalChars }
 
   let chosenSummary: string | undefined
@@ -133,7 +180,8 @@ export function extractReplySummary(rawOutput: string): ReplySummaryResult {
   }
 
   // Fallback: reply consists solely of headings/titles or a code block with zero prose.
-  const fallbackFirstLine = rawBlocks[0]!.split('\n').find(l => l.trim() !== '') ?? rawBlocks[0]!
+  const firstBlockLines = rawBlocks[0]!.split('\n').map(l => l.trim()).filter(l => l !== '' && !/^(`{3,}|~{3,})/.test(l))
+  const fallbackFirstLine = firstBlockLines[0] ?? rawBlocks[0]!.split('\n').find(l => l.trim() !== '') ?? rawBlocks[0]!
   const summary = chosenSummary ?? stripInlineMarkdown(fallbackFirstLine)
   const lineCount = summary === '' ? 0 : summary.split('\n').length
   const hasMore = skippedLeading

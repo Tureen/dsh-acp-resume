@@ -2327,3 +2327,15 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 2. **保留 `-32602` 参数错误通道**：`MainContextArgError` 继续经既有 JSON-RPC `-32602` 返回，通过补齐 `inputSchema` 的 `required` / `maxLength` 与清晰工具描述降低模型参数试错（实机 `kiro-cli` + `agy` 自主调用零误错）。
 3. **确定性 Bot 头像与切口角标（S3）**：新增 `src/client/bot-avatar.tsx`，基于 `botId` 生成确定性 5×5 对称几何 SVG 头像并支持 `BotProfile.avatar` 自定义 Emoji 覆盖，附 2px 切口角标状态点（空闲零角标 DOM、`still` 守 D56 静态零动画），贯通左列头像排、房间顶栏、回复卡、专注直聊、黑板与 `@` 补全浮层。
 4. **右侧栏主次与 Markdown 净化（R1）**：右侧栏健康态后端收为单行底栏 `后端就绪（N） · 前往插件设置 ↗`（带 `aria-label` 保持可访问性），未派角色合并为紧凑待命行，详情页优先展示首轮指令标题替代 `chat-*` 原始 ID；加强 `stripInlineMarkdown` 清理跨行/孤立 `**` 残留。
+
+## D110 群房间图片附件、帖子块排序、宿主访达打开与轮次外保活 P0 修复（2026-12-11，1.9.4）
+
+**依据**：用户 1.9.4 第二轮实测反馈（无图片粘贴、运行卡堆底、含空行 `mermaid` 泄入摘要、文件右键访达/默认应用静默失败）及 2026-12-11 `agy` 600s 空闲释放误杀真实事故（`docs/design/RESTART-INCIDENT-ANALYSIS.md`、`docs/design/BG-TASK-PROBE.md`）。
+**决策**：
+1. **三层图片附件（D6 加法）**：`GroupImageStore` 校验 MIME 白名单（`png`/`jpeg`/`webp`/`gif`）+ 文件头魔数 + 5 MB 硬限后原子落盘 `groups/<id>/images/<uuid>.<ext>`；`GroupUserPost.images` 仅存路径与元数据；发送转 ACP `ContentBlock::Image`（`kiro-cli` / `agy` 真机均验证识别），`read_room_posts` 与 delta 仅回放路径与文件名（零 base64）；带图帖子拒绝向运行中成员插话（`GroupImageSteerUnsupportedError`）；气泡缩略图 ≤160px + 官方 `ImageLightbox`。
+2. **帖子块排序与稳定键 `postSeq:chatId`**：`src/client/room-flow-order.ts` 以每条用户帖为块（帖 → 已结算回复按完成时间 → 运行/连接卡按 `@` 顺序，隐式/交接排后），消除运行卡堆底；连接中 → 运行中 → 已结算共享稳定键 `${postSeq}:${chatId}`（零重挂），交接回复附回源帖块并标 `← 由 <A> 交接`；`expandedState` 记录 `itemKind` 守 D103-R2 运行卡结算自动解除冻结。
+3. **Markdown 围栏感知摘要 + 未知语言 `CodeBlock` + 宿主 `workbenchOpenPath`**：`room-reply-card.ts` 围栏感知切块防含空行 `mermaid`/`flowchart` 泄入摘要；`AcpMarkdownLinks` 通过 `MarkdownDelegateProvider.renderCode` 保留 `mermaid`/`flowchart` 标签并通过 `createPortal(..., document.body)` 防虚拟列表裁切；宿主新增 owner 鉴权 `@Remote workbenchOpenPath`（复用 `resolveWorkbenchPath` 家目录 + 敏感路径黑名单 + 无 shell 系统调用），宿主缺失时按钮置灰并带 tooltip 解释。
+4. **P0 连接层干活类轮次外更新保活 + 2h 上限 + 双关闭路径 + `agy >= 1.5.15`**：
+   - `connection.ts` `!acceptingUpdates` 仅放行干活类更新（`OUT_OF_TURN_WORK_UPDATES`: `agent_message_chunk` / `agent_thought_chunk` / `tool_call` / `tool_call_update` / `plan` / `usage_update`），严格过滤元数据更新（`session_info_update` / `available_commands_update` / `config_option_update` / `current_mode_update` / `user_message_chunk`）；`pool.ts` 据此重置 `armIdle`、将轮次外顺延总时长封顶 **2 小时**（超限释放并记 `member-released-out-of-turn-cap`），并在**空闲成员立即关闭**（`scheduleMcpRefresh`）与**在途成员轮次结算关闭**（`dirtyMcpChats` 200ms 结算宽限）两条成员变动路径同步推迟对轮次外活跃成员的关闭（移出/解散仍即时吊销关闭）；轮次外可见内容节流写入 `member-background-activity`（前端折叠为仅最新一条 + 计数，不写 `turns/*.jsonl`、不影响 D6 单飞）。
+   - `backend-compatibility.ts` 将 `agy` 下限由 `1.5.4` 提至 `1.5.15`；`buildGroupTrustedSummary` 新增后台任务诚实与禁止对有限结束命令设 `IsDaemon=true` 的规则。
+   - **明确留 1.9.5**：残缺回放识别（c，agy 1.5.20 未复现、提版本下限已覆盖）、释放前检查子进程存活、以及将轮次外输出完整接进房间流/轮日志（BG-TASK-PROBE B）均不在 1.9.4 实现，留待 1.9.5 评估。

@@ -143,7 +143,7 @@ export type MonitorFollowTurn = (
 /** Owner-authenticated Host workbench actions for isolated standalone direct chats, Bots, and Groups (D96/D98/D100). */
 export interface MainMonitorWorkbenchActions {
   readonly start: (options?: { readonly backend?: string; readonly cwd?: string }) => Promise<StartChatResult>
-  readonly send: (chatId: string, message: string) => Promise<{ readonly direct: true }>
+  readonly send: (chatId: string, message: string, images?: readonly import('./face.ts').PanelGroupPostImage[]) => Promise<{ readonly direct: true }>
   readonly steer: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
   /** Stop ONLY one in-flight standalone workbench / group member chat without disturbing sibling bots (D100 Round-3). */
   readonly stopChat?: (chatId: string) => Promise<{ readonly stopped: boolean }>
@@ -165,7 +165,25 @@ export interface MainMonitorWorkbenchActions {
   readonly addGroupBot?: (groupId: string, botId: string, roleHint?: string) => Promise<{ readonly group: PanelGroupRecord; readonly chatId: string; readonly forkedBot?: PanelBotProfile }>
   readonly removeGroupMember?: (groupId: string, chatId: string) => Promise<PanelGroupRecord>
   readonly deleteGroup?: (groupId: string) => Promise<void>
-  readonly postGroupMessage?: (groupId: string, text: string, expectedRevision?: number, explicitMentions?: readonly string[]) => Promise<{ readonly wokenChatIds: readonly string[]; readonly steeredChatIds?: readonly string[]; readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[] }>
+  readonly postGroupMessage?: (
+    groupId: string,
+    text: string,
+    expectedRevision?: number,
+    explicitMentions?: readonly string[],
+    images?: readonly import('./face.ts').PanelGroupPostImage[],
+  ) => Promise<{
+    readonly post?: { readonly seq: number }
+    readonly wokenChatIds: readonly string[]
+    readonly steeredChatIds?: readonly string[]
+    readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
+  }>
+  /** Save a pasted/dropped/picked image under `groups/<groupId>/images/<uuid>.<ext>` (1.9.4). */
+  readonly uploadGroupImage?: (
+    groupId: string,
+    input: { readonly name: string; readonly mimeType: string; readonly base64: string; readonly width?: number; readonly height?: number },
+  ) => Promise<import('./face.ts').PanelGroupPostImage>
+  /** Read a saved group image as a `data:` URL for thumbnail/lightbox rendering (1.9.4). */
+  readonly readGroupImage?: (groupId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
   /** Retry ONE failed Bot reply in a Group Room without re-parsing `@` or duplicating the user post (D100 Round-2 P0 #1). */
   readonly retryGroupReply?: (groupId: string, chatId: string, replySeq: number) => Promise<{ readonly retriedChatId: string; readonly inReplyToSeq: number }>
   /** Human-approved peer or shared-task handoff inside a Group Room (D104). */
@@ -2850,6 +2868,8 @@ function MainMonitorView({
             onCreateBotInGroup={group => { captureFocusTrigger(); setCreateBotModal({ open: true, forGroup: group }) }}
             onPreviewFile={workbench.readFile === undefined ? undefined : setPreviewFile}
             onOpenWorkspacePath={workbench.openWorkspacePath}
+            onUploadImage={workbench.uploadGroupImage}
+            onReadImage={workbench.readGroupImage}
             onOptimisticRunningChange={setOptimisticRunningIds}
             t={t}
           />
