@@ -448,8 +448,17 @@ export const PlanPanel = memo(function PlanPanel({ plan, defaultOpen = false, t 
   )
 })
 
+/** Compute the clamped 0–100 used percentage for a visible {@link TurnUsage} record. */
+export function usagePercentOf(usage: TurnUsage | undefined): number | undefined {
+  if (!usageVisible(usage)) return undefined
+  if (usage.kind === 'percent') {
+    return Math.min(100, Math.max(0, usage.usedPercent))
+  }
+  return Math.min(100, Math.max(0, (usage.used / usage.size) * 100))
+}
+
 /** Format a 0–100 used percentage: clean integer at `0` or `>= 10%` (matching DSH `ContextMeter`), 1 decimal for `0 < p < 10` so early 1M-window turns stay legible. */
-function formatUsedPercent(raw: number): string {
+export function formatUsedPercent(raw: number): string {
   const clamped = Math.min(100, Math.max(0, raw))
   if (clamped === 0) return '0'
   if (clamped < 10) {
@@ -470,12 +479,36 @@ function formatUsedPercent(raw: number): string {
 const CONTEXT_RING_RADIUS = 5.5
 const CONTEXT_RING_CIRCUMFERENCE = 2 * Math.PI * CONTEXT_RING_RADIUS
 
+/** Compact 14×14 circular context ring shared by {@link UsageBar} and the Group Room member context popover (1.9.4.1). */
+export function ContextRingIcon({ percent, warn = false }: { readonly percent: number; readonly warn?: boolean }): ReactNode {
+  const clamped = Math.min(100, Math.max(0, percent))
+  const fillPercent = Math.round(clamped * 10) / 10
+  const strokeColor = warn
+    ? 'var(--dsw-alias-state-warn-primary, var(--dsw-alias-state-error-primary))'
+    : 'var(--dsw-alias-label-secondary)'
+  return (
+    <svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" style={{ flex: 'none' }}>
+      <circle cx="7" cy="7" r={CONTEXT_RING_RADIUS} fill="none" stroke="var(--dsw-alias-border-l2)" strokeWidth="2" />
+      <circle
+        data-usage-fill=""
+        cx="7"
+        cy="7"
+        r={CONTEXT_RING_RADIUS}
+        fill="none"
+        stroke={strokeColor}
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeDasharray={`${(CONTEXT_RING_CIRCUMFERENCE * fillPercent) / 100} ${CONTEXT_RING_CIRCUMFERENCE}`}
+        transform="rotate(-90 7 7)"
+      />
+    </svg>
+  )
+}
+
 export const UsageBar = memo(function UsageBar({ usage, compact = false, t }: UsageBarProps): ReactNode {
   if (!usageVisible(usage)) return null
   const isPercent = usage.kind === 'percent'
-  const rawPercent = isPercent
-    ? Math.min(100, Math.max(0, usage.usedPercent))
-    : Math.min(100, Math.max(0, (usage.used / usage.size) * 100))
+  const rawPercent = usagePercentOf(usage) ?? 0
   const fillPercent = Math.round(rawPercent * 10) / 10
   const percentLabel = formatUsedPercent(rawPercent)
   const threshold = isPercent && usage.threshold !== undefined && Number.isFinite(usage.threshold) && usage.threshold > 0 && usage.threshold < 100
@@ -516,21 +549,7 @@ export const UsageBar = memo(function UsageBar({ usage, compact = false, t }: Us
           whiteSpace: 'nowrap',
         }}
       >
-        <svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" style={{ flex: 'none' }}>
-          <circle cx="7" cy="7" r={CONTEXT_RING_RADIUS} fill="none" stroke="var(--dsw-alias-border-l2)" strokeWidth="2" />
-          <circle
-            data-usage-fill=""
-            cx="7"
-            cy="7"
-            r={CONTEXT_RING_RADIUS}
-            fill="none"
-            stroke={strokeColor}
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeDasharray={`${(CONTEXT_RING_CIRCUMFERENCE * fillPercent) / 100} ${CONTEXT_RING_CIRCUMFERENCE}`}
-            transform="rotate(-90 7 7)"
-          />
-        </svg>
+        <ContextRingIcon percent={rawPercent} warn={highUsage} />
         <span data-usage-used="">{summary}</span>
       </span>
     )

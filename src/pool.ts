@@ -1423,15 +1423,26 @@ export class AcpSessionPool {
       ...(report?.effort && { currentEffort: report.effort }) }
   }
 
-  /** Add attention, completion, and memory-only team projections (`role` / `team` / `latestTurn`); reuses the single cached turn-log read. */
+  /** Add attention, completion, persisted usage fallback, and memory-only team projections (`role` / `team` / `latestTurn`); reuses the single cached turn-log read. */
   private withAttention(chatId: string, info: PooledChatInfo): PooledChatInfo {
     const entries = this.turnLog.read(chatId)
     const newest = entries.at(-1)
     const attention = attentionOf(newest)
     const team = projectChatTeamView(chatId, info.ownerSessionId, (id, owner) => this.roster.bindingOf(id, owner), entries)
+    let persistedUsage: TurnUsage | undefined
+    if (info.latestUsage === undefined) {
+      for (let i = entries.length - 1; i >= 0; i -= 1) {
+        const entry = entries[i]
+        if (entry?.kind === 'turn' && entry.usage !== undefined) {
+          persistedUsage = entry.usage
+          break
+        }
+      }
+    }
     return {
       ...info,
       ...team,
+      ...(persistedUsage === undefined ? {} : { latestUsage: persistedUsage }),
       ...(attention !== undefined
         ? { attention }
         : newest?.kind === 'turn' && newest.stopReason === 'completed'

@@ -17,6 +17,7 @@
  */
 
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import type { Virtualizer } from '@tanstack/react-virtual'
 import { BotAvatar, type BotAvatarBadgeKind } from './bot-avatar.tsx'
 import { ChatSettingsForm } from './ChatSettings.tsx'
@@ -37,7 +38,7 @@ import {
 } from './conversation-flow.tsx'
 import { extractReplySummary, extractUserPostPreview, stripLeadingRoutingMentions } from './room-reply-card.ts'
 import { buildOrderedRoomFlowItems, type OrderedRoomFlowItem } from './room-flow-order.ts'
-import { UsageBar, usageVisible } from './turn-status.tsx'
+import { ContextRingIcon, formatUsedPercent, UsageBar, usagePercentOf, usageVisible } from './turn-status.tsx'
 import { groupDraftKey, readComposerDraft, writeComposerDraft } from './draft-storage.ts'
 import type { FollowTurn } from './live-source.ts'
 import type { LiveFrame } from '../live-buffer.ts'
@@ -630,8 +631,11 @@ const styles = {
     borderBottom: '0.5px solid var(--dsw-alias-border-l2)',
     overflow: 'clip',
   },
+  // 1.9.4.1 Bug ④: Identical padding in collapsed & expanded states so avatar/name never shift horizontally or vertically.
   replyStickyHeader: {
     display: 'block',
+    borderRadius: 6,
+    padding: '4px 8px',
   },
   replyHeaderExpanded: {
     display: 'block',
@@ -639,6 +643,62 @@ const styles = {
     borderRadius: 6,
     padding: '4px 8px',
     cursor: 'pointer',
+  },
+  // 1.9.4.1 Bug ④: Expanded running process box keeps at least the 112px floor of the collapsed tail box so expanding NEVER shrinks the card.
+  liveExpandedBox: {
+    ...READING_COLUMN_STYLE,
+    minHeight: 112,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 8,
+    padding: '8px 10px',
+    borderRadius: 8,
+    background: 'var(--dsw-alias-card-fill, var(--dsw-alias-bg-layer-1))',
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    boxSizing: 'border-box',
+  },
+  focusMemberSwitcherBtn: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
+    height: 28,
+    padding: '0 8px 0 4px',
+    border: 'none',
+    borderRadius: 6,
+    background: 'transparent',
+    color: 'var(--dsw-alias-label-primary)',
+    fontFamily: 'inherit',
+    cursor: 'pointer',
+    minWidth: 0,
+    maxWidth: '100%',
+  },
+  focusMemberSwitcherMenu: {
+    minWidth: 216,
+    maxWidth: 280,
+    maxHeight: 280,
+    overflowY: 'auto',
+    padding: 4,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 2,
+  },
+  focusMemberSwitcherItem: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    width: '100%',
+    padding: '5px 8px',
+    border: 'none',
+    borderRadius: 6,
+    background: 'transparent',
+    color: 'var(--dsw-alias-label-primary)',
+    fontFamily: 'inherit',
+    fontSize: FONT_SIZE_SMALL,
+    lineHeight: '18px',
+    textAlign: 'left',
+    cursor: 'pointer',
+    minWidth: 0,
   },
   floatingCollapseBar: {
     position: 'absolute',
@@ -834,11 +894,14 @@ const styles = {
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
-  // D105: Fixed-height (112px, ~5 rows) live process tail window so running cards show recent
-  // tool/thought steps without pushing 3 concurrent bots past 60% of the viewport.
+  // D105 / 1.9.4.1 Bug ④: Locked 112px (~5 rows) live process tail window so running cards
+  // return to exact 112px height after expand -> collapse with zero layout drift.
   liveTailBox: {
     ...READING_COLUMN_STYLE,
     height: 112,
+    minHeight: 112,
+    maxHeight: 112,
+    flex: 'none',
     overflowY: 'auto',
     overflowX: 'hidden',
     overscrollBehaviorY: 'auto',
@@ -851,6 +914,97 @@ const styles = {
     border: '0.5px solid var(--dsw-alias-border-l2)',
     boxSizing: 'border-box',
     cursor: 'pointer',
+  },
+  contextTriggerBtn: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
+    height: 22,
+    padding: '0 6px',
+    border: 'none',
+    borderRadius: 6,
+    background: 'transparent',
+    color: 'inherit',
+    fontFamily: 'inherit',
+    cursor: 'pointer',
+    flex: 'none',
+  },
+  contextNearFullBadge: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 3,
+    padding: '0 5px',
+    height: 16,
+    borderRadius: 999,
+    background: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary, #D97706) 14%, transparent)',
+    color: 'var(--dsw-alias-state-warn-primary, #D97706)',
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 600,
+    lineHeight: '16px',
+    fontVariantNumeric: 'tabular-nums',
+    flex: 'none',
+  },
+  contextNearFullDot: {
+    width: 6,
+    height: 6,
+    borderRadius: '50%',
+    background: 'var(--dsw-alias-state-warn-primary, #D97706)',
+    flex: 'none',
+  },
+  contextPopover: {
+    minWidth: 236,
+    maxWidth: 320,
+    maxHeight: 300,
+    overflowY: 'auto',
+    padding: '6px 4px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 2,
+  },
+  contextPopoverTitle: {
+    margin: 0,
+    padding: '2px 8px 6px',
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 600,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-tertiary)',
+    borderBottom: '0.5px solid var(--dsw-alias-border-l2)',
+  },
+  contextPopoverRow: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    padding: '5px 8px',
+    borderRadius: 6,
+    fontSize: FONT_SIZE_SMALL,
+    lineHeight: '18px',
+    minWidth: 0,
+  },
+  contextPopoverLead: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+    flex: '1 1 auto',
+    overflow: 'hidden',
+  },
+  contextPopoverName: {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    color: 'var(--dsw-alias-label-primary)',
+    minWidth: 0,
+  },
+  contextPopoverMeter: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 5,
+    flex: 'none',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    fontVariantNumeric: 'tabular-nums',
+    whiteSpace: 'nowrap',
   },
   liveTailLine: {
     display: 'flex',
@@ -1498,27 +1652,35 @@ function authGuideForBackend(backendDisplay: string | undefined, t: PanelTransla
 
 function ReplyOverflowMenu({
   chatId,
+  focusMode = false,
   onOpenChat,
+  onScrollToTop,
   t,
 }: {
   readonly chatId: string
+  readonly focusMode?: boolean
   readonly onOpenChat: () => void
+  readonly onScrollToTop?: () => void
   readonly t: PanelTranslate
 }): ReactNode {
   const [open, setOpen] = useState(false)
   const items = useMemo<readonly MenuEntry[]>(
-    () => [{ id: 'open-chat', label: t('roomOpenFullChat') }],
-    [t],
+    () => (focusMode
+      ? [{ id: 'scroll-top', label: t('roomFocusScrollTop') }]
+      : [{ id: 'open-chat', label: t('roomOpenFullChat') }]),
+    [focusMode, t],
   )
   const handleSelect = useCallback((id: string) => {
     setOpen(false)
     if (id === 'open-chat') onOpenChat()
-  }, [onOpenChat])
+    else if (id === 'scroll-top') onScrollToTop?.()
+  }, [onOpenChat, onScrollToTop])
   return (
     <Menu
       open={open}
       onClose={() => { setOpen(false) }}
       portal
+      align="end"
       autoFocus
       items={items}
       onSelect={handleSelect}
@@ -1526,19 +1688,363 @@ function ReplyOverflowMenu({
         <Button
           size="sm"
           variant="ghost"
-          tabIndex={-1}
           style={styles.replyIconBtn}
           aria-label={t('roomReplyMoreActionsAria')}
           title={t('roomReplyMoreActionsAria')}
           aria-haspopup="menu"
           aria-expanded={open}
           data-room-reply-more={chatId}
-          onClick={() => { setOpen(v => !v) }}
+          onClick={(e) => {
+            e.stopPropagation()
+            setOpen(v => !v)
+          }}
         >
           {MORE_ICON}
         </Button>
       )}
     />
+  )
+}
+
+/**
+ * Member switcher dropdown in Focus Direct View header (1.9.4.1 / Bug ⑤-ⓑ):
+ * Lets the user switch directly between group members from the Focus header using the exact same
+ * behavior as clicking a member avatar in the left rail (idle -> focus direct, running -> locate).
+ */
+function FocusMemberSwitcher({
+  focusedMember,
+  members,
+  optimisticPending,
+  onPickMember,
+  t,
+}: {
+  readonly focusedMember: ResolvedRoomMember
+  readonly members: readonly ResolvedRoomMember[]
+  readonly optimisticPending: ReadonlyMap<string, unknown>
+  readonly onPickMember: (member: ResolvedRoomMember) => void
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [open, setOpen] = useState(false)
+  const [coords, setCoords] = useState<{ readonly top: number; readonly left: number }>({ top: 0, left: 0 })
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target
+      if (target instanceof Node) {
+        if (triggerRef.current?.contains(target) === true) return
+        if (menuRef.current?.contains(target) === true) return
+      }
+      setOpen(false)
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        setOpen(false)
+        requestAnimationFrame(() => { triggerRef.current?.focus() })
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown, true)
+    }
+  }, [open])
+
+  const menuEl = open ? (
+    <div
+      ref={menuRef}
+      style={{ position: 'fixed', zIndex: 1200, top: coords.top, left: coords.left }}
+    >
+      <MenuSurface
+        compact
+        role="menu"
+        aria-label={t('roomFocusSwitchMemberAria')}
+        style={styles.focusMemberSwitcherMenu}
+        data-focus-member-switcher-menu=""
+      >
+        {members.map((member) => {
+          const isRunning = member.chat.inFlight !== undefined || optimisticPending.has(member.chatId)
+          const badge = avatarBadgeForMember(member.chat, optimisticPending.has(member.chatId))
+          const isCurrent = member.chatId === focusedMember.chatId
+          const statusText = isRunning
+            ? t('railAvatarOverflowStatusRunning')
+            : badge === 'error'
+              ? t('railAvatarOverflowStatusError')
+              : t('railAvatarOverflowStatusIdle')
+          const statusColor = isRunning
+            ? 'var(--dsw-alias-state-business-primary)'
+            : badge === 'error'
+              ? 'var(--dsw-alias-state-error-primary)'
+              : 'var(--dsw-alias-label-tertiary)'
+          return (
+            <button
+              key={member.chatId}
+              type="button"
+              role="menuitem"
+              className="acp-overflow-member-btn"
+              style={{
+                ...styles.focusMemberSwitcherItem,
+                ...(isCurrent ? { background: 'var(--dsw-alias-interactive-bg-selected)' } : {}),
+              }}
+              data-focus-switch-member={member.chatId}
+              aria-current={isCurrent ? 'true' : undefined}
+              onClick={() => {
+                setOpen(false)
+                if (!isCurrent) onPickMember(member)
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden', flex: '1 1 auto' }}>
+                <BotAvatar
+                  botId={member.botId}
+                  chatId={member.chatId}
+                  name={member.name}
+                  avatar={member.avatar}
+                  size={18}
+                  badge={badge}
+                  still
+                />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: isCurrent ? 600 : 400 }}>
+                  {member.name}
+                </span>
+              </span>
+              <span style={{ flex: 'none', fontSize: FONT_SIZE_MICRO, lineHeight: '16px', color: statusColor }}>
+                {statusText}
+              </span>
+            </button>
+          )
+        })}
+      </MenuSurface>
+    </div>
+  ) : null
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="acp-context-trigger"
+        style={styles.focusMemberSwitcherBtn}
+        data-focus-member-switcher=""
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={t('roomFocusSwitchMemberAria')}
+        title={focusedMember.name}
+        onClick={() => {
+          if (open) {
+            setOpen(false)
+          } else {
+            const rect = triggerRef.current?.getBoundingClientRect()
+            if (rect !== undefined) {
+              const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
+              setCoords({
+                top: rect.bottom + 4,
+                left: Math.max(8, Math.min(rect.left, vw - 240)),
+              })
+            }
+            setOpen(true)
+          }
+        }}
+      >
+        <BotAvatar
+          botId={focusedMember.botId}
+          chatId={focusedMember.chatId}
+          name={focusedMember.name}
+          avatar={focusedMember.avatar}
+          size={20}
+          badge={avatarBadgeForMember(focusedMember.chat, optimisticPending.has(focusedMember.chatId))}
+          still
+        />
+        <h2 style={styles.heading} data-room-title="">{focusedMember.name}</h2>
+        {CHEVRON_DOWN_ICON}
+      </button>
+      {menuEl !== null && typeof document !== 'undefined' ? createPortal(menuEl, document.body) : menuEl}
+    </>
+  )
+}
+
+const CONTEXT_NEAR_FULL_PERCENT = 80
+
+/**
+ * Clickable context-usage meter in the Group Room composer dock (1.9.4.1 / Bug ③):
+ * - Keeps the ring bound to the active composer target (`UsageBar compact`, preserving `title`).
+ * - Shows a compact amber dot + count next to the ring whenever any member exceeds 80% context.
+ * - Clicking opens a body-portaled `MenuSurface` listing all group members sorted descending by usage.
+ */
+function GroupContextUsageControl({
+  members,
+  activeTargetMember,
+  t,
+}: {
+  readonly members: readonly ResolvedRoomMember[]
+  readonly activeTargetMember: ResolvedRoomMember | undefined
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [open, setOpen] = useState(false)
+  const [coords, setCoords] = useState<{ readonly bottom: number; readonly right: number }>({ bottom: 0, right: 0 })
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const popoverRef = useRef<HTMLDivElement>(null)
+
+  const rows = useMemo(() => {
+    const list = members.map((member) => {
+      const usage = member.chat.latestUsage
+      const percent = usagePercentOf(usage)
+      const nearFull = percent !== undefined && percent > CONTEXT_NEAR_FULL_PERCENT
+      return { member, usage, percent, nearFull }
+    })
+    list.sort((a, b) => {
+      const pa = a.percent ?? -1
+      const pb = b.percent ?? -1
+      if (pb !== pa) return pb - pa
+      return a.member.name.localeCompare(b.member.name)
+    })
+    return list
+  }, [members])
+
+  const nearFullRows = useMemo(() => rows.filter(r => r.nearFull), [rows])
+  const activeUsage = activeTargetMember?.chat.latestUsage
+  const displayUsage = usageVisible(activeUsage)
+    ? activeUsage
+    : rows.find(r => usageVisible(r.usage))?.usage
+
+  const updateCoords = useCallback(() => {
+    const rect = triggerRef.current?.getBoundingClientRect()
+    if (rect === undefined) return
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800
+    const right = Math.max(8, vw - rect.right)
+    const bottom = Math.max(8, vh - rect.top + 6)
+    setCoords({ bottom, right })
+  }, [])
+
+  useEffect(() => {
+    if (!open) return
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target
+      if (target instanceof Node) {
+        if (triggerRef.current?.contains(target) === true) return
+        if (popoverRef.current?.contains(target) === true) return
+      }
+      setOpen(false)
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        setOpen(false)
+        requestAnimationFrame(() => { triggerRef.current?.focus() })
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown, true)
+    }
+  }, [open])
+
+  if (!usageVisible(displayUsage)) return null
+
+  const popoverEl = open ? (
+    <div
+      ref={popoverRef}
+      style={{ position: 'fixed', zIndex: 1200, bottom: coords.bottom, right: coords.right }}
+    >
+      <MenuSurface
+        compact
+        role="dialog"
+        aria-label={t('roomContextPopoverTitle')}
+        style={styles.contextPopover}
+        data-room-context-popover=""
+      >
+        <p style={styles.contextPopoverTitle}>{t('roomContextPopoverTitle')}</p>
+        {rows.map((row) => {
+          const isCurrentTarget = activeTargetMember?.chatId === row.member.chatId
+          const percentText = row.percent === undefined ? t('roomContextUnreported') : `${formatUsedPercent(row.percent)}%`
+          const warnColor = 'var(--dsw-alias-state-warn-primary, #D97706)'
+          const rowTitle = row.usage !== undefined && row.usage.kind !== 'percent'
+            ? `${row.member.name}: ${Math.round(row.usage.used).toLocaleString('en-US')} / ${Math.round(row.usage.size).toLocaleString('en-US')} (${percentText})`
+            : `${row.member.name}: ${percentText}`
+          return (
+            <div
+              key={row.member.chatId}
+              style={{
+                ...styles.contextPopoverRow,
+                ...(isCurrentTarget ? { background: 'var(--dsw-alias-bg-layer-1)' } : {}),
+              }}
+              data-room-context-member={row.member.chatId}
+              data-room-context-percent={row.percent === undefined ? '' : String(Math.round(row.percent))}
+              data-room-context-warn={row.nearFull ? '' : undefined}
+              title={rowTitle}
+            >
+              <span style={styles.contextPopoverLead}>
+                <BotAvatar
+                  botId={row.member.botId}
+                  chatId={row.member.chatId}
+                  name={row.member.name}
+                  avatar={row.member.avatar}
+                  size={18}
+                  still
+                />
+                <span style={{ ...styles.contextPopoverName, ...(isCurrentTarget ? { fontWeight: 600 } : {}) }}>
+                  {row.member.name}
+                </span>
+              </span>
+              <span
+                style={{
+                  ...styles.contextPopoverMeter,
+                  color: row.nearFull ? warnColor : 'var(--dsw-alias-label-tertiary)',
+                  fontWeight: row.nearFull ? 600 : 400,
+                }}
+              >
+                {row.percent !== undefined ? <ContextRingIcon percent={row.percent} warn={row.nearFull} /> : null}
+                <span>{percentText}</span>
+              </span>
+            </div>
+          )
+        })}
+      </MenuSurface>
+    </div>
+  ) : null
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="acp-context-trigger"
+        style={styles.contextTriggerBtn}
+        data-room-context-trigger=""
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={t('roomContextPopoverAria')}
+        onClick={() => {
+          if (open) {
+            setOpen(false)
+          } else {
+            updateCoords()
+            setOpen(true)
+          }
+        }}
+      >
+        <UsageBar usage={displayUsage} compact t={t} />
+        {nearFullRows.length > 0 ? (
+          <span
+            style={styles.contextNearFullBadge}
+            data-room-context-near-full={nearFullRows.length}
+            title={t('roomContextNearFullTitle', { count: nearFullRows.length })}
+          >
+            <span style={styles.contextNearFullDot} aria-hidden="true" />
+            <span>{nearFullRows.length}</span>
+          </span>
+        ) : null}
+      </button>
+      {popoverEl !== null && typeof document !== 'undefined' ? createPortal(popoverEl, document.body) : popoverEl}
+    </>
   )
 }
 
@@ -1841,7 +2347,6 @@ const GroupReplyCard = memo(function GroupReplyCard({
           <Button
             size="sm"
             variant="ghost"
-            tabIndex={-1}
             style={styles.replyIconBtn}
             aria-label={t('roomReplyMemberAria', { name: entry.authorName })}
             title={t('roomReplyMemberAria', { name: entry.authorName })}
@@ -1872,7 +2377,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
       onKeyDown={!focusMode && expanded ? handleProcessEsc : undefined}
     >
       <div
-        style={!focusMode && expanded ? styles.replyHeaderExpanded : undefined}
+        style={!focusMode && expanded ? styles.replyHeaderExpanded : styles.replyStickyHeader}
         data-room-sticky-header={!focusMode && expanded ? '' : undefined}
         onClick={!focusMode && expanded ? handleExpandedHeaderClick : undefined}
       >
@@ -2107,10 +2612,12 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   now,
   tabVisible,
   expanded,
+  focusMode = false,
   flashHighlight = false,
   stopping,
   onToggleExpand,
   onOpenChat,
+  onScrollToTop,
   onQuickReply,
   onStopMember,
   onLiveActivity,
@@ -2124,10 +2631,12 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   readonly now: number
   readonly tabVisible: boolean
   readonly expanded: boolean
+  readonly focusMode?: boolean
   readonly flashHighlight?: boolean
   readonly stopping: boolean
   readonly onToggleExpand: (key: string, opts?: { readonly openProcess?: boolean }) => void
   readonly onOpenChat: (chatId: string) => void
+  readonly onScrollToTop?: () => void
   readonly onQuickReply: (botId: string | undefined, chatId: string, fallbackName: string) => void
   readonly onStopMember?: (chatId: string) => void
   readonly onLiveActivity?: () => void
@@ -2164,8 +2673,12 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
     [liveBlocks, t],
   )
 
-  // Auto-scroll the fixed-height tail window to the latest step unless the user scrolled up inside it.
+  // Auto-scroll the fixed-height tail window to the latest step; re-pin when collapsing back from expanded (1.9.4.1 Bug ④).
+  const prevExpandedRef = useRef(expanded)
   useLayoutEffect(() => {
+    const justCollapsed = prevExpandedRef.current && !expanded
+    prevExpandedRef.current = expanded
+    if (justCollapsed) tailPinnedRef.current = true
     if (expanded || !tailPinnedRef.current) return
     const el = tailScrollRef.current
     if (el !== null) el.scrollTop = el.scrollHeight
@@ -2207,7 +2720,7 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
       alwaysShowActions
       lead={(
         <>
-          <BotAvatar botId={member.botId} chatId={member.chatId} name={member.name} avatar={member.avatar} size={18} badge="running" still={!tabVisible} />
+          <BotAvatar botId={member.botId} chatId={member.chatId} name={member.name} avatar={member.avatar} size={18} badge="running" still />
           <span style={styles.replyAuthor} title={member.name}>{member.name}</span>
           {handoffFromName !== undefined ? (
             <Tag tone="info"><span data-room-handoff-from={handoffFromName}>{t('roomHandoffFromBadge', { name: handoffFromName })}</span></Tag>
@@ -2243,18 +2756,26 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
               {STOP_ICON}
             </Button>
           ) : null}
-          <Button
-            size="sm"
-            variant="ghost"
-            style={styles.replyIconBtn}
-            aria-label={t('roomReplyMemberAria', { name: member.name })}
-            title={t('roomReplyMemberAria', { name: member.name })}
-            data-room-quick-reply={member.chatId}
-            onClick={handleQuickReply}
-          >
-            {REPLY_ICON}
-          </Button>
-          <ReplyOverflowMenu chatId={member.chatId} onOpenChat={handleOpenChat} t={t} />
+          {!focusMode ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              style={styles.replyIconBtn}
+              aria-label={t('roomReplyMemberAria', { name: member.name })}
+              title={t('roomReplyMemberAria', { name: member.name })}
+              data-room-quick-reply={member.chatId}
+              onClick={handleQuickReply}
+            >
+              {REPLY_ICON}
+            </Button>
+          ) : null}
+          <ReplyOverflowMenu
+            chatId={member.chatId}
+            focusMode={focusMode}
+            onOpenChat={handleOpenChat}
+            onScrollToTop={onScrollToTop}
+            t={t}
+          />
         </>
       )}
       t={t}
@@ -2273,18 +2794,27 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
       onKeyDown={expanded ? handleProcessEsc : undefined}
     >
       <div
-        style={expanded ? styles.replyHeaderExpanded : undefined}
+        style={expanded ? styles.replyHeaderExpanded : styles.replyStickyHeader}
         data-room-sticky-header={expanded ? '' : undefined}
         onClick={expanded ? handleExpandedHeaderClick : undefined}
       >
         {headerNode}
       </div>
       {expanded ? (
-        <div style={styles.replyBlocksBox} data-room-live-process="" data-room-reading-col="" tabIndex={-1} onKeyDown={handleProcessEsc}>
+        <div style={styles.liveExpandedBox} data-room-live-process="" data-room-reading-col="" tabIndex={-1} onKeyDown={handleProcessEsc}>
           {liveBlocks !== undefined && liveBlocks.length > 0 ? (
             <TurnBlocks blocks={liveBlocks} live active={tabVisible} cwd={member.cwd} defaultExpandProcess t={t} />
           ) : (
-            <p style={styles.noticeText}>{t('liveRunning')}</p>
+            <>
+              {tailLines.map((line, idx) => (
+                <div
+                  key={line.key}
+                  style={{ ...styles.liveTailLine, ...(idx === tailLines.length - 1 ? styles.liveTailLatest : styles.liveTailRecent) }}
+                >
+                  <span style={styles.liveTailText}>{line.text}</span>
+                </div>
+              ))}
+            </>
           )}
         </div>
       ) : (
@@ -2468,17 +2998,27 @@ export function GroupRoomView({
     readonly openProcess: boolean
     readonly itemKind?: 'running' | 'reply'
   } | undefined>(undefined)
+  // 1.9.4.1 Bug ④-2: Collapsing a card is a reading action — keep tail-following paused so shrinking
+  // content does not yank `scrollTop` down by 124px; resume only on explicit `↓`, send, or group switch.
+  const [collapsePausedFollow, setCollapsePausedFollow] = useState(false)
   const expandedKey = expandedState?.key
   const flowItemsRef = useRef<readonly OrderedRoomFlowItem<ResolvedRoomMember>[]>([])
   const toggleExpanded = useCallback((key: string, opts?: { readonly openProcess?: boolean }) => {
     const matched = flowItemsRef.current.find(item => item.key === key)
     const itemKind = matched?.kind === 'running' ? 'running' : matched?.kind === 'reply' ? 'reply' : undefined
-    setExpandedState(prev => (prev?.key === key ? undefined : { key, openProcess: opts?.openProcess === true, itemKind }))
+    setExpandedState(prev => {
+      if (prev?.key === key) {
+        setCollapsePausedFollow(true)
+        return undefined
+      }
+      return { key, openProcess: opts?.openProcess === true, itemKind }
+    })
   }, [])
 
   // Reset expanded card when switching groups or toggling Focus Direct View (S1).
   useEffect(() => {
     setExpandedState(undefined)
+    setCollapsePausedFollow(false)
   }, [focusChatId, group.id])
 
   const botsById = useMemo(() => new Map(bots.map(b => [b.id, b])), [bots])
@@ -2517,10 +3057,28 @@ export function GroupRoomView({
     return list
   }, [activeGroup.members, botsById, chatsById])
 
-  const focusedMember = useMemo(
-    () => (focusChatId === undefined ? undefined : members.find(m => m.chatId === focusChatId)),
-    [focusChatId, members],
-  )
+  const focusedMember = useMemo<ResolvedRoomMember | undefined>(() => {
+    if (focusChatId === undefined) return undefined
+    const matched = members.find(m => m.chatId === focusChatId)
+    if (matched !== undefined) return matched
+    const fallbackChat = chatsById.get(focusChatId)
+    if (fallbackChat === undefined) return undefined
+    const bot = fallbackChat.botId !== undefined ? botsById.get(fallbackChat.botId) : undefined
+    const name = bot?.name ?? fallbackChat.label ?? fallbackChat.title ?? fallbackChat.chatId
+    const resolvedModel = fallbackChat.currentModel ?? bot?.model
+    const resolvedEffort = fallbackChat.currentEffort ?? bot?.effort
+    return {
+      chatId: fallbackChat.chatId,
+      name,
+      ...(fallbackChat.botId === undefined ? {} : { botId: fallbackChat.botId }),
+      ...(bot?.avatar === undefined ? {} : { avatar: bot.avatar }),
+      ...(resolvedModel === undefined ? {} : { model: resolvedModel }),
+      ...(resolvedEffort === undefined ? {} : { effort: resolvedEffort }),
+      cwd: fallbackChat.cwd,
+      ...(fallbackChat.backendDisplay === undefined ? {} : { backendDisplay: fallbackChat.backendDisplay }),
+      chat: fallbackChat,
+    }
+  }, [botsById, chatsById, focusChatId, members])
   const membersByChatId = useMemo(
     () => new Map(members.map(m => [m.chatId, m])),
     [members],
@@ -2747,18 +3305,15 @@ export function GroupRoomView({
       if (document.querySelector('[role="dialog"], [role="menu"], [data-room-mention-popover]') !== null) return
       e.preventDefault()
       const closingKey = expandedKey
+      setCollapsePausedFollow(true)
       setExpandedState(undefined)
       requestAnimationFrame(() => {
         const container = rootRef.current
         if (container === null) return
-        const selector = closingKey.startsWith('reply:')
-          ? `[data-room-reply="${closingKey.slice('reply:'.length)}"] [data-room-process-toggle]`
-          : closingKey.startsWith('live:')
-            ? `[data-room-running-card="${closingKey.slice('live:'.length)}"] [data-room-process-toggle]`
-            : undefined
-        if (selector !== undefined) {
-          container.querySelector<HTMLElement>(selector)?.focus()
-        }
+        // 1.9.4.1: Keys are unified `postSeq:chatId` (`data-room-card-key`), no longer `reply:` / `live:`.
+        const escapedKey = closingKey.replaceAll('\\', '\\\\').replaceAll('"', '\\"')
+        const toggleBtn = container.querySelector<HTMLElement>(`[data-room-card-key="${escapedKey}"] [data-room-process-toggle]`)
+        toggleBtn?.focus()
       })
     }
     window.addEventListener('keydown', handleGlobalEsc)
@@ -2779,6 +3334,7 @@ export function GroupRoomView({
       ) !== null) {
         return
       }
+      setCollapsePausedFollow(true)
       setExpandedState(undefined)
     }
     document.addEventListener('mousedown', handlePointerDown)
@@ -2986,6 +3542,18 @@ export function GroupRoomView({
     syncExpandedHeaderPinned()
   }, [syncExpandedHeaderPinned])
 
+  // 1.9.4.1 Bug ④: Synchronously re-measure virtualizer row sizes when an expanded card collapses
+  // or when a stable `postSeq:chatId` slot transitions kind (`connecting -> running -> reply`) so
+  // cached expanded heights NEVER linger and settled conclusion cards NEVER overlap or ghost.
+  const flowKindSignature = useMemo(
+    () => flowItems.map(item => `${item.key}:${item.kind}`).join('|'),
+    [flowItems],
+  )
+  useLayoutEffect(() => {
+    if (expandedKey === undefined) setExpandedHeaderPinned(false)
+    roomVirtualizerRef.current?.measure()
+  }, [expandedKey, flowKindSignature])
+
   const expandedCardMeta = useMemo(() => {
     if (expandedKey === undefined) return undefined
     const matched = flowItems.find(item => item.key === expandedKey)
@@ -3001,9 +3569,19 @@ export function GroupRoomView({
   }, [roomScroll, syncExpandedHeaderPinned])
 
   const scrollRoomToBottom = useCallback(() => {
+    setCollapsePausedFollow(false)
     setExpandedState(undefined)
     roomScroll.scrollToBottom()
   }, [roomScroll])
+
+  const scrollFocusToTop = useCallback(() => {
+    setCollapsePausedFollow(true)
+    const sc = roomScroll.scrollRef.current
+    if (sc !== null) {
+      sc.scrollTop = 0
+    }
+    roomVirtualizerRef.current?.scrollToIndex(0, { align: 'start' })
+  }, [roomScroll.scrollRef])
 
   // Auto-grow group composer textarea up to ~8 lines (176px) while typing multi-line instructions.
   useLayoutEffect(() => {
@@ -4097,10 +4675,12 @@ export function GroupRoomView({
         now={now}
         tabVisible={tabVisible}
         expanded={expandedKey === key}
+        focusMode={focusedMember !== undefined}
         flashHighlight={flashKey === key}
         stopping={stoppingChats.has(member.chatId)}
         onToggleExpand={toggleExpanded}
         onOpenChat={onOpenChat}
+        onScrollToTop={scrollFocusToTop}
         onQuickReply={handleQuickReply}
         onStopMember={onStopMember === undefined ? undefined : handleStopMember}
         onLiveActivity={bumpLiveTick}
@@ -4129,7 +4709,6 @@ export function GroupRoomView({
     : t('roomComposerPlaceholder')
   const hasDomain = source.domain !== undefined
   const activeTargetMember = focusedMember ?? detectedMentions[0] ?? implicitMember ?? hostMember
-  const activeTargetUsage = activeTargetMember?.chat.latestUsage
   const focusModelSummary = focusedMember === undefined
     ? ''
     : [focusedMember.model, focusedMember.effort].filter((v): v is string => v !== undefined && v.trim() !== '').join(' / ')
@@ -4169,16 +4748,38 @@ export function GroupRoomView({
                 {t('roomFocusBackToGroup')}
               </Button>
               <span style={styles.focusHeaderSep} aria-hidden="true">›</span>
-              <BotAvatar
-                botId={focusedMember.botId}
-                chatId={focusedMember.chatId}
-                name={focusedMember.name}
-                avatar={focusedMember.avatar}
-                size={20}
-                badge={avatarBadgeForMember(focusedMember.chat, optimisticPending.has(focusedMember.chatId))}
-                still
-              />
-              <h2 style={styles.heading} title={focusedMember.name} data-room-title="">{focusedMember.name}</h2>
+              {members.length > 1 ? (
+                <FocusMemberSwitcher
+                  focusedMember={focusedMember}
+                  members={members}
+                  optimisticPending={optimisticPending}
+                  onPickMember={(member) => {
+                    const isRunning = member.chat.inFlight !== undefined || optimisticPending.has(member.chatId)
+                    if (isRunning) {
+                      onFocusChat?.(undefined)
+                      locateMemberCard(member.chatId)
+                    } else if (onFocusChat !== undefined) {
+                      onFocusChat(member.chatId)
+                    } else {
+                      onOpenChat(member.chatId)
+                    }
+                  }}
+                  t={t}
+                />
+              ) : (
+                <>
+                  <BotAvatar
+                    botId={focusedMember.botId}
+                    chatId={focusedMember.chatId}
+                    name={focusedMember.name}
+                    avatar={focusedMember.avatar}
+                    size={20}
+                    badge={avatarBadgeForMember(focusedMember.chat, optimisticPending.has(focusedMember.chatId))}
+                    still
+                  />
+                  <h2 style={styles.heading} title={focusedMember.name} data-room-title="">{focusedMember.name}</h2>
+                </>
+              )}
             </div>
             <div style={styles.headerActions}>
               {settings !== undefined ? (
@@ -4374,7 +4975,7 @@ export function GroupRoomView({
       <div style={styles.roomBodySplit} data-room-body-split="">
           <div style={styles.roomMainCol} data-room-main-col="">
             <div style={styles.scrollFrame} data-chat-following-tail={roomScroll.followingTail ? '' : undefined}>
-              {expandedHeaderPinned && expandedCardMeta !== undefined ? (
+              {expandedKey !== undefined && expandedHeaderPinned && expandedCardMeta !== undefined ? (
                 <div style={styles.floatingCollapseBar} data-room-pinned-collapse-bar="">
                   <div style={styles.floatingCollapseInner}>
                     <span style={styles.floatingCollapseLead}>
@@ -4387,7 +4988,11 @@ export function GroupRoomView({
                       variant="ghost"
                       style={{ ...GHOST_LINK_STYLE, height: 22, padding: '0 8px', fontSize: FONT_SIZE_MICRO, flex: 'none' }}
                       data-room-pinned-collapse-btn=""
-                      onClick={() => { setExpandedState(undefined) }}
+                      onClick={() => {
+                        setCollapsePausedFollow(true)
+                        setExpandedHeaderPinned(false)
+                        setExpandedState(undefined)
+                      }}
                     >
                       {t('roomCollapseFull')}
                     </Button>
@@ -4489,7 +5094,7 @@ export function GroupRoomView({
               gap={20}
               overscan={5}
               paddingEnd={48}
-              followBottom={roomScroll.followingTail && expandedKey === undefined}
+              followBottom={roomScroll.followingTail && expandedKey === undefined && !collapsePausedFollow}
               jumpNonce={roomScroll.jumpNonce}
               resetKey={activeGroup.id}
               tailSignal={`${flowItems.length}:${lastEntrySeq}:${liveTick}`}
@@ -4829,9 +5434,11 @@ export function GroupRoomView({
             )}
           />
           )}
-          {usageVisible(activeTargetUsage) ? (
-            <UsageBar usage={activeTargetUsage} compact t={t} />
-          ) : null}
+          <GroupContextUsageControl
+            members={members}
+            activeTargetMember={activeTargetMember}
+            t={t}
+          />
         </div>
       </div>
           </div>
