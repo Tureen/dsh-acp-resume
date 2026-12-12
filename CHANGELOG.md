@@ -2,7 +2,7 @@
 
 本文件记录每个版本对使用者可见的变化。格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),版本号遵循语义化版本。
 
-## [1.9.4.1] - 2026-12-12
+## [1.9.5] - 2026-12-12
 
 ### 修了
 - **修复分层黑板 Markdown 未渲染裸露原始符号的问题（Bug ①）**：`SharedDomainPanel` 中 D108 分层的「近况 / 已完成 / 坑」三段全部改走 `AcpMarkdownLinks + DetailMarkdown variant="compact"`（支持粗体、行内代码、文件链接预览与右键菜单）；短单行条目直接渲染紧凑 Markdown，长或多行条目在收起态以 `cleanPreview` 预览并按需点击展开完整 Markdown。
