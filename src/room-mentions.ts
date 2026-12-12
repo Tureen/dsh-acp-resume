@@ -290,16 +290,38 @@ function extractSentenceAround(text: string, startIdx: number, endIdx: number): 
 const HANDOFF_REFUSAL_WINDOW_CHARS = 40
 const HANDOFF_REFUSAL_RE = /(?:拒绝|不会|不执行|不要|不能|无法|严禁|无权|不予|不允许|停止|切勿|绝不|\b(?:refuse|refused|refusing|cannot|can't|won't|will\s+not|do\s+not|don't|decline|declined|reject|rejected|unable\s+to|not\s+going\s+to)\b)/i
 
-/** True when `@Peer` appears within 40 chars after a refusal/negation cue inside the same sentence (so refusal replies never trigger false handoff bars). */
-function isRefusalMentionContext(text: string, startIdx: number, endIdx: number): boolean {
+/** Self-introduction / identity cues right before `@Peer` (e.g. `我是 @测试员`, `我叫 @测试员`, `这是 @测试员`, `I am @Tester`). */
+const HANDOFF_SELF_INTRO_BEFORE_RE = /(?:我是|我叫|本人是|这里是|这是|作为|身为|代表|名叫|称为|\b(?:i\s+am|i'm|this\s+is|my\s+name\s+is|as)\s*$)/i
+
+/** Directive / delegation cues indicating a genuine handoff request around `@Peer` (1.9.4.1). */
+const HANDOFF_DIRECTIVE_RE = /(?:请|让|交给|交由|交接|转给|转交|移交|通知|唤醒|叫|麻烦|需要|希望|建议|可以由|由|接手|处理|跟进|看一眼|看一下|看看|检查|审查|评审|核对|核验|验证|测试|复查|复核|构建|打包|发布|部署|排查|修复|确认|继续|执行|启动|负责|协助|帮忙|来[做看查跑测建修写]|\b(?:please|ask|hand\s*off|handoff|assign|delegate|review|check|verify|test|build|handle|take\s+over|follow\s+up|investigate|fix|inspect|confirm|continue|run|start)\b)/i
+
+/** True when `@Peer` appears in a refusal, self-introduction, bare-end, or non-directive context (never triggers false handoff bars). */
+function isNonHandoffMentionContext(text: string, startIdx: number, endIdx: number): boolean {
   const sentence = extractSentenceAround(text, startIdx, endIdx)
   const lineStart = text.lastIndexOf('\n', startIdx) + 1
   const beforeOnLine = text.slice(lineStart, startIdx)
-  // Narrow prefix to the same sentence before `@`, capped to the last 40 chars (by code points).
-  const mentionPosInSentence = sentence.lastIndexOf(text.slice(startIdx, endIdx))
+  const mentionToken = text.slice(startIdx, endIdx)
+  const mentionPosInSentence = sentence.lastIndexOf(mentionToken)
   const prefixInSentence = mentionPosInSentence >= 0 ? sentence.slice(0, mentionPosInSentence) : beforeOnLine
+  const suffixInSentence = mentionPosInSentence >= 0 ? sentence.slice(mentionPosInSentence + mentionToken.length) : ''
+
+  // 1. Refusal / negation window (last 40 chars before `@Peer`).
   const tailChars = Array.from(prefixInSentence).slice(-HANDOFF_REFUSAL_WINDOW_CHARS).join('')
-  return HANDOFF_REFUSAL_RE.test(tailChars)
+  if (HANDOFF_REFUSAL_RE.test(tailChars)) return true
+
+  // 2. Self-introduction / identity statement immediately before `@Peer` (e.g. `我是 @测试员`).
+  const immediateBefore = prefixInSentence.trimEnd().slice(-16)
+  if (HANDOFF_SELF_INTRO_BEFORE_RE.test(immediateBefore)) return true
+
+  // 3. Require an explicit delegation / directive cue in the sentence; bare `@Peer。` without a directive before it is not a handoff.
+  const suffixTrimmed = suffixInSentence.trim()
+  const bareAfter = suffixTrimmed === '' || /^[。！？!?.，,;；)\]}」』]+$/.test(suffixTrimmed)
+  if (bareAfter && !HANDOFF_DIRECTIVE_RE.test(prefixInSentence)) return true
+  const withoutMention = `${prefixInSentence} ${suffixInSentence}`
+  if (!HANDOFF_DIRECTIVE_RE.test(withoutMention)) return true
+
+  return false
 }
 
 /**
@@ -348,7 +370,7 @@ export function extractReplyHandoffProposals(
     }
     if (matched !== undefined) {
       const endIdx = afterAt + matched.len
-      if (!seen.has(matched.candidate.chatId) && !isRefusalMentionContext(text, i, endIdx)) {
+      if (!seen.has(matched.candidate.chatId) && !isNonHandoffMentionContext(text, i, endIdx)) {
         seen.add(matched.candidate.chatId)
         const sentence = extractSentenceAround(text, i, endIdx)
         proposals.push({

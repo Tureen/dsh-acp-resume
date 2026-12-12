@@ -695,6 +695,118 @@ function boardPreviewContent(content: string): string {
   return cleanPreview(stripped, { maxLines: 4, maxChars: 240 }) || cleanPreview(content, { maxLines: 4, maxChars: 240 }) || content
 }
 
+const BOARD_ENTRY_PREVIEW_CHARS = 120
+
+function isLongBoardEntry(text: string): boolean {
+  const trimmed = text.trim()
+  return trimmed.includes('\n') || Array.from(trimmed).length > BOARD_ENTRY_PREVIEW_CHARS
+}
+
+function BoardMarkdownBlock({
+  text,
+  cwd,
+  chatId,
+  onPreviewFile,
+  onOpenWorkspacePath,
+  t,
+}: {
+  readonly text: string
+  readonly cwd: string
+  readonly chatId: string
+  readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
+  readonly onOpenWorkspacePath?: OpenWorkspacePathFn
+  readonly t: PanelTranslate
+}): ReactNode {
+  return (
+    <div className="acp-board-tier-md" style={styles.boardBody} data-board-markdown="">
+      <AcpMarkdownLinks
+        cwd={cwd}
+        chatId={chatId}
+        onPreviewFile={onPreviewFile}
+        onOpenWorkspacePath={onOpenWorkspacePath}
+        t={t}
+      >
+        <DetailMarkdown text={text} variant="compact" t={t} />
+      </AcpMarkdownLinks>
+    </div>
+  )
+}
+
+function BoardTierEntryItem({
+  item,
+  tier,
+  cwd,
+  chatId,
+  expanded,
+  onToggle,
+  onPreviewFile,
+  onOpenWorkspacePath,
+  t,
+}: {
+  readonly item: PanelGroupBoardEntry
+  readonly tier: 'done' | 'pitfall'
+  readonly cwd: string
+  readonly chatId: string
+  readonly expanded: boolean
+  readonly onToggle: (entryId: string) => void
+  readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
+  readonly onOpenWorkspacePath?: OpenWorkspacePathFn
+  readonly t: PanelTranslate
+}): ReactNode {
+  const long = isLongBoardEntry(item.text)
+  const itemStyle = tier === 'pitfall' ? styles.boardPitfallItem : styles.boardDoneItem
+  const dataAttr = tier === 'pitfall'
+    ? { 'data-board-pitfall-entry': item.id }
+    : { 'data-board-done-entry': item.id }
+
+  if (!long || expanded) {
+    return (
+      <li style={itemStyle} {...dataAttr}>
+        <BoardMarkdownBlock
+          text={item.text}
+          cwd={cwd}
+          chatId={chatId}
+          onPreviewFile={onPreviewFile}
+          onOpenWorkspacePath={onOpenWorkspacePath}
+          t={t}
+        />
+        {long ? (
+          <div style={{ display: 'flex', justifyContent: 'flex-start', marginTop: 2 }}>
+            <Button
+              size="sm"
+              variant="ghost"
+              style={styles.boardLinkBtn}
+              data-board-entry-toggle={item.id}
+              onClick={() => { onToggle(item.id) }}
+            >
+              {t('boardCollapse')}
+            </Button>
+          </div>
+        ) : null}
+      </li>
+    )
+  }
+
+  return (
+    <li style={itemStyle} {...dataAttr}>
+      <span style={styles.boardPreview} data-board-entry-preview={item.id}>
+        {cleanPreview(item.text, { maxLines: 2, maxChars: BOARD_ENTRY_PREVIEW_CHARS }) || item.text}
+      </span>
+      <div style={{ display: 'flex', justifyContent: 'flex-start', marginTop: 2 }}>
+        <Button
+          size="sm"
+          variant="ghost"
+          style={styles.boardLinkBtn}
+          data-board-entry-toggle={item.id}
+          onClick={() => { onToggle(item.id) }}
+        >
+          {t('boardExpand')}
+        </Button>
+      </div>
+    </li>
+  )
+}
+
 const DONE_VISIBLE_LIMIT = 5
 
 function taskAccentStyle(status: PanelGroupTask['status'], deleted: boolean): CSSProperties {
@@ -1009,6 +1121,15 @@ const BoardMemberCard = memo(function BoardMemberCard({
   const [menuOpen, setMenuOpen] = useState(false)
   const [showAllDone, setShowAllDone] = useState(false)
   const [showAllPitfalls, setShowAllPitfalls] = useState(false)
+  const [expandedEntryIds, setExpandedEntryIds] = useState<ReadonlySet<string>>(() => new Set())
+  const toggleEntryExpanded = useCallback((entryId: string) => {
+    setExpandedEntryIds(prev => {
+      const next = new Set(prev)
+      if (next.has(entryId)) next.delete(entryId)
+      else next.add(entryId)
+      return next
+    })
+  }, [])
   const icons = domainIcons()
   const entries: readonly PanelGroupBoardEntry[] = board.entries ?? []
   const hasTiered = entries.length > 0
@@ -1111,7 +1232,14 @@ const BoardMemberCard = memo(function BoardMemberCard({
           {tiered.current !== undefined ? (
             <div style={styles.boardTierBlock} data-board-tier-current={board.chatId}>
               <span style={styles.boardTierLabel}>{t('boardTierCurrent')}</span>
-              <p style={styles.boardCurrentText}>{tiered.current.text}</p>
+              <BoardMarkdownBlock
+                text={tiered.current.text}
+                cwd={cwd ?? '/'}
+                chatId={board.chatId}
+                onPreviewFile={onPreviewFile}
+                onOpenWorkspacePath={onOpenWorkspacePath}
+                t={t}
+              />
             </div>
           ) : null}
           {tiered.done.length > 0 ? (
@@ -1119,9 +1247,18 @@ const BoardMemberCard = memo(function BoardMemberCard({
               <span style={styles.boardTierLabel}>{`${t('boardTierDone')} (${tiered.done.length})`}</span>
               <ul style={styles.boardTierList}>
                 {visibleDone.map(item => (
-                  <li key={item.id} style={styles.boardDoneItem} data-board-done-entry={item.id}>
-                    {item.text}
-                  </li>
+                  <BoardTierEntryItem
+                    key={item.id}
+                    item={item}
+                    tier="done"
+                    cwd={cwd ?? '/'}
+                    chatId={board.chatId}
+                    expanded={expandedEntryIds.has(item.id)}
+                    onToggle={toggleEntryExpanded}
+                    onPreviewFile={onPreviewFile}
+                    onOpenWorkspacePath={onOpenWorkspacePath}
+                    t={t}
+                  />
                 ))}
               </ul>
               {tiered.done.length > BOARD_DONE_VISIBLE_LIMIT ? (
@@ -1144,9 +1281,18 @@ const BoardMemberCard = memo(function BoardMemberCard({
               <span style={styles.boardTierLabelPitfall}>{`${t('boardTierPitfall')} (${tiered.pitfalls.length})`}</span>
               <ul style={styles.boardTierList}>
                 {visiblePitfalls.map(item => (
-                  <li key={item.id} style={styles.boardPitfallItem} data-board-pitfall-entry={item.id}>
-                    {item.text}
-                  </li>
+                  <BoardTierEntryItem
+                    key={item.id}
+                    item={item}
+                    tier="pitfall"
+                    cwd={cwd ?? '/'}
+                    chatId={board.chatId}
+                    expanded={expandedEntryIds.has(item.id)}
+                    onToggle={toggleEntryExpanded}
+                    onPreviewFile={onPreviewFile}
+                    onOpenWorkspacePath={onOpenWorkspacePath}
+                    t={t}
+                  />
                 ))}
               </ul>
               {tiered.pitfalls.length > BOARD_PITFALL_VISIBLE_LIMIT ? (

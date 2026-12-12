@@ -474,8 +474,16 @@ const MARKDOWN_COMPACT_CSS = `
 .acp-config-title { color: var(--dsw-alias-label-secondary); font-weight: 500; }
 .acp-room-post .acp-room-post-foot { opacity: 0; transition: opacity var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease); }
 .acp-room-post:hover .acp-room-post-foot, .acp-room-post:focus-within .acp-room-post-foot, .acp-room-post .acp-room-post-foot[data-always-visible] { opacity: 1; }
-.acp-turn-row .acp-turn-hover-actions { opacity: 0; transition: opacity var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease); }
-.acp-turn-row:hover .acp-turn-hover-actions, .acp-turn-row:focus-within .acp-turn-hover-actions, .acp-turn-row .acp-turn-hover-actions[data-always-visible] { opacity: 1; }
+.acp-turn-row .acp-turn-hover-actions { opacity: 0.65; transition: opacity var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease); }
+.acp-turn-row:hover .acp-turn-hover-actions, .acp-turn-row:focus-within .acp-turn-hover-actions, .acp-turn-row:has([aria-expanded="true"]) .acp-turn-hover-actions, .acp-turn-row .acp-turn-hover-actions[data-always-visible] { opacity: 1; }
+.acp-board-tier-md .acp-detail-md { font-size: var(--dsh-content-font-size-small, 12px); line-height: 18px; }
+.acp-board-tier-md .acp-detail-md > :first-child { margin-top: 0; }
+.acp-board-tier-md .acp-detail-md > :last-child { margin-bottom: 0; }
+.acp-board-tier-md .acp-detail-md p { margin: 2px 0; }
+.acp-board-tier-md .acp-detail-md h1, .acp-board-tier-md .acp-detail-md h2, .acp-board-tier-md .acp-detail-md h3, .acp-board-tier-md .acp-detail-md h4 { font-size: var(--dsh-content-font-size-small, 12px); line-height: 18px; font-weight: 600; margin: 4px 0 2px; }
+.acp-board-tier-md .acp-detail-md ul, .acp-board-tier-md .acp-detail-md ol { margin: 2px 0; padding-left: 16px; }
+.acp-context-trigger:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.acp-overflow-member-btn:hover, .acp-overflow-member-btn:focus-visible { background: var(--dsw-alias-interactive-bg-hover); outline: none; }
 .acp-sidebar-card .acp-card-hover-menu { opacity: 0; transition: opacity var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease); }
 .acp-sidebar-card:hover .acp-card-hover-menu, .acp-sidebar-card:focus-within .acp-card-hover-menu, .acp-sidebar-card .acp-card-hover-menu[data-menu-open] { opacity: 1; }
 .acp-room-process-btn:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }

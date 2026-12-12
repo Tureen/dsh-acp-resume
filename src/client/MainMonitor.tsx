@@ -18,6 +18,7 @@
  */
 
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { BotAvatar } from './bot-avatar.tsx'
 import { ChatDetailBody, cwdName } from './ChatDetail.tsx'
@@ -75,6 +76,7 @@ import {
   MarkdownCompactStyle,
   Menu,
   MenuItemButton,
+  MenuSurface,
   MetaDot,
   Modal,
   SECONDARY_INLINE_TEXT_STYLE,
@@ -559,16 +561,67 @@ const styles = {
     alignItems: 'center',
     justifyContent: 'center',
     height: 18,
-    padding: '0 5px',
+    padding: '0 6px',
     marginLeft: 4,
     borderRadius: 999,
     border: '0.5px solid var(--dsw-alias-border-l2)',
     background: 'var(--dsw-alias-bg-layer-2)',
-    color: 'var(--dsw-alias-label-tertiary)',
+    color: 'var(--dsw-alias-label-secondary)',
+    fontFamily: 'inherit',
     fontSize: FONT_SIZE_MICRO,
     fontWeight: 500,
     lineHeight: '16px',
     fontVariantNumeric: 'tabular-nums',
+    cursor: 'pointer',
+  },
+  groupOverflowMenu: {
+    minWidth: 204,
+    maxWidth: 268,
+    maxHeight: 280,
+    overflowY: 'auto',
+    padding: 4,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 2,
+  },
+  groupOverflowMenuItem: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    width: '100%',
+    padding: '5px 8px',
+    border: 'none',
+    borderRadius: 6,
+    background: 'transparent',
+    color: 'var(--dsw-alias-label-primary)',
+    fontFamily: 'inherit',
+    fontSize: FONT_SIZE_SMALL,
+    lineHeight: '18px',
+    textAlign: 'left',
+    cursor: 'pointer',
+    minWidth: 0,
+  },
+  groupOverflowMenuLead: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+    flex: '1 1 auto',
+    overflow: 'hidden',
+  },
+  groupOverflowMenuName: {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    minWidth: 0,
+  },
+  groupOverflowMenuStatus: {
+    flex: 'none',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-tertiary)',
+    whiteSpace: 'nowrap',
   },
   groupMemberList: {
     listStyle: 'none',
@@ -1102,9 +1155,212 @@ const GroupMemberRow = memo(function GroupMemberRow({
 })
 
 /**
+ * Interactive `+N` overflow trigger for left-rail group avatar rows (1.9.4.1 / Bug ②):
+ * "Abbreviation is not discard — every hidden member remains one click/hover away."
+ * Opens a body-portaled official `MenuSurface` listing all overflow members (avatar + name + status);
+ * clicking a member runs the exact same `onClickAvatar` action (running -> locate, idle -> focus direct).
+ */
+function GroupAvatarOverflowButton({
+  groupId,
+  overflowMembers,
+  selectedMemberChatId,
+  duplicateBotNames,
+  onClickAvatar,
+  t,
+}: {
+  readonly groupId: string
+  readonly overflowMembers: readonly ResolvedTreeMember[]
+  readonly selectedMemberChatId: string | undefined
+  readonly duplicateBotNames?: ReadonlySet<string>
+  readonly onClickAvatar: (groupId: string, member: ResolvedTreeMember) => void
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [open, setOpen] = useState(false)
+  const [coords, setCoords] = useState<{ readonly top: number; readonly left: number }>({ top: 0, left: 0 })
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  const cancelClose = useCallback(() => {
+    if (closeTimerRef.current !== undefined) {
+      clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = undefined
+    }
+  }, [])
+
+  const scheduleClose = useCallback(() => {
+    cancelClose()
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = undefined
+      setOpen(false)
+    }, 150)
+  }, [cancelClose])
+
+  useEffect(() => () => { cancelClose() }, [cancelClose])
+
+  const computeCoords = useCallback(() => {
+    const rect = triggerRef.current?.getBoundingClientRect()
+    if (rect === undefined) return { top: 0, left: 0 }
+    const menuW = 228
+    const estimatedH = Math.min(280, overflowMembers.length * 32 + 12)
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800
+    const left = Math.max(8, Math.min(rect.left, vw - menuW - 8))
+    const belowTop = rect.bottom + 4
+    const top = belowTop + estimatedH > vh - 8
+      ? Math.max(8, rect.top - estimatedH - 4)
+      : belowTop
+    return { top, left }
+  }, [overflowMembers.length])
+
+  const openMenu = useCallback(() => {
+    cancelClose()
+    setCoords(computeCoords())
+    setOpen(true)
+  }, [cancelClose, computeCoords])
+
+  const closeMenu = useCallback((returnFocus = false) => {
+    cancelClose()
+    setOpen(false)
+    if (returnFocus) {
+      requestAnimationFrame(() => { triggerRef.current?.focus() })
+    }
+  }, [cancelClose])
+
+  useEffect(() => {
+    if (!open) return
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target
+      if (target instanceof Node) {
+        if (triggerRef.current?.contains(target) === true) return
+        if (menuRef.current?.contains(target) === true) return
+      }
+      setOpen(false)
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        closeMenu(true)
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown, true)
+    }
+  }, [closeMenu, open])
+
+  const tooltip = t('railAvatarOverflowTitle', {
+    count: overflowMembers.length,
+    names: overflowMembers.map(m => m.displayName).join('、'),
+  })
+
+  const menuEl = open ? (
+    <div
+      ref={menuRef}
+      style={{ position: 'fixed', zIndex: 1200, top: coords.top, left: coords.left }}
+      onMouseEnter={cancelClose}
+      onMouseLeave={scheduleClose}
+      onClick={(e) => { e.stopPropagation() }}
+    >
+      <MenuSurface
+        compact
+        role="menu"
+        aria-label={t('railAvatarOverflowAria', { count: overflowMembers.length })}
+        style={styles.groupOverflowMenu}
+        data-group-avatar-overflow-menu={groupId}
+      >
+        {overflowMembers.map((member) => {
+          const avatarState = member.running ? 'running' : member.hasError ? 'error' : 'idle'
+          const isSelected = selectedMemberChatId === member.chatId
+          const isDupName = duplicateBotNames?.has(member.displayName.trim().toLowerCase()) === true
+          const nameWithContext = isDupName && member.cwd !== ''
+            ? `${member.displayName} (${shortenDisplayPath(member.cwd)})`
+            : member.displayName
+          const statusText = member.running
+            ? t('railAvatarOverflowStatusRunning')
+            : member.hasError
+              ? t('railAvatarOverflowStatusError')
+              : t('railAvatarOverflowStatusIdle')
+          const statusColor = member.running
+            ? 'var(--dsw-alias-state-business-primary)'
+            : member.hasError
+              ? 'var(--dsw-alias-state-error-primary)'
+              : 'var(--dsw-alias-label-tertiary)'
+          return (
+            <button
+              key={member.chatId}
+              type="button"
+              role="menuitem"
+              className="acp-overflow-member-btn"
+              style={{
+                ...styles.groupOverflowMenuItem,
+                ...(isSelected ? { background: 'var(--dsw-alias-interactive-bg-selected)' } : {}),
+              }}
+              data-group-overflow-member={member.chatId}
+              data-group-overflow-state={avatarState}
+              title={nameWithContext}
+              onClick={(e) => {
+                e.stopPropagation()
+                setOpen(false)
+                onClickAvatar(groupId, member)
+              }}
+            >
+              <span style={styles.groupOverflowMenuLead}>
+                <BotAvatar
+                  botId={member.botId}
+                  chatId={member.chatId}
+                  name={member.displayName}
+                  avatar={member.avatar}
+                  size={18}
+                  badge={avatarState}
+                  still
+                />
+                <span style={styles.groupOverflowMenuName}>{nameWithContext}</span>
+              </span>
+              <span style={{ ...styles.groupOverflowMenuStatus, color: statusColor }}>{statusText}</span>
+            </button>
+          )
+        })}
+      </MenuSurface>
+    </div>
+  ) : null
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        style={styles.groupAvatarOverflow}
+        data-group-avatar-overflow={groupId}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={t('railAvatarOverflowAria', { count: overflowMembers.length })}
+        title={tooltip}
+        onMouseEnter={openMenu}
+        onMouseLeave={scheduleClose}
+        onClick={(e) => {
+          e.stopPropagation()
+          if (open) {
+            closeMenu(false)
+          } else {
+            openMenu()
+          }
+        }}
+      >
+        +{overflowMembers.length}
+      </button>
+      {menuEl !== null && typeof document !== 'undefined' ? createPortal(menuEl, document.body) : menuEl}
+    </>
+  )
+}
+
+/**
  * D105 §0 + S3 Primary-vs-Secondary Group Row (`BotGroupFaces`):
  * - Line 1 (Primary): Full-width group name + trailing actionable status dot (running blue / error red / blocked amber).
- * - Line 2 (Secondary · 缩略): 18px deterministic identicon/emoji avatars with cutout corner status badges (≤4 shown; >4 shows 3 + `+N`).
+ * - Line 2 (Secondary · 缩略): 18px deterministic identicon/emoji avatars with cutout corner status badges (≤4 shown; >4 shows 3 + clickable `+N`).
  * - Clicking a running avatar locates its card in the room; clicking an idle/error avatar opens Focus Direct View inside that group (S1 / D107).
  */
 const MAX_VISIBLE_AVATARS = 4
@@ -1229,16 +1485,14 @@ const GroupTreeRow = memo(function GroupTreeRow({
               )
             })}
             {overflowMembers.length > 0 ? (
-              <span
-                style={styles.groupAvatarOverflow}
-                data-group-avatar-overflow={group.id}
-                title={t('railAvatarOverflowTitle', {
-                  count: overflowMembers.length,
-                  names: overflowMembers.map(m => m.displayName).join('、'),
-                })}
-              >
-                +{overflowMembers.length}
-              </span>
+              <GroupAvatarOverflowButton
+                groupId={group.id}
+                overflowMembers={overflowMembers}
+                selectedMemberChatId={selectedMemberChatId}
+                duplicateBotNames={duplicateBotNames}
+                onClickAvatar={onClickAvatar}
+                t={t}
+              />
             ) : null}
           </div>
         ) : null}
@@ -1866,7 +2120,11 @@ function MainMonitorView({
     if (selection?.kind === 'group') {
       const matchedGroup = groups.find(g => g.id === selection.groupId)
       if (matchedGroup !== undefined) {
-        if (selection.focusChatId !== undefined && !matchedGroup.members.some(m => m.chatId === selection.focusChatId)) {
+        if (
+          selection.focusChatId !== undefined
+          && !matchedGroup.members.some(m => m.chatId === selection.focusChatId)
+          && chatsById.get(selection.focusChatId)?.groupId !== matchedGroup.id
+        ) {
           return { kind: 'group', groupId: matchedGroup.id }
         }
         return selection
@@ -2842,8 +3100,16 @@ function MainMonitorView({
                 }}
             onRefreshGroup={() => { void workbenchState?.refresh() }}
             onOpenChat={chatId => {
-              // S1 (D107): Opening a group member enters Focus Direct View inside the SAME group (keeping right rail + Memory).
-              if (selectedGroup.members.some(m => m.chatId === chatId)) {
+              // S1 (D107 / 1.9.4.1 Bug ⑤): Opening a group member enters Focus Direct View inside the SAME group
+              // (keeping right rail + Memory). Also recognize chats whose `groupId` matches `selectedGroup.id`
+              // in case `selectedGroup.members` lags a freshly added member by one poll tick.
+              const isGroupMember = selectedGroup.members.some(m => m.chatId === chatId)
+                || chatsById.get(chatId)?.groupId === selectedGroup.id
+              if (isGroupMember) {
+                if (activeSelection?.kind === 'group' && activeSelection.groupId === selectedGroup.id && activeSelection.focusChatId === chatId) {
+                  setLocateChatRequest({ groupId: selectedGroup.id, chatId, nonce: Date.now() })
+                  return
+                }
                 setSelection({ kind: 'group', groupId: selectedGroup.id, focusChatId: chatId })
                 return
               }
@@ -2860,7 +3126,7 @@ function MainMonitorView({
                   chatId: groupDedicated?.chatId ?? chatId,
                   fromGroupId: selectedGroup.id,
                 })
-              } else {
+              } else if (target !== undefined) {
                 setSelection({ kind: 'chat', chatId, fromGroupId: selectedGroup.id })
               }
             }}
