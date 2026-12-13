@@ -12,7 +12,7 @@
  * @module dsh-acp-resume/client/conversation-flow
  */
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject, type SyntheticEvent } from 'react'
 import { useVirtualizer, type Virtualizer } from '@tanstack/react-virtual'
 import type { PanelTranslate } from './locales.ts'
 import {
@@ -201,6 +201,19 @@ const styles = {
     gap: 4,
     flex: 'none',
     minWidth: 0,
+  },
+  turnHeaderHoverOverlay: {
+    position: 'absolute',
+    right: 0,
+    top: '50%',
+    transform: 'translateY(-50%)',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 2,
+    paddingLeft: 6,
+    borderRadius: 'var(--dsw-radius-sm, 6px)',
+    background: 'var(--dsw-alias-bg-base)',
+    zIndex: 2,
   },
   turnHeaderToggle: {
     display: 'flex',
@@ -806,8 +819,10 @@ export const ConversationTurnHeader = memo(function ConversationTurnHeader({
     onProcessKeyDown?.(e)
   }, [onProcessKeyDown, onToggleProcess])
 
+  const overlayHoverActions = !alwaysShowActions && pinnedActions === undefined && actions !== undefined && actions !== null
+
   return (
-    <div style={styles.turnHeader} data-conversation-turn-header="" data-turn-head="">
+    <div style={{ ...styles.turnHeader, position: 'relative' }} data-conversation-turn-header="" data-turn-head="">
       {isToggleable ? (
         <div
           ref={processTriggerRef as RefObject<HTMLDivElement>}
@@ -830,7 +845,15 @@ export const ConversationTurnHeader = memo(function ConversationTurnHeader({
           {lead !== undefined ? processIndicator : null}
         </div>
       )}
-      {pinnedActions !== undefined || (actions !== undefined && actions !== null) ? (
+      {overlayHoverActions ? (
+        <span
+          className="acp-turn-hover-actions"
+          style={styles.turnHeaderHoverOverlay}
+          data-turn-hover-overlay=""
+        >
+          {actions}
+        </span>
+      ) : pinnedActions !== undefined || (actions !== undefined && actions !== null) ? (
         <div style={styles.turnHeaderTrail}>
           {pinnedActions !== undefined && pinnedActions !== null ? (
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
@@ -951,9 +974,25 @@ export function VirtualizedFlowList({
     useFlushSync: false,
   })
 
+  // D113 A1: Compensate scrollTop ONLY when a row strictly ABOVE the viewport changes height
+  // (`item.end <= scrollOffset`), so expanding/collapsing or streaming a visible row NEVER jumps the viewport.
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
+    const offset = instance.scrollOffset
+    return offset !== null && item.end <= offset
+  }
+
   if (virtualizerRef !== undefined) {
     virtualizerRef.current = virtualizer
   }
+
+  // D113 A1: Re-measure only the affected mounted row whenever any <img> inside it finishes decoding/loading
+  // (never clear the whole itemSizeCache via virtualizer.measure()).
+  const handleImageLoadCapture = useCallback((e: SyntheticEvent<HTMLDivElement>) => {
+    const target = e.target
+    if (!(target instanceof HTMLElement) || target.tagName !== 'IMG') return
+    const row = target.closest<HTMLElement>('[data-virtual-row]')
+    if (row !== null) virtualizer.measureElement(row)
+  }, [virtualizer])
 
   const items = virtualizer.getVirtualItems()
   const totalSize = virtualizer.getTotalSize()
@@ -1048,6 +1087,7 @@ export function VirtualizedFlowList({
       data-virtual-total={count}
       data-virtual-mounted={items.length}
       data-reading-spacer={effectivePaddingEnd}
+      onLoadCapture={handleImageLoadCapture}
       {...dataAttributes}
     >
       {items.map(vItem => (
@@ -1055,6 +1095,7 @@ export function VirtualizedFlowList({
           key={vItem.key}
           data-index={vItem.index}
           data-virtual-row={vItem.index}
+          data-virtual-key={String(vItem.key)}
           ref={virtualizer.measureElement}
           style={{
             position: 'absolute',
@@ -1216,6 +1257,72 @@ const railStyles = {
  * - Active viewport range highlighted; hover shows compact preview; click jumps & flashes target row.
  * - Zero continuous CSS animations (D56/D62/D77 compliant).
  */
+const TURN_RAIL_MAX_SEGMENTS = 60
+
+const TURN_RAIL_TONE_PRIORITY: Readonly<Record<FlowTurnRailItem['tone'], number>> = {
+  running: 4,
+  error: 3,
+  warning: 2,
+  post: 1,
+  reply: 0,
+}
+
+interface TurnRailBucket {
+  readonly key: string
+  readonly startIdx: number
+  readonly endIdx: number
+  readonly navIdx: number
+  readonly label: string
+  readonly preview?: string
+  readonly tone: FlowTurnRailItem['tone']
+  readonly weight: number
+}
+
+function buildTurnRailBuckets(items: readonly FlowTurnRailItem[]): readonly TurnRailBucket[] {
+  if (items.length <= TURN_RAIL_MAX_SEGMENTS) {
+    return items.map((item, idx) => ({
+      key: item.key,
+      startIdx: idx,
+      endIdx: idx,
+      navIdx: idx,
+      label: item.label,
+      ...(item.preview === undefined ? {} : { preview: item.preview }),
+      tone: item.tone,
+      weight: item.weight,
+    }))
+  }
+  // D113 B5: Bucket >60 flow items into <=60 proportional segments so 50-100 turn sessions stay <=120 DOM nodes.
+  const buckets: TurnRailBucket[] = []
+  const count = items.length
+  for (let b = 0; b < TURN_RAIL_MAX_SEGMENTS; b += 1) {
+    const startIdx = Math.floor((b * count) / TURN_RAIL_MAX_SEGMENTS)
+    const endIdx = Math.max(startIdx, Math.floor(((b + 1) * count) / TURN_RAIL_MAX_SEGMENTS) - 1)
+    let bestTone: FlowTurnRailItem['tone'] = 'reply'
+    let bestToneIdx = startIdx
+    let totalWeight = 0
+    for (let i = startIdx; i <= endIdx; i += 1) {
+      const it = items[i]!
+      totalWeight += Math.max(40, it.weight)
+      if (TURN_RAIL_TONE_PRIORITY[it.tone] > TURN_RAIL_TONE_PRIORITY[bestTone]) {
+        bestTone = it.tone
+        bestToneIdx = i
+      }
+    }
+    const rep = items[bestToneIdx] ?? items[startIdx]!
+    buckets.push({
+      key: `bucket:${startIdx}:${endIdx}:${rep.key}`,
+      startIdx,
+      endIdx,
+      navIdx: bestToneIdx,
+      label: rep.label,
+      ...(rep.preview === undefined ? {} : { preview: rep.preview }),
+      tone: bestTone,
+      weight: totalWeight,
+    })
+  }
+  return buckets
+}
+
 export const FlowTurnRail = memo(function FlowTurnRail({
   items,
   scrollRef,
@@ -1272,15 +1379,25 @@ export const FlowTurnRail = memo(function FlowTurnRail({
     }
   }, [items.length, scrollRef, virtualizerRef])
 
-  const measuredSizes = virtualizerRef?.current?.measurementsCache?.map(m => m.size)
-  const heights = useMemo(
-    () => computeTurnRailHeights(items, measuredSizes),
-    [items, measuredSizes],
-  )
+  // D113 B5: Stable memoization (NEVER allocate `measurementsCache.map()` per render) + <=60 bucket cap.
+  const buckets = useMemo(() => buildTurnRailBuckets(items), [items])
+  const heights = useMemo(() => {
+    const cache = virtualizerRef?.current?.measurementsCache
+    const bucketSizes = cache !== undefined && cache.length >= items.length
+      ? buckets.map(b => {
+          let sum = 0
+          for (let i = b.startIdx; i <= b.endIdx; i += 1) {
+            sum += cache[i]?.size ?? items[i]?.weight ?? 100
+          }
+          return sum
+        })
+      : undefined
+    return computeTurnRailHeights(buckets, bucketSizes)
+  }, [buckets, items, virtualizerRef])
 
   if (items.length < 2) return null
 
-  const previewItem = previewIdx !== undefined ? items[previewIdx] : undefined
+  const previewBucket = previewIdx !== undefined ? buckets[previewIdx] : undefined
 
   return (
     <nav
@@ -1288,35 +1405,36 @@ export const FlowTurnRail = memo(function FlowTurnRail({
       aria-label={t('turnRailAria')}
       data-turn-rail=""
       data-turn-rail-count={items.length}
+      data-turn-rail-segments={buckets.length}
       onPointerLeave={() => { setPreviewIdx(undefined) }}
     >
       <div className="acp-turn-rail-scroller" style={railStyles.scroller} data-turn-rail-scroller="">
-        {items.map((item, idx) => {
-          const active = idx >= activeRange[0] && idx <= activeRange[1]
-          const isStatusTone = item.tone === 'running' || item.tone === 'error' || item.tone === 'warning'
+        {buckets.map((bucket, idx) => {
+          const active = bucket.startIdx <= activeRange[1] && bucket.endIdx >= activeRange[0]
+          const isStatusTone = bucket.tone === 'running' || bucket.tone === 'error' || bucket.tone === 'warning'
           const barHeight = heights[idx] ?? 10
-          const barWidth = active ? 8 : isStatusTone ? 7 : item.tone === 'post' ? 6 : 5
+          const barWidth = active ? 8 : isStatusTone ? 7 : bucket.tone === 'post' ? 6 : 5
           return (
             <button
-              key={item.key}
+              key={bucket.key}
               type="button"
               className="acp-turn-rail-seg"
               style={{ ...railStyles.segmentBtn, height: Math.max(6, barHeight) }}
-              aria-label={t('turnRailJumpAria', { index: idx + 1, label: item.label })}
+              aria-label={t('turnRailJumpAria', { index: bucket.navIdx + 1, label: bucket.label })}
               aria-current={active ? 'true' : undefined}
-              data-turn-rail-segment={idx}
-              data-turn-rail-tone={item.tone}
+              data-turn-rail-segment={bucket.navIdx}
+              data-turn-rail-tone={bucket.tone}
               data-turn-rail-active={active ? '' : undefined}
               onPointerEnter={() => { setPreviewIdx(idx) }}
               onFocus={() => { setPreviewIdx(idx) }}
               onBlur={() => { setPreviewIdx(prev => (prev === idx ? undefined : prev)) }}
-              onClick={() => { onNavigate(idx) }}
+              onClick={() => { onNavigate(bucket.navIdx) }}
             >
               <span
                 style={{
                   ...railStyles.segmentBar,
                   width: barWidth,
-                  background: railSegmentColor(item.tone, active),
+                  background: railSegmentColor(bucket.tone, active),
                   opacity: active || isStatusTone ? 1 : 0.72,
                 }}
               />
@@ -1324,11 +1442,11 @@ export const FlowTurnRail = memo(function FlowTurnRail({
           )
         })}
       </div>
-      {previewItem !== undefined ? (
+      {previewBucket !== undefined ? (
         <div role="tooltip" style={railStyles.preview} data-turn-rail-preview="">
-          <span style={railStyles.previewTitle}>{previewItem.label}</span>
-          {previewItem.preview !== undefined && previewItem.preview !== '' ? (
-            <span style={railStyles.previewBody}>{previewItem.preview}</span>
+          <span style={railStyles.previewTitle}>{previewBucket.label}</span>
+          {previewBucket.preview !== undefined && previewBucket.preview !== '' ? (
+            <span style={railStyles.previewBody}>{previewBucket.preview}</span>
           ) : null}
         </div>
       ) : null}

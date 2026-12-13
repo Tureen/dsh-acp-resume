@@ -339,13 +339,32 @@ export function apply(ctx: Context): void {
       for (const room of groupRooms.values()) room.dispose()
       groupRooms.clear()
     }, 'dsh-acp-resume.group-room-sources')
+    const MAX_CACHED_GROUP_ROOMS = 16
     const groupRoomSourceFor = (groupId: string): GroupRoomSourceFace => {
-      let room = groupRooms.get(groupId)
-      if (room === undefined) {
-        room = new GroupRoomSource(scope.connection.rpc, groupId, undefined, { withDomain: true })
-        groupRooms.set(groupId, room)
+      const existing = groupRooms.get(groupId)
+      if (existing !== undefined) {
+        // Refresh LRU order on access.
+        groupRooms.delete(groupId)
+        groupRooms.set(groupId, existing)
+        return existing
       }
+      if (groupRooms.size >= MAX_CACHED_GROUP_ROOMS) {
+        for (const [id, candidate] of groupRooms) {
+          if (!candidate.hasSubscribers()) {
+            candidate.dispose()
+            groupRooms.delete(id)
+            break
+          }
+        }
+      }
+      const room = new GroupRoomSource(scope.connection.rpc, groupId, undefined, { withDomain: true })
+      groupRooms.set(groupId, room)
       return room
+    }
+    const refreshSubscribedRooms = (): void => {
+      for (const room of groupRooms.values()) {
+        if (room.hasSubscribers()) void room.refresh()
+      }
     }
     scope.effect(() => registerMainMonitor(scope, {
       source,
@@ -361,20 +380,20 @@ export function apply(ctx: Context): void {
           const res = await source.workbenchSend(chatId, message, images)
           void source.refresh()
           void details.get(chatId)?.refresh()
-          for (const room of groupRooms.values()) void room.refresh()
+          refreshSubscribedRooms()
           return res
         },
         steer: async (chatId, message) => {
           const res = await source.workbenchSteer(chatId, message)
           void details.get(chatId)?.refresh()
-          for (const room of groupRooms.values()) void room.refresh()
+          refreshSubscribedRooms()
           return res
         },
         stopChat: async (chatId) => {
           const res = await callPanel(scope.connection.rpc, 'workbenchStopChat', { chatId }) as { readonly stopped: boolean }
           void source.refresh()
           void details.get(chatId)?.refresh()
-          for (const room of groupRooms.values()) void room.refresh()
+          refreshSubscribedRooms()
           return res
         },
         close: chatId => source.workbenchClose(chatId),

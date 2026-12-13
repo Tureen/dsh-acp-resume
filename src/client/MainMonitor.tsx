@@ -1002,6 +1002,36 @@ function RailStatusSignal({
       </span>
     )
   }
+  if (state === 'warning') {
+    return (
+      <span
+        role="img"
+        aria-label={title ?? 'blocked'}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          width: 12,
+          height: 12,
+          flex: 'none',
+        }}
+        title={title}
+        data-rail-signal="warning"
+        {...(dataAttr === undefined ? {} : { 'data-group-blocked-signal': dataAttr })}
+      >
+        <span
+          data-state-dot="warning"
+          style={{
+            display: 'inline-block',
+            width: 6,
+            height: 6,
+            borderRadius: '50%',
+            background: 'var(--dsw-alias-state-warn-primary)',
+          }}
+        />
+      </span>
+    )
+  }
   return (
     <span
       style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 12, height: 12, flex: 'none' }}
@@ -2429,12 +2459,22 @@ function MainMonitorView({
   const settingsGroupCandidates = useMemo<readonly EligibleGroupCandidate[]>(() => {
     if (settingsGroup === undefined) return eligibleGroupCandidates
     const alreadyInThisGroup = new Set<string>()
+    const forkedSourcesInThisGroup = new Set<string>()
     for (const m of settingsGroup.members) {
       const chat = chatsById.get(m.chatId)
-      if (chat?.botId !== undefined) alreadyInThisGroup.add(chat.botId)
+      if (chat?.botId !== undefined) {
+        alreadyInThisGroup.add(chat.botId)
+        const memberBot = botsById.get(chat.botId)
+        if (memberBot?.forkedFrom !== undefined) forkedSourcesInThisGroup.add(memberBot.forkedFrom)
+      }
     }
-    return eligibleGroupCandidates.filter(c => !alreadyInThisGroup.has(c.botId))
-  }, [chatsById, eligibleGroupCandidates, settingsGroup])
+    const filtered = eligibleGroupCandidates
+      .filter(c => !alreadyInThisGroup.has(c.botId))
+      .map(c => (forkedSourcesInThisGroup.has(c.botId) ? { ...c, alreadyForkedInGroup: true as const } : c))
+    // D113 A7: Sort source Bots already forked into this group to the bottom so fresh candidates appear first.
+    filtered.sort((a, b) => Number(a.alreadyForkedInGroup === true) - Number(b.alreadyForkedInGroup === true))
+    return filtered
+  }, [botsById, chatsById, eligibleGroupCandidates, settingsGroup])
 
   const hasAnyRailItem = d100Enabled
     ? (groups.length > 0 || ungroupedBots.length > 0 || quickDirectChats.length > 0 || otherChats.length > 0)

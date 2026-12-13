@@ -13,7 +13,7 @@
  * @module dsh-acp-resume/client/group-member-menu
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { BotAvatar } from './bot-avatar.tsx'
 import type { PanelTranslate } from './locales.ts'
@@ -68,7 +68,7 @@ export interface GroupMemberMenuProps {
   readonly t: PanelTranslate
 }
 
-export function GroupMemberMenu({
+export const GroupMemberMenu = memo(function GroupMemberMenu({
   menuId,
   source,
   members,
@@ -82,7 +82,7 @@ export function GroupMemberMenu({
   triggerClassName,
   triggerDataAttrs,
   menuDataAttrs,
-  openOnHover = true,
+  openOnHover = false,
   showHeading = true,
   onSelectMember,
   t,
@@ -92,6 +92,8 @@ export function GroupMemberMenu({
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  /** D113 A2: Track whether the menu was opened by hover so a subsequent click pins it open instead of closing it. */
+  const openedByHoverRef = useRef(false)
 
   const sortedMembers = useMemo(() => sortGroupMenuMembers(members), [members])
 
@@ -103,10 +105,11 @@ export function GroupMemberMenu({
   }, [])
 
   const scheduleClose = useCallback(() => {
-    if (!openOnHover) return
+    if (!openOnHover || !openedByHoverRef.current) return
     cancelClose()
     closeTimerRef.current = setTimeout(() => {
       closeTimerRef.current = undefined
+      openedByHoverRef.current = false
       setOpen(false)
     }, 150)
   }, [cancelClose, openOnHover])
@@ -128,14 +131,16 @@ export function GroupMemberMenu({
     return { top, left }
   }, [showHeading, sortedMembers.length])
 
-  const openMenu = useCallback(() => {
+  const openMenu = useCallback((viaHover = false) => {
     cancelClose()
     setCoords(computeCoords())
+    if (!open) openedByHoverRef.current = viaHover
     setOpen(true)
-  }, [cancelClose, computeCoords])
+  }, [cancelClose, computeCoords, open])
 
   const closeMenu = useCallback((returnFocus = false) => {
     cancelClose()
+    openedByHoverRef.current = false
     setOpen(false)
     if (returnFocus) {
       requestAnimationFrame(() => { triggerRef.current?.focus() })
@@ -267,14 +272,20 @@ export function GroupMemberMenu({
         aria-expanded={open}
         aria-label={triggerAriaLabel}
         title={triggerTitle}
-        onMouseEnter={openOnHover ? openMenu : undefined}
+        onMouseEnter={openOnHover ? () => { openMenu(true) } : undefined}
         onMouseLeave={openOnHover ? scheduleClose : undefined}
         onClick={(e) => {
           e.stopPropagation()
+          if (open && openedByHoverRef.current) {
+            // D113 A2: Clicking a hover-opened menu pins it open instead of closing it immediately.
+            openedByHoverRef.current = false
+            cancelClose()
+            return
+          }
           if (open) {
             closeMenu(false)
           } else {
-            openMenu()
+            openMenu(false)
           }
         }}
         {...triggerDataAttrs}
@@ -291,7 +302,7 @@ export function GroupMemberMenu({
       {menuEl !== null && typeof document !== 'undefined' ? createPortal(menuEl, document.body) : menuEl}
     </>
   )
-}
+})
 
 const styles: Record<string, CSSProperties> = {
   defaultTrigger: {

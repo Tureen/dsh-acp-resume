@@ -566,6 +566,8 @@ export interface EligibleGroupCandidate {
   readonly avatar?: string
   /** Names of other groups this Bot already belongs to (F04 / D106: triggers independent fork via `addGroupBot`). */
   readonly otherGroupNames?: readonly string[]
+  /** True when the current group already contains a Bot forked from this source Bot (D113 A7). */
+  readonly alreadyForkedInGroup?: true
 }
 
 function BotAvatarPicker({
@@ -1696,7 +1698,11 @@ export function GroupSettingsModal({
                         <span style={styles.memberInfo}>
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                             <span style={styles.memberName}>{candidate.name}</span>
-                            {candidate.otherGroupNames !== undefined && candidate.otherGroupNames.length > 0 ? (
+                            {candidate.alreadyForkedInGroup === true ? (
+                              <Tag tone="neutral" data-candidate-already-forked="">
+                                {t('workbenchCandidateAlreadyForked')}
+                              </Tag>
+                            ) : candidate.otherGroupNames !== undefined && candidate.otherGroupNames.length > 0 ? (
                               <Tag tone="neutral" data-candidate-other-groups="" data-group-candidate-fork="">
                                 {t('workbenchCandidateInGroupFork', { groups: candidate.otherGroupNames.join(', ') })}
                               </Tag>

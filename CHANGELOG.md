@@ -2,6 +2,33 @@
 
 本文件记录每个版本对使用者可见的变化。格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),版本号遵循语义化版本。
 
+## [1.9.7] - 2026-12-13
+
+### 修了
+- **彻底修复虚拟列表实时发帖、运行结算、5400 字长卡展开与贴图加载导致的卡片叠压与视口飞跳（D113 A1）**：
+  - 移除 `GroupRoomView` 在 `expandedKey` / `flowKindSignature` 变化时对全表调用 `virtualizer.measure()`（清空全部 200+ 行测量缓存退回估算高度）的逻辑，改为仅对高度真正变化的已挂载行调用定向 `measureElement(rowEl)`。
+  - 在 `VirtualizedFlowList` 启用严格视口上方滚动补偿（`item.end <= scrollOffset`），并为图片行增加 `onLoadCapture` 定向重测与宽高比占位。50 轮大群（~200 虚拟行）实测 5 大场景（发帖 / 结算 / 5420 字长卡展开与收起 / 实传图片加载 / 重启后首条消息）全部实现 **0 px 叠压、0 px 视口跳动**（长卡展开 `scrollTopDelta = 0`，`scrollHeight` 精确增长 `+3,946 px`）。
+- **修复左列 `N 人 ▾` 与顶栏 `成员 N ▾` 鼠标悬停后点击瞬间关闭菜单的冲突（D113 A2）**：
+  - `GroupMemberMenu` 默认改为纯点击开关（`openOnHover = false`，对齐 DSH 下拉），同时在启用悬停模式时将「悬停打开后的首次点击」视为锁定展开而非关闭，彻底消除移入点击闪关。
+- **修复并发交接在 `dirtyMcp` / `closing` 刷新窗口期被双发并绕过单飞锁的竞态（D113 A3）**：
+  - `AcpSessionPool.send()` 新增同步单飞占位集 `sendClaims`，在首个 `await`（包括 `closing`、`processSettled`、`dirtyMcpChats` 关闭刷新）之前即刻占位，并同步纳入 `assertSendable()` 校验；并发交接第二次请求被严格以 `target-busy` 拒绝，房间日志仅写入 1 条交接帖且目标仅被唤醒 1 次。
+- **修复大群静息状态每 1.5s 全量无缓存读盘轮询致 2.2 GB/h 流量与主线程卡顿（D113 A4）**：
+  - 宿主侧 `GroupRoomLog.read` 增加与 `TurnLog` 同款的 `mtimeMs:size` 解析缓存（写/裁/脱敏/删精确失效，命中免读盘解析）；客户端 `GroupRoomSource` 启用 `afterSeq` 增量拉取并在全组空闲 2 轮后自动退避至 6s；`client/index.ts` 仅刷新有活跃订阅者的房间并设 16 房间 LRU 上限。50 轮大群 20s 真实空转实测推算 10 分钟总流量降至 **0.85 MB**（较 1.9.6 降低 ~430 倍）。
+- **消除流式输出击穿顶层与已结算回复卡重渲染及 120Hz 样式重算（D113 A5 / A11）**：
+  - 移除 `GroupRoomView` 顶层 `liveTick` 状态，按 `entry.seq` 预计算缓存 `handoffItemsByReplySeq`，`GroupMemberMenu` 包 `memo` 并抽出静态样式与稳定回调；移除运行卡活跃流式尾窗行的 `<TextShimmer>` 动画（活跃流式实测 0 个 shimmer 动画），末行支持最多 2 行自然折行（`WebkitLineClamp: 2`），不再在右缘硬切半个英文单词或半句中文。
+- **补齐专注直聊空闲态「回到顶部」入口、草稿隔离与上下文环严格绑定（D113 A6 / B7）**：
+  - 专注直聊顶栏 `⋯` 菜单常驻「回到顶部」入口；专注直聊草稿键按 `(groupId, focusChatId)` 独立隔离，切回群房间与切换成员不再串用草稿；专注直聊底栏上下文环严格绑定当前聚焦成员（未上报时明确显示「未上报」，绝不串显同组其他成员百分比）。
+- **修复跨组 Fork 丢失自定义 Emoji 头像并标注已 Fork 来源（D113 A7）**：
+  - `addGroupBot` 跨组 Fork 完整复制源 Bot 的 `avatar` 字段；组设置成员选择器标注已在组内的 Fork 源（`已 fork 到本组`）并沉底排序。
+- **支持中文全角 `＠`（U+FF20）提及解析与路由剥离（D113 A8）**：
+  - `parseRoomMentions`、`findActiveMentionQuery` 与 `stripLeadingRoutingMentions` 统一识别半角 `@` 与全角 `＠`，保持同名/未知成员拒绝与输入提示一致。
+- **补全客户端快照比较器并加全字段变异守卫（D113 A9）**：
+  - `chatEqual` 补齐 `releasedAt` / `groupName` / `latestUsage`，`groupEqual` 补齐 `blockedTaskCount`，`botEqual` 补齐 `model` / `effort` / `avatar` / `forkedFrom`，并新增全键 DTO 变异守卫单测防止未来新增字段被静默吞掉。
+- **修复受阻任务认领人优先级、交接产出文件保留与 Codex 贴图前置拦截（D113 A10）**：
+  - 右栏受阻任务「请 X 接手」按钮优先解析 `blockedOn` 再回退 `assigneeChatId`；交接唤醒的结算回复保留 `changedFiles` 交付清单；向不支持图片的后端（Codex）发图在写房间日志前即抛出 `GroupImageUnsupportedBackendError` 拒绝，绝不静默丢图。
+- **多项交互细节与主机刷新优化（D113 B1–B9 / U7）**：
+  - 回复卡右上悬停操作（`↩ ⋯`）改为零宽绝对定位浮层，静息态 `已完成 · N秒 ›` 严格贴齐右缘（消除 52px 右空洞，B1）；运行中 `补充`（插话）气泡在同帖块内归位到对应回复卡上方，恢复因果顺序（B2）；移除顶栏重复静态 `N 名成员`、同目录回复卡隐藏默认 `· cwd`、同轮重复 `黑板有更新` / `长期记忆有更新` 芯片去重、交接识别过滤「已留给/已交给 @X」陈述句（B3）；成员变动后确认空闲无后台任务的静默 MCP 刷新采用 600ms 快速 EOF 宽限（B4）；`FlowTurnRail` 修复 `useMemo` 失效并在 >60 项时分桶聚合封顶 60 段（B5）；按精确 `@` 出现次数修剪 `explicitMentionPicks` 且同名模糊时不静默抢第一个交接（B6）；`updateBot` 改名后刷新同组成员上下文并修正陈旧任务黑板指引为 `write_own_board({ text, kind: "current" })`（B8）；`callPanel` 统一识别 `workbench*` 宿主重启错误且直聊发起的交接帖保留 `← 由 X 交接` 不被直聊折叠吞并（B9）；左列受阻琥珀点修正无障碍标签、回复卡底条右留白避开 `FlowTurnRail`（U7）。
+
 ## [1.9.6] - 2026-12-13
 
 ### 改了

@@ -27,6 +27,22 @@ function latestTurnEqual(a: PanelChat['latestTurn'], b: PanelChat['latestTurn'])
     && a.failureKind === b.failureKind
 }
 
+/** Two latest context usage readings carry the same facts (D113 A9). */
+function turnUsageEqual(a: PanelChat['latestUsage'], b: PanelChat['latestUsage']): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  if (a.kind === 'percent' || b.kind === 'percent') {
+    return a.kind === 'percent' && b.kind === 'percent'
+      && a.usedPercent === b.usedPercent
+      && a.threshold === b.threshold
+  }
+  return a.kind === b.kind
+    && a.used === b.used
+    && a.size === b.size
+    && a.cost?.amount === b.cost?.amount
+    && a.cost?.currency === b.cost?.currency
+}
+
 /** Two chat rows carry the same facts (the fields the panel renders). */
 export function chatEqual(a: PanelChat, b: PanelChat): boolean {
   return a.chatId === b.chatId
@@ -37,6 +53,7 @@ export function chatEqual(a: PanelChat, b: PanelChat): boolean {
     && a.turnCount === b.turnCount
     && a.currentModel === b.currentModel && a.currentEffort === b.currentEffort && a.connectionId === b.connectionId
     && a.active === b.active
+    && a.releasedAt === b.releasedAt
     && a.lastActive === b.lastActive
     && a.ownerSessionId === b.ownerSessionId
     && a.inFlight?.chatId === b.inFlight?.chatId
@@ -60,7 +77,9 @@ export function chatEqual(a: PanelChat, b: PanelChat): boolean {
     && a.mainContextUnavailable === b.mainContextUnavailable
     && a.botId === b.botId
     && a.groupId === b.groupId
+    && a.groupName === b.groupName
     && a.groupContextUnavailable === b.groupContextUnavailable
+    && turnUsageEqual(a.latestUsage, b.latestUsage)
     && latestTurnEqual(a.latestTurn, b.latestTurn)
 }
 
