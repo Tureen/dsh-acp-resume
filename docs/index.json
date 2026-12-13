@@ -39,10 +39,20 @@
           "kiro"
         ],
         "sortKeys": {
-          "npm_weekly_downloads": 6040
+          "npm_weekly_downloads": 6084
         }
       },
       "versions": [
+        {
+          "version": "1.9.6",
+          "publishTimestamp": 1797140225,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.3"
+          }
+        },
         {
           "version": "1.9.5",
           "publishTimestamp": 1797069688,
