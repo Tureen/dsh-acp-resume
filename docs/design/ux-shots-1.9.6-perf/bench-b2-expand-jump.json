@@ -1,0 +1,140 @@
+{
+  "expand5k": {
+    "cardKey": "201:chat-g1-1",
+    "before": {
+      "scrollTop": 28697,
+      "scrollHeight": 31188,
+      "cardTopInViewport": 140,
+      "cardHeight": 182,
+      "domTotal": 3257
+    },
+    "after": {
+      "scrollTop": 26569,
+      "scrollHeight": 27275,
+      "cardStillMounted": false,
+      "cardTopInViewport": null,
+      "cardHeight": null,
+      "domTotal": 2989,
+      "pinnedBarVisible": true
+    },
+    "scrollTopJumpPx": -2128,
+    "scrollHeightDeltaPx": -3913,
+    "visualJumpPx": "UNMOUNTED_OFFSCREEN",
+    "overlaps": [
+      {
+        "rowA": 197,
+        "rowB": 198,
+        "overlapPx": 7
+      },
+      {
+        "rowA": 198,
+        "rowB": 199,
+        "overlapPx": 178
+      }
+    ],
+    "trajectory": [
+      {
+        "frame": 1,
+        "ms": 13.5,
+        "scrollTop": 26538,
+        "scrollHeight": 27244,
+        "mounted": false,
+        "cardTop": null,
+        "cardH": null
+      },
+      {
+        "frame": 2,
+        "ms": 21.3,
+        "scrollTop": 26538,
+        "scrollHeight": 27244,
+        "mounted": false,
+        "cardTop": null,
+        "cardH": null
+      },
+      {
+        "frame": 3,
+        "ms": 25,
+        "scrollTop": 26569,
+        "scrollHeight": 27275,
+        "mounted": false,
+        "cardTop": null,
+        "cardH": null
+      },
+      {
+        "frame": 4,
+        "ms": 33.5,
+        "scrollTop": 26569,
+        "scrollHeight": 27275,
+        "mounted": false,
+        "cardTop": null,
+        "cardH": null
+      },
+      {
+        "frame": 5,
+        "ms": 40.4,
+        "scrollTop": 26569,
+        "scrollHeight": 27275,
+        "mounted": false,
+        "cardTop": null,
+        "cardH": null
+      },
+      {
+        "frame": 6,
+        "ms": 49.9,
+        "scrollTop": 26569,
+        "scrollHeight": 27275,
+        "mounted": false,
+        "cardTop": null,
+        "cardH": null
+      },
+      {
+        "frame": 7,
+        "ms": 58.3,
+        "scrollTop": 26569,
+        "scrollHeight": 27275,
+        "mounted": false,
+        "cardTop": null,
+        "cardH": null
+      },
+      {
+        "frame": 8,
+        "ms": 66.5,
+        "scrollTop": 26569,
+        "scrollHeight": 27275,
+        "mounted": false,
+        "cardTop": null,
+        "cardH": null
+      },
+      {
+        "frame": 9,
+        "ms": 74.9,
+        "scrollTop": 26569,
+        "scrollHeight": 27275,
+        "mounted": false,
+        "cardTop": null,
+        "cardH": null
+      },
+      {
+        "frame": 10,
+        "ms": 83.5,
+        "scrollTop": 26569,
+        "scrollHeight": 27275,
+        "mounted": false,
+        "cardTop": null,
+        "cardH": null
+      }
+    ]
+  },
+  "expandMid5k": {
+    "cardKey": "97:chat-g1-1",
+    "beforeTop": 140,
+    "beforeScroll": 12777,
+    "beforeH": 27274,
+    "afterScroll": 16715,
+    "afterH": 31165,
+    "afterCardMounted": true,
+    "afterTop": -4001,
+    "visualJumpPx": -4141,
+    "scrollHeightDelta": 3891
+  }
+}

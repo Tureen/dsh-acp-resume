@@ -1,0 +1,18 @@
+{
+  "kiroRes": {
+    "mention": "@KiroReal",
+    "sawRunningMs": null,
+    "sawLiveTextMs": null,
+    "settledMs": 6228,
+    "replyPreview": "KiroRealws已完成5秒kiro-cli 的流式通路正常：这条回复是逐段流式输出的，本轮没有调用任何工具。展开全文（72 字）23:15",
+    "stopError": null
+  },
+  "agyRes": {
+    "mention": "@AgyReal",
+    "sawRunningMs": null,
+    "sawLiveTextMs": null,
+    "settledMs": 1906,
+    "replyPreview": "AgyRealws执行失败0秒本轮未能完成回复，可查看完整会话或点重新发送重新发送23:15",
+    "stopError": null
+  }
+}

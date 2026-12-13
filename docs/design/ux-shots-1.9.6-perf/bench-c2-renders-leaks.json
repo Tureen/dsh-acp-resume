@@ -1,0 +1,219 @@
+{
+  "exactRenderCountsDuring3_8sOneBotStream": {
+    "groupRoomView": 15,
+    "virtualFlowDiv": 15,
+    "flowTurnRail": 0,
+    "groupMemberMenuTrigger": 13,
+    "sharedDomainPanel": 0,
+    "runningCard": 14,
+    "settledReplyWithHandoff": 52,
+    "settledReplyWithoutHandoff": 0,
+    "userPostCard": 0,
+    "mountedWithHandoff": 4,
+    "mountedWithoutHandoff": 1,
+    "perReplyCard": {
+      "215:chat-g1-1": 13,
+      "217:chat-g1-1": 13,
+      "219:chat-g1-1": 13,
+      "219:chat-g1-2": 13
+    }
+  },
+  "switch20x": {
+    "before": {
+      "domTotal": 3012,
+      "domMonitor": 1911,
+      "usedHeapMB": 36.88,
+      "totalHeapMB": 38.4,
+      "perfCounts": {
+        "liveListeners": 408,
+        "listenersAdded": 499,
+        "listenersRemoved": 91,
+        "liveRO": 4,
+        "roCreated": 10,
+        "roDisconnected": 6,
+        "pendingTimeouts": -29,
+        "liveIntervals": 0
+      }
+    },
+    "milestones": [
+      {
+        "cycle": 5,
+        "domTotal": 3005,
+        "domMonitor": 1904,
+        "usedHeapMB": 36.38,
+        "totalHeapMB": 38.59,
+        "perfCounts": {
+          "liveListeners": 444,
+          "listenersAdded": 577,
+          "listenersRemoved": 133,
+          "liveRO": 4,
+          "roCreated": 46,
+          "roDisconnected": 42,
+          "pendingTimeouts": -60,
+          "liveIntervals": 0
+        }
+      },
+      {
+        "cycle": 10,
+        "domTotal": 3005,
+        "domMonitor": 1904,
+        "usedHeapMB": 36.64,
+        "totalHeapMB": 38.23,
+        "perfCounts": {
+          "liveListeners": 479,
+          "listenersAdded": 654,
+          "listenersRemoved": 175,
+          "liveRO": 4,
+          "roCreated": 81,
+          "roDisconnected": 77,
+          "pendingTimeouts": -91,
+          "liveIntervals": 0
+        }
+      },
+      {
+        "cycle": 15,
+        "domTotal": 3005,
+        "domMonitor": 1904,
+        "usedHeapMB": 36.71,
+        "totalHeapMB": 38.89,
+        "perfCounts": {
+          "liveListeners": 514,
+          "listenersAdded": 731,
+          "listenersRemoved": 217,
+          "liveRO": 4,
+          "roCreated": 116,
+          "roDisconnected": 112,
+          "pendingTimeouts": -122,
+          "liveIntervals": 0
+        }
+      },
+      {
+        "cycle": 20,
+        "domTotal": 3005,
+        "domMonitor": 1904,
+        "usedHeapMB": 36.79,
+        "totalHeapMB": 39.48,
+        "perfCounts": {
+          "liveListeners": 552,
+          "listenersAdded": 811,
+          "listenersRemoved": 259,
+          "liveRO": 4,
+          "roCreated": 152,
+          "roDisconnected": 148,
+          "pendingTimeouts": -153,
+          "liveIntervals": 0
+        }
+      }
+    ],
+    "after": {
+      "domTotal": 3005,
+      "domMonitor": 1904,
+      "usedHeapMB": 36.79,
+      "totalHeapMB": 37.95,
+      "perfCounts": {
+        "liveListeners": 552,
+        "listenersAdded": 811,
+        "listenersRemoved": 259,
+        "liveRO": 4,
+        "roCreated": 152,
+        "roDisconnected": 148,
+        "pendingTimeouts": -153,
+        "liveIntervals": 0
+      }
+    },
+    "delta": {
+      "domTotal": -7,
+      "usedHeapMB": -0.09,
+      "liveListeners": 144,
+      "liveRO": 0,
+      "pendingTimeouts": -124
+    }
+  },
+  "idleSoak60s": [
+    {
+      "tSec": 0,
+      "domTotal": 3005,
+      "domMonitor": 1904,
+      "usedHeapMB": 37.2,
+      "totalHeapMB": 39.53,
+      "perfCounts": {
+        "liveListeners": 552,
+        "listenersAdded": 811,
+        "listenersRemoved": 259,
+        "liveRO": 4,
+        "roCreated": 152,
+        "roDisconnected": 148,
+        "pendingTimeouts": -153,
+        "liveIntervals": 0
+      }
+    },
+    {
+      "tSec": 15,
+      "domTotal": 3005,
+      "domMonitor": 1904,
+      "usedHeapMB": 36.88,
+      "totalHeapMB": 38.25,
+      "perfCounts": {
+        "liveListeners": 552,
+        "listenersAdded": 811,
+        "listenersRemoved": 259,
+        "liveRO": 4,
+        "roCreated": 152,
+        "roDisconnected": 148,
+        "pendingTimeouts": -153,
+        "liveIntervals": 0
+      }
+    },
+    {
+      "tSec": 30,
+      "domTotal": 3005,
+      "domMonitor": 1904,
+      "usedHeapMB": 36.89,
+      "totalHeapMB": 38.25,
+      "perfCounts": {
+        "liveListeners": 552,
+        "listenersAdded": 811,
+        "listenersRemoved": 259,
+        "liveRO": 4,
+        "roCreated": 152,
+        "roDisconnected": 148,
+        "pendingTimeouts": -153,
+        "liveIntervals": 0
+      }
+    },
+    {
+      "tSec": 45,
+      "domTotal": 3005,
+      "domMonitor": 1904,
+      "usedHeapMB": 36.86,
+      "totalHeapMB": 38,
+      "perfCounts": {
+        "liveListeners": 552,
+        "listenersAdded": 811,
+        "listenersRemoved": 259,
+        "liveRO": 4,
+        "roCreated": 152,
+        "roDisconnected": 148,
+        "pendingTimeouts": -153,
+        "liveIntervals": 0
+      }
+    },
+    {
+      "tSec": 60,
+      "domTotal": 3005,
+      "domMonitor": 1904,
+      "usedHeapMB": 36.85,
+      "totalHeapMB": 38,
+      "perfCounts": {
+        "liveListeners": 552,
+        "listenersAdded": 811,
+        "listenersRemoved": 259,
+        "liveRO": 4,
+        "roCreated": 152,
+        "roDisconnected": 148,
+        "pendingTimeouts": -153,
+        "liveIntervals": 0
+      }
+    }
+  ]
+}

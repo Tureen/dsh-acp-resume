@@ -1,0 +1,262 @@
+[1] Seeding 10 groups x 10 bots...
+Seeded 10 groups x 10 bots in 2300.1 ms
+[2] Benchmarking MCP Bridge latency (list_tasks & write_own_board)...
+[3] Running 50 turns x 3 bots in Group 0...
+[4] Benchmarking host polling endpoints at 50-turn x 3-bot + 10x10 scale...
+[5] Auditing idle & out-of-turn timers for leaks...
+
+=== HOST BENCHMARK RESULTS ===
+{
+  "seed10x10Ms": 2300.1,
+  "mcpBridge": {
+    "list_tasks_http_ms": {
+      "n": 100,
+      "mean": 2.519,
+      "p50": 2.475,
+      "p95": 3.134,
+      "max": 3.929
+    },
+    "write_own_board_http_ms": {
+      "n": 100,
+      "mean": 2.336,
+      "p50": 2.329,
+      "p95": 2.713,
+      "max": 5.13
+    },
+    "list_tasks_shim_ms": {
+      "n": 50,
+      "mean": 2.625,
+      "p50": 2.563,
+      "p95": 3.14,
+      "max": 4.281
+    },
+    "write_own_board_shim_ms": {
+      "n": 50,
+      "mean": 2.239,
+      "p50": 2.217,
+      "p95": 2.64,
+      "max": 2.706
+    }
+  },
+  "postToGroupRoom": {
+    "syncDispatch50RoundsMs": {
+      "n": 50,
+      "mean": 3.878,
+      "p50": 3.825,
+      "p95": 6.61,
+      "max": 6.953
+    },
+    "syncDispatchFirst5MeanMs": 2.22,
+    "syncDispatchLast5MeanMs": 4.822,
+    "warmToPromptWriteMs": {
+      "n": 0,
+      "mean": 0,
+      "p50": 0,
+      "p95": 0,
+      "max": 0
+    },
+    "warmToFirstSessionUpdateMs": {
+      "n": 50,
+      "mean": 5.302,
+      "p50": 4.812,
+      "p95": 7.496,
+      "max": 35.726
+    },
+    "warmToFirstLiveFrameMs": {
+      "n": 49,
+      "mean": 4.02,
+      "p50": 3.928,
+      "p95": 6.702,
+      "max": 7.027
+    },
+    "warmEndToEnd3BotsMs": {
+      "n": 50,
+      "mean": 95.018,
+      "p50": 94.955,
+      "p95": 103.781,
+      "max": 122.261
+    },
+    "coldReconnectSamples": [
+      {
+        "syncPostMs": 7.766,
+        "toSpawnMs": 7.804,
+        "toPromptWriteMs": null,
+        "toFirstSessionUpdateMs": 34.862,
+        "toFirstLiveFrameMs": null,
+        "totalMs": 120.934
+      },
+      {
+        "syncPostMs": 8.051,
+        "toSpawnMs": 8.085,
+        "toPromptWriteMs": null,
+        "toFirstSessionUpdateMs": 39.091,
+        "toFirstLiveFrameMs": null,
+        "totalMs": 123.087
+      },
+      {
+        "syncPostMs": 7.515,
+        "toSpawnMs": 7.549,
+        "toPromptWriteMs": null,
+        "toFirstSessionUpdateMs": 35.376,
+        "toFirstLiveFrameMs": null,
+        "totalMs": 117.661
+      },
+      {
+        "syncPostMs": 6.715,
+        "toSpawnMs": 6.821,
+        "toPromptWriteMs": null,
+        "toFirstSessionUpdateMs": 33.75,
+        "toFirstLiveFrameMs": null,
+        "totalMs": 117.215
+      },
+      {
+        "syncPostMs": 5.766,
+        "toSpawnMs": 5.795,
+        "toPromptWriteMs": null,
+        "toFirstSessionUpdateMs": 29.42,
+        "toFirstLiveFrameMs": null,
+        "totalMs": 114.826
+      }
+    ]
+  },
+  "hostPollingAtScale": {
+    "postsEntryCount": 210,
+    "readGroupPosts50TurnsMs": {
+      "n": 50,
+      "mean": 3.238,
+      "p50": 3.007,
+      "p95": 4.542,
+      "max": 8.27
+    },
+    "readGroupPostsPayloadKB": 947.8,
+    "getGroupDomain30Tasks10BoardsMs": {
+      "n": 50,
+      "mean": 0.469,
+      "p50": 0.316,
+      "p95": 0.35,
+      "max": 7.933
+    },
+    "getGroupDomainPayloadKB": 31.9,
+    "workbenchState10x10Ms": {
+      "n": 50,
+      "mean": 0.216,
+      "p50": 0.211,
+      "p95": 0.246,
+      "max": 0.401
+    },
+    "workbenchStatePayloadKB": 29.8,
+    "listChats100BotsMs": {
+      "n": 50,
+      "mean": 1.37,
+      "p50": 1.316,
+      "p95": 1.486,
+      "max": 2.983
+    },
+    "listChatsPayloadKB": 41
+  },
+  "storageAndTurnLog": {
+    "perBotTurnLog50Turns": [
+      {
+        "chatId": "chat-bc41fe27-2c2a-49fc-a781-47f2eba4ddac",
+        "bytes": 729941,
+        "kb": 712.8
+      },
+      {
+        "chatId": "chat-166a325f-f28e-45f8-8c88-75ab20956c35",
+        "bytes": 664021,
+        "kb": 648.5
+      },
+      {
+        "chatId": "chat-677b4353-44c6-4753-85e6-9cbbd7a7766a",
+        "bytes": 664021,
+        "kb": 648.5
+      }
+    ],
+    "groupLog50TurnsKB": 947.8,
+    "registry10x10KB": 83,
+    "turnLogAppend50Ms": {
+      "n": 50,
+      "mean": 0.105,
+      "p50": 0.1,
+      "p95": 0.111,
+      "max": 0.326
+    },
+    "turnLog50TurnsWith4ToolsKB": 799.9,
+    "turnLogReadMissMs": 1.786,
+    "turnLogReadHitMs": {
+      "n": 50,
+      "mean": 0.002,
+      "p50": 0.001,
+      "p95": 0.002,
+      "max": 0.01
+    },
+    "extrapolated100Bots50TurnsMB": 78.1
+  },
+  "timerAudit": {
+    "perRoundActiveTimers": [
+      {
+        "round": 1,
+        "activeTimers": 2
+      },
+      {
+        "round": 2,
+        "activeTimers": 2
+      },
+      {
+        "round": 3,
+        "activeTimers": 2
+      },
+      {
+        "round": 4,
+        "activeTimers": 2
+      },
+      {
+        "round": 5,
+        "activeTimers": 2
+      },
+      {
+        "round": 6,
+        "activeTimers": 2
+      },
+      {
+        "round": 7,
+        "activeTimers": 2
+      },
+      {
+        "round": 8,
+        "activeTimers": 2
+      },
+      {
+        "round": 9,
+        "activeTimers": 2
+      },
+      {
+        "round": 10,
+        "activeTimers": 2
+      },
+      {
+        "round": 11,
+        "activeTimers": 2
+      },
+      {
+        "round": 12,
+        "activeTimers": 2
+      },
+      {
+        "round": 13,
+        "activeTimers": 2
+      },
+      {
+        "round": 14,
+        "activeTimers": 2
+      },
+      {
+        "round": 15,
+        "activeTimers": 2
+      }
+    ],
+    "afterCloseTimers": 0,
+    "afterDisposeTimers": 0,
+    "leakedTimerDetails": []
+  }
+}
