@@ -126,10 +126,10 @@ const styles = {
   userBubble: {
     maxWidth: 'min(720px, 82%)',
     minWidth: 0,
-    padding: '10px 14px',
-    borderRadius: 'var(--dsw-radius-md, 12px)',
-    background: CARD_SURFACE,
-    border: CARD_BORDER,
+    padding: '10px 16px',
+    borderRadius: 'var(--dsw-radius-xl, 16px)',
+    background: 'var(--dsw-specific-bubble, var(--dsw-alias-bg-layer-2))',
+    border: 'none',
     boxSizing: 'border-box',
     display: 'flex',
     flexDirection: 'column',
@@ -202,12 +202,34 @@ const styles = {
     flex: 'none',
     minWidth: 0,
   },
+  turnHeaderToggle: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+    flex: '1 1 auto',
+    minWidth: 0,
+    minHeight: 24,
+    padding: '1px 4px 1px 2px',
+    borderRadius: 'var(--dsw-radius-sm, 6px)',
+    cursor: 'pointer',
+    userSelect: 'none',
+  },
+  turnHeaderStaticMain: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+    flex: '1 1 auto',
+    minWidth: 0,
+    minHeight: 24,
+  },
   processToggleBtn: {
     display: 'inline-flex',
     alignItems: 'center',
     gap: 4,
     height: 24,
-    padding: '0 6px',
+    padding: '0 4px',
     border: 'none',
     borderRadius: 'var(--dsw-radius-sm, 6px)',
     background: 'transparent',
@@ -216,7 +238,6 @@ const styles = {
     fontSize: FONT_SIZE_MICRO,
     lineHeight: '18px',
     whiteSpace: 'nowrap',
-    cursor: 'pointer',
     flex: 'none',
   },
   processChevron: {
@@ -232,8 +253,7 @@ const styles = {
   toBottomSlot: {
     position: 'absolute',
     right: 16,
-    bottom: 10,
-    left: 16,
+    bottom: 12,
     zIndex: 8,
     height: 0,
     display: 'flex',
@@ -729,6 +749,7 @@ export const ConversationTurnHeader = memo(function ConversationTurnHeader({
   processTriggerRef,
   onToggleProcess,
   onProcessKeyDown,
+  pinnedActions,
   actions,
   alwaysShowActions = true,
   t,
@@ -739,63 +760,94 @@ export const ConversationTurnHeader = memo(function ConversationTurnHeader({
   readonly processLabel?: ReactNode
   readonly processExpanded?: boolean
   readonly processDisabled?: boolean
-  readonly processTriggerRef?: RefObject<HTMLButtonElement>
+  readonly processTriggerRef?: RefObject<HTMLElement>
   readonly onToggleProcess?: () => void
   readonly onProcessKeyDown?: (e: KeyboardEvent) => void
+  /** Urgent actions that remain visible even when secondary actions are hover-revealed (e.g. Stop on running card). */
+  readonly pinnedActions?: ReactNode
   readonly actions?: ReactNode
   readonly alwaysShowActions?: boolean
   readonly t: PanelTranslate
 }): ReactNode {
   const icons = flowIcons()
-  const processNode = processLabel !== undefined ? (
-    onToggleProcess !== undefined && !processDisabled ? (
-      <button
-        ref={processTriggerRef}
-        type="button"
-        className="acp-room-process-btn"
-        style={styles.processToggleBtn}
-        aria-expanded={processExpanded === true}
-        aria-label={t('roomProcessToggleAria')}
-        data-room-process-toggle=""
-        onClick={onToggleProcess}
-        onKeyDown={onProcessKeyDown}
-      >
-        {processLabel}
+  const isToggleable = onToggleProcess !== undefined && !processDisabled
+  const processIndicator = processLabel !== undefined ? (
+    <span style={styles.processToggleBtn}>
+      {processLabel}
+      {isToggleable ? (
         <span
           aria-hidden="true"
           style={processExpanded === true ? { ...styles.processChevron, ...styles.processChevronOpen } : styles.processChevron}
         >
           {icons.chevronRight}
         </span>
-      </button>
-    ) : (
-      <span style={{ ...styles.processToggleBtn, cursor: 'default' }}>{processLabel}</span>
-    )
+      ) : null}
+    </span>
   ) : null
+
+  const leadBlock = (
+    <div style={styles.turnHeaderLead}>
+      {dotState !== undefined ? (
+        <span data-dot={dotState} data-dot-still={stillDot ? '' : undefined} style={{ display: 'inline-flex', flex: 'none' }}>
+          <StateDot state={dotState} />
+        </span>
+      ) : null}
+      {lead}
+      {lead === undefined ? processIndicator : null}
+    </div>
+  )
+
+  const handleHeaderKeyDown = useCallback((e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      onToggleProcess?.()
+      return
+    }
+    onProcessKeyDown?.(e)
+  }, [onProcessKeyDown, onToggleProcess])
 
   return (
     <div style={styles.turnHeader} data-conversation-turn-header="" data-turn-head="">
-      <div style={styles.turnHeaderLead}>
-        {dotState !== undefined ? (
-          <span data-dot={dotState} data-dot-still={stillDot ? '' : undefined} style={{ display: 'inline-flex', flex: 'none' }}>
-            <StateDot state={dotState} />
-          </span>
-        ) : null}
-        {lead}
-        {lead === undefined ? processNode : null}
-      </div>
-      <div style={styles.turnHeaderTrail}>
-        {lead !== undefined ? processNode : null}
-        {actions !== undefined && actions !== null ? (
-          <span
-            className={alwaysShowActions ? undefined : 'acp-turn-hover-actions'}
-            data-always-visible={alwaysShowActions ? '' : undefined}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
-          >
-            {actions}
-          </span>
-        ) : null}
-      </div>
+      {isToggleable ? (
+        <div
+          ref={processTriggerRef as RefObject<HTMLDivElement>}
+          role="button"
+          tabIndex={0}
+          className="acp-room-header-toggle"
+          style={styles.turnHeaderToggle}
+          aria-expanded={processExpanded === true}
+          aria-label={t('roomProcessToggleAria')}
+          data-room-process-toggle=""
+          onClick={onToggleProcess}
+          onKeyDown={handleHeaderKeyDown}
+        >
+          {leadBlock}
+          {lead !== undefined ? processIndicator : null}
+        </div>
+      ) : (
+        <div style={styles.turnHeaderStaticMain}>
+          {leadBlock}
+          {lead !== undefined ? processIndicator : null}
+        </div>
+      )}
+      {pinnedActions !== undefined || (actions !== undefined && actions !== null) ? (
+        <div style={styles.turnHeaderTrail}>
+          {pinnedActions !== undefined && pinnedActions !== null ? (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+              {pinnedActions}
+            </span>
+          ) : null}
+          {actions !== undefined && actions !== null ? (
+            <span
+              className={alwaysShowActions ? undefined : 'acp-turn-hover-actions'}
+              data-always-visible={alwaysShowActions ? '' : undefined}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
+            >
+              {actions}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   )
 })

@@ -211,6 +211,7 @@ const styles = {
     borderLeftWidth: 2,
     borderLeftStyle: 'solid',
     borderLeftColor: 'var(--dsw-alias-state-warn-primary)',
+    background: undefined,
   },
   taskAccentTodo: {
     border: 'none',
@@ -535,10 +536,10 @@ const styles = {
   emptyBoardRow: {
     display: 'flex',
     alignItems: 'center',
-    gap: 5,
-    padding: '6px 10px',
-    borderRadius: CARD_RADIUS,
-    border: CARD_BORDER,
+    gap: 6,
+    padding: '4px 4px',
+    borderRadius: 0,
+    border: 'none',
     background: 'transparent',
     minWidth: 0,
     boxSizing: 'border-box',
@@ -980,11 +981,14 @@ const TaskItemCard = memo(function TaskItemCard({
     )
   }
 
+  const isBlockedActive = !deleted && task.status === 'blocked'
   return (
     <div
+      className={isBlockedActive ? 'acp-task-blocked-surface' : undefined}
       style={cardStyle}
       data-domain-task={task.id}
       data-domain-task-status={deleted ? 'deleted' : task.status}
+      data-domain-task-blocked-surface={isBlockedActive ? '' : undefined}
       data-domain-task-expanded={expanded ? task.id : undefined}
     >
       <div style={styles.itemHeader}>
@@ -1061,10 +1065,11 @@ const TaskItemCard = memo(function TaskItemCard({
           ) : (
             <Button
               size="sm"
-              variant="outline"
+              variant={task.status === 'blocked' ? 'primary' : 'outline'}
               style={styles.taskHandoffBtn}
               disabled={handoffApproving}
               data-domain-task-handoff={task.id}
+              data-domain-task-handoff-tone={task.status === 'blocked' ? 'primary' : 'outline'}
               onClick={() => { onApproveHandoff?.(task, handoffTarget.chatId) }}
             >
               {handoffApproving
@@ -1162,7 +1167,7 @@ const BoardMemberCard = memo(function BoardMemberCard({
         data-domain-board={board.chatId}
         data-domain-board-empty={board.chatId}
       >
-        <BotAvatar botId={board.botId} chatId={board.chatId} name={board.authorName} avatar={avatar} size={18} badge={avatarBadge} still />
+        <BotAvatar botId={board.botId} chatId={board.chatId} name={board.authorName} avatar={avatar} size={16} badge={avatarBadge} still />
         <span style={styles.emptyBoardOwner} title={board.authorName}>{board.authorName}</span>
         <MetaDot style={META_DOT_INLINE_STYLE} />
         <span style={styles.emptyBoardLabel}>{t('boardEmpty')}</span>
@@ -1229,7 +1234,7 @@ const BoardMemberCard = memo(function BoardMemberCard({
       {hasTiered ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }} data-domain-board-tiered={board.chatId}>
           {tiered.current !== undefined ? (
-            <div style={styles.boardTierBlock} data-board-tier-current={board.chatId}>
+            <div style={styles.boardTierBlock} className="acp-board-current-md" data-board-tier-current={board.chatId}>
               <span style={styles.boardTierLabel}>{t('boardTierCurrent')}</span>
               <BoardMarkdownBlock
                 text={tiered.current.text}

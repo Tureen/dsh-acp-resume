@@ -197,7 +197,8 @@ describe('D112 Stage-1 Objective Bug Fixes', () => {
       />,
     )
     const header = container.querySelector('[data-room-reply="2"] [data-conversation-turn-header]') as HTMLElement
-    const lead = header.firstElementChild as HTMLElement
+    const toggle = header.querySelector('[data-room-process-toggle]') as HTMLElement
+    const lead = (toggle ?? header).firstElementChild as HTMLElement
     expect(lead.style.overflow).toBe('hidden')
     const author = container.querySelector('[data-room-reply="2"] [data-room-reply-author]') as HTMLElement
     expect(author.style.minWidth).toBe('40px')

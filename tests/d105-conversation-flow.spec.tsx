@@ -319,18 +319,19 @@ describe('D105 Conversation Flow Stance, Element Subtraction, Deliverables, Runn
     expect(tailBox.querySelector('[data-room-live-tail-latest]')?.textContent).toContain('All 1230 tests passed')
 
     // 4. Header member strip: exception-only cwd (same as group default hidden), soft 默认接话 on host, ZERO idle dot;
-    //    clicking RUNNING Builder locates card (NEVER inserts @ into composer); clicking IDLE Architect calls onOpenChat!
+    //    unified click behavior (D112): clicking BOTH running Builder AND idle Architect calls onOpenChat (never inserts @ into composer)!
     const pillA = container.querySelector('[data-room-member-pill="chat-a"]')!
     const pillB = container.querySelector('[data-room-member-pill="chat-b"]')!
     expect(pillA.querySelector('[data-room-member-cwd-diff]')).toBeNull()
     expect(pillA.querySelector('[data-room-member-host="chat-a"]')?.textContent).toBe(zh.workbenchGroupHostBadge)
     expect(pillA.querySelector('[data-bot-avatar-badge]')).toBeNull()
     expect(pillB.querySelector('[data-bot-avatar-badge="running"]')).not.toBeNull()
+    expect(pillB.getAttribute('data-room-member-action')).toBe('open')
 
     const composerInput = container.querySelector('[data-room-input]') as HTMLTextAreaElement
     fireEvent.click(pillB)
+    expect(onOpenChat).toHaveBeenCalledWith('chat-b')
     expect(composerInput.value).toBe('')
-    expect(container.querySelector('[data-room-running-card="chat-b"][data-room-flash-highlight]')).not.toBeNull()
 
     fireEvent.click(pillA)
     expect(onOpenChat).toHaveBeenCalledWith('chat-a')
