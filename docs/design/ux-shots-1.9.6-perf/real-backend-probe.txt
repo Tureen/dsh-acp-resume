@@ -1,0 +1,74 @@
+Probing real kiro-cli...
+Probing real agy (isolated --gemini-dir)...
+
+=== REAL BACKEND SEGMENTED PROBE ===
+{
+  "kiro": {
+    "backend": "kiro-real",
+    "startChatMs": 1325.8,
+    "turn1": {
+      "tag": "cold-or-reconnect-with-group-mcp",
+      "syncDispatchMs": 1.32,
+      "toSpawnMs": 1632.9,
+      "toInitReplyMs": 2093.7,
+      "toSessionReplyMs": 6.7,
+      "toPromptWriteMs": null,
+      "toFirstSessionUpdateMs": 7044.7,
+      "ourOverheadMs": 1632.91,
+      "totalMs": 7695.9,
+      "messageChunks": 9,
+      "stopReason": "completed",
+      "outputChars": 40,
+      "outputPreview": "流式输出正常，你现在看到的这条回复就是边生成边推送出来的。这次没有调用任何工具。"
+    },
+    "turn2": {
+      "tag": "warm-live-process",
+      "syncDispatchMs": 0.45,
+      "toSpawnMs": null,
+      "toInitReplyMs": null,
+      "toSessionReplyMs": 3.2,
+      "toPromptWriteMs": null,
+      "toFirstSessionUpdateMs": 2404.9,
+      "ourOverheadMs": 0.45,
+      "totalMs": 3091.2,
+      "messageChunks": 9,
+      "stopReason": "completed",
+      "outputChars": 33,
+      "outputPreview": "热连接也正常，回复很快就出来了。具体延迟是多少毫秒，我这边测不到。"
+    }
+  },
+  "agy": {
+    "backend": "agy-real",
+    "startChatMs": 2131.7,
+    "turn1": {
+      "tag": "cold-or-reconnect-with-group-mcp",
+      "syncDispatchMs": 0.81,
+      "toSpawnMs": 926.7,
+      "toInitReplyMs": 994,
+      "toSessionReplyMs": 3252.5,
+      "toPromptWriteMs": null,
+      "toFirstSessionUpdateMs": 6840.8,
+      "ourOverheadMs": 926.72,
+      "totalMs": 7101.3,
+      "messageChunks": 2,
+      "stopReason": "completed",
+      "outputChars": 39,
+      "outputPreview": "流式输出目前运行正常，回复内容已实时传输。我已按要求直接响应，未调用任何工具。"
+    },
+    "turn2": {
+      "tag": "warm-live-process",
+      "syncDispatchMs": 0.44,
+      "toSpawnMs": null,
+      "toInitReplyMs": null,
+      "toSessionReplyMs": null,
+      "toPromptWriteMs": null,
+      "toFirstSessionUpdateMs": 14344,
+      "ourOverheadMs": 0.44,
+      "totalMs": 14597.2,
+      "messageChunks": 2,
+      "stopReason": "completed",
+      "outputChars": 23,
+      "outputPreview": "已收到请求并即时响应，当前热连接延迟测试正常。"
+    }
+  }
+}

@@ -1,0 +1,92 @@
+{
+  "timing": {
+    "tMonitorVisible": 122,
+    "tGroupsLoaded": 125,
+    "tVirtualFlowReady": 4,
+    "tLandedBottom": 5
+  },
+  "baseline": {
+    "domTotal": 3037,
+    "domMonitor": 1924,
+    "domLeftRail": 617,
+    "domRoomTotal": 1304,
+    "domVirtualFlow": 382,
+    "domFlowTurnRail": 405,
+    "domSharedDomain": 404,
+    "virtualTotal": 202,
+    "virtualMounted": 9,
+    "readingSpacerAttr": 336,
+    "scrollClientHeight": 671,
+    "scrollHeight": 27292,
+    "scrollTop": 26450,
+    "turnRailSegments": 202,
+    "memory": {
+      "usedMB": 44.62,
+      "totalMB": 51.96,
+      "limitMB": 4192
+    },
+    "animationsTotal": 0,
+    "animationsRunningCount": 0,
+    "animationsRunningSample": [],
+    "perfCounts": {
+      "listenersAdded": 345,
+      "listenersRemoved": 22,
+      "liveListeners": 323,
+      "roCreated": 8,
+      "roObserved": 30,
+      "roDisconnected": 4,
+      "timeoutsCreated": 61,
+      "timeoutsCleared": 58,
+      "timeoutsFired": 3,
+      "intervalsCreated": 1,
+      "intervalsCleared": 1
+    }
+  },
+  "scrollBench": {
+    "totalFrames": 183,
+    "meanMs": 8.31,
+    "p50Ms": 8.5,
+    "p95Ms": 10.3,
+    "p99Ms": 11.5,
+    "maxMs": 12.6,
+    "droppedOver16_7ms": 0,
+    "droppedOver33_4ms": 0,
+    "jankOver50ms": 0,
+    "mountedMin": 8,
+    "mountedMax": 17,
+    "atTopScrollTop": 0,
+    "atTopMounted": 13,
+    "finalScrollTop": 26621,
+    "finalScrollHeight": 31188,
+    "roObservedDelta": 368,
+    "roCreatedDelta": 0,
+    "listenersAddedDelta": 16,
+    "listenersRemovedDelta": 0
+  },
+  "expandTest": {
+    "cardKey": "201:chat-g1-1",
+    "expandLatencyMs": 359.7,
+    "beforeScrollTop": 29117,
+    "afterScrollTop": 26538,
+    "scrollTopDelta": -2579,
+    "beforeRectTop": -183,
+    "afterRectTop": null,
+    "visualJumpPx": null,
+    "beforeCardHeight": 182,
+    "afterCardHeight": null,
+    "beforeScrollHeight": 31188,
+    "afterScrollHeight": 27240,
+    "beforeDom": 3318,
+    "afterDom": 2997,
+    "expandedCount1": 0
+  },
+  "singleExpandAndCollapseTest": {
+    "keyB": "45:chat-g1-3",
+    "cardAStillMountedWhileFar": false,
+    "pinnedBarWhileCardAUnmounted": true,
+    "expandedCountAfterB": 1,
+    "cardAExpandedAfterB": null,
+    "collapseScrollDelta": 0,
+    "collapseVisualJumpPx": null
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "cleanBaseline": {
+    "domTotal": 3040,
+    "domMonitor": 1924,
+    "domLeftRail": 617,
+    "domRoomTotal": 1304,
+    "domVirtualFlow": 382,
+    "domFlowTurnRail": 405,
+    "domSharedDomain": 404,
+    "virtualTotal": 202,
+    "virtualMounted": 9,
+    "readingSpacerPx": 336,
+    "scrollClientHeight": 671,
+    "readingSpacerRatioActual": 0.501,
+    "turnRailSegments": 202,
+    "memory": {
+      "usedMB": 37.58,
+      "totalMB": 51.31
+    }
+  },
+  "expandJumpClean": {
+    "error": "card 48 not found"
+  },
+  "hoverLayoutMetrics": {
+    "LayoutCount": 0,
+    "RecalcStyleCount": 4,
+    "LayoutDuration": 0,
+    "RecalcStyleDuration": 0.0032,
+    "ScriptDuration": 0.0062,
+    "Nodes": 4238,
+    "JSHeapUsedSize": 30815364
+  }
+}
