@@ -728,6 +728,7 @@ const styles = {
     display: 'inline-flex',
     alignItems: 'center',
     gap: 6,
+    flex: '1 1 auto',
     minWidth: 0,
     overflow: 'hidden',
   },
@@ -841,7 +842,7 @@ const styles = {
     fontSize: FONT_SIZE_SECONDARY,
     fontWeight: 600,
     color: 'var(--dsw-alias-label-primary)',
-    minWidth: 0,
+    minWidth: 40,
     flex: '0 1 auto',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
@@ -851,10 +852,18 @@ const styles = {
     fontSize: FONT_SIZE_SMALL,
     color: 'var(--dsw-alias-label-tertiary)',
     minWidth: 0,
-    flex: '1 1 60px',
+    flex: '0 2 auto',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
+  },
+  replyHandoffFromTag: {
+    display: 'inline-block',
+    maxWidth: 128,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    verticalAlign: 'bottom',
   },
   replyStatus: {
     flex: 'none',
@@ -2331,7 +2340,13 @@ const GroupReplyCard = memo(function GroupReplyCard({
           <span style={styles.replyAuthor} title={entry.authorName} data-room-reply-author="">{entry.authorName}</span>
           {authorDeleted ? <Tag tone="neutral">{t('roomAuthorDeleted')}</Tag> : null}
           {handoffFromName !== undefined ? (
-            <Tag tone="info"><span data-room-handoff-from={handoffFromName}>{t('roomHandoffFromBadge', { name: handoffFromName })}</span></Tag>
+            <span style={{ flex: '0 1 auto', minWidth: 0, overflow: 'hidden' }} title={t('roomHandoffFromBadge', { name: handoffFromName })}>
+              <Tag tone="info">
+                <span style={styles.replyHandoffFromTag} data-room-handoff-from={handoffFromName}>
+                  {t('roomHandoffFromBadge', { name: handoffFromName })}
+                </span>
+              </Tag>
+            </span>
           ) : null}
           <MetaDot style={META_DOT_COMPACT_STYLE} />
           <span style={styles.replyCwd} title={entry.cwd} data-room-reply-cwd="">{shortRepo}</span>
@@ -2506,7 +2521,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
           ) : null}
         </div>
       ) : null}
-      {hasDeliverablesBar || (!expanded && hasMore) ? (
+      {hasDeliverablesBar || (!focusMode && !expanded && hasMore) ? (
         <div style={styles.replyFooterBar} data-room-deliverables="">
           <div style={styles.deliverablesRow}>
             {deliverableFiles.length > 0 ? (
@@ -2527,7 +2542,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
               />
             ) : null}
           </div>
-          {!expanded && hasMore ? (
+          {!focusMode && !expanded && hasMore ? (
             <Button
               size="sm"
               variant="ghost"
@@ -2723,7 +2738,13 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
           <BotAvatar botId={member.botId} chatId={member.chatId} name={member.name} avatar={member.avatar} size={18} badge="running" still />
           <span style={styles.replyAuthor} title={member.name}>{member.name}</span>
           {handoffFromName !== undefined ? (
-            <Tag tone="info"><span data-room-handoff-from={handoffFromName}>{t('roomHandoffFromBadge', { name: handoffFromName })}</span></Tag>
+            <span style={{ flex: '0 1 auto', minWidth: 0, overflow: 'hidden' }} title={t('roomHandoffFromBadge', { name: handoffFromName })}>
+              <Tag tone="info">
+                <span style={styles.replyHandoffFromTag} data-room-handoff-from={handoffFromName}>
+                  {t('roomHandoffFromBadge', { name: handoffFromName })}
+                </span>
+              </Tag>
+            </span>
           ) : null}
           <MetaDot style={META_DOT_COMPACT_STYLE} />
           <span style={styles.replyCwd} title={member.cwd} data-room-running-cwd="">{shortRepo}</span>

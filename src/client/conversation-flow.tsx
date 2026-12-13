@@ -191,6 +191,7 @@ const styles = {
     gap: 6,
     flex: '1 1 auto',
     minWidth: 0,
+    overflow: 'hidden',
     fontSize: FONT_SIZE_SECONDARY,
     lineHeight: '20px',
   },
@@ -1042,7 +1043,7 @@ function railSegmentColor(tone: FlowTurnRailItem['tone'], active: boolean): stri
   switch (tone) {
     case 'running': return 'var(--dsw-alias-state-business-primary)'
     case 'error': return 'var(--dsw-alias-state-error-primary)'
-    case 'warning': return 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-error-primary))'
+    case 'warning': return 'var(--dsw-alias-state-warn-primary)'
     case 'post': return active ? 'var(--dsw-alias-label-primary)' : 'var(--dsw-alias-border-l4, var(--dsw-alias-label-tertiary))'
     case 'reply': return active ? 'var(--dsw-alias-label-primary)' : 'var(--dsw-alias-border-l3, var(--dsw-alias-border-l2))'
   }

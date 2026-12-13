@@ -210,7 +210,7 @@ const styles = {
   taskAccentBlocked: {
     borderLeftWidth: 2,
     borderLeftStyle: 'solid',
-    borderLeftColor: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-error-primary))',
+    borderLeftColor: 'var(--dsw-alias-state-warn-primary)',
   },
   taskAccentTodo: {
     border: 'none',
@@ -241,7 +241,7 @@ const styles = {
     fontSize: FONT_SIZE_MICRO,
     fontWeight: 600,
     lineHeight: '15px',
-    color: 'var(--dsw-alias-state-warning-primary, #D97706)',
+    color: 'var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary))',
   },
   boardCurrentText: {
     margin: 0,
@@ -280,7 +280,6 @@ const styles = {
     fontSize: FONT_SIZE_MICRO,
     lineHeight: 1.5,
     color: 'var(--dsw-alias-label-secondary)',
-    whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
     maxHeight: 220,
     overflowY: 'auto',
@@ -371,7 +370,7 @@ const styles = {
     fontVariantNumeric: 'tabular-nums',
   },
   itemCardBlocked: {
-    borderColor: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-border-l2))',
+    borderColor: 'var(--dsw-alias-state-warn-primary, var(--dsw-alias-border-l2))',
   },
   itemCardHighlighted: {
     outline: '1.5px solid var(--dsw-alias-brand-primary, var(--dsw-alias-link))',
@@ -448,7 +447,7 @@ const styles = {
     margin: 0,
     fontSize: FONT_SIZE_MICRO,
     lineHeight: 1.4,
-    color: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-error-primary))',
+    color: 'var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary))',
     overflowWrap: 'anywhere',
     overflow: 'hidden',
     display: '-webkit-box',
@@ -475,7 +474,7 @@ const styles = {
     margin: 0,
     fontSize: FONT_SIZE_MICRO,
     lineHeight: 1.45,
-    color: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-error-primary))',
+    color: 'var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary))',
     whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
   },
@@ -1621,9 +1620,25 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                 {focusBot.memoryLoading === true ? (
                   <p style={styles.emptyText}>{t('loading')}</p>
                 ) : focusBot.memory !== undefined && focusBot.memory.trim() !== '' ? (
-                  <pre style={styles.memoryBox} data-focus-bot-memory-text="">
-                    {focusBot.memory.replace(/^\s*<!--\s*dsh-bot-(?:excerpts|self)\s*-->\s*$/gm, '').trim()}
-                  </pre>
+                  <div
+                    style={styles.memoryBox}
+                    className="acp-board-tier-md"
+                    data-focus-bot-memory-text=""
+                  >
+                    <AcpMarkdownLinks
+                      cwd={cwdByChatId?.get(focusBot.chatId) ?? ''}
+                      chatId={focusBot.chatId}
+                      onPreviewFile={onPreviewFile}
+                      onOpenWorkspacePath={onOpenWorkspacePath}
+                      t={t}
+                    >
+                      <DetailMarkdown
+                        text={focusBot.memory.replace(/^\s*<!--\s*dsh-bot-(?:excerpts|self)\s*-->\s*$/gm, '').trim()}
+                        variant="compact"
+                        t={t}
+                      />
+                    </AcpMarkdownLinks>
+                  </div>
                 ) : (
                   <p style={styles.emptyText} data-focus-bot-memory-empty="">{t('sharedDomainMemoryEmpty')}</p>
                 )}
