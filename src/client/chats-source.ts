@@ -45,7 +45,7 @@ export type PanelMethod =
   | 'workbenchUploadGroupImage' | 'workbenchReadGroupImage'
 
 /** The updated panel can only use owner-aware methods on a reloaded host. */
-class HostReloadRequired extends Error {}
+export class HostReloadRequired extends Error {}
 
 /** Typed RPC error from `acpResume/*` preserving the host error code and structured details for safe client mapping (D31/D85/D100). */
 export class PanelRemoteError extends Error {
@@ -111,14 +111,8 @@ export function panelStartActionError(error: unknown, t: PanelTranslate): string
 export async function callPanel(rpc: PanelRpc, method: PanelMethod, args: Readonly<Record<string, unknown>>): Promise<unknown> {
   const setting = method === 'chatOptions' || method === 'setChatModel' || method === 'setChatEffort'
   const directChat = method === 'send' || method === 'steer' || method === 'start'
-  const workbench = method === 'workbenchStart' || method === 'workbenchSend' || method === 'workbenchSteer'
-    || method === 'workbenchStopChat' || method === 'workbenchClose' || method === 'workbenchPurge'
-    || method === 'workbenchChatOptions' || method === 'workbenchSetChatModel' || method === 'workbenchSetChatEffort'
-    || method === 'workbenchRetryGroupReply'
-    || method === 'workbenchApproveHandoff'
-    || method === 'workbenchOpenPath'
-    || method === 'workbenchUploadGroupImage'
-    || method === 'workbenchReadGroupImage'
+  // D113 B9: Match ALL `workbench*` methods by prefix so older hosts consistently show reload guidance.
+  const workbench = method.startsWith('workbench')
   const owned = setting || method === 'send' || method === 'steer' || method === 'close' || method === 'purge'
   const sessionScoped = owned || method === 'start' || method === 'teamRoles' || method === 'teamState' || method === 'setTeam' || method === 'presetStatus' || method === 'restoreDispatcher'
   if (sessionScoped && (typeof args.sessionId !== 'string' || !args.sessionId.trim())) {

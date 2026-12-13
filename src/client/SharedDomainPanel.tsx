@@ -1705,9 +1705,22 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                       <span style={styles.kanbanGroupCount}>{group.items.length}</span>
                     </div>
                     {visibleItems.map(task => {
-                      const handoffTarget = task.assigneeChatId === undefined
-                        ? undefined
-                        : handoffMemberById.get(task.assigneeChatId)
+                      // D113 A10: For blocked tasks, resolve handoff target from `blockedOn` FIRST
+                      // (matching chatId or member display name, with optional leading `@`/`＠`),
+                      // then fall back to `assigneeChatId`.
+                      let handoffTarget: SharedDomainHandoffMember | undefined
+                      if (task.status === 'blocked' && typeof task.blockedOn === 'string' && task.blockedOn.trim() !== '') {
+                        const rawBlockedOn = task.blockedOn.trim()
+                        handoffTarget = handoffMemberById.get(rawBlockedOn)
+                        if (handoffTarget === undefined && handoffMembers !== undefined) {
+                          const normBlockedOn = rawBlockedOn.replace(/^[@＠]+/, '').trim().toLowerCase()
+                          const matches = handoffMembers.filter(m => m.name.trim().toLowerCase() === normBlockedOn)
+                          if (matches.length === 1) handoffTarget = matches[0]
+                        }
+                      }
+                      if (handoffTarget === undefined && task.assigneeChatId !== undefined) {
+                        handoffTarget = handoffMemberById.get(task.assigneeChatId)
+                      }
                       return (
                         <TaskItemCard
                           key={task.id}
@@ -1943,9 +1956,25 @@ export const RoomActivityChips = memo(function RoomActivityChips({
 }): ReactNode {
   const activities = entry.activities
   if (activities === undefined || activities.length === 0) return null
+  // D113 B3: Deduplicate repeated `board-updated`, `memory-updated`, and identical `(kind, taskId)` chips in one turn
+  // (keeping the latest occurrence so two `write_own_board` calls never render side-by-side duplicate chips).
+  const deduped: PanelGroupTurnActivity[] = []
+  const seenKeys = new Set<string>()
+  for (let i = activities.length - 1; i >= 0; i -= 1) {
+    const act = activities[i]!
+    const key = act.kind === 'board-updated' || act.kind === 'memory-updated'
+      ? act.kind
+      : act.taskId !== undefined
+        ? `${act.kind}:${act.taskId}`
+        : `${act.kind}:${i}`
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    deduped.push(act)
+  }
+  deduped.reverse()
   return (
     <div style={styles.chipsRow} data-room-activity-chips={entry.seq}>
-      {activities.map((activity, idx) => {
+      {deduped.map((activity, idx) => {
         const isBlocked = activity.kind === 'task-blocked'
         const label = compactActivityLabel(activity, t)
         const fullTitle = activityChipTitle(activity, t)

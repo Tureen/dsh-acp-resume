@@ -30,25 +30,35 @@ import type {
 
 const POLL_MS = 3_000
 const ROOM_POLL_MS = 1_500
+/** D113 A4: Idle backoff poll interval once consecutive incremental room polls see zero new entries. */
+const ROOM_IDLE_POLL_MS = 6_000
+const ROOM_IDLE_BACKOFF_POLLS = 2
 const MAX_BACKOFF_MS = 30_000
 
-function botEqual(a: PanelBotProfile, b: PanelBotProfile): boolean {
+/** Shallow per-field equality over every rendered `PanelBotProfile` field (D113 A9). */
+export function botEqual(a: PanelBotProfile, b: PanelBotProfile): boolean {
   return a.id === b.id
     && a.name === b.name
     && a.purpose === b.purpose
     && a.backend === b.backend
+    && a.model === b.model
+    && a.effort === b.effort
     && a.defaultCwd === b.defaultCwd
+    && a.avatar === b.avatar
+    && a.forkedFrom === b.forkedFrom
     && a.createdAt === b.createdAt
     && a.updatedAt === b.updatedAt
 }
 
-function groupEqual(a: PanelGroupRecord, b: PanelGroupRecord): boolean {
+/** Shallow per-field equality over every rendered `PanelGroupRecord` field (D113 A9). */
+export function groupEqual(a: PanelGroupRecord, b: PanelGroupRecord): boolean {
   if (
     a.id !== b.id
     || a.name !== b.name
     || a.defaultCwd !== b.defaultCwd
     || a.hostChatId !== b.hostChatId
     || a.revision !== b.revision
+    || a.blockedTaskCount !== b.blockedTaskCount
     || a.createdAt !== b.createdAt
     || a.updatedAt !== b.updatedAt
     || a.members.length !== b.members.length
@@ -428,6 +438,7 @@ export class GroupRoomSource implements GroupRoomSourceFace {
   private timer: ReturnType<typeof setTimeout> | undefined
   private inFlight: Promise<void> | undefined
   private failures = 0
+  private idlePolls = 0
   private disposed = false
   readonly domain?: GroupDomainSource
   readonly clearBoard?: (chatId: string) => Promise<void>
@@ -449,8 +460,13 @@ export class GroupRoomSource implements GroupRoomSourceFace {
       this.purgeTask = async (taskId: string) => {
         await callPanel(rpc, 'workbenchPurgeGroupTask', { groupId, taskId })
         await domain.refresh()
+        await this.refreshInternal(true)
       }
     }
+  }
+
+  hasSubscribers(): boolean {
+    return this.listeners.size > 0
   }
 
   getSnapshot = (): GroupRoomSnapshot => this.snapshot
@@ -459,6 +475,7 @@ export class GroupRoomSource implements GroupRoomSourceFace {
     if (this.disposed) return () => {}
     this.listeners.add(listener)
     if (this.listeners.size === 1) {
+      this.idlePolls = 0
       void this.refresh()
     }
     return () => {
@@ -468,12 +485,23 @@ export class GroupRoomSource implements GroupRoomSourceFace {
   }
 
   refresh = (): Promise<void> => {
+    this.idlePolls = 0
+    return this.refreshInternal(false)
+  }
+
+  private refreshInternal(forceFull: boolean): Promise<void> {
     if (this.disposed) return Promise.resolve()
     if (this.inFlight !== undefined) return this.inFlight
     this.clearTimer()
     const run = (async () => {
       try {
-        const raw = await callPanel(this.rpc, 'workbenchGroupPosts', { groupId: this.groupId }) as {
+        const lastSeq = !forceFull && this.snapshot.status === 'ready' && this.snapshot.entries.length > 0
+          ? this.snapshot.entries[this.snapshot.entries.length - 1]!.seq
+          : undefined
+        const raw = await callPanel(this.rpc, 'workbenchGroupPosts', {
+          groupId: this.groupId,
+          ...(lastSeq === undefined ? {} : { afterSeq: lastSeq }),
+        }) as {
           readonly group?: PanelGroupRecord
           readonly entries?: readonly PanelGroupRoomEntry[]
         } | undefined
@@ -484,12 +512,28 @@ export class GroupRoomSource implements GroupRoomSourceFace {
           this.emit()
           return
         }
-        const nextEntries = Array.isArray(raw.entries) ? raw.entries : []
-        const entriesRec = reconcileList(this.snapshot.entries, nextEntries, e => e.seq, roomEntryEqual)
+        const incoming = Array.isArray(raw.entries) ? raw.entries : []
+        let nextEntries: readonly PanelGroupRoomEntry[]
+        if (lastSeq === undefined) {
+          nextEntries = incoming
+        } else if (incoming.length === 0) {
+          nextEntries = this.snapshot.entries
+        } else if (incoming[0]!.seq > lastSeq) {
+          // Pure incremental delta strictly after `lastSeq`: append without copying/re-transferring history.
+          nextEntries = [...this.snapshot.entries, ...incoming]
+        } else {
+          // Fallback if host returned full history (e.g. older host ignoring `afterSeq`): merge cleanly.
+          nextEntries = incoming
+        }
+        const entriesRec = nextEntries === this.snapshot.entries
+          ? { items: this.snapshot.entries, changed: false }
+          : reconcileList(this.snapshot.entries, nextEntries, e => e.seq, roomEntryEqual)
         const groupUnchanged = this.snapshot.group !== undefined && groupEqual(this.snapshot.group, raw.group)
         if (this.snapshot.status === 'ready' && groupUnchanged && !entriesRec.changed) {
+          this.idlePolls += 1
           return
         }
+        this.idlePolls = 0
         this.snapshot = {
           status: 'ready',
           group: groupUnchanged ? this.snapshot.group : raw.group,
@@ -532,12 +576,15 @@ export class GroupRoomSource implements GroupRoomSourceFace {
 
   private scheduleNext(): void {
     this.clearTimer()
+    const baseDelay = this.idlePolls >= ROOM_IDLE_BACKOFF_POLLS
+      ? Math.max(this.pollMs, ROOM_IDLE_POLL_MS)
+      : this.pollMs
     const delay = this.failures === 0
-      ? this.pollMs
+      ? baseDelay
       : Math.min(MAX_BACKOFF_MS, this.pollMs * (2 ** Math.min(this.failures, 4)))
     this.timer = setTimeout(() => {
       this.timer = undefined
-      if (!this.disposed && this.listeners.size > 0) void this.refresh()
+      if (!this.disposed && this.listeners.size > 0) void this.refreshInternal(false)
     }, delay)
   }
 

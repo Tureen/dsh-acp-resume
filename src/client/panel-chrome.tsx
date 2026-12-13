@@ -476,8 +476,8 @@ const MARKDOWN_COMPACT_CSS = `
 .acp-room-post:hover .acp-room-post-foot, .acp-room-post:focus-within .acp-room-post-foot, .acp-room-post .acp-room-post-foot[data-always-visible] { opacity: 1; }
 .acp-room-post .acp-post-hover-actions { opacity: 0; transition: opacity var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease); }
 .acp-room-post:hover .acp-post-hover-actions, .acp-room-post:focus-within .acp-post-hover-actions { opacity: 1; }
-.acp-turn-row .acp-turn-hover-actions { opacity: 0; transition: opacity var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease); }
-.acp-turn-row:hover .acp-turn-hover-actions, .acp-turn-row:focus-within .acp-turn-hover-actions, .acp-turn-row:has([aria-expanded="true"]) .acp-turn-hover-actions, .acp-turn-row .acp-turn-hover-actions[data-always-visible] { opacity: 1; }
+.acp-turn-row .acp-turn-hover-actions { opacity: 0; pointer-events: none; transition: opacity var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease); }
+.acp-turn-row:hover .acp-turn-hover-actions, .acp-turn-row:focus-within .acp-turn-hover-actions, .acp-turn-row:has([aria-expanded="true"]) .acp-turn-hover-actions, .acp-turn-row .acp-turn-hover-actions[data-always-visible] { opacity: 1; pointer-events: auto; }
 .acp-room-header-toggle { transition: background-color var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease); }
 .acp-room-header-toggle:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .acp-room-header-toggle:focus-visible { outline: 1.5px solid var(--dsw-alias-state-business-primary); outline-offset: -1px; }

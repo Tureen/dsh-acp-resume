@@ -216,7 +216,7 @@ export function stripLeadingRoutingMentions(rawText: string, mentionNames: reado
   let rest = normalized.replace(/^[ \t\n]+/, '')
   let matchedAny = false
 
-  while (rest.startsWith('@')) {
+  while (rest.startsWith('@') || rest.startsWith('＠')) {
     const afterAt = rest.slice(1)
     const afterAtLower = afterAt.toLowerCase()
     let matchedLen: number | undefined

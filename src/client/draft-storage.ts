@@ -119,6 +119,11 @@ export function groupDraftKey(groupId: string): string {
   return `group:${groupId}`
 }
 
+/** Stable draft key for a Focus Direct View composer inside a Group (D113 A6). */
+export function groupFocusDraftKey(groupId: string, chatId: string): string {
+  return `group:${groupId}:focus:${chatId}`
+}
+
 /** Stable draft key for a Chat / Bot detail composer. */
 export function chatDraftKey(chatId: string): string {
   return `chat:${chatId}`

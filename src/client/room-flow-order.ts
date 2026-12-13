@@ -127,7 +127,9 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
     const srcReply = replyBySeq.get(entry.handoff.sourceReplySeq)
     if (srcReply === undefined) continue
     const rootSeq = resolveRootPostSeq(srcReply, postBySeq, replyBySeq)
-    if (rootSeq !== undefined && postBySeq.has(rootSeq)) {
+    // D113 B9: Never fold a handoff post into a collapsed `direct` post (which has no main-room block);
+    // let it render in the main room so its reply preserves `← 由 X 交接`.
+    if (rootSeq !== undefined && postBySeq.has(rootSeq) && !directPostTarget.has(rootSeq)) {
       foldedHandoffPost.set(entry.seq, { rootPostSeq: rootSeq, fromName: srcReply.authorName })
     }
   }
@@ -146,9 +148,22 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
 
   const slots: TimelineSlot[] = []
   const blockReplies = new Map<number, { readonly entry: PanelGroupReplyPost; readonly handoffFromName?: string }[]>()
+  /** D113 B2: Steered (`补充`) posts attached above their target turn's reply card inside the owning post block. */
+  const blockSteerPosts = new Map<number, PanelGroupUserPost[]>()
   const blockPostOrder: PanelGroupUserPost[] = []
   /** Tracks the slot index of each member's active `member-background-activity` notice so only the latest + count shows (1.9.4 P0). */
   const bgNoticeSlotByChat = new Map<string, { readonly index: number; readonly count: number }>()
+
+  // Pre-scan settled reply seqs per (postSeq, chatId) so a `steered: true` post can attach to the
+  // prior post block whose target reply settled AFTER `steer.seq` (or is still running/connecting).
+  const maxReplySeqByPostAndChat = new Map<string, number>()
+  for (const entry of scopedEntries) {
+    if (entry.kind === 'reply' && entry.inReplyToSeq > 0) {
+      const k = `${entry.inReplyToSeq}:${entry.chatId}`
+      const prev = maxReplySeqByPostAndChat.get(k)
+      if (prev === undefined || entry.seq > prev) maxReplySeqByPostAndChat.set(k, entry.seq)
+    }
+  }
 
   for (const entry of scopedEntries) {
     // S1 direct-chat collapsing
@@ -221,6 +236,29 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
     if (entry.kind === 'post') {
       // Handoff post whose sourceReply is in a visible block does not create a separate detached block.
       if (foldedHandoffPost.has(entry.seq)) continue
+      // D113 B2: Attach an in-flight steer (`补充`) post into the owning post block ABOVE the target's reply card
+      // so causal order always reads: Original Post -> Steer Supplement -> Settled/Running Reply.
+      if (entry.steered === true && entry.mentions.length > 0) {
+        let targetBlockSeq: number | undefined
+        for (let bi = blockPostOrder.length - 1; bi >= 0; bi -= 1) {
+          const prevPost = blockPostOrder[bi]!
+          const matchedMention = entry.mentions.some((cid) => {
+            if (!prevPost.mentions.includes(cid)) return false
+            const settledSeq = maxReplySeqByPostAndChat.get(`${prevPost.seq}:${cid}`)
+            return activeSet.has(cid) || (settledSeq !== undefined && settledSeq > entry.seq)
+          })
+          if (matchedMention) {
+            targetBlockSeq = prevPost.seq
+            break
+          }
+        }
+        if (targetBlockSeq !== undefined) {
+          const list = blockSteerPosts.get(targetBlockSeq) ?? []
+          list.push(entry)
+          blockSteerPosts.set(targetBlockSeq, list)
+          continue
+        }
+      }
       slots.push({ kind: 'post-block', post: entry })
       blockReplies.set(entry.seq, [])
       blockPostOrder.push(entry)
@@ -229,13 +267,14 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
 
     // Settled reply: resets any prior out-of-turn background notice accumulation for this member.
     bgNoticeSlotByChat.delete(entry.chatId)
+    const directSourceReply = entry.handoff?.sourceReplySeq !== undefined
+      ? replyBySeq.get(entry.handoff.sourceReplySeq)
+      : undefined
     const handoffInfo = foldedHandoffPost.get(entry.inReplyToSeq)
-      ?? (entry.handoff?.sourceReplySeq !== undefined
+      ?? (directSourceReply !== undefined
         ? (() => {
-            const src = replyBySeq.get(entry.handoff!.sourceReplySeq!)
-            if (src === undefined) return undefined
-            const root = resolveRootPostSeq(src, postBySeq, replyBySeq)
-            return root !== undefined && blockReplies.has(root) ? { rootPostSeq: root, fromName: src.authorName } : undefined
+            const root = resolveRootPostSeq(directSourceReply, postBySeq, replyBySeq)
+            return root !== undefined && blockReplies.has(root) ? { rootPostSeq: root, fromName: directSourceReply.authorName } : undefined
           })()
         : undefined)
 
@@ -244,7 +283,12 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
       continue
     }
     if (entry.inReplyToSeq > 0 && blockReplies.has(entry.inReplyToSeq)) {
-      blockReplies.get(entry.inReplyToSeq)!.push({ entry })
+      // D113 B9: Even when a handoff originated from a collapsed direct chat (so its sourceReply is not
+      // in a main-room block), preserve `handoffFromName` so the reply still shows `← 由 X 交接`.
+      blockReplies.get(entry.inReplyToSeq)!.push({
+        entry,
+        ...(directSourceReply === undefined ? {} : { handoffFromName: directSourceReply.authorName }),
+      })
       continue
     }
     // Reply whose original post is outside the loaded window: preserve in place.
@@ -354,6 +398,12 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
 
     const post = slot.post
     out.push({ kind: 'post', key: `post:${post.seq}`, entry: post })
+    const steerPosts = blockSteerPosts.get(post.seq)
+    if (steerPosts !== undefined) {
+      for (const steerPost of steerPosts) {
+        out.push({ kind: 'post', key: `post:${steerPost.seq}`, entry: steerPost })
+      }
+    }
 
     const replies = [...(blockReplies.get(post.seq) ?? [])]
     const actives = [...(blockActives.get(post.seq) ?? [])]

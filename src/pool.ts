@@ -492,6 +492,17 @@ export class GroupImageSteerUnsupportedError extends Error {
   }
 }
 
+/** Thrown when a Group Room or direct post carrying images targets a backend (such as Codex) that does not support image blocks (D113 A10). */
+export class GroupImageUnsupportedBackendError extends Error {
+  constructor(readonly chatId: string, readonly backend: string, readonly memberName?: string) {
+    super(`acp-resume: ${memberName ?? chatId} (${backend}) 暂不支持发送图片，请改用文字或选择支持图片的后端`)
+    this.name = 'GroupImageUnsupportedBackendError'
+  }
+}
+
+/** Faster stdin-EOF grace for confirmed-idle silent process refreshes triggered by group membership changes (D113 B4). */
+const FAST_IDLE_MCP_REFRESH_EOF_GRACE_MS = 600
+
 /** Optional observers of one {@link AcpSessionPool.send}; a throwing observer is contained. */
 export interface PoolSendHooks {
   /** Called once, before the message is sent, when a role was just provisioned on a fallback backend (D31); receives the fixed notice. */
@@ -1179,6 +1190,8 @@ export class AcpSessionPool {
    * discards it.
    */
   private readonly starting = new Map<string, OpenWindow>()
+  /** Synchronous single-flight send claims acquired BEFORE any pre-send close/refresh await (D113 A3). */
+  private readonly sendClaims = new Set<string>()
   private readonly backends: ReadonlyMap<string, BackendSpec>
   private readonly registry: ChatRegistry
   private readonly roster: Roster
@@ -1792,29 +1805,57 @@ export class AcpSessionPool {
   async send(chatId: string, message: string, signal?: AbortSignal, hooks: PoolSendHooks = {}): Promise<PoolSendResult> {
     this.assertLive()
     if (isAborted(signal)) throw new Error('acp-resume: send aborted before it started')
-    const entry = this.registry.get(chatId)
-    if (entry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
-    // Existing chats use their saved backend, not the admission policy for new chats.
-    const existing = this.live.get(chatId)
-    if (existing?.changing) throw new Error(`chat ${chatId} is changing session settings; try again when it finishes`)
-    if (existing?.busy === true || this.starting.has(chatId)) {
+    const initialEntry = this.registry.get(chatId)
+    if (initialEntry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
+    const initialLive = this.live.get(chatId)
+    if (initialLive?.changing) throw new Error(`chat ${chatId} is changing session settings; try again when it finishes`)
+    if (initialLive?.busy === true || this.starting.has(chatId) || this.sendClaims.has(chatId)) {
       throw new Error(`acp-resume: chat ${chatId} already has a prompt in flight. ${BUSY_TURN_GUIDANCE} ${IN_FLIGHT_STEER_HINT}`)
     }
-    if (existing?.closing !== undefined) {
-      // A release is underway: let it finish, then take the released path.
-      await existing.closing.catch(() => undefined)
-      return this.send(chatId, message, signal, hooks)
+    // D113 A3: Claim single-flight synchronously BEFORE any `await` (including `closing`,
+    // `processSettled`, or `dirtyMcpChats` refresh close) so concurrent `send()` or
+    // `approveGroupHandoff()` -> `assertSendable()` can NEVER penetrate the refresh window.
+    this.sendClaims.add(chatId)
+    try {
+      return await this.sendClaimed(chatId, message, signal, hooks)
+    } finally {
+      this.sendClaims.delete(chatId)
     }
-    if (existing?.conn.processSettled === true) {
-      // The process already exited: release the dead connection and reconnect.
-      await this.close(chatId).catch((error: unknown) => { this.report(error) })
-      return this.send(chatId, message, signal, hooks)
-    }
-    if (existing !== undefined && this.dirtyMcpChats.delete(chatId)) {
-      // Deferred MCP refresh from a prior membership change (1.9.4 P0 Rev 3): refresh cleanly before prompting.
-      this.clearDirtyMcpTimer(existing)
-      await this.close(chatId).catch((error: unknown) => { this.report(error) })
-      return this.send(chatId, message, signal, hooks)
+  }
+
+  private async sendClaimed(chatId: string, message: string, signal?: AbortSignal, hooks: PoolSendHooks = {}): Promise<PoolSendResult> {
+    let entry: RegistryEntry | undefined
+    let existing: LiveChat | undefined
+    for (;;) {
+      this.assertLive()
+      if (isAborted(signal)) throw new Error('acp-resume: send aborted before it started')
+      entry = this.registry.get(chatId)
+      if (entry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
+      existing = this.live.get(chatId)
+      if (existing?.changing) throw new Error(`chat ${chatId} is changing session settings; try again when it finishes`)
+      if (existing?.busy === true || this.starting.has(chatId)) {
+        throw new Error(`acp-resume: chat ${chatId} already has a prompt in flight. ${BUSY_TURN_GUIDANCE} ${IN_FLIGHT_STEER_HINT}`)
+      }
+      if (existing?.closing !== undefined) {
+        // A release is underway: let it finish while holding `sendClaims`, then re-check.
+        await existing.closing.catch(() => undefined)
+        continue
+      }
+      if (existing?.conn.processSettled === true) {
+        // The process already exited: release the dead connection while holding `sendClaims`.
+        await this.close(chatId).catch((error: unknown) => { this.report(error) })
+        continue
+      }
+      if (existing !== undefined && this.dirtyMcpChats.delete(chatId)) {
+        // Deferred MCP refresh from a prior membership change (1.9.4 P0 Rev 3 / D113 B4):
+        // refresh cleanly while holding `sendClaims`; use faster EOF grace when confirmed idle without background work.
+        this.clearDirtyMcpTimer(existing)
+        const fastIdle = !existing.busy && !this.hasRecentOutOfTurnActivity(existing) && existing.hasBackgroundWorkFlag !== true
+        await this.close(chatId, fastIdle ? { eofGraceMs: FAST_IDLE_MCP_REFRESH_EOF_GRACE_MS } : undefined)
+          .catch((error: unknown) => { this.report(error) })
+        continue
+      }
+      break
     }
 
     let freshSession = false
@@ -2104,7 +2145,7 @@ export class AcpSessionPool {
     const entry = this.registry.get(chatId)
     if (entry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
     const existing = this.live.get(chatId)
-    if (existing?.busy === true || this.starting.has(chatId)) {
+    if (existing?.busy === true || this.starting.has(chatId) || this.sendClaims.has(chatId)) {
       throw new Error(`acp-resume: chat ${chatId} already has a prompt in flight. ${BUSY_TURN_GUIDANCE} ${IN_FLIGHT_STEER_HINT}`)
     }
     // D93: the same refusal send() makes; checked here so a caller that does not await send() cannot lose the message.
@@ -2397,6 +2438,18 @@ export class AcpSessionPool {
       updatedAt: Date.now(),
     }
     this.registry.upsertBot(updated)
+    // D113 B8: When a Bot is renamed, refresh live group peers' MCP context so they address it by its new name.
+    if (name !== existing.name) {
+      const affectedChatIds = new Set<string>()
+      for (const group of this.registry.groups()) {
+        if (group.members.some(m => this.registry.get(m.chatId)?.botId === botId)) {
+          for (const m of group.members) affectedChatIds.add(m.chatId)
+        }
+      }
+      if (affectedChatIds.size > 0) {
+        this.refreshGroupMembersContext([...affectedChatIds], { revokeNow: false })
+      }
+    }
     return updated
   }
 
@@ -2661,6 +2714,7 @@ export class AcpSessionPool {
         ...(bot.model === undefined ? {} : { model: bot.model }),
         ...(bot.effort === undefined ? {} : { effort: bot.effort }),
         ...(bot.defaultCwd === undefined ? {} : { defaultCwd: bot.defaultCwd }),
+        ...(bot.avatar === undefined ? {} : { avatar: bot.avatar }),
         forkedFrom: bot.id,
         createdAt: now,
         updatedAt: now,
@@ -2967,13 +3021,22 @@ export class AcpSessionPool {
       targetNames = parsed.names
     }
 
-    // 1.9.4: If this post carries images and any addressed target is currently in-flight,
-    // fail explicitly before appending the post (never silently drop images on steer).
+    // 1.9.4 + D113 A10: If this post carries images, validate up front before appending the post:
+    // (1) reject backends that cannot receive image blocks (e.g. Codex) instead of silently dropping images;
+    // (2) reject steering an in-flight member with images.
     if (imageBlocks.length > 0) {
       for (const targetChatId of targetChatIds) {
+        const targetEntry = this.registry.get(targetChatId)
+        const targetPeer = peers.find(p => p.chatId === targetChatId)
+        if (targetEntry !== undefined) {
+          const backendName = this.backendName(targetEntry)
+          const backendSpec = this.backendFor(targetEntry)
+          if (backendSpec.protocol === 'codex') {
+            throw new GroupImageUnsupportedBackendError(targetChatId, backendName, targetPeer?.name)
+          }
+        }
         const live = this.live.get(targetChatId)
         if (live !== undefined && live.busy && live.closing === undefined) {
-          const targetPeer = peers.find(p => p.chatId === targetChatId)
           throw new GroupImageSteerUnsupportedError(targetChatId, targetPeer?.name)
         }
       }
@@ -3186,6 +3249,13 @@ export class AcpSessionPool {
     }
 
     this.assertSendable(chatId)
+    if (imageBlocks.length > 0) {
+      const backendName = this.backendName(entry)
+      const backendSpec = this.backendFor(entry)
+      if (backendSpec.protocol === 'codex') {
+        throw new GroupImageUnsupportedBackendError(chatId, backendName, this.displayNameForMember(entry))
+      }
+    }
 
     const peers = this.buildGroupPeers(group)
     const targetPeer = peers.find(p => p.chatId === chatId)
@@ -3548,6 +3618,7 @@ export class AcpSessionPool {
           durationMs: Math.max(0, settledAt - startedAt),
           ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
           ...(activities.length > 0 ? { activities } : {}),
+          ...(result.changedFiles !== undefined && result.changedFiles.length > 0 ? { changedFiles: result.changedFiles } : {}),
           handoff: handoffMeta,
           handoffChain,
         })
@@ -3624,6 +3695,13 @@ export class AcpSessionPool {
     }
 
     this.assertSendable(chatId)
+    if (origPost.images !== undefined && origPost.images.length > 0) {
+      const backendName = this.backendName(entry)
+      const backendSpec = this.backendFor(entry)
+      if (backendSpec.protocol === 'codex') {
+        throw new GroupImageUnsupportedBackendError(chatId, backendName, this.displayNameForMember(entry))
+      }
+    }
 
     const peers = this.buildGroupPeers(group)
     const targetPeer = peers.find(p => p.chatId === chatId)
@@ -3827,7 +3905,7 @@ export class AcpSessionPool {
     }
     this.dirtyMcpChats.delete(chatId)
     this.clearDirtyMcpTimer(live)
-    void this.close(chatId).catch((error: unknown) => { this.report(error) })
+    void this.close(chatId, { eofGraceMs: FAST_IDLE_MCP_REFRESH_EOF_GRACE_MS }).catch((error: unknown) => { this.report(error) })
   }
 
   /**
@@ -3991,7 +4069,7 @@ export class AcpSessionPool {
           if (outcome.transitionedToDone) {
             hints.push(`Task completed. If this produced reusable conclusions for peers, distill them into your own board via \`${writeBoardTool}\`.`)
           } else if (outcome.transitionedToBlocked) {
-            hints.push('Task marked blocked. Update your own board\'s `## 进行中` section with current status and next step so a peer or user can unblock it.')
+            hints.push(`Task marked blocked. Update your current status via \`${writeBoardTool}({ text, kind: "current" })\` with the blocker and next step so a peer or user can unblock it.`)
           }
           const clipTaskTitle = (raw: string): string => {
             const chars = Array.from(raw.trim())
@@ -4016,7 +4094,7 @@ export class AcpSessionPool {
               hints.push(`Task completed. If this produced reusable conclusions for peers, distill them into your own board via \`${writeBoardTool}\`.`)
             }
             if (outcome.transitionedToBlocked || outcome.handedOff) {
-              hints.push('Handoff rule (D101-C #8): update your own board\'s `## 进行中` section with current status and next step before handing off.')
+              hints.push(`Handoff rule (D101-C #8): update your current status via \`${writeBoardTool}({ text, kind: "current" })\` with current progress and next step before handing off.`)
             }
             const actKind: GroupTurnActivity['kind'] = outcome.task.status === 'blocked'
               ? 'task-blocked'
@@ -4576,12 +4654,12 @@ export class AcpSessionPool {
    * process is torn down. The chat leaves the live table only once its
    * process has exited; concurrent closes share one release.
    */
-  async close(chatId: string): Promise<void> {
+  async close(chatId: string, options?: { readonly eofGraceMs?: number }): Promise<void> {
     const pending = this.starting.get(chatId)
     if (pending !== undefined) await this.abortWindow(pending)
     const chat = this.live.get(chatId)
     if (chat === undefined) return
-    chat.closing ??= this.release(chatId, chat)
+    chat.closing ??= this.release(chatId, chat, options)
     return chat.closing
   }
 
@@ -4839,7 +4917,7 @@ export class AcpSessionPool {
     )
   }
 
-  private async release(chatId: string, chat: LiveChat): Promise<void> {
+  private async release(chatId: string, chat: LiveChat, options?: { readonly eofGraceMs?: number }): Promise<void> {
     // D99: revoke the companion MCP capability token immediately as release begins.
     this.opts.mainContextBridge?.revoke(chatId)
     // 1.9.4 P0: detach out-of-turn observer, cancel any pending settle-grace close timer, and flush buffered activity.
@@ -4877,7 +4955,7 @@ export class AcpSessionPool {
     this.clearIdleTimer(chat)
     await this.cancelInFlight(chat)
     try {
-      await chat.conn.dispose()
+      await chat.conn.dispose(options)
     } finally {
       // Leave the live table only after the process is gone (or its teardown
       // failed): until then a send sees `closing` and waits instead of opening

@@ -232,7 +232,8 @@ export interface AcpConnection {
   /** Best-effort `session/cancel` notification for the remote session. */
   notifyCancel(): void
   /** Send `session/cancel`, then tear the process down with the official ladder. Idempotent. */
-  dispose(): Promise<void>
+  /** Optional fast EOF grace override used only for confirmed-idle silent refreshes (D113 B4). */
+  dispose(options?: { readonly eofGraceMs?: number }): Promise<void>
 }
 
 /** How to establish the remote session when opening a connection. */
@@ -285,7 +286,8 @@ export interface AcpAdminConnection {
   readonly agentCapabilities?: AcpAgentCapabilities
   listSessions(cwd: string, cursor?: string): Promise<{ readonly sessions: readonly { readonly sessionId: string }[]; readonly nextCursor?: string }>
   deleteSession(sessionId: string): Promise<void>
-  dispose(): Promise<void>
+  /** Optional fast EOF grace override used only for confirmed-idle silent refreshes (D113 B4). */
+  dispose(options?: { readonly eofGraceMs?: number }): Promise<void>
 }
 
 /** One remote session as `session/list` returns it; only the id is needed here. */
@@ -1030,11 +1032,14 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
   signal?.addEventListener('abort', onAbort, { once: true })
 
   let processDisposal: Promise<void> | undefined
-  const dispose = (): Promise<void> => (processDisposal ??= (async () => {
+  const dispose = (options?: { readonly eofGraceMs?: number }): Promise<void> => (processDisposal ??= (async () => {
     // Cooperative cancel first (official dispose order); the ladder stays authoritative.
     sendRemoteCancel()
+    const eofGraceMs = options?.eofGraceMs !== undefined && Number.isFinite(options.eofGraceMs) && options.eofGraceMs > 0
+      ? Math.min(options.eofGraceMs, spec.disposeEofGraceMs)
+      : spec.disposeEofGraceMs
     try {
-      await disposeAcpChild(child, spec.disposeEofGraceMs)
+      await disposeAcpChild(child, eofGraceMs)
     } catch (error: unknown) {
       try { spec.onError?.(toError(error), 'error') } catch { /* sink cannot replace the failure */ }
       throw new Error(

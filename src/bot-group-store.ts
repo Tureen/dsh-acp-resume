@@ -1594,9 +1594,13 @@ export class BotMemoryStore {
  * Append-only, pointer-only JSONL room log (`groups/<groupId>.jsonl`).
  * Deliberately never stores `blocks`; tolerates malformed lines like `turn-log.ts`.
  */
+const GROUP_LOG_CACHE_MAX_GROUPS = 64
+
 export class GroupRoomLog {
   private readonly groupsDir: string
   private readonly seqByGroup = new Map<string, number>()
+  /** D113 A4: `mtimeMs:size` parsed cache aligned with `TurnLog` so idle room polls avoid re-reading/re-parsing JSONL. */
+  private readonly readCache = new Map<string, { readonly stamp: string; readonly entries: readonly GroupRoomEntry[] }>()
 
   constructor(registryPath: string, private readonly onWarn?: (message: string) => void) {
     this.groupsDir = join(dirname(registryPath), 'groups')
@@ -1615,32 +1619,54 @@ export class GroupRoomLog {
   /** Read valid entries from `groups/<groupId>.jsonl` (optionally filtered by `afterSeq` and tail `limit`). */
   read(groupId: string, options?: { readonly afterSeq?: number; readonly limit?: number }): readonly GroupRoomEntry[] {
     const file = this.pathFor(groupId)
-    if (!existsSync(file)) return []
-    let raw: string
+    let stamp: string
     try {
-      raw = readFileSync(file, 'utf8')
-    } catch (error: unknown) {
-      this.onWarn?.(`acp-resume: failed to read group room log ${groupId}: ${error instanceof Error ? error.message : String(error)}`)
+      const st = statSync(file)
+      stamp = `${st.mtimeMs}:${st.size}`
+    } catch {
+      this.readCache.delete(groupId)
       return []
     }
-    const entries: GroupRoomEntry[] = []
-    let maxSeq = 0
-    for (const line of raw.split('\n')) {
-      const trimmed = line.trim()
-      if (trimmed === '') continue
+    const cached = this.readCache.get(groupId)
+    let entries: readonly GroupRoomEntry[]
+    if (cached !== undefined && cached.stamp === stamp) {
+      // Refresh LRU position on hit.
+      this.readCache.delete(groupId)
+      this.readCache.set(groupId, cached)
+      entries = cached.entries
+    } else {
+      let raw: string
       try {
-        const parsed = JSON.parse(trimmed) as Record<string, unknown>
-        const entry = parseGroupRoomEntry(parsed)
-        if (entry !== undefined) {
-          entries.push(entry)
-          if (entry.seq > maxSeq) maxSeq = entry.seq
-        }
-      } catch {
-        // Skip corrupt lines without losing the rest of the room history (D18 discipline).
+        raw = readFileSync(file, 'utf8')
+      } catch (error: unknown) {
+        this.onWarn?.(`acp-resume: failed to read group room log ${groupId}: ${error instanceof Error ? error.message : String(error)}`)
+        return []
       }
+      const parsedEntries: GroupRoomEntry[] = []
+      let maxSeq = 0
+      for (const line of raw.split('\n')) {
+        const trimmed = line.trim()
+        if (trimmed === '') continue
+        try {
+          const parsed = JSON.parse(trimmed) as Record<string, unknown>
+          const entry = parseGroupRoomEntry(parsed)
+          if (entry !== undefined) {
+            parsedEntries.push(entry)
+            if (entry.seq > maxSeq) maxSeq = entry.seq
+          }
+        } catch {
+          // Skip corrupt lines without losing the rest of the room history (D18 discipline).
+        }
+      }
+      const prev = this.seqByGroup.get(groupId) ?? 0
+      if (maxSeq > prev) this.seqByGroup.set(groupId, maxSeq)
+      if (this.readCache.size >= GROUP_LOG_CACHE_MAX_GROUPS) {
+        const oldest = this.readCache.keys().next().value
+        if (oldest !== undefined) this.readCache.delete(oldest)
+      }
+      this.readCache.set(groupId, { stamp, entries: parsedEntries })
+      entries = parsedEntries
     }
-    const prev = this.seqByGroup.get(groupId) ?? 0
-    if (maxSeq > prev) this.seqByGroup.set(groupId, maxSeq)
 
     const afterSeq = options?.afterSeq
     const filtered = afterSeq === undefined ? entries : entries.filter(e => e.seq > afterSeq)
@@ -1724,6 +1750,7 @@ export class GroupRoomLog {
         }
     mkdirSync(dirname(file), { recursive: true })
     appendFileSync(file, `${JSON.stringify(entry)}\n`, 'utf8')
+    this.readCache.delete(groupId)
     this.trimIfNeeded(groupId, file)
     return entry
   }
@@ -1747,6 +1774,7 @@ export class GroupRoomLog {
       const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
       writeFileSync(tmp, `${lines.join('\n')}\n`, 'utf8')
       renameSync(tmp, file)
+      this.readCache.delete(groupId)
     } catch {
       // Best-effort trim; never fail the room post write.
     }
@@ -1790,6 +1818,7 @@ export class GroupRoomLog {
       const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
       writeFileSync(tmp, next.join('\n'), 'utf8')
       renameSync(tmp, file)
+      this.readCache.delete(groupId)
       return changed
     } catch (error: unknown) {
       this.onWarn?.(`acp-resume: failed to redact purged task ${taskId} from group room log ${groupId}: ${error instanceof Error ? error.message : String(error)}`)
@@ -1800,6 +1829,7 @@ export class GroupRoomLog {
   /** Remove the group's room log file. */
   remove(groupId: string): void {
     this.seqByGroup.delete(groupId)
+    this.readCache.delete(groupId)
     rmSync(this.pathFor(groupId), { force: true })
   }
 }
