@@ -127,7 +127,7 @@ export interface BotAvatarProps {
 
 const BADGE_BG: Record<Exclude<BotAvatarBadgeKind, 'idle'>, string> = {
   running: 'var(--dsw-alias-state-business-primary, #3B82F6)',
-  'needs-you': 'var(--dsw-alias-state-warning-primary, #D97706)',
+  'needs-you': 'var(--dsw-alias-state-warn-primary)',
   error: 'var(--dsw-alias-state-error-primary, #DC2626)',
 }
 

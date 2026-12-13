@@ -210,7 +210,8 @@ const styles = {
   taskAccentBlocked: {
     borderLeftWidth: 2,
     borderLeftStyle: 'solid',
-    borderLeftColor: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-error-primary))',
+    borderLeftColor: 'var(--dsw-alias-state-warn-primary)',
+    background: undefined,
   },
   taskAccentTodo: {
     border: 'none',
@@ -241,7 +242,7 @@ const styles = {
     fontSize: FONT_SIZE_MICRO,
     fontWeight: 600,
     lineHeight: '15px',
-    color: 'var(--dsw-alias-state-warning-primary, #D97706)',
+    color: 'var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary))',
   },
   boardCurrentText: {
     margin: 0,
@@ -280,7 +281,6 @@ const styles = {
     fontSize: FONT_SIZE_MICRO,
     lineHeight: 1.5,
     color: 'var(--dsw-alias-label-secondary)',
-    whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
     maxHeight: 220,
     overflowY: 'auto',
@@ -371,7 +371,7 @@ const styles = {
     fontVariantNumeric: 'tabular-nums',
   },
   itemCardBlocked: {
-    borderColor: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-border-l2))',
+    borderColor: 'var(--dsw-alias-state-warn-primary, var(--dsw-alias-border-l2))',
   },
   itemCardHighlighted: {
     outline: '1.5px solid var(--dsw-alias-brand-primary, var(--dsw-alias-link))',
@@ -448,7 +448,7 @@ const styles = {
     margin: 0,
     fontSize: FONT_SIZE_MICRO,
     lineHeight: 1.4,
-    color: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-error-primary))',
+    color: 'var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary))',
     overflowWrap: 'anywhere',
     overflow: 'hidden',
     display: '-webkit-box',
@@ -475,7 +475,7 @@ const styles = {
     margin: 0,
     fontSize: FONT_SIZE_MICRO,
     lineHeight: 1.45,
-    color: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-error-primary))',
+    color: 'var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary))',
     whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
   },
@@ -536,10 +536,10 @@ const styles = {
   emptyBoardRow: {
     display: 'flex',
     alignItems: 'center',
-    gap: 5,
-    padding: '6px 10px',
-    borderRadius: CARD_RADIUS,
-    border: CARD_BORDER,
+    gap: 6,
+    padding: '4px 4px',
+    borderRadius: 0,
+    border: 'none',
     background: 'transparent',
     minWidth: 0,
     boxSizing: 'border-box',
@@ -981,11 +981,14 @@ const TaskItemCard = memo(function TaskItemCard({
     )
   }
 
+  const isBlockedActive = !deleted && task.status === 'blocked'
   return (
     <div
+      className={isBlockedActive ? 'acp-task-blocked-surface' : undefined}
       style={cardStyle}
       data-domain-task={task.id}
       data-domain-task-status={deleted ? 'deleted' : task.status}
+      data-domain-task-blocked-surface={isBlockedActive ? '' : undefined}
       data-domain-task-expanded={expanded ? task.id : undefined}
     >
       <div style={styles.itemHeader}>
@@ -1062,10 +1065,11 @@ const TaskItemCard = memo(function TaskItemCard({
           ) : (
             <Button
               size="sm"
-              variant="outline"
+              variant={task.status === 'blocked' ? 'primary' : 'outline'}
               style={styles.taskHandoffBtn}
               disabled={handoffApproving}
               data-domain-task-handoff={task.id}
+              data-domain-task-handoff-tone={task.status === 'blocked' ? 'primary' : 'outline'}
               onClick={() => { onApproveHandoff?.(task, handoffTarget.chatId) }}
             >
               {handoffApproving
@@ -1163,7 +1167,7 @@ const BoardMemberCard = memo(function BoardMemberCard({
         data-domain-board={board.chatId}
         data-domain-board-empty={board.chatId}
       >
-        <BotAvatar botId={board.botId} chatId={board.chatId} name={board.authorName} avatar={avatar} size={18} badge={avatarBadge} still />
+        <BotAvatar botId={board.botId} chatId={board.chatId} name={board.authorName} avatar={avatar} size={16} badge={avatarBadge} still />
         <span style={styles.emptyBoardOwner} title={board.authorName}>{board.authorName}</span>
         <MetaDot style={META_DOT_INLINE_STYLE} />
         <span style={styles.emptyBoardLabel}>{t('boardEmpty')}</span>
@@ -1230,7 +1234,7 @@ const BoardMemberCard = memo(function BoardMemberCard({
       {hasTiered ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }} data-domain-board-tiered={board.chatId}>
           {tiered.current !== undefined ? (
-            <div style={styles.boardTierBlock} data-board-tier-current={board.chatId}>
+            <div style={styles.boardTierBlock} className="acp-board-current-md" data-board-tier-current={board.chatId}>
               <span style={styles.boardTierLabel}>{t('boardTierCurrent')}</span>
               <BoardMarkdownBlock
                 text={tiered.current.text}
@@ -1621,9 +1625,25 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                 {focusBot.memoryLoading === true ? (
                   <p style={styles.emptyText}>{t('loading')}</p>
                 ) : focusBot.memory !== undefined && focusBot.memory.trim() !== '' ? (
-                  <pre style={styles.memoryBox} data-focus-bot-memory-text="">
-                    {focusBot.memory.replace(/^\s*<!--\s*dsh-bot-(?:excerpts|self)\s*-->\s*$/gm, '').trim()}
-                  </pre>
+                  <div
+                    style={styles.memoryBox}
+                    className="acp-board-tier-md"
+                    data-focus-bot-memory-text=""
+                  >
+                    <AcpMarkdownLinks
+                      cwd={cwdByChatId?.get(focusBot.chatId) ?? ''}
+                      chatId={focusBot.chatId}
+                      onPreviewFile={onPreviewFile}
+                      onOpenWorkspacePath={onOpenWorkspacePath}
+                      t={t}
+                    >
+                      <DetailMarkdown
+                        text={focusBot.memory.replace(/^\s*<!--\s*dsh-bot-(?:excerpts|self)\s*-->\s*$/gm, '').trim()}
+                        variant="compact"
+                        t={t}
+                      />
+                    </AcpMarkdownLinks>
+                  </div>
                 ) : (
                   <p style={styles.emptyText} data-focus-bot-memory-empty="">{t('sharedDomainMemoryEmpty')}</p>
                 )}

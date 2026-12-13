@@ -675,13 +675,14 @@ describe('D104 Client UI + D105 §0 Left-Rail Mini Avatars & Exception-Only Head
     expect(container.querySelector('[data-group-toggle]')).toBeNull()
     expect(container.querySelector('[data-group-member-row]')).toBeNull()
 
-    // 8-member group renders 3 visible avatars (with running member prioritized first!) + "+5" overflow pill!
+    // 8-member group renders 3 visible avatars (with running member prioritized first!) + unified `8 人 ▾` trigger (zero `+5` overflow)!
     const avatars = [...container.querySelectorAll('[data-group-avatar-group="grp-8"]')]
     expect(avatars).toHaveLength(3)
     expect(avatars[0]!.getAttribute('data-group-avatar')).toBe('chat-7')
     expect(avatars[0]!.getAttribute('data-group-avatar-state')).toBe('running')
-    const overflow = container.querySelector('[data-group-avatar-overflow="grp-8"]')!
-    expect(overflow.textContent).toBe('+5')
-    expect(overflow.getAttribute('title')).toContain('成员')
+    expect(container.querySelector('[data-group-avatar-overflow="grp-8"]')).toBeNull()
+    const memberTrigger = container.querySelector('[data-group-member-menu-trigger="grp-8"][data-group-member-menu-source="rail"]')!
+    expect(memberTrigger.textContent).toContain('8 人')
+    expect(memberTrigger.getAttribute('title')).toContain('成员')
   })
 })

@@ -521,9 +521,10 @@ describe('1.9.2-A Items 5, 7, 8, 9 & Added ②: Message style, Memory read-only,
     expect(postRow.querySelector('[data-room-target-badge]')?.textContent).toContain('架构师')
     expect(postRow.style.maxWidth).toBe('var(--dsh-chat-content-width, 736px)')
 
-    // Settled reply card: collapsed has strictly 2 direct children (header + body), zero save-memory button!
+    // Settled reply card (D112): collapsed has strictly 3 direct children (header + body + quiet timestamp footer), zero save-memory button!
     const replyCard = container.querySelector('[data-room-reply="2"]') as HTMLElement
-    expect(replyCard.children.length).toBe(2)
+    expect(replyCard.children.length).toBe(3)
+    expect(replyCard.querySelector('[data-room-reply-footer="2"] [data-room-reply-time="2"]')).not.toBeNull()
     expect(replyCard.querySelector('[data-room-save-memory]')).toBeNull()
     const replyBody = replyCard.querySelector('[data-room-reply-body]') as HTMLElement
     expect(replyBody.style.maxWidth).toBe('var(--dsh-chat-content-width, 736px)')

@@ -22,6 +22,7 @@ import type { Virtualizer } from '@tanstack/react-virtual'
 import { BotAvatar, type BotAvatarBadgeKind } from './bot-avatar.tsx'
 import { ChatSettingsForm } from './ChatSettings.tsx'
 import { DetailMarkdown } from './detail-markdown.tsx'
+import { GroupMemberMenu, type GroupMemberMenuItem } from './group-member-menu.tsx'
 import { AcpMarkdownLinks, resolveChatFilePath, type OpenWorkspacePathFn, type WorkbenchFilePreviewRequest } from './markdown-links.tsx'
 import { RoomActivityChips, SharedDomainPanel, type SharedDomainFocusBotInfo, type SharedDomainHandoffMember, type SharedDomainHighlight } from './SharedDomainPanel.tsx'
 import { chatDotState, ChatStateDot, LiveElapsed } from './ChatsPanel.tsx'
@@ -728,6 +729,7 @@ const styles = {
     display: 'inline-flex',
     alignItems: 'center',
     gap: 6,
+    flex: '1 1 auto',
     minWidth: 0,
     overflow: 'hidden',
   },
@@ -839,22 +841,64 @@ const styles = {
   },
   replyAuthor: {
     fontSize: FONT_SIZE_SECONDARY,
-    fontWeight: 600,
+    fontWeight: 500,
     color: 'var(--dsw-alias-label-primary)',
-    minWidth: 0,
+    minWidth: 40,
     flex: '0 1 auto',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  runningCardRow: {
+    ...READING_COLUMN_STYLE,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 8,
+    padding: '2px 2px 12px 10px',
+    borderLeft: '2px solid var(--dsw-alias-state-business-primary)',
+    borderBottom: '0.5px solid var(--dsw-alias-border-l1)',
+  },
+  replyQuietFooter: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    minWidth: 0,
+    flexWrap: 'wrap',
+    marginTop: 2,
+  },
+  replyFooterLeft: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+    minWidth: 0,
+    flex: '0 1 auto',
+  },
+  replyFooterTime: {
+    flex: 'none',
+    marginLeft: 'auto',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontVariantNumeric: 'tabular-nums',
     whiteSpace: 'nowrap',
   },
   replyCwd: {
     fontSize: FONT_SIZE_SMALL,
     color: 'var(--dsw-alias-label-tertiary)',
     minWidth: 0,
-    flex: '1 1 60px',
+    flex: '0 2 auto',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
+  },
+  replyHandoffFromTag: {
+    display: 'inline-block',
+    maxWidth: 128,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    verticalAlign: 'bottom',
   },
   replyStatus: {
     flex: 'none',
@@ -1111,8 +1155,8 @@ const styles = {
     display: 'flex',
     flexDirection: 'column',
     gap: 6,
-    padding: '10px 16px 12px',
-    borderTop: '0.5px solid var(--dsw-alias-border-l2)',
+    padding: '6px 16px 12px',
+    borderTop: 'none',
     background: 'var(--dsw-alias-bg-base)',
     minWidth: 0,
   },
@@ -1172,8 +1216,8 @@ const styles = {
     display: 'flex',
     alignItems: 'flex-end',
     gap: 8,
-    padding: '8px 10px',
-    borderRadius: 10,
+    padding: '8px 12px',
+    borderRadius: 'var(--dsw-radius-xl, 16px)',
     border: '0.5px solid var(--dsw-alias-border-l2)',
     background: 'var(--dsw-alias-bg-layer-1)',
     minWidth: 0,
@@ -1513,11 +1557,18 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   const isHandoff = entry.handoff !== undefined
   const hasTags = recipients.length > 0 || isSteer || isHandoff || isMemo
   const images = entry.images ?? []
+  const [copiedPost, setCopiedPost] = useState(false)
   // D105: Strip leading routing `@member` tokens already shown in the `→ <recipients>` tag outside the bubble.
   const displayText = useMemo(
     () => stripLeadingRoutingMentions(entry.text, recipients),
     [entry.text, recipients],
   )
+  const handleCopyPost = useCallback(() => {
+    if (displayText === '') return
+    try { void navigator.clipboard?.writeText(displayText) } catch { /* ignore */ }
+    setCopiedPost(true)
+    setTimeout(() => { setCopiedPost(false) }, 1500)
+  }, [displayText])
   const firstLine = useMemo(
     () => extractUserPostPreview(entry.text, recipients),
     [entry.text, recipients],
@@ -1574,6 +1625,20 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
       <span title={formatTurnTimeTitle(t, { at: entry.at }, now)}>
         {formatTurnTime(t, { at: entry.at }, now)}
       </span>
+      {displayText !== '' ? (
+        <span className="acp-post-hover-actions" style={{ display: 'inline-flex', alignItems: 'center' }}>
+          <Button
+            size="sm"
+            variant="ghost"
+            style={{ ...GHOST_LINK_STYLE, height: 18, padding: '0 4px', fontSize: FONT_SIZE_MICRO }}
+            aria-label={t(copiedPost ? 'roomCopiedPrompt' : 'roomCopyPrompt')}
+            data-room-post-copy={entry.seq}
+            onClick={handleCopyPost}
+          >
+            {t(copiedPost ? 'roomCopiedPrompt' : 'roomCopyPrompt')}
+          </Button>
+        </span>
+      ) : null}
     </>
   )
 
@@ -1620,7 +1685,7 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
       collapseLines={GROUP_USER_FOLD_LINES}
       collapseChars={GROUP_USER_FOLD_CHARS}
       collapsedPreview={firstLine}
-      alwaysShowFooter={hasTags}
+      alwaysShowFooter
       dataAttributes={{
         'data-room-post': String(entry.seq),
         'data-room-memo': isMemo ? '' : undefined,
@@ -1703,167 +1768,6 @@ function ReplyOverflowMenu({
         </Button>
       )}
     />
-  )
-}
-
-/**
- * Member switcher dropdown in Focus Direct View header (1.9.4.1 / Bug ⑤-ⓑ):
- * Lets the user switch directly between group members from the Focus header using the exact same
- * behavior as clicking a member avatar in the left rail (idle -> focus direct, running -> locate).
- */
-function FocusMemberSwitcher({
-  focusedMember,
-  members,
-  optimisticPending,
-  onPickMember,
-  t,
-}: {
-  readonly focusedMember: ResolvedRoomMember
-  readonly members: readonly ResolvedRoomMember[]
-  readonly optimisticPending: ReadonlyMap<string, unknown>
-  readonly onPickMember: (member: ResolvedRoomMember) => void
-  readonly t: PanelTranslate
-}): ReactNode {
-  const [open, setOpen] = useState(false)
-  const [coords, setCoords] = useState<{ readonly top: number; readonly left: number }>({ top: 0, left: 0 })
-  const triggerRef = useRef<HTMLButtonElement>(null)
-  const menuRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    if (!open) return
-    const handlePointerDown = (e: PointerEvent) => {
-      const target = e.target
-      if (target instanceof Node) {
-        if (triggerRef.current?.contains(target) === true) return
-        if (menuRef.current?.contains(target) === true) return
-      }
-      setOpen(false)
-    }
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopPropagation()
-        setOpen(false)
-        requestAnimationFrame(() => { triggerRef.current?.focus() })
-      }
-    }
-    document.addEventListener('pointerdown', handlePointerDown)
-    document.addEventListener('keydown', handleKeyDown, true)
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown)
-      document.removeEventListener('keydown', handleKeyDown, true)
-    }
-  }, [open])
-
-  const menuEl = open ? (
-    <div
-      ref={menuRef}
-      style={{ position: 'fixed', zIndex: 1200, top: coords.top, left: coords.left }}
-    >
-      <MenuSurface
-        compact
-        role="menu"
-        aria-label={t('roomFocusSwitchMemberAria')}
-        style={styles.focusMemberSwitcherMenu}
-        data-focus-member-switcher-menu=""
-      >
-        {members.map((member) => {
-          const isRunning = member.chat.inFlight !== undefined || optimisticPending.has(member.chatId)
-          const badge = avatarBadgeForMember(member.chat, optimisticPending.has(member.chatId))
-          const isCurrent = member.chatId === focusedMember.chatId
-          const statusText = isRunning
-            ? t('railAvatarOverflowStatusRunning')
-            : badge === 'error'
-              ? t('railAvatarOverflowStatusError')
-              : t('railAvatarOverflowStatusIdle')
-          const statusColor = isRunning
-            ? 'var(--dsw-alias-state-business-primary)'
-            : badge === 'error'
-              ? 'var(--dsw-alias-state-error-primary)'
-              : 'var(--dsw-alias-label-tertiary)'
-          return (
-            <button
-              key={member.chatId}
-              type="button"
-              role="menuitem"
-              className="acp-overflow-member-btn"
-              style={{
-                ...styles.focusMemberSwitcherItem,
-                ...(isCurrent ? { background: 'var(--dsw-alias-interactive-bg-selected)' } : {}),
-              }}
-              data-focus-switch-member={member.chatId}
-              aria-current={isCurrent ? 'true' : undefined}
-              onClick={() => {
-                setOpen(false)
-                if (!isCurrent) onPickMember(member)
-              }}
-            >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden', flex: '1 1 auto' }}>
-                <BotAvatar
-                  botId={member.botId}
-                  chatId={member.chatId}
-                  name={member.name}
-                  avatar={member.avatar}
-                  size={18}
-                  badge={badge}
-                  still
-                />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: isCurrent ? 600 : 400 }}>
-                  {member.name}
-                </span>
-              </span>
-              <span style={{ flex: 'none', fontSize: FONT_SIZE_MICRO, lineHeight: '16px', color: statusColor }}>
-                {statusText}
-              </span>
-            </button>
-          )
-        })}
-      </MenuSurface>
-    </div>
-  ) : null
-
-  return (
-    <>
-      <button
-        ref={triggerRef}
-        type="button"
-        className="acp-context-trigger"
-        style={styles.focusMemberSwitcherBtn}
-        data-focus-member-switcher=""
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label={t('roomFocusSwitchMemberAria')}
-        title={focusedMember.name}
-        onClick={() => {
-          if (open) {
-            setOpen(false)
-          } else {
-            const rect = triggerRef.current?.getBoundingClientRect()
-            if (rect !== undefined) {
-              const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
-              setCoords({
-                top: rect.bottom + 4,
-                left: Math.max(8, Math.min(rect.left, vw - 240)),
-              })
-            }
-            setOpen(true)
-          }
-        }}
-      >
-        <BotAvatar
-          botId={focusedMember.botId}
-          chatId={focusedMember.chatId}
-          name={focusedMember.name}
-          avatar={focusedMember.avatar}
-          size={20}
-          badge={avatarBadgeForMember(focusedMember.chat, optimisticPending.has(focusedMember.chatId))}
-          still
-        />
-        <h2 style={styles.heading} data-room-title="">{focusedMember.name}</h2>
-        {CHEVRON_DOWN_ICON}
-      </button>
-      {menuEl !== null && typeof document !== 'undefined' ? createPortal(menuEl, document.body) : menuEl}
-    </>
   )
 }
 
@@ -2277,7 +2181,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
   const handleExpandedHeaderClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     if (!expanded) return
     const target = e.target
-    if (target instanceof HTMLElement && target.closest('button, a, [role="menuitem"]') !== null) return
+    if (target instanceof HTMLElement && target.closest('button, a, [role="button"], [role="menuitem"]') !== null) return
     onToggleExpand(cardKey)
   }, [cardKey, expanded, onToggleExpand])
   const handleProcessEsc = useCallback((e: React.KeyboardEvent) => {
@@ -2331,7 +2235,13 @@ const GroupReplyCard = memo(function GroupReplyCard({
           <span style={styles.replyAuthor} title={entry.authorName} data-room-reply-author="">{entry.authorName}</span>
           {authorDeleted ? <Tag tone="neutral">{t('roomAuthorDeleted')}</Tag> : null}
           {handoffFromName !== undefined ? (
-            <Tag tone="info"><span data-room-handoff-from={handoffFromName}>{t('roomHandoffFromBadge', { name: handoffFromName })}</span></Tag>
+            <span style={{ flex: '0 1 auto', minWidth: 0, overflow: 'hidden' }} title={t('roomHandoffFromBadge', { name: handoffFromName })}>
+              <Tag tone="info">
+                <span style={styles.replyHandoffFromTag} data-room-handoff-from={handoffFromName}>
+                  {t('roomHandoffFromBadge', { name: handoffFromName })}
+                </span>
+              </Tag>
+            </span>
           ) : null}
           <MetaDot style={META_DOT_COMPACT_STYLE} />
           <span style={styles.replyCwd} title={entry.cwd} data-room-reply-cwd="">{shortRepo}</span>
@@ -2506,28 +2416,30 @@ const GroupReplyCard = memo(function GroupReplyCard({
           ) : null}
         </div>
       ) : null}
-      {hasDeliverablesBar || (!expanded && hasMore) ? (
+      {deliverableFiles.length > 0 ? (
         <div style={styles.replyFooterBar} data-room-deliverables="">
           <div style={styles.deliverablesRow}>
-            {deliverableFiles.length > 0 ? (
-              <ReplyDeliverablesFiles
-                chatId={entry.chatId}
-                cwd={entry.cwd}
-                files={deliverableFiles}
-                onPreviewFile={onPreviewFile}
-                onOpenWorkspacePath={onOpenWorkspacePath}
-                t={t}
-              />
-            ) : null}
-            {hasActivities && onSelectActivity !== undefined ? (
-              <RoomActivityChips
-                entry={entry}
-                onSelectActivity={onSelectActivity}
-                t={t}
-              />
-            ) : null}
+            <ReplyDeliverablesFiles
+              chatId={entry.chatId}
+              cwd={entry.cwd}
+              files={deliverableFiles}
+              onPreviewFile={onPreviewFile}
+              onOpenWorkspacePath={onOpenWorkspacePath}
+              t={t}
+            />
           </div>
-          {!expanded && hasMore ? (
+        </div>
+      ) : null}
+      <div style={styles.replyQuietFooter} data-room-reply-footer={entry.seq} data-room-reading-col="">
+        <div style={styles.replyFooterLeft}>
+          {hasActivities && onSelectActivity !== undefined ? (
+            <RoomActivityChips
+              entry={entry}
+              onSelectActivity={onSelectActivity}
+              t={t}
+            />
+          ) : null}
+          {!focusMode && !expanded && hasMore ? (
             <Button
               size="sm"
               variant="ghost"
@@ -2539,7 +2451,14 @@ const GroupReplyCard = memo(function GroupReplyCard({
             </Button>
           ) : null}
         </div>
-      ) : null}
+        <span
+          style={styles.replyFooterTime}
+          data-room-reply-time={entry.seq}
+          title={formatTurnTimeTitle(t, { at: entry.at }, now)}
+        >
+          {formatTurnTime(t, { at: entry.at }, now)}
+        </span>
+      </div>
       {handoffItems !== undefined && handoffItems.length > 0 ? (
         <div style={styles.handoffList} data-room-handoff-list={entry.seq} data-room-reading-col="">
           {handoffItems.map((item) => {
@@ -2688,7 +2607,7 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   const handleExpandedHeaderClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     if (!expanded) return
     const target = e.target
-    if (target instanceof HTMLElement && target.closest('button, a, [role="menuitem"]') !== null) return
+    if (target instanceof HTMLElement && target.closest('button, a, [role="button"], [role="menuitem"]') !== null) return
     onToggleExpand(cardKey)
   }, [cardKey, expanded, onToggleExpand])
   const handleTailClick = useCallback(() => {
@@ -2717,13 +2636,19 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
     <ConversationTurnHeader
       dotState={undefined}
       stillDot={!tabVisible}
-      alwaysShowActions
+      alwaysShowActions={false}
       lead={(
         <>
           <BotAvatar botId={member.botId} chatId={member.chatId} name={member.name} avatar={member.avatar} size={18} badge="running" still />
           <span style={styles.replyAuthor} title={member.name}>{member.name}</span>
           {handoffFromName !== undefined ? (
-            <Tag tone="info"><span data-room-handoff-from={handoffFromName}>{t('roomHandoffFromBadge', { name: handoffFromName })}</span></Tag>
+            <span style={{ flex: '0 1 auto', minWidth: 0, overflow: 'hidden' }} title={t('roomHandoffFromBadge', { name: handoffFromName })}>
+              <Tag tone="info">
+                <span style={styles.replyHandoffFromTag} data-room-handoff-from={handoffFromName}>
+                  {t('roomHandoffFromBadge', { name: handoffFromName })}
+                </span>
+              </Tag>
+            </span>
           ) : null}
           <MetaDot style={META_DOT_COMPACT_STYLE} />
           <span style={styles.replyCwd} title={member.cwd} data-room-running-cwd="">{shortRepo}</span>
@@ -2740,22 +2665,22 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
       processTriggerRef={processTriggerRef}
       onToggleProcess={handleToggle}
       onProcessKeyDown={handleProcessEsc}
+      pinnedActions={onStopMember !== undefined ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          style={styles.replyIconBtn}
+          disabled={stopping}
+          aria-label={t('roomStopMemberAria', { name: member.name })}
+          title={t('roomStopMemberAria', { name: member.name })}
+          data-room-stop-member={member.chatId}
+          onClick={handleStop}
+        >
+          {STOP_ICON}
+        </Button>
+      ) : undefined}
       actions={(
         <>
-          {onStopMember !== undefined ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              style={styles.replyIconBtn}
-              disabled={stopping}
-              aria-label={t('roomStopMemberAria', { name: member.name })}
-              title={t('roomStopMemberAria', { name: member.name })}
-              data-room-stop-member={member.chatId}
-              onClick={handleStop}
-            >
-              {STOP_ICON}
-            </Button>
-          ) : null}
           {!focusMode ? (
             <Button
               size="sm"
@@ -2785,9 +2710,10 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   return (
     <article
       className={flashHighlight ? 'acp-turn-row acp-turn-locate-flash' : 'acp-turn-row'}
-      style={styles.replyRow}
+      style={styles.runningCardRow}
       data-room-card-key={cardKey}
       data-room-running-card={member.chatId}
+      data-room-running-accent=""
       data-room-running-expanded={expanded ? '' : undefined}
       data-room-flash-highlight={flashHighlight ? '' : undefined}
       data-detail-offscreen={!tabVisible ? '' : undefined}
@@ -4724,6 +4650,34 @@ export function GroupRoomView({
     }
   }, [focusMemoryState.content, focusMemoryState.loading, focusedMember])
 
+  const roomMenuItems = useMemo<readonly GroupMemberMenuItem[]>(
+    () => members.map(m => {
+      const isRunning = m.chat.inFlight !== undefined || optimisticPending.has(m.chatId)
+      const badge = avatarBadgeForMember(m.chat, optimisticPending.has(m.chatId))
+      return {
+        chatId: m.chatId,
+        botId: m.botId,
+        name: m.name,
+        avatar: m.avatar,
+        cwd: m.cwd,
+        running: isRunning,
+        hasError: badge === 'error',
+        isHost: m.chatId === activeGroup.hostChatId,
+      }
+    }),
+    [activeGroup.hostChatId, members, optimisticPending],
+  )
+  const roomDuplicateNames = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const m of members) {
+      const key = m.name.trim().toLowerCase()
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    const dups = new Set<string>()
+    for (const [k, n] of counts) if (n > 1) dups.add(k)
+    return dups
+  }, [members])
+
   return (
     <section
       ref={rootRef}
@@ -4749,20 +4703,37 @@ export function GroupRoomView({
               </Button>
               <span style={styles.focusHeaderSep} aria-hidden="true">›</span>
               {members.length > 1 ? (
-                <FocusMemberSwitcher
-                  focusedMember={focusedMember}
-                  members={members}
-                  optimisticPending={optimisticPending}
-                  onPickMember={(member) => {
-                    const isRunning = member.chat.inFlight !== undefined || optimisticPending.has(member.chatId)
-                    if (isRunning) {
-                      onFocusChat?.(undefined)
-                      locateMemberCard(member.chatId)
-                    } else if (onFocusChat !== undefined) {
-                      onFocusChat(member.chatId)
-                    } else {
-                      onOpenChat(member.chatId)
-                    }
+                <GroupMemberMenu
+                  menuId={activeGroup.id}
+                  source="focus-header"
+                  members={roomMenuItems}
+                  selectedChatId={focusedMember.chatId}
+                  duplicateBotNames={roomDuplicateNames}
+                  openOnHover={false}
+                  triggerAriaLabel={t('roomFocusSwitchMemberAria')}
+                  triggerTitle={focusedMember.name}
+                  triggerStyle={styles.focusMemberSwitcherBtn}
+                  triggerDataAttrs={{ 'data-focus-member-switcher': '' }}
+                  menuDataAttrs={{ 'data-focus-member-switcher-menu': '' }}
+                  triggerContent={(
+                    <>
+                      <BotAvatar
+                        botId={focusedMember.botId}
+                        chatId={focusedMember.chatId}
+                        name={focusedMember.name}
+                        avatar={focusedMember.avatar}
+                        size={20}
+                        badge={avatarBadgeForMember(focusedMember.chat, optimisticPending.has(focusedMember.chatId))}
+                        still
+                      />
+                      <h2 style={styles.heading} data-room-title="">{focusedMember.name}</h2>
+                      {CHEVRON_DOWN_ICON}
+                    </>
+                  )}
+                  onSelectMember={(picked) => {
+                    if (picked.chatId === focusedMember.chatId) return
+                    if (onFocusChat !== undefined) onFocusChat(picked.chatId)
+                    else onOpenChat(picked.chatId)
                   }}
                   t={t}
                 />
@@ -4900,19 +4871,14 @@ export function GroupRoomView({
               const differsFromGroupCwd = activeGroup.defaultCwd !== undefined
                 && normalizeDir(activeGroup.defaultCwd) !== ''
                 && normalizeDir(member.cwd) !== normalizeDir(activeGroup.defaultCwd)
-              const pillTitle = isRunning
-                ? t('roomMemberLocateRunningTitle', { name: member.name, cwd: shortCwd })
-                : t('roomMemberOpenChatTitle', { name: member.name, cwd: shortCwd })
+              const pillTitle = t('roomMemberOpenChatTitle', { name: member.name, cwd: shortCwd })
               return (
                 <span key={member.chatId} style={styles.memberChipGroup} data-room-member-group={member.chatId}>
                   <Pill
-                    onClick={() => {
-                      if (isRunning) locateMemberCard(member.chatId)
-                      else onOpenChat(member.chatId)
-                    }}
+                    onClick={() => { onOpenChat(member.chatId) }}
                     title={pillTitle}
                     data-room-member-pill={member.chatId}
-                    data-room-member-action={isRunning ? 'locate' : 'open'}
+                    data-room-member-action="open"
                   >
                     <span style={styles.memberPillInner}>
                       <BotAvatar
@@ -4958,15 +4924,40 @@ export function GroupRoomView({
                 </span>
               )
             })}
-            {members.length > 4 ? (
-              <span
-                style={styles.memberStripMore}
-                data-room-members-more={members.length - 4}
-                title={members.slice(4).map(m => `${m.name} (${shortRepoName(m.cwd)})`).join(', ')}
-              >
-                {t('roomMemberStripMore', { count: members.length - 4 })}
-              </span>
-            ) : null}
+            <GroupMemberMenu
+              menuId={activeGroup.id}
+              source="room-header"
+              members={roomMenuItems}
+              duplicateBotNames={roomDuplicateNames}
+              triggerLabel={t('roomMemberStripMenuLabel', { count: members.length })}
+              triggerAriaLabel={t('railGroupMembersAria', { count: members.length })}
+              triggerTitle={t('railGroupMembersTitle', {
+                count: members.length,
+                names: members.map(m => m.name).join('、'),
+              })}
+              triggerStyle={{
+                flex: 'none',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 3,
+                height: 24,
+                padding: '0 8px',
+                borderRadius: 999,
+                border: '0.5px solid var(--dsw-alias-border-l2)',
+                background: 'var(--dsw-alias-bg-layer-2)',
+                color: 'var(--dsw-alias-label-secondary)',
+                fontFamily: 'inherit',
+                fontSize: FONT_SIZE_MICRO,
+                fontWeight: 500,
+                lineHeight: '18px',
+                fontVariantNumeric: 'tabular-nums',
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+              onSelectMember={(picked) => { onOpenChat(picked.chatId) }}
+              t={t}
+            />
           </div>
         ) : null}
       </header>

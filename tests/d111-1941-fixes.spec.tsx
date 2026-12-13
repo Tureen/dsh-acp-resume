@@ -282,31 +282,32 @@ describe('1.9.4.1 Bug Fixes (5 post-1.9.4 user-reported issues)', () => {
       />,
     )
 
-    // Mutation guard: `+3` MUST be a <button>, never a <span>!
-    const overflowBtn = container.querySelector('[data-group-avatar-overflow="grp-6"]') as HTMLElement
-    expect(overflowBtn).not.toBeNull()
-    expect(overflowBtn.tagName).toBe('BUTTON')
-    expect(overflowBtn.textContent).toBe('+3')
+    // Mutation guard (D112): unified `6 人 ▾` <button> replaces `+3`, lists ALL 6 members (not only overflow)!
+    expect(container.querySelector('[data-group-avatar-overflow="grp-6"]')).toBeNull()
+    const memberTrigger = container.querySelector('[data-group-member-menu-trigger="grp-6"][data-group-member-menu-source="rail"]') as HTMLElement
+    expect(memberTrigger).not.toBeNull()
+    expect(memberTrigger.tagName).toBe('BUTTON')
+    expect(memberTrigger.textContent).toContain('6 人')
 
-    // Click opens portaled MenuSurface with the 3 remaining members
-    fireEvent.click(overflowBtn)
-    const menu = document.body.querySelector('[data-group-avatar-overflow-menu="grp-6"]')!
+    // Click opens portaled shared GroupMemberMenu with all 6 members
+    fireEvent.click(memberTrigger)
+    const menu = document.body.querySelector('[data-group-member-menu="grp-6"][data-group-member-menu-source="rail"]')!
     expect(menu).not.toBeNull()
-    const items = Array.from(menu.querySelectorAll('[data-group-overflow-member]'))
-    expect(items).toHaveLength(3)
-    expect(items.map(el => el.getAttribute('data-group-overflow-member'))).toEqual(['chat-4', 'chat-5', 'chat-6'])
+    const items = Array.from(menu.querySelectorAll('[data-group-member-menu-item]'))
+    expect(items).toHaveLength(6)
+    expect(items.map(el => el.getAttribute('data-group-member-menu-item'))).toEqual(['chat-1', 'chat-2', 'chat-3', 'chat-4', 'chat-5', 'chat-6'])
 
     // Esc closes menu
     fireEvent.keyDown(document, { key: 'Escape' })
-    expect(document.body.querySelector('[data-group-avatar-overflow-menu="grp-6"]')).toBeNull()
+    expect(document.body.querySelector('[data-group-member-menu="grp-6"]')).toBeNull()
 
-    // Hover also opens menu, and clicking an overflow member opens Focus Direct View on that member!
-    fireEvent.mouseEnter(overflowBtn)
-    const menuAfterHover = document.body.querySelector('[data-group-avatar-overflow-menu="grp-6"]')!
-    expect(menuAfterHover).not.toBeNull()
-    const bot5Item = menuAfterHover.querySelector('[data-group-overflow-member="chat-5"]') as HTMLButtonElement
+    // Re-open menu and click Bot 5 -> enters Focus Direct View on chat-5!
+    fireEvent.click(memberTrigger)
+    const menuAgain = document.body.querySelector('[data-group-member-menu="grp-6"][data-group-member-menu-source="rail"]')!
+    expect(menuAgain).not.toBeNull()
+    const bot5Item = menuAgain.querySelector('[data-group-member-menu-item="chat-5"]') as HTMLButtonElement
     await act(async () => { fireEvent.click(bot5Item) })
-    expect(document.body.querySelector('[data-group-avatar-overflow-menu="grp-6"]')).toBeNull()
+    expect(document.body.querySelector('[data-group-member-menu="grp-6"]')).toBeNull()
     await waitFor(() => {
       expect(container.querySelector('[data-room-focus-header="chat-5"]')).not.toBeNull()
     })
@@ -565,13 +566,13 @@ describe('1.9.4.1 Bug Fixes (5 post-1.9.4 user-reported issues)', () => {
     expect(scrollTopItem.textContent).toBe(zh.roomFocusScrollTop)
     fireEvent.click(scrollTopItem)
 
-    // Focus header `成员 ▾` switcher lists both members and switches to idle `chat-b`!
-    const switcherBtn = container.querySelector('[data-focus-member-switcher]') as HTMLButtonElement
+    // Focus header shared GroupMemberMenu switcher lists both members and switches to idle `chat-b`!
+    const switcherBtn = container.querySelector('[data-group-member-menu-trigger][data-group-member-menu-source="focus-header"]') as HTMLButtonElement
     expect(switcherBtn).not.toBeNull()
     fireEvent.click(switcherBtn)
-    const switcherMenu = document.body.querySelector('[data-focus-member-switcher-menu]')!
+    const switcherMenu = document.body.querySelector('[data-group-member-menu][data-group-member-menu-source="focus-header"]')!
     expect(switcherMenu).not.toBeNull()
-    const pickB = switcherMenu.querySelector('[data-focus-switch-member="chat-b"]') as HTMLButtonElement
+    const pickB = switcherMenu.querySelector('[data-group-member-menu-item="chat-b"]') as HTMLButtonElement
     expect(pickB).not.toBeNull()
     fireEvent.click(pickB)
     expect(onFocusChat).toHaveBeenCalledWith('chat-b')

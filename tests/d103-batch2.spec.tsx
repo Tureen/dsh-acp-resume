@@ -912,8 +912,9 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
       />,
     )
 
-    // Header member strip collapses 6 members into 4 + `+2`!
-    expect(view.container.querySelector('[data-room-members-more="2"]')?.textContent).toBe('+2')
+    // Header member strip shows 4 visible pills + unified `成员 6 ▾` trigger (zero `+2` overflow residual, D112 Stage 3)!
+    expect(view.container.querySelector('[data-room-members-more]')).toBeNull()
+    expect(view.container.querySelector('[data-group-member-menu-trigger="grp-r2"][data-group-member-menu-source="room-header"]')?.textContent).toContain('成员 6')
     // Ghost double-card dedupe: c3 has settled reply at 2100 >= 1800 so ZERO running card for c3; c2 IS running!
     expect(view.container.querySelector('[data-room-running-card="c3"]')).toBeNull()
     expect(view.container.querySelector('[data-room-running-card="c2"]')).not.toBeNull()
