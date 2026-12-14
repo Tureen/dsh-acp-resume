@@ -16,7 +16,7 @@
  * @module dsh-acp-resume/client/tool-view
  */
 import { memo, useEffect, useMemo, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
-import { DisclosureRow, IconBranchOutlineRegular, IconSendOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { DisclosureRow, IconBranchOutlineRegular, IconSendOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { chatAddress } from './chat-address.ts'
 import type { PanelRpc } from './chats-source.ts'
 import { FeaturesSource } from './features-source.ts'

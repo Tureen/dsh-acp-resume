@@ -20,7 +20,7 @@ import * as ClientGateway from '@deepseek-ai/dsh-api-gateway/client'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { expect, it, vi } from 'vitest'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => {
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => {
   const noop = () => null
   return {
     Button: noop,

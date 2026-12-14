@@ -16,8 +16,11 @@ const SHARED = new Set([
   'zod', '@tanstack/react-virtual',
   '@deepseek-ai/dsh-client-store',
   '@deepseek-ai/dsh-client-ui-slots',
+  '@deepseek-ai/dsh-client-ui-slots/client',
   '@deepseek-ai/dsh-client-ui-primitives',
+  '@deepseek-ai/dsh-client-ui-primitives/client',
   '@deepseek-ai/dsh-client-ui-dockkit',
+  '@deepseek-ai/dsh-client-ui-dockkit/client',
 ])
 
 /** The host registers the factory under the package name. */

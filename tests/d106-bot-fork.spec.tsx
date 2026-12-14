@@ -20,7 +20,7 @@ import { nodeSpawn } from './helpers/node-spawn.js'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import type { ReactNode } from 'react'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Button: ({ children, onClick, disabled, title, style, ...rest }: Record<string, unknown>) => (
     <button
       type="button"

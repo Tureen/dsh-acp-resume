@@ -28,7 +28,7 @@ const spy = vi.hoisted(() => ({
   disclosure: undefined as undefined | ((props: { title: string; running?: boolean }) => void),
 }))
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Button: ({ children, variant: _v, size: _s, icon, ...rest }: Record<string, unknown> & { children?: ReactNode; icon?: ReactNode }) =>
     <button type="button" {...rest}>{icon}{children}</button>,
   Input: ({ icon: _i, ...rest }: Record<string, unknown> & { icon?: ReactNode }) => <input {...rest} />,

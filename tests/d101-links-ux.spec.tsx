@@ -18,7 +18,7 @@ const MockDelegateCtx = createContext<{
   readonly getTriggerProps?: (target: { readonly kind: 'file' | 'url'; readonly path?: string; readonly href?: string }) => Record<string, unknown>
 }>({})
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Button: ({ children, variant: _v, size: _s, icon, ...rest }: Record<string, unknown> & { children?: ReactNode; icon?: ReactNode }) =>
     <button type="button" {...rest}>{icon}{children}</button>,
   CodeBlock: ({ code, lang }: { code: string; lang?: string }) => <pre data-code-block={lang ?? ''}>{code}</pre>,

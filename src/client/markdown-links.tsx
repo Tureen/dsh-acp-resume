@@ -22,7 +22,7 @@ import {
   type ReactNode,
 } from 'react'
 import { createPortal } from 'react-dom'
-import * as UiPrimitives from '@deepseek-ai/dsh-client-ui-primitives'
+import * as UiPrimitives from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PanelTranslate } from './locales.ts'
 import {
   Button,

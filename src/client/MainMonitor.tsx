@@ -18,7 +18,7 @@
  */
 
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
-import { IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { BotAvatar } from './bot-avatar.tsx'
 import { ChatDetailBody, cwdName } from './ChatDetail.tsx'
 import { ChatStateDot, chatDotState, shortChatId } from './ChatsPanel.tsx'

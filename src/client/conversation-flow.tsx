@@ -12,7 +12,7 @@
  * @module dsh-acp-resume/client/conversation-flow
  */
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject, type SyntheticEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react'
 import { useVirtualizer, type Virtualizer } from '@tanstack/react-virtual'
 import type { PanelTranslate } from './locales.ts'
 import {
@@ -354,7 +354,7 @@ export interface ContinuousChatScrollOptions {
 }
 
 export interface ContinuousChatScrollState {
-  readonly scrollRef: RefObject<HTMLDivElement>
+  readonly scrollRef: RefObject<HTMLDivElement | null>
   readonly followingTail: boolean
   /** Monotonic counter incremented when caller requests an explicit jump to the reading tail. */
   readonly jumpNonce: number
@@ -773,7 +773,7 @@ export const ConversationTurnHeader = memo(function ConversationTurnHeader({
   readonly processLabel?: ReactNode
   readonly processExpanded?: boolean
   readonly processDisabled?: boolean
-  readonly processTriggerRef?: RefObject<HTMLElement>
+  readonly processTriggerRef?: RefObject<HTMLElement | null>
   readonly onToggleProcess?: () => void
   readonly onProcessKeyDown?: (e: KeyboardEvent) => void
   /** Urgent actions that remain visible even when secondary actions are hover-revealed (e.g. Stop on running card). */
@@ -877,7 +877,7 @@ export const ConversationTurnHeader = memo(function ConversationTurnHeader({
 
 export interface VirtualizedFlowListProps {
   readonly count: number
-  readonly scrollRef: RefObject<HTMLDivElement>
+  readonly scrollRef: RefObject<HTMLDivElement | null>
   readonly estimateSize: (index: number) => number
   readonly getItemKey: (index: number) => string | number
   readonly renderItem: (index: number) => ReactNode
@@ -891,7 +891,7 @@ export interface VirtualizedFlowListProps {
   readonly jumpNonce?: number
   readonly resetKey?: string
   readonly tailSignal?: unknown
-  readonly virtualizerRef?: MutableRefObject<Virtualizer<HTMLDivElement, Element> | null>
+  readonly virtualizerRef?: RefObject<Virtualizer<HTMLDivElement, Element> | null>
   readonly dataAttributes?: Readonly<Record<string, string | undefined>>
 }
 
