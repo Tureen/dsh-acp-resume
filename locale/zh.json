@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "可续聊 ACP 子代理",
-    "description": "让 DSH 与外部 ACP agent 保持可续聊的持久会话，内置 Dispatcher 派工模式、多团队工作流、侧栏编辑器级查看器与全宽监控台。已在 kiro-cli、agy、Codex 实测，支持配置其他 ACP CLI。",
+    "title": "Bot 群组（ACP 协作）",
+    "description": "DeepSeek Harness 的 Bot 群组正式版：创建各自绑定工作区与长期记忆的 Bot、拉群用 @ 协作与一键交接、在共享域沉淀工作事项与黑板，并随时切入单个 Bot 的专注直聊。需 DSH ≥ 0.3.0；支持 kiro-cli、agy、Codex 及自定义 ACP CLI。",
     "detail": "docs/detail.zh.md"
   }
 }

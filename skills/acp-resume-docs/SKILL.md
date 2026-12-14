@@ -1,9 +1,11 @@
 ---
 name: acp-resume-docs
-description: 用户询问 dsh-acp-resume 怎么配置、怎么派工和续聊、插件报错怎么办，或需要设置 ACP Dispatcher、角色、模板工作流和 Kiro、Codex、agy 后端时，加载本使用文档。
+description: 用户询问 dsh-acp-resume（Bot 群组 2.0）怎么安装配置后端、怎么建 Bot 与群组协作、怎么管理模型/思考强度与长期记忆，或遇到插件报错、以及查阅遗留的 Dispatcher / 角色 / 工作流配置时，加载本使用文档。
 ---
 
 # ACP Resume 使用文档
+
+2.0.0 起本插件正式定位为 DeepSeek Harness（需 DSH `>= 0.3.0`）的 **Bot 群组** 工作台：在左侧栏「Bot 群组」（快捷键 `⌘⌥A` / `Ctrl+Alt+A`）创建绑定独立工作区与长期记忆的 Bot、拉群通过 `@` 与待你拍板交接协作、在右侧共享域沉淀工作事项与分层黑板，并随时点击成员进入专注直聊。下层持久 ACP 会话池（跨进程 `session/load` 续聊）及附带的派工/Dispatcher 能力继续可用，但 2.0 起仅以 Bot 群组作为主线维护。
 
 加载本文只授权读取说明。修改用户的 profile、团队文件或会话状态，需要用户明确要求。
 

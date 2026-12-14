@@ -2343,3 +2343,20 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
    - **B1 / Cleanup 1–3 收口**：`MainMonitor.tsx` 补齐 `onPostMessage` 第 5 参数 `images` 与专注直聊 `onSendDirectMessage` 第 3 参数 `images`；全客户端清除最后一处 `私聊` 文案；专注直聊顶栏 `⋯` 仅在存在 1.9.3 遗留未入组 `chatId` 时提供「查看入组前的对话（只读）」只读弹窗；`extractReplyHandoffProposals` 排除 40 字内含否定/拒绝语气的 `@Peer` 并修复中英文混排切句。
    - `backend-compatibility.ts` 将 `agy` 下限由 `1.5.4` 提至 `1.5.15`；`buildGroupTrustedSummary` 新增后台任务诚实与禁止对有限结束命令设 `IsDaemon=true` 的规则。
    - **明确留 1.9.5**：残缺回放识别（c，agy 1.5.20 未复现、提版本下限已覆盖）、释放前检查子进程存活、以及将轮次外输出完整接进房间流/轮日志（BG-TASK-PROBE B）均不在 1.9.4 实现，留待 1.9.5 评估。
+
+## D117 DSH 0.3.0-rc.1 适配、`src/run.ts` 基线升至 `subagent-acp@0.3.0-rc.1` 与 2.0 行为收口（2026-12-14，2.0.0，修订 D2 / D8 / D11）
+
+**依据**：用户桌面 DSH 已升级至 `0.3.0-rc.1`（Cordis `~4.2.0`、React 19、`@deepseek-ai/dsh-client-ui-primitives/client` 动态导出、`observeSession` 替代 `inspectSession`）；停留在 `~0.2.2-rc.5` 会触发启动 incompatible 警告与豁免拦截。
+**决策**：
+1. **依赖与基线升级**：全套 `@deepseek-ai/dsh-*` peer 升至 `~0.3.0-rc.1`，`@deepseek-ai/cordis` 升至 `~4.2.0`，`engines.dsh` 升至 `>=0.3.0-rc.1`；客户端升 React 19 并改走 `@deepseek-ai/dsh-client-ui-primitives/client`（外部化，不打进插件 bundle）。`src/run.ts` 逐字基线跟进至 npm `@deepseek-ai/dsh-subagent-acp@0.3.0-rc.1`（仅同步 `catch (_diagnosticSinkFailed)` 1 行，保留 D11 两处窄例外）。真实子进程用例直接导入 `@deepseek-ai/dsh-subprocess-local@0.3.0-rc.1/src/spawn.ts`，无需外部源码 checkout 即可全跑 42/42 官方协议面门槛。
+2. **故障句客户端失败卡 + 换新会话**：宿主保持 `stopReason: 'completed'` 如实落盘，仅在客户端将零工具调用、整段输出精确命中 5 条故障短语的回复抬升为失败卡（含「后端没能启动模型」标签、一键「换新会话」与「重新发送」），通过 `workbenchResetChatSession` 释放进程并清空 `remoteSessionId` 让下轮 `openNew` 重建且留痕。
+3. **上下文压缩与远端会话身份可见**：相邻结算轮 `usage` 下降 ≥15 百分点或含 `compaction` 块时在回复底栏显示可展开的极轻「上下文已压缩」标记；上下文环 `title` 显示当前/上限/上次压缩时间；Bot 设置显示远端会话 ID 与「自 `<时间>` 未更换」及「换新会话」。
+4. **1.9.4 P0 修订（3b）**：拆分宽谓词 `hasOpenOutOfTurnWindow`（窗口开着且未封顶）与窄谓词 `hasRecentOutOfTurnActivity`（`idleTimeoutMs` 内有新输出）；成员变动三处保活守卫改用宽谓词且不重置已武装的 `idleTimer`，`sendClaimed`（`1907`）保留窄谓词，`handleOutOfTurnEvent` 延命路径零改动。
+
+## D118 2.0.0 产品定位正式变更为「Bot 群组正式版」（2026-12-14，2.0.0）
+
+**依据**：用户明确 2.0 起与 1.x「单主会话 ACP 子代理派工插件」的核心场景区隔——用户真正持续使用与演进的是左侧栏「Bot 群组」多 Bot 协作工作台（建 Bot、拉群 `@` 协作、右侧共享域工作事项/黑板/记忆、待你拍板交接、专注直聊）。
+**决策**：
+1. 2.0.0 起产品对外定位（`README.md`、`README.en.md`、`locale/zh.json`、`locale/en.json`、`package.json`、`skills/acp-resume-docs/SKILL.md`）与架构主线（`AGENTS.md`、`DESIGN.md`）统一切换为 **Bot 群组正式版**，明确 **仅维护 Bot 群组为主线**，且 **升级 2.0.0 需 DSH `>= 0.3.0`**（停在 0.2.x 的用户留在 `1.9.10`）。
+2. 下层持久会话池、后端探测与原有 one-shot / Dispatcher / 角色工作流作为群组的运行时底座与存量兼容继续保留并守回归门槛，不再作为主线卖点扩张。
+
