@@ -17,12 +17,12 @@
     {
       "name": "dsh-acp-resume",
       "title": {
-        "en": "Resumable ACP subagent",
-        "zh": "可续聊 ACP 子代理"
+        "en": "Bot Groups (ACP Collaboration)",
+        "zh": "Bot 群组（ACP 协作）"
       },
       "description": {
-        "en": "Keep persistent resumable chats with external ACP agents, with Dispatcher mode, multi-team workflows, a sidebar timeline viewer, and a full-width monitor. Tested with kiro-cli, agy, and Codex; supports custom ACP CLIs.",
-        "zh": "让 DSH 与外部 ACP agent 保持可续聊的持久会话，内置 Dispatcher 派工模式、多团队工作流、侧栏编辑器级查看器与全宽监控台。已在 kiro-cli、agy、Codex 实测，支持配置其他 ACP CLI。"
+        "en": "Bot Groups for DeepSeek Harness: create persistent Bots with dedicated workspaces and long-term memory, collaborate in single-stream group rooms with @mentions, approval-gated handoffs, shared tasks/boards, and focused direct views. Requires DSH >= 0.3.0; supports kiro-cli, agy, Codex, and custom ACP CLIs.",
+        "zh": "DeepSeek Harness 的 Bot 群组正式版：创建各自绑定工作区与长期记忆的 Bot、拉群用 @ 协作与一键交接、在共享域沉淀工作事项与黑板，并随时切入单个 Bot 的专注直聊。需 DSH ≥ 0.3.0；支持 kiro-cli、agy、Codex 及自定义 ACP CLI。"
       },
       "icon": "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzYiIGhlaWdodD0iMzYiIHZpZXdCb3g9IjAgMCAzNiAzNiIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB4PSI2IiB5PSI4IiB3aWR0aD0iMTYiIGhlaWdodD0iMTIiIHJ4PSIzIiBmaWxsPSIjNEY3Q0ZGIiBmaWxsLW9wYWNpdHk9IjAuODUiLz48cmVjdCB4PSIxNCIgeT0iMTYiIHdpZHRoPSIxNiIgaGVpZ2h0PSIxMiIgcng9IjMiIGZpbGw9IiM3QTVDRkYiIGZpbGwtb3BhY2l0eT0iMC44NSIvPjxwYXRoIGQ9Ik0xOCAyNGg4bS0zLTMgMyAzLTMgMyIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjEuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9zdmc+Cg==",
       "author": "Tureen",
@@ -43,6 +43,16 @@
         }
       },
       "versions": [
+        {
+          "version": "2.0.0",
+          "publishTimestamp": 1797256363,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.3.0-rc.1"
+          }
+        },
         {
           "version": "1.9.10",
           "publishTimestamp": 1797239403,
