@@ -752,7 +752,11 @@ describe('⑤ 1.9.4 Background-task rules & P0 out-of-turn idle reset (Rev 1-3) 
 
     const pool = new AcpSessionPool({
       registryPath,
-      idleTimeoutMs: 300,
+      // 1.9.8: idle timeout must be LONGER than the out-of-turn cap here, as in production (30 min < 2 h is the
+      // product default, but this guard is about the membership-change close path, not idle eviction). With
+      // idleTimeoutMs shorter than the cap, a slow runner lets the plain idle timer close Bot A between the
+      // out-of-turn event and the assertion, failing the guard for a reason it does not test.
+      idleTimeoutMs: 5_000,
       maxOutOfTurnExtendMs: 2_000,
       outOfTurnFlushMs: 80,
       dirtyMcpSettleGraceMs: 80,
