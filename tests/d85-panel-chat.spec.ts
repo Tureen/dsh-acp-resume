@@ -42,6 +42,13 @@ function makeTempDir(prefix: string): string {
   return dir
 }
 
+/**
+ * These tests drive REAL child processes (mock-acp-server.ts): a turn has to spawn, handshake, answer and
+ * persist. Locally that is tens of ms; on a loaded CI runner it routinely exceeds vitest's 1 s default.
+ * Every wait below is on a condition that needs a live child, so they all use this window.
+ */
+const CHILD_PROCESS_WAIT = { timeout: 10_000, interval: 25 } as const
+
 function makePool(env: Record<string, string> = {}): { pool: AcpSessionPool; dir: string; registryPath: string } {
   const dir = makeTempDir('d85-pool-')
   const registryPath = join(dir, 'registry.json')
@@ -171,9 +178,13 @@ describe('D85/D94 panel direct send, opt-in sync job & steer', () => {
     const quietRes = await panel.send(chat.chatId, '顺手查下边界', OWNER_A)
     expect(quietRes).toEqual({ direct: true })
     expect(started).toHaveLength(0)
+    // The quiet path returns as soon as the turn is dispatched (D94: no job, nothing to wait on). The turn
+    // itself still has to spawn a real child process, reconnect via session/load, answer, and persist — tens of
+    // ms locally, but well over vitest's 1 s default on a loaded CI runner. Wait on the condition with a window
+    // that matches that physical reality instead of the default.
     await vi.waitFor(() => expect(
       pool.turnEntries(chat.chatId).some(entry => entry.kind === 'turn' && entry.message === '顺手查下边界'),
-    ).toBe(true))
+    ).toBe(true), CHILD_PROCESS_WAIT)
     expect(pool.chatInfo(chat.chatId)?.active).toBe(true)
 
     // 2. Explicit notifyOwner: true: mounts acp-user-chat sync job with semantic label + non-dispatch leading notice.
@@ -241,7 +252,7 @@ describe('D85/D94 panel direct send, opt-in sync job & steer', () => {
 
     const sending = pool.send(chat.chatId, 'build feature')
     // Wait until the turn is in flight.
-    await vi.waitFor(() => expect(pool.chatInfo(chat.chatId)?.inFlight).toBeDefined())
+    await vi.waitFor(() => expect(pool.chatInfo(chat.chatId)?.inFlight).toBeDefined(), CHILD_PROCESS_WAIT)
 
     // D44: foreign owner cannot steer.
     await expectRemoteCode(panel.steer(chat.chatId, 'hijack', OWNER_B), 'gateway/bad-request')
@@ -261,7 +272,7 @@ describe('D85/D94 panel direct send, opt-in sync job & steer', () => {
     const toolRes = await pool.steer(chat.chatId, '再补一下边界用例')
     expect(toolRes).toEqual({ queued: true, messageId: 'steer-test' })
 
-    await vi.waitFor(() => {
+    await vi.waitFor((, CHILD_PROCESS_WAIT => {
       const latest = frames.at(-1)
       const steers = (latest?.blocks ?? []).filter(b => b.kind === 'steer').map(b => b.text)
       expect(steers).toEqual(['先改单测别动生产代码', '再补一下边界用例'])
@@ -294,7 +305,7 @@ describe('D85/D94 panel direct send, opt-in sync job & steer', () => {
     const panel = makeService(pool)
     const chat = await pool.start(process.cwd(), undefined, { ownerSessionId: OWNER_A })
     const sending = pool.send(chat.chatId, 'task')
-    await vi.waitFor(() => expect(pool.chatInfo(chat.chatId)?.inFlight).toBeDefined())
+    await vi.waitFor(() => expect(pool.chatInfo(chat.chatId)?.inFlight).toBeDefined(), CHILD_PROCESS_WAIT)
 
     await expectRemoteCode(panel.steer(chat.chatId, 'nope', OWNER_A), 'acp-resume/steer-unsupported')
 
