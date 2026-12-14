@@ -8,7 +8,7 @@ dsh-acp-resume（2.0.0 起）是 DeepSeek Harness（需 DSH `>= 0.3.0-rc.1`）�
 - 本包 provider 注册名 `acp-resume`,永不触碰官方 `acp` provider 与现有 kiro 链路(D1)。
 - `src/run.ts` 保持官方源码逐字基线，只有 D11 明确记录的 `permission: ask` 权限决策器和 ENOENT 固定指引例外；禁止为消重而重构。`src/connection.ts` 是池专用姊妹实现,约 200 行受控重复是刻意选择,不是待清理债务。
 - 42 个官方协议面用例是 one-shot 行为的不回归门槛;真实子进程类 24 例优先直接从 `@deepseek-ai/dsh-subprocess-local@0.3.0-rc.1` 随包的 `src/spawn.ts` 导入(`DSH_OFFICIAL_CHECKOUT` 仅作回退,D8/D117),无外部 checkout 亦可全跑 42/42。
-- 官方源码对照:npm `@deepseek-ai/dsh-subagent-acp@0.3.0-rc.1`(integrity `sha512-XoIaECJLVRgx1rOu4Wnn3g64HU4LeJpSjiyGJfWhR6jhNb7LscRnILLZE3raLHiGzDqGg0JL66ebuoA20tQsKA==`),本地 `<官方 checkout>`(默认 `~/Developer/open-source-projects/deepseek-harness`,可用 `DSH_OFFICIAL_CHECKOUT` 覆盖)待拉取 0.3.0-rc.1 后重 pin sha(此前 pin `ff6db9df9f37db545e8b124b9043269f17256a34` 为 rc.3)。
+- 官方源码对照:npm `@deepseek-ai/dsh-subagent-acp@0.3.0-rc.1`(integrity `sha512-XoIaECJLVRgx1rOu4Wnn3g64HU4LeJpSjiyGJfWhR6jhNb7LscRnILLZE3raLHiGzDqGg0JL66ebuoA20tQsKA==`),**这一行是 `src/run.ts` 基线的单一事实源**——`scripts/release.mjs preflight` 从这里读版本与 integrity,拉该包、打 `scripts/d11/run.ts.d11.patch`(D11 两处窄例外,可审)、与 `src/run.ts` 逐字节比对;改 D11 例外 = 改那份补丁并在 DECISIONS 记一笔。**不要再用 git tag 当锚点**(此前 `v0.4.0..HEAD` 的查法只能证明「之后没人碰」,基线跟版时会误红)。本地 `<官方 checkout>`(默认 `~/Developer/open-source-projects/deepseek-harness`,可用 `DSH_OFFICIAL_CHECKOUT` 覆盖)仅作 `DSH_OFFICIAL_CHECKOUT` 回退与人读,不再承担基线比对(此前 pin `ff6db9df9f37db545e8b124b9043269f17256a34` 为 rc.3)。
 
 ## Repository layout
 
