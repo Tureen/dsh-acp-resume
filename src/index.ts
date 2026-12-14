@@ -81,12 +81,29 @@ export interface BackendConfig {
   approvalPolicy?: 'never' | 'untrusted' | 'on-request' | 'on-failure'
   /** Neutral user-facing description; omitted falls back to name and command basename. */
   description?: string
+  /** Display name for pickers (D119); falls back to the handshake's `agentInfo.title`, then the id. */
+  label?: string
+  /** Per-Bot launch variants (D119); declared data, never branched on by backend id. */
+  variants?: BackendVariantConfig[]
+}
+
+/** One launch variant a user may pick per Bot (D119). `capabilities` is advisory copy shown before creation. */
+export interface BackendVariantConfig {
+  id: string
+  label: string
+  args?: string[]
+  capabilities?: { image?: boolean; systemPrompt?: boolean; mcpHttp?: boolean }
+  default?: boolean
 }
 
 /** Config: how to spawn and drive the child ACP agent process. */
 export interface Config {
   /** Provider name on `ctx.subagents` (default `acp-resume`). */
   providerName: string
+  /** Display name for the default backend in pickers (D119); falls back to the handshake's `agentInfo.title`. */
+  label?: string
+  /** Per-Bot launch variants for the default backend (D119). Declared data only. */
+  variants?: BackendVariantConfig[]
   /** The executable to spawn for each run (the child ACP agent). */
   command: string
   /** Arguments passed to {@link command}. */
@@ -215,6 +232,18 @@ export const DEFAULT_IDLE_TIMEOUT_MS = 1_800_000
 
 export const Config: z<Config, LiveConfig> = z.object({
   providerName: z.string().default('acp-resume'),
+  /** Display name for the default backend in pickers (D119). */
+  label: z.string(),
+  // Wrap in `z.union([…, z.const(undefined)])`: schemastery's bare `z.array` fills `[]` on an old config, which
+  // would add a key that was never there (D119 mutation ①: an old config must parse byte-for-byte as before).
+  // `.default(undefined)` behaves the same at runtime but is rejected by the type of `.default`.
+  variants: z.union([z.array(z.object({
+    id: z.string().required(),
+    label: z.string().required(),
+    args: z.array(z.string()).default([]),
+    capabilities: z.object({ image: z.boolean(), systemPrompt: z.boolean(), mcpHttp: z.boolean() }),
+    default: z.boolean(),
+  })), z.const(undefined)]),
   command: z.string().required(),
   args: z.array(z.string()).default([]),
   agentEngine: z.union(['v1', 'v2', 'v3', 'none'] as const).default('v3'),
@@ -233,6 +262,24 @@ export const Config: z<Config, LiveConfig> = z.object({
   backends: z.dict(z.object({
     command: z.string().required(),
     args: z.array(z.string()).default([]),
+    /** Display name for this backend in every picker (D119). Falls back to the handshake's `agentInfo.title`, then the id. */
+    label: z.string(),
+    /**
+     * Launch variants the user may pick per Bot (D119), e.g. lingee-cli's `--runtime local|edge`. Declared data
+     * only — the plugin never branches on a backend id. `capabilities` is advisory copy shown BEFORE a Bot is
+     * created; what a Bot can actually do is always what the handshake reports.
+     */
+    variants: z.union([z.array(z.object({   // same schemastery pitfall as the top-level field
+      id: z.string().required(),
+      label: z.string().required(),
+      args: z.array(z.string()).default([]),
+      capabilities: z.object({
+        image: z.boolean(),
+        systemPrompt: z.boolean(),
+        mcpHttp: z.boolean(),
+      }),
+      default: z.boolean(),
+    })), z.const(undefined)]),
     agentEngine: z.union(['v1', 'v2', 'v3', 'none'] as const).default('v3'),
     model: z.string(), effort: z.string(),
     modelSelect: z.union(['flag', 'session'] as const).default('flag'),
@@ -425,7 +472,10 @@ function readinessCandidates(backends: ReadonlyMap<string, BackendSpec>, config:
       ...(configured?.effort && { configuredEffort: configured.effort }),
       effortKind: effortKindFor({ protocol: backend.protocol, command: spec.command }),
       ...(backend.protocol !== 'codex' && { sessionReporting: true as const }),
-      label: cli === 'codex' ? 'Codex' : cli === 'agy' ? 'Antigravity CLI (agy)' : cli ?? 'Custom ACP', command: spec.command,
+      // D119: a user-authored `label` wins; built-ins keep their names; an unlabeled custom backend falls back to
+      // "Custom ACP" here and is replaced by the handshake's `agentInfo.title` once a probe has answered.
+      label: configured?.label ?? (cli === 'codex' ? 'Codex' : cli === 'agy' ? 'Antigravity CLI (agy)' : cli ?? 'Custom ACP'),
+      ...(configured?.label === undefined ? {} : { configuredLabel: configured.label }), command: spec.command,
       ...(spec.args.length > 0 ? { args: spec.args } : {}),
       env: spec.env ?? {}, configured: backend.automatic !== true, ...(backend.automatic === true ? { automatic: true as const } : {}),
     }

@@ -5,12 +5,15 @@ import { backendCompatibility, backendSupportRange, parseBackendVersion, parseCu
 import { resolveEffectiveBackendDefault, type BackendDefault, type EffortKind } from './settings-rules.js'
 
 import type { ReportedSettings, BackendStatus, BackendStatusReason, BackendStatusService, BackendStatusSnapshot } from './backend-status.js'
+import type { AcpAgentCapabilities, AcpAgentInfo } from './connection.js'
 
 export type { BackendStatus, BackendStatusReason, BackendStatusService, BackendStatusSnapshot } from './backend-status.js'
 
 export interface BackendCandidate {
   readonly id: string
   readonly label: string
+  /** User-authored `label` from the profile (D119); when set it is never replaced by a handshake title. */
+  readonly configuredLabel?: string
   readonly command: string
   /** Configured launch arguments, used to preserve wrapper scripts when probing `--version` (D52). */
   readonly args?: readonly string[]
@@ -33,7 +36,7 @@ export interface DispatchRoute {
   readonly fallbackFrom?: string
 }
 
-export type Verification = ({ readonly status: 'ready'; readonly model?: string }
+export type Verification = ({ readonly status: 'ready'; readonly model?: string; readonly agentInfo?: AcpAgentInfo; readonly agentCapabilities?: AcpAgentCapabilities }
   | { readonly status: 'login-required' | 'handshake-failed' | 'model-required' | 'model-override-unavailable' }) & { readonly reported?: ReportedSettings }
 
 interface ProbeHost {
@@ -418,13 +421,31 @@ export class BackendReadinessService implements BackendStatusService {
         const versionSignal = AbortSignal.any([signal, AbortSignal.timeout(1_500)])
         version = await versionFrom(this.options.host, executable, candidate, versionSignal)
       } catch { /* custom backend version probing is best-effort */ }
-      return {
-        ...row,
-        ...(version === undefined ? {} : { version }),
-        compatibility: 'custom',
-        readiness: 'unverified',
-        reason: 'custom-unverified',
+      // Strip the progress placeholder the row starts with (same as the built-in branch below), so a ready
+      // custom backend never carries a stale `reason`.
+      const { reason: _progress, ...identity } = row
+      const custom = { ...identity, ...(version === undefined ? {} : { version }), compatibility: 'custom' } as const
+      // D119 Phase 1: a custom ACP backend used to stop here as `unverified` without ever shaking hands, so a
+      // configured one (e.g. lingee-cli) stayed greyed-out and unselectable in the "new Bot" menu. An explicitly
+      // configured custom backend now gets the same `initialize` probe as a built-in one: handshake ok → `ready`
+      // (still `compatibility: 'custom'`, i.e. not on the verified list), anything else keeps the honest reason.
+      // Auto-discovered custom backends are not probed here — never spawn a process the user did not ask for.
+      if (!candidate.configured) return { ...custom, readiness: 'unverified', reason: 'custom-unverified' }
+      let result: Verification
+      try { result = await this.options.verify(candidate, executable, signal) } catch { result = { status: 'handshake-failed' } }
+      if (timedOut()) return { ...custom, ...timeout }
+      // D119: the handshake's `agentInfo.title` names an unlabeled backend (lingee-cli → "Lingee CLI") with zero
+      // configuration; a user-authored `label` always wins.
+      const titled = result.status === 'ready' && candidate.configuredLabel === undefined && result.agentInfo?.title !== undefined
+        ? { ...custom, label: result.agentInfo.title }
+        : custom
+      const observed = result.reported ? { ...titled, report: { ...result.reported, source: 'probe' as const } } : titled
+      if (result.status === 'ready') {
+        executables.set(row.id, executable)
+        if (result.model !== undefined) models.set(row.id, result.model)
+        return { ...observed, readiness: 'ready' }
       }
+      return { ...observed, readiness: result.status === 'login-required' ? 'needs-login' : (result.status === 'model-required' || result.status === 'model-override-unavailable') ? 'needs-configuration' : 'unavailable', reason: result.status }
     }
     if (candidate.kind === null) return { ...row, compatibility: 'unsupported', readiness: 'unavailable', reason: 'unsupported-mode' }
     let version: string | undefined
