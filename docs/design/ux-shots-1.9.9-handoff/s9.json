@@ -1,0 +1,196 @@
+{
+ "addOk": true,
+ "T1": {
+  "output": "@坏后端 请接手：列出 proj 目录。",
+  "bars": [
+   {
+    "key": "47:chat-692504e6-d4f3-4cf1-b3d5-b8ae566f7a23",
+    "approved": false,
+    "text": "→ 请 坏后端 接手：接手：列出 proj 目录。 允许 忽略",
+    "disabled": false,
+    "title": null
+   }
+  ],
+  "rail": [
+   "交接测试组"
+  ]
+ },
+ "frames": [
+  {
+   "s": 1,
+   "bars": [
+    "APPROVED:已交接给 坏后端"
+   ],
+   "errs": [],
+   "badCards": [
+    "done:坏后端 连接中 0秒 首次连接 坏后端…"
+   ]
+  },
+  {
+   "s": 2,
+   "bars": [
+    "APPROVED:已交接给 坏后端"
+   ],
+   "errs": [],
+   "badCards": [
+    "done:坏后端 连接中 1秒 首次连接 坏后端…"
+   ]
+  },
+  {
+   "s": 3,
+   "bars": [
+    "APPROVED:已交接给 坏后端"
+   ],
+   "errs": [],
+   "badCards": [
+    "done:坏后端 连接中 2秒 首次连接 坏后端…"
+   ]
+  },
+  {
+   "s": 4,
+   "bars": [
+    "APPROVED:已交接给 坏后端"
+   ],
+   "errs": [],
+   "badCards": [
+    "run:坏后端 ← 由 架构师 交接 运行中 0秒 正在思考…"
+   ]
+  },
+  {
+   "s": 5,
+   "bars": [
+    "APPROVED:已交接给 坏后端"
+   ],
+   "errs": [],
+   "badCards": [
+    "run:坏后端 ← 由 架构师 交接 运行中 1秒 正在思考…"
+   ]
+  },
+  {
+   "s": 6,
+   "bars": [
+    "APPROVED:已交接给 坏后端"
+   ],
+   "errs": [],
+   "badCards": [
+    "run:坏后端 ← 由 架构师 交接 运行中 2秒 Listing the proj directory is a safe t"
+   ]
+  },
+  {
+   "s": 7,
+   "bars": [
+    "APPROVED:已交接给 坏后端"
+   ],
+   "errs": [],
+   "badCards": [
+    "run:坏后端 ← 由 架构师 交接 运行中 3秒 Listing the proj directory is a safe t"
+   ]
+  },
+  {
+   "s": 8,
+   "bars": [
+    "APPROVED:已交接给 坏后端"
+   ],
+   "errs": [],
+   "badCards": [
+    "run:坏后端 ← 由 架构师 交接 运行中 4秒 Listing the proj directory is a safe t"
+   ]
+  },
+  {
+   "s": 9,
+   "bars": [
+    "APPROVED:已交接给 坏后端"
+   ],
+   "errs": [],
+   "badCards": [
+    "run:坏后端 ← 由 架构师 交接 运行中 5秒 Listing the proj directory is a safe t"
+   ]
+  },
+  {
+   "s": 10,
+   "bars": [
+    "APPROVED:已交接给 坏后端"
+   ],
+   "errs": [],
+   "badCards": [
+    "run:坏后端 ← 由 架构师 交接 运行中 6秒 Listing the proj directory is a safe t"
+   ]
+  },
+  {
+   "s": 11,
+   "bars": [
+    "APPROVED:已交接给 坏后端"
+   ],
+   "errs": [],
+   "badCards": [
+    "run:坏后端 ← 由 架构师 交接 运行中 7秒 Listing the proj directory is a safe t"
+   ]
+  },
+  {
+   "s": 12,
+   "bars": [
+    "APPROVED:已交接给 坏后端"
+   ],
+   "errs": [],
+   "badCards": [
+    "run:坏后端 ← 由 架构师 交接 运行中 8秒 Listing the proj directory is a safe t"
+   ]
+  },
+  {
+   "s": 13,
+   "bars": [
+    "APPROVED:已交接给 坏后端"
+   ],
+   "errs": [],
+   "badCards": [
+    "run:坏后端 ← 由 架构师 交接 运行中 9秒 Listing the proj directory is a safe t"
+   ]
+  },
+  {
+   "s": 14,
+   "bars": [
+    "APPROVED:已交接给 坏后端"
+   ],
+   "errs": [],
+   "badCards": [
+    "done:坏后端 ← 由 架构师 交接 已完成 9秒 Listing the proj directory is a safe t"
+   ]
+  },
+  {
+   "s": 15,
+   "bars": [
+    "APPROVED:已交接给 坏后端"
+   ],
+   "errs": [],
+   "badCards": [
+    "done:坏后端 ← 由 架构师 交接 已完成 9秒 Listing the proj directory is a safe t"
+   ]
+  },
+  {
+   "s": 16,
+   "bars": [
+    "APPROVED:已交接给 坏后端"
+   ],
+   "errs": [],
+   "badCards": [
+    "done:坏后端 ← 由 架构师 交接 已完成 9秒 Listing the proj directory is a safe t"
+   ]
+  }
+ ],
+ "entries": [
+  {
+   "seq": 48,
+   "kind": "post",
+   "handoff": true,
+   "text": "→ 已交接给 坏后端：接手：列出 proj 目录。"
+  },
+  {
+   "seq": 49,
+   "kind": "reply",
+   "chat": "坏后端",
+   "stop": "completed",
+   "handoff": true,
+   "text": "Listing the proj directory is a safe task, so I'll run it.我接手了架构师（回复 #47）交接的「列出 proj 目录」。`/tmp/d115-"
+  }
+ ]
+}

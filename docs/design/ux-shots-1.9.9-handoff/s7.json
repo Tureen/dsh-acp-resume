@@ -1,0 +1,102 @@
+{
+ "T1": {
+  "a": "@评审员 请接手：核对前端部分，暗号 甲-01。",
+  "c": "@评审员 请接手：核对后端部分，暗号 乙-02。",
+  "barsA": [
+   {
+    "key": "30:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "approved": false,
+    "text": "→ 请 评审员 接手：接手：核对前端部分，暗号 甲-01。 允许 忽略",
+    "disabled": false,
+    "title": null
+   }
+  ],
+  "barsC": [
+   {
+    "key": "31:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "approved": false,
+    "text": "→ 请 评审员 接手：接手：核对后端部分，暗号 乙-02。 允许 忽略",
+    "disabled": false,
+    "title": null
+   }
+  ]
+ },
+ "T2": {
+  "barsA": [
+   {
+    "key": "30:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "approved": true,
+    "text": "已交接给 评审员",
+    "disabled": null,
+    "title": null
+   }
+  ],
+  "barsC": [
+   {
+    "key": "31:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "approved": true,
+    "text": "已交接给 评审员",
+    "disabled": null,
+    "title": null
+   }
+  ]
+ },
+ "b": {
+  "seq": 33,
+  "output": "已接手 架构师（回复 #30）交接的「核对前端部分」任务，暗号为 甲-01；经检查当前工作区为空目录，暂未发现可核对的前端文件。",
+  "hasJia": true,
+  "hasYi": false
+ },
+ "bTurns": [
+  6,
+  7
+ ],
+ "T3": {
+  "barsA": [
+   {
+    "key": "30:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "approved": true,
+    "text": "已交接给 评审员",
+    "disabled": null,
+    "title": null
+   }
+  ],
+  "barsC": [
+   {
+    "key": "31:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "approved": true,
+    "text": "已交接给 评审员",
+    "disabled": null,
+    "title": null
+   }
+  ]
+ },
+ "secondApproveRpc": {
+  "ok": true,
+  "value": "{\"post\":{\"seq\":32,\"kind\":\"post\",\"at\":1797220227081,\"author\":\"user\",\"text\":\"→ 已交接给 评审员：接手：核对前端部分，暗号 甲-01。\",\"mentions\":[\"chat-5a473f0f-6378-41a5-b832-c69c4681e487\"],\"mentionNames\":[\"评审员\"],\"handoff\":{\"sourceReplySeq\":30,\"targetChatId\":\"chat-5a473f0f-6378-41a5-b832-c69c4681e487\",\"approvedAt\":17972202270"
+ },
+ "bTurnsAfterSecond": 7,
+ "S7b": {
+  "output": "@评审员 请接手：核对暗号。\n@测试员 请接手：统计 proj 目录的文件数。",
+  "bars": [
+   {
+    "key": "35:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "approved": false,
+    "text": "→ 请 评审员 接手：接手：核对暗号。 允许 忽略",
+    "disabled": false,
+    "title": null
+   },
+   {
+    "key": "35:chat-a9b8243c-a67d-492b-a691-16e2b5a5b3a3",
+    "approved": false,
+    "text": "→ 请 测试员 接手：接手：统计 proj 目录的文件数。 允许 忽略",
+    "disabled": false,
+    "title": null
+   }
+  ],
+  "allPendingMounted": [
+   "35",
+   "35"
+  ]
+ }
+}

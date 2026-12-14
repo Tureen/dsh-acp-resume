@@ -1,0 +1,84 @@
+{
+ "S4a_mid": {
+  "sawMentionInRunningCard": true,
+  "bars": [
+   {
+    "key": "35:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "text": "→ 请 评审员 接手：接手：核对暗号。 允许 忽略",
+    "disabled": false,
+    "title": null,
+    "btn": "允许",
+    "top": 3859
+   },
+   {
+    "key": "35:chat-a9b8243c-a67d-492b-a691-16e2b5a5b3a3",
+    "text": "→ 请 测试员 接手：接手：统计 proj 目录的文件数。 允许 忽略",
+    "disabled": false,
+    "title": null,
+    "btn": "允许",
+    "top": 3906
+   }
+  ],
+  "bRunning": false,
+  "running": [
+   "36:cha架构师 运行中 6秒 @评审员 请接手：准备评审 proj 目录 Wait 25 seconds in foregrou"
+  ]
+ },
+ "S4a_after": {
+  "output": "@评审员 请接手：准备评审 proj 目录架构师 这边做完了。",
+  "bars": [
+   {
+    "key": "37:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "approved": false,
+    "text": "→ 请 评审员 接手：接手：准备评审 proj 目录架构师 这边做完了。 允许 忽略",
+    "disabled": false,
+    "title": null
+   }
+  ]
+ },
+ "S4b_before": [
+  {
+   "key": "37:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+   "approved": false,
+   "text": "→ 请 评审员 接手：接手：准备评审 proj 目录架构师 这边做完了。 允许 忽略",
+   "disabled": false,
+   "title": null
+  }
+ ],
+ "S4b_concurrent": {
+  "running": [
+   "评审员@block36 from=← 由 架构师 交接",
+   "架构师@block38 from=null"
+  ],
+  "bars": [
+   {
+    "key": "37:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "approved": true,
+    "text": "已交接给 评审员",
+    "disabled": null,
+    "title": null
+   }
+  ]
+ },
+ "S4b_results": {
+  "b": "已接手 架构师（回复 #37）的「准备评审 proj 目录」交接；经检查当前 `proj` 目录为空（0 个文件），待有文件或改动落地后即可开展评审。",
+  "a2": "评审准备继续完成"
+ },
+ "S4b_layout": [
+  "36:架构师 from=null 4139-4267",
+  "36:评审员 from=← 由 架构师 交接 4287-4432",
+  "38:架构师 from=null 4563-4664"
+ ],
+ "S4b_lastRow": {
+  "idx": 32,
+  "top": 4563,
+  "bottom": 4664
+ },
+ "S4c": {
+  "sawMention": true,
+  "stopReason": "aborted",
+  "output": "@测试员 请接手：检查 README",
+  "bars": [],
+  "cardText": "? 架构师 已取消 6秒 @测试员 请接手：检查 README 11:52"
+ }
+}

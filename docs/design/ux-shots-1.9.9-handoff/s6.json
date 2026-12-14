@@ -1,0 +1,76 @@
+{
+ "T1": {
+  "output": "@临时工 请接手：整理 proj 目录。",
+  "bars": [
+   {
+    "key": "51:chat-692504e6-d4f3-4cf1-b3d5-b8ae566f7a23",
+    "approved": false,
+    "text": "→ 请 临时工 接手：接手：整理 proj 目录。 允许 忽略",
+    "disabled": false,
+    "title": null
+   }
+  ]
+ },
+ "afterRemove": [
+  {
+   "ms": 750,
+   "bars": [],
+   "cardText": "架构师 已完成 6秒 @临时工 请接手：整理 proj 目录。 11:55"
+  },
+  {
+   "ms": 1500,
+   "bars": [],
+   "cardText": "架构师 已完成 6秒 @临时工 请接手：整理 proj 目录。 11:55"
+  },
+  {
+   "ms": 2250,
+   "bars": [],
+   "cardText": "架构师 已完成 6秒 @临时工 请接手：整理 proj 目录。 11:55"
+  },
+  {
+   "ms": 3000,
+   "bars": [],
+   "cardText": "架构师 已完成 6秒 @临时工 请接手：整理 proj 目录。 11:55"
+  },
+  {
+   "ms": 3750,
+   "bars": [],
+   "cardText": "架构师 已完成 6秒 @临时工 请接手：整理 proj 目录。 11:55"
+  },
+  {
+   "ms": 4500,
+   "bars": [],
+   "cardText": "架构师 已完成 6秒 @临时工 请接手：整理 proj 目录。 11:55"
+  },
+  {
+   "ms": 5250,
+   "bars": [],
+   "cardText": "架构师 已完成 6秒 @临时工 请接手：整理 proj 目录。 11:55"
+  },
+  {
+   "ms": 6000,
+   "bars": [],
+   "cardText": "架构师 已完成 6秒 @临时工 请接手：整理 proj 目录。 11:55"
+  }
+ ],
+ "staleApprove": {
+  "code": "acp-resume/handoff-rejected",
+  "message": "acp-resume: chat chat-692504e6-d4f3-4cf1-b3d5-b8ae566f7a23 is not a member of group grp-ff6a1d04abab",
+  "details": {
+   "reason": "invalid-target"
+  }
+ },
+ "afterReAdd": [],
+ "race": {
+  "approve": {
+   "code": "acp-resume/handoff-rejected",
+   "message": "acp-resume: chat chat-692504e6-d4f3-4cf1-b3d5-b8ae566f7a23 is not a member of group grp-ff6a1d04abab",
+   "details": {
+    "reason": "invalid-target"
+   }
+  },
+  "remove": "OK"
+ },
+ "raceEntries": [],
+ "raceTurns": 1
+}

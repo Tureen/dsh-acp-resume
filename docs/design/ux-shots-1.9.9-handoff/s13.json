@@ -1,0 +1,66 @@
+{
+ "T1": {
+  "output": "@测试员 请接手：统计 proj 文件数。",
+  "tasks": [
+   {
+    "id": "T-1",
+    "title": "统计 proj 文件数",
+    "status": "todo",
+    "assignee": "测试员",
+    "sourcePostSeq": 56
+   }
+  ],
+  "bar": [
+   {
+    "key": "57:chat-a9b8243c-a67d-492b-a691-16e2b5a5b3a3",
+    "approved": false,
+    "text": "→ 请 测试员 接手：接手：统计 proj 文件数。 允许 忽略",
+    "disabled": false,
+    "title": null
+   }
+  ],
+  "taskUi": [
+   {
+    "id": "T-1",
+    "text": "统计 proj 文件数 测试员 +1 AI 11:57 请 测试员 接手",
+    "handoffBtn": "请 测试员 接手",
+    "handoffApproved": null
+   }
+  ]
+ },
+ "T2": {
+  "output": "已标记完成",
+  "tasks": [
+   {
+    "id": "T-1",
+    "title": "统计 proj 文件数",
+    "status": "done",
+    "assignee": "测试员"
+   }
+  ],
+  "bar": [
+   {
+    "key": "57:chat-a9b8243c-a67d-492b-a691-16e2b5a5b3a3",
+    "approved": false,
+    "text": "→ 请 测试员 接手：接手：统计 proj 文件数。 允许 忽略",
+    "disabled": false,
+    "title": null
+   }
+  ],
+  "taskUi": []
+ },
+ "T3": {
+  "output": "我又数了一遍，proj 目录里还是 0 个文件，跟你在 #58 统计的结果一样。这个交接（#57）已经过时，不用再处理：你在 #58 已经统计完，架构师也在 #59 回复了「已标记完成」。",
+  "turns": [
+   4,
+   5
+  ],
+  "tasksAfter": [
+   {
+    "title": "统计 proj 文件数",
+    "status": "done"
+   }
+  ],
+  "taskUi": []
+ }
+}

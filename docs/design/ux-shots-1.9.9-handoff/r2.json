@@ -1,0 +1,43 @@
+{
+ "before": [
+  {
+   "key": "75:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+   "approved": false,
+   "text": "→ 请 评审员 接手：接手：评审 README。 允许 忽略",
+   "disabled": false,
+   "title": null
+  }
+ ],
+ "killed": [
+  "42268"
+ ],
+ "midBar": [
+  {
+   "key": "75:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+   "approved": true,
+   "text": "已交接给 评审员",
+   "disabled": null,
+   "title": null
+  }
+ ],
+ "after": {
+  "reply": {
+   "seq": 78,
+   "stop": "error",
+   "error": "error",
+   "output": ""
+  },
+  "bar": [
+   {
+    "key": "75:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "approved": true,
+    "text": "已交接给 评审员",
+    "disabled": null,
+    "title": null
+   }
+  ],
+  "card": [
+   "评审员 ← 由 测试员 交接 执行失败 6秒 本轮未能完成回复，可查看完整会话或点重新发送 重新发送 12:12"
+  ]
+ }
+}

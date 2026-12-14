@@ -1,0 +1,28 @@
+{
+ "gray": {
+  "grayAt": 113,
+  "replyLoggedAt": 18778,
+  "enabledAgainAt": 22831,
+  "lagAfterReplyMs": 4053,
+  "samples": 74
+ },
+ "afterDismiss": [],
+ "afterSwitchBack": [
+  {
+   "key": "69:chat-a9b8243c-a67d-492b-a691-16e2b5a5b3a3",
+   "approved": false,
+   "text": "→ 请 测试员 接手：接手：用工具执行 ls -la proj 并汇报结果。 允许 忽略",
+   "disabled": false,
+   "title": null
+  }
+ ],
+ "afterReload": [
+  {
+   "key": "69:chat-a9b8243c-a67d-492b-a691-16e2b5a5b3a3",
+   "approved": false,
+   "text": "→ 请 测试员 接手：接手：用工具执行 ls -la proj 并汇报结果。 允许 忽略",
+   "disabled": false,
+   "title": null
+  }
+ ]
+}

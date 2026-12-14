@@ -1,0 +1,24 @@
+{
+ "a": {
+  "author": "架构师",
+  "output": "@架构师 请接手：复核方案。",
+  "bars": [
+   {
+    "key": "53:chat-d8a48d28-81ad-4312-8bc1-b008a8c82f2d",
+    "approved": false,
+    "text": "→ 请 架构师 接手：接手：复核方案。 允许 忽略",
+    "disabled": false,
+    "title": null
+   }
+  ]
+ },
+ "b": {
+  "output": "@架构师 请接手：复核方案。",
+  "bars": [],
+  "hasList": false
+ },
+ "userAmbiguous": [
+  "组里有 2 位同名成员「@架构师」，请从 @ 补全列表选择具体成员",
+  "组里有 2 位同名成员「@架构师」，请从 @ 补全列表选择具体成员"
+ ]
+}

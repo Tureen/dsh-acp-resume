@@ -1,0 +1,94 @@
+{
+ "a": {
+  "seq": 14,
+  "output": "暗号是 松塔-12。\n@架构师 请接手：告诉大家当前的暗号是什么。"
+ },
+ "T1": {
+  "bars": [
+   {
+    "key": "14:chat-f0acf90b-2fd0-4852-9ceb-c572a21d0773",
+    "approved": false,
+    "text": "→ 请 架构师 接手：接手：告诉大家当前的暗号是什么。 允许 忽略",
+    "disabled": false,
+    "title": null
+   }
+  ],
+  "dist": {
+   "found": true,
+   "px": 53,
+   "screens": 0,
+   "visibleAtBottom": true,
+   "absTop": 1641,
+   "endBottom": 1694,
+   "clientH": 659
+  }
+ },
+ "followups": [
+  "已确认，当前暗号已更新为 雪松-77。",
+  "雪松-77"
+ ],
+ "T2": {
+  "bars": [
+   {
+    "key": "14:chat-f0acf90b-2fd0-4852-9ceb-c572a21d0773",
+    "approved": false,
+    "text": "→ 请 架构师 接手：接手：告诉大家当前的暗号是什么。 允许 忽略",
+    "disabled": false,
+    "title": null
+   }
+  ],
+  "dist": {
+   "found": true,
+   "px": 492,
+   "screens": 0.3,
+   "visibleAtBottom": false,
+   "absTop": 1641,
+   "endBottom": 2133,
+   "clientH": 659
+  },
+  "allBars": [
+   "14:chat-f0acf90b-2fd0-4852-9ceb-c572a21d0773"
+  ]
+ },
+ "T3": {
+  "viewportTop": 1359,
+  "clientH": 659,
+  "runCard": {
+   "key": "13:chat-f0acf90b-2fd0-4852-9ceb-c572a21d0773",
+   "running": true,
+   "from": "← 由 评审员 交接",
+   "top": 1689,
+   "bottom": 1858,
+   "head": "架构师 ← 由 评审员 交接 运行中 1秒 正在思考…"
+  },
+  "lastRowBottom": 2297,
+  "runInViewport": true
+ },
+ "t": {
+  "seq": 20,
+  "output": "当前暗号是 雪松-77。\n\n交接消息（评审员 #14）里写的是 松塔-12。之后用户在 #15 把暗号改成了 雪松-77，评审员在 #16 和 #18 都确认过，所以以 雪松-77 为准。",
+  "saysNew": true,
+  "saysOld": true
+ },
+ "T4": {
+  "tCard": {
+   "key": "13:chat-f0acf90b-2fd0-4852-9ceb-c572a21d0773",
+   "running": false,
+   "from": "← 由 评审员 交接",
+   "top": 1689,
+   "bottom": 1796,
+   "head": "架构师 ← 由 评审员 交接 已完成 5秒 当前暗号是 雪松-77。 展开全文（94 字） 11:47"
+  },
+  "lastRowBottom": 2235,
+  "fromEndPx": 439,
+  "dist": {
+   "found": true,
+   "px": 546,
+   "screens": 0.4,
+   "visibleAtBottom": false,
+   "absTop": 1689,
+   "endBottom": 2235,
+   "clientH": 659
+  }
+ }
+}

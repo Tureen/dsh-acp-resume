@@ -1,0 +1,38 @@
+{
+ "self": {
+  "code": "acp-resume/handoff-rejected",
+  "message": "acp-resume: cannot hand off a reply to its own author",
+  "details": {
+   "reason": "self-handoff",
+   "targetName": "评审员"
+  }
+ },
+ "double": {
+  "a": "OK post#72",
+  "b": "OK post#72",
+  "newPosts": [
+   "72:post:H",
+   "73:reply:H"
+  ],
+  "turns": [
+   7,
+   8
+  ]
+ },
+ "proposerRemoved": {
+  "before": [
+   {
+    "key": "6:chat-53ad11ec-a51d-4f0a-9f45-7c9bff69bdf0",
+    "approved": false,
+    "text": "→ 请 架构师 接手：接手：看一下 README。 允许 忽略",
+    "disabled": false,
+    "title": null
+   }
+  ],
+  "after": [],
+  "card": [
+   "测试员 ← 由 架构师 交接 已完成 6秒 暗号是 枫叶-55。我是测试员，这次工作是架构师交接给我的（架构师在第 2 条回复里发起交接，你点了批准）。 展开全",
+   "测试员 已完成 2秒 @架构师 请接手：看一下 README。 12:02"
+  ]
+ }
+}

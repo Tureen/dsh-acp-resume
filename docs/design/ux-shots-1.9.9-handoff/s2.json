@@ -1,0 +1,139 @@
+{
+ "hops": [
+  {
+   "hop": 1,
+   "who": "架构师",
+   "seq": 22,
+   "output": "@评审员 请接手第 2 棒"
+  },
+  {
+   "hop": 2,
+   "who": "评审员",
+   "seq": 24,
+   "output": "@架构师 请接手第 3 棒",
+   "card": {
+    "key": "17:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "from": null,
+    "top": 2134,
+    "bottom": 2235
+   },
+   "lastRowBottom": 2755,
+   "fromEndPx": 520,
+   "barsAfter": [],
+   "approvedAfter": [
+    "22:已交接给 评审员"
+   ],
+   "snapshot": {
+    "barsMounted": [
+     "22"
+    ],
+    "approvedMounted": [],
+    "lastRowBottom": 2592,
+    "barDist": {
+     "found": true,
+     "px": 53,
+     "screens": 0,
+     "visibleAtBottom": true,
+     "absTop": 2538,
+     "endBottom": 2591,
+     "clientH": 659
+    }
+   }
+  },
+  {
+   "hop": 3,
+   "stop": "no bar on latest reply",
+   "snapshot": {
+    "barsMounted": [],
+    "approvedMounted": [
+     "22"
+    ],
+    "lastRowBottom": 2755
+   }
+  }
+ ],
+ "root": 21,
+ "final": {
+  "scrollTop": 2259,
+  "scrollH": 3088,
+  "clientH": 659,
+  "maxScroll": 2429,
+  "lastRow": {
+   "idx": 19,
+   "top": 2586,
+   "bottom": 2740
+  },
+  "rowCount": 8,
+  "bars": [
+   {
+    "key": "24:chat-f0acf90b-2fd0-4852-9ceb-c572a21d0773",
+    "text": "→ 请 架构师 接手：接手第 3 棒 允许 忽略",
+    "disabled": false,
+    "title": null,
+    "btn": "允许",
+    "top": 2686
+   }
+  ],
+  "approved": [
+   {
+    "key": "22:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "text": "已交接给 评审员",
+    "top": 2538
+   }
+  ],
+  "errors": [],
+  "cards": [
+   {
+    "key": "13:chat-f0acf90b-2fd0-4852-9ceb-c572a21d0773",
+    "running": false,
+    "from": "← 由 评审员 交接",
+    "top": 1689,
+    "bottom": 1796,
+    "head": "架构师 ← 由 评审员 交接 已完成 5秒 当前暗号是 雪松-77。 展开全文（94 字） 11:47"
+   },
+   {
+    "key": "15:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "running": false,
+    "from": null,
+    "top": 1927,
+    "bottom": 2028,
+    "head": "评审员 已完成 3秒 已确认，当前暗号已更新为 雪松-77。 11:47"
+   },
+   {
+    "key": "17:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "running": false,
+    "from": null,
+    "top": 2134,
+    "bottom": 2235,
+    "head": "评审员 已完成 8秒 雪松-77 11:47"
+   },
+   {
+    "key": "21:chat-f0acf90b-2fd0-4852-9ceb-c572a21d0773",
+    "running": false,
+    "from": null,
+    "top": 2438,
+    "bottom": 2566,
+    "head": "架构师 已完成 4秒 @评审员 请接手第 2 棒 11:48 已交接给 评审员"
+   },
+   {
+    "key": "21:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "running": false,
+    "from": "← 由 架构师 交接",
+    "top": 2586,
+    "bottom": 2740,
+    "head": "评审员 ← 由 架构师 交接 已完成 4秒 @架构师 请接手第 3 棒 11:48 → 请 架构师 接手：接手第 3 棒"
+   }
+  ],
+  "railRow": [
+   "交接测试组"
+  ],
+  "domain": "共享域 由 Bot 协作维护，你仅查看 群组工作事项 (0) 暂无工作事项，在房间里让 Bot 建一个 黑板 (0/3) 架构师 尚未沉淀 评审员 尚未沉淀 测试员 尚未沉淀",
+  "cardsSummary": [
+   "13:架构师 from=← 由 评审员 交接 1689-1796",
+   "15:评审员 from=null 1927-2028",
+   "17:评审员 from=null 2134-2235",
+   "21:架构师 from=null 2438-2566",
+   "21:评审员 from=← 由 架构师 交接 2586-2740"
+  ]
+ }
+}

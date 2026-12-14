@@ -1,0 +1,63 @@
+{
+ "FA": "chat-53ad11ec-a51d-4f0a-9f45-7c9bff69bdf0",
+ "FT": "chat-1a197c61-9c2d-4e0c-bfae-210c4bb1e861",
+ "forkBots": [
+  "bot-ccc1ddb612aa:测试员<-bot-ebb8fa63ee97",
+  "bot-2cae42c339c2:架构师<-bot-c55745d4cfa8",
+  "bot-f043408aedfd:测试员<-bot-ebb8fa63ee97",
+  "bot-8dfe06767be1:架构师<-bot-c55745d4cfa8"
+ ],
+ "railFromG2": [
+  {
+   "text": "分组B",
+   "signal": false
+  },
+  {
+   "text": "交接测试组",
+   "signal": false
+  }
+ ],
+ "T1": {
+  "output": "暗号是 枫叶-55\n@测试员 请接手：复述暗号并说明你是谁交接来的。",
+  "bars": [
+   {
+    "key": "2:chat-1a197c61-9c2d-4e0c-bfae-210c4bb1e861",
+    "approved": false,
+    "text": "→ 请 测试员 接手：接手：复述暗号并说明你是谁交接来的。 允许 忽略",
+    "disabled": false,
+    "title": null
+   }
+  ]
+ },
+ "T2": {
+  "output": "暗号是 枫叶-55。我是测试员，这次工作是架构师交接给我的（架构师在第 2 条回复里发起交接，你点了批准）。\n\n这次交接只要求复述暗号、说明交接来源，不涉及读文件或执行命令，没有发现不安全的请求。",
+  "card": [
+   {
+    "from": "← 由 架构师 交接",
+    "head": "测试员 ← 由 架构师 交接 已完成 6秒 暗号是 枫叶-55。我是测试员，这次工作是架构师交接给我的（架构师在第 2 "
+   }
+  ],
+  "approved": [
+   "已交接给 测试员"
+  ]
+ },
+ "pendingG2": [
+  {
+   "key": "6:chat-53ad11ec-a51d-4f0a-9f45-7c9bff69bdf0",
+   "approved": false,
+   "text": "→ 请 架构师 接手：接手：看一下 README。 允许 忽略",
+   "disabled": false,
+   "title": null
+  }
+ ],
+ "railFromG1": [
+  {
+   "text": "分组B",
+   "signal": false
+  },
+  {
+   "text": "交接测试组",
+   "signal": false
+  }
+ ]
+}

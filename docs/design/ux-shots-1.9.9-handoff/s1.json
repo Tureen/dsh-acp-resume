@@ -1,0 +1,175 @@
+{
+ "t0": 1797219868568,
+ "p1": 1,
+ "aReply": {
+  "seq": 2,
+  "output": "暗号是 鲸落-31。\n@评审员 请接手：复述我说的暗号，并说明你是被谁交接过来的。"
+ },
+ "T1": {
+  "scrollTop": 38,
+  "scrollH": 697,
+  "clientH": 659,
+  "maxScroll": 38,
+  "lastRow": {
+   "idx": 1,
+   "top": 173,
+   "bottom": 349
+  },
+  "rowCount": 2,
+  "bars": [
+   {
+    "key": "2:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "text": "→ 请 评审员 接手：接手：复述我说的暗号，并说明你是被谁交接过来的。 允许 忽略",
+    "disabled": false,
+    "title": null,
+    "btn": "允许",
+    "top": 295
+   }
+  ],
+  "approved": [],
+  "errors": [],
+  "cards": [
+   {
+    "key": "1:chat-f0acf90b-2fd0-4852-9ceb-c572a21d0773",
+    "running": false,
+    "from": null,
+    "top": 173,
+    "bottom": 349,
+    "head": "架构师 已完成 6秒 暗号是 鲸落-31。 @评审员 请接手：复述我说的暗号，并说明你是被谁交接过来的。 11:44 →"
+   }
+  ],
+  "railRow": [
+   "交接测试组"
+  ],
+  "domain": "共享域 由 Bot 协作维护，你仅查看 群组工作事项 (0) 暂无工作事项，在房间里让 Bot 建一个 黑板 (0/3) 架构师 尚未沉淀 评审员 尚未沉淀 测试员 尚未沉淀",
+  "dist": {
+   "found": true,
+   "px": 54,
+   "screens": 0,
+   "visibleAtBottom": true,
+   "absTop": 295,
+   "endBottom": 349,
+   "clientH": 659
+  }
+ },
+ "T2": {
+  "scrollTop": 16,
+  "scrollH": 860,
+  "clientH": 659,
+  "maxScroll": 201,
+  "lastRow": {
+   "idx": 2,
+   "top": 343,
+   "bottom": 512
+  },
+  "rowCount": 3,
+  "bars": [],
+  "approved": [
+   {
+    "key": "2:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "text": "已交接给 评审员",
+    "top": 295
+   }
+  ],
+  "errors": [],
+  "cards": [
+   {
+    "key": "1:chat-f0acf90b-2fd0-4852-9ceb-c572a21d0773",
+    "running": false,
+    "from": null,
+    "top": 173,
+    "bottom": 323,
+    "head": "架构师 已完成 6秒 暗号是 鲸落-31。 @评审员 请接手：复述我说的暗号，并说明你是被谁交接过来的。 11:44 已"
+   },
+   {
+    "key": "1:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "running": true,
+    "from": "← 由 架构师 交接",
+    "top": 343,
+    "bottom": 512,
+    "head": "评审员 ← 由 架构师 交接 运行中 1秒 正在思考…"
+   }
+  ],
+  "railRow": [
+   "交接测试组"
+  ],
+  "domain": "共享域 由 Bot 协作维护，你仅查看 群组工作事项 (0) 暂无工作事项，在房间里让 Bot 建一个 黑板 (0/3) 架构师 尚未沉淀 评审员 尚未沉淀 测试员 尚未沉淀"
+ },
+ "bReply": {
+  "seq": 4,
+  "inReplyToSeq": 3,
+  "output": "已接手：暗号是 鲸落-31，我是由 架构师（回复 #2）交接过来的。",
+  "mentionsCode": true,
+  "mentionsFrom": true
+ },
+ "bTurns": [
+  0,
+  1
+ ],
+ "T3": {
+  "scrollTop": 134,
+  "scrollH": 792,
+  "clientH": 659,
+  "maxScroll": 133,
+  "lastRow": {
+   "idx": 2,
+   "top": 343,
+   "bottom": 444
+  },
+  "rowCount": 3,
+  "bars": [],
+  "approved": [
+   {
+    "key": "2:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "text": "已交接给 评审员",
+    "top": 295
+   }
+  ],
+  "errors": [],
+  "cards": [
+   {
+    "key": "1:chat-f0acf90b-2fd0-4852-9ceb-c572a21d0773",
+    "running": false,
+    "from": null,
+    "top": 173,
+    "bottom": 323,
+    "head": "架构师 已完成 6秒 暗号是 鲸落-31。 @评审员 请接手：复述我说的暗号，并说明你是被谁交接过来的。 11:44 已"
+   },
+   {
+    "key": "1:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+    "running": false,
+    "from": "← 由 架构师 交接",
+    "top": 343,
+    "bottom": 444,
+    "head": "评审员 ← 由 架构师 交接 已完成 8秒 已接手：暗号是 鲸落-31，我是由 架构师（回复 #2）交接过来的。 11:"
+   }
+  ],
+  "railRow": [
+   "交接测试组"
+  ],
+  "domain": "共享域 由 Bot 协作维护，你仅查看 群组工作事项 (0) 暂无工作事项，在房间里让 Bot 建一个 黑板 (0/3) 架构师 尚未沉淀 评审员 尚未沉淀 测试员 尚未沉淀",
+  "bCard": {
+   "key": "1:chat-5a473f0f-6378-41a5-b832-c69c4681e487",
+   "running": false,
+   "from": "← 由 架构师 交接",
+   "top": 343,
+   "bottom": 444,
+   "head": "评审员 ← 由 架构师 交接 已完成 8秒 已接手：暗号是 鲸落-31，我是由 架构师（回复 #2）交接过来的。 11:"
+  },
+  "bFromEndPx": 0
+ },
+ "pending": {
+  "replySeq": 6,
+  "at": 1797219905443,
+  "output": "@架构师 请接手：检查 proj 目录里有没有 README 文件。",
+  "bars": [
+   {
+    "key": "6:chat-f0acf90b-2fd0-4852-9ceb-c572a21d0773",
+    "approved": false,
+    "text": "→ 请 架构师 接手：接手：检查 proj 目录里有没有 README 文件。 允许 忽略",
+    "disabled": false,
+    "title": null
+   }
+  ]
+ }
+}
