@@ -187,12 +187,15 @@ export interface MainMonitorWorkbenchActions {
   readonly readGroupImage?: (groupId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
   /** Retry ONE failed Bot reply in a Group Room without re-parsing `@` or duplicating the user post (D100 Round-2 P0 #1). */
   readonly retryGroupReply?: (groupId: string, chatId: string, replySeq: number) => Promise<{ readonly retriedChatId: string; readonly inReplyToSeq: number }>
-  /** Human-approved peer or shared-task handoff inside a Group Room (D104). */
+  /** Human-approved peer or shared-task handoff inside a Group Room (D104 / D116). */
   readonly approveGroupHandoff?: (groupId: string, input: {
     readonly targetChatId: string
     readonly sourceReplySeq?: number
     readonly taskId?: string
-  }) => Promise<{ readonly alreadyApproved: boolean }>
+    readonly handoffId?: string
+  }) => Promise<{ readonly alreadyApproved: boolean; readonly noOp?: boolean }>
+  /** Persist an `ignored` decision for a pending handoff (D116 #18). */
+  readonly ignoreGroupHandoff?: (groupId: string, handoffId: string) => Promise<void>
   /** D101-G: Read-only workspace-contained text file preview for standalone workbench Markdown links. */
   readonly readFile?: (chatId: string, path: string) => Promise<WorkbenchFilePreviewData>
   /** D101-G: Reveal or open a file path on the host OS via `session/openWorkspacePath`. */
@@ -528,6 +531,42 @@ const styles = {
     textAlign: 'left',
     cursor: 'pointer',
     color: 'inherit',
+  },
+  groupRowSignals: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 5,
+    flex: 'none',
+  },
+  groupDecisionPill: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    padding: '1px 6px',
+    borderRadius: 999,
+    background: 'var(--dsw-alias-state-warn-tertiary)',
+    color: 'var(--dsw-alias-state-warn-label)',
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 500,
+    lineHeight: '16px',
+    fontVariantNumeric: 'tabular-nums',
+    flex: 'none',
+  },
+  groupDecisionDot: {
+    display: 'inline-block',
+    width: 6,
+    height: 6,
+    borderRadius: '50%',
+    background: 'var(--dsw-alias-state-warn-primary)',
+    flex: 'none',
+  },
+  groupAttentionDot: {
+    display: 'inline-block',
+    width: 6,
+    height: 6,
+    borderRadius: '50%',
+    background: 'var(--dsw-alias-state-error-primary)',
+    flex: 'none',
   },
   groupAvatarRow: {
     display: 'flex',
@@ -1203,17 +1242,49 @@ const GroupTreeRow = memo(function GroupTreeRow({
             }}
           >
             <span style={styles.rowName} title={group.name} data-group-row-name="">{group.name}</span>
-            <RailStatusSignal
-              state={dotState}
-              title={
-                dotState === 'ongoing'
-                  ? t('workbenchGroupRunningCount', { count: runningCount })
-                  : dotState === 'warning' && (group.blockedTaskCount ?? 0) > 0
-                    ? t('workbenchGroupBlockedTasksTitle', { count: group.blockedTaskCount ?? 0 })
-                    : undefined
-              }
-              dataAttr={dotState === 'warning' && (group.blockedTaskCount ?? 0) > 0 ? group.id : undefined}
-            />
+            {(() => {
+              const decisionCount = group.decisionCount ?? ((group.pendingHandoffCount ?? 0) + (group.blockedTaskCount ?? 0))
+              const attentionCount = group.attentionCount ?? 0
+              const hasMemberError = members.some(m => m.hasError)
+              const showExtraAttentionDot = dotState === 'ongoing' && (attentionCount > 0 || hasMemberError)
+              const hasSignal = dotState === 'ongoing' || dotState === 'error' || showExtraAttentionDot || decisionCount > 0
+              if (!hasSignal) return null
+              return (
+                <span style={styles.groupRowSignals}>
+                  {dotState === 'ongoing' || dotState === 'error' ? (
+                    <RailStatusSignal
+                      state={dotState}
+                      title={
+                        dotState === 'ongoing'
+                          ? t('workbenchGroupRunningCount', { count: runningCount })
+                          : attentionCount > 0
+                            ? t('workbenchGroupAttentionTitle', { count: attentionCount })
+                            : undefined
+                      }
+                    />
+                  ) : null}
+                  {showExtraAttentionDot ? (
+                    <span
+                      style={styles.groupAttentionDot}
+                      data-group-attention-dot={group.id}
+                      title={attentionCount > 0 ? t('workbenchGroupAttentionTitle', { count: attentionCount }) : undefined}
+                    />
+                  ) : null}
+                  {decisionCount > 0 ? (
+                    <span
+                      style={styles.groupDecisionPill}
+                      data-group-decision-badge={group.id}
+                      data-group-decision-count={decisionCount}
+                      {...((group.blockedTaskCount ?? 0) > 0 ? { 'data-group-blocked-signal': group.id } : {})}
+                      title={t('workbenchGroupDecisionsTitle', { count: decisionCount })}
+                    >
+                      <span style={styles.groupDecisionDot} aria-hidden="true" />
+                      <span>{decisionCount}</span>
+                    </span>
+                  ) : null}
+                </span>
+              )
+            })()}
           </button>
         </div>
         {members.length > 0 ? (
@@ -1607,6 +1678,8 @@ function MainMonitorView({
   const wbSnap = useSyncExternalStore(wbSource.subscribe, wbSource.getSnapshot)
   const bots = wbSnap.bots
   const groups = wbSnap.groups
+  const groupsRef = useRef<readonly PanelGroupRecord[]>(groups)
+  groupsRef.current = groups
 
   const ordered = useMemo(() => sortMonitorChats(snapshot.chats), [snapshot.chats])
   // D101-F §5 performance & purification: skip owner-group bucketing & owner title lookups entirely in D100 Bot Groups mode.
@@ -1768,8 +1841,16 @@ function MainMonitorView({
     })
   }, [])
   const [locateChatRequest, setLocateChatRequest] = useState<{ readonly groupId: string; readonly chatId: string; readonly nonce: number } | undefined>(undefined)
+  const [decisionFocusNonce, setDecisionFocusNonce] = useState(0)
   const handleSelectGroup = useCallback((groupId: string) => {
     setSelection({ kind: 'group', groupId })
+    const targetGroup = groupsRef.current.find(g => g.id === groupId)
+    const pendingCount = targetGroup === undefined
+      ? 0
+      : (targetGroup.decisionCount ?? ((targetGroup.pendingHandoffCount ?? 0) + (targetGroup.blockedTaskCount ?? 0)))
+    if (pendingCount > 0) {
+      setDecisionFocusNonce(n => n + 1)
+    }
   }, [])
   const handleSelectGroupMember = useCallback((groupId: string, member: ResolvedTreeMember) => {
     // S1 (D107): Focusing a member inside a Group opens Focus Direct View inside GroupRoomView
@@ -2053,24 +2134,26 @@ function MainMonitorView({
       if (searching && !groupMatches && visibleMembers.length === 0) continue
 
       const blockedTaskCount = group.blockedTaskCount ?? 0
+      const decisionCount = group.decisionCount ?? ((group.pendingHandoffCount ?? 0) + blockedTaskCount)
+      const attentionCount = group.attentionCount ?? 0
+      // D116 Block C: Running blue & Tier-2 attention/error red live in `dotState`; Tier-1 amber lives in its own dedicated pill.
       const dotState: ReturnType<typeof chatDotState> = gRunning > 0
         ? 'ongoing'
-        : gError > 0
+        : (gError > 0 || attentionCount > 0)
           ? 'error'
-          : blockedTaskCount > 0
-            ? 'warning'
-            : gActive > 0
-              ? 'done'
-              : 'idle'
+          : gActive > 0
+            ? 'done'
+            : 'idle'
 
-      // D101-F default expand rule: selected group, group of selected member/bot, or running/error/blocked group expands; all-idle collapses.
+      // D101-F / D116 default expand rule: selected group, running/error/attention/decision group expands; all-idle collapses.
       const containsSelectedBot = selectedBot !== undefined && allMembers.some(m => m.botId === selectedBot.id)
       const defaultExpanded = selectedGroup?.id === group.id
         || selectedFromGroupId === group.id
         || containsSelectedBot
         || gRunning > 0
         || gError > 0
-        || blockedTaskCount > 0
+        || attentionCount > 0
+        || decisionCount > 0
       const expanded = searching
         ? true
         : (groupRailOverrides.get(group.id) ?? defaultExpanded)
@@ -2854,6 +2937,7 @@ function MainMonitorView({
             key={selectedGroup.id}
             group={selectedGroup}
             source={groupRoomSourceFor(selectedGroup.id)}
+            decisionFocusNonce={decisionFocusNonce}
             chats={ownerlessOrdered}
             bots={bots}
             tabVisible={panelActive}
@@ -2877,6 +2961,9 @@ function MainMonitorView({
             onApproveHandoff={workbench.approveGroupHandoff === undefined
               ? undefined
               : (groupId, input) => workbench.approveGroupHandoff!(groupId, input)}
+            onIgnoreHandoff={workbench.ignoreGroupHandoff === undefined
+              ? undefined
+              : (groupId, handoffId) => workbench.ignoreGroupHandoff!(groupId, handoffId)}
             locateRunningChat={locateChatRequest?.groupId === selectedGroup.id ? locateChatRequest : undefined}
             onStopMember={workbench.stopChat === undefined
               ? undefined

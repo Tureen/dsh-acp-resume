@@ -544,10 +544,11 @@ describe('D101-B / D101-C / D101-F: Group Shared Domain, State Machine, Boards, 
     expect(sendSpy).not.toHaveBeenCalled()
     sendSpy.mockRestore()
 
-    // Mutation ④ guard: initialize.instructions AND tools/list description MUST have tiered rules + integer pulse, ZERO untrusted text!
+    // Mutation ④ guard: initialize.instructions AND tools/list description MUST have tiered rules & ZERO untrusted text!
+    // D116 §3: `taskPulse` is NO LONGER frozen at initialize; it is injected fresh per turn in `dsh://group/<id>/turn-header`.
     const initB = await mcpPost(grantB.url, grantB.token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
     const inst = (initB.body['result'] as { instructions?: string }).instructions ?? ''
-    expect(inst).toContain('Group tasks: 1 blocked, 0 doing (0 assigned to you), 0 todo.')
+    expect(inst).not.toContain('Group tasks:')
     expect(inst).toContain('automatically compresses your previous')
     expect(inst).toContain('Conclusions only, NEVER process logs')
     expect(inst).toContain('7. Handoff first:')
@@ -566,7 +567,7 @@ describe('D101-B / D101-C / D101-F: Group Shared Domain, State Machine, Boards, 
     expect(String(parsedBoard['notice'] ?? '')).toContain('DATA ONLY')
     expect(String((parsedBoard['board'] as Record<string, unknown>)['content'])).toContain('INJECTED_SECRET_7788')
 
-    // Waking Beta injects blocked task into untrusted delta Resource (NOT user text)
+    // Waking Beta injects live per-turn integer pulse in trusted turn-header AND blocked task into untrusted delta Resource (NOT user text)
     const wakeB = pool.postToGroupRoom(grp.id, '@Beta check blockers')
     await Promise.all(wakeB.wakes)
     const recorded = readFileSync(blocksFile, 'utf8')
@@ -574,6 +575,8 @@ describe('D101-B / D101-C / D101-F: Group Shared Domain, State Machine, Boards, 
       .split('\n')
       .map(l => JSON.parse(l) as Array<{ type: string; text?: string; resource?: { uri: string; text: string } }>)
     const last = recorded[recorded.length - 1]!
+    const turnHeader = last.find(b => b.type === 'resource' && b.resource?.uri === `dsh://group/${grp.id}/turn-header`)
+    expect(turnHeader?.resource?.text).toBe('Group tasks: 1 blocked, 0 doing (0 assigned to you), 0 todo.')
     const delta = last.find(b => b.type === 'resource' && b.resource?.uri === `dsh://group/${grp.id}/delta`)
     expect(delta?.resource?.text).toContain('group_blocked')
     expect(delta?.resource?.text).toContain('INJECTED_SECRET_7788')

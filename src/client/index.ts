@@ -541,12 +541,21 @@ export function apply(ctx: Context): void {
             targetChatId: input.targetChatId,
             ...(input.sourceReplySeq === undefined ? {} : { sourceReplySeq: input.sourceReplySeq }),
             ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
-          }) as { readonly alreadyApproved: boolean }
+            ...(input.handoffId === undefined ? {} : { handoffId: input.handoffId }),
+          }) as { readonly alreadyApproved: boolean; readonly noOp?: boolean }
           void source.refresh()
+          void workbenchState.refresh()
           const room = groupRooms.get(groupId)
           void room?.refresh()
           void room?.domain?.refresh()
           return res
+        },
+        ignoreGroupHandoff: async (groupId, handoffId) => {
+          await callPanel(scope.connection.rpc, 'workbenchIgnoreHandoff', { groupId, handoffId })
+          void workbenchState.refresh()
+          const room = groupRooms.get(groupId)
+          void room?.refresh()
+          void room?.domain?.refresh()
         },
         readFile: async (chatId, path) => {
           return await callPanel(scope.connection.rpc, 'workbenchReadFile', { chatId, path }) as import('./markdown-links.tsx').WorkbenchFilePreviewData

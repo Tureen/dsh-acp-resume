@@ -1234,4 +1234,64 @@ describe('D58 Step 4 capability handshake & session title', () => {
 
     await conn.dispose()
   })
+
+  it('D116: inserts a newline separator between agent_message_chunk runs interrupted by tool_call (preventing kiro glued `approach.@Peer`) while preserving contiguous text concatenation', async () => {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const stderr = new PassThrough()
+    let resolveExit!: (v: { kind: 'exited'; exitCode: number }) => void
+    const done = new Promise<{ kind: 'exited'; exitCode: number }>(r => { resolveExit = r })
+    let lineBuf = ''
+    const sendRpc = (msg: Record<string, unknown>) => { stdout.write(`${JSON.stringify(msg)}\n`) }
+    const finishChild = () => { stdout.end(); stderr.end(); resolveExit({ kind: 'exited', exitCode: 0 }) }
+    stdin.on('finish', finishChild)
+    stdin.on('end', finishChild)
+    stdin.on('data', (chunk: Buffer) => {
+      lineBuf += chunk.toString('utf8')
+      let nl = lineBuf.indexOf('\n')
+      while (nl !== -1) {
+        const line = lineBuf.slice(0, nl).trim()
+        lineBuf = lineBuf.slice(nl + 1)
+        if (line !== '') {
+          const req = JSON.parse(line) as { id?: number | string; method?: string }
+          if (req.method === 'initialize') {
+            sendRpc({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 1, agentCapabilities: {} } })
+          } else if (req.method === 'session/new') {
+            sendRpc({ jsonrpc: '2.0', id: req.id, result: { sessionId: 'remote-kiro-sep' } })
+          } else if (req.method === 'session/prompt') {
+            sendRpc({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'remote-kiro-sep', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'The selected model cannot continue this approach.' } } } })
+            sendRpc({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'remote-kiro-sep', update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: 'read_board' } } })
+            sendRpc({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'remote-kiro-sep', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '@测试员 ' } } } })
+            sendRpc({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'remote-kiro-sep', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '请接手复核' } } } })
+            sendRpc({ jsonrpc: '2.0', id: req.id, result: { stopReason: 'end_turn' } })
+          }
+        }
+        nl = lineBuf.indexOf('\n')
+      }
+    })
+    const conn = await openAcpConnection(
+      {
+        command: 'mock-kiro',
+        args: [],
+        cwd: '/tmp',
+        env: {},
+        permission: 'allow',
+        disposeEofGraceMs: 50,
+        disposeGraceMs: 50,
+        spawn: () => ({
+          stdin,
+          stdout,
+          stderr,
+          done,
+          terminate: () => { stdout.end(); stderr.end(); resolveExit({ kind: 'exited', exitCode: 0 }) },
+          waitForExit: async () => { await done },
+        }) as unknown as SubprocessHandle,
+      },
+      { mode: 'new' },
+    )
+    const res = await conn.prompt(ask('check'), live())
+    const outText = res.output.map(b => b.type === 'text' ? b.text : '').join('')
+    expect(outText).toBe('The selected model cannot continue this approach.\n@测试员 请接手复核')
+    await conn.dispose()
+  })
 })

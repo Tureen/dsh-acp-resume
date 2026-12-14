@@ -444,10 +444,10 @@ describe('② 1.9.4 Post-grouped Group Room ordering & stable postSeq:chatId key
     const gammaRunningKey = beforeSettle[gammaRunningIdx]!.key
     expect(gammaRunningKey).toBe('1:chat-c')
 
-    // Handoff Beta reply attached into Post #1 block with handoffFromName = 'Alpha'!
+    // D116: Handoff Beta reply lands chronologically at its approval post (#3, stream tail) with handoffFromName = 'Alpha'!
     const betaHandoff = beforeSettle.find(i => i.kind === 'reply' && i.entry.seq === 4)
     expect(betaHandoff?.kind === 'reply' && betaHandoff.handoffFromName).toBe('Alpha')
-    expect(betaHandoff?.kind === 'reply' && betaHandoff.postSeq).toBe(1)
+    expect(betaHandoff?.kind === 'reply' && betaHandoff.postSeq).toBe(3)
 
     // Mutation guard 2: When Gamma finishes, its settled reply keeps the EXACT SAME key `1:chat-c`!
     const afterSettle = buildOrderedRoomFlowItems({

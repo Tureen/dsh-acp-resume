@@ -19,7 +19,10 @@ import type {
   GroupRoomSnapshot,
   GroupRoomSourceFace,
   PanelBotProfile,
+  PanelGroupAttentionNotice,
   PanelGroupBoard,
+  PanelGroupHandoff,
+  PanelGroupMemberAvailability,
   PanelGroupRecord,
   PanelGroupRoomEntry,
   PanelGroupTask,
@@ -59,6 +62,9 @@ export function groupEqual(a: PanelGroupRecord, b: PanelGroupRecord): boolean {
     || a.hostChatId !== b.hostChatId
     || a.revision !== b.revision
     || a.blockedTaskCount !== b.blockedTaskCount
+    || a.pendingHandoffCount !== b.pendingHandoffCount
+    || a.decisionCount !== b.decisionCount
+    || a.attentionCount !== b.attentionCount
     || a.createdAt !== b.createdAt
     || a.updatedAt !== b.updatedAt
     || a.members.length !== b.members.length
@@ -67,6 +73,57 @@ export function groupEqual(a: PanelGroupRecord, b: PanelGroupRecord): boolean {
     const am = a.members[i]!
     const bm = b.members[i]!
     if (am.chatId !== bm.chatId || am.roleHint !== bm.roleHint || am.displayName !== bm.displayName) return false
+  }
+  return true
+}
+
+function attentionNoticeEqual(a: PanelGroupAttentionNotice, b: PanelGroupAttentionNotice): boolean {
+  return a.id === b.id
+    && a.kind === b.kind
+    && a.at === b.at
+    && a.chatId === b.chatId
+    && a.authorName === b.authorName
+    && a.summary === b.summary
+    && a.postSeq === b.postSeq
+    && a.handoffId === b.handoffId
+}
+
+function handoffEqual(a: PanelGroupHandoff, b: PanelGroupHandoff): boolean {
+  return a.handoffId === b.handoffId
+    && a.sourceReplySeq === b.sourceReplySeq
+    && a.taskId === b.taskId
+    && a.fromChatId === b.fromChatId
+    && a.fromName === b.fromName
+    && a.fromLeftGroup === b.fromLeftGroup
+    && a.targetChatId === b.targetChatId
+    && a.targetName === b.targetName
+    && a.intent === b.intent
+    && a.riskFlag === b.riskFlag
+    && a.state === b.state
+    && a.outcome === b.outcome
+    && a.approvedPostSeq === b.approvedPostSeq
+    && a.outcomeReplySeq === b.outcomeReplySeq
+    && a.reason === b.reason
+    && a.unavailableDetail === b.unavailableDetail
+    && a.resolvedByName === b.resolvedByName
+    && a.createdAt === b.createdAt
+    && a.updatedAt === b.updatedAt
+}
+
+function availabilityEqual(
+  a: Readonly<Record<string, PanelGroupMemberAvailability>> | undefined,
+  b: Readonly<Record<string, PanelGroupMemberAvailability>> | undefined,
+): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  const aKeys = Object.keys(a)
+  const bKeys = Object.keys(b)
+  if (aKeys.length !== bKeys.length) return false
+  for (const k of aKeys) {
+    const av = a[k]
+    const bv = b[k]
+    if (av === undefined || bv === undefined) return false
+    if (av.busy !== bv.busy || av.unavailableReason !== bv.unavailableReason) return false
   }
   return true
 }
@@ -159,6 +216,8 @@ export function roomEntryEqual(a: PanelGroupRoomEntry, b: PanelGroupRoomEntry): 
       && a.count === b.count
       && a.hours === b.hours
       && a.minutes === b.minutes
+      && a.taskId === b.taskId
+      && a.previousAssigneeName === b.previousAssigneeName
   }
   if (a.kind === 'reply' && b.kind === 'reply') {
     return a.inReplyToSeq === b.inReplyToSeq
@@ -316,6 +375,7 @@ export class GroupDomainSource implements GroupDomainSourceFace {
   private readonly listeners = new Set<() => void>()
   private timer: ReturnType<typeof setTimeout> | undefined
   private inFlight: Promise<void> | undefined
+  private pendingRefresh = false
   private failures = 0
   private disposed = false
 
@@ -323,6 +383,7 @@ export class GroupDomainSource implements GroupDomainSourceFace {
     private readonly rpc: PanelRpc,
     readonly groupId: string,
     private readonly pollMs = POLL_MS,
+    private readonly onMutationSignal?: () => void,
   ) {}
 
   getSnapshot = (): GroupDomainSnapshot => this.snapshot
@@ -341,7 +402,12 @@ export class GroupDomainSource implements GroupDomainSourceFace {
 
   refresh = (): Promise<void> => {
     if (this.disposed) return Promise.resolve()
-    if (this.inFlight !== undefined) return this.inFlight
+    if (this.inFlight !== undefined) {
+      // D116 L6: If a stale poll is already in flight when a user mutation triggers `refresh()`,
+      // queue an immediate follow-up fetch instead of returning the stale promise and waiting `pollMs`.
+      this.pendingRefresh = true
+      return this.inFlight.then(() => (this.inFlight ?? Promise.resolve()))
+    }
     this.clearTimer()
     const run = (async () => {
       try {
@@ -350,22 +416,36 @@ export class GroupDomainSource implements GroupDomainSourceFace {
           readonly tasks?: readonly PanelGroupTask[]
           readonly deletedTasks?: readonly PanelGroupTask[]
           readonly boards?: readonly PanelGroupBoard[]
+          readonly handoffs?: readonly PanelGroupHandoff[]
+          readonly memberAvailability?: Readonly<Record<string, PanelGroupMemberAvailability>>
+          readonly attentionNotices?: readonly PanelGroupAttentionNotice[]
         } | undefined
         if (this.disposed) return
         this.failures = 0
         const nextTasks = Array.isArray(raw?.tasks) ? raw.tasks : []
         const nextDeleted = Array.isArray(raw?.deletedTasks) ? raw.deletedTasks : []
         const nextBoards = Array.isArray(raw?.boards) ? raw.boards : []
+        const nextHandoffs = Array.isArray(raw?.handoffs) ? raw.handoffs : []
+        const nextAttention = Array.isArray(raw?.attentionNotices) ? raw.attentionNotices : []
+        const nextAvailability = raw?.memberAvailability
         const nextRevision = typeof raw?.tasksRevision === 'number' ? raw.tasksRevision : 0
         const tasksRec = reconcileList(this.snapshot.tasks, nextTasks, t => t.id, taskEqual)
         const deletedRec = reconcileList(this.snapshot.deletedTasks, nextDeleted, t => t.id, taskEqual)
         const boardsRec = reconcileList(this.snapshot.boards, nextBoards, b => b.chatId, boardEqual)
+        const handoffsRec = reconcileList(this.snapshot.handoffs ?? [], nextHandoffs, h => h.handoffId, handoffEqual)
+        const attentionRec = reconcileList(this.snapshot.attentionNotices ?? [], nextAttention, n => n.id, attentionNoticeEqual)
+        const availUnchanged = availabilityEqual(this.snapshot.memberAvailability, nextAvailability)
+        const wasReady = this.snapshot.status === 'ready'
+        const revisionOrHandoffsChanged = this.snapshot.tasksRevision !== nextRevision || handoffsRec.changed
         if (
-          this.snapshot.status === 'ready'
+          wasReady
           && this.snapshot.tasksRevision === nextRevision
           && !tasksRec.changed
           && !deletedRec.changed
           && !boardsRec.changed
+          && !handoffsRec.changed
+          && !attentionRec.changed
+          && availUnchanged
         ) {
           return
         }
@@ -375,9 +455,15 @@ export class GroupDomainSource implements GroupDomainSourceFace {
           tasks: tasksRec.items,
           deletedTasks: deletedRec.items,
           boards: boardsRec.items,
+          handoffs: handoffsRec.items,
+          attentionNotices: attentionRec.items,
+          ...(nextAvailability === undefined ? {} : { memberAvailability: availUnchanged ? this.snapshot.memberAvailability : nextAvailability }),
           fetchedAt: Date.now(),
         }
         this.emit()
+        if (wasReady && revisionOrHandoffsChanged) {
+          try { this.onMutationSignal?.() } catch { /* isolate signal callback */ }
+        }
       } catch (error: unknown) {
         if (this.disposed) return
         const msg = error instanceof Error ? error.message : ''
@@ -393,7 +479,12 @@ export class GroupDomainSource implements GroupDomainSourceFace {
         }
       } finally {
         this.inFlight = undefined
-        if (!this.disposed && this.listeners.size > 0 && this.snapshot.status !== 'gone') this.scheduleNext()
+        if (!this.disposed && this.pendingRefresh && this.snapshot.status !== 'gone') {
+          this.pendingRefresh = false
+          void this.refresh()
+        } else if (!this.disposed && this.listeners.size > 0 && this.snapshot.status !== 'gone') {
+          this.scheduleNext()
+        }
       }
     })()
     this.inFlight = run
@@ -437,6 +528,8 @@ export class GroupRoomSource implements GroupRoomSourceFace {
   private readonly listeners = new Set<() => void>()
   private timer: ReturnType<typeof setTimeout> | undefined
   private inFlight: Promise<void> | undefined
+  private pendingRefresh = false
+  private pendingForceFull = false
   private failures = 0
   private idlePolls = 0
   private disposed = false
@@ -451,7 +544,12 @@ export class GroupRoomSource implements GroupRoomSourceFace {
     options?: { readonly withDomain?: boolean },
   ) {
     if (options?.withDomain === true) {
-      const domain = new GroupDomainSource(rpc, groupId)
+      const domain = new GroupDomainSource(rpc, groupId, POLL_MS, () => {
+        if (!this.disposed && this.listeners.size > 0 && this.snapshot.status !== 'gone') {
+          this.idlePolls = 0
+          void this.refreshInternal(false)
+        }
+      })
       this.domain = domain
       this.clearBoard = async (chatId: string) => {
         await callPanel(rpc, 'workbenchClearGroupBoard', { groupId, chatId })
@@ -459,8 +557,8 @@ export class GroupRoomSource implements GroupRoomSourceFace {
       }
       this.purgeTask = async (taskId: string) => {
         await callPanel(rpc, 'workbenchPurgeGroupTask', { groupId, taskId })
-        await domain.refresh()
-        await this.refreshInternal(true)
+        this.idlePolls = 0
+        await Promise.all([domain.refresh(), this.refreshInternal(true)])
       }
     }
   }
@@ -491,7 +589,13 @@ export class GroupRoomSource implements GroupRoomSourceFace {
 
   private refreshInternal(forceFull: boolean): Promise<void> {
     if (this.disposed) return Promise.resolve()
-    if (this.inFlight !== undefined) return this.inFlight
+    if (this.inFlight !== undefined) {
+      // D116 L6: Queue an immediate follow-up refresh when called while a stale poll is in flight.
+      this.pendingRefresh = true
+      if (forceFull) this.pendingForceFull = true
+      this.idlePolls = 0
+      return this.inFlight.then(() => (this.inFlight ?? Promise.resolve()))
+    }
     this.clearTimer()
     const run = (async () => {
       try {
@@ -504,6 +608,7 @@ export class GroupRoomSource implements GroupRoomSourceFace {
         }) as {
           readonly group?: PanelGroupRecord
           readonly entries?: readonly PanelGroupRoomEntry[]
+          readonly handoffs?: readonly PanelGroupHandoff[]
         } | undefined
         if (this.disposed) return
         this.failures = 0
@@ -528,8 +633,12 @@ export class GroupRoomSource implements GroupRoomSourceFace {
         const entriesRec = nextEntries === this.snapshot.entries
           ? { items: this.snapshot.entries, changed: false }
           : reconcileList(this.snapshot.entries, nextEntries, e => e.seq, roomEntryEqual)
+        const incomingHandoffs = Array.isArray(raw.handoffs) ? raw.handoffs : undefined
+        const handoffsRec = incomingHandoffs === undefined
+          ? { items: this.snapshot.handoffs, changed: false }
+          : reconcileList(this.snapshot.handoffs ?? [], incomingHandoffs, h => h.handoffId, handoffEqual)
         const groupUnchanged = this.snapshot.group !== undefined && groupEqual(this.snapshot.group, raw.group)
-        if (this.snapshot.status === 'ready' && groupUnchanged && !entriesRec.changed) {
+        if (this.snapshot.status === 'ready' && groupUnchanged && !entriesRec.changed && !handoffsRec.changed) {
           this.idlePolls += 1
           return
         }
@@ -538,6 +647,7 @@ export class GroupRoomSource implements GroupRoomSourceFace {
           status: 'ready',
           group: groupUnchanged ? this.snapshot.group : raw.group,
           entries: entriesRec.items,
+          ...(handoffsRec.items === undefined ? {} : { handoffs: handoffsRec.items }),
           fetchedAt: Date.now(),
         }
         this.emit()
@@ -560,7 +670,14 @@ export class GroupRoomSource implements GroupRoomSourceFace {
         }
       } finally {
         this.inFlight = undefined
-        if (!this.disposed && this.listeners.size > 0 && this.snapshot.status !== 'gone') this.scheduleNext()
+        if (!this.disposed && this.pendingRefresh && this.snapshot.status !== 'gone') {
+          const nextForceFull = this.pendingForceFull
+          this.pendingRefresh = false
+          this.pendingForceFull = false
+          void this.refreshInternal(nextForceFull)
+        } else if (!this.disposed && this.listeners.size > 0 && this.snapshot.status !== 'gone') {
+          this.scheduleNext()
+        }
       }
     })()
     this.inFlight = run

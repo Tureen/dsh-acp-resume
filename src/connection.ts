@@ -893,6 +893,9 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
   // Turn-scoped text: reset at each prompt start so a pooled connection reports
   // THIS turn's answer, not the connection's accumulated history.
   let turnText = ''
+  // Track non-text updates between agent_message_chunk runs (e.g. kiro tool_call / thought between two
+  // paragraphs) so separate answer segments are joined with `\n` instead of glued word-to-word (D115/D116).
+  let sawNonTextSinceLastText = false
   // Turn isolation: ACP update notifications carry no turn identity, so chunks
   // arriving AFTER a settled turn (a cancelled turn's late tail) must not enter
   // the next turn's output. Only chunks observed while a turn is in flight accumulate.
@@ -963,7 +966,24 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
         }
         return Promise.resolve()
       }
-      const text = update.sessionUpdate === 'agent_message_chunk' ? acpContentText(update.content) : ''
+      const rawText = update.sessionUpdate === 'agent_message_chunk' ? acpContentText(update.content) : ''
+      let text = rawText
+      if (rawText !== '') {
+        if (sawNonTextSinceLastText && turnText.length > 0 && !turnText.endsWith('\n') && !rawText.startsWith('\n')) {
+          text = `\n${rawText}`
+        }
+        sawNonTextSinceLastText = false
+      } else if (
+        turnText.length > 0
+        && (
+          update.sessionUpdate === 'tool_call'
+          || update.sessionUpdate === 'tool_call_update'
+          || update.sessionUpdate === 'agent_thought_chunk'
+          || update.sessionUpdate === 'plan'
+        )
+      ) {
+        sawNonTextSinceLastText = true
+      }
       turnText += text
       // Structured observers see the event before the text observer sees its chunk,
       // so a viewer opened from the text observer already holds that chunk.
@@ -1400,6 +1420,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
       flags.cancelled = false
       latestPermission = undefined
       turnText = ''
+      sawNonTextSinceLastText = false
       turnTextObserver = onText
       turnEventObserver = onEvent
       turnEventSeq = 0

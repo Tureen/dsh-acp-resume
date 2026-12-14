@@ -78,6 +78,16 @@ export interface GroupTaskRecord {
   readonly deletedAt?: number
   readonly deletedBy?: GroupTaskActor
   readonly deleteReason?: string
+  /** Epoch ms when ownership was atomically transferred via user-approved handoff (D116 §4). */
+  readonly transferredAt?: number
+  /** Previous assignee chatId before handoff transfer (D116 §4). */
+  readonly transferredFromChatId?: string
+  /** Previous owner chatId before an approved handoff transfer (D116 M5). */
+  readonly handedOffBy?: string
+  /** New owner chatId assigned by an approved handoff transfer (D116 M5). */
+  readonly handedOffTo?: string
+  /** Epoch ms of the approved handoff transfer (D116 M5). */
+  readonly handedOffAt?: number
 }
 
 interface GroupTasksFile {
@@ -278,6 +288,11 @@ function parseTaskRecord(raw: unknown): GroupTaskRecord | undefined {
     ...(typeof obj['deletedAt'] === 'number' && Number.isFinite(obj['deletedAt']) ? { deletedAt: obj['deletedAt'] } : {}),
     ...(deletedBy !== undefined ? { deletedBy } : {}),
     ...(typeof obj['deleteReason'] === 'string' && obj['deleteReason'] !== '' ? { deleteReason: obj['deleteReason'] } : {}),
+    ...(typeof obj['transferredAt'] === 'number' && Number.isFinite(obj['transferredAt']) ? { transferredAt: obj['transferredAt'] } : {}),
+    ...(typeof obj['transferredFromChatId'] === 'string' && obj['transferredFromChatId'] !== '' ? { transferredFromChatId: obj['transferredFromChatId'] } : {}),
+    ...(typeof obj['handedOffBy'] === 'string' && obj['handedOffBy'] !== '' ? { handedOffBy: obj['handedOffBy'] } : {}),
+    ...(typeof obj['handedOffTo'] === 'string' && obj['handedOffTo'] !== '' ? { handedOffTo: obj['handedOffTo'] } : {}),
+    ...(typeof obj['handedOffAt'] === 'number' && Number.isFinite(obj['handedOffAt']) ? { handedOffAt: obj['handedOffAt'] } : {}),
   }
 }
 
@@ -566,12 +581,18 @@ export class GroupTaskStore {
   }
 
   /** Build a compact <= 2 KiB task slice (caller's `doing` + group `blocked`) for untrusted wake `deltaResource`. */
-  buildDeltaSlice(groupId: string, selfChatId: string): GroupTaskDeltaSlice {
+  buildDeltaSlice(
+    groupId: string,
+    selfChatId: string,
+    options?: { readonly excludeTaskId?: string },
+  ): GroupTaskDeltaSlice {
+    const excludeId = options?.excludeTaskId?.trim().toUpperCase()
     const { active } = this.snapshot(groupId)
     const myDoing: GroupTaskDeltaSlice['myDoing'][number][] = []
     const groupBlocked: GroupTaskDeltaSlice['groupBlocked'][number][] = []
     let bytes = 0
     for (const task of active) {
+      if (excludeId !== undefined && task.id === excludeId) continue
       if (task.status === 'blocked' && task.blockedReason !== undefined) {
         const entry = {
           id: task.id,
@@ -589,6 +610,7 @@ export class GroupTaskStore {
       }
     }
     for (const task of active) {
+      if (excludeId !== undefined && task.id === excludeId) continue
       if (task.status === 'doing' && task.assigneeChatId === selfChatId) {
         const entry = {
           id: task.id,
@@ -694,7 +716,29 @@ export class GroupTaskStore {
     if (existing.deletedAt !== undefined) {
       throw new MainContextArgError(`task ${input.id} was deleted and cannot be updated`)
     }
+    // Check optimistic lock FIRST so stale writers receive the latest snapshot + `actual_version` conflict cleanly.
     assertExpectedVersion(existing, input.expectedVersion, 'update_task', naming)
+    // D116 §4 / M5: Ownership lock applies ONLY to tasks that were explicitly transferred via an approved handoff
+    // (`handedOffAt` / `transferredAt`). Non-transferred tasks remain editable by `createdBy` or `assignee` so
+    // coordinator Bots can close or reassign delegated items. For transferred tasks, non-owners are rejected EXCEPT
+    // when `blockedOn` explicitly points to `actor` so an invited helper can unblock it.
+    const wasHandedOff = existing.handedOffAt !== undefined || existing.transferredAt !== undefined
+    const blockedOnActor = existing.blockedOn !== undefined && (
+      existing.blockedOn === actor.chatId
+      || existing.blockedOn.trim().toLowerCase() === actor.name.trim().toLowerCase()
+    )
+    if (
+      actor.kind === 'bot'
+      && wasHandedOff
+      && existing.assigneeChatId !== undefined
+      && existing.assigneeChatId !== ''
+      && existing.assigneeChatId !== actor.chatId
+      && !blockedOnActor
+    ) {
+      throw new MainContextArgError(
+        `${existing.id} 已移交给 ${existing.assigneeName ?? existing.assigneeChatId}，你不再是负责人，无法修改此任务。`,
+      )
+    }
 
     const nextStatus = input.status ?? existing.status
     let assigneeChatId = existing.assigneeChatId
@@ -771,6 +815,11 @@ export class GroupTaskStore {
       updatedAt: now,
       ...(startedAt === undefined ? {} : { startedAt }),
       ...(completedAt === undefined ? {} : { completedAt }),
+      ...(existing.transferredAt === undefined ? {} : { transferredAt: existing.transferredAt }),
+      ...(existing.transferredFromChatId === undefined ? {} : { transferredFromChatId: existing.transferredFromChatId }),
+      ...(existing.handedOffBy === undefined ? {} : { handedOffBy: existing.handedOffBy }),
+      ...(existing.handedOffTo === undefined ? {} : { handedOffTo: existing.handedOffTo }),
+      ...(existing.handedOffAt === undefined ? {} : { handedOffAt: existing.handedOffAt }),
     }
 
     const nextTasks = [...file.tasks]
@@ -788,6 +837,84 @@ export class GroupTaskStore {
       transitionedToBlocked: existing.status !== 'blocked' && nextStatus === 'blocked',
       handedOff,
       ...(handedOff && existing.assigneeName !== undefined ? { previousAssigneeName: existing.assigneeName } : {}),
+    }
+  }
+
+  /**
+   * Atomically transfer task ownership to `targetPeer` at the moment the user clicks Approve on a handoff (D116 §4).
+   * Enforces optimistic locking (`expectedVersion`), sets `assigneeChatId -> target`, clears `blockedOn` pointing
+   * to target, transitions `blocked -> doing`, and stamps `transferredAt` so non-owner bots cannot clobber it.
+   */
+  transferOwnershipOnHandoff(
+    groupId: string,
+    taskId: string,
+    expectedVersion: number,
+    targetPeer: Pick<GroupPeerSnapshot, 'chatId' | 'name'>,
+    approvedByName = '用户',
+  ): {
+    readonly task: GroupTaskRecord
+    readonly revision: number
+    readonly previousAssigneeChatId?: string
+    readonly previousAssigneeName?: string
+  } {
+    const file = this.readFile(groupId)
+    const normalizedId = taskId.trim().toUpperCase()
+    const idx = file.tasks.findIndex(t => t.id === normalizedId)
+    if (idx === -1) {
+      throw new MainContextArgError(`task ${normalizedId} not found`)
+    }
+    const existing = file.tasks[idx]!
+    if (existing.deletedAt !== undefined) {
+      throw new MainContextArgError(`task ${normalizedId} was deleted and cannot be transferred`)
+    }
+    if (existing.status === 'done') {
+      throw new MainContextArgError(`task ${normalizedId} is already done and cannot be transferred`)
+    }
+    assertExpectedVersion(existing, expectedVersion, 'update_task', 'bare')
+
+    const now = Date.now()
+    const nextStatus: GroupTaskStatus = existing.status === 'blocked' ? 'doing' : existing.status
+    const nextBlockedReason = undefined
+    const nextBlockedOn = undefined
+    const startedAt = nextStatus === 'doing' ? (existing.startedAt ?? now) : existing.startedAt
+
+    const updated: GroupTaskRecord = {
+      id: existing.id,
+      title: existing.title,
+      status: nextStatus,
+      assigneeChatId: targetPeer.chatId,
+      assigneeName: targetPeer.name,
+      ...(existing.notes === undefined ? {} : { notes: existing.notes }),
+      ...(nextBlockedReason === undefined ? {} : { blockedReason: nextBlockedReason }),
+      ...(nextBlockedOn === undefined ? {} : { blockedOn: nextBlockedOn }),
+      ...(existing.outcome === undefined ? {} : { outcome: existing.outcome }),
+      createdBy: existing.createdBy,
+      updatedBy: { kind: 'user', name: approvedByName },
+      ...(existing.sourcePostSeq === undefined ? {} : { sourcePostSeq: existing.sourcePostSeq }),
+      version: existing.version + 1,
+      createdAt: existing.createdAt,
+      updatedAt: now,
+      ...(startedAt === undefined ? {} : { startedAt }),
+      ...(existing.completedAt === undefined ? {} : { completedAt: existing.completedAt }),
+      transferredAt: now,
+      ...(existing.assigneeChatId === undefined ? {} : { transferredFromChatId: existing.assigneeChatId }),
+      ...(existing.assigneeChatId !== undefined
+        ? { handedOffBy: existing.assigneeChatId }
+        : existing.updatedBy.chatId !== undefined
+          ? { handedOffBy: existing.updatedBy.chatId }
+          : {}),
+      handedOffTo: targetPeer.chatId,
+      handedOffAt: now,
+    }
+    const nextTasks = [...file.tasks]
+    nextTasks[idx] = updated
+    const revision = file.revision + 1
+    this.writeFile(groupId, { nextNumber: file.nextNumber, revision, tasks: nextTasks })
+    return {
+      task: updated,
+      revision,
+      ...(existing.assigneeChatId === undefined ? {} : { previousAssigneeChatId: existing.assigneeChatId }),
+      ...(existing.assigneeName === undefined ? {} : { previousAssigneeName: existing.assigneeName }),
     }
   }
 
