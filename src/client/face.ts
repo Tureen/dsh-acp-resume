@@ -158,6 +158,7 @@ export type PanelGroupHandoffReasonCode =
   | 'target-started'
   | 'author-completed'
   | 'task-done'
+  | 'task-deleted'
   | 'task-reassigned'
   | 'replaced-by-newer'
   | 'target-removed'

@@ -236,6 +236,7 @@ export type GroupHandoffReasonCode =
   | 'target-started'
   | 'author-completed'
   | 'task-done'
+  | 'task-deleted'
   | 'task-reassigned'
   | 'replaced-by-newer'
   | 'target-removed'
@@ -2417,6 +2418,7 @@ const VALID_HANDOFF_REASONS = new Set<GroupHandoffReasonCode>([
   'target-started',
   'author-completed',
   'task-done',
+  'task-deleted',
   'task-reassigned',
   'replaced-by-newer',
   'target-removed',

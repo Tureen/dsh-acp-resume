@@ -2150,6 +2150,11 @@ function formatHandoffTraceLabel(h: PanelGroupHandoff, t: PanelTranslate): strin
       if (h.reason === 'replaced-by-newer') return t('roomHandoffTraceSupersededNewer')
       if (h.reason === 'author-completed') return t('roomHandoffTraceSupersededAuthorContinued', { name: h.resolvedByName ?? h.fromName })
       if (h.reason === 'task-reassigned') return t('roomHandoffTraceSupersededReassigned')
+      if (h.reason === 'task-deleted') {
+        return h.resolvedByName !== undefined && h.resolvedByName !== ''
+          ? t('roomHandoffTraceSupersededDeletedBy', { name: h.resolvedByName })
+          : t('roomHandoffTraceSupersededDeleted')
+      }
       return h.resolvedByName !== undefined && h.resolvedByName !== ''
         ? t('roomHandoffTraceSupersededDoneBy', { name: h.resolvedByName })
         : t('roomHandoffTraceSupersededDone')
@@ -3006,7 +3011,13 @@ function mapHandoffError(error: unknown, fallbackTargetName: string | undefined,
         return t('roomHandoffErrorBackendUnavailable', { name: targetName, detail })
       }
       if (reason === 'invalid-target' || reason === 'invalid-group') return t('roomHandoffErrorNotMember')
-      if (reason === 'source-not-found') return t('roomHandoffErrorNotFound')
+      if (reason === 'source-not-found') {
+        const rawDetail = typeof details?.['detail'] === 'string' ? details['detail'] : undefined
+        if (rawDetail === 'no-pending-handoff' || (error instanceof Error && error.message.includes('没有待处理的交接'))) {
+          return t('roomHandoffErrorNoPendingTaskHandoff')
+        }
+        return t('roomHandoffErrorNotFound')
+      }
       if (reason === 'task-not-actionable') return t('roomHandoffErrorNotActionable')
     }
   }
@@ -4528,10 +4539,11 @@ export function GroupRoomView({
       }
       void source.refresh()
       void source.domain?.refresh()
+      onRefreshGroup?.()
     } catch (error: unknown) {
       throw new Error(mapHandoffError(error, targetName, t))
     }
-  }, [activeGroup.id, members, onApproveHandoff, replyCountByChat, source, t])
+  }, [activeGroup.id, members, onApproveHandoff, onRefreshGroup, replyCountByChat, source, t])
 
   const handleIgnorePendingHandoff = useCallback(async (handoffId: string) => {
     if (onIgnoreHandoff === undefined) return
@@ -4539,10 +4551,20 @@ export function GroupRoomView({
       await onIgnoreHandoff(activeGroup.id, handoffId)
       void source.refresh()
       void source.domain?.refresh()
+      onRefreshGroup?.()
     } catch (error: unknown) {
       throw new Error(mapHandoffError(error, undefined, t))
     }
-  }, [activeGroup.id, onIgnoreHandoff, source, t])
+  }, [activeGroup.id, onIgnoreHandoff, onRefreshGroup, source, t])
+
+  const handlePurgeTask = useMemo(() => {
+    const purge = source.purgeTask
+    if (purge === undefined) return undefined
+    return async (taskId: string) => {
+      await purge(taskId)
+      onRefreshGroup?.()
+    }
+  }, [onRefreshGroup, source.purgeTask])
 
   const handleApproveTaskHandoff = useCallback(async (task: import('./face.ts').PanelGroupTask, targetChatId: string) => {
     if (onApproveHandoff === undefined) return
@@ -4561,10 +4583,11 @@ export function GroupRoomView({
       })
       void source.refresh()
       void source.domain?.refresh()
+      onRefreshGroup?.()
     } catch (error: unknown) {
       throw new Error(mapHandoffError(error, targetName, t))
     }
-  }, [activeGroup.id, members, onApproveHandoff, replyCountByChat, source, t])
+  }, [activeGroup.id, members, onApproveHandoff, onRefreshGroup, replyCountByChat, source, t])
 
   const isTaskHandoffApproved = useCallback((task: import('./face.ts').PanelGroupTask): boolean => {
     if (task.assigneeChatId === undefined) return false
@@ -5619,7 +5642,7 @@ export function GroupRoomView({
             onApprovePendingHandoff={onApproveHandoff === undefined ? undefined : handleApprovePendingHandoff}
             onIgnorePendingHandoff={onIgnoreHandoff === undefined ? undefined : handleIgnorePendingHandoff}
             onClearBoard={source.clearBoard}
-            onPurgeTask={source.purgeTask}
+            onPurgeTask={handlePurgeTask}
             onJumpToPost={handleJumpToPost}
             onPreviewFile={onPreviewFile}
             onOpenWorkspacePath={onOpenWorkspacePath}

@@ -29,6 +29,7 @@ import {
 import { BotAvatar, type BotAvatarBadgeKind } from './bot-avatar.tsx'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import { AcpMarkdownLinks, type OpenWorkspacePathFn, type WorkbenchFilePreviewRequest } from './markdown-links.tsx'
+import { resolveTaskHandoffTarget } from '../task-handoff-target.ts'
 import type {
   GroupDomainSourceFace,
   PanelGroupBoard,
@@ -1953,16 +1954,8 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   }, [decisionCount, decisionFocusNonce])
 
   const resolveBlockedTaskTarget = useCallback((task: PanelGroupTask): SharedDomainHandoffMember | undefined => {
-    const rawBlockedOn = task.blockedOn?.trim().replace(/^[@＠]/, '')
-    if (rawBlockedOn !== undefined && rawBlockedOn !== '') {
-      const byId = handoffMemberById.get(rawBlockedOn)
-      if (byId !== undefined) return byId
-      const lower = rawBlockedOn.toLowerCase()
-      const byName = (handoffMembers ?? []).find(m => m.name.trim().toLowerCase() === lower)
-      if (byName !== undefined) return byName
-    }
-    return task.assigneeChatId !== undefined ? handoffMemberById.get(task.assigneeChatId) : undefined
-  }, [handoffMemberById, handoffMembers])
+    return resolveTaskHandoffTarget(task, task.updatedBy.chatId ?? task.createdBy.chatId, handoffMembers ?? [])
+  }, [handoffMembers])
 
   return (
     <aside
@@ -2100,6 +2093,14 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
               const approving = approvingTasks.has(task.id)
               const errMsg = taskHandoffErrors.get(task.id)
               const ownerName = task.assigneeName ?? task.updatedBy.name
+              const blockedReason = task.blockedReason?.trim() ?? ''
+              // D116 B1: When the host supplies authoritative `snap.handoffs`, any task with an
+              // actionable pending handoff is already rendered in `pendingHandoffs` above. Never
+              // render a dead `[请 X 接手]` button here for self-blocked or non-pending tasks.
+              const canApproveLegacy = snap.handoffs === undefined
+                && target !== undefined
+                && onApproveTaskHandoff !== undefined
+                && !approved
               return (
                 <div
                   key={task.id}
@@ -2115,10 +2116,20 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                       {formatTurnTime(t, { at: task.updatedAt }, now)}
                     </span>
                   </div>
-                  {task.blockedReason !== undefined && task.blockedReason.trim() !== '' ? (
-                    <p style={styles.decisionIntent} title={task.blockedReason}>{task.blockedReason}</p>
+                  {target === undefined ? (
+                    <p
+                      style={styles.decisionIntent}
+                      title={blockedReason !== '' ? blockedReason : t('decisionSelfBlockedFallback')}
+                      data-decision-self-blocked={task.id}
+                    >
+                      {blockedReason !== ''
+                        ? t('decisionSelfBlockedNote', { reason: blockedReason })
+                        : t('decisionSelfBlockedFallback')}
+                    </p>
+                  ) : blockedReason !== '' ? (
+                    <p style={styles.decisionIntent} title={blockedReason}>{blockedReason}</p>
                   ) : null}
-                  {target !== undefined && onApproveTaskHandoff !== undefined && !approved ? (
+                  {canApproveLegacy ? (
                     <div style={styles.decisionActionsRow}>
                       <Button
                         size="sm"
@@ -2306,22 +2317,20 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                       <span style={styles.kanbanGroupCount}>{group.items.length}</span>
                     </div>
                     {visibleItems.map(task => {
-                      // D113 A10: For blocked tasks, resolve handoff target from `blockedOn` FIRST
-                      // (matching chatId or member display name, with optional leading `@`/`＠`),
-                      // then fall back to `assigneeChatId`.
-                      let handoffTarget: SharedDomainHandoffMember | undefined
-                      if (task.status === 'blocked' && typeof task.blockedOn === 'string' && task.blockedOn.trim() !== '') {
-                        const rawBlockedOn = task.blockedOn.trim()
-                        handoffTarget = handoffMemberById.get(rawBlockedOn)
-                        if (handoffTarget === undefined && handoffMembers !== undefined) {
-                          const normBlockedOn = rawBlockedOn.replace(/^[@＠]+/, '').trim().toLowerCase()
-                          const matches = handoffMembers.filter(m => m.name.trim().toLowerCase() === normBlockedOn)
-                          if (matches.length === 1) handoffTarget = matches[0]
-                        }
-                      }
-                      if (handoffTarget === undefined && task.assigneeChatId !== undefined) {
-                        handoffTarget = handoffMemberById.get(task.assigneeChatId)
-                      }
+                      // D116 B1: Share exact host target resolution + gate actionable buttons strictly
+                      // on a host-projected `pending` handoff record when `snap.handoffs` is present.
+                      const resolvedTarget = resolveTaskHandoffTarget(
+                        task,
+                        task.updatedBy.chatId ?? task.createdBy.chatId,
+                        handoffMembers ?? [],
+                      )
+                      const handoffApproved = isTaskHandoffApproved?.(task) === true
+                      const hasPendingRecord = snap.handoffs === undefined
+                        ? true
+                        : (resolvedTarget !== undefined && pendingHandoffs.some(
+                            h => h.taskId === task.id && h.targetChatId === resolvedTarget.chatId,
+                          ))
+                      const handoffTarget = (handoffApproved || hasPendingRecord) ? resolvedTarget : undefined
                       return (
                         <TaskItemCard
                           key={task.id}
@@ -2332,7 +2341,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                           now={now}
                           canPurge={onPurgeTask !== undefined}
                           handoffTarget={handoffTarget}
-                          handoffApproved={isTaskHandoffApproved?.(task) === true}
+                          handoffApproved={handoffApproved}
                           handoffApproving={approvingTasks.has(task.id)}
                           handoffError={taskHandoffErrors.get(task.id)}
                           onApproveHandoff={onApproveTaskHandoff === undefined ? undefined : handleApproveTaskHandoff}

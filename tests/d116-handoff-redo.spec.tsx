@@ -6,7 +6,7 @@
 import { createElement, forwardRef, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -113,6 +113,9 @@ import type { BackendStatusSnapshot } from '../src/backend-status.js'
 import { buildOrderedRoomFlowItems, type FlowMemberLike } from '../src/client/room-flow-order.ts'
 import { GroupRoomView } from '../src/client/GroupRoomView.tsx'
 import { MainMonitor } from '../src/client/MainMonitor.tsx'
+import { SharedDomainPanel } from '../src/client/SharedDomainPanel.tsx'
+import { GroupRoomSource } from '../src/client/workbench-source.ts'
+import { resolveTaskHandoffTarget } from '../src/task-handoff-target.ts'
 import { zh } from '../src/client/locales.ts'
 import type {
   DetailSource,
@@ -1287,5 +1290,443 @@ describe('D116 Verify Follow-Up Mutation Guards (H1, H2, R1-a, R1-b, M-1, M-2)',
       { id: created.task.id, expectedVersion: 5, notes: '旧负责人越权修改' },
       peers,
     )).toThrow(/不再是.*负责人/)
+  })
+})
+
+describe('D116 Verify-2 Mutation Guards (B1, M5, M6, L5, L6)', () => {
+  it('Mutation ① (B1): pre-1.9.10 legacy blocked tasks migrate via shared target rule (<30m -> pending & approve wakes; >30m -> expired zero-zombie)', async () => {
+    const dir = makeTempDir('d116-b1-legacy-')
+    const { pool, wakeCountBySession } = makeTestPool(dir, () => ({
+      output: '评审员已接手处理。',
+      stopReason: 'completed',
+    }))
+    try {
+      const botA = pool.createBot({ name: '架构师', purpose: 'A', defaultCwd: dir })
+      const botB = pool.createBot({ name: '评审员', purpose: 'B', defaultCwd: dir })
+      const chatA = (await pool.startBotChat(botA.id)).chatId
+      const chatB = (await pool.startBotChat(botB.id)).chatId
+      const group = pool.createGroup({
+        name: 'B1Legacy',
+        defaultCwd: dir,
+        hostChatId: chatA,
+        members: [{ chatId: chatA }, { chatId: chatB }],
+      })
+
+      // Seed TWO pre-1.9.10 blocked tasks directly in tasks store (NO watermark in room log yet!).
+      const tasksStore = new GroupTaskStore(join(dir, 'registry.json'))
+      const peers = [
+        { chatId: chatA, name: '架构师', cwd: dir, active: true, inFlight: false },
+        { chatId: chatB, name: '评审员', cwd: dir, active: true, inFlight: false },
+      ]
+      const now = Date.now()
+      const freshTask = tasksStore.createTask(
+        group.id,
+        { kind: 'bot', chatId: chatA, name: '架构师' },
+        { title: '新鲜受阻任务', status: 'blocked', assignee: chatA, blockedOn: '评审员', blockedReason: '请评审员核查接口' },
+        peers,
+      ).task
+      const staleTask = tasksStore.createTask(
+        group.id,
+        { kind: 'bot', chatId: chatA, name: '架构师' },
+        { title: '超时旧受阻任务', status: 'blocked', assignee: chatA, blockedOn: '评审员', blockedReason: '45分钟前遗留' },
+        peers,
+      ).task
+      // Backdate timestamps directly in tasks.json to simulate pre-1.9.10 tasks (5m ago vs 45m ago).
+      const tasksPath = join(dir, 'groups', group.id, 'tasks.json')
+      const rawTasksFile = JSON.parse(readFileSync(tasksPath, 'utf8')) as {
+        revision: number
+        nextSeq: number
+        tasks: Array<{ id: string; createdAt: number; updatedAt: number }>
+      }
+      for (const item of rawTasksFile.tasks) {
+        if (item.id === freshTask.id) {
+          item.createdAt = now - 5 * 60_000
+          item.updatedAt = now - 5 * 60_000
+        } else if (item.id === staleTask.id) {
+          item.createdAt = now - 45 * 60_000
+          item.updatedAt = now - 45 * 60_000
+        }
+      }
+      writeFileSync(tasksPath, JSON.stringify(rawTasksFile, null, 2))
+
+      const migrated = pool.reconcileGroupHandoffs(group.id, now)
+      const freshHo = migrated.find(h => h.taskId === freshTask.id)
+      const staleHo = migrated.find(h => h.taskId === staleTask.id)
+      expect(freshHo).toBeDefined()
+      expect(freshHo!.state).toBe('pending')
+      expect(freshHo!.targetChatId).toBe(chatB)
+      expect(staleHo).toBeDefined()
+      expect(staleHo!.state).toBe('expired')
+      expect(staleHo!.reason).toBe('timeout-30m')
+
+      // Approving the fresh migrated task succeeds and wakes B!
+      const resFresh = pool.approveGroupHandoff({ groupId: group.id, taskId: freshTask.id, targetChatId: chatB })
+      expect(resFresh.noOp).not.toBe(true)
+      expect(resFresh.wake).toBeDefined()
+      await resFresh.wake
+      expect(wakeCountBySession.get('rem-2') ?? 0).toBe(1)
+
+      // Approving the >30m expired migrated task is strict noOp with ZERO extra wake!
+      const resStale = pool.approveGroupHandoff({ groupId: group.id, taskId: staleTask.id, targetChatId: chatB })
+      expect(resStale.noOp).toBe(true)
+      expect(resStale.wake).toBeUndefined()
+      expect(wakeCountBySession.get('rem-2') ?? 0).toBe(1)
+    } finally {
+      await pool.disposeAll()
+    }
+  })
+
+  it('Mutation ② (B1): self-blocked task waiting on human creates ZERO handoff record, renders "等你处理" with ZERO dead buttons, keeps amber count=1, and direct taskId approve reports truthful no-pending-handoff', async () => {
+    const dir = makeTempDir('d116-b1-self-')
+    const { pool, wakeCountBySession } = makeTestPool(dir, () => ({ output: 'ok', stopReason: 'completed' }))
+    try {
+      const botA = pool.createBot({ name: '架构师', purpose: 'A', defaultCwd: dir })
+      const botB = pool.createBot({ name: '评审员', purpose: 'B', defaultCwd: dir })
+      const chatA = (await pool.startBotChat(botA.id)).chatId
+      const chatB = (await pool.startBotChat(botB.id)).chatId
+      const group = pool.createGroup({
+        name: 'B1Self',
+        defaultCwd: dir,
+        hostChatId: chatA,
+        members: [{ chatId: chatA }, { chatId: chatB }],
+      })
+
+      const tasksStore = new GroupTaskStore(join(dir, 'registry.json'))
+      const peers = [
+        { chatId: chatA, name: '架构师', cwd: dir, active: true, inFlight: false },
+        { chatId: chatB, name: '评审员', cwd: dir, active: true, inFlight: false },
+      ]
+      const selfBlocked = tasksStore.createTask(
+        group.id,
+        { kind: 'bot', chatId: chatA, name: '架构师' },
+        { title: '等用户给日志路径', status: 'blocked', assignee: chatA, blockedOn: '用户', blockedReason: '等待用户提供日志路径' },
+        peers,
+      ).task
+
+      // Shared target resolver returns `undefined` for self-blocked tasks!
+      expect(resolveTaskHandoffTarget(selfBlocked, chatA, peers)).toBeUndefined()
+      expect(pool.reconcileGroupHandoffs(group.id)).toHaveLength(0)
+
+      // Amber decision count counts the unlinked self-blocked task exactly once!
+      const projected = pool.projectGroup(pool.listGroups().find(g => g.id === group.id)!)
+      expect(projected.pendingHandoffCount).toBeUndefined()
+      expect(projected.blockedTaskCount).toBe(1)
+      expect(projected.decisionCount).toBe(1)
+
+      // Direct approve on existing task without pending handoff throws truthful `no-pending-handoff`, NOT "已不存在"!
+      try {
+        pool.approveGroupHandoff({ groupId: group.id, taskId: selfBlocked.id, targetChatId: chatA })
+        expect.unreachable('must reject self-blocked task approve')
+      } catch (err) {
+        expect(err).toBeInstanceOf(GroupHandoffError)
+        const hErr = err as GroupHandoffError
+        expect(hErr.reason).toBe('source-not-found')
+        expect(hErr.detail).toBe('no-pending-handoff')
+        expect(hErr.message).toContain('这项工作事项没有待处理的交接')
+        expect(hErr.message).not.toContain('已不存在')
+      }
+      expect(wakeCountBySession.get('rem-1') ?? 0).toBe(0)
+      expect(wakeCountBySession.get('rem-2') ?? 0).toBe(0)
+
+      // Client SharedDomainPanel renders "等你处理：等待用户提供日志路径" and ZERO dead `[请 … 接手]` buttons!
+      const domainSnap: GroupDomainSnapshot = {
+        status: 'ready',
+        tasksRevision: 1,
+        tasks: [selfBlocked as unknown as PanelGroupTask],
+        deletedTasks: [],
+        boards: [],
+        handoffs: [],
+      }
+      const domainSrc: GroupDomainSourceFace = {
+        getSnapshot: () => domainSnap,
+        subscribe: () => () => {},
+        refresh: async () => {},
+      }
+      const { container } = render(
+        createElement(SharedDomainPanel, {
+          domain: domainSrc,
+          wide: true,
+          handoffMembers: [
+            { chatId: chatA, name: '架构师', busy: false },
+            { chatId: chatB, name: '评审员', busy: false },
+          ],
+          onApproveTaskHandoff: async () => {},
+          onApprovePendingHandoff: async () => {},
+          t,
+        }),
+      )
+      expect(container.querySelector('[data-shared-domain-section="decisions"]')?.getAttribute('data-decision-count')).toBe('1')
+      const selfNote = container.querySelector(`[data-decision-self-blocked="${selfBlocked.id}"]`)
+      expect(selfNote).not.toBeNull()
+      expect(selfNote!.textContent).toBe('等你处理：等待用户提供日志路径')
+      expect(container.querySelector(`[data-decision-task-approve="${selfBlocked.id}"]`)).toBeNull()
+      expect(container.querySelector(`[data-domain-task-handoff="${selfBlocked.id}"]`)).toBeNull()
+    } finally {
+      await pool.disposeAll()
+    }
+  })
+
+  it('Mutation ③ (M5): coordinator Bot can close or reassign a non-transferred task assigned to a peer, while a transferred task rejects old owner with truthful message', () => {
+    const dir = makeTempDir('d116-m5-')
+    const store = new GroupTaskStore(join(dir, 'registry.json'))
+    const peers = [
+      { chatId: 'c-coord', name: '架构师', cwd: dir, active: true, inFlight: false },
+      { chatId: 'c-exec', name: '执行者', cwd: dir, active: true, inFlight: false },
+      { chatId: 'c-rev', name: '评审员', cwd: dir, active: true, inFlight: false },
+    ]
+    // 1. Non-transferred delegated task: coordinator creates T-1 assigned to c-exec, then reassigns & closes it!
+    const t1 = store.createTask(
+      'g-m5',
+      { kind: 'bot', chatId: 'c-coord', name: '架构师' },
+      { title: '委派子任务', status: 'todo', assignee: 'c-exec' },
+      peers,
+    ).task
+    const reassigned = store.updateTask(
+      'g-m5',
+      { kind: 'bot', chatId: 'c-coord', name: '架构师' },
+      { id: t1.id, expectedVersion: 1, assignee: 'c-rev' },
+      peers,
+    ).task
+    expect(reassigned.assigneeChatId).toBe('c-rev')
+    const closed = store.updateTask(
+      'g-m5',
+      { kind: 'bot', chatId: 'c-coord', name: '架构师' },
+      { id: t1.id, expectedVersion: 2, status: 'done', outcome: '协调者收口完成' },
+      peers,
+    ).task
+    expect(closed.status).toBe('done')
+
+    // 2. Transferred task: T-2 handed off via `transferOwnershipOnHandoff` -> records handedOffBy/handedOffTo/handedOffAt & rejects old owner!
+    const t2 = store.createTask(
+      'g-m5',
+      { kind: 'bot', chatId: 'c-coord', name: '架构师' },
+      { title: '正式移交任务', status: 'blocked', assignee: 'c-coord', blockedOn: 'c-exec', blockedReason: '移交执行' },
+      peers,
+    ).task
+    const transferred = store.transferOwnershipOnHandoff('g-m5', t2.id, 1, { chatId: 'c-exec', name: '执行者' })
+    expect(transferred.task.handedOffBy).toBe('c-coord')
+    expect(transferred.task.handedOffTo).toBe('c-exec')
+    expect(typeof transferred.task.handedOffAt).toBe('number')
+
+    expect(() => store.updateTask(
+      'g-m5',
+      { kind: 'bot', chatId: 'c-coord', name: '架构师' },
+      { id: t2.id, expectedVersion: 2, status: 'done', outcome: '旧负责人试图越权关闭' },
+      peers,
+    )).toThrow('T-2 已移交给 执行者，你不再是负责人，无法修改此任务。')
+  })
+
+  it('Mutation ④ (M6): distinct-task proposals from same author to same target do NOT overwrite each other, while re-proposing the SAME task supersedes the older one', async () => {
+    const dir = makeTempDir('d116-m6-')
+    let aTurn = 0
+    let onTurn3: (() => void) | undefined
+    const { pool } = makeTestPool(dir, (sid) => {
+      if (sid === 'rem-1') {
+        aTurn += 1
+        if (aTurn === 1) return { output: '请 @评审员 接手核对 README。', stopReason: 'completed' }
+        if (aTurn === 2) return { output: '另外请 @评审员 接手统计文件数。', stopReason: 'completed' }
+        onTurn3?.()
+        return { output: '更新说明：再次请 @评审员 核对 README 里的最新章节。', stopReason: 'completed' }
+      }
+      return { output: 'ok', stopReason: 'completed' }
+    })
+    try {
+      const botA = pool.createBot({ name: '架构师', purpose: 'A', defaultCwd: dir })
+      const botB = pool.createBot({ name: '评审员', purpose: 'B', defaultCwd: dir })
+      const chatA = (await pool.startBotChat(botA.id)).chatId
+      const chatB = (await pool.startBotChat(botB.id)).chatId
+      const group = pool.createGroup({
+        name: 'M6',
+        defaultCwd: dir,
+        hostChatId: chatA,
+        members: [{ chatId: chatA }, { chatId: chatB }],
+      })
+
+      const tasksStore = new GroupTaskStore(join(dir, 'registry.json'))
+      const peers = [
+        { chatId: chatA, name: '架构师', cwd: dir, active: true, inFlight: false },
+        { chatId: chatB, name: '评审员', cwd: dir, active: true, inFlight: false },
+      ]
+
+      // Turn 1: post1 -> task T-1 linked to post1 -> A replies proposing @评审员 for T-1
+      const p1 = pool.postToGroupRoom(group.id, '@架构师 安排核对 README')
+      const t1 = tasksStore.createTask(
+        group.id,
+        { kind: 'bot', chatId: chatA, name: '架构师' },
+        { title: '核对 README', status: 'blocked', assignee: chatA, blockedOn: chatB, blockedReason: '核对 README' },
+        peers,
+        p1.post.seq,
+      ).task
+      await Promise.all(p1.wakes)
+
+      // Turn 2: post2 -> task T-2 linked to post2 -> A replies proposing @评审员 for T-2
+      const p2 = pool.postToGroupRoom(group.id, '@架构师 安排统计文件数')
+      const t2 = tasksStore.createTask(
+        group.id,
+        { kind: 'bot', chatId: chatA, name: '架构师' },
+        { title: '统计文件数', status: 'blocked', assignee: chatA, blockedOn: chatB, blockedReason: '统计文件数' },
+        peers,
+        p2.post.seq,
+      ).task
+      await Promise.all(p2.wakes)
+
+      const afterTwo = pool.reconcileGroupHandoffs(group.id)
+      const pendingAfterTwo = afterTwo.filter(h => h.state === 'pending')
+      expect(pendingAfterTwo.map(h => h.taskId).sort()).toEqual([t1.id, t2.id].sort())
+
+      // Turn 3: during Turn 3, Bot A touches T-1 (just like MCP `update_task`) and re-proposes @评审员 -> ONLY T-1's older handoff is superseded, T-2 stays pending!
+      onTurn3 = () => {
+        ;(pool as unknown as {
+          recordTurnActivity: (c: string, act: { kind: string; taskId: string; summary: string; at: number }) => void
+        }).recordTurnActivity(chatA, { kind: 'task-updated', taskId: t1.id, summary: '核对 README', at: Date.now() })
+      }
+      const p3 = pool.postToGroupRoom(group.id, '@架构师 补充 README 要求')
+      await Promise.all(p3.wakes)
+
+      const afterThree = pool.reconcileGroupHandoffs(group.id)
+      const pendingAfterThree = afterThree.filter(h => h.state === 'pending')
+      expect(pendingAfterThree.map(h => h.taskId).sort()).toEqual([t1.id, t2.id].sort())
+      expect(afterThree.filter(h => h.taskId === t1.id && h.state === 'superseded' && h.reason === 'replaced-by-newer')).toHaveLength(1)
+      expect(afterThree.filter(h => h.taskId === t2.id && h.state === 'superseded')).toHaveLength(0)
+    } finally {
+      await pool.disposeAll()
+    }
+  })
+
+  it('Mutation ⑤ (L5 + L6): deleting/purging a task writes `task-deleted` trace ("任务已被 用户 删除", never "标为完成") AND GroupRoomSource queues immediate refresh during in-flight poll', async () => {
+    const dir = makeTempDir('d116-l5-l6-')
+    const { pool } = makeTestPool(dir, () => ({
+      output: '请 @评审员 接手复核。',
+      stopReason: 'completed',
+    }))
+    try {
+      const botA = pool.createBot({ name: '架构师', purpose: 'A', defaultCwd: dir })
+      const botB = pool.createBot({ name: '评审员', purpose: 'B', defaultCwd: dir })
+      const chatA = (await pool.startBotChat(botA.id)).chatId
+      const chatB = (await pool.startBotChat(botB.id)).chatId
+      const group = pool.createGroup({
+        name: 'L5L6',
+        defaultCwd: dir,
+        hostChatId: chatA,
+        members: [{ chatId: chatA }, { chatId: chatB }],
+      })
+
+      const p1 = pool.postToGroupRoom(group.id, '@架构师 建任务并交接')
+      const tasksStore = new GroupTaskStore(join(dir, 'registry.json'))
+      const peers = [
+        { chatId: chatA, name: '架构师', cwd: dir, active: true, inFlight: false },
+        { chatId: chatB, name: '评审员', cwd: dir, active: true, inFlight: false },
+      ]
+      const task = tasksStore.createTask(
+        group.id,
+        { kind: 'bot', chatId: chatA, name: '架构师' },
+        { title: '待删任务', status: 'blocked', assignee: chatA, blockedOn: chatB, blockedReason: '等复核' },
+        peers,
+        p1.post.seq,
+      ).task
+      await Promise.all(p1.wakes)
+
+      // Purge the task -> linked handoff MUST transition to `superseded` with `reason: 'task-deleted'`!
+      pool.purgeGroupTask(group.id, task.id)
+      const reconciled = pool.reconcileGroupHandoffs(group.id)
+      expect(reconciled).toHaveLength(1)
+      expect(reconciled[0]!.state).toBe('superseded')
+      expect(reconciled[0]!.reason).toBe('task-deleted')
+      expect(reconciled[0]!.resolvedByName).toBe('用户')
+
+      // Render trace in GroupRoomView -> MUST say "任务已被 用户 删除", NEVER "标为完成"!
+      const panelGroup: PanelGroupRecord = {
+        ...pool.projectGroup(pool.listGroups().find(g => g.id === group.id)!),
+        members: [{ chatId: chatA, displayName: '架构师' }, { chatId: chatB, displayName: '评审员' }],
+      }
+      const panelChats: PanelChat[] = [
+        { chatId: chatA, cwd: dir, backend: 'kiro', active: false, lastActive: 10, direct: true, botId: botA.id, groupId: group.id },
+        { chatId: chatB, cwd: dir, backend: 'kiro', active: false, lastActive: 10, direct: true, botId: botB.id, groupId: group.id },
+      ]
+      const domainSnap: GroupDomainSnapshot = {
+        status: 'ready', tasksRevision: 2, tasks: [], deletedTasks: [], boards: [],
+        handoffs: reconciled as readonly PanelGroupHandoff[],
+      }
+      const roomSnap: GroupRoomSnapshot = {
+        status: 'ready', group: panelGroup,
+        entries: pool.readGroupPosts(group.id) as unknown as readonly import('../src/client/face.ts').PanelGroupRoomEntry[],
+        handoffs: reconciled as readonly PanelGroupHandoff[],
+      }
+      const detailSnap = { status: 'ready' as const, chat: panelChats[0]!, entries: [], total: 0 }
+      const detail: DetailSource = {
+        getSnapshot: () => detailSnap, subscribe: () => () => {}, refresh: async () => {}, loadMore: async () => {},
+        loadEntry: async () => ({ kind: 'turn', seq: 1, message: '', output: '' }),
+      }
+      const { container } = render(
+        createElement(GroupRoomView, {
+          group: panelGroup,
+          source: {
+            getSnapshot: () => roomSnap,
+            subscribe: () => () => {},
+            refresh: async () => {},
+            domain: { getSnapshot: () => domainSnap, subscribe: () => () => {}, refresh: async () => {} },
+          },
+          chats: panelChats,
+          bots: [botA, botB],
+          tabVisible: true,
+          sourceFor: () => detail,
+          onPostMessage: async () => ({ wokenChatIds: [], steeredChatIds: [], skipped: [] }),
+          onApproveHandoff: async () => ({ alreadyApproved: false }),
+          onOpenChat: () => {},
+          onOpenGroupSettings: () => {},
+          t,
+        }),
+      )
+      const traceText = container.querySelector(`[data-room-handoff-trace="${reconciled[0]!.handoffId}"]`)?.textContent ?? ''
+      expect(traceText).toContain('任务已被 用户 删除')
+      expect(traceText).not.toContain('标为完成')
+
+      // L6: Calling `GroupRoomSource.refresh()` while a stale poll is in flight MUST queue & await an immediate fresh fetch (zero 6s sleep)!
+      let callCount = 0
+      let resolveFirst: (() => void) | undefined
+      const rpc = {
+        call: async (_channel: string, endpoint: string) => {
+          if (endpoint !== 'acpResume/workbenchGroupPosts') return { ok: true as const, value: {} }
+          callCount += 1
+          if (callCount === 1) {
+            await new Promise<void>(r => { resolveFirst = r })
+            return {
+              ok: true as const,
+              value: {
+                group: panelGroup,
+                entries: [],
+                handoffs: [{ ...reconciled[0]!, state: 'pending' }],
+              },
+            }
+          }
+          return {
+            ok: true as const,
+            value: {
+              group: panelGroup,
+              entries: [],
+              handoffs: reconciled,
+            },
+          }
+        },
+      }
+      const liveRoomSrc = new GroupRoomSource(rpc, group.id, 60_000)
+      const unsub = liveRoomSrc.subscribe(() => {})
+      try {
+        // Wait a microtask so poll #1 is definitely in flight.
+        await Promise.resolve()
+        expect(callCount).toBe(1)
+        const secondRefresh = liveRoomSrc.refresh()
+        resolveFirst?.()
+        await secondRefresh
+        expect(callCount).toBe(2)
+        expect(liveRoomSrc.getSnapshot().handoffs?.[0]?.state).toBe('superseded')
+        expect(liveRoomSrc.getSnapshot().handoffs?.[0]?.reason).toBe('task-deleted')
+      } finally {
+        unsub()
+        liveRoomSrc.dispose()
+      }
+    } finally {
+      await pool.disposeAll()
+    }
   })
 })

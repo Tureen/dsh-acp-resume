@@ -375,6 +375,7 @@ export class GroupDomainSource implements GroupDomainSourceFace {
   private readonly listeners = new Set<() => void>()
   private timer: ReturnType<typeof setTimeout> | undefined
   private inFlight: Promise<void> | undefined
+  private pendingRefresh = false
   private failures = 0
   private disposed = false
 
@@ -382,6 +383,7 @@ export class GroupDomainSource implements GroupDomainSourceFace {
     private readonly rpc: PanelRpc,
     readonly groupId: string,
     private readonly pollMs = POLL_MS,
+    private readonly onMutationSignal?: () => void,
   ) {}
 
   getSnapshot = (): GroupDomainSnapshot => this.snapshot
@@ -400,7 +402,12 @@ export class GroupDomainSource implements GroupDomainSourceFace {
 
   refresh = (): Promise<void> => {
     if (this.disposed) return Promise.resolve()
-    if (this.inFlight !== undefined) return this.inFlight
+    if (this.inFlight !== undefined) {
+      // D116 L6: If a stale poll is already in flight when a user mutation triggers `refresh()`,
+      // queue an immediate follow-up fetch instead of returning the stale promise and waiting `pollMs`.
+      this.pendingRefresh = true
+      return this.inFlight.then(() => (this.inFlight ?? Promise.resolve()))
+    }
     this.clearTimer()
     const run = (async () => {
       try {
@@ -428,8 +435,10 @@ export class GroupDomainSource implements GroupDomainSourceFace {
         const handoffsRec = reconcileList(this.snapshot.handoffs ?? [], nextHandoffs, h => h.handoffId, handoffEqual)
         const attentionRec = reconcileList(this.snapshot.attentionNotices ?? [], nextAttention, n => n.id, attentionNoticeEqual)
         const availUnchanged = availabilityEqual(this.snapshot.memberAvailability, nextAvailability)
+        const wasReady = this.snapshot.status === 'ready'
+        const revisionOrHandoffsChanged = this.snapshot.tasksRevision !== nextRevision || handoffsRec.changed
         if (
-          this.snapshot.status === 'ready'
+          wasReady
           && this.snapshot.tasksRevision === nextRevision
           && !tasksRec.changed
           && !deletedRec.changed
@@ -452,6 +461,9 @@ export class GroupDomainSource implements GroupDomainSourceFace {
           fetchedAt: Date.now(),
         }
         this.emit()
+        if (wasReady && revisionOrHandoffsChanged) {
+          try { this.onMutationSignal?.() } catch { /* isolate signal callback */ }
+        }
       } catch (error: unknown) {
         if (this.disposed) return
         const msg = error instanceof Error ? error.message : ''
@@ -467,7 +479,12 @@ export class GroupDomainSource implements GroupDomainSourceFace {
         }
       } finally {
         this.inFlight = undefined
-        if (!this.disposed && this.listeners.size > 0 && this.snapshot.status !== 'gone') this.scheduleNext()
+        if (!this.disposed && this.pendingRefresh && this.snapshot.status !== 'gone') {
+          this.pendingRefresh = false
+          void this.refresh()
+        } else if (!this.disposed && this.listeners.size > 0 && this.snapshot.status !== 'gone') {
+          this.scheduleNext()
+        }
       }
     })()
     this.inFlight = run
@@ -511,6 +528,8 @@ export class GroupRoomSource implements GroupRoomSourceFace {
   private readonly listeners = new Set<() => void>()
   private timer: ReturnType<typeof setTimeout> | undefined
   private inFlight: Promise<void> | undefined
+  private pendingRefresh = false
+  private pendingForceFull = false
   private failures = 0
   private idlePolls = 0
   private disposed = false
@@ -525,7 +544,12 @@ export class GroupRoomSource implements GroupRoomSourceFace {
     options?: { readonly withDomain?: boolean },
   ) {
     if (options?.withDomain === true) {
-      const domain = new GroupDomainSource(rpc, groupId)
+      const domain = new GroupDomainSource(rpc, groupId, POLL_MS, () => {
+        if (!this.disposed && this.listeners.size > 0 && this.snapshot.status !== 'gone') {
+          this.idlePolls = 0
+          void this.refreshInternal(false)
+        }
+      })
       this.domain = domain
       this.clearBoard = async (chatId: string) => {
         await callPanel(rpc, 'workbenchClearGroupBoard', { groupId, chatId })
@@ -533,8 +557,8 @@ export class GroupRoomSource implements GroupRoomSourceFace {
       }
       this.purgeTask = async (taskId: string) => {
         await callPanel(rpc, 'workbenchPurgeGroupTask', { groupId, taskId })
-        await domain.refresh()
-        await this.refreshInternal(true)
+        this.idlePolls = 0
+        await Promise.all([domain.refresh(), this.refreshInternal(true)])
       }
     }
   }
@@ -565,7 +589,13 @@ export class GroupRoomSource implements GroupRoomSourceFace {
 
   private refreshInternal(forceFull: boolean): Promise<void> {
     if (this.disposed) return Promise.resolve()
-    if (this.inFlight !== undefined) return this.inFlight
+    if (this.inFlight !== undefined) {
+      // D116 L6: Queue an immediate follow-up refresh when called while a stale poll is in flight.
+      this.pendingRefresh = true
+      if (forceFull) this.pendingForceFull = true
+      this.idlePolls = 0
+      return this.inFlight.then(() => (this.inFlight ?? Promise.resolve()))
+    }
     this.clearTimer()
     const run = (async () => {
       try {
@@ -640,7 +670,14 @@ export class GroupRoomSource implements GroupRoomSourceFace {
         }
       } finally {
         this.inFlight = undefined
-        if (!this.disposed && this.listeners.size > 0 && this.snapshot.status !== 'gone') this.scheduleNext()
+        if (!this.disposed && this.pendingRefresh && this.snapshot.status !== 'gone') {
+          const nextForceFull = this.pendingForceFull
+          this.pendingRefresh = false
+          this.pendingForceFull = false
+          void this.refreshInternal(nextForceFull)
+        } else if (!this.disposed && this.listeners.size > 0 && this.snapshot.status !== 'gone') {
+          this.scheduleNext()
+        }
       }
     })()
     this.inFlight = run

@@ -82,6 +82,12 @@ export interface GroupTaskRecord {
   readonly transferredAt?: number
   /** Previous assignee chatId before handoff transfer (D116 §4). */
   readonly transferredFromChatId?: string
+  /** Previous owner chatId before an approved handoff transfer (D116 M5). */
+  readonly handedOffBy?: string
+  /** New owner chatId assigned by an approved handoff transfer (D116 M5). */
+  readonly handedOffTo?: string
+  /** Epoch ms of the approved handoff transfer (D116 M5). */
+  readonly handedOffAt?: number
 }
 
 interface GroupTasksFile {
@@ -284,6 +290,9 @@ function parseTaskRecord(raw: unknown): GroupTaskRecord | undefined {
     ...(typeof obj['deleteReason'] === 'string' && obj['deleteReason'] !== '' ? { deleteReason: obj['deleteReason'] } : {}),
     ...(typeof obj['transferredAt'] === 'number' && Number.isFinite(obj['transferredAt']) ? { transferredAt: obj['transferredAt'] } : {}),
     ...(typeof obj['transferredFromChatId'] === 'string' && obj['transferredFromChatId'] !== '' ? { transferredFromChatId: obj['transferredFromChatId'] } : {}),
+    ...(typeof obj['handedOffBy'] === 'string' && obj['handedOffBy'] !== '' ? { handedOffBy: obj['handedOffBy'] } : {}),
+    ...(typeof obj['handedOffTo'] === 'string' && obj['handedOffTo'] !== '' ? { handedOffTo: obj['handedOffTo'] } : {}),
+    ...(typeof obj['handedOffAt'] === 'number' && Number.isFinite(obj['handedOffAt']) ? { handedOffAt: obj['handedOffAt'] } : {}),
   }
 }
 
@@ -709,23 +718,25 @@ export class GroupTaskStore {
     }
     // Check optimistic lock FIRST so stale writers receive the latest snapshot + `actual_version` conflict cleanly.
     assertExpectedVersion(existing, input.expectedVersion, 'update_task', naming)
-    // D116 §4 / M2: Reject non-owner bot updates when an explicit assignee other than `actor` owns the task
-    // (always enforced for handoff-transferred tasks even after `done`, and for any active task with another assignee),
-    // EXCEPT when `blockedOn` explicitly points to `actor` so an invited helper can unblock it.
+    // D116 §4 / M5: Ownership lock applies ONLY to tasks that were explicitly transferred via an approved handoff
+    // (`handedOffAt` / `transferredAt`). Non-transferred tasks remain editable by `createdBy` or `assignee` so
+    // coordinator Bots can close or reassign delegated items. For transferred tasks, non-owners are rejected EXCEPT
+    // when `blockedOn` explicitly points to `actor` so an invited helper can unblock it.
+    const wasHandedOff = existing.handedOffAt !== undefined || existing.transferredAt !== undefined
     const blockedOnActor = existing.blockedOn !== undefined && (
       existing.blockedOn === actor.chatId
       || existing.blockedOn.trim().toLowerCase() === actor.name.trim().toLowerCase()
     )
     if (
       actor.kind === 'bot'
+      && wasHandedOff
       && existing.assigneeChatId !== undefined
       && existing.assigneeChatId !== ''
       && existing.assigneeChatId !== actor.chatId
       && !blockedOnActor
-      && (existing.transferredAt !== undefined || existing.status !== 'done')
     ) {
       throw new MainContextArgError(
-        `你不再是 ${existing.id} 的负责人（当前负责人：${existing.assigneeName ?? existing.assigneeChatId}），无法修改此任务。`,
+        `${existing.id} 已移交给 ${existing.assigneeName ?? existing.assigneeChatId}，你不再是负责人，无法修改此任务。`,
       )
     }
 
@@ -806,6 +817,9 @@ export class GroupTaskStore {
       ...(completedAt === undefined ? {} : { completedAt }),
       ...(existing.transferredAt === undefined ? {} : { transferredAt: existing.transferredAt }),
       ...(existing.transferredFromChatId === undefined ? {} : { transferredFromChatId: existing.transferredFromChatId }),
+      ...(existing.handedOffBy === undefined ? {} : { handedOffBy: existing.handedOffBy }),
+      ...(existing.handedOffTo === undefined ? {} : { handedOffTo: existing.handedOffTo }),
+      ...(existing.handedOffAt === undefined ? {} : { handedOffAt: existing.handedOffAt }),
     }
 
     const nextTasks = [...file.tasks]
@@ -884,6 +898,13 @@ export class GroupTaskStore {
       ...(existing.completedAt === undefined ? {} : { completedAt: existing.completedAt }),
       transferredAt: now,
       ...(existing.assigneeChatId === undefined ? {} : { transferredFromChatId: existing.assigneeChatId }),
+      ...(existing.assigneeChatId !== undefined
+        ? { handedOffBy: existing.assigneeChatId }
+        : existing.updatedBy.chatId !== undefined
+          ? { handedOffBy: existing.updatedBy.chatId }
+          : {}),
+      handedOffTo: targetPeer.chatId,
+      handedOffAt: now,
     }
     const nextTasks = [...file.tasks]
     nextTasks[idx] = updated
