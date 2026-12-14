@@ -18,7 +18,9 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { remoteMethods } from '@deepseek-ai/dsh-typert-protocol'
-import { SessionStore } from '@deepseek-ai/dsh-session'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
@@ -613,6 +615,7 @@ class StubTools extends Service {
 
 async function host(): Promise<Context> {
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await mountWorkingDirectoryFixture(ctx)
   await ctx.plugin(SubagentRuntime)
@@ -765,8 +768,30 @@ describe('apply (panel wiring)', () => {
     mkdirSync(join(wsA, '.agents'), { recursive: true })
     writeFileSync(join(wsA, '.agents', 'acp-team.yml'), 'version: 1\nroles:\n  - name: architect\n  - name: tester\n')
     const wsB = tempDir('acp-apply-ws-b-')
-    const sessionA = ctx.sessions.create('session-a', { meta: { cwd: wsA } })
-    const sessionB = ctx.sessions.create('session-b', { meta: { cwd: wsB } })
+    const sessionA = await createLiveSession(ctx, { id: SessionId('session-a'), meta: { cwd: wsA } })
+    const sessionB = await createLiveSession(ctx, { id: SessionId('session-b'), meta: { cwd: wsB } })
+    let coldDisposed = 0
+    class StubSessionQuery extends Service {
+      constructor(c: Context) { super(c, 'sessionQuery') }
+      async observeSession(id: string) {
+        if (id === 'session-cold-projected') {
+          return {
+            header: { cwd: wsB },
+            projections: { values: { workingDirectory: wsA } },
+            [Symbol.dispose]() { coldDisposed += 1 },
+          }
+        }
+        if (id === 'session-cold-header') {
+          return {
+            header: { cwd: wsA },
+            projections: { values: {} },
+            [Symbol.dispose]() { coldDisposed += 1 },
+          }
+        }
+        throw new Error('not found')
+      }
+    }
+    await ctx.plugin(StubSessionQuery)
     const registryPath = join(tempDir('acp-apply-team-roles-'), 'registry.json')
     const fiber = await ctx.plugin(acp, {
       command: 'fixture-acp', discoverBackends: false, registryPath, roles: true,
@@ -775,6 +800,9 @@ describe('apply (panel wiring)', () => {
     const panel = ctx.get(PANEL_SERVICE_KEY) as unknown as AcpResumePanelService
     expect(await panel.teamRoles(sessionA.id)).toEqual(['architect', 'tester'])
     expect(await panel.teamRoles(sessionB.id)).toEqual([])
+    expect(await panel.teamRoles('session-cold-projected')).toEqual(['architect', 'tester'])
+    expect(await panel.teamRoles('session-cold-header')).toEqual(['architect', 'tester'])
+    expect(coldDisposed).toBe(2)
     expect(await panel.teamRoles('session-missing')).toEqual([])
     expect(existsSync(registryPath)).toBe(false)
 

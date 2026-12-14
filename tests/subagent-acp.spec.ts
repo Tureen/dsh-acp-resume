@@ -4,10 +4,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { PassThrough, type Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import UserQuestionService from '@deepseek-ai/dsh-user-questions'
@@ -20,12 +22,17 @@ import { acpStopReason, acpContentText, DEFAULT_DISPOSE_EOF_GRACE_MS, DEFAULT_DI
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import type { SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 
-// dsh-acp-resume (D8): the npm build of dsh-subprocess-local does not export
-// spawnSubprocess, so the real-subprocess cases import it from the official
-// source checkout (override with DSH_OFFICIAL_CHECKOUT). Without the checkout
-// those cases skip.
+// dsh-acp-resume (D8 / D117): `@deepseek-ai/dsh-subprocess-local@0.3.0-rc.1`
+// bundles `src/spawn.ts` under `./src/*`, so the 24 real-subprocess cases run
+// directly without requiring a separate official source checkout (keeping
+// `DSH_OFFICIAL_CHECKOUT` only as fallback).
+const req = createRequire(import.meta.url)
+let packagedSpawnModule: string | undefined
+try {
+  packagedSpawnModule = req.resolve('@deepseek-ai/dsh-subprocess-local/src/spawn.ts')
+} catch { /* fall back to DSH_OFFICIAL_CHECKOUT */ }
 const officialCheckout = process.env.DSH_OFFICIAL_CHECKOUT ?? join(homedir(), 'Developer/open-source-projects/deepseek-harness')
-const officialSpawnModule = join(officialCheckout, 'packages/subprocess/subprocess-local/src/spawn.ts')
+const officialSpawnModule = packagedSpawnModule ?? join(officialCheckout, 'packages/subprocess/subprocess-local/src/spawn.ts')
 const officialSpawnAvailable = existsSync(officialSpawnModule)
 const spawnSubprocess: (spec: SubprocessSpawnSpec) => SubprocessHandle = officialSpawnAvailable
   ? ((await import(officialSpawnModule)) as { spawnSubprocess: (spec: SubprocessSpawnSpec) => SubprocessHandle }).spawnSubprocess
@@ -61,6 +68,7 @@ interface SetupEnv {
  */
 async function setup(mockEnv: SetupEnv = {}, permission: 'allow' | 'reject' | 'ask' = 'reject') {
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await mountWorkingDirectoryFixture(ctx)
   await ctx.plugin(SubagentRuntime)
@@ -1302,7 +1310,8 @@ describe('dsh-subagent-acp', () => {
     const start = vi.spyOn(acpRun, 'startAcpRun')
     onTestFinished(() => { start.mockRestore() })
     const ready = join(tmp, 'trap-armed')
-    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
     await mountWorkingDirectoryFixture(ctx)
     await ctx.plugin(SubagentRuntime)
     await ctx.plugin(LocalSubprocessRuntime)
@@ -1344,7 +1353,8 @@ describe('dsh-subagent-acp', () => {
       { disposeGraceMs: MAX_TIMER_DELAY_MS + 1 },
     ]) {
       const ctx = new Context()
-      await ctx.plugin(SessionProjectionRegistry)
+      await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
       await mountWorkingDirectoryFixture(ctx)
       await ctx.plugin(SubagentRuntime)
       await ctx.plugin(LocalSubprocessRuntime)
@@ -1356,7 +1366,8 @@ describe('dsh-subagent-acp', () => {
 
   it('classifies a returned-handle startup failure through the provider load path', async () => {
     const ctx = new Context()
-    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
     await mountWorkingDirectoryFixture(ctx)
     await ctx.plugin(SubagentRuntime)
     await ctx.plugin(LocalSubprocessRuntime)
@@ -1595,7 +1606,8 @@ describe('dsh-subagent-acp', () => {
 
   it('unregisters the provider when its fiber is disposed (HMR safety)', async () => {
     const ctx = new Context()
-    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
     await mountWorkingDirectoryFixture(ctx)
     await ctx.plugin(SubagentRuntime)
     await ctx.plugin(LocalSubprocessRuntime)

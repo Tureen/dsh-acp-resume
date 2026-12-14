@@ -19,14 +19,14 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createUnpublishedSession, MemorySessionDataService, unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { JobId } from '@deepseek-ai/dsh-jobs'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
 import * as acp from '../src/index.ts'
 import { decideJobWait, waitDeniedReason } from '../src/job-wait-gate.ts'
@@ -49,7 +49,7 @@ async function liveAgent(ctx: Context, rawId: string): Promise<Agent> {
   const agent = {
     id,
     options: {},
-    session: Session.create(id),
+    session: await createUnpublishedSession(ctx, { id }),
     inbox: unsupportedInbox(),
     status: 'idle' as const,
     ctx: scopeFiber.ctx,
@@ -68,6 +68,7 @@ async function liveAgent(ctx: Context, rawId: string): Promise<Agent> {
 /** A registry host with a job controller and the agent registry (jobs need live owners). */
 async function jobsHost(): Promise<Context> {
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin((await import('@deepseek-ai/dsh-agent')).default)
   await ctx.plugin(LocalJobRegistry)
@@ -226,6 +227,7 @@ class StubTools extends Service {
 
 async function pluginHost(): Promise<Context> {
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await mountWorkingDirectoryFixture(ctx)
   await ctx.plugin(SubagentRuntime)
@@ -273,7 +275,8 @@ describe('apply: allowChatJobWait switch', () => {
 
   it('drops the listener when the jobs service leaves', async () => {
     const ctx = new Context()
-    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
     await mountWorkingDirectoryFixture(ctx)
     await ctx.plugin(SubagentRuntime)
     await ctx.plugin(LocalSubprocessRuntime)
@@ -314,7 +317,8 @@ describe('real ToolRuntime dispatch', () => {
     }
     await ctx.plugin(StubSystemPrompt)
     await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await ctx.plugin(NativeToolRegistry)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin((await import('@deepseek-ai/dsh-agent')).default)
     await mountWorkingDirectoryFixture(ctx)

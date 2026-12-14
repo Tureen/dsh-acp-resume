@@ -19,10 +19,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createUnpublishedSession, MemorySessionDataService, unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { JobId } from '@deepseek-ai/dsh-jobs'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { AcpSessionPool } from '../src/pool.ts'
@@ -183,6 +183,7 @@ describe('role send cwd (D64)', () => {
   it('background send: a mismatch is a tool error before any job exists; a first send with cwd runs there and carries it in the card data', async () => {
     const { root, taskA, taskB } = workspace()
     const ctx = new Context()
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(LocalJobRegistry)
@@ -191,7 +192,7 @@ describe('role send cwd (D64)', () => {
     const id = SessionId(OWNER)
     const scopeFiber = ctx.plugin(() => {})
     const agent = {
-      id, options: {}, session: Session.create(id), inbox: unsupportedInbox(), status: 'idle' as const, ctx: scopeFiber.ctx,
+      id, options: {}, session: await createUnpublishedSession(ctx, { id }), inbox: unsupportedInbox(), status: 'idle' as const, ctx: scopeFiber.ctx,
       send: () => {}, followup: () => {}, steer: () => ({ outcome: Promise.resolve({ status: 'rejected' as const }) }),
       inject: () => {}, cancel() {}, runMaintenance: <T>(job: (signal: AbortSignal) => Promise<T>) => job(new AbortController().signal),
       whenIdle() { return Promise.resolve() },

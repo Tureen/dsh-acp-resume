@@ -2,7 +2,9 @@
  * @module dsh-acp-resume/team-prompt
  */
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
+import type {} from '@deepseek-ai/dsh-tools'
 
 /** Cross-role dispatch guidance shared by all configured tool prefixes. */
 export const TEAM_INSTRUCTIONS = "When coordinating named roles, relay any result that changes another role's next action. "
@@ -13,9 +15,12 @@ export function registerTeamPrompt(ctx: Context, teamName: string): void {
   ctx.systemPrompt.section({
     name: 'acp-resume:team',
     order: ctx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 1,
-    text: ({ agent, scope, toolSet }) => {
+    text: ({ agent, scope, toolStep }) => {
       if (!agent || ctx.agentPresets.composedPreset(agent.ctx) !== 'acp-dispatcher') return ''
-      return ctx.tools.get(teamName, scope, toolSet) ? TEAM_INSTRUCTIONS : ''
+      const available = toolStep !== undefined && toolStep.agent === scope
+        ? toolStep.declarations.some(definition => definition.name === teamName)
+        : ctx.tools.get(teamName, scope) !== undefined
+      return available ? TEAM_INSTRUCTIONS : ''
     },
   })
 }

@@ -5,8 +5,9 @@ import { onTestFinished } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
-import { createInboxStub } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { createInboxStub, createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { SubagentActivation, SubagentStartRequest } from '@deepseek-ai/dsh-subagent/src/types.ts'
 
 const parents = new WeakMap<Context, Promise<WeakMap<Agent, Agent>>>()
@@ -17,6 +18,7 @@ function parentStore(ctx: Context): Promise<WeakMap<Agent, Agent>> {
   if (existing !== undefined) return existing
   onTestFinished(() => ctx.fiber.dispose())
   const ready = (async () => {
+    if (ctx.get('sessionData') === undefined) await ctx.plugin(MemorySessionDataService)
     if (ctx.get('sessions') === undefined) await ctx.plugin(SessionStore)
     if (ctx.get('agents') === undefined) await ctx.plugin(AgentRegistry)
     return new WeakMap<Agent, Agent>()
@@ -28,7 +30,8 @@ function parentStore(ctx: Context): Promise<WeakMap<Agent, Agent>> {
 /** Register a parent with a real Session and an observable, non-driving Inbox. */
 export async function externalTestParent(ctx: Context, cwd?: string): Promise<Agent> {
   await parentStore(ctx)
-  const session = ctx.sessions.create(SessionId(randomUUID()), {
+  const session = await createLiveSession(ctx, {
+    id: SessionId(randomUUID()),
     meta: cwd === undefined ? {} : { cwd },
   })
   const inbox = createInboxStub()
