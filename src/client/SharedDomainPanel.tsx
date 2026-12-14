@@ -716,6 +716,91 @@ const styles = {
     lineHeight: '16px',
     color: 'var(--dsw-alias-label-tertiary)',
   },
+  decisionSectionHighlighted: {
+    outline: '1px solid var(--dsw-alias-state-warn-primary)',
+    outlineOffset: 3,
+    borderRadius: 10,
+  },
+  // D116 Block C: Tier-2 persistent attention notices (member error/abort, 2h cap, ignored handoffs) — calm, zero modals/flashing.
+  attentionSection: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 6,
+    paddingBottom: 12,
+    borderBottom: '0.5px solid var(--dsw-alias-border-l2)',
+    minWidth: 0,
+  },
+  attentionHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+  },
+  attentionTitle: {
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 600,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-secondary)',
+  },
+  attentionCount: {
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 500,
+    lineHeight: '16px',
+    fontVariantNumeric: 'tabular-nums',
+    color: 'var(--dsw-alias-state-error-primary)',
+  },
+  attentionCard: {
+    display: 'flex',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+    padding: '7px 10px',
+    borderRadius: 8,
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    borderLeft: '2px solid var(--dsw-alias-state-error-primary)',
+    background: 'transparent',
+    minWidth: 0,
+  },
+  attentionTextWrap: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 2,
+    minWidth: 0,
+    flex: 1,
+  },
+  attentionLead: {
+    margin: 0,
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 500,
+    lineHeight: '17px',
+    color: 'var(--dsw-alias-label-primary)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  attentionSummary: {
+    margin: 0,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-tertiary)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  attentionJumpBtn: {
+    border: 'none',
+    background: 'transparent',
+    padding: 0,
+    margin: 0,
+    textAlign: 'left',
+    cursor: 'pointer',
+    color: 'inherit',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 2,
+    minWidth: 0,
+    flex: 1,
+  },
   subFoldWrap: {
     marginTop: 2,
     minWidth: 0,
@@ -1570,6 +1655,8 @@ export interface SharedDomainPanelProps {
   readonly memberAvatars?: ReadonlyMap<string, { readonly avatar?: string; readonly badge?: BotAvatarBadgeKind }>
   readonly focusBot?: SharedDomainFocusBotInfo
   readonly highlighted?: SharedDomainHighlight
+  /** Monotonic nonce bumped when switching to a group with pending decisions (D116 Block C: scrolls/highlights without stealing focus). */
+  readonly decisionFocusNonce?: number
   readonly handoffMembers?: readonly SharedDomainHandoffMember[]
   readonly isTaskHandoffApproved?: (task: PanelGroupTask) => boolean
   readonly onApproveTaskHandoff?: (task: PanelGroupTask, targetChatId: string) => Promise<void>
@@ -1598,6 +1685,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   memberAvatars,
   focusBot,
   highlighted,
+  decisionFocusNonce,
   handoffMembers,
   isTaskHandoffApproved,
   onApproveTaskHandoff,
@@ -1838,6 +1926,31 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
     [kanbanGroups.blocked, linkedPendingTaskIds],
   )
   const decisionCount = pendingHandoffs.length + decisionBlockedTasks.length
+  const attentionNotices = snap.attentionNotices ?? []
+
+  // D116 Block C: When switching into a group with pending decisions, calmly scroll to & highlight
+  // the top "待你拍板" section without ever stealing keyboard focus or auto-approving.
+  const [decisionSectionHighlighted, setDecisionSectionHighlighted] = useState(false)
+  // 1.9.10: start from `0` (never from the incoming nonce). The room view for a group mounts in the SAME render
+  // in which `MainMonitor` bumps the nonce for switching into it; initialising the ref from the prop would make
+  // `nonce === lastFocusNonceRef.current` true on that first run and swallow the highlight exactly when it is
+  // needed (first entry into a group that has pending decisions).
+  const lastFocusNonceRef = useRef(0)
+  useEffect(() => {
+    const nonce = decisionFocusNonce ?? 0
+    if (nonce <= 0 || nonce === lastFocusNonceRef.current) return
+    lastFocusNonceRef.current = nonce
+    if (decisionCount <= 0) return
+    setDecisionSectionHighlighted(true)
+    const root = scrollRef.current
+    if (root !== null) {
+      root.scrollTop = 0
+      const el = root.querySelector<HTMLElement>('[data-shared-domain-section="decisions"]')
+      el?.scrollIntoView?.({ block: 'nearest' })
+    }
+    const timer = setTimeout(() => { setDecisionSectionHighlighted(false) }, 1_800)
+    return () => { clearTimeout(timer) }
+  }, [decisionCount, decisionFocusNonce])
 
   const resolveBlockedTaskTarget = useCallback((task: PanelGroupTask): SharedDomainHandoffMember | undefined => {
     const rawBlockedOn = task.blockedOn?.trim().replace(/^[@＠]/, '')
@@ -1884,9 +1997,10 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
         {/* D116 §2: Permanent top "待你拍板 (N)" decision center merging pending handoffs + blocked tasks. */}
         {decisionCount > 0 ? (
           <section
-            style={styles.decisionSection}
+            style={{ ...styles.decisionSection, ...(decisionSectionHighlighted ? styles.decisionSectionHighlighted : {}) }}
             data-shared-domain-section="decisions"
             data-decision-count={decisionCount}
+            data-decision-section-highlighted={decisionSectionHighlighted ? 'true' : undefined}
           >
             <div style={styles.decisionHeader}>
               <StateDot state="warning" />
@@ -2032,6 +2146,63 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                   {errMsg !== undefined ? (
                     <p style={styles.errorText} role="alert" data-decision-task-error={task.id}>{errMsg}</p>
                   ) : null}
+                </div>
+              )
+            })}
+          </section>
+        ) : null}
+
+        {/* D116 Block C: Tier-2 persistent attention notices (member error/abort, 2h cap, ignored handoffs) — never steals focus or pops modals. */}
+        {attentionNotices.length > 0 ? (
+          <section
+            style={styles.attentionSection}
+            data-shared-domain-section="attention"
+            data-attention-count={attentionNotices.length}
+          >
+            <div style={styles.attentionHeader}>
+              <StateDot state="error" />
+              <span style={styles.attentionTitle}>{t('attentionSectionHeading')}</span>
+              <span style={styles.attentionCount} data-attention-badge="">({attentionNotices.length})</span>
+            </div>
+            {attentionNotices.map((notice) => {
+              const lead = notice.kind === 'member-error'
+                ? t('attentionMemberError', { name: notice.authorName })
+                : notice.kind === 'member-aborted'
+                  ? t('attentionMemberAborted', { name: notice.authorName })
+                  : notice.kind === 'out-of-turn-cap'
+                    ? t('attentionOutOfTurnCap', { name: notice.authorName, hours: notice.summary })
+                    : t('attentionHandoffIgnored', { route: notice.authorName })
+              const showSummary = notice.kind === 'handoff-ignored' && notice.summary.trim() !== ''
+              const canJump = notice.postSeq !== undefined && onJumpToPost !== undefined
+              const body = (
+                <>
+                  <p style={styles.attentionLead} title={lead}>{lead}</p>
+                  {showSummary ? (
+                    <p style={styles.attentionSummary} title={notice.summary}>{notice.summary}</p>
+                  ) : null}
+                </>
+              )
+              return (
+                <div
+                  key={notice.id}
+                  style={styles.attentionCard}
+                  data-attention-notice={notice.id}
+                  data-attention-kind={notice.kind}
+                >
+                  {canJump ? (
+                    <button
+                      type="button"
+                      style={styles.attentionJumpBtn}
+                      onClick={() => { onJumpToPost(notice.postSeq!) }}
+                    >
+                      {body}
+                    </button>
+                  ) : (
+                    <div style={styles.attentionTextWrap}>{body}</div>
+                  )}
+                  <span style={styles.decisionTime} title={formatTurnTimeTitle(t, { at: notice.at }, now)}>
+                    {formatTurnTime(t, { at: notice.at }, now)}
+                  </span>
                 </div>
               )
             })}

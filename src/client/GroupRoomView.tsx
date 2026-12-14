@@ -125,6 +125,9 @@ function formatRoomSystemNoticeText(
   t: PanelTranslate,
   entry: Extract<PanelGroupRoomEntry, { readonly kind: 'system' }>,
 ): string {
+  if (entry.event === 'task-transferred') {
+    return t('roomSystemTaskTransferred', { summary: entry.summary ?? `${entry.taskId ?? ''} → ${entry.authorName}` })
+  }
   if (entry.event === 'member-closed-bg-work') {
     return t('roomSystemMemberClosedBgWork', { name: entry.authorName })
   }
@@ -2903,6 +2906,8 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
 export interface GroupRoomViewProps {
   readonly group: PanelGroupRecord
   readonly source: GroupRoomSourceFace
+  /** Monotonic nonce bumped when switching to a group with pending decisions (D116 Block C: highlights right-rail without stealing focus). */
+  readonly decisionFocusNonce?: number
   readonly chats: readonly PanelChat[]
   readonly bots: readonly PanelBotProfile[]
   readonly tabVisible: boolean
@@ -3012,6 +3017,7 @@ const EMPTY_DOMAIN_GET = () => EMPTY_DOMAIN_SNAP
 export function GroupRoomView({
   group,
   source,
+  decisionFocusNonce,
   chats,
   bots,
   tabVisible,
@@ -5603,6 +5609,7 @@ export function GroupRoomView({
             memberAvatars={memberAvatars}
             focusBot={focusBotInfo}
             highlighted={domainHighlight}
+            decisionFocusNonce={decisionFocusNonce}
             handoffMembers={handoffMembers}
             isTaskHandoffApproved={isTaskHandoffApproved}
             onApproveTaskHandoff={onApproveHandoff === undefined ? undefined : handleApproveTaskHandoff}

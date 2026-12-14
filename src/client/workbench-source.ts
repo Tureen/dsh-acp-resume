@@ -19,6 +19,7 @@ import type {
   GroupRoomSnapshot,
   GroupRoomSourceFace,
   PanelBotProfile,
+  PanelGroupAttentionNotice,
   PanelGroupBoard,
   PanelGroupHandoff,
   PanelGroupMemberAvailability,
@@ -62,6 +63,8 @@ export function groupEqual(a: PanelGroupRecord, b: PanelGroupRecord): boolean {
     || a.revision !== b.revision
     || a.blockedTaskCount !== b.blockedTaskCount
     || a.pendingHandoffCount !== b.pendingHandoffCount
+    || a.decisionCount !== b.decisionCount
+    || a.attentionCount !== b.attentionCount
     || a.createdAt !== b.createdAt
     || a.updatedAt !== b.updatedAt
     || a.members.length !== b.members.length
@@ -72,6 +75,17 @@ export function groupEqual(a: PanelGroupRecord, b: PanelGroupRecord): boolean {
     if (am.chatId !== bm.chatId || am.roleHint !== bm.roleHint || am.displayName !== bm.displayName) return false
   }
   return true
+}
+
+function attentionNoticeEqual(a: PanelGroupAttentionNotice, b: PanelGroupAttentionNotice): boolean {
+  return a.id === b.id
+    && a.kind === b.kind
+    && a.at === b.at
+    && a.chatId === b.chatId
+    && a.authorName === b.authorName
+    && a.summary === b.summary
+    && a.postSeq === b.postSeq
+    && a.handoffId === b.handoffId
 }
 
 function handoffEqual(a: PanelGroupHandoff, b: PanelGroupHandoff): boolean {
@@ -201,6 +215,8 @@ export function roomEntryEqual(a: PanelGroupRoomEntry, b: PanelGroupRoomEntry): 
       && a.count === b.count
       && a.hours === b.hours
       && a.minutes === b.minutes
+      && a.taskId === b.taskId
+      && a.previousAssigneeName === b.previousAssigneeName
   }
   if (a.kind === 'reply' && b.kind === 'reply') {
     return a.inReplyToSeq === b.inReplyToSeq
@@ -394,6 +410,7 @@ export class GroupDomainSource implements GroupDomainSourceFace {
           readonly boards?: readonly PanelGroupBoard[]
           readonly handoffs?: readonly PanelGroupHandoff[]
           readonly memberAvailability?: Readonly<Record<string, PanelGroupMemberAvailability>>
+          readonly attentionNotices?: readonly PanelGroupAttentionNotice[]
         } | undefined
         if (this.disposed) return
         this.failures = 0
@@ -401,12 +418,14 @@ export class GroupDomainSource implements GroupDomainSourceFace {
         const nextDeleted = Array.isArray(raw?.deletedTasks) ? raw.deletedTasks : []
         const nextBoards = Array.isArray(raw?.boards) ? raw.boards : []
         const nextHandoffs = Array.isArray(raw?.handoffs) ? raw.handoffs : []
+        const nextAttention = Array.isArray(raw?.attentionNotices) ? raw.attentionNotices : []
         const nextAvailability = raw?.memberAvailability
         const nextRevision = typeof raw?.tasksRevision === 'number' ? raw.tasksRevision : 0
         const tasksRec = reconcileList(this.snapshot.tasks, nextTasks, t => t.id, taskEqual)
         const deletedRec = reconcileList(this.snapshot.deletedTasks, nextDeleted, t => t.id, taskEqual)
         const boardsRec = reconcileList(this.snapshot.boards, nextBoards, b => b.chatId, boardEqual)
         const handoffsRec = reconcileList(this.snapshot.handoffs ?? [], nextHandoffs, h => h.handoffId, handoffEqual)
+        const attentionRec = reconcileList(this.snapshot.attentionNotices ?? [], nextAttention, n => n.id, attentionNoticeEqual)
         const availUnchanged = availabilityEqual(this.snapshot.memberAvailability, nextAvailability)
         if (
           this.snapshot.status === 'ready'
@@ -415,6 +434,7 @@ export class GroupDomainSource implements GroupDomainSourceFace {
           && !deletedRec.changed
           && !boardsRec.changed
           && !handoffsRec.changed
+          && !attentionRec.changed
           && availUnchanged
         ) {
           return
@@ -426,6 +446,7 @@ export class GroupDomainSource implements GroupDomainSourceFace {
           deletedTasks: deletedRec.items,
           boards: boardsRec.items,
           handoffs: handoffsRec.items,
+          attentionNotices: attentionRec.items,
           ...(nextAvailability === undefined ? {} : { memberAvailability: availUnchanged ? this.snapshot.memberAvailability : nextAvailability }),
           fetchedAt: Date.now(),
         }

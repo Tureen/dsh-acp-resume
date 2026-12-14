@@ -122,6 +122,10 @@ export interface PanelGroupRecord {
   readonly revision?: number
   readonly blockedTaskCount?: number
   readonly pendingHandoffCount?: number
+  /** Tier-1 decision count: pending handoffs + unlinked blocked tasks (D116 Block C). */
+  readonly decisionCount?: number
+  /** Tier-2 attention count: member error/abort + 2h cap release + ignored handoffs (D116 Block C). */
+  readonly attentionCount?: number
   readonly members: readonly PanelGroupMember[]
   readonly createdAt: number
   readonly updatedAt: number
@@ -311,7 +315,19 @@ export interface PanelGroupBoard {
   readonly sourcePostSeq?: number
 }
 
-/** Snapshot of one Group's shared domain (tasks + deleted tasks + per-member boards + handoffs + availability, D101-B / D101-C / D116). */
+/** Tier-2 persistent attention notice for a group (D116 Block C). */
+export interface PanelGroupAttentionNotice {
+  readonly id: string
+  readonly kind: 'member-error' | 'member-aborted' | 'out-of-turn-cap' | 'handoff-ignored'
+  readonly at: number
+  readonly chatId?: string
+  readonly authorName: string
+  readonly summary: string
+  readonly postSeq?: number
+  readonly handoffId?: string
+}
+
+/** Snapshot of one Group's shared domain (tasks + deleted tasks + per-member boards + handoffs + availability + attention notices, D101-B / D101-C / D116). */
 export interface GroupDomainSnapshot {
   readonly status: 'loading' | 'ready' | 'error' | 'gone'
   readonly tasksRevision: number
@@ -320,6 +336,7 @@ export interface GroupDomainSnapshot {
   readonly boards: readonly PanelGroupBoard[]
   readonly handoffs?: readonly PanelGroupHandoff[]
   readonly memberAvailability?: Readonly<Record<string, PanelGroupMemberAvailability>>
+  readonly attentionNotices?: readonly PanelGroupAttentionNotice[]
   readonly error?: string
   readonly fetchedAt?: number
 }
@@ -334,10 +351,10 @@ export interface PanelGroupSystemNotice {
   readonly seq: number
   readonly kind: 'system'
   readonly at: number
-  readonly event: 'member-background-activity' | 'member-released-out-of-turn-cap' | 'member-closed-bg-work'
+  readonly event: 'member-background-activity' | 'member-released-out-of-turn-cap' | 'member-closed-bg-work' | 'task-transferred'
   readonly chatId: string
   readonly authorName: string
-  /** Concise 1-line summary of out-of-turn assistant/tool activity. */
+  /** Concise 1-line summary of out-of-turn assistant/tool activity or task transfer. */
   readonly summary?: string
   /** Cumulative count of out-of-turn background updates since the last turn. */
   readonly count?: number
@@ -345,6 +362,10 @@ export interface PanelGroupSystemNotice {
   readonly hours?: number
   /** Optional minutes duration (legacy compatibility). */
   readonly minutes?: number
+  /** Task ID transferred by user-approved handoff (`task-transferred`, D116 §4). */
+  readonly taskId?: string
+  /** Previous assignee display name before transfer (`task-transferred`, D116 §4). */
+  readonly previousAssigneeName?: string
 }
 
 /** One entry in a Group Room stream (D100 / 1.9.4). */

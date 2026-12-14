@@ -721,13 +721,17 @@ describe('D113 Client Behavioral & Mutation-Guard Suite (A1-A11, B1-B9)', () => 
       hostChatId: 'c1',
       revision: 2,
       blockedTaskCount: 1,
+      pendingHandoffCount: 1,
+      decisionCount: 2,
+      attentionCount: 1,
       members: [{ chatId: 'c1', roleHint: 'lead', displayName: '架构师' }],
       createdAt: 100,
       updatedAt: 200,
     }
     expect(groupEqual(baseGroup, { ...baseGroup })).toBe(true)
     const groupMutations: Partial<Record<keyof PanelGroupRecord, unknown>> = {
-      id: 'g2', name: '新组', defaultCwd: '/repo2', hostChatId: 'c2', revision: 3, blockedTaskCount: 2,
+      id: 'g2', name: '新组', defaultCwd: '/repo2', hostChatId: 'c2', revision: 3,
+      blockedTaskCount: 2, pendingHandoffCount: 2, decisionCount: 3, attentionCount: 2,
       members: [{ chatId: 'c1', roleHint: 'qa', displayName: '架构师' }], createdAt: 101, updatedAt: 201,
     }
     for (const key of Object.keys(baseGroup) as Array<keyof PanelGroupRecord>) {

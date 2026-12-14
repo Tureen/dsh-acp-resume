@@ -29,7 +29,7 @@ import type { LiveFrame } from './live-buffer.js'
 import type { BackendSelectableOptions, ChatOptions } from './chat-options.js'
 import type { PermissionRequestResolver } from './permission-request.js'
 import { GroupAmbiguousMentionError, GroupBotDuplicateError, GroupHandoffError, GroupHostUnavailableError, GroupImageSteerUnsupportedError, GroupRevisionMismatchError, GroupUnknownMentionError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHandoffErrorReason, type GroupHostUnavailableReason, type GroupMemberAvailability, type PooledChatInfo, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
-import { GroupImageError, parseBotMemory, type BotMemoryExcerptMeta, type BotMemorySections, type BotProfile, type GroupPostImage, type GroupRecord, type GroupRoomEntry, type GroupUserPost, type ProjectedGroupHandoff } from './bot-group-store.js'
+import { GroupImageError, parseBotMemory, type BotMemoryExcerptMeta, type BotMemorySections, type BotProfile, type GroupAttentionNotice, type GroupPostImage, type GroupRecord, type GroupRoomEntry, type GroupUserPost, type ProjectedGroupHandoff } from './bot-group-store.js'
 import type { PanelFeatures } from './panel-features.js'
 import { readSessionPresetFallback, restoreSessionDispatcherPreset, type SessionPresetFallback } from './preset-fallback.js'
 import { entryTeam } from './roster.js'
@@ -134,6 +134,7 @@ export interface PanelGroupDomainResponse {
   readonly boards: readonly GroupBoardRecord[]
   readonly handoffs?: readonly ProjectedGroupHandoff[]
   readonly memberAvailability?: Readonly<Record<string, GroupMemberAvailability>>
+  readonly attentionNotices?: readonly GroupAttentionNotice[]
 }
 
 /** Result of retrying one failed Bot reply in a Group Room over RPC (D100 Round-2 P0 #1). */
