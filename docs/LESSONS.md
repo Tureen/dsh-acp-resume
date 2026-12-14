@@ -564,3 +564,6 @@
 
 > - **2026-12-14｜改了 tests/ 却用 `tsc -p tsconfig.json` 验,等于没验——2.0.0 发版因此多红了一轮 CI**。修 `d85-panel-chat` 的 waitFor 超时,用 Python 脚本做括号匹配往多行回调里插 options,插错了位置(`vi.waitFor((, CHILD_PROCESS_WAIT => {`,语法坏)。**「验」跑的是 `tsc --noEmit -p tsconfig.json`——那个配置不含 `tests/`,所以绿了**;脚本自己打印的「4 处都带」也不是证据。推上去 CI 直接 `Transform failed`。上一条 LESSONS 刚写过「grep 计数不算证据」,这次是同一病的另一面:**验证命令本身没覆盖到改动的地方**。
 > - **规矩**:① 改 `tests/**` 的验证是 **`vitest run <那个文件>`**,不是 tsc——tsc 只管 src;② 往代码里插东西**不用脚本做括号匹配**,用编辑工具,改完**读一遍改动的行**;③ 任何「N 处都改好了」的脚本输出,都要 `grep -n -A5` 把每处**亲眼**看一遍再提交。2.0.0 因此在 `ci` 步红了两次(第一次是 waitFor 1s 超时,第二次是这个语法错)。
+
+> - **2026-12-15｜`git checkout -- <file>` 当「撤变异」用,把未提交的真改动一起撤了**。给 D119 Phase 1 做变异测试,第三个变异改在 `src/connection.ts`,撤的时候顺手 `git checkout -- src/connection.ts`——那个文件**还没提交**,四类改动(AcpAgentInfo、readAgentInfo、三个能力字段、连接对象挂 agentInfo)全丢,无 stash 无备份,靠记忆重做。同一晚之前还有一次:`./node_modules/.bin/tsc` 在没装依赖的 worktree 里 `exit 127`,却把它当「0 错」报了两次。
+> - **规矩**:① **变异测试不许碰真文件**——变异写在测试里(`vi.mock`/依赖注入/复制函数到测试文件),或者变异前 `cp file /tmp/file.good`、撤的时候 `cp` 回来,**永远不用 `git checkout` 撤变异**;② 改动一旦 `tsc` 过就**立刻提交**,不让未提交改动暴露在「再跑一轮验证」的风险里——提交后还能 `git commit --amend`;③ **`exit 127` 是「命令没找到」不是 0 错**,任何 `$?` 要看原值;④ 全量跑法只认 `vitest run`(CI/AGENTS 的跑法)——lead 自己加 `--no-file-parallelism --testTimeout=30000` 串行跑出 1756 秒 + 3 条超时红,正常跑 29 秒全绿。**自造的跑法不是证据**。
