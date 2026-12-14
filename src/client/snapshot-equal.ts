@@ -80,6 +80,8 @@ export function chatEqual(a: PanelChat, b: PanelChat): boolean {
     && a.groupName === b.groupName
     && a.groupContextUnavailable === b.groupContextUnavailable
     && turnUsageEqual(a.latestUsage, b.latestUsage)
+    && a.sessionStartedAt === b.sessionStartedAt
+    && a.lastCompactedAt === b.lastCompactedAt
     && latestTurnEqual(a.latestTurn, b.latestTurn)
 }
 

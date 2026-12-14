@@ -148,6 +148,8 @@ export interface MainMonitorWorkbenchActions {
   readonly steer: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
   /** Stop ONLY one in-flight standalone workbench / group member chat without disturbing sibling bots (D100 Round-3). */
   readonly stopChat?: (chatId: string) => Promise<{ readonly stopped: boolean }>
+  /** Close live process and clear `remoteSessionId` so the next prompt starts a fresh remote session (D117 Phase 3a). */
+  readonly resetChatSession?: (chatId: string) => Promise<{ readonly chatId: string; readonly remoteSessionId: string; readonly sessionStartedAt: number }>
   readonly close: (chatId: string) => Promise<void>
   readonly purge: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
   readonly settings: ChatSettingsActions
@@ -2968,6 +2970,9 @@ function MainMonitorView({
             onStopMember={workbench.stopChat === undefined
               ? undefined
               : chatId => workbench.stopChat!(chatId)}
+            onResetSession={workbench.resetChatSession === undefined
+              ? undefined
+              : chatId => workbench.resetChatSession!(chatId)}
             onUpdateGroupHost={workbench.updateGroup === undefined
               ? undefined
               : async (groupId, hostChatId) => {
@@ -3168,9 +3173,18 @@ function MainMonitorView({
             <BotSettingsModal
               open={settingsBot !== undefined}
               bot={settingsBot}
+              chat={settingsBot === undefined
+                ? undefined
+                : (chatsByBotId.get(settingsBot.id)?.find(c => c.groupId !== undefined) ?? chatsByBotId.get(settingsBot.id)?.[0])}
               backendStatus={backendStatus}
               readBackendOptions={workbench.readBackendOptions}
               readMemory={workbench.readBotMemory}
+              onResetSession={workbench.resetChatSession === undefined
+                ? undefined
+                : async (chatId) => {
+                    await workbench.resetChatSession!(chatId)
+                    void workbenchState?.refresh()
+                  }}
               onSave={async (botId, patch) => {
                 await workbench.updateBot!(botId, patch)
                 void workbenchState?.refresh()

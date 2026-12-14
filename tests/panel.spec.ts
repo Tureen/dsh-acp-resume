@@ -112,7 +112,7 @@ describe('AcpResumePanelService', () => {
       'workbenchClearGroupBoard', 'workbenchClose', 'workbenchCreateBot', 'workbenchCreateGroup',
       'workbenchDeleteBot', 'workbenchDeleteGroup', 'workbenchGroupDomain', 'workbenchGroupPosts', 'workbenchIgnoreHandoff', 'workbenchOpenPath',
       'workbenchPostGroupMessage', 'workbenchPurge', 'workbenchPurgeGroupTask', 'workbenchReadBotMemory', 'workbenchReadFile', 'workbenchReadGroupImage',
-      'workbenchRemoveGroupMember', 'workbenchRetryGroupReply', 'workbenchSend', 'workbenchSetChatEffort', 'workbenchSetChatModel',
+      'workbenchRemoveGroupMember', 'workbenchResetChatSession', 'workbenchRetryGroupReply', 'workbenchSend', 'workbenchSetChatEffort', 'workbenchSetChatModel',
       'workbenchStart', 'workbenchStartBotChat', 'workbenchState', 'workbenchSteer', 'workbenchStopChat',
       'workbenchUpdateBot', 'workbenchUpdateGroup', 'workbenchUploadGroupImage', 'workflows',
     ])

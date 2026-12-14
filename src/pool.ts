@@ -47,7 +47,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
 import type { BackendReport, BackendStatusSnapshot } from './backend-status.js'
 import { LiveBuffer, type LiveSubscription } from './live-buffer.js'
-import { detectUnsettledBackgroundWork, TurnTimeline, type TurnEvent, type TurnUsage } from './turn-events.js'
+import { detectUnsettledBackgroundWork, isContextCompactedDrop, TurnTimeline, type TurnEvent, type TurnUsage } from './turn-events.js'
 import { extractChangedFilesFromBlocks, type TurnChangedFile } from './turn-deliverables.js'
 import type { BackendSelectableOptions, ChatOptions, SessionChoices } from './chat-options.js'
 import type { AcpConnection, AcpSessionSpec, AcpSteerMode, AcpSteerResult, OpenAcpMode } from './connection.js'
@@ -434,6 +434,10 @@ export interface PooledChatInfo {
   readonly groupContextUnavailable?: true
   /** Latest reported context usage for this chat (live or most recent settled turn); memory-only projection (D105). */
   readonly latestUsage?: TurnUsage
+  /** Epoch ms when the current remote session was created or last rebuilt (D117 Phase 3a). */
+  readonly sessionStartedAt?: number
+  /** Epoch ms of the most recent observed context compaction for this chat; memory-only projection (D117 Phase 3a). */
+  readonly lastCompactedAt?: number
 }
 
 /** Mid-turn steer availability reported by list tools (D51). */
@@ -503,6 +507,12 @@ export interface PoolSendResult {
   readonly failureKind?: FailureKind
   /** Files actually modified by write/edit tool calls in this turn (D105); absent when none. */
   readonly changedFiles?: readonly TurnChangedFile[]
+  /** Number of tool calls executed in this turn (D117 Phase 3a). */
+  readonly toolCallCount?: number
+  /** Final context usage reported in this turn (D117 Phase 3a). */
+  readonly usage?: TurnUsage
+  /** True when backend auto-compaction was observed during or before this turn settled (D117 Phase 3a). */
+  readonly compacted?: true
 }
 
 /**
@@ -646,6 +656,8 @@ interface RegistryEntry {
   command: string
   args: readonly string[]
   lastActive: number
+  /** Optional (D117 Phase 3a): epoch ms when the current remote session was opened/rebuilt. */
+  sessionStartedAt?: number
 }
 
 /** Optional inputs for {@link AcpSessionPool.start}. */
@@ -1275,6 +1287,10 @@ export class AcpSessionPool {
   private readonly sessionTitles = new Map<string, string>()
   /** Latest context usage reported per chat; memory only, never persisted (D105). */
   private readonly latestUsageByChat = new Map<string, TurnUsage>()
+  /** Most recent settled turn's context usage per chat, for >=15pct compaction-drop detection (D117 Phase 3a). */
+  private readonly lastSettledUsageByChat = new Map<string, TurnUsage>()
+  /** Epoch ms of most recent observed context compaction per chat; memory only (D117 Phase 3a). */
+  private readonly lastCompactedAtByChat = new Map<string, number>()
   /** Epoch milliseconds when each chat's live process was last released; memory only, never persisted (1.9.4). */
   private readonly releasedAtByChat = new Map<string, number>()
   /** Deduplicates repeated team-config warnings per `(path, error)` across calls (D57). */
@@ -1336,6 +1352,8 @@ export class AcpSessionPool {
         ...(this.isMainContextUnavailable(e.chatId, e.direct === true, e.ownerSessionId, active, e.turnCount) ? { mainContextUnavailable: true as const } : {}),
         ...(this.isGroupContextUnavailable(e.chatId, backend, groupId, active, e.turnCount) ? { groupContextUnavailable: true as const } : {}),
         ...(this.latestUsageFor(e.chatId) === undefined ? {} : { latestUsage: this.latestUsageFor(e.chatId) }),
+        ...(typeof e.sessionStartedAt === 'number' && Number.isFinite(e.sessionStartedAt) ? { sessionStartedAt: e.sessionStartedAt } : {}),
+        ...(this.lastCompactedAtByChat.has(e.chatId) ? { lastCompactedAt: this.lastCompactedAtByChat.get(e.chatId)! } : {}),
       })
     })
   }
@@ -1789,6 +1807,7 @@ export class AcpSessionPool {
           command: backendSpec.specBase.command,
           args: backendSpec.specBase.args,
           lastActive: now,
+          sessionStartedAt: now,
         })
       } catch (error: unknown) {
         // Not tracked yet: without this dispose the child would be an orphan no close or teardown reaches.
@@ -1913,19 +1932,32 @@ export class AcpSessionPool {
         if (controller.signal.aborted) await this.discard(opened.conn, released)
         const current = this.registry.get(chatId)
         if (current === undefined) await this.discard(opened.conn, `acp-resume: chat ${chatId} was removed while reconnecting`)
-        else if (opened.freshSessionReason !== undefined) {
+        else if (opened.rebuilt === true) {
+          const rebuiltAt = Date.now()
           try {
-            this.registry.upsert({ ...current, remoteSessionId: opened.conn.remoteSessionId, lastActive: Date.now() })
+            this.registry.upsert({ ...current, remoteSessionId: opened.conn.remoteSessionId, sessionStartedAt: rebuiltAt, lastActive: rebuiltAt })
+          } catch (error: unknown) {
+            await this.disposeQuietly(opened.conn)
+            throw error
+          }
+          this.sessionTitles.delete(chatId)
+        } else if (opened.freshSessionReason !== undefined) {
+          const freshAt = Date.now()
+          try {
+            this.registry.upsert({ ...current, remoteSessionId: opened.conn.remoteSessionId, sessionStartedAt: freshAt, lastActive: freshAt })
           } catch (error: unknown) {
             // Same orphan guard as start(); the registry keeps the old remote session id.
             await this.disposeQuietly(opened.conn)
             throw error
           }
           this.sessionTitles.delete(chatId)
+          this.latestUsageByChat.delete(chatId)
+          this.lastSettledUsageByChat.delete(chatId)
+          this.lastCompactedAtByChat.delete(chatId)
           this.logEntry(chatId, {
             kind: 'event',
             event: opened.freshSessionReason === 'load-rejected' ? 'session-lost' : 'session-reset-after-errors',
-            at: Date.now(),
+            at: freshAt,
             ...(opened.lost === undefined ? {} : { error: opened.lost.message }),
           })
         }
@@ -2046,7 +2078,19 @@ export class AcpSessionPool {
       if (turn.stopReason === 'completed') {
         chat.hasBackgroundWorkFlag = detectUnsettledBackgroundWork(structured.blocks)
       }
-      if (structured.usage !== undefined) this.latestUsageByChat.set(chatId, structured.usage)
+      const prevSettledUsage = freshSession ? undefined : this.lastSettledUsageFor(chatId)
+      const toolCallCount = structured.blocks.filter(b => b.kind === 'tool').length
+      const hasCompactionBlock = structured.blocks.some(b => b.kind === 'compaction')
+      const compacted = (hasCompactionBlock || isContextCompactedDrop(prevSettledUsage, structured.usage))
+        ? true as const
+        : undefined
+      if (structured.usage !== undefined) {
+        this.latestUsageByChat.set(chatId, structured.usage)
+        this.lastSettledUsageByChat.set(chatId, structured.usage)
+      }
+      if (compacted === true) {
+        this.lastCompactedAtByChat.set(chatId, settledAt)
+      }
       const changedFiles = extractChangedFilesFromBlocks(structured.blocks, entry.cwd)
       this.logEntry(chatId, {
         kind: 'turn', startedAt, at: settledAt, message, output, stopReason: turn.stopReason, freshSession,
@@ -2082,6 +2126,10 @@ export class AcpSessionPool {
             ...(turn.stopReason === 'error' ? { error: failureKind ?? 'error' } : {}),
             ...(steeredActivities.length > 0 ? { activities: steeredActivities } : {}),
             ...(changedFiles.length > 0 ? { changedFiles } : {}),
+            ...(toolCallCount > 0 ? { toolCallCount } : {}),
+            ...(structured.usage === undefined ? {} : { usage: structured.usage }),
+            ...(compacted === true ? { compacted: true as const } : {}),
+            ...(freshSession ? { freshSession: true as const } : {}),
           })
         }
       }
@@ -2104,6 +2152,9 @@ export class AcpSessionPool {
         diagnostic: turn.diagnostic,
         ...(failureKind === undefined ? {} : { failureKind }),
         ...(changedFiles.length > 0 ? { changedFiles } : {}),
+        ...(toolCallCount > 0 ? { toolCallCount } : {}),
+        ...(structured.usage === undefined ? {} : { usage: structured.usage }),
+        ...(compacted === true ? { compacted: true as const } : {}),
       }
     } finally {
       const steeredOnError = this.takeSteeredGroupReply(chat)
@@ -2273,6 +2324,8 @@ export class AcpSessionPool {
     this.reconnectOverrides.delete(chatId)
     this.sessionTitles.delete(chatId)
     this.latestUsageByChat.delete(chatId)
+    this.lastSettledUsageByChat.delete(chatId)
+    this.lastCompactedAtByChat.delete(chatId)
     this.turnLog.remove(chatId)
     this.lastMemoryVersionByChat.delete(chatId)
     this.activeRoomPostSeqByChat.delete(chatId)
@@ -3258,6 +3311,10 @@ export class AcpSessionPool {
             ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
             ...(activities.length > 0 ? { activities } : {}),
             ...(result.changedFiles !== undefined && result.changedFiles.length > 0 ? { changedFiles: result.changedFiles } : {}),
+            ...(result.toolCallCount !== undefined && result.toolCallCount > 0 ? { toolCallCount: result.toolCallCount } : {}),
+            ...(result.usage === undefined ? {} : { usage: result.usage }),
+            ...(result.compacted === true ? { compacted: true as const } : {}),
+            ...(result.freshSession ? { freshSession: true as const } : {}),
           })
         })
         .catch(() => {
@@ -3413,6 +3470,10 @@ export class AcpSessionPool {
           ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
           ...(activities.length > 0 ? { activities } : {}),
           ...(result.changedFiles !== undefined && result.changedFiles.length > 0 ? { changedFiles: result.changedFiles } : {}),
+          ...(result.toolCallCount !== undefined && result.toolCallCount > 0 ? { toolCallCount: result.toolCallCount } : {}),
+          ...(result.usage === undefined ? {} : { usage: result.usage }),
+          ...(result.compacted === true ? { compacted: true as const } : {}),
+          ...(result.freshSession ? { freshSession: true as const } : {}),
         })
       })
       .catch(() => {
@@ -4597,6 +4658,10 @@ export class AcpSessionPool {
             ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
             ...(activities.length > 0 ? { activities } : {}),
             ...(result.changedFiles !== undefined && result.changedFiles.length > 0 ? { changedFiles: result.changedFiles } : {}),
+            ...(result.toolCallCount !== undefined && result.toolCallCount > 0 ? { toolCallCount: result.toolCallCount } : {}),
+            ...(result.usage === undefined ? {} : { usage: result.usage }),
+            ...(result.compacted === true ? { compacted: true as const } : {}),
+            ...(result.freshSession ? { freshSession: true as const } : {}),
             handoff: handoffMeta,
             handoffChain,
           })
@@ -4774,6 +4839,10 @@ export class AcpSessionPool {
           ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
           ...(activities.length > 0 ? { activities } : {}),
           ...(result.changedFiles !== undefined && result.changedFiles.length > 0 ? { changedFiles: result.changedFiles } : {}),
+          ...(result.toolCallCount !== undefined && result.toolCallCount > 0 ? { toolCallCount: result.toolCallCount } : {}),
+          ...(result.usage === undefined ? {} : { usage: result.usage }),
+          ...(result.compacted === true ? { compacted: true as const } : {}),
+          ...(result.freshSession ? { freshSession: true as const } : {}),
         })
       })
       .catch(() => {
@@ -6333,7 +6402,67 @@ export class AcpSessionPool {
   }
 
   /** Reconnect a saved remote session, or skip load after repeated failed turns (D6). */
-  private async reopen(entry: RegistryEntry, signal: AbortSignal | undefined, forceFresh: boolean): Promise<{ conn: AcpConnection; freshSessionReason: FreshSessionReason | undefined; lost?: Error }> {
+  /**
+   * Close any live process and clear `remoteSessionId` so the next prompt starts a brand-new remote session
+   * (D117 Phase 3a: "换新会话" recovery from backend model/executor faults). Keeps `chatId`, group membership,
+   * Bot profile, and turn history intact, and records a quiet `session-rebuilt` trace in the group room.
+   */
+  async resetChatSession(chatId: string): Promise<{ readonly chatId: string; readonly remoteSessionId: string; readonly sessionStartedAt: number }> {
+    this.assertLive()
+    this.assertSendable(chatId)
+    const before = this.registry.get(chatId)
+    if (before === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
+    await this.close(chatId)
+    const current = this.registry.get(chatId)
+    if (current === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
+    const now = Date.now()
+    this.registry.upsert({ ...current, remoteSessionId: '', sessionStartedAt: now, lastActive: now })
+    this.sessionTitles.delete(chatId)
+    this.latestUsageByChat.delete(chatId)
+    this.lastSettledUsageByChat.delete(chatId)
+    this.lastCompactedAtByChat.delete(chatId)
+    this.consecutiveErrorTurns.delete(chatId)
+    this.logEntry(chatId, {
+      kind: 'event',
+      event: 'session-lost',
+      at: now,
+      error: 'user-reset',
+    })
+    this.appendSessionRebuiltNoticeIfGrouped(chatId, current, now)
+    return { chatId, remoteSessionId: '', sessionStartedAt: now }
+  }
+
+  private lastSettledUsageFor(chatId: string): TurnUsage | undefined {
+    const cached = this.lastSettledUsageByChat.get(chatId)
+    if (cached !== undefined) return cached
+    const entries = this.turnLog.read(chatId)
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const e = entries[i]!
+      if (e.kind === 'event' && (e.event === 'session-lost' || e.event === 'session-reset-after-errors')) return undefined
+      if (e.kind === 'turn' && e.usage !== undefined) return e.usage
+    }
+    return undefined
+  }
+
+  private appendSessionRebuiltNoticeIfGrouped(chatId: string, entry: RegistryEntry, at: number): void {
+    const group = this.registry.groupOfChat(chatId)
+    if (group === undefined) return
+    const bot = entry.botId === undefined ? undefined : this.registry.getBot(entry.botId)
+    const authorName = bot?.name ?? entry.label ?? entry.title ?? chatId
+    try {
+      this.groupLog.append(group.id, {
+        kind: 'system',
+        at,
+        event: 'session-rebuilt',
+        chatId,
+        authorName,
+      })
+    } catch (error: unknown) {
+      this.opts.onWarn?.(`acp-resume: failed to write session-rebuilt notice for ${group.id}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  private async reopen(entry: RegistryEntry, signal: AbortSignal | undefined, forceFresh: boolean): Promise<{ conn: AcpConnection; freshSessionReason: FreshSessionReason | undefined; lost?: Error; rebuilt?: true }> {
     const backend = this.backendFor(entry)
     const botOverride = this.botOverrideFor(entry.botId, backend.name)
     const mcpScope = entry.direct === true && entry.ownerSessionId !== undefined && entry.ownerSessionId !== ''
@@ -6341,6 +6470,11 @@ export class AcpSessionPool {
       : entry.direct === true && (entry.ownerSessionId === undefined || entry.ownerSessionId === '') && this.registry.groupOfChat(entry.chatId) !== undefined
         ? { kind: 'group' as const, chatId: entry.chatId }
         : undefined
+    if (entry.remoteSessionId === '') {
+      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', mcpScope, botOverride)
+      await this.applyReconnectOverride(entry.chatId, backend, conn, signal, botOverride)
+      return { conn, freshSessionReason: undefined, rebuilt: true }
+    }
     if (forceFresh) {
       const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', mcpScope, botOverride)
       await this.applyReconnectOverride(entry.chatId, backend, conn, signal, botOverride)

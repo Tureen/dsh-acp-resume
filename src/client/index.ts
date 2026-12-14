@@ -396,6 +396,17 @@ export function apply(ctx: Context): void {
           refreshSubscribedRooms()
           return res
         },
+        resetChatSession: async (chatId) => {
+          const res = await callPanel(scope.connection.rpc, 'workbenchResetChatSession', { chatId }) as {
+            readonly chatId: string
+            readonly remoteSessionId: string
+            readonly sessionStartedAt: number
+          }
+          void source.refresh()
+          void details.get(chatId)?.refresh()
+          refreshSubscribedRooms()
+          return res
+        },
         close: chatId => source.workbenchClose(chatId),
         purge: async (chatId, remote) => {
           const res = await source.workbenchPurge(chatId, remote)

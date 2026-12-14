@@ -110,6 +110,27 @@ export type TurnUsage =
       readonly cost?: { readonly amount: number; readonly currency: string }
     }
 
+/** Percentage-point drop between consecutive turns treated as backend auto-compaction (D115 / D117 Phase 3a). */
+export const COMPACTION_DROP_THRESHOLD_PCT = 15
+
+/** Extract context-window occupancy percentage (`0..100`) from a `TurnUsage` report, or `undefined` when invalid/absent. */
+export function turnUsagePercent(usage: TurnUsage | undefined): number | undefined {
+  if (usage === undefined) return undefined
+  if (usage.kind === 'percent') {
+    if (!Number.isFinite(usage.usedPercent) || usage.usedPercent < 0) return undefined
+    return Math.min(100, Math.max(0, usage.usedPercent))
+  }
+  if (!Number.isFinite(usage.used) || usage.used < 0 || !Number.isFinite(usage.size) || usage.size <= 0) return undefined
+  return Math.min(100, Math.max(0, (usage.used / usage.size) * 100))
+}
+
+/** True when `next` drops by at least {@link COMPACTION_DROP_THRESHOLD_PCT} percentage points from `prev`. */
+export function isContextCompactedDrop(prev: TurnUsage | undefined, next: TurnUsage | undefined): boolean {
+  const prevPct = turnUsagePercent(prev)
+  const nextPct = turnUsagePercent(next)
+  return prevPct !== undefined && nextPct !== undefined && (prevPct - nextPct) >= COMPACTION_DROP_THRESHOLD_PCT
+}
+
 /** Fields of a newly announced tool call. */
 export interface ToolCallFields {
   readonly toolCallId: string

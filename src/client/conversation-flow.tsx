@@ -190,7 +190,7 @@ const styles = {
     alignItems: 'center',
     gap: 6,
     flex: '1 1 auto',
-    minWidth: 0,
+    minWidth: 72,
     overflow: 'hidden',
     fontSize: FONT_SIZE_SECONDARY,
     lineHeight: '20px',
@@ -819,7 +819,8 @@ export const ConversationTurnHeader = memo(function ConversationTurnHeader({
     onProcessKeyDown?.(e)
   }, [onProcessKeyDown, onToggleProcess])
 
-  const overlayHoverActions = !alwaysShowActions && pinnedActions === undefined && actions !== undefined && actions !== null
+  const hoverOverlayActions = !alwaysShowActions && actions !== undefined && actions !== null
+  const showTrail = pinnedActions !== undefined || (alwaysShowActions && actions !== undefined && actions !== null)
 
   return (
     <div style={{ ...styles.turnHeader, position: 'relative' }} data-conversation-turn-header="" data-turn-head="">
@@ -845,25 +846,25 @@ export const ConversationTurnHeader = memo(function ConversationTurnHeader({
           {lead !== undefined ? processIndicator : null}
         </div>
       )}
-      {overlayHoverActions ? (
+      {hoverOverlayActions ? (
         <span
           className="acp-turn-hover-actions"
-          style={styles.turnHeaderHoverOverlay}
+          style={pinnedActions !== undefined ? { ...styles.turnHeaderHoverOverlay, right: 28 } : styles.turnHeaderHoverOverlay}
           data-turn-hover-overlay=""
         >
           {actions}
         </span>
-      ) : pinnedActions !== undefined || (actions !== undefined && actions !== null) ? (
+      ) : null}
+      {showTrail ? (
         <div style={styles.turnHeaderTrail}>
           {pinnedActions !== undefined && pinnedActions !== null ? (
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
               {pinnedActions}
             </span>
           ) : null}
-          {actions !== undefined && actions !== null ? (
+          {alwaysShowActions && actions !== undefined && actions !== null ? (
             <span
-              className={alwaysShowActions ? undefined : 'acp-turn-hover-actions'}
-              data-always-visible={alwaysShowActions ? '' : undefined}
+              data-always-visible=""
               style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
             >
               {actions}

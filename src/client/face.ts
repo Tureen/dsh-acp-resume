@@ -86,6 +86,10 @@ export interface PanelChat {
   readonly groupContextUnavailable?: true
   /** Latest reported context usage for this chat (D105); memory-only projection for composer dock ring. */
   readonly latestUsage?: TurnUsage
+  /** Epoch ms when the current remote session was created or last rebuilt (D117 Phase 3a). */
+  readonly sessionStartedAt?: number
+  /** Epoch ms of the most recent observed context compaction for this chat; memory-only projection (D117 Phase 3a). */
+  readonly lastCompactedAt?: number
 }
 
 /** Persistent workbench Bot profile (D100 / 1.9.3; structural twin of `BotProfile`). */
@@ -269,6 +273,10 @@ export interface PanelGroupReplyPost {
   readonly changedFiles?: readonly PanelGroupChangedFile[]
   readonly handoff?: PanelGroupHandoffMeta
   readonly handoffChain?: readonly string[]
+  readonly toolCallCount?: number
+  readonly usage?: TurnUsage
+  readonly compacted?: true
+  readonly freshSession?: true
 }
 
 /** One shared work item in a Group's Shared Domain panel (D101-B / D101-C). */
@@ -353,7 +361,7 @@ export interface PanelGroupSystemNotice {
   readonly seq: number
   readonly kind: 'system'
   readonly at: number
-  readonly event: 'member-background-activity' | 'member-released-out-of-turn-cap' | 'member-closed-bg-work' | 'task-transferred'
+  readonly event: 'member-background-activity' | 'member-released-out-of-turn-cap' | 'member-closed-bg-work' | 'task-transferred' | 'session-rebuilt'
   readonly chatId: string
   readonly authorName: string
   /** Concise 1-line summary of out-of-turn assistant/tool activity or task transfer. */

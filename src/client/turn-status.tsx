@@ -41,6 +41,8 @@ export interface UsageBarProps {
   readonly usage: TurnUsage | undefined
   /** Compact circular ring + percentage matching DSH `ContextMeter` inside `data-composer-dock` (D105). */
   readonly compact?: boolean
+  /** Optional custom hover title (e.g. group context ring detail with limit/current/last-compacted time). */
+  readonly title?: string
   readonly t: PanelTranslate
 }
 
@@ -505,7 +507,7 @@ export function ContextRingIcon({ percent, warn = false }: { readonly percent: n
   )
 }
 
-export const UsageBar = memo(function UsageBar({ usage, compact = false, t }: UsageBarProps): ReactNode {
+export const UsageBar = memo(function UsageBar({ usage, compact = false, title: titleOverride, t }: UsageBarProps): ReactNode {
   if (!usageVisible(usage)) return null
   const isPercent = usage.kind === 'percent'
   const rawPercent = usagePercentOf(usage) ?? 0
@@ -522,7 +524,7 @@ export const UsageBar = memo(function UsageBar({ usage, compact = false, t }: Us
   const costLabel = usage.cost === undefined
     ? undefined
     : t('turnUsageCost', { amount: usage.cost.amount, currency: usage.cost.currency })
-  const tooltip = [summary, countsLabel, thresholdLabel, costLabel].filter((part): part is string => part !== undefined).join(' · ') // lint-allow: plain-text-dot (native HTML title tooltip)
+  const tooltip = titleOverride ?? [summary, countsLabel, thresholdLabel, costLabel].filter((part): part is string => part !== undefined).join(' · ') // lint-allow: plain-text-dot (native HTML title tooltip)
 
   if (compact) {
     const strokeColor = highUsage

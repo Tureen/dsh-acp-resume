@@ -2094,6 +2094,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
               const errMsg = taskHandoffErrors.get(task.id)
               const ownerName = task.assigneeName ?? task.updatedBy.name
               const blockedReason = task.blockedReason?.trim() ?? ''
+              const expiredHandoff = (snap.handoffs ?? []).find(h => h.taskId === task.id && h.state === 'expired')
               // D116 B1: When the host supplies authoritative `snap.handoffs`, any task with an
               // actionable pending handoff is already rendered in `pendingHandoffs` above. Never
               // render a dead `[请 X 接手]` button here for self-blocked or non-pending tasks.
@@ -2128,6 +2129,11 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                     </p>
                   ) : blockedReason !== '' ? (
                     <p style={styles.decisionIntent} title={blockedReason}>{blockedReason}</p>
+                  ) : null}
+                  {expiredHandoff !== undefined && (expiredHandoff.targetName || target?.name) ? (
+                    <p style={styles.decisionMetaNote} data-decision-expired-hint={task.id}>
+                      {t('decisionBlockedExpiredHint', { name: expiredHandoff.targetName || target?.name || '' })}
+                    </p>
                   ) : null}
                   {canApproveLegacy ? (
                     <div style={styles.decisionActionsRow}>

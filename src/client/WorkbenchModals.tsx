@@ -42,6 +42,7 @@ import {
   Tag,
 } from './panel-chrome.tsx'
 import { BOT_AVATAR_EMOJI_PRESETS, BotAvatar } from './bot-avatar.tsx'
+import { formatTurnTimeTitle } from './panel-time.ts'
 import { shortenDisplayPath } from './path-display.ts'
 
 const MEMORY_MAX_BYTES = 8 * 1024
@@ -1166,9 +1167,11 @@ export function CreateGroupModal({
 export interface BotSettingsModalProps {
   readonly open: boolean
   readonly bot: PanelBotProfile | undefined
+  readonly chat?: PanelChat
   readonly backendStatus?: BackendStatusSourceFace
   readonly readBackendOptions?: (backend?: string) => Promise<BackendSelectableOptions>
   readonly readMemory: (botId: string) => Promise<string>
+  readonly onResetSession?: (chatId: string) => Promise<void>
   readonly onSave: (botId: string, patch: {
     readonly name: string
     readonly purpose: string
@@ -1186,9 +1189,11 @@ export interface BotSettingsModalProps {
 export function BotSettingsModal({
   open,
   bot,
+  chat,
   backendStatus,
   readBackendOptions,
   readMemory,
+  onResetSession,
   onSave,
   onDelete,
   onClose,
@@ -1203,6 +1208,7 @@ export function BotSettingsModal({
   const [memory, setMemory] = useState('')
   const [loadingMemory, setLoadingMemory] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [resettingSession, setResettingSession] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   const composingRef = useRef(false)
@@ -1359,6 +1365,44 @@ export function BotSettingsModal({
             </div>
             <p style={styles.hint}>{t('workbenchBotCwdFixedHint')}</p>
           </div>
+          {chat !== undefined ? (
+            <div style={styles.field} data-bot-session-identity="">
+              <span style={styles.label}>{t('botSessionSectionLabel')}</span>
+              <div style={styles.cwdRow}>
+                <span
+                  style={styles.cwdDisplay}
+                  data-bot-remote-session-id=""
+                  title={chat.remoteSessionId !== '' ? chat.remoteSessionId : t('botSessionPendingReset')}
+                >
+                  {chat.remoteSessionId !== '' ? chat.remoteSessionId : t('botSessionPendingReset')}
+                </span>
+                {onResetSession !== undefined && chat.inFlight === undefined ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={saving || resettingSession}
+                    data-bot-settings-reset-session=""
+                    onClick={() => {
+                      setResettingSession(true)
+                      setError(undefined)
+                      void onResetSession(chat.chatId)
+                        .catch(() => { setError(t('workbenchActionFailed')) })
+                        .finally(() => { setResettingSession(false) })
+                    }}
+                  >
+                    {resettingSession ? t('roomReplyResettingSession') : t('roomReplyResetSession')}
+                  </Button>
+                ) : null}
+              </div>
+              <p style={styles.hint} data-bot-session-since="">
+                {chat.remoteSessionId !== ''
+                  ? t('botSessionUnchangedSince', {
+                      time: formatTurnTimeTitle(t, { at: chat.sessionStartedAt ?? bot.createdAt }, Date.now()),
+                    })
+                  : t('botSessionPendingReset')}
+              </p>
+            </div>
+          ) : null}
           <div style={styles.field}>
             <div style={styles.labelRow}>
               <span style={styles.label}>{t('workbenchBotMemoryOwnerLabel', { name: bot.name })}</span>
