@@ -272,11 +272,11 @@ describe('D85/D94 panel direct send, opt-in sync job & steer', () => {
     const toolRes = await pool.steer(chat.chatId, '再补一下边界用例')
     expect(toolRes).toEqual({ queued: true, messageId: 'steer-test' })
 
-    await vi.waitFor((, CHILD_PROCESS_WAIT => {
+    await vi.waitFor(() => {
       const latest = frames.at(-1)
       const steers = (latest?.blocks ?? []).filter(b => b.kind === 'steer').map(b => b.text)
       expect(steers).toEqual(['先改单测别动生产代码', '再补一下边界用例'])
-    })
+    }, CHILD_PROCESS_WAIT)
 
     rmSync(holdFile, { force: true })
     const settled = await sending

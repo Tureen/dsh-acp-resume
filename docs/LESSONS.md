@@ -561,3 +561,6 @@
 
 > - **2026-12-14｜lead 自己差点用一个坏 grep 让人重做工具注册**。核 2.0 范围时,想查我们的工具注册有没有用 0.3.0 移除的 API(`resolve()`/`executable()`/`definitions()`/`register(tool,{when})`),一条 `grep -rcE 'resolve\(\)' src/tools.ts src/index.ts …` 出来 48 处,就下了「D117 把 tool-registry-roots 标成 0 改是估错了、六个模型工具要按 AgentToolRegistry 重做」的结论。实际那 48 处是正则转义在双引号里被吃掉后匹配到了无关内容——**加上正确路径和正确模式后是 0 处**,我们用的是 `defineTool` + `ctx.tools.register(def)`,0.3.0 都还在。
 > - **规矩**:grep 的**计数**不算证据,**一条真实命中**才算。报「N 处用了 X」之前必须 `grep -n` 看一眼第一处长什么样;核别人的数字时逐行读代码,核自己的 grep 却信输出,是双标。差点发出的那条任务书会让 Phase 1 从「一处小改」膨胀成「重做工具注册」。
+
+> - **2026-12-14｜改了 tests/ 却用 `tsc -p tsconfig.json` 验,等于没验——2.0.0 发版因此多红了一轮 CI**。修 `d85-panel-chat` 的 waitFor 超时,用 Python 脚本做括号匹配往多行回调里插 options,插错了位置(`vi.waitFor((, CHILD_PROCESS_WAIT => {`,语法坏)。**「验」跑的是 `tsc --noEmit -p tsconfig.json`——那个配置不含 `tests/`,所以绿了**;脚本自己打印的「4 处都带」也不是证据。推上去 CI 直接 `Transform failed`。上一条 LESSONS 刚写过「grep 计数不算证据」,这次是同一病的另一面:**验证命令本身没覆盖到改动的地方**。
+> - **规矩**:① 改 `tests/**` 的验证是 **`vitest run <那个文件>`**,不是 tsc——tsc 只管 src;② 往代码里插东西**不用脚本做括号匹配**,用编辑工具,改完**读一遍改动的行**;③ 任何「N 处都改好了」的脚本输出,都要 `grep -n -A5` 把每处**亲眼**看一遍再提交。2.0.0 因此在 `ci` 步红了两次(第一次是 waitFor 1s 超时,第二次是这个语法错)。
