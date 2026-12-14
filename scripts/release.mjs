@@ -129,14 +129,22 @@ async function verifyRunTsAgainstUpstream() {
     const dist = Array.isArray(viewed) ? viewed[0] : viewed
     if (dist?.integrity !== upstreamIntegrity) fail(`dsh-subagent-acp@${upstreamVersion} integrity is ${dist?.integrity}, AGENTS.md pins ${upstreamIntegrity}; refusing to verify src/run.ts against a different upstream`)
     execFileSync('tar', ['xzf', tarballName], { cwd: dir })
+    // Lay the upstream file out at the path the D11 patch expects (`src/run.ts`), then prove the patch applies
+    // to it cleanly and reproduces ours byte for byte.
+    execFileSync('mkdir', ['-p', 'src'], { cwd: dir })
+    execFileSync('cp', [join('package', 'src', 'run.ts'), join('src', 'run.ts')], { cwd: dir })
     execFileSync('git', ['init', '--quiet'], { cwd: dir })
-    execFileSync('git', ['add', 'package/src/run.ts'], { cwd: dir })
+    execFileSync('git', ['add', 'src/run.ts'], { cwd: dir })
     execFileSync('git', ['-c', 'user.email=release@local', '-c', 'user.name=release', 'commit', '--quiet', '-m', 'upstream'], { cwd: dir })
     execFileSync('git', ['apply', '--whitespace=nowarn', fileURLToPath(new URL('./d11/run.ts.d11.patch', import.meta.url))], { cwd: dir })
-    const rebuilt = join(dir, 'package', 'src', 'run.ts')
+    const rebuilt = join(dir, 'src', 'run.ts')
     const ours = new URL('../src/run.ts', import.meta.url)
     if (!readFileSync(rebuilt).equals(readFileSync(ours))) {
-      execFileSync('git', ['diff', '--no-index', '--stat', rebuilt, fileURLToPath(ours)], { stdio: 'inherit' })
+      // `git diff --no-index` exits 1 when the files differ; show the diff but do not let the non-zero exit
+      // mask the plain-language failure below.
+      try {
+        execFileSync('git', ['diff', '--no-index', '--', rebuilt, fileURLToPath(ours)], { stdio: 'inherit' })
+      } catch { /* differences are exactly what we are reporting */ }
       fail('src/run.ts is not `official dsh-subagent-acp run.ts + scripts/d11/run.ts.d11.patch`; update the D11 patch (and DECISIONS.md) deliberately, or revert the stray edit')
     }
     say(`  src/run.ts == dsh-subagent-acp@${upstreamVersion} run.ts + D11 patch (byte-identical)`)
