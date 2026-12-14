@@ -2194,10 +2194,10 @@ export class AcpSessionPool {
           // Member removed or group dissolved: enforce security boundary immediately.
           this.dirtyMcpChats.delete(chatId)
           void this.close(chatId).catch((error: unknown) => { this.report(error) })
-        } else if (this.hasRecentOutOfTurnActivity(chat) || chat.hasBackgroundWorkFlag === true) {
-          // D110 B2: member either has active out-of-turn updates OR launched a background/daemon task
-          // this turn (e.g. agy IsDaemon whose first out-of-turn frame arrives +20~40s later) — defer
-          // membership-change close until idle expiry (30 min) or 2h cap instead of cutting off at 200ms!
+        } else if (this.hasOpenOutOfTurnWindow(chat) || (chat.hasBackgroundWorkFlag === true && chat.outOfTurnCapHit !== true)) {
+          // D110 B2 / D117 Phase 3b: member either has an open uncapped out-of-turn window OR launched a
+          // background/daemon task this turn (e.g. agy IsDaemon whose first out-of-turn frame arrives +20~40s later) —
+          // defer membership-change close until idle expiry (30 min) or 2h cap instead of cutting off at 200ms!
           this.armIdle(chat)
           this.armGroupIdleTimersIfQuiet(chatId)
         } else {
@@ -4982,11 +4982,12 @@ export class AcpSessionPool {
       this.dirtyMcpChats.add(chatId)
       return
     }
-    // D110 B2: if a remaining idle member has active out-of-turn work OR launched a background/daemon task
-    // in its last turn, keep its token & process alive and defer close to idle/cap!
-    if (!revokeNow && (this.hasRecentOutOfTurnActivity(live) || live.hasBackgroundWorkFlag === true)) {
+    // D110 B2 / D117 Phase 3b: if a remaining idle member has an open uncapped out-of-turn window OR launched a
+    // background/daemon task in its last turn, keep its token & process alive and defer close to idle/cap!
+    // Never reset an already-running idle timer here; only arm one if absent (so preserved chats never hang forever).
+    if (!revokeNow && (this.hasOpenOutOfTurnWindow(live) || (live.hasBackgroundWorkFlag === true && live.outOfTurnCapHit !== true))) {
       this.dirtyMcpChats.add(chatId)
-      this.armIdle(live)
+      if (live.idleTimer === undefined) this.armIdle(live)
       return
     }
     if (!revokeNow) {
@@ -6576,6 +6577,20 @@ export class AcpSessionPool {
       && Date.now() - chat.outOfTurnLastActivityAt < this.opts.idleTimeoutMs
   }
 
+  /**
+   * True when `chat` has an open out-of-turn activity window that has neither hit `outOfTurnCapHit`
+   * nor elapsed past `maxOutOfTurnExtendMs` (2h cap; D117 Phase 3b).
+   * Used ONLY for membership-change MCP-refresh preservation so a quiet daemon is never killed
+   * by a roster change, while idle eviction (`armIdle`) and user-triggered fast-idle reconnect
+   * (`sendClaimed`) preserve their original narrow semantics.
+   */
+  private hasOpenOutOfTurnWindow(chat: LiveChat): boolean {
+    if (chat.outOfTurnCapHit === true) return false
+    if (chat.outOfTurnWindowStart === undefined) return false
+    const maxExtendMs = this.opts.maxOutOfTurnExtendMs ?? DEFAULT_MAX_OUT_OF_TURN_EXTEND_MS
+    return Date.now() - chat.outOfTurnWindowStart < maxExtendMs
+  }
+
   private clearDirtyMcpTimer(chat: LiveChat): void {
     if (chat.dirtyMcpCloseTimer !== undefined) {
       clearTimeout(chat.dirtyMcpCloseTimer)
@@ -6591,7 +6606,7 @@ export class AcpSessionPool {
       chat.dirtyMcpCloseTimer = undefined
       if (this.disposed || chat.busy || chat.closing !== undefined || this.live.get(chatId) !== chat) return
       if (!this.dirtyMcpChats.has(chatId)) return
-      if (this.hasRecentOutOfTurnActivity(chat)) return
+      if (this.hasOpenOutOfTurnWindow(chat) || (chat.hasBackgroundWorkFlag === true && chat.outOfTurnCapHit !== true)) return
       this.dirtyMcpChats.delete(chatId)
       void this.close(chatId).catch((error: unknown) => { this.report(error) })
     }, graceMs)
