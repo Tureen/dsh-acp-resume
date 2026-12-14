@@ -2,6 +2,20 @@
 
 本文件记录每个版本对使用者可见的变化。格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),版本号遵循语义化版本。
 
+## [1.9.8] - 2026-12-14
+
+> 说明：本版本为 **DSH 0.3.0 上的显示修复；完整适配（peer 依赖升级与 subagent activation 迁移）在 2.0 进行**。
+
+### 修了
+- **去掉群房间运行卡尾窗与展开态残留的圆角边框壳（保留 112px 锁定高度）**：
+  - 实测确认 0.3.0 上运行卡「像套了圆角阴影框」并非 DSH 0.3.0 包装所致，而是 1.9.4 遗留在 `GroupRoomView` `liveTailBox` / `liveExpandedBox` 上的 `borderRadius: 8`、`--dsw-alias-card-fill` 与 `0.5px border-l2` 卡片壳；现彻底去壳为透明无框（`border: none` / `borderRadius: 0` / `background: transparent`），紧贴左侧 `2px` 品牌蓝实线，同时严守收起态 `112px` 锁定高与展开态 `minHeight: 112px` 防跳动基线（1.9.5 回归守卫）。
+- **彻底消除右侧共享域嵌套滚动条（D114 `D1 + V1 + I1`）**：
+  - **设计层（D1）**：移除 `BoardMarkdownBlock` 的 `maxHeight: 320` 与 `overflowY: auto`（改为 `overflowX: clip` + `overflowY: visible` 自然流，避免 CSS Overflow 规范把 `overflow-x: hidden` 连带升格 `overflow-y` 为 `auto`）；超过 6 行或 240 字的长「近况」默认走 `112px` 裁剪折叠（`overflow: clip` 防 `scrollIntoView` 漂移）+ 底部柔隐 + 「展开全篇 / 收起」与 `Esc` 归焦收起；右栏黑板内代码块强制 `pre-wrap` 自动折行、窄表格单元格收紧至 `min-width: 56px; padding: 3px 6px`。
+  - **视觉层（V1）**：将 DSH 的「静息隐藏、悬停显现」横滚规则扩展到右栏全部 `[class*="tableScroll"]`（覆盖 2–3 列 `.tableFill` 窄表，消除常驻 5px 横滚条压正文）；任务详情与长期记忆二级滚窗绑定更柔和的 `l2` 滚动条色阶（`.acp-rail-elevated-scroll`）。
+  - **交互层（I1）**：右栏外层主滚容器改用 `overflowX: clip` + `overscrollBehaviorY: none`；内层表格设 `overscroll-behavior-x: contain; overscroll-behavior-y: auto`，任务详情与记忆区设 `overscrollBehaviorY: auto`，彻底杜绝窄栏滚轮锁死（D49）。
+- **对齐 DSH 0.3.0 `TurnNavigator` 细线美学（`FlowTurnRail`）**：
+  - 将对话流右侧 `FlowTurnRail` 从 5–8px 粗实心竖块改为与 DSH 0.3.0 主对话 `TurnNavigator` 一致的 **2px 细水平刻度线**（单焦点刻度采用主色 `16–18px`，视口内其余刻度为弱三阶 `13px`，视口外为 `--dsw-alias-border-l4` `9–11px`，运行/异常/取消保留语义色），消除 0.3.0 亮暗双色下的高对比粗黑/白实心块压迫感。
+
 ## [1.9.7] - 2026-12-13
 
 ### 修了

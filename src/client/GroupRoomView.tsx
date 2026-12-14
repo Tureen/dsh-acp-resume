@@ -668,17 +668,18 @@ const styles = {
     padding: '4px 8px',
     cursor: 'pointer',
   },
-  // 1.9.4.1 Bug ④: Expanded running process box keeps at least the 112px floor of the collapsed tail box so expanding NEVER shrinks the card.
+  // 1.9.4.1 Bug ④ + D114/1.9.8: Expanded running process box keeps the 112px floor of the collapsed tail box
+  // without any leftover rounded/bordered card shell (pure D112 borderless layout beside the 2px blue left edge).
   liveExpandedBox: {
     ...READING_COLUMN_STYLE,
     minHeight: 112,
     display: 'flex',
     flexDirection: 'column',
     gap: 8,
-    padding: '8px 10px',
-    borderRadius: 8,
-    background: 'var(--dsw-alias-card-fill, var(--dsw-alias-bg-layer-1))',
-    border: '0.5px solid var(--dsw-alias-border-l2)',
+    padding: '4px 0',
+    borderRadius: 0,
+    background: 'transparent',
+    border: 'none',
     boxSizing: 'border-box',
   },
   focusMemberSwitcherBtn: {
@@ -962,8 +963,8 @@ const styles = {
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
-  // D105 / 1.9.4.1 Bug ④: Locked 112px (~5 rows) live process tail window so running cards
-  // return to exact 112px height after expand -> collapse with zero layout drift.
+  // D105 / 1.9.4.1 Bug ④ + D114/1.9.8: Locked 112px (~5 rows) borderless live process tail window
+  // (no rounded card shell or border; pure whitespace beside the 2px blue left edge, zero expand/collapse drift).
   liveTailBox: {
     ...READING_COLUMN_STYLE,
     height: 112,
@@ -976,10 +977,10 @@ const styles = {
     display: 'flex',
     flexDirection: 'column',
     gap: 2,
-    padding: '4px 8px',
-    borderRadius: 8,
-    background: 'var(--dsw-alias-card-fill, var(--dsw-alias-bg-layer-1))',
-    border: '0.5px solid var(--dsw-alias-border-l2)',
+    padding: '2px 0',
+    borderRadius: 0,
+    background: 'transparent',
+    border: 'none',
     boxSizing: 'border-box',
     cursor: 'pointer',
   },

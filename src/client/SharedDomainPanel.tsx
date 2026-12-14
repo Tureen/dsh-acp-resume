@@ -23,6 +23,7 @@ import {
   useState,
   useSyncExternalStore,
   type CSSProperties,
+  type KeyboardEvent,
   type ReactNode,
 } from 'react'
 import { BotAvatar, type BotAvatarBadgeKind } from './bot-avatar.tsx'
@@ -146,7 +147,8 @@ const styles = {
     flex: 1,
     minHeight: 0,
     overflowY: 'auto',
-    overflowX: 'hidden',
+    overflowX: 'clip',
+    overscrollBehaviorY: 'none',
     padding: '8px 10px 16px',
     display: 'flex',
     flexDirection: 'column',
@@ -284,6 +286,8 @@ const styles = {
     overflowWrap: 'anywhere',
     maxHeight: 220,
     overflowY: 'auto',
+    overflowX: 'hidden',
+    overscrollBehaviorY: 'auto',
     fontFamily: 'inherit',
   },
   taskDoneCompactCard: {
@@ -461,6 +465,8 @@ const styles = {
     gap: 4,
     maxHeight: 240,
     overflowY: 'auto',
+    overflowX: 'hidden',
+    overscrollBehaviorY: 'auto',
     minWidth: 0,
   },
   taskDetail: {
@@ -575,11 +581,19 @@ const styles = {
     WebkitBoxOrient: 'vertical',
     WebkitLineClamp: 4,
   },
+  // D114 D1: Natural flow with zero nested vertical/horizontal scrollbars on board markdown blocks.
+  // Use `overflowX: 'clip'` (not `'hidden'`) so CSS Overflow spec keeps `overflowY: 'visible'` without upgrading it to `'auto'`.
   boardBody: {
     minWidth: 0,
-    maxHeight: 320,
-    overflowY: 'auto',
+    overflowX: 'clip',
+    overflowY: 'visible',
     fontSize: FONT_SIZE_BODY,
+  },
+  // D114 D1: 6-line (~108px) collapsed viewport for long board `current` status (`clip` prevents programmatic scrollIntoView drift).
+  boardCurrentClamped: {
+    minWidth: 0,
+    maxHeight: 112,
+    overflow: 'clip',
   },
   subFoldWrap: {
     marginTop: 2,
@@ -696,10 +710,20 @@ function boardPreviewContent(content: string): string {
 }
 
 const BOARD_ENTRY_PREVIEW_CHARS = 120
+const BOARD_CURRENT_FOLD_LINES = 6
+const BOARD_CURRENT_FOLD_CHARS = 240
 
 function isLongBoardEntry(text: string): boolean {
   const trimmed = text.trim()
   return trimmed.includes('\n') || Array.from(trimmed).length > BOARD_ENTRY_PREVIEW_CHARS
+}
+
+/** D114 D1: Fold `current` when it exceeds the 6-line (~108px) one-screen scan budget. */
+export function isLongBoardCurrent(text: string): boolean {
+  const trimmed = text.trim()
+  if (trimmed === '') return false
+  const lines = trimmed.split(/\r?\n/)
+  return lines.length > BOARD_CURRENT_FOLD_LINES || Array.from(trimmed).length > BOARD_CURRENT_FOLD_CHARS
 }
 
 function BoardMarkdownBlock({
@@ -967,7 +991,7 @@ const TaskItemCard = memo(function TaskItemCard({
           {menuNode}
         </div>
         {expanded ? (
-          <div style={styles.taskDetailExpandedBox} data-domain-task-detail-full={task.id}>
+          <div className="acp-rail-elevated-scroll" style={styles.taskDetailExpandedBox} data-domain-task-detail-full={task.id}>
             {outcomeLine !== undefined ? (
               <p style={styles.taskDetail} data-domain-task-outcome={task.id}>{outcomeLine}</p>
             ) : null}
@@ -1026,7 +1050,7 @@ const TaskItemCard = memo(function TaskItemCard({
 
       {/* D62 / D77: full task details mount ONLY while expanded (bounded scroll box). */}
       {expanded ? (
-        <div style={styles.taskDetailExpandedBox} data-domain-task-detail-full={task.id}>
+        <div className="acp-rail-elevated-scroll" style={styles.taskDetailExpandedBox} data-domain-task-detail-full={task.id}>
           {blockedLine !== undefined ? (
             <p style={styles.taskBlockedDetail} data-domain-task-blocked-reason={task.id}>{blockedLine}</p>
           ) : null}
@@ -1123,9 +1147,17 @@ const BoardMemberCard = memo(function BoardMemberCard({
   readonly t: PanelTranslate
 }): ReactNode {
   const [menuOpen, setMenuOpen] = useState(false)
+  const [currentExpanded, setCurrentExpanded] = useState(false)
+  const currentToggleRef = useRef<HTMLButtonElement | null>(null)
   const [showAllDone, setShowAllDone] = useState(false)
   const [showAllPitfalls, setShowAllPitfalls] = useState(false)
   const [expandedEntryIds, setExpandedEntryIds] = useState<ReadonlySet<string>>(() => new Set())
+  const handleCurrentEsc = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'Escape' || !currentExpanded) return
+    event.stopPropagation()
+    setCurrentExpanded(false)
+    requestAnimationFrame(() => { currentToggleRef.current?.focus() })
+  }, [currentExpanded])
   const toggleEntryExpanded = useCallback((entryId: string) => {
     setExpandedEntryIds(prev => {
       const next = new Set(prev)
@@ -1233,19 +1265,50 @@ const BoardMemberCard = memo(function BoardMemberCard({
 
       {hasTiered ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }} data-domain-board-tiered={board.chatId}>
-          {tiered.current !== undefined ? (
-            <div style={styles.boardTierBlock} className="acp-board-current-md" data-board-tier-current={board.chatId}>
-              <span style={styles.boardTierLabel}>{t('boardTierCurrent')}</span>
-              <BoardMarkdownBlock
-                text={tiered.current.text}
-                cwd={cwd ?? '/'}
-                chatId={board.chatId}
-                onPreviewFile={onPreviewFile}
-                onOpenWorkspacePath={onOpenWorkspacePath}
-                t={t}
-              />
-            </div>
-          ) : null}
+          {tiered.current !== undefined ? (() => {
+            const longCurrent = isLongBoardCurrent(tiered.current.text)
+            const clamped = longCurrent && !currentExpanded
+            return (
+              <div
+                style={styles.boardTierBlock}
+                className="acp-board-current-md"
+                data-board-tier-current={board.chatId}
+                data-board-current-expanded={longCurrent ? (currentExpanded ? 'true' : 'false') : undefined}
+                onKeyDown={longCurrent && currentExpanded ? handleCurrentEsc : undefined}
+              >
+                <span style={styles.boardTierLabel}>{t('boardTierCurrent')}</span>
+                <div
+                  className={clamped ? 'acp-board-current-clamped' : undefined}
+                  style={clamped ? styles.boardCurrentClamped : undefined}
+                  data-board-current-clamped={clamped ? board.chatId : undefined}
+                >
+                  <BoardMarkdownBlock
+                    text={tiered.current.text}
+                    cwd={cwd ?? '/'}
+                    chatId={board.chatId}
+                    onPreviewFile={onPreviewFile}
+                    onOpenWorkspacePath={onOpenWorkspacePath}
+                    t={t}
+                  />
+                </div>
+                {longCurrent ? (
+                  <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
+                    <Button
+                      ref={currentToggleRef}
+                      size="sm"
+                      variant="ghost"
+                      style={styles.boardLinkBtn}
+                      aria-expanded={currentExpanded}
+                      data-board-current-toggle={board.chatId}
+                      onClick={() => { setCurrentExpanded(v => !v) }}
+                    >
+                      {currentExpanded ? t('boardCollapse') : t('boardExpand')}
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            )
+          })() : null}
           {tiered.done.length > 0 ? (
             <div style={styles.boardTierBlock} data-board-tier-done={board.chatId}>
               <span style={styles.boardTierLabel}>{`${t('boardTierDone')} (${tiered.done.length})`}</span>
@@ -1627,7 +1690,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                 ) : focusBot.memory !== undefined && focusBot.memory.trim() !== '' ? (
                   <div
                     style={styles.memoryBox}
-                    className="acp-board-tier-md"
+                    className="acp-board-tier-md acp-rail-elevated-scroll"
                     data-focus-bot-memory-text=""
                   >
                     <AcpMarkdownLinks

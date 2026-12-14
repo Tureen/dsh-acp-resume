@@ -1132,13 +1132,16 @@ export interface FlowTurnRailProps {
   readonly t: PanelTranslate
 }
 
-function railSegmentColor(tone: FlowTurnRailItem['tone'], active: boolean): string {
+function railSegmentColor(tone: FlowTurnRailItem['tone'], focal: boolean, inView: boolean, previewed: boolean): string {
   switch (tone) {
     case 'running': return 'var(--dsw-alias-state-business-primary)'
     case 'error': return 'var(--dsw-alias-state-error-primary)'
     case 'warning': return 'var(--dsw-alias-state-warn-primary)'
-    case 'post': return active ? 'var(--dsw-alias-label-primary)' : 'var(--dsw-alias-border-l4, var(--dsw-alias-label-tertiary))'
-    case 'reply': return active ? 'var(--dsw-alias-label-primary)' : 'var(--dsw-alias-border-l3, var(--dsw-alias-border-l2))'
+    case 'post':
+    case 'reply':
+      if (focal) return 'var(--dsw-alias-label-primary)'
+      if (previewed || inView) return 'var(--dsw-alias-label-tertiary)'
+      return 'var(--dsw-alias-border-l4, var(--dsw-alias-border-l3))'
   }
 }
 
@@ -1205,8 +1208,8 @@ const railStyles = {
   },
   segmentBar: {
     display: 'block',
-    height: '100%',
-    borderRadius: 999,
+    height: 2,
+    borderRadius: 2,
     transformOrigin: 'right center',
     transition: 'transform 140ms ease, background-color 140ms ease, opacity 140ms ease',
   },
@@ -1398,6 +1401,8 @@ export const FlowTurnRail = memo(function FlowTurnRail({
   if (items.length < 2) return null
 
   const previewBucket = previewIdx !== undefined ? buckets[previewIdx] : undefined
+  // Single primary focal tick (matching DSH 0.3.0 TurnNavigator): latest visible turn when at tail, else top visible turn.
+  const focalItemIdx = activeRange[1] >= items.length - 1 ? activeRange[1] : activeRange[0]
 
   return (
     <nav
@@ -1411,20 +1416,24 @@ export const FlowTurnRail = memo(function FlowTurnRail({
       <div className="acp-turn-rail-scroller" style={railStyles.scroller} data-turn-rail-scroller="">
         {buckets.map((bucket, idx) => {
           const active = bucket.startIdx <= activeRange[1] && bucket.endIdx >= activeRange[0]
+          const focal = bucket.startIdx <= focalItemIdx && bucket.endIdx >= focalItemIdx
+          const previewed = previewIdx === idx
           const isStatusTone = bucket.tone === 'running' || bucket.tone === 'error' || bucket.tone === 'warning'
           const barHeight = heights[idx] ?? 10
-          const barWidth = active ? 8 : isStatusTone ? 7 : bucket.tone === 'post' ? 6 : 5
+          // DSH 0.3.0 TurnNavigator parity: 2px-tall delicate horizontal hairlines; only the single focal tick takes primary ink.
+          const barWidth = focal ? 18 : previewed || isStatusTone ? 16 : active ? 13 : bucket.tone === 'post' ? 11 : 9
           return (
             <button
               key={bucket.key}
               type="button"
               className="acp-turn-rail-seg"
-              style={{ ...railStyles.segmentBtn, height: Math.max(6, barHeight) }}
+              style={{ ...railStyles.segmentBtn, height: Math.max(8, barHeight) }}
               aria-label={t('turnRailJumpAria', { index: bucket.navIdx + 1, label: bucket.label })}
               aria-current={active ? 'true' : undefined}
               data-turn-rail-segment={bucket.navIdx}
               data-turn-rail-tone={bucket.tone}
               data-turn-rail-active={active ? '' : undefined}
+              data-turn-rail-focal={focal ? '' : undefined}
               onPointerEnter={() => { setPreviewIdx(idx) }}
               onFocus={() => { setPreviewIdx(idx) }}
               onBlur={() => { setPreviewIdx(prev => (prev === idx ? undefined : prev)) }}
@@ -1434,8 +1443,8 @@ export const FlowTurnRail = memo(function FlowTurnRail({
                 style={{
                   ...railStyles.segmentBar,
                   width: barWidth,
-                  background: railSegmentColor(bucket.tone, active),
-                  opacity: active || isStatusTone ? 1 : 0.72,
+                  background: railSegmentColor(bucket.tone, focal, active, previewed),
+                  opacity: focal || previewed || isStatusTone ? 1 : active ? 0.55 : 0.65,
                 }}
               />
             </button>
