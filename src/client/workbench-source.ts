@@ -20,6 +20,8 @@ import type {
   GroupRoomSourceFace,
   PanelBotProfile,
   PanelGroupBoard,
+  PanelGroupHandoff,
+  PanelGroupMemberAvailability,
   PanelGroupRecord,
   PanelGroupRoomEntry,
   PanelGroupTask,
@@ -59,6 +61,7 @@ export function groupEqual(a: PanelGroupRecord, b: PanelGroupRecord): boolean {
     || a.hostChatId !== b.hostChatId
     || a.revision !== b.revision
     || a.blockedTaskCount !== b.blockedTaskCount
+    || a.pendingHandoffCount !== b.pendingHandoffCount
     || a.createdAt !== b.createdAt
     || a.updatedAt !== b.updatedAt
     || a.members.length !== b.members.length
@@ -67,6 +70,45 @@ export function groupEqual(a: PanelGroupRecord, b: PanelGroupRecord): boolean {
     const am = a.members[i]!
     const bm = b.members[i]!
     if (am.chatId !== bm.chatId || am.roleHint !== bm.roleHint || am.displayName !== bm.displayName) return false
+  }
+  return true
+}
+
+function handoffEqual(a: PanelGroupHandoff, b: PanelGroupHandoff): boolean {
+  return a.handoffId === b.handoffId
+    && a.sourceReplySeq === b.sourceReplySeq
+    && a.taskId === b.taskId
+    && a.fromChatId === b.fromChatId
+    && a.fromName === b.fromName
+    && a.fromLeftGroup === b.fromLeftGroup
+    && a.targetChatId === b.targetChatId
+    && a.targetName === b.targetName
+    && a.intent === b.intent
+    && a.riskFlag === b.riskFlag
+    && a.state === b.state
+    && a.outcome === b.outcome
+    && a.approvedPostSeq === b.approvedPostSeq
+    && a.outcomeReplySeq === b.outcomeReplySeq
+    && a.reason === b.reason
+    && a.unavailableDetail === b.unavailableDetail
+    && a.createdAt === b.createdAt
+    && a.updatedAt === b.updatedAt
+}
+
+function availabilityEqual(
+  a: Readonly<Record<string, PanelGroupMemberAvailability>> | undefined,
+  b: Readonly<Record<string, PanelGroupMemberAvailability>> | undefined,
+): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  const aKeys = Object.keys(a)
+  const bKeys = Object.keys(b)
+  if (aKeys.length !== bKeys.length) return false
+  for (const k of aKeys) {
+    const av = a[k]
+    const bv = b[k]
+    if (av === undefined || bv === undefined) return false
+    if (av.busy !== bv.busy || av.unavailableReason !== bv.unavailableReason) return false
   }
   return true
 }
@@ -350,22 +392,30 @@ export class GroupDomainSource implements GroupDomainSourceFace {
           readonly tasks?: readonly PanelGroupTask[]
           readonly deletedTasks?: readonly PanelGroupTask[]
           readonly boards?: readonly PanelGroupBoard[]
+          readonly handoffs?: readonly PanelGroupHandoff[]
+          readonly memberAvailability?: Readonly<Record<string, PanelGroupMemberAvailability>>
         } | undefined
         if (this.disposed) return
         this.failures = 0
         const nextTasks = Array.isArray(raw?.tasks) ? raw.tasks : []
         const nextDeleted = Array.isArray(raw?.deletedTasks) ? raw.deletedTasks : []
         const nextBoards = Array.isArray(raw?.boards) ? raw.boards : []
+        const nextHandoffs = Array.isArray(raw?.handoffs) ? raw.handoffs : []
+        const nextAvailability = raw?.memberAvailability
         const nextRevision = typeof raw?.tasksRevision === 'number' ? raw.tasksRevision : 0
         const tasksRec = reconcileList(this.snapshot.tasks, nextTasks, t => t.id, taskEqual)
         const deletedRec = reconcileList(this.snapshot.deletedTasks, nextDeleted, t => t.id, taskEqual)
         const boardsRec = reconcileList(this.snapshot.boards, nextBoards, b => b.chatId, boardEqual)
+        const handoffsRec = reconcileList(this.snapshot.handoffs ?? [], nextHandoffs, h => h.handoffId, handoffEqual)
+        const availUnchanged = availabilityEqual(this.snapshot.memberAvailability, nextAvailability)
         if (
           this.snapshot.status === 'ready'
           && this.snapshot.tasksRevision === nextRevision
           && !tasksRec.changed
           && !deletedRec.changed
           && !boardsRec.changed
+          && !handoffsRec.changed
+          && availUnchanged
         ) {
           return
         }
@@ -375,6 +425,8 @@ export class GroupDomainSource implements GroupDomainSourceFace {
           tasks: tasksRec.items,
           deletedTasks: deletedRec.items,
           boards: boardsRec.items,
+          handoffs: handoffsRec.items,
+          ...(nextAvailability === undefined ? {} : { memberAvailability: availUnchanged ? this.snapshot.memberAvailability : nextAvailability }),
           fetchedAt: Date.now(),
         }
         this.emit()
@@ -504,6 +556,7 @@ export class GroupRoomSource implements GroupRoomSourceFace {
         }) as {
           readonly group?: PanelGroupRecord
           readonly entries?: readonly PanelGroupRoomEntry[]
+          readonly handoffs?: readonly PanelGroupHandoff[]
         } | undefined
         if (this.disposed) return
         this.failures = 0
@@ -528,8 +581,12 @@ export class GroupRoomSource implements GroupRoomSourceFace {
         const entriesRec = nextEntries === this.snapshot.entries
           ? { items: this.snapshot.entries, changed: false }
           : reconcileList(this.snapshot.entries, nextEntries, e => e.seq, roomEntryEqual)
+        const incomingHandoffs = Array.isArray(raw.handoffs) ? raw.handoffs : undefined
+        const handoffsRec = incomingHandoffs === undefined
+          ? { items: this.snapshot.handoffs, changed: false }
+          : reconcileList(this.snapshot.handoffs ?? [], incomingHandoffs, h => h.handoffId, handoffEqual)
         const groupUnchanged = this.snapshot.group !== undefined && groupEqual(this.snapshot.group, raw.group)
-        if (this.snapshot.status === 'ready' && groupUnchanged && !entriesRec.changed) {
+        if (this.snapshot.status === 'ready' && groupUnchanged && !entriesRec.changed && !handoffsRec.changed) {
           this.idlePolls += 1
           return
         }
@@ -538,6 +595,7 @@ export class GroupRoomSource implements GroupRoomSourceFace {
           status: 'ready',
           group: groupUnchanged ? this.snapshot.group : raw.group,
           entries: entriesRec.items,
+          ...(handoffsRec.items === undefined ? {} : { handoffs: handoffsRec.items }),
           fetchedAt: Date.now(),
         }
         this.emit()

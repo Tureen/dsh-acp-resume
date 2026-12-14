@@ -28,8 +28,8 @@ import { openOrRevealHostPath, readWorkbenchFile, resolveWorkbenchPath, Workbenc
 import type { LiveFrame } from './live-buffer.js'
 import type { BackendSelectableOptions, ChatOptions } from './chat-options.js'
 import type { PermissionRequestResolver } from './permission-request.js'
-import { GroupAmbiguousMentionError, GroupBotDuplicateError, GroupHandoffError, GroupHostUnavailableError, GroupImageSteerUnsupportedError, GroupRevisionMismatchError, GroupUnknownMentionError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHandoffErrorReason, type GroupHostUnavailableReason, type PooledChatInfo, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
-import { GroupImageError, parseBotMemory, type BotMemoryExcerptMeta, type BotMemorySections, type BotProfile, type GroupPostImage, type GroupRecord, type GroupRoomEntry, type GroupUserPost } from './bot-group-store.js'
+import { GroupAmbiguousMentionError, GroupBotDuplicateError, GroupHandoffError, GroupHostUnavailableError, GroupImageSteerUnsupportedError, GroupRevisionMismatchError, GroupUnknownMentionError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHandoffErrorReason, type GroupHostUnavailableReason, type GroupMemberAvailability, type PooledChatInfo, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
+import { GroupImageError, parseBotMemory, type BotMemoryExcerptMeta, type BotMemorySections, type BotProfile, type GroupPostImage, type GroupRecord, type GroupRoomEntry, type GroupUserPost, type ProjectedGroupHandoff } from './bot-group-store.js'
 import type { PanelFeatures } from './panel-features.js'
 import { readSessionPresetFallback, restoreSessionDispatcherPreset, type SessionPresetFallback } from './preset-fallback.js'
 import { entryTeam } from './roster.js'
@@ -87,8 +87,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'acp-resume/ambiguous-mention': { readonly mention: string; readonly count: number }
     /** Group post rejected because membership or Main Bot changed since the client loaded the group (D100 Round-3). */
     'acp-resume/group-revision-mismatch': { readonly expectedRevision: number; readonly currentRevision: number }
-    /** Human-approved handoff rejected with a structured D104 reason. */
-    'acp-resume/handoff-rejected': { readonly reason: GroupHandoffErrorReason; readonly targetName?: string }
+    /** Human-approved handoff rejected with a structured D104 / D116 reason. */
+    'acp-resume/handoff-rejected': { readonly reason: GroupHandoffErrorReason; readonly targetName?: string; readonly detail?: string }
   }
 }
 
@@ -98,10 +98,12 @@ export interface PanelWorkbenchState {
   readonly groups: readonly GroupRecord[]
 }
 
-/** Read-only snapshot of a Group Room's pointer-only log (D100). */
+/** Read-only snapshot of a Group Room's pointer-only log + authoritative projected handoffs (D100 / D116). */
 export interface PanelGroupPostsResult {
   readonly group: GroupRecord
   readonly entries: readonly GroupRoomEntry[]
+  /** Authoritative host-projected handoff entities for this group (D116). */
+  readonly handoffs?: readonly ProjectedGroupHandoff[]
 }
 
 /** Result of posting a message to a Group Room over RPC (D100). */
@@ -115,19 +117,23 @@ export interface PanelGroupPostResult {
 import type { GroupBoardRecord } from './group-boards.js'
 import type { GroupTaskRecord } from './group-tasks.js'
 
-/** Result of approving a peer or task handoff in a Group Room over RPC (D104). */
+/** Result of approving a peer or task handoff in a Group Room over RPC (D104 / D116). */
 export interface PanelGroupHandoffResult {
-  readonly post: GroupUserPost
+  readonly post?: GroupUserPost
+  readonly handoff?: ProjectedGroupHandoff
   readonly alreadyApproved: boolean
+  readonly noOp?: boolean
 }
 
-/** Snapshot of one group's shared work items and per-member boards over RPC (D101-B / D101-C). */
+/** Snapshot of one group's shared work items, per-member boards, handoffs, and member availability over RPC (D101-B / D101-C / D116). */
 export interface PanelGroupDomainResponse {
   readonly groupId: string
   readonly tasksRevision: number
   readonly tasks: readonly GroupTaskRecord[]
   readonly deletedTasks: readonly GroupTaskRecord[]
   readonly boards: readonly GroupBoardRecord[]
+  readonly handoffs?: readonly ProjectedGroupHandoff[]
+  readonly memberAvailability?: Readonly<Record<string, GroupMemberAvailability>>
 }
 
 /** Result of retrying one failed Bot reply in a Group Room over RPC (D100 Round-2 P0 #1). */
@@ -1005,10 +1011,11 @@ export class AcpResumePanelService extends TypertRemoteService {
     if (limit !== undefined && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_TURNS_LIMIT)) {
       throw new RemoteError('gateway/bad-request', `acp-resume: limit must be an integer from 1 to ${MAX_TURNS_LIMIT}`, {})
     }
+    const handoffs = this.pool.reconcileGroupHandoffs(groupId)
     const rawEntries = this.pool.readGroupPosts(groupId, {
       ...(afterSeq === undefined ? {} : { afterSeq }),
       ...(limit === undefined ? {} : { limit }),
-    })
+    }).filter(entry => entry.kind !== 'handoff')
     // F01: Classify generic `turn-failed` / `error` replies when the underlying backend or recent reconnect-failed event
     // proves authentication is required (or quota / upstream-unavailable) without echoing raw backend text (D31).
     let chatsById: Map<string, PooledChatInfo> | undefined
@@ -1046,6 +1053,7 @@ export class AcpResumePanelService extends TypertRemoteService {
     return {
       group: this.pool.projectGroup(group),
       entries,
+      handoffs,
     }
   }
 
@@ -1380,6 +1388,7 @@ export class AcpResumePanelService extends TypertRemoteService {
     targetChatId: string,
     sourceReplySeq?: number,
     taskId?: string,
+    handoffId?: string,
   ): PanelGroupHandoffResult {
     this.requireOwnerPrincipal()
     if (typeof groupId !== 'string' || groupId.trim() === '') {
@@ -1394,25 +1403,61 @@ export class AcpResumePanelService extends TypertRemoteService {
     if (taskId !== undefined && (typeof taskId !== 'string' || taskId.trim() === '')) {
       throw new RemoteError('gateway/bad-request', 'acp-resume: taskId must be a non-empty string', {})
     }
+    if (handoffId !== undefined && (typeof handoffId !== 'string' || handoffId.trim() === '')) {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: handoffId must be a non-empty string', {})
+    }
     try {
       const result = this.pool.approveGroupHandoff({
         groupId: groupId.trim(),
         targetChatId: targetChatId.trim(),
         ...(sourceReplySeq === undefined ? {} : { sourceReplySeq }),
         ...(taskId === undefined ? {} : { taskId: taskId.trim() }),
+        ...(handoffId === undefined ? {} : { handoffId: handoffId.trim() }),
+        ...(this.backendStatus === undefined ? {} : { backendStatus: this.backendStatus.snapshot() }),
       })
       return {
-        post: result.post,
+        ...(result.post === undefined ? {} : { post: result.post }),
+        ...(result.handoff === undefined ? {} : { handoff: result.handoff }),
         alreadyApproved: result.alreadyApproved,
+        ...(result.noOp === true ? { noOp: true } : {}),
       }
     } catch (error: unknown) {
       if (error instanceof GroupHandoffError) {
         throw new RemoteError('acp-resume/handoff-rejected', error.message, {
           reason: error.reason,
           ...(error.targetName === undefined ? {} : { targetName: error.targetName }),
+          ...(error.detail === undefined ? {} : { detail: error.detail }),
         })
       }
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not approve handoff', {})
+    }
+  }
+
+  /** Persist an `ignored` decision for one pending handoff (survives group switch, refresh, and restart, D116). */
+  @Remote
+  workbenchIgnoreHandoff(
+    groupId: string,
+    handoffId: string,
+  ): { readonly handoff: ProjectedGroupHandoff } {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
+    }
+    if (typeof handoffId !== 'string' || handoffId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: handoffId must be a non-empty string', {})
+    }
+    try {
+      const handoff = this.pool.ignoreGroupHandoff(groupId.trim(), handoffId.trim())
+      return { handoff }
+    } catch (error: unknown) {
+      if (error instanceof GroupHandoffError) {
+        throw new RemoteError('acp-resume/handoff-rejected', error.message, {
+          reason: error.reason,
+          ...(error.targetName === undefined ? {} : { targetName: error.targetName }),
+          ...(error.detail === undefined ? {} : { detail: error.detail }),
+        })
+      }
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not ignore handoff', {})
     }
   }
 
@@ -1457,7 +1502,7 @@ export class AcpResumePanelService extends TypertRemoteService {
       throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
     }
     try {
-      return this.pool.getGroupDomain(groupId)
+      return this.pool.getGroupDomain(groupId, this.backendStatus?.snapshot())
     } catch (error: unknown) {
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'unknown group', {})
     }

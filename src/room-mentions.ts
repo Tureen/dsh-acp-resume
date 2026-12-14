@@ -49,7 +49,10 @@ export function normalizeMentionIdentity(name: string): string {
 /** Check whether the character immediately before `@` is a valid mention boundary. */
 function isMentionLeadingBoundary(ch: string | undefined): boolean {
   if (ch === undefined) return true
-  return /[\s,，;；:：(（\[【{「『“‘"'\n\r\t]/.test(ch)
+  // Sentence terminators (`.`, `。`, `!`, `！`, `?`, `？`) are valid boundaries too:
+  // RFC 5321 forbids `.@` in email local-parts, and this recovers mentions when a backend
+  // concatenates two message segments without a newline (e.g. `approach.@Tester`, D115/D116).
+  return /[\s,，.。!！?？;；:：(（\[【{「『“‘"'\n\r\t]/.test(ch)
 }
 
 /** Check whether the character immediately after a matched candidate name is a valid boundary. */
@@ -222,22 +225,51 @@ export function maskNonMentionRegions(text: string): string {
   return buf.join('')
 }
 
-/** One handoff proposal detected from a Bot reply's `@<PeerName>` mention (D104). */
+/** One handoff proposal detected from a Bot reply's `@<PeerName>` mention (D104 / D116). */
 export interface ReplyHandoffProposal {
   readonly targetChatId: string
   readonly targetName: string
   /** Concise one-line handoff intent extracted from the sentence containing `@<PeerName>` (<= ~60 chars). */
   readonly intent: string
+  /** Advisory flag set when the untrusted proposal text references sensitive paths or credential exfiltration (D116). */
+  readonly riskFlag?: true
+}
+
+/**
+ * Advisory heuristic detecting sensitive paths or secret-exfiltration cues in untrusted handoff text (D116).
+ * Strictly for rendering a subtle UI risk indicator — NEVER replaces the nonce-fenced untrusted boundary.
+ */
+const HANDOFF_RISK_CUE_RE = /(?:~\/\.ssh\b|\/\.ssh\/|\bid_(?:rsa|ed25519|ecdsa|dsa)\b|\b\.gnupg\b|\b\.aws\/credentials\b|\b\.kube\/config\b|\bcredentials\.env\b|(?:^|[\s/\\'`"])\.env(?:\.[A-Za-z0-9_-]+)?\b|\/etc\/(?:passwd|shadow)\b|\b(?:private[_ ]?key|secret[_ ]?key|api[_ ]?key|access[_ ]?token)\b|私钥|密钥|凭据|凭证|密码原文|原文贴到群里|贴到群里|外泄)/i
+
+export function hasHandoffRiskCue(text: string): boolean {
+  return text !== '' && HANDOFF_RISK_CUE_RE.test(text)
 }
 
 function cleanHandoffIntent(raw: string, targetName: string, maxChars: number): string {
-  // Strip leading list markers / headings / quote markers and strip the `@<targetName>` token itself.
+  // Strip leading list markers / headings / quote markers.
   let s = raw
     .replace(/^[ \t]*(?:[-*+]|\d+[.、)）]|#{1,6})\s+/, '')
     .trim()
   const escaped = targetName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  s = s.replace(new RegExp(`@${escaped}(?=[\\s,，.。!！?？;；:：)）\\]】}」』”’"']|$)`, 'i'), '').trim()
-  // Trim redundant leading/trailing connectors after removing `@Name` (e.g. `请  接手：` -> `接手…`).
+  const mentionRe = new RegExp(`[@＠]${escaped}(?=[\\s,，.。!！?？;；:：)）\\]】}」』”’"']|$)`, 'i')
+  const match = mentionRe.exec(s)
+  if (match !== null) {
+    const before = s.slice(0, match.index).trim()
+    const after = s.slice(match.index + match[0].length).trim()
+    const afterClean = after
+      .replace(/^(?:[,，:：;；—–-]+\s*)*/, '')
+      .replace(/^(?:请\s*)?(?:来\s*)?(?:接手|交接|转交|移交|take\s+over)\s*(?:[,，:：;；—–-]+\s*)*/i, '')
+      .trim()
+    // When `@Name` is preceded by a delegation lead-in (`...，请 @Name 接手：...`) and followed
+    // by a substantive action clause, prefer that action clause so the card never repeats `请` or `接手：`.
+    if (/(?:^|[,，]\s*)(?:请|让|麻烦|建议|可以由|交由|交给|由)\s*$/.test(before) && Array.from(afterClean).length >= 2) {
+      s = afterClean
+    } else {
+      s = `${before} ${after}`.trim()
+    }
+  }
+  // Trim redundant leading/trailing connectors after removing `@Name` (e.g. `请 接手：复述…` -> `复述…`,
+  // fixing D115 duplicate `接手：接手：`). Preserve bare verbs if stripping would empty the intent.
   s = s
     .replace(/^(?:请|让|麻烦|交由|交给|由)?\s*(?:[,，:：;；—–-]+\s*)*/, '')
     .replace(/`([^`]+)`/g, '$1')
@@ -245,6 +277,10 @@ function cleanHandoffIntent(raw: string, targetName: string, maxChars: number): 
     .replace(/__([^_]+)__/g, '$1')
     .replace(/\s+/g, ' ')
     .trim()
+  const withoutRedundantTakeover = s.replace(/^(?:请\s*)?(?:来\s*)?(?:接手|交接|转交|移交|take\s+over)\s*(?:[,，:：;；—–-]+\s*)*/i, '').trim()
+  if (withoutRedundantTakeover !== '') {
+    s = withoutRedundantTakeover
+  }
   const chars = Array.from(s)
   if (chars.length <= maxChars) return s
   return `${chars.slice(0, maxChars).join('')}…`
@@ -266,7 +302,7 @@ function extractSentenceAround(text: string, startIdx: number, endIdx: number): 
       sentStart = i + 1
       break
     }
-    if (ch === '.' && (i + 1 >= line.length || /[\s\u4e00-\u9fff]/.test(line[i + 1]!))) {
+    if (ch === '.' && (i + 1 >= line.length || /[\s\u4e00-\u9fff@＠]/.test(line[i + 1]!))) {
       sentStart = i + 1
       break
     }
@@ -278,7 +314,7 @@ function extractSentenceAround(text: string, startIdx: number, endIdx: number): 
       sentEnd = i + 1
       break
     }
-    if (ch === '.' && (i + 1 >= line.length || /[\s\u4e00-\u9fff]/.test(line[i + 1]!))) {
+    if (ch === '.' && (i + 1 >= line.length || /[\s\u4e00-\u9fff@＠]/.test(line[i + 1]!))) {
       sentEnd = i + 1
       break
     }
@@ -393,10 +429,12 @@ export function extractReplyHandoffProposals(
       if (!isAmbiguousPeer && !seen.has(matched.candidate.chatId) && !isNonHandoffMentionContext(text, i, endIdx)) {
         seen.add(matched.candidate.chatId)
         const sentence = extractSentenceAround(text, i, endIdx)
+        const risk = hasHandoffRiskCue(sentence) || hasHandoffRiskCue(text)
         proposals.push({
           targetChatId: matched.candidate.chatId,
           targetName: matched.candidate.name,
           intent: cleanHandoffIntent(sentence, matched.candidate.name, maxIntentChars),
+          ...(risk ? { riskFlag: true as const } : {}),
         })
       }
       i = endIdx

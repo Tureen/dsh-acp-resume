@@ -107,14 +107,15 @@ describe('D113 Host Behavioral Fixes (A3, A4, A7, A8, A10, B3, B4, B6, B8)', () 
 
     // Seed two distinct completed replies from A proposing handoff to B.
     const log = new GroupRoomLog(join(dir, 'registry.json'))
-    const p1 = log.append(group.id, { kind: 'post', at: 1000, author: 'user', text: '任务1', mentions: [chatA] })
+    const now = Date.now()
+    const p1 = log.append(group.id, { kind: 'post', at: now - 4000, author: 'user', text: '任务1', mentions: [chatA] })
     const r1 = log.append(group.id, {
-      kind: 'reply', at: 1001, inReplyToSeq: p1.seq, chatId: chatA, botId: botA.id,
+      kind: 'reply', at: now - 3000, inReplyToSeq: p1.seq, chatId: chatA, botId: botA.id,
       authorName: '架构师', cwd: dir, turnSeq: 1, output: '请 @构建师 接手第一步。', stopReason: 'completed',
     })
-    const p2 = log.append(group.id, { kind: 'post', at: 1002, author: 'user', text: '任务2', mentions: [chatA] })
+    const p2 = log.append(group.id, { kind: 'post', at: now - 2000, author: 'user', text: '任务2', mentions: [chatA] })
     const r2 = log.append(group.id, {
-      kind: 'reply', at: 1003, inReplyToSeq: p2.seq, chatId: chatA, botId: botA.id,
+      kind: 'reply', at: now - 1000, inReplyToSeq: p2.seq, chatId: chatA, botId: botA.id,
       authorName: '架构师', cwd: dir, turnSeq: 2, output: '请 @构建师 接手第二步。', stopReason: 'completed',
     })
 
@@ -296,9 +297,10 @@ describe('D113 Host Behavioral Fixes (A3, A4, A7, A8, A10, B3, B4, B6, B8)', () 
 
     // A10: approveGroupHandoff settled reply carries `changedFiles` returned by `send()`!
     const log = new GroupRoomLog(join(dir, 'registry.json'))
-    const p1 = log.append(group.id, { kind: 'post', at: 1000, author: 'user', text: '开始', mentions: [chatCodex] })
+    const now = Date.now()
+    const p1 = log.append(group.id, { kind: 'post', at: now - 2000, author: 'user', text: '开始', mentions: [chatCodex] })
     const r1 = log.append(group.id, {
-      kind: 'reply', at: 1001, inReplyToSeq: p1.seq, chatId: chatCodex, botId: botCodex.id,
+      kind: 'reply', at: now - 1000, inReplyToSeq: p1.seq, chatId: chatCodex, botId: botCodex.id,
       authorName: 'Codex专员', cwd: dir, turnSeq: 1, output: '请 @架构师 接手改文件。', stopReason: 'completed',
     })
     const sendSpy = vi.spyOn(pool, 'send').mockResolvedValueOnce({

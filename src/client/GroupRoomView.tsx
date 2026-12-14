@@ -44,7 +44,7 @@ import { groupDraftKey, groupFocusDraftKey, readComposerDraft, writeComposerDraf
 import type { FollowTurn } from './live-source.ts'
 import type { LiveFrame } from '../live-buffer.ts'
 import { resolveImplicitGroupReplyTarget } from '../group-reply-target.ts'
-import { extractReplyHandoffProposals, parseRoomMentions, type AmbiguousMention, type ReplyHandoffProposal } from '../room-mentions.ts'
+import { extractReplyHandoffProposals, parseRoomMentions, type AmbiguousMention, type MentionCandidate } from '../room-mentions.ts'
 import type { PanelTranslate } from './locales.ts'
 import {
   Button,
@@ -85,6 +85,7 @@ import type {
   PanelBotProfile,
   PanelChat,
   PanelGroupChangedFile,
+  PanelGroupHandoff,
   PanelGroupRecord,
   PanelGroupReplyPost,
   PanelGroupRoomEntry,
@@ -1300,40 +1301,43 @@ const styles = {
   handoffList: {
     display: 'flex',
     flexDirection: 'column',
-    gap: 6,
-    marginTop: 6,
+    gap: 3,
+    marginTop: 4,
     minWidth: 0,
   },
-  handoffBar: {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    padding: '6px 10px',
-    borderRadius: 'var(--dsw-radius-sm, 6px)',
-    border: '0.5px solid var(--dsw-alias-border-l2)',
-    background: 'var(--dsw-alias-bg-layer-1)',
-    minWidth: 0,
-  },
-  handoffText: {
-    flex: 1,
-    minWidth: 0,
-    fontSize: FONT_SIZE_SMALL,
-    lineHeight: 1.45,
-    color: 'var(--dsw-alias-label-secondary)',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-  },
-  handoffActions: {
+  handoffTraceLine: {
     display: 'inline-flex',
     alignItems: 'center',
     gap: 4,
-    flex: 'none',
-  },
-  handoffApprovedLine: {
     fontSize: FONT_SIZE_MICRO,
-    lineHeight: 1.45,
+    lineHeight: '18px',
+    color: 'var(--dsw-alias-label-tertiary)',
+    minWidth: 0,
+  },
+  handoffTraceBtn: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    padding: 0,
+    border: 'none',
+    background: 'transparent',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '18px',
+    color: 'var(--dsw-alias-label-tertiary)',
+    cursor: 'pointer',
+    textAlign: 'left',
+    minWidth: 0,
+  },
+  handoffTracePendingBtn: {
+    color: 'var(--dsw-alias-state-warn-label)',
+  },
+  handoffTraceFailed: {
+    color: 'var(--dsw-alias-state-error-primary)',
+  },
+  handoffRunningHint: {
+    margin: '4px 0 0',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '18px',
     color: 'var(--dsw-alias-label-tertiary)',
   },
   memberPillHostTag: {
@@ -2127,13 +2131,29 @@ function ReplyDeliverablesFiles({
   )
 }
 
-export interface RoomReplyHandoffItem {
-  readonly proposal: ReplyHandoffProposal
-  readonly approved: boolean
-  readonly dismissed: boolean
-  readonly approving: boolean
-  readonly targetBusy: boolean
-  readonly error?: string
+function formatHandoffTraceLabel(h: PanelGroupHandoff, t: PanelTranslate): string {
+  switch (h.state) {
+    case 'pending':
+      return t('roomHandoffTracePending', { name: h.targetName })
+    case 'approved':
+      return h.outcome === 'failed'
+        ? t('roomHandoffTraceFailed', { name: h.targetName })
+        : t('roomHandoffTraceApproved', { name: h.targetName })
+    case 'ignored':
+      return t('roomHandoffTraceIgnored', { name: h.targetName })
+    case 'handled-directly':
+      return t('roomHandoffTraceHandledDirectly')
+    case 'superseded':
+      return h.reason === 'replaced-by-newer'
+        ? t('roomHandoffTraceSupersededNewer')
+        : t('roomHandoffTraceSupersededDone', { name: h.targetName })
+    case 'target-unavailable':
+      return h.reason === 'backend-unavailable'
+        ? t('roomHandoffTraceBackendUnavailable', { name: h.targetName })
+        : t('roomHandoffTraceTargetLeft', { name: h.targetName })
+    case 'expired':
+      return t('roomHandoffTraceExpired')
+  }
 }
 
 const GroupReplyCard = memo(function GroupReplyCard({
@@ -2151,9 +2171,8 @@ const GroupReplyCard = memo(function GroupReplyCard({
   authorDeleted,
   supersededByRetry,
   backendDisplay,
-  handoffItems,
-  onApproveHandoff,
-  onDismissHandoff,
+  handoffTraces,
+  onSelectHandoffTrace,
   onToggleExpand,
   onOpenChat,
   onQuickReply,
@@ -2178,9 +2197,9 @@ const GroupReplyCard = memo(function GroupReplyCard({
   readonly authorDeleted?: boolean
   readonly supersededByRetry?: boolean
   readonly backendDisplay?: string
-  readonly handoffItems?: readonly RoomReplyHandoffItem[]
-  readonly onApproveHandoff?: (sourceReplySeq: number, targetChatId: string, sourcePostSeq?: number) => void
-  readonly onDismissHandoff?: (key: string) => void
+  /** Host-projected event-sourced handoff traces linked to this reply (D116 §2; zero inline action buttons). */
+  readonly handoffTraces?: readonly PanelGroupHandoff[]
+  readonly onSelectHandoffTrace?: (handoff: PanelGroupHandoff) => void
   readonly onToggleExpand: (key: string, opts?: { readonly openProcess?: boolean }) => void
   readonly onOpenChat: (chatId: string) => void
   readonly onQuickReply: (botId: string | undefined, chatId: string, fallbackName: string) => void
@@ -2529,54 +2548,55 @@ const GroupReplyCard = memo(function GroupReplyCard({
           {formatTurnTime(t, { at: entry.at }, now)}
         </span>
       </div>
-      {handoffItems !== undefined && handoffItems.length > 0 ? (
+      {/* D116 §2: Room stream shows ONLY whisper-quiet trace lines; approval actions live in right-rail "待你拍板". */}
+      {handoffTraces !== undefined && handoffTraces.length > 0 ? (
         <div style={styles.handoffList} data-room-handoff-list={entry.seq} data-room-reading-col="">
-          {handoffItems.map((item) => {
-            if (item.dismissed && !item.approved) return null
-            const hKey = `${entry.seq}:${item.proposal.targetChatId}`
-            if (item.approved) {
+          {handoffTraces.map((h) => {
+            const label = formatHandoffTraceLabel(h, t)
+            const clickable = onSelectHandoffTrace !== undefined && (h.state === 'pending' || h.state === 'approved')
+            const isFailed = h.state === 'approved' && h.outcome === 'failed'
+            const isPending = h.state === 'pending'
+            const toneStyle = isFailed
+              ? styles.handoffTraceFailed
+              : isPending
+                ? styles.handoffTracePendingBtn
+                : undefined
+            if (clickable) {
               return (
-                <div key={hKey} style={styles.handoffApprovedLine} data-room-handoff-approved={hKey}>
-                  {t('roomHandoffApproved', { name: item.proposal.targetName })}
-                </div>
+                <button
+                  key={h.handoffId}
+                  type="button"
+                  style={{ ...styles.handoffTraceBtn, ...toneStyle }}
+                  data-room-handoff-trace={h.handoffId}
+                  data-room-handoff-state={h.state}
+                  data-room-handoff-outcome={h.outcome}
+                  onClick={() => { onSelectHandoffTrace(h) }}
+                >
+                  <span>{label}</span>
+                  {h.fromLeftGroup === true ? (
+                    <>
+                      <MetaDot style={META_DOT_COMPACT_STYLE} />
+                      <span>{t('decisionFromLeftGroup')}</span>
+                    </>
+                  ) : null}
+                  <span aria-hidden="true">›</span>
+                </button>
               )
             }
-            const prefix = t('roomHandoffBarPrefix', { name: item.proposal.targetName })
-            const lineText = item.proposal.intent !== ''
-              ? `→ ${prefix}：${item.proposal.intent}`
-              : `→ ${prefix}`
             return (
-              <div key={hKey} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <div style={styles.handoffBar} data-room-handoff-bar={hKey}>
-                  <span style={styles.handoffText} title={lineText}>{lineText}</span>
-                  <div style={styles.handoffActions}>
-                    {onApproveHandoff !== undefined ? (
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        disabled={item.approving || item.targetBusy}
-                        title={item.targetBusy ? t('roomHandoffErrorBusy', { name: item.proposal.targetName }) : undefined}
-                        data-room-handoff-approve={hKey}
-                        onClick={() => { onApproveHandoff(entry.seq, item.proposal.targetChatId, entry.inReplyToSeq > 0 ? entry.inReplyToSeq : undefined) }}
-                      >
-                        {item.approving ? t('roomHandoffApproving') : t('roomHandoffApprove')}
-                      </Button>
-                    ) : null}
-                    {onDismissHandoff !== undefined ? (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={item.approving}
-                        data-room-handoff-dismiss={hKey}
-                        onClick={() => { onDismissHandoff(hKey) }}
-                      >
-                        {t('roomHandoffDismiss')}
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-                {item.error !== undefined ? (
-                  <p style={styles.errorText} role="alert" data-room-handoff-error={hKey}>{item.error}</p>
+              <div
+                key={h.handoffId}
+                style={{ ...styles.handoffTraceLine, ...toneStyle }}
+                data-room-handoff-trace={h.handoffId}
+                data-room-handoff-state={h.state}
+                data-room-handoff-outcome={h.outcome}
+              >
+                <span>{label}</span>
+                {h.fromLeftGroup === true ? (
+                  <>
+                    <MetaDot style={META_DOT_COMPACT_STYLE} />
+                    <span>{t('decisionFromLeftGroup')}</span>
+                  </>
                 ) : null}
               </div>
             )
@@ -2611,6 +2631,7 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   onQuickReply,
   onStopMember,
   onLiveActivity,
+  mentionCandidates,
   follow,
   t,
 }: {
@@ -2631,6 +2652,7 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   readonly onQuickReply: (botId: string | undefined, chatId: string, fallbackName: string) => void
   readonly onStopMember?: (chatId: string) => void
   readonly onLiveActivity?: () => void
+  readonly mentionCandidates?: readonly MentionCandidate[]
   readonly follow?: FollowTurn
   readonly t: PanelTranslate
 }): ReactNode {
@@ -2659,6 +2681,14 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
     () => (frame?.blocks === undefined ? undefined : frame.blocks.filter(b => b.kind !== 'steer')),
     [frame?.blocks],
   )
+  // D116 #19: If the running Bot already wrote `@Peer` handoff text mid-turn, show a quiet 1-line note
+  // explaining that the proposal will appear in "待你拍板" once this turn settles.
+  const pendingLiveHandoffTarget = useMemo(() => {
+    if (mentionCandidates === undefined || mentionCandidates.length <= 1) return undefined
+    const liveText = frame?.text ?? ''
+    if (liveText === '' || (!liveText.includes('@') && !liveText.includes('＠'))) return undefined
+    return extractReplyHandoffProposals(liveText, member.chatId, mentionCandidates)[0]?.targetName
+  }, [frame?.text, member.chatId, mentionCandidates])
   const tailLines = useMemo(
     () => extractLiveTailLines(liveBlocks, t),
     [liveBlocks, t],
@@ -2861,6 +2891,11 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
           })}
         </div>
       )}
+      {pendingLiveHandoffTarget !== undefined ? (
+        <p style={styles.handoffRunningHint} data-room-running-handoff-hint={member.chatId} data-room-reading-col="">
+          {t('roomRunningHandoffPendingHint', { name: pendingLiveHandoffTarget })}
+        </p>
+      ) : null}
     </article>
   )
 })
@@ -2887,12 +2922,15 @@ export interface GroupRoomViewProps {
   }>
   /** Single-bot retry for a failed reply card without re-parsing `@` or duplicating the user post (D100 Round-2 P0 #1). */
   readonly onRetryReply?: (groupId: string, chatId: string, replySeq: number) => Promise<unknown>
-  /** Human-approved peer or shared-task handoff inside this group (D104). */
+  /** Human-approved peer or shared-task handoff inside this group (D104 / D116). */
   readonly onApproveHandoff?: (groupId: string, input: {
     readonly targetChatId: string
     readonly sourceReplySeq?: number
     readonly taskId?: string
-  }) => Promise<{ readonly alreadyApproved: boolean }>
+    readonly handoffId?: string
+  }) => Promise<{ readonly alreadyApproved: boolean; readonly noOp?: boolean }>
+  /** Persist an `ignored` decision for a pending handoff (D116 #18). */
+  readonly onIgnoreHandoff?: (groupId: string, handoffId: string) => Promise<void>
   /** Optional external locate request when the user clicks a running Bot's mini avatar in the left rail (D105 §0). */
   readonly locateRunningChat?: { readonly chatId: string; readonly nonce: number }
   /** Stop ONLY one running member chat without disturbing sibling bots (D100 Round-3). */
@@ -2948,6 +2986,17 @@ function mapHandoffError(error: unknown, fallbackTargetName: string | undefined,
       const reason = typeof details?.['reason'] === 'string' ? details['reason'] : ''
       const targetName = typeof details?.['targetName'] === 'string' ? details['targetName'] : (fallbackTargetName ?? '')
       if (reason === 'target-busy') return t('roomHandoffErrorBusy', { name: targetName })
+      if (reason === 'backend-unavailable') {
+        const rawDetail = typeof details?.['detail'] === 'string' ? details['detail'] : undefined
+        const detail = rawDetail === 'auth-required'
+          ? t('roomHandoffErrorBackendAuth')
+          : rawDetail === 'command-changed'
+            ? t('roomHandoffErrorBackendCommandChanged')
+            : rawDetail === 'not-installed'
+              ? t('roomHandoffErrorBackendNotInstalled')
+              : t('roomHandoffErrorBackendUnready')
+        return t('roomHandoffErrorBackendUnavailable', { name: targetName, detail })
+      }
       if (reason === 'invalid-target' || reason === 'invalid-group') return t('roomHandoffErrorNotMember')
       if (reason === 'source-not-found') return t('roomHandoffErrorNotFound')
       if (reason === 'task-not-actionable') return t('roomHandoffErrorNotActionable')
@@ -2971,6 +3020,7 @@ export function GroupRoomView({
   onPostMessage,
   onRetryReply,
   onApproveHandoff,
+  onIgnoreHandoff,
   locateRunningChat,
   onStopMember,
   onUpdateGroupHost,
@@ -4401,50 +4451,31 @@ export function GroupRoomView({
   const domainGetSnapshot = source.domain !== undefined ? source.domain.getSnapshot : EMPTY_DOMAIN_GET
   const domainSnapshot = useSyncExternalStore(domainSubscribe, domainGetSnapshot)
 
-  // D104: Handoff UI state (per-group dismiss/approving/error + optimistic merged approval sync across reply & task cards).
-  const [dismissedHandoffs, setDismissedHandoffs] = useState<ReadonlySet<string>>(() => new Set())
-  const [approvingHandoffs, setApprovingHandoffs] = useState<ReadonlySet<string>>(() => new Set())
-  const [handoffErrors, setHandoffErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
-  const [localApprovedReplyKeys, setLocalApprovedReplyKeys] = useState<ReadonlySet<string>>(() => new Set())
+  // D116: Authoritative host-projected handoffs (zero render-time regex re-derivation).
   const [localApprovedTaskKeys, setLocalApprovedTaskKeys] = useState<ReadonlySet<string>>(() => new Set())
-  const [localApprovedPostKeys, setLocalApprovedPostKeys] = useState<ReadonlySet<string>>(() => new Set())
   useEffect(() => {
-    setDismissedHandoffs(new Set())
-    setApprovingHandoffs(new Set())
-    setHandoffErrors(new Map())
-    setLocalApprovedReplyKeys(new Set())
     setLocalApprovedTaskKeys(new Set())
-    setLocalApprovedPostKeys(new Set())
   }, [group.id])
 
-  const handoffApprovalSets = useMemo(() => {
-    const replyKeys = new Set<string>(localApprovedReplyKeys)
+  const projectedHandoffs = useMemo<readonly PanelGroupHandoff[]>(
+    () => snapshot.handoffs ?? domainSnapshot.handoffs ?? [],
+    [domainSnapshot.handoffs, snapshot.handoffs],
+  )
+
+  const approvedTaskKeys = useMemo(() => {
     const taskKeys = new Set<string>(localApprovedTaskKeys)
-    const postKeys = new Set<string>(localApprovedPostKeys)
-    const replyToPost = new Map<number, number>()
-    for (const e of scopedEntries) {
-      if (e.kind === 'reply' && e.inReplyToSeq > 0) replyToPost.set(e.seq, e.inReplyToSeq)
-    }
-    const taskToPost = new Map<string, number>()
-    for (const task of [...domainSnapshot.tasks, ...domainSnapshot.deletedTasks]) {
-      if (task.sourcePostSeq !== undefined && task.sourcePostSeq > 0) taskToPost.set(task.id, task.sourcePostSeq)
-    }
-    for (const e of scopedEntries) {
-      if (e.kind !== 'post' || e.handoff === undefined) continue
-      const target = e.handoff.targetChatId
-      if (e.handoff.sourceReplySeq !== undefined) {
-        replyKeys.add(`${e.handoff.sourceReplySeq}:${target}`)
-        const postSeq = replyToPost.get(e.handoff.sourceReplySeq)
-        if (postSeq !== undefined) postKeys.add(`${postSeq}:${target}`)
-      }
-      if (e.handoff.taskId !== undefined) {
-        taskKeys.add(`${e.handoff.taskId}:${target}`)
-        const postSeq = taskToPost.get(e.handoff.taskId)
-        if (postSeq !== undefined) postKeys.add(`${postSeq}:${target}`)
+    for (const h of projectedHandoffs) {
+      if (h.state === 'approved' && h.taskId !== undefined) {
+        taskKeys.add(`${h.taskId}:${h.targetChatId}`)
       }
     }
-    return { replyKeys, taskKeys, postKeys }
-  }, [domainSnapshot.deletedTasks, domainSnapshot.tasks, localApprovedPostKeys, localApprovedReplyKeys, localApprovedTaskKeys, scopedEntries])
+    for (const e of scopedEntries) {
+      if (e.kind === 'post' && e.handoff?.taskId !== undefined) {
+        taskKeys.add(`${e.handoff.taskId}:${e.handoff.targetChatId}`)
+      }
+    }
+    return taskKeys
+  }, [localApprovedTaskKeys, projectedHandoffs, scopedEntries])
 
   const mentionCandidates = useMemo(
     () => members.map(m => ({ chatId: m.chatId, name: m.name })),
@@ -4465,48 +4496,44 @@ export function GroupRoomView({
     return set
   }, [allRunningMembers, optimisticPending])
 
-  const handleDismissHandoff = useCallback((hKey: string) => {
-    setDismissedHandoffs(prev => new Set(prev).add(hKey))
-  }, [])
-
-  const handleApproveReplyHandoff = useCallback((sourceReplySeq: number, targetChatId: string, sourcePostSeq?: number) => {
+  const handleApprovePendingHandoff = useCallback(async (handoff: PanelGroupHandoff) => {
     if (onApproveHandoff === undefined) return
-    const hKey = `${sourceReplySeq}:${targetChatId}`
-    if (approvingHandoffs.has(hKey)) return
-    setApprovingHandoffs(prev => new Set(prev).add(hKey))
-    setHandoffErrors(prev => {
-      if (!prev.has(hKey)) return prev
-      const next = new Map(prev)
-      next.delete(hKey)
-      return next
-    })
-    const targetName = members.find(m => m.chatId === targetChatId)?.name
-    void onApproveHandoff(activeGroup.id, { targetChatId, sourceReplySeq })
-      .then(() => {
-        setLocalApprovedReplyKeys(prev => new Set(prev).add(hKey))
-        if (sourcePostSeq !== undefined && sourcePostSeq > 0) {
-          setLocalApprovedPostKeys(prev => new Set(prev).add(`${sourcePostSeq}:${targetChatId}`))
-        }
+    const targetName = members.find(m => m.chatId === handoff.targetChatId)?.name ?? handoff.targetName
+    try {
+      const res = await onApproveHandoff(activeGroup.id, {
+        handoffId: handoff.handoffId,
+        targetChatId: handoff.targetChatId,
+        ...(handoff.sourceReplySeq === undefined ? {} : { sourceReplySeq: handoff.sourceReplySeq }),
+        ...(handoff.taskId === undefined ? {} : { taskId: handoff.taskId }),
+      })
+      if (res.noOp !== true && !res.alreadyApproved) {
         setOptimisticPending(prev => {
           const next = new Map(prev)
-          next.set(targetChatId, { startedAt: Date.now(), baselineReplies: replyCountByChat.get(targetChatId) ?? 0 })
+          next.set(handoff.targetChatId, {
+            startedAt: Date.now(),
+            baselineReplies: replyCountByChat.get(handoff.targetChatId) ?? 0,
+            handoffFromName: handoff.fromName,
+          })
           return next
         })
-        void source.refresh()
-        void source.domain?.refresh()
-      })
-      .catch((error: unknown) => {
-        setHandoffErrors(prev => new Map(prev).set(hKey, mapHandoffError(error, targetName, t)))
-      })
-      .finally(() => {
-        setApprovingHandoffs(prev => {
-          if (!prev.has(hKey)) return prev
-          const next = new Set(prev)
-          next.delete(hKey)
-          return next
-        })
-      })
-  }, [activeGroup.id, approvingHandoffs, members, onApproveHandoff, replyCountByChat, source, t])
+      }
+      void source.refresh()
+      void source.domain?.refresh()
+    } catch (error: unknown) {
+      throw new Error(mapHandoffError(error, targetName, t))
+    }
+  }, [activeGroup.id, members, onApproveHandoff, replyCountByChat, source, t])
+
+  const handleIgnorePendingHandoff = useCallback(async (handoffId: string) => {
+    if (onIgnoreHandoff === undefined) return
+    try {
+      await onIgnoreHandoff(activeGroup.id, handoffId)
+      void source.refresh()
+      void source.domain?.refresh()
+    } catch (error: unknown) {
+      throw new Error(mapHandoffError(error, undefined, t))
+    }
+  }, [activeGroup.id, onIgnoreHandoff, source, t])
 
   const handleApproveTaskHandoff = useCallback(async (task: import('./face.ts').PanelGroupTask, targetChatId: string) => {
     if (onApproveHandoff === undefined) return
@@ -4514,12 +4541,13 @@ export function GroupRoomView({
     try {
       await onApproveHandoff(activeGroup.id, { targetChatId, taskId: task.id })
       setLocalApprovedTaskKeys(prev => new Set(prev).add(`${task.id}:${targetChatId}`))
-      if (task.sourcePostSeq !== undefined && task.sourcePostSeq > 0) {
-        setLocalApprovedPostKeys(prev => new Set(prev).add(`${task.sourcePostSeq}:${targetChatId}`))
-      }
       setOptimisticPending(prev => {
         const next = new Map(prev)
-        next.set(targetChatId, { startedAt: Date.now(), baselineReplies: replyCountByChat.get(targetChatId) ?? 0 })
+        next.set(targetChatId, {
+          startedAt: Date.now(),
+          baselineReplies: replyCountByChat.get(targetChatId) ?? 0,
+          handoffFromName: task.updatedBy.name,
+        })
         return next
       })
       void source.refresh()
@@ -4531,41 +4559,40 @@ export function GroupRoomView({
 
   const isTaskHandoffApproved = useCallback((task: import('./face.ts').PanelGroupTask): boolean => {
     if (task.assigneeChatId === undefined) return false
-    if (handoffApprovalSets.taskKeys.has(`${task.id}:${task.assigneeChatId}`)) return true
-    if (task.sourcePostSeq !== undefined && task.sourcePostSeq > 0) {
-      return handoffApprovalSets.postKeys.has(`${task.sourcePostSeq}:${task.assigneeChatId}`)
-    }
-    return false
-  }, [handoffApprovalSets])
+    return approvedTaskKeys.has(`${task.id}:${task.assigneeChatId}`)
+  }, [approvedTaskKeys])
 
-  // D113 A5: Precompute reference-stable `handoffItems` per reply seq outside `renderFlowItem`
-  // so `memo(GroupReplyCard)` NEVER re-renders settled cards when another Bot streams or draft changes!
-  const handoffItemsByReplySeq = useMemo<ReadonlyMap<number, readonly RoomReplyHandoffItem[]>>(() => {
-    const map = new Map<number, readonly RoomReplyHandoffItem[]>()
-    if (mentionCandidates.length <= 1) return map
-    for (const entry of snapshot.entries) {
-      if (entry.kind !== 'reply' || entry.stopReason !== 'completed') continue
-      const proposals = extractReplyHandoffProposals(entry.output, entry.chatId, mentionCandidates)
-      if (proposals.length === 0) continue
-      map.set(
-        entry.seq,
-        proposals.map((proposal) => {
-          const hKey = `${entry.seq}:${proposal.targetChatId}`
-          const approved = handoffApprovalSets.replyKeys.has(hKey)
-            || (entry.inReplyToSeq > 0 && handoffApprovalSets.postKeys.has(`${entry.inReplyToSeq}:${proposal.targetChatId}`))
-          return {
-            proposal,
-            approved,
-            dismissed: dismissedHandoffs.has(hKey),
-            approving: approvingHandoffs.has(hKey),
-            targetBusy: busyChatIds.has(proposal.targetChatId),
-            error: handoffErrors.get(hKey),
-          }
-        }),
-      )
+  // D116 + D113 A5: Group authoritative host-projected handoffs by `sourceReplySeq` (zero regex per render!).
+  const handoffTracesByReplySeq = useMemo<ReadonlyMap<number, readonly PanelGroupHandoff[]>>(() => {
+    const map = new Map<number, PanelGroupHandoff[]>()
+    for (const h of projectedHandoffs) {
+      if (h.sourceReplySeq === undefined) continue
+      const list = map.get(h.sourceReplySeq)
+      if (list === undefined) map.set(h.sourceReplySeq, [h])
+      else list.push(h)
     }
     return map
-  }, [approvingHandoffs, busyChatIds, dismissedHandoffs, handoffApprovalSets, handoffErrors, mentionCandidates, snapshot.entries])
+  }, [projectedHandoffs])
+
+  const handleSelectHandoffTrace = useCallback((handoff: PanelGroupHandoff) => {
+    if (handoff.state === 'pending') {
+      setDomainHighlight({ kind: 'handoff', id: handoff.handoffId, nonce: Date.now() })
+      return
+    }
+    if (handoff.state === 'approved') {
+      if (handoff.outcomeReplySeq !== undefined) {
+        const idx = flowItems.findIndex(item => item.kind === 'reply' && item.entry.seq === handoff.outcomeReplySeq)
+        if (idx >= 0) {
+          roomVirtualizerRef.current?.scrollToIndex(idx, { align: 'center' })
+          const targetKey = flowItems[idx]?.key
+          if (targetKey !== undefined) setFlashKey(targetKey)
+          return
+        }
+      }
+      if (onFocusChat !== undefined) onFocusChat(handoff.targetChatId)
+      else onOpenChat(handoff.targetChatId)
+    }
+  }, [flowItems, onFocusChat, onOpenChat])
 
   const renderFlowItem = useCallback((index: number): ReactNode => {
     const item = flowItems[index]
@@ -4647,7 +4674,7 @@ export function GroupRoomView({
       const key = item.key
       const isExpanded = expandedKey === key
       const member = membersByChatId.get(entry.chatId)
-      const handoffItems = handoffItemsByReplySeq.get(entry.seq)
+      const handoffTraces = handoffTracesByReplySeq.get(entry.seq)
       return (
         <GroupReplyCard
           cardKey={key}
@@ -4664,9 +4691,8 @@ export function GroupRoomView({
           authorDeleted={!chatsById.has(entry.chatId)}
           supersededByRetry={entry.stopReason === 'error' && entry.inReplyToSeq > 0 && succeededReplyKeys.has(`${entry.inReplyToSeq}:${entry.chatId}`)}
           backendDisplay={chatsById.get(entry.chatId)?.backendDisplay}
-          handoffItems={handoffItems}
-          onApproveHandoff={onApproveHandoff === undefined ? undefined : handleApproveReplyHandoff}
-          onDismissHandoff={handleDismissHandoff}
+          handoffTraces={handoffTraces}
+          onSelectHandoffTrace={handleSelectHandoffTrace}
           onToggleExpand={toggleExpanded}
           onOpenChat={onOpenChat}
           onQuickReply={handleQuickReply}
@@ -4762,11 +4788,12 @@ export function GroupRoomView({
         onScrollToTop={scrollFocusToTop}
         onQuickReply={handleQuickReply}
         onStopMember={onStopMember === undefined ? undefined : handleStopMember}
+        mentionCandidates={mentionCandidates}
         follow={tabVisible ? followTurn : undefined}
         t={t}
       />
     )
-  }, [activeGroup.defaultCwd, activeGroup.id, busyChatIds, chatsById, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, handleApproveReplyHandoff, handleDismissHandoff, handleQuickReply, handleRetryReply, handleSelectDomainActivity, handleStopMember, handoffItemsByReplySeq, membersByChatId, now, onApproveHandoff, onFocusChat, onOpenChat, onOpenWorkspacePath, onPreviewFile, onReadImage, onRetryReply, onStopMember, openLightbox, scrollFocusToTop, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
+  }, [activeGroup.defaultCwd, activeGroup.id, busyChatIds, chatsById, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, handleQuickReply, handleRetryReply, handleSelectDomainActivity, handleSelectHandoffTrace, handleStopMember, handoffTracesByReplySeq, membersByChatId, mentionCandidates, now, onFocusChat, onOpenChat, onOpenWorkspacePath, onPreviewFile, onReadImage, onRetryReply, onStopMember, openLightbox, scrollFocusToTop, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
 
   if (snapshot.status === 'gone') {
     return (
@@ -5579,6 +5606,8 @@ export function GroupRoomView({
             handoffMembers={handoffMembers}
             isTaskHandoffApproved={isTaskHandoffApproved}
             onApproveTaskHandoff={onApproveHandoff === undefined ? undefined : handleApproveTaskHandoff}
+            onApprovePendingHandoff={onApproveHandoff === undefined ? undefined : handleApprovePendingHandoff}
+            onIgnorePendingHandoff={onIgnoreHandoff === undefined ? undefined : handleIgnorePendingHandoff}
             onClearBoard={source.clearBoard}
             onPurgeTask={source.purgeTask}
             onJumpToPost={handleJumpToPost}

@@ -201,18 +201,104 @@ export interface GroupRecord {
   readonly revision?: number
   /** Memory-only projected count of currently blocked shared work items (1.9.3; never persisted to registry). */
   readonly blockedTaskCount?: number
+  /** Memory-only projected count of currently pending handoff proposals (D116 1.9.10; never persisted to registry). */
+  readonly pendingHandoffCount?: number
   readonly members: readonly GroupMember[]
   readonly createdAt: number
   readonly updatedAt: number
 }
 
-/** Provenance metadata for a human-approved Bot-to-Bot or task handoff (D104, D6 additive). */
+/** Default inactivity TTL before a `pending` handoff lazily expires (30 minutes, D116). */
+export const GROUP_HANDOFF_TTL_MS = 30 * 60 * 1000
+
+/** Authoritative lifecycle states for a persisted Group Room handoff entity (D116). */
+export type GroupHandoffState =
+  | 'pending'
+  | 'approved'
+  | 'ignored'
+  | 'handled-directly'
+  | 'superseded'
+  | 'target-unavailable'
+  | 'expired'
+
+/** Execution outcome of an `approved` handoff once target B settles (D116). */
+export type GroupHandoffOutcome = 'pending' | 'completed' | 'failed'
+
+/** Structured transition reason codes recorded on event-sourced handoff entries (D116). */
+export type GroupHandoffReasonCode =
+  | 'user-approved'
+  | 'user-ignored'
+  | 'direct-mention'
+  | 'target-started'
+  | 'author-completed'
+  | 'task-done'
+  | 'task-reassigned'
+  | 'replaced-by-newer'
+  | 'target-removed'
+  | 'backend-unavailable'
+  | 'timeout-30m'
+  | 'legacy-migration'
+
+/** Provenance metadata for a human-approved Bot-to-Bot or task handoff (D104 / D116, D6 additive). */
 export interface GroupHandoffMeta {
+  /** Authoritative event-sourced handoff entity id (D116 1.9.10). */
+  readonly handoffId?: string
   readonly sourceReplySeq?: number
   readonly taskId?: string
+  readonly fromChatId?: string
+  readonly fromName?: string
   readonly targetChatId: string
   readonly approvedAt: number
   readonly by: 'user'
+}
+
+/**
+ * Append-only event-sourced handoff transition persisted in `groups/<groupId>.jsonl` (D116).
+ * Creation events carry full immutable metadata (`fromChatId`, `targetChatId`, `intent`, ...);
+ * subsequent state/outcome transitions append lightweight deltas keyed by `handoffId`.
+ */
+export interface GroupHandoffEvent {
+  readonly seq: number
+  readonly kind: 'handoff'
+  readonly at: number
+  readonly handoffId: string
+  readonly state: GroupHandoffState
+  readonly sourceReplySeq?: number
+  readonly taskId?: string
+  readonly fromChatId?: string
+  readonly fromName?: string
+  readonly targetChatId?: string
+  readonly targetName?: string
+  readonly intent?: string
+  readonly riskFlag?: true
+  readonly approvedPostSeq?: number
+  readonly outcome?: GroupHandoffOutcome
+  readonly outcomeReplySeq?: number
+  readonly reason?: GroupHandoffReasonCode
+  readonly unavailableDetail?: string
+}
+
+/** Authoritative host-projected view of one handoff entity (folded from `GroupHandoffEvent`s, D116). */
+export interface ProjectedGroupHandoff {
+  readonly handoffId: string
+  readonly sourceReplySeq?: number
+  readonly taskId?: string
+  readonly fromChatId: string
+  readonly fromName: string
+  /** True when the original proposing Bot has left the group (proposal stays pending if still actionable, D116). */
+  readonly fromLeftGroup?: true
+  readonly targetChatId: string
+  readonly targetName: string
+  readonly intent: string
+  readonly riskFlag?: true
+  readonly state: GroupHandoffState
+  readonly outcome?: GroupHandoffOutcome
+  readonly approvedPostSeq?: number
+  readonly outcomeReplySeq?: number
+  readonly reason?: GroupHandoffReasonCode
+  readonly unavailableDetail?: string
+  readonly createdAt: number
+  readonly updatedAt: number
 }
 
 /** Maximum byte size per pasted/uploaded Group Room image attachment (5 MiB, 1.9.4). */
@@ -353,13 +439,14 @@ export interface GroupSystemNotice {
 }
 
 /** One persisted line in `groups/<groupId>.jsonl`. */
-export type GroupRoomEntry = GroupUserPost | GroupReplyPost | GroupSystemNotice
+export type GroupRoomEntry = GroupUserPost | GroupReplyPost | GroupSystemNotice | GroupHandoffEvent
 
-/** Input shape for creating a new GroupUserPost, GroupReplyPost, or GroupSystemNotice (seq assigned by store). */
+/** Input shape for creating a new GroupUserPost, GroupReplyPost, GroupSystemNotice, or GroupHandoffEvent (seq assigned by store). */
 export type NewGroupRoomEntry =
   | Omit<GroupUserPost, 'seq'>
   | Omit<GroupReplyPost, 'seq'>
   | Omit<GroupSystemNotice, 'seq'>
+  | Omit<GroupHandoffEvent, 'seq'>
 
 /** Read-only summary of a group peer returned by `list_group_peers`. */
 export interface GroupPeerSnapshot {
@@ -463,9 +550,14 @@ export function assertSafeEntityId(id: string, kind: 'botId' | 'groupId'): strin
   return id
 }
 
-/** Generate a path-safe entity id with a readable prefix (`bot-...` or `grp-...`). */
-export function generateEntityId(prefix: 'bot' | 'grp'): string {
+/** Generate a path-safe entity id with a readable prefix (`bot-...`, `grp-...`, or `ho-...`). */
+export function generateEntityId(prefix: 'bot' | 'grp' | 'ho'): string {
   return `${prefix}-${randomBytes(6).toString('hex')}`
+}
+
+/** Generate a unique event-sourced handoff entity id (`ho-...`, D116). */
+export function generateHandoffId(): string {
+  return generateEntityId('ho')
 }
 
 /** Generate a 128-bit random hex nonce for prompt/tool data fencing (matching D99). */
@@ -1003,6 +1095,9 @@ export function buildGroupRoomDeltaResource(options: {
         chat_id: entry.chatId,
       }
     }
+    if (entry.kind === 'handoff') {
+      return { seq: entry.seq, kind: 'handoff', at: entry.at }
+    }
     return {
       seq: entry.seq,
       kind: 'reply',
@@ -1016,7 +1111,8 @@ export function buildGroupRoomDeltaResource(options: {
     }
   }
 
-  const serializedAll = options.deltaPosts.map(serializePost)
+  const visibleDeltaPosts = options.deltaPosts.filter(entry => entry.kind !== 'handoff')
+  const serializedAll = visibleDeltaPosts.map(serializePost)
   const chosen: Record<string, unknown>[] = []
   let truncated = false
   for (let idx = serializedAll.length - 1; idx >= 0; idx -= 1) {
@@ -1710,6 +1806,27 @@ export class GroupRoomLog {
             ? { handoffChain: [...draft.handoffChain].slice(0, 16) }
             : {}),
         }
+      : draft.kind === 'handoff'
+        ? {
+            seq: nextSeq,
+            kind: 'handoff',
+            at: draft.at,
+            handoffId: draft.handoffId,
+            state: draft.state,
+            ...(draft.sourceReplySeq === undefined ? {} : { sourceReplySeq: draft.sourceReplySeq }),
+            ...(draft.taskId === undefined || draft.taskId === '' ? {} : { taskId: draft.taskId }),
+            ...(draft.fromChatId === undefined || draft.fromChatId === '' ? {} : { fromChatId: draft.fromChatId }),
+            ...(draft.fromName === undefined || draft.fromName === '' ? {} : { fromName: clipChars(draft.fromName, WORKBENCH_NAME_MAX_CHARS) }),
+            ...(draft.targetChatId === undefined || draft.targetChatId === '' ? {} : { targetChatId: draft.targetChatId }),
+            ...(draft.targetName === undefined || draft.targetName === '' ? {} : { targetName: clipChars(draft.targetName, WORKBENCH_NAME_MAX_CHARS) }),
+            ...(draft.intent === undefined ? {} : { intent: clipChars(draft.intent, 240) }),
+            ...(draft.riskFlag === true ? { riskFlag: true as const } : {}),
+            ...(draft.approvedPostSeq === undefined ? {} : { approvedPostSeq: draft.approvedPostSeq }),
+            ...(draft.outcome === undefined ? {} : { outcome: draft.outcome }),
+            ...(draft.outcomeReplySeq === undefined ? {} : { outcomeReplySeq: draft.outcomeReplySeq }),
+            ...(draft.reason === undefined ? {} : { reason: draft.reason }),
+            ...(draft.unavailableDetail === undefined || draft.unavailableDetail === '' ? {} : { unavailableDetail: clipChars(draft.unavailableDetail, 160) }),
+          }
       : draft.kind === 'system'
         ? {
             seq: nextSeq,
@@ -2027,8 +2144,11 @@ export class GroupImageStore {
 
 function sanitizeHandoffMeta(meta: GroupHandoffMeta): GroupHandoffMeta {
   return {
+    ...(meta.handoffId !== undefined && meta.handoffId !== '' ? { handoffId: meta.handoffId } : {}),
     ...(meta.sourceReplySeq !== undefined ? { sourceReplySeq: meta.sourceReplySeq } : {}),
     ...(meta.taskId !== undefined && meta.taskId !== '' ? { taskId: meta.taskId } : {}),
+    ...(meta.fromChatId !== undefined && meta.fromChatId !== '' ? { fromChatId: meta.fromChatId } : {}),
+    ...(meta.fromName !== undefined && meta.fromName !== '' ? { fromName: clipChars(meta.fromName, WORKBENCH_NAME_MAX_CHARS) } : {}),
     targetChatId: meta.targetChatId,
     approvedAt: meta.approvedAt,
     by: 'user',
@@ -2041,17 +2161,154 @@ function parseHandoffMeta(raw: unknown): GroupHandoffMeta | undefined {
   if (typeof obj['targetChatId'] !== 'string' || obj['targetChatId'] === '') return undefined
   if (typeof obj['approvedAt'] !== 'number' || !Number.isFinite(obj['approvedAt'])) return undefined
   if (obj['by'] !== 'user') return undefined
+  const handoffId = typeof obj['handoffId'] === 'string' && obj['handoffId'] !== '' ? obj['handoffId'] : undefined
   const sourceReplySeq = typeof obj['sourceReplySeq'] === 'number' && Number.isSafeInteger(obj['sourceReplySeq']) && obj['sourceReplySeq'] >= 1
     ? obj['sourceReplySeq']
     : undefined
   const taskId = typeof obj['taskId'] === 'string' && obj['taskId'] !== '' ? obj['taskId'] : undefined
+  const fromChatId = typeof obj['fromChatId'] === 'string' && obj['fromChatId'] !== '' ? obj['fromChatId'] : undefined
+  const fromName = typeof obj['fromName'] === 'string' && obj['fromName'] !== '' ? obj['fromName'] : undefined
   return {
+    ...(handoffId === undefined ? {} : { handoffId }),
     ...(sourceReplySeq === undefined ? {} : { sourceReplySeq }),
     ...(taskId === undefined ? {} : { taskId }),
+    ...(fromChatId === undefined ? {} : { fromChatId }),
+    ...(fromName === undefined ? {} : { fromName }),
     targetChatId: obj['targetChatId'],
     approvedAt: obj['approvedAt'],
     by: 'user',
   }
+}
+
+const VALID_HANDOFF_STATES = new Set<GroupHandoffState>([
+  'pending',
+  'approved',
+  'ignored',
+  'handled-directly',
+  'superseded',
+  'target-unavailable',
+  'expired',
+])
+
+const VALID_HANDOFF_OUTCOMES = new Set<GroupHandoffOutcome>(['pending', 'completed', 'failed'])
+
+const VALID_HANDOFF_REASONS = new Set<GroupHandoffReasonCode>([
+  'user-approved',
+  'user-ignored',
+  'direct-mention',
+  'target-started',
+  'author-completed',
+  'task-done',
+  'task-reassigned',
+  'replaced-by-newer',
+  'target-removed',
+  'backend-unavailable',
+  'timeout-30m',
+  'legacy-migration',
+])
+
+/**
+ * Pure event-sourced projection of handoff records from `groups/<groupId>.jsonl` (D116).
+ * Identity is strictly by `handoffId` and `chatId` (never re-derived by display name).
+ */
+export function projectGroupHandoffs(
+  entries: readonly GroupRoomEntry[],
+  options?: {
+    readonly currentMembersByChatId?: ReadonlyMap<string, { readonly name: string }>
+  },
+): readonly ProjectedGroupHandoff[] {
+  const byId = new Map<string, {
+    handoffId: string
+    sourceReplySeq?: number
+    taskId?: string
+    fromChatId: string
+    fromName: string
+    targetChatId: string
+    targetName: string
+    intent: string
+    riskFlag?: true
+    state: GroupHandoffState
+    outcome?: GroupHandoffOutcome
+    approvedPostSeq?: number
+    outcomeReplySeq?: number
+    reason?: GroupHandoffReasonCode
+    unavailableDetail?: string
+    createdAt: number
+    updatedAt: number
+  }>()
+
+  for (const entry of entries) {
+    if (entry.kind !== 'handoff') continue
+    const prev = byId.get(entry.handoffId)
+    if (prev === undefined) {
+      byId.set(entry.handoffId, {
+        handoffId: entry.handoffId,
+        ...(entry.sourceReplySeq === undefined ? {} : { sourceReplySeq: entry.sourceReplySeq }),
+        ...(entry.taskId === undefined ? {} : { taskId: entry.taskId }),
+        fromChatId: entry.fromChatId ?? '',
+        fromName: entry.fromName ?? '',
+        targetChatId: entry.targetChatId ?? '',
+        targetName: entry.targetName ?? '',
+        intent: entry.intent ?? '',
+        ...(entry.riskFlag === true ? { riskFlag: true as const } : {}),
+        state: entry.state,
+        ...(entry.outcome === undefined ? {} : { outcome: entry.outcome }),
+        ...(entry.approvedPostSeq === undefined ? {} : { approvedPostSeq: entry.approvedPostSeq }),
+        ...(entry.outcomeReplySeq === undefined ? {} : { outcomeReplySeq: entry.outcomeReplySeq }),
+        ...(entry.reason === undefined ? {} : { reason: entry.reason }),
+        ...(entry.unavailableDetail === undefined ? {} : { unavailableDetail: entry.unavailableDetail }),
+        createdAt: entry.at,
+        updatedAt: entry.at,
+      })
+    } else {
+      prev.state = entry.state
+      prev.updatedAt = Math.max(prev.updatedAt, entry.at)
+      if (entry.sourceReplySeq !== undefined) prev.sourceReplySeq = entry.sourceReplySeq
+      if (entry.taskId !== undefined) prev.taskId = entry.taskId
+      if (entry.fromChatId !== undefined && entry.fromChatId !== '') prev.fromChatId = entry.fromChatId
+      if (entry.fromName !== undefined && entry.fromName !== '') prev.fromName = entry.fromName
+      if (entry.targetChatId !== undefined && entry.targetChatId !== '') prev.targetChatId = entry.targetChatId
+      if (entry.targetName !== undefined && entry.targetName !== '') prev.targetName = entry.targetName
+      if (entry.intent !== undefined) prev.intent = entry.intent
+      if (entry.riskFlag === true) prev.riskFlag = true
+      if (entry.outcome !== undefined) prev.outcome = entry.outcome
+      if (entry.approvedPostSeq !== undefined) prev.approvedPostSeq = entry.approvedPostSeq
+      if (entry.outcomeReplySeq !== undefined) prev.outcomeReplySeq = entry.outcomeReplySeq
+      if (entry.reason !== undefined) prev.reason = entry.reason
+      if (entry.unavailableDetail !== undefined) prev.unavailableDetail = entry.unavailableDetail
+    }
+  }
+
+  const members = options?.currentMembersByChatId
+  const out: ProjectedGroupHandoff[] = []
+  for (const item of byId.values()) {
+    if (item.targetChatId === '') continue
+    const liveFrom = members !== undefined && item.fromChatId !== '' ? members.get(item.fromChatId) : undefined
+    const liveTarget = members !== undefined ? members.get(item.targetChatId) : undefined
+    const fromLeftGroup = members !== undefined && item.fromChatId !== '' && liveFrom === undefined
+    out.push({
+      handoffId: item.handoffId,
+      ...(item.sourceReplySeq === undefined ? {} : { sourceReplySeq: item.sourceReplySeq }),
+      ...(item.taskId === undefined ? {} : { taskId: item.taskId }),
+      fromChatId: item.fromChatId,
+      fromName: liveFrom?.name ?? (item.fromName || item.fromChatId),
+      ...(fromLeftGroup ? { fromLeftGroup: true as const } : {}),
+      targetChatId: item.targetChatId,
+      targetName: liveTarget?.name ?? (item.targetName || item.targetChatId),
+      intent: item.intent,
+      ...(item.riskFlag === true ? { riskFlag: true as const } : {}),
+      state: item.state,
+      ...(item.outcome === undefined ? {} : { outcome: item.outcome }),
+      ...(item.approvedPostSeq === undefined ? {} : { approvedPostSeq: item.approvedPostSeq }),
+      ...(item.outcomeReplySeq === undefined ? {} : { outcomeReplySeq: item.outcomeReplySeq }),
+      ...(item.reason === undefined ? {} : { reason: item.reason }),
+      ...(item.unavailableDetail === undefined ? {} : { unavailableDetail: item.unavailableDetail }),
+      createdAt: item.createdAt,
+      updatedAt: item.updatedAt,
+    })
+  }
+  out.sort((a, b) => (a.createdAt - b.createdAt) || a.handoffId.localeCompare(b.handoffId))
+  return out
 }
 
 function parseHandoffChain(raw: unknown): readonly string[] | undefined {
@@ -2087,6 +2344,57 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       ...(raw['direct'] === true ? { direct: true as const } : {}),
       ...(handoff === undefined ? {} : { handoff }),
       ...(handoffChain === undefined ? {} : { handoffChain }),
+    }
+  }
+  if (raw['kind'] === 'handoff') {
+    const handoffId = typeof raw['handoffId'] === 'string' && raw['handoffId'] !== '' ? raw['handoffId'] : undefined
+    const state = typeof raw['state'] === 'string' && VALID_HANDOFF_STATES.has(raw['state'] as GroupHandoffState)
+      ? raw['state'] as GroupHandoffState
+      : undefined
+    if (handoffId === undefined || state === undefined) return undefined
+    const sourceReplySeq = typeof raw['sourceReplySeq'] === 'number' && Number.isSafeInteger(raw['sourceReplySeq']) && raw['sourceReplySeq'] >= 1
+      ? raw['sourceReplySeq']
+      : undefined
+    const taskId = typeof raw['taskId'] === 'string' && raw['taskId'] !== '' ? raw['taskId'] : undefined
+    const fromChatId = typeof raw['fromChatId'] === 'string' && raw['fromChatId'] !== '' ? raw['fromChatId'] : undefined
+    const fromName = typeof raw['fromName'] === 'string' && raw['fromName'] !== '' ? raw['fromName'] : undefined
+    const targetChatId = typeof raw['targetChatId'] === 'string' && raw['targetChatId'] !== '' ? raw['targetChatId'] : undefined
+    const targetName = typeof raw['targetName'] === 'string' && raw['targetName'] !== '' ? raw['targetName'] : undefined
+    const intent = typeof raw['intent'] === 'string' ? raw['intent'] : undefined
+    const approvedPostSeq = typeof raw['approvedPostSeq'] === 'number' && Number.isSafeInteger(raw['approvedPostSeq']) && raw['approvedPostSeq'] >= 1
+      ? raw['approvedPostSeq']
+      : undefined
+    const outcome = typeof raw['outcome'] === 'string' && VALID_HANDOFF_OUTCOMES.has(raw['outcome'] as GroupHandoffOutcome)
+      ? raw['outcome'] as GroupHandoffOutcome
+      : undefined
+    const outcomeReplySeq = typeof raw['outcomeReplySeq'] === 'number' && Number.isSafeInteger(raw['outcomeReplySeq']) && raw['outcomeReplySeq'] >= 1
+      ? raw['outcomeReplySeq']
+      : undefined
+    const reason = typeof raw['reason'] === 'string' && VALID_HANDOFF_REASONS.has(raw['reason'] as GroupHandoffReasonCode)
+      ? raw['reason'] as GroupHandoffReasonCode
+      : undefined
+    const unavailableDetail = typeof raw['unavailableDetail'] === 'string' && raw['unavailableDetail'] !== ''
+      ? raw['unavailableDetail']
+      : undefined
+    return {
+      seq: raw['seq'],
+      kind: 'handoff',
+      at: raw['at'],
+      handoffId,
+      state,
+      ...(sourceReplySeq === undefined ? {} : { sourceReplySeq }),
+      ...(taskId === undefined ? {} : { taskId }),
+      ...(fromChatId === undefined ? {} : { fromChatId }),
+      ...(fromName === undefined ? {} : { fromName }),
+      ...(targetChatId === undefined ? {} : { targetChatId }),
+      ...(targetName === undefined ? {} : { targetName }),
+      ...(intent === undefined ? {} : { intent }),
+      ...(raw['riskFlag'] === true ? { riskFlag: true as const } : {}),
+      ...(approvedPostSeq === undefined ? {} : { approvedPostSeq }),
+      ...(outcome === undefined ? {} : { outcome }),
+      ...(outcomeReplySeq === undefined ? {} : { outcomeReplySeq }),
+      ...(reason === undefined ? {} : { reason }),
+      ...(unavailableDetail === undefined ? {} : { unavailableDetail }),
     }
   }
   if (raw['kind'] === 'system') {
@@ -2347,7 +2655,7 @@ export function formatReadRoomPosts(
   const afterSeq = parseOptionalAfterSeq(args)
   const beforeSeq = parseOptionalBeforeSeq(args)
   const limit = parsePositiveLimit(args, GROUP_POSTS_DEFAULT_LIMIT, GROUP_POSTS_MAX_LIMIT)
-  let filtered = snapshot.roomPosts
+  let filtered = snapshot.roomPosts.filter(entry => entry.kind !== 'handoff')
   if (afterSeq !== undefined) {
     filtered = filtered.filter(entry => entry.seq > afterSeq)
   }
@@ -2383,6 +2691,9 @@ export function formatReadRoomPosts(
         author: entry.authorName,
         chat_id: entry.chatId,
       }
+    }
+    if (entry.kind === 'handoff') {
+      return { seq: entry.seq, kind: 'handoff', at: entry.at }
     }
     const { summary, truncated: summaryTruncated } = summarizeRoomReplyFirstParagraph(entry.output)
     return {
@@ -2526,7 +2837,7 @@ export function formatSearchGroup(snapshot: GroupContextSnapshot, rawArgs: unkno
   const matches: Record<string, unknown>[] = []
   for (let i = snapshot.roomPosts.length - 1; i >= 0 && matches.length < limit; i -= 1) {
     const entry = snapshot.roomPosts[i]!
-    if (entry.kind === 'system') continue
+    if (entry.kind === 'system' || entry.kind === 'handoff') continue
     const haystack = entry.kind === 'post' ? entry.text : `${entry.authorName}\n${entry.output}`
     if (!haystack.toLowerCase().includes(needle)) continue
     matches.push(entry.kind === 'post'

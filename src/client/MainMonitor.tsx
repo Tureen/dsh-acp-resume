@@ -187,12 +187,15 @@ export interface MainMonitorWorkbenchActions {
   readonly readGroupImage?: (groupId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
   /** Retry ONE failed Bot reply in a Group Room without re-parsing `@` or duplicating the user post (D100 Round-2 P0 #1). */
   readonly retryGroupReply?: (groupId: string, chatId: string, replySeq: number) => Promise<{ readonly retriedChatId: string; readonly inReplyToSeq: number }>
-  /** Human-approved peer or shared-task handoff inside a Group Room (D104). */
+  /** Human-approved peer or shared-task handoff inside a Group Room (D104 / D116). */
   readonly approveGroupHandoff?: (groupId: string, input: {
     readonly targetChatId: string
     readonly sourceReplySeq?: number
     readonly taskId?: string
-  }) => Promise<{ readonly alreadyApproved: boolean }>
+    readonly handoffId?: string
+  }) => Promise<{ readonly alreadyApproved: boolean; readonly noOp?: boolean }>
+  /** Persist an `ignored` decision for a pending handoff (D116 #18). */
+  readonly ignoreGroupHandoff?: (groupId: string, handoffId: string) => Promise<void>
   /** D101-G: Read-only workspace-contained text file preview for standalone workbench Markdown links. */
   readonly readFile?: (chatId: string, path: string) => Promise<WorkbenchFilePreviewData>
   /** D101-G: Reveal or open a file path on the host OS via `session/openWorkspacePath`. */
@@ -2877,6 +2880,9 @@ function MainMonitorView({
             onApproveHandoff={workbench.approveGroupHandoff === undefined
               ? undefined
               : (groupId, input) => workbench.approveGroupHandoff!(groupId, input)}
+            onIgnoreHandoff={workbench.ignoreGroupHandoff === undefined
+              ? undefined
+              : (groupId, handoffId) => workbench.ignoreGroupHandoff!(groupId, handoffId)}
             locateRunningChat={locateChatRequest?.groupId === selectedGroup.id ? locateChatRequest : undefined}
             onStopMember={workbench.stopChat === undefined
               ? undefined

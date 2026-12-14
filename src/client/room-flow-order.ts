@@ -10,8 +10,9 @@
  * 3. Stable key across lifecycle: `connecting` -> `running` -> settled `reply` for `(postSeq, chatId)`
  *    share the EXACT SAME key `${postSeq}:${chatId}` so virtualized rows transform in-place without
  *    remounting or jumping from the bottom of the stream.
- * 4. Handoff grouping: a handoff reply (and its running/connecting card) triggered from peer A's reply
- *    attaches into peer A's post block with `handoffFromName = A`, never detached at the bottom.
+ * 4. Handoff tail placement (D116): approved handoff replies (and their running/connecting cards)
+ *    land chronologically at the stream tail (`post.seq`), carrying `handoffFromName = A` so their
+ *    header displays `← 由 A 交接` without tucking new results back into ancient post blocks.
  * 5. Direct-chat folding (D107): consecutive `direct: true` posts/replies for the same Bot in the
  *    Group Room collapse into one compact `direct-cluster` strip.
  *
@@ -112,25 +113,21 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
     }
   }
 
-  // 2. Index replies by seq so handoff posts/replies can attach into their source reply's root post block.
+  // 2. Index replies and handoff posts so every approved handoff reply preserves `handoffFromName`
+  // while staying at its chronological tail position (D116 §2: never tucked back into ancient blocks).
   const replyBySeq = new Map<number, PanelGroupReplyPost>()
   const postBySeq = new Map<number, PanelGroupUserPost>()
+  const handoffPostFromName = new Map<number, string>()
   for (const entry of scopedEntries) {
     if (entry.kind === 'reply') replyBySeq.set(entry.seq, entry)
     else if (entry.kind === 'post') postBySeq.set(entry.seq, entry)
   }
-
-  // Map a synthetic handoff post `seq` -> { rootPostSeq, fromName } when its sourceReply belongs to a visible post block.
-  const foldedHandoffPost = new Map<number, { readonly rootPostSeq: number; readonly fromName: string }>()
   for (const entry of scopedEntries) {
-    if (entry.kind !== 'post' || entry.handoff?.sourceReplySeq === undefined) continue
-    const srcReply = replyBySeq.get(entry.handoff.sourceReplySeq)
-    if (srcReply === undefined) continue
-    const rootSeq = resolveRootPostSeq(srcReply, postBySeq, replyBySeq)
-    // D113 B9: Never fold a handoff post into a collapsed `direct` post (which has no main-room block);
-    // let it render in the main room so its reply preserves `← 由 X 交接`.
-    if (rootSeq !== undefined && postBySeq.has(rootSeq) && !directPostTarget.has(rootSeq)) {
-      foldedHandoffPost.set(entry.seq, { rootPostSeq: rootSeq, fromName: srcReply.authorName })
+    if (entry.kind !== 'post' || entry.handoff === undefined) continue
+    const fromName = entry.handoff.fromName
+      ?? (entry.handoff.sourceReplySeq !== undefined ? replyBySeq.get(entry.handoff.sourceReplySeq)?.authorName : undefined)
+    if (fromName !== undefined && fromName !== '') {
+      handoffPostFromName.set(entry.seq, fromName)
     }
   }
 
@@ -234,8 +231,6 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
     }
 
     if (entry.kind === 'post') {
-      // Handoff post whose sourceReply is in a visible block does not create a separate detached block.
-      if (foldedHandoffPost.has(entry.seq)) continue
       // D113 B2: Attach an in-flight steer (`补充`) post into the owning post block ABOVE the target's reply card
       // so causal order always reads: Original Post -> Steer Supplement -> Settled/Running Reply.
       if (entry.steered === true && entry.mentions.length > 0) {
@@ -270,24 +265,14 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
     const directSourceReply = entry.handoff?.sourceReplySeq !== undefined
       ? replyBySeq.get(entry.handoff.sourceReplySeq)
       : undefined
-    const handoffInfo = foldedHandoffPost.get(entry.inReplyToSeq)
-      ?? (directSourceReply !== undefined
-        ? (() => {
-            const root = resolveRootPostSeq(directSourceReply, postBySeq, replyBySeq)
-            return root !== undefined && blockReplies.has(root) ? { rootPostSeq: root, fromName: directSourceReply.authorName } : undefined
-          })()
-        : undefined)
+    const replyHandoffFrom = entry.handoff?.fromName
+      ?? handoffPostFromName.get(entry.inReplyToSeq)
+      ?? directSourceReply?.authorName
 
-    if (handoffInfo !== undefined && blockReplies.has(handoffInfo.rootPostSeq)) {
-      blockReplies.get(handoffInfo.rootPostSeq)!.push({ entry, handoffFromName: handoffInfo.fromName })
-      continue
-    }
     if (entry.inReplyToSeq > 0 && blockReplies.has(entry.inReplyToSeq)) {
-      // D113 B9: Even when a handoff originated from a collapsed direct chat (so its sourceReply is not
-      // in a main-room block), preserve `handoffFromName` so the reply still shows `← 由 X 交接`.
       blockReplies.get(entry.inReplyToSeq)!.push({
         entry,
-        ...(directSourceReply === undefined ? {} : { handoffFromName: directSourceReply.authorName }),
+        ...(replyHandoffFrom === undefined ? {} : { handoffFromName: replyHandoffFrom }),
       })
       continue
     }
@@ -304,17 +289,13 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
     explicitRootSeq?: number,
     explicitReplyToSeq?: number,
   ): { readonly postSeq: number | undefined; readonly handoffFromName?: string } => {
-    if (explicitRootSeq !== undefined && blockReplies.has(explicitRootSeq)) {
-      return { postSeq: explicitRootSeq }
+    if (explicitReplyToSeq !== undefined && blockReplies.has(explicitReplyToSeq)) {
+      const fromName = handoffPostFromName.get(explicitReplyToSeq)
+      return { postSeq: explicitReplyToSeq, ...(fromName === undefined ? {} : { handoffFromName: fromName }) }
     }
-    if (explicitReplyToSeq !== undefined) {
-      const folded = foldedHandoffPost.get(explicitReplyToSeq)
-      if (folded !== undefined && blockReplies.has(folded.rootPostSeq)) {
-        return { postSeq: folded.rootPostSeq, handoffFromName: folded.fromName }
-      }
-      if (blockReplies.has(explicitReplyToSeq)) {
-        return { postSeq: explicitReplyToSeq }
-      }
+    if (explicitRootSeq !== undefined && blockReplies.has(explicitRootSeq)) {
+      const fromName = handoffPostFromName.get(explicitRootSeq)
+      return { postSeq: explicitRootSeq, ...(fromName === undefined ? {} : { handoffFromName: fromName }) }
     }
     // Fallback when host snapshot lacks `inReplyToSeq` (e.g. older host or optimistic connecting before RPC reply):
     // find the newest post mentioning `chatId`, otherwise the newest visible post in the room.
@@ -397,7 +378,13 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
     }
 
     const post = slot.post
-    out.push({ kind: 'post', key: `post:${post.seq}`, entry: post })
+    const replies = [...(blockReplies.get(post.seq) ?? [])]
+    const actives = [...(blockActives.get(post.seq) ?? [])]
+    // D116 §2: Synthetic handoff approval posts do NOT render a redundant user bubble once their
+    // running/connecting/settled reply card is present at the tail (card header carries `← 由 A 交接`).
+    if (post.handoff === undefined || (replies.length === 0 && actives.length === 0)) {
+      out.push({ kind: 'post', key: `post:${post.seq}`, entry: post })
+    }
     const steerPosts = blockSteerPosts.get(post.seq)
     if (steerPosts !== undefined) {
       for (const steerPost of steerPosts) {
@@ -405,8 +392,6 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
       }
     }
 
-    const replies = [...(blockReplies.get(post.seq) ?? [])]
-    const actives = [...(blockActives.get(post.seq) ?? [])]
     const activeChatsInBlock = new Set(actives.map(a => a.member.chatId))
 
     // D110 (B4): In-place ordering within each post block is determined strictly by CALL ORDER
@@ -529,35 +514,6 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
   }
 
   return out
-}
-
-function resolveRootPostSeq(
-  reply: PanelGroupReplyPost,
-  postBySeq: ReadonlyMap<number, PanelGroupUserPost>,
-  replyBySeq: ReadonlyMap<number, PanelGroupReplyPost>,
-): number | undefined {
-  let cursor: PanelGroupReplyPost | undefined = reply
-  const seen = new Set<number>()
-  while (cursor !== undefined && !seen.has(cursor.seq)) {
-    seen.add(cursor.seq)
-    if (cursor.handoff?.sourceReplySeq !== undefined) {
-      const parentReply = replyBySeq.get(cursor.handoff.sourceReplySeq)
-      if (parentReply !== undefined) {
-        cursor = parentReply
-        continue
-      }
-    }
-    const post = postBySeq.get(cursor.inReplyToSeq)
-    if (post?.handoff?.sourceReplySeq !== undefined) {
-      const parentReply = replyBySeq.get(post.handoff.sourceReplySeq)
-      if (parentReply !== undefined) {
-        cursor = parentReply
-        continue
-      }
-    }
-    return cursor.inReplyToSeq > 0 ? cursor.inReplyToSeq : undefined
-  }
-  return reply.inReplyToSeq > 0 ? reply.inReplyToSeq : undefined
 }
 
 function buildFocusedFlowItems<M extends FlowMemberLike>(

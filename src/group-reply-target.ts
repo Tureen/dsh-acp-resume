@@ -17,7 +17,7 @@
  */
 
 export interface ImplicitGroupReplyEntry {
-  readonly kind: 'post' | 'reply' | 'system'
+  readonly kind: 'post' | 'reply' | 'system' | 'handoff'
   readonly seq?: number
   readonly inReplyToSeq?: number
   readonly chatId?: string
@@ -81,10 +81,10 @@ export function resolveImplicitGroupReplyTarget(
     }
   }
 
-  // Rule 1: Tail non-system entry is an explicit `@` user post -> target its last mentioned member.
+  // Rule 1: Tail non-system/non-handoff entry is an explicit `@` user post -> target its last mentioned member.
   let tail: ImplicitGroupReplyEntry | undefined
   for (let i = entries.length - 1; i >= 0; i -= 1) {
-    if (entries[i]!.kind !== 'system') {
+    if (entries[i]!.kind === 'post' || entries[i]!.kind === 'reply') {
       tail = entries[i]
       break
     }

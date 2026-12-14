@@ -121,6 +121,7 @@ export interface PanelGroupRecord {
   readonly hostChatId?: string
   readonly revision?: number
   readonly blockedTaskCount?: number
+  readonly pendingHandoffCount?: number
   readonly members: readonly PanelGroupMember[]
   readonly createdAt: number
   readonly updatedAt: number
@@ -134,10 +135,67 @@ export interface PanelMemoryExcerptMeta {
   readonly at?: number
 }
 
-/** Metadata recorded on a human-approved handoff post or its resulting Bot reply (D104). */
-export interface PanelGroupHandoffMeta {
+/** Lifecycle state of a persisted Group Room handoff entity (D116). */
+export type PanelGroupHandoffState =
+  | 'pending'
+  | 'approved'
+  | 'ignored'
+  | 'handled-directly'
+  | 'superseded'
+  | 'target-unavailable'
+  | 'expired'
+
+export type PanelGroupHandoffOutcome = 'pending' | 'completed' | 'failed'
+
+export type PanelGroupHandoffReasonCode =
+  | 'user-approved'
+  | 'user-ignored'
+  | 'direct-mention'
+  | 'target-started'
+  | 'author-completed'
+  | 'task-done'
+  | 'task-reassigned'
+  | 'replaced-by-newer'
+  | 'target-removed'
+  | 'backend-unavailable'
+  | 'timeout-30m'
+  | 'legacy-migration'
+
+/** Host-projected event-sourced handoff record (D116). */
+export interface PanelGroupHandoff {
+  readonly handoffId: string
   readonly sourceReplySeq?: number
   readonly taskId?: string
+  readonly fromChatId: string
+  readonly fromName: string
+  readonly fromLeftGroup?: true
+  readonly targetChatId: string
+  readonly targetName: string
+  readonly intent: string
+  readonly riskFlag?: true
+  readonly state: PanelGroupHandoffState
+  readonly outcome?: PanelGroupHandoffOutcome
+  readonly approvedPostSeq?: number
+  readonly outcomeReplySeq?: number
+  readonly reason?: PanelGroupHandoffReasonCode
+  readonly unavailableDetail?: string
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+/** Per-member sendability projection (D116). */
+export interface PanelGroupMemberAvailability {
+  readonly busy: boolean
+  readonly unavailableReason?: string
+}
+
+/** Metadata recorded on a human-approved handoff post or its resulting Bot reply (D104 / D116). */
+export interface PanelGroupHandoffMeta {
+  readonly handoffId?: string
+  readonly sourceReplySeq?: number
+  readonly taskId?: string
+  readonly fromChatId?: string
+  readonly fromName?: string
   readonly targetChatId: string
   readonly approvedAt: number
   readonly by: 'user'
@@ -253,13 +311,15 @@ export interface PanelGroupBoard {
   readonly sourcePostSeq?: number
 }
 
-/** Snapshot of one Group's shared domain (tasks + deleted tasks + per-member boards, D101-B / D101-C). */
+/** Snapshot of one Group's shared domain (tasks + deleted tasks + per-member boards + handoffs + availability, D101-B / D101-C / D116). */
 export interface GroupDomainSnapshot {
   readonly status: 'loading' | 'ready' | 'error' | 'gone'
   readonly tasksRevision: number
   readonly tasks: readonly PanelGroupTask[]
   readonly deletedTasks: readonly PanelGroupTask[]
   readonly boards: readonly PanelGroupBoard[]
+  readonly handoffs?: readonly PanelGroupHandoff[]
+  readonly memberAvailability?: Readonly<Record<string, PanelGroupMemberAvailability>>
   readonly error?: string
   readonly fetchedAt?: number
 }
@@ -299,11 +359,12 @@ export interface WorkbenchStateSnapshot {
   readonly fetchedAt?: number
 }
 
-/** Snapshot of one Group Room's stream (D100). */
+/** Snapshot of one Group Room's stream + authoritative projected handoffs (D100 / D116). */
 export interface GroupRoomSnapshot {
   readonly status: 'loading' | 'ready' | 'error' | 'gone'
   readonly group?: PanelGroupRecord
   readonly entries: readonly PanelGroupRoomEntry[]
+  readonly handoffs?: readonly PanelGroupHandoff[]
   readonly error?: string
   readonly fetchedAt?: number
 }

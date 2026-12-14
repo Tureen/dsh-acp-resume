@@ -250,11 +250,12 @@ describe('D104 Handoff Approval — Host, Security, Prompt Injection & Idempoten
 
       // Seed user post #1 + reply #2 from A proposing `@Builder` + task T-1 created during post #1 assigned to B.
       const roomLog = (pool as unknown as { groupLog: { append: (gid: string, entry: unknown) => { seq: number } } }).groupLog
+      const now = Date.now()
       const post1 = roomLog.append(group.id, {
-        kind: 'post', at: 1000, author: 'user', text: '开始探索', mentions: [startA.chatId], mentionNames: ['Architect'],
+        kind: 'post', at: now - 2000, author: 'user', text: '开始探索', mentions: [startA.chatId], mentionNames: ['Architect'],
       })
       const reply2 = roomLog.append(group.id, {
-        kind: 'reply', at: 2000, inReplyToSeq: post1.seq, chatId: startA.chatId, botId: botA.id,
+        kind: 'reply', at: now - 1000, inReplyToSeq: post1.seq, chatId: startA.chatId, botId: botA.id,
         authorName: 'Architect', cwd, turnSeq: 1,
         output: '探索完毕。请 @Builder 开始只读盘点构建脚本。',
         stopReason: 'completed',
@@ -284,8 +285,8 @@ describe('D104 Handoff Approval — Host, Security, Prompt Injection & Idempoten
         groupId: group.id, targetChatId: startB.chatId, sourceReplySeq: reply2.seq,
       })
       expect(approved1.alreadyApproved).toBe(false)
-      expect(approved1.post.handoff?.sourceReplySeq).toBe(reply2.seq)
-      expect(approved1.post.handoff?.targetChatId).toBe(startB.chatId)
+      expect(approved1.post?.handoff?.sourceReplySeq).toBe(reply2.seq)
+      expect(approved1.post?.handoff?.targetChatId).toBe(startB.chatId)
 
       await waitFor(() => { expect(sentCalls).toHaveLength(1) })
       expect(sentCalls[0]!.message).not.toContain('只读盘点构建脚本')
@@ -519,6 +520,19 @@ describe('D104 Client UI + D105 §0 Left-Rail Mini Avatars & Exception-Only Head
       members: [{ chatId: 'chat-a', displayName: '主架构师' }, { chatId: 'chat-b', displayName: '构建师' }],
       createdAt: 1, updatedAt: 1, revision: 1,
     }
+    const pendingHandoff = {
+      handoffId: 'ho-1',
+      sourceReplySeq: 2,
+      taskId: 'T-1',
+      fromChatId: 'chat-a',
+      fromName: '主架构师',
+      targetChatId: 'chat-b',
+      targetName: '构建师',
+      intent: '核对 0.2.5 构建脚本',
+      state: 'pending' as const,
+      createdAt: 2000,
+      updatedAt: 2000,
+    }
     const domainSnap: GroupDomainSnapshot = {
       status: 'ready', tasksRevision: 1,
       tasks: [{
@@ -530,6 +544,7 @@ describe('D104 Client UI + D105 §0 Left-Rail Mini Avatars & Exception-Only Head
       } satisfies PanelGroupTask],
       deletedTasks: [],
       boards: [],
+      handoffs: [pendingHandoff],
     }
     const domain: GroupDomainSourceFace = {
       getSnapshot: () => domainSnap,
@@ -547,6 +562,7 @@ describe('D104 Client UI + D105 §0 Left-Rail Mini Avatars & Exception-Only Head
           stopReason: 'completed', durationMs: 1200,
         },
       ],
+      handoffs: [pendingHandoff],
     }
     const roomSource: GroupRoomSourceFace = {
       getSnapshot: () => roomSnap,
@@ -560,6 +576,7 @@ describe('D104 Client UI + D105 §0 Left-Rail Mini Avatars & Exception-Only Head
       loadEntry: async () => ({ kind: 'turn', seq: 1, message: '', output: '' }),
     }
     const onApproveHandoff = vi.fn(async () => ({ alreadyApproved: false }))
+    const onIgnoreHandoff = vi.fn(async () => {})
 
     const { container } = render(
       <GroupRoomView
@@ -571,6 +588,7 @@ describe('D104 Client UI + D105 §0 Left-Rail Mini Avatars & Exception-Only Head
         sourceFor={() => detail}
         onPostMessage={async () => ({ wokenChatIds: [], steeredChatIds: [], skipped: [] })}
         onApproveHandoff={onApproveHandoff}
+        onIgnoreHandoff={onIgnoreHandoff}
         onOpenChat={() => {}}
         onOpenGroupSettings={() => {}}
         t={t}
@@ -582,18 +600,22 @@ describe('D104 Client UI + D105 §0 Left-Rail Mini Avatars & Exception-Only Head
     expect(container.querySelector('[data-room-member-cwd-diff="chat-b"]')?.textContent).toBe('build')
     expect(container.querySelector('[data-room-member-host="chat-a"]')?.textContent).toBe(zh.workbenchGroupHostBadge)
 
-    // Both reply handoff bar AND task card handoff button are visible before approval!
-    expect(container.querySelector('[data-room-handoff-bar="2:chat-b"]')).not.toBeNull()
+    // D116 §2: Approval lives in right-rail "待你拍板" (`[data-decision-handoff="ho-1"]`), NOT inline in the reply card!
+    expect(container.querySelector('[data-room-handoff-bar]')).toBeNull()
+    expect(container.querySelector('[data-room-handoff-trace="ho-1"]')?.getAttribute('data-room-handoff-state')).toBe('pending')
+    expect(container.querySelector('[data-decision-handoff="ho-1"]')).not.toBeNull()
     expect(container.querySelector('[data-domain-task-handoff="T-1"]')).not.toBeNull()
 
-    // Click `[允许]` on reply card -> calls RPC and flips BOTH reply card AND same-turn task card to `已交接给 构建师`!
+    // Click `[允许]` in right-rail decision center -> calls RPC with handoffId!
     await act(async () => {
-      fireEvent.click(container.querySelector('[data-room-handoff-approve="2:chat-b"]')!)
+      fireEvent.click(container.querySelector('[data-decision-approve="ho-1"]')!)
     })
-    expect(onApproveHandoff).toHaveBeenCalledWith('grp-1', { targetChatId: 'chat-b', sourceReplySeq: 2 })
-    expect(container.querySelector('[data-room-handoff-approved="2:chat-b"]')?.textContent).toContain('已交接给 构建师')
-    expect(container.querySelector('[data-domain-task-handoff-approved="T-1"]')?.textContent).toContain('已交接给 构建师')
-    expect(container.querySelector('[data-domain-task-handoff="T-1"]')).toBeNull()
+    expect(onApproveHandoff).toHaveBeenCalledWith('grp-1', {
+      handoffId: 'ho-1',
+      targetChatId: 'chat-b',
+      sourceReplySeq: 2,
+      taskId: 'T-1',
+    })
   })
 
   it('D105 §0 Left Rail: ZERO tree chevron, ZERO indented member rows, 8-member group shows 3 prioritized avatars + "+5" overflow pill', () => {
