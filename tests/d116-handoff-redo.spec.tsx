@@ -10,7 +10,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => {
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => {
   const mkIcon = (name: string) => (props: Record<string, unknown>) =>
     createElement('svg', { 'data-icon': name, ...props })
   const Button = forwardRef<HTMLButtonElement, { children?: ReactNode; onClick?: () => void; icon?: ReactNode; variant?: string; disabled?: boolean; [k: string]: unknown }>(

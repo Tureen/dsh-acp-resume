@@ -38,11 +38,13 @@ import {
   type FlowTurnRailItem,
 } from './conversation-flow.tsx'
 import { extractReplySummary, extractUserPostPreview, stripLeadingRoutingMentions } from './room-reply-card.ts'
+import { isBackendFaultReply } from './backend-fault-reply.ts'
 import { buildOrderedRoomFlowItems, type OrderedRoomFlowItem } from './room-flow-order.ts'
 import { ContextRingIcon, formatUsedPercent, UsageBar, usagePercentOf, usageVisible } from './turn-status.tsx'
 import { groupDraftKey, groupFocusDraftKey, readComposerDraft, writeComposerDraft } from './draft-storage.ts'
 import type { FollowTurn } from './live-source.ts'
 import type { LiveFrame } from '../live-buffer.ts'
+import { isContextCompactedDrop, type TurnUsage } from '../turn-events.ts'
 import { resolveImplicitGroupReplyTarget } from '../group-reply-target.ts'
 import { extractReplyHandoffProposals, parseRoomMentions, type AmbiguousMention, type MentionCandidate } from '../room-mentions.ts'
 import type { PanelTranslate } from './locales.ts'
@@ -125,6 +127,9 @@ function formatRoomSystemNoticeText(
   t: PanelTranslate,
   entry: Extract<PanelGroupRoomEntry, { readonly kind: 'system' }>,
 ): string {
+  if (entry.event === 'session-rebuilt') {
+    return t('roomSystemSessionRebuilt', { name: entry.authorName })
+  }
   if (entry.event === 'task-transferred') {
     return t('roomSystemTaskTransferred', { summary: entry.summary ?? `${entry.taskId ?? ''} → ${entry.authorName}` })
   }
@@ -1343,6 +1348,25 @@ const styles = {
     lineHeight: '18px',
     color: 'var(--dsw-alias-label-tertiary)',
   },
+  compactedTagBtn: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    padding: '0 2px',
+    border: 'none',
+    background: 'transparent',
+    fontFamily: 'inherit',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-tertiary)',
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+  },
+  compactedDetailLine: {
+    margin: '2px 0 0',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '18px',
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
   memberPillHostTag: {
     fontSize: FONT_SIZE_MICRO,
     lineHeight: '16px',
@@ -1835,15 +1859,49 @@ const CONTEXT_NEAR_FULL_PERCENT = 80
  * - Shows a compact amber dot + count next to the ring whenever any member exceeds 80% context.
  * - Clicking opens a body-portaled `MenuSurface` listing all group members sorted descending by usage.
  */
+function formatExactTokenCount(value: number): string {
+  return Math.max(0, Math.round(value)).toLocaleString('en-US')
+}
+
+function formatContextRingTitle(
+  name: string,
+  usage: TurnUsage | undefined,
+  percent: number | undefined,
+  compactedAt: number | undefined,
+  now: number,
+  t: PanelTranslate,
+): string {
+  const current = usage === undefined || percent === undefined
+    ? t('roomContextUnreported')
+    : usage.kind === 'percent'
+      ? `${formatUsedPercent(percent)}%`
+      : `${formatUsedPercent(percent)}% (${formatExactTokenCount(usage.used)})`
+  const limit = usage === undefined
+    ? '—'
+    : usage.kind === 'percent'
+      ? '100%'
+      : formatExactTokenCount(usage.size)
+  const compacted = compactedAt !== undefined
+    ? formatTurnTimeTitle(t, { at: compactedAt }, now)
+    : t('roomContextCompactedNever')
+  return t('roomContextTitleDetail', { name, current, limit, compacted })
+}
+
 function GroupContextUsageControl({
   members,
   activeTargetMember,
   focusedChatId,
+  fallbackUsageByChat,
+  lastCompactedAtByChat,
+  now,
   t,
 }: {
   readonly members: readonly ResolvedRoomMember[]
   readonly activeTargetMember: ResolvedRoomMember | undefined
   readonly focusedChatId?: string
+  readonly fallbackUsageByChat?: ReadonlyMap<string, TurnUsage>
+  readonly lastCompactedAtByChat?: ReadonlyMap<string, number>
+  readonly now: number
   readonly t: PanelTranslate
 }): ReactNode {
   const [open, setOpen] = useState(false)
@@ -1853,7 +1911,7 @@ function GroupContextUsageControl({
 
   const rows = useMemo(() => {
     const list = members.map((member) => {
-      const usage = member.chat.latestUsage
+      const usage = member.chat.latestUsage ?? fallbackUsageByChat?.get(member.chatId)
       const percent = usagePercentOf(usage)
       const nearFull = percent !== undefined && percent > CONTEXT_NEAR_FULL_PERCENT
       return { member, usage, percent, nearFull }
@@ -1865,15 +1923,41 @@ function GroupContextUsageControl({
       return a.member.name.localeCompare(b.member.name)
     })
     return list
-  }, [members])
+  }, [fallbackUsageByChat, members])
 
   const nearFullRows = useMemo(() => rows.filter(r => r.nearFull), [rows])
-  const activeUsage = activeTargetMember?.chat.latestUsage
+  const activeUsage = activeTargetMember === undefined
+    ? undefined
+    : (activeTargetMember.chat.latestUsage ?? fallbackUsageByChat?.get(activeTargetMember.chatId))
   // D113 B7: In Focus Direct View, strictly bind the primary context meter to the focused Bot
   // (never silently fall back to a different member's percentage when the focused Bot is unreported).
-  const displayUsage = focusedChatId !== undefined
-    ? (usageVisible(activeUsage) ? activeUsage : undefined)
-    : (usageVisible(activeUsage) ? activeUsage : rows.find(r => usageVisible(r.usage))?.usage)
+  const displayRow = focusedChatId !== undefined
+    ? (usageVisible(activeUsage) && activeTargetMember !== undefined
+      ? { member: activeTargetMember, usage: activeUsage, percent: usagePercentOf(activeUsage) }
+      : undefined)
+    : (usageVisible(activeUsage) && activeTargetMember !== undefined
+      ? { member: activeTargetMember, usage: activeUsage, percent: usagePercentOf(activeUsage) }
+      : rows.find(r => usageVisible(r.usage)))
+  const displayUsage = displayRow?.usage
+  const triggerTitle = displayRow !== undefined
+    ? formatContextRingTitle(
+      displayRow.member.name,
+      displayRow.usage,
+      displayRow.percent,
+      lastCompactedAtByChat?.get(displayRow.member.chatId) ?? displayRow.member.chat.lastCompactedAt,
+      now,
+      t,
+    )
+    : activeTargetMember !== undefined
+      ? formatContextRingTitle(
+        activeTargetMember.name,
+        undefined,
+        undefined,
+        lastCompactedAtByChat?.get(activeTargetMember.chatId) ?? activeTargetMember.chat.lastCompactedAt,
+        now,
+        t,
+      )
+      : undefined
 
   const updateCoords = useCallback(() => {
     const rect = triggerRef.current?.getBoundingClientRect()
@@ -1931,9 +2015,14 @@ function GroupContextUsageControl({
           const isCurrentTarget = activeTargetMember?.chatId === row.member.chatId
           const percentText = row.percent === undefined ? t('roomContextUnreported') : `${formatUsedPercent(row.percent)}%`
           const warnColor = 'var(--dsw-alias-state-warn-primary, #D97706)'
-          const rowTitle = row.usage !== undefined && row.usage.kind !== 'percent'
-            ? `${row.member.name}: ${Math.round(row.usage.used).toLocaleString('en-US')} / ${Math.round(row.usage.size).toLocaleString('en-US')} (${percentText})`
-            : `${row.member.name}: ${percentText}`
+          const rowTitle = formatContextRingTitle(
+            row.member.name,
+            row.usage,
+            row.percent,
+            lastCompactedAtByChat?.get(row.member.chatId) ?? row.member.chat.lastCompactedAt,
+            now,
+            t,
+          )
           return (
             <div
               key={row.member.chatId}
@@ -1984,6 +2073,7 @@ function GroupContextUsageControl({
         className="acp-context-trigger"
         style={styles.contextTriggerBtn}
         data-room-context-trigger=""
+        title={triggerTitle}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={t('roomContextPopoverAria')}
@@ -1997,7 +2087,7 @@ function GroupContextUsageControl({
         }}
       >
         {displayUsage !== undefined ? (
-          <UsageBar usage={displayUsage} compact t={t} />
+          <UsageBar usage={displayUsage} compact title={triggerTitle} t={t} />
         ) : focusedChatId !== undefined ? (
           <span
             style={{ fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-tertiary)', whiteSpace: 'nowrap' }}
@@ -2181,6 +2271,11 @@ const GroupReplyCard = memo(function GroupReplyCard({
   memberInFlight,
   authorDeleted,
   supersededByRetry,
+  compacted = false,
+  showFreshSessionTrace = false,
+  mentionCandidates,
+  resettingSession = false,
+  onResetSession,
   backendDisplay,
   handoffTraces,
   onSelectHandoffTrace,
@@ -2207,6 +2302,13 @@ const GroupReplyCard = memo(function GroupReplyCard({
   readonly memberInFlight: boolean
   readonly authorDeleted?: boolean
   readonly supersededByRetry?: boolean
+  /** True when context dropped >= 15 percentage points or compacted on this turn (D117 Phase 3a). */
+  readonly compacted?: boolean
+  /** True when this reply ran on a fresh session and no adjacent `session-rebuilt` system notice already explains it. */
+  readonly showFreshSessionTrace?: boolean
+  readonly mentionCandidates?: readonly MentionCandidate[]
+  readonly resettingSession?: boolean
+  readonly onResetSession?: (chatId: string) => void
   readonly backendDisplay?: string
   /** Host-projected event-sourced handoff traces linked to this reply (D116 §2; zero inline action buttons). */
   readonly handoffTraces?: readonly PanelGroupHandoff[]
@@ -2224,6 +2326,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
   const cardKey = explicitCardKey ?? `${entry.inReplyToSeq > 0 ? entry.inReplyToSeq : entry.seq}:${entry.chatId}`
   const processTriggerRef = useRef<HTMLButtonElement>(null)
   const [focusReplyOpen, setFocusReplyOpen] = useState(false)
+  const [compactedDetailOpen, setCompactedDetailOpen] = useState(false)
   const [fullState, setFullState] = useState<
     | { readonly status: 'idle' | 'loading' | 'error' }
     | { readonly status: 'ready'; readonly entry: FullEntry }
@@ -2241,9 +2344,15 @@ const GroupReplyCard = memo(function GroupReplyCard({
     return () => { alive = false }
   }, [entry.chatId, entry.turnSeq, expanded, focusMode, fullState.status, sourceFor])
 
-  // DESIGN-SYSTEM §八.2 + F12: completed turns & superseded retried errors stay quiet (no dot noise); only active error/aborted show a badge.
-  const isSupersededError = entry.stopReason === 'error' && supersededByRetry === true
+  const rawBlocks: readonly ViewBlock[] = fullState.status === 'ready' && fullState.entry.kind === 'turn' && fullState.entry.blocks !== undefined
+    ? fullState.entry.blocks
+    : []
+
+  // D117 Phase 3a: Classify settled `completed` backend fault phrases (0 tool calls, exact literal phrase match) as failure cards client-side.
+  const matchedBackendFault = isBackendFaultReply(entry, rawBlocks)
+  const isSupersededError = (entry.stopReason === 'error' || matchedBackendFault) && supersededByRetry === true
   const isActiveError = entry.stopReason === 'error' && !isSupersededError
+  const isBackendFault = matchedBackendFault && !isSupersededError
   const statusLabel = isSupersededError
     ? t('roomReplyRetried')
     : entry.stopReason === 'error'
@@ -2252,9 +2361,6 @@ const GroupReplyCard = memo(function GroupReplyCard({
         ? t('stopAborted')
         : t('stopCompleted')
 
-  const rawBlocks: readonly ViewBlock[] = fullState.status === 'ready' && fullState.entry.kind === 'turn' && fullState.entry.blocks !== undefined
-    ? fullState.entry.blocks
-    : []
   const hasMainOutput = entry.output.trim() !== ''
   const { summary, hasMore, totalChars } = useMemo(() => extractReplySummary(entry.output), [entry.output])
   // D105: Deliverables come strictly from tool-modified files (`entry.changedFiles`), NEVER from prose Markdown links!
@@ -2266,6 +2372,12 @@ const GroupReplyCard = memo(function GroupReplyCard({
     () => extractProcessBlocks(rawBlocks, hasMainOutput),
     [hasMainOutput, rawBlocks],
   )
+  // D117 Phase 3a (L1): Stopped turn that mentioned a peer (`@X`) never produces a handoff; tell the user quietly.
+  const abortedWithoutHandoff = useMemo(() => {
+    if (entry.stopReason !== 'aborted' || (handoffTraces?.length ?? 0) > 0) return false
+    if (mentionCandidates === undefined || mentionCandidates.length === 0) return false
+    return extractReplyHandoffProposals(entry.output, entry.chatId, mentionCandidates).length > 0
+  }, [entry.chatId, entry.output, entry.stopReason, handoffTraces?.length, mentionCandidates])
 
   const handleToggleProcess = useCallback(() => { onToggleExpand(cardKey, { openProcess: true }) }, [cardKey, onToggleExpand])
   const handleExpandFull = useCallback(() => { onToggleExpand(cardKey, { openProcess: false }) }, [cardKey, onToggleExpand])
@@ -2293,8 +2405,13 @@ const GroupReplyCard = memo(function GroupReplyCard({
     onQuickReply(entry.botId, entry.chatId, entry.authorName)
   }, [entry.authorName, entry.botId, entry.chatId, onQuickReply])
   const handleRetry = useCallback(() => { onRetry?.(entry) }, [entry, onRetry])
+  const handleResetSession = useCallback(() => { onResetSession?.(entry.chatId) }, [entry.chatId, onResetSession])
 
-  const errTag = isActiveError ? failureTagFor(entry.error, t) : undefined
+  const errTag = isActiveError
+    ? failureTagFor(entry.error, t)
+    : isBackendFault
+      ? { tone: 'danger' as const, label: t('roomReplyBackendFaultTitle') }
+      : undefined
   const shortRepo = shortRepoName(entry.cwd)
   const turnTimeTooltip = entry.at !== undefined
     ? `${entry.turnSeq > 0 ? `#${entry.turnSeq} ` : ''}${formatTurnTimeTitle(t, { at: entry.at }, now)}`
@@ -2317,7 +2434,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
     ...(isSupersededError || authorDeleted ? { opacity: 0.65 } : {}),
   }
 
-  const replyAvatarBadge: BotAvatarBadgeKind = isActiveError ? 'error' : entry.stopReason === 'aborted' ? 'needs-you' : 'idle'
+  const replyAvatarBadge: BotAvatarBadgeKind = (isActiveError || isBackendFault) ? 'error' : entry.stopReason === 'aborted' ? 'needs-you' : 'idle'
 
   const headerNode = (
     <ConversationTurnHeader
@@ -2515,6 +2632,38 @@ const GroupReplyCard = memo(function GroupReplyCard({
             </Button>
           ) : null}
         </div>
+      ) : isBackendFault ? (
+        <div
+          style={styles.replyErrorRow}
+          role="alert"
+          data-room-error-kind="backend-fault"
+          data-room-backend-fault={entry.seq}
+          data-room-reading-col=""
+        >
+          <p style={styles.errorText}>{t('roomReplyBackendFaultHint')}</p>
+          {onResetSession !== undefined && !memberInFlight && !authorDeleted ? (
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={resettingSession}
+              data-room-reset-session={entry.chatId}
+              onClick={handleResetSession}
+            >
+              {resettingSession ? t('roomReplyResettingSession') : t('roomReplyResetSession')}
+            </Button>
+          ) : null}
+          {onRetry !== undefined && !memberInFlight && !authorDeleted ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={resettingSession}
+              data-room-retry-reply={entry.seq}
+              onClick={handleRetry}
+            >
+              {t('roomRetrySend')}
+            </Button>
+          ) : null}
+        </div>
       ) : null}
       {deliverableFiles.length > 0 ? (
         <div style={styles.replyFooterBar} data-room-deliverables="">
@@ -2539,6 +2688,17 @@ const GroupReplyCard = memo(function GroupReplyCard({
               t={t}
             />
           ) : null}
+          {compacted ? (
+            <button
+              type="button"
+              style={styles.compactedTagBtn}
+              data-room-reply-compacted={entry.seq}
+              aria-expanded={compactedDetailOpen}
+              onClick={() => { setCompactedDetailOpen(v => !v) }}
+            >
+              {t('roomReplyCompactedTag')}
+            </button>
+          ) : null}
           {!focusMode && !expanded && hasMore ? (
             <Button
               size="sm"
@@ -2559,6 +2719,21 @@ const GroupReplyCard = memo(function GroupReplyCard({
           {formatTurnTime(t, { at: entry.at }, now)}
         </span>
       </div>
+      {compacted && compactedDetailOpen ? (
+        <p style={styles.compactedDetailLine} data-room-reply-compacted-detail={entry.seq} data-room-reading-col="">
+          {t('roomReplyCompactedDetail')}
+        </p>
+      ) : null}
+      {showFreshSessionTrace ? (
+        <div style={styles.handoffTraceLine} data-room-session-rebuilt={entry.seq} data-room-reading-col="">
+          {t('roomSystemSessionRebuilt', { name: entry.authorName })}
+        </div>
+      ) : null}
+      {abortedWithoutHandoff ? (
+        <div style={styles.handoffTraceLine} data-room-aborted-no-handoff={entry.seq} data-room-reading-col="">
+          {t('roomHandoffAbortedNone')}
+        </div>
+      ) : null}
       {/* D116 §2: Room stream shows ONLY whisper-quiet trace lines; approval actions live in right-rail "待你拍板". */}
       {handoffTraces !== undefined && handoffTraces.length > 0 ? (
         <div style={styles.handoffList} data-room-handoff-list={entry.seq} data-room-reading-col="">
@@ -2935,6 +3110,8 @@ export interface GroupRoomViewProps {
   }>
   /** Single-bot retry for a failed reply card without re-parsing `@` or duplicating the user post (D100 Round-2 P0 #1). */
   readonly onRetryReply?: (groupId: string, chatId: string, replySeq: number) => Promise<unknown>
+  /** Close live process and clear `remoteSessionId` so the next prompt starts a fresh session (D117 Phase 3a). */
+  readonly onResetSession?: (chatId: string) => Promise<unknown>
   /** Human-approved peer or shared-task handoff inside this group (D104 / D116). */
   readonly onApproveHandoff?: (groupId: string, input: {
     readonly targetChatId: string
@@ -3039,6 +3216,7 @@ export function GroupRoomView({
   followTurn,
   onPostMessage,
   onRetryReply,
+  onResetSession,
   onApproveHandoff,
   onIgnoreHandoff,
   locateRunningChat,
@@ -3783,6 +3961,7 @@ export function GroupRoomView({
   }, [draft, recordExplicitMentionPick, setDraft])
 
   const [stoppingChats, setStoppingChats] = useState<ReadonlySet<string>>(() => new Set())
+  const [resettingChats, setResettingChats] = useState<ReadonlySet<string>>(() => new Set())
   const [replyPickerOpen, setReplyPickerOpen] = useState(false)
 
   // D100 Round-3 #1 / Round-4 #1: Quick reply (`↩`) prefers canonical server-projected member name (`currentMember.name`),
@@ -3825,6 +4004,25 @@ export function GroupRoomView({
         })
       })
   }, [onStopMember, source, t])
+
+  const handleResetSession = useCallback((chatId: string) => {
+    if (onResetSession === undefined) return
+    setPostError(undefined)
+    setStatusNotice(undefined)
+    setResettingChats(prev => new Set(prev).add(chatId))
+    void onResetSession(chatId)
+      .then(() => Promise.all([source.refresh(), source.domain?.refresh()]))
+      .then(() => { onRefreshGroup?.() })
+      .catch((error: unknown) => { setPostError(mapRoomPostError(error, t)) })
+      .finally(() => {
+        setResettingChats(prev => {
+          if (!prev.has(chatId)) return prev
+          const next = new Set(prev)
+          next.delete(chatId)
+          return next
+        })
+      })
+  }, [onRefreshGroup, onResetSession, source, t])
 
   // D100 Round-4 #7: Cap live preview parsing at 4,000 chars and debounce longer drafts (150ms) to keep typing responsive.
   const draftExceedsPreviewLimit = draft.length > LIVE_MENTION_PREVIEW_MAX_CHARS
@@ -4345,12 +4543,61 @@ export function GroupRoomView({
   const succeededReplyKeys = useMemo(() => {
     const keys = new Set<string>()
     for (const item of snapshot.entries) {
-      if (item.kind === 'reply' && item.inReplyToSeq > 0 && item.stopReason === 'completed') {
+      if (item.kind === 'reply' && item.inReplyToSeq > 0 && item.stopReason === 'completed' && !isBackendFaultReply(item)) {
         keys.add(`${item.inReplyToSeq}:${item.chatId}`)
       }
     }
     return keys
   }, [snapshot.entries])
+
+  // D117 Phase 3a: Track context compaction (>=15pp usage drop or host-flagged `compacted`) and session-rebuilt traces.
+  const { compactedReplySeqs, freshTraceReplySeqs, lastCompactedAtByChat, latestReplyUsageByChat } = useMemo(() => {
+    const compactedSeqs = new Set<number>()
+    const freshTraceSeqs = new Set<number>()
+    const compactedAt = new Map<string, number>()
+    const prevUsageByChat = new Map<string, TurnUsage>()
+    const recentSystemRebuiltByChat = new Set<string>()
+    for (const item of snapshot.entries) {
+      if (item.kind === 'system' && item.event === 'session-rebuilt') {
+        prevUsageByChat.delete(item.chatId)
+        recentSystemRebuiltByChat.add(item.chatId)
+        continue
+      }
+      if (item.kind !== 'reply') continue
+      if (item.freshSession === true) {
+        prevUsageByChat.delete(item.chatId)
+        if (!recentSystemRebuiltByChat.has(item.chatId)) {
+          freshTraceSeqs.add(item.seq)
+        }
+      }
+      recentSystemRebuiltByChat.delete(item.chatId)
+      const prevUsage = prevUsageByChat.get(item.chatId)
+      if (item.compacted === true || isContextCompactedDrop(prevUsage, item.usage)) {
+        compactedSeqs.add(item.seq)
+        const existingAt = compactedAt.get(item.chatId)
+        if (existingAt === undefined || item.at > existingAt) {
+          compactedAt.set(item.chatId, item.at)
+        }
+      }
+      if (item.usage !== undefined) {
+        prevUsageByChat.set(item.chatId, item.usage)
+      }
+    }
+    for (const chat of chats) {
+      if (chat.lastCompactedAt !== undefined) {
+        const existingAt = compactedAt.get(chat.chatId)
+        if (existingAt === undefined || chat.lastCompactedAt > existingAt) {
+          compactedAt.set(chat.chatId, chat.lastCompactedAt)
+        }
+      }
+    }
+    return {
+      compactedReplySeqs: compactedSeqs,
+      freshTraceReplySeqs: freshTraceSeqs,
+      lastCompactedAtByChat: compactedAt,
+      latestReplyUsageByChat: prevUsageByChat,
+    }
+  }, [chats, snapshot.entries])
 
   const estimateFlowItemSize = useCallback((index: number): number => {
     const item = flowItems[index]
@@ -4418,7 +4665,7 @@ export function GroupRoomView({
           key: item.key,
           label: item.entry.authorName,
           preview: noticeText,
-          tone: item.entry.event === 'member-background-activity' ? 'reply' : 'warning',
+          tone: item.entry.event === 'member-background-activity' || item.entry.event === 'session-rebuilt' ? 'reply' : 'warning',
           weight: 32,
         }
       }
@@ -4721,7 +4968,12 @@ export function GroupRoomView({
           defaultExpandProcess={isExpanded && expandedState?.openProcess === true}
           memberInFlight={busyChatIds.has(entry.chatId)}
           authorDeleted={!chatsById.has(entry.chatId)}
-          supersededByRetry={entry.stopReason === 'error' && entry.inReplyToSeq > 0 && succeededReplyKeys.has(`${entry.inReplyToSeq}:${entry.chatId}`)}
+          supersededByRetry={(entry.stopReason === 'error' || isBackendFaultReply(entry)) && entry.inReplyToSeq > 0 && succeededReplyKeys.has(`${entry.inReplyToSeq}:${entry.chatId}`)}
+          compacted={compactedReplySeqs.has(entry.seq)}
+          showFreshSessionTrace={freshTraceReplySeqs.has(entry.seq)}
+          mentionCandidates={mentionCandidates}
+          resettingSession={resettingChats.has(entry.chatId)}
+          onResetSession={onResetSession === undefined ? undefined : handleResetSession}
           backendDisplay={chatsById.get(entry.chatId)?.backendDisplay}
           handoffTraces={handoffTraces}
           onSelectHandoffTrace={handleSelectHandoffTrace}
@@ -4825,7 +5077,7 @@ export function GroupRoomView({
         t={t}
       />
     )
-  }, [activeGroup.defaultCwd, activeGroup.id, busyChatIds, chatsById, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, handleQuickReply, handleRetryReply, handleSelectDomainActivity, handleSelectHandoffTrace, handleStopMember, handoffTracesByReplySeq, membersByChatId, mentionCandidates, now, onFocusChat, onOpenChat, onOpenWorkspacePath, onPreviewFile, onReadImage, onRetryReply, onStopMember, openLightbox, scrollFocusToTop, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
+  }, [activeGroup.defaultCwd, activeGroup.id, busyChatIds, chatsById, compactedReplySeqs, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, freshTraceReplySeqs, handleQuickReply, handleResetSession, handleRetryReply, handleSelectDomainActivity, handleSelectHandoffTrace, handleStopMember, handoffTracesByReplySeq, membersByChatId, mentionCandidates, now, onFocusChat, onOpenChat, onOpenWorkspacePath, onPreviewFile, onReadImage, onResetSession, onRetryReply, onStopMember, openLightbox, resettingChats, scrollFocusToTop, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
 
   if (snapshot.status === 'gone') {
     return (
@@ -5621,6 +5873,9 @@ export function GroupRoomView({
             members={members}
             activeTargetMember={activeTargetMember}
             focusedChatId={focusedMember?.chatId}
+            fallbackUsageByChat={latestReplyUsageByChat}
+            lastCompactedAtByChat={lastCompactedAtByChat}
+            now={now}
             t={t}
           />
         </div>

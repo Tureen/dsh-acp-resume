@@ -16,7 +16,7 @@ import { createElement, forwardRef, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => {
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => {
   const mkIcon = (name: string) => (props: Record<string, unknown>) =>
     createElement('svg', { 'data-icon': name, ...props })
   const Button = forwardRef<HTMLButtonElement, { children?: ReactNode; onClick?: () => void; icon?: ReactNode; variant?: string; [k: string]: unknown }>(

@@ -1469,6 +1469,13 @@ export class AcpResumePanelService extends TypertRemoteService {
     return await this.pool.stopTurn(id)
   }
 
+  /** Close live process and clear `remoteSessionId` so the next turn opens a brand-new remote session (D117 Phase 3a). */
+  @Remote
+  async workbenchResetChatSession(chatId: string): Promise<{ readonly chatId: string; readonly remoteSessionId: string; readonly sessionStartedAt: number }> {
+    const id = this.workbenchChat(chatId)
+    return await this.pool.resetChatSession(id)
+  }
+
   /** Add a persistent Bot to a Group; forks into a new independent Bot when already belonging to another Group (D106). */
   @Remote
   async workbenchAddGroupBot(

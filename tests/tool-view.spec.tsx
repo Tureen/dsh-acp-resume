@@ -14,7 +14,7 @@ import type { ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   IconSendOutlineRegular: () => <svg data-icon="send" aria-hidden="true" />,
   IconBranchOutlineRegular: () => <svg data-icon="branch" aria-hidden="true" />,
   DisclosureRow: ({ icon, title, running, expandable, collapsedContent, headerAccessory }: {

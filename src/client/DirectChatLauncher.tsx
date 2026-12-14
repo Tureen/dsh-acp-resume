@@ -22,7 +22,7 @@
  * @module dsh-acp-resume/client/DirectChatLauncher
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
-import { Button, IconChevronDownOutlineRegular, Menu, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconChevronDownOutlineRegular, Menu, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { BackendStatus } from '../backend-status.ts'
 import { chatAddress } from './chat-address.ts'
 import { panelStartActionError } from './chats-source.ts'

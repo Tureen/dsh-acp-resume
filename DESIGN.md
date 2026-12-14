@@ -1,8 +1,18 @@
-# dsh-acp-resume 设计(阶段二:持久会话池)
+# dsh-acp-resume 设计
 
-基线:@deepseek-ai/dsh-subagent-acp@0.2.2-rc.3 源码(阶段一已复制,行为一致,42 个协议面用例绿)。
+## 2.0 定位：Bot 群组正式版（2026-12-14，D117）
 
-> 修订(2026-11-09,D2):当前基线已升至 `@deepseek-ai/dsh-subagent-acp@0.2.2-rc.3`;除 D11 记录的 `permission: ask` 与 ENOENT 行动指引窄例外外，`src/run.ts` 与 npm 包 `src/run.ts` 一致。官方 checkout 固定到 `ff6db9df9f37db545e8b124b9043269f17256a34`（master 的 rc.3 状态）；DSH peer 钉 `~0.2.2-rc.3`、Cordis peer 保持 `~4.1.0`;`engines.dsh` 仅设最低版本 `>=0.2.2-rc.3`，上限策略及 0.3+ 风险以 D2 为准。
+2.0.0 适配 DeepSeek Harness `>= 0.3.0-rc.1`（Cordis `~4.2.0`、React 19、`@deepseek-ai/dsh-client-ui-primitives/client`），并明确产品定位为 **Bot 群组正式版**：面向「在 DSH 左侧栏直接建 Bot、拉群用 `@` 与人控交接协作、在右侧共享域维护工作事项与分层黑板、随时切入单个 Bot 专注直聊」的多 Bot 协作场景，后续迭代仅以 Bot 群组为主线维护。
+
+持久会话池（跨进程 `session/load` 保活、按轮日志、后端探测）与原有 one-shot / 派工 / Dispatcher 能力作为群组的运行时底座与存量兼容保留，不再作为主线卖点扩张。以下保留 1.x 阶段二底座设计以供对照，群组架构、共享域与交接状态机详见 `docs/design/D100-*`、`D101-*`、`D109-*`、`D116-*` 与 `D117-*`。
+
+---
+
+## 阶段二底座：持久会话池
+
+基线:@deepseek-ai/dsh-subagent-acp@0.3.0-rc.1 源码(阶段一已复制并跟进 0.3.0 1 行 catch 命名,行为一致,42 个协议面用例绿)。
+
+> 修订(2026-12-14,D117):DSH peer 依赖已升至 `~0.3.0-rc.1`、Cordis peer 升至 `~4.2.0`、`engines.dsh` 升至 `>=0.3.0-rc.1`;除 D11 记录的 `permission: ask` 与 ENOENT 行动指引窄例外外，`src/run.ts` 与 `@deepseek-ai/dsh-subagent-acp@0.3.0-rc.1` 一致。真实子进程用例直接由 `@deepseek-ai/dsh-subprocess-local@0.3.0-rc.1` 随包 `src/spawn.ts` 导入。
 目标:为 ACP 外部子代理提供可续聊会话——进程保活、远端会话号落盘、死后 session/load 重连——且与官方 one-shot 链路完全隔离。
 
 ## 定型认知(前置调研结论)

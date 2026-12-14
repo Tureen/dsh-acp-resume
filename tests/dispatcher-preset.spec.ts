@@ -155,7 +155,7 @@ it('resolves the installed preset skills from the Loader baseUrl and loads dsh-d
   await ctx.loader.await()
   const { agent } = await ctx.agents.create({ sessionId: SessionId('skills-enabled'), meta: { cwd: dir } })
   await ctx.agentPresets.select(agent, golden.id)
-  expect(ctx.tools.schemas(agent).map(t => t.name)).toContain('skill')
+  expect(ctx.tools.getAll(agent).map(t => t.name)).toContain('skill')
   const root = join(presetDir, 'skills')
   expect(skillFilesystemApply).toHaveBeenCalledTimes(1)
   expect(skillFilesystemApply.mock.calls[0]![1]?.customSkillDirs).toEqual([root])
@@ -206,7 +206,7 @@ it('reloads only the declaration; new Agents gain exactly glob/grep/read and ski
     return agent
   }
   const first = await select('before')
-  const names = (agent: typeof first) => ctx.tools.schemas(agent).map(tool => tool.name).sort()
+  const names = (agent: typeof first) => ctx.tools.getAll(agent).map(tool => tool.name).sort()
   const before = names(first)
   expect(before).toContain('acp_chat_start')
   expect(before).not.toContain('read')

@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { en, zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
 import { CompactionDivider, PlanPanel, UsageBar, planStatusDot, planVisible, usageVisible } from '../src/client/turn-status.tsx'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Button: ({ children, ...rest }: Record<string, unknown> & { children?: ReactNode }) => <button type="button" {...rest}>{children}</button>,
   DisclosureRow: () => null,
   IconArchiveOutlineRegular: () => <svg data-icon="archive" aria-hidden="true" />,

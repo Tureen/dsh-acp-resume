@@ -45,7 +45,7 @@ import { en, zh, type PanelCopyKey, type PanelTranslate } from '../src/client/lo
 /** D62: observes every render of the DisclosureRow stand-in, which re-renders exactly when its block view does. */
 const disclosureSpy = vi.hoisted(() => ({ calls: undefined as undefined | ((props: { title: string; icon?: unknown; collapsedContent?: unknown }) => void) }))
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({  Button: ({ children, variant: _variant, size: _size, icon, ...rest }: Record<string, unknown> & { children?: ReactNode; icon?: ReactNode }) =>
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({  Button: ({ children, variant: _variant, size: _size, icon, ...rest }: Record<string, unknown> & { children?: ReactNode; icon?: ReactNode }) =>
     <button type="button" {...rest}>{icon}{children}</button>,
   Input: ({ icon: _icon, ...rest }: Record<string, unknown> & { icon?: ReactNode }) =>
     <span><input {...rest} /></span>,

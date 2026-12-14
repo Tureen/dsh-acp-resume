@@ -47,7 +47,7 @@ async function fixture(extraMain: Record<string, unknown> = {}) {
   writeFileSync(patchPath, '# Temporary profile\n' + stringify(rows))
   const configPath = join(profileDir, 'cordis.yml')
   writeFileSync(configPath, '[]\n')
-  const profile = { name: 'test', dir: profileDir, patchPath, home, cwd: dir, installAnchor: join(home, 'package.json'), startedBundles: [bundle], overlays: [] }
+  const profile = { name: 'test', dir: profileDir, patchPath, home, cwd: dir, installAnchor: join(home, 'package.json'), startedBundles: [bundle], overlayPaths: [] }
   ctx.provide('profileContext', profile)
   ctx.provide('appReady', { onReady: f => { f(); return () => {} } })
   if (!ctx.get('jobs')) ctx.provide('jobs', {} as never)
@@ -73,7 +73,7 @@ it.each(changes)('saves %s without remounting the pool or interrupting the turn'
     return agent
   }
   const old = await bind('before')
-  const oldTools = ctx.tools.schemas(old).map(tool => tool.name)
+  const oldTools = ctx.tools.getAll(old).map(tool => tool.name)
   const oldGeneration = ctx.agentPresets['generationFor'](old.ctx)
   const { chatId, remoteSessionId } = await pool.start(dir)
   writeFileSync(hold, '')
@@ -104,7 +104,7 @@ it.each(changes)('saves %s without remounting the pool or interrupting the turn'
         expect(children[0].config.prefix).toBe(expected.plugins[0].config.prefix)
       })
       expect(ctx.agentPresets['generationFor'](old.ctx) === oldGeneration).toBe(true)
-      expect(ctx.tools.schemas(old).map(tool => tool.name)).toEqual(oldTools)
+      expect(ctx.tools.getAll(old).map(tool => tool.name)).toEqual(oldTools)
       const next = await bind('after')
       expect(ctx.agentPresets['generationFor'](next.ctx) === oldGeneration).toBe(false)
     } else {

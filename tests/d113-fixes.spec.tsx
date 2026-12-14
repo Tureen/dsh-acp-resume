@@ -28,7 +28,7 @@ const mockVirtualizerSpy = {
     | undefined,
 }
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => {
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => {
   const mkIcon = (name: string) => (props: Record<string, unknown>) =>
     createElement('svg', { 'data-icon': name, ...props })
   return {

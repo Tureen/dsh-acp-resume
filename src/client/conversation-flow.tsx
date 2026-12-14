@@ -12,7 +12,7 @@
  * @module dsh-acp-resume/client/conversation-flow
  */
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject, type SyntheticEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react'
 import { useVirtualizer, type Virtualizer } from '@tanstack/react-virtual'
 import type { PanelTranslate } from './locales.ts'
 import {
@@ -190,7 +190,7 @@ const styles = {
     alignItems: 'center',
     gap: 6,
     flex: '1 1 auto',
-    minWidth: 0,
+    minWidth: 72,
     overflow: 'hidden',
     fontSize: FONT_SIZE_SECONDARY,
     lineHeight: '20px',
@@ -354,7 +354,7 @@ export interface ContinuousChatScrollOptions {
 }
 
 export interface ContinuousChatScrollState {
-  readonly scrollRef: RefObject<HTMLDivElement>
+  readonly scrollRef: RefObject<HTMLDivElement | null>
   readonly followingTail: boolean
   /** Monotonic counter incremented when caller requests an explicit jump to the reading tail. */
   readonly jumpNonce: number
@@ -773,7 +773,7 @@ export const ConversationTurnHeader = memo(function ConversationTurnHeader({
   readonly processLabel?: ReactNode
   readonly processExpanded?: boolean
   readonly processDisabled?: boolean
-  readonly processTriggerRef?: RefObject<HTMLElement>
+  readonly processTriggerRef?: RefObject<HTMLElement | null>
   readonly onToggleProcess?: () => void
   readonly onProcessKeyDown?: (e: KeyboardEvent) => void
   /** Urgent actions that remain visible even when secondary actions are hover-revealed (e.g. Stop on running card). */
@@ -819,7 +819,8 @@ export const ConversationTurnHeader = memo(function ConversationTurnHeader({
     onProcessKeyDown?.(e)
   }, [onProcessKeyDown, onToggleProcess])
 
-  const overlayHoverActions = !alwaysShowActions && pinnedActions === undefined && actions !== undefined && actions !== null
+  const hoverOverlayActions = !alwaysShowActions && actions !== undefined && actions !== null
+  const showTrail = pinnedActions !== undefined || (alwaysShowActions && actions !== undefined && actions !== null)
 
   return (
     <div style={{ ...styles.turnHeader, position: 'relative' }} data-conversation-turn-header="" data-turn-head="">
@@ -845,25 +846,25 @@ export const ConversationTurnHeader = memo(function ConversationTurnHeader({
           {lead !== undefined ? processIndicator : null}
         </div>
       )}
-      {overlayHoverActions ? (
+      {hoverOverlayActions ? (
         <span
           className="acp-turn-hover-actions"
-          style={styles.turnHeaderHoverOverlay}
+          style={pinnedActions !== undefined ? { ...styles.turnHeaderHoverOverlay, right: 28 } : styles.turnHeaderHoverOverlay}
           data-turn-hover-overlay=""
         >
           {actions}
         </span>
-      ) : pinnedActions !== undefined || (actions !== undefined && actions !== null) ? (
+      ) : null}
+      {showTrail ? (
         <div style={styles.turnHeaderTrail}>
           {pinnedActions !== undefined && pinnedActions !== null ? (
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
               {pinnedActions}
             </span>
           ) : null}
-          {actions !== undefined && actions !== null ? (
+          {alwaysShowActions && actions !== undefined && actions !== null ? (
             <span
-              className={alwaysShowActions ? undefined : 'acp-turn-hover-actions'}
-              data-always-visible={alwaysShowActions ? '' : undefined}
+              data-always-visible=""
               style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
             >
               {actions}
@@ -877,7 +878,7 @@ export const ConversationTurnHeader = memo(function ConversationTurnHeader({
 
 export interface VirtualizedFlowListProps {
   readonly count: number
-  readonly scrollRef: RefObject<HTMLDivElement>
+  readonly scrollRef: RefObject<HTMLDivElement | null>
   readonly estimateSize: (index: number) => number
   readonly getItemKey: (index: number) => string | number
   readonly renderItem: (index: number) => ReactNode
@@ -891,7 +892,7 @@ export interface VirtualizedFlowListProps {
   readonly jumpNonce?: number
   readonly resetKey?: string
   readonly tailSignal?: unknown
-  readonly virtualizerRef?: MutableRefObject<Virtualizer<HTMLDivElement, Element> | null>
+  readonly virtualizerRef?: RefObject<Virtualizer<HTMLDivElement, Element> | null>
   readonly dataAttributes?: Readonly<Record<string, string | undefined>>
 }
 

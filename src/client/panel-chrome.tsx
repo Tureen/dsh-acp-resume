@@ -10,14 +10,14 @@
  */
 
 import { useEffect, useLayoutEffect, useMemo, useState, type CSSProperties, type HTMLAttributes, type ReactNode, type RefCallback } from 'react'
-import * as UiPrimitives from '@deepseek-ai/dsh-client-ui-primitives'
+import * as UiPrimitives from '@deepseek-ai/dsh-client-ui-primitives/client'
 import {
   extractMarkdownPlainText,
   type MarkdownLabels,
   type MarkdownPlainTextMode,
   type MenuItemButtonProps,
   type MenuSurfaceProps,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PanelTranslate } from './locales.ts'
 import { formatPanelDuration } from './panel-time.ts'
 
@@ -77,7 +77,7 @@ export {
   type TagTone,
   type TerminalBlockLabels,
   type UserMessageBubbleProps,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /** Shared card surface border token (`0.5px border-l2` aligns with DSH Deliverables/ChangedFiles on `bg-base`; D79). */
 export const CARD_BORDER = '0.5px solid var(--dsw-alias-border-l2)'

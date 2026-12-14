@@ -2,7 +2,7 @@
  * @module dsh-acp-resume/client/PanelFeatureGate
  */
 import { useSyncExternalStore, type ReactNode } from 'react'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PanelFeatures } from '../panel-features.ts'
 import type { FeatureStore } from './face.ts'
 import type { PanelTranslate } from './locales.ts'

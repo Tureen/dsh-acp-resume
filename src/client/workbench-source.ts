@@ -230,6 +230,9 @@ export function roomEntryEqual(a: PanelGroupRoomEntry, b: PanelGroupRoomEntry): 
       && a.stopReason === b.stopReason
       && a.durationMs === b.durationMs
       && a.error === b.error
+      && a.toolCallCount === b.toolCallCount
+      && a.compacted === b.compacted
+      && a.freshSession === b.freshSession
       && activitiesEqual(a.activities, b.activities)
   }
   return false

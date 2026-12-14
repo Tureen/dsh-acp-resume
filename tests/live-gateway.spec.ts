@@ -40,9 +40,10 @@ async function fixture(test: (remote: WatchRemote, counts: { aborted: number; ti
   host.provide('typert', { local: { get() {}, hasSeen: () => false }, lookups: { definitions: () => [] } } as never)
   host.provide('remoteAccess', {} as never)
   host.provide('connection', { rpc: { intercept() {} }, admitConnection: () => ({ peer, release: async () => {} }) } as never)
-  host.provide('webServer', { registerUpgrade({ handler }: { handler: Parameters<typeof server.on>[1] }) {
-    server.on('upgrade', handler)
-    return () => server.off('upgrade', handler)
+  host.provide('webServer', { registerUpgrade({ handler }: { handler: (req: unknown, socket: unknown, head: unknown, peerScope?: unknown) => void }) {
+    const onUpgrade = (req: unknown, socket: unknown, head: unknown) => { handler(req, socket, head, peer) }
+    server.on('upgrade', onUpgrade)
+    return () => server.off('upgrade', onUpgrade)
   } } as never)
   try {
     await host.plugin(Fixture)
@@ -52,7 +53,7 @@ async function fixture(test: (remote: WatchRemote, counts: { aborted: number; ti
     const address = server.address()
     if (!address || typeof address === 'string') throw Error('missing test port')
     client.provide('typert', { remotes: { register: () => () => {} } } as never)
-    client.provide('connection', { rpc: {}, interactions: 'none', openWebSocket: (path: string) =>
+    client.provide('connection', { rpc: {}, interactions: 'none', generation: { getSnapshot: () => 0 }, openWebSocket: (path: string) =>
       new WebSocket('ws://127.0.0.1:' + address.port + path) } as never)
     await client.plugin(ClientGateway)
     const remote = client.get('remote') as WatchRemote

@@ -20,7 +20,7 @@ import * as ClientGateway from '@deepseek-ai/dsh-api-gateway/client'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { expect, it, vi } from 'vitest'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => {
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => {
   const noop = () => null
   return {
     Button: noop,
@@ -136,9 +136,10 @@ async function gateway(run: (harness: GatewayHarness) => Promise<void>): Promise
   host.provide('typert', { local: { get() {}, hasSeen: () => false }, lookups: { definitions: () => [] } } as never)
   host.provide('remoteAccess', {} as never)
   host.provide('connection', { rpc: { intercept() {} }, admitConnection: () => ({ peer, release: async () => {} }) } as never)
-  host.provide('webServer', { registerUpgrade({ handler }: { handler: (req: import('node:http').IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) => void }) {
-    server.on('upgrade', handler)
-    return () => server.off('upgrade', handler)
+  host.provide('webServer', { registerUpgrade({ handler }: { handler: (req: import('node:http').IncomingMessage, socket: import('node:stream').Duplex, head: Buffer, peerScope?: unknown) => void }) {
+    const onUpgrade = (req: import('node:http').IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) => { handler(req, socket, head, peer) }
+    server.on('upgrade', onUpgrade)
+    return () => server.off('upgrade', onUpgrade)
   } } as never)
   try {
     new Face(host)
@@ -151,6 +152,7 @@ async function gateway(run: (harness: GatewayHarness) => Promise<void>): Promise
     client.provide('connection', {
       rpc: { call: async () => ({ ok: true, value: [] }) },
       interactions: 'none',
+      generation: { getSnapshot: () => 0 },
       openWebSocket: (path: string) => new WebSocket('ws://127.0.0.1:' + address.port + path),
     } as never)
     await client.plugin(ClientGateway as never)

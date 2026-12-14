@@ -3,7 +3,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import React, { type ReactNode } from 'react'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => {
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => {
   const mkIcon = (name: string) => (props: Record<string, unknown>) => React.createElement('svg', { 'data-icon': name, ...props })
   return {
     Button: ({ children, onClick, icon, ...rest }: Record<string, unknown>) =>

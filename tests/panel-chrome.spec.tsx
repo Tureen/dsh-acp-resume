@@ -49,7 +49,7 @@ const extractMock = vi.fn((markdown: string, options?: { mode?: 'all' | 'first-l
   return all
 })
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Button: () => null,
   DisclosureRow: () => null,
   IconArchiveOutlineRegular: () => null,

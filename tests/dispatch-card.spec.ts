@@ -17,10 +17,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createUnpublishedSession, MemorySessionDataService, unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { JobId } from '@deepseek-ai/dsh-jobs'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { AcpSessionPool } from '../src/pool.ts'
@@ -58,7 +58,7 @@ async function liveAgent(ctx: Context, rawId: string): Promise<Agent> {
   const id = SessionId(rawId)
   const scopeFiber = ctx.plugin(() => {})
   const agent = {
-    id, options: {}, session: Session.create(id), inbox: unsupportedInbox(), status: 'idle' as const, ctx: scopeFiber.ctx,
+    id, options: {}, session: await createUnpublishedSession(ctx, { id }), inbox: unsupportedInbox(), status: 'idle' as const, ctx: scopeFiber.ctx,
     send: () => {}, followup: () => {}, steer: () => ({ outcome: Promise.resolve({ status: 'rejected' as const }) }),
     inject: () => {}, cancel() {}, runMaintenance: <T>(job: (signal: AbortSignal) => Promise<T>) => job(new AbortController().signal),
     whenIdle() { return Promise.resolve() },
@@ -70,6 +70,7 @@ async function liveAgent(ctx: Context, rawId: string): Promise<Agent> {
 /** Host with agents + jobs, a pool over the mock, and the chat tools (with roles) mounted; `jobs: false` mounts the inline send. */
 async function mount(options: { jobs: boolean }) {
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(LocalJobRegistry)

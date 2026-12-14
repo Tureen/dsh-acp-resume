@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Button: ({ children, onClick, disabled, style, ...rest }: Record<string, unknown>) => (
     <button type="button" disabled={disabled as boolean | undefined} style={style as never} onClick={onClick as never} {...rest}>
       {children as ReactNode}

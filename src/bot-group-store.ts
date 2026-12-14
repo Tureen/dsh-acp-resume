@@ -28,6 +28,7 @@ import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
 import { MainContextArgError, truncateUtf8Safe } from './main-context-reader.js'
 import type { GroupTaskDeltaSlice, GroupTaskPulse } from './group-tasks.js'
 import { commandKind } from './settings-rules.js'
+import type { TurnUsage } from './turn-events.js'
 import type { TurnChangedFile } from './turn-deliverables.js'
 
 /** Maximum UTF-8 byte size for a Bot's persistent memory (`memory.json` / `MEMORY.md`, 8 KiB). */
@@ -435,6 +436,14 @@ export interface GroupReplyPost {
   readonly handoff?: GroupHandoffMeta
   /** Reserved member chatId chain for future A+B bounded auto-handoff evolution (D104; write-only in 1.9.4). */
   readonly handoffChain?: readonly string[]
+  /** Number of tool calls executed in this turn (D117 Phase 3a: prevents false-positive fault detection on prose replies with tools). */
+  readonly toolCallCount?: number
+  /** Final context usage reported for this turn (D117 Phase 3a: compaction visibility). */
+  readonly usage?: TurnUsage
+  /** True when backend auto-compaction was observed (compaction block or >=15 percentage-point usage drop, D117 Phase 3a). */
+  readonly compacted?: true
+  /** True when this turn ran on a freshly created remote session after reset or session-lost (D117 Phase 3a). */
+  readonly freshSession?: true
 }
 
 /** Tier-2 persistent attention notice projected for a group (D116 Block C — never steals focus or pops a modal). */
@@ -454,7 +463,7 @@ export interface GroupSystemNotice {
   readonly seq: number
   readonly kind: 'system'
   readonly at: number
-  readonly event: 'member-background-activity' | 'member-released-out-of-turn-cap' | 'member-closed-bg-work' | 'task-transferred'
+  readonly event: 'member-background-activity' | 'member-released-out-of-turn-cap' | 'member-closed-bg-work' | 'task-transferred' | 'session-rebuilt'
   readonly chatId: string
   readonly authorName: string
   /** Concise 1-line summary (background progress or task transfer notice). */
@@ -2643,7 +2652,8 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       (ev !== 'member-background-activity'
         && ev !== 'member-released-out-of-turn-cap'
         && ev !== 'member-closed-bg-work'
-        && ev !== 'task-transferred')
+        && ev !== 'task-transferred'
+        && ev !== 'session-rebuilt')
       || typeof raw['chatId'] !== 'string'
       || typeof raw['authorName'] !== 'string'
     ) return undefined
@@ -2734,6 +2744,27 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
             ...(removedLines === undefined ? {} : { removedLines }),
           }]
         })
+    const rawUsage = raw['usage']
+    let parsedUsage: TurnUsage | undefined
+    if (typeof rawUsage === 'object' && rawUsage !== null && !Array.isArray(rawUsage)) {
+      const u = rawUsage as Record<string, unknown>
+      if (u['kind'] === 'percent' && typeof u['usedPercent'] === 'number' && Number.isFinite(u['usedPercent'])) {
+        parsedUsage = {
+          kind: 'percent',
+          usedPercent: u['usedPercent'],
+          ...(typeof u['threshold'] === 'number' && Number.isFinite(u['threshold']) ? { threshold: u['threshold'] } : {}),
+        }
+      } else if (typeof u['used'] === 'number' && Number.isFinite(u['used']) && typeof u['size'] === 'number' && Number.isFinite(u['size'])) {
+        parsedUsage = {
+          ...(u['kind'] === 'tokens' ? { kind: 'tokens' as const } : {}),
+          used: u['used'],
+          size: u['size'],
+        }
+      }
+    }
+    const toolCallCount = typeof raw['toolCallCount'] === 'number' && Number.isSafeInteger(raw['toolCallCount']) && raw['toolCallCount'] > 0
+      ? raw['toolCallCount']
+      : undefined
     return {
       seq: raw['seq'],
       kind: 'reply',
@@ -2752,6 +2783,10 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       ...(changedFiles !== undefined && changedFiles.length > 0 ? { changedFiles } : {}),
       ...(handoff === undefined ? {} : { handoff }),
       ...(handoffChain === undefined ? {} : { handoffChain }),
+      ...(toolCallCount === undefined ? {} : { toolCallCount }),
+      ...(parsedUsage === undefined ? {} : { usage: parsedUsage }),
+      ...(raw['compacted'] === true ? { compacted: true as const } : {}),
+      ...(raw['freshSession'] === true ? { freshSession: true as const } : {}),
     }
   }
   return undefined

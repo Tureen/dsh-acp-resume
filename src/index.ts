@@ -466,8 +466,15 @@ function readinessCandidates(backends: ReadonlyMap<string, BackendSpec>, config:
 interface WorkingDirectoryFace { get(session: Agent['session']): string }
 /** Minimal face of the host `sessions` store (optional; not injected). */
 interface SessionStoreFace { get(id: string): Agent['session'] | undefined }
-/** Minimal face of the host `sessionQuery` service (optional; not injected). */
-interface SessionQueryFace { inspectSession<T>(sessionId: string, read: (session: Agent['session']) => T): Promise<T> }
+/** Minimal face of the host `sessionQuery` service (optional; not injected; DSH 0.3.0 `observeSession`). */
+interface SessionObservationFace {
+  readonly header?: { readonly cwd?: string }
+  readonly projections?: { readonly values: Readonly<Record<string, unknown>> }
+  [Symbol.dispose]?(): void
+}
+interface SessionQueryFace {
+  observeSession(sessionId: string): Promise<SessionObservationFace>
+}
 
 /** The session's current working directory: the host service when composed, else the session header's cwd, else the host process cwd. */
 function sessionWorkingDirectory(ctx: Context, agent: Agent): string {
@@ -479,10 +486,11 @@ function sessionWorkingDirectory(ctx: Context, agent: Agent): string {
 }
 
 /**
- * Read-only workspace directory lookup for one DSH session id (D47 2026-11-27).
- * Prefers live `ctx.sessions`, falls back to cold `ctx.sessionQuery.inspectSession`,
- * and returns `undefined` when the session is unknown (never falling back to
- * `process.cwd()`, which could leak another workspace's `.agents/acp-team.yml`).
+ * Read-only workspace directory lookup for one DSH session id (D47 / D117).
+ * Prefers live `ctx.sessions`, falls back to cold `ctx.sessionQuery.observeSession`
+ * (`projections.values['workingDirectory']`, then `header.cwd`), and returns
+ * `undefined` when the session is unknown (never falling back to `process.cwd()`,
+ * which could leak another workspace's `.agents/acp-team.yml`).
  */
 async function sessionWorkingDirectoryById(ctx: Context, sessionId: string): Promise<string | undefined> {
   const wd = ctx.get('workingDirectory') as WorkingDirectoryFace | undefined
@@ -498,7 +506,14 @@ async function sessionWorkingDirectoryById(ctx: Context, sessionId: string): Pro
   const query = ctx.get('sessionQuery') as SessionQueryFace | undefined
   if (query !== undefined) {
     try {
-      return await query.inspectSession(sessionId, dirOf)
+      const observation = await query.observeSession(sessionId)
+      try {
+        const projected = observation.projections?.values['workingDirectory']
+        if (typeof projected === 'string' && projected !== '') return projected
+        return observation.header?.cwd
+      } finally {
+        observation[Symbol.dispose]?.()
+      }
     } catch { /* unknown or unreadable cold session */ }
   }
   return undefined

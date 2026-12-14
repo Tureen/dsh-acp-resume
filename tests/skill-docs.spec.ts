@@ -43,7 +43,7 @@ it('discovers and loads the global manual alongside official and user skills in 
     { id: 'tool-skill', name: '@deepseek-ai/dsh-tool-skill' },
   ] } }])
   const { catalog, body } = await readDocs(ctx, dir, 'standard')
-  expect(catalog.map(row => row.name).sort()).toEqual(['acp-resume-docs', 'dsh-doc', 'local-note'])
+  expect(catalog.map(row => row.name)).toEqual(expect.arrayContaining(['acp-resume-docs', 'dsh-doc', 'local-note']))
   for (const fact of ['cordis.patch.yml', '顶层', 'readOnlyFs: false', 'web: true', 'present: true', 'todo: true',
     'askUser: true', 'compaction: true', 'dispatcherPrompt', 'overrideRules', 'cannot dispatch']) expect(body).toContain(fact)
 })

@@ -15,6 +15,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import Subs from '@deepseek-ai/dsh-subagent'
 import LocalSubprocess from '@deepseek-ai/dsh-subprocess-local'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import { buildDispatcherPreset } from '../src/dispatcher-preset.ts'
 import { afterEach, expect, it } from 'vitest'
 import * as acp from '../src/index.ts'
@@ -55,10 +56,8 @@ afterEach(async () => {
 
 async function prompt(agent: Agent) {
   const signal = new AbortController().signal
-  const toolSet = await ctx.tools.resolve({ agent, signal, modelSelection: { provider: 'fixture', model: 'fixture' } })
-  try {
-    return renderPrompt(await ctx.systemPrompt.assemble({ ...assembleContextFor(agent, signal), toolSet }))
-  } finally { toolSet.dispose() }
+  const toolStep = ToolStep.capture(ctx.tools, agent)
+  return renderPrompt(await ctx.systemPrompt.assemble({ ...assembleContextFor(agent, signal), toolStep }))
 }
 
 it.each([[false, false], [true, false], [true, true]])('renders the role rule only for Dispatcher (roles=%s, workflow=%s)', async (roles, workflow) => {
@@ -87,10 +86,14 @@ it('omits the rule when the visible custom team tool is not admitted for this st
   await setup(true, true)
   const { agent } = await ctx.agents.create({ sessionId: SessionId('step-admission') })
   await ctx.agentPresets.select(agent, dispatcher.id)
-  const team = ctx.tools.get('custom_team_list', agent)!
-  agent.ctx.tools.register(team, { when: () => false })
   expect(ctx.tools.get('custom_team_list', agent)).toBeDefined()
+  expect(await prompt(agent)).toContain(TEAM_INSTRUCTIONS)
+  // DSH 0.3.0 (`tool-registry-roots`): restrict denies admission for this agent scope.
+  agent.ctx.tools.restrict({ deny: ['custom_team_list'] })
+  expect(ctx.tools.get('custom_team_list', agent)).toBeUndefined()
   expect(await prompt(agent)).not.toContain(TEAM_INSTRUCTIONS)
+  // Also verify without explicit `toolStep` (falls back to `ctx.tools.get(teamName, scope)`).
+  expect(renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(agent)))).not.toContain(TEAM_INSTRUCTIONS)
 })
 
 it('rejects workflow without roles before registering the ACP provider', async () => {

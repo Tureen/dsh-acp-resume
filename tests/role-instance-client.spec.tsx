@@ -15,7 +15,7 @@ import type { ReactNode } from 'react'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Button: ({ children, onClick, icon, ...rest }: { children?: ReactNode; onClick?: (e: unknown) => void; icon?: ReactNode; [k: string]: unknown }) => (
     <button type="button" onClick={onClick} aria-label={rest['aria-label'] as string | undefined}>{icon}{children}</button>
   ),
