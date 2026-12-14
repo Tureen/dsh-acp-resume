@@ -141,3 +141,13 @@ pending ──允许──▶ approved ──B 醒──▶ (完成,转痕迹)
 
 ## 六、界面场景
 见 `D115-HANDOFF-SCENARIOS.md`（14 组真机，含现有状态机还原）；已并入第一节「根因」「边界」与第五节验收 13–20。
+
+---
+## 附:用户 2026-12-14 13:48 撞到的「后端把故障句当正常回复」(1.9.10 之后的小修,不挡本版)
+
+**现场**:构建师(agy)两轮都是「已完成 · 0 秒」,正文只有一句 `⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found`。
+**lead 核的**(`~/.dsh/storages/acp-resume/`,只读):会话确实配的 agy(`command: ~/.local/bin/agy`);那几轮 `stopReason: completed`——**agy 进程活着、协议通着,但它内部起不了模型执行器,把这句当正常回复发出来了**。我们存的 Bot 模型为空、`backendDefaults` 只有 `effort: xhigh`、我们的代码不含该占位符;`MODEL_PLACEHOLDER_M532` 只出现在 agy **过去的会话 `.db`** 里(11-30~12-11)——是 agy 自己生成并记住的模板占位符,续接坏会话时回放。**是 agy 的 bug,不是我们的配置。**
+**但我们要做得更好**:
+1. **识别后端故障句**:`stopReason: completed` 但正文命中 `failed to construct executor|model not found|unknown model key|not logged in` 等固定句式且**零工具调用、0 秒** → 客户端按**失败卡**呈现(卡头红 + 一句「后端没能启动模型」+「换新会话 / 重试」),不是普通回复卡。
+2. **0 秒 + 纯报错**的呈现:现在和「真的答完了」长得一样。
+3. 与 D116 的 `backend-unavailable` 拆分是同一个原则:**后端坏了要说清是哪层坏了**——那次拆的是发送前检查,这次是**轮内**后端自报故障。
