@@ -2147,9 +2147,12 @@ function formatHandoffTraceLabel(h: PanelGroupHandoff, t: PanelTranslate): strin
     case 'handled-directly':
       return t('roomHandoffTraceHandledDirectly')
     case 'superseded':
-      return h.reason === 'replaced-by-newer'
-        ? t('roomHandoffTraceSupersededNewer')
-        : t('roomHandoffTraceSupersededDone', { name: h.targetName })
+      if (h.reason === 'replaced-by-newer') return t('roomHandoffTraceSupersededNewer')
+      if (h.reason === 'author-completed') return t('roomHandoffTraceSupersededAuthorContinued', { name: h.resolvedByName ?? h.fromName })
+      if (h.reason === 'task-reassigned') return t('roomHandoffTraceSupersededReassigned')
+      return h.resolvedByName !== undefined && h.resolvedByName !== ''
+        ? t('roomHandoffTraceSupersededDoneBy', { name: h.resolvedByName })
+        : t('roomHandoffTraceSupersededDone')
     case 'target-unavailable':
       return h.reason === 'backend-unavailable'
         ? t('roomHandoffTraceBackendUnavailable', { name: h.targetName })

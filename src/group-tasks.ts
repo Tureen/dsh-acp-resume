@@ -707,20 +707,27 @@ export class GroupTaskStore {
     if (existing.deletedAt !== undefined) {
       throw new MainContextArgError(`task ${input.id} was deleted and cannot be updated`)
     }
-    // D116 §4: Once a task's ownership was atomically transferred via user-approved handoff,
-    // non-owner bots are rejected so the previous owner cannot overwrite the new owner's task.
+    // Check optimistic lock FIRST so stale writers receive the latest snapshot + `actual_version` conflict cleanly.
+    assertExpectedVersion(existing, input.expectedVersion, 'update_task', naming)
+    // D116 §4 / M2: Reject non-owner bot updates when an explicit assignee other than `actor` owns the task
+    // (always enforced for handoff-transferred tasks even after `done`, and for any active task with another assignee),
+    // EXCEPT when `blockedOn` explicitly points to `actor` so an invited helper can unblock it.
+    const blockedOnActor = existing.blockedOn !== undefined && (
+      existing.blockedOn === actor.chatId
+      || existing.blockedOn.trim().toLowerCase() === actor.name.trim().toLowerCase()
+    )
     if (
       actor.kind === 'bot'
-      && existing.transferredAt !== undefined
       && existing.assigneeChatId !== undefined
+      && existing.assigneeChatId !== ''
       && existing.assigneeChatId !== actor.chatId
-      && existing.status !== 'done'
+      && !blockedOnActor
+      && (existing.transferredAt !== undefined || existing.status !== 'done')
     ) {
       throw new MainContextArgError(
         `你不再是 ${existing.id} 的负责人（当前负责人：${existing.assigneeName ?? existing.assigneeChatId}），无法修改此任务。`,
       )
     }
-    assertExpectedVersion(existing, input.expectedVersion, 'update_task', naming)
 
     const nextStatus = input.status ?? existing.status
     let assigneeChatId = existing.assigneeChatId

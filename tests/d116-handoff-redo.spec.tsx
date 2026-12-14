@@ -324,6 +324,7 @@ describe('D116 Block A — Host Event-Sourced Handoff State Machine & Boundaries
       stopReason: 'completed',
     }))
     let groupId = ''
+    let legacyGroupId = ''
     let chatA = ''
     let chatB = ''
     let ignoredId = ''
@@ -344,32 +345,39 @@ describe('D116 Block A — Host Event-Sourced Handoff State Machine & Boundaries
       const ignored = pool1.ignoreGroupHandoff(groupId, ignoredId)
       expect(ignored.state).toBe('ignored')
 
-      // Seed 3 legacy pre-1.9.10 replies directly in room log (no handoff event rows):
+      // Seed a separate pre-1.9.10 legacy group (no watermark yet) with 3 legacy replies directly in room log:
       // (a) 45 minutes old -> expired
       // (b) later directly `@测试员` -> handled-directly
       // (c) linked to a `done` task -> superseded
+      const botLA = pool1.createBot({ name: '架构师', purpose: 'LA', defaultCwd: dir })
+      const botLB = pool1.createBot({ name: '测试员', purpose: 'LB', defaultCwd: dir })
+      const chatLA = (await pool1.startBotChat(botLA.id)).chatId
+      const chatLB = (await pool1.startBotChat(botLB.id)).chatId
+      const legacyGroup = pool1.createGroup({ name: 'Legacy199', defaultCwd: dir, hostChatId: chatLA, members: [{ chatId: chatLA }, { chatId: chatLB }] })
+      legacyGroupId = legacyGroup.id
+
       const log = new GroupRoomLog(join(dir, 'registry.json'))
       const now = Date.now()
-      const oldPost = log.append(groupId, { kind: 'post', at: now - 46 * 60_000, author: 'user', text: '旧任务', mentions: [chatA] })
-      log.append(groupId, {
-        kind: 'reply', at: now - 45 * 60_000, inReplyToSeq: oldPost.seq, chatId: chatA,
+      const oldPost = log.append(legacyGroupId, { kind: 'post', at: now - 46 * 60_000, author: 'user', text: '旧任务', mentions: [chatLA] })
+      log.append(legacyGroupId, {
+        kind: 'reply', at: now - 45 * 60_000, inReplyToSeq: oldPost.seq, chatId: chatLA,
         authorName: '架构师', cwd: dir, turnSeq: 2, output: '请 @测试员 处理旧任务。', stopReason: 'completed',
       })
-      const directPost = log.append(groupId, { kind: 'post', at: now - 5 * 60_000, author: 'user', text: '任务B', mentions: [chatA] })
-      log.append(groupId, {
-        kind: 'reply', at: now - 4 * 60_000, inReplyToSeq: directPost.seq, chatId: chatA,
+      const directPost = log.append(legacyGroupId, { kind: 'post', at: now - 5 * 60_000, author: 'user', text: '任务B', mentions: [chatLA] })
+      log.append(legacyGroupId, {
+        kind: 'reply', at: now - 4 * 60_000, inReplyToSeq: directPost.seq, chatId: chatLA,
         authorName: '架构师', cwd: dir, turnSeq: 3, output: '请 @测试员 处理任务B。', stopReason: 'completed',
       })
-      log.append(groupId, { kind: 'post', at: now - 3 * 60_000, author: 'user', text: '@测试员 直接查', mentions: [chatB] })
+      log.append(legacyGroupId, { kind: 'post', at: now - 3 * 60_000, author: 'user', text: '@测试员 直接查', mentions: [chatLB] })
 
-      const donePost = log.append(groupId, { kind: 'post', at: now - 2 * 60_000, author: 'user', text: '任务C', mentions: [chatA] })
-      log.append(groupId, {
-        kind: 'reply', at: now - 1 * 60_000, inReplyToSeq: donePost.seq, chatId: chatA,
+      const donePost = log.append(legacyGroupId, { kind: 'post', at: now - 2 * 60_000, author: 'user', text: '任务C', mentions: [chatLA] })
+      log.append(legacyGroupId, {
+        kind: 'reply', at: now - 1 * 60_000, inReplyToSeq: donePost.seq, chatId: chatLA,
         authorName: '架构师', cwd: dir, turnSeq: 4, output: '请 @测试员 处理任务C。', stopReason: 'completed',
       })
       const tasks = new GroupTaskStore(join(dir, 'registry.json'))
-      const created = tasks.createTask(groupId, { kind: 'bot', chatId: chatA, name: '架构师' }, { title: '任务C', status: 'todo', assignee: chatB }, [{ chatId: chatA, name: '架构师', cwd: dir, active: true, inFlight: false }, { chatId: chatB, name: '测试员', cwd: dir, active: true, inFlight: false }], donePost.seq)
-      tasks.updateTask(groupId, { kind: 'bot', chatId: chatA, name: '架构师' }, { id: created.task.id, expectedVersion: 1, status: 'done', outcome: '已完成任务 C 验收' }, [{ chatId: chatA, name: '架构师', cwd: dir, active: true, inFlight: false }, { chatId: chatB, name: '测试员', cwd: dir, active: true, inFlight: false }])
+      const created = tasks.createTask(legacyGroupId, { kind: 'bot', chatId: chatLA, name: '架构师' }, { title: '任务C', status: 'todo', assignee: chatLB }, [{ chatId: chatLA, name: '架构师', cwd: dir, active: true, inFlight: false }, { chatId: chatLB, name: '测试员', cwd: dir, active: true, inFlight: false }], donePost.seq)
+      tasks.updateTask(legacyGroupId, { kind: 'bot', chatId: chatLB, name: '测试员' }, { id: created.task.id, expectedVersion: 1, status: 'done', outcome: '已完成任务 C 验收' }, [{ chatId: chatLA, name: '架构师', cwd: dir, active: true, inFlight: false }, { chatId: chatLB, name: '测试员', cwd: dir, active: true, inFlight: false }])
     } finally {
       await pool1.disposeAll()
     }
@@ -380,11 +388,12 @@ describe('D116 Block A — Host Event-Sourced Handoff State Machine & Boundaries
       const handoffs = pool2.reconcileGroupHandoffs(groupId)
       // #18: Ignored handoff stayed `ignored` across restart!
       expect(handoffs.find(h => h.handoffId === ignoredId)?.state).toBe('ignored')
-      // #12: ZERO pending zombies after legacy migration!
-      expect(handoffs.filter(h => h.state === 'pending')).toHaveLength(0)
-      expect(handoffs.some(h => h.state === 'expired')).toBe(true)
-      expect(handoffs.some(h => h.state === 'handled-directly')).toBe(true)
-      expect(handoffs.some(h => h.state === 'superseded')).toBe(true)
+      // #12: ZERO pending zombies after legacy 1.9.9 migration!
+      const legacyHandoffs = pool2.reconcileGroupHandoffs(legacyGroupId)
+      expect(legacyHandoffs.filter(h => h.state === 'pending')).toHaveLength(0)
+      expect(legacyHandoffs.some(h => h.state === 'expired')).toBe(true)
+      expect(legacyHandoffs.some(h => h.state === 'handled-directly')).toBe(true)
+      expect(legacyHandoffs.some(h => h.state === 'superseded')).toBe(true)
 
       // Approving any terminal handoff after restart is a strict NO-OP!
       const noOpRes = pool2.approveGroupHandoff({ groupId, handoffId: ignoredId, targetChatId: chatB })
@@ -969,5 +978,314 @@ describe('D116 Block C — 3-Tier Notifications (Left-Rail Amber Decision Pill +
     expect(attSec!.getAttribute('data-attention-count')).toBe('2')
     expect(attSec!.querySelector('[data-attention-kind="member-error"]')).not.toBeNull()
     expect(attSec!.querySelector('[data-attention-kind="handoff-ignored"]')).not.toBeNull()
+  })
+})
+
+describe('D116 Verify Follow-Up Mutation Guards (H1, H2, R1-a, R1-b, M-1, M-2)', () => {
+  it('H1 (mutation guard): source member posting a newer completed reply supersedes its earlier pending handoff (`author-completed`); subsequent approve is noOp with ZERO wake', async () => {
+    const dir = makeTempDir('d116-h1-')
+    let aTurns = 0
+    let bWakes = 0
+    const { pool } = makeTestPool(dir, (sid) => {
+      if (sid === 'rem-1') {
+        aTurns += 1
+        return aTurns === 1
+          ? { output: '请 @评审员 接手：统计文件数。', stopReason: 'completed' }
+          : { output: '我自己数完了，共 1 个文件。', stopReason: 'completed' }
+      }
+      bWakes += 1
+      return { output: '评审员回复', stopReason: 'completed' }
+    })
+    try {
+      const botA = pool.createBot({ name: '架构师', purpose: 'A', defaultCwd: dir })
+      const botB = pool.createBot({ name: '评审员', purpose: 'B', defaultCwd: dir })
+      const chatA = (await pool.startBotChat(botA.id)).chatId
+      const chatB = (await pool.startBotChat(botB.id)).chatId
+      const group = pool.createGroup({ name: 'H1', defaultCwd: dir, hostChatId: chatA, members: [{ chatId: chatA }, { chatId: chatB }] })
+
+      // 1. A proposes handoff to B (NO task!) -> pending
+      const p1 = pool.postToGroupRoom(group.id, '@架构师 看看文件')
+      await Promise.all(p1.wakes)
+      const before = pool.reconcileGroupHandoffs(group.id)
+      expect(before).toHaveLength(1)
+      expect(before[0]!.state).toBe('pending')
+
+      // 2. User tells A "你自己数" -> A posts a newer completed reply -> earlier pending MUST become `superseded(author-completed)`!
+      const p2 = pool.postToGroupRoom(group.id, '@架构师 你自己数')
+      await Promise.all(p2.wakes)
+      const after = pool.reconcileGroupHandoffs(group.id)
+      expect(after[0]!.state).toBe('superseded')
+      expect(after[0]!.reason).toBe('author-completed')
+      expect(after[0]!.resolvedByName).toBe('架构师')
+
+      // 3. Approving the superseded handoff is strict noOp with ZERO wake!
+      const res = pool.approveGroupHandoff({ groupId: group.id, handoffId: before[0]!.handoffId, targetChatId: chatB })
+      expect(res.noOp).toBe(true)
+      expect(res.wake).toBeUndefined()
+      expect(bWakes).toBe(0)
+    } finally {
+      await pool.disposeAll()
+    }
+  })
+
+  it('H2 (mutation guard): ignoring a handoff leaves ZERO red attention dot on left-rail group row and ZERO entry in right-rail "需要你知道"', async () => {
+    const dir = makeTempDir('d116-h2-')
+    const { pool } = makeTestPool(dir, (sid) => ({
+      output: sid === 'rem-1' ? '请 @测试员 接手复核。' : 'ok',
+      stopReason: 'completed',
+    }))
+    try {
+      const botA = pool.createBot({ name: '架构师', purpose: 'A', defaultCwd: dir })
+      const botB = pool.createBot({ name: '测试员', purpose: 'B', defaultCwd: dir })
+      const chatA = (await pool.startBotChat(botA.id)).chatId
+      const chatB = (await pool.startBotChat(botB.id)).chatId
+      const group = pool.createGroup({ name: 'H2', defaultCwd: dir, hostChatId: chatA, members: [{ chatId: chatA }, { chatId: chatB }] })
+
+      const p1 = pool.postToGroupRoom(group.id, '@架构师 检查')
+      await Promise.all(p1.wakes)
+      const ho = pool.reconcileGroupHandoffs(group.id)[0]!
+      pool.ignoreGroupHandoff(group.id, ho.handoffId)
+
+      // Host projection: `attentionCount` MUST be omitted (0) and `attentionNotices` MUST NOT contain `handoff-ignored`!
+      const projectedGroup = pool.projectGroup(pool.listGroups().find(g => g.id === group.id)!)
+      expect(projectedGroup.attentionCount).toBeUndefined()
+      expect(projectedGroup.decisionCount).toBeUndefined()
+      const domain = pool.getGroupDomain(group.id)
+      expect(domain.attentionNotices).toHaveLength(0)
+
+      // Client render: group row has NO red dot and right-rail has NO "需要你知道" section!
+      const panelGroup: PanelGroupRecord = {
+        ...projectedGroup,
+        members: projectedGroup.members.map(m => ({ ...m })),
+      }
+      const chatAP: PanelChat = { chatId: chatA, cwd: dir, backend: 'kiro', active: false, lastActive: 10, direct: true, botId: botA.id, groupId: group.id }
+      const chatBP: PanelChat = { chatId: chatB, cwd: dir, backend: 'kiro', active: false, lastActive: 10, direct: true, botId: botB.id, groupId: group.id }
+      const chatsSnap = { status: 'ready' as const, chats: [chatAP, chatBP] }
+      const wbSnap = { status: 'ready' as const, bots: [botA, botB], groups: [panelGroup] }
+      const domainSnap: GroupDomainSnapshot = {
+        status: 'ready', tasksRevision: 0, tasks: [], deletedTasks: [], boards: [],
+        handoffs: domain.handoffs as readonly PanelGroupHandoff[],
+        attentionNotices: domain.attentionNotices as readonly PanelGroupAttentionNotice[],
+      }
+      const domainSrc: GroupDomainSourceFace = { getSnapshot: () => domainSnap, subscribe: () => () => {}, refresh: async () => {} }
+      const roomSnap: GroupRoomSnapshot = { status: 'ready', group: panelGroup, entries: [], handoffs: domain.handoffs as readonly PanelGroupHandoff[] }
+      const roomSrc: GroupRoomSourceFace = { getSnapshot: () => roomSnap, subscribe: () => () => {}, refresh: async () => {}, domain: domainSrc }
+      const detailSnap = { status: 'ready' as const, chat: chatAP, entries: [], total: 0 }
+      const detailSrc: DetailSource = {
+        getSnapshot: () => detailSnap, subscribe: () => () => {}, refresh: async () => {}, loadMore: async () => {},
+        loadEntry: async () => ({ kind: 'turn', seq: 1, message: '', output: '' }),
+      }
+      const featuresSnap = { status: 'ready' as const, features: { chatToolsEnabled: true, rolesEnabled: true, workflowEnabled: false, startToolName: 'acp_chat_start' } }
+      const { container } = render(
+        createElement(MainMonitor, {
+          features: { getSnapshot: () => featuresSnap, subscribe: () => () => {} },
+          useChats: sel => sel(chatsSnap),
+          workbenchState: { getSnapshot: () => wbSnap, subscribe: () => () => {}, refresh: async () => {} },
+          groupRoomSourceFor: () => roomSrc,
+          sourceFor: () => detailSrc,
+          panelActive: true,
+          workbench: { send: async () => {}, postGroupMessage: async () => ({ wokenChatIds: [], steeredChatIds: [], skipped: [] }) },
+          t,
+        }),
+      )
+      const row = container.querySelector(`[data-group-row="${group.id}"]`)!
+      expect(row.querySelector('[data-rail-signal="error"]')).toBeNull()
+      expect(row.querySelector(`[data-group-attention-dot="${group.id}"]`)).toBeNull()
+      expect(container.querySelector('[data-shared-domain-section="attention"]')).toBeNull()
+    } finally {
+      await pool.disposeAll()
+    }
+  })
+
+  it('R1-a (mutation guard): approving by `sourceReplySeq` or `taskId` with NO persisted handoff record throws `source-not-found` with ZERO wake', async () => {
+    const dir = makeTempDir('d116-r1a-')
+    const { pool, wakeCountBySession } = makeTestPool(dir, (sid) => ({
+      output: sid === 'rem-1' ? '0' : '不应被唤醒',
+      stopReason: 'completed',
+    }))
+    try {
+      const botA = pool.createBot({ name: '测试员', purpose: 'A', defaultCwd: dir })
+      const botB = pool.createBot({ name: '评审员', purpose: 'B', defaultCwd: dir })
+      const chatA = (await pool.startBotChat(botA.id)).chatId
+      const chatB = (await pool.startBotChat(botB.id)).chatId
+      const group = pool.createGroup({ name: 'R1a', defaultCwd: dir, hostChatId: chatA, members: [{ chatId: chatA }, { chatId: chatB }] })
+
+      // Reply #2 only says "0" — NO handoff proposal recorded!
+      const p1 = pool.postToGroupRoom(group.id, '@测试员 回个数字')
+      await Promise.all(p1.wakes)
+      const replyEntry = pool.readGroupPosts(group.id).find(e => e.kind === 'reply')!
+      expect(wakeCountBySession.get('rem-2') ?? 0).toBe(0)
+
+      // 1. Calling approve with only `sourceReplySeq` (no record) MUST throw `source-not-found` & wake B ZERO times!
+      try {
+        pool.approveGroupHandoff({ groupId: group.id, sourceReplySeq: replyEntry.seq, targetChatId: chatB })
+        expect.unreachable('must reject unrecorded sourceReplySeq')
+      } catch (err) {
+        expect(err).toBeInstanceOf(GroupHandoffError)
+        expect((err as GroupHandoffError).reason).toBe('source-not-found')
+      }
+      expect(wakeCountBySession.get('rem-2') ?? 0).toBe(0)
+
+      // 2. Calling approve with `taskId` where no handoff record exists MUST ALSO throw `source-not-found` & wake B ZERO times!
+      const tasks = new GroupTaskStore(join(dir, 'registry.json'))
+      const created = tasks.createTask(
+        group.id,
+        { kind: 'bot', chatId: chatA, name: '测试员' },
+        { title: '普通待办', status: 'todo' },
+        [{ chatId: chatA, name: '测试员', cwd: dir, active: true, inFlight: false }, { chatId: chatB, name: '评审员', cwd: dir, active: true, inFlight: false }],
+      )
+      try {
+        pool.approveGroupHandoff({ groupId: group.id, taskId: created.task.id, targetChatId: chatB })
+        expect.unreachable('must reject unrecorded taskId')
+      } catch (err) {
+        expect(err).toBeInstanceOf(GroupHandoffError)
+        expect((err as GroupHandoffError).reason).toBe('source-not-found')
+      }
+      expect(wakeCountBySession.get('rem-2') ?? 0).toBe(0)
+    } finally {
+      await pool.disposeAll()
+    }
+  })
+
+  it('R1-b (mutation guard): 1.9.10 runtime-skipped replies (e.g. duplicate-name ambiguity) are NEVER backfilled after restart, while pre-watermark 1.9.9 replies still migrate per D116', async () => {
+    const dir = makeTempDir('d116-r1b-')
+    let groupId = ''
+    let chatA1 = ''
+    let chatA2 = ''
+    let chatB = ''
+    let legacyReplySeq = 0
+    let nativeAmbiguousReplySeq = 0
+
+    // Pool 1: pre-1.9.10 legacy reply BEFORE watermark, then native 1.9.10 reply with duplicate-name ambiguity AFTER watermark!
+    const { pool: pool1 } = makeTestPool(dir, () => ({
+      output: '请 @架构师 接手核查。',
+      stopReason: 'completed',
+    }))
+    try {
+      const botA1 = pool1.createBot({ name: '架构师', purpose: 'A1', defaultCwd: dir })
+      const botA2 = pool1.createBot({ name: '架构师', purpose: 'A2', defaultCwd: dir })
+      const botB = pool1.createBot({ name: '测试员', purpose: 'B', defaultCwd: dir })
+      chatA1 = (await pool1.startBotChat(botA1.id)).chatId
+      chatA2 = (await pool1.startBotChat(botA2.id)).chatId
+      chatB = (await pool1.startBotChat(botB.id)).chatId
+      const group = pool1.createGroup({
+        name: 'R1b', defaultCwd: dir, hostChatId: chatB,
+        members: [{ chatId: chatA1 }, { chatId: chatA2 }, { chatId: chatB }],
+      })
+      groupId = group.id
+
+      // Seed ONE pre-1.9.10 legacy reply (no watermark yet) mentioning unique `@测试员` 45m ago!
+      const rawLog = new GroupRoomLog(join(dir, 'registry.json'))
+      const now = Date.now()
+      const legacyPost = rawLog.append(groupId, { kind: 'post', at: now - 46 * 60_000, author: 'user', text: '旧帖', mentions: [chatA1] })
+      const legacyReply = rawLog.append(groupId, {
+        kind: 'reply', at: now - 45 * 60_000, inReplyToSeq: legacyPost.seq, chatId: chatA1,
+        authorName: '架构师', cwd: dir, turnSeq: 1, output: '请 @测试员 接手旧帖。', stopReason: 'completed',
+      })
+      legacyReplySeq = legacyReply.seq
+
+      // Trigger first reconciliation -> migrates legacyReply -> `expired` AND persists `handoff-migrated` watermark!
+      const afterMig = pool1.reconcileGroupHandoffs(groupId)
+      expect(afterMig.find(h => h.sourceReplySeq === legacyReplySeq)?.state).toBe('expired')
+
+      // Now in 1.9.10 runtime: B replies `请 @架构师 接手核查。` while TWO `架构师` members exist -> ambiguous, intentionally 0 records!
+      const pNative = pool1.postToGroupRoom(groupId, '@测试员 谁来接手')
+      await Promise.all(pNative.wakes)
+      nativeAmbiguousReplySeq = pool1.readGroupPosts(groupId).filter(e => e.kind === 'reply').at(-1)!.seq
+      expect(pool1.reconcileGroupHandoffs(groupId).some(h => h.sourceReplySeq === nativeAmbiguousReplySeq)).toBe(false)
+
+      // Remove one duplicate `架构师` (chatA2), making `架构师` unambiguous now!
+      pool1.removeGroupMember(groupId, chatA2)
+    } finally {
+      await pool1.disposeAll()
+    }
+
+    // Pool 2 (full restart): legacy reply stays `expired`, and native 1.9.10 ambiguous reply MUST NOT be backfilled!
+    const { pool: pool2 } = makeTestPool(dir, () => ({ output: 'noop', stopReason: 'completed' }))
+    try {
+      const afterRestart = pool2.reconcileGroupHandoffs(groupId)
+      expect(afterRestart.find(h => h.sourceReplySeq === legacyReplySeq)?.state).toBe('expired')
+      expect(afterRestart.some(h => h.sourceReplySeq === nativeAmbiguousReplySeq)).toBe(false)
+    } finally {
+      await pool2.disposeAll()
+    }
+  })
+
+  it('M-1 & M-2 (mutation guards): task-done trace names actual completer (never target), author-completed says continued, and transferred done task STILL rejects old owner update_task (unless blockedOn points to them)', () => {
+    // M-1: UI trace wording check
+    const botA: PanelBotProfile = { id: 'b-a', name: '架构师', purpose: 'A', defaultCwd: '/repo', createdAt: 1, updatedAt: 1 }
+    const botB: PanelBotProfile = { id: 'b-b', name: '测试员', purpose: 'B', defaultCwd: '/repo', createdAt: 1, updatedAt: 1 }
+    const chatA: PanelChat = { chatId: 'c-a', cwd: '/repo', backend: 'kiro', active: false, lastActive: 10, direct: true, botId: 'b-a', groupId: 'g-m1' }
+    const chatB: PanelChat = { chatId: 'c-b', cwd: '/repo', backend: 'kiro', active: false, lastActive: 10, direct: true, botId: 'b-b', groupId: 'g-m1' }
+    const group: PanelGroupRecord = {
+      id: 'g-m1', name: 'M1', defaultCwd: '/repo', hostChatId: 'c-a', revision: 1,
+      members: [{ chatId: 'c-a', displayName: '架构师' }, { chatId: 'c-b', displayName: '测试员' }], createdAt: 1, updatedAt: 1,
+    }
+    const handoffs: readonly PanelGroupHandoff[] = [
+      {
+        handoffId: 'ho-task-done', sourceReplySeq: 2, taskId: 'T-1', fromChatId: 'c-a', fromName: '架构师',
+        targetChatId: 'c-b', targetName: '测试员', intent: '复核', state: 'superseded', reason: 'task-done', resolvedByName: '架构师',
+        createdAt: 1000, updatedAt: 2000,
+      },
+      {
+        handoffId: 'ho-author-cont', sourceReplySeq: 4, fromChatId: 'c-a', fromName: '架构师',
+        targetChatId: 'c-b', targetName: '测试员', intent: '数文件', state: 'superseded', reason: 'author-completed', resolvedByName: '架构师',
+        createdAt: 3000, updatedAt: 4000,
+      },
+    ]
+    const domainSnap: GroupDomainSnapshot = { status: 'ready', tasksRevision: 1, tasks: [], deletedTasks: [], boards: [], handoffs }
+    const domain: GroupDomainSourceFace = { getSnapshot: () => domainSnap, subscribe: () => () => {}, refresh: async () => {} }
+    const roomSnap: GroupRoomSnapshot = {
+      status: 'ready', group, handoffs,
+      entries: [
+        { kind: 'post', seq: 1, at: 900, author: 'user', text: '一', mentions: ['c-a'] },
+        { kind: 'reply', seq: 2, at: 1000, inReplyToSeq: 1, chatId: 'c-a', botId: 'b-a', authorName: '架构师', cwd: '/repo', turnSeq: 1, output: '一', stopReason: 'completed' },
+        { kind: 'post', seq: 3, at: 2900, author: 'user', text: '二', mentions: ['c-a'] },
+        { kind: 'reply', seq: 4, at: 3000, inReplyToSeq: 3, chatId: 'c-a', botId: 'b-a', authorName: '架构师', cwd: '/repo', turnSeq: 2, output: '二', stopReason: 'completed' },
+      ],
+    }
+    const roomSrc: GroupRoomSourceFace = { getSnapshot: () => roomSnap, subscribe: () => () => {}, refresh: async () => {}, domain }
+    const detailSnap = { status: 'ready' as const, chat: chatA, entries: [], total: 0 }
+    const detail: DetailSource = {
+      getSnapshot: () => detailSnap, subscribe: () => () => {}, refresh: async () => {}, loadMore: async () => {},
+      loadEntry: async () => ({ kind: 'turn', seq: 1, message: '', output: '' }),
+    }
+    const { container } = render(
+      createElement(GroupRoomView, {
+        group, source: roomSrc, chats: [chatA, chatB], bots: [botA, botB], tabVisible: true,
+        sourceFor: () => detail,
+        onPostMessage: async () => ({ wokenChatIds: [], steeredChatIds: [], skipped: [] }),
+        onApproveHandoff: async () => ({ alreadyApproved: false }),
+        onOpenChat: () => {},
+        onOpenGroupSettings: () => {},
+        t,
+      }),
+    )
+    const doneTrace = container.querySelector('[data-room-handoff-trace="ho-task-done"]')?.textContent ?? ''
+    expect(doneTrace).toContain('任务已由 架构师 标为完成')
+    expect(doneTrace).not.toContain('测试员 已自行完成')
+    expect(container.querySelector('[data-room-handoff-trace="ho-author-cont"]')?.textContent).toContain('架构师 已继续处理')
+
+    // M-2: Transferred task rejects old owner EVEN AFTER new owner marks it `done`, while allowing `blockedOn` helper!
+    const dir = makeTempDir('d116-m2-')
+    const store = new GroupTaskStore(join(dir, 'registry.json'))
+    const peers = [
+      { chatId: 'c-a', name: '架构师', cwd: dir, active: true, inFlight: false },
+      { chatId: 'c-b', name: '测试员', cwd: dir, active: true, inFlight: false },
+    ]
+    const created = store.createTask('g-m2', { kind: 'bot', chatId: 'c-a', name: '架构师' }, { title: '交接任务', status: 'blocked', assignee: 'c-a', blockedReason: '等测试' }, peers)
+    store.transferOwnershipOnHandoff('g-m2', created.task.id, 1, { chatId: 'c-b', name: '测试员' })
+    // New owner B blocks it ON A -> A IS allowed to update because `blockedOn` points to A!
+    store.updateTask('g-m2', { kind: 'bot', chatId: 'c-b', name: '测试员' }, { id: created.task.id, expectedVersion: 2, status: 'blocked', blockedReason: '请架构师补字段', blockedOn: '架构师' }, peers)
+    const helperRes = store.updateTask('g-m2', { kind: 'bot', chatId: 'c-a', name: '架构师' }, { id: created.task.id, expectedVersion: 3, notes: '已补充字段' }, peers)
+    expect(helperRes.task.version).toBe(4)
+    // New owner B marks it `done` (v4 -> v5) -> old owner A trying to mutate v5 MUST STILL be rejected!
+    store.updateTask('g-m2', { kind: 'bot', chatId: 'c-b', name: '测试员' }, { id: created.task.id, expectedVersion: 4, status: 'done', outcome: '已完成' }, peers)
+    expect(() => store.updateTask(
+      'g-m2',
+      { kind: 'bot', chatId: 'c-a', name: '架构师' },
+      { id: created.task.id, expectedVersion: 5, notes: '旧负责人越权修改' },
+      peers,
+    )).toThrow(/不再是.*负责人/)
   })
 })

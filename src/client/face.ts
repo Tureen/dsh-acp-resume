@@ -183,6 +183,7 @@ export interface PanelGroupHandoff {
   readonly outcomeReplySeq?: number
   readonly reason?: PanelGroupHandoffReasonCode
   readonly unavailableDetail?: string
+  readonly resolvedByName?: string
   readonly createdAt: number
   readonly updatedAt: number
 }

@@ -280,6 +280,17 @@ export interface GroupHandoffEvent {
   readonly outcomeReplySeq?: number
   readonly reason?: GroupHandoffReasonCode
   readonly unavailableDetail?: string
+  /** Display name of the actor who resolved/superseded this handoff (e.g. task completer or continuing author, D116 M1). */
+  readonly resolvedByName?: string
+}
+
+/** Internal one-time migration watermark persisted in `groups/<groupId>.jsonl` (D116 R1-b). */
+export interface GroupHandoffMigratedEvent {
+  readonly seq: number
+  readonly kind: 'handoff-migrated'
+  readonly at: number
+  /** Replies with `seq <= watermarkSeq` were migrated from pre-1.9.10 logs; replies with `seq > watermarkSeq` are 1.9.10+ native and NEVER backfilled. */
+  readonly watermarkSeq: number
 }
 
 /** Authoritative host-projected view of one handoff entity (folded from `GroupHandoffEvent`s, D116). */
@@ -301,6 +312,7 @@ export interface ProjectedGroupHandoff {
   readonly outcomeReplySeq?: number
   readonly reason?: GroupHandoffReasonCode
   readonly unavailableDetail?: string
+  readonly resolvedByName?: string
   readonly createdAt: number
   readonly updatedAt: number
 }
@@ -461,14 +473,15 @@ export interface GroupSystemNotice {
 }
 
 /** One persisted line in `groups/<groupId>.jsonl`. */
-export type GroupRoomEntry = GroupUserPost | GroupReplyPost | GroupSystemNotice | GroupHandoffEvent
+export type GroupRoomEntry = GroupUserPost | GroupReplyPost | GroupSystemNotice | GroupHandoffEvent | GroupHandoffMigratedEvent
 
-/** Input shape for creating a new GroupUserPost, GroupReplyPost, GroupSystemNotice, or GroupHandoffEvent (seq assigned by store). */
+/** Input shape for creating a new GroupUserPost, GroupReplyPost, GroupSystemNotice, GroupHandoffEvent, or GroupHandoffMigratedEvent (seq assigned by store). */
 export type NewGroupRoomEntry =
   | Omit<GroupUserPost, 'seq'>
   | Omit<GroupReplyPost, 'seq'>
   | Omit<GroupSystemNotice, 'seq'>
   | Omit<GroupHandoffEvent, 'seq'>
+  | Omit<GroupHandoffMigratedEvent, 'seq'>
 
 /** Read-only summary of a group peer returned by `list_group_peers`. */
 export interface GroupPeerSnapshot {
@@ -1120,8 +1133,8 @@ export function buildGroupRoomDeltaResource(options: {
         ...(entry.summary === undefined ? {} : { summary: entry.summary }),
       }
     }
-    if (entry.kind === 'handoff') {
-      return { seq: entry.seq, kind: 'handoff', at: entry.at }
+    if (entry.kind === 'handoff' || entry.kind === 'handoff-migrated') {
+      return { seq: entry.seq, kind: entry.kind, at: entry.at }
     }
     return {
       seq: entry.seq,
@@ -1136,7 +1149,7 @@ export function buildGroupRoomDeltaResource(options: {
     }
   }
 
-  const visibleDeltaPosts = options.deltaPosts.filter(entry => entry.kind !== 'handoff')
+  const visibleDeltaPosts = options.deltaPosts.filter(entry => entry.kind !== 'handoff' && entry.kind !== 'handoff-migrated')
   const serializedAll = visibleDeltaPosts.map(serializePost)
   const chosen: Record<string, unknown>[] = []
   let truncated = false
@@ -2020,6 +2033,14 @@ export class GroupRoomLog {
             ...(draft.outcomeReplySeq === undefined ? {} : { outcomeReplySeq: draft.outcomeReplySeq }),
             ...(draft.reason === undefined ? {} : { reason: draft.reason }),
             ...(draft.unavailableDetail === undefined || draft.unavailableDetail === '' ? {} : { unavailableDetail: clipChars(draft.unavailableDetail, 160) }),
+            ...(draft.resolvedByName === undefined || draft.resolvedByName === '' ? {} : { resolvedByName: clipChars(draft.resolvedByName, WORKBENCH_NAME_MAX_CHARS) }),
+          }
+      : draft.kind === 'handoff-migrated'
+        ? {
+            seq: nextSeq,
+            kind: 'handoff-migrated',
+            at: draft.at,
+            watermarkSeq: Math.max(0, Math.floor(draft.watermarkSeq)),
           }
       : draft.kind === 'system'
         ? {
@@ -2430,6 +2451,7 @@ export function projectGroupHandoffs(
     outcomeReplySeq?: number
     reason?: GroupHandoffReasonCode
     unavailableDetail?: string
+    resolvedByName?: string
     createdAt: number
     updatedAt: number
   }>()
@@ -2454,6 +2476,7 @@ export function projectGroupHandoffs(
         ...(entry.outcomeReplySeq === undefined ? {} : { outcomeReplySeq: entry.outcomeReplySeq }),
         ...(entry.reason === undefined ? {} : { reason: entry.reason }),
         ...(entry.unavailableDetail === undefined ? {} : { unavailableDetail: entry.unavailableDetail }),
+        ...(entry.resolvedByName === undefined ? {} : { resolvedByName: entry.resolvedByName }),
         createdAt: entry.at,
         updatedAt: entry.at,
       })
@@ -2473,6 +2496,7 @@ export function projectGroupHandoffs(
       if (entry.outcomeReplySeq !== undefined) prev.outcomeReplySeq = entry.outcomeReplySeq
       if (entry.reason !== undefined) prev.reason = entry.reason
       if (entry.unavailableDetail !== undefined) prev.unavailableDetail = entry.unavailableDetail
+      if (entry.resolvedByName !== undefined && entry.resolvedByName !== '') prev.resolvedByName = entry.resolvedByName
     }
   }
 
@@ -2500,6 +2524,7 @@ export function projectGroupHandoffs(
       ...(item.outcomeReplySeq === undefined ? {} : { outcomeReplySeq: item.outcomeReplySeq }),
       ...(item.reason === undefined ? {} : { reason: item.reason }),
       ...(item.unavailableDetail === undefined ? {} : { unavailableDetail: item.unavailableDetail }),
+      ...(item.resolvedByName === undefined ? {} : { resolvedByName: item.resolvedByName }),
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
     })
@@ -2573,6 +2598,9 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
     const unavailableDetail = typeof raw['unavailableDetail'] === 'string' && raw['unavailableDetail'] !== ''
       ? raw['unavailableDetail']
       : undefined
+    const resolvedByName = typeof raw['resolvedByName'] === 'string' && raw['resolvedByName'] !== ''
+      ? raw['resolvedByName']
+      : undefined
     return {
       seq: raw['seq'],
       kind: 'handoff',
@@ -2592,6 +2620,19 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       ...(outcomeReplySeq === undefined ? {} : { outcomeReplySeq }),
       ...(reason === undefined ? {} : { reason }),
       ...(unavailableDetail === undefined ? {} : { unavailableDetail }),
+      ...(resolvedByName === undefined ? {} : { resolvedByName }),
+    }
+  }
+  if (raw['kind'] === 'handoff-migrated') {
+    const watermarkSeq = typeof raw['watermarkSeq'] === 'number' && Number.isSafeInteger(raw['watermarkSeq']) && raw['watermarkSeq'] >= 0
+      ? raw['watermarkSeq']
+      : undefined
+    if (watermarkSeq === undefined) return undefined
+    return {
+      seq: raw['seq'],
+      kind: 'handoff-migrated',
+      at: raw['at'],
+      watermarkSeq,
     }
   }
   if (raw['kind'] === 'system') {
@@ -2865,7 +2906,7 @@ export function formatReadRoomPosts(
   const afterSeq = parseOptionalAfterSeq(args)
   const beforeSeq = parseOptionalBeforeSeq(args)
   const limit = parsePositiveLimit(args, GROUP_POSTS_DEFAULT_LIMIT, GROUP_POSTS_MAX_LIMIT)
-  let filtered = snapshot.roomPosts.filter(entry => entry.kind !== 'handoff')
+  let filtered = snapshot.roomPosts.filter(entry => entry.kind !== 'handoff' && entry.kind !== 'handoff-migrated')
   if (afterSeq !== undefined) {
     filtered = filtered.filter(entry => entry.seq > afterSeq)
   }
@@ -2905,8 +2946,8 @@ export function formatReadRoomPosts(
         ...(entry.summary === undefined ? {} : { summary: entry.summary }),
       }
     }
-    if (entry.kind === 'handoff') {
-      return { seq: entry.seq, kind: 'handoff', at: entry.at }
+    if (entry.kind === 'handoff' || entry.kind === 'handoff-migrated') {
+      return { seq: entry.seq, kind: entry.kind, at: entry.at }
     }
     const { summary, truncated: summaryTruncated } = summarizeRoomReplyFirstParagraph(entry.output)
     return {
@@ -3050,7 +3091,7 @@ export function formatSearchGroup(snapshot: GroupContextSnapshot, rawArgs: unkno
   const matches: Record<string, unknown>[] = []
   for (let i = snapshot.roomPosts.length - 1; i >= 0 && matches.length < limit; i -= 1) {
     const entry = snapshot.roomPosts[i]!
-    if (entry.kind === 'system' || entry.kind === 'handoff') continue
+    if (entry.kind === 'system' || entry.kind === 'handoff' || entry.kind === 'handoff-migrated') continue
     const haystack = entry.kind === 'post' ? entry.text : `${entry.authorName}\n${entry.output}`
     if (!haystack.toLowerCase().includes(needle)) continue
     matches.push(entry.kind === 'post'

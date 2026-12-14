@@ -105,6 +105,7 @@ function handoffEqual(a: PanelGroupHandoff, b: PanelGroupHandoff): boolean {
     && a.outcomeReplySeq === b.outcomeReplySeq
     && a.reason === b.reason
     && a.unavailableDetail === b.unavailableDetail
+    && a.resolvedByName === b.resolvedByName
     && a.createdAt === b.createdAt
     && a.updatedAt === b.updatedAt
 }

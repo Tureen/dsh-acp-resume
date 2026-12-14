@@ -1016,7 +1016,7 @@ export class AcpResumePanelService extends TypertRemoteService {
     const rawEntries = this.pool.readGroupPosts(groupId, {
       ...(afterSeq === undefined ? {} : { afterSeq }),
       ...(limit === undefined ? {} : { limit }),
-    }).filter(entry => entry.kind !== 'handoff')
+    }).filter(entry => entry.kind !== 'handoff' && entry.kind !== 'handoff-migrated')
     // F01: Classify generic `turn-failed` / `error` replies when the underlying backend or recent reconnect-failed event
     // proves authentication is required (or quota / upstream-unavailable) without echoing raw backend text (D31).
     let chatsById: Map<string, PooledChatInfo> | undefined
