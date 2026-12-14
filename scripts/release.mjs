@@ -106,6 +106,45 @@ function assertLoad() {
 
 function pkg() { return JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) }
 
+/**
+ * D11 / D117 gate: `src/run.ts` must equal the pinned official one-shot driver plus the recorded D11
+ * exceptions, byte for byte. The pinned upstream version and integrity are read from AGENTS.md so the
+ * documented baseline and the gate can never disagree; the exceptions live in `scripts/d11/run.ts.d11.patch`
+ * as a reviewable diff. Any other edit to `run.ts`, a silently changed upstream, or a tampered package
+ * fails here instead of shipping.
+ */
+async function verifyRunTsAgainstUpstream() {
+  const agents = readFileSync(new URL('../AGENTS.md', import.meta.url), 'utf8')
+  const pin = /npm `@deepseek-ai\/dsh-subagent-acp@([^`]+)`\(integrity `(sha512-[^`]+)`\)/.exec(agents)
+  if (pin === null) fail('AGENTS.md does not state the dsh-subagent-acp baseline as `npm `@deepseek-ai/dsh-subagent-acp@<version>`(integrity `<sha512>`); cannot verify src/run.ts')
+  const [, upstreamVersion, upstreamIntegrity] = pin
+  const dir = mkdtempSync(join(tmpdir(), 'run-baseline-'))
+  try {
+    execFileSync('npm', ['pack', `@deepseek-ai/dsh-subagent-acp@${upstreamVersion}`, '--registry', REGISTRY, '--json'], { cwd: dir, stdio: ['ignore', 'pipe', 'inherit'] })
+    const tarballName = readdirSync(dir).find((name) => name.endsWith('.tgz'))
+    if (tarballName === undefined) fail(`npm pack produced no tarball for dsh-subagent-acp@${upstreamVersion}`)
+    // `npm view <pkg>@<ver> dist --json` returns one object with `integrity` (sha512). If the registry ever
+    // answers with a list, take the first entry rather than destructuring into undefined.
+    const viewed = JSON.parse(execFileSync('npm', ['view', `@deepseek-ai/dsh-subagent-acp@${upstreamVersion}`, 'dist', '--json', '--registry', REGISTRY], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }))
+    const dist = Array.isArray(viewed) ? viewed[0] : viewed
+    if (dist?.integrity !== upstreamIntegrity) fail(`dsh-subagent-acp@${upstreamVersion} integrity is ${dist?.integrity}, AGENTS.md pins ${upstreamIntegrity}; refusing to verify src/run.ts against a different upstream`)
+    execFileSync('tar', ['xzf', tarballName], { cwd: dir })
+    execFileSync('git', ['init', '--quiet'], { cwd: dir })
+    execFileSync('git', ['add', 'package/src/run.ts'], { cwd: dir })
+    execFileSync('git', ['-c', 'user.email=release@local', '-c', 'user.name=release', 'commit', '--quiet', '-m', 'upstream'], { cwd: dir })
+    execFileSync('git', ['apply', '--whitespace=nowarn', fileURLToPath(new URL('./d11/run.ts.d11.patch', import.meta.url))], { cwd: dir })
+    const rebuilt = join(dir, 'package', 'src', 'run.ts')
+    const ours = new URL('../src/run.ts', import.meta.url)
+    if (!readFileSync(rebuilt).equals(readFileSync(ours))) {
+      execFileSync('git', ['diff', '--no-index', '--stat', rebuilt, fileURLToPath(ours)], { stdio: 'inherit' })
+      fail('src/run.ts is not `official dsh-subagent-acp run.ts + scripts/d11/run.ts.d11.patch`; update the D11 patch (and DECISIONS.md) deliberately, or revert the stray edit')
+    }
+    say(`  src/run.ts == dsh-subagent-acp@${upstreamVersion} run.ts + D11 patch (byte-identical)`)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
 const commands = {
   async token() {
     step('token scope')
@@ -141,9 +180,13 @@ const commands = {
       if (behind > 0) fail('remote main has commits you do not have; `git pull --rebase origin main` first')
       say('  local ahead only: push is a fast-forward')
     } else say('  HEAD is origin/main')
-    const since = git('diff', '--name-only', 'v0.4.0..HEAD')
-    if (since.split('\n').includes('src/run.ts')) fail('src/run.ts changed since v0.4.0 (D11: byte-identical baseline)')
-    say('  src/run.ts untouched since v0.4.0')
+    // D11 / D117: `src/run.ts` must stay the official one-shot driver byte-for-byte apart from the two recorded
+    // D11 exceptions (the `permission: ask` resolver bridge and the ENOENT guidance). The check used to diff
+    // against the `v0.4.0` tag, which only proved "nobody touched it since" and went red the moment the baseline
+    // itself legitimately moved (D117 followed `dsh-subagent-acp@0.3.0-rc.1`, one `catch` naming line). Compare
+    // against the real upstream instead: fetch the pinned official package, strip the D11 markers from both, and
+    // require an empty diff. That keeps the gate honest across future DSH upgrades without loosening it.
+    await verifyRunTsAgainstUpstream()
     const deps = Object.keys(pkg().dependencies ?? {})
     if (deps.length !== 5 && process.env.RELEASE_ALLOW_DEP_CHANGE !== '1') fail(`production dependencies went from 5 to ${deps.length}; set RELEASE_ALLOW_DEP_CHANGE=1 only if that is intended`)
     say(`  production dependencies: ${deps.join(', ')}`)
