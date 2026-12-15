@@ -573,3 +573,6 @@
 
 > - **2026-12-15｜lead 漏传 `DSH_HOME`,隔离 DSH 读的是用户 `~/.dsh/profiles/web`,写了用户 3 个文件**。lead 自己起隔离环境验 D119 Phase 1:建 profile、装 tgz 都显式带了 `DSH_HOME=/tmp/…/home`,**唯独最后启动那条命令漏了**。进程起来后日志报 `dsh-acp-resume@0.1.16`(11 月的老版本)——它读的是用户 11 月建的 `~/.dsh/profiles/web`,不是隔离的。那次误启动写了:`~/.dsh/profiles/web/cordis.yml`(内容不变,`[]`+注释)和 `~/.dsh/storages/session_projcache/sessions/` 下 2 个会话投影缓存(派生数据,可重建)。**没碰** desktop profile、`acp-resume` storages、`~/.gemini`、lingee 数据;用户桌面 DSH 全程在线。这正是 §五「出过真事故」那条红线的同类。
 > - **规矩**:① 隔离环境的**每一条**命令(建 profile / 装插件 / dump-config / 启动 / 任何 CLI 子命令)都必须带 `DSH_HOME=<隔离>`——**用脚本封装,不手敲**;脚本开头 `: "${DSH_HOME:?}"`,且断言 `case "$DSH_HOME" in /tmp/*) ;; *) exit 1;; esac`,不在 `/tmp` 下的一律拒跑。② **启动后第一件事是核 `lsof -p <pid> | grep cwd` 和日志里的版本号**,对不上立刻 kill——不是「看 URL 出来了就算起好」。③ 发现写了用户数据:**立刻停、如实报是哪几个文件、什么性质**,不删不改(用户自己决定)。
+
+> - **2026-12-15｜发版收尾 `git branch -D review-210` 把审核报告删了**。2.1.0 发完清理 worktree,`review-210` 分支上有 kiro 的 `D122-REVIEW-KIRO.md`(110 行 + 39 行复验附录),**只在那个分支上,没合进 main**——`branch -D` 一删,reflog 和悬空提交都救不回。好在结论在对话里有完整记录(B1/H1–H4 全处置过),2.1.1 按 CHANGELOG「已知」5 条走不丢。
+> - **规矩**:① **审核/评审产物是交付物,不是临时文件**——`review-*` 分支合进 main(或至少把文档 cherry-pick 到 main)**之后**才能删分支;② 删任何分支前 `git log main..<branch> --not --grep=merge` 看一眼上面有没有 main 没有的提交;③ 「清理 worktree」和「清理分支」是两步,分支那步要过脑子。
