@@ -1,6 +1,40 @@
 /** Transport-safe backend readiness DTOs shared by Host and Client. @module acp-resume/backend-status */
 import type { EffortKind } from './settings-rules.js'
 
+/** Advisory per-variant capability overrides declared in config (D119). */
+export interface BackendVariantCapabilities {
+  readonly image?: boolean
+  readonly systemPrompt?: boolean
+  readonly mcpHttp?: boolean
+}
+
+/** One configured launch variant on a backend (D119; declared data, never branched by backend id). */
+export interface BackendVariantSpec {
+  readonly id: string
+  readonly label: string
+  readonly args?: readonly string[]
+  readonly capabilities?: BackendVariantCapabilities
+  readonly default?: boolean
+}
+
+/**
+ * Resolve the active variant for a Bot (D119):
+ * - No `variants` configured -> `undefined` (behavior unchanged from 2.0.0).
+ * - Explicit `variantId` matching a configured entry -> that entry.
+ * - Unset `variantId` (including legacy Bots without `variant`) -> the variant marked `default: true`, else the first entry.
+ */
+export function resolveBackendVariant(
+  variants: readonly BackendVariantSpec[] | undefined,
+  variantId: string | undefined,
+): BackendVariantSpec | undefined {
+  if (variants === undefined || variants.length === 0) return undefined
+  if (variantId !== undefined && variantId !== '') {
+    const matched = variants.find(v => v.id === variantId)
+    if (matched !== undefined) return matched
+  }
+  return variants.find(v => v.default === true) ?? variants[0]
+}
+
 export type BackendCompatibility = 'supported' | 'unverified-version' | 'unsupported' | 'unknown' | 'not-found' | 'custom'
 export type BackendReadiness = 'ready' | 'needs-configuration' | 'needs-login' | 'unverified' | 'unavailable'
 export type BackendStatusReason = 'missing-executable' | 'version-unreadable' | 'unsupported-version' | 'unsupported-mode'

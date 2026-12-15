@@ -170,6 +170,8 @@ export interface BotProfile {
   readonly name: string
   readonly purpose: string
   readonly backend?: string
+  /** Optional backend launch variant id (D119, D6 additive; omitted selects the backend's default variant). */
+  readonly variant?: string
   /** Optional Bot-level model override (`backend default -> bot -> session`, 1.9.3). */
   readonly model?: string
   /** Optional Bot-level reasoning/thinking effort override (`backend default -> bot -> session`, 1.9.3). */

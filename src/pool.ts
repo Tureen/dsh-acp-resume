@@ -45,7 +45,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
-import type { BackendReport, BackendStatusSnapshot } from './backend-status.js'
+import { resolveBackendVariant, type BackendReport, type BackendStatusSnapshot, type BackendVariantSpec } from './backend-status.js'
 import { LiveBuffer, type LiveSubscription } from './live-buffer.js'
 import { detectUnsettledBackgroundWork, isContextCompactedDrop, TurnTimeline, type TurnEvent, type TurnUsage } from './turn-events.js'
 import { extractChangedFilesFromBlocks, type TurnChangedFile } from './turn-deliverables.js'
@@ -157,6 +157,7 @@ export interface CreateBotInput {
   readonly name: string
   readonly purpose?: string
   readonly backend?: string
+  readonly variant?: string
   readonly model?: string
   readonly effort?: string
   readonly defaultCwd?: string
@@ -168,6 +169,7 @@ export interface UpdateBotInput {
   readonly name?: string
   readonly purpose?: string
   readonly backend?: string | null
+  readonly variant?: string | null
   readonly model?: string | null
   readonly effort?: string | null
   readonly defaultCwd?: string | null
@@ -580,6 +582,8 @@ export interface BackendSpec {
   readonly modelSelect?: ModelSelect
   readonly staticModel?: string
   readonly staticEffort?: string
+  /** Optional launch variants declared on this backend (D119). */
+  readonly variants?: readonly BackendVariantSpec[]
   /** Version-gated steer transport resolver (D51: e.g. agy >= 1.5.0 -> `'prompt-handoff'`). */
   readonly steerModeFor?: (version: string | undefined) => AcpSteerMode | undefined
   /** Codex thread parameters; model may be resolved by the readiness probe. */
@@ -928,6 +932,7 @@ function sanitizeBotProfile(raw: unknown): BotProfile | undefined {
   if (typeof createdAt !== 'number' || !Number.isFinite(createdAt)) return undefined
   if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)) return undefined
   const backend = typeof rec['backend'] === 'string' && rec['backend'].trim() !== '' ? rec['backend'] : undefined
+  const variant = typeof rec['variant'] === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(rec['variant'].trim()) ? rec['variant'].trim() : undefined
   const model = typeof rec['model'] === 'string' && rec['model'].trim() !== '' ? rec['model'].trim() : undefined
   const effort = typeof rec['effort'] === 'string' && rec['effort'].trim() !== '' ? rec['effort'].trim() : undefined
   const defaultCwd = typeof rec['defaultCwd'] === 'string' && rec['defaultCwd'].trim() !== '' ? rec['defaultCwd'] : undefined
@@ -938,6 +943,7 @@ function sanitizeBotProfile(raw: unknown): BotProfile | undefined {
     name,
     purpose,
     ...(backend === undefined ? {} : { backend }),
+    ...(variant === undefined ? {} : { variant }),
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
     ...(defaultCwd === undefined ? {} : { defaultCwd }),
@@ -1767,12 +1773,14 @@ export class AcpSessionPool {
     const mcpScope = options.direct === true && ownerSessionId !== ''
       ? { kind: 'companion' as const, chatId, ownerSessionId }
       : undefined
-    const botOverride = this.botOverrideFor(botId === '' ? undefined : botId, backend)
+    const resolvedBotId = botId === '' ? undefined : botId
+    const botOverride = this.botOverrideFor(resolvedBotId, backend)
+    const resolvedSpawn = this.resolveSpawnSpec({ backend, ...(resolvedBotId === undefined ? {} : { botId: resolvedBotId }) })
     const opening = (async (): Promise<AcpConnection> => {
       const startupSignal = windowSignal(controller, signal)
       let conn: AcpConnection
       try {
-        conn = await this.connect(backendSpec, cwd, { mode: 'new' }, startupSignal, 'start', mcpScope, botOverride)
+        conn = await this.connect(backendSpec, cwd, { mode: 'new' }, startupSignal, 'start', mcpScope, botOverride, resolvedBotId)
       } catch (error: unknown) {
         this.opts.mainContextBridge?.revoke(chatId)
         if (!startupSignal.aborted && error instanceof AcpConnectionError && this.opts.dispatch !== undefined) {
@@ -1804,8 +1812,8 @@ export class AcpSessionPool {
           backend,
           ...(options.direct === true ? { direct: true as const } : {}),
           ...(botId === '' ? {} : { botId }),
-          command: backendSpec.specBase.command,
-          args: backendSpec.specBase.args,
+          command: resolvedSpawn.command,
+          args: [...resolvedSpawn.args],
           lastActive: now,
           sessionStartedAt: now,
         })
@@ -1914,6 +1922,11 @@ export class AcpSessionPool {
 
     let freshSession = false
     let freshSessionReason: FreshSessionReason | undefined
+    if (existing !== undefined && entry.remoteSessionId !== '') {
+      // D119: Even when a warm process is still alive, changing a Bot's launch variant without
+      // resetting the session must refuse cleanly rather than silently running on the old runtime.
+      this.assertSameAgent(entry)
+    }
     if (existing === undefined) {
       try {
         this.assertSameAgent(entry)
@@ -2236,7 +2249,7 @@ export class AcpSessionPool {
     }
     // D93: the same refusal send() makes; checked here so a caller that does not await send() cannot lose the message.
     if (existing?.changing) throw new Error(`chat ${chatId} is changing session settings; try again when it finishes`)
-    if (existing === undefined) this.assertSameAgent(entry)
+    if (existing === undefined || entry.remoteSessionId !== '') this.assertSameAgent(entry)
   }
 
   /**
@@ -2347,9 +2360,11 @@ export class AcpSessionPool {
     // Codex speaks app-server, not ACP; there is no admin handshake to open. (Its thread/delete lands with D53.)
     if (backend.protocol === 'codex') throw new Error(`acp-resume: backend ${name} does not support deleting remote sessions through ACP; the local record is kept`)
     const base = backend.specBase
+    const resolved = this.resolveSpawnSpec(entry)
     const spec: AcpSessionSpec = {
       ...base,
-      args: [...base.args],
+      command: resolved.command,
+      args: [...resolved.args],
       cwd: entry.cwd,
       // The admin connection prompts nothing; it must never be able to reach a tool.
       permission: 'reject',
@@ -2409,6 +2424,25 @@ export class AcpSessionPool {
     return clean
   }
 
+  private normalizeBotVariant(raw: string | undefined, backendId: string | undefined): string | undefined {
+    if (raw === undefined) return undefined
+    const trimmed = raw.trim()
+    if (trimmed === '') return undefined
+    if (!/^[A-Za-z0-9_-]{1,32}$/.test(trimmed)) {
+      throw new Error(`acp-resume: bot variant ${JSON.stringify(raw)} must match [A-Za-z0-9_-]{1,32}`)
+    }
+    const spec = this.resolveBackendSpecForBot(backendId)
+    if (spec !== undefined) {
+      if (spec.variants === undefined || spec.variants.length === 0) {
+        throw new Error(`acp-resume: backend ${spec.name} does not define variants`)
+      }
+      if (!spec.variants.some(v => v.id === trimmed)) {
+        throw new Error(`acp-resume: unknown variant ${trimmed} for backend ${spec.name}`)
+      }
+    }
+    return trimmed
+  }
+
   private resolveBackendSpecForBot(backendId: string | undefined): BackendSpec | undefined {
     if (backendId !== undefined && backendId.trim() !== '') return this.backends.get(backendId.trim())
     return this.backends.get(DEFAULT_BACKEND) ?? this.backends.values().next().value
@@ -2428,6 +2462,7 @@ export class AcpSessionPool {
     if (backend !== undefined && !this.backends.has(backend)) {
       throw new Error(`acp-resume: unknown backend ${backend}`)
     }
+    const variant = this.normalizeBotVariant(input.variant, backend)
     const model = this.normalizeBotModel(input.model)
     const effort = this.normalizeBotEffort(input.effort, backend)
     const defaultCwd = input.defaultCwd?.trim() || undefined
@@ -2441,6 +2476,7 @@ export class AcpSessionPool {
       name,
       purpose,
       ...(backend === undefined ? {} : { backend }),
+      ...(variant === undefined ? {} : { variant }),
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
       ...(defaultCwd === undefined ? {} : { defaultCwd }),
@@ -2473,6 +2509,17 @@ export class AcpSessionPool {
       const trimmed = patch.backend.trim()
       if (!this.backends.has(trimmed)) throw new Error(`acp-resume: unknown backend ${trimmed}`)
       backend = trimmed
+    }
+    let variant = existing.variant
+    if (patch.variant === null || patch.variant === '') {
+      variant = undefined
+    } else if (patch.variant !== undefined) {
+      variant = this.normalizeBotVariant(patch.variant, backend)
+    } else if (variant !== undefined && backend !== existing.backend) {
+      const spec = this.resolveBackendSpecForBot(backend)
+      if (spec?.variants === undefined || !spec.variants.some(v => v.id === variant)) {
+        variant = undefined
+      }
     }
     let model = existing.model
     if (patch.model === null || patch.model === '') {
@@ -2517,6 +2564,7 @@ export class AcpSessionPool {
       name,
       purpose,
       ...(backend === undefined ? {} : { backend }),
+      ...(variant === undefined ? {} : { variant }),
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
       ...(defaultCwd === undefined ? {} : { defaultCwd }),
@@ -2803,6 +2851,7 @@ export class AcpSessionPool {
         name: bot.name,
         purpose: bot.purpose,
         ...(bot.backend === undefined ? {} : { backend: bot.backend }),
+        ...(bot.variant === undefined ? {} : { variant: bot.variant }),
         ...(bot.model === undefined ? {} : { model: bot.model }),
         ...(bot.effort === undefined ? {} : { effort: bot.effort }),
         ...(bot.defaultCwd === undefined ? {} : { defaultCwd: bot.defaultCwd }),
@@ -6070,6 +6119,96 @@ export class AcpSessionPool {
     return this.backendFor(entry).specBase
   }
 
+  /**
+   * Resolve the active launch variant for a backend + optional Bot (D119):
+   * - Backends without `variants` -> `undefined` (behavior unchanged from 2.0.0).
+   * - Bots without `variant` (including legacy profiles) -> default variant (or first entry).
+   */
+  resolveVariantFor(backend: BackendSpec, botId?: string): BackendVariantSpec | undefined {
+    const bot = botId === undefined || botId === '' ? undefined : this.registry.getBot(botId)
+    return resolveBackendVariant(backend.variants, bot?.variant)
+  }
+
+  /**
+   * Single source of truth for child launch command & args (D119 Phase 2):
+   * `backend.args` + `variant.args` + `buildChildArgs(model/effort)`.
+   * Shared by session open (`start`), reconnect (`reopen`), fingerprint check (`assertSameAgent`),
+   * session reset (`resetChatSession`), and remote admin delete (`deleteRemoteSession`).
+   */
+  resolveSpawnSpec(entry: Pick<RegistryEntry, 'backend' | 'botId'> & { readonly chatId?: string }): {
+    readonly backend: BackendSpec
+    readonly variant?: BackendVariantSpec
+    readonly command: string
+    readonly args: readonly string[]
+    readonly useSession: boolean
+    readonly effectiveModel?: string
+    readonly effectiveEffort?: string
+  } {
+    const backendName = entry.backend ?? DEFAULT_BACKEND
+    const backend = this.backends.get(backendName)
+    if (backend === undefined) {
+      throw new Error(entry.chatId === undefined
+        ? `acp-resume: unavailable backend ${backendName}`
+        : `acp-resume: chat ${entry.chatId} uses unavailable backend ${backendName}`)
+    }
+    const variant = this.resolveVariantFor(backend, entry.botId)
+    const variantArgs = variant?.args ?? []
+    const botOverride = this.botOverrideFor(entry.botId, backend.name)
+    const defaults = this.effectiveDefaultsFor(backend)
+    const effectiveModel = botOverride?.model ?? defaults.model
+    const effectiveEffort = botOverride?.effort ?? defaults.effort
+    if (backend.protocol === 'codex') {
+      const baseArgs = backend.rawArgs !== undefined
+        ? (backend.rawArgs.length === 0 ? ['app-server'] : backend.rawArgs)
+        : backend.specBase.args
+      const args = variantArgs.length === 0 ? baseArgs : [...baseArgs, ...variantArgs]
+      return {
+        backend,
+        ...(variant === undefined ? {} : { variant }),
+        command: backend.specBase.command,
+        args,
+        useSession: false,
+        ...(effectiveModel === undefined ? {} : { effectiveModel }),
+        ...(effectiveEffort === undefined ? {} : { effectiveEffort }),
+      }
+    }
+    const cli = commandKind(backend.specBase.command)
+    const useSession = backend.modelSelect === 'session'
+      || backend.specBase.sessionModel !== undefined
+      || backend.specBase.sessionEffort !== undefined
+      || cli === 'agy'
+      || (cli === 'kiro-cli' && (backend.agentEngine ?? 'v3') === 'v3')
+      || (backend.rawArgs === undefined && backend.modelSelect !== 'flag')
+    const liveDefault = this.opts.backendDefaults?.()[backend.name]
+    const hasLiveDefault = Boolean(liveDefault?.model?.trim() || liveDefault?.effort?.trim())
+    const hasBotOverride = Boolean(botOverride?.model || botOverride?.effort)
+    let args: readonly string[]
+    if (backend.rawArgs !== undefined) {
+      if (!hasLiveDefault && !hasBotOverride && variantArgs.length === 0) {
+        args = backend.specBase.args
+      } else {
+        const combined = variantArgs.length === 0 ? backend.rawArgs : [...backend.rawArgs, ...variantArgs]
+        args = buildChildArgs(combined, {
+          engine: backend.agentEngine ?? 'v3',
+          modelSelect: useSession ? 'session' : 'flag',
+          ...(effectiveModel === undefined ? {} : { model: effectiveModel }),
+          ...(effectiveEffort === undefined ? {} : { effort: effectiveEffort }),
+        })
+      }
+    } else {
+      args = variantArgs.length === 0 ? backend.specBase.args : [...backend.specBase.args, ...variantArgs]
+    }
+    return {
+      backend,
+      ...(variant === undefined ? {} : { variant }),
+      command: backend.specBase.command,
+      args,
+      useSession,
+      ...(effectiveModel === undefined ? {} : { effectiveModel }),
+      ...(effectiveEffort === undefined ? {} : { effectiveEffort }),
+    }
+  }
+
   /** Latest report per backend from connections still alive; never retained in the registry. */
   liveBackendReports(): ReadonlyMap<string, Extract<BackendReport, { source: 'session' }>> {
     const reports = new Map<string, Extract<BackendReport, { source: 'session' }>>()
@@ -6127,7 +6266,7 @@ export class AcpSessionPool {
     }
   }
 
-  /** Open the bound backend's wire protocol (D25), applying live `backendDefaults` -> Bot overrides (1.9.3) and optional D99 companion / D100 group MCP. */
+  /** Open the bound backend's wire protocol (D25), applying live `backendDefaults` -> Bot overrides + launch variant (1.9.3/D119) and optional D99 companion / D100 group MCP. */
   private async connect(
     backend: BackendSpec,
     cwd: string,
@@ -6138,23 +6277,25 @@ export class AcpSessionPool {
       | { readonly kind: 'companion'; readonly chatId: string; readonly ownerSessionId: string }
       | { readonly kind: 'group'; readonly chatId: string },
     botOverride?: { readonly model?: string; readonly effort?: string },
+    botId?: string,
   ): Promise<AcpConnection> {
     const checkedCommand = source === 'start' ? this.opts.dispatch?.executable?.(backend.name) : undefined
     const resolvedSteerMode = this.resolveSteerMode(backend)
     if (resolvedSteerMode !== undefined) this.backendSteerModeCache.set(backend.name, resolvedSteerMode)
+    const resolved = this.resolveSpawnSpec({ backend: backend.name, ...(botId === undefined ? {} : { botId }) })
     const base = {
       ...backend.specBase,
       cwd,
-      command: checkedCommand ?? backend.specBase.command,
+      command: checkedCommand ?? resolved.command,
+      args: [...resolved.args],
       ...(resolvedSteerMode === undefined ? {} : { steerMode: resolvedSteerMode }),
     }
     const liveDefault = this.opts.backendDefaults?.()[backend.name]
     const hasLiveDefault = Boolean(liveDefault?.model?.trim() || liveDefault?.effort?.trim())
     const hasBotOverride = Boolean(botOverride?.model || botOverride?.effort)
-    const defaults = this.effectiveDefaultsFor(backend)
     const effective = {
-      ...(botOverride?.model ?? defaults.model ? { model: botOverride?.model ?? defaults.model } : {}),
-      ...(botOverride?.effort ?? defaults.effort ? { effort: botOverride?.effort ?? defaults.effort } : {}),
+      ...(resolved.effectiveModel === undefined ? {} : { model: resolved.effectiveModel }),
+      ...(resolved.effectiveEffort === undefined ? {} : { effort: resolved.effectiveEffort }),
     }
     if (backend.protocol !== 'codex') {
       const grant = mcpScope !== undefined && this.opts.mainContextBridge !== undefined
@@ -6165,36 +6306,18 @@ export class AcpSessionPool {
               }))
         : undefined
       const mcpOverride = grant === undefined ? {} : { mcpServers: [grant.mcpServer] }
-      let acpSpec: AcpSessionSpec
-      if (!hasLiveDefault && !hasBotOverride) {
-        acpSpec = { ...base, ...mcpOverride }
-      } else {
-        const cli = commandKind(backend.specBase.command)
-        const useSession = backend.modelSelect === 'session'
-          || backend.specBase.sessionModel !== undefined
-          || backend.specBase.sessionEffort !== undefined
-          || cli === 'agy'
-          || (cli === 'kiro-cli' && (backend.agentEngine ?? 'v3') === 'v3')
-          || (backend.rawArgs === undefined && backend.modelSelect !== 'flag')
-        const args = backend.rawArgs !== undefined
-          ? buildChildArgs(backend.rawArgs, {
-              engine: backend.agentEngine ?? 'v3',
-              modelSelect: useSession ? 'session' : 'flag',
-              ...(effective.model === undefined ? {} : { model: effective.model }),
-              ...(effective.effort === undefined ? {} : { effort: effective.effort }),
-            })
-          : base.args
-        acpSpec = {
-          ...base,
-          args,
-          ...mcpOverride,
-          ...(useSession ? {
-            ...(effective.model === undefined ? {} : { sessionModel: effective.model }),
-            ...(effective.effort === undefined ? {} : { sessionEffort: effective.effort }),
-            ...(effective.effort === undefined ? {} : { effortOptionId: cli === 'agy' ? 'thought_level' : 'effortLevel' }),
-          } : {}),
-        }
-      }
+      const cli = commandKind(backend.specBase.command)
+      const acpSpec: AcpSessionSpec = (!hasLiveDefault && !hasBotOverride)
+        ? { ...base, ...mcpOverride }
+        : {
+            ...base,
+            ...mcpOverride,
+            ...(resolved.useSession ? {
+              ...(effective.model === undefined ? {} : { sessionModel: effective.model }),
+              ...(effective.effort === undefined ? {} : { sessionEffort: effective.effort }),
+              ...(effective.effort === undefined ? {} : { effortOptionId: cli === 'agy' ? 'thought_level' : 'effortLevel' }),
+            } : {}),
+          }
       try {
         const conn = await openAcpConnection(acpSpec, open, signal)
         if (mcpScope !== undefined && grant !== undefined) {
@@ -6240,14 +6363,15 @@ export class AcpSessionPool {
   }
 
   private assertSameAgent(entry: RegistryEntry): void {
-    const { command, args } = this.specFor(entry)
+    const { command, args } = this.resolveSpawnSpec(entry)
     // Engine/model/effort are not part of the fingerprint (D19): saved sessions
     // load across engines, and `auto` already swaps models within a session.
     if (entry.command === command && Array.isArray(entry.args) && sameArgs(stripVolatileFlags(entry.args), stripVolatileFlags(args))) return
     throw new Error(
-      `acp-resume: chat ${entry.chatId} was recorded for agent ${JSON.stringify([entry.command, ...(Array.isArray(entry.args) ? entry.args : [])])}, `
+      `acp-resume: 运行模式或启动参数已变更，请先「换新会话」后再发送（chat ${entry.chatId} was recorded for agent `
+      + `${JSON.stringify([entry.command, ...(Array.isArray(entry.args) ? entry.args : [])])}, `
       + `but the plugin is now configured for ${JSON.stringify([command, ...args])}; the saved session belongs to another agent and was not loaded. `
-      + 'Restore the old command/args to continue it, or start a new chat.',
+      + 'Restore the old command/args to continue it, or start a new chat）',
     )
   }
 
@@ -6410,14 +6534,28 @@ export class AcpSessionPool {
    */
   async resetChatSession(chatId: string): Promise<{ readonly chatId: string; readonly remoteSessionId: string; readonly sessionStartedAt: number }> {
     this.assertLive()
-    this.assertSendable(chatId)
     const before = this.registry.get(chatId)
     if (before === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
+    const existing = this.live.get(chatId)
+    if (existing?.busy === true || this.starting.has(chatId) || this.sendClaims.has(chatId)) {
+      throw new Error(`acp-resume: chat ${chatId} already has a prompt in flight. ${BUSY_TURN_GUIDANCE} ${IN_FLIGHT_STEER_HINT}`)
+    }
+    if (existing?.changing) throw new Error(`chat ${chatId} is changing session settings; try again when it finishes`)
     await this.close(chatId)
     const current = this.registry.get(chatId)
     if (current === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
     const now = Date.now()
-    this.registry.upsert({ ...current, remoteSessionId: '', sessionStartedAt: now, lastActive: now })
+    // D119 Phase 2: refresh persisted command/args to the latest `resolveSpawnSpec(current)` so
+    // switching a Bot's launch variant/tier takes effect cleanly on the next fresh session.
+    const resolved = this.resolveSpawnSpec(current)
+    this.registry.upsert({
+      ...current,
+      command: resolved.command,
+      args: [...resolved.args],
+      remoteSessionId: '',
+      sessionStartedAt: now,
+      lastActive: now,
+    })
     this.sessionTitles.delete(chatId)
     this.latestUsageByChat.delete(chatId)
     this.lastSettledUsageByChat.delete(chatId)
@@ -6472,24 +6610,24 @@ export class AcpSessionPool {
         ? { kind: 'group' as const, chatId: entry.chatId }
         : undefined
     if (entry.remoteSessionId === '') {
-      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', mcpScope, botOverride)
+      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', mcpScope, botOverride, entry.botId)
       await this.applyReconnectOverride(entry.chatId, backend, conn, signal, botOverride)
       return { conn, freshSessionReason: undefined, rebuilt: true }
     }
     if (forceFresh) {
-      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', mcpScope, botOverride)
+      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', mcpScope, botOverride, entry.botId)
       await this.applyReconnectOverride(entry.chatId, backend, conn, signal, botOverride)
       return { conn, freshSessionReason: 'repeated-errors' }
     }
     try {
-      const conn = await this.connect(backend, entry.cwd, { mode: 'load', sessionId: entry.remoteSessionId }, signal, 'continuation', mcpScope, botOverride)
+      const conn = await this.connect(backend, entry.cwd, { mode: 'load', sessionId: entry.remoteSessionId }, signal, 'continuation', mcpScope, botOverride, entry.botId)
       await this.applyReconnectOverride(entry.chatId, backend, conn, signal, botOverride)
       return { conn, freshSessionReason: undefined }
     } catch (error: unknown) {
       // Only a proven missing session is replaced; any other rejection keeps the binding (D6).
       if (!isLoadSessionMissing(error)) throw error
       this.assertLive()
-      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', mcpScope, botOverride)
+      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', mcpScope, botOverride, entry.botId)
       await this.applyReconnectOverride(entry.chatId, backend, conn, signal, botOverride)
       return { conn, freshSessionReason: 'load-rejected', lost: error }
     }

@@ -41,6 +41,7 @@ import { MainContextBridge } from './main-context-bridge.js'
 import { createDshSessionItemsReader } from './main-context-reader.js'
 import { userQuestionPermissionResolver, type PermissionRequestResolver } from './permission-request.js'
 import { BackendReadinessService, backendPathEnv, type BackendCandidate } from './backend-readiness.js'
+import { resolveBackendVariant, type BackendVariantSpec } from './backend-status.js'
 import { WORKFLOW_REQUIRES_ROLES, AGY_EFFORT_LEVELS, KIRO_EFFORT_LEVELS, commandKind, effortKindFor, resolveEffectiveBackendDefault, validateBackendDefaultEffort, type BackendDefault, type EffortKind } from './settings-rules.js'
 import { verifyBackend } from './backend-verification.js'
 
@@ -370,6 +371,34 @@ class AcpProvider implements SubagentProvider {
   }
 }
 
+function normalizeBackendVariants(name: string, raw: readonly BackendVariantConfig[] | undefined): readonly BackendVariantSpec[] | undefined {
+  if (raw === undefined || raw.length === 0) return undefined
+  const seen = new Set<string>()
+  const out: BackendVariantSpec[] = []
+  for (const item of raw) {
+    const id = item.id.trim()
+    if (!/^[A-Za-z0-9_-]{1,32}$/.test(id)) {
+      throw new Error(`acp-resume: variant id ${JSON.stringify(item.id)} on backend ${name} must match [A-Za-z0-9_-]{1,32}`)
+    }
+    if (seen.has(id)) {
+      throw new Error(`acp-resume: duplicate variant id ${JSON.stringify(id)} on backend ${name}`)
+    }
+    seen.add(id)
+    const label = item.label.trim()
+    if (label === '') {
+      throw new Error(`acp-resume: variant ${JSON.stringify(id)} on backend ${name} must have a non-empty label`)
+    }
+    out.push({
+      id,
+      label,
+      ...(item.args !== undefined && item.args.length > 0 ? { args: [...item.args] } : {}),
+      ...(item.capabilities === undefined ? {} : { capabilities: { ...item.capabilities } }),
+      ...(item.default === true ? { default: true } : {}),
+    })
+  }
+  return out
+}
+
 function backendSpecs(ctx: Context, config: ResolvedConfig): ReadonlyMap<string, BackendSpec> {
   const base = (backend: BackendConfig, name: string = DEFAULT_BACKEND): Omit<AcpSessionSpec, 'cwd'> => ({
     command: backend.command,
@@ -381,22 +410,36 @@ function backendSpecs(ctx: Context, config: ResolvedConfig): ReadonlyMap<string,
     spawn: spec => ctx.subprocess.spawn(spec),
     onError: (error, stopReason) => { ctx.logger.warn(`acp-resume chat child failed (${stopReason}): ${error.message}`) },
   })
-  const defaultBackend: BackendConfig = { command: config.command, args: config.args, agentEngine: config.agentEngine, permission: config.permission, env: {}, ...(config.model === undefined ? {} : { model: config.model }), ...(config.modelSelect === undefined ? {} : { modelSelect: config.modelSelect }), ...(config.effort === undefined ? {} : { effort: config.effort }) }
+  const defaultBackend: BackendConfig = {
+    command: config.command,
+    args: config.args,
+    agentEngine: config.agentEngine,
+    permission: config.permission,
+    env: {},
+    ...(config.model === undefined ? {} : { model: config.model }),
+    ...(config.modelSelect === undefined ? {} : { modelSelect: config.modelSelect }),
+    ...(config.effort === undefined ? {} : { effort: config.effort }),
+    ...(config.variants === undefined ? {} : { variants: config.variants }),
+  }
   const named = Object.entries(config.backends ?? {})
   if (named.some(([name]) => !/^[A-Za-z0-9_-]{1,32}$/.test(name) || name === DEFAULT_BACKEND)) throw new Error(`acp-resume: backend names must match [A-Za-z0-9_-]{1,32} and cannot be ${DEFAULT_BACKEND}`)
-  const staticMeta = (backend: BackendConfig) => ({
-    rawArgs: backend.args,
-    agentEngine: backend.agentEngine,
-    modelSelect: backend.modelSelect ?? 'flag' as const,
-    ...(backend.model === undefined ? {} : { staticModel: backend.model }),
-    ...(backend.effort === undefined ? {} : { staticEffort: backend.effort }),
-    ...(() => { const steerModeFor = backendSteerModeFor(commandKind(backend.command), backend.protocol); return steerModeFor === undefined ? {} : { steerModeFor } })(),
-  })
+  const staticMeta = (name: string, backend: BackendConfig) => {
+    const variants = normalizeBackendVariants(name, backend.variants)
+    return {
+      rawArgs: backend.args,
+      agentEngine: backend.agentEngine,
+      modelSelect: backend.modelSelect ?? 'flag' as const,
+      ...(backend.model === undefined ? {} : { staticModel: backend.model }),
+      ...(backend.effort === undefined ? {} : { staticEffort: backend.effort }),
+      ...(variants === undefined ? {} : { variants }),
+      ...(() => { const steerModeFor = backendSteerModeFor(commandKind(backend.command), backend.protocol); return steerModeFor === undefined ? {} : { steerModeFor } })(),
+    }
+  }
   const entries: [string, BackendSpec][] = named.map(([name, value]) => [
     name,
     {
       name, description: value.description ?? `${name} (${value.command.split('/').at(-1) ?? value.command})`, specBase: base(value, name),
-      ...staticMeta(value),
+      ...staticMeta(name, value),
       ...(value.protocol === 'codex' ? { protocol: 'codex' as const, codex: {
         ...(value.model?.trim() ? { model: value.model.trim() } : {}),
         ...(value.sandbox === undefined ? {} : { sandbox: value.sandbox }),
@@ -405,14 +448,14 @@ function backendSpecs(ctx: Context, config: ResolvedConfig): ReadonlyMap<string,
       } } : {}),
     },
   ])
-  entries.push([DEFAULT_BACKEND, { name: DEFAULT_BACKEND, description: defaultBackend.command.split('/').at(-1) ?? defaultBackend.command, specBase: base(defaultBackend), ...staticMeta(defaultBackend) }])
+  entries.push([DEFAULT_BACKEND, { name: DEFAULT_BACKEND, description: defaultBackend.command.split('/').at(-1) ?? defaultBackend.command, specBase: base(defaultBackend), ...staticMeta(DEFAULT_BACKEND, defaultBackend) }])
   if (config.discoverBackends && !entries.some(([name, backend]) => name === 'codex' || backend.protocol === 'codex' || commandKind(backend.specBase.command) === 'codex')) {
     const auto: BackendConfig = {
       command: 'codex', args: ['app-server'], protocol: 'codex', agentEngine: 'none', permission: 'reject', env: {},
     }
     // Discovery is not consent to reuse another backend's credentials or elevate permissions.
     entries.push(['codex', { name: 'codex', description: 'Codex (auto-discovered, read-only, approvalPolicy: never; Computer Use / MCP approval requires a named Codex backend with approvalPolicy: on-request and permission: ask)', automatic: true,
-      ...staticMeta(auto),
+      ...staticMeta('codex', auto),
       specBase: { ...base(auto), env: backendPathEnv(config.env) }, protocol: 'codex',
       codex: { sandbox: 'read-only', approvalPolicy: 'never' },
     }])
@@ -422,7 +465,7 @@ function backendSpecs(ctx: Context, config: ResolvedConfig): ReadonlyMap<string,
       command: 'agy', args: ['acp'], agentEngine: 'none', modelSelect: 'session', permission: 'reject', env: {},
     }
     entries.push(['agy', { name: 'agy', description: 'Antigravity CLI (auto-discovered)', automatic: true,
-      ...staticMeta(auto),
+      ...staticMeta('agy', auto),
       specBase: { ...base(auto), env: backendPathEnv(config.env) },
     }])
   }
@@ -431,7 +474,7 @@ function backendSpecs(ctx: Context, config: ResolvedConfig): ReadonlyMap<string,
       command: 'kiro-cli', args: ['acp'], agentEngine: 'v3', modelSelect: 'session', permission: 'reject', env: {},
     }
     entries.push(['kiro', { name: 'kiro', description: 'Kiro CLI (auto-discovered)', automatic: true,
-      ...staticMeta(auto),
+      ...staticMeta('kiro', auto),
       specBase: { ...base(auto), env: backendPathEnv(config.env) },
     }])
   }
@@ -476,7 +519,11 @@ function readinessCandidates(backends: ReadonlyMap<string, BackendSpec>, config:
       // "Custom ACP" here and is replaced by the handshake's `agentInfo.title` once a probe has answered.
       label: configured?.label ?? (cli === 'codex' ? 'Codex' : cli === 'agy' ? 'Antigravity CLI (agy)' : cli ?? 'Custom ACP'),
       ...(configured?.label === undefined ? {} : { configuredLabel: configured.label }), command: spec.command,
-      ...(spec.args.length > 0 ? { args: spec.args } : {}),
+      ...(() => {
+        const defaultVariantArgs = resolveBackendVariant(backend.variants, undefined)?.args ?? []
+        const probeArgs = defaultVariantArgs.length === 0 ? spec.args : [...spec.args, ...defaultVariantArgs]
+        return probeArgs.length > 0 ? { args: probeArgs } : {}
+      })(),
       env: spec.env ?? {}, configured: backend.automatic !== true, ...(backend.automatic === true ? { automatic: true as const } : {}),
     }
     const args = spec.args
@@ -651,7 +698,9 @@ export function apply(ctx: Context, config: LiveConfig): void {
         const codex = spec.protocol === 'codex' && spec.codex !== undefined
           ? { ...spec.codex, ...resolveEffectiveBackendDefault(resolved.backendDefaults.get()[candidate.id], spec.codex.model, spec.codex.effort) }
           : spec.codex
-        return verifyBackend({ ...spec, ...(codex === undefined ? {} : { codex }), specBase: { ...spec.specBase, command: executable } }, signal,
+        const defaultVariantArgs = resolveBackendVariant(spec.variants, undefined)?.args ?? []
+        const probeArgs = defaultVariantArgs.length === 0 ? spec.specBase.args : [...spec.specBase.args, ...defaultVariantArgs]
+        return verifyBackend({ ...spec, ...(codex === undefined ? {} : { codex }), specBase: { ...spec.specBase, command: executable, args: probeArgs } }, signal,
           (stage, category) => { ctx.logger.warn(`acp-resume: backend ${candidate.id} check failed (${stage}, ${category})`) })
       },
     })
