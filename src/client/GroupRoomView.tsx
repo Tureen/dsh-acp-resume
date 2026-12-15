@@ -863,14 +863,20 @@ const styles = {
     fontSize: FONT_SIZE_MICRO,
     lineHeight: '18px',
     cursor: 'pointer',
-    maxWidth: 320,
+    maxWidth: 'min(320px, 100%)',
     minWidth: 0,
+  },
+  deliverableCountLabel: {
+    whiteSpace: 'nowrap',
+    flexShrink: 0,
+    fontSize: FONT_SIZE_MICRO,
   },
   deliverableLabel: {
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
     minWidth: 0,
+    flex: '0 1 auto',
   },
   replyFooterBar: {
     display: 'flex',
@@ -2315,9 +2321,9 @@ function ReplyDeliverablesFiles({
         }}
       >
         <FileTypeIcon path={first.path} size={13} />
-        <span>{t('roomDeliverableModifiedSingle')}</span>
-        <MetaDot style={META_DOT_COMPACT_STYLE} />
-        <span style={styles.deliverableLabel}>{shortChangedFileLabel(first.path)}</span>
+        <span style={styles.deliverableCountLabel} data-deliverable-count-label="">{t('roomDeliverableModifiedSingle')}</span>
+        <MetaDot style={{ ...META_DOT_COMPACT_STYLE, flexShrink: 0 }} />
+        <span style={styles.deliverableLabel} data-deliverable-file-label="">{shortChangedFileLabel(first.path)}</span>
       </button>
     )
   }
@@ -2348,7 +2354,7 @@ function ReplyDeliverablesFiles({
           }}
         >
           <FileTypeIcon path={first.path} size={13} />
-          <span>{t('roomDeliverableModifiedFiles', { count: files.length })}</span>
+          <span style={styles.deliverableCountLabel} data-deliverable-count-label="">{t('roomDeliverableModifiedFiles', { count: files.length })}</span>
           {CHEVRON_DOWN_ICON}
         </button>
       )}
