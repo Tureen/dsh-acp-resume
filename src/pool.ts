@@ -45,7 +45,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
-import { effectiveCapabilities, resolveBackendVariant, type BackendReport, type BackendStatusSnapshot, type BackendVariantCapabilities, type BackendVariantSpec } from './backend-status.js'
+import { effectiveCapabilities, isBackendSelectableInPicker, resolveBackendVariant, type BackendReport, type BackendStatusSnapshot, type BackendVariantCapabilities, type BackendVariantSpec } from './backend-status.js'
 import { LiveBuffer, type LiveSubscription } from './live-buffer.js'
 import { detectUnsettledBackgroundWork, isContextCompactedDrop, TurnTimeline, type TurnEvent, type TurnUsage } from './turn-events.js'
 import { extractChangedFilesFromBlocks, type TurnChangedFile } from './turn-deliverables.js'
@@ -3424,7 +3424,7 @@ export class AcpSessionPool {
       throw new GroupHostUnavailableError('backend-unready', targetName)
     }
     const status = backendSnapshot?.backends.find(b => b.id === backendName)
-    if (status !== undefined && status.readiness !== 'ready') {
+    if (status !== undefined && !isBackendSelectableInPicker(status)) {
       if (status.reason === 'missing-executable') {
         throw new GroupHostUnavailableError('backend-missing', targetName)
       }
@@ -4386,11 +4386,10 @@ export class AcpSessionPool {
       boardCurrentCache.set(fromChatId, current)
       return current
     }
-    const peerNameById = new Map(peers.map(p => [p.chatId, p.name]))
     return pending.map(h => {
       const linkedTask = h.taskId !== undefined ? tasksById.get(h.taskId) : undefined
       const summary = linkedTask !== undefined ? linkedTask.title : h.intent
-      const fromName = (h.fromChatId !== '' ? peerNameById.get(h.fromChatId) : undefined) ?? h.fromName
+      const fromName = this.trustedNameForMember(h.fromChatId)
       const boardCurrent = readBoardCurrent(h.fromChatId, fromName)
       return {
         handoffId: h.handoffId,
@@ -5210,27 +5209,32 @@ export class AcpSessionPool {
             ...(proposerBoardCurrent === undefined ? {} : { proposerBoardCurrent }),
             ...(staleWarning === undefined ? {} : { staleWarning, staleReasons }),
           })
+      const trustedChainNames = chainInfo.chatIds.length > 0
+        ? chainInfo.chatIds.map(id => this.trustedNameForMember(id))
+        : chainInfo.names
       const handoffPrompt = sourceReply !== undefined
         ? buildGroupHandoffPrompt({
             kind: 'reply',
-            fromName: sourceReply.authorName,
+            fromName: this.trustedNameForMember(sourceReply.chatId),
             sourceReplySeq: sourceReply.seq,
             groupName: group.name,
             handoffId: activeHandoffId,
             mode,
             ...(attachedTask === undefined ? {} : { taskId: attachedTask.id }),
-            handoffChainNames: chainInfo.names,
+            handoffChainNames: trustedChainNames,
             ...(staleWarning === undefined ? {} : { staleWarning }),
             taskPulse,
           })
         : buildGroupHandoffPrompt({
             kind: 'task',
             taskId: attachedTask!.id,
-            assignedBy: attachedTask!.updatedBy.name,
+            assignedBy: attachedTask!.updatedBy.kind === 'bot'
+              ? this.trustedNameForMember(attachedTask!.updatedBy.chatId)
+              : attachedTask!.updatedBy.name,
             groupName: group.name,
             handoffId: activeHandoffId,
             mode,
-            handoffChainNames: chainInfo.names,
+            handoffChainNames: trustedChainNames,
             ...(staleWarning === undefined ? {} : { staleWarning }),
             taskPulse,
           })
@@ -5696,9 +5700,29 @@ export class AcpSessionPool {
   }
 
   /**
+   * User-configured trusted name for a group member (D122 / D126 2.1.1):
+   * uses ONLY user-authored Bot profile name -> user-authored `entry.label` -> backend id or `'未命名成员'`.
+   * NEVER falls back to backend-reported session `title` (`titleFor`) so untrusted model/backend titles
+   * can NEVER enter trusted turn-header lines or handoff lead prompts.
+   */
+  private trustedNameForMember(chatId: string | undefined): string {
+    if (chatId === undefined || chatId === '') return '未命名成员'
+    const entry = this.registry.get(chatId)
+    if (entry === undefined) return '未命名成员'
+    if (entry.botId !== undefined) {
+      const bot = this.registry.getBot(entry.botId)
+      if (bot !== undefined && bot.name.trim() !== '') return bot.name.trim()
+    }
+    if (typeof entry.label === 'string' && entry.label.trim() !== '') return entry.label.trim()
+    const backend = this.backendName(entry)
+    return backend !== '' ? backend : '未命名成员'
+  }
+
+  /**
    * Single source of truth for a group member's canonical display name (D100 Round-4):
    * uses Bot profile name -> user label -> live backend-reported session title (`titleFor`) -> chatId.
    * Shared by both server-side `@` mention parsing (`buildGroupPeers`) and panel projections (`projectGroup`).
+   * Trusted prompt layers MUST call `trustedNameForMember` instead so backend titles never enter trusted headers.
    */
   private displayNameForMember(entry: RegistryEntry): string {
     if (entry.botId !== undefined) {
@@ -5989,6 +6013,7 @@ export class AcpSessionPool {
       peers.push({
         chatId: entry.chatId,
         name: this.displayNameForMember(entry),
+        trustedName: this.trustedNameForMember(entry.chatId),
         ...(entry.botId === undefined ? {} : { botId: entry.botId }),
         cwd: entry.cwd,
         ...(member.roleHint === undefined ? {} : { roleHint: member.roleHint }),

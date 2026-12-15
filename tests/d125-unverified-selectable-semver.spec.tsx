@@ -196,21 +196,23 @@ describe('D125 Blocking Fix: Configured unverified backends selectable + semver 
     const menuItems = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
     const findItem = (text: string) => menuItems.find(el => el.textContent?.includes(text))
 
-    // ① lingee 0.2.4 selectable + badge with version & range
+    // ① lingee 0.2.4 selectable + compact badge ('未验证') so multi-instance label isn't ellipsized, full version/range in title
     const lingeeItem = findItem('灵基 CLI')
     expect(lingeeItem).toBeDefined()
     expect(lingeeItem!.disabled).toBe(false)
-    const lingeeBadge = container.querySelector('[data-backend-unverified-badge="lingee-cli"]')
-    expect(lingeeBadge?.textContent).toContain('0.2.4')
-    expect(lingeeBadge?.textContent).toContain('>=0.2.6')
+    const lingeeBadge = container.querySelector<HTMLElement>('[data-backend-unverified-badge="lingee-cli"]')
+    expect(lingeeBadge?.textContent).toBe('未验证')
+    expect(lingeeBadge?.getAttribute('title')).toContain('0.2.4')
+    expect(lingeeBadge?.getAttribute('title')).toContain('>=0.2.6')
 
-    // ⑤ kiro old version selectable + badge with version & range
+    // ⑤ kiro old version selectable + compact badge ('未验证') + version/range in title
     const kiroItem = findItem('Kiro CLI (kiro-old)')
     expect(kiroItem).toBeDefined()
     expect(kiroItem!.disabled).toBe(false)
-    const kiroBadge = container.querySelector('[data-backend-unverified-badge="kiro-old"]')
-    expect(kiroBadge?.textContent).toContain('2.35.9')
-    expect(kiroBadge?.textContent).toContain('>=2.36.0')
+    const kiroBadge = container.querySelector<HTMLElement>('[data-backend-unverified-badge="kiro-old"]')
+    expect(kiroBadge?.textContent).toBe('未验证')
+    expect(kiroBadge?.getAttribute('title')).toContain('2.35.9')
+    expect(kiroBadge?.getAttribute('title')).toContain('>=2.36.0')
 
     // ③ ④ missing / handshake / login / unconfigured-auto stay disabled (gray)
     expect(findItem('Missing CLI')?.disabled).toBe(true)

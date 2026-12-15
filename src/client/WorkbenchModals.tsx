@@ -311,9 +311,10 @@ function BackendPicker({
       {rows.map(row => {
         const selectable = isBackendSelectableInPicker(row)
         const unverifiedSelectable = selectable && row.readiness !== 'ready'
-        const unverifiedBadge = unverifiedSelectable
+        const unverifiedBadge = unverifiedSelectable ? t('backendUnverifiedGenericBadge') : undefined
+        const unverifiedTitle = unverifiedSelectable
           ? (row.version !== undefined && row.range !== undefined
-              ? t('backendUnverifiedVersionBadge', { version: row.version, range: row.range })
+              ? t('backendUnverifiedVersionTitle', { version: row.version, range: row.range })
               : t('backendUnverifiedGenericBadge'))
           : undefined
         const canRetry = !selectable && (row.reason === 'probe-timeout' || row.readiness === 'unverified') && backendStatus !== undefined
@@ -329,9 +330,11 @@ function BackendPicker({
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, maxWidth: '100%' }}>
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.label}</span>
                   {unverifiedBadge !== undefined ? (
-                    <Tag tone="warning">
-                      <span data-backend-unverified-badge={row.id}>{unverifiedBadge}</span>
-                    </Tag>
+                    <span style={{ flexShrink: 0 }}>
+                      <Tag tone="warning">
+                        <span data-backend-unverified-badge={row.id} title={unverifiedTitle}>{unverifiedBadge}</span>
+                      </Tag>
+                    </span>
                   ) : null}
                 </span>
               </MenuItemButton>

@@ -541,6 +541,8 @@ export type NewGroupRoomEntry =
 export interface GroupPeerSnapshot {
   readonly chatId: string
   readonly name: string
+  /** User-configured trusted name (Bot profile name -> user label -> backend id / `未命名成员`); never backend-reported session title (D122/D126). */
+  readonly trustedName?: string
   readonly botId?: string
   readonly cwd: string
   readonly roleHint?: string
@@ -1075,7 +1077,7 @@ export function buildGroupTrustedSummary(options: {
     if (p.chatId === options.selfChatId) tags.push('you')
     if (p.roleHint !== undefined && p.roleHint.trim() !== '') tags.push(`note: ${p.roleHint.trim()}`)
     const suffix = tags.length > 0 ? ` (${tags.join('; ')})` : ''
-    return `- ${p.name}${suffix} [cwd: ${p.cwd}]`
+    return `- ${p.trustedName ?? p.name}${suffix} [cwd: ${p.cwd}]`
   })
   const pulse = options.taskPulse
   const pulseLine = pulse === undefined
@@ -1083,7 +1085,7 @@ export function buildGroupTrustedSummary(options: {
     : `Group tasks: ${pulse.blocked} blocked, ${pulse.doing} doing (${pulse.assignedDoing} assigned to you), ${pulse.todo} todo.`
   const lines = [
     `ACP Group Context: You are a member of group "${options.groupName}" (id: ${options.groupId}).`,
-    ...(self === undefined ? [] : [`Your identity in this group: ${self.name} (cwd: ${self.cwd}).`]),
+    ...(self === undefined ? [] : [`Your identity in this group: ${self.trustedName ?? self.name} (cwd: ${self.cwd}).`]),
     ...(options.defaultCwd === undefined ? [] : [`Group default workspace: ${options.defaultCwd}.`]),
     `Members (${options.peers.length}):`,
     ...peerLines,
@@ -1292,7 +1294,7 @@ export function buildGroupTurnHeaderResource(
     for (const item of pendingHandoffs.slice(0, 6)) {
       const id = item.handoffId.trim()
       if (!HOST_HANDOFF_ID_RE.test(id)) continue
-      const fromName = sanitizeTurnHeaderFragment(item.fromName, 40) || '同组成员'
+      const fromName = sanitizeTurnHeaderFragment(item.fromName, 40) || '未命名成员'
       const taskPart = item.taskId !== undefined && HOST_TASK_ID_RE.test(item.taskId.trim())
         ? `（关联任务 ${item.taskId.trim()}）`
         : ''

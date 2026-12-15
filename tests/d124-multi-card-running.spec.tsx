@@ -95,6 +95,7 @@ import {
   MAX_BREATHING_RUNNING_CARDS,
   runningPhaseLabelKey,
 } from '../src/client/GroupRoomView.tsx'
+import { BotAvatar } from '../src/client/bot-avatar.tsx'
 import { zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
 import type { DetailSource, FollowTurn, GroupRoomSourceFace, LiveFrame, PanelBotProfile, PanelChat, PanelGroupRecord, PanelGroupRoomEntry } from '../src/client/face.ts'
 import type { ViewBlock } from '../src/client/turn-blocks.tsx'
@@ -394,5 +395,104 @@ describe('D124 Multi-Card Running State — Plan C', () => {
       />,
     )
     expect(container.querySelectorAll('[data-live-breath]')).toHaveLength(0)
+  })
+
+  it('4. In-phase lock: staggered running BotAvatars receive negative animationDelay -(now % 2000)ms so all dots pulse strictly in-phase', () => {
+    const nowSpy = vi.spyOn(Date, 'now')
+    try {
+      nowSpy.mockReturnValue(10_200)
+      const first = render(<BotAvatar botId="b1" name="架构师" size={18} badge="running" breathe />)
+      const dot1 = first.container.querySelector<HTMLElement>('[data-live-breath]')
+      expect(dot1).not.toBeNull()
+      expect(dot1!.style.animationDelay).toBe('-200ms')
+
+      nowSpy.mockReturnValue(10_950)
+      const second = render(<BotAvatar botId="b2" name="构建师" size={18} badge="running" breathe />)
+      const dot2 = second.container.querySelector<HTMLElement>('[data-live-breath]')
+      expect(dot2).not.toBeNull()
+      expect(dot2!.style.animationDelay).toBe('-950ms')
+
+      // Removing negative delay breaks phase alignment: (mountTime + delay) % 2000 must equal 0 for both
+      const parseDelay = (s: string) => Number(s.replace(/ms$/, ''))
+      expect((10_200 + parseDelay(dot1!.style.animationDelay)) % 2000).toBe(0)
+      expect((10_950 + parseDelay(dot2!.style.animationDelay)) % 2000).toBe(0)
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('5. Per-card offscreen IntersectionObserver stops ONLY the scrolled-out card and promotes the 5th visible card within the 4-dot cap', () => {
+    const observers = new Map<Element, (entries: Array<{ target: Element; isIntersecting: boolean }>) => void>()
+    const origIO = globalThis.IntersectionObserver
+    class MockIntersectionObserver {
+      private readonly cb: (entries: Array<{ target: Element; isIntersecting: boolean }>) => void
+      constructor(cb: (entries: Array<{ target: Element; isIntersecting: boolean }>) => void) {
+        this.cb = cb
+      }
+      observe(el: Element) { observers.set(el, this.cb) }
+      unobserve(el: Element) { observers.delete(el) }
+      disconnect() {
+        for (const [el, cb] of [...observers.entries()]) {
+          if (cb === this.cb) observers.delete(el)
+        }
+      }
+    }
+    vi.stubGlobal('IntersectionObserver', MockIntersectionObserver)
+    try {
+      const { bots, chats, group, roomSource } = makeRunningFixture(5, 1)
+      const { container } = render(
+        <GroupRoomView
+          group={group}
+          source={roomSource}
+          chats={chats}
+          bots={bots}
+          tabVisible
+          sourceFor={makeDetailSource}
+          onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+          onOpenChat={() => {}}
+          onOpenGroupSettings={() => {}}
+          t={t}
+        />,
+      )
+
+      // Initially cards 0..3 breathe, card 4 is capped out
+      expect(container.querySelector('[data-room-running-card="chat-run-0"] [data-live-breath]')).not.toBeNull()
+      expect(container.querySelector('[data-room-running-card="chat-run-4"] [data-live-breath]')).toBeNull()
+      expect(container.querySelectorAll('[data-live-breath]')).toHaveLength(4)
+
+      const cardEl = (chatId: string) => container.querySelector<HTMLElement>(`[data-room-running-card="${chatId}"]`)!
+      const setVisible = (chatId: string, isIntersecting: boolean) => {
+        const el = cardEl(chatId)
+        const cb = observers.get(el)
+        expect(cb).toBeDefined()
+        act(() => {
+          cb!([{ target: el, isIntersecting }])
+        })
+      }
+
+      // Scroll ONLY card 0 offscreen -> card 0 stops breathing immediately, card 4 gets promoted (still 4 total)
+      setVisible('chat-run-0', false)
+      expect(container.querySelector('[data-room-running-card="chat-run-0"] [data-live-breath]')).toBeNull()
+      expect(container.querySelector('[data-room-running-card="chat-run-1"] [data-live-breath]')).not.toBeNull()
+      expect(container.querySelector('[data-room-running-card="chat-run-4"] [data-live-breath]')).not.toBeNull()
+      expect(container.querySelectorAll('[data-live-breath]')).toHaveLength(4)
+
+      // Scroll all remaining cards offscreen while tabVisible is STILL true -> 0 breathing dots!
+      for (const id of ['chat-run-1', 'chat-run-2', 'chat-run-3', 'chat-run-4']) {
+        setVisible(id, false)
+      }
+      expect(container.querySelectorAll('[data-live-breath]')).toHaveLength(0)
+
+      // Scroll card 0 back onscreen -> only card 0 breathes
+      setVisible('chat-run-0', true)
+      expect(container.querySelector('[data-room-running-card="chat-run-0"] [data-live-breath]')).not.toBeNull()
+      expect(container.querySelectorAll('[data-live-breath]')).toHaveLength(1)
+    } finally {
+      if (origIO === undefined) {
+        Reflect.deleteProperty(globalThis, 'IntersectionObserver')
+      } else {
+        vi.stubGlobal('IntersectionObserver', origIO)
+      }
+    }
   })
 })
