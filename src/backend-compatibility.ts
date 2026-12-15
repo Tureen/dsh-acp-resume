@@ -45,8 +45,10 @@ const NUMERIC = '(?:0|[1-9][0-9]*)'
 const CORE = `${NUMERIC}\\.${NUMERIC}\\.${NUMERIC}`
 const PRERELEASE_PART = `(?:${NUMERIC}|[0-9]*[a-z-][0-9a-z-]*)`
 const BUILD_PART = '[0-9a-z-]+'
-const SEMVER = `${CORE}(?:-${PRERELEASE_PART}(?:\\.${PRERELEASE_PART})*)?(?:\\+${BUILD_PART}(?:\\.${BUILD_PART})*)?`
-const RELEASE = new RegExp(`^(?:v)?(${CORE})$`, 'i')
+const PRERELEASE_GROUP = `${PRERELEASE_PART}(?:\\.${PRERELEASE_PART})*`
+const BUILD_GROUP = `${BUILD_PART}(?:\\.${BUILD_PART})*`
+const SEMVER = `${CORE}(?:-${PRERELEASE_GROUP})?(?:\\+${BUILD_GROUP})?`
+const RELEASE_SEMVER = new RegExp(`^(?:v)?(${CORE})(?:-(${PRERELEASE_GROUP}))?(?:\\+(?:${BUILD_GROUP}))?$`, 'i')
 const CORE_PREFIX = new RegExp(`^(?:v)?(${CORE})(?:[-+]|$)`, 'i')
 /** Minimum agy CLI version that supports mid-turn steering via concurrent `session/prompt` (D51). */
 export const AGY_STEER_MIN_VERSION = '1.5.0'
@@ -90,13 +92,19 @@ function compareReleases(left: string, right: string): number {
   return 0
 }
 
-/** Check a stable release against the documented half-open intervals. An open-ended interval only tests its lower bound. */
+/** Check a release (including prereleases strictly above the verified lower bound, e.g. 0.2.7-rc.1 for >=0.2.6) against the documented half-open intervals. */
 export function backendCompatibility(kind: KnownBackendKind, version: string): { readonly supported: boolean; readonly range: string } {
   const intervals: readonly VersionInterval[] = RELEASES[kind]
-  const release = RELEASE.exec(version)?.[1]
+  const match = RELEASE_SEMVER.exec(version)
+  const core = match?.[1]
+  const hasPrerelease = match?.[2] !== undefined
   return {
-    supported: release !== undefined && intervals.some(([min, max]) =>
-      compareReleases(release, min) >= 0 && (max === undefined || compareReleases(release, max) < 0)),
+    supported: core !== undefined && intervals.some(([min, max]) => {
+      const cmpMin = compareReleases(core, min)
+      const meetsMin = cmpMin > 0 || (cmpMin === 0 && !hasPrerelease)
+      const meetsMax = max === undefined || compareReleases(core, max) < 0
+      return meetsMin && meetsMax
+    }),
     range: backendSupportRange(kind),
   }
 }

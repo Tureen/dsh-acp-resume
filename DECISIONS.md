@@ -2307,7 +2307,7 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 
 **依据**：Bot 是群组的私有成员，对单个 Bot 的 1:1 追问本质是「带着群组共享上下文、聚焦看它完整过程」的视图切换，而非独立于群之外的「私聊」。
 **决策**：
-1. **一 Bot 一组一 `chatId` + `focusChatId` 视图态**：在 `GroupRoomView` 内通过 `focusChatId` 直接切入该 Bot 的专注直聊视图（47px 单行顶栏 `← 回到群 › [头像] <名>` + 模型/强度切换 + `⋯`），右侧「共享域」栏保持常驻并在顶部展示该 Bot 的只读长期记忆；不再存在独立「私聊」概念与文案。
+1. **一 Bot 一组一 `chatId` + `focusChatId` 视图态（2.1.1 / D123 拍板 ② 修订）**：在 `GroupRoomView` 内通过 `focusChatId` 直接切入该 Bot 的专注直聊视图（47px 单行顶栏 `← 回到群 › [头像] <名>` + 模型/强度切换 + `⋯`），右侧「共享域」栏保持常驻并在顶部展示该 Bot 的只读长期记忆；不再存在独立「私聊」概念与文案。专注直聊与未入组 Bot 直聊的**正文回复始终展开（移除正文折叠控件）**；过程区**运行中默认展开**，**结算输出正文后折叠为一行 `过程（N 步）▸`（可点该行或卡头展开并走 `ungroupedProcess`）**。以下四项经用户拍板确认有意如此：直聊禁 `@` 补全弹窗、底栏不提供多人切换下拉、上下文环弹窗保留全组成员对照、远端会话 ID 留在 Bot 设置弹窗。
 2. **直聊双向落群 + 连续直聊折叠条**：专注直聊发出的消息写入同一 `chatId` 与群房间日志并标 `direct: true`（仅唤醒该 Bot）；回到群房间流时，同一 Bot 连续的 `direct: true` 轮次自动折叠为 1 条紧凑摘要条（`与 <名> 直聊了 N 轮 · 最后 HH:MM ▸`），点开可原位查看全部直聊记录。
 3. **首次入组接管与隐私告知**：未入组 Bot 首次加入群组时直接接管其现有 `chatId`；`GroupSettingsModal` 与 `⋯ → 加入组` 两处均弹出确认弹窗明确告知「加入后，这个 Bot 之前的对话记录将对同组成员可读」（跨组 Fork 新会话无此历史泄露，走 Fork 确认弹窗）。
 
@@ -2376,3 +2376,26 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 9. **「待你拍板」按受阻原因分流**（用户 2026-12-15 定，进 2.1.0）：D116 把 blocked 任务与交接提议合并计数，未区分受阻原因，导致「等前置任务完成」的任务也被当成「等你批准」，误导用户点确认。改为：带 `blockedOn`（等前置）的任务**不进**「待你拍板」、不计入计数、不亮琥珀，在看板显「等：<前置标题>」；无 `blockedOn` 有 `blockedReason` 的（缺权限/缺信息/缺决策）**仍进**；交接提议不变。`decisionCount` = 需用户处理的受阻 + 待允许的交接。前置完成只做展示层消失，不自动改状态（人驱动红线）。「指定负责人」本身不唤醒任何 Bot、不进待办。
 
 10. **交接闭环：待办随 @ 带入，Bot 自行处置，三个出口都能回到人手上**（用户 2026-12-15 定，修订 D116 #4。lead 先提的 A/B/C 三案都是「待办怎么收」，用户指出本质是「信息传递」——@ B 的时刻正是 B 该知道有交接的时刻）。删 `direct-mention` 自动收（不看内容就标 `handled-directly` 是误收）。用户 @ 目标 Bot 时：交接保持 pending；B 的轮次头多一段「待你接手的交接」（经 `buildGroupTrustedSummary` 清洗，不塞 A 原话，只注入被 @ 的 Bot）；新增 `claim_handoff(id)` → `approved`（归属转移、不唤醒第二个 Bot、痕迹「B 接手了 A 的交接」）与 `decline_handoff(id, reason)` → 新状态 **`bot-declined`**（痕迹「B 没接：原因」）。右栏：approved 移出待办闭环；`bot-declined` 移出待办进「Bot 没接」区，不计入 decisionCount、不亮琥珀，给「手动允许 / 忽略」；`expired` 同样给「手动允许 / 忽略」（原来过期就只是没了）。「手动允许」在 bot-declined / expired 下都走原 approve 路径（归属转移 + 唤醒 B 一次，`resolvedBy: 'user'`）。`ignored` 永久。红线：claim 不唤醒第二个 Bot；注入的是清洗过的摘要；claim 幂等；非 target Bot 调用拒绝。`target-started`（B 因别的原因自己开始跑）保留。设计文档 `docs/design/D120-HANDOFF-LOOP.md`。
+
+## D123 专注直聊与后端选项模型的正确设计（2026-12-15，2.1.1）
+
+**依据**：用户看了新建 Bot 弹窗两张截图（灵基模型列表空、思考强度显 kiro 5 档）与 D123 直聊真机审计（8 字回复折成「▸回复(8 字)」、未入组直聊无贴图、插话蒸发、`session-rebuilt` 被吞等），定「不要过度设计，而是正确的设计」。
+**决策**（用户拍板，lead 原倾向被推翻的两条以用户为准）：
+1. **选项的唯一事实源是协议 `configOptions`，只渲染不猜**。三家实测（kiro 20 项 model / agy 8 model + 4 thought_level / lingee 10 model + **恰 1 项 thought_level「Default」**）均走标准 ACP `configOptions`。`settings-rules.ts` 未知后端回落 `KIRO_EFFORT_LEVELS` 是 bug 根源，退役。**首次建 Bot、尚无会话时**：对已配置的后端在就绪探测后 `session/new` → 读 `configOptions` → 落盘缓存 → `session/delete`（用户：「为啥不尝试开个会话呢，代价不能接受，对用户体验不好」；lead 原倾向「只显跟随后端默认」被否）。未声明 `session/delete` 的后端不开（会留空会话），退回「跟随后端默认」并提示。
+2. **专注直聊正文永远展开，不设折叠控件**；过程区运行中展开，**结算后折为一行可展开**（用户：「正文就不用折叠这个功能了；完毕后 laststep 输出正文时可以折叠过程」）。D107「正文按需折叠」修订为正文常开。lead 原倾向「正文展开、过程折叠（默认）」被否。
+3. **非图片文件附件要做**（用户：「附件我们不支持嘛？要做的」）：三处视图统一支持本地文件附件，图片走 image 块，非图片走 `resource` 块（`embeddedContext: true` 后端可读；false 则拒并说明）。lead 原倾向「明确只支持图片」被否。
+4. 直聊发消息对待办交接：删 `target-started` 自动收，走轮次头带入由 Bot 自行 claim/decline，与群 `@` 一致。
+5. 群房间「与 X 直聊了 N 轮 ▸」点击**原位展开**（D107 原文），不跳转。
+6. 有意不改：直聊禁 `@` 补全、无多人切换下拉、上下文环弹窗保留全组对照、远端会话 ID 留在 Bot 设置。
+**顺带修的**：未入组 Bot 直聊无发图入口（阻断）、`session-rebuilt` 在直聊流被吞、插话不落群日志、`approveGroupHandoff` 一次点击写两条痕迹、右栏黑板卡黑框、模型弹窗盖标题。
+**lead 的教训**：拍板清单里 lead 给的「倾向」有三条被用户推翻——「不造假」变成了「产品没做完」，「明确边界」变成了「砍功能」。以后给倾向时先问「这是正确还是保守」。
+
+## D124 多卡并行运行态方案 C + 隐式路由最底卡 + 落盘缓存按需探测 + 多实例显示名区分（2026-12-15，2.1.1）
+
+1. **D124 方案 C（修订 D112 条件 ②）**：真机 4 路并发证明去掉左蓝条后「同屏 ≤1 单光标绑死最底卡」在滚动时视口动画归零且 200px 固定尾窗造出 ~170px 空白。改为：① 运行卡卡头品牌蓝 + 阶段文案（`执行工具`/`思考中`/`回复中`）；② 折叠尾窗自适应高（`maxHeight: 200px` 无固定 `height`/`minHeight`）+ 最新行 5% 品牌微底；③ 撤掉 `acp-live-caret`，改为每张可见运行卡头像既有 8px 蓝点做同相 2s 纯 `opacity` 缓呼吸（`1↔0.35`，上限 4 张，离屏与 `prefers-reduced-motion` 下 `animation: none`，结算即卸载）。
+2. **未 `@` 隐式路由改为最底卡优先（修订 D105 规则 2）**：隐式路由只看群流里可见的成员卡，按 `(blockSeq, callOrderRank)` 永远瞄准视觉最底部的成员卡——流上方运行中的 Bot 不再劫持最底部刚回复完的成员，专注直聊回复（`direct: true` 折叠条）亦不参与群房间隐式路由（仅直聊记录时回落 `hostChatId`）。
+3. **群行未读绿点（对齐 DSH 主会话）**：`localStorage` 按群存 `lastSeenSeq`，切入该群 + 滚到底 + 页面可见才清绿点；绿点位于头像排状态位（蓝 > 红 > 绿），与右侧琥珀「待拍板」计数并存互不覆盖。
+4. **后端状态落盘缓存 + 按需探测（用户否决后台重试定时器）**：结果按 `command + args + env` 的 SHA-256 落盘（`backend-readiness-cache.json`，TTL 10 分钟），重启秒出；ACP 保持 5s 预算，启动超时保留缓存不灰并显「上次检测：…」，无缓存才显 `unverified` +「点此重试」；打开新建 Bot/直聊下拉触发 `onlyStale` 现探（10s 节流），`src/backend-readiness.ts` 零 `setInterval`/`setTimeout` 轮询。
+5. **同一 CLI 多实例显示名区分与自动发现去重**：`resolveBackendDisplayLabel` 通用规则对所有预置与内置 CLI 生效——`id` 与规范名不同时拼 `{label} ({id})`（如 `灵基 CLI (lingee-prod)`、`Kiro CLI (kiro-work)`），用户 `label` 优先，`discoverBackends` 按 `commandKind` + `presetIdFor` 跳过已显式配置的同款 CLI。
+6. **D125 已配置未验证后端可选 + semver 预发布放行**：`isBackendSelectableInPicker` 对齐宿主 `select()`/`canStart`，任何已显式配置且原因为 `unsupported-version`/`custom-unverified` 的后端在下拉中均可选并附「未验证（版本 X，已验证 Y）」徽标（仅真正阻断类原因禁用）；`backendCompatibility` 放行高于下限的预发布版本（如 `0.2.7-rc.1` 对 `>=0.2.6`）。
+

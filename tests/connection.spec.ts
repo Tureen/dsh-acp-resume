@@ -1125,7 +1125,7 @@ describe('D58 Step 4 capability handshake & session title', () => {
     // D119: the mock always states `promptCapabilities.image: false` (hard-coded before `...extraCaps`, so the
     // override below cannot remove it) and never `mcpCapabilities`; `systemPrompt` is false because
     // `sessionCapabilities` is stated without it. Declared false ≠ absent: `image` is present and false.
-    expect(conn.agentCapabilities).toEqual({ plan: true, compaction: true, image: false, systemPrompt: false })
+    expect(conn.agentCapabilities).toEqual({ plan: true, compaction: true, image: false, embeddedContext: false, systemPrompt: false })
     expect('mcpHttp' in (conn.agentCapabilities ?? {})).toBe(false)
 
     // Default agent response without plan/compaction flags reports both false.
@@ -1136,7 +1136,7 @@ describe('D58 Step 4 capability handshake & session title', () => {
       expect(adminSent.plan).toEqual({})
       expect((adminSent.session as Record<string, unknown> | undefined)?.compaction).toEqual({})
       // D119: same hard-coded `promptCapabilities.image: false`, no `mcpCapabilities` (see the comment above).
-      expect(admin.agentCapabilities).toEqual({ plan: false, compaction: false, image: false, systemPrompt: false })
+      expect(admin.agentCapabilities).toEqual({ plan: false, compaction: false, image: false, embeddedContext: false, systemPrompt: false })
       expect('mcpHttp' in (admin.agentCapabilities ?? {})).toBe(false)
     } finally {
       await admin.dispose()

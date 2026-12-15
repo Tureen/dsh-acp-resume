@@ -410,11 +410,12 @@ describe('D112 Stage 3 Visual Hierarchy & Interaction Unification', () => {
     expect(r2ReplyBtn.tabIndex).not.toBe(-1)
     expect(r2MoreBtn.tabIndex).not.toBe(-1)
 
-    // 4. Phase 3.6 (D112 revision): Running card drops decorative 2px blue left border, keeps pinned `■` stop + `[data-live-caret]`
+    // 4. Phase 3.6 + D124 Plan C: Running card drops decorative 2px blue left border, keeps pinned `■` stop + `[data-live-breath]` (zero `[data-live-caret]`)
     const runCard = container.querySelector('[data-room-running-card="c2"]') as HTMLElement
     expect(runCard).not.toBeNull()
     expect(runCard.style.borderLeft).toBe('')
-    expect(runCard.querySelector('[data-live-caret]')).not.toBeNull()
+    expect(runCard.querySelector('[data-live-breath]')).not.toBeNull()
+    expect(runCard.querySelector('[data-live-caret]')).toBeNull()
     const stopBtn = runCard.querySelector('[data-room-stop-member="c2"]') as HTMLElement
     expect(stopBtn).not.toBeNull()
     expect(stopBtn.closest('.acp-turn-hover-actions')).toBeNull()

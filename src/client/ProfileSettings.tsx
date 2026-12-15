@@ -80,12 +80,12 @@ function at(value: unknown, path: string[]) {
 
 function normalizeBackend(item: string | ProfileBackendInfo): ProfileBackendInfo {
   if (typeof item !== 'string') return item
-  const effortKind: EffortKind = item === 'codex' ? 'codex' : item === 'agy' ? 'agy' : 'kiro'
+  const effortKind: EffortKind = item === 'codex' ? 'codex' : item === 'agy' ? 'agy' : (item === 'kiro' || item === 'default') ? 'kiro' : 'other'
   return { id: item, effortKind }
 }
 
 function backendEffortKind(info: ProfileBackendInfo): EffortKind {
-  return info.effortKind ?? (info.id === 'codex' ? 'codex' : info.id === 'agy' ? 'agy' : 'kiro')
+  return info.effortKind ?? (info.id === 'codex' ? 'codex' : info.id === 'agy' ? 'agy' : (info.id === 'kiro' || info.id === 'default') ? 'kiro' : 'other')
 }
 
 const styles = {

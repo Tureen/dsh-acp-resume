@@ -92,3 +92,78 @@ export function presetFor(
   const preset = BACKEND_PRESETS[key]!
   return { label: preset.label, variants: preset.variants }
 }
+
+/**
+ * Canonical display labels & canonical backend ids for built-in CLI families.
+ * Used generically by `resolveBackendDisplayLabel` so any aliased instance of a preset
+ * or built-in CLI (e.g. `lingee-prod`, `kiro-work`, `agy-alt`) automatically renders as
+ * `{baseLabel} ({id})` without colliding in pickers.
+ */
+const BUILTIN_CLI_DISPLAY: Readonly<Record<string, {
+  readonly label: string
+  readonly canonicalIds: readonly string[]
+}>> = Object.freeze({
+  'kiro-cli': { label: 'Kiro CLI', canonicalIds: ['default', 'kiro', 'kiro-cli'] },
+  agy: { label: 'Antigravity CLI (agy)', canonicalIds: ['default', 'agy'] },
+  codex: { label: 'Codex', canonicalIds: ['default', 'codex'] },
+})
+
+function builtInFamilyFor(
+  backendId: string,
+  command: string,
+  args?: readonly string[],
+): string | undefined {
+  const cmdKey = commandStem(command)
+  if (cmdKey !== '' && Object.hasOwn(BUILTIN_CLI_DISPLAY, cmdKey)) return cmdKey
+  if (SCRIPT_RUNNERS.has(cmdKey) && args !== undefined) {
+    for (const arg of args) {
+      if (arg.startsWith('-')) continue
+      const scriptKey = commandStem(arg)
+      if (scriptKey !== '' && Object.hasOwn(BUILTIN_CLI_DISPLAY, scriptKey)) return scriptKey
+      break
+    }
+  }
+  const idKey = backendId.trim().toLowerCase()
+  if (idKey === 'kiro') return 'kiro-cli'
+  if (idKey !== '' && Object.hasOwn(BUILTIN_CLI_DISPLAY, idKey)) return idKey
+  return undefined
+}
+
+/**
+ * Resolve the display label for a backend before handshake `agentInfo.title` / `'Custom ACP'` fallback:
+ * 1. Explicit user-authored `configuredLabel` always wins untouched.
+ * 2. Factory preset (`BACKEND_PRESETS`) or built-in CLI display label:
+ *    - If `id` matches a canonical id for that CLI (`lingee-cli`, `kiro`/`default`, `agy`, `codex`) -> `baseLabel`.
+ *    - Otherwise (aliased / multi-instance config, e.g. `lingee-prod`, `kiro-work`) -> `${baseLabel} (${id})`.
+ * 3. Unknown custom CLI -> `undefined` (caller falls back to handshake `agentInfo.title` or `'Custom ACP'`).
+ */
+export function resolveBackendDisplayLabel(input: {
+  readonly id: string
+  readonly command: string
+  readonly args?: readonly string[]
+  readonly configuredLabel?: string
+}): string | undefined {
+  const custom = input.configuredLabel?.trim()
+  if (custom !== undefined && custom !== '') return custom
+
+  const idTrimmed = input.id.trim()
+  const idLower = idTrimmed.toLowerCase()
+
+  const presetKey = presetIdFor(idTrimmed, input.command, input.args)
+  if (presetKey !== undefined) {
+    const baseLabel = BACKEND_PRESETS[presetKey]!.label
+    return idLower === presetKey || idLower === 'default'
+      ? baseLabel
+      : `${baseLabel} (${idTrimmed})`
+  }
+
+  const builtInKey = builtInFamilyFor(idTrimmed, input.command, input.args)
+  if (builtInKey !== undefined) {
+    const entry = BUILTIN_CLI_DISPLAY[builtInKey]!
+    return entry.canonicalIds.includes(idLower)
+      ? entry.label
+      : `${entry.label} (${idTrimmed})`
+  }
+
+  return undefined
+}

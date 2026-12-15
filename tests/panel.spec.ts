@@ -111,10 +111,10 @@ describe('AcpResumePanelService', () => {
       'workbenchAddGroupBot', 'workbenchAddGroupMember', 'workbenchAppendBotMemory', 'workbenchApproveHandoff', 'workbenchBackendOptions', 'workbenchChatOptions',
       'workbenchClearGroupBoard', 'workbenchClose', 'workbenchCreateBot', 'workbenchCreateGroup',
       'workbenchDeleteBot', 'workbenchDeleteGroup', 'workbenchGroupDomain', 'workbenchGroupPosts', 'workbenchIgnoreHandoff', 'workbenchOpenPath',
-      'workbenchPostGroupMessage', 'workbenchPurge', 'workbenchPurgeGroupTask', 'workbenchReadBotMemory', 'workbenchReadFile', 'workbenchReadGroupImage',
+      'workbenchPostGroupMessage', 'workbenchPurge', 'workbenchPurgeGroupTask', 'workbenchReadBotMemory', 'workbenchReadChatImage', 'workbenchReadFile', 'workbenchReadGroupImage',
       'workbenchRemoveGroupMember', 'workbenchResetChatSession', 'workbenchRetryGroupReply', 'workbenchSend', 'workbenchSetChatEffort', 'workbenchSetChatModel',
       'workbenchStart', 'workbenchStartBotChat', 'workbenchState', 'workbenchSteer', 'workbenchStopChat',
-      'workbenchUpdateBot', 'workbenchUpdateGroup', 'workbenchUploadGroupImage', 'workflows',
+      'workbenchUpdateBot', 'workbenchUpdateGroup', 'workbenchUploadChatFile', 'workbenchUploadChatImage', 'workbenchUploadGroupFile', 'workbenchUploadGroupImage', 'workflows',
     ])
   })
 
@@ -695,8 +695,12 @@ describe('apply (panel wiring)', () => {
       const resolver = vi.spyOn(ctx.subprocess, 'resolveExecutable').mockImplementationOnce((_, __, signal) =>
         new Promise((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason), { once: true })))
       try {
+        const t0 = Date.now()
         const checked = await panel.checkBackends()
-        expect(checked.backends[0]).toMatchObject({ configured: true, readiness: 'unverified', reason: 'probe-timeout' })
+        // Volatile probeTimeoutMs=25 aborted the hanging resolver promptly; because line 680 cached `ready`,
+        // 2.1.1 cache-first readiness preserves `ready` + `stale: true` instead of graying out to `unverified`.
+        expect(Date.now() - t0).toBeLessThan(1_000)
+        expect(checked.backends[0]).toMatchObject({ configured: true, readiness: 'ready', stale: true })
         expect(panel.backends()).toEqual(checked)
       } finally { resolver.mockRestore() }
       expect(panel.list()[0]?.inFlight?.chatId).toBe(chat.chatId)

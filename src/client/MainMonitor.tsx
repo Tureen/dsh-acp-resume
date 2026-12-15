@@ -37,6 +37,7 @@ import {
 } from './draft-storage.ts'
 import { GroupMemberMenu, type GroupMemberMenuItem } from './group-member-menu.tsx'
 import { GroupRoomView } from './GroupRoomView.tsx'
+import { GROUP_SEEN_SEQ_STORAGE_KEY, parseGroupSeenSeqs, readGroupSeenSeqs, writeGroupSeenSeq } from './group-seen-storage.ts'
 import {
   WorkbenchFilePreviewModal,
   type OpenWorkspacePathFn,
@@ -144,7 +145,12 @@ export type MonitorFollowTurn = (
 /** Owner-authenticated Host workbench actions for isolated standalone direct chats, Bots, and Groups (D96/D98/D100). */
 export interface MainMonitorWorkbenchActions {
   readonly start: (options?: { readonly backend?: string; readonly cwd?: string }) => Promise<StartChatResult>
-  readonly send: (chatId: string, message: string, images?: readonly import('./face.ts').PanelGroupPostImage[]) => Promise<{ readonly direct: true }>
+  readonly send: (
+    chatId: string,
+    message: string,
+    images?: readonly import('./face.ts').PanelGroupPostImage[],
+    files?: readonly import('./face.ts').PanelGroupPostFile[],
+  ) => Promise<{ readonly direct: true }>
   readonly steer: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
   /** Stop ONLY one in-flight standalone workbench / group member chat without disturbing sibling bots (D100 Round-3). */
   readonly stopChat?: (chatId: string) => Promise<{ readonly stopped: boolean }>
@@ -174,6 +180,7 @@ export interface MainMonitorWorkbenchActions {
     expectedRevision?: number,
     explicitMentions?: readonly string[],
     images?: readonly import('./face.ts').PanelGroupPostImage[],
+    files?: readonly import('./face.ts').PanelGroupPostFile[],
   ) => Promise<{
     readonly post?: { readonly seq: number }
     readonly wokenChatIds: readonly string[]
@@ -185,8 +192,25 @@ export interface MainMonitorWorkbenchActions {
     groupId: string,
     input: { readonly name: string; readonly mimeType: string; readonly base64: string; readonly width?: number; readonly height?: number },
   ) => Promise<import('./face.ts').PanelGroupPostImage>
+  /** Save a picked/dropped non-image file under `groups/<groupId>/files/` (D123 Decision #3). */
+  readonly uploadGroupFile?: (
+    groupId: string,
+    input: { readonly name: string; readonly mimeType: string; readonly base64: string },
+  ) => Promise<import('./face.ts').PanelGroupPostFile>
   /** Read a saved group image as a `data:` URL for thumbnail/lightbox rendering (1.9.4). */
   readonly readGroupImage?: (groupId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
+  /** Save a pasted/dropped/picked image for a standalone/ungrouped direct chat (`chats/<chatId>/images/`, D123 B1). */
+  readonly uploadChatImage?: (
+    chatId: string,
+    input: { readonly name: string; readonly mimeType: string; readonly base64: string; readonly width?: number; readonly height?: number },
+  ) => Promise<import('./face.ts').PanelGroupPostImage>
+  /** Save a picked/dropped non-image file for a standalone/ungrouped direct chat (`chats/<chatId>/files/`, D123 Decision #3). */
+  readonly uploadChatFile?: (
+    chatId: string,
+    input: { readonly name: string; readonly mimeType: string; readonly base64: string },
+  ) => Promise<import('./face.ts').PanelGroupPostFile>
+  /** Read a saved standalone direct-chat image as a `data:` URL (D123 B1). */
+  readonly readChatImage?: (chatId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
   /** Retry ONE failed Bot reply in a Group Room without re-parsing `@` or duplicating the user post (D100 Round-2 P0 #1). */
   readonly retryGroupReply?: (groupId: string, chatId: string, replySeq: number) => Promise<{ readonly retriedChatId: string; readonly inReplyToSeq: number }>
   /** Human-approved peer or shared-task handoff inside a Group Room (D104 / D116). */
@@ -1171,6 +1195,7 @@ const GroupTreeRow = memo(function GroupTreeRow({
   members,
   runningCount,
   dotState,
+  unreadReply,
   selected,
   selectedMemberChatId,
   duplicateBotNames,
@@ -1183,6 +1208,7 @@ const GroupTreeRow = memo(function GroupTreeRow({
   readonly totalMemberCount: number
   readonly runningCount: number
   readonly dotState: ReturnType<typeof chatDotState>
+  readonly unreadReply?: boolean
   readonly expanded: boolean
   readonly selected: boolean
   readonly selectedMemberChatId: string | undefined
@@ -1250,7 +1276,8 @@ const GroupTreeRow = memo(function GroupTreeRow({
               const attentionCount = group.attentionCount ?? 0
               const hasMemberError = members.some(m => m.hasError)
               const showExtraAttentionDot = dotState === 'ongoing' && (attentionCount > 0 || hasMemberError)
-              const hasSignal = dotState === 'ongoing' || dotState === 'error' || showExtraAttentionDot || decisionCount > 0
+              const showUnreadDot = dotState !== 'ongoing' && dotState !== 'error' && unreadReply === true
+              const hasSignal = dotState === 'ongoing' || dotState === 'error' || showExtraAttentionDot || showUnreadDot || decisionCount > 0
               if (!hasSignal) return null
               return (
                 <span style={styles.groupRowSignals}>
@@ -1265,6 +1292,28 @@ const GroupTreeRow = memo(function GroupTreeRow({
                             : undefined
                       }
                     />
+                  ) : showUnreadDot ? (
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        width: 12,
+                        height: 12,
+                        flex: 'none',
+                      }}
+                      title={t('workbenchGroupUnreadTitle')}
+                    >
+                      <span
+                        data-group-unread-dot={group.id}
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: '50%',
+                          background: 'var(--dsw-alias-state-success-primary)',
+                        }}
+                      />
+                    </span>
                   ) : null}
                   {showExtraAttentionDot ? (
                     <span
@@ -1759,6 +1808,22 @@ function MainMonitorView({
   const [otherOpen, setOtherOpen] = useState(false)
   const [groupOpenOverrides, setGroupOpenOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map())
   const [groupRailOverrides, setGroupRailOverrides] = useState<ReadonlyMap<string, boolean>>(() => readSavedGroupRailOpen())
+  const [seenSeqByGroup, setSeenSeqByGroup] = useState<Readonly<Record<string, number>>>(() => readGroupSeenSeqs())
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onStorage = (e: StorageEvent): void => {
+      if (e.key !== GROUP_SEEN_SEQ_STORAGE_KEY) return
+      setSeenSeqByGroup(parseGroupSeenSeqs(e.newValue))
+    }
+    window.addEventListener('storage', onStorage)
+    return () => { window.removeEventListener('storage', onStorage) }
+  }, [])
+  const handleSeenGroupReply = useCallback((groupId: string, seq: number) => {
+    setSeenSeqByGroup(prev => {
+      if ((prev[groupId] ?? 0) >= seq) return prev
+      return writeGroupSeenSeq(groupId, seq)
+    })
+  }, [])
   const [searchQuery, setSearchQuery] = useState('')
   const [searchActiveIndex, setSearchActiveIndex] = useState(0)
   const searchInputRef = useRef<HTMLInputElement>(null)
@@ -2444,7 +2509,19 @@ function MainMonitorView({
   ) : null
 
   const workbenchSend = useCallback(
-    (chatId: string, message: string) => workbench!.send(chatId, message),
+    (
+      chatId: string,
+      message: string,
+      _notifyOwner?: boolean,
+      images?: readonly import('./face.ts').PanelGroupPostImage[],
+      files?: readonly import('./face.ts').PanelGroupPostFile[],
+    ) => (
+      files !== undefined && files.length > 0
+        ? workbench!.send(chatId, message, images, files)
+        : images !== undefined && images.length > 0
+          ? workbench!.send(chatId, message, images)
+          : workbench!.send(chatId, message)
+    ),
     [workbench],
   )
 
@@ -2858,6 +2935,7 @@ function MainMonitorView({
                           totalMemberCount={item.totalMemberCount}
                           runningCount={item.runningCount}
                           dotState={item.dotState}
+                          unreadReply={(item.group.latestReplySeq ?? 0) > (seenSeqByGroup[item.group.id] ?? 0)}
                           expanded={item.expanded}
                           selected={selectedGroup?.id === item.group.id}
                           selectedMemberChatId={
@@ -2952,8 +3030,18 @@ function MainMonitorView({
             }}
             sourceFor={sourceFor}
             followTurn={liveFollow}
-            onPostMessage={(groupId, text, expectedRevision, explicitMentions, images) => workbench.postGroupMessage!(groupId, text, expectedRevision, explicitMentions, images)}
-            onSendDirectMessage={(chatId, message, images) => workbench.send(chatId, message, images)}
+            onPostMessage={(groupId, text, expectedRevision, explicitMentions, images, files) => (
+              files !== undefined && files.length > 0
+                ? workbench.postGroupMessage!(groupId, text, expectedRevision, explicitMentions, images, files)
+                : workbench.postGroupMessage!(groupId, text, expectedRevision, explicitMentions, images)
+            )}
+            onSendDirectMessage={(chatId, message, images, files) => (
+              files !== undefined && files.length > 0
+                ? workbench.send(chatId, message, images, files)
+                : images !== undefined && images.length > 0
+                  ? workbench.send(chatId, message, images)
+                  : workbench.send(chatId, message)
+            )}
             onSteerMember={workbench.steer}
             readBotMemory={workbench.readBotMemory}
             settings={workbench.settings}
@@ -3017,8 +3105,10 @@ function MainMonitorView({
             onPreviewFile={workbench.readFile === undefined ? undefined : setPreviewFile}
             onOpenWorkspacePath={workbench.openWorkspacePath}
             onUploadImage={workbench.uploadGroupImage}
+            onUploadFile={workbench.uploadGroupFile}
             onReadImage={workbench.readGroupImage}
             onOptimisticRunningChange={setOptimisticRunningIds}
+            onSeenGroupReply={handleSeenGroupReply}
             t={t}
           />
         ) : selectedBot !== undefined && selected === undefined ? (
@@ -3125,6 +3215,9 @@ function MainMonitorView({
             settings={workbench.settings}
             sendMessage={workbenchSend}
             steerTurn={workbench.steer}
+            uploadChatImage={workbench.uploadChatImage}
+            uploadChatFile={workbench.uploadChatFile}
+            readChatImage={workbench.readChatImage}
             close={workbench.close}
             purge={workbench.purge}
             onPreviewFile={workbench.readFile === undefined ? undefined : setPreviewFile}

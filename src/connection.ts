@@ -244,7 +244,7 @@ export type OpenAcpMode =
   | { readonly mode: 'load'; readonly sessionId: string }
 
 /** The readiness check stops after initialize; it cannot allocate a session. */
-export type AcpOpenMode = OpenAcpMode | { readonly mode: 'probe' }
+export type AcpOpenMode = OpenAcpMode | { readonly mode: 'probe'; readonly probeCatalog?: boolean }
 
 /**
  * ACP client capabilities advertised at `initialize` (D58 Step 4).
@@ -342,17 +342,17 @@ export const readAgentCapabilities = (init: unknown): AcpAgentCapabilities => {
   const session = typeof caps === 'object' && caps !== null ? Reflect.get(caps, 'sessionCapabilities') : undefined
   const promptCaps = typeof caps === 'object' && caps !== null ? Reflect.get(caps, 'promptCapabilities') : undefined
   const mcpCaps = typeof caps === 'object' && caps !== null ? Reflect.get(caps, 'mcpCapabilities') : undefined
-  const embeddedContext = isCapabilityAdvertised(promptCaps, 'embeddedContext')
-  // D119 Phase 1: read the flags the pickers and the image gate need. A flag is present ONLY when the agent stated
-  // it as a boolean; an agent that says nothing leaves the key out (never "false by absence"), so an undeclared
-  // backend is never gated.
+  const embeddedContextRaw = typeof promptCaps === 'object' && promptCaps !== null ? Reflect.get(promptCaps, 'embeddedContext') : undefined
+  // D119 Phase 1 + D123 Decision #3: read the flags the pickers and attachment gates need. A flag is present
+  // ONLY when the agent stated it as a boolean; an agent that says nothing leaves the key out (never "false by absence"),
+  // so an undeclared backend is never gated.
   const image = typeof promptCaps === 'object' && promptCaps !== null ? Reflect.get(promptCaps, 'image') : undefined
   const mcpHttp = typeof mcpCaps === 'object' && mcpCaps !== null ? Reflect.get(mcpCaps, 'http') : undefined
   const systemPrompt = hasOwn(session, 'systemPrompt')
   return {
     plan: isCapabilityAdvertised(caps, 'plan'),
     compaction: isCapabilityAdvertised(session, 'compaction'),
-    ...(embeddedContext ? { embeddedContext: true } : {}),
+    ...(typeof embeddedContextRaw === 'boolean' ? { embeddedContext: embeddedContextRaw } : {}),
     ...(typeof image === 'boolean' ? { image } : {}),
     ...(typeof mcpHttp === 'boolean' ? { mcpHttp } : {}),
     ...(session !== undefined && session !== null ? { systemPrompt } : {}),
@@ -1137,7 +1137,55 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
         agentCapabilities = readAgentCapabilities(init)
         agentInfo = readAgentInfo(init)
         if (open.mode === 'probe') {
-          remoteSessionId = ''
+          if (open.probeCatalog === true && remoteDelete === 'supported' && !flags.cancelled) {
+            // D123 Decision #1: Best-effort minimal temporary session to read `configOptions`,
+            // then immediately `session/delete`. Only attempted when `session/delete` is supported
+            // so we never leak orphaned sessions; errors degrade silently without failing readiness.
+            let tempSessionId: string | undefined
+            try {
+              const session = await agent.request(methods.agent.session.new, { cwd: spec.cwd, mcpServers: [] })
+              const returned: unknown = typeof session === 'object' && session !== null ? Reflect.get(session, 'sessionId') : undefined
+              if (typeof returned === 'string' && returned !== '') {
+                tempSessionId = returned
+                remoteSessionId = returned
+                observeSettings(session)
+                if (sessionChoices?.model === undefined && !flags.cancelled) {
+                  // Some backends (e.g. kiro-cli) push `config_option_update` right after `session/new`.
+                  await new Promise<void>(resolve => {
+                    const prev = onChoices
+                    const finish = (): void => {
+                      clearTimeout(timer)
+                      signal?.removeEventListener('abort', finish)
+                      onChoices = prev
+                      resolve()
+                    }
+                    const timer = setTimeout(finish, 400)
+                    timer.unref?.()
+                    signal?.addEventListener('abort', finish, { once: true })
+                    onChoices = () => {
+                      prev?.()
+                      if (sessionChoices?.model !== undefined) finish()
+                    }
+                  })
+                }
+              }
+            } catch {
+              // Catalog probe is strictly best-effort; readiness stays `ready`.
+            } finally {
+              if (tempSessionId !== undefined && processOutcome === undefined) {
+                await Promise.race([
+                  agent.request('session/delete', { sessionId: tempSessionId }).catch(() => {}),
+                  new Promise<void>(resolve => {
+                    const timer = setTimeout(resolve, 1_000)
+                    timer.unref?.()
+                  }),
+                ])
+              }
+              remoteSessionId = ''
+            }
+          } else {
+            remoteSessionId = ''
+          }
           return
         }
         if (open.mode === 'new') {

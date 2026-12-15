@@ -311,10 +311,10 @@ describe('D105 Conversation Flow Stance, Element Subtraction, Deliverables, Runn
     fireEvent.mouseDown(container.querySelector('[data-room-scroll]')!)
     expect(card2.hasAttribute('data-room-reply-expanded')).toBe(false)
 
-    // 3. Running card shows fixed-height (200px, Phase 3.6) multi-line tail window (>= 5 lines, NOT 1 line!)
+    // 3. Running card shows adaptive (maxHeight 200px, D124 Plan C) multi-line tail window (>= 5 lines, NOT 1 line!)
     const tailBox = container.querySelector('[data-room-live-tail="chat-b"]') as HTMLElement
     expect(tailBox).not.toBeNull()
-    expect(tailBox.style.height).toBe('200px')
+    expect(tailBox.style.maxHeight).toBe('200px')
     expect(tailBox.querySelectorAll('[data-room-live-tail-line]').length).toBeGreaterThanOrEqual(5)
     expect(tailBox.querySelector('[data-room-live-tail-latest]')?.textContent).toContain('All 1230 tests passed')
 
@@ -468,11 +468,8 @@ describe('D105 Conversation Flow Stance, Element Subtraction, Deliverables, Runn
     expect(botView.container.querySelector('[data-process-group]')).toBeNull()
     // Thought opens expanded by default!
     expect(botView.container.querySelector('[data-block="thought"][data-open]')).not.toBeNull()
-    // Final reply is folded behind 「回复（N 字）」 until clicked!
-    const replyFold = botView.container.querySelector('[data-bot-detail-reply-fold="1"]')!
-    expect(replyFold).not.toBeNull()
-    expect(botView.container.querySelector('[data-turn-reply-body]')).toBeNull()
-    fireEvent.click(replyFold.querySelector('[data-disclosure-toggle]')!)
+    // D123 Decision #2 (revises D105/D107): Final reply is ALWAYS visible directly (no reply-fold control)!
+    expect(botView.container.querySelector('[data-bot-detail-reply-fold="1"]')).toBeNull()
     expect(botView.container.querySelector('[data-turn-reply-body]')?.textContent).toContain('已完成路由分析')
     // Unified 736px reading column on settled turn row!
     const turnRow = botView.container.querySelector('[data-turn-row="1"]') as HTMLElement

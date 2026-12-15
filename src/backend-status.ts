@@ -4,6 +4,7 @@ import type { EffortKind } from './settings-rules.js'
 /** Advisory per-variant capability overrides declared in config (D119 / D121). */
 export interface BackendVariantCapabilities {
   readonly image?: boolean
+  readonly embeddedContext?: boolean
   readonly systemPrompt?: boolean
   readonly mcpHttp?: boolean
   /** Whether this variant accepts `mcpServers` (stdio shim) for group shared domain (tasks/boards/memory). */
@@ -47,12 +48,12 @@ export function resolveBackendVariant(
  */
 export function effectiveCapabilities(
   declared: BackendVariantCapabilities | undefined,
-  handshake: Pick<BackendVariantCapabilities, 'image' | 'systemPrompt' | 'mcpHttp'> | undefined,
+  handshake: Pick<BackendVariantCapabilities, 'image' | 'embeddedContext' | 'systemPrompt' | 'mcpHttp'> | undefined,
   onWarn?: (message: string) => void,
   contextLabel?: string,
 ): BackendVariantCapabilities {
   const mergeBool = (
-    name: 'image' | 'systemPrompt' | 'mcpHttp',
+    name: 'image' | 'embeddedContext' | 'systemPrompt' | 'mcpHttp',
     decl: boolean | undefined,
     hs: boolean | undefined,
   ): boolean | undefined => {
@@ -66,11 +67,13 @@ export function effectiveCapabilities(
     return hs
   }
   const image = mergeBool('image', declared?.image, handshake?.image)
+  const embeddedContext = mergeBool('embeddedContext', declared?.embeddedContext, handshake?.embeddedContext)
   const systemPrompt = mergeBool('systemPrompt', declared?.systemPrompt, handshake?.systemPrompt)
   const mcpHttp = mergeBool('mcpHttp', declared?.mcpHttp, handshake?.mcpHttp)
   const mcp = declared?.mcp
   return {
     ...(image === undefined ? {} : { image }),
+    ...(embeddedContext === undefined ? {} : { embeddedContext }),
     ...(systemPrompt === undefined ? {} : { systemPrompt }),
     ...(mcpHttp === undefined ? {} : { mcpHttp }),
     ...(mcp === undefined ? {} : { mcp }),
@@ -117,6 +120,10 @@ export interface BackendStatus {
   readonly automatic?: true
   /** Effective launch variants (user-configured override or factory preset, D119 Phase 2.5). */
   readonly variants?: readonly BackendVariantSpec[]
+  /** Unix ms when this backend was last definitively probed (live or restored from disk cache). */
+  readonly checkedAt?: number
+  /** True when serving a cached probe result (e.g. instant boot restore or startup probe timeout). */
+  readonly stale?: true
 }
 
 export interface BackendStatusSnapshot {
@@ -126,7 +133,34 @@ export interface BackendStatusSnapshot {
   readonly dispatchEnabled: boolean
 }
 
+export interface BackendCheckOptions {
+  readonly refreshCatalog?: boolean
+  /** Probe only rows that are unverified, timed out, stale, or past the 10-minute cache TTL (throttled per-row to 10s). */
+  readonly onlyStale?: boolean
+  /** Optional explicit subset of backend ids to probe. */
+  readonly targetIds?: readonly string[]
+  /** Clock override for deterministic testing. */
+  readonly now?: number
+}
+
 export interface BackendStatusService {
   snapshot(): BackendStatusSnapshot
-  check(): Promise<BackendStatusSnapshot>
+  check(options?: BackendCheckOptions): Promise<BackendStatusSnapshot>
+}
+
+/**
+ * Whether a backend row should be selectable in UI pickers (aligned with Host `select()` / `canStart`):
+ * - Any `ready` backend is selectable.
+ * - Any explicitly `configured` backend whose only caution is `unsupported-version` or `custom-unverified`
+ *   remains selectable with an honest "unverified" badge.
+ * - Genuine blockers (`missing-executable`, `version-unreadable`, `handshake-failed`, `needs-login`,
+ *   `needs-configuration`, uncached `probe-timeout`/`backend-unready`, or unconfigured auto-discovered
+ *   out-of-range CLIs) stay disabled.
+ */
+export function isBackendSelectableInPicker(row: BackendStatus): boolean {
+  if (row.readiness === 'ready') return true
+  if (row.configured && (row.reason === 'unsupported-version' || row.reason === 'custom-unverified')) {
+    return true
+  }
+  return false
 }

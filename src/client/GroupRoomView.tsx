@@ -77,6 +77,7 @@ import {
   SECONDARY_ROW_TEXT_STYLE,
   Tag,
   TextShimmer,
+  useInView,
   type MenuEntry,
 } from './panel-chrome.tsx'
 import { formatPanelDuration, formatSettledDuration, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
@@ -347,11 +348,38 @@ export const LIVE_TAIL_ROW_HEIGHT = 28
 export const LIVE_TAIL_ROW_GAP = 4
 export const LIVE_TAIL_VISIBLE_ROWS = 6
 export const LIVE_TAIL_PADDING_Y = 12
-/** Exact formula: 6 * 28 + 5 * 4 + 12 = 200px. */
+/** Exact formula: 6 * 28 + 5 * 4 + 12 = 200px (D124 Plan C: adaptive maxHeight cap). */
 export const LIVE_TAIL_WINDOW_HEIGHT =
   LIVE_TAIL_VISIBLE_ROWS * LIVE_TAIL_ROW_HEIGHT
   + (LIVE_TAIL_VISIBLE_ROWS - 1) * LIVE_TAIL_ROW_GAP
   + LIVE_TAIL_PADDING_Y
+
+/** D112 condition ② (2.1.1 revision) + D124 Plan C: At most 4 visible running cards breathe simultaneously. */
+export const MAX_BREATHING_RUNNING_CARDS = 4
+
+/**
+ * D124 Plan C: Derive human-readable running phase label key from the active TurnTimeline blocks.
+ * Active in-progress tool takes precedence; otherwise inspect the latest non-steer block.
+ */
+export function runningPhaseLabelKey(
+  blocks: readonly ViewBlock[] | undefined,
+): 'roomRunningPhaseTool' | 'roomRunningPhaseThought' | 'roomRunningPhaseReply' | 'dotTitleRunning' {
+  if (blocks === undefined || blocks.length === 0) return 'dotTitleRunning'
+  let latest: ViewBlock | undefined
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    const b = blocks[i]!
+    if (b.kind === 'steer') continue
+    if (b.kind === 'tool' && (b.status === 'in_progress' || b.status === 'pending')) {
+      return 'roomRunningPhaseTool'
+    }
+    if (latest === undefined) latest = b
+  }
+  if (latest === undefined) return 'dotTitleRunning'
+  if (latest.kind === 'tool') return 'roomRunningPhaseTool'
+  if (latest.kind === 'thought') return 'roomRunningPhaseThought'
+  if (latest.kind === 'text' && latest.text.trim() !== '') return 'roomRunningPhaseReply'
+  return 'dotTitleRunning'
+}
 
 export interface LiveTailLine {
   readonly key: string
@@ -483,7 +511,17 @@ export function mapRoomPostError(error: unknown, t: PanelTranslate): string {
       const reason = typeof details?.['reason'] === 'string' ? details['reason'] : ''
       if (reason === 'too-large') return t('roomImageTooLarge', { name: '' })
       if (reason === 'unsupported-type') return t('roomImageUnsupportedType')
+      if (reason === 'unsupported-backend') return t('roomImageUnsupportedByBackend')
       return t('roomImageUploadFailed')
+    }
+    if (code === 'acp-resume/group-file-error') {
+      const reason = typeof details?.['reason'] === 'string' ? details['reason'] : ''
+      if (reason === 'too-large') return t('roomFileTooLarge', { name: '' })
+      if (reason === 'unsupported-backend') return t('roomFileUnsupportedByBackend')
+      return t('roomFileUploadFailed')
+    }
+    if (code === 'acp-resume/file-steer-unsupported') {
+      return t('roomFileSteerUnsupported')
     }
     if (code === 'acp-resume/unknown-mention') {
       const mention = typeof details?.['mention'] === 'string' && details['mention'] !== '' ? details['mention'] : ''
@@ -698,11 +736,10 @@ const styles = {
     padding: '4px 8px',
     cursor: 'pointer',
   },
-  // 1.9.4.1 Bug ④ + D114/1.9.8 + Phase 3.6: Expanded running process box keeps the 200px floor of the collapsed tail box
-  // without any rounded/bordered card shell or left edge.
+  // D114/1.9.8 + D124 Plan C: Expanded running process box stays borderless & transparent,
+  // growing naturally with content instead of forcing an empty 200px gap.
   liveExpandedBox: {
     ...READING_COLUMN_STYLE,
-    minHeight: LIVE_TAIL_WINDOW_HEIGHT,
     display: 'flex',
     flexDirection: 'column',
     gap: 8,
@@ -826,14 +863,20 @@ const styles = {
     fontSize: FONT_SIZE_MICRO,
     lineHeight: '18px',
     cursor: 'pointer',
-    maxWidth: 320,
+    maxWidth: 'min(320px, 100%)',
     minWidth: 0,
+  },
+  deliverableCountLabel: {
+    whiteSpace: 'nowrap',
+    flexShrink: 0,
+    fontSize: FONT_SIZE_MICRO,
   },
   deliverableLabel: {
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
     minWidth: 0,
+    flex: '0 1 auto',
   },
   replyFooterBar: {
     display: 'flex',
@@ -964,6 +1007,16 @@ const styles = {
     color: 'var(--dsw-alias-label-tertiary)',
     whiteSpace: 'nowrap',
   },
+  // D124 Plan C: Running card header status uses brand blue for instant visual separation from settled gray cards.
+  replyStatusRunning: {
+    flex: 'none',
+    display: 'inline-flex',
+    alignItems: 'center',
+    fontSize: FONT_SIZE_SMALL,
+    fontWeight: 500,
+    color: 'var(--dsw-alias-state-business-primary)',
+    whiteSpace: 'nowrap',
+  },
   replyBody: {
     ...READING_COLUMN_STYLE,
     fontSize: FONT_SIZE_BODY,
@@ -994,12 +1047,10 @@ const styles = {
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
-  // Phase 3.6: Collapsed running viewport = expanded TurnBlocks typography inside a fixed 200px (6 rows)
-  // borderless clipping window (`overflowY: 'hidden'`, zero scrollbar, no manual scroll, auto tail-follow).
+  // D124 Plan C: Adaptive collapsed tail window — fits content when short (zero blank void),
+  // caps at 200px (6 rows) with `overflowY: 'hidden'` and auto tail-follow when long.
   liveTailBox: {
     ...READING_COLUMN_STYLE,
-    height: LIVE_TAIL_WINDOW_HEIGHT,
-    minHeight: LIVE_TAIL_WINDOW_HEIGHT,
     maxHeight: LIVE_TAIL_WINDOW_HEIGHT,
     flex: 'none',
     overflowY: 'hidden',
@@ -1110,7 +1161,8 @@ const styles = {
     alignItems: 'center',
     gap: 6,
     minHeight: LIVE_TAIL_ROW_HEIGHT,
-    padding: '2px 0',
+    padding: '2px 6px',
+    borderRadius: 6,
     boxSizing: 'border-box',
     flex: 'none',
     ...SECONDARY_ROW_TEXT_STYLE,
@@ -1152,9 +1204,11 @@ const styles = {
   liveTailRecent: {
     color: 'var(--dsw-alias-label-secondary)',
   },
+  // D124 Plan C: Latest running step carries a quiet 5% brand tint (static, zero blink).
   liveTailLatest: {
     color: 'var(--dsw-alias-label-primary)',
     fontWeight: 500,
+    background: 'color-mix(in srgb, var(--dsw-alias-state-business-primary) 5%, transparent)',
   },
   liveTailFailed: {
     color: 'var(--dsw-alias-state-error-primary)',
@@ -1475,7 +1529,7 @@ const styles = {
     gap: 6,
     minWidth: 0,
     flex: 1,
-    overflow: 'hidden',
+    overflow: 'visible',
   },
   focusHeaderSep: {
     color: 'var(--dsw-alias-label-tertiary)',
@@ -1518,7 +1572,7 @@ const styles = {
     border: '0.5px solid var(--dsw-alias-border-l2)',
     background: 'var(--dsw-alias-bg-layer-1)',
     boxShadow: 'var(--dsw-alias-elevation-2, var(--dsw-shadow-md, none))',
-    zIndex: 20,
+    zIndex: 30,
   },
   focusReplyFoldBtn: {
     ...GHOST_LINK_STYLE,
@@ -1545,6 +1599,23 @@ interface StagedRoomImage {
   readonly previewUrl: string
   readonly uploaded?: import('./face.ts').PanelGroupPostImage
   readonly uploading: boolean
+}
+
+interface StagedRoomFile {
+  readonly id: string
+  readonly name: string
+  readonly size: number
+  readonly uploaded?: import('./face.ts').PanelGroupPostFile
+  readonly uploading: boolean
+}
+
+const ROOM_FILE_MAX_BYTES = 10 * 1024 * 1024
+const ROOM_FILE_MAX_COUNT = 4
+
+function formatRoomAttachmentBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
 const roomImageDataUrlCache = new Map<string, string>()
@@ -1649,6 +1720,7 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   groupId,
   entry,
   now,
+  focusMode = false,
   onReadImage,
   onOpenLightbox,
   t,
@@ -1656,19 +1728,23 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   readonly groupId: string
   readonly entry: PanelGroupUserPost
   readonly now: number
+  readonly focusMode?: boolean
   readonly onReadImage?: (groupId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
   readonly onOpenLightbox: (src: string, alt: string) => void
   readonly t: PanelTranslate
 }): ReactNode {
-  const isMemo = entry.mentions.length === 0
+  const isMemo = !focusMode && entry.mentions.length === 0
   const recipients = useMemo<readonly string[]>(() => {
     if (entry.mentionNames !== undefined && entry.mentionNames.length > 0) return entry.mentionNames
     return entry.mentions
   }, [entry.mentionNames, entry.mentions])
+  // D123 M3: Focus Direct is 1:1 with the focused Bot; omit redundant `→ <Bot>` target pill on user bubbles.
+  const showRecipients = !focusMode && recipients.length > 0
   const isSteer = entry.steered === true
   const isHandoff = entry.handoff !== undefined
-  const hasTags = recipients.length > 0 || isSteer || isHandoff || isMemo
+  const hasTags = showRecipients || isSteer || isHandoff || isMemo
   const images = entry.images ?? []
+  const files = entry.files ?? []
   const [copiedPost, setCopiedPost] = useState(false)
   // D105: Strip leading routing `@member` tokens already shown in the `→ <recipients>` tag outside the bubble.
   const displayText = useMemo(
@@ -1698,9 +1774,38 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
       ))}
     </div>
   ) : null
+  const filesNode = files.length > 0 ? (
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: (displayText !== '' || images.length > 0) ? 6 : 0 }} data-room-post-files="">
+      {files.map((file, idx) => (
+        <span
+          key={`${file.path}:${idx}`}
+          data-post-file-chip=""
+          title={file.name}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            padding: '2px 8px',
+            borderRadius: 6,
+            border: '0.5px solid var(--dsw-alias-border-l2)',
+            background: 'var(--dsw-alias-bg-layer-1)',
+            fontSize: FONT_SIZE_MICRO,
+            color: 'var(--dsw-alias-label-secondary)',
+            maxWidth: 240,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <span>{file.name}</span>
+          <span style={{ color: 'var(--dsw-alias-label-tertiary)' }}>{formatRoomAttachmentBytes(file.size)}</span>
+        </span>
+      ))}
+    </div>
+  ) : null
   const footerNode = (
     <>
-      {recipients.length > 0 ? (
+      {showRecipients ? (
         <Tag tone="info">
           <span
             style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
@@ -1723,13 +1828,13 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
       ) : null}
       {isSteer ? (
         <>
-          {recipients.length > 0 || isMemo ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
+          {showRecipients || isMemo ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
           <Tag tone="info"><span data-room-steer-badge="">{t('roomSteerBadge')}</span></Tag>
         </>
       ) : null}
       {isHandoff ? (
         <>
-          {recipients.length > 0 || isMemo || isSteer ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
+          {showRecipients || isMemo || isSteer ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
           <Tag tone="info"><span data-room-handoff-badge="">{t('roomHandoffBadge')}</span></Tag>
         </>
       ) : null}
@@ -1754,8 +1859,8 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
     </>
   )
 
-  // D105: Mention-only post (e.g. `@验证官` with no prose and no images) renders ONLY the right-aligned tag row, zero empty bubble.
-  if (displayText === '' && images.length === 0) {
+  // D105: Mention-only post (e.g. `@验证官` with no prose and no attachments) renders ONLY the right-aligned tag row, zero empty bubble.
+  if (displayText === '' && images.length === 0 && files.length === 0) {
     return (
       <div
         className="acp-room-post"
@@ -1793,7 +1898,7 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   return (
     <ConversationUserRow
       rawText={displayText}
-      collapsibleLongText={images.length === 0}
+      collapsibleLongText={images.length === 0 && files.length === 0}
       collapseLines={GROUP_USER_FOLD_LINES}
       collapseChars={GROUP_USER_FOLD_CHARS}
       collapsedPreview={firstLine}
@@ -1808,6 +1913,7 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
     >
       {displayText !== '' ? <span>{displayText}</span> : null}
       {imagesNode}
+      {filesNode}
     </ConversationUserRow>
   )
 })
@@ -2215,9 +2321,9 @@ function ReplyDeliverablesFiles({
         }}
       >
         <FileTypeIcon path={first.path} size={13} />
-        <span>{t('roomDeliverableModifiedSingle')}</span>
-        <MetaDot style={META_DOT_COMPACT_STYLE} />
-        <span style={styles.deliverableLabel}>{shortChangedFileLabel(first.path)}</span>
+        <span style={styles.deliverableCountLabel} data-deliverable-count-label="">{t('roomDeliverableModifiedSingle')}</span>
+        <MetaDot style={{ ...META_DOT_COMPACT_STYLE, flexShrink: 0 }} />
+        <span style={styles.deliverableLabel} data-deliverable-file-label="">{shortChangedFileLabel(first.path)}</span>
       </button>
     )
   }
@@ -2248,7 +2354,7 @@ function ReplyDeliverablesFiles({
           }}
         >
           <FileTypeIcon path={first.path} size={13} />
-          <span>{t('roomDeliverableModifiedFiles', { count: files.length })}</span>
+          <span style={styles.deliverableCountLabel} data-deliverable-count-label="">{t('roomDeliverableModifiedFiles', { count: files.length })}</span>
           {CHEVRON_DOWN_ICON}
         </button>
       )}
@@ -2370,14 +2476,15 @@ const GroupReplyCard = memo(function GroupReplyCard({
 }): ReactNode {
   const cardKey = explicitCardKey ?? `${entry.inReplyToSeq > 0 ? entry.inReplyToSeq : entry.seq}:${entry.chatId}`
   const processTriggerRef = useRef<HTMLButtonElement>(null)
-  const [focusReplyOpen, setFocusReplyOpen] = useState(false)
+  const [focusProcessOpen, setFocusProcessOpen] = useState(false)
+  const [copiedReply, setCopiedReply] = useState(false)
   const [compactedDetailOpen, setCompactedDetailOpen] = useState(false)
   const [fullState, setFullState] = useState<
     | { readonly status: 'idle' | 'loading' | 'error' }
     | { readonly status: 'ready'; readonly entry: FullEntry }
   >({ status: 'idle' })
 
-  // Load full turn blocks when expanded OR in S1 Focus Direct View (process-first, D105/D107).
+  // Load full turn blocks when expanded in Group Room OR in Focus Direct View (to know step count & expand process on demand, D107 / D123).
   useEffect(() => {
     if ((!expanded && !focusMode) || entry.turnSeq <= 0 || fullState.status === 'ready') return
     let alive = true
@@ -2424,6 +2531,24 @@ const GroupReplyCard = memo(function GroupReplyCard({
     return extractReplyHandoffProposals(entry.output, entry.chatId, mentionCandidates).length > 0
   }, [entry.chatId, entry.output, entry.stopReason, handoffTraces?.length, mentionCandidates])
 
+  const focusStepCount = processBlocks.length > 0 ? processBlocks.length : (entry.toolCallCount ?? 0)
+  const hasFocusProcess = focusStepCount > 0
+  const handleToggleFocusProcess = useCallback(() => {
+    setFocusProcessOpen(v => !v)
+  }, [])
+  const handleFocusProcessEsc = useCallback((e: React.KeyboardEvent) => {
+    if (e.key !== 'Escape' || !focusProcessOpen) return
+    e.preventDefault()
+    e.stopPropagation()
+    setFocusProcessOpen(false)
+    requestAnimationFrame(() => { processTriggerRef.current?.focus() })
+  }, [focusProcessOpen])
+  const handleCopyFocusReply = useCallback(() => {
+    if (!hasMainOutput) return
+    try { void navigator.clipboard?.writeText(entry.output) } catch { /* ignore */ }
+    setCopiedReply(true)
+    setTimeout(() => { setCopiedReply(false) }, 1400)
+  }, [entry.output, hasMainOutput])
   const handleToggleProcess = useCallback(() => { onToggleExpand(cardKey, { openProcess: true }) }, [cardKey, onToggleExpand])
   const handleExpandFull = useCallback(() => { onToggleExpand(cardKey, { openProcess: false }) }, [cardKey, onToggleExpand])
   const handleSummaryClick = useCallback(() => {
@@ -2510,11 +2635,23 @@ const GroupReplyCard = memo(function GroupReplyCard({
         </>
       )}
       processLabel={processLabel}
-      processExpanded={focusMode ? true : expanded}
+      processExpanded={focusMode ? focusProcessOpen : expanded}
       processTriggerRef={processTriggerRef}
-      onToggleProcess={focusMode ? undefined : handleToggleProcess}
-      onProcessKeyDown={focusMode ? undefined : handleProcessEsc}
-      actions={!authorDeleted && !focusMode ? (
+      onToggleProcess={focusMode ? (hasFocusProcess ? handleToggleFocusProcess : undefined) : handleToggleProcess}
+      onProcessKeyDown={focusMode ? (hasFocusProcess ? handleFocusProcessEsc : undefined) : handleProcessEsc}
+      actions={focusMode ? (
+        hasMainOutput ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            style={{ ...GHOST_LINK_STYLE, height: 22, padding: '0 6px', fontSize: FONT_SIZE_MICRO, flex: 'none' }}
+            data-focus-copy-reply={entry.seq}
+            onClick={handleCopyFocusReply}
+          >
+            {t(copiedReply ? 'roomCopiedPrompt' : 'roomCopyPrompt')}
+          </Button>
+        ) : undefined
+      ) : !authorDeleted ? (
         <>
           <Button
             size="sm"
@@ -2555,52 +2692,60 @@ const GroupReplyCard = memo(function GroupReplyCard({
       >
         {headerNode}
       </div>
-      {/* S1 Focus Direct View: process expanded by default, final reply folded behind `回复（N 字）▸` (D105/D107). */}
+      {/* D123 H1 + Decision #2 (revises D107): In Focus Direct View, reply body is ALWAYS expanded (no reply-fold control);
+          settled process collapses to a single clickable row (`过程（N 步）▸`, also toggled by card header) and opens with `ungroupedProcess`. */}
       {focusMode ? (
         <>
-          <div style={styles.replyBlocksBox} data-room-focus-process="" data-room-reading-col="">
-            {fullState.status === 'loading' ? (
-              <p style={styles.noticeText}>{t('loadingFull')}</p>
-            ) : fullState.status === 'error' ? (
-              <p role="alert" style={styles.errorText}>{t('roomLoadError')}</p>
-            ) : processBlocks.length > 0 ? (
-              <TurnBlocks
-                blocks={processBlocks}
-                live={false}
-                cwd={entry.cwd}
-                defaultExpandProcess
-                t={t}
-              />
-            ) : null}
-          </div>
+          {hasFocusProcess ? (
+            <div style={styles.replyBody} data-room-reading-col="">
+              <Button
+                size="sm"
+                variant="ghost"
+                style={styles.focusReplyFoldBtn}
+                data-focus-process-toggle={entry.seq}
+                aria-expanded={focusProcessOpen}
+                onClick={handleToggleFocusProcess}
+              >
+                <span>{focusProcessOpen ? '▾' : '▸'}</span>
+                <span>
+                  {focusStepCount > 0
+                    ? t('focusProcessFold', { count: focusStepCount })
+                    : t('focusProcessFoldGeneric')}
+                </span>
+              </Button>
+              {focusProcessOpen ? (
+                <div style={styles.replyBlocksBox} data-room-focus-process="" tabIndex={-1} onKeyDown={handleFocusProcessEsc}>
+                  {fullState.status === 'loading' ? (
+                    <p style={styles.noticeText}>{t('loadingFull')}</p>
+                  ) : fullState.status === 'error' ? (
+                    <p role="alert" style={styles.errorText}>{t('roomLoadError')}</p>
+                  ) : processBlocks.length > 0 ? (
+                    <TurnBlocks
+                      blocks={processBlocks}
+                      live={false}
+                      cwd={entry.cwd}
+                      defaultExpandProcess
+                      ungroupedProcess
+                      t={t}
+                    />
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
           <div style={styles.replyBody} data-room-reply-body="" data-room-reading-col="">
             {hasMainOutput ? (
-              <>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  style={styles.focusReplyFoldBtn}
-                  data-focus-reply-toggle={entry.seq}
-                  aria-expanded={focusReplyOpen}
-                  onClick={() => { setFocusReplyOpen(v => !v) }}
+              <div data-room-reply-full="">
+                <AcpMarkdownLinks
+                  cwd={entry.cwd}
+                  chatId={entry.chatId}
+                  onPreviewFile={onPreviewFile}
+                  onOpenWorkspacePath={onOpenWorkspacePath}
+                  t={t}
                 >
-                  <span>{focusReplyOpen ? '▾' : '▸'}</span>
-                  <span>{t('botDetailReplyFold', { count: totalChars })}</span>
-                </Button>
-                {focusReplyOpen ? (
-                  <div data-room-reply-full="">
-                    <AcpMarkdownLinks
-                      cwd={entry.cwd}
-                      chatId={entry.chatId}
-                      onPreviewFile={onPreviewFile}
-                      onOpenWorkspacePath={onOpenWorkspacePath}
-                      t={t}
-                    >
-                      <DetailMarkdown text={entry.output} variant="body" t={t} />
-                    </AcpMarkdownLinks>
-                  </div>
-                ) : null}
-              </>
+                  <DetailMarkdown text={entry.output} variant="body" t={t} />
+                </AcpMarkdownLinks>
+              </div>
             ) : entry.stopReason === 'completed' ? (
               <p style={styles.noticeText} data-room-empty-reply="">{t('roomReplyEmptyText')}</p>
             ) : entry.stopReason === 'aborted' ? (
@@ -2876,7 +3021,7 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   now,
   tabVisible,
   expanded,
-  showLiveCaret = true,
+  allowBreath = true,
   focusMode = false,
   flashHighlight = false,
   stopping,
@@ -2886,6 +3031,7 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   onQuickReply,
   onStopMember,
   onLiveActivity,
+  onRunningInViewChange,
   mentionCandidates,
   follow,
   t,
@@ -2898,8 +3044,8 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   readonly now: number
   readonly tabVisible: boolean
   readonly expanded: boolean
-  /** D122 H3: Enforce D112 condition ② (`<= 1` live caret across the entire room even when multiple Bots run concurrently). */
-  readonly showLiveCaret?: boolean
+  /** D124 Plan C + D112 condition ②: Allow pure-opacity 2s in-phase breathing on the avatar dot (capped ≤4 visible cards). */
+  readonly allowBreath?: boolean
   readonly focusMode?: boolean
   readonly flashHighlight?: boolean
   readonly stopping: boolean
@@ -2909,15 +3055,27 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   readonly onQuickReply: (botId: string | undefined, chatId: string, fallbackName: string) => void
   readonly onStopMember?: (chatId: string) => void
   readonly onLiveActivity?: (chatId: string) => void
+  readonly onRunningInViewChange?: (chatId: string, inView: boolean) => void
   readonly mentionCandidates?: readonly MentionCandidate[]
   readonly follow?: FollowTurn
   readonly t: PanelTranslate
 }): ReactNode {
   const inFlight = member.chat.inFlight
   const cardKey = explicitCardKey ?? `${inFlight?.handoffRootPostSeq ?? inFlight?.inReplyToSeq ?? 0}:${member.chatId}`
+  const [cardRef, cardInView] = useInView<HTMLElement>()
   const processTriggerRef = useRef<HTMLButtonElement>(null)
   const tailScrollRef = useRef<HTMLDivElement>(null)
   const [frame, setFrame] = useState<Extract<LiveFrame, { kind: 'snapshot' }> | undefined>(undefined)
+  // D123 Decision #2: In Focus Direct View, running process starts expanded by default (user may still collapse it).
+  const [focusRunningCollapsed, setFocusRunningCollapsed] = useState(false)
+  const effectiveExpanded = focusMode ? !focusRunningCollapsed : expanded
+
+  // D124 Plan C: Notify parent only on viewport enter/leave transitions (0 calls during streaming frames).
+  useEffect(() => {
+    if (onRunningInViewChange === undefined) return
+    onRunningInViewChange(member.chatId, cardInView)
+    return () => { onRunningInViewChange(member.chatId, true) }
+  }, [cardInView, member.chatId, onRunningInViewChange])
 
   // Observe live stream while visible so the tail window tracks current actions; stops immediately on leave (D46).
   useEffect(() => {
@@ -2952,31 +3110,37 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
 
   // Phase 3.6: Auto-scroll the fixed-height clipped (`overflowY: 'hidden'`) tail window to the latest step on every update.
   useLayoutEffect(() => {
-    if (expanded) return
+    if (effectiveExpanded) return
     const el = tailScrollRef.current
     if (el !== null) el.scrollTop = el.scrollHeight
-  }, [expanded, tailLines])
+  }, [effectiveExpanded, tailLines])
 
-  const handleToggle = useCallback(() => { onToggleExpand(cardKey, { openProcess: true }) }, [cardKey, onToggleExpand])
+  const handleToggle = useCallback(() => {
+    if (focusMode) setFocusRunningCollapsed(v => !v)
+    else onToggleExpand(cardKey, { openProcess: true })
+  }, [cardKey, focusMode, onToggleExpand])
   const handleExpandedHeaderClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    if (!expanded) return
+    if (!effectiveExpanded) return
     const target = e.target
     if (target instanceof HTMLElement && target.closest('button, a, [role="button"], [role="menuitem"]') !== null) return
-    onToggleExpand(cardKey)
-  }, [cardKey, expanded, onToggleExpand])
+    if (focusMode) setFocusRunningCollapsed(true)
+    else onToggleExpand(cardKey)
+  }, [cardKey, effectiveExpanded, focusMode, onToggleExpand])
   const handleTailClick = useCallback(() => {
     if (typeof window !== 'undefined' && window.getSelection?.()?.toString().trim() !== '') return
-    onToggleExpand(cardKey, { openProcess: true })
-  }, [cardKey, onToggleExpand])
+    if (focusMode) setFocusRunningCollapsed(false)
+    else onToggleExpand(cardKey, { openProcess: true })
+  }, [cardKey, focusMode, onToggleExpand])
   const handleProcessEsc = useCallback((e: React.KeyboardEvent) => {
-    if (e.key !== 'Escape' || !expanded) return
+    if (e.key !== 'Escape' || !effectiveExpanded) return
     e.preventDefault()
     e.stopPropagation()
-    onToggleExpand(cardKey)
+    if (focusMode) setFocusRunningCollapsed(true)
+    else onToggleExpand(cardKey)
     requestAnimationFrame(() => {
       processTriggerRef.current?.focus()
     })
-  }, [cardKey, expanded, onToggleExpand])
+  }, [cardKey, effectiveExpanded, focusMode, onToggleExpand])
   const handleOpenChat = useCallback(() => { onOpenChat(member.chatId) }, [member.chatId, onOpenChat])
   const handleQuickReply = useCallback(() => {
     onQuickReply(member.botId, member.chatId, member.name)
@@ -2986,14 +3150,25 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   if (inFlight === undefined) return null
 
   const shortRepo = shortRepoName(member.cwd)
+  const phaseKey = runningPhaseLabelKey(liveBlocks)
+  const breatheActive = allowBreath && tabVisible && cardInView
   const headerNode = (
     <ConversationTurnHeader
       dotState={undefined}
-      stillDot={!tabVisible}
+      stillDot={!tabVisible || !cardInView}
       alwaysShowActions={false}
       lead={(
         <>
-          <BotAvatar botId={member.botId} chatId={member.chatId} name={member.name} avatar={member.avatar} size={18} badge="running" still />
+          <BotAvatar
+            botId={member.botId}
+            chatId={member.chatId}
+            name={member.name}
+            avatar={member.avatar}
+            size={18}
+            badge="running"
+            still={!breatheActive}
+            breathe={breatheActive}
+          />
           <span style={styles.replyAuthor} title={member.name}>{member.name}</span>
           {handoffFromName !== undefined ? (
             <span style={{ flex: '0 1 auto', minWidth: 0, overflow: 'hidden' }} title={t('roomHandoffFromBadge', { name: handoffFromName })}>
@@ -3014,13 +3189,13 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
         </>
       )}
       processLabel={(
-        <span style={styles.replyStatus}>
-          <span>{t('dotTitleRunning')}</span>
+        <span style={styles.replyStatusRunning} data-room-running-status="">
+          <span>{t(phaseKey)}</span>
           <MetaDot style={META_DOT_INLINE_STYLE} />
-          <LiveElapsed startedAt={effectiveStartedAt} now={now} t={t} label="bare" />
+          <LiveElapsed startedAt={effectiveStartedAt} now={now} t={t} label="bare" style={{ color: 'inherit' }} />
         </span>
       )}
-      processExpanded={expanded}
+      processExpanded={effectiveExpanded}
       processTriggerRef={processTriggerRef}
       onToggleProcess={handleToggle}
       onProcessKeyDown={handleProcessEsc}
@@ -3068,26 +3243,27 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
 
   return (
     <article
+      ref={cardRef}
       className={flashHighlight ? 'acp-turn-row acp-turn-locate-flash' : 'acp-turn-row'}
       style={styles.runningCardRow}
       data-room-card-key={cardKey}
       data-room-running-card={member.chatId}
-      data-room-running-expanded={expanded ? '' : undefined}
+      data-room-running-expanded={effectiveExpanded ? '' : undefined}
       data-room-flash-highlight={flashHighlight ? '' : undefined}
-      data-detail-offscreen={!tabVisible ? '' : undefined}
-      onKeyDown={expanded ? handleProcessEsc : undefined}
+      data-detail-offscreen={(!tabVisible || !cardInView) ? '' : undefined}
+      onKeyDown={effectiveExpanded ? handleProcessEsc : undefined}
     >
       <div
-        style={expanded ? styles.replyHeaderExpanded : styles.replyStickyHeader}
-        data-room-sticky-header={expanded ? '' : undefined}
-        onClick={expanded ? handleExpandedHeaderClick : undefined}
+        style={effectiveExpanded ? styles.replyHeaderExpanded : styles.replyStickyHeader}
+        data-room-sticky-header={effectiveExpanded ? '' : undefined}
+        onClick={effectiveExpanded ? handleExpandedHeaderClick : undefined}
       >
         {headerNode}
       </div>
-      {expanded ? (
+      {effectiveExpanded ? (
         <div style={styles.liveExpandedBox} data-room-live-process="" data-room-reading-col="" tabIndex={-1} onKeyDown={handleProcessEsc}>
           {liveBlocks !== undefined && liveBlocks.length > 0 ? (
-            <TurnBlocks blocks={liveBlocks} live active={tabVisible} cwd={member.cwd} defaultExpandProcess t={t} />
+            <TurnBlocks blocks={liveBlocks} live active={tabVisible} cwd={member.cwd} defaultExpandProcess ungroupedProcess={focusMode} t={t} />
           ) : (
             <>
               {tailLines.map((line, idx) => (
@@ -3145,9 +3321,6 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
                 <span style={styles.liveTailIcon} aria-hidden="true">{rowIcon}</span>
                 <span style={styles.liveTailTextWrap}>
                   <span style={styles.liveTailText}>{line.text}</span>
-                  {isLatest && showLiveCaret ? (
-                    <span className="acp-live-caret" data-live-caret="" aria-hidden="true" />
-                  ) : null}
                 </span>
                 {line.durationMs !== undefined ? (
                   <span style={styles.liveTailDuration}>{formatSettledDuration(t, line.durationMs)}</span>
@@ -3182,6 +3355,7 @@ export interface GroupRoomViewProps {
     expectedRevision?: number,
     explicitMentions?: readonly string[],
     images?: readonly import('./face.ts').PanelGroupPostImage[],
+    files?: readonly import('./face.ts').PanelGroupPostFile[],
   ) => Promise<{
     readonly post?: { readonly seq: number }
     readonly wokenChatIds: readonly string[]
@@ -3218,7 +3392,12 @@ export interface GroupRoomViewProps {
   /** S1 (D107): Switch between group room (`undefined`) and Focus Direct View (`chatId`). */
   readonly onFocusChat?: (chatId: string | undefined) => void
   /** S1 (D107): Post directly to the focused Bot (`postToGroupMember` with `direct: true`). */
-  readonly onSendDirectMessage?: (chatId: string, text: string, images?: readonly import('./face.ts').PanelGroupPostImage[]) => Promise<unknown>
+  readonly onSendDirectMessage?: (
+    chatId: string,
+    text: string,
+    images?: readonly import('./face.ts').PanelGroupPostImage[],
+    files?: readonly import('./face.ts').PanelGroupPostFile[],
+  ) => Promise<unknown>
   /** S1 (D107): Mid-turn steer for the focused Bot when running in Focus Direct View. */
   readonly onSteerMember?: (chatId: string, text: string) => Promise<unknown>
   /** S1 (D107): Load read-only `MEMORY.md` for the focused Bot in the Shared Domain right rail. */
@@ -3234,10 +3413,17 @@ export interface GroupRoomViewProps {
     groupId: string,
     input: { readonly name: string; readonly mimeType: string; readonly base64: string; readonly width?: number; readonly height?: number },
   ) => Promise<import('./face.ts').PanelGroupPostImage>
+  /** D123 Decision #3: Save a picked/dropped non-image file under `groups/<groupId>/files/`. */
+  readonly onUploadFile?: (
+    groupId: string,
+    input: { readonly name: string; readonly mimeType: string; readonly base64: string },
+  ) => Promise<import('./face.ts').PanelGroupPostFile>
   /** 1.9.4: Load a saved group image as a `data:` URL for thumbnail/lightbox rendering. */
   readonly onReadImage?: (groupId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
   /** F02: Reports optimistic cold-start connecting chatIds so the left rail shows running status immediately. */
   readonly onOptimisticRunningChange?: (chatIds: readonly string[]) => void
+  /** D123: Reports the highest Bot reply seq actually seen by the user (room open + at bottom + page visible). */
+  readonly onSeenGroupReply?: (groupId: string, seq: number) => void
   readonly t: PanelTranslate
 }
 
@@ -3317,8 +3503,10 @@ export function GroupRoomView({
   onPreviewFile,
   onOpenWorkspacePath,
   onUploadImage,
+  onUploadFile,
   onReadImage,
   onOptimisticRunningChange,
+  onSeenGroupReply,
   t,
 }: GroupRoomViewProps): ReactNode {
   // Unsubscribe when hidden/leaving room so polling stops immediately (D46).
@@ -3806,7 +3994,8 @@ export function GroupRoomView({
     virtualized: true,
   })
 
-  // F18: Focus the group composer on entering/switching groups unless user is inside a dialog or search input.
+  // F18 + D123 M4: Focus the composer on entering/switching groups OR switching Focus Direct target
+  // unless user is inside a dialog or search input.
   useEffect(() => {
     if (!tabVisible) return
     const active = document.activeElement
@@ -3818,7 +4007,13 @@ export function GroupRoomView({
       if (cur instanceof HTMLElement && (cur.closest('[role="dialog"]') !== null || cur.matches('input, textarea'))) return
       textareaRef.current?.focus({ preventScroll: true })
     })
-  }, [activeGroup.id, tabVisible])
+  }, [activeGroup.id, focusChatId, tabVisible])
+
+  // D123 Decision #5: In-place expansion state for collapsed direct-chat strips inside Group Room.
+  const [expandedDirectClusters, setExpandedDirectClusters] = useState<ReadonlySet<string>>(() => new Set())
+  useEffect(() => {
+    setExpandedDirectClusters(new Set())
+  }, [group.id])
 
   const flowItems = useMemo<readonly OrderedRoomFlowItem<ResolvedRoomMember>[]>(
     () => buildOrderedRoomFlowItems({
@@ -3827,21 +4022,38 @@ export function GroupRoomView({
       connectingMembers,
       roomRunningMembers,
       focusedMember,
+      expandedDirectClusters,
     }),
-    [connectingMembers, focusedMember, membersByChatId, roomRunningMembers, scopedEntries],
+    [connectingMembers, expandedDirectClusters, focusedMember, membersByChatId, roomRunningMembers, scopedEntries],
   )
   flowItemsRef.current = flowItems
 
-  // D122 H3 (re-verify): Pin the single live caret deterministically to the bottom-most collapsed
-  // running card — eliminates caret hopping/animation restart and causes ZERO GroupRoomView re-renders
-  // on alternating multi-Bot streaming frames (while preserving D112 ② `<= 1` & D113 A5).
-  const caretOwnerChatId = useMemo<string | undefined>(() => {
-    for (let i = flowItems.length - 1; i >= 0; i -= 1) {
+  // D124 Plan C + D112 condition ②: Track offscreen running cards and cap simultaneous
+  // pure-opacity breathing dots to at most `MAX_BREATHING_RUNNING_CARDS` (4) visible running cards.
+  // Visibility callbacks only fire on scroll enter/leave — zero GroupRoomView re-renders during streaming (D113 A5).
+  const [offscreenRunningChats, setOffscreenRunningChats] = useState<ReadonlySet<string>>(() => new Set())
+  const handleRunningInViewChange = useCallback((chatId: string, inView: boolean) => {
+    setOffscreenRunningChats(prev => {
+      const has = prev.has(chatId)
+      if (inView && !has) return prev
+      if (!inView && has) return prev
+      const next = new Set(prev)
+      if (inView) next.delete(chatId)
+      else next.add(chatId)
+      return next
+    })
+  }, [])
+  const breathingRunningChatIds = useMemo<ReadonlySet<string>>(() => {
+    const out = new Set<string>()
+    if (!tabVisible) return out
+    for (let i = 0; i < flowItems.length && out.size < MAX_BREATHING_RUNNING_CARDS; i += 1) {
       const item = flowItems[i]!
-      if (item.kind === 'running' && expandedKey !== item.key) return item.member.chatId
+      if (item.kind === 'running' && !offscreenRunningChats.has(item.member.chatId)) {
+        out.add(item.member.chatId)
+      }
     }
-    return undefined
-  }, [expandedKey, flowItems])
+    return out
+  }, [flowItems, offscreenRunningChats, tabVisible])
 
   // B2-A: Auto-clear stale expandedState when an expanded running card settles into a reply (same stable `postSeq:chatId` key!)
   // or when the expanded item disappears, preventing permanent tail-follow deadlock!
@@ -3884,6 +4096,32 @@ export function GroupRoomView({
   useEffect(() => {
     syncExpandedHeaderPinned()
   }, [syncExpandedHeaderPinned])
+
+  // D123: Mark group's latest reply as seen ONLY when the room is open, scrolled to bottom, and page is visible.
+  const [docVisible, setDocVisible] = useState<boolean>(() => (
+    typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'
+  ))
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const sync = (): void => { setDocVisible(document.visibilityState !== 'hidden') }
+    sync()
+    document.addEventListener('visibilitychange', sync)
+    return () => { document.removeEventListener('visibilitychange', sync) }
+  }, [])
+  const maxVisibleReplySeq = useMemo(() => {
+    let maxSeq = activeGroup.latestReplySeq ?? 0
+    for (const entry of scopedEntries) {
+      if (entry.kind === 'reply' && entry.seq > maxSeq) maxSeq = entry.seq
+    }
+    return maxSeq
+  }, [activeGroup.latestReplySeq, scopedEntries])
+  useEffect(() => {
+    if (onSeenGroupReply === undefined) return
+    if (tabVisible === false || !docVisible) return
+    if (!roomScroll.followingTail) return
+    if (maxVisibleReplySeq <= 0) return
+    onSeenGroupReply(activeGroup.id, maxVisibleReplySeq)
+  }, [activeGroup.id, docVisible, maxVisibleReplySeq, onSeenGroupReply, roomScroll.followingTail, tabVisible])
 
   // D113 A1: NEVER call full-table `virtualizer.measure()` (it clears all 200+ cached row heights,
   // collapsing mounted rows back to `estimateSize`, overlapping text by ~170px and jumping scrollTop by >4000px).
@@ -4195,13 +4433,22 @@ export function GroupRoomView({
 
   const memberIdSet = useMemo(() => new Set(members.map(m => m.chatId)), [members])
   const activeInFlightTargets = useMemo(() => {
-    const out: { readonly chatId: string; readonly startedAt: number }[] = []
+    const out: { readonly chatId: string; readonly startedAt: number; readonly inReplyToSeq?: number }[] = []
     for (const item of connectingMembers) {
-      out.push({ chatId: item.member.chatId, startedAt: item.startedAt })
+      out.push({
+        chatId: item.member.chatId,
+        startedAt: item.startedAt,
+        ...(item.postSeq === undefined ? {} : { inReplyToSeq: item.postSeq }),
+      })
     }
     for (const m of roomRunningMembers) {
       const startedAt = effectiveStartByChat.get(m.chatId) ?? m.chat.inFlight?.startedAt ?? 0
-      out.push({ chatId: m.chatId, startedAt })
+      const inReplyToSeq = m.chat.inFlight?.inReplyToSeq
+      out.push({
+        chatId: m.chatId,
+        startedAt,
+        ...(inReplyToSeq === undefined ? {} : { inReplyToSeq }),
+      })
     }
     return out
   }, [connectingMembers, effectiveStartByChat, roomRunningMembers])
@@ -4368,8 +4615,9 @@ export function GroupRoomView({
       .catch((error: unknown) => { setPostError(mapRoomPostError(error, t)) })
   }, [activeGroup.hostChatId, activeGroup.id, handleQuickReply, implicitTarget?.chatId, members, onRefreshGroup, onUpdateGroupHost, source, t])
 
-  // 1.9.4: Image paste / drag-and-drop / file picker state & Lightbox viewer (shared by Group Room + Focus Direct View).
+  // 1.9.4 + D123 Decision #3: Image & file paste / drag-and-drop / picker state & Lightbox viewer (shared by Group Room + Focus Direct View).
   const [stagedImages, setStagedImages] = useState<readonly StagedRoomImage[]>([])
+  const [stagedFiles, setStagedFiles] = useState<readonly StagedRoomFile[]>([])
   const [draggingFiles, setDraggingFiles] = useState(false)
   const [lightboxImage, setLightboxImage] = useState<{ readonly src: string; readonly alt: string } | undefined>(undefined)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -4377,9 +4625,10 @@ export function GroupRoomView({
 
   useEffect(() => {
     setStagedImages([])
+    setStagedFiles([])
     setDraggingFiles(false)
     setLightboxImage(undefined)
-  }, [group.id])
+  }, [group.id, focusChatId])
 
   const openLightbox = useCallback((src: string, alt: string) => {
     setLightboxImage({ src, alt })
@@ -4389,7 +4638,11 @@ export function GroupRoomView({
     setStagedImages(prev => prev.filter(item => item.id !== id))
   }, [])
 
-  // D119 Phase 3: image gate strictly from host-projected `effectiveCapabilities.image === false`
+  const removeStagedFile = useCallback((id: string) => {
+    setStagedFiles(prev => prev.filter(item => item.id !== id))
+  }, [])
+
+  // D119 Phase 3 + D123 Decision #3: attachment gates strictly from host-projected `effectiveCapabilities`
   // (unreported/undefined never disables; UI never checks backend IDs directly).
   const imageTargetMembers = useMemo<readonly ResolvedRoomMember[]>(() => {
     if (focusedMember !== undefined) return [focusedMember]
@@ -4409,69 +4662,127 @@ export function GroupRoomView({
     return undefined
   }, [imageTargetMembers, t])
 
+  const fileDisabledReason = useMemo<string | undefined>(() => {
+    for (const member of imageTargetMembers) {
+      if (member.chat.effectiveCapabilities?.embeddedContext === false) {
+        return t('roomFileUnsupportedByBackend')
+      }
+    }
+    return undefined
+  }, [imageTargetMembers, t])
+
+  const attachButtonDisabled = onUploadFile !== undefined
+    ? (imageDisabledReason !== undefined && fileDisabledReason !== undefined)
+    : imageDisabledReason !== undefined
+
   const handleAttachFiles = useCallback(async (rawFiles: FileList | readonly File[]) => {
     const files = Array.from(rawFiles)
     if (files.length === 0) return
-    if (imageDisabledReason !== undefined) {
-      setPostError(imageDisabledReason)
-      return
-    }
     setPostError(undefined)
-    let remainingSlots = Math.max(0, ROOM_IMAGE_MAX_COUNT - stagedImages.length)
+    let remainingImageSlots = Math.max(0, ROOM_IMAGE_MAX_COUNT - stagedImages.length)
+    let remainingFileSlots = Math.max(0, ROOM_FILE_MAX_COUNT - stagedFiles.length)
     for (const file of files) {
       const mime = file.type.trim().toLowerCase()
-      if (!ROOM_IMAGE_ALLOWED_MIMES.has(mime)) {
-        setPostError(t('roomImageUnsupportedType'))
+      const isImage = ROOM_IMAGE_ALLOWED_MIMES.has(mime)
+      if (isImage) {
+        if (imageDisabledReason !== undefined) {
+          setPostError(imageDisabledReason)
+          continue
+        }
+        if (file.size > ROOM_IMAGE_MAX_BYTES) {
+          setPostError(t('roomImageTooLarge', { name: file.name || 'image' }))
+          continue
+        }
+        if (remainingImageSlots <= 0) {
+          setPostError(t('roomImageTooMany'))
+          continue
+        }
+        remainingImageSlots -= 1
+        const id = `img-${Date.now()}-${imageSeqRef.current += 1}`
+        let dataUrl: string
+        try {
+          dataUrl = await readFileAsDataUrl(file)
+        } catch {
+          setPostError(t('roomImageUploadFailed'))
+          continue
+        }
+        const baseName = file.name && file.name.trim() !== '' ? file.name.trim() : `image.${mime.split('/')[1] ?? 'png'}`
+        setStagedImages(prev => [
+          ...prev,
+          { id, name: baseName, mimeType: mime, previewUrl: dataUrl, uploading: onUploadImage !== undefined },
+        ])
+        if (onUploadImage === undefined) continue
+        const base64 = dataUrl.replace(/^data:[^;]+;base64,/i, '')
+        void onUploadImage(activeGroup.id, { name: baseName, mimeType: mime, base64 }).then(
+          uploaded => {
+            cacheRoomImageDataUrl(`${activeGroup.id}:${uploaded.path}`, dataUrl)
+            setStagedImages(prev => prev.map(item => (item.id === id ? { ...item, uploaded, uploading: false } : item)))
+          },
+          (err: unknown) => {
+            setStagedImages(prev => prev.filter(item => item.id !== id))
+            setPostError(mapRoomPostError(err, t))
+          },
+        )
         continue
       }
-      if (file.size > ROOM_IMAGE_MAX_BYTES) {
-        setPostError(t('roomImageTooLarge', { name: file.name || 'image' }))
+      if (onUploadFile === undefined) {
+        setPostError(imageDisabledReason ?? t('roomImageUnsupportedType'))
         continue
       }
-      if (remainingSlots <= 0) {
-        setPostError(t('roomImageTooMany'))
-        break
+      if (fileDisabledReason !== undefined) {
+        setPostError(fileDisabledReason)
+        continue
       }
-      remainingSlots -= 1
-      const id = `img-${Date.now()}-${imageSeqRef.current += 1}`
+      if (file.size > ROOM_FILE_MAX_BYTES) {
+        setPostError(t('roomFileTooLarge', { name: file.name || 'file' }))
+        continue
+      }
+      if (remainingFileSlots <= 0) {
+        setPostError(t('roomFileTooMany'))
+        continue
+      }
+      remainingFileSlots -= 1
+      const id = `rfile-${Date.now()}-${imageSeqRef.current += 1}`
       let dataUrl: string
       try {
         dataUrl = await readFileAsDataUrl(file)
       } catch {
-        setPostError(t('roomImageUploadFailed'))
+        setPostError(t('roomFileUploadFailed'))
         continue
       }
-      const baseName = file.name && file.name.trim() !== '' ? file.name.trim() : `image.${mime.split('/')[1] ?? 'png'}`
-      setStagedImages(prev => [
-        ...prev,
-        { id, name: baseName, mimeType: mime, previewUrl: dataUrl, uploading: onUploadImage !== undefined },
-      ])
-      if (onUploadImage === undefined) continue
-      const base64 = dataUrl.replace(/^data:[^;]+;base64,/i, '')
-      void onUploadImage(activeGroup.id, { name: baseName, mimeType: mime, base64 }).then(
+      const baseName = file.name && file.name.trim() !== '' ? file.name.trim() : 'attachment'
+      setStagedFiles(prev => [...prev, { id, name: baseName, size: file.size, uploading: true }])
+      const base64 = dataUrl.replace(/^data:[^;]*;base64,/i, '')
+      void onUploadFile(activeGroup.id, { name: baseName, mimeType: mime, base64 }).then(
         uploaded => {
-          cacheRoomImageDataUrl(`${activeGroup.id}:${uploaded.path}`, dataUrl)
-          setStagedImages(prev => prev.map(item => (item.id === id ? { ...item, uploaded, uploading: false } : item)))
+          setStagedFiles(prev => prev.map(item => (item.id === id ? { ...item, uploaded, uploading: false } : item)))
         },
         (err: unknown) => {
-          setStagedImages(prev => prev.filter(item => item.id !== id))
+          setStagedFiles(prev => prev.filter(item => item.id !== id))
           setPostError(mapRoomPostError(err, t))
         },
       )
     }
-  }, [activeGroup.id, imageDisabledReason, onUploadImage, stagedImages.length, t])
+  }, [activeGroup.id, fileDisabledReason, imageDisabledReason, onUploadFile, onUploadImage, stagedFiles.length, stagedImages.length, t])
 
   const submitPost = useCallback(async () => {
     if (submittingRef.current) return
     const trimmed = draft.trim()
-    const uploadingAny = stagedImages.some(img => img.uploading)
+    const uploadingAny = stagedImages.some(img => img.uploading) || stagedFiles.some(f => f.uploading)
     if (uploadingAny) return
     const readyImages = stagedImages
       .map(img => img.uploaded)
       .filter((img): img is import('./face.ts').PanelGroupPostImage => img !== undefined)
-    if (trimmed === '' && readyImages.length === 0) return
+    const readyFiles = stagedFiles
+      .map(f => f.uploaded)
+      .filter((f): f is import('./face.ts').PanelGroupPostFile => f !== undefined)
+    if (trimmed === '' && readyImages.length === 0 && readyFiles.length === 0) return
     if (readyImages.length > 0 && imageDisabledReason !== undefined) {
       setPostError(imageDisabledReason)
+      return
+    }
+    if (readyFiles.length > 0 && fileDisabledReason !== undefined) {
+      setPostError(fileDisabledReason)
       return
     }
     if (activeQuery !== undefined) setMentionDismissedAt(activeQuery.start)
@@ -4483,6 +4794,10 @@ export function GroupRoomView({
       const isRunning = focusedMember.chat.inFlight !== undefined
       if (isRunning && readyImages.length > 0) {
         setPostError(t('roomImageSteerUnsupported'))
+        return
+      }
+      if (isRunning && readyFiles.length > 0) {
+        setPostError(t('roomFileSteerUnsupported'))
         return
       }
       const sentAt = Date.now()
@@ -4502,14 +4817,21 @@ export function GroupRoomView({
         if (isRunning && onSteerMember !== undefined) {
           await onSteerMember(targetId, trimmed)
         } else if (onSendDirectMessage !== undefined) {
-          await (readyImages.length > 0 ? onSendDirectMessage(targetId, trimmed, readyImages) : onSendDirectMessage(targetId, trimmed))
+          await (readyFiles.length > 0
+            ? onSendDirectMessage(targetId, trimmed, readyImages.length > 0 ? readyImages : undefined, readyFiles)
+            : readyImages.length > 0
+              ? onSendDirectMessage(targetId, trimmed, readyImages)
+              : onSendDirectMessage(targetId, trimmed))
         } else {
-          await (readyImages.length > 0
-            ? onPostMessage(activeGroup.id, `@${focusedMember.name} ${trimmed}`, activeGroup.revision, [targetId], readyImages)
-            : onPostMessage(activeGroup.id, `@${focusedMember.name} ${trimmed}`, activeGroup.revision, [targetId]))
+          await (readyFiles.length > 0
+            ? onPostMessage(activeGroup.id, `@${focusedMember.name} ${trimmed}`, activeGroup.revision, [targetId], readyImages.length > 0 ? readyImages : undefined, readyFiles)
+            : readyImages.length > 0
+              ? onPostMessage(activeGroup.id, `@${focusedMember.name} ${trimmed}`, activeGroup.revision, [targetId], readyImages)
+              : onPostMessage(activeGroup.id, `@${focusedMember.name} ${trimmed}`, activeGroup.revision, [targetId]))
         }
         setDraft('')
         setStagedImages([])
+        setStagedFiles([])
         setCursorPos(0)
         setMentionDismissedAt(undefined)
         setExplicitMentionPicks([])
@@ -4564,19 +4886,29 @@ export function GroupRoomView({
     setPostErrorNeedsSettings(false)
     setStatusNotice(undefined)
     try {
-      const res = readyImages.length > 0
+      const res = readyFiles.length > 0
         ? await onPostMessage(
             activeGroup.id,
             trimmed,
             activeGroup.revision,
             activeExplicitMentionIds.length > 0 ? activeExplicitMentionIds : undefined,
-            readyImages,
+            readyImages.length > 0 ? readyImages : undefined,
+            readyFiles,
           )
-        : activeExplicitMentionIds.length > 0
-          ? await onPostMessage(activeGroup.id, trimmed, activeGroup.revision, activeExplicitMentionIds)
-          : await onPostMessage(activeGroup.id, trimmed, activeGroup.revision)
+        : readyImages.length > 0
+          ? await onPostMessage(
+              activeGroup.id,
+              trimmed,
+              activeGroup.revision,
+              activeExplicitMentionIds.length > 0 ? activeExplicitMentionIds : undefined,
+              readyImages,
+            )
+          : activeExplicitMentionIds.length > 0
+            ? await onPostMessage(activeGroup.id, trimmed, activeGroup.revision, activeExplicitMentionIds)
+            : await onPostMessage(activeGroup.id, trimmed, activeGroup.revision)
       setDraft('')
       setStagedImages([])
+      setStagedFiles([])
       setCursorPos(0)
       setMentionDismissedAt(undefined)
       setExplicitMentionPicks([])
@@ -4632,7 +4964,7 @@ export function GroupRoomView({
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [activeExplicitMentionIds, activeGroup.hostChatId, activeGroup.id, activeGroup.revision, activeQuery, draft, focusedMember, hostMember, imageDisabledReason, implicitMember, implicitTarget, members, onPostMessage, onRefreshGroup, onSendDirectMessage, onSteerMember, replyCountByChat, scrollRoomToBottom, setDraft, source, stagedImages, t])
+  }, [activeExplicitMentionIds, activeGroup.hostChatId, activeGroup.id, activeGroup.revision, activeQuery, draft, fileDisabledReason, focusedMember, hostMember, imageDisabledReason, implicitMember, implicitTarget, members, onPostMessage, onRefreshGroup, onSendDirectMessage, onSteerMember, replyCountByChat, scrollRoomToBottom, setDraft, source, stagedFiles, stagedImages, t])
 
   // D100 Round-2 P0 #1 + F02: Single-bot retry targeting ONLY `reply.chatId` via dedicated host RPC with immediate connecting feedback.
   const handleRetryReply = useCallback((reply: PanelGroupReplyPost) => {
@@ -5010,6 +5342,7 @@ export function GroupRoomView({
             groupId={activeGroup.id}
             entry={item.entry}
             now={now}
+            focusMode={focusedMember !== undefined}
             onReadImage={onReadImage}
             onOpenLightbox={openLightbox}
             t={t}
@@ -5050,10 +5383,15 @@ export function GroupRoomView({
           style={styles.directClusterRow}
           data-room-direct-cluster={item.chatId}
           data-direct-turn-count={item.turnCount}
+          aria-expanded={item.expanded === true ? 'true' : 'false'}
           title={t('roomDirectClusterOpenTitle', { name: item.name })}
           onClick={() => {
-            if (onFocusChat !== undefined) onFocusChat(item.chatId)
-            else onOpenChat(item.chatId)
+            setExpandedDirectClusters(prev => {
+              const next = new Set(prev)
+              if (next.has(item.key)) next.delete(item.key)
+              else next.add(item.key)
+              return next
+            })
           }}
         >
           <BotAvatar
@@ -5070,7 +5408,7 @@ export function GroupRoomView({
           </span>
           <MetaDot style={META_DOT_COMPACT_STYLE} />
           <span style={styles.directClusterMeta}>{timePart}</span>
-          <span style={styles.directClusterChevron} aria-hidden="true">▸</span>
+          <span style={styles.directClusterChevron} aria-hidden="true">{item.expanded === true ? '▾' : '▸'}</span>
         </button>
       )
     }
@@ -5193,7 +5531,7 @@ export function GroupRoomView({
         now={now}
         tabVisible={tabVisible}
         expanded={expandedKey === key}
-        showLiveCaret={member.chatId === caretOwnerChatId}
+        allowBreath={breathingRunningChatIds.has(member.chatId)}
         focusMode={focusedMember !== undefined}
         flashHighlight={flashKey === key}
         stopping={stoppingChats.has(member.chatId)}
@@ -5202,12 +5540,13 @@ export function GroupRoomView({
         onScrollToTop={scrollFocusToTop}
         onQuickReply={handleQuickReply}
         onStopMember={onStopMember === undefined ? undefined : handleStopMember}
+        onRunningInViewChange={handleRunningInViewChange}
         mentionCandidates={mentionCandidates}
         follow={tabVisible ? followTurn : undefined}
         t={t}
       />
     )
-  }, [activeGroup.defaultCwd, activeGroup.id, busyChatIds, caretOwnerChatId, chatsById, compactedReplySeqs, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, freshTraceReplySeqs, handleApprovePendingHandoff, handleIgnorePendingHandoff, handleQuickReply, handleResetSession, handleRetryReply, handleSelectDomainActivity, handleSelectHandoffTrace, handleStopMember, handoffTracesByReplySeq, membersByChatId, mentionCandidates, now, onApproveHandoff, onFocusChat, onIgnoreHandoff, onOpenChat, onOpenWorkspacePath, onPreviewFile, onReadImage, onResetSession, onRetryReply, onStopMember, openLightbox, resettingChats, scrollFocusToTop, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
+  }, [activeGroup.defaultCwd, activeGroup.id, breathingRunningChatIds, busyChatIds, chatsById, compactedReplySeqs, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, freshTraceReplySeqs, handleApprovePendingHandoff, handleIgnorePendingHandoff, handleQuickReply, handleResetSession, handleRetryReply, handleRunningInViewChange, handleSelectDomainActivity, handleSelectHandoffTrace, handleStopMember, handoffTracesByReplySeq, membersByChatId, mentionCandidates, now, onApproveHandoff, onFocusChat, onIgnoreHandoff, onOpenChat, onOpenWorkspacePath, onPreviewFile, onReadImage, onResetSession, onRetryReply, onStopMember, openLightbox, resettingChats, scrollFocusToTop, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
 
   if (snapshot.status === 'gone') {
     return (
@@ -5220,9 +5559,10 @@ export function GroupRoomView({
     )
   }
 
-  const hasUploadingImage = stagedImages.some(img => img.uploading)
+  const hasUploadingAttachment = stagedImages.some(img => img.uploading) || stagedFiles.some(f => f.uploading)
   const hasReadyImage = stagedImages.some(img => img.uploaded !== undefined)
-  const canSubmit = !submitting && !hasUploadingImage && (draft.trim() !== '' || hasReadyImage)
+  const hasReadyFile = stagedFiles.some(f => f.uploaded !== undefined)
+  const canSubmit = !submitting && !hasUploadingAttachment && (draft.trim() !== '' || hasReadyImage || hasReadyFile)
   const composerPlaceholder = focusedMember !== undefined
     ? t('roomFocusDirectPlaceholder', { name: focusedMember.name })
     : t('roomComposerPlaceholder')
@@ -5302,10 +5642,12 @@ export function GroupRoomView({
                 size="sm"
                 variant="ghost"
                 style={{ ...GHOST_LINK_STYLE, padding: '0 6px', height: 26, flex: 'none' }}
+                aria-label={t('roomFocusBackToGroup')}
+                title={activeGroup.name}
                 data-focus-back-to-group=""
                 onClick={() => { onFocusChat?.(undefined) }}
               >
-                {t('roomFocusBackToGroup')}
+                {`← ${shortDisplayName(activeGroup.name)}`}
               </Button>
               <span style={styles.focusHeaderSep} aria-hidden="true">›</span>
               {members.length > 1 ? (
@@ -5353,10 +5695,8 @@ export function GroupRoomView({
                   <h2 style={styles.heading} title={focusedMember.name} data-room-title="">{focusedMember.name}</h2>
                 </>
               )}
-            </div>
-            <div style={styles.headerActions}>
               {settings !== undefined ? (
-                <div ref={focusSettingsRef} style={{ position: 'relative', display: 'inline-flex' }}>
+                <div ref={focusSettingsRef} style={{ position: 'relative', display: 'inline-flex', marginLeft: 4 }}>
                   <button
                     type="button"
                     style={styles.focusModelTrigger}
@@ -5379,11 +5719,18 @@ export function GroupRoomView({
                   </button>
                   {focusSettingsOpen ? (
                     <div style={styles.focusSettingsPopover} role="dialog" aria-label={t('sessionSettings')} data-focus-settings-popover="">
-                      <ChatSettingsForm chat={focusedMember.chat} actions={settings} t={t} />
+                      <ChatSettingsForm
+                        key={`${focusedMember.chat.chatId}:${focusedMember.chat.active ? 'live' : 'released'}:${focusedMember.chat.remoteSessionId ?? ''}`}
+                        chat={focusedMember.chat}
+                        actions={settings}
+                        t={t}
+                      />
                     </div>
                   ) : null}
                 </div>
               ) : null}
+            </div>
+            <div style={styles.headerActions}>
               {/* D113 A6: Always render Focus header `⋯` menu so「回到顶部」is reachable even when idle. */}
               <Menu
                 open={focusMoreOpen}
@@ -5661,7 +6008,7 @@ export function GroupRoomView({
               paddingEnd={48}
               followBottom={roomScroll.followingTail && expandedKey === undefined && !collapsePausedFollow}
               jumpNonce={roomScroll.jumpNonce}
-              resetKey={activeGroup.id}
+              resetKey={`${activeGroup.id}:${focusChatId ?? ''}`}
               tailSignal={`${flowItems.length}:${lastEntrySeq}`}
               virtualizerRef={roomVirtualizerRef}
               dataAttributes={{ 'data-room-stream': '' }}
@@ -5774,8 +6121,8 @@ export function GroupRoomView({
             }
           }}
         >
-          {stagedImages.length > 0 ? (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingTop: 2 }} data-room-staged-images="">
+          {stagedImages.length > 0 || stagedFiles.length > 0 ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingTop: 2, alignItems: 'center' }} data-room-staged-images="">
               {stagedImages.map(img => (
                 <div
                   key={img.id}
@@ -5819,6 +6166,37 @@ export function GroupRoomView({
                       alignItems: 'center',
                       justifyContent: 'center',
                     }}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+              {stagedFiles.map(file => (
+                <div
+                  key={file.id}
+                  data-staged-file-chip={file.id}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '4px 8px',
+                    borderRadius: 6,
+                    border: '0.5px solid var(--dsw-alias-border-l2)',
+                    background: 'var(--dsw-alias-bg-layer-1)',
+                    fontSize: FONT_SIZE_MICRO,
+                    color: 'var(--dsw-alias-label-primary)',
+                    opacity: file.uploading ? 0.6 : 1,
+                    maxWidth: 220,
+                  }}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={file.name}>{file.name}</span>
+                  <span style={{ color: 'var(--dsw-alias-label-tertiary)', flex: 'none' }}>{formatRoomAttachmentBytes(file.size)}</span>
+                  <button
+                    type="button"
+                    aria-label={t('roomRemoveImageAria', { name: file.name })}
+                    data-room-remove-staged-file={file.id}
+                    onClick={() => { removeStagedFile(file.id) }}
+                    style={{ border: 'none', background: 'transparent', color: 'var(--dsw-alias-label-tertiary)', cursor: 'pointer', padding: 0, fontSize: FONT_SIZE_MICRO, lineHeight: 1 }}
                   >
                     ×
                   </button>
@@ -5919,7 +6297,7 @@ export function GroupRoomView({
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
+            accept={onUploadFile !== undefined ? undefined : 'image/png,image/jpeg,image/webp,image/gif'}
             multiple
             style={{ display: 'none' }}
             data-room-image-input=""
@@ -5933,15 +6311,15 @@ export function GroupRoomView({
           <Button
             size="sm"
             variant="ghost"
-            disabled={submitting || stagedImages.length >= ROOM_IMAGE_MAX_COUNT || imageDisabledReason !== undefined}
-            aria-label={imageDisabledReason ?? t('roomAttachImageAria')}
-            title={imageDisabledReason ?? t('roomAttachImageAria')}
+            disabled={submitting || attachButtonDisabled}
+            aria-label={attachButtonDisabled ? (imageDisabledReason ?? fileDisabledReason ?? t('roomAttachImageAria')) : (onUploadFile !== undefined ? t('roomFileAttachButtonLabel') : t('roomAttachImageAria'))}
+            title={attachButtonDisabled ? (imageDisabledReason ?? fileDisabledReason ?? t('roomAttachImageAria')) : (onUploadFile !== undefined ? t('roomFileAttachButtonLabel') : t('roomAttachImageAria'))}
             data-room-attach-image=""
             data-image-disabled-reason={imageDisabledReason}
             style={{ ...GHOST_LINK_STYLE, padding: '0 6px', height: 28, flex: 'none' }}
             onClick={() => {
-              if (imageDisabledReason !== undefined) {
-                setPostError(imageDisabledReason)
+              if (attachButtonDisabled) {
+                setPostError(imageDisabledReason ?? fileDisabledReason ?? t('roomFileUnsupportedByBackend'))
                 return
               }
               fileInputRef.current?.click()

@@ -330,8 +330,11 @@ describe('D107 S1 Focus Direct View + S3 BotAvatar + S2 Tiered Board UI + Markdo
     // SharedDomainPanel counts tiered boards accurately: 1/2 (NOT 0/2!)
     expect(roomView.container.querySelector('[data-shared-domain-section="boards"]')?.textContent).toContain('1/2')
 
+    // D123 Decision #5: Clicking direct-cluster expands those direct turns in-place without switching to Focus Direct View!
     fireEvent.click(cluster!)
-    expect(onFocusChat).toHaveBeenCalledWith('chat-a')
+    expect(onFocusChat).not.toHaveBeenCalled()
+    expect(roomView.container.querySelector('[data-room-direct-cluster="chat-a"]')?.getAttribute('aria-expanded')).toBe('true')
+    expect(roomView.container.querySelectorAll('[data-room-reply]').length).toBeGreaterThan(1)
     roomView.unmount()
 
     // 2. Focus Direct View: keeps SharedDomainPanel + mounts read-only Memory + locks target to chat-a + single-row header!
@@ -365,9 +368,10 @@ describe('D107 S1 Focus Direct View + S3 BotAvatar + S2 Tiered Board UI + Markdo
     await waitFor(() => {
       expect(focusView.container.querySelector('[data-focus-bot-memory-text]')?.textContent).toContain('先跑单测再提交')
     })
-    // In Focus Direct View, all 11 replies of chat-a are visible & process-first reply fold toggle exists
+    // In Focus Direct View, all 11 replies of chat-a are visible & reply bodies render directly without fold control (D123 Decision #2)
     expect(focusView.container.querySelectorAll('[data-room-reply]').length).toBe(11)
-    expect(focusView.container.querySelector('[data-focus-reply-toggle]')).not.toBeNull()
+    expect(focusView.container.querySelector('[data-focus-reply-toggle]')).toBeNull()
+    expect(focusView.container.querySelector('[data-room-reply-full]')).not.toBeNull()
 
     // Sending a message in Focus Direct View calls `onSendDirectMessage` directly (never group post!)
     const input = focusView.container.querySelector('[data-room-input]') as HTMLTextAreaElement

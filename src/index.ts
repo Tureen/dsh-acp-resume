@@ -25,7 +25,7 @@ import type {
 } from '@deepseek-ai/dsh-subagent'
 import { assertUsableCwd } from '@deepseek-ai/dsh-subagent'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
-import { isAbsolute } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { acpConfigurationFailure, type AcpRunSpec, DEFAULT_DISPOSE_EOF_GRACE_MS, DEFAULT_DISPOSE_GRACE_MS, type PermissionPolicy, startAcpRun } from './run.js'
 import { AcpSessionPool, DEFAULT_BACKEND, type BackendSpec } from './pool.js'
@@ -41,7 +41,7 @@ import { MainContextBridge } from './main-context-bridge.js'
 import { createDshSessionItemsReader } from './main-context-reader.js'
 import { userQuestionPermissionResolver, type PermissionRequestResolver } from './permission-request.js'
 import { BackendReadinessService, backendPathEnv, type BackendCandidate } from './backend-readiness.js'
-import { presetFor, presetIdFor } from './backend-presets.js'
+import { presetFor, presetIdFor, resolveBackendDisplayLabel } from './backend-presets.js'
 import { resolveBackendVariant, type BackendVariantSpec } from './backend-status.js'
 import { WORKFLOW_REQUIRES_ROLES, AGY_EFFORT_LEVELS, KIRO_EFFORT_LEVELS, commandKind, effortKindFor, resolveEffectiveBackendDefault, validateBackendDefaultEffort, type BackendDefault, type EffortKind } from './settings-rules.js'
 import { verifyBackend } from './backend-verification.js'
@@ -505,7 +505,7 @@ function validateBackendDefaults(candidate: ResolvedConfig, choices: ReadonlyMap
     const spec = choices.get(id)
     const kind: EffortKind = spec !== undefined
       ? effortKindFor({ protocol: spec.protocol, command: spec.specBase.command })
-      : id === 'codex' ? 'codex' : id === 'agy' ? 'agy' : 'kiro'
+      : id === 'codex' ? 'codex' : id === 'agy' ? 'agy' : id === 'kiro' ? 'kiro' : 'other'
     const error = validateBackendDefaultEffort(id, entry?.effort, kind)
     if (error !== undefined) throw new Error(error)
   }
@@ -521,13 +521,17 @@ function readinessCandidates(backends: ReadonlyMap<string, BackendSpec>, config:
       ...(configured?.effort && { configuredEffort: configured.effort }),
       effortKind: effortKindFor({ protocol: backend.protocol, command: spec.command }),
       ...(backend.protocol !== 'codex' && { sessionReporting: true as const }),
-      // D119 Phase 2.5: `configured.label ?? preset.label ?? handshake agentInfo.title ?? built-in / 'Custom ACP'`.
-      // Passing `configuredLabel` when either user or preset supplied a label prevents the handshake title from overwriting it.
+      // D119 Phase 2.5 + 2.1.1: `configured.label ?? disambiguated preset/built-in label ?? handshake agentInfo.title ?? 'Custom ACP'`.
+      // Passing `configuredLabel` when either user or preset/built-in supplied a label prevents the handshake title from overwriting it.
       ...(() => {
-        const preset = presetFor(backend.name, spec.command, backend.rawArgs)
-        const resolvedLabel = configured?.label ?? preset.label
+        const resolvedLabel = resolveBackendDisplayLabel({
+          id: backend.name,
+          command: spec.command,
+          args: backend.rawArgs,
+          configuredLabel: configured?.label,
+        })
         return {
-          label: resolvedLabel ?? (cli === 'codex' ? 'Codex' : cli === 'agy' ? 'Antigravity CLI (agy)' : cli ?? 'Custom ACP'),
+          label: resolvedLabel ?? 'Custom ACP',
           ...(resolvedLabel === undefined ? {} : { configuredLabel: resolvedLabel }),
         }
       })(),
@@ -566,13 +570,27 @@ function readinessCandidates(backends: ReadonlyMap<string, BackendSpec>, config:
   })
   if (!config.discoverBackends) return candidates
   const seen = new Set(candidates.map(candidate => commandKind(candidate.command)))
+  const seenPresets = new Set(
+    candidates
+      .map(candidate => presetIdFor(candidate.id, candidate.command, candidate.args))
+      .filter((key): key is string => key !== undefined),
+  )
   const used = new Set(candidates.map(candidate => candidate.id))
   for (const [id, command, kind] of [['kiro', 'kiro-cli', 'kiro-v3'], ['agy', 'agy', 'agy']] as const) {
     if (seen.has(command)) continue
+    const autoPreset = presetIdFor(id, command)
+    if (autoPreset !== undefined && seenPresets.has(autoPreset)) continue
     let key: string = id
     while (used.has(key)) key = `detected-${key}`
     used.add(key)
-    candidates.push({ id: key, label: command === 'agy' ? 'Antigravity CLI (agy)' : command, command, kind, configured: false, env: config.env })
+    candidates.push({
+      id: key,
+      label: resolveBackendDisplayLabel({ id, command }) ?? command,
+      command,
+      kind,
+      configured: false,
+      env: config.env,
+    })
   }
   return candidates
 }
@@ -710,16 +728,23 @@ export function apply(ctx: Context, config: LiveConfig): void {
       get allowUnverifiedBackends() { return resolved.allowUnverifiedBackends.get() }, host: diagnostics.subprocess,
       get timeoutMs() { return config.probeTimeoutMs.get() },
       backendDefaults: () => resolved.backendDefaults.get(),
+      cachePath: join(dirname(registryPath), 'backend-readiness-cache.json'),
       onWarn: message => { ctx.logger.warn(message) },
-      verify: (candidate, executable, signal) => {
+      hasCachedChoices: id => pool?.hasCachedBackendChoices(id) ?? false,
+      onChoicesObserved: (id, choices) => { pool?.seedBackendChoices(id, choices) },
+      verify: (candidate, executable, signal, probeOptions) => {
         const spec = backends.get(candidate.id)!
         const codex = spec.protocol === 'codex' && spec.codex !== undefined
           ? { ...spec.codex, ...resolveEffectiveBackendDefault(resolved.backendDefaults.get()[candidate.id], spec.codex.model, spec.codex.effort) }
           : spec.codex
         const defaultVariantArgs = resolveBackendVariant(spec.variants, undefined)?.args ?? []
         const probeArgs = defaultVariantArgs.length === 0 ? spec.specBase.args : [...spec.specBase.args, ...defaultVariantArgs]
-        return verifyBackend({ ...spec, ...(codex === undefined ? {} : { codex }), specBase: { ...spec.specBase, command: executable, args: probeArgs } }, signal,
-          (stage, category) => { ctx.logger.warn(`acp-resume: backend ${candidate.id} check failed (${stage}, ${category})`) })
+        return verifyBackend(
+          { ...spec, ...(codex === undefined ? {} : { codex }), specBase: { ...spec.specBase, command: executable, args: probeArgs } },
+          signal,
+          (stage, category) => { ctx.logger.warn(`acp-resume: backend ${candidate.id} check failed (${stage}, ${category})`) },
+          { probeCatalog: probeOptions?.probeCatalog === true },
+        )
       },
     })
     let checkedAtStartup = false

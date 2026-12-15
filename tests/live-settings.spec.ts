@@ -144,14 +144,14 @@ it('saving backendDefaults keeps the pinned defaultBackend for routing and in th
 }, 15_000)
 
 it('preserves accepted settings on conflicts, forbidden paths and invalid combinations', async () => {
-  const { ctx, patchPath } = await fixture()
+  const { ctx, patchPath } = await fixture({ backends: { alternate: { command: process.execPath, args: [mock] }, kiro: { command: 'kiro-cli', args: ['acp'] } } })
   const revision = ctx.settings.describe().find(row => row.ns === main)!.revision
   await ctx.settings.mutate(main, [{ op: 'set', path: ['roles'], value: false }], revision)
   const before = readFileSync(patchPath, 'utf8')
   await expect(ctx.settings.mutate(main, [{ op: 'set', path: ['probeTimeoutMs'], value: 50 }], revision)).rejects.toThrow('changed since it was read')
   await expect(ctx.settings.mutate(main, [{ op: 'set', path: ['command'], value: 'another' }])).rejects.toThrow('is not volatile')
   await expect(ctx.settings.mutate(main, [{ op: 'set', path: ['workflow'], value: true }])).rejects.toThrow('workflow: true requires roles: true')
-  await expect(ctx.settings.mutate(main, [{ op: 'set', path: ['backendDefaults', 'default', 'effort'], value: 'bogus' }])).rejects.toThrow('is not a valid effort level')
+  await expect(ctx.settings.mutate(main, [{ op: 'set', path: ['backendDefaults', 'kiro', 'effort'], value: 'bogus' }])).rejects.toThrow('is not a valid effort level')
   expect(readFileSync(patchPath, 'utf8')).toBe(before)
 })
 

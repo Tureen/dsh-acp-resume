@@ -576,3 +576,6 @@
 
 > - **2026-12-15｜发版收尾 `git branch -D review-210` 把审核报告删了**。2.1.0 发完清理 worktree,`review-210` 分支上有 kiro 的 `D122-REVIEW-KIRO.md`(110 行 + 39 行复验附录),**只在那个分支上,没合进 main**——`branch -D` 一删,reflog 和悬空提交都救不回。好在结论在对话里有完整记录(B1/H1–H4 全处置过),2.1.1 按 CHANGELOG「已知」5 条走不丢。
 > - **规矩**:① **审核/评审产物是交付物,不是临时文件**——`review-*` 分支合进 main(或至少把文档 cherry-pick 到 main)**之后**才能删分支;② 删任何分支前 `git log main..<branch> --not --grep=merge` 看一眼上面有没有 main 没有的提交;③ 「清理 worktree」和「清理分支」是两步,分支那步要过脑子。
+
+> - **2026-12-15｜隔离实例漏 kill,占了 3080 一小时二十三分钟,还害复现的 kiro 撞端口**。lead 起隔离实例研究 DSH 未读点,发现要登录就放弃——`rm -rf` 报「Directory not empty」没删干净,**进程也没 kill**(kill 写在 `for` 循环里但 pid 文件已被 rm 掉),59415 一直跑着。kiro 之后复现 lingee 问题起隔离时撞了 3080,只能改脚本副本换端口——**lead 留的坑让别人踩**。
+> - **规矩**:① 放弃一个隔离实例 = **先 kill 再 rm**(`cat pid` → `kill` → 确认 `ps -p` 没了 → 再删目录),顺序不能反;② 每次 `iso-dsh.sh` 起的实例,用完**当场**清,不「等会儿一起清」;③ kiro 读出的 `iso-dsh.sh` 三处(端口撞 / `pgrep` 抓错实例 / 只抄一个块)已排进 2.1.1——**脚本里「kill 第一个 `--profile web`」那条最危险,会杀别人的实例**,改按 `$ROOT` 路径过滤。

@@ -137,6 +137,8 @@ export interface PanelGroupRecord {
   readonly decisionCount?: number
   /** Tier-2 attention count: member error/abort + 2h cap release + ignored handoffs (D116 Block C). */
   readonly attentionCount?: number
+  /** Highest `seq` among persisted `kind: 'reply'` entries for client unread green-dot tracking (D123). */
+  readonly latestReplySeq?: number
   readonly members: readonly PanelGroupMember[]
   readonly createdAt: number
   readonly updatedAt: number
@@ -235,6 +237,14 @@ export interface PanelGroupPostImage {
   readonly height?: number
 }
 
+/** One persisted non-image file attachment on a Group Room post or direct turn (D123 Decision #3). */
+export interface PanelGroupPostFile {
+  readonly path: string
+  readonly name: string
+  readonly mimeType?: string
+  readonly size: number
+}
+
 /** User post in a Group Room (`groups/<id>.jsonl`, D100). */
 export interface PanelGroupUserPost {
   readonly seq: number
@@ -245,6 +255,7 @@ export interface PanelGroupUserPost {
   readonly mentions: readonly string[]
   readonly mentionNames?: readonly string[]
   readonly images?: readonly PanelGroupPostImage[]
+  readonly files?: readonly PanelGroupPostFile[]
   readonly routedToHost?: true
   readonly routedToLastReplier?: true
   readonly steered?: true
@@ -547,6 +558,10 @@ export interface TurnItem {
   readonly blockCount?: number
   /** The full entry also carries a plan, a usage report, or a cut-blocks flag (D58 review #6); load it with `loadEntry`. Absent with older hosts. */
   readonly hasMeta?: true
+  /** User-attached images saved under `chats/<chatId>/images/` for standalone direct turns (D123 B1). */
+  readonly images?: readonly PanelGroupPostImage[]
+  /** User-attached non-image files saved under `chats/<chatId>/files/` for standalone direct turns (D123 Decision #3). */
+  readonly files?: readonly PanelGroupPostFile[]
 }
 
 /** A reconnect event. Mirrors the host `EventSummary`. */
@@ -673,6 +688,8 @@ export interface BackendStatusView {
 /** Profile-wide readiness source and its explicit refresh action. */
 export interface BackendStatusSourceFace extends Observable<BackendStatusView> {
   check(): Promise<void>
+  /** On-demand throttled (10s) refresh of only stale/timed-out/unverified backends when opening pickers. */
+  refreshIfStale?(): Promise<void>
 }
 
 /** What the sidebar slot injects before the renderer binds `hooks`. */

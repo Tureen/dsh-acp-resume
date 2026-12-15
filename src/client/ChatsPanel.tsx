@@ -436,9 +436,12 @@ function copyFor<Key extends string>(map: Record<Key, PanelCopyKey>, key: Key): 
 }
 
 function backendName(t: PanelTranslate, backend: BackendStatus): string {
-  return backend.configured && backend.id.toLowerCase() !== backend.label.toLowerCase()
-    ? t('backendNameWithId', { name: backend.label, id: backend.id })
-    : backend.label
+  const idLower = backend.id.toLowerCase()
+  const labelLower = backend.label.toLowerCase()
+  if (!backend.configured || idLower === labelLower || labelLower.endsWith(`(${idLower})`)) {
+    return backend.label
+  }
+  return t('backendNameWithId', { name: backend.label, id: backend.id })
 }
 
 /** Format a reported value; an override is shown only alongside conflicting backend evidence. */
@@ -496,6 +499,11 @@ function BackendStatusRow({ backend, visibleChats, now, t }: {
           </p>
         ) : backend.report?.source === 'probe' ? <p style={styles.notice}>{t('backendReportProbe')}</p>
           : backend.sessionReporting ? <p style={styles.notice}>{t('backendAfterDispatch')}</p> : null}
+        {backend.stale === true && backend.checkedAt !== undefined ? (
+          <p style={styles.notice} data-backend-last-checked={backend.id} title={formatTurnTimeTitle(t, { at: backend.checkedAt }, now)}>
+            {t('backendLastChecked', { time: formatHybridTime(t, backend.checkedAt, now) })}
+          </p>
+        ) : null}
         {backend.automatic && backend.readiness === 'ready' ? (
           <p style={styles.notice}>{t(backend.id === 'agy' ? 'backendAutomaticAgyReady' : 'backendAutomaticReady')}</p>
         ) : null}

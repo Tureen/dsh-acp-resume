@@ -13,7 +13,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
-import { resolveBackendVariant, type BackendStatus, type BackendVariantSpec } from '../backend-status.ts'
+import { isBackendSelectableInPicker, resolveBackendVariant, type BackendStatus, type BackendVariantSpec } from '../backend-status.ts'
 import { effortKindFor, effortLevelsFor } from '../settings-rules.ts'
 import type {
   BackendSelectableOptions,
@@ -289,7 +289,13 @@ function BackendPicker({
           data-bot-backend-picker=""
           aria-haspopup="menu"
           aria-expanded={open}
-          onClick={() => { setOpen(v => !v) }}
+          onClick={() => {
+            setOpen(v => {
+              const next = !v
+              if (next) void backendStatus?.refreshIfStale?.()
+              return next
+            })
+          }}
         >
           <span>{currentLabel}</span>
           <IconChevronDownOutlineRegular size={12} />
@@ -303,17 +309,51 @@ function BackendPicker({
         {defaultOptionLabel}
       </MenuItemButton>
       {rows.map(row => {
-        const ready = row.readiness === 'ready'
+        const selectable = isBackendSelectableInPicker(row)
+        const unverifiedSelectable = selectable && row.readiness !== 'ready'
+        const unverifiedBadge = unverifiedSelectable ? t('backendUnverifiedGenericBadge') : undefined
+        const unverifiedTitle = unverifiedSelectable
+          ? (row.version !== undefined && row.range !== undefined
+              ? t('backendUnverifiedVersionTitle', { version: row.version, range: row.range })
+              : t('backendUnverifiedGenericBadge'))
+          : undefined
+        const canRetry = !selectable && (row.reason === 'probe-timeout' || row.readiness === 'unverified') && backendStatus !== undefined
         return (
-          <MenuItemButton
-            key={row.id}
-            current={value === row.id}
-            disabled={!ready}
-            disabledReason={ready ? undefined : unreadyReasonText(row, t)}
-            onSelect={() => { onChange(row.id); setOpen(false) }}
-          >
-            {row.label}
-          </MenuItemButton>
+          <div key={row.id} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <div style={{ flex: '1 1 auto', minWidth: 0 }}>
+              <MenuItemButton
+                current={value === row.id}
+                disabled={!selectable}
+                disabledReason={selectable ? undefined : unreadyReasonText(row, t)}
+                onSelect={() => { onChange(row.id); setOpen(false) }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, maxWidth: '100%' }}>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.label}</span>
+                  {unverifiedBadge !== undefined ? (
+                    <span style={{ flexShrink: 0 }}>
+                      <Tag tone="warning">
+                        <span data-backend-unverified-badge={row.id} title={unverifiedTitle}>{unverifiedBadge}</span>
+                      </Tag>
+                    </span>
+                  ) : null}
+                </span>
+              </MenuItemButton>
+            </div>
+            {canRetry ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                style={{ ...GHOST_LINK_STYLE, height: 22, padding: '0 6px', fontSize: FONT_SIZE_MICRO, flex: 'none' }}
+                data-backend-retry-btn={row.id}
+                onClick={e => {
+                  e.stopPropagation()
+                  void backendStatus.check()
+                }}
+              >
+                {t('backendRetryProbe')}
+              </Button>
+            ) : null}
+          </div>
         )
       })}
     </Menu>
@@ -435,7 +475,7 @@ function fallbackBackendOptions(backend: string | undefined, backendStatus?: Bac
   const targetId = backend ?? backendStatus?.getSnapshot().data?.defaultBackend ?? 'default'
   const matched = rows.find(r => r.id === targetId)
   const label = matched?.label ?? targetId
-  const kind = effortKindFor({ command: label })
+  const kind = matched?.effortKind ?? effortKindFor({ command: label })
   const levels = effortLevelsFor(kind)
   return {
     backend: targetId,
@@ -513,17 +553,24 @@ function BotModelEffortFields({
       ? (modelOptions.find(o => o.value === model)?.name ?? model!)
       : modelDefaultLabel
 
-  const effortSelection = opts.effort && opts.effort !== 'not-offered' && opts.effort.options.length > 0
+  const protocolEffort = opts.effort && opts.effort !== 'not-offered' && opts.effort.options.length > 0
     ? opts.effort.options
-    : opts.effortLevels !== undefined
+    : undefined
+  const singleProtocolEffort = protocolEffort !== undefined && protocolEffort.length === 1
+    ? protocolEffort[0]
+    : undefined
+  const effortSelection = protocolEffort
+    ?? (opts.effortLevels !== undefined
       ? opts.effortLevels.map(level => ({ value: level, name: level }))
-      : undefined
+      : undefined)
   const effortDefaultLabel = opts.defaultEffort !== undefined && opts.defaultEffort !== ''
     ? t('workbenchBotFollowDefaultNamed', { value: opts.defaultEffort })
     : t('workbenchBotFollowDefault')
   const effortTriggerLabel = effort !== undefined && effort.trim() !== ''
     ? (effortSelection?.find(o => o.value === effort)?.name ?? effort)
-    : effortDefaultLabel
+    : singleProtocolEffort !== undefined
+      ? singleProtocolEffort.name
+      : effortDefaultLabel
 
   return (
     <div style={styles.field} data-bot-model-effort-fields="">
@@ -585,63 +632,76 @@ function BotModelEffortFields({
           </Menu>
         </div>
 
-        {opts.effort !== 'not-offered' ? (
-          <div style={styles.field}>
-            <span style={styles.label}>{t('workbenchBotEffortLabel')}</span>
-            {effortSelection !== undefined ? (
-              <Menu
-                open={effortOpen}
-                onClose={() => { setEffortOpen(false) }}
-                portal
-                minWidthFromAnchor
-                anchor={(
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    style={styles.backendTrigger}
-                    data-bot-effort-picker=""
-                    aria-haspopup="menu"
-                    aria-expanded={effortOpen}
-                    onClick={() => { setEffortOpen(v => !v) }}
-                  >
-                    <span style={styles.pickerText} title={effortTriggerLabel}>{effortTriggerLabel}</span>
-                    <IconChevronDownOutlineRegular size={12} />
-                  </Button>
-                )}
-              >
+        <div style={styles.field}>
+          <span style={styles.label}>{t('workbenchBotEffortLabel')}</span>
+          {effortSelection !== undefined ? (
+            <Menu
+              open={effortOpen}
+              onClose={() => { setEffortOpen(false) }}
+              portal
+              minWidthFromAnchor
+              anchor={(
+                <Button
+                  size="sm"
+                  variant="outline"
+                  style={styles.backendTrigger}
+                  data-bot-effort-picker=""
+                  aria-haspopup="menu"
+                  aria-expanded={effortOpen}
+                  onClick={() => { setEffortOpen(v => !v) }}
+                >
+                  <span style={styles.pickerText} title={effortTriggerLabel}>{effortTriggerLabel}</span>
+                  <IconChevronDownOutlineRegular size={12} />
+                </Button>
+              )}
+            >
+              {singleProtocolEffort !== undefined ? (
                 <MenuItemButton
-                  current={effort === undefined || effort === ''}
+                  key={singleProtocolEffort.value}
+                  current
                   onSelect={() => {
                     onEffortChange(undefined)
                     setEffortOpen(false)
                   }}
                 >
-                  {effortDefaultLabel}
+                  {singleProtocolEffort.name}
                 </MenuItemButton>
-                {effortSelection.map(opt => (
+              ) : (
+                <>
                   <MenuItemButton
-                    key={opt.value}
-                    current={effort === opt.value}
+                    current={effort === undefined || effort === ''}
                     onSelect={() => {
-                      onEffortChange(opt.value)
+                      onEffortChange(undefined)
                       setEffortOpen(false)
                     }}
                   >
-                    {opt.name}
+                    {effortDefaultLabel}
                   </MenuItemButton>
-                ))}
-              </Menu>
-            ) : (
-              <Input
-                data-bot-effort-custom-input=""
-                value={effort ?? ''}
-                maxLength={64}
-                placeholder={opts.defaultEffort ? effortDefaultLabel : t('workbenchBotEffortCustomPlaceholder')}
-                onChange={e => { onEffortChange(e.target.value.trim() === '' ? undefined : e.target.value) }}
-              />
-            )}
-          </div>
-        ) : null}
+                  {effortSelection.map(opt => (
+                    <MenuItemButton
+                      key={opt.value}
+                      current={effort === opt.value}
+                      onSelect={() => {
+                        onEffortChange(opt.value)
+                        setEffortOpen(false)
+                      }}
+                    >
+                      {opt.name}
+                    </MenuItemButton>
+                  ))}
+                </>
+              )}
+            </Menu>
+          ) : (
+            <Input
+              data-bot-effort-custom-input=""
+              value={effort ?? ''}
+              maxLength={64}
+              placeholder={opts.defaultEffort ? effortDefaultLabel : t('workbenchBotEffortCustomPlaceholder')}
+              onChange={e => { onEffortChange(e.target.value.trim() === '' ? undefined : e.target.value) }}
+            />
+          )}
+        </div>
       </div>
 
       {showCustomModelInput ? (

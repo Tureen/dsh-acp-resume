@@ -2,12 +2,17 @@
 # 起一个隔离的 DSH 0.3.0-rc.1(web profile),装指定 tgz,给一个可访问的 URL。
 # 所有隔离硬规矩内置(docs/LESSONS.md §五 / 1.9.0-UX-AUDIT §0):
 #   独立 DSH_HOME + HOME;pin 目录选择器(browse 一对);SSH_CONNECTION 兜底;假 osascript;
-#   不碰用户桌面 DSH / ~/.dsh / ~/.gemini。用法: scripts/iso-dsh.sh <tag> <tgz> [lingee]
-#   <tag>    隔离目录名(/tmp/<tag>-dsh)
-#   <tgz>    要装的插件包
-#   lingee   (可选)把用户 profile 里的 lingee-cli 后端原样抄进隔离 profile(只读用户文件)
+#   不碰用户桌面 DSH / ~/.dsh / ~/.gemini。用法: [ISO_PORT=0] [EXTRA_YAML_FILE=/path/to.yml] scripts/iso-dsh.sh <tag> <tgz> [lingee|lingee2]
+#   <tag>            隔离目录名(/tmp/<tag>-dsh)
+#   <tgz>            要装的插件包
+#   lingee           (可选)把用户 profile 里的 lingee-cli 后端原样抄进隔离 profile(只读用户文件)
+#   lingee2          (可选)抄入 lingee-cli(biz) 并追加第二个 lingee-prod(prod) 块(用于多实例验证)
+#   ISO_PORT         (可选,默认 0 随机空闲端口)传给 --port,避免 3080 被其他实例占用报 EADDRINUSE
+#   EXTRA_YAML_FILE  (可选)附加到 subagent-acp-resume config 下的 YAML 片段文件(如自定义 backends/defaultBackend)
 set -euo pipefail
 TAG="${1:?tag}"; TGZ="${2:?tgz}"; WITH_LINGEE="${3:-}"
+ISO_PORT="${ISO_PORT:-0}"
+EXTRA_YAML_FILE="${EXTRA_YAML_FILE:-}"
 ROOT="/tmp/${TAG}-dsh"; export DSH_HOME="$ROOT/home"; export ISO_HOME="$ROOT/ws"
 # HARD GATE (docs/LESSONS.md 2026-12-15): a launch that forgot DSH_HOME once read the USER's ~/.dsh/profiles/web
 # and wrote into the user's storage. Every DSH invocation below goes through `dsh_cli`, which always sets it,
@@ -56,13 +61,22 @@ cat >> "$PROFILE_YML" <<'YAML'
     args: [acp]
     permission: allow
 YAML
-if [ -n "$WITH_LINGEE" ]; then
+if [ "$WITH_LINGEE" = "lingee" ] || [ "$WITH_LINGEE" = "lingee2" ]; then
   # 原样抄用户 profile 里的 lingee-cli 块(只读用户文件);块前面加 backends: 键
   {
     echo "    backends:"
     sed -n '/^      lingee-cli:/,/^      [a-z]/p' ~/.dsh/profiles/desktop/cordis.patch.yml | sed '$d'
+    if [ "$WITH_LINGEE" = "lingee2" ]; then
+      sed -n '/^      lingee-cli:/,/^      [a-z]/p' ~/.dsh/profiles/desktop/cordis.patch.yml | sed '$d' \
+        | sed 's/^      lingee-cli:/      lingee-prod:/' \
+        | sed 's|/lingee-cli/biz|/lingee-cli/prod|g'
+    fi
   } >> "$PROFILE_YML"
   grep -q "lingee-cli:" "$PROFILE_YML" || { echo "✗ lingee 块没抄到"; exit 1; }
+fi
+if [ -n "$EXTRA_YAML_FILE" ]; then
+  [ -f "$EXTRA_YAML_FILE" ] || { echo "✗ EXTRA_YAML_FILE 不存在: $EXTRA_YAML_FILE"; exit 1; }
+  cat "$EXTRA_YAML_FILE" >> "$PROFILE_YML"
 fi
 # --- 装插件 ---
 dsh_cli plugin --profile web add "$TGZ" > "$ROOT/logs/plugin-add.txt" 2>&1 || { echo "✗ 装插件失败:"; tail -5 "$ROOT/logs/plugin-add.txt"; exit 1; }
@@ -75,24 +89,35 @@ echo "$DUMP" | grep -q "dsh-client-ui-directory-picker-browse" || { echo "⚠ �
 echo "$DUMP" | grep -qiE "incompatible|denies it|exemption" && { echo "⚠ dump 里有 incompatible 字样:"; echo "$DUMP" | grep -iE "incompatible|denies" | head -3; }
 # --- 启动 ---
 BEFORE=$(ps -Ao pid,comm | awk '$2=="osascript"' | wc -l | tr -d ' ')
-PATH="$ROOT/bin:$PATH" SSH_CONNECTION="127.0.0.1 1 127.0.0.1 1" nohup env HOME="$ISO_HOME" DSH_HOME="$DSH_HOME" "$CLI" --profile web > "$ROOT/logs/dsh.log" 2>&1 &
-echo $! > "$ROOT/dsh.pid"
+PATH="$ROOT/bin:$PATH" SSH_CONNECTION="127.0.0.1 1 127.0.0.1 1" nohup env HOME="$ISO_HOME" DSH_HOME="$DSH_HOME" "$CLI" --profile web --port "$ISO_PORT" > "$ROOT/logs/dsh.log" 2>&1 &
+DSH_PID=$!
+echo "$DSH_PID" > "$ROOT/dsh.pid"
 for i in $(seq 1 60); do
   URL=$(grep -oE 'http://127\.0\.0\.1:[0-9]+[^ ]*' "$ROOT/logs/dsh.log" | head -1 || true)
   [ -n "$URL" ] && break; sleep 1
 done
 AFTER=$(ps -Ao pid,comm | awk '$2=="osascript"' | wc -l | tr -d ' ')
-# HARD CHECK: the launched process must be rooted at the isolated DSH_HOME, or we kill it at once.
-sleep 2
-# The process is `nohup dsh_cli &` through a bash function, so its env is not always readable via `ps -E`.
-# Instead: it must have opened files under the isolated DSH_HOME, and must NOT have opened the user's ~/.dsh.
+# HARD CHECK: inspect ONLY the process tree rooted at $DSH_PID (never global `pgrep --profile web`,
+# which could match and kill another isolated instance!) — confirm it opened files under $DSH_HOME
+# and ZERO files under any user's ~/.dsh/.
 sleep 3
-LaunchedPid=$(pgrep -f -- "--profile web" | head -1 || true)
-if [ -z "$LaunchedPid" ]; then echo "✗ no launched dsh process found"; exit 1; fi
-OpenedIso=$(lsof -p "$LaunchedPid" 2>/dev/null | grep -c "$DSH_HOME" || true)
-OpenedUser=$(lsof -p "$LaunchedPid" 2>/dev/null | grep -c "/Users/[^/]*/.dsh/" || true)
+collect_tree_pids() {
+  local p="$1"
+  echo "$p"
+  for c in $(pgrep -P "$p" 2>/dev/null || true); do
+    collect_tree_pids "$c"
+  done
+}
+TreePids=$(collect_tree_pids "$DSH_PID" | tr '\n' ',' | sed 's/,$//')
+if [ -z "$TreePids" ] || ! kill -0 "$DSH_PID" 2>/dev/null; then
+  echo "✗ no launched dsh process found for $ROOT (pid $DSH_PID)"; exit 1
+fi
+OpenedIso=$(lsof -p "$TreePids" 2>/dev/null | grep -c "$DSH_HOME" || true)
+OpenedUser=$(lsof -p "$TreePids" 2>/dev/null | grep -c "/Users/[^/]*/.dsh/" || true)
 if [ "$OpenedIso" = "0" ] || [ "$OpenedUser" != "0" ]; then
-  echo "✗ launched pid $LaunchedPid opened iso=$OpenedIso user=~/.dsh:$OpenedUser — killing"; kill "$LaunchedPid" 2>/dev/null || true; exit 1
+  echo "✗ launched tree ($TreePids) opened iso=$OpenedIso user=~/.dsh:$OpenedUser — killing"
+  kill $(echo "$TreePids" | tr ',' ' ') 2>/dev/null || true
+  exit 1
 fi
 echo "=== 隔离 DSH 就位 ==="
 echo "  URL:    ${URL:-✗ 60s 内没出 URL(看 $ROOT/logs/dsh.log)}"
