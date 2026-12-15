@@ -2876,6 +2876,7 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   now,
   tabVisible,
   expanded,
+  showLiveCaret = true,
   focusMode = false,
   flashHighlight = false,
   stopping,
@@ -2897,6 +2898,8 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   readonly now: number
   readonly tabVisible: boolean
   readonly expanded: boolean
+  /** D122 H3: Enforce D112 condition ② (`<= 1` live caret across the entire room even when multiple Bots run concurrently). */
+  readonly showLiveCaret?: boolean
   readonly focusMode?: boolean
   readonly flashHighlight?: boolean
   readonly stopping: boolean
@@ -2905,7 +2908,7 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   readonly onScrollToTop?: () => void
   readonly onQuickReply: (botId: string | undefined, chatId: string, fallbackName: string) => void
   readonly onStopMember?: (chatId: string) => void
-  readonly onLiveActivity?: () => void
+  readonly onLiveActivity?: (chatId: string) => void
   readonly mentionCandidates?: readonly MentionCandidate[]
   readonly follow?: FollowTurn
   readonly t: PanelTranslate
@@ -2925,7 +2928,7 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
     return follow(member.chatId, inFlight.startedAt, view => {
       if (view.kind === 'snapshot') {
         setFrame(view)
-        onLiveActivity?.()
+        onLiveActivity?.(member.chatId)
       }
     })
   }, [follow, inFlight, member.chatId, onLiveActivity, tabVisible])
@@ -3141,12 +3144,8 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
               >
                 <span style={styles.liveTailIcon} aria-hidden="true">{rowIcon}</span>
                 <span style={styles.liveTailTextWrap}>
-                  <span style={styles.liveTailText}>
-                    {isLatest && (liveBlocks === undefined || liveBlocks.length === 0)
-                      ? <TextShimmer active={tabVisible}>{line.text}</TextShimmer>
-                      : line.text}
-                  </span>
-                  {isLatest ? (
+                  <span style={styles.liveTailText}>{line.text}</span>
+                  {isLatest && showLiveCaret ? (
                     <span className="acp-live-caret" data-live-caret="" aria-hidden="true" />
                   ) : null}
                 </span>
@@ -3354,7 +3353,14 @@ export function GroupRoomView({
   useEffect(() => {
     setExpandedState(undefined)
     setCollapsePausedFollow(false)
+    setLastActiveRunningChatId(undefined)
   }, [focusChatId, group.id])
+
+  // D122 H3: Track the most recently active running Bot so multi-Bot concurrent rooms still show strictly <= 1 live caret.
+  const [lastActiveRunningChatId, setLastActiveRunningChatId] = useState<string | undefined>(undefined)
+  const handleRunningLiveActivity = useCallback((chatId: string) => {
+    setLastActiveRunningChatId(prev => (prev === chatId ? prev : chatId))
+  }, [])
 
   const botsById = useMemo(() => new Map(bots.map(b => [b.id, b])), [bots])
   const chatsById = useMemo(() => new Map(chats.map(c => [c.chatId, c])), [chats])
@@ -3832,6 +3838,24 @@ export function GroupRoomView({
     [connectingMembers, focusedMember, membersByChatId, roomRunningMembers, scopedEntries],
   )
   flowItemsRef.current = flowItems
+
+  // D122 H3: Enforce D112 condition ② — at most ONE collapsed running card owns the live caret across the room.
+  // Only wire `onLiveActivity` when >1 collapsed running cards exist so single-Bot streaming causes ZERO
+  // GroupRoomView re-renders (preserving D113 A5).
+  const { caretOwnerChatId, hasMultipleCollapsedRunning } = useMemo<{
+    readonly caretOwnerChatId: string | undefined
+    readonly hasMultipleCollapsedRunning: boolean
+  }>(() => {
+    const collapsedRunning = flowItems.filter(
+      (item): item is Extract<OrderedRoomFlowItem<ResolvedRoomMember>, { kind: 'running' }> =>
+        item.kind === 'running' && expandedKey !== item.key,
+    )
+    if (collapsedRunning.length === 0) return { caretOwnerChatId: undefined, hasMultipleCollapsedRunning: false }
+    const owner = lastActiveRunningChatId !== undefined && collapsedRunning.some(i => i.member.chatId === lastActiveRunningChatId)
+      ? lastActiveRunningChatId
+      : collapsedRunning[collapsedRunning.length - 1]!.member.chatId
+    return { caretOwnerChatId: owner, hasMultipleCollapsedRunning: collapsedRunning.length > 1 }
+  }, [expandedKey, flowItems, lastActiveRunningChatId])
 
   // B2-A: Auto-clear stale expandedState when an expanded running card settles into a reply (same stable `postSeq:chatId` key!)
   // or when the expanded item disappears, preventing permanent tail-follow deadlock!
@@ -5183,6 +5207,7 @@ export function GroupRoomView({
         now={now}
         tabVisible={tabVisible}
         expanded={expandedKey === key}
+        showLiveCaret={member.chatId === caretOwnerChatId}
         focusMode={focusedMember !== undefined}
         flashHighlight={flashKey === key}
         stopping={stoppingChats.has(member.chatId)}
@@ -5191,12 +5216,13 @@ export function GroupRoomView({
         onScrollToTop={scrollFocusToTop}
         onQuickReply={handleQuickReply}
         onStopMember={onStopMember === undefined ? undefined : handleStopMember}
+        onLiveActivity={hasMultipleCollapsedRunning ? handleRunningLiveActivity : undefined}
         mentionCandidates={mentionCandidates}
         follow={tabVisible ? followTurn : undefined}
         t={t}
       />
     )
-  }, [activeGroup.defaultCwd, activeGroup.id, busyChatIds, chatsById, compactedReplySeqs, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, freshTraceReplySeqs, handleApprovePendingHandoff, handleIgnorePendingHandoff, handleQuickReply, handleResetSession, handleRetryReply, handleSelectDomainActivity, handleSelectHandoffTrace, handleStopMember, handoffTracesByReplySeq, membersByChatId, mentionCandidates, now, onApproveHandoff, onFocusChat, onIgnoreHandoff, onOpenChat, onOpenWorkspacePath, onPreviewFile, onReadImage, onResetSession, onRetryReply, onStopMember, openLightbox, resettingChats, scrollFocusToTop, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
+  }, [activeGroup.defaultCwd, activeGroup.id, busyChatIds, caretOwnerChatId, chatsById, compactedReplySeqs, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, freshTraceReplySeqs, handleApprovePendingHandoff, handleIgnorePendingHandoff, handleQuickReply, handleResetSession, handleRetryReply, handleRunningLiveActivity, handleSelectDomainActivity, handleSelectHandoffTrace, handleStopMember, handoffTracesByReplySeq, hasMultipleCollapsedRunning, membersByChatId, mentionCandidates, now, onApproveHandoff, onFocusChat, onIgnoreHandoff, onOpenChat, onOpenWorkspacePath, onPreviewFile, onReadImage, onResetSession, onRetryReply, onStopMember, openLightbox, resettingChats, scrollFocusToTop, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
 
   if (snapshot.status === 'gone') {
     return (

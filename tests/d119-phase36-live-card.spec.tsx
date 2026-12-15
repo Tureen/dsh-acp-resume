@@ -329,4 +329,76 @@ describe('D119 Phase 3.6 — Running card collapsed alignment, zero blue left bo
     const attentionCard = rail.container.querySelector('[data-attention-notice="att-1"]') as HTMLElement
     expect(attentionCard.style.borderLeft).toContain('2px solid')
   })
+
+  it('D122 H3: two concurrent running cards render STRICTLY 1 `[data-live-caret]` on screen (owned by the most recently active collapsed running card)', async () => {
+    const bots: readonly PanelBotProfile[] = [
+      { id: 'bot-1', name: '架构师', purpose: 'A', backend: 'lingee', defaultCwd: '/tmp/ws', createdAt: 1, updatedAt: 1 },
+      { id: 'bot-2', name: '构建师', purpose: 'B', backend: 'lingee', defaultCwd: '/tmp/ws', createdAt: 1, updatedAt: 1 },
+    ]
+    const run1: PanelChat = {
+      chatId: 'chat-r1', botId: 'bot-1', cwd: '/tmp/ws', backend: 'lingee', backendDisplay: '灵基 CLI',
+      remoteSessionId: 'rem-r1', createdAt: 1000, lastUsedAt: 1000, live: true, busy: true, turnCount: 1,
+      inFlight: { chatId: 'chat-r1', message: '并行检查', startedAt: Date.now() - 4000, groupId: 'grp-h3', inReplyToSeq: 1 },
+    }
+    const run2: PanelChat = {
+      chatId: 'chat-r2', botId: 'bot-2', cwd: '/tmp/ws', backend: 'lingee', backendDisplay: '灵基 CLI',
+      remoteSessionId: 'rem-r2', createdAt: 1000, lastUsedAt: 1000, live: true, busy: true, turnCount: 1,
+      inFlight: { chatId: 'chat-r2', message: '并行检查', startedAt: Date.now() - 3000, groupId: 'grp-h3', inReplyToSeq: 1 },
+    }
+    const group: PanelGroupRecord = {
+      id: 'grp-h3', name: '并行组', defaultCwd: '/tmp/ws', hostChatId: 'chat-r1',
+      members: [{ chatId: 'chat-r1', joinedAt: 1 }, { chatId: 'chat-r2', joinedAt: 2 }],
+      revision: 1, createdAt: 1000, updatedAt: 1000,
+    }
+    const roomSnap = {
+      status: 'ready' as const,
+      group,
+      entries: [{ kind: 'post' as const, seq: 1, at: 1000, author: 'user' as const, text: '@架构师 @构建师 并行检查', mentions: ['chat-r1', 'chat-r2'], mentionNames: ['架构师', '构建师'] }],
+      hasMore: false,
+      lastSeq: 1,
+    }
+    const roomSource: GroupRoomSourceFace = {
+      getSnapshot: () => roomSnap,
+      subscribe: () => () => {},
+      refresh: async () => {},
+      loadMore: async () => {},
+    }
+    const detailSnap = { status: 'ready' as const, fetchedAt: 2000, total: 0, entries: [] }
+    const detailSource = { getSnapshot: () => detailSnap, subscribe: () => () => {}, refresh: async () => {}, loadMore: async () => {}, loadEntry: async () => null }
+    const frameHandlers = new Map<string, (frame: { kind: 'snapshot'; text: string; blocks: readonly ViewBlock[] }) => void>()
+    const followTurn = (
+      chatId: string,
+      _startedAt: number,
+      onFrame: (frame: { kind: 'snapshot'; text: string; blocks: readonly ViewBlock[] }) => void,
+    ) => {
+      frameHandlers.set(chatId, onFrame)
+      onFrame({
+        kind: 'snapshot',
+        text: '',
+        blocks: [{ kind: 'tool', id: `t-${chatId}`, title: `执行 ${chatId}`, toolKind: 'read', status: 'running', startedAt: 1000 }],
+      })
+      return () => { frameHandlers.delete(chatId) }
+    }
+
+    const { container } = render(
+      <GroupRoomView
+        group={group}
+        chats={[run1, run2]}
+        bots={bots}
+        source={roomSource}
+        sourceFor={() => detailSource}
+        followTurn={followTurn as never}
+        tabVisible
+        onPostMessage={vi.fn(async () => ({ post: { kind: 'post', seq: 99, at: 99, text: '' }, delivered: [], steered: [], skipped: [] }))}
+        onOpenChat={vi.fn()}
+        onOpenGroupSettings={vi.fn()}
+        t={t}
+      />,
+    )
+
+    // Both running cards mounted simultaneously
+    expect(container.querySelectorAll('[data-room-running-card]')).toHaveLength(2)
+    // D112 condition ②: STRICTLY 1 live caret across the entire room!
+    expect(container.querySelectorAll('[data-live-caret]')).toHaveLength(1)
+  })
 })
