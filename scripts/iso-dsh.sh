@@ -97,23 +97,27 @@ for i in $(seq 1 60); do
   [ -n "$URL" ] && break; sleep 1
 done
 AFTER=$(ps -Ao pid,comm | awk '$2=="osascript"' | wc -l | tr -d ' ')
-# HARD CHECK: the launched process (strictly scoped to $DSH_PID / $ROOT — never global `pgrep --profile web`
-# which could match and kill another isolated instance!) must open files under $DSH_HOME and ZERO under ~/.dsh.
+# HARD CHECK: inspect ONLY the process tree rooted at $DSH_PID (never global `pgrep --profile web`,
+# which could match and kill another isolated instance!) — confirm it opened files under $DSH_HOME
+# and ZERO files under any user's ~/.dsh/.
 sleep 3
-LaunchedPid=""
-if kill -0 "$DSH_PID" 2>/dev/null; then
-  # Resolve direct child if wrapper shell spawned Electron/Node; otherwise check $DSH_PID itself.
-  ChildPid=$(pgrep -P "$DSH_PID" | head -1 || true)
-  LaunchedPid="${ChildPid:-$DSH_PID}"
-else
-  # Fallback strictly filtered by this instance's $ROOT path via lsof.
-  LaunchedPid=$(lsof -t +D "$DSH_HOME" 2>/dev/null | head -1 || true)
+collect_tree_pids() {
+  local p="$1"
+  echo "$p"
+  for c in $(pgrep -P "$p" 2>/dev/null || true); do
+    collect_tree_pids "$c"
+  done
+}
+TreePids=$(collect_tree_pids "$DSH_PID" | tr '\n' ',' | sed 's/,$//')
+if [ -z "$TreePids" ] || ! kill -0 "$DSH_PID" 2>/dev/null; then
+  echo "✗ no launched dsh process found for $ROOT (pid $DSH_PID)"; exit 1
 fi
-if [ -z "$LaunchedPid" ]; then echo "✗ no launched dsh process found for $ROOT"; exit 1; fi
-OpenedIso=$(lsof -p "$LaunchedPid" 2>/dev/null | grep -c "$DSH_HOME" || true)
-OpenedUser=$(lsof -p "$LaunchedPid" 2>/dev/null | grep -c "/Users/[^/]*/.dsh/" || true)
+OpenedIso=$(lsof -p "$TreePids" 2>/dev/null | grep -c "$DSH_HOME" || true)
+OpenedUser=$(lsof -p "$TreePids" 2>/dev/null | grep -c "/Users/[^/]*/.dsh/" || true)
 if [ "$OpenedIso" = "0" ] || [ "$OpenedUser" != "0" ]; then
-  echo "✗ launched pid $LaunchedPid opened iso=$OpenedIso user=~/.dsh:$OpenedUser — killing"; kill "$LaunchedPid" 2>/dev/null || true; exit 1
+  echo "✗ launched tree ($TreePids) opened iso=$OpenedIso user=~/.dsh:$OpenedUser — killing"
+  kill $(echo "$TreePids" | tr ',' ' ') 2>/dev/null || true
+  exit 1
 fi
 echo "=== 隔离 DSH 就位 ==="
 echo "  URL:    ${URL:-✗ 60s 内没出 URL(看 $ROOT/logs/dsh.log)}"
