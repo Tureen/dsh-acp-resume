@@ -25,42 +25,45 @@ exit 1
 EOF
 chmod +x "$ROOT/bin/osascript"
 # --- 用户 profile 里 lingee-cli 后端(只读) ---
-if [ -n "$WITH_LINGEE" ]; then
-  sed -n '/^      lingee-cli:/,/^      [a-z]/p' ~/.dsh/profiles/desktop/cordis.patch.yml | sed '$d' > "$ROOT/lingee-block.yaml"
-  [ -s "$ROOT/lingee-block.yaml" ] || { echo "✗ 没抄到 lingee-cli 块"; exit 1; }
-fi
 # --- 建 profile(桌面 app 自带的 CLI 0.3.0-rc.1;bin/dsh 自己就是 ELECTRON_RUN_AS_NODE 包装,直接跑它) ---
 dsh_cli --profile web --dump-config > "$ROOT/logs/dump-before.txt" 2>&1 || true
 PROFILE_YML="$DSH_HOME/profiles/web/cordis.patch.yml"
 [ -f "$PROFILE_YML" ] || { echo "✗ profile 没建出来: $PROFILE_YML"; ls -R "$DSH_HOME" | head; exit 1; }
 cp "$PROFILE_YML" "$ROOT/profile.orig.yml"
-# --- pin 目录选择器:禁 auto + 插 browse 一对(替换模板的 [],不是追加) ---
-python3 - "$PROFILE_YML" "$ROOT/lingee-block.yaml" "$WITH_LINGEE" <<'PY'
-import sys,re
-p,lingee,with_lingee=sys.argv[1],sys.argv[2],sys.argv[3]
-s=open(p,encoding='utf-8').read()
-pin="""  - id: directory-picker
-    name: '@deepseek-ai/dsh-host-directory-picker-auto'
-    disabled: true
-  - insert:
-      - id: directory-picker-browse-host
-        name: '@deepseek-ai/dsh-host-directory-picker-browse'
-      - id: directory-picker-browse-surface
-        name: '@deepseek-ai/dsh-client-ui-directory-picker-browse'
-"""
-# 找到 patch 列表的空 [] 或空列表,整体替换
-if re.search(r'^(\s*)patch:\s*\[\s*\]\s*$', s, re.M):
-    s=re.sub(r'^(\s*)patch:\s*\[\s*\]\s*$', lambda m: f"{m.group(1)}patch:\n{pin}", s, count=1, flags=re.M)
-else:
-    # 已有 patch: 列表 → 在 'patch:' 下一行插入 pin 条目
-    s=re.sub(r'^(\s*)patch:\s*\n', lambda m: f"{m.group(1)}patch:\n{pin}", s, count=1, flags=re.M)
-# lingee 后端块:塞进我们插件的 backends 里
-if with_lingee:
-    blk=open(lingee,encoding='utf-8').read()
-    # 找 acp-resume 配置里的 backends:,把块插进去(缩进 6 空格已对齐用户 profile)
-    s=re.sub(r'^(\s*)backends:\s*\n', lambda m: f"{m.group(1)}backends:\n{blk}", s, count=1, flags=re.M)
-open(p,'w',encoding='utf-8').write(s)
-PY
+# --- pin 目录选择器:禁 auto + 禁 native + 插 browse 一对(整文件覆写模板的注释+[]) ---
+cat > "$PROFILE_YML" <<'YAML'
+# Your patch layer for this dsh profile, applied after every bundle layer.
+# Isolated verification profile (docs/LESSONS.md §五): directory picker pinned to browse-only.
+- id: directory-picker
+  name: '@deepseek-ai/dsh-host-directory-picker-auto'
+  disabled: true
+- id: ui-directory-picker-native
+  name: '@deepseek-ai/dsh-client-ui-directory-picker-native'
+  disabled: true
+- insert:
+    - id: directory-picker-browse-host
+      name: '@deepseek-ai/dsh-host-directory-picker-browse'
+    - id: directory-picker-browse-surface
+      name: '@deepseek-ai/dsh-client-ui-directory-picker-browse'
+YAML
+# --- 我们插件的配置(id-targeted override;never insert,DUPLICATE_PROVIDER);可选带 lingee 后端 ---
+cat >> "$PROFILE_YML" <<'YAML'
+- id: subagent-acp-resume
+  name: 'dsh-acp-resume'
+  config:
+    providerName: acp-resume
+    command: /Users/Tulane/.local/bin/kiro-cli
+    args: [acp]
+    permission: allow
+YAML
+if [ -n "$WITH_LINGEE" ]; then
+  # 原样抄用户 profile 里的 lingee-cli 块(只读用户文件);块前面加 backends: 键
+  {
+    echo "    backends:"
+    sed -n '/^      lingee-cli:/,/^      [a-z]/p' ~/.dsh/profiles/desktop/cordis.patch.yml | sed '$d'
+  } >> "$PROFILE_YML"
+  grep -q "lingee-cli:" "$PROFILE_YML" || { echo "✗ lingee 块没抄到"; exit 1; }
+fi
 # --- 装插件 ---
 dsh_cli plugin --profile web add "$TGZ" > "$ROOT/logs/plugin-add.txt" 2>&1 || { echo "✗ 装插件失败:"; tail -5 "$ROOT/logs/plugin-add.txt"; exit 1; }
 # --- 核四项 ---
@@ -81,10 +84,15 @@ done
 AFTER=$(ps -Ao pid,comm | awk '$2=="osascript"' | wc -l | tr -d ' ')
 # HARD CHECK: the launched process must be rooted at the isolated DSH_HOME, or we kill it at once.
 sleep 2
-LaunchedPid=$(cat "$ROOT/dsh.pid")
-LaunchedEnv=$(ps -E -p "$LaunchedPid" -o command= 2>/dev/null | tr ' ' '\n' | grep -E '^DSH_HOME=' | head -1 || true)
-if [ "$LaunchedEnv" != "DSH_HOME=$DSH_HOME" ]; then
-  echo "✗ launched process env $LaunchedEnv ≠ DSH_HOME=$DSH_HOME — killing"; kill "$LaunchedPid" 2>/dev/null || true; exit 1
+# The process is `nohup dsh_cli &` through a bash function, so its env is not always readable via `ps -E`.
+# Instead: it must have opened files under the isolated DSH_HOME, and must NOT have opened the user's ~/.dsh.
+sleep 3
+LaunchedPid=$(pgrep -f "cli/bin/dsh --profile web" | head -1 || true)
+if [ -z "$LaunchedPid" ]; then echo "✗ no launched dsh process found"; exit 1; fi
+OpenedIso=$(lsof -p "$LaunchedPid" 2>/dev/null | grep -c "$DSH_HOME" || true)
+OpenedUser=$(lsof -p "$LaunchedPid" 2>/dev/null | grep -c "/Users/[^/]*/.dsh/" || true)
+if [ "$OpenedIso" = "0" ] || [ "$OpenedUser" != "0" ]; then
+  echo "✗ launched pid $LaunchedPid opened iso=$OpenedIso user=~/.dsh:$OpenedUser — killing"; kill "$LaunchedPid" 2>/dev/null || true; exit 1
 fi
 echo "=== 隔离 DSH 就位 ==="
 echo "  URL:    ${URL:-✗ 60s 内没出 URL(看 $ROOT/logs/dsh.log)}"
