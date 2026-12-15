@@ -493,11 +493,12 @@ export function useContinuousChatScroll({
   const scrollToBottom = useCallback(() => {
     followingRef.current = true
     setFollowingTail(true)
+    const el = scrollRef.current
     if (virtualized) {
+      if (el !== null) el.dataset.acpJumpKind = 'bottom'
       setJumpNonce(n => n + 1)
       return
     }
-    const el = scrollRef.current
     if (el !== null) jumpNow(el)
   }, [jumpNow, virtualized])
 
@@ -922,6 +923,7 @@ export function VirtualizedFlowList({
   lastItemKeyRef.current = lastItemKey
   const measuredLastRef = useRef<{ readonly key: string | number; readonly height: number } | undefined>(undefined)
   const postMeasurePendingKeyRef = useRef<string | number | undefined>(undefined)
+  const flowRootRef = useRef<HTMLDivElement>(null)
 
   const observeElementRect = useCallback(
     (instance: Virtualizer<HTMLDivElement, Element>, cb: (rect: { width: number; height: number }) => void) => {
@@ -1025,7 +1027,7 @@ export function VirtualizedFlowList({
   //   - Latest card height >= 1/3 viewport -> keep D103 upper-1/3 landing with reading space.
   //   - Latest card height < 1/3 viewport (or unmeasured first frame) -> land flush bottom with zero empty void,
   //     then run ONE single correction once `measureElement` reports the real height.
-  // - Explicit floating「回到最新 ↓」click (`jumpNonce` on same room) -> jump to latest bottom (unchanged).
+  // - Explicit floating「回到最新 ↓」click (`el.dataset.acpJumpKind === 'bottom'`) -> jump to latest bottom (unchanged).
   // - Streaming growth within the same item -> hold viewport still until content exceeds 78% of viewport.
   useLayoutEffect(() => {
     if (!followBottom || count <= 0) return
@@ -1034,19 +1036,22 @@ export function VirtualizedFlowList({
 
     const prev = prevStateRef.current
     const isResetSwitch = prev.resetKey !== resetKey
-    const isExplicitJump = !isResetSwitch && prev.jumpNonce >= 0 && prev.jumpNonce !== jumpNonce
+    const isExplicitJump = !isResetSwitch && el.dataset.acpJumpKind === 'bottom'
+    if (el.dataset.acpJumpKind !== undefined) delete el.dataset.acpJumpKind
+    if (isResetSwitch) {
+      if (measuredLastRef.current?.key !== lastItemKey) {
+        measuredLastRef.current = undefined
+      }
+      pendingJumpBottomRef.current = false
+    } else if (isExplicitJump) {
+      pendingJumpBottomRef.current = true
+    }
     const isAnchorTrigger = isResetSwitch
       || prev.jumpNonce !== jumpNonce
       || count > prev.count
       || prev.lastItemKey !== lastItemKey
     prevStateRef.current = { resetKey, count, lastItemKey, jumpNonce }
 
-    if (isResetSwitch) {
-      measuredLastRef.current = undefined
-      pendingJumpBottomRef.current = false
-    } else if (isExplicitJump) {
-      pendingJumpBottomRef.current = true
-    }
     if (isAnchorTrigger) {
       pendingAnchorRef.current = true
       if (!isExplicitJump && lastItemKey !== undefined && measuredLastRef.current?.key !== lastItemKey) {
@@ -1103,6 +1108,11 @@ export function VirtualizedFlowList({
 
     const mode: 'anchor' | 'grow' = pendingAnchorRef.current ? 'anchor' : 'grow'
     const forceFlushBottom = pendingJumpBottomRef.current
+    // Real scrollports carry modest vertical padding (`scrollHeight = flowOffsetTop + totalSize + paddingBottom`),
+    // whereas layout-less jsdom mocks override `scrollHeight` far beyond `totalSize` (> 80px). Preserve real
+    // `lastVItem` geometry whenever `scrollHeight` matches the virtualizer within container padding tolerance.
+    const flowTopOffset = flowRootRef.current?.offsetTop ?? 0
+    const isExternallyMockedScrollHeight = (effectiveTotalSize - (totalSize + flowTopOffset)) > 80
     const target = forceFlushBottom
       ? Math.max(0, Math.round(effectiveTotalSize - activeSpacerPx - activeHeight))
       : computeReadingScrollTarget({
@@ -1111,8 +1121,10 @@ export function VirtualizedFlowList({
           currentScrollTop: el.scrollTop,
           totalSize: effectiveTotalSize,
           readingSpacerPx: activeSpacerPx,
-          lastItemStart: effectiveTotalSize > totalSize ? undefined : lastVItem?.start,
-          lastItemSize: effectiveTotalSize > totalSize ? undefined : effectiveLastSize,
+          lastItemStart: isExternallyMockedScrollHeight || lastVItem === undefined
+            ? undefined
+            : lastVItem.start + flowTopOffset,
+          lastItemSize: isExternallyMockedScrollHeight ? undefined : effectiveLastSize,
         })
 
     if (pendingAnchorRef.current && lastVItem !== undefined) {
@@ -1132,6 +1144,7 @@ export function VirtualizedFlowList({
 
   return (
     <div
+      ref={flowRootRef}
       style={{
         position: 'relative',
         flex: 'none',

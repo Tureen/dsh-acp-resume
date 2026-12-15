@@ -40,10 +40,12 @@ function FlowHarness({
   resetKey,
   items,
   viewportHeight = 600,
+  containerVerticalPadding = 0,
 }: {
   readonly resetKey: string
   readonly items: readonly TestItem[]
   readonly viewportHeight?: number
+  readonly containerVerticalPadding?: number
 }) {
   const [tailTick, setTailTick] = useState(0)
   const scroll = useContinuousChatScroll({
@@ -65,7 +67,7 @@ function FlowHarness({
       configurable: true,
       get: () => {
         const inner = el.querySelector<HTMLElement>('[data-virtual-flow]')
-        return inner ? Number.parseFloat(inner.style.height || '0') || 0 : 0
+        return (inner ? Number.parseFloat(inner.style.height || '0') || 0 : 0) + containerVerticalPadding
       },
     })
     el.scrollTo = ((arg?: ScrollToOptions | number, y?: number) => {
@@ -226,8 +228,9 @@ describe('2.1.2 E · Adaptive Initial Bottom Landing', () => {
     const shortSpacer = Number(container.querySelector('[data-reading-spacer]')?.getAttribute('data-reading-spacer'))
     expect(shortSpacer).toBeLessThanOrEqual(24)
 
-    // ③ -> ② Switch to a group whose latest card is long (320px >= 200px) -> card top sits at ~1/3 viewport
-    rerender(<FlowHarness resetKey="group-long" items={longItems} viewportHeight={600} />)
+    // ③ -> ② Switch to a group whose latest card is long (320px >= 200px) with real 36px scrollport vertical padding
+    // -> card top MUST still land at ~1/3 viewport (never discard lastVItem geometry due to container padding!).
+    rerender(<FlowHarness resetKey="group-long" items={longItems} viewportHeight={600} containerVerticalPadding={36} />)
     const lastLongRow = container.querySelector<HTMLElement>(`[data-virtual-key="l-long"]`)
     expect(lastLongRow).not.toBeNull()
     const match = /translateY\(([-\d.]+)px\)/.exec(lastLongRow!.style.transform)
