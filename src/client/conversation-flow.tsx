@@ -918,12 +918,26 @@ export function VirtualizedFlowList({
   const [lastMeasuredVersion, setLastMeasuredVersion] = useState(0)
   const countRef = useRef(count)
   countRef.current = count
+  const resetKeyRef = useRef<string | undefined>(resetKey)
+  resetKeyRef.current = resetKey
   const lastItemKey = count > 0 ? getItemKey(count - 1) : undefined
-  const lastItemKeyRef = useRef<string | number | undefined>(lastItemKey)
-  lastItemKeyRef.current = lastItemKey
-  const measuredLastRef = useRef<{ readonly key: string | number; readonly height: number } | undefined>(undefined)
-  const postMeasurePendingKeyRef = useRef<string | number | undefined>(undefined)
+  const lastScopedKey = lastItemKey === undefined ? undefined : `${resetKey ?? ''}\0${String(lastItemKey)}`
+  const lastScopedKeyRef = useRef<string | undefined>(lastScopedKey)
+  lastScopedKeyRef.current = lastScopedKey
+  const measuredLastRef = useRef<{ readonly scopedKey: string; readonly height: number } | undefined>(undefined)
+  const postMeasurePendingKeyRef = useRef<string | undefined>(undefined)
   const flowRootRef = useRef<HTMLDivElement>(null)
+
+  // Scope virtualizer's internal `itemSizeCache` keys by `resetKey` so switching views
+  // (e.g. Focus Direct expanded card -> Group Room collapsed card with identical `postSeq:chatId` key)
+  // NEVER reuses a stale height from the previous view, while keeping DOM `data-virtual-key` unchanged.
+  const virtualGetItemKey = useCallback(
+    (index: number) => {
+      const raw = getItemKey(index)
+      return resetKey === undefined ? raw : `${resetKey}\0${String(raw)}`
+    },
+    [getItemKey, resetKey],
+  )
 
   const observeElementRect = useCallback(
     (instance: Virtualizer<HTMLDivElement, Element>, cb: (rect: { width: number; height: number }) => void) => {
@@ -954,12 +968,12 @@ export function VirtualizedFlowList({
       const height = rectHeight > 0
         ? rectHeight
         : (Number.isFinite(idx) ? instance.options.estimateSize(idx) : 120)
-      if (Number.isFinite(idx) && idx === countRef.current - 1 && lastItemKeyRef.current !== undefined) {
-        const key = lastItemKeyRef.current
+      if (Number.isFinite(idx) && idx === countRef.current - 1 && lastScopedKeyRef.current !== undefined) {
+        const scopedKey = lastScopedKeyRef.current
         const prev = measuredLastRef.current
-        if (prev === undefined || prev.key !== key || Math.abs(prev.height - height) >= 2) {
-          measuredLastRef.current = { key, height }
-          if (postMeasurePendingKeyRef.current === key) {
+        if (prev === undefined || prev.scopedKey !== scopedKey || Math.abs(prev.height - height) >= 2) {
+          measuredLastRef.current = { scopedKey, height }
+          if (postMeasurePendingKeyRef.current === scopedKey) {
             postMeasurePendingKeyRef.current = undefined
             pendingAnchorRef.current = true
             setLastMeasuredVersion(v => v + 1)
@@ -980,7 +994,7 @@ export function VirtualizedFlowList({
     count,
     getScrollElement: () => scrollRef.current,
     estimateSize,
-    getItemKey,
+    getItemKey: virtualGetItemKey,
     gap,
     overscan,
     paddingEnd: effectivePaddingEnd,
@@ -1039,7 +1053,7 @@ export function VirtualizedFlowList({
     const isExplicitJump = !isResetSwitch && el.dataset.acpJumpKind === 'bottom'
     if (el.dataset.acpJumpKind !== undefined) delete el.dataset.acpJumpKind
     if (isResetSwitch) {
-      if (measuredLastRef.current?.key !== lastItemKey) {
+      if (measuredLastRef.current?.scopedKey !== lastScopedKey) {
         measuredLastRef.current = undefined
       }
       pendingJumpBottomRef.current = false
@@ -1054,14 +1068,14 @@ export function VirtualizedFlowList({
 
     if (isAnchorTrigger) {
       pendingAnchorRef.current = true
-      if (!isExplicitJump && lastItemKey !== undefined && measuredLastRef.current?.key !== lastItemKey) {
-        postMeasurePendingKeyRef.current = lastItemKey
+      if (!isExplicitJump && lastScopedKey !== undefined && measuredLastRef.current?.scopedKey !== lastScopedKey) {
+        postMeasurePendingKeyRef.current = lastScopedKey
       }
     }
 
     const activeHeight = el.clientHeight > 0 ? el.clientHeight : (viewportHeight > 0 ? viewportHeight : DEFAULT_INITIAL_RECT.height)
     const lastVItem = items.find(v => v.index === count - 1)
-    const measuredLastHeight = lastItemKey !== undefined && measuredLastRef.current?.key === lastItemKey
+    const measuredLastHeight = lastScopedKey !== undefined && measuredLastRef.current?.scopedKey === lastScopedKey
       ? measuredLastRef.current.height
       : undefined
     const effectiveLastSize = measuredLastHeight ?? lastVItem?.size
@@ -1085,34 +1099,22 @@ export function VirtualizedFlowList({
     const effectiveTotalSize = Math.max(totalSize, el.scrollHeight)
 
     if (pendingAnchorRef.current && lastVItem === undefined) {
-      // Last item is currently unmounted: land flush bottom first so the last row mounts & gets measured.
-      const coarse = computeReadingScrollTarget({
-        mode: 'anchor',
-        viewportHeight: activeHeight,
-        currentScrollTop: el.scrollTop,
-        totalSize: effectiveTotalSize,
-        readingSpacerPx: activeSpacerPx,
-        lastItemStart: undefined,
-        lastItemSize: undefined,
-      })
-      if (coarse !== undefined && Math.abs(el.scrollTop - coarse) >= 1) {
-        el.dataset.acpProgrammaticTop = String(coarse)
-        el.dataset.acpAnchoredTop = String(coarse)
-        el.scrollTop = coarse
-      }
-      if (totalSize >= effectiveTotalSize) {
-        virtualizer.scrollToIndex(count - 1, { align: 'end' })
+      // Last item is currently unmounted: move virtualizer to the tail using its own scrollable
+      // bound (`totalSize - activeHeight`) so TanStack Virtual never clamps backward past
+      // `acpProgrammaticTop` and trips scroll-up unfollow.
+      const wakeOffset = Math.max(0, totalSize - activeHeight)
+      el.dataset.acpProgrammaticTop = String(wakeOffset)
+      el.dataset.acpAnchoredTop = String(wakeOffset)
+      virtualizer.scrollToOffset(wakeOffset)
+      if (Math.abs(el.scrollTop - wakeOffset) >= 1) {
+        el.scrollTop = wakeOffset
       }
       return
     }
 
     const mode: 'anchor' | 'grow' = pendingAnchorRef.current ? 'anchor' : 'grow'
     const forceFlushBottom = pendingJumpBottomRef.current
-    // Real scrollports carry modest vertical padding (`scrollHeight = flowOffsetTop + totalSize + paddingBottom`),
-    // whereas layout-less jsdom mocks override `scrollHeight` far beyond `totalSize` (> 80px). Preserve real
-    // `lastVItem` geometry whenever `scrollHeight` matches the virtualizer within container padding tolerance.
     const flowTopOffset = flowRootRef.current?.offsetTop ?? 0
-    const isExternallyMockedScrollHeight = (effectiveTotalSize - (totalSize + flowTopOffset)) > 80
     const target = forceFlushBottom
       ? Math.max(0, Math.round(effectiveTotalSize - activeSpacerPx - activeHeight))
       : computeReadingScrollTarget({
@@ -1121,10 +1123,8 @@ export function VirtualizedFlowList({
           currentScrollTop: el.scrollTop,
           totalSize: effectiveTotalSize,
           readingSpacerPx: activeSpacerPx,
-          lastItemStart: isExternallyMockedScrollHeight || lastVItem === undefined
-            ? undefined
-            : lastVItem.start + flowTopOffset,
-          lastItemSize: isExternallyMockedScrollHeight ? undefined : effectiveLastSize,
+          lastItemStart: lastVItem === undefined ? undefined : lastVItem.start + flowTopOffset,
+          lastItemSize: effectiveLastSize,
         })
 
     if (pendingAnchorRef.current && lastVItem !== undefined) {
@@ -1140,7 +1140,7 @@ export function VirtualizedFlowList({
       el.dataset.acpAnchoredTop = String(target)
       el.scrollTop = target
     }
-  }, [activeReadingSpacerPx, count, dynamicReadingSpacer, followBottom, items, jumpNonce, lastCardNeedsSpacer, lastItemKey, lastMeasuredVersion, resetKey, scrollRef, tailSignal, totalSize, viewportHeight, virtualizer])
+  }, [activeReadingSpacerPx, count, dynamicReadingSpacer, followBottom, items, jumpNonce, lastCardNeedsSpacer, lastItemKey, lastMeasuredVersion, lastScopedKey, resetKey, scrollRef, tailSignal, totalSize, viewportHeight, virtualizer])
 
   return (
     <div
@@ -1165,7 +1165,7 @@ export function VirtualizedFlowList({
           key={vItem.key}
           data-index={vItem.index}
           data-virtual-row={vItem.index}
-          data-virtual-key={String(vItem.key)}
+          data-virtual-key={String(getItemKey(vItem.index))}
           ref={virtualizer.measureElement}
           style={{
             position: 'absolute',

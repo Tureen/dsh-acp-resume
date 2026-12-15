@@ -250,9 +250,20 @@ describe('2.1.2 D · @ Autocomplete 3-Layer Pinyin Filtering', () => {
     expect(filterMentionCandidates(members, 'yzg', m => m.name).map(m => m.id)).toEqual(['ver'])
     // ④ `@sj`: prefix (`SJ助手`) > substring (`前端SJ`) > initials in join order (`主设计架构`, `视觉测试`)
     expect(filterMentionCandidates(members, 'sj', m => m.name).map(m => m.id)).toEqual(['pre', 'mid', 'arch', 'vis'])
-    // ⑤ Mixed ASCII case-insensitive prefix/substring
+    // ⑤ Mixed ASCII case-insensitive prefix/substring AND hyphen-stripped full-pinyin token match (`lingeecli` -> `Lingee-CLI`)
+    //    (Removing `.toLowerCase()` on ASCII runs fails `lingeecli` RED!)
     expect(filterMentionCandidates(members, 'Ling', m => m.name).map(m => m.id)).toEqual(['lin'])
     expect(filterMentionCandidates(members, 'cli', m => m.name).map(m => m.id)).toEqual(['lin'])
+    expect(filterMentionCandidates(members, 'lingeecli', m => m.name).map(m => m.id)).toEqual(['lin'])
+
+    // Strong tier-order mutation guard: full pinyin MUST strictly outrank initials even when the initials member joined FIRST!
+    // Query `he`: `海尔` (`haier`, initials `he`) joined first, `核心架构` (`hexinjiagou`, full pinyin `he`) joined second.
+    // Swapping initials tier ahead of full-pinyin tier flips the result -> RED!
+    const tierProbe = [
+      { id: 'init-first', name: '海尔' },
+      { id: 'full-second', name: '核心架构' },
+    ]
+    expect(filterMentionCandidates(tierProbe, 'he', m => m.name).map(m => m.id)).toEqual(['full-second', 'init-first'])
   })
 
   it('mutations ① ② ③ ④ ⑤ ⑥ ⑦ in GroupRoomView: popover filtering, no-match dismissal, and Arrow/Enter/Tab/Esc keyboard navigation', () => {

@@ -3,11 +3,11 @@
  *
  * Design notes:
  * - DSH client plugins compile into a single CJS bundle (`tsdown.config.ts` forbids async dynamic `import()` chunks).
- *   Shipping a 35–40 KB static 3,755-char GB2312 map inside the single bundle would bloat first paint.
- * - Instead, we store a 3.3 KB 411-syllable boundary string aligned with ICU `Intl.Collator('zh-CN')` pinyin order.
- *   Verified 3,755/3,755 (100%) across GB2312 Level-1 and 20,892/20,892 across BMP CJK Unified Ideographs (`U+4E00..U+9FA5`).
- * - The collator, parsed boundary table, and per-character/per-name caches initialize lazily on the FIRST ASCII
- *   pinyin query (zero startup / first-paint cost).
+ *   Instead of a 35–40 KB static 3,755-char GB2312 map, we keep a compact **3.3 KB resident** 411-syllable
+ *   boundary string aligned with ICU `Intl.Collator('zh-CN')` pinyin order.
+ *   Verified 3,755/3,755 (100%) consistent with macOS ICU across GB2312 Level-1 and 20,892/20,892 across BMP CJK (`U+4E00..U+9FA5`).
+ * - The boundary string is resident (3.3 KB / ~1 MB bundle), while `Intl.Collator`, table parsing, and
+ *   per-character/per-name caches initialize on demand on the FIRST ASCII pinyin query (zero first-paint CPU cost).
  * - Polyphone limitation: each Hanzi resolves to its single primary ICU `zh-CN` pinyin reading (e.g. `重` -> `zhong`,
  *   `行` -> `xing`, `长` -> `chang`).
  */
@@ -36,8 +36,8 @@ const PINYIN_BOUNDARIES_RAW =
   'ya:丫,yan:恹,yang:央,yao:幺,ye:倻,yi:一,yin:囙,ying:应,yo:哟,yong:佣,you:优,yu:込,yuan:囦,yue:曰,yun:晕,' +
   'za:帀,zai:災,zan:兂,zang:匨,zao:傮,ze:则,zei:贼,zen:怎,zeng:増,zha:扎,zhai:夈,zhan:枬,zhang:张,zhao:佋,zhe:蜇,zhen:贞,zheng:凧,zhi:之,zhong:中,zhou:州,zhu:朱,zhua:抓,zhuai:跩,zhuan:专,zhuang:妆,zhui:隹,zhun:宒,zhuo:拙,zi:乲,zong:宗,zou:邹,zu:租,zuan:钻,zui:厜,zun:尊,zuo:嘬'
 
-/** Approximate UTF-8 byte length of the raw syllable boundary table (3,381 bytes). */
-export const MENTION_PINYIN_RAW_BYTES = 3381
+/** Actual UTF-8 byte length of the resident syllable boundary table (~3.3 KB). */
+export const MENTION_PINYIN_RAW_BYTES = new TextEncoder().encode(PINYIN_BOUNDARIES_RAW).byteLength
 
 interface PinyinBoundary {
   readonly syllable: string

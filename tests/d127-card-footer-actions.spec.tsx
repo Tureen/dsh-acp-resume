@@ -253,12 +253,15 @@ describe('D127 Plan A + User Post Footer Unification (2.1.2)', () => {
     expect(header.textContent).toContain('已完成')
     expect(header.textContent).toContain('2分13秒')
 
-    // CSS rule must NOT use `:has([aria-expanded="true"])` on hover reveal, MUST use `:has([data-menu-open="true"])`
+    // CSS rules across the ENTIRE stylesheet must NOT use `aria-expanded` on any hover-reveal rule,
+    // and ALL hover-reveal footer/action classes MUST gate menu-open visibility via `[data-menu-open="true"]`.
     const styleEl = [...document.head.querySelectorAll('style')].find(el => (el.textContent ?? '').includes(CARD_HOVER_FOOTER_CLASS))
     expect(styleEl).toBeDefined()
     const css = styleEl!.textContent ?? ''
-    expect(css).not.toMatch(/:has\(\[aria-expanded="true"\]\)\s*\.acp-turn-hover-actions/)
-    expect(css).toContain('[data-menu-open="true"]')
+    expect(css).not.toContain('aria-expanded')
+    expect(css).toMatch(/\[data-menu-open="true"\][^{}]*\.acp-turn-hover-actions/)
+    expect(css).toMatch(/\[data-menu-open="true"\][^{}]*\.acp-card-hover-reveal/)
+    expect(css).toMatch(/\.acp-room-post:hover\s+\.acp-room-post-foot/)
 
     // Bug 2: Copy icon button lives inside replyQuietFooter right cluster (NOT header), left of timestamp
     expect(header.querySelector('[data-room-reply-copy]')).toBeNull()

@@ -41,11 +41,13 @@ function FlowHarness({
   items,
   viewportHeight = 600,
   containerVerticalPadding = 0,
+  flowTopOffset = 0,
 }: {
   readonly resetKey: string
   readonly items: readonly TestItem[]
   readonly viewportHeight?: number
   readonly containerVerticalPadding?: number
+  readonly flowTopOffset?: number
 }) {
   const [tailTick, setTailTick] = useState(0)
   const scroll = useContinuousChatScroll({
@@ -67,11 +69,15 @@ function FlowHarness({
       configurable: true,
       get: () => {
         const inner = el.querySelector<HTMLElement>('[data-virtual-flow]')
+        if (inner && flowTopOffset > 0) {
+          Object.defineProperty(inner, 'offsetTop', { configurable: true, get: () => flowTopOffset })
+        }
         return (inner ? Number.parseFloat(inner.style.height || '0') || 0 : 0) + containerVerticalPadding
       },
     })
     el.scrollTo = ((arg?: ScrollToOptions | number, y?: number) => {
       const nextTop = typeof arg === 'number' ? (y ?? 0) : (arg?.top ?? el.scrollTop)
+      if (Math.abs(el.scrollTop - nextTop) < 0.5) return
       el.scrollTop = nextTop
       el.dispatchEvent(new Event('scroll'))
     }) as typeof el.scrollTo
@@ -257,5 +263,96 @@ describe('2.1.2 E · Adaptive Initial Bottom Landing', () => {
       fireEvent.click(container.querySelector('[data-bump-tail]')!)
     })
     expect(sc.scrollTop).toBe(scrolledUpTop)
+  })
+
+  it('D129 high fix + strong mutations: returning from Focus Direct clears stale tall height on SAME item key; flowTopOffset & 1/3 threshold mutations fail red', () => {
+    // 1. Focus Direct (same item key `14:chat-a` expanded = 420px >= 200px) -> lands at upper ~1/3
+    //    with real non-zero `flowTopOffset = 28` and `containerVerticalPadding = 44`.
+    const focusItems: TestItem[] = [
+      ...Array.from({ length: 13 }, (_, i) => ({ id: `turn-${i}`, height: 110 })),
+      { id: '14:chat-a', height: 420 },
+    ]
+    const { container, rerender } = render(
+      <FlowHarness
+        resetKey="grp-a:chat-a"
+        items={focusItems}
+        viewportHeight={600}
+        containerVerticalPadding={44}
+        flowTopOffset={28}
+      />,
+    )
+    const sc = container.querySelector<HTMLDivElement>('[data-scroll-box]')!
+    const focusLastRow = container.querySelector<HTMLElement>('[data-virtual-key="14:chat-a"]')!
+    const focusStart = Number(/translateY\(([-\d.]+)px\)/.exec(focusLastRow.style.transform)![1])
+    // Exact upper-1/3 check INCLUDING `flowTopOffset = 28` (removing `+ flowTopOffset` shifts by 28px -> fails!)
+    const focusVisualTop = (focusStart + 28) - sc.scrollTop
+    expect(Math.abs(focusVisualTop - Math.round(600 * READING_ANCHOR_TOP_RATIO))).toBeLessThanOrEqual(4)
+    expect(Number(container.querySelector('[data-reading-spacer]')?.getAttribute('data-reading-spacer'))).toBeGreaterThan(200)
+
+    // 2. Return to Group Room (`resetKey: "grp-a:"`) where the EXACT SAME item key `14:chat-a` is now collapsed to 151px (< 200px)!
+    //    MUST NOT reuse stale 420px Focus Direct height -> MUST land flush bottom (`bottomGap < 24`, `readingSpacer = 0`).
+    const groupItemsAfterReturn: TestItem[] = [
+      ...Array.from({ length: 13 }, (_, i) => ({ id: `turn-${i}`, height: 110 })),
+      { id: '14:chat-a', height: 151 },
+    ]
+    rerender(
+      <FlowHarness
+        resetKey="grp-a:"
+        items={groupItemsAfterReturn}
+        viewportHeight={600}
+        containerVerticalPadding={44}
+        flowTopOffset={28}
+      />,
+    )
+    const returnGap = sc.scrollHeight - sc.clientHeight - sc.scrollTop
+    expect(returnGap).toBeGreaterThanOrEqual(0)
+    expect(returnGap).toBeLessThan(24)
+    expect(Number(container.querySelector('[data-reading-spacer]')?.getAttribute('data-reading-spacer'))).toBe(0)
+
+    // 3. Tight 1/3 threshold boundary (viewportHeight=600 -> 1/3 = 200px):
+    //    180px (< 200) lands flush bottom; 220px (>= 200) lands at upper ~1/3 (~180px from top).
+    const justBelowThreshold: TestItem[] = [
+      ...Array.from({ length: 13 }, (_, i) => ({ id: `b-${i}`, height: 110 })),
+      { id: 'b-last', height: 180 },
+    ]
+    rerender(
+      <FlowHarness
+        resetKey="grp-below"
+        items={justBelowThreshold}
+        viewportHeight={600}
+        containerVerticalPadding={44}
+        flowTopOffset={28}
+      />,
+    )
+    expect(sc.scrollHeight - sc.clientHeight - sc.scrollTop).toBeLessThan(24)
+    expect(Number(container.querySelector('[data-reading-spacer]')?.getAttribute('data-reading-spacer'))).toBe(0)
+
+    const justAboveThreshold: TestItem[] = [
+      ...Array.from({ length: 13 }, (_, i) => ({ id: `a-${i}`, height: 110 })),
+      { id: 'a-last', height: 220 },
+    ]
+    rerender(
+      <FlowHarness
+        resetKey="grp-above"
+        items={justAboveThreshold}
+        viewportHeight={600}
+        containerVerticalPadding={44}
+        flowTopOffset={28}
+      />,
+    )
+    const aboveRow = container.querySelector<HTMLElement>('[data-virtual-key="a-last"]')!
+    const aboveStart = Number(/translateY\(([-\d.]+)px\)/.exec(aboveRow.style.transform)![1])
+    expect(Math.abs(((aboveStart + 28) - sc.scrollTop) - Math.round(600 * READING_ANCHOR_TOP_RATIO))).toBeLessThanOrEqual(4)
+    expect(Number(container.querySelector('[data-reading-spacer]')?.getAttribute('data-reading-spacer'))).toBeGreaterThan(200)
+
+    // 4. Focus Direct with short card (140px) -> return to Group Room (140px) -> stays flush bottom
+    const shortFocus: TestItem[] = [
+      ...Array.from({ length: 13 }, (_, i) => ({ id: `sf-${i}`, height: 110 })),
+      { id: '15:chat-a', height: 140 },
+    ]
+    rerender(<FlowHarness resetKey="grp-b:chat-a" items={shortFocus} viewportHeight={600} containerVerticalPadding={44} flowTopOffset={28} />)
+    expect(sc.scrollHeight - sc.clientHeight - sc.scrollTop).toBeLessThan(24)
+    rerender(<FlowHarness resetKey="grp-b:" items={shortFocus} viewportHeight={600} containerVerticalPadding={44} flowTopOffset={28} />)
+    expect(sc.scrollHeight - sc.clientHeight - sc.scrollTop).toBeLessThan(24)
   })
 })
