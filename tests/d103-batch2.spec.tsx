@@ -743,12 +743,14 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
     expect(boardPreview.startsWith('结论')).toBe(false)
     expect(boardPreview).toContain('OpenCode v2')
 
-    // Reading-space scroll math & mutation guard: new reply first line MUST sit < 60% of viewport!
+    // Reading-space scroll math & mutation guard (updated 2.1.2 E):
+    // - Long latest card (>= 1/3 viewport): first line lands in upper ~1/3 reading zone!
+    // - Short latest card (< 1/3 viewport): lands flush bottom with zero empty void!
     const viewportHeight = 736
     const spacer = Math.round(viewportHeight * READING_SPACER_RATIO)
     const lastItemStart = 4000
-    const lastItemSize = 110
-    const totalSize = lastItemStart + lastItemSize + spacer
+    const longItemSize = 280 // >= 736 / 3 (245px)
+    const totalSize = lastItemStart + longItemSize + spacer
     const anchorScrollTop = computeReadingScrollTarget({
       mode: 'anchor',
       viewportHeight,
@@ -756,21 +758,34 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
       totalSize,
       readingSpacerPx: spacer,
       lastItemStart,
-      lastItemSize,
+      lastItemSize: longItemSize,
     })!
     const firstLineY = lastItemStart - anchorScrollTop
     expect(firstLineY / viewportHeight).toBeLessThan(0.6)
     expect(firstLineY / viewportHeight).toBeGreaterThanOrEqual(0.25)
 
-    // Streaming growth inside reading zone (110px -> 240px) MUST hold viewport rock-still (`undefined`)!
+    // Short latest card (< 1/3 viewport) lands flush bottom instead of leaving an empty void below!
+    const shortTotal = lastItemStart + 110 + 16
+    const shortAnchor = computeReadingScrollTarget({
+      mode: 'anchor',
+      viewportHeight,
+      currentScrollTop: 0,
+      totalSize: shortTotal,
+      readingSpacerPx: 0,
+      lastItemStart,
+      lastItemSize: 110,
+    })!
+    expect(shortTotal - viewportHeight - shortAnchor).toBeLessThan(24)
+
+    // Streaming growth inside reading zone (280px -> 340px) MUST hold viewport rock-still (`undefined`)!
     const growWithin = computeReadingScrollTarget({
       mode: 'grow',
       viewportHeight,
       currentScrollTop: anchorScrollTop,
-      totalSize: lastItemStart + 240 + spacer,
+      totalSize: lastItemStart + 340 + spacer,
       readingSpacerPx: spacer,
       lastItemStart,
-      lastItemSize: 240,
+      lastItemSize: 340,
     })
     expect(growWithin).toBeUndefined()
 
