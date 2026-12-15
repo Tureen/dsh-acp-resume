@@ -436,9 +436,12 @@ function copyFor<Key extends string>(map: Record<Key, PanelCopyKey>, key: Key): 
 }
 
 function backendName(t: PanelTranslate, backend: BackendStatus): string {
-  return backend.configured && backend.id.toLowerCase() !== backend.label.toLowerCase()
-    ? t('backendNameWithId', { name: backend.label, id: backend.id })
-    : backend.label
+  const idLower = backend.id.toLowerCase()
+  const labelLower = backend.label.toLowerCase()
+  if (!backend.configured || idLower === labelLower || labelLower.endsWith(`(${idLower})`)) {
+    return backend.label
+  }
+  return t('backendNameWithId', { name: backend.label, id: backend.id })
 }
 
 /** Format a reported value; an override is shown only alongside conflicting backend evidence. */

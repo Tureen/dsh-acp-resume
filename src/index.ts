@@ -41,7 +41,7 @@ import { MainContextBridge } from './main-context-bridge.js'
 import { createDshSessionItemsReader } from './main-context-reader.js'
 import { userQuestionPermissionResolver, type PermissionRequestResolver } from './permission-request.js'
 import { BackendReadinessService, backendPathEnv, type BackendCandidate } from './backend-readiness.js'
-import { presetFor, presetIdFor } from './backend-presets.js'
+import { presetFor, presetIdFor, resolveBackendDisplayLabel } from './backend-presets.js'
 import { resolveBackendVariant, type BackendVariantSpec } from './backend-status.js'
 import { WORKFLOW_REQUIRES_ROLES, AGY_EFFORT_LEVELS, KIRO_EFFORT_LEVELS, commandKind, effortKindFor, resolveEffectiveBackendDefault, validateBackendDefaultEffort, type BackendDefault, type EffortKind } from './settings-rules.js'
 import { verifyBackend } from './backend-verification.js'
@@ -521,13 +521,17 @@ function readinessCandidates(backends: ReadonlyMap<string, BackendSpec>, config:
       ...(configured?.effort && { configuredEffort: configured.effort }),
       effortKind: effortKindFor({ protocol: backend.protocol, command: spec.command }),
       ...(backend.protocol !== 'codex' && { sessionReporting: true as const }),
-      // D119 Phase 2.5: `configured.label ?? preset.label ?? handshake agentInfo.title ?? built-in / 'Custom ACP'`.
-      // Passing `configuredLabel` when either user or preset supplied a label prevents the handshake title from overwriting it.
+      // D119 Phase 2.5 + 2.1.1: `configured.label ?? disambiguated preset/built-in label ?? handshake agentInfo.title ?? 'Custom ACP'`.
+      // Passing `configuredLabel` when either user or preset/built-in supplied a label prevents the handshake title from overwriting it.
       ...(() => {
-        const preset = presetFor(backend.name, spec.command, backend.rawArgs)
-        const resolvedLabel = configured?.label ?? preset.label
+        const resolvedLabel = resolveBackendDisplayLabel({
+          id: backend.name,
+          command: spec.command,
+          args: backend.rawArgs,
+          configuredLabel: configured?.label,
+        })
         return {
-          label: resolvedLabel ?? (cli === 'codex' ? 'Codex' : cli === 'agy' ? 'Antigravity CLI (agy)' : cli ?? 'Custom ACP'),
+          label: resolvedLabel ?? 'Custom ACP',
           ...(resolvedLabel === undefined ? {} : { configuredLabel: resolvedLabel }),
         }
       })(),
@@ -566,13 +570,27 @@ function readinessCandidates(backends: ReadonlyMap<string, BackendSpec>, config:
   })
   if (!config.discoverBackends) return candidates
   const seen = new Set(candidates.map(candidate => commandKind(candidate.command)))
+  const seenPresets = new Set(
+    candidates
+      .map(candidate => presetIdFor(candidate.id, candidate.command, candidate.args))
+      .filter((key): key is string => key !== undefined),
+  )
   const used = new Set(candidates.map(candidate => candidate.id))
   for (const [id, command, kind] of [['kiro', 'kiro-cli', 'kiro-v3'], ['agy', 'agy', 'agy']] as const) {
     if (seen.has(command)) continue
+    const autoPreset = presetIdFor(id, command)
+    if (autoPreset !== undefined && seenPresets.has(autoPreset)) continue
     let key: string = id
     while (used.has(key)) key = `detected-${key}`
     used.add(key)
-    candidates.push({ id: key, label: command === 'agy' ? 'Antigravity CLI (agy)' : command, command, kind, configured: false, env: config.env })
+    candidates.push({
+      id: key,
+      label: resolveBackendDisplayLabel({ id, command }) ?? command,
+      command,
+      kind,
+      configured: false,
+      env: config.env,
+    })
   }
   return candidates
 }

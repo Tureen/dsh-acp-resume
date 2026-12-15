@@ -154,6 +154,27 @@
 - **本地模式**（默认，`args: []`）：完整能力——支持跨进程 `session/load` 续聊、群共享域 MCP（任务/黑板/记忆）、粘贴图片、模型切换与 `session/delete`。
 - **端云模式**（`--runtime edge`）：会话历史存云端；协议侧不支持图片与群共享域 MCP，建 Bot 选择端云模式时界面会提前告知，进群后自动禁用贴图并改走 `dsh://group/<id>/rules` 规则兜底。（注：云端模式 `--runtime cloud` 当前仅 `lingee-cli run` 开放，ACP 暂未开放。）
 - **模型档位（`--model` 格式）**：支持按 `lingee-cli model list` 列出的档位名或完整 ID 启动（例如 `--model fast`、`--model expert`、`--model ultra` 或 `work/fast/default`、`work/expert/default`），也可在 Bot 设置或专注直聊里经 ACP `session/set_config_option` 实时切换；切换运行模式（本地 ↔ 端云）时会提示保存并重开会话。
+- **配多个环境（不同 `LINGEE_HOME`）**：在 `backends` 下配置多份块即可（无需重复手写 `variants`）。当后端 ID 与预置名不同时，选择器会自动拼出括号区分（如 `lingee-cli` 显示为 **灵基 CLI**，`lingee-prod` 显示为 **灵基 CLI (lingee-prod)**；写 `label` 则以自定义名称为准，且自动发现不会重复添加已显式配置的同款 CLI）：
+
+```yaml
+    backends:
+      lingee-cli:
+        protocol: acp
+        command: /abs/path/to/lingee-cli
+        args: [acp]
+        agentEngine: none
+        permission: ask
+        env:
+          LINGEE_HOME: /Users/<you>/.local/share/lingee-cli/biz
+      lingee-prod:
+        protocol: acp
+        command: /abs/path/to/lingee-cli
+        args: [acp]
+        agentEngine: none
+        permission: ask
+        env:
+          LINGEE_HOME: /Users/<you>/.local/share/lingee-cli/prod
+```
 
 ### 接入自定义 ACP 后端
 
