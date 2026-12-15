@@ -154,8 +154,8 @@ export interface MainMonitorWorkbenchActions {
   readonly purge: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
   readonly settings: ChatSettingsActions
   /** D100 Bot & Group actions (optional for backward compatibility with D96-only fixtures). */
-  readonly createBot?: (input: { readonly name: string; readonly purpose?: string; readonly avatar?: string; readonly backend?: string; readonly model?: string; readonly effort?: string; readonly defaultCwd?: string; readonly startChat?: boolean }) => Promise<{ readonly bot: PanelBotProfile; readonly chat?: StartChatResult }>
-  readonly updateBot?: (botId: string, patch: { readonly name?: string; readonly purpose?: string; readonly avatar?: string | null; readonly backend?: string | null; readonly model?: string | null; readonly effort?: string | null; readonly defaultCwd?: string | null; readonly memory?: string }) => Promise<PanelBotProfile>
+  readonly createBot?: (input: { readonly name: string; readonly purpose?: string; readonly avatar?: string; readonly backend?: string; readonly variant?: string; readonly model?: string; readonly effort?: string; readonly defaultCwd?: string; readonly startChat?: boolean }) => Promise<{ readonly bot: PanelBotProfile; readonly chat?: StartChatResult }>
+  readonly updateBot?: (botId: string, patch: { readonly name?: string; readonly purpose?: string; readonly avatar?: string | null; readonly backend?: string | null; readonly variant?: string | null; readonly model?: string | null; readonly effort?: string | null; readonly defaultCwd?: string | null; readonly memory?: string }) => Promise<PanelBotProfile>
   readonly readBackendOptions?: (backend?: string) => Promise<BackendSelectableOptions>
   readonly readBotMemory?: (botId: string) => Promise<string>
   readonly appendBotMemory?: (botId: string, note: string, meta?: PanelMemoryExcerptMeta) => Promise<{ readonly content: string; readonly truncated: boolean; readonly droppedExcerpts?: number }>
@@ -2461,7 +2461,7 @@ function MainMonitorView({
     }
   }, [t, workbench])
 
-  const handleCreateBot = useCallback(async (input: { readonly name: string; readonly purpose: string; readonly avatar?: string; readonly backend?: string; readonly model?: string; readonly effort?: string; readonly defaultCwd?: string }) => {
+  const handleCreateBot = useCallback(async (input: { readonly name: string; readonly purpose: string; readonly avatar?: string; readonly backend?: string; readonly variant?: string; readonly model?: string; readonly effort?: string; readonly defaultCwd?: string }) => {
     if (workbench?.createBot === undefined) return
     const targetGroup = createBotModal.forGroup
     const created = await workbench.createBot({ ...input, startChat: true })
@@ -3189,6 +3189,7 @@ function MainMonitorView({
                 await workbench.updateBot!(botId, patch)
                 void workbenchState?.refresh()
               }}
+              onDeferredVariantNotice={() => { showActionToast(t('workbenchBotVariantDeferredNotice')) }}
               onDelete={async (botId) => {
                 const deletedName = botsById.get(botId)?.name ?? botId
                 await workbench.deleteBot!(botId)

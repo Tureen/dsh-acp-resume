@@ -230,7 +230,7 @@ function Section({ form, fields, backends, t, onSaved, blocked, lock, sessionId,
               <select aria-label={label} disabled={disabled} style={styles.select} value={String(value ?? '')}
                 onChange={e => submit(field, e.target.value || undefined)}>
                 <option value="">{t('profileAutomatic')}</option>
-                {[...names].map(name => <option key={name} value={name}>{name}</option>)}
+                {[...names].map(name => <option key={name} value={name}>{resolveBackendLabel(name, backends)}</option>)}
               </select>
               {help}
             </div>

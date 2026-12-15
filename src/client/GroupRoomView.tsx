@@ -4297,9 +4297,33 @@ export function GroupRoomView({
     setStagedImages(prev => prev.filter(item => item.id !== id))
   }, [])
 
+  // D119 Phase 3: image gate strictly from host-projected `effectiveCapabilities.image === false`
+  // (unreported/undefined never disables; UI never checks backend IDs directly).
+  const imageTargetMembers = useMemo<readonly ResolvedRoomMember[]>(() => {
+    if (focusedMember !== undefined) return [focusedMember]
+    if (detectedMentions.length > 0) return detectedMentions
+    const fallback = implicitMember ?? hostMember
+    return fallback !== undefined ? [fallback] : []
+  }, [detectedMentions, focusedMember, hostMember, implicitMember])
+
+  const imageDisabledReason = useMemo<string | undefined>(() => {
+    for (const member of imageTargetMembers) {
+      if (member.chat.effectiveCapabilities?.image === false) {
+        return member.chat.variantLabel !== undefined && member.chat.variantLabel.trim() !== ''
+          ? t('roomImageUnsupportedByMode', { mode: member.chat.variantLabel })
+          : t('roomImageUnsupportedByBackend')
+      }
+    }
+    return undefined
+  }, [imageTargetMembers, t])
+
   const handleAttachFiles = useCallback(async (rawFiles: FileList | readonly File[]) => {
     const files = Array.from(rawFiles)
     if (files.length === 0) return
+    if (imageDisabledReason !== undefined) {
+      setPostError(imageDisabledReason)
+      return
+    }
     setPostError(undefined)
     let remainingSlots = Math.max(0, ROOM_IMAGE_MAX_COUNT - stagedImages.length)
     for (const file of files) {
@@ -4343,7 +4367,7 @@ export function GroupRoomView({
         },
       )
     }
-  }, [activeGroup.id, onUploadImage, stagedImages.length, t])
+  }, [activeGroup.id, imageDisabledReason, onUploadImage, stagedImages.length, t])
 
   const submitPost = useCallback(async () => {
     if (submittingRef.current) return
@@ -4354,6 +4378,10 @@ export function GroupRoomView({
       .map(img => img.uploaded)
       .filter((img): img is import('./face.ts').PanelGroupPostImage => img !== undefined)
     if (trimmed === '' && readyImages.length === 0) return
+    if (readyImages.length > 0 && imageDisabledReason !== undefined) {
+      setPostError(imageDisabledReason)
+      return
+    }
     if (activeQuery !== undefined) setMentionDismissedAt(activeQuery.start)
 
     // S1 (D107): In Focus Direct View, ALWAYS address ONLY `focusedMember` via `onSendDirectMessage` (tags `direct: true`)
@@ -4510,7 +4538,7 @@ export function GroupRoomView({
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [activeExplicitMentionIds, activeGroup.hostChatId, activeGroup.id, activeGroup.revision, activeQuery, draft, focusedMember, hostMember, implicitMember, implicitTarget, members, onPostMessage, onRefreshGroup, onSendDirectMessage, onSteerMember, replyCountByChat, scrollRoomToBottom, setDraft, source, stagedImages, t])
+  }, [activeExplicitMentionIds, activeGroup.hostChatId, activeGroup.id, activeGroup.revision, activeQuery, draft, focusedMember, hostMember, imageDisabledReason, implicitMember, implicitTarget, members, onPostMessage, onRefreshGroup, onSendDirectMessage, onSteerMember, replyCountByChat, scrollRoomToBottom, setDraft, source, stagedImages, t])
 
   // D100 Round-2 P0 #1 + F02: Single-bot retry targeting ONLY `reply.chatId` via dedicated host RPC with immediate connecting feedback.
   const handleRetryReply = useCallback((reply: PanelGroupReplyPost) => {
@@ -5629,7 +5657,7 @@ export function GroupRoomView({
           onDragOver={e => {
             if (e.dataTransfer.types.includes('Files')) {
               e.preventDefault()
-              setDraggingFiles(true)
+              if (imageDisabledReason === undefined) setDraggingFiles(true)
             }
           }}
           onDragLeave={e => {
@@ -5803,12 +5831,19 @@ export function GroupRoomView({
           <Button
             size="sm"
             variant="ghost"
-            disabled={submitting || stagedImages.length >= ROOM_IMAGE_MAX_COUNT}
-            aria-label={t('roomAttachImageAria')}
-            title={t('roomAttachImageAria')}
+            disabled={submitting || stagedImages.length >= ROOM_IMAGE_MAX_COUNT || imageDisabledReason !== undefined}
+            aria-label={imageDisabledReason ?? t('roomAttachImageAria')}
+            title={imageDisabledReason ?? t('roomAttachImageAria')}
             data-room-attach-image=""
+            data-image-disabled-reason={imageDisabledReason}
             style={{ ...GHOST_LINK_STYLE, padding: '0 6px', height: 28, flex: 'none' }}
-            onClick={() => { fileInputRef.current?.click() }}
+            onClick={() => {
+              if (imageDisabledReason !== undefined) {
+                setPostError(imageDisabledReason)
+                return
+              }
+              fileInputRef.current?.click()
+            }}
           >
             📎
           </Button>
@@ -5826,6 +5861,7 @@ export function GroupRoomView({
 
         {/* D100 R3-1/R3-3 + D105: Composer dock holds ReplyPicker + compact ContextMeter ring (DSH InputBar aligned). */}
         <div style={styles.composerToolbar} data-composer-dock="">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: '1 1 auto' }}>
           {focusedMember !== undefined ? (
             <span
               style={{ ...styles.replyPickerTrigger, cursor: 'default', opacity: 0.9 }}
@@ -5869,6 +5905,22 @@ export function GroupRoomView({
             )}
           />
           )}
+          {imageDisabledReason !== undefined ? (
+            <span
+              style={{
+                fontSize: FONT_SIZE_MICRO,
+                color: 'var(--dsw-alias-text-tertiary)',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+              title={imageDisabledReason}
+              data-room-image-disabled-hint=""
+            >
+              {imageDisabledReason}
+            </span>
+          ) : null}
+          </div>
           <GroupContextUsageControl
             members={members}
             activeTargetMember={activeTargetMember}

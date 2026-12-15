@@ -44,6 +44,7 @@ export function botEqual(a: PanelBotProfile, b: PanelBotProfile): boolean {
     && a.name === b.name
     && a.purpose === b.purpose
     && a.backend === b.backend
+    && a.variant === b.variant
     && a.model === b.model
     && a.effort === b.effort
     && a.defaultCwd === b.defaultCwd

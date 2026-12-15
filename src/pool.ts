@@ -441,6 +441,12 @@ export interface PooledChatInfo {
   readonly sessionStartedAt?: number
   /** Epoch ms of the most recent observed context compaction for this chat; memory-only projection (D117 Phase 3a). */
   readonly lastCompactedAt?: number
+  /** Active launch variant id on this chat's Bot/backend, when configured or preset (D119). */
+  readonly variant?: string
+  /** Active launch variant display label, when configured or preset (D119). */
+  readonly variantLabel?: string
+  /** Conservatively merged effective capabilities (handshake + variant; unreported fields omitted, D119). */
+  readonly effectiveCapabilities?: BackendVariantCapabilities
 }
 
 /** Mid-turn steer availability reported by list tools (D51). */
@@ -1336,6 +1342,10 @@ export class AcpSessionPool {
       const groupId = memberGroup?.id
       const groupName = memberGroup?.name
       const active = this.live.has(e.chatId)
+      const backendSpec = this.backends.get(backend)
+      const activeVariant = backendSpec === undefined ? undefined : this.resolveVariantFor(backendSpec, e.botId)
+      const effCaps = this.effectiveCapabilitiesFor(e)
+      const hasEffCaps = effCaps.image !== undefined || effCaps.systemPrompt !== undefined || effCaps.mcpHttp !== undefined
       return this.withAttention(e.chatId, {
         chatId: e.chatId,
         remoteSessionId: e.remoteSessionId,
@@ -1363,6 +1373,8 @@ export class AcpSessionPool {
         ...(this.latestUsageFor(e.chatId) === undefined ? {} : { latestUsage: this.latestUsageFor(e.chatId) }),
         ...(typeof e.sessionStartedAt === 'number' && Number.isFinite(e.sessionStartedAt) ? { sessionStartedAt: e.sessionStartedAt } : {}),
         ...(this.lastCompactedAtByChat.has(e.chatId) ? { lastCompactedAt: this.lastCompactedAtByChat.get(e.chatId)! } : {}),
+        ...(activeVariant === undefined ? {} : { variant: activeVariant.id, variantLabel: activeVariant.label }),
+        ...(hasEffCaps ? { effectiveCapabilities: effCaps } : {}),
       })
     })
   }

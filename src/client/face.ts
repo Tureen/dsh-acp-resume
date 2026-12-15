@@ -8,7 +8,7 @@
  */
 
 import type { PanelFeatures } from '../panel-features.ts'
-import type { BackendStatusSnapshot } from '../backend-status.ts'
+import type { BackendStatusSnapshot, BackendVariantCapabilities } from '../backend-status.ts'
 import type { FailureKind } from '../failure-class.ts'
 import type { LatestTurnSummary } from '../team-view.ts'
 import type { LoggedBlock } from '../turn-log.ts'
@@ -90,6 +90,12 @@ export interface PanelChat {
   readonly sessionStartedAt?: number
   /** Epoch ms of the most recent observed context compaction for this chat; memory-only projection (D117 Phase 3a). */
   readonly lastCompactedAt?: number
+  /** Active launch variant id on this chat's Bot/backend, when configured or preset (D119). */
+  readonly variant?: string
+  /** Active launch variant display label, when configured or preset (D119). */
+  readonly variantLabel?: string
+  /** Host-projected conservatively merged effective capabilities (D119). */
+  readonly effectiveCapabilities?: BackendVariantCapabilities
 }
 
 /** Persistent workbench Bot profile (D100 / 1.9.3; structural twin of `BotProfile`). */
@@ -98,6 +104,7 @@ export interface PanelBotProfile {
   readonly name: string
   readonly purpose: string
   readonly backend?: string
+  readonly variant?: string
   readonly model?: string
   readonly effort?: string
   readonly defaultCwd?: string
