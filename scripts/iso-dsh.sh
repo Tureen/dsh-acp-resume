@@ -9,6 +9,11 @@
 set -euo pipefail
 TAG="${1:?tag}"; TGZ="${2:?tgz}"; WITH_LINGEE="${3:-}"
 ROOT="/tmp/${TAG}-dsh"; export DSH_HOME="$ROOT/home"; export ISO_HOME="$ROOT/ws"
+# HARD GATE (docs/LESSONS.md 2026-12-15): a launch that forgot DSH_HOME once read the USER's ~/.dsh/profiles/web
+# and wrote into the user's storage. Every DSH invocation below goes through `dsh_cli`, which always sets it,
+# and we refuse to run unless the isolated home is under /tmp.
+case "$DSH_HOME" in /tmp/*) ;; *) echo "✗ DSH_HOME must be under /tmp, got $DSH_HOME"; exit 1;; esac
+dsh_cli() { HOME="$ISO_HOME" DSH_HOME="$DSH_HOME" "$CLI" "$@"; }
 APP="/Applications/DeepSeek Harness.app/Contents"
 CLI="$APP/Resources/runtime/cli/bin/dsh"
 mkdir -p "$DSH_HOME" "$ISO_HOME" "$ROOT/bin" "$ROOT/logs"
@@ -25,7 +30,7 @@ if [ -n "$WITH_LINGEE" ]; then
   [ -s "$ROOT/lingee-block.yaml" ] || { echo "✗ 没抄到 lingee-cli 块"; exit 1; }
 fi
 # --- 建 profile(桌面 app 自带的 CLI 0.3.0-rc.1;bin/dsh 自己就是 ELECTRON_RUN_AS_NODE 包装,直接跑它) ---
-HOME="$ISO_HOME" "$CLI" --profile web --dump-config > "$ROOT/logs/dump-before.txt" 2>&1 || true
+dsh_cli --profile web --dump-config > "$ROOT/logs/dump-before.txt" 2>&1 || true
 PROFILE_YML="$DSH_HOME/profiles/web/cordis.patch.yml"
 [ -f "$PROFILE_YML" ] || { echo "✗ profile 没建出来: $PROFILE_YML"; ls -R "$DSH_HOME" | head; exit 1; }
 cp "$PROFILE_YML" "$ROOT/profile.orig.yml"
@@ -57,9 +62,9 @@ if with_lingee:
 open(p,'w',encoding='utf-8').write(s)
 PY
 # --- 装插件 ---
-HOME="$ISO_HOME" "$CLI" plugin --profile web add "$TGZ" > "$ROOT/logs/plugin-add.txt" 2>&1 || { echo "✗ 装插件失败:"; tail -5 "$ROOT/logs/plugin-add.txt"; exit 1; }
+dsh_cli plugin --profile web add "$TGZ" > "$ROOT/logs/plugin-add.txt" 2>&1 || { echo "✗ 装插件失败:"; tail -5 "$ROOT/logs/plugin-add.txt"; exit 1; }
 # --- 核四项 ---
-DUMP=$(HOME="$ISO_HOME" DSH_HOME="$DSH_HOME" "$CLI" --profile web --dump-config 2>&1 || true)
+DUMP=$(dsh_cli --profile web --dump-config 2>&1 || true)
 echo "$DUMP" > "$ROOT/logs/dump-after.txt"
 if echo "$DUMP" | grep -q "name mismatch"; then echo "✗ dump-config: name mismatch(pin 没生效)"; exit 1; fi
 echo "$DUMP" | grep -q "directory-picker-auto" && echo "$DUMP" | grep -A1 "directory-picker-auto" | grep -q "disabled: true" || { echo "⚠ auto 行未见 disabled: true"; }
@@ -67,13 +72,20 @@ echo "$DUMP" | grep -q "dsh-client-ui-directory-picker-browse" || { echo "⚠ �
 echo "$DUMP" | grep -qiE "incompatible|denies it|exemption" && { echo "⚠ dump 里有 incompatible 字样:"; echo "$DUMP" | grep -iE "incompatible|denies" | head -3; }
 # --- 启动 ---
 BEFORE=$(ps -Ao pid,comm | awk '$2=="osascript"' | wc -l | tr -d ' ')
-HOME="$ISO_HOME" PATH="$ROOT/bin:$PATH" SSH_CONNECTION="127.0.0.1 1 127.0.0.1 1" nohup "$CLI" --profile web > "$ROOT/logs/dsh.log" 2>&1 &
+PATH="$ROOT/bin:$PATH" SSH_CONNECTION="127.0.0.1 1 127.0.0.1 1" nohup dsh_cli --profile web > "$ROOT/logs/dsh.log" 2>&1 &
 echo $! > "$ROOT/dsh.pid"
 for i in $(seq 1 60); do
   URL=$(grep -oE 'http://127\.0\.0\.1:[0-9]+[^ ]*' "$ROOT/logs/dsh.log" | head -1 || true)
   [ -n "$URL" ] && break; sleep 1
 done
 AFTER=$(ps -Ao pid,comm | awk '$2=="osascript"' | wc -l | tr -d ' ')
+# HARD CHECK: the launched process must be rooted at the isolated DSH_HOME, or we kill it at once.
+sleep 2
+LaunchedPid=$(cat "$ROOT/dsh.pid")
+LaunchedEnv=$(ps -E -p "$LaunchedPid" -o command= 2>/dev/null | tr ' ' '\n' | grep -E '^DSH_HOME=' | head -1 || true)
+if [ "$LaunchedEnv" != "DSH_HOME=$DSH_HOME" ]; then
+  echo "✗ launched process env $LaunchedEnv ≠ DSH_HOME=$DSH_HOME — killing"; kill "$LaunchedPid" 2>/dev/null || true; exit 1
+fi
 echo "=== 隔离 DSH 就位 ==="
 echo "  URL:    ${URL:-✗ 60s 内没出 URL(看 $ROOT/logs/dsh.log)}"
 echo "  PID:    $(cat "$ROOT/dsh.pid") | DSH_HOME: $DSH_HOME"
