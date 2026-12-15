@@ -157,10 +157,10 @@ describe('D112 Stage 3 Visual Hierarchy & Interaction Unification', () => {
     expect(mainSrc).not.toContain('data-group-avatar-overflow')
     expect(roomSrc).not.toContain('data-room-members-more')
 
-    // Hover actions hidden at rest in CSS, revealed on :hover / :focus-within / menu open
+    // Hover actions hidden at rest in CSS, revealed on :hover / :focus-within / menu open (D127 unified)
     expect(chromeSrc).toContain('.acp-turn-row .acp-turn-hover-actions { opacity: 0;')
     expect(chromeSrc).toContain('.acp-turn-row:hover .acp-turn-hover-actions')
-    expect(chromeSrc).toContain('.acp-room-post .acp-post-hover-actions { opacity: 0;')
+    expect(chromeSrc).toContain('.acp-room-post .acp-card-hover-reveal')
 
     // Blocked warm wash in Light only; Dark mode keeps crisp card fill (no muddy dark brown tint)
     expect(chromeSrc).toContain('.acp-task-blocked-surface { background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 4%, var(--dsw-alias-card-fill)); }')
@@ -402,13 +402,14 @@ describe('D112 Stage 3 Visual Hierarchy & Interaction Unification', () => {
     expect(r2Footer.textContent).toContain('黑板有更新')
     expect(r2Footer.textContent).not.toContain('→')
 
-    // Reply hover actions are keyboard-reachable (no tabIndex=-1)
-    const r2ReplyBtn = container.querySelector('[data-room-reply="2"] [data-room-quick-reply]') as HTMLButtonElement
-    const r2MoreBtn = container.querySelector('[data-room-reply="2"] [data-room-reply-more]') as HTMLButtonElement
-    expect(r2ReplyBtn).not.toBeNull()
-    expect(r2MoreBtn).not.toBeNull()
-    expect(r2ReplyBtn.tabIndex).not.toBe(-1)
-    expect(r2MoreBtn.tabIndex).not.toBe(-1)
+    // Reply hover actions (`复制` + `展开完整对话`) are keyboard-reachable (no tabIndex=-1), and `↩` is removed (2.1.2 C)
+    const r2CopyBtn = container.querySelector('[data-room-reply="2"] [data-room-reply-copy="2"]') as HTMLButtonElement
+    const r2OpenFullBtn = container.querySelector('[data-room-reply="2"] [data-room-open-full-chat]') as HTMLButtonElement
+    expect(container.querySelector('[data-room-reply="2"] [data-room-quick-reply]')).toBeNull()
+    expect(r2CopyBtn).not.toBeNull()
+    expect(r2OpenFullBtn).not.toBeNull()
+    expect(r2CopyBtn.tabIndex).not.toBe(-1)
+    expect(r2OpenFullBtn.tabIndex).not.toBe(-1)
 
     // 4. Phase 3.6 + D124 Plan C: Running card drops decorative 2px blue left border, keeps pinned `■` stop + `[data-live-breath]` (zero `[data-live-caret]`)
     const runCard = container.querySelector('[data-room-running-card="c2"]') as HTMLElement

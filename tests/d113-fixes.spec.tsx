@@ -511,8 +511,9 @@ describe('D113 Client Behavioral & Mutation-Guard Suite (A1-A11, B1-B9)', () => 
     // B3: Top bar removes static `2 名成员` pill; reply card hides redundant `· repo` when cwd === group.defaultCwd!
     expect(container.querySelector('[data-room-title]')?.parentElement?.textContent).not.toContain('2 名成员')
     expect(container.querySelector('[data-room-reply="2"] [data-room-reply-cwd]')).toBeNull()
-    // B1: Reply card hover actions rendered as zero-width overlay so right-side status aligns flush right!
-    expect(container.querySelector('[data-room-reply="2"] [data-turn-hover-overlay]')).not.toBeNull()
+    // B1 + D127 Plan A: Reply card hover actions live in the card footer (zero header overlay clipping status!)
+    expect(container.querySelector('[data-room-reply="2"] [data-turn-hover-overlay]')).toBeNull()
+    expect(container.querySelector('[data-room-reply="2"] [data-room-reply-footer-actions="2"]')).not.toBeNull()
 
     // Type draft in Group Room -> enter Focus Direct View on c2 -> draft MUST NOT leak!
     const roomInput = container.querySelector('[data-room-input]') as HTMLTextAreaElement

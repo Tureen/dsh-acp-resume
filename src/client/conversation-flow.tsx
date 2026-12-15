@@ -18,6 +18,8 @@ import type { PanelTranslate } from './locales.ts'
 import {
   Button,
   CARD_BORDER,
+  CARD_HOVER_FOOTER_CLASS,
+  CARD_HOVER_FOOTER_STYLE,
   CARD_SURFACE,
   FONT_SIZE_BODY,
   FONT_SIZE_MICRO,
@@ -41,8 +43,14 @@ export const FOLLOW_THRESHOLD_PX = 24
  */
 export const READING_SPACER_RATIO = 0.5
 
-/** Target vertical landing ratio from top of scrollport when anchoring a new reply (~1/3). */
+/** Target vertical landing ratio from top of scrollport when anchoring a long reply (~1/3). */
 export const READING_ANCHOR_TOP_RATIO = 0.3
+
+/**
+ * Minimum latest-card height ratio (1/3 of viewport) to keep upper-1/3 landing (2.1.2 E).
+ * Shorter/collapsed/running latest cards land flush at the bottom with no empty reading void.
+ */
+export const READING_ANCHOR_MIN_HEIGHT_RATIO = 1 / 3
 
 /**
  * While a live reply grows inside the reading zone (`contentEnd - scrollTop <= 78%` of
@@ -68,11 +76,16 @@ export function computeReadingScrollTarget(args: {
   const growthLimitPx = Math.round(viewportHeight * READING_GROWTH_LIMIT_RATIO)
 
   if (mode === 'anchor') {
-    if (lastItemStart !== undefined && lastItemSize !== undefined && lastItemSize <= viewportHeight * 0.55) {
+    if (
+      lastItemStart !== undefined
+      && lastItemSize !== undefined
+      && lastItemSize >= viewportHeight * READING_ANCHOR_MIN_HEIGHT_RATIO
+    ) {
       const desired = Math.max(0, Math.round(lastItemStart - viewportHeight * READING_ANCHOR_TOP_RATIO))
       return Math.min(maxScroll, desired)
     }
-    const desired = Math.max(0, Math.round(contentEnd - growthLimitPx))
+    // 2.1.2 E: Short latest card (< 1/3 viewport) or unmeasured first frame -> land flush at bottom.
+    const desired = Math.max(0, Math.round(contentEnd - viewportHeight))
     return Math.min(maxScroll, desired)
   }
 
@@ -165,14 +178,9 @@ const styles = {
     flex: 'none',
   },
   userFoot: {
-    display: 'inline-flex',
-    alignItems: 'center',
+    ...CARD_HOVER_FOOTER_STYLE,
     justifyContent: 'flex-end',
     flexWrap: 'wrap',
-    gap: 6,
-    fontSize: FONT_SIZE_MICRO,
-    lineHeight: '16px',
-    color: 'var(--dsw-alias-label-tertiary)',
     minHeight: 16,
   },
   turnHeader: {
@@ -201,19 +209,6 @@ const styles = {
     gap: 4,
     flex: 'none',
     minWidth: 0,
-  },
-  turnHeaderHoverOverlay: {
-    position: 'absolute',
-    right: 0,
-    top: '50%',
-    transform: 'translateY(-50%)',
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 2,
-    paddingLeft: 6,
-    borderRadius: 'var(--dsw-radius-sm, 6px)',
-    background: 'var(--dsw-alias-bg-base)',
-    zIndex: 2,
   },
   turnHeaderToggle: {
     display: 'flex',
@@ -498,11 +493,12 @@ export function useContinuousChatScroll({
   const scrollToBottom = useCallback(() => {
     followingRef.current = true
     setFollowingTail(true)
+    const el = scrollRef.current
     if (virtualized) {
+      if (el !== null) el.dataset.acpJumpKind = 'bottom'
       setJumpNonce(n => n + 1)
       return
     }
-    const el = scrollRef.current
     if (el !== null) jumpNow(el)
   }, [jumpNow, virtualized])
 
@@ -735,7 +731,7 @@ export const ConversationUserRow = memo(function ConversationUserRow({
       </div>
       {footer !== undefined && footer !== null ? (
         <div
-          className="acp-room-post-foot"
+          className={`acp-room-post-foot ${CARD_HOVER_FOOTER_CLASS}`}
           style={styles.userFoot}
           data-always-visible={alwaysShowFooter ? '' : undefined}
           data-conversation-user-foot=""
@@ -819,11 +815,11 @@ export const ConversationTurnHeader = memo(function ConversationTurnHeader({
     onProcessKeyDown?.(e)
   }, [onProcessKeyDown, onToggleProcess])
 
-  const hoverOverlayActions = !alwaysShowActions && actions !== undefined && actions !== null
-  const showTrail = pinnedActions !== undefined || (alwaysShowActions && actions !== undefined && actions !== null)
+  const hasActions = actions !== undefined && actions !== null
+  const showTrail = (pinnedActions !== undefined && pinnedActions !== null) || hasActions
 
   return (
-    <div style={{ ...styles.turnHeader, position: 'relative' }} data-conversation-turn-header="" data-turn-head="">
+    <div style={styles.turnHeader} data-conversation-turn-header="" data-turn-head="">
       {isToggleable ? (
         <div
           ref={processTriggerRef as RefObject<HTMLDivElement>}
@@ -846,28 +842,20 @@ export const ConversationTurnHeader = memo(function ConversationTurnHeader({
           {lead !== undefined ? processIndicator : null}
         </div>
       )}
-      {hoverOverlayActions ? (
-        <span
-          className="acp-turn-hover-actions"
-          style={pinnedActions !== undefined ? { ...styles.turnHeaderHoverOverlay, right: 28 } : styles.turnHeaderHoverOverlay}
-          data-turn-hover-overlay=""
-        >
-          {actions}
-        </span>
-      ) : null}
       {showTrail ? (
         <div style={styles.turnHeaderTrail}>
-          {pinnedActions !== undefined && pinnedActions !== null ? (
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
-              {pinnedActions}
-            </span>
-          ) : null}
-          {alwaysShowActions && actions !== undefined && actions !== null ? (
+          {hasActions ? (
             <span
-              data-always-visible=""
+              className={alwaysShowActions ? undefined : 'acp-turn-hover-actions'}
+              data-always-visible={alwaysShowActions ? '' : undefined}
               style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
             >
               {actions}
+            </span>
+          ) : null}
+          {pinnedActions !== undefined && pinnedActions !== null ? (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+              {pinnedActions}
             </span>
           ) : null}
         </div>
@@ -924,6 +912,32 @@ export function VirtualizedFlowList({
   dataAttributes,
 }: VirtualizedFlowListProps): ReactNode {
   const [viewportHeight, setViewportHeight] = useState(0)
+  // 2.1.2 E: Only activate the ~50% bottom reading spacer when the latest card is tall (>= 1/3 viewport);
+  // short/collapsed/running latest cards keep minimal `paddingEnd` so landing sits flush at the bottom.
+  const [lastCardNeedsSpacer, setLastCardNeedsSpacer] = useState(false)
+  const [lastMeasuredVersion, setLastMeasuredVersion] = useState(0)
+  const countRef = useRef(count)
+  countRef.current = count
+  const resetKeyRef = useRef<string | undefined>(resetKey)
+  resetKeyRef.current = resetKey
+  const lastItemKey = count > 0 ? getItemKey(count - 1) : undefined
+  const lastScopedKey = lastItemKey === undefined ? undefined : `${resetKey ?? ''}\0${String(lastItemKey)}`
+  const lastScopedKeyRef = useRef<string | undefined>(lastScopedKey)
+  lastScopedKeyRef.current = lastScopedKey
+  const measuredLastRef = useRef<{ readonly scopedKey: string; readonly height: number } | undefined>(undefined)
+  const postMeasurePendingKeyRef = useRef<string | undefined>(undefined)
+  const flowRootRef = useRef<HTMLDivElement>(null)
+
+  // Scope virtualizer's internal `itemSizeCache` keys by `resetKey` so switching views
+  // (e.g. Focus Direct expanded card -> Group Room collapsed card with identical `postSeq:chatId` key)
+  // NEVER reuses a stale height from the previous view, while keeping DOM `data-virtual-key` unchanged.
+  const virtualGetItemKey = useCallback(
+    (index: number) => {
+      const raw = getItemKey(index)
+      return resetKey === undefined ? raw : `${resetKey}\0${String(raw)}`
+    },
+    [getItemKey, resetKey],
+  )
 
   const observeElementRect = useCallback(
     (instance: Virtualizer<HTMLDivElement, Element>, cb: (rect: { width: number; height: number }) => void) => {
@@ -949,23 +963,38 @@ export function VirtualizedFlowList({
 
   const measureElement = useCallback(
     (el: Element, _entry: ResizeObserverEntry | undefined, instance: Virtualizer<HTMLDivElement, Element>): number => {
-      const height = el.getBoundingClientRect().height
-      if (height > 0) return height
+      const rectHeight = el.getBoundingClientRect().height
       const idx = Number(el.getAttribute('data-index'))
-      return Number.isFinite(idx) ? instance.options.estimateSize(idx) : 120
+      const height = rectHeight > 0
+        ? rectHeight
+        : (Number.isFinite(idx) ? instance.options.estimateSize(idx) : 120)
+      if (Number.isFinite(idx) && idx === countRef.current - 1 && lastScopedKeyRef.current !== undefined) {
+        const scopedKey = lastScopedKeyRef.current
+        const prev = measuredLastRef.current
+        if (prev === undefined || prev.scopedKey !== scopedKey || Math.abs(prev.height - height) >= 2) {
+          measuredLastRef.current = { scopedKey, height }
+          if (postMeasurePendingKeyRef.current === scopedKey) {
+            postMeasurePendingKeyRef.current = undefined
+            pendingAnchorRef.current = true
+            setLastMeasuredVersion(v => v + 1)
+          }
+        }
+      }
+      return height
     },
     [],
   )
 
-  const effectivePaddingEnd = dynamicReadingSpacer
+  const activeReadingSpacerPx = dynamicReadingSpacer && lastCardNeedsSpacer
     ? Math.max(paddingEnd, viewportHeight > 0 ? Math.round(viewportHeight * READING_SPACER_RATIO) : 240)
-    : paddingEnd
+    : 0
+  const effectivePaddingEnd = activeReadingSpacerPx > 0 ? activeReadingSpacerPx : paddingEnd
 
   const virtualizer = useVirtualizer({
     count,
     getScrollElement: () => scrollRef.current,
     estimateSize,
-    getItemKey,
+    getItemKey: virtualGetItemKey,
     gap,
     overscan,
     paddingEnd: effectivePaddingEnd,
@@ -997,7 +1026,6 @@ export function VirtualizedFlowList({
 
   const items = virtualizer.getVirtualItems()
   const totalSize = virtualizer.getTotalSize()
-  const lastItemKey = count > 0 ? getItemKey(count - 1) : undefined
 
   const prevStateRef = useRef<{
     resetKey?: string
@@ -1006,9 +1034,14 @@ export function VirtualizedFlowList({
     jumpNonce: number
   }>({ resetKey: undefined, count: 0, lastItemKey: undefined, jumpNonce: -1 })
   const pendingAnchorRef = useRef(false)
+  const pendingJumpBottomRef = useRef(false)
 
-  // Reading-space positioning:
-  // - Initial open, new item appended, or explicit `↓` jump -> anchor latest item in upper ~1/3.
+  // Adaptive reading-space positioning (2.1.2 E):
+  // - Initial open / group switch / new turn:
+  //   - Latest card height >= 1/3 viewport -> keep D103 upper-1/3 landing with reading space.
+  //   - Latest card height < 1/3 viewport (or unmeasured first frame) -> land flush bottom with zero empty void,
+  //     then run ONE single correction once `measureElement` reports the real height.
+  // - Explicit floating「回到最新 ↓」click (`el.dataset.acpJumpKind === 'bottom'`) -> jump to latest bottom (unchanged).
   // - Streaming growth within the same item -> hold viewport still until content exceeds 78% of viewport.
   useLayoutEffect(() => {
     if (!followBottom || count <= 0) return
@@ -1016,7 +1049,18 @@ export function VirtualizedFlowList({
     if (el === null) return
 
     const prev = prevStateRef.current
-    const isAnchorTrigger = prev.resetKey !== resetKey
+    const isResetSwitch = prev.resetKey !== resetKey
+    const isExplicitJump = !isResetSwitch && el.dataset.acpJumpKind === 'bottom'
+    if (el.dataset.acpJumpKind !== undefined) delete el.dataset.acpJumpKind
+    if (isResetSwitch) {
+      if (measuredLastRef.current?.scopedKey !== lastScopedKey) {
+        measuredLastRef.current = undefined
+      }
+      pendingJumpBottomRef.current = false
+    } else if (isExplicitJump) {
+      pendingJumpBottomRef.current = true
+    }
+    const isAnchorTrigger = isResetSwitch
       || prev.jumpNonce !== jumpNonce
       || count > prev.count
       || prev.lastItemKey !== lastItemKey
@@ -1024,48 +1068,71 @@ export function VirtualizedFlowList({
 
     if (isAnchorTrigger) {
       pendingAnchorRef.current = true
+      if (!isExplicitJump && lastScopedKey !== undefined && measuredLastRef.current?.scopedKey !== lastScopedKey) {
+        postMeasurePendingKeyRef.current = lastScopedKey
+      }
     }
 
     const activeHeight = el.clientHeight > 0 ? el.clientHeight : (viewportHeight > 0 ? viewportHeight : DEFAULT_INITIAL_RECT.height)
-    const activeSpacerPx = Math.min(effectivePaddingEnd, Math.round(activeHeight * READING_SPACER_RATIO))
     const lastVItem = items.find(v => v.index === count - 1)
+    const measuredLastHeight = lastScopedKey !== undefined && measuredLastRef.current?.scopedKey === lastScopedKey
+      ? measuredLastRef.current.height
+      : undefined
+    const effectiveLastSize = measuredLastHeight ?? lastVItem?.size
+
+    if (pendingAnchorRef.current && !pendingJumpBottomRef.current) {
+      // Sync spacer requirement before applying the final anchor position so short cards never carry a 50% void
+      // and tall cards always get enough space to anchor cleanly at upper ~1/3.
+      const wantsSpacer = dynamicReadingSpacer
+        && effectiveLastSize !== undefined
+        && activeHeight > 0
+        && effectiveLastSize >= activeHeight * READING_ANCHOR_MIN_HEIGHT_RATIO
+      if (wantsSpacer !== lastCardNeedsSpacer) {
+        setLastCardNeedsSpacer(wantsSpacer)
+        return
+      }
+    }
+
+    const activeSpacerPx = activeReadingSpacerPx > 0
+      ? Math.min(activeReadingSpacerPx, Math.round(activeHeight * READING_SPACER_RATIO))
+      : 0
     const effectiveTotalSize = Math.max(totalSize, el.scrollHeight)
 
     if (pendingAnchorRef.current && lastVItem === undefined) {
-      // Last item is currently unmounted (e.g. jumping down from Turn 1): move scrollport into its vicinity first.
-      const coarse = computeReadingScrollTarget({
-        mode: 'anchor',
-        viewportHeight: activeHeight,
-        currentScrollTop: el.scrollTop,
-        totalSize: effectiveTotalSize,
-        readingSpacerPx: activeSpacerPx,
-        lastItemStart: undefined,
-        lastItemSize: undefined,
-      })
-      if (coarse !== undefined && Math.abs(el.scrollTop - coarse) >= 1) {
-        el.dataset.acpProgrammaticTop = String(coarse)
-        el.dataset.acpAnchoredTop = String(coarse)
-        el.scrollTop = coarse
-      }
-      if (totalSize >= effectiveTotalSize) {
-        virtualizer.scrollToIndex(count - 1, { align: 'start' })
+      // Last item is currently unmounted: move virtualizer to the tail using its own scrollable
+      // bound (`totalSize - activeHeight`) so TanStack Virtual never clamps backward past
+      // `acpProgrammaticTop` and trips scroll-up unfollow.
+      const wakeOffset = Math.max(0, totalSize - activeHeight)
+      el.dataset.acpProgrammaticTop = String(wakeOffset)
+      el.dataset.acpAnchoredTop = String(wakeOffset)
+      virtualizer.scrollToOffset(wakeOffset)
+      if (Math.abs(el.scrollTop - wakeOffset) >= 1) {
+        el.scrollTop = wakeOffset
       }
       return
     }
 
     const mode: 'anchor' | 'grow' = pendingAnchorRef.current ? 'anchor' : 'grow'
-    const target = computeReadingScrollTarget({
-      mode,
-      viewportHeight: activeHeight,
-      currentScrollTop: el.scrollTop,
-      totalSize: effectiveTotalSize,
-      readingSpacerPx: activeSpacerPx,
-      lastItemStart: effectiveTotalSize > totalSize ? undefined : lastVItem?.start,
-      lastItemSize: effectiveTotalSize > totalSize ? undefined : lastVItem?.size,
-    })
+    const forceFlushBottom = pendingJumpBottomRef.current
+    const flowTopOffset = flowRootRef.current?.offsetTop ?? 0
+    const target = forceFlushBottom
+      ? Math.max(0, Math.round(effectiveTotalSize - activeSpacerPx - activeHeight))
+      : computeReadingScrollTarget({
+          mode,
+          viewportHeight: activeHeight,
+          currentScrollTop: el.scrollTop,
+          totalSize: effectiveTotalSize,
+          readingSpacerPx: activeSpacerPx,
+          lastItemStart: lastVItem === undefined ? undefined : lastVItem.start + flowTopOffset,
+          lastItemSize: effectiveLastSize,
+        })
 
     if (pendingAnchorRef.current && lastVItem !== undefined) {
       pendingAnchorRef.current = false
+      pendingJumpBottomRef.current = false
+      if (measuredLastHeight !== undefined) {
+        postMeasurePendingKeyRef.current = undefined
+      }
     }
 
     if (target !== undefined && Math.abs(el.scrollTop - target) >= 1) {
@@ -1073,10 +1140,11 @@ export function VirtualizedFlowList({
       el.dataset.acpAnchoredTop = String(target)
       el.scrollTop = target
     }
-  }, [count, effectivePaddingEnd, followBottom, items, jumpNonce, lastItemKey, resetKey, scrollRef, tailSignal, totalSize, viewportHeight, virtualizer])
+  }, [activeReadingSpacerPx, count, dynamicReadingSpacer, followBottom, items, jumpNonce, lastCardNeedsSpacer, lastItemKey, lastMeasuredVersion, lastScopedKey, resetKey, scrollRef, tailSignal, totalSize, viewportHeight, virtualizer])
 
   return (
     <div
+      ref={flowRootRef}
       style={{
         position: 'relative',
         flex: 'none',
@@ -1088,7 +1156,7 @@ export function VirtualizedFlowList({
       data-virtual-total={count}
       data-virtual-mounted={items.length}
       data-virtual-reset-key={resetKey}
-      data-reading-spacer={effectivePaddingEnd}
+      data-reading-spacer={activeReadingSpacerPx}
       onLoadCapture={handleImageLoadCapture}
       {...dataAttributes}
     >
@@ -1097,7 +1165,7 @@ export function VirtualizedFlowList({
           key={vItem.key}
           data-index={vItem.index}
           data-virtual-row={vItem.index}
-          data-virtual-key={String(vItem.key)}
+          data-virtual-key={String(getItemKey(vItem.index))}
           ref={virtualizer.measureElement}
           style={{
             position: 'absolute',

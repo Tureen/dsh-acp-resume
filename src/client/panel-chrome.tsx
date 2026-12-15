@@ -259,6 +259,57 @@ export function IconCloseOutlineRegular({ size = 12 }: { readonly size?: number 
   return <span aria-hidden="true" style={{ fontSize: size, lineHeight: 1 }}>×</span>
 }
 
+/** Official `IconCopyOutlineRegular` resolved lazily for safe jsdom test mocks (D127). */
+export function IconCopyOutlineRegular({ size = 14 }: { readonly size?: number }): ReactNode {
+  const Official = optionalPrimitive<(p: { readonly size?: number }) => ReactNode>('IconCopyOutlineRegular')
+  if (Official !== undefined) return <Official size={size} />
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </svg>
+  )
+}
+
+/** Official `IconCheckOutlineRegular` resolved lazily for copy feedback (D127). */
+export function IconCheckOutlineRegular({ size = 14 }: { readonly size?: number }): ReactNode {
+  const Official = optionalPrimitive<(p: { readonly size?: number }) => ReactNode>('IconCheckOutlineRegular')
+  if (Official !== undefined) return <Official size={size} />
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polyline points="20 6 9 17 4 12" />
+    </svg>
+  )
+}
+
+/** Official `IconFullscreenOutlineRegular` resolved lazily for direct "Open full conversation" action (2.1.2). */
+export function IconFullscreenOutlineRegular({ size = 14 }: { readonly size?: number }): ReactNode {
+  const Official = optionalPrimitive<(p: { readonly size?: number }) => ReactNode>('IconFullscreenOutlineRegular')
+  if (Official !== undefined) return <Official size={size} />
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polyline points="15 3 21 3 21 9" />
+      <polyline points="9 21 3 21 3 15" />
+      <line x1="21" y1="3" x2="14" y2="10" />
+      <line x1="3" y1="21" x2="10" y2="14" />
+    </svg>
+  )
+}
+
+/** Unified hover-reveal class shared by BOTH User Post footers and Bot Reply footers (D127 + 2.1.2). */
+export const CARD_HOVER_FOOTER_CLASS = 'acp-card-hover-reveal'
+
+/** Unified quiet footer style key shared by User Post footers and Bot Reply footers (D127 + 2.1.2). */
+export const CARD_HOVER_FOOTER_STYLE: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 6,
+  fontSize: FONT_SIZE_MICRO,
+  lineHeight: '16px',
+  color: 'var(--dsw-alias-label-tertiary)',
+  fontVariantNumeric: 'tabular-nums',
+}
+
 /** Crisp 24-grid stroke reply-arrow glyph matching DSH iconography (`currentColor`, zero hardcoded colors, D100 Round-3). */
 export function ReplyGlyph({ size = 13 }: { readonly size?: number }): ReactNode {
   return (
@@ -472,12 +523,8 @@ const MARKDOWN_COMPACT_CSS = `
 .acp-io-section::-webkit-scrollbar-track { margin: 6px 0; }
 .acp-terminal-body { --dsl-terminal-font: var(--dsw-font-markdown-code-block-small, 400 12px/18px var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace))); --dsl-terminal-line-height: 18px; --dsl-terminal-output-max-height: 224px; --dsl-terminal-gutter: 14px; --dsl-terminal-command-whitespace: pre-wrap; --dsl-terminal-line-whitespace: pre-wrap; margin: 0; border: 0.5px solid var(--dsw-alias-border-l1); }
 .acp-config-title { color: var(--dsw-alias-label-secondary); font-weight: 500; }
-.acp-room-post .acp-room-post-foot { opacity: 0; transition: opacity var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease); }
-.acp-room-post:hover .acp-room-post-foot, .acp-room-post:focus-within .acp-room-post-foot, .acp-room-post .acp-room-post-foot[data-always-visible] { opacity: 1; }
-.acp-room-post .acp-post-hover-actions { opacity: 0; transition: opacity var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease); }
-.acp-room-post:hover .acp-post-hover-actions, .acp-room-post:focus-within .acp-post-hover-actions { opacity: 1; }
-.acp-turn-row .acp-turn-hover-actions { opacity: 0; pointer-events: none; transition: opacity var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease); }
-.acp-turn-row:hover .acp-turn-hover-actions, .acp-turn-row:focus-within .acp-turn-hover-actions, .acp-turn-row:has([aria-expanded="true"]) .acp-turn-hover-actions, .acp-turn-row .acp-turn-hover-actions[data-always-visible] { opacity: 1; pointer-events: auto; }
+.acp-room-post .acp-room-post-foot, .acp-room-post .acp-card-hover-reveal, .acp-turn-row .acp-card-hover-reveal, .acp-turn-row .acp-turn-hover-actions { opacity: 0; pointer-events: none; transition: opacity var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease); }
+.acp-room-post:hover .acp-room-post-foot, .acp-room-post:focus-within .acp-room-post-foot, .acp-room-post .acp-room-post-foot[data-always-visible], .acp-room-post:hover .acp-card-hover-reveal, .acp-room-post:focus-within .acp-card-hover-reveal, .acp-room-post .acp-card-hover-reveal[data-always-visible], .acp-turn-row:hover .acp-card-hover-reveal, .acp-turn-row:focus-within .acp-card-hover-reveal, .acp-turn-row:has([data-menu-open="true"]) .acp-card-hover-reveal, .acp-turn-row .acp-card-hover-reveal[data-always-visible], .acp-turn-row:hover .acp-turn-hover-actions, .acp-turn-row:focus-within .acp-turn-hover-actions, .acp-turn-row:has([data-menu-open="true"]) .acp-turn-hover-actions, .acp-turn-row .acp-turn-hover-actions[data-always-visible] { opacity: 1; pointer-events: auto; }
 .acp-room-header-toggle { transition: background-color var(--ds-transition-duration-fast, 100ms) var(--ds-ease-in-out, ease); }
 .acp-room-header-toggle:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .acp-room-header-toggle:focus-visible { outline: 1.5px solid var(--dsw-alias-state-business-primary); outline-offset: -1px; }

@@ -323,7 +323,8 @@ describe('D105 Conversation Flow Stance, Element Subtraction, Deliverables, Runn
     const pillA = container.querySelector('[data-room-member-pill="chat-a"]')!
     const pillB = container.querySelector('[data-room-member-pill="chat-b"]')!
     expect(pillA.querySelector('[data-room-member-cwd-diff]')).toBeNull()
-    expect(pillA.querySelector('[data-room-member-host="chat-a"]')?.textContent).toBe(zh.workbenchGroupHostBadge)
+    // 2.1.2 B: Top member strip omits redundant `默认接话` badge
+    expect(pillA.querySelector('[data-room-member-host="chat-a"]')).toBeNull()
     expect(pillA.querySelector('[data-bot-avatar-badge]')).toBeNull()
     expect(pillB.querySelector('[data-bot-avatar-badge="running"]')).not.toBeNull()
     expect(pillB.getAttribute('data-room-member-action')).toBe('open')
