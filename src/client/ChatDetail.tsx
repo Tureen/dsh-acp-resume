@@ -526,7 +526,6 @@ const ContinuousTurnRow = memo(function ContinuousTurnRow({
   t,
 }: ContinuousTurnRowProps): ReactNode {
   const [diagOpen, setDiagOpen] = useState(false)
-  const [replyOpen, setReplyOpen] = useState(false)
   const processTriggerRef = useRef<HTMLButtonElement>(null)
   const fullEntry = full?.status === 'ready' && full.entry.kind === 'turn' ? full.entry : undefined
   const message = fullEntry?.message ?? item.message
@@ -591,8 +590,6 @@ const ContinuousTurnRow = memo(function ContinuousTurnRow({
       ) : null}
     </span>
   )
-
-  const foldReply = processFirst && hasProcess && replyText.trim() !== ''
 
   const replyBodyNode = (
     <div style={styles.turnReplyBody} data-full="output" data-turn-reply-body="">
@@ -698,26 +695,7 @@ const ContinuousTurnRow = memo(function ContinuousTurnRow({
             ) : null}
           </div>
         ) : null}
-        {foldReply ? (
-          <div style={styles.turnReplyFoldedWrap} data-bot-detail-reply-fold={item.seq}>
-            <DisclosureRow
-              icon={null}
-              expandable
-              expandOnRowClick
-              open={replyOpen}
-              title={t('botDetailReplyFold', { count: replyCharCount })}
-              onToggle={() => {
-                setReplyOpen(v => {
-                  const next = !v
-                  if (next && item.outputMore && !fullEntry) handleLoadFull()
-                  return next
-                })
-              }}
-            >
-              {replyOpen ? replyBodyNode : null}
-            </DisclosureRow>
-          </div>
-        ) : replyBodyNode}
+        {replyBodyNode}
         {item.stopReason === 'aborted' && (output !== '' || fallbackText !== undefined) && (
           <span style={styles.stoppedTag} data-turn-stopped-tag="">{t('turnStoppedTag')}</span>
         )}

@@ -134,7 +134,9 @@ describe('D112 Stage-1 Objective Bug Fixes', () => {
         t={t}
       />,
     )
-    expect(roomView.container.querySelector('[data-focus-reply-toggle="2"]')).not.toBeNull()
+    // D123 Decision #2: Focus Direct View renders reply body directly (no reply-fold button AND no Group Room expand button).
+    expect(roomView.container.querySelector('[data-focus-reply-toggle="2"]')).toBeNull()
+    expect(roomView.container.querySelector('[data-room-reply-full]')).not.toBeNull()
     expect(roomView.container.querySelector('[data-room-expand-btn="2"]')).toBeNull()
 
     const memView = render(

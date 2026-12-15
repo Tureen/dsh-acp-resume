@@ -468,11 +468,8 @@ describe('D105 Conversation Flow Stance, Element Subtraction, Deliverables, Runn
     expect(botView.container.querySelector('[data-process-group]')).toBeNull()
     // Thought opens expanded by default!
     expect(botView.container.querySelector('[data-block="thought"][data-open]')).not.toBeNull()
-    // Final reply is folded behind 「回复（N 字）」 until clicked!
-    const replyFold = botView.container.querySelector('[data-bot-detail-reply-fold="1"]')!
-    expect(replyFold).not.toBeNull()
-    expect(botView.container.querySelector('[data-turn-reply-body]')).toBeNull()
-    fireEvent.click(replyFold.querySelector('[data-disclosure-toggle]')!)
+    // D123 Decision #2 (revises D105/D107): Final reply is ALWAYS visible directly (no reply-fold control)!
+    expect(botView.container.querySelector('[data-bot-detail-reply-fold="1"]')).toBeNull()
     expect(botView.container.querySelector('[data-turn-reply-body]')?.textContent).toContain('已完成路由分析')
     // Unified 736px reading column on settled turn row!
     const turnRow = botView.container.querySelector('[data-turn-row="1"]') as HTMLElement

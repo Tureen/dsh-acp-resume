@@ -365,9 +365,10 @@ describe('D107 S1 Focus Direct View + S3 BotAvatar + S2 Tiered Board UI + Markdo
     await waitFor(() => {
       expect(focusView.container.querySelector('[data-focus-bot-memory-text]')?.textContent).toContain('先跑单测再提交')
     })
-    // In Focus Direct View, all 11 replies of chat-a are visible & process-first reply fold toggle exists
+    // In Focus Direct View, all 11 replies of chat-a are visible & reply bodies render directly without fold control (D123 Decision #2)
     expect(focusView.container.querySelectorAll('[data-room-reply]').length).toBe(11)
-    expect(focusView.container.querySelector('[data-focus-reply-toggle]')).not.toBeNull()
+    expect(focusView.container.querySelector('[data-focus-reply-toggle]')).toBeNull()
+    expect(focusView.container.querySelector('[data-room-reply-full]')).not.toBeNull()
 
     // Sending a message in Focus Direct View calls `onSendDirectMessage` directly (never group post!)
     const input = focusView.container.querySelector('[data-room-input]') as HTMLTextAreaElement

@@ -2370,14 +2370,15 @@ const GroupReplyCard = memo(function GroupReplyCard({
 }): ReactNode {
   const cardKey = explicitCardKey ?? `${entry.inReplyToSeq > 0 ? entry.inReplyToSeq : entry.seq}:${entry.chatId}`
   const processTriggerRef = useRef<HTMLButtonElement>(null)
-  const [focusReplyOpen, setFocusReplyOpen] = useState(false)
+  const [focusProcessOpen, setFocusProcessOpen] = useState(false)
+  const [copiedReply, setCopiedReply] = useState(false)
   const [compactedDetailOpen, setCompactedDetailOpen] = useState(false)
   const [fullState, setFullState] = useState<
     | { readonly status: 'idle' | 'loading' | 'error' }
     | { readonly status: 'ready'; readonly entry: FullEntry }
   >({ status: 'idle' })
 
-  // Load full turn blocks when expanded OR in S1 Focus Direct View (process-first, D105/D107).
+  // Load full turn blocks when expanded in Group Room OR in Focus Direct View (to know step count & expand process on demand, D107 / D123).
   useEffect(() => {
     if ((!expanded && !focusMode) || entry.turnSeq <= 0 || fullState.status === 'ready') return
     let alive = true
@@ -2424,6 +2425,24 @@ const GroupReplyCard = memo(function GroupReplyCard({
     return extractReplyHandoffProposals(entry.output, entry.chatId, mentionCandidates).length > 0
   }, [entry.chatId, entry.output, entry.stopReason, handoffTraces?.length, mentionCandidates])
 
+  const focusStepCount = processBlocks.length > 0 ? processBlocks.length : (entry.toolCallCount ?? 0)
+  const hasFocusProcess = focusStepCount > 0
+  const handleToggleFocusProcess = useCallback(() => {
+    setFocusProcessOpen(v => !v)
+  }, [])
+  const handleFocusProcessEsc = useCallback((e: React.KeyboardEvent) => {
+    if (e.key !== 'Escape' || !focusProcessOpen) return
+    e.preventDefault()
+    e.stopPropagation()
+    setFocusProcessOpen(false)
+    requestAnimationFrame(() => { processTriggerRef.current?.focus() })
+  }, [focusProcessOpen])
+  const handleCopyFocusReply = useCallback(() => {
+    if (!hasMainOutput) return
+    try { void navigator.clipboard?.writeText(entry.output) } catch { /* ignore */ }
+    setCopiedReply(true)
+    setTimeout(() => { setCopiedReply(false) }, 1400)
+  }, [entry.output, hasMainOutput])
   const handleToggleProcess = useCallback(() => { onToggleExpand(cardKey, { openProcess: true }) }, [cardKey, onToggleExpand])
   const handleExpandFull = useCallback(() => { onToggleExpand(cardKey, { openProcess: false }) }, [cardKey, onToggleExpand])
   const handleSummaryClick = useCallback(() => {
@@ -2510,11 +2529,23 @@ const GroupReplyCard = memo(function GroupReplyCard({
         </>
       )}
       processLabel={processLabel}
-      processExpanded={focusMode ? true : expanded}
+      processExpanded={focusMode ? focusProcessOpen : expanded}
       processTriggerRef={processTriggerRef}
-      onToggleProcess={focusMode ? undefined : handleToggleProcess}
-      onProcessKeyDown={focusMode ? undefined : handleProcessEsc}
-      actions={!authorDeleted && !focusMode ? (
+      onToggleProcess={focusMode ? (hasFocusProcess ? handleToggleFocusProcess : undefined) : handleToggleProcess}
+      onProcessKeyDown={focusMode ? (hasFocusProcess ? handleFocusProcessEsc : undefined) : handleProcessEsc}
+      actions={focusMode ? (
+        hasMainOutput ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            style={{ ...GHOST_LINK_STYLE, height: 22, padding: '0 6px', fontSize: FONT_SIZE_MICRO, flex: 'none' }}
+            data-focus-copy-reply={entry.seq}
+            onClick={handleCopyFocusReply}
+          >
+            {t(copiedReply ? 'roomCopiedPrompt' : 'roomCopyPrompt')}
+          </Button>
+        ) : undefined
+      ) : !authorDeleted ? (
         <>
           <Button
             size="sm"
@@ -2555,52 +2586,60 @@ const GroupReplyCard = memo(function GroupReplyCard({
       >
         {headerNode}
       </div>
-      {/* S1 Focus Direct View: process expanded by default, final reply folded behind `回复（N 字）▸` (D105/D107). */}
+      {/* D123 H1 + Decision #2 (revises D107): In Focus Direct View, reply body is ALWAYS expanded (no reply-fold control);
+          settled process collapses to a single clickable row (`过程（N 步）▸`, also toggled by card header) and opens with `ungroupedProcess`. */}
       {focusMode ? (
         <>
-          <div style={styles.replyBlocksBox} data-room-focus-process="" data-room-reading-col="">
-            {fullState.status === 'loading' ? (
-              <p style={styles.noticeText}>{t('loadingFull')}</p>
-            ) : fullState.status === 'error' ? (
-              <p role="alert" style={styles.errorText}>{t('roomLoadError')}</p>
-            ) : processBlocks.length > 0 ? (
-              <TurnBlocks
-                blocks={processBlocks}
-                live={false}
-                cwd={entry.cwd}
-                defaultExpandProcess
-                t={t}
-              />
-            ) : null}
-          </div>
+          {hasFocusProcess ? (
+            <div style={styles.replyBody} data-room-reading-col="">
+              <Button
+                size="sm"
+                variant="ghost"
+                style={styles.focusReplyFoldBtn}
+                data-focus-process-toggle={entry.seq}
+                aria-expanded={focusProcessOpen}
+                onClick={handleToggleFocusProcess}
+              >
+                <span>{focusProcessOpen ? '▾' : '▸'}</span>
+                <span>
+                  {focusStepCount > 0
+                    ? t('focusProcessFold', { count: focusStepCount })
+                    : t('focusProcessFoldGeneric')}
+                </span>
+              </Button>
+              {focusProcessOpen ? (
+                <div style={styles.replyBlocksBox} data-room-focus-process="" tabIndex={-1} onKeyDown={handleFocusProcessEsc}>
+                  {fullState.status === 'loading' ? (
+                    <p style={styles.noticeText}>{t('loadingFull')}</p>
+                  ) : fullState.status === 'error' ? (
+                    <p role="alert" style={styles.errorText}>{t('roomLoadError')}</p>
+                  ) : processBlocks.length > 0 ? (
+                    <TurnBlocks
+                      blocks={processBlocks}
+                      live={false}
+                      cwd={entry.cwd}
+                      defaultExpandProcess
+                      ungroupedProcess
+                      t={t}
+                    />
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
           <div style={styles.replyBody} data-room-reply-body="" data-room-reading-col="">
             {hasMainOutput ? (
-              <>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  style={styles.focusReplyFoldBtn}
-                  data-focus-reply-toggle={entry.seq}
-                  aria-expanded={focusReplyOpen}
-                  onClick={() => { setFocusReplyOpen(v => !v) }}
+              <div data-room-reply-full="">
+                <AcpMarkdownLinks
+                  cwd={entry.cwd}
+                  chatId={entry.chatId}
+                  onPreviewFile={onPreviewFile}
+                  onOpenWorkspacePath={onOpenWorkspacePath}
+                  t={t}
                 >
-                  <span>{focusReplyOpen ? '▾' : '▸'}</span>
-                  <span>{t('botDetailReplyFold', { count: totalChars })}</span>
-                </Button>
-                {focusReplyOpen ? (
-                  <div data-room-reply-full="">
-                    <AcpMarkdownLinks
-                      cwd={entry.cwd}
-                      chatId={entry.chatId}
-                      onPreviewFile={onPreviewFile}
-                      onOpenWorkspacePath={onOpenWorkspacePath}
-                      t={t}
-                    >
-                      <DetailMarkdown text={entry.output} variant="body" t={t} />
-                    </AcpMarkdownLinks>
-                  </div>
-                ) : null}
-              </>
+                  <DetailMarkdown text={entry.output} variant="body" t={t} />
+                </AcpMarkdownLinks>
+              </div>
             ) : entry.stopReason === 'completed' ? (
               <p style={styles.noticeText} data-room-empty-reply="">{t('roomReplyEmptyText')}</p>
             ) : entry.stopReason === 'aborted' ? (
@@ -2918,6 +2957,9 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   const processTriggerRef = useRef<HTMLButtonElement>(null)
   const tailScrollRef = useRef<HTMLDivElement>(null)
   const [frame, setFrame] = useState<Extract<LiveFrame, { kind: 'snapshot' }> | undefined>(undefined)
+  // D123 Decision #2: In Focus Direct View, running process starts expanded by default (user may still collapse it).
+  const [focusRunningCollapsed, setFocusRunningCollapsed] = useState(false)
+  const effectiveExpanded = focusMode ? !focusRunningCollapsed : expanded
 
   // Observe live stream while visible so the tail window tracks current actions; stops immediately on leave (D46).
   useEffect(() => {
@@ -2952,31 +2994,37 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
 
   // Phase 3.6: Auto-scroll the fixed-height clipped (`overflowY: 'hidden'`) tail window to the latest step on every update.
   useLayoutEffect(() => {
-    if (expanded) return
+    if (effectiveExpanded) return
     const el = tailScrollRef.current
     if (el !== null) el.scrollTop = el.scrollHeight
-  }, [expanded, tailLines])
+  }, [effectiveExpanded, tailLines])
 
-  const handleToggle = useCallback(() => { onToggleExpand(cardKey, { openProcess: true }) }, [cardKey, onToggleExpand])
+  const handleToggle = useCallback(() => {
+    if (focusMode) setFocusRunningCollapsed(v => !v)
+    else onToggleExpand(cardKey, { openProcess: true })
+  }, [cardKey, focusMode, onToggleExpand])
   const handleExpandedHeaderClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    if (!expanded) return
+    if (!effectiveExpanded) return
     const target = e.target
     if (target instanceof HTMLElement && target.closest('button, a, [role="button"], [role="menuitem"]') !== null) return
-    onToggleExpand(cardKey)
-  }, [cardKey, expanded, onToggleExpand])
+    if (focusMode) setFocusRunningCollapsed(true)
+    else onToggleExpand(cardKey)
+  }, [cardKey, effectiveExpanded, focusMode, onToggleExpand])
   const handleTailClick = useCallback(() => {
     if (typeof window !== 'undefined' && window.getSelection?.()?.toString().trim() !== '') return
-    onToggleExpand(cardKey, { openProcess: true })
-  }, [cardKey, onToggleExpand])
+    if (focusMode) setFocusRunningCollapsed(false)
+    else onToggleExpand(cardKey, { openProcess: true })
+  }, [cardKey, focusMode, onToggleExpand])
   const handleProcessEsc = useCallback((e: React.KeyboardEvent) => {
-    if (e.key !== 'Escape' || !expanded) return
+    if (e.key !== 'Escape' || !effectiveExpanded) return
     e.preventDefault()
     e.stopPropagation()
-    onToggleExpand(cardKey)
+    if (focusMode) setFocusRunningCollapsed(true)
+    else onToggleExpand(cardKey)
     requestAnimationFrame(() => {
       processTriggerRef.current?.focus()
     })
-  }, [cardKey, expanded, onToggleExpand])
+  }, [cardKey, effectiveExpanded, focusMode, onToggleExpand])
   const handleOpenChat = useCallback(() => { onOpenChat(member.chatId) }, [member.chatId, onOpenChat])
   const handleQuickReply = useCallback(() => {
     onQuickReply(member.botId, member.chatId, member.name)
@@ -3020,7 +3068,7 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
           <LiveElapsed startedAt={effectiveStartedAt} now={now} t={t} label="bare" />
         </span>
       )}
-      processExpanded={expanded}
+      processExpanded={effectiveExpanded}
       processTriggerRef={processTriggerRef}
       onToggleProcess={handleToggle}
       onProcessKeyDown={handleProcessEsc}
@@ -3072,22 +3120,22 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
       style={styles.runningCardRow}
       data-room-card-key={cardKey}
       data-room-running-card={member.chatId}
-      data-room-running-expanded={expanded ? '' : undefined}
+      data-room-running-expanded={effectiveExpanded ? '' : undefined}
       data-room-flash-highlight={flashHighlight ? '' : undefined}
       data-detail-offscreen={!tabVisible ? '' : undefined}
-      onKeyDown={expanded ? handleProcessEsc : undefined}
+      onKeyDown={effectiveExpanded ? handleProcessEsc : undefined}
     >
       <div
-        style={expanded ? styles.replyHeaderExpanded : styles.replyStickyHeader}
-        data-room-sticky-header={expanded ? '' : undefined}
-        onClick={expanded ? handleExpandedHeaderClick : undefined}
+        style={effectiveExpanded ? styles.replyHeaderExpanded : styles.replyStickyHeader}
+        data-room-sticky-header={effectiveExpanded ? '' : undefined}
+        onClick={effectiveExpanded ? handleExpandedHeaderClick : undefined}
       >
         {headerNode}
       </div>
-      {expanded ? (
+      {effectiveExpanded ? (
         <div style={styles.liveExpandedBox} data-room-live-process="" data-room-reading-col="" tabIndex={-1} onKeyDown={handleProcessEsc}>
           {liveBlocks !== undefined && liveBlocks.length > 0 ? (
-            <TurnBlocks blocks={liveBlocks} live active={tabVisible} cwd={member.cwd} defaultExpandProcess t={t} />
+            <TurnBlocks blocks={liveBlocks} live active={tabVisible} cwd={member.cwd} defaultExpandProcess ungroupedProcess={focusMode} t={t} />
           ) : (
             <>
               {tailLines.map((line, idx) => (
