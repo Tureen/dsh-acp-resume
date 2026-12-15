@@ -77,6 +77,7 @@ import {
   SECONDARY_ROW_TEXT_STYLE,
   Tag,
   TextShimmer,
+  useInView,
   type MenuEntry,
 } from './panel-chrome.tsx'
 import { formatPanelDuration, formatSettledDuration, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
@@ -347,11 +348,38 @@ export const LIVE_TAIL_ROW_HEIGHT = 28
 export const LIVE_TAIL_ROW_GAP = 4
 export const LIVE_TAIL_VISIBLE_ROWS = 6
 export const LIVE_TAIL_PADDING_Y = 12
-/** Exact formula: 6 * 28 + 5 * 4 + 12 = 200px. */
+/** Exact formula: 6 * 28 + 5 * 4 + 12 = 200px (D124 Plan C: adaptive maxHeight cap). */
 export const LIVE_TAIL_WINDOW_HEIGHT =
   LIVE_TAIL_VISIBLE_ROWS * LIVE_TAIL_ROW_HEIGHT
   + (LIVE_TAIL_VISIBLE_ROWS - 1) * LIVE_TAIL_ROW_GAP
   + LIVE_TAIL_PADDING_Y
+
+/** D112 condition ② (2.1.1 revision) + D124 Plan C: At most 4 visible running cards breathe simultaneously. */
+export const MAX_BREATHING_RUNNING_CARDS = 4
+
+/**
+ * D124 Plan C: Derive human-readable running phase label key from the active TurnTimeline blocks.
+ * Active in-progress tool takes precedence; otherwise inspect the latest non-steer block.
+ */
+export function runningPhaseLabelKey(
+  blocks: readonly ViewBlock[] | undefined,
+): 'roomRunningPhaseTool' | 'roomRunningPhaseThought' | 'roomRunningPhaseReply' | 'dotTitleRunning' {
+  if (blocks === undefined || blocks.length === 0) return 'dotTitleRunning'
+  let latest: ViewBlock | undefined
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    const b = blocks[i]!
+    if (b.kind === 'steer') continue
+    if (b.kind === 'tool' && (b.status === 'in_progress' || b.status === 'pending')) {
+      return 'roomRunningPhaseTool'
+    }
+    if (latest === undefined) latest = b
+  }
+  if (latest === undefined) return 'dotTitleRunning'
+  if (latest.kind === 'tool') return 'roomRunningPhaseTool'
+  if (latest.kind === 'thought') return 'roomRunningPhaseThought'
+  if (latest.kind === 'text' && latest.text.trim() !== '') return 'roomRunningPhaseReply'
+  return 'dotTitleRunning'
+}
 
 export interface LiveTailLine {
   readonly key: string
@@ -708,11 +736,10 @@ const styles = {
     padding: '4px 8px',
     cursor: 'pointer',
   },
-  // 1.9.4.1 Bug ④ + D114/1.9.8 + Phase 3.6: Expanded running process box keeps the 200px floor of the collapsed tail box
-  // without any rounded/bordered card shell or left edge.
+  // D114/1.9.8 + D124 Plan C: Expanded running process box stays borderless & transparent,
+  // growing naturally with content instead of forcing an empty 200px gap.
   liveExpandedBox: {
     ...READING_COLUMN_STYLE,
-    minHeight: LIVE_TAIL_WINDOW_HEIGHT,
     display: 'flex',
     flexDirection: 'column',
     gap: 8,
@@ -974,6 +1001,16 @@ const styles = {
     color: 'var(--dsw-alias-label-tertiary)',
     whiteSpace: 'nowrap',
   },
+  // D124 Plan C: Running card header status uses brand blue for instant visual separation from settled gray cards.
+  replyStatusRunning: {
+    flex: 'none',
+    display: 'inline-flex',
+    alignItems: 'center',
+    fontSize: FONT_SIZE_SMALL,
+    fontWeight: 500,
+    color: 'var(--dsw-alias-state-business-primary)',
+    whiteSpace: 'nowrap',
+  },
   replyBody: {
     ...READING_COLUMN_STYLE,
     fontSize: FONT_SIZE_BODY,
@@ -1004,12 +1041,10 @@ const styles = {
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
-  // Phase 3.6: Collapsed running viewport = expanded TurnBlocks typography inside a fixed 200px (6 rows)
-  // borderless clipping window (`overflowY: 'hidden'`, zero scrollbar, no manual scroll, auto tail-follow).
+  // D124 Plan C: Adaptive collapsed tail window — fits content when short (zero blank void),
+  // caps at 200px (6 rows) with `overflowY: 'hidden'` and auto tail-follow when long.
   liveTailBox: {
     ...READING_COLUMN_STYLE,
-    height: LIVE_TAIL_WINDOW_HEIGHT,
-    minHeight: LIVE_TAIL_WINDOW_HEIGHT,
     maxHeight: LIVE_TAIL_WINDOW_HEIGHT,
     flex: 'none',
     overflowY: 'hidden',
@@ -1120,7 +1155,8 @@ const styles = {
     alignItems: 'center',
     gap: 6,
     minHeight: LIVE_TAIL_ROW_HEIGHT,
-    padding: '2px 0',
+    padding: '2px 6px',
+    borderRadius: 6,
     boxSizing: 'border-box',
     flex: 'none',
     ...SECONDARY_ROW_TEXT_STYLE,
@@ -1162,9 +1198,11 @@ const styles = {
   liveTailRecent: {
     color: 'var(--dsw-alias-label-secondary)',
   },
+  // D124 Plan C: Latest running step carries a quiet 5% brand tint (static, zero blink).
   liveTailLatest: {
     color: 'var(--dsw-alias-label-primary)',
     fontWeight: 500,
+    background: 'color-mix(in srgb, var(--dsw-alias-state-business-primary) 5%, transparent)',
   },
   liveTailFailed: {
     color: 'var(--dsw-alias-state-error-primary)',
@@ -2977,7 +3015,7 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   now,
   tabVisible,
   expanded,
-  showLiveCaret = true,
+  allowBreath = true,
   focusMode = false,
   flashHighlight = false,
   stopping,
@@ -2987,6 +3025,7 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   onQuickReply,
   onStopMember,
   onLiveActivity,
+  onRunningInViewChange,
   mentionCandidates,
   follow,
   t,
@@ -2999,8 +3038,8 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   readonly now: number
   readonly tabVisible: boolean
   readonly expanded: boolean
-  /** D122 H3: Enforce D112 condition ② (`<= 1` live caret across the entire room even when multiple Bots run concurrently). */
-  readonly showLiveCaret?: boolean
+  /** D124 Plan C + D112 condition ②: Allow pure-opacity 2s in-phase breathing on the avatar dot (capped ≤4 visible cards). */
+  readonly allowBreath?: boolean
   readonly focusMode?: boolean
   readonly flashHighlight?: boolean
   readonly stopping: boolean
@@ -3010,18 +3049,27 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   readonly onQuickReply: (botId: string | undefined, chatId: string, fallbackName: string) => void
   readonly onStopMember?: (chatId: string) => void
   readonly onLiveActivity?: (chatId: string) => void
+  readonly onRunningInViewChange?: (chatId: string, inView: boolean) => void
   readonly mentionCandidates?: readonly MentionCandidate[]
   readonly follow?: FollowTurn
   readonly t: PanelTranslate
 }): ReactNode {
   const inFlight = member.chat.inFlight
   const cardKey = explicitCardKey ?? `${inFlight?.handoffRootPostSeq ?? inFlight?.inReplyToSeq ?? 0}:${member.chatId}`
+  const [cardRef, cardInView] = useInView<HTMLElement>()
   const processTriggerRef = useRef<HTMLButtonElement>(null)
   const tailScrollRef = useRef<HTMLDivElement>(null)
   const [frame, setFrame] = useState<Extract<LiveFrame, { kind: 'snapshot' }> | undefined>(undefined)
   // D123 Decision #2: In Focus Direct View, running process starts expanded by default (user may still collapse it).
   const [focusRunningCollapsed, setFocusRunningCollapsed] = useState(false)
   const effectiveExpanded = focusMode ? !focusRunningCollapsed : expanded
+
+  // D124 Plan C: Notify parent only on viewport enter/leave transitions (0 calls during streaming frames).
+  useEffect(() => {
+    if (onRunningInViewChange === undefined) return
+    onRunningInViewChange(member.chatId, cardInView)
+    return () => { onRunningInViewChange(member.chatId, true) }
+  }, [cardInView, member.chatId, onRunningInViewChange])
 
   // Observe live stream while visible so the tail window tracks current actions; stops immediately on leave (D46).
   useEffect(() => {
@@ -3096,14 +3144,25 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   if (inFlight === undefined) return null
 
   const shortRepo = shortRepoName(member.cwd)
+  const phaseKey = runningPhaseLabelKey(liveBlocks)
+  const breatheActive = allowBreath && tabVisible && cardInView
   const headerNode = (
     <ConversationTurnHeader
       dotState={undefined}
-      stillDot={!tabVisible}
+      stillDot={!tabVisible || !cardInView}
       alwaysShowActions={false}
       lead={(
         <>
-          <BotAvatar botId={member.botId} chatId={member.chatId} name={member.name} avatar={member.avatar} size={18} badge="running" still />
+          <BotAvatar
+            botId={member.botId}
+            chatId={member.chatId}
+            name={member.name}
+            avatar={member.avatar}
+            size={18}
+            badge="running"
+            still={!breatheActive}
+            breathe={breatheActive}
+          />
           <span style={styles.replyAuthor} title={member.name}>{member.name}</span>
           {handoffFromName !== undefined ? (
             <span style={{ flex: '0 1 auto', minWidth: 0, overflow: 'hidden' }} title={t('roomHandoffFromBadge', { name: handoffFromName })}>
@@ -3124,10 +3183,10 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
         </>
       )}
       processLabel={(
-        <span style={styles.replyStatus}>
-          <span>{t('dotTitleRunning')}</span>
+        <span style={styles.replyStatusRunning} data-room-running-status="">
+          <span>{t(phaseKey)}</span>
           <MetaDot style={META_DOT_INLINE_STYLE} />
-          <LiveElapsed startedAt={effectiveStartedAt} now={now} t={t} label="bare" />
+          <LiveElapsed startedAt={effectiveStartedAt} now={now} t={t} label="bare" style={{ color: 'inherit' }} />
         </span>
       )}
       processExpanded={effectiveExpanded}
@@ -3178,13 +3237,14 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
 
   return (
     <article
+      ref={cardRef}
       className={flashHighlight ? 'acp-turn-row acp-turn-locate-flash' : 'acp-turn-row'}
       style={styles.runningCardRow}
       data-room-card-key={cardKey}
       data-room-running-card={member.chatId}
       data-room-running-expanded={effectiveExpanded ? '' : undefined}
       data-room-flash-highlight={flashHighlight ? '' : undefined}
-      data-detail-offscreen={!tabVisible ? '' : undefined}
+      data-detail-offscreen={(!tabVisible || !cardInView) ? '' : undefined}
       onKeyDown={effectiveExpanded ? handleProcessEsc : undefined}
     >
       <div
@@ -3255,9 +3315,6 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
                 <span style={styles.liveTailIcon} aria-hidden="true">{rowIcon}</span>
                 <span style={styles.liveTailTextWrap}>
                   <span style={styles.liveTailText}>{line.text}</span>
-                  {isLatest && showLiveCaret ? (
-                    <span className="acp-live-caret" data-live-caret="" aria-hidden="true" />
-                  ) : null}
                 </span>
                 {line.durationMs !== undefined ? (
                   <span style={styles.liveTailDuration}>{formatSettledDuration(t, line.durationMs)}</span>
@@ -3965,16 +4022,32 @@ export function GroupRoomView({
   )
   flowItemsRef.current = flowItems
 
-  // D122 H3 (re-verify): Pin the single live caret deterministically to the bottom-most collapsed
-  // running card — eliminates caret hopping/animation restart and causes ZERO GroupRoomView re-renders
-  // on alternating multi-Bot streaming frames (while preserving D112 ② `<= 1` & D113 A5).
-  const caretOwnerChatId = useMemo<string | undefined>(() => {
-    for (let i = flowItems.length - 1; i >= 0; i -= 1) {
+  // D124 Plan C + D112 condition ②: Track offscreen running cards and cap simultaneous
+  // pure-opacity breathing dots to at most `MAX_BREATHING_RUNNING_CARDS` (4) visible running cards.
+  // Visibility callbacks only fire on scroll enter/leave — zero GroupRoomView re-renders during streaming (D113 A5).
+  const [offscreenRunningChats, setOffscreenRunningChats] = useState<ReadonlySet<string>>(() => new Set())
+  const handleRunningInViewChange = useCallback((chatId: string, inView: boolean) => {
+    setOffscreenRunningChats(prev => {
+      const has = prev.has(chatId)
+      if (inView && !has) return prev
+      if (!inView && has) return prev
+      const next = new Set(prev)
+      if (inView) next.delete(chatId)
+      else next.add(chatId)
+      return next
+    })
+  }, [])
+  const breathingRunningChatIds = useMemo<ReadonlySet<string>>(() => {
+    const out = new Set<string>()
+    if (!tabVisible) return out
+    for (let i = 0; i < flowItems.length && out.size < MAX_BREATHING_RUNNING_CARDS; i += 1) {
       const item = flowItems[i]!
-      if (item.kind === 'running' && expandedKey !== item.key) return item.member.chatId
+      if (item.kind === 'running' && !offscreenRunningChats.has(item.member.chatId)) {
+        out.add(item.member.chatId)
+      }
     }
-    return undefined
-  }, [expandedKey, flowItems])
+    return out
+  }, [flowItems, offscreenRunningChats, tabVisible])
 
   // B2-A: Auto-clear stale expandedState when an expanded running card settles into a reply (same stable `postSeq:chatId` key!)
   // or when the expanded item disappears, preventing permanent tail-follow deadlock!
@@ -5452,7 +5525,7 @@ export function GroupRoomView({
         now={now}
         tabVisible={tabVisible}
         expanded={expandedKey === key}
-        showLiveCaret={member.chatId === caretOwnerChatId}
+        allowBreath={breathingRunningChatIds.has(member.chatId)}
         focusMode={focusedMember !== undefined}
         flashHighlight={flashKey === key}
         stopping={stoppingChats.has(member.chatId)}
@@ -5461,12 +5534,13 @@ export function GroupRoomView({
         onScrollToTop={scrollFocusToTop}
         onQuickReply={handleQuickReply}
         onStopMember={onStopMember === undefined ? undefined : handleStopMember}
+        onRunningInViewChange={handleRunningInViewChange}
         mentionCandidates={mentionCandidates}
         follow={tabVisible ? followTurn : undefined}
         t={t}
       />
     )
-  }, [activeGroup.defaultCwd, activeGroup.id, busyChatIds, caretOwnerChatId, chatsById, compactedReplySeqs, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, freshTraceReplySeqs, handleApprovePendingHandoff, handleIgnorePendingHandoff, handleQuickReply, handleResetSession, handleRetryReply, handleSelectDomainActivity, handleSelectHandoffTrace, handleStopMember, handoffTracesByReplySeq, membersByChatId, mentionCandidates, now, onApproveHandoff, onFocusChat, onIgnoreHandoff, onOpenChat, onOpenWorkspacePath, onPreviewFile, onReadImage, onResetSession, onRetryReply, onStopMember, openLightbox, resettingChats, scrollFocusToTop, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
+  }, [activeGroup.defaultCwd, activeGroup.id, breathingRunningChatIds, busyChatIds, chatsById, compactedReplySeqs, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, freshTraceReplySeqs, handleApprovePendingHandoff, handleIgnorePendingHandoff, handleQuickReply, handleResetSession, handleRetryReply, handleRunningInViewChange, handleSelectDomainActivity, handleSelectHandoffTrace, handleStopMember, handoffTracesByReplySeq, membersByChatId, mentionCandidates, now, onApproveHandoff, onFocusChat, onIgnoreHandoff, onOpenChat, onOpenWorkspacePath, onPreviewFile, onReadImage, onResetSession, onRetryReply, onStopMember, openLightbox, resettingChats, scrollFocusToTop, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
 
   if (snapshot.status === 'gone') {
     return (

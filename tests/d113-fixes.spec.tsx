@@ -439,12 +439,14 @@ describe('D113 Client Behavioral & Mutation-Guard Suite (A1-A11, B1-B9)', () => 
     }
     // A5: 10 streaming frames caused ZERO re-renders of GroupRoomView (and therefore 0 re-renders of settled GroupReplyCard & GroupMemberMenu)!
     expect(roomGetSnapshotSpy.mock.calls.length).toBe(roomSnapsBeforeStream)
-    // A11 + Phase 3.6: Latest tail line renders cleanly without `<TextShimmer>` clipping during active streaming,
-    // aligns with expanded single-line nowrap + ellipsis typography, and renders `[data-live-caret]`.
+    // A11 + D124 Plan C: Latest tail line renders cleanly without `<TextShimmer>` clipping during active streaming,
+    // aligns with expanded single-line nowrap + ellipsis typography, carries 5% brand tint, and running card uses `[data-live-breath]` (zero `[data-live-caret]`).
     const latestLine = container.querySelector('[data-room-live-tail-latest]') as HTMLElement
     expect(latestLine).not.toBeNull()
     expect(latestLine.querySelector('[data-shimmer]')).toBeNull()
-    expect(latestLine.querySelector('[data-live-caret]')).not.toBeNull()
+    expect(latestLine.style.background).toContain('5%')
+    expect(container.querySelector('[data-live-caret]')).toBeNull()
+    expect(container.querySelector('[data-live-breath]')).not.toBeNull()
     const textSpan = latestLine.querySelector('span > span') as HTMLElement
     expect(textSpan.style.whiteSpace).toBe('nowrap')
     expect(textSpan.style.textOverflow).toBe('ellipsis')

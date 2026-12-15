@@ -12,7 +12,7 @@
  * @module dsh-acp-resume/client/bot-avatar
  */
 
-import { memo, type CSSProperties, type ReactNode } from 'react'
+import { memo, useMemo, type CSSProperties, type ReactNode } from 'react'
 import { FONT_SIZE_MICRO, FONT_SIZE_SECONDARY } from './panel-chrome.tsx'
 
 /** Low-saturation hues harmonized with DSH light & dark surfaces (avoiding semantic red/green/amber). */
@@ -121,6 +121,8 @@ export interface BotAvatarProps {
   readonly badge?: BotAvatarBadgeKind
   /** Disable spinner animation in static rails/headers (D56). */
   readonly still?: boolean
+  /** D124 Plan C: Enable 2s in-phase pure-opacity breathing on the running corner dot (capped ≤4 visible running cards). */
+  readonly breathe?: boolean
   readonly style?: CSSProperties
   readonly title?: string
 }
@@ -139,6 +141,7 @@ export const BotAvatar = memo(function BotAvatar({
   size = 20,
   badge = 'idle',
   still = false,
+  breathe = false,
   style,
   title,
 }: BotAvatarProps): ReactNode {
@@ -146,8 +149,15 @@ export const BotAvatar = memo(function BotAvatar({
   const emoji = normalizeAvatarEmoji(avatar)
   const spec = emoji === undefined ? botIdenticonSpec(seed) : undefined
   const showBadge = badge !== 'idle'
+  const shouldBreathe = badge === 'running' && breathe && !still
   const badgeSize = size <= 18 ? 8 : 11
   const cutoutRadius = Math.round(badgeSize / 2) + 2
+  // D124 Plan C: Lock every breathing dot to the same global 2000ms phase via a one-shot negative delay
+  // so multiple cards mounting at staggered times pulse strictly in-phase with zero JS per frame.
+  const breathDelay = useMemo(
+    () => (shouldBreathe ? `-${Math.floor(Date.now() % 2000)}ms` : undefined),
+    [shouldBreathe],
+  )
 
   const wrapperStyle: CSSProperties = {
     position: 'relative',
@@ -250,9 +260,11 @@ export const BotAvatar = memo(function BotAvatar({
       </span>
       {showBadge ? (
         <span
-          style={badgeStyle}
+          className={shouldBreathe ? 'acp-live-breath' : undefined}
+          style={breathDelay === undefined ? badgeStyle : { ...badgeStyle, animationDelay: breathDelay }}
           data-bot-avatar-badge={badge}
           data-bot-avatar-badge-still={still ? '' : undefined}
+          data-live-breath={shouldBreathe ? '' : undefined}
         >
           {badge === 'needs-you' ? (
             <svg width={badgeSize - 2} height={badgeSize - 2} viewBox="0 0 10 10" aria-hidden="true">

@@ -259,10 +259,11 @@ describe('D119 Phase 3.6 — Running card collapsed alignment, zero blue left bo
     expect(runCard.style.borderLeft).toBe('')
     expect(runCard.style.borderLeftWidth).toBe('')
 
-    // 2. Collapsed tail window: exact formula height (200px) & overflowY: 'hidden'
+    // 2. D124 Plan C: Adaptive collapsed tail window (maxHeight: 200px, NO forced height/minHeight) & overflowY: 'hidden'
     const tailBox = runCard.querySelector('[data-room-live-tail="chat-run"]') as HTMLElement
     expect(tailBox).not.toBeNull()
-    expect(tailBox.style.height).toBe(`${LIVE_TAIL_WINDOW_HEIGHT}px`)
+    expect(tailBox.style.height).toBe('')
+    expect(tailBox.style.maxHeight).toBe(`${LIVE_TAIL_WINDOW_HEIGHT}px`)
     expect(tailBox.style.overflowY).toBe('hidden')
 
     // 3. Collapsed rows match expanded TurnBlocks typography (`SECONDARY_ROW_TEXT_STYLE`), older row has ZERO opacity, icons + duration present
@@ -280,24 +281,24 @@ describe('D119 Phase 3.6 — Running card collapsed alignment, zero blue left bo
     expect(rows[0]!.querySelector('[data-icon="browse"]')).not.toBeNull()
     expect(rows[0]!.textContent).toContain('1')
 
-    // 4. Terminal caret `[data-live-caret]` exists ONLY on the latest row of the running card, ZERO on settled/error card!
-    const carets = container.querySelectorAll('[data-live-caret]')
-    expect(carets).toHaveLength(1)
-    expect(rows[rows.length - 1]!.querySelector('[data-live-caret]')).not.toBeNull()
+    // 4. D124 Plan C: In-phase breathing dot `[data-live-breath]` exists on running card avatar, ZERO `[data-live-caret]` anywhere, ZERO on settled/error card!
+    expect(container.querySelectorAll('[data-live-caret]')).toHaveLength(0)
+    expect(runCard.querySelectorAll('[data-live-breath]')).toHaveLength(1)
+    expect(rows[rows.length - 1]!.style.background).toContain('5%')
     const errorReply = container.querySelector('[data-room-reply="2"]') as HTMLElement
     expect(errorReply).not.toBeNull()
-    expect(errorReply.querySelector('[data-live-caret]')).toBeNull()
+    expect(errorReply.querySelector('[data-live-breath]')).toBeNull()
 
-    // 5. Expanding running card unmounts collapsed caret & keeps minHeight === 200px
+    // 5. Expanding running card keeps adaptive layout & zero caret
     fireEvent.click(tailBox)
-    expect(container.querySelector('[data-room-live-process]')!.getAttribute('style')).toContain('min-height: 200px')
+    expect(container.querySelector('[data-room-live-process]')).not.toBeNull()
     expect(container.querySelectorAll('[data-live-caret]')).toHaveLength(0)
 
-    // 6. Reduced-motion stylesheet rule disables animation on `.acp-live-caret`
-    const styleEl = [...document.head.querySelectorAll('style')].find(el => (el.textContent ?? '').includes('acp-live-caret'))
+    // 6. Reduced-motion stylesheet rule disables animation on `.acp-live-breath`
+    const styleEl = [...document.head.querySelectorAll('style')].find(el => (el.textContent ?? '').includes('acp-live-breath'))
     expect(styleEl).toBeDefined()
-    expect(styleEl!.textContent).toContain('@keyframes acp-live-caret-blink')
-    expect(styleEl!.textContent).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)[^}]*\.acp-live-caret[^}]*animation:\s*none\s*!important/)
+    expect(styleEl!.textContent).toContain('@keyframes acp-live-breath')
+    expect(styleEl!.textContent).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)[^}]*\.acp-live-breath[^}]*animation:\s*none\s*!important/)
 
     // 7. Right-rail blocked/error cards STILL keep their left border (only running blue border was removed!)
     const blockedTask: PanelGroupTask = {
@@ -397,12 +398,11 @@ describe('D119 Phase 3.6 — Running card collapsed alignment, zero blue left bo
       />,
     )
 
-    // Both running cards mounted simultaneously; bottom-most card is chat-r2
+    // Both running cards mounted simultaneously; each visible running card breathes in-phase (<= 4 cap) with ZERO caret
     const cards = [...container.querySelectorAll<HTMLElement>('[data-room-running-card]')]
     expect(cards).toHaveLength(2)
-    const bottomChatId = cards[cards.length - 1]!.getAttribute('data-room-running-card')!
-    expect(container.querySelectorAll('[data-live-caret]')).toHaveLength(1)
-    expect(container.querySelector(`[data-room-running-card="${bottomChatId}"] [data-live-caret]`)).not.toBeNull()
+    expect(container.querySelectorAll('[data-live-caret]')).toHaveLength(0)
+    expect(container.querySelectorAll('[data-live-breath]')).toHaveLength(2)
 
     const snapsBeforeAlternating = roomGetSnapshotSpy.mock.calls.length
     // Push 10 alternating frames between chat-r1 and chat-r2
@@ -415,9 +415,9 @@ describe('D119 Phase 3.6 — Running card collapsed alignment, zero blue left bo
           blocks: [{ kind: 'tool', toolCallId: `t-${target}-${i}`, title: `步骤 ${i} (${target})`, toolKind: 'read', status: 'in_progress', startedAt: 1000 + i }],
         })
       })
-      // Caret MUST stay pinned on bottom-most card with ZERO hops!
-      expect(container.querySelectorAll('[data-live-caret]')).toHaveLength(1)
-      expect(container.querySelector(`[data-room-running-card="${bottomChatId}"] [data-live-caret]`)).not.toBeNull()
+      // Breathing dots remain stable on both visible running cards with ZERO hops and ZERO carets!
+      expect(container.querySelectorAll('[data-live-caret]')).toHaveLength(0)
+      expect(container.querySelectorAll('[data-live-breath]')).toHaveLength(2)
     }
     // Zero GroupRoomView re-renders during 10 alternating live frames!
     expect(roomGetSnapshotSpy.mock.calls.length).toBe(snapsBeforeAlternating)
