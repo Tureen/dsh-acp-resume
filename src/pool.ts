@@ -3824,9 +3824,6 @@ export class AcpSessionPool {
     const targetPeer = peers.find(p => p.chatId === chatId)
     if (targetPeer === undefined) throw new Error(`acp-resume: unknown member ${chatId}`)
 
-    // D116: Directly messaging a member in Focus Direct View resolves any pending handoffs targeting it.
-    this.markPendingHandoffsHandledDirectly(groupId, [chatId], 'target-started')
-
     const existingPosts = this.groupLog.read(groupId)
     const post = this.groupLog.append(groupId, {
       kind: 'post',
@@ -3843,7 +3840,22 @@ export class AcpSessionPool {
     const { deltaPosts, readMaxSeq } = this.computeMemberRoomDelta(groupId, chatId, existingPosts, post.seq)
     const hasGroupMcp = this.hasLiveGroupMcp(chatId, entry, groupId)
     const taskPulse = this.groupTasks.summarizePulse(groupId, chatId)
-    const turnHeaderResource = buildGroupTurnHeaderResource(groupId, taskPulse, undefined, undefined, undefined, hasGroupMcp)
+    // D123 Decision #4: Focus Direct shares the exact same pending-handoff turn-header closed loop as `@` mention
+    // (never auto-dismisses pending handoffs; Bot sees pending handoffs via fenced resource & can claim/decline).
+    const backendSpec = this.backendFor(entry)
+    const pendingTurnHandoffs = this.buildPendingTurnHandoffBriefs(groupId, chatId, peers)
+    const pendingHandoffsNonce = pendingTurnHandoffs.length > 0 ? generateFenceNonce() : undefined
+    const turnHeaderResource = buildGroupTurnHeaderResource(
+      groupId,
+      taskPulse,
+      pendingTurnHandoffs,
+      groupToolNamingForCommand(backendSpec.specBase.command),
+      pendingHandoffsNonce,
+      hasGroupMcp,
+    )
+    const pendingHandoffsUntrustedResource = pendingHandoffsNonce === undefined
+      ? undefined
+      : buildPendingHandoffsUntrustedResource(groupId, pendingTurnHandoffs, pendingHandoffsNonce)
     const taskSlice = this.groupTasks.buildDeltaSlice(groupId, chatId)
     const boardPreviews = hasGroupMcp
       ? undefined
@@ -3863,6 +3875,7 @@ export class AcpSessionPool {
     const contextResources = [
       ...(rulesResource === undefined ? [] : [rulesResource]),
       turnHeaderResource,
+      ...(pendingHandoffsUntrustedResource === undefined ? [] : [pendingHandoffsUntrustedResource]),
       ...(deltaResource === undefined ? [] : [deltaResource]),
     ]
 

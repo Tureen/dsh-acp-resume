@@ -3938,6 +3938,12 @@ export function GroupRoomView({
     })
   }, [activeGroup.id, tabVisible])
 
+  // D123 Decision #5: In-place expansion state for collapsed direct-chat strips inside Group Room.
+  const [expandedDirectClusters, setExpandedDirectClusters] = useState<ReadonlySet<string>>(() => new Set())
+  useEffect(() => {
+    setExpandedDirectClusters(new Set())
+  }, [group.id])
+
   const flowItems = useMemo<readonly OrderedRoomFlowItem<ResolvedRoomMember>[]>(
     () => buildOrderedRoomFlowItems({
       scopedEntries,
@@ -3945,8 +3951,9 @@ export function GroupRoomView({
       connectingMembers,
       roomRunningMembers,
       focusedMember,
+      expandedDirectClusters,
     }),
-    [connectingMembers, focusedMember, membersByChatId, roomRunningMembers, scopedEntries],
+    [connectingMembers, expandedDirectClusters, focusedMember, membersByChatId, roomRunningMembers, scopedEntries],
   )
   flowItemsRef.current = flowItems
 
@@ -5253,10 +5260,15 @@ export function GroupRoomView({
           style={styles.directClusterRow}
           data-room-direct-cluster={item.chatId}
           data-direct-turn-count={item.turnCount}
+          aria-expanded={item.expanded === true ? 'true' : 'false'}
           title={t('roomDirectClusterOpenTitle', { name: item.name })}
           onClick={() => {
-            if (onFocusChat !== undefined) onFocusChat(item.chatId)
-            else onOpenChat(item.chatId)
+            setExpandedDirectClusters(prev => {
+              const next = new Set(prev)
+              if (next.has(item.key)) next.delete(item.key)
+              else next.add(item.key)
+              return next
+            })
           }}
         >
           <BotAvatar
@@ -5273,7 +5285,7 @@ export function GroupRoomView({
           </span>
           <MetaDot style={META_DOT_COMPACT_STYLE} />
           <span style={styles.directClusterMeta}>{timePart}</span>
-          <span style={styles.directClusterChevron} aria-hidden="true">▸</span>
+          <span style={styles.directClusterChevron} aria-hidden="true">{item.expanded === true ? '▾' : '▸'}</span>
         </button>
       )
     }

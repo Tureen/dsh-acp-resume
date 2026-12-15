@@ -330,8 +330,11 @@ describe('D107 S1 Focus Direct View + S3 BotAvatar + S2 Tiered Board UI + Markdo
     // SharedDomainPanel counts tiered boards accurately: 1/2 (NOT 0/2!)
     expect(roomView.container.querySelector('[data-shared-domain-section="boards"]')?.textContent).toContain('1/2')
 
+    // D123 Decision #5: Clicking direct-cluster expands those direct turns in-place without switching to Focus Direct View!
     fireEvent.click(cluster!)
-    expect(onFocusChat).toHaveBeenCalledWith('chat-a')
+    expect(onFocusChat).not.toHaveBeenCalled()
+    expect(roomView.container.querySelector('[data-room-direct-cluster="chat-a"]')?.getAttribute('aria-expanded')).toBe('true')
+    expect(roomView.container.querySelectorAll('[data-room-reply]').length).toBeGreaterThan(1)
     roomView.unmount()
 
     // 2. Focus Direct View: keeps SharedDomainPanel + mounts read-only Memory + locks target to chat-a + single-row header!

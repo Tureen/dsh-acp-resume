@@ -48,6 +48,8 @@ export interface DirectClusterFlowItem {
   readonly lastAt: number
   readonly lastSeq: number
   readonly running: boolean
+  /** True when the user clicked the strip to expand these direct turns in-place inside Group Room (D123 Decision #5). */
+  readonly expanded?: boolean
 }
 
 export type OrderedRoomFlowItem<M extends FlowMemberLike = FlowMemberLike> =
@@ -94,12 +96,14 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
   connectingMembers,
   roomRunningMembers,
   focusedMember,
+  expandedDirectClusters,
 }: {
   readonly scopedEntries: readonly PanelGroupRoomEntry[]
   readonly membersByChatId: ReadonlyMap<string, M>
   readonly connectingMembers: readonly FlowConnectingInput<M>[]
   readonly roomRunningMembers: readonly M[]
   readonly focusedMember?: M
+  readonly expandedDirectClusters?: ReadonlySet<string>
 }): readonly OrderedRoomFlowItem<M>[] {
   if (focusedMember !== undefined) {
     return buildFocusedFlowItems(scopedEntries, connectingMembers, roomRunningMembers, focusedMember)
@@ -134,7 +138,7 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
   // 3. Collect root posts and cluster consecutive direct entries into timeline slots.
   type TimelineSlot =
     | { readonly kind: 'post-block'; readonly post: PanelGroupUserPost }
-    | { readonly kind: 'direct-cluster'; readonly item: DirectClusterFlowItem }
+    | { readonly kind: 'direct-cluster'; readonly item: DirectClusterFlowItem; readonly entries: PanelGroupRoomEntry[] }
     | { readonly kind: 'orphan-reply'; readonly entry: PanelGroupReplyPost }
     | { readonly kind: 'system'; readonly entry: PanelGroupSystemNotice }
 
@@ -180,11 +184,13 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
       const member = membersByChatId.get(directChatId)
       const name = member?.name ?? fallbackName ?? directChatId
       if (prev !== undefined && prev.kind === 'direct-cluster' && prev.item.chatId === directChatId) {
+        prev.entries.push(entry)
         slots[slots.length - 1] = {
           kind: 'direct-cluster',
+          entries: prev.entries,
           item: {
             ...prev.item,
-            turnCount: prev.item.turnCount + (isPostTurn ? 1 : 0),
+            turnCount: prev.item.turnCount + (isPostTurn && !(entry.kind === 'post' && entry.steered === true) ? 1 : 0),
             lastAt: Math.max(prev.item.lastAt, entry.at),
             lastSeq: Math.max(prev.item.lastSeq, entry.seq),
           },
@@ -192,6 +198,7 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
       } else {
         slots.push({
           kind: 'direct-cluster',
+          entries: [entry],
           item: {
             kind: 'direct-cluster',
             key: `direct:${directChatId}:${entry.seq}`,
@@ -359,7 +366,24 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
   const out: OrderedRoomFlowItem<M>[] = []
   for (const slot of slots) {
     if (slot.kind === 'direct-cluster') {
-      out.push(slot.item)
+      const expanded = expandedDirectClusters?.has(slot.item.key) === true
+      out.push({ ...slot.item, expanded })
+      if (expanded) {
+        // D123 Decision #5: Expand these direct turns in-place inside Group Room without leaving the room.
+        for (const sub of slot.entries) {
+          if (sub.kind === 'post') {
+            out.push({ kind: 'post', key: `post:${sub.seq}`, entry: sub })
+          } else if (sub.kind === 'reply') {
+            const pSeq = sub.inReplyToSeq > 0 ? sub.inReplyToSeq : sub.seq
+            out.push({
+              kind: 'reply',
+              key: `${pSeq}:${sub.chatId}:direct:${sub.seq}`,
+              postSeq: pSeq,
+              entry: sub,
+            })
+          }
+        }
+      }
       continue
     }
     if (slot.kind === 'system') {

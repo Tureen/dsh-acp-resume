@@ -785,7 +785,8 @@ describe('D120 — Handoff Closed Loop (turn-header injection, claim/decline MCP
       expect(pool.reconcileGroupHandoffs(group.id).find(h => h.handoffId === ho2.handoffId)!.reason).toBe('user-manual-approved')
       rRoom.unmount()
 
-      // 3. B6: Focus Direct (`postToGroupMember`) still transitions pending -> handled-directly (`target-started`)!
+      // 3. D123 Decision #4: Focus Direct (`postToGroupMember`) shares the `@` closed loop —
+      // keeps pending handoff `pending` (does NOT auto-dismiss via `target-started`) so Bot can claim/decline via turn-header!
       const p3 = pool.postToGroupRoom(group.id, '@架构师 第三轮')
       await Promise.all(p3.wakes)
       const ho3 = pool.reconcileGroupHandoffs(group.id).find(h => h.state === 'pending')!
@@ -793,8 +794,7 @@ describe('D120 — Handoff Closed Loop (turn-header injection, claim/decline MCP
       const direct = pool.postToGroupMember(group.id, chatB, '直聊同步一下进度', { direct: true })
       await direct.wake
       const afterFocusDirect = pool.reconcileGroupHandoffs(group.id).find(h => h.handoffId === ho3.handoffId)!
-      expect(afterFocusDirect.state).toBe('handled-directly')
-      expect(afterFocusDirect.reason).toBe('target-started')
+      expect(afterFocusDirect.state).toBe('pending')
 
       // 4. Ignored is permanent (even with manualOverride: true!)
       const p4 = pool.postToGroupRoom(group.id, '@架构师 第四轮')
