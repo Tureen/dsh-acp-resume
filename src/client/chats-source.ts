@@ -43,6 +43,7 @@ export type PanelMethod =
   | 'workbenchCreateGroup' | 'workbenchUpdateGroup' | 'workbenchAddGroupMember' | 'workbenchAddGroupBot' | 'workbenchRemoveGroupMember' | 'workbenchDeleteGroup' | 'workbenchPostGroupMessage' | 'workbenchRetryGroupReply' | 'workbenchApproveHandoff' | 'workbenchIgnoreHandoff'
   | 'workbenchGroupDomain' | 'workbenchClearGroupBoard' | 'workbenchPurgeGroupTask' | 'workbenchReadFile' | 'workbenchOpenPath'
   | 'workbenchUploadGroupImage' | 'workbenchReadGroupImage' | 'workbenchUploadChatImage' | 'workbenchReadChatImage'
+  | 'workbenchUploadGroupFile' | 'workbenchUploadChatFile'
 
 /** The updated panel can only use owner-aware methods on a reloaded host. */
 export class HostReloadRequired extends Error {}
@@ -502,12 +503,18 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
   }
 
   /** Send a quiet direct message to an isolated standalone workbench chat (D96), then refresh. */
-  async workbenchSend(chatId: string, message: string, images?: readonly import('./face.ts').PanelGroupPostImage[]): Promise<{ readonly direct: true }> {
+  async workbenchSend(
+    chatId: string,
+    message: string,
+    images?: readonly import('./face.ts').PanelGroupPostImage[],
+    files?: readonly import('./face.ts').PanelGroupPostFile[],
+  ): Promise<{ readonly direct: true }> {
     try {
       await callPanel(this.rpc, 'workbenchSend', {
         chatId,
         message,
         ...(images === undefined || images.length === 0 ? {} : { images }),
+        ...(files === undefined || files.length === 0 ? {} : { files }),
       })
       return { direct: true }
     } finally {

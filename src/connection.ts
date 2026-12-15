@@ -342,17 +342,17 @@ export const readAgentCapabilities = (init: unknown): AcpAgentCapabilities => {
   const session = typeof caps === 'object' && caps !== null ? Reflect.get(caps, 'sessionCapabilities') : undefined
   const promptCaps = typeof caps === 'object' && caps !== null ? Reflect.get(caps, 'promptCapabilities') : undefined
   const mcpCaps = typeof caps === 'object' && caps !== null ? Reflect.get(caps, 'mcpCapabilities') : undefined
-  const embeddedContext = isCapabilityAdvertised(promptCaps, 'embeddedContext')
-  // D119 Phase 1: read the flags the pickers and the image gate need. A flag is present ONLY when the agent stated
-  // it as a boolean; an agent that says nothing leaves the key out (never "false by absence"), so an undeclared
-  // backend is never gated.
+  const embeddedContextRaw = typeof promptCaps === 'object' && promptCaps !== null ? Reflect.get(promptCaps, 'embeddedContext') : undefined
+  // D119 Phase 1 + D123 Decision #3: read the flags the pickers and attachment gates need. A flag is present
+  // ONLY when the agent stated it as a boolean; an agent that says nothing leaves the key out (never "false by absence"),
+  // so an undeclared backend is never gated.
   const image = typeof promptCaps === 'object' && promptCaps !== null ? Reflect.get(promptCaps, 'image') : undefined
   const mcpHttp = typeof mcpCaps === 'object' && mcpCaps !== null ? Reflect.get(mcpCaps, 'http') : undefined
   const systemPrompt = hasOwn(session, 'systemPrompt')
   return {
     plan: isCapabilityAdvertised(caps, 'plan'),
     compaction: isCapabilityAdvertised(session, 'compaction'),
-    ...(embeddedContext ? { embeddedContext: true } : {}),
+    ...(typeof embeddedContextRaw === 'boolean' ? { embeddedContext: embeddedContextRaw } : {}),
     ...(typeof image === 'boolean' ? { image } : {}),
     ...(typeof mcpHttp === 'boolean' ? { mcpHttp } : {}),
     ...(session !== undefined && session !== null ? { systemPrompt } : {}),

@@ -483,7 +483,17 @@ export function mapRoomPostError(error: unknown, t: PanelTranslate): string {
       const reason = typeof details?.['reason'] === 'string' ? details['reason'] : ''
       if (reason === 'too-large') return t('roomImageTooLarge', { name: '' })
       if (reason === 'unsupported-type') return t('roomImageUnsupportedType')
+      if (reason === 'unsupported-backend') return t('roomImageUnsupportedByBackend')
       return t('roomImageUploadFailed')
+    }
+    if (code === 'acp-resume/group-file-error') {
+      const reason = typeof details?.['reason'] === 'string' ? details['reason'] : ''
+      if (reason === 'too-large') return t('roomFileTooLarge', { name: '' })
+      if (reason === 'unsupported-backend') return t('roomFileUnsupportedByBackend')
+      return t('roomFileUploadFailed')
+    }
+    if (code === 'acp-resume/file-steer-unsupported') {
+      return t('roomFileSteerUnsupported')
     }
     if (code === 'acp-resume/unknown-mention') {
       const mention = typeof details?.['mention'] === 'string' && details['mention'] !== '' ? details['mention'] : ''
@@ -1547,6 +1557,23 @@ interface StagedRoomImage {
   readonly uploading: boolean
 }
 
+interface StagedRoomFile {
+  readonly id: string
+  readonly name: string
+  readonly size: number
+  readonly uploaded?: import('./face.ts').PanelGroupPostFile
+  readonly uploading: boolean
+}
+
+const ROOM_FILE_MAX_BYTES = 10 * 1024 * 1024
+const ROOM_FILE_MAX_COUNT = 4
+
+function formatRoomAttachmentBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
 const roomImageDataUrlCache = new Map<string, string>()
 
 function cacheRoomImageDataUrl(key: string, dataUrl: string): void {
@@ -1669,6 +1696,7 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   const isHandoff = entry.handoff !== undefined
   const hasTags = recipients.length > 0 || isSteer || isHandoff || isMemo
   const images = entry.images ?? []
+  const files = entry.files ?? []
   const [copiedPost, setCopiedPost] = useState(false)
   // D105: Strip leading routing `@member` tokens already shown in the `→ <recipients>` tag outside the bubble.
   const displayText = useMemo(
@@ -1695,6 +1723,35 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
           onReadImage={onReadImage}
           onOpenLightbox={onOpenLightbox}
         />
+      ))}
+    </div>
+  ) : null
+  const filesNode = files.length > 0 ? (
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: (displayText !== '' || images.length > 0) ? 6 : 0 }} data-room-post-files="">
+      {files.map((file, idx) => (
+        <span
+          key={`${file.path}:${idx}`}
+          data-post-file-chip=""
+          title={file.name}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            padding: '2px 8px',
+            borderRadius: 6,
+            border: '0.5px solid var(--dsw-alias-border-l2)',
+            background: 'var(--dsw-alias-bg-layer-1)',
+            fontSize: FONT_SIZE_MICRO,
+            color: 'var(--dsw-alias-label-secondary)',
+            maxWidth: 240,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <span>{file.name}</span>
+          <span style={{ color: 'var(--dsw-alias-label-tertiary)' }}>{formatRoomAttachmentBytes(file.size)}</span>
+        </span>
       ))}
     </div>
   ) : null
@@ -1754,8 +1811,8 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
     </>
   )
 
-  // D105: Mention-only post (e.g. `@验证官` with no prose and no images) renders ONLY the right-aligned tag row, zero empty bubble.
-  if (displayText === '' && images.length === 0) {
+  // D105: Mention-only post (e.g. `@验证官` with no prose and no attachments) renders ONLY the right-aligned tag row, zero empty bubble.
+  if (displayText === '' && images.length === 0 && files.length === 0) {
     return (
       <div
         className="acp-room-post"
@@ -1793,7 +1850,7 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   return (
     <ConversationUserRow
       rawText={displayText}
-      collapsibleLongText={images.length === 0}
+      collapsibleLongText={images.length === 0 && files.length === 0}
       collapseLines={GROUP_USER_FOLD_LINES}
       collapseChars={GROUP_USER_FOLD_CHARS}
       collapsedPreview={firstLine}
@@ -1808,6 +1865,7 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
     >
       {displayText !== '' ? <span>{displayText}</span> : null}
       {imagesNode}
+      {filesNode}
     </ConversationUserRow>
   )
 })
@@ -3230,6 +3288,7 @@ export interface GroupRoomViewProps {
     expectedRevision?: number,
     explicitMentions?: readonly string[],
     images?: readonly import('./face.ts').PanelGroupPostImage[],
+    files?: readonly import('./face.ts').PanelGroupPostFile[],
   ) => Promise<{
     readonly post?: { readonly seq: number }
     readonly wokenChatIds: readonly string[]
@@ -3266,7 +3325,12 @@ export interface GroupRoomViewProps {
   /** S1 (D107): Switch between group room (`undefined`) and Focus Direct View (`chatId`). */
   readonly onFocusChat?: (chatId: string | undefined) => void
   /** S1 (D107): Post directly to the focused Bot (`postToGroupMember` with `direct: true`). */
-  readonly onSendDirectMessage?: (chatId: string, text: string, images?: readonly import('./face.ts').PanelGroupPostImage[]) => Promise<unknown>
+  readonly onSendDirectMessage?: (
+    chatId: string,
+    text: string,
+    images?: readonly import('./face.ts').PanelGroupPostImage[],
+    files?: readonly import('./face.ts').PanelGroupPostFile[],
+  ) => Promise<unknown>
   /** S1 (D107): Mid-turn steer for the focused Bot when running in Focus Direct View. */
   readonly onSteerMember?: (chatId: string, text: string) => Promise<unknown>
   /** S1 (D107): Load read-only `MEMORY.md` for the focused Bot in the Shared Domain right rail. */
@@ -3282,6 +3346,11 @@ export interface GroupRoomViewProps {
     groupId: string,
     input: { readonly name: string; readonly mimeType: string; readonly base64: string; readonly width?: number; readonly height?: number },
   ) => Promise<import('./face.ts').PanelGroupPostImage>
+  /** D123 Decision #3: Save a picked/dropped non-image file under `groups/<groupId>/files/`. */
+  readonly onUploadFile?: (
+    groupId: string,
+    input: { readonly name: string; readonly mimeType: string; readonly base64: string },
+  ) => Promise<import('./face.ts').PanelGroupPostFile>
   /** 1.9.4: Load a saved group image as a `data:` URL for thumbnail/lightbox rendering. */
   readonly onReadImage?: (groupId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
   /** F02: Reports optimistic cold-start connecting chatIds so the left rail shows running status immediately. */
@@ -3365,6 +3434,7 @@ export function GroupRoomView({
   onPreviewFile,
   onOpenWorkspacePath,
   onUploadImage,
+  onUploadFile,
   onReadImage,
   onOptimisticRunningChange,
   t,
@@ -4416,8 +4486,9 @@ export function GroupRoomView({
       .catch((error: unknown) => { setPostError(mapRoomPostError(error, t)) })
   }, [activeGroup.hostChatId, activeGroup.id, handleQuickReply, implicitTarget?.chatId, members, onRefreshGroup, onUpdateGroupHost, source, t])
 
-  // 1.9.4: Image paste / drag-and-drop / file picker state & Lightbox viewer (shared by Group Room + Focus Direct View).
+  // 1.9.4 + D123 Decision #3: Image & file paste / drag-and-drop / picker state & Lightbox viewer (shared by Group Room + Focus Direct View).
   const [stagedImages, setStagedImages] = useState<readonly StagedRoomImage[]>([])
+  const [stagedFiles, setStagedFiles] = useState<readonly StagedRoomFile[]>([])
   const [draggingFiles, setDraggingFiles] = useState(false)
   const [lightboxImage, setLightboxImage] = useState<{ readonly src: string; readonly alt: string } | undefined>(undefined)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -4425,6 +4496,7 @@ export function GroupRoomView({
 
   useEffect(() => {
     setStagedImages([])
+    setStagedFiles([])
     setDraggingFiles(false)
     setLightboxImage(undefined)
   }, [group.id])
@@ -4437,7 +4509,11 @@ export function GroupRoomView({
     setStagedImages(prev => prev.filter(item => item.id !== id))
   }, [])
 
-  // D119 Phase 3: image gate strictly from host-projected `effectiveCapabilities.image === false`
+  const removeStagedFile = useCallback((id: string) => {
+    setStagedFiles(prev => prev.filter(item => item.id !== id))
+  }, [])
+
+  // D119 Phase 3 + D123 Decision #3: attachment gates strictly from host-projected `effectiveCapabilities`
   // (unreported/undefined never disables; UI never checks backend IDs directly).
   const imageTargetMembers = useMemo<readonly ResolvedRoomMember[]>(() => {
     if (focusedMember !== undefined) return [focusedMember]
@@ -4457,69 +4533,127 @@ export function GroupRoomView({
     return undefined
   }, [imageTargetMembers, t])
 
+  const fileDisabledReason = useMemo<string | undefined>(() => {
+    for (const member of imageTargetMembers) {
+      if (member.chat.effectiveCapabilities?.embeddedContext === false) {
+        return t('roomFileUnsupportedByBackend')
+      }
+    }
+    return undefined
+  }, [imageTargetMembers, t])
+
+  const attachButtonDisabled = onUploadFile !== undefined
+    ? (imageDisabledReason !== undefined && fileDisabledReason !== undefined)
+    : imageDisabledReason !== undefined
+
   const handleAttachFiles = useCallback(async (rawFiles: FileList | readonly File[]) => {
     const files = Array.from(rawFiles)
     if (files.length === 0) return
-    if (imageDisabledReason !== undefined) {
-      setPostError(imageDisabledReason)
-      return
-    }
     setPostError(undefined)
-    let remainingSlots = Math.max(0, ROOM_IMAGE_MAX_COUNT - stagedImages.length)
+    let remainingImageSlots = Math.max(0, ROOM_IMAGE_MAX_COUNT - stagedImages.length)
+    let remainingFileSlots = Math.max(0, ROOM_FILE_MAX_COUNT - stagedFiles.length)
     for (const file of files) {
       const mime = file.type.trim().toLowerCase()
-      if (!ROOM_IMAGE_ALLOWED_MIMES.has(mime)) {
-        setPostError(t('roomImageUnsupportedType'))
+      const isImage = ROOM_IMAGE_ALLOWED_MIMES.has(mime)
+      if (isImage) {
+        if (imageDisabledReason !== undefined) {
+          setPostError(imageDisabledReason)
+          continue
+        }
+        if (file.size > ROOM_IMAGE_MAX_BYTES) {
+          setPostError(t('roomImageTooLarge', { name: file.name || 'image' }))
+          continue
+        }
+        if (remainingImageSlots <= 0) {
+          setPostError(t('roomImageTooMany'))
+          continue
+        }
+        remainingImageSlots -= 1
+        const id = `img-${Date.now()}-${imageSeqRef.current += 1}`
+        let dataUrl: string
+        try {
+          dataUrl = await readFileAsDataUrl(file)
+        } catch {
+          setPostError(t('roomImageUploadFailed'))
+          continue
+        }
+        const baseName = file.name && file.name.trim() !== '' ? file.name.trim() : `image.${mime.split('/')[1] ?? 'png'}`
+        setStagedImages(prev => [
+          ...prev,
+          { id, name: baseName, mimeType: mime, previewUrl: dataUrl, uploading: onUploadImage !== undefined },
+        ])
+        if (onUploadImage === undefined) continue
+        const base64 = dataUrl.replace(/^data:[^;]+;base64,/i, '')
+        void onUploadImage(activeGroup.id, { name: baseName, mimeType: mime, base64 }).then(
+          uploaded => {
+            cacheRoomImageDataUrl(`${activeGroup.id}:${uploaded.path}`, dataUrl)
+            setStagedImages(prev => prev.map(item => (item.id === id ? { ...item, uploaded, uploading: false } : item)))
+          },
+          (err: unknown) => {
+            setStagedImages(prev => prev.filter(item => item.id !== id))
+            setPostError(mapRoomPostError(err, t))
+          },
+        )
         continue
       }
-      if (file.size > ROOM_IMAGE_MAX_BYTES) {
-        setPostError(t('roomImageTooLarge', { name: file.name || 'image' }))
+      if (onUploadFile === undefined) {
+        setPostError(imageDisabledReason ?? t('roomImageUnsupportedType'))
         continue
       }
-      if (remainingSlots <= 0) {
-        setPostError(t('roomImageTooMany'))
-        break
+      if (fileDisabledReason !== undefined) {
+        setPostError(fileDisabledReason)
+        continue
       }
-      remainingSlots -= 1
-      const id = `img-${Date.now()}-${imageSeqRef.current += 1}`
+      if (file.size > ROOM_FILE_MAX_BYTES) {
+        setPostError(t('roomFileTooLarge', { name: file.name || 'file' }))
+        continue
+      }
+      if (remainingFileSlots <= 0) {
+        setPostError(t('roomFileTooMany'))
+        continue
+      }
+      remainingFileSlots -= 1
+      const id = `rfile-${Date.now()}-${imageSeqRef.current += 1}`
       let dataUrl: string
       try {
         dataUrl = await readFileAsDataUrl(file)
       } catch {
-        setPostError(t('roomImageUploadFailed'))
+        setPostError(t('roomFileUploadFailed'))
         continue
       }
-      const baseName = file.name && file.name.trim() !== '' ? file.name.trim() : `image.${mime.split('/')[1] ?? 'png'}`
-      setStagedImages(prev => [
-        ...prev,
-        { id, name: baseName, mimeType: mime, previewUrl: dataUrl, uploading: onUploadImage !== undefined },
-      ])
-      if (onUploadImage === undefined) continue
-      const base64 = dataUrl.replace(/^data:[^;]+;base64,/i, '')
-      void onUploadImage(activeGroup.id, { name: baseName, mimeType: mime, base64 }).then(
+      const baseName = file.name && file.name.trim() !== '' ? file.name.trim() : 'attachment'
+      setStagedFiles(prev => [...prev, { id, name: baseName, size: file.size, uploading: true }])
+      const base64 = dataUrl.replace(/^data:[^;]*;base64,/i, '')
+      void onUploadFile(activeGroup.id, { name: baseName, mimeType: mime, base64 }).then(
         uploaded => {
-          cacheRoomImageDataUrl(`${activeGroup.id}:${uploaded.path}`, dataUrl)
-          setStagedImages(prev => prev.map(item => (item.id === id ? { ...item, uploaded, uploading: false } : item)))
+          setStagedFiles(prev => prev.map(item => (item.id === id ? { ...item, uploaded, uploading: false } : item)))
         },
         (err: unknown) => {
-          setStagedImages(prev => prev.filter(item => item.id !== id))
+          setStagedFiles(prev => prev.filter(item => item.id !== id))
           setPostError(mapRoomPostError(err, t))
         },
       )
     }
-  }, [activeGroup.id, imageDisabledReason, onUploadImage, stagedImages.length, t])
+  }, [activeGroup.id, fileDisabledReason, imageDisabledReason, onUploadFile, onUploadImage, stagedFiles.length, stagedImages.length, t])
 
   const submitPost = useCallback(async () => {
     if (submittingRef.current) return
     const trimmed = draft.trim()
-    const uploadingAny = stagedImages.some(img => img.uploading)
+    const uploadingAny = stagedImages.some(img => img.uploading) || stagedFiles.some(f => f.uploading)
     if (uploadingAny) return
     const readyImages = stagedImages
       .map(img => img.uploaded)
       .filter((img): img is import('./face.ts').PanelGroupPostImage => img !== undefined)
-    if (trimmed === '' && readyImages.length === 0) return
+    const readyFiles = stagedFiles
+      .map(f => f.uploaded)
+      .filter((f): f is import('./face.ts').PanelGroupPostFile => f !== undefined)
+    if (trimmed === '' && readyImages.length === 0 && readyFiles.length === 0) return
     if (readyImages.length > 0 && imageDisabledReason !== undefined) {
       setPostError(imageDisabledReason)
+      return
+    }
+    if (readyFiles.length > 0 && fileDisabledReason !== undefined) {
+      setPostError(fileDisabledReason)
       return
     }
     if (activeQuery !== undefined) setMentionDismissedAt(activeQuery.start)
@@ -4531,6 +4665,10 @@ export function GroupRoomView({
       const isRunning = focusedMember.chat.inFlight !== undefined
       if (isRunning && readyImages.length > 0) {
         setPostError(t('roomImageSteerUnsupported'))
+        return
+      }
+      if (isRunning && readyFiles.length > 0) {
+        setPostError(t('roomFileSteerUnsupported'))
         return
       }
       const sentAt = Date.now()
@@ -4550,14 +4688,21 @@ export function GroupRoomView({
         if (isRunning && onSteerMember !== undefined) {
           await onSteerMember(targetId, trimmed)
         } else if (onSendDirectMessage !== undefined) {
-          await (readyImages.length > 0 ? onSendDirectMessage(targetId, trimmed, readyImages) : onSendDirectMessage(targetId, trimmed))
+          await (readyFiles.length > 0
+            ? onSendDirectMessage(targetId, trimmed, readyImages.length > 0 ? readyImages : undefined, readyFiles)
+            : readyImages.length > 0
+              ? onSendDirectMessage(targetId, trimmed, readyImages)
+              : onSendDirectMessage(targetId, trimmed))
         } else {
-          await (readyImages.length > 0
-            ? onPostMessage(activeGroup.id, `@${focusedMember.name} ${trimmed}`, activeGroup.revision, [targetId], readyImages)
-            : onPostMessage(activeGroup.id, `@${focusedMember.name} ${trimmed}`, activeGroup.revision, [targetId]))
+          await (readyFiles.length > 0
+            ? onPostMessage(activeGroup.id, `@${focusedMember.name} ${trimmed}`, activeGroup.revision, [targetId], readyImages.length > 0 ? readyImages : undefined, readyFiles)
+            : readyImages.length > 0
+              ? onPostMessage(activeGroup.id, `@${focusedMember.name} ${trimmed}`, activeGroup.revision, [targetId], readyImages)
+              : onPostMessage(activeGroup.id, `@${focusedMember.name} ${trimmed}`, activeGroup.revision, [targetId]))
         }
         setDraft('')
         setStagedImages([])
+        setStagedFiles([])
         setCursorPos(0)
         setMentionDismissedAt(undefined)
         setExplicitMentionPicks([])
@@ -4612,19 +4757,29 @@ export function GroupRoomView({
     setPostErrorNeedsSettings(false)
     setStatusNotice(undefined)
     try {
-      const res = readyImages.length > 0
+      const res = readyFiles.length > 0
         ? await onPostMessage(
             activeGroup.id,
             trimmed,
             activeGroup.revision,
             activeExplicitMentionIds.length > 0 ? activeExplicitMentionIds : undefined,
-            readyImages,
+            readyImages.length > 0 ? readyImages : undefined,
+            readyFiles,
           )
-        : activeExplicitMentionIds.length > 0
-          ? await onPostMessage(activeGroup.id, trimmed, activeGroup.revision, activeExplicitMentionIds)
-          : await onPostMessage(activeGroup.id, trimmed, activeGroup.revision)
+        : readyImages.length > 0
+          ? await onPostMessage(
+              activeGroup.id,
+              trimmed,
+              activeGroup.revision,
+              activeExplicitMentionIds.length > 0 ? activeExplicitMentionIds : undefined,
+              readyImages,
+            )
+          : activeExplicitMentionIds.length > 0
+            ? await onPostMessage(activeGroup.id, trimmed, activeGroup.revision, activeExplicitMentionIds)
+            : await onPostMessage(activeGroup.id, trimmed, activeGroup.revision)
       setDraft('')
       setStagedImages([])
+      setStagedFiles([])
       setCursorPos(0)
       setMentionDismissedAt(undefined)
       setExplicitMentionPicks([])
@@ -4680,7 +4835,7 @@ export function GroupRoomView({
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [activeExplicitMentionIds, activeGroup.hostChatId, activeGroup.id, activeGroup.revision, activeQuery, draft, focusedMember, hostMember, imageDisabledReason, implicitMember, implicitTarget, members, onPostMessage, onRefreshGroup, onSendDirectMessage, onSteerMember, replyCountByChat, scrollRoomToBottom, setDraft, source, stagedImages, t])
+  }, [activeExplicitMentionIds, activeGroup.hostChatId, activeGroup.id, activeGroup.revision, activeQuery, draft, fileDisabledReason, focusedMember, hostMember, imageDisabledReason, implicitMember, implicitTarget, members, onPostMessage, onRefreshGroup, onSendDirectMessage, onSteerMember, replyCountByChat, scrollRoomToBottom, setDraft, source, stagedFiles, stagedImages, t])
 
   // D100 Round-2 P0 #1 + F02: Single-bot retry targeting ONLY `reply.chatId` via dedicated host RPC with immediate connecting feedback.
   const handleRetryReply = useCallback((reply: PanelGroupReplyPost) => {
@@ -5268,9 +5423,10 @@ export function GroupRoomView({
     )
   }
 
-  const hasUploadingImage = stagedImages.some(img => img.uploading)
+  const hasUploadingAttachment = stagedImages.some(img => img.uploading) || stagedFiles.some(f => f.uploading)
   const hasReadyImage = stagedImages.some(img => img.uploaded !== undefined)
-  const canSubmit = !submitting && !hasUploadingImage && (draft.trim() !== '' || hasReadyImage)
+  const hasReadyFile = stagedFiles.some(f => f.uploaded !== undefined)
+  const canSubmit = !submitting && !hasUploadingAttachment && (draft.trim() !== '' || hasReadyImage || hasReadyFile)
   const composerPlaceholder = focusedMember !== undefined
     ? t('roomFocusDirectPlaceholder', { name: focusedMember.name })
     : t('roomComposerPlaceholder')
@@ -5822,8 +5978,8 @@ export function GroupRoomView({
             }
           }}
         >
-          {stagedImages.length > 0 ? (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingTop: 2 }} data-room-staged-images="">
+          {stagedImages.length > 0 || stagedFiles.length > 0 ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingTop: 2, alignItems: 'center' }} data-room-staged-images="">
               {stagedImages.map(img => (
                 <div
                   key={img.id}
@@ -5867,6 +6023,37 @@ export function GroupRoomView({
                       alignItems: 'center',
                       justifyContent: 'center',
                     }}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+              {stagedFiles.map(file => (
+                <div
+                  key={file.id}
+                  data-staged-file-chip={file.id}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '4px 8px',
+                    borderRadius: 6,
+                    border: '0.5px solid var(--dsw-alias-border-l2)',
+                    background: 'var(--dsw-alias-bg-layer-1)',
+                    fontSize: FONT_SIZE_MICRO,
+                    color: 'var(--dsw-alias-label-primary)',
+                    opacity: file.uploading ? 0.6 : 1,
+                    maxWidth: 220,
+                  }}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={file.name}>{file.name}</span>
+                  <span style={{ color: 'var(--dsw-alias-label-tertiary)', flex: 'none' }}>{formatRoomAttachmentBytes(file.size)}</span>
+                  <button
+                    type="button"
+                    aria-label={t('roomRemoveImageAria', { name: file.name })}
+                    data-room-remove-staged-file={file.id}
+                    onClick={() => { removeStagedFile(file.id) }}
+                    style={{ border: 'none', background: 'transparent', color: 'var(--dsw-alias-label-tertiary)', cursor: 'pointer', padding: 0, fontSize: FONT_SIZE_MICRO, lineHeight: 1 }}
                   >
                     ×
                   </button>
@@ -5967,7 +6154,7 @@ export function GroupRoomView({
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
+            accept={onUploadFile !== undefined ? undefined : 'image/png,image/jpeg,image/webp,image/gif'}
             multiple
             style={{ display: 'none' }}
             data-room-image-input=""
@@ -5981,15 +6168,15 @@ export function GroupRoomView({
           <Button
             size="sm"
             variant="ghost"
-            disabled={submitting || stagedImages.length >= ROOM_IMAGE_MAX_COUNT || imageDisabledReason !== undefined}
-            aria-label={imageDisabledReason ?? t('roomAttachImageAria')}
-            title={imageDisabledReason ?? t('roomAttachImageAria')}
+            disabled={submitting || attachButtonDisabled}
+            aria-label={attachButtonDisabled ? (imageDisabledReason ?? fileDisabledReason ?? t('roomAttachImageAria')) : (onUploadFile !== undefined ? t('roomFileAttachButtonLabel') : t('roomAttachImageAria'))}
+            title={attachButtonDisabled ? (imageDisabledReason ?? fileDisabledReason ?? t('roomAttachImageAria')) : (onUploadFile !== undefined ? t('roomFileAttachButtonLabel') : t('roomAttachImageAria'))}
             data-room-attach-image=""
             data-image-disabled-reason={imageDisabledReason}
             style={{ ...GHOST_LINK_STYLE, padding: '0 6px', height: 28, flex: 'none' }}
             onClick={() => {
-              if (imageDisabledReason !== undefined) {
-                setPostError(imageDisabledReason)
+              if (attachButtonDisabled) {
+                setPostError(imageDisabledReason ?? fileDisabledReason ?? t('roomFileUnsupportedByBackend'))
                 return
               }
               fileInputRef.current?.click()

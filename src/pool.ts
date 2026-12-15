@@ -79,7 +79,10 @@ import {
   GroupCursorStore,
   GroupRoomLog,
   groupToolNamingForCommand,
+  GROUP_POST_MAX_FILES,
   GROUP_POST_MAX_IMAGES,
+  GroupFileError,
+  GroupFileStore,
   GroupImageError,
   GroupImageStore,
   normalizeMultilineText,
@@ -104,6 +107,7 @@ import {
   type GroupMember,
   type GroupPeerSnapshot,
   type GroupPeerTurnSnapshot,
+  type GroupPostFile,
   type GroupPostImage,
   type GroupRecord,
   type GroupReplyPost,
@@ -113,6 +117,7 @@ import {
   type GroupUserPost,
   type PendingTurnHandoffBrief,
   type ProjectedGroupHandoff,
+  type SaveGroupFileInput,
   type SaveGroupImageInput,
 } from './bot-group-store.js'
 import { resolveImplicitGroupReplyTarget } from './group-reply-target.js'
@@ -557,6 +562,22 @@ export class GroupImageUnsupportedBackendError extends Error {
   }
 }
 
+/** Thrown when a Group Room post carrying non-image files tries to steer an in-flight member (D123 Decision #3). */
+export class GroupFileSteerUnsupportedError extends Error {
+  constructor(readonly chatId: string, readonly memberName?: string) {
+    super(`acp-resume: posts with file attachments cannot steer in-flight member ${memberName ?? chatId}`)
+    this.name = 'GroupFileSteerUnsupportedError'
+  }
+}
+
+/** Thrown when a post carrying non-image files targets a backend that reports `promptCapabilities.embeddedContext: false` or lacks resource support (D123 Decision #3). */
+export class GroupFileUnsupportedBackendError extends Error {
+  constructor(readonly chatId: string, readonly backend: string, readonly memberName?: string) {
+    super(`acp-resume: ${memberName ?? chatId} (${backend}) 暂不支持发送本地文件附件（后端未启用 embeddedContext）`)
+    this.name = 'GroupFileUnsupportedBackendError'
+  }
+}
+
 /** Faster stdin-EOF grace for confirmed-idle silent process refreshes triggered by group membership changes (D113 B4). */
 const FAST_IDLE_MCP_REFRESH_EOF_GRACE_MS = 600
 
@@ -576,6 +597,10 @@ export interface PoolSendHooks {
   readonly imageBlocks?: readonly AcpContentBlock[]
   /** Persisted image metadata attached by the user to this turn (D123 B1: stored on TurnLog for standalone direct chats). */
   readonly images?: readonly GroupPostImage[]
+  /** Optional protocol-native ACP `ContentBlock::Resource` blocks for user-attached local files (D123 Decision #3). */
+  readonly fileBlocks?: readonly AcpContentBlock[]
+  /** Persisted file attachment metadata attached by the user to this turn (D123 Decision #3). */
+  readonly files?: readonly GroupPostFile[]
   /** Group Room id that initiated this turn (D101-A volatile projection; absent for 1:1 standalone sends). */
   readonly groupId?: string
   /** Group Room user post `seq` this turn is replying to (1.9.4 volatile projection for post-grouped ordering). */
@@ -1303,6 +1328,10 @@ export class AcpSessionPool {
   private readonly groupImages: GroupImageStore
   /** Per-chat image attachment store `chats/<chatId>/images/<uuid>.<ext>` for standalone/ungrouped direct chats (D123 B1). */
   private readonly chatImages: GroupImageStore
+  /** Per-group non-image file attachment store `groups/<id>/files/<uuid><ext>` (D123 Decision #3). */
+  private readonly groupFiles: GroupFileStore
+  /** Per-chat non-image file attachment store `chats/<chatId>/files/<uuid><ext>` (D123 Decision #3). */
+  private readonly chatFiles: GroupFileStore
   /**
    * Last `BotMemoryStore` version injected into each chatId (cross-group `write_own_memory` propagation, D101-F).
    * Memory only: after a restart the first turn compares the file version with that chat's last prompt time instead.
@@ -1345,6 +1374,8 @@ export class AcpSessionPool {
     this.groupCursors = new GroupCursorStore(opts.registryPath)
     this.groupImages = new GroupImageStore(opts.registryPath)
     this.chatImages = new GroupImageStore(opts.registryPath, 'chats')
+    this.groupFiles = new GroupFileStore(opts.registryPath, 'groups')
+    this.chatFiles = new GroupFileStore(opts.registryPath, 'chats')
     this.backendChoicesPath = join(dirname(opts.registryPath), 'backend-choices.json')
     this.loadPersistedBackendChoices()
     this.opts.mainContextBridge?.setGroupProvider(this.createGroupContextProvider())
@@ -1364,7 +1395,7 @@ export class AcpSessionPool {
       const backendSpec = this.backends.get(backend)
       const activeVariant = backendSpec === undefined ? undefined : this.resolveVariantFor(backendSpec, e.botId)
       const effCaps = this.effectiveCapabilitiesFor(e)
-      const hasEffCaps = effCaps.image !== undefined || effCaps.systemPrompt !== undefined || effCaps.mcpHttp !== undefined || effCaps.mcp !== undefined
+      const hasEffCaps = effCaps.image !== undefined || effCaps.embeddedContext !== undefined || effCaps.systemPrompt !== undefined || effCaps.mcpHttp !== undefined || effCaps.mcp !== undefined
       return this.withAttention(e.chatId, {
         chatId: e.chatId,
         remoteSessionId: e.remoteSessionId,
@@ -2134,6 +2165,10 @@ export class AcpSessionPool {
     if (hooks.imageBlocks !== undefined && hooks.imageBlocks.length > 0 && !this.supportsImagesFor(entry)) {
       throw new GroupImageUnsupportedBackendError(chatId, this.backendName(entry), this.displayNameForMember(entry))
     }
+    // D123 Decision #3: Post-connect file-attachment gate catches cold backends reporting `embeddedContext: false`.
+    if (hooks.fileBlocks !== undefined && hooks.fileBlocks.length > 0 && !this.supportsFilesFor(entry)) {
+      throw new GroupFileUnsupportedBackendError(chatId, this.backendName(entry), this.displayNameForMember(entry))
+    }
     this.flushOutOfTurnActivity(chatId, chat)
     this.clearDirtyMcpTimer(chat)
     chat.outOfTurnWindowStart = undefined
@@ -2214,6 +2249,9 @@ export class AcpSessionPool {
     if (hooks.imageBlocks !== undefined && hooks.imageBlocks.length > 0) {
       promptBlocks.push(...hooks.imageBlocks)
     }
+    if (hooks.fileBlocks !== undefined && hooks.fileBlocks.length > 0) {
+      promptBlocks.push(...hooks.fileBlocks)
+    }
     try {
       // 1.9.3: When a Bot's model/effort was edited after this live session opened, apply the updated Bot
       // preference before the next turn unless this specific chat already has a per-session override.
@@ -2270,6 +2308,7 @@ export class AcpSessionPool {
         ...(structured.plan === undefined ? {} : { plan: structured.plan }),
         ...(structured.usage === undefined ? {} : { usage: structured.usage }),
         ...(hooks.images === undefined || hooks.images.length === 0 ? {} : { images: hooks.images }),
+        ...(hooks.files === undefined || hooks.files.length === 0 ? {} : { files: hooks.files }),
       })
       // D101-A: If a Group Room steered this originally 1:1 turn mid-flight, persist its settled reply to that room log.
       const steeredOnSettle = this.takeSteeredGroupReply(chat)
@@ -2480,6 +2519,7 @@ export class AcpSessionPool {
     const remainingPeers = affectedGroup === undefined ? [] : affectedGroup.members.map(m => m.chatId).filter(id => id !== chatId)
     this.registry.remove(chatId)
     this.chatImages.removeGroup(chatId)
+    this.chatFiles.removeScope(chatId)
     this.registry.removeChatFromGroups(chatId)
     this.roster.removeChat(chatId)
     this.consecutiveErrorTurns.delete(chatId)
@@ -3140,6 +3180,7 @@ export class AcpSessionPool {
     this.groupBoards.removeGroup(groupId)
     this.groupCursors.deleteGroup(groupId)
     this.groupImages.removeGroup(groupId)
+    this.groupFiles.removeScope(groupId)
     this.handoffsMigratedGroups.delete(groupId)
     this.refreshGroupMembersContext(formerMembers, { revokeNow: true })
   }
@@ -3207,6 +3248,76 @@ export class AcpSessionPool {
       throw new GroupImageUnsupportedBackendError(chatId, this.backendName(entry), this.displayNameForMember(entry))
     }
     return { images: normalized, blocks }
+  }
+
+  /** Save one non-image local file attachment under `groups/<groupId>/files/` (D123 Decision #3). */
+  saveGroupFile(groupId: string, input: SaveGroupFileInput): GroupPostFile {
+    this.assertLive()
+    if (this.registry.getGroup(groupId) === undefined) {
+      throw new Error(`acp-resume: unknown group ${groupId}`)
+    }
+    return this.groupFiles.save(groupId, input)
+  }
+
+  /** Save one non-image local file attachment under `chats/<chatId>/files/` for standalone direct chats (D123 Decision #3). */
+  saveChatFile(chatId: string, input: SaveGroupFileInput): GroupPostFile {
+    this.assertLive()
+    if (this.registry.get(chatId) === undefined) {
+      throw new Error(`acp-resume: unknown chat ${chatId}`)
+    }
+    return this.chatFiles.save(chatId, input)
+  }
+
+  /** Validate & load standalone direct-chat file attachments as ACP `ContentBlock::Resource`, enforcing `supportsFilesFor` (D123 Decision #3). */
+  prepareDirectFileSend(chatId: string, files: readonly GroupPostFile[] | undefined): {
+    readonly files: readonly GroupPostFile[]
+    readonly blocks: readonly AcpContentBlock[]
+  } {
+    this.assertLive()
+    const entry = this.registry.get(chatId)
+    if (entry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
+    if (files === undefined || files.length === 0) return { files: [], blocks: [] }
+    if (!this.supportsFilesFor(entry)) {
+      throw new GroupFileUnsupportedBackendError(chatId, this.backendName(entry), this.displayNameForMember(entry))
+    }
+    const capped = files.slice(0, GROUP_POST_MAX_FILES)
+    const normalized: GroupPostFile[] = []
+    const blocks: AcpContentBlock[] = []
+    for (const file of capped) {
+      const block = this.chatFiles.readAsResource(chatId, file)
+      normalized.push({
+        path: file.path,
+        name: file.name,
+        ...(file.mimeType === undefined ? {} : { mimeType: file.mimeType }),
+        size: file.size,
+      })
+      blocks.push(block)
+    }
+    return { files: normalized, blocks }
+  }
+
+  /** Build ACP `ContentBlock::Resource` blocks for a validated list of group file attachment references (D123 Decision #3). */
+  private loadGroupFileBlocks(groupId: string, files: readonly GroupPostFile[] | undefined): {
+    readonly files: readonly GroupPostFile[]
+    readonly blocks: readonly AcpContentBlock[]
+  } {
+    if (files === undefined || files.length === 0) {
+      return { files: [], blocks: [] }
+    }
+    const capped = files.slice(0, GROUP_POST_MAX_FILES)
+    const normalized: GroupPostFile[] = []
+    const blocks: AcpContentBlock[] = []
+    for (const file of capped) {
+      const block = this.groupFiles.readAsResource(groupId, file)
+      normalized.push({
+        path: file.path,
+        name: file.name,
+        ...(file.mimeType === undefined ? {} : { mimeType: file.mimeType }),
+        size: file.size,
+      })
+      blocks.push(block)
+    }
+    return { files: normalized, blocks }
   }
 
   /** Build ACP `ContentBlock::Image` blocks for a validated list of group image references. */
@@ -3331,6 +3442,8 @@ export class AcpSessionPool {
       readonly explicitMentions?: readonly string[]
       /** Persisted image attachments saved under `groups/<groupId>/images/` (1.9.4). */
       readonly images?: readonly GroupPostImage[]
+      /** Persisted non-image file attachments saved under `groups/<groupId>/files/` (D123 Decision #3). */
+      readonly files?: readonly GroupPostFile[]
     } = {},
   ): GroupPostResult {
     this.assertLive()
@@ -3341,7 +3454,8 @@ export class AcpSessionPool {
     }
     const text = rawText.trim()
     const { images: validatedImages, blocks: imageBlocks } = this.loadGroupImageBlocks(groupId, options.images)
-    if (text === '' && validatedImages.length === 0) throw new Error('acp-resume: message must not be empty')
+    const { files: validatedFiles, blocks: fileBlocks } = this.loadGroupFileBlocks(groupId, options.files)
+    if (text === '' && validatedImages.length === 0 && validatedFiles.length === 0) throw new Error('acp-resume: message must not be empty')
     if (Array.from(text).length > GROUP_POST_MAX_CHARS) {
       throw new Error(`acp-resume: group post exceeds maximum length of ${GROUP_POST_MAX_CHARS} characters`)
     }
@@ -3414,6 +3528,22 @@ export class AcpSessionPool {
         }
       }
     }
+    if (fileBlocks.length > 0) {
+      for (const targetChatId of targetChatIds) {
+        const targetEntry = this.registry.get(targetChatId)
+        const targetPeer = peers.find(p => p.chatId === targetChatId)
+        if (targetEntry !== undefined) {
+          const backendName = this.backendName(targetEntry)
+          if (!this.supportsFilesFor(targetEntry)) {
+            throw new GroupFileUnsupportedBackendError(targetChatId, backendName, targetPeer?.name)
+          }
+        }
+        const live = this.live.get(targetChatId)
+        if (live !== undefined && live.busy && live.closing === undefined) {
+          throw new GroupFileSteerUnsupportedError(targetChatId, targetPeer?.name)
+        }
+      }
+    }
 
     // Pre-check whether any target (explicit `@` or implicit follow-up/host) will be steered mid-turn
     // so the persisted user post carries `steered: true` (D100 #7 / 1.9.3 implicit steer).
@@ -3435,6 +3565,7 @@ export class AcpSessionPool {
       mentions: targetChatIds,
       ...(targetNames.length > 0 ? { mentionNames: targetNames } : {}),
       ...(validatedImages.length > 0 ? { images: validatedImages } : {}),
+      ...(validatedFiles.length > 0 ? { files: validatedFiles } : {}),
       ...(routedToHost ? { routedToHost: true as const } : {}),
       ...(routedToLastReplier ? { routedToLastReplier: true as const } : {}),
       ...(willSteerAny ? { steered: true as const } : {}),
@@ -3551,6 +3682,7 @@ export class AcpSessionPool {
         inReplyToSeq: post.seq,
         contextResources,
         ...(imageBlocks.length > 0 ? { imageBlocks } : {}),
+        ...(fileBlocks.length > 0 ? { fileBlocks } : {}),
       })
         .then(result => {
           const activities = this.takeTurnActivities(targetChatId)
@@ -3632,7 +3764,7 @@ export class AcpSessionPool {
     groupId: string,
     chatId: string,
     rawText: string,
-    options: { readonly signal?: AbortSignal; readonly direct?: boolean; readonly images?: readonly GroupPostImage[] } = {},
+    options: { readonly signal?: AbortSignal; readonly direct?: boolean; readonly images?: readonly GroupPostImage[]; readonly files?: readonly GroupPostFile[] } = {},
   ): { readonly post: GroupUserPost; readonly wake: Promise<void> } {
     this.assertLive()
     const group = this.registry.getGroup(groupId)
@@ -3644,7 +3776,8 @@ export class AcpSessionPool {
     if (entry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
     const text = rawText.trim()
     const { images: validatedImages, blocks: imageBlocks } = this.loadGroupImageBlocks(groupId, options.images)
-    if (text === '' && validatedImages.length === 0) throw new Error('acp-resume: message must not be empty')
+    const { files: validatedFiles, blocks: fileBlocks } = this.loadGroupFileBlocks(groupId, options.files)
+    if (text === '' && validatedImages.length === 0 && validatedFiles.length === 0) throw new Error('acp-resume: message must not be empty')
     if (Array.from(text).length > GROUP_POST_MAX_CHARS) {
       throw new Error(`acp-resume: group post exceeds maximum length of ${GROUP_POST_MAX_CHARS} characters`)
     }
@@ -3654,6 +3787,12 @@ export class AcpSessionPool {
       const backendName = this.backendName(entry)
       if (!this.supportsImagesFor(entry)) {
         throw new GroupImageUnsupportedBackendError(chatId, backendName, this.displayNameForMember(entry))
+      }
+    }
+    if (fileBlocks.length > 0) {
+      const backendName = this.backendName(entry)
+      if (!this.supportsFilesFor(entry)) {
+        throw new GroupFileUnsupportedBackendError(chatId, backendName, this.displayNameForMember(entry))
       }
     }
 
@@ -3673,6 +3812,7 @@ export class AcpSessionPool {
       mentions: [chatId],
       mentionNames: [targetPeer.name],
       ...(validatedImages.length > 0 ? { images: validatedImages } : {}),
+      ...(validatedFiles.length > 0 ? { files: validatedFiles } : {}),
       ...(options.direct === true ? { direct: true as const } : {}),
     }) as GroupUserPost
 
@@ -3710,6 +3850,7 @@ export class AcpSessionPool {
       inReplyToSeq: post.seq,
       contextResources,
       ...(imageBlocks.length > 0 ? { imageBlocks } : {}),
+      ...(fileBlocks.length > 0 ? { fileBlocks } : {}),
     })
       .then(result => {
         const activities = this.takeTurnActivities(chatId)
@@ -5271,6 +5412,12 @@ export class AcpSessionPool {
         throw new GroupImageUnsupportedBackendError(chatId, backendName, this.displayNameForMember(entry))
       }
     }
+    if (origPost.files !== undefined && origPost.files.length > 0) {
+      const backendName = this.backendName(entry)
+      if (!this.supportsFilesFor(entry)) {
+        throw new GroupFileUnsupportedBackendError(chatId, backendName, this.displayNameForMember(entry))
+      }
+    }
 
     const peers = this.buildGroupPeers(group)
     const targetPeer = peers.find(p => p.chatId === chatId)
@@ -5311,6 +5458,7 @@ export class AcpSessionPool {
     ]
 
     const retryImages = this.loadGroupImageBlocks(groupId, origPost.images)
+    const retryFiles = this.loadGroupFileBlocks(groupId, origPost.files)
     const startedAt = Date.now()
     this.activeRoomPostSeqByChat.set(chatId, origPost.seq)
     this.turnActivitiesByChat.delete(chatId)
@@ -5319,6 +5467,7 @@ export class AcpSessionPool {
       inReplyToSeq: origPost.seq,
       contextResources,
       ...(retryImages.blocks.length > 0 ? { imageBlocks: retryImages.blocks } : {}),
+      ...(retryFiles.blocks.length > 0 ? { fileBlocks: retryFiles.blocks } : {}),
     })
       .then(result => {
         const activities = this.takeTurnActivities(chatId)
@@ -6758,6 +6907,21 @@ export class AcpSessionPool {
     if (backend === undefined) return false
     const merged = this.effectiveCapabilitiesFor(entry)
     if (merged.image === false) return false
+    if (backend.protocol === 'codex') return false
+    return true
+  }
+
+  /**
+   * Host-side non-image file attachment gate (D123 Decision #3):
+   * - Explicit handshake `embeddedContext: false` (or declared variant `embeddedContext: false`) -> `false`.
+   * - Codex has no ACP `ContentBlock::Resource` channel -> `false`.
+   * - Unreported (`undefined`) defaults to allowed (`true`).
+   */
+  supportsFilesFor(entry: Pick<RegistryEntry, 'chatId' | 'backend' | 'botId'>): boolean {
+    const backend = this.backends.get(entry.backend ?? DEFAULT_BACKEND)
+    if (backend === undefined) return false
+    const merged = this.effectiveCapabilitiesFor(entry)
+    if (merged.embeddedContext === false) return false
     if (backend.protocol === 'codex') return false
     return true
   }

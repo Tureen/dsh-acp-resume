@@ -18,6 +18,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
 export {
   maskNonMentionRegions,
   parseRoomMentions,
@@ -337,6 +338,15 @@ export interface ProjectedGroupHandoff {
 /** Maximum byte size per pasted/uploaded Group Room image attachment (5 MiB, 1.9.4). */
 export const GROUP_IMAGE_MAX_BYTES = 5 * 1024 * 1024
 
+/** Maximum byte size for a single uploaded non-image file attachment (10 MiB, D123 Decision #3). */
+export const GROUP_FILE_MAX_BYTES = 10 * 1024 * 1024
+
+/** Maximum inline UTF-8 bytes embedded in one `ContentBlock::Resource` text payload (256 KiB, D123 Decision #3). */
+export const GROUP_FILE_TEXT_MAX_BYTES = 256 * 1024
+
+/** Maximum non-image file attachments per single post/turn (D123 Decision #3). */
+export const GROUP_POST_MAX_FILES = 4
+
 /** Maximum images attached to a single Group Room user post (1.9.4). */
 export const GROUP_POST_MAX_IMAGES = 6
 
@@ -376,6 +386,21 @@ export interface GroupPostImage {
   readonly height?: number
 }
 
+/** One persisted non-image file attachment referenced by a {@link GroupUserPost} or {@link TurnRecord} (D6 additive, D123 Decision #3). */
+export interface GroupPostFile {
+  readonly path: string
+  readonly name: string
+  readonly mimeType?: string
+  readonly size: number
+}
+
+/** Input payload for uploading a non-image file attachment (D123 Decision #3). */
+export interface SaveGroupFileInput {
+  readonly base64: string
+  readonly mimeType?: string
+  readonly name?: string
+}
+
 /** User message posted to a Group Room (`groups/<groupId>.jsonl`). */
 export interface GroupUserPost {
   readonly seq: number
@@ -389,6 +414,8 @@ export interface GroupUserPost {
   readonly mentionNames?: readonly string[]
   /** Optional image attachments stored under `groups/<groupId>/images/<uuid>.<ext>` (D6 additive, 1.9.4). */
   readonly images?: readonly GroupPostImage[]
+  /** Optional non-image file attachments stored under `groups/<groupId>/files/<uuid><ext>` (D6 additive, D123 Decision #3). */
+  readonly files?: readonly GroupPostFile[]
   /** True when the post had no explicit `@` and was routed to the group's Main Bot (D100). */
   readonly routedToHost?: true
   /** True when the post had no explicit `@` and followed up with the most recent completed replier (D103). */
@@ -2138,6 +2165,9 @@ export class GroupRoomLog {
           ...(draft.images !== undefined && draft.images.length > 0
             ? { images: sanitizePostImages(draft.images) }
             : {}),
+          ...(draft.files !== undefined && draft.files.length > 0
+            ? { files: sanitizePostFiles(draft.files) }
+            : {}),
           ...(draft.routedToHost === true ? { routedToHost: true as const } : {}),
           ...(draft.routedToLastReplier === true ? { routedToLastReplier: true as const } : {}),
           ...(draft.steered === true ? { steered: true as const } : {}),
@@ -2492,6 +2522,182 @@ export class GroupImageStore {
   removeGroup(groupId: string): void {
     try {
       rmSync(this.dirFor(groupId), { recursive: true, force: true })
+    } catch { /* best-effort */ }
+  }
+}
+
+export class GroupFileError extends Error {
+  readonly code: 'too-large' | 'invalid-data' | 'not-found'
+  constructor(code: 'too-large' | 'invalid-data' | 'not-found', message: string) {
+    super(message)
+    this.name = 'GroupFileError'
+    this.code = code
+  }
+}
+
+function sanitizePostFiles(files: readonly GroupPostFile[]): readonly GroupPostFile[] {
+  const out: GroupPostFile[] = []
+  for (const item of files.slice(0, GROUP_POST_MAX_FILES)) {
+    const path = typeof item.path === 'string' ? item.path.trim() : ''
+    if (path === '') continue
+    const name = typeof item.name === 'string' && item.name.trim() !== '' ? item.name.trim().slice(0, 128) : basename(path)
+    const mimeType = typeof item.mimeType === 'string' && item.mimeType.trim() !== '' ? item.mimeType.trim().slice(0, 128) : undefined
+    const size = typeof item.size === 'number' && Number.isFinite(item.size) && item.size >= 0 ? Math.round(item.size) : 0
+    out.push({
+      path,
+      name,
+      ...(mimeType === undefined ? {} : { mimeType }),
+      size,
+    })
+  }
+  return out
+}
+
+function sanitizeFileName(raw: string | undefined): { readonly name: string; readonly safeExt: string } {
+  const cleaned = typeof raw === 'string'
+    ? basename(raw.trim()).replace(/[\x00-\x1f/\\<>:"|?*]/g, '_').slice(0, 120)
+    : ''
+  const name = cleaned !== '' && cleaned !== '.' && cleaned !== '..' ? cleaned : 'attachment'
+  const rawExt = extname(name).toLowerCase()
+  const safeExt = /^\.[a-z0-9]{1,12}$/.test(rawExt) ? rawExt : ''
+  return { name, safeExt }
+}
+
+function guessMimeFromExt(ext: string): string {
+  switch (ext.toLowerCase()) {
+    case '.txt': case '.log': return 'text/plain'
+    case '.md': case '.markdown': return 'text/markdown'
+    case '.json': case '.jsonl': return 'application/json'
+    case '.yaml': case '.yml': return 'text/yaml'
+    case '.csv': return 'text/csv'
+    case '.xml': return 'application/xml'
+    case '.html': case '.htm': return 'text/html'
+    case '.css': return 'text/css'
+    case '.js': case '.mjs': case '.cjs': return 'text/javascript'
+    case '.ts': case '.tsx': case '.jsx': return 'text/plain'
+    case '.py': case '.go': case '.rs': case '.java': case '.sh': case '.sql': return 'text/plain'
+    case '.pdf': return 'application/pdf'
+    default: return 'application/octet-stream'
+  }
+}
+
+function looksBinary(buf: Buffer): boolean {
+  const sampleLen = Math.min(buf.byteLength, 8192)
+  for (let i = 0; i < sampleLen; i++) {
+    if (buf[i] === 0) return true
+  }
+  return false
+}
+
+/**
+ * File-backed non-image attachment store under `storages/acp-resume/<groups|chats>/<id>/files/<uuid><ext>` (D123 Decision #3).
+ * Enforces 10 MiB size cap, atomic write, strict `realpathSync` directory containment, and ACP `ContentBlock::Resource` packaging.
+ */
+export class GroupFileStore {
+  private readonly scopeDir: string
+
+  constructor(registryPath: string, scope: 'groups' | 'chats' = 'groups') {
+    this.scopeDir = join(dirname(registryPath), scope)
+  }
+
+  dirFor(ownerId: string): string {
+    if (!SAFE_ENTITY_ID_PATTERN.test(ownerId)) throw new Error(`acp-resume: invalid owner id ${ownerId}`)
+    return join(this.scopeDir, ownerId, 'files')
+  }
+
+  save(ownerId: string, input: SaveGroupFileInput): GroupPostFile {
+    if (typeof input.base64 !== 'string' || input.base64.trim() === '') {
+      throw new GroupFileError('invalid-data', 'acp-resume: file data must not be empty')
+    }
+    const stripped = input.base64.trim().replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '')
+    if (stripped === '' || !/^[A-Za-z0-9+/=]+$/.test(stripped)) {
+      throw new GroupFileError('invalid-data', 'acp-resume: invalid base64 file payload')
+    }
+    const estimatedBytes = Math.floor((stripped.length * 3) / 4)
+    if (estimatedBytes > GROUP_FILE_MAX_BYTES + 4) {
+      throw new GroupFileError('too-large', `acp-resume: file exceeds maximum size of ${GROUP_FILE_MAX_BYTES} bytes`)
+    }
+    const buf = Buffer.from(stripped, 'base64')
+    if (buf.byteLength === 0) {
+      throw new GroupFileError('invalid-data', 'acp-resume: decoded file is empty')
+    }
+    if (buf.byteLength > GROUP_FILE_MAX_BYTES) {
+      throw new GroupFileError('too-large', `acp-resume: file exceeds maximum size of ${GROUP_FILE_MAX_BYTES} bytes`)
+    }
+    const { name, safeExt } = sanitizeFileName(input.name)
+    const dir = this.dirFor(ownerId)
+    mkdirSync(dir, { recursive: true })
+    const filePath = join(dir, `${randomUUID()}${safeExt}`)
+    const tmp = `${filePath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+    writeFileSync(tmp, buf)
+    renameSync(tmp, filePath)
+    const rawMime = typeof input.mimeType === 'string' && input.mimeType.trim() !== '' ? input.mimeType.trim().toLowerCase() : undefined
+    const mimeType = rawMime ?? guessMimeFromExt(safeExt)
+    return {
+      path: filePath,
+      name,
+      mimeType,
+      size: buf.byteLength,
+    }
+  }
+
+  readAsResource(ownerId: string, file: GroupPostFile): AcpContentBlock {
+    if (typeof file.path !== 'string' || file.path.trim() === '') {
+      throw new GroupFileError('not-found', 'acp-resume: file path is empty')
+    }
+    const dir = this.dirFor(ownerId)
+    let realDir: string
+    let realTarget: string
+    try {
+      realDir = realpathSync(dir)
+      realTarget = realpathSync(file.path)
+    } catch {
+      throw new GroupFileError('not-found', 'acp-resume: attached file not found')
+    }
+    const rel = relative(realDir, realTarget)
+    const prefix = realDir.endsWith(sep) ? realDir : `${realDir}${sep}`
+    if (rel === '' || rel.startsWith('..') || isAbsolute(rel) || !realTarget.startsWith(prefix)) {
+      throw new GroupFileError('not-found', 'acp-resume: file path is outside attachment directory')
+    }
+    const stat = statSync(realTarget)
+    if (!stat.isFile()) {
+      throw new GroupFileError('not-found', 'acp-resume: file path is not a regular file')
+    }
+    if (stat.size <= 0 || stat.size > GROUP_FILE_MAX_BYTES) {
+      throw new GroupFileError('too-large', `acp-resume: file exceeds maximum size of ${GROUP_FILE_MAX_BYTES} bytes`)
+    }
+    const buf = readFileSync(realTarget)
+    const mimeType = file.mimeType && file.mimeType.trim() !== '' ? file.mimeType.trim() : guessMimeFromExt(extname(realTarget))
+    const uri = pathToFileURL(realTarget).href
+    if (looksBinary(buf)) {
+      return {
+        type: 'resource',
+        resource: {
+          uri,
+          mimeType,
+          text: `[Attached binary file: ${file.name} (${stat.size} bytes, ${mimeType}); local path: ${realTarget}]`,
+        },
+      }
+    }
+    const decoded = buf.toString('utf8')
+    const wasTruncated = Buffer.byteLength(decoded, 'utf8') > GROUP_FILE_TEXT_MAX_BYTES
+    const clipped = truncateUtf8Safe(decoded, GROUP_FILE_TEXT_MAX_BYTES)
+    const text = wasTruncated
+      ? `${clipped}\n[... truncated at ${GROUP_FILE_TEXT_MAX_BYTES} bytes; full file at ${realTarget}]`
+      : clipped
+    return {
+      type: 'resource',
+      resource: {
+        uri,
+        mimeType,
+        text,
+      },
+    }
+  }
+
+  removeScope(ownerId: string): void {
+    try {
+      rmSync(this.dirFor(ownerId), { recursive: true, force: true })
     } catch { /* best-effort */ }
   }
 }

@@ -4,6 +4,7 @@ import type { EffortKind } from './settings-rules.js'
 /** Advisory per-variant capability overrides declared in config (D119 / D121). */
 export interface BackendVariantCapabilities {
   readonly image?: boolean
+  readonly embeddedContext?: boolean
   readonly systemPrompt?: boolean
   readonly mcpHttp?: boolean
   /** Whether this variant accepts `mcpServers` (stdio shim) for group shared domain (tasks/boards/memory). */
@@ -47,12 +48,12 @@ export function resolveBackendVariant(
  */
 export function effectiveCapabilities(
   declared: BackendVariantCapabilities | undefined,
-  handshake: Pick<BackendVariantCapabilities, 'image' | 'systemPrompt' | 'mcpHttp'> | undefined,
+  handshake: Pick<BackendVariantCapabilities, 'image' | 'embeddedContext' | 'systemPrompt' | 'mcpHttp'> | undefined,
   onWarn?: (message: string) => void,
   contextLabel?: string,
 ): BackendVariantCapabilities {
   const mergeBool = (
-    name: 'image' | 'systemPrompt' | 'mcpHttp',
+    name: 'image' | 'embeddedContext' | 'systemPrompt' | 'mcpHttp',
     decl: boolean | undefined,
     hs: boolean | undefined,
   ): boolean | undefined => {
@@ -66,11 +67,13 @@ export function effectiveCapabilities(
     return hs
   }
   const image = mergeBool('image', declared?.image, handshake?.image)
+  const embeddedContext = mergeBool('embeddedContext', declared?.embeddedContext, handshake?.embeddedContext)
   const systemPrompt = mergeBool('systemPrompt', declared?.systemPrompt, handshake?.systemPrompt)
   const mcpHttp = mergeBool('mcpHttp', declared?.mcpHttp, handshake?.mcpHttp)
   const mcp = declared?.mcp
   return {
     ...(image === undefined ? {} : { image }),
+    ...(embeddedContext === undefined ? {} : { embeddedContext }),
     ...(systemPrompt === undefined ? {} : { systemPrompt }),
     ...(mcpHttp === undefined ? {} : { mcpHttp }),
     ...(mcp === undefined ? {} : { mcp }),

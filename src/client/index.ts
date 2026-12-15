@@ -376,8 +376,8 @@ export function apply(ctx: Context): void {
       backendStatus,
       workbench: {
         start: options => source.workbenchStart(options),
-        send: async (chatId, message, images) => {
-          const res = await source.workbenchSend(chatId, message, images)
+        send: async (chatId, message, images, files) => {
+          const res = await source.workbenchSend(chatId, message, images, files)
           void source.refresh()
           void details.get(chatId)?.refresh()
           refreshSubscribedRooms()
@@ -498,13 +498,14 @@ export function apply(ctx: Context): void {
           void source.refresh()
           void workbenchState.refresh()
         },
-        postGroupMessage: async (groupId, text, expectedRevision, explicitMentions, images) => {
+        postGroupMessage: async (groupId, text, expectedRevision, explicitMentions, images, files) => {
           const res = await callPanel(scope.connection.rpc, 'workbenchPostGroupMessage', {
             groupId,
             text,
             ...(expectedRevision === undefined ? {} : { expectedRevision }),
             ...(explicitMentions === undefined || explicitMentions.length === 0 ? {} : { explicitMentions }),
             ...(images === undefined || images.length === 0 ? {} : { images }),
+            ...(files === undefined || files.length === 0 ? {} : { files }),
           }) as {
             readonly post?: { readonly seq: number }
             readonly wokenChatIds: readonly string[]
@@ -544,6 +545,22 @@ export function apply(ctx: Context): void {
             ...(input.width === undefined ? {} : { width: input.width }),
             ...(input.height === undefined ? {} : { height: input.height }),
           }) as import('./face.ts').PanelGroupPostImage
+        },
+        uploadGroupFile: async (groupId, input) => {
+          return await callPanel(scope.connection.rpc, 'workbenchUploadGroupFile', {
+            groupId,
+            name: input.name,
+            mimeType: input.mimeType,
+            base64: input.base64,
+          }) as import('./face.ts').PanelGroupPostFile
+        },
+        uploadChatFile: async (chatId, input) => {
+          return await callPanel(scope.connection.rpc, 'workbenchUploadChatFile', {
+            chatId,
+            name: input.name,
+            mimeType: input.mimeType,
+            base64: input.base64,
+          }) as import('./face.ts').PanelGroupPostFile
         },
         readChatImage: async (chatId, path) => {
           return await callPanel(scope.connection.rpc, 'workbenchReadChatImage', { chatId, path }) as { readonly mimeType: string; readonly dataUrl: string }

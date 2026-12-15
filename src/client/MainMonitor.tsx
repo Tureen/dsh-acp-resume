@@ -144,7 +144,12 @@ export type MonitorFollowTurn = (
 /** Owner-authenticated Host workbench actions for isolated standalone direct chats, Bots, and Groups (D96/D98/D100). */
 export interface MainMonitorWorkbenchActions {
   readonly start: (options?: { readonly backend?: string; readonly cwd?: string }) => Promise<StartChatResult>
-  readonly send: (chatId: string, message: string, images?: readonly import('./face.ts').PanelGroupPostImage[]) => Promise<{ readonly direct: true }>
+  readonly send: (
+    chatId: string,
+    message: string,
+    images?: readonly import('./face.ts').PanelGroupPostImage[],
+    files?: readonly import('./face.ts').PanelGroupPostFile[],
+  ) => Promise<{ readonly direct: true }>
   readonly steer: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
   /** Stop ONLY one in-flight standalone workbench / group member chat without disturbing sibling bots (D100 Round-3). */
   readonly stopChat?: (chatId: string) => Promise<{ readonly stopped: boolean }>
@@ -174,6 +179,7 @@ export interface MainMonitorWorkbenchActions {
     expectedRevision?: number,
     explicitMentions?: readonly string[],
     images?: readonly import('./face.ts').PanelGroupPostImage[],
+    files?: readonly import('./face.ts').PanelGroupPostFile[],
   ) => Promise<{
     readonly post?: { readonly seq: number }
     readonly wokenChatIds: readonly string[]
@@ -185,6 +191,11 @@ export interface MainMonitorWorkbenchActions {
     groupId: string,
     input: { readonly name: string; readonly mimeType: string; readonly base64: string; readonly width?: number; readonly height?: number },
   ) => Promise<import('./face.ts').PanelGroupPostImage>
+  /** Save a picked/dropped non-image file under `groups/<groupId>/files/` (D123 Decision #3). */
+  readonly uploadGroupFile?: (
+    groupId: string,
+    input: { readonly name: string; readonly mimeType: string; readonly base64: string },
+  ) => Promise<import('./face.ts').PanelGroupPostFile>
   /** Read a saved group image as a `data:` URL for thumbnail/lightbox rendering (1.9.4). */
   readonly readGroupImage?: (groupId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
   /** Save a pasted/dropped/picked image for a standalone/ungrouped direct chat (`chats/<chatId>/images/`, D123 B1). */
@@ -192,6 +203,11 @@ export interface MainMonitorWorkbenchActions {
     chatId: string,
     input: { readonly name: string; readonly mimeType: string; readonly base64: string; readonly width?: number; readonly height?: number },
   ) => Promise<import('./face.ts').PanelGroupPostImage>
+  /** Save a picked/dropped non-image file for a standalone/ungrouped direct chat (`chats/<chatId>/files/`, D123 Decision #3). */
+  readonly uploadChatFile?: (
+    chatId: string,
+    input: { readonly name: string; readonly mimeType: string; readonly base64: string },
+  ) => Promise<import('./face.ts').PanelGroupPostFile>
   /** Read a saved standalone direct-chat image as a `data:` URL (D123 B1). */
   readonly readChatImage?: (chatId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
   /** Retry ONE failed Bot reply in a Group Room without re-parsing `@` or duplicating the user post (D100 Round-2 P0 #1). */
@@ -2451,8 +2467,13 @@ function MainMonitorView({
   ) : null
 
   const workbenchSend = useCallback(
-    (chatId: string, message: string, _notifyOwner?: boolean, images?: readonly import('./face.ts').PanelGroupPostImage[]) =>
-      workbench!.send(chatId, message, images),
+    (
+      chatId: string,
+      message: string,
+      _notifyOwner?: boolean,
+      images?: readonly import('./face.ts').PanelGroupPostImage[],
+      files?: readonly import('./face.ts').PanelGroupPostFile[],
+    ) => workbench!.send(chatId, message, images, files),
     [workbench],
   )
 
@@ -2960,8 +2981,8 @@ function MainMonitorView({
             }}
             sourceFor={sourceFor}
             followTurn={liveFollow}
-            onPostMessage={(groupId, text, expectedRevision, explicitMentions, images) => workbench.postGroupMessage!(groupId, text, expectedRevision, explicitMentions, images)}
-            onSendDirectMessage={(chatId, message, images) => workbench.send(chatId, message, images)}
+            onPostMessage={(groupId, text, expectedRevision, explicitMentions, images, files) => workbench.postGroupMessage!(groupId, text, expectedRevision, explicitMentions, images, files)}
+            onSendDirectMessage={(chatId, message, images, files) => workbench.send(chatId, message, images, files)}
             onSteerMember={workbench.steer}
             readBotMemory={workbench.readBotMemory}
             settings={workbench.settings}
@@ -3025,6 +3046,7 @@ function MainMonitorView({
             onPreviewFile={workbench.readFile === undefined ? undefined : setPreviewFile}
             onOpenWorkspacePath={workbench.openWorkspacePath}
             onUploadImage={workbench.uploadGroupImage}
+            onUploadFile={workbench.uploadGroupFile}
             onReadImage={workbench.readGroupImage}
             onOptimisticRunningChange={setOptimisticRunningIds}
             t={t}
@@ -3134,6 +3156,7 @@ function MainMonitorView({
             sendMessage={workbenchSend}
             steerTurn={workbench.steer}
             uploadChatImage={workbench.uploadChatImage}
+            uploadChatFile={workbench.uploadChatFile}
             readChatImage={workbench.readChatImage}
             close={workbench.close}
             purge={workbench.purge}

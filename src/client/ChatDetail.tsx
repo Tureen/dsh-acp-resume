@@ -34,7 +34,7 @@ import { ChatSettings, ChatSettingsForm } from './ChatSettings.tsx'
 import { TurnBlocks, omittedNotice, type ViewBlock } from './turn-blocks.tsx'
 import { PlanPanel, UsageBar, planVisible, usageVisible } from './turn-status.tsx'
 import type { TurnUsage } from '../turn-events.ts'
-import type { ChatDetailInjected, ChatSettingsActions, DetailSource, EventItem, FullEntry, PanelChat, PanelGroupPostImage, RunningItem, TabInfoHook, TurnItem } from './face.ts'
+import type { ChatDetailInjected, ChatSettingsActions, DetailSource, EventItem, FullEntry, PanelChat, PanelGroupPostFile, PanelGroupPostImage, RunningItem, TabInfoHook, TurnItem } from './face.ts'
 import type { PanelCopyKey, PanelTranslate } from './locales.ts'
 
 /** The detail body's props: the injected face plus the framework's tab-info hook and the locale seat. */
@@ -620,7 +620,7 @@ const ContinuousTurnRow = memo(function ContinuousTurnRow({
       data-seq={item.seq}
       data-turn-flash-highlight={flashHighlight ? '' : undefined}
     >
-      {message.trim() !== '' || (item.images !== undefined && item.images.length > 0) ? (
+      {message.trim() !== '' || (item.images !== undefined && item.images.length > 0) || (item.files !== undefined && item.files.length > 0) ? (
         <ConversationUserRow
           rawText={message}
           collapsibleLongText
@@ -633,20 +633,51 @@ const ContinuousTurnRow = memo(function ContinuousTurnRow({
           )}
           t={t}
         >
-          {item.images !== undefined && item.images.length > 0 ? (
+          {(item.images !== undefined && item.images.length > 0) || (item.files !== undefined && item.files.length > 0) ? (
             <>
               {message.trim() !== '' ? <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{message}</div> : null}
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: message.trim() !== '' ? 6 : 0 }} data-detail-turn-images="">
-                {item.images.map(img => (
-                  <DetailUserImageThumb
-                    key={img.path}
-                    chatId={chatId}
-                    image={img}
-                    readChatImage={readChatImage}
-                    onOpenLightbox={onOpenLightbox}
-                  />
-                ))}
-              </div>
+              {item.images !== undefined && item.images.length > 0 ? (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: message.trim() !== '' ? 6 : 0 }} data-detail-turn-images="">
+                  {item.images.map(img => (
+                    <DetailUserImageThumb
+                      key={img.path}
+                      chatId={chatId}
+                      image={img}
+                      readChatImage={readChatImage}
+                      onOpenLightbox={onOpenLightbox}
+                    />
+                  ))}
+                </div>
+              ) : null}
+              {item.files !== undefined && item.files.length > 0 ? (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: (message.trim() !== '' || (item.images?.length ?? 0) > 0) ? 6 : 0 }} data-detail-turn-files="">
+                  {item.files.map(file => (
+                    <span
+                      key={file.path}
+                      data-post-file-chip=""
+                      title={file.name}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        padding: '2px 8px',
+                        borderRadius: 6,
+                        border: '0.5px solid var(--dsw-alias-border-l2)',
+                        background: 'var(--dsw-alias-bg-layer-1)',
+                        fontSize: FONT_SIZE_MICRO,
+                        color: 'var(--dsw-alias-label-secondary)',
+                        maxWidth: 240,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      <span>{file.name}</span>
+                      <span style={{ color: 'var(--dsw-alias-label-tertiary)' }}>{formatAttachmentBytes(file.size)}</span>
+                    </span>
+                  ))}
+                </div>
+              ) : null}
             </>
           ) : undefined}
         </ConversationUserRow>
@@ -1022,6 +1053,23 @@ interface StagedDetailImage {
   readonly uploaded?: PanelGroupPostImage
 }
 
+interface StagedDetailFile {
+  readonly id: string
+  readonly name: string
+  readonly size: number
+  readonly uploading: boolean
+  readonly uploaded?: PanelGroupPostFile
+}
+
+const DETAIL_FILE_MAX_BYTES = 10 * 1024 * 1024
+const DETAIL_FILE_MAX_COUNT = 4
+
+function formatAttachmentBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
 const detailImageCache = new Map<string, string>()
 
 function cacheDetailImageDataUrl(key: string, dataUrl: string): void {
@@ -1107,6 +1155,7 @@ function DetailComposer({
   sendMessage,
   steerTurn,
   uploadChatImage,
+  uploadChatFile,
   openSession,
   onSubmitted,
   t,
@@ -1117,12 +1166,22 @@ function DetailComposer({
   readonly inFlight: boolean
   readonly usage?: TurnUsage
   readonly isLiveUsage?: boolean
-  readonly sendMessage?: (chatId: string, message: string, notifyOwner?: boolean, images?: readonly PanelGroupPostImage[]) => Promise<{ readonly jobId?: string; readonly direct?: true }>
+  readonly sendMessage?: (
+    chatId: string,
+    message: string,
+    notifyOwner?: boolean,
+    images?: readonly PanelGroupPostImage[],
+    files?: readonly PanelGroupPostFile[],
+  ) => Promise<{ readonly jobId?: string; readonly direct?: true }>
   readonly steerTurn?: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
   readonly uploadChatImage?: (
     chatId: string,
     input: { readonly name: string; readonly mimeType: string; readonly base64: string; readonly width?: number; readonly height?: number },
   ) => Promise<PanelGroupPostImage>
+  readonly uploadChatFile?: (
+    chatId: string,
+    input: { readonly name: string; readonly mimeType: string; readonly base64: string },
+  ) => Promise<PanelGroupPostFile>
   readonly openSession?: (sessionId: string) => void
   readonly onSubmitted: () => void
   readonly t: PanelTranslate
@@ -1143,6 +1202,7 @@ function DetailComposer({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<{ readonly message: string; readonly showOpenOwner?: true } | undefined>(undefined)
   const [stagedImages, setStagedImages] = useState<readonly StagedDetailImage[]>([])
+  const [stagedFiles, setStagedFiles] = useState<readonly StagedDetailFile[]>([])
   const [draggingFiles, setDraggingFiles] = useState(false)
   const submittingRef = useRef(false)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -1151,6 +1211,7 @@ function DetailComposer({
 
   useEffect(() => {
     setStagedImages([])
+    setStagedFiles([])
     setDraggingFiles(false)
   }, [chatId])
 
@@ -1186,60 +1247,118 @@ function DetailComposer({
     return undefined
   }, [chat.effectiveCapabilities?.image, chat.variantLabel, t])
 
+  const fileDisabledReason = useMemo<string | undefined>(() => {
+    if (chat.effectiveCapabilities?.embeddedContext === false) {
+      return t('roomFileUnsupportedByBackend')
+    }
+    return undefined
+  }, [chat.effectiveCapabilities?.embeddedContext, t])
+
+  const canAttachAnything = uploadChatImage !== undefined || uploadChatFile !== undefined
+  const attachButtonDisabled = uploadChatFile !== undefined
+    ? (imageDisabledReason !== undefined && fileDisabledReason !== undefined)
+    : imageDisabledReason !== undefined
+
   const handleAttachFiles = useCallback(async (rawFiles: FileList | readonly File[]) => {
-    if (uploadChatImage === undefined) return
+    if (!canAttachAnything) return
     const files = Array.from(rawFiles)
     if (files.length === 0) return
-    if (imageDisabledReason !== undefined) {
-      setError({ message: imageDisabledReason })
-      return
-    }
     setError(undefined)
-    let remainingSlots = Math.max(0, DETAIL_IMAGE_MAX_COUNT - stagedImages.length)
+    let remainingImageSlots = Math.max(0, DETAIL_IMAGE_MAX_COUNT - stagedImages.length)
+    let remainingFileSlots = Math.max(0, DETAIL_FILE_MAX_COUNT - stagedFiles.length)
     for (const file of files) {
       const mime = file.type.trim().toLowerCase()
-      if (!DETAIL_IMAGE_ALLOWED_MIMES.has(mime)) {
+      const isImage = DETAIL_IMAGE_ALLOWED_MIMES.has(mime)
+      if (isImage) {
+        if (uploadChatImage === undefined) {
+          setError({ message: t('roomImageUnsupportedType') })
+          continue
+        }
+        if (imageDisabledReason !== undefined) {
+          setError({ message: imageDisabledReason })
+          continue
+        }
+        if (file.size > DETAIL_IMAGE_MAX_BYTES) {
+          setError({ message: t('roomImageTooLarge', { name: file.name || 'image' }) })
+          continue
+        }
+        if (remainingImageSlots <= 0) {
+          setError({ message: t('roomImageTooMany') })
+          continue
+        }
+        remainingImageSlots -= 1
+        const id = `dimg-${Date.now()}-${imageSeqRef.current += 1}`
+        let dataUrl: string
+        try {
+          dataUrl = await readDetailFileAsDataUrl(file)
+        } catch {
+          setError({ message: t('roomImageUploadFailed') })
+          continue
+        }
+        const baseName = file.name && file.name.trim() !== '' ? file.name.trim() : `image.${mime.split('/')[1] ?? 'png'}`
+        setStagedImages(prev => [
+          ...prev,
+          { id, name: baseName, mimeType: mime, previewUrl: dataUrl, uploading: true },
+        ])
+        const base64 = dataUrl.replace(/^data:[^;]+;base64,/i, '')
+        void uploadChatImage(chatId, { name: baseName, mimeType: mime, base64 }).then(
+          uploaded => {
+            cacheDetailImageDataUrl(`${chatId}:${uploaded.path}`, dataUrl)
+            setStagedImages(prev => prev.map(item => (item.id === id ? { ...item, uploaded, uploading: false } : item)))
+          },
+          (err: unknown) => {
+            setStagedImages(prev => prev.filter(item => item.id !== id))
+            setError(panelChatActionError(err, t))
+          },
+        )
+        continue
+      }
+      if (uploadChatFile === undefined) {
         setError({ message: t('roomImageUnsupportedType') })
         continue
       }
-      if (file.size > DETAIL_IMAGE_MAX_BYTES) {
-        setError({ message: t('roomImageTooLarge', { name: file.name || 'image' }) })
+      if (fileDisabledReason !== undefined) {
+        setError({ message: fileDisabledReason })
         continue
       }
-      if (remainingSlots <= 0) {
-        setError({ message: t('roomImageTooMany') })
-        break
+      if (file.size > DETAIL_FILE_MAX_BYTES) {
+        setError({ message: t('roomFileTooLarge', { name: file.name || 'file' }) })
+        continue
       }
-      remainingSlots -= 1
-      const id = `dimg-${Date.now()}-${imageSeqRef.current += 1}`
+      if (remainingFileSlots <= 0) {
+        setError({ message: t('roomFileTooMany') })
+        continue
+      }
+      remainingFileSlots -= 1
+      const id = `dfile-${Date.now()}-${imageSeqRef.current += 1}`
       let dataUrl: string
       try {
         dataUrl = await readDetailFileAsDataUrl(file)
       } catch {
-        setError({ message: t('roomImageUploadFailed') })
+        setError({ message: t('roomFileUploadFailed') })
         continue
       }
-      const baseName = file.name && file.name.trim() !== '' ? file.name.trim() : `image.${mime.split('/')[1] ?? 'png'}`
-      setStagedImages(prev => [
-        ...prev,
-        { id, name: baseName, mimeType: mime, previewUrl: dataUrl, uploading: true },
-      ])
-      const base64 = dataUrl.replace(/^data:[^;]+;base64,/i, '')
-      void uploadChatImage(chatId, { name: baseName, mimeType: mime, base64 }).then(
+      const baseName = file.name && file.name.trim() !== '' ? file.name.trim() : 'attachment'
+      setStagedFiles(prev => [...prev, { id, name: baseName, size: file.size, uploading: true }])
+      const base64 = dataUrl.replace(/^data:[^;]*;base64,/i, '')
+      void uploadChatFile(chatId, { name: baseName, mimeType: mime, base64 }).then(
         uploaded => {
-          cacheDetailImageDataUrl(`${chatId}:${uploaded.path}`, dataUrl)
-          setStagedImages(prev => prev.map(item => (item.id === id ? { ...item, uploaded, uploading: false } : item)))
+          setStagedFiles(prev => prev.map(item => (item.id === id ? { ...item, uploaded, uploading: false } : item)))
         },
         (err: unknown) => {
-          setStagedImages(prev => prev.filter(item => item.id !== id))
+          setStagedFiles(prev => prev.filter(item => item.id !== id))
           setError(panelChatActionError(err, t))
         },
       )
     }
-  }, [chatId, imageDisabledReason, stagedImages.length, t, uploadChatImage])
+  }, [canAttachAnything, chatId, fileDisabledReason, imageDisabledReason, stagedFiles.length, stagedImages.length, t, uploadChatFile, uploadChatImage])
 
   const removeStagedImage = useCallback((id: string) => {
     setStagedImages(prev => prev.filter(item => item.id !== id))
+  }, [])
+
+  const removeStagedFile = useCallback((id: string) => {
+    setStagedFiles(prev => prev.filter(item => item.id !== id))
   }, [])
 
   const mode: ComposerMode = inFlight
@@ -1247,25 +1366,37 @@ function DetailComposer({
     : (chat.active ? 'send' : 'resume')
   const actionAvailable = mode === 'steer' ? steerTurn !== undefined : (mode === 'send' || mode === 'resume') ? sendMessage !== undefined : false
   const inputDisabled = submitting || mode === 'steer-unsupported' || !actionAvailable
-  const hasUploadingImage = stagedImages.some(img => img.uploading)
+  const hasUploadingAttachment = stagedImages.some(img => img.uploading) || stagedFiles.some(f => f.uploading)
   const hasReadyImage = stagedImages.some(img => img.uploaded !== undefined)
-  const canSubmit = !inputDisabled && !hasUploadingImage && (draft.trim() !== '' || hasReadyImage)
+  const hasReadyFile = stagedFiles.some(f => f.uploaded !== undefined)
+  const canSubmit = !inputDisabled && !hasUploadingAttachment && (draft.trim() !== '' || hasReadyImage || hasReadyFile)
   const showSyncToggle = chat.direct !== true && (mode === 'send' || mode === 'resume')
 
   const submit = useCallback(async () => {
     if (submittingRef.current || inputDisabled) return
-    if (stagedImages.some(img => img.uploading)) return
+    if (stagedImages.some(img => img.uploading) || stagedFiles.some(f => f.uploading)) return
     const text = draft.trim()
     const readyImages = stagedImages
       .map(img => img.uploaded)
       .filter((img): img is PanelGroupPostImage => img !== undefined)
-    if (text === '' && readyImages.length === 0) return
+    const readyFiles = stagedFiles
+      .map(f => f.uploaded)
+      .filter((f): f is PanelGroupPostFile => f !== undefined)
+    if (text === '' && readyImages.length === 0 && readyFiles.length === 0) return
     if (readyImages.length > 0 && imageDisabledReason !== undefined) {
       setError({ message: imageDisabledReason })
       return
     }
+    if (readyFiles.length > 0 && fileDisabledReason !== undefined) {
+      setError({ message: fileDisabledReason })
+      return
+    }
     if (mode === 'steer' && readyImages.length > 0) {
       setError({ message: t('roomImageSteerUnsupported') })
+      return
+    }
+    if (mode === 'steer' && readyFiles.length > 0) {
+      setError({ message: t('roomFileSteerUnsupported') })
       return
     }
     submittingRef.current = true
@@ -1278,13 +1409,16 @@ function DetailComposer({
       } else {
         if (sendMessage === undefined) return
         const shouldNotify = chat.direct !== true && syncOwner
-        await (readyImages.length > 0
-          ? sendMessage(chatId, text, shouldNotify, readyImages)
-          : sendMessage(chatId, text, shouldNotify))
+        await (readyFiles.length > 0
+          ? sendMessage(chatId, text, shouldNotify, readyImages.length > 0 ? readyImages : undefined, readyFiles)
+          : readyImages.length > 0
+            ? sendMessage(chatId, text, shouldNotify, readyImages)
+            : sendMessage(chatId, text, shouldNotify))
         setSyncOwner(false)
       }
       setDraft('')
       setStagedImages([])
+      setStagedFiles([])
       onSubmitted()
     } catch (err: unknown) {
       setError(panelChatActionError(err, t))
@@ -1292,7 +1426,7 @@ function DetailComposer({
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [chat.direct, chatId, draft, imageDisabledReason, inputDisabled, mode, onSubmitted, sendMessage, stagedImages, steerTurn, syncOwner, t])
+  }, [chat.direct, chatId, draft, fileDisabledReason, imageDisabledReason, inputDisabled, mode, onSubmitted, sendMessage, stagedFiles, stagedImages, steerTurn, syncOwner, t])
 
   const placeholder = mode === 'steer' || mode === 'steer-unsupported'
     ? t('composerPlaceholderSteer')
@@ -1339,9 +1473,9 @@ function DetailComposer({
         }}
         data-detail-composer-dropzone=""
         onDragOver={e => {
-          if (uploadChatImage !== undefined && e.dataTransfer.types.includes('Files')) {
+          if (canAttachAnything && e.dataTransfer.types.includes('Files')) {
             e.preventDefault()
-            if (imageDisabledReason === undefined) setDraggingFiles(true)
+            if (!attachButtonDisabled) setDraggingFiles(true)
           }
         }}
         onDragLeave={e => {
@@ -1350,14 +1484,14 @@ function DetailComposer({
         }}
         onDrop={e => {
           setDraggingFiles(false)
-          if (uploadChatImage !== undefined && e.dataTransfer.files.length > 0) {
+          if (canAttachAnything && e.dataTransfer.files.length > 0) {
             e.preventDefault()
             void handleAttachFiles(e.dataTransfer.files)
           }
         }}
       >
-        {stagedImages.length > 0 ? (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingTop: 2 }} data-detail-staged-images="">
+        {stagedImages.length > 0 || stagedFiles.length > 0 ? (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingTop: 2, alignItems: 'center' }} data-detail-staged-images="">
             {stagedImages.map(img => (
               <div
                 key={img.id}
@@ -1401,6 +1535,36 @@ function DetailComposer({
                 </button>
               </div>
             ))}
+            {stagedFiles.map(file => (
+              <div
+                key={file.id}
+                data-staged-file-chip={file.id}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '4px 8px',
+                  borderRadius: 6,
+                  border: '0.5px solid var(--dsw-alias-border-l2)',
+                  background: 'var(--dsw-alias-bg-layer-1)',
+                  fontSize: FONT_SIZE_MICRO,
+                  color: 'var(--dsw-alias-label-primary)',
+                  opacity: file.uploading ? 0.6 : 1,
+                  maxWidth: 220,
+                }}
+              >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={file.name}>{file.name}</span>
+                <span style={{ color: 'var(--dsw-alias-label-tertiary)', flex: 'none' }}>{formatAttachmentBytes(file.size)}</span>
+                <button
+                  type="button"
+                  aria-label={t('roomRemoveImageAria', { name: file.name })}
+                  onClick={() => { removeStagedFile(file.id) }}
+                  style={{ border: 'none', background: 'transparent', color: 'var(--dsw-alias-label-tertiary)', cursor: 'pointer', padding: 0, fontSize: FONT_SIZE_MICRO, lineHeight: 1 }}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
           </div>
         ) : null}
         <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8, width: '100%', minWidth: 0 }}>
@@ -1414,7 +1578,7 @@ function DetailComposer({
             disabled={inputDisabled}
             placeholder={placeholder}
             onPaste={e => {
-              if (uploadChatImage === undefined) return
+              if (!canAttachAnything) return
               const items = e.clipboardData?.items
               const imageFiles: File[] = []
               if (items !== undefined) {
@@ -1445,12 +1609,12 @@ function DetailComposer({
               }
             }}
           />
-          {uploadChatImage !== undefined ? (
+          {canAttachAnything ? (
             <>
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif"
+                accept={uploadChatFile !== undefined ? undefined : 'image/png,image/jpeg,image/webp,image/gif'}
                 multiple
                 style={{ display: 'none' }}
                 data-detail-image-input=""
@@ -1464,15 +1628,15 @@ function DetailComposer({
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={inputDisabled || stagedImages.length >= DETAIL_IMAGE_MAX_COUNT || imageDisabledReason !== undefined}
-                aria-label={imageDisabledReason ?? t('roomAttachImageAria')}
-                title={imageDisabledReason ?? t('roomAttachImageAria')}
+                disabled={inputDisabled || attachButtonDisabled}
+                aria-label={attachButtonDisabled ? (imageDisabledReason ?? fileDisabledReason ?? t('roomFileAttachButtonLabel')) : (uploadChatFile !== undefined ? t('roomFileAttachButtonLabel') : t('roomAttachImageAria'))}
+                title={attachButtonDisabled ? (imageDisabledReason ?? fileDisabledReason ?? t('roomFileAttachButtonLabel')) : (uploadChatFile !== undefined ? t('roomFileAttachButtonLabel') : t('roomAttachImageAria'))}
                 data-detail-attach-image=""
                 data-image-disabled-reason={imageDisabledReason}
                 style={{ ...GHOST_LINK_STYLE, padding: '0 6px', height: 28, flex: 'none' }}
                 onClick={() => {
-                  if (imageDisabledReason !== undefined) {
-                    setError({ message: imageDisabledReason })
+                  if (attachButtonDisabled) {
+                    setError({ message: imageDisabledReason ?? fileDisabledReason ?? t('roomFileUnsupportedByBackend') })
                     return
                   }
                   fileInputRef.current?.click()
@@ -1576,12 +1740,22 @@ export interface ChatDetailBodyProps {
   readonly settings?: ChatSettingsActions
   /** The right-sidebar seat's DSH session id (D44/D85); composer mounts only when equal to `chat.ownerSessionId`. */
   readonly currentSessionId?: string
-  readonly sendMessage?: (chatId: string, message: string, notifyOwner?: boolean, images?: readonly PanelGroupPostImage[]) => Promise<{ readonly jobId?: string; readonly direct?: true }>
+  readonly sendMessage?: (
+    chatId: string,
+    message: string,
+    notifyOwner?: boolean,
+    images?: readonly PanelGroupPostImage[],
+    files?: readonly PanelGroupPostFile[],
+  ) => Promise<{ readonly jobId?: string; readonly direct?: true }>
   readonly steerTurn?: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
   readonly uploadChatImage?: (
     chatId: string,
     input: { readonly name: string; readonly mimeType: string; readonly base64: string; readonly width?: number; readonly height?: number },
   ) => Promise<PanelGroupPostImage>
+  readonly uploadChatFile?: (
+    chatId: string,
+    input: { readonly name: string; readonly mimeType: string; readonly base64: string },
+  ) => Promise<PanelGroupPostFile>
   readonly readChatImage?: (chatId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
   readonly openSession?: (sessionId: string) => void
   readonly close?: (chatId: string) => Promise<void>
@@ -1602,7 +1776,7 @@ export interface ChatDetailBodyProps {
  * `main` full-width monitor (`readOnly: true`, zero write controls).
  */
 export function ChatDetailBody({
-  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, groupNameOverride, breadcrumb, headerAction, headerSubbar, extraMenuEntries, onExtraMenuSelect, settings, currentSessionId, sendMessage, steerTurn, uploadChatImage, readChatImage, openSession, close, purge, closeTab, onOpenSidebarFile, onPreviewFile, onOpenWorkspacePath, follow, tabSignal, tabVisible, t,
+  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, groupNameOverride, breadcrumb, headerAction, headerSubbar, extraMenuEntries, onExtraMenuSelect, settings, currentSessionId, sendMessage, steerTurn, uploadChatImage, uploadChatFile, readChatImage, openSession, close, purge, closeTab, onOpenSidebarFile, onPreviewFile, onOpenWorkspacePath, follow, tabSignal, tabVisible, t,
 }: ChatDetailBodyProps): ReactNode {
   const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot)
   // At most ONE turn's process timeline is expanded across the whole conversation (D62 / D77 / D101-D).
@@ -2207,6 +2381,7 @@ export function ChatDetailBody({
           sendMessage={sendMessage}
           steerTurn={steerTurn}
           uploadChatImage={uploadChatImage}
+          uploadChatFile={uploadChatFile}
           openSession={openSession}
           onSubmitted={() => {
             scrollChatToBottom()
