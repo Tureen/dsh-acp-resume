@@ -35,9 +35,9 @@ export function readAcpSettings(reply: unknown): ReportedSettings | undefined {
   const legacyId = string(legacy?.currentModelId)
   if (!Array.isArray(options) && !legacyId) return
   const rows = Array.isArray(options) ? options.map(object) : []
-  const model = rows.find(o => o?.id === 'model')
+  const model = rows.find(o => o?.category === 'model' || o?.id === 'model')
   const modelId = string(model?.currentValue) ?? legacyId
-  const effort = string(rows.find(o => o?.id === 'thought_level' || o?.id === 'effortLevel')?.currentValue)
+  const effort = string(rows.find(o => o?.category === 'thought_level' || o?.id === 'thought_level' || o?.id === 'effortLevel')?.currentValue)
   const legacyMatch = modelId && Array.isArray(legacy?.availableModels)
     ? legacy.availableModels.find(m => object(m)?.modelId === modelId) : undefined
   const modelName = modelId && (optionName(model?.options, modelId) ?? string(object(legacyMatch)?.name))
@@ -66,8 +66,8 @@ export function readSessionChoices(reply: unknown): SessionChoices | undefined {
   const rows = object(reply)?.configOptions
   if (!Array.isArray(rows)) return
   const options = rows.map(object)
-  const effort = options.find(row => row?.id === 'effortLevel' || row?.id === 'thought_level')
-  const model = selection(options.find(row => row?.id === 'model'))
+  const effort = options.find(row => row?.category === 'thought_level' || row?.id === 'effortLevel' || row?.id === 'thought_level')
+  const model = selection(options.find(row => row?.category === 'model' || row?.id === 'model'))
   const effortId = string(effort?.id)
   return { ...(model && { model }), ...(effortId && { effortId }), effort: selection(effort) ?? 'not-offered' }
 }

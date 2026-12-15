@@ -435,7 +435,7 @@ function fallbackBackendOptions(backend: string | undefined, backendStatus?: Bac
   const targetId = backend ?? backendStatus?.getSnapshot().data?.defaultBackend ?? 'default'
   const matched = rows.find(r => r.id === targetId)
   const label = matched?.label ?? targetId
-  const kind = effortKindFor({ command: label })
+  const kind = matched?.effortKind ?? effortKindFor({ command: label })
   const levels = effortLevelsFor(kind)
   return {
     backend: targetId,
@@ -513,17 +513,24 @@ function BotModelEffortFields({
       ? (modelOptions.find(o => o.value === model)?.name ?? model!)
       : modelDefaultLabel
 
-  const effortSelection = opts.effort && opts.effort !== 'not-offered' && opts.effort.options.length > 0
+  const protocolEffort = opts.effort && opts.effort !== 'not-offered' && opts.effort.options.length > 0
     ? opts.effort.options
-    : opts.effortLevels !== undefined
+    : undefined
+  const singleProtocolEffort = protocolEffort !== undefined && protocolEffort.length === 1
+    ? protocolEffort[0]
+    : undefined
+  const effortSelection = protocolEffort
+    ?? (opts.effortLevels !== undefined
       ? opts.effortLevels.map(level => ({ value: level, name: level }))
-      : undefined
+      : undefined)
   const effortDefaultLabel = opts.defaultEffort !== undefined && opts.defaultEffort !== ''
     ? t('workbenchBotFollowDefaultNamed', { value: opts.defaultEffort })
     : t('workbenchBotFollowDefault')
   const effortTriggerLabel = effort !== undefined && effort.trim() !== ''
     ? (effortSelection?.find(o => o.value === effort)?.name ?? effort)
-    : effortDefaultLabel
+    : singleProtocolEffort !== undefined
+      ? singleProtocolEffort.name
+      : effortDefaultLabel
 
   return (
     <div style={styles.field} data-bot-model-effort-fields="">
@@ -585,63 +592,76 @@ function BotModelEffortFields({
           </Menu>
         </div>
 
-        {opts.effort !== 'not-offered' ? (
-          <div style={styles.field}>
-            <span style={styles.label}>{t('workbenchBotEffortLabel')}</span>
-            {effortSelection !== undefined ? (
-              <Menu
-                open={effortOpen}
-                onClose={() => { setEffortOpen(false) }}
-                portal
-                minWidthFromAnchor
-                anchor={(
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    style={styles.backendTrigger}
-                    data-bot-effort-picker=""
-                    aria-haspopup="menu"
-                    aria-expanded={effortOpen}
-                    onClick={() => { setEffortOpen(v => !v) }}
-                  >
-                    <span style={styles.pickerText} title={effortTriggerLabel}>{effortTriggerLabel}</span>
-                    <IconChevronDownOutlineRegular size={12} />
-                  </Button>
-                )}
-              >
+        <div style={styles.field}>
+          <span style={styles.label}>{t('workbenchBotEffortLabel')}</span>
+          {effortSelection !== undefined ? (
+            <Menu
+              open={effortOpen}
+              onClose={() => { setEffortOpen(false) }}
+              portal
+              minWidthFromAnchor
+              anchor={(
+                <Button
+                  size="sm"
+                  variant="outline"
+                  style={styles.backendTrigger}
+                  data-bot-effort-picker=""
+                  aria-haspopup="menu"
+                  aria-expanded={effortOpen}
+                  onClick={() => { setEffortOpen(v => !v) }}
+                >
+                  <span style={styles.pickerText} title={effortTriggerLabel}>{effortTriggerLabel}</span>
+                  <IconChevronDownOutlineRegular size={12} />
+                </Button>
+              )}
+            >
+              {singleProtocolEffort !== undefined ? (
                 <MenuItemButton
-                  current={effort === undefined || effort === ''}
+                  key={singleProtocolEffort.value}
+                  current
                   onSelect={() => {
                     onEffortChange(undefined)
                     setEffortOpen(false)
                   }}
                 >
-                  {effortDefaultLabel}
+                  {singleProtocolEffort.name}
                 </MenuItemButton>
-                {effortSelection.map(opt => (
+              ) : (
+                <>
                   <MenuItemButton
-                    key={opt.value}
-                    current={effort === opt.value}
+                    current={effort === undefined || effort === ''}
                     onSelect={() => {
-                      onEffortChange(opt.value)
+                      onEffortChange(undefined)
                       setEffortOpen(false)
                     }}
                   >
-                    {opt.name}
+                    {effortDefaultLabel}
                   </MenuItemButton>
-                ))}
-              </Menu>
-            ) : (
-              <Input
-                data-bot-effort-custom-input=""
-                value={effort ?? ''}
-                maxLength={64}
-                placeholder={opts.defaultEffort ? effortDefaultLabel : t('workbenchBotEffortCustomPlaceholder')}
-                onChange={e => { onEffortChange(e.target.value.trim() === '' ? undefined : e.target.value) }}
-              />
-            )}
-          </div>
-        ) : null}
+                  {effortSelection.map(opt => (
+                    <MenuItemButton
+                      key={opt.value}
+                      current={effort === opt.value}
+                      onSelect={() => {
+                        onEffortChange(opt.value)
+                        setEffortOpen(false)
+                      }}
+                    >
+                      {opt.name}
+                    </MenuItemButton>
+                  ))}
+                </>
+              )}
+            </Menu>
+          ) : (
+            <Input
+              data-bot-effort-custom-input=""
+              value={effort ?? ''}
+              maxLength={64}
+              placeholder={opts.defaultEffort ? effortDefaultLabel : t('workbenchBotEffortCustomPlaceholder')}
+              onChange={e => { onEffortChange(e.target.value.trim() === '' ? undefined : e.target.value) }}
+            />
+          )}
+        </div>
       </div>
 
       {showCustomModelInput ? (

@@ -505,7 +505,7 @@ function validateBackendDefaults(candidate: ResolvedConfig, choices: ReadonlyMap
     const spec = choices.get(id)
     const kind: EffortKind = spec !== undefined
       ? effortKindFor({ protocol: spec.protocol, command: spec.specBase.command })
-      : id === 'codex' ? 'codex' : id === 'agy' ? 'agy' : 'kiro'
+      : id === 'codex' ? 'codex' : id === 'agy' ? 'agy' : id === 'kiro' ? 'kiro' : 'other'
     const error = validateBackendDefaultEffort(id, entry?.effort, kind)
     if (error !== undefined) throw new Error(error)
   }
@@ -711,15 +711,21 @@ export function apply(ctx: Context, config: LiveConfig): void {
       get timeoutMs() { return config.probeTimeoutMs.get() },
       backendDefaults: () => resolved.backendDefaults.get(),
       onWarn: message => { ctx.logger.warn(message) },
-      verify: (candidate, executable, signal) => {
+      hasCachedChoices: id => pool?.hasCachedBackendChoices(id) ?? false,
+      onChoicesObserved: (id, choices) => { pool?.seedBackendChoices(id, choices) },
+      verify: (candidate, executable, signal, probeOptions) => {
         const spec = backends.get(candidate.id)!
         const codex = spec.protocol === 'codex' && spec.codex !== undefined
           ? { ...spec.codex, ...resolveEffectiveBackendDefault(resolved.backendDefaults.get()[candidate.id], spec.codex.model, spec.codex.effort) }
           : spec.codex
         const defaultVariantArgs = resolveBackendVariant(spec.variants, undefined)?.args ?? []
         const probeArgs = defaultVariantArgs.length === 0 ? spec.specBase.args : [...spec.specBase.args, ...defaultVariantArgs]
-        return verifyBackend({ ...spec, ...(codex === undefined ? {} : { codex }), specBase: { ...spec.specBase, command: executable, args: probeArgs } }, signal,
-          (stage, category) => { ctx.logger.warn(`acp-resume: backend ${candidate.id} check failed (${stage}, ${category})`) })
+        return verifyBackend(
+          { ...spec, ...(codex === undefined ? {} : { codex }), specBase: { ...spec.specBase, command: executable, args: probeArgs } },
+          signal,
+          (stage, category) => { ctx.logger.warn(`acp-resume: backend ${candidate.id} check failed (${stage}, ${category})`) },
+          { probeCatalog: probeOptions?.probeCatalog === true },
+        )
       },
     })
     let checkedAtStartup = false

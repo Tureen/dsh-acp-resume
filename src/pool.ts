@@ -1271,8 +1271,10 @@ export class AcpSessionPool {
   private readonly workflowLog: WorkflowLog
   /** D29 runs in progress by owner session; memory only. */
   private readonly runningWorkflows = new Map<string, Map<string, TrackedRun>>()
-  /** Per-backend latest reported SessionChoices cache for released chats; memory only (D48). */
+  /** Per-backend latest reported SessionChoices cache for released chats and cold Bot creation; persisted to `backend-choices.json` (D48 / D123). */
   private readonly backendChoicesCache = new Map<string, SessionChoices>()
+  /** Disk path for persisted per-backend `configOptions` catalog (`<storageDir>/backend-choices.json`, D123). */
+  private readonly backendChoicesPath: string
   /** Per-backend latest known steer transport for released chats; memory only, never persisted (D51). */
   private readonly backendSteerModeCache = new Map<string, AcpSteerMode>()
   /** Per-chat session-level overrides applied after config defaults on reconnect; memory only, never persisted (D44/D48). */
@@ -1343,6 +1345,8 @@ export class AcpSessionPool {
     this.groupCursors = new GroupCursorStore(opts.registryPath)
     this.groupImages = new GroupImageStore(opts.registryPath)
     this.chatImages = new GroupImageStore(opts.registryPath, 'chats')
+    this.backendChoicesPath = join(dirname(opts.registryPath), 'backend-choices.json')
+    this.loadPersistedBackendChoices()
     this.opts.mainContextBridge?.setGroupProvider(this.createGroupContextProvider())
   }
 
@@ -1593,12 +1597,89 @@ export class AcpSessionPool {
     return chat.buffer.subscribe()
   }
 
-  /** Cache the latest choices observed for a chat's backend (memory only, D48). */
+  /** Load persisted per-backend `configOptions` cache from `backend-choices.json` on startup (D123). */
+  private loadPersistedBackendChoices(): void {
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(this.backendChoicesPath, 'utf8'))
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return
+      const entries = (parsed as Record<string, unknown>).backends
+      if (typeof entries !== 'object' || entries === null || Array.isArray(entries)) return
+      for (const [id, raw] of Object.entries(entries as Record<string, unknown>)) {
+        const clean = this.sanitizeSessionChoices(raw)
+        if (clean !== undefined) this.backendChoicesCache.set(id, clean)
+      }
+    } catch {
+      // Corrupt or unreadable cache degrades cleanly to empty; next probe or session repopulates it.
+    }
+  }
+
+  private sanitizeSessionChoices(raw: unknown): SessionChoices | undefined {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
+    const obj = raw as Record<string, unknown>
+    const readSel = (v: unknown): { readonly current?: string; readonly options: readonly { value: string; name: string }[] } | undefined => {
+      if (typeof v !== 'object' || v === null || Array.isArray(v)) return undefined
+      const s = v as Record<string, unknown>
+      if (!Array.isArray(s.options)) return undefined
+      const options: { value: string; name: string }[] = []
+      for (const item of s.options) {
+        if (typeof item !== 'object' || item === null) continue
+        const row = item as Record<string, unknown>
+        if (typeof row.value === 'string' && row.value.trim() !== '') {
+          options.push({
+            value: row.value,
+            name: typeof row.name === 'string' && row.name.trim() !== '' ? row.name : row.value,
+          })
+        }
+      }
+      const current = typeof s.current === 'string' && s.current.trim() !== '' ? s.current : undefined
+      return { ...(current === undefined ? {} : { current }), options }
+    }
+    const model = readSel(obj.model)
+    const effort = obj.effort === 'not-offered' ? 'not-offered' as const : readSel(obj.effort)
+    const effortId = typeof obj.effortId === 'string' && obj.effortId.trim() !== '' ? obj.effortId : undefined
+    if (model === undefined && effort === undefined) return undefined
+    return {
+      ...(model === undefined ? {} : { model }),
+      ...(effort === undefined ? {} : { effort }),
+      ...(effortId === undefined ? {} : { effortId }),
+    }
+  }
+
+  private persistBackendChoices(): void {
+    try {
+      const payload = {
+        version: 1,
+        backends: Object.fromEntries(this.backendChoicesCache.entries()),
+      }
+      mkdirSync(dirname(this.backendChoicesPath), { recursive: true })
+      const tmp = `${this.backendChoicesPath}.tmp`
+      writeFileSync(tmp, JSON.stringify(payload, undefined, 2))
+      renameSync(tmp, this.backendChoicesPath)
+    } catch {
+      // Cache persistence is best-effort; never break live turns or readiness checks.
+    }
+  }
+
+  /** Whether this backend already has a cached `configOptions` catalog (live or loaded from disk, D123). */
+  hasCachedBackendChoices(backendId: string): boolean {
+    return this.backendChoicesCache.has(backendId)
+  }
+
+  /** Seed and persist observed `configOptions` for a backend (e.g. from readiness temp-session probe, D123). */
+  seedBackendChoices(backendId: string, choices: SessionChoices): void {
+    const prev = this.backendChoicesCache.get(backendId)
+    this.backendChoicesCache.set(backendId, choices)
+    if (prev === undefined || JSON.stringify(prev) !== JSON.stringify(choices)) {
+      this.persistBackendChoices()
+    }
+  }
+
+  /** Cache and persist the latest choices observed for a chat's backend (D48 / D123). */
   private recordBackendChoices(chatId: string, choices: SessionChoices | undefined): void {
     if (!choices) return
     const entry = this.registry.get(chatId)
     if (!entry) return
-    this.backendChoicesCache.set(this.backendName(entry), choices)
+    this.seedBackendChoices(this.backendName(entry), choices)
   }
 
   /** Find options for a backend: prefer another live connection on the same backend, else the in-memory cache (D48). */

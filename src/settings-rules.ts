@@ -7,8 +7,8 @@ export const KIRO_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as c
 /** Antigravity CLI session effort levels (D40). */
 export const AGY_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
 
-/** Backend effort family used to determine valid effort values (D40 / D48). */
-export type EffortKind = 'kiro' | 'agy' | 'codex'
+/** Backend effort family used to determine valid effort values (D40 / D48 / D123). */
+export type EffortKind = 'kiro' | 'agy' | 'codex' | 'other'
 
 /** Live per-backend default override entry stored under `backendDefaults.<id>` (D48). */
 export interface BackendDefault {
@@ -22,19 +22,22 @@ export function commandKind(command: string): 'kiro-cli' | 'agy' | 'codex' | und
   return base === 'kiro-cli' || base === 'agy' || base === 'codex' ? base : undefined
 }
 
-/** Resolve the effort family for a backend by protocol and command (D40 / D48). */
+/** Resolve the effort family for a backend by protocol and command (D40 / D48 / D123). */
 export function effortKindFor(backend: { readonly protocol?: 'acp' | 'codex'; readonly command?: string }): EffortKind {
   if (backend.protocol === 'codex') return 'codex'
   const cli = backend.command === undefined ? undefined : commandKind(backend.command)
   if (cli === 'codex') return 'codex'
   if (cli === 'agy') return 'agy'
-  return 'kiro'
+  if (cli === 'kiro-cli') return 'kiro'
+  return 'other'
 }
 
 /** Allowed effort dropdown options for a backend family, or undefined for Codex free-form input. */
 export function effortLevelsFor(kind: EffortKind): readonly string[] | undefined {
   if (kind === 'codex') return undefined
-  return kind === 'agy' ? AGY_EFFORT_LEVELS : KIRO_EFFORT_LEVELS
+  if (kind === 'agy') return AGY_EFFORT_LEVELS
+  if (kind === 'kiro') return KIRO_EFFORT_LEVELS
+  return []
 }
 
 /** Resolve effective backend defaults: live `backendDefaults[id]` takes precedence over static profile values (D48). */
@@ -52,7 +55,7 @@ export function resolveEffectiveBackendDefault(
 export function validateBackendDefaultEffort(backendId: string, effort: string | undefined, kind: EffortKind): string | undefined {
   if (effort === undefined || effort === '') return undefined
   const levels = effortLevelsFor(kind)
-  if (levels === undefined) return undefined
+  if (levels === undefined || levels.length === 0) return undefined
   if (levels.includes(effort)) return undefined
   return `acp-resume: backendDefaults.${backendId}.effort ${JSON.stringify(effort)} is not a valid effort level${kind === 'agy' ? ' for agy' : ''}; it must be one of ${levels.join(', ')}`
 }

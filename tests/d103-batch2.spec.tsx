@@ -257,12 +257,12 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
     expect(pool.getBot('bot-legacy')?.model).toBeUndefined()
     expect(pool.getBot('bot-legacy')?.effort).toBeUndefined()
 
-    // Before any session opens, `backendOptions` reports configured backendDefaults + static effort levels.
+    // Before any session opens, `backendOptions` reports configured backendDefaults; unknown custom ACP (`node`) does NOT fabricate Kiro levels (D123 H2).
     const coldOpts = pool.backendOptions('default')
     expect(coldOpts.catalogKnown).toBe(false)
     expect(coldOpts.defaultModel).toBe('claude-opus-4')
     expect(coldOpts.defaultEffort).toBe('high')
-    expect(coldOpts.effortLevels).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    expect(coldOpts.effortLevels).toEqual([])
 
     // Create Bot overriding backend default (`claude-sonnet-4` / `medium` beats `claude-opus-4` / `high`).
     const bot = pool.createBot({

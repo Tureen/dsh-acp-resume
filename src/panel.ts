@@ -466,7 +466,7 @@ export class AcpResumePanelService extends TypertRemoteService {
   /** An explicit user action; the readiness service owns the probe limits and cleanup. */
   @Remote
   async checkBackends(): Promise<BackendStatusSnapshot> {
-    return this.backendStatus ? this.withLiveReports(await this.backendStatus.check()) : this.backends()
+    return this.backendStatus ? this.withLiveReports(await this.backendStatus.check({ refreshCatalog: true })) : this.backends()
   }
 
   private withLiveReports(snapshot: BackendStatusSnapshot): BackendStatusSnapshot {

@@ -5,6 +5,7 @@ import { backendCompatibility, backendSupportRange, parseBackendVersion, parseCu
 import { resolveEffectiveBackendDefault, type BackendDefault, type EffortKind } from './settings-rules.js'
 
 import type { ReportedSettings, BackendStatus, BackendStatusReason, BackendStatusService, BackendStatusSnapshot, BackendVariantSpec } from './backend-status.js'
+import type { SessionChoices } from './chat-options.js'
 import type { AcpAgentCapabilities, AcpAgentInfo } from './connection.js'
 
 export type { BackendStatus, BackendStatusReason, BackendStatusService, BackendStatusSnapshot } from './backend-status.js'
@@ -38,8 +39,13 @@ export interface DispatchRoute {
   readonly fallbackFrom?: string
 }
 
-export type Verification = ({ readonly status: 'ready'; readonly model?: string; readonly agentInfo?: AcpAgentInfo; readonly agentCapabilities?: AcpAgentCapabilities }
-  | { readonly status: 'login-required' | 'handshake-failed' | 'model-required' | 'model-override-unavailable' }) & { readonly reported?: ReportedSettings }
+export type Verification = ({
+  readonly status: 'ready'
+  readonly model?: string
+  readonly agentInfo?: AcpAgentInfo
+  readonly agentCapabilities?: AcpAgentCapabilities
+  readonly choices?: SessionChoices
+} | { readonly status: 'login-required' | 'handshake-failed' | 'model-required' | 'model-override-unavailable' }) & { readonly reported?: ReportedSettings }
 
 interface ProbeHost {
   resolveExecutable(command: string, env?: Readonly<Record<string, string>>, signal?: AbortSignal): Promise<string>
@@ -54,10 +60,14 @@ export interface BackendReadinessOptions {
   readonly allowUnverifiedBackends?: boolean
   readonly onWarn?: (message: string) => void
   readonly host: ProbeHost
-  readonly verify: (backend: BackendCandidate, executable: string, signal: AbortSignal) => Promise<Verification>
+  readonly verify: (backend: BackendCandidate, executable: string, signal: AbortSignal, options?: { readonly probeCatalog?: boolean }) => Promise<Verification>
   readonly timeoutMs?: number
   /** Live per-backend default overrides read dynamically for snapshot display (D48). */
   readonly backendDefaults?: () => Readonly<Record<string, BackendDefault>>
+  /** Returns true if a backend already has persisted `configOptions` cached on disk (D123). */
+  readonly hasCachedChoices?: (backendId: string) => boolean
+  /** Callback when readiness verification observes `configOptions` for a configured backend (D123). */
+  readonly onChoicesObserved?: (backendId: string, choices: SessionChoices) => void
 }
 
 const reasons: Readonly<Record<BackendStatusReason, string>> = {
@@ -237,8 +247,9 @@ export class BackendReadinessService implements BackendStatusService {
     }
   }
 
-  check(): Promise<BackendStatusSnapshot> {
-    return this.active ??= this.run().finally(() => { this.active = undefined; this.checkedAt = Date.now(); this.changed() }).then(() => this.snapshot())
+  check(options?: { readonly refreshCatalog?: boolean }): Promise<BackendStatusSnapshot> {
+    const refreshCatalog = options?.refreshCatalog === true
+    return this.active ??= this.run(refreshCatalog).finally(() => { this.active = undefined; this.checkedAt = Date.now(); this.changed() }).then(() => this.snapshot())
   }
 
   subscribe(listener: () => void): () => void {
@@ -385,7 +396,7 @@ export class BackendReadinessService implements BackendStatusService {
     this.changed()
   }
 
-  private async run(): Promise<void> {
+  private async run(refreshCatalog: boolean): Promise<void> {
     if (this.life.signal.aborted) return
     // Fixed-size batches avoid an unbounded process burst from named configuration.
     const budget = this.options.timeoutMs
@@ -393,7 +404,7 @@ export class BackendReadinessService implements BackendStatusService {
     const executables = new Map<string, string>()
     const models = new Map<string, string>()
     for (let i = 0; i < this.options.candidates.length && !this.life.signal.aborted; i += 4) {
-      rows.push(...await Promise.all(this.options.candidates.slice(i, i + 4).map(item => this.probe(item, executables, models, budget))))
+      rows.push(...await Promise.all(this.options.candidates.slice(i, i + 4).map(item => this.probe(item, executables, models, budget, refreshCatalog))))
     }
     if (!this.life.signal.aborted) {
       this.rows = rows
@@ -402,7 +413,7 @@ export class BackendReadinessService implements BackendStatusService {
     }
   }
 
-  private async probe(candidate: BackendCandidate, executables: Map<string, string>, models: Map<string, string>, budget: number | undefined): Promise<BackendStatus> {
+  private async probe(candidate: BackendCandidate, executables: Map<string, string>, models: Map<string, string>, budget: number | undefined, refreshCatalog: boolean): Promise<BackendStatus> {
     const row = initialRow(candidate)
     // Codex makes several RPCs: 15 s is about 3× the observed 4.9 s. ACP's shorter handshake gets 5 s.
     const deadline = AbortSignal.timeout(budget ?? (candidate.protocol === 'codex' || candidate.kind === 'codex' ? 15_000 : 5_000))
@@ -434,8 +445,9 @@ export class BackendReadinessService implements BackendStatusService {
       // (still `compatibility: 'custom'`, i.e. not on the verified list), anything else keeps the honest reason.
       // Auto-discovered custom backends are not probed here — never spawn a process the user did not ask for.
       if (!candidate.configured) return { ...custom, readiness: 'unverified', reason: 'custom-unverified' }
+      const probeCatalog = refreshCatalog || !(this.options.hasCachedChoices?.(candidate.id) ?? false)
       let result: Verification
-      try { result = await this.options.verify(candidate, executable, signal) } catch { result = { status: 'handshake-failed' } }
+      try { result = await this.options.verify(candidate, executable, signal, { probeCatalog }) } catch { result = { status: 'handshake-failed' } }
       if (timedOut()) return { ...custom, ...timeout }
       // D119: the handshake's `agentInfo.title` names an unlabeled backend (lingee-cli → "Lingee CLI") with zero
       // configuration; a user-authored `label` always wins.
@@ -446,6 +458,7 @@ export class BackendReadinessService implements BackendStatusService {
       if (result.status === 'ready') {
         executables.set(row.id, executable)
         if (result.model !== undefined) models.set(row.id, result.model)
+        if (result.choices !== undefined) this.options.onChoicesObserved?.(row.id, result.choices)
         return { ...observed, readiness: 'ready' }
       }
       return { ...observed, readiness: result.status === 'login-required' ? 'needs-login' : (result.status === 'model-required' || result.status === 'model-override-unavailable') ? 'needs-configuration' : 'unavailable', reason: result.status }
@@ -468,13 +481,15 @@ export class BackendReadinessService implements BackendStatusService {
     if (candidate.configurationIssue === 'unsupported-mode') return { ...known, readiness: 'needs-configuration', reason: 'unsupported-mode' }
     if (candidate.configurationIssue === 'model-required') return { ...known, readiness: 'needs-configuration', reason: 'model-required' }
     if (!candidate.configured && candidate.automatic !== true) return { ...known, readiness: 'needs-configuration', reason: 'not-configured' }
+    const probeCatalog = candidate.configured && (refreshCatalog || !(this.options.hasCachedChoices?.(candidate.id) ?? false))
     let result: Verification
-    try { result = await this.options.verify(candidate, executable, signal) } catch { result = { status: 'handshake-failed' } }
+    try { result = await this.options.verify(candidate, executable, signal, { probeCatalog }) } catch { result = { status: 'handshake-failed' } }
     if (timedOut()) return { ...known, ...timeout }
     const observed = result.reported ? { ...known, report: { ...result.reported, source: 'probe' as const } } : known
     if (result.status === 'ready') {
       executables.set(row.id, executable)
       if (result.model !== undefined) models.set(row.id, result.model)
+      if (result.choices !== undefined) this.options.onChoicesObserved?.(row.id, result.choices)
       return { ...observed, readiness: 'ready', ...(supported ? {} : { reason: 'unsupported-version' as const }) }
     }
     return { ...observed, readiness: result.status === 'login-required' ? 'needs-login' : (result.status === 'model-required' || result.status === 'model-override-unavailable') ? 'needs-configuration' : 'unavailable', reason: result.status }

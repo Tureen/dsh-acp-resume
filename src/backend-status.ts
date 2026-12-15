@@ -128,5 +128,5 @@ export interface BackendStatusSnapshot {
 
 export interface BackendStatusService {
   snapshot(): BackendStatusSnapshot
-  check(): Promise<BackendStatusSnapshot>
+  check(options?: { readonly refreshCatalog?: boolean }): Promise<BackendStatusSnapshot>
 }

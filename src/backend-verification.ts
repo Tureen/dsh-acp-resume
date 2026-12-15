@@ -56,17 +56,28 @@ async function advertisedModel(
   throw new Error('Codex model-list pagination did not finish')
 }
 
-/** Initialize only; never send a prompt, create a session, or request sign-in/refresh. */
-export async function verifyBackend(spec: BackendSpec, signal: AbortSignal, onFailure?: (stage: string, category: string) => void): Promise<Verification> {
+/** Initialize only by default; when `options.probeCatalog` is set and the agent advertises `session/delete`,
+ * also performs a best-effort minimal `session/new` + `session/delete` to capture `configOptions` (D123). */
+export async function verifyBackend(
+  spec: BackendSpec,
+  signal: AbortSignal,
+  onFailure?: (stage: string, category: string) => void,
+  options?: { readonly probeCatalog?: boolean },
+): Promise<Verification> {
   const base = { ...spec.specBase, cwd: homedir(), onError: undefined, disposeGraceMs: 250, disposeEofGraceMs: 250 }
   try {
     if (spec.protocol !== 'codex') {
-      const connection = await openAcpConnection(base, { mode: 'probe' }, signal)
-      // Read identity and capabilities before disposing; the probe never goes past `initialize`.
-      const { agentInfo, agentCapabilities } = connection
+      const connection = await openAcpConnection(base, { mode: 'probe', ...(options?.probeCatalog === true ? { probeCatalog: true } : {}) }, signal)
+      // Read identity, capabilities and any probed catalog choices before disposing.
+      const { agentInfo, agentCapabilities, sessionChoices } = connection
       await connection.dispose()
       // Generic ACP initialize advertises methods, not current login status.
-      return { status: 'ready', ...(agentInfo === undefined ? {} : { agentInfo }), ...(agentCapabilities === undefined ? {} : { agentCapabilities }) }
+      return {
+        status: 'ready',
+        ...(agentInfo === undefined ? {} : { agentInfo }),
+        ...(agentCapabilities === undefined ? {} : { agentCapabilities }),
+        ...(sessionChoices === undefined ? {} : { choices: sessionChoices }),
+      }
     }
     const connection = await openCodexConnection(base, { mode: 'probe' }, signal)
     try {
