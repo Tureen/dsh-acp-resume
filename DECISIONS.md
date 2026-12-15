@@ -2376,3 +2376,16 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 9. **「待你拍板」按受阻原因分流**（用户 2026-12-15 定，进 2.1.0）：D116 把 blocked 任务与交接提议合并计数，未区分受阻原因，导致「等前置任务完成」的任务也被当成「等你批准」，误导用户点确认。改为：带 `blockedOn`（等前置）的任务**不进**「待你拍板」、不计入计数、不亮琥珀，在看板显「等：<前置标题>」；无 `blockedOn` 有 `blockedReason` 的（缺权限/缺信息/缺决策）**仍进**；交接提议不变。`decisionCount` = 需用户处理的受阻 + 待允许的交接。前置完成只做展示层消失，不自动改状态（人驱动红线）。「指定负责人」本身不唤醒任何 Bot、不进待办。
 
 10. **交接闭环：待办随 @ 带入，Bot 自行处置，三个出口都能回到人手上**（用户 2026-12-15 定，修订 D116 #4。lead 先提的 A/B/C 三案都是「待办怎么收」，用户指出本质是「信息传递」——@ B 的时刻正是 B 该知道有交接的时刻）。删 `direct-mention` 自动收（不看内容就标 `handled-directly` 是误收）。用户 @ 目标 Bot 时：交接保持 pending；B 的轮次头多一段「待你接手的交接」（经 `buildGroupTrustedSummary` 清洗，不塞 A 原话，只注入被 @ 的 Bot）；新增 `claim_handoff(id)` → `approved`（归属转移、不唤醒第二个 Bot、痕迹「B 接手了 A 的交接」）与 `decline_handoff(id, reason)` → 新状态 **`bot-declined`**（痕迹「B 没接：原因」）。右栏：approved 移出待办闭环；`bot-declined` 移出待办进「Bot 没接」区，不计入 decisionCount、不亮琥珀，给「手动允许 / 忽略」；`expired` 同样给「手动允许 / 忽略」（原来过期就只是没了）。「手动允许」在 bot-declined / expired 下都走原 approve 路径（归属转移 + 唤醒 B 一次，`resolvedBy: 'user'`）。`ignored` 永久。红线：claim 不唤醒第二个 Bot；注入的是清洗过的摘要；claim 幂等；非 target Bot 调用拒绝。`target-started`（B 因别的原因自己开始跑）保留。设计文档 `docs/design/D120-HANDOFF-LOOP.md`。
+
+## D123 专注直聊与后端选项模型的正确设计（2026-12-15，2.1.1）
+
+**依据**：用户看了新建 Bot 弹窗两张截图（灵基模型列表空、思考强度显 kiro 5 档）与 D123 直聊真机审计（8 字回复折成「▸回复(8 字)」、未入组直聊无贴图、插话蒸发、`session-rebuilt` 被吞等），定「不要过度设计，而是正确的设计」。
+**决策**（用户拍板，lead 原倾向被推翻的两条以用户为准）：
+1. **选项的唯一事实源是协议 `configOptions`，只渲染不猜**。三家实测（kiro 20 项 model / agy 8 model + 4 thought_level / lingee 10 model + **恰 1 项 thought_level「Default」**）均走标准 ACP `configOptions`。`settings-rules.ts` 未知后端回落 `KIRO_EFFORT_LEVELS` 是 bug 根源，退役。**首次建 Bot、尚无会话时**：对已配置的后端在就绪探测后 `session/new` → 读 `configOptions` → 落盘缓存 → `session/delete`（用户：「为啥不尝试开个会话呢，代价不能接受，对用户体验不好」；lead 原倾向「只显跟随后端默认」被否）。未声明 `session/delete` 的后端不开（会留空会话），退回「跟随后端默认」并提示。
+2. **专注直聊正文永远展开，不设折叠控件**；过程区运行中展开，**结算后折为一行可展开**（用户：「正文就不用折叠这个功能了；完毕后 laststep 输出正文时可以折叠过程」）。D107「正文按需折叠」修订为正文常开。lead 原倾向「正文展开、过程折叠（默认）」被否。
+3. **非图片文件附件要做**（用户：「附件我们不支持嘛？要做的」）：三处视图统一支持本地文件附件，图片走 image 块，非图片走 `resource` 块（`embeddedContext: true` 后端可读；false 则拒并说明）。lead 原倾向「明确只支持图片」被否。
+4. 直聊发消息对待办交接：删 `target-started` 自动收，走轮次头带入由 Bot 自行 claim/decline，与群 `@` 一致。
+5. 群房间「与 X 直聊了 N 轮 ▸」点击**原位展开**（D107 原文），不跳转。
+6. 有意不改：直聊禁 `@` 补全、无多人切换下拉、上下文环弹窗保留全组对照、远端会话 ID 留在 Bot 设置。
+**顺带修的**：未入组 Bot 直聊无发图入口（阻断）、`session-rebuilt` 在直聊流被吞、插话不落群日志、`approveGroupHandoff` 一次点击写两条痕迹、右栏黑板卡黑框、模型弹窗盖标题。
+**lead 的教训**：拍板清单里 lead 给的「倾向」有三条被用户推翻——「不造假」变成了「产品没做完」，「明确边界」变成了「砍功能」。以后给倾向时先问「这是正确还是保守」。
