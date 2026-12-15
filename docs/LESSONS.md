@@ -582,3 +582,6 @@
 
 > - **2026-12-15｜隔离实例同版本号重装,`dsh plugin add` 沿用旧 `node_modules`——测了半天是旧包**。2.1.2 验 E(进群落底)时,主设计师修了 `acpJumpKind` 与容器 padding 两处,重打包装进隔离实例,指标**纹丝不动**(`scrollTop: 836` 而非 `982`);又修一处、再装、还不动。最后直接读隔离实例的实时 DOM 才发现:`dsh plugin add` 看到包名+版本号相同(`2.1.2`),**没有重新解包**,跑的还是第一版。清掉 `profiles/web/node_modules` 重装后一次命中。
 > - **规矩**:① 隔离验收每次换包**必须先 `rm -rf <DSH_HOME>/profiles/web/node_modules`** 再 `plugin add`,或版本号带 `-rc.N` 递增——「装了」和「装对了」是两件事;② **指标不动就先核被测物是什么版本**(`node -e "require('…/node_modules/dsh-acp-resume/package.json').version"` + 核 lib 里有没有你的改动),不是继续改代码——改两轮不动,大概率不是代码问题;③ `scripts/iso-dsh.sh` 应把这条做成硬门:装完 grep 新标志,不在就红。
+
+> - **2026-12-15｜发版清理 worktree,又漏了两份设计文档(D127/D130)——第二次了**。2.1.0 删了 D122 审核报告,这次 2.1.2 又漏了 D127(在旧 d212 worktree 里,重建时基于 main 没带上)和 D130(在 d213)。这次 reflog 还热救回来了,下次不一定。
+> - **规矩(升级)**:`git worktree remove` / `branch -D` 之前跑一句 **`git log main..<branch> --not --grep=merge --oneline`**,有提交就先 `git cherry-pick` 或 merge——**没有例外,没有「就一份文档」**。审核/设计产物是交付物。
