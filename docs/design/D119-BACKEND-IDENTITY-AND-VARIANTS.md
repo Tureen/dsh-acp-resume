@@ -60,3 +60,7 @@
 2. **Phase 2（Bot 级选项 + `resource` 规则兜底 + 宿主贴图门禁）**：`BotProfile.variantId/extraArgs`、`resolveSpawnSpec`、`resetChatSession` 同步 `args`、`supportsImagesFor`、`dsh://group/<id>/rules` 兜底 + 宿主测试。
 3. **Phase 3（客户端 UI）**：`WorkbenchModals`（后端名/变体选择/flag 档位/重开确认）、`GroupRoomView`（禁用贴图提示）、`ChatsPanel`/`ProfileSettings`/`DirectChatLauncher` + jsdom 测试。
 4. **Phase 4（灵基 0.2.6 双变体真机验收 + 文档）**：跑 §E 七组 + 兼容表升级 + `README`/`skills`/`CHANGELOG`，五门 + 平台门禁 + 全量回归 + 截图交验。
+
+## 2.1.0 修订注记（Phase 3.5 / D120）
+- **D116-VERIFY #4 口径 2.1.0 修订为 D120 闭环方案**（详见 [D120-HANDOFF-LOOP.md](D120-HANDOFF-LOOP.md)）：删掉 `postToGroupRoom` 的 `direct-mention` 自动收；用户直接 `@ B` 时交接保持 `pending` 并随 B 的轮次头资源（`dsh://group/<id>/turn-header`）带入，由 B 通过 `claim_handoff` / `decline_handoff` 自行处置；B 拒接（`bot-declined`，入右栏「Bot 没接」不计入 `decisionCount`）或 30 分钟过期（`expired`）后，人可点「手动允许」重新触发或永久「忽略」。
+- **受阻分流**：`blockedOn` 指向群内另一项前置任务的工作事项移入看板「等待中」，不计入 `decisionCount`、不进「待你拍板」、不亮左列琥珀；新建 `todo` 指定负责人仅排期，零唤醒且不进待办。

@@ -150,21 +150,27 @@ export interface PanelMemoryExcerptMeta {
   readonly at?: number
 }
 
-/** Lifecycle state of a persisted Group Room handoff entity (D116). */
+/** Lifecycle state of a persisted Group Room handoff entity (D116 + D120). */
 export type PanelGroupHandoffState =
   | 'pending'
   | 'approved'
+  | 'bot-declined'
   | 'ignored'
   | 'handled-directly'
   | 'superseded'
   | 'target-unavailable'
   | 'expired'
 
+export type PanelGroupHandoffResolvedBy = 'user' | 'target-bot'
+
 export type PanelGroupHandoffOutcome = 'pending' | 'completed' | 'failed'
 
 export type PanelGroupHandoffReasonCode =
   | 'user-approved'
+  | 'user-manual-approved'
   | 'user-ignored'
+  | 'bot-claimed'
+  | 'bot-declined'
   | 'direct-mention'
   | 'target-started'
   | 'author-completed'
@@ -177,7 +183,7 @@ export type PanelGroupHandoffReasonCode =
   | 'timeout-30m'
   | 'legacy-migration'
 
-/** Host-projected event-sourced handoff record (D116). */
+/** Host-projected event-sourced handoff record (D116 + D120). */
 export interface PanelGroupHandoff {
   readonly handoffId: string
   readonly sourceReplySeq?: number
@@ -196,6 +202,8 @@ export interface PanelGroupHandoff {
   readonly reason?: PanelGroupHandoffReasonCode
   readonly unavailableDetail?: string
   readonly resolvedByName?: string
+  readonly resolvedBy?: PanelGroupHandoffResolvedBy
+  readonly declineReason?: string
   readonly createdAt: number
   readonly updatedAt: number
 }

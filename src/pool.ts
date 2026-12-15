@@ -109,11 +109,17 @@ import {
   type GroupSystemNotice,
   type GroupTurnActivity,
   type GroupUserPost,
+  type PendingTurnHandoffBrief,
   type ProjectedGroupHandoff,
   type SaveGroupImageInput,
 } from './bot-group-store.js'
 import { resolveImplicitGroupReplyTarget } from './group-reply-target.js'
-import { resolveTaskHandoffTarget } from './task-handoff-target.js'
+import {
+  isTaskBlockedOnPrerequisite,
+  isTaskDecisionActionable,
+  resolveTaskHandoffTarget,
+} from './task-handoff-target.js'
+import { MainContextArgError } from './main-context-reader.js'
 import { extractReplyHandoffProposals } from './room-mentions.js'
 import {
   formatListTasks,
@@ -290,6 +296,8 @@ export interface ApproveGroupHandoffInput {
   readonly handoffId?: string
   readonly sourceReplySeq?: number
   readonly taskId?: string
+  /** Explicit human manual override allowing `bot-declined` or `expired` handoffs to be approved (D120; `ignored` stays permanent). */
+  readonly manualOverride?: boolean
   readonly backendStatus?: BackendStatusSnapshot
   readonly signal?: AbortSignal
 }
@@ -3348,7 +3356,13 @@ export class AcpSessionPool {
         && backendSpec.protocol !== 'codex'
         && !this.groupContextFallbackChats.has(targetChatId)
       const taskPulse = this.groupTasks.summarizePulse(groupId, targetChatId)
-      const turnHeaderResource = buildGroupTurnHeaderResource(groupId, taskPulse)
+      const pendingTurnHandoffs = this.buildPendingTurnHandoffBriefs(groupId, targetChatId, peers)
+      const turnHeaderResource = buildGroupTurnHeaderResource(
+        groupId,
+        taskPulse,
+        pendingTurnHandoffs,
+        groupToolNamingForCommand(backendSpec.specBase.command),
+      )
       const taskSlice = this.groupTasks.buildDeltaSlice(groupId, targetChatId)
       const boardPreviews = hasGroupMcp
         ? undefined
@@ -3442,12 +3456,10 @@ export class AcpSessionPool {
       wakes.push(wakePromise)
     }
 
-    // D116: Any pending handoff whose target was just directly woken or steered by the user
-    // transitions to `handled-directly` so it never resurrects once the target finishes.
-    const directlyAddressed = [...wokenChatIds, ...steeredChatIds]
-    if (directlyAddressed.length > 0) {
-      this.markPendingHandoffsHandledDirectly(groupId, directlyAddressed, 'direct-mention')
-    }
+    // D119 Phase 3.5 (Option C): Direct `@target` in the group room does NOT silently dismiss pending
+    // handoffs targeting that member — the user may be asking about something unrelated. Pending handoffs
+    // stay `pending` (and surface an inline reminder with Approve/Ignore under the post) until explicitly
+    // acted on, started via Focus Direct (`target-started`), or expired after 30 minutes.
 
     return { post, wokenChatIds, steeredChatIds, skipped, wakes }
   }
@@ -3884,10 +3896,12 @@ export class AcpSessionPool {
             }
           }
         }
-        // D116 B1 #3: Also migrate pre-1.9.10 active `blocked` and peer-assigned `todo` tasks using the exact
-        // shared `resolveTaskHandoffTarget` rule, strictly enforcing the 30-minute zero-zombie TTL.
+        // D116 B1 #3 + D119 Phase 3.5: Migrate pre-1.9.10 active `blocked` tasks (excluding prerequisite-waiting
+        // tasks and `todo` scheduling assignments) using the shared target rule and 30-minute zero-zombie TTL.
+        const allLegacyTasks = [...taskSnap.active, ...taskSnap.deleted]
         for (const task of taskSnap.active) {
-          if (task.status !== 'blocked' && task.status !== 'todo') continue
+          if (task.status !== 'blocked') continue
+          if (isTaskBlockedOnPrerequisite(task, allLegacyTasks)) continue
           const actorChatId = task.updatedBy.chatId ?? task.createdBy.chatId
           const targetPeer = resolveTaskHandoffTarget(task, actorChatId, peers)
           if (targetPeer === undefined) continue
@@ -4013,7 +4027,48 @@ export class AcpSessionPool {
       : projected
   }
 
-  /** Persist an authoritative `ignored` transition for one pending handoff (survives refresh & restart, D116 #18). */
+  /**
+   * Build sanitized pending-handoff briefs strictly for `targetChatId` to inject into its
+   * `dsh://group/<id>/turn-header` resource when the user `@`s it (D120; never broadcast to other bots).
+   */
+  private buildPendingTurnHandoffBriefs(
+    groupId: string,
+    targetChatId: string,
+    peers: readonly GroupPeerSnapshot[],
+  ): readonly PendingTurnHandoffBrief[] {
+    const pending = this.reconcileGroupHandoffs(groupId)
+      .filter(h => h.state === 'pending' && h.targetChatId === targetChatId)
+    if (pending.length === 0) return []
+    const taskSnap = this.groupTasks.snapshot(groupId)
+    const tasksById = new Map(taskSnap.active.map(t => [t.id, t]))
+    const boardCurrentCache = new Map<string, string | undefined>()
+    const readBoardCurrent = (fromChatId: string, fromName: string): string | undefined => {
+      if (fromChatId === '') return undefined
+      if (boardCurrentCache.has(fromChatId)) return boardCurrentCache.get(fromChatId)
+      const board = this.groupBoards.read(groupId, fromChatId, fromName, this.registry.get(fromChatId)?.botId)
+      const current = board.entries.find(e => e.kind === 'current' && e.text.trim() !== '')?.text.trim()
+      boardCurrentCache.set(fromChatId, current)
+      return current
+    }
+    const peerNameById = new Map(peers.map(p => [p.chatId, p.name]))
+    return pending.map(h => {
+      const linkedTask = h.taskId !== undefined ? tasksById.get(h.taskId) : undefined
+      const summary = linkedTask !== undefined ? linkedTask.title : h.intent
+      const fromName = (h.fromChatId !== '' ? peerNameById.get(h.fromChatId) : undefined) ?? h.fromName
+      const boardCurrent = readBoardCurrent(h.fromChatId, fromName)
+      return {
+        handoffId: h.handoffId,
+        fromName,
+        summary,
+        ...(boardCurrent === undefined ? {} : { boardCurrent }),
+      }
+    })
+  }
+
+  /**
+   * Persist an authoritative `ignored` transition for a `pending`, `bot-declined`, or `expired` handoff
+   * (permanent, no undo; survives refresh & restart, D116 #18 + D120).
+   */
   ignoreGroupHandoff(groupId: string, handoffId: string): ProjectedGroupHandoff {
     this.assertLive()
     const group = this.registry.getGroup(groupId)
@@ -4026,15 +4081,188 @@ export class AcpSessionPool {
     if (found === undefined) {
       throw new GroupHandoffError('source-not-found', `handoff ${trimmed} not found in group ${groupId}`)
     }
-    if (found.state !== 'pending') return found
+    if (found.state !== 'pending' && found.state !== 'bot-declined' && found.state !== 'expired') return found
     this.appendGroupHandoffSafe(groupId, {
       kind: 'handoff',
       at: Date.now(),
       handoffId: found.handoffId,
       state: 'ignored',
+      resolvedBy: 'user',
       reason: 'user-ignored',
     })
-    return this.reconcileGroupHandoffs(groupId).find(h => h.handoffId === found.handoffId) ?? { ...found, state: 'ignored', reason: 'user-ignored' }
+    return this.reconcileGroupHandoffs(groupId).find(h => h.handoffId === found.handoffId)
+      ?? { ...found, state: 'ignored', resolvedBy: 'user', reason: 'user-ignored' }
+  }
+
+  /**
+   * Target Bot claims a `pending` handoff addressed to itself via `claim_handoff` MCP tool (D120):
+   * - Host enforces `callerChatId === handoff.targetChatId` (non-targets rejected with zero state change).
+   * - Non-pending handoffs return `{ noOp: true, handoff }` with zero mutation and zero wakes.
+   * - Transitions `pending -> approved` (`resolvedBy: 'target-bot'`, `reason: 'bot-claimed'`), transfers
+   *   linked active task ownership to the target Bot, and wakes ZERO Bots (target is already awake).
+   */
+  claimGroupHandoffByBot(
+    groupId: string,
+    callerChatId: string,
+    handoffId: string,
+  ): { readonly noOp: boolean; readonly handoff: ProjectedGroupHandoff; readonly transferredTaskId?: string } {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) {
+      throw new MainContextArgError(`unknown group ${groupId}`)
+    }
+    const trimmed = handoffId.trim()
+    if (trimmed === '') {
+      throw new MainContextArgError('handoffId must be a non-empty string')
+    }
+    const handoffs = this.reconcileGroupHandoffs(groupId)
+    const found = handoffs.find(h => h.handoffId === trimmed)
+    if (found === undefined) {
+      throw new MainContextArgError(`handoff ${trimmed} not found in this group`)
+    }
+    if (found.targetChatId !== callerChatId) {
+      throw new MainContextArgError('only the target bot of this handoff may claim it')
+    }
+    if (found.state !== 'pending') {
+      return { noOp: true, handoff: found }
+    }
+    const peers = this.buildGroupPeers(group)
+    const targetPeer = peers.find(p => p.chatId === callerChatId)
+    if (targetPeer === undefined) {
+      throw new MainContextArgError('caller is no longer a member of this group')
+    }
+
+    const now = Date.now()
+    // Transfer linked active task ownership (same rule as human approve, zero Bot wakes).
+    let transferredTaskId: string | undefined
+    const taskSnap = this.groupTasks.snapshot(groupId)
+    let linkedTask: GroupTaskRecord | undefined = found.taskId !== undefined
+      ? taskSnap.active.find(t => t.id === found.taskId && t.status !== 'done' && t.deletedAt === undefined)
+      : undefined
+    if (linkedTask === undefined && found.sourceReplySeq !== undefined) {
+      const existingPosts = this.groupLog.read(groupId)
+      const sourceReply = existingPosts.find(
+        (item): item is GroupReplyPost => item.kind === 'reply' && item.seq === found.sourceReplySeq,
+      )
+      if (sourceReply !== undefined) {
+        const activityTaskIds = new Set(
+          (sourceReply.activities ?? [])
+            .map(a => a.taskId)
+            .filter((id): id is string => typeof id === 'string' && id !== ''),
+        )
+        linkedTask = taskSnap.active.find(t =>
+          t.status !== 'done'
+          && t.deletedAt === undefined
+          && (
+            activityTaskIds.has(t.id)
+            || (
+              sourceReply.inReplyToSeq > 0
+              && t.sourcePostSeq === sourceReply.inReplyToSeq
+              && (t.assigneeChatId === callerChatId || t.assigneeChatId === sourceReply.chatId || t.blockedOn === callerChatId || t.blockedOn === targetPeer.name)
+            )
+          ),
+        )
+      }
+    }
+    if (linkedTask !== undefined) {
+      const transferred = this.groupTasks.transferOwnershipOnHandoff(
+        groupId,
+        linkedTask.id,
+        linkedTask.version,
+        targetPeer,
+        targetPeer.name,
+      )
+      transferredTaskId = transferred.task.id
+      const prevOwnerName = transferred.previousAssigneeName
+        ?? (transferred.previousAssigneeChatId !== undefined
+          ? peers.find(p => p.chatId === transferred.previousAssigneeChatId)?.name
+          : undefined)
+      this.groupLog.append(groupId, {
+        kind: 'system',
+        at: now,
+        event: 'task-transferred',
+        chatId: callerChatId,
+        authorName: targetPeer.name,
+        taskId: transferred.task.id,
+        ...(transferred.previousAssigneeChatId === undefined ? {} : { previousAssigneeChatId: transferred.previousAssigneeChatId }),
+        ...(prevOwnerName === undefined ? {} : { previousAssigneeName: prevOwnerName }),
+        summary: `${transferred.task.title} 已由 ${targetPeer.name} 接手`,
+      })
+    }
+
+    this.appendGroupHandoffSafe(groupId, {
+      kind: 'handoff',
+      at: now,
+      handoffId: found.handoffId,
+      state: 'approved',
+      ...(transferredTaskId === undefined ? {} : { taskId: transferredTaskId }),
+      outcome: 'completed',
+      resolvedBy: 'target-bot',
+      resolvedByName: targetPeer.name,
+      reason: 'bot-claimed',
+    })
+    const updated = this.reconcileGroupHandoffs(groupId).find(h => h.handoffId === found.handoffId)
+      ?? { ...found, state: 'approved' as const, outcome: 'completed' as const, resolvedBy: 'target-bot' as const, resolvedByName: targetPeer.name, reason: 'bot-claimed' as const }
+    return {
+      noOp: false,
+      handoff: updated,
+      ...(transferredTaskId === undefined ? {} : { transferredTaskId }),
+    }
+  }
+
+  /**
+   * Target Bot declines a `pending` handoff addressed to itself via `decline_handoff` MCP tool (D120):
+   * - Host enforces `callerChatId === handoff.targetChatId` (non-targets rejected with zero state change).
+   * - Non-pending handoffs return `{ noOp: true, handoff }` with zero mutation.
+   * - Transitions `pending -> bot-declined` (`resolvedBy: 'target-bot'`, `declineReason`), leaving the
+   *   human user free to manually approve (`manualOverride: true`) or permanently ignore it in the right rail.
+   */
+  declineGroupHandoffByBot(
+    groupId: string,
+    callerChatId: string,
+    handoffId: string,
+    reason: string,
+  ): { readonly noOp: boolean; readonly handoff: ProjectedGroupHandoff } {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) {
+      throw new MainContextArgError(`unknown group ${groupId}`)
+    }
+    const trimmed = handoffId.trim()
+    if (trimmed === '') {
+      throw new MainContextArgError('handoffId must be a non-empty string')
+    }
+    const cleanReason = reason.trim()
+    if (cleanReason === '' || Array.from(cleanReason).length > 300) {
+      throw new MainContextArgError('reason must be a non-empty string (<= 300 chars)')
+    }
+    const handoffs = this.reconcileGroupHandoffs(groupId)
+    const found = handoffs.find(h => h.handoffId === trimmed)
+    if (found === undefined) {
+      throw new MainContextArgError(`handoff ${trimmed} not found in this group`)
+    }
+    if (found.targetChatId !== callerChatId) {
+      throw new MainContextArgError('only the target bot of this handoff may decline it')
+    }
+    if (found.state !== 'pending') {
+      return { noOp: true, handoff: found }
+    }
+    const peers = this.buildGroupPeers(group)
+    const targetPeer = peers.find(p => p.chatId === callerChatId)
+    const resolverName = targetPeer?.name ?? found.targetName
+    this.appendGroupHandoffSafe(groupId, {
+      kind: 'handoff',
+      at: Date.now(),
+      handoffId: found.handoffId,
+      state: 'bot-declined',
+      resolvedBy: 'target-bot',
+      resolvedByName: resolverName,
+      reason: 'bot-declined',
+      declineReason: cleanReason,
+    })
+    const updated = this.reconcileGroupHandoffs(groupId).find(h => h.handoffId === found.handoffId)
+      ?? { ...found, state: 'bot-declined' as const, resolvedBy: 'target-bot' as const, resolvedByName: resolverName, reason: 'bot-declined' as const, declineReason: cleanReason }
+    return { noOp: false, handoff: updated }
   }
 
   /** Create event-sourced `pending` handoff entities when a Bot reply settles cleanly (`stopReason === 'completed'`, D116). */
@@ -4118,8 +4346,11 @@ export class AcpSessionPool {
   }
 
   /**
-   * Create a real event-sourced `pending` handoff record when a Bot creates/updates a `blocked` or peer-assigned
-   * `todo` task pointing to another peer (D116 R1-a + B1: uses shared `resolveTaskHandoffTarget` so host & UI agree 100%).
+   * Create a real event-sourced `pending` handoff record when a Bot marks a task `blocked` on another peer
+   * (D116 R1-a + B1 + D119 Phase 3.5).
+   * - Assigning a Bot role on a `todo` task is backlog scheduling ONLY: it NEVER wakes any Bot and NEVER
+   *   creates a pending decision (`todo -> doing` is driven by the Bot itself or an explicit room `@` proposal).
+   * - Tasks blocked on a prerequisite task (`blockedOn` pointing to another task) NEVER create a pending handoff.
    */
   private recordTaskHandoffProposalIfNeeded(
     groupId: string,
@@ -4127,6 +4358,9 @@ export class AcpSessionPool {
     actor: { readonly chatId: string; readonly name: string },
     peers: readonly GroupPeerSnapshot[],
   ): void {
+    if (task.status !== 'blocked') return
+    const taskSnap = this.groupTasks.snapshot(groupId)
+    if (isTaskBlockedOnPrerequisite(task, [...taskSnap.active, ...taskSnap.deleted])) return
     const targetPeer = resolveTaskHandoffTarget(task, actor.chatId, peers)
     if (targetPeer === undefined) return
     const existing = this.reconcileGroupHandoffs(groupId, task.updatedAt)
@@ -4343,8 +4577,13 @@ export class AcpSessionPool {
 
     const existingPosts = this.groupLog.read(groupId)
 
-    // D116: ONLY `pending` is executable. Any terminal state is a strict idempotent no-op with ZERO wake!
-    if (matchedHandoff !== undefined && matchedHandoff.state !== 'pending') {
+    // D116 + D120: Normally ONLY `pending` is executable. With explicit `manualOverride: true` (human clicking
+    // "手动允许" on a `bot-declined` or `expired` handoff), those two states may be revived; `ignored` is
+    // permanently non-overridable and all other terminal states return strict idempotent no-op with ZERO wake.
+    const isManualOverride = input.manualOverride === true
+      && matchedHandoff !== undefined
+      && (matchedHandoff.state === 'bot-declined' || matchedHandoff.state === 'expired')
+    if (matchedHandoff !== undefined && matchedHandoff.state !== 'pending' && !isManualOverride) {
       if (matchedHandoff.state === 'approved') {
         const priorPost = matchedHandoff.approvedPostSeq !== undefined
           ? existingPosts.find((p): p is GroupUserPost => p.kind === 'post' && p.seq === matchedHandoff!.approvedPostSeq)
@@ -4683,7 +4922,8 @@ export class AcpSessionPool {
         ...(matchedHandoff === undefined ? { intent: intentText } : {}),
         approvedPostSeq: post.seq,
         outcome: 'pending',
-        reason: 'user-approved',
+        resolvedBy: 'user',
+        reason: isManualOverride ? 'user-manual-approved' : 'user-approved',
       })
 
       // 6. Room delta from target's persisted `lastReadRoomSeq` (excluding sourceReply & already-attached task to prevent duplication!).
@@ -5133,14 +5373,18 @@ export class AcpSessionPool {
   /** Memory-only projection attaching server-computed `displayName`, `blockedTaskCount`, `pendingHandoffCount`, `decisionCount`, and `attentionCount` (never persisted to `registry.json`). */
   projectGroup(group: GroupRecord): GroupRecord {
     const taskSnap = this.groupTasks.snapshot(group.id)
+    const allTasks = [...taskSnap.active, ...taskSnap.deleted]
     const handoffs = this.reconcileGroupHandoffs(group.id)
     const pendingHandoffs = handoffs.filter(h => h.state === 'pending')
     const linkedPendingTaskIds = new Set(
       pendingHandoffs.map(h => h.taskId).filter((id): id is string => typeof id === 'string' && id !== ''),
     )
-    const blocked = taskSnap.active.filter(t => t.status === 'blocked').length
-    const unlinkedBlocked = taskSnap.active.filter(t => t.status === 'blocked' && !linkedPendingTaskIds.has(t.id)).length
-    const decisionCount = pendingHandoffs.length + unlinkedBlocked
+    // D119 Phase 3.5: decisionCount counts ONLY pending handoffs + blocked tasks that require human action
+    // (missing permission / info / decision). Tasks blocked on a prerequisite task (`blockedOn` pointing to
+    // another task) are excluded because the user should NOT act on them.
+    const blocked = taskSnap.active.filter(t => t.status === 'blocked' && !isTaskBlockedOnPrerequisite(t, allTasks)).length
+    const actionableBlocked = taskSnap.active.filter(t => isTaskDecisionActionable(t, allTasks, linkedPendingTaskIds)).length
+    const decisionCount = pendingHandoffs.length + actionableBlocked
     const attentionCount = this.projectGroupAttentionNotices(group.id, handoffs).length
     return {
       ...group,
@@ -5645,6 +5889,48 @@ export class AcpSessionPool {
               file_bytes: written.fileBytes,
               max_file_bytes: BOT_MEMORY_MAX_BYTES,
               shared_across_groups: true,
+            }),
+          }
+        }
+        if (toolName === 'claim_handoff') {
+          const obj = typeof rawArgs === 'object' && rawArgs !== null && !Array.isArray(rawArgs)
+            ? rawArgs as Record<string, unknown>
+            : undefined
+          const handoffId = typeof obj?.['handoffId'] === 'string' ? obj['handoffId'].trim() : ''
+          if (handoffId === '') {
+            throw new MainContextArgError('claim_handoff requires a non-empty string handoffId')
+          }
+          const result = this.claimGroupHandoffByBot(group.id, callerChatId, handoffId)
+          return {
+            text: JSON.stringify({
+              ok: true,
+              noOp: result.noOp,
+              handoffId: result.handoff.handoffId,
+              state: result.handoff.state,
+              ...(result.transferredTaskId === undefined ? {} : { transferredTaskId: result.transferredTaskId }),
+            }),
+          }
+        }
+        if (toolName === 'decline_handoff') {
+          const obj = typeof rawArgs === 'object' && rawArgs !== null && !Array.isArray(rawArgs)
+            ? rawArgs as Record<string, unknown>
+            : undefined
+          const handoffId = typeof obj?.['handoffId'] === 'string' ? obj['handoffId'].trim() : ''
+          const reason = typeof obj?.['reason'] === 'string' ? obj['reason'].trim() : ''
+          if (handoffId === '') {
+            throw new MainContextArgError('decline_handoff requires a non-empty string handoffId')
+          }
+          if (reason === '' || Array.from(reason).length > 300) {
+            throw new MainContextArgError('decline_handoff requires a non-empty reason (<= 300 chars)')
+          }
+          const result = this.declineGroupHandoffByBot(group.id, callerChatId, handoffId, reason)
+          return {
+            text: JSON.stringify({
+              ok: true,
+              noOp: result.noOp,
+              handoffId: result.handoff.handoffId,
+              state: result.handoff.state,
+              ...(result.handoff.declineReason === undefined ? {} : { declineReason: result.handoff.declineReason }),
             }),
           }
         }

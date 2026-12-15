@@ -1391,6 +1391,7 @@ export class AcpResumePanelService extends TypertRemoteService {
     sourceReplySeq?: number,
     taskId?: string,
     handoffId?: string,
+    manualOverride?: boolean,
   ): PanelGroupHandoffResult {
     this.requireOwnerPrincipal()
     if (typeof groupId !== 'string' || groupId.trim() === '') {
@@ -1415,6 +1416,7 @@ export class AcpResumePanelService extends TypertRemoteService {
         ...(sourceReplySeq === undefined ? {} : { sourceReplySeq }),
         ...(taskId === undefined ? {} : { taskId: taskId.trim() }),
         ...(handoffId === undefined ? {} : { handoffId: handoffId.trim() }),
+        ...(manualOverride === true ? { manualOverride: true } : {}),
         ...(this.backendStatus === undefined ? {} : { backendStatus: this.backendStatus.snapshot() }),
       })
       return {

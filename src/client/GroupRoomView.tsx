@@ -2229,9 +2229,16 @@ function formatHandoffTraceLabel(h: PanelGroupHandoff, t: PanelTranslate): strin
     case 'pending':
       return t('roomHandoffTracePending', { name: h.targetName })
     case 'approved':
-      return h.outcome === 'failed'
-        ? t('roomHandoffTraceFailed', { name: h.targetName })
-        : t('roomHandoffTraceApproved', { name: h.targetName })
+      if (h.outcome === 'failed') return t('roomHandoffTraceFailed', { name: h.targetName })
+      if (h.resolvedBy === 'target-bot' || h.reason === 'bot-claimed') {
+        return t('roomHandoffTraceBotClaimed', { target: h.targetName, from: h.fromName })
+      }
+      if (h.reason === 'user-manual-approved') {
+        return t('roomHandoffTraceManualApproved')
+      }
+      return t('roomHandoffTraceApproved', { name: h.targetName })
+    case 'bot-declined':
+      return t('roomHandoffTraceBotDeclined', { target: h.targetName, reason: (h.declineReason ?? h.intent).trim() })
     case 'ignored':
       return t('roomHandoffTraceIgnored', { name: h.targetName })
     case 'handled-directly':
@@ -2278,7 +2285,10 @@ const GroupReplyCard = memo(function GroupReplyCard({
   onResetSession,
   backendDisplay,
   handoffTraces,
+  busyChatIds,
   onSelectHandoffTrace,
+  onManualApproveHandoff,
+  onIgnoreHandoffTrace,
   onToggleExpand,
   onOpenChat,
   onQuickReply,
@@ -2310,9 +2320,12 @@ const GroupReplyCard = memo(function GroupReplyCard({
   readonly resettingSession?: boolean
   readonly onResetSession?: (chatId: string) => void
   readonly backendDisplay?: string
-  /** Host-projected event-sourced handoff traces linked to this reply (D116 §2; zero inline action buttons). */
+  /** Host-projected event-sourced handoff traces linked to this reply (D116 §2 + D120 expired manual override). */
   readonly handoffTraces?: readonly PanelGroupHandoff[]
+  readonly busyChatIds?: ReadonlySet<string>
   readonly onSelectHandoffTrace?: (handoff: PanelGroupHandoff) => void
+  readonly onManualApproveHandoff?: (handoff: PanelGroupHandoff) => void
+  readonly onIgnoreHandoffTrace?: (handoffId: string) => void
   readonly onToggleExpand: (key: string, opts?: { readonly openProcess?: boolean }) => void
   readonly onOpenChat: (chatId: string) => void
   readonly onQuickReply: (botId: string | undefined, chatId: string, fallbackName: string) => void
@@ -2784,6 +2797,29 @@ const GroupReplyCard = memo(function GroupReplyCard({
                     <span>{t('decisionFromLeftGroup')}</span>
                   </>
                 ) : null}
+                {h.state === 'expired' && onManualApproveHandoff !== undefined ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busyChatIds?.has(h.targetChatId) === true}
+                    style={{ ...GHOST_LINK_STYLE, height: 20, fontSize: FONT_SIZE_MICRO, padding: '0 4px' }}
+                    data-room-handoff-manual-approve={h.handoffId}
+                    onClick={() => { onManualApproveHandoff(h) }}
+                  >
+                    {t('roomHandoffManualApprove')}
+                  </Button>
+                ) : null}
+                {h.state === 'expired' && onIgnoreHandoffTrace !== undefined ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    style={{ ...GHOST_LINK_STYLE, height: 20, fontSize: FONT_SIZE_MICRO, padding: '0 4px' }}
+                    data-room-handoff-ignore={h.handoffId}
+                    onClick={() => { onIgnoreHandoffTrace(h.handoffId) }}
+                  >
+                    {t('roomHandoffDismiss')}
+                  </Button>
+                ) : null}
               </div>
             )
           })}
@@ -3118,6 +3154,7 @@ export interface GroupRoomViewProps {
     readonly sourceReplySeq?: number
     readonly taskId?: string
     readonly handoffId?: string
+    readonly manualOverride?: boolean
   }) => Promise<{ readonly alreadyApproved: boolean; readonly noOp?: boolean }>
   /** Persist an `ignored` decision for a pending handoff (D116 #18). */
   readonly onIgnoreHandoff?: (groupId: string, handoffId: string) => Promise<void>
@@ -4791,7 +4828,10 @@ export function GroupRoomView({
     return set
   }, [allRunningMembers, optimisticPending])
 
-  const handleApprovePendingHandoff = useCallback(async (handoff: PanelGroupHandoff) => {
+  const handleApprovePendingHandoff = useCallback(async (
+    handoff: PanelGroupHandoff,
+    options?: { readonly manualOverride?: boolean },
+  ) => {
     if (onApproveHandoff === undefined) return
     const targetName = members.find(m => m.chatId === handoff.targetChatId)?.name ?? handoff.targetName
     try {
@@ -4800,6 +4840,7 @@ export function GroupRoomView({
         targetChatId: handoff.targetChatId,
         ...(handoff.sourceReplySeq === undefined ? {} : { sourceReplySeq: handoff.sourceReplySeq }),
         ...(handoff.taskId === undefined ? {} : { taskId: handoff.taskId }),
+        ...(options?.manualOverride === true ? { manualOverride: true } : {}),
       })
       if (res.noOp !== true && !res.alreadyApproved) {
         setOptimisticPending(prev => {
@@ -5004,7 +5045,10 @@ export function GroupRoomView({
           onResetSession={onResetSession === undefined ? undefined : handleResetSession}
           backendDisplay={chatsById.get(entry.chatId)?.backendDisplay}
           handoffTraces={handoffTraces}
+          busyChatIds={busyChatIds}
           onSelectHandoffTrace={handleSelectHandoffTrace}
+          onManualApproveHandoff={onApproveHandoff === undefined ? undefined : h => { void handleApprovePendingHandoff(h, { manualOverride: true }).catch(err => { setPostError(err instanceof Error ? err.message : t('roomHandoffErrorGeneric')) }) }}
+          onIgnoreHandoffTrace={onIgnoreHandoff === undefined ? undefined : id => { void handleIgnorePendingHandoff(id).catch(err => { setPostError(err instanceof Error ? err.message : t('roomHandoffErrorGeneric')) }) }}
           onToggleExpand={toggleExpanded}
           onOpenChat={onOpenChat}
           onQuickReply={handleQuickReply}
@@ -5105,7 +5149,7 @@ export function GroupRoomView({
         t={t}
       />
     )
-  }, [activeGroup.defaultCwd, activeGroup.id, busyChatIds, chatsById, compactedReplySeqs, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, freshTraceReplySeqs, handleQuickReply, handleResetSession, handleRetryReply, handleSelectDomainActivity, handleSelectHandoffTrace, handleStopMember, handoffTracesByReplySeq, membersByChatId, mentionCandidates, now, onFocusChat, onOpenChat, onOpenWorkspacePath, onPreviewFile, onReadImage, onResetSession, onRetryReply, onStopMember, openLightbox, resettingChats, scrollFocusToTop, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
+  }, [activeGroup.defaultCwd, activeGroup.id, busyChatIds, chatsById, compactedReplySeqs, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, freshTraceReplySeqs, handleApprovePendingHandoff, handleIgnorePendingHandoff, handleQuickReply, handleResetSession, handleRetryReply, handleSelectDomainActivity, handleSelectHandoffTrace, handleStopMember, handoffTracesByReplySeq, membersByChatId, mentionCandidates, now, onApproveHandoff, onFocusChat, onIgnoreHandoff, onOpenChat, onOpenWorkspacePath, onPreviewFile, onReadImage, onResetSession, onRetryReply, onStopMember, openLightbox, resettingChats, scrollFocusToTop, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
 
   if (snapshot.status === 'gone') {
     return (

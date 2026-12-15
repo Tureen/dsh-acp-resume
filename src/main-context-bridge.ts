@@ -72,6 +72,8 @@ const GROUP_DOMAIN_TOOL_NAMES = new Set([
   'read_board',
   'write_own_board',
   'write_own_memory',
+  'claim_handoff',
+  'decline_handoff',
 ])
 
 /** MCP tool definitions exposed exclusively to D100/D101 group members (never companion chats). */
@@ -305,6 +307,43 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: 'claim_handoff',
+    description: 'Accept a pending handoff addressed to YOU (shown in your turn header). Transitions the handoff to approved, transfers any linked task ownership to you, and never wakes other bots. Only the target bot may call this; non-pending handoffs return a safe no-op with current state.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        handoffId: { type: 'string', minLength: 1, maxLength: 80, description: 'Exact handoff ID from your turn header (e.g. "ho-...").' },
+      },
+      required: ['handoffId'],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: 'decline_handoff',
+    description: 'Decline a pending handoff addressed to YOU when you should not take it (e.g. duplicate, wrong scope, or already handled). Records a concise reason (<= 300 chars) so the user can still manually approve or ignore it later. Only the target bot may call this; non-pending handoffs return a safe no-op.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        handoffId: { type: 'string', minLength: 1, maxLength: 80, description: 'Exact handoff ID from your turn header (e.g. "ho-...").' },
+        reason: { type: 'string', minLength: 1, maxLength: 300, description: 'Short explanation of why you did not take this handoff (<= 300 chars).' },
+      },
+      required: ['handoffId', 'reason'],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
       openWorldHint: false,
     },
   },
