@@ -75,7 +75,7 @@ echo "$DUMP" | grep -q "dsh-client-ui-directory-picker-browse" || { echo "⚠ �
 echo "$DUMP" | grep -qiE "incompatible|denies it|exemption" && { echo "⚠ dump 里有 incompatible 字样:"; echo "$DUMP" | grep -iE "incompatible|denies" | head -3; }
 # --- 启动 ---
 BEFORE=$(ps -Ao pid,comm | awk '$2=="osascript"' | wc -l | tr -d ' ')
-PATH="$ROOT/bin:$PATH" SSH_CONNECTION="127.0.0.1 1 127.0.0.1 1" nohup dsh_cli --profile web > "$ROOT/logs/dsh.log" 2>&1 &
+PATH="$ROOT/bin:$PATH" SSH_CONNECTION="127.0.0.1 1 127.0.0.1 1" nohup env HOME="$ISO_HOME" DSH_HOME="$DSH_HOME" "$CLI" --profile web > "$ROOT/logs/dsh.log" 2>&1 &
 echo $! > "$ROOT/dsh.pid"
 for i in $(seq 1 60); do
   URL=$(grep -oE 'http://127\.0\.0\.1:[0-9]+[^ ]*' "$ROOT/logs/dsh.log" | head -1 || true)
@@ -87,7 +87,7 @@ sleep 2
 # The process is `nohup dsh_cli &` through a bash function, so its env is not always readable via `ps -E`.
 # Instead: it must have opened files under the isolated DSH_HOME, and must NOT have opened the user's ~/.dsh.
 sleep 3
-LaunchedPid=$(pgrep -f "cli/bin/dsh --profile web" | head -1 || true)
+LaunchedPid=$(pgrep -f -- "--profile web" | head -1 || true)
 if [ -z "$LaunchedPid" ]; then echo "✗ no launched dsh process found"; exit 1; fi
 OpenedIso=$(lsof -p "$LaunchedPid" 2>/dev/null | grep -c "$DSH_HOME" || true)
 OpenedUser=$(lsof -p "$LaunchedPid" 2>/dev/null | grep -c "/Users/[^/]*/.dsh/" || true)
