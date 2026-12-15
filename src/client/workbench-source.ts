@@ -44,6 +44,7 @@ export function botEqual(a: PanelBotProfile, b: PanelBotProfile): boolean {
     && a.name === b.name
     && a.purpose === b.purpose
     && a.backend === b.backend
+    && a.variant === b.variant
     && a.model === b.model
     && a.effort === b.effort
     && a.defaultCwd === b.defaultCwd
@@ -106,6 +107,8 @@ function handoffEqual(a: PanelGroupHandoff, b: PanelGroupHandoff): boolean {
     && a.reason === b.reason
     && a.unavailableDetail === b.unavailableDetail
     && a.resolvedByName === b.resolvedByName
+    && a.resolvedBy === b.resolvedBy
+    && a.declineReason === b.declineReason
     && a.createdAt === b.createdAt
     && a.updatedAt === b.updatedAt
 }

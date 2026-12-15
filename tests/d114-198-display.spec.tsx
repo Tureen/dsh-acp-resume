@@ -213,17 +213,17 @@ describe('D114 / 1.9.8 Display Fixes & Mutation Guards', () => {
 
     const tail = container.querySelector('[data-room-live-tail="chat-a"]') as HTMLElement | null
     expect(tail).not.toBeNull()
-    expect(tail!.style.height).toBe('112px')
-    expect(tail!.style.minHeight).toBe('112px')
+    expect(tail!.style.height).toBe('200px')
+    expect(tail!.style.minHeight).toBe('200px')
     expect(tail!.style.borderRadius).toBe('0px')
     expect(tail!.style.background).toBe('transparent')
     expect(tail!.style.border === '' || tail!.style.border === 'none' || tail!.style.borderStyle === 'none').toBe(true)
 
-    // Expand running card -> liveExpandedBox must ALSO have zero shell and preserve >=112px floor!
+    // Expand running card -> liveExpandedBox must ALSO have zero shell and preserve >=200px floor!
     fireEvent.click(tail!)
     const expanded = container.querySelector('[data-room-live-process]') as HTMLElement | null
     expect(expanded).not.toBeNull()
-    expect(expanded!.style.minHeight).toBe('112px')
+    expect(expanded!.style.minHeight).toBe('200px')
     expect(expanded!.style.borderRadius).toBe('0px')
     expect(expanded!.style.background).toBe('transparent')
     expect(expanded!.style.border === '' || expanded!.style.border === 'none' || expanded!.style.borderStyle === 'none').toBe(true)

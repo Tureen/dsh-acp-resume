@@ -13,7 +13,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
-import type { BackendStatus } from '../backend-status.ts'
+import { resolveBackendVariant, type BackendStatus, type BackendVariantSpec } from '../backend-status.ts'
 import { effortKindFor, effortLevelsFor } from '../settings-rules.ts'
 import type {
   BackendSelectableOptions,
@@ -317,6 +317,116 @@ function BackendPicker({
         )
       })}
     </Menu>
+  )
+}
+
+function resolveBackendRowForSelection(
+  backend: string | undefined,
+  rows: readonly BackendStatus[],
+  defaultId: string | undefined,
+): BackendStatus | undefined {
+  if (backend !== undefined && backend !== '') {
+    return rows.find(r => r.id === backend)
+  }
+  if (defaultId !== undefined) {
+    const found = rows.find(r => r.id === defaultId)
+    if (found !== undefined) return found
+  }
+  return rows.find(r => r.id === 'default') ?? rows.find(r => r.readiness === 'ready')
+}
+
+function variantCapabilityHint(variant: BackendVariantSpec | undefined, t: PanelTranslate): string | undefined {
+  const caps = variant?.capabilities
+  if (caps === undefined) return undefined
+  const parts: string[] = []
+  if (caps.image === false) parts.push(t('workbenchBotVariantImageUnsupported'))
+  if (caps.mcp === false) parts.push(t('workbenchBotVariantMcpUnsupported'))
+  return parts.length > 0 ? parts.join(t('workbenchBotVariantHintJoin')) : undefined
+}
+
+/**
+ * D119 Phase 3: Per-Bot runtime mode / variant selector driven strictly by host-projected
+ * `BackendStatus.variants` (zero backend-id branching). Hidden when the selected backend
+ * has no variants.
+ */
+function BotVariantField({
+  open,
+  backend,
+  backendStatus,
+  value,
+  onChange,
+  t,
+}: {
+  readonly open: boolean
+  readonly backend: string | undefined
+  readonly backendStatus?: BackendStatusSourceFace
+  readonly value: string | undefined
+  readonly onChange: (next: string | undefined) => void
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [menuOpen, setMenuOpen] = useState(false)
+  const source = open && backendStatus !== undefined ? backendStatus : NO_BACKENDS
+  const view = useSyncExternalStore(source.subscribe, source.getSnapshot)
+  const passiveSnap = !open && backendStatus !== undefined ? backendStatus.getSnapshot().data : undefined
+  const rows = open ? (view?.data?.backends ?? []) : (passiveSnap?.backends ?? [])
+  const defaultId = open ? view?.data?.defaultBackend : passiveSnap?.defaultBackend
+  const matchedRow = useMemo(
+    () => resolveBackendRowForSelection(backend, rows, defaultId),
+    [backend, defaultId, rows],
+  )
+  const variants = matchedRow?.variants
+  if (variants === undefined || variants.length === 0) return null
+
+  const active = resolveBackendVariant(variants, value)
+  const activeHint = variantCapabilityHint(active, t)
+
+  return (
+    <div style={styles.field} data-bot-variant-field="">
+      <span style={styles.label}>{t('workbenchBotVariantLabel')}</span>
+      <Menu
+        open={menuOpen}
+        onClose={() => { setMenuOpen(false) }}
+        portal
+        minWidthFromAnchor
+        anchor={(
+          <Button
+            size="sm"
+            variant="outline"
+            style={styles.backendTrigger}
+            data-bot-variant-picker=""
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={() => { setMenuOpen(v => !v) }}
+          >
+            <span>{active?.label ?? value ?? ''}</span>
+            <IconChevronDownOutlineRegular size={12} />
+          </Button>
+        )}
+      >
+        {variants.map(item => {
+          const itemHint = variantCapabilityHint(item, t)
+          return (
+            <MenuItemButton
+              key={item.id}
+              current={active?.id === item.id}
+              onSelect={() => { onChange(item.id); setMenuOpen(false) }}
+            >
+              <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 1 }}>
+                <span>{item.label}</span>
+                {itemHint !== undefined ? (
+                  <span style={{ fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-text-tertiary)' }}>
+                    {itemHint}
+                  </span>
+                ) : null}
+              </span>
+            </MenuItemButton>
+          )
+        })}
+      </Menu>
+      {activeHint !== undefined ? (
+        <p style={styles.hint} data-bot-variant-hint="">{activeHint}</p>
+      ) : null}
+    </div>
   )
 }
 
@@ -700,6 +810,7 @@ export interface CreateBotModalProps {
     readonly name: string
     readonly purpose: string
     readonly backend?: string
+    readonly variant?: string
     readonly model?: string
     readonly effort?: string
     readonly avatar?: string
@@ -724,6 +835,7 @@ export function CreateBotModal({
   const [name, setName] = useState(initialName ?? '')
   const [purpose, setPurpose] = useState('')
   const [backend, setBackend] = useState<string | undefined>(undefined)
+  const [variant, setVariant] = useState<string | undefined>(undefined)
   const [model, setModel] = useState<string | undefined>(undefined)
   const [effort, setEffort] = useState<string | undefined>(undefined)
   const [avatar, setAvatar] = useState<string | undefined>(undefined)
@@ -737,6 +849,7 @@ export function CreateBotModal({
     setName(initialName ?? '')
     setPurpose('')
     setBackend(undefined)
+    setVariant(undefined)
     setModel(undefined)
     setEffort(undefined)
     setAvatar(undefined)
@@ -747,6 +860,7 @@ export function CreateBotModal({
 
   const handleBackendChange = useCallback((next: string | undefined) => {
     setBackend(next)
+    setVariant(undefined)
     setModel(undefined)
     setEffort(undefined)
   }, [])
@@ -767,6 +881,9 @@ export function CreateBotModal({
     }
     const cleanModel = model?.trim() || undefined
     const cleanEffort = effort?.trim() || undefined
+    const snap = backendStatus?.getSnapshot().data
+    const selectedRow = resolveBackendRowForSelection(backend, snap?.backends ?? [], snap?.defaultBackend)
+    const resolvedVariant = resolveBackendVariant(selectedRow?.variants, variant)?.id
     setSubmitting(true)
     setError(undefined)
     try {
@@ -774,6 +891,7 @@ export function CreateBotModal({
         name: trimmed,
         purpose: purpose.trim(),
         ...(backend === undefined ? {} : { backend }),
+        ...(resolvedVariant === undefined ? {} : { variant: resolvedVariant }),
         ...(cleanModel === undefined ? {} : { model: cleanModel }),
         ...(cleanEffort === undefined ? {} : { effort: cleanEffort }),
         ...(avatar === undefined ? {} : { avatar }),
@@ -785,7 +903,7 @@ export function CreateBotModal({
     } finally {
       setSubmitting(false)
     }
-  }, [avatar, backend, cwd, effort, model, name, onClose, onCreate, purpose, t])
+  }, [avatar, backend, backendStatus, cwd, effort, model, name, onClose, onCreate, purpose, t, variant])
 
   return (
     <Modal
@@ -845,6 +963,14 @@ export function CreateBotModal({
           <span style={styles.label}>{t('workbenchBotBackendLabel')}</span>
           <BackendPicker backendStatus={backendStatus} value={backend} onChange={handleBackendChange} t={t} />
         </div>
+        <BotVariantField
+          open={open}
+          backend={backend}
+          backendStatus={backendStatus}
+          value={variant}
+          onChange={setVariant}
+          t={t}
+        />
         <BotModelEffortFields
           open={open}
           backend={backend}
@@ -1172,10 +1298,12 @@ export interface BotSettingsModalProps {
   readonly readBackendOptions?: (backend?: string) => Promise<BackendSelectableOptions>
   readonly readMemory: (botId: string) => Promise<string>
   readonly onResetSession?: (chatId: string) => Promise<void>
+  readonly onDeferredVariantNotice?: () => void
   readonly onSave: (botId: string, patch: {
     readonly name: string
     readonly purpose: string
     readonly backend: string | null
+    readonly variant?: string | null
     readonly model: string | null
     readonly effort: string | null
     readonly avatar?: string | null
@@ -1194,6 +1322,7 @@ export function BotSettingsModal({
   readBackendOptions,
   readMemory,
   onResetSession,
+  onDeferredVariantNotice,
   onSave,
   onDelete,
   onClose,
@@ -1202,6 +1331,7 @@ export function BotSettingsModal({
   const [name, setName] = useState('')
   const [purpose, setPurpose] = useState('')
   const [backend, setBackend] = useState<string | undefined>(undefined)
+  const [variant, setVariant] = useState<string | undefined>(undefined)
   const [model, setModel] = useState<string | undefined>(undefined)
   const [effort, setEffort] = useState<string | undefined>(undefined)
   const [avatar, setAvatar] = useState<string | undefined>(undefined)
@@ -1210,6 +1340,7 @@ export function BotSettingsModal({
   const [saving, setSaving] = useState(false)
   const [resettingSession, setResettingSession] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [confirmVariantReset, setConfirmVariantReset] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   const composingRef = useRef(false)
 
@@ -1218,11 +1349,13 @@ export function BotSettingsModal({
     setName(bot.name)
     setPurpose(bot.purpose)
     setBackend(bot.backend)
+    setVariant(bot.variant)
     setModel(bot.model)
     setEffort(bot.effort)
     setAvatar(bot.avatar)
     setError(undefined)
     setConfirmDelete(false)
+    setConfirmVariantReset(false)
     setLoadingMemory(true)
     let alive = true
     readMemory(bot.id).then(
@@ -1234,6 +1367,7 @@ export function BotSettingsModal({
 
   const handleBackendChange = useCallback((next: string | undefined) => {
     setBackend(next)
+    setVariant(undefined)
     setModel(undefined)
     setEffort(undefined)
   }, [])
@@ -1241,7 +1375,23 @@ export function BotSettingsModal({
   const memoryBytes = useMemo(() => utf8ByteLength(memory), [memory])
   const parsedMemory = useMemo(() => parseBotMemorySections(memory), [memory])
 
-  const submit = useCallback(async () => {
+  const resolveVariantChange = useCallback(() => {
+    if (bot === undefined) return { variantChanged: false, backendChanged: false, effectiveNextVariant: undefined as string | undefined }
+    const snap = backendStatus?.getSnapshot().data
+    const backends = snap?.backends ?? []
+    const initialBackendRow = resolveBackendRowForSelection(bot.backend, backends, snap?.defaultBackend)
+    const selectedBackendRow = resolveBackendRowForSelection(backend, backends, snap?.defaultBackend)
+    const initialVariantId = resolveBackendVariant(initialBackendRow?.variants, bot.variant)?.id ?? bot.variant
+    const hasSelectedVariants = selectedBackendRow?.variants !== undefined && selectedBackendRow.variants.length > 0
+    const effectiveNextVariant = hasSelectedVariants
+      ? resolveBackendVariant(selectedBackendRow.variants, variant)?.id
+      : (backend === bot.backend ? variant : undefined)
+    const variantChanged = (effectiveNextVariant ?? undefined) !== (initialVariantId ?? undefined)
+    const backendChanged = (backend ?? undefined) !== (bot.backend ?? undefined)
+    return { variantChanged, backendChanged, effectiveNextVariant }
+  }, [backend, backendStatus, bot, variant])
+
+  const performSave = useCallback(async (mode: 'direct' | 'reset') => {
     if (bot === undefined) return
     const trimmed = name.trim()
     if (trimmed === '' || Array.from(trimmed).length > 64) {
@@ -1251,6 +1401,7 @@ export function BotSettingsModal({
     const cleanModel = model?.trim() || null
     const cleanEffort = effort?.trim() || null
     const avatarChanged = (avatar ?? undefined) !== (bot.avatar ?? undefined)
+    const { variantChanged, backendChanged, effectiveNextVariant } = resolveVariantChange()
     setSaving(true)
     setError(undefined)
     try {
@@ -1258,17 +1409,38 @@ export function BotSettingsModal({
         name: trimmed,
         purpose: purpose.trim(),
         backend: backend ?? null,
+        ...(variantChanged || backendChanged ? { variant: effectiveNextVariant ?? null } : {}),
         model: cleanModel,
         effort: cleanEffort,
         ...(avatarChanged ? { avatar: avatar ?? null } : {}),
       })
+      if (mode === 'reset' && chat !== undefined && onResetSession !== undefined) {
+        await onResetSession(chat.chatId)
+      }
+      setConfirmVariantReset(false)
       onClose()
     } catch (err: unknown) {
+      setConfirmVariantReset(false)
       setError(isDuplicateBotError(err) ? t('workbenchBotDuplicateName') : t('workbenchActionFailed'))
     } finally {
       setSaving(false)
     }
-  }, [avatar, backend, bot, effort, model, name, onClose, onSave, purpose, t])
+  }, [avatar, backend, bot, chat, effort, model, name, onClose, onResetSession, onSave, purpose, resolveVariantChange, t])
+
+  const submit = useCallback(async () => {
+    if (bot === undefined) return
+    const trimmed = name.trim()
+    if (trimmed === '' || Array.from(trimmed).length > 64) {
+      setError(t('workbenchInvalidName'))
+      return
+    }
+    const { variantChanged } = resolveVariantChange()
+    if (variantChanged && chat !== undefined) {
+      setConfirmVariantReset(true)
+      return
+    }
+    await performSave('direct')
+  }, [bot, chat, name, performSave, resolveVariantChange, t])
 
   const handleDelete = useCallback(async () => {
     if (bot === undefined) return
@@ -1291,7 +1463,7 @@ export function BotSettingsModal({
   return (
     <>
       <Modal
-        open={open && !confirmDelete}
+        open={open && !confirmDelete && !confirmVariantReset}
         onClose={onClose}
         title={t('workbenchBotSettings')}
         closeLabel={t('dismiss')}
@@ -1344,8 +1516,16 @@ export function BotSettingsModal({
             <span style={styles.label}>{t('workbenchBotBackendLabel')}</span>
             <BackendPicker backendStatus={backendStatus} value={backend} onChange={handleBackendChange} t={t} />
           </div>
+          <BotVariantField
+            open={open && !confirmDelete && !confirmVariantReset}
+            backend={backend}
+            backendStatus={backendStatus}
+            value={variant}
+            onChange={setVariant}
+            t={t}
+          />
           <BotModelEffortFields
-            open={open && !confirmDelete}
+            open={open && !confirmDelete && !confirmVariantReset}
             backend={backend}
             backendStatus={backendStatus}
             model={model}
@@ -1459,6 +1639,35 @@ export function BotSettingsModal({
           </div>
         </div>
       </Modal>
+      <Modal
+        open={open && confirmVariantReset}
+        tone="warning"
+        onClose={() => { if (!saving) setConfirmVariantReset(false) }}
+        title={t('workbenchBotVariantResetTitle')}
+        description={t('workbenchBotVariantResetBody')}
+        closeLabel={t('dismiss')}
+        footer={(
+          <>
+            <Button
+              variant="outline"
+              disabled={saving}
+              data-bot-variant-reset-cancel=""
+              onClick={() => { setConfirmVariantReset(false) }}
+            >
+              {t('cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              data-modal-autofocus=""
+              disabled={saving || chat?.inFlight !== undefined}
+              data-bot-variant-reset-confirm=""
+              onClick={() => { void performSave('reset') }}
+            >
+              {t('workbenchBotVariantResetConfirm')}
+            </Button>
+          </>
+        )}
+      />
       <Modal
         open={open && confirmDelete}
         tone="warning"

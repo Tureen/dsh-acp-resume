@@ -311,10 +311,10 @@ describe('D105 Conversation Flow Stance, Element Subtraction, Deliverables, Runn
     fireEvent.mouseDown(container.querySelector('[data-room-scroll]')!)
     expect(card2.hasAttribute('data-room-reply-expanded')).toBe(false)
 
-    // 3. Running card shows fixed-height (112px) multi-line tail window (>= 5 lines, NOT 1 line!)
+    // 3. Running card shows fixed-height (200px, Phase 3.6) multi-line tail window (>= 5 lines, NOT 1 line!)
     const tailBox = container.querySelector('[data-room-live-tail="chat-b"]') as HTMLElement
     expect(tailBox).not.toBeNull()
-    expect(tailBox.style.height).toBe('112px')
+    expect(tailBox.style.height).toBe('200px')
     expect(tailBox.querySelectorAll('[data-room-live-tail-line]').length).toBeGreaterThanOrEqual(5)
     expect(tailBox.querySelector('[data-room-live-tail-latest]')?.textContent).toContain('All 1230 tests passed')
 

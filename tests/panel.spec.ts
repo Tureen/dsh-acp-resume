@@ -650,7 +650,9 @@ describe('apply (panel wiring)', () => {
       dispatchEnabled: true,
       defaultBackend: 'default',
       backends: expect.arrayContaining([
-        expect.objectContaining({ id: 'default', compatibility: 'custom', readiness: 'unverified', reason: 'custom-unverified' }),
+        // D119: the configured custom default now gets a real `initialize` probe against the mock ACP server
+        // (specBase carries its args) and passes, so it is selectable; still `compatibility: 'custom'`.
+        expect.objectContaining({ id: 'default', compatibility: 'custom', readiness: 'ready' }),
       ]),
     })
 

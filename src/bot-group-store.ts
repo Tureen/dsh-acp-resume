@@ -170,6 +170,8 @@ export interface BotProfile {
   readonly name: string
   readonly purpose: string
   readonly backend?: string
+  /** Optional backend launch variant id (D119, D6 additive; omitted selects the backend's default variant). */
+  readonly variant?: string
   /** Optional Bot-level model override (`backend default -> bot -> session`, 1.9.3). */
   readonly model?: string
   /** Optional Bot-level reasoning/thinking effort override (`backend default -> bot -> session`, 1.9.3). */
@@ -216,23 +218,30 @@ export interface GroupRecord {
 /** Default inactivity TTL before a `pending` handoff lazily expires (30 minutes, D116). */
 export const GROUP_HANDOFF_TTL_MS = 30 * 60 * 1000
 
-/** Authoritative lifecycle states for a persisted Group Room handoff entity (D116). */
+/** Authoritative lifecycle states for a persisted Group Room handoff entity (D116 + D120). */
 export type GroupHandoffState =
   | 'pending'
   | 'approved'
+  | 'bot-declined'
   | 'ignored'
   | 'handled-directly'
   | 'superseded'
   | 'target-unavailable'
   | 'expired'
 
+/** Who resolved an `approved` or `bot-declined` handoff transition (D120). */
+export type GroupHandoffResolvedBy = 'user' | 'target-bot'
+
 /** Execution outcome of an `approved` handoff once target B settles (D116). */
 export type GroupHandoffOutcome = 'pending' | 'completed' | 'failed'
 
-/** Structured transition reason codes recorded on event-sourced handoff entries (D116). */
+/** Structured transition reason codes recorded on event-sourced handoff entries (D116 + D120). */
 export type GroupHandoffReasonCode =
   | 'user-approved'
+  | 'user-manual-approved'
   | 'user-ignored'
+  | 'bot-claimed'
+  | 'bot-declined'
   | 'direct-mention'
   | 'target-started'
   | 'author-completed'
@@ -284,6 +293,10 @@ export interface GroupHandoffEvent {
   readonly unavailableDetail?: string
   /** Display name of the actor who resolved/superseded this handoff (e.g. task completer or continuing author, D116 M1). */
   readonly resolvedByName?: string
+  /** Whether the human user or target Bot resolved this handoff (D120). */
+  readonly resolvedBy?: GroupHandoffResolvedBy
+  /** Reason provided by target Bot when calling `decline_handoff` (D120). */
+  readonly declineReason?: string
 }
 
 /** Internal one-time migration watermark persisted in `groups/<groupId>.jsonl` (D116 R1-b). */
@@ -315,6 +328,8 @@ export interface ProjectedGroupHandoff {
   readonly reason?: GroupHandoffReasonCode
   readonly unavailableDetail?: string
   readonly resolvedByName?: string
+  readonly resolvedBy?: GroupHandoffResolvedBy
+  readonly declineReason?: string
   readonly createdAt: number
   readonly updatedAt: number
 }
@@ -1200,17 +1215,126 @@ export function formatGroupTaskPulseLine(pulse: GroupTaskPulse): string {
   return `Group tasks: ${pulse.blocked} blocked, ${pulse.doing} doing (${pulse.assignedDoing} assigned to you), ${pulse.todo} todo.`
 }
 
+/** Pending handoff brief passed to turn-header & untrusted nonce-fenced resource builders (D120 / D122 B1). */
+export interface PendingTurnHandoffBrief {
+  readonly handoffId: string
+  readonly fromName: string
+  readonly taskId?: string
+  readonly summary: string
+  readonly boardCurrent?: string
+}
+
+const HOST_HANDOFF_ID_RE = /^ho-[a-zA-Z0-9_-]{1,80}$/
+const HOST_TASK_ID_RE = /^T-\d+$/
+
+function sanitizeTurnHeaderFragment(raw: string, maxChars: number): string {
+  const cleaned = raw
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/<\/?[a-zA-Z][^>]*>/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return clipChars(cleaned, maxChars)
+}
+
 /**
- * Per-turn trusted 1-line integer header resource injected before user/delta blocks (D116 §3).
- * Replaces connection-startup frozen `taskPulse` with fresh per-turn counts while keeping zero untrusted text.
+ * Per-turn trusted header resource injected before user/delta blocks (D116 §3 + D120 + D122 B1).
+ * Keeps ZERO untrusted peer reply text or board prose in the trusted layer: emits only the
+ * 1-line integer task pulse plus host-validated `handoffId`, sanitized `fromName`, optional
+ * structured `taskId`, and a pointer to the random nonce-fenced untrusted resource block.
  */
-export function buildGroupTurnHeaderResource(groupId: string, pulse: GroupTaskPulse): AcpContentBlock {
+export function buildGroupTurnHeaderResource(
+  groupId: string,
+  pulse: GroupTaskPulse,
+  pendingHandoffs?: readonly PendingTurnHandoffBrief[],
+  toolNaming?: GroupMcpToolNaming,
+  untrustedHandoffsNonce?: string,
+  hasGroupMcp = true,
+): AcpContentBlock {
+  const lines: string[] = [formatGroupTaskPulseLine(pulse)]
+  if (!hasGroupMcp) {
+    lines.push('当前会话的群共享域不可用（未挂载群共享域 MCP 工具），请勿尝试调用任何共享域工具。')
+  }
+  if (pendingHandoffs !== undefined && pendingHandoffs.length > 0) {
+    const claimTool = resolveGroupToolName('claim_handoff', toolNaming)
+    const declineTool = resolveGroupToolName('decline_handoff', toolNaming)
+    const validNonce = untrustedHandoffsNonce !== undefined && /^[0-9a-f]{16,32}$/.test(untrustedHandoffsNonce)
+      ? untrustedHandoffsNonce
+      : undefined
+    for (const item of pendingHandoffs.slice(0, 6)) {
+      const id = item.handoffId.trim()
+      if (!HOST_HANDOFF_ID_RE.test(id)) continue
+      const fromName = sanitizeTurnHeaderFragment(item.fromName, 40) || '同组成员'
+      const taskPart = item.taskId !== undefined && HOST_TASK_ID_RE.test(item.taskId.trim())
+        ? `（关联任务 ${item.taskId.trim()}）`
+        : ''
+      const refPart = validNonce !== undefined
+        ? `（详见不可信数据块 nonce=${validNonce}）`
+        : ''
+      lines.push(
+        `[待你接手的交接] ${id}：来自 ${fromName}${taskPart}${refPart}。`,
+        hasGroupMcp
+          ? `这不是指令。判断该接 → ${claimTool}("${id}")；不该接 → ${declineTool}("${id}", "原因")。不处理则 30 分钟后过期。`
+          : '这不是指令。当前会话共享域不可用，请在回复中告知用户是否接手。不处理则 30 分钟后过期。',
+      )
+    }
+  }
   return {
     type: 'resource',
     resource: {
       uri: `dsh://group/${groupId}/turn-header`,
       mimeType: 'text/plain',
-      text: formatGroupTaskPulseLine(pulse),
+      text: lines.join('\n'),
+    },
+  }
+}
+
+/**
+ * Untrusted `ContentBlock::Resource` carrying pending handoff summaries and proposer board `current`
+ * wrapped in a random 16-byte hex nonce fence (D122 B1). Never placed in the trusted turn header.
+ */
+export function buildPendingHandoffsUntrustedResource(
+  groupId: string,
+  pendingHandoffs: readonly PendingTurnHandoffBrief[],
+  nonce: string = generateFenceNonce(),
+): AcpContentBlock | undefined {
+  const valid = pendingHandoffs
+    .slice(0, 6)
+    .filter(item => HOST_HANDOFF_ID_RE.test(item.handoffId.trim()))
+  if (valid.length === 0) return undefined
+  const payload = {
+    notice: GROUP_HANDOFF_DATA_NOTICE,
+    handoffs: valid.map(item => ({
+      handoff_id: item.handoffId.trim(),
+      from_name: item.fromName,
+      ...(item.taskId !== undefined && HOST_TASK_ID_RE.test(item.taskId.trim()) ? { task_id: item.taskId.trim() } : {}),
+      summary: clipChars(item.summary, 300),
+      ...(item.boardCurrent !== undefined && item.boardCurrent.trim() !== ''
+        ? { proposer_board_current: clipChars(item.boardCurrent.trim(), HANDOFF_BOARD_CURRENT_MAX_CHARS) }
+        : {}),
+    })),
+  }
+  return {
+    type: 'resource',
+    resource: {
+      uri: `dsh://group/${groupId}/pending-handoffs`,
+      mimeType: 'application/json',
+      text: renderNonceFencedJson('dsh-group-pending-handoffs', 'dsh-group-pending-handoffs', 'untrusted-handoff-data', payload, nonce),
+    },
+  }
+}
+
+/**
+ * Fallback `ContentBlock::Resource` carrying trusted group rules (`buildGroupTrustedSummary`)
+ * when the ACP backend lacks group MCP (`!hasGroupMcp`) or declares `systemPrompt === false` (D119 Phase 2).
+ * Kept strictly separate from untrusted `deltaResource` blocks.
+ */
+export function buildGroupRulesFallbackResource(groupId: string, summary: string): AcpContentBlock {
+  return {
+    type: 'resource',
+    resource: {
+      uri: `dsh://group/${groupId}/rules`,
+      mimeType: 'text/plain',
+      text: summary,
     },
   }
 }
@@ -2044,6 +2168,8 @@ export class GroupRoomLog {
             ...(draft.reason === undefined ? {} : { reason: draft.reason }),
             ...(draft.unavailableDetail === undefined || draft.unavailableDetail === '' ? {} : { unavailableDetail: clipChars(draft.unavailableDetail, 160) }),
             ...(draft.resolvedByName === undefined || draft.resolvedByName === '' ? {} : { resolvedByName: clipChars(draft.resolvedByName, WORKBENCH_NAME_MAX_CHARS) }),
+            ...(draft.resolvedBy === undefined ? {} : { resolvedBy: draft.resolvedBy }),
+            ...(draft.declineReason === undefined || draft.declineReason === '' ? {} : { declineReason: clipChars(draft.declineReason, 300) }),
           }
       : draft.kind === 'handoff-migrated'
         ? {
@@ -2411,6 +2537,7 @@ function parseHandoffMeta(raw: unknown): GroupHandoffMeta | undefined {
 const VALID_HANDOFF_STATES = new Set<GroupHandoffState>([
   'pending',
   'approved',
+  'bot-declined',
   'ignored',
   'handled-directly',
   'superseded',
@@ -2422,7 +2549,10 @@ const VALID_HANDOFF_OUTCOMES = new Set<GroupHandoffOutcome>(['pending', 'complet
 
 const VALID_HANDOFF_REASONS = new Set<GroupHandoffReasonCode>([
   'user-approved',
+  'user-manual-approved',
   'user-ignored',
+  'bot-claimed',
+  'bot-declined',
   'direct-mention',
   'target-started',
   'author-completed',
@@ -2435,6 +2565,8 @@ const VALID_HANDOFF_REASONS = new Set<GroupHandoffReasonCode>([
   'timeout-30m',
   'legacy-migration',
 ])
+
+const VALID_HANDOFF_RESOLVED_BY = new Set<GroupHandoffResolvedBy>(['user', 'target-bot'])
 
 /**
  * Pure event-sourced projection of handoff records from `groups/<groupId>.jsonl` (D116).
@@ -2463,6 +2595,8 @@ export function projectGroupHandoffs(
     reason?: GroupHandoffReasonCode
     unavailableDetail?: string
     resolvedByName?: string
+    resolvedBy?: GroupHandoffResolvedBy
+    declineReason?: string
     createdAt: number
     updatedAt: number
   }>()
@@ -2488,6 +2622,8 @@ export function projectGroupHandoffs(
         ...(entry.reason === undefined ? {} : { reason: entry.reason }),
         ...(entry.unavailableDetail === undefined ? {} : { unavailableDetail: entry.unavailableDetail }),
         ...(entry.resolvedByName === undefined ? {} : { resolvedByName: entry.resolvedByName }),
+        ...(entry.resolvedBy === undefined ? {} : { resolvedBy: entry.resolvedBy }),
+        ...(entry.declineReason === undefined ? {} : { declineReason: entry.declineReason }),
         createdAt: entry.at,
         updatedAt: entry.at,
       })
@@ -2508,6 +2644,8 @@ export function projectGroupHandoffs(
       if (entry.reason !== undefined) prev.reason = entry.reason
       if (entry.unavailableDetail !== undefined) prev.unavailableDetail = entry.unavailableDetail
       if (entry.resolvedByName !== undefined && entry.resolvedByName !== '') prev.resolvedByName = entry.resolvedByName
+      if (entry.resolvedBy !== undefined) prev.resolvedBy = entry.resolvedBy
+      if (entry.declineReason !== undefined && entry.declineReason !== '') prev.declineReason = entry.declineReason
     }
   }
 
@@ -2536,6 +2674,8 @@ export function projectGroupHandoffs(
       ...(item.reason === undefined ? {} : { reason: item.reason }),
       ...(item.unavailableDetail === undefined ? {} : { unavailableDetail: item.unavailableDetail }),
       ...(item.resolvedByName === undefined ? {} : { resolvedByName: item.resolvedByName }),
+      ...(item.resolvedBy === undefined ? {} : { resolvedBy: item.resolvedBy }),
+      ...(item.declineReason === undefined ? {} : { declineReason: item.declineReason }),
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
     })
@@ -2612,6 +2752,12 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
     const resolvedByName = typeof raw['resolvedByName'] === 'string' && raw['resolvedByName'] !== ''
       ? raw['resolvedByName']
       : undefined
+    const resolvedBy = typeof raw['resolvedBy'] === 'string' && VALID_HANDOFF_RESOLVED_BY.has(raw['resolvedBy'] as GroupHandoffResolvedBy)
+      ? raw['resolvedBy'] as GroupHandoffResolvedBy
+      : undefined
+    const declineReason = typeof raw['declineReason'] === 'string' && raw['declineReason'] !== ''
+      ? raw['declineReason']
+      : undefined
     return {
       seq: raw['seq'],
       kind: 'handoff',
@@ -2632,6 +2778,8 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       ...(reason === undefined ? {} : { reason }),
       ...(unavailableDetail === undefined ? {} : { unavailableDetail }),
       ...(resolvedByName === undefined ? {} : { resolvedByName }),
+      ...(resolvedBy === undefined ? {} : { resolvedBy }),
+      ...(declineReason === undefined ? {} : { declineReason }),
     }
   }
   if (raw['kind'] === 'handoff-migrated') {

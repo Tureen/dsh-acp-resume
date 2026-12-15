@@ -224,11 +224,15 @@ afterEach(() => {
 })
 
 describe('D116 Block A — Host Event-Sourced Handoff State Machine & Boundaries', () => {
-  it('#4 Direct `@target` transitions pending -> handled-directly; subsequent approve is strict no-op (zero extra wake)', async () => {
+  it('#4 (D120 2.1.0 revision) Direct `@target` keeps handoff pending & injects into B turn-header; B claims without re-wake, or declined/expired can be manually approved by user', async () => {
     const dir = makeTempDir('d116-direct-')
     let bWakes = 0
-    const { pool } = makeTestPool(dir, (sid) => {
-      if (sid === 'rem-2') bWakes += 1
+    const bCapturedBlocks: readonly Record<string, unknown>[][] = []
+    const { pool } = makeTestPool(dir, (sid, _txt, blocks) => {
+      if (sid === 'rem-2') {
+        bWakes += 1
+        bCapturedBlocks.push(blocks)
+      }
       return { output: sid === 'rem-1' ? '分析完了，请 @测试员 接手：统计文件数。' : '测试员已完成统计：共 3 个文件。', stopReason: 'completed' }
     })
     try {
@@ -251,19 +255,28 @@ describe('D116 Block A — Host Event-Sourced Handoff State Machine & Boundaries
       expect(ho.intent).not.toContain('接手：')
       expect(bWakes).toBe(0)
 
-      // 2. User does NOT click Approve; instead directly `@测试员` -> transitions to `handled-directly`!
+      // 2. User directly `@测试员` -> D120: handoff stays `pending` AND B's turn-header receives `[待你接手的交接]`!
       const p2 = pool.postToGroupRoom(group.id, '@测试员 统计文件数')
       await Promise.all(p2.wakes)
       expect(bWakes).toBe(1)
 
-      const afterDirect = pool.reconcileGroupHandoffs(group.id)
-      expect(afterDirect[0]!.state).toBe('handled-directly')
-      expect(afterDirect[0]!.reason).toBe('direct-mention')
+      const bPromptBlocks = bCapturedBlocks[0] ?? []
+      const turnHeaderBlock = bPromptBlocks.find(b => b['type'] === 'resource' && String((b['resource'] as Record<string, unknown>)?.['uri'] ?? '').endsWith('/turn-header'))
+      expect(turnHeaderBlock).toBeDefined()
+      expect(String((turnHeaderBlock!['resource'] as Record<string, unknown>)['text'] ?? '')).toContain(`[待你接手的交接] ${ho.handoffId}`)
 
-      // 3. Even after B is idle, approving the old handoff is a strict NO-OP — B is NEVER woken a 2nd time!
+      const afterDirect = pool.reconcileGroupHandoffs(group.id)
+      expect(afterDirect[0]!.state).toBe('pending')
+
+      // 3. B claims the handoff itself -> `approved` (target-bot), ZERO extra wake, and later approve is idempotent!
+      const claimed = pool.claimGroupHandoffByBot(group.id, chatB, ho.handoffId)
+      expect(claimed.noOp).toBe(false)
+      expect(claimed.handoff.state).toBe('approved')
+      expect(claimed.handoff.resolvedBy).toBe('target-bot')
+      expect(bWakes).toBe(1)
+
       const res = pool.approveGroupHandoff({ groupId: group.id, handoffId: ho.handoffId, targetChatId: chatB })
-      expect(res.noOp).toBe(true)
-      expect(res.alreadyApproved).toBe(false)
+      expect(res.alreadyApproved).toBe(true)
       expect(res.wake).toBeUndefined()
       expect(bWakes).toBe(1)
     } finally {

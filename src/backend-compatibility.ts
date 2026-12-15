@@ -9,7 +9,7 @@
 /**
  * Backend families whose upstream stable releases have a supported range.
  */
-export type KnownBackendKind = 'kiro-v2' | 'kiro-v3' | 'codex' | 'agy'
+export type KnownBackendKind = 'kiro-v2' | 'kiro-v3' | 'codex' | 'agy' | 'lingee'
 
 /**
  * Half-open version interval. `maxExclusive` is `undefined` for an open-ended
@@ -24,12 +24,14 @@ type VersionInterval = readonly [minInclusive: string, maxExclusive?: string]
 const KIRO_V2_2_X: VersionInterval = ['2.36.0', '2.38.0']
 // Every other line is open-ended. Lower bounds are the releases actually verified:
 // kiro-cli 3.6.0 (D34, 2026-11-25; 3.7.0 re-probed 2026-12-01 — handshake, configOptions, `_session/steer` unchanged),
-// codex 0.154.0 (D25), agy 1.5.15 (1.9.4: fixes early session/prompt settlement on normal background tasks and session/load replay leaking into the next turn).
+// codex 0.154.0 (D25), agy 1.5.15 (1.9.4: fixes early session/prompt settlement on normal background tasks and session/load replay leaking into the next turn),
+// lingee-cli 0.2.6 (D121, 2026-12-15: local 7/7 + edge 6/7 real-machine admission passed; edge rejects mcpServers & image honestly).
 const RELEASES = {
   'kiro-v2': [KIRO_V2_2_X, ['3.0.0']],
   'kiro-v3': [KIRO_V2_2_X, ['3.0.0']],
   codex: [['0.154.0']],
   agy: [['1.5.15']],
+  lingee: [['0.2.6']],
 } as const satisfies Readonly<Record<KnownBackendKind, readonly VersionInterval[]>>
 
 export const KNOWN_BACKEND_KINDS: readonly KnownBackendKind[] = Object.freeze(Object.keys(RELEASES) as KnownBackendKind[])
@@ -49,7 +51,7 @@ const CORE_PREFIX = new RegExp(`^(?:v)?(${CORE})(?:[-+]|$)`, 'i')
 /** Minimum agy CLI version that supports mid-turn steering via concurrent `session/prompt` (D51). */
 export const AGY_STEER_MIN_VERSION = '1.5.0'
 const VERSION_LINE = new RegExp(
-  `^(?:(?:kiro-cli|codex(?:-cli)?|agy|antigravity(?: cli| acp server)?)[ \\t]+(?:version[ \\t]+)?)?v?(${SEMVER})$`,
+  `^(?:(?:kiro-cli|codex(?:-cli)?|agy|antigravity(?: cli| acp server)?|lingee(?:-cli)?)[ \\t]+(?:version[ \\t]+)?)?v?(${SEMVER})$`,
   'i',
 )
 const CUSTOM_VERSION_LINE = new RegExp(

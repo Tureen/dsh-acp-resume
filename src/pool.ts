@@ -45,12 +45,12 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
-import type { BackendReport, BackendStatusSnapshot } from './backend-status.js'
+import { effectiveCapabilities, resolveBackendVariant, type BackendReport, type BackendStatusSnapshot, type BackendVariantCapabilities, type BackendVariantSpec } from './backend-status.js'
 import { LiveBuffer, type LiveSubscription } from './live-buffer.js'
 import { detectUnsettledBackgroundWork, isContextCompactedDrop, TurnTimeline, type TurnEvent, type TurnUsage } from './turn-events.js'
 import { extractChangedFilesFromBlocks, type TurnChangedFile } from './turn-deliverables.js'
 import type { BackendSelectableOptions, ChatOptions, SessionChoices } from './chat-options.js'
-import type { AcpConnection, AcpSessionSpec, AcpSteerMode, AcpSteerResult, OpenAcpMode } from './connection.js'
+import type { AcpAgentCapabilities, AcpConnection, AcpSessionSpec, AcpSteerMode, AcpSteerResult, OpenAcpMode } from './connection.js'
 import { AcpConnectionError, AcpSteerUnsupportedError, isLoadSessionMissing, openAcpAdmin, openAcpConnection } from './connection.js'
 import { openCodexConnection } from './connection-codex.js'
 import type { MainContextBridge } from './main-context-bridge.js'
@@ -65,9 +65,12 @@ import {
   buildGroupHandoffPrompt,
   buildGroupHandoffResource,
   buildGroupRoomDeltaResource,
+  buildGroupRulesFallbackResource,
   buildGroupTrustedSummary,
   buildGroupTurnHeaderResource,
+  buildPendingHandoffsUntrustedResource,
   generateEntityId,
+  generateFenceNonce,
   generateHandoffId,
   GROUP_HANDOFF_TTL_MS,
   GROUP_MAX_CONCURRENT_WAKES,
@@ -108,11 +111,17 @@ import {
   type GroupSystemNotice,
   type GroupTurnActivity,
   type GroupUserPost,
+  type PendingTurnHandoffBrief,
   type ProjectedGroupHandoff,
   type SaveGroupImageInput,
 } from './bot-group-store.js'
 import { resolveImplicitGroupReplyTarget } from './group-reply-target.js'
-import { resolveTaskHandoffTarget } from './task-handoff-target.js'
+import {
+  isTaskBlockedOnPrerequisite,
+  isTaskDecisionActionable,
+  resolveTaskHandoffTarget,
+} from './task-handoff-target.js'
+import { MainContextArgError } from './main-context-reader.js'
 import { extractReplyHandoffProposals } from './room-mentions.js'
 import {
   formatListTasks,
@@ -157,6 +166,7 @@ export interface CreateBotInput {
   readonly name: string
   readonly purpose?: string
   readonly backend?: string
+  readonly variant?: string
   readonly model?: string
   readonly effort?: string
   readonly defaultCwd?: string
@@ -168,6 +178,7 @@ export interface UpdateBotInput {
   readonly name?: string
   readonly purpose?: string
   readonly backend?: string | null
+  readonly variant?: string | null
   readonly model?: string | null
   readonly effort?: string | null
   readonly defaultCwd?: string | null
@@ -287,6 +298,8 @@ export interface ApproveGroupHandoffInput {
   readonly handoffId?: string
   readonly sourceReplySeq?: number
   readonly taskId?: string
+  /** Explicit human manual override allowing `bot-declined` or `expired` handoffs to be approved (D120; `ignored` stays permanent). */
+  readonly manualOverride?: boolean
   readonly backendStatus?: BackendStatusSnapshot
   readonly signal?: AbortSignal
 }
@@ -438,6 +451,12 @@ export interface PooledChatInfo {
   readonly sessionStartedAt?: number
   /** Epoch ms of the most recent observed context compaction for this chat; memory-only projection (D117 Phase 3a). */
   readonly lastCompactedAt?: number
+  /** Active launch variant id on this chat's Bot/backend, when configured or preset (D119). */
+  readonly variant?: string
+  /** Active launch variant display label, when configured or preset (D119). */
+  readonly variantLabel?: string
+  /** Conservatively merged effective capabilities (handshake + variant; unreported fields omitted, D119). */
+  readonly effectiveCapabilities?: BackendVariantCapabilities
 }
 
 /** Mid-turn steer availability reported by list tools (D51). */
@@ -580,6 +599,8 @@ export interface BackendSpec {
   readonly modelSelect?: ModelSelect
   readonly staticModel?: string
   readonly staticEffort?: string
+  /** Optional launch variants declared on this backend (D119). */
+  readonly variants?: readonly BackendVariantSpec[]
   /** Version-gated steer transport resolver (D51: e.g. agy >= 1.5.0 -> `'prompt-handoff'`). */
   readonly steerModeFor?: (version: string | undefined) => AcpSteerMode | undefined
   /** Codex thread parameters; model may be resolved by the readiness probe. */
@@ -928,6 +949,7 @@ function sanitizeBotProfile(raw: unknown): BotProfile | undefined {
   if (typeof createdAt !== 'number' || !Number.isFinite(createdAt)) return undefined
   if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)) return undefined
   const backend = typeof rec['backend'] === 'string' && rec['backend'].trim() !== '' ? rec['backend'] : undefined
+  const variant = typeof rec['variant'] === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(rec['variant'].trim()) ? rec['variant'].trim() : undefined
   const model = typeof rec['model'] === 'string' && rec['model'].trim() !== '' ? rec['model'].trim() : undefined
   const effort = typeof rec['effort'] === 'string' && rec['effort'].trim() !== '' ? rec['effort'].trim() : undefined
   const defaultCwd = typeof rec['defaultCwd'] === 'string' && rec['defaultCwd'].trim() !== '' ? rec['defaultCwd'] : undefined
@@ -938,6 +960,7 @@ function sanitizeBotProfile(raw: unknown): BotProfile | undefined {
     name,
     purpose,
     ...(backend === undefined ? {} : { backend }),
+    ...(variant === undefined ? {} : { variant }),
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
     ...(defaultCwd === undefined ? {} : { defaultCwd }),
@@ -1256,6 +1279,8 @@ export class AcpSessionPool {
   private readonly mainContextFallbackChats = new Set<string>()
   /** Workbench group members whose backend cannot mount group MCP (Codex MVP or rejected mcpServers, D100); memory only. */
   private readonly groupContextFallbackChats = new Set<string>()
+  /** Latest handshake-observed ACP agent capabilities cached per `(backend, variantId)` key (D119); memory only. */
+  private readonly observedCapabilitiesByKey = new Map<string, AcpAgentCapabilities>()
   /** Chats whose group membership changed while a turn was in flight; released on turn settle so next turn refreshes MCP (D100). */
   private readonly dirtyMcpChats = new Set<string>()
   /** Codex group chats whose membership changed while busy; injected via `thread/inject_items` after turn settle (D100 A4). */
@@ -1327,6 +1352,10 @@ export class AcpSessionPool {
       const groupId = memberGroup?.id
       const groupName = memberGroup?.name
       const active = this.live.has(e.chatId)
+      const backendSpec = this.backends.get(backend)
+      const activeVariant = backendSpec === undefined ? undefined : this.resolveVariantFor(backendSpec, e.botId)
+      const effCaps = this.effectiveCapabilitiesFor(e)
+      const hasEffCaps = effCaps.image !== undefined || effCaps.systemPrompt !== undefined || effCaps.mcpHttp !== undefined || effCaps.mcp !== undefined
       return this.withAttention(e.chatId, {
         chatId: e.chatId,
         remoteSessionId: e.remoteSessionId,
@@ -1354,6 +1383,8 @@ export class AcpSessionPool {
         ...(this.latestUsageFor(e.chatId) === undefined ? {} : { latestUsage: this.latestUsageFor(e.chatId) }),
         ...(typeof e.sessionStartedAt === 'number' && Number.isFinite(e.sessionStartedAt) ? { sessionStartedAt: e.sessionStartedAt } : {}),
         ...(this.lastCompactedAtByChat.has(e.chatId) ? { lastCompactedAt: this.lastCompactedAtByChat.get(e.chatId)! } : {}),
+        ...(activeVariant === undefined ? {} : { variant: activeVariant.id, variantLabel: activeVariant.label }),
+        ...(hasEffCaps ? { effectiveCapabilities: effCaps } : {}),
       })
     })
   }
@@ -1450,7 +1481,15 @@ export class AcpSessionPool {
     return false
   }
 
-  /** Latest reported context usage for `chatId` (live turn snapshot if in-flight, else last cached turn usage; D105). */
+  /**
+   * Authoritative per-turn check for whether group shared-domain MCP tools are live for `chatId` (D122 H1):
+   * returns `false` on Codex, `groupContextFallbackChats`, declared `capabilities.mcp === false`, OR
+   * confirmed silent-ignore MCP (`isGroupContextUnavailable`: live session past grace / after turn 0 with `!isInitialized`).
+   */
+  private hasLiveGroupMcp(chatId: string, entry: RegistryEntry, groupId: string): boolean {
+    if (this.effectiveCapabilitiesFor(entry).mcp === false) return false
+    return !this.isGroupContextUnavailable(chatId, this.backendName(entry), groupId, this.live.has(chatId))
+  }
   private latestUsageFor(chatId: string): TurnUsage | undefined {
     const live = this.live.get(chatId)
     const liveUsage = live?.timeline?.snapshot().usage
@@ -1767,12 +1806,14 @@ export class AcpSessionPool {
     const mcpScope = options.direct === true && ownerSessionId !== ''
       ? { kind: 'companion' as const, chatId, ownerSessionId }
       : undefined
-    const botOverride = this.botOverrideFor(botId === '' ? undefined : botId, backend)
+    const resolvedBotId = botId === '' ? undefined : botId
+    const botOverride = this.botOverrideFor(resolvedBotId, backend)
+    const resolvedSpawn = this.resolveSpawnSpec({ backend, ...(resolvedBotId === undefined ? {} : { botId: resolvedBotId }) })
     const opening = (async (): Promise<AcpConnection> => {
       const startupSignal = windowSignal(controller, signal)
       let conn: AcpConnection
       try {
-        conn = await this.connect(backendSpec, cwd, { mode: 'new' }, startupSignal, 'start', mcpScope, botOverride)
+        conn = await this.connect(backendSpec, cwd, { mode: 'new' }, startupSignal, 'start', mcpScope, botOverride, resolvedBotId)
       } catch (error: unknown) {
         this.opts.mainContextBridge?.revoke(chatId)
         if (!startupSignal.aborted && error instanceof AcpConnectionError && this.opts.dispatch !== undefined) {
@@ -1804,8 +1845,8 @@ export class AcpSessionPool {
           backend,
           ...(options.direct === true ? { direct: true as const } : {}),
           ...(botId === '' ? {} : { botId }),
-          command: backendSpec.specBase.command,
-          args: backendSpec.specBase.args,
+          command: resolvedSpawn.command,
+          args: [...resolvedSpawn.args],
           lastActive: now,
           sessionStartedAt: now,
         })
@@ -1914,12 +1955,19 @@ export class AcpSessionPool {
 
     let freshSession = false
     let freshSessionReason: FreshSessionReason | undefined
+    if (existing !== undefined && entry.remoteSessionId !== '') {
+      // D119: Even when a warm process is still alive, changing a Bot's launch variant without
+      // resetting the session must refuse cleanly rather than silently running on the old runtime.
+      this.assertSameAgent(entry)
+    }
     if (existing === undefined) {
-      try {
-        this.assertSameAgent(entry)
-      } catch (error: unknown) {
-        this.logReconnectFailed(chatId, message, error)
-        throw error
+      if (entry.remoteSessionId !== '') {
+        try {
+          this.assertSameAgent(entry)
+        } catch (error: unknown) {
+          this.logReconnectFailed(chatId, message, error)
+          throw error
+        }
       }
       const released = `acp-resume: chat ${chatId} was released before the prompt started`
       // Claim the open window BEFORE awaiting: a concurrent send on this chat
@@ -1934,8 +1982,16 @@ export class AcpSessionPool {
         if (current === undefined) await this.discard(opened.conn, `acp-resume: chat ${chatId} was removed while reconnecting`)
         else if (opened.rebuilt === true) {
           const rebuiltAt = Date.now()
+          const rebuiltSpec = this.resolveSpawnSpec(current)
           try {
-            this.registry.upsert({ ...current, remoteSessionId: opened.conn.remoteSessionId, sessionStartedAt: rebuiltAt, lastActive: rebuiltAt })
+            this.registry.upsert({
+              ...current,
+              command: rebuiltSpec.command,
+              args: [...rebuiltSpec.args],
+              remoteSessionId: opened.conn.remoteSessionId,
+              sessionStartedAt: rebuiltAt,
+              lastActive: rebuiltAt,
+            })
           } catch (error: unknown) {
             await this.disposeQuietly(opened.conn)
             throw error
@@ -1988,6 +2044,10 @@ export class AcpSessionPool {
       throw new Error(`acp-resume: chat ${chatId} was released before the prompt started`)
     }
     const conn = chat.conn
+    // D119 Phase 2: Post-connect image gate catches cold backends whose handshake first reveals `image: false`.
+    if (hooks.imageBlocks !== undefined && hooks.imageBlocks.length > 0 && !this.supportsImagesFor(entry)) {
+      throw new GroupImageUnsupportedBackendError(chatId, this.backendName(entry), this.displayNameForMember(entry))
+    }
     this.flushOutOfTurnActivity(chatId, chat)
     this.clearDirtyMcpTimer(chat)
     chat.outOfTurnWindowStart = undefined
@@ -2037,6 +2097,28 @@ export class AcpSessionPool {
         }
       }
       this.lastMemoryVersionByChat.set(chatId, memVersion)
+    }
+    if (hooks.groupId !== undefined) {
+      const rulesUri = `dsh://group/${hooks.groupId}/rules`
+      const alreadyHasRules = (hooks.contextResources ?? []).some(
+        b => b.type === 'resource' && 'uri' in b.resource && b.resource.uri === rulesUri,
+      )
+      if (!alreadyHasRules) {
+        const group = this.registry.getGroup(hooks.groupId)
+        if (group !== undefined) {
+          const hasGroupMcp = this.hasLiveGroupMcp(chatId, entry, hooks.groupId)
+          const fallbackRules = this.maybeGroupRulesFallbackResource(
+            group,
+            entry,
+            this.buildGroupPeers(group),
+            hasGroupMcp,
+            this.groupTasks.summarizePulse(group.id, chatId),
+          )
+          if (fallbackRules !== undefined) {
+            promptBlocks.push(fallbackRules)
+          }
+        }
+      }
     }
     if (hooks.contextResources !== undefined && hooks.contextResources.length > 0) {
       promptBlocks.push(...hooks.contextResources)
@@ -2236,7 +2318,7 @@ export class AcpSessionPool {
     }
     // D93: the same refusal send() makes; checked here so a caller that does not await send() cannot lose the message.
     if (existing?.changing) throw new Error(`chat ${chatId} is changing session settings; try again when it finishes`)
-    if (existing === undefined) this.assertSameAgent(entry)
+    if (entry.remoteSessionId !== '') this.assertSameAgent(entry)
   }
 
   /**
@@ -2347,9 +2429,11 @@ export class AcpSessionPool {
     // Codex speaks app-server, not ACP; there is no admin handshake to open. (Its thread/delete lands with D53.)
     if (backend.protocol === 'codex') throw new Error(`acp-resume: backend ${name} does not support deleting remote sessions through ACP; the local record is kept`)
     const base = backend.specBase
+    const resolved = this.resolveSpawnSpec(entry)
     const spec: AcpSessionSpec = {
       ...base,
-      args: [...base.args],
+      command: resolved.command,
+      args: [...resolved.args],
       cwd: entry.cwd,
       // The admin connection prompts nothing; it must never be able to reach a tool.
       permission: 'reject',
@@ -2409,6 +2493,25 @@ export class AcpSessionPool {
     return clean
   }
 
+  private normalizeBotVariant(raw: string | undefined, backendId: string | undefined): string | undefined {
+    if (raw === undefined) return undefined
+    const trimmed = raw.trim()
+    if (trimmed === '') return undefined
+    if (!/^[A-Za-z0-9_-]{1,32}$/.test(trimmed)) {
+      throw new Error(`acp-resume: bot variant ${JSON.stringify(raw)} must match [A-Za-z0-9_-]{1,32}`)
+    }
+    const spec = this.resolveBackendSpecForBot(backendId)
+    if (spec !== undefined) {
+      if (spec.variants === undefined || spec.variants.length === 0) {
+        throw new Error(`acp-resume: backend ${spec.name} does not define variants`)
+      }
+      if (!spec.variants.some(v => v.id === trimmed)) {
+        throw new Error(`acp-resume: unknown variant ${trimmed} for backend ${spec.name}`)
+      }
+    }
+    return trimmed
+  }
+
   private resolveBackendSpecForBot(backendId: string | undefined): BackendSpec | undefined {
     if (backendId !== undefined && backendId.trim() !== '') return this.backends.get(backendId.trim())
     return this.backends.get(DEFAULT_BACKEND) ?? this.backends.values().next().value
@@ -2428,6 +2531,7 @@ export class AcpSessionPool {
     if (backend !== undefined && !this.backends.has(backend)) {
       throw new Error(`acp-resume: unknown backend ${backend}`)
     }
+    const variant = this.normalizeBotVariant(input.variant, backend)
     const model = this.normalizeBotModel(input.model)
     const effort = this.normalizeBotEffort(input.effort, backend)
     const defaultCwd = input.defaultCwd?.trim() || undefined
@@ -2441,6 +2545,7 @@ export class AcpSessionPool {
       name,
       purpose,
       ...(backend === undefined ? {} : { backend }),
+      ...(variant === undefined ? {} : { variant }),
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
       ...(defaultCwd === undefined ? {} : { defaultCwd }),
@@ -2473,6 +2578,17 @@ export class AcpSessionPool {
       const trimmed = patch.backend.trim()
       if (!this.backends.has(trimmed)) throw new Error(`acp-resume: unknown backend ${trimmed}`)
       backend = trimmed
+    }
+    let variant = existing.variant
+    if (patch.variant === null || patch.variant === '') {
+      variant = undefined
+    } else if (patch.variant !== undefined) {
+      variant = this.normalizeBotVariant(patch.variant, backend)
+    } else if (variant !== undefined && backend !== existing.backend) {
+      const spec = this.resolveBackendSpecForBot(backend)
+      if (spec?.variants === undefined || !spec.variants.some(v => v.id === variant)) {
+        variant = undefined
+      }
     }
     let model = existing.model
     if (patch.model === null || patch.model === '') {
@@ -2517,6 +2633,7 @@ export class AcpSessionPool {
       name,
       purpose,
       ...(backend === undefined ? {} : { backend }),
+      ...(variant === undefined ? {} : { variant }),
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
       ...(defaultCwd === undefined ? {} : { defaultCwd }),
@@ -2803,6 +2920,7 @@ export class AcpSessionPool {
         name: bot.name,
         purpose: bot.purpose,
         ...(bot.backend === undefined ? {} : { backend: bot.backend }),
+        ...(bot.variant === undefined ? {} : { variant: bot.variant }),
         ...(bot.model === undefined ? {} : { model: bot.model }),
         ...(bot.effort === undefined ? {} : { effort: bot.effort }),
         ...(bot.defaultCwd === undefined ? {} : { defaultCwd: bot.defaultCwd }),
@@ -3151,8 +3269,7 @@ export class AcpSessionPool {
         const targetPeer = peers.find(p => p.chatId === targetChatId)
         if (targetEntry !== undefined) {
           const backendName = this.backendName(targetEntry)
-          const backendSpec = this.backendFor(targetEntry)
-          if (backendSpec.protocol === 'codex') {
+          if (!this.supportsImagesFor(targetEntry)) {
             throw new GroupImageUnsupportedBackendError(targetChatId, backendName, targetPeer?.name)
           }
         }
@@ -3252,11 +3369,21 @@ export class AcpSessionPool {
       // D116 §3: Delta posts strictly after this member's persisted `lastReadRoomSeq` (fallback once to last reply),
       // so room posts arriving while this member was busy are NEVER dropped into a delta black hole.
       const { deltaPosts, readMaxSeq } = this.computeMemberRoomDelta(groupId, targetChatId, existingPosts, post.seq)
-      const hasGroupMcp = this.opts.mainContextBridge !== undefined
-        && backendSpec.protocol !== 'codex'
-        && !this.groupContextFallbackChats.has(targetChatId)
+      const hasGroupMcp = this.hasLiveGroupMcp(targetChatId, entry, groupId)
       const taskPulse = this.groupTasks.summarizePulse(groupId, targetChatId)
-      const turnHeaderResource = buildGroupTurnHeaderResource(groupId, taskPulse)
+      const pendingTurnHandoffs = this.buildPendingTurnHandoffBriefs(groupId, targetChatId, peers)
+      const pendingHandoffsNonce = pendingTurnHandoffs.length > 0 ? generateFenceNonce() : undefined
+      const turnHeaderResource = buildGroupTurnHeaderResource(
+        groupId,
+        taskPulse,
+        pendingTurnHandoffs,
+        groupToolNamingForCommand(backendSpec.specBase.command),
+        pendingHandoffsNonce,
+        hasGroupMcp,
+      )
+      const pendingHandoffsUntrustedResource = pendingHandoffsNonce === undefined
+        ? undefined
+        : buildPendingHandoffsUntrustedResource(groupId, pendingTurnHandoffs, pendingHandoffsNonce)
       const taskSlice = this.groupTasks.buildDeltaSlice(groupId, targetChatId)
       const boardPreviews = hasGroupMcp
         ? undefined
@@ -3272,7 +3399,13 @@ export class AcpSessionPool {
         taskSlice,
         ...(boardPreviews === undefined || boardPreviews.length === 0 ? {} : { boardPreviews }),
       })
-      const contextResources = deltaResource === undefined ? [turnHeaderResource] : [turnHeaderResource, deltaResource]
+      const rulesResource = this.maybeGroupRulesFallbackResource(group, entry, peers, hasGroupMcp, taskPulse)
+      const contextResources = [
+        ...(rulesResource === undefined ? [] : [rulesResource]),
+        turnHeaderResource,
+        ...(pendingHandoffsUntrustedResource === undefined ? [] : [pendingHandoffsUntrustedResource]),
+        ...(deltaResource === undefined ? [] : [deltaResource]),
+      ]
 
       const startedAt = Date.now()
       this.activeRoomPostSeqByChat.set(targetChatId, post.seq)
@@ -3345,12 +3478,10 @@ export class AcpSessionPool {
       wakes.push(wakePromise)
     }
 
-    // D116: Any pending handoff whose target was just directly woken or steered by the user
-    // transitions to `handled-directly` so it never resurrects once the target finishes.
-    const directlyAddressed = [...wokenChatIds, ...steeredChatIds]
-    if (directlyAddressed.length > 0) {
-      this.markPendingHandoffsHandledDirectly(groupId, directlyAddressed, 'direct-mention')
-    }
+    // D119 Phase 3.5 (Option C): Direct `@target` in the group room does NOT silently dismiss pending
+    // handoffs targeting that member — the user may be asking about something unrelated. Pending handoffs
+    // stay `pending` (and surface an inline reminder with Approve/Ignore under the post) until explicitly
+    // acted on, started via Focus Direct (`target-started`), or expired after 30 minutes.
 
     return { post, wokenChatIds, steeredChatIds, skipped, wakes }
   }
@@ -3386,8 +3517,7 @@ export class AcpSessionPool {
     this.assertSendable(chatId)
     if (imageBlocks.length > 0) {
       const backendName = this.backendName(entry)
-      const backendSpec = this.backendFor(entry)
-      if (backendSpec.protocol === 'codex') {
+      if (!this.supportsImagesFor(entry)) {
         throw new GroupImageUnsupportedBackendError(chatId, backendName, this.displayNameForMember(entry))
       }
     }
@@ -3412,12 +3542,9 @@ export class AcpSessionPool {
     }) as GroupUserPost
 
     const { deltaPosts, readMaxSeq } = this.computeMemberRoomDelta(groupId, chatId, existingPosts, post.seq)
-    const backendSpec = this.backendFor(entry)
-    const hasGroupMcp = this.opts.mainContextBridge !== undefined
-      && backendSpec.protocol !== 'codex'
-      && !this.groupContextFallbackChats.has(chatId)
+    const hasGroupMcp = this.hasLiveGroupMcp(chatId, entry, groupId)
     const taskPulse = this.groupTasks.summarizePulse(groupId, chatId)
-    const turnHeaderResource = buildGroupTurnHeaderResource(groupId, taskPulse)
+    const turnHeaderResource = buildGroupTurnHeaderResource(groupId, taskPulse, undefined, undefined, undefined, hasGroupMcp)
     const taskSlice = this.groupTasks.buildDeltaSlice(groupId, chatId)
     const boardPreviews = hasGroupMcp
       ? undefined
@@ -3433,7 +3560,12 @@ export class AcpSessionPool {
       taskSlice,
       ...(boardPreviews === undefined || boardPreviews.length === 0 ? {} : { boardPreviews }),
     })
-    const contextResources = deltaResource === undefined ? [turnHeaderResource] : [turnHeaderResource, deltaResource]
+    const rulesResource = this.maybeGroupRulesFallbackResource(group, entry, peers, hasGroupMcp, taskPulse)
+    const contextResources = [
+      ...(rulesResource === undefined ? [] : [rulesResource]),
+      turnHeaderResource,
+      ...(deltaResource === undefined ? [] : [deltaResource]),
+    ]
 
     const startedAt = Date.now()
     this.activeRoomPostSeqByChat.set(chatId, post.seq)
@@ -3520,7 +3652,7 @@ export class AcpSessionPool {
     if (existing?.busy === true || this.starting.has(chatId) || this.sendClaims.has(chatId) || existing?.changing === true) {
       return { ok: false, kind: 'busy' }
     }
-    if (existing === undefined) {
+    if (entry.remoteSessionId !== '') {
       try {
         this.assertSameAgent(entry)
       } catch {
@@ -3783,10 +3915,12 @@ export class AcpSessionPool {
             }
           }
         }
-        // D116 B1 #3: Also migrate pre-1.9.10 active `blocked` and peer-assigned `todo` tasks using the exact
-        // shared `resolveTaskHandoffTarget` rule, strictly enforcing the 30-minute zero-zombie TTL.
+        // D116 B1 #3 + D119 Phase 3.5: Migrate pre-1.9.10 active `blocked` tasks (excluding prerequisite-waiting
+        // tasks and `todo` scheduling assignments) using the shared target rule and 30-minute zero-zombie TTL.
+        const allLegacyTasks = [...taskSnap.active, ...taskSnap.deleted]
         for (const task of taskSnap.active) {
-          if (task.status !== 'blocked' && task.status !== 'todo') continue
+          if (task.status !== 'blocked') continue
+          if (isTaskBlockedOnPrerequisite(task, allLegacyTasks)) continue
           const actorChatId = task.updatedBy.chatId ?? task.createdBy.chatId
           const targetPeer = resolveTaskHandoffTarget(task, actorChatId, peers)
           if (targetPeer === undefined) continue
@@ -3912,7 +4046,49 @@ export class AcpSessionPool {
       : projected
   }
 
-  /** Persist an authoritative `ignored` transition for one pending handoff (survives refresh & restart, D116 #18). */
+  /**
+   * Build sanitized pending-handoff briefs strictly for `targetChatId` to inject into its
+   * `dsh://group/<id>/turn-header` resource when the user `@`s it (D120; never broadcast to other bots).
+   */
+  private buildPendingTurnHandoffBriefs(
+    groupId: string,
+    targetChatId: string,
+    peers: readonly GroupPeerSnapshot[],
+  ): readonly PendingTurnHandoffBrief[] {
+    const pending = this.reconcileGroupHandoffs(groupId)
+      .filter(h => h.state === 'pending' && h.targetChatId === targetChatId)
+    if (pending.length === 0) return []
+    const taskSnap = this.groupTasks.snapshot(groupId)
+    const tasksById = new Map(taskSnap.active.map(t => [t.id, t]))
+    const boardCurrentCache = new Map<string, string | undefined>()
+    const readBoardCurrent = (fromChatId: string, fromName: string): string | undefined => {
+      if (fromChatId === '') return undefined
+      if (boardCurrentCache.has(fromChatId)) return boardCurrentCache.get(fromChatId)
+      const board = this.groupBoards.read(groupId, fromChatId, fromName, this.registry.get(fromChatId)?.botId)
+      const current = board.entries.find(e => e.kind === 'current' && e.text.trim() !== '')?.text.trim()
+      boardCurrentCache.set(fromChatId, current)
+      return current
+    }
+    const peerNameById = new Map(peers.map(p => [p.chatId, p.name]))
+    return pending.map(h => {
+      const linkedTask = h.taskId !== undefined ? tasksById.get(h.taskId) : undefined
+      const summary = linkedTask !== undefined ? linkedTask.title : h.intent
+      const fromName = (h.fromChatId !== '' ? peerNameById.get(h.fromChatId) : undefined) ?? h.fromName
+      const boardCurrent = readBoardCurrent(h.fromChatId, fromName)
+      return {
+        handoffId: h.handoffId,
+        fromName,
+        ...(h.taskId === undefined ? {} : { taskId: h.taskId }),
+        summary,
+        ...(boardCurrent === undefined ? {} : { boardCurrent }),
+      }
+    })
+  }
+
+  /**
+   * Persist an authoritative `ignored` transition for a `pending`, `bot-declined`, or `expired` handoff
+   * (permanent, no undo; survives refresh & restart, D116 #18 + D120).
+   */
   ignoreGroupHandoff(groupId: string, handoffId: string): ProjectedGroupHandoff {
     this.assertLive()
     const group = this.registry.getGroup(groupId)
@@ -3925,15 +4101,188 @@ export class AcpSessionPool {
     if (found === undefined) {
       throw new GroupHandoffError('source-not-found', `handoff ${trimmed} not found in group ${groupId}`)
     }
-    if (found.state !== 'pending') return found
+    if (found.state !== 'pending' && found.state !== 'bot-declined' && found.state !== 'expired') return found
     this.appendGroupHandoffSafe(groupId, {
       kind: 'handoff',
       at: Date.now(),
       handoffId: found.handoffId,
       state: 'ignored',
+      resolvedBy: 'user',
       reason: 'user-ignored',
     })
-    return this.reconcileGroupHandoffs(groupId).find(h => h.handoffId === found.handoffId) ?? { ...found, state: 'ignored', reason: 'user-ignored' }
+    return this.reconcileGroupHandoffs(groupId).find(h => h.handoffId === found.handoffId)
+      ?? { ...found, state: 'ignored', resolvedBy: 'user', reason: 'user-ignored' }
+  }
+
+  /**
+   * Target Bot claims a `pending` handoff addressed to itself via `claim_handoff` MCP tool (D120):
+   * - Host enforces `callerChatId === handoff.targetChatId` (non-targets rejected with zero state change).
+   * - Non-pending handoffs return `{ noOp: true, handoff }` with zero mutation and zero wakes.
+   * - Transitions `pending -> approved` (`resolvedBy: 'target-bot'`, `reason: 'bot-claimed'`), transfers
+   *   linked active task ownership to the target Bot, and wakes ZERO Bots (target is already awake).
+   */
+  claimGroupHandoffByBot(
+    groupId: string,
+    callerChatId: string,
+    handoffId: string,
+  ): { readonly noOp: boolean; readonly handoff: ProjectedGroupHandoff; readonly transferredTaskId?: string } {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) {
+      throw new MainContextArgError(`unknown group ${groupId}`)
+    }
+    const trimmed = handoffId.trim()
+    if (trimmed === '') {
+      throw new MainContextArgError('handoffId must be a non-empty string')
+    }
+    const handoffs = this.reconcileGroupHandoffs(groupId)
+    const found = handoffs.find(h => h.handoffId === trimmed)
+    if (found === undefined) {
+      throw new MainContextArgError(`handoff ${trimmed} not found in this group`)
+    }
+    if (found.targetChatId !== callerChatId) {
+      throw new MainContextArgError('only the target bot of this handoff may claim it')
+    }
+    if (found.state !== 'pending') {
+      return { noOp: true, handoff: found }
+    }
+    const peers = this.buildGroupPeers(group)
+    const targetPeer = peers.find(p => p.chatId === callerChatId)
+    if (targetPeer === undefined) {
+      throw new MainContextArgError('caller is no longer a member of this group')
+    }
+
+    const now = Date.now()
+    // Transfer linked active task ownership (same rule as human approve, zero Bot wakes).
+    let transferredTaskId: string | undefined
+    const taskSnap = this.groupTasks.snapshot(groupId)
+    let linkedTask: GroupTaskRecord | undefined = found.taskId !== undefined
+      ? taskSnap.active.find(t => t.id === found.taskId && t.status !== 'done' && t.deletedAt === undefined)
+      : undefined
+    if (linkedTask === undefined && found.sourceReplySeq !== undefined) {
+      const existingPosts = this.groupLog.read(groupId)
+      const sourceReply = existingPosts.find(
+        (item): item is GroupReplyPost => item.kind === 'reply' && item.seq === found.sourceReplySeq,
+      )
+      if (sourceReply !== undefined) {
+        const activityTaskIds = new Set(
+          (sourceReply.activities ?? [])
+            .map(a => a.taskId)
+            .filter((id): id is string => typeof id === 'string' && id !== ''),
+        )
+        linkedTask = taskSnap.active.find(t =>
+          t.status !== 'done'
+          && t.deletedAt === undefined
+          && (
+            activityTaskIds.has(t.id)
+            || (
+              sourceReply.inReplyToSeq > 0
+              && t.sourcePostSeq === sourceReply.inReplyToSeq
+              && (t.assigneeChatId === callerChatId || t.assigneeChatId === sourceReply.chatId || t.blockedOn === callerChatId || t.blockedOn === targetPeer.name)
+            )
+          ),
+        )
+      }
+    }
+    if (linkedTask !== undefined) {
+      const transferred = this.groupTasks.transferOwnershipOnHandoff(
+        groupId,
+        linkedTask.id,
+        linkedTask.version,
+        targetPeer,
+        targetPeer.name,
+      )
+      transferredTaskId = transferred.task.id
+      const prevOwnerName = transferred.previousAssigneeName
+        ?? (transferred.previousAssigneeChatId !== undefined
+          ? peers.find(p => p.chatId === transferred.previousAssigneeChatId)?.name
+          : undefined)
+      this.groupLog.append(groupId, {
+        kind: 'system',
+        at: now,
+        event: 'task-transferred',
+        chatId: callerChatId,
+        authorName: targetPeer.name,
+        taskId: transferred.task.id,
+        ...(transferred.previousAssigneeChatId === undefined ? {} : { previousAssigneeChatId: transferred.previousAssigneeChatId }),
+        ...(prevOwnerName === undefined ? {} : { previousAssigneeName: prevOwnerName }),
+        summary: `${transferred.task.title} 已由 ${targetPeer.name} 接手`,
+      })
+    }
+
+    this.appendGroupHandoffSafe(groupId, {
+      kind: 'handoff',
+      at: now,
+      handoffId: found.handoffId,
+      state: 'approved',
+      ...(transferredTaskId === undefined ? {} : { taskId: transferredTaskId }),
+      outcome: 'completed',
+      resolvedBy: 'target-bot',
+      resolvedByName: targetPeer.name,
+      reason: 'bot-claimed',
+    })
+    const updated = this.reconcileGroupHandoffs(groupId).find(h => h.handoffId === found.handoffId)
+      ?? { ...found, state: 'approved' as const, outcome: 'completed' as const, resolvedBy: 'target-bot' as const, resolvedByName: targetPeer.name, reason: 'bot-claimed' as const }
+    return {
+      noOp: false,
+      handoff: updated,
+      ...(transferredTaskId === undefined ? {} : { transferredTaskId }),
+    }
+  }
+
+  /**
+   * Target Bot declines a `pending` handoff addressed to itself via `decline_handoff` MCP tool (D120):
+   * - Host enforces `callerChatId === handoff.targetChatId` (non-targets rejected with zero state change).
+   * - Non-pending handoffs return `{ noOp: true, handoff }` with zero mutation.
+   * - Transitions `pending -> bot-declined` (`resolvedBy: 'target-bot'`, `declineReason`), leaving the
+   *   human user free to manually approve (`manualOverride: true`) or permanently ignore it in the right rail.
+   */
+  declineGroupHandoffByBot(
+    groupId: string,
+    callerChatId: string,
+    handoffId: string,
+    reason: string,
+  ): { readonly noOp: boolean; readonly handoff: ProjectedGroupHandoff } {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) {
+      throw new MainContextArgError(`unknown group ${groupId}`)
+    }
+    const trimmed = handoffId.trim()
+    if (trimmed === '') {
+      throw new MainContextArgError('handoffId must be a non-empty string')
+    }
+    const cleanReason = reason.trim()
+    if (cleanReason === '' || Array.from(cleanReason).length > 300) {
+      throw new MainContextArgError('reason must be a non-empty string (<= 300 chars)')
+    }
+    const handoffs = this.reconcileGroupHandoffs(groupId)
+    const found = handoffs.find(h => h.handoffId === trimmed)
+    if (found === undefined) {
+      throw new MainContextArgError(`handoff ${trimmed} not found in this group`)
+    }
+    if (found.targetChatId !== callerChatId) {
+      throw new MainContextArgError('only the target bot of this handoff may decline it')
+    }
+    if (found.state !== 'pending') {
+      return { noOp: true, handoff: found }
+    }
+    const peers = this.buildGroupPeers(group)
+    const targetPeer = peers.find(p => p.chatId === callerChatId)
+    const resolverName = targetPeer?.name ?? found.targetName
+    this.appendGroupHandoffSafe(groupId, {
+      kind: 'handoff',
+      at: Date.now(),
+      handoffId: found.handoffId,
+      state: 'bot-declined',
+      resolvedBy: 'target-bot',
+      resolvedByName: resolverName,
+      reason: 'bot-declined',
+      declineReason: cleanReason,
+    })
+    const updated = this.reconcileGroupHandoffs(groupId).find(h => h.handoffId === found.handoffId)
+      ?? { ...found, state: 'bot-declined' as const, resolvedBy: 'target-bot' as const, resolvedByName: resolverName, reason: 'bot-declined' as const, declineReason: cleanReason }
+    return { noOp: false, handoff: updated }
   }
 
   /** Create event-sourced `pending` handoff entities when a Bot reply settles cleanly (`stopReason === 'completed'`, D116). */
@@ -4017,8 +4366,11 @@ export class AcpSessionPool {
   }
 
   /**
-   * Create a real event-sourced `pending` handoff record when a Bot creates/updates a `blocked` or peer-assigned
-   * `todo` task pointing to another peer (D116 R1-a + B1: uses shared `resolveTaskHandoffTarget` so host & UI agree 100%).
+   * Create a real event-sourced `pending` handoff record when a Bot marks a task `blocked` on another peer
+   * (D116 R1-a + B1 + D119 Phase 3.5).
+   * - Assigning a Bot role on a `todo` task is backlog scheduling ONLY: it NEVER wakes any Bot and NEVER
+   *   creates a pending decision (`todo -> doing` is driven by the Bot itself or an explicit room `@` proposal).
+   * - Tasks blocked on a prerequisite task (`blockedOn` pointing to another task) NEVER create a pending handoff.
    */
   private recordTaskHandoffProposalIfNeeded(
     groupId: string,
@@ -4026,6 +4378,9 @@ export class AcpSessionPool {
     actor: { readonly chatId: string; readonly name: string },
     peers: readonly GroupPeerSnapshot[],
   ): void {
+    if (task.status !== 'blocked') return
+    const taskSnap = this.groupTasks.snapshot(groupId)
+    if (isTaskBlockedOnPrerequisite(task, [...taskSnap.active, ...taskSnap.deleted])) return
     const targetPeer = resolveTaskHandoffTarget(task, actor.chatId, peers)
     if (targetPeer === undefined) return
     const existing = this.reconcileGroupHandoffs(groupId, task.updatedAt)
@@ -4242,8 +4597,13 @@ export class AcpSessionPool {
 
     const existingPosts = this.groupLog.read(groupId)
 
-    // D116: ONLY `pending` is executable. Any terminal state is a strict idempotent no-op with ZERO wake!
-    if (matchedHandoff !== undefined && matchedHandoff.state !== 'pending') {
+    // D116 + D120: Normally ONLY `pending` is executable. With explicit `manualOverride: true` (human clicking
+    // "手动允许" on a `bot-declined` or `expired` handoff), those two states may be revived; `ignored` is
+    // permanently non-overridable and all other terminal states return strict idempotent no-op with ZERO wake.
+    const isManualOverride = input.manualOverride === true
+      && matchedHandoff !== undefined
+      && (matchedHandoff.state === 'bot-declined' || matchedHandoff.state === 'expired')
+    if (matchedHandoff !== undefined && matchedHandoff.state !== 'pending' && !isManualOverride) {
       if (matchedHandoff.state === 'approved') {
         const priorPost = matchedHandoff.approvedPostSeq !== undefined
           ? existingPosts.find((p): p is GroupUserPost => p.kind === 'post' && p.seq === matchedHandoff!.approvedPostSeq)
@@ -4334,7 +4694,9 @@ export class AcpSessionPool {
       if (sendability.kind === 'busy') {
         throw new GroupHandoffError('target-busy', `member ${targetPeer.name} is busy`, targetPeer.name)
       }
-      if (matchedHandoff !== undefined) {
+      // D122 H2: `command-changed` is recoverable by resetting the session — keep the handoff `pending`
+      // instead of permanently transitioning it to `target-unavailable`.
+      if (matchedHandoff !== undefined && sendability.detail !== 'command-changed') {
         this.appendGroupHandoffSafe(groupId, {
           kind: 'handoff',
           at: Date.now(),
@@ -4582,7 +4944,8 @@ export class AcpSessionPool {
         ...(matchedHandoff === undefined ? { intent: intentText } : {}),
         approvedPostSeq: post.seq,
         outcome: 'pending',
-        reason: 'user-approved',
+        resolvedBy: 'user',
+        reason: isManualOverride ? 'user-manual-approved' : 'user-approved',
       })
 
       // 6. Room delta from target's persisted `lastReadRoomSeq` (excluding sourceReply & already-attached task to prevent duplication!).
@@ -4596,10 +4959,7 @@ export class AcpSessionPool {
         Math.max(post.seq, transferSystemSeq ?? 0),
         excludeSeqs,
       )
-      const backendSpec = this.backendFor(targetEntry)
-      const hasGroupMcp = this.opts.mainContextBridge !== undefined
-        && backendSpec.protocol !== 'codex'
-        && !this.groupContextFallbackChats.has(effectiveTargetChatId)
+      const hasGroupMcp = this.hasLiveGroupMcp(effectiveTargetChatId, targetEntry, groupId)
       const taskSlice = this.groupTasks.buildDeltaSlice(
         groupId,
         effectiveTargetChatId,
@@ -4623,7 +4983,18 @@ export class AcpSessionPool {
       const startedAt = Date.now()
       this.activeRoomPostSeqByChat.set(effectiveTargetChatId, post.seq)
       this.turnActivitiesByChat.delete(effectiveTargetChatId)
-      const contextResources = deltaResource === undefined ? [handoffResource] : [handoffResource, deltaResource]
+      const rulesResource = this.maybeGroupRulesFallbackResource(
+        group,
+        targetEntry,
+        peers,
+        hasGroupMcp,
+        this.groupTasks.summarizePulse(groupId, effectiveTargetChatId),
+      )
+      const contextResources = [
+        ...(rulesResource === undefined ? [] : [rulesResource]),
+        handoffResource,
+        ...(deltaResource === undefined ? [] : [deltaResource]),
+      ]
       // D116 §2: Approved handoff reply lives at the chronological tail (`post.seq`), NOT tucked under an ancient post block.
       const wake = this.send(effectiveTargetChatId, handoffPrompt, signal, {
         groupId,
@@ -4761,8 +5132,7 @@ export class AcpSessionPool {
     this.assertSendable(chatId)
     if (origPost.images !== undefined && origPost.images.length > 0) {
       const backendName = this.backendName(entry)
-      const backendSpec = this.backendFor(entry)
-      if (backendSpec.protocol === 'codex') {
+      if (!this.supportsImagesFor(entry)) {
         throw new GroupImageUnsupportedBackendError(chatId, backendName, this.displayNameForMember(entry))
       }
     }
@@ -4780,12 +5150,9 @@ export class AcpSessionPool {
       new Set([origPost.seq, replySeq]),
     )
 
-    const backendSpec = this.backendFor(entry)
-    const hasGroupMcp = this.opts.mainContextBridge !== undefined
-      && backendSpec.protocol !== 'codex'
-      && !this.groupContextFallbackChats.has(chatId)
+    const hasGroupMcp = this.hasLiveGroupMcp(chatId, entry, groupId)
     const taskPulse = this.groupTasks.summarizePulse(groupId, chatId)
-    const turnHeaderResource = buildGroupTurnHeaderResource(groupId, taskPulse)
+    const turnHeaderResource = buildGroupTurnHeaderResource(groupId, taskPulse, undefined, undefined, undefined, hasGroupMcp)
     const taskSlice = this.groupTasks.buildDeltaSlice(groupId, chatId)
     const boardPreviews = hasGroupMcp
       ? undefined
@@ -4801,7 +5168,12 @@ export class AcpSessionPool {
       taskSlice,
       ...(boardPreviews === undefined || boardPreviews.length === 0 ? {} : { boardPreviews }),
     })
-    const contextResources = deltaResource === undefined ? [turnHeaderResource] : [turnHeaderResource, deltaResource]
+    const rulesResource = this.maybeGroupRulesFallbackResource(group, entry, peers, hasGroupMcp, taskPulse)
+    const contextResources = [
+      ...(rulesResource === undefined ? [] : [rulesResource]),
+      turnHeaderResource,
+      ...(deltaResource === undefined ? [] : [deltaResource]),
+    ]
 
     const retryImages = this.loadGroupImageBlocks(groupId, origPost.images)
     const startedAt = Date.now()
@@ -5017,14 +5389,18 @@ export class AcpSessionPool {
   /** Memory-only projection attaching server-computed `displayName`, `blockedTaskCount`, `pendingHandoffCount`, `decisionCount`, and `attentionCount` (never persisted to `registry.json`). */
   projectGroup(group: GroupRecord): GroupRecord {
     const taskSnap = this.groupTasks.snapshot(group.id)
+    const allTasks = [...taskSnap.active, ...taskSnap.deleted]
     const handoffs = this.reconcileGroupHandoffs(group.id)
     const pendingHandoffs = handoffs.filter(h => h.state === 'pending')
     const linkedPendingTaskIds = new Set(
       pendingHandoffs.map(h => h.taskId).filter((id): id is string => typeof id === 'string' && id !== ''),
     )
-    const blocked = taskSnap.active.filter(t => t.status === 'blocked').length
-    const unlinkedBlocked = taskSnap.active.filter(t => t.status === 'blocked' && !linkedPendingTaskIds.has(t.id)).length
-    const decisionCount = pendingHandoffs.length + unlinkedBlocked
+    // D119 Phase 3.5: decisionCount counts ONLY pending handoffs + blocked tasks that require human action
+    // (missing permission / info / decision). Tasks blocked on a prerequisite task (`blockedOn` pointing to
+    // another task) are excluded because the user should NOT act on them.
+    const blocked = taskSnap.active.filter(t => t.status === 'blocked' && !isTaskBlockedOnPrerequisite(t, allTasks)).length
+    const actionableBlocked = taskSnap.active.filter(t => isTaskDecisionActionable(t, allTasks, linkedPendingTaskIds)).length
+    const decisionCount = pendingHandoffs.length + actionableBlocked
     const attentionCount = this.projectGroupAttentionNotices(group.id, handoffs).length
     return {
       ...group,
@@ -5529,6 +5905,48 @@ export class AcpSessionPool {
               file_bytes: written.fileBytes,
               max_file_bytes: BOT_MEMORY_MAX_BYTES,
               shared_across_groups: true,
+            }),
+          }
+        }
+        if (toolName === 'claim_handoff') {
+          const obj = typeof rawArgs === 'object' && rawArgs !== null && !Array.isArray(rawArgs)
+            ? rawArgs as Record<string, unknown>
+            : undefined
+          const handoffId = typeof obj?.['handoffId'] === 'string' ? obj['handoffId'].trim() : ''
+          if (handoffId === '') {
+            throw new MainContextArgError('claim_handoff requires a non-empty string handoffId')
+          }
+          const result = this.claimGroupHandoffByBot(group.id, callerChatId, handoffId)
+          return {
+            text: JSON.stringify({
+              ok: true,
+              noOp: result.noOp,
+              handoffId: result.handoff.handoffId,
+              state: result.handoff.state,
+              ...(result.transferredTaskId === undefined ? {} : { transferredTaskId: result.transferredTaskId }),
+            }),
+          }
+        }
+        if (toolName === 'decline_handoff') {
+          const obj = typeof rawArgs === 'object' && rawArgs !== null && !Array.isArray(rawArgs)
+            ? rawArgs as Record<string, unknown>
+            : undefined
+          const handoffId = typeof obj?.['handoffId'] === 'string' ? obj['handoffId'].trim() : ''
+          const reason = typeof obj?.['reason'] === 'string' ? obj['reason'].trim() : ''
+          if (handoffId === '') {
+            throw new MainContextArgError('decline_handoff requires a non-empty string handoffId')
+          }
+          if (reason === '' || Array.from(reason).length > 300) {
+            throw new MainContextArgError('decline_handoff requires a non-empty reason (<= 300 chars)')
+          }
+          const result = this.declineGroupHandoffByBot(group.id, callerChatId, handoffId, reason)
+          return {
+            text: JSON.stringify({
+              ok: true,
+              noOp: result.noOp,
+              handoffId: result.handoff.handoffId,
+              state: result.handoff.state,
+              ...(result.handoff.declineReason === undefined ? {} : { declineReason: result.handoff.declineReason }),
             }),
           }
         }
@@ -6070,6 +6488,176 @@ export class AcpSessionPool {
     return this.backendFor(entry).specBase
   }
 
+  /**
+   * Resolve the active launch variant for a backend + optional Bot (D119):
+   * - Backends without `variants` -> `undefined` (behavior unchanged from 2.0.0).
+   * - Bots without `variant` (including legacy profiles) -> default variant (or first entry).
+   */
+  resolveVariantFor(backend: BackendSpec, botId?: string): BackendVariantSpec | undefined {
+    const bot = botId === undefined || botId === '' ? undefined : this.registry.getBot(botId)
+    return resolveBackendVariant(backend.variants, bot?.variant)
+  }
+
+  /**
+   * Single source of truth for child launch command & args (D119 Phase 2):
+   * `backend.args` + `variant.args` + `buildChildArgs(model/effort)`.
+   * Shared by session open (`start`), reconnect (`reopen`), fingerprint check (`assertSameAgent`),
+   * session reset (`resetChatSession`), and remote admin delete (`deleteRemoteSession`).
+   */
+  resolveSpawnSpec(entry: Pick<RegistryEntry, 'backend' | 'botId'> & { readonly chatId?: string }): {
+    readonly backend: BackendSpec
+    readonly variant?: BackendVariantSpec
+    readonly command: string
+    readonly args: readonly string[]
+    readonly useSession: boolean
+    readonly effectiveModel?: string
+    readonly effectiveEffort?: string
+  } {
+    const backendName = entry.backend ?? DEFAULT_BACKEND
+    const backend = this.backends.get(backendName)
+    if (backend === undefined) {
+      throw new Error(entry.chatId === undefined
+        ? `acp-resume: unavailable backend ${backendName}`
+        : `acp-resume: chat ${entry.chatId} uses unavailable backend ${backendName}`)
+    }
+    return this.resolveSpawnSpecForBackend(backend, entry.botId)
+  }
+
+  private resolveSpawnSpecForBackend(backend: BackendSpec, botId?: string): {
+    readonly backend: BackendSpec
+    readonly variant?: BackendVariantSpec
+    readonly command: string
+    readonly args: readonly string[]
+    readonly useSession: boolean
+    readonly effectiveModel?: string
+    readonly effectiveEffort?: string
+  } {
+    const variant = this.resolveVariantFor(backend, botId)
+    const variantArgs = variant?.args ?? []
+    const botOverride = this.botOverrideFor(botId, backend.name)
+    const defaults = this.effectiveDefaultsFor(backend)
+    const effectiveModel = botOverride?.model ?? defaults.model
+    const effectiveEffort = botOverride?.effort ?? defaults.effort
+    if (backend.protocol === 'codex') {
+      const baseArgs = backend.rawArgs !== undefined
+        ? (backend.rawArgs.length === 0 ? ['app-server'] : backend.rawArgs)
+        : backend.specBase.args
+      const args = variantArgs.length === 0 ? baseArgs : [...baseArgs, ...variantArgs]
+      return {
+        backend,
+        ...(variant === undefined ? {} : { variant }),
+        command: backend.specBase.command,
+        args,
+        useSession: false,
+        ...(effectiveModel === undefined ? {} : { effectiveModel }),
+        ...(effectiveEffort === undefined ? {} : { effectiveEffort }),
+      }
+    }
+    const cli = commandKind(backend.specBase.command)
+    const useSession = backend.modelSelect === 'session'
+      || backend.specBase.sessionModel !== undefined
+      || backend.specBase.sessionEffort !== undefined
+      || cli === 'agy'
+      || (cli === 'kiro-cli' && (backend.agentEngine ?? 'v3') === 'v3')
+      || (backend.rawArgs === undefined && backend.modelSelect !== 'flag')
+    const liveDefault = this.opts.backendDefaults?.()[backend.name]
+    const hasLiveDefault = Boolean(liveDefault?.model?.trim() || liveDefault?.effort?.trim())
+    const hasBotOverride = Boolean(botOverride?.model || botOverride?.effort)
+    let args: readonly string[]
+    if (backend.rawArgs !== undefined) {
+      if (!hasLiveDefault && !hasBotOverride && variantArgs.length === 0) {
+        args = backend.specBase.args
+      } else {
+        const combined = variantArgs.length === 0 ? backend.rawArgs : [...backend.rawArgs, ...variantArgs]
+        args = buildChildArgs(combined, {
+          engine: backend.agentEngine ?? 'v3',
+          modelSelect: useSession ? 'session' : 'flag',
+          ...(effectiveModel === undefined ? {} : { model: effectiveModel }),
+          ...(effectiveEffort === undefined ? {} : { effort: effectiveEffort }),
+        })
+      }
+    } else {
+      args = variantArgs.length === 0 ? backend.specBase.args : [...backend.specBase.args, ...variantArgs]
+    }
+    return {
+      backend,
+      ...(variant === undefined ? {} : { variant }),
+      command: backend.specBase.command,
+      args,
+      useSession,
+      ...(effectiveModel === undefined ? {} : { effectiveModel }),
+      ...(effectiveEffort === undefined ? {} : { effectiveEffort }),
+    }
+  }
+
+  private capabilityKey(backendName: string, variantId: string | undefined): string {
+    return `${backendName}\0${variantId ?? ''}`
+  }
+
+  /**
+   * Conservatively merge a chat's declared variant capabilities with handshake-observed
+   * `agentCapabilities` (D119): either side `false` wins; declared `true` contradicted by
+   * handshake `false` trusts handshake and warns via `onWarn`; neither reporting stays `undefined`.
+   */
+  effectiveCapabilitiesFor(entry: Pick<RegistryEntry, 'chatId' | 'backend' | 'botId'>): BackendVariantCapabilities {
+    const backend = this.backends.get(entry.backend ?? DEFAULT_BACKEND)
+    const variant = backend === undefined ? undefined : this.resolveVariantFor(backend, entry.botId)
+    const live = this.live.get(entry.chatId)
+    const handshake = live !== undefined && live.closing === undefined && !live.conn.processSettled
+      ? live.conn.agentCapabilities
+      : (backend === undefined ? undefined : this.observedCapabilitiesByKey.get(this.capabilityKey(backend.name, variant?.id)))
+    const label = backend === undefined
+      ? entry.chatId
+      : variant === undefined ? `backend ${backend.name}` : `backend ${backend.name} variant ${variant.id}`
+    return effectiveCapabilities(variant?.capabilities, handshake, this.opts.onWarn, label)
+  }
+
+  /**
+   * Host-side image support gate (D119 Phase 2):
+   * - Explicit handshake `image: false` (or declared variant `image: false` fallback) -> `false`.
+   * - Otherwise falls back to existing protocol rule (Codex -> `false`, ACP -> `true`).
+   * - Unreported (`undefined`) NEVER rejects.
+   */
+  supportsImagesFor(entry: Pick<RegistryEntry, 'chatId' | 'backend' | 'botId'>): boolean {
+    const backend = this.backends.get(entry.backend ?? DEFAULT_BACKEND)
+    if (backend === undefined) return false
+    const merged = this.effectiveCapabilitiesFor(entry)
+    if (merged.image === false) return false
+    if (backend.protocol === 'codex') return false
+    return true
+  }
+
+  /**
+   * Build the standalone `dsh://group/<id>/rules` fallback `ContentBlock::Resource` when an ACP
+   * group member lacks live group MCP (`!hasGroupMcp`) OR its effective capabilities declare
+   * `systemPrompt === false` (D119 Phase 2). Returns `undefined` when MCP is active and `systemPrompt`
+   * is not `false` (preventing duplicate rule injection) or on Codex (which uses `developerInstructions`).
+   */
+  private maybeGroupRulesFallbackResource(
+    group: GroupRecord,
+    entry: RegistryEntry,
+    peers: readonly GroupPeerSnapshot[],
+    hasGroupMcp: boolean,
+    taskPulse: { readonly blocked: number; readonly doing: number; readonly todo: number; readonly assignedDoing: number },
+  ): AcpContentBlock | undefined {
+    const backendSpec = this.backendFor(entry)
+    if (backendSpec.protocol === 'codex') return undefined
+    // When group MCP is active, trusted rules are already delivered via MCP initialize.instructions
+    // and list_group_peers.description — never duplicate them into turn contextResources (D119 mutation #4).
+    if (hasGroupMcp) return undefined
+    const summary = buildGroupTrustedSummary({
+      groupId: group.id,
+      groupName: group.name,
+      ...(group.defaultCwd === undefined ? {} : { defaultCwd: group.defaultCwd }),
+      selfChatId: entry.chatId,
+      peers,
+      hasGroupMcp,
+      taskPulse,
+      toolNaming: groupToolNamingForCommand(backendSpec.specBase.command),
+    })
+    return buildGroupRulesFallbackResource(group.id, summary)
+  }
+
   /** Latest report per backend from connections still alive; never retained in the registry. */
   liveBackendReports(): ReadonlyMap<string, Extract<BackendReport, { source: 'session' }>> {
     const reports = new Map<string, Extract<BackendReport, { source: 'session' }>>()
@@ -6127,7 +6715,7 @@ export class AcpSessionPool {
     }
   }
 
-  /** Open the bound backend's wire protocol (D25), applying live `backendDefaults` -> Bot overrides (1.9.3) and optional D99 companion / D100 group MCP. */
+  /** Open the bound backend's wire protocol (D25), applying live `backendDefaults` -> Bot overrides + launch variant (1.9.3/D119) and optional D99 companion / D100 group MCP. */
   private async connect(
     backend: BackendSpec,
     cwd: string,
@@ -6138,23 +6726,25 @@ export class AcpSessionPool {
       | { readonly kind: 'companion'; readonly chatId: string; readonly ownerSessionId: string }
       | { readonly kind: 'group'; readonly chatId: string },
     botOverride?: { readonly model?: string; readonly effort?: string },
+    botId?: string,
   ): Promise<AcpConnection> {
     const checkedCommand = source === 'start' ? this.opts.dispatch?.executable?.(backend.name) : undefined
     const resolvedSteerMode = this.resolveSteerMode(backend)
     if (resolvedSteerMode !== undefined) this.backendSteerModeCache.set(backend.name, resolvedSteerMode)
+    const resolved = this.resolveSpawnSpecForBackend(backend, botId)
     const base = {
       ...backend.specBase,
       cwd,
-      command: checkedCommand ?? backend.specBase.command,
+      command: checkedCommand ?? resolved.command,
+      args: [...resolved.args],
       ...(resolvedSteerMode === undefined ? {} : { steerMode: resolvedSteerMode }),
     }
     const liveDefault = this.opts.backendDefaults?.()[backend.name]
     const hasLiveDefault = Boolean(liveDefault?.model?.trim() || liveDefault?.effort?.trim())
     const hasBotOverride = Boolean(botOverride?.model || botOverride?.effort)
-    const defaults = this.effectiveDefaultsFor(backend)
     const effective = {
-      ...(botOverride?.model ?? defaults.model ? { model: botOverride?.model ?? defaults.model } : {}),
-      ...(botOverride?.effort ?? defaults.effort ? { effort: botOverride?.effort ?? defaults.effort } : {}),
+      ...(resolved.effectiveModel === undefined ? {} : { model: resolved.effectiveModel }),
+      ...(resolved.effectiveEffort === undefined ? {} : { effort: resolved.effectiveEffort }),
     }
     if (backend.protocol !== 'codex') {
       const grant = mcpScope !== undefined && this.opts.mainContextBridge !== undefined
@@ -6165,38 +6755,23 @@ export class AcpSessionPool {
               }))
         : undefined
       const mcpOverride = grant === undefined ? {} : { mcpServers: [grant.mcpServer] }
-      let acpSpec: AcpSessionSpec
-      if (!hasLiveDefault && !hasBotOverride) {
-        acpSpec = { ...base, ...mcpOverride }
-      } else {
-        const cli = commandKind(backend.specBase.command)
-        const useSession = backend.modelSelect === 'session'
-          || backend.specBase.sessionModel !== undefined
-          || backend.specBase.sessionEffort !== undefined
-          || cli === 'agy'
-          || (cli === 'kiro-cli' && (backend.agentEngine ?? 'v3') === 'v3')
-          || (backend.rawArgs === undefined && backend.modelSelect !== 'flag')
-        const args = backend.rawArgs !== undefined
-          ? buildChildArgs(backend.rawArgs, {
-              engine: backend.agentEngine ?? 'v3',
-              modelSelect: useSession ? 'session' : 'flag',
-              ...(effective.model === undefined ? {} : { model: effective.model }),
-              ...(effective.effort === undefined ? {} : { effort: effective.effort }),
-            })
-          : base.args
-        acpSpec = {
-          ...base,
-          args,
-          ...mcpOverride,
-          ...(useSession ? {
-            ...(effective.model === undefined ? {} : { sessionModel: effective.model }),
-            ...(effective.effort === undefined ? {} : { sessionEffort: effective.effort }),
-            ...(effective.effort === undefined ? {} : { effortOptionId: cli === 'agy' ? 'thought_level' : 'effortLevel' }),
-          } : {}),
-        }
-      }
+      const cli = commandKind(backend.specBase.command)
+      const acpSpec: AcpSessionSpec = (!hasLiveDefault && !hasBotOverride)
+        ? { ...base, ...mcpOverride }
+        : {
+            ...base,
+            ...mcpOverride,
+            ...(resolved.useSession ? {
+              ...(effective.model === undefined ? {} : { sessionModel: effective.model }),
+              ...(effective.effort === undefined ? {} : { sessionEffort: effective.effort }),
+              ...(effective.effort === undefined ? {} : { effortOptionId: cli === 'agy' ? 'thought_level' : 'effortLevel' }),
+            } : {}),
+          }
       try {
         const conn = await openAcpConnection(acpSpec, open, signal)
+        if (conn.agentCapabilities !== undefined) {
+          this.observedCapabilitiesByKey.set(this.capabilityKey(backend.name, resolved.variant?.id), conn.agentCapabilities)
+        }
         if (mcpScope !== undefined && grant !== undefined) {
           if (conn.mcpFallback === true) {
             this.opts.mainContextBridge?.revoke(mcpScope.chatId)
@@ -6240,14 +6815,15 @@ export class AcpSessionPool {
   }
 
   private assertSameAgent(entry: RegistryEntry): void {
-    const { command, args } = this.specFor(entry)
+    const { command, args } = this.resolveSpawnSpec(entry)
     // Engine/model/effort are not part of the fingerprint (D19): saved sessions
     // load across engines, and `auto` already swaps models within a session.
     if (entry.command === command && Array.isArray(entry.args) && sameArgs(stripVolatileFlags(entry.args), stripVolatileFlags(args))) return
     throw new Error(
-      `acp-resume: chat ${entry.chatId} was recorded for agent ${JSON.stringify([entry.command, ...(Array.isArray(entry.args) ? entry.args : [])])}, `
+      `acp-resume: 运行模式或启动参数已变更，请先「换新会话」后再发送（chat ${entry.chatId} was recorded for agent `
+      + `${JSON.stringify([entry.command, ...(Array.isArray(entry.args) ? entry.args : [])])}, `
       + `but the plugin is now configured for ${JSON.stringify([command, ...args])}; the saved session belongs to another agent and was not loaded. `
-      + 'Restore the old command/args to continue it, or start a new chat.',
+      + 'Restore the old command/args to continue it, or start a new chat）',
     )
   }
 
@@ -6410,14 +6986,28 @@ export class AcpSessionPool {
    */
   async resetChatSession(chatId: string): Promise<{ readonly chatId: string; readonly remoteSessionId: string; readonly sessionStartedAt: number }> {
     this.assertLive()
-    this.assertSendable(chatId)
     const before = this.registry.get(chatId)
     if (before === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
+    const existing = this.live.get(chatId)
+    if (existing?.busy === true || this.starting.has(chatId) || this.sendClaims.has(chatId)) {
+      throw new Error(`acp-resume: chat ${chatId} already has a prompt in flight. ${BUSY_TURN_GUIDANCE} ${IN_FLIGHT_STEER_HINT}`)
+    }
+    if (existing?.changing) throw new Error(`chat ${chatId} is changing session settings; try again when it finishes`)
     await this.close(chatId)
     const current = this.registry.get(chatId)
     if (current === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
     const now = Date.now()
-    this.registry.upsert({ ...current, remoteSessionId: '', sessionStartedAt: now, lastActive: now })
+    // D119 Phase 2: refresh persisted command/args to the latest `resolveSpawnSpec(current)` so
+    // switching a Bot's launch variant/tier takes effect cleanly on the next fresh session.
+    const resolved = this.resolveSpawnSpec(current)
+    this.registry.upsert({
+      ...current,
+      command: resolved.command,
+      args: [...resolved.args],
+      remoteSessionId: '',
+      sessionStartedAt: now,
+      lastActive: now,
+    })
     this.sessionTitles.delete(chatId)
     this.latestUsageByChat.delete(chatId)
     this.lastSettledUsageByChat.delete(chatId)
@@ -6472,24 +7062,24 @@ export class AcpSessionPool {
         ? { kind: 'group' as const, chatId: entry.chatId }
         : undefined
     if (entry.remoteSessionId === '') {
-      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', mcpScope, botOverride)
+      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', mcpScope, botOverride, entry.botId)
       await this.applyReconnectOverride(entry.chatId, backend, conn, signal, botOverride)
       return { conn, freshSessionReason: undefined, rebuilt: true }
     }
     if (forceFresh) {
-      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', mcpScope, botOverride)
+      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', mcpScope, botOverride, entry.botId)
       await this.applyReconnectOverride(entry.chatId, backend, conn, signal, botOverride)
       return { conn, freshSessionReason: 'repeated-errors' }
     }
     try {
-      const conn = await this.connect(backend, entry.cwd, { mode: 'load', sessionId: entry.remoteSessionId }, signal, 'continuation', mcpScope, botOverride)
+      const conn = await this.connect(backend, entry.cwd, { mode: 'load', sessionId: entry.remoteSessionId }, signal, 'continuation', mcpScope, botOverride, entry.botId)
       await this.applyReconnectOverride(entry.chatId, backend, conn, signal, botOverride)
       return { conn, freshSessionReason: undefined }
     } catch (error: unknown) {
       // Only a proven missing session is replaced; any other rejection keeps the binding (D6).
       if (!isLoadSessionMissing(error)) throw error
       this.assertLive()
-      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', mcpScope, botOverride)
+      const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', mcpScope, botOverride, entry.botId)
       await this.applyReconnectOverride(entry.chatId, backend, conn, signal, botOverride)
       return { conn, freshSessionReason: 'load-rejected', lost: error }
     }

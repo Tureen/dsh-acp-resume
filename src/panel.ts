@@ -1074,6 +1074,7 @@ export class AcpResumePanelService extends TypertRemoteService {
         name: typeof input.name === 'string' ? input.name : '',
         ...(typeof input.purpose === 'string' ? { purpose: input.purpose } : {}),
         ...(typeof input.backend === 'string' && input.backend.trim() !== '' ? { backend: input.backend } : {}),
+        ...(typeof input.variant === 'string' && input.variant.trim() !== '' ? { variant: input.variant } : {}),
         ...(typeof input.model === 'string' && input.model.trim() !== '' ? { model: input.model } : {}),
         ...(typeof input.effort === 'string' && input.effort.trim() !== '' ? { effort: input.effort } : {}),
         ...(typeof input.avatar === 'string' && input.avatar.trim() !== '' ? { avatar: input.avatar } : {}),
@@ -1390,6 +1391,7 @@ export class AcpResumePanelService extends TypertRemoteService {
     sourceReplySeq?: number,
     taskId?: string,
     handoffId?: string,
+    manualOverride?: boolean,
   ): PanelGroupHandoffResult {
     this.requireOwnerPrincipal()
     if (typeof groupId !== 'string' || groupId.trim() === '') {
@@ -1414,6 +1416,7 @@ export class AcpResumePanelService extends TypertRemoteService {
         ...(sourceReplySeq === undefined ? {} : { sourceReplySeq }),
         ...(taskId === undefined ? {} : { taskId: taskId.trim() }),
         ...(handoffId === undefined ? {} : { handoffId: handoffId.trim() }),
+        ...(manualOverride === true ? { manualOverride: true } : {}),
         ...(this.backendStatus === undefined ? {} : { backendStatus: this.backendStatus.snapshot() }),
       })
       return {

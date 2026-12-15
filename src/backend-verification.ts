@@ -62,9 +62,11 @@ export async function verifyBackend(spec: BackendSpec, signal: AbortSignal, onFa
   try {
     if (spec.protocol !== 'codex') {
       const connection = await openAcpConnection(base, { mode: 'probe' }, signal)
+      // Read identity and capabilities before disposing; the probe never goes past `initialize`.
+      const { agentInfo, agentCapabilities } = connection
       await connection.dispose()
       // Generic ACP initialize advertises methods, not current login status.
-      return { status: 'ready' }
+      return { status: 'ready', ...(agentInfo === undefined ? {} : { agentInfo }), ...(agentCapabilities === undefined ? {} : { agentCapabilities }) }
     }
     const connection = await openCodexConnection(base, { mode: 'probe' }, signal)
     try {

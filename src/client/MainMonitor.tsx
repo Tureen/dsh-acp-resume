@@ -154,8 +154,8 @@ export interface MainMonitorWorkbenchActions {
   readonly purge: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
   readonly settings: ChatSettingsActions
   /** D100 Bot & Group actions (optional for backward compatibility with D96-only fixtures). */
-  readonly createBot?: (input: { readonly name: string; readonly purpose?: string; readonly avatar?: string; readonly backend?: string; readonly model?: string; readonly effort?: string; readonly defaultCwd?: string; readonly startChat?: boolean }) => Promise<{ readonly bot: PanelBotProfile; readonly chat?: StartChatResult }>
-  readonly updateBot?: (botId: string, patch: { readonly name?: string; readonly purpose?: string; readonly avatar?: string | null; readonly backend?: string | null; readonly model?: string | null; readonly effort?: string | null; readonly defaultCwd?: string | null; readonly memory?: string }) => Promise<PanelBotProfile>
+  readonly createBot?: (input: { readonly name: string; readonly purpose?: string; readonly avatar?: string; readonly backend?: string; readonly variant?: string; readonly model?: string; readonly effort?: string; readonly defaultCwd?: string; readonly startChat?: boolean }) => Promise<{ readonly bot: PanelBotProfile; readonly chat?: StartChatResult }>
+  readonly updateBot?: (botId: string, patch: { readonly name?: string; readonly purpose?: string; readonly avatar?: string | null; readonly backend?: string | null; readonly variant?: string | null; readonly model?: string | null; readonly effort?: string | null; readonly defaultCwd?: string | null; readonly memory?: string }) => Promise<PanelBotProfile>
   readonly readBackendOptions?: (backend?: string) => Promise<BackendSelectableOptions>
   readonly readBotMemory?: (botId: string) => Promise<string>
   readonly appendBotMemory?: (botId: string, note: string, meta?: PanelMemoryExcerptMeta) => Promise<{ readonly content: string; readonly truncated: boolean; readonly droppedExcerpts?: number }>
@@ -195,6 +195,7 @@ export interface MainMonitorWorkbenchActions {
     readonly sourceReplySeq?: number
     readonly taskId?: string
     readonly handoffId?: string
+    readonly manualOverride?: boolean
   }) => Promise<{ readonly alreadyApproved: boolean; readonly noOp?: boolean }>
   /** Persist an `ignored` decision for a pending handoff (D116 #18). */
   readonly ignoreGroupHandoff?: (groupId: string, handoffId: string) => Promise<void>
@@ -2461,7 +2462,7 @@ function MainMonitorView({
     }
   }, [t, workbench])
 
-  const handleCreateBot = useCallback(async (input: { readonly name: string; readonly purpose: string; readonly avatar?: string; readonly backend?: string; readonly model?: string; readonly effort?: string; readonly defaultCwd?: string }) => {
+  const handleCreateBot = useCallback(async (input: { readonly name: string; readonly purpose: string; readonly avatar?: string; readonly backend?: string; readonly variant?: string; readonly model?: string; readonly effort?: string; readonly defaultCwd?: string }) => {
     if (workbench?.createBot === undefined) return
     const targetGroup = createBotModal.forGroup
     const created = await workbench.createBot({ ...input, startChat: true })
@@ -3182,13 +3183,23 @@ function MainMonitorView({
               onResetSession={workbench.resetChatSession === undefined
                 ? undefined
                 : async (chatId) => {
-                    await workbench.resetChatSession!(chatId)
+                    // D122 H2: Reset every chat bound to this Bot (including already-reset chats with stale args) so no chat keeps old variant args.
+                    const allIds = new Set<string>([chatId])
+                    if (settingsBot !== undefined) {
+                      for (const c of chatsByBotId.get(settingsBot.id) ?? []) {
+                        allIds.add(c.chatId)
+                      }
+                    }
+                    for (const id of allIds) {
+                      await workbench.resetChatSession!(id)
+                    }
                     void workbenchState?.refresh()
                   }}
               onSave={async (botId, patch) => {
                 await workbench.updateBot!(botId, patch)
                 void workbenchState?.refresh()
               }}
+              onDeferredVariantNotice={() => { showActionToast(t('workbenchBotVariantDeferredNotice')) }}
               onDelete={async (botId) => {
                 const deletedName = botsById.get(botId)?.name ?? botId
                 await workbench.deleteBot!(botId)

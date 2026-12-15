@@ -185,6 +185,8 @@ export interface AcpConnection {
   readonly remoteDelete?: 'supported'
   /** Turn-feature capabilities reported by the agent at handshake (D58 Step 4). */
   readonly agentCapabilities?: AcpAgentCapabilities
+  /** Identity the agent advertised at `initialize` (D119); used as the display-name fallback. */
+  readonly agentInfo?: AcpAgentInfo
   /** Latest session title reported by `session_info_update` on this connection (`null` = explicitly cleared, `undefined` = unreported; D58 Step 4). */
   readonly sessionTitle?: string | null
   /** Register an observer for out-of-turn work-class `session/update` events after session open (1.9.4 P0). */
@@ -265,6 +267,17 @@ export interface AcpAgentCapabilities {
   readonly compaction: boolean
   /** True when the agent advertises `promptCapabilities.embeddedContext: true` (ACP v1 `ContentBlock::Resource`, D100). */
   readonly embeddedContext?: boolean
+  /**
+   * D119: exactly what the agent stated at `initialize`, `true` or `false`; the key is absent when it said
+   * nothing, so "undeclared" is never mistaken for "unsupported".
+   */
+  /** `promptCapabilities.image` — whether a `ContentBlock::Image` may be sent. */
+  readonly image?: boolean
+  /** `mcpCapabilities.http`. Recorded only: the shared domain reaches the agent through a stdio shim, so this
+   *  flag alone does not decide whether the shared domain works (that stays with the live MCP `initialize`). */
+  readonly mcpHttp?: boolean
+  /** Present (either value) whenever `sessionCapabilities` was stated; true when it includes `systemPrompt`. */
+  readonly systemPrompt?: boolean
 }
 
 /**
@@ -304,15 +317,45 @@ const readSessionManagement = (init: unknown): AcpSessionManagement => {
   const session = typeof caps === 'object' && caps !== null ? Reflect.get(caps, 'sessionCapabilities') : undefined
   return { list: hasOwn(session, 'list'), delete: hasOwn(session, 'delete') }
 }
-const readAgentCapabilities = (init: unknown): AcpAgentCapabilities => {
+/** What the agent said about itself at `initialize` (D119). Only string fields are kept; anything else is dropped. */
+export interface AcpAgentInfo {
+  readonly name?: string
+  readonly title?: string
+  readonly version?: string
+}
+const readAgentInfo = (init: unknown): AcpAgentInfo | undefined => {
+  const info = typeof init === 'object' && init !== null ? Reflect.get(init, 'agentInfo') : undefined
+  if (typeof info !== 'object' || info === null) return undefined
+  const str = (key: string): string | undefined => {
+    const value: unknown = Reflect.get(info, key)
+    return typeof value === 'string' && value !== '' ? value : undefined
+  }
+  const out: { name?: string; title?: string; version?: string } = {}
+  const name = str('name'); if (name !== undefined) out.name = name
+  const title = str('title'); if (title !== undefined) out.title = title
+  const version = str('version'); if (version !== undefined) out.version = version
+  return Object.keys(out).length === 0 ? undefined : out
+}
+// Exported for the D119 unit tests: a pure reader of the `initialize` reply, with no side effects.
+export const readAgentCapabilities = (init: unknown): AcpAgentCapabilities => {
   const caps = typeof init === 'object' && init !== null ? Reflect.get(init, 'agentCapabilities') : undefined
   const session = typeof caps === 'object' && caps !== null ? Reflect.get(caps, 'sessionCapabilities') : undefined
   const promptCaps = typeof caps === 'object' && caps !== null ? Reflect.get(caps, 'promptCapabilities') : undefined
+  const mcpCaps = typeof caps === 'object' && caps !== null ? Reflect.get(caps, 'mcpCapabilities') : undefined
   const embeddedContext = isCapabilityAdvertised(promptCaps, 'embeddedContext')
+  // D119 Phase 1: read the flags the pickers and the image gate need. A flag is present ONLY when the agent stated
+  // it as a boolean; an agent that says nothing leaves the key out (never "false by absence"), so an undeclared
+  // backend is never gated.
+  const image = typeof promptCaps === 'object' && promptCaps !== null ? Reflect.get(promptCaps, 'image') : undefined
+  const mcpHttp = typeof mcpCaps === 'object' && mcpCaps !== null ? Reflect.get(mcpCaps, 'http') : undefined
+  const systemPrompt = hasOwn(session, 'systemPrompt')
   return {
     plan: isCapabilityAdvertised(caps, 'plan'),
     compaction: isCapabilityAdvertised(session, 'compaction'),
     ...(embeddedContext ? { embeddedContext: true } : {}),
+    ...(typeof image === 'boolean' ? { image } : {}),
+    ...(typeof mcpHttp === 'boolean' ? { mcpHttp } : {}),
+    ...(session !== undefined && session !== null ? { systemPrompt } : {}),
   }
 }
 
@@ -914,6 +957,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
   let remoteSessionId: string | undefined
   let remoteDelete: 'supported' | undefined
   let agentCapabilities: AcpAgentCapabilities | undefined
+  let agentInfo: AcpAgentInfo | undefined
   let sessionTitle: string | null | undefined
   let settingsReport: AcpConnection['settingsReport']
   let sessionChoices: SessionChoices | undefined
@@ -1091,6 +1135,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
         })
         remoteDelete = readSessionManagement(init).delete ? 'supported' : undefined
         agentCapabilities = readAgentCapabilities(init)
+        agentInfo = readAgentInfo(init)
         if (open.mode === 'probe') {
           remoteSessionId = ''
           return
@@ -1265,6 +1310,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
     ...(spec.steerMode === undefined ? {} : { steerMode: spec.steerMode }),
     ...(remoteDelete === undefined ? {} : { remoteDelete }),
     ...(agentCapabilities === undefined ? {} : { agentCapabilities }),
+    ...(agentInfo === undefined ? {} : { agentInfo }),
     ...(mcpFallback === true ? { mcpFallback } : {}),
     get sessionTitle() { return sessionTitle },
     setOutOfTurnObserver(observer) { outOfTurnObserver = observer },

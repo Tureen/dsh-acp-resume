@@ -9,6 +9,7 @@
 | Kiro ACP V3 | `>=2.36.0 <2.38.0` 或 `>=3.0.0` |
 | Codex app-server | `>=0.154.0` |
 | Google Antigravity CLI (`agy acp`) | `>=1.5.15` |
+| 灵基 CLI (`lingee-cli acp`) | `>=0.2.6` |
 <!-- compatibility:end -->
 
 [兼容表](../src/backend-compatibility.ts)以数字比较三段式版本；预发行版及带 `+` 构建标记的版本不计入正式版。是否属于内置后端，由调用方先确定；表不按输出中的产品名识别可执行文件。版本符合范围也不保证登录、模型授权、任意 argv 或非标准部署可用。
@@ -39,3 +40,9 @@
 - [CLI ACP 文档](https://antigravity.google/docs/cli/acp/)说明 `agy acp` 用 stdio JSON-RPC 做编辑器后端；[1.5.0 发行说明](https://antigravity.google/docs/changelog/#rel-cli-1.5.0)首次推出此子命令。只看子命令出现不够：[1.5.1](https://antigravity.google/docs/changelog/#rel-cli-1.5.1)修复取消边界和 `session/update` 顺序，[1.5.3](https://antigravity.google/docs/changelog/#rel-cli-1.5.3)修复断开 ACP 时保存可能被中断，[1.5.4](https://antigravity.google/docs/changelog/#rel-cli-1.5.4)修复会话加载/恢复时丢失模式以及二次工具审批导致整轮挂起。这些直接关系到本插件轮次、释放后重连及权限交互，因此下界为 1.5.4。
 - [D24](../DECISIONS.md#d24-多后端命名空间2026-11-17已实施)实测 macOS 上 1.5.9：握手声明 `loadSession`，文本块数组 prompt 的两轮对话成功，杀进程后用 `session/load` 恢复会话；`session/update` 内容在 `params.update` 内。后续公开记录中，[1.5.10](https://antigravity.google/docs/changelog/#rel-cli-1.5.10)仍明确说明 ACP 会话和取消相关修复，[1.5.12](https://antigravity.google/docs/changelog/#rel-cli-1.5.12)是本次可核对的最新公开 CLI 发行说明。版本范围不将上游以新 prompt 实现的插话等同于本插件的可选私有 `_session/steer`。
 - Google 的 [macOS ARM64 更新清单](https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json)本次已指向 1.5.14。2026-12-11（v1.9.4）复盘 600s 空闲释放事故后，实测 `agy 1.5.20` 并核对 1.5.15 变更记录：1.5.15 修复了「普通后台任务导致 `session/prompt` 提前结算」与「`session/load` 历史回放漏进下一轮」两类直接影响持久会话与群组协作的缺陷，因此自 1.9.4 起将 `agy` 下界从 `1.5.4` 提高到 `1.5.15`（低于 1.5.15 标为未验证）。
+
+## 灵基 CLI
+
+- 2026-12-15（v2.1.0，[D121 准入实测](design/D121-LINGEE-ADMISSION.md)）使用真实 `lingee-cli 0.2.6` 对 **本地模式**（`lingee-cli acp`，默认）与 **端云模式**（`lingee-cli acp --runtime edge`）完成七组准入实测，正式将 `lingee-cli` 下界定为 `>=0.2.6`（不设上限）：
+  - **本地模式（7/7 通过）**：未登录/已登录均可正常握手并如实回报 `agentCapabilities`；3 轮对话杀进程后 `session/load` 续聊、同 `sessionId` 重复加载原子替换与不存在 ID `-32002` 拒绝均通过；宿主回环 stdio MCP 桥真连并完成 `list_tasks` / `write_own_board` / 错参报错原文透传与重试；2 分钟以上命令不提前结算；支持多模态图片识别、`--model <level>` 启动参数与 `session/set_config_option(model)` 切换；`session/delete` 删后 `load` 被 `-32002` 明确拒绝。
+  - **端云模式（6/7 通过，无共享域与图片）**：握手、续聊（含原子替换与不存在 ID 拒绝）、2 分钟长命令不提前结算、模型与 `session/delete` 均通过；协议侧显式以 `-32602 runtime_option_conflict` 拒绝 `mcpServers` 与 `image`（插件出厂预置表已声明 `image: false, mcp: false`，建 Bot 选端云模式即告知无图片与无群共享域，房间内禁用贴图并走 `dsh://group/<id>/rules` 规则兜底）。云端模式（`--runtime cloud`）目前仅 `lingee-cli run` 开放，ACP 未开放。

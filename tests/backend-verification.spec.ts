@@ -334,13 +334,16 @@ describe('D52 interpreter-wrapped backend version probing', () => {
     try {
       const snap = await service.check()
       expect(spawned).toEqual([['/mise/installs/node/24.18.0/bin/node', '/mise/lib/node_modules/@kwork/lingee-cli/bin/lingee-cli.js', '--version']])
+      // D119: a CONFIGURED custom backend now gets the same `initialize` probe as a built-in one (the stubbed
+      // `verify` answers ready), so it is selectable while still `compatibility: 'custom'` (not on the verified
+      // list) and carries no stale reason.
       expect(snap.backends[0]).toMatchObject({
         id: 'lingee-cli',
         version: '0.1.7',
         compatibility: 'custom',
-        readiness: 'unverified',
-        reason: 'custom-unverified',
+        readiness: 'ready',
       })
+      expect(snap.backends[0]?.reason).toBeUndefined()
     } finally { service.dispose() }
   })
 
@@ -375,7 +378,9 @@ describe('D52 interpreter-wrapped backend version probing', () => {
       const snap = await service.check()
       expect(spawned).toEqual([])
       expect(snap.backends[0]?.version).toBeUndefined()
-      expect(snap.backends[0]).toMatchObject({ compatibility: 'custom', readiness: 'unverified', reason: 'custom-unverified' })
+      // D119: configured + handshake ok → ready (compatibility stays 'custom'); see the case above.
+      expect(snap.backends[0]).toMatchObject({ compatibility: 'custom', readiness: 'ready' })
+      expect(snap.backends[0]?.reason).toBeUndefined()
     } finally { service.dispose() }
   })
 })

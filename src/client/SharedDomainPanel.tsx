@@ -29,7 +29,12 @@ import {
 import { BotAvatar, type BotAvatarBadgeKind } from './bot-avatar.tsx'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import { AcpMarkdownLinks, type OpenWorkspacePathFn, type WorkbenchFilePreviewRequest } from './markdown-links.tsx'
-import { resolveTaskHandoffTarget } from '../task-handoff-target.ts'
+import {
+  isTaskBlockedOnPrerequisite,
+  isTaskDecisionActionable,
+  resolveTaskHandoffTarget,
+  resolveTaskPrerequisite,
+} from '../task-handoff-target.ts'
 import type {
   GroupDomainSourceFace,
   PanelGroupBoard,
@@ -1055,6 +1060,7 @@ const TaskItemCard = memo(function TaskItemCard({
   deleted,
   highlighted,
   justSettled = false,
+  prerequisite,
   now,
   canPurge,
   handoffTarget,
@@ -1070,6 +1076,8 @@ const TaskItemCard = memo(function TaskItemCard({
   readonly deleted: boolean
   readonly highlighted: boolean
   readonly justSettled?: boolean
+  /** Resolved prerequisite task info when `blockedOn` points to another task (D119 Phase 3.5). */
+  readonly prerequisite?: { readonly title: string; readonly satisfied: boolean }
   readonly now: number
   readonly canPurge: boolean
   readonly handoffTarget?: { readonly chatId: string; readonly name: string; readonly busy: boolean }
@@ -1084,11 +1092,22 @@ const TaskItemCard = memo(function TaskItemCard({
   const [menuOpen, setMenuOpen] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const icons = domainIcons()
-  const statusLabel = taskStatusLabel(task.status, t)
+  const isWaitingPrerequisite = !deleted && prerequisite !== undefined && !prerequisite.satisfied
+  const isSatisfiedPrerequisite = !deleted && prerequisite !== undefined && prerequisite.satisfied
+  const statusLabel = isWaitingPrerequisite
+    ? t('taskStatusWaiting')
+    : isSatisfiedPrerequisite
+      ? t('taskStatusTodo')
+      : taskStatusLabel(task.status, t)
   const hasJump = task.sourcePostSeq !== undefined && onJumpToPost !== undefined
   const isDoneCompact = !deleted && task.status === 'done'
 
-  const blockedLine = !deleted && task.status === 'blocked' && task.blockedReason !== undefined
+  const waitingLine = isWaitingPrerequisite
+    ? t('taskWaitingOnLabel', { title: prerequisite.title })
+    : isSatisfiedPrerequisite
+      ? t('taskPrerequisiteDoneLabel', { title: prerequisite.title })
+      : undefined
+  const blockedLine = !deleted && task.status === 'blocked' && prerequisite === undefined && task.blockedReason !== undefined
     ? `${task.blockedReason}${task.blockedOn !== undefined ? ` (${t('taskBlockedOnLabel', { target: task.blockedOn })})` : ''}`
     : undefined
   const outcomeLine = !deleted && task.status === 'done' && task.outcome !== undefined
@@ -1101,8 +1120,8 @@ const TaskItemCard = memo(function TaskItemCard({
     ? `${t('taskDeletedByLabel', { name: task.deletedBy?.name ?? task.updatedBy.name })}${task.deleteReason !== undefined ? ` — ${task.deleteReason}` : ''}`
     : undefined
 
-  // Collapsed overview shows at most 1 summary line (priority: deleted > blocked > outcome > notes).
-  const collapsedSummary = deletedLine ?? blockedLine ?? outcomeLine ?? notesLine
+  // Collapsed overview shows at most 1 summary line (priority: deleted > waiting > blocked > outcome > notes).
+  const collapsedSummary = deletedLine ?? waitingLine ?? blockedLine ?? outcomeLine ?? notesLine
   const collapsedSummaryPreview = collapsedSummary === undefined
     ? undefined
     : (cleanPreview(collapsedSummary, { maxLines: 1, maxChars: 140 }) || collapsedSummary)
@@ -1117,9 +1136,10 @@ const TaskItemCard = memo(function TaskItemCard({
     return out
   }, [canExpand, canPurge, expanded, hasJump, t])
 
+  const visualStatus = prerequisite !== undefined ? 'todo' : task.status
   const cardStyle: CSSProperties = {
     ...styles.itemCard,
-    ...taskAccentStyle(task.status, deleted),
+    ...taskAccentStyle(visualStatus, deleted),
     ...(isDoneCompact ? styles.taskDoneCompactCard : {}),
     ...(highlighted ? styles.itemCardHighlighted : {}),
   }
@@ -1212,13 +1232,14 @@ const TaskItemCard = memo(function TaskItemCard({
     )
   }
 
-  const isBlockedActive = !deleted && task.status === 'blocked'
+  const isBlockedActive = !deleted && task.status === 'blocked' && prerequisite === undefined
   return (
     <div
       className={isBlockedActive ? 'acp-task-blocked-surface' : undefined}
       style={cardStyle}
       data-domain-task={task.id}
-      data-domain-task-status={deleted ? 'deleted' : task.status}
+      data-domain-task-status={deleted ? 'deleted' : isWaitingPrerequisite ? 'waiting' : task.status}
+      data-task-waiting-on={isWaitingPrerequisite ? (task.blockedOn ?? '') : undefined}
       data-domain-task-blocked-surface={isBlockedActive ? '' : undefined}
       data-domain-task-expanded={expanded ? task.id : undefined}
     >
@@ -1661,8 +1682,8 @@ export interface SharedDomainPanelProps {
   readonly handoffMembers?: readonly SharedDomainHandoffMember[]
   readonly isTaskHandoffApproved?: (task: PanelGroupTask) => boolean
   readonly onApproveTaskHandoff?: (task: PanelGroupTask, targetChatId: string) => Promise<void>
-  /** Approve a persisted D116 pending handoff from the top "待你拍板" decision center. */
-  readonly onApprovePendingHandoff?: (handoff: PanelGroupHandoff) => Promise<void>
+  /** Approve a persisted D116 pending handoff from the top "待你拍板" decision center (or manual override on bot-declined/expired, D120). */
+  readonly onApprovePendingHandoff?: (handoff: PanelGroupHandoff, options?: { readonly manualOverride?: boolean }) => Promise<void>
   /** Persist an `ignored` decision for a pending handoff (D116 #18). */
   readonly onIgnorePendingHandoff?: (handoffId: string) => Promise<void>
   readonly onClearBoard?: (chatId: string) => Promise<void>
@@ -1724,7 +1745,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
     [handoffMembers],
   )
 
-  const handleApprovePendingHandoff = useCallback((handoff: PanelGroupHandoff) => {
+  const handleApprovePendingHandoff = useCallback((handoff: PanelGroupHandoff, manualOverride?: boolean) => {
     if (onApprovePendingHandoff === undefined || approvingHandoffs.has(handoff.handoffId) || ignoringHandoffs.has(handoff.handoffId)) return
     setApprovingHandoffs(prev => new Set(prev).add(handoff.handoffId))
     setHandoffErrors(prev => {
@@ -1733,7 +1754,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
       next.delete(handoff.handoffId)
       return next
     })
-    void onApprovePendingHandoff(handoff)
+    void onApprovePendingHandoff(handoff, manualOverride === true ? { manualOverride: true } : undefined)
       .catch((error: unknown) => {
         const msg = error instanceof Error && error.message.trim() !== ''
           ? error.message
@@ -1833,15 +1854,46 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
     return () => { clearTimeout(timer) }
   }, [snap.tasks])
 
+  const allTasks = useMemo(
+    () => [...snap.tasks, ...snap.deletedTasks],
+    [snap.deletedTasks, snap.tasks],
+  )
+  const prerequisiteByTaskId = useMemo(() => {
+    const map = new Map<string, { readonly title: string; readonly satisfied: boolean }>()
+    for (const item of snap.tasks) {
+      const resolved = resolveTaskPrerequisite(item, allTasks)
+      if (resolved === undefined) continue
+      map.set(item.id, {
+        title: resolved.kind === 'task' ? resolved.prerequisite.title : resolved.ref,
+        satisfied: resolved.satisfied,
+      })
+    }
+    return map
+  }, [allTasks, snap.tasks])
+
   const kanbanGroups = useMemo(() => {
     const sortDesc = (list: readonly PanelGroupTask[]): readonly PanelGroupTask[] =>
       list.slice().sort((a, b) => b.updatedAt - a.updatedAt)
     const doing = sortDesc(snap.tasks.filter(item => item.status === 'doing'))
-    const blocked = sortDesc(snap.tasks.filter(item => item.status === 'blocked'))
-    const todo = sortDesc(snap.tasks.filter(item => item.status === 'todo'))
+    // D119 Phase 3.5: split blocked tasks by blocker kind.
+    // - Prerequisite-blocked (`blockedOn` points to another task) -> Kanban "等待中" while unfinished;
+    //   once prerequisite becomes `done`, leaves "等待中" in display layer only (shown under "待办", never auto-mutating state).
+    // - Human/peer-blocked (no prerequisite task) -> stays in "受阻" and eligible for "待你拍板".
+    const blocked = sortDesc(snap.tasks.filter(item => item.status === 'blocked' && !prerequisiteByTaskId.has(item.id)))
+    const waiting = sortDesc(snap.tasks.filter(item => {
+      if (item.status !== 'blocked') return false
+      const prereq = prerequisiteByTaskId.get(item.id)
+      return prereq !== undefined && !prereq.satisfied
+    }))
+    const todo = sortDesc(snap.tasks.filter(item => {
+      if (item.status === 'todo') return true
+      if (item.status !== 'blocked') return false
+      const prereq = prerequisiteByTaskId.get(item.id)
+      return prereq !== undefined && prereq.satisfied
+    }))
     const done = sortDesc(snap.tasks.filter(item => item.status === 'done'))
-    return { doing, blocked, todo, done }
-  }, [snap.tasks])
+    return { doing, blocked, waiting, todo, done }
+  }, [prerequisiteByTaskId, snap.tasks])
   const doneTasks = kanbanGroups.done
   const totalTasksCount = snap.tasks.length
   const progressPct = totalTasksCount > 0 ? Math.round((doneTasks.length / totalTasksCount) * 100) : 0
@@ -1918,13 +1970,21 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
     () => (snap.handoffs ?? []).filter(h => h.state === 'pending'),
     [snap.handoffs],
   )
+  const botDeclinedHandoffs = useMemo(
+    () => (snap.handoffs ?? []).filter(h => h.state === 'bot-declined').slice(-3).reverse(),
+    [snap.handoffs],
+  )
   const linkedPendingTaskIds = useMemo(
     () => new Set(pendingHandoffs.map(h => h.taskId).filter((id): id is string => id !== undefined && id !== '')),
     [pendingHandoffs],
   )
+  // D119 Phase 3.5 + D120: `decisionCount` counts ONLY pending handoffs + blocked tasks that require
+  // human action (missing permission / info / decision). Tasks blocked on a prerequisite task (`blockedOn`
+  // pointing to another task) and `bot-declined` / `expired` handoffs are excluded because the user should
+  // not be pressured to act on them (no amber count / no highlight).
   const decisionBlockedTasks = useMemo(
-    () => kanbanGroups.blocked.filter(task => !linkedPendingTaskIds.has(task.id)),
-    [kanbanGroups.blocked, linkedPendingTaskIds],
+    () => kanbanGroups.blocked.filter(task => isTaskDecisionActionable(task, allTasks, linkedPendingTaskIds)),
+    [allTasks, kanbanGroups.blocked, linkedPendingTaskIds],
   )
   const decisionCount = pendingHandoffs.length + decisionBlockedTasks.length
   const attentionNotices = snap.attentionNotices ?? []
@@ -2169,6 +2229,73 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
           </section>
         ) : null}
 
+        {/* D120: Compact "Bot 没接" section below "待你拍板" (<= 3 rows, hidden when empty, NOT counted in decisionCount / no amber dot). */}
+        {botDeclinedHandoffs.length > 0 ? (
+          <section
+            style={styles.attentionSection}
+            data-shared-domain-section="bot-declined"
+            data-bot-declined-count={botDeclinedHandoffs.length}
+          >
+            <div style={styles.attentionHeader}>
+              <span style={styles.attentionTitle}>{t('declinedSectionHeading')}</span>
+              <span style={styles.attentionCount}>({botDeclinedHandoffs.length})</span>
+            </div>
+            {botDeclinedHandoffs.map((h) => {
+              const member = handoffMemberById.get(h.targetChatId)
+              const avail = snap.memberAvailability?.[h.targetChatId]
+              const targetBusy = member?.busy === true || avail?.busy === true
+              const unavailableReason = avail?.unavailableReason
+              const approving = approvingHandoffs.has(h.handoffId)
+              const ignoring = ignoringHandoffs.has(h.handoffId)
+              const errMsg = handoffErrors.get(h.handoffId)
+              const reasonText = (h.declineReason ?? h.intent).trim()
+              const label = t('declinedRowLabel', { target: h.targetName, reason: reasonText })
+              return (
+                <div
+                  key={h.handoffId}
+                  style={styles.decisionCard}
+                  data-declined-handoff={h.handoffId}
+                  data-declined-target={h.targetChatId}
+                >
+                  <div style={styles.decisionTopRow}>
+                    <span style={styles.decisionIntent} title={label}>{label}</span>
+                    <span style={styles.decisionTime} title={formatTurnTimeTitle(t, { at: h.updatedAt }, now)}>
+                      {formatTurnTime(t, { at: h.updatedAt }, now)}
+                    </span>
+                  </div>
+                  <div style={styles.decisionActionsRow}>
+                    {onApprovePendingHandoff !== undefined ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={targetBusy || unavailableReason !== undefined || approving || ignoring}
+                        data-declined-manual-approve={h.handoffId}
+                        onClick={() => { handleApprovePendingHandoff(h, true) }}
+                      >
+                        {approving ? t('roomHandoffApproving') : t('roomHandoffManualApprove')}
+                      </Button>
+                    ) : null}
+                    {onIgnorePendingHandoff !== undefined ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={approving || ignoring}
+                        data-declined-ignore={h.handoffId}
+                        onClick={() => { handleIgnorePendingHandoff(h.handoffId) }}
+                      >
+                        {ignoring ? t('decisionIgnoring') : t('roomHandoffDismiss')}
+                      </Button>
+                    ) : null}
+                  </div>
+                  {errMsg !== undefined ? (
+                    <p style={styles.errorText} role="alert" data-declined-error={h.handoffId}>{errMsg}</p>
+                  ) : null}
+                </div>
+              )
+            })}
+          </section>
+        ) : null}
+
         {/* D116 Block C: Tier-2 persistent attention notices (member error/abort, 2h cap, ignored handoffs) — never steals focus or pops modals. */}
         {attentionNotices.length > 0 ? (
           <section
@@ -2307,6 +2434,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                 [
                   { key: 'doing', label: t('taskStatusDoing'), items: kanbanGroups.doing },
                   { key: 'blocked', label: t('taskStatusBlocked'), items: kanbanGroups.blocked },
+                  { key: 'waiting', label: t('taskStatusWaiting'), items: kanbanGroups.waiting },
                   { key: 'todo', label: t('taskStatusTodo'), items: kanbanGroups.todo },
                   { key: 'done', label: t('taskStatusDone'), items: kanbanGroups.done },
                 ] as const
@@ -2323,13 +2451,15 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                       <span style={styles.kanbanGroupCount}>{group.items.length}</span>
                     </div>
                     {visibleItems.map(task => {
-                      // D116 B1: Share exact host target resolution + gate actionable buttons strictly
-                      // on a host-projected `pending` handoff record when `snap.handoffs` is present.
-                      const resolvedTarget = resolveTaskHandoffTarget(
-                        task,
-                        task.updatedBy.chatId ?? task.createdBy.chatId,
-                        handoffMembers ?? [],
-                      )
+                      const prerequisite = prerequisiteByTaskId.get(task.id)
+                      // D116 B1 + D119 Phase 3.5: Share exact host target resolution; prerequisite-waiting tasks never offer handoff CTA.
+                      const resolvedTarget = prerequisite === undefined
+                        ? resolveTaskHandoffTarget(
+                            task,
+                            task.updatedBy.chatId ?? task.createdBy.chatId,
+                            handoffMembers ?? [],
+                          )
+                        : undefined
                       const handoffApproved = isTaskHandoffApproved?.(task) === true
                       const hasPendingRecord = snap.handoffs === undefined
                         ? true
@@ -2344,6 +2474,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                           deleted={false}
                           highlighted={highlighted?.kind === 'task' && highlighted.id === task.id}
                           justSettled={recentlySettledIds.has(task.id)}
+                          prerequisite={prerequisite}
                           now={now}
                           canPurge={onPurgeTask !== undefined}
                           handoffTarget={handoffTarget}

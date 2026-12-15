@@ -4,6 +4,7 @@ import { KNOWN_BACKEND_KINDS, backendSupportRange } from '../src/backend-compati
 const labels = {
   'kiro-v2': 'Kiro ACP V2', 'kiro-v3': 'Kiro ACP V3',
   codex: 'Codex app-server', agy: 'Google Antigravity CLI (`agy acp`)',
+  lingee: '灵基 CLI (`lingee-cli acp`)',
 }
 const file = new URL('../docs/backend-compatibility.md', import.meta.url)
 const begin = '<!-- compatibility:begin -->'
