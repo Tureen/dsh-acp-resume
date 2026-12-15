@@ -68,7 +68,9 @@ import {
   buildGroupRulesFallbackResource,
   buildGroupTrustedSummary,
   buildGroupTurnHeaderResource,
+  buildPendingHandoffsUntrustedResource,
   generateEntityId,
+  generateFenceNonce,
   generateHandoffId,
   GROUP_HANDOFF_TTL_MS,
   GROUP_MAX_CONCURRENT_WAKES,
@@ -3357,12 +3359,17 @@ export class AcpSessionPool {
         && !this.groupContextFallbackChats.has(targetChatId)
       const taskPulse = this.groupTasks.summarizePulse(groupId, targetChatId)
       const pendingTurnHandoffs = this.buildPendingTurnHandoffBriefs(groupId, targetChatId, peers)
+      const pendingHandoffsNonce = pendingTurnHandoffs.length > 0 ? generateFenceNonce() : undefined
       const turnHeaderResource = buildGroupTurnHeaderResource(
         groupId,
         taskPulse,
         pendingTurnHandoffs,
         groupToolNamingForCommand(backendSpec.specBase.command),
+        pendingHandoffsNonce,
       )
+      const pendingHandoffsUntrustedResource = pendingHandoffsNonce === undefined
+        ? undefined
+        : buildPendingHandoffsUntrustedResource(groupId, pendingTurnHandoffs, pendingHandoffsNonce)
       const taskSlice = this.groupTasks.buildDeltaSlice(groupId, targetChatId)
       const boardPreviews = hasGroupMcp
         ? undefined
@@ -3382,6 +3389,7 @@ export class AcpSessionPool {
       const contextResources = [
         ...(rulesResource === undefined ? [] : [rulesResource]),
         turnHeaderResource,
+        ...(pendingHandoffsUntrustedResource === undefined ? [] : [pendingHandoffsUntrustedResource]),
         ...(deltaResource === undefined ? [] : [deltaResource]),
       ]
 
@@ -4059,6 +4067,7 @@ export class AcpSessionPool {
       return {
         handoffId: h.handoffId,
         fromName,
+        ...(h.taskId === undefined ? {} : { taskId: h.taskId }),
         summary,
         ...(boardCurrent === undefined ? {} : { boardCurrent }),
       }
