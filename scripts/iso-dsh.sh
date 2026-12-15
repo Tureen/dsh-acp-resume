@@ -1,0 +1,82 @@
+#!/bin/bash
+# 起一个隔离的 DSH 0.3.0-rc.1(web profile),装指定 tgz,给一个可访问的 URL。
+# 所有隔离硬规矩内置(docs/LESSONS.md §五 / 1.9.0-UX-AUDIT §0):
+#   独立 DSH_HOME + HOME;pin 目录选择器(browse 一对);SSH_CONNECTION 兜底;假 osascript;
+#   不碰用户桌面 DSH / ~/.dsh / ~/.gemini。用法: scripts/iso-dsh.sh <tag> <tgz> [lingee]
+#   <tag>    隔离目录名(/tmp/<tag>-dsh)
+#   <tgz>    要装的插件包
+#   lingee   (可选)把用户 profile 里的 lingee-cli 后端原样抄进隔离 profile(只读用户文件)
+set -euo pipefail
+TAG="${1:?tag}"; TGZ="${2:?tgz}"; WITH_LINGEE="${3:-}"
+ROOT="/tmp/${TAG}-dsh"; export DSH_HOME="$ROOT/home"; export ISO_HOME="$ROOT/ws"
+APP="/Applications/DeepSeek Harness.app/Contents"
+CLI="$APP/Resources/runtime/cli/bin/dsh"
+mkdir -p "$DSH_HOME" "$ISO_HOME" "$ROOT/bin" "$ROOT/logs"
+# --- 假 osascript:只记日志、exit 1(证据:验证没透传到用户桌面) ---
+cat > "$ROOT/bin/osascript" <<'EOF'
+#!/bin/bash
+echo "$(date '+%H:%M:%S') osascript called: $*" >> "$(dirname "$0")/../logs/osascript.log"
+exit 1
+EOF
+chmod +x "$ROOT/bin/osascript"
+# --- 用户 profile 里 lingee-cli 后端(只读) ---
+if [ -n "$WITH_LINGEE" ]; then
+  sed -n '/^      lingee-cli:/,/^      [a-z]/p' ~/.dsh/profiles/desktop/cordis.patch.yml | sed '$d' > "$ROOT/lingee-block.yaml"
+  [ -s "$ROOT/lingee-block.yaml" ] || { echo "✗ 没抄到 lingee-cli 块"; exit 1; }
+fi
+# --- 建 profile(桌面 app 自带的 CLI 0.3.0-rc.1;bin/dsh 自己就是 ELECTRON_RUN_AS_NODE 包装,直接跑它) ---
+HOME="$ISO_HOME" "$CLI" --profile web --dump-config > "$ROOT/logs/dump-before.txt" 2>&1 || true
+PROFILE_YML="$DSH_HOME/profiles/web/cordis.patch.yml"
+[ -f "$PROFILE_YML" ] || { echo "✗ profile 没建出来: $PROFILE_YML"; ls -R "$DSH_HOME" | head; exit 1; }
+cp "$PROFILE_YML" "$ROOT/profile.orig.yml"
+# --- pin 目录选择器:禁 auto + 插 browse 一对(替换模板的 [],不是追加) ---
+python3 - "$PROFILE_YML" "$ROOT/lingee-block.yaml" "$WITH_LINGEE" <<'PY'
+import sys,re
+p,lingee,with_lingee=sys.argv[1],sys.argv[2],sys.argv[3]
+s=open(p,encoding='utf-8').read()
+pin="""  - id: directory-picker
+    name: '@deepseek-ai/dsh-host-directory-picker-auto'
+    disabled: true
+  - insert:
+      - id: directory-picker-browse-host
+        name: '@deepseek-ai/dsh-host-directory-picker-browse'
+      - id: directory-picker-browse-surface
+        name: '@deepseek-ai/dsh-client-ui-directory-picker-browse'
+"""
+# 找到 patch 列表的空 [] 或空列表,整体替换
+if re.search(r'^(\s*)patch:\s*\[\s*\]\s*$', s, re.M):
+    s=re.sub(r'^(\s*)patch:\s*\[\s*\]\s*$', lambda m: f"{m.group(1)}patch:\n{pin}", s, count=1, flags=re.M)
+else:
+    # 已有 patch: 列表 → 在 'patch:' 下一行插入 pin 条目
+    s=re.sub(r'^(\s*)patch:\s*\n', lambda m: f"{m.group(1)}patch:\n{pin}", s, count=1, flags=re.M)
+# lingee 后端块:塞进我们插件的 backends 里
+if with_lingee:
+    blk=open(lingee,encoding='utf-8').read()
+    # 找 acp-resume 配置里的 backends:,把块插进去(缩进 6 空格已对齐用户 profile)
+    s=re.sub(r'^(\s*)backends:\s*\n', lambda m: f"{m.group(1)}backends:\n{blk}", s, count=1, flags=re.M)
+open(p,'w',encoding='utf-8').write(s)
+PY
+# --- 装插件 ---
+HOME="$ISO_HOME" "$CLI" plugin --profile web add "$TGZ" > "$ROOT/logs/plugin-add.txt" 2>&1 || { echo "✗ 装插件失败:"; tail -5 "$ROOT/logs/plugin-add.txt"; exit 1; }
+# --- 核四项 ---
+DUMP=$(HOME="$ISO_HOME" DSH_HOME="$DSH_HOME" "$CLI" --profile web --dump-config 2>&1 || true)
+echo "$DUMP" > "$ROOT/logs/dump-after.txt"
+if echo "$DUMP" | grep -q "name mismatch"; then echo "✗ dump-config: name mismatch(pin 没生效)"; exit 1; fi
+echo "$DUMP" | grep -q "directory-picker-auto" && echo "$DUMP" | grep -A1 "directory-picker-auto" | grep -q "disabled: true" || { echo "⚠ auto 行未见 disabled: true"; }
+echo "$DUMP" | grep -q "dsh-client-ui-directory-picker-browse" || { echo "⚠ 未见 browse surface"; }
+echo "$DUMP" | grep -qiE "incompatible|denies it|exemption" && { echo "⚠ dump 里有 incompatible 字样:"; echo "$DUMP" | grep -iE "incompatible|denies" | head -3; }
+# --- 启动 ---
+BEFORE=$(ps -Ao pid,comm | awk '$2=="osascript"' | wc -l | tr -d ' ')
+HOME="$ISO_HOME" PATH="$ROOT/bin:$PATH" SSH_CONNECTION="127.0.0.1 1 127.0.0.1 1" nohup "$CLI" --profile web > "$ROOT/logs/dsh.log" 2>&1 &
+echo $! > "$ROOT/dsh.pid"
+for i in $(seq 1 60); do
+  URL=$(grep -oE 'http://127\.0\.0\.1:[0-9]+[^ ]*' "$ROOT/logs/dsh.log" | head -1 || true)
+  [ -n "$URL" ] && break; sleep 1
+done
+AFTER=$(ps -Ao pid,comm | awk '$2=="osascript"' | wc -l | tr -d ' ')
+echo "=== 隔离 DSH 就位 ==="
+echo "  URL:    ${URL:-✗ 60s 内没出 URL(看 $ROOT/logs/dsh.log)}"
+echo "  PID:    $(cat "$ROOT/dsh.pid") | DSH_HOME: $DSH_HOME"
+echo "  真实 osascript 启动前 $BEFORE / 启动后 $AFTER (应 0/0) | 假 osascript 日志: $(cat "$ROOT/logs/osascript.log" 2>/dev/null | wc -l | tr -d ' ') 条"
+echo "  启动日志 incompatible/denies: $(grep -ciE 'incompatible|denies it' "$ROOT/logs/dsh.log" || echo 0) 行(应 0)"
+echo "  lingee 后端: $([ -n "$WITH_LINGEE" ] && echo 已抄入 || echo 未配)"
