@@ -2389,3 +2389,13 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 6. 有意不改：直聊禁 `@` 补全、无多人切换下拉、上下文环弹窗保留全组对照、远端会话 ID 留在 Bot 设置。
 **顺带修的**：未入组 Bot 直聊无发图入口（阻断）、`session-rebuilt` 在直聊流被吞、插话不落群日志、`approveGroupHandoff` 一次点击写两条痕迹、右栏黑板卡黑框、模型弹窗盖标题。
 **lead 的教训**：拍板清单里 lead 给的「倾向」有三条被用户推翻——「不造假」变成了「产品没做完」，「明确边界」变成了「砍功能」。以后给倾向时先问「这是正确还是保守」。
+
+## D124 多卡并行运行态方案 C + 隐式路由最底卡 + 落盘缓存按需探测 + 多实例显示名区分（2026-12-15，2.1.1）
+
+1. **D124 方案 C（修订 D112 条件 ②）**：真机 4 路并发证明去掉左蓝条后「同屏 ≤1 单光标绑死最底卡」在滚动时视口动画归零且 200px 固定尾窗造出 ~170px 空白。改为：① 运行卡卡头品牌蓝 + 阶段文案（`执行工具`/`思考中`/`回复中`）；② 折叠尾窗自适应高（`maxHeight: 200px` 无固定 `height`/`minHeight`）+ 最新行 5% 品牌微底；③ 撤掉 `acp-live-caret`，改为每张可见运行卡头像既有 8px 蓝点做同相 2s 纯 `opacity` 缓呼吸（`1↔0.35`，上限 4 张，离屏与 `prefers-reduced-motion` 下 `animation: none`，结算即卸载）。
+2. **未 `@` 隐式路由改为最底卡优先（修订 D105 规则 2）**：流上方运行中的 Bot 不再劫持最底部刚回复完的成员，按 `(blockSeq, callOrderRank)` 永远瞄准视觉最底部的成员卡。
+3. **群行未读绿点（对齐 DSH 主会话）**：`localStorage` 按群存 `lastSeenSeq`，切入该群 + 滚到底 + 页面可见才清绿点；绿点位于头像排状态位（蓝 > 红 > 绿），与右侧琥珀「待拍板」计数并存互不覆盖。
+4. **后端状态落盘缓存 + 按需探测（用户否决后台重试定时器）**：结果按 `command + args + env` 的 SHA-256 落盘（`backend-readiness-cache.json`，TTL 10 分钟），重启秒出；ACP 保持 5s 预算，启动超时保留缓存不灰并显「上次检测：…」，无缓存才显 `unverified` +「点此重试」；打开新建 Bot/直聊下拉触发 `onlyStale` 现探（10s 节流），`src/backend-readiness.ts` 零 `setInterval`/`setTimeout` 轮询。
+5. **同一 CLI 多实例显示名区分与自动发现去重**：`resolveBackendDisplayLabel` 通用规则对所有预置与内置 CLI 生效——`id` 与规范名不同时拼 `{label} ({id})`（如 `灵基 CLI (lingee-prod)`、`Kiro CLI (kiro-work)`），用户 `label` 优先，`discoverBackends` 按 `commandKind` + `presetIdFor` 跳过已显式配置的同款 CLI。
+6. **D125 已配置未验证后端可选 + semver 预发布放行**：`isBackendSelectableInPicker` 对齐宿主 `select()`/`canStart`，任何已显式配置且原因为 `unsupported-version`/`custom-unverified` 的后端在下拉中均可选并附「未验证（版本 X，已验证 Y）」徽标（仅真正阻断类原因禁用）；`backendCompatibility` 放行高于下限的预发布版本（如 `0.2.7-rc.1` 对 `>=0.2.6`）。
+
