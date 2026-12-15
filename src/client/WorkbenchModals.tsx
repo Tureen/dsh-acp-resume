@@ -1435,7 +1435,7 @@ export function BotSettingsModal({
       return
     }
     const { variantChanged } = resolveVariantChange()
-    if (variantChanged && chat !== undefined && chat.remoteSessionId !== '') {
+    if (variantChanged && chat !== undefined) {
       setConfirmVariantReset(true)
       return
     }

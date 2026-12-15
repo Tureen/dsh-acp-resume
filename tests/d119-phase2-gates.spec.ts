@@ -302,5 +302,50 @@ describe('D119 Phase 2 (5–7): effectiveCapabilities merge, image gate, and gro
     const rulesText = String((rulesBlock!['resource'] as Record<string, unknown>)['text'] ?? '')
     expect(rulesText).not.toContain('list_tasks')
     expect(rulesText).not.toContain('write_own_board')
+
+    // D122 re-verify: Approving the pending handoff on a silent-ignore MCP Bot MUST ALSO route through
+    // `hasLiveGroupMcp` (injecting fallback `dsh://group/<id>/rules` without MCP tool names)!
+    const replySeqForApprove = seq + 1
+    const existingAfterP2 = readFs(logPath, 'utf8')
+    const linesCount = existingAfterP2.trim().split('\n').length
+    const approveHoId = 'ho-h1approve999'
+    writeFs(logPath, existingAfterP2 + JSON.stringify({
+      kind: 'reply',
+      seq: linesCount + 1,
+      at: Date.now(),
+      inReplyToSeq: 1,
+      chatId: chatA,
+      botId: botA.id,
+      authorName: '架构师',
+      cwd: dir,
+      turnSeq: 1,
+      output: '请 @静默端云Bot 接手复核',
+      stopReason: 'completed',
+      durationMs: 10,
+    }) + '\n' + JSON.stringify({
+      kind: 'handoff',
+      seq: linesCount + 2,
+      at: Date.now(),
+      handoffId: approveHoId,
+      state: 'pending',
+      sourceReplySeq: linesCount + 1,
+      fromChatId: chatA,
+      fromName: '架构师',
+      targetChatId: chatB,
+      targetName: '静默端云Bot',
+      intent: '复核构建',
+    }) + '\n')
+    void replySeqForApprove
+    const approved = pool.approveGroupHandoff({ groupId: grp.id, targetChatId: chatB, handoffId: approveHoId })
+    if (approved.wake !== undefined) await approved.wake
+    const turnsAfterApprove = readPromptTurns(blocksFile)
+    const approveTurn = turnsAfterApprove[turnsAfterApprove.length - 1]!
+    const approveRulesBlock = approveTurn.find(
+      b => b['type'] === 'resource' && (b['resource'] as Record<string, unknown>)?.['uri'] === `dsh://group/${grp.id}/rules`,
+    )
+    expect(approveRulesBlock).toBeDefined()
+    const approveRulesText = String((approveRulesBlock!['resource'] as Record<string, unknown>)['text'] ?? '')
+    expect(approveRulesText).not.toContain('list_tasks')
+    expect(approveRulesText).not.toContain('write_own_board')
   })
 })

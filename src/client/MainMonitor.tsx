@@ -3183,11 +3183,11 @@ function MainMonitorView({
               onResetSession={workbench.resetChatSession === undefined
                 ? undefined
                 : async (chatId) => {
-                    // D122 H2: Reset every chat bound to this Bot (not just chats[0]) so multi-session Bots never keep stale args.
+                    // D122 H2: Reset every chat bound to this Bot (including already-reset chats with stale args) so no chat keeps old variant args.
                     const allIds = new Set<string>([chatId])
                     if (settingsBot !== undefined) {
                       for (const c of chatsByBotId.get(settingsBot.id) ?? []) {
-                        if (c.remoteSessionId !== '') allIds.add(c.chatId)
+                        allIds.add(c.chatId)
                       }
                     }
                     for (const id of allIds) {

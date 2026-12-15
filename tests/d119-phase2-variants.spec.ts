@@ -253,4 +253,24 @@ describe('D119 Phase 2 (1–4): Bot variants, resolveSpawnSpec, assertSameAgent,
     expect(postAfter.skipped).toHaveLength(0)
     await Promise.all(postAfter.wakes)
   })
+
+  it('D122 H2 re-verify: resetChatSession -> (no post yet) -> updateBot(variant) -> next post succeeds with new args (prompt +1)', async () => {
+    const dir = tempDir('d122-h2-post-reset-')
+    const spawnedArgvs: string[][] = []
+    const pool = makePool(dir, { variants: LINGEE_LIKE_VARIANTS, modelSelect: 'flag', spawnedArgvs })
+
+    const bot = pool.createBot({ name: '灵基助手', purpose: '验收', backend: 'default', variant: 'local', defaultCwd: dir })
+    const started = await pool.startBotChat(bot.id)
+    // User clicks "换新会话" first (clears remoteSessionId to ''), without sending any post yet
+    const reset1 = await pool.resetChatSession(started.chatId)
+    expect(reset1.remoteSessionId).toBe('')
+
+    // Then user switches mode from local -> edge (even without a second reset, there is NO remote session to protect!)
+    pool.updateBot(bot.id, { variant: 'edge' })
+    const spawnsBefore = spawnedArgvs.length
+    const sent = await pool.send(started.chatId, 'ping after reset+mode-change')
+    expect(sent.stopReason).toBe('completed')
+    expect(spawnedArgvs.length).toBe(spawnsBefore + 1)
+    expect(spawnedArgvs.at(-1)).toEqual([process.execPath, mockServer, '--runtime', 'edge'])
+  })
 })

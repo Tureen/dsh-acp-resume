@@ -1961,11 +1961,13 @@ export class AcpSessionPool {
       this.assertSameAgent(entry)
     }
     if (existing === undefined) {
-      try {
-        this.assertSameAgent(entry)
-      } catch (error: unknown) {
-        this.logReconnectFailed(chatId, message, error)
-        throw error
+      if (entry.remoteSessionId !== '') {
+        try {
+          this.assertSameAgent(entry)
+        } catch (error: unknown) {
+          this.logReconnectFailed(chatId, message, error)
+          throw error
+        }
       }
       const released = `acp-resume: chat ${chatId} was released before the prompt started`
       // Claim the open window BEFORE awaiting: a concurrent send on this chat
@@ -1980,8 +1982,16 @@ export class AcpSessionPool {
         if (current === undefined) await this.discard(opened.conn, `acp-resume: chat ${chatId} was removed while reconnecting`)
         else if (opened.rebuilt === true) {
           const rebuiltAt = Date.now()
+          const rebuiltSpec = this.resolveSpawnSpec(current)
           try {
-            this.registry.upsert({ ...current, remoteSessionId: opened.conn.remoteSessionId, sessionStartedAt: rebuiltAt, lastActive: rebuiltAt })
+            this.registry.upsert({
+              ...current,
+              command: rebuiltSpec.command,
+              args: [...rebuiltSpec.args],
+              remoteSessionId: opened.conn.remoteSessionId,
+              sessionStartedAt: rebuiltAt,
+              lastActive: rebuiltAt,
+            })
           } catch (error: unknown) {
             await this.disposeQuietly(opened.conn)
             throw error
@@ -2096,10 +2106,7 @@ export class AcpSessionPool {
       if (!alreadyHasRules) {
         const group = this.registry.getGroup(hooks.groupId)
         if (group !== undefined) {
-          const backendSpec = this.backendFor(entry)
-          const hasGroupMcp = this.opts.mainContextBridge !== undefined
-            && backendSpec.protocol !== 'codex'
-            && !this.groupContextFallbackChats.has(chatId)
+          const hasGroupMcp = this.hasLiveGroupMcp(chatId, entry, hooks.groupId)
           const fallbackRules = this.maybeGroupRulesFallbackResource(
             group,
             entry,
@@ -2311,7 +2318,7 @@ export class AcpSessionPool {
     }
     // D93: the same refusal send() makes; checked here so a caller that does not await send() cannot lose the message.
     if (existing?.changing) throw new Error(`chat ${chatId} is changing session settings; try again when it finishes`)
-    if (existing === undefined || entry.remoteSessionId !== '') this.assertSameAgent(entry)
+    if (entry.remoteSessionId !== '') this.assertSameAgent(entry)
   }
 
   /**
@@ -3645,7 +3652,7 @@ export class AcpSessionPool {
     if (existing?.busy === true || this.starting.has(chatId) || this.sendClaims.has(chatId) || existing?.changing === true) {
       return { ok: false, kind: 'busy' }
     }
-    if (existing === undefined) {
+    if (entry.remoteSessionId !== '') {
       try {
         this.assertSameAgent(entry)
       } catch {
@@ -4952,10 +4959,7 @@ export class AcpSessionPool {
         Math.max(post.seq, transferSystemSeq ?? 0),
         excludeSeqs,
       )
-      const backendSpec = this.backendFor(targetEntry)
-      const hasGroupMcp = this.opts.mainContextBridge !== undefined
-        && backendSpec.protocol !== 'codex'
-        && !this.groupContextFallbackChats.has(effectiveTargetChatId)
+      const hasGroupMcp = this.hasLiveGroupMcp(effectiveTargetChatId, targetEntry, groupId)
       const taskSlice = this.groupTasks.buildDeltaSlice(
         groupId,
         effectiveTargetChatId,
@@ -5146,12 +5150,9 @@ export class AcpSessionPool {
       new Set([origPost.seq, replySeq]),
     )
 
-    const backendSpec = this.backendFor(entry)
-    const hasGroupMcp = this.opts.mainContextBridge !== undefined
-      && backendSpec.protocol !== 'codex'
-      && !this.groupContextFallbackChats.has(chatId)
+    const hasGroupMcp = this.hasLiveGroupMcp(chatId, entry, groupId)
     const taskPulse = this.groupTasks.summarizePulse(groupId, chatId)
-    const turnHeaderResource = buildGroupTurnHeaderResource(groupId, taskPulse)
+    const turnHeaderResource = buildGroupTurnHeaderResource(groupId, taskPulse, undefined, undefined, undefined, hasGroupMcp)
     const taskSlice = this.groupTasks.buildDeltaSlice(groupId, chatId)
     const boardPreviews = hasGroupMcp
       ? undefined

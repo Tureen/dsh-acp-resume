@@ -538,11 +538,12 @@ describe('D119 Phase 3 — Client UI mutations', () => {
     expect(onReset2).not.toHaveBeenCalled()
     second.unmount()
 
-    // (c) Without remoteSessionId (empty remoteSessionId) → saves directly with NO confirm dialog
+    // (c) D122 H2 re-verify: Previously-reset chat (`remoteSessionId === ''`) STILL triggers confirm dialog on mode change,
+    // and clicking "保存并重开" calls both `onSave` and `onResetSession('chat-cold')` so stale `entry.args` are refreshed!
     const onSave3 = vi.fn(async () => {})
     const onReset3 = vi.fn(async () => {})
     const coldChat = makeChat({ chatId: 'chat-cold', botId: 'bot-1', remoteSessionId: '', variant: 'edge' })
-    render(
+    const third = render(
       <BotSettingsModal
         open
         bot={bot}
@@ -563,11 +564,45 @@ describe('D119 Phase 3 — Client UI mutations', () => {
     fireEvent.click(screen.getAllByRole('menuitem').find(el => el.textContent?.includes('本地模式'))!)
     fireEvent.click(document.querySelector('[data-bot-settings-save=""]')!)
 
+    // Confirm modal MUST appear even when `remoteSessionId === ''`!
+    const coldConfirm = document.querySelector('[data-bot-variant-reset-confirm=""]')
+    expect(coldConfirm).not.toBeNull()
+    expect(onSave3).not.toHaveBeenCalled()
+    fireEvent.click(coldConfirm!)
     await waitFor(() => {
       expect(onSave3).toHaveBeenCalledTimes(1)
+      expect(onReset3).toHaveBeenCalledWith('chat-cold')
+    })
+    third.unmount()
+
+    // (d) Brand-new Bot with NO chat record (`chat === undefined`) → saves directly with NO confirm dialog
+    const onSave4 = vi.fn(async () => {})
+    const onReset4 = vi.fn(async () => {})
+    render(
+      <BotSettingsModal
+        open
+        bot={bot}
+        chat={undefined}
+        backendStatus={makeBackendStatusSource(view)}
+        readMemory={readMemory}
+        onResetSession={onReset4}
+        onSave={onSave4}
+        onDelete={vi.fn(async () => {})}
+        onClose={vi.fn()}
+        t={t}
+      />,
+    )
+    await waitFor(() => {
+      expect(document.querySelector<HTMLButtonElement>('[data-bot-settings-save=""]')!.disabled).toBe(false)
+    })
+    fireEvent.click(document.querySelector('[data-bot-variant-picker=""]')!)
+    fireEvent.click(screen.getAllByRole('menuitem').find(el => el.textContent?.includes('本地模式'))!)
+    fireEvent.click(document.querySelector('[data-bot-settings-save=""]')!)
+    await waitFor(() => {
+      expect(onSave4).toHaveBeenCalledTimes(1)
     })
     expect(document.querySelector('[data-bot-variant-reset-confirm=""]')).toBeNull()
-    expect(onReset3).not.toHaveBeenCalled()
+    expect(onReset4).not.toHaveBeenCalled()
   })
 
   it('5. ChatsPanel, DirectChatTopbarButton, and ProfileSettings all display custom backend label "My Custom CLI" instead of raw id', () => {
