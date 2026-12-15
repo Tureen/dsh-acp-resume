@@ -579,3 +579,6 @@
 
 > - **2026-12-15｜隔离实例漏 kill,占了 3080 一小时二十三分钟,还害复现的 kiro 撞端口**。lead 起隔离实例研究 DSH 未读点,发现要登录就放弃——`rm -rf` 报「Directory not empty」没删干净,**进程也没 kill**(kill 写在 `for` 循环里但 pid 文件已被 rm 掉),59415 一直跑着。kiro 之后复现 lingee 问题起隔离时撞了 3080,只能改脚本副本换端口——**lead 留的坑让别人踩**。
 > - **规矩**:① 放弃一个隔离实例 = **先 kill 再 rm**(`cat pid` → `kill` → 确认 `ps -p` 没了 → 再删目录),顺序不能反;② 每次 `iso-dsh.sh` 起的实例,用完**当场**清,不「等会儿一起清」;③ kiro 读出的 `iso-dsh.sh` 三处(端口撞 / `pgrep` 抓错实例 / 只抄一个块)已排进 2.1.1——**脚本里「kill 第一个 `--profile web`」那条最危险,会杀别人的实例**,改按 `$ROOT` 路径过滤。
+
+> - **2026-12-15｜隔离实例同版本号重装,`dsh plugin add` 沿用旧 `node_modules`——测了半天是旧包**。2.1.2 验 E(进群落底)时,主设计师修了 `acpJumpKind` 与容器 padding 两处,重打包装进隔离实例,指标**纹丝不动**(`scrollTop: 836` 而非 `982`);又修一处、再装、还不动。最后直接读隔离实例的实时 DOM 才发现:`dsh plugin add` 看到包名+版本号相同(`2.1.2`),**没有重新解包**,跑的还是第一版。清掉 `profiles/web/node_modules` 重装后一次命中。
+> - **规矩**:① 隔离验收每次换包**必须先 `rm -rf <DSH_HOME>/profiles/web/node_modules`** 再 `plugin add`,或版本号带 `-rc.N` 递增——「装了」和「装对了」是两件事;② **指标不动就先核被测物是什么版本**(`node -e "require('…/node_modules/dsh-acp-resume/package.json').version"` + 核 lib 里有没有你的改动),不是继续改代码——改两轮不动,大概率不是代码问题;③ `scripts/iso-dsh.sh` 应把这条做成硬门:装完 grep 新标志,不在就红。
