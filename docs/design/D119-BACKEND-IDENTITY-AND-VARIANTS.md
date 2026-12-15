@@ -64,3 +64,4 @@
 ## 2.1.0 修订注记（Phase 3.5 / D120）
 - **D116-VERIFY #4 口径 2.1.0 修订为 D120 闭环方案**（详见 [D120-HANDOFF-LOOP.md](D120-HANDOFF-LOOP.md)）：删掉 `postToGroupRoom` 的 `direct-mention` 自动收；用户直接 `@ B` 时交接保持 `pending` 并随 B 的轮次头资源（`dsh://group/<id>/turn-header`）带入，由 B 通过 `claim_handoff` / `decline_handoff` 自行处置；B 拒接（`bot-declined`，入右栏「Bot 没接」不计入 `decisionCount`）或 30 分钟过期（`expired`）后，人可点「手动允许」重新触发或永久「忽略」。
 - **受阻分流**：`blockedOn` 指向群内另一项前置任务的工作事项移入看板「等待中」，不计入 `decisionCount`、不进「待你拍板」、不亮左列琥珀；新建 `todo` 指定负责人仅排期，零唤醒且不进待办。
+- **2.1.0 修订 D112 运行卡左缘与折叠尾窗（Phase 3.6）**：运行卡去掉 2px 品牌蓝左缘（保留异常 `error`/`warning` 与右栏受阻琥珀左缘）；折叠态改为展开态同套 `SECONDARY_ROW_TEXT_STYLE`（13px/24px）+ 图标/耗时 + 固定 `200px`（6 行）`overflow-y: hidden` 无滚动条裁剪窗 + 末尾 1 个 `acp-live-caret`（`opacity` 合成层 `1s steps(1)`，`prefers-reduced-motion: reduce` 静态）。

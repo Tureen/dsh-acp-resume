@@ -439,12 +439,15 @@ describe('D113 Client Behavioral & Mutation-Guard Suite (A1-A11, B1-B9)', () => 
     }
     // A5: 10 streaming frames caused ZERO re-renders of GroupRoomView (and therefore 0 re-renders of settled GroupReplyCard & GroupMemberMenu)!
     expect(roomGetSnapshotSpy.mock.calls.length).toBe(roomSnapsBeforeStream)
-    // A11: Latest tail line renders cleanly without `<TextShimmer>` clipping during active streaming and allows 2-line wrap!
+    // A11 + Phase 3.6: Latest tail line renders cleanly without `<TextShimmer>` clipping during active streaming,
+    // aligns with expanded single-line nowrap + ellipsis typography, and renders `[data-live-caret]`.
     const latestLine = container.querySelector('[data-room-live-tail-latest]') as HTMLElement
     expect(latestLine).not.toBeNull()
     expect(latestLine.querySelector('[data-shimmer]')).toBeNull()
-    const textSpan = latestLine.firstElementChild as HTMLElement
-    expect(textSpan.style.whiteSpace).toBe('normal')
+    expect(latestLine.querySelector('[data-live-caret]')).not.toBeNull()
+    const textSpan = latestLine.querySelector('span > span') as HTMLElement
+    expect(textSpan.style.whiteSpace).toBe('nowrap')
+    expect(textSpan.style.textOverflow).toBe('ellipsis')
   })
 
   it('A6, B1, B3 & B7 (behavioral): Focus Direct View idle header has 回到顶部, isolated draft key, unreported context ring (no peer leak); room removes static member pill & same-cwd suffix & overlays hover actions', () => {

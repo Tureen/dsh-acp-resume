@@ -44,7 +44,7 @@ import { ContextRingIcon, formatUsedPercent, UsageBar, usagePercentOf, usageVisi
 import { groupDraftKey, groupFocusDraftKey, readComposerDraft, writeComposerDraft } from './draft-storage.ts'
 import type { FollowTurn } from './live-source.ts'
 import type { LiveFrame } from '../live-buffer.ts'
-import { isContextCompactedDrop, type TurnUsage } from '../turn-events.ts'
+import { isContextCompactedDrop, type ToolKindName, type TurnUsage } from '../turn-events.ts'
 import { resolveImplicitGroupReplyTarget } from '../group-reply-target.ts'
 import { extractReplyHandoffProposals, parseRoomMentions, type AmbiguousMention, type MentionCandidate } from '../room-mentions.ts'
 import type { PanelTranslate } from './locales.ts'
@@ -60,7 +60,9 @@ import {
   IconChevronDownOutlineRegular,
   IconEllipsisOutlineRegular,
   IconSettingsOutlineRegular,
+  IconSparkleRegular,
   IconStopFillRegular,
+  IconThinkOutlineRegular,
   ImageLightbox,
   META_DOT_COMPACT_STYLE,
   META_DOT_INLINE_STYLE,
@@ -72,13 +74,14 @@ import {
   Pill,
   ReplyGlyph,
   SECONDARY_INLINE_TEXT_STYLE,
+  SECONDARY_ROW_TEXT_STYLE,
   Tag,
   TextShimmer,
   type MenuEntry,
 } from './panel-chrome.tsx'
-import { formatPanelDuration, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
+import { formatPanelDuration, formatSettledDuration, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 import { shortenDisplayPath } from './path-display.ts'
-import { TurnBlocks, type ViewBlock } from './turn-blocks.tsx'
+import { toolIcon, TurnBlocks, type ViewBlock } from './turn-blocks.tsx'
 import type {
   ChatSettingsActions,
   DetailSource,
@@ -339,31 +342,40 @@ export function extractProcessBlocks(blocks: readonly ViewBlock[], hasMainOutput
 }
 
 /** One compact step line shown inside the fixed-height running tail window (D105). */
+/** Phase 3.6: Collapsed running tail window metrics derived directly from expanded TurnBlocks rows (6 visible rows). */
+export const LIVE_TAIL_ROW_HEIGHT = 28
+export const LIVE_TAIL_ROW_GAP = 4
+export const LIVE_TAIL_VISIBLE_ROWS = 6
+export const LIVE_TAIL_PADDING_Y = 12
+/** Exact formula: 6 * 28 + 5 * 4 + 12 = 200px. */
+export const LIVE_TAIL_WINDOW_HEIGHT =
+  LIVE_TAIL_VISIBLE_ROWS * LIVE_TAIL_ROW_HEIGHT
+  + (LIVE_TAIL_VISIBLE_ROWS - 1) * LIVE_TAIL_ROW_GAP
+  + LIVE_TAIL_PADDING_Y
+
 export interface LiveTailLine {
   readonly key: string
   readonly kind: 'tool' | 'thought' | 'text' | 'waiting'
   readonly text: string
+  readonly toolKind?: ToolKindName
+  readonly durationMs?: number
   readonly running: boolean
   readonly failed: boolean
 }
 
-function cleanLiveStepLine(raw: string, maxChars = 96): string {
-  const cleaned = raw
+function cleanLiveStepLine(raw: string): string {
+  return raw
     .replace(/^\s*#{1,6}\s+/, '')
     .replace(/^\s*[-*+]\s+/, '')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/\s+/g, ' ')
     .trim()
-  if (cleaned === '') return ''
-  const chars = Array.from(cleaned)
-  return chars.length <= maxChars ? cleaned : `${chars.slice(0, maxChars).join('')}…`
 }
 
 /**
- * Build chronological multi-line process steps for a running Group Room Bot card (D105):
- * - Strips `steer` blocks and noise prefixes (`正在回复…` / `思考中…`).
- * - Surfaces recent tool calls, thought lines, and streaming text lines like a live terminal tail
- *   so users see what the Bot just did and is doing now without leaving the room.
+ * Build chronological multi-line process steps for a running Group Room Bot card (D105 + Phase 3.6):
+ * - Strips `steer` blocks and noise prefixes (`正在回复…` / `思考中…`), keeping full text (horizontal width ellipsis only).
+ * - Preserves `toolKind` and settled duration so collapsed rows share the exact icon/typography/duration grammar of expanded `TurnBlocks`.
  */
 export function extractLiveTailLines(
   blocks: readonly ViewBlock[] | undefined,
@@ -387,24 +399,33 @@ export function extractLiveTailLines(
     const block = blocks[i]!
     if (block.kind === 'steer') continue
     if (block.kind === 'tool') {
-      const title = cleanLiveStepLine(block.title?.trim() || '', 96) || t('roomRunningStatus')
+      const title = cleanLiveStepLine(block.title?.trim() || '') || t('roomRunningStatus')
       const running = block.status === 'in_progress' || block.status === 'pending'
+      const durationMs = !running && block.startedAt !== undefined && block.endedAt !== undefined && block.endedAt >= block.startedAt
+        ? block.endedAt - block.startedAt
+        : undefined
       pushLine({
         key: `tool:${block.toolCallId}:${i}`,
         kind: 'tool',
         text: title,
+        ...(block.toolKind === undefined ? {} : { toolKind: block.toolKind }),
+        ...(durationMs === undefined ? {} : { durationMs }),
         running,
         failed: block.status === 'failed',
       })
       continue
     }
     if (block.kind === 'thought') {
-      const lines = block.text.split('\n').map(l => cleanLiveStepLine(l, 96)).filter(Boolean)
+      const lines = block.text.split('\n').map(l => cleanLiveStepLine(l)).filter(Boolean)
       if (lines.length > 0) {
+        const durationMs = block.startedAt !== undefined && block.endedAt !== undefined && block.endedAt >= block.startedAt
+          ? block.endedAt - block.startedAt
+          : undefined
         pushLine({
           key: `thought:${i}`,
           kind: 'thought',
           text: lines[lines.length - 1]!,
+          ...(durationMs === undefined ? {} : { durationMs }),
           running: false,
           failed: false,
         })
@@ -412,7 +433,7 @@ export function extractLiveTailLines(
       continue
     }
     if (block.kind === 'text') {
-      const lines = block.text.split('\n').map(l => cleanLiveStepLine(l, 96)).filter(Boolean)
+      const lines = block.text.split('\n').map(l => cleanLiveStepLine(l)).filter(Boolean)
       const tailSlice = lines.slice(-2)
       for (let j = 0; j < tailSlice.length; j += 1) {
         pushLine({
@@ -677,11 +698,11 @@ const styles = {
     padding: '4px 8px',
     cursor: 'pointer',
   },
-  // 1.9.4.1 Bug ④ + D114/1.9.8: Expanded running process box keeps the 112px floor of the collapsed tail box
-  // without any leftover rounded/bordered card shell (pure D112 borderless layout beside the 2px blue left edge).
+  // 1.9.4.1 Bug ④ + D114/1.9.8 + Phase 3.6: Expanded running process box keeps the 200px floor of the collapsed tail box
+  // without any rounded/bordered card shell or left edge.
   liveExpandedBox: {
     ...READING_COLUMN_STYLE,
-    minHeight: 112,
+    minHeight: LIVE_TAIL_WINDOW_HEIGHT,
     display: 'flex',
     flexDirection: 'column',
     gap: 8,
@@ -882,13 +903,14 @@ const styles = {
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
+  // Phase 3.6 (D112 revision): Running card carries NO decorative 2px blue left border;
+  // activity is signaled by live tail scrolling + header status + stop button + 1 terminal caret.
   runningCardRow: {
     ...READING_COLUMN_STYLE,
     display: 'flex',
     flexDirection: 'column',
     gap: 8,
-    padding: '2px 2px 12px 10px',
-    borderLeft: '2px solid var(--dsw-alias-state-business-primary)',
+    padding: '2px 2px 12px 2px',
     borderBottom: '0.5px solid var(--dsw-alias-border-l1)',
   },
   replyQuietFooter: {
@@ -972,21 +994,20 @@ const styles = {
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
-  // D105 / 1.9.4.1 Bug ④ + D114/1.9.8: Locked 112px (~5 rows) borderless live process tail window
-  // (no rounded card shell or border; pure whitespace beside the 2px blue left edge, zero expand/collapse drift).
+  // Phase 3.6: Collapsed running viewport = expanded TurnBlocks typography inside a fixed 200px (6 rows)
+  // borderless clipping window (`overflowY: 'hidden'`, zero scrollbar, no manual scroll, auto tail-follow).
   liveTailBox: {
     ...READING_COLUMN_STYLE,
-    height: 112,
-    minHeight: 112,
-    maxHeight: 112,
+    height: LIVE_TAIL_WINDOW_HEIGHT,
+    minHeight: LIVE_TAIL_WINDOW_HEIGHT,
+    maxHeight: LIVE_TAIL_WINDOW_HEIGHT,
     flex: 'none',
-    overflowY: 'auto',
+    overflowY: 'hidden',
     overflowX: 'hidden',
-    overscrollBehaviorY: 'auto',
     display: 'flex',
     flexDirection: 'column',
-    gap: 2,
-    padding: '2px 0',
+    gap: LIVE_TAIL_ROW_GAP,
+    padding: '6px 0',
     borderRadius: 0,
     background: 'transparent',
     border: 'none',
@@ -1086,36 +1107,47 @@ const styles = {
   },
   liveTailLine: {
     display: 'flex',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     gap: 6,
-    minHeight: 20,
+    minHeight: LIVE_TAIL_ROW_HEIGHT,
+    padding: '2px 0',
+    boxSizing: 'border-box',
     flex: 'none',
-    fontSize: FONT_SIZE_SMALL,
-    lineHeight: '20px',
+    ...SECONDARY_ROW_TEXT_STYLE,
+    minWidth: 0,
+    overflow: 'hidden',
+  },
+  liveTailIcon: {
+    flex: 'none',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    color: 'var(--dsw-alias-label-secondary)',
+  },
+  liveTailTextWrap: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    flex: '1 1 auto',
     minWidth: 0,
     overflow: 'hidden',
   },
   liveTailText: {
-    flex: '1 1 auto',
+    flex: '0 1 auto',
     minWidth: 0,
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
-  liveTailTextLatest: {
-    flex: '1 1 auto',
-    minWidth: 0,
-    display: '-webkit-box',
-    WebkitLineClamp: 2,
-    WebkitBoxOrient: 'vertical',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'normal',
-    overflowWrap: 'anywhere',
+  liveTailDuration: {
+    flex: 'none',
+    marginLeft: 8,
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontVariantNumeric: 'tabular-nums',
+    whiteSpace: 'nowrap',
   },
   liveTailOld: {
     color: 'var(--dsw-alias-label-tertiary)',
-    opacity: 0.72,
   },
   liveTailRecent: {
     color: 'var(--dsw-alias-label-secondary)',
@@ -2882,7 +2914,6 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   const cardKey = explicitCardKey ?? `${inFlight?.handoffRootPostSeq ?? inFlight?.inReplyToSeq ?? 0}:${member.chatId}`
   const processTriggerRef = useRef<HTMLButtonElement>(null)
   const tailScrollRef = useRef<HTMLDivElement>(null)
-  const tailPinnedRef = useRef(true)
   const [frame, setFrame] = useState<Extract<LiveFrame, { kind: 'snapshot' }> | undefined>(undefined)
 
   // Observe live stream while visible so the tail window tracks current actions; stops immediately on leave (D46).
@@ -2916,13 +2947,9 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
     [liveBlocks, t],
   )
 
-  // Auto-scroll the fixed-height tail window to the latest step; re-pin when collapsing back from expanded (1.9.4.1 Bug ④).
-  const prevExpandedRef = useRef(expanded)
+  // Phase 3.6: Auto-scroll the fixed-height clipped (`overflowY: 'hidden'`) tail window to the latest step on every update.
   useLayoutEffect(() => {
-    const justCollapsed = prevExpandedRef.current && !expanded
-    prevExpandedRef.current = expanded
-    if (justCollapsed) tailPinnedRef.current = true
-    if (expanded || !tailPinnedRef.current) return
+    if (expanded) return
     const el = tailScrollRef.current
     if (el !== null) el.scrollTop = el.scrollHeight
   }, [expanded, tailLines])
@@ -3042,7 +3069,6 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
       style={styles.runningCardRow}
       data-room-card-key={cardKey}
       data-room-running-card={member.chatId}
-      data-room-running-accent=""
       data-room-running-expanded={expanded ? '' : undefined}
       data-room-flash-highlight={flashHighlight ? '' : undefined}
       data-detail-offscreen={!tabVisible ? '' : undefined}
@@ -3066,7 +3092,16 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
                   key={line.key}
                   style={{ ...styles.liveTailLine, ...(idx === tailLines.length - 1 ? styles.liveTailLatest : styles.liveTailRecent) }}
                 >
-                  <span style={styles.liveTailText}>{line.text}</span>
+                  <span style={styles.liveTailIcon} aria-hidden="true">
+                    {line.kind === 'tool'
+                      ? toolIcon(line.toolKind)
+                      : line.kind === 'thought'
+                        ? <IconThinkOutlineRegular size={14} />
+                        : <IconSparkleRegular size={14} />}
+                  </span>
+                  <span style={styles.liveTailTextWrap}>
+                    <span style={styles.liveTailText}>{line.text}</span>
+                  </span>
                 </div>
               ))}
             </>
@@ -3079,10 +3114,6 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
           data-room-live-tail={member.chatId}
           data-room-live-summary={member.chatId}
           data-room-reading-col=""
-          onScroll={e => {
-            const el = e.currentTarget
-            tailPinnedRef.current = (el.scrollHeight - el.scrollTop - el.clientHeight) <= 12
-          }}
           onClick={handleTailClick}
         >
           {tailLines.map((line, idx) => {
@@ -3095,6 +3126,11 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
                 : isRecent
                   ? styles.liveTailRecent
                   : styles.liveTailOld
+            const rowIcon = line.kind === 'tool'
+              ? toolIcon(line.toolKind)
+              : line.kind === 'thought'
+                ? <IconThinkOutlineRegular size={14} />
+                : <IconSparkleRegular size={14} />
             return (
               <div
                 key={line.key}
@@ -3103,11 +3139,20 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
                 data-room-live-tail-latest={isLatest ? '' : undefined}
                 title={line.text}
               >
-                <span style={isLatest ? styles.liveTailTextLatest : styles.liveTailText}>
-                  {isLatest && (liveBlocks === undefined || liveBlocks.length === 0)
-                    ? <TextShimmer active={tabVisible}>{line.text}</TextShimmer>
-                    : line.text}
+                <span style={styles.liveTailIcon} aria-hidden="true">{rowIcon}</span>
+                <span style={styles.liveTailTextWrap}>
+                  <span style={styles.liveTailText}>
+                    {isLatest && (liveBlocks === undefined || liveBlocks.length === 0)
+                      ? <TextShimmer active={tabVisible}>{line.text}</TextShimmer>
+                      : line.text}
+                  </span>
+                  {isLatest ? (
+                    <span className="acp-live-caret" data-live-caret="" aria-hidden="true" />
+                  ) : null}
                 </span>
+                {line.durationMs !== undefined ? (
+                  <span style={styles.liveTailDuration}>{formatSettledDuration(t, line.durationMs)}</span>
+                ) : null}
               </div>
             )
           })}

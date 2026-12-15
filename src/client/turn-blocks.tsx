@@ -268,7 +268,7 @@ export function keptPart(truncated: unknown): 'head' | 'tail' | undefined {
 }
 
 /** The leading icon per tool kind (the official tool rows' glyphs, at their 14px size). */
-function toolIcon(kind: ToolKindName | undefined): ReactNode {
+export function toolIcon(kind: ToolKindName | undefined): ReactNode {
   switch (kind) {
     case 'read': return <IconBrowseOutlineRegular size={14} />
     case 'search': return <IconSearchOutlineRegular size={14} />
