@@ -1485,7 +1485,7 @@ const styles = {
     gap: 6,
     minWidth: 0,
     flex: 1,
-    overflow: 'hidden',
+    overflow: 'visible',
   },
   focusHeaderSep: {
     color: 'var(--dsw-alias-label-tertiary)',
@@ -1520,7 +1520,7 @@ const styles = {
   focusSettingsPopover: {
     position: 'absolute',
     top: 'calc(100% + 4px)',
-    right: 0,
+    left: 0,
     width: 280,
     maxWidth: 'calc(100vw - 32px)',
     padding: '8px 10px',
@@ -1528,7 +1528,7 @@ const styles = {
     border: '0.5px solid var(--dsw-alias-border-l2)',
     background: 'var(--dsw-alias-bg-layer-1)',
     boxShadow: 'var(--dsw-alias-elevation-2, var(--dsw-shadow-md, none))',
-    zIndex: 20,
+    zIndex: 30,
   },
   focusReplyFoldBtn: {
     ...GHOST_LINK_STYLE,
@@ -1676,6 +1676,7 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   groupId,
   entry,
   now,
+  focusMode = false,
   onReadImage,
   onOpenLightbox,
   t,
@@ -1683,18 +1684,21 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   readonly groupId: string
   readonly entry: PanelGroupUserPost
   readonly now: number
+  readonly focusMode?: boolean
   readonly onReadImage?: (groupId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
   readonly onOpenLightbox: (src: string, alt: string) => void
   readonly t: PanelTranslate
 }): ReactNode {
-  const isMemo = entry.mentions.length === 0
+  const isMemo = !focusMode && entry.mentions.length === 0
   const recipients = useMemo<readonly string[]>(() => {
     if (entry.mentionNames !== undefined && entry.mentionNames.length > 0) return entry.mentionNames
     return entry.mentions
   }, [entry.mentionNames, entry.mentions])
+  // D123 M3: Focus Direct is 1:1 with the focused Bot; omit redundant `→ <Bot>` target pill on user bubbles.
+  const showRecipients = !focusMode && recipients.length > 0
   const isSteer = entry.steered === true
   const isHandoff = entry.handoff !== undefined
-  const hasTags = recipients.length > 0 || isSteer || isHandoff || isMemo
+  const hasTags = showRecipients || isSteer || isHandoff || isMemo
   const images = entry.images ?? []
   const files = entry.files ?? []
   const [copiedPost, setCopiedPost] = useState(false)
@@ -1757,7 +1761,7 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   ) : null
   const footerNode = (
     <>
-      {recipients.length > 0 ? (
+      {showRecipients ? (
         <Tag tone="info">
           <span
             style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
@@ -1780,13 +1784,13 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
       ) : null}
       {isSteer ? (
         <>
-          {recipients.length > 0 || isMemo ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
+          {showRecipients || isMemo ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
           <Tag tone="info"><span data-room-steer-badge="">{t('roomSteerBadge')}</span></Tag>
         </>
       ) : null}
       {isHandoff ? (
         <>
-          {recipients.length > 0 || isMemo || isSteer ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
+          {showRecipients || isMemo || isSteer ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
           <Tag tone="info"><span data-room-handoff-badge="">{t('roomHandoffBadge')}</span></Tag>
         </>
       ) : null}
@@ -3927,7 +3931,8 @@ export function GroupRoomView({
     virtualized: true,
   })
 
-  // F18: Focus the group composer on entering/switching groups unless user is inside a dialog or search input.
+  // F18 + D123 M4: Focus the composer on entering/switching groups OR switching Focus Direct target
+  // unless user is inside a dialog or search input.
   useEffect(() => {
     if (!tabVisible) return
     const active = document.activeElement
@@ -3939,7 +3944,7 @@ export function GroupRoomView({
       if (cur instanceof HTMLElement && (cur.closest('[role="dialog"]') !== null || cur.matches('input, textarea'))) return
       textareaRef.current?.focus({ preventScroll: true })
     })
-  }, [activeGroup.id, tabVisible])
+  }, [activeGroup.id, focusChatId, tabVisible])
 
   // D123 Decision #5: In-place expansion state for collapsed direct-chat strips inside Group Room.
   const [expandedDirectClusters, setExpandedDirectClusters] = useState<ReadonlySet<string>>(() => new Set())
@@ -4544,7 +4549,7 @@ export function GroupRoomView({
     setStagedFiles([])
     setDraggingFiles(false)
     setLightboxImage(undefined)
-  }, [group.id])
+  }, [group.id, focusChatId])
 
   const openLightbox = useCallback((src: string, alt: string) => {
     setLightboxImage({ src, alt })
@@ -5258,6 +5263,7 @@ export function GroupRoomView({
             groupId={activeGroup.id}
             entry={item.entry}
             now={now}
+            focusMode={focusedMember !== undefined}
             onReadImage={onReadImage}
             onOpenLightbox={openLightbox}
             t={t}
@@ -5556,10 +5562,12 @@ export function GroupRoomView({
                 size="sm"
                 variant="ghost"
                 style={{ ...GHOST_LINK_STYLE, padding: '0 6px', height: 26, flex: 'none' }}
+                aria-label={t('roomFocusBackToGroup')}
+                title={activeGroup.name}
                 data-focus-back-to-group=""
                 onClick={() => { onFocusChat?.(undefined) }}
               >
-                {t('roomFocusBackToGroup')}
+                {`← ${shortDisplayName(activeGroup.name)}`}
               </Button>
               <span style={styles.focusHeaderSep} aria-hidden="true">›</span>
               {members.length > 1 ? (
@@ -5607,10 +5615,8 @@ export function GroupRoomView({
                   <h2 style={styles.heading} title={focusedMember.name} data-room-title="">{focusedMember.name}</h2>
                 </>
               )}
-            </div>
-            <div style={styles.headerActions}>
               {settings !== undefined ? (
-                <div ref={focusSettingsRef} style={{ position: 'relative', display: 'inline-flex' }}>
+                <div ref={focusSettingsRef} style={{ position: 'relative', display: 'inline-flex', marginLeft: 4 }}>
                   <button
                     type="button"
                     style={styles.focusModelTrigger}
@@ -5633,11 +5639,18 @@ export function GroupRoomView({
                   </button>
                   {focusSettingsOpen ? (
                     <div style={styles.focusSettingsPopover} role="dialog" aria-label={t('sessionSettings')} data-focus-settings-popover="">
-                      <ChatSettingsForm chat={focusedMember.chat} actions={settings} t={t} />
+                      <ChatSettingsForm
+                        key={`${focusedMember.chat.chatId}:${focusedMember.chat.active ? 'live' : 'released'}:${focusedMember.chat.remoteSessionId ?? ''}`}
+                        chat={focusedMember.chat}
+                        actions={settings}
+                        t={t}
+                      />
                     </div>
                   ) : null}
                 </div>
               ) : null}
+            </div>
+            <div style={styles.headerActions}>
               {/* D113 A6: Always render Focus header `⋯` menu so「回到顶部」is reachable even when idle. */}
               <Menu
                 open={focusMoreOpen}
@@ -5915,7 +5928,7 @@ export function GroupRoomView({
               paddingEnd={48}
               followBottom={roomScroll.followingTail && expandedKey === undefined && !collapsePausedFollow}
               jumpNonce={roomScroll.jumpNonce}
-              resetKey={activeGroup.id}
+              resetKey={`${activeGroup.id}:${focusChatId ?? ''}`}
               tailSignal={`${flowItems.length}:${lastEntrySeq}`}
               virtualizerRef={roomVirtualizerRef}
               dataAttributes={{ 'data-room-stream': '' }}

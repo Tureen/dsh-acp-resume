@@ -1426,6 +1426,7 @@ const BoardMemberCard = memo(function BoardMemberCard({
         title={t('boardOwnerWritable')}
         data-domain-board={board.chatId}
         data-domain-board-empty={board.chatId}
+        data-board-highlighted={highlighted ? 'true' : undefined}
       >
         <BotAvatar botId={board.botId} chatId={board.chatId} name={board.authorName} avatar={avatar} size={16} badge={avatarBadge} still />
         <span style={styles.emptyBoardOwner} title={board.authorName}>{board.authorName}</span>
@@ -1446,7 +1447,7 @@ const BoardMemberCard = memo(function BoardMemberCard({
   const hiddenPitfallCount = Math.max(0, tiered.pitfalls.length - visiblePitfalls.length)
 
   return (
-    <div style={cardStyle} data-domain-board={board.chatId}>
+    <div style={cardStyle} data-domain-board={board.chatId} data-board-highlighted={highlighted ? 'true' : undefined}>
       <div style={{ ...styles.itemHeader, alignItems: 'center' }} title={t('boardOwnerWritable')}>
         <div style={styles.boardTitleGroup}>
           <BotAvatar botId={board.botId} chatId={board.chatId} name={board.authorName} avatar={avatar} size={18} badge={avatarBadge} still />
@@ -2564,7 +2565,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                       avatarBadge={avatarInfo?.badge}
                       cwd={cwdByChatId?.get(board.chatId)}
                       expanded={expandedBoards.has(board.chatId)}
-                      highlighted={(highlighted?.kind === 'board' && highlighted.id === board.chatId) || focusBot?.chatId === board.chatId}
+                      highlighted={highlighted?.kind === 'board' && highlighted.id === board.chatId}
                       now={now}
                       canClear={onClearBoard !== undefined}
                       onToggleExpand={toggleBoard}

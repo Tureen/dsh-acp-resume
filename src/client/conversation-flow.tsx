@@ -1087,6 +1087,7 @@ export function VirtualizedFlowList({
       data-virtual-flow=""
       data-virtual-total={count}
       data-virtual-mounted={items.length}
+      data-virtual-reset-key={resetKey}
       data-reading-spacer={effectivePaddingEnd}
       onLoadCapture={handleImageLoadCapture}
       {...dataAttributes}
