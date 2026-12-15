@@ -1564,7 +1564,7 @@ const styles = {
   focusSettingsPopover: {
     position: 'absolute',
     top: 'calc(100% + 4px)',
-    left: 0,
+    right: 0,
     width: 280,
     maxWidth: 'calc(100vw - 32px)',
     padding: '8px 10px',

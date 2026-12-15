@@ -327,7 +327,7 @@ describe('D123 M1–M4 Focus Direct Polish', () => {
     fireEvent.click(modelTrigger)
     const popover = container.querySelector('[data-focus-settings-popover]') as HTMLElement
     expect(popover).not.toBeNull()
-    expect(popover.style.left).toBe('0px')
+    expect(popover.style.right).toBe('0px')
     await waitFor(() => { expect(readOptions).toHaveBeenCalledTimes(1) })
 
     // M2b: Changing remoteSessionId remounts ChatSettingsForm and reloads options
