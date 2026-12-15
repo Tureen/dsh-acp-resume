@@ -523,17 +523,59 @@ function buildFocusedFlowItems<M extends FlowMemberLike>(
   focusedMember: M,
 ): readonly OrderedRoomFlowItem<M>[] {
   const targetId = focusedMember.chatId
+  const runningMember = roomRunningMembers.find(m => m.chatId === targetId)
+  const connectingItem = runningMember === undefined ? connectingMembers.find(c => c.member.chatId === targetId) : undefined
+  const isTargetActive = runningMember !== undefined || connectingItem !== undefined
+
+  // Pre-scan max reply seq per post so steered posts know whether a reply settled after them (D123 H3).
+  const maxReplySeqByPost = new Map<number, number>()
+  for (const entry of scopedEntries) {
+    if (entry.kind === 'reply' && entry.chatId === targetId && entry.inReplyToSeq > 0) {
+      const prev = maxReplySeqByPost.get(entry.inReplyToSeq)
+      if (prev === undefined || entry.seq > prev) maxReplySeqByPost.set(entry.inReplyToSeq, entry.seq)
+    }
+  }
+
+  type FocusedSlot =
+    | { readonly kind: 'post'; readonly post: PanelGroupUserPost }
+    | { readonly kind: 'system'; readonly entry: PanelGroupSystemNotice }
+  const slots: FocusedSlot[] = []
   const posts: PanelGroupUserPost[] = []
   const repliesByPost = new Map<number, PanelGroupReplyPost[]>()
+  const steerPostsByPost = new Map<number, PanelGroupUserPost[]>()
   const orphanReplies: PanelGroupReplyPost[] = []
 
   for (const entry of scopedEntries) {
-    if (entry.kind === 'system') continue
-    if (entry.kind === 'post') {
-      if (entry.mentions.includes(targetId)) {
-        posts.push(entry)
-        repliesByPost.set(entry.seq, [])
+    if (entry.kind === 'system') {
+      // D123 H4: Preserve ONLY this Bot's `session-rebuilt` divider in chronological position.
+      if (entry.event === 'session-rebuilt' && entry.chatId === targetId) {
+        slots.push({ kind: 'system', entry })
       }
+      continue
+    }
+    if (entry.kind === 'post') {
+      if (!entry.mentions.includes(targetId)) continue
+      // D123 H3: Attach steered (`补充`) post into the owning post block right above the running/settled reply.
+      if (entry.steered === true) {
+        let ownerSeq: number | undefined
+        for (let i = posts.length - 1; i >= 0; i -= 1) {
+          const prevPost = posts[i]!
+          const settledSeq = maxReplySeqByPost.get(prevPost.seq)
+          if (isTargetActive || (settledSeq !== undefined && settledSeq > entry.seq)) {
+            ownerSeq = prevPost.seq
+            break
+          }
+        }
+        if (ownerSeq !== undefined) {
+          const list = steerPostsByPost.get(ownerSeq) ?? []
+          list.push(entry)
+          steerPostsByPost.set(ownerSeq, list)
+          continue
+        }
+      }
+      slots.push({ kind: 'post', post: entry })
+      posts.push(entry)
+      repliesByPost.set(entry.seq, [])
     } else if (entry.chatId === targetId) {
       if (entry.inReplyToSeq > 0 && repliesByPost.has(entry.inReplyToSeq)) {
         repliesByPost.get(entry.inReplyToSeq)!.push(entry)
@@ -543,8 +585,6 @@ function buildFocusedFlowItems<M extends FlowMemberLike>(
     }
   }
 
-  const runningMember = roomRunningMembers.find(m => m.chatId === targetId)
-  const connectingItem = runningMember === undefined ? connectingMembers.find(c => c.member.chatId === targetId) : undefined
   const activePostSeq = runningMember?.chat.inFlight?.inReplyToSeq
     ?? connectingItem?.postSeq
     ?? posts.at(-1)?.seq
@@ -554,8 +594,19 @@ function buildFocusedFlowItems<M extends FlowMemberLike>(
     const pSeq = orphan.inReplyToSeq > 0 ? orphan.inReplyToSeq : orphan.seq
     out.push({ kind: 'reply', key: `${pSeq}:${targetId}:orphan:${orphan.seq}`, postSeq: pSeq, entry: orphan })
   }
-  for (const post of posts) {
+  for (const slot of slots) {
+    if (slot.kind === 'system') {
+      out.push({ kind: 'system', key: `sys:${slot.entry.seq}`, entry: slot.entry })
+      continue
+    }
+    const post = slot.post
     out.push({ kind: 'post', key: `post:${post.seq}`, entry: post })
+    const steered = steerPostsByPost.get(post.seq)
+    if (steered !== undefined) {
+      for (const s of steered) {
+        out.push({ kind: 'post', key: `post:${s.seq}`, entry: s })
+      }
+    }
     const replies = [...(repliesByPost.get(post.seq) ?? [])].sort((a, b) => (a.at - b.at) || (a.seq - b.seq))
     const hasActiveHere = activePostSeq === post.seq && (runningMember !== undefined || connectingItem !== undefined)
     const latestSeq = replies.at(-1)?.seq

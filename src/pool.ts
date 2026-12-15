@@ -3349,6 +3349,30 @@ export class AcpSessionPool {
     return { images: normalized, blocks }
   }
 
+  /**
+   * Append a Focus Direct mid-turn steer (`补充`) post into `groups/<groupId>.jsonl` so the steered
+   * supplement is persisted and visible as a user bubble in Focus Direct View (D123 H3).
+   */
+  recordGroupMemberSteer(groupId: string, chatId: string, rawText: string): GroupUserPost | undefined {
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined || !group.members.some(m => m.chatId === chatId)) return undefined
+    const entry = this.registry.get(chatId)
+    if (entry === undefined) return undefined
+    const text = rawText.trim()
+    if (text === '') return undefined
+    const name = this.displayNameForMember(entry)
+    return this.groupLog.append(groupId, {
+      kind: 'post',
+      at: Date.now(),
+      author: 'user',
+      text,
+      mentions: [chatId],
+      mentionNames: [name],
+      steered: true,
+      direct: true,
+    }) as GroupUserPost
+  }
+
   /** Find the Group that currently contains `chatId`, if any (D103). */
   groupOfChat(chatId: string): GroupRecord | undefined {
     return this.listGroups().find(g => g.members.some(m => m.chatId === chatId))

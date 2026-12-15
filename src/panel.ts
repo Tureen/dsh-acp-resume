@@ -970,11 +970,18 @@ export class AcpResumePanelService extends TypertRemoteService {
     return this.runDirectSend(id, message, undefined, validatedImages, validatedFiles)
   }
 
-  /** Steer an in-flight turn of an isolated standalone workbench chat (D96). */
+  /** Steer an in-flight turn of an isolated standalone workbench chat (D96); group members also log a steered direct post (D123 H3). */
   @Remote
   async workbenchSteer(chatId: string, message: string): Promise<{ readonly queued: boolean; readonly messageId?: string }> {
     const id = this.workbenchChat(chatId)
-    return await this.runSteer(id, message)
+    const result = await this.runSteer(id, message)
+    if (result.queued) {
+      const group = this.pool.groupOfChat?.(id)
+      if (group !== undefined) {
+        this.pool.recordGroupMemberSteer?.(group.id, id, message)
+      }
+    }
+    return result
   }
 
   /** Release the live process of an isolated standalone workbench chat (D96). */
