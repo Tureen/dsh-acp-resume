@@ -3094,8 +3094,8 @@ const GroupReplyCard = memo(function GroupReplyCard({
 
 /**
  * Live running member card inside the Group Room (D100 D + D105 balance):
- * - Collapsed: 1-line status header (status + elapsed, Stop `■`, Reply `↩`, `⋯`) + fixed-height (112px, ~5 rows)
- *   terminal-tail process window showing recent tool/thought steps (newest highlighted, older faded, zero noise prefix).
+ * - Collapsed: 1-line status header (phase + elapsed, Stop `■`) + adaptive tail window capped at
+ *   `LIVE_TAIL_WINDOW_HEIGHT` showing recent tool/thought steps; card actions (展开完整对话 / `⋯`) live in the hover footer (2.1.2).
  * - Expanded: full `TurnBlocks` process view (with `steer` blocks stripped) and neutral header tint.
  */
 const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
@@ -4407,7 +4407,8 @@ export function GroupRoomView({
   const [resettingChats, setResettingChats] = useState<ReadonlySet<string>>(() => new Set())
   const [replyPickerOpen, setReplyPickerOpen] = useState(false)
 
-  // D100 Round-3 #1 / Round-4 #1: Quick reply (`↩`) prefers canonical server-projected member name (`currentMember.name`),
+  // D100 Round-3 #1 / Round-4 #1: Insert an `@` mention for a member (header overflow menu / host picker; the card `↩`
+  // button was removed in 2.1.2). Prefers the canonical server-projected member name (`currentMember.name`),
   // falling back to current Bot profile name (if removed from group) or historical `fallbackName`.
   const handleQuickReply = useCallback((botId: string | undefined, chatId: string, fallbackName: string) => {
     const currentMember = members.find(m => m.chatId === chatId)
