@@ -26,6 +26,8 @@ export interface ImplicitGroupReplyEntry {
   readonly mentions?: readonly string[]
   readonly routedToHost?: true
   readonly routedToLastReplier?: true
+  /** Focus Direct turn (`postToGroupMember`, D107); folded into a strip in Group Room and excluded from implicit routing. */
+  readonly direct?: true
 }
 
 export interface ImplicitGroupInFlightMember {
@@ -85,9 +87,11 @@ export function resolveImplicitGroupReplyTarget(
 ): ImplicitGroupReplyTarget | undefined {
   const failedKeys = new Set<string>()
   const postBySeq = new Map<number, ImplicitGroupReplyEntry>()
+  const directPostSeqs = new Set<number>()
   for (const item of entries) {
     if (item.kind === 'post' && item.seq !== undefined) {
       postBySeq.set(item.seq, item)
+      if (item.direct === true) directPostSeqs.add(item.seq)
     }
     if (
       item.kind === 'reply'
@@ -98,12 +102,17 @@ export function resolveImplicitGroupReplyTarget(
       failedKeys.add(`${item.inReplyToSeq}:${item.chatId}`)
     }
   }
+  const isDirectEntry = (item: ImplicitGroupReplyEntry): boolean =>
+    item.direct === true
+    || (item.kind === 'reply' && item.inReplyToSeq !== undefined && directPostSeqs.has(item.inReplyToSeq))
 
-  // Rule 1: Tail non-system/non-handoff entry is an explicit `@` user post -> target its last mentioned member.
+  // Rule 1: Tail non-system/non-handoff/non-direct entry is an explicit `@` user post -> target its last mentioned member.
   let tail: ImplicitGroupReplyEntry | undefined
   for (let i = entries.length - 1; i >= 0; i -= 1) {
-    if (entries[i]!.kind === 'post' || entries[i]!.kind === 'reply') {
-      tail = entries[i]
+    const item = entries[i]!
+    if (isDirectEntry(item)) continue
+    if (item.kind === 'post' || item.kind === 'reply') {
+      tail = item
       break
     }
   }
@@ -133,6 +142,7 @@ export function resolveImplicitGroupReplyTarget(
 
   for (let i = 0; i < entries.length; i += 1) {
     const item = entries[i]!
+    if (isDirectEntry(item)) continue
     if (
       item.kind === 'reply'
       && item.stopReason === 'completed'
@@ -159,12 +169,13 @@ export function resolveImplicitGroupReplyTarget(
   if (inFlightMembers !== undefined && inFlightMembers.length > 0) {
     for (const m of inFlightMembers) {
       if (!memberChatIds.has(m.chatId)) continue
+      if (m.inReplyToSeq !== undefined && directPostSeqs.has(m.inReplyToSeq)) continue
       let blockSeq: number | undefined = m.inReplyToSeq !== undefined && m.inReplyToSeq > 0 ? m.inReplyToSeq : undefined
       if (blockSeq === undefined) {
-        // Infer owning block from newest post mentioning this member; if none, it sits as an orphan card at stream bottom.
+        // Infer owning block from newest non-direct post mentioning this member; if none, it sits as an orphan card at stream bottom.
         for (let i = entries.length - 1; i >= 0; i -= 1) {
           const item = entries[i]!
-          if (item.kind === 'post' && item.mentions?.includes(m.chatId) && item.seq !== undefined) {
+          if (item.kind === 'post' && item.direct !== true && item.mentions?.includes(m.chatId) && item.seq !== undefined) {
             blockSeq = item.seq
             break
           }
@@ -190,9 +201,10 @@ export function resolveImplicitGroupReplyTarget(
     return { chatId: bottomCard.chatId, reason: 'last-replier' }
   }
 
-  // Rule 3: No completed reply or running card yet — scan backwards for an earlier explicit `@` post.
+  // Rule 3: No completed reply or running card yet — scan backwards for an earlier non-direct explicit `@` post.
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const item = entries[i]!
+    if (isDirectEntry(item)) continue
     if (isExplicitMentionPost(item)) {
       const explicit = pickLastExplicitTarget(item, memberChatIds, failedKeys)
       if (explicit !== undefined) return { chatId: explicit, reason: 'last-replier' }

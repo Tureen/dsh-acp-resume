@@ -2393,7 +2393,7 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 ## D124 多卡并行运行态方案 C + 隐式路由最底卡 + 落盘缓存按需探测 + 多实例显示名区分（2026-12-15，2.1.1）
 
 1. **D124 方案 C（修订 D112 条件 ②）**：真机 4 路并发证明去掉左蓝条后「同屏 ≤1 单光标绑死最底卡」在滚动时视口动画归零且 200px 固定尾窗造出 ~170px 空白。改为：① 运行卡卡头品牌蓝 + 阶段文案（`执行工具`/`思考中`/`回复中`）；② 折叠尾窗自适应高（`maxHeight: 200px` 无固定 `height`/`minHeight`）+ 最新行 5% 品牌微底；③ 撤掉 `acp-live-caret`，改为每张可见运行卡头像既有 8px 蓝点做同相 2s 纯 `opacity` 缓呼吸（`1↔0.35`，上限 4 张，离屏与 `prefers-reduced-motion` 下 `animation: none`，结算即卸载）。
-2. **未 `@` 隐式路由改为最底卡优先（修订 D105 规则 2）**：流上方运行中的 Bot 不再劫持最底部刚回复完的成员，按 `(blockSeq, callOrderRank)` 永远瞄准视觉最底部的成员卡。
+2. **未 `@` 隐式路由改为最底卡优先（修订 D105 规则 2）**：隐式路由只看群流里可见的成员卡，按 `(blockSeq, callOrderRank)` 永远瞄准视觉最底部的成员卡——流上方运行中的 Bot 不再劫持最底部刚回复完的成员，专注直聊回复（`direct: true` 折叠条）亦不参与群房间隐式路由（仅直聊记录时回落 `hostChatId`）。
 3. **群行未读绿点（对齐 DSH 主会话）**：`localStorage` 按群存 `lastSeenSeq`，切入该群 + 滚到底 + 页面可见才清绿点；绿点位于头像排状态位（蓝 > 红 > 绿），与右侧琥珀「待拍板」计数并存互不覆盖。
 4. **后端状态落盘缓存 + 按需探测（用户否决后台重试定时器）**：结果按 `command + args + env` 的 SHA-256 落盘（`backend-readiness-cache.json`，TTL 10 分钟），重启秒出；ACP 保持 5s 预算，启动超时保留缓存不灰并显「上次检测：…」，无缓存才显 `unverified` +「点此重试」；打开新建 Bot/直聊下拉触发 `onlyStale` 现探（10s 节流），`src/backend-readiness.ts` 零 `setInterval`/`setTimeout` 轮询。
 5. **同一 CLI 多实例显示名区分与自动发现去重**：`resolveBackendDisplayLabel` 通用规则对所有预置与内置 CLI 生效——`id` 与规范名不同时拼 `{label} ({id})`（如 `灵基 CLI (lingee-prod)`、`Kiro CLI (kiro-work)`），用户 `label` 优先，`discoverBackends` 按 `commandKind` + `presetIdFor` 跳过已显式配置的同款 CLI。

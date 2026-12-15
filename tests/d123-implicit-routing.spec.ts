@@ -169,4 +169,50 @@ describe('D123 Implicit Routing: bottom-most member card wins (upper in-flight c
     rmSync(holdArch, { force: true })
     await Promise.all(r1.wakes)
   })
+
+  it('6. Focus Direct turns (direct: true collapsed strip) NEVER hijack Group Room implicit routing', () => {
+    // ① Architect replied in Group Room (seq 2), then Verif replied in Focus Direct (post seq 3 direct:true, reply seq 4)
+    //    -> implicit routing MUST stay on Architect, NOT Verif!
+    expect(resolveImplicitGroupReplyTarget(
+      [
+        { kind: 'post', seq: 1, mentions: ['chat-arch'] },
+        { kind: 'reply', seq: 2, inReplyToSeq: 1, chatId: 'chat-arch', stopReason: 'completed' },
+        { kind: 'post', seq: 3, mentions: ['chat-verif'], direct: true },
+        { kind: 'reply', seq: 4, inReplyToSeq: 3, chatId: 'chat-verif', stopReason: 'completed' },
+      ],
+      members,
+      'chat-builder',
+    )).toEqual({ chatId: 'chat-arch', reason: 'last-replier' })
+
+    // Running Focus Direct turn below Architect's group reply -> Architect still wins!
+    expect(resolveImplicitGroupReplyTarget(
+      [
+        { kind: 'post', seq: 1, mentions: ['chat-arch'] },
+        { kind: 'reply', seq: 2, inReplyToSeq: 1, chatId: 'chat-arch', stopReason: 'completed' },
+        { kind: 'post', seq: 3, mentions: ['chat-verif'], direct: true },
+      ],
+      members,
+      'chat-builder',
+      [{ chatId: 'chat-verif', startedAt: 5000, inReplyToSeq: 3 }],
+    )).toEqual({ chatId: 'chat-arch', reason: 'last-replier' })
+
+    // ② ONLY Focus Direct replies exist (zero Group Room replies) -> fall back to hostChatId!
+    expect(resolveImplicitGroupReplyTarget(
+      [
+        { kind: 'post', seq: 1, mentions: ['chat-verif'], direct: true },
+        { kind: 'reply', seq: 2, inReplyToSeq: 1, chatId: 'chat-verif', stopReason: 'completed' },
+      ],
+      members,
+      'chat-arch',
+    )).toEqual({ chatId: 'chat-arch', reason: 'host' })
+
+    // ④ Reply itself stamped direct: true (without matching post) is also skipped
+    expect(resolveImplicitGroupReplyTarget(
+      [
+        { kind: 'reply', seq: 2, inReplyToSeq: 1, chatId: 'chat-verif', stopReason: 'completed', direct: true },
+      ],
+      members,
+      'chat-arch',
+    )).toEqual({ chatId: 'chat-arch', reason: 'host' })
+  })
 })
