@@ -688,6 +688,8 @@ export interface BackendStatusView {
 /** Profile-wide readiness source and its explicit refresh action. */
 export interface BackendStatusSourceFace extends Observable<BackendStatusView> {
   check(): Promise<void>
+  /** On-demand throttled (10s) refresh of only stale/timed-out/unverified backends when opening pickers. */
+  refreshIfStale?(): Promise<void>
 }
 
 /** What the sidebar slot injects before the renderer binds `hooks`. */

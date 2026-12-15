@@ -499,6 +499,11 @@ function BackendStatusRow({ backend, visibleChats, now, t }: {
           </p>
         ) : backend.report?.source === 'probe' ? <p style={styles.notice}>{t('backendReportProbe')}</p>
           : backend.sessionReporting ? <p style={styles.notice}>{t('backendAfterDispatch')}</p> : null}
+        {backend.stale === true && backend.checkedAt !== undefined ? (
+          <p style={styles.notice} data-backend-last-checked={backend.id} title={formatTurnTimeTitle(t, { at: backend.checkedAt }, now)}>
+            {t('backendLastChecked', { time: formatHybridTime(t, backend.checkedAt, now) })}
+          </p>
+        ) : null}
         {backend.automatic && backend.readiness === 'ready' ? (
           <p style={styles.notice}>{t(backend.id === 'agy' ? 'backendAutomaticAgyReady' : 'backendAutomaticReady')}</p>
         ) : null}

@@ -530,6 +530,9 @@ export function WorkbenchDirectChatButton({
 
   const backendStore = open && backendStatus !== undefined ? backendStatus : NO_BACKENDS
   const backendView = useSyncExternalStore(backendStore.subscribe, backendStore.getSnapshot)
+  useEffect(() => {
+    if (open) void backendStatus?.refreshIfStale?.()
+  }, [backendStatus, open])
 
   const items = useMemo((): readonly MenuEntry[] => {
     const backendItems = buildDirectChatMenuEntries({ backendView, unprovisionedRoles: [], t })
@@ -681,6 +684,9 @@ export function DirectChatGuideEntry({
   const backendStore = open && backendStatus !== undefined ? backendStatus : NO_BACKENDS
   const chatsSnapshot = useSyncExternalStore(chatsStore.subscribe, chatsStore.getSnapshot)
   const liveBackendView = useSyncExternalStore(backendStore.subscribe, backendStore.getSnapshot)
+  useEffect(() => {
+    if (open) void backendStatus?.refreshIfStale?.()
+  }, [backendStatus, open])
   // Passive cache read (zero subscribe / zero polling when closed) so cached default backend name is visible upfront (D93).
   const passiveBackendView = open ? liveBackendView : backendStatus?.getSnapshot()
   const [startingState, setStartingState] = useState<{ readonly kind: 'backend' | 'role'; readonly startedAt: number } | undefined>(undefined)
@@ -865,6 +871,9 @@ export function DirectChatTabStarter({ features, chats, backendStatus, currentSe
   const backendStore = menuOpen && backendStatus !== undefined ? backendStatus : NO_BACKENDS
   const chatsSnapshot = useSyncExternalStore(chatsStore.subscribe, chatsStore.getSnapshot)
   const backendView = useSyncExternalStore(backendStore.subscribe, backendStore.getSnapshot)
+  useEffect(() => {
+    if (menuOpen) void backendStatus?.refreshIfStale?.()
+  }, [backendStatus, menuOpen])
 
   const canOpenPanel = tab.actions.openTab !== undefined
   const rolesEnabled = featureView.status !== 'ready' || featureView.features.rolesEnabled

@@ -499,10 +499,12 @@ export class AcpResumePanelService extends TypertRemoteService {
     return this.withLiveReports(this.backendStatus?.snapshot() ?? { backends: [], checking: false, dispatchEnabled: false })
   }
 
-  /** An explicit user action; the readiness service owns the probe limits and cleanup. */
+  /** An explicit user action or on-demand stale refresh; the readiness service owns the probe limits and cleanup. */
   @Remote
-  async checkBackends(): Promise<BackendStatusSnapshot> {
-    return this.backendStatus ? this.withLiveReports(await this.backendStatus.check({ refreshCatalog: true })) : this.backends()
+  async checkBackends(options?: { readonly onlyStale?: boolean }): Promise<BackendStatusSnapshot> {
+    if (!this.backendStatus) return this.backends()
+    const onlyStale = options?.onlyStale === true
+    return this.withLiveReports(await this.backendStatus.check(onlyStale ? { onlyStale: true } : { refreshCatalog: true }))
   }
 
   private withLiveReports(snapshot: BackendStatusSnapshot): BackendStatusSnapshot {

@@ -289,7 +289,13 @@ function BackendPicker({
           data-bot-backend-picker=""
           aria-haspopup="menu"
           aria-expanded={open}
-          onClick={() => { setOpen(v => !v) }}
+          onClick={() => {
+            setOpen(v => {
+              const next = !v
+              if (next) void backendStatus?.refreshIfStale?.()
+              return next
+            })
+          }}
         >
           <span>{currentLabel}</span>
           <IconChevronDownOutlineRegular size={12} />
@@ -304,16 +310,34 @@ function BackendPicker({
       </MenuItemButton>
       {rows.map(row => {
         const ready = row.readiness === 'ready'
+        const canRetry = !ready && (row.reason === 'probe-timeout' || row.readiness === 'unverified') && backendStatus !== undefined
         return (
-          <MenuItemButton
-            key={row.id}
-            current={value === row.id}
-            disabled={!ready}
-            disabledReason={ready ? undefined : unreadyReasonText(row, t)}
-            onSelect={() => { onChange(row.id); setOpen(false) }}
-          >
-            {row.label}
-          </MenuItemButton>
+          <div key={row.id} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <div style={{ flex: '1 1 auto', minWidth: 0 }}>
+              <MenuItemButton
+                current={value === row.id}
+                disabled={!ready}
+                disabledReason={ready ? undefined : unreadyReasonText(row, t)}
+                onSelect={() => { onChange(row.id); setOpen(false) }}
+              >
+                {row.label}
+              </MenuItemButton>
+            </div>
+            {canRetry ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                style={{ ...GHOST_LINK_STYLE, height: 22, padding: '0 6px', fontSize: FONT_SIZE_MICRO, flex: 'none' }}
+                data-backend-retry-btn={row.id}
+                onClick={e => {
+                  e.stopPropagation()
+                  void backendStatus.check()
+                }}
+              >
+                {t('backendRetryProbe')}
+              </Button>
+            ) : null}
+          </div>
         )
       })}
     </Menu>

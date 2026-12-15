@@ -25,7 +25,7 @@ import type {
 } from '@deepseek-ai/dsh-subagent'
 import { assertUsableCwd } from '@deepseek-ai/dsh-subagent'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
-import { isAbsolute } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { acpConfigurationFailure, type AcpRunSpec, DEFAULT_DISPOSE_EOF_GRACE_MS, DEFAULT_DISPOSE_GRACE_MS, type PermissionPolicy, startAcpRun } from './run.js'
 import { AcpSessionPool, DEFAULT_BACKEND, type BackendSpec } from './pool.js'
@@ -728,6 +728,7 @@ export function apply(ctx: Context, config: LiveConfig): void {
       get allowUnverifiedBackends() { return resolved.allowUnverifiedBackends.get() }, host: diagnostics.subprocess,
       get timeoutMs() { return config.probeTimeoutMs.get() },
       backendDefaults: () => resolved.backendDefaults.get(),
+      cachePath: join(dirname(registryPath), 'backend-readiness-cache.json'),
       onWarn: message => { ctx.logger.warn(message) },
       hasCachedChoices: id => pool?.hasCachedBackendChoices(id) ?? false,
       onChoicesObserved: (id, choices) => { pool?.seedBackendChoices(id, choices) },

@@ -120,6 +120,10 @@ export interface BackendStatus {
   readonly automatic?: true
   /** Effective launch variants (user-configured override or factory preset, D119 Phase 2.5). */
   readonly variants?: readonly BackendVariantSpec[]
+  /** Unix ms when this backend was last definitively probed (live or restored from disk cache). */
+  readonly checkedAt?: number
+  /** True when serving a cached probe result (e.g. instant boot restore or startup probe timeout). */
+  readonly stale?: true
 }
 
 export interface BackendStatusSnapshot {
@@ -129,7 +133,17 @@ export interface BackendStatusSnapshot {
   readonly dispatchEnabled: boolean
 }
 
+export interface BackendCheckOptions {
+  readonly refreshCatalog?: boolean
+  /** Probe only rows that are unverified, timed out, stale, or past the 10-minute cache TTL (throttled per-row to 10s). */
+  readonly onlyStale?: boolean
+  /** Optional explicit subset of backend ids to probe. */
+  readonly targetIds?: readonly string[]
+  /** Clock override for deterministic testing. */
+  readonly now?: number
+}
+
 export interface BackendStatusService {
   snapshot(): BackendStatusSnapshot
-  check(options?: { readonly refreshCatalog?: boolean }): Promise<BackendStatusSnapshot>
+  check(options?: BackendCheckOptions): Promise<BackendStatusSnapshot>
 }

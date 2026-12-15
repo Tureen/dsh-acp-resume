@@ -23,8 +23,10 @@ function isSnapshot(value: unknown): value is BackendStatusSnapshot {
       && (row.configuredEffort === undefined || typeof row.configuredEffort === 'string')
       && (row.staticModel === undefined || typeof row.staticModel === 'string')
       && (row.staticEffort === undefined || typeof row.staticEffort === 'string')
-      && (row.effortKind === undefined || row.effortKind === 'kiro' || row.effortKind === 'agy' || row.effortKind === 'codex')
+      && (row.effortKind === undefined || row.effortKind === 'kiro' || row.effortKind === 'agy' || row.effortKind === 'codex' || row.effortKind === 'other')
       && (row.sessionReporting === undefined || row.sessionReporting === true)
+      && (row.checkedAt === undefined || (typeof row.checkedAt === 'number' && Number.isFinite(row.checkedAt)))
+      && (row.stale === undefined || row.stale === true)
       && (row.report === undefined || (row.report !== null && typeof row.report === 'object'
         && (row.report.source === 'probe' || (row.report.source === 'session' && typeof row.report.chatId === 'string'
           && Number.isFinite(row.report.at) && Math.abs(row.report.at) <= 8.64e15))
@@ -38,6 +40,9 @@ function isSnapshot(value: unknown): value is BackendStatusSnapshot {
       && (row.reason === undefined || typeof row.reason === 'string'))
 }
 
+const BACKEND_STALE_TTL_MS = 10 * 60_000
+const BACKEND_STALE_THROTTLE_MS = 10_000
+
 /** One observable per Client connection, shared across session-scoped sidebar mounts (D21/D77 idle backoff). */
 export class BackendStatusSource implements BackendStatusSourceFace {
   private view: BackendStatusView = { status: 'loading', checking: false }
@@ -47,6 +52,7 @@ export class BackendStatusSource implements BackendStatusSourceFace {
   private disposed = false
   private quietPolls = 0
   private currentInterval: number
+  private lastStaleRefreshAt = 0
 
   /** @param rpc - Connection RPC caller; `intervalMs` is the fast poll period; `idleIntervalMs` is the backed-off idle period. */
   constructor(
@@ -88,6 +94,32 @@ export class BackendStatusSource implements BackendStatusSourceFace {
     } catch {
       this.publish({ ...this.view, checking: false, checkFailed: true })
     }
+  }
+
+  /**
+   * On-demand throttled (10s) refresh triggered when opening backend pickers:
+   * probes ONLY rows that are unverified, timed out, stale, or past the 10-minute cache TTL.
+   */
+  async refreshIfStale(): Promise<void> {
+    if (this.disposed || this.view.checking || this.view.data?.checking || this.view.status === 'unavailable') return
+    const now = Date.now()
+    if (now - this.lastStaleRefreshAt < BACKEND_STALE_THROTTLE_MS) return
+    const rows = this.view.data?.backends
+    const hasStale = rows === undefined || rows.some(row =>
+      row.reason === 'probe-timeout'
+      || row.readiness === 'unverified'
+      || row.stale === true
+      || row.checkedAt === undefined
+      || (now - row.checkedAt) >= BACKEND_STALE_TTL_MS,
+    )
+    if (!hasStale) return
+    this.lastStaleRefreshAt = now
+    this.activeRead = undefined
+    try {
+      const result = await this.rpc.call('/api', 'acpResume/checkBackends', { args: { onlyStale: true } })
+      if (!result.ok || !isSnapshot(result.value)) return
+      this.publish({ ...this.view, status: 'ready', data: result.value, checking: false })
+    } catch { /* keep cached view visible on transient refresh error */ }
   }
 
   /** Stop polling and discard responses from the disposed connection. */
