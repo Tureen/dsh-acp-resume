@@ -2360,3 +2360,16 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 1. 2.0.0 起产品对外定位（`README.md`、`README.en.md`、`locale/zh.json`、`locale/en.json`、`package.json`、`skills/acp-resume-docs/SKILL.md`）与架构主线（`AGENTS.md`、`DESIGN.md`）统一切换为 **Bot 群组正式版**，明确 **仅维护 Bot 群组为主线**，且 **升级 2.0.0 需 DSH `>= 0.3.0`**（停在 0.2.x 的用户留在 `1.9.10`）。
 2. 下层持久会话池、后端探测与原有 one-shot / Dispatcher / 角色工作流作为群组的运行时底座与存量兼容继续保留并守回归门槛，不再作为主线卖点扩张。
 
+
+## D119 后端有名有姓、变体出厂预置与灵基 CLI 准入（2026-12-15，2.1.0）
+
+**依据**：用户 2026-12-14 报新建 Bot 的后端下拉里灵基显示成灰掉的「Custom ACP」，且要求「所有 ACP 应该有自己的名字，灵基的各种模式在建 Bot 时可选」；12-15 又定「要让用户开箱即用，不是让 AI 做额外配置——灵基我们已有固定支持，可出厂预置，只是抽象了配置这里的能力」，并给出灵基官方术语。
+**决策**：
+1. **根因**：`backend-readiness.ts` 对自定义后端跳过握手、固定回 `unverified`，UI 把非 `ready` 全禁用。已配置的自定义后端改为同样走 `initialize` 探测：握手通过即可选（`compatibility` 仍为 `custom`，不在兼容表上），握手失败如实报原因。
+2. **显示名解析链**：`配置 label → 出厂预置 label → 握手 agentInfo.title → 后端 id → 「Custom ACP」`。零配置即有名字。
+3. **变体是后端自己声明的数据**，插件零专有分支：`variants: [{ id, label, args?, capabilities?, default? }]`，存于 Bot 档案（`BotProfile.variant`）而非全局 `backends`（`backends` 非 volatile，改它会释放池）。`capabilities` 只用于建 Bot 前的说明与贴图门禁回落；**运行时能力永远以握手为准**（保守合并：任一 `false` 即 `false`；声明 `true` 握手 `false` 听握手并 `onWarn`）。
+4. **出厂预置**（`src/backend-presets.ts`）：对已有固定支持的后端预置显示名与变体，**用户零配置开箱即用**；用户配置里写了 `label`/`variants` 则**覆盖**预置；查不到的后端行为与 2.0.0 逐字节一致。预置表是扩展口——别家后端出现模式时加一行数据，不改代码。
+5. **模式名用后端自己的术语，不自造**：灵基 `local` = **「本地模式」**（默认，`args: []`——用户存量 5 个未带 `--runtime` 的会话升级后不被 `assertSameAgent` 拦），`edge` = **「端云模式」**（`--runtime edge`，不支持图片）。**云端模式**（`--runtime cloud`）仅 `lingee-cli run` 开放、ACP 未开放（实测 `acp --runtime cloud` exit 2），灵基支持后在预置表加一行即可，不改代码。不写「边缘」「无图片」等我们自己造的名字；能力差异写在说明里，不写进模式名。
+6. **未声明 ≠ 不支持**：握手字段只在后端明确声明为布尔时出现（`image`/`mcpHttp`/`systemPrompt`），缺键的后端永不被门禁。
+7. **群规则兜底**：主路是 MCP（`initialize.instructions` / `tools/list` 描述），`!hasGroupMcp` 时补 `dsh://group/<id>/rules` 的 `ContentBlock::Resource`；有 MCP 的后端不重复注入。
+8. **schemastery 坑**：裸 `z.array` 会给旧配置补 `[]`，破坏「旧配置逐字段不变」；用 `z.union([z.array(…), z.const(undefined)])`。
