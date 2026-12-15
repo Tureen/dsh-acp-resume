@@ -586,8 +586,9 @@ describe('D117 Phase 3a — Compaction UI, Context Ring title, Bot session ident
     )
     const runningCard = container.querySelector('[data-room-running-card="chat-a"]')
     expect(runningCard).not.toBeNull()
-    // Secondary actions (`↩ ⋯`) use hover overlay so they consume 0 flex width on narrow 1024px viewports!
-    expect(runningCard?.querySelector('[data-turn-hover-overlay]')).not.toBeNull()
+    // L4 + D127 Plan A: Secondary actions live in the card footer so header consumes 0 extra width on narrow viewports!
+    expect(runningCard?.querySelector('[data-turn-hover-overlay]')).toBeNull()
+    expect(runningCard?.querySelector('[data-room-running-footer-actions="chat-a"]')).not.toBeNull()
     expect(runningCard?.querySelector('[data-room-stop-member="chat-a"]')).not.toBeNull()
   })
 

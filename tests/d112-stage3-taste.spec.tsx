@@ -157,10 +157,10 @@ describe('D112 Stage 3 Visual Hierarchy & Interaction Unification', () => {
     expect(mainSrc).not.toContain('data-group-avatar-overflow')
     expect(roomSrc).not.toContain('data-room-members-more')
 
-    // Hover actions hidden at rest in CSS, revealed on :hover / :focus-within / menu open
+    // Hover actions hidden at rest in CSS, revealed on :hover / :focus-within / menu open (D127 unified)
     expect(chromeSrc).toContain('.acp-turn-row .acp-turn-hover-actions { opacity: 0;')
     expect(chromeSrc).toContain('.acp-turn-row:hover .acp-turn-hover-actions')
-    expect(chromeSrc).toContain('.acp-room-post .acp-post-hover-actions { opacity: 0;')
+    expect(chromeSrc).toContain('.acp-room-post .acp-card-hover-reveal')
 
     // Blocked warm wash in Light only; Dark mode keeps crisp card fill (no muddy dark brown tint)
     expect(chromeSrc).toContain('.acp-task-blocked-surface { background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 4%, var(--dsw-alias-card-fill)); }')

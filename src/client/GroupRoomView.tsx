@@ -50,6 +50,8 @@ import { extractReplyHandoffProposals, parseRoomMentions, type AmbiguousMention,
 import type { PanelTranslate } from './locales.ts'
 import {
   Button,
+  CARD_HOVER_FOOTER_CLASS,
+  CARD_HOVER_FOOTER_STYLE,
   FileTypeIcon,
   FONT_SIZE_BODY,
   FONT_SIZE_HEADING,
@@ -57,7 +59,9 @@ import {
   FONT_SIZE_SECONDARY,
   FONT_SIZE_SMALL,
   GHOST_LINK_STYLE,
+  IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
+  IconCopyOutlineRegular,
   IconEllipsisOutlineRegular,
   IconSettingsOutlineRegular,
   IconSparkleRegular,
@@ -101,6 +105,8 @@ import type {
 const STOP_ICON = <IconStopFillRegular size={11} />
 const REPLY_ICON = <ReplyGlyph size={12} />
 const MORE_ICON = <IconEllipsisOutlineRegular size={13} />
+const COPY_ICON = <IconCopyOutlineRegular size={13} />
+const CHECK_ICON = <IconCheckOutlineRegular size={13} />
 const CHEVRON_DOWN_ICON = <IconChevronDownOutlineRegular size={11} />
 
 const ROOM_HEADER_MEMBER_MENU_TRIGGER_STYLE: CSSProperties = {
@@ -1721,6 +1727,7 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   entry,
   now,
   focusMode = false,
+  justSent = false,
   onReadImage,
   onOpenLightbox,
   t,
@@ -1729,6 +1736,8 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   readonly entry: PanelGroupUserPost
   readonly now: number
   readonly focusMode?: boolean
+  /** Keep the user-post footer visible for 2s immediately after local send (2.1.2). */
+  readonly justSent?: boolean
   readonly onReadImage?: (groupId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
   readonly onOpenLightbox: (src: string, alt: string) => void
   readonly t: PanelTranslate
@@ -1843,18 +1852,16 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
         {formatTurnTime(t, { at: entry.at }, now)}
       </span>
       {displayText !== '' ? (
-        <span className="acp-post-hover-actions" style={{ display: 'inline-flex', alignItems: 'center' }}>
-          <Button
-            size="sm"
-            variant="ghost"
-            style={{ ...GHOST_LINK_STYLE, height: 18, padding: '0 4px', fontSize: FONT_SIZE_MICRO }}
-            aria-label={t(copiedPost ? 'roomCopiedPrompt' : 'roomCopyPrompt')}
-            data-room-post-copy={entry.seq}
-            onClick={handleCopyPost}
-          >
-            {t(copiedPost ? 'roomCopiedPrompt' : 'roomCopyPrompt')}
-          </Button>
-        </span>
+        <Button
+          size="sm"
+          variant="ghost"
+          style={{ ...GHOST_LINK_STYLE, height: 18, padding: '0 4px', fontSize: FONT_SIZE_MICRO }}
+          aria-label={t(copiedPost ? 'roomCopiedPrompt' : 'roomCopyPrompt')}
+          data-room-post-copy={entry.seq}
+          onClick={handleCopyPost}
+        >
+          {t(copiedPost ? 'roomCopiedPrompt' : 'roomCopyPrompt')}
+        </Button>
       ) : null}
     </>
   )
@@ -1878,16 +1885,9 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
         data-room-reading-col=""
       >
         <div
-          className="acp-room-post-foot"
+          className={`acp-room-post-foot ${CARD_HOVER_FOOTER_CLASS}`}
           data-always-visible=""
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-            fontSize: FONT_SIZE_MICRO,
-            color: 'var(--dsw-alias-label-tertiary)',
-            fontVariantNumeric: 'tabular-nums',
-          }}
+          style={CARD_HOVER_FOOTER_STYLE}
         >
           {footerNode}
         </div>
@@ -1902,7 +1902,7 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
       collapseLines={GROUP_USER_FOLD_LINES}
       collapseChars={GROUP_USER_FOLD_CHARS}
       collapsedPreview={firstLine}
-      alwaysShowFooter
+      alwaysShowFooter={justSent}
       dataAttributes={{
         'data-room-post': String(entry.seq),
         'data-room-memo': isMemo ? '' : undefined,
@@ -1959,33 +1959,35 @@ function ReplyOverflowMenu({
     else if (id === 'scroll-top') onScrollToTop?.()
   }, [onOpenChat, onScrollToTop])
   return (
-    <Menu
-      open={open}
-      onClose={() => { setOpen(false) }}
-      portal
-      align="end"
-      autoFocus
-      items={items}
-      onSelect={handleSelect}
-      anchor={(
-        <Button
-          size="sm"
-          variant="ghost"
-          style={styles.replyIconBtn}
-          aria-label={t('roomReplyMoreActionsAria')}
-          title={t('roomReplyMoreActionsAria')}
-          aria-haspopup="menu"
-          aria-expanded={open}
-          data-room-reply-more={chatId}
-          onClick={(e) => {
-            e.stopPropagation()
-            setOpen(v => !v)
-          }}
-        >
-          {MORE_ICON}
-        </Button>
-      )}
-    />
+    <span style={{ display: 'inline-flex', alignItems: 'center' }} data-menu-open={open ? 'true' : undefined}>
+      <Menu
+        open={open}
+        onClose={() => { setOpen(false) }}
+        portal
+        align="end"
+        autoFocus
+        items={items}
+        onSelect={handleSelect}
+        anchor={(
+          <Button
+            size="sm"
+            variant="ghost"
+            style={styles.replyIconBtn}
+            aria-label={t('roomReplyMoreActionsAria')}
+            title={t('roomReplyMoreActionsAria')}
+            aria-haspopup="menu"
+            aria-expanded={open}
+            data-room-reply-more={chatId}
+            onClick={(e) => {
+              e.stopPropagation()
+              setOpen(v => !v)
+            }}
+          >
+            {MORE_ICON}
+          </Button>
+        )}
+      />
+    </span>
   )
 }
 
@@ -2543,7 +2545,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
     setFocusProcessOpen(false)
     requestAnimationFrame(() => { processTriggerRef.current?.focus() })
   }, [focusProcessOpen])
-  const handleCopyFocusReply = useCallback(() => {
+  const handleCopyReply = useCallback(() => {
     if (!hasMainOutput) return
     try { void navigator.clipboard?.writeText(entry.output) } catch { /* ignore */ }
     setCopiedReply(true)
@@ -2639,34 +2641,6 @@ const GroupReplyCard = memo(function GroupReplyCard({
       processTriggerRef={processTriggerRef}
       onToggleProcess={focusMode ? (hasFocusProcess ? handleToggleFocusProcess : undefined) : handleToggleProcess}
       onProcessKeyDown={focusMode ? (hasFocusProcess ? handleFocusProcessEsc : undefined) : handleProcessEsc}
-      actions={focusMode ? (
-        hasMainOutput ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            style={{ ...GHOST_LINK_STYLE, height: 22, padding: '0 6px', fontSize: FONT_SIZE_MICRO, flex: 'none' }}
-            data-focus-copy-reply={entry.seq}
-            onClick={handleCopyFocusReply}
-          >
-            {t(copiedReply ? 'roomCopiedPrompt' : 'roomCopyPrompt')}
-          </Button>
-        ) : undefined
-      ) : !authorDeleted ? (
-        <>
-          <Button
-            size="sm"
-            variant="ghost"
-            style={styles.replyIconBtn}
-            aria-label={t('roomReplyMemberAria', { name: entry.authorName })}
-            title={t('roomReplyMemberAria', { name: entry.authorName })}
-            data-room-quick-reply={entry.chatId}
-            onClick={handleQuickReply}
-          >
-            {REPLY_ICON}
-          </Button>
-          <ReplyOverflowMenu chatId={entry.chatId} onOpenChat={handleOpenChat} t={t} />
-        </>
-      ) : undefined}
       t={t}
     />
   )
@@ -2901,13 +2875,50 @@ const GroupReplyCard = memo(function GroupReplyCard({
             </Button>
           ) : null}
         </div>
-        <span
-          style={styles.replyFooterTime}
-          data-room-reply-time={entry.seq}
-          title={formatTurnTimeTitle(t, { at: entry.at }, now)}
+        <div
+          className={CARD_HOVER_FOOTER_CLASS}
+          style={CARD_HOVER_FOOTER_STYLE}
+          data-room-reply-footer-actions={entry.seq}
         >
-          {formatTurnTime(t, { at: entry.at }, now)}
-        </span>
+          {hasMainOutput ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              style={styles.replyIconBtn}
+              aria-label={t(copiedReply ? 'roomCopiedPrompt' : (expanded || focusMode ? 'roomCopyReplyAria' : 'roomCopyFullReplyAria'))}
+              title={t(copiedReply ? 'roomCopiedPrompt' : (expanded || focusMode ? 'roomCopyReplyAria' : 'roomCopyFullReplyAria'))}
+              data-room-reply-copy={entry.seq}
+              data-focus-copy-reply={focusMode ? entry.seq : undefined}
+              data-copied={copiedReply ? '' : undefined}
+              onClick={handleCopyReply}
+            >
+              {copiedReply ? CHECK_ICON : COPY_ICON}
+            </Button>
+          ) : null}
+          {!focusMode && !authorDeleted ? (
+            <>
+              <Button
+                size="sm"
+                variant="ghost"
+                style={styles.replyIconBtn}
+                aria-label={t('roomReplyMemberAria', { name: entry.authorName })}
+                title={t('roomReplyMemberAria', { name: entry.authorName })}
+                data-room-quick-reply={entry.chatId}
+                onClick={handleQuickReply}
+              >
+                {REPLY_ICON}
+              </Button>
+              <ReplyOverflowMenu chatId={entry.chatId} onOpenChat={handleOpenChat} t={t} />
+            </>
+          ) : null}
+          <span
+            style={styles.replyFooterTime}
+            data-room-reply-time={entry.seq}
+            title={formatTurnTimeTitle(t, { at: entry.at }, now)}
+          >
+            {formatTurnTime(t, { at: entry.at }, now)}
+          </span>
+        </div>
       </div>
       {compacted && compactedDetailOpen ? (
         <p style={styles.compactedDetailLine} data-room-reply-compacted-detail={entry.seq} data-room-reading-col="">
@@ -3213,30 +3224,6 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
           {STOP_ICON}
         </Button>
       ) : undefined}
-      actions={(
-        <>
-          {!focusMode ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              style={styles.replyIconBtn}
-              aria-label={t('roomReplyMemberAria', { name: member.name })}
-              title={t('roomReplyMemberAria', { name: member.name })}
-              data-room-quick-reply={member.chatId}
-              onClick={handleQuickReply}
-            >
-              {REPLY_ICON}
-            </Button>
-          ) : null}
-          <ReplyOverflowMenu
-            chatId={member.chatId}
-            focusMode={focusMode}
-            onOpenChat={handleOpenChat}
-            onScrollToTop={onScrollToTop}
-            t={t}
-          />
-        </>
-      )}
       t={t}
     />
   )
@@ -3335,6 +3322,35 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
           {t('roomRunningHandoffPendingHint', { name: pendingLiveHandoffTarget })}
         </p>
       ) : null}
+      <div style={styles.replyQuietFooter} data-room-running-footer={member.chatId} data-room-reading-col="">
+        <span />
+        <div
+          className={CARD_HOVER_FOOTER_CLASS}
+          style={CARD_HOVER_FOOTER_STYLE}
+          data-room-running-footer-actions={member.chatId}
+        >
+          {!focusMode ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              style={styles.replyIconBtn}
+              aria-label={t('roomReplyMemberAria', { name: member.name })}
+              title={t('roomReplyMemberAria', { name: member.name })}
+              data-room-quick-reply={member.chatId}
+              onClick={handleQuickReply}
+            >
+              {REPLY_ICON}
+            </Button>
+          ) : null}
+          <ReplyOverflowMenu
+            chatId={member.chatId}
+            focusMode={focusMode}
+            onOpenChat={handleOpenChat}
+            onScrollToTop={onScrollToTop}
+            t={t}
+          />
+        </div>
+      </div>
     </article>
   )
 })
@@ -3688,6 +3704,30 @@ export function GroupRoomView({
     () => allRunningMembers.filter(m => m.chat.inFlight?.groupId !== activeGroup.id),
     [activeGroup.id, allRunningMembers],
   )
+
+  // 2.1.2: Keep the user-post footer (target / time / copy) visible for 2s right after local send
+  // as send feedback, then let it recede to hover/focus like Bot reply footers (one-shot timer, zero polling).
+  const [justSentPostSeq, setJustSentPostSeq] = useState<number | undefined>(undefined)
+  const justSentTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const markJustSentPost = useCallback((seq: number | undefined) => {
+    if (justSentTimerRef.current !== undefined) {
+      clearTimeout(justSentTimerRef.current)
+      justSentTimerRef.current = undefined
+    }
+    setJustSentPostSeq(seq)
+    if (seq !== undefined) {
+      justSentTimerRef.current = setTimeout(() => {
+        justSentTimerRef.current = undefined
+        setJustSentPostSeq(prev => (prev === seq ? undefined : prev))
+      }, 2000)
+    }
+  }, [])
+  useEffect(() => () => {
+    if (justSentTimerRef.current !== undefined) {
+      clearTimeout(justSentTimerRef.current)
+      justSentTimerRef.current = undefined
+    }
+  }, [])
 
   // F02 + 1.9.4: Optimistic "Connecting…" placeholder cards during cold-start / reconnect / retry windows
   // carry optional `postSeq` / handoff metadata so they attach under their owning post block immediately.
@@ -4915,6 +4955,7 @@ export function GroupRoomView({
       // Reconcile optimistic connecting cards against actual wokenChatIds & post.seq returned by host.
       const wokenSet = new Set(res.wokenChatIds)
       const createdPostSeq = res.post?.seq
+      if (createdPostSeq !== undefined) markJustSentPost(createdPostSeq)
       setOptimisticPending(prev => {
         const next = new Map(prev)
         for (const id of predictedTargets) {
@@ -5343,6 +5384,7 @@ export function GroupRoomView({
             entry={item.entry}
             now={now}
             focusMode={focusedMember !== undefined}
+            justSent={item.entry.seq === justSentPostSeq}
             onReadImage={onReadImage}
             onOpenLightbox={openLightbox}
             t={t}
@@ -5546,7 +5588,7 @@ export function GroupRoomView({
         t={t}
       />
     )
-  }, [activeGroup.defaultCwd, activeGroup.id, breathingRunningChatIds, busyChatIds, chatsById, compactedReplySeqs, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, freshTraceReplySeqs, handleApprovePendingHandoff, handleIgnorePendingHandoff, handleQuickReply, handleResetSession, handleRetryReply, handleRunningInViewChange, handleSelectDomainActivity, handleSelectHandoffTrace, handleStopMember, handoffTracesByReplySeq, membersByChatId, mentionCandidates, now, onApproveHandoff, onFocusChat, onIgnoreHandoff, onOpenChat, onOpenWorkspacePath, onPreviewFile, onReadImage, onResetSession, onRetryReply, onStopMember, openLightbox, resettingChats, scrollFocusToTop, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
+  }, [activeGroup.defaultCwd, activeGroup.id, breathingRunningChatIds, busyChatIds, chatsById, compactedReplySeqs, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, freshTraceReplySeqs, handleApprovePendingHandoff, handleIgnorePendingHandoff, handleQuickReply, handleResetSession, handleRetryReply, handleRunningInViewChange, handleSelectDomainActivity, handleSelectHandoffTrace, handleStopMember, handoffTracesByReplySeq, justSentPostSeq, membersByChatId, mentionCandidates, now, onApproveHandoff, onFocusChat, onIgnoreHandoff, onOpenChat, onOpenWorkspacePath, onPreviewFile, onReadImage, onResetSession, onRetryReply, onStopMember, openLightbox, resettingChats, scrollFocusToTop, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
 
   if (snapshot.status === 'gone') {
     return (

@@ -18,6 +18,8 @@ import type { PanelTranslate } from './locales.ts'
 import {
   Button,
   CARD_BORDER,
+  CARD_HOVER_FOOTER_CLASS,
+  CARD_HOVER_FOOTER_STYLE,
   CARD_SURFACE,
   FONT_SIZE_BODY,
   FONT_SIZE_MICRO,
@@ -165,14 +167,9 @@ const styles = {
     flex: 'none',
   },
   userFoot: {
-    display: 'inline-flex',
-    alignItems: 'center',
+    ...CARD_HOVER_FOOTER_STYLE,
     justifyContent: 'flex-end',
     flexWrap: 'wrap',
-    gap: 6,
-    fontSize: FONT_SIZE_MICRO,
-    lineHeight: '16px',
-    color: 'var(--dsw-alias-label-tertiary)',
     minHeight: 16,
   },
   turnHeader: {
@@ -201,19 +198,6 @@ const styles = {
     gap: 4,
     flex: 'none',
     minWidth: 0,
-  },
-  turnHeaderHoverOverlay: {
-    position: 'absolute',
-    right: 0,
-    top: '50%',
-    transform: 'translateY(-50%)',
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 2,
-    paddingLeft: 6,
-    borderRadius: 'var(--dsw-radius-sm, 6px)',
-    background: 'var(--dsw-alias-bg-base)',
-    zIndex: 2,
   },
   turnHeaderToggle: {
     display: 'flex',
@@ -735,7 +719,7 @@ export const ConversationUserRow = memo(function ConversationUserRow({
       </div>
       {footer !== undefined && footer !== null ? (
         <div
-          className="acp-room-post-foot"
+          className={`acp-room-post-foot ${CARD_HOVER_FOOTER_CLASS}`}
           style={styles.userFoot}
           data-always-visible={alwaysShowFooter ? '' : undefined}
           data-conversation-user-foot=""
@@ -819,11 +803,11 @@ export const ConversationTurnHeader = memo(function ConversationTurnHeader({
     onProcessKeyDown?.(e)
   }, [onProcessKeyDown, onToggleProcess])
 
-  const hoverOverlayActions = !alwaysShowActions && actions !== undefined && actions !== null
-  const showTrail = pinnedActions !== undefined || (alwaysShowActions && actions !== undefined && actions !== null)
+  const hasActions = actions !== undefined && actions !== null
+  const showTrail = (pinnedActions !== undefined && pinnedActions !== null) || hasActions
 
   return (
-    <div style={{ ...styles.turnHeader, position: 'relative' }} data-conversation-turn-header="" data-turn-head="">
+    <div style={styles.turnHeader} data-conversation-turn-header="" data-turn-head="">
       {isToggleable ? (
         <div
           ref={processTriggerRef as RefObject<HTMLDivElement>}
@@ -846,28 +830,20 @@ export const ConversationTurnHeader = memo(function ConversationTurnHeader({
           {lead !== undefined ? processIndicator : null}
         </div>
       )}
-      {hoverOverlayActions ? (
-        <span
-          className="acp-turn-hover-actions"
-          style={pinnedActions !== undefined ? { ...styles.turnHeaderHoverOverlay, right: 28 } : styles.turnHeaderHoverOverlay}
-          data-turn-hover-overlay=""
-        >
-          {actions}
-        </span>
-      ) : null}
       {showTrail ? (
         <div style={styles.turnHeaderTrail}>
-          {pinnedActions !== undefined && pinnedActions !== null ? (
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
-              {pinnedActions}
-            </span>
-          ) : null}
-          {alwaysShowActions && actions !== undefined && actions !== null ? (
+          {hasActions ? (
             <span
-              data-always-visible=""
+              className={alwaysShowActions ? undefined : 'acp-turn-hover-actions'}
+              data-always-visible={alwaysShowActions ? '' : undefined}
               style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
             >
               {actions}
+            </span>
+          ) : null}
+          {pinnedActions !== undefined && pinnedActions !== null ? (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+              {pinnedActions}
             </span>
           ) : null}
         </div>
