@@ -37,6 +37,7 @@ import {
 } from './draft-storage.ts'
 import { GroupMemberMenu, type GroupMemberMenuItem } from './group-member-menu.tsx'
 import { GroupRoomView } from './GroupRoomView.tsx'
+import { GROUP_SEEN_SEQ_STORAGE_KEY, parseGroupSeenSeqs, readGroupSeenSeqs, writeGroupSeenSeq } from './group-seen-storage.ts'
 import {
   WorkbenchFilePreviewModal,
   type OpenWorkspacePathFn,
@@ -1194,6 +1195,7 @@ const GroupTreeRow = memo(function GroupTreeRow({
   members,
   runningCount,
   dotState,
+  unreadReply,
   selected,
   selectedMemberChatId,
   duplicateBotNames,
@@ -1206,6 +1208,7 @@ const GroupTreeRow = memo(function GroupTreeRow({
   readonly totalMemberCount: number
   readonly runningCount: number
   readonly dotState: ReturnType<typeof chatDotState>
+  readonly unreadReply?: boolean
   readonly expanded: boolean
   readonly selected: boolean
   readonly selectedMemberChatId: string | undefined
@@ -1273,7 +1276,8 @@ const GroupTreeRow = memo(function GroupTreeRow({
               const attentionCount = group.attentionCount ?? 0
               const hasMemberError = members.some(m => m.hasError)
               const showExtraAttentionDot = dotState === 'ongoing' && (attentionCount > 0 || hasMemberError)
-              const hasSignal = dotState === 'ongoing' || dotState === 'error' || showExtraAttentionDot || decisionCount > 0
+              const showUnreadDot = dotState !== 'ongoing' && dotState !== 'error' && unreadReply === true
+              const hasSignal = dotState === 'ongoing' || dotState === 'error' || showExtraAttentionDot || showUnreadDot || decisionCount > 0
               if (!hasSignal) return null
               return (
                 <span style={styles.groupRowSignals}>
@@ -1288,6 +1292,28 @@ const GroupTreeRow = memo(function GroupTreeRow({
                             : undefined
                       }
                     />
+                  ) : showUnreadDot ? (
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        width: 12,
+                        height: 12,
+                        flex: 'none',
+                      }}
+                      title={t('workbenchGroupUnreadTitle')}
+                    >
+                      <span
+                        data-group-unread-dot={group.id}
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: '50%',
+                          background: 'var(--dsw-alias-state-success-primary)',
+                        }}
+                      />
+                    </span>
                   ) : null}
                   {showExtraAttentionDot ? (
                     <span
@@ -1782,6 +1808,22 @@ function MainMonitorView({
   const [otherOpen, setOtherOpen] = useState(false)
   const [groupOpenOverrides, setGroupOpenOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map())
   const [groupRailOverrides, setGroupRailOverrides] = useState<ReadonlyMap<string, boolean>>(() => readSavedGroupRailOpen())
+  const [seenSeqByGroup, setSeenSeqByGroup] = useState<Readonly<Record<string, number>>>(() => readGroupSeenSeqs())
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onStorage = (e: StorageEvent): void => {
+      if (e.key !== GROUP_SEEN_SEQ_STORAGE_KEY) return
+      setSeenSeqByGroup(parseGroupSeenSeqs(e.newValue))
+    }
+    window.addEventListener('storage', onStorage)
+    return () => { window.removeEventListener('storage', onStorage) }
+  }, [])
+  const handleSeenGroupReply = useCallback((groupId: string, seq: number) => {
+    setSeenSeqByGroup(prev => {
+      if ((prev[groupId] ?? 0) >= seq) return prev
+      return writeGroupSeenSeq(groupId, seq)
+    })
+  }, [])
   const [searchQuery, setSearchQuery] = useState('')
   const [searchActiveIndex, setSearchActiveIndex] = useState(0)
   const searchInputRef = useRef<HTMLInputElement>(null)
@@ -2473,7 +2515,13 @@ function MainMonitorView({
       _notifyOwner?: boolean,
       images?: readonly import('./face.ts').PanelGroupPostImage[],
       files?: readonly import('./face.ts').PanelGroupPostFile[],
-    ) => workbench!.send(chatId, message, images, files),
+    ) => (
+      files !== undefined && files.length > 0
+        ? workbench!.send(chatId, message, images, files)
+        : images !== undefined && images.length > 0
+          ? workbench!.send(chatId, message, images)
+          : workbench!.send(chatId, message)
+    ),
     [workbench],
   )
 
@@ -2887,6 +2935,7 @@ function MainMonitorView({
                           totalMemberCount={item.totalMemberCount}
                           runningCount={item.runningCount}
                           dotState={item.dotState}
+                          unreadReply={(item.group.latestReplySeq ?? 0) > (seenSeqByGroup[item.group.id] ?? 0)}
                           expanded={item.expanded}
                           selected={selectedGroup?.id === item.group.id}
                           selectedMemberChatId={
@@ -3049,6 +3098,7 @@ function MainMonitorView({
             onUploadFile={workbench.uploadGroupFile}
             onReadImage={workbench.readGroupImage}
             onOptimisticRunningChange={setOptimisticRunningIds}
+            onSeenGroupReply={handleSeenGroupReply}
             t={t}
           />
         ) : selectedBot !== undefined && selected === undefined ? (

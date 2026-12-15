@@ -3355,6 +3355,8 @@ export interface GroupRoomViewProps {
   readonly onReadImage?: (groupId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
   /** F02: Reports optimistic cold-start connecting chatIds so the left rail shows running status immediately. */
   readonly onOptimisticRunningChange?: (chatIds: readonly string[]) => void
+  /** D123: Reports the highest Bot reply seq actually seen by the user (room open + at bottom + page visible). */
+  readonly onSeenGroupReply?: (groupId: string, seq: number) => void
   readonly t: PanelTranslate
 }
 
@@ -3437,6 +3439,7 @@ export function GroupRoomView({
   onUploadFile,
   onReadImage,
   onOptimisticRunningChange,
+  onSeenGroupReply,
   t,
 }: GroupRoomViewProps): ReactNode {
   // Unsubscribe when hidden/leaving room so polling stops immediately (D46).
@@ -4009,6 +4012,32 @@ export function GroupRoomView({
   useEffect(() => {
     syncExpandedHeaderPinned()
   }, [syncExpandedHeaderPinned])
+
+  // D123: Mark group's latest reply as seen ONLY when the room is open, scrolled to bottom, and page is visible.
+  const [docVisible, setDocVisible] = useState<boolean>(() => (
+    typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'
+  ))
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const sync = (): void => { setDocVisible(document.visibilityState !== 'hidden') }
+    sync()
+    document.addEventListener('visibilitychange', sync)
+    return () => { document.removeEventListener('visibilitychange', sync) }
+  }, [])
+  const maxVisibleReplySeq = useMemo(() => {
+    let maxSeq = activeGroup.latestReplySeq ?? 0
+    for (const entry of scopedEntries) {
+      if (entry.kind === 'reply' && entry.seq > maxSeq) maxSeq = entry.seq
+    }
+    return maxSeq
+  }, [activeGroup.latestReplySeq, scopedEntries])
+  useEffect(() => {
+    if (onSeenGroupReply === undefined) return
+    if (tabVisible === false || !docVisible) return
+    if (!roomScroll.followingTail) return
+    if (maxVisibleReplySeq <= 0) return
+    onSeenGroupReply(activeGroup.id, maxVisibleReplySeq)
+  }, [activeGroup.id, docVisible, maxVisibleReplySeq, onSeenGroupReply, roomScroll.followingTail, tabVisible])
 
   // D113 A1: NEVER call full-table `virtualizer.measure()` (it clears all 200+ cached row heights,
   // collapsing mounted rows back to `estimateSize`, overlapping text by ~170px and jumping scrollTop by >4000px).

@@ -5723,12 +5723,19 @@ export class AcpSessionPool {
     const actionableBlocked = taskSnap.active.filter(t => isTaskDecisionActionable(t, allTasks, linkedPendingTaskIds)).length
     const decisionCount = pendingHandoffs.length + actionableBlocked
     const attentionCount = this.projectGroupAttentionNotices(group.id, handoffs).length
+    let latestReplySeq = 0
+    for (const entry of this.groupLog.read(group.id)) {
+      if (entry.kind === 'reply' && entry.seq > latestReplySeq) {
+        latestReplySeq = entry.seq
+      }
+    }
     return {
       ...group,
       ...(blocked > 0 ? { blockedTaskCount: blocked } : {}),
       ...(pendingHandoffs.length > 0 ? { pendingHandoffCount: pendingHandoffs.length } : {}),
       ...(decisionCount > 0 ? { decisionCount } : {}),
       ...(attentionCount > 0 ? { attentionCount } : {}),
+      ...(latestReplySeq > 0 ? { latestReplySeq } : {}),
       members: group.members.map(member => {
         const entry = this.registry.get(member.chatId)
         const displayName = entry === undefined ? member.chatId : this.displayNameForMember(entry)

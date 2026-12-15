@@ -137,6 +137,8 @@ export interface PanelGroupRecord {
   readonly decisionCount?: number
   /** Tier-2 attention count: member error/abort + 2h cap release + ignored handoffs (D116 Block C). */
   readonly attentionCount?: number
+  /** Highest `seq` among persisted `kind: 'reply'` entries for client unread green-dot tracking (D123). */
+  readonly latestReplySeq?: number
   readonly members: readonly PanelGroupMember[]
   readonly createdAt: number
   readonly updatedAt: number

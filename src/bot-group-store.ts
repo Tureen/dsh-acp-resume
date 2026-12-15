@@ -211,6 +211,8 @@ export interface GroupRecord {
   readonly decisionCount?: number
   /** Memory-only projected Tier-2 attention count: member error/abort + 2h cap release + ignored handoffs (D116 Block C; never persisted). */
   readonly attentionCount?: number
+  /** Memory-only projected highest `seq` among persisted `kind: 'reply'` entries for unread green-dot tracking (D123; never persisted). */
+  readonly latestReplySeq?: number
   readonly members: readonly GroupMember[]
   readonly createdAt: number
   readonly updatedAt: number
