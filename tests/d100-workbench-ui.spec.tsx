@@ -747,18 +747,15 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
       />,
     )
 
-    // 1. Lightweight reply row is a borderless `<article>` (no PanelCard box), and clicking `↩` fills `@NewReviewer ` (CURRENT name, NOT `OldReviewer`)!
+    // 1. Lightweight reply row is a borderless `<article>` (no PanelCard box), 2.1.2 C removed `↩`, and typing `@NewReviewer ` uses the current name!
     // Also D100 Review-3 fix: old failed reply #1 hides Retry button because reply #2 already succeeded for (post #10, chat-a)!
     expect(container.querySelector('[data-room-retry-reply="1"]')).toBeNull()
+    expect(container.querySelector('[data-room-quick-reply="chat-a"]')).toBeNull()
     const replyArticle = container.querySelector('[data-room-reply="2"]')!
     expect(replyArticle.tagName).toBe('ARTICLE')
-    await act(async () => {
-      fireEvent.click(container.querySelector('[data-room-quick-reply="chat-a"]')!)
-      await new Promise(r => requestAnimationFrame(r))
-    })
     const input = container.querySelector('[data-room-input]') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: '@NewReviewer ', selectionStart: 13 } })
     expect(input.value).toBe('@NewReviewer ')
-    expect(document.activeElement).toBe(input)
 
     // 2. ReplyPicker dynamically reflects audience: `@NewReviewer ` -> `回复：NewReviewer`; `@Builder ` -> `插话：Builder`; empty -> D105 Rule 2 routes to in-flight Builder (`插话：Builder`)!
     const pickerBtn = container.querySelector('[data-room-reply-picker]')!

@@ -63,6 +63,7 @@ import {
   IconChevronDownOutlineRegular,
   IconCopyOutlineRegular,
   IconEllipsisOutlineRegular,
+  IconFullscreenOutlineRegular,
   IconSettingsOutlineRegular,
   IconSparkleRegular,
   IconStopFillRegular,
@@ -76,7 +77,6 @@ import {
   MetaDot,
   Modal,
   Pill,
-  ReplyGlyph,
   SECONDARY_INLINE_TEXT_STYLE,
   SECONDARY_ROW_TEXT_STYLE,
   Tag,
@@ -103,10 +103,10 @@ import type {
 } from './face.ts'
 
 const STOP_ICON = <IconStopFillRegular size={11} />
-const REPLY_ICON = <ReplyGlyph size={12} />
 const MORE_ICON = <IconEllipsisOutlineRegular size={13} />
 const COPY_ICON = <IconCopyOutlineRegular size={13} />
 const CHECK_ICON = <IconCheckOutlineRegular size={13} />
+const OPEN_FULL_CHAT_ICON = <IconFullscreenOutlineRegular size={13} />
 const CHEVRON_DOWN_ICON = <IconChevronDownOutlineRegular size={11} />
 
 const ROOM_HEADER_MEMBER_MENU_TRIGGER_STYLE: CSSProperties = {
@@ -1936,28 +1936,35 @@ function authGuideForBackend(backendDisplay: string | undefined, t: PanelTransla
 function ReplyOverflowMenu({
   chatId,
   focusMode = false,
-  onOpenChat,
+  onRetry,
+  onResetSession,
   onScrollToTop,
   t,
 }: {
   readonly chatId: string
   readonly focusMode?: boolean
-  readonly onOpenChat: () => void
+  readonly onRetry?: () => void
+  readonly onResetSession?: () => void
   readonly onScrollToTop?: () => void
   readonly t: PanelTranslate
 }): ReactNode {
   const [open, setOpen] = useState(false)
-  const items = useMemo<readonly MenuEntry[]>(
-    () => (focusMode
-      ? [{ id: 'scroll-top', label: t('roomFocusScrollTop') }]
-      : [{ id: 'open-chat', label: t('roomOpenFullChat') }]),
-    [focusMode, t],
-  )
+  const items = useMemo<readonly MenuEntry[]>(() => {
+    if (focusMode) {
+      return onScrollToTop !== undefined ? [{ id: 'scroll-top', label: t('roomFocusScrollTop') }] : []
+    }
+    const list: MenuEntry[] = []
+    if (onRetry !== undefined) list.push({ id: 'retry', label: t('roomRetrySend') })
+    if (onResetSession !== undefined) list.push({ id: 'reset-session', label: t('roomReplyResetSession') })
+    return list
+  }, [focusMode, onResetSession, onRetry, onScrollToTop, t])
   const handleSelect = useCallback((id: string) => {
     setOpen(false)
-    if (id === 'open-chat') onOpenChat()
+    if (id === 'retry') onRetry?.()
+    else if (id === 'reset-session') onResetSession?.()
     else if (id === 'scroll-top') onScrollToTop?.()
-  }, [onOpenChat, onScrollToTop])
+  }, [onResetSession, onRetry, onScrollToTop])
+  if (items.length === 0) return null
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center' }} data-menu-open={open ? 'true' : undefined}>
       <Menu
@@ -2901,14 +2908,19 @@ const GroupReplyCard = memo(function GroupReplyCard({
                 size="sm"
                 variant="ghost"
                 style={styles.replyIconBtn}
-                aria-label={t('roomReplyMemberAria', { name: entry.authorName })}
-                title={t('roomReplyMemberAria', { name: entry.authorName })}
-                data-room-quick-reply={entry.chatId}
-                onClick={handleQuickReply}
+                aria-label={t('roomOpenFullConversation')}
+                title={t('roomOpenFullConversation')}
+                data-room-open-full-chat={entry.chatId}
+                onClick={handleOpenChat}
               >
-                {REPLY_ICON}
+                {OPEN_FULL_CHAT_ICON}
               </Button>
-              <ReplyOverflowMenu chatId={entry.chatId} onOpenChat={handleOpenChat} t={t} />
+              <ReplyOverflowMenu
+                chatId={entry.chatId}
+                onRetry={onRetry !== undefined && !memberInFlight && (isActiveError || isBackendFault || entry.stopReason === 'aborted') ? handleRetry : undefined}
+                onResetSession={onResetSession !== undefined && !memberInFlight ? handleResetSession : undefined}
+                t={t}
+              />
             </>
           ) : null}
           <span
@@ -3334,21 +3346,21 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
               size="sm"
               variant="ghost"
               style={styles.replyIconBtn}
-              aria-label={t('roomReplyMemberAria', { name: member.name })}
-              title={t('roomReplyMemberAria', { name: member.name })}
-              data-room-quick-reply={member.chatId}
-              onClick={handleQuickReply}
+              aria-label={t('roomOpenFullConversation')}
+              title={t('roomOpenFullConversation')}
+              data-room-open-full-chat={member.chatId}
+              onClick={handleOpenChat}
             >
-              {REPLY_ICON}
+              {OPEN_FULL_CHAT_ICON}
             </Button>
-          ) : null}
-          <ReplyOverflowMenu
-            chatId={member.chatId}
-            focusMode={focusMode}
-            onOpenChat={handleOpenChat}
-            onScrollToTop={onScrollToTop}
-            t={t}
-          />
+          ) : (
+            <ReplyOverflowMenu
+              chatId={member.chatId}
+              focusMode
+              onScrollToTop={onScrollToTop}
+              t={t}
+            />
+          )}
         </div>
       </div>
     </article>

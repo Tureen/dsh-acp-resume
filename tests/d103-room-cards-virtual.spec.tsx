@@ -482,12 +482,11 @@ describe('D103 Group Room Conclusion Cards, Virtualization & User Long-Post Fold
       />,
     )
 
-    // Open reply overflow menu on Bot B's reply card and click 「打开完整会话 ↗」
-    const moreBtn = container.querySelector('[data-room-reply-more="chat-b"]') as HTMLButtonElement
-    fireEvent.click(moreBtn)
-    const openFullItem = container.querySelector('[data-menu-item-id="open-chat"]') as HTMLButtonElement
-    expect(openFullItem.textContent).toBe(zh.roomOpenFullChat)
-    await act(async () => { fireEvent.click(openFullItem) })
+    // 2.1.2 C: Direct 「展开完整对话」 icon button on Bot B's reply card footer enters Focus Direct View directly
+    const openFullBtn = container.querySelector('[data-room-open-full-chat="chat-b"]') as HTMLButtonElement
+    expect(openFullBtn).not.toBeNull()
+    expect(openFullBtn.getAttribute('title')).toBe(zh.roomOpenFullConversation)
+    await act(async () => { fireEvent.click(openFullBtn) })
 
     // S1 (D107): MUST enter Focus Direct View on `chat-b` inside the SAME group (NEVER detached private chat!),
     // with `← 回到群` breadcrumb, locked direct target, and ZERO `bot:open-private` option!
