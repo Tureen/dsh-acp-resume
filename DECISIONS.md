@@ -2373,3 +2373,4 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 6. **未声明 ≠ 不支持**：握手字段只在后端明确声明为布尔时出现（`image`/`mcpHttp`/`systemPrompt`），缺键的后端永不被门禁。
 7. **群规则兜底**：主路是 MCP（`initialize.instructions` / `tools/list` 描述），`!hasGroupMcp` 时补 `dsh://group/<id>/rules` 的 `ContentBlock::Resource`；有 MCP 的后端不重复注入。
 8. **schemastery 坑**：裸 `z.array` 会给旧配置补 `[]`，破坏「旧配置逐字段不变」；用 `z.union([z.array(…), z.const(undefined)])`。
+9. **「待你拍板」按受阻原因分流**（用户 2026-12-15 定，进 2.1.0）：D116 把 blocked 任务与交接提议合并计数，未区分受阻原因，导致「等前置任务完成」的任务也被当成「等你批准」，误导用户点确认。改为：带 `blockedOn`（等前置）的任务**不进**「待你拍板」、不计入计数、不亮琥珀，在看板显「等：<前置标题>」；无 `blockedOn` 有 `blockedReason` 的（缺权限/缺信息/缺决策）**仍进**；交接提议不变。`decisionCount` = 需用户处理的受阻 + 待允许的交接。前置完成只做展示层消失，不自动改状态（人驱动红线）。「指定负责人」本身不唤醒任何 Bot、不进待办。
