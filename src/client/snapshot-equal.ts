@@ -87,6 +87,7 @@ export function chatEqual(a: PanelChat, b: PanelChat): boolean {
     && a.effectiveCapabilities?.image === b.effectiveCapabilities?.image
     && a.effectiveCapabilities?.systemPrompt === b.effectiveCapabilities?.systemPrompt
     && a.effectiveCapabilities?.mcpHttp === b.effectiveCapabilities?.mcpHttp
+    && a.effectiveCapabilities?.mcp === b.effectiveCapabilities?.mcp
     && latestTurnEqual(a.latestTurn, b.latestTurn)
 }
 

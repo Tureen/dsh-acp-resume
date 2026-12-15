@@ -336,8 +336,12 @@ function resolveBackendRowForSelection(
 }
 
 function variantCapabilityHint(variant: BackendVariantSpec | undefined, t: PanelTranslate): string | undefined {
-  if (variant?.capabilities?.image === false) return t('workbenchBotVariantImageUnsupported')
-  return undefined
+  const caps = variant?.capabilities
+  if (caps === undefined) return undefined
+  const parts: string[] = []
+  if (caps.image === false) parts.push(t('workbenchBotVariantImageUnsupported'))
+  if (caps.mcp === false) parts.push(t('workbenchBotVariantMcpUnsupported'))
+  return parts.length > 0 ? parts.join(t('workbenchBotVariantHintJoin')) : undefined
 }
 
 /**

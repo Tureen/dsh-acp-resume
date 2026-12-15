@@ -1,11 +1,13 @@
 /** Transport-safe backend readiness DTOs shared by Host and Client. @module acp-resume/backend-status */
 import type { EffortKind } from './settings-rules.js'
 
-/** Advisory per-variant capability overrides declared in config (D119). */
+/** Advisory per-variant capability overrides declared in config (D119 / D121). */
 export interface BackendVariantCapabilities {
   readonly image?: boolean
   readonly systemPrompt?: boolean
   readonly mcpHttp?: boolean
+  /** Whether this variant accepts `mcpServers` (stdio shim) for group shared domain (tasks/boards/memory). */
+  readonly mcp?: boolean
 }
 
 /** One configured launch variant on a backend (D119; declared data, never branched by backend id). */
@@ -66,10 +68,12 @@ export function effectiveCapabilities(
   const image = mergeBool('image', declared?.image, handshake?.image)
   const systemPrompt = mergeBool('systemPrompt', declared?.systemPrompt, handshake?.systemPrompt)
   const mcpHttp = mergeBool('mcpHttp', declared?.mcpHttp, handshake?.mcpHttp)
+  const mcp = declared?.mcp
   return {
     ...(image === undefined ? {} : { image }),
     ...(systemPrompt === undefined ? {} : { systemPrompt }),
     ...(mcpHttp === undefined ? {} : { mcpHttp }),
+    ...(mcp === undefined ? {} : { mcp }),
   }
 }
 

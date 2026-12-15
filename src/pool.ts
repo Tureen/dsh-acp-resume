@@ -1353,7 +1353,7 @@ export class AcpSessionPool {
       const backendSpec = this.backends.get(backend)
       const activeVariant = backendSpec === undefined ? undefined : this.resolveVariantFor(backendSpec, e.botId)
       const effCaps = this.effectiveCapabilitiesFor(e)
-      const hasEffCaps = effCaps.image !== undefined || effCaps.systemPrompt !== undefined || effCaps.mcpHttp !== undefined
+      const hasEffCaps = effCaps.image !== undefined || effCaps.systemPrompt !== undefined || effCaps.mcpHttp !== undefined || effCaps.mcp !== undefined
       return this.withAttention(e.chatId, {
         chatId: e.chatId,
         remoteSessionId: e.remoteSessionId,

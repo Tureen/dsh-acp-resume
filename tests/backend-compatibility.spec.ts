@@ -33,6 +33,11 @@ const cases: readonly {
     within: ['1.5.15', '1.5.18', '1.5.20', '1.6.0', '2.0.0'],
     outside: ['1.5.14', '1.5.10', '1.5.4', '1.5.3', '1.4.99'],
   },
+  {
+    kind: 'lingee', range: '>=0.2.6',
+    within: ['0.2.6', '0.2.7', '0.3.0', '1.0.0'],
+    outside: ['0.2.5', '0.1.7', '0.0.1'],
+  },
 ]
 
 describe('backendCompatibility', () => {
@@ -67,6 +72,7 @@ describe('parseBackendVersion', () => {
     ['codex-cli 0.171.0', '0.171.0'],
     ['agy version v1.5.12', '1.5.12'],
     ['Antigravity CLI 1.5.9', '1.5.9'],
+    ['lingee-cli 0.2.6\n', '0.2.6'],
     ['1.5.14\n', '1.5.14'],
     ['codex-cli 0.172.0-alpha.1+git.012', '0.172.0-alpha.1+git.012'],
     ['kiro-cli v3.5.0\n3.5.0', '3.5.0'],

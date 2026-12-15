@@ -41,7 +41,7 @@ import { MainContextBridge } from './main-context-bridge.js'
 import { createDshSessionItemsReader } from './main-context-reader.js'
 import { userQuestionPermissionResolver, type PermissionRequestResolver } from './permission-request.js'
 import { BackendReadinessService, backendPathEnv, type BackendCandidate } from './backend-readiness.js'
-import { presetFor } from './backend-presets.js'
+import { presetFor, presetIdFor } from './backend-presets.js'
 import { resolveBackendVariant, type BackendVariantSpec } from './backend-status.js'
 import { WORKFLOW_REQUIRES_ROLES, AGY_EFFORT_LEVELS, KIRO_EFFORT_LEVELS, commandKind, effortKindFor, resolveEffectiveBackendDefault, validateBackendDefaultEffort, type BackendDefault, type EffortKind } from './settings-rules.js'
 import { verifyBackend } from './backend-verification.js'
@@ -94,7 +94,7 @@ export interface BackendVariantConfig {
   id: string
   label: string
   args?: string[]
-  capabilities?: { image?: boolean; systemPrompt?: boolean; mcpHttp?: boolean }
+  capabilities?: { image?: boolean; systemPrompt?: boolean; mcpHttp?: boolean; mcp?: boolean }
   default?: boolean
 }
 
@@ -243,7 +243,7 @@ export const Config: z<Config, LiveConfig> = z.object({
     id: z.string().required(),
     label: z.string().required(),
     args: z.array(z.string()).default([]),
-    capabilities: z.object({ image: z.boolean(), systemPrompt: z.boolean(), mcpHttp: z.boolean() }),
+    capabilities: z.object({ image: z.boolean(), systemPrompt: z.boolean(), mcpHttp: z.boolean(), mcp: z.boolean() }),
     default: z.boolean(),
   })), z.const(undefined)]),
   command: z.string().required(),
@@ -279,6 +279,7 @@ export const Config: z<Config, LiveConfig> = z.object({
         image: z.boolean(),
         systemPrompt: z.boolean(),
         mcpHttp: z.boolean(),
+        mcp: z.boolean(),
       }),
       default: z.boolean(),
     })), z.const(undefined)]),
@@ -555,6 +556,10 @@ function readinessCandidates(backends: ReadonlyMap<string, BackendSpec>, config:
     if (cli === 'codex') {
       const invalid = backend.protocol !== 'codex' || !args.includes('app-server')
       return { ...base, kind: 'codex', ...(invalid ? { configurationIssue: 'unsupported-mode' as const } : {}) }
+    }
+    if (backend.protocol !== 'codex' && presetIdFor('', spec.command, backend.rawArgs) === 'lingee-cli') {
+      const invalid = !args.includes('acp')
+      return { ...base, kind: 'lingee', ...(invalid ? { configurationIssue: 'unsupported-mode' as const } : {}) }
     }
     return { ...base, label: backend.protocol === 'codex' ? 'Custom Codex' : base.label, kind: undefined,
       ...(backend.protocol === 'codex' && backend.codex?.model === undefined ? { configurationIssue: 'model-required' as const } : {}) }

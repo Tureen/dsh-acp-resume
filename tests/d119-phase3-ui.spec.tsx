@@ -168,13 +168,13 @@ const LINGEE_VARIANTS: readonly BackendVariantStatus[] = [
     id: 'local',
     label: '本地模式',
     default: true,
-    capabilities: { image: true, systemPrompt: true, mcpHttp: true },
+    capabilities: { image: true, systemPrompt: true, mcpHttp: true, mcp: true },
   },
   {
     id: 'edge',
     label: '端云模式',
     default: false,
-    capabilities: { image: false, systemPrompt: false, mcpHttp: false },
+    capabilities: { image: false, systemPrompt: false, mcpHttp: false, mcp: false },
   },
 ]
 
@@ -276,17 +276,20 @@ describe('D119 Phase 3 — Client UI mutations', () => {
     expect(variantTrigger!.textContent).toContain('本地模式')
     expect(document.querySelector('[data-bot-variant-hint=""]')).toBeNull()
 
-    // Open mode dropdown and verify edge option carries "不支持图片", then select edge
+    // Open mode dropdown and verify edge option carries "不支持图片" & "不支持群共享域", then select edge
     fireEvent.click(variantTrigger!)
     const edgeOption = screen.getAllByRole('menuitem').find(el => el.textContent?.includes('端云模式'))
     expect(edgeOption).toBeDefined()
     expect(edgeOption!.textContent).toContain('端云模式')
     expect(edgeOption!.textContent).toContain('不支持图片')
+    expect(edgeOption!.textContent).toContain('不支持群共享域')
     fireEvent.click(edgeOption!)
 
-    // Selected trigger shows "端云模式" and hint underneath says "不支持图片"
+    // Selected trigger shows "端云模式" and hint underneath tells the user about both limits BEFORE creation (D121)
     expect(document.querySelector('[data-bot-variant-picker=""]')!.textContent).toContain('端云模式')
-    expect(document.querySelector('[data-bot-variant-hint=""]')!.textContent).toContain('不支持图片')
+    const hintText = document.querySelector('[data-bot-variant-hint=""]')!.textContent ?? ''
+    expect(hintText).toContain('不支持图片')
+    expect(hintText).toContain('不支持群共享域')
 
     // Fill name & submit → onCreate receives `backend: 'lingee', variant: 'edge'`
     fireEvent.change(document.querySelector('[data-bot-name-input=""]')!, { target: { value: '灵基端云助手' } })
