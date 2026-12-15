@@ -35,6 +35,44 @@ export function resolveBackendVariant(
   return variants.find(v => v.default === true) ?? variants[0]
 }
 
+/**
+ * Conservative capability merge between a variant's declared capabilities and handshake-observed
+ * `agentCapabilities` (D119):
+ * - Either side reporting `false` wins (`false`).
+ * - Declared `true` contradicted by handshake `false` trusts handshake (`false`) and calls `onWarn`.
+ * - When neither side reports a capability, the field stays omitted (`undefined`) and never disables anything.
+ * - `mcpHttp` is recorded only as metadata and NEVER disables group shared-domain MCP (which uses a stdio shim).
+ */
+export function effectiveCapabilities(
+  declared: BackendVariantCapabilities | undefined,
+  handshake: Pick<BackendVariantCapabilities, 'image' | 'systemPrompt' | 'mcpHttp'> | undefined,
+  onWarn?: (message: string) => void,
+  contextLabel?: string,
+): BackendVariantCapabilities {
+  const mergeBool = (
+    name: 'image' | 'systemPrompt' | 'mcpHttp',
+    decl: boolean | undefined,
+    hs: boolean | undefined,
+  ): boolean | undefined => {
+    if (decl === true && hs === false) {
+      const who = contextLabel ? `${contextLabel} ` : ''
+      onWarn?.(`acp-resume: ${who}declared capabilities.${name}=true but agent handshake reported false; using handshake (false)`)
+      return false
+    }
+    if (decl === false || hs === false) return false
+    if (decl !== undefined) return decl
+    return hs
+  }
+  const image = mergeBool('image', declared?.image, handshake?.image)
+  const systemPrompt = mergeBool('systemPrompt', declared?.systemPrompt, handshake?.systemPrompt)
+  const mcpHttp = mergeBool('mcpHttp', declared?.mcpHttp, handshake?.mcpHttp)
+  return {
+    ...(image === undefined ? {} : { image }),
+    ...(systemPrompt === undefined ? {} : { systemPrompt }),
+    ...(mcpHttp === undefined ? {} : { mcpHttp }),
+  }
+}
+
 export type BackendCompatibility = 'supported' | 'unverified-version' | 'unsupported' | 'unknown' | 'not-found' | 'custom'
 export type BackendReadiness = 'ready' | 'needs-configuration' | 'needs-login' | 'unverified' | 'unavailable'
 export type BackendStatusReason = 'missing-executable' | 'version-unreadable' | 'unsupported-version' | 'unsupported-mode'

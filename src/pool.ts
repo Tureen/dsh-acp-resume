@@ -45,12 +45,12 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
-import { resolveBackendVariant, type BackendReport, type BackendStatusSnapshot, type BackendVariantSpec } from './backend-status.js'
+import { effectiveCapabilities, resolveBackendVariant, type BackendReport, type BackendStatusSnapshot, type BackendVariantCapabilities, type BackendVariantSpec } from './backend-status.js'
 import { LiveBuffer, type LiveSubscription } from './live-buffer.js'
 import { detectUnsettledBackgroundWork, isContextCompactedDrop, TurnTimeline, type TurnEvent, type TurnUsage } from './turn-events.js'
 import { extractChangedFilesFromBlocks, type TurnChangedFile } from './turn-deliverables.js'
 import type { BackendSelectableOptions, ChatOptions, SessionChoices } from './chat-options.js'
-import type { AcpConnection, AcpSessionSpec, AcpSteerMode, AcpSteerResult, OpenAcpMode } from './connection.js'
+import type { AcpAgentCapabilities, AcpConnection, AcpSessionSpec, AcpSteerMode, AcpSteerResult, OpenAcpMode } from './connection.js'
 import { AcpConnectionError, AcpSteerUnsupportedError, isLoadSessionMissing, openAcpAdmin, openAcpConnection } from './connection.js'
 import { openCodexConnection } from './connection-codex.js'
 import type { MainContextBridge } from './main-context-bridge.js'
@@ -65,6 +65,7 @@ import {
   buildGroupHandoffPrompt,
   buildGroupHandoffResource,
   buildGroupRoomDeltaResource,
+  buildGroupRulesFallbackResource,
   buildGroupTrustedSummary,
   buildGroupTurnHeaderResource,
   generateEntityId,
@@ -1262,6 +1263,8 @@ export class AcpSessionPool {
   private readonly mainContextFallbackChats = new Set<string>()
   /** Workbench group members whose backend cannot mount group MCP (Codex MVP or rejected mcpServers, D100); memory only. */
   private readonly groupContextFallbackChats = new Set<string>()
+  /** Latest handshake-observed ACP agent capabilities cached per `(backend, variantId)` key (D119); memory only. */
+  private readonly observedCapabilitiesByKey = new Map<string, AcpAgentCapabilities>()
   /** Chats whose group membership changed while a turn was in flight; released on turn settle so next turn refreshes MCP (D100). */
   private readonly dirtyMcpChats = new Set<string>()
   /** Codex group chats whose membership changed while busy; injected via `thread/inject_items` after turn settle (D100 A4). */
@@ -2001,6 +2004,10 @@ export class AcpSessionPool {
       throw new Error(`acp-resume: chat ${chatId} was released before the prompt started`)
     }
     const conn = chat.conn
+    // D119 Phase 2: Post-connect image gate catches cold backends whose handshake first reveals `image: false`.
+    if (hooks.imageBlocks !== undefined && hooks.imageBlocks.length > 0 && !this.supportsImagesFor(entry)) {
+      throw new GroupImageUnsupportedBackendError(chatId, this.backendName(entry), this.displayNameForMember(entry))
+    }
     this.flushOutOfTurnActivity(chatId, chat)
     this.clearDirtyMcpTimer(chat)
     chat.outOfTurnWindowStart = undefined
@@ -2050,6 +2057,31 @@ export class AcpSessionPool {
         }
       }
       this.lastMemoryVersionByChat.set(chatId, memVersion)
+    }
+    if (hooks.groupId !== undefined) {
+      const rulesUri = `dsh://group/${hooks.groupId}/rules`
+      const alreadyHasRules = (hooks.contextResources ?? []).some(
+        b => b.type === 'resource' && 'uri' in b.resource && b.resource.uri === rulesUri,
+      )
+      if (!alreadyHasRules) {
+        const group = this.registry.getGroup(hooks.groupId)
+        if (group !== undefined) {
+          const backendSpec = this.backendFor(entry)
+          const hasGroupMcp = this.opts.mainContextBridge !== undefined
+            && backendSpec.protocol !== 'codex'
+            && !this.groupContextFallbackChats.has(chatId)
+          const fallbackRules = this.maybeGroupRulesFallbackResource(
+            group,
+            entry,
+            this.buildGroupPeers(group),
+            hasGroupMcp,
+            this.groupTasks.summarizePulse(group.id, chatId),
+          )
+          if (fallbackRules !== undefined) {
+            promptBlocks.push(fallbackRules)
+          }
+        }
+      }
     }
     if (hooks.contextResources !== undefined && hooks.contextResources.length > 0) {
       promptBlocks.push(...hooks.contextResources)
@@ -3200,8 +3232,7 @@ export class AcpSessionPool {
         const targetPeer = peers.find(p => p.chatId === targetChatId)
         if (targetEntry !== undefined) {
           const backendName = this.backendName(targetEntry)
-          const backendSpec = this.backendFor(targetEntry)
-          if (backendSpec.protocol === 'codex') {
+          if (!this.supportsImagesFor(targetEntry)) {
             throw new GroupImageUnsupportedBackendError(targetChatId, backendName, targetPeer?.name)
           }
         }
@@ -3321,7 +3352,12 @@ export class AcpSessionPool {
         taskSlice,
         ...(boardPreviews === undefined || boardPreviews.length === 0 ? {} : { boardPreviews }),
       })
-      const contextResources = deltaResource === undefined ? [turnHeaderResource] : [turnHeaderResource, deltaResource]
+      const rulesResource = this.maybeGroupRulesFallbackResource(group, entry, peers, hasGroupMcp, taskPulse)
+      const contextResources = [
+        ...(rulesResource === undefined ? [] : [rulesResource]),
+        turnHeaderResource,
+        ...(deltaResource === undefined ? [] : [deltaResource]),
+      ]
 
       const startedAt = Date.now()
       this.activeRoomPostSeqByChat.set(targetChatId, post.seq)
@@ -3435,8 +3471,7 @@ export class AcpSessionPool {
     this.assertSendable(chatId)
     if (imageBlocks.length > 0) {
       const backendName = this.backendName(entry)
-      const backendSpec = this.backendFor(entry)
-      if (backendSpec.protocol === 'codex') {
+      if (!this.supportsImagesFor(entry)) {
         throw new GroupImageUnsupportedBackendError(chatId, backendName, this.displayNameForMember(entry))
       }
     }
@@ -3482,7 +3517,12 @@ export class AcpSessionPool {
       taskSlice,
       ...(boardPreviews === undefined || boardPreviews.length === 0 ? {} : { boardPreviews }),
     })
-    const contextResources = deltaResource === undefined ? [turnHeaderResource] : [turnHeaderResource, deltaResource]
+    const rulesResource = this.maybeGroupRulesFallbackResource(group, entry, peers, hasGroupMcp, taskPulse)
+    const contextResources = [
+      ...(rulesResource === undefined ? [] : [rulesResource]),
+      turnHeaderResource,
+      ...(deltaResource === undefined ? [] : [deltaResource]),
+    ]
 
     const startedAt = Date.now()
     this.activeRoomPostSeqByChat.set(chatId, post.seq)
@@ -4672,7 +4712,18 @@ export class AcpSessionPool {
       const startedAt = Date.now()
       this.activeRoomPostSeqByChat.set(effectiveTargetChatId, post.seq)
       this.turnActivitiesByChat.delete(effectiveTargetChatId)
-      const contextResources = deltaResource === undefined ? [handoffResource] : [handoffResource, deltaResource]
+      const rulesResource = this.maybeGroupRulesFallbackResource(
+        group,
+        targetEntry,
+        peers,
+        hasGroupMcp,
+        this.groupTasks.summarizePulse(groupId, effectiveTargetChatId),
+      )
+      const contextResources = [
+        ...(rulesResource === undefined ? [] : [rulesResource]),
+        handoffResource,
+        ...(deltaResource === undefined ? [] : [deltaResource]),
+      ]
       // D116 §2: Approved handoff reply lives at the chronological tail (`post.seq`), NOT tucked under an ancient post block.
       const wake = this.send(effectiveTargetChatId, handoffPrompt, signal, {
         groupId,
@@ -4810,8 +4861,7 @@ export class AcpSessionPool {
     this.assertSendable(chatId)
     if (origPost.images !== undefined && origPost.images.length > 0) {
       const backendName = this.backendName(entry)
-      const backendSpec = this.backendFor(entry)
-      if (backendSpec.protocol === 'codex') {
+      if (!this.supportsImagesFor(entry)) {
         throw new GroupImageUnsupportedBackendError(chatId, backendName, this.displayNameForMember(entry))
       }
     }
@@ -4850,7 +4900,12 @@ export class AcpSessionPool {
       taskSlice,
       ...(boardPreviews === undefined || boardPreviews.length === 0 ? {} : { boardPreviews }),
     })
-    const contextResources = deltaResource === undefined ? [turnHeaderResource] : [turnHeaderResource, deltaResource]
+    const rulesResource = this.maybeGroupRulesFallbackResource(group, entry, peers, hasGroupMcp, taskPulse)
+    const contextResources = [
+      ...(rulesResource === undefined ? [] : [rulesResource]),
+      turnHeaderResource,
+      ...(deltaResource === undefined ? [] : [deltaResource]),
+    ]
 
     const retryImages = this.loadGroupImageBlocks(groupId, origPost.images)
     const startedAt = Date.now()
@@ -6151,9 +6206,21 @@ export class AcpSessionPool {
         ? `acp-resume: unavailable backend ${backendName}`
         : `acp-resume: chat ${entry.chatId} uses unavailable backend ${backendName}`)
     }
-    const variant = this.resolveVariantFor(backend, entry.botId)
+    return this.resolveSpawnSpecForBackend(backend, entry.botId)
+  }
+
+  private resolveSpawnSpecForBackend(backend: BackendSpec, botId?: string): {
+    readonly backend: BackendSpec
+    readonly variant?: BackendVariantSpec
+    readonly command: string
+    readonly args: readonly string[]
+    readonly useSession: boolean
+    readonly effectiveModel?: string
+    readonly effectiveEffort?: string
+  } {
+    const variant = this.resolveVariantFor(backend, botId)
     const variantArgs = variant?.args ?? []
-    const botOverride = this.botOverrideFor(entry.botId, backend.name)
+    const botOverride = this.botOverrideFor(botId, backend.name)
     const defaults = this.effectiveDefaultsFor(backend)
     const effectiveModel = botOverride?.model ?? defaults.model
     const effectiveEffort = botOverride?.effort ?? defaults.effort
@@ -6207,6 +6274,74 @@ export class AcpSessionPool {
       ...(effectiveModel === undefined ? {} : { effectiveModel }),
       ...(effectiveEffort === undefined ? {} : { effectiveEffort }),
     }
+  }
+
+  private capabilityKey(backendName: string, variantId: string | undefined): string {
+    return `${backendName}\0${variantId ?? ''}`
+  }
+
+  /**
+   * Conservatively merge a chat's declared variant capabilities with handshake-observed
+   * `agentCapabilities` (D119): either side `false` wins; declared `true` contradicted by
+   * handshake `false` trusts handshake and warns via `onWarn`; neither reporting stays `undefined`.
+   */
+  effectiveCapabilitiesFor(entry: Pick<RegistryEntry, 'chatId' | 'backend' | 'botId'>): BackendVariantCapabilities {
+    const backend = this.backends.get(entry.backend ?? DEFAULT_BACKEND)
+    const variant = backend === undefined ? undefined : this.resolveVariantFor(backend, entry.botId)
+    const live = this.live.get(entry.chatId)
+    const handshake = live !== undefined && live.closing === undefined && !live.conn.processSettled
+      ? live.conn.agentCapabilities
+      : (backend === undefined ? undefined : this.observedCapabilitiesByKey.get(this.capabilityKey(backend.name, variant?.id)))
+    const label = backend === undefined
+      ? entry.chatId
+      : variant === undefined ? `backend ${backend.name}` : `backend ${backend.name} variant ${variant.id}`
+    return effectiveCapabilities(variant?.capabilities, handshake, this.opts.onWarn, label)
+  }
+
+  /**
+   * Host-side image support gate (D119 Phase 2):
+   * - Explicit handshake `image: false` (or declared variant `image: false` fallback) -> `false`.
+   * - Otherwise falls back to existing protocol rule (Codex -> `false`, ACP -> `true`).
+   * - Unreported (`undefined`) NEVER rejects.
+   */
+  supportsImagesFor(entry: Pick<RegistryEntry, 'chatId' | 'backend' | 'botId'>): boolean {
+    const backend = this.backends.get(entry.backend ?? DEFAULT_BACKEND)
+    if (backend === undefined) return false
+    const merged = this.effectiveCapabilitiesFor(entry)
+    if (merged.image === false) return false
+    if (backend.protocol === 'codex') return false
+    return true
+  }
+
+  /**
+   * Build the standalone `dsh://group/<id>/rules` fallback `ContentBlock::Resource` when an ACP
+   * group member lacks live group MCP (`!hasGroupMcp`) OR its effective capabilities declare
+   * `systemPrompt === false` (D119 Phase 2). Returns `undefined` when MCP is active and `systemPrompt`
+   * is not `false` (preventing duplicate rule injection) or on Codex (which uses `developerInstructions`).
+   */
+  private maybeGroupRulesFallbackResource(
+    group: GroupRecord,
+    entry: RegistryEntry,
+    peers: readonly GroupPeerSnapshot[],
+    hasGroupMcp: boolean,
+    taskPulse: { readonly blocked: number; readonly doing: number; readonly todo: number; readonly assignedDoing: number },
+  ): AcpContentBlock | undefined {
+    const backendSpec = this.backendFor(entry)
+    if (backendSpec.protocol === 'codex') return undefined
+    // When group MCP is active, trusted rules are already delivered via MCP initialize.instructions
+    // and list_group_peers.description — never duplicate them into turn contextResources (D119 mutation #4).
+    if (hasGroupMcp) return undefined
+    const summary = buildGroupTrustedSummary({
+      groupId: group.id,
+      groupName: group.name,
+      ...(group.defaultCwd === undefined ? {} : { defaultCwd: group.defaultCwd }),
+      selfChatId: entry.chatId,
+      peers,
+      hasGroupMcp,
+      taskPulse,
+      toolNaming: groupToolNamingForCommand(backendSpec.specBase.command),
+    })
+    return buildGroupRulesFallbackResource(group.id, summary)
   }
 
   /** Latest report per backend from connections still alive; never retained in the registry. */
@@ -6282,7 +6417,7 @@ export class AcpSessionPool {
     const checkedCommand = source === 'start' ? this.opts.dispatch?.executable?.(backend.name) : undefined
     const resolvedSteerMode = this.resolveSteerMode(backend)
     if (resolvedSteerMode !== undefined) this.backendSteerModeCache.set(backend.name, resolvedSteerMode)
-    const resolved = this.resolveSpawnSpec({ backend: backend.name, ...(botId === undefined ? {} : { botId }) })
+    const resolved = this.resolveSpawnSpecForBackend(backend, botId)
     const base = {
       ...backend.specBase,
       cwd,
@@ -6320,6 +6455,9 @@ export class AcpSessionPool {
           }
       try {
         const conn = await openAcpConnection(acpSpec, open, signal)
+        if (conn.agentCapabilities !== undefined) {
+          this.observedCapabilitiesByKey.set(this.capabilityKey(backend.name, resolved.variant?.id), conn.agentCapabilities)
+        }
         if (mcpScope !== undefined && grant !== undefined) {
           if (conn.mcpFallback === true) {
             this.opts.mainContextBridge?.revoke(mcpScope.chatId)

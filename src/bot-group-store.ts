@@ -1217,6 +1217,22 @@ export function buildGroupTurnHeaderResource(groupId: string, pulse: GroupTaskPu
   }
 }
 
+/**
+ * Fallback `ContentBlock::Resource` carrying trusted group rules (`buildGroupTrustedSummary`)
+ * when the ACP backend lacks group MCP (`!hasGroupMcp`) or declares `systemPrompt === false` (D119 Phase 2).
+ * Kept strictly separate from untrusted `deltaResource` blocks.
+ */
+export function buildGroupRulesFallbackResource(groupId: string, summary: string): AcpContentBlock {
+  return {
+    type: 'resource',
+    resource: {
+      uri: `dsh://group/${groupId}/rules`,
+      mimeType: 'text/plain',
+      text: summary,
+    },
+  }
+}
+
 /** One hop inside an untrusted nonce-fenced handoff chain (D116 §3 / §4). */
 export interface GroupHandoffChainStep {
   readonly hop: number
