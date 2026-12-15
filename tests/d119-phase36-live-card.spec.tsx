@@ -12,7 +12,7 @@
  * @module dsh-acp-resume/tests/d119-phase36-live-card.spec
  */
 import type { ReactNode } from 'react'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
@@ -330,7 +330,7 @@ describe('D119 Phase 3.6 — Running card collapsed alignment, zero blue left bo
     expect(attentionCard.style.borderLeft).toContain('2px solid')
   })
 
-  it('D122 H3: two concurrent running cards render STRICTLY 1 `[data-live-caret]` on screen (owned by the most recently active collapsed running card)', async () => {
+  it('D122 H3: two concurrent running cards pin `[data-live-caret]` to the bottom-most collapsed running card across 10 alternating frames with 0 hops and 0 GroupRoomView re-renders', async () => {
     const bots: readonly PanelBotProfile[] = [
       { id: 'bot-1', name: '架构师', purpose: 'A', backend: 'lingee', defaultCwd: '/tmp/ws', createdAt: 1, updatedAt: 1 },
       { id: 'bot-2', name: '构建师', purpose: 'B', backend: 'lingee', defaultCwd: '/tmp/ws', createdAt: 1, updatedAt: 1 },
@@ -357,8 +357,9 @@ describe('D119 Phase 3.6 — Running card collapsed alignment, zero blue left bo
       hasMore: false,
       lastSeq: 1,
     }
+    const roomGetSnapshotSpy = vi.fn(() => roomSnap)
     const roomSource: GroupRoomSourceFace = {
-      getSnapshot: () => roomSnap,
+      getSnapshot: roomGetSnapshotSpy,
       subscribe: () => () => {},
       refresh: async () => {},
       loadMore: async () => {},
@@ -375,7 +376,7 @@ describe('D119 Phase 3.6 — Running card collapsed alignment, zero blue left bo
       onFrame({
         kind: 'snapshot',
         text: '',
-        blocks: [{ kind: 'tool', id: `t-${chatId}`, title: `执行 ${chatId}`, toolKind: 'read', status: 'running', startedAt: 1000 }],
+        blocks: [{ kind: 'tool', toolCallId: `t-${chatId}-0`, title: `执行 ${chatId}`, toolKind: 'read', status: 'in_progress', startedAt: 1000 }],
       })
       return () => { frameHandlers.delete(chatId) }
     }
@@ -396,9 +397,29 @@ describe('D119 Phase 3.6 — Running card collapsed alignment, zero blue left bo
       />,
     )
 
-    // Both running cards mounted simultaneously
-    expect(container.querySelectorAll('[data-room-running-card]')).toHaveLength(2)
-    // D112 condition ②: STRICTLY 1 live caret across the entire room!
+    // Both running cards mounted simultaneously; bottom-most card is chat-r2
+    const cards = [...container.querySelectorAll<HTMLElement>('[data-room-running-card]')]
+    expect(cards).toHaveLength(2)
+    const bottomChatId = cards[cards.length - 1]!.getAttribute('data-room-running-card')!
     expect(container.querySelectorAll('[data-live-caret]')).toHaveLength(1)
+    expect(container.querySelector(`[data-room-running-card="${bottomChatId}"] [data-live-caret]`)).not.toBeNull()
+
+    const snapsBeforeAlternating = roomGetSnapshotSpy.mock.calls.length
+    // Push 10 alternating frames between chat-r1 and chat-r2
+    for (let i = 1; i <= 10; i++) {
+      const target = i % 2 === 1 ? 'chat-r1' : 'chat-r2'
+      act(() => {
+        frameHandlers.get(target)?.({
+          kind: 'snapshot',
+          text: '',
+          blocks: [{ kind: 'tool', toolCallId: `t-${target}-${i}`, title: `步骤 ${i} (${target})`, toolKind: 'read', status: 'in_progress', startedAt: 1000 + i }],
+        })
+      })
+      // Caret MUST stay pinned on bottom-most card with ZERO hops!
+      expect(container.querySelectorAll('[data-live-caret]')).toHaveLength(1)
+      expect(container.querySelector(`[data-room-running-card="${bottomChatId}"] [data-live-caret]`)).not.toBeNull()
+    }
+    // Zero GroupRoomView re-renders during 10 alternating live frames!
+    expect(roomGetSnapshotSpy.mock.calls.length).toBe(snapsBeforeAlternating)
   })
 })
