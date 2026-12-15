@@ -891,6 +891,7 @@ export const zh = {
   roomMentionListAria: '选择要 @ 的组成员',
   roomMentionNoMatch: '没有匹配的组成员',
   roomSkippedBusy: '部分成员正忙，本帖未重复唤醒',
+  roomSkippedCommandChanged: '「{name}」的运行模式或启动参数已变更，请先在 Bot 设置中「换新会话」',
   // D101-B / D101-C: Group Shared Domain (read-only right panel: work items + per-bot boards).
   sharedDomainToggle: '共享域',
   sharedDomainToggleAria: '展开或收起群组共享域面板',
@@ -1883,6 +1884,7 @@ export const en: Record<PanelCopyKey, string> = {
   roomMentionListAria: 'Select a group member to mention',
   roomMentionNoMatch: 'No matching group member',
   roomSkippedBusy: 'Some mentioned members were busy and were not woken again',
+  roomSkippedCommandChanged: '{name} has a changed runtime mode or launch command — reset its session in Bot Settings first',
   // D101-B / D101-C: Group Shared Domain (read-only right panel: work items + per-bot boards).
   sharedDomainToggle: 'Shared',
   sharedDomainToggleAria: 'Toggle group shared domain panel',

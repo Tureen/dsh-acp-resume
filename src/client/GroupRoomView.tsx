@@ -4593,6 +4593,8 @@ export function GroupRoomView({
         const skipName = skip.name ?? members.find(m => m.chatId === skip.chatId)?.name ?? skip.chatId
         if (skip.reason === 'steer-unsupported') {
           notices.push(t('roomSteerUnsupported', { name: skipName }))
+        } else if (skip.reason === 'backend-unavailable:command-changed') {
+          notices.push(t('roomSkippedCommandChanged', { name: skipName }))
         } else {
           notices.push(t('roomSkippedBusy'))
         }

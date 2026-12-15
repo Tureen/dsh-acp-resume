@@ -4683,7 +4683,9 @@ export class AcpSessionPool {
       if (sendability.kind === 'busy') {
         throw new GroupHandoffError('target-busy', `member ${targetPeer.name} is busy`, targetPeer.name)
       }
-      if (matchedHandoff !== undefined) {
+      // D122 H2: `command-changed` is recoverable by resetting the session — keep the handoff `pending`
+      // instead of permanently transitioning it to `target-unavailable`.
+      if (matchedHandoff !== undefined && sendability.detail !== 'command-changed') {
         this.appendGroupHandoffSafe(groupId, {
           kind: 'handoff',
           at: Date.now(),

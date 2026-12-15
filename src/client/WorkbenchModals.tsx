@@ -1391,7 +1391,7 @@ export function BotSettingsModal({
     return { variantChanged, backendChanged, effectiveNextVariant }
   }, [backend, backendStatus, bot, variant])
 
-  const performSave = useCallback(async (mode: 'direct' | 'reset' | 'defer') => {
+  const performSave = useCallback(async (mode: 'direct' | 'reset') => {
     if (bot === undefined) return
     const trimmed = name.trim()
     if (trimmed === '' || Array.from(trimmed).length > 64) {
@@ -1416,8 +1416,6 @@ export function BotSettingsModal({
       })
       if (mode === 'reset' && chat !== undefined && onResetSession !== undefined) {
         await onResetSession(chat.chatId)
-      } else if (mode === 'defer') {
-        onDeferredVariantNotice?.()
       }
       setConfirmVariantReset(false)
       onClose()
@@ -1427,7 +1425,7 @@ export function BotSettingsModal({
     } finally {
       setSaving(false)
     }
-  }, [avatar, backend, bot, chat, effort, model, name, onClose, onDeferredVariantNotice, onResetSession, onSave, purpose, resolveVariantChange, t])
+  }, [avatar, backend, bot, chat, effort, model, name, onClose, onResetSession, onSave, purpose, resolveVariantChange, t])
 
   const submit = useCallback(async () => {
     if (bot === undefined) return
@@ -1653,10 +1651,10 @@ export function BotSettingsModal({
             <Button
               variant="outline"
               disabled={saving}
-              data-bot-variant-reset-later=""
-              onClick={() => { void performSave('defer') }}
+              data-bot-variant-reset-cancel=""
+              onClick={() => { setConfirmVariantReset(false) }}
             >
-              {t('workbenchBotVariantResetLater')}
+              {t('cancel')}
             </Button>
             <Button
               variant="primary"

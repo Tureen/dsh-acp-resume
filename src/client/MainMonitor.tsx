@@ -3183,7 +3183,16 @@ function MainMonitorView({
               onResetSession={workbench.resetChatSession === undefined
                 ? undefined
                 : async (chatId) => {
-                    await workbench.resetChatSession!(chatId)
+                    // D122 H2: Reset every chat bound to this Bot (not just chats[0]) so multi-session Bots never keep stale args.
+                    const allIds = new Set<string>([chatId])
+                    if (settingsBot !== undefined) {
+                      for (const c of chatsByBotId.get(settingsBot.id) ?? []) {
+                        if (c.remoteSessionId !== '') allIds.add(c.chatId)
+                      }
+                    }
+                    for (const id of allIds) {
+                      await workbench.resetChatSession!(id)
+                    }
                     void workbenchState?.refresh()
                   }}
               onSave={async (botId, patch) => {

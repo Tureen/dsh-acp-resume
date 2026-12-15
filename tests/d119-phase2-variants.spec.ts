@@ -182,4 +182,75 @@ describe('D119 Phase 2 (1–4): Bot variants, resolveSpawnSpec, assertSameAgent,
     expect(spawnedArgvs.length).toBe(countBefore + 1)
     expect(spawnedArgvs.at(-1)).toEqual([process.execPath, mockServer, '--runtime', 'edge'])
   })
+
+  it('D122 H2: external command-changed does NOT permanently mark pending handoff target-unavailable; after resetChatSession, handoff & next post both succeed', async () => {
+    const dir = tempDir('d122-h2-handoff-')
+    const spawnedArgvs: string[][] = []
+    const pool = makePool(dir, { variants: LINGEE_LIKE_VARIANTS, modelSelect: 'flag', spawnedArgvs })
+
+    const botA = pool.createBot({ name: '架构师', purpose: 'A', backend: 'default', variant: 'local', defaultCwd: dir })
+    const botB = pool.createBot({ name: '构建师', purpose: 'B', backend: 'default', variant: 'local', defaultCwd: dir })
+    const chatA = (await pool.startBotChat(botA.id)).chatId
+    const chatB = (await pool.startBotChat(botB.id)).chatId
+    const group = pool.createGroup({
+      name: 'H2测试组',
+      defaultCwd: dir,
+      hostChatId: chatA,
+      members: [{ chatId: chatA }, { chatId: chatB }],
+    })
+
+    const p1 = pool.postToGroupRoom(group.id, '@架构师 先跑一轮')
+    await Promise.all(p1.wakes)
+    await pool.close(chatB)
+
+    // Seed a pending handoff from A -> B in room log
+    const logPath = join(dir, 'groups', `${group.id}.jsonl`)
+    const existing = readFileSync(logPath, 'utf8')
+    const seq = existing.trim().split('\n').length + 1
+    const handoffId = 'ho-h2test123456'
+    writeFileSync(logPath, existing + JSON.stringify({
+      kind: 'reply',
+      seq,
+      at: Date.now(),
+      inReplyToSeq: 1,
+      chatId: chatA,
+      botId: botA.id,
+      authorName: '架构师',
+      cwd: dir,
+      turnSeq: 1,
+      output: '请 @构建师 接手检查构建。',
+      stopReason: 'completed',
+      durationMs: 10,
+    }) + '\n' + JSON.stringify({
+      kind: 'handoff',
+      seq: seq + 1,
+      at: Date.now(),
+      handoffId,
+      state: 'pending',
+      sourceReplySeq: seq,
+      fromChatId: chatA,
+      fromName: '架构师',
+      targetChatId: chatB,
+      targetName: '构建师',
+      intent: '检查构建',
+    }) + '\n')
+
+    // Mutate B's variant without resetting -> approveGroupHandoff rejects with command-changed,
+    // but MUST leave the handoff `pending` (NOT permanently `target-unavailable`)!
+    pool.updateBot(botB.id, { variant: 'edge' })
+    expect(() => pool.approveGroupHandoff({ groupId: group.id, targetChatId: chatB, handoffId })).toThrow(/command-changed/)
+    expect(pool.reconcileGroupHandoffs(group.id).find(h => h.handoffId === handoffId)?.state).toBe('pending')
+
+    // After resetChatSession ("保存并重开" path): handoff approval & next post both succeed!
+    await pool.resetChatSession(chatB)
+    const approved = pool.approveGroupHandoff({ groupId: group.id, targetChatId: chatB, handoffId })
+    expect(approved.noOp).not.toBe(true)
+    if (approved.wake !== undefined) await approved.wake
+    expect(pool.reconcileGroupHandoffs(group.id).find(h => h.handoffId === handoffId)?.state).toBe('approved')
+
+    const postAfter = pool.postToGroupRoom(group.id, '@构建师 确认新模式能正常发帖')
+    expect(postAfter.wokenChatIds).toContain(chatB)
+    expect(postAfter.skipped).toHaveLength(0)
+    await Promise.all(postAfter.wakes)
+  })
 })

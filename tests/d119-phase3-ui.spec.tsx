@@ -504,10 +504,9 @@ describe('D119 Phase 3 — Client UI mutations', () => {
     expect(onDefer1).not.toHaveBeenCalled()
     first.unmount()
 
-    // (b) With existing remoteSessionId + "稍后"
+    // (b) D122 H2: "稍后" trap button is GONE — confirm modal offers ONLY "取消" and "保存并重开"; clicking "取消" does NOT mutate variant!
     const onSave2 = vi.fn(async () => {})
     const onReset2 = vi.fn(async () => {})
-    const onDefer2 = vi.fn()
     const second = render(
       <BotSettingsModal
         open
@@ -516,7 +515,6 @@ describe('D119 Phase 3 — Client UI mutations', () => {
         backendStatus={makeBackendStatusSource(view)}
         readMemory={readMemory}
         onResetSession={onReset2}
-        onDeferredVariantNotice={onDefer2}
         onSave={onSave2}
         onDelete={vi.fn(async () => {})}
         onClose={vi.fn()}
@@ -529,13 +527,14 @@ describe('D119 Phase 3 — Client UI mutations', () => {
     fireEvent.click(document.querySelector('[data-bot-variant-picker=""]')!)
     fireEvent.click(screen.getAllByRole('menuitem').find(el => el.textContent?.includes('本地模式'))!)
     fireEvent.click(document.querySelector('[data-bot-settings-save=""]')!)
-    fireEvent.click(document.querySelector('[data-bot-variant-reset-later=""]')!)
 
-    await waitFor(() => {
-      expect(onSave2).toHaveBeenCalledTimes(1)
-      expect(onDefer2).toHaveBeenCalledTimes(1)
-    })
-    expect(onSave2).toHaveBeenCalledWith('bot-1', expect.objectContaining({ variant: 'local' }))
+    // No "稍后" trap button; cancel leaves variant untouched so existing session keeps working!
+    expect(document.querySelector('[data-bot-variant-reset-later=""]')).toBeNull()
+    const cancelBtn = document.querySelector('[data-bot-variant-reset-cancel=""]')
+    expect(cancelBtn).not.toBeNull()
+    fireEvent.click(cancelBtn!)
+
+    expect(onSave2).not.toHaveBeenCalled()
     expect(onReset2).not.toHaveBeenCalled()
     second.unmount()
 
