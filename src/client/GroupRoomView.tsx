@@ -38,6 +38,7 @@ import {
   type FlowTurnRailItem,
 } from './conversation-flow.tsx'
 import { extractReplySummary, extractUserPostPreview, stripLeadingRoutingMentions } from './room-reply-card.ts'
+import { filterMentionCandidates } from './mention-pinyin.ts'
 import { isBackendFaultReply } from './backend-fault-reply.ts'
 import { buildOrderedRoomFlowItems, type OrderedRoomFlowItem } from './room-flow-order.ts'
 import { ContextRingIcon, formatUsedPercent, UsageBar, usagePercentOf, usageVisible } from './turn-status.tsx'
@@ -4326,9 +4327,7 @@ export function GroupRoomView({
   const activeQuery = useMemo(() => findActiveMentionQuery(draft, cursorPos), [cursorPos, draft])
   const rawMentionMatches = useMemo(() => {
     if (activeQuery === undefined || members.length === 0) return []
-    const q = activeQuery.query.trim().toLowerCase()
-    if (q === '') return members
-    return members.filter(m => m.name.toLowerCase().includes(q))
+    return filterMentionCandidates(members, activeQuery.query, m => m.name)
   }, [activeQuery, members])
   // D100 R3-2: Dismiss `@` popover automatically once the query contains whitespace and matches 0 members
   // (e.g. `@Tpyo please check this`), so the VERY FIRST Enter submits and shows the unknown-mention error,
