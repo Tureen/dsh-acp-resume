@@ -455,7 +455,7 @@ describe('MCP Field Audit Fixes (#1, #2, #3, #4, #6) & Mutation Guards', () => {
 
     // Check group-tasks missing expectedVersion error under naming='kiro'
     const taskDir = makeTempDir('d104-tasks-')
-    const store = new GroupTaskStore(taskDir)
+    const store = new GroupTaskStore(join(taskDir, 'registry.json'))
     const created = store.createTask('grp-1', { kind: 'bot', chatId: 'c1', name: 'Arch' }, { title: 'Check' }, [{ chatId: 'c1', name: 'Arch', cwd: '/a', active: true, inFlight: false }])
     let versionErr = ''
     try {

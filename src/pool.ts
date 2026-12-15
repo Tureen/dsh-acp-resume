@@ -1481,7 +1481,15 @@ export class AcpSessionPool {
     return false
   }
 
-  /** Latest reported context usage for `chatId` (live turn snapshot if in-flight, else last cached turn usage; D105). */
+  /**
+   * Authoritative per-turn check for whether group shared-domain MCP tools are live for `chatId` (D122 H1):
+   * returns `false` on Codex, `groupContextFallbackChats`, declared `capabilities.mcp === false`, OR
+   * confirmed silent-ignore MCP (`isGroupContextUnavailable`: live session past grace / after turn 0 with `!isInitialized`).
+   */
+  private hasLiveGroupMcp(chatId: string, entry: RegistryEntry, groupId: string): boolean {
+    if (this.effectiveCapabilitiesFor(entry).mcp === false) return false
+    return !this.isGroupContextUnavailable(chatId, this.backendName(entry), groupId, this.live.has(chatId))
+  }
   private latestUsageFor(chatId: string): TurnUsage | undefined {
     const live = this.live.get(chatId)
     const liveUsage = live?.timeline?.snapshot().usage
@@ -3354,9 +3362,7 @@ export class AcpSessionPool {
       // D116 §3: Delta posts strictly after this member's persisted `lastReadRoomSeq` (fallback once to last reply),
       // so room posts arriving while this member was busy are NEVER dropped into a delta black hole.
       const { deltaPosts, readMaxSeq } = this.computeMemberRoomDelta(groupId, targetChatId, existingPosts, post.seq)
-      const hasGroupMcp = this.opts.mainContextBridge !== undefined
-        && backendSpec.protocol !== 'codex'
-        && !this.groupContextFallbackChats.has(targetChatId)
+      const hasGroupMcp = this.hasLiveGroupMcp(targetChatId, entry, groupId)
       const taskPulse = this.groupTasks.summarizePulse(groupId, targetChatId)
       const pendingTurnHandoffs = this.buildPendingTurnHandoffBriefs(groupId, targetChatId, peers)
       const pendingHandoffsNonce = pendingTurnHandoffs.length > 0 ? generateFenceNonce() : undefined
@@ -3366,6 +3372,7 @@ export class AcpSessionPool {
         pendingTurnHandoffs,
         groupToolNamingForCommand(backendSpec.specBase.command),
         pendingHandoffsNonce,
+        hasGroupMcp,
       )
       const pendingHandoffsUntrustedResource = pendingHandoffsNonce === undefined
         ? undefined
@@ -3528,12 +3535,9 @@ export class AcpSessionPool {
     }) as GroupUserPost
 
     const { deltaPosts, readMaxSeq } = this.computeMemberRoomDelta(groupId, chatId, existingPosts, post.seq)
-    const backendSpec = this.backendFor(entry)
-    const hasGroupMcp = this.opts.mainContextBridge !== undefined
-      && backendSpec.protocol !== 'codex'
-      && !this.groupContextFallbackChats.has(chatId)
+    const hasGroupMcp = this.hasLiveGroupMcp(chatId, entry, groupId)
     const taskPulse = this.groupTasks.summarizePulse(groupId, chatId)
-    const turnHeaderResource = buildGroupTurnHeaderResource(groupId, taskPulse)
+    const turnHeaderResource = buildGroupTurnHeaderResource(groupId, taskPulse, undefined, undefined, undefined, hasGroupMcp)
     const taskSlice = this.groupTasks.buildDeltaSlice(groupId, chatId)
     const boardPreviews = hasGroupMcp
       ? undefined

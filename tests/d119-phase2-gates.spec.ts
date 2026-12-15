@@ -236,4 +236,71 @@ describe('D119 Phase 2 (5–7): effectiveCapabilities merge, image gate, and gro
     expect(() => poolUnreported.postToGroupRoom(grpMix.id, '@CodexBot 看图', { images: [imgMix] }))
       .toThrow(GroupImageUnsupportedBackendError)
   })
+
+  it('D122 H1: silent-ignore MCP backend omits MCP tool names from turn-header & rules fallback and states shared domain unavailable', async () => {
+    const dir = tempDir('d122-h1-silent-mcp-')
+    const { pool, blocksFile } = makePool(dir, {
+      withBridge: true,
+      // mock-acp-server accepts `session/new` with `mcpServers` but NEVER connects to the shim (silent ignore!)
+      env: { MOCK_AGENT_CAPABILITIES: JSON.stringify({ promptCapabilities: { image: false, embeddedContext: true } }) },
+    })
+    const botA = pool.createBot({ name: '架构师', purpose: 'A', defaultCwd: dir })
+    const botB = pool.createBot({ name: '静默端云Bot', purpose: 'B', defaultCwd: dir })
+    const chatA = (await pool.startBotChat(botA.id)).chatId
+    const chatB = (await pool.startBotChat(botB.id)).chatId
+    const grp = pool.createGroup({
+      name: '静默MCP群',
+      defaultCwd: dir,
+      hostChatId: chatA,
+      members: [{ chatId: chatA }, { chatId: chatB }],
+    })
+
+    // Turn 1 settles on chatB without ever initializing the MCP shim -> silent ignore is confirmed (`turnsOnConnection > 0 && !isInitialized`).
+    const p1 = pool.postToGroupRoom(grp.id, '@静默端云Bot 第一轮握手检查')
+    await Promise.all(p1.wakes)
+
+    // Seed a pending handoff targeting chatB so turn-header also renders the handoff section.
+    const logPath = join(dir, 'groups', `${grp.id}.jsonl`)
+    const { readFileSync: readFs, writeFileSync: writeFs } = await import('node:fs')
+    const existing = readFs(logPath, 'utf8')
+    const seq = existing.trim().split('\n').length + 1
+    writeFs(logPath, existing + JSON.stringify({
+      kind: 'handoff',
+      seq,
+      at: Date.now(),
+      handoffId: 'ho-h1silent1234',
+      state: 'pending',
+      fromChatId: chatA,
+      fromName: '架构师',
+      targetChatId: chatB,
+      targetName: '静默端云Bot',
+      intent: '复核构建',
+    }) + '\n')
+
+    // Turn 2 on chatB: silent-ignore MCP MUST NOT instruct Bot to call non-existent MCP tools!
+    const p2 = pool.postToGroupRoom(grp.id, '@静默端云Bot 第二轮检查')
+    await Promise.all(p2.wakes)
+
+    const turns = readPromptTurns(blocksFile)
+    const turn2 = turns[turns.length - 1]!
+    const headerBlock = turn2.find(
+      b => b['type'] === 'resource' && (b['resource'] as Record<string, unknown>)?.['uri'] === `dsh://group/${grp.id}/turn-header`,
+    )
+    expect(headerBlock).toBeDefined()
+    const headerText = String((headerBlock!['resource'] as Record<string, unknown>)['text'] ?? '')
+    expect(headerText).toContain('共享域不可用')
+    expect(headerText).not.toContain('list_tasks')
+    expect(headerText).not.toContain('write_own_board')
+    expect(headerText).not.toContain('claim_handoff')
+    expect(headerText).not.toContain('decline_handoff')
+
+    // Fallback rules resource MUST be injected when MCP was silently ignored, and MUST NOT list MCP tools!
+    const rulesBlock = turn2.find(
+      b => b['type'] === 'resource' && (b['resource'] as Record<string, unknown>)?.['uri'] === `dsh://group/${grp.id}/rules`,
+    )
+    expect(rulesBlock).toBeDefined()
+    const rulesText = String((rulesBlock!['resource'] as Record<string, unknown>)['text'] ?? '')
+    expect(rulesText).not.toContain('list_tasks')
+    expect(rulesText).not.toContain('write_own_board')
+  })
 })
