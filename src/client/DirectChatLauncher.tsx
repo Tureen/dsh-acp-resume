@@ -23,7 +23,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { Button, IconChevronDownOutlineRegular, Menu, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import type { BackendStatus } from '../backend-status.ts'
+import { isBackendSelectableInPicker, type BackendStatus } from '../backend-status.ts'
 import { chatAddress } from './chat-address.ts'
 import { panelStartActionError } from './chats-source.ts'
 import type {
@@ -374,7 +374,7 @@ export function buildDirectChatMenuEntries({
   const readyBackends: readonly BackendStatus[] = snapshot === undefined
     ? []
     : [...snapshot.backends]
-      .filter(row => row.readiness === 'ready')
+      .filter(row => isBackendSelectableInPicker(row))
       .sort((a, b) => {
         const aDef = a.id === defaultId ? 0 : 1
         const bDef = b.id === defaultId ? 0 : 1
@@ -382,7 +382,7 @@ export function buildDirectChatMenuEntries({
       })
   const unreadyBackends: readonly BackendStatus[] = snapshot === undefined
     ? []
-    : snapshot.backends.filter(row => row.readiness !== 'ready')
+    : snapshot.backends.filter(row => !isBackendSelectableInPicker(row))
 
   entries.push({ type: 'label', id: 'label-backends', text: t('directChatBackendsHeading') })
   if (loading) {

@@ -13,7 +13,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
-import { resolveBackendVariant, type BackendStatus, type BackendVariantSpec } from '../backend-status.ts'
+import { isBackendSelectableInPicker, resolveBackendVariant, type BackendStatus, type BackendVariantSpec } from '../backend-status.ts'
 import { effortKindFor, effortLevelsFor } from '../settings-rules.ts'
 import type {
   BackendSelectableOptions,
@@ -309,18 +309,31 @@ function BackendPicker({
         {defaultOptionLabel}
       </MenuItemButton>
       {rows.map(row => {
-        const ready = row.readiness === 'ready'
-        const canRetry = !ready && (row.reason === 'probe-timeout' || row.readiness === 'unverified') && backendStatus !== undefined
+        const selectable = isBackendSelectableInPicker(row)
+        const unverifiedSelectable = selectable && row.readiness !== 'ready'
+        const unverifiedBadge = unverifiedSelectable
+          ? (row.version !== undefined && row.range !== undefined
+              ? t('backendUnverifiedVersionBadge', { version: row.version, range: row.range })
+              : t('backendUnverifiedGenericBadge'))
+          : undefined
+        const canRetry = !selectable && (row.reason === 'probe-timeout' || row.readiness === 'unverified') && backendStatus !== undefined
         return (
           <div key={row.id} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
             <div style={{ flex: '1 1 auto', minWidth: 0 }}>
               <MenuItemButton
                 current={value === row.id}
-                disabled={!ready}
-                disabledReason={ready ? undefined : unreadyReasonText(row, t)}
+                disabled={!selectable}
+                disabledReason={selectable ? undefined : unreadyReasonText(row, t)}
                 onSelect={() => { onChange(row.id); setOpen(false) }}
               >
-                {row.label}
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, maxWidth: '100%' }}>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.label}</span>
+                  {unverifiedBadge !== undefined ? (
+                    <Tag tone="warning">
+                      <span data-backend-unverified-badge={row.id}>{unverifiedBadge}</span>
+                    </Tag>
+                  ) : null}
+                </span>
               </MenuItemButton>
             </div>
             {canRetry ? (

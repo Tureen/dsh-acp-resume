@@ -147,3 +147,20 @@ export interface BackendStatusService {
   snapshot(): BackendStatusSnapshot
   check(options?: BackendCheckOptions): Promise<BackendStatusSnapshot>
 }
+
+/**
+ * Whether a backend row should be selectable in UI pickers (aligned with Host `select()` / `canStart`):
+ * - Any `ready` backend is selectable.
+ * - Any explicitly `configured` backend whose only caution is `unsupported-version` or `custom-unverified`
+ *   remains selectable with an honest "unverified" badge.
+ * - Genuine blockers (`missing-executable`, `version-unreadable`, `handshake-failed`, `needs-login`,
+ *   `needs-configuration`, uncached `probe-timeout`/`backend-unready`, or unconfigured auto-discovered
+ *   out-of-range CLIs) stay disabled.
+ */
+export function isBackendSelectableInPicker(row: BackendStatus): boolean {
+  if (row.readiness === 'ready') return true
+  if (row.configured && (row.reason === 'unsupported-version' || row.reason === 'custom-unverified')) {
+    return true
+  }
+  return false
+}
