@@ -547,6 +547,8 @@ export interface TurnItem {
   readonly blockCount?: number
   /** The full entry also carries a plan, a usage report, or a cut-blocks flag (D58 review #6); load it with `loadEntry`. Absent with older hosts. */
   readonly hasMeta?: true
+  /** User-attached images saved under `chats/<chatId>/images/` for standalone direct turns (D123 B1). */
+  readonly images?: readonly PanelGroupPostImage[]
 }
 
 /** A reconnect event. Mirrors the host `EventSummary`. */

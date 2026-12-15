@@ -42,7 +42,7 @@ export type PanelMethod =
   | 'workbenchCreateBot' | 'workbenchUpdateBot' | 'workbenchReadBotMemory' | 'workbenchAppendBotMemory' | 'workbenchStartBotChat' | 'workbenchDeleteBot'
   | 'workbenchCreateGroup' | 'workbenchUpdateGroup' | 'workbenchAddGroupMember' | 'workbenchAddGroupBot' | 'workbenchRemoveGroupMember' | 'workbenchDeleteGroup' | 'workbenchPostGroupMessage' | 'workbenchRetryGroupReply' | 'workbenchApproveHandoff' | 'workbenchIgnoreHandoff'
   | 'workbenchGroupDomain' | 'workbenchClearGroupBoard' | 'workbenchPurgeGroupTask' | 'workbenchReadFile' | 'workbenchOpenPath'
-  | 'workbenchUploadGroupImage' | 'workbenchReadGroupImage'
+  | 'workbenchUploadGroupImage' | 'workbenchReadGroupImage' | 'workbenchUploadChatImage' | 'workbenchReadChatImage'
 
 /** The updated panel can only use owner-aware methods on a reloaded host. */
 export class HostReloadRequired extends Error {}

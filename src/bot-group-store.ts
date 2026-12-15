@@ -2396,8 +2396,8 @@ export interface SaveGroupImageInput {
 export class GroupImageStore {
   private readonly groupsDir: string
 
-  constructor(registryPath: string) {
-    this.groupsDir = join(dirname(registryPath), 'groups')
+  constructor(registryPath: string, scopeDir: 'groups' | 'chats' = 'groups') {
+    this.groupsDir = join(dirname(registryPath), scopeDir)
   }
 
   dirFor(groupId: string): string {

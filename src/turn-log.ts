@@ -34,6 +34,7 @@
 
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { GroupPostImage } from './bot-group-store.js'
 import type { FailureKind } from './failure-class.js'
 import { base64Size, elidedTool, ERROR_NOTE_MAX, hasElidableBody, head, stripRawBinary, type BlocksOmitted, type ToolContent, type TurnBlock, type TurnContentBlock, type TurnPlan, type TurnUsage } from './turn-events.js'
 
@@ -101,6 +102,8 @@ export interface TurnRecord {
   readonly plan?: TurnPlan
   /** Context usage as last reported in this turn. */
   readonly usage?: TurnUsage
+  /** User-attached images saved under `chats/<chatId>/images/` for standalone direct turns (D123 B1). */
+  readonly images?: readonly GroupPostImage[]
 }
 
 /** A reconnect that did not go the plain way. */
@@ -341,6 +344,7 @@ export class TurnLog {
       ...(output.truncated ? { outputTruncated: true as const } : {}),
       ...(input.plan === undefined ? {} : { plan: input.plan }),
       ...(input.usage === undefined ? {} : { usage: input.usage }),
+      ...(input.images === undefined || input.images.length === 0 ? {} : { images: input.images }),
     }
     const blocks = input.blocks
     if (blocks === undefined || (input.blocksTruncated !== true && redundantBlocks(blocks, input.output))) return record

@@ -187,6 +187,13 @@ export interface MainMonitorWorkbenchActions {
   ) => Promise<import('./face.ts').PanelGroupPostImage>
   /** Read a saved group image as a `data:` URL for thumbnail/lightbox rendering (1.9.4). */
   readonly readGroupImage?: (groupId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
+  /** Save a pasted/dropped/picked image for a standalone/ungrouped direct chat (`chats/<chatId>/images/`, D123 B1). */
+  readonly uploadChatImage?: (
+    chatId: string,
+    input: { readonly name: string; readonly mimeType: string; readonly base64: string; readonly width?: number; readonly height?: number },
+  ) => Promise<import('./face.ts').PanelGroupPostImage>
+  /** Read a saved standalone direct-chat image as a `data:` URL (D123 B1). */
+  readonly readChatImage?: (chatId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
   /** Retry ONE failed Bot reply in a Group Room without re-parsing `@` or duplicating the user post (D100 Round-2 P0 #1). */
   readonly retryGroupReply?: (groupId: string, chatId: string, replySeq: number) => Promise<{ readonly retriedChatId: string; readonly inReplyToSeq: number }>
   /** Human-approved peer or shared-task handoff inside a Group Room (D104 / D116). */
@@ -2444,7 +2451,8 @@ function MainMonitorView({
   ) : null
 
   const workbenchSend = useCallback(
-    (chatId: string, message: string) => workbench!.send(chatId, message),
+    (chatId: string, message: string, _notifyOwner?: boolean, images?: readonly import('./face.ts').PanelGroupPostImage[]) =>
+      workbench!.send(chatId, message, images),
     [workbench],
   )
 
@@ -3125,6 +3133,8 @@ function MainMonitorView({
             settings={workbench.settings}
             sendMessage={workbenchSend}
             steerTurn={workbench.steer}
+            uploadChatImage={workbench.uploadChatImage}
+            readChatImage={workbench.readChatImage}
             close={workbench.close}
             purge={workbench.purge}
             onPreviewFile={workbench.readFile === undefined ? undefined : setPreviewFile}

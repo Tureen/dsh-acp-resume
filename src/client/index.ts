@@ -535,6 +535,19 @@ export function apply(ctx: Context): void {
         readGroupImage: async (groupId, path) => {
           return await callPanel(scope.connection.rpc, 'workbenchReadGroupImage', { groupId, path }) as { readonly mimeType: string; readonly dataUrl: string }
         },
+        uploadChatImage: async (chatId, input) => {
+          return await callPanel(scope.connection.rpc, 'workbenchUploadChatImage', {
+            chatId,
+            name: input.name,
+            mimeType: input.mimeType,
+            base64: input.base64,
+            ...(input.width === undefined ? {} : { width: input.width }),
+            ...(input.height === undefined ? {} : { height: input.height }),
+          }) as import('./face.ts').PanelGroupPostImage
+        },
+        readChatImage: async (chatId, path) => {
+          return await callPanel(scope.connection.rpc, 'workbenchReadChatImage', { chatId, path }) as { readonly mimeType: string; readonly dataUrl: string }
+        },
         retryGroupReply: async (groupId, chatId, replySeq) => {
           const res = await callPanel(scope.connection.rpc, 'workbenchRetryGroupReply', { groupId, chatId, replySeq }) as {
             readonly retriedChatId: string

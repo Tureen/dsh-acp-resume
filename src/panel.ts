@@ -28,7 +28,7 @@ import { openOrRevealHostPath, readWorkbenchFile, resolveWorkbenchPath, Workbenc
 import type { LiveFrame } from './live-buffer.js'
 import type { BackendSelectableOptions, ChatOptions } from './chat-options.js'
 import type { PermissionRequestResolver } from './permission-request.js'
-import { GroupAmbiguousMentionError, GroupBotDuplicateError, GroupHandoffError, GroupHostUnavailableError, GroupImageSteerUnsupportedError, GroupRevisionMismatchError, GroupUnknownMentionError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHandoffErrorReason, type GroupHostUnavailableReason, type GroupMemberAvailability, type PooledChatInfo, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
+import { GroupAmbiguousMentionError, GroupBotDuplicateError, GroupHandoffError, GroupHostUnavailableError, GroupImageSteerUnsupportedError, GroupImageUnsupportedBackendError, GroupRevisionMismatchError, GroupUnknownMentionError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHandoffErrorReason, type GroupHostUnavailableReason, type GroupMemberAvailability, type PooledChatInfo, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
 import { GroupImageError, parseBotMemory, type BotMemoryExcerptMeta, type BotMemorySections, type BotProfile, type GroupAttentionNotice, type GroupPostImage, type GroupRecord, type GroupRoomEntry, type GroupUserPost, type ProjectedGroupHandoff } from './bot-group-store.js'
 import type { PanelFeatures } from './panel-features.js'
 import { readSessionPresetFallback, restoreSessionDispatcherPreset, type SessionPresetFallback } from './preset-fallback.js'
@@ -70,7 +70,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     /** Group post with images cannot steer an in-flight member (1.9.4). */
     'acp-resume/image-steer-unsupported': { readonly chatId?: string; readonly name?: string }
     /** Group image upload failed validation (size/type, 1.9.4). */
-    'acp-resume/group-image-error': { readonly reason: 'too-large' | 'unsupported-type' | 'invalid-data' | 'not-found' }
+    'acp-resume/group-image-error': { readonly reason: 'too-large' | 'unsupported-type' | 'invalid-data' | 'not-found' | 'unsupported-backend' }
     /** Direct role start requires a session workspace directory (D89). */
     'acp-resume/workspace-required': Record<string, never>
     /** Direct chat start failed for an unclassified reason (D31/D89). */
@@ -182,6 +182,8 @@ export interface TurnSummary {
    * turns store no blocks, so without this flag their plan and usage would never be fetched.
    */
   readonly hasMeta?: true
+  /** User-attached images saved under `chats/<chatId>/images/` for standalone direct turns (D123 B1). */
+  readonly images?: readonly GroupPostImage[]
 }
 
 /** A reconnect event as the detail list shows it. */
@@ -398,6 +400,7 @@ function summarize(entry: LogEntry): TurnSummary | EventSummary {
     ...(entry.failureKind === undefined ? {} : { failureKind: entry.failureKind }),
     ...(entry.blocks === undefined || entry.blocks.length === 0 ? {} : { blockCount: entry.blocks.length }),
     ...(entry.plan !== undefined || entry.usage !== undefined || entry.blocksTruncated === true ? { hasMeta: true as const } : {}),
+    ...(entry.images === undefined || entry.images.length === 0 ? {} : { images: entry.images }),
   }
 }
 
@@ -921,11 +924,8 @@ export class AcpResumePanelService extends TypertRemoteService {
     if (group !== undefined) {
       return this.runGroupMemberSend(group.id, id, message, validatedImages)
     }
-    if (message.trim() === '') {
-      throw new RemoteError('gateway/bad-request', 'acp-resume: message must be a non-empty string', {})
-    }
     // Standalone workbench chats have no owning DSH session Agent: no job, fail-closed permission resolver.
-    return this.runDirectSend(id, message, undefined)
+    return this.runDirectSend(id, message, undefined, validatedImages)
   }
 
   /** Steer an in-flight turn of an isolated standalone workbench chat (D96). */
@@ -1695,6 +1695,54 @@ export class AcpResumePanelService extends TypertRemoteService {
     }
   }
 
+  /** Save a pasted/dropped/picked image for a standalone/ungrouped direct chat (`chats/<chatId>/images/`, D123 B1, owner-only). */
+  @Remote
+  workbenchUploadChatImage(
+    chatId: string,
+    name: string,
+    mimeType: string,
+    base64: string,
+    width?: number,
+    height?: number,
+  ): GroupPostImage {
+    const id = this.workbenchChat(chatId)
+    try {
+      return this.pool.saveChatImage(id, {
+        name: typeof name === 'string' ? name : 'image',
+        mimeType: typeof mimeType === 'string' ? mimeType : '',
+        base64: typeof base64 === 'string' ? base64 : '',
+        ...(typeof width === 'number' && Number.isFinite(width) && width > 0 ? { width } : {}),
+        ...(typeof height === 'number' && Number.isFinite(height) && height > 0 ? { height } : {}),
+      })
+    } catch (error: unknown) {
+      if (error instanceof GroupImageError) {
+        throw new RemoteError('acp-resume/group-image-error', error.message, { reason: error.reason })
+      }
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not save chat image', {})
+    }
+  }
+
+  /** Read a saved standalone direct-chat image as a `data:` URL (D123 B1, owner-only). */
+  @Remote
+  workbenchReadChatImage(
+    chatId: string,
+    path: string,
+  ): { readonly mimeType: string; readonly dataUrl: string } {
+    const id = this.workbenchChat(chatId)
+    if (typeof path !== 'string' || path.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: path must be a non-empty string', {})
+    }
+    try {
+      const { mimeType, data } = this.pool.readChatImage(id, path)
+      return { mimeType, dataUrl: `data:${mimeType};base64,${data}` }
+    } catch (error: unknown) {
+      if (error instanceof GroupImageError) {
+        throw new RemoteError('acp-resume/group-image-error', error.message, { reason: error.reason })
+      }
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not read chat image', {})
+    }
+  }
+
   /** Retry ONE failed Bot reply in a Group Room without re-parsing `@` or adding a duplicate user post (D100 Round-2 P0 #1). */
   @Remote
   workbenchRetryGroupReply(groupId: string, chatId: string, replySeq: number): PanelGroupRetryResult {
@@ -1720,7 +1768,12 @@ export class AcpResumePanelService extends TypertRemoteService {
     }
   }
 
-  private runDirectSend(id: string, message: string, permissionResolver: PermissionRequestResolver | undefined): PanelSendResult {
+  private runDirectSend(
+    id: string,
+    message: string,
+    permissionResolver: PermissionRequestResolver | undefined,
+    images?: readonly GroupPostImage[],
+  ): PanelSendResult {
     try {
       this.pool.assertSendable(id)
     } catch (error: unknown) {
@@ -1730,9 +1783,30 @@ export class AcpResumePanelService extends TypertRemoteService {
       }
       throw new RemoteError('gateway/bad-request', 'chat cannot accept a new message right now', {})
     }
+    let preparedImages: readonly GroupPostImage[] = []
+    let imageBlocks: ReturnType<AcpSessionPool['prepareDirectImageSend']>['blocks'] = []
+    if (images !== undefined && images.length > 0) {
+      try {
+        const prepared = this.pool.prepareDirectImageSend(id, images)
+        preparedImages = prepared.images
+        imageBlocks = prepared.blocks
+      } catch (error: unknown) {
+        if (error instanceof GroupImageUnsupportedBackendError) {
+          throw new RemoteError('acp-resume/group-image-error', error.message, { reason: 'unsupported-backend' })
+        }
+        if (error instanceof GroupImageError) {
+          throw new RemoteError('acp-resume/group-image-error', error.message, { reason: error.reason })
+        }
+        throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not attach images', {})
+      }
+    }
     const controller = new AbortController()
     this.directControllers.add(controller)
-    const pending = this.pool.send(id, message, controller.signal, { permissionResolver })
+    const pending = this.pool.send(id, message, controller.signal, {
+      permissionResolver,
+      ...(imageBlocks.length > 0 ? { imageBlocks } : {}),
+      ...(preparedImages.length > 0 ? { images: preparedImages } : {}),
+    })
     void pending.catch(() => undefined).finally(() => {
       this.directControllers.delete(controller)
     })

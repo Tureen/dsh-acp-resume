@@ -574,6 +574,8 @@ export interface PoolSendHooks {
   readonly contextResources?: readonly AcpContentBlock[]
   /** Optional protocol-native ACP `ContentBlock::Image` blocks attached after the user text block (1.9.4). */
   readonly imageBlocks?: readonly AcpContentBlock[]
+  /** Persisted image metadata attached by the user to this turn (D123 B1: stored on TurnLog for standalone direct chats). */
+  readonly images?: readonly GroupPostImage[]
   /** Group Room id that initiated this turn (D101-A volatile projection; absent for 1:1 standalone sends). */
   readonly groupId?: string
   /** Group Room user post `seq` this turn is replying to (1.9.4 volatile projection for post-grouped ordering). */
@@ -1297,6 +1299,8 @@ export class AcpSessionPool {
   private readonly groupCursors: GroupCursorStore
   /** Per-group image attachment store `groups/<id>/images/<uuid>.<ext>` (1.9.4). */
   private readonly groupImages: GroupImageStore
+  /** Per-chat image attachment store `chats/<chatId>/images/<uuid>.<ext>` for standalone/ungrouped direct chats (D123 B1). */
+  private readonly chatImages: GroupImageStore
   /**
    * Last `BotMemoryStore` version injected into each chatId (cross-group `write_own_memory` propagation, D101-F).
    * Memory only: after a restart the first turn compares the file version with that chat's last prompt time instead.
@@ -1338,6 +1342,7 @@ export class AcpSessionPool {
     this.groupBoards = new GroupBoardStore(opts.registryPath, opts.onWarn)
     this.groupCursors = new GroupCursorStore(opts.registryPath)
     this.groupImages = new GroupImageStore(opts.registryPath)
+    this.chatImages = new GroupImageStore(opts.registryPath, 'chats')
     this.opts.mainContextBridge?.setGroupProvider(this.createGroupContextProvider())
   }
 
@@ -2183,6 +2188,7 @@ export class AcpSessionPool {
         ...(structured.omitted === undefined ? {} : { blocksOmitted: structured.omitted }),
         ...(structured.plan === undefined ? {} : { plan: structured.plan }),
         ...(structured.usage === undefined ? {} : { usage: structured.usage }),
+        ...(hooks.images === undefined || hooks.images.length === 0 ? {} : { images: hooks.images }),
       })
       // D101-A: If a Group Room steered this originally 1:1 turn mid-flight, persist its settled reply to that room log.
       const steeredOnSettle = this.takeSteeredGroupReply(chat)
@@ -2392,6 +2398,7 @@ export class AcpSessionPool {
     const affectedGroup = this.registry.groupOfChat(chatId)
     const remainingPeers = affectedGroup === undefined ? [] : affectedGroup.members.map(m => m.chatId).filter(id => id !== chatId)
     this.registry.remove(chatId)
+    this.chatImages.removeGroup(chatId)
     this.registry.removeChatFromGroups(chatId)
     this.roster.removeChat(chatId)
     this.consecutiveErrorTurns.delete(chatId)
@@ -3072,6 +3079,53 @@ export class AcpSessionPool {
       throw new Error(`acp-resume: unknown group ${groupId}`)
     }
     return this.groupImages.read(groupId, imagePath)
+  }
+
+  /** Save one pasted/dropped/picked image for a standalone/ungrouped direct chat (`chats/<chatId>/images/`, D123 B1). */
+  saveChatImage(chatId: string, input: SaveGroupImageInput): GroupPostImage {
+    this.assertLive()
+    if (this.registry.get(chatId) === undefined) {
+      throw new Error(`acp-resume: unknown chat ${chatId}`)
+    }
+    return this.chatImages.save(chatId, input)
+  }
+
+  /** Read one persisted standalone chat image (contained strictly inside `chats/<chatId>/images/`, D123 B1). */
+  readChatImage(chatId: string, imagePath: string): { readonly mimeType: string; readonly data: string } {
+    this.assertLive()
+    if (this.registry.get(chatId) === undefined) {
+      throw new Error(`acp-resume: unknown chat ${chatId}`)
+    }
+    return this.chatImages.read(chatId, imagePath)
+  }
+
+  /** Validate & load standalone direct-chat image blocks, enforcing `supportsImagesFor(entry)` before sending (D123 B1). */
+  prepareDirectImageSend(chatId: string, images: readonly GroupPostImage[] | undefined): {
+    readonly images: readonly GroupPostImage[]
+    readonly blocks: readonly AcpContentBlock[]
+  } {
+    this.assertLive()
+    const entry = this.registry.get(chatId)
+    if (entry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
+    if (images === undefined || images.length === 0) return { images: [], blocks: [] }
+    const capped = images.slice(0, GROUP_POST_MAX_IMAGES)
+    const normalized: GroupPostImage[] = []
+    const blocks: AcpContentBlock[] = []
+    for (const img of capped) {
+      const loaded = this.chatImages.read(chatId, img.path)
+      normalized.push({
+        path: img.path,
+        name: img.name,
+        mimeType: loaded.mimeType,
+        ...(img.width === undefined ? {} : { width: img.width }),
+        ...(img.height === undefined ? {} : { height: img.height }),
+      })
+      blocks.push({ type: 'image', mimeType: loaded.mimeType, data: loaded.data })
+    }
+    if (blocks.length > 0 && !this.supportsImagesFor(entry)) {
+      throw new GroupImageUnsupportedBackendError(chatId, this.backendName(entry), this.displayNameForMember(entry))
+    }
+    return { images: normalized, blocks }
   }
 
   /** Build ACP `ContentBlock::Image` blocks for a validated list of group image references. */

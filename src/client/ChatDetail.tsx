@@ -5,7 +5,7 @@
  */
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import type { Virtualizer } from '@tanstack/react-virtual'
-import { IconChevronDownOutlineRegular, Button, Menu, Modal, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { IconChevronDownOutlineRegular, Button, ImageLightbox, Menu, Modal, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import { AcpMarkdownLinks, type OpenWorkspacePathFn, type WorkbenchFilePreviewRequest } from './markdown-links.tsx'
 import { isAuthFailure, type FailureKind } from '../failure-class.ts'
@@ -34,7 +34,7 @@ import { ChatSettings, ChatSettingsForm } from './ChatSettings.tsx'
 import { TurnBlocks, omittedNotice, type ViewBlock } from './turn-blocks.tsx'
 import { PlanPanel, UsageBar, planVisible, usageVisible } from './turn-status.tsx'
 import type { TurnUsage } from '../turn-events.ts'
-import type { ChatDetailInjected, ChatSettingsActions, DetailSource, EventItem, FullEntry, PanelChat, RunningItem, TabInfoHook, TurnItem } from './face.ts'
+import type { ChatDetailInjected, ChatSettingsActions, DetailSource, EventItem, FullEntry, PanelChat, PanelGroupPostImage, RunningItem, TabInfoHook, TurnItem } from './face.ts'
 import type { PanelCopyKey, PanelTranslate } from './locales.ts'
 
 /** The detail body's props: the injected face plus the framework's tab-info hook and the locale seat. */
@@ -480,6 +480,7 @@ function TurnErrorRow({ item, t }: { readonly item: TurnItem; readonly t: PanelT
 }
 
 interface ContinuousTurnRowProps {
+  readonly chatId: string
   readonly item: TurnItem
   readonly now: number
   readonly full: FullState | undefined
@@ -491,6 +492,8 @@ interface ContinuousTurnRowProps {
   readonly fallbackFrame?: TextFrame
   readonly initialOpenTools?: ReadonlySet<string>
   readonly cwd?: string
+  readonly readChatImage?: (chatId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
+  readonly onOpenLightbox?: (src: string, alt: string) => void
   readonly onToggleProcess: (item: TurnItem) => void
   readonly onLoadFull: (item: TurnItem) => void
   readonly t: PanelTranslate
@@ -505,6 +508,7 @@ interface ContinuousTurnRowProps {
  *    - In right-sidebar dispatched sessions (`processFirst: false`), answer stays visible and process folds until clicked.
  */
 const ContinuousTurnRow = memo(function ContinuousTurnRow({
+  chatId,
   item,
   now,
   full,
@@ -515,6 +519,8 @@ const ContinuousTurnRow = memo(function ContinuousTurnRow({
   fallbackFrame,
   initialOpenTools,
   cwd,
+  readChatImage,
+  onOpenLightbox,
   onToggleProcess,
   onLoadFull,
   t,
@@ -617,7 +623,7 @@ const ContinuousTurnRow = memo(function ContinuousTurnRow({
       data-seq={item.seq}
       data-turn-flash-highlight={flashHighlight ? '' : undefined}
     >
-      {message.trim() !== '' ? (
+      {message.trim() !== '' || (item.images !== undefined && item.images.length > 0) ? (
         <ConversationUserRow
           rawText={message}
           collapsibleLongText
@@ -629,7 +635,24 @@ const ContinuousTurnRow = memo(function ContinuousTurnRow({
             </span>
           )}
           t={t}
-        />
+        >
+          {item.images !== undefined && item.images.length > 0 ? (
+            <>
+              {message.trim() !== '' ? <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{message}</div> : null}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: message.trim() !== '' ? 6 : 0 }} data-detail-turn-images="">
+                {item.images.map(img => (
+                  <DetailUserImageThumb
+                    key={img.path}
+                    chatId={chatId}
+                    image={img}
+                    readChatImage={readChatImage}
+                    onOpenLightbox={onOpenLightbox}
+                  />
+                ))}
+              </div>
+            </>
+          ) : undefined}
+        </ConversationUserRow>
       ) : null}
       <article className="acp-turn-row" style={styles.turnBlock} data-turn-reply={item.seq}>
         <ConversationTurnHeader
@@ -1008,6 +1031,94 @@ const COMPOSER_SEND_ARROW = (
 
 type ComposerMode = 'send' | 'resume' | 'steer' | 'steer-unsupported'
 
+const DETAIL_IMAGE_ALLOWED_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const DETAIL_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+const DETAIL_IMAGE_MAX_COUNT = 4
+
+interface StagedDetailImage {
+  readonly id: string
+  readonly name: string
+  readonly mimeType: string
+  readonly previewUrl: string
+  readonly uploading: boolean
+  readonly uploaded?: PanelGroupPostImage
+}
+
+const detailImageCache = new Map<string, string>()
+
+function cacheDetailImageDataUrl(key: string, dataUrl: string): void {
+  if (detailImageCache.size >= 48) {
+    const first = detailImageCache.keys().next().value
+    if (first !== undefined) detailImageCache.delete(first)
+  }
+  detailImageCache.set(key, dataUrl)
+}
+
+function readDetailFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result)
+      else reject(new Error('unexpected file reader result'))
+    }
+    reader.onerror = () => { reject(reader.error ?? new Error('could not read image')) }
+    reader.readAsDataURL(file)
+  })
+}
+
+const DetailUserImageThumb = memo(function DetailUserImageThumb({
+  chatId,
+  image,
+  readChatImage,
+  onOpenLightbox,
+}: {
+  readonly chatId: string
+  readonly image: PanelGroupPostImage
+  readonly readChatImage?: (chatId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
+  readonly onOpenLightbox?: (src: string, alt: string) => void
+}): ReactNode {
+  const cacheKey = `${chatId}:${image.path}`
+  const [src, setSrc] = useState<string | undefined>(() => detailImageCache.get(cacheKey))
+  useEffect(() => {
+    const cached = detailImageCache.get(cacheKey)
+    if (cached !== undefined) {
+      setSrc(cached)
+      return
+    }
+    if (readChatImage === undefined) return
+    let alive = true
+    void readChatImage(chatId, image.path).then(
+      res => {
+        cacheDetailImageDataUrl(cacheKey, res.dataUrl)
+        if (alive) setSrc(res.dataUrl)
+      },
+      () => {},
+    )
+    return () => { alive = false }
+  }, [cacheKey, chatId, image.path, readChatImage])
+  if (src === undefined) return null
+  return (
+    <button
+      type="button"
+      onClick={() => { onOpenLightbox?.(src, image.name) }}
+      aria-label={image.name}
+      style={{
+        padding: 0,
+        border: '0.5px solid var(--dsw-alias-border-l2)',
+        borderRadius: 6,
+        overflow: 'hidden',
+        background: 'transparent',
+        cursor: 'pointer',
+        maxWidth: 160,
+        maxHeight: 160,
+        display: 'inline-flex',
+      }}
+    >
+      <img src={src} alt={image.name} style={{ maxWidth: 160, maxHeight: 160, objectFit: 'cover', display: 'block' }} />
+    </button>
+  )
+})
+
 function DetailComposer({
   chatId,
   chat,
@@ -1017,6 +1128,7 @@ function DetailComposer({
   isLiveUsage = false,
   sendMessage,
   steerTurn,
+  uploadChatImage,
   openSession,
   onSubmitted,
   t,
@@ -1027,8 +1139,12 @@ function DetailComposer({
   readonly inFlight: boolean
   readonly usage?: TurnUsage
   readonly isLiveUsage?: boolean
-  readonly sendMessage?: (chatId: string, message: string, notifyOwner?: boolean) => Promise<{ readonly jobId?: string; readonly direct?: true }>
+  readonly sendMessage?: (chatId: string, message: string, notifyOwner?: boolean, images?: readonly PanelGroupPostImage[]) => Promise<{ readonly jobId?: string; readonly direct?: true }>
   readonly steerTurn?: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
+  readonly uploadChatImage?: (
+    chatId: string,
+    input: { readonly name: string; readonly mimeType: string; readonly base64: string; readonly width?: number; readonly height?: number },
+  ) => Promise<PanelGroupPostImage>
   readonly openSession?: (sessionId: string) => void
   readonly onSubmitted: () => void
   readonly t: PanelTranslate
@@ -1048,8 +1164,17 @@ function DetailComposer({
   const [syncOwner, setSyncOwner] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<{ readonly message: string; readonly showOpenOwner?: true } | undefined>(undefined)
+  const [stagedImages, setStagedImages] = useState<readonly StagedDetailImage[]>([])
+  const [draggingFiles, setDraggingFiles] = useState(false)
   const submittingRef = useRef(false)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const imageSeqRef = useRef(0)
+
+  useEffect(() => {
+    setStagedImages([])
+    setDraggingFiles(false)
+  }, [chatId])
 
   useLayoutEffect(() => {
     const el = inputRef.current
@@ -1074,18 +1199,97 @@ function DetailComposer({
     }
   }, [botDisplayName, chatId])
 
+  const imageDisabledReason = useMemo<string | undefined>(() => {
+    if (chat.effectiveCapabilities?.image === false) {
+      return chat.variantLabel !== undefined && chat.variantLabel.trim() !== ''
+        ? t('roomImageUnsupportedByMode', { mode: chat.variantLabel })
+        : t('roomImageUnsupportedByBackend')
+    }
+    return undefined
+  }, [chat.effectiveCapabilities?.image, chat.variantLabel, t])
+
+  const handleAttachFiles = useCallback(async (rawFiles: FileList | readonly File[]) => {
+    if (uploadChatImage === undefined) return
+    const files = Array.from(rawFiles)
+    if (files.length === 0) return
+    if (imageDisabledReason !== undefined) {
+      setError({ message: imageDisabledReason })
+      return
+    }
+    setError(undefined)
+    let remainingSlots = Math.max(0, DETAIL_IMAGE_MAX_COUNT - stagedImages.length)
+    for (const file of files) {
+      const mime = file.type.trim().toLowerCase()
+      if (!DETAIL_IMAGE_ALLOWED_MIMES.has(mime)) {
+        setError({ message: t('roomImageUnsupportedType') })
+        continue
+      }
+      if (file.size > DETAIL_IMAGE_MAX_BYTES) {
+        setError({ message: t('roomImageTooLarge', { name: file.name || 'image' }) })
+        continue
+      }
+      if (remainingSlots <= 0) {
+        setError({ message: t('roomImageTooMany') })
+        break
+      }
+      remainingSlots -= 1
+      const id = `dimg-${Date.now()}-${imageSeqRef.current += 1}`
+      let dataUrl: string
+      try {
+        dataUrl = await readDetailFileAsDataUrl(file)
+      } catch {
+        setError({ message: t('roomImageUploadFailed') })
+        continue
+      }
+      const baseName = file.name && file.name.trim() !== '' ? file.name.trim() : `image.${mime.split('/')[1] ?? 'png'}`
+      setStagedImages(prev => [
+        ...prev,
+        { id, name: baseName, mimeType: mime, previewUrl: dataUrl, uploading: true },
+      ])
+      const base64 = dataUrl.replace(/^data:[^;]+;base64,/i, '')
+      void uploadChatImage(chatId, { name: baseName, mimeType: mime, base64 }).then(
+        uploaded => {
+          cacheDetailImageDataUrl(`${chatId}:${uploaded.path}`, dataUrl)
+          setStagedImages(prev => prev.map(item => (item.id === id ? { ...item, uploaded, uploading: false } : item)))
+        },
+        (err: unknown) => {
+          setStagedImages(prev => prev.filter(item => item.id !== id))
+          setError(panelChatActionError(err, t))
+        },
+      )
+    }
+  }, [chatId, imageDisabledReason, stagedImages.length, t, uploadChatImage])
+
+  const removeStagedImage = useCallback((id: string) => {
+    setStagedImages(prev => prev.filter(item => item.id !== id))
+  }, [])
+
   const mode: ComposerMode = inFlight
     ? (chat.steer === 'unsupported' || steerTurn === undefined ? 'steer-unsupported' : 'steer')
     : (chat.active ? 'send' : 'resume')
   const actionAvailable = mode === 'steer' ? steerTurn !== undefined : (mode === 'send' || mode === 'resume') ? sendMessage !== undefined : false
   const inputDisabled = submitting || mode === 'steer-unsupported' || !actionAvailable
-  const canSubmit = !inputDisabled && draft.trim() !== ''
+  const hasUploadingImage = stagedImages.some(img => img.uploading)
+  const hasReadyImage = stagedImages.some(img => img.uploaded !== undefined)
+  const canSubmit = !inputDisabled && !hasUploadingImage && (draft.trim() !== '' || hasReadyImage)
   const showSyncToggle = chat.direct !== true && (mode === 'send' || mode === 'resume')
 
   const submit = useCallback(async () => {
     if (submittingRef.current || inputDisabled) return
+    if (stagedImages.some(img => img.uploading)) return
     const text = draft.trim()
-    if (text === '') return
+    const readyImages = stagedImages
+      .map(img => img.uploaded)
+      .filter((img): img is PanelGroupPostImage => img !== undefined)
+    if (text === '' && readyImages.length === 0) return
+    if (readyImages.length > 0 && imageDisabledReason !== undefined) {
+      setError({ message: imageDisabledReason })
+      return
+    }
+    if (mode === 'steer' && readyImages.length > 0) {
+      setError({ message: t('roomImageSteerUnsupported') })
+      return
+    }
     submittingRef.current = true
     setSubmitting(true)
     setError(undefined)
@@ -1096,10 +1300,13 @@ function DetailComposer({
       } else {
         if (sendMessage === undefined) return
         const shouldNotify = chat.direct !== true && syncOwner
-        await sendMessage(chatId, text, shouldNotify)
+        await (readyImages.length > 0
+          ? sendMessage(chatId, text, shouldNotify, readyImages)
+          : sendMessage(chatId, text, shouldNotify))
         setSyncOwner(false)
       }
       setDraft('')
+      setStagedImages([])
       onSubmitted()
     } catch (err: unknown) {
       setError(panelChatActionError(err, t))
@@ -1107,7 +1314,7 @@ function DetailComposer({
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [chat.direct, chatId, draft, inputDisabled, mode, onSubmitted, sendMessage, steerTurn, syncOwner, t])
+  }, [chat.direct, chatId, draft, imageDisabledReason, inputDisabled, mode, onSubmitted, sendMessage, stagedImages, steerTurn, syncOwner, t])
 
   const placeholder = mode === 'steer' || mode === 'steer-unsupported'
     ? t('composerPlaceholderSteer')
@@ -1143,45 +1350,181 @@ function DetailComposer({
           ) : null}
         </div>
       ) : null}
-      <div style={{ ...styles.composerBox, ...(inputDisabled ? styles.composerBoxDisabled : {}) }}>
-        <textarea
-          ref={inputRef}
-          style={styles.composerInput}
-          data-composer-input=""
-          aria-label={t('composerLabel')}
-          rows={2}
-          value={draft}
-          disabled={inputDisabled}
-          placeholder={placeholder}
-          onChange={event => {
-            setDraft(event.target.value)
-            if (error !== undefined) setError(undefined)
-          }}
-          onKeyDown={event => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault()
-              void submit()
-            }
-          }}
-        />
-        <button
-          type="button"
-          style={{ ...styles.composerSubmit, ...(!canSubmit ? styles.composerSubmitDisabled : {}) }}
-          data-composer-submit=""
-          aria-label={mode === 'steer' || mode === 'steer-unsupported' ? t('composerSteer') : t('composerSend')}
-          title={mode === 'steer' || mode === 'steer-unsupported' ? t('composerSteer') : t('composerSend')}
-          disabled={!canSubmit}
-          onClick={() => { void submit() }}
-        >
-          {COMPOSER_SEND_ARROW}
-        </button>
+      <div
+        style={{
+          ...styles.composerBox,
+          ...(inputDisabled ? styles.composerBoxDisabled : {}),
+          ...(draggingFiles ? { borderColor: 'var(--dsw-alias-brand-primary)', background: 'var(--dsw-alias-bg-layer-2)' } : {}),
+          flexDirection: 'column',
+          alignItems: 'stretch',
+          gap: 6,
+        }}
+        data-detail-composer-dropzone=""
+        onDragOver={e => {
+          if (uploadChatImage !== undefined && e.dataTransfer.types.includes('Files')) {
+            e.preventDefault()
+            if (imageDisabledReason === undefined) setDraggingFiles(true)
+          }
+        }}
+        onDragLeave={e => {
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+          setDraggingFiles(false)
+        }}
+        onDrop={e => {
+          setDraggingFiles(false)
+          if (uploadChatImage !== undefined && e.dataTransfer.files.length > 0) {
+            e.preventDefault()
+            void handleAttachFiles(e.dataTransfer.files)
+          }
+        }}
+      >
+        {stagedImages.length > 0 ? (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingTop: 2 }} data-detail-staged-images="">
+            {stagedImages.map(img => (
+              <div
+                key={img.id}
+                data-detail-staged-image={img.id}
+                style={{
+                  position: 'relative',
+                  width: 48,
+                  height: 48,
+                  borderRadius: 6,
+                  overflow: 'hidden',
+                  border: '0.5px solid var(--dsw-alias-border-l2)',
+                  background: 'var(--dsw-alias-bg-layer-1)',
+                  opacity: img.uploading ? 0.6 : 1,
+                }}
+              >
+                <img src={img.previewUrl} alt={img.name} style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+                <button
+                  type="button"
+                  aria-label={t('roomRemoveImageAria', { name: img.name })}
+                  onClick={() => { removeStagedImage(img.id) }}
+                  style={{
+                    position: 'absolute',
+                    top: 2,
+                    right: 2,
+                    width: 16,
+                    height: 16,
+                    borderRadius: '50%',
+                    border: 'none',
+                    background: 'rgba(0, 0, 0, 0.65)',
+                    color: '#fff',
+                    fontSize: FONT_SIZE_MICRO,
+                    lineHeight: '14px',
+                    padding: 0,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8, width: '100%', minWidth: 0 }}>
+          <textarea
+            ref={inputRef}
+            style={styles.composerInput}
+            data-composer-input=""
+            aria-label={t('composerLabel')}
+            rows={2}
+            value={draft}
+            disabled={inputDisabled}
+            placeholder={placeholder}
+            onPaste={e => {
+              if (uploadChatImage === undefined) return
+              const items = e.clipboardData?.items
+              const imageFiles: File[] = []
+              if (items !== undefined) {
+                for (let i = 0; i < items.length; i += 1) {
+                  const item = items[i]
+                  if (item !== undefined && item.kind === 'file') {
+                    const f = item.getAsFile()
+                    if (f !== null) imageFiles.push(f)
+                  }
+                }
+              }
+              if (imageFiles.length === 0 && e.clipboardData?.files && e.clipboardData.files.length > 0) {
+                imageFiles.push(...Array.from(e.clipboardData.files))
+              }
+              if (imageFiles.length > 0) {
+                e.preventDefault()
+                void handleAttachFiles(imageFiles)
+              }
+            }}
+            onChange={event => {
+              setDraft(event.target.value)
+              if (error !== undefined) setError(undefined)
+            }}
+            onKeyDown={event => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                void submit()
+              }
+            }}
+          />
+          {uploadChatImage !== undefined ? (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                style={{ display: 'none' }}
+                data-detail-image-input=""
+                onChange={e => {
+                  if (e.currentTarget.files !== null && e.currentTarget.files.length > 0) {
+                    void handleAttachFiles(e.currentTarget.files)
+                  }
+                  e.currentTarget.value = ''
+                }}
+              />
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={inputDisabled || stagedImages.length >= DETAIL_IMAGE_MAX_COUNT || imageDisabledReason !== undefined}
+                aria-label={imageDisabledReason ?? t('roomAttachImageAria')}
+                title={imageDisabledReason ?? t('roomAttachImageAria')}
+                data-detail-attach-image=""
+                data-image-disabled-reason={imageDisabledReason}
+                style={{ ...GHOST_LINK_STYLE, padding: '0 6px', height: 28, flex: 'none' }}
+                onClick={() => {
+                  if (imageDisabledReason !== undefined) {
+                    setError({ message: imageDisabledReason })
+                    return
+                  }
+                  fileInputRef.current?.click()
+                }}
+              >
+                📎
+              </Button>
+            </>
+          ) : null}
+          <button
+            type="button"
+            style={{ ...styles.composerSubmit, ...(!canSubmit ? styles.composerSubmitDisabled : {}) }}
+            data-composer-submit=""
+            aria-label={mode === 'steer' || mode === 'steer-unsupported' ? t('composerSteer') : t('composerSend')}
+            title={mode === 'steer' || mode === 'steer-unsupported' ? t('composerSteer') : t('composerSend')}
+            disabled={!canSubmit}
+            onClick={() => { void submit() }}
+          >
+            {COMPOSER_SEND_ARROW}
+          </button>
+        </div>
       </div>
       <div
         style={styles.composerFooterRow}
         data-composer-dock=""
         data-live-usage={isLiveUsage && usageVisible(usage) ? '' : undefined}
       >
-        {mode === 'steer-unsupported' ? (
+        {uploadChatImage !== undefined && imageDisabledReason !== undefined ? (
+          <p style={styles.composerHint} data-detail-image-disabled-hint="">{imageDisabledReason}</p>
+        ) : mode === 'steer-unsupported' ? (
           <p style={styles.composerHint} data-composer-unsupported="">{t('composerSteerUnsupported')}</p>
         ) : (
           <p style={styles.composerHint} data-composer-hint="">
@@ -1255,8 +1598,13 @@ export interface ChatDetailBodyProps {
   readonly settings?: ChatSettingsActions
   /** The right-sidebar seat's DSH session id (D44/D85); composer mounts only when equal to `chat.ownerSessionId`. */
   readonly currentSessionId?: string
-  readonly sendMessage?: (chatId: string, message: string, notifyOwner?: boolean) => Promise<{ readonly jobId?: string; readonly direct?: true }>
+  readonly sendMessage?: (chatId: string, message: string, notifyOwner?: boolean, images?: readonly PanelGroupPostImage[]) => Promise<{ readonly jobId?: string; readonly direct?: true }>
   readonly steerTurn?: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
+  readonly uploadChatImage?: (
+    chatId: string,
+    input: { readonly name: string; readonly mimeType: string; readonly base64: string; readonly width?: number; readonly height?: number },
+  ) => Promise<PanelGroupPostImage>
+  readonly readChatImage?: (chatId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
   readonly openSession?: (sessionId: string) => void
   readonly close?: (chatId: string) => Promise<void>
   readonly purge?: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
@@ -1276,7 +1624,7 @@ export interface ChatDetailBodyProps {
  * `main` full-width monitor (`readOnly: true`, zero write controls).
  */
 export function ChatDetailBody({
-  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, groupNameOverride, breadcrumb, headerAction, headerSubbar, extraMenuEntries, onExtraMenuSelect, settings, currentSessionId, sendMessage, steerTurn, openSession, close, purge, closeTab, onOpenSidebarFile, onPreviewFile, onOpenWorkspacePath, follow, tabSignal, tabVisible, t,
+  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, groupNameOverride, breadcrumb, headerAction, headerSubbar, extraMenuEntries, onExtraMenuSelect, settings, currentSessionId, sendMessage, steerTurn, uploadChatImage, readChatImage, openSession, close, purge, closeTab, onOpenSidebarFile, onPreviewFile, onOpenWorkspacePath, follow, tabSignal, tabVisible, t,
 }: ChatDetailBodyProps): ReactNode {
   const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot)
   // At most ONE turn's process timeline is expanded across the whole conversation (D62 / D77 / D101-D).
@@ -1295,6 +1643,8 @@ export function ChatDetailBody({
   const [pending, setPending] = useState(false)
   const [confirming, setConfirming] = useState<'delete' | 'delete-remote' | 'release' | undefined>(undefined)
   const [actionError, setActionError] = useState<string | undefined>(undefined)
+  const [lightboxImage, setLightboxImage] = useState<{ readonly src: string; readonly alt: string } | undefined>(undefined)
+  const openLightbox = useCallback((src: string, alt: string) => { setLightboxImage({ src, alt }) }, [])
   const [botSettingsPopoverOpen, setBotSettingsPopoverOpen] = useState(false)
   const botSettingsPopoverRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -1588,6 +1938,7 @@ export function ChatDetailBody({
     const key = `turn:${item.seq}`
     return (
       <ContinuousTurnRow
+        chatId={chatId}
         item={item}
         now={now}
         full={fulls[item.seq]}
@@ -1606,12 +1957,14 @@ export function ChatDetailBody({
             ? liveHandoffRef.current.expandedTools
             : undefined}
         cwd={chat?.cwd}
+        readChatImage={readChatImage}
+        onOpenLightbox={openLightbox}
         onToggleProcess={toggleProcess}
         onLoadFull={loadFull}
         t={t}
       />
     )
-  }, [activeExpandedSeq, bumpLiveTick, chat?.backend, chat?.backendDisplay, chat?.cwd, chatFlowItems, chatId, chatScroll.scrollRef, flashKey, follow, fulls, handleHandoffState, historyItems.length, isBotDetail, loadFull, now, running?.startedAt, settledHandoff, t, tabSignal, tabVisible, toggleProcess, workspaces.length])
+  }, [activeExpandedSeq, bumpLiveTick, chat?.backend, chat?.backendDisplay, chat?.cwd, chatFlowItems, chatId, chatScroll.scrollRef, flashKey, follow, fulls, handleHandoffState, historyItems.length, isBotDetail, loadFull, now, openLightbox, readChatImage, running?.startedAt, settledHandoff, t, tabSignal, tabVisible, toggleProcess, workspaces.length])
 
   if (snapshot.status === 'gone') {
     return (
@@ -1875,6 +2228,7 @@ export function ChatDetailBody({
           isLiveUsage={liveUsage !== undefined}
           sendMessage={sendMessage}
           steerTurn={steerTurn}
+          uploadChatImage={uploadChatImage}
           openSession={openSession}
           onSubmitted={() => {
             scrollChatToBottom()
@@ -1908,6 +2262,14 @@ export function ChatDetailBody({
             </>
           )} />
       )}
+      {lightboxImage !== undefined ? (
+        <ImageLightbox
+          src={lightboxImage.src}
+          alt={lightboxImage.alt}
+          labels={{ dialog: t('roomImageLightboxLabel'), close: t('dismiss') }}
+          onClose={() => { setLightboxImage(undefined) }}
+        />
+      ) : null}
     </section>
   )
 }
