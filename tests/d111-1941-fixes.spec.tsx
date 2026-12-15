@@ -481,20 +481,20 @@ describe('1.9.4.1 Bug Fixes (5 post-1.9.4 user-reported issues)', () => {
       />,
     )
 
-    // Bug ④ check 1 & 2: collapsed running card has locked 200px tail box (Phase 3.6) & identical header padding!
+    // Bug ④ + D124 Plan C: collapsed running card has adaptive tail box (maxHeight 200px) & identical header padding!
     const tailBefore = container.querySelector('[data-room-live-tail="chat-a"]') as HTMLElement
     expect(tailBefore).not.toBeNull()
-    expect(tailBefore.style.height).toBe('200px')
+    expect(tailBefore.style.maxHeight).toBe('200px')
     const headerBefore = container.querySelector('[data-room-running-card="chat-a"] > div') as HTMLElement
     const padBefore = headerBefore.style.padding
 
-    // Expand running card -> process box keeps minHeight >= 200px (never shrinks shorter than collapsed!), header padding unchanged!
+    // Expand running card -> process box expands cleanly with header padding unchanged!
     const toggleBtn = container.querySelector('[data-room-running-card="chat-a"] [data-room-process-toggle]') as HTMLButtonElement
     fireEvent.click(toggleBtn)
     expect(container.querySelector('[data-room-running-expanded]')).not.toBeNull()
     const expandedBox = container.querySelector('[data-room-live-process]') as HTMLElement
     expect(expandedBox).not.toBeNull()
-    expect(expandedBox.style.minHeight).toBe('200px')
+    expect(expandedBox.style.minHeight).toBe('')
     expect(headerBefore.style.padding).toBe(padBefore)
 
     // Bonus Bug 1: Global Esc collapses card AND restores focus to `[data-room-card-key="1:chat-a"] [data-room-process-toggle]`!
@@ -514,7 +514,7 @@ describe('1.9.4.1 Bug Fixes (5 post-1.9.4 user-reported issues)', () => {
 
     const tailAfter = container.querySelector('[data-room-live-tail="chat-a"]') as HTMLElement
     expect(tailAfter).not.toBeNull()
-    expect(tailAfter.style.height).toBe('200px')
+    expect(tailAfter.style.maxHeight).toBe('200px')
 
     // Bug ⑤ check 1: clicking `⋯ -> 打开完整会话 ↗` on running card in Group Room invokes onOpenChat('chat-a')!
     const moreBtn = container.querySelector('[data-room-reply-more="chat-a"]') as HTMLButtonElement

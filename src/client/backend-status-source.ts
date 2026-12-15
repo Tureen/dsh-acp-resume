@@ -101,11 +101,11 @@ export class BackendStatusSource implements BackendStatusSourceFace {
    * probes ONLY rows that are unverified, timed out, stale, or past the 10-minute cache TTL.
    */
   async refreshIfStale(): Promise<void> {
-    if (this.disposed || this.view.checking || this.view.data?.checking || this.view.status === 'unavailable') return
+    if (this.disposed || this.view.checking || this.view.data?.checking || this.view.status === 'unavailable' || this.view.status === 'loading' || this.view.data === undefined) return
     const now = Date.now()
     if (now - this.lastStaleRefreshAt < BACKEND_STALE_THROTTLE_MS) return
-    const rows = this.view.data?.backends
-    const hasStale = rows === undefined || rows.some(row =>
+    const rows = this.view.data.backends
+    const hasStale = rows.some(row =>
       row.reason === 'probe-timeout'
       || row.readiness === 'unverified'
       || row.stale === true

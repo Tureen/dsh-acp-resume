@@ -1855,7 +1855,11 @@ describe('D44 live chat selection', () => {
     expect(fromCache).toMatchObject({ supported: true, canChange: true, reason: 'released' })
     expect(fromCache.choicesUnknown).toBeUndefined()
     expect(fromCache.model?.options.map(o => o.value)).toEqual([neon, sonnet, orchestrator])
-    // Source 3: fresh pool reading the same registry has neither live connections nor cache -> choicesUnknown.
+    // Source 3 (D123 Decision #1): fresh pool reading the same registry restores persisted `backend-choices.json`
+    // from disk so cold restarts retain real model/effort lists; deleting the disk cache falls back to `choicesUnknown`.
+    const { pool: warmRestartPool } = makePool({ registryPath, env: { ...selectionEnv(), MOCK_SESSION_STORE: store } })
+    expect(warmRestartPool.chatOptions(a.chatId).model?.options.map(o => o.value)).toEqual([neon, sonnet, orchestrator])
+    rmSync(join(dirname(registryPath), 'backend-choices.json'), { force: true })
     const { pool: coldPool } = makePool({ registryPath, env: { ...selectionEnv(), MOCK_SESSION_STORE: store } })
     expect(coldPool.chatOptions(a.chatId)).toEqual({
       backend: 'default', supported: true, canChange: true, choicesUnknown: true, reason: 'released',

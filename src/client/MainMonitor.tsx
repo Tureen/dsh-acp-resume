@@ -3030,8 +3030,18 @@ function MainMonitorView({
             }}
             sourceFor={sourceFor}
             followTurn={liveFollow}
-            onPostMessage={(groupId, text, expectedRevision, explicitMentions, images, files) => workbench.postGroupMessage!(groupId, text, expectedRevision, explicitMentions, images, files)}
-            onSendDirectMessage={(chatId, message, images, files) => workbench.send(chatId, message, images, files)}
+            onPostMessage={(groupId, text, expectedRevision, explicitMentions, images, files) => (
+              files !== undefined && files.length > 0
+                ? workbench.postGroupMessage!(groupId, text, expectedRevision, explicitMentions, images, files)
+                : workbench.postGroupMessage!(groupId, text, expectedRevision, explicitMentions, images)
+            )}
+            onSendDirectMessage={(chatId, message, images, files) => (
+              files !== undefined && files.length > 0
+                ? workbench.send(chatId, message, images, files)
+                : images !== undefined && images.length > 0
+                  ? workbench.send(chatId, message, images)
+                  : workbench.send(chatId, message)
+            )}
             onSteerMember={workbench.steer}
             readBotMemory={workbench.readBotMemory}
             settings={workbench.settings}
