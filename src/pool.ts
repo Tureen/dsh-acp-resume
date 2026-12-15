@@ -3508,11 +3508,15 @@ export class AcpSessionPool {
     if (parsed.chatIds.length === 0) {
       // D103 Node 15 + D105: unmentioned post routes via 4-tier priority (explicit tail @ -> in-flight -> last completed replier -> Main Bot).
       const memberIds = new Set(group.members.map(m => m.chatId))
-      const inFlightInGroup: { readonly chatId: string; readonly startedAt: number }[] = []
+      const inFlightInGroup: { readonly chatId: string; readonly startedAt: number; readonly inReplyToSeq?: number }[] = []
       for (const m of group.members) {
         const inf = this.live.get(m.chatId)?.inFlight
         if (inf !== undefined && inf.groupId === groupId) {
-          inFlightInGroup.push({ chatId: m.chatId, startedAt: inf.startedAt })
+          inFlightInGroup.push({
+            chatId: m.chatId,
+            startedAt: inf.startedAt,
+            ...(inf.inReplyToSeq === undefined ? {} : { inReplyToSeq: inf.inReplyToSeq }),
+          })
         }
       }
       const implicit = resolveImplicitGroupReplyTarget(existingPosts, memberIds, group.hostChatId, inFlightInGroup)

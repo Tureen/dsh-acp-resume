@@ -4349,13 +4349,22 @@ export function GroupRoomView({
 
   const memberIdSet = useMemo(() => new Set(members.map(m => m.chatId)), [members])
   const activeInFlightTargets = useMemo(() => {
-    const out: { readonly chatId: string; readonly startedAt: number }[] = []
+    const out: { readonly chatId: string; readonly startedAt: number; readonly inReplyToSeq?: number }[] = []
     for (const item of connectingMembers) {
-      out.push({ chatId: item.member.chatId, startedAt: item.startedAt })
+      out.push({
+        chatId: item.member.chatId,
+        startedAt: item.startedAt,
+        ...(item.postSeq === undefined ? {} : { inReplyToSeq: item.postSeq }),
+      })
     }
     for (const m of roomRunningMembers) {
       const startedAt = effectiveStartByChat.get(m.chatId) ?? m.chat.inFlight?.startedAt ?? 0
-      out.push({ chatId: m.chatId, startedAt })
+      const inReplyToSeq = m.chat.inFlight?.inReplyToSeq
+      out.push({
+        chatId: m.chatId,
+        startedAt,
+        ...(inReplyToSeq === undefined ? {} : { inReplyToSeq }),
+      })
     }
     return out
   }, [connectingMembers, effectiveStartByChat, roomRunningMembers])
