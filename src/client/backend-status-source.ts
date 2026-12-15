@@ -31,6 +31,10 @@ function isSnapshot(value: unknown): value is BackendStatusSnapshot {
         && (row.report.model === undefined || typeof row.report.model === 'string')
         && (row.report.modelName === undefined || typeof row.report.modelName === 'string')
         && (row.report.effort === undefined || typeof row.report.effort === 'string')))
+      && (row.variants === undefined || (Array.isArray(row.variants) && row.variants.every((v: unknown) => v !== null && typeof v === 'object'
+        && typeof (v as { id?: unknown }).id === 'string' && typeof (v as { label?: unknown }).label === 'string'
+        && ((v as { args?: unknown }).args === undefined || (Array.isArray((v as { args?: unknown }).args) && ((v as { args: unknown[] }).args).every((a: unknown) => typeof a === 'string')))
+        && ((v as { default?: unknown }).default === undefined || typeof (v as { default?: unknown }).default === 'boolean'))))
       && (row.reason === undefined || typeof row.reason === 'string'))
 }
 

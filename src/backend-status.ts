@@ -111,6 +111,8 @@ export interface BackendStatus {
   readonly configured: boolean
   /** A built-in backend synthesized from discovery, without user-authored settings. */
   readonly automatic?: true
+  /** Effective launch variants (user-configured override or factory preset, D119 Phase 2.5). */
+  readonly variants?: readonly BackendVariantSpec[]
 }
 
 export interface BackendStatusSnapshot {

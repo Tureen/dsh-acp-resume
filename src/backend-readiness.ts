@@ -4,7 +4,7 @@ import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-sub
 import { backendCompatibility, backendSupportRange, parseBackendVersion, parseCustomBackendVersion, type KnownBackendKind } from './backend-compatibility.js'
 import { resolveEffectiveBackendDefault, type BackendDefault, type EffortKind } from './settings-rules.js'
 
-import type { ReportedSettings, BackendStatus, BackendStatusReason, BackendStatusService, BackendStatusSnapshot } from './backend-status.js'
+import type { ReportedSettings, BackendStatus, BackendStatusReason, BackendStatusService, BackendStatusSnapshot, BackendVariantSpec } from './backend-status.js'
 import type { AcpAgentCapabilities, AcpAgentInfo } from './connection.js'
 
 export type { BackendStatus, BackendStatusReason, BackendStatusService, BackendStatusSnapshot } from './backend-status.js'
@@ -28,6 +28,8 @@ export interface BackendCandidate {
   readonly effortKind?: EffortKind
   readonly sessionReporting?: true
   readonly configurationIssue?: 'model-required' | 'unsupported-mode'
+  /** Effective launch variants (configured or factory preset) projected onto `BackendStatus` (D119). */
+  readonly variants?: readonly BackendVariantSpec[]
 }
 
 /** A new chat's backend, and the backend it replaced when the configured default's executable was not found. */
@@ -99,6 +101,7 @@ function initialRow(candidate: BackendCandidate): BackendStatus {
     ...(candidate.effortKind && { effortKind: candidate.effortKind }),
     ...(candidate.sessionReporting && { sessionReporting: true }),
     ...(candidate.automatic === true ? { automatic: true } : {}),
+    ...(candidate.variants !== undefined && candidate.variants.length > 0 ? { variants: candidate.variants } : {}),
     ...(candidate.kind == null ? {} : { range: backendSupportRange(candidate.kind) }), compatibility: 'unknown', readiness: 'unverified', reason: 'backend-unready' }
 }
 

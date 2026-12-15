@@ -41,6 +41,7 @@ import { MainContextBridge } from './main-context-bridge.js'
 import { createDshSessionItemsReader } from './main-context-reader.js'
 import { userQuestionPermissionResolver, type PermissionRequestResolver } from './permission-request.js'
 import { BackendReadinessService, backendPathEnv, type BackendCandidate } from './backend-readiness.js'
+import { presetFor } from './backend-presets.js'
 import { resolveBackendVariant, type BackendVariantSpec } from './backend-status.js'
 import { WORKFLOW_REQUIRES_ROLES, AGY_EFFORT_LEVELS, KIRO_EFFORT_LEVELS, commandKind, effortKindFor, resolveEffectiveBackendDefault, validateBackendDefaultEffort, type BackendDefault, type EffortKind } from './settings-rules.js'
 import { verifyBackend } from './backend-verification.js'
@@ -424,7 +425,11 @@ function backendSpecs(ctx: Context, config: ResolvedConfig): ReadonlyMap<string,
   const named = Object.entries(config.backends ?? {})
   if (named.some(([name]) => !/^[A-Za-z0-9_-]{1,32}$/.test(name) || name === DEFAULT_BACKEND)) throw new Error(`acp-resume: backend names must match [A-Za-z0-9_-]{1,32} and cannot be ${DEFAULT_BACKEND}`)
   const staticMeta = (name: string, backend: BackendConfig) => {
-    const variants = normalizeBackendVariants(name, backend.variants)
+    // D119 Phase 2.5: User-configured `variants` override the factory preset completely (override, never merge).
+    const preset = presetFor(name, backend.command, backend.args)
+    const variants = backend.variants !== undefined
+      ? normalizeBackendVariants(name, backend.variants)
+      : preset.variants
     return {
       rawArgs: backend.args,
       agentEngine: backend.agentEngine,
@@ -515,10 +520,18 @@ function readinessCandidates(backends: ReadonlyMap<string, BackendSpec>, config:
       ...(configured?.effort && { configuredEffort: configured.effort }),
       effortKind: effortKindFor({ protocol: backend.protocol, command: spec.command }),
       ...(backend.protocol !== 'codex' && { sessionReporting: true as const }),
-      // D119: a user-authored `label` wins; built-ins keep their names; an unlabeled custom backend falls back to
-      // "Custom ACP" here and is replaced by the handshake's `agentInfo.title` once a probe has answered.
-      label: configured?.label ?? (cli === 'codex' ? 'Codex' : cli === 'agy' ? 'Antigravity CLI (agy)' : cli ?? 'Custom ACP'),
-      ...(configured?.label === undefined ? {} : { configuredLabel: configured.label }), command: spec.command,
+      // D119 Phase 2.5: `configured.label ?? preset.label ?? handshake agentInfo.title ?? built-in / 'Custom ACP'`.
+      // Passing `configuredLabel` when either user or preset supplied a label prevents the handshake title from overwriting it.
+      ...(() => {
+        const preset = presetFor(backend.name, spec.command, backend.rawArgs)
+        const resolvedLabel = configured?.label ?? preset.label
+        return {
+          label: resolvedLabel ?? (cli === 'codex' ? 'Codex' : cli === 'agy' ? 'Antigravity CLI (agy)' : cli ?? 'Custom ACP'),
+          ...(resolvedLabel === undefined ? {} : { configuredLabel: resolvedLabel }),
+        }
+      })(),
+      ...(backend.variants !== undefined && backend.variants.length > 0 ? { variants: backend.variants } : {}),
+      command: spec.command,
       ...(() => {
         const defaultVariantArgs = resolveBackendVariant(backend.variants, undefined)?.args ?? []
         const probeArgs = defaultVariantArgs.length === 0 ? spec.args : [...spec.args, ...defaultVariantArgs]
