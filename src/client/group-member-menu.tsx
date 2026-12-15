@@ -65,6 +65,8 @@ export interface GroupMemberMenuProps {
   /** Render the compact `组成员` heading row at the top of the menu surface. */
   readonly showHeading?: boolean
   readonly onSelectMember: (member: GroupMemberMenuItem) => void
+  /** Optional `@` quick-mention action for overflowed members in the Group Room header menu (2.1.2 B). */
+  readonly onMentionMember?: (member: GroupMemberMenuItem) => void
   readonly t: PanelTranslate
 }
 
@@ -85,6 +87,7 @@ export const GroupMemberMenu = memo(function GroupMemberMenu({
   openOnHover = false,
   showHeading = true,
   onSelectMember,
+  onMentionMember,
   t,
 }: GroupMemberMenuProps): ReactNode {
   const [open, setOpen] = useState(false)
@@ -218,41 +221,59 @@ export const GroupMemberMenu = memo(function GroupMemberMenu({
               ? 'var(--dsw-alias-state-error-primary)'
               : 'var(--dsw-alias-label-tertiary)'
           return (
-            <button
-              key={member.chatId}
-              type="button"
-              role="menuitem"
-              className="acp-overflow-member-btn"
-              style={{
-                ...styles.menuItem,
-                ...(isSelected ? { background: 'var(--dsw-alias-interactive-bg-selected)' } : {}),
-              }}
-              data-group-member-menu-item={member.chatId}
-              data-group-member-state={avatarState}
-              aria-current={isSelected ? 'true' : undefined}
-              title={hoverTitle}
-              onClick={(e) => {
-                e.stopPropagation()
-                setOpen(false)
-                onSelectMember(member)
-              }}
-            >
-              <span style={styles.menuItemLead}>
-                <BotAvatar
-                  botId={member.botId}
-                  chatId={member.chatId}
-                  name={member.name}
-                  avatar={member.avatar}
-                  size={18}
-                  badge={avatarState}
-                  still
-                />
-                <span style={{ ...styles.menuItemName, ...(isSelected ? { fontWeight: 600 } : {}) }}>
-                  {displayLabel}
+            <div key={member.chatId} style={styles.menuItemRow}>
+              <button
+                type="button"
+                role="menuitem"
+                className="acp-overflow-member-btn"
+                style={{
+                  ...styles.menuItem,
+                  ...(isSelected ? { background: 'var(--dsw-alias-interactive-bg-selected)' } : {}),
+                }}
+                data-group-member-menu-item={member.chatId}
+                data-group-member-state={avatarState}
+                aria-current={isSelected ? 'true' : undefined}
+                title={hoverTitle}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setOpen(false)
+                  onSelectMember(member)
+                }}
+              >
+                <span style={styles.menuItemLead}>
+                  <BotAvatar
+                    botId={member.botId}
+                    chatId={member.chatId}
+                    name={member.name}
+                    avatar={member.avatar}
+                    size={18}
+                    badge={avatarState}
+                    still
+                  />
+                  <span style={{ ...styles.menuItemName, ...(isSelected ? { fontWeight: 600 } : {}) }}>
+                    {displayLabel}
+                  </span>
                 </span>
-              </span>
-              <span style={{ ...styles.menuItemStatus, color: statusColor }}>{statusText}</span>
-            </button>
+                <span style={{ ...styles.menuItemStatus, color: statusColor }}>{statusText}</span>
+              </button>
+              {onMentionMember !== undefined ? (
+                <button
+                  type="button"
+                  className="acp-overflow-member-btn"
+                  style={styles.mentionBtn}
+                  data-group-member-menu-mention={member.chatId}
+                  aria-label={`@${member.name}`}
+                  title={`@${member.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setOpen(false)
+                    onMentionMember(member)
+                  }}
+                >
+                  @
+                </button>
+              ) : null}
+            </div>
           )
         })}
       </MenuSurface>
@@ -344,12 +365,20 @@ const styles: Record<string, CSSProperties> = {
     borderBottom: '0.5px solid var(--dsw-alias-border-l1)',
     marginBottom: 2,
   },
+  menuItemRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 2,
+    width: '100%',
+    minWidth: 0,
+  },
   menuItem: {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
-    width: '100%',
+    flex: '1 1 auto',
+    minWidth: 0,
     padding: '5px 8px',
     border: 'none',
     borderRadius: 6,
@@ -359,6 +388,23 @@ const styles: Record<string, CSSProperties> = {
     fontSize: FONT_SIZE_SMALL,
     lineHeight: '18px',
     textAlign: 'left',
+    cursor: 'pointer',
+  },
+  mentionBtn: {
+    flex: 'none',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: 24,
+    height: 24,
+    padding: 0,
+    border: 'none',
+    borderRadius: 6,
+    background: 'transparent',
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontFamily: 'inherit',
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 500,
     cursor: 'pointer',
   },
   menuItemLead: {

@@ -132,6 +132,67 @@ const ROOM_HEADER_MEMBER_MENU_TRIGGER_STYLE: CSSProperties = {
 const FOCUS_SWITCHER_TRIGGER_DATA: Readonly<Record<string, string>> = { 'data-focus-member-switcher': '' }
 const FOCUS_SWITCHER_MENU_DATA: Readonly<Record<string, string>> = { 'data-focus-member-switcher-menu': '' }
 
+/**
+ * Order Group Room header members: running members first (preserving join order),
+ * followed by non-running members (preserving join order) — 2.1.2 B.
+ */
+export function orderRoomHeaderMembers<T>(
+  members: readonly T[],
+  isRunning: (member: T) => boolean,
+): readonly T[] {
+  const running: T[] = []
+  const idle: T[] = []
+  for (const m of members) {
+    if (isRunning(m)) running.push(m)
+    else idle.push(m)
+  }
+  return [...running, ...idle]
+}
+
+/**
+ * Compute how many member chips fit inside `containerWidth` (single row, 2.1.2 B):
+ * - Layout-less container (`<= 0`, e.g. jsdom) or all chips fit -> returns `chipWidths.length`.
+ * - Otherwise reserves `overflowTriggerWidth + gap` on the right and greedily packs from index 0
+ *   (which is running-first), so folded members are strictly non-running whenever running chips fit.
+ */
+export function computeVisibleMemberCount(
+  containerWidth: number,
+  chipWidths: readonly number[],
+  overflowTriggerWidth: number,
+  gap = 6,
+): number {
+  const n = chipWidths.length
+  if (n === 0 || containerWidth <= 0) return n
+  const reservedWithMenu = overflowTriggerWidth > 0 ? overflowTriggerWidth + gap : 0
+  let totalAll = 0
+  for (let i = 0; i < n; i += 1) {
+    totalAll += (i > 0 ? gap : 0) + Math.max(0, chipWidths[i]!)
+  }
+  if (totalAll + reservedWithMenu <= containerWidth) return n
+
+  const budget = Math.max(0, containerWidth - reservedWithMenu)
+  let used = 0
+  let count = 0
+  for (let i = 0; i < n; i += 1) {
+    const nextW = (count > 0 ? gap : 0) + Math.max(0, chipWidths[i]!)
+    if (used + nextW <= budget) {
+      used += nextW
+      count += 1
+    } else {
+      break
+    }
+  }
+  return Math.max(1, count)
+}
+
+function estimateMemberChipWidth(name: string, hasCwdDiff: boolean): number {
+  let textW = 0
+  for (const ch of name) {
+    textW += ch.charCodeAt(0) > 127 ? 12 : 7
+  }
+  return Math.min(220, 44 + Math.min(148, textW) + (hasCwdDiff ? 58 : 0))
+}
+
 /** Format a Group Room 1-line system notice cleanly across all three D110 events. */
 function formatRoomSystemNoticeText(
   t: PanelTranslate,
@@ -645,9 +706,10 @@ const styles = {
   memberStrip: {
     display: 'flex',
     alignItems: 'center',
-    flexWrap: 'wrap',
+    flexWrap: 'nowrap',
     gap: 6,
     minWidth: 0,
+    overflow: 'hidden',
   },
   memberChipGroup: {
     display: 'inline-flex',
@@ -5641,6 +5703,48 @@ export function GroupRoomView({
     (picked: GroupMemberMenuItem) => { onOpenChat(picked.chatId) },
     [onOpenChat],
   )
+  const handleMentionRoomMenuMember = useCallback(
+    (picked: GroupMemberMenuItem) => { handleQuickReply(picked.botId, picked.chatId, picked.name) },
+    [handleQuickReply],
+  )
+  const memberStripRef = useRef<HTMLDivElement>(null)
+  const [memberStripWidth, setMemberStripWidth] = useState(0)
+  const memberChipWidthsRef = useRef<Map<string, number>>(new Map())
+
+  useLayoutEffect(() => {
+    const el = memberStripRef.current
+    if (el === null) return
+    const measure = () => {
+      const w = el.clientWidth || Math.round(el.getBoundingClientRect().width)
+      setMemberStripWidth(prev => (prev === w ? prev : w))
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => { ro.disconnect() }
+  }, [activeGroup.id, focusedMember?.chatId, members.length])
+
+  const orderedHeaderMembers = useMemo(
+    () => orderRoomHeaderMembers(members, m => m.chat.inFlight !== undefined || optimisticPending.has(m.chatId)),
+    [members, optimisticPending],
+  )
+  const visibleHeaderMemberCount = useMemo(() => {
+    const normalizeDir = (p: string | undefined): string => (p ?? '').trim().replace(/\/+$/, '')
+    const groupDir = normalizeDir(activeGroup.defaultCwd)
+    const widths = orderedHeaderMembers.map(m => {
+      const cached = memberChipWidthsRef.current.get(m.chatId)
+      if (cached !== undefined && cached > 0) return cached
+      const hasDiff = groupDir !== '' && normalizeDir(m.cwd) !== groupDir
+      return estimateMemberChipWidth(m.name, hasDiff)
+    })
+    return computeVisibleMemberCount(memberStripWidth, widths, 78, 6)
+  }, [activeGroup.defaultCwd, memberStripWidth, orderedHeaderMembers])
+  const visibleHeaderMembers = useMemo(
+    () => orderedHeaderMembers.slice(0, visibleHeaderMemberCount),
+    [orderedHeaderMembers, visibleHeaderMemberCount],
+  )
+  const overflowHeaderCount = Math.max(0, orderedHeaderMembers.length - visibleHeaderMembers.length)
   const handleSelectFocusMenuMember = useCallback(
     (picked: GroupMemberMenuItem) => {
       if (picked.chatId === focusedMember?.chatId) return
@@ -5855,10 +5959,14 @@ export function GroupRoomView({
           </p>
         ) : null}
         {members.length > 0 ? (
-          <div style={styles.memberStrip} data-room-members="">
-            {members.slice(0, 4).map(member => {
+          <div
+            ref={memberStripRef}
+            style={styles.memberStrip}
+            data-room-members=""
+            data-room-members-overflow-count={overflowHeaderCount > 0 ? String(overflowHeaderCount) : undefined}
+          >
+            {visibleHeaderMembers.map(member => {
               const isRunning = member.chat.inFlight !== undefined || optimisticPending.has(member.chatId)
-              const isHost = member.chatId === activeGroup.hostChatId
               const memberBadge = avatarBadgeForMember(member.chat, optimisticPending.has(member.chatId))
               const shortCwd = shortenDisplayPath(member.cwd)
               const normalizeDir = (p: string | undefined): string => (p ?? '').trim().replace(/\/+$/, '')
@@ -5867,7 +5975,17 @@ export function GroupRoomView({
                 && normalizeDir(member.cwd) !== normalizeDir(activeGroup.defaultCwd)
               const pillTitle = t('roomMemberOpenChatTitle', { name: member.name, cwd: shortCwd })
               return (
-                <span key={member.chatId} style={styles.memberChipGroup} data-room-member-group={member.chatId}>
+                <span
+                  key={member.chatId}
+                  ref={node => {
+                    if (node !== null) {
+                      const w = node.offsetWidth || Math.round(node.getBoundingClientRect().width)
+                      if (w > 0) memberChipWidthsRef.current.set(member.chatId, w)
+                    }
+                  }}
+                  style={styles.memberChipGroup}
+                  data-room-member-group={member.chatId}
+                >
                   <Pill
                     onClick={() => { onOpenChat(member.chatId) }}
                     title={pillTitle}
@@ -5875,34 +5993,28 @@ export function GroupRoomView({
                     data-room-member-action="open"
                   >
                     <span style={styles.memberPillInner}>
-                      <BotAvatar
-                        botId={member.botId}
-                        chatId={member.chatId}
-                        name={member.name}
-                        avatar={member.avatar}
-                        size={18}
-                        badge={memberBadge}
-                        still
-                      />
+                      {/* D112 ②: Top strip uses static brand-blue dot (`still`) so each visible running Bot keeps <=1 breathing dot (on its running card). */}
+                      <span
+                        style={{ display: 'inline-flex', alignItems: 'center' }}
+                        data-room-member-running={isRunning ? member.chatId : undefined}
+                        data-room-member-running-dot={isRunning ? member.chatId : undefined}
+                      >
+                        <BotAvatar
+                          botId={member.botId}
+                          chatId={member.chatId}
+                          name={member.name}
+                          avatar={member.avatar}
+                          size={18}
+                          badge={memberBadge}
+                          still
+                        />
+                      </span>
                       <span style={styles.memberPillName}>{member.name}</span>
-                      {isHost ? (
-                        <span style={styles.memberPillHostTag} data-room-member-host={member.chatId}>
-                          {t('workbenchGroupHostBadge')}
-                        </span>
-                      ) : null}
                       {differsFromGroupCwd ? (
                         <>
                           <MetaDot style={META_DOT_COMPACT_STYLE} />
                           <span style={styles.memberPillCwd} data-room-member-cwd-diff={member.chatId}>
                             {shortRepoName(member.cwd)}
-                          </span>
-                        </>
-                      ) : null}
-                      {isRunning ? (
-                        <>
-                          <MetaDot style={META_DOT_COMPACT_STYLE} />
-                          <span style={styles.memberPillElapsed} data-room-member-running={member.chatId}>
-                            {t('roomMemberRunningBadge')}
                           </span>
                         </>
                       ) : null}
@@ -5931,6 +6043,7 @@ export function GroupRoomView({
               })}
               triggerStyle={ROOM_HEADER_MEMBER_MENU_TRIGGER_STYLE}
               onSelectMember={handleSelectRoomMenuMember}
+              onMentionMember={handleMentionRoomMenuMember}
               t={t}
             />
           </div>

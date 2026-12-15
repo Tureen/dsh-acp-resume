@@ -598,7 +598,8 @@ describe('D104 Client UI + D105 §0 Left-Rail Mini Avatars & Exception-Only Head
     // Exception-only room header cwd: chatA matches group.defaultCwd -> NO cwd diff; chatB differs -> SHOWS cwd diff!
     expect(container.querySelector('[data-room-member-cwd-diff="chat-a"]')).toBeNull()
     expect(container.querySelector('[data-room-member-cwd-diff="chat-b"]')?.textContent).toBe('build')
-    expect(container.querySelector('[data-room-member-host="chat-a"]')?.textContent).toBe(zh.workbenchGroupHostBadge)
+    // 2.1.2 B: Top member strip omits redundant `默认接话` badge
+    expect(container.querySelector('[data-room-member-host="chat-a"]')).toBeNull()
 
     // D116 §2: Approval lives in right-rail "待你拍板" (`[data-decision-handoff="ho-1"]`), NOT inline in the reply card!
     expect(container.querySelector('[data-room-handoff-bar]')).toBeNull()
