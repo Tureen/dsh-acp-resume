@@ -220,13 +220,21 @@ describe('D123 H2 + Decision #1 (Host): options catalog, temp-session probe & pe
     expect(v1.choices).toBeUndefined()
     expect(existsSync(mcpLogNoDelete)).toBe(false)
 
-    // Auth failure during temp session/new does NOT fail readiness (best-effort catalog probe).
+    // D141: Auth failure (`-32000`) during temp `session/new` surfaces as `login-required`
+    // (previously swallowed as `ready`, letting unauthenticated backends fail only on Bot creation).
     const specAuthFail = mockSpec('lingee-unauthed', {
       MOCK_AUTH_REQUIRED: '1',
       MOCK_CONFIG_OPTIONS: JSON.stringify(LINGEE_CONFIG_OPTIONS),
     })
     const v2 = await verifyBackend(specAuthFail, new AbortController().signal, undefined, { probeCatalog: true })
-    expect(v2.status).toBe('ready')
-    expect(v2.choices).toBeUndefined()
+    expect(v2.status).toBe('login-required')
+
+    // Non-auth catalog probe failure (e.g. missing sessionId) still degrades silently to `ready`.
+    const specNonAuthFail = mockSpec('lingee-non-auth-fail', {
+      MOCK_MISSING_SESSION_ID: '1',
+    })
+    const v3 = await verifyBackend(specNonAuthFail, new AbortController().signal, undefined, { probeCatalog: true })
+    expect(v3.status).toBe('ready')
+    expect(v3.choices).toBeUndefined()
   })
 })

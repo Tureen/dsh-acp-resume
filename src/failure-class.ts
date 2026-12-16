@@ -40,8 +40,8 @@ export const UPSTREAM_INTERNAL_ERROR_CODE = -32603
 /** Verified lingee-cli `OpenTurn` failure prefix indicating the turn never started (D50). */
 export const UPSTREAM_START_TURN_PREFIX = 'start turn:'
 
-/** High-confidence authentication-required error wording across ACP CLIs (kiro-cli, agy, generic; F01). */
-export const AUTH_REQUIRED_MESSAGE_PATTERN = /not logged in|kiro-cli login|authentication required|auth(?:entication)?\s*required|login[- ]required|please sign in|unauthenticated|\(-32000\)|code:\s*-32000/i
+/** High-confidence authentication-required error wording across ACP CLIs (kiro-cli, agy, lingee-cli, generic; F01 / D141). */
+export const AUTH_REQUIRED_MESSAGE_PATTERN = /not logged in|no login|kiro-cli login|lingee-cli login|authentication required|auth(?:entication)?\s*required|login[-_ ]required|please sign in|\bsign in\b|unauthenticated|\(-32000\)|code:\s*-32000/i
 
 /**
  * Inferred quota message pattern for generic JSON-RPC / HTTP backends.

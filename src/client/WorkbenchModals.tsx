@@ -272,7 +272,15 @@ const styles = {
 } satisfies Record<string, CSSProperties>
 
 function unreadyReasonText(row: BackendStatus, t: PanelTranslate): string {
-  if (row.readiness === 'needs-login') return t('directChatBackendNeedsLogin', { name: row.label })
+  if (row.readiness === 'needs-login') {
+    if (row.loginCommand !== undefined && row.loginEnvHint !== undefined) {
+      return t('backendNeedsLoginTitleWithEnv', { command: row.loginCommand, env: row.loginEnvHint })
+    }
+    if (row.loginCommand !== undefined) {
+      return t('backendNeedsLoginTitleWithCommand', { command: row.loginCommand })
+    }
+    return t('backendNeedsLoginTitleGeneric')
+  }
   if (row.readiness === 'needs-configuration') return t('directChatBackendNeedsConfig', { name: row.label })
   if (row.readiness === 'unverified') return t('directChatBackendUnverified', { name: row.label })
   return t('directChatBackendUnavailable', { name: row.label })
@@ -354,14 +362,15 @@ function BackendPicker({
               ? t('backendUnverifiedVersionTitle', { version: row.version, range: row.range })
               : t('backendUnverifiedGenericBadge'))
           : undefined
-        const canRetry = !selectable && (row.reason === 'probe-timeout' || row.readiness === 'unverified') && backendStatus !== undefined
+        const canRetry = !selectable && (row.reason === 'probe-timeout' || row.readiness === 'unverified' || row.readiness === 'needs-login') && backendStatus !== undefined
+        const disabledReason = selectable ? undefined : unreadyReasonText(row, t)
         return (
           <div key={row.id} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
             <div style={{ flex: '1 1 auto', minWidth: 0 }}>
               <MenuItemButton
                 current={value === row.id}
                 disabled={!selectable}
-                disabledReason={selectable ? undefined : unreadyReasonText(row, t)}
+                disabledReason={disabledReason}
                 onSelect={() => { onChange(row.id); setOpen(false) }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, maxWidth: '100%' }}>
@@ -370,6 +379,12 @@ function BackendPicker({
                     <span style={{ flexShrink: 0 }}>
                       <Tag tone="warning">
                         <span data-backend-unverified-badge={row.id} title={unverifiedTitle}>{unverifiedBadge}</span>
+                      </Tag>
+                    </span>
+                  ) : row.readiness === 'needs-login' ? (
+                    <span style={{ flexShrink: 0 }}>
+                      <Tag tone="warning">
+                        <span data-backend-needs-login-badge={row.id} title={disabledReason}>{t('backendNeedsLoginBadge')}</span>
                       </Tag>
                     </span>
                   ) : null}

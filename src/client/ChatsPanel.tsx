@@ -507,7 +507,13 @@ function BackendStatusRow({ backend, visibleChats, now, t }: {
         {backend.automatic && backend.readiness === 'ready' ? (
           <p style={styles.notice}>{t(backend.id === 'agy' ? 'backendAutomaticAgyReady' : 'backendAutomaticReady')}</p>
         ) : null}
-        {remediation === undefined ? null : <p style={styles.notice}>{t(remediation)}</p>}
+        {backend.reason === 'login-required' && backend.loginCommand !== undefined && !(backend.automatic && backend.id === 'agy') ? (
+          <p style={styles.notice}>
+            {backend.loginEnvHint !== undefined
+              ? t('backendNeedsLoginTitleWithEnv', { command: backend.loginCommand, env: backend.loginEnvHint })
+              : t('backendNeedsLoginTitleWithCommand', { command: backend.loginCommand })}
+          </p>
+        ) : remediation === undefined ? null : <p style={styles.notice}>{t(remediation)}</p>}
       </PanelCard>
     </li>
   )
