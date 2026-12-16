@@ -410,6 +410,53 @@ export function extractProcessBlocks(blocks: readonly ViewBlock[], hasMainOutput
   return end === withoutSteer.length ? withoutSteer : withoutSteer.slice(0, end)
 }
 
+/** One chronological segment of a Focus Direct turn split on `{ kind: 'steer' }` blocks (D130 D1). */
+export interface FocusTurnSegment {
+  readonly index: number
+  readonly steer?: Extract<ViewBlock, { readonly kind: 'steer' }>
+  readonly blocks: readonly ViewBlock[]
+  readonly processBlocks: readonly ViewBlock[]
+  readonly trailingText: string
+}
+
+/**
+ * Split a single turn's `TurnTimeline` / `TurnLogEntry` blocks on `{ kind: 'steer' }` boundaries
+ * for Focus Direct segmented rendering (D130 D1, aligned with DSH `hasInterleavedInput`).
+ * Preserves exact chronological order so in-progress tools remain in the upper segment above the
+ * steer bubble while post-steer thoughts/tools/replies grow below.
+ */
+export function splitFocusTurnSegments(blocks: readonly ViewBlock[]): readonly FocusTurnSegment[] {
+  const rawSegments: Array<{
+    readonly steer?: Extract<ViewBlock, { readonly kind: 'steer' }>
+    readonly blocks: ViewBlock[]
+  }> = [{ blocks: [] }]
+  for (const block of blocks) {
+    if (block.kind === 'steer') {
+      rawSegments.push({ steer: block, blocks: [] })
+    } else {
+      rawSegments[rawSegments.length - 1]!.blocks.push(block)
+    }
+  }
+  return rawSegments.map((seg, index) => {
+    let textStart = seg.blocks.length
+    while (textStart > 0 && seg.blocks[textStart - 1]?.kind === 'text') {
+      textStart -= 1
+    }
+    const processBlocks = textStart === seg.blocks.length ? seg.blocks : seg.blocks.slice(0, textStart)
+    const trailingText = seg.blocks
+      .slice(textStart)
+      .map(b => (b.kind === 'text' ? b.text : ''))
+      .join('')
+    return {
+      index,
+      ...(seg.steer === undefined ? {} : { steer: seg.steer }),
+      blocks: seg.blocks,
+      processBlocks,
+      trailingText,
+    }
+  })
+}
+
 /** One compact step line shown inside the fixed-height running tail window (D105). */
 /** Phase 3.6: Collapsed running tail window metrics derived directly from expanded TurnBlocks rows (6 visible rows). */
 export const LIVE_TAIL_ROW_HEIGHT = 28
@@ -1981,6 +2028,52 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   )
 })
 
+/** Inline user steer bubble rendered between Focus Direct segments (D130 D1). */
+const FocusSteerBubble = memo(function FocusSteerBubble({
+  text,
+  at,
+  now,
+  t,
+}: {
+  readonly text: string
+  readonly at?: number
+  readonly now: number
+  readonly t: PanelTranslate
+}): ReactNode {
+  const trimmed = text.trim()
+  const firstLine = (trimmed.split('\n')[0] ?? '').slice(0, 88)
+  const footerNode = (
+    <>
+      <Tag tone="info"><span data-room-steer-badge="">{t('roomSteerBadge')}</span></Tag>
+      {at !== undefined && at > 0 ? (
+        <>
+          <MetaDot style={META_DOT_COMPACT_STYLE} />
+          <span title={formatTurnTimeTitle(t, { at }, now)}>{formatTurnTime(t, { at }, now)}</span>
+        </>
+      ) : null}
+    </>
+  )
+  return (
+    <div style={{ marginTop: 10, marginBottom: 10 }} data-focus-steer-wrap="">
+      <ConversationUserRow
+        rawText={trimmed}
+        collapsibleLongText
+        collapseLines={GROUP_USER_FOLD_LINES}
+        collapseChars={GROUP_USER_FOLD_CHARS}
+        collapsedPreview={firstLine}
+        dataAttributes={{
+          'data-focus-steer-bubble': '',
+          'data-room-steered': '',
+        }}
+        footer={footerNode}
+        t={t}
+      >
+        <span>{trimmed}</span>
+      </ConversationUserRow>
+    </div>
+  )
+})
+
 function failureTagFor(error: string | undefined, t: PanelTranslate): { readonly tone: 'warning' | 'danger'; readonly label: string } {
   if (error === 'auth-required') return { tone: 'warning', label: t('roomFailureAuth') }
   if (error === 'quota') return { tone: 'warning', label: t('roomFailureQuota') }
@@ -2477,6 +2570,7 @@ function formatHandoffTraceLabel(h: PanelGroupHandoff, t: PanelTranslate): strin
 const GroupReplyCard = memo(function GroupReplyCard({
   cardKey: explicitCardKey,
   handoffFromName,
+  steeredPosts,
   entry,
   groupDefaultCwd,
   now,
@@ -2511,6 +2605,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
 }: {
   readonly cardKey?: string
   readonly handoffFromName?: string
+  readonly steeredPosts?: readonly PanelGroupUserPost[]
   readonly entry: PanelGroupReplyPost
   readonly groupDefaultCwd?: string
   readonly now: number
@@ -2549,6 +2644,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
   const cardKey = explicitCardKey ?? `${entry.inReplyToSeq > 0 ? entry.inReplyToSeq : entry.seq}:${entry.chatId}`
   const processTriggerRef = useRef<HTMLButtonElement>(null)
   const [focusProcessOpen, setFocusProcessOpen] = useState(false)
+  const [openFocusSegments, setOpenFocusSegments] = useState<ReadonlySet<number>>(() => new Set())
   const [copiedReply, setCopiedReply] = useState(false)
   const [compactedDetailOpen, setCompactedDetailOpen] = useState(false)
   const [fullState, setFullState] = useState<
@@ -2603,18 +2699,53 @@ const GroupReplyCard = memo(function GroupReplyCard({
     return extractReplyHandoffProposals(entry.output, entry.chatId, mentionCandidates).length > 0
   }, [entry.chatId, entry.output, entry.stopReason, handoffTraces?.length, mentionCandidates])
 
+  // D130 D1: Split Focus Direct settled/historical turns on `{ kind: 'steer' }` blocks (DSH `hasInterleavedInput`).
+  const focusSegments = useMemo(
+    () => (focusMode ? splitFocusTurnSegments(rawBlocks) : []),
+    [focusMode, rawBlocks],
+  )
+  const hasSteerSegments = focusMode && focusSegments.length > 1
   const focusStepCount = processBlocks.length > 0 ? processBlocks.length : (entry.toolCallCount ?? 0)
-  const hasFocusProcess = focusStepCount > 0
+  const hasFocusProcess = hasSteerSegments
+    ? focusSegments.some(s => s.processBlocks.length > 0)
+    : focusStepCount > 0
+  const allSegmentsProcessOpen = hasSteerSegments
+    && focusSegments.every(s => s.processBlocks.length === 0 || openFocusSegments.has(s.index))
   const handleToggleFocusProcess = useCallback(() => {
+    if (hasSteerSegments) {
+      setOpenFocusSegments(prev => {
+        const allOpen = focusSegments.every(s => s.processBlocks.length === 0 || prev.has(s.index))
+        if (allOpen) return new Set()
+        return new Set(focusSegments.filter(s => s.processBlocks.length > 0).map(s => s.index))
+      })
+      return
+    }
     setFocusProcessOpen(v => !v)
+  }, [focusSegments, hasSteerSegments])
+  const handleToggleFocusSegmentProcess = useCallback((segIndex: number) => {
+    setOpenFocusSegments(prev => {
+      const next = new Set(prev)
+      if (next.has(segIndex)) next.delete(segIndex)
+      else next.add(segIndex)
+      return next
+    })
   }, [])
   const handleFocusProcessEsc = useCallback((e: React.KeyboardEvent) => {
-    if (e.key !== 'Escape' || !focusProcessOpen) return
+    if (e.key !== 'Escape') return
+    if (hasSteerSegments) {
+      if (openFocusSegments.size === 0) return
+      e.preventDefault()
+      e.stopPropagation()
+      setOpenFocusSegments(new Set())
+      requestAnimationFrame(() => { processTriggerRef.current?.focus() })
+      return
+    }
+    if (!focusProcessOpen) return
     e.preventDefault()
     e.stopPropagation()
     setFocusProcessOpen(false)
     requestAnimationFrame(() => { processTriggerRef.current?.focus() })
-  }, [focusProcessOpen])
+  }, [focusProcessOpen, hasSteerSegments, openFocusSegments.size])
   const handleCopyReply = useCallback(() => {
     if (!hasMainOutput) return
     try { void navigator.clipboard?.writeText(entry.output) } catch { /* ignore */ }
@@ -2707,13 +2838,15 @@ const GroupReplyCard = memo(function GroupReplyCard({
         </>
       )}
       processLabel={processLabel}
-      processExpanded={focusMode ? focusProcessOpen : expanded}
+      processExpanded={focusMode ? (hasSteerSegments ? allSegmentsProcessOpen : focusProcessOpen) : expanded}
       processTriggerRef={processTriggerRef}
       onToggleProcess={focusMode ? (hasFocusProcess ? handleToggleFocusProcess : undefined) : handleToggleProcess}
       onProcessKeyDown={focusMode ? (hasFocusProcess ? handleFocusProcessEsc : undefined) : handleProcessEsc}
       t={t}
     />
   )
+
+  const focusSegmentsAllEmptyBody = hasSteerSegments && focusSegments.every(s => s.trailingText.trim() === '')
 
   return (
     <article
@@ -2736,67 +2869,146 @@ const GroupReplyCard = memo(function GroupReplyCard({
       >
         {headerNode}
       </div>
-      {/* D123 H1 + Decision #2 (revises D107): In Focus Direct View, reply body is ALWAYS expanded (no reply-fold control);
-          settled process collapses to a single clickable row (`过程（N 步）▸`, also toggled by card header) and opens with `ungroupedProcess`. */}
+      {/* D123 H1 + Decision #2 + D130 D1: In Focus Direct View, reply body is ALWAYS expanded;
+          turns with `{ kind: 'steer' }` blocks stay segmented chronologically (aligned with DSH `hasInterleavedInput`),
+          with each segment's process independently foldable to 1 line and body always visible. */}
       {focusMode ? (
-        <>
-          {hasFocusProcess ? (
-            <div style={styles.replyBody} data-room-reading-col="">
-              <Button
-                size="sm"
-                variant="ghost"
-                style={styles.focusReplyFoldBtn}
-                data-focus-process-toggle={entry.seq}
-                aria-expanded={focusProcessOpen}
-                onClick={handleToggleFocusProcess}
-              >
-                <span>{focusProcessOpen ? '▾' : '▸'}</span>
-                <span>
-                  {focusStepCount > 0
-                    ? t('focusProcessFold', { count: focusStepCount })
-                    : t('focusProcessFoldGeneric')}
-                </span>
-              </Button>
-              {focusProcessOpen ? (
-                <div style={styles.replyBlocksBox} data-room-focus-process="" tabIndex={-1} onKeyDown={handleFocusProcessEsc}>
-                  {fullState.status === 'loading' ? (
-                    <p style={styles.noticeText}>{t('loadingFull')}</p>
-                  ) : fullState.status === 'error' ? (
-                    <p role="alert" style={styles.errorText}>{t('roomLoadError')}</p>
-                  ) : processBlocks.length > 0 ? (
-                    <TurnBlocks
-                      blocks={processBlocks}
-                      live={false}
-                      cwd={entry.cwd}
-                      defaultExpandProcess
-                      ungroupedProcess
-                      t={t}
-                    />
+        hasSteerSegments ? (
+          <div data-focus-segmented="">
+            {focusSegments.map(seg => {
+              const isLastSegment = seg.index === focusSegments.length - 1
+              const segProcessOpen = openFocusSegments.has(seg.index)
+              const segBodyText = seg.trailingText.trim() !== ''
+                ? seg.trailingText
+                : (isLastSegment && focusSegmentsAllEmptyBody && hasMainOutput ? entry.output : '')
+              return (
+                <div key={seg.index}>
+                  {seg.steer !== undefined ? (
+                    <FocusSteerBubble text={seg.steer.text} at={seg.steer.at} now={now} t={t} />
                   ) : null}
+                  <div data-focus-segment={seg.index}>
+                    {seg.processBlocks.length > 0 ? (
+                      <div style={styles.replyBody} data-room-reading-col="">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          style={styles.focusReplyFoldBtn}
+                          data-focus-process-toggle={seg.index === 0 ? entry.seq : undefined}
+                          data-focus-segment-process-toggle={seg.index}
+                          aria-expanded={segProcessOpen}
+                          onClick={() => { handleToggleFocusSegmentProcess(seg.index) }}
+                        >
+                          <span>{segProcessOpen ? '▾' : '▸'}</span>
+                          <span>{t('focusProcessFold', { count: seg.processBlocks.length })}</span>
+                        </Button>
+                        {segProcessOpen ? (
+                          <div style={styles.replyBlocksBox} data-room-focus-process="" tabIndex={-1} onKeyDown={handleFocusProcessEsc}>
+                            <TurnBlocks
+                              blocks={seg.processBlocks}
+                              live={false}
+                              cwd={entry.cwd}
+                              defaultExpandProcess
+                              ungroupedProcess
+                              t={t}
+                            />
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                    {segBodyText.trim() !== '' ? (
+                      <div style={styles.replyBody} data-room-reply-body="" data-focus-segment-body={seg.index} data-room-reading-col="">
+                        <div data-room-reply-full="">
+                          <AcpMarkdownLinks
+                            cwd={entry.cwd}
+                            chatId={entry.chatId}
+                            onPreviewFile={onPreviewFile}
+                            onOpenWorkspacePath={onOpenWorkspacePath}
+                            t={t}
+                          >
+                            <DetailMarkdown text={segBodyText} variant="body" t={t} />
+                          </AcpMarkdownLinks>
+                        </div>
+                      </div>
+                    ) : isLastSegment && !hasMainOutput ? (
+                      <div style={styles.replyBody} data-room-reply-body="" data-room-reading-col="">
+                        {entry.stopReason === 'completed' ? (
+                          <p style={styles.noticeText} data-room-empty-reply="">{t('roomReplyEmptyText')}</p>
+                        ) : entry.stopReason === 'aborted' ? (
+                          <p style={styles.noticeText} data-room-aborted-reply="">{t('roomReplyAborted')}</p>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
+              )
+            })}
+          </div>
+        ) : (
+          <>
+            {hasFocusProcess ? (
+              <div style={styles.replyBody} data-room-reading-col="">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  style={styles.focusReplyFoldBtn}
+                  data-focus-process-toggle={entry.seq}
+                  aria-expanded={focusProcessOpen}
+                  onClick={handleToggleFocusProcess}
+                >
+                  <span>{focusProcessOpen ? '▾' : '▸'}</span>
+                  <span>
+                    {focusStepCount > 0
+                      ? t('focusProcessFold', { count: focusStepCount })
+                      : t('focusProcessFoldGeneric')}
+                  </span>
+                </Button>
+                {focusProcessOpen ? (
+                  <div style={styles.replyBlocksBox} data-room-focus-process="" tabIndex={-1} onKeyDown={handleFocusProcessEsc}>
+                    {fullState.status === 'loading' ? (
+                      <p style={styles.noticeText}>{t('loadingFull')}</p>
+                    ) : fullState.status === 'error' ? (
+                      <p role="alert" style={styles.errorText}>{t('roomLoadError')}</p>
+                    ) : processBlocks.length > 0 ? (
+                      <TurnBlocks
+                        blocks={processBlocks}
+                        live={false}
+                        cwd={entry.cwd}
+                        defaultExpandProcess
+                        ungroupedProcess
+                        t={t}
+                      />
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+            {/* Fallback while TurnLogEntry.blocks loads or if extreme truncation dropped steer blocks */}
+            {steeredPosts !== undefined && steeredPosts.length > 0 ? (
+              steeredPosts.map(sp => (
+                <FocusSteerBubble key={sp.seq} text={sp.text} at={sp.at} now={now} t={t} />
+              ))
+            ) : null}
+            <div style={styles.replyBody} data-room-reply-body="" data-room-reading-col="">
+              {hasMainOutput ? (
+                <div data-room-reply-full="">
+                  <AcpMarkdownLinks
+                    cwd={entry.cwd}
+                    chatId={entry.chatId}
+                    onPreviewFile={onPreviewFile}
+                    onOpenWorkspacePath={onOpenWorkspacePath}
+                    t={t}
+                  >
+                    <DetailMarkdown text={entry.output} variant="body" t={t} />
+                  </AcpMarkdownLinks>
+                </div>
+              ) : entry.stopReason === 'completed' ? (
+                <p style={styles.noticeText} data-room-empty-reply="">{t('roomReplyEmptyText')}</p>
+              ) : entry.stopReason === 'aborted' ? (
+                <p style={styles.noticeText} data-room-aborted-reply="">{t('roomReplyAborted')}</p>
               ) : null}
             </div>
-          ) : null}
-          <div style={styles.replyBody} data-room-reply-body="" data-room-reading-col="">
-            {hasMainOutput ? (
-              <div data-room-reply-full="">
-                <AcpMarkdownLinks
-                  cwd={entry.cwd}
-                  chatId={entry.chatId}
-                  onPreviewFile={onPreviewFile}
-                  onOpenWorkspacePath={onOpenWorkspacePath}
-                  t={t}
-                >
-                  <DetailMarkdown text={entry.output} variant="body" t={t} />
-                </AcpMarkdownLinks>
-              </div>
-            ) : entry.stopReason === 'completed' ? (
-              <p style={styles.noticeText} data-room-empty-reply="">{t('roomReplyEmptyText')}</p>
-            ) : entry.stopReason === 'aborted' ? (
-              <p style={styles.noticeText} data-room-aborted-reply="">{t('roomReplyAborted')}</p>
-            ) : null}
-          </div>
-        </>
+          </>
+        )
       ) : expanded ? (
         <>
           <div style={styles.replyBlocksBox} data-room-expanded-process="" data-room-reading-col="" tabIndex={-1}>
@@ -3101,6 +3313,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
 const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   cardKey: explicitCardKey,
   handoffFromName,
+  steeredPosts,
   member,
   groupDefaultCwd,
   effectiveStartedAt,
@@ -3124,6 +3337,7 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
 }: {
   readonly cardKey?: string
   readonly handoffFromName?: string
+  readonly steeredPosts?: readonly PanelGroupUserPost[]
   readonly member: ResolvedRoomMember
   readonly groupDefaultCwd?: string
   readonly effectiveStartedAt: number
@@ -3181,6 +3395,13 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
     () => (frame?.blocks === undefined ? undefined : frame.blocks.filter(b => b.kind !== 'steer')),
     [frame?.blocks],
   )
+  // D130 D1: Preserve `{ kind: 'steer' }` blocks in Focus Direct so a running turn splits cleanly
+  // into [pre-steer blocks (incl. in-progress tool)] -> [steer user bubble] -> [post-steer live growth].
+  const focusLiveSegments = useMemo(
+    () => (focusMode && frame?.blocks !== undefined ? splitFocusTurnSegments(frame.blocks) : []),
+    [focusMode, frame?.blocks],
+  )
+  const hasFocusLiveSteerSegments = focusMode && (focusLiveSegments.length > 1 || (steeredPosts?.length ?? 0) > 0)
   // D116 #19: If the running Bot already wrote `@Peer` handoff text mid-turn, show a quiet 1-line note
   // explaining that the proposal will appear in "待你拍板" once this turn settles.
   const pendingLiveHandoffTarget = useMemo(() => {
@@ -3324,7 +3545,38 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
       </div>
       {effectiveExpanded ? (
         <div style={styles.liveExpandedBox} data-room-live-process="" data-room-reading-col="" tabIndex={-1} onKeyDown={handleProcessEsc}>
-          {liveBlocks !== undefined && liveBlocks.length > 0 ? (
+          {hasFocusLiveSteerSegments ? (
+            <div data-focus-segmented="">
+              {(focusLiveSegments.length > 0 ? focusLiveSegments : [{ index: 0, blocks: liveBlocks ?? [], processBlocks: [], trailingText: '' }]).map((seg, idx, arr) => {
+                const isLast = idx === arr.length - 1
+                const segHasActiveTool = seg.blocks.some(b => b.kind === 'tool' && (b.status === 'in_progress' || b.status === 'pending'))
+                return (
+                  <div key={seg.index}>
+                    {seg.steer !== undefined ? (
+                      <FocusSteerBubble text={seg.steer.text} at={seg.steer.at} now={now} t={t} />
+                    ) : null}
+                    <div data-focus-segment={seg.index}>
+                      {seg.blocks.length > 0 ? (
+                        <TurnBlocks
+                          blocks={seg.blocks}
+                          live={isLast || segHasActiveTool}
+                          active={tabVisible && (isLast || segHasActiveTool)}
+                          cwd={member.cwd}
+                          defaultExpandProcess
+                          ungroupedProcess
+                          t={t}
+                        />
+                      ) : null}
+                    </div>
+                  </div>
+                )
+              })}
+              {/* Any steer post just submitted before the next 150ms LiveFrame echoes `{ kind: 'steer' }` lands below Segment 0. */}
+              {(steeredPosts ?? []).slice(Math.max(0, focusLiveSegments.length - 1)).map(sp => (
+                <FocusSteerBubble key={sp.seq} text={sp.text} at={sp.at} now={now} t={t} />
+              ))}
+            </div>
+          ) : liveBlocks !== undefined && liveBlocks.length > 0 ? (
             <TurnBlocks blocks={liveBlocks} live active={tabVisible} cwd={member.cwd} defaultExpandProcess ungroupedProcess={focusMode} t={t} />
           ) : (
             <>
@@ -5538,6 +5790,7 @@ export function GroupRoomView({
         <GroupReplyCard
           cardKey={key}
           handoffFromName={item.handoffFromName}
+          steeredPosts={item.steeredPosts}
           entry={entry}
           groupDefaultCwd={activeGroup.defaultCwd}
           avatar={member?.avatar}
@@ -5641,6 +5894,7 @@ export function GroupRoomView({
       <GroupRunningMemberCard
         cardKey={key}
         handoffFromName={item.handoffFromName}
+        steeredPosts={item.steeredPosts}
         member={member}
         groupDefaultCwd={activeGroup.defaultCwd}
         effectiveStartedAt={monotonicStartedAt}

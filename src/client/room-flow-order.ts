@@ -61,6 +61,8 @@ export type OrderedRoomFlowItem<M extends FlowMemberLike = FlowMemberLike> =
       readonly postSeq: number
       readonly entry: PanelGroupReplyPost
       readonly handoffFromName?: string
+      /** D130 D1: Focus Direct steered posts attached to this turn for inline segmentation (never hoisted above the turn). */
+      readonly steeredPosts?: readonly PanelGroupUserPost[]
     }
   | DirectClusterFlowItem
   | {
@@ -70,6 +72,8 @@ export type OrderedRoomFlowItem<M extends FlowMemberLike = FlowMemberLike> =
       readonly member: M
       readonly startedAt: number
       readonly handoffFromName?: string
+      /** D130 D1: Focus Direct steered posts attached to this connecting turn. */
+      readonly steeredPosts?: readonly PanelGroupUserPost[]
     }
   | {
       readonly kind: 'running'
@@ -77,6 +81,8 @@ export type OrderedRoomFlowItem<M extends FlowMemberLike = FlowMemberLike> =
       readonly postSeq: number
       readonly member: M
       readonly handoffFromName?: string
+      /** D130 D1: Focus Direct steered posts attached to this running turn for inline segmentation. */
+      readonly steeredPosts?: readonly PanelGroupUserPost[]
     }
 
 interface ActiveSlot<M extends FlowMemberLike> {
@@ -661,24 +667,55 @@ function buildFocusedFlowItems<M extends FlowMemberLike>(
     }
     const post = slot.post
     out.push({ kind: 'post', key: `post:${post.seq}`, entry: post })
-    const steered = steerPostsByPost.get(post.seq)
-    if (steered !== undefined) {
-      for (const s of steered) {
-        out.push({ kind: 'post', key: `post:${s.seq}`, entry: s })
-      }
-    }
+    const steered = steerPostsByPost.get(post.seq) ?? []
     const replies = [...(repliesByPost.get(post.seq) ?? [])].sort((a, b) => (a.at - b.at) || (a.seq - b.seq))
     const hasActiveHere = activePostSeq === post.seq && (runningMember !== undefined || connectingItem !== undefined)
     const latestSeq = replies.at(-1)?.seq
+
+    // D130 D1: Never hoist steered posts above the Focus Direct running/settled turn card.
+    // Attach them to the owning reply or active turn so Focus Direct segments the single turn
+    // inline using `TurnTimeline.blocks` / `TurnLogEntry.blocks` (with `steeredPosts` as fallback).
+    let prevReplySeq = 0
+    const attachedSteerSeqs = new Set<number>()
     for (const r of replies) {
       const key = !hasActiveHere && r.seq === latestSeq ? `${post.seq}:${targetId}` : `${post.seq}:${targetId}:old:${r.seq}`
-      out.push({ kind: 'reply', key, postSeq: post.seq, entry: r })
+      const turnSteers = steered.filter(s => s.seq > prevReplySeq && s.seq < r.seq)
+      for (const s of turnSteers) attachedSteerSeqs.add(s.seq)
+      out.push({
+        kind: 'reply',
+        key,
+        postSeq: post.seq,
+        entry: r,
+        ...(turnSteers.length > 0 ? { steeredPosts: turnSteers } : {}),
+      })
+      prevReplySeq = r.seq
     }
     if (hasActiveHere) {
+      const activeSteers = steered.filter(s => !attachedSteerSeqs.has(s.seq) && s.seq > prevReplySeq)
+      for (const s of activeSteers) attachedSteerSeqs.add(s.seq)
       if (runningMember !== undefined) {
-        out.push({ kind: 'running', key: `${post.seq}:${targetId}`, postSeq: post.seq, member: runningMember })
+        out.push({
+          kind: 'running',
+          key: `${post.seq}:${targetId}`,
+          postSeq: post.seq,
+          member: runningMember,
+          ...(activeSteers.length > 0 ? { steeredPosts: activeSteers } : {}),
+        })
       } else if (connectingItem !== undefined) {
-        out.push({ kind: 'connecting', key: `${post.seq}:${targetId}`, postSeq: post.seq, member: connectingItem.member, startedAt: connectingItem.startedAt })
+        out.push({
+          kind: 'connecting',
+          key: `${post.seq}:${targetId}`,
+          postSeq: post.seq,
+          member: connectingItem.member,
+          startedAt: connectingItem.startedAt,
+          ...(activeSteers.length > 0 ? { steeredPosts: activeSteers } : {}),
+        })
+      }
+    }
+    // Fallback: if any steer post had neither a matching reply nor an active card, emit it in place so nothing is ever lost.
+    for (const s of steered) {
+      if (!attachedSteerSeqs.has(s.seq)) {
+        out.push({ kind: 'post', key: `post:${s.seq}`, entry: s })
       }
     }
   }

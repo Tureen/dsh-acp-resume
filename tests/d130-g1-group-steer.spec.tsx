@@ -99,14 +99,13 @@ import { zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locale
 import type {
   DetailSource,
   GroupRoomSourceFace,
-  LiveFrame,
-  LiveSource,
   PanelBotProfile,
   PanelChat,
   PanelGroupRecord,
   PanelGroupRoomEntry,
   TurnLogEntry,
 } from '../src/client/face.ts'
+import type { FollowTurn } from '../src/client/live-source.ts'
 
 afterEach(() => {
   cleanup()
@@ -374,21 +373,18 @@ describe('D130 G1 · Group Room steer-tail placement & selective card migration'
       { kind: 'reply', seq: 2, at: 150, inReplyToSeq: 1, chatId: 'chat-b', botId: 'bot-b', authorName: '评审员', cwd: '/repo', turnSeq: 1, output: 'B 已回完', stopReason: 'completed' },
       { kind: 'post', seq: 3, at: 200, author: 'user', text: steerText, mentions: ['chat-a'], mentionNames: ['架构师'], steered: true },
     ]
-    const liveFrame: LiveFrame = {
-      text: '正在按插话方向推进',
-      blocks: [
-        { kind: 'thought', text: '先查一下', startedAt: 110, finishedAt: 150 },
-        { kind: 'steer', text: steerText, at: 200 },
-        { kind: 'thought', text: '收到插话后调整方向', startedAt: 210 },
-      ],
-      truncated: false,
-      startedAt: 100,
-    }
-    const liveSource: LiveSource = {
-      follow: (_chatId, onFrame) => {
-        onFrame(liveFrame)
-        return () => {}
-      },
+    const followTurn: FollowTurn = (_chatId, _startedAt, onFrame) => {
+      onFrame({
+        kind: 'snapshot',
+        text: '正在按插话方向推进',
+        blocks: [
+          { kind: 'thought', text: '先查一下', startedAt: 110, finishedAt: 150 },
+          { kind: 'steer', text: steerText, at: 200 },
+          { kind: 'thought', text: '收到插话后调整方向', startedAt: 210 },
+        ],
+        truncated: false,
+      })
+      return () => {}
     }
     const turnLogEntry: TurnLogEntry = {
       kind: 'turn',
@@ -427,7 +423,7 @@ describe('D130 G1 · Group Room steer-tail placement & selective card migration'
         bots={[botA, botB]}
         source={roomSource}
         sourceFor={() => detailSource}
-        live={liveSource}
+        followTurn={followTurn}
         tabVisible
         onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
         onOpenChat={() => {}}
@@ -471,7 +467,7 @@ describe('D130 G1 · Group Room steer-tail placement & selective card migration'
         bots={[botA, botB]}
         source={settledSource}
         sourceFor={() => detailSource}
-        live={liveSource}
+        followTurn={followTurn}
         tabVisible
         onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
         onOpenChat={() => {}}
