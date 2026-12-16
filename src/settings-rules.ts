@@ -6,8 +6,6 @@ export const OVERRIDE_REQUIRES_RULES = 'dispatcherPrompt.overrideRules requires 
 export const KIRO_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 /** Antigravity CLI session effort levels (D40). */
 export const AGY_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
-/** Lingee CLI (`--effort` / `thought_level`) effort levels (0.2.7-rc.3+, D133). */
-export const LINGEE_EFFORT_LEVELS = ['low', 'medium', 'high', 'default'] as const
 
 /** Backend effort family used to determine valid effort values (D40 / D48 / D123 / D133). */
 export type EffortKind = 'kiro' | 'agy' | 'lingee' | 'codex' | 'other'
@@ -60,8 +58,8 @@ export function effortKindFor(backend: { readonly protocol?: 'acp' | 'codex'; re
 export function effortLevelsFor(kind: EffortKind): readonly string[] | undefined {
   if (kind === 'codex') return undefined
   if (kind === 'agy') return AGY_EFFORT_LEVELS
-  if (kind === 'lingee') return LINGEE_EFFORT_LEVELS
   if (kind === 'kiro') return KIRO_EFFORT_LEVELS
+  // Lingee and other ACP backends vary effort options per model (`thought_level` in handshake); never hardcode static levels (D135).
   return []
 }
 

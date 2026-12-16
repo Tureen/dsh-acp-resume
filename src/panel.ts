@@ -1006,15 +1006,32 @@ export class AcpResumePanelService extends TypertRemoteService {
     return this.pool.chatOptions(this.workbenchChat(chatId))
   }
 
-  /** Read backend-level model/effort catalog and configured defaults for Bot creation/settings modals (1.9.3, owner-only). */
+  /** Read backend-level model/effort catalog (scoped to optional `model`, with optional on-demand `probe`, 1.9.3 / D135, owner-only). */
   @Remote
-  workbenchBackendOptions(backend?: string): BackendSelectableOptions {
+  workbenchBackendOptions(
+    backend?: string,
+    model?: string,
+    probe?: boolean,
+    cwd?: string,
+  ): BackendSelectableOptions | Promise<BackendSelectableOptions> {
     this.requireOwnerPrincipal()
     if (backend !== undefined && typeof backend !== 'string') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: backend must be a string', {})
     }
+    if (model !== undefined && typeof model !== 'string') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: model must be a string', {})
+    }
+    if (probe !== undefined && typeof probe !== 'boolean') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: probe must be a boolean', {})
+    }
+    if (cwd !== undefined && typeof cwd !== 'string') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: cwd must be a string', {})
+    }
     try {
-      return this.pool.backendOptions(backend)
+      if (probe === true) {
+        return this.pool.probeBackendModelOptions(backend, model, cwd)
+      }
+      return this.pool.backendOptions(backend, model)
     } catch (error: unknown) {
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'unknown backend', {})
     }

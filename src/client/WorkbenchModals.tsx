@@ -524,12 +524,19 @@ function fallbackBackendOptions(backend: string | undefined, backendStatus?: Bac
   }
 }
 
+type ReadBackendOptionsFn = (
+  backend?: string,
+  model?: string,
+  options?: { readonly probe?: boolean; readonly cwd?: string },
+) => Promise<BackendSelectableOptions>
+
 function BotModelEffortFields({
   open,
   backend,
   backendStatus,
   model,
   effort,
+  cwd,
   onModelChange,
   onEffortChange,
   readBackendOptions,
@@ -541,9 +548,10 @@ function BotModelEffortFields({
   readonly backendStatus?: BackendStatusSourceFace
   readonly model: string | undefined
   readonly effort: string | undefined
+  readonly cwd?: string
   readonly onModelChange: (next: string | undefined) => void
   readonly onEffortChange: (next: string | undefined) => void
-  readonly readBackendOptions?: (backend?: string) => Promise<BackendSelectableOptions>
+  readonly readBackendOptions?: ReadBackendOptionsFn
   readonly showNextTurnHint?: boolean
   readonly t: PanelTranslate
 }): ReactNode {
@@ -551,33 +559,56 @@ function BotModelEffortFields({
   const [modelOpen, setModelOpen] = useState(false)
   const [effortOpen, setEffortOpen] = useState(false)
   const [customModelMode, setCustomModelMode] = useState(false)
+  const effortRef = useRef(effort)
+  effortRef.current = effort
+  const onEffortChangeRef = useRef(onEffortChange)
+  onEffortChangeRef.current = onEffortChange
+
+  useEffect(() => {
+    if (!open) return
+    setCustomModelMode(false)
+  }, [backend, open])
 
   useEffect(() => {
     if (!open) return
     let alive = true
-    setCustomModelMode(false)
+    const cleanModel = model?.trim() || undefined
     if (readBackendOptions === undefined) {
       setOpts(fallbackBackendOptions(backend, backendStatus))
       return
     }
-    readBackendOptions(backend).then(
+    const reconcileLoaded = (loaded: BackendSelectableOptions): void => {
+      setOpts(loaded)
+      const currentEffort = effortRef.current
+      if (currentEffort !== undefined && currentEffort.trim() !== '') {
+        const validValues = loaded.effort && loaded.effort !== 'not-offered' && loaded.effort.options.length > 0
+          ? loaded.effort.options.map(o => o.value)
+          : loaded.effortLevels
+        if (validValues !== undefined && !validValues.includes(currentEffort)) {
+          onEffortChangeRef.current(undefined)
+        }
+      }
+    }
+    readBackendOptions(backend, cleanModel).then(
       loaded => {
         if (!alive) return
-        setOpts(loaded)
-        // Drop any inherited effort value that is invalid for the newly selected backend family.
-        if (effort !== undefined && effort.trim() !== '') {
-          const validValues = loaded.effort && loaded.effort !== 'not-offered' && loaded.effort.options.length > 0
-            ? loaded.effort.options.map(o => o.value)
-            : loaded.effortLevels
-          if (validValues !== undefined && !validValues.includes(effort)) {
-            onEffortChange(undefined)
-          }
+        reconcileLoaded(loaded)
+        // D135: When the selected model has no cached effort options yet, keep UI on「跟随后端默认」
+        // (zero stale levels from another model) and trigger one best-effort on-demand probe.
+        if (loaded.effortKnownForModel === false && loaded.protocol === 'acp' && cleanModel !== undefined) {
+          readBackendOptions(backend, cleanModel, { probe: true, ...(cwd === undefined ? {} : { cwd }) }).then(
+            probed => {
+              if (!alive) return
+              reconcileLoaded(probed)
+            },
+            () => { /* keep default fallback */ },
+          )
         }
       },
       () => { if (alive) setOpts(fallbackBackendOptions(backend, backendStatus)) },
     )
     return () => { alive = false }
-  }, [backend, backendStatus, open, readBackendOptions])
+  }, [backend, backendStatus, cwd, model, open, readBackendOptions])
 
   const modelOptions = opts.model?.options ?? []
   const modelInList = model !== undefined && model !== '' && modelOptions.some(o => o.value === model)
@@ -902,7 +933,7 @@ export interface CreateBotModalProps {
   readonly initialName?: string
   readonly initialCwd?: string
   readonly backendStatus?: BackendStatusSourceFace
-  readonly readBackendOptions?: (backend?: string) => Promise<BackendSelectableOptions>
+  readonly readBackendOptions?: ReadBackendOptionsFn
   readonly pickDirectory?: () => Promise<string | null>
   readonly onCreate: (input: {
     readonly name: string
@@ -1089,6 +1120,7 @@ export function CreateBotModal({
           backendStatus={backendStatus}
           model={model}
           effort={effort}
+          cwd={cwd}
           onModelChange={setModel}
           onEffortChange={setEffort}
           readBackendOptions={readBackendOptions}
@@ -1407,7 +1439,7 @@ export interface BotSettingsModalProps {
   readonly bot: PanelBotProfile | undefined
   readonly chat?: PanelChat
   readonly backendStatus?: BackendStatusSourceFace
-  readonly readBackendOptions?: (backend?: string) => Promise<BackendSelectableOptions>
+  readonly readBackendOptions?: ReadBackendOptionsFn
   readonly readMemory: (botId: string) => Promise<string>
   readonly onResetSession?: (chatId: string) => Promise<void>
   readonly onDeferredVariantNotice?: () => void
@@ -1642,6 +1674,7 @@ export function BotSettingsModal({
             backendStatus={backendStatus}
             model={model}
             effort={effort}
+            cwd={bot.defaultCwd}
             onModelChange={setModel}
             onEffortChange={setEffort}
             readBackendOptions={readBackendOptions}

@@ -41,7 +41,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
@@ -50,7 +50,8 @@ import { effectiveCapabilities, isBackendSelectableInPicker, resolveBackendVaria
 import { LiveBuffer, type LiveSubscription } from './live-buffer.js'
 import { detectUnsettledBackgroundWork, isContextCompactedDrop, TurnTimeline, type TurnEvent, type TurnUsage } from './turn-events.js'
 import { extractChangedFilesFromBlocks, type TurnChangedFile } from './turn-deliverables.js'
-import type { BackendSelectableOptions, ChatOptions, SessionChoices } from './chat-options.js'
+import { mergeSessionChoices } from './acp-reported-settings.js'
+import type { BackendSelectableOptions, ChatOptions, Selection, SessionChoices } from './chat-options.js'
 import type { AcpAgentCapabilities, AcpConnection, AcpSessionSpec, AcpSteerMode, AcpSteerResult, OpenAcpMode } from './connection.js'
 import { AcpConnectionError, AcpSteerUnsupportedError, isLoadSessionMissing, openAcpAdmin, openAcpConnection } from './connection.js'
 import { openCodexConnection } from './connection-codex.js'
@@ -1345,6 +1346,8 @@ export class AcpSessionPool {
   private readonly backendChoicesCache = new Map<string, SessionChoices>()
   /** Disk path for persisted per-backend `configOptions` catalog (`<storageDir>/backend-choices.json`, D123). */
   private readonly backendChoicesPath: string
+  /** In-flight single-flight deduplication for on-demand per-model `thought_level` probes (D135). */
+  private readonly modelProbeInFlight = new Map<string, Promise<BackendSelectableOptions>>()
   /** Per-backend latest known steer transport for released chats; memory only, never persisted (D51). */
   private readonly backendSteerModeCache = new Map<string, AcpSteerMode>()
   /** Per-chat session-level overrides applied after config defaults on reconnect; memory only, never persisted (D44/D48). */
@@ -1715,11 +1718,23 @@ export class AcpSessionPool {
     const model = readSel(obj.model)
     const effort = obj.effort === 'not-offered' ? 'not-offered' as const : readSel(obj.effort)
     const effortId = typeof obj.effortId === 'string' && obj.effortId.trim() !== '' ? obj.effortId : undefined
-    if (model === undefined && effort === undefined) return undefined
+    let effortByModel: Record<string, Selection | 'not-offered'> | undefined
+    if (typeof obj.effortByModel === 'object' && obj.effortByModel !== null && !Array.isArray(obj.effortByModel)) {
+      const cleaned: Record<string, Selection | 'not-offered'> = {}
+      for (const [mKey, mVal] of Object.entries(obj.effortByModel as Record<string, unknown>)) {
+        const trimmedKey = mKey.trim()
+        if (trimmedKey === '') continue
+        const parsedVal = mVal === 'not-offered' ? 'not-offered' as const : readSel(mVal)
+        if (parsedVal !== undefined) cleaned[trimmedKey] = parsedVal
+      }
+      if (Object.keys(cleaned).length > 0) effortByModel = cleaned
+    }
+    if (model === undefined && effort === undefined && effortByModel === undefined) return undefined
     return {
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
       ...(effortId === undefined ? {} : { effortId }),
+      ...(effortByModel === undefined ? {} : { effortByModel }),
     }
   }
 
@@ -1743,11 +1758,12 @@ export class AcpSessionPool {
     return this.backendChoicesCache.has(backendId)
   }
 
-  /** Seed and persist observed `configOptions` for a backend (e.g. from readiness temp-session probe, D123). */
+  /** Seed and persist observed `configOptions` for a backend (accumulating per-model `effortByModel`, D123 / D135). */
   seedBackendChoices(backendId: string, choices: SessionChoices): void {
     const prev = this.backendChoicesCache.get(backendId)
-    this.backendChoicesCache.set(backendId, choices)
-    if (prev === undefined || JSON.stringify(prev) !== JSON.stringify(choices)) {
+    const merged = mergeSessionChoices(prev, choices)
+    this.backendChoicesCache.set(backendId, merged)
+    if (prev === undefined || JSON.stringify(prev) !== JSON.stringify(merged)) {
       this.persistBackendChoices()
     }
   }
@@ -1760,8 +1776,9 @@ export class AcpSessionPool {
     this.seedBackendChoices(this.backendName(entry), choices)
   }
 
-  /** Find options for a backend: prefer another live connection on the same backend, else the in-memory cache (D48). */
+  /** Find options for a backend: merge live connection choices with persisted per-model `effortByModel` cache (D48 / D135). */
   private choicesForBackend(backend: string): SessionChoices | undefined {
+    const cached = this.backendChoicesCache.get(backend)
     let best: SessionChoices | undefined
     let bestAt = -1
     for (const live of this.live.values()) {
@@ -1775,10 +1792,11 @@ export class AcpSessionPool {
       }
     }
     if (best !== undefined) {
-      this.backendChoicesCache.set(backend, best)
-      return best
+      const merged = mergeSessionChoices(cached, best)
+      this.backendChoicesCache.set(backend, merged)
+      return merged
     }
-    return this.backendChoicesCache.get(backend)
+    return cached
   }
 
   /** Effective defaults for a backend: live `backendDefaults[id]` > static profile fields (D48). */
@@ -1807,15 +1825,22 @@ export class AcpSessionPool {
 
   /**
    * Read-only backend-level model & effort catalog + effective configured defaults
-   * for Bot creation and Bot settings modals before any session exists (1.9.3).
+   * for Bot creation and Bot settings modals before any session exists (1.9.3 / D135).
+   * When `model` is specified, resolves effort options strictly for `(backend, model)` so
+   * stale options from another model are never returned on a cache miss.
    */
-  backendOptions(backendId?: string): BackendSelectableOptions {
+  backendOptions(backendId?: string, model?: string): BackendSelectableOptions {
     const requested = backendId?.trim() || undefined
     let targetName = requested
     if (targetName === undefined) {
-      targetName = this.backends.has(DEFAULT_BACKEND)
-        ? DEFAULT_BACKEND
-        : this.backends.keys().next().value
+      const configuredDefault = this.opts.backendStatus?.().defaultBackend?.trim()
+      if (configuredDefault !== undefined && configuredDefault !== '' && this.backends.has(configuredDefault)) {
+        targetName = configuredDefault
+      } else {
+        targetName = this.backends.has(DEFAULT_BACKEND)
+          ? DEFAULT_BACKEND
+          : this.backends.keys().next().value
+      }
     }
     if (targetName === undefined || !this.backends.has(targetName)) {
       throw new Error(`acp-resume: unknown backend ${requested ?? DEFAULT_BACKEND}`)
@@ -1825,6 +1850,30 @@ export class AcpSessionPool {
     const defaults = this.effectiveDefaultsFor(spec)
     const choices = spec.protocol === 'codex' ? undefined : this.choicesForBackend(targetName)
     const effortLevels = effortLevelsFor(effortKind)
+    const requestedModel = model?.trim() || undefined
+    const effectiveModel = requestedModel ?? defaults.model ?? choices?.model?.current
+
+    let scopedEffort: Selection | 'not-offered' | undefined
+    let effortKnownForModel: boolean
+    if (requestedModel !== undefined) {
+      const mapped = choices?.effortByModel?.[requestedModel]
+      if (mapped !== undefined) {
+        scopedEffort = mapped
+        effortKnownForModel = true
+      } else if (choices !== undefined && choices.model?.current === requestedModel && choices.effort !== undefined) {
+        scopedEffort = choices.effort
+        effortKnownForModel = true
+      } else {
+        // Explicit model cache miss: NEVER leak another model's effort options; signal UI to show default & probe.
+        scopedEffort = undefined
+        effortKnownForModel = false
+      }
+    } else {
+      const mapped = effectiveModel !== undefined ? choices?.effortByModel?.[effectiveModel] : undefined
+      scopedEffort = mapped ?? choices?.effort
+      effortKnownForModel = scopedEffort !== undefined
+    }
+
     return {
       backend: targetName,
       protocol: spec.protocol === 'codex' ? 'codex' : 'acp',
@@ -1832,9 +1881,76 @@ export class AcpSessionPool {
       ...(defaults.model === undefined ? {} : { defaultModel: defaults.model }),
       ...(defaults.effort === undefined ? {} : { defaultEffort: defaults.effort }),
       ...(choices?.model === undefined ? {} : { model: choices.model }),
-      ...(choices?.effort === undefined ? {} : { effort: choices.effort }),
+      ...(scopedEffort === undefined ? {} : { effort: scopedEffort }),
+      ...(choices?.effortByModel === undefined ? {} : { effortByModel: choices.effortByModel }),
+      effortKnownForModel,
       ...(effortLevels === undefined ? {} : { effortLevels }),
       catalogKnown: choices !== undefined,
+    }
+  }
+
+  /**
+   * On-demand best-effort probe for a specific `(backend, model)` effort catalog when cache misses (D135).
+   * Single-flight per `(backend, model)`; opens a temporary read-only probe connection (`session/new` +
+   * `session/set_config_option(model)` + `session/delete`), persists observed `effortByModel`, and returns
+   * refreshed {@link BackendSelectableOptions}. Never throws on probe failure.
+   */
+  async probeBackendModelOptions(
+    backendId?: string,
+    model?: string,
+    cwd?: string,
+  ): Promise<BackendSelectableOptions> {
+    const initial = this.backendOptions(backendId, model)
+    const cleanModel = model?.trim() || undefined
+    if (initial.protocol !== 'acp' || initial.effortKnownForModel === true) {
+      return initial
+    }
+    const spec = this.backends.get(initial.backend)
+    if (spec === undefined || spec.protocol === 'codex') return initial
+
+    const flightKey = `${initial.backend}::${cleanModel ?? ''}`
+    const existing = this.modelProbeInFlight.get(flightKey)
+    if (existing !== undefined) return existing
+
+    const run = (async (): Promise<BackendSelectableOptions> => {
+      const candidateCwd = cwd?.trim() || undefined
+      const fallbackCwd = this.registry.all()
+        .find(e => this.backendName(e) === initial.backend && e.cwd && existsSync(e.cwd))?.cwd
+        ?? this.listBots().find(b => b.backend === initial.backend && b.defaultCwd && existsSync(b.defaultCwd))?.defaultCwd
+        ?? homedir()
+      const probeCwd = candidateCwd !== undefined && existsSync(candidateCwd) ? candidateCwd : fallbackCwd
+      const probeSpec: AcpSessionSpec = {
+        ...spec.specBase,
+        cwd: probeCwd,
+        permission: 'reject',
+      }
+      let conn: AcpConnection | undefined
+      try {
+        conn = await openAcpConnection(
+          probeSpec,
+          { mode: 'probe', probeCatalog: true, ...(cleanModel === undefined ? {} : { probeModel: cleanModel }) },
+          AbortSignal.timeout(10_000),
+        )
+        if (conn.sessionChoices !== undefined) {
+          this.seedBackendChoices(initial.backend, conn.sessionChoices)
+        }
+      } catch {
+        // Best-effort probe; silently fall back to cached / default state.
+      } finally {
+        if (conn !== undefined) {
+          await conn.dispose({ eofGraceMs: 400 }).catch(() => {})
+        }
+      }
+      return this.backendOptions(initial.backend, cleanModel)
+    })()
+
+    this.modelProbeInFlight.set(flightKey, run)
+    try {
+      return await run
+    } finally {
+      if (this.modelProbeInFlight.get(flightKey) === run) {
+        this.modelProbeInFlight.delete(flightKey)
+      }
     }
   }
 

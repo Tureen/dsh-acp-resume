@@ -66,8 +66,33 @@ export function readSessionChoices(reply: unknown): SessionChoices | undefined {
   const rows = object(reply)?.configOptions
   if (!Array.isArray(rows)) return
   const options = rows.map(object)
-  const effort = options.find(row => row?.category === 'thought_level' || row?.id === 'effortLevel' || row?.id === 'thought_level')
+  const effortRow = options.find(row => row?.category === 'thought_level' || row?.id === 'effortLevel' || row?.id === 'thought_level')
   const model = selection(options.find(row => row?.category === 'model' || row?.id === 'model'))
-  const effortId = string(effort?.id)
-  return { ...(model && { model }), ...(effortId && { effortId }), effort: selection(effort) ?? 'not-offered' }
+  const effortId = string(effortRow?.id)
+  const effort: Selection | 'not-offered' = selection(effortRow) ?? 'not-offered'
+  const effortByModel = model?.current !== undefined ? { [model.current]: effort } : undefined
+  return {
+    ...(model && { model }),
+    ...(effortId && { effortId }),
+    effort,
+    ...(effortByModel && { effortByModel }),
+  }
+}
+
+/** Merge two `SessionChoices` snapshots while accumulating per-model `effortByModel` entries (D135). */
+export function mergeSessionChoices(prev: SessionChoices | undefined, next: SessionChoices): SessionChoices {
+  const mergedMap: Record<string, Selection | 'not-offered'> = {
+    ...(prev?.effortByModel ?? {}),
+    ...(next.effortByModel ?? {}),
+  }
+  if (next.model?.current !== undefined && next.effort !== undefined && mergedMap[next.model.current] === undefined) {
+    mergedMap[next.model.current] = next.effort
+  }
+  const hasEffortByModel = Object.keys(mergedMap).length > 0
+  return {
+    ...(next.model ?? prev?.model ? { model: next.model ?? prev?.model } : {}),
+    ...(next.effort ?? prev?.effort ? { effort: next.effort ?? prev?.effort } : {}),
+    ...(next.effortId ?? prev?.effortId ? { effortId: next.effortId ?? prev?.effortId } : {}),
+    ...(hasEffortByModel ? { effortByModel: mergedMap } : {}),
+  }
 }

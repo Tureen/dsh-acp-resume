@@ -602,8 +602,13 @@ export function apply(ctx: Context): void {
         readFile: async (chatId, path) => {
           return await callPanel(scope.connection.rpc, 'workbenchReadFile', { chatId, path }) as import('./markdown-links.tsx').WorkbenchFilePreviewData
         },
-        readBackendOptions: async (backend) => {
-          return await callPanel(scope.connection.rpc, 'workbenchBackendOptions', backend === undefined ? {} : { backend }) as import('./face.ts').BackendSelectableOptions
+        readBackendOptions: async (backend, model, options) => {
+          return await callPanel(scope.connection.rpc, 'workbenchBackendOptions', {
+            ...(backend === undefined ? {} : { backend }),
+            ...(model === undefined ? {} : { model }),
+            ...(options?.probe === true ? { probe: true } : {}),
+            ...(options?.cwd === undefined ? {} : { cwd: options.cwd }),
+          }) as import('./face.ts').BackendSelectableOptions
         },
         openWorkspacePath: async (input) => {
           await callPanel(scope.connection.rpc, 'workbenchOpenPath', {
