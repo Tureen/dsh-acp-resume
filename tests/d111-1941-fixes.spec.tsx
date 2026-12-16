@@ -516,11 +516,14 @@ describe('1.9.4.1 Bug Fixes (5 post-1.9.4 user-reported issues)', () => {
     expect(tailAfter).not.toBeNull()
     expect(tailAfter.style.maxHeight).toBe('200px')
 
-    // Bug ⑤ + 2.1.2 C check 1: clicking direct 「展开完整对话」 button on running card footer invokes onOpenChat('chat-a')!
-    const openFullBtn = container.querySelector('[data-room-open-full-chat="chat-a"]') as HTMLButtonElement
-    expect(openFullBtn).not.toBeNull()
-    expect(openFullBtn.getAttribute('tabindex')).not.toBe('-1')
-    fireEvent.click(openFullBtn)
+    // Bug ⑤ + 2.1.4 check 1: clicking 「展开完整对话」 inside running card `⋯` menu invokes onOpenChat('chat-a')!
+    const runMoreBtn = container.querySelector('[data-room-running-card="chat-a"] [data-room-reply-more="chat-a"]') as HTMLButtonElement
+    expect(runMoreBtn).not.toBeNull()
+    expect(runMoreBtn.getAttribute('tabindex')).not.toBe('-1')
+    fireEvent.click(runMoreBtn)
+    const openFullItem = container.querySelector('[data-menu-item-id="open-full-chat"]') as HTMLButtonElement
+    expect(openFullItem).not.toBeNull()
+    fireEvent.click(openFullItem)
     expect(onOpenChat).toHaveBeenCalledWith('chat-a')
 
     // Bug ⑤ check 2: in Focus Direct View while running, `⋯` shows actionable `回到顶部` (never dead `打开完整会话`), AND header has `成员 ▾` switcher when >1 members!
@@ -595,9 +598,9 @@ describe('1.9.4.1 Bug Fixes (5 post-1.9.4 user-reported issues)', () => {
     expect(container.querySelectorAll('[data-room-running-card]')).toHaveLength(0)
     expect(container.querySelectorAll('[data-room-reply]')).toHaveLength(1)
     expect(container.querySelector('[data-room-reply]')?.textContent).toContain('全量验证通过')
-    const replyOpenFull = container.querySelector('[data-room-open-full-chat="chat-a"]') as HTMLButtonElement
-    expect(replyOpenFull).not.toBeNull()
-    expect(replyOpenFull.getAttribute('tabindex')).not.toBe('-1')
+    const replyMoreBtn = container.querySelector('[data-room-reply] [data-room-reply-more="chat-a"]') as HTMLButtonElement
+    expect(replyMoreBtn).not.toBeNull()
+    expect(replyMoreBtn.getAttribute('tabindex')).not.toBe('-1')
   })
 
   it('Bonus Bug 2 (Self-introduction handoff rejection): `我是 @测试员` / `这是 @测试员` / bare mention NEVER triggers handoff, while directive `请 @测试员 检查` DOES', () => {

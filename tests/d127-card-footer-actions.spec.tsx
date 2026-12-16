@@ -263,12 +263,14 @@ describe('D127 Plan A + User Post Footer Unification (2.1.2)', () => {
     expect(css).toMatch(/\[data-menu-open="true"\][^{}]*\.acp-card-hover-reveal/)
     expect(css).toMatch(/\.acp-room-post:hover\s+\.acp-room-post-foot/)
 
-    // Bug 2: Copy icon button lives inside replyQuietFooter right cluster (NOT header), left of timestamp
+    // Bug 2 + D135 B-followup (2.1.4): Copy icon button is ALWAYS visible inside embedded `[data-room-reply-body-wrap]` corner (NOT header, NOT standalone footer row)
     expect(header.querySelector('[data-room-reply-copy]')).toBeNull()
-    const footerActions = container.querySelector('[data-room-reply-footer="2"] [data-room-reply-footer-actions="2"]') as HTMLElement
-    expect(footerActions).not.toBeNull()
-    const copyBtn = footerActions.querySelector('[data-room-reply-copy="2"]') as HTMLButtonElement
+    expect(container.querySelector('[data-room-reply-footer="2"]')).toBeNull()
+    const bodyWrap = container.querySelector('[data-room-reply="2"] [data-room-reply-body-wrap="2"]') as HTMLElement
+    expect(bodyWrap).not.toBeNull()
+    const copyBtn = bodyWrap.querySelector('[data-room-reply-copy="2"]') as HTMLButtonElement
     expect(copyBtn).not.toBeNull()
+    expect(copyBtn.closest(`.${CARD_HOVER_FOOTER_CLASS}`)).toBeNull()
     expect(copyBtn.querySelector('[data-icon="copy"]')).not.toBeNull()
 
     // Clicking copy in COLLAPSED summary state copies FULL markdown `entry.output` + 1.4s check feedback
@@ -310,7 +312,7 @@ describe('D127 Plan A + User Post Footer Unification (2.1.2)', () => {
     )
     const focusHeader = container.querySelector('[data-room-reply="2"] [data-conversation-turn-header]') as HTMLElement
     expect(focusHeader.querySelector('[data-focus-copy-reply]')).toBeNull()
-    const focusCopyBtn = container.querySelector('[data-room-reply-footer="2"] [data-room-reply-copy="2"]') as HTMLButtonElement
+    const focusCopyBtn = container.querySelector('[data-room-reply-body-wrap="2"] [data-room-reply-copy="2"]') as HTMLButtonElement
     expect(focusCopyBtn).not.toBeNull()
     expect(focusCopyBtn.getAttribute('data-focus-copy-reply')).toBe('2')
     writeText.mockClear()
@@ -362,8 +364,8 @@ describe('D127 Plan A + User Post Footer Unification (2.1.2)', () => {
     expect(css).toMatch(/\.acp-room-post\s+\.acp-card-hover-reveal[\s\S]*?opacity:\s*0/)
     expect(css).toMatch(/\.acp-room-post:hover\s+\.acp-card-hover-reveal[\s\S]*?opacity:\s*1/)
 
-    // ④ Consistency assertion: Bot reply footer & User post footer share exact CARD_HOVER_FOOTER_CLASS & CARD_HOVER_FOOTER_STYLE
-    const botFooterActions = container.querySelector('[data-room-reply-footer="2"] [data-room-reply-footer-actions="2"]') as HTMLElement
+    // ④ Consistency assertion: Bot reply embedded hover cluster (`⋯` + time) & User post footer share exact CARD_HOVER_FOOTER_CLASS & CARD_HOVER_FOOTER_STYLE
+    const botFooterActions = container.querySelector('[data-room-reply-body-wrap="2"] [data-room-reply-footer-actions="2"]') as HTMLElement
     expect(botFooterActions).not.toBeNull()
     expect(botFooterActions.classList.contains(CARD_HOVER_FOOTER_CLASS)).toBe(true)
     expect(oldPostFoot.style.display).toBe(CARD_HOVER_FOOTER_STYLE.display)

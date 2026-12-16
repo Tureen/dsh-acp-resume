@@ -35,8 +35,8 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => {
     MenuItemButton: ({ children, onSelect, ...rest }: { children?: ReactNode; onSelect?: () => void; [k: string]: unknown }) =>
       createElement('button', { type: 'button', onClick: onSelect, ...rest }, children),
     Input: (props: Record<string, unknown>) => createElement('input', props),
-    Modal: ({ open, children, title }: { open?: boolean; children?: ReactNode; title?: string }) =>
-      open ? createElement('div', { role: 'dialog', 'aria-label': title }, children) : null,
+    Modal: ({ open, children, footer, title }: { open?: boolean; children?: ReactNode; footer?: ReactNode; title?: string }) =>
+      open ? createElement('div', { role: 'dialog', 'aria-label': title }, children, footer) : null,
     MarkdownText: ({ text }: { text?: string }) => createElement('div', { className: 'acp-detail-md' }, text),
     CodeBlock: ({ code }: { code?: string }) => createElement('pre', null, code),
     TerminalBlock: ({ command }: { command?: string }) => createElement('pre', null, command),
@@ -689,6 +689,13 @@ describe('D117 Phase 3a — Compaction UI, Context Ring title, Bot session ident
     expect(resetBtn?.textContent).toBe('换新会话')
     await act(async () => {
       fireEvent.click(resetBtn!)
+    })
+    // 2.1.4: Bot settings "换新会话" requires two-step confirmation before invoking onResetSession
+    expect(onResetSession).not.toHaveBeenCalled()
+    const confirmResetBtn = container.querySelector<HTMLButtonElement>('[data-bot-reset-session-confirm]')
+    expect(confirmResetBtn).not.toBeNull()
+    await act(async () => {
+      fireEvent.click(confirmResetBtn!)
     })
     expect(onResetSession).toHaveBeenCalledWith('chat-a')
   })

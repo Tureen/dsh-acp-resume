@@ -38,6 +38,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
     </div>
   ),
   FileTypeIcon: ({ path }: { path: string }) => <span data-file-icon={path} />,
+  extractMarkdownPlainText: (text: string) => text,
   IconApiOutlineRegular: () => <svg aria-hidden="true" />,
   IconArchiveOutlineRegular: () => <svg aria-hidden="true" />,
   IconBrowseOutlineRegular: () => <svg aria-hidden="true" />,

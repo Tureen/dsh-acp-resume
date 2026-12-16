@@ -106,6 +106,22 @@ export interface TurnRecord {
   readonly images?: readonly GroupPostImage[]
   /** User-attached non-image local files saved under `chats/<chatId>/files/` for standalone direct turns (D123 Decision #3). */
   readonly files?: readonly GroupPostFile[]
+  /** When set, this turn's user message & attachments were already persisted as a standalone `user-post` entry (D135 D). */
+  readonly userPostSeq?: number
+}
+
+/** A standalone user message written on direct send before the turn settles (D135 D). */
+export interface UserPostRecord {
+  readonly v: 1
+  readonly seq: number
+  readonly kind: 'user-post'
+  readonly at: number
+  readonly message: string
+  readonly messageTruncated?: true
+  /** User-attached images saved under `chats/<chatId>/images/` (D123 B1). */
+  readonly images?: readonly GroupPostImage[]
+  /** User-attached non-image local files saved under `chats/<chatId>/files/` (D123 Decision #3). */
+  readonly files?: readonly GroupPostFile[]
 }
 
 /** A reconnect that did not go the plain way. */
@@ -123,13 +139,13 @@ export interface EventRecord {
 }
 
 /** A log line. */
-export type LogEntry = TurnRecord | EventRecord
+export type LogEntry = TurnRecord | EventRecord | UserPostRecord
 
 /** A settled turn as the pool supplies it: in-memory blocks (binary content included), stripped on write. */
 export type TurnRecordInput = Omit<TurnRecord, 'v' | 'seq' | 'blocks'> & { readonly blocks?: readonly TurnBlock[] }
 
 /** What a caller supplies; the log adds `v` and `seq`. */
-export type LogEntryInput = TurnRecordInput | Omit<EventRecord, 'v' | 'seq'>
+export type LogEntryInput = TurnRecordInput | Omit<EventRecord, 'v' | 'seq'> | Omit<UserPostRecord, 'v' | 'seq'>
 
 function cap(text: string, max: number): { text: string; truncated: boolean } {
   if (text.length <= max) return { text, truncated: false }
@@ -228,7 +244,7 @@ function isEntry(value: unknown): value is LogEntry {
   return Reflect.get(value, 'v') === 1
     && typeof Reflect.get(value, 'seq') === 'number'
     && typeof Reflect.get(value, 'at') === 'number'
-    && (kind === 'turn' || kind === 'event')
+    && (kind === 'turn' || kind === 'event' || kind === 'user-post')
 }
 
 /** Safe file stem: minted ids are `chat-<uuid>`; anything that could leave the directory is refused. */
@@ -236,9 +252,50 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
 interface Counter {
   next: number
-  count: number
+  /** Logical turn/event count (paired `user-post` + `turn` with `userPostSeq` counts as 1 logical turn, D136). */
+  units: number
   /** The file's last line was cut off by a crash: the next append starts a new line first. */
   needsNewline: boolean
+}
+
+function countLogicalUnits(entries: readonly LogEntry[]): number {
+  const pairedPostSeqs = new Set<number>()
+  for (const entry of entries) {
+    if (entry.kind === 'turn' && entry.userPostSeq !== undefined) {
+      pairedPostSeqs.add(entry.userPostSeq)
+    }
+  }
+  let units = 0
+  for (const entry of entries) {
+    if (entry.kind === 'user-post' && pairedPostSeqs.has(entry.seq)) continue
+    units += 1
+  }
+  return units
+}
+
+function retainNewestLogicalTurns(entries: readonly LogEntry[], maxUnits: number): LogEntry[] {
+  const kept: LogEntry[] = []
+  const pairedPostSeqs = new Set<number>()
+  let units = 0
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i]!
+    if (entry.kind === 'user-post' && pairedPostSeqs.has(entry.seq)) {
+      kept.push(entry)
+      pairedPostSeqs.delete(entry.seq)
+      continue
+    }
+    if (units >= maxUnits) {
+      if (pairedPostSeqs.size === 0) break
+      continue
+    }
+    kept.push(entry)
+    units += 1
+    if (entry.kind === 'turn' && entry.userPostSeq !== undefined) {
+      pairedPostSeqs.add(entry.userPostSeq)
+    }
+  }
+  kept.reverse()
+  return kept
 }
 
 /** One chat's parsed log held against the file state it was parsed from. */
@@ -261,21 +318,27 @@ export class TurnLog {
    */
   constructor(private readonly dir: string, private readonly onWarn?: (message: string) => void) {}
 
-  /** Append one entry. Never throws. */
-  append(chatId: string, input: LogEntryInput): void {
+  /** Append one entry. Never throws; returns the persisted `seq` or `undefined` on write failure (D18/D135). */
+  append(chatId: string, input: LogEntryInput): number | undefined {
     try {
       const file = this.fileFor(chatId)
       const counter = this.counterFor(chatId, file)
-      const record = this.shape(counter.next, input)
+      const seq = counter.next
+      const record = this.shape(seq, input)
       mkdirSync(this.dir, { recursive: true })
       appendFileSync(file, `${counter.needsNewline ? '\n' : ''}${JSON.stringify(record)}\n`)
       counter.needsNewline = false
       counter.next += 1
-      counter.count += 1
+      // A `turn` paired with an already-counted `user-post` completes that logical turn rather than doubling the count (D136).
+      if (input.kind !== 'turn' || input.userPostSeq === undefined) {
+        counter.units += 1
+      }
       this.cache.delete(chatId)
-      if (counter.count > TRIM_ABOVE) this.trim(file, counter)
+      if (counter.units > TRIM_ABOVE) this.trim(file, counter)
+      return seq
     } catch (error: unknown) {
       this.warn(`acp-resume: turn log for ${chatId} could not be written: ${toError(error).message}`)
+      return undefined
     }
   }
 
@@ -334,6 +397,15 @@ export class TurnLog {
         ...(error === undefined ? {} : { error }),
       }
     }
+    if (input.kind === 'user-post') {
+      const message = cap(input.message, MESSAGE_MAX_CHARS)
+      return {
+        v: 1, seq, kind: 'user-post', at: input.at, message: message.text,
+        ...(message.truncated ? { messageTruncated: true as const } : {}),
+        ...(input.images === undefined || input.images.length === 0 ? {} : { images: input.images }),
+        ...(input.files === undefined || input.files.length === 0 ? {} : { files: input.files }),
+      }
+    }
     const message = cap(input.message, MESSAGE_MAX_CHARS)
     const output = cap(input.output, OUTPUT_MAX_CHARS)
     const diagnostic = input.diagnostic === undefined ? undefined : cap(input.diagnostic, NOTE_MAX_CHARS).text
@@ -348,6 +420,7 @@ export class TurnLog {
       ...(input.usage === undefined ? {} : { usage: input.usage }),
       ...(input.images === undefined || input.images.length === 0 ? {} : { images: input.images }),
       ...(input.files === undefined || input.files.length === 0 ? {} : { files: input.files }),
+      ...(input.userPostSeq === undefined ? {} : { userPostSeq: input.userPostSeq }),
     }
     const blocks = input.blocks
     if (blocks === undefined || (input.blocksTruncated !== true && redundantBlocks(blocks, input.output))) return record
@@ -443,7 +516,7 @@ export class TurnLog {
     const { entries } = this.parse(raw)
     const counter: Counter = {
       next: entries.reduce((max, entry) => Math.max(max, entry.seq), 0) + 1,
-      count: entries.length,
+      units: countLogicalUnits(entries),
       needsNewline: raw !== '' && !raw.endsWith('\n'),
     }
     this.counters.set(chatId, counter)
@@ -466,13 +539,13 @@ export class TurnLog {
     return { entries, skipped }
   }
 
-  /** Rewrite the file with the newest entries (temporary file + atomic rename). */
+  /** Rewrite the file with the newest logical turns (never splitting paired `user-post` + `turn`, D136). */
   private trim(file: string, counter: Counter): void {
-    const kept = this.parse(readFileSync(file, 'utf8')).entries.slice(-RETAINED_ENTRIES)
+    const kept = retainNewestLogicalTurns(this.parse(readFileSync(file, 'utf8')).entries, RETAINED_ENTRIES)
     const tmp = `${file}.tmp`
     writeFileSync(tmp, kept.map(entry => `${JSON.stringify(entry)}\n`).join(''))
     renameSync(tmp, file)
-    counter.count = kept.length
+    counter.units = countLogicalUnits(kept)
   }
 
   private warn(message: string): void {
