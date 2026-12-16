@@ -1715,6 +1715,17 @@ const styles = {
     color: 'var(--dsw-alias-label-tertiary)',
     whiteSpace: 'nowrap',
   },
+  focusSegmentFoldBtn: {
+    ...GHOST_LINK_STYLE,
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    padding: '2px 0',
+    marginBottom: 4,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
   focusSettingsPopover: {
     position: 'absolute',
     top: 'calc(100% + 4px)',
@@ -2066,15 +2077,18 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   )
 })
 
-/** Inline user steer bubble rendered between Focus Direct segments (D130 D1). */
+/** Inline user steer bubble rendered between Focus Direct segments (D130 D1 + Appendix #6). */
 const FocusSteerBubble = memo(function FocusSteerBubble({
   text,
   at,
+  batchStart = true,
   now,
   t,
 }: {
   readonly text: string
   readonly at?: number
+  /** True for the first steer bubble following segment content (aligned with DSH `batchStart` top breathing gap; false for consecutive back-to-back steers). */
+  readonly batchStart?: boolean
   readonly now: number
   readonly t: PanelTranslate
 }): ReactNode {
@@ -2092,7 +2106,11 @@ const FocusSteerBubble = memo(function FocusSteerBubble({
     </>
   )
   return (
-    <div style={{ marginTop: 10, marginBottom: 10 }} data-focus-steer-wrap="">
+    <div
+      style={{ marginTop: batchStart ? 28 : 6, marginBottom: 10 }}
+      data-focus-steer-wrap=""
+      data-focus-steer-batch={batchStart ? 'start' : undefined}
+    >
       <ConversationUserRow
         rawText={trimmed}
         collapsibleLongText
@@ -2953,13 +2971,14 @@ const GroupReplyCard = memo(function GroupReplyCard({
           <div data-focus-segmented={hasSteerSegments ? '' : undefined} data-room-chronological="">
             {(() => {
               let firstProcessMarked = false
-              return focusSegmentRuns.map(({ seg, runs }) => {
+              return focusSegmentRuns.map(({ seg, runs }, segIdx) => {
                 const isLastSegment = seg.index === focusSegmentRuns.length - 1
+                const prevSegHadContent = segIdx > 0 && (focusSegmentRuns[segIdx - 1]?.seg.blocks.length ?? 0) > 0
                 let segFirstProcessMarked = false
                 return (
                   <div key={seg.index}>
                     {seg.steer !== undefined ? (
-                      <FocusSteerBubble text={seg.steer.text} at={seg.steer.at} now={now} t={t} />
+                      <FocusSteerBubble text={seg.steer.text} at={seg.steer.at} batchStart={prevSegHadContent} now={now} t={t} />
                     ) : null}
                     <div data-focus-segment={hasSteerSegments ? seg.index : undefined}>
                       {runs.map((run, runIdx) => {
@@ -3496,6 +3515,19 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
   const [frame, setFrame] = useState<Extract<LiveFrame, { kind: 'snapshot' }> | undefined>(undefined)
   // D123 Decision #2: In Focus Direct View, running process starts expanded by default (user may still collapse it).
   const [focusRunningCollapsed, setFocusRunningCollapsed] = useState(false)
+  // D130 Appendix #2: Closed upper segments (before a steer, with no active in_progress tool) may be folded to 1 line without remounting.
+  const [foldedLiveSegments, setFoldedLiveSegments] = useState<ReadonlySet<number>>(() => new Set())
+  useEffect(() => {
+    setFoldedLiveSegments(new Set())
+  }, [cardKey])
+  const toggleFoldedLiveSegment = useCallback((segIndex: number) => {
+    setFoldedLiveSegments(prev => {
+      const next = new Set(prev)
+      if (next.has(segIndex)) next.delete(segIndex)
+      else next.add(segIndex)
+      return next
+    })
+  }, [])
   const effectiveExpanded = focusMode ? !focusRunningCollapsed : expanded
 
   // D124 Plan C: Notify parent only on viewport enter/leave transitions (0 calls during streaming frames).
@@ -3523,13 +3555,14 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
     () => (frame?.blocks === undefined ? undefined : frame.blocks.filter(b => b.kind !== 'steer')),
     [frame?.blocks],
   )
-  // D130 D1: Preserve `{ kind: 'steer' }` blocks in Focus Direct so a running turn splits cleanly
-  // into [pre-steer blocks (incl. in-progress tool)] -> [steer user bubble] -> [post-steer live growth].
+  // D130 D1 + Appendix #3: Always use the segmented container in Focus Direct (0 steers = 1 segment)
+  // so the 0->1 steer transition NEVER remounts Segment 0 or resets expanded tool disclosures inside it.
   const focusLiveSegments = useMemo(
     () => (focusMode && frame?.blocks !== undefined ? splitFocusTurnSegments(frame.blocks) : []),
     [focusMode, frame?.blocks],
   )
-  const hasFocusLiveSteerSegments = focusMode && (focusLiveSegments.length > 1 || (steeredPosts?.length ?? 0) > 0)
+  const useFocusSegmentedContainer = focusMode === true
+    && (focusLiveSegments.length > 0 || (steeredPosts?.length ?? 0) > 0 || (liveBlocks !== undefined && liveBlocks.length > 0))
   // D116 #19: If the running Bot already wrote `@Peer` handoff text mid-turn, show a quiet 1-line note
   // explaining that the proposal will appear in "待你拍板" once this turn settles.
   const pendingLiveHandoffTarget = useMemo(() => {
@@ -3673,36 +3706,81 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
       </div>
       {effectiveExpanded ? (
         <div style={styles.liveExpandedBox} data-room-live-process="" data-room-reading-col="" tabIndex={-1} onKeyDown={handleProcessEsc}>
-          {hasFocusLiveSteerSegments ? (
+          {useFocusSegmentedContainer ? (
             <div data-focus-segmented="">
-              {(focusLiveSegments.length > 0 ? focusLiveSegments : [{ index: 0, blocks: liveBlocks ?? [], processBlocks: [], trailingText: '' }]).map((seg, idx, arr) => {
-                const isLast = idx === arr.length - 1
-                const segHasActiveTool = seg.blocks.some(b => b.kind === 'tool' && (b.status === 'in_progress' || b.status === 'pending'))
+              {(() => {
+                const segs = focusLiveSegments.length > 0
+                  ? focusLiveSegments
+                  : [{ index: 0, blocks: liveBlocks ?? [], processBlocks: [], trailingText: '' }]
+                const extraSteers = (steeredPosts ?? []).slice(Math.max(0, segs.length - 1))
                 return (
-                  <div key={seg.index}>
-                    {seg.steer !== undefined ? (
-                      <FocusSteerBubble text={seg.steer.text} at={seg.steer.at} now={now} t={t} />
-                    ) : null}
-                    <div data-focus-segment={seg.index}>
-                      {seg.blocks.length > 0 ? (
-                        <TurnBlocks
-                          blocks={seg.blocks}
-                          live={isLast || segHasActiveTool}
-                          active={tabVisible && (isLast || segHasActiveTool)}
-                          cwd={member.cwd}
-                          defaultExpandProcess
-                          ungroupedProcess
-                          t={t}
-                        />
-                      ) : null}
-                    </div>
-                  </div>
+                  <>
+                    {segs.map((seg, idx, arr) => {
+                      const isLast = idx === arr.length - 1 && extraSteers.length === 0
+                      const segHasActiveTool = seg.blocks.some(b => b.kind === 'tool' && (b.status === 'in_progress' || b.status === 'pending'))
+                      const segClosed = !isLast && !segHasActiveTool
+                      const segProcessCount = seg.blocks.filter(b => b.kind !== 'text').length
+                      const segFolded = segClosed && foldedLiveSegments.has(seg.index)
+                      const prevSegHadContent = idx > 0 && (arr[idx - 1]?.blocks.length ?? 0) > 0
+                      return (
+                        <div key={seg.index}>
+                          {seg.steer !== undefined ? (
+                            <FocusSteerBubble
+                              text={seg.steer.text}
+                              at={seg.steer.at}
+                              batchStart={prevSegHadContent}
+                              now={now}
+                              t={t}
+                            />
+                          ) : null}
+                          {segClosed && segProcessCount > 0 ? (
+                            <button
+                              type="button"
+                              style={styles.focusSegmentFoldBtn}
+                              data-focus-segment-fold={seg.index}
+                              aria-expanded={!segFolded}
+                              onClick={() => { toggleFoldedLiveSegment(seg.index) }}
+                            >
+                              <span style={{ display: 'inline-flex', transform: segFolded ? 'rotate(-90deg)' : undefined }}>
+                                <IconChevronDownOutlineRegular size={12} />
+                              </span>
+                              <span>{segFolded ? t('focusSegmentExpand', { count: segProcessCount }) : t('focusSegmentCollapse')}</span>
+                            </button>
+                          ) : null}
+                          <div
+                            data-focus-segment={seg.index}
+                            data-focus-segment-closed={segClosed ? '' : undefined}
+                            hidden={segFolded || undefined}
+                          >
+                            {seg.blocks.length > 0 ? (
+                              <TurnBlocks
+                                blocks={seg.blocks}
+                                live={isLast || segHasActiveTool}
+                                active={tabVisible && (isLast || segHasActiveTool)}
+                                cwd={member.cwd}
+                                defaultExpandProcess
+                                ungroupedProcess
+                                t={t}
+                              />
+                            ) : null}
+                          </div>
+                        </div>
+                      )
+                    })}
+                    {/* Any steer post just submitted before the next 150ms LiveFrame echoes `{ kind: 'steer' }` lands below the last segment. */}
+                    {extraSteers.map((sp, extraIdx) => (
+                      <FocusSteerBubble
+                        key={sp.seq}
+                        text={sp.text}
+                        at={sp.at}
+                        batchStart={extraIdx === 0 && (segs.at(-1)?.blocks.length ?? 0) > 0}
+                        now={now}
+                        t={t}
+                      />
+                    ))}
+                  </>
                 )
-              })}
-              {/* Any steer post just submitted before the next 150ms LiveFrame echoes `{ kind: 'steer' }` lands below Segment 0. */}
-              {(steeredPosts ?? []).slice(Math.max(0, focusLiveSegments.length - 1)).map(sp => (
-                <FocusSteerBubble key={sp.seq} text={sp.text} at={sp.at} now={now} t={t} />
-              ))}
+              })()}
             </div>
           ) : liveBlocks !== undefined && liveBlocks.length > 0 ? (
             <TurnBlocks blocks={liveBlocks} live active={tabVisible} cwd={member.cwd} defaultExpandProcess ungroupedProcess={focusMode} t={t} />
@@ -4488,6 +4566,16 @@ export function GroupRoomView({
     freezeTail: expandedKey !== undefined,
     virtualized: true,
   })
+  // D130 Appendix #4: Track Focus Direct live-frame growth ONLY while `followingTail === true` so post-steer
+  // streaming inside the running card keeps scrollTop pinned to bottom (instant, zero smooth), while
+  // user scroll-up (`followingTail === false`) immediately stops following with zero extra re-renders.
+  const [focusLiveTick, setFocusLiveTick] = useState(0)
+  const roomScrollFollowingRef = useRef(roomScroll.followingTail)
+  roomScrollFollowingRef.current = roomScroll.followingTail
+  const handleFocusLiveActivity = useCallback(() => {
+    if (!roomScrollFollowingRef.current) return
+    setFocusLiveTick(n => n + 1)
+  }, [])
 
   // F18 + D123 M4: Focus the composer on entering/switching groups OR switching Focus Direct target
   // unless user is inside a dialog or search input.
@@ -6038,13 +6126,14 @@ export function GroupRoomView({
         onScrollToTop={scrollFocusToTop}
         onQuickReply={handleQuickReply}
         onStopMember={onStopMember === undefined ? undefined : handleStopMember}
+        onLiveActivity={focusedMember !== undefined ? handleFocusLiveActivity : undefined}
         onRunningInViewChange={handleRunningInViewChange}
         mentionCandidates={mentionCandidates}
         follow={tabVisible ? followTurn : undefined}
         t={t}
       />
     )
-  }, [activeGroup.defaultCwd, activeGroup.id, breathingRunningChatIds, busyChatIds, chatsById, compactedReplySeqs, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, freshTraceReplySeqs, handleApprovePendingHandoff, handleIgnorePendingHandoff, handleQuickReply, handleResetSession, handleRetryReply, handleRunningInViewChange, handleSelectDomainActivity, handleSelectHandoffTrace, handleStopMember, handoffTracesByReplySeq, justSentPostSeq, membersByChatId, mentionCandidates, now, onApproveHandoff, onFocusChat, onIgnoreHandoff, onOpenChat, onOpenWorkspacePath, onPreviewFile, onReadImage, onResetSession, onRetryReply, onStopMember, openLightbox, resettingChats, scrollFocusToTop, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
+  }, [activeGroup.defaultCwd, activeGroup.id, breathingRunningChatIds, busyChatIds, chatsById, compactedReplySeqs, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, freshTraceReplySeqs, handleApprovePendingHandoff, handleFocusLiveActivity, handleIgnorePendingHandoff, handleQuickReply, handleResetSession, handleRetryReply, handleRunningInViewChange, handleSelectDomainActivity, handleSelectHandoffTrace, handleStopMember, handoffTracesByReplySeq, justSentPostSeq, membersByChatId, mentionCandidates, now, onApproveHandoff, onFocusChat, onIgnoreHandoff, onOpenChat, onOpenWorkspacePath, onPreviewFile, onReadImage, onResetSession, onRetryReply, onStopMember, openLightbox, resettingChats, scrollFocusToTop, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
 
   if (snapshot.status === 'gone') {
     return (
@@ -6558,7 +6647,7 @@ export function GroupRoomView({
               followBottom={roomScroll.followingTail && expandedKey === undefined && !collapsePausedFollow}
               jumpNonce={roomScroll.jumpNonce}
               resetKey={`${activeGroup.id}:${focusChatId ?? ''}`}
-              tailSignal={`${flowItems.length}:${lastEntrySeq}`}
+              tailSignal={`${flowItems.length}:${lastEntrySeq}:${focusedMember !== undefined ? focusLiveTick : 0}`}
               virtualizerRef={roomVirtualizerRef}
               dataAttributes={{ 'data-room-stream': '' }}
             />
