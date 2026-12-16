@@ -1397,7 +1397,7 @@ export class AcpSessionPool {
       const backendSpec = this.backends.get(backend)
       const activeVariant = backendSpec === undefined ? undefined : this.resolveVariantFor(backendSpec, e.botId)
       const effCaps = this.effectiveCapabilitiesFor(e)
-      const hasEffCaps = effCaps.image !== undefined || effCaps.embeddedContext !== undefined || effCaps.systemPrompt !== undefined || effCaps.mcpHttp !== undefined || effCaps.mcp !== undefined
+      const hasEffCaps = effCaps.image !== undefined || effCaps.embeddedContext !== undefined || effCaps.systemPrompt !== undefined || effCaps.mcpHttp !== undefined || effCaps.mcp !== undefined || effCaps.localWorkspace !== undefined
       return this.withAttention(e.chatId, {
         chatId: e.chatId,
         remoteSessionId: e.remoteSessionId,
@@ -1776,7 +1776,7 @@ export class AcpSessionPool {
       throw new Error(`acp-resume: unknown backend ${requested ?? DEFAULT_BACKEND}`)
     }
     const spec = this.backends.get(targetName)!
-    const effortKind = effortKindFor({ protocol: spec.protocol, command: spec.specBase.command })
+    const effortKind = effortKindFor({ protocol: spec.protocol, command: spec.specBase.command, args: spec.rawArgs })
     const defaults = this.effectiveDefaultsFor(spec)
     const choices = spec.protocol === 'codex' ? undefined : this.choicesForBackend(targetName)
     const effortLevels = effortLevelsFor(effortKind)
@@ -7146,7 +7146,7 @@ export class AcpSessionPool {
               }))
         : undefined
       const mcpOverride = grant === undefined ? {} : { mcpServers: [grant.mcpServer] }
-      const cli = commandKind(backend.specBase.command)
+      const effortKind = effortKindFor({ protocol: backend.protocol, command: backend.specBase.command, args: backend.rawArgs })
       const acpSpec: AcpSessionSpec = (!hasLiveDefault && !hasBotOverride)
         ? { ...base, ...mcpOverride }
         : {
@@ -7155,7 +7155,7 @@ export class AcpSessionPool {
             ...(resolved.useSession ? {
               ...(effective.model === undefined ? {} : { sessionModel: effective.model }),
               ...(effective.effort === undefined ? {} : { sessionEffort: effective.effort }),
-              ...(effective.effort === undefined ? {} : { effortOptionId: cli === 'agy' ? 'thought_level' : 'effortLevel' }),
+              ...(effective.effort === undefined ? {} : { effortOptionId: (effortKind === 'agy' || effortKind === 'lingee') ? 'thought_level' : 'effortLevel' }),
             } : {}),
           }
       try {

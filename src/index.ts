@@ -43,7 +43,7 @@ import { userQuestionPermissionResolver, type PermissionRequestResolver } from '
 import { BackendReadinessService, backendPathEnv, type BackendCandidate } from './backend-readiness.js'
 import { presetFor, presetIdFor, resolveBackendDisplayLabel } from './backend-presets.js'
 import { resolveBackendVariant, type BackendVariantSpec } from './backend-status.js'
-import { WORKFLOW_REQUIRES_ROLES, AGY_EFFORT_LEVELS, KIRO_EFFORT_LEVELS, commandKind, effortKindFor, resolveEffectiveBackendDefault, validateBackendDefaultEffort, type BackendDefault, type EffortKind } from './settings-rules.js'
+import { WORKFLOW_REQUIRES_ROLES, AGY_EFFORT_LEVELS, KIRO_EFFORT_LEVELS, LINGEE_EFFORT_LEVELS, commandKind, effortKindFor, resolveEffectiveBackendDefault, validateBackendDefaultEffort, type BackendDefault, type EffortKind } from './settings-rules.js'
 import { verifyBackend } from './backend-verification.js'
 
 // Cordis exposes an ambient const enum; pin its active value at compile time.
@@ -94,8 +94,9 @@ export interface BackendVariantConfig {
   id: string
   label: string
   args?: string[]
-  capabilities?: { image?: boolean; systemPrompt?: boolean; mcpHttp?: boolean; mcp?: boolean }
+  capabilities?: { image?: boolean; systemPrompt?: boolean; mcpHttp?: boolean; mcp?: boolean; localWorkspace?: boolean }
   default?: boolean
+  minVersion?: string
 }
 
 /** Config: how to spawn and drive the child ACP agent process. */
@@ -243,8 +244,9 @@ export const Config: z<Config, LiveConfig> = z.object({
     id: z.string().required(),
     label: z.string().required(),
     args: z.array(z.string()).default([]),
-    capabilities: z.object({ image: z.boolean(), systemPrompt: z.boolean(), mcpHttp: z.boolean(), mcp: z.boolean() }),
+    capabilities: z.object({ image: z.boolean(), systemPrompt: z.boolean(), mcpHttp: z.boolean(), mcp: z.boolean(), localWorkspace: z.boolean() }),
     default: z.boolean(),
+    minVersion: z.string(),
   })), z.const(undefined)]),
   command: z.string().required(),
   args: z.array(z.string()).default([]),
@@ -280,8 +282,10 @@ export const Config: z<Config, LiveConfig> = z.object({
         systemPrompt: z.boolean(),
         mcpHttp: z.boolean(),
         mcp: z.boolean(),
+        localWorkspace: z.boolean(),
       }),
       default: z.boolean(),
+      minVersion: z.string(),
     })), z.const(undefined)]),
     agentEngine: z.union(['v1', 'v2', 'v3', 'none'] as const).default('v3'),
     model: z.string(), effort: z.string(),
@@ -490,13 +494,18 @@ function backendSpecs(ctx: Context, config: ResolvedConfig): ReadonlyMap<string,
 /** Validate only ACP session-mode effort and carry its wire option id to the pool. */
 function sessionEffortSettings(name: string, backend: BackendConfig): Pick<AcpSessionSpec, 'sessionEffort' | 'effortOptionId'> {
   if (backend.protocol === 'codex' || backend.modelSelect !== 'session' || !backend.effort) return {}
-  const agy = commandKind(backend.command) === 'agy'
-  const levels: readonly string[] = agy ? AGY_EFFORT_LEVELS : SESSION_EFFORT_LEVELS
+  const kind = effortKindFor({ protocol: backend.protocol, command: backend.command, args: backend.args })
+  const levels: readonly string[] = kind === 'agy'
+    ? AGY_EFFORT_LEVELS
+    : kind === 'lingee'
+      ? LINGEE_EFFORT_LEVELS
+      : SESSION_EFFORT_LEVELS
   if (!levels.includes(backend.effort)) {
     const where = name === DEFAULT_BACKEND ? 'effort' : `backends.${name}.effort`
-    throw new Error(`acp-resume: ${where} ${JSON.stringify(backend.effort)} is not a session effort level${agy ? ' for agy' : ''}; with modelSelect: session it must be one of ${levels.join(', ')}`)
+    const suffix = kind === 'agy' ? ' for agy' : kind === 'lingee' ? ' for lingee-cli' : ''
+    throw new Error(`acp-resume: ${where} ${JSON.stringify(backend.effort)} is not a session effort level${suffix}; with modelSelect: session it must be one of ${levels.join(', ')}`)
   }
-  return { sessionEffort: backend.effort, effortOptionId: agy ? 'thought_level' : 'effortLevel' }
+  return { sessionEffort: backend.effort, effortOptionId: (kind === 'agy' || kind === 'lingee') ? 'thought_level' : 'effortLevel' }
 }
 
 function validateBackendDefaults(candidate: ResolvedConfig, choices: ReadonlyMap<string, BackendSpec>): void {
@@ -504,8 +513,8 @@ function validateBackendDefaults(candidate: ResolvedConfig, choices: ReadonlyMap
   for (const [id, entry] of Object.entries(defaults)) {
     const spec = choices.get(id)
     const kind: EffortKind = spec !== undefined
-      ? effortKindFor({ protocol: spec.protocol, command: spec.specBase.command })
-      : id === 'codex' ? 'codex' : id === 'agy' ? 'agy' : id === 'kiro' ? 'kiro' : 'other'
+      ? effortKindFor({ protocol: spec.protocol, command: spec.specBase.command, args: spec.rawArgs })
+      : id === 'codex' ? 'codex' : id === 'agy' ? 'agy' : id === 'kiro' ? 'kiro' : id.startsWith('lingee') ? 'lingee' : 'other'
     const error = validateBackendDefaultEffort(id, entry?.effort, kind)
     if (error !== undefined) throw new Error(error)
   }
@@ -519,7 +528,7 @@ function readinessCandidates(backends: ReadonlyMap<string, BackendSpec>, config:
     const base = { id: backend.name, protocol: backend.protocol,
       ...(configured?.model && { configuredModel: configured.model }),
       ...(configured?.effort && { configuredEffort: configured.effort }),
-      effortKind: effortKindFor({ protocol: backend.protocol, command: spec.command }),
+      effortKind: effortKindFor({ protocol: backend.protocol, command: spec.command, args: backend.rawArgs }),
       ...(backend.protocol !== 'codex' && { sessionReporting: true as const }),
       // D119 Phase 2.5 + 2.1.1: `configured.label ?? disambiguated preset/built-in label ?? handshake agentInfo.title ?? 'Custom ACP'`.
       // Passing `configuredLabel` when either user or preset/built-in supplied a label prevents the handshake title from overwriting it.

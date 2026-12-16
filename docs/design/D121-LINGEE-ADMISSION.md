@@ -26,3 +26,21 @@
 
 - **正式准入**：`src/backend-compatibility.ts` 新增 `KnownBackendKind` 成员 `'lingee'`，支持范围定为 **`>=0.2.6`**（仅设实测下限、不设上限）；`src/index.ts` 对 `lingee-cli` 直连或 `node .../lingee-cli.js acp` 包装自动归类为 `kind: 'lingee'`，从 `custom` 升为 `supported`。
 - **能力边界诚实呈现**：出厂预置 `src/backend-presets.ts` 开放 `本地模式`（默认，7/7 全能力）与 `端云模式`（`--runtime edge`，`image: false, mcp: false`）；云端模式（`--runtime cloud`）目前仅 `lingee-cli run` 开放，待 ACP 开放后在预置表补一行即可。
+
+---
+
+## 附录：lingee-cli 0.2.7-rc.3 三档（local / edge / cloud）七组重测结果（2026-12-16）
+
+> 被测版本：`lingee-cli 0.2.7-rc.3`（只读复用 `/Users/Tulane/.local/share/lingee-cli/biz`）；抓包证据：`/tmp/d133-lingee-probe/results.json`。
+
+| # | 验收项（D111 §5） | 本地模式 (`local`) | 端云模式 (`edge`) | 云端模式 (`cloud`) | 0.2.7-rc.3 实测结论与变化 |
+|---|---|---|---|---|---|
+| 1 | 握手：`capabilities` 如实、`_meta.executionLocation` | ✓ | ✓ | ✓ | 三档均返回 `protocolVersion: 1`、`agentInfo.version: "0.2.7-rc.3"`、`_meta.executionLocation` (`local`/`edge`/`cloud`) 与 `sessionCapabilities.{close,delete,list,resume}`；`local`/`edge` 均报 `_meta.mcpServers: true`、`mcpCapabilities.{http:true,stdio:true}`；`cloud` 报 `_meta.mcpServers: false`。 |
+| 2 | 续聊：跨进程 `session/load`；不存在 ID 拒 | ✓ | ✓ | ✓ | `cloud` 首次实测通过：首轮写入「蓝鲸-7788」→ 杀进程重启 `--runtime cloud` → `session/load` 准确答出「蓝鲸-7788」；不存在 ID 以 `-32002 (session_not_found)` 拒。 |
+| 3 | 共享域：带 stdio `mcpServers` 建会话并调工具 | ✓ | **✓（矛盾定论）** | ✗（协议拒） | **`edge` 矛盾实测定论**：虽 `--help` 文案仍写 `edge` 不提供 `session mcpServers`，但实测 `edge` 带 stdio `mcpServers` 建会话成功（`ok: true`），且模型实调 `d133-dummy/d133_ping` 返回 `PONG_FROM_DUMMY_MCP`！`cloud` 明确拒 `-32602 (mcpServers works only with --runtime local or edge)`。 |
+| 4 | 思考块与过程可读性 | ✓ | ✓ | ✓ | 默认输出 `agent_thought_chunk`（`edge` 5 帧、`cloud` 8 帧，`--hide-thinking` 才关）。 |
+| 5 | 图片：`promptCapabilities.image` 与实测描述 | ✓ | ✓ | ✓ | 三档握手均报 `promptCapabilities.image: true`；`edge` 与 `cloud` 均准确识别纯红 PNG 回复「红色」（`cloud` 图片直传云端收件箱）。 |
+| 6 | 模型 + 独立思考强度（`--effort` / `thought_level`） | ✓ | ✓ | ✓ | 三档均报 10 项 `model` 与标准 ACP `configOptions(category: "thought_level", id: "thought_level")`；`--model GLM-5.4` 实测返回 `default`/`high` 两档，`session/set_config_option(thought_level)` 返回 `ok: true`（注：不支持 `--effort` 的模型直接传 CLI `--effort` 会报 `-32602`）。 |
+| 7 | `session/delete`：删后 `load` 被拒 | ✓ | ✓ | ✓ | 三档新建测试会话均成功 `session/delete`，`cloud` 删后再次 `session/load` 以 `-32002 (session_not_found)` 拒绝。 |
+
+- **插件适配结论（2.1.3）**：`src/backend-presets.ts` 开放三档（`本地模式` / `端云模式` / `云端模式`），`edge` 恢复 `mcp: true`、`cloud` 标 `mcp: false, localWorkspace: false`；`edge`/`cloud` 挂 `minVersion: '0.2.7'` 版本门（`0.2.6` 提示需 ≥ 0.2.7，`0.2.7-rc.3` 放行）；`settings-rules.ts` 新增 `LINGEE_EFFORT_LEVELS = ['low','medium','high','default']` 且 `effortOptionId` 映射至 `thought_level`。

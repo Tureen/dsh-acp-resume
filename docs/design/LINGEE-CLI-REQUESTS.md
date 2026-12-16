@@ -1,5 +1,7 @@
 # 灵基 CLI × DSH「Bot 群组」——接入现状与待支持需求
 
+> **2026-12-16：0.2.7-rc.3 已全部支持，归档。**（云端模式 ACP、端云模式 stdio MCP 与图片、握手 `_meta.executionLocation`/`mcpServers` 对齐、默认思考块、`session/close` 及独立 `--effort` / `thought_level` 均已在 `lingee-cli 0.2.7-rc.3` 实机验通，详见 [D121-LINGEE-ADMISSION.md](D121-LINGEE-ADMISSION.md) 附录。）
+
 > 读者：灵基 CLI（`lingee-cli`）实现方。
 > 我方：DeepSeek Harness（DSH）插件 `dsh-acp-resume` 2.1.0「Bot 群组」——用户在 DSH 里建 Bot（每个是一条 ACP 长会话）、拉群 `@` 协作、共享域（工作事项 / 黑板 / 记忆，走 MCP）、人控交接。
 > 原则：**插件不对任何后端写专有代码，只看 ACP 协议与握手声明**。本文只列协议层面的事。

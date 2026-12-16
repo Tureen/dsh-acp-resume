@@ -115,6 +115,20 @@ export function agySupportsSteer(version: string): boolean {
   return release !== undefined && compareReleases(release, AGY_STEER_MIN_VERSION) >= 0
 }
 
+/**
+ * Whether a probed CLI version satisfies a variant's optional `minVersion` gate (e.g. `0.2.7` for
+ * lingee-cli 3-tier runtimes). Compares core `major.minor.patch` so `0.2.7-rc.3` satisfies `0.2.7`
+ * while `0.2.6` triggers the upgrade hint; unreported versions never falsely warn.
+ */
+export function variantMeetsMinVersion(version: string | undefined, minVersion: string | undefined): boolean {
+  if (minVersion === undefined || minVersion.trim() === '') return true
+  if (version === undefined || version.trim() === '') return true
+  const currentCore = CORE_PREFIX.exec(version.trim())?.[1]
+  const requiredCore = CORE_PREFIX.exec(minVersion.trim())?.[1]
+  if (currentCore === undefined || requiredCore === undefined) return true
+  return compareReleases(currentCore, requiredCore) >= 0
+}
+
 /** Steer transports a backend may use; mirrors `AcpSteerMode` in connection.ts (kept here node-free). */
 export type BackendSteerMode = 'ext' | 'prompt-handoff' | 'unsupported'
 

@@ -29,15 +29,23 @@ export const BACKEND_PRESETS: Readonly<Record<string, BackendPreset>> = Object.f
         label: '本地模式',
         args: [],
         default: true,
-        capabilities: { image: true, systemPrompt: true, mcpHttp: true, mcp: true },
+        capabilities: { image: true, systemPrompt: true, mcpHttp: true, mcp: true, localWorkspace: true },
       },
-      // 云端模式（--runtime cloud）仅 lingee-cli run 开放，ACP 未开放；灵基支持后在 variants 加一行 { id: 'cloud', label: '云端模式', args: ['--runtime', 'cloud'] } 即可，不改代码
       {
         id: 'edge',
         label: '端云模式',
         args: ['--runtime', 'edge'],
-        // D121 实测 lingee-cli 0.2.6 --runtime edge 拒绝 session/new mcpServers（-32602 runtime_option_conflict），故 mcp: false 在建 Bot 时即告知无群共享域
-        capabilities: { image: false, systemPrompt: false, mcpHttp: false, mcp: false },
+        minVersion: '0.2.7',
+        // D121 0.2.7-rc.3 实测：edge 已支持 stdio mcpServers 与图片（0.2.6 握手仍报 image: false 由运行时保守合并拦截）
+        capabilities: { systemPrompt: false, mcpHttp: true, mcp: true, localWorkspace: true },
+      },
+      {
+        id: 'cloud',
+        label: '云端模式',
+        args: ['--runtime', 'cloud'],
+        minVersion: '0.2.7',
+        // D121 0.2.7-rc.3 实测：cloud 在云端沙箱运行，无本地工作区/本地技能，拒 mcpServers（-32602）；图片直传云端
+        capabilities: { systemPrompt: false, mcpHttp: false, mcp: false, localWorkspace: false },
       },
     ],
   },

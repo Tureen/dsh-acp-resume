@@ -14,6 +14,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { isBackendSelectableInPicker, resolveBackendVariant, type BackendStatus, type BackendVariantSpec } from '../backend-status.ts'
+import { variantMeetsMinVersion } from '../backend-compatibility.ts'
 import { effortKindFor, effortLevelsFor } from '../settings-rules.ts'
 import type {
   BackendSelectableOptions,
@@ -379,6 +380,7 @@ function variantCapabilityHint(variant: BackendVariantSpec | undefined, t: Panel
   const caps = variant?.capabilities
   if (caps === undefined) return undefined
   const parts: string[] = []
+  if (caps.localWorkspace === false) parts.push(t('workbenchBotVariantCloudOnly'))
   if (caps.image === false) parts.push(t('workbenchBotVariantImageUnsupported'))
   if (caps.mcp === false) parts.push(t('workbenchBotVariantMcpUnsupported'))
   return parts.length > 0 ? parts.join(t('workbenchBotVariantHintJoin')) : undefined
@@ -419,6 +421,16 @@ function BotVariantField({
 
   const active = resolveBackendVariant(variants, value)
   const activeHint = variantCapabilityHint(active, t)
+  const versionMismatch = active?.minVersion !== undefined
+    && matchedRow?.version !== undefined
+    && !variantMeetsMinVersion(matchedRow.version, active.minVersion)
+  const versionHint = versionMismatch
+    ? t('workbenchBotVariantMinVersion', {
+        backend: matchedRow.label || matchedRow.id,
+        version: active.minVersion!,
+        current: matchedRow.version!,
+      })
+    : undefined
 
   return (
     <div style={styles.field} data-bot-variant-field="">
@@ -465,6 +477,11 @@ function BotVariantField({
       </Menu>
       {activeHint !== undefined ? (
         <p style={styles.hint} data-bot-variant-hint="">{activeHint}</p>
+      ) : null}
+      {versionHint !== undefined ? (
+        <p style={{ ...styles.hint, color: 'var(--dsw-alias-state-warn-primary)' }} data-bot-variant-version-hint="">
+          {versionHint}
+        </p>
       ) : null}
     </div>
   )
