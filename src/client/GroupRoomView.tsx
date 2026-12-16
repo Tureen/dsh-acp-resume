@@ -896,11 +896,11 @@ const styles = {
   // D114/1.9.8 + D124 Plan C: Expanded running process box stays borderless & transparent,
   // growing naturally with content instead of forcing an empty 200px gap.
   liveExpandedBox: {
-    ...READING_COLUMN_STYLE,
+    width: '100%',
     display: 'flex',
     flexDirection: 'column',
     gap: 8,
-    padding: '4px 0',
+    padding: '4px 28px 4px 0',
     borderRadius: 0,
     background: 'transparent',
     border: 'none',
@@ -1206,8 +1206,23 @@ const styles = {
   },
   // D124 Plan C: Adaptive collapsed tail window — fits content when short (zero blank void),
   // caps at 200px (6 rows) with `overflowY: 'hidden'` and auto tail-follow when long.
-  liveTailBox: {
+  liveBodyWrap: {
     ...READING_COLUMN_STYLE,
+    position: 'relative',
+    minWidth: 0,
+  },
+  liveHoverActions: {
+    ...CARD_HOVER_FOOTER_STYLE,
+    position: 'absolute',
+    right: 0,
+    bottom: 2,
+    zIndex: 2,
+    background: 'var(--dsw-alias-bg-base)',
+    borderRadius: 6,
+    padding: '1px 2px',
+  },
+  liveTailBox: {
+    width: '100%',
     maxHeight: LIVE_TAIL_WINDOW_HEIGHT,
     flex: 'none',
     overflowY: 'hidden',
@@ -1215,7 +1230,7 @@ const styles = {
     display: 'flex',
     flexDirection: 'column',
     gap: LIVE_TAIL_ROW_GAP,
-    padding: '6px 0',
+    padding: '6px 28px 6px 0',
     borderRadius: 0,
     background: 'transparent',
     border: 'none',
@@ -3707,8 +3722,9 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
       >
         {headerNode}
       </div>
-      {effectiveExpanded ? (
-        <div style={styles.liveExpandedBox} data-room-live-process="" data-room-reading-col="" tabIndex={-1} onKeyDown={handleProcessEsc}>
+      <div style={styles.liveBodyWrap} data-room-live-body-wrap={member.chatId} data-room-reading-col="">
+        {effectiveExpanded ? (
+          <div style={styles.liveExpandedBox} data-room-live-process="" tabIndex={-1} onKeyDown={handleProcessEsc}>
           {useFocusSegmentedContainer ? (
             <div data-focus-segmented="">
               {(() => {
@@ -3815,7 +3831,6 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
           style={styles.liveTailBox}
           data-room-live-tail={member.chatId}
           data-room-live-summary={member.chatId}
-          data-room-reading-col=""
           onClick={handleTailClick}
         >
           {tailLines.map((line, idx) => {
@@ -3852,18 +3867,12 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
             )
           })}
         </div>
-      )}
-      {pendingLiveHandoffTarget !== undefined ? (
-        <p style={styles.handoffRunningHint} data-room-running-handoff-hint={member.chatId} data-room-reading-col="">
-          {t('roomRunningHandoffPendingHint', { name: pendingLiveHandoffTarget })}
-        </p>
-      ) : null}
-      <div style={styles.replyQuietFooter} data-room-running-footer={member.chatId} data-room-reading-col="">
-        <span />
+        )}
         <div
           className={CARD_HOVER_FOOTER_CLASS}
-          style={CARD_HOVER_FOOTER_STYLE}
+          style={styles.liveHoverActions}
           data-room-running-footer-actions={member.chatId}
+          onClick={(e) => { e.stopPropagation() }}
         >
           {!focusMode ? (
             <Button
@@ -3873,7 +3882,10 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
               aria-label={t('roomOpenFullConversation')}
               title={t('roomOpenFullConversation')}
               data-room-open-full-chat={member.chatId}
-              onClick={handleOpenChat}
+              onClick={(e) => {
+                e.stopPropagation()
+                handleOpenChat()
+              }}
             >
               {OPEN_FULL_CHAT_ICON}
             </Button>
@@ -3887,6 +3899,11 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
           )}
         </div>
       </div>
+      {pendingLiveHandoffTarget !== undefined ? (
+        <p style={styles.handoffRunningHint} data-room-running-handoff-hint={member.chatId} data-room-reading-col="">
+          {t('roomRunningHandoffPendingHint', { name: pendingLiveHandoffTarget })}
+        </p>
+      ) : null}
     </article>
   )
 })
