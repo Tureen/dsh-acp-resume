@@ -38,7 +38,7 @@ import type { SubagentStopReason } from '@deepseek-ai/dsh-subagent'
 import type { SubprocessHandle, SubprocessOutcome } from '@deepseek-ai/dsh-subprocess'
 import { acpStopReason, acpContentText, disposeAcpChild, type AcpRunSpec, type PermissionPolicy } from './run.js'
 import type { SessionChoices } from './chat-options.js'
-import { readSessionChoices, readAcpSettings } from './acp-reported-settings.js'
+import { mergeSessionChoices, readSessionChoices, readAcpSettings } from './acp-reported-settings.js'
 import type { ReportedSettings } from './backend-status.js'
 import { ACP_CLIENT_INFO } from './client-info.js'
 import { COMMAND_NOT_FOUND_GUIDANCE, isCommandNotFound } from './command-not-found.js'
@@ -243,8 +243,13 @@ export type OpenAcpMode =
   | { readonly mode: 'new' }
   | { readonly mode: 'load'; readonly sessionId: string }
 
-/** The readiness check stops after initialize; it cannot allocate a session. */
-export type AcpOpenMode = OpenAcpMode | { readonly mode: 'probe'; readonly probeCatalog?: boolean }
+/** The readiness check stops after initialize; it cannot allocate a session unless `probeCatalog` + `session/delete` are supported. */
+export type AcpOpenMode = OpenAcpMode | {
+  readonly mode: 'probe'
+  readonly probeCatalog?: boolean
+  /** Optional specific model id to probe per-model `thought_level` options via `session/set_config_option(model)` (D135). */
+  readonly probeModel?: string
+}
 
 /**
  * ACP client capabilities advertised at `initialize` (D58 Step 4).
@@ -967,7 +972,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
   let outOfTurnObserver: ((event: TurnEvent) => void) | undefined
   const observeSettings = (reply: unknown): void => {
     const choices = readSessionChoices(reply)
-    if (choices) { sessionChoices = choices; onChoices?.() }
+    if (choices) { sessionChoices = mergeSessionChoices(sessionChoices, choices); onChoices?.() }
     const settings = readAcpSettings(reply)
     if (settings !== undefined) settingsReport = { ...settings, at: Date.now() }
   }
@@ -1167,6 +1172,39 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
                       if (sessionChoices?.model !== undefined) finish()
                     }
                   })
+                }
+                // D135: Probe per-model `thought_level` options via `session/set_config_option(model)` on this
+                // same temporary session (before `session/delete`). Targeted `probeModel` probes only that model;
+                // general catalog probe iterates reported models when effort is offered and stops on first rejection.
+                const rawCfg: unknown = typeof session === 'object' && session !== null ? Reflect.get(session, 'configOptions') : undefined
+                const modelRow = Array.isArray(rawCfg)
+                  ? rawCfg.find(r => typeof r === 'object' && r !== null && (Reflect.get(r, 'category') === 'model' || Reflect.get(r, 'id') === 'model'))
+                  : undefined
+                const modelConfigId = typeof modelRow === 'object' && modelRow !== null && typeof Reflect.get(modelRow, 'id') === 'string'
+                  ? String(Reflect.get(modelRow, 'id'))
+                  : 'model'
+                const requestedModel = open.probeModel?.trim() || undefined
+                const targets: string[] = requestedModel !== undefined
+                  ? (sessionChoices?.effortByModel?.[requestedModel] === undefined ? [requestedModel] : [])
+                  : (sessionChoices?.model?.options !== undefined && sessionChoices.effort !== 'not-offered'
+                      ? sessionChoices.model.options
+                          .slice(0, 24)
+                          .map(o => o.value)
+                          .filter(v => sessionChoices?.effortByModel?.[v] === undefined)
+                      : [])
+                for (const modelValue of targets) {
+                  if (flags.cancelled || signal?.aborted || processOutcome !== undefined) break
+                  try {
+                    const switched = await agent.request(methods.agent.session.setConfigOption, {
+                      sessionId: tempSessionId,
+                      configId: modelConfigId,
+                      value: modelValue,
+                    })
+                    observeSettings(switched)
+                  } catch {
+                    // Backend does not support `session/set_config_option(model)` on probe session; stop gracefully.
+                    break
+                  }
                 }
               }
             } catch {

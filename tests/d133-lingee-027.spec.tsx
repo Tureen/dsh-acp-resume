@@ -50,7 +50,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
 import { BACKEND_PRESETS, presetFor } from '../src/backend-presets.ts'
 import { variantMeetsMinVersion } from '../src/backend-compatibility.ts'
 import { resolveBackendVariant, type BackendStatus } from '../src/backend-status.ts'
-import { effortKindFor, effortLevelsFor, LINGEE_EFFORT_LEVELS } from '../src/settings-rules.ts'
+import { effortKindFor, effortLevelsFor } from '../src/settings-rules.ts'
 import { buildChildArgs } from '../src/engine.ts'
 import { CreateBotModal } from '../src/client/WorkbenchModals.tsx'
 import { BackendStatusSource } from '../src/client/backend-status-source.ts'
@@ -132,8 +132,8 @@ describe('D133 · Lingee CLI 0.2.7-rc.3 3-variant adaptation, version gate & ind
       command: '/mise/bin/node',
       args: ['/mise/lib/node_modules/@kwork/lingee-cli/bin/lingee-cli.js', 'acp'],
     })).toBe('lingee')
-    expect(effortLevelsFor('lingee')).toEqual(LINGEE_EFFORT_LEVELS)
-    expect(LINGEE_EFFORT_LEVELS).toEqual(['low', 'medium', 'high', 'default'])
+    // D135: Lingee thought_level varies per model; no static LINGEE_EFFORT_LEVELS hardcoding
+    expect(effortLevelsFor('lingee')).toEqual([])
 
     // `--effort` flag mapping in buildChildArgs
     const spawned = buildChildArgs(['/pkg/lingee-cli.js', 'acp', '--runtime', 'edge'], {
@@ -150,7 +150,7 @@ describe('D133 · Lingee CLI 0.2.7-rc.3 3-variant adaptation, version gate & ind
       backend: 'lingee-cli',
       protocol: 'acp',
       effortKind: 'lingee',
-      effortLevels: LINGEE_EFFORT_LEVELS,
+      effortLevels: [],
       catalogKnown: true,
       model: {
         current: 'GLM-5.4',

@@ -43,7 +43,7 @@ import { userQuestionPermissionResolver, type PermissionRequestResolver } from '
 import { BackendReadinessService, backendPathEnv, type BackendCandidate } from './backend-readiness.js'
 import { presetFor, presetIdFor, resolveBackendDisplayLabel } from './backend-presets.js'
 import { resolveBackendVariant, type BackendVariantSpec } from './backend-status.js'
-import { WORKFLOW_REQUIRES_ROLES, AGY_EFFORT_LEVELS, KIRO_EFFORT_LEVELS, LINGEE_EFFORT_LEVELS, commandKind, effortKindFor, resolveEffectiveBackendDefault, validateBackendDefaultEffort, type BackendDefault, type EffortKind } from './settings-rules.js'
+import { WORKFLOW_REQUIRES_ROLES, AGY_EFFORT_LEVELS, KIRO_EFFORT_LEVELS, commandKind, effortKindFor, resolveEffectiveBackendDefault, validateBackendDefaultEffort, type BackendDefault, type EffortKind } from './settings-rules.js'
 import { verifyBackend } from './backend-verification.js'
 
 // Cordis exposes an ambient const enum; pin its active value at compile time.
@@ -495,17 +495,17 @@ function backendSpecs(ctx: Context, config: ResolvedConfig): ReadonlyMap<string,
 function sessionEffortSettings(name: string, backend: BackendConfig): Pick<AcpSessionSpec, 'sessionEffort' | 'effortOptionId'> {
   if (backend.protocol === 'codex' || backend.modelSelect !== 'session' || !backend.effort) return {}
   const kind = effortKindFor({ protocol: backend.protocol, command: backend.command, args: backend.args })
-  const levels: readonly string[] = kind === 'agy'
-    ? AGY_EFFORT_LEVELS
-    : kind === 'lingee'
-      ? LINGEE_EFFORT_LEVELS
-      : SESSION_EFFORT_LEVELS
+  // Lingee's `thought_level` varies dynamically by model (e.g. default/high/low/medium/xhigh/max); defer to handshake (D135).
+  if (kind === 'lingee') {
+    return { sessionEffort: backend.effort, effortOptionId: 'thought_level' }
+  }
+  const levels: readonly string[] = kind === 'agy' ? AGY_EFFORT_LEVELS : SESSION_EFFORT_LEVELS
   if (!levels.includes(backend.effort)) {
     const where = name === DEFAULT_BACKEND ? 'effort' : `backends.${name}.effort`
-    const suffix = kind === 'agy' ? ' for agy' : kind === 'lingee' ? ' for lingee-cli' : ''
+    const suffix = kind === 'agy' ? ' for agy' : ''
     throw new Error(`acp-resume: ${where} ${JSON.stringify(backend.effort)} is not a session effort level${suffix}; with modelSelect: session it must be one of ${levels.join(', ')}`)
   }
-  return { sessionEffort: backend.effort, effortOptionId: (kind === 'agy' || kind === 'lingee') ? 'thought_level' : 'effortLevel' }
+  return { sessionEffort: backend.effort, effortOptionId: kind === 'agy' ? 'thought_level' : 'effortLevel' }
 }
 
 function validateBackendDefaults(candidate: ResolvedConfig, choices: ReadonlyMap<string, BackendSpec>): void {

@@ -2429,3 +2429,10 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 1. 预置表补齐「云端模式（`--runtime cloud`，声明 `localWorkspace: false` + `mcp: false`，建 Bot 提示「工具不在本机运行；无本地工作区、本地技能与附件，不支持群共享域」）」；`edge` 放开群共享域 MCP 且 `edge`/`cloud` 图片能力交由握手决定（`0.2.6` 握手 `image: false` 仍自动禁用）；`edge`/`cloud` 加 `minVersion: '0.2.7'`（`0.2.6` 提示升级不阻断配置）。
 2. 新增 `'lingee'` `EffortKind`（`low`/`medium`/`high`/`default` → `thought_level`）并识别 `node .../lingee-cli.js` 包装命令；同步放行 `BackendStatusSource` 运行时 `isSnapshot()` 守卫中的 `'lingee'`，避免浏览器侧误拒整份后端快照。
 
+
+### D137 · 运行中 Bot 全局锚点（2026-12-16，用户拍板「按推荐」）
+- 位置 **A**：对话滚动区右下角悬浮药丸，输入栏右上方、与「↓ 回到最新」垂直错位（DSH 原位是会话头右上角，本产品顶栏已有成员条，不重复）。
+- 0 运行态 **完全隐藏**（DSH 保留常驻图标；本产品左列已有群级蓝点，不留冗余常驻）。
+- 点击群内运行 Bot → **切群并 `scrollToIndex` 居中到运行卡**（不进专注直聊——用户要在群上下文里看）。
+- 胶囊边框动效：**全页单控件特例**，复用 DSH 合成层边框流光（`prefers-reduced-motion` 自动静止）；D112 ②「每张可见运行卡 ≤1 个微点」不受影响——本控件不在卡内。
+- 列表排序：当前群置顶 → 其他群 → 未入组直聊；同组按最新活动降序；超 10 项折至 4 活跃行 + 「还有 N 个」。

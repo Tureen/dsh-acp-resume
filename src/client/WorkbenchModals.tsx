@@ -524,12 +524,19 @@ function fallbackBackendOptions(backend: string | undefined, backendStatus?: Bac
   }
 }
 
+type ReadBackendOptionsFn = (
+  backend?: string,
+  model?: string,
+  options?: { readonly probe?: boolean; readonly cwd?: string },
+) => Promise<BackendSelectableOptions>
+
 function BotModelEffortFields({
   open,
   backend,
   backendStatus,
   model,
   effort,
+  cwd,
   onModelChange,
   onEffortChange,
   readBackendOptions,
@@ -541,9 +548,10 @@ function BotModelEffortFields({
   readonly backendStatus?: BackendStatusSourceFace
   readonly model: string | undefined
   readonly effort: string | undefined
+  readonly cwd?: string
   readonly onModelChange: (next: string | undefined) => void
   readonly onEffortChange: (next: string | undefined) => void
-  readonly readBackendOptions?: (backend?: string) => Promise<BackendSelectableOptions>
+  readonly readBackendOptions?: ReadBackendOptionsFn
   readonly showNextTurnHint?: boolean
   readonly t: PanelTranslate
 }): ReactNode {
@@ -551,37 +559,85 @@ function BotModelEffortFields({
   const [modelOpen, setModelOpen] = useState(false)
   const [effortOpen, setEffortOpen] = useState(false)
   const [customModelMode, setCustomModelMode] = useState(false)
+  // D136: Custom model input commits only on blur / Enter (zero probes per keystroke);
+  // menu selection debounces on-demand probes by 300ms so rapid switching probes only the settled model.
+  const [committedCustomModel, setCommittedCustomModel] = useState<string | undefined>(() => model?.trim() || undefined)
+  const [probeImmediate, setProbeImmediate] = useState(false)
+  const effortRef = useRef(effort)
+  effortRef.current = effort
+  const onEffortChangeRef = useRef(onEffortChange)
+  onEffortChangeRef.current = onEffortChange
+
+  useEffect(() => {
+    if (!open) return
+    setCustomModelMode(false)
+    setCommittedCustomModel(model?.trim() || undefined)
+    setProbeImmediate(false)
+  }, [backend, open])
+
+  const modelOptions = opts.model?.options ?? []
+  const modelInList = model !== undefined && model !== '' && modelOptions.some(o => o.value === model)
+  const showCustomModelInput = customModelMode || (model !== undefined && model !== '' && !modelInList)
+  const effectiveModel = showCustomModelInput ? committedCustomModel : (model?.trim() || undefined)
 
   useEffect(() => {
     if (!open) return
     let alive = true
-    setCustomModelMode(false)
+    let probeTimer: ReturnType<typeof setTimeout> | undefined
+    const cleanModel = effectiveModel
     if (readBackendOptions === undefined) {
       setOpts(fallbackBackendOptions(backend, backendStatus))
       return
     }
-    readBackendOptions(backend).then(
+    const reconcileLoaded = (loaded: BackendSelectableOptions): void => {
+      setOpts(loaded)
+      const currentEffort = effortRef.current
+      if (currentEffort !== undefined && currentEffort.trim() !== '') {
+        const validValues = loaded.effort && loaded.effort !== 'not-offered' && loaded.effort.options.length > 0
+          ? loaded.effort.options.map(o => o.value)
+          : loaded.effortLevels
+        if (validValues !== undefined && !validValues.includes(currentEffort)) {
+          onEffortChangeRef.current(undefined)
+        }
+      }
+    }
+    readBackendOptions(backend, cleanModel).then(
       loaded => {
         if (!alive) return
-        setOpts(loaded)
-        // Drop any inherited effort value that is invalid for the newly selected backend family.
-        if (effort !== undefined && effort.trim() !== '') {
-          const validValues = loaded.effort && loaded.effort !== 'not-offered' && loaded.effort.options.length > 0
-            ? loaded.effort.options.map(o => o.value)
-            : loaded.effortLevels
-          if (validValues !== undefined && !validValues.includes(effort)) {
-            onEffortChange(undefined)
+        reconcileLoaded(loaded)
+        // D135 / D136: When the selected model has no cached effort options yet, keep UI on「跟随后端默认」
+        // (zero stale levels from another model) and trigger one debounced on-demand probe.
+        if (loaded.effortKnownForModel === false && loaded.protocol === 'acp' && cleanModel !== undefined) {
+          const runProbe = (): void => {
+            if (!alive) return
+            readBackendOptions(backend, cleanModel, { probe: true, ...(cwd === undefined ? {} : { cwd }) }).then(
+              probed => {
+                if (!alive) return
+                reconcileLoaded(probed)
+              },
+              () => { /* keep default fallback */ },
+            )
+          }
+          if (probeImmediate) {
+            runProbe()
+          } else {
+            probeTimer = setTimeout(runProbe, 300)
           }
         }
       },
       () => { if (alive) setOpts(fallbackBackendOptions(backend, backendStatus)) },
     )
-    return () => { alive = false }
-  }, [backend, backendStatus, open, readBackendOptions])
+    return () => {
+      alive = false
+      if (probeTimer !== undefined) clearTimeout(probeTimer)
+    }
+  }, [backend, backendStatus, cwd, effectiveModel, open, probeImmediate, readBackendOptions])
 
-  const modelOptions = opts.model?.options ?? []
-  const modelInList = model !== undefined && model !== '' && modelOptions.some(o => o.value === model)
-  const showCustomModelInput = customModelMode || (model !== undefined && model !== '' && !modelInList)
+  const commitCustomModel = (rawValue: string): void => {
+    const clean = rawValue.trim() || undefined
+    setProbeImmediate(true)
+    setCommittedCustomModel(clean)
+  }
   const modelDefaultLabel = opts.defaultModel !== undefined && opts.defaultModel !== ''
     ? t('workbenchBotFollowDefaultNamed', { value: opts.defaultModel })
     : t('workbenchBotFollowDefault')
@@ -639,6 +695,7 @@ function BotModelEffortFields({
               current={!showCustomModelInput && (model === undefined || model === '')}
               onSelect={() => {
                 setCustomModelMode(false)
+                setProbeImmediate(false)
                 onModelChange(undefined)
                 setModelOpen(false)
               }}
@@ -651,6 +708,7 @@ function BotModelEffortFields({
                 current={!showCustomModelInput && model === opt.value}
                 onSelect={() => {
                   setCustomModelMode(false)
+                  setProbeImmediate(false)
                   onModelChange(opt.value)
                   setModelOpen(false)
                 }}
@@ -661,6 +719,8 @@ function BotModelEffortFields({
             <MenuItemButton
               current={showCustomModelInput}
               onSelect={() => {
+                setCommittedCustomModel(model?.trim() || undefined)
+                setProbeImmediate(false)
                 setCustomModelMode(true)
                 setModelOpen(false)
               }}
@@ -749,6 +809,13 @@ function BotModelEffortFields({
           maxLength={128}
           placeholder={t('workbenchBotModelCustomPlaceholder')}
           onChange={e => { onModelChange(e.target.value) }}
+          onBlur={e => { commitCustomModel(e.target.value) }}
+          onKeyDown={e => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              commitCustomModel(e.currentTarget.value)
+            }
+          }}
         />
       ) : null}
 
@@ -902,7 +969,7 @@ export interface CreateBotModalProps {
   readonly initialName?: string
   readonly initialCwd?: string
   readonly backendStatus?: BackendStatusSourceFace
-  readonly readBackendOptions?: (backend?: string) => Promise<BackendSelectableOptions>
+  readonly readBackendOptions?: ReadBackendOptionsFn
   readonly pickDirectory?: () => Promise<string | null>
   readonly onCreate: (input: {
     readonly name: string
@@ -1089,6 +1156,7 @@ export function CreateBotModal({
           backendStatus={backendStatus}
           model={model}
           effort={effort}
+          cwd={cwd}
           onModelChange={setModel}
           onEffortChange={setEffort}
           readBackendOptions={readBackendOptions}
@@ -1407,7 +1475,7 @@ export interface BotSettingsModalProps {
   readonly bot: PanelBotProfile | undefined
   readonly chat?: PanelChat
   readonly backendStatus?: BackendStatusSourceFace
-  readonly readBackendOptions?: (backend?: string) => Promise<BackendSelectableOptions>
+  readonly readBackendOptions?: ReadBackendOptionsFn
   readonly readMemory: (botId: string) => Promise<string>
   readonly onResetSession?: (chatId: string) => Promise<void>
   readonly onDeferredVariantNotice?: () => void
@@ -1451,6 +1519,7 @@ export function BotSettingsModal({
   const [loadingMemory, setLoadingMemory] = useState(false)
   const [saving, setSaving] = useState(false)
   const [resettingSession, setResettingSession] = useState(false)
+  const [confirmResetSession, setConfirmResetSession] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [confirmVariantReset, setConfirmVariantReset] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
@@ -1468,6 +1537,7 @@ export function BotSettingsModal({
     setError(undefined)
     setConfirmDelete(false)
     setConfirmVariantReset(false)
+    setConfirmResetSession(false)
     setLoadingMemory(true)
     let alive = true
     readMemory(bot.id).then(
@@ -1575,7 +1645,7 @@ export function BotSettingsModal({
   return (
     <>
       <Modal
-        open={open && !confirmDelete && !confirmVariantReset}
+        open={open && !confirmDelete && !confirmVariantReset && !confirmResetSession}
         onClose={onClose}
         title={t('workbenchBotSettings')}
         closeLabel={t('dismiss')}
@@ -1629,7 +1699,7 @@ export function BotSettingsModal({
             <BackendPicker backendStatus={backendStatus} value={backend} onChange={handleBackendChange} t={t} />
           </div>
           <BotVariantField
-            open={open && !confirmDelete && !confirmVariantReset}
+            open={open && !confirmDelete && !confirmVariantReset && !confirmResetSession}
             backend={backend}
             backendStatus={backendStatus}
             value={variant}
@@ -1642,6 +1712,7 @@ export function BotSettingsModal({
             backendStatus={backendStatus}
             model={model}
             effort={effort}
+            cwd={bot.defaultCwd}
             onModelChange={setModel}
             onEffortChange={setEffort}
             readBackendOptions={readBackendOptions}
@@ -1675,11 +1746,8 @@ export function BotSettingsModal({
                     disabled={saving || resettingSession}
                     data-bot-settings-reset-session=""
                     onClick={() => {
-                      setResettingSession(true)
                       setError(undefined)
-                      void onResetSession(chat.chatId)
-                        .catch(() => { setError(t('workbenchActionFailed')) })
-                        .finally(() => { setResettingSession(false) })
+                      setConfirmResetSession(true)
                     }}
                   >
                     {resettingSession ? t('roomReplyResettingSession') : t('roomReplyResetSession')}
@@ -1751,6 +1819,46 @@ export function BotSettingsModal({
           </div>
         </div>
       </Modal>
+      <Modal
+        open={open && confirmResetSession && chat !== undefined && onResetSession !== undefined}
+        tone="warning"
+        onClose={() => { if (!resettingSession) setConfirmResetSession(false) }}
+        title={t('botSessionResetConfirmTitle')}
+        description={t('botSessionResetConfirmBody')}
+        closeLabel={t('dismiss')}
+        footer={(
+          <>
+            <Button
+              variant="outline"
+              disabled={resettingSession}
+              data-bot-reset-session-cancel=""
+              onClick={() => { setConfirmResetSession(false) }}
+            >
+              {t('cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              data-modal-autofocus=""
+              disabled={resettingSession || chat?.inFlight !== undefined}
+              data-bot-reset-session-confirm=""
+              onClick={() => {
+                if (chat === undefined || onResetSession === undefined) return
+                setResettingSession(true)
+                setError(undefined)
+                void onResetSession(chat.chatId)
+                  .then(() => { setConfirmResetSession(false) })
+                  .catch(() => {
+                    setConfirmResetSession(false)
+                    setError(t('workbenchActionFailed'))
+                  })
+                  .finally(() => { setResettingSession(false) })
+              }}
+            >
+              {resettingSession ? t('roomReplyResettingSession') : t('botSessionResetConfirmAction')}
+            </Button>
+          </>
+        )}
+      />
       <Modal
         open={open && confirmVariantReset}
         tone="warning"

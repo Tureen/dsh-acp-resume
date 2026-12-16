@@ -1203,13 +1203,15 @@ export interface FlowTurnRailProps {
 }
 
 function railSegmentColor(tone: FlowTurnRailItem['tone'], focal: boolean, inView: boolean, previewed: boolean): string {
+  // D135 C: Focal segment ALWAYS takes primary ink regardless of tone (`warning`/`running`/`error`),
+  // so the current viewport position stays unmistakably visible even across amber/running clusters.
+  if (focal) return 'var(--dsw-alias-label-primary)'
   switch (tone) {
     case 'running': return 'var(--dsw-alias-state-business-primary)'
     case 'error': return 'var(--dsw-alias-state-error-primary)'
     case 'warning': return 'var(--dsw-alias-state-warn-primary)'
     case 'post':
     case 'reply':
-      if (focal) return 'var(--dsw-alias-label-primary)'
       if (previewed || inView) return 'var(--dsw-alias-label-tertiary)'
       return 'var(--dsw-alias-border-l4, var(--dsw-alias-border-l3))'
   }
@@ -1266,11 +1268,11 @@ const railStyles = {
   segmentBtn: {
     position: 'relative',
     width: '100%',
-    padding: '1px 2px',
+    padding: '2px 2px 1px',
     border: 'none',
     background: 'transparent',
     display: 'flex',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'flex-end',
     cursor: 'pointer',
     flex: 'none',
@@ -1281,7 +1283,6 @@ const railStyles = {
     height: 2,
     borderRadius: 2,
     transformOrigin: 'right center',
-    transition: 'transform 140ms ease, background-color 140ms ease, opacity 140ms ease',
   },
   preview: {
     position: 'absolute',
@@ -1409,11 +1410,15 @@ export const FlowTurnRail = memo(function FlowTurnRail({
   ])
   const [previewIdx, setPreviewIdx] = useState<number | undefined>(undefined)
 
+  const railScrollerRef = useRef<HTMLDivElement>(null)
+
   useEffect(() => {
     const sc = scrollRef.current
     if (sc === null || items.length < 2) return
     let rafId: number | undefined
+    let rafPending = false
     const syncActive = (): void => {
+      rafPending = false
       rafId = undefined
       const top = sc.scrollTop
       const viewH = sc.clientHeight > 0 ? sc.clientHeight : 600
@@ -1442,7 +1447,9 @@ export const FlowTurnRail = memo(function FlowTurnRail({
       setActiveRange(prev => (prev[0] === approx && prev[1] === approx ? prev : [approx, approx]))
     }
     const onScroll = (): void => {
-      if (rafId === undefined) rafId = requestAnimationFrame(syncActive)
+      if (rafPending) return
+      rafPending = true
+      rafId = requestAnimationFrame(syncActive)
     }
     syncActive()
     sc.addEventListener('scroll', onScroll, { passive: true })
@@ -1468,11 +1475,27 @@ export const FlowTurnRail = memo(function FlowTurnRail({
     return computeTurnRailHeights(buckets, bucketSizes)
   }, [buckets, items, virtualizerRef])
 
+  // D135 C: Focal segment is strictly the turn aligned with the viewport top (`activeRange[0]`).
+  const focalItemIdx = Math.min(Math.max(0, activeRange[0]), Math.max(0, items.length - 1))
+
+  // Keep the focal segment visible inside the rail scroller when >40 turns overflow the rail height.
+  useEffect(() => {
+    const rail = railScrollerRef.current
+    if (rail === null || rail.scrollHeight <= rail.clientHeight) return
+    const activeEl = rail.querySelector<HTMLElement>('[data-turn-rail-active]')
+    if (activeEl === null) return
+    const top = activeEl.offsetTop
+    const bottom = top + activeEl.offsetHeight
+    if (top < rail.scrollTop) {
+      rail.scrollTop = Math.max(0, top - 8)
+    } else if (bottom > rail.scrollTop + rail.clientHeight) {
+      rail.scrollTop = Math.max(0, bottom - rail.clientHeight + 8)
+    }
+  }, [focalItemIdx])
+
   if (items.length < 2) return null
 
   const previewBucket = previewIdx !== undefined ? buckets[previewIdx] : undefined
-  // Single primary focal tick (matching DSH 0.3.0 TurnNavigator): latest visible turn when at tail, else top visible turn.
-  const focalItemIdx = activeRange[1] >= items.length - 1 ? activeRange[1] : activeRange[0]
 
   return (
     <nav
@@ -1483,15 +1506,15 @@ export const FlowTurnRail = memo(function FlowTurnRail({
       data-turn-rail-segments={buckets.length}
       onPointerLeave={() => { setPreviewIdx(undefined) }}
     >
-      <div className="acp-turn-rail-scroller" style={railStyles.scroller} data-turn-rail-scroller="">
+      <div ref={railScrollerRef} className="acp-turn-rail-scroller" style={railStyles.scroller} data-turn-rail-scroller="">
         {buckets.map((bucket, idx) => {
-          const active = bucket.startIdx <= activeRange[1] && bucket.endIdx >= activeRange[0]
+          const inView = bucket.startIdx <= activeRange[1] && bucket.endIdx >= activeRange[0]
           const focal = bucket.startIdx <= focalItemIdx && bucket.endIdx >= focalItemIdx
           const previewed = previewIdx === idx
           const isStatusTone = bucket.tone === 'running' || bucket.tone === 'error' || bucket.tone === 'warning'
           const barHeight = heights[idx] ?? 10
-          // DSH 0.3.0 TurnNavigator parity: 2px-tall delicate horizontal hairlines; only the single focal tick takes primary ink.
-          const barWidth = focal ? 18 : previewed || isStatusTone ? 16 : active ? 13 : bucket.tone === 'post' ? 11 : 9
+          // DSH 0.3.0 TurnNavigator parity + D135 C: 2px-tall hairlines; ONLY the single focal tick takes 18px primary ink.
+          const barWidth = focal ? 18 : previewed || isStatusTone ? 16 : inView ? 13 : bucket.tone === 'post' ? 11 : 9
           return (
             <button
               key={bucket.key}
@@ -1499,11 +1522,12 @@ export const FlowTurnRail = memo(function FlowTurnRail({
               className="acp-turn-rail-seg"
               style={{ ...railStyles.segmentBtn, height: Math.max(8, barHeight) }}
               aria-label={t('turnRailJumpAria', { index: bucket.navIdx + 1, label: bucket.label })}
-              aria-current={active ? 'true' : undefined}
+              aria-current={focal ? 'true' : undefined}
               data-turn-rail-segment={bucket.navIdx}
               data-turn-rail-tone={bucket.tone}
-              data-turn-rail-active={active ? '' : undefined}
+              data-turn-rail-active={focal ? '' : undefined}
               data-turn-rail-focal={focal ? '' : undefined}
+              data-turn-rail-in-view={inView ? '' : undefined}
               onPointerEnter={() => { setPreviewIdx(idx) }}
               onFocus={() => { setPreviewIdx(idx) }}
               onBlur={() => { setPreviewIdx(prev => (prev === idx ? undefined : prev)) }}
@@ -1513,8 +1537,8 @@ export const FlowTurnRail = memo(function FlowTurnRail({
                 style={{
                   ...railStyles.segmentBar,
                   width: barWidth,
-                  background: railSegmentColor(bucket.tone, focal, active, previewed),
-                  opacity: focal || previewed || isStatusTone ? 1 : active ? 0.55 : 0.65,
+                  background: railSegmentColor(bucket.tone, focal, inView, previewed),
+                  opacity: focal || previewed || isStatusTone ? 1 : inView ? 0.55 : 0.65,
                 }}
               />
             </button>

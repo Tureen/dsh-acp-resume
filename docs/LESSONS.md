@@ -585,3 +585,9 @@
 
 > - **2026-12-15｜发版清理 worktree,又漏了两份设计文档(D127/D130)——第二次了**。2.1.0 删了 D122 审核报告,这次 2.1.2 又漏了 D127(在旧 d212 worktree 里,重建时基于 main 没带上)和 D130(在 d213)。这次 reflog 还热救回来了,下次不一定。
 > - **规矩(升级)**:`git worktree remove` / `branch -D` 之前跑一句 **`git log main..<branch> --not --grep=merge --oneline`**,有提交就先 `git cherry-pick` 或 merge——**没有例外,没有「就一份文档」**。审核/设计产物是交付物。
+
+> - **2026-12-16｜发版流水线跑着的时候往 main 提交了一笔文档,CI 红「HEAD is not pushed」**。2.1.4 的 push 刚推完 `3a39e06`,lead 紧接着为 D137 提交了 DECISIONS `3f23793`;`ci` 步检查的是**本地 HEAD**,和 origin 不一致就红。没打 tag 没发 npm,状态干净——但这次是运气,若 `ci` 跑在 push 之前的几秒窗口里,推上去的就是不含 D137 的 main。
+> - **规矩**:① **`release.mjs` 九步跑完之前,main 零提交**——要记 DECISIONS 就记在 worktree 分支上,发完再合;② 真要在发版中途记文档,**先 `git log origin/main..main` 确认零未推**再动;③ 这条和「删分支前必跑 `git log main..branch`」是一对:**对 main 的任何写,先看它和 origin / 分支的差**。
+
+> - **2026-12-16｜第三次丢文档:d215 worktree 删得比 reflog 快,D137 方案(29 行)救不回**。教训升级:**`git worktree remove` 之前不只跑 `git log main..branch`——还要先 `git merge` 或 `cherry-pick` 把分支内容合进 main,合完再核 `git log main..branch` 为 0,才删**。这次是先删再想合,顺序反了。内容可从 DECISIONS D137(四点拍板)+ 设计师回报(DSH 做法三句)重写,但「可重写」不是理由。
+> - **规矩(最终版)**:删分支 = ① merge 进 main → ② `git log main..branch` 核为 0 → ③ `git branch -D`。三步顺序不可换。**审核/设计产物是交付物,第三次了。**

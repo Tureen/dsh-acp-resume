@@ -162,7 +162,11 @@ export interface MainMonitorWorkbenchActions {
   /** D100 Bot & Group actions (optional for backward compatibility with D96-only fixtures). */
   readonly createBot?: (input: { readonly name: string; readonly purpose?: string; readonly avatar?: string; readonly backend?: string; readonly variant?: string; readonly model?: string; readonly effort?: string; readonly defaultCwd?: string; readonly startChat?: boolean }) => Promise<{ readonly bot: PanelBotProfile; readonly chat?: StartChatResult }>
   readonly updateBot?: (botId: string, patch: { readonly name?: string; readonly purpose?: string; readonly avatar?: string | null; readonly backend?: string | null; readonly variant?: string | null; readonly model?: string | null; readonly effort?: string | null; readonly defaultCwd?: string | null; readonly memory?: string }) => Promise<PanelBotProfile>
-  readonly readBackendOptions?: (backend?: string) => Promise<BackendSelectableOptions>
+  readonly readBackendOptions?: (
+    backend?: string,
+    model?: string,
+    options?: { readonly probe?: boolean; readonly cwd?: string },
+  ) => Promise<BackendSelectableOptions>
   readonly readBotMemory?: (botId: string) => Promise<string>
   readonly appendBotMemory?: (botId: string, note: string, meta?: PanelMemoryExcerptMeta) => Promise<{ readonly content: string; readonly truncated: boolean; readonly droppedExcerpts?: number }>
   readonly startBotChat?: (botId: string, options?: { readonly cwd?: string }) => Promise<StartChatResult>

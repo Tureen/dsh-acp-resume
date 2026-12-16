@@ -64,7 +64,6 @@ import {
   IconChevronDownOutlineRegular,
   IconCopyOutlineRegular,
   IconEllipsisOutlineRegular,
-  IconFullscreenOutlineRegular,
   IconSettingsOutlineRegular,
   IconSparkleRegular,
   IconStopFillRegular,
@@ -107,7 +106,6 @@ const STOP_ICON = <IconStopFillRegular size={11} />
 const MORE_ICON = <IconEllipsisOutlineRegular size={13} />
 const COPY_ICON = <IconCopyOutlineRegular size={13} />
 const CHECK_ICON = <IconCheckOutlineRegular size={13} />
-const OPEN_FULL_CHAT_ICON = <IconFullscreenOutlineRegular size={13} />
 const CHEVRON_DOWN_ICON = <IconChevronDownOutlineRegular size={11} />
 
 const ROOM_HEADER_MEMBER_MENU_TRIGGER_STYLE: CSSProperties = {
@@ -896,11 +894,11 @@ const styles = {
   // D114/1.9.8 + D124 Plan C: Expanded running process box stays borderless & transparent,
   // growing naturally with content instead of forcing an empty 200px gap.
   liveExpandedBox: {
-    ...READING_COLUMN_STYLE,
+    width: '100%',
     display: 'flex',
     flexDirection: 'column',
     gap: 8,
-    padding: '4px 0',
+    padding: '4px 28px 4px 0',
     borderRadius: 0,
     background: 'transparent',
     border: 'none',
@@ -1113,22 +1111,48 @@ const styles = {
     padding: '2px 2px 12px 2px',
     borderBottom: '0.5px solid var(--dsw-alias-border-l1)',
   },
-  replyQuietFooter: {
+  // D135 B-followup: Settled reply card embeds inline chips + bottom-right actions inside card body wrap (ZERO standalone footer row).
+  replyBodyWrap: {
+    ...READING_COLUMN_STYLE,
+    position: 'relative',
     display: 'flex',
-    alignItems: 'center',
-    gap: 8,
+    flexDirection: 'column',
+    gap: 6,
     minWidth: 0,
-    flexWrap: 'wrap',
-    marginTop: 2,
-    paddingRight: 16,
   },
-  replyFooterLeft: {
-    display: 'inline-flex',
+  replyInlineMetaRow: {
+    display: 'flex',
     alignItems: 'center',
     gap: 6,
     flexWrap: 'wrap',
     minWidth: 0,
-    flex: '0 1 auto',
+    minHeight: 22,
+  },
+  replyCornerActions: {
+    position: 'absolute',
+    right: 0,
+    bottom: 0,
+    zIndex: 2,
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    pointerEvents: 'none',
+  },
+  replyCornerAlways: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    background: 'var(--dsw-alias-bg-base)',
+    borderRadius: 6,
+    padding: '1px 2px',
+    pointerEvents: 'auto',
+  },
+  replyCornerHover: {
+    ...CARD_HOVER_FOOTER_STYLE,
+    background: 'var(--dsw-alias-bg-base)',
+    borderRadius: 6,
+    padding: '1px 4px',
+    pointerEvents: 'auto',
   },
   replyFooterTime: {
     flex: 'none',
@@ -1206,8 +1230,23 @@ const styles = {
   },
   // D124 Plan C: Adaptive collapsed tail window — fits content when short (zero blank void),
   // caps at 200px (6 rows) with `overflowY: 'hidden'` and auto tail-follow when long.
-  liveTailBox: {
+  liveBodyWrap: {
     ...READING_COLUMN_STYLE,
+    position: 'relative',
+    minWidth: 0,
+  },
+  liveHoverActions: {
+    ...CARD_HOVER_FOOTER_STYLE,
+    position: 'absolute',
+    right: 0,
+    bottom: 2,
+    zIndex: 2,
+    background: 'var(--dsw-alias-bg-base)',
+    borderRadius: 6,
+    padding: '1px 2px',
+  },
+  liveTailBox: {
+    width: '100%',
     maxHeight: LIVE_TAIL_WINDOW_HEIGHT,
     flex: 'none',
     overflowY: 'hidden',
@@ -1215,7 +1254,7 @@ const styles = {
     display: 'flex',
     flexDirection: 'column',
     gap: LIVE_TAIL_ROW_GAP,
-    padding: '6px 0',
+    padding: '6px 28px 6px 0',
     borderRadius: 0,
     background: 'transparent',
     border: 'none',
@@ -2151,15 +2190,15 @@ function authGuideForBackend(backendDisplay: string | undefined, t: PanelTransla
 function ReplyOverflowMenu({
   chatId,
   focusMode = false,
+  onOpenChat,
   onRetry,
-  onResetSession,
   onScrollToTop,
   t,
 }: {
   readonly chatId: string
   readonly focusMode?: boolean
+  readonly onOpenChat?: () => void
   readonly onRetry?: () => void
-  readonly onResetSession?: () => void
   readonly onScrollToTop?: () => void
   readonly t: PanelTranslate
 }): ReactNode {
@@ -2169,16 +2208,16 @@ function ReplyOverflowMenu({
       return onScrollToTop !== undefined ? [{ id: 'scroll-top', label: t('roomFocusScrollTop') }] : []
     }
     const list: MenuEntry[] = []
+    if (onOpenChat !== undefined) list.push({ id: 'open-full-chat', label: t('roomOpenFullConversation') })
     if (onRetry !== undefined) list.push({ id: 'retry', label: t('roomRetrySend') })
-    if (onResetSession !== undefined) list.push({ id: 'reset-session', label: t('roomReplyResetSession') })
     return list
-  }, [focusMode, onResetSession, onRetry, onScrollToTop, t])
+  }, [focusMode, onOpenChat, onRetry, onScrollToTop, t])
   const handleSelect = useCallback((id: string) => {
     setOpen(false)
-    if (id === 'retry') onRetry?.()
-    else if (id === 'reset-session') onResetSession?.()
+    if (id === 'open-full-chat') onOpenChat?.()
+    else if (id === 'retry') onRetry?.()
     else if (id === 'scroll-top') onScrollToTop?.()
-  }, [onResetSession, onRetry, onScrollToTop])
+  }, [onOpenChat, onRetry, onScrollToTop])
   if (items.length === 0) return null
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center' }} data-menu-open={open ? 'true' : undefined}>
@@ -2945,6 +2984,11 @@ const GroupReplyCard = memo(function GroupReplyCard({
   const focusAllEmptyBody = useChronologicalFocus
     && focusSegmentRuns.every(({ runs }) => runs.every(r => r.kind !== 'text'))
 
+  const hasExpandBtn = !focusMode && !expanded && hasMore
+  const hasInlineMeta = (hasActivities && onSelectActivity !== undefined) || compacted
+  const cornerPadRight = hasExpandBtn ? 196 : (focusMode ? 72 : 96)
+  const bodyDirectPadRight = !hasInlineMeta && deliverableFiles.length === 0 ? cornerPadRight : 0
+
   return (
     <article
       className={flashHighlight ? 'acp-turn-row acp-turn-locate-flash' : 'acp-turn-row'}
@@ -2966,6 +3010,11 @@ const GroupReplyCard = memo(function GroupReplyCard({
       >
         {headerNode}
       </div>
+      <div
+        style={styles.replyBodyWrap}
+        data-room-reply-body-wrap={entry.seq}
+        data-room-reading-col=""
+      >
       {/* D123 H1 + Decision #2 + D130 D1 + D131: In Focus Direct View, render blocks strictly in arrival order
           (DSH `foldedReplies: 'all'`: every prose text run visible in place; each contiguous process run folds
           independently to 1 line; steer boundaries keep inline user bubbles). Legacy replies without blocks fall back to `entry.output`. */}
@@ -3195,7 +3244,11 @@ const GroupReplyCard = memo(function GroupReplyCard({
           </>
         )
       ) : (
-        <div style={styles.replyBody} data-room-reply-body="" data-room-reading-col="">
+        <div
+          style={bodyDirectPadRight > 0 ? { ...styles.replyBody, paddingRight: bodyDirectPadRight } : styles.replyBody}
+          data-room-reply-body=""
+          data-room-reading-col=""
+        >
           {hasMainOutput ? (
             <p
               style={hasMore ? styles.replySummary : { ...styles.replySummary, ...styles.replySummaryStatic }}
@@ -3262,7 +3315,10 @@ const GroupReplyCard = memo(function GroupReplyCard({
         </div>
       ) : null}
       {deliverableFiles.length > 0 ? (
-        <div style={styles.replyFooterBar} data-room-deliverables="">
+        <div
+          style={!hasInlineMeta ? { ...styles.replyFooterBar, paddingRight: cornerPadRight } : styles.replyFooterBar}
+          data-room-deliverables=""
+        >
           <div style={styles.deliverablesRow}>
             <ReplyDeliverablesFiles
               chatId={entry.chatId}
@@ -3275,8 +3331,11 @@ const GroupReplyCard = memo(function GroupReplyCard({
           </div>
         </div>
       ) : null}
-      <div style={styles.replyQuietFooter} data-room-reply-footer={entry.seq} data-room-reading-col="">
-        <div style={styles.replyFooterLeft}>
+      {hasInlineMeta ? (
+        <div
+          style={{ ...styles.replyInlineMetaRow, paddingRight: cornerPadRight }}
+          data-room-reply-meta={entry.seq}
+        >
           {hasActivities && onSelectActivity !== undefined ? (
             <RoomActivityChips
               entry={entry}
@@ -3295,58 +3354,51 @@ const GroupReplyCard = memo(function GroupReplyCard({
               {t('roomReplyCompactedTag')}
             </button>
           ) : null}
-          {!focusMode && !expanded && hasMore ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              style={{ ...GHOST_LINK_STYLE, height: 22, padding: '0 6px', fontSize: FONT_SIZE_MICRO, flex: 'none' }}
-              data-room-expand-btn={entry.seq}
-              onClick={handleExpandFull}
-            >
-              {t('roomExpandFullWithChars', { count: totalChars })}
-            </Button>
-          ) : null}
         </div>
-        <div
-          className={CARD_HOVER_FOOTER_CLASS}
-          style={CARD_HOVER_FOOTER_STYLE}
-          data-room-reply-footer-actions={entry.seq}
-        >
-          {hasMainOutput ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              style={styles.replyIconBtn}
-              aria-label={t(copiedReply ? 'roomCopiedPrompt' : 'roomCopyReplyAria')}
-              title={t(copiedReply ? 'roomCopiedPrompt' : 'roomCopyReplyAria')}
-              data-room-reply-copy={entry.seq}
-              data-focus-copy-reply={focusMode ? entry.seq : undefined}
-              data-copied={copiedReply ? '' : undefined}
-              onClick={handleCopyReply}
-            >
-              {copiedReply ? CHECK_ICON : COPY_ICON}
-            </Button>
-          ) : null}
-          {!focusMode && !authorDeleted ? (
-            <>
+      ) : null}
+      <div style={styles.replyCornerActions} data-room-reply-corner={entry.seq}>
+        {hasExpandBtn || hasMainOutput ? (
+          <div style={styles.replyCornerAlways}>
+            {hasExpandBtn ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                style={{ ...GHOST_LINK_STYLE, height: 22, padding: '0 6px', fontSize: FONT_SIZE_MICRO, flex: 'none' }}
+                data-room-expand-btn={entry.seq}
+                onClick={handleExpandFull}
+              >
+                {t('roomExpandFullWithChars', { count: totalChars })}
+              </Button>
+            ) : null}
+            {hasMainOutput ? (
               <Button
                 size="sm"
                 variant="ghost"
                 style={styles.replyIconBtn}
-                aria-label={t('roomOpenFullConversation')}
-                title={t('roomOpenFullConversation')}
-                data-room-open-full-chat={entry.chatId}
-                onClick={handleOpenChat}
+                aria-label={t(copiedReply ? 'roomCopiedPrompt' : 'roomCopyReplyAria')}
+                title={t(copiedReply ? 'roomCopiedPrompt' : 'roomCopyReplyAria')}
+                data-room-reply-copy={entry.seq}
+                data-focus-copy-reply={focusMode ? entry.seq : undefined}
+                data-copied={copiedReply ? '' : undefined}
+                onClick={handleCopyReply}
               >
-                {OPEN_FULL_CHAT_ICON}
+                {copiedReply ? CHECK_ICON : COPY_ICON}
               </Button>
-              <ReplyOverflowMenu
-                chatId={entry.chatId}
-                onRetry={onRetry !== undefined && !memberInFlight && (isActiveError || isBackendFault || entry.stopReason === 'aborted') ? handleRetry : undefined}
-                onResetSession={onResetSession !== undefined && !memberInFlight ? handleResetSession : undefined}
-                t={t}
-              />
-            </>
+            ) : null}
+          </div>
+        ) : null}
+        <div
+          className={CARD_HOVER_FOOTER_CLASS}
+          style={styles.replyCornerHover}
+          data-room-reply-footer-actions={entry.seq}
+        >
+          {!focusMode && !authorDeleted ? (
+            <ReplyOverflowMenu
+              chatId={entry.chatId}
+              onOpenChat={handleOpenChat}
+              onRetry={onRetry !== undefined && !memberInFlight && (isActiveError || isBackendFault || entry.stopReason === 'aborted') ? handleRetry : undefined}
+              t={t}
+            />
           ) : null}
           <span
             style={styles.replyFooterTime}
@@ -3356,6 +3408,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
             {formatTurnTime(t, { at: entry.at }, now)}
           </span>
         </div>
+      </div>
       </div>
       {compacted && compactedDetailOpen ? (
         <p style={styles.compactedDetailLine} data-room-reply-compacted-detail={entry.seq} data-room-reading-col="">
@@ -3707,8 +3760,9 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
       >
         {headerNode}
       </div>
-      {effectiveExpanded ? (
-        <div style={styles.liveExpandedBox} data-room-live-process="" data-room-reading-col="" tabIndex={-1} onKeyDown={handleProcessEsc}>
+      <div style={styles.liveBodyWrap} data-room-live-body-wrap={member.chatId} data-room-reading-col="">
+        {effectiveExpanded ? (
+          <div style={styles.liveExpandedBox} data-room-live-process="" tabIndex={-1} onKeyDown={handleProcessEsc}>
           {useFocusSegmentedContainer ? (
             <div data-focus-segmented="">
               {(() => {
@@ -3815,7 +3869,6 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
           style={styles.liveTailBox}
           data-room-live-tail={member.chatId}
           data-room-live-summary={member.chatId}
-          data-room-reading-col=""
           onClick={handleTailClick}
         >
           {tailLines.map((line, idx) => {
@@ -3852,41 +3905,27 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
             )
           })}
         </div>
-      )}
+        )}
+        <div
+          className={CARD_HOVER_FOOTER_CLASS}
+          style={styles.liveHoverActions}
+          data-room-running-footer-actions={member.chatId}
+          onClick={(e) => { e.stopPropagation() }}
+        >
+          <ReplyOverflowMenu
+            chatId={member.chatId}
+            focusMode={focusMode}
+            onOpenChat={!focusMode ? handleOpenChat : undefined}
+            onScrollToTop={focusMode ? onScrollToTop : undefined}
+            t={t}
+          />
+        </div>
+      </div>
       {pendingLiveHandoffTarget !== undefined ? (
         <p style={styles.handoffRunningHint} data-room-running-handoff-hint={member.chatId} data-room-reading-col="">
           {t('roomRunningHandoffPendingHint', { name: pendingLiveHandoffTarget })}
         </p>
       ) : null}
-      <div style={styles.replyQuietFooter} data-room-running-footer={member.chatId} data-room-reading-col="">
-        <span />
-        <div
-          className={CARD_HOVER_FOOTER_CLASS}
-          style={CARD_HOVER_FOOTER_STYLE}
-          data-room-running-footer-actions={member.chatId}
-        >
-          {!focusMode ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              style={styles.replyIconBtn}
-              aria-label={t('roomOpenFullConversation')}
-              title={t('roomOpenFullConversation')}
-              data-room-open-full-chat={member.chatId}
-              onClick={handleOpenChat}
-            >
-              {OPEN_FULL_CHAT_ICON}
-            </Button>
-          ) : (
-            <ReplyOverflowMenu
-              chatId={member.chatId}
-              focusMode
-              onScrollToTop={onScrollToTop}
-              t={t}
-            />
-          )}
-        </div>
-      </div>
     </article>
   )
 })

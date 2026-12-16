@@ -104,7 +104,10 @@ describe('D93 direct chat host fixes', () => {
 
     for (const chatId of [plain.chatId, role.chatId]) {
       await expect(panel.send(chatId, '重启后接着聊', OWNER_A)).resolves.toEqual({ direct: true })
-      await waitUntil(() => after.turnEntries(chatId).some(entry => entry.kind === 'turn' && entry.message === '重启后接着聊'))
+      await waitUntil(() => (
+        after.turnEntries(chatId).some(entry => entry.kind === 'user-post' && entry.message === '重启后接着聊')
+        && after.turnEntries(chatId).some(entry => entry.kind === 'turn' && entry.output === 'after restart')
+      ))
       expect(after.turnEntries(chatId).at(-1)).toMatchObject({ kind: 'turn', stopReason: 'completed', freshSession: false })
     }
     expect(jobsSpy).not.toHaveBeenCalled()
@@ -115,7 +118,10 @@ describe('D93 direct chat host fixes', () => {
     expect(after.isDirect(dispatched.chatId)).toBe(false)
     await expect(panel.send(dispatched.chatId, '派工会话同步', OWNER_A, true)).rejects.toMatchObject({ code: 'acp-resume/owner-not-live' })
     await expect(panel.send(dispatched.chatId, '派工会话静默', OWNER_A)).resolves.toEqual({ direct: true })
-    await waitUntil(() => after.turnEntries(dispatched.chatId).some(entry => entry.kind === 'turn' && entry.message === '派工会话静默'))
+    await waitUntil(() => (
+      after.turnEntries(dispatched.chatId).some(entry => entry.kind === 'user-post' && entry.message === '派工会话静默')
+      && after.turnEntries(dispatched.chatId).some(entry => entry.kind === 'turn' && entry.output === 'after restart')
+    ))
   })
 
   it('without a known session workspace, start opens the chat in the home directory, not the host process directory', async () => {
@@ -143,7 +149,8 @@ describe('D93 direct chat host fixes', () => {
 
     live.changing = false
     await expect(panel.send(chatId, '改完再发', OWNER_A)).resolves.toEqual({ direct: true })
-    await waitUntil(() => pool.turnEntries(chatId).length === 1)
-    expect(pool.turnEntries(chatId)[0]).toMatchObject({ kind: 'turn', message: '改完再发' })
+    await waitUntil(() => pool.turnEntries(chatId).filter(e => e.kind === 'turn').length === 1)
+    expect(pool.turnEntries(chatId)[0]).toMatchObject({ kind: 'user-post', message: '改完再发' })
+    expect(pool.turnEntries(chatId)[1]).toMatchObject({ kind: 'turn', userPostSeq: 1, message: '' })
   })
 })

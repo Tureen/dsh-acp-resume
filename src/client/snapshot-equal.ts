@@ -11,7 +11,7 @@
  * @module dsh-acp-resume/client/snapshot-equal
  */
 
-import type { ChatsSnapshot, DetailSnapshot, EventItem, PanelChat, PanelPresetFallback, PanelTeamState, RunningItem, TurnItem } from './face.ts'
+import type { ChatsSnapshot, DetailSnapshot, EventItem, PanelChat, PanelPresetFallback, PanelTeamState, RunningItem, TurnItem, UserPostItem } from './face.ts'
 
 /** Two latest-turn summaries carry the same facts. */
 function latestTurnEqual(a: PanelChat['latestTurn'], b: PanelChat['latestTurn']): boolean {
@@ -97,26 +97,37 @@ export function chatsEqual(a: readonly PanelChat[], b: readonly PanelChat[]): bo
 }
 
 /** Two history entries carry the same facts. Previews are strings, so `===` suffices. */
-function entryEqual(a: TurnItem | EventItem | RunningItem, b: TurnItem | EventItem | RunningItem): boolean {
+function entryEqual(
+  a: TurnItem | EventItem | UserPostItem | RunningItem,
+  b: TurnItem | EventItem | UserPostItem | RunningItem,
+): boolean {
   if (a.kind !== b.kind) return false
   if (a.kind === 'turn' && b.kind === 'turn') {
     return a.seq === b.seq && a.startedAt === b.startedAt && a.at === b.at
       && a.message === b.message && a.output === b.output
       && a.messageMore === b.messageMore && a.outputMore === b.outputMore && a.outputLines === b.outputLines
       && a.stopReason === b.stopReason && a.freshSession === b.freshSession && a.diagnostic === b.diagnostic && a.failureKind === b.failureKind
-      && a.blockCount === b.blockCount && a.hasMeta === b.hasMeta
+      && a.blockCount === b.blockCount && a.hasMeta === b.hasMeta && a.userPostSeq === b.userPostSeq
+  }
+  if (a.kind === 'user-post' && b.kind === 'user-post') {
+    return a.seq === b.seq && a.at === b.at && a.message === b.message && a.messageMore === b.messageMore
+      && (a.images?.length ?? 0) === (b.images?.length ?? 0)
+      && (a.files?.length ?? 0) === (b.files?.length ?? 0)
   }
   if (a.kind === 'event' && b.kind === 'event') {
     return a.seq === b.seq && a.event === b.event && a.at === b.at && a.message === b.message && a.error === b.error
   }
   if (a.kind === 'running' && b.kind === 'running') {
-    return a.message === b.message && a.startedAt === b.startedAt
+    return a.message === b.message && a.startedAt === b.startedAt && a.userPostSeq === b.userPostSeq
   }
   return false
 }
 
-function entriesEqual(a: readonly (TurnItem | EventItem | RunningItem)[], b: readonly (TurnItem | EventItem | RunningItem)[]): boolean {
-  return a.length === b.length && a.every((entry, i) => entryEqual(entry, b[i] as TurnItem | EventItem | RunningItem))
+function entriesEqual(
+  a: readonly (TurnItem | EventItem | UserPostItem | RunningItem)[],
+  b: readonly (TurnItem | EventItem | UserPostItem | RunningItem)[],
+): boolean {
+  return a.length === b.length && a.every((entry, i) => entryEqual(entry, b[i] as TurnItem | EventItem | UserPostItem | RunningItem))
 }
 
 /**

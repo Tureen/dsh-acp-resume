@@ -576,6 +576,19 @@ export interface TurnItem {
   readonly images?: readonly PanelGroupPostImage[]
   /** User-attached non-image files saved under `chats/<chatId>/files/` for standalone direct turns (D123 Decision #3). */
   readonly files?: readonly PanelGroupPostFile[]
+  /** Standalone `user-post` turn-log `seq` persisted at direct-send time (D135 D). */
+  readonly userPostSeq?: number
+}
+
+/** A standalone direct-chat user message persisted immediately on send (D135 D). Mirrors host `UserPostSummary`. */
+export interface UserPostItem {
+  readonly seq: number
+  readonly kind: 'user-post'
+  readonly at: number
+  readonly message: string
+  readonly messageMore: boolean
+  readonly images?: readonly PanelGroupPostImage[]
+  readonly files?: readonly PanelGroupPostFile[]
 }
 
 /** A reconnect event. Mirrors the host `EventSummary`. */
@@ -592,6 +605,8 @@ export interface RunningItem {
   readonly kind: 'running'
   readonly message: string
   readonly startedAt: number
+  /** Standalone `user-post` turn-log `seq` already persisted for this running turn (D135 D). */
+  readonly userPostSeq?: number
 }
 
 /** One turn-log entry in full, as `acpResume/turn` returns it (subset the page reads). */
@@ -606,8 +621,17 @@ export type FullEntry =
     /** The turn's final plan and the latest usage report (D58 Step 4); absent when the agent sent neither. */
     readonly plan?: TurnPlan
     readonly usage?: TurnUsage
+    readonly userPostSeq?: number
   }
   | { readonly seq: number; readonly kind: 'event'; readonly message?: string; readonly error?: string }
+  | {
+    readonly seq: number
+    readonly kind: 'user-post'
+    readonly at: number
+    readonly message: string
+    readonly images?: readonly PanelGroupPostImage[]
+    readonly files?: readonly PanelGroupPostFile[]
+  }
 
 /** The detail page's published view of one chat. */
 export interface DetailSnapshot {
@@ -615,7 +639,7 @@ export interface DetailSnapshot {
   readonly status: 'loading' | 'ready' | 'error' | 'gone'
   readonly chat?: PanelChat
   /** The newest retained entries, plus a running entry first when the host has one. */
-  readonly entries: readonly (TurnItem | EventItem | RunningItem)[]
+  readonly entries: readonly (TurnItem | EventItem | UserPostItem | RunningItem)[]
   /** Entries the host retains for this chat. */
   readonly total: number
   readonly error?: string

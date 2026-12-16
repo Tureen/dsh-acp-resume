@@ -219,10 +219,15 @@ describe('D89 acpResume/start and direct chat send (C+)', () => {
     await expectRemoteCode(panel.send(chatId, '并发第二条', OWNER_A), 'acp-resume/chat-busy')
 
     rmSync(holdFile, { force: true })
-    await waitUntil(() => pool.turnEntries(chatId).length === 1)
+    await waitUntil(() => pool.turnEntries(chatId).filter(e => e.kind === 'turn').length === 1)
     expect(pool.turnEntries(chatId)[0]).toMatchObject({
-      kind: 'turn',
+      kind: 'user-post',
       message: '你好，直接帮我查一下',
+    })
+    expect(pool.turnEntries(chatId)[1]).toMatchObject({
+      kind: 'turn',
+      message: '',
+      userPostSeq: 1,
       output: 'direct answer',
       stopReason: 'completed',
     })
@@ -244,7 +249,7 @@ describe('D89 acpResume/start and direct chat send (C+)', () => {
     const quietRes = await coldPanel.send(dispatched.chatId, '冷会话静默追问', OWNER_A)
     expect(quietRes).toEqual({ direct: true })
     expect(started).toHaveLength(0)
-    await waitUntil(() => pool.turnEntries(dispatched.chatId).length === 1)
+    await waitUntil(() => pool.turnEntries(dispatched.chatId).filter(e => e.kind === 'turn').length === 1)
 
     // Explicit notifyOwner: true on cold owner refuses honestly with owner-not-live (no silent fallback).
     await expectRemoteCode(coldPanel.send(dispatched.chatId, '冷会话勾选同步', OWNER_A, true), 'acp-resume/owner-not-live')
@@ -277,7 +282,7 @@ describe('D89 acpResume/start and direct chat send (C+)', () => {
     const directSend = await panel.send(directRole.chatId, '直接审一下', OWNER_A)
     expect(directSend).toEqual({ direct: true })
     expect(started).toHaveLength(0)
-    await waitUntil(() => pool.turnEntries(directRole.chatId).length >= 1)
+    await waitUntil(() => pool.turnEntries(directRole.chatId).filter(e => e.kind === 'turn').length >= 1)
 
     // Already-dispatched role opened via pool.sendByRole keeps direct=undefined (not converted to direct);
     // D94 default sidebar send is quiet, while explicit notifyOwner=true mounts acp-user-chat sync job.
@@ -288,7 +293,7 @@ describe('D89 acpResume/start and direct chat send (C+)', () => {
     const quietRoleSend = await panel.send(dispatchedRole.chatId, '默认静默追问', OWNER_A)
     expect(quietRoleSend).toEqual({ direct: true })
     expect(started).toHaveLength(0)
-    await waitUntil(() => pool.turnEntries(dispatchedRole.chatId).length >= 2)
+    await waitUntil(() => pool.turnEntries(dispatchedRole.chatId).filter(e => e.kind === 'turn').length >= 2)
 
     const syncRoleSend = await panel.send(dispatchedRole.chatId, '勾选同步追问', OWNER_A, true)
     expect(syncRoleSend.jobId).toBeDefined()
@@ -314,14 +319,14 @@ describe('D89 acpResume/start and direct chat send (C+)', () => {
 
     // Live session: permission resolver bridges ask -> completed.
     await panel.send(chatId, 'run tool while live', OWNER_A)
-    await waitUntil(() => pool.turnEntries(chatId).length === 1)
+    await waitUntil(() => pool.turnEntries(chatId).filter(e => e.kind === 'turn').length === 1)
     expect(liveResolver).toHaveBeenCalledTimes(1)
-    expect(pool.turnEntries(chatId)[0]).toMatchObject({ kind: 'turn', stopReason: 'completed', output: 'permitted' })
+    expect(pool.turnEntries(chatId).filter(e => e.kind === 'turn')[0]).toMatchObject({ kind: 'turn', stopReason: 'completed', output: 'permitted' })
 
     // Cold session (no live agent resolver): permission: ask fails closed -> aborted.
     liveResolver = undefined
     await panel.send(chatId, 'run tool while cold', OWNER_A)
-    await waitUntil(() => pool.turnEntries(chatId).length === 2)
-    expect(pool.turnEntries(chatId)[1]).toMatchObject({ kind: 'turn', stopReason: 'aborted' })
+    await waitUntil(() => pool.turnEntries(chatId).filter(e => e.kind === 'turn').length === 2)
+    expect(pool.turnEntries(chatId).filter(e => e.kind === 'turn')[1]).toMatchObject({ kind: 'turn', stopReason: 'aborted' })
   })
 })
