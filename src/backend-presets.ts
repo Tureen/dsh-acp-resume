@@ -9,20 +9,25 @@
  * @module acp-resume/backend-presets
  */
 import type { BackendVariantSpec } from './backend-status.js'
+import type { AgentEngineSetting } from './engine.js'
 
 export interface BackendPreset {
   readonly label: string
   readonly variants: readonly BackendVariantSpec[]
+  /** Default `--agent-engine` flag policy when user omits `agentEngine` (D140). */
+  readonly defaultAgentEngine?: AgentEngineSetting
 }
 
 export interface ResolvedBackendPreset {
   readonly label?: string
   readonly variants?: readonly BackendVariantSpec[]
+  readonly defaultAgentEngine?: AgentEngineSetting
 }
 
 export const BACKEND_PRESETS: Readonly<Record<string, BackendPreset>> = Object.freeze({
   'lingee-cli': {
     label: '灵基 CLI',
+    defaultAgentEngine: 'none',
     variants: [
       {
         id: 'local',
@@ -97,7 +102,41 @@ export function presetFor(
   const key = presetIdFor(backendId, command, args)
   if (key === undefined) return {}
   const preset = BACKEND_PRESETS[key]!
-  return { label: preset.label, variants: preset.variants }
+  return {
+    label: preset.label,
+    variants: preset.variants,
+    ...(preset.defaultAgentEngine === undefined ? {} : { defaultAgentEngine: preset.defaultAgentEngine }),
+  }
+}
+
+/**
+ * Default `agentEngine` when a named backend omits `agentEngine` (D140):
+ * - Only `kiro-cli` defaults to `'v3'` (`--agent-engine` is a Kiro-only KAS flag).
+ * - Lingee, agy, Codex, and all custom ACP CLIs default to `'none'`.
+ * User-supplied `agentEngine` ALWAYS takes precedence over this default.
+ */
+export function defaultAgentEngineFor(
+  backendId: string,
+  command: string,
+  args?: readonly string[],
+  protocol?: 'acp' | 'codex',
+): AgentEngineSetting {
+  if (protocol === 'codex') return 'none'
+  const presetKey = presetIdFor(backendId, command, args)
+  if (presetKey !== undefined) {
+    const presetDefault = BACKEND_PRESETS[presetKey]?.defaultAgentEngine
+    if (presetDefault !== undefined) return presetDefault
+  }
+  const cmdKey = commandStem(command)
+  if (cmdKey === 'kiro-cli') return 'v3'
+  if (SCRIPT_RUNNERS.has(cmdKey) && args !== undefined) {
+    for (const arg of args) {
+      if (arg.startsWith('-')) continue
+      if (commandStem(arg) === 'kiro-cli') return 'v3'
+      break
+    }
+  }
+  return 'none'
 }
 
 /**

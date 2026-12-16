@@ -42,7 +42,7 @@ import { mergeSessionChoices, readSessionChoices, readAcpSettings } from './acp-
 import type { ReportedSettings } from './backend-status.js'
 import { ACP_CLIENT_INFO } from './client-info.js'
 import { COMMAND_NOT_FOUND_GUIDANCE, isCommandNotFound } from './command-not-found.js'
-import { classifyFailure, type FailureKind } from './failure-class.js'
+import { AUTH_REQUIRED_JSONRPC_CODE, classifyFailure, isAuthFailure, type FailureKind } from './failure-class.js'
 import { permissionWasAllowed, resolvePermissionRequest, type PermissionRequestResolver } from './permission-request.js'
 import { deliverEvent, type PlanEntry, type ToolContent, type ToolLocation, type ToolPatch, type TurnContentBlock, type TurnEvent, type TurnEventSink } from './turn-events.js'
 
@@ -1207,8 +1207,18 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
                   }
                 }
               }
-            } catch {
-              // Catalog probe is strictly best-effort; readiness stays `ready`.
+            } catch (probeError) {
+              // D141: ACP agents (e.g. lingee-cli) pass `initialize` without checking login and reject
+              // `session/new` with `-32000` / "No login" / "Sign in". Surface auth failures as `login-required`
+              // instead of silently marking the backend `ready`; other catalog probe errors remain best-effort.
+              if (isAuthFailure(probeError)) {
+                throw new AcpConnectionError('ACP session probe requires authentication', {
+                  stage: 'new-session',
+                  category: 'protocol',
+                  jsonRpcCode: AUTH_REQUIRED_JSONRPC_CODE,
+                  cause: probeError,
+                })
+              }
             } finally {
               if (tempSessionId !== undefined && processOutcome === undefined) {
                 await Promise.race([
@@ -1757,6 +1767,16 @@ export async function openAcpAdmin(spec: AcpSessionSpec, signal?: AbortSignal): 
     await dispose().catch(() => {})
     signal?.removeEventListener('abort', onAbort)
     if (error instanceof AcpConnectionError) throw error
-    throw connectionError({ stage: 'initialize', category: 'transport' }, error)
+    const outcome = await Promise.race([
+      child.done.catch(() => undefined),
+      new Promise<undefined>(resolve => { setTimeout(() => { resolve(undefined) }, 200) }),
+    ])
+    const category: AcpFailureCategory = outcome !== undefined && (outcome.exitCode !== 0 || outcome.signal !== null)
+      ? 'process-exit'
+      : 'transport'
+    throw connectionError(
+      { stage: 'initialize', category, ...(outcome === undefined ? {} : { outcome }) },
+      error,
+    )
   }
 }

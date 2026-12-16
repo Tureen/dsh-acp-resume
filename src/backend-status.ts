@@ -130,6 +130,10 @@ export interface BackendStatus {
   readonly checkedAt?: number
   /** True when serving a cached probe result (e.g. instant boot restore or startup probe timeout). */
   readonly stale?: true
+  /** Safe, sanitized CLI login command (e.g. `lingee-cli login`) when `readiness === 'needs-login'` (D141). */
+  readonly loginCommand?: string
+  /** Optional sanitized environment hint for CLI login (e.g. `LINGEE_HOME=~/.lingee-biz`) (D141). Never carries secrets. */
+  readonly loginEnvHint?: string
 }
 
 export interface BackendStatusSnapshot {

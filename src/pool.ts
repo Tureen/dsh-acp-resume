@@ -54,6 +54,8 @@ import { mergeSessionChoices } from './acp-reported-settings.js'
 import type { BackendSelectableOptions, ChatOptions, Selection, SessionChoices } from './chat-options.js'
 import type { AcpAgentCapabilities, AcpConnection, AcpSessionSpec, AcpSteerMode, AcpSteerResult, OpenAcpMode } from './connection.js'
 import { AcpConnectionError, AcpSteerUnsupportedError, isLoadSessionMissing, openAcpAdmin, openAcpConnection } from './connection.js'
+import { classifyStartErrorDetails, extractDeepErrorDetail, extractExitCode, sanitizeStartErrorDetail, StartBotDiagnosticError } from './start-error.js'
+import { presetIdFor } from './backend-presets.js'
 import { openCodexConnection } from './connection-codex.js'
 import type { MainContextBridge } from './main-context-bridge.js'
 import {
@@ -594,6 +596,8 @@ export interface PoolSendHooks {
   readonly onBackendFallback?: (notice: string) => void
   /** Called once, before the prompt is sent, when a FRESH remote session replaces the saved one. */
   readonly onFreshSession?: (reason: FreshSessionReason) => void
+  /** Called once right after the connection is open/reconnected and `inFlight` is registered, before `prompt()` begins (D139). */
+  readonly onTurnStarted?: () => void
   /** Each assistant text chunk of this turn, in arrival order; their concatenation is `output`. */
   readonly onText?: (text: string) => void
   /** Resolves this turn's ACP permission request under `permission: ask`; absent fails closed. */
@@ -671,6 +675,8 @@ export interface PoolOptions {
   readonly outOfTurnFlushMs?: number
   /** Grace window (ms) after turn settle before closing a remaining group member queued for MCP refresh (default 200ms, 1.9.4 P0 Rev 3). */
   readonly dirtyMcpSettleGraceMs?: number
+  /** Best-effort handshake-only diagnostic timeout (ms) when a Lingee cloud/edge Bot fails to start (default 3000ms, D139). */
+  readonly cloudDiagTimeoutMs?: number
   /** Optional read-only backend readiness snapshot provider for Main Bot availability checks (D100 A2). */
   readonly backendStatus?: () => BackendStatusSnapshot
   /** Host admission for new chats, independent of existing chats' saved bindings. */
@@ -752,6 +758,10 @@ export interface InFlightTurn {
   readonly handoffRootPostSeq?: number
   /** Standalone `user-post` turn-log `seq` already written before prompt launch (D135 D). */
   readonly userPostSeq?: number
+  /** Current coarse execution phase derived from the live TurnTimeline (D137 volatile projection). */
+  readonly phase?: 'tool' | 'thought' | 'reply'
+  /** Epoch ms of the most recent live event on this in-flight turn (D137 volatile projection). */
+  readonly lastActivityAt?: number
 }
 
 /** An open window (`start` or reconnect) and the controller teardown aborts it with. */
@@ -830,6 +840,8 @@ interface LiveChat {
   busyPromise: Promise<unknown> | undefined
   /** The in-flight prompt's volatile panel projection; removed when this turn settles. */
   inFlight: InFlightTurn | undefined
+  /** Epoch ms of the most recent in-flight TurnEvent (D137 sorting). */
+  inFlightLastActivityAt?: number
   /** Set when a Group Room steers an in-flight 1:1 turn so its settled reply is written back to that room (D101-A). */
   steeredGroupReply?: {
     readonly groupId: string
@@ -880,7 +892,27 @@ function receiveEvent(this: LiveChat, event: TurnEvent): void {
     return
   }
   if (!timeline.apply(event)) return
+  this.inFlightLastActivityAt = Date.now()
   try { this.buffer?.touch() } catch { /* A failing viewer cannot break the turn or the job observer. */ }
+}
+
+/** Coarse running phase projected from a live TurnTimeline for cross-group status anchors (D137). */
+function inFlightPhaseFromTimeline(timeline: TurnTimeline | undefined): 'tool' | 'thought' | 'reply' | undefined {
+  if (timeline === undefined) return undefined
+  const blocks = timeline.snapshot().blocks
+  if (blocks.length === 0) return undefined
+  let latest: (typeof blocks)[number] | undefined
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    const b = blocks[i]!
+    if (b.kind === 'steer') continue
+    if (b.kind === 'tool' && (b.status === 'in_progress' || b.status === 'pending')) return 'tool'
+    if (latest === undefined) latest = b
+  }
+  if (latest === undefined) return undefined
+  if (latest.kind === 'tool') return 'tool'
+  if (latest.kind === 'thought') return 'thought'
+  if (latest.kind === 'text' && latest.text.trim() !== '') return 'reply'
+  return undefined
 }
 
 /** Maximum `title` length, in characters (code points, so a surrogate pair is never split). */
@@ -1474,7 +1506,19 @@ export class AcpSessionPool {
         backend,
         backendDisplay: this.displayBackend(backend),
         backendCount: this.backends.size,
-        ...(this.live.get(e.chatId)?.inFlight === undefined ? {} : { inFlight: this.live.get(e.chatId)?.inFlight }),
+        ...((): { readonly inFlight?: InFlightTurn } => {
+          const liveChat = this.live.get(e.chatId)
+          if (liveChat?.inFlight === undefined) return {}
+          const phase = inFlightPhaseFromTimeline(liveChat.timeline)
+          const lastActivityAt = liveChat.inFlightLastActivityAt ?? liveChat.inFlight.startedAt
+          return {
+            inFlight: {
+              ...liveChat.inFlight,
+              ...(phase === undefined ? {} : { phase }),
+              lastActivityAt,
+            },
+          }
+        })(),
         ...this.rowSettings(e.chatId),
         active,
         lastActive: e.lastActive,
@@ -2448,8 +2492,13 @@ export class AcpSessionPool {
         // A teardown-aborted window reports the teardown, not the startup race's abort text.
         this.assertLive()
         if (controller.signal.aborted && !isAborted(signal)) throw new Error(released, { cause: error })
-        this.logReconnectFailed(chatId, message, error)
-        throw error
+        const diagnosed = await this.diagnoseLingeeRuntimeFailure(
+          { backend: this.backendName(entry), ...(entry.botId === undefined ? {} : { botId: entry.botId }), cwd: entry.cwd },
+          error,
+        ).catch(() => undefined)
+        const finalError = diagnosed ?? error
+        this.logReconnectFailed(chatId, message, finalError)
+        throw finalError
       } finally {
         this.starting.delete(chatId)
       }
@@ -2496,10 +2545,12 @@ export class AcpSessionPool {
       ...(hooks.userPostSeq === undefined ? {} : { userPostSeq: hooks.userPostSeq }),
     }
     chat.inFlight = inFlight
+    chat.inFlightLastActivityAt = startedAt
     chat.steeredGroupReply = undefined
     chat.jobText = hooks.onText
     const timeline = new TurnTimeline()
     chat.timeline = timeline
+    try { hooks.onTurnStarted?.() } catch { /* an observer cannot break the send */ }
     const promptBlocks: AcpContentBlock[] = []
     if (entry.botId !== undefined) {
       const hasPriorTurn = !freshSession && ((entry.turnCount ?? 0) > 0 || this.turnLog.read(chatId).some(e => e.kind === 'turn'))
@@ -2556,6 +2607,7 @@ export class AcpSessionPool {
     if (hooks.fileBlocks !== undefined && hooks.fileBlocks.length > 0) {
       promptBlocks.push(...hooks.fileBlocks)
     }
+    let caughtTurnError: unknown
     try {
       // 1.9.3: When a Bot's model/effort was edited after this live session opened, apply the updated Bot
       // preference before the next turn unless this specific chat already has a per-session override.
@@ -2689,6 +2741,9 @@ export class AcpSessionPool {
         ...(structured.usage === undefined ? {} : { usage: structured.usage }),
         ...(compacted === true ? { compacted: true as const } : {}),
       }
+    } catch (turnError: unknown) {
+      caughtTurnError = turnError
+      throw turnError
     } finally {
       const steeredOnError = this.takeSteeredGroupReply(chat)
       if (steeredOnError !== undefined) {
@@ -2697,6 +2752,9 @@ export class AcpSessionPool {
           const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
           const turnSeq = lastTurn?.seq ?? 0
           const now = Date.now()
+          const errorDetails = caughtTurnError !== undefined
+            ? classifyStartErrorDetails(caughtTurnError, caughtTurnError instanceof AcpConnectionError ? caughtTurnError.stage : undefined)
+            : undefined
           this.appendGroupReplySafe(steeredOnError.groupId, {
             kind: 'reply',
             at: now,
@@ -2710,6 +2768,7 @@ export class AcpSessionPool {
             stopReason: 'error',
             durationMs: Math.max(0, now - startedAt),
             error: 'turn-failed',
+            ...(errorDetails === undefined ? {} : { errorDetails }),
           })
         }
       }
@@ -2718,7 +2777,10 @@ export class AcpSessionPool {
       chat.busy = false
       chat.busyPromise = undefined
       chat.jobText = undefined
-      if (chat.inFlight?.startedAt === startedAt) chat.inFlight = undefined
+      if (chat.inFlight?.startedAt === startedAt) {
+        chat.inFlight = undefined
+        chat.inFlightLastActivityAt = undefined
+      }
       if (chat.timeline === timeline) chat.timeline = undefined
       chat.buffer?.settle()
       chat.buffer = undefined
@@ -2770,6 +2832,9 @@ export class AcpSessionPool {
     // D93: the same refusal send() makes; checked here so a caller that does not await send() cannot lose the message.
     if (existing?.changing) throw new Error(`chat ${chatId} is changing session settings; try again when it finishes`)
     if (entry.remoteSessionId !== '') this.assertSameAgent(entry)
+    // D134 / D139: Check variant minVersion synchronously so version-gate mismatches reject immediately with exact guidance.
+    const sendBackend = this.backendFor(entry)
+    this.assertVariantMinVersion(sendBackend, this.resolveVariantFor(sendBackend, entry.botId))
   }
 
   /**
@@ -3145,7 +3210,7 @@ export class AcpSessionPool {
     return this.botMemory.append(botId, note, meta)
   }
 
-  /** Start a new ownerless standalone chat session owned by `botId` in its fixed creation workspace (D100 A5). */
+  /** Start a new ownerless standalone chat session owned by `botId` in its fixed creation workspace (D100 A5 / D139). */
   async startBotChat(botId: string, options: { readonly cwd?: string; readonly signal?: AbortSignal } = {}): Promise<PooledChatInfo> {
     this.assertLive()
     const bot = this.registry.getBot(botId)
@@ -3154,12 +3219,125 @@ export class AcpSessionPool {
     if (options.cwd !== undefined && options.cwd.trim() !== '' && resolve(options.cwd.trim()) !== resolve(fixedCwd)) {
       throw new Error('acp-resume: bot workspace is fixed after creation')
     }
-    return this.start(fixedCwd, options.signal, {
-      direct: true,
-      botId: bot.id,
-      label: bot.name,
-      ...(bot.backend === undefined ? {} : { backend: bot.backend }),
+    try {
+      return await this.start(fixedCwd, options.signal, {
+        direct: true,
+        botId: bot.id,
+        label: bot.name,
+        ...(bot.backend === undefined ? {} : { backend: bot.backend }),
+      })
+    } catch (error: unknown) {
+      const sanitized = sanitizeStartErrorDetail(error instanceof Error ? error.message : String(error))
+      this.opts.onWarn?.(
+        `acp-resume: startBotChat failed for bot ${bot.id} (${bot.name}, backend=${bot.backend ?? 'default'}, variant=${bot.variant ?? 'default'}): ${sanitized}`,
+      )
+      const diagnosed = await this.diagnoseLingeeRuntimeStartFailure(bot, fixedCwd, error).catch(() => undefined)
+      throw diagnosed ?? error
+    }
+  }
+
+  /** Thin wrapper for `startBotChat` (kept for D139 testability). */
+  private diagnoseLingeeRuntimeStartFailure(
+    bot: BotProfile,
+    cwd: string,
+    originalError: unknown,
+  ): Promise<StartBotDiagnosticError | undefined> {
+    return this.diagnoseLingeeRuntimeFailure(
+      { ...(bot.backend === undefined ? {} : { backend: bot.backend }), botId: bot.id, cwd },
+      originalError,
+    )
+  }
+
+  /**
+   * Best-effort active handshake diagnostic (`initialize` ONLY, no `session/new`, 3s timeout) when starting
+   * or reconnecting a Lingee `cloud` or `edge` Bot fails (D139). Never masks or crashes on probe errors.
+   */
+  private async diagnoseLingeeRuntimeFailure(
+    target: { readonly backend?: string; readonly botId?: string; readonly cwd: string },
+    originalError: unknown,
+  ): Promise<StartBotDiagnosticError | undefined> {
+    if (this.disposed) return undefined
+    const rawMsg = originalError instanceof Error ? originalError.message : String(originalError)
+    // Skip pre-spawn / deterministic rejections that never launched the CLI.
+    if (
+      rawMsg.includes('unknown backend')
+      || rawMsg.includes('workspace is fixed')
+      || rawMsg.includes('ENOENT')
+      || rawMsg.includes('already being provisioned')
+      || rawMsg.includes('in flight')
+      || /需\s+.+\s+≥\s+\d+\.\d+\.\d+/.test(rawMsg)
+    ) {
+      return undefined
+    }
+    const backendId = target.backend
+      ?? this.opts.backendStatus?.().defaultBackend?.trim()
+      ?? this.opts.dispatch?.newChatDefault?.()
+      ?? 'default'
+    const backendSpec = this.backends.get(backendId)
+    if (backendSpec === undefined || backendSpec.protocol === 'codex') return undefined
+    const rawArgs = backendSpec.rawArgs ?? backendSpec.specBase.args
+    const isLingee = presetIdFor(backendId, backendSpec.specBase.command, rawArgs) === 'lingee-cli'
+    if (!isLingee) return undefined
+
+    const resolvedSpawn = this.resolveSpawnSpec({
+      backend: backendId,
+      ...(target.botId === undefined ? {} : { botId: target.botId }),
     })
+    const variantId = resolvedSpawn.variant?.id
+    let runtimeMode: 'cloud' | 'edge' | undefined = variantId === 'cloud' || variantId === 'edge' ? variantId : undefined
+    if (runtimeMode === undefined) {
+      const rtIdx = resolvedSpawn.args.indexOf('--runtime')
+      const rtArg = rtIdx >= 0 ? resolvedSpawn.args[rtIdx + 1] : undefined
+      if (rtArg === 'cloud' || rtArg === 'edge') runtimeMode = rtArg
+    }
+    if (runtimeMode === undefined) return undefined
+
+    const originalDetail = extractDeepErrorDetail(originalError) || sanitizeStartErrorDetail(rawMsg)
+    const timeoutMs = this.opts.cloudDiagTimeoutMs ?? 3_000
+    const probeSignal = AbortSignal.timeout(timeoutMs)
+    const probeSpec: AcpSessionSpec = {
+      ...backendSpec.specBase,
+      command: resolvedSpawn.command,
+      args: [...resolvedSpawn.args],
+      cwd: target.cwd,
+      permission: 'reject',
+    }
+    try {
+      const admin = await openAcpAdmin(probeSpec, probeSignal)
+      await admin.dispose().catch(() => {})
+      // Handshake succeeded, so the failure happened during `session/new`.
+      return new StartBotDiagnosticError({
+        reason: 'cloud-session-failed',
+        variant: runtimeMode,
+        backend: backendId,
+        originalDetail,
+        cause: originalError,
+      })
+    } catch (probeError: unknown) {
+      const probeMsg = probeError instanceof Error ? probeError.message : String(probeError)
+      const timedOut = probeSignal.aborted
+        || (probeError instanceof Error && (probeError.name === 'TimeoutError' || probeError.name === 'AbortError'))
+        || /timed?\s*out|aborted/i.test(probeMsg)
+      if (timedOut) {
+        return new StartBotDiagnosticError({
+          reason: 'cloud-timeout',
+          variant: runtimeMode,
+          backend: backendId,
+          originalDetail,
+          cause: originalError,
+        })
+      }
+      const exitCode = extractExitCode(probeMsg) ?? extractExitCode(originalDetail) ?? extractExitCode(rawMsg)
+      return new StartBotDiagnosticError({
+        reason: 'cloud-handshake-failed',
+        variant: runtimeMode,
+        backend: backendId,
+        ...(exitCode === undefined ? {} : { exitCode }),
+        probeDetail: sanitizeStartErrorDetail(probeMsg),
+        originalDetail,
+        cause: originalError,
+      })
+    }
   }
 
   /** Delete a persistent Bot, cascading deletion of all its chats (and removing them from groups) + its `MEMORY.md`. */
@@ -3772,10 +3950,16 @@ export class AcpSessionPool {
       throw new GroupHostUnavailableError('backend-unready', targetName)
     }
     if (live === undefined) {
-      try {
-        this.assertSameAgent(entry)
-      } catch {
-        throw new GroupHostUnavailableError('backend-unready', targetName)
+      const backendSpec = this.backends.get(backendName)
+      if (backendSpec !== undefined) {
+        this.assertVariantMinVersion(backendSpec, this.resolveVariantFor(backendSpec, entry.botId), backendSnapshot)
+      }
+      if (entry.remoteSessionId !== '') {
+        try {
+          this.assertSameAgent(entry)
+        } catch {
+          throw new GroupHostUnavailableError('backend-unready', targetName)
+        }
       }
     }
     return { chatId: targetChatId, name: targetName }
@@ -4082,7 +4266,7 @@ export class AcpSessionPool {
             ...(result.freshSession ? { freshSession: true as const } : {}),
           })
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           const activities = this.takeTurnActivities(targetChatId)
           this.activeRoomPostSeqByChat.delete(targetChatId)
           if (this.registry.getGroup(groupId) === undefined) return
@@ -4090,7 +4274,10 @@ export class AcpSessionPool {
           const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
           const turnSeq = lastTurn?.seq ?? 0
           const now = Date.now()
-          // D31: never echo raw internal errors into the room log.
+          const connErr = error instanceof AcpConnectionError
+            ? error
+            : (error instanceof Error && error.cause instanceof AcpConnectionError ? error.cause : undefined)
+          const errorDetails = classifyStartErrorDetails(error, connErr?.stage)
           this.appendGroupReplySafe(groupId, {
             kind: 'reply',
             at: now,
@@ -4103,7 +4290,8 @@ export class AcpSessionPool {
             output: '',
             stopReason: 'error',
             durationMs: Math.max(0, now - startedAt),
-            error: 'turn-failed',
+            error: errorDetails.reason === 'start-failed' ? 'turn-failed' : errorDetails.reason,
+            errorDetails,
             ...(activities.length > 0 ? { activities } : {}),
           })
         })
@@ -4129,7 +4317,14 @@ export class AcpSessionPool {
     groupId: string,
     chatId: string,
     rawText: string,
-    options: { readonly signal?: AbortSignal; readonly direct?: boolean; readonly images?: readonly GroupPostImage[]; readonly files?: readonly GroupPostFile[] } = {},
+    options: {
+      readonly signal?: AbortSignal
+      readonly direct?: boolean
+      readonly images?: readonly GroupPostImage[]
+      readonly files?: readonly GroupPostFile[]
+      readonly onTurnStarted?: () => void
+      readonly onWakeError?: (error: unknown) => void
+    } = {},
   ): { readonly post: GroupUserPost; readonly wake: Promise<void> } {
     this.assertLive()
     const group = this.registry.getGroup(groupId)
@@ -4228,6 +4423,7 @@ export class AcpSessionPool {
       groupId,
       inReplyToSeq: post.seq,
       contextResources,
+      ...(options.onTurnStarted === undefined ? {} : { onTurnStarted: options.onTurnStarted }),
       ...(imageBlocks.length > 0 ? { imageBlocks } : {}),
       ...(fileBlocks.length > 0 ? { fileBlocks } : {}),
     })
@@ -4264,7 +4460,8 @@ export class AcpSessionPool {
           ...(result.freshSession ? { freshSession: true as const } : {}),
         })
       })
-      .catch(() => {
+      .catch((error: unknown) => {
+        try { options.onWakeError?.(error) } catch { /* observer cannot break wake settlement */ }
         const activities = this.takeTurnActivities(chatId)
         this.activeRoomPostSeqByChat.delete(chatId)
         if (this.registry.getGroup(groupId) === undefined) return
@@ -4272,6 +4469,10 @@ export class AcpSessionPool {
         const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
         const turnSeq = lastTurn?.seq ?? 0
         const now = Date.now()
+        const connErr = error instanceof AcpConnectionError
+          ? error
+          : (error instanceof Error && error.cause instanceof AcpConnectionError ? error.cause : undefined)
+        const errorDetails = classifyStartErrorDetails(error, connErr?.stage)
         this.appendGroupReplySafe(groupId, {
           kind: 'reply',
           at: now,
@@ -4284,7 +4485,8 @@ export class AcpSessionPool {
           output: '',
           stopReason: 'error',
           durationMs: Math.max(0, now - startedAt),
-          error: 'turn-failed',
+          error: errorDetails.reason === 'start-failed' ? 'turn-failed' : errorDetails.reason,
+          errorDetails,
           ...(activities.length > 0 ? { activities } : {}),
         })
       })
@@ -5038,8 +5240,33 @@ export class AcpSessionPool {
     }
 
     const now = Date.now()
+    // D138: Structured `propose_handoff(taskId)` marks a linked `doing`/`todo` task `blocked` immediately
+    // so mid-turn right-rail approval succeeds without waiting for reply settle (preserves `task.version`
+    // so same-turn `update_task` never collides; leaves `done` / already-`blocked` tasks untouched).
+    if (cleanTaskId !== undefined) {
+      const blockedOutcome = this.groupTasks.markBlockedOnHandoffProposal(
+        groupId,
+        cleanTaskId,
+        { kind: 'bot', chatId: callerChatId, name: callerPeer.name },
+        cleanSummary,
+      )
+      if (blockedOutcome !== undefined) {
+        const chars = Array.from(blockedOutcome.task.title.trim())
+        const summary = chars.length <= 20 ? chars.join('') : `${chars.slice(0, 20).join('')}…`
+        this.recordTurnActivity(callerChatId, {
+          kind: 'task-blocked',
+          taskId: blockedOutcome.task.id,
+          summary,
+          at: blockedOutcome.task.updatedAt,
+        })
+      }
+    }
+
     const existing = this.reconcileGroupHandoffs(groupId, now)
-    // Supersede an earlier pending proposal from this same active turn to the same target on the same matter.
+    // Supersede an earlier pending proposal from this same active turn (or bare task-only handoff for the same
+    // `(taskId, targetChatId)` created by `update_task(blocked)` earlier in the turn) so the structured card
+    // cleanly replaces it with zero duplicate cards.
+    const supersededIds = new Set<string>()
     const currentTurnProposed = this.turnProposedHandoffsByChat.get(callerChatId) ?? []
     for (const prev of currentTurnProposed) {
       if (prev.targetChatId !== targetPeer.chatId) continue
@@ -5047,7 +5274,8 @@ export class AcpSessionPool {
         || (cleanTaskId === undefined && prev.taskId === undefined)
       if (!sameMatter) continue
       const livePrev = existing.find(h => h.handoffId === prev.handoffId && h.state === 'pending')
-      if (livePrev !== undefined) {
+      if (livePrev !== undefined && !supersededIds.has(livePrev.handoffId)) {
+        supersededIds.add(livePrev.handoffId)
         this.appendGroupHandoffSafe(groupId, {
           kind: 'handoff',
           at: now,
@@ -5055,6 +5283,26 @@ export class AcpSessionPool {
           state: 'superseded',
           reason: 'replaced-by-newer',
         })
+      }
+    }
+    if (cleanTaskId !== undefined) {
+      for (const livePrev of existing) {
+        if (
+          livePrev.state === 'pending'
+          && livePrev.taskId === cleanTaskId
+          && livePrev.targetChatId === targetPeer.chatId
+          && livePrev.fromChatId === callerChatId
+          && !supersededIds.has(livePrev.handoffId)
+        ) {
+          supersededIds.add(livePrev.handoffId)
+          this.appendGroupHandoffSafe(groupId, {
+            kind: 'handoff',
+            at: now,
+            handoffId: livePrev.handoffId,
+            state: 'superseded',
+            reason: 'replaced-by-newer',
+          })
+        }
       }
     }
 
@@ -5939,7 +6187,7 @@ export class AcpSessionPool {
             ...(savedReply === undefined ? {} : { outcomeReplySeq: savedReply.seq }),
           })
         })
-        .catch(() => {
+        .catch((wakeError: unknown) => {
           const activities = this.takeTurnActivities(effectiveTargetChatId)
           this.activeRoomPostSeqByChat.delete(effectiveTargetChatId)
           if (this.registry.getGroup(groupId) === undefined) return
@@ -5947,6 +6195,10 @@ export class AcpSessionPool {
           const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
           const turnSeq = lastTurn?.seq ?? 0
           const settledAt = Date.now()
+          const errorDetails = classifyStartErrorDetails(
+            wakeError,
+            wakeError instanceof AcpConnectionError ? wakeError.stage : undefined,
+          )
           const savedReply = this.appendGroupReplySafe(groupId, {
             kind: 'reply',
             at: settledAt,
@@ -5960,6 +6212,7 @@ export class AcpSessionPool {
             stopReason: 'error',
             durationMs: Math.max(0, settledAt - startedAt),
             error: 'turn-failed',
+            errorDetails,
             ...(activities.length > 0 ? { activities } : {}),
             handoff: handoffMeta,
             handoffChain,
@@ -6129,7 +6382,7 @@ export class AcpSessionPool {
           ...(result.freshSession ? { freshSession: true as const } : {}),
         })
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         const activities = this.takeTurnActivities(chatId)
         this.activeRoomPostSeqByChat.delete(chatId)
         if (this.registry.getGroup(groupId) === undefined) return
@@ -6137,6 +6390,10 @@ export class AcpSessionPool {
         const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
         const turnSeq = lastTurn?.seq ?? 0
         const now = Date.now()
+        const connErr = error instanceof AcpConnectionError
+          ? error
+          : (error instanceof Error && error.cause instanceof AcpConnectionError ? error.cause : undefined)
+        const errorDetails = classifyStartErrorDetails(error, connErr?.stage)
         this.appendGroupReplySafe(groupId, {
           kind: 'reply',
           at: now,
@@ -6149,7 +6406,8 @@ export class AcpSessionPool {
           output: '',
           stopReason: 'error',
           durationMs: Math.max(0, now - startedAt),
-          error: 'turn-failed',
+          error: errorDetails.reason === 'start-failed' ? 'turn-failed' : errorDetails.reason,
+          errorDetails,
           ...(activities.length > 0 ? { activities } : {}),
         })
       })
@@ -7628,11 +7886,12 @@ export class AcpSessionPool {
       }
     }
     const cli = commandKind(backend.specBase.command)
+    const defaultEngine = cli === 'kiro-cli' ? 'v3' : 'none'
     const useSession = backend.modelSelect === 'session'
       || backend.specBase.sessionModel !== undefined
       || backend.specBase.sessionEffort !== undefined
       || cli === 'agy'
-      || (cli === 'kiro-cli' && (backend.agentEngine ?? 'v3') === 'v3')
+      || (cli === 'kiro-cli' && (backend.agentEngine ?? defaultEngine) === 'v3')
       || (backend.rawArgs === undefined && backend.modelSelect !== 'flag')
     const liveDefault = this.opts.backendDefaults?.()[backend.name]
     const hasLiveDefault = Boolean(liveDefault?.model?.trim() || liveDefault?.effort?.trim())
@@ -7644,7 +7903,7 @@ export class AcpSessionPool {
       } else {
         const combined = variantArgs.length === 0 ? backend.rawArgs : [...backend.rawArgs, ...variantArgs]
         args = buildChildArgs(combined, {
-          engine: backend.agentEngine ?? 'v3',
+          engine: backend.agentEngine ?? defaultEngine,
           modelSelect: useSession ? 'session' : 'flag',
           ...(effectiveModel === undefined ? {} : { model: effectiveModel }),
           ...(effectiveEffort === undefined ? {} : { effort: effectiveEffort }),

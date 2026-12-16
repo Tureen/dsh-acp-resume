@@ -16,6 +16,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { isBackendSelectableInPicker, resolveBackendVariant, type BackendStatus, type BackendVariantSpec } from '../backend-status.ts'
 import { variantMeetsMinVersion } from '../backend-compatibility.ts'
 import { effortKindFor, effortLevelsFor } from '../settings-rules.ts'
+import {
+  formatWorkbenchActionError as formatWorkbenchError,
+  WorkbenchErrorBanner,
+  type WorkbenchErrorDisplay,
+} from './workbench-error.tsx'
+export { formatWorkbenchActionError, WorkbenchErrorBanner, type WorkbenchErrorDisplay } from './workbench-error.tsx'
 import type {
   BackendSelectableOptions,
   BackendStatusSourceFace,
@@ -63,10 +69,6 @@ function utf8ByteLength(text: string): number {
 function formatByteCount(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   return `${(bytes / 1024).toFixed(1)} KB`
-}
-
-function isDuplicateBotError(error: unknown): boolean {
-  return error instanceof Error && error.message.toLowerCase().includes('already exists')
 }
 
 const styles = {
@@ -233,10 +235,52 @@ const styles = {
     whiteSpace: 'nowrap',
     minWidth: 0,
   },
+  errorBox: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 4,
+    minWidth: 0,
+  },
+  errorSummaryRow: {
+    display: 'flex',
+    alignItems: 'baseline',
+    gap: 8,
+    flexWrap: 'wrap',
+    minWidth: 0,
+  },
+  errorDetailToggle: {
+    ...GHOST_LINK_STYLE,
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-secondary)',
+    textDecoration: 'underline',
+    flexShrink: 0,
+  },
+  errorDetailBox: {
+    margin: 0,
+    padding: '6px 8px',
+    borderRadius: 6,
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-alias-bg-layer-2, transparent)',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: 1.45,
+    color: 'var(--dsw-alias-label-secondary)',
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+    maxHeight: 140,
+    overflowY: 'auto',
+  },
 } satisfies Record<string, CSSProperties>
 
 function unreadyReasonText(row: BackendStatus, t: PanelTranslate): string {
-  if (row.readiness === 'needs-login') return t('directChatBackendNeedsLogin', { name: row.label })
+  if (row.readiness === 'needs-login') {
+    if (row.loginCommand !== undefined && row.loginEnvHint !== undefined) {
+      return t('backendNeedsLoginTitleWithEnv', { command: row.loginCommand, env: row.loginEnvHint })
+    }
+    if (row.loginCommand !== undefined) {
+      return t('backendNeedsLoginTitleWithCommand', { command: row.loginCommand })
+    }
+    return t('backendNeedsLoginTitleGeneric')
+  }
   if (row.readiness === 'needs-configuration') return t('directChatBackendNeedsConfig', { name: row.label })
   if (row.readiness === 'unverified') return t('directChatBackendUnverified', { name: row.label })
   return t('directChatBackendUnavailable', { name: row.label })
@@ -318,14 +362,15 @@ function BackendPicker({
               ? t('backendUnverifiedVersionTitle', { version: row.version, range: row.range })
               : t('backendUnverifiedGenericBadge'))
           : undefined
-        const canRetry = !selectable && (row.reason === 'probe-timeout' || row.readiness === 'unverified') && backendStatus !== undefined
+        const canRetry = !selectable && (row.reason === 'probe-timeout' || row.readiness === 'unverified' || row.readiness === 'needs-login') && backendStatus !== undefined
+        const disabledReason = selectable ? undefined : unreadyReasonText(row, t)
         return (
           <div key={row.id} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
             <div style={{ flex: '1 1 auto', minWidth: 0 }}>
               <MenuItemButton
                 current={value === row.id}
                 disabled={!selectable}
-                disabledReason={selectable ? undefined : unreadyReasonText(row, t)}
+                disabledReason={disabledReason}
                 onSelect={() => { onChange(row.id); setOpen(false) }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, maxWidth: '100%' }}>
@@ -334,6 +379,12 @@ function BackendPicker({
                     <span style={{ flexShrink: 0 }}>
                       <Tag tone="warning">
                         <span data-backend-unverified-badge={row.id} title={unverifiedTitle}>{unverifiedBadge}</span>
+                      </Tag>
+                    </span>
+                  ) : row.readiness === 'needs-login' ? (
+                    <span style={{ flexShrink: 0 }}>
+                      <Tag tone="warning">
+                        <span data-backend-needs-login-badge={row.id} title={disabledReason}>{t('backendNeedsLoginBadge')}</span>
                       </Tag>
                     </span>
                   ) : null}
@@ -1006,7 +1057,7 @@ export function CreateBotModal({
   const [avatar, setAvatar] = useState<string | undefined>(undefined)
   const [cwd, setCwd] = useState<string | undefined>(initialCwd)
   const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
+  const [error, setError] = useState<WorkbenchErrorDisplay | string | undefined>(undefined)
   const composingRef = useRef(false)
 
   useEffect(() => {
@@ -1078,7 +1129,7 @@ export function CreateBotModal({
       })
       onClose()
     } catch (err: unknown) {
-      setError(isDuplicateBotError(err) ? t('workbenchBotDuplicateName') : t('workbenchActionFailed'))
+      setError(formatWorkbenchError(err, t))
     } finally {
       setSubmitting(false)
     }
@@ -1105,7 +1156,7 @@ export function CreateBotModal({
       )}
     >
       <div style={styles.form} data-create-bot-modal="">
-        {error !== undefined ? <p role="alert" style={styles.error}>{error}</p> : null}
+        <WorkbenchErrorBanner error={error} t={t} />
         <div style={styles.field}>
           <label style={styles.label} htmlFor="acp-create-bot-name">{t('workbenchBotNameLabel')}</label>
           <Input
@@ -1280,7 +1331,7 @@ export function CreateGroupModal({
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const [hostChatId, setHostChatId] = useState<string | undefined>(undefined)
   const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
+  const [error, setError] = useState<WorkbenchErrorDisplay | string | undefined>(undefined)
   const composingRef = useRef(false)
 
   useEffect(() => {
@@ -1331,8 +1382,8 @@ export function CreateGroupModal({
         memberChatIds: [...selected],
       })
       onClose()
-    } catch {
-      setError(t('workbenchActionFailed'))
+    } catch (err: unknown) {
+      setError(formatWorkbenchError(err, t))
     } finally {
       setSubmitting(false)
     }
@@ -1361,7 +1412,7 @@ export function CreateGroupModal({
       )}
     >
       <div style={styles.form} data-create-group-modal="">
-        {error !== undefined ? <p role="alert" style={styles.error}>{error}</p> : null}
+        <WorkbenchErrorBanner error={error} t={t} />
         <div style={styles.field}>
           <label style={styles.label} htmlFor="acp-create-group-name">{t('workbenchGroupNameLabel')}</label>
           <Input
@@ -1522,7 +1573,7 @@ export function BotSettingsModal({
   const [confirmResetSession, setConfirmResetSession] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [confirmVariantReset, setConfirmVariantReset] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
+  const [error, setError] = useState<WorkbenchErrorDisplay | string | undefined>(undefined)
   const composingRef = useRef(false)
 
   useEffect(() => {
@@ -1603,7 +1654,7 @@ export function BotSettingsModal({
       onClose()
     } catch (err: unknown) {
       setConfirmVariantReset(false)
-      setError(isDuplicateBotError(err) ? t('workbenchBotDuplicateName') : t('workbenchActionFailed'))
+      setError(formatWorkbenchError(err, t))
     } finally {
       setSaving(false)
     }
@@ -1632,8 +1683,8 @@ export function BotSettingsModal({
       await onDelete(bot.id)
       setConfirmDelete(false)
       onClose()
-    } catch {
-      setError(t('workbenchActionFailed'))
+    } catch (err: unknown) {
+      setError(formatWorkbenchError(err, t))
       setConfirmDelete(false)
     } finally {
       setSaving(false)
@@ -1664,7 +1715,7 @@ export function BotSettingsModal({
         )}
       >
         <div style={styles.form} data-bot-settings-modal="">
-          {error !== undefined ? <p role="alert" style={styles.error}>{error}</p> : null}
+          <WorkbenchErrorBanner error={error} t={t} />
           <div style={styles.field}>
             <label style={styles.label} htmlFor="acp-edit-bot-name">{t('workbenchBotNameLabel')}</label>
             <Input
@@ -1847,9 +1898,9 @@ export function BotSettingsModal({
                 setError(undefined)
                 void onResetSession(chat.chatId)
                   .then(() => { setConfirmResetSession(false) })
-                  .catch(() => {
+                  .catch((err: unknown) => {
                     setConfirmResetSession(false)
-                    setError(t('workbenchActionFailed'))
+                    setError(formatWorkbenchError(err, t))
                   })
                   .finally(() => { setResettingSession(false) })
               }}
@@ -1951,7 +2002,7 @@ export function GroupSettingsModal({
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [pendingForkCandidate, setPendingForkCandidate] = useState<EligibleGroupCandidate | undefined>(undefined)
   const [pendingJoinCandidate, setPendingJoinCandidate] = useState<EligibleGroupCandidate | undefined>(undefined)
-  const [error, setError] = useState<string | undefined>(undefined)
+  const [error, setError] = useState<WorkbenchErrorDisplay | string | undefined>(undefined)
   const composingRef = useRef(false)
 
   useEffect(() => {
@@ -1989,8 +2040,8 @@ export function GroupSettingsModal({
         ...(validHost === undefined ? {} : { hostChatId: validHost }),
       })
       onClose()
-    } catch {
-      setError(t('workbenchActionFailed'))
+    } catch (err: unknown) {
+      setError(formatWorkbenchError(err, t))
     } finally {
       setBusy(false)
     }
@@ -2004,8 +2055,8 @@ export function GroupSettingsModal({
       await onDelete(group.id)
       setConfirmDelete(false)
       onClose()
-    } catch {
-      setError(t('workbenchActionFailed'))
+    } catch (err: unknown) {
+      setError(formatWorkbenchError(err, t))
       setConfirmDelete(false)
     } finally {
       setBusy(false)
@@ -2022,10 +2073,10 @@ export function GroupSettingsModal({
         setPendingForkCandidate(undefined)
         setPendingJoinCandidate(undefined)
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         setPendingForkCandidate(undefined)
         setPendingJoinCandidate(undefined)
-        setError(t('workbenchActionFailed'))
+        setError(formatWorkbenchError(err, t))
       })
       .finally(() => { setBusy(false) })
   }
@@ -2052,7 +2103,7 @@ export function GroupSettingsModal({
         )}
       >
         <div style={styles.form} data-group-settings-modal="">
-          {error !== undefined ? <p role="alert" style={styles.error}>{error}</p> : null}
+          <WorkbenchErrorBanner error={error} t={t} />
           <div style={styles.field}>
             <label style={styles.label} htmlFor="acp-edit-group-name">{t('workbenchGroupNameLabel')}</label>
             <Input
@@ -2147,7 +2198,7 @@ export function GroupSettingsModal({
                             setBusy(true)
                             setError(undefined)
                             onRemoveMember(group.id, member.chatId)
-                              .catch(() => { setError(t('workbenchActionFailed')) })
+                              .catch((err: unknown) => { setError(formatWorkbenchError(err, t)) })
                               .finally(() => { setBusy(false) })
                           }}
                         >

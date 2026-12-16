@@ -67,7 +67,7 @@
 | **Antigravity**（`agy`） | 自动通过 `agy acp` 接入，支持跨进程 `session/load`、中途插话（`>=1.5.0` 代次接力）和按会话选模型与思考强度 `thought_level`（`low`、`medium`、`high`、`xhigh`，实际档位随模型而异）。 |
 | **Codex** | 通过私有 `codex app-server` 协议支持跨进程 `thread/resume`、原生插话、逐项审批与只读额度读取；支持零配置自动接入或命名后端覆盖。 |
 | **灵基 CLI**（`lingee-cli`） | 经 D121 七组真机准入（`>=0.2.6`；三档完整能力需 `>=0.2.7`），出厂预置显示名 **灵基 CLI** 与三档运行模式：**本地模式**（默认，完整支持续聊、群共享域 MCP、图片、模型/思考强度与 `session/delete`）、**端云模式**（`--runtime edge`，支持群共享域 MCP 与图片）与 **云端模式**（`--runtime cloud`，工具在云端沙箱运行，无本地工作区/本地技能与群共享域 MCP，建 Bot 时即告知）。 |
-| **自定义 ACP CLI** | 任意实现标准 stdio ACP 协议的外部 CLI（如 `opencode`、`gemini-cli` 或解释器包装脚本）；须设 `agentEngine: 'none'`，续聊/插话能力取决于目标 CLI。 |
+| **自定义 ACP CLI** | 任意实现标准 stdio ACP 协议的外部 CLI（如 `opencode`、`gemini-cli` 或解释器包装脚本）；默认 `agentEngine: 'none'`（不追加 Kiro 专用参数），续聊/插话能力取决于目标 CLI。 |
 
 插件默认开启 `discoverBackends: true`：启动时沿 DSH 可见 `PATH` 与显式配置检测 CLI，对照[内置后端兼容表](docs/backend-compatibility.md)校验版本（**只设下限、不设上限**，升级新版 CLI 不会被标成未验证；唯一上界是已停更的 Kiro V2 2.x 窗口 `<2.38.0`）。检测不创建会话、不发提示词。升级 CLI、登录或更改默认模型后，在右侧栏「后端状态」行点 **重新检测后端** 即可生效，无需重启。
 
@@ -131,7 +131,7 @@
 
 ### 接入灵基 CLI（本地模式 / 端云模式 / 云端模式）
 
-配置 `lingee-cli`（支持直连可执行文件或 `node .../lingee-cli.js acp` 包装）后**无需手写 `label` 或 `variants`**，插件出厂预置自动展示为 **灵基 CLI** 并提供三档运行模式（端云与云端完整能力需 `lingee-cli >= 0.2.7`，`0.2.6` 选择时界面自动提示升级）：
+配置 `lingee-cli`（支持直连可执行文件或 `node .../lingee-cli.js acp` 包装）后**无需手写 `label`、`variants` 或 `agentEngine`**（仅 Kiro 默认追加 `--agent-engine v3`，灵基及其他非 Kiro 后端默认 `'none'`），插件出厂预置自动展示为 **灵基 CLI** 并提供三档运行模式（端云与云端完整能力需 `lingee-cli >= 0.2.7`，`0.2.6` 选择时界面自动提示升级）：
 
 ```yaml
 - id: subagent-acp-resume
@@ -145,8 +145,7 @@
         protocol: acp
         command: /abs/path/to/lingee-cli   # 或 node，配合 args: [/abs/path/to/lingee-cli.js, acp]
         args: [acp]
-        agentEngine: none                  # 必填：避免追加 Kiro 的 --agent-engine v3
-        permission: ask                    # allow | reject | ask
+        permission: ask                    # allow | reject | ask（无需配 agentEngine，非 Kiro 默认 none）
         env:
           LINGEE_HOME: /Users/<you>/.local/share/lingee-cli/biz
 ```
@@ -163,7 +162,6 @@
         protocol: acp
         command: /abs/path/to/lingee-cli
         args: [acp]
-        agentEngine: none
         permission: ask
         env:
           LINGEE_HOME: /Users/<you>/.local/share/lingee-cli/biz
@@ -171,7 +169,6 @@
         protocol: acp
         command: /abs/path/to/lingee-cli
         args: [acp]
-        agentEngine: none
         permission: ask
         env:
           LINGEE_HOME: /Users/<you>/.local/share/lingee-cli/prod
@@ -192,7 +189,7 @@
       my-agent:
         command: /abs/path/to/my-acp-cli # 支持绝对路径；也可用解释器包装，如 command: node, args: [/abs/path/cli.js, acp]
         args: [acp]
-        agentEngine: none               # 必填：避免插件追加 Kiro 专属的 --agent-engine v3
+        permission: ask                   # 非 Kiro 后端默认 agentEngine: none，无需手写
         permission: ask                 # allow | reject | ask（命名后端默认 reject）
         modelSelect: session            # 若 CLI 不认 --model/--effort 旗标而支持会话级切换，设为 session
         env:
@@ -201,7 +198,7 @@
 ```
 
 接入核对清单：
-1. **必设 `agentEngine: 'none'`**：否则插件会追加 `--agent-engine v3`，不认识该参数的 CLI 会直接启动失败。
+1. **`agentEngine` 按后端自动默认**：仅 Kiro 默认追加 `--agent-engine v3`，灵基 CLI、`agy`、Codex 及所有命名自定义 ACP 后端默认 `'none'`（不追加 `--agent-engine`），无需手写；仅在确需覆盖时显式指定。
 2. **协议最低要求**：通过 stdio JSON-RPC 实现 ACP v1 的 `initialize`、`session/new`、`session/prompt`；支持跨进程续聊需在握手能力声明 `loadSession` 并实现 `session/load`。可选支持 `session/set_model` / `session/set_config_option`（单会话模型与强度切换）、`session/delete`（面板一并删远端）、`session_info_update`（会话标题）以及思考/工具/计划/用量/压缩 `session/update`。
 3. **版本探测**：插件通过 `<command> --version` 读取首行版本；对解释器包装命令（如 `node /path/cli.js acp`）自动探测 `[interpreter, script, '--version']`，不会误读裸 `node` 版本。
 4. **环境与权限隔离**：子进程默认在脱敏后的父环境中启动，需传递的 API Key 显式写入该后端的 `env`；桌面从 macOS Dock 启动常缺 `~/.local/bin` 等 PATH，建议 `command` 填绝对路径。
@@ -280,7 +277,7 @@ templates:
 | `providerName` | `'acp-resume'` | 否 | 一次性子代理 provider 注册名，宿主内须唯一（切勿与官方 `acp` 重名）。 |
 | `command` | 必填（bundle: `kiro-cli`） | 否 | 顶层 `default` 后端可执行文件；桌面 PATH 不全时填绝对路径。 |
 | `args` | `[]`（bundle: `[acp]`） | 否 | 传给 `command` 的启动参数；手写的旗标优先于自动追加项。 |
-| `agentEngine` | `'v3'` | 否 | `'v1' \| 'v2' \| 'v3' \| 'none'`。非 Kiro 后端须设 `'none'` 以免追加 `--agent-engine`。 |
+| `agentEngine` | 按后端自动（Kiro `'v3'`，非 Kiro `'none'`） | 否 | `'v1' \| 'v2' \| 'v3' \| 'none'`。仅 Kiro 默认 `'v3'`；顶层指向灵基 / `agy` / Codex 或任意非 Kiro 命名后端默认 `'none'`。 |
 | `model` | 未设 | 否 | 顶层后端固定模型 ID；省略时使用后端默认。 |
 | `modelSelect` | `'flag'` | 否 | `'flag'` 追加 `--model`/`--effort` 旗标；`'session'` 在建会话/重连后调用会话级设置（kiro v3、agy 选模型必填 `'session'`）。 |
 | `effort` | 未设 | 否 | 思考强度。`modelSelect: 'session'` 时 kiro 允许 `low`/`medium`/`high`/`xhigh`/`max`，agy 允许前四档。 |
@@ -308,7 +305,7 @@ templates:
 | --- | --- | --- |
 | `command` | 必填 | 后端可执行文件或解释器路径。 |
 | `args` | `[]` | 启动参数数组。 |
-| `agentEngine` | `'v3'` | `'v1' \| 'v2' \| 'v3' \| 'none'`；非 Kiro 务必设为 `'none'`。 |
+| `agentEngine` | 按后端自动（Kiro `'v3'`，其余 `'none'`） | `'v1' \| 'v2' \| 'v3' \| 'none'`；非 Kiro 命名后端默认 `'none'`，无需手写。 |
 | `protocol` | `'acp'` | `'acp'`（标准 ACP）或 `'codex'`（Codex `app-server` 私有协议）。 |
 | `model` / `effort` / `modelSelect` | 未设 / 未设 / `'flag'` | 同顶层定义；Codex 另支持 `effort` 档位 `low`–`ultra`（`ultra` 仅部分模型）。 |
 | `permission` | `'reject'` | `'allow' \| 'reject' \| 'ask'`。 |

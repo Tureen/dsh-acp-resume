@@ -22,7 +22,8 @@ import { isAbsolute, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { BackendStatusService, BackendStatusSnapshot } from './backend-status.js'
-import { AcpSteerUnsupportedError } from './connection.js'
+import { AcpConnectionError, AcpSteerUnsupportedError } from './connection.js'
+import { classifyStartErrorDetails, type StartErrorDetails } from './start-error.js'
 import { classifyFailure, isAuthFailure, type FailureKind } from './failure-class.js'
 import { openOrRevealHostPath, readWorkbenchFile, resolveWorkbenchPath, WorkbenchFileReadError, type WorkbenchFileErrorCode, type WorkbenchFilePreviewResult, type WorkbenchPathShell } from './workbench-file-reader.js'
 import type { LiveFrame } from './live-buffer.js'
@@ -52,17 +53,17 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     /** The owning session has reached its concurrent background job limit (D85). */
     'acp-resume/job-limit': Record<string, never>
     /** A turn is already in flight on this chat, or a role is already provisioning (D6/D85/D89). */
-    'acp-resume/chat-busy': { readonly chatId?: string }
+    'acp-resume/chat-busy': { readonly chatId?: string } & Partial<StartErrorDetails>
     /** The chat's backend does not support mid-turn steering (D85). */
     'acp-resume/steer-unsupported': { readonly chatId: string }
     /** No turn is currently in flight on this chat; send a new message instead (D85). */
     'acp-resume/no-in-flight': { readonly chatId: string }
-    /** Direct chat start requested a backend that is not configured (D89). */
-    'acp-resume/unknown-backend': Record<string, never>
-    /** Direct chat start failed because the backend CLI requires sign-in (D89). */
-    'acp-resume/login-required': Record<string, never>
-    /** Direct chat start failed because the backend executable is unavailable (D89). */
-    'acp-resume/backend-unavailable': Record<string, never>
+    /** Direct chat start requested a backend that is not configured (D89/D139). */
+    'acp-resume/unknown-backend': Partial<StartErrorDetails>
+    /** Direct chat start failed because the backend CLI requires sign-in (D89/D139). */
+    'acp-resume/login-required': Partial<StartErrorDetails>
+    /** Direct chat start failed because the backend executable is unavailable (D89/D139). */
+    'acp-resume/backend-unavailable': Partial<StartErrorDetails>
     /** Workbench file preview failed with a structured D101-G reason (1.9.3). */
     'acp-resume/file-preview-error': { readonly reason: WorkbenchFileErrorCode; readonly path?: string }
     /** Workbench reveal/open path failed with a structured reason (1.9.4). */
@@ -73,8 +74,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'acp-resume/group-image-error': { readonly reason: 'too-large' | 'unsupported-type' | 'invalid-data' | 'not-found' | 'unsupported-backend' }
     /** Direct role start requires a session workspace directory (D89). */
     'acp-resume/workspace-required': Record<string, never>
-    /** Direct chat start failed for an unclassified reason (D31/D89). */
-    'acp-resume/start-failed': Record<string, never>
+    /** Direct chat start failed with structured reason and sanitized detail (D31/D89/D139). */
+    'acp-resume/start-failed': Partial<StartErrorDetails>
     /** Workbench write rejected because caller is not an authenticated owner peer or target is not a standalone workbench chat (D96). */
     'acp-resume/workbench-forbidden': { readonly chatId?: string; readonly reason: 'owner-required' | 'not-workbench-chat' }
     /** Unmentioned group post refused because the group's Main Bot is unavailable/busy/deleted/removed (D100 A2, D31 safe). */
@@ -1496,7 +1497,7 @@ export class AcpResumePanelService extends TypertRemoteService {
       if (error instanceof Error && error.message.includes('exceeds maximum length')) {
         throw new RemoteError('acp-resume/post-too-long', 'group post exceeds maximum length', {})
       }
-      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not post message to group room', {})
+      throw this.mapStartError(error)
     }
   }
 
@@ -1934,17 +1935,17 @@ export class AcpResumePanelService extends TypertRemoteService {
         || (error instanceof Error && error.message.includes('already has a prompt in flight'))) {
         throw new RemoteError('acp-resume/chat-busy', 'chat already has a turn in flight', { chatId })
       }
-      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not retry group reply', {})
+      throw this.mapStartError(error)
     }
   }
 
-  private runDirectSend(
+  private async runDirectSend(
     id: string,
     message: string,
     permissionResolver: PermissionRequestResolver | undefined,
     images?: readonly GroupPostImage[],
     files?: readonly GroupPostFile[],
-  ): PanelSendResult {
+  ): Promise<PanelSendResult> {
     try {
       this.pool.assertSendable(id)
     } catch (error: unknown) {
@@ -1952,7 +1953,10 @@ export class AcpResumePanelService extends TypertRemoteService {
         || (error instanceof Error && error.message.includes('already has a prompt in flight'))) {
         throw new RemoteError('acp-resume/chat-busy', 'chat already has a turn in flight', { chatId: id })
       }
-      throw new RemoteError('gateway/bad-request', 'chat cannot accept a new message right now', {})
+      if (error instanceof Error && error.message.includes('changing session settings')) {
+        throw new RemoteError('gateway/bad-request', 'chat cannot accept a new message right now', {})
+      }
+      throw this.mapStartError(error)
     }
     let preparedImages: readonly GroupPostImage[] = []
     let imageBlocks: ReturnType<AcpSessionPool['prepareDirectImageSend']>['blocks'] = []
@@ -1988,6 +1992,7 @@ export class AcpResumePanelService extends TypertRemoteService {
         throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not attach files', {})
       }
     }
+    const isCold = this.pool.chatInfo(id)?.active !== true
     const controller = new AbortController()
     this.directControllers.add(controller)
     // D135 D: Persist standalone user-post immediately on send (diagnostic mirror, never throws)
@@ -1998,27 +2003,54 @@ export class AcpResumePanelService extends TypertRemoteService {
       preparedImages.length > 0 ? preparedImages : undefined,
       preparedFiles.length > 0 ? preparedFiles : undefined,
     )
+    let resolveStarted!: () => void
+    let rejectStarted!: (error: unknown) => void
+    let startedSettled = false
+    const started = new Promise<void>((resolve, reject) => {
+      resolveStarted = () => {
+        if (startedSettled) return
+        startedSettled = true
+        resolve()
+      }
+      rejectStarted = (error: unknown) => {
+        if (startedSettled) return
+        startedSettled = true
+        reject(error)
+      }
+    })
     const pending = this.pool.send(id, message, controller.signal, {
       permissionResolver,
+      onTurnStarted: () => { resolveStarted() },
       ...(userPostSeq === undefined ? {} : { userPostSeq }),
       ...(imageBlocks.length > 0 ? { imageBlocks } : {}),
       ...(preparedImages.length > 0 ? { images: preparedImages } : {}),
       ...(fileBlocks.length > 0 ? { fileBlocks } : {}),
       ...(preparedFiles.length > 0 ? { files: preparedFiles } : {}),
     })
-    void pending.catch(() => undefined).finally(() => {
-      this.directControllers.delete(controller)
-    })
+    void pending
+      .then(() => { resolveStarted() }, (error: unknown) => { rejectStarted(error) })
+      .finally(() => {
+        this.directControllers.delete(controller)
+      })
+    if (isCold) {
+      try {
+        await started
+      } catch (error: unknown) {
+        throw this.mapStartError(error)
+      }
+    } else {
+      void started.catch(() => undefined)
+    }
     return { direct: true }
   }
 
-  private runGroupMemberSend(
+  private async runGroupMemberSend(
     groupId: string,
     id: string,
     message: string,
     images?: readonly GroupPostImage[],
     files?: readonly GroupPostFile[],
-  ): PanelSendResult {
+  ): Promise<PanelSendResult> {
     try {
       this.pool.assertSendable(id)
     } catch (error: unknown) {
@@ -2026,20 +2058,48 @@ export class AcpResumePanelService extends TypertRemoteService {
         || (error instanceof Error && error.message.includes('already has a prompt in flight'))) {
         throw new RemoteError('acp-resume/chat-busy', 'chat already has a turn in flight', { chatId: id })
       }
-      throw new RemoteError('gateway/bad-request', 'chat cannot accept a new message right now', {})
+      if (error instanceof Error && error.message.includes('changing session settings')) {
+        throw new RemoteError('gateway/bad-request', 'chat cannot accept a new message right now', {})
+      }
+      throw this.mapStartError(error)
     }
+    const isCold = this.pool.chatInfo(id)?.active !== true
     const controller = new AbortController()
     this.directControllers.add(controller)
+    let resolveStarted!: () => void
+    let rejectStarted!: (error: unknown) => void
+    let startedSettled = false
+    const started = new Promise<void>((resolve, reject) => {
+      resolveStarted = () => {
+        if (startedSettled) return
+        startedSettled = true
+        resolve()
+      }
+      rejectStarted = (error: unknown) => {
+        if (startedSettled) return
+        startedSettled = true
+        reject(error)
+      }
+    })
     try {
       const { wake } = this.pool.postToGroupMember(groupId, id, message, {
         signal: controller.signal,
         direct: true,
+        onTurnStarted: () => { resolveStarted() },
+        onWakeError: (error: unknown) => { rejectStarted(error) },
         ...(images === undefined ? {} : { images }),
         ...(files === undefined ? {} : { files }),
       })
-      void wake.catch(() => undefined).finally(() => {
-        this.directControllers.delete(controller)
-      })
+      void wake
+        .then(() => { resolveStarted() }, (error: unknown) => { rejectStarted(error) })
+        .finally(() => {
+          this.directControllers.delete(controller)
+        })
+      if (isCold) {
+        await started
+      } else {
+        void started.catch(() => undefined)
+      }
       return { direct: true }
     } catch (error: unknown) {
       this.directControllers.delete(controller)
@@ -2058,7 +2118,7 @@ export class AcpResumePanelService extends TypertRemoteService {
       if (error instanceof Error && error.message.includes('exceeds maximum length')) {
         throw new RemoteError('acp-resume/post-too-long', 'group post exceeds maximum length', {})
       }
-      throw new RemoteError('gateway/bad-request', 'chat cannot accept a new message right now', {})
+      throw this.mapStartError(error)
     }
   }
 
@@ -2084,21 +2144,7 @@ export class AcpResumePanelService extends TypertRemoteService {
   }
 
   private mapStartError(error: unknown): RemoteError {
-    if (error instanceof RemoteError) return error
-    const text = error instanceof Error ? error.message : ''
-    if (text.includes('unknown backend')) {
-      return new RemoteError('acp-resume/unknown-backend', 'requested backend is not configured', {})
-    }
-    if (text.includes('Sign in') || text.includes('login-required') || text.includes('-32000')) {
-      return new RemoteError('acp-resume/login-required', 'backend requires login before opening a chat', {})
-    }
-    if (text.includes('not found') || text.includes('ENOENT')) {
-      return new RemoteError('acp-resume/backend-unavailable', 'backend executable is unavailable', {})
-    }
-    if (text.includes('in flight') || text.includes('already being provisioned')) {
-      return new RemoteError('acp-resume/chat-busy', 'role is already starting a chat', {})
-    }
-    return new RemoteError('acp-resume/start-failed', 'could not start direct ACP chat', {})
+    return mapStartError(error)
   }
 
   private async settingResult(operation: Promise<void>): Promise<null> {
@@ -2170,5 +2216,46 @@ export class AcpResumePanelService extends TypertRemoteService {
       throw new RemoteError('acp-resume/unknown-chat', `acp-resume: unknown chat ${chatId}`, { chatId })
     }
     return chatId
+  }
+}
+
+/**
+ * Map a host chat/Bot start or send error into a structured `RemoteError` with `reason` classification
+ * and a sanitized `detail` (single source of truth via `classifyStartErrorDetails`, D139 / D142).
+ */
+export function mapStartError(error: unknown): RemoteError {
+  if (error instanceof RemoteError) return error
+  const cause = error instanceof Error ? error.cause : undefined
+  const connErr = error instanceof AcpConnectionError
+    ? error
+    : (cause instanceof AcpConnectionError ? cause : undefined)
+  const details = classifyStartErrorDetails(error, connErr?.stage)
+  switch (details.reason) {
+    case 'unknown-backend':
+      return new RemoteError('acp-resume/unknown-backend', 'requested backend is not configured', details)
+    case 'login-required':
+      return new RemoteError('acp-resume/login-required', 'backend requires login before opening a chat', details)
+    case 'backend-unavailable':
+      return new RemoteError('acp-resume/backend-unavailable', 'backend executable is unavailable', details)
+    case 'chat-busy':
+      return new RemoteError('acp-resume/chat-busy', 'role is already starting a chat', details)
+    case 'cloud-session-failed':
+      return new RemoteError('acp-resume/start-failed', 'could not open cloud/edge session', details)
+    case 'cloud-timeout':
+      return new RemoteError('acp-resume/start-failed', 'cloud/edge handshake timed out', details)
+    case 'cloud-handshake-failed':
+      return new RemoteError('acp-resume/start-failed', 'cloud/edge handshake failed', details)
+    case 'version-min-not-met':
+      return new RemoteError('acp-resume/start-failed', 'backend version does not meet variant requirement', details)
+    case 'spawn-exit':
+      return new RemoteError('acp-resume/start-failed', `backend exited with code ${details.exitCode ?? 1}`, details)
+    case 'handshake-failed':
+      return new RemoteError('acp-resume/start-failed', 'backend handshake failed', details)
+    case 'session-open-failed':
+      return new RemoteError('acp-resume/start-failed', 'backend rejected session/new', details)
+    case 'invalid-config':
+      return new RemoteError('acp-resume/start-failed', 'invalid backend or workspace configuration', details)
+    default:
+      return new RemoteError('acp-resume/start-failed', 'could not start direct ACP chat', details)
   }
 }

@@ -12,6 +12,7 @@ import { isAuthFailure, type FailureKind } from '../failure-class.ts'
 import {
   ConversationTurnHeader,
   ConversationUserRow,
+  FloatingViewportCorner,
   FlowTurnRail,
   JumpToBottomButton,
   LoadOlderBar,
@@ -26,6 +27,7 @@ import { shortenDisplayPath } from './path-display.ts'
 import type { FollowTurn } from './live-source.ts'
 import type { LiveFrame } from '../live-buffer.ts'
 import { panelActionError, panelChatActionError } from './chats-source.ts'
+import { WorkbenchErrorBanner } from './workbench-error.tsx'
 import { PanelFeatureGate } from './PanelFeatureGate.tsx'
 import { parseChatAddress } from './chat-address.ts'
 import { chatDraftKey, readComposerDraft, writeComposerDraft } from './draft-storage.ts'
@@ -1330,7 +1332,7 @@ function DetailComposer({
   }, [draftKey])
   const [syncOwner, setSyncOwner] = useState(false)
   const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<{ readonly message: string; readonly showOpenOwner?: true } | undefined>(undefined)
+  const [error, setError] = useState<{ readonly message: string; readonly detail?: string; readonly showOpenOwner?: true } | undefined>(undefined)
   const [stagedImages, setStagedImages] = useState<readonly StagedDetailImage[]>([])
   const [stagedFiles, setStagedFiles] = useState<readonly StagedDetailFile[]>([])
   const [draggingFiles, setDraggingFiles] = useState(false)
@@ -1584,18 +1586,22 @@ function DetailComposer({
     >
       {error !== undefined ? (
         <div style={styles.composerErrorRow} role="alert" data-composer-error="">
-          <p style={styles.error}>{error.message}</p>
-          {error.showOpenOwner === true && openSession !== undefined && chat.ownerSessionId !== undefined ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              style={{ height: 22, padding: '0 4px', fontSize: FONT_SIZE_SMALL, border: 'none', boxShadow: 'none', color: 'var(--dsw-alias-link, var(--dsw-alias-label-secondary))' }}
-              data-composer-open-owner=""
-              onClick={() => { openSession(chat.ownerSessionId!) }}
-            >
-              {t('monitorBackToSession')}
-            </Button>
-          ) : null}
+          <WorkbenchErrorBanner
+            error={{ summary: error.message, ...(error.detail === undefined ? {} : { detail: error.detail }) }}
+            inline
+            action={error.showOpenOwner === true && openSession !== undefined && chat.ownerSessionId !== undefined ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                style={{ height: 22, padding: '0 4px', fontSize: FONT_SIZE_SMALL, border: 'none', boxShadow: 'none', color: 'var(--dsw-alias-link, var(--dsw-alias-label-secondary))' }}
+                data-composer-open-owner=""
+                onClick={() => { openSession(chat.ownerSessionId!) }}
+              >
+                {t('monitorBackToSession')}
+              </Button>
+            ) : undefined}
+            t={t}
+          />
         </div>
       ) : null}
       <div
@@ -1903,6 +1909,8 @@ export interface ChatDetailBodyProps {
   readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
   /** D101-G: Reveal/open a file path on the host OS via `session/openWorkspacePath`. */
   readonly onOpenWorkspacePath?: OpenWorkspacePathFn
+  /** D137: Global running Bot anchor pill stacked above JumpToBottomButton in the scroll viewport corner. */
+  readonly floatingRunningAnchor?: ReactNode
   readonly t: PanelTranslate
 }
 
@@ -1912,7 +1920,7 @@ export interface ChatDetailBodyProps {
  * `main` full-width monitor (`readOnly: true`, zero write controls).
  */
 export function ChatDetailBody({
-  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, groupNameOverride, breadcrumb, headerAction, headerSubbar, extraMenuEntries, onExtraMenuSelect, settings, currentSessionId, sendMessage, steerTurn, uploadChatImage, uploadChatFile, readChatImage, openSession, close, purge, closeTab, onOpenSidebarFile, onPreviewFile, onOpenWorkspacePath, follow, tabSignal, tabVisible, t,
+  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, groupNameOverride, breadcrumb, headerAction, headerSubbar, extraMenuEntries, onExtraMenuSelect, settings, currentSessionId, sendMessage, steerTurn, uploadChatImage, uploadChatFile, readChatImage, openSession, close, purge, closeTab, onOpenSidebarFile, onPreviewFile, onOpenWorkspacePath, floatingRunningAnchor, follow, tabSignal, tabVisible, t,
 }: ChatDetailBodyProps): ReactNode {
   const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot)
   // At most ONE turn's process timeline is expanded across the whole conversation (D62 / D77 / D101-D).
@@ -2593,12 +2601,16 @@ export function ChatDetailBody({
           onNavigate={locateChatFlowIndex}
           t={t}
         />
-        <JumpToBottomButton
-          visible={!chatScroll.followingTail || frozenNewTurns > 0}
-          badge={frozenNewTurns > 0 ? t('roomNewRepliesBadge', { count: frozenNewTurns }) : undefined}
-          onClick={scrollChatToBottom}
-          t={t}
-        />
+        <FloatingViewportCorner>
+          {floatingRunningAnchor}
+          <JumpToBottomButton
+            stacked
+            visible={!chatScroll.followingTail || frozenNewTurns > 0}
+            badge={frozenNewTurns > 0 ? t('roomNewRepliesBadge', { count: frozenNewTurns }) : undefined}
+            onClick={scrollChatToBottom}
+            t={t}
+          />
+        </FloatingViewportCorner>
       </div>
       {!readOnly && chat !== undefined && (sendMessage !== undefined || steerTurn !== undefined) && (
         (currentSessionId !== undefined && chat.ownerSessionId === currentSessionId)

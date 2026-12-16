@@ -30,6 +30,7 @@ import {
   CONVERSATION_BODY_TYPOGRAPHY,
   ConversationTurnHeader,
   ConversationUserRow,
+  FloatingViewportCorner,
   FlowTurnRail,
   JumpToBottomButton,
   READING_COLUMN_STYLE,
@@ -42,6 +43,7 @@ import { filterMentionCandidates } from './mention-pinyin.ts'
 import { isBackendFaultReply } from './backend-fault-reply.ts'
 import { buildOrderedRoomFlowItems, type OrderedRoomFlowItem } from './room-flow-order.ts'
 import { ContextRingIcon, formatUsedPercent, UsageBar, usagePercentOf, usageVisible } from './turn-status.tsx'
+import { formatWorkbenchActionError, hasStructuredStartError, WorkbenchErrorBanner, type WorkbenchErrorDisplay } from './workbench-error.tsx'
 import { groupDraftKey, groupFocusDraftKey, readComposerDraft, writeComposerDraft } from './draft-storage.ts'
 import type { FollowTurn } from './live-source.ts'
 import type { LiveFrame } from '../live-buffer.ts'
@@ -706,7 +708,19 @@ export function mapRoomPostError(error: unknown, t: PanelTranslate): string {
       }
     }
   }
+  if (hasStructuredStartError(error)) {
+    return formatWorkbenchActionError(error, t).summary
+  }
   return t('roomPostError')
+}
+
+function mapRoomPostErrorDisplay(error: unknown, t: PanelTranslate): WorkbenchErrorDisplay {
+  const mapped = mapRoomPostError(error, t)
+  if (hasStructuredStartError(error)) {
+    const formatted = formatWorkbenchActionError(error, t)
+    return formatted
+  }
+  return { summary: mapped }
 }
 
 const NOOP_SUBSCRIBE = (): (() => void) => () => {}
@@ -3269,11 +3283,17 @@ const GroupReplyCard = memo(function GroupReplyCard({
       {isActiveError ? (
         <div style={styles.replyErrorRow} role="alert" data-room-error-kind={entry.error ?? 'error'}>
           {!hasMainOutput ? (
-            <p style={styles.errorText}>
-              {entry.error === 'auth-required'
-                ? authGuideForBackend(backendDisplay, t)
-                : t('roomReplyError')}
-            </p>
+            entry.error === 'auth-required' ? (
+              <p style={styles.errorText}>{authGuideForBackend(backendDisplay, t)}</p>
+            ) : entry.errorDetails !== undefined ? (
+              <WorkbenchErrorBanner
+                error={formatWorkbenchActionError({ code: 'acp-resume/start-failed', details: entry.errorDetails }, t)}
+                inline
+                t={t}
+              />
+            ) : (
+              <p style={styles.errorText}>{t('roomReplyError')}</p>
+            )
           ) : null}
           {onRetry !== undefined && !memberInFlight && !authorDeleted ? (
             <Button size="sm" variant="outline" data-room-retry-reply={entry.seq} onClick={handleRetry}>
@@ -4015,6 +4035,8 @@ export interface GroupRoomViewProps {
   readonly onOptimisticRunningChange?: (chatIds: readonly string[]) => void
   /** D123: Reports the highest Bot reply seq actually seen by the user (room open + at bottom + page visible). */
   readonly onSeenGroupReply?: (groupId: string, seq: number) => void
+  /** D137: Global running Bot anchor pill stacked above JumpToBottomButton in the scroll viewport corner. */
+  readonly floatingRunningAnchor?: ReactNode
   readonly t: PanelTranslate
 }
 
@@ -4098,6 +4120,7 @@ export function GroupRoomView({
   onReadImage,
   onOptimisticRunningChange,
   onSeenGroupReply,
+  floatingRunningAnchor,
   t,
 }: GroupRoomViewProps): ReactNode {
   // Unsubscribe when hidden/leaving room so polling stops immediately (D46).
@@ -4114,6 +4137,10 @@ export function GroupRoomView({
   // 1.9.4.1 Bug ④-2: Collapsing a card is a reading action — keep tail-following paused so shrinking
   // content does not yank `scrollTop` down by 124px; resume only on explicit `↓`, send, or group switch.
   const [collapsePausedFollow, setCollapsePausedFollow] = useState(false)
+  // D137: Pause auto-bottom anchoring when explicitly locating a non-tail running card so VirtualizedFlowList never overrides scrollToIndex.
+  const [locatePausedFollow, setLocatePausedFollow] = useState(false)
+  const handledLocateNonceRef = useRef<number | undefined>(undefined)
+  const pendingLocate = locateRunningChat !== undefined && handledLocateNonceRef.current !== locateRunningChat.nonce
   const expandedKey = expandedState?.key
   const flowItemsRef = useRef<readonly OrderedRoomFlowItem<ResolvedRoomMember>[]>([])
   const toggleExpanded = useCallback((key: string, opts?: { readonly openProcess?: boolean }) => {
@@ -4590,7 +4617,7 @@ export function GroupRoomView({
     })
   }, [])
   const [submitting, setSubmitting] = useState(false)
-  const [postError, setPostError] = useState<string | undefined>(undefined)
+  const [postError, setPostError] = useState<WorkbenchErrorDisplay | string | undefined>(undefined)
   const [postErrorNeedsSettings, setPostErrorNeedsSettings] = useState(false)
   const [statusNotice, setStatusNotice] = useState<string | undefined>(undefined)
   const submittingRef = useRef(false)
@@ -4799,6 +4826,7 @@ export function GroupRoomView({
 
   const scrollRoomToBottom = useCallback(() => {
     setCollapsePausedFollow(false)
+    setLocatePausedFollow(false)
     setExpandedState(undefined)
     roomScroll.scrollToBottom()
   }, [roomScroll])
@@ -4948,7 +4976,7 @@ export function GroupRoomView({
     setStoppingChats(prev => new Set(prev).add(chatId))
     void onStopMember(chatId)
       .then(() => source.refresh())
-      .catch((error: unknown) => { setPostError(mapRoomPostError(error, t)) })
+      .catch((error: unknown) => { setPostError(mapRoomPostErrorDisplay(error, t)) })
       .finally(() => {
         setStoppingChats(prev => {
           if (!prev.has(chatId)) return prev
@@ -4967,7 +4995,7 @@ export function GroupRoomView({
     void onResetSession(chatId)
       .then(() => Promise.all([source.refresh(), source.domain?.refresh()]))
       .then(() => { onRefreshGroup?.() })
-      .catch((error: unknown) => { setPostError(mapRoomPostError(error, t)) })
+      .catch((error: unknown) => { setPostError(mapRoomPostErrorDisplay(error, t)) })
       .finally(() => {
         setResettingChats(prev => {
           if (!prev.has(chatId)) return prev
@@ -5236,7 +5264,7 @@ export function GroupRoomView({
         void source.refresh()
         onRefreshGroup?.()
       })
-      .catch((error: unknown) => { setPostError(mapRoomPostError(error, t)) })
+      .catch((error: unknown) => { setPostError(mapRoomPostErrorDisplay(error, t)) })
   }, [activeGroup.hostChatId, activeGroup.id, handleQuickReply, implicitTarget?.chatId, members, onRefreshGroup, onUpdateGroupHost, source, t])
 
   // 1.9.4 + D123 Decision #3: Image & file paste / drag-and-drop / picker state & Lightbox viewer (shared by Group Room + Focus Direct View).
@@ -5469,7 +5497,7 @@ export function GroupRoomView({
             return next
           })
         }
-        setPostError(mapRoomPostError(error, t))
+        setPostError(mapRoomPostErrorDisplay(error, t))
       } finally {
         submittingRef.current = false
         setSubmitting(false)
@@ -5556,15 +5584,29 @@ export function GroupRoomView({
         return next
       })
       const notices: string[] = []
+      const backendSkipReasons: string[] = []
       for (const skip of res.skipped) {
         const skipName = skip.name ?? members.find(m => m.chatId === skip.chatId)?.name ?? skip.chatId
         if (skip.reason === 'steer-unsupported') {
           notices.push(t('roomSteerUnsupported', { name: skipName }))
         } else if (skip.reason === 'backend-unavailable:command-changed') {
           notices.push(t('roomSkippedCommandChanged', { name: skipName }))
+        } else if (skip.reason === 'backend-unavailable:auth-required') {
+          backendSkipReasons.push(t('roomHostBackendLogin', { name: skipName }))
+        } else if (skip.reason === 'backend-unavailable:not-installed') {
+          backendSkipReasons.push(t('roomHostBackendMissing', { name: skipName }))
+        } else if (skip.reason.startsWith('backend-unavailable:')) {
+          const rawReason = skip.reason.slice('backend-unavailable:'.length).trim()
+          backendSkipReasons.push(rawReason !== '' ? t('workbenchActionFailedReason', { reason: rawReason }) : t('roomHostBackendUnready', { name: skipName }))
         } else {
           notices.push(t('roomSkippedBusy'))
         }
+      }
+      if (backendSkipReasons.length > 0 && res.wokenChatIds.length === 0 && (res.steeredChatIds?.length ?? 0) === 0) {
+        const combined = backendSkipReasons.join(t('roomNoticeJoiner'))
+        setPostError({ summary: combined, detail: combined })
+      } else {
+        if (backendSkipReasons.length > 0) notices.push(...backendSkipReasons)
       }
       if (notices.length > 0) setStatusNotice(notices.join(t('roomNoticeJoiner')))
       await source.refresh()
@@ -5583,7 +5625,7 @@ export function GroupRoomView({
         void source.refresh()
         onRefreshGroup?.()
       }
-      setPostError(mapRoomPostError(error, t))
+      setPostError(mapRoomPostErrorDisplay(error, t))
       setPostErrorNeedsSettings(isHostSettingsError(error))
     } finally {
       submittingRef.current = false
@@ -5614,7 +5656,7 @@ export function GroupRoomView({
           next.delete(reply.chatId)
           return next
         })
-        setPostError(mapRoomPostError(error, t))
+        setPostError(mapRoomPostErrorDisplay(error, t))
       })
   }, [activeGroup.id, onRetryReply, replyCountByChat, source, t])
 
@@ -5703,27 +5745,44 @@ export function GroupRoomView({
     triggerFlash(key)
   }, [flowItems.length, getFlowItemKey, triggerFlash])
 
-  const locateMemberCard = useCallback((chatId: string) => {
+  const locateMemberCard = useCallback((chatId: string): number => {
     for (let i = flowItems.length - 1; i >= 0; i -= 1) {
       const item = flowItems[i]!
       if ((item.kind === 'running' || item.kind === 'connecting') && item.member.chatId === chatId) {
         locateFlowIndex(i)
-        return
+        return i
       }
     }
     for (let i = flowItems.length - 1; i >= 0; i -= 1) {
       const item = flowItems[i]!
       if (item.kind === 'reply' && item.entry.chatId === chatId) {
         locateFlowIndex(i)
-        return
+        return i
       }
     }
+    return -1
   }, [flowItems, locateFlowIndex])
 
   useEffect(() => {
     if (locateRunningChat === undefined) return
-    locateMemberCard(locateRunningChat.chatId)
-  }, [locateMemberCard, locateRunningChat])
+    if (handledLocateNonceRef.current === locateRunningChat.nonce) return
+    if (snapshot.status === 'loading') return
+    const virtualizer = roomVirtualizerRef.current
+    // Wait until TanStack Virtual has attached `scrollElement` (React runs child layout effects
+    // before parent host refs attach on initial mount; `roomScroll.jumpNonce` bumps right after).
+    if (virtualizer === null || virtualizer.scrollElement === null) return
+    const idx = locateMemberCard(locateRunningChat.chatId)
+    handledLocateNonceRef.current = locateRunningChat.nonce
+    if (idx >= 0 && idx < flowItems.length - 1) {
+      setLocatePausedFollow(true)
+    }
+    if (idx >= 0 && typeof requestAnimationFrame === 'function') {
+      const raf = requestAnimationFrame(() => {
+        roomVirtualizerRef.current?.scrollToIndex(idx, { align: 'center' })
+      })
+      return () => { cancelAnimationFrame(raf) }
+    }
+  }, [flowItems.length, locateMemberCard, locateRunningChat, roomScroll.jumpNonce, snapshot.status])
 
   const railItems = useMemo<readonly FlowTurnRailItem[]>(() => (
     flowItems.map(item => {
@@ -6686,7 +6745,7 @@ export function GroupRoomView({
               gap={20}
               overscan={5}
               paddingEnd={48}
-              followBottom={roomScroll.followingTail && expandedKey === undefined && !collapsePausedFollow}
+              followBottom={roomScroll.followingTail && expandedKey === undefined && !collapsePausedFollow && !locatePausedFollow && !pendingLocate}
               jumpNonce={roomScroll.jumpNonce}
               resetKey={`${activeGroup.id}:${focusChatId ?? ''}`}
               tailSignal={`${flowItems.length}:${lastEntrySeq}:${focusedMember !== undefined ? focusLiveTick : 0}`}
@@ -6702,12 +6761,16 @@ export function GroupRoomView({
                 onNavigate={locateFlowIndex}
                 t={t}
               />
-              <JumpToBottomButton
-                visible={!roomScroll.followingTail || frozenNewReplies > 0}
-                badge={frozenNewReplies > 0 ? t('roomNewRepliesBadge', { count: frozenNewReplies }) : undefined}
-                onClick={scrollRoomToBottom}
-                t={t}
-              />
+              <FloatingViewportCorner>
+                {floatingRunningAnchor}
+                <JumpToBottomButton
+                  stacked
+                  visible={!roomScroll.followingTail || locatePausedFollow || frozenNewReplies > 0}
+                  badge={frozenNewReplies > 0 ? t('roomNewRepliesBadge', { count: frozenNewReplies }) : undefined}
+                  onClick={scrollRoomToBottom}
+                  t={t}
+                />
+              </FloatingViewportCorner>
             </div>
 
       <div ref={composerDockRef} style={styles.composerDock} data-room-composer="">
@@ -6763,12 +6826,17 @@ export function GroupRoomView({
 
         {postError !== undefined ? (
           <div style={styles.replyErrorRow} role="alert" data-room-post-error-wrap="">
-            <p style={styles.errorText} data-room-post-error="">{postError}</p>
-            {postErrorNeedsSettings ? (
-              <Button size="sm" variant="outline" data-room-error-open-settings="" onClick={onOpenGroupSettings}>
-                {t('roomGoToSettings')}
-              </Button>
-            ) : null}
+            <WorkbenchErrorBanner
+              error={postError}
+              summaryDataAttr="data-room-post-error"
+              inline
+              action={postErrorNeedsSettings ? (
+                <Button size="sm" variant="outline" data-room-error-open-settings="" onClick={onOpenGroupSettings}>
+                  {t('roomGoToSettings')}
+                </Button>
+              ) : undefined}
+              t={t}
+            />
           </div>
         ) : null}
         {statusNotice !== undefined ? <p role="status" style={styles.statusNotice} data-room-status-notice="">{statusNotice}</p> : null}

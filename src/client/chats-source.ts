@@ -12,6 +12,7 @@
 import type { PanelTranslate } from './locales.ts'
 import type { ChatsSnapshot, Observable, PanelChat, PanelPresetFallback, PanelTeamState, PanelUsage, StartChatOptions, StartChatResult } from './face.ts'
 import { listSnapshotEqual, presetFallbackEqual, teamStateEqual } from './snapshot-equal.ts'
+import { formatWorkbenchActionError, hasStructuredStartError } from './workbench-error-format.ts'
 
 /** Fast poll period while the panel is open and recently changing (§2.4). */
 export const POLL_INTERVAL_MS = 5000
@@ -66,7 +67,7 @@ export function panelActionError(error: unknown, t: PanelTranslate): string {
 export function panelChatActionError(
   error: unknown,
   t: PanelTranslate,
-): { readonly message: string; readonly showOpenOwner?: true } {
+): { readonly message: string; readonly detail?: string; readonly showOpenOwner?: true } {
   if (error instanceof HostReloadRequired) return { message: t('restartForChatActions') }
   if (error instanceof PanelRemoteError) {
     switch (error.code) {
@@ -78,6 +79,19 @@ export function panelChatActionError(
       case 'acp-resume/no-in-flight': return { message: t('composerErrorNoInFlight') }
       case 'acp-resume/workbench-forbidden':
       case 'remote-access/denied': return { message: t('composerErrorWorkbenchForbidden'), showOpenOwner: true }
+    }
+    if (hasStructuredStartError(error)) {
+      const formatted = formatWorkbenchActionError(error, t)
+      return {
+        message: formatted.summary,
+        ...(formatted.detail === undefined ? {} : { detail: formatted.detail }),
+      }
+    }
+  } else if (hasStructuredStartError(error)) {
+    const formatted = formatWorkbenchActionError(error, t)
+    return {
+      message: formatted.summary,
+      ...(formatted.detail === undefined ? {} : { detail: formatted.detail }),
     }
   }
   return { message: t('composerErrorGeneric') }

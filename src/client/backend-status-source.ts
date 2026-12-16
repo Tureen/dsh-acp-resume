@@ -27,6 +27,8 @@ function isSnapshot(value: unknown): value is BackendStatusSnapshot {
       && (row.sessionReporting === undefined || row.sessionReporting === true)
       && (row.checkedAt === undefined || (typeof row.checkedAt === 'number' && Number.isFinite(row.checkedAt)))
       && (row.stale === undefined || row.stale === true)
+      && (row.loginCommand === undefined || typeof row.loginCommand === 'string')
+      && (row.loginEnvHint === undefined || typeof row.loginEnvHint === 'string')
       && (row.report === undefined || (row.report !== null && typeof row.report === 'object'
         && (row.report.source === 'probe' || (row.report.source === 'session' && typeof row.report.chatId === 'string'
           && Number.isFinite(row.report.at) && Math.abs(row.report.at) <= 8.64e15))

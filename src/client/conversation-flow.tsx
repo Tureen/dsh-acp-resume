@@ -258,12 +258,30 @@ const styles = {
   processChevronOpen: {
     transform: 'rotate(90deg)',
   },
+  floatingCornerStack: {
+    position: 'absolute',
+    right: 28,
+    bottom: 12,
+    zIndex: 10,
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'flex-end',
+    gap: 8,
+    pointerEvents: 'none',
+  },
   toBottomSlot: {
     position: 'absolute',
     right: 16,
     bottom: 12,
     zIndex: 8,
     height: 0,
+    display: 'flex',
+    justifyContent: 'flex-end',
+    pointerEvents: 'none',
+  },
+  toBottomSlotStacked: {
+    position: 'static',
+    height: 'auto',
     display: 'flex',
     justifyContent: 'flex-end',
     pointerEvents: 'none',
@@ -287,6 +305,9 @@ const styles = {
     fontWeight: 500,
     cursor: 'pointer',
     pointerEvents: 'auto',
+  },
+  toBottomBtnStacked: {
+    marginTop: 0,
   },
   toBottomBtnWithBadge: {
     padding: '0 12px 0 10px',
@@ -515,25 +536,45 @@ export function useContinuousChatScroll({
   return { scrollRef, followingTail, jumpNonce, onScroll, scrollToBottom, markPrepending }
 }
 
+/** Bottom-right floating stack inside a conversation scroll viewport (D137 Position A: running anchor above jump-to-latest). */
+export const FloatingViewportCorner = memo(function FloatingViewportCorner({
+  children,
+}: {
+  readonly children?: ReactNode
+}): ReactNode {
+  return (
+    <div style={styles.floatingCornerStack} data-floating-viewport-corner="">
+      {children}
+    </div>
+  )
+})
+
 /** Floating bottom-right "Jump to latest" control (with optional unseen-reply count badge during freeze, D103 B2). */
 export const JumpToBottomButton = memo(function JumpToBottomButton({
   visible,
   badge,
+  stacked = false,
   onClick,
   t,
 }: {
   readonly visible: boolean
   readonly badge?: string
+  readonly stacked?: boolean
   readonly onClick: () => void
   readonly t: PanelTranslate
 }): ReactNode {
   if (!visible) return null
   const hasBadge = badge !== undefined && badge !== ''
+  const btnStyle: CSSProperties = {
+    ...styles.toBottomBtn,
+    ...(stacked ? styles.toBottomBtnStacked : {}),
+    ...(hasBadge ? styles.toBottomBtnWithBadge : {}),
+  }
   return (
-    <div style={styles.toBottomSlot} data-jump-to-bottom-slot="">
+    <div style={stacked ? styles.toBottomSlotStacked : styles.toBottomSlot} data-jump-to-bottom-slot="">
       <button
         type="button"
-        style={hasBadge ? { ...styles.toBottomBtn, ...styles.toBottomBtnWithBadge } : styles.toBottomBtn}
+        style={btnStyle}
         aria-label={t('roomToBottom')}
         title={hasBadge ? `${t('roomToBottom')} (${badge})` : t('roomToBottom')}
         data-jump-to-bottom=""

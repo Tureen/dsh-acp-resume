@@ -339,6 +339,7 @@ function makeAgent() {
     },
     async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
       if (process.env.MOCK_AUTH_REQUIRED === '1') throw RequestError.authRequired()
+      if (process.env.MOCK_AUTH_REQUIRED === 'no-login-text') throw new RequestError(-32603, 'No login available. Please Sign in.')
       if (process.env.MOCK_CAPTURE_MCP_FILE !== undefined) {
         appendFileSync(process.env.MOCK_CAPTURE_MCP_FILE, `${JSON.stringify({ op: 'new', mcpServers: params.mcpServers ?? [] })}\n`)
       }

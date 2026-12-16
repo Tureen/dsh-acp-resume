@@ -6,6 +6,7 @@ import { dirname } from 'node:path'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { backendCompatibility, backendSupportRange, parseBackendVersion, parseCustomBackendVersion, type KnownBackendKind } from './backend-compatibility.js'
 import { resolveEffectiveBackendDefault, type BackendDefault, type EffortKind } from './settings-rules.js'
+import { sanitizeStartErrorDetail } from './start-error.js'
 
 import type { BackendCheckOptions, BackendCompatibility, BackendReadiness, BackendReport, ReportedSettings, BackendStatus, BackendStatusReason, BackendStatusService, BackendStatusSnapshot, BackendVariantSpec } from './backend-status.js'
 import type { SessionChoices } from './chat-options.js'
@@ -147,6 +148,29 @@ export function describeBackendSnapshot(status: BackendStatusSnapshot): string {
     : status.backends.some(row => row.reason === 'probe-timeout') ? 'No backend verified ready yet. Use Recheck backends to retry.'
     : 'No dispatch backend is ready. Install, upgrade, or configure a supported CLI, then check its connection.'
   return [header, ...status.backends.map(describeBackendStatus)].join('\n')
+}
+
+/** Derive safe, sanitized CLI login instructions for a `needs-login` backend row (D141). */
+function backendLoginHint(candidate: BackendCandidate): { readonly loginCommand?: string; readonly loginEnvHint?: string } {
+  const base = candidate.command.replace(/^.*[/\\]/, '').toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '')
+  const loginCommand = candidate.kind === 'lingee' || base === 'lingee-cli' ? 'lingee-cli login'
+    : candidate.kind === 'kiro-v2' || candidate.kind === 'kiro-v3' || base === 'kiro-cli' ? 'kiro-cli login'
+    : candidate.kind === 'codex' || base === 'codex' ? 'codex login'
+    : candidate.kind === 'agy' || base === 'agy' ? 'agy login'
+    : undefined
+  const rawHome = candidate.env['LINGEE_HOME']?.trim()
+  let loginEnvHint: string | undefined
+  if ((candidate.kind === 'lingee' || base === 'lingee-cli') && rawHome !== undefined && rawHome !== '') {
+    const collapsed = rawHome
+      .replace(/^\/Users\/[^/\s:'"]+(?=\/|$)/, '~')
+      .replace(/^\/home\/[^/\s:'"]+(?=\/|$)/, '~')
+    const sanitized = sanitizeStartErrorDetail(collapsed)
+    if (sanitized !== '') loginEnvHint = `LINGEE_HOME=${sanitized}`
+  }
+  return {
+    ...(loginCommand === undefined ? {} : { loginCommand }),
+    ...(loginEnvHint === undefined ? {} : { loginEnvHint }),
+  }
 }
 
 function initialRow(candidate: BackendCandidate): BackendStatus {
@@ -321,6 +345,7 @@ export class BackendReadinessService implements BackendStatusService {
       compatibility: cached.compatibility,
       readiness: cached.readiness,
       ...(cached.reason === undefined ? {} : { reason: cached.reason }),
+      ...(cached.readiness === 'needs-login' ? backendLoginHint(candidate) : {}),
       checkedAt: cached.checkedAt,
       stale: true,
     }
@@ -528,8 +553,10 @@ export class BackendReadinessService implements BackendStatusService {
 
   failure(backend: string, reason: 'login-required'): void {
     if (this.life.signal.aborted) return
+    const candidate = this.options.candidates.find(c => c.id === backend)
+    const hint = candidate === undefined ? {} : backendLoginHint(candidate)
     this.rows = this.rows.map(row => row.id === backend
-      ? { ...row, readiness: 'needs-login', reason } : row)
+      ? { ...row, readiness: 'needs-login', reason, ...hint } : row)
     this.changed()
   }
 
@@ -614,7 +641,8 @@ export class BackendReadinessService implements BackendStatusService {
       const { reason: _progress, ...identity } = row
       const custom = { ...identity, ...(version === undefined ? {} : { version }), compatibility: 'custom' } as const
       if (!candidate.configured) return { ...custom, readiness: 'unverified', reason: 'custom-unverified', checkedAt: now }
-      const probeCatalog = refreshCatalog || !(this.options.hasCachedChoices?.(candidate.id) ?? false)
+      const priorNeedsLogin = this.rows.find(r => r.id === candidate.id)?.readiness === 'needs-login'
+      const probeCatalog = refreshCatalog || priorNeedsLogin || !(this.options.hasCachedChoices?.(candidate.id) ?? false)
       let result: Verification
       try { result = await this.options.verify(candidate, executable, signal, { probeCatalog }) } catch { result = { status: 'handshake-failed' } }
       if (timedOut()) return this.timeoutFallback(candidate, custom, now)
@@ -628,7 +656,13 @@ export class BackendReadinessService implements BackendStatusService {
         if (result.choices !== undefined) this.options.onChoicesObserved?.(row.id, result.choices)
         return { ...observed, readiness: 'ready', checkedAt: now }
       }
-      return { ...observed, readiness: result.status === 'login-required' ? 'needs-login' : (result.status === 'model-required' || result.status === 'model-override-unavailable') ? 'needs-configuration' : 'unavailable', reason: result.status, checkedAt: now }
+      return {
+        ...observed,
+        readiness: result.status === 'login-required' ? 'needs-login' : (result.status === 'model-required' || result.status === 'model-override-unavailable') ? 'needs-configuration' : 'unavailable',
+        reason: result.status,
+        ...(result.status === 'login-required' ? backendLoginHint(candidate) : {}),
+        checkedAt: now,
+      }
     }
     if (candidate.kind === null) return { ...row, compatibility: 'unsupported', readiness: 'unavailable', reason: 'unsupported-mode', checkedAt: now }
     let version: string | undefined
@@ -648,7 +682,8 @@ export class BackendReadinessService implements BackendStatusService {
     if (candidate.configurationIssue === 'unsupported-mode') return { ...known, readiness: 'needs-configuration', reason: 'unsupported-mode', checkedAt: now }
     if (candidate.configurationIssue === 'model-required') return { ...known, readiness: 'needs-configuration', reason: 'model-required', checkedAt: now }
     if (!candidate.configured && candidate.automatic !== true) return { ...known, readiness: 'needs-configuration', reason: 'not-configured', checkedAt: now }
-    const probeCatalog = candidate.configured && (refreshCatalog || !(this.options.hasCachedChoices?.(candidate.id) ?? false))
+    const priorNeedsLogin = this.rows.find(r => r.id === candidate.id)?.readiness === 'needs-login'
+    const probeCatalog = candidate.configured && (refreshCatalog || priorNeedsLogin || !(this.options.hasCachedChoices?.(candidate.id) ?? false))
     let result: Verification
     try { result = await this.options.verify(candidate, executable, signal, { probeCatalog }) } catch { result = { status: 'handshake-failed' } }
     if (timedOut()) return this.timeoutFallback(candidate, known, now)
@@ -659,6 +694,12 @@ export class BackendReadinessService implements BackendStatusService {
       if (result.choices !== undefined) this.options.onChoicesObserved?.(row.id, result.choices)
       return { ...observed, readiness: 'ready', ...(supported ? {} : { reason: 'unsupported-version' as const }), checkedAt: now }
     }
-    return { ...observed, readiness: result.status === 'login-required' ? 'needs-login' : (result.status === 'model-required' || result.status === 'model-override-unavailable') ? 'needs-configuration' : 'unavailable', reason: result.status, checkedAt: now }
+    return {
+      ...observed,
+      readiness: result.status === 'login-required' ? 'needs-login' : (result.status === 'model-required' || result.status === 'model-override-unavailable') ? 'needs-configuration' : 'unavailable',
+      reason: result.status,
+      ...(result.status === 'login-required' ? backendLoginHint(candidate) : {}),
+      checkedAt: now,
+    }
   }
 }

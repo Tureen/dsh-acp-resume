@@ -41,7 +41,7 @@ import { MainContextBridge } from './main-context-bridge.js'
 import { createDshSessionItemsReader } from './main-context-reader.js'
 import { userQuestionPermissionResolver, type PermissionRequestResolver } from './permission-request.js'
 import { BackendReadinessService, backendPathEnv, type BackendCandidate } from './backend-readiness.js'
-import { presetFor, presetIdFor, resolveBackendDisplayLabel } from './backend-presets.js'
+import { defaultAgentEngineFor, presetFor, presetIdFor, resolveBackendDisplayLabel } from './backend-presets.js'
 import { resolveBackendVariant, type BackendVariantSpec } from './backend-status.js'
 import { WORKFLOW_REQUIRES_ROLES, AGY_EFFORT_LEVELS, KIRO_EFFORT_LEVELS, commandKind, effortKindFor, resolveEffectiveBackendDefault, validateBackendDefaultEffort, type BackendDefault, type EffortKind } from './settings-rules.js'
 import { verifyBackend } from './backend-verification.js'
@@ -64,7 +64,7 @@ export const inject = ['subagents', 'subprocess']
 export interface BackendConfig {
   command: string
   args: string[]
-  agentEngine: AgentEngineSetting
+  agentEngine?: AgentEngineSetting
   model?: string
   /** `'session'`: switch model via `session/set_model` (agy), falling back to `session/set_config_option` (kiro v3); no `--model` flag. Default `'flag'`. */
   modelSelect?: ModelSelect
@@ -122,7 +122,7 @@ export interface Config {
    * engines); if the new engine cannot load it, the chat degrades to a fresh
    * session as usual (D19). Applies to both the one-shot provider and the chats.
    */
-  agentEngine: AgentEngineSetting
+  agentEngine?: AgentEngineSetting
   /**
    * Model id the child's sessions are pinned to, appended as `--model <id>`
    * (e.g. `claude-opus-5.5`, `glm-5`). Left unset by default so the server
@@ -250,7 +250,7 @@ export const Config: z<Config, LiveConfig> = z.object({
   })), z.const(undefined)]),
   command: z.string().required(),
   args: z.array(z.string()).default([]),
-  agentEngine: z.union(['v1', 'v2', 'v3', 'none'] as const).default('v3'),
+  agentEngine: z.union(['v1', 'v2', 'v3', 'none'] as const),
   // Optional: no .required()/.default() ⇒ absent when unset (schemastery 3.18.5),
   // so the flag is only appended when the user pins a model/effort.
   model: z.string(),
@@ -287,7 +287,7 @@ export const Config: z<Config, LiveConfig> = z.object({
       default: z.boolean(),
       minVersion: z.string(),
     })), z.const(undefined)]),
-    agentEngine: z.union(['v1', 'v2', 'v3', 'none'] as const).default('v3'),
+    agentEngine: z.union(['v1', 'v2', 'v3', 'none'] as const),
     model: z.string(), effort: z.string(),
     modelSelect: z.union(['flag', 'session'] as const).default('flag'),
     permission: z.union(['allow', 'reject', 'ask'] as const).default('reject'),
@@ -355,7 +355,7 @@ class AcpProvider implements SubagentProvider {
     const spec: AcpRunSpec = {
       command: this.config.command,
       args: buildChildArgs(this.config.args, {
-        engine: this.config.agentEngine,
+        engine: resolveTopLevelEngine(this.config),
         ...(this.config.model === undefined ? {} : { model: this.config.model }),
         ...(this.config.modelSelect === undefined ? {} : { modelSelect: this.config.modelSelect }),
         ...(this.config.effort === undefined ? {} : { effort: this.config.effort }),
@@ -405,21 +405,37 @@ function normalizeBackendVariants(name: string, raw: readonly BackendVariantConf
   return out
 }
 
+function resolveTopLevelEngine(config: Pick<Config, 'command' | 'args' | 'agentEngine'>): AgentEngineSetting {
+  if (config.agentEngine !== undefined) return config.agentEngine
+  const pid = presetIdFor(DEFAULT_BACKEND, config.command, config.args)
+  if (pid === 'lingee-cli' || pid === 'agy' || pid === 'codex') {
+    return defaultAgentEngineFor(DEFAULT_BACKEND, config.command, config.args)
+  }
+  return 'v3'
+}
+
+function resolveBackendEngine(name: string, backend: BackendConfig): AgentEngineSetting {
+  return backend.agentEngine ?? defaultAgentEngineFor(name, backend.command, backend.args, backend.protocol)
+}
+
 function backendSpecs(ctx: Context, config: ResolvedConfig): ReadonlyMap<string, BackendSpec> {
-  const base = (backend: BackendConfig, name: string = DEFAULT_BACKEND): Omit<AcpSessionSpec, 'cwd'> => ({
-    command: backend.command,
-    // Codex has no ACP engine/model/effort flags: its args are exactly the user's (default `app-server`).
-    args: backend.protocol === 'codex' ? (backend.args.length === 0 ? ['app-server'] : backend.args) : buildChildArgs(backend.args, { engine: backend.agentEngine, ...(backend.model === undefined ? {} : { model: backend.model }), ...(backend.modelSelect === undefined ? {} : { modelSelect: backend.modelSelect }), ...(backend.effort === undefined ? {} : { effort: backend.effort }) }),
-    ...(backend.modelSelect === 'session' && backend.model !== undefined && backend.model !== '' ? { sessionModel: backend.model } : {}),
-    ...sessionEffortSettings(name, backend),
-    permission: backend.permission, env: { ...config.env, ...backend.env }, disposeEofGraceMs: config.disposeEofGraceMs, disposeGraceMs: config.disposeGraceMs,
-    spawn: spec => ctx.subprocess.spawn(spec),
-    onError: (error, stopReason) => { ctx.logger.warn(`acp-resume chat child failed (${stopReason}): ${error.message}`) },
-  })
+  const base = (backend: BackendConfig, name: string = DEFAULT_BACKEND): Omit<AcpSessionSpec, 'cwd'> => {
+    const engine = resolveBackendEngine(name, backend)
+    return {
+      command: backend.command,
+      // Codex has no ACP engine/model/effort flags: its args are exactly the user's (default `app-server`).
+      args: backend.protocol === 'codex' ? (backend.args.length === 0 ? ['app-server'] : backend.args) : buildChildArgs(backend.args, { engine, ...(backend.model === undefined ? {} : { model: backend.model }), ...(backend.modelSelect === undefined ? {} : { modelSelect: backend.modelSelect }), ...(backend.effort === undefined ? {} : { effort: backend.effort }) }),
+      ...(backend.modelSelect === 'session' && backend.model !== undefined && backend.model !== '' ? { sessionModel: backend.model } : {}),
+      ...sessionEffortSettings(name, backend),
+      permission: backend.permission, env: { ...config.env, ...backend.env }, disposeEofGraceMs: config.disposeEofGraceMs, disposeGraceMs: config.disposeGraceMs,
+      spawn: spec => ctx.subprocess.spawn(spec),
+      onError: (error, stopReason) => { ctx.logger.warn(`acp-resume chat child failed (${stopReason}): ${error.message}`) },
+    }
+  }
   const defaultBackend: BackendConfig = {
     command: config.command,
     args: config.args,
-    agentEngine: config.agentEngine,
+    agentEngine: resolveTopLevelEngine(config),
     permission: config.permission,
     env: {},
     ...(config.model === undefined ? {} : { model: config.model }),
@@ -435,9 +451,10 @@ function backendSpecs(ctx: Context, config: ResolvedConfig): ReadonlyMap<string,
     const variants = backend.variants !== undefined
       ? normalizeBackendVariants(name, backend.variants)
       : preset.variants
+    const engine = resolveBackendEngine(name, backend)
     return {
       rawArgs: backend.args,
-      agentEngine: backend.agentEngine,
+      agentEngine: engine,
       modelSelect: backend.modelSelect ?? 'flag' as const,
       ...(backend.model === undefined ? {} : { staticModel: backend.model }),
       ...(backend.effort === undefined ? {} : { staticEffort: backend.effort }),
@@ -659,6 +676,15 @@ async function sessionWorkingDirectoryById(ctx: Context, sessionId: string): Pro
     } catch { /* unknown or unreadable cold session */ }
   }
   return undefined
+}
+
+/** Test-only entrypoints for D140 probe-vs-spawn argv consistency verification. */
+export function buildBackendSpecsForTest(ctx: Context, config: Config): ReadonlyMap<string, BackendSpec> {
+  return backendSpecs(ctx, config as unknown as ResolvedConfig)
+}
+
+export function buildReadinessCandidatesForTest(backends: ReadonlyMap<string, BackendSpec>, config: Config): BackendCandidate[] {
+  return readinessCandidates(backends, config as unknown as ResolvedConfig)
 }
 
 export function apply(ctx: Context, config: LiveConfig): void {
