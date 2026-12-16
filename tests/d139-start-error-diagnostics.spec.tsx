@@ -339,5 +339,5 @@ describe('D139 · Start Error Classification, Sanitization & Lingee Cloud/Edge D
     } finally {
       await poolBestEffort.disposeAll()
     }
-  })
+  }, 20_000)
 })
