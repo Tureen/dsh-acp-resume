@@ -188,6 +188,7 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
       'read_board',
       'write_own_board',
       'write_own_memory',
+      'propose_handoff',
       'claim_handoff',
       'decline_handoff',
     ])
