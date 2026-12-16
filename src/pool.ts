@@ -54,6 +54,8 @@ import { mergeSessionChoices } from './acp-reported-settings.js'
 import type { BackendSelectableOptions, ChatOptions, Selection, SessionChoices } from './chat-options.js'
 import type { AcpAgentCapabilities, AcpConnection, AcpSessionSpec, AcpSteerMode, AcpSteerResult, OpenAcpMode } from './connection.js'
 import { AcpConnectionError, AcpSteerUnsupportedError, isLoadSessionMissing, openAcpAdmin, openAcpConnection } from './connection.js'
+import { extractExitCode, sanitizeStartErrorDetail, StartBotDiagnosticError } from './start-error.js'
+import { presetIdFor } from './backend-presets.js'
 import { openCodexConnection } from './connection-codex.js'
 import type { MainContextBridge } from './main-context-bridge.js'
 import {
@@ -671,6 +673,8 @@ export interface PoolOptions {
   readonly outOfTurnFlushMs?: number
   /** Grace window (ms) after turn settle before closing a remaining group member queued for MCP refresh (default 200ms, 1.9.4 P0 Rev 3). */
   readonly dirtyMcpSettleGraceMs?: number
+  /** Best-effort handshake-only diagnostic timeout (ms) when a Lingee cloud/edge Bot fails to start (default 3000ms, D139). */
+  readonly cloudDiagTimeoutMs?: number
   /** Optional read-only backend readiness snapshot provider for Main Bot availability checks (D100 A2). */
   readonly backendStatus?: () => BackendStatusSnapshot
   /** Host admission for new chats, independent of existing chats' saved bindings. */
@@ -3145,7 +3149,7 @@ export class AcpSessionPool {
     return this.botMemory.append(botId, note, meta)
   }
 
-  /** Start a new ownerless standalone chat session owned by `botId` in its fixed creation workspace (D100 A5). */
+  /** Start a new ownerless standalone chat session owned by `botId` in its fixed creation workspace (D100 A5 / D139). */
   async startBotChat(botId: string, options: { readonly cwd?: string; readonly signal?: AbortSignal } = {}): Promise<PooledChatInfo> {
     this.assertLive()
     const bot = this.registry.getBot(botId)
@@ -3154,12 +3158,111 @@ export class AcpSessionPool {
     if (options.cwd !== undefined && options.cwd.trim() !== '' && resolve(options.cwd.trim()) !== resolve(fixedCwd)) {
       throw new Error('acp-resume: bot workspace is fixed after creation')
     }
-    return this.start(fixedCwd, options.signal, {
-      direct: true,
-      botId: bot.id,
-      label: bot.name,
-      ...(bot.backend === undefined ? {} : { backend: bot.backend }),
-    })
+    try {
+      return await this.start(fixedCwd, options.signal, {
+        direct: true,
+        botId: bot.id,
+        label: bot.name,
+        ...(bot.backend === undefined ? {} : { backend: bot.backend }),
+      })
+    } catch (error: unknown) {
+      const sanitized = sanitizeStartErrorDetail(error instanceof Error ? error.message : String(error))
+      this.opts.onWarn?.(
+        `acp-resume: startBotChat failed for bot ${bot.id} (${bot.name}, backend=${bot.backend ?? 'default'}, variant=${bot.variant ?? 'default'}): ${sanitized}`,
+      )
+      const diagnosed = await this.diagnoseLingeeRuntimeStartFailure(bot, fixedCwd, error).catch(() => undefined)
+      throw diagnosed ?? error
+    }
+  }
+
+  /**
+   * Best-effort active handshake diagnostic (`initialize` ONLY, no `session/new`, 3s timeout) when starting
+   * a Lingee `cloud` or `edge` Bot fails (D139). Never masks or crashes on probe errors.
+   */
+  private async diagnoseLingeeRuntimeStartFailure(
+    bot: BotProfile,
+    cwd: string,
+    originalError: unknown,
+  ): Promise<StartBotDiagnosticError | undefined> {
+    if (this.disposed) return undefined
+    const rawMsg = originalError instanceof Error ? originalError.message : String(originalError)
+    // Skip pre-spawn / deterministic rejections that never launched the CLI.
+    if (
+      rawMsg.includes('unknown backend')
+      || rawMsg.includes('workspace is fixed')
+      || rawMsg.includes('ENOENT')
+      || rawMsg.includes('already being provisioned')
+      || rawMsg.includes('in flight')
+      || /需\s+.+\s+≥\s+\d+\.\d+\.\d+/.test(rawMsg)
+    ) {
+      return undefined
+    }
+    const backendId = bot.backend
+      ?? this.opts.backendStatus?.().defaultBackend?.trim()
+      ?? this.opts.dispatch?.newChatDefault?.()
+      ?? 'default'
+    const backendSpec = this.backends.get(backendId)
+    if (backendSpec === undefined || backendSpec.protocol === 'codex') return undefined
+    const rawArgs = backendSpec.rawArgs ?? backendSpec.specBase.args
+    const isLingee = presetIdFor(backendId, backendSpec.specBase.command, rawArgs) === 'lingee-cli'
+    if (!isLingee) return undefined
+
+    const resolvedSpawn = this.resolveSpawnSpec({ backend: backendId, botId: bot.id })
+    const variantId = resolvedSpawn.variant?.id
+    let runtimeMode: 'cloud' | 'edge' | undefined = variantId === 'cloud' || variantId === 'edge' ? variantId : undefined
+    if (runtimeMode === undefined) {
+      const rtIdx = resolvedSpawn.args.indexOf('--runtime')
+      const rtArg = rtIdx >= 0 ? resolvedSpawn.args[rtIdx + 1] : undefined
+      if (rtArg === 'cloud' || rtArg === 'edge') runtimeMode = rtArg
+    }
+    if (runtimeMode === undefined) return undefined
+
+    const originalDetail = sanitizeStartErrorDetail(rawMsg)
+    const timeoutMs = this.opts.cloudDiagTimeoutMs ?? 3_000
+    const probeSignal = AbortSignal.timeout(timeoutMs)
+    const probeSpec: AcpSessionSpec = {
+      ...backendSpec.specBase,
+      command: resolvedSpawn.command,
+      args: [...resolvedSpawn.args],
+      cwd,
+      permission: 'reject',
+    }
+    try {
+      const admin = await openAcpAdmin(probeSpec, probeSignal)
+      await admin.dispose().catch(() => {})
+      // Handshake succeeded, so the failure happened during `session/new`.
+      return new StartBotDiagnosticError({
+        reason: 'cloud-session-failed',
+        variant: runtimeMode,
+        backend: backendId,
+        originalDetail,
+        cause: originalError,
+      })
+    } catch (probeError: unknown) {
+      const probeMsg = probeError instanceof Error ? probeError.message : String(probeError)
+      const timedOut = probeSignal.aborted
+        || (probeError instanceof Error && (probeError.name === 'TimeoutError' || probeError.name === 'AbortError'))
+        || /timed?\s*out|aborted/i.test(probeMsg)
+      if (timedOut) {
+        return new StartBotDiagnosticError({
+          reason: 'cloud-timeout',
+          variant: runtimeMode,
+          backend: backendId,
+          originalDetail,
+          cause: originalError,
+        })
+      }
+      const exitCode = extractExitCode(probeMsg) ?? extractExitCode(rawMsg)
+      return new StartBotDiagnosticError({
+        reason: 'cloud-handshake-failed',
+        variant: runtimeMode,
+        backend: backendId,
+        ...(exitCode === undefined ? {} : { exitCode }),
+        probeDetail: sanitizeStartErrorDetail(probeMsg),
+        originalDetail,
+        cause: originalError,
+      })
+    }
   }
 
   /** Delete a persistent Bot, cascading deletion of all its chats (and removing them from groups) + its `MEMORY.md`. */

@@ -1757,6 +1757,16 @@ export async function openAcpAdmin(spec: AcpSessionSpec, signal?: AbortSignal): 
     await dispose().catch(() => {})
     signal?.removeEventListener('abort', onAbort)
     if (error instanceof AcpConnectionError) throw error
-    throw connectionError({ stage: 'initialize', category: 'transport' }, error)
+    const outcome = await Promise.race([
+      child.done.catch(() => undefined),
+      new Promise<undefined>(resolve => { setTimeout(() => { resolve(undefined) }, 200) }),
+    ])
+    const category: AcpFailureCategory = outcome !== undefined && (outcome.exitCode !== 0 || outcome.signal !== null)
+      ? 'process-exit'
+      : 'transport'
+    throw connectionError(
+      { stage: 'initialize', category, ...(outcome === undefined ? {} : { outcome }) },
+      error,
+    )
   }
 }
