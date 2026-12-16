@@ -3288,7 +3288,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
             ) : entry.errorDetails !== undefined ? (
               <WorkbenchErrorBanner
                 error={formatWorkbenchActionError({ code: 'acp-resume/start-failed', details: entry.errorDetails }, t)}
-                wrapRole={undefined}
+                inline
                 t={t}
               />
             ) : (
@@ -6829,7 +6829,7 @@ export function GroupRoomView({
             <WorkbenchErrorBanner
               error={postError}
               summaryDataAttr="data-room-post-error"
-              wrapRole={undefined}
+              inline
               action={postErrorNeedsSettings ? (
                 <Button size="sm" variant="outline" data-room-error-open-settings="" onClick={onOpenGroupSettings}>
                   {t('roomGoToSettings')}

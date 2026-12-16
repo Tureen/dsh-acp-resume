@@ -12,7 +12,7 @@
 import type { PanelTranslate } from './locales.ts'
 import type { ChatsSnapshot, Observable, PanelChat, PanelPresetFallback, PanelTeamState, PanelUsage, StartChatOptions, StartChatResult } from './face.ts'
 import { listSnapshotEqual, presetFallbackEqual, teamStateEqual } from './snapshot-equal.ts'
-import { formatWorkbenchActionError, hasStructuredStartError } from './workbench-error.tsx'
+import { formatWorkbenchActionError, hasStructuredStartError } from './workbench-error-format.ts'
 
 /** Fast poll period while the panel is open and recently changing (§2.4). */
 export const POLL_INTERVAL_MS = 5000

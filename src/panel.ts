@@ -1953,6 +1953,9 @@ export class AcpResumePanelService extends TypertRemoteService {
         || (error instanceof Error && error.message.includes('already has a prompt in flight'))) {
         throw new RemoteError('acp-resume/chat-busy', 'chat already has a turn in flight', { chatId: id })
       }
+      if (error instanceof Error && error.message.includes('changing session settings')) {
+        throw new RemoteError('gateway/bad-request', 'chat cannot accept a new message right now', {})
+      }
       throw this.mapStartError(error)
     }
     let preparedImages: readonly GroupPostImage[] = []
@@ -2054,6 +2057,9 @@ export class AcpResumePanelService extends TypertRemoteService {
       if (this.pool.chatInfo(id)?.inFlight !== undefined
         || (error instanceof Error && error.message.includes('already has a prompt in flight'))) {
         throw new RemoteError('acp-resume/chat-busy', 'chat already has a turn in flight', { chatId: id })
+      }
+      if (error instanceof Error && error.message.includes('changing session settings')) {
+        throw new RemoteError('gateway/bad-request', 'chat cannot accept a new message right now', {})
       }
       throw this.mapStartError(error)
     }

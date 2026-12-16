@@ -1588,7 +1588,7 @@ function DetailComposer({
         <div style={styles.composerErrorRow} role="alert" data-composer-error="">
           <WorkbenchErrorBanner
             error={{ summary: error.message, ...(error.detail === undefined ? {} : { detail: error.detail }) }}
-            wrapRole={undefined}
+            inline
             action={error.showOpenOwner === true && openSession !== undefined && chat.ownerSessionId !== undefined ? (
               <Button
                 size="sm"
