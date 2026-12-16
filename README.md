@@ -67,7 +67,7 @@
 | **Antigravity**（`agy`） | 自动通过 `agy acp` 接入，支持跨进程 `session/load`、中途插话（`>=1.5.0` 代次接力）和按会话选模型与思考强度 `thought_level`（`low`、`medium`、`high`、`xhigh`，实际档位随模型而异）。 |
 | **Codex** | 通过私有 `codex app-server` 协议支持跨进程 `thread/resume`、原生插话、逐项审批与只读额度读取；支持零配置自动接入或命名后端覆盖。 |
 | **灵基 CLI**（`lingee-cli`） | 经 D121 七组真机准入（`>=0.2.6`；三档完整能力需 `>=0.2.7`），出厂预置显示名 **灵基 CLI** 与三档运行模式：**本地模式**（默认，完整支持续聊、群共享域 MCP、图片、模型/思考强度与 `session/delete`）、**端云模式**（`--runtime edge`，支持群共享域 MCP 与图片）与 **云端模式**（`--runtime cloud`，工具在云端沙箱运行，无本地工作区/本地技能与群共享域 MCP，建 Bot 时即告知）。 |
-| **自定义 ACP CLI** | 任意实现标准 stdio ACP 协议的外部 CLI（如 `opencode`、`gemini-cli` 或解释器包装脚本）；须设 `agentEngine: 'none'`，续聊/插话能力取决于目标 CLI。 |
+| **自定义 ACP CLI** | 任意实现标准 stdio ACP 协议的外部 CLI（如 `opencode`、`gemini-cli` 或解释器包装脚本）；默认 `agentEngine: 'none'`（不追加 Kiro 专用参数），续聊/插话能力取决于目标 CLI。 |
 
 插件默认开启 `discoverBackends: true`：启动时沿 DSH 可见 `PATH` 与显式配置检测 CLI，对照[内置后端兼容表](docs/backend-compatibility.md)校验版本（**只设下限、不设上限**，升级新版 CLI 不会被标成未验证；唯一上界是已停更的 Kiro V2 2.x 窗口 `<2.38.0`）。检测不创建会话、不发提示词。升级 CLI、登录或更改默认模型后，在右侧栏「后端状态」行点 **重新检测后端** 即可生效，无需重启。
 
@@ -131,7 +131,7 @@
 
 ### 接入灵基 CLI（本地模式 / 端云模式 / 云端模式）
 
-配置 `lingee-cli`（支持直连可执行文件或 `node .../lingee-cli.js acp` 包装）后**无需手写 `label` 或 `variants`**，插件出厂预置自动展示为 **灵基 CLI** 并提供三档运行模式（端云与云端完整能力需 `lingee-cli >= 0.2.7`，`0.2.6` 选择时界面自动提示升级）：
+配置 `lingee-cli`（支持直连可执行文件或 `node .../lingee-cli.js acp` 包装）后**无需手写 `label`、`variants` 或 `agentEngine`**（仅 Kiro 默认追加 `--agent-engine v3`，灵基及其他非 Kiro 后端默认 `'none'`），插件出厂预置自动展示为 **灵基 CLI** 并提供三档运行模式（端云与云端完整能力需 `lingee-cli >= 0.2.7`，`0.2.6` 选择时界面自动提示升级）：
 
 ```yaml
 - id: subagent-acp-resume
@@ -145,8 +145,7 @@
         protocol: acp
         command: /abs/path/to/lingee-cli   # 或 node，配合 args: [/abs/path/to/lingee-cli.js, acp]
         args: [acp]
-        agentEngine: none                  # 必填：避免追加 Kiro 的 --agent-engine v3
-        permission: ask                    # allow | reject | ask
+        permission: ask                    # allow | reject | ask（无需配 agentEngine，非 Kiro 默认 none）
         env:
           LINGEE_HOME: /Users/<you>/.local/share/lingee-cli/biz
 ```
@@ -163,7 +162,6 @@
         protocol: acp
         command: /abs/path/to/lingee-cli
         args: [acp]
-        agentEngine: none
         permission: ask
         env:
           LINGEE_HOME: /Users/<you>/.local/share/lingee-cli/biz
@@ -171,7 +169,6 @@
         protocol: acp
         command: /abs/path/to/lingee-cli
         args: [acp]
-        agentEngine: none
         permission: ask
         env:
           LINGEE_HOME: /Users/<you>/.local/share/lingee-cli/prod

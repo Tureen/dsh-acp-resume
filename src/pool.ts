@@ -7777,11 +7777,12 @@ export class AcpSessionPool {
       }
     }
     const cli = commandKind(backend.specBase.command)
+    const defaultEngine = cli === 'kiro-cli' ? 'v3' : 'none'
     const useSession = backend.modelSelect === 'session'
       || backend.specBase.sessionModel !== undefined
       || backend.specBase.sessionEffort !== undefined
       || cli === 'agy'
-      || (cli === 'kiro-cli' && (backend.agentEngine ?? 'v3') === 'v3')
+      || (cli === 'kiro-cli' && (backend.agentEngine ?? defaultEngine) === 'v3')
       || (backend.rawArgs === undefined && backend.modelSelect !== 'flag')
     const liveDefault = this.opts.backendDefaults?.()[backend.name]
     const hasLiveDefault = Boolean(liveDefault?.model?.trim() || liveDefault?.effort?.trim())
@@ -7793,7 +7794,7 @@ export class AcpSessionPool {
       } else {
         const combined = variantArgs.length === 0 ? backend.rawArgs : [...backend.rawArgs, ...variantArgs]
         args = buildChildArgs(combined, {
-          engine: backend.agentEngine ?? 'v3',
+          engine: backend.agentEngine ?? defaultEngine,
           modelSelect: useSession ? 'session' : 'flag',
           ...(effectiveModel === undefined ? {} : { model: effectiveModel }),
           ...(effectiveEffort === undefined ? {} : { effort: effectiveEffort }),
