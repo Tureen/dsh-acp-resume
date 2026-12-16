@@ -1,12 +1,14 @@
-# dsh-acp-resume 使用说明（HTML）
+# dsh-acp-resume 使用说明与宣传视频
 
-面向初次使用者的分层场景化离线单文件说明（`index.html`，前 8–10 屏为上手主线，后续折叠收录进阶场景/配置模板与按症状排障；内嵌 19 张干净原图 + 矢量 2px 四角不闭合细框，灯箱可一键切原图，另含 6 段 H.264 短视频，双击即开）。
+- [index.html](index.html)：面向初次使用者的分层场景化离线单文件说明（前 8–10 屏上手主线，后续折叠收录进阶场景/配置模板与按症状排障；内嵌 19 张干净原图 + 2px 四角不闭合细框，灯箱可切原图，另含 6 段短视频，双击即开）。
+- [promo.mp4](promo.mp4)：45 秒 1080p 宣传视频（H.264 + AAC 零版权电子脉冲音轨，基于 v2.1.5 隔离实例实录，大字硬字幕静音可读；分镜与自省见 [D143-PROMO-VIDEO.md](../design/D143-PROMO-VIDEO.md)）。
 
-## 重新生成截图与短视频
+## 重新生成截图、演示视频与宣传片
 
-1. **打包与隔离实例**：在 `main` 执行 `npm pack` 得 `dsh-acp-resume-<ver>.tgz`，用随机端口启动隔离 DSH（绝不触碰 `~/.dsh`）：`ISO_PORT=0 scripts/iso-dsh.sh <tag> <tgz>`。
-2. **演示数据与无账号 Mock**：在 `/tmp/<tag>-dsh/home/storages/acp-resume/` 注入虚构工程种子（「支付网关 3.0 评审」「三环境回归验证」与带 `.agents/acp-team.yml` 的 1.0 演示工作区），后端指向基于 `@agentclientprotocol/sdk` 的临时 scripted mock ACP（模拟 Kiro / agy / 灵基 Biz·UAT·生产三环境与 2.1.4 动态思考强度），零真实账号与环境地址。
-3. **无标注截图与实录**：在独立临时目录安装 `playwright` + Chromium（不改仓库依赖），按 `1280×800`、`2x` Retina 与 `locale: 'zh-CN'` 拍摄干净无标注原图（再由 HTML 叠 1–2 处 2px 品牌蓝四角不闭合 SVG 细框，灯箱支持切换原图），并按 `1280×720` 开启 `recordVideo` 录制 V1–V6 与字幕时间戳。
-4. **ffmpeg 转码**：统一转为覆盖 Safari / Chrome / Electron / 移动端的单一 H.264 MP4：
-   `ffmpeg -y -ss <偏移> -t <时长> -i in.webm -an -vf "fps=15,scale=1280:720:flags=lanczos" -c:v libx264 -preset slow -crf 26 -pix_fmt yuv420p -movflags +faststart out.mp4`
-5. **收尾清理**：逐张审图核对框线不压字、验主线屏数 ≤ 12 屏与视频可播，本地提交后立即停隔离 DSH 并删除 `/tmp/<tag>-dsh` 与临时目录。
+1. **打包与隔离实例**：在对应分支（说明用 `main`，宣传片含 2.1.5 运行药丸用 `d215`）执行 `npm pack` 得 `.tgz`，随机端口启动隔离 DSH（绝不碰 `~/.dsh`）：`ISO_PORT=0 scripts/iso-dsh.sh <tag> <tgz>`。
+2. **演示数据与无账号 Mock**：在 `/tmp/<tag>-dsh/home/storages/acp-resume/` 注入虚构工程种子（「支付网关 3.0 评审」「三环境回归验证」与带 `.agents/acp-team.yml` 的 1.0 工作区），后端指向基于 `@agentclientprotocol/sdk` 的临时 scripted mock ACP，零真实账号与环境地址。
+3. **截图与录屏**：在独立临时目录安装 `playwright` + Chromium（不改仓库依赖），按 `locale: 'zh-CN'` 拍摄干净无标注原图（HTML 叠 1–2 处 2px 品牌蓝 SVG 细框，灯箱支持切原图），并开启 `recordVideo` 录制演示段与快节奏宣传素材。
+4. **合成与转码**：
+   - 说明书短片（720p 无声）：`ffmpeg -y -ss <偏移> -t <时长> -i in.webm -an -vf "fps=15,scale=1280:720:flags=lanczos" -c:v libx264 -preset slow -crf 26 -pix_fmt yuv420p -movflags +faststart out.mp4`
+   - 宣传片 `promo.mp4`（1080p 30fps）：用 Chromium 渲染片头/片尾卡与透明 RGBA 大字字幕层，程序合成 45 秒无版权脉冲 WAV，再用 `ffmpeg` 分镜叠加、拼接并混音输出（`-c:v libx264 -preset slow -crf 23 -pix_fmt yuv420p -movflags +faststart -c:a aac -b:a 128k`）。
+5. **收尾清理**：逐镜抽帧核对画质、字幕与无隐私路径后，停止隔离 DSH 并彻底删除 `/tmp/<tag>-dsh` 与临时制作目录。
