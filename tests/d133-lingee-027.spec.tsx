@@ -53,6 +53,7 @@ import { resolveBackendVariant, type BackendStatus } from '../src/backend-status
 import { effortKindFor, effortLevelsFor, LINGEE_EFFORT_LEVELS } from '../src/settings-rules.ts'
 import { buildChildArgs } from '../src/engine.ts'
 import { CreateBotModal } from '../src/client/WorkbenchModals.tsx'
+import { BackendStatusSource } from '../src/client/backend-status-source.ts'
 import { zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
 import type { BackendSelectableOptions, BackendStatusSourceFace } from '../src/client/face.ts'
 
@@ -234,5 +235,44 @@ describe('D133 · Lingee CLI 0.2.7-rc.3 3-variant adaptation, version gate & ind
     const verHint = document.querySelector('[data-bot-variant-version-hint=""]')
     expect(verHint).not.toBeNull()
     expect(verHint!.textContent).toContain('0.2.7')
+  })
+
+  it('Mutation ⑧: BackendStatusSource accepts RPC snapshots with effortKind="lingee" and variant minVersion', async () => {
+    const rpc = {
+      call: vi.fn(async () => ({
+        ok: true as const,
+        value: {
+          checking: false,
+          dispatchEnabled: true,
+          defaultBackend: 'default',
+          backends: [
+            {
+              id: 'lingee-cli',
+              label: '灵基 CLI',
+              configured: true,
+              compatibility: 'supported',
+              readiness: 'ready',
+              version: '0.2.7-rc.3',
+              range: '>=0.2.6',
+              effortKind: 'lingee',
+              variants: BACKEND_PRESETS['lingee-cli']!.variants,
+            },
+          ],
+        },
+      })),
+    }
+    const source = new BackendStatusSource(rpc as never, 60_000, 60_000)
+    const unsub = source.subscribe(() => {})
+    try {
+      await waitFor(() => {
+        expect(source.getSnapshot().status).not.toBe('loading')
+      })
+      expect(source.getSnapshot().status).toBe('ready')
+      expect(source.getSnapshot().data?.backends.map(b => b.id)).toContain('lingee-cli')
+      expect(source.getSnapshot().data?.backends[0]?.effortKind).toBe('lingee')
+    } finally {
+      unsub()
+      source.dispose()
+    }
   })
 })

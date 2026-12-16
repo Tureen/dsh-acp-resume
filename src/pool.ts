@@ -1847,7 +1847,7 @@ export class AcpSessionPool {
         if (!value.trim()) throw new Error(`${field} must be a non-empty string`)
         if (field === 'effort') {
           const spec = this.backends.get(state.backend)
-          const kind = spec ? effortKindFor({ protocol: spec.protocol, command: spec.specBase.command }) : 'kiro'
+          const kind = spec ? effortKindFor({ protocol: spec.protocol, command: spec.specBase.command, args: spec.rawArgs }) : 'kiro'
           const invalid = validateBackendDefaultEffort(state.backend, value, kind)
           if (invalid !== undefined) throw new Error(invalid)
         }
@@ -2629,7 +2629,7 @@ export class AcpSessionPool {
     const clean = normalizeSingleLineText(trimmed, 'bot effort', 64)
     const spec = this.resolveBackendSpecForBot(backendId)
     if (spec !== undefined) {
-      const kind = effortKindFor({ protocol: spec.protocol, command: spec.specBase.command })
+      const kind = effortKindFor({ protocol: spec.protocol, command: spec.specBase.command, args: spec.rawArgs })
       const err = validateBackendDefaultEffort(spec.name, clean, kind)
       if (err !== undefined) throw new Error(err)
     }
@@ -2748,7 +2748,7 @@ export class AcpSessionPool {
       // Switching backends drops an inherited effort level that is invalid for the new backend family (e.g. kiro `max` -> agy).
       const spec = this.resolveBackendSpecForBot(backend)
       if (spec !== undefined) {
-        const kind = effortKindFor({ protocol: spec.protocol, command: spec.specBase.command })
+        const kind = effortKindFor({ protocol: spec.protocol, command: spec.specBase.command, args: spec.rawArgs })
         if (validateBackendDefaultEffort(spec.name, effort, kind) !== undefined) {
           effort = undefined
         }

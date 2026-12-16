@@ -23,7 +23,7 @@ function isSnapshot(value: unknown): value is BackendStatusSnapshot {
       && (row.configuredEffort === undefined || typeof row.configuredEffort === 'string')
       && (row.staticModel === undefined || typeof row.staticModel === 'string')
       && (row.staticEffort === undefined || typeof row.staticEffort === 'string')
-      && (row.effortKind === undefined || row.effortKind === 'kiro' || row.effortKind === 'agy' || row.effortKind === 'codex' || row.effortKind === 'other')
+      && (row.effortKind === undefined || row.effortKind === 'kiro' || row.effortKind === 'agy' || row.effortKind === 'codex' || row.effortKind === 'lingee' || row.effortKind === 'other')
       && (row.sessionReporting === undefined || row.sessionReporting === true)
       && (row.checkedAt === undefined || (typeof row.checkedAt === 'number' && Number.isFinite(row.checkedAt)))
       && (row.stale === undefined || row.stale === true)
@@ -36,7 +36,8 @@ function isSnapshot(value: unknown): value is BackendStatusSnapshot {
       && (row.variants === undefined || (Array.isArray(row.variants) && row.variants.every((v: unknown) => v !== null && typeof v === 'object'
         && typeof (v as { id?: unknown }).id === 'string' && typeof (v as { label?: unknown }).label === 'string'
         && ((v as { args?: unknown }).args === undefined || (Array.isArray((v as { args?: unknown }).args) && ((v as { args: unknown[] }).args).every((a: unknown) => typeof a === 'string')))
-        && ((v as { default?: unknown }).default === undefined || typeof (v as { default?: unknown }).default === 'boolean'))))
+        && ((v as { default?: unknown }).default === undefined || typeof (v as { default?: unknown }).default === 'boolean')
+        && ((v as { minVersion?: unknown }).minVersion === undefined || typeof (v as { minVersion?: unknown }).minVersion === 'string'))))
       && (row.reason === undefined || typeof row.reason === 'string'))
 }
 
