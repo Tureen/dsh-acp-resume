@@ -49,6 +49,8 @@ export interface PanelChat {
     readonly inReplyToSeq?: number
     readonly handoffFromName?: string
     readonly handoffRootPostSeq?: number
+    readonly phase?: 'tool' | 'thought' | 'reply'
+    readonly lastActivityAt?: number
   }
   /** Chat backend identity (`default` or a configured name); absent with an older host. */
   readonly backend?: string

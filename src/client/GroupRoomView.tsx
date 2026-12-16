@@ -30,6 +30,7 @@ import {
   CONVERSATION_BODY_TYPOGRAPHY,
   ConversationTurnHeader,
   ConversationUserRow,
+  FloatingViewportCorner,
   FlowTurnRail,
   JumpToBottomButton,
   READING_COLUMN_STYLE,
@@ -4015,6 +4016,8 @@ export interface GroupRoomViewProps {
   readonly onOptimisticRunningChange?: (chatIds: readonly string[]) => void
   /** D123: Reports the highest Bot reply seq actually seen by the user (room open + at bottom + page visible). */
   readonly onSeenGroupReply?: (groupId: string, seq: number) => void
+  /** D137: Global running Bot anchor pill stacked above JumpToBottomButton in the scroll viewport corner. */
+  readonly floatingRunningAnchor?: ReactNode
   readonly t: PanelTranslate
 }
 
@@ -4098,6 +4101,7 @@ export function GroupRoomView({
   onReadImage,
   onOptimisticRunningChange,
   onSeenGroupReply,
+  floatingRunningAnchor,
   t,
 }: GroupRoomViewProps): ReactNode {
   // Unsubscribe when hidden/leaving room so polling stops immediately (D46).
@@ -4114,6 +4118,10 @@ export function GroupRoomView({
   // 1.9.4.1 Bug ④-2: Collapsing a card is a reading action — keep tail-following paused so shrinking
   // content does not yank `scrollTop` down by 124px; resume only on explicit `↓`, send, or group switch.
   const [collapsePausedFollow, setCollapsePausedFollow] = useState(false)
+  // D137: Pause auto-bottom anchoring when explicitly locating a non-tail running card so VirtualizedFlowList never overrides scrollToIndex.
+  const [locatePausedFollow, setLocatePausedFollow] = useState(false)
+  const handledLocateNonceRef = useRef<number | undefined>(undefined)
+  const pendingLocate = locateRunningChat !== undefined && handledLocateNonceRef.current !== locateRunningChat.nonce
   const expandedKey = expandedState?.key
   const flowItemsRef = useRef<readonly OrderedRoomFlowItem<ResolvedRoomMember>[]>([])
   const toggleExpanded = useCallback((key: string, opts?: { readonly openProcess?: boolean }) => {
@@ -4799,6 +4807,7 @@ export function GroupRoomView({
 
   const scrollRoomToBottom = useCallback(() => {
     setCollapsePausedFollow(false)
+    setLocatePausedFollow(false)
     setExpandedState(undefined)
     roomScroll.scrollToBottom()
   }, [roomScroll])
@@ -5703,27 +5712,44 @@ export function GroupRoomView({
     triggerFlash(key)
   }, [flowItems.length, getFlowItemKey, triggerFlash])
 
-  const locateMemberCard = useCallback((chatId: string) => {
+  const locateMemberCard = useCallback((chatId: string): number => {
     for (let i = flowItems.length - 1; i >= 0; i -= 1) {
       const item = flowItems[i]!
       if ((item.kind === 'running' || item.kind === 'connecting') && item.member.chatId === chatId) {
         locateFlowIndex(i)
-        return
+        return i
       }
     }
     for (let i = flowItems.length - 1; i >= 0; i -= 1) {
       const item = flowItems[i]!
       if (item.kind === 'reply' && item.entry.chatId === chatId) {
         locateFlowIndex(i)
-        return
+        return i
       }
     }
+    return -1
   }, [flowItems, locateFlowIndex])
 
   useEffect(() => {
     if (locateRunningChat === undefined) return
-    locateMemberCard(locateRunningChat.chatId)
-  }, [locateMemberCard, locateRunningChat])
+    if (handledLocateNonceRef.current === locateRunningChat.nonce) return
+    if (snapshot.status === 'loading') return
+    const virtualizer = roomVirtualizerRef.current
+    // Wait until TanStack Virtual has attached `scrollElement` (React runs child layout effects
+    // before parent host refs attach on initial mount; `roomScroll.jumpNonce` bumps right after).
+    if (virtualizer === null || virtualizer.scrollElement === null) return
+    const idx = locateMemberCard(locateRunningChat.chatId)
+    handledLocateNonceRef.current = locateRunningChat.nonce
+    if (idx >= 0 && idx < flowItems.length - 1) {
+      setLocatePausedFollow(true)
+    }
+    if (idx >= 0 && typeof requestAnimationFrame === 'function') {
+      const raf = requestAnimationFrame(() => {
+        roomVirtualizerRef.current?.scrollToIndex(idx, { align: 'center' })
+      })
+      return () => { cancelAnimationFrame(raf) }
+    }
+  }, [flowItems.length, locateMemberCard, locateRunningChat, roomScroll.jumpNonce, snapshot.status])
 
   const railItems = useMemo<readonly FlowTurnRailItem[]>(() => (
     flowItems.map(item => {
@@ -6686,7 +6712,7 @@ export function GroupRoomView({
               gap={20}
               overscan={5}
               paddingEnd={48}
-              followBottom={roomScroll.followingTail && expandedKey === undefined && !collapsePausedFollow}
+              followBottom={roomScroll.followingTail && expandedKey === undefined && !collapsePausedFollow && !locatePausedFollow && !pendingLocate}
               jumpNonce={roomScroll.jumpNonce}
               resetKey={`${activeGroup.id}:${focusChatId ?? ''}`}
               tailSignal={`${flowItems.length}:${lastEntrySeq}:${focusedMember !== undefined ? focusLiveTick : 0}`}
@@ -6702,12 +6728,16 @@ export function GroupRoomView({
                 onNavigate={locateFlowIndex}
                 t={t}
               />
-              <JumpToBottomButton
-                visible={!roomScroll.followingTail || frozenNewReplies > 0}
-                badge={frozenNewReplies > 0 ? t('roomNewRepliesBadge', { count: frozenNewReplies }) : undefined}
-                onClick={scrollRoomToBottom}
-                t={t}
-              />
+              <FloatingViewportCorner>
+                {floatingRunningAnchor}
+                <JumpToBottomButton
+                  stacked
+                  visible={!roomScroll.followingTail || locatePausedFollow || frozenNewReplies > 0}
+                  badge={frozenNewReplies > 0 ? t('roomNewRepliesBadge', { count: frozenNewReplies }) : undefined}
+                  onClick={scrollRoomToBottom}
+                  t={t}
+                />
+              </FloatingViewportCorner>
             </div>
 
       <div ref={composerDockRef} style={styles.composerDock} data-room-composer="">

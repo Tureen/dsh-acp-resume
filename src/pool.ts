@@ -756,6 +756,10 @@ export interface InFlightTurn {
   readonly handoffRootPostSeq?: number
   /** Standalone `user-post` turn-log `seq` already written before prompt launch (D135 D). */
   readonly userPostSeq?: number
+  /** Current coarse execution phase derived from the live TurnTimeline (D137 volatile projection). */
+  readonly phase?: 'tool' | 'thought' | 'reply'
+  /** Epoch ms of the most recent live event on this in-flight turn (D137 volatile projection). */
+  readonly lastActivityAt?: number
 }
 
 /** An open window (`start` or reconnect) and the controller teardown aborts it with. */
@@ -834,6 +838,8 @@ interface LiveChat {
   busyPromise: Promise<unknown> | undefined
   /** The in-flight prompt's volatile panel projection; removed when this turn settles. */
   inFlight: InFlightTurn | undefined
+  /** Epoch ms of the most recent in-flight TurnEvent (D137 sorting). */
+  inFlightLastActivityAt?: number
   /** Set when a Group Room steers an in-flight 1:1 turn so its settled reply is written back to that room (D101-A). */
   steeredGroupReply?: {
     readonly groupId: string
@@ -884,7 +890,27 @@ function receiveEvent(this: LiveChat, event: TurnEvent): void {
     return
   }
   if (!timeline.apply(event)) return
+  this.inFlightLastActivityAt = Date.now()
   try { this.buffer?.touch() } catch { /* A failing viewer cannot break the turn or the job observer. */ }
+}
+
+/** Coarse running phase projected from a live TurnTimeline for cross-group status anchors (D137). */
+function inFlightPhaseFromTimeline(timeline: TurnTimeline | undefined): 'tool' | 'thought' | 'reply' | undefined {
+  if (timeline === undefined) return undefined
+  const blocks = timeline.snapshot().blocks
+  if (blocks.length === 0) return undefined
+  let latest: (typeof blocks)[number] | undefined
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    const b = blocks[i]!
+    if (b.kind === 'steer') continue
+    if (b.kind === 'tool' && (b.status === 'in_progress' || b.status === 'pending')) return 'tool'
+    if (latest === undefined) latest = b
+  }
+  if (latest === undefined) return undefined
+  if (latest.kind === 'tool') return 'tool'
+  if (latest.kind === 'thought') return 'thought'
+  if (latest.kind === 'text' && latest.text.trim() !== '') return 'reply'
+  return undefined
 }
 
 /** Maximum `title` length, in characters (code points, so a surrogate pair is never split). */
@@ -1478,7 +1504,19 @@ export class AcpSessionPool {
         backend,
         backendDisplay: this.displayBackend(backend),
         backendCount: this.backends.size,
-        ...(this.live.get(e.chatId)?.inFlight === undefined ? {} : { inFlight: this.live.get(e.chatId)?.inFlight }),
+        ...((): { readonly inFlight?: InFlightTurn } => {
+          const liveChat = this.live.get(e.chatId)
+          if (liveChat?.inFlight === undefined) return {}
+          const phase = inFlightPhaseFromTimeline(liveChat.timeline)
+          const lastActivityAt = liveChat.inFlightLastActivityAt ?? liveChat.inFlight.startedAt
+          return {
+            inFlight: {
+              ...liveChat.inFlight,
+              ...(phase === undefined ? {} : { phase }),
+              lastActivityAt,
+            },
+          }
+        })(),
         ...this.rowSettings(e.chatId),
         active,
         lastActive: e.lastActive,
@@ -2500,6 +2538,7 @@ export class AcpSessionPool {
       ...(hooks.userPostSeq === undefined ? {} : { userPostSeq: hooks.userPostSeq }),
     }
     chat.inFlight = inFlight
+    chat.inFlightLastActivityAt = startedAt
     chat.steeredGroupReply = undefined
     chat.jobText = hooks.onText
     const timeline = new TurnTimeline()
@@ -2722,7 +2761,10 @@ export class AcpSessionPool {
       chat.busy = false
       chat.busyPromise = undefined
       chat.jobText = undefined
-      if (chat.inFlight?.startedAt === startedAt) chat.inFlight = undefined
+      if (chat.inFlight?.startedAt === startedAt) {
+        chat.inFlight = undefined
+        chat.inFlightLastActivityAt = undefined
+      }
       if (chat.timeline === timeline) chat.timeline = undefined
       chat.buffer?.settle()
       chat.buffer = undefined

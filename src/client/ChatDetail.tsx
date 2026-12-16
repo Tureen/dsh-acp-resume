@@ -12,6 +12,7 @@ import { isAuthFailure, type FailureKind } from '../failure-class.ts'
 import {
   ConversationTurnHeader,
   ConversationUserRow,
+  FloatingViewportCorner,
   FlowTurnRail,
   JumpToBottomButton,
   LoadOlderBar,
@@ -1903,6 +1904,8 @@ export interface ChatDetailBodyProps {
   readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
   /** D101-G: Reveal/open a file path on the host OS via `session/openWorkspacePath`. */
   readonly onOpenWorkspacePath?: OpenWorkspacePathFn
+  /** D137: Global running Bot anchor pill stacked above JumpToBottomButton in the scroll viewport corner. */
+  readonly floatingRunningAnchor?: ReactNode
   readonly t: PanelTranslate
 }
 
@@ -1912,7 +1915,7 @@ export interface ChatDetailBodyProps {
  * `main` full-width monitor (`readOnly: true`, zero write controls).
  */
 export function ChatDetailBody({
-  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, groupNameOverride, breadcrumb, headerAction, headerSubbar, extraMenuEntries, onExtraMenuSelect, settings, currentSessionId, sendMessage, steerTurn, uploadChatImage, uploadChatFile, readChatImage, openSession, close, purge, closeTab, onOpenSidebarFile, onPreviewFile, onOpenWorkspacePath, follow, tabSignal, tabVisible, t,
+  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, groupNameOverride, breadcrumb, headerAction, headerSubbar, extraMenuEntries, onExtraMenuSelect, settings, currentSessionId, sendMessage, steerTurn, uploadChatImage, uploadChatFile, readChatImage, openSession, close, purge, closeTab, onOpenSidebarFile, onPreviewFile, onOpenWorkspacePath, floatingRunningAnchor, follow, tabSignal, tabVisible, t,
 }: ChatDetailBodyProps): ReactNode {
   const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot)
   // At most ONE turn's process timeline is expanded across the whole conversation (D62 / D77 / D101-D).
@@ -2593,12 +2596,16 @@ export function ChatDetailBody({
           onNavigate={locateChatFlowIndex}
           t={t}
         />
-        <JumpToBottomButton
-          visible={!chatScroll.followingTail || frozenNewTurns > 0}
-          badge={frozenNewTurns > 0 ? t('roomNewRepliesBadge', { count: frozenNewTurns }) : undefined}
-          onClick={scrollChatToBottom}
-          t={t}
-        />
+        <FloatingViewportCorner>
+          {floatingRunningAnchor}
+          <JumpToBottomButton
+            stacked
+            visible={!chatScroll.followingTail || frozenNewTurns > 0}
+            badge={frozenNewTurns > 0 ? t('roomNewRepliesBadge', { count: frozenNewTurns }) : undefined}
+            onClick={scrollChatToBottom}
+            t={t}
+          />
+        </FloatingViewportCorner>
       </div>
       {!readOnly && chat !== undefined && (sendMessage !== undefined || steerTurn !== undefined) && (
         (currentSessionId !== undefined && chat.ownerSessionId === currentSessionId)

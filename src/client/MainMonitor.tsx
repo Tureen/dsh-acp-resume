@@ -37,6 +37,7 @@ import {
 } from './draft-storage.ts'
 import { GroupMemberMenu, type GroupMemberMenuItem } from './group-member-menu.tsx'
 import { GroupRoomView } from './GroupRoomView.tsx'
+import { RunningBotAnchor, type RunningBotAnchorItem } from './RunningBotAnchor.tsx'
 import { GROUP_SEEN_SEQ_STORAGE_KEY, parseGroupSeenSeqs, readGroupSeenSeqs, writeGroupSeenSeq } from './group-seen-storage.ts'
 import {
   WorkbenchFilePreviewModal,
@@ -854,12 +855,20 @@ const styles = {
     whiteSpace: 'nowrap',
   },
   detailPane: {
+    position: 'relative',
     flex: 1,
     minWidth: 0,
     minHeight: 0,
     display: 'flex',
     flexDirection: 'column',
     overflow: 'hidden',
+  },
+  detailFallbackAnchor: {
+    position: 'absolute',
+    right: 28,
+    bottom: 16,
+    zIndex: 10,
+    pointerEvents: 'none',
   },
   empty: {
     flex: 1,
@@ -1913,6 +1922,7 @@ function MainMonitorView({
     })
   }, [])
   const [locateChatRequest, setLocateChatRequest] = useState<{ readonly groupId: string; readonly chatId: string; readonly nonce: number } | undefined>(undefined)
+  const locateNonceRef = useRef(0)
   const [decisionFocusNonce, setDecisionFocusNonce] = useState(0)
   const handleSelectGroup = useCallback((groupId: string) => {
     setSelection({ kind: 'group', groupId })
@@ -2147,6 +2157,68 @@ function MainMonitorView({
   const runningCount = ownerlessOrdered.filter(chat => chat.inFlight !== undefined).length + optimisticOnlyRunning
   const totalCount = d100Enabled ? bots.length : ownerlessOrdered.length
   const now = snapshot.fetchedAt ?? 0
+
+  // D137: Global running Bot anchor items (current group -> other groups -> ungrouped direct).
+  const runningAnchorItems = useMemo<readonly RunningBotAnchorItem[]>(() => {
+    if (!d100Enabled) return []
+    const groupByMemberChat = new Map<string, PanelGroupRecord>()
+    const groupById = new Map<string, PanelGroupRecord>()
+    for (const g of groups) {
+      groupById.set(g.id, g)
+      for (const m of g.members) {
+        groupByMemberChat.set(m.chatId, g)
+      }
+    }
+    const out: RunningBotAnchorItem[] = []
+    for (const chat of ownerlessOrdered) {
+      const inf = chat.inFlight
+      if (inf === undefined) continue
+      const memberGroup = groupByMemberChat.get(chat.chatId)
+      const resolvedGroupId = inf.groupId ?? chat.groupId ?? memberGroup?.id
+      const resolvedGroupName = (resolvedGroupId !== undefined ? groupById.get(resolvedGroupId)?.name : undefined)
+        ?? chat.groupName
+        ?? memberGroup?.name
+      const bot = chat.botId !== undefined ? botsById.get(chat.botId) : undefined
+      const name = bot?.name ?? chat.label ?? shortChatId(chat.chatId)
+      out.push({
+        chatId: chat.chatId,
+        ...(chat.botId !== undefined ? { botId: chat.botId } : {}),
+        name,
+        ...(bot?.avatar !== undefined ? { avatar: bot.avatar } : {}),
+        ...(resolvedGroupId !== undefined ? { groupId: resolvedGroupId } : {}),
+        ...(resolvedGroupName !== undefined ? { groupName: resolvedGroupName } : {}),
+        ...(inf.phase !== undefined ? { phase: inf.phase } : {}),
+        startedAt: inf.startedAt,
+        lastActivityAt: inf.lastActivityAt ?? inf.startedAt,
+      })
+    }
+    return out
+  }, [botsById, d100Enabled, groups, ownerlessOrdered])
+
+  const handleSelectRunningAnchor = useCallback((item: RunningBotAnchorItem) => {
+    if (item.groupId !== undefined && groupRoomSourceFor !== undefined && workbench?.postGroupMessage !== undefined) {
+      locateNonceRef.current += 1
+      setSelection({ kind: 'group', groupId: item.groupId })
+      setLocateChatRequest({ groupId: item.groupId, chatId: item.chatId, nonce: locateNonceRef.current })
+      return
+    }
+    if (item.botId !== undefined) {
+      setSelection({ kind: 'bot', botId: item.botId, chatId: item.chatId })
+    } else {
+      setSelection({ kind: 'chat', chatId: item.chatId })
+    }
+  }, [groupRoomSourceFor, workbench?.postGroupMessage])
+
+  const runningAnchorNode = d100Enabled && runningAnchorItems.length > 0 ? (
+    <RunningBotAnchor
+      items={runningAnchorItems}
+      currentGroupId={selectedGroup?.id}
+      now={now > 0 ? now : Date.now()}
+      tabVisible={panelActive}
+      onSelect={handleSelectRunningAnchor}
+      t={t}
+    />
+  ) : undefined
 
   // Resolve D101-F group tree rows with pure substring case-insensitive search (zero regex ReDoS).
   const queryLower = searchQuery.trim().toLowerCase()
@@ -3113,6 +3185,7 @@ function MainMonitorView({
             onReadImage={workbench.readGroupImage}
             onOptimisticRunningChange={setOptimisticRunningIds}
             onSeenGroupReply={handleSeenGroupReply}
+            floatingRunningAnchor={runningAnchorNode}
             t={t}
           />
         ) : selectedBot !== undefined && selected === undefined ? (
@@ -3226,6 +3299,7 @@ function MainMonitorView({
             purge={workbench.purge}
             onPreviewFile={workbench.readFile === undefined ? undefined : setPreviewFile}
             onOpenWorkspacePath={workbench.openWorkspacePath}
+            floatingRunningAnchor={runningAnchorNode}
             closeTab={clearSelected}
             t={t}
           />
@@ -3238,9 +3312,13 @@ function MainMonitorView({
             tabVisible={panelActive}
             follow={liveFollow}
             headerAction={headerAction}
+            floatingRunningAnchor={runningAnchorNode}
             t={t}
           />
         )}
+        {selectedGroup === undefined && selected === undefined && runningAnchorNode !== undefined ? (
+          <div style={styles.detailFallbackAnchor}>{runningAnchorNode}</div>
+        ) : null}
       </div>
       {d100Enabled && workbench !== undefined ? (
         <>
