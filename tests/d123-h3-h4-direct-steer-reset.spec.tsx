@@ -144,15 +144,16 @@ describe('D123 H3 + H4: Focus Direct steer logging & session-rebuilt divider', (
       focusedMember: memberA,
     })
 
-    // Exact causal + chronological sequence:
-    // Post 1 -> Steer Post 2 -> Reply 3 -> System(session-rebuilt for chat-a, seq 4) -> Post 7 -> Reply 8
+    // D130 D1 (revises D123 H3 hoisting): Steer Post 2 is NOT hoisted above Reply 3; it is attached
+    // via `steeredPosts` on Reply 3 for inline single-turn segmentation, while System(session-rebuilt, seq 4) stays intact.
     expect(flow.map(i => `${i.kind}:${i.kind === 'post' || i.kind === 'reply' || i.kind === 'system' ? i.entry.seq : 'x'}`)).toEqual([
       'post:1',
-      'post:2',
       'reply:3',
       'system:4',
       'post:7',
       'reply:8',
     ])
+    const reply3 = flow[1]
+    expect(reply3?.kind === 'reply' && reply3.steeredPosts?.map(p => p.seq)).toEqual([2])
   })
 })

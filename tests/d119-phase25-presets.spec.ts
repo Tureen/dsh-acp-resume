@@ -77,6 +77,7 @@ describe('D119 Phase 2.5: Factory backend presets (src/backend-presets.ts)', () 
     expect(byId.variants?.map(v => ({ id: v.id, label: v.label, args: v.args, default: v.default }))).toEqual([
       { id: 'local', label: '本地模式', args: [], default: true },
       { id: 'edge', label: '端云模式', args: ['--runtime', 'edge'], default: undefined },
+      { id: 'cloud', label: '云端模式', args: ['--runtime', 'cloud'], default: undefined },
     ])
 
     // #2a: custom id `lingee` with command ending in `lingee-cli.js`
@@ -85,7 +86,7 @@ describe('D119 Phase 2.5: Factory backend presets (src/backend-presets.ts)', () 
 
     // #2b: custom id `lingee` launched via `node .../lingee-cli.js acp` (real user profile shape)
     expect(presetIdFor('lingee', '/mise/node/24.18.0/bin/node', ['/mise/lib/node_modules/@kwork/lingee-cli/bin/lingee-cli.js', 'acp'])).toBe('lingee-cli')
-    expect(presetFor('lingee', '/mise/node/24.18.0/bin/node', ['/mise/lib/node_modules/@kwork/lingee-cli/bin/lingee-cli.js', 'acp']).variants).toHaveLength(2)
+    expect(presetFor('lingee', '/mise/node/24.18.0/bin/node', ['/mise/lib/node_modules/@kwork/lingee-cli/bin/lingee-cli.js', 'acp']).variants).toHaveLength(3)
 
     // #4: built-ins & unknown custom backends get no preset
     expect(presetFor('agy', '/usr/local/bin/agy')).toEqual({})
@@ -136,9 +137,10 @@ describe('D119 Phase 2.5: Factory backend presets (src/backend-presets.ts)', () 
     const presetRow = snap.backends.find(b => b.id === 'lingee-cli')
     expect(presetRow?.label).toBe('灵基 CLI')
     expect(presetRow?.readiness).toBe('ready')
-    expect(presetRow?.variants?.map(v => v.id)).toEqual(['local', 'edge'])
+    expect(presetRow?.variants?.map(v => v.id)).toEqual(['local', 'edge', 'cloud'])
     expect(presetRow?.variants?.[0]?.label).toBe('本地模式')
     expect(presetRow?.variants?.[1]?.label).toBe('端云模式')
+    expect(presetRow?.variants?.[2]?.label).toBe('云端模式')
 
     const overrideRow = snap.backends.find(b => b.id === 'lingee_override')
     expect(overrideRow?.label).toBe('我的灵基')

@@ -96,7 +96,7 @@ describe('D123 H2 + Decision #1 (Host): options catalog, temp-session probe & pe
     expect(effortKindFor({ protocol: 'codex', command: 'codex' })).toBe('codex')
     expect(effortLevelsFor('codex')).toBeUndefined()
 
-    expect(effortKindFor({ command: 'lingee-cli' })).toBe('other')
+    expect(effortKindFor({ command: 'lingee-cli' })).toBe('lingee')
     expect(effortKindFor({ command: '/usr/local/bin/custom-acp' })).toBe('other')
     expect(effortLevelsFor('other')).toEqual([])
     // Unknown backend with protocol-supplied effort value (e.g. 'default') is not rejected by static validator.

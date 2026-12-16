@@ -72,6 +72,7 @@ const GROUP_DOMAIN_TOOL_NAMES = new Set([
   'read_board',
   'write_own_board',
   'write_own_memory',
+  'propose_handoff',
   'claim_handoff',
   'decline_handoff',
 ])
@@ -301,6 +302,28 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
         previousSummary: { type: 'string', minLength: 1, maxLength: 120, description: 'Optional 1-line summary (<= 120 chars) used when condensing the oldest conclusion past 8.' },
       },
       required: ['kind', 'text'],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: 'propose_handoff',
+    description: 'Propose a structured handoff to ONE peer in your group (never wakes the peer; the human user reviews and approves it). Prefer this tool over only mentioning @<PeerName> in reply prose. Provide target (unique peer display name or chat_id), summary (<= 120 chars: what to do), context (<= 300 chars: what you finished / why handing off), and optional deliverable (<= 200 chars) or taskId.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', minLength: 1, maxLength: 120, description: 'Target peer display name or chat_id from list_group_peers (must be another current member; ambiguous duplicate names must pass chat_id).' },
+        summary: { type: 'string', minLength: 1, maxLength: 120, description: 'Required concise one-line task/request for the target peer (<= 120 chars).' },
+        context: { type: 'string', minLength: 1, maxLength: 300, description: 'Required context/evidence of what is done and why you are handing off (<= 300 chars).' },
+        deliverable: { type: 'string', maxLength: 200, description: 'Optional expected deliverable or verification outcome (<= 200 chars).' },
+        taskId: { type: 'string', minLength: 2, maxLength: 32, description: 'Optional linked shared task id (e.g. "T-1").' },
+      },
+      required: ['target', 'summary', 'context'],
       additionalProperties: false,
     },
     annotations: {

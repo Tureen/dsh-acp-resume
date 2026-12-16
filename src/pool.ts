@@ -45,6 +45,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
+import { variantMeetsMinVersion } from './backend-compatibility.js'
 import { effectiveCapabilities, isBackendSelectableInPicker, resolveBackendVariant, type BackendReport, type BackendStatusSnapshot, type BackendVariantCapabilities, type BackendVariantSpec } from './backend-status.js'
 import { LiveBuffer, type LiveSubscription } from './live-buffer.js'
 import { detectUnsettledBackgroundWork, isContextCompactedDrop, TurnTimeline, type TurnEvent, type TurnUsage } from './turn-events.js'
@@ -102,7 +103,10 @@ import {
   type GroupHandoffBoardCurrent,
   type GroupHandoffChainStep,
   type GroupHandoffMeta,
+  type GroupHandoffPolicy,
+  type GroupHandoffPolicyMode,
   type GroupHandoffReasonCode,
+  type GroupHandoffStructuredProposal,
   type GroupHandoffTaskSnapshot,
   type GroupMember,
   type GroupPeerSnapshot,
@@ -309,9 +313,9 @@ export interface ApproveGroupHandoffInput {
   readonly signal?: AbortSignal
 }
 
-/** Result of {@link AcpSessionPool.approveGroupHandoff} (D104 / D116). */
+/** Result of {@link AcpSessionPool.approveGroupHandoff} (D104 / D116 / D134). */
 export interface ApproveGroupHandoffResult {
-  readonly post?: GroupUserPost
+  readonly post?: GroupSystemNotice | GroupUserPost
   readonly handoff?: ProjectedGroupHandoff
   readonly alreadyApproved: boolean
   /** True when the handoff was already in a non-pending terminal state -> strict idempotent no-op, zero wake (D116). */
@@ -533,6 +537,8 @@ export interface PoolSendResult {
   readonly changedFiles?: readonly TurnChangedFile[]
   /** Number of tool calls executed in this turn (D117 Phase 3a). */
   readonly toolCallCount?: number
+  /** Last non-empty text block when the turn interleaved multiple text blocks (D131). */
+  readonly finalText?: string
   /** Final context usage reported in this turn (D117 Phase 3a). */
   readonly usage?: TurnUsage
   /** True when backend auto-compaction was observed during or before this turn settled (D117 Phase 3a). */
@@ -1033,6 +1039,7 @@ function sanitizeGroupRecord(raw: unknown): { readonly record?: GroupRecord; rea
   const hostChatId = typeof rec['hostChatId'] === 'string' && rec['hostChatId'].trim() !== '' ? rec['hostChatId'] : undefined
   const rawRev = rec['revision']
   const revision = typeof rawRev === 'number' && Number.isSafeInteger(rawRev) && rawRev >= 0 ? rawRev : undefined
+  const handoffPolicies = sanitizeGroupHandoffPolicies(rec['handoffPolicies'])
   return {
     record: {
       id,
@@ -1040,12 +1047,50 @@ function sanitizeGroupRecord(raw: unknown): { readonly record?: GroupRecord; rea
       ...(defaultCwd === undefined ? {} : { defaultCwd }),
       ...(hostChatId === undefined ? {} : { hostChatId }),
       ...(revision === undefined ? {} : { revision }),
+      ...(handoffPolicies === undefined ? {} : { handoffPolicies }),
       members,
       createdAt,
       updatedAt,
     },
     droppedMembers,
   }
+}
+
+const VALID_HANDOFF_POLICY_MODES = new Set<GroupHandoffPolicyMode>(['require-approval', 'auto-when-viewing', 'auto'])
+
+function sanitizeGroupHandoffPolicies(raw: unknown): readonly GroupHandoffPolicy[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  const out: GroupHandoffPolicy[] = []
+  const seenIds = new Set<string>()
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue
+    const rec = item as Record<string, unknown>
+    const id = typeof rec['id'] === 'string' && rec['id'].trim() !== '' ? rec['id'].trim() : undefined
+    const fromBotId = typeof rec['fromBotId'] === 'string' && SAFE_ENTITY_ID_PATTERN.test(rec['fromBotId']) ? rec['fromBotId'] : undefined
+    const toBotId = typeof rec['toBotId'] === 'string' && SAFE_ENTITY_ID_PATTERN.test(rec['toBotId']) ? rec['toBotId'] : undefined
+    const mode = typeof rec['mode'] === 'string' && VALID_HANDOFF_POLICY_MODES.has(rec['mode'] as GroupHandoffPolicyMode)
+      ? rec['mode'] as GroupHandoffPolicyMode
+      : undefined
+    const enabled = typeof rec['enabled'] === 'boolean' ? rec['enabled'] : undefined
+    if (id === undefined || seenIds.has(id) || fromBotId === undefined || toBotId === undefined || mode === undefined || enabled === undefined) continue
+    seenIds.add(id)
+    const allowedKinds = Array.isArray(rec['allowedKinds'])
+      ? rec['allowedKinds'].filter((k): k is string => typeof k === 'string' && k.trim() !== '').slice(0, 16)
+      : undefined
+    const maxAutoHops = typeof rec['maxAutoHops'] === 'number' && Number.isSafeInteger(rec['maxAutoHops']) && rec['maxAutoHops'] >= 1 && rec['maxAutoHops'] <= 8
+      ? rec['maxAutoHops']
+      : undefined
+    out.push({
+      id,
+      fromBotId,
+      toBotId,
+      mode,
+      ...(allowedKinds !== undefined && allowedKinds.length > 0 ? { allowedKinds } : {}),
+      ...(maxAutoHops === undefined ? {} : { maxAutoHops }),
+      enabled,
+    })
+  }
+  return out.length > 0 ? out : undefined
 }
 
 /**
@@ -1341,6 +1386,8 @@ export class AcpSessionPool {
   private readonly activeRoomPostSeqByChat = new Map<string, number>()
   /** Shared-domain write activities accumulated during the current group turn for `chatId` (attached to `GroupReplyPost`). */
   private readonly turnActivitiesByChat = new Map<string, GroupTurnActivity[]>()
+  /** D132: structured handoffs proposed via `propose_handoff` during a chat's active turn, bound to `sourceReplySeq` on settle to deduplicate prose `@Peer` fallback. */
+  private readonly turnProposedHandoffsByChat = new Map<string, { readonly handoffId: string; readonly targetChatId: string; readonly taskId?: string }[]>()
   /** Session-scoped active team choice; memory only, never persisted (D57). */
   private readonly activeTeams = new Map<string, string>()
   /** Latest session title reported by `session_info_update` per chat; memory only, never persisted (D58 Step 4). */
@@ -1395,7 +1442,7 @@ export class AcpSessionPool {
       const backendSpec = this.backends.get(backend)
       const activeVariant = backendSpec === undefined ? undefined : this.resolveVariantFor(backendSpec, e.botId)
       const effCaps = this.effectiveCapabilitiesFor(e)
-      const hasEffCaps = effCaps.image !== undefined || effCaps.embeddedContext !== undefined || effCaps.systemPrompt !== undefined || effCaps.mcpHttp !== undefined || effCaps.mcp !== undefined
+      const hasEffCaps = effCaps.image !== undefined || effCaps.embeddedContext !== undefined || effCaps.systemPrompt !== undefined || effCaps.mcpHttp !== undefined || effCaps.mcp !== undefined || effCaps.localWorkspace !== undefined
       return this.withAttention(e.chatId, {
         chatId: e.chatId,
         remoteSessionId: e.remoteSessionId,
@@ -1774,7 +1821,7 @@ export class AcpSessionPool {
       throw new Error(`acp-resume: unknown backend ${requested ?? DEFAULT_BACKEND}`)
     }
     const spec = this.backends.get(targetName)!
-    const effortKind = effortKindFor({ protocol: spec.protocol, command: spec.specBase.command })
+    const effortKind = effortKindFor({ protocol: spec.protocol, command: spec.specBase.command, args: spec.rawArgs })
     const defaults = this.effectiveDefaultsFor(spec)
     const choices = spec.protocol === 'codex' ? undefined : this.choicesForBackend(targetName)
     const effortLevels = effortLevelsFor(effortKind)
@@ -1845,7 +1892,7 @@ export class AcpSessionPool {
         if (!value.trim()) throw new Error(`${field} must be a non-empty string`)
         if (field === 'effort') {
           const spec = this.backends.get(state.backend)
-          const kind = spec ? effortKindFor({ protocol: spec.protocol, command: spec.specBase.command }) : 'kiro'
+          const kind = spec ? effortKindFor({ protocol: spec.protocol, command: spec.specBase.command, args: spec.rawArgs }) : 'kiro'
           const invalid = validateBackendDefaultEffort(state.backend, value, kind)
           if (invalid !== undefined) throw new Error(invalid)
         }
@@ -1925,6 +1972,7 @@ export class AcpSessionPool {
       : undefined
     const resolvedBotId = botId === '' ? undefined : botId
     const botOverride = this.botOverrideFor(resolvedBotId, backend)
+    this.assertVariantMinVersion(backendSpec, this.resolveVariantFor(backendSpec, resolvedBotId))
     const resolvedSpawn = this.resolveSpawnSpec({ backend, ...(resolvedBotId === undefined ? {} : { botId: resolvedBotId }) })
     const opening = (async (): Promise<AcpConnection> => {
       const startupSignal = windowSignal(controller, signal)
@@ -2078,6 +2126,8 @@ export class AcpSessionPool {
       this.assertSameAgent(entry)
     }
     if (existing === undefined) {
+      const sendBackend = this.backendFor(entry)
+      this.assertVariantMinVersion(sendBackend, this.resolveVariantFor(sendBackend, entry.botId))
       if (entry.remoteSessionId !== '') {
         try {
           this.assertSameAgent(entry)
@@ -2298,6 +2348,17 @@ export class AcpSessionPool {
         this.lastCompactedAtByChat.set(chatId, settledAt)
       }
       const changedFiles = extractChangedFilesFromBlocks(structured.blocks, entry.cwd)
+      let lastTextBlock: string | undefined
+      for (let i = structured.blocks.length - 1; i >= 0; i -= 1) {
+        const b = structured.blocks[i]
+        if (b !== undefined && b.kind === 'text' && b.text.trim() !== '') {
+          lastTextBlock = b.text
+          break
+        }
+      }
+      const finalText = lastTextBlock !== undefined && lastTextBlock.trim() !== output.trim()
+        ? lastTextBlock
+        : undefined
       this.logEntry(chatId, {
         kind: 'turn', startedAt, at: settledAt, message, output, stopReason: turn.stopReason, freshSession,
         ...(turn.diagnostic === undefined ? {} : { diagnostic: turn.diagnostic }),
@@ -2329,6 +2390,7 @@ export class AcpSessionPool {
             cwd: steeredOnSettle.cwd,
             turnSeq,
             output,
+            ...(finalText === undefined ? {} : { finalText }),
             stopReason: turn.stopReason,
             durationMs: Math.max(0, settledAt - startedAt),
             ...(turn.stopReason === 'error' ? { error: failureKind ?? 'error' } : {}),
@@ -2361,6 +2423,7 @@ export class AcpSessionPool {
         ...(failureKind === undefined ? {} : { failureKind }),
         ...(changedFiles.length > 0 ? { changedFiles } : {}),
         ...(toolCallCount > 0 ? { toolCallCount } : {}),
+        ...(finalText === undefined ? {} : { finalText }),
         ...(structured.usage === undefined ? {} : { usage: structured.usage }),
         ...(compacted === true ? { compacted: true as const } : {}),
       }
@@ -2540,6 +2603,7 @@ export class AcpSessionPool {
     this.lastMemoryVersionByChat.delete(chatId)
     this.activeRoomPostSeqByChat.delete(chatId)
     this.turnActivitiesByChat.delete(chatId)
+    this.turnProposedHandoffsByChat.delete(chatId)
     // D29: once a session has no chat left, its workflow log has nothing to point to.
     if (owner !== undefined && owner !== '' && !this.registry.all().some(e => e.ownerSessionId === owner)) this.workflowLog.remove(owner)
     return remote === undefined ? {} : { remote }
@@ -2614,7 +2678,7 @@ export class AcpSessionPool {
     const clean = normalizeSingleLineText(trimmed, 'bot effort', 64)
     const spec = this.resolveBackendSpecForBot(backendId)
     if (spec !== undefined) {
-      const kind = effortKindFor({ protocol: spec.protocol, command: spec.specBase.command })
+      const kind = effortKindFor({ protocol: spec.protocol, command: spec.specBase.command, args: spec.rawArgs })
       const err = validateBackendDefaultEffort(spec.name, clean, kind)
       if (err !== undefined) throw new Error(err)
     }
@@ -2642,6 +2706,10 @@ export class AcpSessionPool {
 
   private resolveBackendSpecForBot(backendId: string | undefined): BackendSpec | undefined {
     if (backendId !== undefined && backendId.trim() !== '') return this.backends.get(backendId.trim())
+    const configuredDefault = this.opts.backendStatus?.().defaultBackend?.trim()
+    if (configuredDefault !== undefined && configuredDefault !== '' && this.backends.has(configuredDefault)) {
+      return this.backends.get(configuredDefault)
+    }
     return this.backends.get(DEFAULT_BACKEND) ?? this.backends.values().next().value
   }
 
@@ -2660,6 +2728,11 @@ export class AcpSessionPool {
       throw new Error(`acp-resume: unknown backend ${backend}`)
     }
     const variant = this.normalizeBotVariant(input.variant, backend)
+    const resolvedBackendSpec = this.resolveBackendSpecForBot(backend)
+    if (resolvedBackendSpec !== undefined && variant !== undefined) {
+      const variantSpec = resolveBackendVariant(resolvedBackendSpec.variants, variant)
+      this.assertVariantMinVersion(resolvedBackendSpec, variantSpec)
+    }
     const model = this.normalizeBotModel(input.model)
     const effort = this.normalizeBotEffort(input.effort, backend)
     const defaultCwd = input.defaultCwd?.trim() || undefined
@@ -2733,7 +2806,7 @@ export class AcpSessionPool {
       // Switching backends drops an inherited effort level that is invalid for the new backend family (e.g. kiro `max` -> agy).
       const spec = this.resolveBackendSpecForBot(backend)
       if (spec !== undefined) {
-        const kind = effortKindFor({ protocol: spec.protocol, command: spec.specBase.command })
+        const kind = effortKindFor({ protocol: spec.protocol, command: spec.specBase.command, args: spec.rawArgs })
         if (validateBackendDefaultEffort(spec.name, effort, kind) !== undefined) {
           effort = undefined
         }
@@ -3704,6 +3777,7 @@ export class AcpSessionPool {
       const startedAt = Date.now()
       this.activeRoomPostSeqByChat.set(targetChatId, post.seq)
       this.turnActivitiesByChat.delete(targetChatId)
+      this.turnProposedHandoffsByChat.delete(targetChatId)
       wokenChatIds.push(targetChatId)
       const wakePromise = this.send(targetChatId, text, options.signal, {
         groupId,
@@ -3734,6 +3808,7 @@ export class AcpSessionPool {
             cwd: entry.cwd,
             turnSeq,
             output: result.output,
+            ...(result.finalText === undefined ? {} : { finalText: result.finalText }),
             stopReason: result.stopReason,
             durationMs: Math.max(0, now - startedAt),
             ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
@@ -3886,6 +3961,7 @@ export class AcpSessionPool {
     const startedAt = Date.now()
     this.activeRoomPostSeqByChat.set(chatId, post.seq)
     this.turnActivitiesByChat.delete(chatId)
+    this.turnProposedHandoffsByChat.delete(chatId)
     const wake = this.send(chatId, text, options.signal, {
       groupId,
       inReplyToSeq: post.seq,
@@ -3914,6 +3990,7 @@ export class AcpSessionPool {
           cwd: entry.cwd,
           turnSeq,
           output: result.output,
+          ...(result.finalText === undefined ? {} : { finalText: result.finalText }),
           stopReason: result.stopReason,
           durationMs: Math.max(0, now - startedAt),
           ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
@@ -3976,6 +4053,17 @@ export class AcpSessionPool {
         return { ok: false, kind: 'backend-unavailable', detail: 'command-changed' }
       }
     }
+    const memberBackend = this.backends.get(this.backendName(entry))
+    if (memberBackend !== undefined) {
+      const issue = this.variantMinVersionIssue(memberBackend, this.resolveVariantFor(memberBackend, entry.botId), backendStatus)
+      if (issue !== undefined) {
+        return {
+          ok: false,
+          kind: 'backend-unavailable',
+          detail: `${issue.variantLabel}需 ${issue.backendLabel} ≥ ${issue.minVersion}（当前 ${issue.currentVersion}）`,
+        }
+      }
+    }
     if (backendStatus !== undefined) {
       const bName = this.backendName(entry)
       const st = backendStatus.backends.find(b => b.id === bName)
@@ -4022,8 +4110,8 @@ export class AcpSessionPool {
         const recordedByReplyAndTarget = new Set<string>()
         const recordedByTaskAndTarget = new Set<string>()
         const recordedIds = new Set<string>()
-        const approvedPostByReplyAndTarget = new Map<string, GroupUserPost>()
-        const approvedPostByTaskAndTarget = new Map<string, GroupUserPost>()
+        const approvedPostByReplyAndTarget = new Map<string, GroupSystemNotice | GroupUserPost>()
+        const approvedPostByTaskAndTarget = new Map<string, GroupSystemNotice | GroupUserPost>()
         const replyByPostAndChat = new Map<string, GroupReplyPost>()
         for (const item of entries) {
           if (item.kind === 'handoff') {
@@ -4037,7 +4125,10 @@ export class AcpSessionPool {
             if (item.taskId !== undefined && item.targetChatId !== undefined) {
               recordedByTaskAndTarget.add(`${item.taskId}:${item.targetChatId}`)
             }
-          } else if (item.kind === 'post' && item.handoff !== undefined) {
+          } else if (
+            ((item.kind === 'system' && item.event === 'handoff-approved') || item.kind === 'post')
+            && item.handoff !== undefined
+          ) {
             if (item.handoff.sourceReplySeq !== undefined) {
               approvedPostByReplyAndTarget.set(`${item.handoff.sourceReplySeq}:${item.handoff.targetChatId}`, item)
             }
@@ -4388,7 +4479,9 @@ export class AcpSessionPool {
     }
     return pending.map(h => {
       const linkedTask = h.taskId !== undefined ? tasksById.get(h.taskId) : undefined
-      const summary = linkedTask !== undefined ? linkedTask.title : h.intent
+      const summary = h.summary !== undefined && h.summary.trim() !== ''
+        ? h.summary.trim()
+        : linkedTask !== undefined ? linkedTask.title : h.intent
       const fromName = this.trustedNameForMember(h.fromChatId)
       const boardCurrent = readBoardCurrent(h.fromChatId, fromName)
       return {
@@ -4396,6 +4489,8 @@ export class AcpSessionPool {
         fromName,
         ...(h.taskId === undefined ? {} : { taskId: h.taskId }),
         summary,
+        ...(h.context === undefined || h.context.trim() === '' ? {} : { context: h.context.trim() }),
+        ...(h.deliverable === undefined || h.deliverable.trim() === '' ? {} : { deliverable: h.deliverable.trim() }),
         ...(boardCurrent === undefined ? {} : { boardCurrent }),
       }
     })
@@ -4601,8 +4696,159 @@ export class AcpSessionPool {
     return { noOp: false, handoff: updated }
   }
 
-  /** Create event-sourced `pending` handoff entities when a Bot reply settles cleanly (`stopReason === 'completed'`, D116). */
-  private recordReplyHandoffProposals(groupId: string, reply: GroupReplyPost): void {
+  /**
+   * Propose a structured handoff to ONE peer via `propose_handoff` MCP tool (D132):
+   * - Validates `target` (unique current peer other than caller), non-empty `summary` (<= 120 chars),
+   *   non-empty `context` (<= 300 chars), optional `deliverable` (<= 200 chars), and optional active `taskId`.
+   * - Always records `origin: 'tool'`, `approvalMode: 'manual'`, `hopCount: 0`; NEVER wakes any Bot.
+   * - Tracked in `turnProposedHandoffsByChat` so reply settle binds `sourceReplySeq` and deduplicates
+   *   prose `@Peer` fallback on `(sourceReplySeq, targetChatId)`.
+   */
+  proposeGroupHandoffByBot(
+    groupId: string,
+    callerChatId: string,
+    input: {
+      readonly target: string
+      readonly summary: string
+      readonly context: string
+      readonly deliverable?: string
+      readonly taskId?: string
+    },
+  ): { readonly handoff: ProjectedGroupHandoff } {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) {
+      throw new MainContextArgError(`unknown group ${groupId}`)
+    }
+    const peers = this.buildGroupPeers(group)
+    const callerPeer = peers.find(p => p.chatId === callerChatId)
+    if (callerPeer === undefined) {
+      throw new MainContextArgError('caller is no longer a member of this group')
+    }
+    const cleanTarget = input.target.trim()
+    if (cleanTarget === '') {
+      throw new MainContextArgError('propose_handoff requires a non-empty target (peer display name or chat_id)')
+    }
+    const cleanSummary = input.summary.trim()
+    if (cleanSummary === '' || Array.from(cleanSummary).length > 120) {
+      throw new MainContextArgError('propose_handoff requires a non-empty summary (<= 120 chars)')
+    }
+    const cleanContext = input.context.trim()
+    if (cleanContext === '' || Array.from(cleanContext).length > 300) {
+      throw new MainContextArgError('propose_handoff requires a non-empty context (<= 300 chars)')
+    }
+    const cleanDeliverable = input.deliverable !== undefined && input.deliverable.trim() !== ''
+      ? input.deliverable.trim()
+      : undefined
+    if (cleanDeliverable !== undefined && Array.from(cleanDeliverable).length > 200) {
+      throw new MainContextArgError('propose_handoff deliverable must be <= 200 chars')
+    }
+
+    // Resolve target strictly: exact chat_id match first, then unambiguous case-insensitive display name match.
+    const byChatId = peers.find(p => p.chatId === cleanTarget)
+    let targetPeer: GroupPeerSnapshot | undefined = byChatId
+    if (targetPeer === undefined) {
+      const lower = cleanTarget.toLowerCase()
+      const nameMatches = peers.filter(p => p.name.toLowerCase() === lower)
+      if (nameMatches.length > 1) {
+        throw new MainContextArgError(
+          `ambiguous target "${cleanTarget}" matches ${nameMatches.length} group members; pass an exact chat_id from list_group_peers`,
+        )
+      }
+      targetPeer = nameMatches[0]
+    }
+    if (targetPeer === undefined) {
+      throw new MainContextArgError(`target "${cleanTarget}" is not a current member of this group`)
+    }
+    if (targetPeer.chatId === callerChatId) {
+      throw new MainContextArgError('cannot propose a handoff to yourself')
+    }
+
+    let cleanTaskId: string | undefined
+    if (input.taskId !== undefined && input.taskId.trim() !== '') {
+      const tid = input.taskId.trim()
+      const taskSnap = this.groupTasks.snapshot(groupId)
+      const foundTask = taskSnap.active.find(t => t.id === tid && t.deletedAt === undefined)
+      if (foundTask === undefined) {
+        throw new MainContextArgError(`taskId "${tid}" not found among active tasks in this group`)
+      }
+      cleanTaskId = foundTask.id
+    }
+
+    const now = Date.now()
+    const existing = this.reconcileGroupHandoffs(groupId, now)
+    // Supersede an earlier pending proposal from this same active turn to the same target on the same matter.
+    const currentTurnProposed = this.turnProposedHandoffsByChat.get(callerChatId) ?? []
+    for (const prev of currentTurnProposed) {
+      if (prev.targetChatId !== targetPeer.chatId) continue
+      const sameMatter = (cleanTaskId !== undefined && prev.taskId === cleanTaskId)
+        || (cleanTaskId === undefined && prev.taskId === undefined)
+      if (!sameMatter) continue
+      const livePrev = existing.find(h => h.handoffId === prev.handoffId && h.state === 'pending')
+      if (livePrev !== undefined) {
+        this.appendGroupHandoffSafe(groupId, {
+          kind: 'handoff',
+          at: now,
+          handoffId: livePrev.handoffId,
+          state: 'superseded',
+          reason: 'replaced-by-newer',
+        })
+      }
+    }
+
+    const handoffId = generateHandoffId()
+    this.appendGroupHandoffSafe(groupId, {
+      kind: 'handoff',
+      at: now,
+      handoffId,
+      state: 'pending',
+      ...(cleanTaskId === undefined ? {} : { taskId: cleanTaskId }),
+      fromChatId: callerChatId,
+      fromName: callerPeer.name,
+      targetChatId: targetPeer.chatId,
+      targetName: targetPeer.name,
+      intent: cleanSummary,
+      summary: cleanSummary,
+      context: cleanContext,
+      ...(cleanDeliverable === undefined ? {} : { deliverable: cleanDeliverable }),
+      origin: 'tool',
+      approvalMode: 'manual',
+      hopCount: 0,
+    })
+    this.recordTurnProposedHandoff(callerChatId, {
+      handoffId,
+      targetChatId: targetPeer.chatId,
+      ...(cleanTaskId === undefined ? {} : { taskId: cleanTaskId }),
+    })
+
+    const updated = this.reconcileGroupHandoffs(groupId, now).find(h => h.handoffId === handoffId)
+      ?? {
+        handoffId,
+        ...(cleanTaskId === undefined ? {} : { taskId: cleanTaskId }),
+        fromChatId: callerChatId,
+        fromName: callerPeer.name,
+        targetChatId: targetPeer.chatId,
+        targetName: targetPeer.name,
+        intent: cleanSummary,
+        summary: cleanSummary,
+        context: cleanContext,
+        ...(cleanDeliverable === undefined ? {} : { deliverable: cleanDeliverable }),
+        origin: 'tool' as const,
+        approvalMode: 'manual' as const,
+        hopCount: 0,
+        state: 'pending' as const,
+        createdAt: now,
+        updatedAt: now,
+      }
+    return { handoff: updated }
+  }
+
+  /** Create event-sourced `pending` handoff entities when a Bot reply settles cleanly (`stopReason === 'completed'`, D116 / D132). */
+  private recordReplyHandoffProposals(
+    groupId: string,
+    reply: GroupReplyPost,
+    toolProposedTargetsThisTurn?: ReadonlySet<string>,
+  ): void {
     if (reply.stopReason !== 'completed') return
     const group = this.registry.getGroup(groupId)
     if (group === undefined || group.members.length <= 1) return
@@ -4624,6 +4870,8 @@ export class AcpSessionPool {
     )
 
     for (const prop of proposals) {
+      // D132 Decision #3: Structured `propose_handoff` overrides prose `@Peer` regex on `(sourceReplySeq, targetChatId)`.
+      if (toolProposedTargetsThisTurn?.has(prop.targetChatId) === true) continue
       // Link a task created/updated/blocked in this same turn if assigned to or blockedOn the target.
       const linkedTask = taskSnap.active.find(t =>
         (touchedTaskIds.has(t.id) || (reply.inReplyToSeq > 0 && t.sourcePostSeq === reply.inReplyToSeq))
@@ -4676,6 +4924,9 @@ export class AcpSessionPool {
         targetChatId: prop.targetChatId,
         targetName: prop.targetName,
         intent: prop.intent,
+        origin: 'text-fallback',
+        approvalMode: 'manual',
+        hopCount: 0,
         ...(prop.riskFlag ? { riskFlag: true as const } : {}),
       })
     }
@@ -4913,6 +5164,8 @@ export class AcpSessionPool {
 
     const existingPosts = this.groupLog.read(groupId)
 
+    // 2.2: policy gate here — in 2.1.3 all handoffs require explicit human approval (empty `group.handoffPolicies`
+    // and all `text-fallback` proposals never bypass manual approval).
     // D116 + D120: Normally ONLY `pending` is executable. With explicit `manualOverride: true` (human clicking
     // "手动允许" on a `bot-declined` or `expired` handoff), those two states may be revived; `ignored` is
     // permanently non-overridable and all other terminal states return strict idempotent no-op with ZERO wake.
@@ -4921,10 +5174,14 @@ export class AcpSessionPool {
       && (matchedHandoff.state === 'bot-declined' || matchedHandoff.state === 'expired')
     if (matchedHandoff !== undefined && matchedHandoff.state !== 'pending' && !isManualOverride) {
       if (matchedHandoff.state === 'approved') {
+        const isApprovedHandoffEntry = (p: GroupRoomEntry): p is GroupSystemNotice | GroupUserPost =>
+          (p.kind === 'system' && p.event === 'handoff-approved') || (p.kind === 'post' && p.handoff !== undefined)
         const priorPost = matchedHandoff.approvedPostSeq !== undefined
-          ? existingPosts.find((p): p is GroupUserPost => p.kind === 'post' && p.seq === matchedHandoff!.approvedPostSeq)
-          : existingPosts.find((p): p is GroupUserPost =>
-              p.kind === 'post'
+          ? existingPosts.find((p): p is GroupSystemNotice | GroupUserPost =>
+              isApprovedHandoffEntry(p) && p.seq === matchedHandoff!.approvedPostSeq,
+            )
+          : existingPosts.find((p): p is GroupSystemNotice | GroupUserPost =>
+              isApprovedHandoffEntry(p)
               && p.handoff !== undefined
               && p.handoff.targetChatId === effectiveTargetChatId
               && ((matchedHandoff!.handoffId !== '' && p.handoff.handoffId === matchedHandoff!.handoffId)
@@ -4985,10 +5242,17 @@ export class AcpSessionPool {
         sourceName = sourceTask.updatedBy.name
       }
     }
+    if (sourceReply === undefined && sourceTask === undefined && matchedHandoff !== undefined) {
+      if (matchedHandoff.fromChatId === effectiveTargetChatId) {
+        throw new GroupHandoffError('self-handoff', 'cannot hand off a proposal to its own author', targetPeer.name)
+      }
+      sourceChatId = matchedHandoff.fromChatId || undefined
+      sourceName = matchedHandoff.fromName || undefined
+    }
 
     // Legacy idempotency check when no `handoff` record existed yet (e.g. direct task card approve twice).
-    const priorApproved = existingPosts.find((item): item is GroupUserPost => {
-      if (item.kind !== 'post' || item.handoff === undefined) return false
+    const priorApproved = existingPosts.find((item): item is GroupSystemNotice | GroupUserPost => {
+      if (!((item.kind === 'system' && item.event === 'handoff-approved') || item.kind === 'post') || item.handoff === undefined) return false
       if (item.handoff.targetChatId !== effectiveTargetChatId) return false
       if (matchedHandoff !== undefined && item.handoff.handoffId === matchedHandoff.handoffId) return true
       if (sourceReply !== undefined && item.handoff.sourceReplySeq === sourceReply.seq) return true
@@ -5157,14 +5421,24 @@ export class AcpSessionPool {
         const chars = Array.from(s.trim())
         return chars.length <= max ? chars.join('') : `${chars.slice(0, max).join('')}…`
       }
-      const intentText = matchedHandoff?.intent ?? (
+      const intentText = matchedHandoff?.summary ?? matchedHandoff?.intent ?? (
         sourceReply !== undefined
           ? (extractReplyHandoffProposals(sourceReply.output, sourceReply.chatId, peers).find(p => p.targetChatId === effectiveTargetChatId)?.intent ?? '')
           : (attachedTask !== undefined ? clipLabel(attachedTask.title, 48) : '')
       )
       const postDisplayText = sourceReply !== undefined
         ? (intentText !== '' ? `→ 已交接给 ${targetPeer.name}：${intentText}` : `→ 已交接给 ${targetPeer.name}`)
-        : `→ 已交接「${clipLabel(attachedTask!.title, 24)}」给 ${targetPeer.name}`
+        : attachedTask !== undefined
+          ? `→ 已交接「${clipLabel(attachedTask.title, 24)}」给 ${targetPeer.name}`
+          : (intentText !== '' ? `→ 已交接给 ${targetPeer.name}：${clipLabel(intentText, 48)}` : `→ 已交接给 ${targetPeer.name}`)
+
+      const structuredProposal: GroupHandoffStructuredProposal | undefined = matchedHandoff?.summary !== undefined && matchedHandoff.summary.trim() !== ''
+        ? {
+            summary: matchedHandoff.summary.trim(),
+            ...(matchedHandoff.context !== undefined && matchedHandoff.context.trim() !== '' ? { context: matchedHandoff.context.trim() } : {}),
+            ...(matchedHandoff.deliverable !== undefined && matchedHandoff.deliverable.trim() !== '' ? { deliverable: matchedHandoff.deliverable.trim() } : {}),
+          }
+        : undefined
 
       const toTaskSnapshot = (task: GroupTaskRecord): GroupHandoffTaskSnapshot => ({
         id: task.id,
@@ -5194,21 +5468,41 @@ export class AcpSessionPool {
             mode,
             handoffChain: chainInfo.steps,
             ...(attachedTask === undefined ? {} : { linkedTask: toTaskSnapshot(attachedTask) }),
+            ...(structuredProposal === undefined ? {} : { structuredProposal }),
             ...(proposerBoardCurrent === undefined ? {} : { proposerBoardCurrent }),
             ...(staleWarning === undefined ? {} : { staleWarning, staleReasons }),
           })
-        : buildGroupHandoffResource({
-            kind: 'task',
-            group,
-            target: targetPeer,
-            task: toTaskSnapshot(attachedTask!),
-            boardPointers: boards.map(b => ({ chatId: b.chatId, ownerName: b.authorName, bytes: b.bytes })),
-            handoffId: activeHandoffId,
-            mode,
-            handoffChain: chainInfo.steps,
-            ...(proposerBoardCurrent === undefined ? {} : { proposerBoardCurrent }),
-            ...(staleWarning === undefined ? {} : { staleWarning, staleReasons }),
-          })
+        : attachedTask !== undefined
+          ? buildGroupHandoffResource({
+              kind: 'task',
+              group,
+              target: targetPeer,
+              task: toTaskSnapshot(attachedTask),
+              boardPointers: boards.map(b => ({ chatId: b.chatId, ownerName: b.authorName, bytes: b.bytes })),
+              handoffId: activeHandoffId,
+              mode,
+              handoffChain: chainInfo.steps,
+              ...(structuredProposal === undefined ? {} : { structuredProposal }),
+              ...(proposerBoardCurrent === undefined ? {} : { proposerBoardCurrent }),
+              ...(staleWarning === undefined ? {} : { staleWarning, staleReasons }),
+            })
+          : buildGroupHandoffResource({
+              kind: 'proposal',
+              group,
+              target: targetPeer,
+              fromMember: {
+                chatId: sourceChatId ?? '',
+                name: sourceName ?? '未命名成员',
+                ...(sourceChatId !== undefined ? { cwd: peersByChatId.get(sourceChatId)?.cwd } : {}),
+              },
+              structuredProposal: structuredProposal ?? { summary: intentText || '接手协作事项' },
+              boardPointers: boards.map(b => ({ chatId: b.chatId, ownerName: b.authorName, bytes: b.bytes })),
+              handoffId: activeHandoffId,
+              mode,
+              handoffChain: chainInfo.steps,
+              ...(proposerBoardCurrent === undefined ? {} : { proposerBoardCurrent }),
+              ...(staleWarning === undefined ? {} : { staleWarning, staleReasons }),
+            })
       const trustedChainNames = chainInfo.chatIds.length > 0
         ? chainInfo.chatIds.map(id => this.trustedNameForMember(id))
         : chainInfo.names
@@ -5225,30 +5519,44 @@ export class AcpSessionPool {
             ...(staleWarning === undefined ? {} : { staleWarning }),
             taskPulse,
           })
-        : buildGroupHandoffPrompt({
-            kind: 'task',
-            taskId: attachedTask!.id,
-            assignedBy: attachedTask!.updatedBy.kind === 'bot'
-              ? this.trustedNameForMember(attachedTask!.updatedBy.chatId)
-              : attachedTask!.updatedBy.name,
-            groupName: group.name,
-            handoffId: activeHandoffId,
-            mode,
-            handoffChainNames: trustedChainNames,
-            ...(staleWarning === undefined ? {} : { staleWarning }),
-            taskPulse,
-          })
+        : attachedTask !== undefined
+          ? buildGroupHandoffPrompt({
+              kind: 'task',
+              taskId: attachedTask.id,
+              assignedBy: attachedTask.updatedBy.kind === 'bot'
+                ? this.trustedNameForMember(attachedTask.updatedBy.chatId)
+                : attachedTask.updatedBy.name,
+              groupName: group.name,
+              handoffId: activeHandoffId,
+              mode,
+              handoffChainNames: trustedChainNames,
+              ...(staleWarning === undefined ? {} : { staleWarning }),
+              taskPulse,
+            })
+          : buildGroupHandoffPrompt({
+              kind: 'proposal',
+              fromName: sourceChatId !== undefined ? this.trustedNameForMember(sourceChatId) : (sourceName ?? '未命名成员'),
+              groupName: group.name,
+              handoffId: activeHandoffId,
+              mode,
+              handoffChainNames: trustedChainNames,
+              ...(staleWarning === undefined ? {} : { staleWarning }),
+              taskPulse,
+            })
 
+      // D134: Persist approved handoff trace as `kind: 'system'` (NEVER `kind: 'post', author: 'user'`) so
+      // Bot-authored handoff summaries are attributed to system rather than the human user in peer room deltas.
       const post = this.groupLog.append(groupId, {
-        kind: 'post',
+        kind: 'system',
         at: now,
-        author: 'user',
-        text: postDisplayText,
-        mentions: [effectiveTargetChatId],
-        mentionNames: [targetPeer.name],
+        event: 'handoff-approved',
+        chatId: effectiveTargetChatId,
+        authorName: targetPeer.name,
+        ...(attachedTask === undefined ? {} : { taskId: attachedTask.id }),
+        summary: postDisplayText,
         handoff: handoffMeta,
         handoffChain,
-      }) as GroupUserPost
+      }) as GroupSystemNotice
 
       // Append authoritative `approved` handoff event (outcome starts `pending`, updated to `completed`/`failed` on settle).
       this.appendGroupHandoffSafe(groupId, {
@@ -5304,6 +5612,7 @@ export class AcpSessionPool {
       const startedAt = Date.now()
       this.activeRoomPostSeqByChat.set(effectiveTargetChatId, post.seq)
       this.turnActivitiesByChat.delete(effectiveTargetChatId)
+      this.turnProposedHandoffsByChat.delete(effectiveTargetChatId)
       const rulesResource = this.maybeGroupRulesFallbackResource(
         group,
         targetEntry,
@@ -5345,6 +5654,7 @@ export class AcpSessionPool {
             cwd: targetEntry.cwd,
             turnSeq,
             output: result.output,
+            ...(result.finalText === undefined ? {} : { finalText: result.finalText }),
             stopReason: result.stopReason,
             durationMs: Math.max(0, settledAt - startedAt),
             ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
@@ -5437,27 +5747,36 @@ export class AcpSessionPool {
     if (failedReply === undefined || failedReply.stopReason !== 'error') {
       throw new Error(`acp-resume: reply #${replySeq} is not a retryable failed reply for ${chatId}`)
     }
-    const origPost = existingPosts.find(
-      (item): item is GroupUserPost => item.kind === 'post' && item.seq === failedReply.inReplyToSeq,
+    const origEntry = existingPosts.find(
+      (item): item is GroupUserPost | GroupSystemNotice =>
+        item.seq === failedReply.inReplyToSeq
+        && (item.kind === 'post' || (item.kind === 'system' && item.event === 'handoff-approved')),
     )
-    if (origPost === undefined || (origPost.text.trim() === '' && (origPost.images === undefined || origPost.images.length === 0))) {
+    const origText = origEntry === undefined
+      ? ''
+      : origEntry.kind === 'post'
+        ? origEntry.text
+        : (origEntry.summary ?? '')
+    const origImages = origEntry?.kind === 'post' ? origEntry.images : undefined
+    const origFiles = origEntry?.kind === 'post' ? origEntry.files : undefined
+    if (origEntry === undefined || (origText.trim() === '' && (origImages === undefined || origImages.length === 0))) {
       throw new Error(`acp-resume: original post #${failedReply.inReplyToSeq} is no longer available for retry`)
     }
     const alreadySucceeded = existingPosts.some(
-      item => item.kind === 'reply' && item.chatId === chatId && item.inReplyToSeq === origPost.seq && item.stopReason === 'completed',
+      item => item.kind === 'reply' && item.chatId === chatId && item.inReplyToSeq === origEntry.seq && item.stopReason === 'completed',
     )
     if (alreadySucceeded) {
-      throw new Error(`acp-resume: post #${origPost.seq} already has a completed reply from ${chatId}`)
+      throw new Error(`acp-resume: post #${origEntry.seq} already has a completed reply from ${chatId}`)
     }
 
     this.assertSendable(chatId)
-    if (origPost.images !== undefined && origPost.images.length > 0) {
+    if (origImages !== undefined && origImages.length > 0) {
       const backendName = this.backendName(entry)
       if (!this.supportsImagesFor(entry)) {
         throw new GroupImageUnsupportedBackendError(chatId, backendName, this.displayNameForMember(entry))
       }
     }
-    if (origPost.files !== undefined && origPost.files.length > 0) {
+    if (origFiles !== undefined && origFiles.length > 0) {
       const backendName = this.backendName(entry)
       if (!this.supportsFilesFor(entry)) {
         throw new GroupFileUnsupportedBackendError(chatId, backendName, this.displayNameForMember(entry))
@@ -5468,13 +5787,13 @@ export class AcpSessionPool {
     const targetPeer = peers.find(p => p.chatId === chatId)
     if (targetPeer === undefined) throw new Error(`acp-resume: unknown member ${chatId}`)
 
-    // D116 §3: Room delta since this member's persisted `lastReadRoomSeq` (fallback once to last reply), excluding origPost & failed reply.
+    // D116 §3: Room delta since this member's persisted `lastReadRoomSeq` (fallback once to last reply), excluding origEntry & failed reply.
     const { deltaPosts, readMaxSeq } = this.computeMemberRoomDelta(
       groupId,
       chatId,
       existingPosts,
-      origPost.seq,
-      new Set([origPost.seq, replySeq]),
+      origEntry.seq,
+      new Set([origEntry.seq, replySeq]),
     )
 
     const hasGroupMcp = this.hasLiveGroupMcp(chatId, entry, groupId)
@@ -5502,14 +5821,15 @@ export class AcpSessionPool {
       ...(deltaResource === undefined ? [] : [deltaResource]),
     ]
 
-    const retryImages = this.loadGroupImageBlocks(groupId, origPost.images)
-    const retryFiles = this.loadGroupFileBlocks(groupId, origPost.files)
+    const retryImages = this.loadGroupImageBlocks(groupId, origImages)
+    const retryFiles = this.loadGroupFileBlocks(groupId, origFiles)
     const startedAt = Date.now()
-    this.activeRoomPostSeqByChat.set(chatId, origPost.seq)
+    this.activeRoomPostSeqByChat.set(chatId, origEntry.seq)
     this.turnActivitiesByChat.delete(chatId)
-    const wake = this.send(chatId, origPost.text, options.signal, {
+    this.turnProposedHandoffsByChat.delete(chatId)
+    const wake = this.send(chatId, origText, options.signal, {
       groupId,
-      inReplyToSeq: origPost.seq,
+      inReplyToSeq: origEntry.seq,
       contextResources,
       ...(retryImages.blocks.length > 0 ? { imageBlocks: retryImages.blocks } : {}),
       ...(retryFiles.blocks.length > 0 ? { fileBlocks: retryFiles.blocks } : {}),
@@ -5528,13 +5848,14 @@ export class AcpSessionPool {
         this.appendGroupReplySafe(groupId, {
           kind: 'reply',
           at: now,
-          inReplyToSeq: origPost.seq,
+          inReplyToSeq: origEntry.seq,
           chatId,
           ...(entry.botId === undefined ? {} : { botId: entry.botId }),
           authorName: targetPeer.name,
           cwd: entry.cwd,
           turnSeq,
           output: result.output,
+          ...(result.finalText === undefined ? {} : { finalText: result.finalText }),
           stopReason: result.stopReason,
           durationMs: Math.max(0, now - startedAt),
           ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
@@ -5557,7 +5878,7 @@ export class AcpSessionPool {
         this.appendGroupReplySafe(groupId, {
           kind: 'reply',
           at: now,
-          inReplyToSeq: origPost.seq,
+          inReplyToSeq: origEntry.seq,
           chatId,
           ...(entry.botId === undefined ? {} : { botId: entry.botId }),
           authorName: targetPeer.name,
@@ -5571,7 +5892,7 @@ export class AcpSessionPool {
         })
       })
 
-    return { retriedChatId: chatId, inReplyToSeq: origPost.seq, wake }
+    return { retriedChatId: chatId, inReplyToSeq: origEntry.seq, wake }
   }
 
   /** Consume and clear a pending room-steered reply attachment on `chat` (avoids TS CFA narrowing across await). */
@@ -5597,7 +5918,25 @@ export class AcpSessionPool {
       // runtime-skipped replies (e.g. duplicate-name ambiguity) are NEVER backfilled after restart.
       this.reconcileGroupHandoffs(groupId, entry.at)
       const saved = this.groupLog.append(groupId, entry) as GroupReplyPost
-      this.recordReplyHandoffProposals(groupId, saved)
+      const turnToolProposals = this.takeTurnProposedHandoffs(saved.chatId)
+      const toolProposedTargets = new Set<string>()
+      if (turnToolProposals.length > 0) {
+        const currentProjected = this.reconcileGroupHandoffs(groupId, saved.at)
+        for (const item of turnToolProposals) {
+          toolProposedTargets.add(item.targetChatId)
+          const live = currentProjected.find(h => h.handoffId === item.handoffId)
+          if (live !== undefined && live.state === 'pending' && live.sourceReplySeq === undefined) {
+            this.appendGroupHandoffSafe(groupId, {
+              kind: 'handoff',
+              at: saved.at,
+              handoffId: item.handoffId,
+              state: 'pending',
+              sourceReplySeq: saved.seq,
+            })
+          }
+        }
+      }
+      this.recordReplyHandoffProposals(groupId, saved, toolProposedTargets)
       if (saved.stopReason === 'completed') {
         // D116 H1: Conservatively supersede any older pending handoffs from this same source member
         // (`sourceReplySeq < saved.seq`) now that the author has continued handling the thread.
@@ -6050,6 +6389,26 @@ export class AcpSessionPool {
     return list ?? []
   }
 
+  private recordTurnProposedHandoff(
+    chatId: string,
+    item: { readonly handoffId: string; readonly targetChatId: string; readonly taskId?: string },
+  ): void {
+    const list = this.turnProposedHandoffsByChat.get(chatId)
+    if (list === undefined) {
+      this.turnProposedHandoffsByChat.set(chatId, [item])
+    } else if (list.length < 12) {
+      list.push(item)
+    }
+  }
+
+  private takeTurnProposedHandoffs(
+    chatId: string,
+  ): readonly { readonly handoffId: string; readonly targetChatId: string; readonly taskId?: string }[] {
+    const list = this.turnProposedHandoffsByChat.get(chatId)
+    this.turnProposedHandoffsByChat.delete(chatId)
+    return list ?? []
+  }
+
   private createGroupContextProvider(): GroupContextProvider {
     return {
       resolveGroupContext: (callerChatId: string): GroupContextSnapshot | undefined => {
@@ -6265,10 +6624,59 @@ export class AcpSessionPool {
             }),
           }
         }
+        if (toolName === 'propose_handoff') {
+          const obj = typeof rawArgs === 'object' && rawArgs !== null && !Array.isArray(rawArgs)
+            ? rawArgs as Record<string, unknown>
+            : undefined
+          if (obj === undefined) {
+            throw new MainContextArgError('propose_handoff requires an object argument')
+          }
+          const allowedKeys = new Set(['target', 'summary', 'context', 'deliverable', 'taskId'])
+          for (const key of Object.keys(obj)) {
+            if (!allowedKeys.has(key)) {
+              throw new MainContextArgError(`propose_handoff does not accept parameter "${key}" (policy/approval fields are owner-only)`)
+            }
+          }
+          const target = typeof obj['target'] === 'string' ? obj['target'] : ''
+          const summary = typeof obj['summary'] === 'string' ? obj['summary'] : ''
+          const context = typeof obj['context'] === 'string' ? obj['context'] : ''
+          const deliverable = obj['deliverable'] === undefined
+            ? undefined
+            : typeof obj['deliverable'] === 'string'
+              ? obj['deliverable']
+              : (() => { throw new MainContextArgError('propose_handoff deliverable must be a string') })()
+          const taskId = obj['taskId'] === undefined
+            ? undefined
+            : typeof obj['taskId'] === 'string'
+              ? obj['taskId']
+              : (() => { throw new MainContextArgError('propose_handoff taskId must be a string') })()
+          const result = this.proposeGroupHandoffByBot(group.id, callerChatId, {
+            target,
+            summary,
+            context,
+            ...(deliverable === undefined ? {} : { deliverable }),
+            ...(taskId === undefined ? {} : { taskId }),
+          })
+          return {
+            text: JSON.stringify({
+              ok: true,
+              handoffId: result.handoff.handoffId,
+              state: result.handoff.state,
+              targetChatId: result.handoff.targetChatId,
+              targetName: result.handoff.targetName,
+              origin: result.handoff.origin ?? 'tool',
+              approvalMode: result.handoff.approvalMode ?? 'manual',
+              ...(result.handoff.taskId === undefined ? {} : { taskId: result.handoff.taskId }),
+            }),
+          }
+        }
         if (toolName === 'claim_handoff') {
           const obj = typeof rawArgs === 'object' && rawArgs !== null && !Array.isArray(rawArgs)
             ? rawArgs as Record<string, unknown>
             : undefined
+          if (obj !== undefined && Object.keys(obj).some(k => k !== 'handoffId')) {
+            throw new MainContextArgError('claim_handoff only accepts handoffId')
+          }
           const handoffId = typeof obj?.['handoffId'] === 'string' ? obj['handoffId'].trim() : ''
           if (handoffId === '') {
             throw new MainContextArgError('claim_handoff requires a non-empty string handoffId')
@@ -6288,6 +6696,9 @@ export class AcpSessionPool {
           const obj = typeof rawArgs === 'object' && rawArgs !== null && !Array.isArray(rawArgs)
             ? rawArgs as Record<string, unknown>
             : undefined
+          if (obj !== undefined && Object.keys(obj).some(k => k !== 'handoffId' && k !== 'reason')) {
+            throw new MainContextArgError('decline_handoff only accepts handoffId and reason')
+          }
           const handoffId = typeof obj?.['handoffId'] === 'string' ? obj['handoffId'].trim() : ''
           const reason = typeof obj?.['reason'] === 'string' ? obj['reason'].trim() : ''
           if (handoffId === '') {
@@ -6856,6 +7267,48 @@ export class AcpSessionPool {
   }
 
   /**
+   * Check whether a launch variant's declared `minVersion` is violated by the backend's probed CLI version (D134).
+   * Applies generically to every backend/variant declaring `minVersion` (zero backend-specific branching).
+   */
+  private variantMinVersionIssue(
+    backend: BackendSpec,
+    variant: BackendVariantSpec | undefined,
+    backendStatus?: BackendStatusSnapshot,
+  ): {
+    readonly variantLabel: string
+    readonly backendLabel: string
+    readonly minVersion: string
+    readonly currentVersion: string
+  } | undefined {
+    const minVersion = variant?.minVersion?.trim()
+    if (variant === undefined || minVersion === undefined || minVersion === '') return undefined
+    const statusRow = (backendStatus ?? this.opts.backendStatus?.())?.backends.find(b => b.id === backend.name)
+    const currentVersion = this.opts.dispatch?.version?.(backend.name) ?? statusRow?.version
+    if (currentVersion === undefined || currentVersion.trim() === '') return undefined
+    if (variantMeetsMinVersion(currentVersion, minVersion)) return undefined
+    const backendLabel = statusRow?.label?.trim() || backend.name
+    return {
+      variantLabel: variant.label || variant.id,
+      backendLabel,
+      minVersion,
+      currentVersion: currentVersion.trim(),
+    }
+  }
+
+  /** Reject spawning or creating a Bot on a variant whose `minVersion` is not met, with an upgrade guide (D134). */
+  private assertVariantMinVersion(
+    backend: BackendSpec,
+    variant: BackendVariantSpec | undefined,
+    backendStatus?: BackendStatusSnapshot,
+  ): void {
+    const issue = this.variantMinVersionIssue(backend, variant, backendStatus)
+    if (issue === undefined) return
+    throw new Error(
+      `acp-resume: 「${issue.variantLabel}」需 ${issue.backendLabel} ≥ ${issue.minVersion}（当前 ${issue.currentVersion}），请升级 ${issue.backendLabel} 或切换至其他运行模式`,
+    )
+  }
+
+  /**
    * Single source of truth for child launch command & args (D119 Phase 2):
    * `backend.args` + `variant.args` + `buildChildArgs(model/effort)`.
    * Shared by session open (`start`), reconnect (`reopen`), fingerprint check (`assertSameAgent`),
@@ -7104,6 +7557,7 @@ export class AcpSessionPool {
     const resolvedSteerMode = this.resolveSteerMode(backend)
     if (resolvedSteerMode !== undefined) this.backendSteerModeCache.set(backend.name, resolvedSteerMode)
     const resolved = this.resolveSpawnSpecForBackend(backend, botId)
+    this.assertVariantMinVersion(backend, resolved.variant)
     const base = {
       ...backend.specBase,
       cwd,
@@ -7127,7 +7581,7 @@ export class AcpSessionPool {
               }))
         : undefined
       const mcpOverride = grant === undefined ? {} : { mcpServers: [grant.mcpServer] }
-      const cli = commandKind(backend.specBase.command)
+      const effortKind = effortKindFor({ protocol: backend.protocol, command: backend.specBase.command, args: backend.rawArgs })
       const acpSpec: AcpSessionSpec = (!hasLiveDefault && !hasBotOverride)
         ? { ...base, ...mcpOverride }
         : {
@@ -7136,7 +7590,7 @@ export class AcpSessionPool {
             ...(resolved.useSession ? {
               ...(effective.model === undefined ? {} : { sessionModel: effective.model }),
               ...(effective.effort === undefined ? {} : { sessionEffort: effective.effort }),
-              ...(effective.effort === undefined ? {} : { effortOptionId: cli === 'agy' ? 'thought_level' : 'effortLevel' }),
+              ...(effective.effort === undefined ? {} : { effortOptionId: (effortKind === 'agy' || effortKind === 'lingee') ? 'thought_level' : 'effortLevel' }),
             } : {}),
           }
       try {

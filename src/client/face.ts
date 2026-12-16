@@ -165,6 +165,10 @@ export type PanelGroupHandoffState =
 
 export type PanelGroupHandoffResolvedBy = 'user' | 'target-bot'
 
+export type PanelGroupHandoffOrigin = 'tool' | 'text-fallback'
+
+export type PanelGroupHandoffApprovalMode = 'manual' | 'auto-policy'
+
 export type PanelGroupHandoffOutcome = 'pending' | 'completed' | 'failed'
 
 export type PanelGroupHandoffReasonCode =
@@ -196,6 +200,13 @@ export interface PanelGroupHandoff {
   readonly targetChatId: string
   readonly targetName: string
   readonly intent: string
+  readonly summary?: string
+  readonly context?: string
+  readonly deliverable?: string
+  readonly origin?: PanelGroupHandoffOrigin
+  readonly approvalMode?: PanelGroupHandoffApprovalMode
+  readonly hopCount?: number
+  readonly policyId?: string
   readonly riskFlag?: true
   readonly state: PanelGroupHandoffState
   readonly outcome?: PanelGroupHandoffOutcome
@@ -292,6 +303,7 @@ export interface PanelGroupReplyPost {
   readonly cwd: string
   readonly turnSeq: number
   readonly output: string
+  readonly finalText?: string
   readonly stopReason: string
   readonly durationMs?: number
   readonly error?: string
@@ -387,10 +399,10 @@ export interface PanelGroupSystemNotice {
   readonly seq: number
   readonly kind: 'system'
   readonly at: number
-  readonly event: 'member-background-activity' | 'member-released-out-of-turn-cap' | 'member-closed-bg-work' | 'task-transferred' | 'session-rebuilt'
+  readonly event: 'member-background-activity' | 'member-released-out-of-turn-cap' | 'member-closed-bg-work' | 'task-transferred' | 'session-rebuilt' | 'handoff-approved'
   readonly chatId: string
   readonly authorName: string
-  /** Concise 1-line summary of out-of-turn assistant/tool activity or task transfer. */
+  /** Concise 1-line summary of out-of-turn assistant/tool activity, task transfer, or approved handoff trace. */
   readonly summary?: string
   /** Cumulative count of out-of-turn background updates since the last turn. */
   readonly count?: number
@@ -398,10 +410,12 @@ export interface PanelGroupSystemNotice {
   readonly hours?: number
   /** Optional minutes duration (legacy compatibility). */
   readonly minutes?: number
-  /** Task ID transferred by user-approved handoff (`task-transferred`, D116 §4). */
+  /** Task ID transferred by user-approved handoff (`task-transferred` / `handoff-approved`, D116 §4 / D134). */
   readonly taskId?: string
   /** Previous assignee display name before transfer (`task-transferred`, D116 §4). */
   readonly previousAssigneeName?: string
+  /** Provenance metadata for an approved handoff system trace (`handoff-approved`, D134). */
+  readonly handoff?: PanelGroupHandoffMeta
 }
 
 /** One entry in a Group Room stream (D100 / 1.9.4). */

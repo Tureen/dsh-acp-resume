@@ -36,3 +36,21 @@
   1. **群组 G1 结算后归属**：A 被插话移到流尾并跑完后，最终回复卡是**留在插话帖下方（推荐，与 D116 交接落尾一致，不再回跳）**，还是跑完又跳回原帖下方？
   2. **群组 G1 原帖下是否留痕**：原帖下被移走的 A 卡位置，是**完全不留占位（推荐，画面最干净）**，还是留 1 行极轻提示 `A 已移至最新插话处 ↘`？
   3. **直聊 D1 历史回看**：打开很早之前带插话的直聊记录时，是否确认按 DSH `hasInterleavedInput` 规则**始终保持「前段 → 插话气泡 → 后段」分段展示**（各段过程区默认折 1 行、正文始终展开）？
+
+---
+
+## 附录：DSH 0.3.0 流式插话 7 项逐处对照（2026-12-16 只读核查）
+
+> 核查源码：`DSH.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/src/client/`（0.3.0-rc.1）对照本仓 D1（`3f80e19` + `f7a6470`）。
+
+| # | 维度 | DSH 0.3.0 源码做法（文件:行号） | 本仓 D1 现状 | 差异与改/不改 |
+|---|---|---|---|---|
+| 1 | **插话气泡落哪** | 发送即以 `PendingSubmissionBubble`/`PendingSteeringBubble` 落于 `<RunningStatus />` 之后（流最尾，`ChatFlow.tsx:73-99`）；认领后转 `kind:'steering'` 移到状态行上方（`ChatView.module.css:215` 状态行 140ms 下滑，气泡不动） | ACP 无待认领队列，`steer` 立即进 `TurnTimeline.blocks`（150ms 帧前由 `steeredPosts` 兜底，`GroupRoomView.tsx:3702`）落上段下方 | **微差·不改**：受 ACP 无 inbox 队列所限，直落流尾已达「气泡立刻可见且不跳位」 |
+| 2 | **上段怎么收口** | 进行中工具按 `callId` 锚在原 `seq` 原位更新直至 `tool/result`（`tool.ts:61-125`）；`process-groups.ts:153-155` 遇 `steering`（`groupTree:'input'`）调 `flush(true)` 标上段 `closed:true`（停 shimmer、不重挂） | 进行中工具按 `callId` 留 Segment 0 原位更新（`live={isLast \|\| segHasActiveTool}`），但上段无活跃工具时仍全展开平铺 | **微差·轻改**：上段无活跃工具且非末段时停 shimmer 并允许独立折 1 行 |
+| 3 | **新内容生长与 Key** | 新 step 落 `steering` 下方，`process-groups.ts:132-141,173-189` 新开独立 `ProcessGroup`（`key=['process',first.key,part]`），上段 DOM 零重挂 | `GroupRoomView.tsx:3676` 在 0→1 次插话时从裸 `<TurnBlocks>` 切换进 `<div data-focus-segmented>`，**触发 Segment 0 整棵重挂**（丢工具展开态） | **实差·必改**：专注直聊运行卡始终统一走分段容器（0 次插话即 `seg.index===0`），保证 0→1 次插话上段零重挂 |
+| 4 | **滚动跟随** | `use-chat-scroll.ts:74-95` 将 `steeringInput`/`submissionSteers` 判为 `ownInput`，强制 `followTail('instant')`（禁 smooth 防生长推走气泡）；用户上滚由 `use-scroll-follow.ts:90-95` 放手不抢滚；`hasInterleavedInput` 仅控折叠 | 专注直聊插话写进运行卡内部，虚拟列表项数不变，**未触发显式 `instant` 贴底**；用户上滚停跟已有 | **实差·必改**：专注直聊发插话后主动触发一次 `instant` 贴底（不改用户上滚停跟逻辑） |
+| 5 | **结算折叠态** | `turn-process-presentation.ts:52-59` 标 `hasInterleavedInput=true` → `ChatNodeSeat.tsx:65-66`/`ChatGroupSeat.tsx:155` 禁整轮折叠；各段内过程块仍独立折 1 行、正文与插话气泡常显 | D131（`f7a6470`）已按 `steer` 切段 + 每段内连续过程块独立折 1 行 + 正文与插话气泡常显 | **一致·不改** |
+| 6 | **段边界视觉** | 无分割线/缩进/时间戳；仅给首批首条插话 `data-chat-steering-batch="start"` 加顶距 `--dsh-chat-flow-gap: calc(44px + delta)`（`ChatView.module.css:195-197`），连续插话间 4px | `FocusSteerBubble` 无横线，但首条插话顶部呼吸间距偏紧 | **微差·轻改**：给段内首条插话气泡加清晰顶部留白，与上段工具卡拉开呼吸感 |
+| 7 | **`next-step claim`** | `inbox.ts:89-120` + `steering-history.ts:26-52` + `message.ts:113-126`：step 间隙发 `agent/inbox/spliced` 认领 `next-step` 队列，不截断 `tool/result`，随后 `user/message` 命中即标 `steering` + `batchStart` | ACP 无 `inbox/spliced` 事件，按发送时刻插 `{kind:'steer'}` 且工具按 `callId` 原位更新，不破坏 tool 配对 | **协议差异·不改**：用户视角因果等价 |
+
+**建议独立小提交范围（待 lead 核准后改）**：① 专注直聊运行卡统一分段容器消灭 0→1 次插话上段重挂（#3）；② 专注直聊发出插话后显式 `instant` 贴底一次（#4）；③ 顺手补上段无活跃工具时可折/停 shimmer（#2）与首条插话顶距（#6）。共涉及 `src/client/GroupRoomView.tsx` + 1 份行为变异测试。

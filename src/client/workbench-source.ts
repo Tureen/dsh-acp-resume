@@ -100,6 +100,13 @@ function handoffEqual(a: PanelGroupHandoff, b: PanelGroupHandoff): boolean {
     && a.targetChatId === b.targetChatId
     && a.targetName === b.targetName
     && a.intent === b.intent
+    && a.summary === b.summary
+    && a.context === b.context
+    && a.deliverable === b.deliverable
+    && a.origin === b.origin
+    && a.approvalMode === b.approvalMode
+    && a.hopCount === b.hopCount
+    && a.policyId === b.policyId
     && a.riskFlag === b.riskFlag
     && a.state === b.state
     && a.outcome === b.outcome
@@ -231,6 +238,7 @@ export function roomEntryEqual(a: PanelGroupRoomEntry, b: PanelGroupRoomEntry): 
       && a.cwd === b.cwd
       && a.turnSeq === b.turnSeq
       && a.output === b.output
+      && a.finalText === b.finalText
       && a.stopReason === b.stopReason
       && a.durationMs === b.durationMs
       && a.error === b.error

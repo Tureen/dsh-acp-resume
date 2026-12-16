@@ -693,6 +693,48 @@ const styles = {
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
+  decisionStructuredBody: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 3,
+    minWidth: 0,
+  },
+  decisionSummaryLine: {
+    margin: 0,
+    fontSize: FONT_SIZE_SMALL,
+    fontWeight: 600,
+    lineHeight: '18px',
+    color: 'var(--dsw-alias-label-primary)',
+    overflowWrap: 'anywhere',
+  },
+  decisionContextLine: {
+    margin: 0,
+    fontSize: FONT_SIZE_SMALL,
+    lineHeight: '18px',
+    color: 'var(--dsw-alias-label-secondary)',
+    overflowWrap: 'anywhere',
+  },
+  decisionDeliverableLine: {
+    margin: 0,
+    fontSize: FONT_SIZE_SMALL,
+    lineHeight: '18px',
+    color: 'var(--dsw-alias-label-secondary)',
+    overflowWrap: 'anywhere',
+  },
+  decisionBoardCurrentLine: {
+    margin: 0,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-tertiary)',
+    overflowWrap: 'anywhere',
+  },
+  decisionTagRow: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 4,
+    minWidth: 0,
+  },
   decisionActionsRow: {
     display: 'flex',
     flexWrap: 'wrap',
@@ -2070,6 +2112,13 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
               const ignoring = ignoringHandoffs.has(h.handoffId)
               const errMsg = handoffErrors.get(h.handoffId)
               const isHighlighted = highlighted?.kind === 'handoff' && highlighted.id === h.handoffId
+              const hasStructured = (h.summary !== undefined && h.summary.trim() !== '') || (h.context !== undefined && h.context.trim() !== '')
+              const proposerBoard = h.fromChatId !== '' ? snap.boards.find(b => b.chatId === h.fromChatId) : undefined
+              const proposerBoardCurrentRaw = proposerBoard?.entries?.find(e => e.kind === 'current' && e.text.trim() !== '')?.text.trim()
+                ?? (proposerBoard?.content !== undefined && proposerBoard.content.trim() !== '' ? proposerBoard.content.trim() : undefined)
+              const proposerBoardCurrent = proposerBoardCurrentRaw !== undefined
+                ? (proposerBoardCurrentRaw.length > 140 ? `${proposerBoardCurrentRaw.slice(0, 140)}…` : proposerBoardCurrentRaw)
+                : undefined
               return (
                 <div
                   key={h.handoffId}
@@ -2077,6 +2126,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                   style={{ ...styles.decisionCard, ...(isHighlighted ? styles.decisionCardHighlighted : {}) }}
                   data-decision-handoff={h.handoffId}
                   data-decision-target={h.targetChatId}
+                  data-decision-origin={h.origin}
                 >
                   <div style={styles.decisionTopRow}>
                     <span style={styles.decisionRoute} title={`${h.fromName} → ${h.targetName}`}>
@@ -2091,10 +2141,12 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                       {t('decisionFromLeftGroup')}
                     </p>
                   ) : null}
-                  {h.intent !== '' || h.riskFlag === true ? (
-                    <div style={styles.decisionIntentRow}>
-                      {h.intent !== '' ? (
-                        <p style={styles.decisionIntent} title={h.intent}>{h.intent}</p>
+                  {h.origin === 'text-fallback' || h.riskFlag === true ? (
+                    <div style={styles.decisionTagRow}>
+                      {h.origin === 'text-fallback' ? (
+                        <Tag tone="neutral">
+                          <span data-decision-fallback-tag={h.handoffId}>{t('decisionTextFallbackTag')}</span>
+                        </Tag>
                       ) : null}
                       {h.riskFlag === true ? (
                         <Tag tone="warning">
@@ -2102,6 +2154,34 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                         </Tag>
                       ) : null}
                     </div>
+                  ) : null}
+                  {hasStructured ? (
+                    <div style={styles.decisionStructuredBody} data-decision-structured={h.handoffId}>
+                      {h.summary !== undefined && h.summary.trim() !== '' ? (
+                        <p style={styles.decisionSummaryLine} data-decision-summary={h.handoffId} title={h.summary}>
+                          {h.summary}
+                        </p>
+                      ) : null}
+                      {h.context !== undefined && h.context.trim() !== '' ? (
+                        <p style={styles.decisionContextLine} data-decision-context={h.handoffId} title={h.context}>
+                          {t('decisionContextPrefix')}{h.context}
+                        </p>
+                      ) : null}
+                      {h.deliverable !== undefined && h.deliverable.trim() !== '' ? (
+                        <p style={styles.decisionDeliverableLine} data-decision-deliverable={h.handoffId} title={h.deliverable}>
+                          {t('decisionDeliverablePrefix')}{h.deliverable}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : h.intent !== '' ? (
+                    <div style={styles.decisionIntentRow}>
+                      <p style={styles.decisionIntent} title={h.intent}>{h.intent}</p>
+                    </div>
+                  ) : null}
+                  {proposerBoardCurrent !== undefined ? (
+                    <p style={styles.decisionBoardCurrentLine} data-decision-board-current={h.handoffId} title={proposerBoardCurrent}>
+                      {t('decisionBoardCurrentPrefix')}{proposerBoardCurrent}
+                    </p>
                   ) : null}
                   <div style={styles.decisionActionsRow}>
                     {onApprovePendingHandoff !== undefined ? (

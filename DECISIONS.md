@@ -2399,3 +2399,33 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 5. **同一 CLI 多实例显示名区分与自动发现去重**：`resolveBackendDisplayLabel` 通用规则对所有预置与内置 CLI 生效——`id` 与规范名不同时拼 `{label} ({id})`（如 `灵基 CLI (lingee-prod)`、`Kiro CLI (kiro-work)`），用户 `label` 优先，`discoverBackends` 按 `commandKind` + `presetIdFor` 跳过已显式配置的同款 CLI。
 6. **D125 已配置未验证后端可选 + semver 预发布放行**：`isBackendSelectableInPicker` 对齐宿主 `select()`/`canStart`，任何已显式配置且原因为 `unsupported-version`/`custom-unverified` 的后端在下拉中均可选并附「未验证（版本 X，已验证 Y）」徽标（仅真正阻断类原因禁用）；`backendCompatibility` 放行高于下限的预发布版本（如 `0.2.7-rc.1` 对 `>=0.2.6`）。
 
+## D130 插话消息位置与专注直聊流内分段（2026-12-16，2.1.3）
+
+**依据**：用户反馈群房间与直聊中插话消息被倒挂到上方运行卡之前，发完看不到自己的消息。设计文档 `docs/design/D130-STEER-POSITION.md`（含 DSH 0.3.0 流式插话 7 项对照附录）。
+**决策**（用户拍板 G1 + D1）：
+1. **群房间（G1）**：撤销 D113 B2 / D123 H3 的倒挂逻辑，插话帖落流尾时间序；**仅将被插话的那张运行卡**迁至插话帖下方继续生长，结算后留在插话帖下方不再回跳原帖，原帖下不留占位；原帖、已结算兄弟卡与其它未插话运行卡原位不动。
+2. **专注直聊（D1）**：保持 D100 不打断当前步的 steer 语义，按 `TurnTimeline.blocks` 中的 `{ kind: 'steer' }` 块切段——上段进行中工具原位更新留在插话气泡上方，插话后的新思考/工具/回复在气泡下方生长；历史回看保持分段（对齐 DSH `hasInterleavedInput`）。
+
+## D131 结算卡按到达时间序渲染与「复制最后一段」（2026-12-16，2.1.3）
+
+**依据**：真机抓包（`kiro-cli` 48 帧、`agy` 24 帧）证实 ACP 流与 `TurnTimeline.blocks` 原本严格交错有序，仅结算后的 `GroupReplyCard` 经 `extractProcessBlocks` 把所有过程块强行抽到整段 `entry.output` 上方导致时序倒置。设计文档 `docs/design/D131-TURN-RENDER-ORDER.md`。
+**决策**（用户拍板）：
+1. **群房间展开态**直接按 `TurnBlocks` 到达时间序渲染；**专注直聊**仿 DSH `foldedReplies: 'all'`，每段正文原位常显、其间连续过程块独立折成 1 行（兼容 D130 D1 分段）。
+2. **折叠摘要与复制统一取最后一个文本块**（`GroupReplyPost.finalText?` 纯加法字段 + `lastTextBlock`，tooltip 改为「复制最后一段」/ `Copy final section`）；旧日志无分块时回落全文 `entry.output`。
+
+## D132 结构化交接提议（`propose_handoff`）与审批策略底层预留（2026-12-16，2.1.3）
+
+**依据**：正文正则硬刮 `@Peer` 周边 60 字常产空壳拍板卡；用户要求 Bot 委派时明确说明交什么/依据/产出，并为未来按配置放宽人控审批（免批白名单）预留底层结构。设计文档 `docs/design/D132-HANDOFF-PROPOSAL.md`。
+**决策**（用户五项全按建议拍板）：
+1. **方案 C**：群共享域新增 `propose_handoff` MCP 工具为主（必填 `target`/`summary`/`context`，可选 `deliverable`/`taskId`，当轮校验拒收缺项/歧义/自指/离组），正文 `@` 降级回落标 `origin: 'text-fallback'` 并挂右栏「正文识别 · 未补说明」轻标签且**永不免批**；同轮按 `(sourceReplySeq, targetChatId)` 去重，结构化覆盖正文正则。
+2. **右栏三行层次 + 黑板近况**：待拍板卡依次展示粗体交办事项、交接依据、可选期望产出与发起者黑板近况；旧事件无新字段照旧渲染。
+3. **受信任层防注入（D122 B1）**：轮次头受信任块零 Bot 原文，三行结构化字段全部进随机 nonce 围栏不可信块。
+4. **策略底座预留**：`GroupRecord.handoffPolicies` 按群内有序对 `fromBotId → toBotId`（默认 `auto-when-viewing`、默认空列表）、`GroupHandoffEvent` 预留 `origin`/`approvalMode`/`hopCount`/`policyId`、`approveGroupHandoff` 留 `// 2.2: policy gate here` 锚点；默认永远需人批且 Bot 调任何工具均不可修改 `approvalMode`。
+
+## D133 灵基 CLI `0.2.7-rc.3` 全模式适配与客户端快照守卫修复（2026-12-16，2.1.3）
+
+**依据**：真机实测 `lingee-cli 0.2.7-rc.3`（附录见 `docs/design/D121-LINGEE-ADMISSION.md`）：三档 `local` / `edge` / `cloud` 全部握手就绪；`edge` 虽 `--help` 文案未更新，但真实 `session/new` 接受 stdio `mcpServers` 并成功完成工具调用（`cloud` 明确 `-32602` 拒）；三档均支持图片附件；思考强度走标准 ACP `thought_level` 随模型动态返回。
+**决策**：
+1. 预置表补齐「云端模式（`--runtime cloud`，声明 `localWorkspace: false` + `mcp: false`，建 Bot 提示「工具不在本机运行；无本地工作区、本地技能与附件，不支持群共享域」）」；`edge` 放开群共享域 MCP 且 `edge`/`cloud` 图片能力交由握手决定（`0.2.6` 握手 `image: false` 仍自动禁用）；`edge`/`cloud` 加 `minVersion: '0.2.7'`（`0.2.6` 提示升级不阻断配置）。
+2. 新增 `'lingee'` `EffortKind`（`low`/`medium`/`high`/`default` → `thought_level`）并识别 `node .../lingee-cli.js` 包装命令；同步放行 `BackendStatusSource` 运行时 `isSnapshot()` 守卫中的 `'lingee'`，避免浏览器侧误拒整份后端快照。
+

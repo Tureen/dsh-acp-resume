@@ -66,7 +66,7 @@
 | **kiro-cli**（默认） | 自带配置使用 `kiro-cli acp` 和 v3 引擎，支持跨进程 `session/load`、中途插话（`_session/steer`）、远端删除（`>=3.8.0`）；设 `modelSelect: session` 可按会话选模型与 `effort`（`low`、`medium`、`high`、`xhigh`、`max`）。 |
 | **Antigravity**（`agy`） | 自动通过 `agy acp` 接入，支持跨进程 `session/load`、中途插话（`>=1.5.0` 代次接力）和按会话选模型与思考强度 `thought_level`（`low`、`medium`、`high`、`xhigh`，实际档位随模型而异）。 |
 | **Codex** | 通过私有 `codex app-server` 协议支持跨进程 `thread/resume`、原生插话、逐项审批与只读额度读取；支持零配置自动接入或命名后端覆盖。 |
-| **灵基 CLI**（`lingee-cli`） | 经 D121 七组真机准入（`>=0.2.6`），出厂预置显示名 **灵基 CLI** 与双运行模式：**本地模式**（默认，完整支持续聊、群共享域 MCP、图片、模型档位与 `session/delete`）与 **端云模式**（`--runtime edge`，不支持图片与群共享域，建 Bot 时即告知）。 |
+| **灵基 CLI**（`lingee-cli`） | 经 D121 七组真机准入（`>=0.2.6`；三档完整能力需 `>=0.2.7`），出厂预置显示名 **灵基 CLI** 与三档运行模式：**本地模式**（默认，完整支持续聊、群共享域 MCP、图片、模型/思考强度与 `session/delete`）、**端云模式**（`--runtime edge`，支持群共享域 MCP 与图片）与 **云端模式**（`--runtime cloud`，工具在云端沙箱运行，无本地工作区/本地技能与群共享域 MCP，建 Bot 时即告知）。 |
 | **自定义 ACP CLI** | 任意实现标准 stdio ACP 协议的外部 CLI（如 `opencode`、`gemini-cli` 或解释器包装脚本）；须设 `agentEngine: 'none'`，续聊/插话能力取决于目标 CLI。 |
 
 插件默认开启 `discoverBackends: true`：启动时沿 DSH 可见 `PATH` 与显式配置检测 CLI，对照[内置后端兼容表](docs/backend-compatibility.md)校验版本（**只设下限、不设上限**，升级新版 CLI 不会被标成未验证；唯一上界是已停更的 Kiro V2 2.x 窗口 `<2.38.0`）。检测不创建会话、不发提示词。升级 CLI、登录或更改默认模型后，在右侧栏「后端状态」行点 **重新检测后端** 即可生效，无需重启。
@@ -129,9 +129,9 @@
 - 对**自动发现**且低于兼容下限的 CLI，可在插件设置中开启 `allowUnverifiedBackends: true` 后手动选用或设为 `defaultBackend`（仍不进入自动回退）。
 - 已有 `chatId` 的续聊始终按原绑定后端恢复，不受检测状态影响；设 `discoverBackends: false` 可关闭全部自动发现。
 
-### 接入灵基 CLI（本地模式 / 端云模式）
+### 接入灵基 CLI（本地模式 / 端云模式 / 云端模式）
 
-配置 `lingee-cli`（支持直连可执行文件或 `node .../lingee-cli.js acp` 包装）后**无需手写 `label` 或 `variants`**，插件出厂预置自动展示为 **灵基 CLI** 并提供两个运行模式：
+配置 `lingee-cli`（支持直连可执行文件或 `node .../lingee-cli.js acp` 包装）后**无需手写 `label` 或 `variants`**，插件出厂预置自动展示为 **灵基 CLI** 并提供三档运行模式（端云与云端完整能力需 `lingee-cli >= 0.2.7`，`0.2.6` 选择时界面自动提示升级）：
 
 ```yaml
 - id: subagent-acp-resume
@@ -151,9 +151,10 @@
           LINGEE_HOME: /Users/<you>/.local/share/lingee-cli/biz
 ```
 
-- **本地模式**（默认，`args: []`）：完整能力——支持跨进程 `session/load` 续聊、群共享域 MCP（任务/黑板/记忆）、粘贴图片、模型切换与 `session/delete`。
-- **端云模式**（`--runtime edge`）：会话历史存云端；协议侧不支持图片与群共享域 MCP，建 Bot 选择端云模式时界面会提前告知，进群后自动禁用贴图并改走 `dsh://group/<id>/rules` 规则兜底。（注：云端模式 `--runtime cloud` 当前仅 `lingee-cli run` 开放，ACP 暂未开放。）
-- **模型档位（`--model` 格式）**：支持按 `lingee-cli model list` 列出的档位名或完整 ID 启动（例如 `--model fast`、`--model expert`、`--model ultra` 或 `work/fast/default`、`work/expert/default`），也可在 Bot 设置或专注直聊里经 ACP `session/set_config_option` 实时切换；切换运行模式（本地 ↔ 端云）时会提示保存并重开会话。
+- **本地模式**（默认，`args: []`）：完整能力——支持跨进程 `session/load` 续聊、群共享域 MCP（任务/黑板/记忆）、粘贴图片、模型/思考强度切换与 `session/delete`。
+- **端云模式**（`--runtime edge`，完整能力需 `>=0.2.7`）：会话历史存云端、工具在本机执行；`0.2.7-rc.3+` 已支持群共享域 stdio MCP 与图片，自动走 `dsh://group/<id>/rules` 规则兜底。
+- **云端模式**（`--runtime cloud`，需 `>=0.2.7`）：全云端沙箱执行——跨进程 `session/load` 与 `session/delete`、图片直传云端可用；工具不在本机运行，无本地工作区/本地技能，协议拒 `mcpServers`（无群共享域），建 Bot 时提前告知。
+- **模型档位与独立思考强度**：支持按 `--model`（如 `fast`/`expert`/`ultra`/`GLM-5.4`）与 `--effort`（`low`/`medium`/`high`/`default`）启动，或在 Bot 设置里读取握手 `configOptions`（`model` 与 `thought_level`）实时切换；切换运行模式（本地 / 端云 / 云端）时会提示保存并重开会话。
 - **配多个环境（不同 `LINGEE_HOME`）**：在 `backends` 下配置多份块即可（无需重复手写 `variants`）。当后端 ID 与预置名不同时，选择器会自动拼出括号区分（如 `lingee-cli` 显示为 **灵基 CLI**，`lingee-prod` 显示为 **灵基 CLI (lingee-prod)**；写 `label` 则以自定义名称为准，且自动发现不会重复添加已显式配置的同款 CLI）：
 
 ```yaml

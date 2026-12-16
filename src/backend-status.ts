@@ -9,6 +9,8 @@ export interface BackendVariantCapabilities {
   readonly mcpHttp?: boolean
   /** Whether this variant accepts `mcpServers` (stdio shim) for group shared domain (tasks/boards/memory). */
   readonly mcp?: boolean
+  /** Whether tools execute against the local workspace (`false` for cloud sandboxes such as lingee-cli `--runtime cloud`). */
+  readonly localWorkspace?: boolean
 }
 
 /** One configured launch variant on a backend (D119; declared data, never branched by backend id). */
@@ -18,6 +20,8 @@ export interface BackendVariantSpec {
   readonly args?: readonly string[]
   readonly capabilities?: BackendVariantCapabilities
   readonly default?: boolean
+  /** Optional minimum CLI semver required for full support of this variant (e.g. `'0.2.7'`). */
+  readonly minVersion?: string
 }
 
 /**
@@ -71,12 +75,14 @@ export function effectiveCapabilities(
   const systemPrompt = mergeBool('systemPrompt', declared?.systemPrompt, handshake?.systemPrompt)
   const mcpHttp = mergeBool('mcpHttp', declared?.mcpHttp, handshake?.mcpHttp)
   const mcp = declared?.mcp
+  const localWorkspace = declared?.localWorkspace
   return {
     ...(image === undefined ? {} : { image }),
     ...(embeddedContext === undefined ? {} : { embeddedContext }),
     ...(systemPrompt === undefined ? {} : { systemPrompt }),
     ...(mcpHttp === undefined ? {} : { mcpHttp }),
     ...(mcp === undefined ? {} : { mcp }),
+    ...(localWorkspace === undefined ? {} : { localWorkspace }),
   }
 }
 
