@@ -45,6 +45,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
+import { variantMeetsMinVersion } from './backend-compatibility.js'
 import { effectiveCapabilities, isBackendSelectableInPicker, resolveBackendVariant, type BackendReport, type BackendStatusSnapshot, type BackendVariantCapabilities, type BackendVariantSpec } from './backend-status.js'
 import { LiveBuffer, type LiveSubscription } from './live-buffer.js'
 import { detectUnsettledBackgroundWork, isContextCompactedDrop, TurnTimeline, type TurnEvent, type TurnUsage } from './turn-events.js'
@@ -312,9 +313,9 @@ export interface ApproveGroupHandoffInput {
   readonly signal?: AbortSignal
 }
 
-/** Result of {@link AcpSessionPool.approveGroupHandoff} (D104 / D116). */
+/** Result of {@link AcpSessionPool.approveGroupHandoff} (D104 / D116 / D134). */
 export interface ApproveGroupHandoffResult {
-  readonly post?: GroupUserPost
+  readonly post?: GroupSystemNotice | GroupUserPost
   readonly handoff?: ProjectedGroupHandoff
   readonly alreadyApproved: boolean
   /** True when the handoff was already in a non-pending terminal state -> strict idempotent no-op, zero wake (D116). */
@@ -1971,6 +1972,7 @@ export class AcpSessionPool {
       : undefined
     const resolvedBotId = botId === '' ? undefined : botId
     const botOverride = this.botOverrideFor(resolvedBotId, backend)
+    this.assertVariantMinVersion(backendSpec, this.resolveVariantFor(backendSpec, resolvedBotId))
     const resolvedSpawn = this.resolveSpawnSpec({ backend, ...(resolvedBotId === undefined ? {} : { botId: resolvedBotId }) })
     const opening = (async (): Promise<AcpConnection> => {
       const startupSignal = windowSignal(controller, signal)
@@ -2124,6 +2126,8 @@ export class AcpSessionPool {
       this.assertSameAgent(entry)
     }
     if (existing === undefined) {
+      const sendBackend = this.backendFor(entry)
+      this.assertVariantMinVersion(sendBackend, this.resolveVariantFor(sendBackend, entry.botId))
       if (entry.remoteSessionId !== '') {
         try {
           this.assertSameAgent(entry)
@@ -2702,6 +2706,10 @@ export class AcpSessionPool {
 
   private resolveBackendSpecForBot(backendId: string | undefined): BackendSpec | undefined {
     if (backendId !== undefined && backendId.trim() !== '') return this.backends.get(backendId.trim())
+    const configuredDefault = this.opts.backendStatus?.().defaultBackend?.trim()
+    if (configuredDefault !== undefined && configuredDefault !== '' && this.backends.has(configuredDefault)) {
+      return this.backends.get(configuredDefault)
+    }
     return this.backends.get(DEFAULT_BACKEND) ?? this.backends.values().next().value
   }
 
@@ -2720,6 +2728,11 @@ export class AcpSessionPool {
       throw new Error(`acp-resume: unknown backend ${backend}`)
     }
     const variant = this.normalizeBotVariant(input.variant, backend)
+    const resolvedBackendSpec = this.resolveBackendSpecForBot(backend)
+    if (resolvedBackendSpec !== undefined && variant !== undefined) {
+      const variantSpec = resolveBackendVariant(resolvedBackendSpec.variants, variant)
+      this.assertVariantMinVersion(resolvedBackendSpec, variantSpec)
+    }
     const model = this.normalizeBotModel(input.model)
     const effort = this.normalizeBotEffort(input.effort, backend)
     const defaultCwd = input.defaultCwd?.trim() || undefined
@@ -4040,6 +4053,17 @@ export class AcpSessionPool {
         return { ok: false, kind: 'backend-unavailable', detail: 'command-changed' }
       }
     }
+    const memberBackend = this.backends.get(this.backendName(entry))
+    if (memberBackend !== undefined) {
+      const issue = this.variantMinVersionIssue(memberBackend, this.resolveVariantFor(memberBackend, entry.botId), backendStatus)
+      if (issue !== undefined) {
+        return {
+          ok: false,
+          kind: 'backend-unavailable',
+          detail: `${issue.variantLabel}需 ${issue.backendLabel} ≥ ${issue.minVersion}（当前 ${issue.currentVersion}）`,
+        }
+      }
+    }
     if (backendStatus !== undefined) {
       const bName = this.backendName(entry)
       const st = backendStatus.backends.find(b => b.id === bName)
@@ -4086,8 +4110,8 @@ export class AcpSessionPool {
         const recordedByReplyAndTarget = new Set<string>()
         const recordedByTaskAndTarget = new Set<string>()
         const recordedIds = new Set<string>()
-        const approvedPostByReplyAndTarget = new Map<string, GroupUserPost>()
-        const approvedPostByTaskAndTarget = new Map<string, GroupUserPost>()
+        const approvedPostByReplyAndTarget = new Map<string, GroupSystemNotice | GroupUserPost>()
+        const approvedPostByTaskAndTarget = new Map<string, GroupSystemNotice | GroupUserPost>()
         const replyByPostAndChat = new Map<string, GroupReplyPost>()
         for (const item of entries) {
           if (item.kind === 'handoff') {
@@ -4101,7 +4125,10 @@ export class AcpSessionPool {
             if (item.taskId !== undefined && item.targetChatId !== undefined) {
               recordedByTaskAndTarget.add(`${item.taskId}:${item.targetChatId}`)
             }
-          } else if (item.kind === 'post' && item.handoff !== undefined) {
+          } else if (
+            ((item.kind === 'system' && item.event === 'handoff-approved') || item.kind === 'post')
+            && item.handoff !== undefined
+          ) {
             if (item.handoff.sourceReplySeq !== undefined) {
               approvedPostByReplyAndTarget.set(`${item.handoff.sourceReplySeq}:${item.handoff.targetChatId}`, item)
             }
@@ -5147,10 +5174,14 @@ export class AcpSessionPool {
       && (matchedHandoff.state === 'bot-declined' || matchedHandoff.state === 'expired')
     if (matchedHandoff !== undefined && matchedHandoff.state !== 'pending' && !isManualOverride) {
       if (matchedHandoff.state === 'approved') {
+        const isApprovedHandoffEntry = (p: GroupRoomEntry): p is GroupSystemNotice | GroupUserPost =>
+          (p.kind === 'system' && p.event === 'handoff-approved') || (p.kind === 'post' && p.handoff !== undefined)
         const priorPost = matchedHandoff.approvedPostSeq !== undefined
-          ? existingPosts.find((p): p is GroupUserPost => p.kind === 'post' && p.seq === matchedHandoff!.approvedPostSeq)
-          : existingPosts.find((p): p is GroupUserPost =>
-              p.kind === 'post'
+          ? existingPosts.find((p): p is GroupSystemNotice | GroupUserPost =>
+              isApprovedHandoffEntry(p) && p.seq === matchedHandoff!.approvedPostSeq,
+            )
+          : existingPosts.find((p): p is GroupSystemNotice | GroupUserPost =>
+              isApprovedHandoffEntry(p)
               && p.handoff !== undefined
               && p.handoff.targetChatId === effectiveTargetChatId
               && ((matchedHandoff!.handoffId !== '' && p.handoff.handoffId === matchedHandoff!.handoffId)
@@ -5220,8 +5251,8 @@ export class AcpSessionPool {
     }
 
     // Legacy idempotency check when no `handoff` record existed yet (e.g. direct task card approve twice).
-    const priorApproved = existingPosts.find((item): item is GroupUserPost => {
-      if (item.kind !== 'post' || item.handoff === undefined) return false
+    const priorApproved = existingPosts.find((item): item is GroupSystemNotice | GroupUserPost => {
+      if (!((item.kind === 'system' && item.event === 'handoff-approved') || item.kind === 'post') || item.handoff === undefined) return false
       if (item.handoff.targetChatId !== effectiveTargetChatId) return false
       if (matchedHandoff !== undefined && item.handoff.handoffId === matchedHandoff.handoffId) return true
       if (sourceReply !== undefined && item.handoff.sourceReplySeq === sourceReply.seq) return true
@@ -5513,16 +5544,19 @@ export class AcpSessionPool {
               taskPulse,
             })
 
+      // D134: Persist approved handoff trace as `kind: 'system'` (NEVER `kind: 'post', author: 'user'`) so
+      // Bot-authored handoff summaries are attributed to system rather than the human user in peer room deltas.
       const post = this.groupLog.append(groupId, {
-        kind: 'post',
+        kind: 'system',
         at: now,
-        author: 'user',
-        text: postDisplayText,
-        mentions: [effectiveTargetChatId],
-        mentionNames: [targetPeer.name],
+        event: 'handoff-approved',
+        chatId: effectiveTargetChatId,
+        authorName: targetPeer.name,
+        ...(attachedTask === undefined ? {} : { taskId: attachedTask.id }),
+        summary: postDisplayText,
         handoff: handoffMeta,
         handoffChain,
-      }) as GroupUserPost
+      }) as GroupSystemNotice
 
       // Append authoritative `approved` handoff event (outcome starts `pending`, updated to `completed`/`failed` on settle).
       this.appendGroupHandoffSafe(groupId, {
@@ -5713,27 +5747,36 @@ export class AcpSessionPool {
     if (failedReply === undefined || failedReply.stopReason !== 'error') {
       throw new Error(`acp-resume: reply #${replySeq} is not a retryable failed reply for ${chatId}`)
     }
-    const origPost = existingPosts.find(
-      (item): item is GroupUserPost => item.kind === 'post' && item.seq === failedReply.inReplyToSeq,
+    const origEntry = existingPosts.find(
+      (item): item is GroupUserPost | GroupSystemNotice =>
+        item.seq === failedReply.inReplyToSeq
+        && (item.kind === 'post' || (item.kind === 'system' && item.event === 'handoff-approved')),
     )
-    if (origPost === undefined || (origPost.text.trim() === '' && (origPost.images === undefined || origPost.images.length === 0))) {
+    const origText = origEntry === undefined
+      ? ''
+      : origEntry.kind === 'post'
+        ? origEntry.text
+        : (origEntry.summary ?? '')
+    const origImages = origEntry?.kind === 'post' ? origEntry.images : undefined
+    const origFiles = origEntry?.kind === 'post' ? origEntry.files : undefined
+    if (origEntry === undefined || (origText.trim() === '' && (origImages === undefined || origImages.length === 0))) {
       throw new Error(`acp-resume: original post #${failedReply.inReplyToSeq} is no longer available for retry`)
     }
     const alreadySucceeded = existingPosts.some(
-      item => item.kind === 'reply' && item.chatId === chatId && item.inReplyToSeq === origPost.seq && item.stopReason === 'completed',
+      item => item.kind === 'reply' && item.chatId === chatId && item.inReplyToSeq === origEntry.seq && item.stopReason === 'completed',
     )
     if (alreadySucceeded) {
-      throw new Error(`acp-resume: post #${origPost.seq} already has a completed reply from ${chatId}`)
+      throw new Error(`acp-resume: post #${origEntry.seq} already has a completed reply from ${chatId}`)
     }
 
     this.assertSendable(chatId)
-    if (origPost.images !== undefined && origPost.images.length > 0) {
+    if (origImages !== undefined && origImages.length > 0) {
       const backendName = this.backendName(entry)
       if (!this.supportsImagesFor(entry)) {
         throw new GroupImageUnsupportedBackendError(chatId, backendName, this.displayNameForMember(entry))
       }
     }
-    if (origPost.files !== undefined && origPost.files.length > 0) {
+    if (origFiles !== undefined && origFiles.length > 0) {
       const backendName = this.backendName(entry)
       if (!this.supportsFilesFor(entry)) {
         throw new GroupFileUnsupportedBackendError(chatId, backendName, this.displayNameForMember(entry))
@@ -5744,13 +5787,13 @@ export class AcpSessionPool {
     const targetPeer = peers.find(p => p.chatId === chatId)
     if (targetPeer === undefined) throw new Error(`acp-resume: unknown member ${chatId}`)
 
-    // D116 §3: Room delta since this member's persisted `lastReadRoomSeq` (fallback once to last reply), excluding origPost & failed reply.
+    // D116 §3: Room delta since this member's persisted `lastReadRoomSeq` (fallback once to last reply), excluding origEntry & failed reply.
     const { deltaPosts, readMaxSeq } = this.computeMemberRoomDelta(
       groupId,
       chatId,
       existingPosts,
-      origPost.seq,
-      new Set([origPost.seq, replySeq]),
+      origEntry.seq,
+      new Set([origEntry.seq, replySeq]),
     )
 
     const hasGroupMcp = this.hasLiveGroupMcp(chatId, entry, groupId)
@@ -5778,15 +5821,15 @@ export class AcpSessionPool {
       ...(deltaResource === undefined ? [] : [deltaResource]),
     ]
 
-    const retryImages = this.loadGroupImageBlocks(groupId, origPost.images)
-    const retryFiles = this.loadGroupFileBlocks(groupId, origPost.files)
+    const retryImages = this.loadGroupImageBlocks(groupId, origImages)
+    const retryFiles = this.loadGroupFileBlocks(groupId, origFiles)
     const startedAt = Date.now()
-    this.activeRoomPostSeqByChat.set(chatId, origPost.seq)
+    this.activeRoomPostSeqByChat.set(chatId, origEntry.seq)
     this.turnActivitiesByChat.delete(chatId)
     this.turnProposedHandoffsByChat.delete(chatId)
-    const wake = this.send(chatId, origPost.text, options.signal, {
+    const wake = this.send(chatId, origText, options.signal, {
       groupId,
-      inReplyToSeq: origPost.seq,
+      inReplyToSeq: origEntry.seq,
       contextResources,
       ...(retryImages.blocks.length > 0 ? { imageBlocks: retryImages.blocks } : {}),
       ...(retryFiles.blocks.length > 0 ? { fileBlocks: retryFiles.blocks } : {}),
@@ -5805,7 +5848,7 @@ export class AcpSessionPool {
         this.appendGroupReplySafe(groupId, {
           kind: 'reply',
           at: now,
-          inReplyToSeq: origPost.seq,
+          inReplyToSeq: origEntry.seq,
           chatId,
           ...(entry.botId === undefined ? {} : { botId: entry.botId }),
           authorName: targetPeer.name,
@@ -5835,7 +5878,7 @@ export class AcpSessionPool {
         this.appendGroupReplySafe(groupId, {
           kind: 'reply',
           at: now,
-          inReplyToSeq: origPost.seq,
+          inReplyToSeq: origEntry.seq,
           chatId,
           ...(entry.botId === undefined ? {} : { botId: entry.botId }),
           authorName: targetPeer.name,
@@ -5849,7 +5892,7 @@ export class AcpSessionPool {
         })
       })
 
-    return { retriedChatId: chatId, inReplyToSeq: origPost.seq, wake }
+    return { retriedChatId: chatId, inReplyToSeq: origEntry.seq, wake }
   }
 
   /** Consume and clear a pending room-steered reply attachment on `chat` (avoids TS CFA narrowing across await). */
@@ -7224,6 +7267,48 @@ export class AcpSessionPool {
   }
 
   /**
+   * Check whether a launch variant's declared `minVersion` is violated by the backend's probed CLI version (D134).
+   * Applies generically to every backend/variant declaring `minVersion` (zero backend-specific branching).
+   */
+  private variantMinVersionIssue(
+    backend: BackendSpec,
+    variant: BackendVariantSpec | undefined,
+    backendStatus?: BackendStatusSnapshot,
+  ): {
+    readonly variantLabel: string
+    readonly backendLabel: string
+    readonly minVersion: string
+    readonly currentVersion: string
+  } | undefined {
+    const minVersion = variant?.minVersion?.trim()
+    if (variant === undefined || minVersion === undefined || minVersion === '') return undefined
+    const statusRow = (backendStatus ?? this.opts.backendStatus?.())?.backends.find(b => b.id === backend.name)
+    const currentVersion = this.opts.dispatch?.version?.(backend.name) ?? statusRow?.version
+    if (currentVersion === undefined || currentVersion.trim() === '') return undefined
+    if (variantMeetsMinVersion(currentVersion, minVersion)) return undefined
+    const backendLabel = statusRow?.label?.trim() || backend.name
+    return {
+      variantLabel: variant.label || variant.id,
+      backendLabel,
+      minVersion,
+      currentVersion: currentVersion.trim(),
+    }
+  }
+
+  /** Reject spawning or creating a Bot on a variant whose `minVersion` is not met, with an upgrade guide (D134). */
+  private assertVariantMinVersion(
+    backend: BackendSpec,
+    variant: BackendVariantSpec | undefined,
+    backendStatus?: BackendStatusSnapshot,
+  ): void {
+    const issue = this.variantMinVersionIssue(backend, variant, backendStatus)
+    if (issue === undefined) return
+    throw new Error(
+      `acp-resume: 「${issue.variantLabel}」需 ${issue.backendLabel} ≥ ${issue.minVersion}（当前 ${issue.currentVersion}），请升级 ${issue.backendLabel} 或切换至其他运行模式`,
+    )
+  }
+
+  /**
    * Single source of truth for child launch command & args (D119 Phase 2):
    * `backend.args` + `variant.args` + `buildChildArgs(model/effort)`.
    * Shared by session open (`start`), reconnect (`reopen`), fingerprint check (`assertSameAgent`),
@@ -7472,6 +7557,7 @@ export class AcpSessionPool {
     const resolvedSteerMode = this.resolveSteerMode(backend)
     if (resolvedSteerMode !== undefined) this.backendSteerModeCache.set(backend.name, resolvedSteerMode)
     const resolved = this.resolveSpawnSpecForBackend(backend, botId)
+    this.assertVariantMinVersion(backend, resolved.variant)
     const base = {
       ...backend.specBase,
       cwd,

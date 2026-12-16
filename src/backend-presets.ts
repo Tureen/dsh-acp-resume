@@ -35,8 +35,7 @@ export const BACKEND_PRESETS: Readonly<Record<string, BackendPreset>> = Object.f
         id: 'edge',
         label: '端云模式',
         args: ['--runtime', 'edge'],
-        minVersion: '0.2.7',
-        // D121 0.2.7-rc.3 实测：edge 已支持 stdio mcpServers 与图片（0.2.6 握手仍报 image: false 由运行时保守合并拦截）
+        // D121 0.2.7-rc.3 实测：edge 已支持 stdio mcpServers 与图片；0.2.6 亦可启动（拒绝 MCP 时自动退回，图片由握手 image:false 拦截）
         capabilities: { systemPrompt: false, mcpHttp: true, mcp: true, localWorkspace: true },
       },
       {

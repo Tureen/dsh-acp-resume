@@ -29,7 +29,7 @@ import type { LiveFrame } from './live-buffer.js'
 import type { BackendSelectableOptions, ChatOptions } from './chat-options.js'
 import type { PermissionRequestResolver } from './permission-request.js'
 import { GroupAmbiguousMentionError, GroupBotDuplicateError, GroupFileSteerUnsupportedError, GroupFileUnsupportedBackendError, GroupHandoffError, GroupHostUnavailableError, GroupImageSteerUnsupportedError, GroupImageUnsupportedBackendError, GroupRevisionMismatchError, GroupUnknownMentionError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHandoffErrorReason, type GroupHostUnavailableReason, type GroupMemberAvailability, type PooledChatInfo, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
-import { GroupFileError, GroupImageError, parseBotMemory, type BotMemoryExcerptMeta, type BotMemorySections, type BotProfile, type GroupAttentionNotice, type GroupPostFile, type GroupPostImage, type GroupRecord, type GroupRoomEntry, type GroupUserPost, type ProjectedGroupHandoff } from './bot-group-store.js'
+import { GroupFileError, GroupImageError, parseBotMemory, type BotMemoryExcerptMeta, type BotMemorySections, type BotProfile, type GroupAttentionNotice, type GroupPostFile, type GroupPostImage, type GroupRecord, type GroupRoomEntry, type GroupSystemNotice, type GroupUserPost, type ProjectedGroupHandoff } from './bot-group-store.js'
 import type { PanelFeatures } from './panel-features.js'
 import { readSessionPresetFallback, restoreSessionDispatcherPreset, type SessionPresetFallback } from './preset-fallback.js'
 import { entryTeam } from './roster.js'
@@ -121,9 +121,9 @@ export interface PanelGroupPostResult {
 import type { GroupBoardRecord } from './group-boards.js'
 import type { GroupTaskRecord } from './group-tasks.js'
 
-/** Result of approving a peer or task handoff in a Group Room over RPC (D104 / D116). */
+/** Result of approving a peer or task handoff in a Group Room over RPC (D104 / D116 / D134). */
 export interface PanelGroupHandoffResult {
-  readonly post?: GroupUserPost
+  readonly post?: GroupSystemNotice | GroupUserPost
   readonly handoff?: ProjectedGroupHandoff
   readonly alreadyApproved: boolean
   readonly noOp?: boolean

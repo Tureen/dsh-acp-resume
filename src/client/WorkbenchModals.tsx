@@ -456,17 +456,38 @@ function BotVariantField({
         )}
       >
         {variants.map(item => {
-          const itemHint = variantCapabilityHint(item, t)
+          const itemVersionMismatch = item.minVersion !== undefined
+            && matchedRow?.version !== undefined
+            && !variantMeetsMinVersion(matchedRow.version, item.minVersion)
+          const itemVersionHint = itemVersionMismatch
+            ? t('workbenchBotVariantMinVersionItem', {
+                variant: item.label,
+                backend: matchedRow.label || matchedRow.id,
+                version: item.minVersion!,
+                current: matchedRow.version!,
+              })
+            : undefined
+          const itemHint = itemVersionHint ?? variantCapabilityHint(item, t)
           return (
             <MenuItemButton
               key={item.id}
               current={active?.id === item.id}
-              onSelect={() => { onChange(item.id); setMenuOpen(false) }}
+              disabled={itemVersionMismatch}
+              data-variant-id={item.id}
+              data-variant-disabled={itemVersionMismatch ? 'min-version' : undefined}
+              onSelect={() => {
+                if (itemVersionMismatch) return
+                onChange(item.id)
+                setMenuOpen(false)
+              }}
             >
               <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 1 }}>
                 <span>{item.label}</span>
                 {itemHint !== undefined ? (
-                  <span style={{ fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-text-tertiary)' }}>
+                  <span style={{
+                    fontSize: FONT_SIZE_MICRO,
+                    color: itemVersionMismatch ? 'var(--dsw-alias-state-warn-primary)' : 'var(--dsw-alias-text-tertiary)',
+                  }}>
                     {itemHint}
                   </span>
                 ) : null}
@@ -960,7 +981,21 @@ export function CreateBotModal({
     const cleanEffort = effort?.trim() || undefined
     const snap = backendStatus?.getSnapshot().data
     const selectedRow = resolveBackendRowForSelection(backend, snap?.backends ?? [], snap?.defaultBackend)
-    const resolvedVariant = resolveBackendVariant(selectedRow?.variants, variant)?.id
+    const resolvedVariantObj = resolveBackendVariant(selectedRow?.variants, variant)
+    const resolvedVariant = resolvedVariantObj?.id
+    if (
+      resolvedVariantObj?.minVersion !== undefined
+      && selectedRow?.version !== undefined
+      && !variantMeetsMinVersion(selectedRow.version, resolvedVariantObj.minVersion)
+    ) {
+      setError(t('workbenchBotVariantMinVersionItem', {
+        variant: resolvedVariantObj.label,
+        backend: selectedRow.label || selectedRow.id,
+        version: resolvedVariantObj.minVersion,
+        current: selectedRow.version,
+      }))
+      return
+    }
     setSubmitting(true)
     setError(undefined)
     try {

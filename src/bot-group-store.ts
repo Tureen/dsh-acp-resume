@@ -579,10 +579,10 @@ export interface GroupSystemNotice {
   readonly seq: number
   readonly kind: 'system'
   readonly at: number
-  readonly event: 'member-background-activity' | 'member-released-out-of-turn-cap' | 'member-closed-bg-work' | 'task-transferred' | 'session-rebuilt'
+  readonly event: 'member-background-activity' | 'member-released-out-of-turn-cap' | 'member-closed-bg-work' | 'task-transferred' | 'session-rebuilt' | 'handoff-approved'
   readonly chatId: string
   readonly authorName: string
-  /** Concise 1-line summary (background progress or task transfer notice). */
+  /** Concise 1-line summary (background progress, task transfer, or approved handoff trace). */
   readonly summary?: string
   /** Cumulative count of out-of-turn background activity updates since last turn for `member-background-activity`. */
   readonly count?: number
@@ -590,12 +590,16 @@ export interface GroupSystemNotice {
   readonly hours?: number
   /** Optional minutes duration (legacy read compatibility). */
   readonly minutes?: number
-  /** Task ID transferred by a user-approved handoff (`task-transferred`, D116 Block D). */
+  /** Task ID transferred by a user-approved handoff (`task-transferred` / `handoff-approved`, D116 Block D / D134). */
   readonly taskId?: string
   /** Prior assignee chatId before handoff transfer (`task-transferred`, D116 Block D). */
   readonly previousAssigneeChatId?: string
   /** Prior assignee display name before handoff transfer (`task-transferred`, D116 Block D). */
   readonly previousAssigneeName?: string
+  /** Provenance metadata for an approved handoff system trace (`handoff-approved`, D134; never attributed as a user post). */
+  readonly handoff?: GroupHandoffMeta
+  /** Reserved member chatId chain for bounded auto-handoff evolution (`handoff-approved`, D104 / D134). */
+  readonly handoffChain?: readonly string[]
 }
 
 /** One persisted line in `groups/<groupId>.jsonl`. */
@@ -1238,6 +1242,22 @@ export function buildGroupRoomDeltaResource(options: {
 
   const serializePost = (entry: GroupRoomEntry): Record<string, unknown> => {
     if (entry.kind === 'post') {
+      // Legacy pre-2.1.3 handoff approval posts carried Bot-authored summary text under `author: 'user'`;
+      // project them as `kind: 'system'` so peer Bots never misattribute Bot summaries to the human user (D134).
+      if (entry.handoff !== undefined) {
+        return {
+          seq: entry.seq,
+          kind: 'system',
+          at: entry.at,
+          event: 'handoff-approved',
+          author: 'system',
+          chat_id: entry.handoff.targetChatId,
+          ...(entry.mentionNames?.[0] === undefined ? {} : { target_name: entry.mentionNames[0] }),
+          ...(entry.handoff.fromName === undefined ? {} : { from_name: entry.handoff.fromName }),
+          ...(entry.handoff.taskId === undefined ? {} : { task_id: entry.handoff.taskId }),
+          summary: clipChars(entry.text, 240),
+        }
+      }
       return {
         seq: entry.seq,
         kind: 'post',
@@ -1251,6 +1271,20 @@ export function buildGroupRoomDeltaResource(options: {
       }
     }
     if (entry.kind === 'system') {
+      if (entry.event === 'handoff-approved') {
+        return {
+          seq: entry.seq,
+          kind: 'system',
+          at: entry.at,
+          event: entry.event,
+          author: 'system',
+          chat_id: entry.chatId,
+          target_name: entry.authorName,
+          ...(entry.handoff?.fromName === undefined ? {} : { from_name: entry.handoff.fromName }),
+          ...(entry.taskId === undefined ? {} : { task_id: entry.taskId }),
+          ...(entry.summary === undefined ? {} : { summary: entry.summary }),
+        }
+      }
       return {
         seq: entry.seq,
         kind: 'system',
@@ -2417,6 +2451,10 @@ export class GroupRoomLog {
             ...(draft.taskId === undefined || draft.taskId === '' ? {} : { taskId: draft.taskId }),
             ...(draft.previousAssigneeChatId === undefined || draft.previousAssigneeChatId === '' ? {} : { previousAssigneeChatId: draft.previousAssigneeChatId }),
             ...(draft.previousAssigneeName === undefined || draft.previousAssigneeName === '' ? {} : { previousAssigneeName: clipChars(draft.previousAssigneeName, WORKBENCH_NAME_MAX_CHARS) }),
+            ...(draft.handoff !== undefined ? { handoff: sanitizeHandoffMeta(draft.handoff) } : {}),
+            ...(draft.handoffChain !== undefined && draft.handoffChain.length > 0
+              ? { handoffChain: [...draft.handoffChain].slice(0, 16) }
+              : {}),
           }
       : {
           seq: nextSeq,
@@ -3252,7 +3290,8 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
         && ev !== 'member-released-out-of-turn-cap'
         && ev !== 'member-closed-bg-work'
         && ev !== 'task-transferred'
-        && ev !== 'session-rebuilt')
+        && ev !== 'session-rebuilt'
+        && ev !== 'handoff-approved')
       || typeof raw['chatId'] !== 'string'
       || typeof raw['authorName'] !== 'string'
     ) return undefined
@@ -3287,6 +3326,8 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       ...(taskId === undefined ? {} : { taskId }),
       ...(previousAssigneeChatId === undefined ? {} : { previousAssigneeChatId }),
       ...(previousAssigneeName === undefined ? {} : { previousAssigneeName }),
+      ...(handoff === undefined ? {} : { handoff }),
+      ...(handoffChain === undefined ? {} : { handoffChain }),
     }
   }
   if (raw['kind'] === 'reply') {
@@ -3558,6 +3599,20 @@ export function formatReadRoomPosts(
 
   const serialize = (entry: GroupRoomEntry): Record<string, unknown> => {
     if (entry.kind === 'post') {
+      if (entry.handoff !== undefined) {
+        return {
+          seq: entry.seq,
+          kind: 'system',
+          at: entry.at,
+          event: 'handoff-approved',
+          author: 'system',
+          chat_id: entry.handoff.targetChatId,
+          ...(entry.mentionNames?.[0] === undefined ? {} : { target_name: entry.mentionNames[0] }),
+          ...(entry.handoff.fromName === undefined ? {} : { from_name: entry.handoff.fromName }),
+          ...(entry.handoff.taskId === undefined ? {} : { task_id: entry.handoff.taskId }),
+          summary: clipChars(entry.text, 240),
+        }
+      }
       return {
         seq: entry.seq,
         kind: 'post',
@@ -3571,6 +3626,20 @@ export function formatReadRoomPosts(
       }
     }
     if (entry.kind === 'system') {
+      if (entry.event === 'handoff-approved') {
+        return {
+          seq: entry.seq,
+          kind: 'system',
+          at: entry.at,
+          event: entry.event,
+          author: 'system',
+          chat_id: entry.chatId,
+          target_name: entry.authorName,
+          ...(entry.handoff?.fromName === undefined ? {} : { from_name: entry.handoff.fromName }),
+          ...(entry.taskId === undefined ? {} : { task_id: entry.taskId }),
+          ...(entry.summary === undefined ? {} : { summary: entry.summary }),
+        }
+      }
       return {
         seq: entry.seq,
         kind: 'system',
@@ -3729,6 +3798,7 @@ export function formatSearchGroup(snapshot: GroupContextSnapshot, rawArgs: unkno
   for (let i = snapshot.roomPosts.length - 1; i >= 0 && matches.length < limit; i -= 1) {
     const entry = snapshot.roomPosts[i]!
     if (entry.kind === 'system' || entry.kind === 'handoff' || entry.kind === 'handoff-migrated') continue
+    if (entry.kind === 'post' && entry.handoff !== undefined) continue
     const haystack = entry.kind === 'post' ? entry.text : `${entry.authorName}\n${entry.output}`
     if (!haystack.toLowerCase().includes(needle)) continue
     matches.push(entry.kind === 'post'

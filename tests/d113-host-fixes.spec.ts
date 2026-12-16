@@ -157,9 +157,9 @@ describe('D113 Host Behavioral Fixes (A3, A4, A7, A8, A10, B3, B4, B6, B8)', () 
 
     await h1.wake
     const afterEntries = pool.readGroupPosts(group.id)
-    const handoffPosts = afterEntries.filter(e => e.kind === 'post' && e.handoff !== undefined)
+    const handoffPosts = afterEntries.filter(e => e.kind === 'system' && e.event === 'handoff-approved' && e.handoff !== undefined)
     expect(handoffPosts).toHaveLength(1)
-    expect(afterEntries.length).toBe(beforePosts + 2) // strictly 1 handoff post + 1 settled reply, ZERO extra red card!
+    expect(afterEntries.length).toBe(beforePosts + 2) // strictly 1 system handoff trace + 1 settled reply, ZERO extra red card!
     // B4 check: idle dirtyMcp refresh passed fast 600ms eofGraceMs!
     expect(disposeCalls[0]?.eofGraceMs).toBe(600)
   })

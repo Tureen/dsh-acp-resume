@@ -199,6 +199,9 @@ function formatRoomSystemNoticeText(
   t: PanelTranslate,
   entry: Extract<PanelGroupRoomEntry, { readonly kind: 'system' }>,
 ): string {
+  if (entry.event === 'handoff-approved') {
+    return entry.summary ?? t('roomHandoffApproved', { name: entry.authorName })
+  }
   if (entry.event === 'session-rebuilt') {
     return t('roomSystemSessionRebuilt', { name: entry.authorName })
   }
@@ -5702,7 +5705,7 @@ export function GroupRoomView({
           key: item.key,
           label: item.entry.authorName,
           preview: noticeText,
-          tone: item.entry.event === 'member-background-activity' || item.entry.event === 'session-rebuilt' ? 'reply' : 'warning',
+          tone: item.entry.event === 'member-background-activity' || item.entry.event === 'session-rebuilt' || item.entry.event === 'handoff-approved' ? 'reply' : 'warning',
           weight: 32,
         }
       }
@@ -5774,7 +5777,7 @@ export function GroupRoomView({
       }
     }
     for (const e of scopedEntries) {
-      if (e.kind === 'post' && e.handoff?.taskId !== undefined) {
+      if ((e.kind === 'post' || (e.kind === 'system' && e.event === 'handoff-approved')) && e.handoff?.taskId !== undefined) {
         taskKeys.add(`${e.handoff.taskId}:${e.handoff.targetChatId}`)
       }
     }
