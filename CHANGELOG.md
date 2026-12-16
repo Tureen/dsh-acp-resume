@@ -23,6 +23,9 @@
 - **非 Kiro 后端 `agentEngine` 默认值修正与探测/启动参数对齐（D140）**：
   - `backends.<id>.agentEngine` 不再对全部后端默认 `'v3'`：仅 `kiro-cli` 默认 `'v3'`，灵基 CLI（含别名块与 `node` 包装命令）、`agy`、Codex 及自定义 ACP 后端统一默认 `'none'`，不再误追加 Kiro 专用 `--agent-engine v3` 参数；用户显式配置的 `agentEngine` 仍优先。
   - 后端就绪探测与默认变体启动共享同一参数拼装链路，消除「探测就绪、建 Bot/发消息时参数不一致报错」的错位；README 同步移除灵基配置手动写 `agentEngine: none` 的要求。
+- **未登录灵基（及支持 `session/delete` 的 ACP 后端）在探测阶段直接标「未登录」（D141）**：
+  - 灵基未登录时握手也能过，以前要到建 Bot 才报错；现在检测阶段复用原有单次临时会话探测（`session/new` 读完 `configOptions` 即 `session/delete`，零额外会话；未声明 `session/delete` 的后端不做试探），遇 `-32000` / 未登录拒绝即标「未登录」并落盘缓存。
+  - 新建 Bot 后端下拉中未登录项默认灰显不可选，带「未登录」标签、悬浮提示给出脱敏后的登录命令与环境（如 `lingee-cli login（LINGEE_HOME=…）`）及行内重试按钮，终端登录后点击重新检测即亮起可选。
 
 ### 已知
 - 灵基 CLI 云端模式（`--runtime cloud`）依赖账号租户云端权限，不支持本地工作区、本地技能、本地附件与群共享域 MCP。
