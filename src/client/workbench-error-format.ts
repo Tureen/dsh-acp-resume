@@ -4,6 +4,7 @@
  * @module dsh-acp-resume/client/workbench-error-format
  */
 
+import { AUTH_REQUIRED_MESSAGE_PATTERN, isAuthFailure } from '../failure-class.ts'
 import { sanitizeStartErrorDetail, type StartErrorDetails, type StartErrorReason } from '../start-error.ts'
 import type { PanelTranslate } from './locales.ts'
 
@@ -99,9 +100,11 @@ export function formatWorkbenchActionError(error: unknown, t: PanelTranslate): W
     const cloudDetail = typeof details?.cloudSummary === 'string' && details.cloudSummary.trim() !== ''
       ? details.cloudSummary.trim()
       : (rawDetail?.split('\n')[0]?.trim() || 'session/new rejected')
+    const authText = `${cloudDetail}\n${rawDetail ?? ''}`
+    const isCloudAuth = isAuthFailure({ message: authText }) || AUTH_REQUIRED_MESSAGE_PATTERN.test(authText)
     return {
       summary: t('workbenchActionFailedReason', {
-        reason: t('workbenchStartErrCloudSession', { mode: modeLabel, detail: cloudDetail }),
+        reason: t(isCloudAuth ? 'workbenchStartErrCloudSessionAuth' : 'workbenchStartErrCloudSession', { mode: modeLabel, detail: cloudDetail }),
       }),
       ...detailOpt,
     }

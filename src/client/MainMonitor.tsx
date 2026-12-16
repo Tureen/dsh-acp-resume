@@ -2213,7 +2213,6 @@ function MainMonitorView({
     <RunningBotAnchor
       items={runningAnchorItems}
       currentGroupId={selectedGroup?.id}
-      now={now > 0 ? now : Date.now()}
       tabVisible={panelActive}
       onSelect={handleSelectRunningAnchor}
       t={t}

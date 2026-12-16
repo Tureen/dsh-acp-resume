@@ -9,7 +9,7 @@
 1. **位置 A**：对话滚动区右下角悬浮药丸，输入栏右上方，与「↓ 回到最新」共处同一纵向悬浮角栈，垂直错位不重叠（不占顶栏成员条）。
 2. **0 运行完全隐藏**：全工作台无运行中 Bot 时返回 `null`，零 DOM、零监听、零动画。
 3. **点击跳转**：群内运行 Bot → 切至该群并退出专注直聊，暂停自动贴底后由 `scrollToIndex(idx, { align: 'center' })` 居中落到对应运行卡并轻闪定位（虚拟列表未挂载项同样直达）；未入组直聊 Bot → 切至该直聊。
-4. **边框流光特例**：全页单控件特例（`[data-running-anchor-glow]`），复用 DSH 合成层 WAAPI 1px 遮罩环 + 珠粒；`prefers-reduced-motion` 下静止且取消动画；D112 ②（每张可见运行卡 ≤1 微点、上限 4）不受影响。
+4. **单控件动效特例**：全页单控件特例（`[data-running-anchor-glow]`），包含两项合成层动效——复用 DSH 合成层 WAAPI 1px 遮罩环 + 珠粒流光，以及计数变化时的一次性 520ms `scale: 1.25→1` 轻弹（`acp-running-anchor-count-pop`）；两者在 `prefers-reduced-motion` 下均完全静止/取消。药丸与弹层严格遵守 D112 **零阴影、零背景模糊**（仅用 0.5px hairline 边框与实色层面）；D112 ②（每张可见运行卡 ≤1 微点、上限 4）不受影响。
 
 ## 3. 药丸与 Popover 列表结构
 - **药丸**：`[运行图标] 运行中 N`（克制紧凑、`tabular-nums`、变动轻弹；`aria-expanded` / `aria-haspopup="menu"`）。

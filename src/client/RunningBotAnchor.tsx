@@ -16,7 +16,8 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { BotAvatar } from './bot-avatar.tsx'
 import type { PanelTranslate } from './locales.ts'
-import { FONT_SIZE_MICRO, FONT_SIZE_SECONDARY, FONT_SIZE_SMALL, LiveElapsed, MetaDot } from './panel-chrome.tsx'
+import { FONT_SIZE_MICRO, FONT_SIZE_SECONDARY, FONT_SIZE_SMALL, MetaDot } from './panel-chrome.tsx'
+import { formatPanelDuration } from './panel-time.ts'
 import { createBorderGlowController, prefersReducedMotion, type BorderGlowController } from './running-anchor-glow.ts'
 
 /** Fold threshold matching DSH `dsh-client-ui-session-panel` (`ACTIVITY_PANEL_FOLD_THRESHOLD`). */
@@ -40,7 +41,8 @@ export interface RunningBotAnchorItem {
 export interface RunningBotAnchorProps {
   readonly items: readonly RunningBotAnchorItem[]
   readonly currentGroupId?: string
-  readonly now: number
+  /** Optional deterministic baseline clock (tests only); omit in live UI to use real `Date.now()`. */
+  readonly now?: number
   readonly tabVisible?: boolean
   readonly onSelect: (item: RunningBotAnchorItem) => void
   readonly t: PanelTranslate
@@ -98,6 +100,24 @@ export const RunningBotAnchor = memo(function RunningBotAnchor({
   const [showAll, setShowAll] = useState(false)
   const [activeIndex, setActiveIndex] = useState(0)
   const [reducedMotion, setReducedMotion] = useState<boolean>(() => prefersReducedMotion())
+  // Shared 1s clock while popover is open (D142 Med B): always measures real elapsed time from `startedAt`
+  // regardless of when the popover opened or how long `snapshot.fetchedAt` has been quiet.
+  const [elapsedTick, setElapsedTick] = useState(0)
+
+  useEffect(() => {
+    if (!open) {
+      setElapsedTick(0)
+      return
+    }
+    const openedAt = Date.now()
+    setElapsedTick(0)
+    const timer = setInterval(() => {
+      setElapsedTick(Date.now() - openedAt)
+    }, 1000)
+    return () => { clearInterval(timer) }
+  }, [open, now])
+
+  const effectiveNow = now !== undefined ? now + elapsedTick : Date.now()
 
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -285,7 +305,9 @@ export const RunningBotAnchor = memo(function RunningBotAnchor({
                   <span style={styles.rowBody}>
                     <span style={styles.rowTop}>
                       <span style={styles.rowName}>{item.name}</span>
-                      <LiveElapsed startedAt={item.startedAt} now={now} label="bare" t={t} style={styles.rowElapsed} />
+                      <span style={styles.rowElapsed} data-elapsed="">
+                        {formatPanelDuration(t, Math.max(0, effectiveNow - item.startedAt))}
+                      </span>
                     </span>
                     <span style={styles.rowSub}>
                       <span style={styles.rowGroup}>{groupLabel}</span>
@@ -354,11 +376,9 @@ const styles = {
     justifyContent: 'center',
     height: 32,
     padding: '0 11px',
-    border: 'none',
+    border: '0.5px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l2))',
     borderRadius: 100,
-    background: 'var(--dsw-alias-button-floating-fill, var(--dsw-alias-bg-layer-1))',
-    backdropFilter: 'blur(8px)',
-    boxShadow: 'var(--dsw-elevation-panel)',
+    background: 'var(--dsw-alias-bg-layer-1)',
     color: 'var(--dsw-alias-label-primary)',
     fontSize: FONT_SIZE_SMALL,
     fontWeight: 500,
@@ -400,7 +420,6 @@ const styles = {
     borderRadius: 12,
     border: '0.5px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l2))',
     background: 'var(--dsw-alias-bg-layer-1)',
-    boxShadow: 'var(--dsw-elevation-panel)',
     overflow: 'hidden',
     outline: 'none',
     zIndex: 20,

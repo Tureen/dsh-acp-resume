@@ -250,7 +250,7 @@ export const Config: z<Config, LiveConfig> = z.object({
   })), z.const(undefined)]),
   command: z.string().required(),
   args: z.array(z.string()).default([]),
-  agentEngine: z.union(['v1', 'v2', 'v3', 'none'] as const).default('v3'),
+  agentEngine: z.union(['v1', 'v2', 'v3', 'none'] as const),
   // Optional: no .required()/.default() ⇒ absent when unset (schemastery 3.18.5),
   // so the flag is only appended when the user pins a model/effort.
   model: z.string(),
@@ -355,7 +355,7 @@ class AcpProvider implements SubagentProvider {
     const spec: AcpRunSpec = {
       command: this.config.command,
       args: buildChildArgs(this.config.args, {
-        engine: this.config.agentEngine,
+        engine: resolveTopLevelEngine(this.config),
         ...(this.config.model === undefined ? {} : { model: this.config.model }),
         ...(this.config.modelSelect === undefined ? {} : { modelSelect: this.config.modelSelect }),
         ...(this.config.effort === undefined ? {} : { effort: this.config.effort }),
@@ -405,6 +405,15 @@ function normalizeBackendVariants(name: string, raw: readonly BackendVariantConf
   return out
 }
 
+function resolveTopLevelEngine(config: Pick<Config, 'command' | 'args' | 'agentEngine'>): AgentEngineSetting {
+  if (config.agentEngine !== undefined) return config.agentEngine
+  const pid = presetIdFor(DEFAULT_BACKEND, config.command, config.args)
+  if (pid === 'lingee-cli' || pid === 'agy' || pid === 'codex') {
+    return defaultAgentEngineFor(DEFAULT_BACKEND, config.command, config.args)
+  }
+  return 'v3'
+}
+
 function resolveBackendEngine(name: string, backend: BackendConfig): AgentEngineSetting {
   return backend.agentEngine ?? defaultAgentEngineFor(name, backend.command, backend.args, backend.protocol)
 }
@@ -426,7 +435,7 @@ function backendSpecs(ctx: Context, config: ResolvedConfig): ReadonlyMap<string,
   const defaultBackend: BackendConfig = {
     command: config.command,
     args: config.args,
-    agentEngine: config.agentEngine ?? 'v3',
+    agentEngine: resolveTopLevelEngine(config),
     permission: config.permission,
     env: {},
     ...(config.model === undefined ? {} : { model: config.model }),

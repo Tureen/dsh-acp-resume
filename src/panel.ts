@@ -23,7 +23,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { BackendStatusService, BackendStatusSnapshot } from './backend-status.js'
 import { AcpConnectionError, AcpSteerUnsupportedError } from './connection.js'
-import { extractExitCode, sanitizeStartErrorDetail, StartBotDiagnosticError, type StartErrorDetails } from './start-error.js'
+import { classifyStartErrorDetails, type StartErrorDetails } from './start-error.js'
 import { classifyFailure, isAuthFailure, type FailureKind } from './failure-class.js'
 import { openOrRevealHostPath, readWorkbenchFile, resolveWorkbenchPath, WorkbenchFileReadError, type WorkbenchFileErrorCode, type WorkbenchFilePreviewResult, type WorkbenchPathShell } from './workbench-file-reader.js'
 import type { LiveFrame } from './live-buffer.js'
@@ -2219,145 +2219,43 @@ export class AcpResumePanelService extends TypertRemoteService {
   }
 }
 
-function summarizeCloudError(sanitizedDetail: string): string {
-  const firstLine = sanitizedDetail.split('\n')[0]?.trim() ?? ''
-  if (firstLine.includes('-32000') || isAuthFailure(firstLine)) {
-    return firstLine.includes('-32000') ? '未登录（code: -32000）' : '未登录'
-  }
-  const cleaned = firstLine
-    .replace(/^acp-resume:\s*/i, '')
-    .replace(/^Subagent failure:\s*/i, '')
-    .trim()
-  const chars = Array.from(cleaned)
-  return chars.length <= 120 ? cleaned : `${chars.slice(0, 119).join('')}…`
-}
-
 /**
- * Map a host chat/Bot start error into a structured `RemoteError` with `reason` classification
- * and a sanitized `detail` (usernames and tokens redacted; exit codes / error codes preserved, D139).
+ * Map a host chat/Bot start or send error into a structured `RemoteError` with `reason` classification
+ * and a sanitized `detail` (single source of truth via `classifyStartErrorDetails`, D139 / D142).
  */
 export function mapStartError(error: unknown): RemoteError {
   if (error instanceof RemoteError) return error
-  if (error instanceof StartBotDiagnosticError) {
-    if (error.reason === 'cloud-session-failed') {
-      const cloudSummary = summarizeCloudError(error.originalDetail)
-      return new RemoteError('acp-resume/start-failed', 'could not open cloud/edge session', {
-        reason: 'cloud-session-failed',
-        variant: error.variant,
-        backend: error.backend,
-        detail: error.originalDetail,
-        ...(cloudSummary === '' ? {} : { cloudSummary }),
-      })
-    }
-    if (error.reason === 'cloud-timeout') {
-      return new RemoteError('acp-resume/start-failed', 'cloud/edge handshake timed out', {
-        reason: 'cloud-timeout',
-        variant: error.variant,
-        backend: error.backend,
-        detail: error.originalDetail,
-      })
-    }
-    const combinedDetail = error.probeDetail !== undefined
-      && error.probeDetail !== ''
-      && !error.originalDetail.includes(error.probeDetail)
-      ? `${error.probeDetail}\n${error.originalDetail}`
-      : error.originalDetail
-    return new RemoteError('acp-resume/start-failed', 'cloud/edge handshake failed', {
-      reason: 'cloud-handshake-failed',
-      variant: error.variant,
-      backend: error.backend,
-      ...(error.exitCode === undefined ? {} : { exitCode: error.exitCode }),
-      detail: combinedDetail,
-    })
-  }
-
-  const rawText = error instanceof Error ? error.message : (typeof error === 'string' ? error : '')
   const cause = error instanceof Error ? error.cause : undefined
   const connErr = error instanceof AcpConnectionError
     ? error
     : (cause instanceof AcpConnectionError ? cause : undefined)
-  const causeText = cause instanceof Error && cause.message !== '' && !rawText.includes(cause.message)
-    ? `${rawText}\n${cause.message}`
-    : rawText
-  const detail = sanitizeStartErrorDetail(causeText)
-  const detailOpt = detail === '' ? {} : { detail }
-
-  if (rawText.includes('unknown backend')) {
-    return new RemoteError('acp-resume/unknown-backend', 'requested backend is not configured', {
-      reason: 'unknown-backend',
-      ...detailOpt,
-    })
+  const details = classifyStartErrorDetails(error, connErr?.stage)
+  switch (details.reason) {
+    case 'unknown-backend':
+      return new RemoteError('acp-resume/unknown-backend', 'requested backend is not configured', details)
+    case 'login-required':
+      return new RemoteError('acp-resume/login-required', 'backend requires login before opening a chat', details)
+    case 'backend-unavailable':
+      return new RemoteError('acp-resume/backend-unavailable', 'backend executable is unavailable', details)
+    case 'chat-busy':
+      return new RemoteError('acp-resume/chat-busy', 'role is already starting a chat', details)
+    case 'cloud-session-failed':
+      return new RemoteError('acp-resume/start-failed', 'could not open cloud/edge session', details)
+    case 'cloud-timeout':
+      return new RemoteError('acp-resume/start-failed', 'cloud/edge handshake timed out', details)
+    case 'cloud-handshake-failed':
+      return new RemoteError('acp-resume/start-failed', 'cloud/edge handshake failed', details)
+    case 'version-min-not-met':
+      return new RemoteError('acp-resume/start-failed', 'backend version does not meet variant requirement', details)
+    case 'spawn-exit':
+      return new RemoteError('acp-resume/start-failed', `backend exited with code ${details.exitCode ?? 1}`, details)
+    case 'handshake-failed':
+      return new RemoteError('acp-resume/start-failed', 'backend handshake failed', details)
+    case 'session-open-failed':
+      return new RemoteError('acp-resume/start-failed', 'backend rejected session/new', details)
+    case 'invalid-config':
+      return new RemoteError('acp-resume/start-failed', 'invalid backend or workspace configuration', details)
+    default:
+      return new RemoteError('acp-resume/start-failed', 'could not start direct ACP chat', details)
   }
-  if (rawText.includes('Sign in') || rawText.includes('login-required') || rawText.includes('-32000') || isAuthFailure(rawText)) {
-    return new RemoteError('acp-resume/login-required', 'backend requires login before opening a chat', {
-      reason: 'login-required',
-      ...detailOpt,
-    })
-  }
-  if (
-    rawText.includes('ENOENT')
-    || (/\bnot found\b/i.test(rawText) && !/\b(?:session|model|bot|task|group)\b/i.test(rawText))
-  ) {
-    return new RemoteError('acp-resume/backend-unavailable', 'backend executable is unavailable', {
-      reason: 'backend-unavailable',
-      ...detailOpt,
-    })
-  }
-  if (rawText.includes('in flight') || rawText.includes('already being provisioned')) {
-    return new RemoteError('acp-resume/chat-busy', 'role is already starting a chat', {
-      reason: 'chat-busy',
-      ...detailOpt,
-    })
-  }
-
-  // Version gate rejection (`assertVariantMinVersion`)
-  const verMatch = /需\s+.+?\s+≥\s*([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?)/.exec(rawText)
-  if (verMatch !== null) {
-    const curMatch = /当前\s*([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?)/.exec(rawText)
-    return new RemoteError('acp-resume/start-failed', 'backend version does not meet variant requirement', {
-      reason: 'version-min-not-met',
-      requiredVersion: verMatch[1]!,
-      ...(curMatch !== null ? { currentVersion: curMatch[1]! } : {}),
-      ...detailOpt,
-    })
-  }
-
-  // Process exited with non-zero exit code
-  const exitCode = extractExitCode(causeText)
-  if (exitCode !== undefined) {
-    return new RemoteError('acp-resume/start-failed', `backend exited with code ${exitCode}`, {
-      reason: 'spawn-exit',
-      exitCode,
-      ...detailOpt,
-    })
-  }
-
-  // Handshake failure (`initialize`)
-  if (connErr?.stage === 'initialize' || /stage:\s*initialize|initialize.*failed|handshake/i.test(causeText)) {
-    return new RemoteError('acp-resume/start-failed', 'backend handshake failed', {
-      reason: 'handshake-failed',
-      ...detailOpt,
-    })
-  }
-
-  // `session/new` rejected after handshake
-  if (connErr?.stage === 'new-session' || /stage:\s*new-session|stage:\s*session\/new|session\/new/i.test(causeText)) {
-    return new RemoteError('acp-resume/start-failed', 'backend rejected session/new', {
-      reason: 'session-open-failed',
-      ...detailOpt,
-    })
-  }
-
-  // Invalid configuration / workspace
-  if (/invalid|must be|workspace is fixed|unknown bot|not a directory|does not exist|outside the bound project/i.test(rawText)) {
-    return new RemoteError('acp-resume/start-failed', 'invalid backend or workspace configuration', {
-      reason: 'invalid-config',
-      ...detailOpt,
-    })
-  }
-
-  return new RemoteError('acp-resume/start-failed', 'could not start direct ACP chat', {
-    reason: 'start-failed',
-    ...detailOpt,
-  })
 }

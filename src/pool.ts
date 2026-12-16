@@ -54,7 +54,7 @@ import { mergeSessionChoices } from './acp-reported-settings.js'
 import type { BackendSelectableOptions, ChatOptions, Selection, SessionChoices } from './chat-options.js'
 import type { AcpAgentCapabilities, AcpConnection, AcpSessionSpec, AcpSteerMode, AcpSteerResult, OpenAcpMode } from './connection.js'
 import { AcpConnectionError, AcpSteerUnsupportedError, isLoadSessionMissing, openAcpAdmin, openAcpConnection } from './connection.js'
-import { classifyStartErrorDetails, extractExitCode, sanitizeStartErrorDetail, StartBotDiagnosticError } from './start-error.js'
+import { classifyStartErrorDetails, extractDeepErrorDetail, extractExitCode, sanitizeStartErrorDetail, StartBotDiagnosticError } from './start-error.js'
 import { presetIdFor } from './backend-presets.js'
 import { openCodexConnection } from './connection-codex.js'
 import type { MainContextBridge } from './main-context-bridge.js'
@@ -2607,6 +2607,7 @@ export class AcpSessionPool {
     if (hooks.fileBlocks !== undefined && hooks.fileBlocks.length > 0) {
       promptBlocks.push(...hooks.fileBlocks)
     }
+    let caughtTurnError: unknown
     try {
       // 1.9.3: When a Bot's model/effort was edited after this live session opened, apply the updated Bot
       // preference before the next turn unless this specific chat already has a per-session override.
@@ -2740,6 +2741,9 @@ export class AcpSessionPool {
         ...(structured.usage === undefined ? {} : { usage: structured.usage }),
         ...(compacted === true ? { compacted: true as const } : {}),
       }
+    } catch (turnError: unknown) {
+      caughtTurnError = turnError
+      throw turnError
     } finally {
       const steeredOnError = this.takeSteeredGroupReply(chat)
       if (steeredOnError !== undefined) {
@@ -2748,6 +2752,9 @@ export class AcpSessionPool {
           const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
           const turnSeq = lastTurn?.seq ?? 0
           const now = Date.now()
+          const errorDetails = caughtTurnError !== undefined
+            ? classifyStartErrorDetails(caughtTurnError, caughtTurnError instanceof AcpConnectionError ? caughtTurnError.stage : undefined)
+            : undefined
           this.appendGroupReplySafe(steeredOnError.groupId, {
             kind: 'reply',
             at: now,
@@ -2761,6 +2768,7 @@ export class AcpSessionPool {
             stopReason: 'error',
             durationMs: Math.max(0, now - startedAt),
             error: 'turn-failed',
+            ...(errorDetails === undefined ? {} : { errorDetails }),
           })
         }
       }
@@ -3284,7 +3292,7 @@ export class AcpSessionPool {
     }
     if (runtimeMode === undefined) return undefined
 
-    const originalDetail = sanitizeStartErrorDetail(rawMsg)
+    const originalDetail = extractDeepErrorDetail(originalError) || sanitizeStartErrorDetail(rawMsg)
     const timeoutMs = this.opts.cloudDiagTimeoutMs ?? 3_000
     const probeSignal = AbortSignal.timeout(timeoutMs)
     const probeSpec: AcpSessionSpec = {
@@ -3319,7 +3327,7 @@ export class AcpSessionPool {
           cause: originalError,
         })
       }
-      const exitCode = extractExitCode(probeMsg) ?? extractExitCode(rawMsg)
+      const exitCode = extractExitCode(probeMsg) ?? extractExitCode(originalDetail) ?? extractExitCode(rawMsg)
       return new StartBotDiagnosticError({
         reason: 'cloud-handshake-failed',
         variant: runtimeMode,
@@ -6179,7 +6187,7 @@ export class AcpSessionPool {
             ...(savedReply === undefined ? {} : { outcomeReplySeq: savedReply.seq }),
           })
         })
-        .catch(() => {
+        .catch((wakeError: unknown) => {
           const activities = this.takeTurnActivities(effectiveTargetChatId)
           this.activeRoomPostSeqByChat.delete(effectiveTargetChatId)
           if (this.registry.getGroup(groupId) === undefined) return
@@ -6187,6 +6195,10 @@ export class AcpSessionPool {
           const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
           const turnSeq = lastTurn?.seq ?? 0
           const settledAt = Date.now()
+          const errorDetails = classifyStartErrorDetails(
+            wakeError,
+            wakeError instanceof AcpConnectionError ? wakeError.stage : undefined,
+          )
           const savedReply = this.appendGroupReplySafe(groupId, {
             kind: 'reply',
             at: settledAt,
@@ -6200,6 +6212,7 @@ export class AcpSessionPool {
             stopReason: 'error',
             durationMs: Math.max(0, settledAt - startedAt),
             error: 'turn-failed',
+            errorDetails,
             ...(activities.length > 0 ? { activities } : {}),
             handoff: handoffMeta,
             handoffChain,

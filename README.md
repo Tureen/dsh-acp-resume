@@ -189,7 +189,7 @@
       my-agent:
         command: /abs/path/to/my-acp-cli # 支持绝对路径；也可用解释器包装，如 command: node, args: [/abs/path/cli.js, acp]
         args: [acp]
-        agentEngine: none               # 必填：避免插件追加 Kiro 专属的 --agent-engine v3
+        permission: ask                   # 非 Kiro 后端默认 agentEngine: none，无需手写
         permission: ask                 # allow | reject | ask（命名后端默认 reject）
         modelSelect: session            # 若 CLI 不认 --model/--effort 旗标而支持会话级切换，设为 session
         env:
@@ -198,7 +198,7 @@
 ```
 
 接入核对清单：
-1. **必设 `agentEngine: 'none'`**：否则插件会追加 `--agent-engine v3`，不认识该参数的 CLI 会直接启动失败。
+1. **`agentEngine` 按后端自动默认**：仅 Kiro 默认追加 `--agent-engine v3`，灵基 CLI、`agy`、Codex 及所有命名自定义 ACP 后端默认 `'none'`（不追加 `--agent-engine`），无需手写；仅在确需覆盖时显式指定。
 2. **协议最低要求**：通过 stdio JSON-RPC 实现 ACP v1 的 `initialize`、`session/new`、`session/prompt`；支持跨进程续聊需在握手能力声明 `loadSession` 并实现 `session/load`。可选支持 `session/set_model` / `session/set_config_option`（单会话模型与强度切换）、`session/delete`（面板一并删远端）、`session_info_update`（会话标题）以及思考/工具/计划/用量/压缩 `session/update`。
 3. **版本探测**：插件通过 `<command> --version` 读取首行版本；对解释器包装命令（如 `node /path/cli.js acp`）自动探测 `[interpreter, script, '--version']`，不会误读裸 `node` 版本。
 4. **环境与权限隔离**：子进程默认在脱敏后的父环境中启动，需传递的 API Key 显式写入该后端的 `env`；桌面从 macOS Dock 启动常缺 `~/.local/bin` 等 PATH，建议 `command` 填绝对路径。
@@ -277,7 +277,7 @@ templates:
 | `providerName` | `'acp-resume'` | 否 | 一次性子代理 provider 注册名，宿主内须唯一（切勿与官方 `acp` 重名）。 |
 | `command` | 必填（bundle: `kiro-cli`） | 否 | 顶层 `default` 后端可执行文件；桌面 PATH 不全时填绝对路径。 |
 | `args` | `[]`（bundle: `[acp]`） | 否 | 传给 `command` 的启动参数；手写的旗标优先于自动追加项。 |
-| `agentEngine` | `'v3'` | 否 | `'v1' \| 'v2' \| 'v3' \| 'none'`。非 Kiro 后端须设 `'none'` 以免追加 `--agent-engine`。 |
+| `agentEngine` | 按后端自动（Kiro `'v3'`，非 Kiro `'none'`） | 否 | `'v1' \| 'v2' \| 'v3' \| 'none'`。仅 Kiro 默认 `'v3'`；顶层指向灵基 / `agy` / Codex 或任意非 Kiro 命名后端默认 `'none'`。 |
 | `model` | 未设 | 否 | 顶层后端固定模型 ID；省略时使用后端默认。 |
 | `modelSelect` | `'flag'` | 否 | `'flag'` 追加 `--model`/`--effort` 旗标；`'session'` 在建会话/重连后调用会话级设置（kiro v3、agy 选模型必填 `'session'`）。 |
 | `effort` | 未设 | 否 | 思考强度。`modelSelect: 'session'` 时 kiro 允许 `low`/`medium`/`high`/`xhigh`/`max`，agy 允许前四档。 |
@@ -305,7 +305,7 @@ templates:
 | --- | --- | --- |
 | `command` | 必填 | 后端可执行文件或解释器路径。 |
 | `args` | `[]` | 启动参数数组。 |
-| `agentEngine` | `'v3'` | `'v1' \| 'v2' \| 'v3' \| 'none'`；非 Kiro 务必设为 `'none'`。 |
+| `agentEngine` | 按后端自动（Kiro `'v3'`，其余 `'none'`） | `'v1' \| 'v2' \| 'v3' \| 'none'`；非 Kiro 命名后端默认 `'none'`，无需手写。 |
 | `protocol` | `'acp'` | `'acp'`（标准 ACP）或 `'codex'`（Codex `app-server` 私有协议）。 |
 | `model` / `effort` / `modelSelect` | 未设 / 未设 / `'flag'` | 同顶层定义；Codex 另支持 `effort` 档位 `low`–`ultra`（`ultra` 仅部分模型）。 |
 | `permission` | `'reject'` | `'allow' \| 'reject' \| 'ask'`。 |
