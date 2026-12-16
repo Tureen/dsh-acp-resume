@@ -559,6 +559,10 @@ function BotModelEffortFields({
   const [modelOpen, setModelOpen] = useState(false)
   const [effortOpen, setEffortOpen] = useState(false)
   const [customModelMode, setCustomModelMode] = useState(false)
+  // D136: Custom model input commits only on blur / Enter (zero probes per keystroke);
+  // menu selection debounces on-demand probes by 300ms so rapid switching probes only the settled model.
+  const [committedCustomModel, setCommittedCustomModel] = useState<string | undefined>(() => model?.trim() || undefined)
+  const [probeImmediate, setProbeImmediate] = useState(false)
   const effortRef = useRef(effort)
   effortRef.current = effort
   const onEffortChangeRef = useRef(onEffortChange)
@@ -567,12 +571,20 @@ function BotModelEffortFields({
   useEffect(() => {
     if (!open) return
     setCustomModelMode(false)
+    setCommittedCustomModel(model?.trim() || undefined)
+    setProbeImmediate(false)
   }, [backend, open])
+
+  const modelOptions = opts.model?.options ?? []
+  const modelInList = model !== undefined && model !== '' && modelOptions.some(o => o.value === model)
+  const showCustomModelInput = customModelMode || (model !== undefined && model !== '' && !modelInList)
+  const effectiveModel = showCustomModelInput ? committedCustomModel : (model?.trim() || undefined)
 
   useEffect(() => {
     if (!open) return
     let alive = true
-    const cleanModel = model?.trim() || undefined
+    let probeTimer: ReturnType<typeof setTimeout> | undefined
+    const cleanModel = effectiveModel
     if (readBackendOptions === undefined) {
       setOpts(fallbackBackendOptions(backend, backendStatus))
       return
@@ -593,26 +605,39 @@ function BotModelEffortFields({
       loaded => {
         if (!alive) return
         reconcileLoaded(loaded)
-        // D135: When the selected model has no cached effort options yet, keep UI on「跟随后端默认」
-        // (zero stale levels from another model) and trigger one best-effort on-demand probe.
+        // D135 / D136: When the selected model has no cached effort options yet, keep UI on「跟随后端默认」
+        // (zero stale levels from another model) and trigger one debounced on-demand probe.
         if (loaded.effortKnownForModel === false && loaded.protocol === 'acp' && cleanModel !== undefined) {
-          readBackendOptions(backend, cleanModel, { probe: true, ...(cwd === undefined ? {} : { cwd }) }).then(
-            probed => {
-              if (!alive) return
-              reconcileLoaded(probed)
-            },
-            () => { /* keep default fallback */ },
-          )
+          const runProbe = (): void => {
+            if (!alive) return
+            readBackendOptions(backend, cleanModel, { probe: true, ...(cwd === undefined ? {} : { cwd }) }).then(
+              probed => {
+                if (!alive) return
+                reconcileLoaded(probed)
+              },
+              () => { /* keep default fallback */ },
+            )
+          }
+          if (probeImmediate) {
+            runProbe()
+          } else {
+            probeTimer = setTimeout(runProbe, 300)
+          }
         }
       },
       () => { if (alive) setOpts(fallbackBackendOptions(backend, backendStatus)) },
     )
-    return () => { alive = false }
-  }, [backend, backendStatus, cwd, model, open, readBackendOptions])
+    return () => {
+      alive = false
+      if (probeTimer !== undefined) clearTimeout(probeTimer)
+    }
+  }, [backend, backendStatus, cwd, effectiveModel, open, probeImmediate, readBackendOptions])
 
-  const modelOptions = opts.model?.options ?? []
-  const modelInList = model !== undefined && model !== '' && modelOptions.some(o => o.value === model)
-  const showCustomModelInput = customModelMode || (model !== undefined && model !== '' && !modelInList)
+  const commitCustomModel = (rawValue: string): void => {
+    const clean = rawValue.trim() || undefined
+    setProbeImmediate(true)
+    setCommittedCustomModel(clean)
+  }
   const modelDefaultLabel = opts.defaultModel !== undefined && opts.defaultModel !== ''
     ? t('workbenchBotFollowDefaultNamed', { value: opts.defaultModel })
     : t('workbenchBotFollowDefault')
@@ -670,6 +695,7 @@ function BotModelEffortFields({
               current={!showCustomModelInput && (model === undefined || model === '')}
               onSelect={() => {
                 setCustomModelMode(false)
+                setProbeImmediate(false)
                 onModelChange(undefined)
                 setModelOpen(false)
               }}
@@ -682,6 +708,7 @@ function BotModelEffortFields({
                 current={!showCustomModelInput && model === opt.value}
                 onSelect={() => {
                   setCustomModelMode(false)
+                  setProbeImmediate(false)
                   onModelChange(opt.value)
                   setModelOpen(false)
                 }}
@@ -692,6 +719,8 @@ function BotModelEffortFields({
             <MenuItemButton
               current={showCustomModelInput}
               onSelect={() => {
+                setCommittedCustomModel(model?.trim() || undefined)
+                setProbeImmediate(false)
                 setCustomModelMode(true)
                 setModelOpen(false)
               }}
@@ -780,6 +809,13 @@ function BotModelEffortFields({
           maxLength={128}
           placeholder={t('workbenchBotModelCustomPlaceholder')}
           onChange={e => { onModelChange(e.target.value) }}
+          onBlur={e => { commitCustomModel(e.target.value) }}
+          onKeyDown={e => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              commitCustomModel(e.currentTarget.value)
+            }
+          }}
         />
       ) : null}
 

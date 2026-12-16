@@ -252,9 +252,50 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
 interface Counter {
   next: number
-  count: number
+  /** Logical turn/event count (paired `user-post` + `turn` with `userPostSeq` counts as 1 logical turn, D136). */
+  units: number
   /** The file's last line was cut off by a crash: the next append starts a new line first. */
   needsNewline: boolean
+}
+
+function countLogicalUnits(entries: readonly LogEntry[]): number {
+  const pairedPostSeqs = new Set<number>()
+  for (const entry of entries) {
+    if (entry.kind === 'turn' && entry.userPostSeq !== undefined) {
+      pairedPostSeqs.add(entry.userPostSeq)
+    }
+  }
+  let units = 0
+  for (const entry of entries) {
+    if (entry.kind === 'user-post' && pairedPostSeqs.has(entry.seq)) continue
+    units += 1
+  }
+  return units
+}
+
+function retainNewestLogicalTurns(entries: readonly LogEntry[], maxUnits: number): LogEntry[] {
+  const kept: LogEntry[] = []
+  const pairedPostSeqs = new Set<number>()
+  let units = 0
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i]!
+    if (entry.kind === 'user-post' && pairedPostSeqs.has(entry.seq)) {
+      kept.push(entry)
+      pairedPostSeqs.delete(entry.seq)
+      continue
+    }
+    if (units >= maxUnits) {
+      if (pairedPostSeqs.size === 0) break
+      continue
+    }
+    kept.push(entry)
+    units += 1
+    if (entry.kind === 'turn' && entry.userPostSeq !== undefined) {
+      pairedPostSeqs.add(entry.userPostSeq)
+    }
+  }
+  kept.reverse()
+  return kept
 }
 
 /** One chat's parsed log held against the file state it was parsed from. */
@@ -288,9 +329,12 @@ export class TurnLog {
       appendFileSync(file, `${counter.needsNewline ? '\n' : ''}${JSON.stringify(record)}\n`)
       counter.needsNewline = false
       counter.next += 1
-      counter.count += 1
+      // A `turn` paired with an already-counted `user-post` completes that logical turn rather than doubling the count (D136).
+      if (input.kind !== 'turn' || input.userPostSeq === undefined) {
+        counter.units += 1
+      }
       this.cache.delete(chatId)
-      if (counter.count > TRIM_ABOVE) this.trim(file, counter)
+      if (counter.units > TRIM_ABOVE) this.trim(file, counter)
       return seq
     } catch (error: unknown) {
       this.warn(`acp-resume: turn log for ${chatId} could not be written: ${toError(error).message}`)
@@ -472,7 +516,7 @@ export class TurnLog {
     const { entries } = this.parse(raw)
     const counter: Counter = {
       next: entries.reduce((max, entry) => Math.max(max, entry.seq), 0) + 1,
-      count: entries.length,
+      units: countLogicalUnits(entries),
       needsNewline: raw !== '' && !raw.endsWith('\n'),
     }
     this.counters.set(chatId, counter)
@@ -495,13 +539,13 @@ export class TurnLog {
     return { entries, skipped }
   }
 
-  /** Rewrite the file with the newest entries (temporary file + atomic rename). */
+  /** Rewrite the file with the newest logical turns (never splitting paired `user-post` + `turn`, D136). */
   private trim(file: string, counter: Counter): void {
-    const kept = this.parse(readFileSync(file, 'utf8')).entries.slice(-RETAINED_ENTRIES)
+    const kept = retainNewestLogicalTurns(this.parse(readFileSync(file, 'utf8')).entries, RETAINED_ENTRIES)
     const tmp = `${file}.tmp`
     writeFileSync(tmp, kept.map(entry => `${JSON.stringify(entry)}\n`).join(''))
     renameSync(tmp, file)
-    counter.count = kept.length
+    counter.units = countLogicalUnits(kept)
   }
 
   private warn(message: string): void {

@@ -163,7 +163,7 @@ import type { FailureKind } from './failure-class.js'
 import { commandKind, effortKindFor, effortLevelsFor, resolveEffectiveBackendDefault, validateBackendDefaultEffort, type BackendDefault } from './settings-rules.js'
 import { TurnLog, type LogEntry, type LogEntryInput } from './turn-log.js'
 import type { PermissionRequestResolver } from './permission-request.js'
-import type { DispatchRoute } from './backend-readiness.js'
+import { backendCandidateConfigHash, type DispatchRoute } from './backend-readiness.js'
 import { Roster, entryTeam, toRosterTable, type RosterBinding, type RosterEntry, type RosterStore, type RosterTable } from './roster.js'
 import { projectChatTeamView, type LatestTurnSummary } from './team-view.js'
 import { DEFAULT_TEAM_ID, TeamConfigWarnDeduper, normalizeInstanceName, readWorkspaceTeams, seedingWithTeam, TEAM_CONFIG_FILE, type NamedTeamConfig, type RoleBlueprint, type Template, type WorkspaceTeamsRead } from './team-config.js'
@@ -1348,10 +1348,23 @@ export class AcpSessionPool {
   private readonly runningWorkflows = new Map<string, Map<string, TrackedRun>>()
   /** Per-backend latest reported SessionChoices cache for released chats and cold Bot creation; persisted to `backend-choices.json` (D48 / D123). */
   private readonly backendChoicesCache = new Map<string, SessionChoices>()
+  /** Per-backend `command + args + env` fingerprint matching `backendChoicesCache` (D136). */
+  private readonly backendChoicesHash = new Map<string, string>()
   /** Disk path for persisted per-backend `configOptions` catalog (`<storageDir>/backend-choices.json`, D123). */
   private readonly backendChoicesPath: string
   /** In-flight single-flight deduplication for on-demand per-model `thought_level` probes (D135). */
   private readonly modelProbeInFlight = new Map<string, Promise<BackendSelectableOptions>>()
+  /** Per-backend single-concurrency probe serialization slots with latest-wins pending coalescing (D136). */
+  private readonly backendProbeSlots = new Map<string, {
+    pending?: {
+      model: string | undefined
+      cwd: string | undefined
+      promise: Promise<BackendSelectableOptions>
+      resolve: (value: BackendSelectableOptions) => void
+    }
+  }>()
+  /** Short-lived negative cache timestamps (60s TTL) for failed / unknown-model probes keyed by `backend::hash::model` (D136). */
+  private readonly modelProbeFailedAt = new Map<string, number>()
   /** Per-backend latest known steer transport for released chats; memory only, never persisted (D51). */
   private readonly backendSteerModeCache = new Map<string, AcpSteerMode>()
   /** Per-chat session-level overrides applied after config defaults on reconnect; memory only, never persisted (D44/D48). */
@@ -1688,7 +1701,18 @@ export class AcpSessionPool {
     return chat.buffer.subscribe()
   }
 
-  /** Load persisted per-backend `configOptions` cache from `backend-choices.json` on startup (D123). */
+  /** Stable SHA-256 fingerprint of a backend's `command + args + env` (reusing `backendCandidateConfigHash`, D136). */
+  private backendConfigHash(backendId: string): string | undefined {
+    const spec = this.backends.get(backendId)
+    if (spec === undefined) return undefined
+    return backendCandidateConfigHash({
+      command: spec.specBase.command,
+      args: spec.rawArgs ?? spec.specBase.args ?? [],
+      env: spec.specBase.env ?? {},
+    })
+  }
+
+  /** Load persisted per-backend `configOptions` cache from `backend-choices.json` on startup, rejecting stale env fingerprints (D123 / D136). */
   private loadPersistedBackendChoices(): void {
     try {
       const parsed: unknown = JSON.parse(readFileSync(this.backendChoicesPath, 'utf8'))
@@ -1696,8 +1720,19 @@ export class AcpSessionPool {
       const entries = (parsed as Record<string, unknown>).backends
       if (typeof entries !== 'object' || entries === null || Array.isArray(entries)) return
       for (const [id, raw] of Object.entries(entries as Record<string, unknown>)) {
+        const expectedHash = this.backendConfigHash(id)
+        const storedHash = typeof raw === 'object' && raw !== null && !Array.isArray(raw) && typeof (raw as Record<string, unknown>).configHash === 'string'
+          ? (raw as Record<string, unknown>).configHash as string
+          : undefined
+        // D136: Reject entries from a different `command + args + env` (e.g., switched `LINGEE_HOME`).
+        if (expectedHash !== undefined && storedHash !== undefined && storedHash !== expectedHash) {
+          continue
+        }
         const clean = this.sanitizeSessionChoices(raw)
-        if (clean !== undefined) this.backendChoicesCache.set(id, clean)
+        if (clean !== undefined) {
+          this.backendChoicesCache.set(id, clean)
+          if (expectedHash !== undefined) this.backendChoicesHash.set(id, expectedHash)
+        }
       }
     } catch {
       // Corrupt or unreadable cache degrades cleanly to empty; next probe or session repopulates it.
@@ -1750,9 +1785,14 @@ export class AcpSessionPool {
 
   private persistBackendChoices(): void {
     try {
+      const backendsPayload: Record<string, unknown> = {}
+      for (const [id, choices] of this.backendChoicesCache.entries()) {
+        const configHash = this.backendChoicesHash.get(id) ?? this.backendConfigHash(id)
+        backendsPayload[id] = configHash === undefined ? choices : { ...choices, configHash }
+      }
       const payload = {
         version: 1,
-        backends: Object.fromEntries(this.backendChoicesCache.entries()),
+        backends: backendsPayload,
       }
       mkdirSync(dirname(this.backendChoicesPath), { recursive: true })
       const tmp = `${this.backendChoicesPath}.tmp`
@@ -1768,12 +1808,21 @@ export class AcpSessionPool {
     return this.backendChoicesCache.has(backendId)
   }
 
-  /** Seed and persist observed `configOptions` for a backend (accumulating per-model `effortByModel`, D123 / D135). */
+  /** Seed and persist observed `configOptions` for a backend (accumulating per-model `effortByModel` per env fingerprint, D123 / D135 / D136). */
   seedBackendChoices(backendId: string, choices: SessionChoices): void {
-    const prev = this.backendChoicesCache.get(backendId)
+    const currentHash = this.backendConfigHash(backendId)
+    const prevHash = this.backendChoicesHash.get(backendId)
+    const hashChanged = currentHash !== undefined && prevHash !== undefined && prevHash !== currentHash
+    const prev = hashChanged ? undefined : this.backendChoicesCache.get(backendId)
     const merged = mergeSessionChoices(prev, choices)
     this.backendChoicesCache.set(backendId, merged)
-    if (prev === undefined || JSON.stringify(prev) !== JSON.stringify(merged)) {
+    if (currentHash !== undefined) this.backendChoicesHash.set(backendId, currentHash)
+    // Clear negative-cache entries for this backend/hash now that live choices arrived.
+    const prefix = `${backendId}::${currentHash ?? ''}::`
+    for (const key of this.modelProbeFailedAt.keys()) {
+      if (key.startsWith(prefix)) this.modelProbeFailedAt.delete(key)
+    }
+    if (hashChanged || prev === undefined || JSON.stringify(prev) !== JSON.stringify(merged)) {
       this.persistBackendChoices()
     }
   }
@@ -1900,10 +1949,11 @@ export class AcpSessionPool {
   }
 
   /**
-   * On-demand best-effort probe for a specific `(backend, model)` effort catalog when cache misses (D135).
-   * Single-flight per `(backend, model)`; opens a temporary read-only probe connection (`session/new` +
-   * `session/set_config_option(model)` + `session/delete`), persists observed `effortByModel`, and returns
-   * refreshed {@link BackendSelectableOptions}. Never throws on probe failure.
+   * On-demand best-effort probe for a specific `(backend, model)` effort catalog when cache misses (D135 / D136).
+   * - Exact `(backend, model)` concurrent requests share one in-flight promise (dedupe).
+   * - Distinct models for the SAME backend are serialized (max concurrency === 1) with latest-wins coalescing:
+   *   intermediate stale prefixes are dropped instead of spawning multiple child processes.
+   * - Failed / unknown-model probes enter a 60s negative cache so unauthenticated or invalid models do not respawn.
    */
   async probeBackendModelOptions(
     backendId?: string,
@@ -1918,12 +1968,28 @@ export class AcpSessionPool {
     const spec = this.backends.get(initial.backend)
     if (spec === undefined || spec.protocol === 'codex') return initial
 
+    const configHash = this.backendConfigHash(initial.backend) ?? ''
+    const negKey = `${initial.backend}::${configHash}::${cleanModel ?? ''}`
+    const backendNegKey = `${initial.backend}::${configHash}::*`
+    const now = Date.now()
+    const failedAt = this.modelProbeFailedAt.get(negKey) ?? this.modelProbeFailedAt.get(backendNegKey)
+    if (failedAt !== undefined && now - failedAt < 60_000) {
+      return initial
+    }
+
     const flightKey = `${initial.backend}::${cleanModel ?? ''}`
     const existing = this.modelProbeInFlight.get(flightKey)
     if (existing !== undefined) return existing
 
-    const run = (async (): Promise<BackendSelectableOptions> => {
-      const candidateCwd = cwd?.trim() || undefined
+    const runOne = async (targetModel: string | undefined, targetCwd: string | undefined): Promise<BackendSelectableOptions> => {
+      const current = this.backendOptions(initial.backend, targetModel)
+      if (current.effortKnownForModel === true) return current
+      const tNegKey = `${initial.backend}::${configHash}::${targetModel ?? ''}`
+      const tFailedAt = this.modelProbeFailedAt.get(tNegKey) ?? this.modelProbeFailedAt.get(backendNegKey)
+      if (tFailedAt !== undefined && Date.now() - tFailedAt < 60_000) {
+        return current
+      }
+      const candidateCwd = targetCwd?.trim() || undefined
       const fallbackCwd = this.registry.all()
         .find(e => this.backendName(e) === initial.backend && e.cwd && existsSync(e.cwd))?.cwd
         ?? this.listBots().find(b => b.backend === initial.backend && b.defaultCwd && existsSync(b.defaultCwd))?.defaultCwd
@@ -1935,23 +2001,84 @@ export class AcpSessionPool {
         permission: 'reject',
       }
       let conn: AcpConnection | undefined
+      let connectionFailed = false
       try {
         conn = await openAcpConnection(
           probeSpec,
-          { mode: 'probe', probeCatalog: true, ...(cleanModel === undefined ? {} : { probeModel: cleanModel }) },
+          { mode: 'probe', probeCatalog: true, ...(targetModel === undefined ? {} : { probeModel: targetModel }) },
           AbortSignal.timeout(10_000),
         )
         if (conn.sessionChoices !== undefined) {
           this.seedBackendChoices(initial.backend, conn.sessionChoices)
         }
       } catch {
-        // Best-effort probe; silently fall back to cached / default state.
+        connectionFailed = true
       } finally {
         if (conn !== undefined) {
           await conn.dispose({ eofGraceMs: 400 }).catch(() => {})
         }
       }
-      return this.backendOptions(initial.backend, cleanModel)
+      const refreshed = this.backendOptions(initial.backend, targetModel)
+      if (refreshed.effortKnownForModel !== true) {
+        const stamp = Date.now()
+        this.modelProbeFailedAt.set(tNegKey, stamp)
+        if (connectionFailed) this.modelProbeFailedAt.set(backendNegKey, stamp)
+      }
+      return refreshed
+    }
+
+    const activeSlot = this.backendProbeSlots.get(initial.backend)
+    if (activeSlot !== undefined) {
+      // Same backend already has a probe running: coalesce into its single pending latest-wins slot (max concurrency === 1).
+      if (activeSlot.pending === undefined) {
+        let resolvePending!: (value: BackendSelectableOptions) => void
+        const pendingPromise = new Promise<BackendSelectableOptions>(resolve => { resolvePending = resolve })
+        activeSlot.pending = { model: cleanModel, cwd, promise: pendingPromise, resolve: resolvePending }
+      } else {
+        activeSlot.pending.model = cleanModel
+        activeSlot.pending.cwd = cwd
+      }
+      const pendingRef = activeSlot.pending.promise
+      let waitPending!: Promise<BackendSelectableOptions>
+      waitPending = (async (): Promise<BackendSelectableOptions> => {
+        try {
+          await pendingRef
+          return this.backendOptions(initial.backend, cleanModel)
+        } finally {
+          if (this.modelProbeInFlight.get(flightKey) === waitPending) {
+            this.modelProbeInFlight.delete(flightKey)
+          }
+        }
+      })()
+      this.modelProbeInFlight.set(flightKey, waitPending)
+      return waitPending
+    }
+
+    const slot: {
+      pending?: {
+        model: string | undefined
+        cwd: string | undefined
+        promise: Promise<BackendSelectableOptions>
+        resolve: (value: BackendSelectableOptions) => void
+      }
+    } = {}
+    this.backendProbeSlots.set(initial.backend, slot)
+
+    const run = (async (): Promise<BackendSelectableOptions> => {
+      try {
+        return await runOne(cleanModel, cwd)
+      } finally {
+        // Drain any coalesced latest-wins pending request sequentially (still strictly 1 process at a time).
+        while (slot.pending !== undefined) {
+          const next = slot.pending
+          slot.pending = undefined
+          const nextResult = await runOne(next.model, next.cwd)
+          next.resolve(nextResult)
+        }
+        if (this.backendProbeSlots.get(initial.backend) === slot) {
+          this.backendProbeSlots.delete(initial.backend)
+        }
+      }
     })()
 
     this.modelProbeInFlight.set(flightKey, run)
@@ -7335,6 +7462,8 @@ export class AcpSessionPool {
     this.dirtyCodexContextChats.clear()
     await this.opts.mainContextBridge?.dispose()
     this.backendChoicesCache.clear()
+    this.backendChoicesHash.clear()
+    this.modelProbeFailedAt.clear()
     this.activeTeams.clear()
     this.sessionTitles.clear()
   }
