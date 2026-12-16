@@ -1483,6 +1483,7 @@ export function BotSettingsModal({
   const [loadingMemory, setLoadingMemory] = useState(false)
   const [saving, setSaving] = useState(false)
   const [resettingSession, setResettingSession] = useState(false)
+  const [confirmResetSession, setConfirmResetSession] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [confirmVariantReset, setConfirmVariantReset] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
@@ -1500,6 +1501,7 @@ export function BotSettingsModal({
     setError(undefined)
     setConfirmDelete(false)
     setConfirmVariantReset(false)
+    setConfirmResetSession(false)
     setLoadingMemory(true)
     let alive = true
     readMemory(bot.id).then(
@@ -1607,7 +1609,7 @@ export function BotSettingsModal({
   return (
     <>
       <Modal
-        open={open && !confirmDelete && !confirmVariantReset}
+        open={open && !confirmDelete && !confirmVariantReset && !confirmResetSession}
         onClose={onClose}
         title={t('workbenchBotSettings')}
         closeLabel={t('dismiss')}
@@ -1661,7 +1663,7 @@ export function BotSettingsModal({
             <BackendPicker backendStatus={backendStatus} value={backend} onChange={handleBackendChange} t={t} />
           </div>
           <BotVariantField
-            open={open && !confirmDelete && !confirmVariantReset}
+            open={open && !confirmDelete && !confirmVariantReset && !confirmResetSession}
             backend={backend}
             backendStatus={backendStatus}
             value={variant}
@@ -1708,11 +1710,8 @@ export function BotSettingsModal({
                     disabled={saving || resettingSession}
                     data-bot-settings-reset-session=""
                     onClick={() => {
-                      setResettingSession(true)
                       setError(undefined)
-                      void onResetSession(chat.chatId)
-                        .catch(() => { setError(t('workbenchActionFailed')) })
-                        .finally(() => { setResettingSession(false) })
+                      setConfirmResetSession(true)
                     }}
                   >
                     {resettingSession ? t('roomReplyResettingSession') : t('roomReplyResetSession')}
@@ -1784,6 +1783,46 @@ export function BotSettingsModal({
           </div>
         </div>
       </Modal>
+      <Modal
+        open={open && confirmResetSession && chat !== undefined && onResetSession !== undefined}
+        tone="warning"
+        onClose={() => { if (!resettingSession) setConfirmResetSession(false) }}
+        title={t('botSessionResetConfirmTitle')}
+        description={t('botSessionResetConfirmBody')}
+        closeLabel={t('dismiss')}
+        footer={(
+          <>
+            <Button
+              variant="outline"
+              disabled={resettingSession}
+              data-bot-reset-session-cancel=""
+              onClick={() => { setConfirmResetSession(false) }}
+            >
+              {t('cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              data-modal-autofocus=""
+              disabled={resettingSession || chat?.inFlight !== undefined}
+              data-bot-reset-session-confirm=""
+              onClick={() => {
+                if (chat === undefined || onResetSession === undefined) return
+                setResettingSession(true)
+                setError(undefined)
+                void onResetSession(chat.chatId)
+                  .then(() => { setConfirmResetSession(false) })
+                  .catch(() => {
+                    setConfirmResetSession(false)
+                    setError(t('workbenchActionFailed'))
+                  })
+                  .finally(() => { setResettingSession(false) })
+              }}
+            >
+              {resettingSession ? t('roomReplyResettingSession') : t('botSessionResetConfirmAction')}
+            </Button>
+          </>
+        )}
+      />
       <Modal
         open={open && confirmVariantReset}
         tone="warning"

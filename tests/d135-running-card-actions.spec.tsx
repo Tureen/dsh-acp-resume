@@ -57,8 +57,24 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Input: ({ icon: _i, ...rest }: Record<string, unknown> & { icon?: ReactNode }) => <input {...rest} />,
   JsonTree: () => <div />,
   MarkdownText: ({ text }: { text: string }) => <div>{text}</div>,
-  Menu: ({ open, anchor, children }: { open?: boolean; anchor?: ReactNode; children?: ReactNode }) => (
-    <div>{anchor}{open ? <div role="menu">{children}</div> : null}</div>
+  Menu: ({ open, anchor, children, items, onSelect }: {
+    open?: boolean
+    anchor?: ReactNode
+    children?: ReactNode
+    items?: readonly { readonly id: string; readonly label: string }[]
+    onSelect?: (id: string) => void
+  }) => (
+    <div data-menu="" data-menu-open={open ? 'true' : undefined}>
+      {anchor}
+      {open ? (
+        <div role="menu">
+          {items?.map(it => (
+            <button key={it.id} type="button" role="menuitem" onClick={() => onSelect?.(it.id)}>{it.label}</button>
+          ))}
+          {children}
+        </div>
+      ) : null}
+    </div>
   ),
   MenuItemButton: ({ children, onSelect }: { children?: ReactNode; onSelect?: () => void }) => (
     <button type="button" role="menuitem" onClick={() => onSelect?.()}>{children}</button>
@@ -206,17 +222,23 @@ describe('D135 B · Running card hover actions embedded inside tail box (zero st
     expect(actions.style.position).toBe('absolute')
     expect(actions.style.right).toBe('0px')
 
-    // ③ Clicking「展开完整对话」invokes onOpenChat and does NOT expand the running card
-    const openBtn = actions.querySelector<HTMLButtonElement>('[data-room-open-full-chat="chat-b"]')!
-    expect(openBtn).not.toBeNull()
-    fireEvent.click(openBtn)
+    // ③ Running card tail window holds ONLY `⋯` (NO copy, NO standalone `↗`); clicking `展开完整对话` inside `⋯` invokes onOpenChat and does NOT expand the running card
+    expect(actions.querySelector('[data-room-open-full-chat]')).toBeNull()
+    expect(actions.querySelector('[data-room-reply-copy]')).toBeNull()
+    const moreBtn = actions.querySelector<HTMLButtonElement>('[data-room-reply-more="chat-b"]')!
+    expect(moreBtn).not.toBeNull()
+    fireEvent.click(moreBtn)
+    const openItem = [...runningCard.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(el => el.textContent?.trim() === '展开完整对话')!
+    expect(openItem).not.toBeNull()
+    fireEvent.click(openItem)
     expect(onOpenChat).toHaveBeenCalledWith('chat-b')
     expect(runningCard.querySelector('[data-room-live-expanded="chat-b"]')).toBeNull()
 
-    // ④ Settled reply card retains its 2.1.2 quiet footer untouched
+    // ④ Settled reply card ALSO embeds actions inside body wrap with ZERO standalone `[data-room-reply-footer]` row (D135 B-followup)
     const settledCard = container.querySelector<HTMLElement>('[data-room-reply="2"]')!
     expect(settledCard).not.toBeNull()
-    expect(settledCard.querySelector('[data-room-reply-footer="2"]')).not.toBeNull()
+    expect(settledCard.querySelector('[data-room-reply-footer="2"]')).toBeNull()
+    expect(settledCard.querySelector('[data-room-reply-body-wrap="2"] [data-room-reply-copy="2"]')).not.toBeNull()
   })
 
   it('Mutation ②: Focus Direct running card also embeds hover actions inside live body wrapper with zero standalone footer row', () => {

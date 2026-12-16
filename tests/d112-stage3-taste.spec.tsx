@@ -390,26 +390,26 @@ describe('D112 Stage 3 Visual Hierarchy & Interaction Unification', () => {
     fireEvent.keyDown(r2Toggle, { key: ' ' })
     expect(container.querySelector('[data-room-reply="2"][data-room-reply-expanded]')).toBeNull()
 
-    // 3. Quiet turn (seq 3, zero activities) footer shows ONLY timestamp — zero `→ X`, zero `黑板有更新`
-    const r3Footer = container.querySelector('[data-room-reply-footer="3"]') as HTMLElement
-    expect(r3Footer).not.toBeNull()
-    expect(r3Footer.querySelector('[data-room-reply-time="3"]')).not.toBeNull()
-    expect(r3Footer.textContent).not.toContain('→')
-    expect(r3Footer.textContent).not.toContain('黑板有更新')
+    // 3. Quiet turn (seq 3, zero activities) body wrap shows timestamp — zero `→ X`, zero `黑板有更新`
+    const r3BodyWrap = container.querySelector('[data-room-reply-body-wrap="3"]') as HTMLElement
+    expect(r3BodyWrap).not.toBeNull()
+    expect(r3BodyWrap.querySelector('[data-room-reply-time="3"]')).not.toBeNull()
+    expect(r3BodyWrap.textContent).not.toContain('→')
+    expect(r3BodyWrap.textContent).not.toContain('黑板有更新')
 
-    // Active turn (seq 2) shows `黑板有更新` chip + timestamp, still zero `→ X`
-    const r2Footer = container.querySelector('[data-room-reply-footer="2"]') as HTMLElement
-    expect(r2Footer.textContent).toContain('黑板有更新')
-    expect(r2Footer.textContent).not.toContain('→')
+    // Active turn (seq 2) shows `黑板有更新` chip + timestamp inside body wrap, still zero `→ X`
+    const r2BodyWrap = container.querySelector('[data-room-reply-body-wrap="2"]') as HTMLElement
+    expect(r2BodyWrap.textContent).toContain('黑板有更新')
+    expect(r2BodyWrap.textContent).not.toContain('→')
 
-    // Reply hover actions (`复制` + `展开完整对话`) are keyboard-reachable (no tabIndex=-1), and `↩` is removed (2.1.2 C)
+    // Reply actions (`复制` always visible + `⋯` menu) are keyboard-reachable (no tabIndex=-1), and `↩` / standalone `↗` are removed (2.1.4)
     const r2CopyBtn = container.querySelector('[data-room-reply="2"] [data-room-reply-copy="2"]') as HTMLButtonElement
-    const r2OpenFullBtn = container.querySelector('[data-room-reply="2"] [data-room-open-full-chat]') as HTMLButtonElement
+    const r2MoreBtn = container.querySelector('[data-room-reply="2"] [data-room-reply-more]') as HTMLButtonElement
     expect(container.querySelector('[data-room-reply="2"] [data-room-quick-reply]')).toBeNull()
     expect(r2CopyBtn).not.toBeNull()
-    expect(r2OpenFullBtn).not.toBeNull()
+    expect(r2MoreBtn).not.toBeNull()
     expect(r2CopyBtn.tabIndex).not.toBe(-1)
-    expect(r2OpenFullBtn.tabIndex).not.toBe(-1)
+    expect(r2MoreBtn.tabIndex).not.toBe(-1)
 
     // 4. Phase 3.6 + D124 Plan C: Running card drops decorative 2px blue left border, keeps pinned `■` stop + `[data-live-breath]` (zero `[data-live-caret]`)
     const runCard = container.querySelector('[data-room-running-card="c2"]') as HTMLElement

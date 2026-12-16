@@ -195,34 +195,27 @@ describe('2.1.2 C · Drop ↩ & promote 展开完整对话 out of ⋯ menu', () 
       />,
     )
 
-    // Mutation ①: ZERO `↩` (`data-room-quick-reply`) anywhere on reply card OR running card!
+    // Mutation ①: ZERO `↩` (`data-room-quick-reply`) and ZERO standalone `↗` (`data-room-open-full-chat`) anywhere (2.1.4 moved `展开完整对话` into `⋯` menu)!
     expect(container.querySelectorAll('[data-room-quick-reply]')).toHaveLength(0)
+    expect(container.querySelectorAll('[data-room-open-full-chat]')).toHaveLength(0)
 
-    // Mutation ②: Direct "展开完整对话" button present on BOTH reply card and running card; clicking invokes onOpenChat
-    const replyFullBtn = container.querySelector('[data-room-reply="2"] [data-room-open-full-chat="chat-a"]') as HTMLButtonElement
-    expect(replyFullBtn).not.toBeNull()
-    expect(replyFullBtn.getAttribute('title')).toBe('展开完整对话')
-    expect(replyFullBtn.querySelector('[data-icon="fullscreen"]')).not.toBeNull()
-    fireEvent.click(replyFullBtn)
-    expect(onOpenChat).toHaveBeenCalledWith('chat-a')
-
-    const runningFullBtn = container.querySelector('[data-room-running-card="chat-b"] [data-room-open-full-chat="chat-b"]') as HTMLButtonElement
-    expect(runningFullBtn).not.toBeNull()
-    expect(runningFullBtn.getAttribute('title')).toBe('展开完整对话')
-    fireEvent.click(runningFullBtn)
-    expect(onOpenChat).toHaveBeenCalledWith('chat-b')
-
-    // Mutation ③: `⋯` overflow menu on reply card contains secondary actions (`换新会话`) and NEVER `展开完整对话` / `打开完整会话`
+    // Mutation ② + ③ (2.1.4): `⋯` overflow menu on BOTH reply card and running card holds "展开完整对话" (invokes onOpenChat) and NEVER "换新会话"
     const moreBtn = container.querySelector('[data-room-reply="2"] [data-room-reply-more="chat-a"]') as HTMLButtonElement
     expect(moreBtn).not.toBeNull()
     fireEvent.click(moreBtn)
-    const menuItems = [...container.querySelectorAll('[role="menuitem"]')].map(el => (el.textContent ?? '').trim())
-    expect(menuItems).not.toContain('展开完整对话')
-    expect(menuItems.some(label => label.includes('打开完整会话'))).toBe(false)
-    expect(menuItems.some(label => label.includes('换新会话'))).toBe(true)
+    const menuItems = [...container.querySelectorAll('[data-room-reply="2"] [role="menuitem"]')].map(el => (el.textContent ?? '').trim())
+    expect(menuItems).toContain('展开完整对话')
+    expect(menuItems.some(label => label.includes('换新会话'))).toBe(false)
+    fireEvent.click([...container.querySelectorAll('[data-room-reply="2"] [role="menuitem"]')].find(el => el.textContent?.trim() === '展开完整对话')!)
+    expect(onOpenChat).toHaveBeenCalledWith('chat-a')
 
-    // Running card in group room has no secondary items when in-flight -> no empty `⋯` button
-    expect(container.querySelector('[data-room-running-card="chat-b"] [data-room-reply-more]')).toBeNull()
+    const runMoreBtn = container.querySelector('[data-room-running-card="chat-b"] [data-room-reply-more="chat-b"]') as HTMLButtonElement
+    expect(runMoreBtn).not.toBeNull()
+    fireEvent.click(runMoreBtn)
+    const runMenuItems = [...container.querySelectorAll('[data-room-running-card="chat-b"] [role="menuitem"]')].map(el => (el.textContent ?? '').trim())
+    expect(runMenuItems).toEqual(['展开完整对话'])
+    fireEvent.click([...container.querySelectorAll('[data-room-running-card="chat-b"] [role="menuitem"]')].find(el => el.textContent?.trim() === '展开完整对话')!)
+    expect(onOpenChat).toHaveBeenCalledWith('chat-b')
 
     // Mutation ④: Card header click still expands reply card cleanly; footer implicit routing still targets bottom card
     const toggle = container.querySelector('[data-room-reply="2"] [data-room-process-toggle]') as HTMLElement
