@@ -182,9 +182,11 @@ describe('D85/D94 panel direct send, opt-in sync job & steer', () => {
     // itself still has to spawn a real child process, reconnect via session/load, answer, and persist — tens of
     // ms locally, but well over vitest's 1 s default on a loaded CI runner. Wait on the condition with a window
     // that matches that physical reality instead of the default.
-    await vi.waitFor(() => expect(
-      pool.turnEntries(chat.chatId).some(entry => entry.kind === 'turn' && entry.message === '顺手查下边界'),
-    ).toBe(true), CHILD_PROCESS_WAIT)
+    await vi.waitFor(() => {
+      const entries = pool.turnEntries(chat.chatId)
+      expect(entries.some(entry => entry.kind === 'user-post' && entry.message === '顺手查下边界')).toBe(true)
+      expect(entries.some(entry => entry.kind === 'turn' && entry.output === 'panel reply')).toBe(true)
+    }, CHILD_PROCESS_WAIT)
     expect(pool.chatInfo(chat.chatId)?.active).toBe(true)
 
     // 2. Explicit notifyOwner: true: mounts acp-user-chat sync job with semantic label + non-dispatch leading notice.

@@ -40,6 +40,7 @@ export interface TurnLogEntryLike {
   readonly stopReason?: string
   readonly freshSession?: boolean
   readonly failureKind?: FailureKind
+  readonly userPostSeq?: number
 }
 
 /** Five display states of a team role card, ordered by urgency (D47). */
@@ -101,11 +102,21 @@ export function latestTurnOf(entries: readonly TurnLogEntryLike[], maxChars = LA
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const entry = entries[i]
     if (entry?.kind !== 'turn') continue
+    let rawMessage = entry.message ?? ''
+    if (rawMessage === '' && entry.userPostSeq !== undefined) {
+      for (let j = i - 1; j >= 0; j -= 1) {
+        const prev = entries[j]
+        if (prev?.kind === 'user-post' && prev.seq === entry.userPostSeq) {
+          rawMessage = prev.message ?? ''
+          break
+        }
+      }
+    }
     return {
       seq: entry.seq,
       startedAt: entry.startedAt ?? entry.at,
       at: entry.at,
-      message: firstNonEmptyLinePreview(entry.message ?? '', maxChars),
+      message: firstNonEmptyLinePreview(rawMessage, maxChars),
       output: firstNonEmptyLinePreview(entry.output ?? '', maxChars),
       stopReason: entry.stopReason ?? 'completed',
       freshSession: entry.freshSession === true,

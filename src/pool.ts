@@ -481,7 +481,7 @@ export type ChatAttention = 'error' | 'warning'
 
 /** Attention of the newest log entry, if any (see {@link ChatAttention}). */
 export function attentionOf(entry: LogEntry | undefined): ChatAttention | undefined {
-  if (entry === undefined) return undefined
+  if (entry === undefined || entry.kind === 'user-post') return undefined
   if (entry.kind === 'turn') {
     if (entry.stopReason === 'error') {
       return entry.failureKind === 'quota' || entry.failureKind === 'upstream-unavailable' ? 'warning' : 'error'
@@ -616,6 +616,8 @@ export interface PoolSendHooks {
   readonly handoffFromName?: string
   /** Root post `seq` of the peer reply that proposed this handoff (1.9.4 volatile projection). */
   readonly handoffRootPostSeq?: number
+  /** Standalone `user-post` turn-log `seq` persisted at direct-send time (D135 D). */
+  readonly userPostSeq?: number
 }
 
 /** Pool construction inputs: the spawn base plus durability knobs. */
@@ -748,6 +750,8 @@ export interface InFlightTurn {
   readonly handoffFromName?: string
   /** Root post `seq` of the handoff's source reply so running & settled cards attach to that block (1.9.4). */
   readonly handoffRootPostSeq?: number
+  /** Standalone `user-post` turn-log `seq` already written before prompt launch (D135 D). */
+  readonly userPostSeq?: number
 }
 
 /** An open window (`start` or reconnect) and the controller teardown aborts it with. */
@@ -1621,7 +1625,13 @@ export class AcpSessionPool {
   /** Add attention, completion, persisted usage fallback, and memory-only team projections (`role` / `team` / `latestTurn`); reuses the single cached turn-log read. */
   private withAttention(chatId: string, info: PooledChatInfo): PooledChatInfo {
     const entries = this.turnLog.read(chatId)
-    const newest = entries.at(-1)
+    let newest: LogEntry | undefined
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      if (entries[i]?.kind !== 'user-post') {
+        newest = entries[i]
+        break
+      }
+    }
     const attention = attentionOf(newest)
     const team = projectChatTeamView(chatId, info.ownerSessionId, (id, owner) => this.roster.bindingOf(id, owner), entries)
     let persistedUsage: TurnUsage | undefined
@@ -2356,6 +2366,7 @@ export class AcpSessionPool {
       ...(hooks.inReplyToSeq === undefined ? {} : { inReplyToSeq: hooks.inReplyToSeq }),
       ...(hooks.handoffFromName === undefined ? {} : { handoffFromName: hooks.handoffFromName }),
       ...(hooks.handoffRootPostSeq === undefined ? {} : { handoffRootPostSeq: hooks.handoffRootPostSeq }),
+      ...(hooks.userPostSeq === undefined ? {} : { userPostSeq: hooks.userPostSeq }),
     }
     chat.inFlight = inFlight
     chat.steeredGroupReply = undefined
@@ -2475,8 +2486,16 @@ export class AcpSessionPool {
       const finalText = lastTextBlock !== undefined && lastTextBlock.trim() !== output.trim()
         ? lastTextBlock
         : undefined
+      const hasStandaloneUserPost = hooks.userPostSeq !== undefined
       this.logEntry(chatId, {
-        kind: 'turn', startedAt, at: settledAt, message, output, stopReason: turn.stopReason, freshSession,
+        kind: 'turn',
+        startedAt,
+        at: settledAt,
+        message: hasStandaloneUserPost ? '' : message,
+        output,
+        stopReason: turn.stopReason,
+        freshSession,
+        ...(hooks.userPostSeq === undefined ? {} : { userPostSeq: hooks.userPostSeq }),
         ...(turn.diagnostic === undefined ? {} : { diagnostic: turn.diagnostic }),
         ...(failureKind === undefined ? {} : { failureKind }),
         ...(structured.blocks.length === 0 ? {} : { blocks: structured.blocks }),
@@ -2484,8 +2503,8 @@ export class AcpSessionPool {
         ...(structured.omitted === undefined ? {} : { blocksOmitted: structured.omitted }),
         ...(structured.plan === undefined ? {} : { plan: structured.plan }),
         ...(structured.usage === undefined ? {} : { usage: structured.usage }),
-        ...(hooks.images === undefined || hooks.images.length === 0 ? {} : { images: hooks.images }),
-        ...(hooks.files === undefined || hooks.files.length === 0 ? {} : { files: hooks.files }),
+        ...(!hasStandaloneUserPost && hooks.images !== undefined && hooks.images.length > 0 ? { images: hooks.images } : {}),
+        ...(!hasStandaloneUserPost && hooks.files !== undefined && hooks.files.length > 0 ? { files: hooks.files } : {}),
       })
       // D101-A: If a Group Room steered this originally 1:1 turn mid-flight, persist its settled reply to that room log.
       const steeredOnSettle = this.takeSteeredGroupReply(chat)
@@ -8047,10 +8066,29 @@ export class AcpSessionPool {
     throw new Error(reason)
   }
 
+  /**
+   * Persist a standalone direct-chat user message immediately on send before the turn settles (D135 D).
+   * Diagnostic mirror (D18): write failures warn via `onWarn` and return `undefined` without throwing.
+   */
+  recordDirectUserPost(
+    chatId: string,
+    message: string,
+    images?: readonly GroupPostImage[],
+    files?: readonly GroupPostFile[],
+  ): number | undefined {
+    return this.logEntry(chatId, {
+      kind: 'user-post',
+      at: Date.now(),
+      message,
+      ...(images === undefined || images.length === 0 ? {} : { images }),
+      ...(files === undefined || files.length === 0 ? {} : { files }),
+    })
+  }
+
   /** Mirror an entry into the chat's turn log, unless the chat was purged meanwhile (no log may outlive its record). */
-  private logEntry(chatId: string, input: LogEntryInput): void {
-    if (this.registry.get(chatId) === undefined) return
-    this.turnLog.append(chatId, input)
+  private logEntry(chatId: string, input: LogEntryInput): number | undefined {
+    if (this.registry.get(chatId) === undefined) return undefined
+    return this.turnLog.append(chatId, input)
   }
 
   private logReconnectFailed(chatId: string, message: string, error: unknown): void {

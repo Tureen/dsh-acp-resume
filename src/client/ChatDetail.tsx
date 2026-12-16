@@ -34,7 +34,7 @@ import { ChatSettings, ChatSettingsForm } from './ChatSettings.tsx'
 import { TurnBlocks, omittedNotice, type ViewBlock } from './turn-blocks.tsx'
 import { PlanPanel, UsageBar, planVisible, usageVisible } from './turn-status.tsx'
 import type { TurnUsage } from '../turn-events.ts'
-import type { ChatDetailInjected, ChatSettingsActions, DetailSource, EventItem, FullEntry, PanelChat, PanelGroupPostFile, PanelGroupPostImage, RunningItem, TabInfoHook, TurnItem } from './face.ts'
+import type { ChatDetailInjected, ChatSettingsActions, DetailSource, EventItem, FullEntry, PanelChat, PanelGroupPostFile, PanelGroupPostImage, RunningItem, TabInfoHook, TurnItem, UserPostItem } from './face.ts'
 import type { PanelCopyKey, PanelTranslate } from './locales.ts'
 
 /** The detail body's props: the injected face plus the framework's tab-info hook and the locale seat. */
@@ -489,6 +489,8 @@ interface ContinuousTurnRowProps {
   readonly processFirst?: boolean
   readonly flashHighlight?: boolean
   readonly isLastTurn?: boolean
+  /** Suppress rendering the turn's embedded user row when a standalone `user-post` already represents it (D135 D). */
+  readonly suppressUserRow?: boolean
   readonly fallbackFrame?: TextFrame
   readonly initialOpenTools?: ReadonlySet<string>
   readonly cwd?: string
@@ -516,6 +518,7 @@ const ContinuousTurnRow = memo(function ContinuousTurnRow({
   processFirst = false,
   flashHighlight = false,
   isLastTurn = false,
+  suppressUserRow = false,
   fallbackFrame,
   initialOpenTools,
   cwd,
@@ -620,7 +623,7 @@ const ContinuousTurnRow = memo(function ContinuousTurnRow({
       data-seq={item.seq}
       data-turn-flash-highlight={flashHighlight ? '' : undefined}
     >
-      {message.trim() !== '' || (item.images !== undefined && item.images.length > 0) || (item.files !== undefined && item.files.length > 0) ? (
+      {!suppressUserRow && (message.trim() !== '' || (item.images !== undefined && item.images.length > 0) || (item.files !== undefined && item.files.length > 0)) ? (
         <ConversationUserRow
           rawText={message}
           collapsibleLongText
@@ -870,7 +873,7 @@ function RunningWorkspace({ item, now, t, chatId, follow, signal, scrollRootRef,
     return () => clearTimeout(timer)
   }, [settling])
   return <section ref={sectionRef} className={flashHighlight ? 'acp-turn-locate-flash' : undefined} style={styles.liveSection} data-live-section="" data-running="" data-turn-flash-highlight={flashHighlight ? '' : undefined} data-detail-offscreen={!liveVisible ? '' : undefined} aria-label={t('liveOutput')}>
-    {item.message.trim() !== '' ? (
+    {item.userPostSeq === undefined && item.message.trim() !== '' ? (
       <ConversationUserRow
         rawText={item.message}
         collapsibleLongText
@@ -1029,7 +1032,126 @@ function ActionsMenu({ canRelease, inFlight, canDeleteRemote, disabled, extraEnt
   )
 }
 
-type HistoryItem = TurnItem | EventItem
+type HistoryItem = TurnItem | EventItem | UserPostItem
+
+interface OptimisticUserPost {
+  readonly localId: string
+  readonly message: string
+  readonly at: number
+  readonly images?: readonly PanelGroupPostImage[]
+  readonly files?: readonly PanelGroupPostFile[]
+  readonly afterSeq: number
+}
+
+/** Standalone direct-chat user post row (persisted `kind: 'user-post'` or client optimistic pending bubble, D135 D). */
+const DetailUserPostRow = memo(function DetailUserPostRow({
+  chatId,
+  seq,
+  pending = false,
+  at,
+  message,
+  messageMore = false,
+  full,
+  images,
+  files,
+  now,
+  flashHighlight = false,
+  readChatImage,
+  onOpenLightbox,
+  onLoadFull,
+  t,
+}: {
+  readonly chatId: string
+  readonly seq?: number
+  readonly pending?: boolean
+  readonly at: number
+  readonly message: string
+  readonly messageMore?: boolean
+  readonly full?: FullState
+  readonly images?: readonly PanelGroupPostImage[]
+  readonly files?: readonly PanelGroupPostFile[]
+  readonly now: number
+  readonly flashHighlight?: boolean
+  readonly readChatImage?: (chatId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
+  readonly onOpenLightbox?: (src: string, alt: string) => void
+  readonly onLoadFull?: () => void
+  readonly t: PanelTranslate
+}): ReactNode {
+  const fullEntry = full?.status === 'ready' && full.entry.kind === 'user-post' ? full.entry : undefined
+  const resolvedMessage = fullEntry?.message ?? message
+  const hasAttachments = (images !== undefined && images.length > 0) || (files !== undefined && files.length > 0)
+  return (
+    <div
+      className={flashHighlight ? 'acp-turn-locate-flash' : undefined}
+      style={styles.turnBlock}
+      data-user-post-seq={seq}
+      data-user-post-pending={pending ? '' : undefined}
+      data-seq={seq}
+      data-turn-flash-highlight={flashHighlight ? '' : undefined}
+    >
+      <ConversationUserRow
+        rawText={resolvedMessage}
+        collapsibleLongText
+        truncatedOnDisk={messageMore && fullEntry === undefined}
+        onRequestFull={onLoadFull}
+        footer={(
+          <span title={formatTurnTimeTitle(t, { at }, now)}>
+            {formatTurnTime(t, { at }, now)}
+          </span>
+        )}
+        t={t}
+      >
+        {hasAttachments ? (
+          <>
+            {resolvedMessage.trim() !== '' ? <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{resolvedMessage}</div> : null}
+            {images !== undefined && images.length > 0 ? (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: resolvedMessage.trim() !== '' ? 6 : 0 }} data-detail-turn-images="">
+                {images.map(img => (
+                  <DetailUserImageThumb
+                    key={img.path}
+                    chatId={chatId}
+                    image={img}
+                    readChatImage={readChatImage}
+                    onOpenLightbox={onOpenLightbox}
+                  />
+                ))}
+              </div>
+            ) : null}
+            {files !== undefined && files.length > 0 ? (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: (resolvedMessage.trim() !== '' || (images?.length ?? 0) > 0) ? 6 : 0 }} data-detail-turn-files="">
+                {files.map(file => (
+                  <span
+                    key={file.path}
+                    data-post-file-chip=""
+                    title={file.name}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      padding: '2px 8px',
+                      borderRadius: 6,
+                      border: '0.5px solid var(--dsw-alias-border-l2)',
+                      background: 'var(--dsw-alias-bg-layer-1)',
+                      fontSize: FONT_SIZE_MICRO,
+                      color: 'var(--dsw-alias-label-secondary)',
+                      maxWidth: 240,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    <span>{file.name}</span>
+                    <span style={{ color: 'var(--dsw-alias-label-tertiary)' }}>{formatAttachmentBytes(file.size)}</span>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+          </>
+        ) : undefined}
+      </ConversationUserRow>
+    </div>
+  )
+})
 
 /** DSH InputBar upward send arrow (ui-conversation InputBar.tsx). */
 const COMPOSER_SEND_ARROW = (
@@ -1157,6 +1279,8 @@ function DetailComposer({
   uploadChatImage,
   uploadChatFile,
   openSession,
+  onBeforeSend,
+  onSendFailed,
   onSubmitted,
   t,
 }: {
@@ -1183,6 +1307,12 @@ function DetailComposer({
     input: { readonly name: string; readonly mimeType: string; readonly base64: string },
   ) => Promise<PanelGroupPostFile>
   readonly openSession?: (sessionId: string) => void
+  readonly onBeforeSend?: (payload: {
+    readonly message: string
+    readonly images?: readonly PanelGroupPostImage[]
+    readonly files?: readonly PanelGroupPostFile[]
+  }) => void
+  readonly onSendFailed?: () => void
   readonly onSubmitted: () => void
   readonly t: PanelTranslate
 }): ReactNode {
@@ -1408,6 +1538,11 @@ function DetailComposer({
         await steerTurn(chatId, text)
       } else {
         if (sendMessage === undefined) return
+        onBeforeSend?.({
+          message: text,
+          ...(readyImages.length > 0 ? { images: readyImages } : {}),
+          ...(readyFiles.length > 0 ? { files: readyFiles } : {}),
+        })
         const shouldNotify = chat.direct !== true && syncOwner
         await (readyFiles.length > 0
           ? sendMessage(chatId, text, shouldNotify, readyImages.length > 0 ? readyImages : undefined, readyFiles)
@@ -1421,12 +1556,13 @@ function DetailComposer({
       setStagedFiles([])
       onSubmitted()
     } catch (err: unknown) {
+      if (mode !== 'steer') onSendFailed?.()
       setError(panelChatActionError(err, t))
     } finally {
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [chat.direct, chatId, draft, fileDisabledReason, imageDisabledReason, inputDisabled, mode, onSubmitted, sendMessage, stagedFiles, stagedImages, steerTurn, syncOwner, t])
+  }, [chat.direct, chatId, draft, fileDisabledReason, imageDisabledReason, inputDisabled, mode, onBeforeSend, onSendFailed, onSubmitted, sendMessage, stagedFiles, stagedImages, steerTurn, syncOwner, t])
 
   const placeholder = mode === 'steer' || mode === 'steer-unsupported'
     ? t('composerPlaceholderSteer')
@@ -1799,8 +1935,11 @@ export function ChatDetailBody({
   const openLightbox = useCallback((src: string, alt: string) => { setLightboxImage({ src, alt }) }, [])
   const [botSettingsPopoverOpen, setBotSettingsPopoverOpen] = useState(false)
   const botSettingsPopoverRef = useRef<HTMLDivElement>(null)
+  const [optimisticPost, setOptimisticPost] = useState<OptimisticUserPost | undefined>(undefined)
+  const optimisticSeqRef = useRef(0)
   useEffect(() => {
     setBotSettingsPopoverOpen(false)
+    setOptimisticPost(undefined)
   }, [chatId])
   useEffect(() => {
     if (!botSettingsPopoverOpen) return
@@ -1838,8 +1977,12 @@ export function ChatDetailBody({
   const [settledHandoff, setSettledHandoff] = useState<{ readonly seq: number; readonly frame?: TextFrame; readonly expandedTools?: ReadonlySet<string> } | undefined>(undefined)
   const handleHandoffState = useCallback((state: LiveHandoff) => { liveHandoffRef.current = state }, [])
   const requested = useRef(new Set<number>())
-  const loadFull = useCallback((item: TurnItem) => {
-    if (requested.current.has(item.seq) || (!item.messageMore && !item.outputMore && (item.blockCount ?? 0) === 0 && item.hasMeta !== true)) return
+  const loadFull = useCallback((item: TurnItem | UserPostItem) => {
+    if (item.kind === 'user-post') {
+      if (requested.current.has(item.seq) || !item.messageMore) return
+    } else if (requested.current.has(item.seq) || (!item.messageMore && !item.outputMore && (item.blockCount ?? 0) === 0 && item.hasMeta !== true)) {
+      return
+    }
     requested.current.add(item.seq)
     setFulls(current => ({ ...current, [item.seq]: { status: 'loading' } }))
     source.loadEntry(item.seq).then(
@@ -1853,10 +1996,19 @@ export function ChatDetailBody({
     () => snapshot.entries.filter((item): item is HistoryItem => item.kind !== 'running'),
     [snapshot.entries],
   )
+  const persistedUserPostSeqs = useMemo(() => {
+    const seqs = new Set<number>()
+    for (const item of historyItems) {
+      if (item.kind === 'user-post') seqs.add(item.seq)
+    }
+    return seqs
+  }, [historyItems])
   const firstTurnTitle = useMemo(() => {
-    const firstTurn = historyItems.find((item): item is TurnItem => item.kind === 'turn' && item.message.trim() !== '')
-    if (firstTurn === undefined) return undefined
-    const cleaned = cleanPreview(firstTurn.message, { maxLines: 1, maxChars: 42 }).trim()
+    const firstMsg = historyItems.find(
+      (item): item is TurnItem | UserPostItem => (item.kind === 'user-post' || item.kind === 'turn') && item.message.trim() !== '',
+    )
+    if (firstMsg === undefined) return undefined
+    const cleaned = cleanPreview(firstMsg.message, { maxLines: 1, maxChars: 42 }).trim()
     return cleaned === '' ? undefined : cleaned
   }, [historyItems])
   const latestTurn = useMemo(() => {
@@ -1872,25 +2024,43 @@ export function ChatDetailBody({
   if (running && running.startedAt !== matched?.startedAt) workspaces.push(running)
 
   const lastSeq = historyItems.at(-1)?.seq ?? 0
+  // Reconcile optimistic pending user bubble synchronously so ZERO frames show both pending & persisted/running bubbles (D135 D).
+  const isOptimisticSuperseded = optimisticPost !== undefined && (
+    historyItems.some(item => (
+      item.kind === 'user-post'
+      || item.kind === 'turn'
+      || (item.kind === 'event' && item.event === 'reconnect-failed')
+    ) && item.seq > optimisticPost.afterSeq)
+    || (running !== undefined && running.userPostSeq === undefined && running.startedAt >= optimisticPost.at - 5000)
+  )
+  useEffect(() => {
+    if (isOptimisticSuperseded) setOptimisticPost(undefined)
+  }, [isOptimisticSuperseded])
+  const visibleOptimisticPost = isOptimisticSuperseded ? undefined : optimisticPost
+
   const chatVirtualizerRef = useRef<Virtualizer<HTMLDivElement, Element> | null>(null)
   const chatScroll = useContinuousChatScroll({
     resetKey: chatId,
     ready: snapshot.status !== 'loading',
-    tailSignal: `${historyItems.length}:${lastSeq}:${workspaces.length}:${liveTick}`,
-    itemCount: historyItems.length,
+    tailSignal: `${historyItems.length}:${lastSeq}:${workspaces.length}:${liveTick}:${visibleOptimisticPost?.localId ?? ''}`,
+    itemCount: historyItems.length + (visibleOptimisticPost === undefined ? 0 : 1),
     freezeTail: expandedProcessSeq !== undefined,
     virtualized: true,
   })
 
   type ChatFlowEntry =
     | { readonly kind: 'history'; readonly item: HistoryItem; readonly idx: number }
+    | { readonly kind: 'optimistic-user-post'; readonly item: OptimisticUserPost }
     | { readonly kind: 'workspace'; readonly item: RunningItem }
 
   const chatFlowItems = useMemo<readonly ChatFlowEntry[]>(() => {
     const out: ChatFlowEntry[] = historyItems.map((item, idx) => ({ kind: 'history', item, idx }))
+    if (visibleOptimisticPost !== undefined) {
+      out.push({ kind: 'optimistic-user-post', item: visibleOptimisticPost })
+    }
     for (const item of workspaces) out.push({ kind: 'workspace', item })
     return out
-  }, [historyItems, workspaces])
+  }, [historyItems, visibleOptimisticPost, workspaces])
 
   // Auto-clear expandedProcessSeq if its turn disappears (e.g. session reset/reload).
   useEffect(() => {
@@ -2004,7 +2174,9 @@ export function ChatDetailBody({
     const entry = chatFlowItems[index]
     if (entry === undefined) return 180
     if (entry.kind === 'workspace') return 220
+    if (entry.kind === 'optimistic-user-post') return 72
     if (entry.item.kind === 'event') return 36
+    if (entry.item.kind === 'user-post') return 72
     return activeExpandedSeq === entry.item.seq ? 420 : 200
   }, [activeExpandedSeq, chatFlowItems])
 
@@ -2012,7 +2184,10 @@ export function ChatDetailBody({
     const entry = chatFlowItems[index]
     if (entry === undefined) return String(index)
     if (entry.kind === 'workspace') return `ws:${entry.item.startedAt}`
-    return entry.item.kind === 'event' ? `event:${entry.item.seq}` : `turn:${entry.item.seq}`
+    if (entry.kind === 'optimistic-user-post') return `pending-user-post:${entry.item.localId}`
+    if (entry.item.kind === 'event') return `event:${entry.item.seq}`
+    if (entry.item.kind === 'user-post') return `user-post:${entry.item.seq}`
+    return `turn:${entry.item.seq}`
   }, [chatFlowItems])
 
   const locateChatFlowIndex = useCallback((index: number) => {
@@ -2033,11 +2208,29 @@ export function ChatDetailBody({
           weight: 220,
         }
       }
+      if (entry.kind === 'optimistic-user-post') {
+        return {
+          key: `pending-user-post:${entry.item.localId}`,
+          label: t('composerSend'),
+          preview: cleanPreview(entry.item.message, { maxLines: 2 }),
+          tone: 'post',
+          weight: 48,
+        }
+      }
       if (entry.item.kind === 'event') {
         return {
           key: `event:${entry.item.seq}`,
           label: entry.item.event === 'reconnect-failed' ? t('stopError') : t('eventSessionLost'),
           tone: entry.item.event === 'reconnect-failed' ? 'error' : 'warning',
+          weight: 48,
+        }
+      }
+      if (entry.item.kind === 'user-post') {
+        return {
+          key: `user-post:${entry.item.seq}`,
+          label: `#${entry.item.seq}`,
+          preview: cleanPreview(entry.item.message, { maxLines: 2 }),
+          tone: 'post',
           weight: 48,
         }
       }
@@ -2060,6 +2253,23 @@ export function ChatDetailBody({
   const renderChatItem = useCallback((index: number): ReactNode => {
     const entry = chatFlowItems[index]
     if (entry === undefined) return null
+    if (entry.kind === 'optimistic-user-post') {
+      const pendingPost = entry.item
+      return (
+        <DetailUserPostRow
+          chatId={chatId}
+          pending
+          at={pendingPost.at}
+          message={pendingPost.message}
+          images={pendingPost.images}
+          files={pendingPost.files}
+          now={now || pendingPost.at}
+          readChatImage={readChatImage}
+          onOpenLightbox={openLightbox}
+          t={t}
+        />
+      )
+    }
     if (entry.kind === 'workspace') {
       const item = entry.item
       const key = `ws:${item.startedAt}`
@@ -2087,7 +2297,29 @@ export function ChatDetailBody({
     if (item.kind === 'event') {
       return <EventRow item={item} now={now} backendDisplay={chat?.backendDisplay ?? chat?.backend} t={t} />
     }
+    if (item.kind === 'user-post') {
+      const key = `user-post:${item.seq}`
+      return (
+        <DetailUserPostRow
+          chatId={chatId}
+          seq={item.seq}
+          at={item.at}
+          message={item.message}
+          messageMore={item.messageMore}
+          full={fulls[item.seq]}
+          images={item.images}
+          files={item.files}
+          now={now}
+          flashHighlight={flashKey === key}
+          readChatImage={readChatImage}
+          onOpenLightbox={openLightbox}
+          onLoadFull={() => { loadFull(item) }}
+          t={t}
+        />
+      )
+    }
     const key = `turn:${item.seq}`
+    const suppressUserRow = item.userPostSeq !== undefined && persistedUserPostSeqs.has(item.userPostSeq)
     return (
       <ContinuousTurnRow
         chatId={chatId}
@@ -2098,6 +2330,7 @@ export function ChatDetailBody({
         processFirst={isBotDetail}
         flashHighlight={flashKey === key}
         isLastTurn={idx === historyItems.length - 1 && workspaces.length === 0}
+        suppressUserRow={suppressUserRow}
         fallbackFrame={settledHandoff?.seq === item.seq
           ? settledHandoff.frame
           : liveHandoffRef.current !== undefined && liveHandoffRef.current.startedAt === item.startedAt
@@ -2116,7 +2349,7 @@ export function ChatDetailBody({
         t={t}
       />
     )
-  }, [activeExpandedSeq, bumpLiveTick, chat?.backend, chat?.backendDisplay, chat?.cwd, chatFlowItems, chatId, chatScroll.scrollRef, flashKey, follow, fulls, handleHandoffState, historyItems.length, isBotDetail, loadFull, now, openLightbox, readChatImage, running?.startedAt, settledHandoff, t, tabSignal, tabVisible, toggleProcess, workspaces.length])
+  }, [activeExpandedSeq, bumpLiveTick, chat?.backend, chat?.backendDisplay, chat?.cwd, chatFlowItems, chatId, chatScroll.scrollRef, flashKey, follow, fulls, handleHandoffState, historyItems.length, isBotDetail, loadFull, now, openLightbox, persistedUserPostSeqs, readChatImage, running?.startedAt, settledHandoff, setLiveUsage, t, tabSignal, tabVisible, toggleProcess, workspaces.length])
 
   if (snapshot.status === 'gone') {
     return (
@@ -2322,7 +2555,7 @@ export function ChatDetailBody({
               }}
             />
           ) : null}
-          {historyItems.length === 0 && workspaces.length === 0 && snapshot.status !== 'loading' ? (
+          {historyItems.length === 0 && workspaces.length === 0 && visibleOptimisticPost === undefined && snapshot.status !== 'loading' ? (
             <p style={styles.empty}>{t('noTurns')}</p>
           ) : null}
           <AcpMarkdownLinks
@@ -2346,7 +2579,7 @@ export function ChatDetailBody({
                 followBottom={chatScroll.followingTail && expandedProcessSeq === undefined}
                 jumpNonce={chatScroll.jumpNonce}
                 resetKey={chatId}
-                tailSignal={`${chatFlowItems.length}:${lastSeq}:${liveTick}`}
+                tailSignal={`${chatFlowItems.length}:${lastSeq}:${liveTick}:${visibleOptimisticPost?.localId ?? ''}`}
                 virtualizerRef={chatVirtualizerRef}
                 dataAttributes={{ 'data-chat-flow': '' }}
               />
@@ -2383,6 +2616,21 @@ export function ChatDetailBody({
           uploadChatImage={uploadChatImage}
           uploadChatFile={uploadChatFile}
           openSession={openSession}
+          onBeforeSend={({ message: nextMsg, images: nextImages, files: nextFiles }) => {
+            optimisticSeqRef.current += 1
+            setOptimisticPost({
+              localId: `opt-${Date.now()}-${optimisticSeqRef.current}`,
+              message: nextMsg,
+              at: Date.now(),
+              ...(nextImages !== undefined && nextImages.length > 0 ? { images: nextImages } : {}),
+              ...(nextFiles !== undefined && nextFiles.length > 0 ? { files: nextFiles } : {}),
+              afterSeq: lastSeq,
+            })
+            scrollChatToBottom()
+          }}
+          onSendFailed={() => {
+            setOptimisticPost(undefined)
+          }}
           onSubmitted={() => {
             scrollChatToBottom()
             void source.refresh()

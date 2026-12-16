@@ -106,6 +106,22 @@ export interface TurnRecord {
   readonly images?: readonly GroupPostImage[]
   /** User-attached non-image local files saved under `chats/<chatId>/files/` for standalone direct turns (D123 Decision #3). */
   readonly files?: readonly GroupPostFile[]
+  /** When set, this turn's user message & attachments were already persisted as a standalone `user-post` entry (D135 D). */
+  readonly userPostSeq?: number
+}
+
+/** A standalone user message written on direct send before the turn settles (D135 D). */
+export interface UserPostRecord {
+  readonly v: 1
+  readonly seq: number
+  readonly kind: 'user-post'
+  readonly at: number
+  readonly message: string
+  readonly messageTruncated?: true
+  /** User-attached images saved under `chats/<chatId>/images/` (D123 B1). */
+  readonly images?: readonly GroupPostImage[]
+  /** User-attached non-image local files saved under `chats/<chatId>/files/` (D123 Decision #3). */
+  readonly files?: readonly GroupPostFile[]
 }
 
 /** A reconnect that did not go the plain way. */
@@ -123,13 +139,13 @@ export interface EventRecord {
 }
 
 /** A log line. */
-export type LogEntry = TurnRecord | EventRecord
+export type LogEntry = TurnRecord | EventRecord | UserPostRecord
 
 /** A settled turn as the pool supplies it: in-memory blocks (binary content included), stripped on write. */
 export type TurnRecordInput = Omit<TurnRecord, 'v' | 'seq' | 'blocks'> & { readonly blocks?: readonly TurnBlock[] }
 
 /** What a caller supplies; the log adds `v` and `seq`. */
-export type LogEntryInput = TurnRecordInput | Omit<EventRecord, 'v' | 'seq'>
+export type LogEntryInput = TurnRecordInput | Omit<EventRecord, 'v' | 'seq'> | Omit<UserPostRecord, 'v' | 'seq'>
 
 function cap(text: string, max: number): { text: string; truncated: boolean } {
   if (text.length <= max) return { text, truncated: false }
@@ -228,7 +244,7 @@ function isEntry(value: unknown): value is LogEntry {
   return Reflect.get(value, 'v') === 1
     && typeof Reflect.get(value, 'seq') === 'number'
     && typeof Reflect.get(value, 'at') === 'number'
-    && (kind === 'turn' || kind === 'event')
+    && (kind === 'turn' || kind === 'event' || kind === 'user-post')
 }
 
 /** Safe file stem: minted ids are `chat-<uuid>`; anything that could leave the directory is refused. */
@@ -261,12 +277,13 @@ export class TurnLog {
    */
   constructor(private readonly dir: string, private readonly onWarn?: (message: string) => void) {}
 
-  /** Append one entry. Never throws. */
-  append(chatId: string, input: LogEntryInput): void {
+  /** Append one entry. Never throws; returns the persisted `seq` or `undefined` on write failure (D18/D135). */
+  append(chatId: string, input: LogEntryInput): number | undefined {
     try {
       const file = this.fileFor(chatId)
       const counter = this.counterFor(chatId, file)
-      const record = this.shape(counter.next, input)
+      const seq = counter.next
+      const record = this.shape(seq, input)
       mkdirSync(this.dir, { recursive: true })
       appendFileSync(file, `${counter.needsNewline ? '\n' : ''}${JSON.stringify(record)}\n`)
       counter.needsNewline = false
@@ -274,8 +291,10 @@ export class TurnLog {
       counter.count += 1
       this.cache.delete(chatId)
       if (counter.count > TRIM_ABOVE) this.trim(file, counter)
+      return seq
     } catch (error: unknown) {
       this.warn(`acp-resume: turn log for ${chatId} could not be written: ${toError(error).message}`)
+      return undefined
     }
   }
 
@@ -334,6 +353,15 @@ export class TurnLog {
         ...(error === undefined ? {} : { error }),
       }
     }
+    if (input.kind === 'user-post') {
+      const message = cap(input.message, MESSAGE_MAX_CHARS)
+      return {
+        v: 1, seq, kind: 'user-post', at: input.at, message: message.text,
+        ...(message.truncated ? { messageTruncated: true as const } : {}),
+        ...(input.images === undefined || input.images.length === 0 ? {} : { images: input.images }),
+        ...(input.files === undefined || input.files.length === 0 ? {} : { files: input.files }),
+      }
+    }
     const message = cap(input.message, MESSAGE_MAX_CHARS)
     const output = cap(input.output, OUTPUT_MAX_CHARS)
     const diagnostic = input.diagnostic === undefined ? undefined : cap(input.diagnostic, NOTE_MAX_CHARS).text
@@ -348,6 +376,7 @@ export class TurnLog {
       ...(input.usage === undefined ? {} : { usage: input.usage }),
       ...(input.images === undefined || input.images.length === 0 ? {} : { images: input.images }),
       ...(input.files === undefined || input.files.length === 0 ? {} : { files: input.files }),
+      ...(input.userPostSeq === undefined ? {} : { userPostSeq: input.userPostSeq }),
     }
     const blocks = input.blocks
     if (blocks === undefined || (input.blocksTruncated !== true && redundantBlocks(blocks, input.output))) return record

@@ -190,6 +190,19 @@ export interface TurnSummary {
   readonly images?: readonly GroupPostImage[]
   /** User-attached non-image files saved under `chats/<chatId>/files/` for standalone direct turns (D123 Decision #3). */
   readonly files?: readonly GroupPostFile[]
+  /** Standalone `user-post` turn-log `seq` persisted at direct-send time (D135 D). */
+  readonly userPostSeq?: number
+}
+
+/** A standalone direct-chat user message persisted immediately on send (D135 D). */
+export interface UserPostSummary {
+  readonly seq: number
+  readonly kind: 'user-post'
+  readonly at: number
+  readonly message: string
+  readonly messageMore: boolean
+  readonly images?: readonly GroupPostImage[]
+  readonly files?: readonly GroupPostFile[]
 }
 
 /** A reconnect event as the detail list shows it. */
@@ -207,6 +220,8 @@ export interface RunningSummary {
   /** Full user message, held only in memory; the client owns presentation truncation. */
   readonly message: string
   readonly startedAt: number
+  /** Standalone `user-post` turn-log `seq` already written for this running turn (D135 D). */
+  readonly userPostSeq?: number
 }
 
 /** One valid workspace team shown in the sidebar switcher (D57). */
@@ -237,7 +252,7 @@ export interface ChatTurns {
   /** The chat's registry row (liveness, label, counts), so the page needs no second call. */
   readonly chat: PooledChatInfo
   /** Newest retained log entries, oldest first, with a volatile running entry first when present. */
-  readonly entries: readonly (RunningSummary | TurnSummary | EventSummary)[]
+  readonly entries: readonly (RunningSummary | TurnSummary | EventSummary | UserPostSummary)[]
   /** Retained log entries only; the synthetic running item is not counted. */
   readonly total: number
 }
@@ -414,12 +429,24 @@ function countNonEmptyLines(text: string): number {
   return text.split('\n').filter(line => line.trim() !== '').length
 }
 
-function summarize(entry: LogEntry): TurnSummary | EventSummary {
+function summarize(entry: LogEntry): TurnSummary | EventSummary | UserPostSummary {
   if (entry.kind === 'event') {
     return {
       seq: entry.seq, kind: 'event', event: entry.event, at: entry.at,
       ...(entry.message === undefined ? {} : { message: preview(entry.message).text }),
       ...(entry.error === undefined ? {} : { error: entry.error }),
+    }
+  }
+  if (entry.kind === 'user-post') {
+    const message = preview(entry.message)
+    return {
+      seq: entry.seq,
+      kind: 'user-post',
+      at: entry.at,
+      message: message.text,
+      messageMore: message.more || entry.messageTruncated === true,
+      ...(entry.images === undefined || entry.images.length === 0 ? {} : { images: entry.images }),
+      ...(entry.files === undefined || entry.files.length === 0 ? {} : { files: entry.files }),
     }
   }
   const message = preview(entry.message)
@@ -437,6 +464,7 @@ function summarize(entry: LogEntry): TurnSummary | EventSummary {
     ...(entry.plan !== undefined || entry.usage !== undefined || entry.blocksTruncated === true ? { hasMeta: true as const } : {}),
     ...(entry.images === undefined || entry.images.length === 0 ? {} : { images: entry.images }),
     ...(entry.files === undefined || entry.files.length === 0 ? {} : { files: entry.files }),
+    ...(entry.userPostSeq === undefined ? {} : { userPostSeq: entry.userPostSeq }),
   }
 }
 
@@ -765,7 +793,12 @@ export class AcpResumePanelService extends TypertRemoteService {
     return {
       chat,
       entries: [
-        ...(chat.inFlight === undefined ? [] : [{ kind: 'running' as const, message: chat.inFlight.message, startedAt: chat.inFlight.startedAt }]),
+        ...(chat.inFlight === undefined ? [] : [{
+          kind: 'running' as const,
+          message: chat.inFlight.message,
+          startedAt: chat.inFlight.startedAt,
+          ...(chat.inFlight.userPostSeq === undefined ? {} : { userPostSeq: chat.inFlight.userPostSeq }),
+        }]),
         ...all.slice(-count).map(summarize),
       ],
       total: all.length,
@@ -1957,8 +1990,17 @@ export class AcpResumePanelService extends TypertRemoteService {
     }
     const controller = new AbortController()
     this.directControllers.add(controller)
+    // D135 D: Persist standalone user-post immediately on send (diagnostic mirror, never throws)
+    // so ChatDetail shows the user bubble right away even while cold-reconnecting or mid-turn.
+    const userPostSeq = this.pool.recordDirectUserPost(
+      id,
+      message,
+      preparedImages.length > 0 ? preparedImages : undefined,
+      preparedFiles.length > 0 ? preparedFiles : undefined,
+    )
     const pending = this.pool.send(id, message, controller.signal, {
       permissionResolver,
+      ...(userPostSeq === undefined ? {} : { userPostSeq }),
       ...(imageBlocks.length > 0 ? { imageBlocks } : {}),
       ...(preparedImages.length > 0 ? { images: preparedImages } : {}),
       ...(fileBlocks.length > 0 ? { fileBlocks } : {}),
