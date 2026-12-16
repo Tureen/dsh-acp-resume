@@ -1992,7 +1992,7 @@ export class AcpResumePanelService extends TypertRemoteService {
     this.directControllers.add(controller)
     // D135 D: Persist standalone user-post immediately on send (diagnostic mirror, never throws)
     // so ChatDetail shows the user bubble right away even while cold-reconnecting or mid-turn.
-    const userPostSeq = this.pool.recordDirectUserPost(
+    const userPostSeq = this.pool.recordDirectUserPost?.(
       id,
       message,
       preparedImages.length > 0 ? preparedImages : undefined,
