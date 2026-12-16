@@ -533,6 +533,8 @@ export interface PoolSendResult {
   readonly changedFiles?: readonly TurnChangedFile[]
   /** Number of tool calls executed in this turn (D117 Phase 3a). */
   readonly toolCallCount?: number
+  /** Last non-empty text block when the turn interleaved multiple text blocks (D131). */
+  readonly finalText?: string
   /** Final context usage reported in this turn (D117 Phase 3a). */
   readonly usage?: TurnUsage
   /** True when backend auto-compaction was observed during or before this turn settled (D117 Phase 3a). */
@@ -2298,6 +2300,17 @@ export class AcpSessionPool {
         this.lastCompactedAtByChat.set(chatId, settledAt)
       }
       const changedFiles = extractChangedFilesFromBlocks(structured.blocks, entry.cwd)
+      let lastTextBlock: string | undefined
+      for (let i = structured.blocks.length - 1; i >= 0; i -= 1) {
+        const b = structured.blocks[i]
+        if (b !== undefined && b.kind === 'text' && b.text.trim() !== '') {
+          lastTextBlock = b.text
+          break
+        }
+      }
+      const finalText = lastTextBlock !== undefined && lastTextBlock.trim() !== output.trim()
+        ? lastTextBlock
+        : undefined
       this.logEntry(chatId, {
         kind: 'turn', startedAt, at: settledAt, message, output, stopReason: turn.stopReason, freshSession,
         ...(turn.diagnostic === undefined ? {} : { diagnostic: turn.diagnostic }),
@@ -2329,6 +2342,7 @@ export class AcpSessionPool {
             cwd: steeredOnSettle.cwd,
             turnSeq,
             output,
+            ...(finalText === undefined ? {} : { finalText }),
             stopReason: turn.stopReason,
             durationMs: Math.max(0, settledAt - startedAt),
             ...(turn.stopReason === 'error' ? { error: failureKind ?? 'error' } : {}),
@@ -2361,6 +2375,7 @@ export class AcpSessionPool {
         ...(failureKind === undefined ? {} : { failureKind }),
         ...(changedFiles.length > 0 ? { changedFiles } : {}),
         ...(toolCallCount > 0 ? { toolCallCount } : {}),
+        ...(finalText === undefined ? {} : { finalText }),
         ...(structured.usage === undefined ? {} : { usage: structured.usage }),
         ...(compacted === true ? { compacted: true as const } : {}),
       }
@@ -3734,6 +3749,7 @@ export class AcpSessionPool {
             cwd: entry.cwd,
             turnSeq,
             output: result.output,
+            ...(result.finalText === undefined ? {} : { finalText: result.finalText }),
             stopReason: result.stopReason,
             durationMs: Math.max(0, now - startedAt),
             ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
@@ -3914,6 +3930,7 @@ export class AcpSessionPool {
           cwd: entry.cwd,
           turnSeq,
           output: result.output,
+          ...(result.finalText === undefined ? {} : { finalText: result.finalText }),
           stopReason: result.stopReason,
           durationMs: Math.max(0, now - startedAt),
           ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
@@ -5345,6 +5362,7 @@ export class AcpSessionPool {
             cwd: targetEntry.cwd,
             turnSeq,
             output: result.output,
+            ...(result.finalText === undefined ? {} : { finalText: result.finalText }),
             stopReason: result.stopReason,
             durationMs: Math.max(0, settledAt - startedAt),
             ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),
@@ -5535,6 +5553,7 @@ export class AcpSessionPool {
           cwd: entry.cwd,
           turnSeq,
           output: result.output,
+          ...(result.finalText === undefined ? {} : { finalText: result.finalText }),
           stopReason: result.stopReason,
           durationMs: Math.max(0, now - startedAt),
           ...(result.stopReason === 'error' ? { error: result.failureKind ?? 'error' } : {}),

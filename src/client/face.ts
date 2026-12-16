@@ -292,6 +292,7 @@ export interface PanelGroupReplyPost {
   readonly cwd: string
   readonly turnSeq: number
   readonly output: string
+  readonly finalText?: string
   readonly stopReason: string
   readonly durationMs?: number
   readonly error?: string

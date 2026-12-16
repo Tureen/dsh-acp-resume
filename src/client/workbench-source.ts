@@ -231,6 +231,7 @@ export function roomEntryEqual(a: PanelGroupRoomEntry, b: PanelGroupRoomEntry): 
       && a.cwd === b.cwd
       && a.turnSeq === b.turnSeq
       && a.output === b.output
+      && a.finalText === b.finalText
       && a.stopReason === b.stopReason
       && a.durationMs === b.durationMs
       && a.error === b.error

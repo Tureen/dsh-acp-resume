@@ -469,6 +469,8 @@ export interface GroupReplyPost {
   readonly cwd: string
   readonly turnSeq: number
   readonly output: string
+  /** Last non-empty text block when the turn interleaved multiple text blocks (D131: collapsed conclusion summary). */
+  readonly finalText?: string
   readonly stopReason: string
   readonly durationMs?: number
   readonly error?: string
@@ -2239,6 +2241,9 @@ export class GroupRoomLog {
           cwd: draft.cwd,
           turnSeq: draft.turnSeq,
           output: clipChars(draft.output, GROUP_REPLY_OUTPUT_MAX_CHARS),
+          ...(typeof draft.finalText === 'string' && draft.finalText.trim() !== ''
+            ? { finalText: clipChars(draft.finalText, GROUP_REPLY_OUTPUT_MAX_CHARS) }
+            : {}),
           stopReason: draft.stopReason,
           ...(draft.durationMs === undefined ? {} : { durationMs: draft.durationMs }),
           ...(draft.error === undefined ? {} : { error: draft.error }),
@@ -3134,6 +3139,7 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       cwd: raw['cwd'],
       turnSeq: raw['turnSeq'],
       output: raw['output'],
+      ...(typeof raw['finalText'] === 'string' && raw['finalText'].trim() !== '' ? { finalText: raw['finalText'] } : {}),
       stopReason: raw['stopReason'],
       ...(typeof raw['durationMs'] === 'number' && Number.isFinite(raw['durationMs']) ? { durationMs: raw['durationMs'] } : {}),
       ...(typeof raw['error'] === 'string' ? { error: raw['error'] } : {}),
