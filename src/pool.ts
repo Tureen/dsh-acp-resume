@@ -54,7 +54,7 @@ import { mergeSessionChoices } from './acp-reported-settings.js'
 import type { BackendSelectableOptions, ChatOptions, Selection, SessionChoices } from './chat-options.js'
 import type { AcpAgentCapabilities, AcpConnection, AcpSessionSpec, AcpSteerMode, AcpSteerResult, OpenAcpMode } from './connection.js'
 import { AcpConnectionError, AcpSteerUnsupportedError, isLoadSessionMissing, openAcpAdmin, openAcpConnection } from './connection.js'
-import { extractExitCode, sanitizeStartErrorDetail, StartBotDiagnosticError } from './start-error.js'
+import { classifyStartErrorDetails, extractExitCode, sanitizeStartErrorDetail, StartBotDiagnosticError } from './start-error.js'
 import { presetIdFor } from './backend-presets.js'
 import { openCodexConnection } from './connection-codex.js'
 import type { MainContextBridge } from './main-context-bridge.js'
@@ -596,6 +596,8 @@ export interface PoolSendHooks {
   readonly onBackendFallback?: (notice: string) => void
   /** Called once, before the prompt is sent, when a FRESH remote session replaces the saved one. */
   readonly onFreshSession?: (reason: FreshSessionReason) => void
+  /** Called once right after the connection is open/reconnected and `inFlight` is registered, before `prompt()` begins (D139). */
+  readonly onTurnStarted?: () => void
   /** Each assistant text chunk of this turn, in arrival order; their concatenation is `output`. */
   readonly onText?: (text: string) => void
   /** Resolves this turn's ACP permission request under `permission: ask`; absent fails closed. */
@@ -2490,8 +2492,13 @@ export class AcpSessionPool {
         // A teardown-aborted window reports the teardown, not the startup race's abort text.
         this.assertLive()
         if (controller.signal.aborted && !isAborted(signal)) throw new Error(released, { cause: error })
-        this.logReconnectFailed(chatId, message, error)
-        throw error
+        const diagnosed = await this.diagnoseLingeeRuntimeFailure(
+          { backend: this.backendName(entry), ...(entry.botId === undefined ? {} : { botId: entry.botId }), cwd: entry.cwd },
+          error,
+        ).catch(() => undefined)
+        const finalError = diagnosed ?? error
+        this.logReconnectFailed(chatId, message, finalError)
+        throw finalError
       } finally {
         this.starting.delete(chatId)
       }
@@ -2543,6 +2550,7 @@ export class AcpSessionPool {
     chat.jobText = hooks.onText
     const timeline = new TurnTimeline()
     chat.timeline = timeline
+    try { hooks.onTurnStarted?.() } catch { /* an observer cannot break the send */ }
     const promptBlocks: AcpContentBlock[] = []
     if (entry.botId !== undefined) {
       const hasPriorTurn = !freshSession && ((entry.turnCount ?? 0) > 0 || this.turnLog.read(chatId).some(e => e.kind === 'turn'))
@@ -2816,6 +2824,9 @@ export class AcpSessionPool {
     // D93: the same refusal send() makes; checked here so a caller that does not await send() cannot lose the message.
     if (existing?.changing) throw new Error(`chat ${chatId} is changing session settings; try again when it finishes`)
     if (entry.remoteSessionId !== '') this.assertSameAgent(entry)
+    // D134 / D139: Check variant minVersion synchronously so version-gate mismatches reject immediately with exact guidance.
+    const sendBackend = this.backendFor(entry)
+    this.assertVariantMinVersion(sendBackend, this.resolveVariantFor(sendBackend, entry.botId))
   }
 
   /**
@@ -3217,13 +3228,24 @@ export class AcpSessionPool {
     }
   }
 
-  /**
-   * Best-effort active handshake diagnostic (`initialize` ONLY, no `session/new`, 3s timeout) when starting
-   * a Lingee `cloud` or `edge` Bot fails (D139). Never masks or crashes on probe errors.
-   */
-  private async diagnoseLingeeRuntimeStartFailure(
+  /** Thin wrapper for `startBotChat` (kept for D139 testability). */
+  private diagnoseLingeeRuntimeStartFailure(
     bot: BotProfile,
     cwd: string,
+    originalError: unknown,
+  ): Promise<StartBotDiagnosticError | undefined> {
+    return this.diagnoseLingeeRuntimeFailure(
+      { ...(bot.backend === undefined ? {} : { backend: bot.backend }), botId: bot.id, cwd },
+      originalError,
+    )
+  }
+
+  /**
+   * Best-effort active handshake diagnostic (`initialize` ONLY, no `session/new`, 3s timeout) when starting
+   * or reconnecting a Lingee `cloud` or `edge` Bot fails (D139). Never masks or crashes on probe errors.
+   */
+  private async diagnoseLingeeRuntimeFailure(
+    target: { readonly backend?: string; readonly botId?: string; readonly cwd: string },
     originalError: unknown,
   ): Promise<StartBotDiagnosticError | undefined> {
     if (this.disposed) return undefined
@@ -3239,7 +3261,7 @@ export class AcpSessionPool {
     ) {
       return undefined
     }
-    const backendId = bot.backend
+    const backendId = target.backend
       ?? this.opts.backendStatus?.().defaultBackend?.trim()
       ?? this.opts.dispatch?.newChatDefault?.()
       ?? 'default'
@@ -3249,7 +3271,10 @@ export class AcpSessionPool {
     const isLingee = presetIdFor(backendId, backendSpec.specBase.command, rawArgs) === 'lingee-cli'
     if (!isLingee) return undefined
 
-    const resolvedSpawn = this.resolveSpawnSpec({ backend: backendId, botId: bot.id })
+    const resolvedSpawn = this.resolveSpawnSpec({
+      backend: backendId,
+      ...(target.botId === undefined ? {} : { botId: target.botId }),
+    })
     const variantId = resolvedSpawn.variant?.id
     let runtimeMode: 'cloud' | 'edge' | undefined = variantId === 'cloud' || variantId === 'edge' ? variantId : undefined
     if (runtimeMode === undefined) {
@@ -3266,7 +3291,7 @@ export class AcpSessionPool {
       ...backendSpec.specBase,
       command: resolvedSpawn.command,
       args: [...resolvedSpawn.args],
-      cwd,
+      cwd: target.cwd,
       permission: 'reject',
     }
     try {
@@ -3917,10 +3942,16 @@ export class AcpSessionPool {
       throw new GroupHostUnavailableError('backend-unready', targetName)
     }
     if (live === undefined) {
-      try {
-        this.assertSameAgent(entry)
-      } catch {
-        throw new GroupHostUnavailableError('backend-unready', targetName)
+      const backendSpec = this.backends.get(backendName)
+      if (backendSpec !== undefined) {
+        this.assertVariantMinVersion(backendSpec, this.resolveVariantFor(backendSpec, entry.botId), backendSnapshot)
+      }
+      if (entry.remoteSessionId !== '') {
+        try {
+          this.assertSameAgent(entry)
+        } catch {
+          throw new GroupHostUnavailableError('backend-unready', targetName)
+        }
       }
     }
     return { chatId: targetChatId, name: targetName }
@@ -4227,7 +4258,7 @@ export class AcpSessionPool {
             ...(result.freshSession ? { freshSession: true as const } : {}),
           })
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           const activities = this.takeTurnActivities(targetChatId)
           this.activeRoomPostSeqByChat.delete(targetChatId)
           if (this.registry.getGroup(groupId) === undefined) return
@@ -4235,7 +4266,10 @@ export class AcpSessionPool {
           const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
           const turnSeq = lastTurn?.seq ?? 0
           const now = Date.now()
-          // D31: never echo raw internal errors into the room log.
+          const connErr = error instanceof AcpConnectionError
+            ? error
+            : (error instanceof Error && error.cause instanceof AcpConnectionError ? error.cause : undefined)
+          const errorDetails = classifyStartErrorDetails(error, connErr?.stage)
           this.appendGroupReplySafe(groupId, {
             kind: 'reply',
             at: now,
@@ -4248,7 +4282,8 @@ export class AcpSessionPool {
             output: '',
             stopReason: 'error',
             durationMs: Math.max(0, now - startedAt),
-            error: 'turn-failed',
+            error: errorDetails.reason === 'start-failed' ? 'turn-failed' : errorDetails.reason,
+            errorDetails,
             ...(activities.length > 0 ? { activities } : {}),
           })
         })
@@ -4274,7 +4309,14 @@ export class AcpSessionPool {
     groupId: string,
     chatId: string,
     rawText: string,
-    options: { readonly signal?: AbortSignal; readonly direct?: boolean; readonly images?: readonly GroupPostImage[]; readonly files?: readonly GroupPostFile[] } = {},
+    options: {
+      readonly signal?: AbortSignal
+      readonly direct?: boolean
+      readonly images?: readonly GroupPostImage[]
+      readonly files?: readonly GroupPostFile[]
+      readonly onTurnStarted?: () => void
+      readonly onWakeError?: (error: unknown) => void
+    } = {},
   ): { readonly post: GroupUserPost; readonly wake: Promise<void> } {
     this.assertLive()
     const group = this.registry.getGroup(groupId)
@@ -4373,6 +4415,7 @@ export class AcpSessionPool {
       groupId,
       inReplyToSeq: post.seq,
       contextResources,
+      ...(options.onTurnStarted === undefined ? {} : { onTurnStarted: options.onTurnStarted }),
       ...(imageBlocks.length > 0 ? { imageBlocks } : {}),
       ...(fileBlocks.length > 0 ? { fileBlocks } : {}),
     })
@@ -4409,7 +4452,8 @@ export class AcpSessionPool {
           ...(result.freshSession ? { freshSession: true as const } : {}),
         })
       })
-      .catch(() => {
+      .catch((error: unknown) => {
+        try { options.onWakeError?.(error) } catch { /* observer cannot break wake settlement */ }
         const activities = this.takeTurnActivities(chatId)
         this.activeRoomPostSeqByChat.delete(chatId)
         if (this.registry.getGroup(groupId) === undefined) return
@@ -4417,6 +4461,10 @@ export class AcpSessionPool {
         const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
         const turnSeq = lastTurn?.seq ?? 0
         const now = Date.now()
+        const connErr = error instanceof AcpConnectionError
+          ? error
+          : (error instanceof Error && error.cause instanceof AcpConnectionError ? error.cause : undefined)
+        const errorDetails = classifyStartErrorDetails(error, connErr?.stage)
         this.appendGroupReplySafe(groupId, {
           kind: 'reply',
           at: now,
@@ -4429,7 +4477,8 @@ export class AcpSessionPool {
           output: '',
           stopReason: 'error',
           durationMs: Math.max(0, now - startedAt),
-          error: 'turn-failed',
+          error: errorDetails.reason === 'start-failed' ? 'turn-failed' : errorDetails.reason,
+          errorDetails,
           ...(activities.length > 0 ? { activities } : {}),
         })
       })
@@ -6320,7 +6369,7 @@ export class AcpSessionPool {
           ...(result.freshSession ? { freshSession: true as const } : {}),
         })
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         const activities = this.takeTurnActivities(chatId)
         this.activeRoomPostSeqByChat.delete(chatId)
         if (this.registry.getGroup(groupId) === undefined) return
@@ -6328,6 +6377,10 @@ export class AcpSessionPool {
         const lastTurn = [...turnEntries].reverse().find(e => e.kind === 'turn')
         const turnSeq = lastTurn?.seq ?? 0
         const now = Date.now()
+        const connErr = error instanceof AcpConnectionError
+          ? error
+          : (error instanceof Error && error.cause instanceof AcpConnectionError ? error.cause : undefined)
+        const errorDetails = classifyStartErrorDetails(error, connErr?.stage)
         this.appendGroupReplySafe(groupId, {
           kind: 'reply',
           at: now,
@@ -6340,7 +6393,8 @@ export class AcpSessionPool {
           output: '',
           stopReason: 'error',
           durationMs: Math.max(0, now - startedAt),
-          error: 'turn-failed',
+          error: errorDetails.reason === 'start-failed' ? 'turn-failed' : errorDetails.reason,
+          errorDetails,
           ...(activities.length > 0 ? { activities } : {}),
         })
       })

@@ -16,7 +16,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { isBackendSelectableInPicker, resolveBackendVariant, type BackendStatus, type BackendVariantSpec } from '../backend-status.ts'
 import { variantMeetsMinVersion } from '../backend-compatibility.ts'
 import { effortKindFor, effortLevelsFor } from '../settings-rules.ts'
-import { sanitizeStartErrorDetail, type StartErrorDetails } from '../start-error.ts'
+import {
+  formatWorkbenchActionError as formatWorkbenchError,
+  WorkbenchErrorBanner,
+  type WorkbenchErrorDisplay,
+} from './workbench-error.tsx'
+export { formatWorkbenchActionError, WorkbenchErrorBanner, type WorkbenchErrorDisplay } from './workbench-error.tsx'
 import type {
   BackendSelectableOptions,
   BackendStatusSourceFace,
@@ -64,159 +69,6 @@ function utf8ByteLength(text: string): number {
 function formatByteCount(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   return `${(bytes / 1024).toFixed(1)} KB`
-}
-
-function isDuplicateBotError(error: unknown): boolean {
-  return error instanceof Error && error.message.toLowerCase().includes('already exists')
-}
-
-interface WorkbenchErrorDisplay {
-  readonly summary: string
-  readonly detail?: string
-}
-
-function readErrorDetails(error: unknown): Partial<StartErrorDetails> | undefined {
-  if (typeof error !== 'object' || error === null) return undefined
-  const raw = Reflect.get(error, 'details') ?? Reflect.get(error, 'data')
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
-  return raw as Partial<StartErrorDetails>
-}
-
-/**
- * Format a workbench RPC/start failure into a user-readable reason plus an optional
- * expandable sanitized technical detail block (D139). Preserves existing login & duplicate-name copy.
- */
-function formatWorkbenchError(error: unknown, t: PanelTranslate): WorkbenchErrorDisplay {
-  if (isDuplicateBotError(error)) {
-    return { summary: t('workbenchBotDuplicateName') }
-  }
-  const code = typeof error === 'object' && error !== null && typeof Reflect.get(error, 'code') === 'string'
-    ? Reflect.get(error, 'code') as string
-    : undefined
-  const details = readErrorDetails(error)
-  const reason = details?.reason
-  const rawDetail = typeof details?.detail === 'string' && details.detail.trim() !== ''
-    ? details.detail.trim()
-    : (error instanceof Error && error.message.trim() !== ''
-        ? sanitizeStartErrorDetail(error.message.replace(/^[a-z0-9-]+\/[a-z0-9-]+:\s*/i, ''))
-        : undefined)
-  const detailOpt = rawDetail !== undefined && rawDetail !== '' ? { detail: rawDetail } : {}
-
-  // Preserve exact existing login copy (D89 / D139 Mutation ③).
-  if (code === 'acp-resume/login-required' || reason === 'login-required') {
-    return { summary: t('directChatErrorLoginRequired'), ...detailOpt }
-  }
-
-  const modeLabel = details?.variant === 'edge' ? t('workbenchStartModeEdge') : t('workbenchStartModeCloud')
-
-  if (reason === 'cloud-session-failed') {
-    const cloudDetail = typeof details?.cloudSummary === 'string' && details.cloudSummary.trim() !== ''
-      ? details.cloudSummary.trim()
-      : (rawDetail?.split('\n')[0]?.trim() || 'session/new rejected')
-    return {
-      summary: t('workbenchActionFailedReason', {
-        reason: t('workbenchStartErrCloudSession', { mode: modeLabel, detail: cloudDetail }),
-      }),
-      ...detailOpt,
-    }
-  }
-  if (reason === 'cloud-handshake-failed') {
-    const reasonText = typeof details?.exitCode === 'number'
-      ? t('workbenchStartErrCloudHandshakeCode', { mode: modeLabel, code: details.exitCode })
-      : t('workbenchStartErrCloudHandshake', { mode: modeLabel })
-    return { summary: t('workbenchActionFailedReason', { reason: reasonText }), ...detailOpt }
-  }
-  if (reason === 'cloud-timeout') {
-    return {
-      summary: t('workbenchActionFailedReason', {
-        reason: t('workbenchStartErrCloudTimeout', { mode: modeLabel }),
-      }),
-      ...detailOpt,
-    }
-  }
-  if (reason === 'spawn-exit' && typeof details?.exitCode === 'number') {
-    return {
-      summary: t('workbenchActionFailedReason', {
-        reason: t('workbenchStartErrSpawnExit', { code: details.exitCode }),
-      }),
-      ...detailOpt,
-    }
-  }
-  if (reason === 'version-min-not-met') {
-    const reasonText = rawDetail !== undefined && rawDetail.includes('≥')
-      ? rawDetail.replace(/^acp-resume:\s*/i, '')
-      : t('workbenchStartErrVersionGate', { version: details?.requiredVersion ?? '' })
-    return { summary: t('workbenchActionFailedReason', { reason: reasonText }), ...detailOpt }
-  }
-  if (code === 'acp-resume/backend-unavailable' || reason === 'backend-unavailable') {
-    return { summary: t('workbenchActionFailedReason', { reason: t('workbenchStartErrUnavailable') }), ...detailOpt }
-  }
-  if (code === 'acp-resume/unknown-backend' || reason === 'unknown-backend') {
-    return { summary: t('workbenchActionFailedReason', { reason: t('workbenchStartErrUnknownBackend') }), ...detailOpt }
-  }
-  if (code === 'acp-resume/chat-busy' || reason === 'chat-busy') {
-    return { summary: t('workbenchActionFailedReason', { reason: t('workbenchStartErrBusy') }), ...detailOpt }
-  }
-  if (reason === 'handshake-failed') {
-    return { summary: t('workbenchActionFailedReason', { reason: t('workbenchStartErrHandshake') }), ...detailOpt }
-  }
-  if (reason === 'session-open-failed') {
-    return { summary: t('workbenchActionFailedReason', { reason: t('workbenchStartErrSessionOpen') }), ...detailOpt }
-  }
-  if (reason === 'invalid-config') {
-    return { summary: t('workbenchActionFailedReason', { reason: t('workbenchStartErrInvalidConfig') }), ...detailOpt }
-  }
-
-  if (rawDetail !== undefined && rawDetail !== '') {
-    const firstLine = rawDetail.split('\n')[0]?.trim() ?? rawDetail
-    const shortReason = Array.from(firstLine).length <= 120 ? firstLine : `${Array.from(firstLine).slice(0, 119).join('')}…`
-    return {
-      summary: t('workbenchActionFailedReason', { reason: shortReason }),
-      detail: rawDetail,
-    }
-  }
-  return { summary: t('workbenchActionFailed') }
-}
-
-function WorkbenchErrorBanner({
-  error,
-  t,
-}: {
-  readonly error: WorkbenchErrorDisplay | string | undefined
-  readonly t: PanelTranslate
-}): ReactNode {
-  const [expanded, setExpanded] = useState(false)
-  const normalized: WorkbenchErrorDisplay | undefined = typeof error === 'string'
-    ? { summary: error }
-    : error
-
-  useEffect(() => {
-    setExpanded(false)
-  }, [normalized?.summary, normalized?.detail])
-
-  if (normalized === undefined) return null
-  const hasDetail = normalized.detail !== undefined && normalized.detail.trim() !== ''
-  return (
-    <div role="alert" style={styles.errorBox}>
-      <div style={styles.errorSummaryRow}>
-        <span style={styles.error} data-workbench-error-summary="">{normalized.summary}</span>
-        {hasDetail ? (
-          <button
-            type="button"
-            style={styles.errorDetailToggle}
-            data-workbench-error-detail-toggle=""
-            aria-expanded={expanded}
-            onClick={() => { setExpanded(v => !v) }}
-          >
-            {expanded ? t('workbenchErrorHideDetail') : t('workbenchErrorShowDetail')}
-          </button>
-        ) : null}
-      </div>
-      {expanded && hasDetail ? (
-        <pre style={styles.errorDetailBox} data-workbench-error-detail="">{normalized.detail}</pre>
-      ) : null}
-    </div>
-  )
 }
 
 const styles = {

@@ -1497,7 +1497,7 @@ export class AcpResumePanelService extends TypertRemoteService {
       if (error instanceof Error && error.message.includes('exceeds maximum length')) {
         throw new RemoteError('acp-resume/post-too-long', 'group post exceeds maximum length', {})
       }
-      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not post message to group room', {})
+      throw this.mapStartError(error)
     }
   }
 
@@ -1935,17 +1935,17 @@ export class AcpResumePanelService extends TypertRemoteService {
         || (error instanceof Error && error.message.includes('already has a prompt in flight'))) {
         throw new RemoteError('acp-resume/chat-busy', 'chat already has a turn in flight', { chatId })
       }
-      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not retry group reply', {})
+      throw this.mapStartError(error)
     }
   }
 
-  private runDirectSend(
+  private async runDirectSend(
     id: string,
     message: string,
     permissionResolver: PermissionRequestResolver | undefined,
     images?: readonly GroupPostImage[],
     files?: readonly GroupPostFile[],
-  ): PanelSendResult {
+  ): Promise<PanelSendResult> {
     try {
       this.pool.assertSendable(id)
     } catch (error: unknown) {
@@ -1953,7 +1953,7 @@ export class AcpResumePanelService extends TypertRemoteService {
         || (error instanceof Error && error.message.includes('already has a prompt in flight'))) {
         throw new RemoteError('acp-resume/chat-busy', 'chat already has a turn in flight', { chatId: id })
       }
-      throw new RemoteError('gateway/bad-request', 'chat cannot accept a new message right now', {})
+      throw this.mapStartError(error)
     }
     let preparedImages: readonly GroupPostImage[] = []
     let imageBlocks: ReturnType<AcpSessionPool['prepareDirectImageSend']>['blocks'] = []
@@ -1989,6 +1989,7 @@ export class AcpResumePanelService extends TypertRemoteService {
         throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not attach files', {})
       }
     }
+    const isCold = this.pool.chatInfo(id)?.active !== true
     const controller = new AbortController()
     this.directControllers.add(controller)
     // D135 D: Persist standalone user-post immediately on send (diagnostic mirror, never throws)
@@ -1999,27 +2000,54 @@ export class AcpResumePanelService extends TypertRemoteService {
       preparedImages.length > 0 ? preparedImages : undefined,
       preparedFiles.length > 0 ? preparedFiles : undefined,
     )
+    let resolveStarted!: () => void
+    let rejectStarted!: (error: unknown) => void
+    let startedSettled = false
+    const started = new Promise<void>((resolve, reject) => {
+      resolveStarted = () => {
+        if (startedSettled) return
+        startedSettled = true
+        resolve()
+      }
+      rejectStarted = (error: unknown) => {
+        if (startedSettled) return
+        startedSettled = true
+        reject(error)
+      }
+    })
     const pending = this.pool.send(id, message, controller.signal, {
       permissionResolver,
+      onTurnStarted: () => { resolveStarted() },
       ...(userPostSeq === undefined ? {} : { userPostSeq }),
       ...(imageBlocks.length > 0 ? { imageBlocks } : {}),
       ...(preparedImages.length > 0 ? { images: preparedImages } : {}),
       ...(fileBlocks.length > 0 ? { fileBlocks } : {}),
       ...(preparedFiles.length > 0 ? { files: preparedFiles } : {}),
     })
-    void pending.catch(() => undefined).finally(() => {
-      this.directControllers.delete(controller)
-    })
+    void pending
+      .then(() => { resolveStarted() }, (error: unknown) => { rejectStarted(error) })
+      .finally(() => {
+        this.directControllers.delete(controller)
+      })
+    if (isCold) {
+      try {
+        await started
+      } catch (error: unknown) {
+        throw this.mapStartError(error)
+      }
+    } else {
+      void started.catch(() => undefined)
+    }
     return { direct: true }
   }
 
-  private runGroupMemberSend(
+  private async runGroupMemberSend(
     groupId: string,
     id: string,
     message: string,
     images?: readonly GroupPostImage[],
     files?: readonly GroupPostFile[],
-  ): PanelSendResult {
+  ): Promise<PanelSendResult> {
     try {
       this.pool.assertSendable(id)
     } catch (error: unknown) {
@@ -2027,20 +2055,45 @@ export class AcpResumePanelService extends TypertRemoteService {
         || (error instanceof Error && error.message.includes('already has a prompt in flight'))) {
         throw new RemoteError('acp-resume/chat-busy', 'chat already has a turn in flight', { chatId: id })
       }
-      throw new RemoteError('gateway/bad-request', 'chat cannot accept a new message right now', {})
+      throw this.mapStartError(error)
     }
+    const isCold = this.pool.chatInfo(id)?.active !== true
     const controller = new AbortController()
     this.directControllers.add(controller)
+    let resolveStarted!: () => void
+    let rejectStarted!: (error: unknown) => void
+    let startedSettled = false
+    const started = new Promise<void>((resolve, reject) => {
+      resolveStarted = () => {
+        if (startedSettled) return
+        startedSettled = true
+        resolve()
+      }
+      rejectStarted = (error: unknown) => {
+        if (startedSettled) return
+        startedSettled = true
+        reject(error)
+      }
+    })
     try {
       const { wake } = this.pool.postToGroupMember(groupId, id, message, {
         signal: controller.signal,
         direct: true,
+        onTurnStarted: () => { resolveStarted() },
+        onWakeError: (error: unknown) => { rejectStarted(error) },
         ...(images === undefined ? {} : { images }),
         ...(files === undefined ? {} : { files }),
       })
-      void wake.catch(() => undefined).finally(() => {
-        this.directControllers.delete(controller)
-      })
+      void wake
+        .then(() => { resolveStarted() }, (error: unknown) => { rejectStarted(error) })
+        .finally(() => {
+          this.directControllers.delete(controller)
+        })
+      if (isCold) {
+        await started
+      } else {
+        void started.catch(() => undefined)
+      }
       return { direct: true }
     } catch (error: unknown) {
       this.directControllers.delete(controller)
@@ -2059,7 +2112,7 @@ export class AcpResumePanelService extends TypertRemoteService {
       if (error instanceof Error && error.message.includes('exceeds maximum length')) {
         throw new RemoteError('acp-resume/post-too-long', 'group post exceeds maximum length', {})
       }
-      throw new RemoteError('gateway/bad-request', 'chat cannot accept a new message right now', {})
+      throw this.mapStartError(error)
     }
   }
 

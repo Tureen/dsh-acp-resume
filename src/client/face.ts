@@ -10,6 +10,7 @@
 import type { PanelFeatures } from '../panel-features.ts'
 import type { BackendStatusSnapshot, BackendVariantCapabilities } from '../backend-status.ts'
 import type { FailureKind } from '../failure-class.ts'
+import type { StartErrorDetails } from '../start-error.ts'
 import type { LatestTurnSummary } from '../team-view.ts'
 import type { LoggedBlock } from '../turn-log.ts'
 import type { BlocksOmitted, TurnPlan, TurnUsage } from '../turn-events.ts'
@@ -309,6 +310,7 @@ export interface PanelGroupReplyPost {
   readonly stopReason: string
   readonly durationMs?: number
   readonly error?: string
+  readonly errorDetails?: StartErrorDetails
   readonly activities?: readonly PanelGroupTurnActivity[]
   readonly changedFiles?: readonly PanelGroupChangedFile[]
   readonly handoff?: PanelGroupHandoffMeta

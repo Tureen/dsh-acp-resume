@@ -27,6 +27,7 @@ import { shortenDisplayPath } from './path-display.ts'
 import type { FollowTurn } from './live-source.ts'
 import type { LiveFrame } from '../live-buffer.ts'
 import { panelActionError, panelChatActionError } from './chats-source.ts'
+import { WorkbenchErrorBanner } from './workbench-error.tsx'
 import { PanelFeatureGate } from './PanelFeatureGate.tsx'
 import { parseChatAddress } from './chat-address.ts'
 import { chatDraftKey, readComposerDraft, writeComposerDraft } from './draft-storage.ts'
@@ -1331,7 +1332,7 @@ function DetailComposer({
   }, [draftKey])
   const [syncOwner, setSyncOwner] = useState(false)
   const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<{ readonly message: string; readonly showOpenOwner?: true } | undefined>(undefined)
+  const [error, setError] = useState<{ readonly message: string; readonly detail?: string; readonly showOpenOwner?: true } | undefined>(undefined)
   const [stagedImages, setStagedImages] = useState<readonly StagedDetailImage[]>([])
   const [stagedFiles, setStagedFiles] = useState<readonly StagedDetailFile[]>([])
   const [draggingFiles, setDraggingFiles] = useState(false)
@@ -1585,18 +1586,22 @@ function DetailComposer({
     >
       {error !== undefined ? (
         <div style={styles.composerErrorRow} role="alert" data-composer-error="">
-          <p style={styles.error}>{error.message}</p>
-          {error.showOpenOwner === true && openSession !== undefined && chat.ownerSessionId !== undefined ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              style={{ height: 22, padding: '0 4px', fontSize: FONT_SIZE_SMALL, border: 'none', boxShadow: 'none', color: 'var(--dsw-alias-link, var(--dsw-alias-label-secondary))' }}
-              data-composer-open-owner=""
-              onClick={() => { openSession(chat.ownerSessionId!) }}
-            >
-              {t('monitorBackToSession')}
-            </Button>
-          ) : null}
+          <WorkbenchErrorBanner
+            error={{ summary: error.message, ...(error.detail === undefined ? {} : { detail: error.detail }) }}
+            wrapRole={undefined}
+            action={error.showOpenOwner === true && openSession !== undefined && chat.ownerSessionId !== undefined ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                style={{ height: 22, padding: '0 4px', fontSize: FONT_SIZE_SMALL, border: 'none', boxShadow: 'none', color: 'var(--dsw-alias-link, var(--dsw-alias-label-secondary))' }}
+                data-composer-open-owner=""
+                onClick={() => { openSession(chat.ownerSessionId!) }}
+              >
+                {t('monitorBackToSession')}
+              </Button>
+            ) : undefined}
+            t={t}
+          />
         </div>
       ) : null}
       <div

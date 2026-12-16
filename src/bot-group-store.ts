@@ -28,6 +28,7 @@ export {
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
 import { MainContextArgError, truncateUtf8Safe } from './main-context-reader.js'
 import type { GroupTaskDeltaSlice, GroupTaskPulse } from './group-tasks.js'
+import { parseStartErrorDetails, type StartErrorDetails } from './start-error.js'
 import { commandKind } from './settings-rules.js'
 import type { TurnUsage } from './turn-events.js'
 import type { TurnChangedFile } from './turn-deliverables.js'
@@ -544,6 +545,8 @@ export interface GroupReplyPost {
   readonly stopReason: string
   readonly durationMs?: number
   readonly error?: string
+  /** Structured sanitized failure classification when a Bot wake/reopen fails (D139). */
+  readonly errorDetails?: StartErrorDetails
   /** Optional shared-domain write activities performed during this turn (D101-B / D101-C). */
   readonly activities?: readonly GroupTurnActivity[]
   /** Optional files actually modified by write/edit tool calls during this turn (D105; never prose links). */
@@ -2473,6 +2476,10 @@ export class GroupRoomLog {
           stopReason: draft.stopReason,
           ...(draft.durationMs === undefined ? {} : { durationMs: draft.durationMs }),
           ...(draft.error === undefined ? {} : { error: draft.error }),
+          ...(() => {
+            const parsedErr = parseStartErrorDetails(draft.errorDetails)
+            return parsedErr === undefined ? {} : { errorDetails: parsedErr }
+          })(),
           ...(draft.activities !== undefined && draft.activities.length > 0
             ? { activities: draft.activities.slice(0, 12) }
             : {}),
@@ -3420,6 +3427,10 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       stopReason: raw['stopReason'],
       ...(typeof raw['durationMs'] === 'number' && Number.isFinite(raw['durationMs']) ? { durationMs: raw['durationMs'] } : {}),
       ...(typeof raw['error'] === 'string' ? { error: raw['error'] } : {}),
+      ...(() => {
+        const parsedErr = parseStartErrorDetails(raw['errorDetails'])
+        return parsedErr === undefined ? {} : { errorDetails: parsedErr }
+      })(),
       ...(activities !== undefined && activities.length > 0 ? { activities } : {}),
       ...(changedFiles !== undefined && changedFiles.length > 0 ? { changedFiles } : {}),
       ...(handoff === undefined ? {} : { handoff }),
