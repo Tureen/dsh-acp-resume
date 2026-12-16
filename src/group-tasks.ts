@@ -841,6 +841,65 @@ export class GroupTaskStore {
   }
 
   /**
+   * Synchronize a linked `doing` or `todo` task to `blocked` when a Bot explicitly calls `propose_handoff(taskId)`
+   * mid-turn (D138):
+   * - Never resurrects `done` or deleted tasks, and leaves already-`blocked` tasks untouched.
+   * - Respects D116 §4 ownership lock on transferred tasks.
+   * - Bumps file `revision` (so UI snapshots refresh immediately) while preserving `task.version` so the proposing
+   *   Bot's own `update_task(..., expectedVersion)` in the same turn never hits an optimistic-lock conflict.
+   */
+  markBlockedOnHandoffProposal(
+    groupId: string,
+    taskId: string,
+    actor: GroupTaskActor,
+    blockedReason: string,
+  ): { readonly task: GroupTaskRecord; readonly revision: number } | undefined {
+    const file = this.readFile(groupId)
+    const normalizedId = taskId.trim().toUpperCase()
+    const idx = file.tasks.findIndex(t => t.id === normalizedId)
+    if (idx === -1) return undefined
+    const existing = file.tasks[idx]!
+    if (existing.deletedAt !== undefined) return undefined
+    if (existing.status === 'done' || existing.status === 'blocked') return undefined
+
+    const wasHandedOff = existing.handedOffAt !== undefined || existing.transferredAt !== undefined
+    const blockedOnActor = existing.blockedOn !== undefined && (
+      existing.blockedOn === actor.chatId
+      || existing.blockedOn.trim().toLowerCase() === actor.name.trim().toLowerCase()
+    )
+    if (
+      actor.kind === 'bot'
+      && wasHandedOff
+      && existing.assigneeChatId !== undefined
+      && existing.assigneeChatId !== ''
+      && existing.assigneeChatId !== actor.chatId
+      && !blockedOnActor
+    ) {
+      return undefined
+    }
+
+    const collapsed = blockedReason.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim()
+    const sourceText = collapsed !== '' ? collapsed : existing.title.replace(/[\r\n\t]+/g, ' ').trim()
+    const chars = Array.from(sourceText)
+    const cleanReason = chars.length <= GROUP_TASK_BLOCKED_REASON_MAX_CHARS
+      ? sourceText
+      : `${chars.slice(0, GROUP_TASK_BLOCKED_REASON_MAX_CHARS - 1).join('')}…`
+    const now = Date.now()
+    const updated: GroupTaskRecord = {
+      ...existing,
+      status: 'blocked',
+      blockedReason: cleanReason,
+      updatedBy: actor,
+      updatedAt: now,
+    }
+    const nextTasks = [...file.tasks]
+    nextTasks[idx] = updated
+    const revision = file.revision + 1
+    this.writeFile(groupId, { nextNumber: file.nextNumber, revision, tasks: nextTasks })
+    return { task: updated, revision }
+  }
+
+  /**
    * Atomically transfer task ownership to `targetPeer` at the moment the user clicks Approve on a handoff (D116 §4).
    * Enforces optimistic locking (`expectedVersion`), sets `assigneeChatId -> target`, clears `blockedOn` pointing
    * to target, transitions `blocked -> doing`, and stamps `transferredAt` so non-owner bots cannot clobber it.

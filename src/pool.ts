@@ -5038,8 +5038,33 @@ export class AcpSessionPool {
     }
 
     const now = Date.now()
+    // D138: Structured `propose_handoff(taskId)` marks a linked `doing`/`todo` task `blocked` immediately
+    // so mid-turn right-rail approval succeeds without waiting for reply settle (preserves `task.version`
+    // so same-turn `update_task` never collides; leaves `done` / already-`blocked` tasks untouched).
+    if (cleanTaskId !== undefined) {
+      const blockedOutcome = this.groupTasks.markBlockedOnHandoffProposal(
+        groupId,
+        cleanTaskId,
+        { kind: 'bot', chatId: callerChatId, name: callerPeer.name },
+        cleanSummary,
+      )
+      if (blockedOutcome !== undefined) {
+        const chars = Array.from(blockedOutcome.task.title.trim())
+        const summary = chars.length <= 20 ? chars.join('') : `${chars.slice(0, 20).join('')}…`
+        this.recordTurnActivity(callerChatId, {
+          kind: 'task-blocked',
+          taskId: blockedOutcome.task.id,
+          summary,
+          at: blockedOutcome.task.updatedAt,
+        })
+      }
+    }
+
     const existing = this.reconcileGroupHandoffs(groupId, now)
-    // Supersede an earlier pending proposal from this same active turn to the same target on the same matter.
+    // Supersede an earlier pending proposal from this same active turn (or bare task-only handoff for the same
+    // `(taskId, targetChatId)` created by `update_task(blocked)` earlier in the turn) so the structured card
+    // cleanly replaces it with zero duplicate cards.
+    const supersededIds = new Set<string>()
     const currentTurnProposed = this.turnProposedHandoffsByChat.get(callerChatId) ?? []
     for (const prev of currentTurnProposed) {
       if (prev.targetChatId !== targetPeer.chatId) continue
@@ -5047,7 +5072,8 @@ export class AcpSessionPool {
         || (cleanTaskId === undefined && prev.taskId === undefined)
       if (!sameMatter) continue
       const livePrev = existing.find(h => h.handoffId === prev.handoffId && h.state === 'pending')
-      if (livePrev !== undefined) {
+      if (livePrev !== undefined && !supersededIds.has(livePrev.handoffId)) {
+        supersededIds.add(livePrev.handoffId)
         this.appendGroupHandoffSafe(groupId, {
           kind: 'handoff',
           at: now,
@@ -5055,6 +5081,26 @@ export class AcpSessionPool {
           state: 'superseded',
           reason: 'replaced-by-newer',
         })
+      }
+    }
+    if (cleanTaskId !== undefined) {
+      for (const livePrev of existing) {
+        if (
+          livePrev.state === 'pending'
+          && livePrev.taskId === cleanTaskId
+          && livePrev.targetChatId === targetPeer.chatId
+          && livePrev.fromChatId === callerChatId
+          && !supersededIds.has(livePrev.handoffId)
+        ) {
+          supersededIds.add(livePrev.handoffId)
+          this.appendGroupHandoffSafe(groupId, {
+            kind: 'handoff',
+            at: now,
+            handoffId: livePrev.handoffId,
+            state: 'superseded',
+            reason: 'replaced-by-newer',
+          })
+        }
       }
     }
 

@@ -1782,13 +1782,19 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   const [approvingHandoffs, setApprovingHandoffs] = useState<ReadonlySet<string>>(() => new Set())
   const [ignoringHandoffs, setIgnoringHandoffs] = useState<ReadonlySet<string>>(() => new Set())
   const [handoffErrors, setHandoffErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
+  /** D138: Non-transient approve rejections latch the button disabled with reason until task/handoff state changes. */
+  const [rejectedHandoffs, setRejectedHandoffs] = useState<ReadonlyMap<string, {
+    readonly reason: string
+    readonly handoffState: PanelGroupHandoff['state']
+    readonly taskStatus?: PanelGroupTask['status']
+  }>>(() => new Map())
 
   const handoffMemberById = useMemo(
     () => new Map((handoffMembers ?? []).map(m => [m.chatId, m])),
     [handoffMembers],
   )
 
-  const handleApprovePendingHandoff = useCallback((handoff: PanelGroupHandoff, manualOverride?: boolean) => {
+  const handleApprovePendingHandoff = useCallback((handoff: PanelGroupHandoff, manualOverride?: boolean, linkedTaskStatus?: PanelGroupTask['status']) => {
     if (onApprovePendingHandoff === undefined || approvingHandoffs.has(handoff.handoffId) || ignoringHandoffs.has(handoff.handoffId)) return
     setApprovingHandoffs(prev => new Set(prev).add(handoff.handoffId))
     setHandoffErrors(prev => {
@@ -1802,7 +1808,16 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
         const msg = error instanceof Error && error.message.trim() !== ''
           ? error.message
           : t('roomHandoffErrorGeneric')
-        setHandoffErrors(prev => new Map(prev).set(handoff.handoffId, msg))
+        const busyMsg = t('roomHandoffErrorBusy', { name: handoff.targetName })
+        if (msg !== busyMsg) {
+          setRejectedHandoffs(prev => new Map(prev).set(handoff.handoffId, {
+            reason: msg,
+            handoffState: handoff.state,
+            ...(linkedTaskStatus === undefined ? {} : { taskStatus: linkedTaskStatus }),
+          }))
+        } else {
+          setHandoffErrors(prev => new Map(prev).set(handoff.handoffId, msg))
+        }
       })
       .finally(() => {
         setApprovingHandoffs(prev => {
@@ -2108,6 +2123,23 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
               const avail = snap.memberAvailability?.[h.targetChatId]
               const targetBusy = member?.busy === true || avail?.busy === true
               const unavailableReason = avail?.unavailableReason
+              const linkedTask = h.taskId !== undefined ? allTasks.find(item => item.id === h.taskId) : undefined
+              const proactiveUnactionableReason = handoffMembers !== undefined && member === undefined
+                ? t('roomHandoffErrorNotMember')
+                : linkedTask !== undefined && linkedTask.deletedAt !== undefined
+                  ? t('roomHandoffErrorNotFound')
+                  : linkedTask !== undefined && linkedTask.status === 'done'
+                    ? t('roomHandoffErrorNotActionable')
+                    : linkedTask !== undefined && h.sourceReplySeq === undefined && linkedTask.status !== 'todo' && linkedTask.status !== 'blocked'
+                      ? t('roomHandoffErrorNotActionable')
+                      : undefined
+              const rejectedEntry = rejectedHandoffs.get(h.handoffId)
+              const rejectedReason = rejectedEntry !== undefined
+                && rejectedEntry.handoffState === h.state
+                && rejectedEntry.taskStatus === linkedTask?.status
+                ? rejectedEntry.reason
+                : undefined
+              const unactionableReason = proactiveUnactionableReason ?? rejectedReason
               const approving = approvingHandoffs.has(h.handoffId)
               const ignoring = ignoringHandoffs.has(h.handoffId)
               const errMsg = handoffErrors.get(h.handoffId)
@@ -2188,9 +2220,9 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                       <Button
                         size="sm"
                         variant="primary"
-                        disabled={targetBusy || unavailableReason !== undefined || approving || ignoring}
+                        disabled={targetBusy || unavailableReason !== undefined || unactionableReason !== undefined || approving || ignoring}
                         data-decision-approve={h.handoffId}
-                        onClick={() => { handleApprovePendingHandoff(h) }}
+                        onClick={() => { handleApprovePendingHandoff(h, undefined, linkedTask?.status) }}
                       >
                         {approving ? t('roomHandoffApproving') : t('roomHandoffApprove')}
                       </Button>
@@ -2217,9 +2249,13 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                           detail: formatBackendUnavailableDetail(unavailableReason, t),
                         })}
                       </p>
+                    ) : unactionableReason !== undefined ? (
+                      <p style={styles.decisionUnavailableNote} data-decision-unactionable-reason={h.handoffId}>
+                        {unactionableReason}
+                      </p>
                     ) : null}
                   </div>
-                  {errMsg !== undefined ? (
+                  {errMsg !== undefined && unactionableReason === undefined ? (
                     <p style={styles.errorText} role="alert" data-decision-error={h.handoffId}>{errMsg}</p>
                   ) : null}
                 </div>
