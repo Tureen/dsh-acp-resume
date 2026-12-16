@@ -3119,7 +3119,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
         )
       ) : expanded ? (
         fullState.status === 'ready' && hasChronologicalText ? (
-          <div style={styles.replyBody} data-room-reply-body="" data-room-reply-full="" data-room-chronological="" data-room-reading-col="" tabIndex={-1}>
+          <div style={styles.replyBody} data-room-reply-body="" data-room-reply-full="" data-room-chronological="" data-room-expanded-process="" data-room-reading-col="" tabIndex={-1}>
             <AcpMarkdownLinks
               cwd={entry.cwd}
               chatId={entry.chatId}
