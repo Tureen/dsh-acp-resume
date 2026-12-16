@@ -165,6 +165,10 @@ export type PanelGroupHandoffState =
 
 export type PanelGroupHandoffResolvedBy = 'user' | 'target-bot'
 
+export type PanelGroupHandoffOrigin = 'tool' | 'text-fallback'
+
+export type PanelGroupHandoffApprovalMode = 'manual' | 'auto-policy'
+
 export type PanelGroupHandoffOutcome = 'pending' | 'completed' | 'failed'
 
 export type PanelGroupHandoffReasonCode =
@@ -196,6 +200,13 @@ export interface PanelGroupHandoff {
   readonly targetChatId: string
   readonly targetName: string
   readonly intent: string
+  readonly summary?: string
+  readonly context?: string
+  readonly deliverable?: string
+  readonly origin?: PanelGroupHandoffOrigin
+  readonly approvalMode?: PanelGroupHandoffApprovalMode
+  readonly hopCount?: number
+  readonly policyId?: string
   readonly riskFlag?: true
   readonly state: PanelGroupHandoffState
   readonly outcome?: PanelGroupHandoffOutcome

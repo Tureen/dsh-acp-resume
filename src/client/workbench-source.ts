@@ -100,6 +100,13 @@ function handoffEqual(a: PanelGroupHandoff, b: PanelGroupHandoff): boolean {
     && a.targetChatId === b.targetChatId
     && a.targetName === b.targetName
     && a.intent === b.intent
+    && a.summary === b.summary
+    && a.context === b.context
+    && a.deliverable === b.deliverable
+    && a.origin === b.origin
+    && a.approvalMode === b.approvalMode
+    && a.hopCount === b.hopCount
+    && a.policyId === b.policyId
     && a.riskFlag === b.riskFlag
     && a.state === b.state
     && a.outcome === b.outcome

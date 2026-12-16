@@ -34,3 +34,10 @@
   3. **同轮去重**：同轮既调 `propose_handoff(B)` 又正文 `@B` 时，结构化提议覆盖正文正则（零双卡）。
   4. **策略默认值**：确认新 Bot / 新群 / 未配置对**永远默认需人批**，且 Bot 不可通过 MCP 修改策略？
   5. **策略粒度与在场边界**：确认按 **群内有序对 `fromBotId → toBotId`（可选 `allowedKinds`）**，且白名单默认 **「人在当前群看时才免批（`auto-when-viewing`）」** 还是允许后台静默免批（`auto`）？
+
+## 4. 用户拍板结果（2026-12-16，全部按建议拍板）
+1. **主方案**：**方案 C**（`propose_handoff` MCP 工具为主 + 正文 `@` 降级回落且回落永不免批）。
+2. **必填 2 项**：`summary`（交办事项）+ `context`（交接依据）；`deliverable?`、`taskId?` 可选。
+3. **同轮去重**：按 `(sourceReplySeq, targetChatId)`，结构化提议覆盖正文正则，右栏零双卡。
+4. **安全默认**：新 Bot / 新群 / 未配置对**永远默认需人批**；`approvalMode` 仅用户可改，Bot 调任何工具均不可碰。
+5. **策略粒度与在场边界**：群内有序对 `fromBotId → toBotId`，默认 `auto-when-viewing`（2.1.3 预留 `GroupRecord.handoffPolicies` 与 `approveGroupHandoff` 策略锚点，2.2/2.3 接策略 UI 与执行器）。
