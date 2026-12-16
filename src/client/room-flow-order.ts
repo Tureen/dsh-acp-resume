@@ -84,6 +84,7 @@ interface ActiveSlot<M extends FlowMemberLike> {
   readonly member: M
   readonly startedAt: number
   readonly postSeq: number
+  readonly originPostSeq: number
   readonly handoffFromName?: string
 }
 
@@ -148,22 +149,41 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
   ])
 
   const slots: TimelineSlot[] = []
-  const blockReplies = new Map<number, { readonly entry: PanelGroupReplyPost; readonly handoffFromName?: string }[]>()
-  /** D113 B2: Steered (`补充`) posts attached above their target turn's reply card inside the owning post block. */
-  const blockSteerPosts = new Map<number, PanelGroupUserPost[]>()
+  const blockReplies = new Map<number, { readonly entry: PanelGroupReplyPost; readonly originPostSeq: number; readonly handoffFromName?: string }[]>()
   const blockPostOrder: PanelGroupUserPost[] = []
   /** Tracks the slot index of each member's active `member-background-activity` notice so only the latest + count shows (1.9.4 P0). */
   const bgNoticeSlotByChat = new Map<string, { readonly index: number; readonly count: number }>()
 
-  // Pre-scan settled reply seqs per (postSeq, chatId) so a `steered: true` post can attach to the
-  // prior post block whose target reply settled AFTER `steer.seq` (or is still running/connecting).
-  const maxReplySeqByPostAndChat = new Map<string, number>()
-  for (const entry of scopedEntries) {
-    if (entry.kind === 'reply' && entry.inReplyToSeq > 0) {
-      const k = `${entry.inReplyToSeq}:${entry.chatId}`
-      const prev = maxReplySeqByPostAndChat.get(k)
-      if (prev === undefined || entry.seq > prev) maxReplySeqByPostAndChat.set(k, entry.seq)
+  // D130 G1: Steered (`补充`) posts stay chronologically at stream tail (replacing D113 B2 hoisting).
+  // Track non-direct steer posts, non-steer posts, and settled replies per chatId so ONLY the steered
+  // turn's running/settled card migrates beneath its latest matching steer post while keeping its
+  // stable `${originPostSeq}:${chatId}` key (zero placeholder under the originating post).
+  const steerPostSeqsByChat = new Map<string, number[]>()
+  const nonSteerPostSeqsByChat = new Map<string, number[]>()
+  const lastSettledReplySeqByChat = new Map<string, number>()
+  const migratedHandoffPostSeqs = new Set<number>()
+
+  const latestSteerAnchor = (
+    chatId: string,
+    originPostSeq: number,
+    maxExclusiveSeq?: number,
+    minExclusiveSeq?: number,
+  ): number | undefined => {
+    const steers = steerPostSeqsByChat.get(chatId)
+    if (steers === undefined || steers.length === 0) return undefined
+    const nonSteers = nonSteerPostSeqsByChat.get(chatId)
+    for (let i = steers.length - 1; i >= 0; i -= 1) {
+      const sSeq = steers[i]!
+      if (maxExclusiveSeq !== undefined && sSeq >= maxExclusiveSeq) continue
+      if (sSeq <= originPostSeq) break
+      if (minExclusiveSeq !== undefined && sSeq <= minExclusiveSeq) break
+      if (!blockReplies.has(sSeq)) continue
+      const interruptedByNewPost = nonSteers !== undefined
+        && nonSteers.some(pSeq => pSeq > originPostSeq && pSeq < sSeq)
+      if (interruptedByNewPost) continue
+      return sSeq
     }
+    return undefined
   }
 
   for (const entry of scopedEntries) {
@@ -238,32 +258,15 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
     }
 
     if (entry.kind === 'post') {
-      // D113 B2: Attach an in-flight steer (`补充`) post into the owning post block ABOVE the target's reply card
-      // so causal order always reads: Original Post -> Steer Supplement -> Settled/Running Reply.
-      if (entry.steered === true && entry.mentions.length > 0) {
-        let targetBlockSeq: number | undefined
-        for (let bi = blockPostOrder.length - 1; bi >= 0; bi -= 1) {
-          const prevPost = blockPostOrder[bi]!
-          const matchedMention = entry.mentions.some((cid) => {
-            if (!prevPost.mentions.includes(cid)) return false
-            const settledSeq = maxReplySeqByPostAndChat.get(`${prevPost.seq}:${cid}`)
-            return activeSet.has(cid) || (settledSeq !== undefined && settledSeq > entry.seq)
-          })
-          if (matchedMention) {
-            targetBlockSeq = prevPost.seq
-            break
-          }
-        }
-        if (targetBlockSeq !== undefined) {
-          const list = blockSteerPosts.get(targetBlockSeq) ?? []
-          list.push(entry)
-          blockSteerPosts.set(targetBlockSeq, list)
-          continue
-        }
-      }
       slots.push({ kind: 'post-block', post: entry })
       blockReplies.set(entry.seq, [])
       blockPostOrder.push(entry)
+      for (const cid of entry.mentions) {
+        const map = entry.steered === true ? steerPostSeqsByChat : nonSteerPostSeqsByChat
+        const list = map.get(cid) ?? []
+        list.push(entry.seq)
+        map.set(cid, list)
+      }
       continue
     }
 
@@ -277,17 +280,27 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
       ?? directSourceReply?.authorName
 
     if (entry.inReplyToSeq > 0 && blockReplies.has(entry.inReplyToSeq)) {
-      blockReplies.get(entry.inReplyToSeq)!.push({
+      const originPostSeq = entry.inReplyToSeq
+      const prevSettledSeq = lastSettledReplySeqByChat.get(entry.chatId)
+      const steerAnchor = latestSteerAnchor(entry.chatId, originPostSeq, entry.seq, prevSettledSeq)
+      const displayPostSeq = steerAnchor ?? originPostSeq
+      if (steerAnchor !== undefined && postBySeq.get(originPostSeq)?.handoff !== undefined) {
+        migratedHandoffPostSeqs.add(originPostSeq)
+      }
+      blockReplies.get(displayPostSeq)!.push({
         entry,
+        originPostSeq,
         ...(replyHandoffFrom === undefined ? {} : { handoffFromName: replyHandoffFrom }),
       })
+      lastSettledReplySeqByChat.set(entry.chatId, entry.seq)
       continue
     }
+    lastSettledReplySeqByChat.set(entry.chatId, entry.seq)
     // Reply whose original post is outside the loaded window: preserve in place.
     slots.push({ kind: 'orphan-reply', entry })
   }
 
-  // 4. Attach active running / connecting cards to their owning post blocks (never piling at bottom!).
+  // 4. Attach active running / connecting cards to their owning post blocks (or latest steer post under D130 G1).
   const blockActives = new Map<number, ActiveSlot<M>[]>()
   const orphanActives: ActiveSlot<M>[] = []
 
@@ -325,17 +338,26 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
       continue
     }
     placedActiveChatIds.add(member.chatId)
+    const originPostSeq = resolved.postSeq
+    const steerAnchor = originPostSeq !== undefined
+      ? latestSteerAnchor(member.chatId, originPostSeq, undefined, lastSettledReplySeqByChat.get(member.chatId))
+      : undefined
+    const displayPostSeq = steerAnchor ?? originPostSeq
+    if (originPostSeq !== undefined && steerAnchor !== undefined && postBySeq.get(originPostSeq)?.handoff !== undefined) {
+      migratedHandoffPostSeqs.add(originPostSeq)
+    }
     const slot: ActiveSlot<M> = {
       kind: 'running',
       member,
       startedAt: inf?.startedAt ?? 0,
-      postSeq: resolved.postSeq ?? 0,
+      postSeq: displayPostSeq ?? 0,
+      originPostSeq: originPostSeq ?? 0,
       ...(handoffFromName === undefined ? {} : { handoffFromName }),
     }
-    if (resolved.postSeq !== undefined) {
-      const list = blockActives.get(resolved.postSeq) ?? []
+    if (displayPostSeq !== undefined) {
+      const list = blockActives.get(displayPostSeq) ?? []
       list.push(slot)
-      blockActives.set(resolved.postSeq, list)
+      blockActives.set(displayPostSeq, list)
     } else {
       orphanActives.push(slot)
     }
@@ -346,23 +368,51 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
     const resolved = resolveBlockForActive(item.member.chatId, item.handoffRootPostSeq, item.postSeq)
     const handoffFromName = item.handoffFromName ?? resolved.handoffFromName
     placedActiveChatIds.add(item.member.chatId)
+    const originPostSeq = resolved.postSeq
+    const steerAnchor = originPostSeq !== undefined
+      ? latestSteerAnchor(item.member.chatId, originPostSeq, undefined, lastSettledReplySeqByChat.get(item.member.chatId))
+      : undefined
+    const displayPostSeq = steerAnchor ?? originPostSeq
+    if (originPostSeq !== undefined && steerAnchor !== undefined && postBySeq.get(originPostSeq)?.handoff !== undefined) {
+      migratedHandoffPostSeqs.add(originPostSeq)
+    }
     const slot: ActiveSlot<M> = {
       kind: 'connecting',
       member: item.member,
       startedAt: item.startedAt,
-      postSeq: resolved.postSeq ?? 0,
+      postSeq: displayPostSeq ?? 0,
+      originPostSeq: originPostSeq ?? 0,
       ...(handoffFromName === undefined ? {} : { handoffFromName }),
     }
-    if (resolved.postSeq !== undefined) {
-      const list = blockActives.get(resolved.postSeq) ?? []
+    if (displayPostSeq !== undefined) {
+      const list = blockActives.get(displayPostSeq) ?? []
       list.push(slot)
-      blockActives.set(resolved.postSeq, list)
+      blockActives.set(displayPostSeq, list)
     } else {
       orphanActives.push(slot)
     }
   }
 
-  // 5. Emit flattened ordered items with stable `postSeq:chatId` keys!
+  // Precompute canonical ownership across ALL blocks keyed by `${originPostSeq}:${chatId}` so
+  // retries that migrated to a steer post never collide on keys with an earlier reply under originPostSeq.
+  const latestReplySeqByOriginAndChat = new Map<string, number>()
+  for (const list of blockReplies.values()) {
+    for (const r of list) {
+      const k = `${r.originPostSeq}:${r.entry.chatId}`
+      const prev = latestReplySeqByOriginAndChat.get(k)
+      if (prev === undefined || r.entry.seq > prev) {
+        latestReplySeqByOriginAndChat.set(k, r.entry.seq)
+      }
+    }
+  }
+  const activeOriginChats = new Set<string>()
+  for (const list of blockActives.values()) {
+    for (const a of list) {
+      activeOriginChats.add(`${a.originPostSeq}:${a.member.chatId}`)
+    }
+  }
+
+  // 5. Emit flattened ordered items with stable `${originPostSeq}:${chatId}` keys!
   const out: OrderedRoomFlowItem<M>[] = []
   for (const slot of slots) {
     if (slot.kind === 'direct-cluster') {
@@ -404,19 +454,13 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
     const post = slot.post
     const replies = [...(blockReplies.get(post.seq) ?? [])]
     const actives = [...(blockActives.get(post.seq) ?? [])]
-    // D116 §2: Synthetic handoff approval posts do NOT render a redundant user bubble once their
-    // running/connecting/settled reply card is present at the tail (card header carries `← 由 A 交接`).
-    if (post.handoff === undefined || (replies.length === 0 && actives.length === 0)) {
+    // D116 §2 + D130 G1: Synthetic handoff approval posts do NOT render a redundant user bubble once their
+    // running/connecting/settled reply card is present (or migrated beneath a steer post).
+    const suppressSyntheticHandoff = post.handoff !== undefined
+      && (replies.length > 0 || actives.length > 0 || migratedHandoffPostSeqs.has(post.seq))
+    if (!suppressSyntheticHandoff) {
       out.push({ kind: 'post', key: `post:${post.seq}`, entry: post })
     }
-    const steerPosts = blockSteerPosts.get(post.seq)
-    if (steerPosts !== undefined) {
-      for (const steerPost of steerPosts) {
-        out.push({ kind: 'post', key: `post:${steerPost.seq}`, entry: steerPost })
-      }
-    }
-
-    const activeChatsInBlock = new Set(actives.map(a => a.member.chatId))
 
     // D110 (B4): In-place ordering within each post block is determined strictly by CALL ORDER
     // (`@` mention index in `post.mentions`; implicit/handoff cards come after explicit mentions).
@@ -427,15 +471,6 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
       if (isImplicitPost || isHandoff) return Number.MAX_SAFE_INTEGER
       const idx = post.mentions.indexOf(chatId)
       return idx >= 0 ? idx : Number.MAX_SAFE_INTEGER
-    }
-
-    // Track the latest settled reply seq per chatId in this block so ONLY the canonical slot owns `${post.seq}:${chatId}`.
-    const latestReplySeqByChat = new Map<string, number>()
-    for (const r of replies) {
-      const prev = latestReplySeqByChat.get(r.entry.chatId)
-      if (prev === undefined || r.entry.seq > prev) {
-        latestReplySeqByChat.set(r.entry.chatId, r.entry.seq)
-      }
     }
 
     type BlockCard =
@@ -456,11 +491,12 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
 
     const blockCards: BlockCard[] = []
     for (const r of replies) {
-      const isCanonical = !activeChatsInBlock.has(r.entry.chatId)
-        && latestReplySeqByChat.get(r.entry.chatId) === r.entry.seq
+      const originKey = `${r.originPostSeq}:${r.entry.chatId}`
+      const isCanonical = !activeOriginChats.has(originKey)
+        && latestReplySeqByOriginAndChat.get(originKey) === r.entry.seq
       const key = isCanonical
-        ? `${post.seq}:${r.entry.chatId}`
-        : `${post.seq}:${r.entry.chatId}:old:${r.entry.seq}`
+        ? originKey
+        : `${originKey}:old:${r.entry.seq}`
       blockCards.push({
         kind: 'reply',
         rank: callOrderRank(r.entry.chatId, r.handoffFromName !== undefined),
@@ -469,7 +505,7 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
         item: {
           kind: 'reply',
           key,
-          postSeq: post.seq,
+          postSeq: r.originPostSeq,
           entry: r.entry,
           ...(r.handoffFromName === undefined ? {} : { handoffFromName: r.handoffFromName }),
         },
@@ -477,19 +513,19 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
     }
 
     for (const a of actives) {
-      const key = `${post.seq}:${a.member.chatId}`
+      const key = `${a.originPostSeq}:${a.member.chatId}`
       const item: Extract<OrderedRoomFlowItem<M>, { readonly kind: 'running' | 'connecting' }> = a.kind === 'running'
         ? {
             kind: 'running',
             key,
-            postSeq: post.seq,
+            postSeq: a.originPostSeq,
             member: a.member,
             ...(a.handoffFromName === undefined ? {} : { handoffFromName: a.handoffFromName }),
           }
         : {
             kind: 'connecting',
             key,
-            postSeq: post.seq,
+            postSeq: a.originPostSeq,
             member: a.member,
             startedAt: a.startedAt,
             ...(a.handoffFromName === undefined ? {} : { handoffFromName: a.handoffFromName }),
