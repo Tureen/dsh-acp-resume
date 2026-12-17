@@ -565,6 +565,12 @@ export function apply(ctx: Context): void {
         readChatImage: async (chatId, path) => {
           return await callPanel(scope.connection.rpc, 'workbenchReadChatImage', { chatId, path }) as { readonly mimeType: string; readonly dataUrl: string }
         },
+        readGroupFile: async (groupId, path) => {
+          return await callPanel(scope.connection.rpc, 'workbenchReadGroupFile', { groupId, path }) as import('./markdown-links.tsx').WorkbenchReadAttachmentResult
+        },
+        readChatFile: async (chatId, path) => {
+          return await callPanel(scope.connection.rpc, 'workbenchReadChatFile', { chatId, path }) as import('./markdown-links.tsx').WorkbenchReadAttachmentResult
+        },
         retryGroupReply: async (groupId, chatId, replySeq) => {
           const res = await callPanel(scope.connection.rpc, 'workbenchRetryGroupReply', { groupId, chatId, replySeq }) as {
             readonly retriedChatId: string
@@ -595,6 +601,27 @@ export function apply(ctx: Context): void {
         },
         ignoreGroupHandoff: async (groupId, handoffId) => {
           await callPanel(scope.connection.rpc, 'workbenchIgnoreHandoff', { groupId, handoffId })
+          void workbenchState.refresh()
+          const room = groupRooms.get(groupId)
+          void room?.refresh()
+          void room?.domain?.refresh()
+        },
+        replyGroupUserAsk: async (groupId, askId, text, chosenOption, viaFocus) => {
+          await callPanel(scope.connection.rpc, 'workbenchReplyUserAsk', {
+            groupId,
+            askId,
+            text,
+            ...(chosenOption === undefined ? {} : { chosenOption }),
+            ...(viaFocus === true ? { viaFocus: true } : {}),
+          })
+          void source.refresh()
+          void workbenchState.refresh()
+          const room = groupRooms.get(groupId)
+          void room?.refresh()
+          void room?.domain?.refresh()
+        },
+        dismissGroupUserAsk: async (groupId, askId) => {
+          await callPanel(scope.connection.rpc, 'workbenchDismissUserAsk', { groupId, askId })
           void workbenchState.refresh()
           const room = groupRooms.get(groupId)
           void room?.refresh()

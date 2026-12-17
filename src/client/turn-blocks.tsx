@@ -682,7 +682,7 @@ function liveViewportMask(canScrollUp: boolean, canScrollDown: boolean): string 
  *   it collapses back to one row + settled duration (D59); opening any non-tail,
  *   settled, or history thought renders uncapped in the 1.0.1 single-scroll flow.
  */
-const ThoughtView = memo(function ThoughtView({ text, part, liveTail, shimmer, duration, defaultOpen = false, boundedViewport = false, t }: {
+const ThoughtView = memo(function ThoughtView({ text, part, liveTail, shimmer, duration, defaultOpen = false, controlledOpen, onControlledToggle, boundedViewport = false, t }: {
   readonly text: string
   readonly part: 'head' | 'tail' | undefined
   /** True only while this thought is the live turn's trailing block. */
@@ -691,18 +691,24 @@ const ThoughtView = memo(function ThoughtView({ text, part, liveTail, shimmer, d
   readonly shimmer: boolean
   /** Settled duration text; absent for records before D59 and for a thought still running. */
   readonly duration: string | undefined
-  /** Bot full-session Process-First mode (D105): start expanded so thinking text is immediately readable. */
+  /** Uncontrolled initial open state (legacy callers). */
   readonly defaultOpen?: boolean
+  /** Universal current-step controlled open state (D154: last live block = current, else folded unless manually opened). */
+  readonly controlledOpen?: boolean
+  readonly onControlledToggle?: () => void
   /** Keep expanded settled thoughts inside a bounded scroll viewport (D105 Process-First mode). */
   readonly boundedViewport?: boolean
   readonly t: PanelTranslate
 }): ReactNode {
-  const [open, setOpen] = useState(defaultOpen)
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen)
   const [prevLiveTail, setPrevLiveTail] = useState(liveTail)
   if (prevLiveTail !== liveTail) {
     setPrevLiveTail(liveTail)
-    if (prevLiveTail && !liveTail && open && !defaultOpen) setOpen(false)
+    if (controlledOpen === undefined && prevLiveTail && !liveTail && uncontrolledOpen && !defaultOpen) {
+      setUncontrolledOpen(false)
+    }
   }
+  const open = controlledOpen ?? uncontrolledOpen
 
   const bodyRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -715,11 +721,16 @@ const ThoughtView = memo(function ThoughtView({ text, part, liveTail, shimmer, d
   const bounded = open && (liveTail || boundedViewport)
 
   const toggle = useCallback(() => {
-    setOpen(prev => {
+    if (onControlledToggle !== undefined) {
+      if (!open && liveTail) pausedRef.current = false
+      onControlledToggle()
+      return
+    }
+    setUncontrolledOpen(prev => {
       if (!prev && liveTail) pausedRef.current = false
       return !prev
     })
-  }, [liveTail])
+  }, [liveTail, onControlledToggle, open])
 
   const syncEdges = useCallback((el: HTMLDivElement) => {
     const canScrollUp = el.scrollTop > 1
@@ -1067,23 +1078,32 @@ export function formatToolRowTitle(block: ViewTool, command: string, t: PanelTra
   return block.title ?? block.name ?? block.toolCallId.slice(0, 8)
 }
 
-const ToolCard = memo(function ToolCard({ block, live, active, cwd, defaultOpen = false, onToggleOpen, t }: {
+const ToolCard = memo(function ToolCard({ block, live, active, cwd, defaultOpen = false, controlledOpen, onControlledToggle, onToggleOpen, t }: {
   readonly block: ViewTool
   readonly live: boolean
   readonly active: boolean
   readonly cwd?: string
   readonly defaultOpen?: boolean
+  /** Universal current-step controlled open state (D154: last live block = current, else folded unless manually opened). */
+  readonly controlledOpen?: boolean
+  readonly onControlledToggle?: () => void
   readonly onToggleOpen?: (toolCallId: string, open: boolean) => void
   readonly t: PanelTranslate
 }): ReactNode {
-  const [open, setOpen] = useState(defaultOpen)
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen)
+  const open = controlledOpen ?? uncontrolledOpen
   const toggle = useCallback(() => {
-    setOpen(value => {
+    if (onControlledToggle !== undefined) {
+      onToggleOpen?.(block.toolCallId, !open)
+      onControlledToggle()
+      return
+    }
+    setUncontrolledOpen(value => {
       const next = !value
       onToggleOpen?.(block.toolCallId, next)
       return next
     })
-  }, [block.toolCallId, onToggleOpen])
+  }, [block.toolCallId, onControlledToggle, onToggleOpen, open])
   const hasContent = (block.content?.length ?? 0) > 0
   // Zed: the raw output is only a fallback for a call that reported no content.
   const showRawOutput = !hasContent && block.rawOutput !== undefined
@@ -1481,7 +1501,7 @@ function useStableLiveGroupTitle(desired: ProcessGroupTitle, active: boolean): P
  *   independent bottom-follow while in-flight, opens at top when closed, `overscroll-behavior-y: auto`, zero sticky D49).
  */
 const ProcessGroupRow = memo(function ProcessGroupRow({
-  members, closed, live, active, hasTail, cwd, initialOpenTools, defaultOpen, onToolToggle, t,
+  members, closed, live, active, hasTail, cwd, initialOpenTools, defaultOpen, autoTrackCurrentStep = false, manualOpenStepKey, dismissedCurrentStepKey, onStepToggle, onToolToggle, t,
 }: {
   readonly members: readonly KeyedProcessMember[]
   readonly closed: boolean
@@ -1492,6 +1512,10 @@ const ProcessGroupRow = memo(function ProcessGroupRow({
   readonly cwd?: string
   readonly initialOpenTools?: ReadonlySet<string>
   readonly defaultOpen?: boolean
+  readonly autoTrackCurrentStep?: boolean
+  readonly manualOpenStepKey?: string
+  readonly dismissedCurrentStepKey?: string
+  readonly onStepToggle?: (key: string, isCurrent: boolean) => void
   readonly onToolToggle?: (toolCallId: string, open: boolean) => void
   readonly t: PanelTranslate
 }): ReactNode {
@@ -1599,14 +1623,20 @@ const ProcessGroupRow = memo(function ProcessGroupRow({
           <div ref={contentRef} style={styles.processGroupContent}>
             {members.map(({ key, block }, memberIndex) => {
               const tail = hasTail && memberIndex === members.length - 1
+              const isCurrent = live && tail && (block.kind === 'thought' || unfinished(block.status))
+              const stepControlled = autoTrackCurrentStep
+                ? (manualOpenStepKey === key || (isCurrent && dismissedCurrentStepKey !== key))
+                : undefined
               return block.kind === 'thought' ? (
                 <ThoughtView
                   key={key}
                   text={block.text}
                   part={keptPart(block.truncated)}
                   liveTail={live && tail}
-                  shimmer={live && active && tail}
+                  shimmer={live && tail && active}
                   duration={thoughtDuration(block, t)}
+                  controlledOpen={stepControlled}
+                  onControlledToggle={autoTrackCurrentStep && onStepToggle !== undefined ? () => { onStepToggle(key, isCurrent) } : undefined}
                   t={t}
                 />
               ) : (
@@ -1617,6 +1647,8 @@ const ProcessGroupRow = memo(function ProcessGroupRow({
                   active={active}
                   cwd={cwd}
                   defaultOpen={initialOpenTools?.has(block.toolCallId) === true}
+                  controlledOpen={stepControlled !== undefined ? (stepControlled || (manualOpenStepKey === undefined && initialOpenTools?.has(block.toolCallId) === true)) : undefined}
+                  onControlledToggle={autoTrackCurrentStep && onStepToggle !== undefined ? () => { onStepToggle(key, isCurrent) } : undefined}
                   onToggleOpen={onToolToggle}
                   t={t}
                 />
@@ -1692,8 +1724,31 @@ export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = fa
   const blocks = useStableBlocks(incoming)
   const segments = useStableSegments(blocks, live)
   const flatKeys = useMemo(() => (ungroupedProcess ? blockKeys(blocks) : undefined), [blocks, ungroupedProcess])
+  // D154: Universal "last block = current" auto-collapse for both thoughts and tools in workspace/room process views.
+  const autoTrackCurrentStep = ungroupedProcess || defaultExpandProcess
+  const [manualOpenStepKey, setManualOpenStepKey] = useState<string | undefined>(undefined)
+  const [dismissedCurrentStepKey, setDismissedCurrentStepKey] = useState<string | undefined>(undefined)
+  const handleStepToggle = useCallback((key: string, isCurrent: boolean) => {
+    if (isCurrent) {
+      setDismissedCurrentStepKey(prev => {
+        const currentlyOpen = manualOpenStepKey === key || prev !== key
+        if (currentlyOpen) {
+          setManualOpenStepKey(cur => (cur === key ? undefined : cur))
+          return key
+        }
+        setManualOpenStepKey(undefined)
+        return undefined
+      })
+      return
+    }
+    setManualOpenStepKey(prev => (prev === key ? undefined : key))
+  }, [manualOpenStepKey])
   const renderSingleBlock = (key: string, block: ViewBlock, index: number): ReactNode => {
     const tail = index === blocks.length - 1
+    const isCurrent = live && tail && (block.kind === 'thought' || (block.kind === 'tool' && unfinished(block.status)))
+    const stepControlled = autoTrackCurrentStep
+      ? (manualOpenStepKey === key || (isCurrent && dismissedCurrentStepKey !== key))
+      : undefined
     const prev = index > 0 ? blocks[index - 1] : undefined
     const next = index < blocks.length - 1 ? blocks[index + 1] : undefined
     switch (block.kind) {
@@ -1716,9 +1771,10 @@ export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = fa
             text={block.text}
             part={keptPart(block.truncated)}
             liveTail={live && tail}
-            shimmer={live && active && tail}
+            shimmer={live && tail && active}
             duration={thoughtDuration(block, t)}
-            defaultOpen={ungroupedProcess}
+            controlledOpen={stepControlled}
+            onControlledToggle={autoTrackCurrentStep ? () => { handleStepToggle(key, isCurrent) } : undefined}
             boundedViewport={ungroupedProcess}
             t={t}
           />
@@ -1734,6 +1790,8 @@ export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = fa
             active={active}
             cwd={cwd}
             defaultOpen={initialOpenTools?.has(block.toolCallId) === true}
+            controlledOpen={stepControlled !== undefined ? (stepControlled || (manualOpenStepKey === undefined && initialOpenTools?.has(block.toolCallId) === true)) : undefined}
+            onControlledToggle={autoTrackCurrentStep ? () => { handleStepToggle(key, isCurrent) } : undefined}
             onToggleOpen={onToolToggle}
             t={t}
           />
@@ -1761,6 +1819,10 @@ export const TurnBlocks = memo(function TurnBlocks({ blocks: incoming, live = fa
                   cwd={cwd}
                   initialOpenTools={initialOpenTools}
                   defaultOpen={defaultExpandProcess}
+                  autoTrackCurrentStep={autoTrackCurrentStep}
+                  manualOpenStepKey={manualOpenStepKey}
+                  dismissedCurrentStepKey={dismissedCurrentStepKey}
+                  onStepToggle={handleStepToggle}
                   onToolToggle={onToolToggle}
                   t={t}
                 />

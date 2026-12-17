@@ -29,8 +29,8 @@ import { openOrRevealHostPath, readWorkbenchFile, resolveWorkbenchPath, Workbenc
 import type { LiveFrame } from './live-buffer.js'
 import type { BackendSelectableOptions, ChatOptions } from './chat-options.js'
 import type { PermissionRequestResolver } from './permission-request.js'
-import { GroupAmbiguousMentionError, GroupBotDuplicateError, GroupFileSteerUnsupportedError, GroupFileUnsupportedBackendError, GroupHandoffError, GroupHostUnavailableError, GroupImageSteerUnsupportedError, GroupImageUnsupportedBackendError, GroupRevisionMismatchError, GroupUnknownMentionError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHandoffErrorReason, type GroupHostUnavailableReason, type GroupMemberAvailability, type PooledChatInfo, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
-import { GroupFileError, GroupImageError, parseBotMemory, type BotMemoryExcerptMeta, type BotMemorySections, type BotProfile, type GroupAttentionNotice, type GroupPostFile, type GroupPostImage, type GroupRecord, type GroupRoomEntry, type GroupSystemNotice, type GroupUserPost, type ProjectedGroupHandoff } from './bot-group-store.js'
+import { GroupAmbiguousMentionError, GroupBotDuplicateError, GroupFileSteerUnsupportedError, GroupFileUnsupportedBackendError, GroupHandoffError, GroupHostUnavailableError, GroupImageSteerUnsupportedError, GroupImageUnsupportedBackendError, GroupRevisionMismatchError, GroupUnknownMentionError, GroupUserAskError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHandoffErrorReason, type GroupHostUnavailableReason, type GroupMemberAvailability, type PooledChatInfo, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
+import { GroupFileError, GroupImageError, parseBotMemory, type BotMemoryExcerptMeta, type BotMemorySections, type BotProfile, type GroupAttentionNotice, type GroupPostFile, type GroupPostImage, type GroupRecord, type GroupRoomEntry, type GroupSystemNotice, type GroupUserPost, type ProjectedGroupHandoff, type ProjectedGroupUserAsk } from './bot-group-store.js'
 import type { PanelFeatures } from './panel-features.js'
 import { readSessionPresetFallback, restoreSessionDispatcherPreset, type SessionPresetFallback } from './preset-fallback.js'
 import { entryTeam } from './roster.js'
@@ -105,12 +105,14 @@ export interface PanelWorkbenchState {
   readonly groups: readonly GroupRecord[]
 }
 
-/** Read-only snapshot of a Group Room's pointer-only log + authoritative projected handoffs (D100 / D116). */
+/** Read-only snapshot of a Group Room's pointer-only log + authoritative projected handoffs & user asks (D100 / D116 / D151). */
 export interface PanelGroupPostsResult {
   readonly group: GroupRecord
   readonly entries: readonly GroupRoomEntry[]
   /** Authoritative host-projected handoff entities for this group (D116). */
   readonly handoffs?: readonly ProjectedGroupHandoff[]
+  /** Authoritative host-projected `ask_user` prompts for this group (D151). */
+  readonly userAsks?: readonly ProjectedGroupUserAsk[]
 }
 
 /** Result of posting a message to a Group Room over RPC (D100). */
@@ -169,6 +171,7 @@ export interface PanelGroupDomainResponse {
   readonly deletedTasks: readonly GroupTaskRecord[]
   readonly boards: readonly GroupBoardRecord[]
   readonly handoffs?: readonly ProjectedGroupHandoff[]
+  readonly userAsks?: readonly ProjectedGroupUserAsk[]
   readonly memberAvailability?: Readonly<Record<string, GroupMemberAvailability>>
   readonly attentionNotices?: readonly GroupAttentionNotice[]
 }
@@ -1181,10 +1184,11 @@ export class AcpResumePanelService extends TypertRemoteService {
       throw new RemoteError('gateway/bad-request', `acp-resume: limit must be an integer from 1 to ${MAX_TURNS_LIMIT}`, {})
     }
     const handoffs = this.pool.reconcileGroupHandoffs(groupId)
+    const userAsks = this.pool.reconcileGroupUserAsks(groupId)
     const rawEntries = this.pool.readGroupPosts(groupId, {
       ...(afterSeq === undefined ? {} : { afterSeq }),
       ...(limit === undefined ? {} : { limit }),
-    }).filter(entry => entry.kind !== 'handoff' && entry.kind !== 'handoff-migrated')
+    }).filter(entry => entry.kind !== 'handoff' && entry.kind !== 'handoff-migrated' && entry.kind !== 'user-ask')
     // F01: Classify generic `turn-failed` / `error` replies when the underlying backend or recent reconnect-failed event
     // proves authentication is required (or quota / upstream-unavailable) without echoing raw backend text (D31).
     let chatsById: Map<string, PooledChatInfo> | undefined
@@ -1223,6 +1227,7 @@ export class AcpResumePanelService extends TypertRemoteService {
       group: this.pool.projectGroup(group),
       entries,
       handoffs,
+      userAsks,
     }
   }
 
@@ -1528,6 +1533,9 @@ export class AcpResumePanelService extends TypertRemoteService {
           ...(error.memberName === undefined ? {} : { name: error.memberName }),
         })
       }
+      if (error instanceof GroupImageUnsupportedBackendError) {
+        throw new RemoteError('acp-resume/group-image-error', error.message, { reason: 'unsupported-backend' })
+      }
       if (error instanceof GroupFileUnsupportedBackendError) {
         throw new RemoteError('acp-resume/group-file-error', error.message, { reason: 'unsupported-backend' })
       }
@@ -1652,6 +1660,67 @@ export class AcpResumePanelService extends TypertRemoteService {
         })
       }
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not ignore handoff', {})
+    }
+  }
+
+  /** Human reply (option click or custom reply) to a pending `ask_user` prompt (owner-only, D151). */
+  @Remote
+  workbenchReplyUserAsk(
+    groupId: string,
+    askId: string,
+    text: string,
+    chosenOption?: string,
+    viaFocus?: boolean,
+  ): { readonly ask: ProjectedGroupUserAsk; readonly post: GroupUserPost } {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
+    }
+    if (typeof askId !== 'string' || askId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: askId must be a non-empty string', {})
+    }
+    if (typeof text !== 'string' || text.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: reply text must be a non-empty string', {})
+    }
+    try {
+      const result = this.pool.replyGroupUserAsk({
+        groupId: groupId.trim(),
+        askId: askId.trim(),
+        text: text.trim(),
+        ...(typeof chosenOption === 'string' && chosenOption.trim() !== '' ? { chosenOption: chosenOption.trim() } : {}),
+        ...(viaFocus === true ? { viaFocus: true } : {}),
+        ...(this.backendStatus === undefined ? {} : { backendStatus: this.backendStatus.snapshot() }),
+      })
+      return { ask: result.ask, post: result.post }
+    } catch (error: unknown) {
+      if (error instanceof GroupUserAskError) {
+        throw new RemoteError('gateway/bad-request', error.message, {})
+      }
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not reply to user ask', {})
+    }
+  }
+
+  /** Human dismissal of a pending `ask_user` prompt (owner-only, zero wakes, D151). */
+  @Remote
+  workbenchDismissUserAsk(
+    groupId: string,
+    askId: string,
+  ): { readonly ask: ProjectedGroupUserAsk } {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
+    }
+    if (typeof askId !== 'string' || askId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: askId must be a non-empty string', {})
+    }
+    try {
+      const ask = this.pool.dismissGroupUserAsk(groupId.trim(), askId.trim())
+      return { ask }
+    } catch (error: unknown) {
+      if (error instanceof GroupUserAskError) {
+        throw new RemoteError('gateway/bad-request', error.message, {})
+      }
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not dismiss user ask', {})
     }
   }
 
@@ -2073,6 +2142,46 @@ export class AcpResumePanelService extends TypertRemoteService {
     }
   }
 
+  /** Read a saved group non-image file attachment for preview & download (D153, owner-only). */
+  @Remote
+  workbenchReadGroupFile(
+    groupId: string,
+    path: string,
+  ): import('./bot-group-store.js').GroupFileReadResult {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '' || typeof path !== 'string' || path.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId and path must be non-empty strings', {})
+    }
+    try {
+      return this.pool.readGroupFile(groupId, path)
+    } catch (error: unknown) {
+      if (error instanceof GroupFileError) {
+        throw new RemoteError('acp-resume/group-file-error', error.message, { reason: error.code })
+      }
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not read group file', {})
+    }
+  }
+
+  /** Read a saved standalone direct-chat non-image file attachment for preview & download (D153, owner-only). */
+  @Remote
+  workbenchReadChatFile(
+    chatId: string,
+    path: string,
+  ): import('./bot-group-store.js').GroupFileReadResult {
+    const id = this.workbenchChat(chatId)
+    if (typeof path !== 'string' || path.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: path must be a non-empty string', {})
+    }
+    try {
+      return this.pool.readChatFile(id, path)
+    } catch (error: unknown) {
+      if (error instanceof GroupFileError) {
+        throw new RemoteError('acp-resume/group-file-error', error.message, { reason: error.code })
+      }
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not read chat file', {})
+    }
+  }
+
   /** Retry ONE failed Bot reply in a Group Room without re-parsing `@` or adding a duplicate user post (D100 Round-2 P0 #1). */
   @Remote
   workbenchRetryGroupReply(groupId: string, chatId: string, replySeq: number): PanelGroupRetryResult {
@@ -2195,6 +2304,18 @@ export class AcpResumePanelService extends TypertRemoteService {
       try {
         await started
       } catch (error: unknown) {
+        if (error instanceof GroupImageUnsupportedBackendError) {
+          throw new RemoteError('acp-resume/group-image-error', error.message, { reason: 'unsupported-backend' })
+        }
+        if (error instanceof GroupImageError) {
+          throw new RemoteError('acp-resume/group-image-error', error.message, { reason: error.reason })
+        }
+        if (error instanceof GroupFileUnsupportedBackendError) {
+          throw new RemoteError('acp-resume/group-file-error', error.message, { reason: 'unsupported-backend' })
+        }
+        if (error instanceof GroupFileError) {
+          throw new RemoteError('acp-resume/group-file-error', error.message, { reason: error.code })
+        }
         throw this.mapStartError(error)
       }
     } else {

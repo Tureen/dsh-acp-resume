@@ -41,10 +41,10 @@ export type PanelMethod =
   | 'workbenchChatOptions' | 'workbenchSetChatModel' | 'workbenchSetChatEffort' | 'workbenchBackendOptions'
   | 'workbenchState' | 'workbenchGroupPosts'
   | 'workbenchCreateBot' | 'workbenchUpdateBot' | 'workbenchReadBotMemory' | 'workbenchAppendBotMemory' | 'workbenchStartBotChat' | 'workbenchDeleteBot'
-  | 'workbenchCreateGroup' | 'workbenchUpdateGroup' | 'workbenchAddGroupMember' | 'workbenchAddGroupBot' | 'workbenchRemoveGroupMember' | 'workbenchDeleteGroup' | 'workbenchPostGroupMessage' | 'workbenchRetryGroupReply' | 'workbenchApproveHandoff' | 'workbenchIgnoreHandoff' | 'workbenchWakeTaskMember' | 'workbenchGroupQuota'
+  | 'workbenchCreateGroup' | 'workbenchUpdateGroup' | 'workbenchAddGroupMember' | 'workbenchAddGroupBot' | 'workbenchRemoveGroupMember' | 'workbenchDeleteGroup' | 'workbenchPostGroupMessage' | 'workbenchRetryGroupReply' | 'workbenchApproveHandoff' | 'workbenchIgnoreHandoff' | 'workbenchReplyUserAsk' | 'workbenchDismissUserAsk' | 'workbenchWakeTaskMember' | 'workbenchGroupQuota'
   | 'workbenchGroupDomain' | 'workbenchClearGroupBoard' | 'workbenchPurgeGroupTask' | 'workbenchReadFile' | 'workbenchOpenPath'
   | 'workbenchUploadGroupImage' | 'workbenchReadGroupImage' | 'workbenchUploadChatImage' | 'workbenchReadChatImage'
-  | 'workbenchUploadGroupFile' | 'workbenchUploadChatFile'
+  | 'workbenchUploadGroupFile' | 'workbenchUploadChatFile' | 'workbenchReadGroupFile' | 'workbenchReadChatFile'
 
 /** The updated panel can only use owner-aware methods on a reloaded host. */
 export class HostReloadRequired extends Error {}
@@ -79,6 +79,23 @@ export function panelChatActionError(
       case 'acp-resume/no-in-flight': return { message: t('composerErrorNoInFlight') }
       case 'acp-resume/workbench-forbidden':
       case 'remote-access/denied': return { message: t('composerErrorWorkbenchForbidden'), showOpenOwner: true }
+      case 'acp-resume/group-file-error': {
+        const rawReason = typeof error.details === 'object' && error.details !== null ? Reflect.get(error.details, 'reason') : undefined
+        const reason = typeof rawReason === 'string' ? rawReason : ''
+        if (reason === 'unsupported-backend') return { message: t('roomFileUnsupportedByBackend') }
+        if (reason === 'too-large') return { message: t('roomFileTooLarge', { name: '' }) }
+        if (reason === 'not-found') return { message: t('roomFileExpiredError') }
+        return { message: t('roomFileUploadFailed') }
+      }
+      case 'acp-resume/group-image-error': {
+        const rawReason = typeof error.details === 'object' && error.details !== null ? Reflect.get(error.details, 'reason') : undefined
+        const reason = typeof rawReason === 'string' ? rawReason : ''
+        if (reason === 'unsupported-backend') return { message: t('roomImageUnsupportedByBackend') }
+        if (reason === 'too-large') return { message: t('roomImageTooLarge', { name: '' }) }
+        if (reason === 'unsupported-type') return { message: t('roomImageUnsupportedType') }
+        if (reason === 'not-found') return { message: t('roomImageExpiredError') }
+        return { message: t('roomImageUploadFailed') }
+      }
     }
     if (hasStructuredStartError(error)) {
       const formatted = formatWorkbenchActionError(error, t)

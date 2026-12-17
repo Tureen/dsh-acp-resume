@@ -2460,3 +2460,21 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
   6. **Codex `model-required` 建 Bot 选模型（A + B）**：`isBackendSelectableInPicker(..., { allowModelRequired: true })` 放开未配默认模型的 Codex（标琥珀「待选模型」），通过 `probeCodexChoices` / `probeBackendModelOptions` 按需拉取 `model/list`，无模型时阻断提交，选定显式 `model` 后放行 `BackendReadinessService.select`、`pool` 发消息准入及 `UsageService` 账号额度读取（`isBackendEligibleForUsage`）；README 补最小配置兜底。
   7. **设置弹窗统一高度骨架与长内容收口**：核对 DSH 原生 `Modal`（`_7dXmda_dialog`）无 `max-height` 与主体滚动约束，4 个工作台表单弹窗（新建/设置 Bot、新建/设置组）与跨组 Fork/首次入组确认弹窗统一挂载 `WORKBENCH_MODAL_DIALOG_CLASS` / `WORKBENCH_MODAL_CONTENT_CLASS`（`width: min(440px, calc(100vw - 48px))`、`max-height: min(85vh, 760px)`、主体 `overflow-y: auto`、底栏 `flex-shrink: 0` 常驻）；8 KB 只读长期记忆默认折前 3 行 + 「展开全文（N 字）」，展开进独立 220px 内滚动区不撑弹窗；长远端会话 ID 中间省略（`formatMiddleEllipsis`）+ hover 全显 + 一键复制完整 ID；职责 `textarea` 固定 `rows={3}` + `maxHeight: 140` 内滚动；群组设置成员/候选列表各自独立内滚动。
 
+
+### D151 · Bot 停下来向人提问（`ask_user` MCP 工具与「等你回复」闭环）（2026-12-17，2.1.8）
+- **依据**：三后端实测 ACP v1 在 Bot 停下来向用户提问时全部返回普通 `stopReason: "end_turn"`（无 `waiting_for_input` 协议态）；用户将设计三点委托主设计拍板。设计文档 `docs/design/D151-BOT-ASKING-USER.md`。
+- **决策**（主设计拍板 3 项 + TTL）：
+  1. **独立 `ask_user` 工具（不并入 `propose_handoff(target:"user")`）**：交接是 Bot→Bot 移交工作事项与审批唤醒，`ask_user` 是 Bot→人请求决策（无任务归属、零队友唤醒、无「允许/忽略」语义），独立契约避免参数与状态机耦合。
+  2. **支持 `options[]` 快捷按钮（≤4 项、每项 ≤40 字）一步直发**：点击即以人授权方式发出带 `↩ 回复你的提问: <截断问题>` 的标准用户消息并标记 `resolvedBy: 'user'` 自动消卡；同时提供「回复」钮（聚焦输入框、`@` 目标 Bot、挂引用条）与「忽略」钮；不做正文启发式回落，彻底杜绝误报。
+  3. **覆盖群组 + 专注直聊（复用群 MCP 桥），未入组独立直聊首期不新拉桥**：专注直聊顶栏同步呈现琥珀「等你回复」徽标与置顶提问条，零额外进程与持久化基建。
+  4. **不设 30 分钟自动过期**：落盘为平行于交接的 `kind: 'user-ask'` 事件，保持 `pending` 直至用户回复、忽略、Bot 移出群或重置会话（`superseded`），防止用户离开片刻丢失决策点；并入左列与右栏琥珀 `decisionCount`。
+
+### D152 · 运行中锚点药丸跨群分组与悬浮群名（2026-12-17，2.1.8）
+- **依据**：设计审视 `docs/design/D152-RUNNING-ANCHOR-CROSS-GROUP.md`，用户委托主设计拍板。
+- **决策**：保留全局药丸语义与简洁 `运行中 N` 文案；弹层列表增加非空分组头「当前群 / 其他群 / 直聊」（当前群 0 运行时省略「当前群」空分组，不画空骨架），每行悬浮 `title` 明确标注目标群名或直聊去向，并保持跨分组键盘导航。
+
+### D153 · 群组与直聊图片/附件全链路显示、预览下载与拒附件行内显因（2026-12-17，2.1.8）
+- **决策**：群房间与专注直聊补齐本地乐观用户帖（发送瞬间即显贴图与附件 chip）；`DetailUserImageThumb` 加载/失败态不再返回空节点；用户帖附件 chip 统一为可点击按钮并复用只读预览弹窗支持文本预览与二进制下载（新增 owner-only `workbenchReadGroupFile` / `workbenchReadChatFile`）；冷启动命中 `embeddedContext: false` 时行内展示「该后端不支持附件」，隐藏无效重试按钮。
+
+### D154 · 时间线步骤通用「最后一块 = 当前」自动折叠（2026-12-17，2.1.8）
+- **决策**：采纳用户纠正的通用规则——运行中时间线仅最后一块活跃步骤（末尾思考块或末尾运行中工具块）自动展开，任意新步骤到达即自动将前一步折为 1 行（思考为「思考过程 · 首句摘要」，工具为单行），轮次结算后全部步骤折叠；用户手动展开的步骤在后续步骤到达与结算时保持不收（遵循 D105 单展开、零 CSS 动画）。

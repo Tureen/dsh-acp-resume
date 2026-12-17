@@ -18,7 +18,7 @@
  */
 
 export interface ImplicitGroupReplyEntry {
-  readonly kind: 'post' | 'reply' | 'system' | 'handoff' | 'handoff-migrated'
+  readonly kind: 'post' | 'reply' | 'system' | 'handoff' | 'handoff-migrated' | 'user-ask'
   readonly seq?: number
   readonly inReplyToSeq?: number
   readonly chatId?: string

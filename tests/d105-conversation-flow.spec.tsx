@@ -469,8 +469,9 @@ describe('D105 Conversation Flow Stance, Element Subtraction, Deliverables, Runn
     })
     // ZERO ProcessGroupRow wrapper in Bot Full Session!
     expect(botView.container.querySelector('[data-process-group]')).toBeNull()
-    // Thought opens expanded by default!
-    expect(botView.container.querySelector('[data-block="thought"][data-open]')).not.toBeNull()
+    // D154 (revises D105): Settled thoughts start folded to 1 line (no current live step); clicking opens full body.
+    expect(botView.container.querySelector('[data-block="thought"]')).not.toBeNull()
+    expect(botView.container.querySelector('[data-block="thought"][data-open]')).toBeNull()
     // D123 Decision #2 (revises D105/D107): Final reply is ALWAYS visible directly (no reply-fold control)!
     expect(botView.container.querySelector('[data-bot-detail-reply-fold="1"]')).toBeNull()
     expect(botView.container.querySelector('[data-turn-reply-body]')?.textContent).toContain('已完成路由分析')

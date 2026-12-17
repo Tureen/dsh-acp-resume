@@ -10,6 +10,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Button: ({ children, onClick, disabled, ...rest }: Record<string, unknown> & { children?: ReactNode; onClick?: () => void; disabled?: boolean }) => (
     <button type="button" disabled={disabled} onClick={onClick} {...rest}>{children}</button>
   ),
+  FileTypeIcon: ({ path }: { path: string }) => <svg data-file-type-icon={path} aria-hidden="true" />,
   IconArrowRightOutlineRegular: () => <svg data-icon="arrow-right" aria-hidden="true" />,
   IconArrowUpOutlineRegular: () => <svg data-icon="arrow-up" aria-hidden="true" />,
   IconAttachmentOutlineRegular: () => <svg data-icon="attachment" aria-hidden="true" />,

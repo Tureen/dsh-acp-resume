@@ -145,7 +145,8 @@ export interface PanelGroupRecord {
   readonly revision?: number
   readonly blockedTaskCount?: number
   readonly pendingHandoffCount?: number
-  /** Tier-1 decision count: pending handoffs + unlinked blocked tasks (D116 Block C). */
+  readonly pendingUserAskCount?: number
+  /** Tier-1 decision count: pending handoffs + active expired handoffs + pending user asks (D116/D149/D151). */
   readonly decisionCount?: number
   /** Tier-2 attention count: member error/abort + 2h cap release + ignored handoffs (D116 Block C). */
   readonly attentionCount?: number
@@ -389,7 +390,25 @@ export interface PanelGroupAttentionNotice {
   readonly handoffId?: string
 }
 
-/** Snapshot of one Group's shared domain (tasks + deleted tasks + per-member boards + handoffs + availability + attention notices, D101-B / D101-C / D116). */
+/** Authoritative host-projected `ask_user` prompt in one Group (D151). */
+export interface PanelGroupUserAsk {
+  readonly askId: string
+  readonly fromChatId: string
+  readonly fromName: string
+  readonly question: string
+  readonly context?: string
+  readonly options?: readonly string[]
+  readonly sourceReplySeq?: number
+  readonly state: 'pending' | 'replied' | 'dismissed' | 'superseded'
+  readonly replyPostSeq?: number
+  readonly chosenOption?: string
+  readonly resolvedBy?: 'user'
+  readonly reason?: 'user-replied' | 'user-option' | 'user-dismissed' | 'bot-removed' | 'session-reset'
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+/** Snapshot of one Group's shared domain (tasks + deleted tasks + per-member boards + handoffs + userAsks + availability + attention notices, D101-B / D101-C / D116 / D151). */
 export interface GroupDomainSnapshot {
   readonly status: 'loading' | 'ready' | 'error' | 'gone'
   readonly tasksRevision: number
@@ -397,6 +416,7 @@ export interface GroupDomainSnapshot {
   readonly deletedTasks: readonly PanelGroupTask[]
   readonly boards: readonly PanelGroupBoard[]
   readonly handoffs?: readonly PanelGroupHandoff[]
+  readonly userAsks?: readonly PanelGroupUserAsk[]
   readonly memberAvailability?: Readonly<Record<string, PanelGroupMemberAvailability>>
   readonly attentionNotices?: readonly PanelGroupAttentionNotice[]
   readonly error?: string
@@ -444,12 +464,13 @@ export interface WorkbenchStateSnapshot {
   readonly fetchedAt?: number
 }
 
-/** Snapshot of one Group Room's stream + authoritative projected handoffs (D100 / D116). */
+/** Snapshot of one Group Room's stream + authoritative projected handoffs & user asks (D100 / D116 / D151). */
 export interface GroupRoomSnapshot {
   readonly status: 'loading' | 'ready' | 'error' | 'gone'
   readonly group?: PanelGroupRecord
   readonly entries: readonly PanelGroupRoomEntry[]
   readonly handoffs?: readonly PanelGroupHandoff[]
+  readonly userAsks?: readonly PanelGroupUserAsk[]
   readonly error?: string
   readonly fetchedAt?: number
 }

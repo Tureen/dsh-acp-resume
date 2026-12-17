@@ -21,6 +21,7 @@ import {
   CARD_HOVER_FOOTER_CLASS,
   CARD_HOVER_FOOTER_STYLE,
   CARD_SURFACE,
+  FileTypeIcon,
   FONT_SIZE_BODY,
   FONT_SIZE_MICRO,
   FONT_SIZE_SECONDARY,
@@ -629,15 +630,76 @@ function previewPromptText(text: string, maxLines = LONG_PROMPT_COLLAPSE_LINES, 
   return lines.length > maxLines ? `${slice.trimEnd()}…` : slice
 }
 
+/** Format attachment byte size consistently across Group Room & Direct Chat (D153). */
+export function formatAttachmentFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+/**
+ * Unified clickable file attachment chip shared by Group Room & Direct Chat user posts (D153).
+ * Visually aligned with Bot reply deliverable chips (`FileTypeIcon` + filename ellipsis + muted byte size).
+ */
+export const UserPostAttachmentFileChip = memo(function UserPostAttachmentFileChip({
+  file,
+  onClick,
+}: {
+  readonly file: import('./face.ts').PanelGroupPostFile
+  readonly onClick?: () => void
+}): ReactNode {
+  return (
+    <button
+      type="button"
+      data-post-file-chip=""
+      data-post-file-path={file.path}
+      title={file.name}
+      disabled={onClick === undefined}
+      onClick={e => {
+        if (onClick === undefined) return
+        e.stopPropagation()
+        onClick()
+      }}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 5,
+        height: 24,
+        padding: '0 8px',
+        borderRadius: 'var(--dsw-radius-sm, 6px)',
+        border: '0.5px solid var(--dsw-alias-border-l2)',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        font: 'inherit',
+        fontSize: FONT_SIZE_MICRO,
+        lineHeight: '18px',
+        color: 'var(--dsw-alias-label-secondary)',
+        cursor: onClick === undefined ? 'default' : 'pointer',
+        maxWidth: 'min(260px, 100%)',
+        minWidth: 0,
+      }}
+    >
+      {typeof FileTypeIcon === 'function' ? <FileTypeIcon path={file.name} size={13} /> : null}
+      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0, flex: '0 1 auto' }}>
+        {file.name}
+      </span>
+      <span style={{ color: 'var(--dsw-alias-label-tertiary)', flex: 'none', whiteSpace: 'nowrap' }}>
+        {formatAttachmentFileSize(file.size)}
+      </span>
+    </button>
+  )
+})
+
 /**
  * Unified right-aligned user message row shared by `GroupRoomView` and `ChatDetail` (D101-D / D103):
  * - Zero "你 / You" author top row.
  * - Neutral DSH surface (`--dsw-alias-card-fill` + `0.5px border-l2` + `--dsw-radius-md`).
  * - Body typography 100% identical to Bot reply (`--dsw-font-family`, 14px, 400, 24px line-height).
  * - Long prompts fold cleanly (Group Room: ≥3 lines or >160 chars -> 1st line + 「查看指令」; 1:1 ChatDetail: ≥6 lines or >420 chars).
+ * - Optional `attachments` slot stays visible below text even when long text is folded (D153).
  */
 export const ConversationUserRow = memo(function ConversationUserRow({
   children,
+  attachments,
   collapsedPreview,
   rawText,
   collapsibleLongText = false,
@@ -651,6 +713,8 @@ export const ConversationUserRow = memo(function ConversationUserRow({
   t,
 }: {
   readonly children?: ReactNode
+  /** Attachments (images / files) rendered inside the bubble below text; never hidden by long-text folding (D153). */
+  readonly attachments?: ReactNode
   /** Optional formatted 1-line preview used when `children` is supplied and the prompt is folded (e.g. `@mention` chips). */
   readonly collapsedPreview?: ReactNode
   /** Plain text for long-prompt auto-folding (used by both `GroupRoomView` and `ChatDetail`). */
@@ -752,9 +816,11 @@ export const ConversationUserRow = memo(function ConversationUserRow({
           </>
         ) : (
           <>
-            <div style={styles.userText} data-conversation-user-text="">
-              {children ?? displayText}
-            </div>
+            {children !== undefined || (displayText !== undefined && displayText !== '') ? (
+              <div style={styles.userText} data-conversation-user-text="">
+                {children ?? displayText}
+              </div>
+            ) : null}
             {long ? (
               <Button
                 size="sm"
@@ -769,6 +835,7 @@ export const ConversationUserRow = memo(function ConversationUserRow({
             ) : null}
           </>
         )}
+        {attachments !== undefined && attachments !== null ? attachments : null}
       </div>
       {footer !== undefined && footer !== null ? (
         <div

@@ -191,6 +191,7 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
       'propose_handoff',
       'claim_handoff',
       'decline_handoff',
+      'ask_user',
     ])
     const listPeersDesc = tools.find(t => t.name === 'list_group_peers')!.description
     expect(listPeersDesc).toContain('Release Desk')

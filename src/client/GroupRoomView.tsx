@@ -23,7 +23,7 @@ import { BotAvatar, type BotAvatarBadgeKind } from './bot-avatar.tsx'
 import { ChatSettingsForm } from './ChatSettings.tsx'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import { GroupMemberMenu, type GroupMemberMenuItem } from './group-member-menu.tsx'
-import { AcpMarkdownLinks, resolveChatFilePath, type OpenWorkspacePathFn, type WorkbenchFilePreviewRequest } from './markdown-links.tsx'
+import { AcpMarkdownLinks, resolveChatFilePath, type OpenWorkspacePathFn, type WorkbenchAttachmentPreviewTarget, type WorkbenchFilePreviewRequest } from './markdown-links.tsx'
 import { RoomActivityChips, SharedDomainPanel, type SharedDomainFocusBotInfo, type SharedDomainHandoffMember, type SharedDomainHighlight } from './SharedDomainPanel.tsx'
 import { chatDotState, ChatStateDot, LiveElapsed } from './ChatsPanel.tsx'
 import {
@@ -34,6 +34,7 @@ import {
   FlowTurnRail,
   JumpToBottomButton,
   READING_COLUMN_STYLE,
+  UserPostAttachmentFileChip,
   useContinuousChatScroll,
   VirtualizedFlowList,
   type FlowTurnRailItem,
@@ -101,6 +102,7 @@ import type {
   PanelGroupRecord,
   PanelGroupReplyPost,
   PanelGroupRoomEntry,
+  PanelGroupUserAsk,
   PanelGroupUserPost,
 } from './face.ts'
 
@@ -2036,7 +2038,9 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   now,
   focusMode = false,
   justSent = false,
+  pending = false,
   onReadImage,
+  onPreviewAttachment,
   onOpenLightbox,
   t,
 }: {
@@ -2046,7 +2050,10 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   readonly focusMode?: boolean
   /** Keep the user-post footer visible for 2s immediately after local send (2.1.2). */
   readonly justSent?: boolean
+  /** True while the post is an optimistic local bubble awaiting host echo (D153). */
+  readonly pending?: boolean
   readonly onReadImage?: (groupId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
+  readonly onPreviewAttachment?: (target: WorkbenchAttachmentPreviewTarget) => void
   readonly onOpenLightbox: (src: string, alt: string) => void
   readonly t: PanelTranslate
 }): ReactNode {
@@ -2094,29 +2101,11 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   const filesNode = files.length > 0 ? (
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: (displayText !== '' || images.length > 0) ? 6 : 0 }} data-room-post-files="">
       {files.map((file, idx) => (
-        <span
+        <UserPostAttachmentFileChip
           key={`${file.path}:${idx}`}
-          data-post-file-chip=""
-          title={file.name}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 4,
-            padding: '2px 8px',
-            borderRadius: 6,
-            border: '0.5px solid var(--dsw-alias-border-l2)',
-            background: 'var(--dsw-alias-bg-layer-1)',
-            fontSize: FONT_SIZE_MICRO,
-            color: 'var(--dsw-alias-label-secondary)',
-            maxWidth: 240,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          <span>{file.name}</span>
-          <span style={{ color: 'var(--dsw-alias-label-tertiary)' }}>{formatRoomAttachmentBytes(file.size)}</span>
-        </span>
+          file={file}
+          onClick={onPreviewAttachment === undefined ? undefined : () => { onPreviewAttachment({ scope: 'group', ownerId: groupId, file }) }}
+        />
       ))}
     </div>
   ) : null
@@ -2203,26 +2192,31 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
     )
   }
 
+  const attachmentsNode = imagesNode !== null || filesNode !== null ? (
+    <>
+      {imagesNode}
+      {filesNode}
+    </>
+  ) : undefined
+
   return (
     <ConversationUserRow
       rawText={displayText}
-      collapsibleLongText={images.length === 0 && files.length === 0}
+      collapsibleLongText={displayText !== ''}
       collapseLines={GROUP_USER_FOLD_LINES}
       collapseChars={GROUP_USER_FOLD_CHARS}
       collapsedPreview={firstLine}
-      alwaysShowFooter={justSent}
+      attachments={attachmentsNode}
+      alwaysShowFooter={justSent || pending}
       dataAttributes={{
-        'data-room-post': String(entry.seq),
+        'data-room-post': pending ? undefined : String(entry.seq),
+        'data-room-post-pending': pending ? '' : undefined,
         'data-room-memo': isMemo ? '' : undefined,
         'data-room-steered': isSteer ? '' : undefined,
       }}
       footer={footerNode}
       t={t}
-    >
-      {displayText !== '' ? <span>{displayText}</span> : null}
-      {imagesNode}
-      {filesNode}
-    </ConversationUserRow>
+    />
   )
 })
 
@@ -2808,6 +2802,7 @@ function ReplyDeliverablesFiles({
   cwd,
   files,
   onPreviewFile,
+  onPreviewAttachment,
   onOpenWorkspacePath,
   t,
 }: {
@@ -2815,6 +2810,8 @@ function ReplyDeliverablesFiles({
   readonly cwd: string
   readonly files: readonly PanelGroupChangedFile[]
   readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
+  /** D153: Open read-only preview & download modal for a user-attached non-image file. */
+  readonly onPreviewAttachment?: (target: WorkbenchAttachmentPreviewTarget) => void
   readonly onOpenWorkspacePath?: OpenWorkspacePathFn
   readonly t: PanelTranslate
 }): ReactNode {
@@ -2978,6 +2975,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
   onRetry,
   onSelectActivity,
   onPreviewFile,
+  onPreviewAttachment,
   onOpenWorkspacePath,
   sourceFor,
   t,
@@ -3016,6 +3014,8 @@ const GroupReplyCard = memo(function GroupReplyCard({
   readonly onRetry?: (entry: PanelGroupReplyPost) => void
   readonly onSelectActivity?: (target: { readonly kind: 'task' | 'board'; readonly id: string }) => void
   readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
+  /** D153: Open read-only preview & download modal for a user-attached non-image file. */
+  readonly onPreviewAttachment?: (target: WorkbenchAttachmentPreviewTarget) => void
   readonly onOpenWorkspacePath?: OpenWorkspacePathFn
   readonly sourceFor: (chatId: string) => DetailSource
   readonly t: PanelTranslate
@@ -3552,6 +3552,10 @@ const GroupReplyCard = memo(function GroupReplyCard({
           {!hasMainOutput ? (
             entry.error === 'auth-required' ? (
               <p style={styles.errorText}>{authGuideForBackend(backendDisplay, t)}</p>
+            ) : entry.error === 'file-unsupported-backend' ? (
+              <p style={styles.errorText}>{t('roomFileUnsupportedByBackend')}</p>
+            ) : entry.error === 'image-unsupported-backend' ? (
+              <p style={styles.errorText}>{t('roomImageUnsupportedByBackend')}</p>
             ) : entry.errorDetails !== undefined ? (
               <WorkbenchErrorBanner
                 error={formatWorkbenchActionError({ code: 'acp-resume/start-failed', details: entry.errorDetails }, t)}
@@ -3562,7 +3566,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
               <p style={styles.errorText}>{t('roomReplyError')}</p>
             )
           ) : null}
-          {onRetry !== undefined && !memberInFlight && !authorDeleted ? (
+          {onRetry !== undefined && !memberInFlight && !authorDeleted && entry.error !== 'file-unsupported-backend' && entry.error !== 'image-unsupported-backend' ? (
             <Button size="sm" variant="outline" data-room-retry-reply={entry.seq} onClick={handleRetry}>
               {t('roomRetrySend')}
             </Button>
@@ -4255,6 +4259,15 @@ export interface GroupRoomViewProps {
   }) => Promise<{ readonly alreadyApproved: boolean; readonly noOp?: boolean }>
   /** Persist an `ignored` decision for a pending handoff (D116 #18). */
   readonly onIgnoreHandoff?: (groupId: string, handoffId: string) => Promise<void>
+  /** D151: Reply to a pending `ask_user` prompt via quick option button or quoted reply. */
+  readonly onReplyUserAsk?: (
+    askId: string,
+    text: string,
+    chosenOption?: string,
+    viaFocus?: boolean,
+  ) => Promise<void>
+  /** D151: Dismiss a pending `ask_user` prompt (`resolvedBy: 'user'`, zero wakes). */
+  readonly onDismissUserAsk?: (askId: string) => Promise<void>
   readonly onWakeTaskMember?: (groupId: string, taskId: string, targetChatId: string) => Promise<void>
   readonly onReadGroupQuota?: (groupId: string, refresh?: boolean) => Promise<import('./face.ts').PanelGroupQuotaResponse>
   /** Optional external locate request when the user clicks a running Bot's mini avatar in the left rail (D105 §0). */
@@ -4288,6 +4301,8 @@ export interface GroupRoomViewProps {
   /** S1: Open Bot Settings modal from Focus Direct View header. */
   readonly onOpenBotSettings?: (botId: string) => void
   readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
+  /** D153: Open read-only preview & download modal for a user-attached non-image file. */
+  readonly onPreviewAttachment?: (target: WorkbenchAttachmentPreviewTarget) => void
   readonly onOpenWorkspacePath?: OpenWorkspacePathFn
   /** 1.9.4: Save a pasted/dropped/picked image under `groups/<groupId>/images/<uuid>.<ext>`. */
   readonly onUploadImage?: (
@@ -4354,6 +4369,26 @@ function mapHandoffError(error: unknown, fallbackTargetName: string | undefined,
 const EMPTY_DOMAIN_SNAP = { status: 'loading' as const, tasksRevision: 0, tasks: [], deletedTasks: [], boards: [] }
 const EMPTY_DOMAIN_GET = () => EMPTY_DOMAIN_SNAP
 
+function formatClientAskQuotePrefix(question: string): string {
+  const singleLine = question.replace(/\s+/g, ' ').trim()
+  const clipped = singleLine.length > 80 ? `${singleLine.slice(0, 79)}…` : singleLine
+  return `↩ 回复你的提问: ${clipped}`
+}
+
+function attachAskQuoteToOutgoingText(text: string, ask: PanelGroupUserAsk, focusMode: boolean): string {
+  const quoteLine = formatClientAskQuotePrefix(ask.question)
+  if (text.includes(quoteLine)) return text
+  if (!focusMode) {
+    const leadingMention = /^(@[^\s]+(?:\s+|$))/.exec(text)
+    if (leadingMention !== null) {
+      const prefix = leadingMention[1]!
+      const rest = text.slice(prefix.length).trimStart()
+      return `${prefix.trimEnd()} ${quoteLine}\n${rest}`
+    }
+  }
+  return `${quoteLine}\n${text}`
+}
+
 /** Single-stream Group Room view for a workbench Group (D100 + D101-D continuous flow). */
 export function GroupRoomView({
   group,
@@ -4369,6 +4404,8 @@ export function GroupRoomView({
   onResetSession,
   onApproveHandoff,
   onIgnoreHandoff,
+  onReplyUserAsk,
+  onDismissUserAsk,
   onWakeTaskMember,
   onReadGroupQuota,
   locateRunningChat,
@@ -4386,6 +4423,7 @@ export function GroupRoomView({
   settings,
   onOpenBotSettings,
   onPreviewFile,
+  onPreviewAttachment,
   onOpenWorkspacePath,
   onUploadImage,
   onUploadFile,
@@ -4427,19 +4465,52 @@ export function GroupRoomView({
     })
   }, [])
 
-  // Reset expanded card when switching groups or toggling Focus Direct View (S1).
+  // D153: Local optimistic user post shown immediately on send (including pasted images & file chips)
+  // before `onPostMessage`/`onSendDirectMessage` + `source.refresh()` echoes the persisted post.
+  const [optimisticPost, setOptimisticPost] = useState<{
+    readonly entry: PanelGroupUserPost
+    readonly baselineSeq: number
+    readonly serverSeq?: number
+  } | undefined>(undefined)
+
+  // D151: Pending `ask_user` quote currently attached to composer via clicking "回复".
+  const [replyingAsk, setReplyingAsk] = useState<PanelGroupUserAsk | undefined>(undefined)
+  const [focusAskBusy, setFocusAskBusy] = useState<ReadonlySet<string>>(() => new Set())
+
+  // Reset expanded card, optimistic post, and ask quote when switching groups or toggling Focus Direct View (S1).
   useEffect(() => {
     setExpandedState(undefined)
     setCollapsePausedFollow(false)
+    setOptimisticPost(undefined)
+    setReplyingAsk(undefined)
   }, [focusChatId, group.id])
 
   const botsById = useMemo(() => new Map(bots.map(b => [b.id, b])), [bots])
   const chatsById = useMemo(() => new Map(chats.map(c => [c.chatId, c])), [chats])
   // D105: Guard against stale cross-group snapshot while async room fetch is in flight after switching groups.
   const activeGroup = snapshot.group?.id === group.id ? snapshot.group : group
-  const scopedEntries = useMemo(
+  const rawScopedEntries = useMemo(
     () => (snapshot.group !== undefined && snapshot.group.id !== group.id ? [] : snapshot.entries),
     [group.id, snapshot.entries, snapshot.group],
+  )
+  const visibleOptimisticPost = useMemo(() => {
+    if (optimisticPost === undefined) return undefined
+    const echoed = rawScopedEntries.some(e =>
+      e.kind === 'post' && (
+        (optimisticPost.serverSeq !== undefined && e.seq === optimisticPost.serverSeq)
+        || (optimisticPost.serverSeq === undefined && e.seq > optimisticPost.baselineSeq)
+      ),
+    )
+    return echoed ? undefined : optimisticPost.entry
+  }, [optimisticPost, rawScopedEntries])
+  useEffect(() => {
+    if (optimisticPost !== undefined && visibleOptimisticPost === undefined) {
+      setOptimisticPost(undefined)
+    }
+  }, [optimisticPost, visibleOptimisticPost])
+  const scopedEntries = useMemo(
+    () => (visibleOptimisticPost === undefined ? rawScopedEntries : [...rawScopedEntries, visibleOptimisticPost]),
+    [rawScopedEntries, visibleOptimisticPost],
   )
 
   const members = useMemo<readonly ResolvedRoomMember[]>(() => {
@@ -5724,8 +5795,27 @@ export function GroupRoomView({
         setPostError(t('roomFileSteerUnsupported'))
         return
       }
+      const outgoingDirect = replyingAsk !== undefined && replyingAsk.fromChatId === targetId
+        ? attachAskQuoteToOutgoingText(trimmed, replyingAsk, true)
+        : trimmed
       const sentAt = Date.now()
+      const baselineSeq = rawScopedEntries.length > 0 ? rawScopedEntries[rawScopedEntries.length - 1]!.seq : 0
       if (!isRunning) {
+        setOptimisticPost({
+          baselineSeq,
+          entry: {
+            seq: -sentAt,
+            kind: 'post',
+            at: sentAt,
+            author: 'user',
+            text: outgoingDirect,
+            mentions: [targetId],
+            mentionNames: [focusedMember.name],
+            direct: true,
+            ...(readyImages.length > 0 ? { images: readyImages } : {}),
+            ...(readyFiles.length > 0 ? { files: readyFiles } : {}),
+          },
+        })
         setOptimisticPending(prev => {
           const next = new Map(prev)
           next.set(targetId, { startedAt: sentAt, baselineReplies: replyCountByChat.get(targetId) ?? 0 })
@@ -5739,29 +5829,33 @@ export function GroupRoomView({
       setStatusNotice(undefined)
       try {
         if (isRunning && onSteerMember !== undefined) {
-          await onSteerMember(targetId, trimmed)
+          await onSteerMember(targetId, outgoingDirect)
         } else if (onSendDirectMessage !== undefined) {
           await (readyFiles.length > 0
-            ? onSendDirectMessage(targetId, trimmed, readyImages.length > 0 ? readyImages : undefined, readyFiles)
+            ? onSendDirectMessage(targetId, outgoingDirect, readyImages.length > 0 ? readyImages : undefined, readyFiles)
             : readyImages.length > 0
-              ? onSendDirectMessage(targetId, trimmed, readyImages)
-              : onSendDirectMessage(targetId, trimmed))
+              ? onSendDirectMessage(targetId, outgoingDirect, readyImages)
+              : onSendDirectMessage(targetId, outgoingDirect))
         } else {
           await (readyFiles.length > 0
-            ? onPostMessage(activeGroup.id, `@${focusedMember.name} ${trimmed}`, activeGroup.revision, [targetId], readyImages.length > 0 ? readyImages : undefined, readyFiles)
+            ? onPostMessage(activeGroup.id, `@${focusedMember.name} ${outgoingDirect}`, activeGroup.revision, [targetId], readyImages.length > 0 ? readyImages : undefined, readyFiles)
             : readyImages.length > 0
-              ? onPostMessage(activeGroup.id, `@${focusedMember.name} ${trimmed}`, activeGroup.revision, [targetId], readyImages)
-              : onPostMessage(activeGroup.id, `@${focusedMember.name} ${trimmed}`, activeGroup.revision, [targetId]))
+              ? onPostMessage(activeGroup.id, `@${focusedMember.name} ${outgoingDirect}`, activeGroup.revision, [targetId], readyImages)
+              : onPostMessage(activeGroup.id, `@${focusedMember.name} ${outgoingDirect}`, activeGroup.revision, [targetId]))
         }
         setDraft('')
+        setReplyingAsk(undefined)
         setStagedImages([])
         setStagedFiles([])
         setCursorPos(0)
         setMentionDismissedAt(undefined)
         setExplicitMentionPicks([])
         await source.refresh()
+        void source.domain?.refresh()
+        onRefreshGroup?.()
         scrollRoomToBottom()
       } catch (error: unknown) {
+        setOptimisticPost(undefined)
         if (!isRunning) {
           setOptimisticPending(prev => {
             const next = new Map(prev)
@@ -5794,7 +5888,31 @@ export function GroupRoomView({
     const predictedTargets = parsedCheck.targets.length > 0
       ? parsedCheck.targets.filter(m => m.chat.inFlight === undefined).map(m => m.chatId)
       : (fallbackMember !== undefined && fallbackMember.chat.inFlight === undefined ? [fallbackMember.chatId] : [])
+    const outgoingText = replyingAsk !== undefined
+      ? attachAskQuoteToOutgoingText(trimmed, replyingAsk, false)
+      : trimmed
     const sentAt = Date.now()
+    const baselineSeq = rawScopedEntries.length > 0 ? rawScopedEntries[rawScopedEntries.length - 1]!.seq : 0
+    const optMentions = parsedCheck.targets.length > 0
+      ? parsedCheck.targets.map(m => m.chatId)
+      : (fallbackMember !== undefined ? [fallbackMember.chatId] : [])
+    const optMentionNames = parsedCheck.targets.length > 0
+      ? parsedCheck.targets.map(m => m.name)
+      : (fallbackMember !== undefined ? [fallbackMember.name] : [])
+    setOptimisticPost({
+      baselineSeq,
+      entry: {
+        seq: -sentAt,
+        kind: 'post',
+        at: sentAt,
+        author: 'user',
+        text: outgoingText,
+        mentions: optMentions,
+        ...(optMentionNames.length > 0 ? { mentionNames: optMentionNames } : {}),
+        ...(readyImages.length > 0 ? { images: readyImages } : {}),
+        ...(readyFiles.length > 0 ? { files: readyFiles } : {}),
+      },
+    })
     if (predictedTargets.length > 0) {
       setOptimisticPending(prev => {
         const next = new Map(prev)
@@ -5813,7 +5931,7 @@ export function GroupRoomView({
       const res = readyFiles.length > 0
         ? await onPostMessage(
             activeGroup.id,
-            trimmed,
+            outgoingText,
             activeGroup.revision,
             activeExplicitMentionIds.length > 0 ? activeExplicitMentionIds : undefined,
             readyImages.length > 0 ? readyImages : undefined,
@@ -5822,24 +5940,30 @@ export function GroupRoomView({
         : readyImages.length > 0
           ? await onPostMessage(
               activeGroup.id,
-              trimmed,
+              outgoingText,
               activeGroup.revision,
               activeExplicitMentionIds.length > 0 ? activeExplicitMentionIds : undefined,
               readyImages,
             )
           : activeExplicitMentionIds.length > 0
-            ? await onPostMessage(activeGroup.id, trimmed, activeGroup.revision, activeExplicitMentionIds)
-            : await onPostMessage(activeGroup.id, trimmed, activeGroup.revision)
+            ? await onPostMessage(activeGroup.id, outgoingText, activeGroup.revision, activeExplicitMentionIds)
+            : await onPostMessage(activeGroup.id, outgoingText, activeGroup.revision)
       setDraft('')
+      setReplyingAsk(undefined)
       setStagedImages([])
       setStagedFiles([])
       setCursorPos(0)
       setMentionDismissedAt(undefined)
       setExplicitMentionPicks([])
+      void source.domain?.refresh()
+      onRefreshGroup?.()
       // Reconcile optimistic connecting cards against actual wokenChatIds & post.seq returned by host.
       const wokenSet = new Set(res.wokenChatIds)
       const createdPostSeq = res.post?.seq
-      if (createdPostSeq !== undefined) markJustSentPost(createdPostSeq)
+      if (createdPostSeq !== undefined) {
+        markJustSentPost(createdPostSeq)
+        setOptimisticPost(prev => (prev === undefined ? undefined : { ...prev, serverSeq: createdPostSeq }))
+      }
       setOptimisticPending(prev => {
         const next = new Map(prev)
         for (const id of predictedTargets) {
@@ -5884,6 +6008,7 @@ export function GroupRoomView({
       await source.refresh()
       scrollRoomToBottom()
     } catch (error: unknown) {
+      setOptimisticPost(undefined)
       // Clear optimistic cards that never started when the post itself was rejected.
       if (predictedTargets.length > 0) {
         setOptimisticPending(prev => {
@@ -6230,6 +6355,71 @@ export function GroupRoomView({
     }
   }, [activeGroup.id, onIgnoreHandoff, onRefreshGroup, source, t])
 
+  const pendingUserAsks = useMemo(
+    () => (domainSnapshot.userAsks ?? snapshot.userAsks ?? []).filter(a => a.state === 'pending'),
+    [domainSnapshot.userAsks, snapshot.userAsks],
+  )
+  const focusedPendingAsks = useMemo(
+    () => (focusedMember === undefined ? [] : pendingUserAsks.filter(a => a.fromChatId === focusedMember.chatId)),
+    [focusedMember, pendingUserAsks],
+  )
+  const handleFocusReplyUserAsk = useCallback((ask: PanelGroupUserAsk) => {
+    setReplyingAsk(ask)
+    if (focusedMember === undefined) {
+      const m = members.find(item => item.chatId === ask.fromChatId)
+      handleQuickReply(m?.botId, ask.fromChatId, ask.fromName)
+      return
+    }
+    requestAnimationFrame(() => {
+      const el = textareaRef.current
+      if (el !== null) {
+        el.focus()
+        el.setSelectionRange(el.value.length, el.value.length)
+      }
+    })
+  }, [focusedMember, handleQuickReply, members])
+  const handleReplyUserAsk = useCallback(async (
+    askId: string,
+    text: string,
+    chosenOption?: string,
+    viaFocus?: boolean,
+  ) => {
+    if (onReplyUserAsk === undefined) return
+    setFocusAskBusy(prev => new Set(prev).add(askId))
+    try {
+      await onReplyUserAsk(askId, text, chosenOption, viaFocus)
+      setReplyingAsk(prev => (prev?.askId === askId ? undefined : prev))
+      void source.refresh()
+      void source.domain?.refresh()
+      onRefreshGroup?.()
+    } finally {
+      setFocusAskBusy(prev => {
+        if (!prev.has(askId)) return prev
+        const next = new Set(prev)
+        next.delete(askId)
+        return next
+      })
+    }
+  }, [onRefreshGroup, onReplyUserAsk, source])
+  const handleDismissUserAsk = useCallback(async (askId: string) => {
+    if (onDismissUserAsk === undefined) return
+    setFocusAskBusy(prev => new Set(prev).add(askId))
+    try {
+      await onDismissUserAsk(askId)
+      setReplyingAsk(prev => (prev?.askId === askId ? undefined : prev))
+      void source.refresh()
+      void source.domain?.refresh()
+      onRefreshGroup?.()
+    } finally {
+      setFocusAskBusy(prev => {
+        if (!prev.has(askId)) return prev
+        const next = new Set(prev)
+        next.delete(askId)
+        return next
+      })
+    }
+  }, [onDismissUserAsk, onRefreshGroup, source])
+
   const handleWakeTaskMember = useCallback(async (task: import('./face.ts').PanelGroupTask, targetChatId: string) => {
     if (onWakeTaskMember === undefined) return
     const targetName = members.find(m => m.chatId === targetChatId)?.name
@@ -6325,7 +6515,9 @@ export function GroupRoomView({
             now={now}
             focusMode={focusedMember !== undefined}
             justSent={item.entry.seq === justSentPostSeq}
+            pending={item.entry.seq < 0}
             onReadImage={onReadImage}
+            onPreviewAttachment={onPreviewAttachment}
             onOpenLightbox={openLightbox}
             t={t}
           />
@@ -6722,6 +6914,26 @@ export function GroupRoomView({
                   <h2 style={styles.heading} title={focusedMember.name} data-room-title="">{focusedMember.name}</h2>
                 </>
               )}
+              {focusedPendingAsks.length > 0 ? (
+                <span
+                  data-focus-waiting-badge=""
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '1px 7px',
+                    borderRadius: 999,
+                    fontSize: FONT_SIZE_MICRO,
+                    fontWeight: 600,
+                    lineHeight: '16px',
+                    color: 'var(--dsw-alias-state-warn-label)',
+                    background: 'var(--dsw-alias-state-warn-background-muted, rgba(245, 158, 11, 0.14))',
+                    flex: 'none',
+                  }}
+                >
+                  {t('decisionUserAskBadge')}
+                </span>
+              ) : null}
               {settings !== undefined ? (
                 <div ref={focusSettingsRef} style={{ position: 'relative', display: 'inline-flex', marginLeft: 4 }}>
                   <button
@@ -6924,6 +7136,104 @@ export function GroupRoomView({
 
       <div style={styles.roomBodySplit} data-room-body-split="">
           <div style={styles.roomMainCol} data-room-main-col="">
+            {focusedMember !== undefined && focusedPendingAsks.length > 0 ? (
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  padding: '8px 16px',
+                  borderBottom: '1px solid var(--dsw-alias-border-l4)',
+                  background: 'var(--dsw-alias-state-warn-background-muted, rgba(245, 158, 11, 0.08))',
+                  flex: 'none',
+                }}
+                data-focus-user-ask-list=""
+              >
+                {focusedPendingAsks.map(ask => {
+                  const busy = focusAskBusy.has(ask.askId)
+                  return (
+                    <div
+                      key={ask.askId}
+                      data-focus-user-ask-banner={ask.askId}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        border: '1px solid var(--dsw-alias-border-l3)',
+                        borderLeft: '2px solid var(--dsw-alias-state-warn-primary)',
+                        background: 'var(--dsw-alias-surface-primary)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                        <span
+                          style={{
+                            flex: 'none',
+                            fontSize: FONT_SIZE_MICRO,
+                            fontWeight: 600,
+                            lineHeight: '16px',
+                            padding: '0 5px',
+                            borderRadius: 4,
+                            color: 'var(--dsw-alias-state-warn-label)',
+                            background: 'var(--dsw-alias-state-warn-background-muted, rgba(245, 158, 11, 0.14))',
+                          }}
+                        >
+                          {t('decisionUserAskBadge')}
+                        </span>
+                        <span style={{ fontSize: FONT_SIZE_SMALL, fontWeight: 500, color: 'var(--dsw-alias-label-primary)', minWidth: 0, flex: 1 }}>
+                          {ask.question}
+                        </span>
+                      </div>
+                      {ask.context !== undefined && ask.context.trim() !== '' ? (
+                        <p style={{ margin: 0, fontSize: FONT_SIZE_MICRO, lineHeight: '16px', color: 'var(--dsw-alias-label-secondary)' }}>
+                          {ask.context}
+                        </p>
+                      ) : null}
+                      {ask.options !== undefined && ask.options.length > 0 ? (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                          {ask.options.map((opt, idx) => (
+                            <Button
+                              key={`${ask.askId}:focus-opt:${idx}`}
+                              size="sm"
+                              variant="outline"
+                              disabled={busy || onReplyUserAsk === undefined}
+                              data-user-ask-option={idx}
+                              onClick={() => { void handleReplyUserAsk(ask.askId, opt, opt, true) }}
+                            >
+                              {opt}
+                            </Button>
+                          ))}
+                        </div>
+                      ) : null}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <Button
+                          size="sm"
+                          variant={ask.options !== undefined && ask.options.length > 0 ? 'outline' : 'primary'}
+                          disabled={busy}
+                          data-user-ask-reply={ask.askId}
+                          onClick={() => { handleFocusReplyUserAsk(ask) }}
+                        >
+                          {busy ? t('userAskReplyingAction') : t('userAskReplyAction')}
+                        </Button>
+                        {onDismissUserAsk !== undefined ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={busy}
+                            style={GHOST_LINK_STYLE}
+                            data-user-ask-dismiss={ask.askId}
+                            onClick={() => { void handleDismissUserAsk(ask.askId) }}
+                          >
+                            {t('userAskDismissAction')}
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            ) : null}
             <div style={styles.scrollFrame} data-chat-following-tail={roomScroll.followingTail ? '' : undefined}>
               {expandedKey !== undefined && expandedHeaderPinned && expandedCardMeta !== undefined ? (
                 <div style={styles.floatingCollapseBar} data-room-pinned-collapse-bar="">
@@ -7153,7 +7463,7 @@ export function GroupRoomView({
           onDragOver={e => {
             if (e.dataTransfer.types.includes('Files')) {
               e.preventDefault()
-              if (imageDisabledReason === undefined) setDraggingFiles(true)
+              if (!attachButtonDisabled) setDraggingFiles(true)
             }
           }}
           onDragLeave={e => {
@@ -7249,6 +7559,38 @@ export function GroupRoomView({
                   </button>
                 </div>
               ))}
+            </div>
+          ) : null}
+          {replyingAsk !== undefined ? (
+            <div
+              data-room-ask-quote={replyingAsk.askId}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                padding: '4px 8px',
+                borderRadius: 6,
+                borderLeft: '2px solid var(--dsw-alias-state-warn-primary)',
+                background: 'var(--dsw-alias-state-warn-background-muted, rgba(245, 158, 11, 0.10))',
+                fontSize: FONT_SIZE_MICRO,
+                lineHeight: '16px',
+                color: 'var(--dsw-alias-label-secondary)',
+                marginBottom: 4,
+              }}
+            >
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0, flex: 1 }}>
+                {t('userAskQuoteBanner', { name: replyingAsk.fromName, question: replyingAsk.question })}
+              </span>
+              <button
+                type="button"
+                aria-label={t('userAskQuoteDismissAria')}
+                data-room-ask-quote-dismiss=""
+                onClick={() => { setReplyingAsk(undefined) }}
+                style={{ border: 'none', background: 'transparent', color: 'var(--dsw-alias-label-tertiary)', cursor: 'pointer', padding: 0, fontSize: FONT_SIZE_MICRO, lineHeight: 1, flex: 'none' }}
+              >
+                ×
+              </button>
             </div>
           ) : null}
           <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8, width: '100%', minWidth: 0 }}>
@@ -7477,6 +7819,9 @@ export function GroupRoomView({
             onApproveTaskHandoff={onApproveHandoff === undefined ? undefined : handleApproveTaskHandoff}
             onApprovePendingHandoff={onApproveHandoff === undefined ? undefined : handleApprovePendingHandoff}
             onIgnorePendingHandoff={onIgnoreHandoff === undefined ? undefined : handleIgnorePendingHandoff}
+            onReplyUserAsk={onReplyUserAsk === undefined ? undefined : (askId, text, chosenOption) => handleReplyUserAsk(askId, text, chosenOption, focusedMember !== undefined)}
+            onFocusReplyUserAsk={handleFocusReplyUserAsk}
+            onDismissUserAsk={onDismissUserAsk === undefined ? undefined : handleDismissUserAsk}
             onWakeTaskMember={onWakeTaskMember === undefined ? undefined : handleWakeTaskMember}
             onClearBoard={source.clearBoard}
             onPurgeTask={handlePurgeTask}
