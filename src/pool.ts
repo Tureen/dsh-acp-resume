@@ -312,6 +312,8 @@ export interface ApproveGroupHandoffInput {
   readonly taskId?: string
   /** Explicit human manual override allowing `bot-declined` or `expired` handoffs to be approved (D120; `ignored` stays permanent). */
   readonly manualOverride?: boolean
+  /** Explicit human fallback on a handoff whose linked task is already `done`: strip `taskId` and wake target in `assist` mode without mutating the task (D146 Scenario 2). */
+  readonly assistOnly?: boolean
   readonly backendStatus?: BackendStatusSnapshot
   readonly signal?: AbortSignal
 }
@@ -5236,6 +5238,11 @@ export class AcpSessionPool {
       if (foundTask === undefined) {
         throw new MainContextArgError(`taskId "${tid}" not found among active tasks in this group`)
       }
+      if (foundTask.status === 'done') {
+        throw new MainContextArgError(
+          `task "${tid}" is already done and cannot be transferred; omit taskId for a follow-up assist handoff or create a new follow-up task first`,
+        )
+      }
       cleanTaskId = foundTask.id
     }
 
@@ -5670,7 +5677,9 @@ export class AcpSessionPool {
 
     const effectiveTargetChatId = matchedHandoff?.targetChatId ?? targetChatId
     const effectiveSourceReplySeq = matchedHandoff?.sourceReplySeq ?? sourceReplySeq
-    const effectiveTaskId = matchedHandoff?.taskId ?? (hasTaskSource ? taskId!.trim() : undefined)
+    const effectiveTaskId = input.assistOnly === true
+      ? undefined
+      : (matchedHandoff?.taskId ?? (hasTaskSource ? taskId!.trim() : undefined))
 
     const existingPosts = this.groupLog.read(groupId)
 
@@ -5811,8 +5820,9 @@ export class AcpSessionPool {
     try {
       const now = Date.now()
       // 1. Resolve linked active task (either explicit task-card approval, handoff.taskId, or same-turn task touched by sourceReply).
+      // D146 Scenario 2: When `assistOnly: true` is requested on a legacy done-task handoff, never attach or mutate any task.
       let linkedTask: GroupTaskRecord | undefined = sourceTask
-      if (linkedTask === undefined && sourceReply !== undefined) {
+      if (input.assistOnly !== true && linkedTask === undefined && sourceReply !== undefined) {
         const activityTaskIds = new Set(
           (sourceReply.activities ?? [])
             .map(a => a.taskId)
@@ -7027,6 +7037,20 @@ export class AcpSessionPool {
         }
         if (toolName === 'update_task') {
           const args = parseUpdateTaskArgs(rawArgs)
+          // D146 Scenario 2: While a task has an active pending handoff awaiting user approval, block status/assignee
+          // mutations so Bots cannot contradict their own `propose_handoff` (notes-only updates remain allowed).
+          if (args.status !== undefined || args.assignee !== undefined) {
+            const normalizedTaskId = args.id.trim().toUpperCase()
+            const blockingHandoff = this.reconcileGroupHandoffs(group.id).find(
+              h => h.state === 'pending' && h.taskId === normalizedTaskId,
+            )
+            if (blockingHandoff !== undefined) {
+              return {
+                text: `Task ${blockingHandoff.taskId} already has a pending handoff to ${blockingHandoff.targetName} awaiting user approval. Do not change its status or assignee; wait for user approval or have ${blockingHandoff.targetName} call decline_handoff first (updating notes only is allowed).`,
+                isError: true,
+              }
+            }
+          }
           try {
             const outcome = this.groupTasks.updateTask(group.id, actor, args, peers, sourcePostSeq, naming)
             const hints: string[] = [

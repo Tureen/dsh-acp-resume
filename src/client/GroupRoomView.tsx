@@ -3989,6 +3989,7 @@ export interface GroupRoomViewProps {
     readonly taskId?: string
     readonly handoffId?: string
     readonly manualOverride?: boolean
+    readonly assistOnly?: boolean
   }) => Promise<{ readonly alreadyApproved: boolean; readonly noOp?: boolean }>
   /** Persist an `ignored` decision for a pending handoff (D116 #18). */
   readonly onIgnoreHandoff?: (groupId: string, handoffId: string) => Promise<void>
@@ -5919,7 +5920,7 @@ export function GroupRoomView({
 
   const handleApprovePendingHandoff = useCallback(async (
     handoff: PanelGroupHandoff,
-    options?: { readonly manualOverride?: boolean },
+    options?: { readonly manualOverride?: boolean; readonly assistOnly?: boolean },
   ) => {
     if (onApproveHandoff === undefined) return
     const targetName = members.find(m => m.chatId === handoff.targetChatId)?.name ?? handoff.targetName
@@ -5928,8 +5929,9 @@ export function GroupRoomView({
         handoffId: handoff.handoffId,
         targetChatId: handoff.targetChatId,
         ...(handoff.sourceReplySeq === undefined ? {} : { sourceReplySeq: handoff.sourceReplySeq }),
-        ...(handoff.taskId === undefined ? {} : { taskId: handoff.taskId }),
+        ...(options?.assistOnly === true || handoff.taskId === undefined ? {} : { taskId: handoff.taskId }),
         ...(options?.manualOverride === true ? { manualOverride: true } : {}),
+        ...(options?.assistOnly === true ? { assistOnly: true } : {}),
       })
       if (res.noOp !== true && !res.alreadyApproved) {
         setOptimisticPending(prev => {

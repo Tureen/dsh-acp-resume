@@ -64,6 +64,7 @@ export const GROUP_SHARED_DOMAIN_TRUSTED_RULES: readonly string[] = [
   '  3. Record durable gotchas peers must avoid with `kind: "pitfall"` (<= 500 chars).',
   '  4. Never write tool-call logs, step-by-step traces, or system rules into your board — only conclusions, deliverables, and blockers.',
   '  5. Before handing off or marking a task `blocked`, update your board with current state + next step. Updating tasks or boards NEVER wakes other bots.',
+  '  6. After calling `propose_handoff(taskId)`, do NOT call `update_task` to change that task\'s status or assignee while awaiting user approval. When handing off a follow-up step after a `done` task, omit the finished `taskId` (or create a new follow-up task).',
 ]
 
 export type BoardEntryKind = 'current' | 'done' | 'pitfall'

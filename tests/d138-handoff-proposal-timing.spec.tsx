@@ -447,7 +447,8 @@ describe('D138 · Mid-turn propose_handoff(taskId) task blocking & right-rail un
 
       const grantA = await bridge.issueGroup(chatA)
 
-      // Host check: create task already marked `done`, propose_handoff keeps it `done`, approve throws `task-not-actionable`
+      // Host check (updated by D146 Scenario 2): proposing on an already-`done` task is rejected at MCP layer (`isError: true`);
+      // a pre-existing legacy pending handoff linked to a `done` task still throws `GroupHandoffError` on regular approve.
       await mcpCall(grantA.url, grantA.token, 'create_task', { title: '已完成任务', status: 'done', outcome: '已完结' })
       const pDone = await mcpCall(grantA.url, grantA.token, 'propose_handoff', {
         target: '主设计架构',
@@ -455,10 +456,25 @@ describe('D138 · Mid-turn propose_handoff(taskId) task blocking & right-rail un
         context: '边界测试',
         taskId: 'T-1',
       })
-      expect(pDone.isError).toBe(false)
+      expect(pDone.isError).toBe(true)
       expect(pool.getGroupDomain(group.id).tasks.find(item => item.id === 'T-1')?.status).toBe('done')
-      const hoId = (JSON.parse(pDone.text) as { handoffId: string }).handoffId
-      expect(() => pool.approveGroupHandoff({ groupId: group.id, handoffId: hoId, targetChatId: chatB })).toThrow(GroupHandoffError)
+      ;(pool as unknown as {
+        groupLog: { append: (gid: string, entry: Record<string, unknown>) => unknown }
+      }).groupLog.append(group.id, {
+        kind: 'handoff',
+        at: Date.now(),
+        handoffId: 'ho-d138-done-legacy',
+        state: 'pending',
+        origin: 'tool',
+        fromChatId: chatA,
+        fromName: '评审官',
+        targetChatId: chatB,
+        targetName: '主设计架构',
+        taskId: 'T-1',
+        summary: '尝试交接已完成任务',
+        context: '边界测试',
+      })
+      expect(() => pool.approveGroupHandoff({ groupId: group.id, handoffId: 'ho-d138-done-legacy', targetChatId: chatB })).toThrow(GroupHandoffError)
 
       // UI check 5a (proactive): snapshot shows linked task is `done` -> Approve button disabled + reason visible before click
       const doneTask: PanelGroupTask = {
@@ -515,7 +531,7 @@ describe('D138 · Mid-turn propose_handoff(taskId) task blocking & right-rail un
       const btnDone = container.querySelector('[data-decision-approve="ho-done"]') as HTMLButtonElement
       expect(btnDone).not.toBeNull()
       expect(btnDone.disabled).toBe(true)
-      expect(container.querySelector('[data-decision-unactionable-reason="ho-done"]')?.textContent).toContain('无需交接')
+      expect(container.querySelector('[data-decision-unactionable-reason="ho-done"]')?.textContent).toContain('标为完成')
 
       // UI check 5b (post-reject fallback): stale snapshot looks actionable, approve rejects with non-busy error -> button turns disabled + reason visible
       const handoffStale: PanelGroupHandoff = {

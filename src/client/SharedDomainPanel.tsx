@@ -1725,8 +1725,8 @@ export interface SharedDomainPanelProps {
   readonly handoffMembers?: readonly SharedDomainHandoffMember[]
   readonly isTaskHandoffApproved?: (task: PanelGroupTask) => boolean
   readonly onApproveTaskHandoff?: (task: PanelGroupTask, targetChatId: string) => Promise<void>
-  /** Approve a persisted D116 pending handoff from the top "待你拍板" decision center (or manual override on bot-declined/expired, D120). */
-  readonly onApprovePendingHandoff?: (handoff: PanelGroupHandoff, options?: { readonly manualOverride?: boolean }) => Promise<void>
+  /** Approve a persisted D116 pending handoff from the top "待你拍板" decision center (or manual override on bot-declined/expired, D120; or assist-only fallback when linked task is done, D146). */
+  readonly onApprovePendingHandoff?: (handoff: PanelGroupHandoff, options?: { readonly manualOverride?: boolean; readonly assistOnly?: boolean }) => Promise<void>
   /** Persist an `ignored` decision for a pending handoff (D116 #18). */
   readonly onIgnorePendingHandoff?: (handoffId: string) => Promise<void>
   readonly onClearBoard?: (chatId: string) => Promise<void>
@@ -1794,7 +1794,12 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
     [handoffMembers],
   )
 
-  const handleApprovePendingHandoff = useCallback((handoff: PanelGroupHandoff, manualOverride?: boolean, linkedTaskStatus?: PanelGroupTask['status']) => {
+  const handleApprovePendingHandoff = useCallback((
+    handoff: PanelGroupHandoff,
+    manualOverride?: boolean,
+    linkedTaskStatus?: PanelGroupTask['status'],
+    assistOnly?: boolean,
+  ) => {
     if (onApprovePendingHandoff === undefined || approvingHandoffs.has(handoff.handoffId) || ignoringHandoffs.has(handoff.handoffId)) return
     setApprovingHandoffs(prev => new Set(prev).add(handoff.handoffId))
     setHandoffErrors(prev => {
@@ -1803,7 +1808,13 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
       next.delete(handoff.handoffId)
       return next
     })
-    void onApprovePendingHandoff(handoff, manualOverride === true ? { manualOverride: true } : undefined)
+    const opts = manualOverride === true || assistOnly === true
+      ? {
+          ...(manualOverride === true ? { manualOverride: true } : {}),
+          ...(assistOnly === true ? { assistOnly: true } : {}),
+        }
+      : undefined
+    void onApprovePendingHandoff(handoff, opts)
       .catch((error: unknown) => {
         const msg = error instanceof Error && error.message.trim() !== ''
           ? error.message
@@ -2124,12 +2135,13 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
               const targetBusy = member?.busy === true || avail?.busy === true
               const unavailableReason = avail?.unavailableReason
               const linkedTask = h.taskId !== undefined ? allTasks.find(item => item.id === h.taskId) : undefined
+              const isDoneLinkedTask = linkedTask !== undefined && linkedTask.deletedAt === undefined && linkedTask.status === 'done'
               const proactiveUnactionableReason = handoffMembers !== undefined && member === undefined
                 ? t('roomHandoffErrorNotMember')
                 : linkedTask !== undefined && linkedTask.deletedAt !== undefined
                   ? t('roomHandoffErrorNotFound')
-                  : linkedTask !== undefined && linkedTask.status === 'done'
-                    ? t('roomHandoffErrorNotActionable')
+                  : isDoneLinkedTask
+                    ? t('decisionDoneTaskUnactionable', { actor: linkedTask.updatedBy.name })
                     : linkedTask !== undefined && h.sourceReplySeq === undefined && linkedTask.status !== 'todo' && linkedTask.status !== 'blocked'
                       ? t('roomHandoffErrorNotActionable')
                       : undefined
@@ -2225,6 +2237,17 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                         onClick={() => { handleApprovePendingHandoff(h, undefined, linkedTask?.status) }}
                       >
                         {approving ? t('roomHandoffApproving') : t('roomHandoffApprove')}
+                      </Button>
+                    ) : null}
+                    {onApprovePendingHandoff !== undefined && isDoneLinkedTask && !(handoffMembers !== undefined && member === undefined) ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={targetBusy || unavailableReason !== undefined || approving || ignoring}
+                        data-decision-approve-assist={h.handoffId}
+                        onClick={() => { handleApprovePendingHandoff(h, undefined, linkedTask?.status, true) }}
+                      >
+                        {approving ? t('roomHandoffApproving') : t('decisionApproveAsAssist')}
                       </Button>
                     ) : null}
                     {onIgnorePendingHandoff !== undefined ? (

@@ -313,7 +313,7 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'propose_handoff',
-    description: 'Propose a structured handoff to ONE peer in your group (never wakes the peer; the human user reviews and approves it). Prefer this tool over only mentioning @<PeerName> in reply prose. Provide target (unique peer display name or chat_id), summary (<= 120 chars: what to do), context (<= 300 chars: what you finished / why handing off), and optional deliverable (<= 200 chars) or taskId.',
+    description: 'Propose a structured handoff to ONE peer in your group (never wakes the peer; the human user reviews and approves it). Prefer this tool over only mentioning @<PeerName> in reply prose. Provide target (unique peer display name or chat_id), summary (<= 120 chars: what to do), context (<= 300 chars: what you finished / why handing off), and optional deliverable (<= 200 chars) or active non-done taskId. Do NOT pass a `done` taskId (omit taskId for follow-up assist handoffs or create a new task), and do NOT call `update_task` to change status/assignee on that task after proposing.',
     inputSchema: {
       type: 'object',
       properties: {
