@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Apply one named mutation to the reverify-217 worktree; prints touched path. Revert with git checkout."""
+import sys
+R = '/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-217/'
+M = {
+  'd149-host-zombie-count': ('src/pool.ts', [("const decisionCount = pendingHandoffs.length + activeExpiredHandoffs.length", "const decisionCount = pendingHandoffs.length + activeExpiredHandoffs.length + blocked")]),
+  'd149-ui-declined-top': ('src/client/SharedDomainPanel.tsx', [("h => h.state === 'expired' && (h.taskId === undefined || h.taskId === '' || !closedTaskIds.has(h.taskId)),\n    ),\n    [closedTaskIds, snap.handoffs],", "h => (h.state === 'expired' || h.state === 'bot-declined') && (h.taskId === undefined || h.taskId === '' || !closedTaskIds.has(h.taskId)),\n    ),\n    [closedTaskIds, snap.handoffs],")]),
+  'd149-ui-ignore-pending-link': ('src/client/SharedDomainPanel.tsx', [("pendingDecisionHandoffId={pendingDecision?.handoffId}", "pendingDecisionHandoffId={undefined}")]),
+  'd149-wake-no-owner': ('src/panel.ts', [("  ): PanelWakeTaskMemberResult {\n    this.requireOwnerPrincipal()", "  ): PanelWakeTaskMemberResult {")]),
+  'd149-wake-any-status': ('src/pool.ts', [("    if (sourceTask.status !== 'todo' && sourceTask.status !== 'blocked') {\n      throw new GroupHandoffError('task-not-actionable', `task ${sourceTask.id} is ${sourceTask.status} and cannot be woken`", "    if (false) {\n      throw new GroupHandoffError('task-not-actionable', `task ${sourceTask.id} is ${sourceTask.status} and cannot be woken`")]),
+  'd149-reassign-no-supersede': ('src/pool.ts', [("      this.markPendingHandoffsSupersededForTask(groupId, updatedTask, 'task-reassigned', '用户')\n", "")]),
+  'd149-wake-no-transfer-log': ('src/pool.ts', [("        event: 'task-transferred',\n        chatId: targetPeer.chatId,\n        authorName: targetPeer.name,\n        taskId: updatedTask.id,", "        event: 'task-transferred-x' as never,\n        chatId: targetPeer.chatId,\n        authorName: targetPeer.name,\n        taskId: updatedTask.id,")]),
+  'd148-all-backends': ('src/pool.ts', [('AFTER:groupQuotaBackends(groupId: string)', "    for (const member of group.members) {\n      const entry = this.registry.get(member.chatId)", "    for (const member of this.registry.all()) {\n      const entry = this.registry.get(member.chatId)")]),
+  'd148-quota-no-owner': ('src/panel.ts', [("  async workbenchGroupQuota(groupId: string, refresh?: boolean): Promise<PanelGroupQuotaResponse> {\n    this.requireOwnerPrincipal()", "  async workbenchGroupQuota(groupId: string, refresh?: boolean): Promise<PanelGroupQuotaResponse> {")]),
+  'd148-ignore-live-credits': ('src/pool.ts', [("credits += Math.max(liveCredits, loggedCredits)", "credits += loggedCredits + 0 * liveCredits")]),
+  'cmds-no-update': ('src/connection.ts', [("        observeAvailableCommands(update)\n", "")]),
+  'cmds-no-init': ('src/connection.ts', [("        observeAvailableCommands(init)\n", "")]),
+  'codex-admit-without-model': ('src/backend-readiness.ts', [("      if (row.readiness === 'ready' || (hasExplicitModel && row.reason === 'model-required')) return row.id", "      if (row.readiness === 'ready' || (row.reason === 'model-required')) return row.id")]),
+  'codex-sendability-strict': ('src/pool.ts', [("(st.readiness === 'needs-configuration' && !(st.reason === 'model-required' && hasExplicitModel))", "(st.readiness === 'needs-configuration')")]),
+  'modal-cap-95': ('src/client/panel-chrome.tsx', [("max-height: min(85vh, 760px) !important;", "max-height: min(95vh, 960px) !important;")]),
+  'modal-memory-unbounded': ('src/client/WorkbenchModals.tsx', [("  memoryExpandedScroll: {\n    width: '100%',\n    maxHeight: 220,", "  memoryExpandedScroll: {\n    width: '100%',\n    maxHeight: 'none',")]),
+  'rail-tone-back': ('src/client/conversation-flow.tsx', [("  if (previewed || inView) return 'var(--dsw-alias-label-tertiary)'\n  return 'var(--dsw-alias-border-l4, var(--dsw-alias-border-l3))'", "  if (_tone === 'running') return 'var(--dsw-alias-state-business-primary)'\n  if (previewed || inView) return 'var(--dsw-alias-label-tertiary)'\n  return 'var(--dsw-alias-border-l4, var(--dsw-alias-border-l3))'")]),
+  'anchor-dot-back': ('src/client/RunningBotAnchor.tsx', [("                    size={22}\n                    still\n", "                    size={22}\n                    badge=\"running\"\n                    still\n")]),
+}
+name = sys.argv[1]
+path, reps = M[name]
+p = R + path
+s = open(p).read()
+for rep in reps:
+    if len(rep) == 3:
+        anchor, old, new = rep
+        i = s.index(anchor[6:])
+        j = s.index(old, i)
+        s = s[:j] + new + s[j + len(old):]
+        continue
+    old, new = rep
+    if s.count(old) != 1:
+        sys.exit(f'PATTERN count={s.count(old)} in {path}: {old[:60]!r}')
+    s = s.replace(old, new)
+open(p, 'w').write(s)
+print(path)

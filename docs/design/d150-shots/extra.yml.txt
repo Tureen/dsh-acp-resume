@@ -1,0 +1,10 @@
+    discoverBackends: false
+    defaultBackend: mockfast
+    backends:
+      mockfast:
+        command: /Users/Tulane/.local/share/mise/installs/node/24.18.0/bin/node
+        args: [/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-217/tests/mock-acp-server.ts]
+        permission: allow
+        env:
+          MOCK_TEXT: "快速回复。"
+          MOCK_SESSION_STORE: /tmp/d150/mock-store-fast.json

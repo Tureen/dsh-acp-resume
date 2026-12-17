@@ -1,0 +1,73 @@
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { it } from 'vitest'
+import { BackendReadinessService } from '../src/backend-readiness.ts'
+import { AcpSessionPool, type BackendSpec } from '../src/pool.ts'
+import { UsageService } from '../src/usage.ts'
+import { nodeSpawn } from './helpers/node-spawn.ts'
+const req = createRequire(import.meta.url)
+const { spawnSubprocess } = (await import(req.resolve('@deepseek-ai/dsh-subprocess-local/src/spawn.ts'))) as { spawnSubprocess: never }
+const MOCK_CODEX = resolve('tests/mock-codex-server.ts')
+it('codex model-required probe', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rv150-codex-'))
+  const reqFile = join(dir, 'requests.log')
+  const wrapper = join(dir, 'codex')
+  writeFileSync(wrapper, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "codex-cli 0.154.0"; exit 0; fi\necho $$ >> ${join(dir, "pids.txt")}\nexec ${process.execPath} ${MOCK_CODEX} "$@"\n`)
+  chmodSync(wrapper, 0o755)
+  const env = { MOCK_REQUEST_FILE: reqFile, MOCK_SESSION_STORE: join(dir, 'threads.json'), MOCK_CODEX_MODEL_PAGES: JSON.stringify({ '': { data: [{ id: 'gpt-5.4', model: 'gpt-5.4', displayName: 'GPT-5.4', hidden: false, isDefault: false }], nextCursor: null } }) }
+  const codex: BackendSpec = { name: 'codex', description: 'Codex', protocol: 'codex', automatic: true, codex: { sandbox: 'read-only', approvalPolicy: 'never' }, specBase: { command: wrapper, args: ['app-server'], permission: 'reject', env, disposeEofGraceMs: 200, disposeGraceMs: 500, spawn: nodeSpawn } } as never
+  const readiness = new BackendReadinessService({
+    candidates: [{ id: 'codex', label: 'Codex', command: wrapper, args: ['app-server'], env, kind: 'codex', protocol: 'codex', configured: false, automatic: true }],
+    host: { resolveExecutable: async (c: string) => c, spawn: spawnSubprocess } as never,
+    verify: async () => ({ status: 'model-required' }) as never,
+  } as never)
+  await readiness.check()
+  const pool = new AcpSessionPool({ specBase: codex.specBase, backends: new Map([['codex', codex]]), registryPath: join(dir, 'registry.json'), idleTimeoutMs: 60_000, dispatch: readiness, backendStatus: () => readiness.snapshot() } as never)
+  const out: Record<string, unknown> = { row: readiness.snapshot().backends.map(b => `${b.id}:${b.readiness}/${b.reason}`) }
+  try {
+    const noModel = pool.createBot({ name: 'NoModel', purpose: 'p', backend: 'codex', defaultCwd: dir } as never)
+    out.createNoModel = 'created ' + noModel.id
+    try { await pool.startBotChat(noModel.id); out.startNoModel = 'STARTED' } catch (e) { out.startNoModel = 'REJECT ' + String((e as Error).message).slice(0, 140) }
+    const withModel = pool.createBot({ name: 'WithModel', purpose: 'p', backend: 'codex', model: 'gpt-5.4', defaultCwd: dir } as never)
+    try { const c = await pool.startBotChat(withModel.id); out.startWithModel = 'STARTED'; const r = await pool.send(c.chatId, 'hi'); out.sendWithModel = (r as { stopReason: string }).stopReason } catch (e) { out.startWithModel = 'REJECT ' + String((e as Error).message).slice(0, 140) }
+    const lines = existsSync(reqFile) ? readFileSync(reqFile, 'utf8').trim().split('\n') : []
+    out.threadStarts = lines.filter(l => l.startsWith('thread/start')).map(l => { const p = JSON.parse(l.slice('thread/start '.length)); return { model: p.model ?? null } })
+    out.turnStarts = lines.filter(l => l.startsWith('turn/start')).map(l => { const p = JSON.parse(l.slice('turn/start '.length)); return { model: p.model ?? null } })
+    // model/list fallback: failing catalog
+    const opts = await (pool as unknown as { probeBackendModelOptions?: (b: string) => Promise<unknown> }).probeBackendModelOptions?.("codex")
+    out.catalog = opts === undefined ? 'no-method' : (opts as { model?: { options: { value: string }[] } }).model?.options.map(o => o.value)
+    // usage with model-required
+    const usage = new UsageService(pool as never, Date.now, 5000, () => new Set(['codex']))
+    const before = lines.length
+    const u = await usage.read()
+    out.usage = u.map(x => ({ backend: x.backend, status: x.status, plan: (x as { plan?: string }).plan }))
+    const after = readFileSync(reqFile, 'utf8').trim().split('\n').slice(before)
+    out.usageRpc = after.map(l => l.split(' ')[0])
+    out.liveChats = pool.listChats().filter(c => c.active).length
+    const { execSync } = await import('node:child_process')
+    void execSync; const countMocks = () => { const f = join(dir, "pids.txt"); if (!existsSync(f)) return "0/0"; const ps = readFileSync(f, "utf8").trim().split("\n").map(Number); return ps.filter(pid => { try { process.kill(pid, 0); return true } catch { return false } }).length + "/" + ps.length }
+    out.mocksWithLiveChat = countMocks()
+    for (const c of pool.listChats()) await pool.close(c.chatId).catch(() => {})
+    await new Promise(r => setTimeout(r, 600))
+    out.mocksAfterRelease = countMocks()
+    out.liveAfterRelease = pool.listChats().filter(c => c.active).length
+    const u2 = await new UsageService(pool as never, Date.now, 5000, () => new Set(['codex'])).read()
+    out.usageNoLive = u2.map(x => x.status)
+    await new Promise(r => setTimeout(r, 1500))
+    out.mocksAfterTempUsage = countMocks()
+    // model/list hang -> fallback
+    const hangCodex: BackendSpec = { ...codex, name: 'codexh', specBase: { ...codex.specBase, env: { ...env, MOCK_CODEX_MODEL_HANG: '1' } } } as never
+    const pool2 = new AcpSessionPool({ specBase: hangCodex.specBase, backends: new Map([['codexh', hangCodex]]), registryPath: join(dir, 'registry2.json'), idleTimeoutMs: 60_000 } as never)
+    const t0 = Date.now()
+    const o1 = await (pool2 as unknown as { probeBackendModelOptions: (b: string) => Promise<{ model?: { options: unknown[] } }> }).probeBackendModelOptions('codexh')
+    const t1 = Date.now()
+    const o2 = await (pool2 as unknown as { probeBackendModelOptions: (b: string) => Promise<{ model?: { options: unknown[] } }> }).probeBackendModelOptions('codexh')
+    out.hangFallback = { firstMs: t1 - t0, firstOptions: o1.model?.options.length ?? null, secondMs: Date.now() - t1, secondOptions: o2.model?.options.length ?? null }
+    await new Promise(r => setTimeout(r, 1500))
+    out.mocksAfterHang = countMocks()
+    await pool2.disposeAll()
+  } finally { await pool.disposeAll(); readiness.dispose() }
+  console.log('RV150-CODEX ' + JSON.stringify(out, null, 1))
+}, 60000)

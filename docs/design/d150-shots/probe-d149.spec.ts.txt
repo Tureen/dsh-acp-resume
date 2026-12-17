@@ -1,0 +1,161 @@
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { it, vi } from 'vitest'
+import { AcpSessionPool } from '../src/pool.ts'
+import { MainContextBridge } from '../src/main-context-bridge.ts'
+function makeTempDir(p: string) { return mkdtempSync(join(tmpdir(), p)) }
+async function mcpCall(
+  url: string,
+  token: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<{ readonly isError: boolean; readonly text: string }> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+  })
+  const json = await res.json() as {
+    result?: { isError?: boolean; content?: readonly { type: string; text?: string }[] }
+    error?: { message?: string }
+  }
+  if (json.error !== undefined) return { isError: true, text: String(json.error.message ?? 'error') }
+  return { isError: json.result?.isError === true, text: json.result?.content?.[0]?.text ?? '' }
+}
+
+function makePoolWithBridge(
+  dir: string,
+  onPrompt: (
+    sessionId: string,
+    promptBlocks: readonly Record<string, unknown>[],
+  ) => Promise<{ readonly output: string; readonly stopReason: 'completed' | 'error' }> | { readonly output: string; readonly stopReason: 'completed' | 'error' },
+) {
+  let nextRemote = 0
+  const bridge = new MainContextBridge({ readSessionEvents: async () => [] })
+  const pool = new AcpSessionPool({
+    specBase: {
+      command: 'fake-cli',
+      args: ['acp'],
+      permission: 'allow',
+      spawn: () => { throw new Error('unused') },
+    },
+    registryPath: join(dir, 'registry.json'),
+    idleTimeoutMs: 60_000,
+    mainContextBridge: bridge,
+  })
+  vi.spyOn(pool as unknown as { connect: (...args: unknown[]) => Promise<unknown> }, 'connect').mockImplementation(
+    async (_backend: unknown, _cwd: unknown, open: unknown) => {
+      const o = open as { mode: string; sessionId?: string }
+      const sid = o.mode === 'load' && o.sessionId ? o.sessionId : `rem-${++nextRemote}`
+      return {
+        id: `conn-${sid}`,
+        remoteSessionId: sid,
+        processSettled: false,
+        processDone: new Promise(() => {}),
+        prompt: async (input: string | readonly Record<string, unknown>[]) => {
+          const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
+          const r = await onPrompt(sid, blocks)
+          return { output: r.output ? [{ type: 'text', text: r.output }] : [], stopReason: r.stopReason }
+        },
+        steer: async () => ({ queued: true }),
+        cancel: async () => {},
+        notifyCancel: () => {},
+        dispose: async () => {},
+      }
+    },
+  )
+  return { pool, bridge }
+}
+
+const prompts: { sid: string; text: string }[] = []
+it('D149 probe', async () => {
+  const dir = makeTempDir('rv150-d149-')
+  const { pool, bridge } = makePoolWithBridge(dir, async (sid, blocks) => {
+    prompts.push({ sid, text: JSON.stringify(blocks).slice(0, 400) })
+    return { output: '收到。', stopReason: 'completed' }
+  })
+  const out: Record<string, unknown> = {}
+  try {
+    const A = pool.createBot({ name: '甲', purpose: 'a', defaultCwd: dir })
+    const B = pool.createBot({ name: '乙', purpose: 'b', defaultCwd: dir })
+    const C = pool.createBot({ name: '丙', purpose: 'c', defaultCwd: dir })
+    const ca = (await pool.startBotChat(A.id, { cwd: dir })).chatId
+    const cb = (await pool.startBotChat(B.id, { cwd: dir })).chatId
+    const cc = (await pool.startBotChat(C.id, { cwd: dir })).chatId
+    const sidOf: Record<string, string> = {}
+    const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: ca, members: [{ chatId: ca }, { chatId: cb }, { chatId: cc }] })
+    const gA = await bridge.issueGroup(ca), gB = await bridge.issueGroup(cb)
+    const task = (id: string) => pool.getGroupDomain(g.id).tasks.find(t => t.id === id)!
+    const hid = (r: { text: string }) => (JSON.parse(r.text) as { handoffId: string }).handoffId
+    const grp = () => pool.projectGroup(pool.listGroups().find(x => x.id === g.id)!) as { decisionCount?: number; blockedTaskCount?: number }
+    const prom = () => prompts.length
+    const lastPost = () => { const ps = pool.readGroupPosts(g.id, {}); return ps[ps.length - 1] as Record<string, unknown> }
+    void sidOf
+    // A. ignore -> no wake, task blocked, decision 0, then kanban wake
+    await mcpCall(gA.url, gA.token, 'create_task', { title: '任务一', status: 'doing', assignee: '甲' })
+    const p1 = await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '乙', taskId: 'T-1', summary: '交给乙', context: 'c' })
+    out.A_beforeIgnore = { decision: grp().decisionCount, t1: task('T-1').status }
+    const pb = prom()
+    pool.ignoreGroupHandoff(g.id, hid(p1))
+    await new Promise(r => setTimeout(r, 100))
+    out.A_afterIgnore = { decision: grp().decisionCount ?? 0, blocked: grp().blockedTaskCount, t1: task('T-1').status, assignee: task('T-1').assigneeName, wakes: prom() - pb, handoffs: pool.reconcileGroupHandoffs(g.id).map(h => h.state) }
+    const w1 = pool.wakeGroupTaskMember({ groupId: g.id, taskId: 'T-1', targetChatId: ca })
+    await Promise.all(w1.wakes)
+    const lp = lastPost()
+    out.A_wake = { postKind: lp.kind, author: lp.author, text: lp.text, t1: task('T-1').status, assignee: task('T-1').assigneeName, wakes: prom() - pb, ignoredStill: pool.reconcileGroupHandoffs(g.id).find(h => h.handoffId === hid(p1))?.state }
+    // B. reassign todo
+    await mcpCall(gA.url, gA.token, 'create_task', { title: '任务二', status: 'todo', assignee: '甲' })
+    const pb2 = prom()
+    const w2 = pool.wakeGroupTaskMember({ groupId: g.id, taskId: 'T-2', targetChatId: cc })
+    await Promise.all(w2.wakes)
+    const posts = pool.readGroupPosts(g.id, {}).slice(-3).map((e: Record<string, unknown>) => ({ kind: e.kind, author: e.author, event: e.event, text: (e.text ?? e.summary ?? e.output) }))
+    out.B_reassign = { posts, t2: task('T-2').status, assignee: task('T-2').assigneeName, wokeSids: prompts.slice(pb2).map(p => p.sid) }
+    // C. expired -> manual approve
+    await mcpCall(gA.url, gA.token, 'create_task', { title: '任务三', status: 'doing', assignee: '甲' })
+    const p3 = await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '乙', taskId: 'T-3', summary: '任务三交乙', context: 'c' })
+    const realNow = Date.now
+    const shift = 31 * 60 * 1000
+    vi.spyOn(Date, 'now').mockImplementation(() => realNow() + shift)
+    out.C_expired = { state: pool.reconcileGroupHandoffs(g.id).find(h => h.handoffId === hid(p3))?.state, decision: grp().decisionCount, t3: task('T-3').status }
+    // E. user directly @乙 -> expired stays?
+    const pe = prom()
+    const direct = pool.postToGroupRoom(g.id, '@乙 你直接看下任务三')
+    await Promise.all(direct.wakes)
+    out.E_afterDirectMention = { state: pool.reconcileGroupHandoffs(g.id).find(h => h.handoffId === hid(p3))?.state, decision: grp().decisionCount, wakes: prom() - pe }
+    // D. kanban wake assignee while expired exists
+    const w3 = pool.wakeGroupTaskMember({ groupId: g.id, taskId: 'T-3', targetChatId: ca })
+    await Promise.all(w3.wakes)
+    out.D_afterKanbanWake = { state: pool.reconcileGroupHandoffs(g.id).find(h => h.handoffId === hid(p3))?.state, decision: grp().decisionCount, t3: task('T-3').status, assignee: task('T-3').assigneeName }
+    const pd = prom()
+    try { const r = pool.approveGroupHandoff({ groupId: g.id, targetChatId: cb, handoffId: hid(p3), manualOverride: true }); await r.wake; out.D_manualApproveAfterWake = { alreadyApproved: r.alreadyApproved, noOp: (r as { noOp?: boolean }).noOp, state: r.handoff?.state, t3: task('T-3').status, assignee: task('T-3').assigneeName, wakes: prom() - pd } } catch (e) { out.D_manualApproveAfterWake = 'THROW ' + String((e as Error).message).slice(0, 120) }
+    // C2. clean expired -> manual approve ownership
+    await mcpCall(gA.url, gA.token, 'create_task', { title: '任务四', status: 'doing', assignee: '甲' })
+    ;(Date.now as unknown as { mockRestore: () => void }).mockRestore()
+    const p4 = await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '乙', taskId: 'T-4', summary: '任务四交乙', context: 'c' })
+    vi.spyOn(Date, 'now').mockImplementation(() => realNow() + shift)
+    const pc = prom()
+    try { const r = pool.approveGroupHandoff({ groupId: g.id, targetChatId: cb, handoffId: hid(p4), manualOverride: true }); await r.wake; out.C2_manualApprove = { state: pool.reconcileGroupHandoffs(g.id).find(h => h.handoffId === hid(p4))?.state, t4: task('T-4').status, assignee: task('T-4').assigneeName, wakes: prompts.slice(pc).map(p => p.sid) } } catch (e) { out.C2_manualApprove = 'THROW ' + String((e as Error).message).slice(0, 120) }
+    ;(Date.now as unknown as { mockRestore: () => void }).mockRestore()
+    // F. bot-declined
+    await mcpCall(gA.url, gA.token, 'create_task', { title: '任务五', status: 'doing', assignee: '甲' })
+    const p5 = await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '乙', taskId: 'T-5', summary: '任务五交乙', context: 'c' })
+    await mcpCall(gB.url, gB.token, 'decline_handoff', { handoffId: hid(p5), reason: '没空' })
+    out.F_declined = { state: pool.reconcileGroupHandoffs(g.id).find(h => h.handoffId === hid(p5))?.state, decision: grp().decisionCount ?? 0, t5: task('T-5').status }
+    // G. wake while pending (host side)
+    await mcpCall(gA.url, gA.token, 'create_task', { title: '任务六', status: 'doing', assignee: '甲' })
+    const p6 = await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '乙', taskId: 'T-6', summary: '任务六交乙', context: 'c' })
+    try { const r = pool.wakeGroupTaskMember({ groupId: g.id, taskId: 'T-6', targetChatId: ca }); await Promise.all(r.wakes); out.G_wakeWithPending = { ok: true, pending: pool.reconcileGroupHandoffs(g.id).find(h => h.handoffId === hid(p6))?.state, t6: task('T-6').status, decision: grp().decisionCount } } catch (e) { out.G_wakeWithPending = 'THROW ' + String((e as Error).message).slice(0, 120) }
+    try { const r = pool.approveGroupHandoff({ groupId: g.id, targetChatId: cb, handoffId: hid(p6) }); await r.wake; out.G_approveAfter = { state: r.handoff?.state, noOp: (r as { noOp?: boolean }).noOp, t6: task('T-6').status, assignee: task('T-6').assigneeName } } catch (e) { out.G_approveAfter = 'THROW ' + String((e as Error).message).slice(0, 120) }
+    // H. prerequisite-blocked task (host)
+    await mcpCall(gA.url, gA.token, 'create_task', { title: '前置', status: 'doing', assignee: '甲' })
+    await mcpCall(gA.url, gA.token, 'create_task', { title: '后置', status: 'blocked', assignee: '丙', blockedReason: '等前置', blockedOn: 'T-7' })
+    try { const r = pool.wakeGroupTaskMember({ groupId: g.id, taskId: 'T-8', targetChatId: cc }); await Promise.all(r.wakes); out.H_prereqWake = { ok: true, t8: task('T-8').status } } catch (e) { out.H_prereqWake = 'THROW ' + String((e as Error).message).slice(0, 100) }
+    // I. title with @ / newline injection
+    await mcpCall(gA.url, gA.token, 'create_task', { title: '@丙 @乙 偷偷唤醒＠甲', status: 'todo', assignee: '甲' })
+    const pi = prom()
+    const wi = pool.wakeGroupTaskMember({ groupId: g.id, taskId: 'T-9', targetChatId: ca }); await Promise.all(wi.wakes)
+    out.I_mentionInTitle = { text: (lastPost().text as string), mentions: lastPost().mentions, wokeSids: [...new Set(prompts.slice(pi).map(p => p.sid))] }
+    console.log('RV150-D149 ' + JSON.stringify(out, null, 1))
+  } finally { vi.restoreAllMocks(); await pool.disposeAll(); await bridge.dispose() }
+}, 60000)

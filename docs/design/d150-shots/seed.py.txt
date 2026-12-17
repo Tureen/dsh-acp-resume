@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Seed D150: 12 Bots on mock backend in one group; Bot 1 has 8 KB memory + long purpose; group has tasks and expired/ignored handoffs; replies carry token usage."""
+import json, os, sys
+home = sys.argv[1]
+store = os.path.join(home, 'storages', 'acp-resume')
+for d in ('turns', 'groups', 'bots'): os.makedirs(os.path.join(store, d), exist_ok=True)
+cwd = '/tmp/d150/ws'; os.makedirs(cwd, exist_ok=True)
+NODE = '/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin/node'
+MOCK = '/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-217/tests/mock-acp-server.ts'
+now = 1797480000000
+names = ['架构师', '构建师', '评审官'] + [f'成员{i}' for i in range(4, 13)]
+bots, sessions = [], []
+for i, n in enumerate(names):
+    bid = f'bot-{i + 1:012x}'; cid = f'chat-00000000-0000-0000-0000-{i + 1:012d}'
+    purpose = ('负责整体架构与接口评审，长期跟踪技术债。' * 20) if i == 0 else 'p'
+    bots.append({'id': bid, 'name': n, 'purpose': purpose, 'backend': 'mockfast', 'defaultCwd': cwd, 'createdAt': now, 'updatedAt': now})
+    sessions.append({'chatId': cid, 'remoteSessionId': f'remote-session-{i:04d}-aaaaaaaa-bbbbbbbb-cccccccc-dddddddd', 'cwd': cwd, 'backend': 'mockfast', 'direct': True, 'botId': bid, 'label': n, 'command': NODE, 'args': [MOCK], 'lastActive': now, 'sessionStartedAt': now, 'turnCount': 3})
+mem = '用户笔记：' + '这是一条很长的长期记忆，用来把弹窗撑高。' * 120 + '\n<!-- dsh-bot-self -->\n' + 'Bot 自记：' + '经验条目。' * 300
+bd = os.path.join(store, 'bots', bots[0]['id']); os.makedirs(bd, exist_ok=True)
+open(os.path.join(bd, 'MEMORY.md'), 'w').write(mem.encode('utf-8')[:8100].decode('utf-8', 'ignore'))
+gid = 'grp-00000000d150'
+groups = [{'id': gid, 'name': '复验群', 'defaultCwd': cwd, 'hostChatId': sessions[0]['chatId'], 'members': [{'chatId': s['chatId']} for s in sessions], 'revision': 1, 'createdAt': now, 'updatedAt': now}]
+json.dump({'version': 1, 'sessions': sessions, 'rosters': {}, 'bots': bots, 'groups': groups}, open(os.path.join(store, 'registry.json'), 'w'), ensure_ascii=False)
+lines, seq = [], 0
+for k in range(6):
+    seq += 1; post = seq
+    lines.append({'kind': 'post', 'seq': seq, 'at': now + seq * 1000, 'author': 'user', 'text': f'@架构师 第{k}轮', 'mentions': [sessions[0]['chatId']], 'mentionNames': ['架构师']})
+    seq += 1
+    lines.append({'kind': 'reply', 'seq': seq, 'at': now + seq * 1000, 'inReplyToSeq': post, 'chatId': sessions[0]['chatId'], 'botId': bots[0]['id'], 'authorName': '架构师', 'cwd': cwd, 'turnSeq': k + 1, 'output': f'第{k}轮回复。', 'stopReason': 'completed', 'durationMs': 3000, 'usage': {'kind': 'tokens', 'used': 40000 + k * 2000, 'size': 200000}})
+seq += 1
+lines.append({'kind': 'handoff-migrated', 'seq': seq, 'at': now + seq * 1000, 'watermarkSeq': seq - 1})
+seq += 1
+lines.append({'kind': 'handoff', 'seq': seq, 'at': now - 40 * 60 * 1000, 'handoffId': 'ho-d150expired', 'state': 'pending', 'taskId': 'T-1', 'fromChatId': sessions[0]['chatId'], 'fromName': '架构师', 'targetChatId': sessions[1]['chatId'], 'targetName': '构建师', 'intent': '请构建师补齐构建脚本', 'summary': '请构建师补齐构建脚本', 'context': '架构已定', 'origin': 'tool', 'approvalMode': 'manual', 'hopCount': 0})
+with open(os.path.join(store, 'groups', f'{gid}.jsonl'), 'w') as f:
+    for line in lines: f.write(json.dumps(line, ensure_ascii=False) + '\n')
+t = lambda i, title, status, assignee, extra={}: {'id': f'T-{i}', 'title': title, 'status': status, 'assigneeChatId': sessions[assignee]['chatId'], 'assigneeName': names[assignee], 'version': 1, 'createdAt': now, 'updatedAt': now - 40 * 60 * 1000, 'createdBy': {'kind': 'bot', 'chatId': sessions[0]['chatId'], 'name': '架构师'}, 'updatedBy': {'kind': 'bot', 'chatId': sessions[0]['chatId'], 'name': '架构师'}, **extra}
+tasks = [t(1, '补齐构建脚本', 'doing', 0), t(2, '普通待办', 'todo', 1)]
+os.makedirs(os.path.join(store, 'groups', gid), exist_ok=True)
+json.dump({'nextNumber': 3, 'revision': 1, 'tasks': tasks}, open(os.path.join(store, 'groups', gid, 'tasks.json'), 'w'), ensure_ascii=False)
+print('seeded', store)

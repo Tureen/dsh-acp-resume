@@ -1,0 +1,178 @@
+# probe-d149
+RV150-D149 {
+ "A_beforeIgnore": {
+  "decision": 1,
+  "t1": "blocked"
+ },
+ "A_afterIgnore": {
+  "decision": 0,
+  "blocked": 1,
+  "t1": "blocked",
+  "assignee": "甲",
+  "wakes": 0,
+  "handoffs": [
+   "ignored"
+  ]
+ },
+ "A_wake": {
+  "postKind": "reply",
+  "t1": "doing",
+  "assignee": "甲",
+  "wakes": 1,
+  "ignoredStill": "ignored"
+ },
+ "B_reassign": {
+  "posts": [
+   {
+    "kind": "system",
+    "event": "task-transferred",
+    "text": "任务二 已由用户改派给 丙"
+   },
+   {
+    "kind": "post",
+    "author": "user",
+    "text": "@丙 改派给你处理「任务二」"
+   },
+   {
+    "kind": "reply",
+    "text": "收到。"
+   }
+  ],
+  "t2": "todo",
+  "assignee": "丙",
+  "wokeSids": [
+   "rem-3"
+  ]
+ },
+ "C_expired": {
+  "state": "expired",
+  "decision": 1,
+  "t3": "blocked"
+ },
+ "E_afterDirectMention": {
+  "state": "expired",
+  "decision": 1,
+  "wakes": 1
+ },
+ "D_afterKanbanWake": {
+  "state": "expired",
+  "decision": 1,
+  "t3": "doing",
+  "assignee": "甲"
+ },
+ "D_manualApproveAfterWake": "THROW acp-resume: task T-3 is doing and cannot be handed off",
+ "C2_manualApprove": {
+  "state": "approved",
+  "t4": "doing",
+  "assignee": "乙",
+  "wakes": [
+   "rem-2"
+  ]
+ },
+ "F_declined": {
+  "state": "bot-declined",
+  "decision": 1,
+  "t5": "blocked"
+ },
+ "G_wakeWithPending": {
+  "ok": true,
+  "pending": "pending",
+  "t6": "doing",
+  "decision": 2
+ },
+ "G_approveAfter": "THROW acp-resume: task T-6 is doing and cannot be handed off",
+ "H_prereqWake": {
+  "ok": true,
+  "t8": "doing"
+ },
+ "I_mentionInTitle": {
+  "wokeSids": [
+   "rem-1"
+  ]
+ }
+}
+# probe-ui (jsdom SharedDomainPanel)
+RV150-UI {"decisionCount":"2","t4KanbanWake":true,"t4KanbanPendingLink":false,"x5ApproveDisabledBefore":false,"x5AfterClick":{"disabled":false,"errorShown":false,"alert":null,"unactionable":null},"x5SecondClickCalls":2}
+# probe-codex
+RV150-CODEX {
+ "row": [
+  "codex:needs-configuration/model-required"
+ ],
+ "createNoModel": "created bot-3e203e76a22f",
+ "startNoModel": "REJECT acp-resume: cannot dispatch: codex — Codex 0.154.0: supported, needs-configuration (supported range: >=0.154.0); Codex did not advertise a u",
+ "startWithModel": "STARTED",
+ "sendWithModel": "completed",
+ "threadStarts": [
+  {
+   "model": "gpt-5.4"
+  }
+ ],
+ "turnStarts": [
+  {
+   "model": null
+  }
+ ],
+ "catalog": [
+  "gpt-5.4"
+ ],
+ "usage": [
+  {
+   "backend": "codex",
+   "status": "ok",
+   "plan": "prolite"
+  }
+ ],
+ "usageRpc": [
+  "account/read",
+  "account/rateLimits/read"
+ ],
+ "liveChats": 1,
+ "mocksWithLiveChat": "1/2",
+ "mocksAfterRelease": "0/2",
+ "liveAfterRelease": 0,
+ "usageNoLive": [
+  "ok"
+ ],
+ "mocksAfterTempUsage": "0/3",
+ "hangFallback": {
+  "firstMs": 10009,
+  "firstOptions": null,
+  "secondMs": 0,
+  "secondOptions": null
+ },
+ "mocksAfterHang": "0/4"
+}
+# probe-quota
+RV150-QUOTA {"entries":[{"backend":"default","kind":"custom","members":["甲","乙"],"spent":{"turns":15,"tokens":490000,"credits":0.7}}],"expectation":{"lastContextTokens":58000,"sumOfOccupancy":490000,"kiroCreditsAcrossSessions":1}}
+# probe-cmds
+RV150-CMDS {
+ "init": [
+  {
+   "name": "init1",
+   "description": "from init"
+  }
+ ],
+ "afterBad": {
+  "stop": "completed",
+  "output": "ok-bad",
+  "cmds": []
+ },
+ "afterHuge": {
+  "stop": "completed",
+  "count": 5000,
+  "listChatsBytes": 10414483
+ },
+ "third": "completed",
+ "errors": [
+  "ignored incompatible ACP session/update: available_commands_update: missing availableCommands",
+  "ignored incompatible ACP session/update: available_commands_update: missing availableCommands"
+ ],
+ "errorsMentionMarker": false
+}
+# iso DSH 0.3.0-rc.2 + 2.1.7 tgz, mock ACP backend, 12 Bots in 复验群 (seed.py.txt)
+decisions: count 1 = ho-d150expired (expired, task T-1 status doing) -> 「手动允许」clicked twice: card stays, button enabled, no alert, no turn written, room log unchanged (no handoff record after seq 15)
+kanban T-2 「唤起 构建师」-> log seq16 {"kind":"post","author":"user","text":"@构建师 请处理「普通待办」","mentions":[构建师]} + seq17 reply by 构建师
+group settings @900x600: modal 510px == min(0.85*600,760); footer 取消|保存 visible; members list inner scroll 172/616 ; @1440x900: 557px (content height)
+bot settings @900x600 (8 KB memory, long purpose): modal 510, footer visible; textarea rows=3 max-height 140 overflow auto; memory 「展开全文（2704 字）」-> expanded box max-height 220 inner scroll 219/1716, modal stays 510; remote id "remote-sessi…cc-dddddddd" + title full + 「复制完整会话 ID」
+quota view: Custom ACP, 12 members, 「该后端无额度接口」, 「本群已耗（已耗非剩余）：6 轮 / 270.0k tokens」(6 replies with context 40k..50k summed), hint generic
+screenshots: not captured (ego window minimized; Page.captureScreenshot timed out) — DOM measurements above

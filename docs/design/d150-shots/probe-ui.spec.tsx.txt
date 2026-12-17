@@ -1,0 +1,145 @@
+// @vitest-environment jsdom
+/**
+ * D149 Scheme A mutation tests: decoupling "待你拍板" handoff approvals from
+ * persistent Kanban tasks & human-initiated task member wake/reassign.
+ */
+
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { createElement, type ReactNode } from 'react'
+
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
+  Button: ({ children, variant: _v, size: _s, icon, ...rest }: Record<string, unknown> & { children?: ReactNode; icon?: ReactNode }) =>
+    <button type="button" {...rest}>{icon}{children}</button>,
+  CodeBlock: ({ code, lang }: { code: string; lang?: string }) => <pre data-code-block={lang ?? ''}>{code}</pre>,
+  CommandText: ({ text }: { text: string }) => <code data-command-text="">{text}</code>,
+  DEFAULT_DIFF_MAX_LINES: 16,
+  DEFAULT_TERMINAL_MAX_LINES: 16,
+  DiffBlock: ({ diffs }: { diffs: readonly { path: string }[] }) => <div data-diff-block="">{diffs.map(d => d.path).join(',')}</div>,
+  DisclosureRow: ({ icon, title, titleClassName, open, collapsedContent, onToggle, children }: {
+    icon?: ReactNode; title: string; titleClassName?: string; open: boolean; collapsedContent?: ReactNode; onToggle?: () => void; children?: ReactNode
+  }) => (
+    <div data-disclosure="" data-open={open ? '' : undefined}>
+      <button type="button" data-disclosure-toggle="" onClick={onToggle}>{icon}<span data-disclosure-title="" className={titleClassName}>{title}</span>{collapsedContent}</button>
+      {open ? children : null}
+    </div>
+  ),
+  FileTypeIcon: ({ path }: { path: string }) => <span data-file-icon={path} />,
+  IconApiOutlineRegular: () => <svg data-icon="api" aria-hidden="true" />,
+  IconArchiveOutlineRegular: () => <svg data-icon="archive" aria-hidden="true" />,
+  IconBrowseOutlineRegular: () => <svg data-icon="browse" aria-hidden="true" />,
+  IconChevronDownOutlineRegular: () => <svg data-icon="chevron-down" aria-hidden="true" />,
+  IconChevronUpOutlineRegular: () => <svg data-icon="chevron-up" aria-hidden="true" />,
+  IconEditOutlineRegular: () => <svg data-icon="edit" aria-hidden="true" />,
+  IconEllipsisOutlineRegular: () => <svg data-icon="ellipsis" aria-hidden="true" />,
+  IconGlobeOutlineRegular: () => <svg data-icon="globe" aria-hidden="true" />,
+  IconLayersOutlineRegular: () => <svg data-icon="layers" aria-hidden="true" />,
+  IconPlusOutlineRegular: () => <svg data-icon="plus" aria-hidden="true" />,
+  IconRefreshOutlineRegular: () => <svg data-icon="refresh" aria-hidden="true" />,
+  IconSearchOutlineRegular: () => <svg data-icon="search" aria-hidden="true" />,
+  IconSettingsOutlineRegular: () => <svg data-icon="settings" aria-hidden="true" />,
+  IconSlidersTwoOutlineRegular: () => <svg data-icon="sliders" aria-hidden="true" />,
+  IconSparkleRegular: () => <svg data-icon="sparkle" aria-hidden="true" />,
+  IconStopFillRegular: () => <svg data-icon="stop" aria-hidden="true" />,
+  IconThinkOutlineRegular: () => <svg data-icon="think" aria-hidden="true" />,
+  IconWarningOutlineRegular: () => <svg data-icon="warning" aria-hidden="true" />,
+  ImageLightbox: () => null,
+  Input: ({ icon: _i, ...rest }: Record<string, unknown> & { icon?: ReactNode }) => <span><input {...rest} /></span>,
+  JsonTree: ({ data }: { data: unknown }) => <pre data-json-tree="">{JSON.stringify(data)}</pre>,
+  MarkdownText: ({ text }: { text: string }) => <div data-md="">{text}</div>,
+  Menu: ({ open, anchor, items, onSelect }: {
+    open?: boolean
+    anchor?: ReactNode
+    items?: readonly { readonly id: string; readonly type?: string; readonly label?: ReactNode; readonly disabled?: boolean }[]
+    onSelect?: (id: string) => void
+  }) => (
+    <div data-menu="">
+      {anchor}
+      {open ? (
+        <div role="menu" data-menu-list="">
+          {(items ?? []).map(item => item.type ? null : (
+            <button
+              key={item.id}
+              type="button"
+              role="menuitem"
+              data-menu-item-id={item.id}
+              disabled={item.disabled}
+              onClick={() => { onSelect?.(item.id) }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  ),
+  MenuItemButton: ({ children, disabled, onSelect }: { children?: ReactNode; disabled?: boolean; onSelect: () => void }) =>
+    <button type="button" role="menuitem" disabled={disabled} onClick={() => { if (!disabled) onSelect() }}>{children}</button>,
+  MenuSurface: ({ children, ...rest }: Record<string, unknown> & { children?: ReactNode }) => <div data-menu-surface="" {...rest}>{children}</div>,
+  Modal: ({ open, children, footer }: { open?: boolean; children?: ReactNode; footer?: ReactNode }) => (
+    open ? <div role="dialog" data-modal="">{children}{footer}</div> : null
+  ),
+  PathLabel: ({ path }: { path: string }) => <span data-path-label="">{path}</span>,
+  Pill: ({ children, onClick, ...rest }: Record<string, unknown> & { children?: ReactNode; onClick?: () => void }) =>
+    <button type="button" onClick={onClick} {...rest}>{children}</button>,
+  StateDot: ({ state }: { state: string }) => <span data-state-dot={state} />,
+  Switch: () => null,
+  Tag: ({ children, tone }: { children?: ReactNode; tone?: string }) => <span data-tag={tone ?? ''}>{children}</span>,
+  TerminalBlock: ({ output }: { output: string }) => <pre data-terminal="">{output}</pre>,
+  TextShimmer: ({ children }: { children?: ReactNode }) => <span data-shimmer="">{children}</span>,
+  UserMessageBubble: ({ children }: { children?: ReactNode }) => <div data-user-bubble="">{children}</div>,
+  extractMarkdownPlainText: (text: string) => text,
+  languageForPath: () => 'typescript',
+  useClipboardCopy: () => ({ copied: false, onCopy: () => {} }),
+}))
+
+import { AcpSessionPool } from '../src/pool.ts'
+import type { AcpConnection } from '../src/connection.ts'
+import type { GroupDomainSourceFace, PanelGroupHandoff, PanelGroupTask } from '../src/client/face.ts'
+import { zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
+import { SharedDomainPanel, type SharedDomainHandoffMember } from '../src/client/SharedDomainPanel.tsx'
+
+const t: PanelTranslate = (key: PanelCopyKey, params?: Record<string, string | number>) => {
+  let out = zh[key] as string
+  if (params !== undefined) {
+    for (const [k, v] of Object.entries(params)) {
+      out = out.replaceAll(`{${k}}`, String(v))
+    }
+  }
+  return out
+}
+
+it('expired card after kanban wake', async () => {
+  const now = Date.now()
+  const members: readonly SharedDomainHandoffMember[] = [
+    { chatId: 'chat-a', name: '架构师', busy: false },
+    { chatId: 'chat-b', name: '构建师', busy: false },
+  ]
+  const base = { version: 2, createdAt: now - 2_400_000, createdBy: { kind: 'bot' as const, chatId: 'chat-a', name: '架构师' }, updatedBy: { kind: 'user' as const, name: '用户' } }
+  const tBlocked: PanelGroupTask = { ...base, id: 'T-4', title: '过期且仍受阻', status: 'blocked', assigneeChatId: 'chat-a', assigneeName: '架构师', blockedReason: '交给构建师', updatedAt: now - 2_000_000 } as PanelGroupTask
+  const tDoing: PanelGroupTask = { ...base, id: 'T-5', title: '过期后已被看板唤起', status: 'doing', assigneeChatId: 'chat-a', assigneeName: '架构师', updatedAt: now - 60_000 } as PanelGroupTask
+  const mk = (id: string, taskId: string): PanelGroupHandoff => ({ handoffId: id, state: 'expired', taskId, fromChatId: 'chat-a', fromName: '架构师', targetChatId: 'chat-b', targetName: '构建师', intent: '超时未拍板', createdAt: now - 2_000_000, updatedAt: now - 100_000, reason: 'timeout-30m' } as PanelGroupHandoff)
+  const handoffs = [mk('ho-x4', 'T-4'), mk('ho-x5', 'T-5')]
+  const snap = { status: 'ready' as const, fetchedAt: now, tasks: [tBlocked, tDoing], deletedTasks: [], boards: [], handoffs }
+  const domain: GroupDomainSourceFace = { groupId: 'grp-1', subscribe: () => () => {}, getSnapshot: () => snap, refresh: async () => {} }
+  const onApprovePendingHandoff = vi.fn(async () => { throw new Error('这项工作事项当前状态不能交接') })
+  const { container } = render(createElement(SharedDomainPanel, { domain, wide: true, handoffMembers: members, onApprovePendingHandoff, onIgnorePendingHandoff: vi.fn(async () => {}), onWakeTaskMember: vi.fn(async () => {}), t }))
+  const out: Record<string, unknown> = {}
+  out.decisionCount = container.querySelector('[data-shared-domain-section="decisions"]')?.getAttribute('data-decision-count')
+  out.t4KanbanWake = container.querySelector('[data-domain-task-wake="T-4"]') !== null
+  out.t4KanbanPendingLink = container.querySelector('[data-domain-task-pending-link="T-4"]') !== null
+  const btn = container.querySelector('[data-decision-manual-approve="ho-x5"]') as HTMLButtonElement
+  out.x5ApproveDisabledBefore = btn?.disabled
+  fireEvent.click(btn)
+  await waitFor(() => { expect(onApprovePendingHandoff).toHaveBeenCalledTimes(1) })
+  await new Promise(r => setTimeout(r, 50))
+  const card = container.querySelector('[data-decision-handoff="ho-x5"]')!
+  out.x5AfterClick = { disabled: (container.querySelector('[data-decision-manual-approve="ho-x5"]') as HTMLButtonElement).disabled, errorShown: card.textContent?.includes('不能交接') ?? false, alert: card.querySelector('[role=alert]')?.textContent ?? null, unactionable: card.querySelector('[data-decision-unactionable-reason]')?.textContent ?? null }
+  fireEvent.click(container.querySelector('[data-decision-manual-approve="ho-x5"]')!)
+  await new Promise(r => setTimeout(r, 50))
+  out.x5SecondClickCalls = onApprovePendingHandoff.mock.calls.length
+  console.log('RV150-UI ' + JSON.stringify(out))
+})

@@ -1,0 +1,92 @@
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { it, vi } from 'vitest'
+import { AcpSessionPool } from '../src/pool.ts'
+import { MainContextBridge } from '../src/main-context-bridge.ts'
+function makeTempDir(p: string) { return mkdtempSync(join(tmpdir(), p)) }
+async function mcpCall(
+  url: string,
+  token: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<{ readonly isError: boolean; readonly text: string }> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+  })
+  const json = await res.json() as {
+    result?: { isError?: boolean; content?: readonly { type: string; text?: string }[] }
+    error?: { message?: string }
+  }
+  if (json.error !== undefined) return { isError: true, text: String(json.error.message ?? 'error') }
+  return { isError: json.result?.isError === true, text: json.result?.content?.[0]?.text ?? '' }
+}
+
+function makePoolWithBridge(
+  dir: string,
+  onPrompt: (
+    sessionId: string,
+    promptBlocks: readonly Record<string, unknown>[],
+  ) => Promise<{ readonly output: string; readonly stopReason: 'completed' | 'error' }> | { readonly output: string; readonly stopReason: 'completed' | 'error' },
+) {
+  let nextRemote = 0
+  const bridge = new MainContextBridge({ readSessionEvents: async () => [] })
+  const pool = new AcpSessionPool({
+    specBase: {
+      command: 'fake-cli',
+      args: ['acp'],
+      permission: 'allow',
+      spawn: () => { throw new Error('unused') },
+    },
+    registryPath: join(dir, 'registry.json'),
+    idleTimeoutMs: 60_000,
+    mainContextBridge: bridge,
+  })
+  vi.spyOn(pool as unknown as { connect: (...args: unknown[]) => Promise<unknown> }, 'connect').mockImplementation(
+    async (_backend: unknown, _cwd: unknown, open: unknown) => {
+      const o = open as { mode: string; sessionId?: string }
+      const sid = o.mode === 'load' && o.sessionId ? o.sessionId : `rem-${++nextRemote}`
+      return {
+        id: `conn-${sid}`,
+        remoteSessionId: sid,
+        processSettled: false,
+        processDone: new Promise(() => {}),
+        prompt: async (input: string | readonly Record<string, unknown>[]) => {
+          const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
+          const r = await onPrompt(sid, blocks)
+          return { output: r.output ? [{ type: 'text', text: r.output }] : [], stopReason: r.stopReason }
+        },
+        steer: async () => ({ queued: true }),
+        cancel: async () => {},
+        notifyCancel: () => {},
+        dispose: async () => {},
+      }
+    },
+  )
+  return { pool, bridge }
+}
+
+it('quota spent probe', async () => {
+  const dir = makeTempDir('rv150-quota-')
+  const { pool, bridge } = makePoolWithBridge(dir, async () => ({ output: 'ok', stopReason: 'completed' }))
+  try {
+    const A = pool.createBot({ name: '甲', purpose: 'a', defaultCwd: dir })
+    const ca = (await pool.startBotChat(A.id, { cwd: dir })).chatId
+    const B = pool.createBot({ name: '乙', purpose: 'b', defaultCwd: dir })
+    const cb = (await pool.startBotChat(B.id, { cwd: dir })).chatId
+    const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: ca, members: [{ chatId: ca }, { chatId: cb }] })
+    const gl = (pool as unknown as { groupLog: { append: (g: string, d: unknown) => unknown } }).groupLog
+    // 10 turns; context occupancy grows 40k -> 58k of a 200k window (what ACP usage_update.used / Codex last.totalTokens report)
+    for (let i = 0; i < 10; i++) {
+      gl.append(g.id, { kind: 'post', at: Date.now(), author: 'user', text: `@甲 第${i}轮`, mentions: [ca] })
+      gl.append(g.id, { kind: 'reply', at: Date.now(), inReplyToSeq: 1, chatId: ca, authorName: '甲', cwd: dir, turnSeq: i + 1, output: 'x', stopReason: 'completed', usage: { kind: 'tokens', used: 40000 + i * 2000, size: 200000 } })
+    }
+    // kiro-like: percent usage with cumulative session credits; fresh session resets credits midway
+    const credits = [0.2, 0.45, 0.7, 0.1, 0.3]
+    credits.forEach((c, i) => gl.append(g.id, { kind: 'reply', at: Date.now(), inReplyToSeq: 1, chatId: cb, authorName: '乙', cwd: dir, turnSeq: i + 1, output: 'y', stopReason: 'completed', ...(i === 3 ? { freshSession: true } : {}), usage: { kind: 'percent', usedPercent: 10 + i, cost: { amount: c, currency: 'credits' } } }))
+    const q = pool.groupQuotaBackends(g.id)
+    console.log('RV150-QUOTA ' + JSON.stringify({ entries: q.map(e => ({ backend: e.backend, kind: e.kind, members: e.memberNames, spent: e.spent })), expectation: { lastContextTokens: 58000, sumOfOccupancy: 490000, kiroCreditsAcrossSessions: 0.7 + 0.3 } }))
+  } finally { await pool.disposeAll(); await bridge.dispose() }
+})
