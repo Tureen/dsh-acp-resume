@@ -21,6 +21,19 @@ export const BACKEND_CACHE_TTL_MS = 10 * 60_000
 export const BACKEND_PROBE_THROTTLE_MS = 10_000
 /** Timeout for explicit user-triggered `lingee-cli service restart` (20 seconds, D146). */
 export const SERVICE_RESTART_TIMEOUT_MS = 20_000
+/** Post-restart re-probe retries when the restarted background service is still binding (D147). */
+const POST_RESTART_PROBE_RETRIES = 2
+/** Delay between post-restart re-probe retries (500 ms, D147). */
+const POST_RESTART_RETRY_DELAY_MS = 500
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted || ms <= 0) return Promise.resolve()
+  const merged = AbortSignal.any([signal, AbortSignal.timeout(ms)])
+  return new Promise<void>(resolve => {
+    if (merged.aborted) { resolve(); return }
+    merged.addEventListener('abort', () => resolve(), { once: true })
+  })
+}
 
 /**
  * Compute a stable SHA-256 fingerprint over a candidate's executable, launch arguments, and environment.
@@ -440,6 +453,8 @@ export class BackendReadinessService implements BackendStatusService {
     const targetFilter = options?.targetIds !== undefined ? new Set(options.targetIds) : undefined
 
     const selected = this.options.candidates.filter(candidate => {
+      // Never race a generic check against an in-flight service restart for the same backend (D147).
+      if (this.restartInFlight.has(candidate.id)) return false
       if (targetFilter !== undefined && !targetFilter.has(candidate.id)) return false
       return onlyStale ? this.needsStaleProbe(candidate, now) : true
     })
@@ -545,11 +560,82 @@ export class BackendReadinessService implements BackendStatusService {
       await child.waitForExit(AbortSignal.timeout(750)).catch(() => {})
     }
 
-    // Wait for any in-flight check to settle before probing the restarted backend freshly.
-    if (this.active !== undefined) {
+    // Drain any in-flight generic check, then synchronously claim `this.active` (zero await gap)
+    // so concurrent `check()` calls join our authoritative post-restart probe instead of racing (D147).
+    while (this.active !== undefined) {
       await this.active.catch(() => {})
     }
-    return await this.check({ targetIds: [backendId], refreshCatalog: true })
+    if (this.life.signal.aborted) {
+      return this.snapshot()
+    }
+    const reprobe = this.probeAfterRestart(candidate)
+      .finally(() => {
+        if (this.active === reprobe) {
+          this.active = undefined
+        }
+        this.checkedAt = Date.now()
+        this.changed()
+      })
+      .then(() => this.snapshot())
+    this.active = reprobe
+    this.changed()
+    return await reprobe
+  }
+
+  /**
+   * Dedicated post-restart probe for a single backend (D147):
+   * - Calls `probe()` directly (bypassing generic `check()` and raw-timeout cache masking).
+   * - Retries up to 2 times (500 ms interval) when the restarted daemon transiently times out.
+   * - Atomically updates ONLY `candidate.id`'s row; if all attempts still time out, preserves
+   *   an existing `service-version-mismatch` row instead of downgrading it to `probe-timeout`.
+   */
+  private async probeAfterRestart(candidate: BackendCandidate): Promise<void> {
+    const budget = this.options.timeoutMs
+    const executables = new Map<string, string>(this.executables)
+    const models = new Map<string, string>(this.models)
+    let result: BackendStatus | undefined
+    for (let attempt = 0; attempt <= POST_RESTART_PROBE_RETRIES; attempt += 1) {
+      if (this.life.signal.aborted) return
+      const now = Date.now()
+      this.lastAttemptAt.set(candidate.id, now)
+      result = await this.probe(candidate, executables, models, budget, true, now, false)
+      if (result.reason !== 'probe-timeout') break
+      if (attempt < POST_RESTART_PROBE_RETRIES) {
+        await sleepAbortable(POST_RESTART_RETRY_DELAY_MS, this.life.signal)
+      }
+    }
+    if (this.life.signal.aborted || result === undefined) return
+    const priorRow = this.rows.find(r => r.id === candidate.id)
+    if (result.reason === 'probe-timeout' && priorRow?.reason === 'service-version-mismatch') {
+      return
+    }
+    this.rows = this.options.candidates.map(item =>
+      item.id === candidate.id
+        ? result!
+        : (this.rows.find(r => r.id === item.id) ?? this.seedInitialRow(item)),
+    )
+    const exe = executables.get(candidate.id)
+    if (exe !== undefined) this.executables.set(candidate.id, exe)
+    const mdl = models.get(candidate.id)
+    if (mdl !== undefined) this.models.set(candidate.id, mdl)
+    if (result.stale !== true && result.reason !== 'probe-timeout' && result.reason !== 'backend-unready' && result.checkedAt !== undefined) {
+      this.cache.set(candidate.id, {
+        configHash: backendCandidateConfigHash(candidate),
+        checkedAt: result.checkedAt,
+        readiness: result.readiness,
+        ...(result.reason === undefined ? {} : { reason: result.reason }),
+        compatibility: result.compatibility,
+        ...(result.version === undefined ? {} : { version: result.version }),
+        ...(result.range === undefined ? {} : { range: result.range }),
+        ...(candidate.configuredLabel === undefined ? { label: result.label } : {}),
+        ...(result.report === undefined ? {} : { report: result.report }),
+        ...(exe === undefined ? {} : { executable: exe }),
+        ...(mdl === undefined ? {} : { model: mdl }),
+        ...(result.cliVersion === undefined ? {} : { cliVersion: result.cliVersion }),
+        ...(result.serviceVersion === undefined ? {} : { serviceVersion: result.serviceVersion }),
+      })
+      this.persistCacheToDisk()
+    }
   }
 
   private changed(): void {
@@ -707,9 +793,16 @@ export class BackendReadinessService implements BackendStatusService {
     if (!this.life.signal.aborted) {
       let cacheDirty = false
       this.rows = this.options.candidates.map(candidate => {
+        const existing = this.rows.find(r => r.id === candidate.id)
+        if (this.restartInFlight.has(candidate.id)) {
+          return existing ?? this.seedInitialRow(candidate)
+        }
         const updated = probedById.get(candidate.id)
         if (updated === undefined) {
-          return this.rows.find(r => r.id === candidate.id) ?? this.seedInitialRow(candidate)
+          return existing ?? this.seedInitialRow(candidate)
+        }
+        if (updated.reason === 'probe-timeout' && existing?.reason === 'service-version-mismatch') {
+          return existing
         }
         // Cache definitive (non-timeout, non-stale) probe outcomes to disk keyed by config hash.
         if (updated.stale !== true && updated.reason !== 'probe-timeout' && updated.reason !== 'backend-unready' && updated.checkedAt !== undefined) {
@@ -740,15 +833,21 @@ export class BackendReadinessService implements BackendStatusService {
     }
   }
 
-  private timeoutFallback(candidate: BackendCandidate, base: BackendStatus, now: number): BackendStatus {
-    const cached = this.matchingCache(candidate)
-    if (cached !== undefined) {
-      return this.materializeCachedRow(candidate, cached)
+  private timeoutFallback(candidate: BackendCandidate, base: BackendStatus, now: number, allowCacheFallback = true): BackendStatus {
+    if (allowCacheFallback) {
+      const cached = this.matchingCache(candidate)
+      if (cached !== undefined) {
+        return this.materializeCachedRow(candidate, cached)
+      }
+      const prior = this.rows.find(r => r.id === candidate.id)
+      if (prior?.reason === 'service-version-mismatch') {
+        return prior
+      }
     }
     return { ...base, readiness: 'unverified', reason: 'probe-timeout', checkedAt: now }
   }
 
-  private async probe(candidate: BackendCandidate, executables: Map<string, string>, models: Map<string, string>, budget: number | undefined, refreshCatalog: boolean, now: number): Promise<BackendStatus> {
+  private async probe(candidate: BackendCandidate, executables: Map<string, string>, models: Map<string, string>, budget: number | undefined, refreshCatalog: boolean, now: number, allowCacheFallback = true): Promise<BackendStatus> {
     const row = initialRow(candidate)
     // Codex makes several RPCs: 15 s is about 3× the observed 4.9 s. ACP's shorter handshake stays 5 s
     // (cache-first + on-demand refresh handles busy-startup timeouts without holding up boot).
@@ -759,7 +858,7 @@ export class BackendReadinessService implements BackendStatusService {
     try {
       executable = await resultWithin(this.options.host.resolveExecutable(candidate.command, candidate.env, signal), signal)
     } catch (error) {
-      if (timedOut()) return this.timeoutFallback(candidate, row, now)
+      if (timedOut()) return this.timeoutFallback(candidate, row, now, allowCacheFallback)
       const missing = isExecutableMissing(error)
       return { ...row, compatibility: missing ? 'not-found' : 'unknown', readiness: 'unavailable', reason: missing ? 'missing-executable' : 'version-unreadable', checkedAt: now }
     }
@@ -780,7 +879,7 @@ export class BackendReadinessService implements BackendStatusService {
       const probeCatalog = refreshCatalog || priorNeedsProbe || !(this.options.hasCachedChoices?.(candidate.id) ?? false)
       let result: Verification
       try { result = await this.options.verify(candidate, executable, signal, { probeCatalog }) } catch { result = { status: 'handshake-failed' } }
-      if (timedOut()) return this.timeoutFallback(candidate, custom, now)
+      if (timedOut()) return this.timeoutFallback(candidate, custom, now, allowCacheFallback)
       const titled = result.status === 'ready' && candidate.configuredLabel === undefined && result.agentInfo?.title !== undefined
         ? { ...custom, label: result.agentInfo.title }
         : custom
@@ -805,7 +904,7 @@ export class BackendReadinessService implements BackendStatusService {
     if (candidate.kind === null) return { ...row, compatibility: 'unsupported', readiness: 'unavailable', reason: 'unsupported-mode', checkedAt: now }
     let version: string | undefined
     try { version = await versionFrom(this.options.host, executable, candidate, signal) } catch { /* do not expose raw errors */ }
-    if (timedOut()) return this.timeoutFallback(candidate, row, now)
+    if (timedOut()) return this.timeoutFallback(candidate, row, now, allowCacheFallback)
     if (version === undefined) return { ...row, readiness: 'unavailable', reason: 'version-unreadable', checkedAt: now }
     const { supported, range } = backendCompatibility(candidate.kind, version)
     const { reason: _progress, ...identity } = row
@@ -825,7 +924,7 @@ export class BackendReadinessService implements BackendStatusService {
     const probeCatalog = candidate.configured && (refreshCatalog || priorNeedsProbe || !(this.options.hasCachedChoices?.(candidate.id) ?? false))
     let result: Verification
     try { result = await this.options.verify(candidate, executable, signal, { probeCatalog }) } catch { result = { status: 'handshake-failed' } }
-    if (timedOut()) return this.timeoutFallback(candidate, known, now)
+    if (timedOut()) return this.timeoutFallback(candidate, known, now, allowCacheFallback)
     const observed = result.reported ? { ...known, report: { ...result.reported, source: 'probe' as const } } : known
     if (result.status === 'ready') {
       executables.set(row.id, executable)
