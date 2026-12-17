@@ -93,6 +93,7 @@ import {
   normalizeMultilineText,
   normalizeSingleLineText,
   parseRoomMentions,
+  stripRoutableAtSigns,
   projectGroupHandoffs,
   projectGroupUserAsks,
   redactTaskActivities,
@@ -3888,13 +3889,17 @@ export class AcpSessionPool {
     return this.groupFiles.save(groupId, input)
   }
 
-  /** Read one persisted group file attachment for preview & download (D153). */
-  readGroupFile(groupId: string, filePath: string): import('./bot-group-store.js').GroupFileReadResult {
+  /** Read one persisted group file attachment for preview & download (D153 / D155). */
+  readGroupFile(
+    groupId: string,
+    filePath: string,
+    options?: { readonly includeBase64?: boolean },
+  ): import('./bot-group-store.js').GroupFileReadResult {
     this.assertLive()
     if (this.registry.getGroup(groupId) === undefined) {
       throw new Error(`acp-resume: unknown group ${groupId}`)
     }
-    return this.groupFiles.read(groupId, filePath)
+    return this.groupFiles.read(groupId, filePath, options)
   }
 
   /** Save one non-image local file attachment under `chats/<chatId>/files/` for standalone direct chats (D123 Decision #3). */
@@ -3906,13 +3911,17 @@ export class AcpSessionPool {
     return this.chatFiles.save(chatId, input)
   }
 
-  /** Read one persisted standalone direct-chat file attachment for preview & download (D153). */
-  readChatFile(chatId: string, filePath: string): import('./bot-group-store.js').GroupFileReadResult {
+  /** Read one persisted standalone direct-chat file attachment for preview & download (D153 / D155). */
+  readChatFile(
+    chatId: string,
+    filePath: string,
+    options?: { readonly includeBase64?: boolean },
+  ): import('./bot-group-store.js').GroupFileReadResult {
     this.assertLive()
     if (this.registry.get(chatId) === undefined) {
       throw new Error(`acp-resume: unknown chat ${chatId}`)
     }
-    return this.chatFiles.read(chatId, filePath)
+    return this.chatFiles.read(chatId, filePath, options)
   }
 
   /** Validate & load standalone direct-chat file attachments as ACP `ContentBlock::Resource`, enforcing `supportsFilesFor` (D123 Decision #3). */
@@ -4119,6 +4128,15 @@ export class AcpSessionPool {
       readonly expectedRevision?: number
       /** Explicit member chatIds chosen via `@` autocomplete to disambiguate duplicate Bot names in the group (D106). */
       readonly explicitMentions?: readonly string[]
+      /**
+       * When `true`, strictly route ONLY to `explicitMentions` and NEVER parse prose `@` from `rawText` (D155).
+       * Used for `ask_user` replies and Kanban task wakes so untrusted Bot text or manual `@Peer` cannot wake unrelated Bots.
+       */
+      readonly skipProseMentions?: boolean
+      /** Optional pending `ask_user` id being replied to (locks routing to `ask.fromChatId`, skips prose `@`, resolves only that ask, D155). */
+      readonly replyToAskId?: string
+      /** When `true`, skip bulk auto-resolving pending `ask_user` prompts on the target Bot (caller handles resolution or keeps asks pending, D155). */
+      readonly skipAutoResolveUserAsks?: boolean
       /** Persisted image attachments saved under `groups/<groupId>/images/` (1.9.4). */
       readonly images?: readonly GroupPostImage[]
       /** Persisted non-image file attachments saved under `groups/<groupId>/files/` (D123 Decision #3). */
@@ -4140,56 +4158,92 @@ export class AcpSessionPool {
     }
 
     const peers = this.buildGroupPeers(group)
-    const parsed = parseRoomMentions(
-      text,
-      peers.map(p => ({ chatId: p.chatId, name: p.name, ...(p.botId === undefined ? {} : { botId: p.botId }) })),
-      options.explicitMentions,
-    )
-    if (parsed.unknownLeadingMention !== undefined) {
-      throw new GroupUnknownMentionError(parsed.unknownLeadingMention)
-    }
-    if (parsed.ambiguousMentions !== undefined && parsed.ambiguousMentions.length > 0) {
-      const first = parsed.ambiguousMentions[0]!
-      throw new GroupAmbiguousMentionError(first.name, first.count)
-    }
-
     const existingPosts = this.groupLog.read(groupId)
+
+    let strictSkipProse = options.skipProseMentions === true
+    let strictExplicitMentions = options.explicitMentions
+    let onlyResolveAskId: string | undefined
+    if (options.replyToAskId !== undefined && options.replyToAskId.trim() !== '') {
+      const targetAsk = this.reconcileGroupUserAsks(groupId).find(
+        a => a.askId === options.replyToAskId!.trim() && a.state === 'pending',
+      )
+      if (targetAsk !== undefined) {
+        strictSkipProse = true
+        strictExplicitMentions = [targetAsk.fromChatId]
+        onlyResolveAskId = targetAsk.askId
+      }
+    }
 
     let targetChatIds: readonly string[]
     let targetNames: readonly string[]
     let routedToHost = false
     let routedToLastReplier = false
 
-    if (parsed.chatIds.length === 0) {
-      // D103 Node 15 + D105: unmentioned post routes via 4-tier priority (explicit tail @ -> in-flight -> last completed replier -> Main Bot).
-      const memberIds = new Set(group.members.map(m => m.chatId))
-      const inFlightInGroup: { readonly chatId: string; readonly startedAt: number; readonly inReplyToSeq?: number }[] = []
-      for (const m of group.members) {
-        const inf = this.live.get(m.chatId)?.inFlight
-        if (inf !== undefined && inf.groupId === groupId) {
-          inFlightInGroup.push({
-            chatId: m.chatId,
-            startedAt: inf.startedAt,
-            ...(inf.inReplyToSeq === undefined ? {} : { inReplyToSeq: inf.inReplyToSeq }),
-          })
-        }
+    if (strictSkipProse) {
+      const seenExplicit = new Set<string>()
+      const explicitIds: string[] = []
+      const explicitNames: string[] = []
+      for (const id of strictExplicitMentions ?? []) {
+        if (seenExplicit.has(id)) continue
+        const peer = peers.find(p => p.chatId === id)
+        if (peer === undefined) continue
+        seenExplicit.add(id)
+        explicitIds.push(peer.chatId)
+        explicitNames.push(peer.name)
       }
-      const implicit = resolveImplicitGroupReplyTarget(existingPosts, memberIds, group.hostChatId, inFlightInGroup)
-      const resolved = this.assertGroupTargetAvailable(
-        group,
-        implicit?.chatId ?? group.hostChatId,
-        options.backendStatus ?? this.opts.backendStatus?.(),
-      )
-      targetChatIds = [resolved.chatId]
-      targetNames = [resolved.name]
-      if (implicit?.reason === 'last-replier') routedToLastReplier = true
-      else routedToHost = true
-    } else {
-      if (parsed.chatIds.length > GROUP_MAX_CONCURRENT_WAKES) {
+      if (explicitIds.length === 0) {
+        throw new Error('acp-resume: explicit mention target is unavailable in group')
+      }
+      if (explicitIds.length > GROUP_MAX_CONCURRENT_WAKES) {
         throw new Error(`acp-resume: at most ${GROUP_MAX_CONCURRENT_WAKES} bots may be mentioned in a single post`)
       }
-      targetChatIds = parsed.chatIds
-      targetNames = parsed.names
+      targetChatIds = explicitIds
+      targetNames = explicitNames
+    } else {
+      const parsed = parseRoomMentions(
+        text,
+        peers.map(p => ({ chatId: p.chatId, name: p.name, ...(p.botId === undefined ? {} : { botId: p.botId }) })),
+        strictExplicitMentions,
+      )
+      if (parsed.unknownLeadingMention !== undefined) {
+        throw new GroupUnknownMentionError(parsed.unknownLeadingMention)
+      }
+      if (parsed.ambiguousMentions !== undefined && parsed.ambiguousMentions.length > 0) {
+        const first = parsed.ambiguousMentions[0]!
+        throw new GroupAmbiguousMentionError(first.name, first.count)
+      }
+
+      if (parsed.chatIds.length === 0) {
+        // D103 Node 15 + D105: unmentioned post routes via 4-tier priority (explicit tail @ -> in-flight -> last completed replier -> Main Bot).
+        const memberIds = new Set(group.members.map(m => m.chatId))
+        const inFlightInGroup: { readonly chatId: string; readonly startedAt: number; readonly inReplyToSeq?: number }[] = []
+        for (const m of group.members) {
+          const inf = this.live.get(m.chatId)?.inFlight
+          if (inf !== undefined && inf.groupId === groupId) {
+            inFlightInGroup.push({
+              chatId: m.chatId,
+              startedAt: inf.startedAt,
+              ...(inf.inReplyToSeq === undefined ? {} : { inReplyToSeq: inf.inReplyToSeq }),
+            })
+          }
+        }
+        const implicit = resolveImplicitGroupReplyTarget(existingPosts, memberIds, group.hostChatId, inFlightInGroup)
+        const resolved = this.assertGroupTargetAvailable(
+          group,
+          implicit?.chatId ?? group.hostChatId,
+          options.backendStatus ?? this.opts.backendStatus?.(),
+        )
+        targetChatIds = [resolved.chatId]
+        targetNames = [resolved.name]
+        if (implicit?.reason === 'last-replier') routedToLastReplier = true
+        else routedToHost = true
+      } else {
+        if (parsed.chatIds.length > GROUP_MAX_CONCURRENT_WAKES) {
+          throw new Error(`acp-resume: at most ${GROUP_MAX_CONCURRENT_WAKES} bots may be mentioned in a single post`)
+        }
+        targetChatIds = parsed.chatIds
+        targetNames = parsed.names
+      }
     }
 
     // 1.9.4 + D113 A10: If this post carries images, validate up front before appending the post:
@@ -4259,10 +4313,12 @@ export class AcpSessionPool {
     const skipped: Array<{ readonly chatId: string; readonly name?: string; readonly reason: string }> = []
     const wakes: Promise<void>[] = []
 
-    // D151: When a human posts directly to a Bot (group room mention/route, never handoff relay),
-    // auto-resolve any pending `user-ask` prompts from that Bot with `resolvedBy: 'user'` so no zombie card remains.
-    for (const targetChatId of targetChatIds) {
-      this.resolvePendingUserAsksForChat(groupId, targetChatId, post.seq, 'user-replied')
+    // D151 / D155: When a human posts directly to a Bot (group room mention/route, never handoff relay or Kanban wake),
+    // auto-resolve pending `user-ask` prompts from that Bot (or ONLY `onlyResolveAskId` when replying to a specific ask).
+    if (options.skipAutoResolveUserAsks !== true) {
+      for (const targetChatId of targetChatIds) {
+        this.resolvePendingUserAsksForChat(groupId, targetChatId, post.seq, 'user-replied', undefined, onlyResolveAskId)
+      }
     }
 
     for (const targetChatId of targetChatIds) {
@@ -4474,6 +4530,7 @@ export class AcpSessionPool {
     options: {
       readonly signal?: AbortSignal
       readonly direct?: boolean
+      readonly skipAutoResolveUserAsks?: boolean
       readonly images?: readonly GroupPostImage[]
       readonly files?: readonly GroupPostFile[]
       readonly onTurnStarted?: () => void
@@ -4527,8 +4584,11 @@ export class AcpSessionPool {
       ...(options.direct === true ? { direct: true as const } : {}),
     }) as GroupUserPost
 
-    // D151: Human reply in Focus Direct automatically resolves pending `user-ask` prompts from this Bot.
-    this.resolvePendingUserAsksForChat(groupId, chatId, post.seq, 'user-replied')
+    // D151 / D155: Human reply in Focus Direct automatically resolves pending `user-ask` prompts from this Bot
+    // (unless `skipAutoResolveUserAsks` is set by `replyGroupUserAsk` which resolves ONLY the targeted ask).
+    if (options.skipAutoResolveUserAsks !== true) {
+      this.resolvePendingUserAsksForChat(groupId, chatId, post.seq, 'user-replied')
+    }
 
     const { deltaPosts, readMaxSeq } = this.computeMemberRoomDelta(groupId, chatId, existingPosts, post.seq)
     const hasGroupMcp = this.hasLiveGroupMcp(chatId, entry, groupId)
@@ -5235,12 +5295,14 @@ export class AcpSessionPool {
       this.markPendingHandoffsSupersededForTask(groupId, updatedTask, 'user-woke', '用户', { includeExpired: true })
     }
 
-    const safeTitle = Array.from(updatedTask.title.replace(/[@＠]/g, '').trim()).slice(0, 48).join('')
+    const safeTitle = Array.from(stripRoutableAtSigns(updatedTask.title)).slice(0, 48).join('')
     const postText = isReassign
       ? `@${targetPeer.name} 改派给你处理「${safeTitle}」`
       : `@${targetPeer.name} 请处理「${safeTitle}」`
     const posted = this.postToGroupRoom(groupId, postText, {
       explicitMentions: [targetPeer.chatId],
+      skipProseMentions: true,
+      skipAutoResolveUserAsks: true,
       ...(input.backendStatus === undefined ? {} : { backendStatus: input.backendStatus }),
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     })
@@ -7057,7 +7119,7 @@ export class AcpSessionPool {
       ...(blocked > 0 ? { blockedTaskCount: blocked } : {}),
       ...(pendingHandoffs.length > 0 ? { pendingHandoffCount: pendingHandoffs.length } : {}),
       ...(pendingUserAsks.length > 0 ? { pendingUserAskCount: pendingUserAsks.length } : {}),
-      ...(decisionCount > 0 ? { decisionCount } : {}),
+      decisionCount,
       ...(attentionCount > 0 ? { attentionCount } : {}),
       ...(latestReplySeq > 0 ? { latestReplySeq } : {}),
       members: group.members.map(member => {
@@ -7276,25 +7338,33 @@ export class AcpSessionPool {
     const targetEntry = this.registry.get(existing.fromChatId)
     const targetName = targetEntry !== undefined ? this.displayNameForMember(targetEntry) : existing.fromName
     const quoteLine = formatUserAskQuotePrefix(existing.question)
-    const chosenOption = input.chosenOption?.trim() || undefined
+    const rawChosenOption = input.chosenOption?.trim() || undefined
+    // D155: Strip routable `@`/`＠`/`﹫` from Bot-supplied option payloads too (defense-in-depth alongside skipProseMentions).
+    const chosenOption = rawChosenOption === undefined ? undefined : (stripRoutableAtSigns(rawChosenOption) || rawChosenOption)
+    const outgoingAnswer = rawChosenOption !== undefined
+      ? (stripRoutableAtSigns(answerText) || '(选项)')
+      : answerText
     const reason = chosenOption !== undefined ? 'user-option' : 'user-replied'
 
-    // Mark this specific ask resolved FIRST with chosenOption/reason before posting (postToGroup* will skip already-resolved asks,
-    // and we backfill replyPostSeq right after).
+    // D155: Post strictly to `existing.fromChatId` with `skipProseMentions: true` and `skipAutoResolveUserAsks: true`,
+    // then resolve ONLY `existing.askId` so concurrent pending asks from the same Bot stay pending.
     let post: GroupUserPost
     let wakes: readonly Promise<void>[]
     if (input.viaFocus === true) {
-      const body = `${quoteLine}\n${answerText}`
+      const body = `${quoteLine}\n${outgoingAnswer}`
       const sent = this.postToGroupMember(input.groupId, existing.fromChatId, body, {
         direct: true,
+        skipAutoResolveUserAsks: true,
         ...(input.backendStatus === undefined ? {} : { backendStatus: input.backendStatus }),
       })
       post = sent.post
       wakes = [sent.wake]
     } else {
-      const body = `@${targetName} ${quoteLine}\n${answerText}`
+      const body = `@${targetName} ${quoteLine}\n${outgoingAnswer}`
       const sent = this.postToGroupRoom(input.groupId, body, {
         explicitMentions: [existing.fromChatId],
+        skipProseMentions: true,
+        skipAutoResolveUserAsks: true,
         ...(input.backendStatus === undefined ? {} : { backendStatus: input.backendStatus }),
       })
       post = sent.post

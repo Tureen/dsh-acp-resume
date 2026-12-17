@@ -50,7 +50,7 @@ import type { FollowTurn } from './live-source.ts'
 import type { LiveFrame } from '../live-buffer.ts'
 import { isContextCompactedDrop, type ToolKindName, type TurnUsage } from '../turn-events.ts'
 import { resolveImplicitGroupReplyTarget } from '../group-reply-target.ts'
-import { extractReplyHandoffProposals, parseRoomMentions, type AmbiguousMention, type MentionCandidate } from '../room-mentions.ts'
+import { extractReplyHandoffProposals, parseRoomMentions, stripRoutableAtSigns, type AmbiguousMention, type MentionCandidate } from '../room-mentions.ts'
 import type { PanelTranslate } from './locales.ts'
 import {
   Button,
@@ -4238,6 +4238,7 @@ export interface GroupRoomViewProps {
     explicitMentions?: readonly string[],
     images?: readonly import('./face.ts').PanelGroupPostImage[],
     files?: readonly import('./face.ts').PanelGroupPostFile[],
+    replyToAskId?: string,
   ) => Promise<{
     readonly post?: { readonly seq: number }
     readonly wokenChatIds: readonly string[]
@@ -4370,9 +4371,18 @@ const EMPTY_DOMAIN_SNAP = { status: 'loading' as const, tasksRevision: 0, tasks:
 const EMPTY_DOMAIN_GET = () => EMPTY_DOMAIN_SNAP
 
 function formatClientAskQuotePrefix(question: string): string {
-  const singleLine = question.replace(/\s+/g, ' ').trim()
+  // D155: Reuse shared `stripRoutableAtSigns` so quote lines contain ZERO routable `@`/`＠`/`﹫`.
+  const singleLine = stripRoutableAtSigns(question)
   const clipped = singleLine.length > 80 ? `${singleLine.slice(0, 79)}…` : singleLine
   return `↩ 回复你的提问: ${clipped}`
+}
+
+/** Strip a leading `@<askerName> ` prefix from a custom ask reply so `replyGroupUserAsk` does not duplicate `@Name` (D155). */
+function stripLeadingAskTargetMention(text: string, askerName: string): string {
+  const escaped = askerName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp(`^[@＠﹫]${escaped}(?:\\s+|$)`, 'i')
+  const stripped = text.replace(re, '').trim()
+  return stripped !== '' ? stripped : text
 }
 
 function attachAskQuoteToOutgoingText(text: string, ask: PanelGroupUserAsk, focusMode: boolean): string {
@@ -5830,6 +5840,15 @@ export function GroupRoomView({
       try {
         if (isRunning && onSteerMember !== undefined) {
           await onSteerMember(targetId, outgoingDirect)
+        } else if (
+          replyingAsk !== undefined
+          && replyingAsk.fromChatId === targetId
+          && readyImages.length === 0
+          && readyFiles.length === 0
+          && onReplyUserAsk !== undefined
+        ) {
+          // D155: Route Focus Direct ask reply through `onReplyUserAsk` so ONLY `replyingAsk.askId` resolves.
+          await onReplyUserAsk(replyingAsk.askId, trimmed, undefined, true)
         } else if (onSendDirectMessage !== undefined) {
           await (readyFiles.length > 0
             ? onSendDirectMessage(targetId, outgoingDirect, readyImages.length > 0 ? readyImages : undefined, readyFiles)
@@ -5871,34 +5890,104 @@ export function GroupRoomView({
       return
     }
 
+    // D155: When replying to a pending `ask_user` prompt in Group Room without attachments,
+    // route strictly via `onReplyUserAsk` (`workbenchReplyUserAsk` -> `explicitMentions: [ask.fromChatId]` + `skipProseMentions: true`)
+    // so neither Bot-written `@` in the question NOR manually typed `@Peer` in the answer can wake unrelated Bots,
+    // and ONLY `replyingAsk.askId` resolves.
+    if (replyingAsk !== undefined && readyImages.length === 0 && readyFiles.length === 0 && onReplyUserAsk !== undefined) {
+      const targetId = replyingAsk.fromChatId
+      const targetMember = members.find(m => m.chatId === targetId)
+      const cleanAnswer = stripLeadingAskTargetMention(trimmed, targetMember?.name ?? replyingAsk.fromName)
+      const outgoingText = attachAskQuoteToOutgoingText(trimmed, replyingAsk, false)
+      const sentAt = Date.now()
+      const baselineSeq = rawScopedEntries.length > 0 ? rawScopedEntries[rawScopedEntries.length - 1]!.seq : 0
+      setOptimisticPost({
+        baselineSeq,
+        entry: {
+          seq: -sentAt,
+          kind: 'post',
+          at: sentAt,
+          author: 'user',
+          text: outgoingText,
+          mentions: [targetId],
+          mentionNames: [targetMember?.name ?? replyingAsk.fromName],
+        },
+      })
+      if (targetMember !== undefined && targetMember.chat.inFlight === undefined) {
+        setOptimisticPending(prev => {
+          const next = new Map(prev)
+          next.set(targetId, { startedAt: sentAt, baselineReplies: replyCountByChat.get(targetId) ?? 0 })
+          return next
+        })
+      }
+      submittingRef.current = true
+      setSubmitting(true)
+      setPostError(undefined)
+      setPostErrorNeedsSettings(false)
+      setStatusNotice(undefined)
+      try {
+        await onReplyUserAsk(replyingAsk.askId, cleanAnswer, undefined, false)
+        setDraft('')
+        setReplyingAsk(undefined)
+        setStagedImages([])
+        setStagedFiles([])
+        setCursorPos(0)
+        setMentionDismissedAt(undefined)
+        setExplicitMentionPicks([])
+        await source.refresh()
+        void source.domain?.refresh()
+        onRefreshGroup?.()
+        scrollRoomToBottom()
+      } catch (error: unknown) {
+        setOptimisticPost(undefined)
+        setOptimisticPending(prev => {
+          const next = new Map(prev)
+          next.delete(targetId)
+          return next
+        })
+        setPostError(mapRoomPostErrorDisplay(error, t))
+      } finally {
+        submittingRef.current = false
+        setSubmitting(false)
+      }
+      return
+    }
+
     // D101 ② + D103 Node 15 + D106: When no explicit `@`, route to implicitTarget (last replier -> Main Bot); fail immediately only if none exists.
     const parsedCheck = analyzeMentionPreview(trimmed, members, activeExplicitMentionIds)
-    if (parsedCheck.ambiguousMentions.length > 0) {
+    if (replyingAsk === undefined && parsedCheck.ambiguousMentions.length > 0) {
       const first = parsedCheck.ambiguousMentions[0]!
       setPostError(t('roomAmbiguousMentionError', { mention: shortDisplayName(first.name, 24), count: first.count }))
       return
     }
-    if (parsedCheck.unknownLeadingMention === undefined && parsedCheck.targets.length === 0 && implicitTarget === undefined && activeGroup.hostChatId === undefined) {
+    if (replyingAsk === undefined && parsedCheck.unknownLeadingMention === undefined && parsedCheck.targets.length === 0 && implicitTarget === undefined && activeGroup.hostChatId === undefined) {
       setPostError(t('roomHostMissing'))
       setPostErrorNeedsSettings(true)
       return
     }
     // F02: Immediately display "Connecting…" placeholder cards for expected woken targets during cold-start / reconnect.
     const fallbackMember = implicitMember ?? hostMember
-    const predictedTargets = parsedCheck.targets.length > 0
-      ? parsedCheck.targets.filter(m => m.chat.inFlight === undefined).map(m => m.chatId)
-      : (fallbackMember !== undefined && fallbackMember.chat.inFlight === undefined ? [fallbackMember.chatId] : [])
+    const askTargetMember = replyingAsk === undefined ? undefined : members.find(m => m.chatId === replyingAsk.fromChatId)
+    const predictedTargets = replyingAsk !== undefined
+      ? (askTargetMember !== undefined && askTargetMember.chat.inFlight === undefined ? [replyingAsk.fromChatId] : [])
+      : parsedCheck.targets.length > 0
+        ? parsedCheck.targets.filter(m => m.chat.inFlight === undefined).map(m => m.chatId)
+        : (fallbackMember !== undefined && fallbackMember.chat.inFlight === undefined ? [fallbackMember.chatId] : [])
     const outgoingText = replyingAsk !== undefined
       ? attachAskQuoteToOutgoingText(trimmed, replyingAsk, false)
       : trimmed
     const sentAt = Date.now()
     const baselineSeq = rawScopedEntries.length > 0 ? rawScopedEntries[rawScopedEntries.length - 1]!.seq : 0
-    const optMentions = parsedCheck.targets.length > 0
-      ? parsedCheck.targets.map(m => m.chatId)
-      : (fallbackMember !== undefined ? [fallbackMember.chatId] : [])
-    const optMentionNames = parsedCheck.targets.length > 0
-      ? parsedCheck.targets.map(m => m.name)
-      : (fallbackMember !== undefined ? [fallbackMember.name] : [])
+    const optMentions = replyingAsk !== undefined
+      ? [replyingAsk.fromChatId]
+      : parsedCheck.targets.length > 0
+        ? parsedCheck.targets.map(m => m.chatId)
+        : (fallbackMember !== undefined ? [fallbackMember.chatId] : [])
+    const optMentionNames = replyingAsk !== undefined
+      ? [askTargetMember?.name ?? replyingAsk.fromName]
+      : parsedCheck.targets.length > 0
+        ? parsedCheck.targets.map(m => m.name)
+        : (fallbackMember !== undefined ? [fallbackMember.name] : [])
     setOptimisticPost({
       baselineSeq,
       entry: {
@@ -5928,26 +6017,40 @@ export function GroupRoomView({
     setPostErrorNeedsSettings(false)
     setStatusNotice(undefined)
     try {
-      const res = readyFiles.length > 0
+      const effectiveExplicitMentions = replyingAsk !== undefined
+        ? [replyingAsk.fromChatId]
+        : (activeExplicitMentionIds.length > 0 ? activeExplicitMentionIds : undefined)
+      const replyAskId = replyingAsk?.askId
+      const res = replyAskId !== undefined
         ? await onPostMessage(
             activeGroup.id,
             outgoingText,
             activeGroup.revision,
-            activeExplicitMentionIds.length > 0 ? activeExplicitMentionIds : undefined,
+            effectiveExplicitMentions,
             readyImages.length > 0 ? readyImages : undefined,
-            readyFiles,
+            readyFiles.length > 0 ? readyFiles : undefined,
+            replyAskId,
           )
-        : readyImages.length > 0
+        : readyFiles.length > 0
           ? await onPostMessage(
               activeGroup.id,
               outgoingText,
               activeGroup.revision,
-              activeExplicitMentionIds.length > 0 ? activeExplicitMentionIds : undefined,
-              readyImages,
+              effectiveExplicitMentions,
+              readyImages.length > 0 ? readyImages : undefined,
+              readyFiles,
             )
-          : activeExplicitMentionIds.length > 0
-            ? await onPostMessage(activeGroup.id, outgoingText, activeGroup.revision, activeExplicitMentionIds)
-            : await onPostMessage(activeGroup.id, outgoingText, activeGroup.revision)
+          : readyImages.length > 0
+            ? await onPostMessage(
+                activeGroup.id,
+                outgoingText,
+                activeGroup.revision,
+                effectiveExplicitMentions,
+                readyImages,
+              )
+            : effectiveExplicitMentions !== undefined
+              ? await onPostMessage(activeGroup.id, outgoingText, activeGroup.revision, effectiveExplicitMentions)
+              : await onPostMessage(activeGroup.id, outgoingText, activeGroup.revision)
       setDraft('')
       setReplyingAsk(undefined)
       setStagedImages([])

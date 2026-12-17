@@ -67,7 +67,8 @@ export interface WorkbenchReadAttachmentResult {
   readonly isBinary: boolean
   readonly content?: string
   readonly truncated?: boolean
-  readonly base64: string
+  /** Full base64 payload — present only when `forDownload: true` is requested on demand (D155). */
+  readonly base64?: string
 }
 
 export interface WorkbenchFilePreviewRequest {
@@ -542,7 +543,10 @@ export function WorkbenchFilePreviewModal({
 }: {
   readonly request: WorkbenchFilePreviewRequest | undefined
   readonly readFile?: (chatId: string, path: string) => Promise<WorkbenchReadFileResult>
-  readonly readAttachment?: (target: WorkbenchAttachmentPreviewTarget) => Promise<WorkbenchReadAttachmentResult>
+  readonly readAttachment?: (
+    target: WorkbenchAttachmentPreviewTarget,
+    options?: { readonly forDownload?: boolean },
+  ) => Promise<WorkbenchReadAttachmentResult>
   readonly onOpenWorkspacePath?: OpenWorkspacePathFn
   readonly onClose: () => void
   readonly t: PanelTranslate
@@ -550,17 +554,19 @@ export function WorkbenchFilePreviewModal({
   const [state, setState] = useState<
     | { readonly status: 'idle' }
     | { readonly status: 'loading' }
-    | { readonly status: 'ready'; readonly file: WorkbenchReadFileResult; readonly download?: { readonly fileName: string; readonly mimeType: string; readonly base64: string }; readonly binarySize?: number }
+    | { readonly status: 'ready'; readonly file: WorkbenchReadFileResult; readonly download?: { readonly fileName: string; readonly mimeType: string; readonly base64?: string }; readonly binarySize?: number }
     | { readonly status: 'error'; readonly reason: FilePreviewErrorReason; readonly path: string }
   >({ status: 'idle' })
 
   const [openError, setOpenError] = useState<string | undefined>(undefined)
+  const [downloading, setDownloading] = useState(false)
 
   const copyPath = useClipboardCopy(request?.path ?? '')
   const mdLabels = useMarkdownLabels(t)
 
   useEffect(() => {
     setOpenError(undefined)
+    setDownloading(false)
     if (request === undefined) {
       setState({ status: 'idle' })
       return
@@ -573,7 +579,7 @@ export function WorkbenchFilePreviewModal({
       const target = request.attachment
       let alive = true
       setState({ status: 'loading' })
-      readAttachment(target).then(
+      readAttachment(target, { forDownload: false }).then(
         res => {
           if (!alive) return
           const displayName = target.file.name || res.name
@@ -586,7 +592,11 @@ export function WorkbenchFilePreviewModal({
               bytes: res.size,
               truncated: res.truncated === true,
             },
-            download: { fileName: displayName, mimeType: target.file.mimeType ?? res.mimeType, base64: res.base64 },
+            download: {
+              fileName: displayName,
+              mimeType: target.file.mimeType ?? res.mimeType,
+              ...(res.base64 === undefined ? {} : { base64: res.base64 }),
+            },
             ...(res.isBinary ? { binarySize: res.size } : {}),
           })
         },
@@ -654,9 +664,32 @@ export function WorkbenchFilePreviewModal({
             <Button
               size="sm"
               variant="ghost"
+              disabled={downloading}
               data-file-preview-download=""
               onClick={() => {
-                triggerBase64Download(state.download!.fileName, state.download!.mimeType, state.download!.base64)
+                const dl = state.download!
+                if (dl.base64 !== undefined) {
+                  triggerBase64Download(dl.fileName, dl.mimeType, dl.base64)
+                  return
+                }
+                if (request?.attachment === undefined || readAttachment === undefined) return
+                setOpenError(undefined)
+                setDownloading(true)
+                readAttachment(request.attachment, { forDownload: true }).then(
+                  res => {
+                    setDownloading(false)
+                    if (res.base64 !== undefined) {
+                      triggerBase64Download(dl.fileName, dl.mimeType, res.base64)
+                      setState(prev => (prev.status === 'ready' && prev.download !== undefined
+                        ? { ...prev, download: { ...prev.download, base64: res.base64 } }
+                        : prev))
+                    }
+                  },
+                  (err: unknown) => {
+                    setDownloading(false)
+                    setOpenError(mapOpenPathError(err, t))
+                  },
+                )
               }}
             >
               {t('linkPreviewDownload')}

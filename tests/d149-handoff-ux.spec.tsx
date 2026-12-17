@@ -221,7 +221,7 @@ describe('D149 Scheme A: Decoupled Handoff Decisions & Kanban Wake/Reassign', ()
     expect(ignored.state).toBe('ignored')
     expect(prompts).toHaveLength(0)
     const afterIgnoreGroup = pool.projectGroup(pool.listGroups().find(g => g.id === group.id)!)
-    expect(afterIgnoreGroup.decisionCount).toBeUndefined()
+    expect(afterIgnoreGroup.decisionCount).toBe(0)
 
     // Mutation ②: Human explicitly wakes B from Kanban task card AFTER ignore -> succeeds, wakes B, keeps ignored handoff audit intact!
     const wakeB = pool.wakeGroupTaskMember({ groupId: group.id, taskId: t1.id, targetChatId: chatB })

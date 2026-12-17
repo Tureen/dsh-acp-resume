@@ -498,7 +498,7 @@ export function apply(ctx: Context): void {
           void source.refresh()
           void workbenchState.refresh()
         },
-        postGroupMessage: async (groupId, text, expectedRevision, explicitMentions, images, files) => {
+        postGroupMessage: async (groupId, text, expectedRevision, explicitMentions, images, files, replyToAskId) => {
           const res = await callPanel(scope.connection.rpc, 'workbenchPostGroupMessage', {
             groupId,
             text,
@@ -506,6 +506,7 @@ export function apply(ctx: Context): void {
             ...(explicitMentions === undefined || explicitMentions.length === 0 ? {} : { explicitMentions }),
             ...(images === undefined || images.length === 0 ? {} : { images }),
             ...(files === undefined || files.length === 0 ? {} : { files }),
+            ...(replyToAskId === undefined || replyToAskId.trim() === '' ? {} : { replyToAskId: replyToAskId.trim() }),
           }) as {
             readonly post?: { readonly seq: number }
             readonly wokenChatIds: readonly string[]
@@ -565,11 +566,19 @@ export function apply(ctx: Context): void {
         readChatImage: async (chatId, path) => {
           return await callPanel(scope.connection.rpc, 'workbenchReadChatImage', { chatId, path }) as { readonly mimeType: string; readonly dataUrl: string }
         },
-        readGroupFile: async (groupId, path) => {
-          return await callPanel(scope.connection.rpc, 'workbenchReadGroupFile', { groupId, path }) as import('./markdown-links.tsx').WorkbenchReadAttachmentResult
+        readGroupFile: async (groupId, path, forDownload) => {
+          return await callPanel(scope.connection.rpc, 'workbenchReadGroupFile', {
+            groupId,
+            path,
+            ...(forDownload === true ? { forDownload: true } : {}),
+          }) as import('./markdown-links.tsx').WorkbenchReadAttachmentResult
         },
-        readChatFile: async (chatId, path) => {
-          return await callPanel(scope.connection.rpc, 'workbenchReadChatFile', { chatId, path }) as import('./markdown-links.tsx').WorkbenchReadAttachmentResult
+        readChatFile: async (chatId, path, forDownload) => {
+          return await callPanel(scope.connection.rpc, 'workbenchReadChatFile', {
+            chatId,
+            path,
+            ...(forDownload === true ? { forDownload: true } : {}),
+          }) as import('./markdown-links.tsx').WorkbenchReadAttachmentResult
         },
         retryGroupReply: async (groupId, chatId, replySeq) => {
           const res = await callPanel(scope.connection.rpc, 'workbenchRetryGroupReply', { groupId, chatId, replySeq }) as {

@@ -62,6 +62,8 @@ export const GROUP_BOARD_WRITES_PER_TURN = 2
 export const GROUP_MEMORY_WRITES_PER_TURN = 2
 /** Maximum shared task mutations allowed per member per turn (D101-B). */
 export const GROUP_TASK_WRITES_PER_TURN = 8
+/** Maximum `ask_user` prompts allowed per member per turn (D155). */
+export const GROUP_USER_ASKS_PER_TURN = 3
 
 const GROUP_DOMAIN_TOOL_NAMES = new Set([
   'list_tasks',
@@ -583,7 +585,7 @@ export class MainContextBridge {
   /** Tokens currently executing a `tools/call` (per-token single-flight DoS guard). */
   private readonly inFlightTokens = new Set<string>()
   /** Per-chat write counts for the current turn (D101-B / D101-C rate limits). */
-  private readonly turnWritesByChat = new Map<string, { board: number; memory: number; task: number }>()
+  private readonly turnWritesByChat = new Map<string, { board: number; memory: number; task: number; ask: number }>()
   private readonly preCleaned: boolean
   private readonly shimPath: string
   private readonly readTimeoutMs: number
@@ -1032,7 +1034,7 @@ export class MainContextBridge {
     this.inFlightTokens.add(token)
     try {
       if (isDomainTool) {
-        const budget = this.turnWritesByChat.get(chatId) ?? { board: 0, memory: 0, task: 0 }
+        const budget = this.turnWritesByChat.get(chatId) ?? { board: 0, memory: 0, task: 0, ask: 0 }
         if (toolName === 'write_own_board' && budget.board >= GROUP_BOARD_WRITES_PER_TURN) {
           sendJson(res, 200, {
             jsonrpc: '2.0',
@@ -1066,6 +1068,17 @@ export class MainContextBridge {
           })
           return
         }
+        if (toolName === 'ask_user' && budget.ask >= GROUP_USER_ASKS_PER_TURN) {
+          sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: `Per-turn ask_user limit (${GROUP_USER_ASKS_PER_TURN}) reached; consolidate your questions and wait for the human reply.` }],
+            },
+          })
+          return
+        }
         const domainRes = provider.handleDomainTool?.(chatId, toolName, toolArgs, toolNaming)
         if (domainRes === undefined) {
           sendJson(res, 200, {
@@ -1082,6 +1095,7 @@ export class MainContextBridge {
           if (toolName === 'write_own_board') budget.board += 1
           else if (toolName === 'write_own_memory') budget.memory += 1
           else if (toolName === 'create_task' || toolName === 'update_task' || toolName === 'delete_task') budget.task += 1
+          else if (toolName === 'ask_user') budget.ask += 1
           this.turnWritesByChat.set(chatId, budget)
         }
         sendJson(res, 200, {

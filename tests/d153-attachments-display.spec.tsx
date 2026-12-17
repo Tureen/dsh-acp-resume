@@ -376,10 +376,12 @@ describe('D153 · 9-cell attachment & image display matrix + unified chip + inli
       expect(post.files).toHaveLength(1)
       expect(post.files![0]!.name).toBe('restart.txt')
     }
-    const readBack = fileStore.read('grp-1', saved.path)
-    expect(readBack.isBinary).toBe(false)
-    expect(readBack.content).toContain('persisted across restart')
-    expect(Buffer.from(readBack.base64, 'base64').toString('utf8')).toContain('line 2')
+    const previewBack = fileStore.read('grp-1', saved.path)
+    expect(previewBack.isBinary).toBe(false)
+    expect(previewBack.content).toContain('persisted across restart')
+    expect(previewBack.base64).toBeUndefined()
+    const downloadBack = fileStore.read('grp-1', saved.path, { includeBase64: true })
+    expect(Buffer.from(downloadBack.base64!, 'base64').toString('utf8')).toContain('line 2')
   })
 
   it('Cell (3,1), (3,2), (3,3): Direct Chat image renders immediately on send, survives echo, and shows non-null placeholder while cold-hydrating after restart', async () => {

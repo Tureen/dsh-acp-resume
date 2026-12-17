@@ -305,10 +305,10 @@ describe('Phase 3.5 — Prerequisite-blocked separation & todo-assignee zero-wak
         blockedReason: '缺少用户签字授权',
       }, peers).task
 
-      // D149 Scheme A: Host projection excludes static blocked tasks from decisionCount (only actionable handoffs count),
+      // D149 Scheme A + D155: Host projection always emits explicit `decisionCount: 0` (excluding static blocked tasks),
       // while blockedTaskCount still counts non-prerequisite blocked task B (= 1) and excludes prerequisite-blocked A!
       const projected = pool.projectGroup(pool.listGroups().find(g => g.id === group.id)!)
-      expect(projected.decisionCount).toBeUndefined()
+      expect(projected.decisionCount).toBe(0)
       expect(projected.blockedTaskCount).toBe(1)
 
       // Client SharedDomainPanel: A is in Kanban "等待中" showing "等：只读探索脚本", B is in Kanban "受阻", ZERO zombie cards in "待你拍板"
@@ -433,7 +433,7 @@ describe('Phase 3.5 — Prerequisite-blocked separation & todo-assignee zero-wak
       expect(pool.reconcileGroupHandoffs(group.id)).toHaveLength(0)
       const projected = pool.projectGroup(pool.listGroups().find(g => g.id === group.id)!)
       expect(projected.pendingHandoffCount).toBeUndefined()
-      expect(projected.decisionCount).toBeUndefined()
+      expect(projected.decisionCount).toBe(0)
     } finally {
       await pool.disposeAll()
       await bridge.dispose()
@@ -652,7 +652,7 @@ describe('D120 — Handoff Closed Loop (turn-header injection, claim/decline MCP
       expect(afterDecline.declineReason).toBe('重复')
 
       // Excluded from decisionCount!
-      expect(pool.projectGroup(pool.listGroups().find(g => g.id === group.id)!).decisionCount).toBeUndefined()
+      expect(pool.projectGroup(pool.listGroups().find(g => g.id === group.id)!).decisionCount).toBe(0)
 
       // Right-rail renders "Bot 没接" section with "构建师 没接：重复" and [手动允许] / [忽略]
       const onApproveSpy = vi.fn(async (h: PanelGroupHandoff, opts?: { readonly manualOverride?: boolean }) => {

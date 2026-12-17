@@ -46,6 +46,15 @@ export function normalizeMentionIdentity(name: string): string {
   return name.normalize('NFKC').replace(INVISIBLE_MENTION_CHARS, '').replace(/\s+/g, ' ').trim().toLowerCase()
 }
 
+/**
+ * Strip all routable `@`-sign characters (`@`, full-width `＠`, small `﹫`) from untrusted
+ * Bot-authored snippets (task titles, `ask_user` quotes, quick-option payloads) so they can
+ * NEVER trigger `@` mention routing when embedded into human room posts (D155).
+ */
+export function stripRoutableAtSigns(text: string): string {
+  return text.replace(/[@＠﹫]/g, '').replace(/\s+/g, ' ').trim()
+}
+
 /** Check whether the character immediately before `@` is a valid mention boundary. */
 function isMentionLeadingBoundary(ch: string | undefined): boolean {
   if (ch === undefined) return true

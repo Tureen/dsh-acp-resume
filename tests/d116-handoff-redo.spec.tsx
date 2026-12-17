@@ -1066,7 +1066,7 @@ describe('D116 Verify Follow-Up Mutation Guards (H1, H2, R1-a, R1-b, M-1, M-2)',
       // Host projection: `attentionCount` MUST be omitted (0) and `attentionNotices` MUST NOT contain `handoff-ignored`!
       const projectedGroup = pool.projectGroup(pool.listGroups().find(g => g.id === group.id)!)
       expect(projectedGroup.attentionCount).toBeUndefined()
-      expect(projectedGroup.decisionCount).toBeUndefined()
+      expect(projectedGroup.decisionCount).toBe(0)
       const domain = pool.getGroupDomain(group.id)
       expect(domain.attentionNotices).toHaveLength(0)
 
@@ -1426,8 +1426,8 @@ describe('D116 Verify-2 Mutation Guards (B1, M5, M6, L5, L6)', () => {
       const projected = pool.projectGroup(pool.listGroups().find(g => g.id === group.id)!)
       expect(projected.pendingHandoffCount).toBeUndefined()
       expect(projected.blockedTaskCount).toBe(1)
-      // D149 Scheme A: static self-blocked task stays in Kanban "受阻" (no zombie card in "待你拍板")
-      expect(projected.decisionCount).toBeUndefined()
+      // D149 Scheme A + D155: static self-blocked task stays in Kanban "受阻" (explicit `decisionCount: 0` so left rail never falls back to blockedTaskCount)
+      expect(projected.decisionCount).toBe(0)
 
       // Direct approve on existing task without pending handoff throws truthful `no-pending-handoff`, NOT "已不存在"!
       try {
