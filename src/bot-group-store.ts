@@ -4255,7 +4255,7 @@ export function parseReadPeerTurnsArgs(rawArgs: unknown): { readonly peer: strin
   return { peer: peer.trim(), limit }
 }
 
-/** Format `read_peer_turns` response with explicit `peer_cwd` and relative-path note (≤ 12 KiB UTF-8). */
+/** Format `read_peer_turns` response with explicit `peer_cwd` and relative-path note (≤ 8 KiB UTF-8, D159/D160). */
 export function formatReadPeerTurns(
   group: { readonly groupId: string; readonly groupName: string },
   peer: GroupPeerSnapshot,
@@ -4282,35 +4282,53 @@ export function formatReadPeerTurns(
 
   for (let i = turns.length - 1; i >= 0; i -= 1) {
     const t = turns[i]!
-    const buildRec = (msgCap: number, outCap: number): Record<string, unknown> => ({
-      seq: t.seq,
-      at: t.at,
-      message: clipChars(t.message, msgCap),
-      output: clipChars(t.output, outCap),
-      stop_reason: t.stopReason,
-      ...(t.durationMs === undefined ? {} : { duration_ms: t.durationMs }),
-      ...(t.toolSummary !== undefined && t.toolSummary.length > 0
-        ? {
-            tool_summary: t.toolSummary.slice(0, 24).map(tool => ({
-              ...(tool.kind === undefined ? {} : { kind: tool.kind }),
-              title: clipChars(tool.title, 80),
-              ...(tool.status === undefined ? {} : { status: tool.status }),
-            })),
-          }
-        : {}),
-      ...(t.changedFiles !== undefined && t.changedFiles.length > 0
-        ? { changed_files: t.changedFiles.slice(0, 32).map(p => clipChars(p, 160)) }
-        : {}),
-    })
-    let rec = buildRec(1_000, GROUP_ITEM_MAX_CHARS)
+    const buildRec = (msgCap: number, outCap: number, toolCap: number, fileCap: number): Record<string, unknown> => {
+      const tools = t.toolSummary ?? []
+      const files = t.changedFiles ?? []
+      const keptTools = toolCap > 0 ? tools.slice(0, toolCap) : []
+      const keptFiles = fileCap > 0 ? files.slice(0, fileCap) : []
+      return {
+        seq: t.seq,
+        at: t.at,
+        message: clipChars(t.message, msgCap),
+        output: clipChars(t.output, outCap),
+        stop_reason: t.stopReason,
+        ...(t.durationMs === undefined ? {} : { duration_ms: t.durationMs }),
+        ...(keptTools.length > 0
+          ? {
+              tool_summary: keptTools.map(tool => ({
+                ...(tool.kind === undefined ? {} : { kind: tool.kind }),
+                title: clipChars(tool.title, 80),
+                ...(tool.status === undefined ? {} : { status: tool.status }),
+              })),
+            }
+          : {}),
+        ...(tools.length > keptTools.length ? { tool_summary_truncated: true, tool_summary_total: tools.length } : {}),
+        ...(keptFiles.length > 0
+          ? { changed_files: keptFiles.map(p => clipChars(p, 160)) }
+          : {}),
+        ...(files.length > keptFiles.length ? { changed_files_truncated: true, changed_files_total: files.length } : {}),
+      }
+    }
+    const rec = buildRec(1_000, GROUP_ITEM_MAX_CHARS, 24, 32)
     const candidate = [rec, ...chosen]
     if (utf8Bytes(build(candidate, truncated || i > 0)) <= GROUP_CONTEXT_MAX_BYTES) {
       chosen.unshift(rec)
     } else if (chosen.length === 0) {
-      // Guarantee at least the newest turn fits inside 8 KiB even for dense multi-byte CJK output (D159).
-      rec = buildRec(300, 800)
-      if (utf8Bytes(build([rec], true)) <= GROUP_CONTEXT_MAX_BYTES) {
-        chosen.unshift(rec)
+      // Progressive fallback ladder: shrink tool_summary & changed_files alongside text so even
+      // heavy turns (24 tools + 32 files + dense CJK) ALWAYS return >= 1 newest turn inside 8 KiB (D160).
+      const ladder: ReadonlyArray<readonly [number, number, number, number]> = [
+        [400, 1_000, 8, 10],
+        [300, 800, 4, 5],
+        [200, 500, 0, 0],
+        [120, 200, 0, 0],
+      ]
+      for (const [msgCap, outCap, toolCap, fileCap] of ladder) {
+        const shrunk = buildRec(msgCap, outCap, toolCap, fileCap)
+        if (utf8Bytes(build([shrunk], true)) <= GROUP_CONTEXT_MAX_BYTES) {
+          chosen.unshift(shrunk)
+          break
+        }
       }
       truncated = true
       break
@@ -4324,7 +4342,7 @@ export function formatReadPeerTurns(
 
 /**
  * Format `search_group({ query, limit? })` using pure case-insensitive substring matching
- * across room posts and replies (no RegExp ReDoS, ≤ 12 KiB UTF-8).
+ * across room posts and replies (no RegExp ReDoS, ≤ 8 KiB UTF-8, D159).
  */
 export function formatSearchGroup(snapshot: GroupContextSnapshot, rawArgs: unknown = {}): string {
   const args = asArgsObject(rawArgs)

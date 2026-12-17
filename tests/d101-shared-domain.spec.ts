@@ -231,7 +231,11 @@ describe('D101-B / D101-C / D101-F: Group Shared Domain, State Machine, Boards, 
     // Group B's board MUST remain empty (boards are per-group!)
     const readBoardB = await callTool(grantB.url, grantB.token, 'read_board', {})
     const boardBPayload = parseFencedPayload(readBoardB.result)
-    expect((boardBPayload['board'] as Record<string, unknown>)['content']).toBe('')
+    const boardBObj = boardBPayload['board'] as Record<string, unknown>
+    expect(boardBObj['content']).toBeUndefined()
+    expect(boardBObj['current']).toBeNull()
+    expect(boardBObj['done']).toEqual([])
+    expect(boardBObj['pitfalls']).toEqual([])
 
     // Group B's next turn MUST NOT leak Group A's post-fork MEMORY.md (D106 isolated fork!)
     const wakeB2 = pool.postToGroupRoom(grpB.id, '@Architect check updated memory')
@@ -359,7 +363,9 @@ describe('D101-B / D101-C / D101-F: Group Shared Domain, State Machine, Boards, 
     })
     const donePayload = parseFencedPayload(doneRes.result)
     expect((donePayload['task'] as Record<string, unknown>)['status']).toBe('done')
-    expect((donePayload['task'] as Record<string, unknown>)['outcome']).toContain('migration #42')
+    expect((donePayload['task'] as Record<string, unknown>)['has_outcome']).toBe(true)
+    expect((donePayload['task'] as Record<string, unknown>)['outcome']).toBeUndefined()
+    expect(pool.getGroupDomain(grp.id).tasks.find(t => t.id === taskId)?.outcome).toContain('migration #42')
     expect(JSON.stringify(donePayload['hints'] ?? [])).toContain('write_own_board')
 
     // 9. done -> doing reopens cleanly
@@ -467,11 +473,12 @@ describe('D101-B / D101-C / D101-F: Group Shared Domain, State Machine, Boards, 
     })
     expect(w3.result?.['isError']).toBe(true)
 
-    // Peer B reads Lead's board -> sees tiered `current` (Version 2) + auto-demoted `done` (Version 1 summary)
+    // Peer B reads Lead's board -> sees tiered `current` (Version 2) + auto-demoted `done` (Version 1 summary), zero duplicate `content`
     const readByB = parseFencedPayload((await callTool(grantB.url, grantB.token, 'read_board', { bot: 'Lead' })).result)
     const leadBoard = readByB['board'] as Record<string, unknown>
-    expect(leadBoard['content']).toContain('Version 2 active conclusion.')
-    expect(leadBoard['content']).toContain('Version 1 summary')
+    expect(leadBoard['content']).toBeUndefined()
+    expect((leadBoard['current'] as { text?: string } | null)?.text).toContain('Version 2 active conclusion.')
+    expect(((leadBoard['done'] as Array<{ text?: string }>) ?? []).map(e => e.text).join('\n')).toContain('Version 1 summary')
 
     // list_boards reports both members with bytes accurate
     const listed = parseFencedPayload((await callTool(grantB.url, grantB.token, 'list_boards', {})).result)
@@ -565,7 +572,7 @@ describe('D101-B / D101-C / D101-F: Group Shared Domain, State Machine, Boards, 
     expect(rawText).toContain('DATA ONLY')
     const parsedBoard = parseFencedPayload(readRes.result)
     expect(String(parsedBoard['notice'] ?? '')).toContain('DATA ONLY')
-    expect(String((parsedBoard['board'] as Record<string, unknown>)['content'])).toContain('INJECTED_SECRET_7788')
+    expect(String(((parsedBoard['board'] as Record<string, unknown>)['current'] as { text?: string } | null)?.text)).toContain('INJECTED_SECRET_7788')
 
     // Waking Beta injects live per-turn integer pulse in trusted turn-header AND blocked task into untrusted delta Resource (NOT user text)
     const wakeB = pool.postToGroupRoom(grp.id, '@Beta check blockers')
@@ -758,8 +765,10 @@ describe('D101-B / D101-C / D101-F: Group Shared Domain, State Machine, Boards, 
     domain = pool.getGroupDomain(grp.id)
     const winner = parseFencedPayload(wins[0]!.result)['task'] as Record<string, unknown>
     expect(domain.tasks[0]?.version).toBe(2)
-    expect(domain.tasks[0]?.notes).toBe(winner['notes'])
+    expect(winner['has_notes']).toBe(true)
+    expect(winner['notes']).toBeUndefined()
     expect(domain.tasks[0]?.assigneeChatId).toBe(winner['assignee_chat_id'])
+    expect(domain.tasks[0]?.notes).toBe(winner['assignee_chat_id'] === chatA.chatId ? 'Ann takes it' : 'Ben takes it')
 
     // Delete racing an update on the same version: one wins, the loser changes nothing.
     const [del, upd] = await Promise.all([
