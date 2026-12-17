@@ -1466,17 +1466,37 @@ export class AcpSessionPool {
     this.backends = new Map([[DEFAULT_BACKEND, { name: DEFAULT_BACKEND, description: basename(opts.specBase.command), specBase: opts.specBase }], ...(opts.backends ?? new Map()).entries()])
     this.registry = new ChatRegistry(opts.registryPath, opts.onWarn)
     this.roster = new Roster(this.registry)
-    this.turnLog = new TurnLog(join(dirname(opts.registryPath), 'turns'), opts.onWarn)
-    this.workflowLog = new WorkflowLog(join(dirname(opts.registryPath), 'workflows'), opts.onWarn)
-    this.botMemory = new BotMemoryStore(opts.registryPath)
-    this.groupLog = new GroupRoomLog(opts.registryPath, opts.onWarn)
-    this.groupTasks = new GroupTaskStore(opts.registryPath, opts.onWarn)
-    this.groupBoards = new GroupBoardStore(opts.registryPath, opts.onWarn)
-    this.groupCursors = new GroupCursorStore(opts.registryPath)
     this.groupImages = new GroupImageStore(opts.registryPath)
     this.chatImages = new GroupImageStore(opts.registryPath, 'chats')
     this.groupFiles = new GroupFileStore(opts.registryPath, 'groups')
     this.chatFiles = new GroupFileStore(opts.registryPath, 'chats')
+    this.turnLog = new TurnLog(join(dirname(opts.registryPath), 'turns'), opts.onWarn, (chatId, kept) => {
+      const refImgs = new Set<string>()
+      const refFiles = new Set<string>()
+      for (const entry of kept) {
+        if (entry.kind !== 'turn' && entry.kind !== 'user-post') continue
+        for (const img of entry.images ?? []) refImgs.add(img.path)
+        for (const f of entry.files ?? []) refFiles.add(f.path)
+      }
+      this.chatImages.pruneUnreferenced(chatId, refImgs)
+      this.chatFiles.pruneUnreferenced(chatId, refFiles)
+    })
+    this.workflowLog = new WorkflowLog(join(dirname(opts.registryPath), 'workflows'), opts.onWarn)
+    this.botMemory = new BotMemoryStore(opts.registryPath)
+    this.groupLog = new GroupRoomLog(opts.registryPath, opts.onWarn, (groupId, kept) => {
+      const refImgs = new Set<string>()
+      const refFiles = new Set<string>()
+      for (const entry of kept) {
+        if (entry.kind !== 'post') continue
+        for (const img of entry.images ?? []) refImgs.add(img.path)
+        for (const f of entry.files ?? []) refFiles.add(f.path)
+      }
+      this.groupImages.pruneUnreferenced(groupId, refImgs)
+      this.groupFiles.pruneUnreferenced(groupId, refFiles)
+    })
+    this.groupTasks = new GroupTaskStore(opts.registryPath, opts.onWarn)
+    this.groupBoards = new GroupBoardStore(opts.registryPath, opts.onWarn)
+    this.groupCursors = new GroupCursorStore(opts.registryPath)
     this.backendChoicesPath = join(dirname(opts.registryPath), 'backend-choices.json')
     this.loadPersistedBackendChoices()
     this.opts.mainContextBridge?.setGroupProvider(this.createGroupContextProvider())
@@ -6981,14 +7001,29 @@ export class AcpSessionPool {
         }
         const rawTurns = this.turnLog.read(peerChatId).filter(entry => entry.kind === 'turn')
         const sliced = rawTurns.length > limit ? rawTurns.slice(rawTurns.length - limit) : rawTurns
-        const turns: GroupPeerTurnSnapshot[] = sliced.map(t => ({
-          seq: t.seq,
-          at: t.at,
-          message: t.message,
-          output: t.output,
-          stopReason: t.stopReason,
-          ...(t.startedAt !== undefined ? { durationMs: Math.max(0, t.at - t.startedAt) } : {}),
-        }))
+        const turns: GroupPeerTurnSnapshot[] = sliced.map(t => {
+          const toolSummary = (t.blocks ?? [])
+            .filter(b => b.kind === 'tool')
+            .slice(0, 24)
+            .map(b => ({
+              ...(b.toolKind === undefined ? {} : { kind: b.toolKind }),
+              title: b.title || b.toolKind || 'tool',
+              ...(b.status === undefined ? {} : { status: b.status }),
+            }))
+          const changedFiles = t.blocks !== undefined
+            ? extractChangedFilesFromBlocks(t.blocks).map(f => f.path)
+            : []
+          return {
+            seq: t.seq,
+            at: t.at,
+            message: t.message,
+            output: t.output,
+            stopReason: t.stopReason,
+            ...(t.startedAt !== undefined ? { durationMs: Math.max(0, t.at - t.startedAt) } : {}),
+            ...(toolSummary.length > 0 ? { toolSummary } : {}),
+            ...(changedFiles.length > 0 ? { changedFiles } : {}),
+          }
+        })
         return { peer: target, turns }
       },
       handleDomainTool: (callerChatId: string, toolName: string, rawArgs: unknown, naming: GroupMcpToolNaming = 'bare'): GroupDomainToolResult | undefined => {
