@@ -132,6 +132,14 @@ export interface PanelGroupHandoffResult {
   readonly noOp?: boolean
 }
 
+/** Result of human-initiated Kanban task wake / reassign over RPC (D149 Scheme A). */
+export interface PanelWakeTaskMemberResult {
+  readonly post: GroupUserPost
+  readonly task: GroupTaskRecord
+  readonly previousAssigneeChatId?: string
+  readonly previousAssigneeName?: string
+}
+
 /** Snapshot of one group's shared work items, per-member boards, handoffs, and member availability over RPC (D101-B / D101-C / D116). */
 export interface PanelGroupDomainResponse {
   readonly groupId: string
@@ -1621,6 +1629,48 @@ export class AcpResumePanelService extends TypertRemoteService {
         })
       }
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not ignore handoff', {})
+    }
+  }
+
+  /** Human-initiated Kanban task member wake or reassignment (D149 Scheme A; zero auto-wake, decoupled from pending handoffs). */
+  @Remote
+  workbenchWakeTaskMember(
+    groupId: string,
+    taskId: string,
+    targetChatId: string,
+  ): PanelWakeTaskMemberResult {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
+    }
+    if (typeof taskId !== 'string' || taskId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: taskId must be a non-empty string', {})
+    }
+    if (typeof targetChatId !== 'string' || targetChatId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: targetChatId must be a non-empty string', {})
+    }
+    try {
+      const result = this.pool.wakeGroupTaskMember({
+        groupId: groupId.trim(),
+        taskId: taskId.trim(),
+        targetChatId: targetChatId.trim(),
+        ...(this.backendStatus === undefined ? {} : { backendStatus: this.backendStatus.snapshot() }),
+      })
+      return {
+        post: result.post,
+        task: result.task,
+        ...(result.previousAssigneeChatId === undefined ? {} : { previousAssigneeChatId: result.previousAssigneeChatId }),
+        ...(result.previousAssigneeName === undefined ? {} : { previousAssigneeName: result.previousAssigneeName }),
+      }
+    } catch (error: unknown) {
+      if (error instanceof GroupHandoffError) {
+        throw new RemoteError('acp-resume/handoff-rejected', error.message, {
+          reason: error.reason,
+          ...(error.targetName === undefined ? {} : { targetName: error.targetName }),
+          ...(error.detail === undefined ? {} : { detail: error.detail }),
+        })
+      }
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not wake task member', {})
     }
   }
 

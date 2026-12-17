@@ -600,6 +600,14 @@ export function apply(ctx: Context): void {
           void room?.refresh()
           void room?.domain?.refresh()
         },
+        wakeGroupTaskMember: async (groupId, taskId, targetChatId) => {
+          await callPanel(scope.connection.rpc, 'workbenchWakeTaskMember', { groupId, taskId, targetChatId })
+          void source.refresh()
+          void workbenchState.refresh()
+          const room = groupRooms.get(groupId)
+          void room?.refresh()
+          void room?.domain?.refresh()
+        },
         readFile: async (chatId, path) => {
           return await callPanel(scope.connection.rpc, 'workbenchReadFile', { chatId, path }) as import('./markdown-links.tsx').WorkbenchFilePreviewData
         },

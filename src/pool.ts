@@ -328,6 +328,24 @@ export interface ApproveGroupHandoffResult {
   readonly wake?: Promise<void>
 }
 
+/** Input for {@link AcpSessionPool.wakeGroupTaskMember} (D149 Scheme A: human-initiated Kanban task wake/reassign). */
+export interface WakeGroupTaskMemberInput {
+  readonly groupId: string
+  readonly taskId: string
+  readonly targetChatId: string
+  readonly backendStatus?: BackendStatusSnapshot
+  readonly signal?: AbortSignal
+}
+
+/** Result of {@link AcpSessionPool.wakeGroupTaskMember} (D149 Scheme A). */
+export interface WakeGroupTaskMemberResult {
+  readonly post: GroupUserPost
+  readonly task: GroupTaskRecord
+  readonly previousAssigneeChatId?: string
+  readonly previousAssigneeName?: string
+  readonly wakes: readonly Promise<void>[]
+}
+
 /** Per-member sendability projection for right-rail decision center & busy/unavailable honesty (D116). */
 export interface GroupMemberAvailability {
   readonly busy: boolean
@@ -5014,6 +5032,97 @@ export class AcpSessionPool {
   }
 
   /**
+   * Human-initiated Kanban task wake or reassignment (D149 Scheme A):
+   * - Completely decoupled from `pending` handoff proposals: works on plain `todo`, `blocked` after
+   *   ignoring/expiring a handoff, or self-blocked tasks without fabricating or mutating any `ignored`
+   *   handoff audit record.
+   * - Strictly human-driven (D116): only called from an explicit user click on a Kanban card; transfers
+   *   ownership (`blocked -> doing`), supersedes any active `pending` handoff on that task if reassigned,
+   *   and dispatches one explicit user `@target` post via `postToGroupRoom`.
+   */
+  wakeGroupTaskMember(input: WakeGroupTaskMemberInput): WakeGroupTaskMemberResult {
+    this.assertLive()
+    const groupId = input.groupId.trim()
+    const normTaskId = input.taskId.trim().toUpperCase()
+    const targetChatId = input.targetChatId.trim()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) {
+      throw new GroupHandoffError('invalid-group', `unknown group ${groupId}`)
+    }
+    if (!group.members.some(m => m.chatId === targetChatId)) {
+      throw new GroupHandoffError('invalid-target', `chat ${targetChatId} is not a member of group ${groupId}`)
+    }
+    const peers = this.buildGroupPeers(group)
+    const targetPeer = peers.find(p => p.chatId === targetChatId)
+    if (targetPeer === undefined) {
+      throw new GroupHandoffError('invalid-target', `unknown member ${targetChatId}`)
+    }
+
+    const taskSnap = this.groupTasks.snapshot(groupId)
+    const sourceTask = taskSnap.active.find(t => t.id === normTaskId)
+    if (sourceTask === undefined) {
+      throw new GroupHandoffError('source-not-found', `task ${normTaskId} not found in group ${groupId}`)
+    }
+    if (sourceTask.status !== 'todo' && sourceTask.status !== 'blocked') {
+      throw new GroupHandoffError('task-not-actionable', `task ${sourceTask.id} is ${sourceTask.status} and cannot be woken`, targetPeer.name)
+    }
+
+    const sendability = this.diagnoseMemberSendability(targetChatId, input.backendStatus)
+    if (!sendability.ok) {
+      if (sendability.kind === 'busy') {
+        throw new GroupHandoffError('target-busy', `member ${targetPeer.name} is busy`, targetPeer.name)
+      }
+      throw new GroupHandoffError(
+        'backend-unavailable',
+        `member ${targetPeer.name} backend is unavailable (${sendability.detail})`,
+        targetPeer.name,
+        sendability.detail,
+      )
+    }
+
+    const transferred = this.groupTasks.transferOwnershipOnHandoff(
+      groupId,
+      sourceTask.id,
+      sourceTask.version,
+      targetPeer,
+      '用户',
+    )
+    const updatedTask = transferred.task
+    const isReassign = transferred.previousAssigneeChatId !== undefined && transferred.previousAssigneeChatId !== targetPeer.chatId
+    if (isReassign) {
+      this.markPendingHandoffsSupersededForTask(groupId, updatedTask, 'task-reassigned', '用户')
+      this.groupLog.append(groupId, {
+        kind: 'system',
+        at: Date.now(),
+        event: 'task-transferred',
+        chatId: targetPeer.chatId,
+        authorName: targetPeer.name,
+        taskId: updatedTask.id,
+        previousAssigneeChatId: transferred.previousAssigneeChatId,
+        ...(transferred.previousAssigneeName === undefined ? {} : { previousAssigneeName: transferred.previousAssigneeName }),
+        summary: `${updatedTask.title} 已由用户改派给 ${targetPeer.name}`,
+      })
+    }
+
+    const safeTitle = Array.from(updatedTask.title.replace(/[@＠]/g, '').trim()).slice(0, 48).join('')
+    const postText = isReassign
+      ? `@${targetPeer.name} 改派给你处理「${safeTitle}」`
+      : `@${targetPeer.name} 请处理「${safeTitle}」`
+    const posted = this.postToGroupRoom(groupId, postText, {
+      explicitMentions: [targetPeer.chatId],
+      ...(input.backendStatus === undefined ? {} : { backendStatus: input.backendStatus }),
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    })
+    return {
+      post: posted.post,
+      task: updatedTask,
+      ...(transferred.previousAssigneeChatId === undefined ? {} : { previousAssigneeChatId: transferred.previousAssigneeChatId }),
+      ...(transferred.previousAssigneeName === undefined ? {} : { previousAssigneeName: transferred.previousAssigneeName }),
+      wakes: posted.wakes,
+    }
+  }
+
+  /**
    * Target Bot claims a `pending` handoff addressed to itself via `claim_handoff` MCP tool (D120):
    * - Host enforces `callerChatId === handoff.targetChatId` (non-targets rejected with zero state change).
    * - Non-pending handoffs return `{ noOp: true, handoff }` with zero mutation and zero wakes.
@@ -6635,15 +6744,19 @@ export class AcpSessionPool {
     const allTasks = [...taskSnap.active, ...taskSnap.deleted]
     const handoffs = this.reconcileGroupHandoffs(group.id)
     const pendingHandoffs = handoffs.filter(h => h.state === 'pending')
-    const linkedPendingTaskIds = new Set(
-      pendingHandoffs.map(h => h.taskId).filter((id): id is string => typeof id === 'string' && id !== ''),
+    const closedTaskIds = new Set(
+      allTasks
+        .filter(t => t.deletedAt !== undefined || t.status === 'done')
+        .map(t => t.id),
     )
-    // D119 Phase 3.5: decisionCount counts ONLY pending handoffs + blocked tasks that require human action
-    // (missing permission / info / decision). Tasks blocked on a prerequisite task (`blockedOn` pointing to
-    // another task) are excluded because the user should NOT act on them.
+    const activeExpiredHandoffs = handoffs.filter(
+      h => h.state === 'expired' && (h.taskId === undefined || h.taskId === '' || !closedTaskIds.has(h.taskId)),
+    )
+    // D149 Scheme A: "待你拍板" (`decisionCount`) counts ONLY actionable handoff proposals (`pending` +
+    // non-closed `expired`). Static `blocked` tasks remain in Kanban "受阻" with independent human-initiated
+    // wake/reassign actions so ignoring a handoff clears the amber badge and NEVER resurrects a zombie card.
     const blocked = taskSnap.active.filter(t => t.status === 'blocked' && !isTaskBlockedOnPrerequisite(t, allTasks)).length
-    const actionableBlocked = taskSnap.active.filter(t => isTaskDecisionActionable(t, allTasks, linkedPendingTaskIds)).length
-    const decisionCount = pendingHandoffs.length + actionableBlocked
+    const decisionCount = pendingHandoffs.length + activeExpiredHandoffs.length
     const attentionCount = this.projectGroupAttentionNotices(group.id, handoffs).length
     let latestReplySeq = 0
     for (const entry of this.groupLog.read(group.id)) {

@@ -3993,6 +3993,7 @@ export interface GroupRoomViewProps {
   }) => Promise<{ readonly alreadyApproved: boolean; readonly noOp?: boolean }>
   /** Persist an `ignored` decision for a pending handoff (D116 #18). */
   readonly onIgnoreHandoff?: (groupId: string, handoffId: string) => Promise<void>
+  readonly onWakeTaskMember?: (groupId: string, taskId: string, targetChatId: string) => Promise<void>
   /** Optional external locate request when the user clicks a running Bot's mini avatar in the left rail (D105 §0). */
   readonly locateRunningChat?: { readonly chatId: string; readonly nonce: number }
   /** Stop ONLY one running member chat without disturbing sibling bots (D100 Round-3). */
@@ -4105,6 +4106,7 @@ export function GroupRoomView({
   onResetSession,
   onApproveHandoff,
   onIgnoreHandoff,
+  onWakeTaskMember,
   locateRunningChat,
   onStopMember,
   onUpdateGroupHost,
@@ -5964,6 +5966,19 @@ export function GroupRoomView({
     }
   }, [activeGroup.id, onIgnoreHandoff, onRefreshGroup, source, t])
 
+  const handleWakeTaskMember = useCallback(async (task: import('./face.ts').PanelGroupTask, targetChatId: string) => {
+    if (onWakeTaskMember === undefined) return
+    const targetName = members.find(m => m.chatId === targetChatId)?.name
+    try {
+      await onWakeTaskMember(activeGroup.id, task.id, targetChatId)
+      void source.refresh()
+      void source.domain?.refresh()
+      onRefreshGroup?.()
+    } catch (error: unknown) {
+      throw new Error(mapHandoffError(error, targetName, t))
+    }
+  }, [activeGroup.id, members, onRefreshGroup, onWakeTaskMember, source, t])
+
   const handlePurgeTask = useMemo(() => {
     const purge = source.purgeTask
     if (purge === undefined) return undefined
@@ -7196,6 +7211,7 @@ export function GroupRoomView({
             onApproveTaskHandoff={onApproveHandoff === undefined ? undefined : handleApproveTaskHandoff}
             onApprovePendingHandoff={onApproveHandoff === undefined ? undefined : handleApprovePendingHandoff}
             onIgnorePendingHandoff={onIgnoreHandoff === undefined ? undefined : handleIgnorePendingHandoff}
+            onWakeTaskMember={onWakeTaskMember === undefined ? undefined : handleWakeTaskMember}
             onClearBoard={source.clearBoard}
             onPurgeTask={handlePurgeTask}
             onJumpToPost={handleJumpToPost}
