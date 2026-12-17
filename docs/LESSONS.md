@@ -593,4 +593,4 @@
 > - **规矩(最终版)**:删分支 = ① merge 进 main → ② `git log main..branch` 核为 0 → ③ `git branch -D`。三步顺序不可换。**审核/设计产物是交付物,第三次了。**
 
 > - **2026-12-17｜发版 `verify` 步 marker 路径写成 `src/pool.js`(包里只有 `lib/`),红在最后一步**。npm 已发、tag 已打,只是验证没跑完;纠正路径从 `verify` 续跑完成。不是产品问题,是**流水线参数该校验得更早**——`preflight` 时就该核 `RELEASE_MARKERS` 的每个路径在 tarball 里存在,不该等到 verify。
-> - **规矩**:① marker 路径只用 `lib/*.js`(`src/` 不进包);② 下一版 `release.mjs preflight` 加一条:marker 文件名在 `npm pack --dry-run` 清单里,不在就红。
+> - **规矩**:① marker 路径只用 `lib/*.js`(`src/` 不进包);② ~~下一版 preflight 加校验~~ **已做(2.1.9 末,`ca23033`)**:`preflight` 用 `npm pack --dry-run` 清单核路径、在本地 `lib/` 核 needle,ABSENT 反向核;错路径在 CI 前红,不再等 npm 发完才炸。**2.1.6/2.1.8/2.1.9 三次都红在 verify,同一个坑踩三次才堵——以后「发版流水线参数」类错误,第一次就该加机器校验,不靠记性。**
