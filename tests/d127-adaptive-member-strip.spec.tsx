@@ -229,15 +229,15 @@ describe('2.1.2 B · Adaptive Top Member Strip', () => {
     expect(strip.querySelector('[data-room-member-host]')).toBeNull()
     expect(strip.textContent).not.toContain(zh.workbenchGroupHostBadge)
 
-    // Mutation ④: Running chips show brand-blue dot (static — 0 breathing animations in top strip to respect D112 ②!),
-    // zero unread green dot in top strip
-    expect(strip.querySelectorAll('[data-room-member-running]')).toHaveLength(2)
-    expect(strip.querySelector('[data-room-member-running="chat-4"]')).not.toBeNull()
-    expect(strip.querySelector('[data-room-member-running="chat-6"]')).not.toBeNull()
+    // Mutation ④ (revised by D144): Individual top-bar chips carry ZERO running dot/animation;
+    // running state is conveyed by running-first order + brand-blue static aggregate `成员 7 ▾` trigger!
+    expect(strip.querySelectorAll('[data-room-member-running]')).toHaveLength(0)
+    expect(strip.querySelectorAll('[data-bot-avatar-badge="running"]')).toHaveLength(0)
     expect(strip.querySelectorAll('[data-live-breath]')).toHaveLength(0)
     expect(strip.querySelector('[data-group-unread-dot]')).toBeNull()
+    expect(strip.querySelector('[data-room-members-running="2"]')).not.toBeNull()
 
-    // Settle all members -> running dots disappear completely!
+    // Settle all members -> aggregate `成员 7 ▾` running state clears cleanly!
     const settledChats = chats.map(c => ({ ...c, busy: false, inFlight: undefined }))
     rerender(
       <GroupRoomView
@@ -253,7 +253,7 @@ describe('2.1.2 B · Adaptive Top Member Strip', () => {
         t={t}
       />,
     )
-    expect(strip.querySelectorAll('[data-room-member-running]')).toHaveLength(0)
+    expect(strip.querySelector('[data-room-members-running]')).toBeNull()
   })
 
   it('mutations ③ ⑥: narrow width folds ONLY non-running members, and clicking @ in overflow menu inserts @<name> into composer', () => {

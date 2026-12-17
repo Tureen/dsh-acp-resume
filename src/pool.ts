@@ -312,6 +312,8 @@ export interface ApproveGroupHandoffInput {
   readonly taskId?: string
   /** Explicit human manual override allowing `bot-declined` or `expired` handoffs to be approved (D120; `ignored` stays permanent). */
   readonly manualOverride?: boolean
+  /** Explicit human fallback on a handoff whose linked task is already `done`: strip `taskId` and wake target in `assist` mode without mutating the task (D146 Scenario 2). */
+  readonly assistOnly?: boolean
   readonly backendStatus?: BackendStatusSnapshot
   readonly signal?: AbortSignal
 }
@@ -1464,17 +1466,37 @@ export class AcpSessionPool {
     this.backends = new Map([[DEFAULT_BACKEND, { name: DEFAULT_BACKEND, description: basename(opts.specBase.command), specBase: opts.specBase }], ...(opts.backends ?? new Map()).entries()])
     this.registry = new ChatRegistry(opts.registryPath, opts.onWarn)
     this.roster = new Roster(this.registry)
-    this.turnLog = new TurnLog(join(dirname(opts.registryPath), 'turns'), opts.onWarn)
-    this.workflowLog = new WorkflowLog(join(dirname(opts.registryPath), 'workflows'), opts.onWarn)
-    this.botMemory = new BotMemoryStore(opts.registryPath)
-    this.groupLog = new GroupRoomLog(opts.registryPath, opts.onWarn)
-    this.groupTasks = new GroupTaskStore(opts.registryPath, opts.onWarn)
-    this.groupBoards = new GroupBoardStore(opts.registryPath, opts.onWarn)
-    this.groupCursors = new GroupCursorStore(opts.registryPath)
     this.groupImages = new GroupImageStore(opts.registryPath)
     this.chatImages = new GroupImageStore(opts.registryPath, 'chats')
     this.groupFiles = new GroupFileStore(opts.registryPath, 'groups')
     this.chatFiles = new GroupFileStore(opts.registryPath, 'chats')
+    this.turnLog = new TurnLog(join(dirname(opts.registryPath), 'turns'), opts.onWarn, (chatId, kept) => {
+      const refImgs = new Set<string>()
+      const refFiles = new Set<string>()
+      for (const entry of kept) {
+        if (entry.kind !== 'turn' && entry.kind !== 'user-post') continue
+        for (const img of entry.images ?? []) refImgs.add(img.path)
+        for (const f of entry.files ?? []) refFiles.add(f.path)
+      }
+      this.chatImages.pruneUnreferenced(chatId, refImgs)
+      this.chatFiles.pruneUnreferenced(chatId, refFiles)
+    })
+    this.workflowLog = new WorkflowLog(join(dirname(opts.registryPath), 'workflows'), opts.onWarn)
+    this.botMemory = new BotMemoryStore(opts.registryPath)
+    this.groupLog = new GroupRoomLog(opts.registryPath, opts.onWarn, (groupId, kept) => {
+      const refImgs = new Set<string>()
+      const refFiles = new Set<string>()
+      for (const entry of kept) {
+        if (entry.kind !== 'post') continue
+        for (const img of entry.images ?? []) refImgs.add(img.path)
+        for (const f of entry.files ?? []) refFiles.add(f.path)
+      }
+      this.groupImages.pruneUnreferenced(groupId, refImgs)
+      this.groupFiles.pruneUnreferenced(groupId, refFiles)
+    })
+    this.groupTasks = new GroupTaskStore(opts.registryPath, opts.onWarn)
+    this.groupBoards = new GroupBoardStore(opts.registryPath, opts.onWarn)
+    this.groupCursors = new GroupCursorStore(opts.registryPath)
     this.backendChoicesPath = join(dirname(opts.registryPath), 'backend-choices.json')
     this.loadPersistedBackendChoices()
     this.opts.mainContextBridge?.setGroupProvider(this.createGroupContextProvider())
@@ -5238,6 +5260,11 @@ export class AcpSessionPool {
       if (foundTask === undefined) {
         throw new MainContextArgError(`taskId "${tid}" not found among active tasks in this group`)
       }
+      if (foundTask.status === 'done') {
+        throw new MainContextArgError(
+          `task "${tid}" is already done and cannot be transferred; omit taskId for a follow-up assist handoff or create a new follow-up task first`,
+        )
+      }
       cleanTaskId = foundTask.id
     }
 
@@ -5672,7 +5699,9 @@ export class AcpSessionPool {
 
     const effectiveTargetChatId = matchedHandoff?.targetChatId ?? targetChatId
     const effectiveSourceReplySeq = matchedHandoff?.sourceReplySeq ?? sourceReplySeq
-    const effectiveTaskId = matchedHandoff?.taskId ?? (hasTaskSource ? taskId!.trim() : undefined)
+    const effectiveTaskId = input.assistOnly === true
+      ? undefined
+      : (matchedHandoff?.taskId ?? (hasTaskSource ? taskId!.trim() : undefined))
 
     const existingPosts = this.groupLog.read(groupId)
 
@@ -5763,12 +5792,15 @@ export class AcpSessionPool {
     }
 
     // Legacy idempotency check when no `handoff` record existed yet (e.g. direct task card approve twice).
+    // D146 Scenario 1: When a distinct `matchedHandoff` record exists (e.g., Round-2 ping-pong mid-turn
+    // `propose_handoff(taskId)` whose `sourceReplySeq` is not yet backfilled), match ONLY by its own
+    // `handoffId` so Round-1's historical `handoff-approved` for the same `taskId` never causes a silent no-op.
     const priorApproved = existingPosts.find((item): item is GroupSystemNotice | GroupUserPost => {
       if (!((item.kind === 'system' && item.event === 'handoff-approved') || item.kind === 'post') || item.handoff === undefined) return false
       if (item.handoff.targetChatId !== effectiveTargetChatId) return false
       if (matchedHandoff !== undefined && item.handoff.handoffId === matchedHandoff.handoffId) return true
       if (sourceReply !== undefined && item.handoff.sourceReplySeq === sourceReply.seq) return true
-      if (sourceReply === undefined && sourceTask !== undefined && item.handoff.taskId === sourceTask.id) return true
+      if (matchedHandoff === undefined && sourceReply === undefined && sourceTask !== undefined && item.handoff.taskId === sourceTask.id) return true
       return false
     })
     if (priorApproved !== undefined) {
@@ -5810,8 +5842,9 @@ export class AcpSessionPool {
     try {
       const now = Date.now()
       // 1. Resolve linked active task (either explicit task-card approval, handoff.taskId, or same-turn task touched by sourceReply).
+      // D146 Scenario 2: When `assistOnly: true` is requested on a legacy done-task handoff, never attach or mutate any task.
       let linkedTask: GroupTaskRecord | undefined = sourceTask
-      if (linkedTask === undefined && sourceReply !== undefined) {
+      if (input.assistOnly !== true && linkedTask === undefined && sourceReply !== undefined) {
         const activityTaskIds = new Set(
           (sourceReply.activities ?? [])
             .map(a => a.taskId)
@@ -6970,14 +7003,29 @@ export class AcpSessionPool {
         }
         const rawTurns = this.turnLog.read(peerChatId).filter(entry => entry.kind === 'turn')
         const sliced = rawTurns.length > limit ? rawTurns.slice(rawTurns.length - limit) : rawTurns
-        const turns: GroupPeerTurnSnapshot[] = sliced.map(t => ({
-          seq: t.seq,
-          at: t.at,
-          message: t.message,
-          output: t.output,
-          stopReason: t.stopReason,
-          ...(t.startedAt !== undefined ? { durationMs: Math.max(0, t.at - t.startedAt) } : {}),
-        }))
+        const turns: GroupPeerTurnSnapshot[] = sliced.map(t => {
+          const toolSummary = (t.blocks ?? [])
+            .filter(b => b.kind === 'tool')
+            .slice(0, 24)
+            .map(b => ({
+              ...(b.toolKind === undefined ? {} : { kind: b.toolKind }),
+              title: b.title || b.toolKind || 'tool',
+              ...(b.status === undefined ? {} : { status: b.status }),
+            }))
+          const changedFiles = t.blocks !== undefined
+            ? extractChangedFilesFromBlocks(t.blocks).map(f => f.path)
+            : []
+          return {
+            seq: t.seq,
+            at: t.at,
+            message: t.message,
+            output: t.output,
+            stopReason: t.stopReason,
+            ...(t.startedAt !== undefined ? { durationMs: Math.max(0, t.at - t.startedAt) } : {}),
+            ...(toolSummary.length > 0 ? { toolSummary } : {}),
+            ...(changedFiles.length > 0 ? { changedFiles } : {}),
+          }
+        })
         return { peer: target, turns }
       },
       handleDomainTool: (callerChatId: string, toolName: string, rawArgs: unknown, naming: GroupMcpToolNaming = 'bare'): GroupDomainToolResult | undefined => {
@@ -7026,6 +7074,21 @@ export class AcpSessionPool {
         }
         if (toolName === 'update_task') {
           const args = parseUpdateTaskArgs(rawArgs)
+          // D146 Scenario 2: While a task has an active structured `propose_handoff` (`origin: 'tool'`) awaiting
+          // user approval, block status/assignee mutations so Bots cannot contradict their own handoff proposal
+          // (notes-only updates remain allowed; bare `update_task(blocked)` task transitions are unaffected).
+          if (args.status !== undefined || args.assignee !== undefined) {
+            const normalizedTaskId = args.id.trim().toUpperCase()
+            const blockingHandoff = this.reconcileGroupHandoffs(group.id).find(
+              h => h.state === 'pending' && h.taskId === normalizedTaskId && h.origin === 'tool',
+            )
+            if (blockingHandoff !== undefined) {
+              return {
+                text: `Task ${blockingHandoff.taskId} already has a pending handoff to ${blockingHandoff.targetName} awaiting user approval. Do not change its status or assignee; wait for user approval or have ${blockingHandoff.targetName} call decline_handoff first (updating notes only is allowed).`,
+                isError: true,
+              }
+            }
+          }
           try {
             const outcome = this.groupTasks.updateTask(group.id, actor, args, peers, sourcePostSeq, naming)
             const hints: string[] = [

@@ -316,7 +316,11 @@ export class TurnLog {
    * @param dir - directory holding `<chatId>.jsonl`; created on first append.
    * @param onWarn - receives write/read problems; a throwing sink is contained.
    */
-  constructor(private readonly dir: string, private readonly onWarn?: (message: string) => void) {}
+  constructor(
+    private readonly dir: string,
+    private readonly onWarn?: (message: string) => void,
+    private readonly onTrimmed?: (chatId: string, kept: readonly LogEntry[]) => void,
+  ) {}
 
   /** Append one entry. Never throws; returns the persisted `seq` or `undefined` on write failure (D18/D135). */
   append(chatId: string, input: LogEntryInput): number | undefined {
@@ -334,7 +338,7 @@ export class TurnLog {
         counter.units += 1
       }
       this.cache.delete(chatId)
-      if (counter.units > TRIM_ABOVE) this.trim(file, counter)
+      if (counter.units > TRIM_ABOVE) this.trim(chatId, file, counter)
       return seq
     } catch (error: unknown) {
       this.warn(`acp-resume: turn log for ${chatId} could not be written: ${toError(error).message}`)
@@ -539,13 +543,16 @@ export class TurnLog {
     return { entries, skipped }
   }
 
-  /** Rewrite the file with the newest logical turns (never splitting paired `user-post` + `turn`, D136). */
-  private trim(file: string, counter: Counter): void {
+  /** Rewrite the file with the newest logical turns (never splitting paired `user-post` + `turn`, D136) and notify orphan attachment GC (D145 G4). */
+  private trim(chatId: string, file: string, counter: Counter): void {
     const kept = retainNewestLogicalTurns(this.parse(readFileSync(file, 'utf8')).entries, RETAINED_ENTRIES)
     const tmp = `${file}.tmp`
     writeFileSync(tmp, kept.map(entry => `${JSON.stringify(entry)}\n`).join(''))
     renameSync(tmp, file)
     counter.units = countLogicalUnits(kept)
+    try {
+      this.onTrimmed?.(chatId, kept)
+    } catch { /* best-effort orphan GC */ }
   }
 
   private warn(message: string): void {

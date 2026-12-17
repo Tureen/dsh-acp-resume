@@ -16,7 +16,7 @@
  */
 
 import { randomBytes, randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 export {
@@ -93,8 +93,8 @@ export const GROUP_ITEM_MAX_CHARS = 3_000
 /** Maximum characters for a single human post in a Group Room (D100 security cap). */
 export const GROUP_POST_MAX_CHARS = 32_000
 
-/** Maximum characters stored for a single reply output in `groups/<groupId>.jsonl` (matches `turn-log.ts`). */
-export const GROUP_REPLY_OUTPUT_MAX_CHARS = 32_000
+/** Maximum characters stored for a single reply output in `groups/<groupId>.jsonl` (aligned with `turn-log.ts` `OUTPUT_MAX_CHARS`, D145 G6). */
+export const GROUP_REPLY_OUTPUT_MAX_CHARS = 32_768
 
 /** Maximum entries retained in one `groups/<groupId>.jsonl` file before oldest lines are trimmed. */
 export const GROUP_LOG_MAX_ENTRIES = 500
@@ -540,6 +540,8 @@ export interface GroupReplyPost {
   readonly cwd: string
   readonly turnSeq: number
   readonly output: string
+  /** True when `output` exceeded {@link GROUP_REPLY_OUTPUT_MAX_CHARS} and was clipped (D145 G6). */
+  readonly outputTruncated?: true
   /** Last non-empty text block when the turn interleaved multiple text blocks (D131: collapsed conclusion summary). */
   readonly finalText?: string
   readonly stopReason: string
@@ -630,6 +632,13 @@ export interface GroupPeerSnapshot {
   readonly inFlight: boolean
 }
 
+/** Lightweight tool execution header exposed to group peers via `read_peer_turns` (D145 G2; never includes rawOutput). */
+export interface GroupPeerTurnToolSummary {
+  readonly kind?: string
+  readonly title: string
+  readonly status?: string
+}
+
 /** Read-only summary of one settled turn of a peer returned by `read_peer_turns`. */
 export interface GroupPeerTurnSnapshot {
   readonly seq: number
@@ -638,6 +647,10 @@ export interface GroupPeerTurnSnapshot {
   readonly output: string
   readonly stopReason: string
   readonly durationMs?: number
+  /** Lightweight tool call summary extracted from `turns/<chatId>.jsonl` blocks (D145 G2). */
+  readonly toolSummary?: readonly GroupPeerTurnToolSummary[]
+  /** Modified file paths extracted from write/edit tool blocks (D145 G2). */
+  readonly changedFiles?: readonly string[]
 }
 
 /** Read-only group context view exposed to the MCP bridge on every live call. */
@@ -2290,7 +2303,11 @@ export class GroupRoomLog {
   /** D113 A4: `mtimeMs:size` parsed cache aligned with `TurnLog` so idle room polls avoid re-reading/re-parsing JSONL. */
   private readonly readCache = new Map<string, { readonly stamp: string; readonly entries: readonly GroupRoomEntry[] }>()
 
-  constructor(registryPath: string, private readonly onWarn?: (message: string) => void) {
+  constructor(
+    registryPath: string,
+    private readonly onWarn?: (message: string) => void,
+    private readonly onTrimmed?: (groupId: string, kept: readonly GroupRoomEntry[]) => void,
+  ) {
     this.groupsDir = join(dirname(registryPath), 'groups')
   }
 
@@ -2470,6 +2487,9 @@ export class GroupRoomLog {
           cwd: draft.cwd,
           turnSeq: draft.turnSeq,
           output: clipChars(draft.output, GROUP_REPLY_OUTPUT_MAX_CHARS),
+          ...(draft.outputTruncated === true || Array.from(draft.output).length > GROUP_REPLY_OUTPUT_MAX_CHARS
+            ? { outputTruncated: true as const }
+            : {}),
           ...(typeof draft.finalText === 'string' && draft.finalText.trim() !== ''
             ? { finalText: clipChars(draft.finalText, GROUP_REPLY_OUTPUT_MAX_CHARS) }
             : {}),
@@ -2490,6 +2510,12 @@ export class GroupRoomLog {
           ...(draft.handoffChain !== undefined && draft.handoffChain.length > 0
             ? { handoffChain: [...draft.handoffChain].slice(0, 16) }
             : {}),
+          ...(typeof draft.toolCallCount === 'number' && Number.isSafeInteger(draft.toolCallCount) && draft.toolCallCount > 0
+            ? { toolCallCount: draft.toolCallCount }
+            : {}),
+          ...(draft.usage === undefined ? {} : { usage: draft.usage }),
+          ...(draft.compacted === true ? { compacted: true as const } : {}),
+          ...(draft.freshSession === true ? { freshSession: true as const } : {}),
         }
     mkdirSync(dirname(file), { recursive: true })
     appendFileSync(file, `${JSON.stringify(entry)}\n`, 'utf8')
@@ -2498,26 +2524,52 @@ export class GroupRoomLog {
     return entry
   }
 
-  /** Trim oldest room log lines when entry count or byte size exceeds caps (atomic rewrite). */
+  /** Trim oldest room log lines when entry count or byte size exceeds caps (atomic rewrite), preserving latest `handoff-migrated` watermark (D145 G3) and notifying orphan attachment GC (D145 G4). */
   private trimIfNeeded(groupId: string, file: string): void {
     try {
       const size = statSync(file).size
       if (size <= GROUP_LOG_MAX_BYTES && (this.seqByGroup.get(groupId) ?? 0) <= GROUP_LOG_MAX_ENTRIES) return
       const entries = this.read(groupId)
       if (entries.length <= GROUP_LOG_MAX_ENTRIES && size <= GROUP_LOG_MAX_BYTES) return
-      let kept = entries.length > GROUP_LOG_MAX_ENTRIES
+      let latestWatermark: GroupHandoffMigratedEvent | undefined
+      for (let i = entries.length - 1; i >= 0; i -= 1) {
+        const item = entries[i]!
+        if (item.kind === 'handoff-migrated') {
+          latestWatermark = item
+          break
+        }
+      }
+      const keptEntries = entries.length > GROUP_LOG_MAX_ENTRIES
         ? entries.slice(entries.length - GROUP_LOG_MAX_ENTRIES)
         : [...entries]
-      let lines = kept.map(item => JSON.stringify(item))
+      const lines = keptEntries.map(item => JSON.stringify(item))
       let totalBytes = lines.reduce((sum, l) => sum + utf8Bytes(l) + 1, 0)
       while (lines.length > 1 && totalBytes > GROUP_LOG_MAX_BYTES) {
         const dropped = lines.shift()!
+        keptEntries.shift()
         totalBytes -= utf8Bytes(dropped) + 1
+      }
+      // D145 G3: Never drop the latest `handoff-migrated` watermark when trimming old history.
+      if (latestWatermark !== undefined && !keptEntries.some(e => e.kind === 'handoff-migrated')) {
+        const wmLine = JSON.stringify(latestWatermark)
+        const wmBytes = utf8Bytes(wmLine) + 1
+        while (lines.length > 1 && totalBytes + wmBytes > GROUP_LOG_MAX_BYTES) {
+          const dropped = lines.shift()!
+          keptEntries.shift()
+          totalBytes -= utf8Bytes(dropped) + 1
+        }
+        keptEntries.unshift(latestWatermark)
+        lines.unshift(wmLine)
       }
       const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
       writeFileSync(tmp, `${lines.join('\n')}\n`, 'utf8')
       renameSync(tmp, file)
       this.readCache.delete(groupId)
+      try {
+        this.onTrimmed?.(groupId, keptEntries)
+      } catch {
+        // Best-effort orphan attachment GC; never fail room log writes.
+      }
     } catch {
       // Best-effort trim; never fail the room post write.
     }
@@ -2766,6 +2818,34 @@ export class GroupImageStore {
       rmSync(this.dirFor(groupId), { recursive: true, force: true })
     } catch { /* best-effort */ }
   }
+
+  /** Prune orphaned image files no longer referenced by retained JSONL entries (D145 G4; respects a 10-min grace window for unsent composer uploads). */
+  pruneUnreferenced(ownerId: string, referencedPaths: ReadonlySet<string>, minAgeMs = 10 * 60 * 1000, now = Date.now()): number {
+    let pruned = 0
+    try {
+      const dir = this.dirFor(ownerId)
+      if (!existsSync(dir)) return 0
+      const realDir = realpathSync(dir)
+      const keepReal = new Set<string>()
+      for (const p of referencedPaths) {
+        keepReal.add(resolve(p))
+        try { keepReal.add(realpathSync(p)) } catch { /* ignore missing */ }
+      }
+      for (const name of readdirSync(realDir)) {
+        if (name.endsWith('.tmp')) continue
+        const full = join(realDir, name)
+        if (keepReal.has(full) || keepReal.has(resolve(dir, name))) continue
+        try {
+          const st = statSync(full)
+          if (st.isFile() && (minAgeMs <= 0 || now - st.mtimeMs >= minAgeMs)) {
+            rmSync(full, { force: true })
+            pruned += 1
+          }
+        } catch { /* best-effort per file */ }
+      }
+    } catch { /* best-effort */ }
+    return pruned
+  }
 }
 
 export class GroupFileError extends Error {
@@ -2941,6 +3021,34 @@ export class GroupFileStore {
     try {
       rmSync(this.dirFor(ownerId), { recursive: true, force: true })
     } catch { /* best-effort */ }
+  }
+
+  /** Prune orphaned file attachments no longer referenced by retained JSONL entries (D145 G4; respects a 10-min grace window for unsent composer uploads). */
+  pruneUnreferenced(ownerId: string, referencedPaths: ReadonlySet<string>, minAgeMs = 10 * 60 * 1000, now = Date.now()): number {
+    let pruned = 0
+    try {
+      const dir = this.dirFor(ownerId)
+      if (!existsSync(dir)) return 0
+      const realDir = realpathSync(dir)
+      const keepReal = new Set<string>()
+      for (const p of referencedPaths) {
+        keepReal.add(resolve(p))
+        try { keepReal.add(realpathSync(p)) } catch { /* ignore missing */ }
+      }
+      for (const name of readdirSync(realDir)) {
+        if (name.endsWith('.tmp')) continue
+        const full = join(realDir, name)
+        if (keepReal.has(full) || keepReal.has(resolve(dir, name))) continue
+        try {
+          const st = statSync(full)
+          if (st.isFile() && (minAgeMs <= 0 || now - st.mtimeMs >= minAgeMs)) {
+            rmSync(full, { force: true })
+            pruned += 1
+          }
+        } catch { /* best-effort per file */ }
+      }
+    } catch { /* best-effort */ }
+    return pruned
   }
 }
 
@@ -3178,6 +3286,7 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       ? raw['mentionNames'].filter((m): m is string => typeof m === 'string')
       : undefined
     const images = parsePostImages(raw['images'])
+    const files = Array.isArray(raw['files']) ? sanitizePostFiles(raw['files'] as readonly GroupPostFile[]) : undefined
     return {
       seq: raw['seq'],
       kind: 'post',
@@ -3187,6 +3296,7 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       mentions,
       ...(mentionNames !== undefined && mentionNames.length > 0 ? { mentionNames } : {}),
       ...(images !== undefined && images.length > 0 ? { images } : {}),
+      ...(files !== undefined && files.length > 0 ? { files } : {}),
       ...(raw['routedToHost'] === true ? { routedToHost: true as const } : {}),
       ...(raw['routedToLastReplier'] === true ? { routedToLastReplier: true as const } : {}),
       ...(raw['steered'] === true ? { steered: true as const } : {}),
@@ -3423,6 +3533,7 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       cwd: raw['cwd'],
       turnSeq: raw['turnSeq'],
       output: raw['output'],
+      ...(raw['outputTruncated'] === true ? { outputTruncated: true as const } : {}),
       ...(typeof raw['finalText'] === 'string' && raw['finalText'].trim() !== '' ? { finalText: raw['finalText'] } : {}),
       stopReason: raw['stopReason'],
       ...(typeof raw['durationMs'] === 'number' && Number.isFinite(raw['durationMs']) ? { durationMs: raw['durationMs'] } : {}),
@@ -3775,6 +3886,18 @@ export function formatReadPeerTurns(
       output: clipChars(t.output, GROUP_ITEM_MAX_CHARS),
       stop_reason: t.stopReason,
       ...(t.durationMs === undefined ? {} : { duration_ms: t.durationMs }),
+      ...(t.toolSummary !== undefined && t.toolSummary.length > 0
+        ? {
+            tool_summary: t.toolSummary.slice(0, 24).map(tool => ({
+              ...(tool.kind === undefined ? {} : { kind: tool.kind }),
+              title: clipChars(tool.title, 80),
+              ...(tool.status === undefined ? {} : { status: tool.status }),
+            })),
+          }
+        : {}),
+      ...(t.changedFiles !== undefined && t.changedFiles.length > 0
+        ? { changed_files: t.changedFiles.slice(0, 32).map(p => clipChars(p, 160)) }
+        : {}),
     }
     const candidate = [rec, ...chosen]
     if (utf8Bytes(build(candidate, truncated)) <= GROUP_CONTEXT_MAX_BYTES) {

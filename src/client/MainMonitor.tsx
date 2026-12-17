@@ -225,6 +225,7 @@ export interface MainMonitorWorkbenchActions {
     readonly taskId?: string
     readonly handoffId?: string
     readonly manualOverride?: boolean
+    readonly assistOnly?: boolean
   }) => Promise<{ readonly alreadyApproved: boolean; readonly noOp?: boolean }>
   /** Persist an `ignored` decision for a pending handoff (D116 #18). */
   readonly ignoreGroupHandoff?: (groupId: string, handoffId: string) => Promise<void>

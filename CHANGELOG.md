@@ -6,11 +6,26 @@
 
 > **升级或安装 2.1.6 需要 DSH ≥ 0.3.0。**
 
+### 改了
+- **群顶栏运行态视觉一致性（D144）**：
+  - 群房间顶栏个体成员 chip 去掉头像上的静态蓝点，头像回归纯净展示，保留「运行中成员排最前」排序线索。
+  - 右侧聚合入口 `成员 N ▾` 在群内存在运行中成员（含被折叠进下拉的成员）时切换为静态品牌蓝边框与文字（零动画）；全页流光继续仅保留右下角「运行中 N」药丸单一控件，卡头低频呼吸点不变。
+- **本地存储层完整性与 Bot 互看工具轨迹（D145 最小集）**：
+  - `read_peer_turns` 新增轻量 `tool_summary`（工具类型、标题与状态，不含大段原始输出）与 `changed_files` 改动文件列表，仍在 12 KiB 与随机 nonce 不可信围栏内，超限时如实标注 `meta.truncated`。
+  - `groups/<id>.jsonl` 超过 500 条 / 4 MiB 裁剪时置顶保留最新 `handoff-migrated` 迁移水位线，防止历史回复重复迁移；`groups/<id>.jsonl` 与 `turns/<chatId>.jsonl` 裁剪后顺带清理不再被引用的孤儿图片与附件（内置 10 分钟保护窗，不误删未发送草稿附件）。
+
 ### 修了
 - **灵基后台服务版本与 CLI 不一致前置拦截与精准诊断（D146）**：
   - 升级 `lingee-cli` 后若本机常驻后台服务仍停留在旧版本，`initialize` 握手虽通过但 `session/new` 会报错；此前就绪探测将其判为「就绪」，建云端 Bot 失败时又误套「该环境可能未开通云端模式，请 `lingee-cli login` 后重试」。
   - 现在复用就绪检测的临时 `session/new` 探测直接前置拦截，在新建 Bot 后端下拉中灰显置不可选、标「服务需重启」、悬浮提示给出精确 CLI/服务版本号及 `lingee-cli service restart` 命令与行内「重新检测」按钮，并落盘缓存（TTL 内不重探，重启服务后点「重新检测」即亮起）。
   - 建 Bot 或发消息直接遇到版本不一致报文时（含云端/端云变体及其他报同样错误的 ACP 后端），统一精准分类为 `service-version-mismatch` 并展示「灵基后台服务版本与 CLI 不一致（CLI X / 服务 Y），请运行 `lingee-cli service restart` 后重试」，不再误归未登录或未开通云端。
+- **同任务二轮乒乓运行中交接点「允许」静默无反应（D146 场景 1）**：
+  - 修复 `approveGroupHandoff` 旧版按 `taskId` 判重兜底在命中新 `handoffId` 时误撞第一轮历史 `handoff-approved` 记录、导致卡片停留 `pending`、零报错且零唤醒的静默失效；同步修复受阻任务卡在存在新 `pending` 交接时仍显示陈旧「已交接给 X」的假态。
+- **Bot 提议交接与 `update_task` 互相覆盖冲突及已完成任务兜底（D146 场景 2）**：
+  - `propose_handoff` 拒绝关联已处于 `done` 状态的工作事项（返回可行动提示引导省略 `taskId` 走协助交接或新建后续事项）；存在待拍板 `pending` 交接的任务期间，`update_task` 拒绝改动 `status`/`assignee`（仅允许补充 `notes`，目标 Bot `decline_handoff` 后恢复），并同步补全群协作规则与工具说明。
+  - 右栏对存量关联任务已变为 `done` 的待拍板交接卡保留置灰主按钮并标明操作者（「任务已由 X 标为完成，原移交失效」），新增次要按钮「按协助交接仍允许」（剥离 `taskId` 以 `assist` 模式唤醒目标且不改已完成任务）。
+- **群日志重启后丢失回复元信息与非图附件引用（D145 G1/G6）**：
+  - 补齐 `GroupRoomLog.append()` 遗漏落盘的 `toolCallCount`、`usage`、`compacted`、`freshSession` 4 个字段，对齐回复截断上限至 32,768 字符并写入 `outputTruncated` 标志；同步补齐 `parseGroupRoomEntry` 对用户帖 `files` 附件字段的读取解析，避免重启后丢失上下文压缩标记、故障卡判定退化或附件引用丢失。
 
 ## [2.1.5] - 2026-12-16
 

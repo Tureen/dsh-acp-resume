@@ -584,6 +584,7 @@ export function apply(ctx: Context): void {
             ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
             ...(input.handoffId === undefined ? {} : { handoffId: input.handoffId }),
             ...(input.manualOverride === true ? { manualOverride: true } : {}),
+            ...(input.assistOnly === true ? { assistOnly: true } : {}),
           }) as { readonly alreadyApproved: boolean; readonly noOp?: boolean }
           void source.refresh()
           void workbenchState.refresh()
