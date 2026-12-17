@@ -369,20 +369,20 @@ describe('MCP Field Audit Fixes (#1, #2, #3, #4, #6) & Mutation Guards', () => {
     const createTool = GROUP_CONTEXT_MCP_TOOLS.find(item => item.name === 'create_task')!
     const updateTool = GROUP_CONTEXT_MCP_TOOLS.find(item => item.name === 'update_task')!
     for (const tool of [createTool, updateTool]) {
-      expect(tool.description).toContain('1000')
+      expect(tool.description).toContain('2000')
       expect(tool.description).toContain('300')
-      expect(tool.description).toContain('500')
+      expect(tool.description).toContain('1000')
       expect(tool.description).toContain('120')
       expect(tool.description.toLowerCase()).toContain('board')
     }
-    expect(createTool.inputSchema.properties.notes.description).toContain('1000')
+    expect(createTool.inputSchema.properties.notes.description).toContain('2000')
     expect(createTool.inputSchema.properties.notes.description.toLowerCase()).toContain('board')
-    expect(updateTool.inputSchema.properties.notes.description).toContain('1000')
+    expect(updateTool.inputSchema.properties.notes.description).toContain('2000')
     expect(updateTool.inputSchema.properties.notes.description.toLowerCase()).toContain('board')
 
     // Length error includes actual count, limit, and board guidance
-    expect(() => parseCreateTaskArgs({ title: 'T', notes: 'a'.repeat(1205) })).toThrow(/1205.*1000.*board/i)
-    expect(() => parseUpdateTaskArgs({ id: 'T-1', expectedVersion: 1, notes: 'b'.repeat(1100) })).toThrow(/1100.*1000.*board/i)
+    expect(() => parseCreateTaskArgs({ title: 'T', notes: 'a'.repeat(2205) })).toThrow(/2205.*2000.*board/i)
+    expect(() => parseUpdateTaskArgs({ id: 'T-1', expectedVersion: 1, notes: 'b'.repeat(2100) })).toThrow(/2100.*2000.*board/i)
 
     // #3: buildGroupTrustedSummary instructs D104 handoff AND first-paragraph user-action visibility
     const summary = buildGroupTrustedSummary({

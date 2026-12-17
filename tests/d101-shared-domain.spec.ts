@@ -442,10 +442,10 @@ describe('D101-B / D101-C / D101-F: Group Shared Domain, State Machine, Boards, 
 
     // Hard 500-char reject (never auto-truncates!)
     const over500 = await callTool(grantA.url, grantA.token, 'write_own_board', {
-      text: '汉'.repeat(501),
+      text: '汉'.repeat(801),
     })
     expect(over500.error?.code).toBe(-32602)
-    expect(over500.error?.message).toMatch(/500-character limit/)
+    expect(over500.error?.message).toMatch(/800-character limit/)
 
     // Valid tiered writes -> 2nd current auto-demotes 1st current to `done`!
     const w1 = await callTool(grantA.url, grantA.token, 'write_own_board', {

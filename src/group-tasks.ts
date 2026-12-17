@@ -35,15 +35,19 @@ import {
 
 export const GROUP_TASKS_MAX_ACTIVE = 100
 export const GROUP_TASKS_MAX_DELETED = 50
-export const GROUP_TASKS_RESPONSE_MAX_BYTES = 12 * 1024
+/** Maximum UTF-8 byte size for `list_tasks` MCP response (8 KiB, safely below agy's 10 KiB inline tool output cap, D159). */
+export const GROUP_TASKS_RESPONSE_MAX_BYTES = 8 * 1024
 export const GROUP_TASK_DELTA_MAX_BYTES = 2 * 1024
 
 export const GROUP_TASK_TITLE_MAX_CHARS = 120
-export const GROUP_TASK_NOTES_MAX_CHARS = 1_000
+export const GROUP_TASK_NOTES_MAX_CHARS = 2_000
 export const GROUP_TASK_BLOCKED_REASON_MAX_CHARS = 300
 export const GROUP_TASK_BLOCKED_ON_MAX_CHARS = 120
-export const GROUP_TASK_OUTCOME_MAX_CHARS = 500
+export const GROUP_TASK_OUTCOME_MAX_CHARS = 1_000
 export const GROUP_TASK_DELETE_REASON_MAX_CHARS = 200
+/** Compact `list_tasks` preview lengths so full task lists fit inside 8 KiB without agy truncation (D159). */
+export const GROUP_TASK_LIST_NOTES_PREVIEW_CHARS = 160
+export const GROUP_TASK_LIST_OUTCOME_PREVIEW_CHARS = 120
 
 export const GROUP_TASK_STATUSES = ['todo', 'doing', 'blocked', 'done'] as const
 export type GroupTaskStatus = typeof GROUP_TASK_STATUSES[number]
@@ -327,13 +331,16 @@ export interface DeleteGroupTaskArgs {
 }
 
 export interface ListGroupTasksArgs {
+  readonly id?: string
   readonly status?: GroupTaskStatus
   readonly includeDeleted?: boolean
+  readonly includeFullText?: boolean
 }
 
 export function parseListTasksArgs(raw: unknown): ListGroupTasksArgs {
   const args = asArgsObject(raw)
-  assertAllowedKeys(args, ['status', 'includeDeleted'])
+  assertAllowedKeys(args, ['id', 'status', 'includeDeleted', 'includeFullText'])
+  const id = args['id'] === undefined ? undefined : normalizeTaskId(args['id'])
   let status: GroupTaskStatus | undefined
   if (args['status'] !== undefined) {
     if (!isGroupTaskStatus(args['status'])) {
@@ -341,13 +348,19 @@ export function parseListTasksArgs(raw: unknown): ListGroupTasksArgs {
     }
     status = args['status']
   }
-  const includeDeleted = args['includeDeleted'] === undefined ? undefined : Boolean(args['includeDeleted'])
   if (args['includeDeleted'] !== undefined && typeof args['includeDeleted'] !== 'boolean') {
     throw new MainContextArgError('includeDeleted must be a boolean')
   }
+  const includeDeleted = args['includeDeleted'] === undefined ? undefined : args['includeDeleted']
+  if (args['includeFullText'] !== undefined && typeof args['includeFullText'] !== 'boolean') {
+    throw new MainContextArgError('includeFullText must be a boolean')
+  }
+  const includeFullText = args['includeFullText'] === undefined ? undefined : args['includeFullText']
   return {
+    ...(id === undefined ? {} : { id }),
     ...(status === undefined ? {} : { status }),
     ...(includeDeleted === undefined ? {} : { includeDeleted }),
+    ...(includeFullText === undefined ? {} : { includeFullText }),
   }
 }
 
@@ -1067,19 +1080,57 @@ function serializeTaskForMcp(task: GroupTaskRecord): Record<string, unknown> {
   }
 }
 
-/** Format `list_tasks` response in a bounded nonce-fenced JSON block (<= 12 KiB). */
+function clipPreviewText(text: string, maxChars: number): { readonly text: string; readonly clipped: boolean } {
+  const chars = Array.from(text)
+  if (chars.length <= maxChars) return { text, clipped: false }
+  return { text: `${chars.slice(0, maxChars).join('')}…`, clipped: true }
+}
+
+function serializeTaskCompactForList(task: GroupTaskRecord, includeDoneOutcomePreview: boolean): Record<string, unknown> {
+  const isDone = task.status === 'done'
+  const notesPreview = !isDone && task.notes !== undefined
+    ? clipPreviewText(task.notes, GROUP_TASK_LIST_NOTES_PREVIEW_CHARS)
+    : undefined
+  const outcomePreview = (!isDone || includeDoneOutcomePreview) && task.outcome !== undefined
+    ? clipPreviewText(task.outcome, GROUP_TASK_LIST_OUTCOME_PREVIEW_CHARS)
+    : undefined
+  return {
+    id: task.id,
+    title: task.title,
+    status: task.status,
+    version: task.version,
+    ...(task.assigneeName === undefined ? {} : { assignee: task.assigneeName }),
+    ...(task.blockedReason === undefined ? {} : { blocked_reason: task.blockedReason }),
+    ...(task.blockedOn === undefined ? {} : { blocked_on: task.blockedOn }),
+    ...(notesPreview !== undefined ? { notes: notesPreview.text, ...(notesPreview.clipped ? { notes_truncated: true } : {}) } : {}),
+    ...(isDone && task.notes !== undefined && task.notes !== '' ? { has_notes: true } : {}),
+    ...(outcomePreview !== undefined ? { outcome: outcomePreview.text, ...(outcomePreview.clipped ? { outcome_truncated: true } : {}) } : {}),
+    ...(isDone && !includeDoneOutcomePreview && task.outcome !== undefined && task.outcome !== '' ? { has_outcome: true } : {}),
+    ...(task.deletedAt === undefined ? {} : {
+      deleted_at: task.deletedAt,
+      deleted_by: task.deletedBy?.name,
+      ...(task.deleteReason === undefined ? {} : { delete_reason: task.deleteReason }),
+    }),
+  }
+}
+
+/** Format `list_tasks` response in a bounded nonce-fenced JSON block (<= 8 KiB, compact by default, D159). */
 export function formatListTasks(
   group: { readonly groupId: string; readonly groupName: string },
   snapshot: { readonly revision: number; readonly active: readonly GroupTaskRecord[]; readonly deleted: readonly GroupTaskRecord[] },
   args: ListGroupTasksArgs,
 ): string {
-  const pool = args.includeDeleted === true
+  const pool = args.includeDeleted === true || args.id !== undefined
     ? [...snapshot.active, ...snapshot.deleted]
     : [...snapshot.active]
-  const filtered = args.status === undefined
+  const filteredById = args.id === undefined
     ? pool
-    : pool.filter(t => t.status === args.status)
+    : pool.filter(t => t.id === args.id)
+  const filtered = args.status === undefined
+    ? filteredById
+    : filteredById.filter(t => t.status === args.status)
 
+  const compact = args.id === undefined && args.includeFullText !== true
   const nonce = generateFenceNonce()
   const chosen: Record<string, unknown>[] = []
   let truncated = false
@@ -1092,14 +1143,18 @@ export function formatListTasks(
         total_deleted: snapshot.deleted.length,
         returned: items.length,
         truncated: isTruncated,
+        compact,
+        ...(compact ? { detail_hint: 'Pass id (e.g. "T-1") to read full notes/outcome for one task.' } : {}),
       },
       tasks: items,
     }, nonce)
 
-  for (const task of filtered) {
-    const rec = serializeTaskForMcp(task)
+  const includeDoneOutcomePreview = args.status === 'done'
+  for (let i = 0; i < filtered.length; i += 1) {
+    const task = filtered[i]!
+    const rec = compact ? serializeTaskCompactForList(task, includeDoneOutcomePreview) : serializeTaskForMcp(task)
     const candidate = [...chosen, rec]
-    if (utf8Bytes(build(candidate, truncated)) <= GROUP_TASKS_RESPONSE_MAX_BYTES) {
+    if (utf8Bytes(build(candidate, truncated || i < filtered.length - 1)) <= GROUP_TASKS_RESPONSE_MAX_BYTES) {
       chosen.push(rec)
     } else {
       truncated = true

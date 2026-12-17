@@ -86,11 +86,16 @@ export interface AppendBotMemoryEntryResult {
   }
 }
 
-/** Maximum UTF-8 byte size for any group MCP tool response or room wake context block (12 KiB, aligned with D99). */
-export const GROUP_CONTEXT_MAX_BYTES = 12 * 1024
+/** Maximum UTF-8 byte size for any group MCP tool response or room wake context block (8 KiB, safely below agy's 10 KiB inline tool output cap, D159). */
+export const GROUP_CONTEXT_MAX_BYTES = 8 * 1024
 
-/** Maximum characters per individual post/turn text snippet in group MCP responses. */
-export const GROUP_ITEM_MAX_CHARS = 3_000
+/** Maximum characters per individual post/turn text snippet in group MCP responses (sized so dense UTF-8 CJK turns fit inside 8 KiB). */
+export const GROUP_ITEM_MAX_CHARS = 1_500
+
+/** Structured `propose_handoff` character limits (D132 / D159). */
+export const GROUP_HANDOFF_SUMMARY_MAX_CHARS = 120
+export const GROUP_HANDOFF_CONTEXT_MAX_CHARS = 600
+export const GROUP_HANDOFF_DELIVERABLE_MAX_CHARS = 200
 
 /** Maximum characters for a single human post in a Group Room (D100 security cap). */
 export const GROUP_POST_MAX_CHARS = 32_000
@@ -798,7 +803,7 @@ export function normalizeSingleLineText(raw: string, field: string, maxChars: nu
   }
   const chars = Array.from(cleaned)
   if (chars.length > maxChars) {
-    throw new Error(`acp-resume: ${field} must be at most ${maxChars} characters`)
+    throw new Error(`acp-resume: ${field} must be at most ${maxChars} characters (got ${chars.length}, max ${maxChars}; rejected, not truncated)`)
   }
   return cleaned
 }
@@ -808,7 +813,7 @@ export function normalizeMultilineText(raw: string, field: string, maxChars: num
   const cleaned = raw.replace(/\r\n/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim()
   const chars = Array.from(cleaned)
   if (chars.length > maxChars) {
-    throw new Error(`acp-resume: ${field} must be at most ${maxChars} characters`)
+    throw new Error(`acp-resume: ${field} must be at most ${maxChars} characters (got ${chars.length}, max ${maxChars}; rejected, not truncated)`)
   }
   return cleaned
 }
@@ -4277,11 +4282,11 @@ export function formatReadPeerTurns(
 
   for (let i = turns.length - 1; i >= 0; i -= 1) {
     const t = turns[i]!
-    const rec: Record<string, unknown> = {
+    const buildRec = (msgCap: number, outCap: number): Record<string, unknown> => ({
       seq: t.seq,
       at: t.at,
-      message: clipChars(t.message, 1_000),
-      output: clipChars(t.output, GROUP_ITEM_MAX_CHARS),
+      message: clipChars(t.message, msgCap),
+      output: clipChars(t.output, outCap),
       stop_reason: t.stopReason,
       ...(t.durationMs === undefined ? {} : { duration_ms: t.durationMs }),
       ...(t.toolSummary !== undefined && t.toolSummary.length > 0
@@ -4296,10 +4301,19 @@ export function formatReadPeerTurns(
       ...(t.changedFiles !== undefined && t.changedFiles.length > 0
         ? { changed_files: t.changedFiles.slice(0, 32).map(p => clipChars(p, 160)) }
         : {}),
-    }
+    })
+    let rec = buildRec(1_000, GROUP_ITEM_MAX_CHARS)
     const candidate = [rec, ...chosen]
-    if (utf8Bytes(build(candidate, truncated)) <= GROUP_CONTEXT_MAX_BYTES) {
+    if (utf8Bytes(build(candidate, truncated || i > 0)) <= GROUP_CONTEXT_MAX_BYTES) {
       chosen.unshift(rec)
+    } else if (chosen.length === 0) {
+      // Guarantee at least the newest turn fits inside 8 KiB even for dense multi-byte CJK output (D159).
+      rec = buildRec(300, 800)
+      if (utf8Bytes(build([rec], true)) <= GROUP_CONTEXT_MAX_BYTES) {
+        chosen.unshift(rec)
+      }
+      truncated = true
+      break
     } else {
       truncated = true
       break
