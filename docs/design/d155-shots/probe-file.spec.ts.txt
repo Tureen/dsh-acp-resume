@@ -1,0 +1,109 @@
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { it, vi } from 'vitest'
+import { AcpSessionPool } from '../src/pool.ts'
+import { MainContextBridge } from '../src/main-context-bridge.ts'
+function makeTempDir(p: string) { return mkdtempSync(join(tmpdir(), p)) }
+async function mcpCall(
+  url: string,
+  token: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<{ readonly isError: boolean; readonly text: string }> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+  })
+  const json = await res.json() as {
+    result?: { isError?: boolean; content?: readonly { type: string; text?: string }[] }
+    error?: { message?: string }
+  }
+  if (json.error !== undefined) return { isError: true, text: String(json.error.message ?? 'error') }
+  return { isError: json.result?.isError === true, text: json.result?.content?.[0]?.text ?? '' }
+}
+
+function makePoolWithBridge(
+  dir: string,
+  onPrompt: (
+    sessionId: string,
+    promptBlocks: readonly Record<string, unknown>[],
+  ) => Promise<{ readonly output: string; readonly stopReason: 'completed' | 'error' }> | { readonly output: string; readonly stopReason: 'completed' | 'error' },
+) {
+  let nextRemote = 0
+  const bridge = new MainContextBridge({ readSessionEvents: async () => [] })
+  const pool = new AcpSessionPool({
+    specBase: {
+      command: 'fake-cli',
+      args: ['acp'],
+      permission: 'allow',
+      spawn: () => { throw new Error('unused') },
+    },
+    registryPath: join(dir, 'registry.json'),
+    idleTimeoutMs: 60_000,
+    mainContextBridge: bridge,
+  })
+  vi.spyOn(pool as unknown as { connect: (...args: unknown[]) => Promise<unknown> }, 'connect').mockImplementation(
+    async (_backend: unknown, _cwd: unknown, open: unknown) => {
+      const o = open as { mode: string; sessionId?: string }
+      const sid = o.mode === 'load' && o.sessionId ? o.sessionId : `rem-${++nextRemote}`
+      return {
+        id: `conn-${sid}`,
+        remoteSessionId: sid,
+        processSettled: false,
+        processDone: new Promise(() => {}),
+        prompt: async (input: string | readonly Record<string, unknown>[]) => {
+          const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
+          const r = await onPrompt(sid, blocks)
+          return { output: r.output ? [{ type: 'text', text: r.output }] : [], stopReason: r.stopReason }
+        },
+        steer: async () => ({ queued: true }),
+        cancel: async () => {},
+        notifyCancel: () => {},
+        dispose: async () => {},
+      }
+    },
+  )
+  return { pool, bridge }
+}
+
+import { symlinkSync, writeFileSync as wf, mkdirSync, readdirSync } from 'node:fs'
+it('readGroupFile probe', async () => {
+  const dir = makeTempDir('rv155-file-')
+  const { pool, bridge } = makePoolWithBridge(dir, async () => ({ output: 'ok', stopReason: 'completed' }))
+  const out: Record<string, unknown> = {}
+  try {
+    const A = pool.createBot({ name: '甲', purpose: 'a', defaultCwd: dir })
+    const ca = (await pool.startBotChat(A.id, { cwd: dir })).chatId
+    const B = pool.createBot({ name: '乙', purpose: 'b', defaultCwd: dir })
+    const cb = (await pool.startBotChat(B.id, { cwd: dir })).chatId
+    const g1 = pool.createGroup({ name: 'G1', defaultCwd: dir, hostChatId: ca, members: [{ chatId: ca }] })
+    const g2 = pool.createGroup({ name: 'G2', defaultCwd: dir, hostChatId: cb, members: [{ chatId: cb }] })
+    const f1 = pool.saveGroupFile(g1.id, { base64: Buffer.from('hello g1').toString('base64'), mimeType: 'text/plain', name: 'a.txt' })
+    const f2 = pool.saveGroupFile(g2.id, { base64: Buffer.from('secret g2').toString('base64'), mimeType: 'text/plain', name: 'b.txt' })
+    const filesDir = f1.path.replace(/\/[^/]+$/, '')
+    const secret = join(dir, 'outside-secret.txt'); wf(secret, 'TOP SECRET')
+    const link = join(filesDir, 'evil-link.txt'); symlinkSync(secret, link)
+    const bin = pool.saveGroupFile(g1.id, { base64: Buffer.from([0, 1, 2, 3, 255, 0, 7]).toString('base64'), mimeType: 'application/octet-stream', name: 'x.bin' })
+    const big = 'A'.repeat(3 * 1024 * 1024)
+    const bigF = pool.saveGroupFile(g1.id, { base64: Buffer.from(big).toString('base64'), mimeType: 'text/plain', name: 'big.txt' })
+    const empty = join(filesDir, 'empty.txt'); wf(empty, '')
+    const tryRead = (gid: string, p: string) => { try { const r = pool.readGroupFile(gid, p); return { ok: true, name: r.name, size: r.size, isBinary: r.isBinary, contentLen: r.content?.length, truncated: r.truncated, base64Len: r.base64.length, hasSecret: (r.content ?? '').includes('SECRET') } } catch (e) { return 'REJECT ' + String((e as Error).message).slice(0, 80) } }
+    out.normal = tryRead(g1.id, f1.path)
+    out.crossGroup = tryRead(g1.id, f2.path)
+    out.dotdot = tryRead(g1.id, `${filesDir}/../../${g2.id}/files/${f2.path.split('/').pop()}`)
+    out.dotdotOutside = tryRead(g1.id, `${filesDir}/../../../outside-secret.txt`)
+    out.symlinkInside = tryRead(g1.id, link)
+    out.absOutside = tryRead(g1.id, secret)
+    out.relative = tryRead(g1.id, 'outside-secret.txt')
+    out.binary = tryRead(g1.id, bin.path)
+    out.big3MB = tryRead(g1.id, bigF.path)
+    out.empty = tryRead(g1.id, empty)
+    out.dirItself = tryRead(g1.id, filesDir)
+    out.unknownGroup = (() => { try { pool.readGroupFile('grp-nope00000000', f1.path); return 'ok' } catch (e) { return 'REJECT ' + String((e as Error).message).slice(0, 60) } })()
+    out.badGroupId = (() => { try { pool.readGroupFile('../x', f1.path); return 'ok' } catch (e) { return 'REJECT ' + String((e as Error).message).slice(0, 60) } })()
+    void readdirSync; void mkdirSync
+    console.log('RV155-FILE ' + JSON.stringify(out, null, 1))
+  } finally { await pool.disposeAll(); await bridge.dispose() }
+}, 60000)

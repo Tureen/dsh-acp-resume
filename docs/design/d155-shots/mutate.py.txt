@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Apply one named mutation to the reverify-218 worktree; prints touched path. Revert with git checkout."""
+import sys
+R = '/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-218/'
+M = {
+  'ask-host-count-no-asks': ('src/pool.ts', [("const decisionCount = pendingHandoffs.length + activeExpiredHandoffs.length + pendingUserAsks.length", "const decisionCount = pendingHandoffs.length + activeExpiredHandoffs.length")]),
+  'ask-client-count-no-asks': ('src/client/SharedDomainPanel.tsx', [("const decisionCount = pendingUserAsks.length + pendingHandoffs.length + expiredHandoffs.length", "const decisionCount = pendingHandoffs.length + expiredHandoffs.length")]),
+  'ask-no-reset-supersede': ('src/pool.ts', [("    this.supersedePendingUserAsksForChat(group.id, chatId, 'session-reset')\n", "")]),
+  'ask-no-removed-supersede': ('src/pool.ts', [("      if (!currentMembersByChatId.has(ask.fromChatId)) {", "      if (false && !currentMembersByChatId.has(ask.fromChatId)) {")]),
+  'ask-no-auto-resolve': ('src/pool.ts', [("      this.resolvePendingUserAsksForChat(groupId, targetChatId, post.seq, 'user-replied')\n", "")]),
+  'ask-reply-no-explicit': ('src/pool.ts', [("        explicitMentions: [existing.fromChatId],\n", "")]),
+  'ask-expire-30m': ('src/pool.ts', [("      if (!currentMembersByChatId.has(ask.fromChatId)) {", "      if (!currentMembersByChatId.has(ask.fromChatId) || now - ask.createdAt > 30 * 60 * 1000) {")]),
+  'ask-no-member-check': ('src/pool.ts', [('AFTER:  askUserByBot(', "    if (!group.members.some(m => m.chatId === callerChatId)) {", "    if (false) {")]),
+  'ask-options-8': ('src/bot-group-store.ts', [("export const USER_ASK_MAX_OPTIONS = 4", "export const USER_ASK_MAX_OPTIONS = 8")]),
+  'file-read-no-owner': ('src/panel.ts', [('AFTER:  workbenchReadGroupFile(', "    this.requireOwnerPrincipal()\n", "")]),
+  'file-read-no-contain': ('src/bot-group-store.ts', [('AFTER:  /** Read one persisted attachment strictly contained', "    if (rel === '' || rel.startsWith('..') || isAbsolute(rel) || !realTarget.startsWith(prefix)) {", "    if (false) {")]),
+  'optimistic-never-clear': ('src/client/GroupRoomView.tsx', [("    return echoed ? undefined : optimisticPost.entry", "    return echoed && false ? undefined : optimisticPost.entry")]),
+  'optimistic-no-files': ('src/client/GroupRoomView.tsx', [('AFTER:    setOptimisticPost({\n      baselineSeq,\n      entry: {', "        ...(readyFiles.length > 0 ? { files: readyFiles } : {}),\n", "")]),
+  'entry-equal-no-files': ('src/client/workbench-source.ts', [("      && filesEqual(a.files, b.files)", "")]),
+  'thumb-null-loading': ('src/client/ChatDetail.tsx', [('AFTER:const DetailUserImageThumb = memo(', "  return (\n    <button\n      type=\"button\"\n      data-room-post-image={image.path}", "  if (src === undefined) return null\n  return (\n    <button\n      type=\"button\"\n      data-room-post-image={image.path}")]),
+  'd154-no-autotrack': ('src/client/turn-blocks.tsx', [("const autoTrackCurrentStep = ungroupedProcess || defaultExpandProcess", "const autoTrackCurrentStep = false")]),
+  'd154-done-tool-current': ('src/client/turn-blocks.tsx', [("const isCurrent = live && tail && (block.kind === 'thought' || (block.kind === 'tool' && unfinished(block.status)))", "const isCurrent = live && tail && (block.kind === 'thought' || block.kind === 'tool')")]),
+  'd152-no-sections': ('src/client/RunningBotAnchor.tsx', [(".filter(sec => sec.rows.length > 0)", ".filter(sec => sec.rows.length >= 0)")]),
+}
+name = sys.argv[1]
+path, reps = M[name]
+p = R + path
+s = open(p).read()
+for rep in reps:
+    if len(rep) == 3:
+        anchor, old, new = rep
+        i = s.index(anchor[6:])
+        j = s.index(old, i)
+        s = s[:j] + new + s[j + len(old):]
+        continue
+    old, new = rep
+    if s.count(old) != 1:
+        sys.exit(f'PATTERN count={s.count(old)} in {path}: {old[:60]!r}')
+    s = s.replace(old, new)
+open(p, 'w').write(s)
+print(path)

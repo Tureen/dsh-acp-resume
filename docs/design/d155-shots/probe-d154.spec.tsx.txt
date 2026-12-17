@@ -1,0 +1,122 @@
+// @vitest-environment jsdom
+/**
+ * D154 (2.1.8): Universal "last block = current" auto-collapse rule across thought AND tool blocks:
+ * - Only the trailing block in a live timeline is "current" and expanded.
+ * - As soon as ANY next step arrives (thought or tool or text), the previous step auto-collapses to 1 line.
+ * - Settlement (`live: false`) folds all steps (no current step).
+ * - Manually expanded historical steps stay open across updates & settlement (D105 single-expand).
+ */
+import type { ReactNode } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, within } from '@testing-library/react'
+
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
+  Button: ({ children, onClick, disabled, ...rest }: Record<string, unknown> & { children?: ReactNode; onClick?: () => void; disabled?: boolean }) => (
+    <button type="button" disabled={disabled} onClick={onClick} {...rest}>{children}</button>
+  ),
+  CodeBlock: ({ code }: { code: string }) => <pre>{code}</pre>,
+  CommandText: ({ text }: { text: string }) => <code>{text}</code>,
+  DEFAULT_DIFF_MAX_LINES: 16,
+  DEFAULT_TERMINAL_MAX_LINES: 16,
+  DiffBlock: ({ diffs }: { diffs: readonly { path: string }[] }) => <div>{diffs.map(d => d.path).join(',')}</div>,
+  DisclosureRow: ({ icon, title, open, collapsedContent, onToggle, children }: {
+    icon?: ReactNode; title: string; open: boolean; collapsedContent?: ReactNode; onToggle?: () => void; children?: ReactNode
+  }) => (
+    <div data-disclosure="" data-open={open ? '' : undefined}>
+      <button type="button" data-disclosure-row="" onClick={onToggle}>{icon}<span>{title}</span>{collapsedContent}</button>
+      {open ? children : null}
+    </div>
+  ),
+  FileTypeIcon: ({ path }: { path: string }) => <span data-file-icon={path} />,
+  IconApiOutlineRegular: () => <svg aria-hidden="true" />,
+  IconArchiveOutlineRegular: () => <svg aria-hidden="true" />,
+  IconBrowseOutlineRegular: () => <svg aria-hidden="true" />,
+  IconChevronDownOutlineRegular: () => <svg aria-hidden="true" />,
+  IconChevronRightOutlineRegular: () => <svg aria-hidden="true" />,
+  IconChevronUpOutlineRegular: () => <svg aria-hidden="true" />,
+  IconEditOutlineRegular: () => <svg aria-hidden="true" />,
+  IconEllipsisOutlineRegular: () => <svg aria-hidden="true" />,
+  IconGlobeOutlineRegular: () => <svg aria-hidden="true" />,
+  IconRefreshOutlineRegular: () => <svg aria-hidden="true" />,
+  IconSearchOutlineRegular: () => <svg aria-hidden="true" />,
+  IconSettingsOutlineRegular: () => <svg aria-hidden="true" />,
+  IconSlidersTwoOutlineRegular: () => <svg aria-hidden="true" />,
+  IconSparkleRegular: () => <svg aria-hidden="true" />,
+  IconStopFillRegular: () => <svg aria-hidden="true" />,
+  IconThinkOutlineRegular: () => <svg aria-hidden="true" />,
+  IconWarningOutlineRegular: () => <svg aria-hidden="true" />,
+  Input: (rest: Record<string, unknown>) => <input {...rest} />,
+  JsonTree: ({ data }: { data: unknown }) => <pre>{JSON.stringify(data)}</pre>,
+  MarkdownText: ({ text }: { text: string }) => <div data-md="">{text}</div>,
+  Menu: ({ anchor }: { anchor?: ReactNode }) => <div>{anchor}</div>,
+  Modal: ({ open, children }: { open?: boolean; children?: ReactNode }) => open ? <div>{children}</div> : null,
+  PathLabel: ({ path }: { path: string }) => <span>{path}</span>,
+  Pill: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  StateDot: () => <span />,
+  Switch: () => <input type="checkbox" />,
+  Tag: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  TerminalBlock: ({ content }: { content: string }) => <pre data-terminal-block="">{content}</pre>,
+  TextShimmer: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  UserMessageBubble: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  extractMarkdownPlainText: (md: string) => md,
+  languageForPath: () => 'text',
+  useClipboardCopy: () => ({ copied: false, onCopy: () => {} }),
+}))
+
+import { TurnBlocks, type ViewBlock } from '../src/client/turn-blocks.tsx'
+import { zh, type PanelTranslate } from '../src/client/locales.ts'
+
+const t: PanelTranslate = (key, params) => {
+  let out: string = zh[key]
+  if (params) {
+    for (const [k, v] of Object.entries(params)) {
+      out = out.replaceAll(`{${k}}`, String(v))
+    }
+  }
+  return out
+}
+
+const thought = (text: string): ViewBlock => ({ kind: 'thought', text })
+const fileTool = (id: string, path: string, status: 'in_progress' | 'completed' = 'completed', output?: string): ViewBlock => ({
+  kind: 'tool',
+  toolCallId: id,
+  title: `File ${path}`,
+  toolKind: 'read',
+  status,
+  rawInput: { path },
+  ...(output === undefined ? {} : { content: [{ type: 'content', block: { type: 'text', text: output } }] }),
+  startedAt: 1000,
+  ...(status === 'completed' ? { endedAt: 1200 } : {}),
+})
+const replyText = (text: string): ViewBlock => ({ kind: 'text', text })
+
+const rowBtn = (el: Element): HTMLElement => within(el as HTMLElement).getAllByRole('button')[0] as HTMLElement
+
+afterEach(() => {
+  cleanup()
+})
+
+it('D154 probe', () => {
+  const out: Record<string, unknown> = {}
+  const openTools = (c: HTMLElement) => [...c.querySelectorAll('[data-block="tool"]')].map(e => `${e.getAttribute('data-tool-id')}:${e.getAttribute('data-open') !== null ? 'open' : 'closed'}`)
+  const openThoughts = (c: HTMLElement) => [...c.querySelectorAll('[data-block="thought"]')].map(e => (e.querySelector('[data-thought-body]') ? 'open' : 'closed'))
+  // f: tail tool finishes with no successor yet (still live)
+  const v1 = render(<TurnBlocks blocks={[thought('t1'), fileTool('tc-a', 'a.go', 'in_progress', 'live out')]} live active ungroupedProcess defaultExpandProcess t={t} />)
+  out.runningTail = openTools(v1.container)
+  v1.rerender(<TurnBlocks blocks={[thought('t1'), fileTool('tc-a', 'a.go', 'completed', 'final out')]} live active ungroupedProcess defaultExpandProcess t={t} />)
+  out.tailFinishedNoSuccessor = openTools(v1.container)
+  v1.unmount()
+  // manual open historical, then new block arrives
+  const v2 = render(<TurnBlocks blocks={[fileTool('tc-1', 'a.go', 'completed', 'A'), fileTool('tc-2', 'b.go', 'completed', 'B'), thought('cur')]} live active ungroupedProcess defaultExpandProcess t={t} />)
+  fireEvent.click(rowBtn(v2.container.querySelector('[data-tool-id="tc-1"]')!))
+  out.afterManualOpen = { tools: openTools(v2.container), thoughts: openThoughts(v2.container) }
+  v2.rerender(<TurnBlocks blocks={[fileTool('tc-1', 'a.go', 'completed', 'A'), fileTool('tc-2', 'b.go', 'completed', 'B'), thought('cur'), fileTool('tc-3', 'c.go', 'in_progress', 'C')]} live active ungroupedProcess defaultExpandProcess t={t} />)
+  out.afterNewBlock = { tools: openTools(v2.container), thoughts: openThoughts(v2.container) }
+  fireEvent.click(rowBtn(v2.container.querySelector('[data-tool-id="tc-2"]')!))
+  out.afterOpenSecond = { tools: openTools(v2.container) }
+  v2.unmount()
+  // 1.x: no mode props -> uncontrolled; manual opens independent
+  const v3 = render(<TurnBlocks blocks={[thought('h1'), fileTool('tc-1', 'a.go', 'completed', 'A'), fileTool('tc-2', 'b.go', 'completed', 'B'), thought('cur')]} live active t={t} />)
+  out.x1Initial = { tools: openTools(v3.container), thoughts: openThoughts(v3.container), groups: v3.container.querySelectorAll('[data-process-group]').length }
+  console.log('RV155-D154 ' + JSON.stringify(out))
+})

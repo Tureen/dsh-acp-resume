@@ -1,0 +1,18 @@
+    discoverBackends: false
+    defaultBackend: mockrich
+    backends:
+      mockrich:
+        command: /Users/Tulane/.local/share/mise/installs/node/24.18.0/bin/node
+        args: [/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-218/tests/mock-acp-server.ts]
+        permission: allow
+        env:
+          MOCK_TEXT: "收到。"
+          MOCK_AGENT_CAPABILITIES: '{"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true}}'
+          MOCK_SESSION_STORE: /tmp/d155/mock-store-rich.json
+      mockplain:
+        command: /Users/Tulane/.local/share/mise/installs/node/24.18.0/bin/node
+        args: [/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-218/tests/mock-acp-server.ts]
+        permission: allow
+        env:
+          MOCK_TEXT: "收到。"
+          MOCK_SESSION_STORE: /tmp/d155/mock-store-plain.json
