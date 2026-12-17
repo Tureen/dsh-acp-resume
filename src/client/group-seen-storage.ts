@@ -1,10 +1,13 @@
 /**
- * Browser-local per-group seen reply watermark (`localStorage`, D123).
- * Never sent to Host — "whether this screen has seen the latest Bot reply" is strictly client-local.
+ * Browser-local per-group and per-member seen reply watermarks (`localStorage`, D123 / D156).
+ * Never sent to Host — "whether this screen has seen a Bot's latest reply" is strictly client-local.
  * @module dsh-acp-resume/client/group-seen-storage
  */
 
 export const GROUP_SEEN_SEQ_STORAGE_KEY = 'dsh-acp-resume:group-seen-seq:v1'
+export const GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY = 'dsh-acp-resume:group-member-seen-seq:v1'
+
+export type GroupMemberSeenSeqs = Readonly<Record<string, Readonly<Record<string, number>>>>
 
 export function parseGroupSeenSeqs(raw: string | null): Readonly<Record<string, number>> {
   if (raw === null || raw.trim() === '') return {}
@@ -46,4 +49,86 @@ export function writeGroupSeenSeq(groupId: string, seq: number): Readonly<Record
     // Storage quota or private-mode restrictions degrade cleanly to in-memory state.
   }
   return next
+}
+
+export function parseGroupMemberSeenSeqs(raw: string | null): GroupMemberSeenSeqs {
+  if (raw === null || raw.trim() === '') return {}
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
+    const out: Record<string, Readonly<Record<string, number>>> = {}
+    for (const [groupId, memberMap] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof memberMap !== 'object' || memberMap === null || Array.isArray(memberMap)) continue
+      const cleanMembers: Record<string, number> = {}
+      for (const [chatId, seq] of Object.entries(memberMap as Record<string, unknown>)) {
+        if (typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0) {
+          cleanMembers[chatId] = seq
+        }
+      }
+      out[groupId] = cleanMembers
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+export function readGroupMemberSeenSeqs(): GroupMemberSeenSeqs {
+  try {
+    if (typeof window === 'undefined' || window.localStorage === undefined) return {}
+    return parseGroupMemberSeenSeqs(window.localStorage.getItem(GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY))
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * Monotonically advance per-member seen reply watermarks for `groupId` (D156).
+ * Passing an empty `updates` map on an uninitialized group still persists `{}` so
+ * legacy one-time initialization runs at most once per group.
+ */
+export function writeGroupMemberSeenSeqs(
+  groupId: string,
+  updates: Readonly<Record<string, number>>,
+): GroupMemberSeenSeqs {
+  const prev = readGroupMemberSeenSeqs()
+  const existing = prev[groupId]
+  let changed = existing === undefined
+  const merged: Record<string, number> = existing === undefined ? {} : { ...existing }
+  for (const [chatId, seq] of Object.entries(updates)) {
+    if (!Number.isSafeInteger(seq) || seq < 0) continue
+    const cur = merged[chatId] ?? -1
+    if (seq > cur) {
+      merged[chatId] = seq
+      changed = true
+    }
+  }
+  if (!changed) return prev
+  const next: Record<string, Readonly<Record<string, number>>> = { ...prev, [groupId]: merged }
+  try {
+    if (typeof window !== 'undefined' && window.localStorage !== undefined) {
+      window.localStorage.setItem(GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY, JSON.stringify(next))
+    }
+  } catch {
+    // Storage quota or private-mode restrictions degrade cleanly to in-memory state.
+  }
+  return next
+}
+
+/**
+ * Determine whether a virtualized reply card intersects the visible scroll viewport
+ * sufficiently to count as "seen" (visible >= 40% of the card or covering >= 40% of viewport, D156).
+ * Returns `false` when `viewportHeight <= 0` (pre-layout or hidden container has 0 visible pixels).
+ */
+export function isMemberReplyCardVisible(
+  item: { readonly start: number; readonly size: number },
+  scrollTop: number,
+  viewportHeight: number,
+): boolean {
+  if (viewportHeight <= 0) return false
+  const itemEnd = item.start + Math.max(0, item.size)
+  const viewEnd = scrollTop + viewportHeight
+  const overlap = Math.max(0, Math.min(itemEnd, viewEnd) - Math.max(item.start, scrollTop))
+  if (overlap <= 0) return false
+  return overlap >= item.size * 0.4 || overlap >= viewportHeight * 0.4
 }

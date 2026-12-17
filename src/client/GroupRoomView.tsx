@@ -51,6 +51,15 @@ import type { LiveFrame } from '../live-buffer.ts'
 import { isContextCompactedDrop, type ToolKindName, type TurnUsage } from '../turn-events.ts'
 import { resolveImplicitGroupReplyTarget } from '../group-reply-target.ts'
 import { extractReplyHandoffProposals, parseRoomMentions, stripRoutableAtSigns, type AmbiguousMention, type MentionCandidate } from '../room-mentions.ts'
+import {
+  GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY,
+  isMemberReplyCardVisible,
+  parseGroupMemberSeenSeqs,
+  readGroupMemberSeenSeqs,
+  readGroupSeenSeqs,
+  writeGroupMemberSeenSeqs,
+  type GroupMemberSeenSeqs,
+} from './group-seen-storage.ts'
 import type { PanelTranslate } from './locales.ts'
 import {
   Button,
@@ -137,24 +146,36 @@ const ROOM_HEADER_MEMBER_MENU_TRIGGER_RUNNING_STYLE: CSSProperties = {
   border: '0.5px solid var(--dsw-alias-state-business-primary)',
   color: 'var(--dsw-alias-state-business-primary)',
 }
+const ROOM_HEADER_MEMBER_MENU_TRIGGER_UNREAD_STYLE: CSSProperties = {
+  ...ROOM_HEADER_MEMBER_MENU_TRIGGER_STYLE,
+  border: '0.5px solid var(--dsw-alias-state-success-primary)',
+  color: 'var(--dsw-alias-state-success-primary)',
+}
+const ROOM_HEADER_MEMBER_PILL_UNREAD_STYLE: CSSProperties = {
+  border: '1px solid var(--dsw-alias-state-success-primary)',
+  background: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent)',
+}
 const FOCUS_SWITCHER_TRIGGER_DATA: Readonly<Record<string, string>> = { 'data-focus-member-switcher': '' }
 const FOCUS_SWITCHER_MENU_DATA: Readonly<Record<string, string>> = { 'data-focus-member-switcher-menu': '' }
 
 /**
- * Order Group Room header members: running members first (preserving join order),
- * followed by non-running members (preserving join order) — 2.1.2 B.
+ * Order Group Room header members: running members first, then unread completed members (D156),
+ * followed by remaining members (preserving join order within each bucket) — 2.1.2 B / 2.1.9 D156.
  */
 export function orderRoomHeaderMembers<T>(
   members: readonly T[],
   isRunning: (member: T) => boolean,
+  isUnread?: (member: T) => boolean,
 ): readonly T[] {
   const running: T[] = []
+  const unread: T[] = []
   const idle: T[] = []
   for (const m of members) {
     if (isRunning(m)) running.push(m)
+    else if (isUnread?.(m) === true) unread.push(m)
     else idle.push(m)
   }
-  return [...running, ...idle]
+  return [...running, ...unread, ...idle]
 }
 
 /**
@@ -4321,6 +4342,8 @@ export interface GroupRoomViewProps {
   readonly onOptimisticRunningChange?: (chatIds: readonly string[]) => void
   /** D123: Reports the highest Bot reply seq actually seen by the user (room open + at bottom + page visible). */
   readonly onSeenGroupReply?: (groupId: string, seq: number) => void
+  /** D156: Reports current unread member count in this group so left-rail green dot converges. */
+  readonly onGroupUnreadMembersChange?: (groupId: string, unreadCount: number) => void
   /** D137: Global running Bot anchor pill stacked above JumpToBottomButton in the scroll viewport corner. */
   readonly floatingRunningAnchor?: ReactNode
   readonly t: PanelTranslate
@@ -4440,6 +4463,7 @@ export function GroupRoomView({
   onReadImage,
   onOptimisticRunningChange,
   onSeenGroupReply,
+  onGroupUnreadMembersChange,
   floatingRunningAnchor,
   t,
 }: GroupRoomViewProps): ReactNode {
@@ -5102,7 +5126,7 @@ export function GroupRoomView({
     syncExpandedHeaderPinned()
   }, [syncExpandedHeaderPinned])
 
-  // D123: Mark group's latest reply as seen ONLY when the room is open, scrolled to bottom, and page is visible.
+  // D123 + D156: Per-member viewport-visible seen reply watermarks (`localStorage`) converged with group-level green dot.
   const [docVisible, setDocVisible] = useState<boolean>(() => (
     typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'
   ))
@@ -5113,6 +5137,109 @@ export function GroupRoomView({
     document.addEventListener('visibilitychange', sync)
     return () => { document.removeEventListener('visibilitychange', sync) }
   }, [])
+  const [memberSeenStore, setMemberSeenStore] = useState<GroupMemberSeenSeqs>(() => readGroupMemberSeenSeqs())
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onStorage = (e: StorageEvent): void => {
+      if (e.key !== GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY) return
+      setMemberSeenStore(parseGroupMemberSeenSeqs(e.newValue))
+    }
+    window.addEventListener('storage', onStorage)
+    return () => { window.removeEventListener('storage', onStorage) }
+  }, [])
+
+  const latestReplyByMember = useMemo(() => {
+    const map = new Map<string, { readonly seq: number; readonly flowIndex: number; readonly flowKey: string }>()
+    for (let i = 0; i < flowItems.length; i += 1) {
+      const item = flowItems[i]!
+      if (item.kind !== 'reply') continue
+      const prev = map.get(item.entry.chatId)
+      if (prev === undefined || item.entry.seq > prev.seq) {
+        map.set(item.entry.chatId, { seq: item.entry.seq, flowIndex: i, flowKey: item.key })
+      }
+    }
+    return map
+  }, [flowItems])
+
+  const memberSeenForGroup = memberSeenStore[activeGroup.id]
+
+  // D156 Decision #3: Legacy upgrade one-time init — when first opening a group visibly with no member watermark,
+  // mark existing historical replies as seen (or seed from existing groupSeenSeq > 0) so old groups never flood green.
+  useEffect(() => {
+    if (tabVisible === false || !docVisible) return
+    if (snapshot.status !== 'ready') return
+    if (memberSeenForGroup !== undefined) return
+    const groupSeenSeq = readGroupSeenSeqs()[activeGroup.id] ?? 0
+    const initial: Record<string, number> = {}
+    if (groupSeenSeq > 0) {
+      for (const [chatId, info] of latestReplyByMember) {
+        if (info.seq <= groupSeenSeq) initial[chatId] = groupSeenSeq
+      }
+    } else {
+      for (const [chatId, info] of latestReplyByMember) {
+        initial[chatId] = info.seq
+      }
+    }
+    setMemberSeenStore(writeGroupMemberSeenSeqs(activeGroup.id, initial))
+  }, [activeGroup.id, docVisible, latestReplyByMember, memberSeenForGroup, snapshot.status, tabVisible])
+
+  const syncVisibleMemberReplies = useCallback(() => {
+    if (tabVisible === false || !docVisible) return
+    if (snapshot.status !== 'ready') return
+    const currentGroupMap = readGroupMemberSeenSeqs()[activeGroup.id]
+    if (currentGroupMap === undefined) return
+    const updates: Record<string, number> = {}
+    if (focusedMember !== undefined) {
+      const latest = latestReplyByMember.get(focusedMember.chatId)
+      if (latest !== undefined && latest.seq > (currentGroupMap[focusedMember.chatId] ?? 0)) {
+        updates[focusedMember.chatId] = latest.seq
+      }
+    } else {
+      const virt = roomVirtualizerRef.current
+      const sc = roomScroll.scrollRef.current
+      if (virt === null || sc === null) return
+      const scrollTop = sc.scrollTop
+      const viewportHeight = sc.clientHeight
+      for (const vi of virt.getVirtualItems()) {
+        const item = flowItems[vi.index]
+        if (item === undefined || item.kind !== 'reply') continue
+        if (!isMemberReplyCardVisible({ start: vi.start, size: vi.size }, scrollTop, viewportHeight)) continue
+        const cur = Math.max(currentGroupMap[item.entry.chatId] ?? 0, updates[item.entry.chatId] ?? 0)
+        if (item.entry.seq > cur) {
+          updates[item.entry.chatId] = item.entry.seq
+        }
+      }
+    }
+    if (Object.keys(updates).length > 0) {
+      setMemberSeenStore(writeGroupMemberSeenSeqs(activeGroup.id, updates))
+    }
+  }, [activeGroup.id, docVisible, flowItems, focusedMember, latestReplyByMember, roomScroll.scrollRef, snapshot.status, tabVisible])
+
+  useEffect(() => {
+    syncVisibleMemberReplies()
+  }, [syncVisibleMemberReplies, memberSeenForGroup])
+
+  const unreadMemberChatIds = useMemo(() => {
+    const unread = new Set<string>()
+    const groupSeenFallback = memberSeenForGroup === undefined ? (readGroupSeenSeqs()[activeGroup.id] ?? 0) : 0
+    for (const m of members) {
+      if (m.chat.inFlight !== undefined || optimisticPending.has(m.chatId)) continue
+      const latest = latestReplyByMember.get(m.chatId)
+      if (latest === undefined) continue
+      const seenSeq = memberSeenForGroup !== undefined
+        ? (memberSeenForGroup[m.chatId] ?? 0)
+        : (groupSeenFallback > 0 ? groupSeenFallback : latest.seq)
+      if (latest.seq > seenSeq) {
+        unread.add(m.chatId)
+      }
+    }
+    return unread
+  }, [activeGroup.id, latestReplyByMember, memberSeenForGroup, members, optimisticPending])
+
+  useEffect(() => {
+    onGroupUnreadMembersChange?.(activeGroup.id, unreadMemberChatIds.size)
+  }, [activeGroup.id, onGroupUnreadMembersChange, unreadMemberChatIds.size])
+
   const maxVisibleReplySeq = useMemo(() => {
     let maxSeq = activeGroup.latestReplySeq ?? 0
     for (const entry of scopedEntries) {
@@ -5120,13 +5247,22 @@ export function GroupRoomView({
     }
     return maxSeq
   }, [activeGroup.latestReplySeq, scopedEntries])
+  const maxMemberSeenSeq = useMemo(() => {
+    if (memberSeenForGroup === undefined) return 0
+    let max = 0
+    for (const seq of Object.values(memberSeenForGroup)) {
+      if (seq > max) max = seq
+    }
+    return max
+  }, [memberSeenForGroup])
   useEffect(() => {
     if (onSeenGroupReply === undefined) return
     if (tabVisible === false || !docVisible) return
-    if (!roomScroll.followingTail) return
+    if (unreadMemberChatIds.size > 0) return
     if (maxVisibleReplySeq <= 0) return
+    if (!roomScroll.followingTail && maxMemberSeenSeq < maxVisibleReplySeq) return
     onSeenGroupReply(activeGroup.id, maxVisibleReplySeq)
-  }, [activeGroup.id, docVisible, maxVisibleReplySeq, onSeenGroupReply, roomScroll.followingTail, tabVisible])
+  }, [activeGroup.id, docVisible, maxMemberSeenSeq, maxVisibleReplySeq, onSeenGroupReply, roomScroll.followingTail, tabVisible, unreadMemberChatIds.size])
 
   // D113 A1: NEVER call full-table `virtualizer.measure()` (it clears all 200+ cached row heights,
   // collapsing mounted rows back to `estimateSize`, overlapping text by ~170px and jumping scrollTop by >4000px).
@@ -5175,7 +5311,8 @@ export function GroupRoomView({
   const handleRoomScroll = useCallback(() => {
     roomScroll.onScroll()
     syncExpandedHeaderPinned()
-  }, [roomScroll, syncExpandedHeaderPinned])
+    syncVisibleMemberReplies()
+  }, [roomScroll, syncExpandedHeaderPinned, syncVisibleMemberReplies])
 
   const scrollRoomToBottom = useCallback(() => {
     setCollapsePausedFollow(false)
@@ -6863,9 +7000,20 @@ export function GroupRoomView({
     }
   }, [focusMemoryState.content, focusMemoryState.loading, focusedMember])
 
+  const locateUnreadMemberReply = useCallback((chatId: string): boolean => {
+    const info = latestReplyByMember.get(chatId)
+    if (info === undefined) return false
+    setLocatePausedFollow(true)
+    locateFlowIndex(info.flowIndex)
+    return true
+  }, [latestReplyByMember, locateFlowIndex])
+
   const handleSelectRoomMenuMember = useCallback(
-    (picked: GroupMemberMenuItem) => { onOpenChat(picked.chatId) },
-    [onOpenChat],
+    (picked: GroupMemberMenuItem) => {
+      if (picked.hasUnread === true && locateUnreadMemberReply(picked.chatId)) return
+      onOpenChat(picked.chatId)
+    },
+    [locateUnreadMemberReply, onOpenChat],
   )
   const handleMentionRoomMenuMember = useCallback(
     (picked: GroupMemberMenuItem) => { handleQuickReply(picked.botId, picked.chatId, picked.name) },
@@ -6890,8 +7038,12 @@ export function GroupRoomView({
   }, [activeGroup.id, focusedMember?.chatId, members.length])
 
   const orderedHeaderMembers = useMemo(
-    () => orderRoomHeaderMembers(members, m => m.chat.inFlight !== undefined || optimisticPending.has(m.chatId)),
-    [members, optimisticPending],
+    () => orderRoomHeaderMembers(
+      members,
+      m => m.chat.inFlight !== undefined || optimisticPending.has(m.chatId),
+      m => unreadMemberChatIds.has(m.chatId),
+    ),
+    [members, optimisticPending, unreadMemberChatIds],
   )
   const visibleHeaderMemberCount = useMemo(() => {
     const normalizeDir = (p: string | undefined): string => (p ?? '').trim().replace(/\/+$/, '')
@@ -6930,10 +7082,11 @@ export function GroupRoomView({
         cwd: m.cwd,
         running: isRunning,
         hasError: badge === 'error',
+        hasUnread: !isRunning && unreadMemberChatIds.has(m.chatId),
         isHost: m.chatId === activeGroup.hostChatId,
       }
     }),
-    [activeGroup.hostChatId, members, optimisticPending],
+    [activeGroup.hostChatId, members, optimisticPending, unreadMemberChatIds],
   )
   const roomDuplicateNames = useMemo(() => {
     const counts = new Map<string, number>()
@@ -7158,7 +7311,10 @@ export function GroupRoomView({
               const differsFromGroupCwd = activeGroup.defaultCwd !== undefined
                 && normalizeDir(activeGroup.defaultCwd) !== ''
                 && normalizeDir(member.cwd) !== normalizeDir(activeGroup.defaultCwd)
-              const pillTitle = t('roomMemberOpenChatTitle', { name: member.name, cwd: shortCwd })
+              const isUnreadMember = unreadMemberChatIds.has(member.chatId)
+              const pillTitle = isUnreadMember
+                ? t('roomMemberUnreadChipTitle', { name: member.name })
+                : t('roomMemberOpenChatTitle', { name: member.name, cwd: shortCwd })
               return (
                 <span
                   key={member.chatId}
@@ -7172,10 +7328,15 @@ export function GroupRoomView({
                   data-room-member-group={member.chatId}
                 >
                   <Pill
-                    onClick={() => { onOpenChat(member.chatId) }}
+                    onClick={() => {
+                      if (isUnreadMember && locateUnreadMemberReply(member.chatId)) return
+                      onOpenChat(member.chatId)
+                    }}
+                    style={isUnreadMember ? ROOM_HEADER_MEMBER_PILL_UNREAD_STYLE : undefined}
                     title={pillTitle}
                     data-room-member-pill={member.chatId}
-                    data-room-member-action="open"
+                    data-room-member-unread={isUnreadMember ? member.chatId : undefined}
+                    data-room-member-action={isUnreadMember ? 'locate-unread' : 'open'}
                   >
                     <span style={styles.memberPillInner}>
                       <span style={{ display: 'inline-flex', alignItems: 'center' }}>
@@ -7212,6 +7373,17 @@ export function GroupRoomView({
             })}
             {(() => {
               const runningMemberCount = roomMenuItems.reduce((acc, m) => acc + (m.running ? 1 : 0), 0)
+              const unreadMemberCount = unreadMemberChatIds.size
+              const triggerStyle = runningMemberCount > 0
+                ? ROOM_HEADER_MEMBER_MENU_TRIGGER_RUNNING_STYLE
+                : unreadMemberCount > 0
+                  ? ROOM_HEADER_MEMBER_MENU_TRIGGER_UNREAD_STYLE
+                  : ROOM_HEADER_MEMBER_MENU_TRIGGER_STYLE
+              const triggerDataAttrs = runningMemberCount > 0
+                ? { 'data-room-members-running': String(runningMemberCount) }
+                : unreadMemberCount > 0
+                  ? { 'data-room-members-unread': String(unreadMemberCount) }
+                  : undefined
               return (
                 <GroupMemberMenu
                   menuId={activeGroup.id}
@@ -7224,8 +7396,8 @@ export function GroupRoomView({
                     count: members.length,
                     names: members.map(m => m.name).join('、'),
                   })}
-                  triggerStyle={runningMemberCount > 0 ? ROOM_HEADER_MEMBER_MENU_TRIGGER_RUNNING_STYLE : ROOM_HEADER_MEMBER_MENU_TRIGGER_STYLE}
-                  triggerDataAttrs={runningMemberCount > 0 ? { 'data-room-members-running': String(runningMemberCount) } : undefined}
+                  triggerStyle={triggerStyle}
+                  triggerDataAttrs={triggerDataAttrs}
                   onSelectMember={handleSelectRoomMenuMember}
                   onMentionMember={handleMentionRoomMenuMember}
                   t={t}

@@ -1840,6 +1840,7 @@ function MainMonitorView({
   const [groupOpenOverrides, setGroupOpenOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map())
   const [groupRailOverrides, setGroupRailOverrides] = useState<ReadonlyMap<string, boolean>>(() => readSavedGroupRailOpen())
   const [seenSeqByGroup, setSeenSeqByGroup] = useState<Readonly<Record<string, number>>>(() => readGroupSeenSeqs())
+  const [unreadMembersByGroup, setUnreadMembersByGroup] = useState<Readonly<Record<string, number>>>({})
   useEffect(() => {
     if (typeof window === 'undefined') return
     const onStorage = (e: StorageEvent): void => {
@@ -1854,6 +1855,9 @@ function MainMonitorView({
       if ((prev[groupId] ?? 0) >= seq) return prev
       return writeGroupSeenSeq(groupId, seq)
     })
+  }, [])
+  const handleGroupUnreadMembersChange = useCallback((groupId: string, unreadCount: number) => {
+    setUnreadMembersByGroup(prev => (prev[groupId] === unreadCount ? prev : { ...prev, [groupId]: unreadCount }))
   }, [])
   const [searchQuery, setSearchQuery] = useState('')
   const [searchActiveIndex, setSearchActiveIndex] = useState(0)
@@ -3028,7 +3032,10 @@ function MainMonitorView({
                           totalMemberCount={item.totalMemberCount}
                           runningCount={item.runningCount}
                           dotState={item.dotState}
-                          unreadReply={(item.group.latestReplySeq ?? 0) > (seenSeqByGroup[item.group.id] ?? 0)}
+                          unreadReply={
+                            ((item.group.latestReplySeq ?? 0) > (seenSeqByGroup[item.group.id] ?? 0))
+                            || ((unreadMembersByGroup[item.group.id] ?? 0) > 0)
+                          }
                           expanded={item.expanded}
                           selected={selectedGroup?.id === item.group.id}
                           selectedMemberChatId={
@@ -3217,6 +3224,7 @@ function MainMonitorView({
             onReadImage={workbench.readGroupImage}
             onOptimisticRunningChange={setOptimisticRunningIds}
             onSeenGroupReply={handleSeenGroupReply}
+            onGroupUnreadMembersChange={handleGroupUnreadMembersChange}
             floatingRunningAnchor={runningAnchorNode}
             t={t}
           />
