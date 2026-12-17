@@ -4329,10 +4329,13 @@ export class AcpSessionPool {
       }
     }
 
-    // 1.9.4 + D113 A10 + D157: If this post carries images or files, validate up front before appending:
+    // 1.9.4 + D113 A10 + D157 + D158: If this post carries images or files, validate up front before appending:
     // (1) reject backends that cannot receive image/resource blocks instead of silently dropping them;
     // (2) when steering an in-flight member, allow ONLY transports that natively carry content blocks (`prompt-handoff`,
-    //     e.g. agy >= 1.5.0); reject text-only `_session/steer` backends (kiro-cli, lingee-cli) with truthful backend name.
+    //     e.g. agy >= 1.5.0). When ALL targeted members are blocked (including single-target posts), reject the post
+    //     before appending; when a multi-mention post has both supported and unsupported targets, skip ONLY the
+    //     unsupported running targets and deliver to the rest (D158).
+    const attachmentSteerSkipped = new Map<string, { readonly kind: 'image' | 'file' | 'media'; readonly name?: string; readonly backendDisplay?: string }>()
     if (imageBlocks.length > 0) {
       for (const targetChatId of targetChatIds) {
         const targetEntry = this.registry.get(targetChatId)
@@ -4346,11 +4349,11 @@ export class AcpSessionPool {
         const live = this.live.get(targetChatId)
         if (live !== undefined && live.busy && live.closing === undefined) {
           if (backendName === undefined || !this.steerSupportsBlocksFor(targetChatId, backendName)) {
-            throw new GroupImageSteerUnsupportedError(
-              targetChatId,
-              targetPeer?.name,
-              backendName === undefined ? undefined : this.displayBackend(backendName),
-            )
+            attachmentSteerSkipped.set(targetChatId, {
+              kind: fileBlocks.length > 0 ? 'media' : 'image',
+              ...(targetPeer?.name === undefined ? {} : { name: targetPeer.name }),
+              ...(backendName === undefined ? {} : { backendDisplay: this.displayBackend(backendName) }),
+            })
           }
         }
       }
@@ -4368,19 +4371,28 @@ export class AcpSessionPool {
         const live = this.live.get(targetChatId)
         if (live !== undefined && live.busy && live.closing === undefined) {
           if (backendName === undefined || !this.steerSupportsBlocksFor(targetChatId, backendName)) {
-            throw new GroupFileSteerUnsupportedError(
-              targetChatId,
-              targetPeer?.name,
-              backendName === undefined ? undefined : this.displayBackend(backendName),
-            )
+            const prev = attachmentSteerSkipped.get(targetChatId)
+            attachmentSteerSkipped.set(targetChatId, {
+              kind: prev !== undefined ? 'media' : 'file',
+              ...(targetPeer?.name === undefined ? {} : { name: targetPeer.name }),
+              ...(backendName === undefined ? {} : { backendDisplay: this.displayBackend(backendName) }),
+            })
           }
         }
       }
     }
+    if (attachmentSteerSkipped.size > 0 && attachmentSteerSkipped.size >= targetChatIds.length) {
+      const [firstChatId, firstInfo] = attachmentSteerSkipped.entries().next().value!
+      if (firstInfo.kind === 'file') {
+        throw new GroupFileSteerUnsupportedError(firstChatId, firstInfo.name, firstInfo.backendDisplay)
+      }
+      throw new GroupImageSteerUnsupportedError(firstChatId, firstInfo.name, firstInfo.backendDisplay)
+    }
 
-    // Pre-check whether any target (explicit `@` or implicit follow-up/host) will be steered mid-turn
+    // Pre-check whether any deliverable target (explicit `@` or implicit follow-up/host) will be steered mid-turn
     // so the persisted user post carries `steered: true` (D100 #7 / 1.9.3 implicit steer).
     const willSteerAny = targetChatIds.some(targetChatId => {
+      if (attachmentSteerSkipped.has(targetChatId)) return false
       const entry = this.registry.get(targetChatId)
       if (entry === undefined) return false
       const live = this.live.get(targetChatId)
@@ -4428,9 +4440,20 @@ export class AcpSessionPool {
       const backendSpec = this.backendFor(entry)
       const live = this.live.get(targetChatId)
 
-      // D100 A3 + 1.9.3: targeting an in-flight bot (explicit `@` or implicit route) => mid-turn steer (插话),
-      // falling back to `steer-unsupported` for Codex or unsupported backends.
+      // D100 A3 + 1.9.3 + D158: targeting an in-flight bot (explicit `@` or implicit route) => mid-turn steer (插话),
+      // falling back to `steer-unsupported` for Codex or unsupported backends, or skipping only unsupported targets
+      // when a multi-mention post carries images/files.
       if (live !== undefined && live.busy && live.closing === undefined) {
+        const attachmentSkip = attachmentSteerSkipped.get(targetChatId)
+        if (attachmentSkip !== undefined) {
+          const suffix = attachmentSkip.backendDisplay ? `:${attachmentSkip.backendDisplay}` : ''
+          skipped.push({
+            chatId: targetChatId,
+            name: targetPeer.name,
+            reason: `${attachmentSkip.kind}-steer-unsupported${suffix}`,
+          })
+          continue
+        }
         const steerSupport = this.steerSupportFor(targetChatId, backendName)
         if (backendSpec.protocol === 'codex' || steerSupport === 'unsupported') {
           skipped.push({ chatId: targetChatId, name: targetPeer.name, reason: 'steer-unsupported' })

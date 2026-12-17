@@ -6,6 +6,9 @@
 
 export const GROUP_SEEN_SEQ_STORAGE_KEY = 'dsh-acp-resume:group-seen-seq:v1'
 export const GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY = 'dsh-acp-resume:group-member-seen-seq:v1'
+export const GROUP_UNREAD_MEMBERS_STORAGE_KEY = 'dsh-acp-resume:group-unread-members:v1'
+/** Minimum continuous viewport dwell (>=40% visible) after scrolling before marking a reply seen (D158). */
+export const MEMBER_REPLY_SEEN_DWELL_MS = 300
 
 export type GroupMemberSeenSeqs = Readonly<Record<string, Readonly<Record<string, number>>>>
 
@@ -108,6 +111,49 @@ export function writeGroupMemberSeenSeqs(
   try {
     if (typeof window !== 'undefined' && window.localStorage !== undefined) {
       window.localStorage.setItem(GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY, JSON.stringify(next))
+    }
+  } catch {
+    // Storage quota or private-mode restrictions degrade cleanly to in-memory state.
+  }
+  return next
+}
+
+export function parseGroupUnreadMemberCounts(raw: string | null): Readonly<Record<string, number>> {
+  if (raw === null || raw.trim() === '') return {}
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
+    const out: Record<string, number> = {}
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isSafeInteger(v) && v > 0) {
+        out[k] = v
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+export function readGroupUnreadMemberCounts(): Readonly<Record<string, number>> {
+  try {
+    if (typeof window === 'undefined' || window.localStorage === undefined) return {}
+    return parseGroupUnreadMemberCounts(window.localStorage.getItem(GROUP_UNREAD_MEMBERS_STORAGE_KEY))
+  } catch {
+    return {}
+  }
+}
+
+export function writeGroupUnreadMemberCount(groupId: string, count: number): Readonly<Record<string, number>> {
+  const prev = readGroupUnreadMemberCounts()
+  const normalized = Number.isSafeInteger(count) && count > 0 ? count : 0
+  if ((prev[groupId] ?? 0) === normalized) return prev
+  const next: Record<string, number> = { ...prev }
+  if (normalized > 0) next[groupId] = normalized
+  else delete next[groupId]
+  try {
+    if (typeof window !== 'undefined' && window.localStorage !== undefined) {
+      window.localStorage.setItem(GROUP_UNREAD_MEMBERS_STORAGE_KEY, JSON.stringify(next))
     }
   } catch {
     // Storage quota or private-mode restrictions degrade cleanly to in-memory state.

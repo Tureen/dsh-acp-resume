@@ -53,6 +53,7 @@ import { resolveImplicitGroupReplyTarget } from '../group-reply-target.ts'
 import { extractReplyHandoffProposals, parseRoomMentions, stripRoutableAtSigns, type AmbiguousMention, type MentionCandidate } from '../room-mentions.ts'
 import {
   GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY,
+  MEMBER_REPLY_SEEN_DWELL_MS,
   isMemberReplyCardVisible,
   parseGroupMemberSeenSeqs,
   readGroupMemberSeenSeqs,
@@ -5171,13 +5172,21 @@ export function GroupRoomView({
 
   const memberSeenForGroup = memberSeenStore[activeGroup.id]
 
-  // D156 Decision #3: Legacy upgrade one-time init — when first opening a group visibly with no member watermark,
-  // mark existing historical replies as seen (or seed from existing groupSeenSeq > 0) so old groups never flood green.
+  // D158: Capture the pre-existing group-level seen watermark synchronously on mount / group switch
+  // BEFORE any effect can run, so legacy member-level initialization ALWAYS inherits the exact prior watermark.
+  const initialGroupSeenByGroupRef = useRef<Map<string, number>>(new Map())
+  if (!initialGroupSeenByGroupRef.current.has(activeGroup.id)) {
+    initialGroupSeenByGroupRef.current.set(activeGroup.id, readGroupSeenSeqs()[activeGroup.id] ?? 0)
+  }
+
+  // D156 Decision #3 + D158: Legacy upgrade one-time init — when first opening a group visibly with no member watermark,
+  // wait for `snapshot.status === 'ready'` and inherit the captured pre-mount `groupSeenSeq` (>0 marks only <= groupSeenSeq
+  // as seen so newer replies stay unread; 0 marks all historical replies as seen to prevent green flood on upgrade).
   useEffect(() => {
     if (tabVisible === false || !docVisible) return
     if (snapshot.status !== 'ready') return
     if (memberSeenForGroup !== undefined) return
-    const groupSeenSeq = readGroupSeenSeqs()[activeGroup.id] ?? 0
+    const groupSeenSeq = initialGroupSeenByGroupRef.current.get(activeGroup.id) ?? readGroupSeenSeqs()[activeGroup.id] ?? 0
     const initial: Record<string, number> = {}
     if (groupSeenSeq > 0) {
       for (const [chatId, info] of latestReplyByMember) {
@@ -5191,7 +5200,19 @@ export function GroupRoomView({
     setMemberSeenStore(writeGroupMemberSeenSeqs(activeGroup.id, initial))
   }, [activeGroup.id, docVisible, latestReplyByMember, memberSeenForGroup, snapshot.status, tabVisible])
 
-  const syncVisibleMemberReplies = useCallback(() => {
+  const visibleSinceRef = useRef<Map<string, { readonly seq: number; readonly since: number }>>(new Map())
+  const dwellTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const lastScrollAtRef = useRef<number>(0)
+
+  useEffect(() => {
+    visibleSinceRef.current.clear()
+    if (dwellTimerRef.current !== undefined) {
+      clearTimeout(dwellTimerRef.current)
+      dwellTimerRef.current = undefined
+    }
+  }, [activeGroup.id, focusChatId])
+
+  const syncVisibleMemberReplies = useCallback((reason: 'settle' | 'scroll' | 'dwell' = 'settle') => {
     if (tabVisible === false || !docVisible) return
     if (snapshot.status !== 'ready') return
     const currentGroupMap = readGroupMemberSeenSeqs()[activeGroup.id]
@@ -5206,20 +5227,25 @@ export function GroupRoomView({
       const virt = roomVirtualizerRef.current
       const sc = roomScroll.scrollRef.current
       if (virt === null || sc === null) return
+      const now = Date.now()
       const scrollTop = sc.scrollTop
       const viewportHeight = sc.clientHeight
       const scRect = sc.getBoundingClientRect()
       const virtualItems = virt.getVirtualItems()
       const measurements = virt.measurementsCache
+      const visibleNow = new Map<string, number>()
+
       for (const [chatId, info] of latestReplyByMember) {
         if (info.seq <= (currentGroupMap[chatId] ?? 0)) continue
         let visible = false
+        let measuredFromDom = false
         if (scRect.height > 0) {
           const escaped = info.flowKey.replaceAll('\\', '\\\\').replaceAll('"', '\\"')
           const rowEl = sc.querySelector<HTMLElement>(`[data-virtual-key="${escaped}"]`)
           if (rowEl !== null) {
             const rowRect = rowEl.getBoundingClientRect()
             if (rowRect.height > 0) {
+              measuredFromDom = true
               visible = isMemberReplyCardVisible(
                 { start: rowRect.top - scRect.top, size: rowRect.height },
                 0,
@@ -5228,7 +5254,9 @@ export function GroupRoomView({
             }
           }
         }
-        if (!visible) {
+        // D158: When real DOM layout measured the mounted row, trust it exclusively (do NOT let
+        // virtualizer estimates override a 39% DOM rect into visible). Fall back only when unmeasured.
+        if (!measuredFromDom) {
           const matched = measurements?.[info.flowIndex] ?? virtualItems.find(vi => vi.index === info.flowIndex)
           if (matched !== undefined) {
             visible = isMemberReplyCardVisible(
@@ -5239,8 +5267,49 @@ export function GroupRoomView({
           }
         }
         if (visible) {
-          updates[chatId] = info.seq
+          visibleNow.set(chatId, info.seq)
         }
+      }
+
+      // Cancel dwell tracking for any member whose card left the >=40% viewport window (fast scroll flick).
+      for (const [chatId, tracked] of visibleSinceRef.current) {
+        if (visibleNow.get(chatId) !== tracked.seq) {
+          visibleSinceRef.current.delete(chatId)
+        }
+      }
+
+      // Stationary in-viewport settlement (`reason === 'settle'` with no recent scroll) clears immediately
+      // so watching a Bot finish live never flashes a 300ms green border; scrolled/jumped cards require >=300ms dwell.
+      const requireDwell = reason !== 'settle' || (now - lastScrollAtRef.current < MEMBER_REPLY_SEEN_DWELL_MS)
+      let minRemaining = Number.POSITIVE_INFINITY
+      for (const [chatId, seq] of visibleNow) {
+        const tracked = visibleSinceRef.current.get(chatId)
+        if (!requireDwell && tracked === undefined) {
+          updates[chatId] = seq
+          continue
+        }
+        const since = tracked !== undefined && tracked.seq === seq ? tracked.since : now
+        if (tracked === undefined || tracked.seq !== seq) {
+          visibleSinceRef.current.set(chatId, { seq, since })
+        }
+        const elapsed = now - since
+        if (elapsed >= MEMBER_REPLY_SEEN_DWELL_MS) {
+          updates[chatId] = seq
+          visibleSinceRef.current.delete(chatId)
+        } else {
+          minRemaining = Math.min(minRemaining, MEMBER_REPLY_SEEN_DWELL_MS - elapsed)
+        }
+      }
+
+      if (dwellTimerRef.current !== undefined) {
+        clearTimeout(dwellTimerRef.current)
+        dwellTimerRef.current = undefined
+      }
+      if (minRemaining < Number.POSITIVE_INFINITY) {
+        dwellTimerRef.current = setTimeout(() => {
+          dwellTimerRef.current = undefined
+          syncVisibleMemberRepliesRef.current('dwell')
+        }, Math.max(1, minRemaining))
       }
     }
     if (Object.keys(updates).length > 0) {
@@ -5251,30 +5320,39 @@ export function GroupRoomView({
   const syncVisibleMemberRafRef = useRef<number | undefined>(undefined)
   const syncVisibleMemberRepliesRef = useRef(syncVisibleMemberReplies)
   syncVisibleMemberRepliesRef.current = syncVisibleMemberReplies
-  const scheduleVisibleMemberSync = useCallback(() => {
-    syncVisibleMemberRepliesRef.current()
+  const scheduleVisibleMemberSync = useCallback((reason: 'scroll' | 'settle' = 'scroll') => {
+    if (reason === 'scroll') {
+      lastScrollAtRef.current = Date.now()
+    }
+    syncVisibleMemberRepliesRef.current(reason)
     if (typeof requestAnimationFrame !== 'function') return
     if (syncVisibleMemberRafRef.current !== undefined) {
       cancelAnimationFrame(syncVisibleMemberRafRef.current)
     }
     syncVisibleMemberRafRef.current = requestAnimationFrame(() => {
       syncVisibleMemberRafRef.current = undefined
-      syncVisibleMemberRepliesRef.current()
+      syncVisibleMemberRepliesRef.current(reason)
     })
   }, [])
   useEffect(() => () => {
     if (syncVisibleMemberRafRef.current !== undefined && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(syncVisibleMemberRafRef.current)
     }
+    if (dwellTimerRef.current !== undefined) {
+      clearTimeout(dwellTimerRef.current)
+      dwellTimerRef.current = undefined
+    }
   }, [])
 
   useEffect(() => {
-    syncVisibleMemberReplies()
+    syncVisibleMemberReplies('settle')
   }, [syncVisibleMemberReplies, memberSeenForGroup])
 
   const unreadMemberChatIds = useMemo(() => {
     const unread = new Set<string>()
-    const groupSeenFallback = memberSeenForGroup === undefined ? (readGroupSeenSeqs()[activeGroup.id] ?? 0) : 0
+    const groupSeenFallback = memberSeenForGroup === undefined
+      ? (initialGroupSeenByGroupRef.current.get(activeGroup.id) ?? readGroupSeenSeqs()[activeGroup.id] ?? 0)
+      : 0
     for (const m of members) {
       if (m.chat.inFlight !== undefined || optimisticPending.has(m.chatId)) continue
       const latest = latestReplyByMember.get(m.chatId)
@@ -5289,9 +5367,13 @@ export function GroupRoomView({
     return unread
   }, [activeGroup.id, latestReplyByMember, memberSeenForGroup, members, optimisticPending])
 
+  // D158: Only report member unread counts once room data is ready & member watermark initialized,
+  // so `loading` frames NEVER overwrite persisted left-rail unread counts with 0.
   useEffect(() => {
+    if (snapshot.status !== 'ready') return
+    if (memberSeenForGroup === undefined) return
     onGroupUnreadMembersChange?.(activeGroup.id, unreadMemberChatIds.size)
-  }, [activeGroup.id, onGroupUnreadMembersChange, unreadMemberChatIds.size])
+  }, [activeGroup.id, memberSeenForGroup, onGroupUnreadMembersChange, snapshot.status, unreadMemberChatIds.size])
 
   const maxVisibleReplySeq = useMemo(() => {
     let maxSeq = activeGroup.latestReplySeq ?? 0
@@ -5311,11 +5393,15 @@ export function GroupRoomView({
   useEffect(() => {
     if (onSeenGroupReply === undefined) return
     if (tabVisible === false || !docVisible) return
+    // D158: NEVER advance group-level watermark before room data is ready and member watermarks exist,
+    // or while ANY member still has an unread reply ("group green dot = at least one member still unread").
+    if (snapshot.status !== 'ready') return
+    if (memberSeenForGroup === undefined) return
     if (unreadMemberChatIds.size > 0) return
     if (maxVisibleReplySeq <= 0) return
     if (!roomScroll.followingTail && maxMemberSeenSeq < maxVisibleReplySeq) return
     onSeenGroupReply(activeGroup.id, maxVisibleReplySeq)
-  }, [activeGroup.id, docVisible, maxMemberSeenSeq, maxVisibleReplySeq, onSeenGroupReply, roomScroll.followingTail, tabVisible, unreadMemberChatIds.size])
+  }, [activeGroup.id, docVisible, maxMemberSeenSeq, maxVisibleReplySeq, memberSeenForGroup, onSeenGroupReply, roomScroll.followingTail, snapshot.status, tabVisible, unreadMemberChatIds.size])
 
   // D113 A1: NEVER call full-table `virtualizer.measure()` (it clears all 200+ cached row heights,
   // collapsing mounted rows back to `estimateSize`, overlapping text by ~170px and jumping scrollTop by >4000px).
@@ -5866,33 +5952,60 @@ export function GroupRoomView({
     return undefined
   }, [imageTargetMembers, t])
 
-  // D157: Proactive pre-send notice whenever files/images are staged while an active target is running
+  // D157 + D158: Proactive pre-send notice whenever files/images are staged while an active target is running
   // on a backend whose steer transport cannot carry content blocks (e.g. `_session/steer` vs `prompt-handoff`).
-  const steerAttachmentNotice = useMemo<string | undefined>(() => {
+  // When ALL targeted members are blocked, block Send; when a multi-mention post still has deliverable targets,
+  // inform proactively without blocking so supported targets still receive the post.
+  const steerAttachmentState = useMemo<{ readonly text: string; readonly blocking: boolean } | undefined>(() => {
     const hasFiles = stagedFiles.length > 0
     const hasImages = stagedImages.length > 0
     if (!hasFiles && !hasImages) return undefined
+    const unsupportedRunning: ResolvedRoomMember[] = []
+    const deliverable: ResolvedRoomMember[] = []
     for (const member of imageTargetMembers) {
       const running = member.chat.inFlight !== undefined || optimisticPending.has(member.chatId)
-      if (!running) continue
-      if (member.chat.steerWithAttachments === true) continue
-      const backendLabel = (member.backendDisplay ?? member.chat.backendDisplay ?? '').trim()
+      if (running && member.chat.steerWithAttachments !== true) {
+        unsupportedRunning.push(member)
+      } else {
+        deliverable.push(member)
+      }
+    }
+    if (unsupportedRunning.length === 0) return undefined
+    if (deliverable.length === 0) {
+      const first = unsupportedRunning[0]!
+      const backendLabel = (first.backendDisplay ?? first.chat.backendDisplay ?? '').trim()
       if (hasFiles && hasImages) {
-        return backendLabel !== ''
-          ? t('roomMediaSteerUnsupportedByBackend', { backend: backendLabel })
-          : t('roomFileSteerUnsupported')
+        return {
+          blocking: true,
+          text: backendLabel !== ''
+            ? t('roomMediaSteerUnsupportedByBackend', { backend: backendLabel })
+            : t('roomFileSteerUnsupported'),
+        }
       }
       if (hasFiles) {
-        return backendLabel !== ''
-          ? t('roomFileSteerUnsupportedByBackend', { backend: backendLabel })
-          : t('roomFileSteerUnsupported')
+        return {
+          blocking: true,
+          text: backendLabel !== ''
+            ? t('roomFileSteerUnsupportedByBackend', { backend: backendLabel })
+            : t('roomFileSteerUnsupported'),
+        }
       }
-      return backendLabel !== ''
-        ? t('roomImageSteerUnsupportedByBackend', { backend: backendLabel })
-        : t('roomImageSteerUnsupported')
+      return {
+        blocking: true,
+        text: backendLabel !== ''
+          ? t('roomImageSteerUnsupportedByBackend', { backend: backendLabel })
+          : t('roomImageSteerUnsupported'),
+      }
     }
-    return undefined
+    return {
+      blocking: false,
+      text: t('roomPartialAttachmentSteerNotice', {
+        skipped: unsupportedRunning.map(m => m.name).join('、'),
+        deliverable: deliverable.map(m => m.name).join('、'),
+      }),
+    }
   }, [imageTargetMembers, optimisticPending, stagedFiles.length, stagedImages.length, t])
+  const steerAttachmentNotice = steerAttachmentState?.text
 
   const attachButtonDisabled = onUploadFile !== undefined
     ? (imageDisabledReason !== undefined && fileDisabledReason !== undefined)
@@ -6008,8 +6121,8 @@ export function GroupRoomView({
       setPostError(fileDisabledReason)
       return
     }
-    if (steerAttachmentNotice !== undefined) {
-      setPostError(steerAttachmentNotice)
+    if (steerAttachmentState?.blocking === true) {
+      setPostError(steerAttachmentState.text)
       return
     }
     if (activeQuery !== undefined) setMentionDismissedAt(activeQuery.start)
@@ -6320,6 +6433,12 @@ export function GroupRoomView({
         const skipName = skip.name ?? members.find(m => m.chatId === skip.chatId)?.name ?? skip.chatId
         if (skip.reason === 'steer-unsupported') {
           notices.push(t('roomSteerUnsupported', { name: skipName }))
+        } else if (skip.reason.startsWith('file-steer-unsupported')) {
+          notices.push(t('roomSkippedFileSteerUnsupported', { name: skipName }))
+        } else if (skip.reason.startsWith('image-steer-unsupported')) {
+          notices.push(t('roomSkippedImageSteerUnsupported', { name: skipName }))
+        } else if (skip.reason.startsWith('media-steer-unsupported')) {
+          notices.push(t('roomSkippedMediaSteerUnsupported', { name: skipName }))
         } else if (skip.reason === 'backend-unavailable:command-changed') {
           notices.push(t('roomSkippedCommandChanged', { name: skipName }))
         } else if (skip.reason === 'backend-unavailable:auth-required') {
