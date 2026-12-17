@@ -1481,6 +1481,7 @@ export class AcpResumePanelService extends TypertRemoteService {
     explicitMentions?: readonly string[],
     images?: readonly GroupPostImage[],
     files?: readonly GroupPostFile[],
+    replyToAskId?: string,
   ): PanelGroupPostResult {
     this.requireOwnerPrincipal()
     if (typeof groupId !== 'string' || groupId.trim() === '') {
@@ -1506,6 +1507,7 @@ export class AcpResumePanelService extends TypertRemoteService {
       }
       validatedExplicitMentions = explicitMentions.map(id => id.trim())
     }
+    const cleanReplyToAskId = typeof replyToAskId === 'string' && replyToAskId.trim() !== '' ? replyToAskId.trim() : undefined
     try {
       const result = this.pool.postToGroupRoom(groupId, text, {
         ...(this.backendStatus === undefined ? {} : { backendStatus: this.backendStatus.snapshot() }),
@@ -1513,6 +1515,7 @@ export class AcpResumePanelService extends TypertRemoteService {
         ...(validatedExplicitMentions === undefined ? {} : { explicitMentions: validatedExplicitMentions }),
         ...(validatedImages === undefined ? {} : { images: validatedImages }),
         ...(validatedFiles === undefined ? {} : { files: validatedFiles }),
+        ...(cleanReplyToAskId === undefined ? {} : { replyToAskId: cleanReplyToAskId }),
       })
       return {
         post: result.post,
@@ -2142,18 +2145,19 @@ export class AcpResumePanelService extends TypertRemoteService {
     }
   }
 
-  /** Read a saved group non-image file attachment for preview & download (D153, owner-only). */
+  /** Read a saved group non-image file attachment for preview & on-demand download (D153 / D155, owner-only). */
   @Remote
   workbenchReadGroupFile(
     groupId: string,
     path: string,
+    forDownload?: boolean,
   ): import('./bot-group-store.js').GroupFileReadResult {
     this.requireOwnerPrincipal()
     if (typeof groupId !== 'string' || groupId.trim() === '' || typeof path !== 'string' || path.trim() === '') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: groupId and path must be non-empty strings', {})
     }
     try {
-      return this.pool.readGroupFile(groupId, path)
+      return this.pool.readGroupFile(groupId, path, { includeBase64: forDownload === true })
     } catch (error: unknown) {
       if (error instanceof GroupFileError) {
         throw new RemoteError('acp-resume/group-file-error', error.message, { reason: error.code })
@@ -2162,18 +2166,19 @@ export class AcpResumePanelService extends TypertRemoteService {
     }
   }
 
-  /** Read a saved standalone direct-chat non-image file attachment for preview & download (D153, owner-only). */
+  /** Read a saved standalone direct-chat non-image file attachment for preview & on-demand download (D153 / D155, owner-only). */
   @Remote
   workbenchReadChatFile(
     chatId: string,
     path: string,
+    forDownload?: boolean,
   ): import('./bot-group-store.js').GroupFileReadResult {
     const id = this.workbenchChat(chatId)
     if (typeof path !== 'string' || path.trim() === '') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: path must be a non-empty string', {})
     }
     try {
-      return this.pool.readChatFile(id, path)
+      return this.pool.readChatFile(id, path, { includeBase64: forDownload === true })
     } catch (error: unknown) {
       if (error instanceof GroupFileError) {
         throw new RemoteError('acp-resume/group-file-error', error.message, { reason: error.code })

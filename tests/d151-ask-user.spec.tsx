@@ -461,17 +461,16 @@ describe('D151 · ask_user MCP tool, right-rail card & Focus Direct banner', () 
     expect(quoteBar).not.toBeNull()
     expect(quoteBar!.textContent).toContain('数据库迁移窗口选周六凌晨还是周日凌晨？')
 
-    // User finishes typing custom answer and clicks Send
+    // User finishes typing custom answer and clicks Send (D155: routes strictly via onReplyUserAsk -> explicit target only)
     fireEvent.change(textarea!, { target: { value: '@架构师 改到下周三凌晨两点执行' } })
     const sendBtn = container.querySelector<HTMLButtonElement>('[data-room-send]')
     fireEvent.click(sendBtn!)
 
     await waitFor(() => {
-      expect(onPostMessage).toHaveBeenCalledTimes(1)
+      expect(onReplyUserAsk).toHaveBeenCalledTimes(1)
     })
-    const sentText = (onPostMessage.mock.calls[0] as unknown[])[1] as string
-    expect(sentText).toContain('↩ 回复你的提问: 数据库迁移窗口选周六凌晨还是周日凌晨？')
-    expect(sentText).toContain('改到下周三凌晨两点执行')
+    expect(onPostMessage).toHaveBeenCalledTimes(0)
+    expect(onReplyUserAsk).toHaveBeenCalledWith('ask-reply-1', '改到下周三凌晨两点执行', undefined, false)
   })
 
   it('④ prose-only question without calling ask_user produces ZERO user-ask events and ZERO amber count', async () => {

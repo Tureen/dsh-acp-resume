@@ -16,12 +16,14 @@
  */
 
 import { randomBytes, randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { stripRoutableAtSigns } from './room-mentions.js'
 export {
   maskNonMentionRegions,
   parseRoomMentions,
+  stripRoutableAtSigns,
   type MentionCandidate,
   type ParsedMentions,
 } from './room-mentions.js'
@@ -477,9 +479,10 @@ export interface ProjectedGroupUserAsk {
   readonly updatedAt: number
 }
 
-/** Format a compact single-line quoted question prefix attached to user replies for `ask_user` (D151). */
+/** Format a compact single-line quoted question prefix attached to user replies for `ask_user` (D151 / D155). */
 export function formatUserAskQuotePrefix(question: string): string {
-  const singleLine = question.replace(/\s+/g, ' ').trim()
+  // D155: Strip all routable `@`/`＠`/`﹫` from untrusted Bot question text so quote lines NEVER wake other Bots.
+  const singleLine = stripRoutableAtSigns(question)
   const clipped = singleLine.length > USER_ASK_QUOTE_MAX_CHARS
     ? `${singleLine.slice(0, USER_ASK_QUOTE_MAX_CHARS - 1)}…`
     : singleLine
@@ -3037,7 +3040,8 @@ export interface GroupFileReadResult {
   readonly isBinary: boolean
   readonly content?: string
   readonly truncated?: boolean
-  readonly base64: string
+  /** Full base64 payload — present only when `includeBase64: true` is requested for on-demand download (D155). */
+  readonly base64?: string
 }
 
 export class GroupFileStore {
@@ -3110,7 +3114,10 @@ export class GroupFileStore {
     if (!stat.isFile()) {
       throw new GroupFileError('not-found', 'acp-resume: file path is not a regular file')
     }
-    if (stat.size <= 0 || stat.size > GROUP_FILE_MAX_BYTES) {
+    if (stat.size <= 0) {
+      throw new GroupFileError('invalid-data', 'acp-resume: attached file is empty')
+    }
+    if (stat.size > GROUP_FILE_MAX_BYTES) {
       throw new GroupFileError('too-large', `acp-resume: file exceeds maximum size of ${GROUP_FILE_MAX_BYTES} bytes`)
     }
     const buf = readFileSync(realTarget)
@@ -3142,8 +3149,13 @@ export class GroupFileStore {
     }
   }
 
-  /** Read one persisted attachment strictly contained inside `dirFor(ownerId)` for preview & download (D153). */
-  read(ownerId: string, filePath: string): GroupFileReadResult {
+  /**
+   * Read one persisted attachment strictly contained inside `dirFor(ownerId)` for preview & download (D153 / D155).
+   * - Preview (`includeBase64 !== true`, default): reads at most `GROUP_FILE_TEXT_MAX_BYTES + 4` bytes from disk
+   *   and omits `base64` so large attachments (up to 10 MiB) never haul ~13 MiB over RPC on preview.
+   * - Download (`includeBase64 === true`): reads the full file and returns `base64` on demand.
+   */
+  read(ownerId: string, filePath: string, options: { readonly includeBase64?: boolean } = {}): GroupFileReadResult {
     if (typeof filePath !== 'string' || filePath.trim() === '') {
       throw new GroupFileError('not-found', 'acp-resume: file path is empty')
     }
@@ -3165,11 +3177,48 @@ export class GroupFileStore {
     if (!stat.isFile()) {
       throw new GroupFileError('not-found', 'acp-resume: file path is not a regular file')
     }
-    if (stat.size <= 0 || stat.size > GROUP_FILE_MAX_BYTES) {
+    if (stat.size <= 0) {
+      throw new GroupFileError('invalid-data', 'acp-resume: attached file is empty')
+    }
+    if (stat.size > GROUP_FILE_MAX_BYTES) {
       throw new GroupFileError('too-large', `acp-resume: file exceeds maximum size of ${GROUP_FILE_MAX_BYTES} bytes`)
     }
-    const buf = readFileSync(realTarget)
     const mimeType = guessMimeFromExt(extname(realTarget))
+    const includeBase64 = options.includeBase64 === true
+    if (!includeBase64) {
+      const readBytes = Math.min(stat.size, GROUP_FILE_TEXT_MAX_BYTES + 4)
+      const slice = Buffer.allocUnsafe(readBytes)
+      const fd = openSync(realTarget, 'r')
+      let bytesRead = 0
+      try {
+        bytesRead = readSync(fd, slice, 0, readBytes, 0)
+      } finally {
+        closeSync(fd)
+      }
+      const head = slice.subarray(0, bytesRead)
+      if (looksBinary(head)) {
+        return {
+          path: realTarget,
+          name: basename(realTarget),
+          mimeType,
+          size: stat.size,
+          isBinary: true,
+        }
+      }
+      const decoded = head.toString('utf8')
+      const truncated = stat.size > GROUP_FILE_TEXT_MAX_BYTES || Buffer.byteLength(decoded, 'utf8') > GROUP_FILE_TEXT_MAX_BYTES
+      const content = truncated ? truncateUtf8Safe(decoded, GROUP_FILE_TEXT_MAX_BYTES) : decoded
+      return {
+        path: realTarget,
+        name: basename(realTarget),
+        mimeType,
+        size: stat.size,
+        isBinary: false,
+        content,
+        truncated,
+      }
+    }
+    const buf = readFileSync(realTarget)
     const binary = looksBinary(buf)
     const base64 = buf.toString('base64')
     if (binary) {
