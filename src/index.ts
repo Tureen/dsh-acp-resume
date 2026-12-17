@@ -42,7 +42,7 @@ import { createDshSessionItemsReader } from './main-context-reader.js'
 import { userQuestionPermissionResolver, type PermissionRequestResolver } from './permission-request.js'
 import { BackendReadinessService, backendPathEnv, type BackendCandidate } from './backend-readiness.js'
 import { defaultAgentEngineFor, presetFor, presetIdFor, resolveBackendDisplayLabel } from './backend-presets.js'
-import { resolveBackendVariant, type BackendVariantSpec } from './backend-status.js'
+import { isBackendEligibleForUsage, resolveBackendVariant, type BackendVariantSpec } from './backend-status.js'
 import { WORKFLOW_REQUIRES_ROLES, AGY_EFFORT_LEVELS, KIRO_EFFORT_LEVELS, commandKind, effortKindFor, resolveEffectiveBackendDefault, validateBackendDefaultEffort, type BackendDefault, type EffortKind } from './settings-rules.js'
 import { verifyBackend } from './backend-verification.js'
 
@@ -802,7 +802,7 @@ export function apply(ctx: Context, config: LiveConfig): void {
       })
       // Registered in the tools scope: the tools are revoked when the service goes away.
       const chatPool = pool
-      usage ??= new UsageService(chatPool, undefined, undefined, () => new Set(readiness.snapshot().backends.filter(row => row.readiness === 'ready').map(row => row.id)))
+      usage ??= new UsageService(chatPool, undefined, undefined, () => new Set(readiness.snapshot().backends.filter(isBackendEligibleForUsage).map(row => row.id)))
       if (Object.values(resolved.backends ?? {}).some(backend => backend.protocol === 'codex')) {
         const usageTool = chatUsageTool(usage)
         scope.effect(() => scope.tools.register(usageTool))

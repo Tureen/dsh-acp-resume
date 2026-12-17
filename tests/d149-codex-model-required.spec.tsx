@@ -49,8 +49,9 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Tag: ({ children, tone }: { children?: ReactNode; tone?: string }) => <span data-tag={tone ?? ''}>{children}</span>,
 }))
 
-import { isBackendSelectableInPicker, type BackendStatus, type BackendStatusSnapshot } from '../src/backend-status.ts'
+import { isBackendEligibleForUsage, isBackendSelectableInPicker, type BackendStatus, type BackendStatusSnapshot } from '../src/backend-status.ts'
 import { BackendReadinessService } from '../src/backend-readiness.ts'
+import { UsageService } from '../src/usage.ts'
 import type { BackendStatusSourceFace } from '../src/client/face.ts'
 import { CreateBotModal } from '../src/client/WorkbenchModals.tsx'
 import { zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
@@ -240,5 +241,31 @@ describe('Codex model-required Bot Picker & Host Admission (2.1.7)', () => {
     expect(() => readiness.select('codex')).toThrow(/cannot dispatch/i)
     expect(readiness.select('codex', undefined, { explicitModel: 'gpt-5.4' })).toBe('codex')
     readiness.dispose()
+  })
+
+  it('⑤ Codex model-required backend is eligible for account/rateLimits quota reads (D148 + model-required)', async () => {
+    const modelReqRow: BackendStatus = codexModelRequiredRow
+    const missingRow: BackendStatus = { ...codexModelRequiredRow, id: 'codex-missing', readiness: 'unavailable', reason: 'missing-executable' }
+    const readyRow: BackendStatus = { ...codexModelRequiredRow, id: 'codex-ready', readiness: 'ready', reason: undefined }
+    expect(isBackendEligibleForUsage(modelReqRow)).toBe(true)
+    expect(isBackendEligibleForUsage(readyRow)).toBe(true)
+    expect(isBackendEligibleForUsage(missingRow)).toBe(false)
+
+    const rows = [modelReqRow, missingRow]
+    const usage = new UsageService(
+      {
+        backendList: () => [{ name: 'codex', protocol: 'codex' }],
+        withCodexUsage: async (_backend, read) => read({
+          readAccount: async () => ({ account: { type: 'chatgpt', planType: 'pro' } }),
+          readRateLimits: async () => ({ rateLimits: { primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1_800_000_000 } } }),
+        } as never),
+      },
+      () => 1_797_000_000_000,
+      2_000,
+      () => new Set(rows.filter(isBackendEligibleForUsage).map(r => r.id)),
+    )
+    const [res] = await usage.read({ backend: 'codex', refresh: true })
+    expect(res?.status).toBe('ok')
+    expect(res?.remainingPercent).toBe(75)
   })
 })
