@@ -1,0 +1,29 @@
+    discoverBackends: false
+    defaultBackend: mockfast
+    backends:
+      mockfast:
+        command: /Users/Tulane/.local/share/mise/installs/node/24.18.0/bin/node
+        args: [/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-219/tests/mock-acp-server.ts]
+        permission: allow
+        env:
+          MOCK_TEXT: "快速回复。"
+          MOCK_SESSION_STORE: /tmp/d158/store-fast.json
+      mockholda:
+        command: /Users/Tulane/.local/share/mise/installs/node/24.18.0/bin/node
+        args: [/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-219/tests/mock-acp-server.ts]
+        permission: allow
+        env:
+          MOCK_PROMPT_HOLD: /tmp/d158/hold/a
+          MOCK_TEXT: "乙在处理。"
+          MOCK_FINAL_TEXT: "乙完成。"
+          MOCK_AGENT_CAPABILITIES: '{"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true}}'
+          MOCK_SESSION_STORE: /tmp/d158/store-a.json
+      mockholdb:
+        command: /Users/Tulane/.local/share/mise/installs/node/24.18.0/bin/node
+        args: [/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-219/tests/mock-acp-server.ts]
+        permission: allow
+        env:
+          MOCK_PROMPT_HOLD: /tmp/d158/hold/b
+          MOCK_TEXT: "丙在处理。"
+          MOCK_FINAL_TEXT: "丙完成。"
+          MOCK_SESSION_STORE: /tmp/d158/store-b.json

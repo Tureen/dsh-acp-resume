@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Apply one named mutation to the reverify-219 worktree; prints touched path. Revert with git checkout."""
+import sys
+R = '/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-219/'
+M = {
+  'm156-init-ignore-groupseen': ('src/client/GroupRoomView.tsx', [("    if (groupSeenSeq > 0) {", "    if (false && groupSeenSeq > 0) {")]),
+  'm156-init-empty': ('src/client/GroupRoomView.tsx', [('AFTER:    if (groupSeenSeq > 0) {', "      for (const [chatId, info] of latestReplyByMember) {\n        initial[chatId] = info.seq\n      }", "      void latestReplyByMember")]),
+  'm156-threshold-any': ('src/client/group-seen-storage.ts', [("return overlap >= item.size * 0.4 || overlap >= viewportHeight * 0.4", "return overlap > 0")]),
+  'm156-no-dom-first': ('src/client/GroupRoomView.tsx', [("        if (scRect.height > 0) {", "        if (false && scRect.height > 0) {")]),
+  'm156-no-raf': ('src/client/GroupRoomView.tsx', [("    syncVisibleMemberRafRef.current = requestAnimationFrame(() => {", "    if (true) return\n    syncVisibleMemberRafRef.current = requestAnimationFrame(() => {")]),
+  'm156-order-no-unread': ('src/client/GroupRoomView.tsx', [("    else if (isUnread?.(m) === true) unread.push(m)", "    else if (false && isUnread?.(m) === true) unread.push(m)")]),
+  'm156-running-counts-unread': ('src/client/GroupRoomView.tsx', [("      if (m.chat.inFlight !== undefined || optimisticPending.has(m.chatId)) continue\n      const latest = latestReplyByMember.get(m.chatId)", "      const latest = latestReplyByMember.get(m.chatId)")]),
+  'm156-groupseen-ignores-members': ('src/client/GroupRoomView.tsx', [("    if (unreadMemberChatIds.size > 0) return\n", "")]),
+  'm156-left-dot-no-members': ('src/client/MainMonitor.tsx', [("|| ((unreadMembersByGroup[item.group.id] ?? 0) > 0)", "|| (false && (unreadMembersByGroup[item.group.id] ?? 0) > 0)")]),
+  'm156-focus-no-mark': ('src/client/GroupRoomView.tsx', [("      if (latest !== undefined && latest.seq > (currentGroupMap[focusedMember.chatId] ?? 0)) {", "      if (false && latest !== undefined && latest.seq > (currentGroupMap[focusedMember.chatId] ?? 0)) {")]),
+  'm156-trigger-no-green': ('src/client/GroupRoomView.tsx', [("                  ? ROOM_HEADER_MEMBER_MENU_TRIGGER_UNREAD_STYLE", "                  ? ROOM_HEADER_MEMBER_MENU_TRIGGER_STYLE")]),
+  'm157-agy-fail-open': ('src/backend-compatibility.ts', [("    if (version === undefined) return undefined", "    if (version === undefined) return 'prompt-handoff'")]),
+  'm157-ext-carries-blocks': ('src/pool.ts', [("    return mode === 'prompt-handoff'", "    return mode === 'prompt-handoff' || mode === 'ext'")]),
+  'm157-room-no-prehint': ('src/client/GroupRoomView.tsx', [("      if (member.chat.steerWithAttachments === true) continue", "      continue")]),
+  'm157-direct-no-prehint': ('src/client/ChatDetail.tsx', [("    if (chat.steerWithAttachments === true) return undefined", "    return undefined")]),
+  'm157-conn-drop-blocks': ('src/connection.ts', [("        if (extraBlocks !== undefined && extraBlocks.length > 0) promptBlocks.push(...extraBlocks)", "")]),
+  'm157-no-codex-guard': ('src/pool.ts', [('AFTER:  private steerSupportsBlocksFor(', "    if (spec?.protocol === 'codex') return false\n", "")]),
+}
+name = sys.argv[1]
+path, reps = M[name]
+p = R + path
+s = open(p).read()
+for rep in reps:
+    if len(rep) == 3:
+        anchor, old, new = rep
+        i = s.index(anchor[6:])
+        j = s.index(old, i)
+        s = s[:j] + new + s[j + len(old):]
+        continue
+    old, new = rep
+    if s.count(old) != 1:
+        sys.exit(f'PATTERN count={s.count(old)} in {path}: {old[:60]!r}')
+    s = s.replace(old, new)
+open(p, 'w').write(s)
+print(path)

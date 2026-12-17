@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Seed D158: 复验群 甲(mockfast)/乙(mockholda)/丙(mockholdb); 10 mixed rounds then 20 long 乙 rounds.
+Latest replies: 丙 seq 16, 甲 seq 20, 乙 seq 60. Second group 旁边群 with 丁."""
+import json, os, sys
+home = sys.argv[1]
+store = os.path.join(home, 'storages', 'acp-resume')
+for d in ('turns', 'groups', 'bots'): os.makedirs(os.path.join(store, d), exist_ok=True)
+cwd = '/tmp/d158/ws'; os.makedirs(cwd, exist_ok=True)
+NODE = '/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin/node'
+MOCK = '/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-219/tests/mock-acp-server.ts'
+now = 1797500000000
+spec = [('甲', 'mockfast'), ('乙', 'mockholda'), ('丙', 'mockholdb'), ('丁', 'mockfast')]
+bots, sessions = [], []
+for i, (n, be) in enumerate(spec):
+    bid = f'bot-{i + 1:012x}'; cid = f'chat-00000000-0000-0000-0000-{i + 1:012d}'
+    bots.append({'id': bid, 'name': n, 'purpose': 'p', 'backend': be, 'defaultCwd': cwd, 'createdAt': now, 'updatedAt': now})
+    sessions.append({'chatId': cid, 'remoteSessionId': '', 'cwd': cwd, 'backend': be, 'direct': True, 'botId': bid, 'label': n, 'command': NODE, 'args': [MOCK], 'lastActive': now, 'sessionStartedAt': now, 'turnCount': 0})
+G1, G2 = 'grp-00000000d158', 'grp-0000000d158b'
+groups = [
+  {'id': G1, 'name': '复验群', 'defaultCwd': cwd, 'hostChatId': sessions[0]['chatId'], 'members': [{'chatId': s['chatId']} for s in sessions[:3]], 'revision': 1, 'createdAt': now, 'updatedAt': now},
+  {'id': G2, 'name': '旁边群', 'defaultCwd': cwd, 'hostChatId': sessions[3]['chatId'], 'members': [{'chatId': sessions[3]['chatId']}], 'revision': 1, 'createdAt': now, 'updatedAt': now},
+]
+json.dump({'version': 1, 'sessions': sessions, 'rosters': {}, 'bots': bots, 'groups': groups}, open(os.path.join(store, 'registry.json'), 'w'), ensure_ascii=False)
+lines, seq = [], 0
+order = [0, 2, 1]
+for k in range(30):
+    who = order[k % 3] if k < 10 else 1
+    seq += 1; post = seq
+    lines.append({'kind': 'post', 'seq': seq, 'at': now + seq * 1000, 'author': 'user', 'text': f'@{spec[who][0]} 历史第{k}轮', 'mentions': [sessions[who]['chatId']], 'mentionNames': [spec[who][0]]})
+    seq += 1
+    body = f'{spec[who][0]} 第{k}轮回复(seq {seq})。' + ('内容很长。' * (60 if who == 1 else 25))
+    lines.append({'kind': 'reply', 'seq': seq, 'at': now + seq * 1000, 'inReplyToSeq': post, 'chatId': sessions[who]['chatId'], 'botId': bots[who]['id'], 'authorName': spec[who][0], 'cwd': cwd, 'turnSeq': k + 1, 'output': body, 'stopReason': 'completed', 'durationMs': 2000})
+seq += 1
+lines.append({'kind': 'handoff-migrated', 'seq': seq, 'at': now + seq * 1000, 'watermarkSeq': seq - 1})
+with open(os.path.join(store, 'groups', f'{G1}.jsonl'), 'w') as f:
+    for line in lines: f.write(json.dumps(line, ensure_ascii=False) + '\n')
+with open(os.path.join(store, 'groups', f'{G2}.jsonl'), 'w') as f:
+    f.write(json.dumps({'kind': 'post', 'seq': 1, 'at': now, 'author': 'user', 'text': '@丁 你好', 'mentions': [sessions[3]['chatId']], 'mentionNames': ['丁']}, ensure_ascii=False) + '\n')
+    f.write(json.dumps({'kind': 'reply', 'seq': 2, 'at': now + 1000, 'inReplyToSeq': 1, 'chatId': sessions[3]['chatId'], 'botId': bots[3]['id'], 'authorName': '丁', 'cwd': cwd, 'turnSeq': 1, 'output': '你好。', 'stopReason': 'completed'}, ensure_ascii=False) + '\n')
+latest = {}
+for e in lines:
+    if e['kind'] == 'reply': latest[e['authorName']] = e['seq']
+print('seeded', latest)

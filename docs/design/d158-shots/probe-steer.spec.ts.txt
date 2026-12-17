@@ -1,0 +1,64 @@
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { it } from 'vitest'
+import type { Context } from '@deepseek-ai/cordis'
+import * as acp from '../src/index.ts'
+import { AcpSessionPool } from '../src/pool.ts'
+import { nodeSpawn } from './helpers/node-spawn.ts'
+const MOCK = resolve('tests/mock-acp-server.ts')
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=='
+it('D157 steer probe', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rv158-steer-'))
+  const wrap = (name: string) => { const p = join(dir, name); writeFileSync(p, `#!/bin/sh\nexec ${process.execPath} ${MOCK} "$@"\n`); chmodSync(p, 0o755); return p }
+  const agy = wrap('agy'), kiro = wrap('kiro-cli'), custom = wrap('my-agent')
+  const caps = (embedded: boolean) => JSON.stringify({ promptCapabilities: { image: true, audio: false, embeddedContext: embedded } })
+  const env = (tag: string, embedded = true) => ({ MOCK_STEER_MODE: 'prompt-handoff', MOCK_PROMPT_HOLD: join(dir, `hold-${tag}`), MOCK_PROMPT_BLOCKS_FILE: join(dir, `blocks-${tag}.jsonl`), MOCK_TEXT: 'part1 ', MOCK_FINAL_TEXT: 'final', MOCK_AGENT_CAPABILITIES: caps(embedded), MOCK_SESSION_STORE: join(dir, `store-${tag}.json`) })
+  const cfg = acp.Config({ command: kiro, args: ['acp'], permission: 'allow', discoverBackends: false, backends: {
+    agy: { command: agy, args: ['acp'], permission: 'allow', env: env('agy') },
+    agyold: { command: agy, args: ['acp'], permission: 'allow', env: env('agyold') },
+    agynover: { command: agy, args: ['acp'], permission: 'allow', env: env('agynover') },
+    agynoctx: { command: agy, args: ['acp'], permission: 'allow', env: env('agynoctx', false) },
+    kiro: { command: kiro, args: ['acp'], permission: 'allow', env: env('kiro') },
+    custom: { command: custom, args: ['acp'], permission: 'allow', env: env('custom') },
+  } } as unknown as Record<string, unknown>) as unknown as acp.Config
+  const ctx = { subprocess: { spawn: nodeSpawn }, logger: { warn() {}, info() {}, debug() {}, error() {} } } as unknown as Context
+  const specs = acp.buildBackendSpecsForTest(ctx, cfg)
+  const versions: Record<string, string | undefined> = { agy: '1.5.20', agyold: '1.4.9', agynoctx: '1.5.20', agynover: undefined, kiro: '3.11.0' }
+  const pool = new AcpSessionPool({ specBase: specs.get('default')!.specBase, backends: specs, registryPath: join(dir, 'reg.json'), idleTimeoutMs: 60_000,
+    dispatch: { select: (b?: string) => b ?? 'default', version: (b: string) => versions[b] } } as never)
+  const out: Record<string, unknown> = {}
+  try {
+    const ids: Record<string, string> = {}
+    const members: { chatId: string }[] = []
+    for (const b of ['agy', 'agyold', 'agynover', 'agynoctx', 'kiro', 'custom']) {
+      const bot = pool.createBot({ name: `B-${b}`, purpose: 'p', backend: b, defaultCwd: dir } as never)
+      ids[b] = (await pool.startBotChat(bot.id)).chatId
+      members.push({ chatId: ids[b] })
+    }
+    const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: ids.agy, members } as never)
+    const img = pool.saveGroupImage(g.id, { base64: PNG, mimeType: 'image/png', name: 'p.png' })
+    const file = pool.saveGroupFile(g.id, { base64: Buffer.from('hello steer').toString('base64'), mimeType: 'text/plain', name: 'n.txt' })
+    out.flags = Object.fromEntries(pool.listChats().map(c => [Object.entries(ids).find(([, v]) => v === c.chatId)?.[0], { steer: c.steer, steerWithAttachments: c.steerWithAttachments ?? false }]))
+    for (const b of Object.keys(ids)) writeFileSync(join(dir, `hold-${b}`), 'x')
+    const turn = pool.postToGroupRoom(g.id, '@B-agy @B-agyold @B-agynover @B-agynoctx @B-kiro @B-custom 开始')
+    await new Promise(r => setTimeout(r, 600))
+    out.flagsRunning = Object.fromEntries(pool.listChats().map(c => [Object.entries(ids).find(([, v]) => v === c.chatId)?.[0], { busy: c.inFlight !== undefined, steerWithAttachments: c.steerWithAttachments ?? false }]))
+    const res: Record<string, string> = {}
+    for (const b of Object.keys(ids)) {
+      try { const r = pool.postToGroupRoom(g.id, `@B-${b} 插话带附件`, { images: [img], files: [file] }); await Promise.all(r.wakes); res[b] = 'ACCEPTED steered=' + (r as { steeredChatIds?: string[] }).steeredChatIds?.length }
+      catch (e) { res[b] = 'REJECT ' + (e as Error).name + ': ' + String((e as Error).message).slice(0, 80) }
+    }
+    out.steerWithAttachments = res
+    await new Promise(r => setTimeout(r, 400))
+    const frames = (b: string) => existsSync(join(dir, `blocks-${b}.jsonl`)) ? readFileSync(join(dir, `blocks-${b}.jsonl`), 'utf8').trim().split('\n').map(l => (JSON.parse(l) as { type: string; mimeType?: string; resource?: { uri?: string; mimeType?: string; text?: string } }[]).map(x => x.type + (x.type === 'resource' ? `(${x.resource?.mimeType}:${(x.resource?.text ?? '').slice(0, 11)})` : x.type === 'image' ? `(${x.mimeType})` : ''))) : []
+    out.agyFrames = frames('agy')
+    for (const b of Object.keys(ids)) rmSync(join(dir, `hold-${b}`), { force: true })
+    await Promise.all(turn.wakes)
+    await new Promise(r => setTimeout(r, 300))
+    const replies = pool.readGroupPosts(g.id, {}).filter((e: { kind: string; chatId?: string }) => e.kind === 'reply' && e.chatId === ids.agy) as { output: string; stopReason: string }[]
+    out.agyReplies = replies.map(r => ({ stop: r.stopReason, output: r.output.slice(0, 120) }))
+    out.agyTurnCount = pool.listChats().find(c => c.chatId === ids.agy)?.turnCount
+  } finally { await pool.disposeAll() }
+  console.log('RV158-STEER ' + JSON.stringify(out, null, 1))
+}, 60000)

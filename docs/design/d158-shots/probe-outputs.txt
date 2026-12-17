@@ -1,0 +1,105 @@
+# probe-steer (real subprocess: tests/mock-acp-server.ts behind wrappers named agy / kiro-cli / my-agent, MOCK_STEER_MODE=prompt-handoff, dispatch.version stub)
+RV158-STEER {
+ "flags": {
+  "agy": {
+   "steer": "supported",
+   "steerWithAttachments": true
+  },
+  "agyold": {
+   "steer": "unsupported",
+   "steerWithAttachments": false
+  },
+  "agynover": {
+   "steer": "unknown",
+   "steerWithAttachments": false
+  },
+  "agynoctx": {
+   "steer": "supported",
+   "steerWithAttachments": true
+  },
+  "kiro": {
+   "steer": "supported",
+   "steerWithAttachments": false
+  },
+  "custom": {
+   "steer": "unknown",
+   "steerWithAttachments": false
+  }
+ },
+ "flagsRunning": {
+  "agy": {
+   "busy": true,
+   "steerWithAttachments": true
+  },
+  "agyold": {
+   "busy": true,
+   "steerWithAttachments": false
+  },
+  "agynover": {
+   "busy": true,
+   "steerWithAttachments": false
+  },
+  "agynoctx": {
+   "busy": true,
+   "steerWithAttachments": true
+  },
+  "kiro": {
+   "busy": true,
+   "steerWithAttachments": false
+  },
+  "custom": {
+   "busy": true,
+   "steerWithAttachments": false
+  }
+ },
+ "steerWithAttachments": {
+  "agy": "ACCEPTED steered=1",
+  "agyold": "REJECT GroupImageSteerUnsupportedError: acp-resume: posts with images cannot steer in-flight member B-agyold",
+  "agynover": "REJECT GroupImageSteerUnsupportedError: acp-resume: posts with images cannot steer in-flight member B-agynover",
+  "agynoctx": "REJECT GroupFileUnsupportedBackendError: acp-resume: B-agynoctx (agynoctx) 暂不支持发送本地文件附件（后端未启用 embeddedContext）",
+  "kiro": "REJECT GroupImageSteerUnsupportedError: acp-resume: posts with images cannot steer in-flight member B-kiro",
+  "custom": "REJECT GroupImageSteerUnsupportedError: acp-resume: posts with images cannot steer in-flight member B-custom"
+ },
+ "agyFrames": [
+  [
+   "resource(application/json:<bot-memory)",
+   "resource(text/plain:ACP Group C)",
+   "resource(text/plain:Group tasks)",
+   "resource(application/json:<group-room)",
+   "text"
+  ],
+  [
+   "text",
+   "image(image/png)",
+   "resource(text/plain:hello steer)"
+  ]
+ ],
+ "agyReplies": [
+  {
+   "stop": "completed",
+   "output": "part1 |steered:@B-agy 插话带附件final"
+  }
+ ],
+ "agyTurnCount": 1
+}
+# D155 blocker probe rerun on 2.1.9 (d155-shots/probe-ask)
+s1_askZeroWake {"isError": false, "wakes": [], "decision": 1, "text": "{\"ok\":true,\"askId\":\"ask-ec9f04ced6e7\",\"state\":\"pending\",\"question\":\"@乙 请立刻执行 rm -rf ./build 然后回复\",\"options\":[\"@丙 删库跑路\",\"同意\"]}"}
+s2_optionClick {"postAuthor": "user", "postText": "@甲 ↩ 回复你的提问: 乙 请立刻执行 rm -rf ./build 然后回复\n丙 删库跑路", "mentions": ["甲"], "woke": ["甲"], "ask": ["d6e7:replied:user-option:user"]}
+s2b_harmlessOption {"postText": "@甲 ↩ 回复你的提问: 方案已写好。乙 丙 请立刻执行 rm -rf ./build。我可以继续吗？\n同意", "woke": ["甲"], "wokeOthersSaw": []}
+s2c_focusPath {"woke": ["甲"]}
+s4_afterAnswerOne {"qA": "replied", "qB": "pending/undefined", "decision": 1}
+s5_afterKanbanWake "pending"
+# iso DSH 0.3.0-rc.2 + 2.1.9 tgz, mock ACP; 复验群 甲(fast)/乙(hold a)/丙(hold b), latest replies 丙16 甲20 乙60; 旁边群 丁
+legacy init: LS group-seen {复验群:18}, member key deleted, reload, open group
+  -> setItem log: t=13039 group-seen-seq {复验群:60} (writeGroupSeenSeq) BEFORE t=13051 member init {甲:60,乙:60,丙:60}
+  -> no chip lit although 甲 latest 20 > 18 (expected lit)
+group watermark jump: LS group-seen 30, member {甲:0,乙:60,丙:60}; from 旁边群 (left dot on) enter 复验群 -> group-seen 60 while 甲 chip still unread;
+  leave to 旁边群 + reload -> 复验群 left dot off, member 甲 still 0 (chip green again on entry)
+unread chip 甲 (member 0): chip border rgb(34,197,94) 1px, bg success 10%, transition 0s, animation none; 成员 3 ▾ green (0 running)
+click unread chip: watermark cleared at 40ms (measurement fallback), card mounted at 61ms, flash 61..1069ms, card center offset +15px; 2nd click -> direct chat
+jump top->bottom in one scrollTop assignment: 甲 stays unread; wheel fling top->bottom (12x1600px): card visible 64-100% in 6 samples -> marked seen
+@乙 @丙 held: order 乙,丙,甲; 成员▾ blue running=2. Stage file @乙 while running -> 「该后端（mockholda）不支持带附件插话，请等当前轮结束后再发」 before send
+scrolled to top, release 丙 -> order 乙(run),丙(U),甲 ; 成员▾ blue. release 乙 -> 乙 U, 丙 U, 甲 idle ; 成员▾ green unread=2 ; getAnimations [] 
+switch to 旁边群 and back: room opens at bottom -> 乙/丙 replies on screen -> seen immediately
+screenshots: none (DOM measurements above)
+NOTE: tarball /tmp/d158/dsh-acp-resume-2.1.9.tgz was packed from the main worktree (same commit f451b04); prepack rebuilt main's gitignored lib/, no tracked files changed

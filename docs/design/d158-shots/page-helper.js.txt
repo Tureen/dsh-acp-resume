@@ -1,0 +1,10 @@
+// in-page helper, returned as string for page.evaluate
+window.__d158 = {
+  chips: () => [...document.querySelectorAll('[data-room-member-pill]')].map(p => ({ name: p.textContent.trim().slice(0, 2), unread: p.hasAttribute('data-room-member-unread'), border: getComputedStyle(p).borderTopColor, borderW: getComputedStyle(p).borderTopWidth, bg: getComputedStyle(p).backgroundColor, trans: getComputedStyle(p).transitionDuration, anim: getComputedStyle(p).animationName })),
+  trigger: () => { const b = [...document.querySelectorAll('button')].find(b => /^成员\s*\d/.test(b.textContent.trim())); if (!b) return null; const s = getComputedStyle(b); return { text: b.textContent.trim(), color: s.color, border: s.borderTopColor, unread: b.getAttribute('data-room-members-unread'), running: b.getAttribute('data-room-members-running'), trans: s.transitionDuration } },
+  ls: () => ({ group: JSON.parse(localStorage.getItem('dsh-acp-resume:group-seen-seq:v1') || '{}'), member: JSON.parse(localStorage.getItem('dsh-acp-resume:group-member-seen-seq:v1') || '{}') }),
+  anims: () => document.getAnimations().map(a => (a.effect?.target?.className?.toString?.() ?? a.effect?.target?.tagName ?? '').split(' ')[0].slice(0, 32) + ':' + (a.animationName ?? 'waapi')),
+  leftDot: (name) => { const row = [...document.querySelectorAll('[data-group-row]')].find(r => r.textContent.includes(name)); const li = row?.closest('li'); return { unreadDot: !!li?.querySelector('[data-group-unread-dot]'), decision: li?.querySelector('[data-group-decision-badge]')?.getAttribute('data-group-decision-count') ?? null } },
+  sc: () => { const ta = document.querySelector('[data-virtual-key]'); let s = ta; while (s && !(s.scrollHeight > s.clientHeight + 10 && /(auto|scroll)/.test(getComputedStyle(s).overflowY))) s = s.parentElement; return s },
+  cardOf: (seq) => [...document.querySelectorAll('[data-virtual-key]')].find(r => r.textContent.includes(`(seq ${seq})`)),
+}
