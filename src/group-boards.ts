@@ -9,7 +9,7 @@
  * - Owner-only write: `write_own_board` NEVER accepts target/bot/chatId/content/replace parameters;
  *   the server forces writes strictly to token-bound `grant.chatId`.
  * - Tiered compression (no whole-board overwrite):
- *   - `current` (max 1 entry, <= 500 chars): writing a new `current` automatically demotes the previous
+ *   - `current` (max 1 entry, <= 800 chars): writing a new `current` automatically demotes the previous
  *     `current` into `done` (using optional `previousSummary` <= 120 chars, or first sentence <= 120 chars).
  *   - `done` (max 10 entries, newest first): oldest entries are automatically evicted when exceeding 10.
  *   - `pitfall` (max 10 entries, newest first): durable gotchas written via `kind: "pitfall"`.
@@ -216,7 +216,7 @@ export function parseReadBoardArgs(raw: unknown): { readonly bot?: string } {
 /**
  * Strictly validate `write_own_board({ text, kind?, previousSummary? })` arguments (D108):
  * - Rejects whole-board overwrite (`content`, `entries`, `replace`) and ANY target/bot/chatId parameter.
- * - Enforces <= 500 chars for `text`, <= 120 chars for `previousSummary`, and blocks process-log traces.
+ * - Enforces <= 800 chars for `text`, <= 120 chars for `previousSummary`, and blocks process-log traces.
  */
 export function parseWriteOwnBoardArgs(raw: unknown): WriteOwnBoardArgs {
   const args = asArgsObject(raw)
@@ -757,7 +757,11 @@ export function formatListBoards(
   })
 }
 
-/** Format `read_board` response inside a random nonce-fenced JSON block with three explicit tiers (D108). */
+/**
+ * Format `read_board` response inside a bounded random nonce-fenced JSON block (<= 8 KiB, D108/D160).
+ * Omits the duplicate Markdown `content` blob; always preserves `current`, trimming oldest `done`
+ * entries first and then oldest `pitfalls` when a large board exceeds `GROUP_BOARD_RESPONSE_MAX_BYTES`.
+ */
 export function formatReadBoard(
   group: { readonly groupId: string; readonly groupName: string },
   callerChatId: string,
@@ -765,23 +769,75 @@ export function formatReadBoard(
 ): string {
   const nonce = generateFenceNonce()
   const { current, done, pitfalls } = partitionBoardEntries(board.entries)
-  return renderNonceFencedJson('group-board-data', 'dsh-group-boards', 'untrusted-board-data', {
-    notice: GROUP_BOARD_DATA_NOTICE,
-    group: { id: group.groupId, name: group.groupName },
-    board: {
-      owner: board.authorName,
-      chat_id: board.chatId,
-      is_self: board.chatId === callerChatId,
-      writable_by_you: board.chatId === callerChatId,
-      bytes: board.bytes,
-      ...(board.updatedAt === undefined ? {} : { updated_at: board.updatedAt }),
-      ...(board.sourcePostSeq === undefined ? {} : { source_post_seq: board.sourcePostSeq }),
-      current: current === undefined ? null : { id: current.id, at: current.at, text: current.text },
-      done: done.map(e => ({ id: e.id, at: e.at, text: e.text })),
-      pitfalls: pitfalls.map(e => ({ id: e.id, at: e.at, text: e.text })),
-      content: board.content,
-    },
-  }, nonce)
+  let currentObj = current === undefined ? null : { id: current.id, at: current.at, text: current.text }
+  const keptDone = done.map(e => ({ id: e.id, at: e.at, text: e.text }))
+  const keptPitfalls = pitfalls.map(e => ({ id: e.id, at: e.at, text: e.text }))
+  let truncated = false
+
+  const build = (
+    cur: { readonly id: string; readonly at: number; readonly text: string } | null,
+    doneList: readonly { readonly id: string; readonly at: number; readonly text: string }[],
+    pitfallList: readonly { readonly id: string; readonly at: number; readonly text: string }[],
+    isTruncated: boolean,
+  ): string =>
+    renderNonceFencedJson('group-board-data', 'dsh-group-boards', 'untrusted-board-data', {
+      notice: GROUP_BOARD_DATA_NOTICE,
+      group: { id: group.groupId, name: group.groupName },
+      meta: {
+        total_done: done.length,
+        returned_done: doneList.length,
+        total_pitfalls: pitfalls.length,
+        returned_pitfalls: pitfallList.length,
+        truncated: isTruncated,
+      },
+      board: {
+        owner: board.authorName,
+        chat_id: board.chatId,
+        is_self: board.chatId === callerChatId,
+        writable_by_you: board.chatId === callerChatId,
+        bytes: board.bytes,
+        ...(board.updatedAt === undefined ? {} : { updated_at: board.updatedAt }),
+        ...(board.sourcePostSeq === undefined ? {} : { source_post_seq: board.sourcePostSeq }),
+        current: cur,
+        done: doneList,
+        pitfalls: pitfallList,
+      },
+    }, nonce)
+
+  // Drop oldest `done` entries first, then oldest `pitfalls`, until the response fits in 8 KiB.
+  while (utf8Bytes(build(currentObj, keptDone, keptPitfalls, truncated)) > GROUP_BOARD_RESPONSE_MAX_BYTES) {
+    truncated = true
+    if (keptDone.length > 0) {
+      keptDone.pop()
+    } else if (keptPitfalls.length > 0) {
+      keptPitfalls.pop()
+    } else {
+      break
+    }
+  }
+
+  // Last-resort safety net (e.g. a huge legacy migrated `.md` board) so `current` is never dropped
+  // and the response is guaranteed <= GROUP_BOARD_RESPONSE_MAX_BYTES.
+  if (currentObj !== null && utf8Bytes(build(currentObj, keptDone, keptPitfalls, truncated)) > GROUP_BOARD_RESPONSE_MAX_BYTES) {
+    truncated = true
+    const chars = Array.from(currentObj.text)
+    let lo = 0
+    let hi = chars.length
+    let bestText = '…'
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      const candidateText = mid === 0 ? '…' : `${chars.slice(0, mid).join('')}…`
+      if (utf8Bytes(build({ ...currentObj, text: candidateText }, keptDone, keptPitfalls, true)) <= GROUP_BOARD_RESPONSE_MAX_BYTES) {
+        bestText = candidateText
+        lo = mid + 1
+      } else {
+        hi = mid - 1
+      }
+    }
+    currentObj = { ...currentObj, text: bestText }
+  }
+
+  return build(currentObj, keptDone, keptPitfalls, truncated)
 }
 
 /** Format `write_own_board` confirmation inside a random nonce-fenced JSON block. */

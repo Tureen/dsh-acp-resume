@@ -7,7 +7,7 @@
  * - Four explicit states (`todo | doing | blocked | done`) with server-enforced preconditions:
  *   - `doing` requires non-empty `assigneeChatId` (auto-assigns caller when omitted).
  *   - `blocked` requires non-empty `blockedReason` (<= 300 chars).
- *   - `done` requires non-empty `outcome` (<= 500 chars).
+ *   - `done` requires non-empty `outcome` (<= 1000 chars).
  * - Free-for-all board: any group member bot may create, update, claim, reopen, or soft-delete
  *   any task; `update_task` / `delete_task` require `expectedVersion` (optimistic lock: a missing version is
  *   rejected with the current one, a stale version returns a conflict snapshot and changes nothing).
@@ -35,8 +35,14 @@ import {
 
 export const GROUP_TASKS_MAX_ACTIVE = 100
 export const GROUP_TASKS_MAX_DELETED = 50
-/** Maximum UTF-8 byte size for `list_tasks` MCP response (8 KiB, safely below agy's 10 KiB inline tool output cap, D159). */
+/** Maximum UTF-8 byte size for `list_tasks` list-mode MCP response (8 KiB, safely below agy's 10 KiB inline tool output cap, D159). */
 export const GROUP_TASKS_RESPONSE_MAX_BYTES = 8 * 1024
+/**
+ * Independent UTF-8 byte budget for single-task `list_tasks({ id })` reads (D160):
+ * larger than list-mode 8 KiB so maxed single fields return intact, yet strictly below agy's 10 KiB cliff;
+ * dual-maxed tasks clip long fields with `truncated_fields` instead of ever dropping the task.
+ */
+export const GROUP_TASK_SINGLE_RESPONSE_MAX_BYTES = 9 * 1024
 export const GROUP_TASK_DELTA_MAX_BYTES = 2 * 1024
 
 export const GROUP_TASK_TITLE_MAX_CHARS = 120
@@ -335,11 +341,13 @@ export interface ListGroupTasksArgs {
   readonly status?: GroupTaskStatus
   readonly includeDeleted?: boolean
   readonly includeFullText?: boolean
+  readonly offset?: number
+  readonly limit?: number
 }
 
 export function parseListTasksArgs(raw: unknown): ListGroupTasksArgs {
   const args = asArgsObject(raw)
-  assertAllowedKeys(args, ['id', 'status', 'includeDeleted', 'includeFullText'])
+  assertAllowedKeys(args, ['id', 'status', 'includeDeleted', 'includeFullText', 'offset', 'limit'])
   const id = args['id'] === undefined ? undefined : normalizeTaskId(args['id'])
   let status: GroupTaskStatus | undefined
   if (args['status'] !== undefined) {
@@ -356,11 +364,27 @@ export function parseListTasksArgs(raw: unknown): ListGroupTasksArgs {
     throw new MainContextArgError('includeFullText must be a boolean')
   }
   const includeFullText = args['includeFullText'] === undefined ? undefined : args['includeFullText']
+  let offset: number | undefined
+  if (args['offset'] !== undefined) {
+    if (typeof args['offset'] !== 'number' || !Number.isSafeInteger(args['offset']) || args['offset'] < 0) {
+      throw new MainContextArgError('offset must be a non-negative integer')
+    }
+    offset = args['offset']
+  }
+  let limit: number | undefined
+  if (args['limit'] !== undefined) {
+    if (typeof args['limit'] !== 'number' || !Number.isSafeInteger(args['limit']) || args['limit'] < 1 || args['limit'] > 100) {
+      throw new MainContextArgError('limit must be an integer between 1 and 100')
+    }
+    limit = args['limit']
+  }
   return {
     ...(id === undefined ? {} : { id }),
     ...(status === undefined ? {} : { status }),
     ...(includeDeleted === undefined ? {} : { includeDeleted }),
     ...(includeFullText === undefined ? {} : { includeFullText }),
+    ...(offset === undefined ? {} : { offset }),
+    ...(limit === undefined ? {} : { limit }),
   }
 }
 
@@ -1114,7 +1138,94 @@ function serializeTaskCompactForList(task: GroupTaskRecord, includeDoneOutcomePr
   }
 }
 
-/** Format `list_tasks` response in a bounded nonce-fenced JSON block (<= 8 KiB, compact by default, D159). */
+/**
+ * Lean receipt shape for write confirmations (`create_task` / `update_task` / `delete_task`)
+ * and optimistic-lock conflicts (D160): omits full `notes` and `outcome` so write/conflict receipts
+ * stay well under 3 KiB instead of brushing agy's 10 KiB truncation cliff.
+ */
+function serializeTaskReceiptForMcp(task: GroupTaskRecord): Record<string, unknown> {
+  return {
+    id: task.id,
+    title: task.title,
+    status: task.status,
+    version: task.version,
+    ...(task.assigneeChatId === undefined ? {} : { assignee_chat_id: task.assigneeChatId }),
+    ...(task.assigneeName === undefined ? {} : { assignee: task.assigneeName }),
+    ...(task.blockedReason === undefined ? {} : { blocked_reason: task.blockedReason }),
+    ...(task.blockedOn === undefined ? {} : { blocked_on: task.blockedOn }),
+    ...(task.notes !== undefined && task.notes !== '' ? { has_notes: true } : {}),
+    ...(task.outcome !== undefined && task.outcome !== '' ? { has_outcome: true } : {}),
+    updated_by: task.updatedBy.name,
+    updated_at: task.updatedAt,
+    ...(task.deletedAt === undefined ? {} : {
+      deleted_at: task.deletedAt,
+      deleted_by: task.deletedBy?.name,
+      ...(task.deleteReason === undefined ? {} : { delete_reason: task.deleteReason }),
+    }),
+  }
+}
+
+function fitSingleTaskToBudget(
+  task: GroupTaskRecord,
+  build: (items: readonly Record<string, unknown>[], isTruncated: boolean) => string,
+  maxBytes: number,
+): { readonly record: Record<string, unknown>; readonly truncated: boolean } {
+  const full = serializeTaskForMcp(task)
+  if (utf8Bytes(build([full], false)) <= maxBytes) {
+    return { record: full, truncated: false }
+  }
+
+  // Proportionally trim long text fields (`notes`, `outcome`, `blocked_reason`) so the single task
+  // NEVER drops to 0 items while staying strictly within `maxBytes` (D160).
+  const fieldDefs: Array<{ readonly key: 'notes' | 'outcome' | 'blocked_reason'; readonly raw: string | undefined }> = [
+    { key: 'notes', raw: task.notes },
+    { key: 'outcome', raw: task.outcome },
+    { key: 'blocked_reason', raw: task.blockedReason },
+  ]
+  const present = fieldDefs.filter((f): f is { readonly key: 'notes' | 'outcome' | 'blocked_reason'; readonly raw: string } => f.raw !== undefined && f.raw !== '')
+  const charArrays = new Map<string, readonly string[]>(present.map(f => [f.key, Array.from(f.raw)]))
+  const totalChars = present.reduce((sum, f) => sum + (charArrays.get(f.key)?.length ?? 0), 0)
+
+  const makeWithRatio = (ratio: number): Record<string, unknown> => {
+    const rec: Record<string, unknown> = { ...full }
+    const truncatedFields: string[] = []
+    for (const f of present) {
+      const chars = charArrays.get(f.key)!
+      // Keep short fields (<= 160 chars) intact unless ratio is tiny
+      const target = chars.length <= 160 && ratio >= 0.15
+        ? chars.length
+        : Math.max(0, Math.floor(chars.length * ratio))
+      if (target < chars.length) {
+        rec[f.key] = target === 0 ? '…' : `${chars.slice(0, target).join('')}…`
+        truncatedFields.push(f.key)
+      }
+    }
+    if (truncatedFields.length > 0) {
+      rec['truncated_fields'] = truncatedFields
+    }
+    return rec
+  }
+
+  // Binary search the largest ratio in [0, 1] whose serialized payload fits in `maxBytes`
+  let lo = 0
+  let hi = 1
+  let best = makeWithRatio(0)
+  if (totalChars > 0) {
+    for (let iter = 0; iter < 14; iter += 1) {
+      const mid = (lo + hi) / 2
+      const candidate = makeWithRatio(mid)
+      if (utf8Bytes(build([candidate], true)) <= maxBytes) {
+        best = candidate
+        lo = mid
+      } else {
+        hi = mid
+      }
+    }
+  }
+  return { record: best, truncated: true }
+}
+
+/** Format `list_tasks` response in a bounded nonce-fenced JSON block (<= 8 KiB list / <= 9 KiB single-id, D159/D160). */
 export function formatListTasks(
   group: { readonly groupId: string; readonly groupName: string },
   snapshot: { readonly revision: number; readonly active: readonly GroupTaskRecord[]; readonly deleted: readonly GroupTaskRecord[] },
@@ -1132,39 +1243,71 @@ export function formatListTasks(
 
   const compact = args.id === undefined && args.includeFullText !== true
   const nonce = generateFenceNonce()
+
+  if (args.id !== undefined) {
+    const buildSingle = (items: readonly Record<string, unknown>[], isTruncated: boolean): string =>
+      renderNonceFencedJson('group-tasks-data', 'dsh-group-tasks', 'untrusted-task-data', {
+        notice: GROUP_TASK_DATA_NOTICE,
+        group: { id: group.groupId, name: group.groupName, tasks_revision: snapshot.revision },
+        meta: {
+          total_active: snapshot.active.length,
+          total_deleted: snapshot.deleted.length,
+          total: filtered.length,
+          offset: 0,
+          returned: items.length,
+          truncated: isTruncated,
+          compact: false,
+        },
+        tasks: items,
+      }, nonce)
+    const target = filtered[0]
+    if (target === undefined) return buildSingle([], false)
+    const fitted = fitSingleTaskToBudget(target, buildSingle, GROUP_TASK_SINGLE_RESPONSE_MAX_BYTES)
+    return buildSingle([fitted.record], fitted.truncated)
+  }
+
+  const start = Math.min(args.offset ?? 0, filtered.length)
+  const pageEnd = args.limit === undefined ? filtered.length : Math.min(filtered.length, start + args.limit)
   const chosen: Record<string, unknown>[] = []
-  let truncated = false
-  const build = (items: readonly Record<string, unknown>[], isTruncated: boolean): string =>
+  let stoppedByBytes = false
+
+  const buildList = (items: readonly Record<string, unknown>[], isTruncated: boolean, nextOffset: number | undefined): string =>
     renderNonceFencedJson('group-tasks-data', 'dsh-group-tasks', 'untrusted-task-data', {
       notice: GROUP_TASK_DATA_NOTICE,
       group: { id: group.groupId, name: group.groupName, tasks_revision: snapshot.revision },
       meta: {
         total_active: snapshot.active.length,
         total_deleted: snapshot.deleted.length,
+        total: filtered.length,
+        offset: start,
         returned: items.length,
+        ...(nextOffset !== undefined ? { next_offset: nextOffset } : {}),
         truncated: isTruncated,
         compact,
         ...(compact ? { detail_hint: 'Pass id (e.g. "T-1") to read full notes/outcome for one task.' } : {}),
+        ...(nextOffset !== undefined ? { pagination_hint: `Pass offset: ${nextOffset} to read the next page.` } : {}),
       },
       tasks: items,
     }, nonce)
 
   const includeDoneOutcomePreview = args.status === 'done'
-  for (let i = 0; i < filtered.length; i += 1) {
+  for (let i = start; i < pageEnd; i += 1) {
     const task = filtered[i]!
     const rec = compact ? serializeTaskCompactForList(task, includeDoneOutcomePreview) : serializeTaskForMcp(task)
     const candidate = [...chosen, rec]
-    if (utf8Bytes(build(candidate, truncated || i < filtered.length - 1)) <= GROUP_TASKS_RESPONSE_MAX_BYTES) {
+    const tentativeNext = start + candidate.length < filtered.length ? start + candidate.length : undefined
+    if (utf8Bytes(buildList(candidate, stoppedByBytes, tentativeNext)) <= GROUP_TASKS_RESPONSE_MAX_BYTES) {
       chosen.push(rec)
     } else {
-      truncated = true
+      stoppedByBytes = true
       break
     }
   }
-  return build(chosen, truncated)
+  const finalNext = start + chosen.length < filtered.length ? start + chosen.length : undefined
+  return buildList(chosen, stoppedByBytes, finalNext)
 }
 
-/** Format task mutation (`create_task` / `update_task` / `delete_task`) response in nonce-fenced JSON. */
+/** Format task mutation (`create_task` / `update_task` / `delete_task`) lean receipt in nonce-fenced JSON (D160). */
 export function formatTaskMutation(
   group: { readonly groupId: string; readonly groupName: string },
   action: 'created' | 'updated' | 'deleted',
@@ -1176,12 +1319,12 @@ export function formatTaskMutation(
     notice: GROUP_TASK_DATA_NOTICE,
     action,
     group: { id: group.groupId, name: group.groupName, tasks_revision: revision },
-    task: serializeTaskForMcp(task),
+    task: serializeTaskReceiptForMcp(task),
     ...(hints !== undefined && hints.length > 0 ? { hints } : {}),
   })
 }
 
-/** Format an optimistic lock conflict carrying the latest task state in nonce-fenced JSON. */
+/** Format an optimistic lock conflict carrying lean latest task metadata in nonce-fenced JSON (D160). */
 export function formatTaskConflict(
   group: { readonly groupId: string; readonly groupName: string },
   error: GroupTaskConflictError,
@@ -1191,8 +1334,8 @@ export function formatTaskConflict(
     conflict: true,
     expected_version: error.expectedVersion,
     actual_version: error.task.version,
-    message: 'Task was updated by another member. Review the latest snapshot below and retry with the new expectedVersion.',
+    message: 'Task was updated by another member. Review latest_task below (or call list_tasks with id for full notes/outcome) and retry with actual_version.',
     group: { id: group.groupId, name: group.groupName },
-    latest_task: serializeTaskForMcp(error.task),
+    latest_task: serializeTaskReceiptForMcp(error.task),
   })
 }

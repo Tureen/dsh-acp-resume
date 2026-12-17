@@ -156,14 +156,16 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'list_tasks',
-    description: 'List shared work items for your group (max 8 KiB, sorted blocked -> doing -> todo -> done, nonce-fenced JSON data). Compact by default (active tasks include 200-char notes preview; done tasks omit notes and show 160-char outcome preview) so the whole board fits without truncation. Pass `id` (e.g. "T-7") to read ONE task with full `notes` and `outcome`. Every task carries its current `version`: read it here before `update_task` / `delete_task`. Read-only.',
+    description: 'List shared work items for your group (max 8 KiB per list page, sorted blocked -> doing -> todo -> done, nonce-fenced JSON data). Compact by default (active tasks include 160-char notes preview; in unfiltered lists done tasks omit notes/outcome and set has_notes/has_outcome, while status="done" includes 120-char outcome preview). Supports `offset` / `limit` pagination (`meta.next_offset` indicates more pages). Pass `id` (e.g. "T-7") to read ONE task with full `notes` and `outcome` (independent 9 KiB budget; clips long fields with `truncated_fields` if dual-maxed, never drops the task). Every task carries its current `version`: read it here before `update_task` / `delete_task`. Read-only.',
     inputSchema: {
       type: 'object',
       properties: {
-        id: { type: 'string', minLength: 2, maxLength: 32, description: 'Optional single task id (e.g. "T-7") to fetch full `notes` and `outcome`.' },
+        id: { type: 'string', minLength: 2, maxLength: 32, description: 'Optional single task id (e.g. "T-7") to fetch full `notes` and `outcome` (also finds soft-deleted tasks).' },
         status: { type: 'string', enum: ['todo', 'doing', 'blocked', 'done'], description: 'Optional status filter.' },
         includeDeleted: { type: 'boolean', description: 'When true, also include soft-deleted tasks for audit.' },
         includeFullText: { type: 'boolean', description: 'When true, include full notes/outcome in list mode (still capped at 8 KiB; prefer `id` for one task).' },
+        offset: { type: 'integer', minimum: 0, description: 'Optional 0-based start offset for paging large lists (use `meta.next_offset` from the previous page).' },
+        limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Optional max number of tasks to return in this page (still bounded by 8 KiB).' },
       },
       additionalProperties: false,
     },
@@ -261,7 +263,7 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'read_board',
-    description: 'Read a member\'s tiered board (`current`, `done`, `pitfalls` in nonce-fenced JSON data). Omit `bot` to read your own board. Read-only.',
+    description: 'Read a member\'s tiered board (`current`, `done`, `pitfalls` in nonce-fenced JSON data, max 8 KiB; preserves `current` and trims oldest `done`/`pitfalls` first when over budget). Omit `bot` to read your own board. Read-only.',
     inputSchema: {
       type: 'object',
       properties: {

@@ -259,7 +259,11 @@ function makeRoomSource(initial: GroupRoomSnapshot): {
 
 function makeLegacyEntries(): readonly PanelGroupRoomEntry[] {
   const entries: PanelGroupRoomEntry[] = [
-    { kind: 'post', seq: 10, at: 1000, author: 'user', text: '@甲 先做方案', mentions: ['chat-a'], mentionNames: ['甲'] },
+    { kind: 'post', seq: 10, at: 1000, author: 'user', text: '@乙 @甲 先做方案', mentions: ['chat-b', 'chat-a'], mentionNames: ['乙', '甲'] },
+    {
+      kind: 'reply', seq: 15, at: 1500, inReplyToSeq: 10, chatId: 'chat-b', botId: 'bot-b',
+      authorName: '乙', cwd: '/tmp/ws', turnSeq: 1, output: '乙的历史回复（seq 15，<= 群级水位 18，必须继承已看）', stopReason: 'completed', durationMs: 200,
+    },
     {
       kind: 'reply', seq: 20, at: 2000, inReplyToSeq: 10, chatId: 'chat-a', botId: 'bot-a',
       authorName: '甲', cwd: '/tmp/ws', turnSeq: 1, output: '甲的新方案已完成（seq 20）', stopReason: 'completed', durationMs: 200,
@@ -385,10 +389,13 @@ describe('D158 · Reverify Mutation-Guarded Fixes', () => {
       })
     })
 
-    // 甲 (seq 20 > 18, off-screen) MUST light up green! Group watermark MUST STAY 18 (NOT 60)!
+    // 甲 (seq 20 > 18, off-screen) MUST light up green!
+    // 乙 (seq 15 <= 18, off-screen) MUST inherit legacy watermark 18 and NOT light up green (D160 weakest #1)!
+    // Group watermark MUST STAY 18 (NOT 60)!
     await waitFor(() => {
       expect(container.querySelector('[data-room-member-unread="chat-a"]')).not.toBeNull()
     })
+    expect(container.querySelector('[data-room-member-unread="chat-b"]')).toBeNull()
     expect(readGroupSeenSeqs()['grp-1']).toBe(18)
     expect(seenCalls).toHaveLength(0)
 
@@ -632,7 +639,7 @@ describe('D158 · Reverify Mutation-Guarded Fixes', () => {
         mockReplyRowRect(container, 20, -400, 100)
       })
       fireEvent.click(container.querySelector<HTMLButtonElement>('[data-room-member-pill="chat-a"]')!)
-      expect(scrollToIndexSpy).toHaveBeenCalledWith(1, { align: 'center' })
+      expect(scrollToIndexSpy).toHaveBeenCalledWith(2, { align: 'center' })
       // Before RAF runs, card is still off-screen -> still unread
       expect(container.querySelector('[data-room-member-unread="chat-a"]')).not.toBeNull()
 
