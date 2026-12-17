@@ -326,7 +326,9 @@ describe('D105 Conversation Flow Stance, Element Subtraction, Deliverables, Runn
     // 2.1.2 B: Top member strip omits redundant `默认接话` badge
     expect(pillA.querySelector('[data-room-member-host="chat-a"]')).toBeNull()
     expect(pillA.querySelector('[data-bot-avatar-badge]')).toBeNull()
-    expect(pillB.querySelector('[data-bot-avatar-badge="running"]')).not.toBeNull()
+    // D144 (2.1.6): Top-bar individual member chips drop static blue running dots; aggregate `成员 N ▾` shows running state.
+    expect(pillB.querySelector('[data-bot-avatar-badge="running"]')).toBeNull()
+    expect(container.querySelector('[data-room-members-running="1"]')).not.toBeNull()
     expect(pillB.getAttribute('data-room-member-action')).toBe('open')
 
     const composerInput = container.querySelector('[data-room-input]') as HTMLTextAreaElement

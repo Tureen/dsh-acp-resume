@@ -7072,12 +7072,13 @@ export class AcpSessionPool {
         }
         if (toolName === 'update_task') {
           const args = parseUpdateTaskArgs(rawArgs)
-          // D146 Scenario 2: While a task has an active pending handoff awaiting user approval, block status/assignee
-          // mutations so Bots cannot contradict their own `propose_handoff` (notes-only updates remain allowed).
+          // D146 Scenario 2: While a task has an active structured `propose_handoff` (`origin: 'tool'`) awaiting
+          // user approval, block status/assignee mutations so Bots cannot contradict their own handoff proposal
+          // (notes-only updates remain allowed; bare `update_task(blocked)` task transitions are unaffected).
           if (args.status !== undefined || args.assignee !== undefined) {
             const normalizedTaskId = args.id.trim().toUpperCase()
             const blockingHandoff = this.reconcileGroupHandoffs(group.id).find(
-              h => h.state === 'pending' && h.taskId === normalizedTaskId,
+              h => h.state === 'pending' && h.taskId === normalizedTaskId && h.origin === 'tool',
             )
             if (blockingHandoff !== undefined) {
               return {
