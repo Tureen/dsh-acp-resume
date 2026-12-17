@@ -276,47 +276,82 @@ export const RunningBotAnchor = memo(function RunningBotAnchor({
             <span style={styles.popoverCount}>{count}</span>
           </div>
           <div style={styles.list}>
-            {visibleItems.map((item, index) => {
-              const isActive = index === activeIndex
-              const groupLabel = item.groupName ?? t('runningAnchorDirectLabel')
-              const phaseLabel = phaseLabelFor(item.phase, t)
-              return (
-                <button
-                  key={item.chatId}
-                  type="button"
-                  role="menuitem"
-                  className="acp-running-anchor-row"
-                  style={styles.row}
-                  data-running-anchor-row={item.chatId}
-                  data-running-anchor-group={item.groupId ?? ''}
-                  data-active={isActive ? 'true' : undefined}
-                  onMouseEnter={() => { setActiveIndex(index) }}
-                  onClick={() => { handleSelectItem(item) }}
+            {(() => {
+              const sectionDefs: readonly { readonly tier: 0 | 1 | 2; readonly key: 'current' | 'other' | 'direct'; readonly label: string }[] = [
+                { tier: 0, key: 'current', label: t('runningAnchorSectionCurrent') },
+                { tier: 1, key: 'other', label: t('runningAnchorSectionOther') },
+                { tier: 2, key: 'direct', label: t('runningAnchorSectionDirect') },
+              ]
+              const indexed = visibleItems.map((item, index) => ({
+                item,
+                index,
+                tier: tierFor(item, currentGroupId),
+              }))
+              const nonEmptySections = sectionDefs
+                .map(def => ({ ...def, rows: indexed.filter(entry => entry.tier === def.tier) }))
+                .filter(sec => sec.rows.length > 0)
+              return nonEmptySections.map((section, secIdx) => (
+                <div
+                  key={section.key}
+                  style={secIdx > 0 ? styles.sectionWithDivider : styles.section}
                 >
-                  <BotAvatar
-                    botId={item.botId}
-                    chatId={item.chatId}
-                    name={item.name}
-                    avatar={item.avatar}
-                    size={22}
-                    still
-                  />
-                  <span style={styles.rowBody}>
-                    <span style={styles.rowTop}>
-                      <span style={styles.rowName}>{item.name}</span>
-                      <span style={styles.rowElapsed} data-elapsed="">
-                        {formatPanelDuration(t, Math.max(0, effectiveNow - item.startedAt))}
-                      </span>
-                    </span>
-                    <span style={styles.rowSub}>
-                      <span style={styles.rowGroup}>{groupLabel}</span>
-                      <MetaDot />
-                      <span style={styles.rowPhase}>{phaseLabel}</span>
-                    </span>
-                  </span>
-                </button>
-              )
-            })}
+                  <div
+                    style={styles.sectionHeader}
+                    data-running-anchor-section={section.key}
+                    aria-hidden="true"
+                  >
+                    {section.label}
+                  </div>
+                  {section.rows.map(({ item, index, tier }) => {
+                    const isActive = index === activeIndex
+                    const groupLabel = item.groupName ?? t('runningAnchorDirectLabel')
+                    const phaseLabel = phaseLabelFor(item.phase, t)
+                    const hoverTitle = tier === 0
+                      ? t('runningAnchorHoverCurrent', { name: item.name })
+                      : tier === 1
+                        ? t('runningAnchorHoverOther', { group: groupLabel, name: item.name })
+                        : t('runningAnchorHoverDirect', { name: item.name })
+                    return (
+                      <button
+                        key={item.chatId}
+                        type="button"
+                        role="menuitem"
+                        className="acp-running-anchor-row"
+                        style={styles.row}
+                        title={hoverTitle}
+                        data-running-anchor-row={item.chatId}
+                        data-running-anchor-group={item.groupId ?? ''}
+                        data-active={isActive ? 'true' : undefined}
+                        onMouseEnter={() => { setActiveIndex(index) }}
+                        onClick={() => { handleSelectItem(item) }}
+                      >
+                        <BotAvatar
+                          botId={item.botId}
+                          chatId={item.chatId}
+                          name={item.name}
+                          avatar={item.avatar}
+                          size={22}
+                          still
+                        />
+                        <span style={styles.rowBody}>
+                          <span style={styles.rowTop}>
+                            <span style={styles.rowName}>{item.name}</span>
+                            <span style={styles.rowElapsed} data-elapsed="">
+                              {formatPanelDuration(t, Math.max(0, effectiveNow - item.startedAt))}
+                            </span>
+                          </span>
+                          <span style={styles.rowSub}>
+                            <span style={styles.rowGroup}>{groupLabel}</span>
+                            <MetaDot />
+                            <span style={styles.rowPhase}>{phaseLabel}</span>
+                          </span>
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              ))
+            })()}
             {hiddenCount > 0 ? (
               <button
                 type="button"
@@ -448,6 +483,27 @@ const styles = {
     overflowY: 'auto',
     overscrollBehavior: 'contain',
     gap: 2,
+  },
+  section: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 2,
+  },
+  sectionWithDivider: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 2,
+    marginTop: 4,
+    paddingTop: 4,
+    borderTop: '0.5px solid var(--dsw-alias-border-l1)',
+  },
+  sectionHeader: {
+    padding: '2px 8px 1px',
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 500,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-tertiary)',
+    userSelect: 'none',
   },
   row: {
     display: 'flex',
