@@ -357,6 +357,7 @@ class StubTools extends Service {
 
 async function host(withTools = true): Promise<Context> {
   const ctx = new Context()
+  Object.defineProperty(ctx, 'invocation', { get: () => ({ peer: { principal: { kind: 'owner' } } }), configurable: true })
   await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await mountWorkingDirectoryFixture(ctx)

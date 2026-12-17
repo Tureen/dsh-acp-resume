@@ -327,6 +327,7 @@ export class BackendReadinessService implements BackendStatusService {
   private readonly cache = new Map<string, CachedBackendEntry>()
   private readonly lastAttemptAt = new Map<string, number>()
   private active: Promise<BackendStatusSnapshot> | undefined
+  private readonly restartInFlight = new Map<string, Promise<BackendStatusSnapshot>>()
   private checkedAt: number | undefined
   private readonly listeners = new Set<() => void>()
 
@@ -461,23 +462,37 @@ export class BackendReadinessService implements BackendStatusService {
     return () => { this.listeners.delete(listener) }
   }
 
-  dispose(): void { this.life.abort(); this.listeners.clear() }
+  dispose(): void { this.life.abort(); this.restartInFlight.clear(); this.listeners.clear() }
 
   /**
    * Explicitly restart a Lingee backend's per-`LINGEE_HOME` background service (20s timeout),
    * then re-probe that backend to refresh readiness (D146).
-   * Guarded strictly by `presetId === 'lingee-cli'`; on failure or timeout, throws with a safe
-   * reason and leaves the backend's current readiness row untouched.
+   * Guarded strictly by `presetId === 'lingee-cli'` and single-flight per `backendId` (D147):
+   * concurrent requests for the same backend share one child process and its resulting snapshot.
+   * On failure or timeout, throws with a safe reason and leaves the backend's current readiness row untouched.
    */
-  async restartService(backendId: string, signal?: AbortSignal): Promise<BackendStatusSnapshot> {
-    if (this.life.signal.aborted) throw new Error('acp-resume: backend detection is disposed')
+  restartService(backendId: string, signal?: AbortSignal): Promise<BackendStatusSnapshot> {
+    if (this.life.signal.aborted) return Promise.reject(new Error('acp-resume: backend detection is disposed'))
     const candidate = this.options.candidates.find(c => c.id === backendId)
     if (candidate === undefined) {
-      throw new Error(`acp-resume: unknown backend: ${backendId}`)
+      return Promise.reject(new Error(`acp-resume: unknown backend: ${backendId}`))
     }
     if (presetIdFor(candidate.id, candidate.command, candidate.args) !== 'lingee-cli') {
-      throw new Error(`acp-resume: backend ${backendId} does not support service restart`)
+      return Promise.reject(new Error(`acp-resume: backend ${backendId} does not support service restart`))
     }
+    const existing = this.restartInFlight.get(backendId)
+    if (existing !== undefined) return existing
+    const run = this.runRestartService(candidate, signal).finally(() => {
+      if (this.restartInFlight.get(backendId) === run) {
+        this.restartInFlight.delete(backendId)
+      }
+    })
+    this.restartInFlight.set(backendId, run)
+    return run
+  }
+
+  private async runRestartService(candidate: BackendCandidate, signal?: AbortSignal): Promise<BackendStatusSnapshot> {
+    const backendId = candidate.id
     const timeoutMs = this.options.serviceRestartTimeoutMs ?? SERVICE_RESTART_TIMEOUT_MS
     const deadline = AbortSignal.timeout(timeoutMs)
     const merged = signal === undefined

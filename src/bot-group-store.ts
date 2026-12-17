@@ -99,6 +99,9 @@ export const GROUP_REPLY_OUTPUT_MAX_CHARS = 32_768
 /** Maximum entries retained in one `groups/<groupId>.jsonl` file before oldest lines are trimmed. */
 export const GROUP_LOG_MAX_ENTRIES = 500
 
+/** Target entries retained after a batch trim so attachment GC runs once per trim batch rather than on every append past 500 (D147). */
+export const GROUP_LOG_TRIM_TARGET = GROUP_LOG_MAX_ENTRIES - 50
+
 /** Maximum bytes retained in one `groups/<groupId>.jsonl` file before oldest lines are trimmed (4 MiB). */
 export const GROUP_LOG_MAX_BYTES = 4 * 1024 * 1024
 
@@ -2300,6 +2303,7 @@ const GROUP_LOG_CACHE_MAX_GROUPS = 64
 export class GroupRoomLog {
   private readonly groupsDir: string
   private readonly seqByGroup = new Map<string, number>()
+  private readonly entryCountByGroup = new Map<string, number>()
   /** D113 A4: `mtimeMs:size` parsed cache aligned with `TurnLog` so idle room polls avoid re-reading/re-parsing JSONL. */
   private readonly readCache = new Map<string, { readonly stamp: string; readonly entries: readonly GroupRoomEntry[] }>()
 
@@ -2330,6 +2334,7 @@ export class GroupRoomLog {
       stamp = `${st.mtimeMs}:${st.size}`
     } catch {
       this.readCache.delete(groupId)
+      this.entryCountByGroup.delete(groupId)
       return []
     }
     const cached = this.readCache.get(groupId)
@@ -2365,6 +2370,7 @@ export class GroupRoomLog {
       }
       const prev = this.seqByGroup.get(groupId) ?? 0
       if (maxSeq > prev) this.seqByGroup.set(groupId, maxSeq)
+      this.entryCountByGroup.set(groupId, parsedEntries.length)
       if (this.readCache.size >= GROUP_LOG_CACHE_MAX_GROUPS) {
         const oldest = this.readCache.keys().next().value
         if (oldest !== undefined) this.readCache.delete(oldest)
@@ -2519,16 +2525,17 @@ export class GroupRoomLog {
         }
     mkdirSync(dirname(file), { recursive: true })
     appendFileSync(file, `${JSON.stringify(entry)}\n`, 'utf8')
+    this.entryCountByGroup.set(groupId, (this.entryCountByGroup.get(groupId) ?? 0) + 1)
     this.readCache.delete(groupId)
     this.trimIfNeeded(groupId, file)
     return entry
   }
 
-  /** Trim oldest room log lines when entry count or byte size exceeds caps (atomic rewrite), preserving latest `handoff-migrated` watermark (D145 G3) and notifying orphan attachment GC (D145 G4). */
+  /** Trim oldest room log lines in batches when entry count or byte size exceeds caps (atomic rewrite), preserving latest `handoff-migrated` watermark (D145 G3) and notifying orphan attachment GC once per trim (D145 G4 / D147). */
   private trimIfNeeded(groupId: string, file: string): void {
     try {
       const size = statSync(file).size
-      if (size <= GROUP_LOG_MAX_BYTES && (this.seqByGroup.get(groupId) ?? 0) <= GROUP_LOG_MAX_ENTRIES) return
+      if (size <= GROUP_LOG_MAX_BYTES && (this.entryCountByGroup.get(groupId) ?? 0) <= GROUP_LOG_MAX_ENTRIES) return
       const entries = this.read(groupId)
       if (entries.length <= GROUP_LOG_MAX_ENTRIES && size <= GROUP_LOG_MAX_BYTES) return
       let latestWatermark: GroupHandoffMigratedEvent | undefined
@@ -2540,7 +2547,7 @@ export class GroupRoomLog {
         }
       }
       const keptEntries = entries.length > GROUP_LOG_MAX_ENTRIES
-        ? entries.slice(entries.length - GROUP_LOG_MAX_ENTRIES)
+        ? entries.slice(entries.length - GROUP_LOG_TRIM_TARGET)
         : [...entries]
       const lines = keptEntries.map(item => JSON.stringify(item))
       let totalBytes = lines.reduce((sum, l) => sum + utf8Bytes(l) + 1, 0)
@@ -2564,6 +2571,7 @@ export class GroupRoomLog {
       const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
       writeFileSync(tmp, `${lines.join('\n')}\n`, 'utf8')
       renameSync(tmp, file)
+      this.entryCountByGroup.set(groupId, keptEntries.length)
       this.readCache.delete(groupId)
       try {
         this.onTrimmed?.(groupId, keptEntries)
@@ -2624,6 +2632,7 @@ export class GroupRoomLog {
   /** Remove the group's room log file. */
   remove(groupId: string): void {
     this.seqByGroup.delete(groupId)
+    this.entryCountByGroup.delete(groupId)
     this.readCache.delete(groupId)
     rmSync(this.pathFor(groupId), { force: true })
   }
