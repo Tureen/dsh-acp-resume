@@ -23,7 +23,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { BackendStatusService, BackendStatusSnapshot } from './backend-status.js'
 import { AcpConnectionError, AcpSteerUnsupportedError } from './connection.js'
-import { classifyStartErrorDetails, type StartErrorDetails } from './start-error.js'
+import { classifyStartErrorDetails, sanitizeStartErrorDetail, type StartErrorDetails } from './start-error.js'
 import { classifyFailure, isAuthFailure, type FailureKind } from './failure-class.js'
 import { openOrRevealHostPath, readWorkbenchFile, resolveWorkbenchPath, WorkbenchFileReadError, type WorkbenchFileErrorCode, type WorkbenchFilePreviewResult, type WorkbenchPathShell } from './workbench-file-reader.js'
 import type { LiveFrame } from './live-buffer.js'
@@ -94,6 +94,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'acp-resume/group-file-error': { readonly reason: string }
     /** Posts carrying file attachments cannot steer an in-flight member (D123 Decision #3). */
     'acp-resume/file-steer-unsupported': { readonly chatId: string; readonly name?: string }
+    /** Explicit backend service restart failed, timed out, or is unsupported for this backend (D146). */
+    'acp-resume/service-restart-failed': { readonly backend: string; readonly reason: 'unsupported' | 'timeout' | 'failed'; readonly detail?: string }
   }
 }
 
@@ -534,6 +536,39 @@ export class AcpResumePanelService extends TypertRemoteService {
     if (!this.backendStatus) return this.backends()
     const onlyStale = options?.onlyStale === true
     return this.withLiveReports(await this.backendStatus.check(onlyStale ? { onlyStale: true } : { refreshCatalog: true }))
+  }
+
+  /** Explicitly restart a Lingee backend's per-`LINGEE_HOME` background service and re-probe it (owner-only, D146). */
+  @Remote
+  async restartBackendService(backendId: string): Promise<BackendStatusSnapshot> {
+    this.requireOwnerPrincipal()
+    if (typeof backendId !== 'string' || backendId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: backendId must be a non-empty string', {})
+    }
+    const id = backendId.trim()
+    if (this.backendStatus?.restartService === undefined) {
+      throw new RemoteError('acp-resume/service-restart-failed', 'backend service restart is unavailable', {
+        backend: id,
+        reason: 'unsupported',
+      })
+    }
+    try {
+      return this.withLiveReports(await this.backendStatus.restartService(id))
+    } catch (error: unknown) {
+      if (error instanceof RemoteError) throw error
+      const msg = error instanceof Error ? error.message : String(error)
+      const reason = /does not support service restart|unknown backend/i.test(msg)
+        ? 'unsupported'
+        : /timed?\s*out/i.test(msg)
+          ? 'timeout'
+          : 'failed'
+      const detail = sanitizeStartErrorDetail(msg)
+      throw new RemoteError('acp-resume/service-restart-failed', `backend service restart ${reason}`, {
+        backend: id,
+        reason,
+        ...(detail === '' ? {} : { detail }),
+      })
+    }
   }
 
   private withLiveReports(snapshot: BackendStatusSnapshot): BackendStatusSnapshot {

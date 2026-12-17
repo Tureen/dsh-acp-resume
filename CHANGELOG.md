@@ -19,6 +19,9 @@
   - 升级 `lingee-cli` 后若本机常驻后台服务仍停留在旧版本，`initialize` 握手虽通过但 `session/new` 会报错；此前就绪探测将其判为「就绪」，建云端 Bot 失败时又误套「该环境可能未开通云端模式，请 `lingee-cli login` 后重试」。
   - 现在复用就绪检测的临时 `session/new` 探测直接前置拦截，在新建 Bot 后端下拉中灰显置不可选、标「服务需重启」、悬浮提示给出精确 CLI/服务版本号及 `lingee-cli service restart` 命令与行内「重新检测」按钮，并落盘缓存（TTL 内不重探，重启服务后点「重新检测」即亮起）。
   - 建 Bot 或发消息直接遇到版本不一致报文时（含云端/端云变体及其他报同样错误的 ACP 后端），统一精准分类为 `service-version-mismatch` 并展示「灵基后台服务版本与 CLI 不一致（CLI X / 服务 Y），请运行 `lingee-cli service restart` 后重试」，不再误归未登录或未开通云端。
+- **灵基后台服务版本与 CLI 不一致前置拦截、按 `LINGEE_HOME` 一键复制命令与「重启服务」（D146）**：
+  - 升级 `lingee-cli` 后若本机常驻后台服务仍停留在旧版本，`initialize` 握手虽通过但 `session/new` 会报错；且每个 `LINGEE_HOME` 运行各自独立的后台服务，裸跑 `lingee-cli service restart` 只会重启默认账号服务。
+  - 现在复用就绪检测的临时 `session/new` 探测直接前置拦截，在新建 Bot 后端下拉中灰显置不可选、标「服务需重启」、悬浮提示给出精确 CLI/服务版本号及带完整 `LINGEE_HOME` 的重启命令，并提供**主按钮「重启服务」**（二次确认告知会中断该环境正在运行的任务，确认后宿主按该后端配置环境执行 `lingee-cli service restart` 并自动重探至就绪；仅对灵基预置后端且处于版本不一致时显示，失败/超时保留原状态并报错）。
 - **同任务二轮乒乓运行中交接点「允许」静默无反应（D146 场景 1）**：
   - 修复 `approveGroupHandoff` 旧版按 `taskId` 判重兜底在命中新 `handoffId` 时误撞第一轮历史 `handoff-approved` 记录、导致卡片停留 `pending`、零报错且零唤醒的静默失效；同步修复受阻任务卡在存在新 `pending` 交接时仍显示陈旧「已交接给 X」的假态。
 - **Bot 提议交接与 `update_task` 互相覆盖冲突及已完成任务兜底（D146 场景 2）**：

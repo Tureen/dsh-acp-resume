@@ -156,7 +156,7 @@
 - **本地模式**（默认，`args: []`）：完整能力——支持跨进程 `session/load` 续聊、群共享域 MCP（任务/黑板/记忆）、粘贴图片、模型/思考强度切换与 `session/delete`。
 - **端云模式**（`--runtime edge`，完整能力需 `>=0.2.7`）：会话历史存云端、工具在本机执行；`0.2.7-rc.3+` 已支持群共享域 stdio MCP 与图片，自动走 `dsh://group/<id>/rules` 规则兜底。
 - **云端模式**（`--runtime cloud`，需 `>=0.2.7`）：全云端沙箱执行——跨进程 `session/load` 与 `session/delete`、图片直传云端可用；工具不在本机运行，无本地工作区/本地技能，协议拒 `mcpServers`（无群共享域），建 Bot 时提前告知。
-- **升级后重启后台服务**：升级 `lingee-cli` 后需运行 `lingee-cli service restart`，否则建 Bot 或探测时会报后台服务版本与 CLI 不一致。
+- **升级后重启后台服务**：升级 `lingee-cli` 后每个 `LINGEE_HOME` 的服务都要重启——在终端执行带变量的 `LINGEE_HOME=<path> lingee-cli service restart`（默认环境直接运行 `lingee-cli service restart`），或在 DSH 后端下拉直接点「重启服务」。
 - **模型档位与独立思考强度**：支持按 `--model`（如 `fast`/`expert`/`ultra`/`GLM-5.4`）与 `--effort`（`low`/`medium`/`high`/`default`）启动，或在 Bot 设置里读取握手 `configOptions`（`model` 与 `thought_level`）实时切换；切换运行模式（本地 / 端云 / 云端）时会提示保存并重开会话。
 - **配多个环境（不同 `LINGEE_HOME`）**：在 `backends` 下配置多份块即可（无需重复手写 `variants`）。当后端 ID 与预置名不同时，选择器会自动拼出括号区分（如 `lingee-cli` 显示为 **灵基 CLI**，`lingee-prod` 显示为 **灵基 CLI (lingee-prod)**；写 `label` 则以自定义名称为准，且自动发现不会重复添加已显式配置的同款 CLI）：
 

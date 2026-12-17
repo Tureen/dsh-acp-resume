@@ -65,7 +65,9 @@ import {
 } from './panel-chrome.tsx'
 import { formatHybridTime, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 import type { BackendStatus } from '../backend-status.ts'
+import { formatServiceRestartCommand } from '../start-error.ts'
 import { partitionOwnerChats } from '../team-view.ts'
+import { CopyCommandRow } from './workbench-error.tsx'
 import { TeamRoleCard, TeamSection } from './TeamSection.tsx'
 import { panelActionError } from './chats-source.ts'
 import { DirectChatTopbarButton, unprovisionedRolesOf } from './DirectChatLauncher.tsx'
@@ -507,13 +509,21 @@ function BackendStatusRow({ backend, visibleChats, now, t }: {
         {backend.automatic && backend.readiness === 'ready' ? (
           <p style={styles.notice}>{t(backend.id === 'agy' ? 'backendAutomaticAgyReady' : 'backendAutomaticReady')}</p>
         ) : null}
-        {backend.reason === 'service-version-mismatch' && backend.cliVersion !== undefined && backend.serviceVersion !== undefined ? (
-          <p style={styles.notice}>
-            {t('backendServiceMismatchTitleWithVersions', {
-              cliVersion: backend.cliVersion,
-              serviceVersion: backend.serviceVersion,
-            })}
-          </p>
+        {backend.reason === 'service-version-mismatch' ? (
+          <>
+            <p style={styles.notice}>
+              {backend.cliVersion !== undefined && backend.serviceVersion !== undefined
+                ? t('backendServiceMismatchTitleWithVersions', {
+                    cliVersion: backend.cliVersion,
+                    serviceVersion: backend.serviceVersion,
+                    command: formatServiceRestartCommand(backend.serviceHome),
+                  })
+                : t('backendServiceMismatchTitleGeneric', {
+                    command: formatServiceRestartCommand(backend.serviceHome),
+                  })}
+            </p>
+            <CopyCommandRow command={formatServiceRestartCommand(backend.serviceHome)} t={t} />
+          </>
         ) : backend.reason === 'login-required' && backend.loginCommand !== undefined && !(backend.automatic && backend.id === 'agy') ? (
           <p style={styles.notice}>
             {backend.loginEnvHint !== undefined
