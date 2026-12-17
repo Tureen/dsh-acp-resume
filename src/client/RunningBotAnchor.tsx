@@ -299,7 +299,6 @@ export const RunningBotAnchor = memo(function RunningBotAnchor({
                     name={item.name}
                     avatar={item.avatar}
                     size={22}
-                    badge="running"
                     still
                   />
                   <span style={styles.rowBody}>

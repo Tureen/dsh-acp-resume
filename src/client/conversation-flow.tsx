@@ -1243,19 +1243,12 @@ export interface FlowTurnRailProps {
   readonly t: PanelTranslate
 }
 
-function railSegmentColor(tone: FlowTurnRailItem['tone'], focal: boolean, inView: boolean, previewed: boolean): string {
-  // D135 C: Focal segment ALWAYS takes primary ink regardless of tone (`warning`/`running`/`error`),
-  // so the current viewport position stays unmistakably visible even across amber/running clusters.
+function railSegmentColor(_tone: FlowTurnRailItem['tone'], focal: boolean, inView: boolean, previewed: boolean): string {
+  // D149 (2.1.7): FlowTurnRail is pure position navigation (aligned with DSH) — no semantic tone coloring.
+  // Status indicators live in right-rail amber badge, left-rail blue dot, and the running anchor pill.
   if (focal) return 'var(--dsw-alias-label-primary)'
-  switch (tone) {
-    case 'running': return 'var(--dsw-alias-state-business-primary)'
-    case 'error': return 'var(--dsw-alias-state-error-primary)'
-    case 'warning': return 'var(--dsw-alias-state-warn-primary)'
-    case 'post':
-    case 'reply':
-      if (previewed || inView) return 'var(--dsw-alias-label-tertiary)'
-      return 'var(--dsw-alias-border-l4, var(--dsw-alias-border-l3))'
-  }
+  if (previewed || inView) return 'var(--dsw-alias-label-tertiary)'
+  return 'var(--dsw-alias-border-l4, var(--dsw-alias-border-l3))'
 }
 
 /**

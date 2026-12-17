@@ -193,6 +193,10 @@ export interface AcpConnection {
   readonly agentInfo?: AcpAgentInfo
   /** Latest session title reported by `session_info_update` on this connection (`null` = explicitly cleared, `undefined` = unreported; D58 Step 4). */
   readonly sessionTitle?: string | null
+  /** Latest cumulative session credits reported via Kiro `_meta.kiro.session_usage` (D148). */
+  readonly kiroSessionCredits?: number
+  /** Slash commands advertised by the agent at handshake or via `available_commands_update` (2.1.7 协议层先行；后端报了再接 UI). */
+  readonly availableCommands?: readonly AcpAvailableCommand[]
   /** Register an observer for out-of-turn work-class `session/update` events after session open (1.9.4 P0). */
   setOutOfTurnObserver?(observer: ((event: TurnEvent) => void) | undefined): void
   /**
@@ -448,6 +452,43 @@ function planEntries(entries: readonly { content: string; status?: PlanEntry['st
   }))
 }
 
+/** One ACP slash command advertised by the agent (2.1.7 协议层先行；后端报了再接 UI). */
+export interface AcpAvailableCommand {
+  readonly name: string
+  readonly description: string
+  readonly inputHint?: string
+}
+
+/**
+ * Parse `availableCommands` from an ACP `initialize` / `session/new` / `session/load` reply or
+ * an `available_commands_update` notification. Returns `undefined` when absent or `null`.
+ */
+export function parseAvailableCommands(payload: unknown): readonly AcpAvailableCommand[] | undefined {
+  if (!isRecord(payload)) return undefined
+  const rawList = Array.isArray(payload.availableCommands)
+    ? payload.availableCommands
+    : (isRecord(payload.agentCapabilities) && Array.isArray(payload.agentCapabilities.availableCommands)
+        ? payload.agentCapabilities.availableCommands
+        : undefined)
+  if (rawList === undefined) return undefined
+  const parsed: AcpAvailableCommand[] = []
+  for (const item of rawList) {
+    if (!isRecord(item) || typeof item.name !== 'string') continue
+    const name = item.name.trim()
+    if (name === '') continue
+    const description = typeof item.description === 'string' ? item.description.trim() : ''
+    const inputHint = isRecord(item.input) && typeof item.input.hint === 'string' && item.input.hint.trim() !== ''
+      ? item.input.hint.trim()
+      : undefined
+    parsed.push({
+      name,
+      description,
+      ...(inputHint === undefined ? {} : { inputHint }),
+    })
+  }
+  return Object.freeze(parsed)
+}
+
 /** Extract Kiro's vendor context-window occupancy from `session_info_update._meta.kiro` (`kind: 'context_usage'`, D87). */
 function kiroContextUsage(update: Extract<SessionUpdate, { sessionUpdate: 'session_info_update' }>): { readonly usedPercent: number; readonly threshold?: number } | undefined {
   const meta = update._meta
@@ -462,6 +503,36 @@ function kiroContextUsage(update: Extract<SessionUpdate, { sessionUpdate: 'sessi
     ? rawThreshold
     : undefined
   return { usedPercent: rawPercent, ...(threshold === undefined ? {} : { threshold }) }
+}
+
+/**
+ * Extract Kiro's session credits from `_meta.kiro` (`kind: 'session_usage'` or nested `session_usage` / `sessionUsage`, D148).
+ * Returns a finite non-negative number of credits when present, or `undefined` otherwise.
+ */
+export function kiroSessionCredits(meta: unknown): number | undefined {
+  if (!isRecord(meta)) return undefined
+  const kiro = meta.kiro
+  if (!isRecord(kiro)) return undefined
+  const nested = isRecord(kiro.session_usage)
+    ? kiro.session_usage
+    : isRecord(kiro.sessionUsage)
+      ? kiro.sessionUsage
+      : undefined
+  if (kiro.kind !== 'session_usage' && nested === undefined) return undefined
+  const candidates = [
+    nested?.credits,
+    nested?.totalCredits,
+    nested?.usedCredits,
+    nested?.used,
+    kiro.credits,
+    kiro.totalCredits,
+    kiro.usedCredits,
+    kiro.sessionCredits,
+  ]
+  for (const val of candidates) {
+    if (typeof val === 'number' && Number.isFinite(val) && val >= 0) return val
+  }
+  return undefined
 }
 
 /**
@@ -981,9 +1052,18 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
     if (settings !== undefined) settingsReport = { ...settings, at: Date.now() }
   }
   let kiroCompactionThreshold: number | undefined
+  let latestKiroCredits: number | undefined
+  // 2.1.7 协议层先行：存握手与 `available_commands_update` 报出的斜杠命令，后端报了再接 UI。
+  let availableCommands: readonly AcpAvailableCommand[] | undefined
+  const observeAvailableCommands = (payload: unknown): void => {
+    const parsed = parseAvailableCommands(payload)
+    if (parsed !== undefined) availableCommands = parsed
+  }
   const observeSessionInfo = (update: Extract<SessionUpdate, { sessionUpdate: 'session_info_update' }>): void => {
     const kiroUsage = kiroContextUsage(update)
     if (kiroUsage?.threshold !== undefined) kiroCompactionThreshold = kiroUsage.threshold
+    const credits = kiroSessionCredits(update._meta)
+    if (credits !== undefined) latestKiroCredits = credits
     if (update.title === null) {
       sessionTitle = null
     } else if (typeof update.title === 'string') {
@@ -996,6 +1076,8 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
       const update = params.update
       if (params.sessionId === remoteSessionId && update.sessionUpdate === 'config_option_update') {
         observeSettings(update)
+      } else if (update.sessionUpdate === 'available_commands_update' && (remoteSessionId === undefined || params.sessionId === remoteSessionId)) {
+        observeAvailableCommands(update)
       } else if (update.sessionUpdate === 'session_info_update' && (remoteSessionId === undefined || params.sessionId === remoteSessionId)) {
         observeSessionInfo(update)
       }
@@ -1046,8 +1128,14 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
           let event = acpTurnEvent(update, turnEventSeq + 1)
           // Kiro emits `summarizationThreshold` right after `session/new` (and after prompt settle),
           // omitting it on in-turn `context_usage` updates: carry the session threshold forward (D87).
-          if (event?.kind === 'usage' && event.usage.kind === 'percent' && event.usage.threshold === undefined && kiroCompactionThreshold !== undefined) {
-            event = { ...event, usage: { ...event.usage, threshold: kiroCompactionThreshold } }
+          if (event?.kind === 'usage' && event.usage.kind === 'percent') {
+            const withThreshold = event.usage.threshold === undefined && kiroCompactionThreshold !== undefined
+              ? { ...event.usage, threshold: kiroCompactionThreshold }
+              : event.usage
+            const withCredits = withThreshold.cost === undefined && latestKiroCredits !== undefined
+              ? { ...withThreshold, cost: { amount: latestKiroCredits, currency: 'credits' } }
+              : withThreshold
+            if (withCredits !== event.usage) event = { ...event, usage: withCredits }
           }
           if (event !== undefined) {
             turnEventSeq = event.seq
@@ -1145,6 +1233,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
         remoteDelete = readSessionManagement(init).delete ? 'supported' : undefined
         agentCapabilities = readAgentCapabilities(init)
         agentInfo = readAgentInfo(init)
+        observeAvailableCommands(init)
         if (open.mode === 'probe') {
           if (open.probeCatalog === true && remoteDelete === 'supported' && !flags.cancelled) {
             // D123 Decision #1: Best-effort minimal temporary session to read `configOptions`,
@@ -1269,6 +1358,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
           }
           remoteSessionId = returned
           observeSettings(session)
+          observeAvailableCommands(session)
         } else {
           startupStage = 'load-session'
           if (init.agentCapabilities?.loadSession !== true) {
@@ -1299,6 +1389,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
             })
           }
           observeSettings(loaded)
+          observeAvailableCommands(loaded)
         }
         const warn = (message: string): void => {
           try { spec.onError?.(new Error(message), 'error') } catch { /* sink cannot replace the failure */ }
@@ -1469,6 +1560,8 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
       }
     },
     get settingsReport() { return settingsReport },
+    get kiroSessionCredits() { return latestKiroCredits },
+    get availableCommands() { return availableCommands },
     get processSettled(): boolean {
       return processOutcome !== undefined || processFailure !== undefined
     },
@@ -1685,6 +1778,8 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
           break
         }
         settleTurn()
+        const promptCredits = kiroSessionCredits((promptResult as { readonly _meta?: unknown })._meta)
+        if (promptCredits !== undefined) latestKiroCredits = promptCredits
         const stopReason = acpStopReason(promptResult.stopReason)
         diagnostic = terminalDiagnostic(promptResult.stopReason, latestPermission)
         return { output: turnOutput(), stopReason, diagnostic }

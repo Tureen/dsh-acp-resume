@@ -41,7 +41,7 @@ export type PanelMethod =
   | 'workbenchChatOptions' | 'workbenchSetChatModel' | 'workbenchSetChatEffort' | 'workbenchBackendOptions'
   | 'workbenchState' | 'workbenchGroupPosts'
   | 'workbenchCreateBot' | 'workbenchUpdateBot' | 'workbenchReadBotMemory' | 'workbenchAppendBotMemory' | 'workbenchStartBotChat' | 'workbenchDeleteBot'
-  | 'workbenchCreateGroup' | 'workbenchUpdateGroup' | 'workbenchAddGroupMember' | 'workbenchAddGroupBot' | 'workbenchRemoveGroupMember' | 'workbenchDeleteGroup' | 'workbenchPostGroupMessage' | 'workbenchRetryGroupReply' | 'workbenchApproveHandoff' | 'workbenchIgnoreHandoff'
+  | 'workbenchCreateGroup' | 'workbenchUpdateGroup' | 'workbenchAddGroupMember' | 'workbenchAddGroupBot' | 'workbenchRemoveGroupMember' | 'workbenchDeleteGroup' | 'workbenchPostGroupMessage' | 'workbenchRetryGroupReply' | 'workbenchApproveHandoff' | 'workbenchIgnoreHandoff' | 'workbenchWakeTaskMember' | 'workbenchGroupQuota'
   | 'workbenchGroupDomain' | 'workbenchClearGroupBoard' | 'workbenchPurgeGroupTask' | 'workbenchReadFile' | 'workbenchOpenPath'
   | 'workbenchUploadGroupImage' | 'workbenchReadGroupImage' | 'workbenchUploadChatImage' | 'workbenchReadChatImage'
   | 'workbenchUploadGroupFile' | 'workbenchUploadChatFile'

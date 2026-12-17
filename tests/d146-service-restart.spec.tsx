@@ -21,7 +21,6 @@
  * @module dsh-acp-resume/tests/d146-service-restart.spec
  */
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ReactNode } from 'react'
@@ -91,8 +90,7 @@ import { formatWorkbenchActionError } from '../src/client/workbench-error-format
 import { CreateBotModal } from '../src/client/WorkbenchModals.tsx'
 import { nodeSpawn } from './helpers/node-spawn.ts'
 
-const req = createRequire(import.meta.url)
-const { spawnSubprocess } = (await import(req.resolve('@deepseek-ai/dsh-subprocess-local/src/spawn.ts'))) as {
+const { spawnSubprocess } = (await import('@deepseek-ai/dsh-subprocess-local/src/spawn.ts')) as {
   spawnSubprocess: (spec: SubprocessSpawnSpec) => SubprocessHandle
 }
 

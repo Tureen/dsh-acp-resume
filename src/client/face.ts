@@ -17,6 +17,13 @@ import type { BlocksOmitted, TurnPlan, TurnUsage } from '../turn-events.ts'
 import type { BackendSelectableOptions } from '../chat-options.ts'
 export type { BackendSelectableOptions }
 
+/** One ACP slash command projected from the live backend (2.1.7 协议层先行；后端报了再接 UI). */
+export interface PanelAvailableCommand {
+  readonly name: string
+  readonly description: string
+  readonly inputHint?: string
+}
+
 /**
  * One chat as `acpResume/list` returns it. Mirrors the host `PooledChatInfo`
  * (src/pool.ts); restated because the browser half must not reach the node half.
@@ -25,6 +32,8 @@ export interface PanelChat {
   readonly connectionId?: string
   readonly currentModel?: string
   readonly currentEffort?: string
+  /** ACP slash commands reported by the live backend (2.1.7 协议层先行；后端报了再接 UI). */
+  readonly availableCommands?: readonly PanelAvailableCommand[]
   readonly chatId: string
   readonly remoteSessionId: string
   readonly cwd: string
@@ -472,6 +481,27 @@ export interface PanelUsage {
   readonly resetsAt?: number
   readonly fetchedAt: number
   readonly error?: string
+}
+
+/** One backend block inside the D148 group context popover quota view. */
+export interface PanelGroupBackendQuota {
+  readonly backend: string
+  readonly label: string
+  readonly kind: 'codex' | 'kiro' | 'lingee' | 'agy' | 'custom'
+  readonly memberNames: readonly string[]
+  readonly usage: PanelUsage
+  readonly spent: {
+    readonly turns: number
+    readonly tokens?: number
+    readonly credits?: number
+  }
+}
+
+/** Response of `workbenchGroupQuota` (D148). */
+export interface PanelGroupQuotaResponse {
+  readonly groupId: string
+  readonly fetchedAt: number
+  readonly backends: readonly PanelGroupBackendQuota[]
 }
 
 /** One valid workspace team shown in the sidebar switcher (D57; structural twin of host `PanelTeamOption`). */

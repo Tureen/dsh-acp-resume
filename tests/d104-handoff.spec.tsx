@@ -605,7 +605,9 @@ describe('D104 Client UI + D105 §0 Left-Rail Mini Avatars & Exception-Only Head
     expect(container.querySelector('[data-room-handoff-bar]')).toBeNull()
     expect(container.querySelector('[data-room-handoff-trace="ho-1"]')?.getAttribute('data-room-handoff-state')).toBe('pending')
     expect(container.querySelector('[data-decision-handoff="ho-1"]')).not.toBeNull()
-    expect(container.querySelector('[data-domain-task-handoff="T-1"]')).not.toBeNull()
+    // D149 Scheme A: Task with pending handoff shows quiet "待拍板 ↗" jump link in Kanban (no duplicate approve button)
+    expect(container.querySelector('[data-domain-task-pending-link="T-1"]')).not.toBeNull()
+    expect(container.querySelector('[data-domain-task-handoff="T-1"]')).toBeNull()
 
     // Click `[允许]` in right-rail decision center -> calls RPC with handoffId!
     await act(async () => {

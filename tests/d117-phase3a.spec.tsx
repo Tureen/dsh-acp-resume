@@ -640,11 +640,16 @@ describe('D117 Phase 3a — Compaction UI, Context Ring title, Bot session ident
       <SharedDomainPanel
         domain={domain}
         wide
+        onApprovePendingHandoff={async () => {}}
+        onIgnorePendingHandoff={async () => {}}
         t={t}
       />,
     )
-    const hint = container.querySelector('[data-decision-expired-hint="T-1"]')
-    expect(hint?.textContent).toBe('交接提议已过期，可直接 @评审员')
+    // D149 Scheme A: expired handoffs render as actionable cards (手动允许 + 忽略) in "待你拍板" instead of buttonless zombie text
+    expect(container.querySelector('[data-decision-expired="ho-exp-1"]')).not.toBeNull()
+    expect(container.querySelector('[data-decision-expired-tag="ho-exp-1"]')?.textContent).toBe('已过期')
+    expect(container.querySelector('[data-decision-manual-approve="ho-exp-1"]')).not.toBeNull()
+    expect(container.querySelector('[data-decision-ignore="ho-exp-1"]')).not.toBeNull()
   })
 
   it('BotSettingsModal displays remoteSessionId, 「自 … 未更换」, and 「换新会话」 button', async () => {

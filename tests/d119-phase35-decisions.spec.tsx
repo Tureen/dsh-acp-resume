@@ -305,12 +305,13 @@ describe('Phase 3.5 — Prerequisite-blocked separation & todo-assignee zero-wak
         blockedReason: '缺少用户签字授权',
       }, peers).task
 
-      // Host projection: decisionCount === 1 (ONLY B; A is waiting on prerequisite C -> excluded!)
+      // D149 Scheme A: Host projection excludes static blocked tasks from decisionCount (only actionable handoffs count),
+      // while blockedTaskCount still counts non-prerequisite blocked task B (= 1) and excludes prerequisite-blocked A!
       const projected = pool.projectGroup(pool.listGroups().find(g => g.id === group.id)!)
-      expect(projected.decisionCount).toBe(1)
+      expect(projected.decisionCount).toBeUndefined()
       expect(projected.blockedTaskCount).toBe(1)
 
-      // Client SharedDomainPanel: "待你拍板 (1)" contains ONLY B; A is in Kanban "等待中" showing "等：只读探索脚本"
+      // Client SharedDomainPanel: A is in Kanban "等待中" showing "等：只读探索脚本", B is in Kanban "受阻", ZERO zombie cards in "待你拍板"
       const snap1: GroupDomainSnapshot = {
         status: 'ready',
         tasksRevision: 3,
@@ -330,9 +331,8 @@ describe('Phase 3.5 — Prerequisite-blocked separation & todo-assignee zero-wak
           t={t}
         />,
       )
-      const decisionsEl = container.querySelector('[data-shared-domain-section="decisions"]')!
-      expect(decisionsEl.getAttribute('data-decision-count')).toBe('1')
-      expect(container.querySelector(`[data-decision-blocked-task="${taskB.id}"]`)).not.toBeNull()
+      expect(container.querySelector('[data-shared-domain-section="decisions"]')).toBeNull()
+      expect(container.querySelector(`[data-domain-task-group="blocked"] [data-domain-task="${taskB.id}"]`)).not.toBeNull()
       expect(container.querySelector(`[data-decision-blocked-task="${taskA.id}"]`)).toBeNull()
 
       const waitingGroup = container.querySelector('[data-domain-task-group="waiting"]')!
@@ -341,7 +341,7 @@ describe('Phase 3.5 — Prerequisite-blocked separation & todo-assignee zero-wak
       expect(cardA).not.toBeNull()
       expect(cardA.textContent).toContain('等：只读探索脚本')
 
-      // A2: Adding 1 pending handoff -> "待你拍板 (2)"
+      // A2: Adding 1 pending handoff -> "待你拍板 (1)"
       const pendingHo: PanelGroupHandoff = {
         handoffId: 'ho-pending-1',
         fromChatId: chatA,
@@ -365,7 +365,7 @@ describe('Phase 3.5 — Prerequisite-blocked separation & todo-assignee zero-wak
           t={t}
         />,
       )
-      expect(container.querySelector('[data-shared-domain-section="decisions"]')!.getAttribute('data-decision-count')).toBe('2')
+      expect(container.querySelector('[data-shared-domain-section="decisions"]')!.getAttribute('data-decision-count')).toBe('1')
 
       // A3: C transitions to `done` -> A leaves "等待中", still NOT in "待你拍板", and stored A remains `blocked` (no auto state mutation)
       const taskCDone = store.updateTask(group.id, { kind: 'bot', chatId: chatA, name: '架构师' }, {
@@ -393,7 +393,7 @@ describe('Phase 3.5 — Prerequisite-blocked separation & todo-assignee zero-wak
         />,
       )
       expect(container.querySelector('[data-domain-task-group="waiting"]')).toBeNull()
-      expect(container.querySelector('[data-shared-domain-section="decisions"]')!.getAttribute('data-decision-count')).toBe('1')
+      expect(container.querySelector('[data-shared-domain-section="decisions"]')).toBeNull()
       expect(container.querySelector(`[data-decision-blocked-task="${taskA.id}"]`)).toBeNull()
       expect(container.querySelector(`[data-domain-task-group="todo"] [data-domain-task="${taskA.id}"]`)).not.toBeNull()
     } finally {
@@ -709,7 +709,8 @@ describe('D120 — Handoff Closed Loop (turn-header injection, claim/decline MCP
       const expiredNow = ho2.createdAt + GROUP_HANDOFF_TTL_MS + 60_000
       const afterExpire = pool.reconcileGroupHandoffs(group.id, expiredNow).find(h => h.handoffId === ho2.handoffId)!
       expect(afterExpire.state).toBe('expired')
-      expect(pool.projectGroup(pool.listGroups().find(g => g.id === group.id)!).decisionCount).toBeUndefined()
+      // D149 Scheme A: actionable expired handoff stays in "待你拍板" (手动允许 / 忽略) until resolved
+      expect(pool.projectGroup(pool.listGroups().find(g => g.id === group.id)!).decisionCount).toBe(1)
 
       // Render GroupRoomView with the expired trace and click [手动允许]
       const roomEntries = new GroupRoomLog(join(dir, 'registry.json'))

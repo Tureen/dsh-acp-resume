@@ -55,7 +55,7 @@ import type { BackendSelectableOptions, ChatOptions, Selection, SessionChoices }
 import type { AcpAgentCapabilities, AcpConnection, AcpSessionSpec, AcpSteerMode, AcpSteerResult, OpenAcpMode } from './connection.js'
 import { AcpConnectionError, AcpSteerUnsupportedError, isLoadSessionMissing, openAcpAdmin, openAcpConnection } from './connection.js'
 import { classifyStartErrorDetails, extractDeepErrorDetail, extractExitCode, parseServiceVersionMismatch, sanitizeStartErrorDetail, StartBotDiagnosticError } from './start-error.js'
-import { presetIdFor } from './backend-presets.js'
+import { presetIdFor, resolveBackendDisplayLabel } from './backend-presets.js'
 import { openCodexConnection } from './connection-codex.js'
 import type { MainContextBridge } from './main-context-bridge.js'
 import {
@@ -328,6 +328,38 @@ export interface ApproveGroupHandoffResult {
   readonly wake?: Promise<void>
 }
 
+/** Input for {@link AcpSessionPool.wakeGroupTaskMember} (D149 Scheme A: human-initiated Kanban task wake/reassign). */
+export interface WakeGroupTaskMemberInput {
+  readonly groupId: string
+  readonly taskId: string
+  readonly targetChatId: string
+  readonly backendStatus?: BackendStatusSnapshot
+  readonly signal?: AbortSignal
+}
+
+/** Result of {@link AcpSessionPool.wakeGroupTaskMember} (D149 Scheme A). */
+export interface WakeGroupTaskMemberResult {
+  readonly post: GroupUserPost
+  readonly task: GroupTaskRecord
+  readonly previousAssigneeChatId?: string
+  readonly previousAssigneeName?: string
+  readonly wakes: readonly Promise<void>[]
+}
+
+/** Per-backend consumption & identity summary for one group's D148 quota view. */
+export interface GroupQuotaBackendEntry {
+  readonly backend: string
+  readonly label: string
+  readonly kind: 'codex' | 'kiro' | 'lingee' | 'agy' | 'custom'
+  readonly protocol: 'acp' | 'codex'
+  readonly memberNames: readonly string[]
+  readonly spent: {
+    readonly turns: number
+    readonly tokens?: number
+    readonly credits?: number
+  }
+}
+
 /** Per-member sendability projection for right-rail decision center & busy/unavailable honesty (D116). */
 export interface GroupMemberAvailability {
   readonly busy: boolean
@@ -421,6 +453,8 @@ export interface PooledChatInfo {
   /** Live backend-reported setting, omitted once the process is released. */
   readonly currentModel?: string
   readonly currentEffort?: string
+  /** ACP slash commands reported by the live backend (2.1.7 协议层先行；后端报了再接 UI). */
+  readonly availableCommands?: readonly import('./connection.js').AcpAvailableCommand[]
   /** Lets the panel discard an open selector when the live connection changes. */
   readonly connectionId?: string
   /** Current prompt state, kept only in pool memory and omitted after settlement (D15). */
@@ -683,9 +717,9 @@ export interface PoolOptions {
   readonly backendStatus?: () => BackendStatusSnapshot
   /** Host admission for new chats, independent of existing chats' saved bindings. */
   readonly dispatch?: {
-    select(backend?: string, signal?: AbortSignal): string | Promise<string>
+    select(backend?: string, signal?: AbortSignal, options?: { readonly explicitModel?: string }): string | Promise<string>
     /** Like `select`, plus whether the configured default was replaced because its executable was not found. */
-    route?(backend?: string, signal?: AbortSignal): DispatchRoute | Promise<DispatchRoute>
+    route?(backend?: string, signal?: AbortSignal, options?: { readonly explicitModel?: string }): DispatchRoute | Promise<DispatchRoute>
     executable?(backend: string): string | undefined
     model?(backend: string): string | undefined
     /** CLI version observed by startup detection, when available (D51). */
@@ -1697,8 +1731,12 @@ export class AcpSessionPool {
     const chat = this.live.get(chatId)
     if (!chat || chat.closing || chat.conn.processSettled) return {}
     const report = chat.conn.settingsReport
-    return { connectionId: chat.conn.id, ...(report?.model && { currentModel: report.model }),
-      ...(report?.effort && { currentEffort: report.effort }) }
+    return {
+      connectionId: chat.conn.id,
+      ...(report?.model && { currentModel: report.model }),
+      ...(report?.effort && { currentEffort: report.effort }),
+      ...(chat.conn.availableCommands !== undefined && { availableCommands: chat.conn.availableCommands }),
+    }
   }
 
   /** Add attention, completion, persisted usage fallback, and memory-only team projections (`role` / `team` / `latestTurn`); reuses the single cached turn-log read. */
@@ -1973,7 +2011,7 @@ export class AcpSessionPool {
     const spec = this.backends.get(targetName)!
     const effortKind = effortKindFor({ protocol: spec.protocol, command: spec.specBase.command, args: spec.rawArgs })
     const defaults = this.effectiveDefaultsFor(spec)
-    const choices = spec.protocol === 'codex' ? undefined : this.choicesForBackend(targetName)
+    const choices = this.choicesForBackend(targetName)
     const effortLevels = effortLevelsFor(effortKind)
     const requestedModel = model?.trim() || undefined
     const effectiveModel = requestedModel ?? defaults.model ?? choices?.model?.current
@@ -2028,11 +2066,39 @@ export class AcpSessionPool {
   ): Promise<BackendSelectableOptions> {
     const initial = this.backendOptions(backendId, model)
     const cleanModel = model?.trim() || undefined
+    const spec = this.backends.get(initial.backend)
+    if (spec === undefined) return initial
+    if (spec.protocol === 'codex') {
+      if (initial.model !== undefined && initial.model.options.length > 0) return initial
+      const configHash = this.backendConfigHash(initial.backend) ?? ''
+      const backendNegKey = `${initial.backend}::${configHash}::*`
+      const failedAt = this.modelProbeFailedAt.get(backendNegKey)
+      if (failedAt !== undefined && Date.now() - failedAt < 60_000) return initial
+      const flightKey = `${initial.backend}::codex-models`
+      const existingFlight = this.modelProbeInFlight.get(flightKey)
+      if (existingFlight !== undefined) return existingFlight
+      const task = (async (): Promise<BackendSelectableOptions> => {
+        try {
+          const { probeCodexChoices } = await import('./backend-verification.js')
+          const probedChoices = await probeCodexChoices(spec, AbortSignal.timeout(10_000))
+          if (probedChoices !== undefined) {
+            this.seedBackendChoices(initial.backend, probedChoices)
+          } else {
+            this.modelProbeFailedAt.set(backendNegKey, Date.now())
+          }
+        } catch {
+          this.modelProbeFailedAt.set(backendNegKey, Date.now())
+        }
+        return this.backendOptions(initial.backend, cleanModel)
+      })().finally(() => {
+        if (this.modelProbeInFlight.get(flightKey) === task) this.modelProbeInFlight.delete(flightKey)
+      })
+      this.modelProbeInFlight.set(flightKey, task)
+      return task
+    }
     if (initial.protocol !== 'acp' || initial.effortKnownForModel === true) {
       return initial
     }
-    const spec = this.backends.get(initial.backend)
-    if (spec === undefined || spec.protocol === 'codex') return initial
 
     const configHash = this.backendConfigHash(initial.backend) ?? ''
     const negKey = `${initial.backend}::${configHash}::${cleanModel ?? ''}`
@@ -2257,12 +2323,17 @@ export class AcpSessionPool {
     assertUsableCwd('acp-resume', 'chat cwd', cwd)
     const label = options.label?.trim() ?? ''
     const dispatch = this.opts.dispatch
+    const botIdForRoute = options.botId?.trim() || undefined
+    const explicitModelForRoute = botIdForRoute !== undefined
+      ? (this.registry.getBot(botIdForRoute)?.model?.trim() || undefined)
+      : undefined
+    const routeOptions = explicitModelForRoute === undefined ? undefined : { explicitModel: explicitModelForRoute }
     const routed: DispatchRoute | Promise<DispatchRoute> = dispatch === undefined
       ? { backend: options.backend ?? DEFAULT_BACKEND }
       : dispatch.route !== undefined
-        ? dispatch.route(options.backend, signal)
+        ? dispatch.route(options.backend, signal, routeOptions)
         : (() => {
-            const picked = dispatch.select(options.backend, signal)
+            const picked = dispatch.select(options.backend, signal, routeOptions)
             return typeof picked === 'string' ? { backend: picked } : picked.then(backend => ({ backend }))
           })()
     const route = routed instanceof Promise ? await routed : routed
@@ -3961,7 +4032,9 @@ export class AcpSessionPool {
       throw new GroupHostUnavailableError('backend-unready', targetName)
     }
     const status = backendSnapshot?.backends.find(b => b.id === backendName)
-    if (status !== undefined && !isBackendSelectableInPicker(status)) {
+    const botExplicitModel = entry.botId !== undefined ? this.registry.getBot(entry.botId)?.model?.trim() : undefined
+    const hasExplicitModel = botExplicitModel !== undefined && botExplicitModel !== ''
+    if (status !== undefined && !isBackendSelectableInPicker(status, { allowModelRequired: hasExplicitModel })) {
       if (status.reason === 'missing-executable') {
         throw new GroupHostUnavailableError('backend-missing', targetName)
       }
@@ -4562,7 +4635,9 @@ export class AcpSessionPool {
         if (st.reason === 'missing-executable') {
           return { ok: false, kind: 'backend-unavailable', detail: 'not-installed' }
         }
-        if (st.readiness === 'unavailable' || st.readiness === 'needs-configuration') {
+        const botExplicitModel = entry.botId !== undefined ? this.registry.getBot(entry.botId)?.model?.trim() : undefined
+        const hasExplicitModel = botExplicitModel !== undefined && botExplicitModel !== ''
+        if (st.readiness === 'unavailable' || (st.readiness === 'needs-configuration' && !(st.reason === 'model-required' && hasExplicitModel))) {
           return { ok: false, kind: 'backend-unavailable', detail: st.reason ?? 'backend-unready' }
         }
       }
@@ -5011,6 +5086,200 @@ export class AcpSessionPool {
     })
     return this.reconcileGroupHandoffs(groupId).find(h => h.handoffId === found.handoffId)
       ?? { ...found, state: 'ignored', resolvedBy: 'user', reason: 'user-ignored' }
+  }
+
+  /**
+   * Human-initiated Kanban task wake or reassignment (D149 Scheme A):
+   * - Completely decoupled from `pending` handoff proposals: works on plain `todo`, `blocked` after
+   *   ignoring/expiring a handoff, or self-blocked tasks without fabricating or mutating any `ignored`
+   *   handoff audit record.
+   * - Strictly human-driven (D116): only called from an explicit user click on a Kanban card; transfers
+   *   ownership (`blocked -> doing`), supersedes any active `pending` handoff on that task if reassigned,
+   *   and dispatches one explicit user `@target` post via `postToGroupRoom`.
+   */
+  wakeGroupTaskMember(input: WakeGroupTaskMemberInput): WakeGroupTaskMemberResult {
+    this.assertLive()
+    const groupId = input.groupId.trim()
+    const normTaskId = input.taskId.trim().toUpperCase()
+    const targetChatId = input.targetChatId.trim()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) {
+      throw new GroupHandoffError('invalid-group', `unknown group ${groupId}`)
+    }
+    if (!group.members.some(m => m.chatId === targetChatId)) {
+      throw new GroupHandoffError('invalid-target', `chat ${targetChatId} is not a member of group ${groupId}`)
+    }
+    const peers = this.buildGroupPeers(group)
+    const targetPeer = peers.find(p => p.chatId === targetChatId)
+    if (targetPeer === undefined) {
+      throw new GroupHandoffError('invalid-target', `unknown member ${targetChatId}`)
+    }
+
+    const taskSnap = this.groupTasks.snapshot(groupId)
+    const sourceTask = taskSnap.active.find(t => t.id === normTaskId)
+    if (sourceTask === undefined) {
+      throw new GroupHandoffError('source-not-found', `task ${normTaskId} not found in group ${groupId}`)
+    }
+    if (sourceTask.status !== 'todo' && sourceTask.status !== 'blocked') {
+      throw new GroupHandoffError('task-not-actionable', `task ${sourceTask.id} is ${sourceTask.status} and cannot be woken`, targetPeer.name)
+    }
+
+    const sendability = this.diagnoseMemberSendability(targetChatId, input.backendStatus)
+    if (!sendability.ok) {
+      if (sendability.kind === 'busy') {
+        throw new GroupHandoffError('target-busy', `member ${targetPeer.name} is busy`, targetPeer.name)
+      }
+      throw new GroupHandoffError(
+        'backend-unavailable',
+        `member ${targetPeer.name} backend is unavailable (${sendability.detail})`,
+        targetPeer.name,
+        sendability.detail,
+      )
+    }
+
+    const transferred = this.groupTasks.transferOwnershipOnHandoff(
+      groupId,
+      sourceTask.id,
+      sourceTask.version,
+      targetPeer,
+      '用户',
+    )
+    const updatedTask = transferred.task
+    const isReassign = transferred.previousAssigneeChatId !== undefined && transferred.previousAssigneeChatId !== targetPeer.chatId
+    if (isReassign) {
+      this.markPendingHandoffsSupersededForTask(groupId, updatedTask, 'task-reassigned', '用户')
+      this.groupLog.append(groupId, {
+        kind: 'system',
+        at: Date.now(),
+        event: 'task-transferred',
+        chatId: targetPeer.chatId,
+        authorName: targetPeer.name,
+        taskId: updatedTask.id,
+        previousAssigneeChatId: transferred.previousAssigneeChatId,
+        ...(transferred.previousAssigneeName === undefined ? {} : { previousAssigneeName: transferred.previousAssigneeName }),
+        summary: `${updatedTask.title} 已由用户改派给 ${targetPeer.name}`,
+      })
+    }
+
+    const safeTitle = Array.from(updatedTask.title.replace(/[@＠]/g, '').trim()).slice(0, 48).join('')
+    const postText = isReassign
+      ? `@${targetPeer.name} 改派给你处理「${safeTitle}」`
+      : `@${targetPeer.name} 请处理「${safeTitle}」`
+    const posted = this.postToGroupRoom(groupId, postText, {
+      explicitMentions: [targetPeer.chatId],
+      ...(input.backendStatus === undefined ? {} : { backendStatus: input.backendStatus }),
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    })
+    return {
+      post: posted.post,
+      task: updatedTask,
+      ...(transferred.previousAssigneeChatId === undefined ? {} : { previousAssigneeChatId: transferred.previousAssigneeChatId }),
+      ...(transferred.previousAssigneeName === undefined ? {} : { previousAssigneeName: transferred.previousAssigneeName }),
+      wakes: posted.wakes,
+    }
+  }
+
+  /**
+   * Deduplicated per-backend identity + group-local cumulative consumption for D148 quota view.
+   * Includes ONLY backends used by at least one current member of `groupId` (never unrelated configured backends).
+   */
+  groupQuotaBackends(groupId: string): readonly GroupQuotaBackendEntry[] {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) {
+      throw new Error(`acp-resume: unknown group ${groupId}`)
+    }
+    const grouped = new Map<string, {
+      readonly backend: string
+      readonly memberNames: string[]
+      readonly chatIds: Set<string>
+    }>()
+    for (const member of group.members) {
+      const entry = this.registry.get(member.chatId)
+      if (entry === undefined) continue
+      const backend = entry.backend ?? DEFAULT_BACKEND
+      let bucket = grouped.get(backend)
+      if (bucket === undefined) {
+        bucket = { backend, memberNames: [], chatIds: new Set<string>() }
+        grouped.set(backend, bucket)
+      }
+      bucket.memberNames.push(this.displayNameForMember(entry))
+      bucket.chatIds.add(entry.chatId)
+    }
+    if (grouped.size === 0) return []
+
+    const entries = this.groupLog.read(groupId)
+    const turnsByChat = new Map<string, number>()
+    const tokensByChat = new Map<string, number>()
+    const loggedCreditsByChat = new Map<string, number>()
+    for (const item of entries) {
+      if (item.kind !== 'reply') continue
+      turnsByChat.set(item.chatId, (turnsByChat.get(item.chatId) ?? 0) + 1)
+      if (item.usage !== undefined) {
+        if (item.usage.kind !== 'percent' && Number.isFinite(item.usage.used) && item.usage.used > 0) {
+          tokensByChat.set(item.chatId, (tokensByChat.get(item.chatId) ?? 0) + item.usage.used)
+        }
+        if (
+          item.usage.cost !== undefined
+          && item.usage.cost.currency === 'credits'
+          && Number.isFinite(item.usage.cost.amount)
+          && item.usage.cost.amount > 0
+        ) {
+          const prev = loggedCreditsByChat.get(item.chatId) ?? 0
+          if (item.usage.cost.amount > prev) loggedCreditsByChat.set(item.chatId, item.usage.cost.amount)
+        }
+      }
+    }
+
+    const classifyKind = (backendId: string, spec?: BackendSpec): GroupQuotaBackendEntry['kind'] => {
+      if (spec?.protocol === 'codex') return 'codex'
+      const cmd = spec?.specBase.command ?? ''
+      const args = spec?.specBase.args
+      if (presetIdFor(backendId, cmd, args) === 'lingee-cli') return 'lingee'
+      const stem = cmd.trim().split(/[/\\]/).pop()?.replace(/\.(exe|cmd|bat|mjs|cjs|js)$/i, '').toLowerCase() ?? ''
+      const idLow = backendId.trim().toLowerCase()
+      if (stem === 'kiro-cli' || idLow === 'kiro' || idLow === 'kiro-cli') return 'kiro'
+      if (stem === 'agy' || idLow === 'agy') return 'agy'
+      if (stem === 'codex' || idLow === 'codex') return 'codex'
+      if (stem === 'lingee-cli' || idLow.startsWith('lingee')) return 'lingee'
+      return 'custom'
+    }
+
+    const out: GroupQuotaBackendEntry[] = []
+    for (const bucket of grouped.values()) {
+      const spec = this.backends.get(bucket.backend)
+      const protocol: 'acp' | 'codex' = spec?.protocol ?? 'acp'
+      const kind = classifyKind(bucket.backend, spec)
+      const label = resolveBackendDisplayLabel({
+        id: bucket.backend,
+        command: spec?.specBase.command ?? '',
+        args: spec?.specBase.args,
+      }) ?? bucket.backend
+      let turns = 0
+      let tokens = 0
+      let credits = 0
+      for (const chatId of bucket.chatIds) {
+        turns += turnsByChat.get(chatId) ?? 0
+        tokens += tokensByChat.get(chatId) ?? 0
+        const liveCredits = this.live.get(chatId)?.conn.kiroSessionCredits ?? 0
+        const loggedCredits = loggedCreditsByChat.get(chatId) ?? 0
+        credits += Math.max(liveCredits, loggedCredits)
+      }
+      const roundedCredits = Math.round(credits * 100) / 100
+      out.push({
+        backend: bucket.backend,
+        label,
+        kind,
+        protocol,
+        memberNames: bucket.memberNames,
+        spent: {
+          turns,
+          ...(tokens > 0 ? { tokens } : {}),
+          ...(roundedCredits > 0 ? { credits: roundedCredits } : {}),
+        },
+      })
+    }
+    return out
   }
 
   /**
@@ -6635,15 +6904,19 @@ export class AcpSessionPool {
     const allTasks = [...taskSnap.active, ...taskSnap.deleted]
     const handoffs = this.reconcileGroupHandoffs(group.id)
     const pendingHandoffs = handoffs.filter(h => h.state === 'pending')
-    const linkedPendingTaskIds = new Set(
-      pendingHandoffs.map(h => h.taskId).filter((id): id is string => typeof id === 'string' && id !== ''),
+    const closedTaskIds = new Set(
+      allTasks
+        .filter(t => t.deletedAt !== undefined || t.status === 'done')
+        .map(t => t.id),
     )
-    // D119 Phase 3.5: decisionCount counts ONLY pending handoffs + blocked tasks that require human action
-    // (missing permission / info / decision). Tasks blocked on a prerequisite task (`blockedOn` pointing to
-    // another task) are excluded because the user should NOT act on them.
+    const activeExpiredHandoffs = handoffs.filter(
+      h => h.state === 'expired' && (h.taskId === undefined || h.taskId === '' || !closedTaskIds.has(h.taskId)),
+    )
+    // D149 Scheme A: "待你拍板" (`decisionCount`) counts ONLY actionable handoff proposals (`pending` +
+    // non-closed `expired`). Static `blocked` tasks remain in Kanban "受阻" with independent human-initiated
+    // wake/reassign actions so ignoring a handoff clears the amber badge and NEVER resurrects a zombie card.
     const blocked = taskSnap.active.filter(t => t.status === 'blocked' && !isTaskBlockedOnPrerequisite(t, allTasks)).length
-    const actionableBlocked = taskSnap.active.filter(t => isTaskDecisionActionable(t, allTasks, linkedPendingTaskIds)).length
-    const decisionCount = pendingHandoffs.length + actionableBlocked
+    const decisionCount = pendingHandoffs.length + activeExpiredHandoffs.length
     const attentionCount = this.projectGroupAttentionNotices(group.id, handoffs).length
     let latestReplySeq = 0
     for (const entry of this.groupLog.read(group.id)) {

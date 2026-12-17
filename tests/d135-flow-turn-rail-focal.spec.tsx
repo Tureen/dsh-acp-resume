@@ -103,8 +103,8 @@ describe('D135 C · FlowTurnRail focal segment indicator', () => {
       const bar5 = segs()[5]!.querySelector('span') as HTMLElement
       expect(bar2.style.background).toBe('var(--dsw-alias-label-primary)')
       expect(bar2.style.width).toBe('18px')
-      // Non-focal warning segment 5 keeps warning tone!
-      expect(bar5.style.background).toBe('var(--dsw-alias-state-warn-primary)')
+      // D149 (2.1.7): Non-focal warning segment 5 renders neutral gray (no semantic amber coloring on rail)
+      expect(bar5.style.background).toBe('var(--dsw-alias-border-l4, var(--dsw-alias-border-l3))')
 
       // ② Scroll to turn 3 (`running` tone): focal overrides `running` too!
       act(() => {
@@ -123,7 +123,8 @@ describe('D135 C · FlowTurnRail focal segment indicator', () => {
       expect(activeSegs().map(el => el.getAttribute('data-turn-rail-segment'))).toEqual(['5'])
       expect(inViewSegs().map(el => el.getAttribute('data-turn-rail-segment'))).toEqual(['5', '6', '7'])
       // Segment 3 (now non-focal) returns to running blue!
-      expect((segs()[3]!.querySelector('span') as HTMLElement).style.background).toBe('var(--dsw-alias-state-business-primary)')
+      // D149 (2.1.7): Non-focal running segment 3 renders neutral gray (no semantic blue coloring on rail)
+      expect((segs()[3]!.querySelector('span') as HTMLElement).style.background).toBe('var(--dsw-alias-border-l4, var(--dsw-alias-border-l3))')
     } finally {
       rafSpy.mockRestore()
     }

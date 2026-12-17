@@ -178,10 +178,26 @@ export interface BackendStatusService {
  *   `service-version-mismatch`, `needs-configuration`, uncached `probe-timeout`/`backend-unready`, or unconfigured
  *   auto-discovered out-of-range CLIs) stay disabled.
  */
-export function isBackendSelectableInPicker(row: BackendStatus): boolean {
+export function isBackendSelectableInPicker(
+  row: BackendStatus,
+  options?: { readonly allowModelRequired?: boolean },
+): boolean {
   if (row.readiness === 'ready') return true
   if (row.configured && (row.reason === 'unsupported-version' || row.reason === 'custom-unverified')) {
     return true
   }
+  if (options?.allowModelRequired === true && row.reason === 'model-required') {
+    return true
+  }
   return false
+}
+
+/**
+ * Whether a backend row can serve account/rate-limit usage reads (D148 + 2.1.7 Codex model-required):
+ * `ready` backends, plus `needs-configuration / model-required` backends whose CLI handshake already
+ * succeeded and only lack a default `model` (reading account rate limits does not require a model).
+ */
+export function isBackendEligibleForUsage(row: BackendStatus): boolean {
+  return row.readiness === 'ready'
+    || (row.readiness === 'needs-configuration' && row.reason === 'model-required')
 }

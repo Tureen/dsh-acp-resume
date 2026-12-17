@@ -132,6 +132,35 @@ export interface PanelGroupHandoffResult {
   readonly noOp?: boolean
 }
 
+/** Result of human-initiated Kanban task wake / reassign over RPC (D149 Scheme A). */
+export interface PanelWakeTaskMemberResult {
+  readonly post: GroupUserPost
+  readonly task: GroupTaskRecord
+  readonly previousAssigneeChatId?: string
+  readonly previousAssigneeName?: string
+}
+
+/** One backend block in the D148 group context popover quota view. */
+export interface PanelGroupBackendQuota {
+  readonly backend: string
+  readonly label: string
+  readonly kind: 'codex' | 'kiro' | 'lingee' | 'agy' | 'custom'
+  readonly memberNames: readonly string[]
+  readonly usage: BackendUsage
+  readonly spent: {
+    readonly turns: number
+    readonly tokens?: number
+    readonly credits?: number
+  }
+}
+
+/** Response of {@link AcpResumePanel.workbenchGroupQuota} (D148). */
+export interface PanelGroupQuotaResponse {
+  readonly groupId: string
+  readonly fetchedAt: number
+  readonly backends: readonly PanelGroupBackendQuota[]
+}
+
 /** Snapshot of one group's shared work items, per-member boards, handoffs, and member availability over RPC (D101-B / D101-C / D116). */
 export interface PanelGroupDomainResponse {
   readonly groupId: string
@@ -1624,6 +1653,97 @@ export class AcpResumePanelService extends TypertRemoteService {
       }
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not ignore handoff', {})
     }
+  }
+
+  /** Human-initiated Kanban task member wake or reassignment (D149 Scheme A; zero auto-wake, decoupled from pending handoffs). */
+  @Remote
+  workbenchWakeTaskMember(
+    groupId: string,
+    taskId: string,
+    targetChatId: string,
+  ): PanelWakeTaskMemberResult {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
+    }
+    if (typeof taskId !== 'string' || taskId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: taskId must be a non-empty string', {})
+    }
+    if (typeof targetChatId !== 'string' || targetChatId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: targetChatId must be a non-empty string', {})
+    }
+    try {
+      const result = this.pool.wakeGroupTaskMember({
+        groupId: groupId.trim(),
+        taskId: taskId.trim(),
+        targetChatId: targetChatId.trim(),
+        ...(this.backendStatus === undefined ? {} : { backendStatus: this.backendStatus.snapshot() }),
+      })
+      return {
+        post: result.post,
+        task: result.task,
+        ...(result.previousAssigneeChatId === undefined ? {} : { previousAssigneeChatId: result.previousAssigneeChatId }),
+        ...(result.previousAssigneeName === undefined ? {} : { previousAssigneeName: result.previousAssigneeName }),
+      }
+    } catch (error: unknown) {
+      if (error instanceof GroupHandoffError) {
+        throw new RemoteError('acp-resume/handoff-rejected', error.message, {
+          reason: error.reason,
+          ...(error.targetName === undefined ? {} : { targetName: error.targetName }),
+          ...(error.detail === undefined ? {} : { detail: error.detail }),
+        })
+      }
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not wake task member', {})
+    }
+  }
+
+  /** Read per-backend quota + group-local cumulative spent for ONLY backends used by this group (D148; active click only). */
+  @Remote
+  async workbenchGroupQuota(groupId: string, refresh?: boolean): Promise<PanelGroupQuotaResponse> {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
+    }
+    if (refresh !== undefined && typeof refresh !== 'boolean') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: refresh must be a boolean', {})
+    }
+    const cleanId = groupId.trim()
+    let entries
+    try {
+      entries = this.pool.groupQuotaBackends(cleanId)
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'unknown group', {})
+    }
+    const now = Date.now()
+    const backends = await Promise.all(entries.map(async (entry): Promise<PanelGroupBackendQuota> => {
+      let usage: BackendUsage
+      if (entry.protocol === 'codex' && this.usageService !== undefined) {
+        try {
+          const rows = await this.usageService.read({ backend: entry.backend, ...(refresh === true ? { refresh: true } : {}) })
+          usage = rows[0] ?? { backend: entry.backend, protocol: 'codex', status: 'error', fetchedAt: now, error: 'no quota data returned' }
+        } catch (error: unknown) {
+          usage = {
+            backend: entry.backend,
+            protocol: 'codex',
+            status: 'error',
+            fetchedAt: now,
+            error: error instanceof Error ? error.message : String(error),
+          }
+        }
+      } else {
+        usage = { backend: entry.backend, protocol: entry.protocol, status: 'unsupported', fetchedAt: now }
+      }
+      const statusLabel = this.backendStatus?.snapshot().backends.find(r => r.id === entry.backend)?.label
+      return {
+        backend: entry.backend,
+        label: statusLabel !== undefined && statusLabel.trim() !== '' ? statusLabel.trim() : entry.label,
+        kind: entry.kind,
+        memberNames: entry.memberNames,
+        usage,
+        spent: entry.spent,
+      }
+    }))
+    return { groupId: cleanId, fetchedAt: now, backends }
   }
 
   /** Stop ONLY one in-flight standalone workbench / group member chat without disturbing sibling bots (D100 Round-3). */

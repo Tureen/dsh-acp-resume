@@ -229,6 +229,8 @@ export interface MainMonitorWorkbenchActions {
   }) => Promise<{ readonly alreadyApproved: boolean; readonly noOp?: boolean }>
   /** Persist an `ignored` decision for a pending handoff (D116 #18). */
   readonly ignoreGroupHandoff?: (groupId: string, handoffId: string) => Promise<void>
+  readonly wakeGroupTaskMember?: (groupId: string, taskId: string, targetChatId: string) => Promise<void>
+  readonly readGroupQuota?: (groupId: string, refresh?: boolean) => Promise<import('./face.ts').PanelGroupQuotaResponse>
   /** D101-G: Read-only workspace-contained text file preview for standalone workbench Markdown links. */
   readonly readFile?: (chatId: string, path: string) => Promise<WorkbenchFilePreviewData>
   /** D101-G: Reveal or open a file path on the host OS via `session/openWorkspacePath`. */
@@ -3131,6 +3133,12 @@ function MainMonitorView({
             onIgnoreHandoff={workbench.ignoreGroupHandoff === undefined
               ? undefined
               : (groupId, handoffId) => workbench.ignoreGroupHandoff!(groupId, handoffId)}
+            onWakeTaskMember={workbench.wakeGroupTaskMember === undefined
+              ? undefined
+              : (groupId, taskId, targetChatId) => workbench.wakeGroupTaskMember!(groupId, taskId, targetChatId)}
+            onReadGroupQuota={workbench.readGroupQuota === undefined
+              ? undefined
+              : (groupId, refresh) => workbench.readGroupQuota!(groupId, refresh)}
             locateRunningChat={locateChatRequest?.groupId === selectedGroup.id ? locateChatRequest : undefined}
             onStopMember={workbench.stopChat === undefined
               ? undefined

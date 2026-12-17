@@ -645,13 +645,14 @@ describe('D116 Block B — Right-Rail Top "待你拍板 (N)" & Room Quiet Trace 
       }),
     )
 
-    // 1. Right-rail top "待你拍板 (3)" merges 2 pending handoffs + 1 blocked task
+    // 1. D149 Scheme A: Right-rail top "待你拍板 (2)" holds ONLY actionable pending handoffs (T-9 lives in Kanban "受阻" without zombie duplication)
     const decSection = container.querySelector('[data-shared-domain-section="decisions"]')
     expect(decSection).not.toBeNull()
-    expect(decSection!.getAttribute('data-decision-count')).toBe('3')
+    expect(decSection!.getAttribute('data-decision-count')).toBe('2')
     expect(container.querySelector('[data-decision-handoff="ho-busy"]')).not.toBeNull()
     expect(container.querySelector('[data-decision-handoff="ho-unavail"]')).not.toBeNull()
-    expect(container.querySelector('[data-decision-blocked-task="T-9"]')).not.toBeNull()
+    expect(container.querySelector('[data-decision-blocked-task="T-9"]')).toBeNull()
+    expect(container.querySelector('[data-domain-task-group="blocked"] [data-domain-task="T-9"]')).not.toBeNull()
 
     // 2. Always-visible busy reason (NO hover required!) + subtle risk tag on `ho-busy`
     expect(container.querySelector('[data-decision-busy-reason="ho-busy"]')?.textContent).toContain('测试员 正在回复')
@@ -1424,7 +1425,8 @@ describe('D116 Verify-2 Mutation Guards (B1, M5, M6, L5, L6)', () => {
       const projected = pool.projectGroup(pool.listGroups().find(g => g.id === group.id)!)
       expect(projected.pendingHandoffCount).toBeUndefined()
       expect(projected.blockedTaskCount).toBe(1)
-      expect(projected.decisionCount).toBe(1)
+      // D149 Scheme A: static self-blocked task stays in Kanban "受阻" (no zombie card in "待你拍板")
+      expect(projected.decisionCount).toBeUndefined()
 
       // Direct approve on existing task without pending handoff throws truthful `no-pending-handoff`, NOT "已不存在"!
       try {
@@ -1468,10 +1470,9 @@ describe('D116 Verify-2 Mutation Guards (B1, M5, M6, L5, L6)', () => {
           t,
         }),
       )
-      expect(container.querySelector('[data-shared-domain-section="decisions"]')?.getAttribute('data-decision-count')).toBe('1')
-      const selfNote = container.querySelector(`[data-decision-self-blocked="${selfBlocked.id}"]`)
-      expect(selfNote).not.toBeNull()
-      expect(selfNote!.textContent).toBe('等你处理：等待用户提供日志路径')
+      // D149 Scheme A: self-blocked task renders cleanly in Kanban "受阻" with ZERO zombie card in "待你拍板" and ZERO dead `[请 … 接手]` buttons!
+      expect(container.querySelector('[data-shared-domain-section="decisions"]')).toBeNull()
+      expect(container.querySelector(`[data-domain-task-group="blocked"] [data-domain-task="${selfBlocked.id}"]`)).not.toBeNull()
       expect(container.querySelector(`[data-decision-task-approve="${selfBlocked.id}"]`)).toBeNull()
       expect(container.querySelector(`[data-domain-task-handoff="${selfBlocked.id}"]`)).toBeNull()
     } finally {

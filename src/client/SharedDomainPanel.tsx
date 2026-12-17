@@ -30,8 +30,6 @@ import { BotAvatar, type BotAvatarBadgeKind } from './bot-avatar.tsx'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import { AcpMarkdownLinks, type OpenWorkspacePathFn, type WorkbenchFilePreviewRequest } from './markdown-links.tsx'
 import {
-  isTaskBlockedOnPrerequisite,
-  isTaskDecisionActionable,
   resolveTaskHandoffTarget,
   resolveTaskPrerequisite,
 } from '../task-handoff-target.ts'
@@ -1110,6 +1108,13 @@ const TaskItemCard = memo(function TaskItemCard({
   handoffApproving = false,
   handoffError,
   onApproveHandoff,
+  pendingDecisionHandoffId,
+  onJumpToDecision,
+  wakeTarget,
+  wakeTargetUnavailableReason,
+  reassignMembers,
+  wakingTask = false,
+  onWakeMember,
   onRequestPurge,
   onJumpToPost,
   t,
@@ -1127,6 +1132,16 @@ const TaskItemCard = memo(function TaskItemCard({
   readonly handoffApproving?: boolean
   readonly handoffError?: string
   readonly onApproveHandoff?: (task: PanelGroupTask, targetChatId: string) => void
+  /** D149 Scheme A: Linked active pending handoff id; renders a quiet "待拍板 ↗" link instead of a duplicate button. */
+  readonly pendingDecisionHandoffId?: string
+  readonly onJumpToDecision?: (handoffId: string) => void
+  /** D149 Scheme A: Primary member to wake from Kanban (decoupled from pending handoffs). */
+  readonly wakeTarget?: SharedDomainHandoffMember
+  readonly wakeTargetUnavailableReason?: string
+  /** D149 Scheme A: Other group members offered under `⋯` "改派给…" for todo/blocked tasks. */
+  readonly reassignMembers?: readonly SharedDomainHandoffMember[]
+  readonly wakingTask?: boolean
+  readonly onWakeMember?: (task: PanelGroupTask, targetChatId: string) => void
   readonly onRequestPurge: (task: PanelGroupTask) => void
   readonly onJumpToPost?: (seq: number) => void
   readonly t: PanelTranslate
@@ -1174,9 +1189,30 @@ const TaskItemCard = memo(function TaskItemCard({
     const out: MenuEntry[] = []
     if (canExpand) out.push({ id: 'toggle-detail', label: t(expanded ? 'taskCollapseDetail' : 'taskExpandDetail') })
     if (hasJump) out.push({ id: 'jump-post', label: t('sharedDomainJumpToPost') })
-    if (canPurge) out.push({ id: 'purge', label: t('taskPurgeAction'), danger: true })
+    const canOfferReassign = !deleted
+      && (task.status === 'todo' || task.status === 'blocked')
+      && !isWaitingPrerequisite
+      && pendingDecisionHandoffId === undefined
+      && onWakeMember !== undefined
+      && reassignMembers !== undefined
+      && reassignMembers.length > 0
+    if (canOfferReassign) {
+      if (out.length > 0) out.push({ type: 'separator', id: 'reassign-sep' })
+      out.push({ type: 'label', id: 'reassign-label', text: t('taskReassignGroupLabel') })
+      for (const member of reassignMembers) {
+        out.push({
+          id: `reassign:${member.chatId}`,
+          label: t('taskReassignToAction', { name: member.name }),
+          disabled: member.busy || wakingTask,
+        })
+      }
+    }
+    if (canPurge) {
+      if (canOfferReassign) out.push({ type: 'separator', id: 'purge-sep' })
+      out.push({ id: 'purge', label: t('taskPurgeAction'), danger: true })
+    }
     return out
-  }, [canExpand, canPurge, expanded, hasJump, t])
+  }, [canExpand, canPurge, deleted, expanded, hasJump, isWaitingPrerequisite, onWakeMember, pendingDecisionHandoffId, reassignMembers, t, task.status, wakingTask])
 
   const visualStatus = prerequisite !== undefined ? 'todo' : task.status
   const cardStyle: CSSProperties = {
@@ -1204,6 +1240,7 @@ const TaskItemCard = memo(function TaskItemCard({
         setMenuOpen(false)
         if (id === 'toggle-detail') setExpanded(v => !v)
         else if (id === 'jump-post' && task.sourcePostSeq !== undefined) onJumpToPost?.(task.sourcePostSeq)
+        else if (id.startsWith('reassign:')) onWakeMember?.(task, id.slice('reassign:'.length))
         else if (id === 'purge') onRequestPurge(task)
       }}
       anchor={(
@@ -1349,29 +1386,74 @@ const TaskItemCard = memo(function TaskItemCard({
         </span>
       </div>
 
-      {/* D104: Lightweight handoff approval button on actionable tasks assigned to an idle peer (synced with reply card). */}
-      {!deleted && (task.status === 'todo' || task.status === 'blocked') && handoffTarget !== undefined && (handoffApproved || (!handoffTarget.busy && onApproveHandoff !== undefined)) ? (
-        <div style={styles.taskHandoffRow} data-domain-task-handoff-row={task.id}>
-          {handoffApproved ? (
-            <span style={styles.taskHandoffApproved} data-domain-task-handoff-approved={task.id}>
-              {t('roomHandoffApproved', { name: handoffTarget.name })}
-            </span>
-          ) : (
+      {/* D149 Scheme A: Pending handoff shows a quiet jump link to top "待你拍板" (no duplicate button);
+          non-pending todo/blocked tasks expose decoupled human-initiated "唤起 <负责人>" button;
+          pre-D116 fallback remains when `onWakeMember` is absent and `handoffTarget` is supplied. */}
+      {!deleted && (task.status === 'todo' || task.status === 'blocked') && !isWaitingPrerequisite ? (
+        pendingDecisionHandoffId !== undefined ? (
+          <div style={styles.taskHandoffRow} data-domain-task-handoff-row={task.id}>
+            <Button
+              size="sm"
+              variant="ghost"
+              style={styles.boardLinkBtn}
+              data-domain-task-pending-link={task.id}
+              onClick={() => { onJumpToDecision?.(pendingDecisionHandoffId) }}
+            >
+              {t('taskPendingDecisionLink')}
+            </Button>
+          </div>
+        ) : onWakeMember !== undefined && wakeTarget !== undefined ? (
+          <div style={styles.taskHandoffRow} data-domain-task-handoff-row={task.id}>
             <Button
               size="sm"
               variant={task.status === 'blocked' ? 'primary' : 'outline'}
               style={styles.taskHandoffBtn}
-              disabled={handoffApproving}
-              data-domain-task-handoff={task.id}
+              disabled={wakeTarget.busy || wakeTargetUnavailableReason !== undefined || wakingTask}
+              data-domain-task-wake={task.id}
+              data-domain-task-wake-target={wakeTarget.chatId}
               data-domain-task-handoff-tone={task.status === 'blocked' ? 'primary' : 'outline'}
-              onClick={() => { onApproveHandoff?.(task, handoffTarget.chatId) }}
+              onClick={() => { onWakeMember(task, wakeTarget.chatId) }}
             >
-              {handoffApproving
-                ? t('roomHandoffApproving')
-                : t('roomHandoffTaskButton', { name: handoffTarget.name })}
+              {wakingTask
+                ? t('taskWakingButton')
+                : t('taskWakeButton', { name: wakeTarget.name })}
             </Button>
-          )}
-        </div>
+            {wakeTarget.busy ? (
+              <p style={styles.decisionStatusNote} data-domain-task-wake-busy={task.id}>
+                {t('roomHandoffErrorBusy', { name: wakeTarget.name })}
+              </p>
+            ) : wakeTargetUnavailableReason !== undefined ? (
+              <p style={styles.decisionUnavailableNote} data-domain-task-wake-unavailable={task.id}>
+                {t('roomHandoffErrorBackendUnavailable', {
+                  name: wakeTarget.name,
+                  detail: formatBackendUnavailableDetail(wakeTargetUnavailableReason, t),
+                })}
+              </p>
+            ) : null}
+          </div>
+        ) : handoffTarget !== undefined && (handoffApproved || (!handoffTarget.busy && onApproveHandoff !== undefined)) ? (
+          <div style={styles.taskHandoffRow} data-domain-task-handoff-row={task.id}>
+            {handoffApproved ? (
+              <span style={styles.taskHandoffApproved} data-domain-task-handoff-approved={task.id}>
+                {t('roomHandoffApproved', { name: handoffTarget.name })}
+              </span>
+            ) : (
+              <Button
+                size="sm"
+                variant={task.status === 'blocked' ? 'primary' : 'outline'}
+                style={styles.taskHandoffBtn}
+                disabled={handoffApproving}
+                data-domain-task-handoff={task.id}
+                data-domain-task-handoff-tone={task.status === 'blocked' ? 'primary' : 'outline'}
+                onClick={() => { onApproveHandoff?.(task, handoffTarget.chatId) }}
+              >
+                {handoffApproving
+                  ? t('roomHandoffApproving')
+                  : t('roomHandoffTaskButton', { name: handoffTarget.name })}
+              </Button>
+            )}
+          </div>
+        ) : null
       ) : null}
       {handoffError !== undefined ? (
         <p style={styles.taskHandoffErr} role="alert" data-domain-task-handoff-error={task.id}>
@@ -1729,6 +1811,8 @@ export interface SharedDomainPanelProps {
   readonly onApprovePendingHandoff?: (handoff: PanelGroupHandoff, options?: { readonly manualOverride?: boolean; readonly assistOnly?: boolean }) => Promise<void>
   /** Persist an `ignored` decision for a pending handoff (D116 #18). */
   readonly onIgnorePendingHandoff?: (handoffId: string) => Promise<void>
+  /** Human-initiated Kanban task wake / reassign (D149 Scheme A: decoupled from pending handoffs). */
+  readonly onWakeTaskMember?: (task: PanelGroupTask, targetChatId: string) => Promise<void>
   readonly onClearBoard?: (chatId: string) => Promise<void>
   readonly onPurgeTask?: (taskId: string) => Promise<void>
   readonly onJumpToPost?: (seq: number) => void
@@ -1756,6 +1840,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   onApproveTaskHandoff,
   onApprovePendingHandoff,
   onIgnorePendingHandoff,
+  onWakeTaskMember,
   onClearBoard,
   onPurgeTask,
   onJumpToPost,
@@ -1778,7 +1863,9 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   const [pendingPurgeTask, setPendingPurgeTask] = useState<PanelGroupTask | undefined>(undefined)
   const [actionBusy, setActionBusy] = useState(false)
   const [approvingTasks, setApprovingTasks] = useState<ReadonlySet<string>>(() => new Set())
+  const [wakingTasks, setWakingTasks] = useState<ReadonlySet<string>>(() => new Set())
   const [taskHandoffErrors, setTaskHandoffErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const [localHighlightedHandoffId, setLocalHighlightedHandoffId] = useState<string | undefined>(undefined)
   const [approvingHandoffs, setApprovingHandoffs] = useState<ReadonlySet<string>>(() => new Set())
   const [ignoringHandoffs, setIgnoringHandoffs] = useState<ReadonlySet<string>>(() => new Set())
   const [handoffErrors, setHandoffErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
@@ -1891,6 +1978,44 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
         })
       })
   }, [approvingTasks, onApproveTaskHandoff, t])
+
+  const handleWakeTaskMember = useCallback((task: PanelGroupTask, targetChatId: string) => {
+    if (onWakeTaskMember === undefined || wakingTasks.has(task.id)) return
+    setWakingTasks(prev => new Set(prev).add(task.id))
+    setTaskHandoffErrors(prev => {
+      if (!prev.has(task.id)) return prev
+      const next = new Map(prev)
+      next.delete(task.id)
+      return next
+    })
+    void onWakeTaskMember(task, targetChatId)
+      .catch((error: unknown) => {
+        const msg = error instanceof Error && error.message.trim() !== ''
+          ? error.message
+          : t('roomHandoffErrorGeneric')
+        setTaskHandoffErrors(prev => new Map(prev).set(task.id, msg))
+      })
+      .finally(() => {
+        setWakingTasks(prev => {
+          if (!prev.has(task.id)) return prev
+          const next = new Set(prev)
+          next.delete(task.id)
+          return next
+        })
+      })
+  }, [onWakeTaskMember, t, wakingTasks])
+
+  const handleJumpToDecision = useCallback((handoffId: string) => {
+    setLocalHighlightedHandoffId(handoffId)
+    const root = scrollRef.current
+    if (root !== null) {
+      const el = root.querySelector<HTMLElement>(`[data-decision-handoff="${handoffId}"]`)
+      el?.scrollIntoView?.({ block: 'nearest' })
+    }
+    setTimeout(() => {
+      setLocalHighlightedHandoffId(curr => (curr === handoffId ? undefined : curr))
+    }, 1_800)
+  }, [])
 
   // Track non-done -> done transitions to play a 200ms Kanban settle animation (reduced-motion safe via CSS).
   const prevStatusByIdRef = useRef<Map<string, PanelGroupTask['status']>>(new Map())
@@ -2039,23 +2164,30 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
     () => (snap.handoffs ?? []).filter(h => h.state === 'pending'),
     [snap.handoffs],
   )
+  const closedTaskIds = useMemo(
+    () => new Set(allTasks.filter(item => item.deletedAt !== undefined || item.status === 'done').map(item => item.id)),
+    [allTasks],
+  )
+  // D149 Scheme A: Top "待你拍板" holds ONLY actionable handoff proposals (`pending` + non-closed `expired`).
+  // Ignored / bot-declined / static blocked tasks NEVER resurrect here as buttonless zombie cards.
+  const expiredHandoffs = useMemo(
+    () => (snap.handoffs ?? []).filter(
+      h => h.state === 'expired' && (h.taskId === undefined || h.taskId === '' || !closedTaskIds.has(h.taskId)),
+    ),
+    [closedTaskIds, snap.handoffs],
+  )
   const botDeclinedHandoffs = useMemo(
     () => (snap.handoffs ?? []).filter(h => h.state === 'bot-declined').slice(-3).reverse(),
     [snap.handoffs],
   )
-  const linkedPendingTaskIds = useMemo(
-    () => new Set(pendingHandoffs.map(h => h.taskId).filter((id): id is string => id !== undefined && id !== '')),
-    [pendingHandoffs],
-  )
-  // D119 Phase 3.5 + D120: `decisionCount` counts ONLY pending handoffs + blocked tasks that require
-  // human action (missing permission / info / decision). Tasks blocked on a prerequisite task (`blockedOn`
-  // pointing to another task) and `bot-declined` / `expired` handoffs are excluded because the user should
-  // not be pressured to act on them (no amber count / no highlight).
-  const decisionBlockedTasks = useMemo(
-    () => kanbanGroups.blocked.filter(task => isTaskDecisionActionable(task, allTasks, linkedPendingTaskIds)),
-    [allTasks, kanbanGroups.blocked, linkedPendingTaskIds],
-  )
-  const decisionCount = pendingHandoffs.length + decisionBlockedTasks.length
+  const pendingHandoffByTaskId = useMemo(() => {
+    const map = new Map<string, PanelGroupHandoff>()
+    for (const h of pendingHandoffs) {
+      if (h.taskId !== undefined && h.taskId !== '') map.set(h.taskId, h)
+    }
+    return map
+  }, [pendingHandoffs])
+  const decisionCount = pendingHandoffs.length + expiredHandoffs.length
   const attentionNotices = snap.attentionNotices ?? []
 
   // D116 Block C: When switching into a group with pending decisions, calmly scroll to & highlight
@@ -2082,8 +2214,27 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
     return () => { clearTimeout(timer) }
   }, [decisionCount, decisionFocusNonce])
 
-  const resolveBlockedTaskTarget = useCallback((task: PanelGroupTask): SharedDomainHandoffMember | undefined => {
-    return resolveTaskHandoffTarget(task, task.updatedBy.chatId ?? task.createdBy.chatId, handoffMembers ?? [])
+  const resolveTaskWakeTarget = useCallback((task: PanelGroupTask): SharedDomainHandoffMember | undefined => {
+    const members = handoffMembers ?? []
+    if (members.length === 0) return undefined
+    if (task.assigneeChatId !== undefined) {
+      const assigned = members.find(m => m.chatId === task.assigneeChatId)
+      if (assigned !== undefined) return assigned
+    }
+    const rawBlockedOn = task.blockedOn?.trim().replace(/^[@＠]+/, '').trim()
+    if (rawBlockedOn !== undefined && rawBlockedOn !== '') {
+      const byId = members.find(m => m.chatId === rawBlockedOn)
+      if (byId !== undefined) return byId
+      const lower = rawBlockedOn.toLowerCase()
+      const byName = members.filter(m => m.name.trim().toLowerCase() === lower)
+      if (byName.length === 1) return byName[0]
+    }
+    const updaterId = task.updatedBy.chatId ?? task.createdBy.chatId
+    if (updaterId !== undefined) {
+      const byUpdater = members.find(m => m.chatId === updaterId)
+      if (byUpdater !== undefined) return byUpdater
+    }
+    return undefined
   }, [handoffMembers])
 
   return (
@@ -2155,7 +2306,8 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
               const approving = approvingHandoffs.has(h.handoffId)
               const ignoring = ignoringHandoffs.has(h.handoffId)
               const errMsg = handoffErrors.get(h.handoffId)
-              const isHighlighted = highlighted?.kind === 'handoff' && highlighted.id === h.handoffId
+              const isHighlighted = (highlighted?.kind === 'handoff' && highlighted.id === h.handoffId)
+                || localHighlightedHandoffId === h.handoffId
               const hasStructured = (h.summary !== undefined && h.summary.trim() !== '') || (h.context !== undefined && h.context.trim() !== '')
               const proposerBoard = h.fromChatId !== '' ? snap.boards.find(b => b.chatId === h.fromChatId) : undefined
               const proposerBoardCurrentRaw = proposerBoard?.entries?.find(e => e.kind === 'current' && e.text.trim() !== '')?.text.trim()
@@ -2284,84 +2436,98 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                 </div>
               )
             })}
-            {decisionBlockedTasks.map((task) => {
-              const target = resolveBlockedTaskTarget(task)
-              const avail = target !== undefined ? snap.memberAvailability?.[target.chatId] : undefined
-              const targetBusy = target?.busy === true || avail?.busy === true
+            {expiredHandoffs.map((h) => {
+              const member = handoffMemberById.get(h.targetChatId)
+              const avail = snap.memberAvailability?.[h.targetChatId]
+              const targetBusy = member?.busy === true || avail?.busy === true
               const unavailableReason = avail?.unavailableReason
-              const approved = isTaskHandoffApproved?.(task) === true
-              const approving = approvingTasks.has(task.id)
-              const errMsg = taskHandoffErrors.get(task.id)
-              const ownerName = task.assigneeName ?? task.updatedBy.name
-              const blockedReason = task.blockedReason?.trim() ?? ''
-              const expiredHandoff = (snap.handoffs ?? []).find(h => h.taskId === task.id && h.state === 'expired')
-              // D116 B1: When the host supplies authoritative `snap.handoffs`, any task with an
-              // actionable pending handoff is already rendered in `pendingHandoffs` above. Never
-              // render a dead `[请 X 接手]` button here for self-blocked or non-pending tasks.
-              const canApproveLegacy = snap.handoffs === undefined
-                && target !== undefined
-                && onApproveTaskHandoff !== undefined
-                && !approved
+              const memberLeft = handoffMembers !== undefined && member === undefined
+              const approving = approvingHandoffs.has(h.handoffId)
+              const ignoring = ignoringHandoffs.has(h.handoffId)
+              const errMsg = handoffErrors.get(h.handoffId)
+              const isHighlighted = (highlighted?.kind === 'handoff' && highlighted.id === h.handoffId)
+                || localHighlightedHandoffId === h.handoffId
+              const hasStructured = (h.summary !== undefined && h.summary.trim() !== '') || (h.context !== undefined && h.context.trim() !== '')
               return (
                 <div
-                  key={task.id}
+                  key={h.handoffId}
                   className="acp-task-blocked-surface"
-                  style={styles.decisionCard}
-                  data-decision-blocked-task={task.id}
+                  style={{ ...styles.decisionCard, ...(isHighlighted ? styles.decisionCardHighlighted : {}) }}
+                  data-decision-handoff={h.handoffId}
+                  data-decision-expired={h.handoffId}
+                  data-decision-target={h.targetChatId}
                 >
                   <div style={styles.decisionTopRow}>
-                    <span style={styles.decisionRoute} title={task.title}>
-                      {t('decisionBlockedRowPrefix', { name: ownerName, title: task.title })}
+                    <span style={styles.decisionRoute} title={`${h.fromName} → ${h.targetName}`}>
+                      {h.fromName} → {h.targetName}
                     </span>
-                    <span style={styles.decisionTime} title={formatTurnTimeTitle(t, { at: task.updatedAt }, now)}>
-                      {formatTurnTime(t, { at: task.updatedAt }, now)}
+                    <span style={styles.decisionTime} title={formatTurnTimeTitle(t, { at: h.createdAt }, now)}>
+                      {formatTurnTime(t, { at: h.createdAt }, now)}
                     </span>
                   </div>
-                  {target === undefined ? (
-                    <p
-                      style={styles.decisionIntent}
-                      title={blockedReason !== '' ? blockedReason : t('decisionSelfBlockedFallback')}
-                      data-decision-self-blocked={task.id}
-                    >
-                      {blockedReason !== ''
-                        ? t('decisionSelfBlockedNote', { reason: blockedReason })
-                        : t('decisionSelfBlockedFallback')}
-                    </p>
-                  ) : blockedReason !== '' ? (
-                    <p style={styles.decisionIntent} title={blockedReason}>{blockedReason}</p>
-                  ) : null}
-                  {expiredHandoff !== undefined && (expiredHandoff.targetName || target?.name) ? (
-                    <p style={styles.decisionMetaNote} data-decision-expired-hint={task.id}>
-                      {t('decisionBlockedExpiredHint', { name: expiredHandoff.targetName || target?.name || '' })}
-                    </p>
-                  ) : null}
-                  {canApproveLegacy ? (
-                    <div style={styles.decisionActionsRow}>
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        disabled={targetBusy || unavailableReason !== undefined || approving}
-                        data-decision-task-approve={task.id}
-                        onClick={() => { handleApproveTaskHandoff(task, target.chatId) }}
-                      >
-                        {approving ? t('roomHandoffApproving') : t('roomHandoffTaskButton', { name: target.name })}
-                      </Button>
-                      {targetBusy ? (
-                        <p style={styles.decisionStatusNote} data-decision-task-busy-reason={task.id}>
-                          {t('roomHandoffErrorBusy', { name: target.name })}
-                        </p>
-                      ) : unavailableReason !== undefined ? (
-                        <p style={styles.decisionUnavailableNote} data-decision-task-unavailable-reason={task.id}>
-                          {t('roomHandoffErrorBackendUnavailable', {
-                            name: target.name,
-                            detail: formatBackendUnavailableDetail(unavailableReason, t),
-                          })}
+                  <div style={styles.decisionTagRow}>
+                    <Tag tone="neutral">
+                      <span data-decision-expired-tag={h.handoffId}>{t('decisionExpiredTag')}</span>
+                    </Tag>
+                  </div>
+                  {hasStructured ? (
+                    <div style={styles.decisionStructuredBody} data-decision-structured={h.handoffId}>
+                      {h.summary !== undefined && h.summary.trim() !== '' ? (
+                        <p style={styles.decisionSummaryLine} title={h.summary}>{h.summary}</p>
+                      ) : null}
+                      {h.context !== undefined && h.context.trim() !== '' ? (
+                        <p style={styles.decisionContextLine} title={h.context}>
+                          {t('decisionContextPrefix')}{h.context}
                         </p>
                       ) : null}
                     </div>
+                  ) : h.intent !== '' ? (
+                    <div style={styles.decisionIntentRow}>
+                      <p style={styles.decisionIntent} title={h.intent}>{h.intent}</p>
+                    </div>
                   ) : null}
+                  <div style={styles.decisionActionsRow}>
+                    {onApprovePendingHandoff !== undefined ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={targetBusy || unavailableReason !== undefined || memberLeft || approving || ignoring}
+                        data-decision-manual-approve={h.handoffId}
+                        onClick={() => { handleApprovePendingHandoff(h, true) }}
+                      >
+                        {approving ? t('roomHandoffApproving') : t('roomHandoffManualApprove')}
+                      </Button>
+                    ) : null}
+                    {onIgnorePendingHandoff !== undefined ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={approving || ignoring}
+                        data-decision-ignore={h.handoffId}
+                        onClick={() => { handleIgnorePendingHandoff(h.handoffId) }}
+                      >
+                        {ignoring ? t('decisionIgnoring') : t('roomHandoffDismiss')}
+                      </Button>
+                    ) : null}
+                    {targetBusy ? (
+                      <p style={styles.decisionStatusNote} data-decision-busy-reason={h.handoffId}>
+                        {t('roomHandoffErrorBusy', { name: h.targetName })}
+                      </p>
+                    ) : unavailableReason !== undefined ? (
+                      <p style={styles.decisionUnavailableNote} data-decision-unavailable-reason={h.handoffId}>
+                        {t('roomHandoffErrorBackendUnavailable', {
+                          name: h.targetName,
+                          detail: formatBackendUnavailableDetail(unavailableReason, t),
+                        })}
+                      </p>
+                    ) : memberLeft ? (
+                      <p style={styles.decisionUnavailableNote} data-decision-unactionable-reason={h.handoffId}>
+                        {t('roomHandoffErrorNotMember')}
+                      </p>
+                    ) : null}
+                  </div>
                   {errMsg !== undefined ? (
-                    <p style={styles.errorText} role="alert" data-decision-task-error={task.id}>{errMsg}</p>
+                    <p style={styles.errorText} role="alert" data-decision-error={h.handoffId}>{errMsg}</p>
                   ) : null}
                 </div>
               )
@@ -2592,8 +2758,22 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                     </div>
                     {visibleItems.map(task => {
                       const prerequisite = prerequisiteByTaskId.get(task.id)
-                      // D116 B1 + D119 Phase 3.5: Share exact host target resolution; prerequisite-waiting tasks never offer handoff CTA.
-                      const resolvedTarget = prerequisite === undefined
+                      const pendingDecision = pendingHandoffByTaskId.get(task.id)
+                      // D149 Scheme A: Kanban `todo`/`blocked` cards decouple from `pending` handoffs:
+                      // - When a `pending` handoff exists -> quiet "待拍板 ↗" link only (no duplicate button).
+                      // - Otherwise (incl. after ignore/expire, bot-declined, self-blocked, plain todo) ->
+                      //   human-initiated "唤起 <负责人>" + `⋯` "改派给…" for other members.
+                      const wakeTarget = prerequisite === undefined && pendingDecision === undefined
+                        ? resolveTaskWakeTarget(task)
+                        : undefined
+                      const wakeTargetUnavailableReason = wakeTarget !== undefined
+                        ? snap.memberAvailability?.[wakeTarget.chatId]?.unavailableReason
+                        : undefined
+                      const reassignMembers = prerequisite === undefined && pendingDecision === undefined
+                        ? (handoffMembers ?? []).filter(m => m.chatId !== wakeTarget?.chatId)
+                        : undefined
+                      // Legacy pre-D116 fallback when `snap.handoffs === undefined` and `onWakeTaskMember === undefined`.
+                      const resolvedTarget = prerequisite === undefined && snap.handoffs === undefined && onWakeTaskMember === undefined
                         ? resolveTaskHandoffTarget(
                             task,
                             task.updatedBy.chatId ?? task.createdBy.chatId,
@@ -2601,12 +2781,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                           )
                         : undefined
                       const handoffApproved = isTaskHandoffApproved?.(task) === true
-                      const hasPendingRecord = snap.handoffs === undefined
-                        ? true
-                        : (resolvedTarget !== undefined && pendingHandoffs.some(
-                            h => h.taskId === task.id && h.targetChatId === resolvedTarget.chatId,
-                          ))
-                      const handoffTarget = (handoffApproved || hasPendingRecord) ? resolvedTarget : undefined
+                      const handoffTarget = resolvedTarget
                       return (
                         <TaskItemCard
                           key={task.id}
@@ -2622,6 +2797,13 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                           handoffApproving={approvingTasks.has(task.id)}
                           handoffError={taskHandoffErrors.get(task.id)}
                           onApproveHandoff={onApproveTaskHandoff === undefined ? undefined : handleApproveTaskHandoff}
+                          pendingDecisionHandoffId={pendingDecision?.handoffId}
+                          onJumpToDecision={handleJumpToDecision}
+                          wakeTarget={wakeTarget}
+                          wakeTargetUnavailableReason={wakeTargetUnavailableReason}
+                          reassignMembers={reassignMembers}
+                          wakingTask={wakingTasks.has(task.id)}
+                          onWakeMember={onWakeTaskMember === undefined ? undefined : handleWakeTaskMember}
                           onRequestPurge={setPendingPurgeTask}
                           onJumpToPost={onJumpToPost}
                           t={t}
