@@ -38,7 +38,16 @@ import {
 import { GroupMemberMenu, type GroupMemberMenuItem } from './group-member-menu.tsx'
 import { GroupRoomView } from './GroupRoomView.tsx'
 import { RunningBotAnchor, type RunningBotAnchorItem } from './RunningBotAnchor.tsx'
-import { GROUP_SEEN_SEQ_STORAGE_KEY, parseGroupSeenSeqs, readGroupSeenSeqs, writeGroupSeenSeq } from './group-seen-storage.ts'
+import {
+  GROUP_SEEN_SEQ_STORAGE_KEY,
+  GROUP_UNREAD_MEMBERS_STORAGE_KEY,
+  parseGroupSeenSeqs,
+  parseGroupUnreadMemberCounts,
+  readGroupSeenSeqs,
+  readGroupUnreadMemberCounts,
+  writeGroupSeenSeq,
+  writeGroupUnreadMemberCount,
+} from './group-seen-storage.ts'
 import {
   WorkbenchFilePreviewModal,
   type OpenWorkspacePathFn,
@@ -1845,12 +1854,15 @@ function MainMonitorView({
   const [groupOpenOverrides, setGroupOpenOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map())
   const [groupRailOverrides, setGroupRailOverrides] = useState<ReadonlyMap<string, boolean>>(() => readSavedGroupRailOpen())
   const [seenSeqByGroup, setSeenSeqByGroup] = useState<Readonly<Record<string, number>>>(() => readGroupSeenSeqs())
-  const [unreadMembersByGroup, setUnreadMembersByGroup] = useState<Readonly<Record<string, number>>>({})
+  const [unreadMembersByGroup, setUnreadMembersByGroup] = useState<Readonly<Record<string, number>>>(() => readGroupUnreadMemberCounts())
   useEffect(() => {
     if (typeof window === 'undefined') return
     const onStorage = (e: StorageEvent): void => {
-      if (e.key !== GROUP_SEEN_SEQ_STORAGE_KEY) return
-      setSeenSeqByGroup(parseGroupSeenSeqs(e.newValue))
+      if (e.key === GROUP_SEEN_SEQ_STORAGE_KEY) {
+        setSeenSeqByGroup(parseGroupSeenSeqs(e.newValue))
+      } else if (e.key === GROUP_UNREAD_MEMBERS_STORAGE_KEY) {
+        setUnreadMembersByGroup(parseGroupUnreadMemberCounts(e.newValue))
+      }
     }
     window.addEventListener('storage', onStorage)
     return () => { window.removeEventListener('storage', onStorage) }
@@ -1862,7 +1874,11 @@ function MainMonitorView({
     })
   }, [])
   const handleGroupUnreadMembersChange = useCallback((groupId: string, unreadCount: number) => {
-    setUnreadMembersByGroup(prev => (prev[groupId] === unreadCount ? prev : { ...prev, [groupId]: unreadCount }))
+    const normalized = Number.isSafeInteger(unreadCount) && unreadCount > 0 ? unreadCount : 0
+    setUnreadMembersByGroup(prev => {
+      if ((prev[groupId] ?? 0) === normalized) return prev
+      return writeGroupUnreadMemberCount(groupId, normalized)
+    })
   }, [])
   const [searchQuery, setSearchQuery] = useState('')
   const [searchActiveIndex, setSearchActiveIndex] = useState(0)
