@@ -15,6 +15,11 @@
   - 按连接层实测传输能力（`steerWithAttachments`）区分后端：支持并发 `session/prompt`（`prompt-handoff`，如 Antigravity `agy ≥ 1.5.0`）的后端现已全面放行群房间、专注直聊与独立直聊的**带文件附件与图片插话**，插话时将 `resource` / `image` 内容块完整透传给运行中的会话。
   - 仅支持纯文本 `_session/steer` 的后端（如 `kiro-cli`、`lingee-cli`）在输入框挂入文件或图片且目标成员正运行时，**不等点击发送**即在输入框上方诚实提示具体后端名称（「该后端（<名称>）不支持带附件/图片插话，请等当前轮结束后再发」）；一帖 `@` 多成员且仅部分运行中成员不支持时不再整帖拒绝，而是发送前非阻塞提示、发送时仅跳过不支持成员并将帖子照常送达其余成员。
 
+### 修了
+- **群组 MCP 工具调用失败大幅压降（D159）**：
+  - 所有群组只读 MCP 工具（`list_tasks` / `read_board` / `read_room_posts` / `read_peer_turns` / `search_group`）单次返回上限从 12 KiB 下调至 **8 KiB**，避开部分 ACP 客户端（如 agy）约 10 KiB 的工具结果内联截断崖；`list_tasks` 默认改为紧凑列表（活跃事项保留前 160 字 `notes` 预览，全量列表中的已完成事项省略长文本并标 `has_notes`/`has_outcome`），新增 `list_tasks({ id })` 单项全文查询与 `includeFullText` 参数，避免 30+ 事项的大群一查列表就超长落盘。
+  - 按真实中文工程交接长度分布适度放宽写工具字段上限并与 JSON Schema 同步：`create_task`/`update_task` 的 `notes` 升至 2000 字、`outcome` 升至 1000 字，`write_own_board.text` 升至 800 字，`propose_handoff.context` 升至 600 字；写工具描述明示超限硬拒语义（绝不静默截断）及 `write_own_board` 参数名为 `text`（非 `content`），超限报错精确报出实际字数与上限且不回显原始内容，同时严格保留并发版本锁与归属权校验。
+
 ## [2.1.8] - 2026-12-17
 
 > **升级或安装 2.1.8 需要 DSH ≥ 0.3.0。**

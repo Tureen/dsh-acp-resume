@@ -118,7 +118,7 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'read_peer_turns',
-    description: 'Read recent settled turn summaries of a specific peer in your group by peer name or chat_id (max 12 KiB). Returns peer_cwd so relative file paths can be disambiguated. Read-only.',
+    description: 'Read recent settled turn summaries of a specific peer in your group by peer name or chat_id (max 8 KiB). Returns peer_cwd so relative file paths can be disambiguated. Read-only.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -137,7 +137,7 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'search_group',
-    description: 'Search posts and peer replies inside your current group room by case-insensitive plain substring (max 12 KiB). Read-only.',
+    description: 'Search posts and peer replies inside your current group room by case-insensitive plain substring (max 8 KiB). Read-only.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -156,12 +156,14 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'list_tasks',
-    description: 'List shared work items for your group (sorted blocked -> doing -> todo -> done, nonce-fenced JSON data). Every task carries its current `version`: read it here before `update_task` / `delete_task`. Read-only.',
+    description: 'List shared work items for your group (max 8 KiB, sorted blocked -> doing -> todo -> done, nonce-fenced JSON data). Compact by default (active tasks include 200-char notes preview; done tasks omit notes and show 160-char outcome preview) so the whole board fits without truncation. Pass `id` (e.g. "T-7") to read ONE task with full `notes` and `outcome`. Every task carries its current `version`: read it here before `update_task` / `delete_task`. Read-only.',
     inputSchema: {
       type: 'object',
       properties: {
+        id: { type: 'string', minLength: 2, maxLength: 32, description: 'Optional single task id (e.g. "T-7") to fetch full `notes` and `outcome`.' },
         status: { type: 'string', enum: ['todo', 'doing', 'blocked', 'done'], description: 'Optional status filter.' },
         includeDeleted: { type: 'boolean', description: 'When true, also include soft-deleted tasks for audit.' },
+        includeFullText: { type: 'boolean', description: 'When true, include full notes/outcome in list mode (still capped at 8 KiB; prefer `id` for one task).' },
       },
       additionalProperties: false,
     },
@@ -174,17 +176,17 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'create_task',
-    description: 'Create a shared group work item (any member may create; never wakes other bots). Field limits: title <= 120 chars, notes <= 1000 chars (put long briefs/details on your own board and keep notes a 1-sentence pointer), blockedReason <= 300 chars (required for "blocked"), outcome <= 500 chars (required for "done"). The result returns the new task with its internal `id` (for tool calls only) and `version` (1). When referencing a task in human-facing room replies, always use its `title`, NEVER its internal id (such as T-1).',
+    description: 'Create a shared group work item (any member may create; never wakes other bots). Hard limits (calls exceeding any limit are rejected, never silently truncated): title <= 120 chars, notes <= 2000 chars (put long briefs/specs on your own board or in a repo file and link it here), blockedReason <= 300 chars (required for "blocked"), outcome <= 1000 chars (required for "done"). The result returns the new task with its internal `id` (for tool calls only) and `version` (1). When referencing a task in human-facing room replies, always use its `title`, NEVER its internal id (such as T-1).',
     inputSchema: {
       type: 'object',
       properties: {
-        title: { type: 'string', minLength: 1, maxLength: 120, description: 'Concise task title (<= 120 chars).' },
+        title: { type: 'string', minLength: 1, maxLength: 120, description: 'Concise task title (hard limit <= 120 chars; rejected if exceeded).' },
         status: { type: 'string', enum: ['todo', 'doing', 'blocked', 'done'], description: 'Initial status (default "todo").' },
         assignee: { type: 'string', description: 'Optional member display name or chat_id.' },
-        notes: { type: 'string', maxLength: 1000, description: 'Optional progress or context notes (<= 1000 chars; put long briefs/details on your own board and keep notes a 1-sentence pointer).' },
-        blockedReason: { type: 'string', maxLength: 300, description: 'Required when status is "blocked" (<= 300 chars).' },
-        blockedOn: { type: 'string', maxLength: 120, description: 'Optional blocker owner (<= 120 chars, e.g. "user" or peer name).' },
-        outcome: { type: 'string', maxLength: 500, description: 'Required when status is "done" (<= 500 chars): conclusion and deliverable location.' },
+        notes: { type: 'string', maxLength: 2000, description: 'Optional progress or context notes (hard limit <= 2000 chars, rejected if exceeded; put longer briefs/specs on your own board or in a doc path).' },
+        blockedReason: { type: 'string', maxLength: 300, description: 'Required when status is "blocked" (hard limit <= 300 chars; rejected if exceeded).' },
+        blockedOn: { type: 'string', maxLength: 120, description: 'Optional blocker owner (hard limit <= 120 chars, e.g. "user" or peer name).' },
+        outcome: { type: 'string', maxLength: 1000, description: 'Required when status is "done" (hard limit <= 1000 chars; rejected if exceeded): conclusion and deliverable location.' },
       },
       required: ['title'],
       additionalProperties: false,
@@ -198,18 +200,18 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'update_task',
-    description: 'Update any shared group work item (status, assignee, notes, title; never wakes other bots). Field limits: title <= 120 chars, notes <= 1000 chars (put long briefs/details on your own board and keep notes a 1-sentence pointer), blockedReason <= 300 chars, outcome <= 500 chars. Requires `expectedVersion`: read the current task list first and pass its current `version`. A stale version changes nothing and returns a conflict with the latest snapshot; re-read it and retry. When referencing a task in human-facing room replies, always use its `title`, NEVER its internal id.',
+    description: 'Update any shared group work item (status, assignee, notes, title; never wakes other bots). Hard limits (calls exceeding any limit are rejected, never silently truncated): title <= 120 chars, notes <= 2000 chars (put longer briefs on your own board or in a doc path), blockedReason <= 300 chars, outcome <= 1000 chars. Requires `expectedVersion`: read the current task list first and pass its current `version`. A stale version changes nothing and returns a conflict with the latest snapshot; re-read it and retry. When referencing a task in human-facing room replies, always use its `title`, NEVER its internal id.',
     inputSchema: {
       type: 'object',
       properties: {
         id: { type: 'string', minLength: 2, description: 'Task id such as "T-1".' },
-        title: { type: 'string', minLength: 1, maxLength: 120, description: 'Updated concise task title (<= 120 chars).' },
+        title: { type: 'string', minLength: 1, maxLength: 120, description: 'Updated concise task title (hard limit <= 120 chars; rejected if exceeded).' },
         status: { type: 'string', enum: ['todo', 'doing', 'blocked', 'done'] },
         assignee: { type: ['string', 'null'], description: 'Peer display name/chat_id, or null to unassign.' },
-        notes: { type: ['string', 'null'], maxLength: 1000, description: 'Updated notes (<= 1000 chars; put long details on your own board and keep notes a 1-sentence pointer), or null to clear.' },
-        blockedReason: { type: ['string', 'null'], maxLength: 300, description: 'Required when moving to "blocked" (<= 300 chars).' },
-        blockedOn: { type: ['string', 'null'], maxLength: 120, description: 'Optional blocker owner (<= 120 chars), or null to clear.' },
-        outcome: { type: ['string', 'null'], maxLength: 500, description: 'Required when moving to "done" (<= 500 chars).' },
+        notes: { type: ['string', 'null'], maxLength: 2000, description: 'Updated notes (hard limit <= 2000 chars, rejected if exceeded; put longer details on your own board), or null to clear.' },
+        blockedReason: { type: ['string', 'null'], maxLength: 300, description: 'Required when moving to "blocked" (hard limit <= 300 chars; rejected if exceeded).' },
+        blockedOn: { type: ['string', 'null'], maxLength: 120, description: 'Optional blocker owner (hard limit <= 120 chars), or null to clear.' },
+        outcome: { type: ['string', 'null'], maxLength: 1000, description: 'Required when moving to "done" (hard limit <= 1000 chars; rejected if exceeded).' },
         expectedVersion: { type: 'integer', minimum: 1, description: 'Required optimistic lock: pass the task `version` from `list_tasks`. If you do not know the version, call `list_tasks` first; a version conflict response returns `actual_version` so you can retry.' },
       },
       required: ['id', 'expectedVersion'],
@@ -276,13 +278,13 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'write_own_board',
-    description: 'Update YOUR OWN peer-facing group board (tiered compression — NEVER whole-board overwrite). Writing `kind: "current"` (default, <= 500 chars) automatically compresses your previous `current` into a 1-line `done` item (pass `previousSummary` <= 120 chars to summarize what you just finished; oldest `done` items beyond 10 are evicted). Use `kind: "pitfall"` (<= 500 chars) for durable gotchas peers must avoid. Conclusions and blockers only — tool/process logs are rejected.',
+    description: 'Update YOUR OWN peer-facing group board (tiered compression — NEVER whole-board overwrite; parameter name is "text", NOT "content"). Hard limits (rejected if exceeded, never silently truncated): `text` <= 800 chars, `previousSummary` <= 120 chars. Writing `kind: "current"` (default) automatically compresses your previous `current` into a 1-line `done` item (oldest `done` items beyond 10 are evicted). Use `kind: "pitfall"` for durable gotchas peers must avoid. Conclusions and blockers only — tool/process logs are rejected.',
     inputSchema: {
       type: 'object',
       properties: {
-        text: { type: 'string', minLength: 1, maxLength: 500, description: 'Concise peer-facing conclusion, current state/blocker, or pitfall (<= 500 chars, never tool-call logs).' },
+        text: { type: 'string', minLength: 1, maxLength: 800, description: 'Required parameter (name is "text", NOT "content"): concise peer-facing conclusion, current state/blocker, or pitfall (hard limit <= 800 chars, rejected if exceeded; never tool-call logs).' },
         kind: { type: 'string', enum: ['current', 'pitfall'], description: 'Entry tier: "current" (default; demotes prior current to 1-line done) or "pitfall" (durable gotcha).' },
-        previousSummary: { type: 'string', minLength: 1, maxLength: 120, description: 'Optional 1-sentence summary (<= 120 chars) of your previous current entry when writing a new current entry.' },
+        previousSummary: { type: 'string', minLength: 1, maxLength: 120, description: 'Optional 1-sentence summary (hard limit <= 120 chars) of your previous current entry when writing a new current entry.' },
       },
       required: ['text'],
       additionalProperties: false,
@@ -316,14 +318,14 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
   },
   {
     name: 'propose_handoff',
-    description: 'Propose a structured handoff to ONE peer in your group (never wakes the peer; the human user reviews and approves it). Prefer this tool over only mentioning @<PeerName> in reply prose. Provide target (unique peer display name or chat_id), summary (<= 120 chars: what to do), context (<= 300 chars: what you finished / why handing off), and optional deliverable (<= 200 chars) or active non-done taskId. Do NOT pass a `done` taskId (omit taskId for follow-up assist handoffs or create a new task), and do NOT call `update_task` to change status/assignee on that task after proposing.',
+    description: 'Propose a structured handoff to ONE peer in your group (never wakes the peer; the human user reviews and approves it). Prefer this tool over only mentioning @<PeerName> in reply prose. Hard limits (rejected if exceeded, never silently truncated): target (unique peer display name or chat_id), summary <= 120 chars (what to do), context <= 600 chars (what you finished / why handing off), and optional deliverable <= 200 chars or active non-done taskId. Do NOT pass a `done` taskId (omit taskId for follow-up assist handoffs or create a new task), and do NOT call `update_task` to change status/assignee on that task after proposing.',
     inputSchema: {
       type: 'object',
       properties: {
         target: { type: 'string', minLength: 1, maxLength: 120, description: 'Target peer display name or chat_id from list_group_peers (must be another current member; ambiguous duplicate names must pass chat_id).' },
-        summary: { type: 'string', minLength: 1, maxLength: 120, description: 'Required concise one-line task/request for the target peer (<= 120 chars).' },
-        context: { type: 'string', minLength: 1, maxLength: 300, description: 'Required context/evidence of what is done and why you are handing off (<= 300 chars).' },
-        deliverable: { type: 'string', maxLength: 200, description: 'Optional expected deliverable or verification outcome (<= 200 chars).' },
+        summary: { type: 'string', minLength: 1, maxLength: 120, description: 'Required concise one-line task/request for the target peer (hard limit <= 120 chars; rejected if exceeded).' },
+        context: { type: 'string', minLength: 1, maxLength: 600, description: 'Required context/evidence of what is done and why you are handing off (hard limit <= 600 chars; rejected if exceeded).' },
+        deliverable: { type: 'string', maxLength: 200, description: 'Optional expected deliverable or verification outcome (hard limit <= 200 chars; rejected if exceeded).' },
         taskId: { type: 'string', minLength: 2, maxLength: 32, description: 'Optional linked shared task id (e.g. "T-1").' },
       },
       required: ['target', 'summary', 'context'],

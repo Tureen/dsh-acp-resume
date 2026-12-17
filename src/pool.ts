@@ -133,6 +133,9 @@ import {
   type GroupUserPost,
   type PendingTurnHandoffBrief,
   type ProjectedGroupHandoff,
+  GROUP_HANDOFF_CONTEXT_MAX_CHARS,
+  GROUP_HANDOFF_DELIVERABLE_MAX_CHARS,
+  GROUP_HANDOFF_SUMMARY_MAX_CHARS,
   type SaveGroupFileInput,
   type SaveGroupImageInput,
 } from './bot-group-store.js'
@@ -5772,18 +5775,31 @@ export class AcpSessionPool {
       throw new MainContextArgError('propose_handoff requires a non-empty target (peer display name or chat_id)')
     }
     const cleanSummary = input.summary.trim()
-    if (cleanSummary === '' || Array.from(cleanSummary).length > 120) {
-      throw new MainContextArgError('propose_handoff requires a non-empty summary (<= 120 chars)')
+    const summaryLen = Array.from(cleanSummary).length
+    if (cleanSummary === '' || summaryLen > GROUP_HANDOFF_SUMMARY_MAX_CHARS) {
+      throw new MainContextArgError(
+        cleanSummary === ''
+          ? `propose_handoff requires a non-empty summary (<= ${GROUP_HANDOFF_SUMMARY_MAX_CHARS} chars)`
+          : `propose_handoff summary exceeds limit (got ${summaryLen} chars, max ${GROUP_HANDOFF_SUMMARY_MAX_CHARS}; rejected, not truncated) — summarize in one concise sentence`,
+      )
     }
     const cleanContext = input.context.trim()
-    if (cleanContext === '' || Array.from(cleanContext).length > 300) {
-      throw new MainContextArgError('propose_handoff requires a non-empty context (<= 300 chars)')
+    const contextLen = Array.from(cleanContext).length
+    if (cleanContext === '' || contextLen > GROUP_HANDOFF_CONTEXT_MAX_CHARS) {
+      throw new MainContextArgError(
+        cleanContext === ''
+          ? `propose_handoff requires a non-empty context (<= ${GROUP_HANDOFF_CONTEXT_MAX_CHARS} chars)`
+          : `propose_handoff context exceeds limit (got ${contextLen} chars, max ${GROUP_HANDOFF_CONTEXT_MAX_CHARS}; rejected, not truncated) — keep key evidence/decisions here and put long details on your board`,
+      )
     }
     const cleanDeliverable = input.deliverable !== undefined && input.deliverable.trim() !== ''
       ? input.deliverable.trim()
       : undefined
-    if (cleanDeliverable !== undefined && Array.from(cleanDeliverable).length > 200) {
-      throw new MainContextArgError('propose_handoff deliverable must be <= 200 chars')
+    const deliverableLen = cleanDeliverable === undefined ? 0 : Array.from(cleanDeliverable).length
+    if (cleanDeliverable !== undefined && deliverableLen > GROUP_HANDOFF_DELIVERABLE_MAX_CHARS) {
+      throw new MainContextArgError(
+        `propose_handoff deliverable exceeds limit (got ${deliverableLen} chars, max ${GROUP_HANDOFF_DELIVERABLE_MAX_CHARS}; rejected, not truncated)`,
+      )
     }
 
     // Resolve target strictly: exact chat_id match first, then unambiguous case-insensitive display name match.

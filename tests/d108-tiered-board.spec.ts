@@ -36,6 +36,7 @@ import {
 } from '../src/bot-group-store.js'
 import {
   GROUP_BOARD_DONE_MAX,
+  GROUP_BOARD_ENTRY_MAX_CHARS,
   GROUP_BOARD_PITFALL_MAX,
   GroupBoardStore,
   compressBoardEntryToFirstSentence,
@@ -68,7 +69,7 @@ describe('D108 Tiered Compression Group Boards', () => {
     expect(() => parseWriteOwnBoardArgs({ text: 'ok', chatId: 'chat-other' })).toThrow(/unexpected parameter/i)
     expect(() => parseWriteOwnBoardArgs({ text: 'ok', botId: 'bot-other' })).toThrow(/unexpected parameter/i)
     expect(() => parseWriteOwnBoardArgs({ text: 'ok', kind: 'done' })).toThrow(/current.*pitfall/i)
-    expect(() => parseWriteOwnBoardArgs({ text: 'A'.repeat(501) })).toThrow(/500-character limit/i)
+    expect(() => parseWriteOwnBoardArgs({ text: 'A'.repeat(GROUP_BOARD_ENTRY_MAX_CHARS + 1) })).toThrow(new RegExp(`${GROUP_BOARD_ENTRY_MAX_CHARS}-character limit`, 'i'))
     expect(() => parseWriteOwnBoardArgs({ text: 'ok', previousSummary: 'B'.repeat(121) })).toThrow(/120-character limit/i)
   })
 
@@ -323,7 +324,7 @@ describe('D109 Tiered Bot Long-Term Memory', () => {
 
     const writeBoardTool = GROUP_CONTEXT_MCP_TOOLS.find(t => t.name === 'write_own_board')!
     expect(writeBoardTool.inputSchema.required).toEqual(['text'])
-    expect((writeBoardTool.inputSchema.properties as Record<string, { maxLength?: number }>)['text']?.maxLength).toBe(500)
+    expect((writeBoardTool.inputSchema.properties as Record<string, { maxLength?: number }>)['text']?.maxLength).toBe(GROUP_BOARD_ENTRY_MAX_CHARS)
 
     const updateTaskTool = GROUP_CONTEXT_MCP_TOOLS.find(t => t.name === 'update_task')!
     const updateTaskSchema = JSON.stringify(updateTaskTool)

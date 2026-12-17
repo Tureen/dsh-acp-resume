@@ -34,10 +34,10 @@ import {
 
 /** Hard UTF-8 byte ceiling retained for response/compat reporting. */
 export const GROUP_BOARD_MAX_BYTES = 6 * 1024
-/** Maximum UTF-8 byte size for a `list_boards` / `read_board` MCP response. */
-export const GROUP_BOARD_RESPONSE_MAX_BYTES = 12 * 1024
-/** Maximum codepoints for a single `current` or `pitfall` entry (D108). */
-export const GROUP_BOARD_ENTRY_MAX_CHARS = 500
+/** Maximum UTF-8 byte size for a `list_boards` / `read_board` MCP response (8 KiB, safely below agy's 10 KiB inline cap, D159). */
+export const GROUP_BOARD_RESPONSE_MAX_BYTES = 8 * 1024
+/** Maximum codepoints for a single `current` or `pitfall` entry (D108 / D159). */
+export const GROUP_BOARD_ENTRY_MAX_CHARS = 800
 /** Maximum codepoints for a 1-line `done` summary / `previousSummary` (D108). */
 export const GROUP_BOARD_PREV_SUMMARY_MAX_CHARS = 120
 /** Maximum retained `done` entries per member board (oldest evicted first, D108). */
@@ -59,9 +59,9 @@ export const GROUP_SHARED_DOMAIN_TRUSTED_RULES: readonly string[] = [
   'Group Shared Domain (Shared Work Items + Per-Bot Tiered Boards):',
   '- Purpose split: your board is for teammates and the user to see your current status & reusable conclusions at a glance; your long-term memory is for yourself.',
   '- Board writing rules (conclusions only, never process logs):',
-  '  1. Write your current status/conclusion (`kind: "current"`, <= 500 chars); the host automatically compresses your previous `current` into a 1-line `done` item.',
+  '  1. Write your current status/conclusion (`text` parameter — NOT `content` — with `kind: "current"`, <= 800 chars, hard limit rejected if exceeded); the host automatically compresses your previous `current` into a 1-line `done` item.',
   '  2. When moving to a new topic, pass `previousSummary` (<= 120 chars) to summarize what you just finished; otherwise the host keeps its first sentence.',
-  '  3. Record durable gotchas peers must avoid with `kind: "pitfall"` (<= 500 chars).',
+  '  3. Record durable gotchas peers must avoid with `kind: "pitfall"` (<= 800 chars).',
   '  4. Never write tool-call logs, step-by-step traces, or system rules into your board — only conclusions, deliverables, and blockers.',
   '  5. Before handing off or marking a task `blocked`, update your board with current state + next step. Updating tasks or boards NEVER wakes other bots.',
   '  6. After calling `propose_handoff(taskId)`, do NOT call `update_task` to change that task\'s status or assignee while awaiting user approval. When handing off a follow-up step after a `done` task, omit the finished `taskId` (or create a new follow-up task).',
@@ -222,13 +222,13 @@ export function parseWriteOwnBoardArgs(raw: unknown): WriteOwnBoardArgs {
   const args = asArgsObject(raw)
   assertAllowedKeys(args, ['text', 'kind', 'previousSummary'])
   if (typeof args['text'] !== 'string' || cleanText(args['text']) === '') {
-    throw new MainContextArgError('text must be a non-empty string (<= 500 characters)')
+    throw new MainContextArgError(`text must be a non-empty string (<= ${GROUP_BOARD_ENTRY_MAX_CHARS} characters; parameter name is "text", not "content")`)
   }
   const text = cleanText(args['text'])
   const textLen = Array.from(text).length
   if (textLen > GROUP_BOARD_ENTRY_MAX_CHARS) {
     throw new MainContextArgError(
-      `text (${textLen} chars) exceeds the ${GROUP_BOARD_ENTRY_MAX_CHARS}-character limit; keep your board entry concise (conclusions & blockers only, never logs)`,
+      `text (got ${textLen} chars, max ${GROUP_BOARD_ENTRY_MAX_CHARS}; rejected, not truncated) exceeds the ${GROUP_BOARD_ENTRY_MAX_CHARS}-character limit; keep your board entry concise (conclusions & blockers only, never logs)`,
     )
   }
   const traceHit = detectBoardProcessLog(text)
