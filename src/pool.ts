@@ -55,7 +55,7 @@ import type { BackendSelectableOptions, ChatOptions, Selection, SessionChoices }
 import type { AcpAgentCapabilities, AcpConnection, AcpSessionSpec, AcpSteerMode, AcpSteerResult, OpenAcpMode } from './connection.js'
 import { AcpConnectionError, AcpSteerUnsupportedError, isLoadSessionMissing, openAcpAdmin, openAcpConnection } from './connection.js'
 import { classifyStartErrorDetails, extractDeepErrorDetail, extractExitCode, parseServiceVersionMismatch, sanitizeStartErrorDetail, StartBotDiagnosticError } from './start-error.js'
-import { presetIdFor } from './backend-presets.js'
+import { presetIdFor, resolveBackendDisplayLabel } from './backend-presets.js'
 import { openCodexConnection } from './connection-codex.js'
 import type { MainContextBridge } from './main-context-bridge.js'
 import {
@@ -344,6 +344,20 @@ export interface WakeGroupTaskMemberResult {
   readonly previousAssigneeChatId?: string
   readonly previousAssigneeName?: string
   readonly wakes: readonly Promise<void>[]
+}
+
+/** Per-backend consumption & identity summary for one group's D148 quota view. */
+export interface GroupQuotaBackendEntry {
+  readonly backend: string
+  readonly label: string
+  readonly kind: 'codex' | 'kiro' | 'lingee' | 'agy' | 'custom'
+  readonly protocol: 'acp' | 'codex'
+  readonly memberNames: readonly string[]
+  readonly spent: {
+    readonly turns: number
+    readonly tokens?: number
+    readonly credits?: number
+  }
 }
 
 /** Per-member sendability projection for right-rail decision center & busy/unavailable honesty (D116). */
@@ -5120,6 +5134,109 @@ export class AcpSessionPool {
       ...(transferred.previousAssigneeName === undefined ? {} : { previousAssigneeName: transferred.previousAssigneeName }),
       wakes: posted.wakes,
     }
+  }
+
+  /**
+   * Deduplicated per-backend identity + group-local cumulative consumption for D148 quota view.
+   * Includes ONLY backends used by at least one current member of `groupId` (never unrelated configured backends).
+   */
+  groupQuotaBackends(groupId: string): readonly GroupQuotaBackendEntry[] {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) {
+      throw new Error(`acp-resume: unknown group ${groupId}`)
+    }
+    const grouped = new Map<string, {
+      readonly backend: string
+      readonly memberNames: string[]
+      readonly chatIds: Set<string>
+    }>()
+    for (const member of group.members) {
+      const entry = this.registry.get(member.chatId)
+      if (entry === undefined) continue
+      const backend = entry.backend ?? DEFAULT_BACKEND
+      let bucket = grouped.get(backend)
+      if (bucket === undefined) {
+        bucket = { backend, memberNames: [], chatIds: new Set<string>() }
+        grouped.set(backend, bucket)
+      }
+      bucket.memberNames.push(this.displayNameForMember(entry))
+      bucket.chatIds.add(entry.chatId)
+    }
+    if (grouped.size === 0) return []
+
+    const entries = this.groupLog.read(groupId)
+    const turnsByChat = new Map<string, number>()
+    const tokensByChat = new Map<string, number>()
+    const loggedCreditsByChat = new Map<string, number>()
+    for (const item of entries) {
+      if (item.kind !== 'reply') continue
+      turnsByChat.set(item.chatId, (turnsByChat.get(item.chatId) ?? 0) + 1)
+      if (item.usage !== undefined) {
+        if (item.usage.kind !== 'percent' && Number.isFinite(item.usage.used) && item.usage.used > 0) {
+          tokensByChat.set(item.chatId, (tokensByChat.get(item.chatId) ?? 0) + item.usage.used)
+        }
+        if (
+          item.usage.cost !== undefined
+          && item.usage.cost.currency === 'credits'
+          && Number.isFinite(item.usage.cost.amount)
+          && item.usage.cost.amount > 0
+        ) {
+          const prev = loggedCreditsByChat.get(item.chatId) ?? 0
+          if (item.usage.cost.amount > prev) loggedCreditsByChat.set(item.chatId, item.usage.cost.amount)
+        }
+      }
+    }
+
+    const classifyKind = (backendId: string, spec?: BackendSpec): GroupQuotaBackendEntry['kind'] => {
+      if (spec?.protocol === 'codex') return 'codex'
+      const cmd = spec?.specBase.command ?? ''
+      const args = spec?.specBase.args
+      if (presetIdFor(backendId, cmd, args) === 'lingee-cli') return 'lingee'
+      const stem = cmd.trim().split(/[/\\]/).pop()?.replace(/\.(exe|cmd|bat|mjs|cjs|js)$/i, '').toLowerCase() ?? ''
+      const idLow = backendId.trim().toLowerCase()
+      if (stem === 'kiro-cli' || idLow === 'kiro' || idLow === 'kiro-cli') return 'kiro'
+      if (stem === 'agy' || idLow === 'agy') return 'agy'
+      if (stem === 'codex' || idLow === 'codex') return 'codex'
+      if (stem === 'lingee-cli' || idLow.startsWith('lingee')) return 'lingee'
+      return 'custom'
+    }
+
+    const out: GroupQuotaBackendEntry[] = []
+    for (const bucket of grouped.values()) {
+      const spec = this.backends.get(bucket.backend)
+      const protocol: 'acp' | 'codex' = spec?.protocol ?? 'acp'
+      const kind = classifyKind(bucket.backend, spec)
+      const label = resolveBackendDisplayLabel({
+        id: bucket.backend,
+        command: spec?.specBase.command ?? '',
+        args: spec?.specBase.args,
+      }) ?? bucket.backend
+      let turns = 0
+      let tokens = 0
+      let credits = 0
+      for (const chatId of bucket.chatIds) {
+        turns += turnsByChat.get(chatId) ?? 0
+        tokens += tokensByChat.get(chatId) ?? 0
+        const liveCredits = this.live.get(chatId)?.conn.kiroSessionCredits ?? 0
+        const loggedCredits = loggedCreditsByChat.get(chatId) ?? 0
+        credits += Math.max(liveCredits, loggedCredits)
+      }
+      const roundedCredits = Math.round(credits * 100) / 100
+      out.push({
+        backend: bucket.backend,
+        label,
+        kind,
+        protocol,
+        memberNames: bucket.memberNames,
+        spent: {
+          turns,
+          ...(tokens > 0 ? { tokens } : {}),
+          ...(roundedCredits > 0 ? { credits: roundedCredits } : {}),
+        },
+      })
+    }
+    return out
   }
 
   /**

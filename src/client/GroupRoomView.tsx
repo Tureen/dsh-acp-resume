@@ -86,7 +86,7 @@ import {
   useInView,
   type MenuEntry,
 } from './panel-chrome.tsx'
-import { formatPanelDuration, formatSettledDuration, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
+import { formatHybridTime, formatPanelDuration, formatSettledDuration, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 import { shortenDisplayPath } from './path-display.ts'
 import { toolIcon, TurnBlocks, type ViewBlock } from './turn-blocks.tsx'
 import type {
@@ -1317,23 +1317,109 @@ const styles = {
     flex: 'none',
   },
   contextPopover: {
-    minWidth: 236,
-    maxWidth: 320,
-    maxHeight: 300,
+    minWidth: 256,
+    maxWidth: 340,
+    maxHeight: 360,
     overflowY: 'auto',
     padding: '6px 4px',
     display: 'flex',
     flexDirection: 'column',
     gap: 2,
   },
+  contextPopoverHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    padding: '2px 8px 6px',
+    borderBottom: '0.5px solid var(--dsw-alias-border-l2)',
+  },
   contextPopoverTitle: {
     margin: 0,
-    padding: '2px 8px 6px',
     fontSize: FONT_SIZE_MICRO,
     fontWeight: 600,
     lineHeight: '16px',
     color: 'var(--dsw-alias-label-tertiary)',
+  },
+  contextPopoverActionBtn: {
+    border: 'none',
+    background: 'transparent',
+    padding: '1px 4px',
+    borderRadius: 4,
+    cursor: 'pointer',
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 500,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-secondary)',
+    whiteSpace: 'nowrap',
+  },
+  quotaBlock: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 3,
+    padding: '7px 8px',
+    borderRadius: 6,
     borderBottom: '0.5px solid var(--dsw-alias-border-l2)',
+  },
+  quotaBlockHead: {
+    display: 'flex',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    gap: 8,
+    minWidth: 0,
+  },
+  quotaBlockLabel: {
+    fontSize: FONT_SIZE_SMALL,
+    fontWeight: 600,
+    lineHeight: '18px',
+    color: 'var(--dsw-alias-label-primary)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  quotaBlockMembers: {
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-tertiary)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    maxWidth: 150,
+  },
+  quotaPrimaryLine: {
+    margin: 0,
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 500,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-primary)',
+    fontVariantNumeric: 'tabular-nums',
+  },
+  quotaMetaLine: {
+    margin: 0,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-secondary)',
+    fontVariantNumeric: 'tabular-nums',
+  },
+  quotaHintLine: {
+    margin: 0,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  quotaStatusText: {
+    margin: 0,
+    padding: '10px 8px',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
+  quotaErrorText: {
+    margin: 0,
+    padding: '8px 8px',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-state-error-primary)',
   },
   contextPopoverRow: {
     display: 'flex',
@@ -2307,27 +2393,80 @@ function formatContextRingTitle(
   return t('roomContextTitleDetail', { name, current, limit, compacted })
 }
 
+function formatCompactTokens(tokens: number): string {
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k`
+  return String(Math.round(tokens))
+}
+
+function formatQuotaWindow(t: PanelTranslate, mins: number): string {
+  if (mins === 10_080) return t('usageWeek')
+  return mins % 60 === 0 ? t('usageHours', { hours: mins / 60 }) : t('usageMinutes', { minutes: mins })
+}
+
 function GroupContextUsageControl({
+  groupId,
   members,
   activeTargetMember,
   focusedChatId,
   fallbackUsageByChat,
   lastCompactedAtByChat,
+  onReadGroupQuota,
   now,
   t,
 }: {
+  readonly groupId: string
   readonly members: readonly ResolvedRoomMember[]
   readonly activeTargetMember: ResolvedRoomMember | undefined
   readonly focusedChatId?: string
   readonly fallbackUsageByChat?: ReadonlyMap<string, TurnUsage>
   readonly lastCompactedAtByChat?: ReadonlyMap<string, number>
+  readonly onReadGroupQuota?: (groupId: string, refresh?: boolean) => Promise<import('./face.ts').PanelGroupQuotaResponse>
   readonly now: number
   readonly t: PanelTranslate
 }): ReactNode {
   const [open, setOpen] = useState(false)
+  const [view, setView] = useState<'context' | 'quota'>('context')
+  const [quotaLoading, setQuotaLoading] = useState(false)
+  const [quotaError, setQuotaError] = useState<string | undefined>(undefined)
+  const [quotaData, setQuotaData] = useState<import('./face.ts').PanelGroupQuotaResponse | undefined>(undefined)
   const [coords, setCoords] = useState<{ readonly bottom: number; readonly right: number }>({ bottom: 0, right: 0 })
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
+  const quotaReqSeqRef = useRef(0)
+
+  // Reset popover view & cached quota snapshot when switching groups or closing (zero background polling).
+  useEffect(() => {
+    setView('context')
+    setQuotaData(undefined)
+    setQuotaError(undefined)
+    setQuotaLoading(false)
+    quotaReqSeqRef.current += 1
+  }, [groupId])
+
+  useEffect(() => {
+    if (!open) setView('context')
+  }, [open])
+
+  const loadQuota = useCallback((refresh: boolean) => {
+    if (onReadGroupQuota === undefined) return
+    const reqSeq = ++quotaReqSeqRef.current
+    setQuotaLoading(true)
+    setQuotaError(undefined)
+    void onReadGroupQuota(groupId, refresh)
+      .then((res) => {
+        if (quotaReqSeqRef.current !== reqSeq) return
+        setQuotaData(res)
+      })
+      .catch((error: unknown) => {
+        if (quotaReqSeqRef.current !== reqSeq) return
+        setQuotaError(error instanceof Error && error.message.trim() !== '' ? error.message : t('roomQuotaLoadError'))
+      })
+      .finally(() => {
+        if (quotaReqSeqRef.current !== reqSeq) return
+        setQuotaLoading(false)
+      })
+  }, [groupId, onReadGroupQuota, t])
 
   const rows = useMemo(() => {
     const list = members.map((member) => {
@@ -2416,7 +2555,8 @@ function GroupContextUsageControl({
   }, [open])
 
   const hasAnyMemberUsage = rows.some(r => usageVisible(r.usage))
-  if (!usageVisible(displayUsage) && !(focusedChatId !== undefined && hasAnyMemberUsage)) return null
+  const canCheckQuota = onReadGroupQuota !== undefined && members.length > 0
+  if (!usageVisible(displayUsage) && !(focusedChatId !== undefined && hasAnyMemberUsage) && !canCheckQuota) return null
 
   const popoverEl = open ? (
     <div
@@ -2426,61 +2566,180 @@ function GroupContextUsageControl({
       <MenuSurface
         compact
         role="dialog"
-        aria-label={t('roomContextPopoverTitle')}
+        aria-label={view === 'quota' ? t('roomQuotaViewTitle') : t('roomContextPopoverTitle')}
         style={styles.contextPopover}
         data-room-context-popover=""
+        data-room-context-view={view}
       >
-        <p style={styles.contextPopoverTitle}>{t('roomContextPopoverTitle')}</p>
-        {rows.map((row) => {
-          const isCurrentTarget = activeTargetMember?.chatId === row.member.chatId
-          const percentText = row.percent === undefined ? t('roomContextUnreported') : `${formatUsedPercent(row.percent)}%`
-          const warnColor = 'var(--dsw-alias-state-warn-primary, #D97706)'
-          const rowTitle = formatContextRingTitle(
-            row.member.name,
-            row.usage,
-            row.percent,
-            lastCompactedAtByChat?.get(row.member.chatId) ?? row.member.chat.lastCompactedAt,
-            now,
-            t,
-          )
-          return (
-            <div
-              key={row.member.chatId}
-              style={{
-                ...styles.contextPopoverRow,
-                ...(isCurrentTarget ? { background: 'var(--dsw-alias-bg-layer-1)' } : {}),
-              }}
-              data-room-context-member={row.member.chatId}
-              data-room-context-percent={row.percent === undefined ? '' : String(Math.round(row.percent))}
-              data-room-context-warn={row.nearFull ? '' : undefined}
-              title={rowTitle}
-            >
-              <span style={styles.contextPopoverLead}>
-                <BotAvatar
-                  botId={row.member.botId}
-                  chatId={row.member.chatId}
-                  name={row.member.name}
-                  avatar={row.member.avatar}
-                  size={18}
-                  still
-                />
-                <span style={{ ...styles.contextPopoverName, ...(isCurrentTarget ? { fontWeight: 600 } : {}) }}>
-                  {row.member.name}
-                </span>
-              </span>
-              <span
-                style={{
-                  ...styles.contextPopoverMeter,
-                  color: row.nearFull ? warnColor : 'var(--dsw-alias-label-tertiary)',
-                  fontWeight: row.nearFull ? 600 : 400,
-                }}
-              >
-                {row.percent !== undefined ? <ContextRingIcon percent={row.percent} warn={row.nearFull} /> : null}
-                <span>{percentText}</span>
-              </span>
+        {view === 'context' ? (
+          <>
+            <div style={styles.contextPopoverHeader}>
+              <p style={styles.contextPopoverTitle}>{t('roomContextPopoverTitle')}</p>
+              {canCheckQuota ? (
+                <button
+                  type="button"
+                  style={styles.contextPopoverActionBtn}
+                  data-room-quota-open=""
+                  onClick={() => {
+                    setView('quota')
+                    loadQuota(false)
+                  }}
+                >
+                  {t('roomQuotaCheckBtn')}
+                </button>
+              ) : null}
             </div>
-          )
-        })}
+            {rows.map((row) => {
+              const isCurrentTarget = activeTargetMember?.chatId === row.member.chatId
+              const percentText = row.percent === undefined ? t('roomContextUnreported') : `${formatUsedPercent(row.percent)}%`
+              const warnColor = 'var(--dsw-alias-state-warn-primary, #D97706)'
+              const rowTitle = formatContextRingTitle(
+                row.member.name,
+                row.usage,
+                row.percent,
+                lastCompactedAtByChat?.get(row.member.chatId) ?? row.member.chat.lastCompactedAt,
+                now,
+                t,
+              )
+              return (
+                <div
+                  key={row.member.chatId}
+                  style={{
+                    ...styles.contextPopoverRow,
+                    ...(isCurrentTarget ? { background: 'var(--dsw-alias-bg-layer-1)' } : {}),
+                  }}
+                  data-room-context-member={row.member.chatId}
+                  data-room-context-percent={row.percent === undefined ? '' : String(Math.round(row.percent))}
+                  data-room-context-warn={row.nearFull ? '' : undefined}
+                  title={rowTitle}
+                >
+                  <span style={styles.contextPopoverLead}>
+                    <BotAvatar
+                      botId={row.member.botId}
+                      chatId={row.member.chatId}
+                      name={row.member.name}
+                      avatar={row.member.avatar}
+                      size={18}
+                      still
+                    />
+                    <span style={{ ...styles.contextPopoverName, ...(isCurrentTarget ? { fontWeight: 600 } : {}) }}>
+                      {row.member.name}
+                    </span>
+                  </span>
+                  <span
+                    style={{
+                      ...styles.contextPopoverMeter,
+                      color: row.nearFull ? warnColor : 'var(--dsw-alias-label-tertiary)',
+                      fontWeight: row.nearFull ? 600 : 400,
+                    }}
+                  >
+                    {row.percent !== undefined ? <ContextRingIcon percent={row.percent} warn={row.nearFull} /> : null}
+                    <span>{percentText}</span>
+                  </span>
+                </div>
+              )
+            })}
+          </>
+        ) : (
+          <>
+            <div style={styles.contextPopoverHeader}>
+              <button
+                type="button"
+                style={styles.contextPopoverActionBtn}
+                data-room-quota-back=""
+                onClick={() => { setView('context') }}
+              >
+                {t('roomQuotaBackBtn')}
+              </button>
+              <p style={styles.contextPopoverTitle}>{t('roomQuotaViewTitle')}</p>
+              <button
+                type="button"
+                style={styles.contextPopoverActionBtn}
+                disabled={quotaLoading}
+                data-room-quota-refresh=""
+                onClick={() => { loadQuota(true) }}
+              >
+                {t('roomQuotaRefreshBtn')}
+              </button>
+            </div>
+            {quotaLoading && quotaData === undefined ? (
+              <p style={styles.quotaStatusText} data-room-quota-loading="">{t('roomQuotaLoading')}</p>
+            ) : quotaError !== undefined && quotaData === undefined ? (
+              <p style={styles.quotaErrorText} role="alert" data-room-quota-error="">{quotaError}</p>
+            ) : quotaData === undefined || quotaData.backends.length === 0 ? (
+              <p style={styles.quotaStatusText} data-room-quota-empty="">{t('roomQuotaEmpty')}</p>
+            ) : (
+              quotaData.backends.map((item) => {
+                const u = item.usage
+                const remaining = u.usedPercent === undefined
+                  ? undefined
+                  : (u.remainingPercent ?? Math.max(0, Math.round(100 - u.usedPercent)))
+                const spentParts: string[] = []
+                if (item.spent.turns > 0) spentParts.push(t('roomQuotaSpentTurns', { count: item.spent.turns }))
+                if (item.spent.tokens !== undefined && item.spent.tokens > 0) {
+                  spentParts.push(t('roomQuotaSpentTokens', { tokens: formatCompactTokens(item.spent.tokens) }))
+                }
+                if (item.spent.credits !== undefined && item.spent.credits > 0) {
+                  spentParts.push(t('roomQuotaSpentCredits', { credits: item.spent.credits }))
+                }
+                const whereHint = item.kind === 'kiro'
+                  ? t('roomQuotaHintKiro')
+                  : item.kind === 'lingee'
+                    ? t('roomQuotaHintLingee')
+                    : t('roomQuotaHintGeneric')
+                return (
+                  <div
+                    key={item.backend}
+                    style={styles.quotaBlock}
+                    data-room-quota-backend={item.backend}
+                    data-room-quota-status={u.status}
+                  >
+                    <div style={styles.quotaBlockHead}>
+                      <span style={styles.quotaBlockLabel} title={item.label}>{item.label}</span>
+                      <span style={styles.quotaBlockMembers} title={item.memberNames.join('、')}>
+                        {item.memberNames.join('、')}
+                      </span>
+                    </div>
+                    {u.status === 'ok' ? (
+                      <>
+                        <p style={styles.quotaPrimaryLine}>
+                          {u.plan !== undefined ? <span>{u.plan}</span> : null}
+                          {u.plan !== undefined && remaining !== undefined ? <MetaDot style={META_DOT_INLINE_STYLE} /> : null}
+                          {remaining !== undefined ? <span>{t('usageRemaining', { percent: remaining })}</span> : null}
+                        </p>
+                        {(u.usedPercent !== undefined && u.windowMins !== undefined) || u.resetsAt !== undefined ? (
+                          <p style={styles.quotaMetaLine}>
+                            {u.usedPercent !== undefined && u.windowMins !== undefined ? (
+                              <span>{t('usageWindow', { window: formatQuotaWindow(t, u.windowMins), percent: Math.round(u.usedPercent) })}</span>
+                            ) : null}
+                            {u.usedPercent !== undefined && u.windowMins !== undefined && u.resetsAt !== undefined ? (
+                              <MetaDot style={META_DOT_INLINE_STYLE} />
+                            ) : null}
+                            {u.resetsAt !== undefined ? (
+                              <span>{t('usageResets', { time: formatHybridTime(t, u.resetsAt * 1000, now) })}</span>
+                            ) : null}
+                          </p>
+                        ) : null}
+                      </>
+                    ) : u.status === 'error' ? (
+                      <p style={styles.quotaErrorText}>{u.error ?? t('roomQuotaLoadError')}</p>
+                    ) : (
+                      <>
+                        <p style={styles.quotaPrimaryLine}>{t('roomQuotaUnsupported')}</p>
+                        <p style={styles.quotaMetaLine}>
+                          {t('roomQuotaSpentLabel')}
+                          {'：'}
+                          {spentParts.length > 0 ? spentParts.join(' / ') : t('roomQuotaSpentNone')}
+                        </p>
+                        <p style={styles.quotaHintLine}>{whereHint}</p>
+                      </>
+                    )}
+                  </div>
+                )
+              })
+            )}
+          </>
+        )}
       </MenuSurface>
     </div>
   ) : null
@@ -2508,7 +2767,7 @@ function GroupContextUsageControl({
       >
         {displayUsage !== undefined ? (
           <UsageBar usage={displayUsage} compact title={triggerTitle} t={t} />
-        ) : focusedChatId !== undefined ? (
+        ) : (focusedChatId !== undefined || canCheckQuota) ? (
           <span
             style={{ fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-tertiary)', whiteSpace: 'nowrap' }}
             data-room-context-unreported=""
@@ -3994,6 +4253,7 @@ export interface GroupRoomViewProps {
   /** Persist an `ignored` decision for a pending handoff (D116 #18). */
   readonly onIgnoreHandoff?: (groupId: string, handoffId: string) => Promise<void>
   readonly onWakeTaskMember?: (groupId: string, taskId: string, targetChatId: string) => Promise<void>
+  readonly onReadGroupQuota?: (groupId: string, refresh?: boolean) => Promise<import('./face.ts').PanelGroupQuotaResponse>
   /** Optional external locate request when the user clicks a running Bot's mini avatar in the left rail (D105 §0). */
   readonly locateRunningChat?: { readonly chatId: string; readonly nonce: number }
   /** Stop ONLY one running member chat without disturbing sibling bots (D100 Round-3). */
@@ -4107,6 +4367,7 @@ export function GroupRoomView({
   onApproveHandoff,
   onIgnoreHandoff,
   onWakeTaskMember,
+  onReadGroupQuota,
   locateRunningChat,
   onStopMember,
   onUpdateGroupHost,
@@ -7185,11 +7446,13 @@ export function GroupRoomView({
           ) : null}
           </div>
           <GroupContextUsageControl
+            groupId={activeGroup.id}
             members={members}
             activeTargetMember={activeTargetMember}
             focusedChatId={focusedMember?.chatId}
             fallbackUsageByChat={latestReplyUsageByChat}
             lastCompactedAtByChat={lastCompactedAtByChat}
+            onReadGroupQuota={onReadGroupQuota}
             now={now}
             t={t}
           />

@@ -474,6 +474,27 @@ export interface PanelUsage {
   readonly error?: string
 }
 
+/** One backend block inside the D148 group context popover quota view. */
+export interface PanelGroupBackendQuota {
+  readonly backend: string
+  readonly label: string
+  readonly kind: 'codex' | 'kiro' | 'lingee' | 'agy' | 'custom'
+  readonly memberNames: readonly string[]
+  readonly usage: PanelUsage
+  readonly spent: {
+    readonly turns: number
+    readonly tokens?: number
+    readonly credits?: number
+  }
+}
+
+/** Response of `workbenchGroupQuota` (D148). */
+export interface PanelGroupQuotaResponse {
+  readonly groupId: string
+  readonly fetchedAt: number
+  readonly backends: readonly PanelGroupBackendQuota[]
+}
+
 /** One valid workspace team shown in the sidebar switcher (D57; structural twin of host `PanelTeamOption`). */
 export interface PanelTeamOption {
   readonly id: string

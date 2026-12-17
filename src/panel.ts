@@ -140,6 +140,27 @@ export interface PanelWakeTaskMemberResult {
   readonly previousAssigneeName?: string
 }
 
+/** One backend block in the D148 group context popover quota view. */
+export interface PanelGroupBackendQuota {
+  readonly backend: string
+  readonly label: string
+  readonly kind: 'codex' | 'kiro' | 'lingee' | 'agy' | 'custom'
+  readonly memberNames: readonly string[]
+  readonly usage: BackendUsage
+  readonly spent: {
+    readonly turns: number
+    readonly tokens?: number
+    readonly credits?: number
+  }
+}
+
+/** Response of {@link AcpResumePanel.workbenchGroupQuota} (D148). */
+export interface PanelGroupQuotaResponse {
+  readonly groupId: string
+  readonly fetchedAt: number
+  readonly backends: readonly PanelGroupBackendQuota[]
+}
+
 /** Snapshot of one group's shared work items, per-member boards, handoffs, and member availability over RPC (D101-B / D101-C / D116). */
 export interface PanelGroupDomainResponse {
   readonly groupId: string
@@ -1672,6 +1693,55 @@ export class AcpResumePanelService extends TypertRemoteService {
       }
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not wake task member', {})
     }
+  }
+
+  /** Read per-backend quota + group-local cumulative spent for ONLY backends used by this group (D148; active click only). */
+  @Remote
+  async workbenchGroupQuota(groupId: string, refresh?: boolean): Promise<PanelGroupQuotaResponse> {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
+    }
+    if (refresh !== undefined && typeof refresh !== 'boolean') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: refresh must be a boolean', {})
+    }
+    const cleanId = groupId.trim()
+    let entries
+    try {
+      entries = this.pool.groupQuotaBackends(cleanId)
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'unknown group', {})
+    }
+    const now = Date.now()
+    const backends = await Promise.all(entries.map(async (entry): Promise<PanelGroupBackendQuota> => {
+      let usage: BackendUsage
+      if (entry.protocol === 'codex' && this.usageService !== undefined) {
+        try {
+          const rows = await this.usageService.read({ backend: entry.backend, ...(refresh === true ? { refresh: true } : {}) })
+          usage = rows[0] ?? { backend: entry.backend, protocol: 'codex', status: 'error', fetchedAt: now, error: 'no quota data returned' }
+        } catch (error: unknown) {
+          usage = {
+            backend: entry.backend,
+            protocol: 'codex',
+            status: 'error',
+            fetchedAt: now,
+            error: error instanceof Error ? error.message : String(error),
+          }
+        }
+      } else {
+        usage = { backend: entry.backend, protocol: entry.protocol, status: 'unsupported', fetchedAt: now }
+      }
+      const statusLabel = this.backendStatus?.snapshot().backends.find(r => r.id === entry.backend)?.label
+      return {
+        backend: entry.backend,
+        label: statusLabel !== undefined && statusLabel.trim() !== '' ? statusLabel.trim() : entry.label,
+        kind: entry.kind,
+        memberNames: entry.memberNames,
+        usage,
+        spent: entry.spent,
+      }
+    }))
+    return { groupId: cleanId, fetchedAt: now, backends }
   }
 
   /** Stop ONLY one in-flight standalone workbench / group member chat without disturbing sibling bots (D100 Round-3). */

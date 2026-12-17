@@ -608,6 +608,12 @@ export function apply(ctx: Context): void {
           void room?.refresh()
           void room?.domain?.refresh()
         },
+        readGroupQuota: async (groupId, refresh) => {
+          return await callPanel(scope.connection.rpc, 'workbenchGroupQuota', {
+            groupId,
+            ...(refresh === true ? { refresh: true } : {}),
+          }) as import('./face.ts').PanelGroupQuotaResponse
+        },
         readFile: async (chatId, path) => {
           return await callPanel(scope.connection.rpc, 'workbenchReadFile', { chatId, path }) as import('./markdown-links.tsx').WorkbenchFilePreviewData
         },

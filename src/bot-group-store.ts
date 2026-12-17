@@ -3505,17 +3505,30 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
     let parsedUsage: TurnUsage | undefined
     if (typeof rawUsage === 'object' && rawUsage !== null && !Array.isArray(rawUsage)) {
       const u = rawUsage as Record<string, unknown>
+      const rawCost = u['cost']
+      const parsedCost = typeof rawCost === 'object' && rawCost !== null && !Array.isArray(rawCost)
+        && typeof (rawCost as Record<string, unknown>)['amount'] === 'number'
+        && Number.isFinite((rawCost as Record<string, unknown>)['amount'])
+        && typeof (rawCost as Record<string, unknown>)['currency'] === 'string'
+        && ((rawCost as Record<string, unknown>)['currency'] as string).trim() !== ''
+        ? {
+            amount: (rawCost as Record<string, unknown>)['amount'] as number,
+            currency: ((rawCost as Record<string, unknown>)['currency'] as string).trim(),
+          }
+        : undefined
       if (u['kind'] === 'percent' && typeof u['usedPercent'] === 'number' && Number.isFinite(u['usedPercent'])) {
         parsedUsage = {
           kind: 'percent',
           usedPercent: u['usedPercent'],
           ...(typeof u['threshold'] === 'number' && Number.isFinite(u['threshold']) ? { threshold: u['threshold'] } : {}),
+          ...(parsedCost === undefined ? {} : { cost: parsedCost }),
         }
       } else if (typeof u['used'] === 'number' && Number.isFinite(u['used']) && typeof u['size'] === 'number' && Number.isFinite(u['size'])) {
         parsedUsage = {
           ...(u['kind'] === 'tokens' ? { kind: 'tokens' as const } : {}),
           used: u['used'],
           size: u['size'],
+          ...(parsedCost === undefined ? {} : { cost: parsedCost }),
         }
       }
     }
