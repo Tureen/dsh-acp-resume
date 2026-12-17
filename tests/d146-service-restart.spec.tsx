@@ -582,4 +582,151 @@ describe('D146 Follow-up · Per-LINGEE_HOME copyable command & one-click service
     expect(rpcSrc.getSnapshot().data?.backends[0]?.readiness).toBe('ready')
     rpcSrc.dispose()
   }, 15_000)
+
+  it('mutation ⑧ (D147 race): 3 concurrent check() calls during restartService & post-restart transient probe timeouts NEVER leave row as probe-timeout', async () => {
+    const dir = makeTempDir('d146-restart-race-')
+    const stateFile = join(dir, 'state.txt')
+    const cliPath = join(dir, 'lingee-cli')
+    writeFileSync(stateFile, 'mismatch', 'utf8')
+    writeFileSync(cliPath, `#!${process.execPath}
+const fs = require('node:fs');
+if (process.argv.includes('--version')) {
+  process.stdout.write('lingee-cli 0.2.7\\n');
+  process.exit(0);
+}
+if (process.argv[2] === 'service' && process.argv[3] === 'restart') {
+  setTimeout(() => {
+    fs.writeFileSync(${JSON.stringify(stateFile)}, 'restarted', 'utf8');
+    process.stdout.write('restarted\\n');
+    process.exit(0);
+  }, 120);
+  return;
+}
+process.exit(0);
+`, 'utf8')
+    chmodSync(cliPath, 0o755)
+
+    const candidate: BackendCandidate = {
+      id: 'lingee-biz',
+      label: '灵基 CLI (lingee-biz)',
+      configuredLabel: '灵基 CLI (lingee-biz)',
+      command: cliPath,
+      args: ['acp'],
+      env: { LINGEE_HOME: BIZ_HOME },
+      kind: 'lingee',
+      configured: true,
+    }
+
+    // Keep `--version` fast & deterministic under heavy parallel CPU load while using REAL `spawnSubprocess`
+    // for `lingee-cli service restart`.
+    const fastVersionRealRestartSpawn = (spec: SubprocessSpawnSpec): SubprocessHandle => {
+      if (spec.argv.includes('--version')) {
+        const chunk = { text: 'lingee-cli 0.2.7\n', lossy: false, bytes: 17, truncated: false }
+        return {
+          done: Promise.resolve({ exitCode: 0, signal: null, timedOut: false }),
+          collected: {
+            stdout: { readFrom: () => chunk } as never,
+            stderr: { readFrom: () => ({ text: '', lossy: false, bytes: 0, truncated: false }) } as never,
+          },
+          terminate: () => {},
+          terminateForHostExit: () => {},
+          waitForExit: async () => true,
+        } as unknown as SubprocessHandle
+      }
+      return spawnSubprocess(spec)
+    }
+
+    // 8a. Pre-existing in-flight check() that times out + 3 concurrent check() calls during restartService:
+    //     Row must NEVER become probe-timeout and must settle at ready.
+    let phase: 'initial' | 'restarting' | 'warmup-timeout' | 'ready' = 'initial'
+    let postRestartProbeAttempts = 0
+    const svcRace = new BackendReadinessService({
+      candidates: [candidate],
+      timeoutMs: 300,
+      host: { resolveExecutable: async () => cliPath, spawn: fastVersionRealRestartSpawn },
+      verify: async (_c, _exe, signal) => {
+        if (phase === 'initial') {
+          return { status: 'service-version-mismatch', cliVersion: '0.2.7', serviceVersion: '0.2.7-rc.1' }
+        }
+        const diskState = readFileSync(stateFile, 'utf8').trim()
+        if (diskState !== 'restarted') {
+          // Simulate a hanging probe while daemon is mid-restart -> hits timeoutMs
+          await new Promise<void>((_, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+          })
+        }
+        postRestartProbeAttempts += 1
+        // First post-restart probe also simulates daemon still starting up (hits timeoutMs); retry succeeds!
+        if (postRestartProbeAttempts === 1) {
+          await new Promise<void>((_, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+          })
+        }
+        return { status: 'ready' }
+      },
+    })
+
+    try {
+      const initSnap = await svcRace.check()
+      expect(initSnap.backends[0]?.reason).toBe('service-version-mismatch')
+
+      const observedReasons: Array<string | undefined> = []
+      svcRace.subscribe(() => {
+        observedReasons.push(svcRace.snapshot().backends[0]?.reason)
+      })
+
+      // Kick off a slow/hanging generic check RIGHT BEFORE restart, then fire restart + 3 concurrent check() calls
+      phase = 'restarting'
+      const preCheck = svcRace.check()
+      const restartPromise = svcRace.restartService('lingee-biz')
+      const c1 = svcRace.check()
+      const c2 = new Promise<BackendStatusSnapshot>(r => setTimeout(() => { void svcRace.check().then(r) }, 40))
+      const c3 = new Promise<BackendStatusSnapshot>(r => setTimeout(() => { void svcRace.check().then(r) }, 110))
+
+      const [restartedSnap] = await Promise.all([restartPromise, preCheck, c1, c2, c3])
+      expect(restartedSnap.backends[0]?.readiness).toBe('ready')
+      expect(restartedSnap.backends[0]?.reason).toBeUndefined()
+      expect(svcRace.snapshot().backends[0]?.readiness).toBe('ready')
+      expect(observedReasons).not.toContain('probe-timeout')
+      expect(postRestartProbeAttempts).toBe(2)
+    } finally {
+      svcRace.dispose()
+    }
+
+    // 8b. All post-restart probe attempts time out (initial + 2 retries = 3 attempts):
+    //     Must preserve existing service-version-mismatch, NEVER overwrite with probe-timeout!
+    writeFileSync(stateFile, 'mismatch', 'utf8')
+    let timeoutAttempts = 0
+    let allowMismatch = true
+    const svcKeepMismatch = new BackendReadinessService({
+      candidates: [candidate],
+      timeoutMs: 300,
+      host: { resolveExecutable: async () => cliPath, spawn: fastVersionRealRestartSpawn },
+      verify: async (_c, _exe, signal) => {
+        if (allowMismatch) {
+          return { status: 'service-version-mismatch', cliVersion: '0.2.7', serviceVersion: '0.2.7-rc.1' }
+        }
+        timeoutAttempts += 1
+        await new Promise<void>((_, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        })
+        return { status: 'handshake-failed' }
+      },
+    })
+    try {
+      await svcKeepMismatch.check()
+      expect(svcKeepMismatch.snapshot().backends[0]?.reason).toBe('service-version-mismatch')
+      // Clear in-memory cache to prove row preservation does NOT depend on cache hit alone
+      ;(svcKeepMismatch as unknown as { cache: Map<string, unknown> }).cache.clear()
+      allowMismatch = false
+
+      const afterTimeout = await svcKeepMismatch.restartService('lingee-biz')
+      expect(timeoutAttempts).toBe(3) // initial + 2 retries
+      expect(afterTimeout.backends[0]?.reason).toBe('service-version-mismatch')
+      expect(afterTimeout.backends[0]?.readiness).toBe('unavailable')
+      expect(svcKeepMismatch.snapshot().backends[0]?.reason).toBe('service-version-mismatch')
+    } finally {
+      svcKeepMismatch.dispose()
+    }
+  }, 30_000)
 })
