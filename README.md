@@ -2,6 +2,9 @@
 
 [English](README.en.md)
 
+> 🎬 **80 秒宣传片**：[docs/user-guide/promo.mp4](docs/user-guide/promo.mp4)（1.0 主对话旁 ACP · Leader 分派 · Dispatcher / 2.0 Bot 群组 · 拍板交接 / 灵基三档模式 · 三环境同群验证）
+> 📖 **使用说明**：[docs/user-guide/index.html](docs/user-guide/index.html)（单文件离线可开 · 20 个场景 · 6 段演示视频）
+
 **DeepSeek Harness（DSH）的 Bot 群组正式版**——在左侧栏直接创建绑定各自工作区与长期记忆的持久 Bot，拉进同一个群房间用 `@` 协作、看共享域（工作事项 / 分层黑板 / 长期记忆）、在右栏「待你拍板」一键批准交接，并随时切入单个 Bot 的专注直聊。
 
 底层由跨进程可续聊的 ACP 持久会话池支撑（进程空闲释放或退出后经 `session/load` / Codex `thread/resume` 自动接续原会话）。**2.0.0 起仅以「Bot 群组」作为主线维护**；原有的主对话派工工具、ACP Dispatcher 模式与工作区角色工作流作为底座与存量兼容保留，不再作为主线扩展。
