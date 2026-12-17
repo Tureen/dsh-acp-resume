@@ -40,15 +40,20 @@ import {
   FONT_SIZE_SECONDARY,
   FONT_SIZE_SMALL,
   GHOST_LINK_STYLE,
+  IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
+  IconCopyOutlineRegular,
   Input,
   META_DOT_COMPACT_STYLE,
+  MarkdownCompactStyle,
   Menu,
   MenuItemButton,
   MetaDot,
   Modal,
   PanelCard,
   Tag,
+  WORKBENCH_MODAL_CONTENT_CLASS,
+  WORKBENCH_MODAL_DIALOG_CLASS,
 } from './panel-chrome.tsx'
 import { BOT_AVATAR_EMOJI_PRESETS, BotAvatar } from './bot-avatar.tsx'
 import { formatTurnTimeTitle } from './panel-time.ts'
@@ -73,8 +78,52 @@ function formatByteCount(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KB`
 }
 
+/**
+ * Middle-truncate long opaque identifiers (e.g. UUID remote session IDs) without losing prefix/suffix
+ * recognition or overflowing narrow modal rows (2.1.7). Short IDs (<= `maxChars`) stay unchanged.
+ */
+export function formatMiddleEllipsis(value: string, maxChars = 24): string {
+  const chars = Array.from(value)
+  if (chars.length <= maxChars || maxChars < 5) return value
+  const keep = maxChars - 1
+  const head = Math.ceil(keep / 2)
+  const tail = Math.floor(keep / 2)
+  return `${chars.slice(0, head).join('')}…${chars.slice(chars.length - tail).join('')}`
+}
+
+const MEMORY_PREVIEW_MAX_LINES = 3
+const MEMORY_PREVIEW_MAX_CHARS = 160
+
+function summarizeMemoryText(
+  text: string,
+  maxLines = MEMORY_PREVIEW_MAX_LINES,
+  maxChars = MEMORY_PREVIEW_MAX_CHARS,
+): { readonly preview: string; readonly charCount: number; readonly truncated: boolean } {
+  const trimmed = text.trim()
+  const totalChars = Array.from(trimmed).length
+  if (trimmed === '') return { preview: '', charCount: 0, truncated: false }
+  const rawLines = trimmed.split(/\r?\n/)
+  let truncated = rawLines.length > maxLines
+  const joined = rawLines.slice(0, maxLines).join('\n')
+  const chars = Array.from(joined)
+  if (chars.length > maxChars) {
+    return {
+      preview: `${chars.slice(0, maxChars).join('').trimEnd()}…`,
+      charCount: totalChars,
+      truncated: true,
+    }
+  }
+  return {
+    preview: truncated ? `${joined.trimEnd()}…` : joined,
+    charCount: totalChars,
+    truncated,
+  }
+}
+
+const MONO_FONT = 'var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace))'
+
 const styles = {
-  form: {
+  modalBody: {
     display: 'flex',
     flexDirection: 'column',
     gap: 12,
@@ -112,6 +161,8 @@ const styles = {
   textarea: {
     width: '100%',
     minHeight: 72,
+    maxHeight: 140,
+    overflowY: 'auto',
     boxSizing: 'border-box',
     padding: '8px 10px',
     borderRadius: 8,
@@ -125,8 +176,8 @@ const styles = {
   },
   memoryReadonlyBox: {
     width: '100%',
-    minHeight: 84,
-    maxHeight: 200,
+    minHeight: 40,
+    maxHeight: 84,
     overflowY: 'auto',
     boxSizing: 'border-box',
     margin: 0,
@@ -135,11 +186,57 @@ const styles = {
     border: '0.5px solid var(--dsw-alias-border-l2)',
     background: 'var(--dsw-alias-bg-layer-1)',
     color: 'var(--dsw-alias-label-secondary)',
-    fontFamily: 'var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace))',
+    fontFamily: MONO_FONT,
     fontSize: FONT_SIZE_SMALL,
     lineHeight: 1.5,
     whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
+  },
+  memoryCollapsedBox: {
+    width: '100%',
+    minHeight: 40,
+    maxHeight: 74,
+    overflow: 'hidden',
+    boxSizing: 'border-box',
+    margin: 0,
+    padding: '8px 10px',
+    borderRadius: 8,
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-alias-bg-layer-1)',
+    color: 'var(--dsw-alias-label-secondary)',
+    fontFamily: MONO_FONT,
+    fontSize: FONT_SIZE_SMALL,
+    lineHeight: 1.5,
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+  },
+  memoryExpandedScroll: {
+    width: '100%',
+    maxHeight: 220,
+    overflowY: 'auto',
+    overscrollBehavior: 'contain',
+    boxSizing: 'border-box',
+    padding: '8px 10px',
+    borderRadius: 8,
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-alias-bg-layer-1)',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 8,
+  },
+  memorySectionPre: {
+    margin: 0,
+    color: 'var(--dsw-alias-label-secondary)',
+    fontFamily: MONO_FONT,
+    fontSize: FONT_SIZE_SMALL,
+    lineHeight: 1.5,
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+  },
+  memoryToggleRow: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'flex-start',
   },
   convertLinkRow: {
     display: 'flex',
@@ -166,12 +263,36 @@ const styles = {
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
+  sessionIdDisplay: {
+    flex: 1,
+    minWidth: 0,
+    padding: '6px 10px',
+    borderRadius: 8,
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-alias-bg-layer-1)',
+    fontFamily: MONO_FONT,
+    fontSize: FONT_SIZE_SMALL,
+    color: 'var(--dsw-alias-label-secondary)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
   memberList: {
     display: 'flex',
     flexDirection: 'column',
     gap: 6,
-    maxHeight: 180,
+    maxHeight: 168,
     overflowY: 'auto',
+    overscrollBehavior: 'contain',
+    padding: 2,
+  },
+  candidateList: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 6,
+    maxHeight: 148,
+    overflowY: 'auto',
+    overscrollBehavior: 'contain',
     padding: 2,
   },
   memberRow: {
@@ -1266,59 +1387,64 @@ export function CreateBotModal({
   }, [avatar, backend, backendStatus, cwd, effort, model, name, onClose, onCreate, purpose, t, variant])
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={t('workbenchCreateBotTitle')}
-      closeLabel={t('dismiss')}
-      footer={(
-        <>
-          <Button variant="outline" disabled={submitting} onClick={onClose}>{t('cancel')}</Button>
-          <Button
-            variant="primary"
-            disabled={submitting || name.trim() === ''}
-            data-create-bot-submit=""
-            onClick={() => { void submit() }}
-          >
-            {submitting ? t('workbenchGroupCreating') : t('workbenchCreateBotSubmit')}
-          </Button>
-        </>
-      )}
-    >
-      <div style={styles.form} data-create-bot-modal="">
-        <WorkbenchErrorBanner error={error} t={t} />
-        <div style={styles.field}>
-          <label style={styles.label} htmlFor="acp-create-bot-name">{t('workbenchBotNameLabel')}</label>
-          <Input
-            id="acp-create-bot-name"
-            data-modal-autofocus=""
-            data-bot-name-input=""
-            value={name}
-            maxLength={64}
-            placeholder={t('workbenchBotNamePlaceholder')}
-            onCompositionStart={() => { composingRef.current = true }}
-            onCompositionEnd={() => { composingRef.current = false }}
-            onChange={e => { setName(e.target.value); if (error !== undefined) setError(undefined) }}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && !composingRef.current && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                e.preventDefault()
-                void submit()
-              }
-            }}
-          />
-        </div>
-        <BotAvatarPicker seed={name || 'new-bot'} name={name} value={avatar} onChange={setAvatar} t={t} />
-        <div style={styles.field}>
-          <label style={styles.label} htmlFor="acp-create-bot-purpose">{t('workbenchBotPurposeLabel')}</label>
-          <textarea
-            id="acp-create-bot-purpose"
-            style={styles.textarea}
-            data-bot-purpose-input=""
-            value={purpose}
-            placeholder={t('workbenchBotPurposePlaceholder')}
-            onChange={e => { setPurpose(e.target.value) }}
-          />
-        </div>
+    <>
+      {open ? <MarkdownCompactStyle /> : null}
+      <Modal
+        open={open}
+        onClose={onClose}
+        title={t('workbenchCreateBotTitle')}
+        closeLabel={t('dismiss')}
+        className={WORKBENCH_MODAL_DIALOG_CLASS}
+        contentClassName={WORKBENCH_MODAL_CONTENT_CLASS}
+        footer={(
+          <>
+            <Button variant="outline" disabled={submitting} onClick={onClose}>{t('cancel')}</Button>
+            <Button
+              variant="primary"
+              disabled={submitting || name.trim() === ''}
+              data-create-bot-submit=""
+              onClick={() => { void submit() }}
+            >
+              {submitting ? t('workbenchGroupCreating') : t('workbenchCreateBotSubmit')}
+            </Button>
+          </>
+        )}
+      >
+        <div style={styles.modalBody} data-workbench-modal-body="" data-create-bot-modal="">
+          <WorkbenchErrorBanner error={error} t={t} />
+          <div style={styles.field}>
+            <label style={styles.label} htmlFor="acp-create-bot-name">{t('workbenchBotNameLabel')}</label>
+            <Input
+              id="acp-create-bot-name"
+              data-modal-autofocus=""
+              data-bot-name-input=""
+              value={name}
+              maxLength={64}
+              placeholder={t('workbenchBotNamePlaceholder')}
+              onCompositionStart={() => { composingRef.current = true }}
+              onCompositionEnd={() => { composingRef.current = false }}
+              onChange={e => { setName(e.target.value); if (error !== undefined) setError(undefined) }}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !composingRef.current && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                  e.preventDefault()
+                  void submit()
+                }
+              }}
+            />
+          </div>
+          <BotAvatarPicker seed={name || 'new-bot'} name={name} value={avatar} onChange={setAvatar} t={t} />
+          <div style={styles.field}>
+            <label style={styles.label} htmlFor="acp-create-bot-purpose">{t('workbenchBotPurposeLabel')}</label>
+            <textarea
+              id="acp-create-bot-purpose"
+              rows={3}
+              style={styles.textarea}
+              data-bot-purpose-input=""
+              value={purpose}
+              placeholder={t('workbenchBotPurposePlaceholder')}
+              onChange={e => { setPurpose(e.target.value) }}
+            />
+          </div>
         <div style={styles.field}>
           <span style={styles.label}>{t('workbenchBotBackendLabel')}</span>
           <BackendPicker backendStatus={backendStatus} value={backend} onChange={handleBackendChange} t={t} />
@@ -1363,7 +1489,8 @@ export function CreateBotModal({
           <p style={styles.hint}>{t('workbenchBotCwdFixedHint')}</p>
         </div>
       </div>
-    </Modal>
+      </Modal>
+    </>
   )
 }
 
@@ -1522,26 +1649,30 @@ export function CreateGroupModal({
   const canCreate = !submitting && name.trim() !== ''
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={t('workbenchCreateGroupTitle')}
-      closeLabel={t('dismiss')}
-      footer={(
-        <>
-          <Button variant="outline" disabled={submitting} onClick={onClose}>{t('cancel')}</Button>
-          <Button
-            variant="primary"
-            disabled={!canCreate}
-            data-create-group-submit=""
-            onClick={() => { void submit() }}
-          >
-            {submitting ? t('workbenchGroupCreating') : t('workbenchCreateGroupSubmit')}
-          </Button>
-        </>
-      )}
-    >
-      <div style={styles.form} data-create-group-modal="">
+    <>
+      {open ? <MarkdownCompactStyle /> : null}
+      <Modal
+        open={open}
+        onClose={onClose}
+        title={t('workbenchCreateGroupTitle')}
+        closeLabel={t('dismiss')}
+        className={WORKBENCH_MODAL_DIALOG_CLASS}
+        contentClassName={WORKBENCH_MODAL_CONTENT_CLASS}
+        footer={(
+          <>
+            <Button variant="outline" disabled={submitting} onClick={onClose}>{t('cancel')}</Button>
+            <Button
+              variant="primary"
+              disabled={!canCreate}
+              data-create-group-submit=""
+              onClick={() => { void submit() }}
+            >
+              {submitting ? t('workbenchGroupCreating') : t('workbenchCreateGroupSubmit')}
+            </Button>
+          </>
+        )}
+      >
+        <div style={styles.modalBody} data-workbench-modal-body="" data-create-group-modal="">
         <WorkbenchErrorBanner error={error} t={t} />
         <div style={styles.field}>
           <label style={styles.label} htmlFor="acp-create-group-name">{t('workbenchGroupNameLabel')}</label>
@@ -1647,7 +1778,8 @@ export function CreateGroupModal({
           <GroupPrivacyNotice t={t} />
         </div>
       </div>
-    </Modal>
+      </Modal>
+    </>
   )
 }
 
@@ -1698,6 +1830,8 @@ export function BotSettingsModal({
   const [avatar, setAvatar] = useState<string | undefined>(undefined)
   const [memory, setMemory] = useState('')
   const [loadingMemory, setLoadingMemory] = useState(false)
+  const [memoryExpanded, setMemoryExpanded] = useState(false)
+  const [copiedSessionId, setCopiedSessionId] = useState(false)
   const [saving, setSaving] = useState(false)
   const [resettingSession, setResettingSession] = useState(false)
   const [confirmResetSession, setConfirmResetSession] = useState(false)
@@ -1705,6 +1839,7 @@ export function BotSettingsModal({
   const [confirmVariantReset, setConfirmVariantReset] = useState(false)
   const [error, setError] = useState<WorkbenchErrorDisplay | string | undefined>(undefined)
   const composingRef = useRef(false)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   useEffect(() => {
     if (!open || bot === undefined) return
@@ -1719,14 +1854,39 @@ export function BotSettingsModal({
     setConfirmDelete(false)
     setConfirmVariantReset(false)
     setConfirmResetSession(false)
+    setMemoryExpanded(false)
+    setCopiedSessionId(false)
+    if (copyTimerRef.current !== undefined) {
+      clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = undefined
+    }
     setLoadingMemory(true)
     let alive = true
     readMemory(bot.id).then(
       content => { if (alive) { setMemory(content); setLoadingMemory(false) } },
       () => { if (alive) { setMemory(''); setLoadingMemory(false) } },
     )
-    return () => { alive = false }
+    return () => {
+      alive = false
+      if (copyTimerRef.current !== undefined) {
+        clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = undefined
+      }
+    }
   }, [bot, open, readMemory])
+
+  const handleCopySessionId = useCallback((remoteSessionId: string) => {
+    if (remoteSessionId === '') return
+    try {
+      void navigator.clipboard?.writeText(remoteSessionId)
+    } catch { /* ignore unavailable clipboard */ }
+    setCopiedSessionId(true)
+    if (copyTimerRef.current !== undefined) clearTimeout(copyTimerRef.current)
+    copyTimerRef.current = setTimeout(() => {
+      setCopiedSessionId(false)
+      copyTimerRef.current = undefined
+    }, 1500)
+  }, [])
 
   const handleBackendChange = useCallback((next: string | undefined) => {
     setBackend(next)
@@ -1737,6 +1897,11 @@ export function BotSettingsModal({
 
   const memoryBytes = useMemo(() => utf8ByteLength(memory), [memory])
   const parsedMemory = useMemo(() => parseBotMemorySections(memory), [memory])
+  const memoryCombined = useMemo(() => {
+    if (!parsedMemory.hasSplit) return parsedMemory.botNotes
+    return [parsedMemory.userNotes, parsedMemory.botNotes].filter(s => s !== '').join('\n')
+  }, [parsedMemory])
+  const memorySummary = useMemo(() => summarizeMemoryText(memoryCombined), [memoryCombined])
 
   const resolveVariantChange = useCallback(() => {
     if (bot === undefined) return { variantChanged: false, backendChanged: false, effectiveNextVariant: undefined as string | undefined }
@@ -1831,11 +1996,14 @@ export function BotSettingsModal({
 
   return (
     <>
+      {open ? <MarkdownCompactStyle /> : null}
       <Modal
         open={open && !confirmDelete && !confirmVariantReset && !confirmResetSession}
         onClose={onClose}
         title={t('workbenchBotSettings')}
         closeLabel={t('dismiss')}
+        className={WORKBENCH_MODAL_DIALOG_CLASS}
+        contentClassName={WORKBENCH_MODAL_CONTENT_CLASS}
         footer={(
           <>
             <Button variant="outline" disabled={saving} onClick={onClose}>{t('cancel')}</Button>
@@ -1850,7 +2018,7 @@ export function BotSettingsModal({
           </>
         )}
       >
-        <div style={styles.form} data-bot-settings-modal="">
+        <div style={styles.modalBody} data-workbench-modal-body="" data-bot-settings-modal="">
           <WorkbenchErrorBanner error={error} t={t} />
           <div style={styles.field}>
             <label style={styles.label} htmlFor="acp-edit-bot-name">{t('workbenchBotNameLabel')}</label>
@@ -1875,6 +2043,7 @@ export function BotSettingsModal({
             <label style={styles.label} htmlFor="acp-edit-bot-purpose">{t('workbenchBotPurposeLabel')}</label>
             <textarea
               id="acp-edit-bot-purpose"
+              rows={3}
               style={styles.textarea}
               value={purpose}
               placeholder={t('workbenchBotPurposePlaceholder')}
@@ -1920,16 +2089,31 @@ export function BotSettingsModal({
               <span style={styles.label}>{t('botSessionSectionLabel')}</span>
               <div style={styles.cwdRow}>
                 <span
-                  style={styles.cwdDisplay}
+                  style={styles.sessionIdDisplay}
                   data-bot-remote-session-id=""
+                  data-full-session-id={chat.remoteSessionId}
                   title={chat.remoteSessionId !== '' ? chat.remoteSessionId : t('botSessionPendingReset')}
                 >
-                  {chat.remoteSessionId !== '' ? chat.remoteSessionId : t('botSessionPendingReset')}
+                  {chat.remoteSessionId !== '' ? formatMiddleEllipsis(chat.remoteSessionId) : t('botSessionPendingReset')}
                 </span>
+                {chat.remoteSessionId !== '' ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    style={{ flex: 'none', padding: '0 6px' }}
+                    data-bot-copy-session-id=""
+                    aria-label={copiedSessionId ? t('copiedText') : t('botSessionCopyId')}
+                    title={copiedSessionId ? t('copiedText') : t('botSessionCopyId')}
+                    onClick={() => { handleCopySessionId(chat.remoteSessionId) }}
+                  >
+                    {copiedSessionId ? <IconCheckOutlineRegular size={13} /> : <IconCopyOutlineRegular size={13} />}
+                  </Button>
+                ) : null}
                 {onResetSession !== undefined && chat.inFlight === undefined ? (
                   <Button
                     size="sm"
                     variant="outline"
+                    style={{ flex: 'none', whiteSpace: 'nowrap' }}
                     disabled={saving || resettingSession}
                     data-bot-settings-reset-session=""
                     onClick={() => {
@@ -1965,18 +2149,78 @@ export function BotSettingsModal({
               <pre style={styles.memoryReadonlyBox} data-bot-memory-readonly="" aria-label={t('workbenchBotMemoryOwnerLabel', { name: bot.name })}>
                 {t('workbenchBotMemoryEmpty')}
               </pre>
+            ) : memorySummary.truncated && !memoryExpanded ? (
+              <>
+                <pre
+                  style={styles.memoryCollapsedBox}
+                  data-bot-memory-readonly=""
+                  aria-label={t('workbenchBotMemoryOwnerLabel', { name: bot.name })}
+                >
+                  {memorySummary.preview}
+                </pre>
+                <div style={styles.memoryToggleRow}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    style={{ ...GHOST_LINK_STYLE, height: 22, fontSize: FONT_SIZE_MICRO }}
+                    data-bot-memory-toggle="collapsed"
+                    onClick={() => { setMemoryExpanded(true) }}
+                  >
+                    {t('workbenchBotMemoryExpand', { count: memorySummary.charCount })}
+                  </Button>
+                </div>
+              </>
+            ) : memorySummary.truncated && memoryExpanded ? (
+              <>
+                <div
+                  style={styles.memoryExpandedScroll}
+                  data-bot-memory-readonly=""
+                  data-bot-memory-scroll=""
+                  aria-label={t('workbenchBotMemoryOwnerLabel', { name: bot.name })}
+                >
+                  {parsedMemory.hasSplit ? (
+                    <>
+                      {parsedMemory.userNotes !== '' ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }} data-bot-memory-user="">
+                          <span style={styles.hint}>{t('workbenchBotMemoryUserSection')}</span>
+                          <pre style={styles.memorySectionPre}>{parsedMemory.userNotes}</pre>
+                        </div>
+                      ) : null}
+                      {parsedMemory.botNotes !== '' ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }} data-bot-memory-self="">
+                          <span style={styles.hint}>{t('workbenchBotMemorySelfSection')}</span>
+                          <pre style={styles.memorySectionPre}>{parsedMemory.botNotes}</pre>
+                        </div>
+                      ) : null}
+                    </>
+                  ) : (
+                    <pre style={styles.memorySectionPre}>{parsedMemory.botNotes}</pre>
+                  )}
+                </div>
+                <div style={styles.memoryToggleRow}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    style={{ ...GHOST_LINK_STYLE, height: 22, fontSize: FONT_SIZE_MICRO }}
+                    data-bot-memory-toggle="expanded"
+                    onClick={() => { setMemoryExpanded(false) }}
+                  >
+                    {t('workbenchBotMemoryCollapse')}
+                  </Button>
+                </div>
+              </>
             ) : parsedMemory.hasSplit ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }} data-bot-memory-readonly="">
                 {parsedMemory.userNotes !== '' ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }} data-bot-memory-user="">
                     <span style={styles.hint}>{t('workbenchBotMemoryUserSection')}</span>
-                    <pre style={{ ...styles.memoryReadonlyBox, minHeight: 44 }}>{parsedMemory.userNotes}</pre>
+                    <pre style={styles.memoryReadonlyBox}>{parsedMemory.userNotes}</pre>
                   </div>
                 ) : null}
                 {parsedMemory.botNotes !== '' ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }} data-bot-memory-self="">
                     <span style={styles.hint}>{t('workbenchBotMemorySelfSection')}</span>
-                    <pre style={{ ...styles.memoryReadonlyBox, minHeight: 44 }}>{parsedMemory.botNotes}</pre>
+                    <pre style={styles.memoryReadonlyBox}>{parsedMemory.botNotes}</pre>
                   </div>
                 ) : null}
               </div>
@@ -2219,11 +2463,14 @@ export function GroupSettingsModal({
 
   return (
     <>
+      {open ? <MarkdownCompactStyle /> : null}
       <Modal
         open={open && !confirmDelete && pendingForkCandidate === undefined && pendingJoinCandidate === undefined}
         onClose={onClose}
         title={t('workbenchGroupSettings')}
         closeLabel={t('dismiss')}
+        className={WORKBENCH_MODAL_DIALOG_CLASS}
+        contentClassName={WORKBENCH_MODAL_CONTENT_CLASS}
         footer={(
           <>
             <Button variant="outline" disabled={busy} onClick={onClose}>{t('cancel')}</Button>
@@ -2238,7 +2485,7 @@ export function GroupSettingsModal({
           </>
         )}
       >
-        <div style={styles.form} data-group-settings-modal="">
+        <div style={styles.modalBody} data-workbench-modal-body="" data-group-settings-modal="">
           <WorkbenchErrorBanner error={error} t={t} />
           <div style={styles.field}>
             <label style={styles.label} htmlFor="acp-edit-group-name">{t('workbenchGroupNameLabel')}</label>
@@ -2293,7 +2540,7 @@ export function GroupSettingsModal({
             {memberChats.length === 0 ? (
               <p style={styles.hint}>{t('workbenchNoMembers')}</p>
             ) : (
-              <div style={styles.memberList}>
+              <div style={styles.memberList} data-group-members-list="">
                 {memberChats.map(member => {
                   const isHost = hostChatId === member.chatId
                   return (
@@ -2352,7 +2599,7 @@ export function GroupSettingsModal({
               <span style={styles.label}>{t('workbenchGroupAddMember')}</span>
               {candidates.length > 0 ? (
                 <>
-                  <div style={styles.memberList} data-group-candidates="">
+                  <div style={styles.candidateList} data-group-candidates="">
                     {candidates.map(candidate => (
                       <PanelCard key={candidate.botId} style={styles.memberRow} data-group-candidate={candidate.chatId}>
                         <span style={styles.memberInfo}>
@@ -2418,6 +2665,8 @@ export function GroupSettingsModal({
         })}
         description={t('workbenchJoinGroupHistoryBody')}
         closeLabel={t('dismiss')}
+        className={WORKBENCH_MODAL_DIALOG_CLASS}
+        contentClassName={WORKBENCH_MODAL_CONTENT_CLASS}
         footer={(
           <>
             <Button variant="outline" data-modal-autofocus="" disabled={busy} onClick={() => { setPendingJoinCandidate(undefined) }}>
@@ -2447,6 +2696,8 @@ export function GroupSettingsModal({
           sourceGroups: (pendingForkCandidate.otherGroupNames ?? []).join(', '),
         })}
         closeLabel={t('dismiss')}
+        className={WORKBENCH_MODAL_DIALOG_CLASS}
+        contentClassName={WORKBENCH_MODAL_CONTENT_CLASS}
         footer={(
           <>
             <Button variant="outline" data-modal-autofocus="" disabled={busy} onClick={() => { setPendingForkCandidate(undefined) }}>

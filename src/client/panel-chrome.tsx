@@ -505,6 +505,10 @@ export const MARKDOWN_COMPACT_CLASS = 'acp-detail-md'
 /** Scoped class name for neutral task-brief prompt rendering (strips heavy grey inline-code pills; 1.2.2). */
 export const PROMPT_BRIEF_CLASS = 'acp-prompt-brief'
 
+/** Shared dialog & content shell classes for all workbench Modals (2.1.7: viewport-capped height, scrollable body, pinned footer). */
+export const WORKBENCH_MODAL_DIALOG_CLASS = 'acp-workbench-modal'
+export const WORKBENCH_MODAL_CONTENT_CLASS = 'acp-workbench-modal-content'
+
 /** Marker attribute on the single document-head `<style>` managed by {@link MarkdownCompactStyle} (D77). */
 export const COMPACT_STYLE_ATTR = 'data-acp-compact-style'
 
@@ -550,6 +554,11 @@ const MARKDOWN_COMPACT_CSS = `
 .acp-room-process-btn:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
 .acp-room-activity-link:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .acp-file-preview-modal { width: min(680px, 92vw) !important; max-width: min(680px, 92vw) !important; }
+.${WORKBENCH_MODAL_DIALOG_CLASS} { width: min(440px, calc(100vw - 48px)) !important; max-height: min(85vh, 760px) !important; gap: 12px !important; padding: 0 0 18px !important; }
+.${WORKBENCH_MODAL_CONTENT_CLASS} { flex: 1 1 auto; min-height: 0; overflow: hidden; }
+.${WORKBENCH_MODAL_CONTENT_CLASS} > :first-child { flex-shrink: 0; }
+.${WORKBENCH_MODAL_CONTENT_CLASS} > :last-child { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 4px; }
+.${WORKBENCH_MODAL_DIALOG_CLASS} > :last-child { flex-shrink: 0; padding-top: 12px !important; border-top: 0.5px solid var(--dsw-alias-border-l1); }
 .acp-kanban-more-btn { opacity: 0.65; transition: opacity 120ms ease; }
 .acp-kanban-more-btn:hover, .acp-kanban-more-btn:focus-visible { opacity: 1; }
 @keyframes acp-kanban-settle { from { opacity: 0.35; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }

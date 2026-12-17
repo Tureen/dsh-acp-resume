@@ -2458,4 +2458,5 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
   4. **视觉去噪**：`FlowTurnRail` 去除 running/warning/error 语义着色，非焦点统一中性灰、焦点深黑（对齐 DSH）；`RunningBotAnchor` 弹出列表项头像去掉冗余蓝点。
   5. **ACP `availableCommands` 协议层（暂不接 UI）**：`connection.ts` / `pool.ts` / `face.ts` 采集并投影握手与 `available_commands_update` 命令列表，待主流后端实报后再接 UI。
   6. **Codex `model-required` 建 Bot 选模型（A + B）**：`isBackendSelectableInPicker(..., { allowModelRequired: true })` 放开未配默认模型的 Codex（标琥珀「待选模型」），通过 `probeCodexChoices` / `probeBackendModelOptions` 按需拉取 `model/list`，无模型时阻断提交，选定显式 `model` 后放行 `BackendReadinessService.select`、`pool` 发消息准入及 `UsageService` 账号额度读取（`isBackendEligibleForUsage`）；README 补最小配置兜底。
+  7. **设置弹窗统一高度骨架与长内容收口**：核对 DSH 原生 `Modal`（`_7dXmda_dialog`）无 `max-height` 与主体滚动约束，4 个工作台表单弹窗（新建/设置 Bot、新建/设置组）与跨组 Fork/首次入组确认弹窗统一挂载 `WORKBENCH_MODAL_DIALOG_CLASS` / `WORKBENCH_MODAL_CONTENT_CLASS`（`width: min(440px, calc(100vw - 48px))`、`max-height: min(85vh, 760px)`、主体 `overflow-y: auto`、底栏 `flex-shrink: 0` 常驻）；8 KB 只读长期记忆默认折前 3 行 + 「展开全文（N 字）」，展开进独立 220px 内滚动区不撑弹窗；长远端会话 ID 中间省略（`formatMiddleEllipsis`）+ hover 全显 + 一键复制完整 ID；职责 `textarea` 固定 `rows={3}` + `maxHeight: 140` 内滚动；群组设置成员/候选列表各自独立内滚动。
 
