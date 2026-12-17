@@ -5873,15 +5873,26 @@ export function GroupRoomView({
   )
 
   const approvedTaskKeys = useMemo(() => {
-    const taskKeys = new Set<string>(localApprovedTaskKeys)
+    const activePendingTaskKeys = new Set<string>()
+    for (const h of projectedHandoffs) {
+      if (h.state === 'pending' && h.taskId !== undefined) {
+        activePendingTaskKeys.add(`${h.taskId}:${h.targetChatId}`)
+      }
+    }
+    const taskKeys = new Set<string>()
+    for (const key of localApprovedTaskKeys) {
+      if (!activePendingTaskKeys.has(key)) taskKeys.add(key)
+    }
     for (const h of projectedHandoffs) {
       if (h.state === 'approved' && h.taskId !== undefined) {
-        taskKeys.add(`${h.taskId}:${h.targetChatId}`)
+        const key = `${h.taskId}:${h.targetChatId}`
+        if (!activePendingTaskKeys.has(key)) taskKeys.add(key)
       }
     }
     for (const e of scopedEntries) {
       if ((e.kind === 'post' || (e.kind === 'system' && e.event === 'handoff-approved')) && e.handoff?.taskId !== undefined) {
-        taskKeys.add(`${e.handoff.taskId}:${e.handoff.targetChatId}`)
+        const key = `${e.handoff.taskId}:${e.handoff.targetChatId}`
+        if (!activePendingTaskKeys.has(key)) taskKeys.add(key)
       }
     }
     return taskKeys

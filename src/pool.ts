@@ -5761,12 +5761,15 @@ export class AcpSessionPool {
     }
 
     // Legacy idempotency check when no `handoff` record existed yet (e.g. direct task card approve twice).
+    // D146 Scenario 1: When a distinct `matchedHandoff` record exists (e.g., Round-2 ping-pong mid-turn
+    // `propose_handoff(taskId)` whose `sourceReplySeq` is not yet backfilled), match ONLY by its own
+    // `handoffId` so Round-1's historical `handoff-approved` for the same `taskId` never causes a silent no-op.
     const priorApproved = existingPosts.find((item): item is GroupSystemNotice | GroupUserPost => {
       if (!((item.kind === 'system' && item.event === 'handoff-approved') || item.kind === 'post') || item.handoff === undefined) return false
       if (item.handoff.targetChatId !== effectiveTargetChatId) return false
       if (matchedHandoff !== undefined && item.handoff.handoffId === matchedHandoff.handoffId) return true
       if (sourceReply !== undefined && item.handoff.sourceReplySeq === sourceReply.seq) return true
-      if (sourceReply === undefined && sourceTask !== undefined && item.handoff.taskId === sourceTask.id) return true
+      if (matchedHandoff === undefined && sourceReply === undefined && sourceTask !== undefined && item.handoff.taskId === sourceTask.id) return true
       return false
     })
     if (priorApproved !== undefined) {
