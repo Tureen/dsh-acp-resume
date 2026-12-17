@@ -171,9 +171,32 @@ const commands = {
 
   async preflight() {
     step('preflight')
-    const dirty = git('status', '--porcelain').split('\n').filter((line) => line !== '' && !line.startsWith('?? .agents/'))
+    // `.agents/acp-team.yml` is the operator's local ACP team blueprint, never part of a release; any state of it is fine.
+    const dirty = git('status', '--porcelain').split('\n').filter((line) => line !== '' && !line.match(/^\S+\s+\.agents\/acp-team\.yml$/))
     if (dirty.length > 0) fail(`uncommitted changes:\n    ${dirty.join('\n    ')}`)
     say('  working tree clean')
+    // 2.1.9: `verify` used to be the first place a RELEASE_MARKERS path was resolved, and a wrong file name
+    // (`src/pool.js` for `lib/pool.js`, `lib/connection.js` for `lib/pool.js`) only surfaced after npm publish and
+    // the tag. Three releases in a row (2.1.6, 2.1.8 marker re-check, 2.1.9) hit it. Resolve the markers here
+    // against the same tree `verify` will see (the local `lib/`, which `prepack` rebuilds into the tarball), so a
+    // typo is red before CI, not after publish. Same JSON shape as `verify`; an empty map still means "skip".
+    const markers = JSON.parse(process.env.RELEASE_MARKERS ?? '{}')
+    const absent = JSON.parse(process.env.RELEASE_ABSENT ?? '{}')
+    if (existsSync('lib')) {
+      const packedFiles = new Set(
+        JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { encoding: 'utf8' }))[0]?.files?.map((f) => f.path) ?? [],
+      )
+      for (const [file, spec] of [...Object.entries(markers), ...Object.entries(absent)]) {
+        if (!packedFiles.has(file)) fail(`RELEASE_MARKERS/ABSENT names ${file}, which is not in the tarball (npm pack --dry-run)`)
+        const text = readFileSync(file, 'utf8')
+        for (const needle of Array.isArray(spec) ? spec : [spec]) {
+          if (file in markers && !text.includes(needle)) fail(`RELEASE_MARKERS: ${file} does not contain ${JSON.stringify(needle)} (local lib/; rebuild first if stale)`)
+          if (file in absent && text.includes(needle)) fail(`RELEASE_ABSENT: ${file} still contains ${JSON.stringify(needle)}`)
+        }
+      }
+      const n = Object.values(markers).reduce((sum, spec) => sum + (Array.isArray(spec) ? spec.length : 1), 0)
+      say(`  release markers: ${n} needle(s) across ${Object.keys(markers).length} file(s) present; ${Object.keys(absent).length} absent-check(s)`)
+    } else say('  release markers: skipped (no lib/ here; verify still checks the tarball)')
     const version = pkg().version
     if (!/^\d+\.\d+\.\d+$/.test(version)) fail(`package.json version is not a plain semver: ${version}`)
     const published = await (await fetch(`${REGISTRY}/dsh-acp-resume`)).json().catch(() => ({}))
