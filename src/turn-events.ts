@@ -97,6 +97,8 @@ export type TurnUsage =
       readonly kind?: 'tokens'
       readonly used: number
       readonly size: number
+      /** Cumulative billed/total tokens reported by backends like Codex (`thread/tokenUsage/updated.total.totalTokens`, D150). */
+      readonly cumulativeTokens?: number
       readonly included?: number
       readonly remaining?: number
       readonly cost?: { readonly amount: number; readonly currency: string }
@@ -672,6 +674,7 @@ export class TurnTimeline {
             kind: 'tokens',
             used: u.used,
             size: u.size,
+            ...(u.cumulativeTokens === undefined ? {} : { cumulativeTokens: u.cumulativeTokens }),
             ...(u.included === undefined ? {} : { included: u.included }),
             ...(u.remaining === undefined ? {} : { remaining: u.remaining }),
             ...(u.cost === undefined ? {} : { cost: { ...u.cost } }),

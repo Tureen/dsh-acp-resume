@@ -2164,29 +2164,35 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
     () => (snap.handoffs ?? []).filter(h => h.state === 'pending'),
     [snap.handoffs],
   )
-  const closedTaskIds = useMemo(
-    () => new Set(allTasks.filter(item => item.deletedAt !== undefined || item.status === 'done').map(item => item.id)),
+  const deletedTaskIds = useMemo(
+    () => new Set(allTasks.filter(item => item.deletedAt !== undefined).map(item => item.id)),
     [allTasks],
   )
-  // D149 Scheme A: Top "待你拍板" holds ONLY actionable handoff proposals (`pending` + non-closed `expired`).
-  // Ignored / bot-declined / static blocked tasks NEVER resurrect here as buttonless zombie cards.
+  // D149 Scheme A + D150: Top "待你拍板" holds ONLY actionable handoff proposals (`pending` + non-deleted `expired`).
+  // Non-user task completion (`done`) keeps expired cards visible so they are never silently dropped before review;
+  // user wake / reassign / direct @ transitions expired cards to `superseded` on the host.
   const expiredHandoffs = useMemo(
     () => (snap.handoffs ?? []).filter(
-      h => h.state === 'expired' && (h.taskId === undefined || h.taskId === '' || !closedTaskIds.has(h.taskId)),
+      h => h.state === 'expired' && (h.taskId === undefined || h.taskId === '' || !deletedTaskIds.has(h.taskId)),
     ),
-    [closedTaskIds, snap.handoffs],
+    [deletedTaskIds, snap.handoffs],
   )
   const botDeclinedHandoffs = useMemo(
     () => (snap.handoffs ?? []).filter(h => h.state === 'bot-declined').slice(-3).reverse(),
     [snap.handoffs],
   )
+  // D150: Any task with an active top-section decision card (`pending` OR `expired`) shows quiet "待拍板 ↗"
+  // in Kanban instead of a duplicate "唤起" button.
   const pendingHandoffByTaskId = useMemo(() => {
     const map = new Map<string, PanelGroupHandoff>()
+    for (const h of expiredHandoffs) {
+      if (h.taskId !== undefined && h.taskId !== '') map.set(h.taskId, h)
+    }
     for (const h of pendingHandoffs) {
       if (h.taskId !== undefined && h.taskId !== '') map.set(h.taskId, h)
     }
     return map
-  }, [pendingHandoffs])
+  }, [expiredHandoffs, pendingHandoffs])
   const decisionCount = pendingHandoffs.length + expiredHandoffs.length
   const attentionNotices = snap.attentionNotices ?? []
 
@@ -2442,6 +2448,25 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
               const targetBusy = member?.busy === true || avail?.busy === true
               const unavailableReason = avail?.unavailableReason
               const memberLeft = handoffMembers !== undefined && member === undefined
+              const linkedTask = h.taskId !== undefined ? allTasks.find(item => item.id === h.taskId) : undefined
+              const isDoneLinkedTask = linkedTask !== undefined && linkedTask.deletedAt === undefined && linkedTask.status === 'done'
+              const isTaskOnly = h.sourceReplySeq === undefined
+              const proactiveUnactionableReason = memberLeft
+                ? t('roomHandoffErrorNotMember')
+                : linkedTask !== undefined && linkedTask.deletedAt !== undefined
+                  ? t('roomHandoffErrorNotFound')
+                  : isTaskOnly && linkedTask !== undefined && linkedTask.status === 'doing'
+                    ? t('decisionTaskHandledBy', { actor: linkedTask.assigneeName ?? linkedTask.updatedBy.name })
+                    : isTaskOnly && isDoneLinkedTask
+                      ? t('decisionDoneTaskUnactionable', { actor: linkedTask.updatedBy.name })
+                      : undefined
+              const rejectedEntry = rejectedHandoffs.get(h.handoffId)
+              const rejectedReason = rejectedEntry !== undefined
+                && rejectedEntry.handoffState === h.state
+                && rejectedEntry.taskStatus === linkedTask?.status
+                ? rejectedEntry.reason
+                : undefined
+              const unactionableReason = proactiveUnactionableReason ?? rejectedReason
               const approving = approvingHandoffs.has(h.handoffId)
               const ignoring = ignoringHandoffs.has(h.handoffId)
               const errMsg = handoffErrors.get(h.handoffId)
@@ -2491,11 +2516,22 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                       <Button
                         size="sm"
                         variant="outline"
-                        disabled={targetBusy || unavailableReason !== undefined || memberLeft || approving || ignoring}
+                        disabled={targetBusy || unavailableReason !== undefined || unactionableReason !== undefined || approving || ignoring}
                         data-decision-manual-approve={h.handoffId}
-                        onClick={() => { handleApprovePendingHandoff(h, true) }}
+                        onClick={() => { handleApprovePendingHandoff(h, true, linkedTask?.status) }}
                       >
                         {approving ? t('roomHandoffApproving') : t('roomHandoffManualApprove')}
+                      </Button>
+                    ) : null}
+                    {onApprovePendingHandoff !== undefined && isTaskOnly && isDoneLinkedTask && !memberLeft ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={targetBusy || unavailableReason !== undefined || approving || ignoring}
+                        data-decision-approve-assist={h.handoffId}
+                        onClick={() => { handleApprovePendingHandoff(h, true, linkedTask?.status, true) }}
+                      >
+                        {approving ? t('roomHandoffApproving') : t('decisionApproveAsAssist')}
                       </Button>
                     ) : null}
                     {onIgnorePendingHandoff !== undefined ? (
@@ -2520,13 +2556,13 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                           detail: formatBackendUnavailableDetail(unavailableReason, t),
                         })}
                       </p>
-                    ) : memberLeft ? (
+                    ) : unactionableReason !== undefined ? (
                       <p style={styles.decisionUnavailableNote} data-decision-unactionable-reason={h.handoffId}>
-                        {t('roomHandoffErrorNotMember')}
+                        {unactionableReason}
                       </p>
                     ) : null}
                   </div>
-                  {errMsg !== undefined ? (
+                  {errMsg !== undefined && unactionableReason === undefined ? (
                     <p style={styles.errorText} role="alert" data-decision-error={h.handoffId}>{errMsg}</p>
                   ) : null}
                 </div>

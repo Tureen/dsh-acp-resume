@@ -187,6 +187,7 @@ export type PanelGroupHandoffReasonCode =
   | 'user-approved'
   | 'user-manual-approved'
   | 'user-ignored'
+  | 'user-woke'
   | 'bot-claimed'
   | 'bot-declined'
   | 'direct-mention'

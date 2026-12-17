@@ -296,6 +296,7 @@ export type GroupHandoffReasonCode =
   | 'user-approved'
   | 'user-manual-approved'
   | 'user-ignored'
+  | 'user-woke'
   | 'bot-claimed'
   | 'bot-declined'
   | 'direct-mention'
@@ -3116,6 +3117,7 @@ const VALID_HANDOFF_REASONS = new Set<GroupHandoffReasonCode>([
   'user-approved',
   'user-manual-approved',
   'user-ignored',
+  'user-woke',
   'bot-claimed',
   'bot-declined',
   'direct-mention',
@@ -3533,10 +3535,14 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
           ...(parsedCost === undefined ? {} : { cost: parsedCost }),
         }
       } else if (typeof u['used'] === 'number' && Number.isFinite(u['used']) && typeof u['size'] === 'number' && Number.isFinite(u['size'])) {
+        const cumulativeTokens = typeof u['cumulativeTokens'] === 'number' && Number.isFinite(u['cumulativeTokens']) && u['cumulativeTokens'] > 0
+          ? u['cumulativeTokens']
+          : undefined
         parsedUsage = {
           ...(u['kind'] === 'tokens' ? { kind: 'tokens' as const } : {}),
           used: u['used'],
           size: u['size'],
+          ...(cumulativeTokens === undefined ? {} : { cumulativeTokens }),
           ...(parsedCost === undefined ? {} : { cost: parsedCost }),
         }
       }

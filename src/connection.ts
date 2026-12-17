@@ -459,9 +459,22 @@ export interface AcpAvailableCommand {
   readonly inputHint?: string
 }
 
+const AVAILABLE_COMMANDS_MAX_ITEMS = 200
+const AVAILABLE_COMMANDS_MAX_NAME_CHARS = 128
+const AVAILABLE_COMMANDS_MAX_DESC_CHARS = 512
+const AVAILABLE_COMMANDS_MAX_HINT_CHARS = 256
+
+function clampCommandText(raw: string, maxChars: number): string {
+  const trimmed = raw.trim()
+  if (trimmed.length <= maxChars) return trimmed
+  const chars = Array.from(trimmed)
+  return chars.length <= maxChars ? trimmed : chars.slice(0, maxChars).join('')
+}
+
 /**
  * Parse `availableCommands` from an ACP `initialize` / `session/new` / `session/load` reply or
- * an `available_commands_update` notification. Returns `undefined` when absent or `null`.
+ * an `available_commands_update` notification. Returns `undefined` when absent, non-array, or
+ * a non-empty array whose entries are all malformed (so callers keep previously valid commands).
  */
 export function parseAvailableCommands(payload: unknown): readonly AcpAvailableCommand[] | undefined {
   if (!isRecord(payload)) return undefined
@@ -471,14 +484,19 @@ export function parseAvailableCommands(payload: unknown): readonly AcpAvailableC
         ? payload.agentCapabilities.availableCommands
         : undefined)
   if (rawList === undefined) return undefined
+  if (rawList.length === 0) return Object.freeze([])
   const parsed: AcpAvailableCommand[] = []
   for (const item of rawList) {
+    if (parsed.length >= AVAILABLE_COMMANDS_MAX_ITEMS) break
     if (!isRecord(item) || typeof item.name !== 'string') continue
-    const name = item.name.trim()
+    const name = clampCommandText(item.name, AVAILABLE_COMMANDS_MAX_NAME_CHARS)
     if (name === '') continue
-    const description = typeof item.description === 'string' ? item.description.trim() : ''
-    const inputHint = isRecord(item.input) && typeof item.input.hint === 'string' && item.input.hint.trim() !== ''
-      ? item.input.hint.trim()
+    const description = typeof item.description === 'string'
+      ? clampCommandText(item.description, AVAILABLE_COMMANDS_MAX_DESC_CHARS)
+      : ''
+    const rawHint = isRecord(item.input) && typeof item.input.hint === 'string' ? item.input.hint : undefined
+    const inputHint = rawHint !== undefined && rawHint.trim() !== ''
+      ? clampCommandText(rawHint, AVAILABLE_COMMANDS_MAX_HINT_CHARS)
       : undefined
     parsed.push({
       name,
@@ -486,6 +504,7 @@ export function parseAvailableCommands(payload: unknown): readonly AcpAvailableC
       ...(inputHint === undefined ? {} : { inputHint }),
     })
   }
+  if (parsed.length === 0) return undefined
   return Object.freeze(parsed)
 }
 
@@ -691,7 +710,7 @@ export function validateSessionUpdate(message: unknown): string | undefined {
     case 'plan_removed':
       return typeof update.planId === 'string' ? undefined : `${safeKind}: missing planId`
     case 'available_commands_update':
-      return update.availableCommands !== undefined ? undefined : `${safeKind}: missing availableCommands`
+      return Array.isArray(update.availableCommands) ? undefined : `${safeKind}: invalid availableCommands`
     case 'current_mode_update':
       return typeof update.currentModeId === 'string' ? undefined : `${safeKind}: missing currentModeId`
     case 'config_option_update':
