@@ -130,6 +130,11 @@ const ROOM_HEADER_MEMBER_MENU_TRIGGER_STYLE: CSSProperties = {
   cursor: 'pointer',
   whiteSpace: 'nowrap',
 }
+const ROOM_HEADER_MEMBER_MENU_TRIGGER_RUNNING_STYLE: CSSProperties = {
+  ...ROOM_HEADER_MEMBER_MENU_TRIGGER_STYLE,
+  border: '0.5px solid var(--dsw-alias-state-business-primary)',
+  color: 'var(--dsw-alias-state-business-primary)',
+}
 const FOCUS_SWITCHER_TRIGGER_DATA: Readonly<Record<string, string>> = { 'data-focus-member-switcher': '' }
 const FOCUS_SWITCHER_MENU_DATA: Readonly<Record<string, string>> = { 'data-focus-member-switcher-menu': '' }
 
@@ -6538,8 +6543,9 @@ export function GroupRoomView({
             data-room-members-overflow-count={overflowHeaderCount > 0 ? String(overflowHeaderCount) : undefined}
           >
             {visibleHeaderMembers.map(member => {
-              const isRunning = member.chat.inFlight !== undefined || optimisticPending.has(member.chatId)
               const memberBadge = avatarBadgeForMember(member.chat, optimisticPending.has(member.chatId))
+              // D144: Individual top-bar member chips carry ZERO running dot/animation; avatar is just an avatar.
+              const chipBadge = memberBadge === 'running' ? 'idle' : memberBadge
               const shortCwd = shortenDisplayPath(member.cwd)
               const normalizeDir = (p: string | undefined): string => (p ?? '').trim().replace(/\/+$/, '')
               const differsFromGroupCwd = activeGroup.defaultCwd !== undefined
@@ -6565,19 +6571,14 @@ export function GroupRoomView({
                     data-room-member-action="open"
                   >
                     <span style={styles.memberPillInner}>
-                      {/* D112 ②: Top strip uses static brand-blue dot (`still`) so each visible running Bot keeps <=1 breathing dot (on its running card). */}
-                      <span
-                        style={{ display: 'inline-flex', alignItems: 'center' }}
-                        data-room-member-running={isRunning ? member.chatId : undefined}
-                        data-room-member-running-dot={isRunning ? member.chatId : undefined}
-                      >
+                      <span style={{ display: 'inline-flex', alignItems: 'center' }}>
                         <BotAvatar
                           botId={member.botId}
                           chatId={member.chatId}
                           name={member.name}
                           avatar={member.avatar}
                           size={18}
-                          badge={memberBadge}
+                          badge={chipBadge}
                           still
                         />
                       </span>
@@ -6602,22 +6603,28 @@ export function GroupRoomView({
                 </span>
               )
             })}
-            <GroupMemberMenu
-              menuId={activeGroup.id}
-              source="room-header"
-              members={roomMenuItems}
-              duplicateBotNames={roomDuplicateNames}
-              triggerLabel={t('roomMemberStripMenuLabel', { count: members.length })}
-              triggerAriaLabel={t('railGroupMembersAria', { count: members.length })}
-              triggerTitle={t('railGroupMembersTitle', {
-                count: members.length,
-                names: members.map(m => m.name).join('、'),
-              })}
-              triggerStyle={ROOM_HEADER_MEMBER_MENU_TRIGGER_STYLE}
-              onSelectMember={handleSelectRoomMenuMember}
-              onMentionMember={handleMentionRoomMenuMember}
-              t={t}
-            />
+            {(() => {
+              const runningMemberCount = roomMenuItems.reduce((acc, m) => acc + (m.running ? 1 : 0), 0)
+              return (
+                <GroupMemberMenu
+                  menuId={activeGroup.id}
+                  source="room-header"
+                  members={roomMenuItems}
+                  duplicateBotNames={roomDuplicateNames}
+                  triggerLabel={t('roomMemberStripMenuLabel', { count: members.length })}
+                  triggerAriaLabel={t('railGroupMembersAria', { count: members.length })}
+                  triggerTitle={t('railGroupMembersTitle', {
+                    count: members.length,
+                    names: members.map(m => m.name).join('、'),
+                  })}
+                  triggerStyle={runningMemberCount > 0 ? ROOM_HEADER_MEMBER_MENU_TRIGGER_RUNNING_STYLE : ROOM_HEADER_MEMBER_MENU_TRIGGER_STYLE}
+                  triggerDataAttrs={runningMemberCount > 0 ? { 'data-room-members-running': String(runningMemberCount) } : undefined}
+                  onSelectMember={handleSelectRoomMenuMember}
+                  onMentionMember={handleMentionRoomMenuMember}
+                  t={t}
+                />
+              )
+            })()}
           </div>
         ) : null}
       </header>

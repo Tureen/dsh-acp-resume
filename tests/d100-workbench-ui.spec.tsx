@@ -448,7 +448,8 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(container.querySelector('[data-room-live-summary="chat-1"]')?.textContent).toContain('Read src/App.tsx')
     expect(container.querySelector('[data-room-live-summary="chat-2"]')?.textContent).toContain('Analyzing SQL migration safety')
     expect(container.querySelector('[data-room-live-summary="chat-3"]')?.textContent).toContain('Running vitest suite')
-    expect(container.querySelectorAll('[data-room-member-running]').length).toBe(3)
+    expect(container.querySelector('[data-room-members-running="3"]')).not.toBeNull()
+    expect(container.querySelectorAll('[data-room-member-running]').length).toBe(0)
     // Hard Rubric G invariant: ZERO TurnBlocks mounted while all 3 running cards are collapsed!
     expect(container.querySelectorAll('[data-turn-blocks]').length).toBe(0)
   })
