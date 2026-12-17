@@ -673,12 +673,14 @@ export function mapRoomPostError(error: unknown, t: PanelTranslate): string {
       if (reason === 'too-large') return t('roomImageTooLarge', { name: '' })
       if (reason === 'unsupported-type') return t('roomImageUnsupportedType')
       if (reason === 'unsupported-backend') return t('roomImageUnsupportedByBackend')
+      if (reason === 'not-found') return t('roomImageExpiredError')
       return t('roomImageUploadFailed')
     }
     if (code === 'acp-resume/group-file-error') {
       const reason = typeof details?.['reason'] === 'string' ? details['reason'] : ''
       if (reason === 'too-large') return t('roomFileTooLarge', { name: '' })
       if (reason === 'unsupported-backend') return t('roomFileUnsupportedByBackend')
+      if (reason === 'not-found') return t('roomFileExpiredError')
       return t('roomFileUploadFailed')
     }
     if (code === 'acp-resume/file-steer-unsupported') {

@@ -524,15 +524,17 @@ export class AcpResumePanelService extends TypertRemoteService {
     return shownTitle(chat)
   }
 
-  /** Read the current readiness snapshot without starting discovery or any process. */
+  /** Read the current readiness snapshot without starting discovery or any process (owner-only: carries runnable `serviceHome`). */
   @Remote
   backends(): BackendStatusSnapshot {
+    this.requireOwnerPrincipal()
     return this.withLiveReports(this.backendStatus?.snapshot() ?? { backends: [], checking: false, dispatchEnabled: false })
   }
 
-  /** An explicit user action or on-demand stale refresh; the readiness service owns the probe limits and cleanup. */
+  /** An explicit user action or on-demand stale refresh; the readiness service owns the probe limits and cleanup (owner-only). */
   @Remote
   async checkBackends(options?: { readonly onlyStale?: boolean }): Promise<BackendStatusSnapshot> {
+    this.requireOwnerPrincipal()
     if (!this.backendStatus) return this.backends()
     const onlyStale = options?.onlyStale === true
     return this.withLiveReports(await this.backendStatus.check(onlyStale ? { onlyStale: true } : { refreshCatalog: true }))

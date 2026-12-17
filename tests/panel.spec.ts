@@ -80,6 +80,7 @@ async function mountPanel(
   rolesEnabled?: () => boolean,
 ): Promise<{ ctx: Context; panel: AcpResumePanelService }> {
   const ctx = new Context()
+  Object.defineProperty(ctx, 'invocation', { get: () => ({ peer: { principal: { kind: 'owner' } } }), configurable: true })
   const fiber = await ctx.plugin({
     name: 'panel-under-test',
     apply: (c: Context) => { new AcpResumePanelService(c, pool, undefined, backendStatus, workspaceDirFor, rolesEnabled) },
@@ -615,6 +616,7 @@ class StubTools extends Service {
 
 async function host(): Promise<Context> {
   const ctx = new Context()
+  Object.defineProperty(ctx, 'invocation', { get: () => ({ peer: { principal: { kind: 'owner' } } }), configurable: true })
   await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await mountWorkingDirectoryFixture(ctx)
@@ -668,6 +670,7 @@ describe('apply (panel wiring)', () => {
 
   it('updates only the probe budget through Loader while the same pool finishes an in-flight turn', async () => {
     const { ctx, dir, mainOverride } = await dispatcherHost()
+    Object.defineProperty(ctx, 'invocation', { get: () => ({ peer: { principal: { kind: 'owner' } } }), configurable: true })
     const hold = join(dir, 'hold')
     writeFileSync(hold, 'held')
     const config = { ...mainOverride.config, command: process.execPath, args: [mockServer], agentEngine: 'none',

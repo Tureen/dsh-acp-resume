@@ -50,6 +50,7 @@ class StubSubprocess extends Service {
 
 async function makePluginHost(): Promise<Context> {
   const ctx = new Context()
+  Object.defineProperty(ctx, 'invocation', { get: () => ({ peer: { principal: { kind: 'owner' } } }), configurable: true })
   await ctx.plugin(StubSubagents)
   await ctx.plugin(StubSubprocess)
   await ctx.plugin(StubTools)
