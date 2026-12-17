@@ -1075,15 +1075,22 @@ export class AcpResumePanelService extends TypertRemoteService {
     return this.runDirectSend(id, message, undefined, validatedImages, validatedFiles)
   }
 
-  /** Steer an in-flight turn of an isolated standalone workbench chat (D96); group members also log a steered direct post (D123 H3). */
+  /** Steer an in-flight turn of an isolated standalone workbench chat (D96/D157); group members also log a steered direct post (D123 H3). */
   @Remote
-  async workbenchSteer(chatId: string, message: string): Promise<{ readonly queued: boolean; readonly messageId?: string }> {
+  async workbenchSteer(
+    chatId: string,
+    message: string,
+    images?: readonly GroupPostImage[],
+    files?: readonly GroupPostFile[],
+  ): Promise<{ readonly queued: boolean; readonly messageId?: string }> {
     const id = this.workbenchChat(chatId)
-    const result = await this.runSteer(id, message)
+    const validatedImages = validateGroupPostImagesArg(images)
+    const validatedFiles = validateGroupPostFilesArg(files)
+    const result = await this.runSteer(id, message, validatedImages, validatedFiles)
     if (result.queued) {
       const group = this.pool.groupOfChat?.(id)
       if (group !== undefined) {
-        this.pool.recordGroupMemberSteer?.(group.id, id, message)
+        this.pool.recordGroupMemberSteer?.(group.id, id, message, validatedImages, validatedFiles)
       }
     }
     return result
@@ -1528,12 +1535,14 @@ export class AcpResumePanelService extends TypertRemoteService {
         throw new RemoteError('acp-resume/image-steer-unsupported', error.message, {
           chatId: error.chatId,
           ...(error.memberName === undefined ? {} : { name: error.memberName }),
+          ...(error.backendDisplay === undefined ? {} : { backend: error.backendDisplay }),
         })
       }
       if (error instanceof GroupFileSteerUnsupportedError) {
         throw new RemoteError('acp-resume/file-steer-unsupported', error.message, {
           chatId: error.chatId,
           ...(error.memberName === undefined ? {} : { name: error.memberName }),
+          ...(error.backendDisplay === undefined ? {} : { backend: error.backendDisplay }),
         })
       }
       if (error instanceof GroupImageUnsupportedBackendError) {
@@ -2407,17 +2416,48 @@ export class AcpResumePanelService extends TypertRemoteService {
     }
   }
 
-  private async runSteer(id: string, message: string): Promise<{ readonly queued: boolean; readonly messageId?: string }> {
-    if (typeof message !== 'string' || message.trim() === '') {
+  private async runSteer(
+    id: string,
+    message: string,
+    images?: readonly GroupPostImage[],
+    files?: readonly GroupPostFile[],
+  ): Promise<{ readonly queued: boolean; readonly messageId?: string }> {
+    const hasAttachments = (images !== undefined && images.length > 0) || (files !== undefined && files.length > 0)
+    if (typeof message !== 'string' || (message.trim() === '' && !hasAttachments)) {
       throw new RemoteError('gateway/bad-request', 'acp-resume: message must be a non-empty string', {})
     }
     if (this.pool.chatInfo(id)?.inFlight === undefined) {
       throw new RemoteError('acp-resume/no-in-flight', 'chat has no turn in flight', { chatId: id })
     }
     try {
-      const result = await this.pool.steer(id, message)
+      const result = hasAttachments
+        ? await this.pool.steer(id, message, {
+            ...(images !== undefined && images.length > 0 ? { images } : {}),
+            ...(files !== undefined && files.length > 0 ? { files } : {}),
+          })
+        : await this.pool.steer(id, message)
       return { queued: result.queued, ...(result.messageId === undefined ? {} : { messageId: result.messageId }) }
     } catch (error: unknown) {
+      if (error instanceof GroupImageSteerUnsupportedError) {
+        throw new RemoteError('acp-resume/image-steer-unsupported', error.message, {
+          chatId: error.chatId,
+          ...(error.memberName === undefined ? {} : { name: error.memberName }),
+          ...(error.backendDisplay === undefined ? {} : { backend: error.backendDisplay }),
+        })
+      }
+      if (error instanceof GroupFileSteerUnsupportedError) {
+        throw new RemoteError('acp-resume/file-steer-unsupported', error.message, {
+          chatId: error.chatId,
+          ...(error.memberName === undefined ? {} : { name: error.memberName }),
+          ...(error.backendDisplay === undefined ? {} : { backend: error.backendDisplay }),
+        })
+      }
+      if (error instanceof GroupImageUnsupportedBackendError) {
+        throw new RemoteError('acp-resume/group-image-error', error.message, { reason: 'unsupported-backend' })
+      }
+      if (error instanceof GroupFileUnsupportedBackendError) {
+        throw new RemoteError('acp-resume/group-file-error', error.message, { reason: 'unsupported-backend' })
+      }
       if (error instanceof AcpSteerUnsupportedError) {
         throw new RemoteError('acp-resume/steer-unsupported', 'backend does not support mid-turn steering', { chatId: id })
       }

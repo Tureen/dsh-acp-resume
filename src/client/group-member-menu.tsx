@@ -33,13 +33,15 @@ export interface GroupMemberMenuItem {
   readonly cwd: string
   readonly running: boolean
   readonly hasError: boolean
+  /** D156: True when this member has a settled reply not yet seen in the room viewport. */
+  readonly hasUnread?: boolean
   readonly isHost?: boolean
 }
 
-/** Sort all group members for the unified member menu: running first, then error, then idle (stable within buckets). */
+/** Sort all group members for the unified member menu: running -> unread -> error -> idle (stable within buckets, D156). */
 export function sortGroupMenuMembers(members: readonly GroupMemberMenuItem[]): readonly GroupMemberMenuItem[] {
   return [...members].sort((a, b) => {
-    const rank = (m: GroupMemberMenuItem): number => (m.running ? 0 : m.hasError ? 1 : 2)
+    const rank = (m: GroupMemberMenuItem): number => (m.running ? 0 : m.hasUnread === true ? 1 : m.hasError ? 2 : 3)
     return rank(a) - rank(b)
   })
 }
@@ -210,16 +212,21 @@ export const GroupMemberMenu = memo(function GroupMemberMenu({
           const hoverTitle = member.cwd !== ''
             ? `${member.name} · ${member.cwd}` // lint-allow: plain-text-dot
             : member.name
+          const isUnread = !member.running && !member.hasError && member.hasUnread === true
           const statusText = member.running
             ? t('railAvatarOverflowStatusRunning')
             : member.hasError
               ? t('railAvatarOverflowStatusError')
-              : t('railAvatarOverflowStatusIdle')
+              : isUnread
+                ? t('roomMemberUnreadStatus')
+                : t('railAvatarOverflowStatusIdle')
           const statusColor = member.running
             ? 'var(--dsw-alias-state-business-primary)'
             : member.hasError
               ? 'var(--dsw-alias-state-error-primary)'
-              : 'var(--dsw-alias-label-tertiary)'
+              : isUnread
+                ? 'var(--dsw-alias-state-success-primary)'
+                : 'var(--dsw-alias-label-tertiary)'
           return (
             <div key={member.chatId} style={styles.menuItemRow}>
               <button
@@ -232,6 +239,7 @@ export const GroupMemberMenu = memo(function GroupMemberMenu({
                 }}
                 data-group-member-menu-item={member.chatId}
                 data-group-member-state={avatarState}
+                data-group-member-unread={isUnread ? member.chatId : undefined}
                 aria-current={isSelected ? 'true' : undefined}
                 title={hoverTitle}
                 onClick={(e) => {

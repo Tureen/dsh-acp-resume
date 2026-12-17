@@ -383,8 +383,8 @@ export function apply(ctx: Context): void {
           refreshSubscribedRooms()
           return res
         },
-        steer: async (chatId, message) => {
-          const res = await source.workbenchSteer(chatId, message)
+        steer: async (chatId, message, images, files) => {
+          const res = await source.workbenchSteer(chatId, message, images, files)
           void details.get(chatId)?.refresh()
           refreshSubscribedRooms()
           return res

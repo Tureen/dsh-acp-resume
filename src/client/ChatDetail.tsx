@@ -1284,7 +1284,12 @@ function DetailComposer({
     images?: readonly PanelGroupPostImage[],
     files?: readonly PanelGroupPostFile[],
   ) => Promise<{ readonly jobId?: string; readonly direct?: true }>
-  readonly steerTurn?: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
+  readonly steerTurn?: (
+    chatId: string,
+    message: string,
+    images?: readonly PanelGroupPostImage[],
+    files?: readonly PanelGroupPostFile[],
+  ) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
   readonly uploadChatImage?: (
     chatId: string,
     input: { readonly name: string; readonly mimeType: string; readonly base64: string; readonly width?: number; readonly height?: number },
@@ -1370,6 +1375,30 @@ function DetailComposer({
     }
     return undefined
   }, [chat.effectiveCapabilities?.embeddedContext, t])
+
+  // D157: Proactive pre-send notice in standalone direct chat when attachments/images are staged while running
+  // on a backend whose steer transport cannot carry content blocks.
+  const steerAttachmentNotice = useMemo<string | undefined>(() => {
+    if (chat.inFlight === undefined) return undefined
+    if (chat.steerWithAttachments === true) return undefined
+    const hasFiles = stagedFiles.length > 0
+    const hasImages = stagedImages.length > 0
+    if (!hasFiles && !hasImages) return undefined
+    const backendLabel = (chat.backendDisplay ?? '').trim()
+    if (hasFiles && hasImages) {
+      return backendLabel !== ''
+        ? t('roomMediaSteerUnsupportedByBackend', { backend: backendLabel })
+        : t('roomFileSteerUnsupported')
+    }
+    if (hasFiles) {
+      return backendLabel !== ''
+        ? t('roomFileSteerUnsupportedByBackend', { backend: backendLabel })
+        : t('roomFileSteerUnsupported')
+    }
+    return backendLabel !== ''
+      ? t('roomImageSteerUnsupportedByBackend', { backend: backendLabel })
+      : t('roomImageSteerUnsupported')
+  }, [chat.backendDisplay, chat.inFlight, chat.steerWithAttachments, stagedFiles.length, stagedImages.length, t])
 
   const canAttachAnything = uploadChatImage !== undefined || uploadChatFile !== undefined
   const attachButtonDisabled = uploadChatFile !== undefined
@@ -1508,12 +1537,8 @@ function DetailComposer({
       setError({ message: fileDisabledReason })
       return
     }
-    if (mode === 'steer' && readyImages.length > 0) {
-      setError({ message: t('roomImageSteerUnsupported') })
-      return
-    }
-    if (mode === 'steer' && readyFiles.length > 0) {
-      setError({ message: t('roomFileSteerUnsupported') })
+    if (mode === 'steer' && steerAttachmentNotice !== undefined) {
+      setError({ message: steerAttachmentNotice })
       return
     }
     submittingRef.current = true
@@ -1522,7 +1547,14 @@ function DetailComposer({
     try {
       if (mode === 'steer') {
         if (steerTurn === undefined) return
-        await steerTurn(chatId, text)
+        await (readyFiles.length > 0 || readyImages.length > 0
+          ? steerTurn(
+              chatId,
+              text,
+              readyImages.length > 0 ? readyImages : undefined,
+              readyFiles.length > 0 ? readyFiles : undefined,
+            )
+          : steerTurn(chatId, text))
       } else {
         if (sendMessage === undefined) return
         onBeforeSend?.({
@@ -1791,6 +1823,11 @@ function DetailComposer({
         data-composer-dock=""
         data-live-usage={isLiveUsage && usageVisible(usage) ? '' : undefined}
       >
+        {steerAttachmentNotice !== undefined && error === undefined ? (
+          <p role="status" style={{ ...styles.composerHint, color: 'var(--dsw-alias-state-error-primary)' }} data-detail-steer-attachment-notice="">
+            {steerAttachmentNotice}
+          </p>
+        ) : null}
         {uploadChatImage !== undefined && imageDisabledReason !== undefined ? (
           <p style={styles.composerHint} data-detail-image-disabled-hint="">{imageDisabledReason}</p>
         ) : mode === 'steer-unsupported' ? (
@@ -1874,7 +1911,12 @@ export interface ChatDetailBodyProps {
     images?: readonly PanelGroupPostImage[],
     files?: readonly PanelGroupPostFile[],
   ) => Promise<{ readonly jobId?: string; readonly direct?: true }>
-  readonly steerTurn?: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
+  readonly steerTurn?: (
+    chatId: string,
+    message: string,
+    images?: readonly PanelGroupPostImage[],
+    files?: readonly PanelGroupPostFile[],
+  ) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
   readonly uploadChatImage?: (
     chatId: string,
     input: { readonly name: string; readonly mimeType: string; readonly base64: string; readonly width?: number; readonly height?: number },
