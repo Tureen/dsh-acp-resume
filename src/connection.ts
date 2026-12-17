@@ -195,6 +195,8 @@ export interface AcpConnection {
   readonly sessionTitle?: string | null
   /** Latest cumulative session credits reported via Kiro `_meta.kiro.session_usage` (D148). */
   readonly kiroSessionCredits?: number
+  /** Slash commands advertised by the agent at handshake or via `available_commands_update` (2.1.7 协议层先行；后端报了再接 UI). */
+  readonly availableCommands?: readonly AcpAvailableCommand[]
   /** Register an observer for out-of-turn work-class `session/update` events after session open (1.9.4 P0). */
   setOutOfTurnObserver?(observer: ((event: TurnEvent) => void) | undefined): void
   /**
@@ -448,6 +450,43 @@ function planEntries(entries: readonly { content: string; status?: PlanEntry['st
     ...(entry.status === undefined ? {} : { status: entry.status }),
     ...(entry.priority === undefined ? {} : { priority: entry.priority }),
   }))
+}
+
+/** One ACP slash command advertised by the agent (2.1.7 协议层先行；后端报了再接 UI). */
+export interface AcpAvailableCommand {
+  readonly name: string
+  readonly description: string
+  readonly inputHint?: string
+}
+
+/**
+ * Parse `availableCommands` from an ACP `initialize` / `session/new` / `session/load` reply or
+ * an `available_commands_update` notification. Returns `undefined` when absent or `null`.
+ */
+export function parseAvailableCommands(payload: unknown): readonly AcpAvailableCommand[] | undefined {
+  if (!isRecord(payload)) return undefined
+  const rawList = Array.isArray(payload.availableCommands)
+    ? payload.availableCommands
+    : (isRecord(payload.agentCapabilities) && Array.isArray(payload.agentCapabilities.availableCommands)
+        ? payload.agentCapabilities.availableCommands
+        : undefined)
+  if (rawList === undefined) return undefined
+  const parsed: AcpAvailableCommand[] = []
+  for (const item of rawList) {
+    if (!isRecord(item) || typeof item.name !== 'string') continue
+    const name = item.name.trim()
+    if (name === '') continue
+    const description = typeof item.description === 'string' ? item.description.trim() : ''
+    const inputHint = isRecord(item.input) && typeof item.input.hint === 'string' && item.input.hint.trim() !== ''
+      ? item.input.hint.trim()
+      : undefined
+    parsed.push({
+      name,
+      description,
+      ...(inputHint === undefined ? {} : { inputHint }),
+    })
+  }
+  return Object.freeze(parsed)
 }
 
 /** Extract Kiro's vendor context-window occupancy from `session_info_update._meta.kiro` (`kind: 'context_usage'`, D87). */
@@ -1014,6 +1053,12 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
   }
   let kiroCompactionThreshold: number | undefined
   let latestKiroCredits: number | undefined
+  // 2.1.7 协议层先行：存握手与 `available_commands_update` 报出的斜杠命令，后端报了再接 UI。
+  let availableCommands: readonly AcpAvailableCommand[] | undefined
+  const observeAvailableCommands = (payload: unknown): void => {
+    const parsed = parseAvailableCommands(payload)
+    if (parsed !== undefined) availableCommands = parsed
+  }
   const observeSessionInfo = (update: Extract<SessionUpdate, { sessionUpdate: 'session_info_update' }>): void => {
     const kiroUsage = kiroContextUsage(update)
     if (kiroUsage?.threshold !== undefined) kiroCompactionThreshold = kiroUsage.threshold
@@ -1031,6 +1076,8 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
       const update = params.update
       if (params.sessionId === remoteSessionId && update.sessionUpdate === 'config_option_update') {
         observeSettings(update)
+      } else if (update.sessionUpdate === 'available_commands_update' && (remoteSessionId === undefined || params.sessionId === remoteSessionId)) {
+        observeAvailableCommands(update)
       } else if (update.sessionUpdate === 'session_info_update' && (remoteSessionId === undefined || params.sessionId === remoteSessionId)) {
         observeSessionInfo(update)
       }
@@ -1186,6 +1233,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
         remoteDelete = readSessionManagement(init).delete ? 'supported' : undefined
         agentCapabilities = readAgentCapabilities(init)
         agentInfo = readAgentInfo(init)
+        observeAvailableCommands(init)
         if (open.mode === 'probe') {
           if (open.probeCatalog === true && remoteDelete === 'supported' && !flags.cancelled) {
             // D123 Decision #1: Best-effort minimal temporary session to read `configOptions`,
@@ -1310,6 +1358,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
           }
           remoteSessionId = returned
           observeSettings(session)
+          observeAvailableCommands(session)
         } else {
           startupStage = 'load-session'
           if (init.agentCapabilities?.loadSession !== true) {
@@ -1340,6 +1389,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
             })
           }
           observeSettings(loaded)
+          observeAvailableCommands(loaded)
         }
         const warn = (message: string): void => {
           try { spec.onError?.(new Error(message), 'error') } catch { /* sink cannot replace the failure */ }
@@ -1511,6 +1561,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
     },
     get settingsReport() { return settingsReport },
     get kiroSessionCredits() { return latestKiroCredits },
+    get availableCommands() { return availableCommands },
     get processSettled(): boolean {
       return processOutcome !== undefined || processFailure !== undefined
     },

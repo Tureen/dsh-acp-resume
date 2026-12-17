@@ -453,6 +453,8 @@ export interface PooledChatInfo {
   /** Live backend-reported setting, omitted once the process is released. */
   readonly currentModel?: string
   readonly currentEffort?: string
+  /** ACP slash commands reported by the live backend (2.1.7 协议层先行；后端报了再接 UI). */
+  readonly availableCommands?: readonly import('./connection.js').AcpAvailableCommand[]
   /** Lets the panel discard an open selector when the live connection changes. */
   readonly connectionId?: string
   /** Current prompt state, kept only in pool memory and omitted after settlement (D15). */
@@ -1729,8 +1731,12 @@ export class AcpSessionPool {
     const chat = this.live.get(chatId)
     if (!chat || chat.closing || chat.conn.processSettled) return {}
     const report = chat.conn.settingsReport
-    return { connectionId: chat.conn.id, ...(report?.model && { currentModel: report.model }),
-      ...(report?.effort && { currentEffort: report.effort }) }
+    return {
+      connectionId: chat.conn.id,
+      ...(report?.model && { currentModel: report.model }),
+      ...(report?.effort && { currentEffort: report.effort }),
+      ...(chat.conn.availableCommands !== undefined && { availableCommands: chat.conn.availableCommands }),
+    }
   }
 
   /** Add attention, completion, persisted usage fallback, and memory-only team projections (`role` / `team` / `latestTurn`); reuses the single cached turn-log read. */
