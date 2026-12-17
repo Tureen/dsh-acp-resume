@@ -51,6 +51,8 @@ export interface StartErrorDetails {
   readonly currentVersion?: string
   readonly cliVersion?: string
   readonly serviceVersion?: string
+  /** Full configured `LINGEE_HOME` path for copyable per-environment restart guidance (D146). */
+  readonly serviceHome?: string
   readonly variant?: string
   readonly backend?: string
   readonly cloudSummary?: string
@@ -60,6 +62,34 @@ export interface StartErrorDetails {
 export interface ServiceVersionMismatchInfo {
   readonly cliVersion?: string
   readonly serviceVersion?: string
+}
+
+const SAFE_SHELL_VALUE = /^[A-Za-z0-9_./:@%+=,-]+$/
+
+/**
+ * Build a copyable shell command to restart the Lingee background service for the given `LINGEE_HOME`.
+ * Keeps the full path unredacted so the user can copy and run it directly in a terminal (D146).
+ */
+export function formatServiceRestartCommand(serviceHome?: string): string {
+  const home = serviceHome?.trim()
+  if (home === undefined || home === '') return 'lingee-cli service restart'
+  const rendered = SAFE_SHELL_VALUE.test(home) ? home : `'${home.replace(/'/g, `'\\''`)}'`
+  return `LINGEE_HOME=${rendered} lingee-cli service restart`
+}
+
+/** Walk an error and its `.cause` chain (depth ≤ 6) looking for an attached `serviceHome` string. */
+function extractServiceHome(error: unknown): string | undefined {
+  const seen = new Set<object>()
+  let cur: unknown = error
+  for (let depth = 0; depth < 6 && cur !== undefined && cur !== null; depth += 1) {
+    if (typeof cur !== 'object') break
+    if (seen.has(cur)) break
+    seen.add(cur)
+    const raw: unknown = Reflect.get(cur, 'serviceHome')
+    if (typeof raw === 'string' && raw.trim() !== '') return raw.trim()
+    cur = Reflect.get(cur, 'cause')
+  }
+  return undefined
 }
 
 const SERVICE_VERSION_MISMATCH_PATTERN = /running service version differs(?:\s+from\s+this\s+CLI)?/i
@@ -246,6 +276,7 @@ export function summarizeCloudError(detail: string): string {
 export function classifyStartErrorDetails(
   error: unknown,
   stage?: string,
+  context?: { readonly serviceHome?: string },
 ): StartErrorDetails {
   // D146: Check CLI vs running background service version mismatch FIRST (before cloud diagnostic wrapper
   // and before `login-required`) so version mismatch errors never get misclassified as cloud-permission or auth failures.
@@ -256,10 +287,12 @@ export function classifyStartErrorDetails(
       ? (extractDeepErrorDetail(error.cause) || error.originalDetail)
       : extractDeepErrorDetail(error)
     const detailOpt = penetrated === '' ? {} : { detail: penetrated }
+    const serviceHome = context?.serviceHome?.trim() || extractServiceHome(error)
     return {
       reason: 'service-version-mismatch',
       ...(serviceMismatch.cliVersion === undefined ? {} : { cliVersion: serviceMismatch.cliVersion }),
       ...(serviceMismatch.serviceVersion === undefined ? {} : { serviceVersion: serviceMismatch.serviceVersion }),
+      ...(serviceHome === undefined || serviceHome === '' ? {} : { serviceHome }),
       ...detailOpt,
     }
   }
@@ -372,6 +405,7 @@ export function parseStartErrorDetails(raw: unknown): StartErrorDetails | undefi
     currentVersion?: string
     cliVersion?: string
     serviceVersion?: string
+    serviceHome?: string
     variant?: string
     backend?: string
     cloudSummary?: string
@@ -382,6 +416,7 @@ export function parseStartErrorDetails(raw: unknown): StartErrorDetails | undefi
   if (typeof obj['currentVersion'] === 'string' && obj['currentVersion'] !== '') out.currentVersion = obj['currentVersion']
   if (typeof obj['cliVersion'] === 'string' && obj['cliVersion'] !== '') out.cliVersion = obj['cliVersion']
   if (typeof obj['serviceVersion'] === 'string' && obj['serviceVersion'] !== '') out.serviceVersion = obj['serviceVersion']
+  if (typeof obj['serviceHome'] === 'string' && obj['serviceHome'] !== '') out.serviceHome = obj['serviceHome']
   if (typeof obj['variant'] === 'string' && obj['variant'] !== '') out.variant = obj['variant']
   if (typeof obj['backend'] === 'string' && obj['backend'] !== '') out.backend = obj['backend']
   if (typeof obj['cloudSummary'] === 'string' && obj['cloudSummary'] !== '') out.cloudSummary = obj['cloudSummary']

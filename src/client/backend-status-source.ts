@@ -5,7 +5,7 @@
  */
 
 import type { BackendStatusSnapshot } from '../backend-status.ts'
-import { IDLE_POLL_INTERVAL_MS, POLL_INTERVAL_MS, QUIET_POLLS_BEFORE_BACKOFF, type PanelRpc } from './chats-source.ts'
+import { IDLE_POLL_INTERVAL_MS, PanelRemoteError, POLL_INTERVAL_MS, QUIET_POLLS_BEFORE_BACKOFF, type PanelRpc } from './chats-source.ts'
 import type { BackendStatusSourceFace, BackendStatusView } from './face.ts'
 
 function isSnapshot(value: unknown): value is BackendStatusSnapshot {
@@ -31,6 +31,8 @@ function isSnapshot(value: unknown): value is BackendStatusSnapshot {
       && (row.loginEnvHint === undefined || typeof row.loginEnvHint === 'string')
       && (row.cliVersion === undefined || typeof row.cliVersion === 'string')
       && (row.serviceVersion === undefined || typeof row.serviceVersion === 'string')
+      && (row.serviceHome === undefined || typeof row.serviceHome === 'string')
+      && (row.serviceRestartSupported === undefined || row.serviceRestartSupported === true)
       && (row.report === undefined || (row.report !== null && typeof row.report === 'object'
         && (row.report.source === 'probe' || (row.report.source === 'session' && typeof row.report.chatId === 'string'
           && Number.isFinite(row.report.at) && Math.abs(row.report.at) <= 8.64e15))
@@ -125,6 +127,24 @@ export class BackendStatusSource implements BackendStatusSourceFace {
       if (!result.ok || !isSnapshot(result.value)) return
       this.publish({ ...this.view, status: 'ready', data: result.value, checking: false })
     } catch { /* keep cached view visible on transient refresh error */ }
+  }
+
+  /** Explicitly restart a Lingee backend's background service and immediately publish the re-probed snapshot (D146). */
+  async restartService(backendId: string): Promise<void> {
+    if (this.disposed || this.view.status === 'unavailable') {
+      throw new Error('Backend status service unavailable')
+    }
+    this.activeRead = undefined
+    this.quietPolls = 0
+    if (this.listeners.size > 0 && this.currentInterval !== this.intervalMs) this.arm(this.intervalMs)
+    const result = await this.rpc.call('/api', 'acpResume/restartBackendService', { args: { backendId } })
+    if (!result.ok) {
+      throw new PanelRemoteError(result.error.code, result.error.message, result.error.details)
+    }
+    if (!isSnapshot(result.value)) {
+      throw new Error('Backend snapshot was malformed')
+    }
+    this.publish({ status: 'ready', data: result.value, checking: false, checkCompleted: true })
   }
 
   /** Stop polling and discard responses from the disposed connection. */

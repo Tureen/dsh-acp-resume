@@ -5,12 +5,14 @@
  */
 
 import { AUTH_REQUIRED_MESSAGE_PATTERN, isAuthFailure } from '../failure-class.ts'
-import { sanitizeStartErrorDetail, type StartErrorDetails, type StartErrorReason } from '../start-error.ts'
+import { formatServiceRestartCommand, sanitizeStartErrorDetail, type StartErrorDetails, type StartErrorReason } from '../start-error.ts'
 import type { PanelTranslate } from './locales.ts'
 
 export interface WorkbenchErrorDisplay {
   readonly summary: string
   readonly detail?: string
+  /** Optional runnable terminal command rendered as a copyable `<code>` row (D146). */
+  readonly copyCommand?: string
 }
 
 const START_ERROR_REASON_SET: ReadonlySet<string> = new Set<StartErrorReason>([
@@ -90,14 +92,32 @@ export function formatWorkbenchActionError(error: unknown, t: PanelTranslate): W
         : undefined)
   const detailOpt = rawDetail !== undefined && rawDetail !== '' ? { detail: rawDetail } : {}
 
+  // D146: Explicit backend service restart failure / timeout / unsupported RPC error.
+  if (code === 'acp-resume/service-restart-failed') {
+    const rawRestartReason: unknown = details === undefined ? undefined : Reflect.get(details, 'reason')
+    const restartReason = typeof rawRestartReason === 'string' ? rawRestartReason : 'failed'
+    const key = restartReason === 'timeout'
+      ? 'backendRestartErrorTimeout'
+      : restartReason === 'unsupported'
+        ? 'backendRestartErrorUnsupported'
+        : 'backendRestartErrorFailed'
+    return { summary: t(key), ...detailOpt }
+  }
+
   // D146: CLI vs running background service version mismatch takes precedence over login / cloud copy.
   if (reason === 'service-version-mismatch') {
     const cliVersion = typeof details?.cliVersion === 'string' && details.cliVersion.trim() !== '' ? details.cliVersion.trim() : undefined
     const serviceVersion = typeof details?.serviceVersion === 'string' && details.serviceVersion.trim() !== '' ? details.serviceVersion.trim() : undefined
+    const serviceHome = typeof details?.serviceHome === 'string' && details.serviceHome.trim() !== '' ? details.serviceHome.trim() : undefined
+    const command = formatServiceRestartCommand(serviceHome)
     const reasonText = cliVersion !== undefined && serviceVersion !== undefined
-      ? t('workbenchStartErrServiceVersionMismatch', { cliVersion, serviceVersion })
-      : t('workbenchStartErrServiceVersionMismatchGeneric')
-    return { summary: t('workbenchActionFailedReason', { reason: reasonText }), ...detailOpt }
+      ? t('workbenchStartErrServiceVersionMismatch', { cliVersion, serviceVersion, command })
+      : t('workbenchStartErrServiceVersionMismatchGeneric', { command })
+    return {
+      summary: t('workbenchActionFailedReason', { reason: reasonText }),
+      copyCommand: command,
+      ...detailOpt,
+    }
   }
 
   // Preserve exact existing login copy (D89 / D139 Mutation ③).

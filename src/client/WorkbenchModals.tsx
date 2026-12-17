@@ -16,7 +16,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { isBackendSelectableInPicker, resolveBackendVariant, type BackendStatus, type BackendVariantSpec } from '../backend-status.ts'
 import { variantMeetsMinVersion } from '../backend-compatibility.ts'
 import { effortKindFor, effortLevelsFor } from '../settings-rules.ts'
+import { formatServiceRestartCommand } from '../start-error.ts'
 import {
+  CopyCommandRow,
   formatWorkbenchActionError as formatWorkbenchError,
   WorkbenchErrorBanner,
   type WorkbenchErrorDisplay,
@@ -273,13 +275,15 @@ const styles = {
 
 function unreadyReasonText(row: BackendStatus, t: PanelTranslate): string {
   if (row.reason === 'service-version-mismatch') {
+    const command = formatServiceRestartCommand(row.serviceHome)
     if (row.cliVersion !== undefined && row.serviceVersion !== undefined) {
       return t('backendServiceMismatchTitleWithVersions', {
         cliVersion: row.cliVersion,
         serviceVersion: row.serviceVersion,
+        command,
       })
     }
-    return t('backendServiceMismatchTitleGeneric')
+    return t('backendServiceMismatchTitleGeneric', { command })
   }
   if (row.readiness === 'needs-login') {
     if (row.loginCommand !== undefined && row.loginEnvHint !== undefined) {
@@ -307,19 +311,22 @@ function BackendPicker({
   readonly t: PanelTranslate
 }): ReactNode {
   const [open, setOpen] = useState(false)
-  const source = open && backendStatus !== undefined ? backendStatus : NO_BACKENDS
+  const [confirmRestartRow, setConfirmRestartRow] = useState<BackendStatus | undefined>(undefined)
+  const [restarting, setRestarting] = useState(false)
+  const [restartError, setRestartError] = useState<WorkbenchErrorDisplay | undefined>(undefined)
+  const source = (open || restarting) && backendStatus !== undefined ? backendStatus : NO_BACKENDS
   const view = useSyncExternalStore(source.subscribe, source.getSnapshot)
   // R2-7: Read cached backend snapshot passively when closed (zero idle polling) so raw `default` displays its resolved CLI label (`kiro-cli`).
-  const passiveRows = !open && backendStatus !== undefined ? (backendStatus.getSnapshot().data?.backends ?? []) : []
-  const rows = open ? (view?.data?.backends ?? []) : passiveRows
+  const passiveRows = !(open || restarting) && backendStatus !== undefined ? (backendStatus.getSnapshot().data?.backends ?? []) : []
+  const rows = (open || restarting) ? (view?.data?.backends ?? []) : passiveRows
   const defaultBackendRow = useMemo(() => {
-    const defaultId = (open ? view?.data?.defaultBackend : backendStatus?.getSnapshot().data?.defaultBackend)
+    const defaultId = ((open || restarting) ? view?.data?.defaultBackend : backendStatus?.getSnapshot().data?.defaultBackend)
     if (defaultId !== undefined) {
       const found = rows.find(r => r.id === defaultId)
       if (found !== undefined) return found
     }
     return rows.find(r => r.id === 'default') ?? rows.find(r => r.readiness === 'ready')
-  }, [backendStatus, open, rows, view?.data?.defaultBackend])
+  }, [backendStatus, open, restarting, rows, view?.data?.defaultBackend])
   const defaultOptionLabel = defaultBackendRow !== undefined
     ? t('workbenchBotBackendDefaultNamed', { name: defaultBackendRow.label })
     : t('workbenchBotBackendDefault')
@@ -329,103 +336,188 @@ function BackendPicker({
     return found?.label ?? value
   }, [defaultOptionLabel, rows, value])
 
+  const handleConfirmRestart = async (): Promise<void> => {
+    const target = confirmRestartRow
+    if (target === undefined || backendStatus?.restartService === undefined || restarting) return
+    setRestarting(true)
+    setRestartError(undefined)
+    try {
+      await backendStatus.restartService(target.id)
+      setConfirmRestartRow(undefined)
+    } catch (error: unknown) {
+      setConfirmRestartRow(undefined)
+      const formatted = formatWorkbenchError(error, t)
+      setRestartError({
+        ...formatted,
+        copyCommand: formatted.copyCommand ?? formatServiceRestartCommand(target.serviceHome),
+      })
+    } finally {
+      setRestarting(false)
+    }
+  }
+
   return (
-    <Menu
-      open={open}
-      onClose={() => { setOpen(false) }}
-      portal
-      minWidthFromAnchor
-      anchor={(
-        <Button
-          size="sm"
-          variant="outline"
-          style={styles.backendTrigger}
-          data-bot-backend-picker=""
-          aria-haspopup="menu"
-          aria-expanded={open}
-          onClick={() => {
-            setOpen(v => {
-              const next = !v
-              if (next) void backendStatus?.refreshIfStale?.()
-              return next
-            })
-          }}
-        >
-          <span>{currentLabel}</span>
-          <IconChevronDownOutlineRegular size={12} />
-        </Button>
-      )}
-    >
-      <MenuItemButton
-        current={value === undefined || value === ''}
-        onSelect={() => { onChange(undefined); setOpen(false) }}
+    <>
+      <Menu
+        open={open}
+        onClose={() => { setOpen(false) }}
+        portal
+        minWidthFromAnchor
+        anchor={(
+          <Button
+            size="sm"
+            variant="outline"
+            style={styles.backendTrigger}
+            data-bot-backend-picker=""
+            aria-haspopup="menu"
+            aria-expanded={open}
+            onClick={() => {
+              setOpen(v => {
+                const next = !v
+                if (next) void backendStatus?.refreshIfStale?.()
+                return next
+              })
+            }}
+          >
+            <span>{currentLabel}</span>
+            <IconChevronDownOutlineRegular size={12} />
+          </Button>
+        )}
       >
-        {defaultOptionLabel}
-      </MenuItemButton>
-      {rows.map(row => {
-        const selectable = isBackendSelectableInPicker(row)
-        const unverifiedSelectable = selectable && row.readiness !== 'ready'
-        const unverifiedBadge = unverifiedSelectable ? t('backendUnverifiedGenericBadge') : undefined
-        const unverifiedTitle = unverifiedSelectable
-          ? (row.version !== undefined && row.range !== undefined
-              ? t('backendUnverifiedVersionTitle', { version: row.version, range: row.range })
-              : t('backendUnverifiedGenericBadge'))
-          : undefined
-        const canRetry = !selectable
-          && (row.reason === 'probe-timeout' || row.reason === 'service-version-mismatch' || row.readiness === 'unverified' || row.readiness === 'needs-login')
-          && backendStatus !== undefined
-        const disabledReason = selectable ? undefined : unreadyReasonText(row, t)
-        return (
-          <div key={row.id} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-            <div style={{ flex: '1 1 auto', minWidth: 0 }}>
-              <MenuItemButton
-                current={value === row.id}
-                disabled={!selectable}
-                disabledReason={disabledReason}
-                onSelect={() => { onChange(row.id); setOpen(false) }}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, maxWidth: '100%' }}>
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.label}</span>
-                  {unverifiedBadge !== undefined ? (
-                    <span style={{ flexShrink: 0 }}>
-                      <Tag tone="warning">
-                        <span data-backend-unverified-badge={row.id} title={unverifiedTitle}>{unverifiedBadge}</span>
-                      </Tag>
-                    </span>
-                  ) : row.reason === 'service-version-mismatch' ? (
-                    <span style={{ flexShrink: 0 }}>
-                      <Tag tone="warning">
-                        <span data-backend-service-mismatch-badge={row.id} title={disabledReason}>{t('backendServiceMismatchBadge')}</span>
-                      </Tag>
-                    </span>
-                  ) : row.readiness === 'needs-login' ? (
-                    <span style={{ flexShrink: 0 }}>
-                      <Tag tone="warning">
-                        <span data-backend-needs-login-badge={row.id} title={disabledReason}>{t('backendNeedsLoginBadge')}</span>
-                      </Tag>
-                    </span>
-                  ) : null}
-                </span>
-              </MenuItemButton>
+        <MenuItemButton
+          current={value === undefined || value === ''}
+          onSelect={() => { onChange(undefined); setOpen(false) }}
+        >
+          {defaultOptionLabel}
+        </MenuItemButton>
+        {rows.map(row => {
+          const selectable = isBackendSelectableInPicker(row)
+          const unverifiedSelectable = selectable && row.readiness !== 'ready'
+          const unverifiedBadge = unverifiedSelectable ? t('backendUnverifiedGenericBadge') : undefined
+          const unverifiedTitle = unverifiedSelectable
+            ? (row.version !== undefined && row.range !== undefined
+                ? t('backendUnverifiedVersionTitle', { version: row.version, range: row.range })
+                : t('backendUnverifiedGenericBadge'))
+            : undefined
+          const canRestart = !selectable
+            && row.reason === 'service-version-mismatch'
+            && row.serviceRestartSupported === true
+            && backendStatus?.restartService !== undefined
+          const canRetry = !selectable
+            && (row.reason === 'probe-timeout' || row.reason === 'service-version-mismatch' || row.readiness === 'unverified' || row.readiness === 'needs-login')
+            && backendStatus !== undefined
+          const disabledReason = selectable ? undefined : unreadyReasonText(row, t)
+          return (
+            <div key={row.id} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <div style={{ flex: '1 1 auto', minWidth: 0 }}>
+                <MenuItemButton
+                  current={value === row.id}
+                  disabled={!selectable}
+                  disabledReason={disabledReason}
+                  onSelect={() => { onChange(row.id); setOpen(false) }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, maxWidth: '100%' }}>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.label}</span>
+                    {unverifiedBadge !== undefined ? (
+                      <span style={{ flexShrink: 0 }}>
+                        <Tag tone="warning">
+                          <span data-backend-unverified-badge={row.id} title={unverifiedTitle}>{unverifiedBadge}</span>
+                        </Tag>
+                      </span>
+                    ) : row.reason === 'service-version-mismatch' ? (
+                      <span style={{ flexShrink: 0 }}>
+                        <Tag tone="warning">
+                          <span data-backend-service-mismatch-badge={row.id} title={disabledReason}>{t('backendServiceMismatchBadge')}</span>
+                        </Tag>
+                      </span>
+                    ) : row.readiness === 'needs-login' ? (
+                      <span style={{ flexShrink: 0 }}>
+                        <Tag tone="warning">
+                          <span data-backend-needs-login-badge={row.id} title={disabledReason}>{t('backendNeedsLoginBadge')}</span>
+                        </Tag>
+                      </span>
+                    ) : null}
+                  </span>
+                </MenuItemButton>
+              </div>
+              {canRestart ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  style={{ height: 22, padding: '0 8px', fontSize: FONT_SIZE_MICRO, flex: 'none' }}
+                  data-backend-restart-service-btn={row.id}
+                  disabled={restarting}
+                  onClick={e => {
+                    e.stopPropagation()
+                    setOpen(false)
+                    setRestartError(undefined)
+                    setConfirmRestartRow(row)
+                  }}
+                >
+                  {t('backendRestartService')}
+                </Button>
+              ) : null}
+              {canRetry ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  style={{ ...GHOST_LINK_STYLE, height: 22, padding: '0 6px', fontSize: FONT_SIZE_MICRO, flex: 'none' }}
+                  data-backend-retry-btn={row.id}
+                  onClick={e => {
+                    e.stopPropagation()
+                    void backendStatus.check()
+                  }}
+                >
+                  {t('backendRetryProbe')}
+                </Button>
+              ) : null}
             </div>
-            {canRetry ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                style={{ ...GHOST_LINK_STYLE, height: 22, padding: '0 6px', fontSize: FONT_SIZE_MICRO, flex: 'none' }}
-                data-backend-retry-btn={row.id}
-                onClick={e => {
-                  e.stopPropagation()
-                  void backendStatus.check()
-                }}
-              >
-                {t('backendRetryProbe')}
-              </Button>
-            ) : null}
+          )
+        })}
+      </Menu>
+      {restartError !== undefined ? (
+        <WorkbenchErrorBanner
+          error={restartError}
+          summaryDataAttr="data-backend-restart-error"
+          t={t}
+        />
+      ) : null}
+      <Modal
+        open={confirmRestartRow !== undefined}
+        onClose={() => { if (!restarting) setConfirmRestartRow(undefined) }}
+        closeLabel={t('dismiss')}
+        title={t('backendRestartConfirmTitle')}
+        description={confirmRestartRow?.serviceHome !== undefined
+          ? t('backendRestartConfirmBodyWithHome', { home: confirmRestartRow.serviceHome })
+          : t('backendRestartConfirmBodyDefault')}
+        footer={(
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button
+              size="sm"
+              variant="outline"
+              data-backend-restart-cancel=""
+              disabled={restarting}
+              onClick={() => { setConfirmRestartRow(undefined) }}
+            >
+              {t('cancel')}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              data-backend-restart-confirm=""
+              disabled={restarting}
+              onClick={() => { void handleConfirmRestart() }}
+            >
+              {restarting ? t('backendRestartingService') : t('backendRestartConfirmAction')}
+            </Button>
           </div>
-        )
-      })}
-    </Menu>
+        )}
+      >
+        {confirmRestartRow !== undefined ? (
+          <CopyCommandRow command={formatServiceRestartCommand(confirmRestartRow.serviceHome)} t={t} />
+        ) : null}
+      </Modal>
+    </>
   )
 }
 

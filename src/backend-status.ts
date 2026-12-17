@@ -139,6 +139,10 @@ export interface BackendStatus {
   readonly cliVersion?: string
   /** Running background service version reported when `reason === 'service-version-mismatch'` (D146). */
   readonly serviceVersion?: string
+  /** Full configured `LINGEE_HOME` path when `reason === 'service-version-mismatch'` so the restart command is copyable (D146). */
+  readonly serviceHome?: string
+  /** True ONLY for backends whose preset supports one-click `service restart` (i.e. `lingee-cli`, D146). */
+  readonly serviceRestartSupported?: true
 }
 
 export interface BackendStatusSnapshot {
@@ -161,6 +165,8 @@ export interface BackendCheckOptions {
 export interface BackendStatusService {
   snapshot(): BackendStatusSnapshot
   check(options?: BackendCheckOptions): Promise<BackendStatusSnapshot>
+  /** Explicitly restart a Lingee backend's per-`LINGEE_HOME` background service and re-probe it (D146). */
+  restartService?(backendId: string): Promise<BackendStatusSnapshot>
 }
 
 /**

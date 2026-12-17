@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { dirname } from 'node:path'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { backendCompatibility, backendSupportRange, parseBackendVersion, parseCustomBackendVersion, type KnownBackendKind } from './backend-compatibility.js'
+import { presetIdFor } from './backend-presets.js'
 import { resolveEffectiveBackendDefault, type BackendDefault, type EffortKind } from './settings-rules.js'
 import { sanitizeStartErrorDetail } from './start-error.js'
 
@@ -18,6 +19,8 @@ export type { BackendCheckOptions, BackendStatus, BackendStatusReason, BackendSt
 export const BACKEND_CACHE_TTL_MS = 10 * 60_000
 /** Minimum interval between on-demand stale probes for the same backend (10 seconds). */
 export const BACKEND_PROBE_THROTTLE_MS = 10_000
+/** Timeout for explicit user-triggered `lingee-cli service restart` (20 seconds, D146). */
+export const SERVICE_RESTART_TIMEOUT_MS = 20_000
 
 /**
  * Compute a stable SHA-256 fingerprint over a candidate's executable, launch arguments, and environment.
@@ -120,6 +123,8 @@ export interface BackendReadinessOptions {
   readonly onChoicesObserved?: (backendId: string, choices: SessionChoices) => void
   /** Optional absolute path for persisting backend probe results across restarts (cache-first boot). */
   readonly cachePath?: string
+  /** Optional override for `restartService` timeout (defaults to 20s; tests only). */
+  readonly serviceRestartTimeoutMs?: number
 }
 
 const reasons: Readonly<Record<BackendStatusReason, string>> = {
@@ -177,6 +182,23 @@ function backendLoginHint(candidate: BackendCandidate): { readonly loginCommand?
   return {
     ...(loginCommand === undefined ? {} : { loginCommand }),
     ...(loginEnvHint === undefined ? {} : { loginEnvHint }),
+  }
+}
+
+/**
+ * Derive per-environment restart metadata for a `service-version-mismatch` row (D146):
+ * - `serviceHome`: full unredacted `env.LINGEE_HOME` path so the user can copy-run the exact command.
+ * - `serviceRestartSupported`: true ONLY when the backend matches the `lingee-cli` preset.
+ */
+function backendServiceRestartHint(candidate: BackendCandidate): {
+  readonly serviceHome?: string
+  readonly serviceRestartSupported?: true
+} {
+  const rawHome = candidate.env['LINGEE_HOME']?.trim()
+  const isLingee = presetIdFor(candidate.id, candidate.command, candidate.args) === 'lingee-cli'
+  return {
+    ...(rawHome !== undefined && rawHome !== '' ? { serviceHome: rawHome } : {}),
+    ...(isLingee ? { serviceRestartSupported: true as const } : {}),
   }
 }
 
@@ -251,6 +273,16 @@ export function versionProbeArgv(executable: string, args: readonly string[] = [
     return SCRIPT_PATH_HINT.test(arg) ? [executable, arg, '--version'] : undefined
   }
   return undefined
+}
+
+/**
+ * Build the `service restart` argv for a Lingee backend executable, supporting both direct binaries
+ * (`[executable, 'service', 'restart']`) and script-interpreter wrappers (`[node, script, 'service', 'restart']`, D146).
+ */
+export function serviceRestartArgv(executable: string, args: readonly string[] = []): string[] | undefined {
+  const probe = versionProbeArgv(executable, args)
+  if (probe === undefined || probe.length < 2) return undefined
+  return [...probe.slice(0, -1), 'service', 'restart']
 }
 
 /** Fixed argv, credential-scrubbed subprocess provider, no shell or raw output in diagnostics. */
@@ -353,6 +385,7 @@ export class BackendReadinessService implements BackendStatusService {
       readiness: cached.readiness,
       ...(cached.reason === undefined ? {} : { reason: cached.reason }),
       ...(cached.readiness === 'needs-login' ? backendLoginHint(candidate) : {}),
+      ...(cached.reason === 'service-version-mismatch' ? backendServiceRestartHint(candidate) : {}),
       ...(cached.reason === 'service-version-mismatch' && cached.cliVersion !== undefined ? { cliVersion: cached.cliVersion } : {}),
       ...(cached.reason === 'service-version-mismatch' && cached.serviceVersion !== undefined ? { serviceVersion: cached.serviceVersion } : {}),
       checkedAt: cached.checkedAt,
@@ -429,6 +462,80 @@ export class BackendReadinessService implements BackendStatusService {
   }
 
   dispose(): void { this.life.abort(); this.listeners.clear() }
+
+  /**
+   * Explicitly restart a Lingee backend's per-`LINGEE_HOME` background service (20s timeout),
+   * then re-probe that backend to refresh readiness (D146).
+   * Guarded strictly by `presetId === 'lingee-cli'`; on failure or timeout, throws with a safe
+   * reason and leaves the backend's current readiness row untouched.
+   */
+  async restartService(backendId: string, signal?: AbortSignal): Promise<BackendStatusSnapshot> {
+    if (this.life.signal.aborted) throw new Error('acp-resume: backend detection is disposed')
+    const candidate = this.options.candidates.find(c => c.id === backendId)
+    if (candidate === undefined) {
+      throw new Error(`acp-resume: unknown backend: ${backendId}`)
+    }
+    if (presetIdFor(candidate.id, candidate.command, candidate.args) !== 'lingee-cli') {
+      throw new Error(`acp-resume: backend ${backendId} does not support service restart`)
+    }
+    const timeoutMs = this.options.serviceRestartTimeoutMs ?? SERVICE_RESTART_TIMEOUT_MS
+    const deadline = AbortSignal.timeout(timeoutMs)
+    const merged = signal === undefined
+      ? AbortSignal.any([this.life.signal, deadline])
+      : AbortSignal.any([this.life.signal, deadline, signal])
+    const timedOut = (): boolean => deadline.aborted && merged.reason === deadline.reason
+
+    let executable: string
+    try {
+      executable = await resultWithin(
+        this.options.host.resolveExecutable(candidate.command, candidate.env, merged),
+        merged,
+      )
+    } catch (error) {
+      if (timedOut()) {
+        throw new Error(`acp-resume: service restart timed out after ${Math.round(timeoutMs / 1000)}s`)
+      }
+      throw new Error(`acp-resume: service restart failed: executable not found for ${backendId}`, { cause: error })
+    }
+
+    const argv = serviceRestartArgv(executable, candidate.args)
+    if (argv === undefined) {
+      throw new Error(`acp-resume: cannot determine service restart command for ${backendId}`)
+    }
+
+    const child = this.options.host.spawn({
+      argv,
+      cwd: homedir(),
+      signal: merged,
+      graceMs: 1_000,
+      stdio: { stdin: 'ignore', stdout: { maxBytes: 8192 }, stderr: { maxBytes: 8192 } },
+      env: { ...candidate.env },
+    })
+    try {
+      const outcome = await resultWithin(child.done, merged)
+      if (outcome.exitCode !== 0) {
+        const stderr = child.collected?.stderr?.readFrom(0)?.text?.trim() ?? ''
+        const stdout = child.collected?.stdout?.readFrom(0)?.text?.trim() ?? ''
+        const detail = sanitizeStartErrorDetail(stderr || stdout)
+        const suffix = detail === '' ? '' : `: ${detail}`
+        throw new Error(`acp-resume: service restart failed (exit code ${outcome.exitCode ?? 1})${suffix}`)
+      }
+    } catch (error) {
+      if (timedOut()) {
+        throw new Error(`acp-resume: service restart timed out after ${Math.round(timeoutMs / 1000)}s`)
+      }
+      throw error
+    } finally {
+      child.terminate()
+      await child.waitForExit(AbortSignal.timeout(750)).catch(() => {})
+    }
+
+    // Wait for any in-flight check to settle before probing the restarted backend freshly.
+    if (this.active !== undefined) {
+      await this.active.catch(() => {})
+    }
+    return await this.check({ targetIds: [backendId], refreshCatalog: true })
+  }
 
   private changed(): void {
     for (const listener of this.listeners) listener()
@@ -674,6 +781,7 @@ export class BackendReadinessService implements BackendStatusService {
         readiness: result.status === 'login-required' ? 'needs-login' : (result.status === 'model-required' || result.status === 'model-override-unavailable') ? 'needs-configuration' : 'unavailable',
         reason: result.status,
         ...(result.status === 'login-required' ? backendLoginHint(candidate) : {}),
+        ...(result.status === 'service-version-mismatch' ? backendServiceRestartHint(candidate) : {}),
         ...(result.status === 'service-version-mismatch' && result.cliVersion !== undefined ? { cliVersion: result.cliVersion } : {}),
         ...(result.status === 'service-version-mismatch' && result.serviceVersion !== undefined ? { serviceVersion: result.serviceVersion } : {}),
         checkedAt: now,
@@ -715,6 +823,7 @@ export class BackendReadinessService implements BackendStatusService {
       readiness: result.status === 'login-required' ? 'needs-login' : (result.status === 'model-required' || result.status === 'model-override-unavailable') ? 'needs-configuration' : 'unavailable',
       reason: result.status,
       ...(result.status === 'login-required' ? backendLoginHint(candidate) : {}),
+      ...(result.status === 'service-version-mismatch' ? backendServiceRestartHint(candidate) : {}),
       ...(result.status === 'service-version-mismatch' && result.cliVersion !== undefined ? { cliVersion: result.cliVersion } : {}),
       ...(result.status === 'service-version-mismatch' && result.serviceVersion !== undefined ? { serviceVersion: result.serviceVersion } : {}),
       checkedAt: now,

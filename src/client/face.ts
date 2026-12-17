@@ -732,6 +732,8 @@ export interface BackendStatusSourceFace extends Observable<BackendStatusView> {
   check(): Promise<void>
   /** On-demand throttled (10s) refresh of only stale/timed-out/unverified backends when opening pickers. */
   refreshIfStale?(): Promise<void>
+  /** Explicitly restart a Lingee backend's per-`LINGEE_HOME` background service and refresh snapshot (D146). */
+  restartService?(backendId: string): Promise<void>
 }
 
 /** What the sidebar slot injects before the renderer binds `hooks`. */

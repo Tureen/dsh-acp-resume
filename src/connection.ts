@@ -86,16 +86,19 @@ export class AcpConnectionError extends Error {
   readonly category: AcpFailureCategory
   /** JSON-RPC error code of an agent rejection, when one was received. */
   readonly jsonRpcCode?: number
+  /** Full configured `LINGEE_HOME` path attached only on `service-version-mismatch` failures (D146). */
+  readonly serviceHome?: string
 
   constructor(
     message: string,
-    options: { stage: AcpStartupStage; category: AcpFailureCategory; jsonRpcCode?: number; cause?: unknown },
+    options: { stage: AcpStartupStage; category: AcpFailureCategory; jsonRpcCode?: number; serviceHome?: string; cause?: unknown },
   ) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause })
     this.name = 'AcpConnectionError'
     this.stage = options.stage
     this.category = options.category
     if (options.jsonRpcCode !== undefined) this.jsonRpcCode = options.jsonRpcCode
+    if (options.serviceHome !== undefined && options.serviceHome !== '') this.serviceHome = options.serviceHome
   }
 }
 
@@ -1371,7 +1374,17 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
       } else if (error instanceof AcpConnectionError) {
         failure = error
       } else if (error instanceof RequestError) {
-        failure = connectionError({ stage: startupStage, category: 'protocol', jsonRpcCode: error.code }, error)
+        const rawServiceHome = spec.env?.['LINGEE_HOME']?.trim()
+        const baseErr = connectionError({ stage: startupStage, category: 'protocol', jsonRpcCode: error.code }, error)
+        failure = rawServiceHome !== undefined && rawServiceHome !== '' && parseServiceVersionMismatch(error) !== undefined
+          ? new AcpConnectionError(baseErr.message, {
+              stage: baseErr.stage,
+              category: baseErr.category,
+              jsonRpcCode: error.code,
+              serviceHome: rawServiceHome,
+              cause: error,
+            })
+          : baseErr
       } else if (mentionsSessionNotFound(error)) {
         failure = connectionError({ stage: startupStage, category: 'protocol' }, error)
       } else if (processFailure !== undefined) {
