@@ -94,7 +94,10 @@ describe('D112 Stage-1 Objective Bug Fixes', () => {
     for (const file of ['SharedDomainPanel.tsx', 'conversation-flow.tsx', 'bot-avatar.tsx']) {
       const content = readFileSync(join(clientRoot, file), 'utf8')
       expect(content).not.toContain('--dsw-alias-state-warning-primary')
-      expect(content).toContain('--dsw-alias-state-warn-primary')
+      // D149 de-semanticized FlowTurnRail in conversation-flow.tsx (neutral gray + focal black only).
+      if (file !== 'conversation-flow.tsx') {
+        expect(content).toContain('--dsw-alias-state-warn-primary')
+      }
     }
   })
 

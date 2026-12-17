@@ -2443,3 +2443,19 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
   1. `src/start-error.ts` 新增 `StartErrorReason: 'service-version-mismatch'` 与纯函数 `parseServiceVersionMismatch`（按报文识别、不按后端名硬编码，提取 `cliVersion` / `serviceVersion`）；在 `classifyStartErrorDetails` 中早于 `StartBotDiagnosticError` 与 `login-required` 匹配，同时在 `pool.ts` 的 `diagnoseLingeeRuntimeFailure` 与 `start()` 提前放行，确保不再套「未开通云端/请 login」。
   2. `src/backend-status.ts` / `connection.ts` / `backend-verification.ts` / `backend-readiness.ts` 新增 `BackendStatusReason: 'service-version-mismatch'`（`readiness: 'unavailable'`、`isBackendSelectableInPicker === false`、落盘缓存 `cliVersion`/`serviceVersion`，且此前处于该状态的行即使已有模型目录缓存也会在重检时强制 `probeCatalog: true`）。
   3. 客户端下拉置灰展示「服务需重启」标签、带版本号与 `lingee-cli service restart`（配置了 `env.LINGEE_HOME` 时自动拼完整 `LINGEE_HOME=<path> lingee-cli service restart`，日志脱敏、UI 可执行命令保留完整路径并配 `<code>` + 一键复制钮）的一句话 `title`；对预置为 `lingee-cli` 且处于 `service-version-mismatch` 的行提供主按钮「重启服务」→ 弹窗二次确认（告知将重启该 HOME 并中断正在运行的任务）→ 宿主 owner-only `@Remote restartBackendService`（按 `presetId === 'lingee-cli'` 守卫，20s 超时，带后端 `env` spawn `service restart` 后自动重探）；`README.md` 灵基段补充每个 `LINGEE_HOME` 均需重启说明。
+
+### D148 · 群成员上下文弹层按需「查额度」（2026-12-17，2.1.7）
+- **决策**：
+  1. 群房间底栏上下文环弹层右上角新增 ghost 按钮「查额度」，仅在主动点击或点击「刷新」时调用宿主 `@Remote workbenchGroupQuota`（零定时轮询、零打开弹层自动拉取），弹层内切页展示「本群后端额度」并提供 `← 返回`。
+  2. 仅列出当前群成员实际在用的后端并按后端去重（未入群后端不显示）：Codex 复用 1.0 `UsageService` 展示套餐/剩余%/窗口/重置时间；无额度接口后端如实展示「该后端无额度接口」、本群累计消耗（「本群已耗（已耗非剩余）」：`TurnUsage` 累计 tokens + `kiro` `session_usage` credits，修复 `parseGroupRoomEntry` 读盘丢失 `usage.cost`）及对应查看方式提示。
+
+### D149 · 右栏「待你拍板」职责解耦、导航轨去语义化、ACP 命令协议层与 Codex `model-required` 建 Bot 选模型（2026-12-17，2.1.7）
+- **依据**：设计文档 `docs/design/D149-HANDOFF-UX.md`，用户将 3 项设计取舍委托主设计按推荐方案拍板，并同批合入导航轨去语义化、锚点头像去蓝点、ACP 斜杠命令协议层采集与 Codex `model-required` 可选化。
+- **决策**（主设计拍板 3 项 + 同批 3 项）：
+  1. **单一「忽略」钮（不拆两钮）**：点「忽略」即彻底退出顶部「待你拍板」、扣减琥珀计数、零唤醒（守 D116）、绝不复活僵尸卡；用户想后续再办时直接到下方看板点「唤起」。
+  2. **方案 A 职责解耦**：顶部「待你拍板」只留可操作提议（`pending` 允许/忽略 + 非终态 `expired` 手动允许/忽略）；`bot-declined` 只在「Bot 没接」一处出现；静态 `blocked` 任务不再在顶部生成重复受阻卡；有活跃 `pending` 交接的看板卡仅显轻链「待拍板 ↗」。
+  3. **看板人控唤起与改派**：无活跃 `pending` 的 `todo`/`blocked`（非等前置）看板卡开放「唤起 <负责人>」与 `⋯` 菜单「改派给 <其他成员>」，走宿主 `@Remote workbenchWakeTaskMember`（严格由用户点击触发、保留 `ignored` 审计记录、零自动唤醒）。
+  4. **视觉去噪**：`FlowTurnRail` 去除 running/warning/error 语义着色，非焦点统一中性灰、焦点深黑（对齐 DSH）；`RunningBotAnchor` 弹出列表项头像去掉冗余蓝点。
+  5. **ACP `availableCommands` 协议层（暂不接 UI）**：`connection.ts` / `pool.ts` / `face.ts` 采集并投影握手与 `available_commands_update` 命令列表，待主流后端实报后再接 UI。
+  6. **Codex `model-required` 建 Bot 选模型（A + B）**：`isBackendSelectableInPicker(..., { allowModelRequired: true })` 放开未配默认模型的 Codex（标琥珀「待选模型」），通过 `probeCodexChoices` / `probeBackendModelOptions` 按需拉取 `model/list`，无模型时阻断提交，选定显式 `model` 后放行 `BackendReadinessService.select`、`pool` 发消息准入及 `UsageService` 账号额度读取（`isBackendEligibleForUsage`）；README 补最小配置兜底。
+
