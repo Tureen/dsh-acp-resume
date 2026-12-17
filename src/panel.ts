@@ -2247,6 +2247,8 @@ export function mapStartError(error: unknown): RemoteError {
       return new RemoteError('acp-resume/start-failed', 'cloud/edge handshake failed', details)
     case 'version-min-not-met':
       return new RemoteError('acp-resume/start-failed', 'backend version does not meet variant requirement', details)
+    case 'service-version-mismatch':
+      return new RemoteError('acp-resume/start-failed', 'backend background service version differs from CLI', details)
     case 'spawn-exit':
       return new RemoteError('acp-resume/start-failed', `backend exited with code ${details.exitCode ?? 1}`, details)
     case 'handshake-failed':

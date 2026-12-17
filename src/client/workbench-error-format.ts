@@ -19,6 +19,7 @@ const START_ERROR_REASON_SET: ReadonlySet<string> = new Set<StartErrorReason>([
   'backend-unavailable',
   'chat-busy',
   'version-min-not-met',
+  'service-version-mismatch',
   'spawn-exit',
   'handshake-failed',
   'session-open-failed',
@@ -88,6 +89,16 @@ export function formatWorkbenchActionError(error: unknown, t: PanelTranslate): W
         ? sanitizeStartErrorDetail(error.message.replace(/^[a-z0-9-]+\/[a-z0-9-]+:\s*/i, ''))
         : undefined)
   const detailOpt = rawDetail !== undefined && rawDetail !== '' ? { detail: rawDetail } : {}
+
+  // D146: CLI vs running background service version mismatch takes precedence over login / cloud copy.
+  if (reason === 'service-version-mismatch') {
+    const cliVersion = typeof details?.cliVersion === 'string' && details.cliVersion.trim() !== '' ? details.cliVersion.trim() : undefined
+    const serviceVersion = typeof details?.serviceVersion === 'string' && details.serviceVersion.trim() !== '' ? details.serviceVersion.trim() : undefined
+    const reasonText = cliVersion !== undefined && serviceVersion !== undefined
+      ? t('workbenchStartErrServiceVersionMismatch', { cliVersion, serviceVersion })
+      : t('workbenchStartErrServiceVersionMismatchGeneric')
+    return { summary: t('workbenchActionFailedReason', { reason: reasonText }), ...detailOpt }
+  }
 
   // Preserve exact existing login copy (D89 / D139 Mutation ③).
   if (code === 'acp-resume/login-required' || reason === 'login-required') {

@@ -54,7 +54,7 @@ import { mergeSessionChoices } from './acp-reported-settings.js'
 import type { BackendSelectableOptions, ChatOptions, Selection, SessionChoices } from './chat-options.js'
 import type { AcpAgentCapabilities, AcpConnection, AcpSessionSpec, AcpSteerMode, AcpSteerResult, OpenAcpMode } from './connection.js'
 import { AcpConnectionError, AcpSteerUnsupportedError, isLoadSessionMissing, openAcpAdmin, openAcpConnection } from './connection.js'
-import { classifyStartErrorDetails, extractDeepErrorDetail, extractExitCode, sanitizeStartErrorDetail, StartBotDiagnosticError } from './start-error.js'
+import { classifyStartErrorDetails, extractDeepErrorDetail, extractExitCode, parseServiceVersionMismatch, sanitizeStartErrorDetail, StartBotDiagnosticError } from './start-error.js'
 import { presetIdFor } from './backend-presets.js'
 import { openCodexConnection } from './connection-codex.js'
 import type { MainContextBridge } from './main-context-bridge.js'
@@ -2279,7 +2279,8 @@ export class AcpSessionPool {
       } catch (error: unknown) {
         this.opts.mainContextBridge?.revoke(chatId)
         if (!startupSignal.aborted && error instanceof AcpConnectionError && this.opts.dispatch !== undefined) {
-          const needsLogin = backendSpec.protocol !== 'codex' && error.category === 'protocol' && error.jsonRpcCode === -32000 // ACP AuthRequired
+          const isServiceMismatch = parseServiceVersionMismatch(error) !== undefined
+          const needsLogin = !isServiceMismatch && backendSpec.protocol !== 'codex' && error.category === 'protocol' && error.jsonRpcCode === -32000 // ACP AuthRequired
           if (needsLogin || error.stage === 'initialize') {
             if (needsLogin) this.opts.dispatch.failure?.(backend, 'login-required')
             const action = needsLogin ? 'Sign in using the backend CLI, then open Right sidebar → ACP chats → Recheck backends next to Backend status (右侧栏 → ACP 会话 → 后端状态旁的「重新检测后端」).'
@@ -3260,7 +3261,8 @@ export class AcpSessionPool {
     const rawMsg = originalError instanceof Error ? originalError.message : String(originalError)
     // Skip pre-spawn / deterministic rejections that never launched the CLI.
     if (
-      rawMsg.includes('unknown backend')
+      parseServiceVersionMismatch(originalError) !== undefined
+      || rawMsg.includes('unknown backend')
       || rawMsg.includes('workspace is fixed')
       || rawMsg.includes('ENOENT')
       || rawMsg.includes('already being provisioned')

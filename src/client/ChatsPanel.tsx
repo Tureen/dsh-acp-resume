@@ -426,7 +426,7 @@ const REMEDIATION_COPY = {
   'missing-executable': 'backendFixMissing', 'version-unreadable': 'backendFixVersionUnreadable',
   'unsupported-version': 'backendFixUnsupportedVersion', 'unsupported-mode': 'backendFixUnsupportedMode',
   'not-configured': 'backendFixNotConfigured', 'model-required': 'backendFixModel', 'model-override-unavailable': 'backendFixModelOverride', 'custom-unverified': 'backendFixCustom',
-  'login-required': 'backendFixLogin', 'handshake-failed': 'backendFixHandshake', 'probe-timeout': 'backendFixTimeout', 'backend-unready': 'backendFixUnready',
+  'login-required': 'backendFixLogin', 'service-version-mismatch': 'backendFixServiceVersionMismatch', 'handshake-failed': 'backendFixHandshake', 'probe-timeout': 'backendFixTimeout', 'backend-unready': 'backendFixUnready',
 } satisfies Record<NonNullable<BackendStatus['reason']>, PanelCopyKey>
 
 const NO_BACKEND_STATUS: Observable<BackendStatusView | undefined> = { getSnapshot: () => undefined, subscribe: () => () => {} }
@@ -507,7 +507,14 @@ function BackendStatusRow({ backend, visibleChats, now, t }: {
         {backend.automatic && backend.readiness === 'ready' ? (
           <p style={styles.notice}>{t(backend.id === 'agy' ? 'backendAutomaticAgyReady' : 'backendAutomaticReady')}</p>
         ) : null}
-        {backend.reason === 'login-required' && backend.loginCommand !== undefined && !(backend.automatic && backend.id === 'agy') ? (
+        {backend.reason === 'service-version-mismatch' && backend.cliVersion !== undefined && backend.serviceVersion !== undefined ? (
+          <p style={styles.notice}>
+            {t('backendServiceMismatchTitleWithVersions', {
+              cliVersion: backend.cliVersion,
+              serviceVersion: backend.serviceVersion,
+            })}
+          </p>
+        ) : backend.reason === 'login-required' && backend.loginCommand !== undefined && !(backend.automatic && backend.id === 'agy') ? (
           <p style={styles.notice}>
             {backend.loginEnvHint !== undefined
               ? t('backendNeedsLoginTitleWithEnv', { command: backend.loginCommand, env: backend.loginEnvHint })

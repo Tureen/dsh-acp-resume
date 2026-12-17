@@ -272,6 +272,15 @@ const styles = {
 } satisfies Record<string, CSSProperties>
 
 function unreadyReasonText(row: BackendStatus, t: PanelTranslate): string {
+  if (row.reason === 'service-version-mismatch') {
+    if (row.cliVersion !== undefined && row.serviceVersion !== undefined) {
+      return t('backendServiceMismatchTitleWithVersions', {
+        cliVersion: row.cliVersion,
+        serviceVersion: row.serviceVersion,
+      })
+    }
+    return t('backendServiceMismatchTitleGeneric')
+  }
   if (row.readiness === 'needs-login') {
     if (row.loginCommand !== undefined && row.loginEnvHint !== undefined) {
       return t('backendNeedsLoginTitleWithEnv', { command: row.loginCommand, env: row.loginEnvHint })
@@ -362,7 +371,9 @@ function BackendPicker({
               ? t('backendUnverifiedVersionTitle', { version: row.version, range: row.range })
               : t('backendUnverifiedGenericBadge'))
           : undefined
-        const canRetry = !selectable && (row.reason === 'probe-timeout' || row.readiness === 'unverified' || row.readiness === 'needs-login') && backendStatus !== undefined
+        const canRetry = !selectable
+          && (row.reason === 'probe-timeout' || row.reason === 'service-version-mismatch' || row.readiness === 'unverified' || row.readiness === 'needs-login')
+          && backendStatus !== undefined
         const disabledReason = selectable ? undefined : unreadyReasonText(row, t)
         return (
           <div key={row.id} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -379,6 +390,12 @@ function BackendPicker({
                     <span style={{ flexShrink: 0 }}>
                       <Tag tone="warning">
                         <span data-backend-unverified-badge={row.id} title={unverifiedTitle}>{unverifiedBadge}</span>
+                      </Tag>
+                    </span>
+                  ) : row.reason === 'service-version-mismatch' ? (
+                    <span style={{ flexShrink: 0 }}>
+                      <Tag tone="warning">
+                        <span data-backend-service-mismatch-badge={row.id} title={disabledReason}>{t('backendServiceMismatchBadge')}</span>
                       </Tag>
                     </span>
                   ) : row.readiness === 'needs-login' ? (

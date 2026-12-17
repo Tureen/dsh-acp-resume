@@ -4,6 +4,7 @@ import { resultWithin, type Verification } from './backend-readiness.js'
 import { AcpConnectionError, openAcpConnection } from './connection.js'
 import { openCodexConnection } from './connection-codex.js'
 import { isAuthFailure } from './failure-class.js'
+import { parseServiceVersionMismatch } from './start-error.js'
 import type { BackendSpec } from './pool.js'
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -130,11 +131,21 @@ export async function verifyBackend(
       await connection.dispose()
     }
   } catch (error) {
-    if (spec.protocol !== 'codex' && (
-      (error instanceof AcpConnectionError && error.category === 'protocol' && error.jsonRpcCode === -32000)
-      || isAuthFailure(error)
-    )) {
-      return { status: 'login-required' }
+    if (spec.protocol !== 'codex') {
+      const mismatch = parseServiceVersionMismatch(error)
+      if (mismatch !== undefined) {
+        return {
+          status: 'service-version-mismatch',
+          ...(mismatch.cliVersion === undefined ? {} : { cliVersion: mismatch.cliVersion }),
+          ...(mismatch.serviceVersion === undefined ? {} : { serviceVersion: mismatch.serviceVersion }),
+        }
+      }
+      if (
+        (error instanceof AcpConnectionError && error.category === 'protocol' && error.jsonRpcCode === -32000)
+        || isAuthFailure(error)
+      ) {
+        return { status: 'login-required' }
+      }
     }
     // Only structured failure facts belong in the logger, not child output or RPC data.
     if (!signal.aborted || signal.reason?.name === 'TimeoutError') {
