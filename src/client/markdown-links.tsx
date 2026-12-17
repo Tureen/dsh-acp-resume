@@ -53,10 +53,28 @@ export interface WorkbenchReadFileResult {
 
 export type WorkbenchFilePreviewData = WorkbenchReadFileResult
 
+export interface WorkbenchAttachmentPreviewTarget {
+  readonly scope: 'group' | 'chat'
+  readonly ownerId: string
+  readonly file: import('./face.ts').PanelGroupPostFile
+}
+
+export interface WorkbenchReadAttachmentResult {
+  readonly path: string
+  readonly name: string
+  readonly mimeType: string
+  readonly size: number
+  readonly isBinary: boolean
+  readonly content?: string
+  readonly truncated?: boolean
+  readonly base64: string
+}
+
 export interface WorkbenchFilePreviewRequest {
   readonly chatId: string
   readonly path: string
   readonly line?: number
+  readonly attachment?: WorkbenchAttachmentPreviewTarget
 }
 
 export type OpenWorkspacePathFn = (args: {
@@ -490,15 +508,41 @@ function parseFilePreviewError(error: unknown, fallbackPath: string): { readonly
 }
 
 /** Read-only inline file preview Modal for workbench links (D101-G). */
+function formatPreviewBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function triggerBase64Download(fileName: string, mimeType: string, base64: string): void {
+  try {
+    const bin = atob(base64)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
+    const blob = new Blob([bytes], { type: mimeType || 'application/octet-stream' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = fileName
+    a.rel = 'noopener'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => { URL.revokeObjectURL(url) }, 1000)
+  } catch { /* ignore in restricted environments */ }
+}
+
 export function WorkbenchFilePreviewModal({
   request,
   readFile,
+  readAttachment,
   onOpenWorkspacePath,
   onClose,
   t,
 }: {
   readonly request: WorkbenchFilePreviewRequest | undefined
   readonly readFile?: (chatId: string, path: string) => Promise<WorkbenchReadFileResult>
+  readonly readAttachment?: (target: WorkbenchAttachmentPreviewTarget) => Promise<WorkbenchReadAttachmentResult>
   readonly onOpenWorkspacePath?: OpenWorkspacePathFn
   readonly onClose: () => void
   readonly t: PanelTranslate
@@ -506,7 +550,7 @@ export function WorkbenchFilePreviewModal({
   const [state, setState] = useState<
     | { readonly status: 'idle' }
     | { readonly status: 'loading' }
-    | { readonly status: 'ready'; readonly file: WorkbenchReadFileResult }
+    | { readonly status: 'ready'; readonly file: WorkbenchReadFileResult; readonly download?: { readonly fileName: string; readonly mimeType: string; readonly base64: string }; readonly binarySize?: number }
     | { readonly status: 'error'; readonly reason: FilePreviewErrorReason; readonly path: string }
   >({ status: 'idle' })
 
@@ -517,7 +561,44 @@ export function WorkbenchFilePreviewModal({
 
   useEffect(() => {
     setOpenError(undefined)
-    if (request === undefined || readFile === undefined) {
+    if (request === undefined) {
+      setState({ status: 'idle' })
+      return
+    }
+    if (request.attachment !== undefined) {
+      if (readAttachment === undefined) {
+        setState({ status: 'idle' })
+        return
+      }
+      const target = request.attachment
+      let alive = true
+      setState({ status: 'loading' })
+      readAttachment(target).then(
+        res => {
+          if (!alive) return
+          const displayName = target.file.name || res.name
+          setState({
+            status: 'ready',
+            file: {
+              path: res.path,
+              relativePath: displayName,
+              content: res.content ?? '',
+              bytes: res.size,
+              truncated: res.truncated === true,
+            },
+            download: { fileName: displayName, mimeType: target.file.mimeType ?? res.mimeType, base64: res.base64 },
+            ...(res.isBinary ? { binarySize: res.size } : {}),
+          })
+        },
+        (err: unknown) => {
+          if (!alive) return
+          const parsed = parseFilePreviewError(err, target.file.name || request.path)
+          setState({ status: 'error', reason: parsed.reason, path: parsed.path })
+        },
+      )
+      return () => { alive = false }
+    }
+    if (readFile === undefined) {
       setState({ status: 'idle' })
       return
     }
@@ -532,12 +613,15 @@ export function WorkbenchFilePreviewModal({
       },
     )
     return () => { alive = false }
-  }, [readFile, request])
+  }, [readAttachment, readFile, request])
 
   const filePath = state.status === 'ready' ? state.file.path : (request?.path ?? '')
-  const fileName = useMemo(() => filePath.split(/[/\\]/).pop() || t('linkPreviewTitle'), [filePath, t])
-  const isMarkdown = /\.(md|mdx|markdown)$/i.test(filePath)
-  const lang = useMemo(() => languageForPath(filePath), [filePath])
+  const fileName = useMemo(
+    () => request?.attachment?.file.name || filePath.split(/[/\\]/).pop() || t('linkPreviewTitle'),
+    [filePath, request?.attachment?.file.name, t],
+  )
+  const isMarkdown = /\.(md|mdx|markdown)$/i.test(fileName)
+  const lang = useMemo(() => languageForPath(fileName), [fileName])
   const errorText = state.status !== 'error'
     ? undefined
     : state.reason === 'not-found'
@@ -561,33 +645,49 @@ export function WorkbenchFilePreviewModal({
     >
       <div style={previewStyles.headerMeta}>
         <span style={previewStyles.pathWrap} title={filePath}>
-          <FileTypeIcon path={filePath} size={14} />
-          <PathLabel path={state.status === 'ready' ? state.file.relativePath : filePath} />
+          <FileTypeIcon path={fileName} size={14} />
+          <PathLabel path={state.status === 'ready' ? state.file.relativePath : fileName} />
           {request?.line !== undefined ? <Tag tone="neutral">{t('linkPreviewLine', { line: request.line })}</Tag> : null}
         </span>
         <span style={previewStyles.actions}>
-          <Button size="sm" variant="ghost" onClick={copyPath.onCopy}>
-            {t(copyPath.copied ? 'linkPreviewCopied' : 'linkPreviewCopyPath')}
-          </Button>
-          {filePath !== '' ? (
+          {state.status === 'ready' && state.download !== undefined ? (
             <Button
               size="sm"
               variant="ghost"
-              disabled={onOpenWorkspacePath === undefined}
-              title={onOpenWorkspacePath === undefined ? t('linkMenuHostUnsupported') : t('linkPreviewReveal')}
-              data-file-preview-reveal=""
+              data-file-preview-download=""
               onClick={() => {
-                if (onOpenWorkspacePath === undefined) return
-                setOpenError(undefined)
-                Promise.resolve(
-                  onOpenWorkspacePath({ path: filePath, action: 'reveal', ...(request?.chatId === undefined ? {} : { chatId: request.chatId }) }),
-                ).catch((err: unknown) => {
-                  setOpenError(mapOpenPathError(err, t))
-                })
+                triggerBase64Download(state.download!.fileName, state.download!.mimeType, state.download!.base64)
               }}
             >
-              {t('linkPreviewReveal')}
+              {t('linkPreviewDownload')}
             </Button>
+          ) : null}
+          {request?.attachment === undefined ? (
+            <>
+              <Button size="sm" variant="ghost" onClick={copyPath.onCopy}>
+                {t(copyPath.copied ? 'linkPreviewCopied' : 'linkPreviewCopyPath')}
+              </Button>
+              {filePath !== '' ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={onOpenWorkspacePath === undefined}
+                  title={onOpenWorkspacePath === undefined ? t('linkMenuHostUnsupported') : t('linkPreviewReveal')}
+                  data-file-preview-reveal=""
+                  onClick={() => {
+                    if (onOpenWorkspacePath === undefined) return
+                    setOpenError(undefined)
+                    Promise.resolve(
+                      onOpenWorkspacePath({ path: filePath, action: 'reveal', ...(request?.chatId === undefined ? {} : { chatId: request.chatId }) }),
+                    ).catch((err: unknown) => {
+                      setOpenError(mapOpenPathError(err, t))
+                    })
+                  }}
+                >
+                  {t('linkPreviewReveal')}
+                </Button>
+              ) : null}
+            </>
           ) : null}
         </span>
       </div>
@@ -602,14 +702,20 @@ export function WorkbenchFilePreviewModal({
         ) : state.status === 'error' ? (
           <p role="alert" style={previewStyles.errorText} data-file-preview-error={state.reason}>{errorText}</p>
         ) : state.status === 'ready' ? (
-          <>
-            {state.file.truncated ? <p style={previewStyles.truncNotice}>{t('linkPreviewTruncated')}</p> : null}
-            {isMarkdown ? (
-              <MarkdownText text={state.file.content} variant="body" omitHtml labels={mdLabels} />
-            ) : (
-              <CodeBlock code={state.file.content} lang={lang} copyLabel={t('copyText')} copiedLabel={t('copiedText')} />
-            )}
-          </>
+          state.binarySize !== undefined ? (
+            <p style={previewStyles.statusText} data-file-preview-binary="">
+              {t('linkPreviewBinaryAttachment', { size: formatPreviewBytes(state.binarySize) })}
+            </p>
+          ) : (
+            <>
+              {state.file.truncated ? <p style={previewStyles.truncNotice}>{t('linkPreviewTruncated')}</p> : null}
+              {isMarkdown ? (
+                <MarkdownText text={state.file.content} variant="body" omitHtml labels={mdLabels} />
+              ) : (
+                <CodeBlock code={state.file.content} lang={lang} copyLabel={t('copyText')} copiedLabel={t('copiedText')} />
+              )}
+            </>
+          )
         ) : null}
       </div>
     </Modal>

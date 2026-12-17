@@ -42,8 +42,10 @@ import { GROUP_SEEN_SEQ_STORAGE_KEY, parseGroupSeenSeqs, readGroupSeenSeqs, writ
 import {
   WorkbenchFilePreviewModal,
   type OpenWorkspacePathFn,
+  type WorkbenchAttachmentPreviewTarget,
   type WorkbenchFilePreviewData,
   type WorkbenchFilePreviewRequest,
+  type WorkbenchReadAttachmentResult,
 } from './markdown-links.tsx'
 import {
   BotSettingsModal,
@@ -216,6 +218,10 @@ export interface MainMonitorWorkbenchActions {
   ) => Promise<import('./face.ts').PanelGroupPostFile>
   /** Read a saved standalone direct-chat image as a `data:` URL (D123 B1). */
   readonly readChatImage?: (chatId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
+  /** Read a saved group non-image attachment for preview/download (D153). */
+  readonly readGroupFile?: (groupId: string, path: string) => Promise<WorkbenchReadAttachmentResult>
+  /** Read a saved standalone direct-chat non-image attachment for preview/download (D153). */
+  readonly readChatFile?: (chatId: string, path: string) => Promise<WorkbenchReadAttachmentResult>
   /** Retry ONE failed Bot reply in a Group Room without re-parsing `@` or duplicating the user post (D100 Round-2 P0 #1). */
   readonly retryGroupReply?: (groupId: string, chatId: string, replySeq: number) => Promise<{ readonly retriedChatId: string; readonly inReplyToSeq: number }>
   /** Human-approved peer or shared-task handoff inside a Group Room (D104 / D116). */
@@ -3187,6 +3193,9 @@ function MainMonitorView({
             onOpenGroupSettings={() => { captureFocusTrigger(); setSettingsGroupId(selectedGroup.id) }}
             onCreateBotInGroup={group => { captureFocusTrigger(); setCreateBotModal({ open: true, forGroup: group }) }}
             onPreviewFile={workbench.readFile === undefined ? undefined : setPreviewFile}
+            onPreviewAttachment={workbench.readGroupFile === undefined ? undefined : (target: WorkbenchAttachmentPreviewTarget) => {
+              setPreviewFile({ chatId: '', path: target.file.path, attachment: target })
+            }}
             onOpenWorkspacePath={workbench.openWorkspacePath}
             onUploadImage={workbench.uploadGroupImage}
             onUploadFile={workbench.uploadGroupFile}
@@ -3306,6 +3315,9 @@ function MainMonitorView({
             close={workbench.close}
             purge={workbench.purge}
             onPreviewFile={workbench.readFile === undefined ? undefined : setPreviewFile}
+            onPreviewAttachment={workbench.readChatFile === undefined ? undefined : (target: WorkbenchAttachmentPreviewTarget) => {
+              setPreviewFile({ chatId: selected.chatId, path: target.file.path, attachment: target })
+            }}
             onOpenWorkspacePath={workbench.openWorkspacePath}
             floatingRunningAnchor={runningAnchorNode}
             closeTab={clearSelected}
@@ -3491,6 +3503,17 @@ function MainMonitorView({
           <WorkbenchFilePreviewModal
             request={previewFile}
             readFile={workbench.readFile}
+            readAttachment={workbench.readGroupFile !== undefined || workbench.readChatFile !== undefined
+              ? (target) => {
+                  if (target.scope === 'group' && workbench.readGroupFile !== undefined) {
+                    return workbench.readGroupFile(target.ownerId, target.file.path)
+                  }
+                  if (target.scope === 'chat' && workbench.readChatFile !== undefined) {
+                    return workbench.readChatFile(target.ownerId, target.file.path)
+                  }
+                  return Promise.reject(new Error('attachment reader unavailable'))
+                }
+              : undefined}
             onOpenWorkspacePath={workbench.openWorkspacePath}
             onClose={() => { setPreviewFile(undefined) }}
             t={t}

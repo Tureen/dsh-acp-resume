@@ -112,7 +112,7 @@ describe('AcpResumePanelService', () => {
       'workbenchAddGroupBot', 'workbenchAddGroupMember', 'workbenchAppendBotMemory', 'workbenchApproveHandoff', 'workbenchBackendOptions', 'workbenchChatOptions',
       'workbenchClearGroupBoard', 'workbenchClose', 'workbenchCreateBot', 'workbenchCreateGroup',
       'workbenchDeleteBot', 'workbenchDeleteGroup', 'workbenchGroupDomain', 'workbenchGroupPosts', 'workbenchGroupQuota', 'workbenchIgnoreHandoff', 'workbenchOpenPath',
-      'workbenchPostGroupMessage', 'workbenchPurge', 'workbenchPurgeGroupTask', 'workbenchReadBotMemory', 'workbenchReadChatImage', 'workbenchReadFile', 'workbenchReadGroupImage',
+      'workbenchPostGroupMessage', 'workbenchPurge', 'workbenchPurgeGroupTask', 'workbenchReadBotMemory', 'workbenchReadChatFile', 'workbenchReadChatImage', 'workbenchReadFile', 'workbenchReadGroupFile', 'workbenchReadGroupImage',
       'workbenchRemoveGroupMember', 'workbenchResetChatSession', 'workbenchRetryGroupReply', 'workbenchSend', 'workbenchSetChatEffort', 'workbenchSetChatModel',
       'workbenchStart', 'workbenchStartBotChat', 'workbenchState', 'workbenchSteer', 'workbenchStopChat',
       'workbenchUpdateBot', 'workbenchUpdateGroup', 'workbenchUploadChatFile', 'workbenchUploadChatImage', 'workbenchUploadGroupFile', 'workbenchUploadGroupImage', 'workbenchWakeTaskMember', 'workflows',

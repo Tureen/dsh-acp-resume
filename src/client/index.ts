@@ -565,6 +565,12 @@ export function apply(ctx: Context): void {
         readChatImage: async (chatId, path) => {
           return await callPanel(scope.connection.rpc, 'workbenchReadChatImage', { chatId, path }) as { readonly mimeType: string; readonly dataUrl: string }
         },
+        readGroupFile: async (groupId, path) => {
+          return await callPanel(scope.connection.rpc, 'workbenchReadGroupFile', { groupId, path }) as import('./markdown-links.tsx').WorkbenchReadAttachmentResult
+        },
+        readChatFile: async (chatId, path) => {
+          return await callPanel(scope.connection.rpc, 'workbenchReadChatFile', { chatId, path }) as import('./markdown-links.tsx').WorkbenchReadAttachmentResult
+        },
         retryGroupReply: async (groupId, chatId, replySeq) => {
           const res = await callPanel(scope.connection.rpc, 'workbenchRetryGroupReply', { groupId, chatId, replySeq }) as {
             readonly retriedChatId: string

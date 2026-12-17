@@ -206,6 +206,22 @@ function imagesEqual(
   return true
 }
 
+function filesEqual(
+  a: readonly import('./face.ts').PanelGroupPostFile[] | undefined,
+  b: readonly import('./face.ts').PanelGroupPostFile[] | undefined,
+): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    const ai = a[i]!
+    const bi = b[i]!
+    if (ai.path !== bi.path || ai.name !== bi.name || ai.mimeType !== bi.mimeType || ai.size !== bi.size) {
+      return false
+    }
+  }
+  return true
+}
+
 /** Structural equality for one Group Room entry (preserves object identity across polls, D62). */
 export function roomEntryEqual(a: PanelGroupRoomEntry, b: PanelGroupRoomEntry): boolean {
   if (a.kind !== b.kind || a.seq !== b.seq || a.at !== b.at) return false
@@ -218,6 +234,7 @@ export function roomEntryEqual(a: PanelGroupRoomEntry, b: PanelGroupRoomEntry): 
       && stringListEqual(a.mentions, b.mentions)
       && stringListEqual(a.mentionNames, b.mentionNames)
       && imagesEqual(a.images, b.images)
+      && filesEqual(a.files, b.files)
   }
   if (a.kind === 'system' && b.kind === 'system') {
     return a.event === b.event

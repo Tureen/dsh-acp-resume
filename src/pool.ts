@@ -3867,6 +3867,15 @@ export class AcpSessionPool {
     return this.groupFiles.save(groupId, input)
   }
 
+  /** Read one persisted group file attachment for preview & download (D153). */
+  readGroupFile(groupId: string, filePath: string): import('./bot-group-store.js').GroupFileReadResult {
+    this.assertLive()
+    if (this.registry.getGroup(groupId) === undefined) {
+      throw new Error(`acp-resume: unknown group ${groupId}`)
+    }
+    return this.groupFiles.read(groupId, filePath)
+  }
+
   /** Save one non-image local file attachment under `chats/<chatId>/files/` for standalone direct chats (D123 Decision #3). */
   saveChatFile(chatId: string, input: SaveGroupFileInput): GroupPostFile {
     this.assertLive()
@@ -3874,6 +3883,15 @@ export class AcpSessionPool {
       throw new Error(`acp-resume: unknown chat ${chatId}`)
     }
     return this.chatFiles.save(chatId, input)
+  }
+
+  /** Read one persisted standalone direct-chat file attachment for preview & download (D153). */
+  readChatFile(chatId: string, filePath: string): import('./bot-group-store.js').GroupFileReadResult {
+    this.assertLive()
+    if (this.registry.get(chatId) === undefined) {
+      throw new Error(`acp-resume: unknown chat ${chatId}`)
+    }
+    return this.chatFiles.read(chatId, filePath)
   }
 
   /** Validate & load standalone direct-chat file attachments as ACP `ContentBlock::Resource`, enforcing `supportsFilesFor` (D123 Decision #3). */
@@ -4374,7 +4392,11 @@ export class AcpSessionPool {
           const connErr = error instanceof AcpConnectionError
             ? error
             : (error instanceof Error && error.cause instanceof AcpConnectionError ? error.cause : undefined)
-          const errorDetails = classifyStartErrorDetails(error, connErr?.stage)
+          const isUnsupportedFile = error instanceof GroupFileUnsupportedBackendError
+          const isUnsupportedImage = error instanceof GroupImageUnsupportedBackendError
+          const errorDetails = isUnsupportedFile || isUnsupportedImage
+            ? undefined
+            : classifyStartErrorDetails(error, connErr?.stage)
           this.appendGroupReplySafe(groupId, {
             kind: 'reply',
             at: now,
@@ -4387,8 +4409,12 @@ export class AcpSessionPool {
             output: '',
             stopReason: 'error',
             durationMs: Math.max(0, now - startedAt),
-            error: errorDetails.reason === 'start-failed' ? 'turn-failed' : errorDetails.reason,
-            errorDetails,
+            error: isUnsupportedFile
+              ? 'file-unsupported-backend'
+              : isUnsupportedImage
+                ? 'image-unsupported-backend'
+                : (errorDetails?.reason === 'start-failed' ? 'turn-failed' : (errorDetails?.reason ?? 'turn-failed')),
+            ...(errorDetails === undefined ? {} : { errorDetails }),
             ...(activities.length > 0 ? { activities } : {}),
           })
         })

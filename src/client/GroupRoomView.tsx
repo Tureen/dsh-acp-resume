@@ -23,7 +23,7 @@ import { BotAvatar, type BotAvatarBadgeKind } from './bot-avatar.tsx'
 import { ChatSettingsForm } from './ChatSettings.tsx'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import { GroupMemberMenu, type GroupMemberMenuItem } from './group-member-menu.tsx'
-import { AcpMarkdownLinks, resolveChatFilePath, type OpenWorkspacePathFn, type WorkbenchFilePreviewRequest } from './markdown-links.tsx'
+import { AcpMarkdownLinks, resolveChatFilePath, type OpenWorkspacePathFn, type WorkbenchAttachmentPreviewTarget, type WorkbenchFilePreviewRequest } from './markdown-links.tsx'
 import { RoomActivityChips, SharedDomainPanel, type SharedDomainFocusBotInfo, type SharedDomainHandoffMember, type SharedDomainHighlight } from './SharedDomainPanel.tsx'
 import { chatDotState, ChatStateDot, LiveElapsed } from './ChatsPanel.tsx'
 import {
@@ -34,6 +34,7 @@ import {
   FlowTurnRail,
   JumpToBottomButton,
   READING_COLUMN_STYLE,
+  UserPostAttachmentFileChip,
   useContinuousChatScroll,
   VirtualizedFlowList,
   type FlowTurnRailItem,
@@ -2036,7 +2037,9 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   now,
   focusMode = false,
   justSent = false,
+  pending = false,
   onReadImage,
+  onPreviewAttachment,
   onOpenLightbox,
   t,
 }: {
@@ -2046,7 +2049,10 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   readonly focusMode?: boolean
   /** Keep the user-post footer visible for 2s immediately after local send (2.1.2). */
   readonly justSent?: boolean
+  /** True while the post is an optimistic local bubble awaiting host echo (D153). */
+  readonly pending?: boolean
   readonly onReadImage?: (groupId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
+  readonly onPreviewAttachment?: (target: WorkbenchAttachmentPreviewTarget) => void
   readonly onOpenLightbox: (src: string, alt: string) => void
   readonly t: PanelTranslate
 }): ReactNode {
@@ -2094,29 +2100,11 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   const filesNode = files.length > 0 ? (
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: (displayText !== '' || images.length > 0) ? 6 : 0 }} data-room-post-files="">
       {files.map((file, idx) => (
-        <span
+        <UserPostAttachmentFileChip
           key={`${file.path}:${idx}`}
-          data-post-file-chip=""
-          title={file.name}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 4,
-            padding: '2px 8px',
-            borderRadius: 6,
-            border: '0.5px solid var(--dsw-alias-border-l2)',
-            background: 'var(--dsw-alias-bg-layer-1)',
-            fontSize: FONT_SIZE_MICRO,
-            color: 'var(--dsw-alias-label-secondary)',
-            maxWidth: 240,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          <span>{file.name}</span>
-          <span style={{ color: 'var(--dsw-alias-label-tertiary)' }}>{formatRoomAttachmentBytes(file.size)}</span>
-        </span>
+          file={file}
+          onClick={onPreviewAttachment === undefined ? undefined : () => { onPreviewAttachment({ scope: 'group', ownerId: groupId, file }) }}
+        />
       ))}
     </div>
   ) : null
@@ -2203,26 +2191,31 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
     )
   }
 
+  const attachmentsNode = imagesNode !== null || filesNode !== null ? (
+    <>
+      {imagesNode}
+      {filesNode}
+    </>
+  ) : undefined
+
   return (
     <ConversationUserRow
       rawText={displayText}
-      collapsibleLongText={images.length === 0 && files.length === 0}
+      collapsibleLongText={displayText !== ''}
       collapseLines={GROUP_USER_FOLD_LINES}
       collapseChars={GROUP_USER_FOLD_CHARS}
       collapsedPreview={firstLine}
-      alwaysShowFooter={justSent}
+      attachments={attachmentsNode}
+      alwaysShowFooter={justSent || pending}
       dataAttributes={{
-        'data-room-post': String(entry.seq),
+        'data-room-post': pending ? undefined : String(entry.seq),
+        'data-room-post-pending': pending ? '' : undefined,
         'data-room-memo': isMemo ? '' : undefined,
         'data-room-steered': isSteer ? '' : undefined,
       }}
       footer={footerNode}
       t={t}
-    >
-      {displayText !== '' ? <span>{displayText}</span> : null}
-      {imagesNode}
-      {filesNode}
-    </ConversationUserRow>
+    />
   )
 })
 
@@ -2808,6 +2801,7 @@ function ReplyDeliverablesFiles({
   cwd,
   files,
   onPreviewFile,
+  onPreviewAttachment,
   onOpenWorkspacePath,
   t,
 }: {
@@ -2815,6 +2809,8 @@ function ReplyDeliverablesFiles({
   readonly cwd: string
   readonly files: readonly PanelGroupChangedFile[]
   readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
+  /** D153: Open read-only preview & download modal for a user-attached non-image file. */
+  readonly onPreviewAttachment?: (target: WorkbenchAttachmentPreviewTarget) => void
   readonly onOpenWorkspacePath?: OpenWorkspacePathFn
   readonly t: PanelTranslate
 }): ReactNode {
@@ -2977,6 +2973,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
   onRetry,
   onSelectActivity,
   onPreviewFile,
+  onPreviewAttachment,
   onOpenWorkspacePath,
   sourceFor,
   t,
@@ -3015,6 +3012,8 @@ const GroupReplyCard = memo(function GroupReplyCard({
   readonly onRetry?: (entry: PanelGroupReplyPost) => void
   readonly onSelectActivity?: (target: { readonly kind: 'task' | 'board'; readonly id: string }) => void
   readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
+  /** D153: Open read-only preview & download modal for a user-attached non-image file. */
+  readonly onPreviewAttachment?: (target: WorkbenchAttachmentPreviewTarget) => void
   readonly onOpenWorkspacePath?: OpenWorkspacePathFn
   readonly sourceFor: (chatId: string) => DetailSource
   readonly t: PanelTranslate
@@ -3551,6 +3550,10 @@ const GroupReplyCard = memo(function GroupReplyCard({
           {!hasMainOutput ? (
             entry.error === 'auth-required' ? (
               <p style={styles.errorText}>{authGuideForBackend(backendDisplay, t)}</p>
+            ) : entry.error === 'file-unsupported-backend' ? (
+              <p style={styles.errorText}>{t('roomFileUnsupportedByBackend')}</p>
+            ) : entry.error === 'image-unsupported-backend' ? (
+              <p style={styles.errorText}>{t('roomImageUnsupportedByBackend')}</p>
             ) : entry.errorDetails !== undefined ? (
               <WorkbenchErrorBanner
                 error={formatWorkbenchActionError({ code: 'acp-resume/start-failed', details: entry.errorDetails }, t)}
@@ -3561,7 +3564,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
               <p style={styles.errorText}>{t('roomReplyError')}</p>
             )
           ) : null}
-          {onRetry !== undefined && !memberInFlight && !authorDeleted ? (
+          {onRetry !== undefined && !memberInFlight && !authorDeleted && entry.error !== 'file-unsupported-backend' && entry.error !== 'image-unsupported-backend' ? (
             <Button size="sm" variant="outline" data-room-retry-reply={entry.seq} onClick={handleRetry}>
               {t('roomRetrySend')}
             </Button>
@@ -4287,6 +4290,8 @@ export interface GroupRoomViewProps {
   /** S1: Open Bot Settings modal from Focus Direct View header. */
   readonly onOpenBotSettings?: (botId: string) => void
   readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
+  /** D153: Open read-only preview & download modal for a user-attached non-image file. */
+  readonly onPreviewAttachment?: (target: WorkbenchAttachmentPreviewTarget) => void
   readonly onOpenWorkspacePath?: OpenWorkspacePathFn
   /** 1.9.4: Save a pasted/dropped/picked image under `groups/<groupId>/images/<uuid>.<ext>`. */
   readonly onUploadImage?: (
@@ -4385,6 +4390,7 @@ export function GroupRoomView({
   settings,
   onOpenBotSettings,
   onPreviewFile,
+  onPreviewAttachment,
   onOpenWorkspacePath,
   onUploadImage,
   onUploadFile,
@@ -4426,19 +4432,47 @@ export function GroupRoomView({
     })
   }, [])
 
-  // Reset expanded card when switching groups or toggling Focus Direct View (S1).
+  // D153: Local optimistic user post shown immediately on send (including pasted images & file chips)
+  // before `onPostMessage`/`onSendDirectMessage` + `source.refresh()` echoes the persisted post.
+  const [optimisticPost, setOptimisticPost] = useState<{
+    readonly entry: PanelGroupUserPost
+    readonly baselineSeq: number
+    readonly serverSeq?: number
+  } | undefined>(undefined)
+
+  // Reset expanded card & optimistic post when switching groups or toggling Focus Direct View (S1).
   useEffect(() => {
     setExpandedState(undefined)
     setCollapsePausedFollow(false)
+    setOptimisticPost(undefined)
   }, [focusChatId, group.id])
 
   const botsById = useMemo(() => new Map(bots.map(b => [b.id, b])), [bots])
   const chatsById = useMemo(() => new Map(chats.map(c => [c.chatId, c])), [chats])
   // D105: Guard against stale cross-group snapshot while async room fetch is in flight after switching groups.
   const activeGroup = snapshot.group?.id === group.id ? snapshot.group : group
-  const scopedEntries = useMemo(
+  const rawScopedEntries = useMemo(
     () => (snapshot.group !== undefined && snapshot.group.id !== group.id ? [] : snapshot.entries),
     [group.id, snapshot.entries, snapshot.group],
+  )
+  const visibleOptimisticPost = useMemo(() => {
+    if (optimisticPost === undefined) return undefined
+    const echoed = rawScopedEntries.some(e =>
+      e.kind === 'post' && (
+        (optimisticPost.serverSeq !== undefined && e.seq === optimisticPost.serverSeq)
+        || (optimisticPost.serverSeq === undefined && e.seq > optimisticPost.baselineSeq)
+      ),
+    )
+    return echoed ? undefined : optimisticPost.entry
+  }, [optimisticPost, rawScopedEntries])
+  useEffect(() => {
+    if (optimisticPost !== undefined && visibleOptimisticPost === undefined) {
+      setOptimisticPost(undefined)
+    }
+  }, [optimisticPost, visibleOptimisticPost])
+  const scopedEntries = useMemo(
+    () => (visibleOptimisticPost === undefined ? rawScopedEntries : [...rawScopedEntries, visibleOptimisticPost]),
+    [rawScopedEntries, visibleOptimisticPost],
   )
 
   const members = useMemo<readonly ResolvedRoomMember[]>(() => {
@@ -5724,7 +5758,23 @@ export function GroupRoomView({
         return
       }
       const sentAt = Date.now()
+      const baselineSeq = rawScopedEntries.length > 0 ? rawScopedEntries[rawScopedEntries.length - 1]!.seq : 0
       if (!isRunning) {
+        setOptimisticPost({
+          baselineSeq,
+          entry: {
+            seq: -sentAt,
+            kind: 'post',
+            at: sentAt,
+            author: 'user',
+            text: trimmed,
+            mentions: [targetId],
+            mentionNames: [focusedMember.name],
+            direct: true,
+            ...(readyImages.length > 0 ? { images: readyImages } : {}),
+            ...(readyFiles.length > 0 ? { files: readyFiles } : {}),
+          },
+        })
         setOptimisticPending(prev => {
           const next = new Map(prev)
           next.set(targetId, { startedAt: sentAt, baselineReplies: replyCountByChat.get(targetId) ?? 0 })
@@ -5761,6 +5811,7 @@ export function GroupRoomView({
         await source.refresh()
         scrollRoomToBottom()
       } catch (error: unknown) {
+        setOptimisticPost(undefined)
         if (!isRunning) {
           setOptimisticPending(prev => {
             const next = new Map(prev)
@@ -5794,6 +5845,27 @@ export function GroupRoomView({
       ? parsedCheck.targets.filter(m => m.chat.inFlight === undefined).map(m => m.chatId)
       : (fallbackMember !== undefined && fallbackMember.chat.inFlight === undefined ? [fallbackMember.chatId] : [])
     const sentAt = Date.now()
+    const baselineSeq = rawScopedEntries.length > 0 ? rawScopedEntries[rawScopedEntries.length - 1]!.seq : 0
+    const optMentions = parsedCheck.targets.length > 0
+      ? parsedCheck.targets.map(m => m.chatId)
+      : (fallbackMember !== undefined ? [fallbackMember.chatId] : [])
+    const optMentionNames = parsedCheck.targets.length > 0
+      ? parsedCheck.targets.map(m => m.name)
+      : (fallbackMember !== undefined ? [fallbackMember.name] : [])
+    setOptimisticPost({
+      baselineSeq,
+      entry: {
+        seq: -sentAt,
+        kind: 'post',
+        at: sentAt,
+        author: 'user',
+        text: trimmed,
+        mentions: optMentions,
+        ...(optMentionNames.length > 0 ? { mentionNames: optMentionNames } : {}),
+        ...(readyImages.length > 0 ? { images: readyImages } : {}),
+        ...(readyFiles.length > 0 ? { files: readyFiles } : {}),
+      },
+    })
     if (predictedTargets.length > 0) {
       setOptimisticPending(prev => {
         const next = new Map(prev)
@@ -5838,7 +5910,10 @@ export function GroupRoomView({
       // Reconcile optimistic connecting cards against actual wokenChatIds & post.seq returned by host.
       const wokenSet = new Set(res.wokenChatIds)
       const createdPostSeq = res.post?.seq
-      if (createdPostSeq !== undefined) markJustSentPost(createdPostSeq)
+      if (createdPostSeq !== undefined) {
+        markJustSentPost(createdPostSeq)
+        setOptimisticPost(prev => (prev === undefined ? undefined : { ...prev, serverSeq: createdPostSeq }))
+      }
       setOptimisticPending(prev => {
         const next = new Map(prev)
         for (const id of predictedTargets) {
@@ -5883,6 +5958,7 @@ export function GroupRoomView({
       await source.refresh()
       scrollRoomToBottom()
     } catch (error: unknown) {
+      setOptimisticPost(undefined)
       // Clear optimistic cards that never started when the post itself was rejected.
       if (predictedTargets.length > 0) {
         setOptimisticPending(prev => {
@@ -6324,7 +6400,9 @@ export function GroupRoomView({
             now={now}
             focusMode={focusedMember !== undefined}
             justSent={item.entry.seq === justSentPostSeq}
+            pending={item.entry.seq < 0}
             onReadImage={onReadImage}
+            onPreviewAttachment={onPreviewAttachment}
             onOpenLightbox={openLightbox}
             t={t}
           />
@@ -7152,7 +7230,7 @@ export function GroupRoomView({
           onDragOver={e => {
             if (e.dataTransfer.types.includes('Files')) {
               e.preventDefault()
-              if (imageDisabledReason === undefined) setDraggingFiles(true)
+              if (!attachButtonDisabled) setDraggingFiles(true)
             }
           }}
           onDragLeave={e => {

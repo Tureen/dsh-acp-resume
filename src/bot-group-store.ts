@@ -1287,6 +1287,9 @@ export function buildGroupRoomDeltaResource(options: {
         ...(entry.images !== undefined && entry.images.length > 0
           ? { images: entry.images.map(img => ({ path: img.path, name: img.name })) }
           : {}),
+        ...(entry.files !== undefined && entry.files.length > 0
+          ? { files: entry.files.map(file => ({ path: file.path, name: file.name, size: file.size })) }
+          : {}),
       }
     }
     if (entry.kind === 'system') {
@@ -2924,6 +2927,17 @@ function looksBinary(buf: Buffer): boolean {
  * File-backed non-image attachment store under `storages/acp-resume/<groups|chats>/<id>/files/<uuid><ext>` (D123 Decision #3).
  * Enforces 10 MiB size cap, atomic write, strict `realpathSync` directory containment, and ACP `ContentBlock::Resource` packaging.
  */
+export interface GroupFileReadResult {
+  readonly path: string
+  readonly name: string
+  readonly mimeType: string
+  readonly size: number
+  readonly isBinary: boolean
+  readonly content?: string
+  readonly truncated?: boolean
+  readonly base64: string
+}
+
 export class GroupFileStore {
   private readonly scopeDir: string
 
@@ -3023,6 +3037,61 @@ export class GroupFileStore {
         mimeType,
         text,
       },
+    }
+  }
+
+  /** Read one persisted attachment strictly contained inside `dirFor(ownerId)` for preview & download (D153). */
+  read(ownerId: string, filePath: string): GroupFileReadResult {
+    if (typeof filePath !== 'string' || filePath.trim() === '') {
+      throw new GroupFileError('not-found', 'acp-resume: file path is empty')
+    }
+    const dir = this.dirFor(ownerId)
+    let realDir: string
+    let realTarget: string
+    try {
+      realDir = realpathSync(dir)
+      realTarget = realpathSync(filePath)
+    } catch {
+      throw new GroupFileError('not-found', 'acp-resume: attached file not found')
+    }
+    const rel = relative(realDir, realTarget)
+    const prefix = realDir.endsWith(sep) ? realDir : `${realDir}${sep}`
+    if (rel === '' || rel.startsWith('..') || isAbsolute(rel) || !realTarget.startsWith(prefix)) {
+      throw new GroupFileError('not-found', 'acp-resume: file path is outside attachment directory')
+    }
+    const stat = statSync(realTarget)
+    if (!stat.isFile()) {
+      throw new GroupFileError('not-found', 'acp-resume: file path is not a regular file')
+    }
+    if (stat.size <= 0 || stat.size > GROUP_FILE_MAX_BYTES) {
+      throw new GroupFileError('too-large', `acp-resume: file exceeds maximum size of ${GROUP_FILE_MAX_BYTES} bytes`)
+    }
+    const buf = readFileSync(realTarget)
+    const mimeType = guessMimeFromExt(extname(realTarget))
+    const binary = looksBinary(buf)
+    const base64 = buf.toString('base64')
+    if (binary) {
+      return {
+        path: realTarget,
+        name: basename(realTarget),
+        mimeType,
+        size: stat.size,
+        isBinary: true,
+        base64,
+      }
+    }
+    const decoded = buf.toString('utf8')
+    const truncated = Buffer.byteLength(decoded, 'utf8') > GROUP_FILE_TEXT_MAX_BYTES
+    const content = truncated ? truncateUtf8Safe(decoded, GROUP_FILE_TEXT_MAX_BYTES) : decoded
+    return {
+      path: realTarget,
+      name: basename(realTarget),
+      mimeType,
+      size: stat.size,
+      isBinary: false,
+      content,
+      truncated,
+      base64,
     }
   }
 
@@ -3766,6 +3835,9 @@ export function formatReadRoomPosts(
         text: clipChars(entry.text, 600),
         ...(entry.images !== undefined && entry.images.length > 0
           ? { images: entry.images.map(img => ({ path: img.path, name: img.name })) }
+          : {}),
+        ...(entry.files !== undefined && entry.files.length > 0
+          ? { files: entry.files.map(file => ({ path: file.path, name: file.name, size: file.size })) }
           : {}),
       }
     }

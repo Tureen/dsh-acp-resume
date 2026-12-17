@@ -7,7 +7,7 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import type { Virtualizer } from '@tanstack/react-virtual'
 import { IconChevronDownOutlineRegular, Button, ImageLightbox, Menu, Modal, Tag, type MenuEntry, type TagTone } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { DetailMarkdown } from './detail-markdown.tsx'
-import { AcpMarkdownLinks, type OpenWorkspacePathFn, type WorkbenchFilePreviewRequest } from './markdown-links.tsx'
+import { AcpMarkdownLinks, type OpenWorkspacePathFn, type WorkbenchAttachmentPreviewTarget, type WorkbenchFilePreviewRequest } from './markdown-links.tsx'
 import { isAuthFailure, type FailureKind } from '../failure-class.ts'
 import {
   ConversationTurnHeader,
@@ -17,6 +17,7 @@ import {
   JumpToBottomButton,
   LoadOlderBar,
   READING_COLUMN_STYLE,
+  UserPostAttachmentFileChip,
   useContinuousChatScroll,
   VirtualizedFlowList,
   type FlowTurnRailItem,
@@ -497,6 +498,7 @@ interface ContinuousTurnRowProps {
   readonly initialOpenTools?: ReadonlySet<string>
   readonly cwd?: string
   readonly readChatImage?: (chatId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
+  readonly onPreviewAttachment?: (target: WorkbenchAttachmentPreviewTarget) => void
   readonly onOpenLightbox?: (src: string, alt: string) => void
   readonly onToggleProcess: (item: TurnItem) => void
   readonly onLoadFull: (item: TurnItem) => void
@@ -525,6 +527,7 @@ const ContinuousTurnRow = memo(function ContinuousTurnRow({
   initialOpenTools,
   cwd,
   readChatImage,
+  onPreviewAttachment,
   onOpenLightbox,
   onToggleProcess,
   onLoadFull,
@@ -631,16 +634,8 @@ const ContinuousTurnRow = memo(function ContinuousTurnRow({
           collapsibleLongText
           truncatedOnDisk={item.messageMore && !fullEntry}
           onRequestFull={handleLoadFull}
-          footer={(
-            <span title={formatTurnTimeTitle(t, item, now)}>
-              {formatTurnTime(t, item, now)}
-            </span>
-          )}
-          t={t}
-        >
-          {(item.images !== undefined && item.images.length > 0) || (item.files !== undefined && item.files.length > 0) ? (
+          attachments={((item.images !== undefined && item.images.length > 0) || (item.files !== undefined && item.files.length > 0)) ? (
             <>
-              {message.trim() !== '' ? <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{message}</div> : null}
               {item.images !== undefined && item.images.length > 0 ? (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: message.trim() !== '' ? 6 : 0 }} data-detail-turn-images="">
                   {item.images.map(img => (
@@ -657,35 +652,23 @@ const ContinuousTurnRow = memo(function ContinuousTurnRow({
               {item.files !== undefined && item.files.length > 0 ? (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: (message.trim() !== '' || (item.images?.length ?? 0) > 0) ? 6 : 0 }} data-detail-turn-files="">
                   {item.files.map(file => (
-                    <span
+                    <UserPostAttachmentFileChip
                       key={file.path}
-                      data-post-file-chip=""
-                      title={file.name}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        padding: '2px 8px',
-                        borderRadius: 6,
-                        border: '0.5px solid var(--dsw-alias-border-l2)',
-                        background: 'var(--dsw-alias-bg-layer-1)',
-                        fontSize: FONT_SIZE_MICRO,
-                        color: 'var(--dsw-alias-label-secondary)',
-                        maxWidth: 240,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      <span>{file.name}</span>
-                      <span style={{ color: 'var(--dsw-alias-label-tertiary)' }}>{formatAttachmentBytes(file.size)}</span>
-                    </span>
+                      file={file}
+                      onClick={onPreviewAttachment === undefined ? undefined : () => { onPreviewAttachment({ scope: 'chat', ownerId: chatId, file }) }}
+                    />
                   ))}
                 </div>
               ) : null}
             </>
           ) : undefined}
-        </ConversationUserRow>
+          footer={(
+            <span title={formatTurnTimeTitle(t, item, now)}>
+              {formatTurnTime(t, item, now)}
+            </span>
+          )}
+          t={t}
+        />
       ) : null}
       <article className="acp-turn-row" style={styles.turnBlock} data-turn-reply={item.seq}>
         <ConversationTurnHeader
@@ -1059,6 +1042,7 @@ const DetailUserPostRow = memo(function DetailUserPostRow({
   now,
   flashHighlight = false,
   readChatImage,
+  onPreviewAttachment,
   onOpenLightbox,
   onLoadFull,
   t,
@@ -1075,6 +1059,7 @@ const DetailUserPostRow = memo(function DetailUserPostRow({
   readonly now: number
   readonly flashHighlight?: boolean
   readonly readChatImage?: (chatId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
+  readonly onPreviewAttachment?: (target: WorkbenchAttachmentPreviewTarget) => void
   readonly onOpenLightbox?: (src: string, alt: string) => void
   readonly onLoadFull?: () => void
   readonly t: PanelTranslate
@@ -1096,16 +1081,8 @@ const DetailUserPostRow = memo(function DetailUserPostRow({
         collapsibleLongText
         truncatedOnDisk={messageMore && fullEntry === undefined}
         onRequestFull={onLoadFull}
-        footer={(
-          <span title={formatTurnTimeTitle(t, { at }, now)}>
-            {formatTurnTime(t, { at }, now)}
-          </span>
-        )}
-        t={t}
-      >
-        {hasAttachments ? (
+        attachments={hasAttachments ? (
           <>
-            {resolvedMessage.trim() !== '' ? <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{resolvedMessage}</div> : null}
             {images !== undefined && images.length > 0 ? (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: resolvedMessage.trim() !== '' ? 6 : 0 }} data-detail-turn-images="">
                 {images.map(img => (
@@ -1122,35 +1099,23 @@ const DetailUserPostRow = memo(function DetailUserPostRow({
             {files !== undefined && files.length > 0 ? (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: (resolvedMessage.trim() !== '' || (images?.length ?? 0) > 0) ? 6 : 0 }} data-detail-turn-files="">
                 {files.map(file => (
-                  <span
+                  <UserPostAttachmentFileChip
                     key={file.path}
-                    data-post-file-chip=""
-                    title={file.name}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 4,
-                      padding: '2px 8px',
-                      borderRadius: 6,
-                      border: '0.5px solid var(--dsw-alias-border-l2)',
-                      background: 'var(--dsw-alias-bg-layer-1)',
-                      fontSize: FONT_SIZE_MICRO,
-                      color: 'var(--dsw-alias-label-secondary)',
-                      maxWidth: 240,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    <span>{file.name}</span>
-                    <span style={{ color: 'var(--dsw-alias-label-tertiary)' }}>{formatAttachmentBytes(file.size)}</span>
-                  </span>
+                    file={file}
+                    onClick={onPreviewAttachment === undefined ? undefined : () => { onPreviewAttachment({ scope: 'chat', ownerId: chatId, file }) }}
+                  />
                 ))}
               </div>
             ) : null}
           </>
         ) : undefined}
-      </ConversationUserRow>
+        footer={(
+          <span title={formatTurnTimeTitle(t, { at }, now)}>
+            {formatTurnTime(t, { at }, now)}
+          </span>
+        )}
+        t={t}
+      />
     </div>
   )
 })
@@ -1225,6 +1190,7 @@ const DetailUserImageThumb = memo(function DetailUserImageThumb({
   readonly chatId: string
   readonly image: PanelGroupPostImage
   readonly readChatImage?: (chatId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
+  readonly onPreviewAttachment?: (target: WorkbenchAttachmentPreviewTarget) => void
   readonly onOpenLightbox?: (src: string, alt: string) => void
 }): ReactNode {
   const cacheKey = `${chatId}:${image.path}`
@@ -1246,25 +1212,44 @@ const DetailUserImageThumb = memo(function DetailUserImageThumb({
     )
     return () => { alive = false }
   }, [cacheKey, chatId, image.path, readChatImage])
-  if (src === undefined) return null
+  const reservedDims = useMemo(() => {
+    const w = image.width
+    const h = image.height
+    if (typeof w !== 'number' || typeof h !== 'number' || w <= 0 || h <= 0) return undefined
+    const scale = Math.min(1, 160 / w, 160 / h)
+    return { width: Math.max(24, Math.round(w * scale)), height: Math.max(24, Math.round(h * scale)) }
+  }, [image.height, image.width])
+
   return (
     <button
       type="button"
-      onClick={() => { onOpenLightbox?.(src, image.name) }}
+      data-room-post-image={image.path}
+      onClick={() => { if (src !== undefined) onOpenLightbox?.(src, image.name) }}
       aria-label={image.name}
+      title={image.name}
       style={{
         padding: 0,
         border: '0.5px solid var(--dsw-alias-border-l2)',
-        borderRadius: 6,
+        borderRadius: 8,
         overflow: 'hidden',
-        background: 'transparent',
-        cursor: 'pointer',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        cursor: src !== undefined ? 'zoom-in' : 'default',
+        width: reservedDims?.width,
+        height: reservedDims?.height,
         maxWidth: 160,
         maxHeight: 160,
         display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
       }}
     >
-      <img src={src} alt={image.name} style={{ maxWidth: 160, maxHeight: 160, objectFit: 'cover', display: 'block' }} />
+      {src !== undefined ? (
+        <img src={src} alt={image.name} style={{ maxWidth: 160, maxHeight: 160, objectFit: 'cover', display: 'block' }} />
+      ) : (
+        <span style={{ padding: '10px 12px', fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-secondary)' }}>
+          {image.name}
+        </span>
+      )}
     </button>
   )
 })
@@ -1907,6 +1892,8 @@ export interface ChatDetailBodyProps {
   readonly onOpenSidebarFile?: (absolutePath: string) => void
   /** D101-G: Open the read-only workbench file preview modal (only in standalone workbench). */
   readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
+  /** D153: Open read-only preview & download modal for a user-attached non-image file. */
+  readonly onPreviewAttachment?: (target: WorkbenchAttachmentPreviewTarget) => void
   /** D101-G: Reveal/open a file path on the host OS via `session/openWorkspacePath`. */
   readonly onOpenWorkspacePath?: OpenWorkspacePathFn
   /** D137: Global running Bot anchor pill stacked above JumpToBottomButton in the scroll viewport corner. */
@@ -1920,7 +1907,7 @@ export interface ChatDetailBodyProps {
  * `main` full-width monitor (`readOnly: true`, zero write controls).
  */
 export function ChatDetailBody({
-  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, groupNameOverride, breadcrumb, headerAction, headerSubbar, extraMenuEntries, onExtraMenuSelect, settings, currentSessionId, sendMessage, steerTurn, uploadChatImage, uploadChatFile, readChatImage, openSession, close, purge, closeTab, onOpenSidebarFile, onPreviewFile, onOpenWorkspacePath, floatingRunningAnchor, follow, tabSignal, tabVisible, t,
+  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, groupNameOverride, breadcrumb, headerAction, headerSubbar, extraMenuEntries, onExtraMenuSelect, settings, currentSessionId, sendMessage, steerTurn, uploadChatImage, uploadChatFile, readChatImage, openSession, close, purge, closeTab, onOpenSidebarFile, onPreviewFile, onPreviewAttachment, onOpenWorkspacePath, floatingRunningAnchor, follow, tabSignal, tabVisible, t,
 }: ChatDetailBodyProps): ReactNode {
   const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot)
   // At most ONE turn's process timeline is expanded across the whole conversation (D62 / D77 / D101-D).
@@ -2273,6 +2260,7 @@ export function ChatDetailBody({
           files={pendingPost.files}
           now={now || pendingPost.at}
           readChatImage={readChatImage}
+          onPreviewAttachment={onPreviewAttachment}
           onOpenLightbox={openLightbox}
           t={t}
         />
@@ -2320,6 +2308,7 @@ export function ChatDetailBody({
           now={now}
           flashHighlight={flashKey === key}
           readChatImage={readChatImage}
+          onPreviewAttachment={onPreviewAttachment}
           onOpenLightbox={openLightbox}
           onLoadFull={() => { loadFull(item) }}
           t={t}

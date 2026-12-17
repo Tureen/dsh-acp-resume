@@ -1528,6 +1528,9 @@ export class AcpResumePanelService extends TypertRemoteService {
           ...(error.memberName === undefined ? {} : { name: error.memberName }),
         })
       }
+      if (error instanceof GroupImageUnsupportedBackendError) {
+        throw new RemoteError('acp-resume/group-image-error', error.message, { reason: 'unsupported-backend' })
+      }
       if (error instanceof GroupFileUnsupportedBackendError) {
         throw new RemoteError('acp-resume/group-file-error', error.message, { reason: 'unsupported-backend' })
       }
@@ -2073,6 +2076,46 @@ export class AcpResumePanelService extends TypertRemoteService {
     }
   }
 
+  /** Read a saved group non-image file attachment for preview & download (D153, owner-only). */
+  @Remote
+  workbenchReadGroupFile(
+    groupId: string,
+    path: string,
+  ): import('./bot-group-store.js').GroupFileReadResult {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '' || typeof path !== 'string' || path.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId and path must be non-empty strings', {})
+    }
+    try {
+      return this.pool.readGroupFile(groupId, path)
+    } catch (error: unknown) {
+      if (error instanceof GroupFileError) {
+        throw new RemoteError('acp-resume/group-file-error', error.message, { reason: error.code })
+      }
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not read group file', {})
+    }
+  }
+
+  /** Read a saved standalone direct-chat non-image file attachment for preview & download (D153, owner-only). */
+  @Remote
+  workbenchReadChatFile(
+    chatId: string,
+    path: string,
+  ): import('./bot-group-store.js').GroupFileReadResult {
+    const id = this.workbenchChat(chatId)
+    if (typeof path !== 'string' || path.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: path must be a non-empty string', {})
+    }
+    try {
+      return this.pool.readChatFile(id, path)
+    } catch (error: unknown) {
+      if (error instanceof GroupFileError) {
+        throw new RemoteError('acp-resume/group-file-error', error.message, { reason: error.code })
+      }
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not read chat file', {})
+    }
+  }
+
   /** Retry ONE failed Bot reply in a Group Room without re-parsing `@` or adding a duplicate user post (D100 Round-2 P0 #1). */
   @Remote
   workbenchRetryGroupReply(groupId: string, chatId: string, replySeq: number): PanelGroupRetryResult {
@@ -2195,6 +2238,18 @@ export class AcpResumePanelService extends TypertRemoteService {
       try {
         await started
       } catch (error: unknown) {
+        if (error instanceof GroupImageUnsupportedBackendError) {
+          throw new RemoteError('acp-resume/group-image-error', error.message, { reason: 'unsupported-backend' })
+        }
+        if (error instanceof GroupImageError) {
+          throw new RemoteError('acp-resume/group-image-error', error.message, { reason: error.reason })
+        }
+        if (error instanceof GroupFileUnsupportedBackendError) {
+          throw new RemoteError('acp-resume/group-file-error', error.message, { reason: 'unsupported-backend' })
+        }
+        if (error instanceof GroupFileError) {
+          throw new RemoteError('acp-resume/group-file-error', error.message, { reason: error.code })
+        }
         throw this.mapStartError(error)
       }
     } else {
