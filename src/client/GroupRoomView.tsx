@@ -2925,6 +2925,7 @@ function formatHandoffTraceLabel(h: PanelGroupHandoff, t: PanelTranslate): strin
     case 'handled-directly':
       return t('roomHandoffTraceHandledDirectly')
     case 'superseded':
+      if (h.reason === 'direct-mention' || h.reason === 'user-woke') return t('roomHandoffTraceHandledDirectly')
       if (h.reason === 'replaced-by-newer') return t('roomHandoffTraceSupersededNewer')
       if (h.reason === 'author-completed') return t('roomHandoffTraceSupersededAuthorContinued', { name: h.resolvedByName ?? h.fromName })
       if (h.reason === 'task-reassigned') return t('roomHandoffTraceSupersededReassigned')

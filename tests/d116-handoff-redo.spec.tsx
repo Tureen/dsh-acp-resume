@@ -1221,7 +1221,8 @@ describe('D116 Verify Follow-Up Mutation Guards (H1, H2, R1-a, R1-b, M-1, M-2)',
     const { pool: pool2 } = makeTestPool(dir, () => ({ output: 'noop', stopReason: 'completed' }))
     try {
       const afterRestart = pool2.reconcileGroupHandoffs(groupId)
-      expect(afterRestart.find(h => h.sourceReplySeq === legacyReplySeq)?.state).toBe('expired')
+      // D150: Direct `@测试员` on line 1209 supersedes the migrated expired handoff; native ambiguous reply is still NOT backfilled.
+      expect(afterRestart.find(h => h.sourceReplySeq === legacyReplySeq)?.state).toBe('superseded')
       expect(afterRestart.some(h => h.sourceReplySeq === nativeAmbiguousReplySeq)).toBe(false)
     } finally {
       await pool2.disposeAll()

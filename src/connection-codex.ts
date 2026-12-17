@@ -542,9 +542,19 @@ export function codexTurnEvent(notification: CodexNotification, seq: number, acc
       const total = asRecord(usage['total'])
       // Context-window occupancy is `last.totalTokens` (per-request context); `total` is cumulative across requests.
       const used = finiteNum(last?.['totalTokens']) ?? finiteNum(total?.['totalTokens'])
+      const cumulativeTokens = finiteNum(total?.['totalTokens'])
       const size = finiteNum(usage['modelContextWindow'])
       if (used === undefined || size === undefined || size <= 0) return undefined
-      return { kind: 'usage', seq, usage: { kind: 'tokens', used, size } }
+      return {
+        kind: 'usage',
+        seq,
+        usage: {
+          kind: 'tokens',
+          used,
+          size,
+          ...(cumulativeTokens !== undefined && cumulativeTokens > 0 ? { cumulativeTokens } : {}),
+        },
+      }
     }
     case 'thread/compacted': {
       const compactionId = acc?.compactionId ?? str(params['turnId']) ?? str(params['threadId']) ?? 'compaction'

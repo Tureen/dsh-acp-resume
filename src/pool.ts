@@ -130,7 +130,6 @@ import {
 import { resolveImplicitGroupReplyTarget } from './group-reply-target.js'
 import {
   isTaskBlockedOnPrerequisite,
-  isTaskDecisionActionable,
   resolveTaskHandoffTarget,
 } from './task-handoff-target.js'
 import { MainContextArgError } from './main-context-reader.js'
@@ -4395,10 +4394,14 @@ export class AcpSessionPool {
       wakes.push(wakePromise)
     }
 
-    // D119 Phase 3.5 (Option C): Direct `@target` in the group room does NOT silently dismiss pending
-    // handoffs targeting that member — the user may be asking about something unrelated. Pending handoffs
-    // stay `pending` (and surface an inline reminder with Approve/Ignore under the post) until explicitly
-    // acted on, started via Focus Direct (`target-started`), or expired after 30 minutes.
+    // D119 Phase 3.5: Direct `@target` in the group room keeps `pending` handoffs pending (so the Bot can
+    // claim/decline via turn-header injection). For already-`expired` handoffs targeting an addressed member
+    // (D150), the 30m window already elapsed — addressing that member directly resolves the stale expired card
+    // as `superseded` (`direct-mention`) so it exits top "待你拍板" and decrements the amber badge.
+    const addressedChatIds = [...wokenChatIds, ...steeredChatIds]
+    if (addressedChatIds.length > 0) {
+      this.markExpiredHandoffsSupersededByDirectMention(groupId, addressedChatIds)
+    }
 
     return { post, wokenChatIds, steeredChatIds, skipped, wakes }
   }
@@ -5123,6 +5126,17 @@ export class AcpSessionPool {
     if (sourceTask.status !== 'todo' && sourceTask.status !== 'blocked') {
       throw new GroupHandoffError('task-not-actionable', `task ${sourceTask.id} is ${sourceTask.status} and cannot be woken`, targetPeer.name)
     }
+    const allTasks = [...taskSnap.active, ...taskSnap.deleted]
+    if (isTaskBlockedOnPrerequisite(sourceTask, allTasks)) {
+      throw new GroupHandoffError('task-not-actionable', `task ${sourceTask.id} is waiting on prerequisite ${sourceTask.blockedOn ?? ''}`, targetPeer.name)
+    }
+    const isReassignTarget = sourceTask.assigneeChatId !== undefined && sourceTask.assigneeChatId !== targetPeer.chatId
+    if (!isReassignTarget) {
+      const activeHandoffs = this.reconcileGroupHandoffs(groupId)
+      if (activeHandoffs.some(h => h.state === 'pending' && h.taskId === sourceTask.id)) {
+        throw new GroupHandoffError('task-not-actionable', `task ${sourceTask.id} has a pending handoff proposal; approve or ignore it first`, targetPeer.name)
+      }
+    }
 
     const sendability = this.diagnoseMemberSendability(targetChatId, input.backendStatus)
     if (!sendability.ok) {
@@ -5147,7 +5161,7 @@ export class AcpSessionPool {
     const updatedTask = transferred.task
     const isReassign = transferred.previousAssigneeChatId !== undefined && transferred.previousAssigneeChatId !== targetPeer.chatId
     if (isReassign) {
-      this.markPendingHandoffsSupersededForTask(groupId, updatedTask, 'task-reassigned', '用户')
+      this.markPendingHandoffsSupersededForTask(groupId, updatedTask, 'task-reassigned', '用户', { includeExpired: true })
       this.groupLog.append(groupId, {
         kind: 'system',
         at: Date.now(),
@@ -5159,6 +5173,9 @@ export class AcpSessionPool {
         ...(transferred.previousAssigneeName === undefined ? {} : { previousAssigneeName: transferred.previousAssigneeName }),
         summary: `${updatedTask.title} 已由用户改派给 ${targetPeer.name}`,
       })
+    } else {
+      // D150: Pure Kanban wake on a task with an expired handoff supersedes the expired card cleanly.
+      this.markPendingHandoffsSupersededForTask(groupId, updatedTask, 'user-woke', '用户', { includeExpired: true })
     }
 
     const safeTitle = Array.from(updatedTask.title.replace(/[@＠]/g, '').trim()).slice(0, 48).join('')
@@ -5210,14 +5227,29 @@ export class AcpSessionPool {
 
     const entries = this.groupLog.read(groupId)
     const turnsByChat = new Map<string, number>()
-    const tokensByChat = new Map<string, number>()
-    const loggedCreditsByChat = new Map<string, number>()
+    const fallbackTokensByChat = new Map<string, number>()
+    // D150: Track monotonic cumulative counters per session so session resets (`freshSession` or counter drop)
+    // accumulate across sessions instead of under-counting or double-summing cumulative totals.
+    const cumulativeTokenTracker = new Map<string, { total: number; last: number }>()
+    const creditTracker = new Map<string, { total: number; last: number }>()
     for (const item of entries) {
       if (item.kind !== 'reply') continue
       turnsByChat.set(item.chatId, (turnsByChat.get(item.chatId) ?? 0) + 1)
       if (item.usage !== undefined) {
-        if (item.usage.kind !== 'percent' && Number.isFinite(item.usage.used) && item.usage.used > 0) {
-          tokensByChat.set(item.chatId, (tokensByChat.get(item.chatId) ?? 0) + item.usage.used)
+        if (item.usage.kind !== 'percent') {
+          if (typeof item.usage.cumulativeTokens === 'number' && Number.isFinite(item.usage.cumulativeTokens) && item.usage.cumulativeTokens > 0) {
+            const cur = cumulativeTokenTracker.get(item.chatId) ?? { total: 0, last: 0 }
+            const val = item.usage.cumulativeTokens
+            if (item.freshSession === true || val < cur.last) {
+              cur.total += val
+            } else {
+              cur.total += val - cur.last
+            }
+            cur.last = val
+            cumulativeTokenTracker.set(item.chatId, cur)
+          } else if (Number.isFinite(item.usage.used) && item.usage.used > 0) {
+            fallbackTokensByChat.set(item.chatId, (fallbackTokensByChat.get(item.chatId) ?? 0) + item.usage.used)
+          }
         }
         if (
           item.usage.cost !== undefined
@@ -5225,8 +5257,15 @@ export class AcpSessionPool {
           && Number.isFinite(item.usage.cost.amount)
           && item.usage.cost.amount > 0
         ) {
-          const prev = loggedCreditsByChat.get(item.chatId) ?? 0
-          if (item.usage.cost.amount > prev) loggedCreditsByChat.set(item.chatId, item.usage.cost.amount)
+          const cur = creditTracker.get(item.chatId) ?? { total: 0, last: 0 }
+          const amount = item.usage.cost.amount
+          if (item.freshSession === true || amount < cur.last) {
+            cur.total += amount
+          } else {
+            cur.total += amount - cur.last
+          }
+          cur.last = amount
+          creditTracker.set(item.chatId, cur)
         }
       }
     }
@@ -5260,10 +5299,15 @@ export class AcpSessionPool {
       let credits = 0
       for (const chatId of bucket.chatIds) {
         turns += turnsByChat.get(chatId) ?? 0
-        tokens += tokensByChat.get(chatId) ?? 0
+        const cumTok = cumulativeTokenTracker.get(chatId)
+        tokens += cumTok !== undefined ? cumTok.total : (fallbackTokensByChat.get(chatId) ?? 0)
         const liveCredits = this.live.get(chatId)?.conn.kiroSessionCredits ?? 0
-        const loggedCredits = loggedCreditsByChat.get(chatId) ?? 0
-        credits += Math.max(liveCredits, loggedCredits)
+        const loggedCred = creditTracker.get(chatId)
+        if (loggedCred === undefined) {
+          credits += liveCredits
+        } else {
+          credits += loggedCred.total + (liveCredits > loggedCred.last ? liveCredits - loggedCred.last : 0)
+        }
       }
       const roundedCredits = Math.round(credits * 100) / 100
       out.push({
@@ -5836,12 +5880,36 @@ export class AcpSessionPool {
     }
   }
 
-  /** Transition `pending` handoffs linked to a completed, deleted, or reassigned task to `superseded` (D116 #5 / Scenario 13 / M1 / L5). */
+  /** Transition `expired` handoffs targeting any of `targetChatIds` to `superseded` when the user directly addresses them (D150). */
+  private markExpiredHandoffsSupersededByDirectMention(
+    groupId: string,
+    targetChatIds: readonly string[],
+  ): void {
+    if (targetChatIds.length === 0) return
+    const targetSet = new Set(targetChatIds)
+    const now = Date.now()
+    const handoffs = this.reconcileGroupHandoffs(groupId, now)
+    for (const h of handoffs) {
+      if (h.state === 'expired' && targetSet.has(h.targetChatId)) {
+        this.appendGroupHandoffSafe(groupId, {
+          kind: 'handoff',
+          at: now,
+          handoffId: h.handoffId,
+          state: 'superseded',
+          reason: 'direct-mention',
+          resolvedByName: '用户',
+        })
+      }
+    }
+  }
+
+  /** Transition `pending` (and optionally `expired`) handoffs linked to a completed, deleted, woken, or reassigned task to `superseded` (D116 / D150). */
   private markPendingHandoffsSupersededForTask(
     groupId: string,
     task: { readonly id: string; readonly sourcePostSeq?: number; readonly assigneeChatId?: string },
-    reason: 'task-done' | 'task-deleted' | 'task-reassigned',
+    reason: 'task-done' | 'task-deleted' | 'task-reassigned' | 'user-woke',
     resolvedByName?: string,
+    options?: { readonly includeExpired?: boolean },
   ): void {
     const now = Date.now()
     const handoffs = this.reconcileGroupHandoffs(groupId, now)
@@ -5850,22 +5918,24 @@ export class AcpSessionPool {
     for (const e of entries) {
       if (e.kind === 'reply' && e.inReplyToSeq > 0) replyInReplyTo.set(e.seq, e.inReplyToSeq)
     }
+    const includeExpired = options?.includeExpired === true
     for (const h of handoffs) {
-      if (h.state !== 'pending') continue
+      const stateMatch = h.state === 'pending' || (includeExpired && h.state === 'expired')
+      if (!stateMatch) continue
       const directLink = h.taskId === task.id
       const sameTurnLink = (reason === 'task-done' || reason === 'task-deleted')
         && task.sourcePostSeq !== undefined
         && task.sourcePostSeq > 0
         && h.sourceReplySeq !== undefined
         && replyInReplyTo.get(h.sourceReplySeq) === task.sourcePostSeq
-      if (reason === 'task-reassigned') {
-        if (directLink && task.assigneeChatId !== undefined && task.assigneeChatId !== h.targetChatId) {
+      if (reason === 'task-reassigned' || reason === 'user-woke') {
+        if (directLink) {
           this.appendGroupHandoffSafe(groupId, {
             kind: 'handoff',
             at: now,
             handoffId: h.handoffId,
             state: 'superseded',
-            reason: 'task-reassigned',
+            reason,
             ...(resolvedByName === undefined ? {} : { resolvedByName }),
           })
         }
@@ -6904,13 +6974,13 @@ export class AcpSessionPool {
     const allTasks = [...taskSnap.active, ...taskSnap.deleted]
     const handoffs = this.reconcileGroupHandoffs(group.id)
     const pendingHandoffs = handoffs.filter(h => h.state === 'pending')
-    const closedTaskIds = new Set(
+    const deletedTaskIds = new Set(
       allTasks
-        .filter(t => t.deletedAt !== undefined || t.status === 'done')
+        .filter(t => t.deletedAt !== undefined)
         .map(t => t.id),
     )
     const activeExpiredHandoffs = handoffs.filter(
-      h => h.state === 'expired' && (h.taskId === undefined || h.taskId === '' || !closedTaskIds.has(h.taskId)),
+      h => h.state === 'expired' && (h.taskId === undefined || h.taskId === '' || !deletedTaskIds.has(h.taskId)),
     )
     // D149 Scheme A: "待你拍板" (`decisionCount`) counts ONLY actionable handoff proposals (`pending` +
     // non-closed `expired`). Static `blocked` tasks remain in Kanban "受阻" with independent human-initiated
