@@ -88,17 +88,24 @@ export interface DispatchRoute {
   readonly fallbackFrom?: string
 }
 
-export type Verification = ({
-  readonly status: 'ready'
-  readonly model?: string
-  readonly agentInfo?: AcpAgentInfo
-  readonly agentCapabilities?: AcpAgentCapabilities
-  readonly choices?: SessionChoices
-} | {
-  readonly status: 'service-version-mismatch'
-  readonly cliVersion?: string
-  readonly serviceVersion?: string
-} | { readonly status: 'login-required' | 'handshake-failed' | 'model-required' | 'model-override-unavailable' }) & { readonly reported?: ReportedSettings }
+export type Verification = (
+  | {
+      readonly status: 'ready'
+      readonly model?: string
+      readonly agentInfo?: AcpAgentInfo
+      readonly agentCapabilities?: AcpAgentCapabilities
+      readonly choices?: SessionChoices
+    }
+  | {
+      readonly status: 'service-version-mismatch'
+      readonly cliVersion?: string
+      readonly serviceVersion?: string
+    }
+  | {
+      readonly status: 'login-required' | 'handshake-failed' | 'model-required' | 'model-override-unavailable'
+      readonly choices?: SessionChoices
+    }
+) & { readonly reported?: ReportedSettings }
 
 interface ProbeHost {
   resolveExecutable(command: string, env?: Readonly<Record<string, string>>, signal?: AbortSignal): Promise<string>
@@ -625,19 +632,19 @@ export class BackendReadinessService implements BackendStatusService {
    * replaced because its executable was not found (D31, 2026-11-25). An
    * explicit `backend` or a pinned `defaultBackend` is never a fallback.
    */
-  route(requested?: string, signal?: AbortSignal): DispatchRoute | Promise<DispatchRoute> {
+  route(requested?: string, signal?: AbortSignal, options?: { readonly explicitModel?: string }): DispatchRoute | Promise<DispatchRoute> {
     const explicit = requested ?? this.options.preferred
     if (explicit === undefined) {
       signal?.throwIfAborted()
       if (this.life.signal.aborted) throw new Error('acp-resume: backend detection is disposed')
       return this.routeUnspecified(signal)
     }
-    const selected = this.select(requested, signal)
+    const selected = this.select(requested, signal, options)
     return typeof selected === 'string' ? { backend: selected } : selected.then(backend => ({ backend }))
   }
 
   /** Select for a new chat only. Explicit configurations may try the real connection without waiting on diagnostics. */
-  select(requested?: string, signal?: AbortSignal): string | Promise<string> {
+  select(requested?: string, signal?: AbortSignal, options?: { readonly explicitModel?: string }): string | Promise<string> {
     signal?.throwIfAborted()
     if (this.life.signal.aborted) throw new Error('acp-resume: backend detection is disposed')
     const explicit = requested ?? this.options.preferred
@@ -645,12 +652,13 @@ export class BackendReadinessService implements BackendStatusService {
     const candidate = this.options.candidates.find(row => row.id === explicit)
     if (candidate === undefined) throw new Error(`acp-resume: selected backend is not available: ${explicit}`)
     if (candidate.configured) return candidate.id
+    const hasExplicitModel = options?.explicitModel !== undefined && options.explicitModel.trim() !== ''
     const pick = (): string => {
       const row = this.admittedRow(this.rows.find(item => item.id === explicit)!)
-      if (row.readiness === 'ready') return row.id
+      if (row.readiness === 'ready' || (hasExplicitModel && row.reason === 'model-required')) return row.id
       throw new Error(`acp-resume: cannot dispatch: ${describeBackendStatus(row)}`)
     }
-    const ready = this.rows.some(row => row.id === explicit && row.readiness === 'ready')
+    const ready = this.rows.some(row => row.id === explicit && (row.readiness === 'ready' || (hasExplicitModel && row.reason === 'model-required')))
     // Retries are bounded and single-flight; the explicit choice is never silently replaced.
     if (!ready && this.shouldCheck()) {
       const check = this.check()
@@ -807,7 +815,8 @@ export class BackendReadinessService implements BackendStatusService {
     if (!candidate.configured && candidate.automatic !== true) return { ...known, readiness: 'needs-configuration', reason: 'not-configured', checkedAt: now }
     const priorRow = this.rows.find(r => r.id === candidate.id)
     const priorNeedsProbe = priorRow?.readiness === 'needs-login' || priorRow?.reason === 'service-version-mismatch'
-    const probeCatalog = candidate.configured && (refreshCatalog || priorNeedsProbe || !(this.options.hasCachedChoices?.(candidate.id) ?? false))
+    const probeCatalog = (candidate.configured || candidate.protocol === 'codex')
+      && (refreshCatalog || priorNeedsProbe || !(this.options.hasCachedChoices?.(candidate.id) ?? false))
     let result: Verification
     try { result = await this.options.verify(candidate, executable, signal, { probeCatalog }) } catch { result = { status: 'handshake-failed' } }
     if (timedOut()) return this.timeoutFallback(candidate, known, now)
@@ -817,6 +826,10 @@ export class BackendReadinessService implements BackendStatusService {
       if (result.model !== undefined) models.set(row.id, result.model)
       if (result.choices !== undefined) this.options.onChoicesObserved?.(row.id, result.choices)
       return { ...observed, readiness: 'ready', ...(supported ? {} : { reason: 'unsupported-version' as const }), checkedAt: now }
+    }
+    if (result.status === 'model-required') {
+      executables.set(row.id, executable)
+      if (result.choices !== undefined) this.options.onChoicesObserved?.(row.id, result.choices)
     }
     return {
       ...observed,

@@ -178,9 +178,15 @@ export interface BackendStatusService {
  *   `service-version-mismatch`, `needs-configuration`, uncached `probe-timeout`/`backend-unready`, or unconfigured
  *   auto-discovered out-of-range CLIs) stay disabled.
  */
-export function isBackendSelectableInPicker(row: BackendStatus): boolean {
+export function isBackendSelectableInPicker(
+  row: BackendStatus,
+  options?: { readonly allowModelRequired?: boolean },
+): boolean {
   if (row.readiness === 'ready') return true
   if (row.configured && (row.reason === 'unsupported-version' || row.reason === 'custom-unverified')) {
+    return true
+  }
+  if (options?.allowModelRequired === true && row.reason === 'model-required') {
     return true
   }
   return false

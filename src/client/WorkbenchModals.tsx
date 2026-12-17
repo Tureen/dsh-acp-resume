@@ -391,8 +391,9 @@ function BackendPicker({
           {defaultOptionLabel}
         </MenuItemButton>
         {rows.map(row => {
-          const selectable = isBackendSelectableInPicker(row)
-          const unverifiedSelectable = selectable && row.readiness !== 'ready'
+          const selectable = isBackendSelectableInPicker(row, { allowModelRequired: true })
+          const modelRequiredSelectable = selectable && row.reason === 'model-required'
+          const unverifiedSelectable = selectable && row.readiness !== 'ready' && !modelRequiredSelectable
           const unverifiedBadge = unverifiedSelectable ? t('backendUnverifiedGenericBadge') : undefined
           const unverifiedTitle = unverifiedSelectable
             ? (row.version !== undefined && row.range !== undefined
@@ -418,7 +419,15 @@ function BackendPicker({
                 >
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, maxWidth: '100%' }}>
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.label}</span>
-                    {unverifiedBadge !== undefined ? (
+                    {modelRequiredSelectable ? (
+                      <span style={{ flexShrink: 0 }}>
+                        <Tag tone="warning">
+                          <span data-backend-model-required-badge={row.id} title={t('workbenchBotModelRequiredHint')}>
+                            {t('backendModelRequiredBadge')}
+                          </span>
+                        </Tag>
+                      </span>
+                    ) : unverifiedBadge !== undefined ? (
                       <span style={{ flexShrink: 0 }}>
                         <Tag tone="warning">
                           <span data-backend-unverified-badge={row.id} title={unverifiedTitle}>{unverifiedBadge}</span>
@@ -765,9 +774,12 @@ function BotModelEffortFields({
       loaded => {
         if (!alive) return
         reconcileLoaded(loaded)
-        // D135 / D136: When the selected model has no cached effort options yet, keep UI on「跟随后端默认」
-        // (zero stale levels from another model) and trigger one debounced on-demand probe.
-        if (loaded.effortKnownForModel === false && loaded.protocol === 'acp' && cleanModel !== undefined) {
+        // D135 / D136 / 2.1.7: Trigger an on-demand catalog probe when:
+        // - ACP selected model has no cached effort options yet, OR
+        // - Codex backend has no cached `model/list` catalog yet (so `model-required` Codex shows selectable models).
+        const needsAcpEffortProbe = loaded.effortKnownForModel === false && loaded.protocol === 'acp' && cleanModel !== undefined
+        const needsCodexCatalogProbe = loaded.protocol === 'codex' && (loaded.model === undefined || loaded.model.options.length === 0) && loaded.catalogKnown !== true
+        if (needsAcpEffortProbe || needsCodexCatalogProbe) {
           const runProbe = (): void => {
             if (!alive) return
             readBackendOptions(backend, cleanModel, { probe: true, ...(cwd === undefined ? {} : { cwd }) }).then(
@@ -778,7 +790,7 @@ function BotModelEffortFields({
               () => { /* keep default fallback */ },
             )
           }
-          if (probeImmediate) {
+          if (probeImmediate || needsCodexCatalogProbe) {
             runProbe()
           } else {
             probeTimer = setTimeout(runProbe, 300)
@@ -798,9 +810,14 @@ function BotModelEffortFields({
     setProbeImmediate(true)
     setCommittedCustomModel(clean)
   }
-  const modelDefaultLabel = opts.defaultModel !== undefined && opts.defaultModel !== ''
-    ? t('workbenchBotFollowDefaultNamed', { value: opts.defaultModel })
-    : t('workbenchBotFollowDefault')
+  const selectedBackendSnap = backendStatus?.getSnapshot().data
+  const selectedBackendRow = resolveBackendRowForSelection(backend, selectedBackendSnap?.backends ?? [], selectedBackendSnap?.defaultBackend)
+  const isModelRequiredBackend = selectedBackendRow?.reason === 'model-required'
+  const modelDefaultLabel = isModelRequiredBackend
+    ? t('workbenchBotModelSelectPlaceholder')
+    : (opts.defaultModel !== undefined && opts.defaultModel !== ''
+        ? t('workbenchBotFollowDefaultNamed', { value: opts.defaultModel })
+        : t('workbenchBotFollowDefault'))
   const modelTriggerLabel = showCustomModelInput
     ? (model !== undefined && model.trim() !== '' ? model : t('workbenchBotCustomOption'))
     : modelInList
@@ -1208,6 +1225,10 @@ export function CreateBotModal({
     const cleanEffort = effort?.trim() || undefined
     const snap = backendStatus?.getSnapshot().data
     const selectedRow = resolveBackendRowForSelection(backend, snap?.backends ?? [], snap?.defaultBackend)
+    if (selectedRow?.reason === 'model-required' && cleanModel === undefined) {
+      setError(t('workbenchBotModelRequiredHint'))
+      return
+    }
     const resolvedVariantObj = resolveBackendVariant(selectedRow?.variants, variant)
     const resolvedVariant = resolvedVariantObj?.id
     if (
@@ -1742,6 +1763,12 @@ export function BotSettingsModal({
     }
     const cleanModel = model?.trim() || null
     const cleanEffort = effort?.trim() || null
+    const snapForSave = backendStatus?.getSnapshot().data
+    const selectedRowForSave = resolveBackendRowForSelection(backend, snapForSave?.backends ?? [], snapForSave?.defaultBackend)
+    if (selectedRowForSave?.reason === 'model-required' && cleanModel === null) {
+      setError(t('workbenchBotModelRequiredHint'))
+      return
+    }
     const avatarChanged = (avatar ?? undefined) !== (bot.avatar ?? undefined)
     const { variantChanged, backendChanged, effectiveNextVariant } = resolveVariantChange()
     setSaving(true)

@@ -717,9 +717,9 @@ export interface PoolOptions {
   readonly backendStatus?: () => BackendStatusSnapshot
   /** Host admission for new chats, independent of existing chats' saved bindings. */
   readonly dispatch?: {
-    select(backend?: string, signal?: AbortSignal): string | Promise<string>
+    select(backend?: string, signal?: AbortSignal, options?: { readonly explicitModel?: string }): string | Promise<string>
     /** Like `select`, plus whether the configured default was replaced because its executable was not found. */
-    route?(backend?: string, signal?: AbortSignal): DispatchRoute | Promise<DispatchRoute>
+    route?(backend?: string, signal?: AbortSignal, options?: { readonly explicitModel?: string }): DispatchRoute | Promise<DispatchRoute>
     executable?(backend: string): string | undefined
     model?(backend: string): string | undefined
     /** CLI version observed by startup detection, when available (D51). */
@@ -2011,7 +2011,7 @@ export class AcpSessionPool {
     const spec = this.backends.get(targetName)!
     const effortKind = effortKindFor({ protocol: spec.protocol, command: spec.specBase.command, args: spec.rawArgs })
     const defaults = this.effectiveDefaultsFor(spec)
-    const choices = spec.protocol === 'codex' ? undefined : this.choicesForBackend(targetName)
+    const choices = this.choicesForBackend(targetName)
     const effortLevels = effortLevelsFor(effortKind)
     const requestedModel = model?.trim() || undefined
     const effectiveModel = requestedModel ?? defaults.model ?? choices?.model?.current
@@ -2066,11 +2066,39 @@ export class AcpSessionPool {
   ): Promise<BackendSelectableOptions> {
     const initial = this.backendOptions(backendId, model)
     const cleanModel = model?.trim() || undefined
+    const spec = this.backends.get(initial.backend)
+    if (spec === undefined) return initial
+    if (spec.protocol === 'codex') {
+      if (initial.model !== undefined && initial.model.options.length > 0) return initial
+      const configHash = this.backendConfigHash(initial.backend) ?? ''
+      const backendNegKey = `${initial.backend}::${configHash}::*`
+      const failedAt = this.modelProbeFailedAt.get(backendNegKey)
+      if (failedAt !== undefined && Date.now() - failedAt < 60_000) return initial
+      const flightKey = `${initial.backend}::codex-models`
+      const existingFlight = this.modelProbeInFlight.get(flightKey)
+      if (existingFlight !== undefined) return existingFlight
+      const task = (async (): Promise<BackendSelectableOptions> => {
+        try {
+          const { probeCodexChoices } = await import('./backend-verification.js')
+          const probedChoices = await probeCodexChoices(spec, AbortSignal.timeout(10_000))
+          if (probedChoices !== undefined) {
+            this.seedBackendChoices(initial.backend, probedChoices)
+          } else {
+            this.modelProbeFailedAt.set(backendNegKey, Date.now())
+          }
+        } catch {
+          this.modelProbeFailedAt.set(backendNegKey, Date.now())
+        }
+        return this.backendOptions(initial.backend, cleanModel)
+      })().finally(() => {
+        if (this.modelProbeInFlight.get(flightKey) === task) this.modelProbeInFlight.delete(flightKey)
+      })
+      this.modelProbeInFlight.set(flightKey, task)
+      return task
+    }
     if (initial.protocol !== 'acp' || initial.effortKnownForModel === true) {
       return initial
     }
-    const spec = this.backends.get(initial.backend)
-    if (spec === undefined || spec.protocol === 'codex') return initial
 
     const configHash = this.backendConfigHash(initial.backend) ?? ''
     const negKey = `${initial.backend}::${configHash}::${cleanModel ?? ''}`
@@ -2295,12 +2323,17 @@ export class AcpSessionPool {
     assertUsableCwd('acp-resume', 'chat cwd', cwd)
     const label = options.label?.trim() ?? ''
     const dispatch = this.opts.dispatch
+    const botIdForRoute = options.botId?.trim() || undefined
+    const explicitModelForRoute = botIdForRoute !== undefined
+      ? (this.registry.getBot(botIdForRoute)?.model?.trim() || undefined)
+      : undefined
+    const routeOptions = explicitModelForRoute === undefined ? undefined : { explicitModel: explicitModelForRoute }
     const routed: DispatchRoute | Promise<DispatchRoute> = dispatch === undefined
       ? { backend: options.backend ?? DEFAULT_BACKEND }
       : dispatch.route !== undefined
-        ? dispatch.route(options.backend, signal)
+        ? dispatch.route(options.backend, signal, routeOptions)
         : (() => {
-            const picked = dispatch.select(options.backend, signal)
+            const picked = dispatch.select(options.backend, signal, routeOptions)
             return typeof picked === 'string' ? { backend: picked } : picked.then(backend => ({ backend }))
           })()
     const route = routed instanceof Promise ? await routed : routed
@@ -3999,7 +4032,9 @@ export class AcpSessionPool {
       throw new GroupHostUnavailableError('backend-unready', targetName)
     }
     const status = backendSnapshot?.backends.find(b => b.id === backendName)
-    if (status !== undefined && !isBackendSelectableInPicker(status)) {
+    const botExplicitModel = entry.botId !== undefined ? this.registry.getBot(entry.botId)?.model?.trim() : undefined
+    const hasExplicitModel = botExplicitModel !== undefined && botExplicitModel !== ''
+    if (status !== undefined && !isBackendSelectableInPicker(status, { allowModelRequired: hasExplicitModel })) {
       if (status.reason === 'missing-executable') {
         throw new GroupHostUnavailableError('backend-missing', targetName)
       }
@@ -4600,7 +4635,9 @@ export class AcpSessionPool {
         if (st.reason === 'missing-executable') {
           return { ok: false, kind: 'backend-unavailable', detail: 'not-installed' }
         }
-        if (st.readiness === 'unavailable' || st.readiness === 'needs-configuration') {
+        const botExplicitModel = entry.botId !== undefined ? this.registry.getBot(entry.botId)?.model?.trim() : undefined
+        const hasExplicitModel = botExplicitModel !== undefined && botExplicitModel !== ''
+        if (st.readiness === 'unavailable' || (st.readiness === 'needs-configuration' && !(st.reason === 'model-required' && hasExplicitModel))) {
           return { ok: false, kind: 'backend-unavailable', detail: st.reason ?? 'backend-unready' }
         }
       }

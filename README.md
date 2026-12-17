@@ -123,6 +123,15 @@
         permission: ask
 ```
 
+> **提示（自动发现的 Codex）**：若 `codex` 未在 `backends` 中显式配置默认 `model`，且 Codex 自身未上报默认模型，Bot 群组新建 Bot 时会标注「待选模型」，直接选中 Codex 后在下方模型下拉选定模型即可创建；若想免去每次选模型，可在 `backends` 中补一段最小配置固定默认模型：
+> ```yaml
+> backends:
+>   codex:
+>     protocol: codex
+>     command: codex
+>     model: gpt-5.4 # 替换为你的 Codex 账号可用模型
+> ```
+
 新会话按以下优先级路由：
 1. 工具调用显式传入 `backend`（最高优先）；
 2. 配置了 `defaultBackend`（不可用时直接报错，不自动改派）；
