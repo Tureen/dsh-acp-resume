@@ -235,6 +235,14 @@ export interface MainMonitorWorkbenchActions {
   }) => Promise<{ readonly alreadyApproved: boolean; readonly noOp?: boolean }>
   /** Persist an `ignored` decision for a pending handoff (D116 #18). */
   readonly ignoreGroupHandoff?: (groupId: string, handoffId: string) => Promise<void>
+  readonly replyGroupUserAsk?: (
+    groupId: string,
+    askId: string,
+    text: string,
+    chosenOption?: string,
+    viaFocus?: boolean,
+  ) => Promise<void>
+  readonly dismissGroupUserAsk?: (groupId: string, askId: string) => Promise<void>
   readonly wakeGroupTaskMember?: (groupId: string, taskId: string, targetChatId: string) => Promise<void>
   readonly readGroupQuota?: (groupId: string, refresh?: boolean) => Promise<import('./face.ts').PanelGroupQuotaResponse>
   /** D101-G: Read-only workspace-contained text file preview for standalone workbench Markdown links. */
@@ -3139,6 +3147,12 @@ function MainMonitorView({
             onIgnoreHandoff={workbench.ignoreGroupHandoff === undefined
               ? undefined
               : (groupId, handoffId) => workbench.ignoreGroupHandoff!(groupId, handoffId)}
+            onReplyUserAsk={workbench.replyGroupUserAsk === undefined
+              ? undefined
+              : (askId, text, chosenOption, viaFocus) => workbench.replyGroupUserAsk!(selectedGroup.id, askId, text, chosenOption, viaFocus)}
+            onDismissUserAsk={workbench.dismissGroupUserAsk === undefined
+              ? undefined
+              : (askId) => workbench.dismissGroupUserAsk!(selectedGroup.id, askId)}
             onWakeTaskMember={workbench.wakeGroupTaskMember === undefined
               ? undefined
               : (groupId, taskId, targetChatId) => workbench.wakeGroupTaskMember!(groupId, taskId, targetChatId)}

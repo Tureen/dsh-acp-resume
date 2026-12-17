@@ -73,6 +73,7 @@ import {
   buildGroupTrustedSummary,
   buildGroupTurnHeaderResource,
   buildPendingHandoffsUntrustedResource,
+  formatUserAskQuotePrefix,
   generateEntityId,
   generateFenceNonce,
   generateHandoffId,
@@ -93,9 +94,14 @@ import {
   normalizeSingleLineText,
   parseRoomMentions,
   projectGroupHandoffs,
+  projectGroupUserAsks,
   redactTaskActivities,
   renderNonceFencedJson,
   SAFE_ENTITY_ID_PATTERN,
+  USER_ASK_CONTEXT_MAX_CHARS,
+  USER_ASK_MAX_OPTIONS,
+  USER_ASK_OPTION_MAX_CHARS,
+  USER_ASK_QUESTION_MAX_CHARS,
   WORKBENCH_NAME_MAX_CHARS,
   type BotMemoryExcerptMeta,
   type BotProfile,
@@ -113,6 +119,8 @@ import {
   type GroupHandoffTaskSnapshot,
   type GroupMember,
   type GroupPeerSnapshot,
+  type GroupUserAskReasonCode,
+  type ProjectedGroupUserAsk,
   type GroupPeerTurnSnapshot,
   type GroupPostFile,
   type GroupPostImage,
@@ -612,6 +620,17 @@ export class GroupFileSteerUnsupportedError extends Error {
   constructor(readonly chatId: string, readonly memberName?: string) {
     super(`acp-resume: posts with file attachments cannot steer in-flight member ${memberName ?? chatId}`)
     this.name = 'GroupFileSteerUnsupportedError'
+  }
+}
+
+/** Thrown when a human `ask_user` reply or dismissal fails validation or targets a non-pending ask (D151). */
+export class GroupUserAskError extends Error {
+  constructor(
+    readonly reason: 'not-found' | 'not-pending' | 'empty-reply' | 'not-member',
+    message: string,
+  ) {
+    super(message)
+    this.name = 'GroupUserAskError'
   }
 }
 
@@ -3715,6 +3734,7 @@ export class AcpSessionPool {
     readonly deletedTasks: readonly GroupTaskRecord[]
     readonly boards: readonly GroupBoardRecord[]
     readonly handoffs: readonly ProjectedGroupHandoff[]
+    readonly userAsks: readonly ProjectedGroupUserAsk[]
     readonly memberAvailability: Readonly<Record<string, GroupMemberAvailability>>
     readonly attentionNotices: readonly GroupAttentionNotice[]
   } {
@@ -3724,6 +3744,7 @@ export class AcpSessionPool {
     const taskSnap = this.groupTasks.snapshot(groupId)
     const boards = this.groupBoards.list(groupId, peers)
     const handoffs = this.reconcileGroupHandoffs(groupId)
+    const userAsks = this.reconcileGroupUserAsks(groupId)
     const attentionNotices = this.projectGroupAttentionNotices(groupId, handoffs)
     const memberAvailability: Record<string, GroupMemberAvailability> = {}
     for (const member of group.members) {
@@ -3741,6 +3762,7 @@ export class AcpSessionPool {
       deletedTasks: taskSnap.deleted,
       boards,
       handoffs,
+      userAsks,
       memberAvailability,
       attentionNotices,
     }
@@ -4238,6 +4260,12 @@ export class AcpSessionPool {
     const skipped: Array<{ readonly chatId: string; readonly name?: string; readonly reason: string }> = []
     const wakes: Promise<void>[] = []
 
+    // D151: When a human posts directly to a Bot (group room mention/route, never handoff relay),
+    // auto-resolve any pending `user-ask` prompts from that Bot with `resolvedBy: 'user'` so no zombie card remains.
+    for (const targetChatId of targetChatIds) {
+      this.resolvePendingUserAsksForChat(groupId, targetChatId, post.seq, 'user-replied')
+    }
+
     for (const targetChatId of targetChatIds) {
       const targetPeer = peers.find(p => p.chatId === targetChatId)
       const entry = this.registry.get(targetChatId)
@@ -4495,6 +4523,9 @@ export class AcpSessionPool {
       ...(validatedFiles.length > 0 ? { files: validatedFiles } : {}),
       ...(options.direct === true ? { direct: true as const } : {}),
     }) as GroupUserPost
+
+    // D151: Human reply in Focus Direct automatically resolves pending `user-ask` prompts from this Bot.
+    this.resolvePendingUserAsksForChat(groupId, chatId, post.seq, 'user-replied')
 
     const { deltaPosts, readMaxSeq } = this.computeMemberRoomDelta(groupId, chatId, existingPosts, post.seq)
     const hasGroupMcp = this.hasLiveGroupMcp(chatId, entry, groupId)
@@ -6924,12 +6955,14 @@ export class AcpSessionPool {
     return entry.chatId
   }
 
-  /** Memory-only projection attaching server-computed `displayName`, `blockedTaskCount`, `pendingHandoffCount`, `decisionCount`, and `attentionCount` (never persisted to `registry.json`). */
+  /** Memory-only projection attaching server-computed `displayName`, `blockedTaskCount`, `pendingHandoffCount`, `pendingUserAskCount`, `decisionCount`, and `attentionCount` (never persisted to `registry.json`). */
   projectGroup(group: GroupRecord): GroupRecord {
     const taskSnap = this.groupTasks.snapshot(group.id)
     const allTasks = [...taskSnap.active, ...taskSnap.deleted]
     const handoffs = this.reconcileGroupHandoffs(group.id)
     const pendingHandoffs = handoffs.filter(h => h.state === 'pending')
+    const userAsks = this.reconcileGroupUserAsks(group.id)
+    const pendingUserAsks = userAsks.filter(a => a.state === 'pending')
     const closedTaskIds = new Set(
       allTasks
         .filter(t => t.deletedAt !== undefined || t.status === 'done')
@@ -6938,11 +6971,10 @@ export class AcpSessionPool {
     const activeExpiredHandoffs = handoffs.filter(
       h => h.state === 'expired' && (h.taskId === undefined || h.taskId === '' || !closedTaskIds.has(h.taskId)),
     )
-    // D149 Scheme A: "待你拍板" (`decisionCount`) counts ONLY actionable handoff proposals (`pending` +
-    // non-closed `expired`). Static `blocked` tasks remain in Kanban "受阻" with independent human-initiated
-    // wake/reassign actions so ignoring a handoff clears the amber badge and NEVER resurrects a zombie card.
+    // D149 Scheme A + D151: "待你拍板" (`decisionCount`) counts actionable handoff proposals (`pending` +
+    // non-closed `expired`) PLUS pending Bot `ask_user` prompts awaiting human reply.
     const blocked = taskSnap.active.filter(t => t.status === 'blocked' && !isTaskBlockedOnPrerequisite(t, allTasks)).length
-    const decisionCount = pendingHandoffs.length + activeExpiredHandoffs.length
+    const decisionCount = pendingHandoffs.length + activeExpiredHandoffs.length + pendingUserAsks.length
     const attentionCount = this.projectGroupAttentionNotices(group.id, handoffs).length
     let latestReplySeq = 0
     for (const entry of this.groupLog.read(group.id)) {
@@ -6954,6 +6986,7 @@ export class AcpSessionPool {
       ...group,
       ...(blocked > 0 ? { blockedTaskCount: blocked } : {}),
       ...(pendingHandoffs.length > 0 ? { pendingHandoffCount: pendingHandoffs.length } : {}),
+      ...(pendingUserAsks.length > 0 ? { pendingUserAskCount: pendingUserAsks.length } : {}),
       ...(decisionCount > 0 ? { decisionCount } : {}),
       ...(attentionCount > 0 ? { attentionCount } : {}),
       ...(latestReplySeq > 0 ? { latestReplySeq } : {}),
@@ -6967,6 +7000,274 @@ export class AcpSessionPool {
         }
       }),
     }
+  }
+
+  /**
+   * Persist a structured Bot-to-Human question via `ask_user` MCP tool (D151):
+   * - Strictly zero Bot-to-Bot wake.
+   * - Validates `question` (1..300 chars), optional `context` (<= 400 chars), optional `options` (<= 4 items, each 1..40 chars).
+   * - Persists `kind: 'user-ask', state: 'pending'` in `groups/<groupId>.jsonl` (never auto-expires on 30m TTL).
+   */
+  askUserByBot(
+    groupId: string,
+    callerChatId: string,
+    input: {
+      readonly question: string
+      readonly context?: string
+      readonly options?: readonly string[]
+    },
+  ): { readonly ask: ProjectedGroupUserAsk } {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) {
+      throw new MainContextArgError(`unknown group ${groupId}`)
+    }
+    if (!group.members.some(m => m.chatId === callerChatId)) {
+      throw new MainContextArgError('caller is no longer a member of this group')
+    }
+    const question = input.question.trim()
+    if (question === '' || Array.from(question).length > USER_ASK_QUESTION_MAX_CHARS) {
+      throw new MainContextArgError(`ask_user requires a non-empty question (<= ${USER_ASK_QUESTION_MAX_CHARS} chars)`)
+    }
+    const context = input.context === undefined ? undefined : input.context.trim()
+    if (context !== undefined && Array.from(context).length > USER_ASK_CONTEXT_MAX_CHARS) {
+      throw new MainContextArgError(`ask_user context must be <= ${USER_ASK_CONTEXT_MAX_CHARS} chars`)
+    }
+    let cleanOptions: string[] | undefined
+    if (input.options !== undefined) {
+      if (!Array.isArray(input.options)) {
+        throw new MainContextArgError('ask_user options must be an array of strings')
+      }
+      if (input.options.length > USER_ASK_MAX_OPTIONS) {
+        throw new MainContextArgError(`ask_user accepts at most ${USER_ASK_MAX_OPTIONS} options`)
+      }
+      const seen = new Set<string>()
+      cleanOptions = []
+      for (const rawOpt of input.options) {
+        if (typeof rawOpt !== 'string') {
+          throw new MainContextArgError('ask_user options must contain only strings')
+        }
+        const opt = rawOpt.trim()
+        if (opt === '' || Array.from(opt).length > USER_ASK_OPTION_MAX_CHARS) {
+          throw new MainContextArgError(`ask_user each option must be 1..${USER_ASK_OPTION_MAX_CHARS} chars`)
+        }
+        if (!seen.has(opt)) {
+          seen.add(opt)
+          cleanOptions.push(opt)
+        }
+      }
+    }
+    const callerEntry = this.registry.get(callerChatId)
+    const fromName = callerEntry !== undefined ? this.displayNameForMember(callerEntry) : callerChatId
+    const askId = generateEntityId('ask')
+    const now = Date.now()
+    this.groupLog.append(groupId, {
+      kind: 'user-ask',
+      at: now,
+      askId,
+      state: 'pending',
+      fromChatId: callerChatId,
+      fromName,
+      question,
+      ...(context !== undefined && context !== '' ? { context } : {}),
+      ...(cleanOptions !== undefined && cleanOptions.length > 0 ? { options: cleanOptions } : {}),
+    })
+    const projected = this.reconcileGroupUserAsks(groupId).find(a => a.askId === askId)
+    if (projected === undefined) {
+      throw new MainContextArgError('ask_user failed to persist prompt')
+    }
+    return { ask: projected }
+  }
+
+  /**
+   * Authoritative host projection of `kind: 'user-ask'` prompts in one group (D151).
+   * Pending asks NEVER auto-expire on a 30-minute timer; only removed members are lazily superseded.
+   */
+  reconcileGroupUserAsks(groupId: string, now = Date.now()): readonly ProjectedGroupUserAsk[] {
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) return []
+    const peers = this.buildGroupPeers(group)
+    const currentMembersByChatId = new Map(peers.map(p => [p.chatId, { name: p.name }]))
+    let entries = this.groupLog.read(groupId)
+    const projected = projectGroupUserAsks(entries, { currentMembersByChatId })
+    let mutated = false
+    for (const ask of projected) {
+      if (ask.state !== 'pending') continue
+      if (!currentMembersByChatId.has(ask.fromChatId)) {
+        try {
+          this.groupLog.append(groupId, {
+            kind: 'user-ask',
+            at: now,
+            askId: ask.askId,
+            state: 'superseded',
+            reason: 'bot-removed',
+          })
+          mutated = true
+        } catch {
+          // best-effort lazy cleanup
+        }
+      }
+    }
+    if (mutated) {
+      entries = this.groupLog.read(groupId)
+      return projectGroupUserAsks(entries, { currentMembersByChatId })
+    }
+    return projected
+  }
+
+  /** Auto-resolve pending `user-ask` prompts from `chatId` when the human user replies directly (D151). */
+  private resolvePendingUserAsksForChat(
+    groupId: string,
+    chatId: string,
+    replyPostSeq: number,
+    reason: 'user-replied' | 'user-option',
+    chosenOption?: string,
+    onlyAskId?: string,
+  ): void {
+    const asks = this.reconcileGroupUserAsks(groupId)
+    const now = Date.now()
+    for (const ask of asks) {
+      if (ask.state !== 'pending') continue
+      if (ask.fromChatId !== chatId) continue
+      if (onlyAskId !== undefined && ask.askId !== onlyAskId) continue
+      try {
+        this.groupLog.append(groupId, {
+          kind: 'user-ask',
+          at: now,
+          askId: ask.askId,
+          state: 'replied',
+          replyPostSeq,
+          resolvedBy: 'user',
+          reason,
+          ...(chosenOption === undefined || chosenOption === '' ? {} : { chosenOption }),
+        })
+      } catch {
+        // never block user post on ask resolution log error
+      }
+    }
+  }
+
+  /** Supersede pending `user-ask` prompts from `chatId` when its session is reset (D151). */
+  private supersedePendingUserAsksForChat(groupId: string, chatId: string, reason: GroupUserAskReasonCode): void {
+    const asks = this.reconcileGroupUserAsks(groupId)
+    const now = Date.now()
+    for (const ask of asks) {
+      if (ask.state !== 'pending' || ask.fromChatId !== chatId) continue
+      try {
+        this.groupLog.append(groupId, {
+          kind: 'user-ask',
+          at: now,
+          askId: ask.askId,
+          state: 'superseded',
+          reason,
+        })
+      } catch {
+        // best-effort cleanup
+      }
+    }
+  }
+
+  /**
+   * Human reply to a pending `ask_user` prompt (quick option button or quoted reply, D151).
+   * Always formats `↩ 回复你的提问: <clipped question>\n<reply>`, routes ONLY to `ask.fromChatId`,
+   * and marks the ask `replied` with `resolvedBy: 'user'`.
+   */
+  replyGroupUserAsk(input: {
+    readonly groupId: string
+    readonly askId: string
+    readonly text: string
+    readonly chosenOption?: string
+    readonly viaFocus?: boolean
+    readonly backendStatus?: BackendStatusSnapshot
+  }): {
+    readonly ask: ProjectedGroupUserAsk
+    readonly post: GroupUserPost
+    readonly wakes: readonly Promise<void>[]
+  } {
+    this.assertLive()
+    const group = this.registry.getGroup(input.groupId)
+    if (group === undefined) {
+      throw new GroupUserAskError('not-found', `acp-resume: unknown group ${input.groupId}`)
+    }
+    const answerText = input.text.trim()
+    if (answerText === '') {
+      throw new GroupUserAskError('empty-reply', 'acp-resume: reply text must be non-empty')
+    }
+    const existing = this.reconcileGroupUserAsks(input.groupId).find(a => a.askId === input.askId)
+    if (existing === undefined) {
+      throw new GroupUserAskError('not-found', `acp-resume: unknown ask ${input.askId}`)
+    }
+    if (existing.state !== 'pending') {
+      throw new GroupUserAskError('not-pending', `acp-resume: ask ${input.askId} is already ${existing.state}`)
+    }
+    if (!group.members.some(m => m.chatId === existing.fromChatId)) {
+      throw new GroupUserAskError('not-member', 'acp-resume: asking Bot is no longer a member of this group')
+    }
+    const targetEntry = this.registry.get(existing.fromChatId)
+    const targetName = targetEntry !== undefined ? this.displayNameForMember(targetEntry) : existing.fromName
+    const quoteLine = formatUserAskQuotePrefix(existing.question)
+    const chosenOption = input.chosenOption?.trim() || undefined
+    const reason = chosenOption !== undefined ? 'user-option' : 'user-replied'
+
+    // Mark this specific ask resolved FIRST with chosenOption/reason before posting (postToGroup* will skip already-resolved asks,
+    // and we backfill replyPostSeq right after).
+    let post: GroupUserPost
+    let wakes: readonly Promise<void>[]
+    if (input.viaFocus === true) {
+      const body = `${quoteLine}\n${answerText}`
+      const sent = this.postToGroupMember(input.groupId, existing.fromChatId, body, {
+        direct: true,
+        ...(input.backendStatus === undefined ? {} : { backendStatus: input.backendStatus }),
+      })
+      post = sent.post
+      wakes = [sent.wake]
+    } else {
+      const body = `@${targetName} ${quoteLine}\n${answerText}`
+      const sent = this.postToGroupRoom(input.groupId, body, {
+        explicitMentions: [existing.fromChatId],
+        ...(input.backendStatus === undefined ? {} : { backendStatus: input.backendStatus }),
+      })
+      post = sent.post
+      wakes = sent.wakes
+    }
+    // Ensure authoritative record carries exact `chosenOption`, `reason`, `replyPostSeq`, and `resolvedBy: 'user'`.
+    this.groupLog.append(input.groupId, {
+      kind: 'user-ask',
+      at: Date.now(),
+      askId: existing.askId,
+      state: 'replied',
+      replyPostSeq: post.seq,
+      resolvedBy: 'user',
+      reason,
+      ...(chosenOption === undefined ? {} : { chosenOption }),
+    })
+    const updated = this.reconcileGroupUserAsks(input.groupId).find(a => a.askId === existing.askId)!
+    return { ask: updated, post, wakes }
+  }
+
+  /** Human dismissal of a pending `ask_user` prompt (`resolvedBy: 'user'`, zero wakes, D151). */
+  dismissGroupUserAsk(groupId: string, askId: string): ProjectedGroupUserAsk {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) {
+      throw new GroupUserAskError('not-found', `acp-resume: unknown group ${groupId}`)
+    }
+    const existing = this.reconcileGroupUserAsks(groupId).find(a => a.askId === askId)
+    if (existing === undefined) {
+      throw new GroupUserAskError('not-found', `acp-resume: unknown ask ${askId}`)
+    }
+    if (existing.state !== 'pending') {
+      return existing
+    }
+    this.groupLog.append(groupId, {
+      kind: 'user-ask',
+      at: Date.now(),
+      askId: existing.askId,
+      state: 'dismissed',
+      resolvedBy: 'user',
+      reason: 'user-dismissed',
+    })
+    return this.reconcileGroupUserAsks(groupId).find(a => a.askId === existing.askId)!
   }
 
   /**
@@ -7599,6 +7900,45 @@ export class AcpSessionPool {
               handoffId: result.handoff.handoffId,
               state: result.handoff.state,
               ...(result.handoff.declineReason === undefined ? {} : { declineReason: result.handoff.declineReason }),
+            }),
+          }
+        }
+        if (toolName === 'ask_user') {
+          const obj = typeof rawArgs === 'object' && rawArgs !== null && !Array.isArray(rawArgs)
+            ? rawArgs as Record<string, unknown>
+            : undefined
+          if (obj === undefined) {
+            throw new MainContextArgError('ask_user requires an object argument')
+          }
+          const allowedKeys = new Set(['question', 'context', 'options'])
+          for (const key of Object.keys(obj)) {
+            if (!allowedKeys.has(key)) {
+              throw new MainContextArgError(`ask_user does not accept parameter "${key}"`)
+            }
+          }
+          const question = typeof obj['question'] === 'string' ? obj['question'] : ''
+          const context = obj['context'] === undefined
+            ? undefined
+            : typeof obj['context'] === 'string'
+              ? obj['context']
+              : (() => { throw new MainContextArgError('ask_user context must be a string') })()
+          const options = obj['options'] === undefined
+            ? undefined
+            : Array.isArray(obj['options'])
+              ? obj['options'] as readonly string[]
+              : (() => { throw new MainContextArgError('ask_user options must be an array of strings') })()
+          const result = this.askUserByBot(group.id, callerChatId, {
+            question,
+            ...(context === undefined ? {} : { context }),
+            ...(options === undefined ? {} : { options }),
+          })
+          return {
+            text: JSON.stringify({
+              ok: true,
+              askId: result.ask.askId,
+              state: result.ask.state,
+              question: result.ask.question,
+              ...(result.ask.options === undefined ? {} : { options: result.ask.options }),
             }),
           }
         }
@@ -8751,6 +9091,7 @@ export class AcpSessionPool {
   private appendSessionRebuiltNoticeIfGrouped(chatId: string, entry: RegistryEntry, at: number): void {
     const group = this.registry.groupOfChat(chatId)
     if (group === undefined) return
+    this.supersedePendingUserAsksForChat(group.id, chatId, 'session-reset')
     const bot = entry.botId === undefined ? undefined : this.registry.getBot(entry.botId)
     const authorName = bot?.name ?? entry.label ?? entry.title ?? chatId
     try {

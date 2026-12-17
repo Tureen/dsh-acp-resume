@@ -227,7 +227,9 @@ export interface GroupRecord {
   readonly blockedTaskCount?: number
   /** Memory-only projected count of currently pending handoff proposals (D116 1.9.10; never persisted to registry). */
   readonly pendingHandoffCount?: number
-  /** Memory-only projected Tier-1 decision count: pending handoffs + unlinked blocked tasks (D116 Block C; never persisted). */
+  /** Memory-only projected count of currently pending `ask_user` prompts awaiting human reply (D151 2.1.8; never persisted). */
+  readonly pendingUserAskCount?: number
+  /** Memory-only projected Tier-1 decision count: pending handoffs + active expired handoffs + pending user asks (D116/D149/D151; never persisted). */
   readonly decisionCount?: number
   /** Memory-only projected Tier-2 attention count: member error/abort + 2h cap release + ignored handoffs (D116 Block C; never persisted). */
   readonly attentionCount?: number
@@ -409,6 +411,78 @@ export interface ProjectedGroupHandoff {
   readonly declineReason?: string
   readonly createdAt: number
   readonly updatedAt: number
+}
+
+/** Max chars for `ask_user` question (D151). */
+export const USER_ASK_QUESTION_MAX_CHARS = 300
+/** Max chars for optional `ask_user` context (D151). */
+export const USER_ASK_CONTEXT_MAX_CHARS = 400
+/** Max quick-reply options in `ask_user` (D151). */
+export const USER_ASK_MAX_OPTIONS = 4
+/** Max chars per quick-reply option in `ask_user` (D151). */
+export const USER_ASK_OPTION_MAX_CHARS = 40
+/** Max chars for quoted question snippet prepended to user replies (D151). */
+export const USER_ASK_QUOTE_MAX_CHARS = 80
+
+/** Lifecycle states for a persisted Bot-to-Human `ask_user` prompt (D151; NEVER auto-expires on 30m TTL). */
+export type GroupUserAskState = 'pending' | 'replied' | 'dismissed' | 'superseded'
+
+/** Structured reason codes for `user-ask` state transitions (D151). */
+export type GroupUserAskReasonCode =
+  | 'user-replied'
+  | 'user-option'
+  | 'user-dismissed'
+  | 'bot-removed'
+  | 'session-reset'
+
+/**
+ * Append-only event-sourced `ask_user` prompt persisted in `groups/<groupId>.jsonl` (D151).
+ * Parallel to `handoff` (does NOT transfer tasks, NEVER wakes peer Bots, and NEVER expires after 30 minutes).
+ */
+export interface GroupUserAskEvent {
+  readonly seq: number
+  readonly kind: 'user-ask'
+  readonly at: number
+  readonly askId: string
+  readonly state: GroupUserAskState
+  readonly fromChatId?: string
+  readonly fromName?: string
+  readonly question?: string
+  readonly context?: string
+  readonly options?: readonly string[]
+  readonly sourceReplySeq?: number
+  readonly replyPostSeq?: number
+  readonly chosenOption?: string
+  /** Always `'user'` when resolved by a human reply/option/dismiss; Bots can never forge this. */
+  readonly resolvedBy?: 'user'
+  readonly reason?: GroupUserAskReasonCode
+}
+
+/** Authoritative host-projected view of one `ask_user` prompt (folded from `GroupUserAskEvent`s, D151). */
+export interface ProjectedGroupUserAsk {
+  readonly askId: string
+  readonly fromChatId: string
+  readonly fromName: string
+  readonly question: string
+  readonly context?: string
+  readonly options?: readonly string[]
+  readonly sourceReplySeq?: number
+  readonly state: GroupUserAskState
+  readonly replyPostSeq?: number
+  readonly chosenOption?: string
+  readonly resolvedBy?: 'user'
+  readonly reason?: GroupUserAskReasonCode
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+/** Format a compact single-line quoted question prefix attached to user replies for `ask_user` (D151). */
+export function formatUserAskQuotePrefix(question: string): string {
+  const singleLine = question.replace(/\s+/g, ' ').trim()
+  const clipped = singleLine.length > USER_ASK_QUOTE_MAX_CHARS
+    ? `${singleLine.slice(0, USER_ASK_QUOTE_MAX_CHARS - 1)}…`
+    : singleLine
+  return `↩ 回复你的提问: ${clipped}`
 }
 
 /** Maximum byte size per pasted/uploaded Group Room image attachment (5 MiB, 1.9.4). */
@@ -611,15 +685,22 @@ export interface GroupSystemNotice {
 }
 
 /** One persisted line in `groups/<groupId>.jsonl`. */
-export type GroupRoomEntry = GroupUserPost | GroupReplyPost | GroupSystemNotice | GroupHandoffEvent | GroupHandoffMigratedEvent
+export type GroupRoomEntry =
+  | GroupUserPost
+  | GroupReplyPost
+  | GroupSystemNotice
+  | GroupHandoffEvent
+  | GroupHandoffMigratedEvent
+  | GroupUserAskEvent
 
-/** Input shape for creating a new GroupUserPost, GroupReplyPost, GroupSystemNotice, GroupHandoffEvent, or GroupHandoffMigratedEvent (seq assigned by store). */
+/** Input shape for creating a new GroupUserPost, GroupReplyPost, GroupSystemNotice, GroupHandoffEvent, GroupHandoffMigratedEvent, or GroupUserAskEvent (seq assigned by store). */
 export type NewGroupRoomEntry =
   | Omit<GroupUserPost, 'seq'>
   | Omit<GroupReplyPost, 'seq'>
   | Omit<GroupSystemNotice, 'seq'>
   | Omit<GroupHandoffEvent, 'seq'>
   | Omit<GroupHandoffMigratedEvent, 'seq'>
+  | Omit<GroupUserAskEvent, 'seq'>
 
 /** Read-only summary of a group peer returned by `list_group_peers`. */
 export interface GroupPeerSnapshot {
@@ -737,7 +818,7 @@ export function assertSafeEntityId(id: string, kind: 'botId' | 'groupId'): strin
 }
 
 /** Generate a path-safe entity id with a readable prefix (`bot-...`, `grp-...`, or `ho-...`). */
-export function generateEntityId(prefix: 'bot' | 'grp' | 'ho'): string {
+export function generateEntityId(prefix: 'bot' | 'grp' | 'ho' | 'ask'): string {
   return `${prefix}-${randomBytes(6).toString('hex')}`
 }
 
@@ -1187,13 +1268,13 @@ export function buildGroupTrustedSummary(options: {
     ...(pulseLine === undefined ? [] : [pulseLine]),
     GROUP_RELATIVE_PATH_NOTE,
     options.hasGroupMcp
-      ? `All group members are equal peers. Answer the user directly. When another member's expertise or workspace is needed, call ${tn('propose_handoff')} with a clear target, summary (what to do), context (what you finished / why handing off), and optional deliverable / taskId (and update shared tasks / your board first)—do NOT rely only on mentioning @<PeerName> in reply prose. The user will approve the handoff with one click—do NOT draft copy-paste relay prompts for the user.`
+      ? `All group members are equal peers. Answer the user directly. When another member's expertise or workspace is needed, call ${tn('propose_handoff')} with a clear target, summary (what to do), context (what you finished / why handing off), and optional deliverable / taskId (and update shared tasks / your board first)—do NOT rely only on mentioning @<PeerName> in reply prose. The user will approve the handoff with one click—do NOT draft copy-paste relay prompts for the user. When you are blocked waiting for a human decision, clarification, or preference before continuing, call ${tn('ask_user')} (with question, optional context, and up to 4 concise options) instead of only asking in reply prose; do NOT call ${tn('ask_user')} for polite closing remarks.`
       : 'All group members are equal peers. Answer the user directly. When another member\'s expertise or workspace is needed, propose a handoff by mentioning @<PeerName> with a concise one-line goal. The user will approve the handoff with one click—do NOT draft copy-paste relay prompts for the user.',
     'Group Room Reply Format (MANDATORY for every reply you send in this group room): Your VERY FIRST line MUST be a 1-2 sentence plain-text conclusion stating your key finding, decision, or deliverable. Anything requiring user action—such as proposing a handoff or requesting user input/approval—MUST appear in this FIRST paragraph so it is immediately visible on the collapsed conclusion card. NEVER begin a reply with a Markdown heading (# / ## / ###), numbered section title (一、 / 1.), horizontal rule, or standalone bold title line. Put detailed sections, headings, tables, evidence, and file links AFTER a blank line.',
     'Background Tasks & Follow-up Honesty (MANDATORY): NEVER promise "I will check back automatically in N minutes" or "I will automatically re-check" unless a timer actually fired and finished inside this turn. NEVER set IsDaemon=true on commands that naturally terminate (tests, builds, type-checks, scripts)—IsDaemon is ONLY for long-running servers or watchers. Any output emitted after a background task finishes will NOT automatically appear as a group room reply; the user must ask you again to see it. Whenever you start a long-running task, state clearly in your FIRST paragraph how long it takes and ask the user to send a follow-up message once ready.',
     ...(options.hasGroupMcp
       ? [
-          `Group MCP tools available (use these exact invocation names): read-only context (${tn('list_group_peers')}, ${tn('read_room_posts')}, ${tn('read_peer_turns')}, ${tn('search_group')}), shared work items (${tn('list_tasks')}, ${tn('create_task')}, ${tn('update_task')}, ${tn('delete_task')}), per-bot boards (${tn('list_boards')}, ${tn('read_board')}, ${tn('write_own_board')}), cross-group long-term memory (${tn('write_own_memory')}), and structured handoffs (${tn('propose_handoff')}, ${tn('claim_handoff')}, ${tn('decline_handoff')}).`,
+          `Group MCP tools available (use these exact invocation names): read-only context (${tn('list_group_peers')}, ${tn('read_room_posts')}, ${tn('read_peer_turns')}, ${tn('search_group')}), shared work items (${tn('list_tasks')}, ${tn('create_task')}, ${tn('update_task')}, ${tn('delete_task')}), per-bot boards (${tn('list_boards')}, ${tn('read_board')}, ${tn('write_own_board')}), cross-group long-term memory (${tn('write_own_memory')}), structured handoffs (${tn('propose_handoff')}, ${tn('claim_handoff')}, ${tn('decline_handoff')}), and human decision prompts (${tn('ask_user')}).`,
           ...buildBoardRules(naming),
           ...buildMemoryRules(naming),
         ]
@@ -1319,7 +1400,7 @@ export function buildGroupRoomDeltaResource(options: {
         ...(entry.summary === undefined ? {} : { summary: entry.summary }),
       }
     }
-    if (entry.kind === 'handoff' || entry.kind === 'handoff-migrated') {
+    if (entry.kind === 'handoff' || entry.kind === 'handoff-migrated' || entry.kind === 'user-ask') {
       return { seq: entry.seq, kind: entry.kind, at: entry.at }
     }
     return {
@@ -1335,7 +1416,7 @@ export function buildGroupRoomDeltaResource(options: {
     }
   }
 
-  const visibleDeltaPosts = options.deltaPosts.filter(entry => entry.kind !== 'handoff' && entry.kind !== 'handoff-migrated')
+  const visibleDeltaPosts = options.deltaPosts.filter(entry => entry.kind !== 'handoff' && entry.kind !== 'handoff-migrated' && entry.kind !== 'user-ask')
   const serializedAll = visibleDeltaPosts.map(serializePost)
   const chosen: Record<string, unknown>[] = []
   let truncated = false
@@ -2465,6 +2546,26 @@ export class GroupRoomLog {
             at: draft.at,
             watermarkSeq: Math.max(0, Math.floor(draft.watermarkSeq)),
           }
+      : draft.kind === 'user-ask'
+        ? {
+            seq: nextSeq,
+            kind: 'user-ask',
+            at: draft.at,
+            askId: draft.askId,
+            state: draft.state,
+            ...(draft.fromChatId === undefined || draft.fromChatId === '' ? {} : { fromChatId: draft.fromChatId }),
+            ...(draft.fromName === undefined || draft.fromName === '' ? {} : { fromName: clipChars(draft.fromName, WORKBENCH_NAME_MAX_CHARS) }),
+            ...(draft.question === undefined || draft.question === '' ? {} : { question: clipChars(draft.question, USER_ASK_QUESTION_MAX_CHARS) }),
+            ...(draft.context === undefined || draft.context === '' ? {} : { context: clipChars(draft.context, USER_ASK_CONTEXT_MAX_CHARS) }),
+            ...(draft.options !== undefined && draft.options.length > 0
+              ? { options: draft.options.slice(0, USER_ASK_MAX_OPTIONS).map(opt => clipChars(opt, USER_ASK_OPTION_MAX_CHARS)) }
+              : {}),
+            ...(draft.sourceReplySeq === undefined ? {} : { sourceReplySeq: draft.sourceReplySeq }),
+            ...(draft.replyPostSeq === undefined ? {} : { replyPostSeq: draft.replyPostSeq }),
+            ...(draft.chosenOption === undefined || draft.chosenOption === '' ? {} : { chosenOption: clipChars(draft.chosenOption, USER_ASK_OPTION_MAX_CHARS) }),
+            ...(draft.resolvedBy === 'user' ? { resolvedBy: 'user' as const } : {}),
+            ...(draft.reason === undefined ? {} : { reason: draft.reason }),
+          }
       : draft.kind === 'system'
         ? {
             seq: nextSeq,
@@ -3346,6 +3447,109 @@ export function projectGroupHandoffs(
   return out
 }
 
+const VALID_USER_ASK_STATES: ReadonlySet<GroupUserAskState> = new Set([
+  'pending',
+  'replied',
+  'dismissed',
+  'superseded',
+])
+
+const VALID_USER_ASK_REASONS: ReadonlySet<GroupUserAskReasonCode> = new Set([
+  'user-replied',
+  'user-option',
+  'user-dismissed',
+  'bot-removed',
+  'session-reset',
+])
+
+/**
+ * Pure event-sourcing projector folding `kind: 'user-ask'` entries into authoritative `ProjectedGroupUserAsk` records (D151).
+ * Pending asks NEVER auto-expire on a 30-minute timer.
+ */
+export function projectGroupUserAsks(
+  entries: readonly GroupRoomEntry[],
+  options?: {
+    readonly currentMembersByChatId?: ReadonlyMap<string, { readonly name: string }>
+  },
+): readonly ProjectedGroupUserAsk[] {
+  interface MutableAsk {
+    askId: string
+    fromChatId: string
+    fromName: string
+    question: string
+    context?: string
+    options?: readonly string[]
+    sourceReplySeq?: number
+    state: GroupUserAskState
+    replyPostSeq?: number
+    chosenOption?: string
+    resolvedBy?: 'user'
+    reason?: GroupUserAskReasonCode
+    createdAt: number
+    updatedAt: number
+  }
+  const byId = new Map<string, MutableAsk>()
+  for (const entry of entries) {
+    if (entry.kind !== 'user-ask') continue
+    const prev = byId.get(entry.askId)
+    if (prev === undefined) {
+      byId.set(entry.askId, {
+        askId: entry.askId,
+        fromChatId: entry.fromChatId ?? '',
+        fromName: entry.fromName ?? '',
+        question: entry.question ?? '',
+        ...(entry.context === undefined ? {} : { context: entry.context }),
+        ...(entry.options === undefined ? {} : { options: entry.options }),
+        ...(entry.sourceReplySeq === undefined ? {} : { sourceReplySeq: entry.sourceReplySeq }),
+        state: entry.state,
+        ...(entry.replyPostSeq === undefined ? {} : { replyPostSeq: entry.replyPostSeq }),
+        ...(entry.chosenOption === undefined ? {} : { chosenOption: entry.chosenOption }),
+        ...(entry.resolvedBy === 'user' ? { resolvedBy: 'user' as const } : {}),
+        ...(entry.reason === undefined ? {} : { reason: entry.reason }),
+        createdAt: entry.at,
+        updatedAt: entry.at,
+      })
+    } else {
+      prev.state = entry.state
+      prev.updatedAt = Math.max(prev.updatedAt, entry.at)
+      if (entry.fromChatId !== undefined && entry.fromChatId !== '') prev.fromChatId = entry.fromChatId
+      if (entry.fromName !== undefined && entry.fromName !== '') prev.fromName = entry.fromName
+      if (entry.question !== undefined && entry.question !== '') prev.question = entry.question
+      if (entry.context !== undefined && entry.context !== '') prev.context = entry.context
+      if (entry.options !== undefined && entry.options.length > 0) prev.options = entry.options
+      if (entry.sourceReplySeq !== undefined) prev.sourceReplySeq = entry.sourceReplySeq
+      if (entry.replyPostSeq !== undefined) prev.replyPostSeq = entry.replyPostSeq
+      if (entry.chosenOption !== undefined && entry.chosenOption !== '') prev.chosenOption = entry.chosenOption
+      if (entry.resolvedBy === 'user') prev.resolvedBy = 'user'
+      if (entry.reason !== undefined) prev.reason = entry.reason
+    }
+  }
+  const members = options?.currentMembersByChatId
+  const out: ProjectedGroupUserAsk[] = []
+  for (const item of byId.values()) {
+    if (item.fromChatId === '' || item.question === '') continue
+    const liveFrom = members?.get(item.fromChatId)
+    out.push({
+      askId: item.askId,
+      fromChatId: item.fromChatId,
+      fromName: liveFrom?.name ?? (item.fromName || item.fromChatId),
+      question: item.question,
+      ...(item.context === undefined ? {} : { context: item.context }),
+      ...(item.options === undefined || item.options.length === 0 ? {} : { options: item.options }),
+      ...(item.sourceReplySeq === undefined ? {} : { sourceReplySeq: item.sourceReplySeq }),
+      state: item.state,
+      ...(item.replyPostSeq === undefined ? {} : { replyPostSeq: item.replyPostSeq }),
+      ...(item.chosenOption === undefined ? {} : { chosenOption: item.chosenOption }),
+      ...(item.resolvedBy === 'user' ? { resolvedBy: 'user' as const } : {}),
+      ...(item.reason === undefined ? {} : { reason: item.reason }),
+      createdAt: item.createdAt,
+      updatedAt: item.updatedAt,
+    })
+  }
+  out.sort((a, b) => (a.createdAt - b.createdAt) || a.askId.localeCompare(b.askId))
+  return out
+}
+
 function parseHandoffChain(raw: unknown): readonly string[] | undefined {
   if (!Array.isArray(raw)) return undefined
   const chain = raw.filter((item): item is string => typeof item === 'string' && item !== '').slice(0, 16)
@@ -3476,6 +3680,51 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       kind: 'handoff-migrated',
       at: raw['at'],
       watermarkSeq,
+    }
+  }
+  if (raw['kind'] === 'user-ask') {
+    const askId = typeof raw['askId'] === 'string' && raw['askId'] !== '' ? raw['askId'] : undefined
+    const state = typeof raw['state'] === 'string' && VALID_USER_ASK_STATES.has(raw['state'] as GroupUserAskState)
+      ? raw['state'] as GroupUserAskState
+      : undefined
+    if (askId === undefined || state === undefined) return undefined
+    const fromChatId = typeof raw['fromChatId'] === 'string' && raw['fromChatId'] !== '' ? raw['fromChatId'] : undefined
+    const fromName = typeof raw['fromName'] === 'string' && raw['fromName'] !== '' ? raw['fromName'] : undefined
+    const question = typeof raw['question'] === 'string' && raw['question'] !== '' ? raw['question'] : undefined
+    const context = typeof raw['context'] === 'string' && raw['context'] !== '' ? raw['context'] : undefined
+    const options = Array.isArray(raw['options'])
+      ? raw['options']
+          .filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+          .map(item => clipChars(item.trim(), USER_ASK_OPTION_MAX_CHARS))
+          .slice(0, USER_ASK_MAX_OPTIONS)
+      : undefined
+    const sourceReplySeq = typeof raw['sourceReplySeq'] === 'number' && Number.isSafeInteger(raw['sourceReplySeq']) && raw['sourceReplySeq'] >= 1
+      ? raw['sourceReplySeq']
+      : undefined
+    const replyPostSeq = typeof raw['replyPostSeq'] === 'number' && Number.isSafeInteger(raw['replyPostSeq']) && raw['replyPostSeq'] >= 1
+      ? raw['replyPostSeq']
+      : undefined
+    const chosenOption = typeof raw['chosenOption'] === 'string' && raw['chosenOption'] !== '' ? raw['chosenOption'] : undefined
+    const resolvedBy = raw['resolvedBy'] === 'user' ? ('user' as const) : undefined
+    const reason = typeof raw['reason'] === 'string' && VALID_USER_ASK_REASONS.has(raw['reason'] as GroupUserAskReasonCode)
+      ? raw['reason'] as GroupUserAskReasonCode
+      : undefined
+    return {
+      seq: raw['seq'],
+      kind: 'user-ask',
+      at: raw['at'],
+      askId,
+      state,
+      ...(fromChatId === undefined ? {} : { fromChatId }),
+      ...(fromName === undefined ? {} : { fromName }),
+      ...(question === undefined ? {} : { question }),
+      ...(context === undefined ? {} : { context }),
+      ...(options !== undefined && options.length > 0 ? { options } : {}),
+      ...(sourceReplySeq === undefined ? {} : { sourceReplySeq }),
+      ...(replyPostSeq === undefined ? {} : { replyPostSeq }),
+      ...(chosenOption === undefined ? {} : { chosenOption }),
+      ...(resolvedBy === undefined ? {} : { resolvedBy }),
+      ...(reason === undefined ? {} : { reason }),
     }
   }
   if (raw['kind'] === 'system') {
@@ -3797,7 +4046,7 @@ export function formatReadRoomPosts(
   const afterSeq = parseOptionalAfterSeq(args)
   const beforeSeq = parseOptionalBeforeSeq(args)
   const limit = parsePositiveLimit(args, GROUP_POSTS_DEFAULT_LIMIT, GROUP_POSTS_MAX_LIMIT)
-  let filtered = snapshot.roomPosts.filter(entry => entry.kind !== 'handoff' && entry.kind !== 'handoff-migrated')
+  let filtered = snapshot.roomPosts.filter(entry => entry.kind !== 'handoff' && entry.kind !== 'handoff-migrated' && entry.kind !== 'user-ask')
   if (afterSeq !== undefined) {
     filtered = filtered.filter(entry => entry.seq > afterSeq)
   }
@@ -3868,7 +4117,7 @@ export function formatReadRoomPosts(
         ...(entry.summary === undefined ? {} : { summary: entry.summary }),
       }
     }
-    if (entry.kind === 'handoff' || entry.kind === 'handoff-migrated') {
+    if (entry.kind === 'handoff' || entry.kind === 'handoff-migrated' || entry.kind === 'user-ask') {
       return { seq: entry.seq, kind: entry.kind, at: entry.at }
     }
     const { summary, truncated: summaryTruncated } = summarizeRoomReplyFirstParagraph(entry.output)
@@ -4025,7 +4274,7 @@ export function formatSearchGroup(snapshot: GroupContextSnapshot, rawArgs: unkno
   const matches: Record<string, unknown>[] = []
   for (let i = snapshot.roomPosts.length - 1; i >= 0 && matches.length < limit; i -= 1) {
     const entry = snapshot.roomPosts[i]!
-    if (entry.kind === 'system' || entry.kind === 'handoff' || entry.kind === 'handoff-migrated') continue
+    if (entry.kind === 'system' || entry.kind === 'handoff' || entry.kind === 'handoff-migrated' || entry.kind === 'user-ask') continue
     if (entry.kind === 'post' && entry.handoff !== undefined) continue
     const haystack = entry.kind === 'post' ? entry.text : `${entry.authorName}\n${entry.output}`
     if (!haystack.toLowerCase().includes(needle)) continue

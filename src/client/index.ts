@@ -606,6 +606,27 @@ export function apply(ctx: Context): void {
           void room?.refresh()
           void room?.domain?.refresh()
         },
+        replyGroupUserAsk: async (groupId, askId, text, chosenOption, viaFocus) => {
+          await callPanel(scope.connection.rpc, 'workbenchReplyUserAsk', {
+            groupId,
+            askId,
+            text,
+            ...(chosenOption === undefined ? {} : { chosenOption }),
+            ...(viaFocus === true ? { viaFocus: true } : {}),
+          })
+          void source.refresh()
+          void workbenchState.refresh()
+          const room = groupRooms.get(groupId)
+          void room?.refresh()
+          void room?.domain?.refresh()
+        },
+        dismissGroupUserAsk: async (groupId, askId) => {
+          await callPanel(scope.connection.rpc, 'workbenchDismissUserAsk', { groupId, askId })
+          void workbenchState.refresh()
+          const room = groupRooms.get(groupId)
+          void room?.refresh()
+          void room?.domain?.refresh()
+        },
         wakeGroupTaskMember: async (groupId, taskId, targetChatId) => {
           await callPanel(scope.connection.rpc, 'workbenchWakeTaskMember', { groupId, taskId, targetChatId })
           void source.refresh()

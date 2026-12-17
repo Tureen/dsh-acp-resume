@@ -27,6 +27,7 @@ import type {
   PanelGroupRoomEntry,
   PanelGroupTask,
   PanelGroupTurnActivity,
+  PanelGroupUserAsk,
   WorkbenchStateSnapshot,
   WorkbenchStateSourceFace,
 } from './face.ts'
@@ -64,6 +65,7 @@ export function groupEqual(a: PanelGroupRecord, b: PanelGroupRecord): boolean {
     || a.revision !== b.revision
     || a.blockedTaskCount !== b.blockedTaskCount
     || a.pendingHandoffCount !== b.pendingHandoffCount
+    || a.pendingUserAskCount !== b.pendingUserAskCount
     || a.decisionCount !== b.decisionCount
     || a.attentionCount !== b.attentionCount
     || a.latestReplySeq !== b.latestReplySeq
@@ -119,6 +121,32 @@ function handoffEqual(a: PanelGroupHandoff, b: PanelGroupHandoff): boolean {
     && a.declineReason === b.declineReason
     && a.createdAt === b.createdAt
     && a.updatedAt === b.updatedAt
+}
+
+function userAskEqual(a: PanelGroupUserAsk, b: PanelGroupUserAsk): boolean {
+  if (
+    a.askId !== b.askId
+    || a.fromChatId !== b.fromChatId
+    || a.fromName !== b.fromName
+    || a.question !== b.question
+    || a.context !== b.context
+    || a.sourceReplySeq !== b.sourceReplySeq
+    || a.state !== b.state
+    || a.replyPostSeq !== b.replyPostSeq
+    || a.chosenOption !== b.chosenOption
+    || a.resolvedBy !== b.resolvedBy
+    || a.reason !== b.reason
+    || a.createdAt !== b.createdAt
+    || a.updatedAt !== b.updatedAt
+  ) return false
+  const ao = a.options
+  const bo = b.options
+  if (ao === bo) return true
+  if (ao === undefined || bo === undefined || ao.length !== bo.length) return false
+  for (let i = 0; i < ao.length; i += 1) {
+    if (ao[i] !== bo[i]) return false
+  }
+  return true
 }
 
 function availabilityEqual(
@@ -449,6 +477,7 @@ export class GroupDomainSource implements GroupDomainSourceFace {
           readonly deletedTasks?: readonly PanelGroupTask[]
           readonly boards?: readonly PanelGroupBoard[]
           readonly handoffs?: readonly PanelGroupHandoff[]
+          readonly userAsks?: readonly PanelGroupUserAsk[]
           readonly memberAvailability?: Readonly<Record<string, PanelGroupMemberAvailability>>
           readonly attentionNotices?: readonly PanelGroupAttentionNotice[]
         } | undefined
@@ -458,6 +487,7 @@ export class GroupDomainSource implements GroupDomainSourceFace {
         const nextDeleted = Array.isArray(raw?.deletedTasks) ? raw.deletedTasks : []
         const nextBoards = Array.isArray(raw?.boards) ? raw.boards : []
         const nextHandoffs = Array.isArray(raw?.handoffs) ? raw.handoffs : []
+        const nextUserAsks = Array.isArray(raw?.userAsks) ? raw.userAsks : []
         const nextAttention = Array.isArray(raw?.attentionNotices) ? raw.attentionNotices : []
         const nextAvailability = raw?.memberAvailability
         const nextRevision = typeof raw?.tasksRevision === 'number' ? raw.tasksRevision : 0
@@ -465,10 +495,11 @@ export class GroupDomainSource implements GroupDomainSourceFace {
         const deletedRec = reconcileList(this.snapshot.deletedTasks, nextDeleted, t => t.id, taskEqual)
         const boardsRec = reconcileList(this.snapshot.boards, nextBoards, b => b.chatId, boardEqual)
         const handoffsRec = reconcileList(this.snapshot.handoffs ?? [], nextHandoffs, h => h.handoffId, handoffEqual)
+        const userAsksRec = reconcileList(this.snapshot.userAsks ?? [], nextUserAsks, a => a.askId, userAskEqual)
         const attentionRec = reconcileList(this.snapshot.attentionNotices ?? [], nextAttention, n => n.id, attentionNoticeEqual)
         const availUnchanged = availabilityEqual(this.snapshot.memberAvailability, nextAvailability)
         const wasReady = this.snapshot.status === 'ready'
-        const revisionOrHandoffsChanged = this.snapshot.tasksRevision !== nextRevision || handoffsRec.changed
+        const revisionOrHandoffsChanged = this.snapshot.tasksRevision !== nextRevision || handoffsRec.changed || userAsksRec.changed
         if (
           wasReady
           && this.snapshot.tasksRevision === nextRevision
@@ -476,6 +507,7 @@ export class GroupDomainSource implements GroupDomainSourceFace {
           && !deletedRec.changed
           && !boardsRec.changed
           && !handoffsRec.changed
+          && !userAsksRec.changed
           && !attentionRec.changed
           && availUnchanged
         ) {
@@ -488,6 +520,7 @@ export class GroupDomainSource implements GroupDomainSourceFace {
           deletedTasks: deletedRec.items,
           boards: boardsRec.items,
           handoffs: handoffsRec.items,
+          userAsks: userAsksRec.items,
           attentionNotices: attentionRec.items,
           ...(nextAvailability === undefined ? {} : { memberAvailability: availUnchanged ? this.snapshot.memberAvailability : nextAvailability }),
           fetchedAt: Date.now(),
@@ -641,6 +674,7 @@ export class GroupRoomSource implements GroupRoomSourceFace {
           readonly group?: PanelGroupRecord
           readonly entries?: readonly PanelGroupRoomEntry[]
           readonly handoffs?: readonly PanelGroupHandoff[]
+          readonly userAsks?: readonly PanelGroupUserAsk[]
         } | undefined
         if (this.disposed) return
         this.failures = 0
@@ -669,8 +703,12 @@ export class GroupRoomSource implements GroupRoomSourceFace {
         const handoffsRec = incomingHandoffs === undefined
           ? { items: this.snapshot.handoffs, changed: false }
           : reconcileList(this.snapshot.handoffs ?? [], incomingHandoffs, h => h.handoffId, handoffEqual)
+        const incomingUserAsks = Array.isArray(raw.userAsks) ? raw.userAsks : undefined
+        const userAsksRec = incomingUserAsks === undefined
+          ? { items: this.snapshot.userAsks, changed: false }
+          : reconcileList(this.snapshot.userAsks ?? [], incomingUserAsks, a => a.askId, userAskEqual)
         const groupUnchanged = this.snapshot.group !== undefined && groupEqual(this.snapshot.group, raw.group)
-        if (this.snapshot.status === 'ready' && groupUnchanged && !entriesRec.changed && !handoffsRec.changed) {
+        if (this.snapshot.status === 'ready' && groupUnchanged && !entriesRec.changed && !handoffsRec.changed && !userAsksRec.changed) {
           this.idlePolls += 1
           return
         }
@@ -680,6 +718,7 @@ export class GroupRoomSource implements GroupRoomSourceFace {
           group: groupUnchanged ? this.snapshot.group : raw.group,
           entries: entriesRec.items,
           ...(handoffsRec.items === undefined ? {} : { handoffs: handoffsRec.items }),
+          ...(userAsksRec.items === undefined ? {} : { userAsks: userAsksRec.items }),
           fetchedAt: Date.now(),
         }
         this.emit()

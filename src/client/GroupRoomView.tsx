@@ -102,6 +102,7 @@ import type {
   PanelGroupRecord,
   PanelGroupReplyPost,
   PanelGroupRoomEntry,
+  PanelGroupUserAsk,
   PanelGroupUserPost,
 } from './face.ts'
 
@@ -4257,6 +4258,15 @@ export interface GroupRoomViewProps {
   }) => Promise<{ readonly alreadyApproved: boolean; readonly noOp?: boolean }>
   /** Persist an `ignored` decision for a pending handoff (D116 #18). */
   readonly onIgnoreHandoff?: (groupId: string, handoffId: string) => Promise<void>
+  /** D151: Reply to a pending `ask_user` prompt via quick option button or quoted reply. */
+  readonly onReplyUserAsk?: (
+    askId: string,
+    text: string,
+    chosenOption?: string,
+    viaFocus?: boolean,
+  ) => Promise<void>
+  /** D151: Dismiss a pending `ask_user` prompt (`resolvedBy: 'user'`, zero wakes). */
+  readonly onDismissUserAsk?: (askId: string) => Promise<void>
   readonly onWakeTaskMember?: (groupId: string, taskId: string, targetChatId: string) => Promise<void>
   readonly onReadGroupQuota?: (groupId: string, refresh?: boolean) => Promise<import('./face.ts').PanelGroupQuotaResponse>
   /** Optional external locate request when the user clicks a running Bot's mini avatar in the left rail (D105 §0). */
@@ -4358,6 +4368,26 @@ function mapHandoffError(error: unknown, fallbackTargetName: string | undefined,
 const EMPTY_DOMAIN_SNAP = { status: 'loading' as const, tasksRevision: 0, tasks: [], deletedTasks: [], boards: [] }
 const EMPTY_DOMAIN_GET = () => EMPTY_DOMAIN_SNAP
 
+function formatClientAskQuotePrefix(question: string): string {
+  const singleLine = question.replace(/\s+/g, ' ').trim()
+  const clipped = singleLine.length > 80 ? `${singleLine.slice(0, 79)}…` : singleLine
+  return `↩ 回复你的提问: ${clipped}`
+}
+
+function attachAskQuoteToOutgoingText(text: string, ask: PanelGroupUserAsk, focusMode: boolean): string {
+  const quoteLine = formatClientAskQuotePrefix(ask.question)
+  if (text.includes(quoteLine)) return text
+  if (!focusMode) {
+    const leadingMention = /^(@[^\s]+(?:\s+|$))/.exec(text)
+    if (leadingMention !== null) {
+      const prefix = leadingMention[1]!
+      const rest = text.slice(prefix.length).trimStart()
+      return `${prefix.trimEnd()} ${quoteLine}\n${rest}`
+    }
+  }
+  return `${quoteLine}\n${text}`
+}
+
 /** Single-stream Group Room view for a workbench Group (D100 + D101-D continuous flow). */
 export function GroupRoomView({
   group,
@@ -4373,6 +4403,8 @@ export function GroupRoomView({
   onResetSession,
   onApproveHandoff,
   onIgnoreHandoff,
+  onReplyUserAsk,
+  onDismissUserAsk,
   onWakeTaskMember,
   onReadGroupQuota,
   locateRunningChat,
@@ -4440,11 +4472,16 @@ export function GroupRoomView({
     readonly serverSeq?: number
   } | undefined>(undefined)
 
-  // Reset expanded card & optimistic post when switching groups or toggling Focus Direct View (S1).
+  // D151: Pending `ask_user` quote currently attached to composer via clicking "回复".
+  const [replyingAsk, setReplyingAsk] = useState<PanelGroupUserAsk | undefined>(undefined)
+  const [focusAskBusy, setFocusAskBusy] = useState<ReadonlySet<string>>(() => new Set())
+
+  // Reset expanded card, optimistic post, and ask quote when switching groups or toggling Focus Direct View (S1).
   useEffect(() => {
     setExpandedState(undefined)
     setCollapsePausedFollow(false)
     setOptimisticPost(undefined)
+    setReplyingAsk(undefined)
   }, [focusChatId, group.id])
 
   const botsById = useMemo(() => new Map(bots.map(b => [b.id, b])), [bots])
@@ -5757,6 +5794,9 @@ export function GroupRoomView({
         setPostError(t('roomFileSteerUnsupported'))
         return
       }
+      const outgoingDirect = replyingAsk !== undefined && replyingAsk.fromChatId === targetId
+        ? attachAskQuoteToOutgoingText(trimmed, replyingAsk, true)
+        : trimmed
       const sentAt = Date.now()
       const baselineSeq = rawScopedEntries.length > 0 ? rawScopedEntries[rawScopedEntries.length - 1]!.seq : 0
       if (!isRunning) {
@@ -5767,7 +5807,7 @@ export function GroupRoomView({
             kind: 'post',
             at: sentAt,
             author: 'user',
-            text: trimmed,
+            text: outgoingDirect,
             mentions: [targetId],
             mentionNames: [focusedMember.name],
             direct: true,
@@ -5788,27 +5828,30 @@ export function GroupRoomView({
       setStatusNotice(undefined)
       try {
         if (isRunning && onSteerMember !== undefined) {
-          await onSteerMember(targetId, trimmed)
+          await onSteerMember(targetId, outgoingDirect)
         } else if (onSendDirectMessage !== undefined) {
           await (readyFiles.length > 0
-            ? onSendDirectMessage(targetId, trimmed, readyImages.length > 0 ? readyImages : undefined, readyFiles)
+            ? onSendDirectMessage(targetId, outgoingDirect, readyImages.length > 0 ? readyImages : undefined, readyFiles)
             : readyImages.length > 0
-              ? onSendDirectMessage(targetId, trimmed, readyImages)
-              : onSendDirectMessage(targetId, trimmed))
+              ? onSendDirectMessage(targetId, outgoingDirect, readyImages)
+              : onSendDirectMessage(targetId, outgoingDirect))
         } else {
           await (readyFiles.length > 0
-            ? onPostMessage(activeGroup.id, `@${focusedMember.name} ${trimmed}`, activeGroup.revision, [targetId], readyImages.length > 0 ? readyImages : undefined, readyFiles)
+            ? onPostMessage(activeGroup.id, `@${focusedMember.name} ${outgoingDirect}`, activeGroup.revision, [targetId], readyImages.length > 0 ? readyImages : undefined, readyFiles)
             : readyImages.length > 0
-              ? onPostMessage(activeGroup.id, `@${focusedMember.name} ${trimmed}`, activeGroup.revision, [targetId], readyImages)
-              : onPostMessage(activeGroup.id, `@${focusedMember.name} ${trimmed}`, activeGroup.revision, [targetId]))
+              ? onPostMessage(activeGroup.id, `@${focusedMember.name} ${outgoingDirect}`, activeGroup.revision, [targetId], readyImages)
+              : onPostMessage(activeGroup.id, `@${focusedMember.name} ${outgoingDirect}`, activeGroup.revision, [targetId]))
         }
         setDraft('')
+        setReplyingAsk(undefined)
         setStagedImages([])
         setStagedFiles([])
         setCursorPos(0)
         setMentionDismissedAt(undefined)
         setExplicitMentionPicks([])
         await source.refresh()
+        void source.domain?.refresh()
+        onRefreshGroup?.()
         scrollRoomToBottom()
       } catch (error: unknown) {
         setOptimisticPost(undefined)
@@ -5844,6 +5887,9 @@ export function GroupRoomView({
     const predictedTargets = parsedCheck.targets.length > 0
       ? parsedCheck.targets.filter(m => m.chat.inFlight === undefined).map(m => m.chatId)
       : (fallbackMember !== undefined && fallbackMember.chat.inFlight === undefined ? [fallbackMember.chatId] : [])
+    const outgoingText = replyingAsk !== undefined
+      ? attachAskQuoteToOutgoingText(trimmed, replyingAsk, false)
+      : trimmed
     const sentAt = Date.now()
     const baselineSeq = rawScopedEntries.length > 0 ? rawScopedEntries[rawScopedEntries.length - 1]!.seq : 0
     const optMentions = parsedCheck.targets.length > 0
@@ -5859,7 +5905,7 @@ export function GroupRoomView({
         kind: 'post',
         at: sentAt,
         author: 'user',
-        text: trimmed,
+        text: outgoingText,
         mentions: optMentions,
         ...(optMentionNames.length > 0 ? { mentionNames: optMentionNames } : {}),
         ...(readyImages.length > 0 ? { images: readyImages } : {}),
@@ -5884,7 +5930,7 @@ export function GroupRoomView({
       const res = readyFiles.length > 0
         ? await onPostMessage(
             activeGroup.id,
-            trimmed,
+            outgoingText,
             activeGroup.revision,
             activeExplicitMentionIds.length > 0 ? activeExplicitMentionIds : undefined,
             readyImages.length > 0 ? readyImages : undefined,
@@ -5893,20 +5939,23 @@ export function GroupRoomView({
         : readyImages.length > 0
           ? await onPostMessage(
               activeGroup.id,
-              trimmed,
+              outgoingText,
               activeGroup.revision,
               activeExplicitMentionIds.length > 0 ? activeExplicitMentionIds : undefined,
               readyImages,
             )
           : activeExplicitMentionIds.length > 0
-            ? await onPostMessage(activeGroup.id, trimmed, activeGroup.revision, activeExplicitMentionIds)
-            : await onPostMessage(activeGroup.id, trimmed, activeGroup.revision)
+            ? await onPostMessage(activeGroup.id, outgoingText, activeGroup.revision, activeExplicitMentionIds)
+            : await onPostMessage(activeGroup.id, outgoingText, activeGroup.revision)
       setDraft('')
+      setReplyingAsk(undefined)
       setStagedImages([])
       setStagedFiles([])
       setCursorPos(0)
       setMentionDismissedAt(undefined)
       setExplicitMentionPicks([])
+      void source.domain?.refresh()
+      onRefreshGroup?.()
       // Reconcile optimistic connecting cards against actual wokenChatIds & post.seq returned by host.
       const wokenSet = new Set(res.wokenChatIds)
       const createdPostSeq = res.post?.seq
@@ -6304,6 +6353,71 @@ export function GroupRoomView({
       throw new Error(mapHandoffError(error, undefined, t))
     }
   }, [activeGroup.id, onIgnoreHandoff, onRefreshGroup, source, t])
+
+  const pendingUserAsks = useMemo(
+    () => (domainSnapshot.userAsks ?? snapshot.userAsks ?? []).filter(a => a.state === 'pending'),
+    [domainSnapshot.userAsks, snapshot.userAsks],
+  )
+  const focusedPendingAsks = useMemo(
+    () => (focusedMember === undefined ? [] : pendingUserAsks.filter(a => a.fromChatId === focusedMember.chatId)),
+    [focusedMember, pendingUserAsks],
+  )
+  const handleFocusReplyUserAsk = useCallback((ask: PanelGroupUserAsk) => {
+    setReplyingAsk(ask)
+    if (focusedMember === undefined) {
+      const m = members.find(item => item.chatId === ask.fromChatId)
+      handleQuickReply(m?.botId, ask.fromChatId, ask.fromName)
+      return
+    }
+    requestAnimationFrame(() => {
+      const el = textareaRef.current
+      if (el !== null) {
+        el.focus()
+        el.setSelectionRange(el.value.length, el.value.length)
+      }
+    })
+  }, [focusedMember, handleQuickReply, members])
+  const handleReplyUserAsk = useCallback(async (
+    askId: string,
+    text: string,
+    chosenOption?: string,
+    viaFocus?: boolean,
+  ) => {
+    if (onReplyUserAsk === undefined) return
+    setFocusAskBusy(prev => new Set(prev).add(askId))
+    try {
+      await onReplyUserAsk(askId, text, chosenOption, viaFocus)
+      setReplyingAsk(prev => (prev?.askId === askId ? undefined : prev))
+      void source.refresh()
+      void source.domain?.refresh()
+      onRefreshGroup?.()
+    } finally {
+      setFocusAskBusy(prev => {
+        if (!prev.has(askId)) return prev
+        const next = new Set(prev)
+        next.delete(askId)
+        return next
+      })
+    }
+  }, [onRefreshGroup, onReplyUserAsk, source])
+  const handleDismissUserAsk = useCallback(async (askId: string) => {
+    if (onDismissUserAsk === undefined) return
+    setFocusAskBusy(prev => new Set(prev).add(askId))
+    try {
+      await onDismissUserAsk(askId)
+      setReplyingAsk(prev => (prev?.askId === askId ? undefined : prev))
+      void source.refresh()
+      void source.domain?.refresh()
+      onRefreshGroup?.()
+    } finally {
+      setFocusAskBusy(prev => {
+        if (!prev.has(askId)) return prev
+        const next = new Set(prev)
+        next.delete(askId)
+        return next
+      })
+    }
+  }, [onDismissUserAsk, onRefreshGroup, source])
 
   const handleWakeTaskMember = useCallback(async (task: import('./face.ts').PanelGroupTask, targetChatId: string) => {
     if (onWakeTaskMember === undefined) return
@@ -6799,6 +6913,26 @@ export function GroupRoomView({
                   <h2 style={styles.heading} title={focusedMember.name} data-room-title="">{focusedMember.name}</h2>
                 </>
               )}
+              {focusedPendingAsks.length > 0 ? (
+                <span
+                  data-focus-waiting-badge=""
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '1px 7px',
+                    borderRadius: 999,
+                    fontSize: FONT_SIZE_MICRO,
+                    fontWeight: 600,
+                    lineHeight: '16px',
+                    color: 'var(--dsw-alias-state-warn-label)',
+                    background: 'var(--dsw-alias-state-warn-background-muted, rgba(245, 158, 11, 0.14))',
+                    flex: 'none',
+                  }}
+                >
+                  {t('decisionUserAskBadge')}
+                </span>
+              ) : null}
               {settings !== undefined ? (
                 <div ref={focusSettingsRef} style={{ position: 'relative', display: 'inline-flex', marginLeft: 4 }}>
                   <button
@@ -7001,6 +7135,104 @@ export function GroupRoomView({
 
       <div style={styles.roomBodySplit} data-room-body-split="">
           <div style={styles.roomMainCol} data-room-main-col="">
+            {focusedMember !== undefined && focusedPendingAsks.length > 0 ? (
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  padding: '8px 16px',
+                  borderBottom: '1px solid var(--dsw-alias-border-l4)',
+                  background: 'var(--dsw-alias-state-warn-background-muted, rgba(245, 158, 11, 0.08))',
+                  flex: 'none',
+                }}
+                data-focus-user-ask-list=""
+              >
+                {focusedPendingAsks.map(ask => {
+                  const busy = focusAskBusy.has(ask.askId)
+                  return (
+                    <div
+                      key={ask.askId}
+                      data-focus-user-ask-banner={ask.askId}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        border: '1px solid var(--dsw-alias-border-l3)',
+                        borderLeft: '2px solid var(--dsw-alias-state-warn-primary)',
+                        background: 'var(--dsw-alias-surface-primary)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                        <span
+                          style={{
+                            flex: 'none',
+                            fontSize: FONT_SIZE_MICRO,
+                            fontWeight: 600,
+                            lineHeight: '16px',
+                            padding: '0 5px',
+                            borderRadius: 4,
+                            color: 'var(--dsw-alias-state-warn-label)',
+                            background: 'var(--dsw-alias-state-warn-background-muted, rgba(245, 158, 11, 0.14))',
+                          }}
+                        >
+                          {t('decisionUserAskBadge')}
+                        </span>
+                        <span style={{ fontSize: FONT_SIZE_SMALL, fontWeight: 500, color: 'var(--dsw-alias-label-primary)', minWidth: 0, flex: 1 }}>
+                          {ask.question}
+                        </span>
+                      </div>
+                      {ask.context !== undefined && ask.context.trim() !== '' ? (
+                        <p style={{ margin: 0, fontSize: FONT_SIZE_MICRO, lineHeight: '16px', color: 'var(--dsw-alias-label-secondary)' }}>
+                          {ask.context}
+                        </p>
+                      ) : null}
+                      {ask.options !== undefined && ask.options.length > 0 ? (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                          {ask.options.map((opt, idx) => (
+                            <Button
+                              key={`${ask.askId}:focus-opt:${idx}`}
+                              size="sm"
+                              variant="outline"
+                              disabled={busy || onReplyUserAsk === undefined}
+                              data-user-ask-option={idx}
+                              onClick={() => { void handleReplyUserAsk(ask.askId, opt, opt, true) }}
+                            >
+                              {opt}
+                            </Button>
+                          ))}
+                        </div>
+                      ) : null}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <Button
+                          size="sm"
+                          variant={ask.options !== undefined && ask.options.length > 0 ? 'outline' : 'primary'}
+                          disabled={busy}
+                          data-user-ask-reply={ask.askId}
+                          onClick={() => { handleFocusReplyUserAsk(ask) }}
+                        >
+                          {busy ? t('userAskReplyingAction') : t('userAskReplyAction')}
+                        </Button>
+                        {onDismissUserAsk !== undefined ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={busy}
+                            style={GHOST_LINK_STYLE}
+                            data-user-ask-dismiss={ask.askId}
+                            onClick={() => { void handleDismissUserAsk(ask.askId) }}
+                          >
+                            {t('userAskDismissAction')}
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            ) : null}
             <div style={styles.scrollFrame} data-chat-following-tail={roomScroll.followingTail ? '' : undefined}>
               {expandedKey !== undefined && expandedHeaderPinned && expandedCardMeta !== undefined ? (
                 <div style={styles.floatingCollapseBar} data-room-pinned-collapse-bar="">
@@ -7328,6 +7560,38 @@ export function GroupRoomView({
               ))}
             </div>
           ) : null}
+          {replyingAsk !== undefined ? (
+            <div
+              data-room-ask-quote={replyingAsk.askId}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                padding: '4px 8px',
+                borderRadius: 6,
+                borderLeft: '2px solid var(--dsw-alias-state-warn-primary)',
+                background: 'var(--dsw-alias-state-warn-background-muted, rgba(245, 158, 11, 0.10))',
+                fontSize: FONT_SIZE_MICRO,
+                lineHeight: '16px',
+                color: 'var(--dsw-alias-label-secondary)',
+                marginBottom: 4,
+              }}
+            >
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0, flex: 1 }}>
+                {t('userAskQuoteBanner', { name: replyingAsk.fromName, question: replyingAsk.question })}
+              </span>
+              <button
+                type="button"
+                aria-label={t('userAskQuoteDismissAria')}
+                data-room-ask-quote-dismiss=""
+                onClick={() => { setReplyingAsk(undefined) }}
+                style={{ border: 'none', background: 'transparent', color: 'var(--dsw-alias-label-tertiary)', cursor: 'pointer', padding: 0, fontSize: FONT_SIZE_MICRO, lineHeight: 1, flex: 'none' }}
+              >
+                ×
+              </button>
+            </div>
+          ) : null}
           <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8, width: '100%', minWidth: 0 }}>
           <textarea
             ref={textareaRef}
@@ -7554,6 +7818,9 @@ export function GroupRoomView({
             onApproveTaskHandoff={onApproveHandoff === undefined ? undefined : handleApproveTaskHandoff}
             onApprovePendingHandoff={onApproveHandoff === undefined ? undefined : handleApprovePendingHandoff}
             onIgnorePendingHandoff={onIgnoreHandoff === undefined ? undefined : handleIgnorePendingHandoff}
+            onReplyUserAsk={onReplyUserAsk === undefined ? undefined : (askId, text, chosenOption) => handleReplyUserAsk(askId, text, chosenOption, focusedMember !== undefined)}
+            onFocusReplyUserAsk={handleFocusReplyUserAsk}
+            onDismissUserAsk={onDismissUserAsk === undefined ? undefined : handleDismissUserAsk}
             onWakeTaskMember={onWakeTaskMember === undefined ? undefined : handleWakeTaskMember}
             onClearBoard={source.clearBoard}
             onPurgeTask={handlePurgeTask}

@@ -41,6 +41,7 @@ import type {
   PanelGroupReplyPost,
   PanelGroupTask,
   PanelGroupTurnActivity,
+  PanelGroupUserAsk,
 } from './face.ts'
 import type { PanelTranslate } from './locales.ts'
 import {
@@ -656,6 +657,9 @@ const styles = {
     minWidth: 0,
   },
   decisionRoute: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 5,
     fontSize: FONT_SIZE_SMALL,
     fontWeight: 500,
     lineHeight: '18px',
@@ -665,6 +669,42 @@ const styles = {
     whiteSpace: 'nowrap',
     minWidth: 0,
     flex: 1,
+  },
+  decisionKindPrefixAsk: {
+    flex: 'none',
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 600,
+    lineHeight: '16px',
+    padding: '0 5px',
+    borderRadius: 4,
+    color: 'var(--dsw-alias-state-warn-label)',
+    background: 'var(--dsw-alias-state-warn-background-muted, rgba(245, 158, 11, 0.14))',
+  },
+  decisionKindPrefixHandoff: {
+    flex: 'none',
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 500,
+    lineHeight: '16px',
+    padding: '0 5px',
+    borderRadius: 4,
+    color: 'var(--dsw-alias-label-secondary)',
+    background: 'var(--dsw-alias-fill-secondary)',
+  },
+  userAskOptionsRow: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: 5,
+    minWidth: 0,
+  },
+  userAskOptionBtn: {
+    maxWidth: '100%',
+    height: 'auto',
+    minHeight: 24,
+    padding: '3px 8px',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    whiteSpace: 'normal',
+    textAlign: 'left',
   },
   decisionTime: {
     flex: 'none',
@@ -1811,6 +1851,12 @@ export interface SharedDomainPanelProps {
   readonly onApprovePendingHandoff?: (handoff: PanelGroupHandoff, options?: { readonly manualOverride?: boolean; readonly assistOnly?: boolean }) => Promise<void>
   /** Persist an `ignored` decision for a pending handoff (D116 #18). */
   readonly onIgnorePendingHandoff?: (handoffId: string) => Promise<void>
+  /** Quick option click reply to a pending `ask_user` prompt (D151). */
+  readonly onReplyUserAsk?: (askId: string, text: string, chosenOption?: string) => Promise<void>
+  /** Focus the composer targeting the asking Bot with a quoted ask banner (D151). */
+  readonly onFocusReplyUserAsk?: (ask: PanelGroupUserAsk) => void
+  /** Dismiss a pending `ask_user` prompt (`resolvedBy: 'user'`, zero wakes, D151). */
+  readonly onDismissUserAsk?: (askId: string) => Promise<void>
   /** Human-initiated Kanban task wake / reassign (D149 Scheme A: decoupled from pending handoffs). */
   readonly onWakeTaskMember?: (task: PanelGroupTask, targetChatId: string) => Promise<void>
   readonly onClearBoard?: (chatId: string) => Promise<void>
@@ -1840,6 +1886,9 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   onApproveTaskHandoff,
   onApprovePendingHandoff,
   onIgnorePendingHandoff,
+  onReplyUserAsk,
+  onFocusReplyUserAsk,
+  onDismissUserAsk,
   onWakeTaskMember,
   onClearBoard,
   onPurgeTask,
@@ -1869,6 +1918,8 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   const [approvingHandoffs, setApprovingHandoffs] = useState<ReadonlySet<string>>(() => new Set())
   const [ignoringHandoffs, setIgnoringHandoffs] = useState<ReadonlySet<string>>(() => new Set())
   const [handoffErrors, setHandoffErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const [busyUserAsks, setBusyUserAsks] = useState<ReadonlySet<string>>(() => new Set())
+  const [userAskErrors, setUserAskErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
   /** D138: Non-transient approve rejections latch the button disabled with reason until task/handoff state changes. */
   const [rejectedHandoffs, setRejectedHandoffs] = useState<ReadonlyMap<string, {
     readonly reason: string
@@ -2164,12 +2215,16 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
     () => (snap.handoffs ?? []).filter(h => h.state === 'pending'),
     [snap.handoffs],
   )
+  const pendingUserAsks = useMemo(
+    () => (snap.userAsks ?? []).filter(a => a.state === 'pending'),
+    [snap.userAsks],
+  )
   const closedTaskIds = useMemo(
     () => new Set(allTasks.filter(item => item.deletedAt !== undefined || item.status === 'done').map(item => item.id)),
     [allTasks],
   )
-  // D149 Scheme A: Top "待你拍板" holds ONLY actionable handoff proposals (`pending` + non-closed `expired`).
-  // Ignored / bot-declined / static blocked tasks NEVER resurrect here as buttonless zombie cards.
+  // D149 Scheme A + D151: Top "待你拍板" holds actionable handoff proposals (`pending` + non-closed `expired`)
+  // AND pending Bot `ask_user` prompts ("等你回复"). Ignored / bot-declined / static blocked tasks NEVER resurrect here.
   const expiredHandoffs = useMemo(
     () => (snap.handoffs ?? []).filter(
       h => h.state === 'expired' && (h.taskId === undefined || h.taskId === '' || !closedTaskIds.has(h.taskId)),
@@ -2187,7 +2242,59 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
     }
     return map
   }, [pendingHandoffs])
-  const decisionCount = pendingHandoffs.length + expiredHandoffs.length
+  const decisionCount = pendingUserAsks.length + pendingHandoffs.length + expiredHandoffs.length
+
+  const handleReplyUserAskOption = useCallback((askId: string, optionText: string) => {
+    if (onReplyUserAsk === undefined || busyUserAsks.has(askId)) return
+    setBusyUserAsks(prev => new Set(prev).add(askId))
+    setUserAskErrors(prev => {
+      if (!prev.has(askId)) return prev
+      const next = new Map(prev)
+      next.delete(askId)
+      return next
+    })
+    void onReplyUserAsk(askId, optionText, optionText)
+      .catch((error: unknown) => {
+        const msg = error instanceof Error && error.message.trim() !== ''
+          ? error.message
+          : t('userAskReplyFailed')
+        setUserAskErrors(prev => new Map(prev).set(askId, msg))
+      })
+      .finally(() => {
+        setBusyUserAsks(prev => {
+          if (!prev.has(askId)) return prev
+          const next = new Set(prev)
+          next.delete(askId)
+          return next
+        })
+      })
+  }, [busyUserAsks, onReplyUserAsk, t])
+
+  const handleDismissUserAsk = useCallback((askId: string) => {
+    if (onDismissUserAsk === undefined || busyUserAsks.has(askId)) return
+    setBusyUserAsks(prev => new Set(prev).add(askId))
+    setUserAskErrors(prev => {
+      if (!prev.has(askId)) return prev
+      const next = new Map(prev)
+      next.delete(askId)
+      return next
+    })
+    void onDismissUserAsk(askId)
+      .catch((error: unknown) => {
+        const msg = error instanceof Error && error.message.trim() !== ''
+          ? error.message
+          : t('userAskReplyFailed')
+        setUserAskErrors(prev => new Map(prev).set(askId, msg))
+      })
+      .finally(() => {
+        setBusyUserAsks(prev => {
+          if (!prev.has(askId)) return prev
+          const next = new Set(prev)
+          next.delete(askId)
+          return next
+        })
+      })
+  }, [busyUserAsks, onDismissUserAsk, t])
   const attentionNotices = snap.attentionNotices ?? []
 
   // D116 Block C: When switching into a group with pending decisions, calmly scroll to & highlight
@@ -2280,6 +2387,88 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
               <span style={styles.decisionTitle}>{t('decisionSectionHeading')}</span>
               <span style={styles.decisionCount} data-decision-badge="">({decisionCount})</span>
             </div>
+            {pendingUserAsks.map((ask) => {
+              const busy = busyUserAsks.has(ask.askId)
+              const errMsg = userAskErrors.get(ask.askId)
+              return (
+                <div
+                  key={ask.askId}
+                  className="acp-task-blocked-surface"
+                  style={styles.decisionCard}
+                  data-decision-user-ask={ask.askId}
+                  data-decision-from={ask.fromChatId}
+                >
+                  <div style={styles.decisionTopRow}>
+                    <span style={styles.decisionRoute} title={`${t('decisionUserAskBadge')} ${ask.fromName}`}>
+                      <span style={styles.decisionKindPrefixAsk} data-decision-kind-prefix="user-ask">
+                        {t('decisionUserAskBadge')}
+                      </span>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {ask.fromName}
+                      </span>
+                    </span>
+                    <span style={styles.decisionTime} title={formatTurnTimeTitle(t, { at: ask.createdAt }, now)}>
+                      {formatTurnTime(t, { at: ask.createdAt }, now)}
+                    </span>
+                  </div>
+                  <div style={styles.decisionStructuredBody}>
+                    <p style={styles.decisionSummaryLine} data-user-ask-question={ask.askId} title={ask.question}>
+                      {ask.question}
+                    </p>
+                    {ask.context !== undefined && ask.context.trim() !== '' ? (
+                      <p style={styles.decisionContextLine} data-user-ask-context={ask.askId} title={ask.context}>
+                        {ask.context}
+                      </p>
+                    ) : null}
+                  </div>
+                  {ask.options !== undefined && ask.options.length > 0 ? (
+                    <div style={styles.userAskOptionsRow} data-user-ask-options={ask.askId}>
+                      {ask.options.map((opt, idx) => (
+                        <Button
+                          key={`${ask.askId}:opt:${idx}`}
+                          size="sm"
+                          variant="outline"
+                          disabled={busy || onReplyUserAsk === undefined}
+                          style={styles.userAskOptionBtn}
+                          data-user-ask-option={idx}
+                          onClick={() => { handleReplyUserAskOption(ask.askId, opt) }}
+                        >
+                          {opt}
+                        </Button>
+                      ))}
+                    </div>
+                  ) : null}
+                  {errMsg !== undefined ? (
+                    <p style={styles.errorText} role="alert">{errMsg}</p>
+                  ) : null}
+                  <div style={styles.decisionActionsRow}>
+                    {onFocusReplyUserAsk !== undefined ? (
+                      <Button
+                        size="sm"
+                        variant={ask.options !== undefined && ask.options.length > 0 ? 'outline' : 'primary'}
+                        disabled={busy}
+                        data-user-ask-reply={ask.askId}
+                        onClick={() => { onFocusReplyUserAsk(ask) }}
+                      >
+                        {busy ? t('userAskReplyingAction') : t('userAskReplyAction')}
+                      </Button>
+                    ) : null}
+                    {onDismissUserAsk !== undefined ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        style={GHOST_LINK_STYLE}
+                        data-user-ask-dismiss={ask.askId}
+                        onClick={() => { handleDismissUserAsk(ask.askId) }}
+                      >
+                        {t('userAskDismissAction')}
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              )
+            })}
             {pendingHandoffs.map((h) => {
               const member = handoffMemberById.get(h.targetChatId)
               const avail = snap.memberAvailability?.[h.targetChatId]
@@ -2326,7 +2515,12 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                 >
                   <div style={styles.decisionTopRow}>
                     <span style={styles.decisionRoute} title={`${h.fromName} → ${h.targetName}`}>
-                      {h.fromName} → {h.targetName}
+                      <span style={styles.decisionKindPrefixHandoff} data-decision-kind-prefix="handoff">
+                        {t('decisionHandoffBadge')}
+                      </span>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {h.fromName} → {h.targetName}
+                      </span>
                     </span>
                     <span style={styles.decisionTime} title={formatTurnTimeTitle(t, { at: h.createdAt }, now)}>
                       {formatTurnTime(t, { at: h.createdAt }, now)}
@@ -2459,7 +2653,12 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                 >
                   <div style={styles.decisionTopRow}>
                     <span style={styles.decisionRoute} title={`${h.fromName} → ${h.targetName}`}>
-                      {h.fromName} → {h.targetName}
+                      <span style={styles.decisionKindPrefixHandoff} data-decision-kind-prefix="handoff">
+                        {t('decisionHandoffBadge')}
+                      </span>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {h.fromName} → {h.targetName}
+                      </span>
                     </span>
                     <span style={styles.decisionTime} title={formatTurnTimeTitle(t, { at: h.createdAt }, now)}>
                       {formatTurnTime(t, { at: h.createdAt }, now)}

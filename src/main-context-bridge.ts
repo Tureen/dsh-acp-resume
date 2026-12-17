@@ -75,6 +75,7 @@ const GROUP_DOMAIN_TOOL_NAMES = new Set([
   'propose_handoff',
   'claim_handoff',
   'decline_handoff',
+  'ask_user',
 ])
 
 /** MCP tool definitions exposed exclusively to D100/D101 group members (never companion chats). */
@@ -367,6 +368,31 @@ export const GROUP_CONTEXT_MCP_TOOLS = [
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: 'ask_user',
+    description: 'Ask the human user for a decision, clarification, or preference when you must stop and wait for their reply (never wakes any peer bot; alerts the user in "待你拍板" / Focus Direct). Provide a clear question (<= 300 chars), optional brief context (<= 400 chars), and optional quick-reply options (<= 4 short choices, each <= 40 chars). Do NOT call this for polite closing remarks like "let me know if you need anything else".',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', minLength: 1, maxLength: 300, description: 'Required concise question or decision needed from the human user (<= 300 chars).' },
+        context: { type: 'string', maxLength: 400, description: 'Optional brief context/trade-off explaining why you need the user to decide (<= 400 chars).' },
+        options: {
+          type: 'array',
+          maxItems: 4,
+          items: { type: 'string', minLength: 1, maxLength: 40 },
+          description: 'Optional up to 4 short quick-reply choices (each <= 40 chars) that the user can click to reply in one step.',
+        },
+      },
+      required: ['question'],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
       openWorldHint: false,
     },
   },
