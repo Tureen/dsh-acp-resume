@@ -219,9 +219,10 @@ export interface AcpConnection {
    * Queue a steering message into the running turn using the connection's
    * steer mechanism (`_session/steer`, concurrent `session/prompt` handoff for
    * agy >= 1.5.0, or Codex `turn/steer`). Does not start or settle a turn.
+   * Optional `extraBlocks` (`resource` / `image`) are sent on `prompt-handoff` and fail closed on `_session/steer` (D157).
    * @throws {AcpSteerUnsupportedError} the backend does not support steering.
    */
-  steer(message: string): Promise<AcpSteerResult>
+  steer(message: string, extraBlocks?: readonly AcpContentBlock[]): Promise<AcpSteerResult>
   /**
    * Codex connections only (D28): the read-only `account/read` reply, raw.
    * Absent on ACP connections.
@@ -1588,7 +1589,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
     observeOutcome,
     notifyCancel: requestCancel,
     dispose,
-    async steer(message: string): Promise<AcpSteerResult> {
+    async steer(message: string, extraBlocks?: readonly AcpContentBlock[]): Promise<AcpSteerResult> {
       if (spec.steerMode === 'unsupported') {
         throw new AcpSteerUnsupportedError()
       }
@@ -1597,6 +1598,10 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
         if (turn === undefined || turn.settled) {
           throw new Error('acp-resume: no turn is in flight to steer')
         }
+        const promptBlocks: AcpContentBlock[] = []
+        if (message !== '') promptBlocks.push({ type: 'text', text: message })
+        if (extraBlocks !== undefined && extraBlocks.length > 0) promptBlocks.push(...extraBlocks)
+        if (promptBlocks.length === 0) promptBlocks.push({ type: 'text', text: '' })
         const runHandoff = async (): Promise<AcpSteerResult> => {
           if (turn.settled || activeTurn !== turn) {
             throw new Error('acp-resume: no turn is in flight to steer')
@@ -1607,7 +1612,7 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
           try {
             const nextReq = agent.request(methods.agent.session.prompt, {
               sessionId,
-              prompt: [{ type: 'text', text: message }],
+              prompt: promptBlocks,
             }) as Promise<PromptReply>
             // Swallow late rejection if this request is later abandoned on cancel or error.
             nextReq.catch(() => {})
@@ -1650,6 +1655,9 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
         const chained = turn.steerChain.then(runHandoff, runHandoff)
         turn.steerChain = chained.then(() => undefined, () => undefined)
         return chained
+      }
+      if (extraBlocks !== undefined && extraBlocks.length > 0) {
+        throw new Error('acp-resume: _session/steer transport does not support attachment or image blocks')
       }
       let reply: unknown
       try {

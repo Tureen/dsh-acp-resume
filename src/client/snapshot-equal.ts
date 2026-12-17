@@ -75,6 +75,7 @@ export function chatEqual(a: PanelChat, b: PanelChat): boolean {
     && a.instance === b.instance
     && a.remoteDelete === b.remoteDelete
     && a.steer === b.steer
+    && a.steerWithAttachments === b.steerWithAttachments
     && a.direct === b.direct
     && a.mainContextUnavailable === b.mainContextUnavailable
     && a.botId === b.botId
@@ -87,6 +88,7 @@ export function chatEqual(a: PanelChat, b: PanelChat): boolean {
     && a.variant === b.variant
     && a.variantLabel === b.variantLabel
     && a.effectiveCapabilities?.image === b.effectiveCapabilities?.image
+    && a.effectiveCapabilities?.embeddedContext === b.effectiveCapabilities?.embeddedContext
     && a.effectiveCapabilities?.systemPrompt === b.effectiveCapabilities?.systemPrompt
     && a.effectiveCapabilities?.mcpHttp === b.effectiveCapabilities?.mcpHttp
     && a.effectiveCapabilities?.mcp === b.effectiveCapabilities?.mcp

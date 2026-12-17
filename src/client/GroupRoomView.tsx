@@ -689,8 +689,14 @@ export function mapRoomPostError(error: unknown, t: PanelTranslate): string {
     const code = Reflect.get(error, 'code')
     if (code === 'acp-resume/post-too-long') return t('roomPostTooLong')
     if (code === 'acp-resume/chat-busy') return t('roomRetryBusy')
-    if (code === 'acp-resume/image-steer-unsupported') return t('roomImageSteerUnsupported')
     const details = Reflect.get(error, 'details') as Record<string, unknown> | undefined
+    const backendName = typeof details?.['backend'] === 'string' && details['backend'].trim() !== '' ? details['backend'].trim() : undefined
+    if (code === 'acp-resume/image-steer-unsupported') {
+      return backendName !== undefined ? t('roomImageSteerUnsupportedByBackend', { backend: backendName }) : t('roomImageSteerUnsupported')
+    }
+    if (code === 'acp-resume/file-steer-unsupported') {
+      return backendName !== undefined ? t('roomFileSteerUnsupportedByBackend', { backend: backendName }) : t('roomFileSteerUnsupported')
+    }
     if (code === 'acp-resume/group-image-error') {
       const reason = typeof details?.['reason'] === 'string' ? details['reason'] : ''
       if (reason === 'too-large') return t('roomImageTooLarge', { name: '' })
@@ -705,9 +711,6 @@ export function mapRoomPostError(error: unknown, t: PanelTranslate): string {
       if (reason === 'unsupported-backend') return t('roomFileUnsupportedByBackend')
       if (reason === 'not-found') return t('roomFileExpiredError')
       return t('roomFileUploadFailed')
-    }
-    if (code === 'acp-resume/file-steer-unsupported') {
-      return t('roomFileSteerUnsupported')
     }
     if (code === 'acp-resume/unknown-mention') {
       const mention = typeof details?.['mention'] === 'string' && details['mention'] !== '' ? details['mention'] : ''
@@ -4314,8 +4317,13 @@ export interface GroupRoomViewProps {
     images?: readonly import('./face.ts').PanelGroupPostImage[],
     files?: readonly import('./face.ts').PanelGroupPostFile[],
   ) => Promise<unknown>
-  /** S1 (D107): Mid-turn steer for the focused Bot when running in Focus Direct View. */
-  readonly onSteerMember?: (chatId: string, text: string) => Promise<unknown>
+  /** S1 (D107/D157): Mid-turn steer for the focused Bot when running in Focus Direct View. */
+  readonly onSteerMember?: (
+    chatId: string,
+    text: string,
+    images?: readonly import('./face.ts').PanelGroupPostImage[],
+    files?: readonly import('./face.ts').PanelGroupPostFile[],
+  ) => Promise<unknown>
   /** S1 (D107): Load read-only `MEMORY.md` for the focused Bot in the Shared Domain right rail. */
   readonly readBotMemory?: (botId: string) => Promise<string>
   /** S1 + R1 2A: Compact single-row model/effort settings popover in Focus Direct View header. */
@@ -5200,20 +5208,65 @@ export function GroupRoomView({
       if (virt === null || sc === null) return
       const scrollTop = sc.scrollTop
       const viewportHeight = sc.clientHeight
-      for (const vi of virt.getVirtualItems()) {
-        const item = flowItems[vi.index]
-        if (item === undefined || item.kind !== 'reply') continue
-        if (!isMemberReplyCardVisible({ start: vi.start, size: vi.size }, scrollTop, viewportHeight)) continue
-        const cur = Math.max(currentGroupMap[item.entry.chatId] ?? 0, updates[item.entry.chatId] ?? 0)
-        if (item.entry.seq > cur) {
-          updates[item.entry.chatId] = item.entry.seq
+      const scRect = sc.getBoundingClientRect()
+      const virtualItems = virt.getVirtualItems()
+      const measurements = virt.measurementsCache
+      for (const [chatId, info] of latestReplyByMember) {
+        if (info.seq <= (currentGroupMap[chatId] ?? 0)) continue
+        let visible = false
+        if (scRect.height > 0) {
+          const escaped = info.flowKey.replaceAll('\\', '\\\\').replaceAll('"', '\\"')
+          const rowEl = sc.querySelector<HTMLElement>(`[data-virtual-key="${escaped}"]`)
+          if (rowEl !== null) {
+            const rowRect = rowEl.getBoundingClientRect()
+            if (rowRect.height > 0) {
+              visible = isMemberReplyCardVisible(
+                { start: rowRect.top - scRect.top, size: rowRect.height },
+                0,
+                scRect.height,
+              )
+            }
+          }
+        }
+        if (!visible) {
+          const matched = measurements?.[info.flowIndex] ?? virtualItems.find(vi => vi.index === info.flowIndex)
+          if (matched !== undefined) {
+            visible = isMemberReplyCardVisible(
+              { start: matched.start, size: matched.size },
+              scrollTop,
+              viewportHeight,
+            )
+          }
+        }
+        if (visible) {
+          updates[chatId] = info.seq
         }
       }
     }
     if (Object.keys(updates).length > 0) {
       setMemberSeenStore(writeGroupMemberSeenSeqs(activeGroup.id, updates))
     }
-  }, [activeGroup.id, docVisible, flowItems, focusedMember, latestReplyByMember, roomScroll.scrollRef, snapshot.status, tabVisible])
+  }, [activeGroup.id, docVisible, focusedMember, latestReplyByMember, roomScroll.scrollRef, snapshot.status, tabVisible])
+
+  const syncVisibleMemberRafRef = useRef<number | undefined>(undefined)
+  const syncVisibleMemberRepliesRef = useRef(syncVisibleMemberReplies)
+  syncVisibleMemberRepliesRef.current = syncVisibleMemberReplies
+  const scheduleVisibleMemberSync = useCallback(() => {
+    syncVisibleMemberRepliesRef.current()
+    if (typeof requestAnimationFrame !== 'function') return
+    if (syncVisibleMemberRafRef.current !== undefined) {
+      cancelAnimationFrame(syncVisibleMemberRafRef.current)
+    }
+    syncVisibleMemberRafRef.current = requestAnimationFrame(() => {
+      syncVisibleMemberRafRef.current = undefined
+      syncVisibleMemberRepliesRef.current()
+    })
+  }, [])
+  useEffect(() => () => {
+    if (syncVisibleMemberRafRef.current !== undefined && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(syncVisibleMemberRafRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     syncVisibleMemberReplies()
@@ -5311,8 +5364,8 @@ export function GroupRoomView({
   const handleRoomScroll = useCallback(() => {
     roomScroll.onScroll()
     syncExpandedHeaderPinned()
-    syncVisibleMemberReplies()
-  }, [roomScroll, syncExpandedHeaderPinned, syncVisibleMemberReplies])
+    scheduleVisibleMemberSync()
+  }, [roomScroll, scheduleVisibleMemberSync, syncExpandedHeaderPinned])
 
   const scrollRoomToBottom = useCallback(() => {
     setCollapsePausedFollow(false)
@@ -5813,6 +5866,34 @@ export function GroupRoomView({
     return undefined
   }, [imageTargetMembers, t])
 
+  // D157: Proactive pre-send notice whenever files/images are staged while an active target is running
+  // on a backend whose steer transport cannot carry content blocks (e.g. `_session/steer` vs `prompt-handoff`).
+  const steerAttachmentNotice = useMemo<string | undefined>(() => {
+    const hasFiles = stagedFiles.length > 0
+    const hasImages = stagedImages.length > 0
+    if (!hasFiles && !hasImages) return undefined
+    for (const member of imageTargetMembers) {
+      const running = member.chat.inFlight !== undefined || optimisticPending.has(member.chatId)
+      if (!running) continue
+      if (member.chat.steerWithAttachments === true) continue
+      const backendLabel = (member.backendDisplay ?? member.chat.backendDisplay ?? '').trim()
+      if (hasFiles && hasImages) {
+        return backendLabel !== ''
+          ? t('roomMediaSteerUnsupportedByBackend', { backend: backendLabel })
+          : t('roomFileSteerUnsupported')
+      }
+      if (hasFiles) {
+        return backendLabel !== ''
+          ? t('roomFileSteerUnsupportedByBackend', { backend: backendLabel })
+          : t('roomFileSteerUnsupported')
+      }
+      return backendLabel !== ''
+        ? t('roomImageSteerUnsupportedByBackend', { backend: backendLabel })
+        : t('roomImageSteerUnsupported')
+    }
+    return undefined
+  }, [imageTargetMembers, optimisticPending, stagedFiles.length, stagedImages.length, t])
+
   const attachButtonDisabled = onUploadFile !== undefined
     ? (imageDisabledReason !== undefined && fileDisabledReason !== undefined)
     : imageDisabledReason !== undefined
@@ -5927,19 +6008,26 @@ export function GroupRoomView({
       setPostError(fileDisabledReason)
       return
     }
+    if (steerAttachmentNotice !== undefined) {
+      setPostError(steerAttachmentNotice)
+      return
+    }
     if (activeQuery !== undefined) setMentionDismissedAt(activeQuery.start)
 
     // S1 (D107): In Focus Direct View, ALWAYS address ONLY `focusedMember` via `onSendDirectMessage` (tags `direct: true`)
-    // or steer it if currently running.
+    // or steer it if currently running (with images/files when `steerWithAttachments === true`, D157).
     if (focusedMember !== undefined) {
       const targetId = focusedMember.chatId
       const isRunning = focusedMember.chat.inFlight !== undefined
-      if (isRunning && readyImages.length > 0) {
-        setPostError(t('roomImageSteerUnsupported'))
+      const supportsBlockSteer = focusedMember.chat.steerWithAttachments === true
+      if (isRunning && !supportsBlockSteer && readyImages.length > 0) {
+        const backendLabel = (focusedMember.backendDisplay ?? focusedMember.chat.backendDisplay ?? '').trim()
+        setPostError(backendLabel !== '' ? t('roomImageSteerUnsupportedByBackend', { backend: backendLabel }) : t('roomImageSteerUnsupported'))
         return
       }
-      if (isRunning && readyFiles.length > 0) {
-        setPostError(t('roomFileSteerUnsupported'))
+      if (isRunning && !supportsBlockSteer && readyFiles.length > 0) {
+        const backendLabel = (focusedMember.backendDisplay ?? focusedMember.chat.backendDisplay ?? '').trim()
+        setPostError(backendLabel !== '' ? t('roomFileSteerUnsupportedByBackend', { backend: backendLabel }) : t('roomFileSteerUnsupported'))
         return
       }
       const outgoingDirect = replyingAsk !== undefined && replyingAsk.fromChatId === targetId
@@ -5976,7 +6064,14 @@ export function GroupRoomView({
       setStatusNotice(undefined)
       try {
         if (isRunning && onSteerMember !== undefined) {
-          await onSteerMember(targetId, outgoingDirect)
+          await (readyFiles.length > 0 || readyImages.length > 0
+            ? onSteerMember(
+                targetId,
+                outgoingDirect,
+                readyImages.length > 0 ? readyImages : undefined,
+                readyFiles.length > 0 ? readyFiles : undefined,
+              )
+            : onSteerMember(targetId, outgoingDirect))
         } else if (
           replyingAsk !== undefined
           && replyingAsk.fromChatId === targetId
@@ -7005,8 +7100,9 @@ export function GroupRoomView({
     if (info === undefined) return false
     setLocatePausedFollow(true)
     locateFlowIndex(info.flowIndex)
+    scheduleVisibleMemberSync()
     return true
-  }, [latestReplyByMember, locateFlowIndex])
+  }, [latestReplyByMember, locateFlowIndex, scheduleVisibleMemberSync])
 
   const handleSelectRoomMenuMember = useCallback(
     (picked: GroupMemberMenuItem) => {
@@ -7724,6 +7820,11 @@ export function GroupRoomView({
           </div>
         ) : null}
         {statusNotice !== undefined ? <p role="status" style={styles.statusNotice} data-room-status-notice="">{statusNotice}</p> : null}
+        {steerAttachmentNotice !== undefined && postError === undefined ? (
+          <p role="status" style={styles.errorText} data-room-steer-attachment-notice="">
+            {steerAttachmentNotice}
+          </p>
+        ) : null}
 
         <div
           style={{

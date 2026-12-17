@@ -154,7 +154,12 @@ export interface MainMonitorWorkbenchActions {
     images?: readonly import('./face.ts').PanelGroupPostImage[],
     files?: readonly import('./face.ts').PanelGroupPostFile[],
   ) => Promise<{ readonly direct: true }>
-  readonly steer: (chatId: string, message: string) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
+  readonly steer: (
+    chatId: string,
+    message: string,
+    images?: readonly import('./face.ts').PanelGroupPostImage[],
+    files?: readonly import('./face.ts').PanelGroupPostFile[],
+  ) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
   /** Stop ONLY one in-flight standalone workbench / group member chat without disturbing sibling bots (D100 Round-3). */
   readonly stopChat?: (chatId: string) => Promise<{ readonly stopped: boolean }>
   /** Close live process and clear `remoteSessionId` so the next prompt starts a fresh remote session (D117 Phase 3a). */

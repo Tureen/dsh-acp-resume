@@ -556,9 +556,19 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
   }
 
   /** Steer an in-flight turn on an isolated standalone workbench chat (D96), then refresh. */
-  async workbenchSteer(chatId: string, message: string): Promise<{ readonly queued: boolean; readonly messageId?: string }> {
+  async workbenchSteer(
+    chatId: string,
+    message: string,
+    images?: readonly import('./face.ts').PanelGroupPostImage[],
+    files?: readonly import('./face.ts').PanelGroupPostFile[],
+  ): Promise<{ readonly queued: boolean; readonly messageId?: string }> {
     try {
-      const result = await callPanel(this.rpc, 'workbenchSteer', { chatId, message })
+      const result = await callPanel(this.rpc, 'workbenchSteer', {
+        chatId,
+        message,
+        ...(images !== undefined && images.length > 0 ? { images } : {}),
+        ...(files !== undefined && files.length > 0 ? { files } : {}),
+      })
       return typeof result === 'object' && result !== null && typeof Reflect.get(result, 'queued') === 'boolean'
         ? result as { readonly queued: boolean; readonly messageId?: string }
         : { queued: true }

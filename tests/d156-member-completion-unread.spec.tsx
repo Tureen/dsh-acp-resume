@@ -453,4 +453,45 @@ describe('D156 · Member-Level Completion Unread State', () => {
       expect(container.querySelector('[data-room-member-unread="chat-1"]')).toBeNull()
     })
   })
+
+  it('⑤ Clicking unread chip auto-clears via RAF DOM/measurements sync after programmatic scrollToIndex without requiring a second scroll event', async () => {
+    const memberKey = (groupSeenStorage as Record<string, unknown>)['GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY'] as string
+    localStorage.setItem(memberKey, JSON.stringify({ 'grp-1': { 'chat-1': 20, 'chat-2': 10, 'chat-3': 10 } }))
+
+    const { source } = makeDynamicRoomSource(makeTallEntries(true))
+    const { container } = render(
+      <GroupRoomView
+        group={GROUP}
+        source={source}
+        chats={[makeChat('chat-1', 'bot-1'), makeChat('chat-2', 'bot-2'), makeChat('chat-3', 'bot-3')]}
+        bots={BOTS}
+        tabVisible
+        sourceFor={() => idleDetailSource}
+        onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+        onOpenChat={() => {}}
+        onOpenGroupSettings={() => {}}
+        t={t}
+      />,
+    )
+
+    const scroller = setViewport(container, 700, 700)
+    fireEvent.scroll(scroller)
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-room-member-unread="chat-2"]')).not.toBeNull()
+    })
+
+    // Simulate real TanStack Virtual behavior: scrollToIndex adjusts scrollTop directly (no extra manual scroll event)
+    scrollToIndexSpy.mockImplementationOnce(() => {
+      scroller.scrollTop = 0
+    })
+
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-room-member-pill="chat-2"]')!)
+    expect(scrollToIndexSpy).toHaveBeenCalledWith(1, { align: 'center' })
+
+    // Unread border MUST clear automatically via scheduleVisibleMemberSync()!
+    await waitFor(() => {
+      expect(container.querySelector('[data-room-member-unread="chat-2"]')).toBeNull()
+    })
+  })
 })

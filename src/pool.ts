@@ -487,6 +487,8 @@ export interface PooledChatInfo {
   readonly fallbackNotice?: string
   /** Known mid-turn steer capability derived from connection config / memory cache, never persisted (D51). */
   readonly steer: SteerSupport
+  /** True ONLY when the backend's steer transport supports content blocks (`prompt-handoff`, e.g. agy >= 1.5.0); memory-only (D157). */
+  readonly steerWithAttachments?: true
   /** Present only when the backend declared `session/delete` (D54); absent means the menu item stays hidden. */
   readonly remoteDelete?: 'supported'
   /** Opened directly by the user from the right sidebar without main-model dispatch (D89); persisted in the registry entry since D93. */
@@ -601,7 +603,7 @@ export type PoolStopResult = { readonly stopped: true; readonly stopReason: 'abo
 
 /** Thrown when a Group Room post carrying images attempts to steer an in-flight member (1.9.4). */
 export class GroupImageSteerUnsupportedError extends Error {
-  constructor(readonly chatId: string, readonly memberName?: string) {
+  constructor(readonly chatId: string, readonly memberName?: string, readonly backendDisplay?: string) {
     super(`acp-resume: posts with images cannot steer in-flight member ${memberName ?? chatId}`)
     this.name = 'GroupImageSteerUnsupportedError'
   }
@@ -615,9 +617,9 @@ export class GroupImageUnsupportedBackendError extends Error {
   }
 }
 
-/** Thrown when a Group Room post carrying non-image files tries to steer an in-flight member (D123 Decision #3). */
+/** Thrown when a Group Room post carrying non-image files tries to steer an in-flight member (D123 Decision #3 / D157). */
 export class GroupFileSteerUnsupportedError extends Error {
-  constructor(readonly chatId: string, readonly memberName?: string) {
+  constructor(readonly chatId: string, readonly memberName?: string, readonly backendDisplay?: string) {
     super(`acp-resume: posts with file attachments cannot steer in-flight member ${memberName ?? chatId}`)
     this.name = 'GroupFileSteerUnsupportedError'
   }
@@ -1599,6 +1601,7 @@ export class AcpSessionPool {
         lastActive: e.lastActive,
         ...(!active && this.releasedAtByChat.has(e.chatId) ? { releasedAt: this.releasedAtByChat.get(e.chatId)! } : {}),
         steer: this.steerSupportFor(e.chatId, backend),
+        ...(this.steerSupportsBlocksFor(e.chatId, backend) ? { steerWithAttachments: true as const } : {}),
         ...(this.remoteDeleteFor(e.chatId, backend) === undefined ? {} : { remoteDelete: 'supported' as const }),
         ...(e.direct === true ? { direct: true as const } : {}),
         ...(typeof e.botId === 'string' && e.botId !== '' ? { botId: e.botId } : {}),
@@ -1744,6 +1747,20 @@ export class AcpSessionPool {
     if (mode === 'prompt-handoff' || mode === 'ext') return 'supported'
     if (mode === 'unsupported') return 'unsupported'
     return 'unknown'
+  }
+
+  /**
+   * True ONLY when the backend's steer transport natively accepts ACP content blocks (`resource` / `image`) —
+   * i.e. `prompt-handoff` (concurrent `session/prompt`, e.g. agy >= 1.5.0). Text-only `_session/steer` (`ext`,
+   * such as kiro-cli and lingee-cli) and Codex return `false` (D157).
+   */
+  private steerSupportsBlocksFor(chatId: string, backend: string): boolean {
+    const spec = this.backends.get(backend)
+    if (spec?.protocol === 'codex') return false
+    const chat = this.live.get(chatId)
+    const liveMode = chat && !chat.closing && !chat.conn.processSettled ? chat.conn.steerMode : undefined
+    const mode = liveMode ?? this.resolveSteerMode(spec) ?? this.backendSteerModeCache.get(backend)
+    return mode === 'prompt-handoff'
   }
 
   private rowSettings(chatId: string) {
@@ -2959,15 +2976,71 @@ export class AcpSessionPool {
    * @throws when the pool is disposed, the chat is unknown, or no turn is in
    *   flight; {@link AcpSteerUnsupportedError} when the backend does not support steering.
    */
-  async steer(chatId: string, message: string): Promise<AcpSteerResult> {
+  async steer(
+    chatId: string,
+    message: string,
+    options?: {
+      readonly images?: readonly GroupPostImage[]
+      readonly files?: readonly GroupPostFile[]
+      readonly extraBlocks?: readonly AcpContentBlock[]
+    },
+  ): Promise<AcpSteerResult> {
     this.assertLive()
-    if (this.registry.get(chatId) === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
+    const entry = this.registry.get(chatId)
+    if (entry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
     const chat = this.live.get(chatId)
     if (chat === undefined || !chat.busy || chat.closing !== undefined) {
       throw new Error(`acp-resume: chat ${chatId} has no turn in flight, so there is nothing to steer; use send instead`)
     }
-    const result = await chat.conn.steer(message)
-    if (result.queued && chat.timeline?.recordSteer(message) === true) {
+    const backendName = this.backendName(entry)
+    const backendDisplay = this.displayBackend(backendName)
+    const memberName = this.displayNameForMember(entry)
+    const extraBlocks: AcpContentBlock[] = []
+    if (options?.images !== undefined && options.images.length > 0) {
+      if (!this.supportsImagesFor(entry)) {
+        throw new GroupImageUnsupportedBackendError(chatId, backendName, memberName)
+      }
+      if (!this.steerSupportsBlocksFor(chatId, backendName)) {
+        throw new GroupImageSteerUnsupportedError(chatId, memberName, backendDisplay)
+      }
+      const group = this.groupOfChat(chatId)
+      const loaded = group !== undefined
+        ? this.loadGroupImageBlocks(group.id, options.images)
+        : this.prepareDirectImageSend(chatId, options.images)
+      extraBlocks.push(...loaded.blocks)
+    }
+    if (options?.files !== undefined && options.files.length > 0) {
+      if (!this.supportsFilesFor(entry)) {
+        throw new GroupFileUnsupportedBackendError(chatId, backendName, memberName)
+      }
+      if (!this.steerSupportsBlocksFor(chatId, backendName)) {
+        throw new GroupFileSteerUnsupportedError(chatId, memberName, backendDisplay)
+      }
+      const group = this.groupOfChat(chatId)
+      const loaded = group !== undefined
+        ? this.loadGroupFileBlocks(group.id, options.files)
+        : this.prepareDirectFileSend(chatId, options.files)
+      extraBlocks.push(...loaded.blocks)
+    }
+    if (options?.extraBlocks !== undefined && options.extraBlocks.length > 0) {
+      if (!this.steerSupportsBlocksFor(chatId, backendName)) {
+        const hasImg = options.extraBlocks.some(b => b.type === 'image')
+        if (hasImg) throw new GroupImageSteerUnsupportedError(chatId, memberName, backendDisplay)
+        throw new GroupFileSteerUnsupportedError(chatId, memberName, backendDisplay)
+      }
+      extraBlocks.push(...options.extraBlocks)
+    }
+    const result = extraBlocks.length > 0
+      ? await chat.conn.steer(message, extraBlocks)
+      : await chat.conn.steer(message)
+    const steerLabel = message.trim() !== ''
+      ? message
+      : (options?.files && options.files.length > 0
+          ? options.files.map(f => `[${f.name}]`).join(' ')
+          : options?.images && options.images.length > 0
+            ? options.images.map(img => `[${img.name}]`).join(' ')
+            : '[附件]')
+    if (result.queued && chat.timeline?.recordSteer(steerLabel) === true) {
       chat.buffer?.touch()
     }
     return result
@@ -4009,13 +4082,21 @@ export class AcpSessionPool {
    * Append a Focus Direct mid-turn steer (`补充`) post into `groups/<groupId>.jsonl` so the steered
    * supplement is persisted and visible as a user bubble in Focus Direct View (D123 H3).
    */
-  recordGroupMemberSteer(groupId: string, chatId: string, rawText: string): GroupUserPost | undefined {
+  recordGroupMemberSteer(
+    groupId: string,
+    chatId: string,
+    rawText: string,
+    images?: readonly GroupPostImage[],
+    files?: readonly GroupPostFile[],
+  ): GroupUserPost | undefined {
     const group = this.registry.getGroup(groupId)
     if (group === undefined || !group.members.some(m => m.chatId === chatId)) return undefined
     const entry = this.registry.get(chatId)
     if (entry === undefined) return undefined
     const text = rawText.trim()
-    if (text === '') return undefined
+    const hasImages = images !== undefined && images.length > 0
+    const hasFiles = files !== undefined && files.length > 0
+    if (text === '' && !hasImages && !hasFiles) return undefined
     const name = this.displayNameForMember(entry)
     return this.groupLog.append(groupId, {
       kind: 'post',
@@ -4024,6 +4105,8 @@ export class AcpSessionPool {
       text,
       mentions: [chatId],
       mentionNames: [name],
+      ...(hasImages ? { images } : {}),
+      ...(hasFiles ? { files } : {}),
       steered: true,
       direct: true,
     }) as GroupUserPost
@@ -4246,22 +4329,29 @@ export class AcpSessionPool {
       }
     }
 
-    // 1.9.4 + D113 A10: If this post carries images, validate up front before appending the post:
-    // (1) reject backends that cannot receive image blocks (e.g. Codex) instead of silently dropping images;
-    // (2) reject steering an in-flight member with images.
+    // 1.9.4 + D113 A10 + D157: If this post carries images or files, validate up front before appending:
+    // (1) reject backends that cannot receive image/resource blocks instead of silently dropping them;
+    // (2) when steering an in-flight member, allow ONLY transports that natively carry content blocks (`prompt-handoff`,
+    //     e.g. agy >= 1.5.0); reject text-only `_session/steer` backends (kiro-cli, lingee-cli) with truthful backend name.
     if (imageBlocks.length > 0) {
       for (const targetChatId of targetChatIds) {
         const targetEntry = this.registry.get(targetChatId)
         const targetPeer = peers.find(p => p.chatId === targetChatId)
-        if (targetEntry !== undefined) {
-          const backendName = this.backendName(targetEntry)
+        const backendName = targetEntry !== undefined ? this.backendName(targetEntry) : undefined
+        if (targetEntry !== undefined && backendName !== undefined) {
           if (!this.supportsImagesFor(targetEntry)) {
             throw new GroupImageUnsupportedBackendError(targetChatId, backendName, targetPeer?.name)
           }
         }
         const live = this.live.get(targetChatId)
         if (live !== undefined && live.busy && live.closing === undefined) {
-          throw new GroupImageSteerUnsupportedError(targetChatId, targetPeer?.name)
+          if (backendName === undefined || !this.steerSupportsBlocksFor(targetChatId, backendName)) {
+            throw new GroupImageSteerUnsupportedError(
+              targetChatId,
+              targetPeer?.name,
+              backendName === undefined ? undefined : this.displayBackend(backendName),
+            )
+          }
         }
       }
     }
@@ -4269,15 +4359,21 @@ export class AcpSessionPool {
       for (const targetChatId of targetChatIds) {
         const targetEntry = this.registry.get(targetChatId)
         const targetPeer = peers.find(p => p.chatId === targetChatId)
-        if (targetEntry !== undefined) {
-          const backendName = this.backendName(targetEntry)
+        const backendName = targetEntry !== undefined ? this.backendName(targetEntry) : undefined
+        if (targetEntry !== undefined && backendName !== undefined) {
           if (!this.supportsFilesFor(targetEntry)) {
             throw new GroupFileUnsupportedBackendError(targetChatId, backendName, targetPeer?.name)
           }
         }
         const live = this.live.get(targetChatId)
         if (live !== undefined && live.busy && live.closing === undefined) {
-          throw new GroupFileSteerUnsupportedError(targetChatId, targetPeer?.name)
+          if (backendName === undefined || !this.steerSupportsBlocksFor(targetChatId, backendName)) {
+            throw new GroupFileSteerUnsupportedError(
+              targetChatId,
+              targetPeer?.name,
+              backendName === undefined ? undefined : this.displayBackend(backendName),
+            )
+          }
         }
       }
     }
@@ -4354,7 +4450,10 @@ export class AcpSessionPool {
             cwd: entry.cwd,
           }
         }
-        const steerPromise = this.steer(targetChatId, text)
+        const steerExtraBlocks = [...imageBlocks, ...fileBlocks]
+        const steerPromise = (steerExtraBlocks.length > 0
+          ? this.steer(targetChatId, text, { extraBlocks: steerExtraBlocks })
+          : this.steer(targetChatId, text))
           .then(() => undefined)
           .catch((error: unknown) => {
             if (error instanceof AcpSteerUnsupportedError) {
