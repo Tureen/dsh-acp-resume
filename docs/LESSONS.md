@@ -591,3 +591,6 @@
 
 > - **2026-12-16｜第三次丢文档:d215 worktree 删得比 reflog 快,D137 方案(29 行)救不回**。教训升级:**`git worktree remove` 之前不只跑 `git log main..branch`——还要先 `git merge` 或 `cherry-pick` 把分支内容合进 main,合完再核 `git log main..branch` 为 0,才删**。这次是先删再想合,顺序反了。内容可从 DECISIONS D137(四点拍板)+ 设计师回报(DSH 做法三句)重写,但「可重写」不是理由。
 > - **规矩(最终版)**:删分支 = ① merge 进 main → ② `git log main..branch` 核为 0 → ③ `git branch -D`。三步顺序不可换。**审核/设计产物是交付物,第三次了。**
+
+> - **2026-12-17｜发版 `verify` 步 marker 路径写成 `src/pool.js`(包里只有 `lib/`),红在最后一步**。npm 已发、tag 已打,只是验证没跑完;纠正路径从 `verify` 续跑完成。不是产品问题,是**流水线参数该校验得更早**——`preflight` 时就该核 `RELEASE_MARKERS` 的每个路径在 tarball 里存在,不该等到 verify。
+> - **规矩**:① marker 路径只用 `lib/*.js`(`src/` 不进包);② 下一版 `release.mjs preflight` 加一条:marker 文件名在 `npm pack --dry-run` 清单里,不在就红。
