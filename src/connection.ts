@@ -44,6 +44,7 @@ import { ACP_CLIENT_INFO } from './client-info.js'
 import { COMMAND_NOT_FOUND_GUIDANCE, isCommandNotFound } from './command-not-found.js'
 import { AUTH_REQUIRED_JSONRPC_CODE, classifyFailure, isAuthFailure, type FailureKind } from './failure-class.js'
 import { permissionWasAllowed, resolvePermissionRequest, type PermissionRequestResolver } from './permission-request.js'
+import { parseServiceVersionMismatch } from './start-error.js'
 import { deliverEvent, type PlanEntry, type ToolContent, type ToolLocation, type ToolPatch, type TurnContentBlock, type TurnEvent, type TurnEventSink } from './turn-events.js'
 
 export type { PermissionPolicy }
@@ -1208,6 +1209,15 @@ export async function openAcpConnection(spec: AcpSessionSpec, open: AcpOpenMode,
                 }
               }
             } catch (probeError) {
+              // D146: Surface CLI vs background service version mismatch BEFORE auth check so it is
+              // never misclassified as `login-required` or swallowed as a best-effort catalog probe error.
+              if (parseServiceVersionMismatch(probeError) !== undefined) {
+                throw new AcpConnectionError('ACP session probe failed: service version mismatch', {
+                  stage: 'new-session',
+                  category: 'protocol',
+                  cause: probeError,
+                })
+              }
               // D141: ACP agents (e.g. lingee-cli) pass `initialize` without checking login and reject
               // `session/new` with `-32000` / "No login" / "Sign in". Surface auth failures as `login-required`
               // instead of silently marking the backend `ready`; other catalog probe errors remain best-effort.

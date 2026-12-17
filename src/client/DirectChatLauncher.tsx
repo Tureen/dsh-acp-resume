@@ -321,6 +321,7 @@ export function parseDirectChatMenuChoice(id: string): StartChatOptions | undefi
 
 /** Format a non-ready backend row with its short status reason (D93). */
 function unreadyBackendLabel(row: BackendStatus, t: PanelTranslate): string {
+  if (row.reason === 'service-version-mismatch') return t('directChatBackendServiceMismatch', { name: row.label })
   switch (row.readiness) {
     case 'needs-login': return t('directChatBackendNeedsLogin', { name: row.label })
     case 'needs-configuration': return t('directChatBackendNeedsConfig', { name: row.label })

@@ -16,6 +16,7 @@ export type StartErrorReason =
   | 'backend-unavailable'
   | 'chat-busy'
   | 'version-min-not-met'
+  | 'service-version-mismatch'
   | 'spawn-exit'
   | 'handshake-failed'
   | 'session-open-failed'
@@ -31,6 +32,7 @@ const START_ERROR_REASONS: ReadonlySet<string> = new Set<StartErrorReason>([
   'backend-unavailable',
   'chat-busy',
   'version-min-not-met',
+  'service-version-mismatch',
   'spawn-exit',
   'handshake-failed',
   'session-open-failed',
@@ -47,9 +49,46 @@ export interface StartErrorDetails {
   readonly exitCode?: number
   readonly requiredVersion?: string
   readonly currentVersion?: string
+  readonly cliVersion?: string
+  readonly serviceVersion?: string
   readonly variant?: string
   readonly backend?: string
   readonly cloudSummary?: string
+}
+
+/** Parsed CLI vs running background service version mismatch details (D146). */
+export interface ServiceVersionMismatchInfo {
+  readonly cliVersion?: string
+  readonly serviceVersion?: string
+}
+
+const SERVICE_VERSION_MISMATCH_PATTERN = /running service version differs(?:\s+from\s+this\s+CLI)?/i
+const SERVICE_MISMATCH_CLI_VERSION = /\bCLI\s+version\s*["':=]?\s*v?([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?)/i
+const SERVICE_MISMATCH_RUNNING_VERSION = /\b(?:running\s+)?service\s+version\s*["':=]?\s*v?([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?)/i
+
+/**
+ * Detect a CLI vs running background service version mismatch from an error object or message string (D146).
+ * Message-based and backend-agnostic so any ACP CLI reporting this mismatch classifies identically.
+ */
+export function parseServiceVersionMismatch(errorOrText: unknown): ServiceVersionMismatchInfo | undefined {
+  const texts = typeof errorOrText === 'string'
+    ? [errorOrText]
+    : extractErrorMessages(errorOrText)
+  let matched = false
+  let cliVersion: string | undefined
+  let serviceVersion: string | undefined
+  for (const text of texts) {
+    if (!SERVICE_VERSION_MISMATCH_PATTERN.test(text)) continue
+    matched = true
+    if (cliVersion === undefined) cliVersion = SERVICE_MISMATCH_CLI_VERSION.exec(text)?.[1]
+    if (serviceVersion === undefined) serviceVersion = SERVICE_MISMATCH_RUNNING_VERSION.exec(text)?.[1]
+    if (cliVersion !== undefined && serviceVersion !== undefined) break
+  }
+  if (!matched) return undefined
+  return {
+    ...(cliVersion === undefined ? {} : { cliVersion }),
+    ...(serviceVersion === undefined ? {} : { serviceVersion }),
+  }
 }
 
 const MAX_DETAIL_CHARS = 480
@@ -208,6 +247,23 @@ export function classifyStartErrorDetails(
   error: unknown,
   stage?: string,
 ): StartErrorDetails {
+  // D146: Check CLI vs running background service version mismatch FIRST (before cloud diagnostic wrapper
+  // and before `login-required`) so version mismatch errors never get misclassified as cloud-permission or auth failures.
+  const serviceMismatch = parseServiceVersionMismatch(error)
+    ?? (error instanceof StartBotDiagnosticError ? parseServiceVersionMismatch(error.originalDetail) : undefined)
+  if (serviceMismatch !== undefined) {
+    const penetrated = error instanceof StartBotDiagnosticError
+      ? (extractDeepErrorDetail(error.cause) || error.originalDetail)
+      : extractDeepErrorDetail(error)
+    const detailOpt = penetrated === '' ? {} : { detail: penetrated }
+    return {
+      reason: 'service-version-mismatch',
+      ...(serviceMismatch.cliVersion === undefined ? {} : { cliVersion: serviceMismatch.cliVersion }),
+      ...(serviceMismatch.serviceVersion === undefined ? {} : { serviceVersion: serviceMismatch.serviceVersion }),
+      ...detailOpt,
+    }
+  }
+
   if (error instanceof StartBotDiagnosticError) {
     const penetrated = extractDeepErrorDetail(error.cause)
     const effectiveDetail = penetrated !== '' && (!error.originalDetail || OUTER_WRAPPER_PATTERN.test(error.originalDetail))
@@ -314,6 +370,8 @@ export function parseStartErrorDetails(raw: unknown): StartErrorDetails | undefi
     exitCode?: number
     requiredVersion?: string
     currentVersion?: string
+    cliVersion?: string
+    serviceVersion?: string
     variant?: string
     backend?: string
     cloudSummary?: string
@@ -322,6 +380,8 @@ export function parseStartErrorDetails(raw: unknown): StartErrorDetails | undefi
   if (typeof obj['exitCode'] === 'number' && Number.isSafeInteger(obj['exitCode'])) out.exitCode = obj['exitCode']
   if (typeof obj['requiredVersion'] === 'string' && obj['requiredVersion'] !== '') out.requiredVersion = obj['requiredVersion']
   if (typeof obj['currentVersion'] === 'string' && obj['currentVersion'] !== '') out.currentVersion = obj['currentVersion']
+  if (typeof obj['cliVersion'] === 'string' && obj['cliVersion'] !== '') out.cliVersion = obj['cliVersion']
+  if (typeof obj['serviceVersion'] === 'string' && obj['serviceVersion'] !== '') out.serviceVersion = obj['serviceVersion']
   if (typeof obj['variant'] === 'string' && obj['variant'] !== '') out.variant = obj['variant']
   if (typeof obj['backend'] === 'string' && obj['backend'] !== '') out.backend = obj['backend']
   if (typeof obj['cloudSummary'] === 'string' && obj['cloudSummary'] !== '') out.cloudSummary = obj['cloudSummary']

@@ -338,6 +338,9 @@ function makeAgent() {
       return {}
     },
     async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
+      if (process.env.MOCK_SERVICE_VERSION_MISMATCH !== undefined && process.env.MOCK_SERVICE_VERSION_MISMATCH !== '') {
+        throw new RequestError(-32603, process.env.MOCK_SERVICE_VERSION_MISMATCH)
+      }
       if (process.env.MOCK_AUTH_REQUIRED === '1') throw RequestError.authRequired()
       if (process.env.MOCK_AUTH_REQUIRED === 'no-login-text') throw new RequestError(-32603, 'No login available. Please Sign in.')
       if (process.env.MOCK_CAPTURE_MCP_FILE !== undefined) {

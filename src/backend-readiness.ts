@@ -47,6 +47,8 @@ interface CachedBackendEntry {
   readonly report?: BackendReport
   readonly executable?: string
   readonly model?: string
+  readonly cliVersion?: string
+  readonly serviceVersion?: string
 }
 
 interface PersistedReadinessCache {
@@ -89,6 +91,10 @@ export type Verification = ({
   readonly agentInfo?: AcpAgentInfo
   readonly agentCapabilities?: AcpAgentCapabilities
   readonly choices?: SessionChoices
+} | {
+  readonly status: 'service-version-mismatch'
+  readonly cliVersion?: string
+  readonly serviceVersion?: string
 } | { readonly status: 'login-required' | 'handshake-failed' | 'model-required' | 'model-override-unavailable' }) & { readonly reported?: ReportedSettings }
 
 interface ProbeHost {
@@ -126,6 +132,7 @@ const reasons: Readonly<Record<BackendStatusReason, string>> = {
   'model-override-unavailable': 'the explicitly configured Codex model is unavailable; update or remove the plugin model override and recheck',
   'custom-unverified': 'custom ACP executable has no published compatibility range; explicit configuration can still be used',
   'login-required': 'sign in to the CLI, then run backend detection again',
+  'service-version-mismatch': 'background service version differs from CLI; run lingee-cli service restart, then run backend detection again',
   'probe-timeout': 'backend detection timed out; use Recheck backends to retry',
   'handshake-failed': 'the backend did not pass the connection check; check its configuration or CLI diagnostics and retry',
   'backend-unready': 'waiting for the automatic backend check',
@@ -346,6 +353,8 @@ export class BackendReadinessService implements BackendStatusService {
       readiness: cached.readiness,
       ...(cached.reason === undefined ? {} : { reason: cached.reason }),
       ...(cached.readiness === 'needs-login' ? backendLoginHint(candidate) : {}),
+      ...(cached.reason === 'service-version-mismatch' && cached.cliVersion !== undefined ? { cliVersion: cached.cliVersion } : {}),
+      ...(cached.reason === 'service-version-mismatch' && cached.serviceVersion !== undefined ? { serviceVersion: cached.serviceVersion } : {}),
       checkedAt: cached.checkedAt,
       stale: true,
     }
@@ -501,6 +510,7 @@ export class BackendReadinessService implements BackendStatusService {
   private canStart(row: BackendStatus): boolean {
     return row.configured && row.readiness !== 'ready' && row.compatibility !== 'not-found'
       && row.reason !== 'backend-unready' && row.reason !== 'model-required'
+      && row.reason !== 'service-version-mismatch'
   }
 
   /**
@@ -595,6 +605,8 @@ export class BackendReadinessService implements BackendStatusService {
             ...(updated.report === undefined ? {} : { report: updated.report }),
             ...(exe === undefined ? {} : { executable: exe }),
             ...(mdl === undefined ? {} : { model: mdl }),
+            ...(updated.cliVersion === undefined ? {} : { cliVersion: updated.cliVersion }),
+            ...(updated.serviceVersion === undefined ? {} : { serviceVersion: updated.serviceVersion }),
           })
           cacheDirty = true
         }
@@ -641,8 +653,9 @@ export class BackendReadinessService implements BackendStatusService {
       const { reason: _progress, ...identity } = row
       const custom = { ...identity, ...(version === undefined ? {} : { version }), compatibility: 'custom' } as const
       if (!candidate.configured) return { ...custom, readiness: 'unverified', reason: 'custom-unverified', checkedAt: now }
-      const priorNeedsLogin = this.rows.find(r => r.id === candidate.id)?.readiness === 'needs-login'
-      const probeCatalog = refreshCatalog || priorNeedsLogin || !(this.options.hasCachedChoices?.(candidate.id) ?? false)
+      const priorRow = this.rows.find(r => r.id === candidate.id)
+      const priorNeedsProbe = priorRow?.readiness === 'needs-login' || priorRow?.reason === 'service-version-mismatch'
+      const probeCatalog = refreshCatalog || priorNeedsProbe || !(this.options.hasCachedChoices?.(candidate.id) ?? false)
       let result: Verification
       try { result = await this.options.verify(candidate, executable, signal, { probeCatalog }) } catch { result = { status: 'handshake-failed' } }
       if (timedOut()) return this.timeoutFallback(candidate, custom, now)
@@ -661,6 +674,8 @@ export class BackendReadinessService implements BackendStatusService {
         readiness: result.status === 'login-required' ? 'needs-login' : (result.status === 'model-required' || result.status === 'model-override-unavailable') ? 'needs-configuration' : 'unavailable',
         reason: result.status,
         ...(result.status === 'login-required' ? backendLoginHint(candidate) : {}),
+        ...(result.status === 'service-version-mismatch' && result.cliVersion !== undefined ? { cliVersion: result.cliVersion } : {}),
+        ...(result.status === 'service-version-mismatch' && result.serviceVersion !== undefined ? { serviceVersion: result.serviceVersion } : {}),
         checkedAt: now,
       }
     }
@@ -682,8 +697,9 @@ export class BackendReadinessService implements BackendStatusService {
     if (candidate.configurationIssue === 'unsupported-mode') return { ...known, readiness: 'needs-configuration', reason: 'unsupported-mode', checkedAt: now }
     if (candidate.configurationIssue === 'model-required') return { ...known, readiness: 'needs-configuration', reason: 'model-required', checkedAt: now }
     if (!candidate.configured && candidate.automatic !== true) return { ...known, readiness: 'needs-configuration', reason: 'not-configured', checkedAt: now }
-    const priorNeedsLogin = this.rows.find(r => r.id === candidate.id)?.readiness === 'needs-login'
-    const probeCatalog = candidate.configured && (refreshCatalog || priorNeedsLogin || !(this.options.hasCachedChoices?.(candidate.id) ?? false))
+    const priorRow = this.rows.find(r => r.id === candidate.id)
+    const priorNeedsProbe = priorRow?.readiness === 'needs-login' || priorRow?.reason === 'service-version-mismatch'
+    const probeCatalog = candidate.configured && (refreshCatalog || priorNeedsProbe || !(this.options.hasCachedChoices?.(candidate.id) ?? false))
     let result: Verification
     try { result = await this.options.verify(candidate, executable, signal, { probeCatalog }) } catch { result = { status: 'handshake-failed' } }
     if (timedOut()) return this.timeoutFallback(candidate, known, now)
@@ -699,6 +715,8 @@ export class BackendReadinessService implements BackendStatusService {
       readiness: result.status === 'login-required' ? 'needs-login' : (result.status === 'model-required' || result.status === 'model-override-unavailable') ? 'needs-configuration' : 'unavailable',
       reason: result.status,
       ...(result.status === 'login-required' ? backendLoginHint(candidate) : {}),
+      ...(result.status === 'service-version-mismatch' && result.cliVersion !== undefined ? { cliVersion: result.cliVersion } : {}),
+      ...(result.status === 'service-version-mismatch' && result.serviceVersion !== undefined ? { serviceVersion: result.serviceVersion } : {}),
       checkedAt: now,
     }
   }

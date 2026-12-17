@@ -89,7 +89,8 @@ export function effectiveCapabilities(
 export type BackendCompatibility = 'supported' | 'unverified-version' | 'unsupported' | 'unknown' | 'not-found' | 'custom'
 export type BackendReadiness = 'ready' | 'needs-configuration' | 'needs-login' | 'unverified' | 'unavailable'
 export type BackendStatusReason = 'missing-executable' | 'version-unreadable' | 'unsupported-version' | 'unsupported-mode'
-  | 'not-configured' | 'model-required' | 'model-override-unavailable' | 'custom-unverified' | 'login-required' | 'handshake-failed' | 'probe-timeout' | 'backend-unready'
+  | 'not-configured' | 'model-required' | 'model-override-unavailable' | 'custom-unverified' | 'login-required'
+  | 'service-version-mismatch' | 'handshake-failed' | 'probe-timeout' | 'backend-unready'
 
 /** Values actually returned by a backend. Missing fields stay unknown. */
 export interface ReportedSettings {
@@ -134,6 +135,10 @@ export interface BackendStatus {
   readonly loginCommand?: string
   /** Optional sanitized environment hint for CLI login (e.g. `LINGEE_HOME=~/.lingee-biz`) (D141). Never carries secrets. */
   readonly loginEnvHint?: string
+  /** CLI version reported when `reason === 'service-version-mismatch'` (D146). */
+  readonly cliVersion?: string
+  /** Running background service version reported when `reason === 'service-version-mismatch'` (D146). */
+  readonly serviceVersion?: string
 }
 
 export interface BackendStatusSnapshot {
@@ -164,8 +169,8 @@ export interface BackendStatusService {
  * - Any explicitly `configured` backend whose only caution is `unsupported-version` or `custom-unverified`
  *   remains selectable with an honest "unverified" badge.
  * - Genuine blockers (`missing-executable`, `version-unreadable`, `handshake-failed`, `needs-login`,
- *   `needs-configuration`, uncached `probe-timeout`/`backend-unready`, or unconfigured auto-discovered
- *   out-of-range CLIs) stay disabled.
+ *   `service-version-mismatch`, `needs-configuration`, uncached `probe-timeout`/`backend-unready`, or unconfigured
+ *   auto-discovered out-of-range CLIs) stay disabled.
  */
 export function isBackendSelectableInPicker(row: BackendStatus): boolean {
   if (row.readiness === 'ready') return true

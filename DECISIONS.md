@@ -2436,3 +2436,10 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 - 点击群内运行 Bot → **切群并 `scrollToIndex` 居中到运行卡**（不进专注直聊——用户要在群上下文里看）。
 - 胶囊边框动效：**全页单控件特例**，复用 DSH 合成层边框流光（`prefers-reduced-motion` 自动静止）；D112 ②「每张可见运行卡 ≤1 个微点」不受影响——本控件不在卡内。
 - 列表排序：当前群置顶 → 其他群 → 未入组直聊；同组按最新活动降序；超 10 项折至 4 活跃行 + 「还有 N 个」。
+
+### D146 · 灵基后台服务版本与 CLI 不一致前置拦截与精准诊断（2026-12-17，2.1.6）
+- **根因**：`lingee-cli` 采用「瘦客户端 `lingee-cli acp` + 本机常驻 HTTP 服务 `lingee-cli service`」架构（`kiro-cli` / `agy` / `codex` 均随 spawn 单进程启停、无跨会话常驻服务）。CLI 升级而后台服务未重启时，`initialize` 握手照过，`session/new` 才拒报 `The running service version differs from this CLI: CLI version "X", running service version "Y"`；旧版 D141 探测将其吞为最佳努力目录错误仍判 `ready`，建云端 Bot 又被 D139 包装为 `cloud-session-failed` 误导用户去 `lingee-cli login`。
+- **决策**：
+  1. `src/start-error.ts` 新增 `StartErrorReason: 'service-version-mismatch'` 与纯函数 `parseServiceVersionMismatch`（按报文识别、不按后端名硬编码，提取 `cliVersion` / `serviceVersion`）；在 `classifyStartErrorDetails` 中早于 `StartBotDiagnosticError` 与 `login-required` 匹配，同时在 `pool.ts` 的 `diagnoseLingeeRuntimeFailure` 与 `start()` 提前放行，确保不再套「未开通云端/请 login」。
+  2. `src/backend-status.ts` / `connection.ts` / `backend-verification.ts` / `backend-readiness.ts` 新增 `BackendStatusReason: 'service-version-mismatch'`（`readiness: 'unavailable'`、`isBackendSelectableInPicker === false`、落盘缓存 `cliVersion`/`serviceVersion`，且此前处于该状态的行即使已有模型目录缓存也会在重检时强制 `probeCatalog: true`）。
+  3. 客户端下拉置灰展示「服务需重启」标签、带版本号与 `lingee-cli service restart` 的一句话 `title` 和行内「重新检测」按钮，建 Bot 失败条输出中英双语精准文案；`README.md` 灵基段补充升级后需 `lingee-cli service restart` 说明。
