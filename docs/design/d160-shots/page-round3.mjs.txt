@@ -1,0 +1,41 @@
+const fs = await import('node:fs/promises')
+const helper = await fs.readFile('/tmp/d160/page-helper.js', 'utf8')
+const URL0 = 'http://127.0.0.1:63098/?token=REDACTED'
+const task = await useTaskSpace('d160 verify')
+const page = task.page('p1')
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+async function landMain() {
+  await page.goto(URL0)
+  await page.waitForFunction(() => document.body.innerText.length > 50, undefined, { timeout: 20000 })
+  await sleep(800)
+}
+async function toGroups() {
+  for (const sel of ['loc=role:button[name="继续"]', 'loc=css:button[aria-label="关闭"]']) { try { await page.click(sel, { timeout: 2000 }); await page.waitForSelector(sel, { state: 'hidden', timeout: 2000 }) } catch {} }
+  await page.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false })
+  const inGroups = await page.evaluate(() => document.body.innerText.includes('复验群'))
+  if (!inGroups) await page.click('loc=css:button[aria-label="Bot 群组"]')
+  await page.waitForFunction(() => document.body.innerText.includes('复验群'), undefined, { timeout: 15000 })
+  await page.evaluate(helper)
+}
+async function openGroup() {
+  const opened = await page.evaluate(() => document.body.innerText.includes('(seq 60)'))
+  if (!opened) await page.click('loc=role:button[name="复验群"]')
+  await page.waitForFunction(() => document.body.innerText.includes('(seq 60)'), undefined, { timeout: 15000 })
+  await sleep(1500)
+  await page.evaluate(helper)
+}
+const state = () => page.evaluate(() => ({ chips: window.__d158.chips().map(c => c.name + (c.unread ? ':U' : ':s')).join(' '), g: window.__d158.ls().group['grp-00000000d158'], m: JSON.stringify(window.__d158.ls().member['grp-00000000d158'] ?? null), rail: localStorage.getItem('dsh-acp-resume:group-unread-members:v1'), dot: window.__d158.leftDot('复验群').unreadDot }))
+const res = {}
+await landMain()
+await page.evaluate(() => { localStorage.setItem('dsh-acp-resume:group-seen-seq:v1', JSON.stringify({ 'grp-00000000d158': 60 })); localStorage.setItem('dsh-acp-resume:group-member-seen-seq:v1', JSON.stringify({ 'grp-00000000d158': { 'chat-00000000-0000-0000-0000-000000000002': 60, 'chat-00000000-0000-0000-0000-000000000003': 60 } })); localStorage.removeItem('dsh-acp-resume:group-unread-members:v1') })
+await landMain()
+await toGroups()
+res.F0_railBeforeOpen_noPersist = await page.evaluate(() => window.__d158.leftDot('复验群'))
+await openGroup()
+res.F1_inRoom = await state()
+await landMain()
+await toGroups()
+res.F2_afterReload_railOnly = await page.evaluate(() => ({ dot: window.__d158.leftDot('复验群'), rail: localStorage.getItem('dsh-acp-resume:group-unread-members:v1'), g: localStorage.getItem('dsh-acp-resume:group-seen-seq:v1') }))
+await openGroup()
+res.F3_reopen = await state()
+console.log(JSON.stringify(res, null, 1))

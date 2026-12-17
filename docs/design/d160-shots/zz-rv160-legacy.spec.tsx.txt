@@ -1,0 +1,23 @@
+// 头部 = tests/d158-reverify-fixes.spec.tsx 第 1..336 行(describe 之前),此处只列新增用例
+it('rv160 legacy inherit keeps <=18 member seen (乙 reply seq 15)', async () => {
+  localStorage.setItem(GROUP_SEEN_SEQ_STORAGE_KEY, JSON.stringify({ 'grp-1': 18 }))
+  const { source, setSnapshot } = makeRoomSource({ status: 'loading', entries: [], hasOlder: false, loadingOlder: false })
+  const { container } = render(
+    <GroupRoomView group={GROUP_1} source={source}
+      chats={[makeChat('chat-a', 'bot-a'), makeChat('chat-b', 'bot-b'), makeChat('chat-c', 'bot-c')]}
+      bots={BOTS} tabVisible sourceFor={() => idleDetailSource}
+      onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+      onOpenChat={() => {}} onOpenGroupSettings={() => {}} onSeenGroupReply={() => {}} t={t} />,
+  )
+  await act(async () => { await Promise.resolve() })
+  setScrollerLayout(container, { scrollTop: 700, clientHeight: 700 })
+  const base = makeLegacyEntries()
+  const entries = [
+    { kind: 'post', seq: 5, at: 500, author: 'user', text: '@乙 早期', mentions: ['chat-b'], mentionNames: ['乙'] },
+    { kind: 'reply', seq: 15, at: 900, inReplyToSeq: 5, chatId: 'chat-b', botId: 'bot-b', authorName: '乙', cwd: '/tmp/ws', turnSeq: 1, output: '乙的早期回复（seq 15）', stopReason: 'completed', durationMs: 100 },
+    ...base,
+  ] as typeof base
+  act(() => { setSnapshot({ status: 'ready', entries, hasOlder: false, loadingOlder: false }) })
+  await waitFor(() => { expect(container.querySelector('[data-room-member-unread="chat-a"]')).not.toBeNull() })
+  expect(container.querySelector('[data-room-member-unread="chat-b"]')).toBeNull()
+})

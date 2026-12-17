@@ -1,0 +1,53 @@
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { it, expect } from 'vitest'
+import { GroupTaskStore, formatListTasks, parseCreateTaskArgs, parseListTasksArgs } from '../src/group-tasks.ts'
+import { GroupBoardStore, formatReadBoard, parseWriteOwnBoardArgs } from '../src/group-boards.ts'
+import { formatReadPeerTurns } from '../src/bot-group-store.ts'
+const U = '已完成代码改动、单测回归与隔离真机核验，分支已整理待评审。'
+function cjk(n: number, p = ''): string { let s = p; while (Array.from(s).length < n) s += U; return Array.from(s).slice(0, n).join('') }
+const B = (s: string) => Buffer.byteLength(s, 'utf8')
+function body(t: string): any { const m = t.match(/<group-[a-z-]+-[0-9a-f]+[^>]*>\n([\s\S]+)\n<\/group-/); return m ? JSON.parse(m[1]!) : undefined }
+const out: string[] = []
+it('rv160 realistic shapes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rv160b-'))
+  const peers = [{ chatId: 'c-a', name: '主设计架构', cwd: dir, active: true, inFlight: false }, { chatId: 'c-b', name: '评审官', cwd: dir, active: true, inFlight: false }]
+  const actor = { kind: 'bot' as const, chatId: 'c-a', name: '主设计架构' }
+  for (const titleLen of [17, 30, 45, 60]) {
+    for (const nDone of [31, 34]) {
+      const store = new GroupTaskStore(join(dir, `r-${titleLen}-${nDone}.json`))
+      const gid = `g${titleLen}x${nDone}`
+      for (let i = 0; i < nDone; i += 1) store.createTask(gid, actor, parseCreateTaskArgs({ title: cjk(titleLen, `#${i} `), status: 'done', assignee: '主设计架构', notes: cjk(1200), outcome: cjk(550) }), peers)
+      store.createTask(gid, actor, parseCreateTaskArgs({ title: cjk(titleLen, 'A '), status: 'doing', assignee: '主设计架构', notes: cjk(1533) }), peers)
+      store.createTask(gid, actor, parseCreateTaskArgs({ title: cjk(titleLen, 'B '), status: 'blocked', assignee: '评审官', notes: cjk(1080), blockedReason: cjk(200, '等待：'), blockedOn: 'user' }), peers)
+      store.createTask(gid, actor, parseCreateTaskArgs({ title: cjk(titleLen, 'C '), status: 'todo', assignee: '评审官', notes: cjk(900) }), peers)
+      const s = formatListTasks({ groupId: gid, groupName: '研发大群' }, store.snapshot(gid), parseListTasksArgs({}))
+      const j = body(s)
+      out.push(`compact title=${titleLen} tasks=${nDone + 3} bytes=${B(s)} returned=${j.meta.returned} truncated=${j.meta.truncated}`)
+    }
+  }
+  // moderate boards
+  for (const [cur, nPit, pitLen, nDoneB] of [[150, 0, 0, 3], [200, 1, 150, 5], [300, 3, 200, 5], [300, 5, 200, 10], [500, 5, 300, 10], [200, 2, 150, 10], [800, 10, 800, 10]] as const) {
+    const bs = new GroupBoardStore(join(mkdtempSync(join(tmpdir(), "rv160bb-")), "registry.json"))
+    const gid = 'gb'
+    for (let i = 0; i < nDoneB; i += 1) bs.writeOwn(gid, 'c-a', '主设计架构', parseWriteOwnBoardArgs({ text: cjk(cur, `状态${i}：`), kind: 'current', previousSummary: cjk(60, `上一${i}：`) }))
+    bs.writeOwn(gid, 'c-a', '主设计架构', parseWriteOwnBoardArgs({ text: cjk(cur, '当前：'), kind: 'current', previousSummary: cjk(60, '上一：') }))
+    for (let i = 0; i < nPit; i += 1) bs.writeOwn(gid, 'c-a', '主设计架构', parseWriteOwnBoardArgs({ text: cjk(pitLen, `坑${i}：`), kind: 'pitfall' }))
+    const board = bs.read(gid, 'c-a') ?? (bs as any).readOwn?.(gid, 'c-a')
+    const s = formatReadBoard({ groupId: gid, groupName: 'G' }, 'c-a', board)
+    const bb = body(s).board; out.push('  detail ' + JSON.stringify({ cur: bb.current && Array.from(bb.current.text).length, done: bb.done.map((d: any) => Array.from(d.text).length), pit: bb.pitfalls.map((d: any) => Array.from(d.text).length), contentChars: Array.from(bb.content).length, noticeB: B(JSON.stringify(body(s).notice)) }))
+    out.push(`read_board current=${cur} pitfalls=${nPit}x${pitLen} done=${nDoneB}x60 bytes=${B(s)} board.bytes=${body(s).board.bytes}`)
+  }
+  // peer turns threshold
+  const tool = (i: number) => ({ kind: 'read', title: `Reading file: /Users/someone/Developer/active-projects/proj/src/m${i}.ts`.slice(0, 80), status: 'completed' })
+  const file = (i: number) => `/Users/someone/Developer/active-projects/proj/src/module-${i}/index.ts`
+  for (const nTools of [8, 16, 24]) for (const nFiles of [0, 4, 8, 16, 32]) for (const lang of ['cjk', 'ascii']) {
+    const t = { seq: 1, at: 1, message: lang === 'cjk' ? cjk(1000) : 'm'.repeat(1000), output: lang === 'cjk' ? cjk(1500) : 'o'.repeat(1500), stopReason: 'completed', toolSummary: Array.from({ length: nTools }, (_, i) => tool(i)), changedFiles: Array.from({ length: nFiles }, (_, i) => file(i)) }
+    const s = formatReadPeerTurns({ groupId: 'g', groupName: 'G' }, peers[1]!, [t as any])
+    const j = body(s)
+    if (j.meta.returned === 0 || nFiles === 32 || nTools === 24) out.push(`peer_turns ${lang} tools=${nTools} files=${nFiles} returned=${j.meta.returned} bytes=${B(s)} out=${j.turns[0] ? Array.from(j.turns[0].output).length : '-'}`)
+  }
+  writeFileSync('/tmp/d160/probe-d159b.txt', out.join('\n') + '\n')
+  expect(true).toBe(true)
+})

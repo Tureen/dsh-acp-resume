@@ -1,0 +1,94 @@
+# probe-d159 (MCP 桥真调用;37 项=34 done(notes1200/outcome550)+2 doing+1 todo,标题 17 字)
+over create_task {"isError":true,"echo":false,"msg":"notes is 2001 characters (limit 2000). Shorten it to a 1-sentence summary, or put longer details on your own group board and point to it here."}
+over create_task {"isError":true,"echo":false,"msg":"outcome is 1001 characters (limit 1000). Shorten it and retry."}
+over write_own_board {"isError":true,"echo":false,"msg":"text (got 801 chars, max 800; rejected, not truncated) exceeds the 800-character limit; keep your board entry concise (conclusions & blockers only, never logs)"}
+over propose_handoff {"isError":true,"echo":false,"msg":"propose_handoff context exceeds limit (got 601 chars, max 600; rejected, not truncated) — keep key evidence/decisions here and put long details on your board"}
+over create_task {"isError":true,"echo":false,"msg":"acp-resume: task title must be at most 120 characters (got 121, max 120; rejected, not truncated)"}
+list_tasks default {"isError":false,"bytes":7724,"meta":{"total_active":37,"total_deleted":0,"returned":37,"truncated":false,"compact":true,"detail_hint":"Pass id (e.g. \"T-1\") to read full notes/outcome for one task."},"sample":["id","title","status","version","assignee","has_notes","has_outcome"],"firstDone":{"id":4,"title":17,"status":4,"version":1,"assignee":3,"has_notes":true,"has_outcome":true}}
+list_tasks fullText {"isError":false,"bytes":4070,"meta":{"total_active":37,"total_deleted":0,"returned":1,"truncated":true,"compact":false},"sample":["id","title","status","version","assignee_chat_id","assignee","notes","created_by","updated_by","updated_at"]}
+list_tasks done {"isError":false,"bytes":8056,"meta":{"total_active":37,"total_deleted":0,"returned":14,"truncated":true,"compact":true,"detail_hint":"Pass id (e.g. \"T-1\") to read full notes/outcome for one task."},"sample":["id","title","status","version","assignee","has_notes","outcome","outcome_truncated"],"firstDone":{"id":4,"title":17,"status":4,"version":1,"assignee":3,"has_notes":true,"outcome":121,"outcome_truncated":true}}
+list_tasks doneFull {"isError":false,"bytes":6111,"meta":{"total_active":37,"total_deleted":0,"returned":1,"truncated":true,"compact":false},"sample":["id","title","status","version","assignee_chat_id","assignee","notes","outcome","created_by","updated_by","updated_at"],"firstDone":{"id":4,"title":17,"status":4,"version":1,"assignee_chat_id":41,"assignee":3,"notes":1200,"outcome":550,"created_by":3,"updated_by":3,"updated_at":1797512750630}}
+list_tasks id-T-35 {"isError":false,"bytes":5433,"meta":{"total_active":37,"total_deleted":0,"returned":1,"truncated":false,"compact":false},"sample":["id","title","status","version","assignee_chat_id","assignee","notes","created_by","updated_by","updated_at"]}
+list_tasks id-T-1 {"isError":false,"bytes":6114,"meta":{"total_active":37,"total_deleted":0,"returned":1,"truncated":false,"compact":false},"sample":["id","title","status","version","assignee_chat_id","assignee","notes","outcome","created_by","updated_by","updated_at"],"firstDone":{"id":3,"title":16,"status":4,"version":1,"assignee_chat_id":41,"assignee":3,"notes":1200,"outcome":550,"created_by":3,"updated_by":3,"updated_at":1797512750607}}
+id 组合 2000/0 {"bytes":6828,"returned":1,"truncated":false,"notesLen":2000}
+id 组合 1600/800 {"bytes":8032,"returned":1,"truncated":false,"notesLen":1600}
+id 组合 1700/700 {"bytes":8032,"returned":1,"truncated":false,"notesLen":1700}
+id 组合 1800/600 {"bytes":8032,"returned":1,"truncated":false,"notesLen":1800}
+id 组合 1500/900 {"bytes":8032,"returned":1,"truncated":false,"notesLen":1500}
+id 组合 1200/1000 {"bytes":7431,"returned":1,"truncated":false,"notesLen":1200}
+id 实测上沿任务 {"bytes":8156,"returned":1,"truncated":false,"notesLen":1533}
+id 满额任务 {"bytes":599,"returned":0,"truncated":true}
+file tasks.json 275855
+read_board {"isError":false,"bytes":61772,"boardBytes":30046,"pitfalls":10,"done":10,"contentBytes":30046}
+list_boards {"bytes":1053}
+peer_turns 3x(1000msg,1500out) CJK {"bytes":4235,"returned":1,"truncated":true,"outLen":801,"msgLen":301}
+peer_turns 3x(200msg,1500out) CJK {"bytes":6029,"returned":1,"truncated":true,"outLen":1500,"msgLen":200}
+peer_turns 1x CJK + 24 ascii tools + 32 files {"bytes":846,"returned":0,"truncated":true}
+peer_turns 1x CJK + 24 CJK tools + 32 files {"bytes":846,"returned":0,"truncated":true}
+peer_turns 1x ascii(1000,1500) + 24 ascii tools + 32 files {"bytes":846,"returned":0,"truncated":true}
+peer_turns 1x ascii(1000,1500) + 12 ascii tools + 16 files {"bytes":6743,"returned":1,"truncated":false,"outLen":1500,"msgLen":1000}
+peer_turns 1x short text + 24 CJK tools + 32 CJK files {"bytes":846,"returned":0,"truncated":true}
+search_group {"bytes":4504,"meta":{"returned":1,"truncated":true}}
+read_room_posts {"bytes":7065,"meta":{"total":20,"returned":5,"truncated":true,"oldest_returned_seq":16,"newest_returned_seq":20,"pagination_hint":"Earlier posts exist before seq 16. Call read_room_posts with beforeSeq=16 to page backward, or search_group to search by keyword."}}
+wake context {"bytes":5624,"returned":1,"truncated":true}
+
+# probe-d159b (真实形状:标题长度/看板/peer turns 工具与改动文件)
+compact title=17 tasks=34 bytes=8078 returned=33 truncated=true
+compact title=17 tasks=37 bytes=8075 returned=33 truncated=true
+compact title=30 tasks=34 bytes=8159 returned=27 truncated=true
+compact title=30 tasks=37 bytes=8155 returned=27 truncated=true
+compact title=45 tasks=34 bytes=8145 returned=22 truncated=true
+compact title=45 tasks=37 bytes=8145 returned=22 truncated=true
+compact title=60 tasks=34 bytes=7975 returned=18 truncated=true
+compact title=60 tasks=37 bytes=7975 returned=18 truncated=true
+  detail {"cur":150,"done":[60,60,60],"pit":[],"contentChars":353,"noticeB":263}
+read_board current=150 pitfalls=0x0 done=3x60 bytes=2839 board.bytes=1019
+  detail {"cur":200,"done":[60,60,60,60,60],"pit":[150],"contentChars":688,"noticeB":263}
+read_board current=200 pitfalls=1x150 done=5x60 bytes=4918 board.bytes=1990
+  detail {"cur":300,"done":[60,60,60,60,60],"pit":[200,200,200],"contentChars":1244,"noticeB":263}
+read_board current=300 pitfalls=3x200 done=5x60 bytes=8318 board.bytes=3642
+  detail {"cur":300,"done":[60,60,60,60,60,60,60,60,60,60],"pit":[200,200,200,200,200],"contentChars":1965,"noticeB":263}
+read_board current=300 pitfalls=5x200 done=10x60 bytes=12868 board.bytes=5749
+  detail {"cur":500,"done":[60,60,60,60,60,60,60,60,60,60],"pit":[300,300,300,300,300],"contentChars":2665,"noticeB":263}
+read_board current=500 pitfalls=5x300 done=10x60 bytes=17068 board.bytes=7849
+  detail {"cur":200,"done":[60,60,60,60,60,60,60,60,60,60],"pit":[150,150],"contentChars":1156,"noticeB":263}
+read_board current=200 pitfalls=2x150 done=10x60 bytes=7918 board.bytes=3346
+  detail {"cur":800,"done":[60,60,60,60,60,60,60,60,60,60],"pit":[800,800,800,800,800,800,800,800,800,800],"contentChars":9480,"noticeB":263}
+read_board current=800 pitfalls=10x800 done=10x60 bytes=58119 board.bytes=28254
+peer_turns cjk tools=8 files=32 returned=1 bytes=7392 out=801
+peer_turns ascii tools=8 files=32 returned=1 bytes=6587 out=1500
+peer_turns cjk tools=16 files=32 returned=0 bytes=786 out=-
+peer_turns ascii tools=16 files=32 returned=1 bytes=7529 out=1500
+peer_turns cjk tools=24 files=0 returned=1 bytes=6998 out=801
+peer_turns ascii tools=24 files=0 returned=1 bytes=6193 out=1500
+peer_turns cjk tools=24 files=4 returned=1 bytes=7296 out=801
+peer_turns ascii tools=24 files=4 returned=1 bytes=6491 out=1500
+peer_turns cjk tools=24 files=8 returned=1 bytes=7576 out=801
+peer_turns ascii tools=24 files=8 returned=1 bytes=6771 out=1500
+peer_turns cjk tools=24 files=16 returned=1 bytes=8142 out=801
+peer_turns ascii tools=24 files=16 returned=1 bytes=7337 out=1500
+peer_turns cjk tools=24 files=32 returned=0 bytes=786 out=-
+peer_turns ascii tools=24 files=32 returned=1 bytes=7078 out=801
+
+# probe-bounds (schema maxLength vs 服务端,N 与 N+1)
+create_task.title schema=120 atN=ok atN+1=ERR:acp-resume: task title must be at most 120 characters (got 121, max 120; rejected, not tru
+create_task.notes schema=2000 atN=ok atN+1=ERR:notes is 2001 characters (limit 2000). Shorten it to a 1-sentence summary, or put longer d
+create_task.blockedReason schema=300 atN=ok atN+1=ERR:blockedReason is 301 characters (limit 300). Shorten it and retry.
+create_task.blockedOn schema=120 atN=ok atN+1=ERR:blockedOn is 121 characters (limit 120). Shorten it and retry.
+create_task.outcome schema=1000 atN=ok atN+1=ERR:outcome is 1001 characters (limit 1000). Shorten it and retry.
+update_task.notes schema=2000 atN=ok atN+1=ERR:notes is 2001 characters (limit 2000). Shorten it to a 1-sentence summary, or put longer d
+update_task.outcome schema=1000 atN=ok atN+1=ERR:outcome is 1001 characters (limit 1000). Shorten it and retry.
+update_task.blockedReason schema=300 atN=ok atN+1=ERR:blockedReason is 301 characters (limit 300). Shorten it and retry.
+delete_task.reason schema=200 atN=ok atN+1=ERR:acp-resume: delete reason must be at most 200 characters (got 201, max 200; rejected, not 
+write_own_board.text schema=800 atN=ok atN+1=ERR:text (got 801 chars, max 800; rejected, not truncated) exceeds the 800-character limit; ke
+write_own_board.previousSummary schema=120 atN=ok atN+1=ERR:previousSummary (121 chars) exceeds the 120-character limit; condense the previous status 
+write_own_memory.text schema=300 atN=ok atN+1=ERR:memory entry text (301 chars) exceeds the 300-character limit; write one concise durable t
+propose_handoff.summary schema=120 atN=ok atN+1=ERR:propose_handoff summary exceeds limit (got 121 chars, max 120; rejected, not truncated) — 
+propose_handoff.context schema=600 atN=ok atN+1=ERR:propose_handoff context exceeds limit (got 601 chars, max 600; rejected, not truncated) — 
+propose_handoff.deliverable schema=200 atN=ok atN+1=ERR:propose_handoff deliverable exceeds limit (got 201 chars, max 200; rejected, not truncated
+
+# probe-mut (写回执/冲突回执字节,标题 120 字)
+create notes=2000 outcome=1000 blocked=0 response=10089B
+  conflict response=10240B
+create notes=1533 outcome=908 blocked=0 response=8412B
+  conflict response=8563B

@@ -1,0 +1,178 @@
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { it, vi, expect } from 'vitest'
+import { statSync, readdirSync, writeFileSync } from 'node:fs'
+import { parseCreateTaskArgs } from '../src/group-tasks.ts'
+import { parseWriteOwnBoardArgs } from '../src/group-boards.ts'
+import { formatReadPeerTurns, formatSearchGroup, formatReadRoomPosts, buildGroupRoomDeltaResource } from '../src/bot-group-store.ts'
+import { AcpSessionPool } from '../src/pool.ts'
+import { MainContextBridge } from '../src/main-context-bridge.ts'
+function makeTempDir(p: string) { return mkdtempSync(join(tmpdir(), p)) }
+async function mcpCall(
+  url: string,
+  token: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<{ readonly isError: boolean; readonly text: string }> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+  })
+  const json = await res.json() as {
+    result?: { isError?: boolean; content?: readonly { type: string; text?: string }[] }
+    error?: { message?: string }
+  }
+  if (json.error !== undefined) return { isError: true, text: String(json.error.message ?? 'error') }
+  return { isError: json.result?.isError === true, text: json.result?.content?.[0]?.text ?? '' }
+}
+
+function makePoolWithBridge(
+  dir: string,
+  onPrompt: (
+    sessionId: string,
+    promptBlocks: readonly Record<string, unknown>[],
+  ) => Promise<{ readonly output: string; readonly stopReason: 'completed' | 'error' }> | { readonly output: string; readonly stopReason: 'completed' | 'error' },
+) {
+  let nextRemote = 0
+  const bridge = new MainContextBridge({ readSessionEvents: async () => [] })
+  const pool = new AcpSessionPool({
+    specBase: {
+      command: 'fake-cli',
+      args: ['acp'],
+      permission: 'allow',
+      spawn: () => { throw new Error('unused') },
+    },
+    registryPath: join(dir, 'registry.json'),
+    idleTimeoutMs: 60_000,
+    mainContextBridge: bridge,
+  })
+  vi.spyOn(pool as unknown as { connect: (...args: unknown[]) => Promise<unknown> }, 'connect').mockImplementation(
+    async (_backend: unknown, _cwd: unknown, open: unknown) => {
+      const o = open as { mode: string; sessionId?: string }
+      const sid = o.mode === 'load' && o.sessionId ? o.sessionId : `rem-${++nextRemote}`
+      return {
+        id: `conn-${sid}`,
+        remoteSessionId: sid,
+        processSettled: false,
+        processDone: new Promise(() => {}),
+        prompt: async (input: string | readonly Record<string, unknown>[]) => {
+          const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
+          const r = await onPrompt(sid, blocks)
+          return { output: r.output ? [{ type: 'text', text: r.output }] : [], stopReason: r.stopReason }
+        },
+        steer: async () => ({ queued: true }),
+        cancel: async () => {},
+        notifyCancel: () => {},
+        dispose: async () => {},
+      }
+    },
+  )
+  return { pool, bridge }
+}
+
+
+const CJK_UNIT = '已完成代码改动、单测回归与隔离真机核验，分支已整理待评审。'
+function cjk(n: number, prefix = ''): string { let s = prefix; while (Array.from(s).length < n) s += CJK_UNIT; return Array.from(s).slice(0, n).join('') }
+function body(text: string): any { const m = text.match(/<group-[a-z-]+-[0-9a-f]+[^>]*>\n([\s\S]+)\n<\/group-/); return m ? JSON.parse(m[1]!) : undefined }
+const B = (s: string) => Buffer.byteLength(s, 'utf8')
+const out: string[] = []
+function log(...a: unknown[]) { out.push(a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ')) }
+
+it('rv160 D159 probes via real MCP bridge', async () => {
+  const dir = makeTempDir('rv160-')
+  const { pool, bridge } = makePoolWithBridge(dir, async () => ({ output: 'ok', stopReason: 'completed' }))
+  const A = pool.createBot({ name: '主设计', purpose: 'a', defaultCwd: dir })
+  const Bb = pool.createBot({ name: '评审', purpose: 'b', defaultCwd: dir })
+  const ca = (await pool.startBotChat(A.id, { cwd: dir })).chatId
+  const cb = (await pool.startBotChat(Bb.id, { cwd: dir })).chatId
+  const g = pool.createGroup({ name: '研发大群', defaultCwd: dir, hostChatId: ca, members: [{ chatId: ca }, { chatId: cb }] })
+  const gA = await bridge.issueGroup(ca)
+  const call = (n: string, a: Record<string, unknown>) => mcpCall(gA.url, gA.token, n, a)
+
+  // 37-task group mirroring d159 shape: 34 done(notes1200/outcome550) + 2 doing + 1 todo
+  // over-limit writes first (fresh per-turn budget)
+  const SENT = 'SENTINEL_NO_ECHO_160'
+  for (const [tool, args] of [
+    ['create_task', { title: 't', notes: cjk(2001, SENT) }],
+    ['create_task', { title: 't', status: 'done', outcome: cjk(1001, SENT) }],
+    ['write_own_board', { text: cjk(801, SENT) }],
+    ['propose_handoff', { target: '评审', summary: 's', context: cjk(601, SENT) }],
+    ['create_task', { title: cjk(121, SENT) }],
+  ] as const) {
+    const r = await call(tool, args as Record<string, unknown>)
+    log(`over ${tool}`, { isError: r.isError, echo: r.text.includes(SENT), msg: r.text.slice(0, 220) })
+  }
+  const actor = { kind: 'bot' as const, chatId: ca, name: '主设计' }
+  const peersS = [{ chatId: ca, name: '主设计', cwd: dir, active: true, inFlight: false }, { chatId: cb, name: '评审', cwd: dir, active: true, inFlight: false }]
+  const mkT = (a: Record<string, unknown>) => (pool as any).groupTasks.createTask(g.id, actor, parseCreateTaskArgs(a), peersS)
+  for (let i = 1; i <= 34; i += 1) mkT({ title: `已完成事项 #${i}：构建与回归闭环`, status: 'done', assignee: '主设计', notes: cjk(1200, `T-${i} 背景：`), outcome: cjk(550, `T-${i} 结论：`) })
+  mkT({ title: '进行中 A', status: 'doing', assignee: '主设计', notes: cjk(1533, 'A ') })
+  mkT({ title: '进行中 B', status: 'doing', assignee: '评审', notes: cjk(1080, 'B ') })
+  mkT({ title: '待办 C', status: 'todo', assignee: '评审', notes: cjk(900, 'C ') })
+
+  for (const [label, args] of [['default', {}], ['fullText', { includeFullText: true }], ['done', { status: 'done' }], ['doneFull', { status: 'done', includeFullText: true }], ['id-T-35', { id: 'T-35' }], ['id-T-1', { id: 'T-1' }]] as const) {
+    const r = await call('list_tasks', args as Record<string, unknown>)
+    const j = body(r.text)
+    log(`list_tasks ${label}`, { isError: r.isError, bytes: B(r.text), meta: j?.meta, sample: j?.tasks?.slice(-1)?.[0] && Object.keys(j.tasks.slice(-1)[0]), firstDone: j?.tasks?.find((t: any) => t.status === 'done') && Object.fromEntries(Object.entries(j.tasks.find((t: any) => t.status === 'done')).map(([k, v]) => [k, typeof v === 'string' ? Array.from(v as string).length : v])) })
+  }
+
+  // max-size task (2000 CJK notes + 1000 CJK outcome) and the real-sample max (1533 + 908)
+  mkT({ title: '满额任务', status: 'done', assignee: '主设计', notes: cjk(2000, 'MAXN '), outcome: cjk(1000, 'MAXO ') })
+  mkT({ title: '实测上沿任务', status: 'done', assignee: '主设计', notes: cjk(1533, 'REALN '), outcome: cjk(908, 'REALO ') })
+  for (const [n, o] of [[1200, 1000], [1500, 900], [1800, 600], [2000, 0], [1700, 700], [1600, 800]] as const) {
+    mkT({ title: `组合 ${n}/${o}`, status: o > 0 ? 'done' : 'doing', assignee: '主设计', notes: cjk(n, `N${n} `), ...(o > 0 ? { outcome: cjk(o, `O${o} `) } : {}) })
+  }
+  const ids = body((await call('list_tasks', {})).text).tasks.filter((t: any) => /满额|实测|组合/.test(t.title)).map((t: any) => [t.id, t.title])
+  for (const [id, title] of ids) {
+    const r = await call('list_tasks', { id })
+    const j = body(r.text)
+    log(`id ${title}`, { bytes: B(r.text), returned: j?.meta?.returned, truncated: j?.meta?.truncated, notesLen: j?.tasks?.[0]?.notes && Array.from(j.tasks[0].notes).length })
+  }
+
+  // tasks.json size
+  const tdir = join(dir, 'groups', g.id)
+  for (const f of readdirSync(tdir)) log('file', f, statSync(join(tdir, f)).size)
+
+  // board: 1 current + 10 pitfalls of 800 CJK + 10 demoted done -> read_board bytes
+  for (let i = 0; i < 11; i += 1) (pool as any).groupBoards.writeOwn(g.id, ca, '主设计', parseWriteOwnBoardArgs({ text: cjk(800, `现状${i}：`), kind: 'current', previousSummary: cjk(120, `上一状态${i}：`) }))
+  for (let i = 0; i < 10; i += 1) (pool as any).groupBoards.writeOwn(g.id, ca, '主设计', parseWriteOwnBoardArgs({ text: cjk(800, `坑${i}：`), kind: 'pitfall' }))
+  const rb = await call('read_board', {})
+  const jb = body(rb.text)
+  log('read_board', { isError: rb.isError, bytes: B(rb.text), boardBytes: jb?.board?.bytes, pitfalls: jb?.board?.pitfalls?.length, done: jb?.board?.done?.length, contentBytes: jb?.board?.content && B(jb.board.content) })
+  const lb = await call('list_boards', {})
+  log('list_boards', { bytes: B(lb.text) })
+
+  // read_peer_turns formatter
+  const peer = { chatId: cb, name: '评审', cwd: dir, active: true, inFlight: false }
+  const grp = { groupId: g.id, groupName: g.name }
+  const mk = (n: number, msg: number, outp: number, extra: Record<string, unknown> = {}) => Array.from({ length: n }, (_, i) => ({ seq: i + 1, at: 1000 + i, message: cjk(msg, `问${i}：`), output: cjk(outp, `答${i}：`), stopReason: 'completed', durationMs: 10, ...extra }))
+  const tools24 = Array.from({ length: 24 }, (_, i) => ({ kind: 'execute', title: `Running: pnpm vitest run tests/some-long-suite-name-${i}.spec.ts --reporter=verbose`.slice(0, 80), status: 'completed' }))
+  const files32 = Array.from({ length: 32 }, (_, i) => `/Users/someone/Developer/active-projects/dsh-acp-resume/src/client/components/very/deep/path/file-${i}.tsx`)
+  const cases: [string, any[]][] = [
+    ['3x(1000msg,1500out) CJK', mk(3, 1000, 1500)],
+    ['3x(200msg,1500out) CJK', mk(3, 200, 1500)],
+    ['1x CJK + 24 ascii tools + 32 files', mk(1, 1000, 1500, { toolSummary: tools24, changedFiles: files32 })],
+    ['1x CJK + 24 CJK tools + 32 files', mk(1, 1000, 1500, { toolSummary: tools24.map(t => ({ ...t, title: cjk(80, '执行：') })), changedFiles: files32 })],
+    ['1x ascii(1000,1500) + 24 ascii tools + 32 files', mk(1, 1, 1, { message: 'm'.repeat(1000), output: 'o'.repeat(1500), toolSummary: tools24, changedFiles: files32 })],
+    ['1x ascii(1000,1500) + 12 ascii tools + 16 files', mk(1, 1, 1, { message: 'm'.repeat(1000), output: 'o'.repeat(1500), toolSummary: tools24.slice(0, 12), changedFiles: files32.slice(0, 16) })],
+    ['1x short text + 24 CJK tools + 32 CJK files', mk(1, 50, 50, { toolSummary: tools24.map(t => ({ ...t, title: cjk(80, '执行：') })), changedFiles: files32.map((_, i) => cjk(150, `/工作区/目录${i}/`)) })],
+  ]
+  for (const [label, turns] of cases) {
+    const s = formatReadPeerTurns(grp, peer, turns)
+    const j = body(s)
+    log(`peer_turns ${label}`, { bytes: B(s), returned: j?.meta?.returned, truncated: j?.meta?.truncated, outLen: j?.turns?.[0] && Array.from(j.turns[0].output).length, msgLen: j?.turns?.[0] && Array.from(j.turns[0].message).length })
+  }
+
+  // search_group / read_room_posts / wake context with heavy CJK posts
+  const snap = { groupId: g.id, groupName: g.name, peers: [peer], roomPosts: Array.from({ length: 20 }, (_, i) => ({ kind: 'reply' as const, seq: i + 1, at: 1000 + i, inReplyToSeq: i, chatId: cb, authorName: '评审', cwd: dir, turnSeq: i + 1, output: cjk(2000, `P1 结论 #${i}：`), stopReason: 'completed', durationMs: 1 })) }
+  const sg = formatSearchGroup(snap as any, { query: 'P1', limit: 20 }); log('search_group', { bytes: B(sg), meta: body(sg)?.meta })
+  const rp = formatReadRoomPosts(snap as any, { limit: 30 }); log('read_room_posts', { bytes: B(rp), meta: body(rp)?.meta })
+  const wake = buildGroupRoomDeltaResource({ group: pool.getGroup?.(g.id) ?? (g as any), target: peer, peers: [peer], deltaPosts: snap.roomPosts as any, hasGroupMcp: true })
+  const wt = (wake as any)?.resource?.text ?? ''
+  log('wake context', { bytes: B(wt), returned: body(wt)?.recent_room_posts?.length, truncated: body(wt)?.delta_truncated })
+
+  writeFileSync('/tmp/d160/probe-d159.txt', out.join('\n') + '\n')
+  expect(true).toBe(true)
+}, 120_000)

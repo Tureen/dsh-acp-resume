@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Apply one named mutation to the reverify-220 worktree; prints touched path. Revert with git checkout."""
+import sys
+R = '/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-220/'
+G = 'src/client/GroupRoomView.tsx'
+M = {
+  # --- prior D158 survivors, re-anchored ---
+  'm156-init-ignore-groupseen': (G, [("    if (groupSeenSeq > 0) {", "    if (false && groupSeenSeq > 0) {")]),
+  'm156-threshold-any': ('src/client/group-seen-storage.ts', [("return overlap >= item.size * 0.4 || overlap >= viewportHeight * 0.4", "return overlap > 0")]),
+  'm156-no-dom-first': (G, [("        if (scRect.height > 0) {", "        if (false && scRect.height > 0) {")]),
+  'm156-no-raf': (G, [("    syncVisibleMemberRafRef.current = requestAnimationFrame(() => {", "    if (true) return\n    syncVisibleMemberRafRef.current = requestAnimationFrame(() => {")]),
+  'm156-running-counts-unread': (G, [("      if (m.chat.inFlight !== undefined || optimisticPending.has(m.chatId)) continue\n", "")]),
+  'm156-groupseen-ignores-members': (G, [("    if (unreadMemberChatIds.size > 0) return\n", "")]),
+  'm156-left-dot-no-members': ('src/client/MainMonitor.tsx', [("|| ((unreadMembersByGroup[item.group.id] ?? 0) > 0)", "|| (false && (unreadMembersByGroup[item.group.id] ?? 0) > 0)")]),
+  'm156-focus-no-mark': (G, [("      if (latest !== undefined && latest.seq > (currentGroupMap[focusedMember.chatId] ?? 0)) {", "      if (false && latest !== undefined && latest.seq > (currentGroupMap[focusedMember.chatId] ?? 0)) {")]),
+  'm156-trigger-no-green': (G, [("                  ? ROOM_HEADER_MEMBER_MENU_TRIGGER_UNREAD_STYLE", "                  ? ROOM_HEADER_MEMBER_MENU_TRIGGER_STYLE")]),
+  'm157-conn-drop-blocks': ('src/connection.ts', [("        if (extraBlocks !== undefined && extraBlocks.length > 0) promptBlocks.push(...extraBlocks)", "")]),
+  # --- new D158 guards ---
+  'm158-init-no-ready': (G, [('AFTER:Legacy upgrade one-time init', "    if (snapshot.status !== 'ready') return\n", "")]),
+  'm158-init-no-capture': (G, [("    const groupSeenSeq = initialGroupSeenByGroupRef.current.get(activeGroup.id) ?? readGroupSeenSeqs()[activeGroup.id] ?? 0", "    const groupSeenSeq = readGroupSeenSeqs()[activeGroup.id] ?? 0")]),
+  'm158-advance-no-ready': (G, [('AFTER:D158: NEVER advance group-level watermark', "    if (snapshot.status !== 'ready') return\n", "")]),
+  'm158-advance-no-member-init': (G, [('AFTER:D158: NEVER advance group-level watermark', "    if (memberSeenForGroup === undefined) return\n", "")]),
+  'm158-report-no-ready': (G, [('AFTER:D158: Only report member unread counts', "    if (snapshot.status !== 'ready') return\n", "")]),
+  'm158-dom-not-exclusive': (G, [("        if (!measuredFromDom) {", "        if (!visible) {")]),
+  'm158-dwell-0': ('src/client/group-seen-storage.ts', [("export const MEMBER_REPLY_SEEN_DWELL_MS = 300", "export const MEMBER_REPLY_SEEN_DWELL_MS = 0")]),
+  'm158-never-require-dwell': (G, [("      const requireDwell = reason !== 'settle' || (now - lastScrollAtRef.current < MEMBER_REPLY_SEEN_DWELL_MS)", "      const requireDwell = false")]),
+  'm158-flick-no-cancel': (G, [("        if (visibleNow.get(chatId) !== tracked.seq) {", "        if (false) {")]),
+  'm158-partial-blocks': (G, [("    if (deliverable.length === 0) {", "    if (true) {")]),
+  'm158-rail-no-restore': ('src/client/MainMonitor.tsx', [("useState<Readonly<Record<string, number>>>(() => readGroupUnreadMemberCounts())", "useState<Readonly<Record<string, number>>>(() => ({}))")]),
+  'm158-rail-no-persist': ('src/client/MainMonitor.tsx', [("      return writeGroupUnreadMemberCount(groupId, normalized)", "      return { ...prev, [groupId]: normalized }")]),
+  # --- D159 ---
+  'm159-tasks-12k': ('src/group-tasks.ts', [("export const GROUP_TASKS_RESPONSE_MAX_BYTES = 8 * 1024", "export const GROUP_TASKS_RESPONSE_MAX_BYTES = 12 * 1024")]),
+  'm159-tasks-9900': ('src/group-tasks.ts', [("export const GROUP_TASKS_RESPONSE_MAX_BYTES = 8 * 1024", "export const GROUP_TASKS_RESPONSE_MAX_BYTES = 9900")]),
+  'm159-context-12k': ('src/bot-group-store.ts', [("export const GROUP_CONTEXT_MAX_BYTES = 8 * 1024", "export const GROUP_CONTEXT_MAX_BYTES = 12 * 1024")]),
+  'm159-compact-off': ('src/group-tasks.ts', [("  const compact = args.id === undefined && args.includeFullText !== true", "  const compact = false")]),
+  'm159-notes-preview-400': ('src/group-tasks.ts', [("export const GROUP_TASK_LIST_NOTES_PREVIEW_CHARS = 160", "export const GROUP_TASK_LIST_NOTES_PREVIEW_CHARS = 400")]),
+  'm159-no-has-notes': ('src/group-tasks.ts', [("    ...(isDone && task.notes !== undefined && task.notes !== '' ? { has_notes: true } : {}),\n", "")]),
+  'm159-no-detail-hint': ('src/group-tasks.ts', [("        ...(compact ? { detail_hint: 'Pass id (e.g. \"T-1\") to read full notes/outcome for one task.' } : {}),\n", "")]),
+  'm159-id-no-deleted': ('src/group-tasks.ts', [("  const pool = args.includeDeleted === true || args.id !== undefined", "  const pool = args.includeDeleted === true")]),
+  'm159-peer-no-fallback': ('src/bot-group-store.ts', [("      rec = buildRec(300, 800)", "      rec = buildRec(1_000, GROUP_ITEM_MAX_CHARS)")]),
+  'm159-item-3000': ('src/bot-group-store.ts', [("export const GROUP_ITEM_MAX_CHARS = 1_500", "export const GROUP_ITEM_MAX_CHARS = 3_000")]),
+  'm159-update-echo': ('src/group-tasks.ts', [('AFTER:must be a string or null', "      throw new MainContextArgError(`${field} is ${actualChars} characters (limit ${maxChars}).${guidance}`)", "      throw new MainContextArgError(`${field} is ${actualChars} characters (limit ${maxChars}).${guidance} ${val}`)")]),
+  'm159-board-echo': ('src/group-boards.ts', [("never logs)`,\n", "never logs) ${text}`,\n")]),
+  'm159-handoff-300': ('src/pool.ts', [("    if (cleanContext === '' || contextLen > GROUP_HANDOFF_CONTEXT_MAX_CHARS) {", "    if (cleanContext === '' || contextLen > 300) {")]),
+  'm159-board-err-no-text-hint': ('src/group-boards.ts', [('; parameter name is "text", not "content")', ')')]),
+  'm159-title-msg-no-got': ('src/bot-group-store.ts', [("    throw new Error(`acp-resume: ${field} must be at most ${maxChars} characters (got ${chars.length}, max ${maxChars}; rejected, not truncated)`)\n  }\n  return cleaned\n}\n\n/** Validate multi-line", "    throw new Error(`acp-resume: ${field} must be at most ${maxChars} characters`)\n  }\n  return cleaned\n}\n\n/** Validate multi-line")]),
+}
+name = sys.argv[1]
+path, reps = M[name]
+p = R + path
+s = open(p).read()
+for rep in reps:
+    if len(rep) == 3:
+        anchor, old, new = rep
+        i = s.index(anchor[6:])
+        j = s.index(old, i)
+        s = s[:j] + new + s[j + len(old):]
+        continue
+    old, new = rep
+    if s.count(old) != 1:
+        sys.exit(f'PATTERN count={s.count(old)} in {path}: {old[:60]!r}')
+    s = s.replace(old, new)
+open(p, 'w').write(s)
+print(path)

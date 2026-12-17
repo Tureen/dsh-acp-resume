@@ -1,0 +1,22 @@
+# kiro-cli 3.11.1 历史会话 ~/.kiro/sessions/*/messages.jsonl 只读扫描(18 个含群 MCP 结果的会话)
+# 'total/closed' 含本复验会话自身 grep 输出(未闭合的 7 条全在本会话,已滤除);真实群 MCP 结果 113/113 闭合
+# BIG 列: (会话前缀, 行号, 路径, 标签, 字节, 闭合)  —— /payload/content = 工具结果
+# tasks 列: (次数) (标签, 字节, total_active, returned, 标题平均字数, 标题最长字数)
+total 120 closed 113
+BIG ('sess_27fed333', 85, '/payload/content', 'group-tasks-data', 11717, True)
+BIG ('sess_27fed333', 2656, '/payload/content', 'group-tasks-data', 10925, True)
+BIG ('sess_27fed333', 1914, '/payload/content', 'group-tasks-data', 3832, True)
+BIG ('sess_27fed333', 3666, '/payload/content', 'group-tasks-data', 3268, True)
+BIG ('sess_27fed333', 2319, '/payload/content', 'group-tasks-data', 2549, True)
+BIG ('sess_27fed333', 3937, '/payload/content', 'group-tasks-data', 2310, True)
+   1 ('tasks', 10925, 31, 7, 49.3, 63)
+   1 ('tasks', 11717, 17, 8, 46.5, 67)
+   1 ('tasks', 1724, 25, 1, 40.0, 40)
+   1 ('tasks', 1810, 23, 1, 35.0, 35)
+   1 ('tasks', 1888, 23, 1, 44.0, 44)
+   1 ('tasks', 2166, 18, 2, 43.0, 47)
+   1 ('tasks', 2310, 35, 1, 43.0, 43)
+   1 ('tasks', 2549, 24, 2, 39.5, 44)
+   1 ('tasks', 3268, 34, 2, 52.0, 64)
+   1 ('tasks', 3832, 24, 3, 41.7, 46)
+   2 ('tasks', 587, 24, 0, 0.0, 0)

@@ -1,0 +1,29 @@
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { it, expect } from 'vitest'
+import { GroupTaskStore, formatTaskMutation, formatTaskConflict, parseCreateTaskArgs, parseUpdateTaskArgs, GroupTaskConflictError } from '../src/group-tasks.ts'
+const U = '已完成代码改动、单测回归与隔离真机核验，分支已整理待评审。'
+const cjk = (n: number, p = '') => { let s = p; while (Array.from(s).length < n) s += U; return Array.from(s).slice(0, n).join('') }
+const B = (s: string) => Buffer.byteLength(s, 'utf8')
+it('mutation response sizes', () => {
+  const out: string[] = []
+  const dir = mkdtempSync(join(tmpdir(), 'rv160m-'))
+  const store = new GroupTaskStore(join(dir, 'registry.json'))
+  const peers = [{ chatId: 'c-a', name: '主设计架构', cwd: dir, active: true, inFlight: false }]
+  const actor = { kind: 'bot' as const, chatId: 'c-a', name: '主设计架构' }
+  for (const [n, o, br] of [[2000, 1000, 0], [1533, 908, 0]] as const) {
+    const args: Record<string, unknown> = { title: cjk(120, '标题：'), status: o > 0 ? 'done' : (br > 0 ? 'blocked' : 'doing'), assignee: '主设计架构', notes: cjk(n) }
+    if (o > 0) args['outcome'] = cjk(o)
+    if (br > 0) args['blockedReason'] = cjk(br)
+    const r = store.createTask('g1', actor, parseCreateTaskArgs(args), peers)
+    const s = formatTaskMutation({ groupId: 'g1', groupName: '研发大群' }, 'created', r.task, r.revision ?? 1, (r as any).hints)
+    out.push(`create notes=${n} outcome=${o} blocked=${br} response=${B(s)}B`)
+    try { store.updateTask('g1', actor, parseUpdateTaskArgs({ id: r.task.id, expectedVersion: 99, notes: 'x' }), peers) } catch (e) {
+      if (e instanceof GroupTaskConflictError) out.push(`  conflict response=${B(formatTaskConflict({ groupId: 'g1', groupName: '研发大群' }, e))}B`)
+      else out.push('  err ' + String(e).slice(0, 80))
+    }
+  }
+  writeFileSync('/tmp/d160/probe-mut.txt', out.join('\n') + '\n')
+  expect(1).toBe(1)
+})

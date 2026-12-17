@@ -1,0 +1,49 @@
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { it, expect } from 'vitest'
+import { parseCreateTaskArgs, parseUpdateTaskArgs, parseDeleteTaskArgs } from '../src/group-tasks.ts'
+import { parseWriteOwnBoardArgs, parseWriteOwnMemoryArgs } from '../src/group-boards.ts'
+import { GROUP_CONTEXT_MCP_TOOLS } from '../src/main-context-bridge.ts'
+import { AcpSessionPool } from '../src/pool.ts'
+const U = '已完成代码改动单测回归与隔离真机核验分支已整理待评审'
+const cjk = (n: number) => { let s = ''; while (s.length < n) s += U; return s.slice(0, n) }
+const ok = (f: () => unknown) => { try { f(); return 'ok' } catch (e) { return 'ERR:' + String((e as Error).message).slice(0, 90) } }
+it('bounds', async () => {
+  const out: string[] = []
+  const schema = (tool: string, prop: string) => (GROUP_CONTEXT_MCP_TOOLS.find(t => t.name === tool)!.inputSchema as any).properties[prop].maxLength as number
+  const checks: [string, string, (s: string) => unknown][] = [
+    ['create_task', 'title', s => parseCreateTaskArgs({ title: s })],
+    ['create_task', 'notes', s => parseCreateTaskArgs({ title: 't', notes: s })],
+    ['create_task', 'blockedReason', s => parseCreateTaskArgs({ title: 't', status: 'blocked', blockedReason: s })],
+    ['create_task', 'blockedOn', s => parseCreateTaskArgs({ title: 't', status: 'blocked', blockedReason: 'r', blockedOn: s })],
+    ['create_task', 'outcome', s => parseCreateTaskArgs({ title: 't', status: 'done', outcome: s })],
+    ['update_task', 'notes', s => parseUpdateTaskArgs({ id: 'T-1', expectedVersion: 1, notes: s })],
+    ['update_task', 'outcome', s => parseUpdateTaskArgs({ id: 'T-1', expectedVersion: 1, status: 'done', outcome: s })],
+    ['update_task', 'blockedReason', s => parseUpdateTaskArgs({ id: 'T-1', expectedVersion: 1, status: 'blocked', blockedReason: s })],
+    ['delete_task', 'reason', s => parseDeleteTaskArgs({ id: 'T-1', expectedVersion: 1, reason: s })],
+    ['write_own_board', 'text', s => parseWriteOwnBoardArgs({ text: s })],
+    ['write_own_board', 'previousSummary', s => parseWriteOwnBoardArgs({ text: 'x', previousSummary: s })],
+    ['write_own_memory', 'text', s => parseWriteOwnMemoryArgs({ kind: 'preference', text: s })],
+  ]
+  for (const [tool, prop, f] of checks) {
+    const n = schema(tool, prop)
+    out.push(`${tool}.${prop} schema=${n} atN=${ok(() => f(cjk(n)))} atN+1=${ok(() => f(cjk(n + 1)))}`)
+  }
+  // propose_handoff via pool
+  const dir = mkdtempSync(join(tmpdir(), 'rv160c-'))
+  const pool = new AcpSessionPool({ specBase: { command: 'x', args: [], permission: 'allow', spawn: () => { throw new Error('unused') } }, registryPath: join(dir, 'registry.json'), idleTimeoutMs: 60_000 })
+  const a = pool.createBot({ name: '甲', purpose: 'p', defaultCwd: dir }), b = pool.createBot({ name: '乙', purpose: 'p', defaultCwd: dir })
+  const { vi } = await import('vitest')
+  vi.spyOn(pool as any, 'connect').mockImplementation(async () => ({ id: 'c', remoteSessionId: 'r' + Math.random(), processSettled: false, processDone: new Promise(() => {}), prompt: async () => ({ output: [], stopReason: 'completed' }), steer: async () => ({ queued: true }), cancel: async () => {}, notifyCancel: () => {}, dispose: async () => {} }))
+  const ca = (await pool.startBotChat(a.id, { cwd: dir })).chatId, cb = (await pool.startBotChat(b.id, { cwd: dir })).chatId
+  const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: ca, members: [{ chatId: ca }, { chatId: cb }] })
+  for (const prop of ['summary', 'context', 'deliverable']) {
+    const n = schema('propose_handoff', prop)
+    const base: Record<string, string> = { target: '乙', summary: 's', context: 'c', deliverable: 'd' }
+    const at = (len: number) => ok(() => pool.proposeGroupHandoffByBot(g.id, ca, { ...base, [prop]: cjk(len) }))
+    out.push(`propose_handoff.${prop} schema=${n} atN=${at(n)} atN+1=${at(n + 1)}`)
+  }
+  writeFileSync('/tmp/d160/probe-bounds.txt', out.join('\n') + '\n')
+  expect(1).toBe(1)
+})

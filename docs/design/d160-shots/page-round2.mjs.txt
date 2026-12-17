@@ -1,0 +1,65 @@
+const fs = await import('node:fs/promises')
+const helper = await fs.readFile('/tmp/d160/page-helper.js', 'utf8')
+const URL0 = 'http://127.0.0.1:63098/?token=REDACTED'
+const task = await useTaskSpace('d160 verify')
+const page = task.page('p1')
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+async function landMain() {
+  await page.goto(URL0)
+  await page.waitForFunction(() => document.body.innerText.length > 50, undefined, { timeout: 20000 })
+  await sleep(800)
+}
+async function toGroups() {
+  for (const sel of ['loc=role:button[name="继续"]', 'loc=css:button[aria-label="关闭"]']) { try { await page.click(sel, { timeout: 2000 }); await page.waitForSelector(sel, { state: 'hidden', timeout: 2000 }) } catch {} }
+  await page.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false })
+  const inGroups = await page.evaluate(() => document.body.innerText.includes('复验群'))
+  if (!inGroups) await page.click('loc=css:button[aria-label="Bot 群组"]')
+  await page.waitForFunction(() => document.body.innerText.includes('复验群'), undefined, { timeout: 15000 })
+  await page.evaluate(helper)
+}
+async function openGroup() {
+  const opened = await page.evaluate(() => document.body.innerText.includes('(seq 60)'))
+  if (!opened) await page.click('loc=role:button[name="复验群"]')
+  await page.waitForFunction(() => document.body.innerText.includes('(seq 60)'), undefined, { timeout: 15000 })
+  await sleep(1500)
+  await page.evaluate(helper)
+}
+const state = () => page.evaluate(() => ({ chips: window.__d158.chips().map(c => c.name + (c.unread ? ':U' : ':s')).join(' '), g: window.__d158.ls().group['grp-00000000d158'], m: JSON.stringify(window.__d158.ls().member['grp-00000000d158'] ?? null), rail: localStorage.getItem('dsh-acp-resume:group-unread-members:v1'), dot: window.__d158.leftDot('复验群').unreadDot }))
+const res = {}
+// clean legacy state: land on main page (room unmounted), write LS, land again
+await landMain()
+await page.evaluate(() => { localStorage.setItem('dsh-acp-resume:group-seen-seq:v1', JSON.stringify({ 'grp-00000000d158': 18 })); localStorage.removeItem('dsh-acp-resume:group-member-seen-seq:v1'); localStorage.removeItem('dsh-acp-resume:group-unread-members:v1') })
+await landMain()
+res.lsBefore = await page.evaluate(() => [localStorage.getItem('dsh-acp-resume:group-seen-seq:v1'), localStorage.getItem('dsh-acp-resume:group-member-seen-seq:v1'), localStorage.getItem('dsh-acp-resume:group-unread-members:v1')])
+await toGroups()
+res.railBeforeOpen = await page.evaluate(() => window.__d158.leftDot('复验群'))
+await openGroup()
+res.A_afterOpen = await state()
+// C. fling past 甲 card (seq 20) and back to tail within one evaluate
+res.C_fling = await page.evaluate(async () => {
+  const raf = () => new Promise(r => requestAnimationFrame(() => r()))
+  const sc = window.__d158.sc(); const bottom = sc.scrollTop; const t0 = performance.now(); let seen = false; let steps = 0
+  while (sc.scrollTop > 0 && steps < 400) { sc.scrollTop -= 500; steps++; await raf(); const c = window.__d158.cardOf(20); if (c) { const r = c.getBoundingClientRect(), s = sc.getBoundingClientRect(); if (r.top >= s.top && r.bottom <= s.bottom) { seen = true; break } } }
+  const tFound = performance.now() - t0
+  const t1 = performance.now(); await raf(); await raf(); await raf()
+  const dwellMs = performance.now() - t1
+  sc.scrollTop = sc.scrollHeight; await raf()
+  return { seen, steps, tFound: Math.round(tFound), dwellMs: Math.round(dwellMs), bottom }
+})
+await sleep(900)
+res.C_afterFling = await state()
+// D. find 甲 card, center it, and stay
+res.D_find = await page.evaluate(async () => {
+  const raf = () => new Promise(r => requestAnimationFrame(() => r()))
+  const sc = window.__d158.sc(); let steps = 0
+  while (sc.scrollTop > 0 && steps < 400) { sc.scrollTop -= 500; steps++; await raf(); const c = window.__d158.cardOf(20); if (c) { c.scrollIntoView({ block: 'center' }); break } }
+  return { steps }
+})
+await sleep(150)
+res.D_at150ms = await state()
+await sleep(700)
+res.D_at850ms = await state()
+await page.evaluate(() => { const sc = window.__d158.sc(); sc.scrollTop = sc.scrollHeight })
+await sleep(1200)
+res.E_backAtTail = await state()
+console.log(JSON.stringify(res, null, 1))

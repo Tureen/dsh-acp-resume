@@ -1,0 +1,59 @@
+# lingee-cli 0.2.8 localharness(garble 混淆 Go,补 pclntab magic 后解析符号,objdump arm64)
+funcs 177771
+0x10218d230 0x10218d3c0 ebDz6FpYFdfl.GetMaxMcpOutputTokens
+0x10218ddd0 0x10218df00 ebDz6FpYFdfl.McpContentNeedsTruncation
+0x10218df00 0x10218e240 ebDz6FpYFdfl.TruncateMcpContent
+0x10218e240 0x10218e370 ebDz6FpYFdfl.TruncateMcpContentIfNeeded
+## GetMaxMcpOutputTokens 尾部(环境变量缺省/非法时返回):
+10218d368:     	mov	x1, #0x19               ; =25
+10218d36c:     	mov	x2, x1
+10218d370:     	blr	x3
+10218d374:     	bl	0x1000cd090 <__text+0xcc090>
+10218d378:     	cbz	x1, 0x10218d38c <__text+0x218c38c>
+10218d37c:     	bl	0x1000e4570 <__text+0xe3570>
+10218d380:     	cbnz	x1, 0x10218d38c <__text+0x218c38c>
+10218d384:     	cmp	x0, #0x0
+10218d388:     	b.gt	0x10218d39c <__text+0x218c39c>
+10218d38c:     	mov	x0, #0x61a8             ; =25000
+10218d390:     	ldur	x29, [sp, #-0x8]
+10218d394:     	ldr	x30, [sp], #0x60
+## McpContentNeedsTruncation: 估算 token 先与 0.5×上限比,再与上限比(cset gt)
+10218de40:     	bl	0x10218d3c0 <__text+0x218c3c0>
+10218de44:     	str	x0, [sp, #0x40]
+10218de48:     	bl	0x10218d230 <__text+0x218c230>
+10218de4c:     	ldr	x7, [sp, #0x40]
+10218de50:     	scvtf	d0, x7
+10218de54:     	scvtf	d1, x0
+10218de58:     	fmov	d2, #0.50000000
+10218de5c:     	fmul	d1, d1, d2
+10218de60:     	fcmp	d0, d1
+10218de64:     	b.hi	0x10218de78 <__text+0x218ce78>
+10218de68:     	mov	x0, xzr
+10218de6c:     	ldur	x29, [sp, #-0x8]
+10218de70:     	ldr	x30, [sp], #0x80
+10218de74:     	ret
+10218de78:     	ldrb	w0, [sp, #0x88]
+10218de7c:     	ldp	x2, x3, [sp, #0x90]
+10218de80:     	ldp	x4, x5, [sp, #0xa0]
+10218de84:     	ldrb	w1, [sp, #0x89]
+10218de88:     	ldr	x6, [sp, #0xb0]
+10218de8c:     	bl	0x10218d3c0 <__text+0x218c3c0>
+10218de90:     	str	x0, [sp, #0x38]
+10218de94:     	bl	0x10218d230 <__text+0x218c230>
+10218de98:     	ldr	x7, [sp, #0x38]
+10218de9c:     	cmp	x7, x0
+10218dea0:     	cset	x0, gt
+## 字符串
+        "en-US": "The local MCP response exceeds the limit. Reduce the requested scope.",
+D)RAUDIO_NO_VALID_SAMPLESSPEECH_INVALID_REQUESTIMAGE_OUTPUT_TOO_LARGEWEB_EXTRACT_UNSAFE_URLMCP_RESPONSE_TOO_LARGE
+
+# agy 1.5.20 字符串
+The tool's output was truncated due to being too long.
+antigravity.localharness.ToolOutputTruncation.ErrorStrategy
+antigravity.localharness.ToolOutputTruncation.TruncateStrategy
+
+# kiro-cli 3.11.1 字符串
+      "description": "Always show full tool output inline without truncation",
+Run every session in this Project without asking before tools run, as KMUX settings' Trust all tools doesOpen an experimental KMUX Project. Requires the KMUX fe
+User denied tool executiontrustOptionTrustOptiondisplaysetting_keyallow_oncereject_oncemcpServerNameTool use was cancelled by the usermcpToolIdentity[tool outpu
+[0m subcommandResume the most recently used Project across all directoriesResume exactly this Project ID across all directoriesPROJECT_IDChoose a Project in the
