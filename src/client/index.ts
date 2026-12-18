@@ -118,7 +118,11 @@ export function apply(ctx: Context): void {
       return workflows
     }
     const settingsFor = (sessionId: string | undefined): import('./face.ts').ChatSettingsActions => ({
-      read: async chatId => await callPanel(scope.connection.rpc, 'chatOptions', { chatId, sessionId }) as import('../chat-options.ts').ChatOptions,
+      read: async (chatId, options) => await callPanel(
+        scope.connection.rpc,
+        'chatOptions',
+        { chatId, sessionId, ...(options?.probe === true ? { probe: true } : {}) },
+      ) as import('../chat-options.ts').ChatOptions,
       change: async (chatId, field, value) => {
         const method = field === 'model' ? 'setChatModel' : 'setChatEffort'
         try { await callPanel(scope.connection.rpc, method, { chatId, sessionId, [field]: value }) }
@@ -322,7 +326,11 @@ export function apply(ctx: Context): void {
     // isolated ownerless direct chats are writable via owner-authenticated `workbench*` RPCs;
     // every session-owned chat stays strictly read-only.
     const workbenchSettings: import('./face.ts').ChatSettingsActions = {
-      read: async chatId => await callPanel(scope.connection.rpc, 'workbenchChatOptions', { chatId }) as import('../chat-options.ts').ChatOptions,
+      read: async (chatId, options) => await callPanel(
+        scope.connection.rpc,
+        'workbenchChatOptions',
+        { chatId, ...(options?.probe === true ? { probe: true } : {}) },
+      ) as import('../chat-options.ts').ChatOptions,
       change: async (chatId, field, value) => {
         const method = field === 'model' ? 'workbenchSetChatModel' : 'workbenchSetChatEffort'
         try { await callPanel(scope.connection.rpc, method, { chatId, [field]: value }) }

@@ -2054,27 +2054,7 @@ export class AcpSessionPool {
     const effortLevels = effortLevelsFor(effortKind)
     const requestedModel = model?.trim() || undefined
     const effectiveModel = requestedModel ?? defaults.model ?? choices?.model?.current
-
-    let scopedEffort: Selection | 'not-offered' | undefined
-    let effortKnownForModel: boolean
-    if (requestedModel !== undefined) {
-      const mapped = choices?.effortByModel?.[requestedModel]
-      if (mapped !== undefined) {
-        scopedEffort = mapped
-        effortKnownForModel = true
-      } else if (choices !== undefined && choices.model?.current === requestedModel && choices.effort !== undefined) {
-        scopedEffort = choices.effort
-        effortKnownForModel = true
-      } else {
-        // Explicit model cache miss: NEVER leak another model's effort options; signal UI to show default & probe.
-        scopedEffort = undefined
-        effortKnownForModel = false
-      }
-    } else {
-      const mapped = effectiveModel !== undefined ? choices?.effortByModel?.[effectiveModel] : undefined
-      scopedEffort = mapped ?? choices?.effort
-      effortKnownForModel = scopedEffort !== undefined
-    }
+    const { effort: scopedEffort, known: effortKnownForModel } = this.resolveModelScopedEffort(choices, effectiveModel, requestedModel !== undefined)
 
     return {
       backend: targetName,
@@ -2089,6 +2069,29 @@ export class AcpSessionPool {
       ...(effortLevels === undefined ? {} : { effortLevels }),
       catalogKnown: choices !== undefined,
     }
+  }
+
+  /**
+   * Single source of truth for per-model effort resolution shared by BOTH Bot settings (`backendOptions`)
+   * and Direct Chat settings (`chatOptions`, D161). Never leaks another model's `'not-offered'` (e.g. kiro
+   * `glm-5`) onto a reasoning model (e.g. `claude-opus-5.5`) when `effortByModel` misses.
+   */
+  private resolveModelScopedEffort(
+    choices: SessionChoices | undefined,
+    modelId: string | undefined,
+    strictModelMatch: boolean,
+  ): { readonly effort: Selection | 'not-offered' | undefined; readonly known: boolean } {
+    if (choices === undefined) return { effort: undefined, known: false }
+    if (modelId !== undefined) {
+      const mapped = choices.effortByModel?.[modelId]
+      if (mapped !== undefined) return { effort: mapped, known: true }
+      if (choices.model?.current === modelId && choices.effort !== undefined) {
+        return { effort: choices.effort, known: true }
+      }
+      if (strictModelMatch) return { effort: undefined, known: false }
+      return { effort: choices.effort, known: choices.effort !== undefined }
+    }
+    return { effort: choices.effort, known: choices.effort !== undefined }
   }
 
   /**
@@ -2280,21 +2283,66 @@ export class AcpSessionPool {
       const defaults = spec ? this.effectiveDefaultsFor(spec) : {}
       // 3-tier precedence: session override > bot override > backend effective default > reported default.
       const modelCurrent = override?.model ?? botOverride?.model ?? defaults.model ?? choices.model?.current
-      const effortCurrent = override?.effort ?? botOverride?.effort ?? defaults.effort ?? (choices.effort && choices.effort !== 'not-offered' ? choices.effort.current : undefined)
+      // Share per-model effort resolution with `backendOptions` (D161): never leak another model's `'not-offered'`.
+      const scoped = this.resolveModelScopedEffort(choices, modelCurrent, modelCurrent !== undefined)
+      const effortCurrent = override?.effort ?? botOverride?.effort ?? defaults.effort
+        ?? (scoped.effort && scoped.effort !== 'not-offered' ? scoped.effort.current : undefined)
+      let projectedEffort: Selection | 'not-offered' | undefined
+      if (scoped.effort === 'not-offered') {
+        projectedEffort = 'not-offered'
+      } else if (scoped.effort !== undefined) {
+        projectedEffort = { ...scoped.effort, ...(effortCurrent === undefined ? {} : { current: effortCurrent }) }
+      } else if (!scoped.known) {
+        // Cache miss for `modelCurrent`: NEVER leak another model's `'not-offered'`.
+        // Prefer any real protocol-reported `Selection` already observed on this backend (covers custom ACP),
+        // else fall back to static family levels (`kiro` / `agy`); `effortKnownForModel: false` triggers probe.
+        const anyObservedSelection: Selection | undefined = (choices.effort !== undefined && choices.effort !== 'not-offered' && choices.effort.options.length > 0)
+          ? choices.effort
+          : Object.values(choices.effortByModel ?? {}).find((v): v is Selection => v !== 'not-offered' && v.options.length > 0)
+        if (anyObservedSelection !== undefined) {
+          projectedEffort = { ...anyObservedSelection, ...(effortCurrent === undefined ? {} : { current: effortCurrent }) }
+        } else if (spec !== undefined) {
+          const kind = effortKindFor({ protocol: spec.protocol, command: spec.specBase.command, args: spec.rawArgs })
+          const levels = effortLevelsFor(kind)
+          if (levels !== undefined && levels.length > 0) {
+            projectedEffort = {
+              ...(effortCurrent === undefined ? {} : { current: effortCurrent }),
+              options: levels.map(level => ({ value: level, name: level })),
+            }
+          }
+        }
+      }
       const projected: SessionChoices = {
         ...(choices.model ? { model: { ...choices.model, ...(modelCurrent === undefined ? {} : { current: modelCurrent }) } } : {}),
-        ...(choices.effort === 'not-offered'
-          ? { effort: 'not-offered' }
-          : choices.effort
-            ? { effort: { ...choices.effort, ...(effortCurrent === undefined ? {} : { current: effortCurrent }) } }
-            : {}),
+        ...(projectedEffort === undefined ? {} : { effort: projectedEffort }),
         ...(choices.effortId === undefined ? {} : { effortId: choices.effortId }),
       }
-      return { ...projected, backend, supported: true, canChange: true, reason: 'released' }
+      return {
+        ...projected,
+        backend,
+        supported: true,
+        canChange: true,
+        effortKnownForModel: scoped.known,
+        reason: 'released',
+      }
     }
     this.recordBackendChoices(chatId, chat.conn.sessionChoices)
     const reason = (chat.busy || this.starting.has(chatId)) ? 'running' : chat.changing ? 'changing' : undefined
     return { ...chat.conn.sessionChoices, backend, supported: true, canChange: !reason, ...(reason && { reason }) }
+  }
+
+  /**
+   * On-demand best-effort probe for a released chat whose current model has no cached per-model
+   * effort catalog yet (D161). Reuses `probeBackendModelOptions` (serialized, coalesced, negative-cached).
+   */
+  async probeChatOptions(chatId: string): Promise<ChatOptions> {
+    const initial = this.chatOptions(chatId)
+    if (initial.reason !== 'released' || initial.effortKnownForModel !== false) return initial
+    const entry = this.registry.get(chatId)
+    const model = initial.model?.current?.trim() || undefined
+    if (entry === undefined || model === undefined) return initial
+    await this.probeBackendModelOptions(initial.backend, model, entry.cwd)
+    return this.chatOptions(chatId)
   }
 
   setChatModel(chatId: string, value: string): Promise<void> { return this.changeSelection(chatId, 'model', value) }
