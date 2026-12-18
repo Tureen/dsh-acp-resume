@@ -732,7 +732,7 @@ describe('D169 · 2.1.12 Reverify Fixes (High / Medium / Low + Weak-Test Guards)
   // ---------------------------------------------------------------------------
   // MEDIUM ①: Unknown-capability custom ACP backend -> fail-closed queue, ZERO speculative steer, strictly 1 post!
   // ---------------------------------------------------------------------------
-  it('Medium ① (host): unknown-capability custom ACP backend fails closed directly into queue with ZERO steer attempts and strictly 1 post per message; lingee pure text keeps live steer', async () => {
+  it('Medium ① (host, D173 contract): unknown custom ACP gets the post first and one steer; -32601 re-routes that same post to the queue, later sends queue directly, strictly 1 post per message; lingee pure text keeps live steer', async () => {
     const { pool, cwd, prompts, steerCalls } = makeControlledPool()
     const customBot = pool.createBot({ name: 'CustomBot', purpose: 'custom', backend: 'custom-unknown', defaultCwd: cwd })
     const lingeeBot = pool.createBot({ name: 'LingeeBot', purpose: 'lingee', backend: 'lingee', defaultCwd: cwd })
@@ -745,17 +745,18 @@ describe('D169 · 2.1.12 Reverify Fixes (High / Medium / Low + Weak-Test Guards)
     const r0 = pool.postToGroupRoom(group.id, '@CustomBot 第一轮长任务')
     await waitFor(() => { expect(prompts.length).toBe(1) })
 
-    // Send 2 messages to running CustomBot (`steerSupport === 'unknown'`) -> MUST fail-closed directly into queue!
+    // D173: the first message to the running unknown backend is posted, then steered once; -32601 re-routes it.
     const r1 = pool.postToGroupRoom(group.id, '@CustomBot 第二条未知能力测试')
+    expect(r1.post?.steered).toBe(true)
+    await Promise.all(r1.wakes)
+    expect(steerCalls.filter(c => c.backend === 'custom-unknown')).toHaveLength(1)
+    expect(pool.listGroupSteerStates(group.id).find(st => st.postSeq === r1.post!.seq)?.state).toBe('queued')
+    // Learned for this chat: the next message queues directly, no post and no second attempt.
     const r2 = pool.postToGroupRoom(group.id, '@CustomBot 第三条未知能力测试')
-    expect(r1.queuedChatIds).toEqual([customChat.chatId])
-    expect(r1.post).toBeUndefined()
     expect(r2.queuedChatIds).toEqual([customChat.chatId])
     expect(r2.post).toBeUndefined()
-    // ZERO speculative `_session/steer` calls!
-    expect(steerCalls.filter(c => c.backend === 'custom-unknown')).toHaveLength(0)
-    // Room log still has ONLY the initial post (no ghost `steered: true` duplicate posts!)
-    expect(pool.readGroupPosts(group.id).filter(e => e.kind === 'post')).toHaveLength(1)
+    expect(steerCalls.filter(c => c.backend === 'custom-unknown')).toHaveLength(1)
+    expect(pool.readGroupPosts(group.id).filter(e => e.kind === 'post')).toHaveLength(2)
 
     // Settle turn 1 -> item #1 dispatches as a single post
     prompts[0]!.resolve()
@@ -768,10 +769,11 @@ describe('D169 · 2.1.12 Reverify Fixes (High / Medium / Low + Weak-Test Guards)
       expect(pool.readGroupPosts(group.id).filter(e => e.kind === 'reply')).toHaveLength(3)
     })
 
-    // Strictly 3 user posts total (1 initial + 2 drained) — NEVER 5 duplicate posts!
+    // Strictly 3 user posts total: initial, r1 (re-delivered in place, no second post) and r2 (posted on dispatch).
     const userPosts = pool.readGroupPosts(group.id).filter(e => e.kind === 'post')
     expect(userPosts).toHaveLength(3)
-    expect(userPosts.filter(p => p.steered === true)).toHaveLength(0)
+    expect(userPosts.filter(p => p.steered === true).map(p => p.seq)).toEqual([r1.post!.seq])
+    expect(pool.listGroupSteerStates(group.id).find(st => st.postSeq === r1.post!.seq)?.state).toBe('dispatched')
 
     // Meanwhile LingeeBot pure-text still true-steers (NOT queued)
     const lr0 = pool.postToGroupRoom(group.id, '@LingeeBot 灵基首轮')

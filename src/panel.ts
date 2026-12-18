@@ -30,6 +30,7 @@ import type { LiveFrame } from './live-buffer.js'
 import type { BackendSelectableOptions, ChatOptions } from './chat-options.js'
 import type { PermissionRequestResolver } from './permission-request.js'
 import { GroupAmbiguousMentionError, GroupBotDuplicateError, GroupFileSteerUnsupportedError, GroupFileUnsupportedBackendError, GroupHandoffError, GroupHostUnavailableError, GroupImageSteerUnsupportedError, GroupImageUnsupportedBackendError, GroupRevisionMismatchError, GroupUnknownMentionError, GroupUserAskError, QueuedSendLimitError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHandoffErrorReason, type GroupHostUnavailableReason, type GroupMemberAvailability, type PooledChatInfo, type QueuedDropNotice, type QueuedSendReason, type QueuedSendSummary, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
+import type { PostSteerStatus } from './group-steer-states.js'
 import { GroupFileError, GroupImageError, parseBotMemory, type BotMemoryExcerptMeta, type BotMemorySections, type BotProfile, type GroupAttentionNotice, type GroupPostFile, type GroupPostImage, type GroupRecord, type GroupRoomEntry, type GroupSystemNotice, type GroupUserPost, type ProjectedGroupHandoff, type ProjectedGroupUserAsk } from './bot-group-store.js'
 import type { PanelFeatures } from './panel-features.js'
 import { readSessionPresetFallback, restoreSessionDispatcherPreset, type SessionPresetFallback } from './preset-fallback.js'
@@ -119,6 +120,8 @@ export interface PanelGroupPostsResult {
   readonly queuedSends?: readonly QueuedSendSummary[]
   /** Unacknowledged circuit-breaker drop notices for this group (D168). */
   readonly queuedDrops?: readonly QueuedDropNotice[]
+  /** Per-target mid-turn steer outcomes of this group's posts, sent whole on every poll (D173). */
+  readonly steerStates?: readonly PostSteerStatus[]
 }
 
 /** Result of posting a message to a Group Room over RPC (D100 / D168). */
@@ -1099,8 +1102,8 @@ export class AcpResumePanelService extends TypertRemoteService {
     const validatedFiles = validateGroupPostFilesArg(files)
     const group = this.pool.groupOfChat?.(id)
     const info = this.pool.chatInfo(id)
-    // D171: queue up front only when steering is known to fail. An unknown backend gets one real steer below;
-    // a rejection is remembered for this chat by the pool and lands in the catch, which queues the message.
+    // D171 / D173: queue up front only when steering is known to fail. Otherwise steer (bounded); a rejection is
+    // remembered for this chat by the pool and lands in the catch, which queues the message.
     if (info?.inFlight !== undefined && info.steer === 'unsupported') {
       try {
         const queuedItem = this.pool.enqueueQueuedSend(id, message, {
@@ -1122,13 +1125,8 @@ export class AcpResumePanelService extends TypertRemoteService {
       }
     }
     try {
-      const result = await this.runSteer(id, message, validatedImages, validatedFiles)
-      if (result.queued) {
-        if (group !== undefined) {
-          this.pool.recordGroupMemberSteer?.(group.id, id, message, validatedImages, validatedFiles)
-        }
-      }
-      return result
+      // D173: group members get the post first (outcome recorded on it); standalone chats get a bounded steer.
+      return await this.runSteer(id, message, validatedImages, validatedFiles, 'workbench')
     } catch (error: unknown) {
       const code = error instanceof RemoteError ? error.code : undefined
       if (
@@ -1320,6 +1318,7 @@ export class AcpResumePanelService extends TypertRemoteService {
     })
     const queuedSends = this.pool.listGroupQueuedSends?.(groupId) ?? []
     const queuedDrops = this.pool.listGroupQueuedDrops?.(groupId) ?? []
+    const steerStates = this.pool.listGroupSteerStates?.(groupId) ?? []
     return {
       group: this.pool.projectGroup(group),
       entries,
@@ -1327,6 +1326,7 @@ export class AcpResumePanelService extends TypertRemoteService {
       userAsks,
       ...(queuedSends.length > 0 ? { queuedSends } : {}),
       ...(queuedDrops.length > 0 ? { queuedDrops } : {}),
+      ...(steerStates.length > 0 ? { steerStates } : {}),
     }
   }
 
@@ -1569,12 +1569,12 @@ export class AcpResumePanelService extends TypertRemoteService {
 
   /**
    * Post one human message to a Group Room (D100 calibrated):
-   * - Explicit `@name` mentions address ONLY those members (idle/released -> wake; in-flight -> steer when supported,
-   *   one probing steer when the capability is unknown, otherwise the D168 deferred queue).
+   * - Explicit `@name` mentions address ONLY those members (idle/released -> wake; in-flight -> the post is written, then
+   *   steered with a timeout, per-target outcome on the post; known-unsupported -> the D168 deferred queue).
    * - Zero explicit `@` mentions -> route to the group's Main Bot (`hostChatId`); refuses with D31 `host-unavailable` when offline/busy/deleted/removed.
    */
   @Remote
-  async workbenchPostGroupMessage(
+  workbenchPostGroupMessage(
     groupId: string,
     text: string,
     expectedRevision?: number,
@@ -1582,7 +1582,7 @@ export class AcpResumePanelService extends TypertRemoteService {
     images?: readonly GroupPostImage[],
     files?: readonly GroupPostFile[],
     replyToAskId?: string,
-  ): Promise<PanelGroupPostResult> {
+  ): PanelGroupPostResult {
     this.requireOwnerPrincipal()
     if (typeof groupId !== 'string' || groupId.trim() === '') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
@@ -1609,8 +1609,9 @@ export class AcpResumePanelService extends TypertRemoteService {
     }
     const cleanReplyToAskId = typeof replyToAskId === 'string' && replyToAskId.trim() !== '' ? replyToAskId.trim() : undefined
     try {
-      // D171: busy targets with unknown steer capability get one real steer before the post is written.
-      const result = await this.pool.postToGroupRoomWithSteerProbe(groupId, text, {
+      // D173: the post is written first and returned at once; busy targets are steered after it (bounded) and their
+      // per-target outcome arrives with the room snapshot (`steerStates`).
+      const result = this.pool.postToGroupRoom(groupId, text, {
         ...(this.backendStatus === undefined ? {} : { backendStatus: this.backendStatus.snapshot() }),
         ...(expectedRevision === undefined ? {} : { expectedRevision }),
         ...(validatedExplicitMentions === undefined ? {} : { explicitMentions: validatedExplicitMentions }),
@@ -2535,12 +2536,18 @@ export class AcpResumePanelService extends TypertRemoteService {
     }
   }
 
+  /**
+   * Validate and run one mid-turn steer, mapping failures to stable Remote codes. `workbench` (D173): a group member gets
+   * the post first and a bounded steer after it (outcome on the post); a standalone chat gets one bounded steer that
+   * queues the message itself when the backend does not answer in time.
+   */
   private async runSteer(
     id: string,
     message: string,
     images?: readonly GroupPostImage[],
     files?: readonly GroupPostFile[],
-  ): Promise<{ readonly queued: boolean; readonly messageId?: string }> {
+    mode: 'plain' | 'workbench' = 'plain',
+  ): Promise<{ readonly queued: boolean; readonly messageId?: string; readonly deferredQueue?: true; readonly queuedItem?: QueuedSendSummary }> {
     const hasAttachments = (images !== undefined && images.length > 0) || (files !== undefined && files.length > 0)
     if (typeof message !== 'string' || (message.trim() === '' && !hasAttachments)) {
       throw new RemoteError('gateway/bad-request', 'acp-resume: message must be a non-empty string', {})
@@ -2548,15 +2555,35 @@ export class AcpResumePanelService extends TypertRemoteService {
     if (this.pool.chatInfo(id)?.inFlight === undefined) {
       throw new RemoteError('acp-resume/no-in-flight', 'chat has no turn in flight', { chatId: id })
     }
+    const attachments = {
+      ...(images !== undefined && images.length > 0 ? { images } : {}),
+      ...(files !== undefined && files.length > 0 ? { files } : {}),
+    }
     try {
+      if (mode === 'workbench') {
+        const group = this.pool.groupOfChat?.(id)
+        if (group !== undefined && this.pool.steerFocusDirect !== undefined) {
+          this.pool.steerFocusDirect(group.id, id, message, attachments)
+          return { queued: true }
+        }
+        if (group === undefined && this.pool.steerDirectBounded !== undefined) {
+          const outcome = await this.pool.steerDirectBounded(id, message, attachments)
+          if (outcome.kind === 'queued') return { queued: true, deferredQueue: true as const, queuedItem: outcome.item }
+          return { queued: outcome.result.queued, ...(outcome.result.messageId === undefined ? {} : { messageId: outcome.result.messageId }) }
+        }
+      }
       const result = hasAttachments
-        ? await this.pool.steer(id, message, {
-            ...(images !== undefined && images.length > 0 ? { images } : {}),
-            ...(files !== undefined && files.length > 0 ? { files } : {}),
-          })
+        ? await this.pool.steer(id, message, attachments)
         : await this.pool.steer(id, message)
       return { queued: result.queued, ...(result.messageId === undefined ? {} : { messageId: result.messageId }) }
     } catch (error: unknown) {
+      if (error instanceof QueuedSendLimitError) {
+        throw new RemoteError('acp-resume/queue-limit', error.message, {
+          chatId: error.chatId,
+          max: error.max,
+          ...(error.memberName === undefined ? {} : { name: error.memberName }),
+        })
+      }
       if (error instanceof GroupImageSteerUnsupportedError) {
         throw new RemoteError('acp-resume/image-steer-unsupported', error.message, {
           chatId: error.chatId,

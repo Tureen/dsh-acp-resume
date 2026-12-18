@@ -435,6 +435,8 @@ function backendSpecs(ctx: Context, config: ResolvedConfig): ReadonlyMap<string,
       args: backend.protocol === 'codex' ? (backend.args.length === 0 ? ['app-server'] : backend.args) : buildChildArgs(backend.args, { engine, ...(backend.model === undefined ? {} : { model: backend.model }), ...(backend.modelSelect === undefined ? {} : { modelSelect: backend.modelSelect }), ...(backend.effort === undefined ? {} : { effort: backend.effort }) }),
       ...(backend.modelSelect === 'session' && backend.model !== undefined && backend.model !== '' ? { sessionModel: backend.model } : {}),
       ...sessionEffortSettings(name, backend),
+      // D173: a declared steerMode travels as the spec's own mode, so the pool can rank it above runtime learning.
+      ...(backend.protocol !== 'codex' && backend.steerMode !== undefined ? { steerMode: backend.steerMode } : {}),
       permission: backend.permission, env: { ...config.env, ...backend.env }, disposeEofGraceMs: config.disposeEofGraceMs, disposeGraceMs: config.disposeGraceMs,
       spawn: spec => ctx.subprocess.spawn(spec),
       onError: (error, stopReason) => { ctx.logger.warn(`acp-resume chat child failed (${stopReason}): ${error.message}`) },

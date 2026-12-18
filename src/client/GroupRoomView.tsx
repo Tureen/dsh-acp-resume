@@ -42,7 +42,7 @@ import {
 import { extractReplySummary, extractUserPostPreview, stripLeadingRoutingMentions } from './room-reply-card.ts'
 import { filterMentionCandidates } from './mention-pinyin.ts'
 import { isBackendFaultReply } from './backend-fault-reply.ts'
-import { buildOrderedRoomFlowItems, type OrderedRoomFlowItem } from './room-flow-order.ts'
+import { buildOrderedRoomFlowItems, isPostSteeredFor, type OrderedRoomFlowItem } from './room-flow-order.ts'
 import { ContextRingIcon, formatUsedPercent, UsageBar, usagePercentOf, usageVisible } from './turn-status.tsx'
 import { formatWorkbenchActionError, hasStructuredStartError, WorkbenchErrorBanner, type WorkbenchErrorDisplay } from './workbench-error.tsx'
 import { groupDraftKey, groupFocusDraftKey, readComposerDraft, writeComposerDraft } from './draft-storage.ts'
@@ -107,11 +107,12 @@ import {
   removeQueuedBackupById,
   removeQueuedBackupsByIds,
   removeQueuedBackupsForChat,
+  resolvedQueueIdsFrom,
   toQueuedBackupEntry,
   upsertQueuedBackups,
   type QueuedItemPayload,
 } from './queued-draft-backup.ts'
-import { rememberRestoredAttachments, useRestoredAttachmentsDraft } from './restored-attachments.ts'
+import { clearRestoredAttachments, rememberRestoredAttachments, useRestoredAttachmentsDraft } from './restored-attachments.ts'
 import { toolIcon, TurnBlocks, type ViewBlock } from './turn-blocks.tsx'
 import type {
   ChatSettingsActions,
@@ -2294,6 +2295,43 @@ const GroupPostImageThumb = memo(function GroupPostImageThumb({
   )
 })
 
+/**
+ * Per-target notes for a steered post whose target did not simply take the steer (D173): pending, re-routed to the
+ * deferred queue, dispatched later, dropped, cancelled or failed. A plain accepted steer gets no note.
+ */
+function describeSteerOutcomes(
+  entry: PanelGroupUserPost,
+  t: PanelTranslate,
+): readonly { readonly chatId: string; readonly state: string; readonly text: string; readonly warn: boolean }[] {
+  if (entry.steerTargets === undefined || entry.steerTargets.length === 0) return []
+  const out: { chatId: string; state: string; text: string; warn: boolean }[] = []
+  for (const chatId of entry.steerTargets) {
+    const status = entry.steerStates?.[chatId]
+    if (status === undefined || status.state === 'steered') continue
+    const idx = entry.mentions.indexOf(chatId)
+    const name = (idx >= 0 ? entry.mentionNames?.[idx] : undefined) ?? chatId
+    let text: string
+    let warn = true
+    switch (status.state) {
+      case 'pending': text = t('roomSteerStatePending', { name }); warn = false; break
+      case 'queued': text = t('roomSteerStateQueued', { name }); break
+      case 'dispatched': text = t('roomSteerStateDispatched', { name }); warn = false; break
+      case 'dropped': text = t('roomSteerStateDropped', { name }); break
+      case 'cancelled': text = t('roomSteerStateCancelled', { name }); warn = false; break
+      default:
+        text = status.reason === 'turn-ended'
+          ? t('roomSteerStateFailedTurnEnded', { name })
+          : status.reason === 'queue-limit'
+            ? t('roomSteerStateFailedQueueFull', { name })
+            : status.reason === 'unsupported' || status.reason === 'timeout'
+              ? t('roomSteerStateFailedUnsupported', { name })
+              : t('roomSteerStateFailed', { name, error: status.error ?? '' })
+    }
+    out.push({ chatId, state: status.state, text, warn })
+  }
+  return out
+}
+
 const GroupUserPostCard = memo(function GroupUserPostCard({
   groupId,
   entry,
@@ -2326,7 +2364,13 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   }, [entry.mentionNames, entry.mentions])
   // D123 M3: Focus Direct is 1:1 with the focused Bot; omit redundant `→ <Bot>` target pill on user bubbles.
   const showRecipients = !focusMode && recipients.length > 0
-  const isSteer = entry.steered === true
+  // D173: the 插话 badge stays only while some target actually took (or is taking) the steer.
+  const isSteer = entry.steered === true && (
+    entry.steerTargets === undefined
+    || entry.steerTargets.length === 0
+    || entry.steerTargets.some(id => isPostSteeredFor(entry, id))
+  )
+  const steerNotes = useMemo(() => describeSteerOutcomes(entry, t), [entry, t])
   const isHandoff = entry.handoff !== undefined
   const hasTags = showRecipients || isSteer || isHandoff || isMemo
   const images = entry.images ?? []
@@ -2406,6 +2450,14 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
           <Tag tone="info"><span data-room-handoff-badge="">{t('roomHandoffBadge')}</span></Tag>
         </>
       ) : null}
+      {steerNotes.map(note => (
+        <span key={note.chatId} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+          {showRecipients || isMemo || isSteer || isHandoff ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
+          <Tag tone={note.warn ? 'warning' : 'neutral'}>
+            <span data-post-steer-state={note.chatId} data-state={note.state} title={note.text}>{note.text}</span>
+          </Tag>
+        </span>
+      ))}
       {hasTags ? <MetaDot style={META_DOT_COMPACT_STYLE} /> : null}
       <span title={formatTurnTimeTitle(t, { at: entry.at }, now)}>
         {formatTurnTime(t, { at: entry.at }, now)}
@@ -2469,7 +2521,7 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
       collapseChars={GROUP_USER_FOLD_CHARS}
       collapsedPreview={firstLine}
       attachments={attachmentsNode}
-      alwaysShowFooter={justSent || pending}
+      alwaysShowFooter={justSent || pending || steerNotes.length > 0}
       dataAttributes={{
         'data-room-post': pending ? undefined : String(entry.seq),
         'data-room-post-pending': pending ? '' : undefined,
@@ -6500,6 +6552,7 @@ export function GroupRoomView({
       ...stagedFiles.map(f => f.uploaded?.path),
     ].filter((p): p is string => p !== undefined),
     restage: (attachments) => { applyItemsToComposer([{ text: '', ...attachments }], 'merge', true) },
+    suspended: submitting,
   })
 
   const finalizeRecovery = useCallback((rec: NonNullable<typeof pendingRecovery>) => {
@@ -6680,6 +6733,7 @@ export function GroupRoomView({
       hostDropChatIds,
       observedHostQueuedIds: observedHostQueuedIdsRef.current,
       pendingSyncIds: pendingSyncQueuedIdsRef.current,
+      resolvedQueueIds: resolvedQueueIdsFrom(snapshot.steerStates),
       chatById: chatsById,
       roomEntries: rawScopedEntries,
     })
@@ -6710,7 +6764,7 @@ export function GroupRoomView({
       }
     })
     setStatusNotice(undefined)
-  }, [activeGroup.id, applyItemsToComposer, chatsById, focusedMember, group.id, isComposerEmpty, membersByChatId, pendingRecovery, rawScopedEntries, snapshot.group, snapshot.status, t, visibleQueuedDrops, visibleQueuedSends])
+  }, [activeGroup.id, applyItemsToComposer, chatsById, focusedMember, group.id, isComposerEmpty, membersByChatId, pendingRecovery, rawScopedEntries, snapshot.group, snapshot.status, snapshot.steerStates, t, visibleQueuedDrops, visibleQueuedSends])
 
   const attachButtonDisabled = onUploadFile !== undefined
     ? (imageDisabledReason !== undefined && fileDisabledReason !== undefined)
@@ -6978,6 +7032,8 @@ export function GroupRoomView({
               ? onPostMessage(activeGroup.id, `@${focusedMember.name} ${outgoingDirect}`, activeGroup.revision, [targetId], readyImages)
               : onPostMessage(activeGroup.id, `@${focusedMember.name} ${outgoingDirect}`, activeGroup.revision, [targetId]))
         }
+        // D173: restored attachments left with this send; a failed send keeps their record for the next refresh.
+        clearRestoredAttachments(savedDraftKey)
         await source.refresh()
         void source.domain?.refresh()
         onRefreshGroup?.()
@@ -7171,6 +7227,8 @@ export function GroupRoomView({
             : effectiveExplicitMentions !== undefined
               ? await onPostMessage(activeGroup.id, outgoingText, activeGroup.revision, effectiveExplicitMentions)
               : await onPostMessage(activeGroup.id, outgoingText, activeGroup.revision)
+      // D173: restored attachments left with this send; a failed send keeps their record for the next refresh.
+      clearRestoredAttachments(savedDraftKey)
       void source.domain?.refresh()
       onRefreshGroup?.()
       // Reconcile optimistic connecting cards against actual wokenChatIds & post.seq returned by host.

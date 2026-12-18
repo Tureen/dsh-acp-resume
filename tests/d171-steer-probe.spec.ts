@@ -225,6 +225,8 @@ describe('D171 group room and direct chat: one probe for unknown capability', ()
     expect(res.steeredChatIds).toEqual([mine])
     expect(res.queuedChatIds).toBeUndefined()
     expect(res.post?.kind === 'post' && res.post.steered).toBe(true)
+    // D173: the post is written first; the steer follows it and its outcome lands on the post.
+    await until(() => pool.listGroupSteerStates(group.id).some(st => st.postSeq === res.post!.seq && st.state === 'steered'), 'steered outcome')
     expect(lines(steerLog).filter(l => l.endsWith('PROBE-OK'))).toHaveLength(1)
     expect(pool.queuedSendsFor(mine)).toHaveLength(0)
     rmSync(hold)
@@ -235,7 +237,7 @@ describe('D171 group room and direct chat: one probe for unknown capability', ()
     expect(lines(steerLog).filter(l => l.endsWith('PROBE-OK'))).toHaveLength(1)
   }, 60_000)
 
-  it('③ agy with no version read: one steer, -32601 remembered per chat, queued with no post, no second try; ④ attachments queue with zero steer', async () => {
+  it('③ agy with no version read: post first, one steer, -32601 remembered per chat and re-routes that post; no second try; ④ attachments queue with zero steer', async () => {
     const dir = tempDir('d171-room-probe-')
     const holdA = join(dir, 'hold-agy')
     const holdK = join(dir, 'hold-kiro')
@@ -259,29 +261,32 @@ describe('D171 group room and direct chat: one probe for unknown capability', ()
     expect(pool.chatInfo(agy)?.steer).toBe('unknown')
 
     const steerSpy = vi.spyOn(pool, 'steer')
-    const q1 = await pool.postToGroupRoomWithSteerProbe(group.id, '@Agy Q-ONE')
+    const q1 = pool.postToGroupRoom(group.id, '@Agy Q-ONE')
+    expect(q1.post?.steered).toBe(true)
+    await Promise.allSettled(q1.wakes)
     expect(steerSpy.mock.calls.filter(([id]) => id === agy)).toHaveLength(1)
-    expect(q1.post).toBeUndefined()
-    expect(q1.queuedChatIds).toEqual([agy])
+    const q1State = pool.listGroupSteerStates(group.id).find(st => st.postSeq === q1.post!.seq && st.chatId === agy)
+    expect(q1State).toMatchObject({ state: 'queued', reason: 'unsupported' })
+    expect(pool.queuedSendsFor(agy).map(i => i.fromPostSeq)).toEqual([q1.post!.seq])
     expect(pool.chatInfo(agy)?.steer).toBe('unsupported')
     // Session level: the twin chat on the same backend is still unknown.
     expect(pool.chatInfo(twin)?.steer).toBe('unknown')
 
-    const q2 = await pool.postToGroupRoomWithSteerProbe(group.id, '@Agy Q-TWO')
+    const q2 = pool.postToGroupRoom(group.id, '@Agy Q-TWO')
     expect(steerSpy.mock.calls.filter(([id]) => id === agy)).toHaveLength(1)
     expect(q2.queuedChatIds).toEqual([agy])
-    expect(postsWith(pool, group.id, 'Q-ONE')).toHaveLength(0)
+    expect(postsWith(pool, group.id, 'Q-ONE')).toHaveLength(1)
     expect(postsWith(pool, group.id, 'Q-TWO')).toHaveLength(0)
 
     // ④ a file to a running `_session/steer` backend queues without any steer frame.
     const file = pool.saveGroupFile(group.id, { base64: Buffer.from('payload', 'utf8').toString('base64'), mimeType: 'text/plain', name: 'note.txt' })
     const beforeFrames = lines(steerLog).length
-    const withFile = await pool.postToGroupRoomWithSteerProbe(group.id, '@Kiro 带附件 Q-FILE', { files: [file] })
+    const withFile = pool.postToGroupRoom(group.id, '@Kiro 带附件 Q-FILE', { files: [file] })
     expect(withFile.queuedChatIds).toEqual([kiro])
     expect(withFile.post).toBeUndefined()
     expect(lines(steerLog).length).toBe(beforeFrames)
     // Plain text to the same `kiro` alias steers for real.
-    const plain = await pool.postToGroupRoomWithSteerProbe(group.id, '@Kiro 纯文字 Q-PLAIN')
+    const plain = pool.postToGroupRoom(group.id, '@Kiro 纯文字 Q-PLAIN')
     expect(plain.steeredChatIds).toEqual([kiro])
     await Promise.allSettled(plain.wakes)
     expect(lines(steerLog).filter(l => l.endsWith('Q-PLAIN'))).toHaveLength(1)
@@ -295,34 +300,13 @@ describe('D171 group room and direct chat: one probe for unknown capability', ()
     const [two] = postsWith(pool, group.id, 'Q-TWO')
     expect(postsWith(pool, group.id, 'Q-ONE')).toHaveLength(1)
     expect(postsWith(pool, group.id, 'Q-TWO')).toHaveLength(1)
-    expect(one?.kind === 'post' && one.dispatchedFromQueueId).toBe(q1.queued[0]!.id)
+    // Q-ONE was re-delivered in place: still its original post, now marked dispatched with its queue id.
+    expect(one?.seq).toBe(q1.post!.seq)
+    expect(pool.listGroupSteerStates(group.id).find(st => st.postSeq === q1.post!.seq)).toMatchObject({ state: 'dispatched', queueId: q1State!.queueId })
     expect(two?.kind === 'post' && two.dispatchedFromQueueId).toBe(q2.queued[0]!.id)
-    expect(one?.kind === 'post' && one.steered).toBeFalsy()
   }, 60_000)
 
-  it('standalone direct chat: an asynchronous dispatch failure circuit-breaks the remaining items into a drop notice', async () => {
-    const dir = tempDir('d171-direct-drain-')
-    const hold = join(dir, 'hold')
-    const pool = makePool(dir, {
-      solo: { command: wrapper(dir, 'my-agent', '1.0.0'), args: [], env: { MOCK_PROMPT_HOLD: hold }, steerMode: 'unsupported' },
-    })
-    const chat = await pool.start(dir, undefined, { backend: 'solo', direct: true })
-    writeFileSync(hold, '')
-    cleanups.push(() => { if (existsSync(hold)) rmSync(hold) })
-    const firstTurn = pool.send(chat.chatId, '第一轮')
-    await until(() => pool.chatInfo(chat.chatId)?.inFlight !== undefined, 'direct in flight')
-    pool.enqueueQueuedSend(chat.chatId, '排队甲')
-    pool.enqueueQueuedSend(chat.chatId, '排队乙')
-    // The dispatch of 排队甲 rejects asynchronously (as a failed reconnect would).
-    vi.spyOn(pool, 'send').mockRejectedValueOnce(new Error('mock reconnect failure'))
-    rmSync(hold)
-    await firstTurn
-    await until(() => pool.chatInfo(chat.chatId)?.queuedDrop !== undefined, 'drop notice')
-    expect(pool.queuedSendsFor(chat.chatId)).toHaveLength(0)
-    const drop = pool.chatInfo(chat.chatId)!.queuedDrop!
-    expect(drop.reason).toBe('turn-error')
-    expect(drop.items.map(i => i.text)).toEqual(['排队乙'])
-  }, 60_000)
+  // D173: the standalone direct drain-failure case moved to d173-post-first-steer.spec.ts with a real reconnect failure.
 
   it('an ask reply never queues: a busy target that cannot steer rejects it and the ask stays pending', async () => {
     const dir = tempDir('d171-ask-')
@@ -339,7 +323,7 @@ describe('D171 group room and direct chat: one probe for unknown capability', ()
     const first = pool.postToGroupRoom(group.id, '@Busy 开始')
     await until(() => pool.chatInfo(busy)?.inFlight !== undefined, 'busy in flight')
     const { ask } = pool.askUserByBot(group.id, busy, { question: '要继续吗?' })
-    await expect(pool.postToGroupRoomWithSteerProbe(group.id, '继续', { replyToAskId: ask.askId })).rejects.toThrow()
+    expect(() => pool.postToGroupRoom(group.id, '继续', { replyToAskId: ask.askId })).toThrow()
     expect(pool.queuedSendsFor(busy)).toHaveLength(0)
     expect(pool.reconcileGroupUserAsks(group.id).find(a => a.askId === ask.askId)?.state).toBe('pending')
     rmSync(hold)

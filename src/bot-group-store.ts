@@ -601,6 +601,8 @@ export interface GroupUserPost {
   readonly handoffChain?: readonly string[]
   /** Id of the deferred queue item this post dispatched (D171); lets the browser match its local backup exactly after a restart. */
   readonly dispatchedFromQueueId?: string
+  /** Busy members this post was steered into mid-turn; their per-target outcome lives in `steer-states.json` (D173). */
+  readonly steerTargets?: readonly string[]
 }
 
 /** One shared-domain write activity recorded during a member's group turn (D101-B / D101-C). */
@@ -2535,6 +2537,9 @@ export class GroupRoomLog {
           ...(typeof draft.dispatchedFromQueueId === 'string' && draft.dispatchedFromQueueId.trim() !== ''
             ? { dispatchedFromQueueId: draft.dispatchedFromQueueId.trim().slice(0, 128) }
             : {}),
+          ...(Array.isArray(draft.steerTargets) && draft.steerTargets.length > 0
+            ? { steerTargets: draft.steerTargets.filter(id => typeof id === 'string' && id !== '').slice(0, 16) }
+            : {}),
         }
       : draft.kind === 'handoff'
         ? {
@@ -3667,6 +3672,9 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       ...(handoffChain === undefined ? {} : { handoffChain }),
       ...(typeof raw['dispatchedFromQueueId'] === 'string' && raw['dispatchedFromQueueId'].trim() !== ''
         ? { dispatchedFromQueueId: raw['dispatchedFromQueueId'].trim().slice(0, 128) }
+        : {}),
+      ...(Array.isArray(raw['steerTargets']) && raw['steerTargets'].some(id => typeof id === 'string' && id !== '')
+        ? { steerTargets: raw['steerTargets'].filter((id): id is string => typeof id === 'string' && id !== '').slice(0, 16) }
         : {}),
     }
   }

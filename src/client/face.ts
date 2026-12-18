@@ -36,6 +36,19 @@ export interface PanelQueuedSend {
   readonly queuedAt: number
   readonly reason: 'attachment-steer-unsupported' | 'steer-unsupported'
   readonly viaFocus?: true
+  /** The already-written post this item re-delivers after its steer failed (D173). */
+  readonly fromPostSeq?: number
+}
+
+/** Steer outcome of one target of one group post. Mirrors host `PostSteerStatus` (D173). */
+export interface PanelPostSteerStatus {
+  readonly postSeq: number
+  readonly chatId: string
+  readonly state: 'pending' | 'steered' | 'queued' | 'dispatched' | 'dropped' | 'cancelled' | 'failed'
+  readonly reason?: string
+  readonly error?: string
+  readonly queueId?: string
+  readonly at: number
 }
 
 /** In-memory circuit-breaker drop notice when queued sends are cleared on turn error/abort/removal (D168). */
@@ -325,6 +338,10 @@ export interface PanelGroupUserPost {
   readonly handoff?: PanelGroupHandoffMeta
   readonly handoffChain?: readonly string[]
   readonly dispatchedFromQueueId?: string
+  /** Busy members this post was steered into (D173). */
+  readonly steerTargets?: readonly string[]
+  /** Client-side fold of the room snapshot's `steerStates` for this post, keyed by chatId (D173). */
+  readonly steerStates?: Readonly<Record<string, PanelPostSteerStatus>>
 }
 
 /** One shared-domain write activity performed during a Bot's group turn (D101-B / D101-C). */
@@ -512,6 +529,8 @@ export interface GroupRoomSnapshot {
   readonly userAsks?: readonly PanelGroupUserAsk[]
   readonly queuedSends?: readonly PanelQueuedSend[]
   readonly queuedDrops?: readonly PanelQueuedDropNotice[]
+  /** Per-target steer outcomes as the host sent them; also folded into each post's `steerStates` (D173). */
+  readonly steerStates?: readonly PanelPostSteerStatus[]
   readonly error?: string
   readonly fetchedAt?: number
 }

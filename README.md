@@ -70,7 +70,7 @@
 | **Antigravity**（`agy`） | 自动通过 `agy acp` 接入，支持跨进程 `session/load`、中途插话（`>=1.5.0` 代次接力）和按会话选模型与思考强度 `thought_level`（`low`、`medium`、`high`、`xhigh`，实际档位随模型而异）。 |
 | **Codex** | 通过私有 `codex app-server` 协议支持跨进程 `thread/resume`、原生插话、逐项审批与只读额度读取；支持零配置自动接入或命名后端覆盖。 |
 | **灵基 CLI**（`lingee-cli`） | 经 D121 七组真机准入（`>=0.2.6`；三档完整能力需 `>=0.2.7`），出厂预置显示名 **灵基 CLI** 与三档运行模式：**本地模式**（默认，完整支持续聊、群共享域 MCP、图片、模型/思考强度与 `session/delete`）、**端云模式**（`--runtime edge`，支持群共享域 MCP 与图片）与 **云端模式**（`--runtime cloud`，工具在云端沙箱运行，无本地工作区/本地技能与群共享域 MCP，建 Bot 时即告知）。 |
-| **自定义 ACP CLI** | 任意实现标准 stdio ACP 协议的外部 CLI（如 `opencode`、`gemini-cli` 或解释器包装脚本）；默认 `agentEngine: 'none'`（不追加 Kiro 专用参数），续聊/插话能力取决于目标 CLI。已知实现了 `_session/steer` 时可写 `steerMode: ext`；不写则运行中发纯文字先试一次插话，不支持再排队。 |
+| **自定义 ACP CLI** | 任意实现标准 stdio ACP 协议的外部 CLI（如 `opencode`、`gemini-cli` 或解释器包装脚本）；默认 `agentEngine: 'none'`（不追加 Kiro 专用参数），续聊/插话能力取决于目标 CLI。已知实现了 `_session/steer` 时可写 `steerMode: ext`；不写则运行中发纯文字先写帖再插话，不支持或 5 秒没回就由这条帖子转待发。 |
 
 插件默认开启 `discoverBackends: true`：启动时沿 DSH 可见 `PATH` 与显式配置检测 CLI，对照[内置后端兼容表](docs/backend-compatibility.md)校验版本（**只设下限、不设上限**，升级新版 CLI 不会被标成未验证；唯一上界是已停更的 Kiro V2 2.x 窗口 `<2.38.0`）。检测不创建会话、不发提示词。升级 CLI、登录或更改默认模型后，在右侧栏「后端状态」行点 **重新检测后端** 即可生效，无需重启。
 
@@ -291,7 +291,7 @@ templates:
 | `command` | 必填（bundle: `kiro-cli`） | 否 | 顶层 `default` 后端可执行文件；桌面 PATH 不全时填绝对路径。 |
 | `args` | `[]`（bundle: `[acp]`） | 否 | 传给 `command` 的启动参数；手写的旗标优先于自动追加项。 |
 | `agentEngine` | 按后端自动（Kiro `'v3'`，非 Kiro `'none'`） | 否 | `'v1' \| 'v2' \| 'v3' \| 'none'`。仅 Kiro 默认 `'v3'`；顶层指向灵基 / `agy` / Codex 或任意非 Kiro 命名后端默认 `'none'`。 |
-| `steerMode` | 未设（按命令名和版本判断） | 否 | 顶层后端中途插话方式：`'ext'`（`_session/steer`）、`'prompt-handoff'`（并发 `session/prompt` 接力）或 `'unsupported'`。写了就以它为准，不再按命令名或版本判断。 |
+| `steerMode` | 未设（按命令名和版本判断） | 否 | 顶层后端中途插话方式：`'ext'`（`_session/steer`）、`'prompt-handoff'`（并发 `session/prompt` 接力）或 `'unsupported'`。写了就以它为准，不再按命令名、版本或运行中学到的结果判断。 |
 | `model` | 未设 | 否 | 顶层后端固定模型 ID；省略时使用后端默认。 |
 | `modelSelect` | `'flag'` | 否 | `'flag'` 追加 `--model`/`--effort` 旗标；`'session'` 在建会话/重连后调用会话级设置（kiro v3、agy 选模型必填 `'session'`）。 |
 | `effort` | 未设 | 否 | 思考强度。`modelSelect: 'session'` 时 kiro 允许 `low`/`medium`/`high`/`xhigh`/`max`，agy 允许前四档。 |
@@ -321,7 +321,7 @@ templates:
 | `args` | `[]` | 启动参数数组。 |
 | `agentEngine` | 按后端自动（Kiro `'v3'`，其余 `'none'`） | `'v1' \| 'v2' \| 'v3' \| 'none'`；非 Kiro 命名后端默认 `'none'`，无需手写。 |
 | `protocol` | `'acp'` | `'acp'`（标准 ACP）或 `'codex'`（Codex `app-server` 私有协议）。 |
-| `steerMode` | 未设（按命令名和版本判断） | 中途插话方式：`'ext'` / `'prompt-handoff'` / `'unsupported'`，写了就以它为准；Codex 后端忽略此项。未写时：`kiro-cli`、命令名为 `kiro` 或 `node kiro-cli.js` 包装、灵基 → `ext`；`agy` 按版本；其余后端「未知」，运行中发纯文字时先试一次插话，后端回 `-32601` 才对该会话记为不支持并改为排队。 |
+| `steerMode` | 未设（按命令名和版本判断） | 中途插话方式：`'ext'` / `'prompt-handoff'` / `'unsupported'`，写了就以它为准（也优先于运行中学到的结果）；Codex 后端忽略此项。未写时：`kiro-cli`、命令名为 `kiro` 或 `node kiro-cli.js` 包装、灵基 → `ext`；`agy` 按版本；其余后端「未知」。运行中的目标一律先写帖、再插话（最多等 5 秒）：后端回 `-32601` 或超时，帖子标「未送达，已转待发」并在本轮结束后原帖发出，该会话之后直接排队。 |
 | `model` / `effort` / `modelSelect` | 未设 / 未设 / `'flag'` | 同顶层定义；Codex 另支持 `effort` 档位 `low`–`ultra`（`ultra` 仅部分模型）。 |
 | `permission` | `'reject'` | `'allow' \| 'reject' \| 'ask'`。 |
 | `env` | `{}` | 该后端专属环境变量。 |

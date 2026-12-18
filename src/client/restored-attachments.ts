@@ -6,7 +6,8 @@
  * restored attachment references (host-side `path`s, never file bytes) per draft key in `localStorage`:
  * - recorded when recovery writes them into the composer;
  * - re-staged when the same composer mounts again;
- * - dropped one by one as the user removes them, or all at once when the composer is sent or cleared.
+ * - dropped one by one as the user removes them, or all at once when a send succeeds. While a send is in flight the
+ *   composer is cleared optimistically; that must not count as removal, or a failed send would lose them (D173).
  * Attachments the user staged by hand keep the D162 behaviour and are not recorded here.
  *
  * Zero `node:*` imports; every storage access is `try/catch`-guarded.
@@ -118,6 +119,13 @@ export function rememberRestoredAttachments(
   writeAll([...rest, { k: draftKey, images, files }])
 }
 
+/** Forget every recorded attachment of `draftKey` (a send that carried them succeeded, D173). */
+export function clearRestoredAttachments(draftKey: string): void {
+  const all = readAll()
+  if (!all.some(r => r.k === draftKey)) return
+  writeAll(all.filter(r => r.k !== draftKey))
+}
+
 /** Forget recorded attachments of `draftKey` by host path. */
 export function forgetRestoredAttachmentPaths(draftKey: string, paths: readonly string[]): void {
   if (paths.length === 0) return
@@ -138,8 +146,10 @@ export function useRestoredAttachmentsDraft(options: {
   readonly draftKey: string
   readonly stagedPaths: readonly string[]
   readonly restage: (attachments: RestoredAttachments) => void
+  /** True while a send is in flight: the optimistic composer clear is not a removal (D173). */
+  readonly suspended?: boolean
 }): void {
-  const { draftKey, stagedPaths, restage } = options
+  const { draftKey, stagedPaths, restage, suspended = false } = options
   const restageRef = useRef(restage)
   restageRef.current = restage
   const seenRef = useRef<{ key: string; paths: Set<string> }>({ key: '', paths: new Set() })
@@ -155,6 +165,7 @@ export function useRestoredAttachmentsDraft(options: {
 
   const stagedSignature = stagedPaths.join('\n')
   useEffect(() => {
+    if (suspended) return
     const rec = readRestoredAttachments(draftKey)
     if (rec === undefined) return
     const staged = new Set(stagedSignature === '' ? [] : stagedSignature.split('\n'))
@@ -167,5 +178,5 @@ export function useRestoredAttachmentsDraft(options: {
     for (const p of removed) seen.delete(p)
     seenRef.current = { key: draftKey, paths: seen }
     if (removed.length > 0) forgetRestoredAttachmentPaths(draftKey, removed)
-  }, [draftKey, stagedSignature])
+  }, [draftKey, stagedSignature, suspended])
 }

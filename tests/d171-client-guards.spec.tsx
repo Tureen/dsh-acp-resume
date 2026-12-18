@@ -412,7 +412,8 @@ describe('D171 · client guards for queued sends', () => {
   })
 
   it('observed: an item that vanished from the host queue mid-turn without a drop loses its backup and is never restored', async () => {
-    const q: PanelQueuedSend = { id: 'q-gone-1', chatId: 'chat-kiro', groupId: 'grp-d169', targetName: 'KiroBot', text: '@KiroBot 别处取消', queuedAt: 2000, reason: 'steer-unsupported' }
+    // D173: 9 s between the turn start and the enqueue, clear of any old dispatch skew, so only the observed guard can save it.
+    const q: PanelQueuedSend = { id: 'q-gone-1', chatId: 'chat-kiro', groupId: 'grp-d169', targetName: 'KiroBot', text: '@KiroBot 别处取消', queuedAt: 10_000, reason: 'steer-unsupported' }
     const h = makeGroupRoomHarness({ kiroInFlight: { startedAt: 1000 }, queuedSends: [q] })
     const view = renderRoom(h)
     await waitFor(() => { expect(readQueuedBackups().map(b => b.id)).toEqual(['q-gone-1']) })
@@ -553,9 +554,18 @@ describe('D171 · client guards for queued sends', () => {
     fireEvent.click(removeA)
     await waitFor(() => { expect(readRestoredAttachments(groupDraftKey('grp-d169'))?.files.map(f => f.path)).toEqual([sampleFileB.path]) })
     second.unmount()
+    // D173: a failed send must keep the record (the optimistic clear is not a removal), so a refresh still has the file.
+    const failing = renderRoom(h, {
+      onPostMessage: async () => { throw Object.assign(new Error('host unavailable'), { code: 'acp-resume/host-unavailable', details: { reason: 'busy' } }) },
+    })
+    await waitFor(() => { expect(failing.container.querySelectorAll('[data-staged-file-chip]').length).toBe(1) })
+    fireEvent.click(failing.container.querySelector<HTMLButtonElement>('[data-room-send]')!)
+    await waitFor(() => { expect(failing.container.querySelector('[data-room-post-error]')).not.toBeNull() })
+    expect(readRestoredAttachments(groupDraftKey('grp-d169'))?.files.map(f => f.path)).toEqual([sampleFileB.path])
+    failing.unmount()
     const third = renderRoom(h)
     await waitFor(() => { expect(third.container.querySelectorAll('[data-staged-file-chip]').length).toBe(1) })
-    // Sending clears the record.
+    // A successful send clears the record.
     fireEvent.click(third.container.querySelector<HTMLButtonElement>('[data-room-send]')!)
     await waitFor(() => { expect(localStorage.getItem(RESTORED_ATTACHMENTS_STORAGE_KEY)).toBeNull() })
     third.unmount()
