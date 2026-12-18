@@ -2478,3 +2478,10 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 
 ### D154 · 时间线步骤通用「最后一块 = 当前」自动折叠（2026-12-17，2.1.8）
 - **决策**：采纳用户纠正的通用规则——运行中时间线仅最后一块活跃步骤（末尾思考块或末尾运行中工具块）自动展开，任意新步骤到达即自动将前一步折为 1 行（思考为「思考过程 · 首句摘要」，工具为单行），轮次结算后全部步骤折叠；用户手动展开的步骤在后续步骤到达与结算时保持不收（遵循 D105 单展开、零 CSS 动画）。
+
+### D164 · Bot 入组会话接管边界厘清、撤销 `!busy` 静默新建与入组溯源（2026-12-18，2.1.10，修订 D100 / D101 / D107）
+- **依据**：详见自省设计文档 `docs/design/D164-JOIN-GROUP-SESSION-TAKEOVER.md`。12-10 D101-B（`c158f64`）设计「多组专属会话」时在 `addGroupBot` 中加了 4 个可复用会话筛选条件（`direct === true` / `ownerSessionId` 为空 / 未归属他组 / `!busy`）；12-11 D107 改为「单组归属 + 首次入组接管现有会话」时漏删 `!busy` 且未记录排除边界、弹窗未披露会话处置，导致正在运行的未入组 Bot 入组时被静默新建空白会话、遗弃原多轮上下文。
+- **决策**：
+  1. **明确 4 条件归属，撤销 `!busy` 排除**：保留三条产品/安全红线条件（`direct === true`、空 `ownerSessionId` 守 D44/D96/D99 主会话隐私隔离、未归属他组守 D106 单组归属）；撤销 `!this.live.get(entry.chatId)?.busy` 排除——未入组 Bot 无论空闲还是正在运行，首次入组一律直接接管其现有独立直聊 `chatId`。运行中入组时沿用既有 `scheduleMcpRefresh({ revokeNow: false })` → `dirtyMcpChats` 安全机制：当前轮不被打断继续跑完，结算后自动轮换连接并接入群组 MCP 上下文。
+  2. **所有入组弹窗透明披露会话处置**：未入组 Bot 入组确认弹窗（`MainMonitor` 与 `GroupSettingsModal`）按状态区分明确文案——空闲接管、运行中直接接管（明示不会新建空白会话、本轮跑完后自动接入群组协作）、无会话新建、跨组 Fork；快速直聊「转为 Bot 并加入组」在 `CreateBotModal` 顶部明示将新建独立 Bot 与全新会话、原快速直聊记录保留不带入。
+  3. **注册表纯加法溯源（向后兼容，不碰存量遗留数据）**：`GroupMember` 新增可选字段 `joinedFromChatId` / `joinDisposition`（`'taken-over' | 'created-fresh' | 'forked'`）/ `joinSkipReason`（`'forked-from-group' | 'no-existing-session' | 'owner-bound' | 'non-direct'`），`addGroupBot` 与 `workbenchAddGroupBot` 同步回传；专注直聊顶栏 `⋯` 菜单「查看入组前的对话（只读）」继续展示存量未入组遗留会话及 `joinedFromChatId` 指向的旧会话。

@@ -2020,6 +2020,7 @@ function MainMonitorView({
     readonly forGroup?: PanelGroupRecord
     readonly initialName?: string
     readonly initialCwd?: string
+    readonly convertingQuickDirectName?: string
   }>({ open: false })
   const [createGroupOpen, setCreateGroupOpen] = useState(false)
   const [settingsBotId, setSettingsBotId] = useState<string | undefined>(undefined)
@@ -2202,6 +2203,8 @@ function MainMonitorView({
       const inGroups = groupsByBotId.get(bot.id) ?? []
       // When `addGroupBot` is unavailable (legacy mock fixtures), fall back to ungrouped-only.
       if (inGroups.length > 0 && workbench?.addGroupBot === undefined) continue
+      const ungroupedChats = (chatsByBotId.get(bot.id) ?? []).filter(c => c.groupId === undefined && isWorkbenchChat(c))
+      const primaryUngrouped = ungroupedChats[0]
       result.push({
         chatId: primary.chatId,
         name: bot.name,
@@ -2209,6 +2212,10 @@ function MainMonitorView({
         ...(primary.backendDisplay === undefined ? {} : { backendDisplay: primary.backendDisplay }),
         botId: bot.id,
         ...(inGroups.length > 0 ? { otherGroupNames: inGroups.map(g => g.name) } : {}),
+        ...(inGroups.length === 0 ? {
+          running: primaryUngrouped?.inFlight !== undefined,
+          hasExistingSession: primaryUngrouped !== undefined,
+        } : {}),
       })
     }
     return result
@@ -3543,6 +3550,7 @@ function MainMonitorView({
             open={createBotModal.open}
             initialName={createBotModal.initialName}
             initialCwd={createBotModal.initialCwd ?? createBotModal.forGroup?.defaultCwd}
+            convertingQuickDirectName={createBotModal.convertingQuickDirectName}
             backendStatus={backendStatus}
             readBackendOptions={workbench.readBackendOptions}
             pickDirectory={pickDirectory}
@@ -3555,7 +3563,7 @@ function MainMonitorView({
             candidates={eligibleGroupCandidates}
             convertibleQuickDirects={convertibleQuickDirects}
             onConvertQuickDirect={chat => {
-              setCreateBotModal({ open: true, initialName: chat.name, initialCwd: chat.cwd })
+              setCreateBotModal({ open: true, initialName: chat.name, initialCwd: chat.cwd, convertingQuickDirectName: chat.name })
             }}
             pickDirectory={pickDirectory}
             onCreate={handleCreateGroup}
@@ -3606,6 +3614,28 @@ function MainMonitorView({
           {(() => {
             const existingGroups = pendingJoinGroup === undefined ? [] : (groupsByBotId.get(pendingJoinGroup.botId) ?? [])
             const willFork = existingGroups.length > 0
+            const targetUngroupedChat = pendingJoinGroup === undefined
+              ? undefined
+              : ((chatsByBotId.get(pendingJoinGroup.botId) ?? []).find(c => c.chatId === pendingJoinGroup.chatId && c.groupId === undefined)
+                ?? (chatsByBotId.get(pendingJoinGroup.botId) ?? []).find(c => c.groupId === undefined && isWorkbenchChat(c)))
+            const isRunning = !willFork && targetUngroupedChat?.inFlight !== undefined
+            const hasExistingSession = !willFork && targetUngroupedChat !== undefined
+            const joinSessionMode = willFork
+              ? 'fork'
+              : !hasExistingSession
+                ? 'fresh'
+                : isRunning
+                  ? 'takeover-busy'
+                  : 'takeover'
+            const joinDescription = pendingJoinGroup === undefined ? undefined : (
+              willFork
+                ? t('workbenchForkConfirmBody', { sourceGroups: existingGroups.map(g => g.name).join(', ') })
+                : !hasExistingSession
+                  ? t('workbenchJoinGroupFreshSessionBody')
+                  : isRunning
+                    ? t('workbenchJoinGroupBusyTakeoverBody')
+                    : t('workbenchJoinGroupHistoryBody')
+            )
             return (
               <Modal
                 open={pendingJoinGroup !== undefined}
@@ -3622,9 +3652,7 @@ function MainMonitorView({
                   bot: pendingJoinGroup.botName,
                   group: pendingJoinGroup.groupName,
                 })}
-                description={willFork
-                  ? t('workbenchForkConfirmBody', { sourceGroups: existingGroups.map(g => g.name).join(', ') })
-                  : t('workbenchJoinGroupHistoryBody')}
+                description={joinDescription}
                 closeLabel={t('dismiss')}
                 footer={(
                   <>
@@ -3643,6 +3671,7 @@ function MainMonitorView({
                       variant="primary"
                       disabled={joiningGroup}
                       data-bot-join-confirm=""
+                      data-join-session-mode={joinSessionMode}
                       onClick={() => { void handleConfirmJoinGroup() }}
                     >
                       {t(willFork ? 'workbenchForkConfirmSubmit' : 'workbenchJoinGroupConfirmSubmit')}
@@ -3661,7 +3690,7 @@ function MainMonitorView({
               convertibleQuickDirects={convertibleQuickDirects}
               onConvertQuickDirect={(chat, group) => {
                 setSettingsGroupId(undefined)
-                setCreateBotModal({ open: true, forGroup: group, initialName: chat.name, initialCwd: chat.cwd })
+                setCreateBotModal({ open: true, forGroup: group, initialName: chat.name, initialCwd: chat.cwd, convertingQuickDirectName: chat.name })
               }}
               pickDirectory={pickDirectory}
               onUpdate={async (groupId, patch) => {

@@ -1849,7 +1849,14 @@ export class AcpResumePanelService extends TypertRemoteService {
     groupId: string,
     botId: string,
     roleHint?: string,
-  ): Promise<{ readonly group: GroupRecord; readonly chatId: string; readonly forkedBot?: BotProfile }> {
+  ): Promise<{
+    readonly group: GroupRecord
+    readonly chatId: string
+    readonly forkedBot?: BotProfile
+    readonly sessionDisposition: 'taken-over' | 'created-fresh' | 'forked'
+    readonly joinedFromChatId?: string
+    readonly joinSkipReason?: 'forked-from-group' | 'no-existing-session' | 'owner-bound' | 'non-direct'
+  }> {
     this.requireOwnerPrincipal()
     if (typeof groupId !== 'string' || groupId.trim() === '' || typeof botId !== 'string' || botId.trim() === '') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: groupId and botId must be non-empty strings', {})
@@ -1862,6 +1869,9 @@ export class AcpResumePanelService extends TypertRemoteService {
         group: this.pool.projectGroup(res.group),
         chatId: res.chatId,
         ...(res.forkedBot === undefined ? {} : { forkedBot: res.forkedBot }),
+        sessionDisposition: res.sessionDisposition,
+        ...(res.joinedFromChatId === undefined ? {} : { joinedFromChatId: res.joinedFromChatId }),
+        ...(res.joinSkipReason === undefined ? {} : { joinSkipReason: res.joinSkipReason }),
       }
     } catch (error: unknown) {
       if (error instanceof GroupBotDuplicateError) throw new RemoteError('gateway/bad-request', error.message, {})

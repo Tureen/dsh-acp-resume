@@ -136,6 +136,12 @@ export interface PanelGroupMember {
   readonly roleHint?: string
   /** Server-computed canonical member name (single source of truth matching host `@` parsing, D100 Round-4). */
   readonly displayName?: string
+  /** Provenance chatId recorded when this member joined the group (D164). */
+  readonly joinedFromChatId?: string
+  /** How this member's session was resolved on join (D164). */
+  readonly joinDisposition?: 'taken-over' | 'created-fresh' | 'forked'
+  /** Why a fresh session was created instead of taking over an existing one (D164). */
+  readonly joinSkipReason?: 'forked-from-group' | 'no-existing-session' | 'owner-bound' | 'non-direct'
 }
 
 /** Persistent workbench Group record (D100; structural twin of `GroupRecord`). */

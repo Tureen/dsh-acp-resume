@@ -1142,6 +1142,10 @@ export interface EligibleGroupCandidate {
   readonly otherGroupNames?: readonly string[]
   /** True when the current group already contains a Bot forked from this source Bot (D113 A7). */
   readonly alreadyForkedInGroup?: true
+  /** True when this ungrouped Bot currently has an active turn running (D164). */
+  readonly running?: boolean
+  /** True when this ungrouped Bot already has a standalone direct session that will be taken over (D164). */
+  readonly hasExistingSession?: boolean
 }
 
 function BotAvatarPicker({
@@ -1266,6 +1270,8 @@ export interface CreateBotModalProps {
   readonly open: boolean
   readonly initialName?: string
   readonly initialCwd?: string
+  /** When opened from "Convert quick direct chat to Bot & add", discloses fresh-session creation (D164). */
+  readonly convertingQuickDirectName?: string
   readonly backendStatus?: BackendStatusSourceFace
   readonly readBackendOptions?: ReadBackendOptionsFn
   readonly pickDirectory?: () => Promise<string | null>
@@ -1288,6 +1294,7 @@ export function CreateBotModal({
   open,
   initialName,
   initialCwd,
+  convertingQuickDirectName,
   backendStatus,
   readBackendOptions,
   pickDirectory,
@@ -1412,6 +1419,22 @@ export function CreateBotModal({
       >
         <div style={styles.modalBody} data-workbench-modal-body="" data-create-bot-modal="">
           <WorkbenchErrorBanner error={error} t={t} />
+          {convertingQuickDirectName !== undefined && convertingQuickDirectName.trim() !== '' ? (
+            <div
+              style={{
+                padding: '8px 10px',
+                borderRadius: 8,
+                border: '0.5px solid var(--dsw-alias-border-l2)',
+                background: 'var(--dsw-alias-bg-layer-1)',
+                fontSize: FONT_SIZE_SMALL,
+                lineHeight: 1.5,
+                color: 'var(--dsw-alias-label-secondary)',
+              }}
+              data-convert-quick-direct-notice=""
+            >
+              {t('workbenchConvertQuickDirectNotice', { name: convertingQuickDirectName })}
+            </div>
+          ) : null}
           <div style={styles.field}>
             <label style={styles.label} htmlFor="acp-create-bot-name">{t('workbenchBotNameLabel')}</label>
             <Input
@@ -2663,7 +2686,13 @@ export function GroupSettingsModal({
           bot: pendingJoinCandidate.name,
           group: group.name,
         })}
-        description={t('workbenchJoinGroupHistoryBody')}
+        description={pendingJoinCandidate === undefined ? undefined : (
+          pendingJoinCandidate.hasExistingSession === false
+            ? t('workbenchJoinGroupFreshSessionBody')
+            : pendingJoinCandidate.running === true
+              ? t('workbenchJoinGroupBusyTakeoverBody')
+              : t('workbenchJoinGroupHistoryBody')
+        )}
         closeLabel={t('dismiss')}
         className={WORKBENCH_MODAL_DIALOG_CLASS}
         contentClassName={WORKBENCH_MODAL_CONTENT_CLASS}
@@ -2676,6 +2705,7 @@ export function GroupSettingsModal({
               variant="primary"
               disabled={busy}
               data-group-join-history-confirm=""
+              data-join-session-mode={pendingJoinCandidate?.hasExistingSession === false ? 'fresh' : pendingJoinCandidate?.running === true ? 'takeover-busy' : 'takeover'}
               onClick={() => {
                 if (pendingJoinCandidate !== undefined) runAddMember(pendingJoinCandidate)
               }}

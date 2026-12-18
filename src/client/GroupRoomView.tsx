@@ -4640,12 +4640,25 @@ export function GroupRoomView({
     setFocusMoreOpen(false)
     setLegacyHistoryChatId(undefined)
   }, [activeGroup.id, focusChatId])
-  const legacyBotChats = useMemo(
-    () => focusedMember?.botId === undefined
-      ? []
-      : chats.filter(c => c.botId === focusedMember.botId && c.chatId !== focusedMember.chatId && c.groupId === undefined),
-    [chats, focusedMember?.botId, focusedMember?.chatId],
-  )
+  const legacyBotChats = useMemo(() => {
+    if (focusedMember === undefined) return []
+    const memberRecord = activeGroup.members.find(m => m.chatId === focusedMember.chatId)
+    const joinedFromId = memberRecord?.joinedFromChatId !== undefined && memberRecord.joinedFromChatId !== focusedMember.chatId
+      ? memberRecord.joinedFromChatId
+      : undefined
+    const seen = new Set<string>()
+    const out: PanelChat[] = []
+    for (const c of chats) {
+      if (c.chatId === focusedMember.chatId || seen.has(c.chatId)) continue
+      const isLegacyPreGroup = focusedMember.botId !== undefined && c.botId === focusedMember.botId && c.groupId === undefined
+      const isJoinedSource = joinedFromId !== undefined && c.chatId === joinedFromId && c.groupId === undefined
+      if (isLegacyPreGroup || isJoinedSource) {
+        seen.add(c.chatId)
+        out.push(c)
+      }
+    }
+    return out
+  }, [activeGroup.members, chats, focusedMember])
   useEffect(() => {
     if (!focusSettingsOpen) return
     const handleOutside = (e: PointerEvent) => {
