@@ -105,6 +105,7 @@ function makePool(
       args: [MOCK_SERVER],
       permission: 'reject',
       env,
+      steerMode: 'ext',
       disposeEofGraceMs: 200,
       disposeGraceMs: 500,
       spawn: nodeSpawn,

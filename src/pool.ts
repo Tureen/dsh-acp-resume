@@ -689,7 +689,7 @@ export class GroupFileSteerUnsupportedError extends Error {
 /** Thrown when a human `ask_user` reply or dismissal fails validation or targets a non-pending ask (D151). */
 export class GroupUserAskError extends Error {
   constructor(
-    readonly reason: 'not-found' | 'not-pending' | 'empty-reply' | 'not-member',
+    readonly reason: 'not-found' | 'not-pending' | 'empty-reply' | 'not-member' | 'target-busy',
     message: string,
   ) {
     super(message)
@@ -2644,6 +2644,13 @@ export class AcpSessionPool {
     let afterReleaseClaim: (() => void) | undefined
     try {
       return await this.sendClaimed(chatId, message, signal, hooks, fn => { afterReleaseClaim = fn })
+    } catch (error: unknown) {
+      // D169: If `sendClaimed` fails BEFORE entering the prompt try/finally (e.g. reconnect/spawn error during drain),
+      // circuit-break any remaining queued sends immediately so they never stay stuck and fire out-of-order later.
+      if (!this.disposed && (this.queuedSendsByChat.get(chatId)?.length ?? 0) > 0) {
+        this.dropQueuedSends(chatId, isAborted(signal) ? 'turn-aborted' : 'turn-error')
+      }
+      throw error
     } finally {
       this.sendClaims.delete(chatId)
       afterReleaseClaim?.()
@@ -3063,7 +3070,11 @@ export class AcpSessionPool {
       chat.buffer?.settle()
       chat.buffer = undefined
       const pendingQueuedCount = this.queuedSendsByChat.get(chatId)?.length ?? 0
-      const canDrainQueued = pendingQueuedCount > 0 && settledStopReason === 'completed' && !this.disposed
+      // D169: `max-tokens` and `refusal` leave the session healthy (unlike `error`/`aborted`), so continue draining queued sends.
+      const isNormalQueuedSettle = settledStopReason === 'completed'
+        || settledStopReason === 'max-tokens'
+        || settledStopReason === 'refusal'
+      const canDrainQueued = pendingQueuedCount > 0 && isNormalQueuedSettle && !this.disposed
       if (pendingQueuedCount > 0 && !canDrainQueued) {
         if (this.disposed) {
           this.queuedSendsByChat.delete(chatId)
@@ -3208,9 +3219,18 @@ export class AcpSessionPool {
       }
       extraBlocks.push(...options.extraBlocks)
     }
-    const result = extraBlocks.length > 0
-      ? await chat.conn.steer(message, extraBlocks)
-      : await chat.conn.steer(message)
+    let result: AcpSteerResult
+    try {
+      result = extraBlocks.length > 0
+        ? await chat.conn.steer(message, extraBlocks)
+        : await chat.conn.steer(message)
+    } catch (error: unknown) {
+      // D169: Remember runtime steer-unsupported rejection at pool level so subsequent turns fail-closed directly into queue.
+      if (error instanceof AcpSteerUnsupportedError) {
+        this.backendSteerModeCache.set(backendName, 'unsupported')
+      }
+      throw error
+    }
     const steerLabel = message.trim() !== ''
       ? message
       : (options?.files && options.files.length > 0
@@ -4473,6 +4493,11 @@ export class AcpSessionPool {
       readonly replyToAskId?: string
       /** When `true`, skip bulk auto-resolving pending `ask_user` prompts on the target Bot (caller handles resolution or keeps asks pending, D155). */
       readonly skipAutoResolveUserAsks?: boolean
+      /**
+       * When `false`, disable D168 deferred-queue degradation and reject in-flight unsupported targets pre-send
+       * (used by `replyGroupUserAsk` & `wakeGroupTaskMember` so ask resolution / task state never drifts on drop, D169).
+       */
+      readonly allowQueuedFallback?: boolean
       /** Persisted image attachments saved under `groups/<groupId>/images/` (1.9.4). */
       readonly images?: readonly GroupPostImage[]
       /** Persisted non-image file attachments saved under `groups/<groupId>/files/` (D123 Decision #3). */
@@ -4634,12 +4659,19 @@ export class AcpSessionPool {
         }
       }
     }
-    // D168: Partition in-flight targets whose mid-turn steer cannot carry this payload into the explicit
-    // deferred queue (`attachment-steer-unsupported` or `steer-unsupported` / Codex), while preserving
-    // immediate true steer for supported targets (including text-only kiro/lingee and agy prompt-handoff!).
+    // D168 / D169: Partition in-flight targets whose mid-turn steer cannot carry this payload into the explicit
+    // deferred queue (`attachment-steer-unsupported`, `steer-unsupported` / Codex, OR unknown-capability custom ACP
+    // fail-closed to prevent duplicate steered+drained posts), while preserving immediate true steer for known
+    // steer-capable targets (kiro/lingee pure text and agy prompt-handoff!).
+    const allowQueued = options.allowQueuedFallback !== false && onlyResolveAskId === undefined
     const queuedReasonByChat = new Map<string, QueuedSendReason>()
     for (const targetChatId of targetChatIds) {
       if (attachmentSteerSkipped.has(targetChatId)) {
+        if (!allowQueued) {
+          const skipInfo = attachmentSteerSkipped.get(targetChatId)!
+          if (skipInfo.kind === 'image') throw new GroupImageSteerUnsupportedError(targetChatId, skipInfo.name, skipInfo.backendDisplay)
+          throw new GroupFileSteerUnsupportedError(targetChatId, skipInfo.name, skipInfo.backendDisplay)
+        }
         queuedReasonByChat.set(targetChatId, 'attachment-steer-unsupported')
         continue
       }
@@ -4650,7 +4682,10 @@ export class AcpSessionPool {
       const backendName = this.backendName(entry)
       const backendSpec = this.backendFor(entry)
       const steerSupport = this.steerSupportFor(targetChatId, backendName)
-      if (backendSpec.protocol === 'codex' || steerSupport === 'unsupported') {
+      if (backendSpec.protocol === 'codex' || steerSupport !== 'supported') {
+        if (!allowQueued) {
+          throw new AcpSteerUnsupportedError()
+        }
         queuedReasonByChat.set(targetChatId, 'steer-unsupported')
       }
     }
@@ -5439,6 +5474,9 @@ export class AcpSessionPool {
         ...(preparedFiles !== undefined && preparedFiles.blocks.length > 0 ? { fileBlocks: preparedFiles.blocks } : {}),
         ...(preparedFiles !== undefined && preparedFiles.files.length > 0 ? { files: preparedFiles.files } : {}),
       }).catch((error: unknown) => {
+        if (!this.disposed && (this.queuedSendsByChat.get(chatId)?.length ?? 0) > 0) {
+          this.dropQueuedSends(chatId, 'turn-error')
+        }
         this.report(error)
       })
     } catch (error: unknown) {
@@ -6049,6 +6087,7 @@ export class AcpSessionPool {
       explicitMentions: [targetPeer.chatId],
       skipProseMentions: true,
       skipAutoResolveUserAsks: true,
+      allowQueuedFallback: false,
       ...(input.backendStatus === undefined ? {} : { backendStatus: input.backendStatus }),
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     })
@@ -8105,6 +8144,23 @@ export class AcpSessionPool {
       : answerText
     const reason = chosenOption !== undefined ? 'user-option' : 'user-replied'
 
+    // D169: Ask replies MUST NOT degrade into the deferred queue (the ask would be marked `replied` immediately
+    // while the reply sits queued and could be dropped on circuit-break). Reject pre-send if busy & cannot live-steer!
+    if (targetEntry !== undefined) {
+      const live = this.live.get(existing.fromChatId)
+      const busy = live !== undefined && live.busy && live.closing === undefined
+      if (busy) {
+        if (input.viaFocus === true) {
+          throw new GroupUserAskError('target-busy', `acp-resume: ${targetName} is currently running; wait for the turn to finish before replying`)
+        }
+        const backendName = this.backendName(targetEntry)
+        const backendSpec = this.backendFor(targetEntry)
+        if (backendSpec.protocol === 'codex' || this.steerSupportFor(existing.fromChatId, backendName) !== 'supported') {
+          throw new GroupUserAskError('target-busy', `acp-resume: ${targetName} is currently running and cannot accept live steer; wait for the turn to finish before replying`)
+        }
+      }
+    }
+
     // D155: Post strictly to `existing.fromChatId` with `skipProseMentions: true` and `skipAutoResolveUserAsks: true`,
     // then resolve ONLY `existing.askId` so concurrent pending asks from the same Bot stay pending.
     let post: GroupUserPost | undefined
@@ -8124,6 +8180,7 @@ export class AcpSessionPool {
         explicitMentions: [existing.fromChatId],
         skipProseMentions: true,
         skipAutoResolveUserAsks: true,
+        allowQueuedFallback: false,
         ...(input.backendStatus === undefined ? {} : { backendStatus: input.backendStatus }),
       })
       post = sent.post

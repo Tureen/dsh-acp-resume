@@ -427,7 +427,7 @@ describe('D166 · Long Bot Reply Full-Text Fidelity & Honest Truncation', () => 
 
   it('mutation ③: reply truly exceeding 32K (`outputTruncated` + `finalTextTruncated`) shows "后文已省略" in BOTH Group Room & Focus Direct, with accurate `hasMore` & `totalChars`', async () => {
     const dir = makeTmpDir('d166-over32k-')
-    const roomLog = new GroupRoomLog(dir)
+    const roomLog = new GroupRoomLog(join(dir, 'registry.json'))
     const hugeReply = makeLongReply(OUTPUT_MAX_CHARS + 3_500, '\n\nBEYOND_32K_CUT_OFF')
     const persisted = roomLog.append('grp-toolhub', {
       kind: 'reply',
@@ -451,7 +451,7 @@ describe('D166 · Long Bot Reply Full-Text Fidelity & Honest Truncation', () => 
     expect(Array.from(persisted.finalText!)).toHaveLength(GROUP_REPLY_OUTPUT_MAX_CHARS + 1)
 
     // Verify reload from disk preserves both truncation flags.
-    const reloaded = new GroupRoomLog(dir).read('grp-toolhub').find(e => e.kind === 'reply')
+    const reloaded = new GroupRoomLog(join(dir, 'registry.json')).read('grp-toolhub').find(e => e.kind === 'reply')
     expect(reloaded?.kind === 'reply' && reloaded.outputTruncated).toBe(true)
     expect(reloaded?.kind === 'reply' && reloaded.finalTextTruncated).toBe(true)
 
@@ -684,7 +684,7 @@ describe('D166 · Long Bot Reply Full-Text Fidelity & Honest Truncation', () => 
   it('D167 cliff guard ① (MUST fail RED with 48 KiB reserve): 27K pure CJK reply + 3 intermediate prose blocks + 25 tools preserves ALL 25 tools & ALL 3 intermediate prose blocks on disk and renders full text to the end in Group Room & Focus Direct', async () => {
     const dir = makeTmpDir('d167-cliff-27k-')
     const turnLog = new TurnLog(dir)
-    const roomLog = new GroupRoomLog(dir)
+    const roomLog = new GroupRoomLog(join(dir, 'registry.json'))
 
     // 3 intermediate CJK prose blocks (~1,500 chars each = 4,500 CJK chars) + 23,000 CJK final text = ~27,500 pure CJK chars (> 80 KiB UTF-8!)
     const mid1 = `中间正文一：${'甲'.repeat(1_490)}结束一`
@@ -818,7 +818,7 @@ describe('D166 · Long Bot Reply Full-Text Fidelity & Honest Truncation', () => 
   it('D167 mutation ③: 40K pure CJK reply + 15 tools clips to 32,768 with "后文已省略" while ALL 15 tool calls remain listed per D75', async () => {
     const dir = makeTmpDir('d167-40k-tools-')
     const turnLog = new TurnLog(dir)
-    const roomLog = new GroupRoomLog(dir)
+    const roomLog = new GroupRoomLog(join(dir, 'registry.json'))
     const hugeCjk = `首段结论：超长中文详设。\n\n${'汉'.repeat(40_000)}BEYOND_40K`
     const tools: TurnBlock[] = Array.from({ length: 15 }, (_, i) => ({
       kind: 'tool',

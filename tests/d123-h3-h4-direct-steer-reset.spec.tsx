@@ -53,6 +53,7 @@ describe('D123 H3 + H4: Focus Direct steer logging & session-rebuilt divider', (
       command: process.execPath,
       args: [MOCK_SERVER],
       permission: 'reject',
+      steerMode: 'ext',
       disposeGraceMs: 500,
       disposeEofGraceMs: 250,
       env: {

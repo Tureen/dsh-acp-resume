@@ -1096,6 +1096,28 @@ export class AcpResumePanelService extends TypertRemoteService {
     const validatedImages = validateGroupPostImagesArg(images)
     const validatedFiles = validateGroupPostFilesArg(files)
     const group = this.pool.groupOfChat?.(id)
+    const info = this.pool.chatInfo(id)
+    // D169: Fail-closed for unknown/unsupported steer capability so custom ACP backends never speculatively try steer.
+    if (info?.inFlight !== undefined && info.steer !== 'supported') {
+      try {
+        const queuedItem = this.pool.enqueueQueuedSend(id, message, {
+          ...(group === undefined ? {} : { groupId: group.id, viaFocus: true as const }),
+          ...(validatedImages === undefined || validatedImages.length === 0 ? {} : { images: validatedImages }),
+          ...(validatedFiles === undefined || validatedFiles.length === 0 ? {} : { files: validatedFiles }),
+          reason: 'steer-unsupported',
+        })
+        return { queued: true, deferredQueue: true as const, queuedItem }
+      } catch (queueErr: unknown) {
+        if (queueErr instanceof QueuedSendLimitError) {
+          throw new RemoteError('acp-resume/queue-limit', queueErr.message, {
+            chatId: queueErr.chatId,
+            max: queueErr.max,
+            ...(queueErr.memberName === undefined ? {} : { name: queueErr.memberName }),
+          })
+        }
+        throw queueErr
+      }
+    }
     try {
       const result = await this.runSteer(id, message, validatedImages, validatedFiles)
       if (result.queued) {
@@ -1782,7 +1804,13 @@ export class AcpResumePanelService extends TypertRemoteService {
       return { ask: result.ask, post: result.post }
     } catch (error: unknown) {
       if (error instanceof GroupUserAskError) {
+        if (error.reason === 'target-busy') {
+          throw new RemoteError('acp-resume/chat-busy', error.message, {})
+        }
         throw new RemoteError('gateway/bad-request', error.message, {})
+      }
+      if (error instanceof AcpSteerUnsupportedError) {
+        throw new RemoteError('acp-resume/steer-unsupported', error.message, { chatId: '' })
       }
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not reply to user ask', {})
     }
