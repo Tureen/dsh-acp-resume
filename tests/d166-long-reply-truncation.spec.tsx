@@ -98,7 +98,7 @@ vi.mock('@tanstack/react-virtual', () => ({
 import { GROUP_REPLY_OUTPUT_MAX_CHARS, GroupRoomLog } from '../src/bot-group-store.ts'
 import { OUTPUT_MAX_CHARS, RECORD_MAX_BYTES, TurnLog, type TurnRecord } from '../src/turn-log.ts'
 import type { TurnBlock } from '../src/turn-events.ts'
-import { GroupRoomView } from '../src/client/GroupRoomView.tsx'
+import { GroupRoomView, hydrateChronologicalBlocks, resolveAuthoritativeFinalReply, splitChronologicalRuns } from '../src/client/GroupRoomView.tsx'
 import { ChatDetailBody } from '../src/client/ChatDetail.tsx'
 import { zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
 import type {
@@ -205,7 +205,7 @@ function makeSources(reply: PanelGroupReplyPost, fullTurn: FullEntry) {
 }
 
 describe('D166 · Long Bot Reply Full-Text Fidelity & Honest Truncation', () => {
-  it('mutation ① (storage + UI): 12.4K reply after bulky tool outputs stays UNTRUNCATED in TurnLog (within 128 KiB) and renders to the very end with ZERO "后文已省略"', async () => {
+  it('mutation ① (12K reply across all 3 views): 12.4K reply after bulky tool outputs keeps ALL tools listed per D75 (within 128 KiB) and renders full text to the very end in Group Room, Focus Direct, and 1.x ChatDetail with ZERO "后文已省略"', async () => {
     const dir = makeTmpDir('d166-storage-')
     const turnLog = new TurnLog(dir)
     const tailMarker = '\n\nEND_MARKER_12456_COMPLETE'
@@ -233,13 +233,10 @@ describe('D166 · Long Bot Reply Full-Text Fidelity & Honest Truncation', () => 
     const rawLine = readFileSync(join(dir, 'chat-arch.jsonl'), 'utf8').trimEnd()
     expect(Buffer.byteLength(rawLine)).toBeLessThanOrEqual(RECORD_MAX_BYTES)
     const stored = turnLog.read('chat-arch')[0] as TurnRecord
-    const lastBlock = stored.blocks?.at(-1)
-    expect(lastBlock?.kind).toBe('text')
-    if (lastBlock?.kind === 'text') {
-      expect(lastBlock.truncated).toBeUndefined()
-      expect(lastBlock.text).toBe(reply12k)
-      expect(lastBlock.text).toContain('END_MARKER_12456_COMPLETE')
-    }
+    const storedTools = (stored.blocks ?? []).filter(b => b.kind === 'tool')
+    expect(storedTools).toHaveLength(bulkyTools.length)
+    expect(stored.blocksOmitted?.dropped ?? 0).toBe(0)
+    expect(stored.output).toBe(reply12k)
     expect(stored.outputTruncated).toBeUndefined()
 
     const { bot, chat, group } = makeFixture()
@@ -248,12 +245,14 @@ describe('D166 · Long Bot Reply Full-Text Fidelity & Honest Truncation', () => 
       authorName: '主设计架构师', cwd: '/repo', turnSeq: 1,
       output: stored.output, stopReason: 'completed', toolCallCount: bulkyTools.length,
     }
-    const { roomSource, detailSource } = makeSources(replyEntry, {
+    const fullTurn: FullEntry = {
       seq: 1, kind: 'turn', message: stored.message, output: stored.output,
       blocks: stored.blocks, blocksTruncated: stored.blocksTruncated, blocksOmitted: stored.blocksOmitted,
-    })
+    }
+    const { roomSource, detailSource } = makeSources(replyEntry, fullTurn)
 
-    const { container } = render(
+    // 1) Group Room expanded
+    const viewGroup = render(
       <GroupRoomView
         group={group}
         chats={[chat]}
@@ -267,7 +266,7 @@ describe('D166 · Long Bot Reply Full-Text Fidelity & Honest Truncation', () => 
         t={t}
       />,
     )
-    const card = container.querySelector('[data-room-reply="2"]')!
+    const card = viewGroup.container.querySelector('[data-room-reply="2"]')!
     fireEvent.click(card.querySelector<HTMLButtonElement>('[data-room-process-toggle]')!)
     await waitFor(() => {
       expect(card.querySelector('[data-room-chronological]')).not.toBeNull()
@@ -275,6 +274,62 @@ describe('D166 · Long Bot Reply Full-Text Fidelity & Honest Truncation', () => 
     expect(card.textContent).toContain('END_MARKER_12456_COMPLETE')
     expect(card.querySelector('[data-tail-omitted]')).toBeNull()
     expect(card.textContent).not.toContain('后文已省略')
+    viewGroup.unmount()
+
+    // 2) Focus Direct
+    const sourcesFocus = makeSources(replyEntry, fullTurn)
+    const viewFocus = render(
+      <GroupRoomView
+        group={group}
+        chats={[chat]}
+        bots={[bot]}
+        source={sourcesFocus.roomSource}
+        sourceFor={() => sourcesFocus.detailSource}
+        focusChatId="chat-arch"
+        tabVisible
+        onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+        onOpenChat={() => {}}
+        onOpenGroupSettings={() => {}}
+        t={t}
+      />,
+    )
+    const focusCard = viewFocus.container.querySelector('[data-room-reply="2"]')!
+    await waitFor(() => { expect(focusCard.querySelector('[data-room-chronological]')).not.toBeNull() })
+    expect(focusCard.textContent).toContain('END_MARKER_12456_COMPLETE')
+    expect(focusCard.querySelector('[data-tail-omitted]')).toBeNull()
+    expect(focusCard.textContent).not.toContain('后文已省略')
+    viewFocus.unmount()
+
+    // 3) 1.x ChatDetail
+    const detailSnap12k: DetailSnapshot = {
+      status: 'ready', fetchedAt: 500, total: 1,
+      entries: [{
+        seq: 1, kind: 'turn', startedAt: 100, at: 200,
+        message: stored.message, output: stored.output.slice(0, 400),
+        messageMore: false, outputMore: true, outputLines: 20,
+        stopReason: 'completed', freshSession: false, blockCount: stored.blocks?.length ?? 0,
+      }],
+    }
+    const viewDetail = render(
+      <ChatDetailBody
+        chatId={chat.chatId}
+        chat={chat}
+        source={{
+          getSnapshot: () => detailSnap12k,
+          subscribe: () => () => {},
+          refresh: async () => {},
+          loadMore: async () => {},
+          loadEntry: async () => fullTurn,
+        }}
+        tabVisible
+        t={t}
+      />,
+    )
+    const detailRow = viewDetail.container.querySelector('[data-turn-row="1"]')!
+    await waitFor(() => { expect(detailRow.textContent).toContain('END_MARKER_12456_COMPLETE') })
+    expect(detailRow.querySelector('[data-tail-omitted]')).toBeNull()
+    expect(detailRow.textContent).not.toContain('后文已省略')
+    viewDetail.unmount()
   })
 
   it('mutations ② & ④: legacy/crowded log with truncated last text block (8,262 chars) + complete finalText/output (12,456 chars) hydrates to IDENTICAL full text in Group Room expanded, Focus Direct, and Copy with ZERO "后文已省略"', async () => {
@@ -624,5 +679,348 @@ describe('D166 · Long Bot Reply Full-Text Fidelity & Honest Truncation', () => 
     expect(focusCard.querySelector('[data-md]')!.textContent).toBe(groupText)
     expect(focusCard.querySelector('[data-tail-omitted]')).toBeNull()
     viewFocus.unmount()
+  })
+
+  it('D167 cliff guard ① (MUST fail RED with 48 KiB reserve): 27K pure CJK reply + 3 intermediate prose blocks + 25 tools preserves ALL 25 tools & ALL 3 intermediate prose blocks on disk and renders full text to the end in Group Room & Focus Direct', async () => {
+    const dir = makeTmpDir('d167-cliff-27k-')
+    const turnLog = new TurnLog(dir)
+    const roomLog = new GroupRoomLog(dir)
+
+    // 3 intermediate CJK prose blocks (~1,500 chars each = 4,500 CJK chars) + 23,000 CJK final text = ~27,500 pure CJK chars (> 80 KiB UTF-8!)
+    const mid1 = `中间正文一：${'甲'.repeat(1_490)}结束一`
+    const mid2 = `中间正文二：${'乙'.repeat(1_490)}结束二`
+    const mid3 = `中间正文三：${'丙'.repeat(1_490)}结束三`
+    const final22k = `最终方案结论：首期沿用现有架构。\n\n${'丁'.repeat(23_000)}CLIFF_27K_CJK_END`
+    const fullOutput = `${mid1}\n\n${mid2}\n\n${mid3}\n\n${final22k}`
+    expect(Buffer.byteLength(fullOutput, 'utf8')).toBeGreaterThan(80 * 1024)
+
+    const tools: TurnBlock[] = Array.from({ length: 25 }, (_, i) => ({
+      kind: 'tool',
+      toolCallId: `cliff-tool-${i}`,
+      status: 'completed',
+      startedAt: 100 + i * 10,
+      endedAt: 105 + i * 10,
+      title: `Read cliff-file-${i}.go`,
+      rawOutput: 'r'.repeat(4 * 1024),
+    }))
+    const blocks: TurnBlock[] = [
+      { kind: 'text', text: mid1 },
+      ...tools.slice(0, 8),
+      { kind: 'text', text: mid2 },
+      ...tools.slice(8, 17),
+      { kind: 'text', text: mid3 },
+      ...tools.slice(17),
+      { kind: 'text', text: final22k },
+    ]
+
+    const seq = turnLog.append('chat-arch', {
+      kind: 'turn',
+      startedAt: 100,
+      at: 500,
+      message: '请输出 27K 字纯中文详设',
+      output: fullOutput,
+      stopReason: 'completed',
+      freshSession: false,
+      blocks,
+    })
+    expect(seq).toBe(1)
+    const rawLine = readFileSync(join(dir, 'chat-arch.jsonl'), 'utf8').trimEnd()
+    expect(Buffer.byteLength(rawLine)).toBeLessThanOrEqual(RECORD_MAX_BYTES)
+    const stored = turnLog.read('chat-arch')[0] as TurnRecord
+    const storedTools = (stored.blocks ?? []).filter(b => b.kind === 'tool')
+    const storedTexts = (stored.blocks ?? []).filter((b): b is Extract<TurnBlock, { kind: 'text' }> => b.kind === 'text')
+
+    // D75 invariant: ALL 25 tools listed (outputs elided as needed, ZERO dropped!) & ALL 3 intermediate texts preserved!
+    expect(storedTools).toHaveLength(25)
+    expect(stored.blocksOmitted?.dropped ?? 0).toBe(0)
+    expect(storedTexts).toHaveLength(4)
+    expect(storedTexts[0]!.text).toContain('中间正文一')
+    expect(storedTexts[1]!.text).toContain('中间正文二')
+    expect(storedTexts[2]!.text).toContain('中间正文三')
+
+    const persistedReply = roomLog.append('grp-toolhub', {
+      kind: 'reply',
+      at: 500,
+      inReplyToSeq: 1,
+      chatId: 'chat-arch',
+      botId: 'bot-arch',
+      authorName: '主设计架构师',
+      cwd: '/repo',
+      turnSeq: 1,
+      output: fullOutput,
+      finalText: final22k,
+      stopReason: 'completed',
+      toolCallCount: 25,
+    }) as PanelGroupReplyPost
+    expect(persistedReply.outputTruncated).toBeUndefined()
+
+    const { bot, chat, group } = makeFixture()
+    const replyEntry: PanelGroupReplyPost = { ...persistedReply, seq: 2 }
+    const fullTurn: FullEntry = {
+      seq: 1, kind: 'turn', message: stored.message, output: stored.output,
+      blocks: stored.blocks, blocksTruncated: stored.blocksTruncated, blocksOmitted: stored.blocksOmitted,
+    }
+
+    // Group Room expanded: intermediate prose + tools + hydrated full 22.5K final text (ZERO "后文已省略")!
+    const sourcesGroup = makeSources(replyEntry, fullTurn)
+    const viewGroup = render(
+      <GroupRoomView
+        group={group}
+        chats={[chat]}
+        bots={[bot]}
+        source={sourcesGroup.roomSource}
+        sourceFor={() => sourcesGroup.detailSource}
+        tabVisible
+        onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+        onOpenChat={() => {}}
+        onOpenGroupSettings={() => {}}
+        t={t}
+      />,
+    )
+    const groupCard = viewGroup.container.querySelector('[data-room-reply="2"]')!
+    fireEvent.click(groupCard.querySelector<HTMLButtonElement>('[data-room-process-toggle]')!)
+    await waitFor(() => { expect(groupCard.querySelector('[data-room-chronological]')).not.toBeNull() })
+    expect(groupCard.textContent).toContain('中间正文一')
+    expect(groupCard.textContent).toContain('中间正文二')
+    expect(groupCard.textContent).toContain('中间正文三')
+    expect(groupCard.textContent).toContain('CLIFF_27K_CJK_END')
+    expect(groupCard.querySelector('[data-tail-omitted]')).toBeNull()
+    viewGroup.unmount()
+
+    // Focus Direct: intermediate prose + 3 foldable process runs covering all 25 tools + hydrated full final text!
+    const sourcesFocus = makeSources(replyEntry, fullTurn)
+    const viewFocus = render(
+      <GroupRoomView
+        group={group}
+        chats={[chat]}
+        bots={[bot]}
+        source={sourcesFocus.roomSource}
+        sourceFor={() => sourcesFocus.detailSource}
+        focusChatId="chat-arch"
+        tabVisible
+        onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+        onOpenChat={() => {}}
+        onOpenGroupSettings={() => {}}
+        t={t}
+      />,
+    )
+    const focusCard = viewFocus.container.querySelector('[data-room-reply="2"]')!
+    await waitFor(() => { expect(focusCard.querySelector('[data-room-chronological]')).not.toBeNull() })
+    expect(focusCard.textContent).toContain('中间正文一')
+    expect(focusCard.textContent).toContain('中间正文二')
+    expect(focusCard.textContent).toContain('中间正文三')
+    expect(focusCard.textContent).toContain('CLIFF_27K_CJK_END')
+    expect(focusCard.querySelectorAll('[data-focus-run-toggle]')).toHaveLength(3)
+    expect(focusCard.querySelector('[data-tail-omitted]')).toBeNull()
+    viewFocus.unmount()
+  })
+
+  it('D167 mutation ③: 40K pure CJK reply + 15 tools clips to 32,768 with "后文已省略" while ALL 15 tool calls remain listed per D75', async () => {
+    const dir = makeTmpDir('d167-40k-tools-')
+    const turnLog = new TurnLog(dir)
+    const roomLog = new GroupRoomLog(dir)
+    const hugeCjk = `首段结论：超长中文详设。\n\n${'汉'.repeat(40_000)}BEYOND_40K`
+    const tools: TurnBlock[] = Array.from({ length: 15 }, (_, i) => ({
+      kind: 'tool',
+      toolCallId: `t40k-${i}`,
+      status: 'completed',
+      startedAt: 100 + i,
+      endedAt: 105 + i,
+      title: `Read cjk-${i}.md`,
+      rawOutput: 'r'.repeat(4 * 1024),
+    }))
+    turnLog.append('chat-arch', {
+      kind: 'turn',
+      startedAt: 100,
+      at: 300,
+      message: '输出 40K 纯中文',
+      output: hugeCjk,
+      stopReason: 'completed',
+      freshSession: false,
+      blocks: [...tools, { kind: 'text', text: hugeCjk }],
+    })
+    const stored = turnLog.read('chat-arch')[0] as TurnRecord
+    expect(stored.outputTruncated).toBe(true)
+    expect(Array.from(stored.output)).toHaveLength(OUTPUT_MAX_CHARS)
+    const storedTools = (stored.blocks ?? []).filter(b => b.kind === 'tool')
+    expect(storedTools).toHaveLength(15)
+    expect(stored.blocksOmitted?.dropped ?? 0).toBe(0)
+
+    const persistedReply = roomLog.append('grp-toolhub', {
+      kind: 'reply',
+      at: 300,
+      inReplyToSeq: 1,
+      chatId: 'chat-arch',
+      botId: 'bot-arch',
+      authorName: '主设计架构师',
+      cwd: '/repo',
+      turnSeq: 1,
+      output: hugeCjk,
+      finalText: hugeCjk,
+      stopReason: 'completed',
+      toolCallCount: 15,
+    }) as PanelGroupReplyPost
+    expect(persistedReply.outputTruncated).toBe(true)
+    expect(persistedReply.finalTextTruncated).toBe(true)
+
+    const { bot, chat, group } = makeFixture()
+    const replyEntry: PanelGroupReplyPost = { ...persistedReply, seq: 2 }
+    const fullTurn: FullEntry = {
+      seq: 1, kind: 'turn', message: stored.message, output: stored.output, outputTruncated: true,
+      blocks: stored.blocks, blocksTruncated: stored.blocksTruncated, blocksOmitted: stored.blocksOmitted,
+    }
+    const sourcesGroup = makeSources(replyEntry, fullTurn)
+    const viewGroup = render(
+      <GroupRoomView
+        group={group}
+        chats={[chat]}
+        bots={[bot]}
+        source={sourcesGroup.roomSource}
+        sourceFor={() => sourcesGroup.detailSource}
+        tabVisible
+        onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+        onOpenChat={() => {}}
+        onOpenGroupSettings={() => {}}
+        t={t}
+      />,
+    )
+    const card = viewGroup.container.querySelector('[data-room-reply="2"]')!
+    fireEvent.click(card.querySelector<HTMLButtonElement>('[data-room-process-toggle]')!)
+    await waitFor(() => { expect(card.querySelector('[data-room-chronological]')).not.toBeNull() })
+    expect(card.querySelector('[data-tail-omitted]')?.textContent).toBe('后文已省略')
+    viewGroup.unmount()
+  })
+
+  it('D167 weak-area ② (legacy fallback branches): infers truncation on flagless 32K finalText AND slices multi-block final text from output when finalText is absent', () => {
+    // Branch A: Legacy record with `outputTruncated: true`, NO `finalTextTruncated`, and 32,768-char `finalText`
+    const legacy32kFinal = '旧'.repeat(GROUP_REPLY_OUTPUT_MAX_CHARS)
+    const inferred = resolveAuthoritativeFinalReply({
+      rawBlocks: [{ kind: 'text', text: legacy32kFinal.slice(0, 8_000), truncated: 'head' }],
+      finalText: legacy32kFinal,
+      output: legacy32kFinal,
+      outputTruncated: true,
+    })
+    expect(inferred.text).toBe(legacy32kFinal)
+    expect(inferred.truncated).toBe(true)
+
+    // Contrast: If `outputTruncated: true` was caused by a huge earlier text block while `finalText` itself is short (500 chars),
+    // do NOT falsely mark `finalText` as truncated!
+    const shortFinal = '短结论'.repeat(100)
+    const notTruncatedFinal = resolveAuthoritativeFinalReply({
+      rawBlocks: [
+        { kind: 'text', text: '前'.repeat(32_600) },
+        { kind: 'tool', toolCallId: 't1', status: 'completed', title: 'Run' },
+        { kind: 'text', text: shortFinal.slice(0, 100), truncated: 'head' },
+      ],
+      finalText: shortFinal,
+      output: `${'前'.repeat(32_600)}\n\n${shortFinal}`,
+      outputTruncated: true,
+    })
+    expect(notTruncatedFinal.text).toBe(shortFinal)
+    expect(notTruncatedFinal.truncated).toBe(false)
+
+    // Branch B: Legacy multi-text-block record WITHOUT `finalText` -> slices exact full last text block from `output` via `lastIndexOf` (never duplicating text1!)
+    const text1 = 'FIRST_STAGE_PLAN_UNIQUE_PREFIX'
+    const fullText2 = `SECOND_STAGE_FINAL_${'详'.repeat(10_000)}_LEGACY_TAIL_END`
+    const cutText2 = fullText2.slice(0, 6_000)
+    const legacyMulti = resolveAuthoritativeFinalReply({
+      rawBlocks: [
+        { kind: 'text', text: text1 },
+        { kind: 'tool', toolCallId: 't-legacy', status: 'completed', title: 'Read' },
+        { kind: 'text', text: cutText2, truncated: 'head' },
+      ],
+      output: `${text1}\n\n${fullText2}`,
+      outputTruncated: false,
+    })
+    expect(legacyMulti.text).toBe(fullText2)
+    expect(legacyMulti.text).not.toContain('FIRST_STAGE_PLAN_UNIQUE_PREFIX')
+    expect(legacyMulti.truncated).toBe(false)
+  })
+
+  it('D167 weak-area ③ (tail-kept `tail`/legacy `true` + adjacent merge + collapsed `hasMore` on truncated short reply)', async () => {
+    // 1) Legacy boolean `truncated: true` maps to `'tail'` (NOT `'head'`) in both `hydrateChronologicalBlocks` and `splitChronologicalRuns`!
+    const rawTailBlocks = [
+      { kind: 'text' as const, text: 'TAIL_ONLY_BODY', truncated: true as const },
+    ]
+    const resolvedTail = resolveAuthoritativeFinalReply({
+      rawBlocks: rawTailBlocks,
+      output: 'TAIL_ONLY_BODY',
+    })
+    expect(resolvedTail.truncated).toBe(true)
+    const hydratedTail = hydrateChronologicalBlocks(rawTailBlocks, resolvedTail)
+    expect(hydratedTail[0]?.kind === 'text' && hydratedTail[0].truncated).toBe('tail')
+
+    // 2) `splitChronologicalRuns` preserves `truncated` when merging adjacent text blocks (both orderings!)
+    const mergedHead = splitChronologicalRuns([
+      { kind: 'text', text: 'PartA ' },
+      { kind: 'text', text: 'PartB', truncated: 'head' },
+    ])
+    expect(mergedHead).toEqual([{ kind: 'text', text: 'PartA PartB', truncated: 'head' }])
+    const mergedTail = splitChronologicalRuns([
+      { kind: 'text', text: 'PartA ', truncated: true },
+      { kind: 'text', text: 'PartB' },
+    ])
+    expect(mergedTail).toEqual([{ kind: 'text', text: 'PartA PartB', truncated: 'tail' }])
+
+    // 3) Focus Direct renders `[data-head-omitted]` ("前文已省略", NOT "后文已省略") for `'tail'` / legacy `true`!
+    const { bot, chat, group } = makeFixture()
+    const replyTail: PanelGroupReplyPost = {
+      kind: 'reply', seq: 9, at: 200, inReplyToSeq: 1, chatId: 'chat-arch', botId: 'bot-arch',
+      authorName: '主设计架构师', cwd: '/repo', turnSeq: 9,
+      output: 'TAIL_ONLY_BODY', stopReason: 'completed',
+    }
+    const turnTail: FullEntry = {
+      seq: 9, kind: 'turn', message: '保尾测试', output: 'TAIL_ONLY_BODY', blocksTruncated: true,
+      blocks: rawTailBlocks,
+    }
+    const sourcesFocus = makeSources(replyTail, turnTail)
+    const viewFocus = render(
+      <GroupRoomView
+        group={group}
+        chats={[chat]}
+        bots={[bot]}
+        source={sourcesFocus.roomSource}
+        sourceFor={() => sourcesFocus.detailSource}
+        focusChatId="chat-arch"
+        tabVisible
+        onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+        onOpenChat={() => {}}
+        onOpenGroupSettings={() => {}}
+        t={t}
+      />,
+    )
+    const focusCard = viewFocus.container.querySelector('[data-room-reply="9"]')!
+    await waitFor(() => { expect(focusCard.querySelector('[data-room-chronological]')).not.toBeNull() })
+    expect(focusCard.querySelector('[data-head-omitted]')?.textContent).toBe('前文已省略')
+    expect(focusCard.querySelector('[data-tail-omitted]')).toBeNull()
+    viewFocus.unmount()
+
+    // 4) Collapsed card with short single-paragraph reply that has `outputTruncated: true` MUST still expose `hasMore` (`data-room-reply-has-more`)!
+    const shortTruncatedReply: PanelGroupReplyPost = {
+      kind: 'reply', seq: 10, at: 200, inReplyToSeq: 1, chatId: 'chat-arch', botId: 'bot-arch',
+      authorName: '主设计架构师', cwd: '/repo', turnSeq: 10,
+      output: '单段简短回复被截断。', outputTruncated: true, stopReason: 'completed',
+    }
+    const sourcesCollapsed = makeSources(shortTruncatedReply, {
+      seq: 10, kind: 'turn', message: '简短截断', output: '单段简短回复被截断。', outputTruncated: true,
+    })
+    const viewCollapsed = render(
+      <GroupRoomView
+        group={group}
+        chats={[chat]}
+        bots={[bot]}
+        source={sourcesCollapsed.roomSource}
+        sourceFor={() => sourcesCollapsed.detailSource}
+        tabVisible
+        onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+        onOpenChat={() => {}}
+        onOpenGroupSettings={() => {}}
+        t={t}
+      />,
+    )
+    const collapsedCard = viewCollapsed.container.querySelector('[data-room-reply="10"]')!
+    expect(collapsedCard.querySelector('[data-room-reply-summary]')?.hasAttribute('data-room-reply-has-more')).toBe(true)
+    expect(collapsedCard.querySelector('[data-room-expand-btn="10"]')).not.toBeNull()
+    viewCollapsed.unmount()
   })
 })

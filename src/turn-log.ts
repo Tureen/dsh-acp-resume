@@ -54,10 +54,8 @@ export const RECORD_MAX_BYTES = 128 * 1024
  * Bytes held back for the final answer block (the turn's last `text` block)
  * before the other blocks are admitted: its whole size when smaller. Earlier
  * tool blocks can therefore never crowd the answer out of the record's timeline.
- * Sized at 48 KiB (D166, up from 8 KiB) so long CJK/mixed replies (~12K-20K chars)
- * stay untruncated inside the 128 KiB record while bulky older tool outputs elide first.
  */
-export const FINAL_TEXT_RESERVE_BYTES = 48 * 1024
+export const FINAL_TEXT_RESERVE_BYTES = 8 * 1024
 
 /** A content item as logged: binary payloads replaced by references (`size` = decoded bytes). */
 export type LoggedContentBlock =
@@ -442,8 +440,7 @@ export class TurnLog {
   private elideToFit(record: TurnRecord, blocks: readonly LoggedBlock[]): { blocks: LoggedBlock[]; dropped: number } {
     const base = Buffer.byteLength(JSON.stringify({ ...record, blocks: [], blocksTruncated: true, blocksOmitted: OMITTED_PLACEHOLDER }))
     const finalIndex = blocks.findLastIndex(block => block.kind === 'text')
-    const maxReserve = Math.max(0, RECORD_MAX_BYTES - base)
-    const reserve = finalIndex < 0 ? 0 : Math.min(blockBytes(blocks[finalIndex]!) + 1, FINAL_TEXT_RESERVE_BYTES, maxReserve)
+    const reserve = finalIndex < 0 ? 0 : Math.min(blockBytes(blocks[finalIndex]!) + 1, FINAL_TEXT_RESERVE_BYTES)
     const room = RECORD_MAX_BYTES - base - reserve
     const working: (LoggedBlock | undefined)[] = [...blocks]
     const sizes = working.map(block => (block === undefined ? 0 : blockBytes(block) + 1))
@@ -484,8 +481,8 @@ export class TurnLog {
     let used = Buffer.byteLength(JSON.stringify({ ...record, blocks: [], blocksTruncated: true, blocksOmitted: OMITTED_PLACEHOLDER }))
     const finalIndex = blocks.findLastIndex(block => block.kind === 'text')
     const finalBlock = finalIndex < 0 ? undefined : blocks[finalIndex] as Extract<LoggedBlock, { kind: 'text' }>
-    // One comma byte for the final block is part of its reservation (clamped to remaining line budget).
-    const reserve = finalBlock === undefined ? 0 : Math.min(blockBytes(finalBlock) + 1, FINAL_TEXT_RESERVE_BYTES, Math.max(0, RECORD_MAX_BYTES - used))
+    // One comma byte for the final block is part of its reservation.
+    const reserve = finalBlock === undefined ? 0 : Math.min(blockBytes(finalBlock) + 1, FINAL_TEXT_RESERVE_BYTES)
     const kept = new Map<number, LoggedBlock>()
     for (let index = 0; index < blocks.length; index += 1) {
       if (index === finalIndex) continue
