@@ -1950,6 +1950,25 @@ interface StagedRoomFile {
   readonly uploading: boolean
 }
 
+/**
+ * D163 / D162: Module-level rollback store keyed by `draftKey` so failed sends after switching groups
+ * or switching away-and-back before rejection preserve attachments, `@` picks, ask quote, cursor, and
+ * notify live re-mounted instances immediately without leaking errors onto another view.
+ */
+interface PendingRoomRollback {
+  readonly draft: string
+  readonly cursorPos: number
+  readonly images: readonly StagedRoomImage[]
+  readonly files: readonly StagedRoomFile[]
+  readonly replyingAsk?: PanelGroupUserAsk
+  readonly explicitMentionPicks: readonly { readonly chatId: string; readonly name: string }[]
+  readonly errorDisplay?: WorkbenchErrorDisplay | string
+  readonly errorNeedsSettings?: boolean
+}
+
+const pendingRollbackByDraftKey = new Map<string, PendingRoomRollback>()
+const rollbackListenersByDraftKey = new Map<string, Set<() => void>>()
+
 const ROOM_FILE_MAX_BYTES = 10 * 1024 * 1024
 const ROOM_FILE_MAX_COUNT = 4
 
@@ -4355,6 +4374,8 @@ export interface GroupRoomViewProps {
   readonly onGroupUnreadMembersChange?: (groupId: string, unreadCount: number) => void
   /** D137: Global running Bot anchor pill stacked above JumpToBottomButton in the scroll viewport corner. */
   readonly floatingRunningAnchor?: ReactNode
+  /** D163 / D162: Notifies parent shell when a send fails after the user already switched away to another group/view. */
+  readonly onCrossRoomSendFailed?: (originName: string) => void
   readonly t: PanelTranslate
 }
 
@@ -4474,6 +4495,7 @@ export function GroupRoomView({
   onSeenGroupReply,
   onGroupUnreadMembersChange,
   floatingRunningAnchor,
+  onCrossRoomSendFailed,
   t,
 }: GroupRoomViewProps): ReactNode {
   // Unsubscribe when hidden/leaving room so polling stops immediately (D46).
@@ -4977,6 +4999,11 @@ export function GroupRoomView({
   draftRef.current = draft
   const draftKeyRef = useRef(draftKey)
   draftKeyRef.current = draftKey
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const [cursorPos, setCursorPos] = useState<number>(() => readComposerDraft(draftKey).length)
   const setDraft = useCallback((next: string) => {
     draftRef.current = next
@@ -4988,6 +5015,7 @@ export function GroupRoomView({
     if (prevDraftKeyRef.current === draftKey) return
     prevDraftKeyRef.current = draftKey
     const saved = readComposerDraft(draftKey)
+    draftRef.current = saved
     setDraftState(saved)
     setCursorPos(saved.length)
   }, [draftKey])
@@ -5909,12 +5937,52 @@ export function GroupRoomView({
   const fileInputRef = useRef<HTMLInputElement>(null)
   const imageSeqRef = useRef(0)
 
+  const consumePendingRollbackForKey = useCallback((key: string, resetAttachmentsWhenEmpty: boolean) => {
+    const pending = pendingRollbackByDraftKey.get(key)
+    if (pending === undefined) {
+      if (resetAttachmentsWhenEmpty) {
+        setStagedImages([])
+        setStagedFiles([])
+      }
+      return
+    }
+    pendingRollbackByDraftKey.delete(key)
+    if (draftRef.current === '' && pending.draft !== '') {
+      draftRef.current = pending.draft
+      setDraftState(pending.draft)
+      writeComposerDraft(key, pending.draft)
+      setCursorPos(pending.cursorPos)
+    }
+    if (pending.images.length > 0) setStagedImages(prev => (prev.length === 0 ? pending.images : prev))
+    else if (resetAttachmentsWhenEmpty) setStagedImages([])
+    if (pending.files.length > 0) setStagedFiles(prev => (prev.length === 0 ? pending.files : prev))
+    else if (resetAttachmentsWhenEmpty) setStagedFiles([])
+    if (pending.replyingAsk !== undefined) setReplyingAsk(prev => prev ?? pending.replyingAsk)
+    if (pending.explicitMentionPicks.length > 0) {
+      setExplicitMentionPicks(prev => (prev.length === 0 ? pending.explicitMentionPicks : prev))
+    }
+    if (pending.errorDisplay !== undefined) setPostError(pending.errorDisplay)
+    if (pending.errorNeedsSettings === true) setPostErrorNeedsSettings(true)
+  }, [])
+
   useEffect(() => {
-    setStagedImages([])
-    setStagedFiles([])
+    consumePendingRollbackForKey(draftKey, true)
     setDraggingFiles(false)
     setLightboxImage(undefined)
-  }, [group.id, focusChatId])
+    let set = rollbackListenersByDraftKey.get(draftKey)
+    if (set === undefined) {
+      set = new Set()
+      rollbackListenersByDraftKey.set(draftKey, set)
+    }
+    const onLateRollback = () => {
+      consumePendingRollbackForKey(draftKey, false)
+    }
+    set.add(onLateRollback)
+    return () => {
+      set!.delete(onLateRollback)
+      if (set!.size === 0) rollbackListenersByDraftKey.delete(draftKey)
+    }
+  }, [consumePendingRollbackForKey, draftKey])
 
   const openLightbox = useCallback((src: string, alt: string) => {
     setLightboxImage({ src, alt })
@@ -6132,8 +6200,12 @@ export function GroupRoomView({
     }
     if (activeQuery !== undefined) setMentionDismissedAt(activeQuery.start)
 
-    // D162: Snapshot composer state before optimistic clear so any failed RPC rolls back cleanly.
+    // D162 / D163: Snapshot composer state before optimistic clear so any failed RPC rolls back cleanly
+    // (including across group/view switches and switch-away-then-back races).
     const savedDraftKey = draftKey
+    const savedOriginName = focusedMember !== undefined
+      ? `${activeGroup.name} › ${focusedMember.name}`
+      : activeGroup.name
     const savedDraft = draft
     const savedCursorPos = cursorPos
     const savedReplyingAsk = replyingAsk
@@ -6141,6 +6213,7 @@ export function GroupRoomView({
     const savedFiles = stagedFiles
     const savedExplicitPicks = explicitMentionPicks
     const clearComposerOptimistically = () => {
+      pendingRollbackByDraftKey.delete(savedDraftKey)
       setDraft('')
       setReplyingAsk(undefined)
       setStagedImages([])
@@ -6149,8 +6222,9 @@ export function GroupRoomView({
       setMentionDismissedAt(undefined)
       setExplicitMentionPicks([])
     }
-    const restoreComposerOnFailure = () => {
-      if (draftKeyRef.current === savedDraftKey) {
+    const restoreComposerOnFailure = (errorDisplay: WorkbenchErrorDisplay | string, needsSettings = false) => {
+      const stillOnOrigin = mountedRef.current && draftKeyRef.current === savedDraftKey
+      if (stillOnOrigin) {
         if (draftRef.current === '') {
           setDraft(savedDraft)
           setCursorPos(savedCursorPos)
@@ -6159,8 +6233,30 @@ export function GroupRoomView({
         if (savedImages.length > 0) setStagedImages(prev => (prev.length === 0 ? savedImages : prev))
         if (savedFiles.length > 0) setStagedFiles(prev => (prev.length === 0 ? savedFiles : prev))
         if (savedExplicitPicks.length > 0) setExplicitMentionPicks(prev => (prev.length === 0 ? savedExplicitPicks : prev))
-      } else if (readComposerDraft(savedDraftKey) === '') {
+        setPostError(errorDisplay)
+        if (needsSettings) setPostErrorNeedsSettings(true)
+        return
+      }
+      if (readComposerDraft(savedDraftKey) === '') {
         writeComposerDraft(savedDraftKey, savedDraft)
+      }
+      pendingRollbackByDraftKey.set(savedDraftKey, {
+        draft: savedDraft,
+        cursorPos: savedCursorPos,
+        images: savedImages,
+        files: savedFiles,
+        ...(savedReplyingAsk === undefined ? {} : { replyingAsk: savedReplyingAsk }),
+        explicitMentionPicks: savedExplicitPicks,
+        errorDisplay,
+        ...(needsSettings ? { errorNeedsSettings: true } : {}),
+      })
+      const liveListeners = rollbackListenersByDraftKey.get(savedDraftKey)
+      if (liveListeners !== undefined && liveListeners.size > 0) {
+        // User switched away and returned to the original view BEFORE rejection settled: recover live immediately!
+        for (const fn of [...liveListeners]) fn()
+      } else {
+        // User is currently in a different group or view: notify current view without leaking postError into it.
+        onCrossRoomSendFailed?.(savedOriginName)
       }
     }
 
@@ -6259,8 +6355,7 @@ export function GroupRoomView({
             return next
           })
         }
-        restoreComposerOnFailure()
-        setPostError(mapRoomPostErrorDisplay(error, t))
+        restoreComposerOnFailure(mapRoomPostErrorDisplay(error, t))
       } finally {
         submittingRef.current = false
         setSubmitting(false)
@@ -6318,8 +6413,7 @@ export function GroupRoomView({
           next.delete(targetId)
           return next
         })
-        restoreComposerOnFailure()
-        setPostError(mapRoomPostErrorDisplay(error, t))
+        restoreComposerOnFailure(mapRoomPostErrorDisplay(error, t))
       } finally {
         submittingRef.current = false
         setSubmitting(false)
@@ -6495,19 +6589,17 @@ export function GroupRoomView({
           return next
         })
       }
-      // D100 A2 + Round-3 + D162: restore draft & attachments verbatim on failure; auto-refresh on revision mismatch.
-      restoreComposerOnFailure()
+      // D100 A2 + Round-3 + D162/D163: restore draft & attachments verbatim on failure; auto-refresh on revision mismatch.
       if (typeof error === 'object' && error !== null && Reflect.get(error, 'code') === 'acp-resume/group-revision-mismatch') {
         void source.refresh()
         onRefreshGroup?.()
       }
-      setPostError(mapRoomPostErrorDisplay(error, t))
-      setPostErrorNeedsSettings(isHostSettingsError(error))
+      restoreComposerOnFailure(mapRoomPostErrorDisplay(error, t), isHostSettingsError(error))
     } finally {
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [activeExplicitMentionIds, activeGroup.hostChatId, activeGroup.id, activeGroup.revision, activeQuery, cursorPos, draft, draftKey, explicitMentionPicks, fileDisabledReason, focusedMember, hostMember, imageDisabledReason, implicitMember, implicitTarget, markJustSentPost, members, onPostMessage, onRefreshGroup, onReplyUserAsk, onSendDirectMessage, onSteerMember, rawScopedEntries, replyCountByChat, replyingAsk, scrollRoomToBottom, setDraft, source, stagedFiles, stagedImages, steerAttachmentState?.blocking, steerAttachmentState?.text, t])
+  }, [activeExplicitMentionIds, activeGroup.hostChatId, activeGroup.id, activeGroup.name, activeGroup.revision, activeQuery, cursorPos, draft, draftKey, explicitMentionPicks, fileDisabledReason, focusedMember, hostMember, imageDisabledReason, implicitMember, implicitTarget, markJustSentPost, members, onCrossRoomSendFailed, onPostMessage, onRefreshGroup, onReplyUserAsk, onSendDirectMessage, onSteerMember, rawScopedEntries, replyCountByChat, replyingAsk, scrollRoomToBottom, setDraft, source, stagedFiles, stagedImages, steerAttachmentState?.blocking, steerAttachmentState?.text, t])
 
   // D100 Round-2 P0 #1 + F02: Single-bot retry targeting ONLY `reply.chatId` via dedicated host RPC with immediate connecting feedback.
   const handleRetryReply = useCallback((reply: PanelGroupReplyPost) => {

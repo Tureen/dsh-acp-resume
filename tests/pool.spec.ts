@@ -1882,6 +1882,9 @@ describe('D44 live chat selection', () => {
       },
     })
     const { chatId, remoteSessionId } = await pool.start(dir)
+    // Observe sonnet's effort catalog on the same live connection before release (D163: released chats never borrow another model's effort).
+    await pool.setChatModel(chatId, sonnet)
+    await pool.setChatModel(chatId, neon)
     await pool.close(chatId)
     const registryBefore = readFileSync(registryPath, 'utf8')
     await pool.setChatModel(chatId, sonnet)

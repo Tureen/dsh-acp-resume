@@ -1483,6 +1483,8 @@ const NEW_MENU_QUICK_DIRECT_ID = 'workbench:quick-direct'
  */
 function WorkbenchNewMenu({
   backendStatus,
+  cwd,
+  onCwdChange,
   onNewBot,
   onNewGroup,
   onQuickDirect,
@@ -1492,6 +1494,8 @@ function WorkbenchNewMenu({
   t,
 }: {
   readonly backendStatus?: BackendStatusSourceFace
+  readonly cwd: string | undefined
+  readonly onCwdChange: (next: string | undefined) => void
   readonly onNewBot: () => void
   readonly onNewGroup: () => void
   readonly onQuickDirect: (options?: { readonly backend?: string; readonly cwd?: string }) => void
@@ -1501,7 +1505,6 @@ function WorkbenchNewMenu({
   readonly t: PanelTranslate
 }): ReactNode {
   const [open, setOpen] = useState(false)
-  const [cwd, setCwd] = useState<string | undefined>(() => readSavedCwd())
 
   // Subscribe to backend status ONLY while menu is open (zero idle polling per D93).
   const backendStore = open && backendStatus !== undefined ? backendStatus : NO_BACKENDS_STORE
@@ -1513,11 +1516,10 @@ function WorkbenchNewMenu({
     const picked = await pickDirectory().catch(() => null)
     if (typeof picked === 'string' && picked.trim() !== '') {
       const next = picked.trim()
-      setCwd(next)
-      saveCwd(next)
+      onCwdChange(next)
       setOpen(true)
     }
-  }, [pickDirectory])
+  }, [onCwdChange, pickDirectory])
 
   const items = useMemo((): readonly MenuEntry[] => {
     const backendEntries = buildDirectChatMenuEntries({ backendView, unprovisionedRoles: [], t })
@@ -1630,19 +1632,22 @@ function WorkbenchNewMenu({
  */
 function QuickDirectSectionNewButton({
   backendStatus,
+  cwd,
+  onCwdChange,
   onQuickDirect,
   pickDirectory,
   busy,
   t,
 }: {
   readonly backendStatus?: BackendStatusSourceFace
+  readonly cwd: string | undefined
+  readonly onCwdChange: (next: string | undefined) => void
   readonly onQuickDirect: (options?: { readonly backend?: string; readonly cwd?: string }) => void
   readonly pickDirectory?: () => Promise<string | null>
   readonly busy: boolean
   readonly t: PanelTranslate
 }): ReactNode {
   const [open, setOpen] = useState(false)
-  const [cwd, setCwd] = useState<string | undefined>(() => readSavedCwd())
 
   const backendStore = open && backendStatus !== undefined ? backendStatus : NO_BACKENDS_STORE
   const backendView = useSyncExternalStore(backendStore.subscribe, backendStore.getSnapshot)
@@ -1653,11 +1658,10 @@ function QuickDirectSectionNewButton({
     const picked = await pickDirectory().catch(() => null)
     if (typeof picked === 'string' && picked.trim() !== '') {
       const next = picked.trim()
-      setCwd(next)
-      saveCwd(next)
+      onCwdChange(next)
       setOpen(true)
     }
-  }, [pickDirectory])
+  }, [onCwdChange, pickDirectory])
 
   const items = useMemo((): readonly MenuEntry[] => {
     const backendEntries = buildDirectChatMenuEntries({ backendView, unprovisionedRoles: [], t })
@@ -2766,8 +2770,15 @@ function MainMonitorView({
     [workbench],
   )
 
+  const [quickDirectCwd, setQuickDirectCwd] = useState<string | undefined>(() => readSavedCwd())
+  const handleQuickDirectCwdChange = useCallback((next: string | undefined) => {
+    setQuickDirectCwd(next)
+    saveCwd(next)
+  }, [])
+  const quickStartingRef = useRef(false)
   const handleQuickDirect = useCallback(async (options?: { readonly backend?: string; readonly cwd?: string }) => {
-    if (workbench === undefined) return
+    if (workbench === undefined || quickStartingRef.current) return
+    quickStartingRef.current = true
     setQuickStarting(true)
     setQuickStartError(undefined)
     try {
@@ -2776,6 +2787,7 @@ function MainMonitorView({
     } catch {
       setQuickStartError(t('directChatErrorGeneric'))
     } finally {
+      quickStartingRef.current = false
       setQuickStarting(false)
     }
   }, [t, workbench])
@@ -3107,6 +3119,8 @@ function MainMonitorView({
                 {showD100NewMenu ? (
                   <WorkbenchNewMenu
                     backendStatus={backendStatus}
+                    cwd={quickDirectCwd}
+                    onCwdChange={handleQuickDirectCwdChange}
                     busy={quickStarting}
                     pickDirectory={pickDirectory}
                     compact
@@ -3212,6 +3226,8 @@ function MainMonitorView({
                       {showD100NewMenu ? (
                         <QuickDirectSectionNewButton
                           backendStatus={backendStatus}
+                          cwd={quickDirectCwd}
+                          onCwdChange={handleQuickDirectCwdChange}
                           onQuickDirect={handleQuickDirect}
                           pickDirectory={pickDirectory}
                           busy={quickStarting}
@@ -3378,6 +3394,9 @@ function MainMonitorView({
             onUploadFile={workbench.uploadGroupFile}
             onReadImage={workbench.readGroupImage}
             onOptimisticRunningChange={setOptimisticRunningIds}
+            onCrossRoomSendFailed={targetName => {
+              showActionToast(t('roomSendFailedDraftRestored', { target: targetName }))
+            }}
             onSeenGroupReply={handleSeenGroupReply}
             onGroupUnreadMembersChange={handleGroupUnreadMembersChange}
             floatingRunningAnchor={runningAnchorNode}

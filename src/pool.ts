@@ -2292,26 +2292,9 @@ export class AcpSessionPool {
         projectedEffort = 'not-offered'
       } else if (scoped.effort !== undefined) {
         projectedEffort = { ...scoped.effort, ...(effortCurrent === undefined ? {} : { current: effortCurrent }) }
-      } else if (!scoped.known) {
-        // Cache miss for `modelCurrent`: NEVER leak another model's `'not-offered'`.
-        // Prefer any real protocol-reported `Selection` already observed on this backend (covers custom ACP),
-        // else fall back to static family levels (`kiro` / `agy`); `effortKnownForModel: false` triggers probe.
-        const anyObservedSelection: Selection | undefined = (choices.effort !== undefined && choices.effort !== 'not-offered' && choices.effort.options.length > 0)
-          ? choices.effort
-          : Object.values(choices.effortByModel ?? {}).find((v): v is Selection => v !== 'not-offered' && v.options.length > 0)
-        if (anyObservedSelection !== undefined) {
-          projectedEffort = { ...anyObservedSelection, ...(effortCurrent === undefined ? {} : { current: effortCurrent }) }
-        } else if (spec !== undefined) {
-          const kind = effortKindFor({ protocol: spec.protocol, command: spec.specBase.command, args: spec.rawArgs })
-          const levels = effortLevelsFor(kind)
-          if (levels !== undefined && levels.length > 0) {
-            projectedEffort = {
-              ...(effortCurrent === undefined ? {} : { current: effortCurrent }),
-              options: levels.map(level => ({ value: level, name: level })),
-            }
-          }
-        }
       }
+      // D163: When `scoped.known === false` (uncached model), keep `projectedEffort = undefined` strictly
+      // aligned with `backendOptions` — NEVER borrow another model's options or `current` value.
       const projected: SessionChoices = {
         ...(choices.model ? { model: { ...choices.model, ...(modelCurrent === undefined ? {} : { current: modelCurrent }) } } : {}),
         ...(projectedEffort === undefined ? {} : { effort: projectedEffort }),
@@ -2370,7 +2353,19 @@ export class AcpSessionPool {
         }
       }
       const prior = this.reconnectOverrides.get(chatId) ?? {}
-      this.reconnectOverrides.set(chatId, { ...prior, [field]: value })
+      if (field === 'model') {
+        // D163: Drop any prior effort override that is unknown or unsupported on the newly chosen model.
+        const choices = this.choicesForBackend(state.backend)
+        const nextScoped = this.resolveModelScopedEffort(choices, value, true)
+        const keepEffort = prior.effort !== undefined
+          && nextScoped.known
+          && nextScoped.effort !== undefined
+          && nextScoped.effort !== 'not-offered'
+          && nextScoped.effort.options.some(option => option.value === prior.effort)
+        this.reconnectOverrides.set(chatId, { model: value, ...(keepEffort ? { effort: prior.effort } : {}) })
+      } else {
+        this.reconnectOverrides.set(chatId, { ...prior, [field]: value })
+      }
       return
     }
     const selection = state[field]
