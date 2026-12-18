@@ -1,0 +1,141 @@
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync, appendFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { it, vi } from 'vitest'
+import { resolveBackendSteerModeFor } from '../src/backend-presets.ts'
+import { AcpSessionPool, type BackendSpec } from '../src/pool.ts'
+import { classifyQueuedBackups, toQueuedBackupEntry } from '../src/client/queued-draft-backup.ts'
+import { nodeSpawn } from './helpers/node-spawn.ts'
+const mock = join(process.cwd(), 'tests', 'mock-acp-server.ts')
+const L: string[] = []
+const log = (...a: unknown[]) => { L.push(a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ')); writeFileSync('/tmp/d172/probe-host.txt', L.join('\n') + '\n') }
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
+const lines = (f: string) => existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean) : []
+async function until(fn: () => boolean, ms = 10000) { const t = Date.now(); while (!fn() && Date.now() - t < ms) await sleep(25); return fn() }
+function wrapper(dir: string, name: string, v: string) { const p = join(dir, name); writeFileSync(p, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "${v}"; exit 0; fi\nexec ${process.execPath} ${mock} "$@"\n`); chmodSync(p, 0o755); return p }
+function makePool(dir: string, defs: Record<string, { command: string; args: string[]; env?: Record<string, string>; steerMode?: 'ext' | 'unsupported' }>) {
+  const backends = new Map<string, BackendSpec>()
+  for (const [name, d] of Object.entries(defs)) {
+    const specBase = { command: d.command, args: d.args, env: { MOCK_TEXT: `${name} 回复。`, MOCK_SESSION_STORE: join(dir, `store-${name}.json`), MOCK_AGENT_CAPABILITIES: JSON.stringify({ promptCapabilities: { image: true, embeddedContext: true } }), ...(d.env ?? {}) }, permission: 'allow' as const, spawn: nodeSpawn, disposeEofGraceMs: 150, disposeGraceMs: 150 }
+    const smf = resolveBackendSteerModeFor(name, { command: d.command, args: d.args, ...(d.steerMode === undefined ? {} : { steerMode: d.steerMode }) })
+    backends.set(name, { name, description: name, protocol: 'acp', specBase, rawArgs: d.args, ...(smf === undefined ? {} : { steerModeFor: smf }) } as BackendSpec)
+  }
+  const first = [...backends.values()][0]!
+  return new AcpSessionPool({ registryPath: join(dir, 'registry.json'), idleTimeoutMs: 60_000, specBase: first.specBase, defaultBackend: first.name, backends })
+}
+const bot = async (pool: AcpSessionPool, n: string, be: string, cwd: string) => (await pool.startBotChat(pool.createBot({ name: n, purpose: 'p', backend: be, defaultCwd: cwd }).id)).chatId
+const posts = (pool: AcpSessionPool, g: string, m: string) => pool.readGroupPosts(g).filter(e => e.kind === 'post' && e.text.includes(m))
+
+it.skip('H1 probe steer never answered: room post never resolves', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rv172h1-')); const hold = join(dir, 'hold')
+  const pool = makePool(dir, { host: { command: process.execPath, args: [mock] }, mine: { command: wrapper(dir, 'my-agent', '1.0.0'), args: [], env: { MOCK_PROMPT_HOLD: hold } } })
+  try {
+    const h = await bot(pool, '主', 'host', dir), m = await bot(pool, 'Mine', 'mine', dir)
+    const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: h, members: [{ chatId: h }, { chatId: m }] })
+    writeFileSync(hold, ''); const t = pool.postToGroupRoom(g.id, '@Mine 开始')
+    await until(() => pool.chatInfo(m)?.inFlight !== undefined)
+    const conn = (pool as any).live.get(m).conn
+    conn.steer = () => new Promise(() => {})   // a backend that never answers _session/steer
+    const r = await Promise.race([pool.postToGroupRoomWithSteerProbe(g.id, '@Mine HANG').then(() => 'resolved', e => 'rejected:' + e.message), sleep(4000).then(() => 'still pending after 4s')])
+    rmSync(hold); await Promise.allSettled(t.wakes); await sleep(500)
+    const r2 = await Promise.race([sleep(1500).then(() => 'still pending after turn ended')])
+    log('H1', { probe: r, afterTurnEnd: r2, posts: posts(pool, g.id, 'HANG').length, queue: pool.queuedSendsFor(m).length })
+  } finally { if (existsSync(hold)) rmSync(hold); await pool.disposeAll() }
+}, 60_000)
+
+it.skip('H2 steer ok then post write fails (disk) vs post-first for a known ext target', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rv172h2-')); const hold = join(dir, 'hold'); const sl = join(dir, 'steer.log')
+  const env = { MOCK_PROMPT_HOLD: hold, MOCK_STEER_FILE: sl }
+  const pool = makePool(dir, { host: { command: process.execPath, args: [mock] }, mine: { command: wrapper(dir, 'my-agent', '1.0.0'), args: [], env }, kiro: { command: wrapper(dir, 'kiro', '3.8.0'), args: ['acp'], env } })
+  try {
+    const h = await bot(pool, '主', 'host', dir), m = await bot(pool, 'Mine', 'mine', dir), k = await bot(pool, 'K', 'kiro', dir)
+    const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: h, members: [h, m, k].map(chatId => ({ chatId })) })
+    writeFileSync(hold, ''); const t = pool.postToGroupRoom(g.id, '@Mine @K 开始')
+    await until(() => [m, k].every(c => pool.chatInfo(c)?.inFlight !== undefined))
+    const gl = (pool as any).groupLog
+    const orig = gl.append.bind(gl)
+    gl.append = () => { throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }) }
+    const r1 = await pool.postToGroupRoomWithSteerProbe(g.id, '@Mine UNKNOWN-DISK').then(() => 'ok', e => 'rejected:' + e.message)
+    const r2 = await pool.postToGroupRoomWithSteerProbe(g.id, '@K KNOWN-DISK').then(() => 'ok', e => 'rejected:' + e.message)
+    await sleep(300)
+    gl.append = orig
+    log('H2 unknown target', { result: r1, steerFramesDelivered: lines(sl).filter(l => l.endsWith('@Mine UNKNOWN-DISK')).length, posts: posts(pool, g.id, 'UNKNOWN-DISK').length })
+    log('H2 known ext target', { result: r2, steerFramesDelivered: lines(sl).filter(l => l.endsWith('@K KNOWN-DISK')).length, posts: posts(pool, g.id, 'KNOWN-DISK').length })
+    rmSync(hold); await Promise.allSettled(t.wakes)
+  } finally { if (existsSync(hold)) rmSync(hold); await pool.disposeAll() }
+}, 60_000)
+
+it.skip('H3 reset clears session cache; misconfigured ext leaves a second post', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rv172h3-')); const hold = join(dir, 'hold')
+  const pool = makePool(dir, { host: { command: process.execPath, args: [mock] }, mine: { command: wrapper(dir, 'my-agent', '1.0.0'), args: [], env: { MOCK_PROMPT_HOLD: hold, MOCK_NO_STEER: '1' } }, bad: { command: wrapper(dir, 'other', '1.0.0'), args: [], env: { MOCK_PROMPT_HOLD: hold, MOCK_NO_STEER: '1' }, steerMode: 'ext' } })
+  try {
+    const h = await bot(pool, '主', 'host', dir), m = await bot(pool, 'Mine', 'mine', dir), b = await bot(pool, 'Bad', 'bad', dir)
+    const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: h, members: [h, m, b].map(chatId => ({ chatId })) })
+    writeFileSync(hold, ''); const t = pool.postToGroupRoom(g.id, '@Mine @Bad 开始')
+    await until(() => [m, b].every(c => pool.chatInfo(c)?.inFlight !== undefined))
+    await pool.postToGroupRoomWithSteerProbe(g.id, '@Mine PROBE')
+    const before = pool.chatInfo(m)?.steer
+    const rb = await pool.postToGroupRoomWithSteerProbe(g.id, '@Bad MISCONF')
+    await Promise.allSettled(rb.wakes); await sleep(200)
+    log('H3 misconfigured ext first send', { steered: rb.steeredChatIds.length, queuedAfter: pool.queuedSendsFor(b).length, postsNow: posts(pool, g.id, 'MISCONF').map((p: any) => ({ seq: p.seq, steered: p.steered ?? false })), steerNow: pool.chatInfo(b)?.steer })
+    rmSync(hold); await Promise.allSettled(t.wakes)
+    await until(() => posts(pool, g.id, 'MISCONF').length === 2 && pool.chatInfo(m)?.inFlight === undefined, 10000); await sleep(500)
+    log('H3 misconfigured ext after drain', { posts: posts(pool, g.id, 'MISCONF').map((p: any) => ({ seq: p.seq, steered: p.steered ?? false, q: p.dispatchedFromQueueId ?? null })) })
+    await until(() => pool.chatInfo(m)?.inFlight === undefined)
+    await pool.resetChatSession(m)
+    log('H3 reset', { before, afterReset: pool.chatInfo(m)?.steer })
+  } finally { if (existsSync(hold)) rmSync(hold); await pool.disposeAll() }
+}, 60_000)
+
+it.skip('H4 twins "继续" end to end: host stamps, restart, classify', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rv172h4-')); const hold = join(dir, 'hold')
+  const pool = makePool(dir, { host: { command: process.execPath, args: [mock] }, u: { command: wrapper(dir, 'my-agent', '1.0.0'), args: [], env: { MOCK_PROMPT_HOLD: hold, MOCK_HANG_PROMPTS: '2' }, steerMode: 'unsupported' } })
+  let g: any, uid = ''
+  const items: any[] = []
+  try {
+    const h = await bot(pool, '主', 'host', dir); uid = await bot(pool, 'U', 'u', dir)
+    g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: h, members: [{ chatId: h }, { chatId: uid }] })
+    writeFileSync(hold, ''); const t = pool.postToGroupRoom(g.id, '@U 开始')
+    await until(() => pool.chatInfo(uid)?.inFlight !== undefined)
+    for (let i = 0; i < 2; i += 1) items.push(...(await pool.postToGroupRoomWithSteerProbe(g.id, '@U 继续')).queued)
+    rmSync(hold); await Promise.allSettled(t.wakes)
+    await until(() => posts(pool, g.id, '继续').length === 1 && pool.chatInfo(uid)?.inFlight !== undefined)
+    await sleep(300)
+  } finally { if (existsSync(hold)) rmSync(hold); await pool.disposeAll() }   // "restart": in-memory queue gone
+  const pool2 = makePool(dir, { host: { command: process.execPath, args: [mock] }, u: { command: process.execPath, args: [mock], steerMode: 'unsupported' } })
+  const entries = pool2.readGroupPosts(g.id) as any[]
+  const r = classifyQueuedBackups(items.map(toQueuedBackupEntry), { hostQueuedIds: new Set(), hostDropChatIds: new Set(), chatById: new Map([[uid, { chatId: uid } as any]]), roomEntries: entries })
+  log('H4', { queuedIds: items.map(i => i.id), dispatchedPosts: entries.filter(e => e.kind === 'post' && e.text.includes('继续')).map(e => e.dispatchedFromQueueId ?? null), dispatched: r.dispatchedIds, orphaned: r.orphaned.map(o => o.id) })
+  await pool2.disposeAll()
+}, 60_000)
+
+it('H5 path safety and H6 GC vs queued attachment', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rv172h5-')); const hold = join(dir, 'hold')
+  const pool = makePool(dir, { host: { command: process.execPath, args: [mock] }, k: { command: wrapper(dir, 'kiro', '3.8.0'), args: ['acp'], env: { MOCK_PROMPT_HOLD: hold } } })
+  try {
+    const h = await bot(pool, '主', 'host', dir), k = await bot(pool, 'K', 'k', dir)
+    const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: h, members: [{ chatId: h }, { chatId: k }] })
+    const ok = pool.saveGroupFile(g.id, { base64: Buffer.from('x').toString('base64'), mimeType: 'text/plain', name: 'a.txt' })
+    const fdir = ok.path.slice(0, ok.path.lastIndexOf('/'))
+    symlinkSync('/etc/hosts', join(fdir, 'evil.txt'))
+    const tryPost = async (path: string) => pool.postToGroupRoomWithSteerProbe(g.id, '@主 读', { files: [{ path, name: 'x', size: 10 }] }).then(() => 'ACCEPTED', e => 'rejected: ' + e.message)
+    log('H5', { abs: await tryPost('/etc/hosts'), traversal: await tryPost(fdir + '/../../../../etc/hosts'), symlinkInside: await tryPost(join(fdir, 'evil.txt')) })
+    await sleep(500)
+    // H6: queued file older than 10 minutes, then the group log crosses the 500-entry cap and trims (GC runs).
+    const gfile = join(dir, 'groups', `${g.id}.jsonl`)
+    writeFileSync(hold, ''); const t = pool.postToGroupRoom(g.id, '@K 开始')
+    await until(() => pool.chatInfo(k)?.inFlight !== undefined)
+    const f = pool.saveGroupFile(g.id, { base64: Buffer.from('QUEUED-PAYLOAD').toString('base64'), mimeType: 'text/plain', name: 'q.txt' })
+    const q = await pool.postToGroupRoomWithSteerProbe(g.id, '@K 带附件 Q-GC', { files: [f] })
+    const old = (Date.now() - 11 * 60 * 1000) / 1000; utimesSync(f.path, old, old)
+    const seqBase = Math.max(...lines(gfile).map(l => JSON.parse(l).seq)) + 1
+    for (let i = 0; i < 520; i += 1) appendFileSync(gfile, JSON.stringify({ kind: 'post', seq: seqBase + i, at: Date.now() - 100000 + i, author: 'user', text: `旧帖 ${i}`, mentions: [h] }) + '\n')
+    const before = existsSync(f.path)
+    const trig = pool.postToGroupRoom(g.id, '@主 随便一句'); await Promise.allSettled(trig.wakes)
+    const afterTrim = existsSync(f.path)
+    log('H6 dbg', { linesAfter: lines(gfile).length })
+    rmSync(hold); await Promise.allSettled(t.wakes); await sleep(1500)
+    const drop = pool.chatInfo(k)?.queuedDrop
+    log('H6', { queued: q.queuedChatIds.length, fileBeforeTrim: before, fileAfterTrim: afterTrim, dispatchedPost: posts(pool, g.id, 'Q-GC').length, drop: drop ? { reason: drop.reason, items: drop.items.map(i => i.text + ' files=' + (i.files?.length ?? 0) + ' path=' + (i.files?.[0]?.path === f.path)) } : null })
+  } finally { if (existsSync(hold)) rmSync(hold); await pool.disposeAll() }
+}, 90_000)

@@ -1,0 +1,22 @@
+# host (H1,H3,H4 from first run; H2 rerun with fixed filter; H5/H6 rerun after reordering)
+H1 {"probe":"still pending after 4s","afterTurnEnd":"still pending after turn ended","posts":0,"queue":0}
+H2 unknown target {"result":"rejected:ENOSPC: no space left on device","steerFramesDelivered":1,"posts":0}
+H2 known ext target {"result":"rejected:ENOSPC: no space left on device","steerFramesDelivered":0,"posts":0}
+H3 misconfigured ext first send {"steered":1,"queuedAfter":1,"postsNow":[{"seq":3,"steered":true}],"steerNow":"unsupported"}
+H3 misconfigured ext after drain {"posts":[{"seq":3,"steered":true,"q":null},{"seq":6,"steered":false,"q":"q-2-1797597310440"}]}
+H3 reset {"before":"unsupported","afterReset":"unknown"}
+H4 {"queuedIds":["q-1-1797597311920","q-2-1797597311920"],"dispatchedPosts":["q-1-1797597311920"],"dispatched":["q-1-1797597311920"],"orphaned":["q-2-1797597311920"]}
+H5 {"abs":"rejected: acp-resume: file path is outside attachment directory","traversal":"rejected: acp-resume: attached file not found","symlinkInside":"rejected: acp-resume: file path is outside attachment directory"}
+H6 {"queued":1,"fileBeforeTrim":true,"fileAfterTrim":false,"dispatchedPost":0,"drop":{"reason":"turn-error","items":["@K 带附件 Q-GC files=1 path=true"]}}
+# client (main 9aeca96)
+C1b composer="@KiroBot 另一台设备取消了" banner="上次有 1 条待发未送出，已退回草稿"
+C2 bubbleWhileProbing=true sendDisabledWhileProbing=true bubbleAfterQueued=false status="已加入待发队列，将在 KiroBot 本轮结束后自动发出"
+C3 chipsAfterFailedSend=1 recordAfterFail=null chipsAfterRefresh=0 text="@KiroBot 一"
+# C1 mount-order, startedAt 1000 / queuedAt 10000 (outside the old 2 s skew)
+pre-fix 8697e38 C1 wait=0 hadBackup=1 backupAfterVanish=1 composer="@KiroBot 别处取消" banner="上次有 1 条待发未送出，已退回草稿"
+main    9aeca96 C1 wait=0 hadBackup=1 backupAfterVanish=0 composer="" banner=null
+pre-fix 8697e38 C1 wait=200 hadBackup=1 backupAfterVanish=1 composer="@KiroBot 别处取消" banner="上次有 1 条待发未送出，已退回草稿"
+main    9aeca96 C1 wait=200 hadBackup=1 backupAfterVanish=0 composer="" banner=null
+pre-fix 8697e38 C1 wait=1500 hadBackup=1 backupAfterVanish=1 composer="@KiroBot 别处取消" banner="上次有 1 条待发未送出，已退回草稿"
+main    9aeca96 C1 wait=1500 hadBackup=1 backupAfterVanish=0 composer="" banner=null
+# C1 with queuedAt 2000 (same gap as the D171 test): pre-fix also passes -> C1 wait=0 hadBackup=1 backupAfterVanish=0 composer="" banner=null

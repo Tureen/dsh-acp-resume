@@ -1,0 +1,402 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { Context } from '@deepseek-ai/cordis'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { ReactNode } from 'react'
+
+vi.mock('@tanstack/react-virtual', () => ({
+  useVirtualizer: ({ count, estimateSize }: { count: number; estimateSize: (i: number) => number }) => {
+    let offset = 0
+    const items = Array.from({ length: count }, (_, index) => {
+      const size = estimateSize(index)
+      const item = { index, start: offset, size, key: index }
+      offset += size
+      return item
+    })
+    return {
+      getVirtualItems: () => items,
+      getTotalSize: () => offset,
+      measureElement: () => {},
+      scrollToIndex: () => {},
+      measure: () => {},
+    }
+  },
+}))
+
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
+  Button: ({ children, variant: _v, size: _s, icon, ...rest }: Record<string, unknown> & { children?: ReactNode; icon?: ReactNode }) =>
+    <button type="button" {...rest}>{icon}{children}</button>,
+  CodeBlock: ({ code }: { code: string }) => <pre>{code}</pre>,
+  CommandText: ({ text }: { text: string }) => <code>{text}</code>,
+  DEFAULT_DIFF_MAX_LINES: 16,
+  DEFAULT_TERMINAL_MAX_LINES: 16,
+  DiffBlock: () => <div />,
+  DisclosureRow: ({ title, open, onToggle, children }: { title: string; open: boolean; onToggle?: () => void; children?: ReactNode }) => (
+    <div><button type="button" onClick={onToggle}>{title}</button>{open ? children : null}</div>
+  ),
+  FileTypeIcon: ({ path }: { path: string }) => <span data-file-icon={path} />,
+  IconApiOutlineRegular: () => <svg aria-hidden="true" />,
+  IconArchiveOutlineRegular: () => <svg aria-hidden="true" />,
+  IconBranchOutlineRegular: () => <svg aria-hidden="true" />,
+  IconBrowseOutlineRegular: () => <svg aria-hidden="true" />,
+  IconCheckOutlineRegular: () => <svg aria-hidden="true" />,
+  IconChevronDownOutlineRegular: () => <svg aria-hidden="true" />,
+  IconChevronUpOutlineRegular: () => <svg aria-hidden="true" />,
+  IconCopyOutlineRegular: () => <svg aria-hidden="true" />,
+  IconEditOutlineRegular: () => <svg aria-hidden="true" />,
+  IconEllipsisOutlineRegular: () => <svg aria-hidden="true" />,
+  IconGlobeOutlineRegular: () => <svg aria-hidden="true" />,
+  IconLayersOutlineRegular: () => <svg aria-hidden="true" />,
+  IconPlusOutlineRegular: () => <svg aria-hidden="true" />,
+  IconRefreshOutlineRegular: () => <svg aria-hidden="true" />,
+  IconSearchOutlineRegular: () => <svg aria-hidden="true" />,
+  IconSendOutlineRegular: () => <svg aria-hidden="true" />,
+  IconSettingsOutlineRegular: () => <svg aria-hidden="true" />,
+  IconSlidersTwoOutlineRegular: () => <svg aria-hidden="true" />,
+  IconSparkleRegular: () => <svg aria-hidden="true" />,
+  IconStopFillRegular: () => <svg aria-hidden="true" />,
+  IconThinkOutlineRegular: () => <svg aria-hidden="true" />,
+  IconWarningOutlineRegular: () => <svg aria-hidden="true" />,
+  ImageLightbox: () => null,
+  Input: ({ icon: _i, ...rest }: Record<string, unknown> & { icon?: ReactNode }) => <span><input {...rest} /></span>,
+  JsonTree: ({ data }: { data: unknown }) => <pre>{JSON.stringify(data)}</pre>,
+  MarkdownText: ({ text }: { text: string }) => <div data-md="">{text}</div>,
+  Menu: ({ open, anchor, children }: { open?: boolean; anchor?: ReactNode; children?: ReactNode }) => (
+    <div data-menu="">{anchor}{open ? <div role="menu">{children}</div> : null}</div>
+  ),
+  MenuItemButton: ({ children, disabled, onSelect, ...rest }: { children?: ReactNode; disabled?: boolean; onSelect?: () => void } & Record<string, unknown>) => (
+    <button type="button" role="menuitem" disabled={disabled} onClick={() => { if (!disabled) onSelect?.() }} {...rest}>{children}</button>
+  ),
+  MenuSurface: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <div {...rest}>{children}</div>,
+  Modal: ({ open, title, children }: { open: boolean; title: string; children?: ReactNode }) =>
+    open ? <div role="dialog" aria-label={title}>{children}</div> : null,
+  PathLabel: ({ path }: { path: string }) => <span>{path}</span>,
+  Pill: ({ children, onClick, style, ...rest }: Record<string, unknown> & { children?: ReactNode; onClick?: () => void; style?: React.CSSProperties }) =>
+    <button type="button" onClick={onClick} style={style} {...rest}>{children}</button>,
+  StateDot: ({ state }: { state?: string }) => <span data-state-dot={state ?? ''} />,
+  Switch: ({ checked, onChange, label }: { checked: boolean; onChange: (n: boolean) => void; label: string }) =>
+    <button type="button" role="switch" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)} />,
+  Tag: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <span {...rest}>{children}</span>,
+  TerminalBlock: ({ content }: { content: string }) => <pre>{content}</pre>,
+  TextShimmer: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  UserMessageBubble: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  extractMarkdownPlainText: (text: string) => text,
+  languageForPath: () => 'typescript',
+  useClipboardCopy: () => ({ copied: false, onCopy: () => {} }),
+}))
+
+vi.mock('@deepseek-ai/dsh-client-ui-session-panel/client', () => ({
+  SessionPanelRunningOrb: () => <span data-running-orb="" />,
+}))
+
+import {
+  AcpSessionPool,
+  GroupHandoffError,
+  GroupUserAskError,
+  QUEUED_SEND_MAX_PER_CHAT,
+  QueuedSendLimitError,
+  type BackendSpec,
+} from '../src/pool.ts'
+import { AcpSteerUnsupportedError, type AcpConnection, type ContentBlock, type PromptOutcome, type SteerResult } from '../src/connection.ts'
+import { AcpResumePanelService } from '../src/panel.ts'
+import type {
+  DetailSnapshot,
+  DetailSource,
+  GroupRoomSnapshot,
+  GroupRoomSourceFace,
+  PanelBotProfile,
+  PanelChat,
+  PanelGroupPostFile,
+  PanelGroupPostImage,
+  PanelGroupRecord,
+  PanelQueuedDropNotice,
+  PanelQueuedSend,
+} from '../src/client/face.ts'
+import { GroupRoomView } from '../src/client/GroupRoomView.tsx'
+import { ChatDetailBody } from '../src/client/ChatDetail.tsx'
+import {
+  QUEUED_BACKUP_STORAGE_KEY,
+  QUEUED_MERGE_SEPARATOR,
+  readQueuedBackups,
+} from '../src/client/queued-draft-backup.ts'
+import { zh } from '../src/client/locales.ts'
+
+const t = (key: string, params?: Record<string, string | number>): string => {
+  const raw = (zh as Record<string, string>)[key] ?? key
+  if (params === undefined) return raw
+  return raw.replace(/\{(\w+)\}/g, (_, k: string) => String(params[k] ?? `{${k}}`))
+}
+
+const tempDirs: string[] = []
+const contexts: Context[] = []
+
+function makeTempDir(prefix: string): string {
+  const d = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(d)
+  return d
+}
+
+function makePanelService(pool: AcpSessionPool): AcpResumePanelService {
+  const ctx = new Context()
+  ;(ctx as unknown as { invocation: unknown }).invocation = { peer: { principal: { kind: 'owner' } } }
+  contexts.push(ctx)
+  return new AcpResumePanelService(ctx, pool)
+}
+
+afterEach(async () => {
+  cleanup()
+  localStorage.clear()
+  contexts.length = 0
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true })
+  }
+})
+
+type TestStopReason = 'completed' | 'aborted' | 'error' | 'max-tokens' | 'refusal'
+
+interface ControlledPrompt {
+  readonly backend: string
+  readonly text: string
+  readonly extraBlocks?: readonly Record<string, unknown>[]
+  resolve: (outcome?: { readonly output: readonly { readonly type: 'text'; readonly text: string }[]; readonly stopReason: TestStopReason }) => void
+  reject: (err: unknown) => void
+}
+
+function makeControlledPool(options?: {
+  readonly failLoadOnCall?: (backend: string, loadCount: number) => Error | undefined
+}) {
+  const dir = makeTempDir('rv172-pool-')
+  const cwd = makeTempDir('rv172-cwd-')
+  const makeSpecBase = (command: string): BackendSpec['specBase'] => ({
+    command,
+    args: ['acp'],
+    permission: 'reject',
+    env: {},
+    disposeEofGraceMs: 50,
+    disposeGraceMs: 50,
+    spawn: (() => { throw new Error('unexpected real spawn') }) as never,
+  })
+  const backends = new Map<string, BackendSpec>([
+    ['kiro', { name: 'kiro', description: 'Kiro CLI', steerMode: () => 'ext', specBase: makeSpecBase('kiro-cli') }],
+    ['lingee', { name: 'lingee', description: 'Lingee CLI', steerMode: () => 'ext', specBase: makeSpecBase('lingee-cli') }],
+    ['agy', { name: 'agy', description: 'Antigravity', steerMode: () => 'prompt-handoff', specBase: makeSpecBase('agy') }],
+    ['custom-unknown', { name: 'custom-unknown', description: 'Custom ACP', specBase: makeSpecBase('custom-acp') }],
+    ['codex', { name: 'codex', description: 'Codex', steerMode: () => 'unsupported', specBase: makeSpecBase('codex') }],
+  ])
+
+  const prompts: ControlledPrompt[] = []
+  const steerCalls: Array<{ readonly backend: string; readonly message: string }> = []
+  let seqConn = 0
+  let loadCount = 0
+
+  const pool = new AcpSessionPool({
+    registryPath: join(dir, 'registry.json'),
+    idleTimeoutMs: 60_000,
+    specBase: makeSpecBase('kiro-cli'),
+    defaultBackend: 'kiro',
+    backends,
+  })
+
+  vi.spyOn(pool as unknown as { connect: (...args: unknown[]) => Promise<unknown> }, 'connect').mockImplementation(
+    async (backendArg: unknown, _cwd: unknown, openArg: unknown) => {
+      const b = backendArg as BackendSpec
+      const o = openArg as { mode: string; sessionId?: string }
+      if (o.mode === 'load') {
+        loadCount += 1
+        const err = options?.failLoadOnCall?.(b.name, loadCount)
+        if (err !== undefined) throw err
+      }
+      seqConn += 1
+      const sid = o.mode === 'load' && o.sessionId ? o.sessionId : `${b.name}-sess-${seqConn}`
+      const mode = b.name === 'agy'
+        ? 'prompt-handoff'
+        : b.name === 'kiro' || b.name === 'lingee'
+          ? 'ext'
+          : b.name === 'codex'
+            ? 'unsupported'
+            : 'unknown'
+      let settled = false
+      const conn = {
+        id: `conn-${sid}`,
+        remoteSessionId: sid,
+        steerMode: mode,
+        get processSettled() { return settled },
+        processDone: new Promise(() => {}),
+        capabilities: {
+          promptCapabilities: { image: true, embeddedContext: true },
+          loadSession: true,
+          mcpCapabilities: { http: true },
+        },
+        prompt: (
+          blocks: readonly Record<string, unknown>[],
+        ) => new Promise((resolve, reject) => {
+          const text = blocks
+            .filter(blk => blk['type'] === 'text' && typeof blk['text'] === 'string')
+            .map(blk => String(blk['text']))
+            .join('\n')
+          prompts.push({
+            backend: b.name,
+            text,
+            extraBlocks: blocks,
+            resolve: (out) => resolve(out ?? { output: [{ type: 'text', text: `reply:${b.name}:${prompts.length}` }], stopReason: 'completed' }),
+            reject,
+          })
+        }),
+        steer: async (message: string) => {
+          steerCalls.push({ backend: b.name, message })
+          if (b.name === 'custom-unknown' || b.name === 'codex') {
+            throw new AcpSteerUnsupportedError()
+          }
+          return { queued: true, messageId: `st-${steerCalls.length}` } satisfies SteerResult
+        },
+        cancel: async () => {},
+        notifyCancel: () => {},
+        dispose: async () => { settled = true },
+      }
+      return conn as unknown as AcpConnection
+    },
+  )
+
+  return { pool, dir, cwd, prompts, steerCalls }
+}
+
+const sampleFileA: PanelGroupPostFile = { path: 'files/spec-a.md', name: 'spec-a.md', size: 1024 }
+const sampleFileB: PanelGroupPostFile = { path: 'files/spec-b.md', name: 'spec-b.md', size: 2048 }
+const sampleImageA: PanelGroupPostImage = { path: 'images/img-a.png', name: 'img-a.png', mimeType: 'image/png' }
+const sampleImageB: PanelGroupPostImage = { path: 'images/img-b.png', name: 'img-b.png', mimeType: 'image/png' }
+
+function makeGroupRoomHarness(initial?: {
+  readonly queuedSends?: readonly PanelQueuedSend[]
+  readonly queuedDrops?: readonly PanelQueuedDropNotice[]
+  readonly entries?: GroupRoomSnapshot['entries']
+  readonly kiroInFlight?: PanelChat['inFlight']
+  readonly steer?: PanelChat['steer']
+}) {
+  const kiroChat: PanelChat = {
+    chatId: 'chat-kiro',
+    remoteSessionId: 'r-kiro',
+    cwd: '/tmp',
+    backend: 'kiro',
+    backendDisplay: 'Kiro CLI',
+    backendCount: 1,
+    active: true,
+    lastActive: 2000,
+    steer: initial?.steer ?? 'supported',
+    steerWithAttachments: false,
+    ...(initial?.kiroInFlight === undefined ? {} : { inFlight: initial.kiroInFlight }),
+  }
+  const bots: readonly PanelBotProfile[] = [
+    { id: 'bot-kiro', name: 'KiroBot', backend: 'kiro', defaultCwd: '/tmp', purpose: '', createdAt: 1, updatedAt: 1, chatId: 'chat-kiro' },
+  ]
+  const group: PanelGroupRecord = {
+    id: 'grp-d169',
+    name: 'D169组',
+    defaultCwd: '/tmp',
+    hostChatId: 'chat-kiro',
+    members: [{ botId: 'bot-kiro', chatId: 'chat-kiro', joinedAt: 1 }],
+    createdAt: 1,
+    updatedAt: 1,
+    revision: 1,
+  }
+  let currentSnap: GroupRoomSnapshot = {
+    status: 'ready',
+    group,
+    entries: initial?.entries ?? [],
+    hasMore: false,
+    ...(initial?.queuedSends === undefined ? {} : { queuedSends: initial.queuedSends }),
+    ...(initial?.queuedDrops === undefined ? {} : { queuedDrops: initial.queuedDrops }),
+  }
+  const listeners = new Set<() => void>()
+  const emit = (next: GroupRoomSnapshot) => {
+    currentSnap = next
+    for (const fn of listeners) fn()
+  }
+  const roomSource: GroupRoomSourceFace = {
+    getSnapshot: () => currentSnap,
+    subscribe: (fn) => { listeners.add(fn); return () => { listeners.delete(fn) } },
+    refresh: async () => {},
+    loadOlder: async () => {},
+    loadEntry: async () => undefined,
+  }
+  const detailSource: DetailSource = {
+    getSnapshot: () => ({ status: 'ready', entries: [], total: 0 }),
+    subscribe: () => () => {},
+    refresh: async () => {},
+    loadMore: async () => {},
+    loadEntry: async () => ({ seq: 1, kind: 'event' }),
+  }
+  return { kiroChat, bots, group, roomSource, detailSource, emit, getSnap: () => currentSnap }
+}
+
+
+import { upsertQueuedBackups } from '../src/client/queued-draft-backup.ts'
+import { writeFileSync as __wf } from 'node:fs'
+const LOG: string[] = []
+const out = () => __wf(process.env.RV172_OUT ?? '/tmp/d172/probe-client.txt', LOG.join('\n') + '\n')
+describe('rv172 client', () => {
+  const noop = async () => ({ wokenChatIds: [], steeredChatIds: [], queuedChatIds: [], skipped: [] })
+  const room = (h: ReturnType<typeof makeGroupRoomHarness>, chats: readonly PanelChat[], extra: Record<string, unknown> = {}) => (
+    <GroupRoomView group={h.group} source={h.roomSource} chats={chats} bots={h.bots} tabVisible sourceFor={() => h.detailSource}
+      onPostMessage={noop} onCancelQueued={async () => ({ cancelled: true })} onAckQueuedDrop={async () => {}}
+      onOpenChat={() => {}} onOpenGroupSettings={() => {}} t={t} {...extra} />
+  )
+  it('C1 item queued before mount, cancelled elsewhere mid-turn, then turn ends', async () => {
+    const q: PanelQueuedSend = { id: 'q-gone-1', chatId: 'chat-kiro', groupId: 'grp-d169', targetName: 'KiroBot', text: '@KiroBot 别处取消', queuedAt: 10000, reason: 'steer-unsupported' }
+    const h = makeGroupRoomHarness({ kiroInFlight: { startedAt: 1000 }, queuedSends: [q] })
+    const v = render(room(h, [h.kiroChat]))
+    const waitMs = Number(process.env.RV172_WAIT ?? '200')
+    if (waitMs > 0) await new Promise(r => setTimeout(r, waitMs)); else await waitFor(() => { expect(readQueuedBackups().length).toBe(1) })
+    const hadBackup = readQueuedBackups().length
+    h.emit({ ...h.getSnap(), queuedSends: [] })
+    await new Promise(r => setTimeout(r, 200))
+    const backupAfterVanish = readQueuedBackups().length
+    v.rerender(room(h, [{ ...h.kiroChat, inFlight: undefined }]))
+    h.emit({ ...h.getSnap() })
+    await new Promise(r => setTimeout(r, 300))
+    LOG.push(`C1 wait=${waitMs} hadBackup=${hadBackup} backupAfterVanish=${backupAfterVanish} composer=${JSON.stringify(v.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!.value)} banner=${JSON.stringify(v.container.querySelector('[data-room-post-error]')?.textContent ?? null)}`)
+    out(); v.unmount(); localStorage.clear()
+  })
+  it('C1b cancelled on another device while this page was closed', async () => {
+    upsertQueuedBackups([{ id: 'q-other-dev', chatId: 'chat-kiro', groupId: 'grp-d169', text: '@KiroBot 另一台设备取消了', enqueuedAt: 2000 }])
+    const h = makeGroupRoomHarness({ queuedSends: [] })
+    const v = render(room(h, [h.kiroChat]))
+    await new Promise(r => setTimeout(r, 300))
+    LOG.push(`C1b composer=${JSON.stringify(v.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!.value)} banner=${JSON.stringify(v.container.querySelector('[data-room-post-error]')?.textContent ?? null)}`)
+    out(); v.unmount(); localStorage.clear()
+  })
+  it('C2 unknown target: optimistic bubble while probing, then queued', async () => {
+    const h = makeGroupRoomHarness({ kiroInFlight: { startedAt: 1000 }, steer: 'unknown' })
+    let resolve!: (v: unknown) => void
+    const qItem: PanelQueuedSend = { id: 'q-probe-1', chatId: 'chat-kiro', groupId: 'grp-d169', targetName: 'KiroBot', text: '@KiroBot 探测中', queuedAt: Date.now(), reason: 'steer-unsupported' }
+    const v = render(room(h, [h.kiroChat], { onPostMessage: () => new Promise(r => { resolve = r }) }))
+    fireEvent.change(v.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!, { target: { value: '@KiroBot 探测中' } })
+    fireEvent.click(v.container.querySelector<HTMLButtonElement>('[data-room-send]')!)
+    await new Promise(r => setTimeout(r, 300))
+    const during = (v.container.textContent ?? '').includes('探测中')
+    const sendDisabled = v.container.querySelector<HTMLButtonElement>('[data-room-send]')!.disabled
+    resolve({ wokenChatIds: [], steeredChatIds: [], queuedChatIds: ['chat-kiro'], queued: [qItem], skipped: [] })
+    await new Promise(r => setTimeout(r, 300))
+    const bubbleAfter = [...v.container.querySelectorAll('*')].some(e => e.children.length === 0 && e.textContent === '探测中')
+    LOG.push(`C2 bubbleWhileProbing=${during} sendDisabledWhileProbing=${sendDisabled} bubbleAfterQueued=${bubbleAfter} status=${JSON.stringify(v.container.querySelector('[data-room-status-notice]')?.textContent ?? null)}`)
+    out(); v.unmount(); localStorage.clear()
+  })
+  it('C3 restored attachments, send fails, refresh', async () => {
+    upsertQueuedBackups([{ id: 'q-r1', chatId: 'chat-kiro', groupId: 'grp-d169', text: '@KiroBot 一', files: [sampleFileA], enqueuedAt: 1500 }])
+    const h = makeGroupRoomHarness({ queuedSends: [] })
+    const fail = async () => { throw Object.assign(new Error('host unavailable'), { code: 'acp-resume/host-unavailable', details: { reason: 'busy' } }) }
+    const v1 = render(room(h, [h.kiroChat], { onPostMessage: fail }))
+    await waitFor(() => { expect(v1.container.querySelectorAll('[data-staged-file-chip]').length).toBe(1) })
+    fireEvent.click(v1.container.querySelector<HTMLButtonElement>('[data-room-send]')!)
+    await new Promise(r => setTimeout(r, 400))
+    const chipsAfterFail = v1.container.querySelectorAll('[data-staged-file-chip]').length
+    const rec = localStorage.getItem('dsh-acp-resume:restored-attachments:v1')
+    v1.unmount()
+    const v2 = render(room(h, [h.kiroChat]))
+    await new Promise(r => setTimeout(r, 400))
+    LOG.push(`C3 chipsAfterFailedSend=${chipsAfterFail} recordAfterFail=${rec === null ? 'null' : 'kept'} chipsAfterRefresh=${v2.container.querySelectorAll('[data-staged-file-chip]').length} text=${JSON.stringify(v2.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!.value)}`)
+    out(); v2.unmount(); localStorage.clear()
+  })
+})
