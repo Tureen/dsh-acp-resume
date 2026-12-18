@@ -109,7 +109,7 @@ describe('AcpResumePanelService', () => {
     expect(remoteMethods(panel).map(m => m.exportName ?? m.method).sort()).toEqual([
       'backends', 'chatOptions', 'checkBackends', 'close', 'list', 'presetStatus', 'purge', 'restartBackendService', 'restoreDispatcher',
       'send', 'setChatEffort', 'setChatModel', 'setTeam', 'start', 'steer', 'teamRoles', 'teamState', 'turn', 'turns', 'usage', 'watch',
-      'workbenchAddGroupBot', 'workbenchAddGroupMember', 'workbenchAppendBotMemory', 'workbenchApproveHandoff', 'workbenchBackendOptions', 'workbenchChatOptions',
+      'workbenchAckQueuedDrop', 'workbenchAddGroupBot', 'workbenchAddGroupMember', 'workbenchAppendBotMemory', 'workbenchApproveHandoff', 'workbenchBackendOptions', 'workbenchCancelQueued', 'workbenchChatOptions',
       'workbenchClearGroupBoard', 'workbenchClose', 'workbenchCreateBot', 'workbenchCreateGroup',
       'workbenchDeleteBot', 'workbenchDeleteGroup', 'workbenchDismissUserAsk', 'workbenchGroupDomain', 'workbenchGroupPosts', 'workbenchGroupQuota', 'workbenchIgnoreHandoff', 'workbenchOpenPath',
       'workbenchPostGroupMessage', 'workbenchPurge', 'workbenchPurgeGroupTask', 'workbenchReadBotMemory', 'workbenchReadChatFile', 'workbenchReadChatImage', 'workbenchReadFile', 'workbenchReadGroupFile', 'workbenchReadGroupImage',

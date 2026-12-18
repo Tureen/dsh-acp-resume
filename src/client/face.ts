@@ -24,6 +24,31 @@ export interface PanelAvailableCommand {
   readonly inputHint?: string
 }
 
+/** One explicit deferred queued human send waiting for a busy chat's active turn to finish (D168). */
+export interface PanelQueuedSend {
+  readonly id: string
+  readonly chatId: string
+  readonly targetName: string
+  readonly groupId?: string
+  readonly text: string
+  readonly images?: readonly PanelGroupPostImage[]
+  readonly files?: readonly PanelGroupPostFile[]
+  readonly queuedAt: number
+  readonly reason: 'attachment-steer-unsupported' | 'steer-unsupported'
+  readonly viaFocus?: true
+}
+
+/** In-memory circuit-breaker drop notice when queued sends are cleared on turn error/abort/removal (D168). */
+export interface PanelQueuedDropNotice {
+  readonly id: string
+  readonly chatId: string
+  readonly targetName: string
+  readonly groupId?: string
+  readonly reason: 'turn-error' | 'turn-aborted' | 'member-removed' | 'group-deleted'
+  readonly at: number
+  readonly items: readonly PanelQueuedSend[]
+}
+
 /**
  * One chat as `acpResume/list` returns it. Mirrors the host `PooledChatInfo`
  * (src/pool.ts); restated because the browser half must not reach the node half.
@@ -108,8 +133,11 @@ export interface PanelChat {
   readonly variant?: string
   /** Active launch variant display label, when configured or preset (D119). */
   readonly variantLabel?: string
-  /** Host-projected conservatively merged effective capabilities (D119). */
   readonly effectiveCapabilities?: BackendVariantCapabilities
+  /** Explicit deferred queued human sends waiting for this chat's in-flight turn (D168). */
+  readonly queuedSends?: readonly PanelQueuedSend[]
+  /** Latest circuit-breaker drop notice for this chat (D168). */
+  readonly queuedDrop?: PanelQueuedDropNotice
 }
 
 /** Persistent workbench Bot profile (D100 / 1.9.3; structural twin of `BotProfile`). */
@@ -474,13 +502,15 @@ export interface WorkbenchStateSnapshot {
   readonly fetchedAt?: number
 }
 
-/** Snapshot of one Group Room's stream + authoritative projected handoffs & user asks (D100 / D116 / D151). */
+/** Snapshot of one Group Room's stream + authoritative projected handoffs, user asks & deferred queue (D100 / D116 / D151 / D168). */
 export interface GroupRoomSnapshot {
   readonly status: 'loading' | 'ready' | 'error' | 'gone'
   readonly group?: PanelGroupRecord
   readonly entries: readonly PanelGroupRoomEntry[]
   readonly handoffs?: readonly PanelGroupHandoff[]
   readonly userAsks?: readonly PanelGroupUserAsk[]
+  readonly queuedSends?: readonly PanelQueuedSend[]
+  readonly queuedDrops?: readonly PanelQueuedDropNotice[]
   readonly error?: string
   readonly fetchedAt?: number
 }

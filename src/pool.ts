@@ -277,6 +277,55 @@ export class GroupAmbiguousMentionError extends Error {
   }
 }
 
+/** Maximum number of explicit deferred queued messages buffered per chatId in memory (D168). */
+export const QUEUED_SEND_MAX_PER_CHAT = 3
+
+/** Reason a human panel send degraded from immediate mid-turn steer to explicit deferred queue (D168). */
+export type QueuedSendReason = 'attachment-steer-unsupported' | 'steer-unsupported'
+
+/** Reason a chat's queued messages were dropped / circuit-broken instead of auto-dispatched (D168). */
+export type QueuedDropReason = 'turn-error' | 'turn-aborted' | 'member-removed' | 'group-deleted'
+
+/** Public read-only projection of one queued human send waiting for the active turn to settle (D168). */
+export interface QueuedSendSummary {
+  readonly id: string
+  readonly chatId: string
+  readonly targetName: string
+  readonly groupId?: string
+  readonly text: string
+  readonly images?: readonly GroupPostImage[]
+  readonly files?: readonly GroupPostFile[]
+  readonly queuedAt: number
+  readonly reason: QueuedSendReason
+  /** True when queued from Focus Direct view (so dispatch writes `direct: true` and Focus Direct displays it). */
+  readonly viaFocus?: true
+}
+
+/** In-memory circuit-breaker notice recorded when queued items are dropped due to error/stop/removal (D168). */
+export interface QueuedDropNotice {
+  readonly id: string
+  readonly chatId: string
+  readonly targetName: string
+  readonly groupId?: string
+  readonly reason: QueuedDropReason
+  readonly at: number
+  readonly items: readonly QueuedSendSummary[]
+}
+
+/** Thrown when a human panel send attempts to queue past {@link QUEUED_SEND_MAX_PER_CHAT} for a single chat (D168). */
+export class QueuedSendLimitError extends Error {
+  readonly chatId: string
+  readonly max: number
+  readonly memberName?: string
+  constructor(chatId: string, max: number = QUEUED_SEND_MAX_PER_CHAT, memberName?: string) {
+    super(`acp-resume: queued send limit (${max}) reached for ${memberName ?? chatId}`)
+    this.name = 'QueuedSendLimitError'
+    this.chatId = chatId
+    this.max = max
+    if (memberName !== undefined) this.memberName = memberName
+  }
+}
+
 /** Thrown when a Group Room post's expected `revision` is stale after membership or Main Bot changed (D100 Round-3). */
 export class GroupRevisionMismatchError extends Error {
   readonly expectedRevision: number
@@ -377,11 +426,16 @@ export interface GroupMemberAvailability {
   readonly unavailableReason?: string
 }
 
-/** Result of posting a human message into a D100 Group Room. */
+/** Result of posting a human message into a D100 Group Room (D168 adds explicit deferred queue fields). */
 export interface GroupPostResult {
-  readonly post: GroupUserPost
+  /** Persisted user post; `undefined` when ALL targets degraded to explicit deferred queue (actual post written on dispatch, D168). */
+  readonly post?: GroupUserPost
   readonly wokenChatIds: readonly string[]
   readonly steeredChatIds: readonly string[]
+  /** Chat ids whose delivery degraded from unsupported steer to explicit deferred queue (D168). */
+  readonly queuedChatIds: readonly string[]
+  /** Public queue item summaries created by this call (D168). */
+  readonly queued: readonly QueuedSendSummary[]
   readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
   /** Settling promises for each woken/steered bot turn. */
   readonly wakes: readonly Promise<void>[]
@@ -518,6 +572,10 @@ export interface PooledChatInfo {
   readonly variantLabel?: string
   /** Conservatively merged effective capabilities (handshake + variant; unreported fields omitted, D119). */
   readonly effectiveCapabilities?: BackendVariantCapabilities
+  /** Explicit deferred human sends waiting for this chat's in-flight turn to settle normally; memory-only (D168). */
+  readonly queuedSends?: readonly QueuedSendSummary[]
+  /** Most recent circuit-breaker notice when queued sends were dropped on turn error/stop; memory-only (D168). */
+  readonly queuedDrop?: QueuedDropNotice
 }
 
 /** Mid-turn steer availability reported by list tools (D51). */
@@ -1513,6 +1571,19 @@ export class AcpSessionPool {
   private readonly turnActivitiesByChat = new Map<string, GroupTurnActivity[]>()
   /** D132: structured handoffs proposed via `propose_handoff` during a chat's active turn, bound to `sourceReplySeq` on settle to deduplicate prose `@Peer` fallback. */
   private readonly turnProposedHandoffsByChat = new Map<string, { readonly handoffId: string; readonly targetChatId: string; readonly taskId?: string }[]>()
+  /** D168: in-memory explicit deferred queue for human panel sends when mid-turn steer is unsupported (max {@link QUEUED_SEND_MAX_PER_CHAT} per chat; cleared on dispose/restart). */
+  private readonly queuedSendsByChat = new Map<string, Array<QueuedSendSummary & {
+    readonly replyToAskId?: string
+    readonly routedToHost?: true
+    readonly routedToLastReplier?: true
+    readonly backendStatus?: BackendStatusSnapshot
+  }>>()
+  /** D168: latest circuit-breaker drop notice per chat so UI can restore draft + attachments and alert the user. */
+  private readonly queuedDropsByChat = new Map<string, QueuedDropNotice>()
+  /** D168: re-entrancy guard while popping & kicking off the next queued send on turn settle. */
+  private readonly drainingQueueChats = new Set<string>()
+  /** D168: monotonic counter for deterministic queue item & drop notice ids. */
+  private queueSeq = 0
   /** Session-scoped active team choice; memory only, never persisted (D57). */
   private readonly activeTeams = new Map<string, string>()
   /** Latest session title reported by `session_info_update` per chat; memory only, never persisted (D58 Step 4). */
@@ -1630,6 +1701,14 @@ export class AcpSessionPool {
         ...(this.lastCompactedAtByChat.has(e.chatId) ? { lastCompactedAt: this.lastCompactedAtByChat.get(e.chatId)! } : {}),
         ...(activeVariant === undefined ? {} : { variant: activeVariant.id, variantLabel: activeVariant.label }),
         ...(hasEffCaps ? { effectiveCapabilities: effCaps } : {}),
+        ...(() => {
+          const qs = this.queuedSendsFor(e.chatId)
+          return qs.length > 0 ? { queuedSends: qs } : {}
+        })(),
+        ...(() => {
+          const drop = this.queuedDropsByChat.get(e.chatId)
+          return drop !== undefined ? { queuedDrop: drop } : {}
+        })(),
       })
     })
   }
@@ -2562,14 +2641,22 @@ export class AcpSessionPool {
     // `processSettled`, or `dirtyMcpChats` refresh close) so concurrent `send()` or
     // `approveGroupHandoff()` -> `assertSendable()` can NEVER penetrate the refresh window.
     this.sendClaims.add(chatId)
+    let afterReleaseClaim: (() => void) | undefined
     try {
-      return await this.sendClaimed(chatId, message, signal, hooks)
+      return await this.sendClaimed(chatId, message, signal, hooks, fn => { afterReleaseClaim = fn })
     } finally {
       this.sendClaims.delete(chatId)
+      afterReleaseClaim?.()
     }
   }
 
-  private async sendClaimed(chatId: string, message: string, signal?: AbortSignal, hooks: PoolSendHooks = {}): Promise<PoolSendResult> {
+  private async sendClaimed(
+    chatId: string,
+    message: string,
+    signal?: AbortSignal,
+    hooks: PoolSendHooks = {},
+    onAfterReleaseClaim?: (fn: () => void) => void,
+  ): Promise<PoolSendResult> {
     let entry: RegistryEntry | undefined
     let existing: LiveChat | undefined
     for (;;) {
@@ -2797,6 +2884,7 @@ export class AcpSessionPool {
       promptBlocks.push(...hooks.fileBlocks)
     }
     let caughtTurnError: unknown
+    let settledStopReason: string | undefined
     try {
       // 1.9.3: When a Bot's model/effort was edited after this live session opened, apply the updated Bot
       // preference before the next turn unless this specific chat already has a per-session override.
@@ -2915,6 +3003,7 @@ export class AcpSessionPool {
       if (turn.stopReason === 'aborted' || turn.stopReason === 'error') {
         await this.close(chatId).catch((error: unknown) => { this.report(error) })
       }
+      settledStopReason = turn.stopReason
       return {
         chatId,
         remoteSessionId: conn.remoteSessionId,
@@ -2973,7 +3062,37 @@ export class AcpSessionPool {
       if (chat.timeline === timeline) chat.timeline = undefined
       chat.buffer?.settle()
       chat.buffer = undefined
-      if (this.dirtyMcpChats.has(chatId) && !this.disposed && this.live.get(chatId) === chat && chat.closing === undefined) {
+      const pendingQueuedCount = this.queuedSendsByChat.get(chatId)?.length ?? 0
+      const canDrainQueued = pendingQueuedCount > 0 && settledStopReason === 'completed' && !this.disposed
+      if (pendingQueuedCount > 0 && !canDrainQueued) {
+        if (this.disposed) {
+          this.queuedSendsByChat.delete(chatId)
+        } else {
+          this.dropQueuedSends(chatId, settledStopReason === 'aborted' ? 'turn-aborted' : 'turn-error')
+        }
+      }
+      if (canDrainQueued) {
+        if (this.dirtyMcpChats.has(chatId) && this.live.get(chatId) === chat && chat.closing === undefined) {
+          this.dirtyMcpChats.delete(chatId)
+          if (this.registry.groupOfChat(chatId) === undefined) {
+            this.dropQueuedSends(chatId, 'member-removed')
+            void this.close(chatId).catch((error: unknown) => { this.report(error) })
+          } else {
+            // D168: Complete dirtyMcpChats rotation BEFORE dispatching the next queued send (and before armIdle).
+            const runRotateDrain = () => { void this.rotateDirtyMcpThenDrainQueue(chatId) }
+            if (onAfterReleaseClaim !== undefined) onAfterReleaseClaim(runRotateDrain)
+            else queueMicrotask(runRotateDrain)
+          }
+        } else {
+          if (this.dirtyCodexContextChats.delete(chatId) && this.live.get(chatId) === chat && chat.closing === undefined) {
+            this.injectCodexGroupContext(chatId, chat)
+          }
+          // D168: Dispatch head of explicit deferred queue AFTER `sendClaims.delete(chatId)` and BEFORE armIdle.
+          const runDrain = () => { queueMicrotask(() => { void this.drainNextQueuedSend(chatId) }) }
+          if (onAfterReleaseClaim !== undefined) onAfterReleaseClaim(runDrain)
+          else runDrain()
+        }
+      } else if (this.dirtyMcpChats.has(chatId) && !this.disposed && this.live.get(chatId) === chat && chat.closing === undefined) {
         if (this.registry.groupOfChat(chatId) === undefined) {
           // Member removed or group dissolved: enforce security boundary immediately.
           this.dirtyMcpChats.delete(chatId)
@@ -3122,6 +3241,10 @@ export class AcpSessionPool {
     const chat = this.live.get(chatId)
     const turnInFlight = chat !== undefined && chat.busy && chat.closing === undefined
     if (!turnInFlight && !this.starting.has(chatId)) return { stopped: false }
+    // D168: Circuit-break any queued messages for this chat when the user explicitly stops its active turn.
+    if ((this.queuedSendsByChat.get(chatId)?.length ?? 0) > 0) {
+      this.dropQueuedSends(chatId, 'turn-aborted')
+    }
     // Through close, not cancelInFlight then close: a turn that ignores the cancel
     // would otherwise wait out the grace twice before the process is torn down.
     await this.close(chatId)
@@ -3158,6 +3281,8 @@ export class AcpSessionPool {
     this.registry.removeChatFromGroups(chatId)
     this.roster.removeChat(chatId)
     this.consecutiveErrorTurns.delete(chatId)
+    this.queuedSendsByChat.delete(chatId)
+    this.queuedDropsByChat.delete(chatId)
     this.mainContextFallbackChats.delete(chatId)
     this.groupContextFallbackChats.delete(chatId)
     this.dirtyMcpChats.delete(chatId)
@@ -3783,6 +3908,7 @@ export class AcpSessionPool {
     }
     this.registry.upsertGroup(updated)
     this.groupCursors.removeChat(groupId, chatId)
+    this.dropQueuedSendsForGroup(groupId, 'member-removed', chatId)
     // D100 Round-2 #3: immediately revoke ONLY the removed member's token; keep remaining in-flight members' tokens valid until their turn settles.
     this.refreshGroupMembersContext([chatId], { revokeNow: true })
     this.refreshGroupMembersContext(remaining.map(m => m.chatId), { revokeNow: false })
@@ -4011,6 +4137,7 @@ export class AcpSessionPool {
     this.groupImages.removeGroup(groupId)
     this.groupFiles.removeScope(groupId)
     this.handoffsMigratedGroups.delete(groupId)
+    this.dropQueuedSendsForGroup(groupId, 'group-deleted')
     this.refreshGroupMembersContext(formerMembers, { revokeNow: true })
   }
 
@@ -4507,34 +4634,88 @@ export class AcpSessionPool {
         }
       }
     }
-    if (attachmentSteerSkipped.size > 0 && attachmentSteerSkipped.size >= targetChatIds.length) {
-      const [firstChatId, firstInfo] = attachmentSteerSkipped.entries().next().value!
-      if (firstInfo.kind === 'file') {
-        throw new GroupFileSteerUnsupportedError(firstChatId, firstInfo.name, firstInfo.backendDisplay)
+    // D168: Partition in-flight targets whose mid-turn steer cannot carry this payload into the explicit
+    // deferred queue (`attachment-steer-unsupported` or `steer-unsupported` / Codex), while preserving
+    // immediate true steer for supported targets (including text-only kiro/lingee and agy prompt-handoff!).
+    const queuedReasonByChat = new Map<string, QueuedSendReason>()
+    for (const targetChatId of targetChatIds) {
+      if (attachmentSteerSkipped.has(targetChatId)) {
+        queuedReasonByChat.set(targetChatId, 'attachment-steer-unsupported')
+        continue
       }
-      throw new GroupImageSteerUnsupportedError(firstChatId, firstInfo.name, firstInfo.backendDisplay)
-    }
-
-    // Pre-check whether any deliverable target (explicit `@` or implicit follow-up/host) will be steered mid-turn
-    // so the persisted user post carries `steered: true` (D100 #7 / 1.9.3 implicit steer).
-    const willSteerAny = targetChatIds.some(targetChatId => {
-      if (attachmentSteerSkipped.has(targetChatId)) return false
       const entry = this.registry.get(targetChatId)
-      if (entry === undefined) return false
+      if (entry === undefined) continue
       const live = this.live.get(targetChatId)
-      if (live === undefined || !live.busy || live.closing !== undefined) return false
+      if (live === undefined || !live.busy || live.closing !== undefined) continue
       const backendName = this.backendName(entry)
       const backendSpec = this.backendFor(entry)
       const steerSupport = this.steerSupportFor(targetChatId, backendName)
-      return backendSpec.protocol !== 'codex' && steerSupport !== 'unsupported'
+      if (backendSpec.protocol === 'codex' || steerSupport === 'unsupported') {
+        queuedReasonByChat.set(targetChatId, 'steer-unsupported')
+      }
+    }
+
+    const queueTargets = targetChatIds.filter(id => queuedReasonByChat.has(id))
+    const immediateTargets = targetChatIds.filter(id => !queuedReasonByChat.has(id))
+
+    // Enforce per-chat queue cap atomically BEFORE mutating group room log or any target queue.
+    for (const targetChatId of queueTargets) {
+      const existingQueue = this.queuedSendsByChat.get(targetChatId)
+      if (existingQueue !== undefined && existingQueue.length >= QUEUED_SEND_MAX_PER_CHAT) {
+        const targetPeer = peers.find(p => p.chatId === targetChatId)
+        throw new QueuedSendLimitError(targetChatId, QUEUED_SEND_MAX_PER_CHAT, targetPeer?.name)
+      }
+    }
+
+    const queuedChatIds: string[] = []
+    const queuedItems: QueuedSendSummary[] = []
+    for (const targetChatId of queueTargets) {
+      const targetPeer = peers.find(p => p.chatId === targetChatId)
+      const reason = queuedReasonByChat.get(targetChatId)!
+      const item = this.pushQueuedSendInternal(targetChatId, {
+        targetName: targetPeer?.name ?? targetChatId,
+        groupId,
+        text,
+        ...(validatedImages.length > 0 ? { images: validatedImages } : {}),
+        ...(validatedFiles.length > 0 ? { files: validatedFiles } : {}),
+        reason,
+        ...(onlyResolveAskId === undefined ? {} : { replyToAskId: onlyResolveAskId }),
+        ...(routedToHost ? { routedToHost: true as const } : {}),
+        ...(routedToLastReplier ? { routedToLastReplier: true as const } : {}),
+        ...(options.backendStatus === undefined ? {} : { backendStatus: options.backendStatus }),
+      })
+      queuedChatIds.push(targetChatId)
+      queuedItems.push(item)
+    }
+
+    // D168: When ALL targets degraded to explicit deferred queue, do NOT write a post to `groups/<groupId>.jsonl` yet;
+    // the actual post is appended with its real dispatch timestamp once the active turn settles normally!
+    if (immediateTargets.length === 0) {
+      return {
+        wokenChatIds: [],
+        steeredChatIds: [],
+        queuedChatIds,
+        queued: queuedItems,
+        skipped: [],
+        wakes: [],
+      }
+    }
+
+    const immediateNames = immediateTargets
+      .map(cid => peers.find(p => p.chatId === cid)?.name)
+      .filter((name): name is string => name !== undefined)
+    // Pre-check whether any immediate target will be steered mid-turn so the persisted user post carries `steered: true`.
+    const willSteerAny = immediateTargets.some(targetChatId => {
+      const live = this.live.get(targetChatId)
+      return live !== undefined && live.busy && live.closing === undefined
     })
     const post = this.groupLog.append(groupId, {
       kind: 'post',
       at: Date.now(),
       author: 'user',
       text,
-      mentions: targetChatIds,
-      ...(targetNames.length > 0 ? { mentionNames: targetNames } : {}),
+      mentions: immediateTargets,
+      ...(immediateNames.length > 0 ? { mentionNames: immediateNames } : {}),
       ...(validatedImages.length > 0 ? { images: validatedImages } : {}),
       ...(validatedFiles.length > 0 ? { files: validatedFiles } : {}),
       ...(routedToHost ? { routedToHost: true as const } : {}),
@@ -4547,44 +4728,26 @@ export class AcpSessionPool {
     const skipped: Array<{ readonly chatId: string; readonly name?: string; readonly reason: string }> = []
     const wakes: Promise<void>[] = []
 
-    // D151 / D155: When a human posts directly to a Bot (group room mention/route, never handoff relay or Kanban wake),
-    // auto-resolve pending `user-ask` prompts from that Bot (or ONLY `onlyResolveAskId` when replying to a specific ask).
+    // D151 / D155: Auto-resolve pending `user-ask` prompts for immediate targets only (queued targets resolve on actual dispatch).
     if (options.skipAutoResolveUserAsks !== true) {
-      for (const targetChatId of targetChatIds) {
+      for (const targetChatId of immediateTargets) {
         this.resolvePendingUserAsksForChat(groupId, targetChatId, post.seq, 'user-replied', undefined, onlyResolveAskId)
       }
     }
 
-    for (const targetChatId of targetChatIds) {
+    for (const targetChatId of immediateTargets) {
       const targetPeer = peers.find(p => p.chatId === targetChatId)
       const entry = this.registry.get(targetChatId)
       if (targetPeer === undefined || entry === undefined) {
         skipped.push({ chatId: targetChatId, reason: 'member-unavailable' })
         continue
       }
-      const backendName = this.backendName(entry)
       const backendSpec = this.backendFor(entry)
       const live = this.live.get(targetChatId)
 
-      // D100 A3 + 1.9.3 + D158: targeting an in-flight bot (explicit `@` or implicit route) => mid-turn steer (插话),
-      // falling back to `steer-unsupported` for Codex or unsupported backends, or skipping only unsupported targets
-      // when a multi-mention post carries images/files.
+      // D100 A3 + 1.9.3 + D158 + D168: targeting a steer-capable in-flight bot => mid-turn steer (插话);
+      // if an `unknown` backend throws `AcpSteerUnsupportedError` at runtime, degrade into the deferred queue!
       if (live !== undefined && live.busy && live.closing === undefined) {
-        const attachmentSkip = attachmentSteerSkipped.get(targetChatId)
-        if (attachmentSkip !== undefined) {
-          const suffix = attachmentSkip.backendDisplay ? `:${attachmentSkip.backendDisplay}` : ''
-          skipped.push({
-            chatId: targetChatId,
-            name: targetPeer.name,
-            reason: `${attachmentSkip.kind}-steer-unsupported${suffix}`,
-          })
-          continue
-        }
-        const steerSupport = this.steerSupportFor(targetChatId, backendName)
-        if (backendSpec.protocol === 'codex' || steerSupport === 'unsupported') {
-          skipped.push({ chatId: targetChatId, name: targetPeer.name, reason: 'steer-unsupported' })
-          continue
-        }
         steeredChatIds.push(targetChatId)
         // D101-A: If this in-flight turn originated in a 1:1 standalone chat (not this Group Room),
         // bind its volatile inFlight projection to this group and record a single room-reply hook
@@ -4606,6 +4769,18 @@ export class AcpSessionPool {
           .then(() => undefined)
           .catch((error: unknown) => {
             if (error instanceof AcpSteerUnsupportedError) {
+              const cur = this.queuedSendsByChat.get(targetChatId)
+              if (cur === undefined || cur.length < QUEUED_SEND_MAX_PER_CHAT) {
+                this.pushQueuedSendInternal(targetChatId, {
+                  targetName: targetPeer.name,
+                  groupId,
+                  text,
+                  ...(validatedImages.length > 0 ? { images: validatedImages } : {}),
+                  ...(validatedFiles.length > 0 ? { files: validatedFiles } : {}),
+                  reason: 'steer-unsupported',
+                  ...(options.backendStatus === undefined ? {} : { backendStatus: options.backendStatus }),
+                })
+              }
               this.report(error)
             } else {
               this.report(error)
@@ -4761,7 +4936,7 @@ export class AcpSessionPool {
       this.markExpiredHandoffsSupersededByDirectMention(groupId, addressedChatIds)
     }
 
-    return { post, wokenChatIds, steeredChatIds, skipped, wakes }
+    return { post, wokenChatIds, steeredChatIds, queuedChatIds, queued: queuedItems, skipped, wakes }
   }
 
   /**
@@ -4779,6 +4954,9 @@ export class AcpSessionPool {
       readonly signal?: AbortSignal
       readonly direct?: boolean
       readonly skipAutoResolveUserAsks?: boolean
+      readonly onlyResolveAskId?: string
+      readonly routedToHost?: true
+      readonly routedToLastReplier?: true
       readonly images?: readonly GroupPostImage[]
       readonly files?: readonly GroupPostFile[]
       readonly onTurnStarted?: () => void
@@ -4829,13 +5007,15 @@ export class AcpSessionPool {
       mentionNames: [targetPeer.name],
       ...(validatedImages.length > 0 ? { images: validatedImages } : {}),
       ...(validatedFiles.length > 0 ? { files: validatedFiles } : {}),
+      ...(options.routedToHost === true ? { routedToHost: true as const } : {}),
+      ...(options.routedToLastReplier === true ? { routedToLastReplier: true as const } : {}),
       ...(options.direct === true ? { direct: true as const } : {}),
     }) as GroupUserPost
 
     // D151 / D155: Human reply in Focus Direct automatically resolves pending `user-ask` prompts from this Bot
     // (unless `skipAutoResolveUserAsks` is set by `replyGroupUserAsk` which resolves ONLY the targeted ask).
     if (options.skipAutoResolveUserAsks !== true) {
-      this.resolvePendingUserAsksForChat(groupId, chatId, post.seq, 'user-replied')
+      this.resolvePendingUserAsksForChat(groupId, chatId, post.seq, 'user-replied', undefined, options.onlyResolveAskId)
     }
 
     const { deltaPosts, readMaxSeq } = this.computeMemberRoomDelta(groupId, chatId, existingPosts, post.seq)
@@ -4957,6 +5137,324 @@ export class AcpSessionPool {
       })
 
     return { post, wake }
+  }
+
+  /** Project internal queued item to public read-only summary (D168). */
+  private toPublicQueuedSend(item: QueuedSendSummary): QueuedSendSummary {
+    return {
+      id: item.id,
+      chatId: item.chatId,
+      targetName: item.targetName,
+      ...(item.groupId === undefined ? {} : { groupId: item.groupId }),
+      text: item.text,
+      ...(item.images === undefined || item.images.length === 0 ? {} : { images: item.images }),
+      ...(item.files === undefined || item.files.length === 0 ? {} : { files: item.files }),
+      queuedAt: item.queuedAt,
+      reason: item.reason,
+      ...(item.viaFocus === true ? { viaFocus: true as const } : {}),
+    }
+  }
+
+  /** Push one validated item onto a chat's in-memory deferred queue (D168). */
+  private pushQueuedSendInternal(
+    chatId: string,
+    draft: {
+      readonly targetName: string
+      readonly groupId?: string
+      readonly text: string
+      readonly images?: readonly GroupPostImage[]
+      readonly files?: readonly GroupPostFile[]
+      readonly reason: QueuedSendReason
+      readonly viaFocus?: true
+      readonly replyToAskId?: string
+      readonly routedToHost?: true
+      readonly routedToLastReplier?: true
+      readonly backendStatus?: BackendStatusSnapshot
+    },
+  ): QueuedSendSummary {
+    const queue = this.queuedSendsByChat.get(chatId) ?? []
+    if (queue.length >= QUEUED_SEND_MAX_PER_CHAT) {
+      throw new QueuedSendLimitError(chatId, QUEUED_SEND_MAX_PER_CHAT, draft.targetName)
+    }
+    const id = `q-${++this.queueSeq}-${Date.now()}`
+    const item = {
+      id,
+      chatId,
+      targetName: draft.targetName,
+      ...(draft.groupId === undefined ? {} : { groupId: draft.groupId }),
+      text: draft.text,
+      ...(draft.images === undefined || draft.images.length === 0 ? {} : { images: [...draft.images] }),
+      ...(draft.files === undefined || draft.files.length === 0 ? {} : { files: [...draft.files] }),
+      queuedAt: Date.now(),
+      reason: draft.reason,
+      ...(draft.viaFocus === true ? { viaFocus: true as const } : {}),
+      ...(draft.replyToAskId === undefined ? {} : { replyToAskId: draft.replyToAskId }),
+      ...(draft.routedToHost === true ? { routedToHost: true as const } : {}),
+      ...(draft.routedToLastReplier === true ? { routedToLastReplier: true as const } : {}),
+      ...(draft.backendStatus === undefined ? {} : { backendStatus: draft.backendStatus }),
+    }
+    queue.push(item)
+    this.queuedSendsByChat.set(chatId, queue)
+    // A newly queued item supersedes any stale circuit-breaker drop notice on the same chat.
+    this.queuedDropsByChat.delete(chatId)
+    return this.toPublicQueuedSend(item)
+  }
+
+  /** Return all explicit deferred queued sends currently buffered for `chatId` (D168). */
+  queuedSendsFor(chatId: string): readonly QueuedSendSummary[] {
+    const list = this.queuedSendsByChat.get(chatId)
+    return list === undefined || list.length === 0 ? [] : list.map(item => this.toPublicQueuedSend(item))
+  }
+
+  /** Return all explicit deferred queued sends scoped to `groupId`, ordered by `queuedAt` (D168). */
+  listGroupQueuedSends(groupId: string): readonly QueuedSendSummary[] {
+    const out: QueuedSendSummary[] = []
+    for (const list of this.queuedSendsByChat.values()) {
+      for (const item of list) {
+        if (item.groupId === groupId) out.push(this.toPublicQueuedSend(item))
+      }
+    }
+    out.sort((a, b) => a.queuedAt - b.queuedAt)
+    return out
+  }
+
+  /** Return all unacknowledged circuit-breaker drop notices scoped to `groupId` (D168). */
+  listGroupQueuedDrops(groupId: string): readonly QueuedDropNotice[] {
+    const out: QueuedDropNotice[] = []
+    for (const drop of this.queuedDropsByChat.values()) {
+      if (drop.groupId === groupId) out.push(drop)
+    }
+    out.sort((a, b) => a.at - b.at)
+    return out
+  }
+
+  /** Enqueue one human panel send on an in-flight chat whose steer transport cannot accept it (Focus Direct / Standalone Direct, D168). */
+  enqueueQueuedSend(
+    chatId: string,
+    rawText: string,
+    options: {
+      readonly groupId?: string
+      readonly viaFocus?: true
+      readonly images?: readonly GroupPostImage[]
+      readonly files?: readonly GroupPostFile[]
+      readonly reason?: QueuedSendReason
+    } = {},
+  ): QueuedSendSummary {
+    this.assertLive()
+    const entry = this.registry.get(chatId)
+    if (entry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
+    const live = this.live.get(chatId)
+    if (live === undefined || !live.busy || live.closing !== undefined) {
+      throw new Error(`acp-resume: chat ${chatId} has no turn in flight`)
+    }
+    const text = rawText.trim()
+    const hasImages = options.images !== undefined && options.images.length > 0
+    const hasFiles = options.files !== undefined && options.files.length > 0
+    if (text === '' && !hasImages && !hasFiles) {
+      throw new Error('acp-resume: message must not be empty')
+    }
+    if (Array.from(text).length > GROUP_POST_MAX_CHARS) {
+      throw new Error(`acp-resume: message exceeds maximum length of ${GROUP_POST_MAX_CHARS} characters`)
+    }
+    const group = options.groupId !== undefined ? this.registry.getGroup(options.groupId) : this.registry.groupOfChat(chatId)
+    const targetName = this.displayNameForMember(entry)
+    let validatedImages: readonly GroupPostImage[] | undefined
+    let validatedFiles: readonly GroupPostFile[] | undefined
+    if (hasImages) {
+      if (!this.supportsImagesFor(entry)) {
+        throw new GroupImageUnsupportedBackendError(chatId, this.backendName(entry), targetName)
+      }
+      validatedImages = group !== undefined
+        ? this.loadGroupImageBlocks(group.id, options.images).images
+        : this.prepareDirectImageSend(chatId, options.images!).images
+    }
+    if (hasFiles) {
+      if (!this.supportsFilesFor(entry)) {
+        throw new GroupFileUnsupportedBackendError(chatId, this.backendName(entry), targetName)
+      }
+      validatedFiles = group !== undefined
+        ? this.loadGroupFileBlocks(group.id, options.files).files
+        : this.prepareDirectFileSend(chatId, options.files!).files
+    }
+    const reason: QueuedSendReason = options.reason ?? ((hasImages || hasFiles) ? 'attachment-steer-unsupported' : 'steer-unsupported')
+    return this.pushQueuedSendInternal(chatId, {
+      targetName,
+      ...(group === undefined ? {} : { groupId: group.id }),
+      text,
+      ...(validatedImages === undefined || validatedImages.length === 0 ? {} : { images: validatedImages }),
+      ...(validatedFiles === undefined || validatedFiles.length === 0 ? {} : { files: validatedFiles }),
+      reason,
+      ...(options.viaFocus === true ? { viaFocus: true as const } : {}),
+    })
+  }
+
+  /** Cancel and remove one queued item by id; returns its payload so UI `[编辑]` can restore draft & attachments (D168). */
+  cancelQueuedSend(chatId: string, queueId: string): QueuedSendSummary | undefined {
+    const queue = this.queuedSendsByChat.get(chatId)
+    if (queue === undefined || queue.length === 0) return undefined
+    const idx = queue.findIndex(item => item.id === queueId)
+    if (idx < 0) return undefined
+    const [removed] = queue.splice(idx, 1)
+    if (queue.length === 0) this.queuedSendsByChat.delete(chatId)
+    return removed === undefined ? undefined : this.toPublicQueuedSend(removed)
+  }
+
+  /** Clear an acknowledged circuit-breaker drop notice once the client has restored the draft (D168). */
+  acknowledgeQueuedDrop(chatId: string, dropId: string): boolean {
+    const existing = this.queuedDropsByChat.get(chatId)
+    if (existing === undefined || existing.id !== dropId) return false
+    this.queuedDropsByChat.delete(chatId)
+    return true
+  }
+
+  /** Circuit-break and clear all queued sends for `chatId`, recording one drop notice for client draft recovery (D168). */
+  private dropQueuedSends(chatId: string, reason: QueuedDropReason): void {
+    const queue = this.queuedSendsByChat.get(chatId)
+    if (queue === undefined || queue.length === 0) return
+    this.queuedSendsByChat.delete(chatId)
+    const items = queue.map(item => this.toPublicQueuedSend(item))
+    const first = items[0]!
+    const entry = this.registry.get(chatId)
+    const targetName = first.targetName || (entry !== undefined ? this.displayNameForMember(entry) : chatId)
+    this.queuedDropsByChat.set(chatId, {
+      id: `qdrop-${++this.queueSeq}-${Date.now()}`,
+      chatId,
+      targetName,
+      ...(first.groupId === undefined ? {} : { groupId: first.groupId }),
+      reason,
+      at: Date.now(),
+      items,
+    })
+  }
+
+  /** Drop queued sends belonging to `groupId` (optionally restricted to `onlyChatId`) on removal/deletion (D168). */
+  private dropQueuedSendsForGroup(groupId: string, reason: QueuedDropReason, onlyChatId?: string): void {
+    for (const [chatId, queue] of [...this.queuedSendsByChat.entries()]) {
+      if (onlyChatId !== undefined && chatId !== onlyChatId) continue
+      const dropped = queue.filter(item => item.groupId === groupId)
+      if (dropped.length === 0) continue
+      const remaining = queue.filter(item => item.groupId !== groupId)
+      if (remaining.length === 0) this.queuedSendsByChat.delete(chatId)
+      else this.queuedSendsByChat.set(chatId, remaining)
+      const items = dropped.map(item => this.toPublicQueuedSend(item))
+      const first = items[0]!
+      this.queuedDropsByChat.set(chatId, {
+        id: `qdrop-${++this.queueSeq}-${Date.now()}`,
+        chatId,
+        targetName: first.targetName,
+        groupId,
+        reason,
+        at: Date.now(),
+        items,
+      })
+    }
+  }
+
+  /** D168: Complete pending `dirtyMcpChats` process rotation BEFORE dispatching the next queued send. */
+  private async rotateDirtyMcpThenDrainQueue(chatId: string): Promise<void> {
+    try {
+      await this.close(chatId)
+    } catch (error: unknown) {
+      this.report(error)
+    }
+    if (this.disposed) return
+    await this.drainNextQueuedSend(chatId)
+  }
+
+  /**
+   * Pop and dispatch the head queued send for `chatId` after a normal (`completed`) turn settles (D168).
+   * Writes the actual group post / direct `user-post` at dispatch time (`Date.now()`) and runs one turn;
+   * subsequent queued items drain sequentially when that turn settles normally.
+   */
+  private async drainNextQueuedSend(chatId: string): Promise<void> {
+    if (this.disposed || this.drainingQueueChats.has(chatId)) return
+    const queue = this.queuedSendsByChat.get(chatId)
+    if (queue === undefined || queue.length === 0) {
+      const live = this.live.get(chatId)
+      if (live !== undefined && !live.busy && live.closing === undefined) {
+        this.armIdle(live)
+        this.armGroupIdleTimersIfQuiet(chatId)
+      }
+      return
+    }
+    const entry = this.registry.get(chatId)
+    if (entry === undefined) {
+      this.dropQueuedSends(chatId, 'member-removed')
+      return
+    }
+    const peek = queue[0]!
+    if (peek.groupId !== undefined) {
+      const group = this.registry.getGroup(peek.groupId)
+      if (group === undefined) {
+        this.dropQueuedSendsForGroup(peek.groupId, 'group-deleted', chatId)
+        const live = this.live.get(chatId)
+        if (live !== undefined && !live.busy && live.closing === undefined) {
+          this.armIdle(live)
+          this.armGroupIdleTimersIfQuiet(chatId)
+        }
+        return
+      }
+      if (!group.members.some(m => m.chatId === chatId)) {
+        this.dropQueuedSendsForGroup(peek.groupId, 'member-removed', chatId)
+        const live = this.live.get(chatId)
+        if (live !== undefined && !live.busy && live.closing === undefined) {
+          this.armIdle(live)
+          this.armGroupIdleTimersIfQuiet(chatId)
+        }
+        return
+      }
+    }
+    const next = queue.shift()!
+    if (queue.length === 0) this.queuedSendsByChat.delete(chatId)
+    this.drainingQueueChats.add(chatId)
+    try {
+      if (next.groupId !== undefined) {
+        this.postToGroupMember(next.groupId, chatId, next.text, {
+          ...(next.viaFocus === true ? { direct: true as const } : {}),
+          ...(next.routedToHost === true ? { routedToHost: true as const } : {}),
+          ...(next.routedToLastReplier === true ? { routedToLastReplier: true as const } : {}),
+          ...(next.replyToAskId === undefined ? {} : { onlyResolveAskId: next.replyToAskId }),
+          ...(next.images === undefined || next.images.length === 0 ? {} : { images: next.images }),
+          ...(next.files === undefined || next.files.length === 0 ? {} : { files: next.files }),
+        })
+        return
+      }
+      // Standalone direct chat dispatch: persist `user-post` at actual dispatch time (`Date.now()`) and start turn.
+      const preparedImages = next.images !== undefined && next.images.length > 0
+        ? this.prepareDirectImageSend(chatId, next.images)
+        : undefined
+      const preparedFiles = next.files !== undefined && next.files.length > 0
+        ? this.prepareDirectFileSend(chatId, next.files)
+        : undefined
+      const userPostSeq = this.recordDirectUserPost(
+        chatId,
+        next.text,
+        preparedImages?.images,
+        preparedFiles?.files,
+      )
+      void this.send(chatId, next.text, undefined, {
+        ...(userPostSeq === undefined ? {} : { userPostSeq }),
+        ...(preparedImages !== undefined && preparedImages.blocks.length > 0 ? { imageBlocks: preparedImages.blocks } : {}),
+        ...(preparedImages !== undefined && preparedImages.images.length > 0 ? { images: preparedImages.images } : {}),
+        ...(preparedFiles !== undefined && preparedFiles.blocks.length > 0 ? { fileBlocks: preparedFiles.blocks } : {}),
+        ...(preparedFiles !== undefined && preparedFiles.files.length > 0 ? { files: preparedFiles.files } : {}),
+      }).catch((error: unknown) => {
+        this.report(error)
+      })
+    } catch (error: unknown) {
+      // Dispatch failed synchronously (e.g. missing attachment file or unsendable state): restore item + remaining as drop notice.
+      const remaining = this.queuedSendsByChat.get(chatId) ?? []
+      this.queuedSendsByChat.set(chatId, [next, ...remaining])
+      this.dropQueuedSends(chatId, 'turn-error')
+      this.report(error)
+      const live = this.live.get(chatId)
+      if (live !== undefined && !live.busy && live.closing === undefined) {
+        this.armIdle(live)
+        this.armGroupIdleTimersIfQuiet(chatId)
+      }
+    } finally {
+      this.drainingQueueChats.delete(chatId)
+    }
   }
 
   /**
@@ -5555,7 +6053,7 @@ export class AcpSessionPool {
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     })
     return {
-      post: posted.post,
+      post: posted.post!,
       task: updatedTask,
       ...(transferred.previousAssigneeChatId === undefined ? {} : { previousAssigneeChatId: transferred.previousAssigneeChatId }),
       ...(transferred.previousAssigneeName === undefined ? {} : { previousAssigneeName: transferred.previousAssigneeName }),
@@ -7574,7 +8072,7 @@ export class AcpSessionPool {
     readonly backendStatus?: BackendStatusSnapshot
   }): {
     readonly ask: ProjectedGroupUserAsk
-    readonly post: GroupUserPost
+    readonly post?: GroupUserPost
     readonly wakes: readonly Promise<void>[]
   } {
     this.assertLive()
@@ -7609,7 +8107,7 @@ export class AcpSessionPool {
 
     // D155: Post strictly to `existing.fromChatId` with `skipProseMentions: true` and `skipAutoResolveUserAsks: true`,
     // then resolve ONLY `existing.askId` so concurrent pending asks from the same Bot stay pending.
-    let post: GroupUserPost
+    let post: GroupUserPost | undefined
     let wakes: readonly Promise<void>[]
     if (input.viaFocus === true) {
       const body = `${quoteLine}\n${outgoingAnswer}`
@@ -7637,7 +8135,7 @@ export class AcpSessionPool {
       at: Date.now(),
       askId: existing.askId,
       state: 'replied',
-      replyPostSeq: post.seq,
+      ...(post === undefined ? {} : { replyPostSeq: post.seq }),
       resolvedBy: 'user',
       reason,
       ...(chosenOption === undefined ? {} : { chosenOption }),
@@ -8823,6 +9321,9 @@ export class AcpSessionPool {
     this.groupContextFallbackChats.clear()
     this.dirtyMcpChats.clear()
     this.dirtyCodexContextChats.clear()
+    this.queuedSendsByChat.clear()
+    this.queuedDropsByChat.clear()
+    this.drainingQueueChats.clear()
     await this.opts.mainContextBridge?.dispose()
     this.backendChoicesCache.clear()
     this.backendChoicesHash.clear()

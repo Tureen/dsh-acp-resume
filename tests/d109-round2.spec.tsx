@@ -284,7 +284,12 @@ describe('① 1.9.4 Image paste/upload, ContentBlock::Image prompt, read_room_po
 
     const first = pool.postToGroupRoom(group.id, 'Start long task')
     await new Promise(r => setTimeout(r, 20))
-    expect(() => pool.postToGroupRoom(group.id, 'Also look at this', { images: [uploaded] })).toThrowError(GroupImageSteerUnsupportedError)
+    // D168: Image post targeting a running non-block-steer member degrades into deferred queue (ZERO premature steer!).
+    const queuedRes = pool.postToGroupRoom(group.id, 'Also look at this', { images: [uploaded] })
+    expect(queuedRes.queuedChatIds).toEqual([chat.chatId])
+    expect(queuedRes.steeredChatIds).toEqual([])
+    expect(queuedRes.post).toBeUndefined()
+    pool.cancelQueuedSend(chat.chatId, queuedRes.queued[0]!.id)
 
     releaseFirstTurn()
     await Promise.all(first.wakes)

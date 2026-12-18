@@ -393,9 +393,24 @@ export function apply(ctx: Context): void {
         },
         steer: async (chatId, message, images, files) => {
           const res = await source.workbenchSteer(chatId, message, images, files)
+          void source.refresh()
           void details.get(chatId)?.refresh()
           refreshSubscribedRooms()
           return res
+        },
+        cancelQueued: async (chatId, queueId) => {
+          const res = await callPanel(scope.connection.rpc, 'workbenchCancelQueued', { chatId, queueId }) as {
+            readonly cancelled: boolean
+            readonly item?: import('./face.ts').PanelQueuedSend
+          }
+          void source.refresh()
+          refreshSubscribedRooms()
+          return res
+        },
+        ackQueuedDrop: async (chatId, dropId) => {
+          await callPanel(scope.connection.rpc, 'workbenchAckQueuedDrop', { chatId, dropId })
+          void source.refresh()
+          refreshSubscribedRooms()
         },
         stopChat: async (chatId) => {
           const res = await callPanel(scope.connection.rpc, 'workbenchStopChat', { chatId }) as { readonly stopped: boolean }
@@ -519,6 +534,8 @@ export function apply(ctx: Context): void {
             readonly post?: { readonly seq: number }
             readonly wokenChatIds: readonly string[]
             readonly steeredChatIds?: readonly string[]
+            readonly queuedChatIds?: readonly string[]
+            readonly queued?: readonly import('./face.ts').PanelQueuedSend[]
             readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
           }
           void source.refresh()
@@ -529,6 +546,8 @@ export function apply(ctx: Context): void {
             ...(res.post === undefined ? {} : { post: res.post }),
             wokenChatIds: res.wokenChatIds,
             steeredChatIds: res.steeredChatIds ?? [],
+            ...(res.queuedChatIds === undefined || res.queuedChatIds.length === 0 ? {} : { queuedChatIds: res.queuedChatIds }),
+            ...(res.queued === undefined || res.queued.length === 0 ? {} : { queued: res.queued }),
             skipped: res.skipped,
           }
         },

@@ -114,6 +114,8 @@ import type {
   PanelGroupRoomEntry,
   PanelGroupUserAsk,
   PanelGroupUserPost,
+  PanelQueuedDropNotice,
+  PanelQueuedSend,
 } from './face.ts'
 
 const STOP_ICON = <IconStopFillRegular size={11} />
@@ -784,6 +786,11 @@ export function mapRoomPostError(error: unknown, t: PanelTranslate): string {
     if (code === 'acp-resume/post-too-long') return t('roomPostTooLong')
     if (code === 'acp-resume/chat-busy') return t('roomRetryBusy')
     const details = Reflect.get(error, 'details') as Record<string, unknown> | undefined
+    if (code === 'acp-resume/queue-limit') {
+      const max = typeof details?.['max'] === 'number' && Number.isFinite(details['max']) ? details['max'] : 3
+      const rawName = typeof details?.['name'] === 'string' && details['name'].trim() !== '' ? details['name'].trim() : 'Bot'
+      return t('roomQueueLimitError', { target: rawName, max })
+    }
     const backendName = typeof details?.['backend'] === 'string' && details['backend'].trim() !== '' ? details['backend'].trim() : undefined
     if (code === 'acp-resume/image-steer-unsupported') {
       return backendName !== undefined ? t('roomImageSteerUnsupportedByBackend', { backend: backendName }) : t('roomImageSteerUnsupported')
@@ -1713,6 +1720,73 @@ const styles = {
     borderTop: 'none',
     background: 'var(--dsw-alias-bg-base)',
     minWidth: 0,
+  },
+  queueBar: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 4,
+    padding: '6px 10px',
+    borderRadius: 10,
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-alias-bg-layer-1)',
+    minWidth: 0,
+  },
+  queueBarHead: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 600,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-secondary)',
+  },
+  queueBarRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    minWidth: 0,
+    fontSize: FONT_SIZE_SMALL,
+    lineHeight: '18px',
+  },
+  queueBarTarget: {
+    flex: 'none',
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 500,
+    lineHeight: '16px',
+    padding: '1px 6px',
+    borderRadius: 999,
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-alias-bg-base)',
+    color: 'var(--dsw-alias-label-secondary)',
+    whiteSpace: 'nowrap',
+  },
+  queueBarPreview: {
+    flex: '1 1 auto',
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    color: 'var(--dsw-alias-label-primary)',
+    fontSize: FONT_SIZE_SMALL,
+  },
+  queueBarActions: {
+    flex: 'none',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+  },
+  queueBarActionBtn: {
+    border: 'none',
+    background: 'transparent',
+    padding: '1px 5px',
+    borderRadius: 4,
+    cursor: 'pointer',
+    fontFamily: 'inherit',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-secondary)',
+    whiteSpace: 'nowrap',
   },
   mentionPopover: {
     position: 'absolute',
@@ -4413,6 +4487,8 @@ export interface GroupRoomViewProps {
     readonly post?: { readonly seq: number }
     readonly wokenChatIds: readonly string[]
     readonly steeredChatIds?: readonly string[]
+    readonly queuedChatIds?: readonly string[]
+    readonly queued?: readonly PanelQueuedSend[]
     readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
   }>
   /** Single-bot retry for a failed reply card without re-parsing `@` or duplicating the user post (D100 Round-2 P0 #1). */
@@ -4463,13 +4539,20 @@ export interface GroupRoomViewProps {
     images?: readonly import('./face.ts').PanelGroupPostImage[],
     files?: readonly import('./face.ts').PanelGroupPostFile[],
   ) => Promise<unknown>
-  /** S1 (D107/D157): Mid-turn steer for the focused Bot when running in Focus Direct View. */
+  /** S1 (D107/D157/D168): Mid-turn steer (or deferred queue fallback) for the focused Bot when running in Focus Direct View. */
   readonly onSteerMember?: (
     chatId: string,
     text: string,
     images?: readonly import('./face.ts').PanelGroupPostImage[],
     files?: readonly import('./face.ts').PanelGroupPostFile[],
   ) => Promise<unknown>
+  /** D168: Cancel one pending deferred queued message for a running member. */
+  readonly onCancelQueued?: (chatId: string, queueId: string) => Promise<{
+    readonly cancelled: boolean
+    readonly item?: PanelQueuedSend
+  }>
+  /** D168: Acknowledge a circuit-breaker queue drop notice after restoring draft. */
+  readonly onAckQueuedDrop?: (chatId: string, dropId: string) => Promise<void>
   /** S1 (D107): Load read-only `MEMORY.md` for the focused Bot in the Shared Domain right rail. */
   readonly readBotMemory?: (botId: string) => Promise<string>
   /** S1 + R1 2A: Compact single-row model/effort settings popover in Focus Direct View header. */
@@ -4608,6 +4691,8 @@ export function GroupRoomView({
   onFocusChat,
   onSendDirectMessage,
   onSteerMember,
+  onCancelQueued,
+  onAckQueuedDrop,
   readBotMemory,
   settings,
   onOpenBotSettings,
@@ -6172,60 +6257,199 @@ export function GroupRoomView({
     return undefined
   }, [imageTargetMembers, t])
 
-  // D157 + D158: Proactive pre-send notice whenever files/images are staged while an active target is running
-  // on a backend whose steer transport cannot carry content blocks (e.g. `_session/steer` vs `prompt-handoff`).
-  // When ALL targeted members are blocked, block Send; when a multi-mention post still has deliverable targets,
-  // inform proactively without blocking so supported targets still receive the post.
-  const steerAttachmentState = useMemo<{ readonly text: string; readonly blocking: boolean } | undefined>(() => {
+  // D168: Proactive non-blocking pre-send notice whenever an active running target cannot accept a live steer
+  // (e.g. staged attachments on `_session/steer` backends or `steer === 'unsupported'`) and will degrade to
+  // the explicit deferred send queue instead of rejecting.
+  const queuePreSendNotice = useMemo<string | undefined>(() => {
     const hasFiles = stagedFiles.length > 0
     const hasImages = stagedImages.length > 0
-    if (!hasFiles && !hasImages) return undefined
-    const unsupportedRunning: ResolvedRoomMember[] = []
+    const hasAttachments = hasFiles || hasImages
+    const willQueue: ResolvedRoomMember[] = []
+    const willQueueByAttachment: ResolvedRoomMember[] = []
     const deliverable: ResolvedRoomMember[] = []
     for (const member of imageTargetMembers) {
       const running = member.chat.inFlight !== undefined || optimisticPending.has(member.chatId)
-      if (running && member.chat.steerWithAttachments !== true) {
-        unsupportedRunning.push(member)
+      if (!running) {
+        deliverable.push(member)
+        continue
+      }
+      const attachmentNeedsQueue = hasAttachments && member.chat.steerWithAttachments !== true
+      const steerUnsupported = member.chat.steer === 'unsupported'
+      if (attachmentNeedsQueue || steerUnsupported) {
+        willQueue.push(member)
+        if (attachmentNeedsQueue) willQueueByAttachment.push(member)
       } else {
         deliverable.push(member)
       }
     }
-    if (unsupportedRunning.length === 0) return undefined
-    if (deliverable.length === 0) {
-      const first = unsupportedRunning[0]!
-      const backendLabel = (first.backendDisplay ?? first.chat.backendDisplay ?? '').trim()
-      if (hasFiles && hasImages) {
-        return {
-          blocking: true,
-          text: backendLabel !== ''
-            ? t('roomMediaSteerUnsupportedByBackend', { backend: backendLabel })
-            : t('roomFileSteerUnsupported'),
-        }
-      }
-      if (hasFiles) {
-        return {
-          blocking: true,
-          text: backendLabel !== ''
-            ? t('roomFileSteerUnsupportedByBackend', { backend: backendLabel })
-            : t('roomFileSteerUnsupported'),
-        }
-      }
-      return {
-        blocking: true,
-        text: backendLabel !== ''
-          ? t('roomImageSteerUnsupportedByBackend', { backend: backendLabel })
-          : t('roomImageSteerUnsupported'),
-      }
+    if (willQueue.length === 0) return undefined
+    const queuedNames = willQueue.map(m => m.name).join('、')
+    if (deliverable.length > 0) {
+      return t('roomQueueHintMixed', {
+        steered: deliverable.map(m => m.name).join('、'),
+        queued: queuedNames,
+      })
     }
-    return {
-      blocking: false,
-      text: t('roomPartialAttachmentSteerNotice', {
-        skipped: unsupportedRunning.map(m => m.name).join('、'),
-        deliverable: deliverable.map(m => m.name).join('、'),
-      }),
+    if (willQueueByAttachment.length > 0) {
+      return t('roomQueueHintAttachment', { targets: queuedNames })
     }
+    return t('roomQueueHintUnsupported', { targets: queuedNames })
   }, [imageTargetMembers, optimisticPending, stagedFiles.length, stagedImages.length, t])
-  const steerAttachmentNotice = steerAttachmentState?.text
+
+  // D168: Collect pending deferred queued sends for the current room (or focused Bot in Focus Direct View).
+  const visibleQueuedSends = useMemo<readonly PanelQueuedSend[]>(() => {
+    const seen = new Set<string>()
+    const out: PanelQueuedSend[] = []
+    const add = (item: PanelQueuedSend): void => {
+      if (seen.has(item.id)) return
+      if (focusedMember !== undefined && item.chatId !== focusedMember.chatId) return
+      seen.add(item.id)
+      out.push(item)
+    }
+    const snapQueued = snapshot.group !== undefined && snapshot.group.id !== group.id ? [] : (snapshot.queuedSends ?? [])
+    for (const item of snapQueued) add(item)
+    if (focusedMember !== undefined) {
+      for (const item of focusedMember.chat.queuedSends ?? []) add(item)
+    } else {
+      for (const m of members) {
+        for (const item of m.chat.queuedSends ?? []) add(item)
+      }
+    }
+    return out
+  }, [focusedMember, group.id, members, snapshot.group, snapshot.queuedSends])
+
+  const [queueBusyIds, setQueueBusyIds] = useState<ReadonlySet<string>>(() => new Set())
+  const prevQueuedCountRef = useRef(0)
+  useEffect(() => {
+    if (prevQueuedCountRef.current > 0 && visibleQueuedSends.length === 0) {
+      setStatusNotice(undefined)
+    }
+    prevQueuedCountRef.current = visibleQueuedSends.length
+  }, [visibleQueuedSends.length])
+  const restoreQueuedItemIntoComposer = useCallback((item: {
+    readonly text: string
+    readonly images?: readonly import('./face.ts').PanelGroupPostImage[]
+    readonly files?: readonly import('./face.ts').PanelGroupPostFile[]
+  }, onlyWhenEmpty: boolean) => {
+    if (!onlyWhenEmpty || draftRef.current.trim() === '') {
+      setDraft(item.text)
+      setCursorPos(item.text.length)
+      queueMicrotask(() => {
+        const el = textareaRef.current
+        if (el !== null) {
+          el.focus()
+          try { el.setSelectionRange(item.text.length, item.text.length) } catch { /* ignore */ }
+        }
+      })
+    }
+    if (item.images !== undefined && item.images.length > 0) {
+      setStagedImages(prev => (onlyWhenEmpty && prev.length > 0 ? prev : item.images!.map((img, idx) => ({
+        id: `qimg-${Date.now()}-${idx}-${imageSeqRef.current += 1}`,
+        name: img.name,
+        mimeType: img.mimeType ?? 'image/png',
+        previewUrl: roomImageDataUrlCache.get(`${activeGroup.id}:${img.path}`) ?? '',
+        uploading: false,
+        uploaded: img,
+      }))))
+    }
+    if (item.files !== undefined && item.files.length > 0) {
+      setStagedFiles(prev => (onlyWhenEmpty && prev.length > 0 ? prev : item.files!.map((file, idx) => ({
+        id: `qfile-${Date.now()}-${idx}-${imageSeqRef.current += 1}`,
+        name: file.name,
+        size: file.size,
+        uploading: false,
+        uploaded: file,
+      }))))
+    }
+  }, [activeGroup.id, setDraft])
+
+  const handleCancelQueued = useCallback(async (item: PanelQueuedSend) => {
+    if (onCancelQueued === undefined) return
+    setQueueBusyIds(prev => new Set(prev).add(item.id))
+    try {
+      await onCancelQueued(item.chatId, item.id)
+      await source.refresh()
+      onRefreshGroup?.()
+    } catch (error: unknown) {
+      setPostError(mapRoomPostErrorDisplay(error, t))
+    } finally {
+      setQueueBusyIds(prev => {
+        const next = new Set(prev)
+        next.delete(item.id)
+        return next
+      })
+    }
+  }, [onCancelQueued, onRefreshGroup, source, t])
+
+  const handleEditQueued = useCallback(async (item: PanelQueuedSend) => {
+    if (onCancelQueued === undefined) return
+    setQueueBusyIds(prev => new Set(prev).add(item.id))
+    try {
+      const res = await onCancelQueued(item.chatId, item.id)
+      if (res.cancelled) {
+        restoreQueuedItemIntoComposer(res.item ?? item, false)
+        setPostError(undefined)
+        setStatusNotice(undefined)
+      }
+      await source.refresh()
+      onRefreshGroup?.()
+    } catch (error: unknown) {
+      setPostError(mapRoomPostErrorDisplay(error, t))
+    } finally {
+      setQueueBusyIds(prev => {
+        const next = new Set(prev)
+        next.delete(item.id)
+        return next
+      })
+    }
+  }, [onCancelQueued, onRefreshGroup, restoreQueuedItemIntoComposer, source, t])
+
+  // D168: Circuit-breaker drop recovery — when a running turn fails or is stopped while messages were queued,
+  // restore the dropped message & attachments into the composer/localStorage draft and alert the user once per drop id.
+  const handledQueuedDropIdsRef = useRef<Set<string>>(new Set())
+  const visibleQueuedDrops = useMemo<readonly PanelQueuedDropNotice[]>(() => {
+    const seen = new Set<string>()
+    const out: PanelQueuedDropNotice[] = []
+    const add = (drop: PanelQueuedDropNotice): void => {
+      if (seen.has(drop.id)) return
+      if (focusedMember !== undefined && drop.chatId !== focusedMember.chatId) return
+      seen.add(drop.id)
+      out.push(drop)
+    }
+    const snapDrops = snapshot.group !== undefined && snapshot.group.id !== group.id ? [] : (snapshot.queuedDrops ?? [])
+    for (const d of snapDrops) add(d)
+    if (focusedMember !== undefined && focusedMember.chat.queuedDrop !== undefined) {
+      add(focusedMember.chat.queuedDrop)
+    } else {
+      for (const m of members) {
+        if (m.chat.queuedDrop !== undefined) add(m.chat.queuedDrop)
+      }
+    }
+    return out
+  }, [focusedMember, group.id, members, snapshot.group, snapshot.queuedDrops])
+
+  useEffect(() => {
+    if (visibleQueuedDrops.length === 0) return
+    for (const drop of visibleQueuedDrops) {
+      if (handledQueuedDropIdsRef.current.has(drop.id)) continue
+      handledQueuedDropIdsRef.current.add(drop.id)
+      const first = drop.items[0]
+      if (first !== undefined) {
+        restoreQueuedItemIntoComposer(first, true)
+      }
+      const targetName = drop.targetName ?? membersByChatId.get(drop.chatId)?.name ?? 'Bot'
+      const summary = drop.reason === 'turn-aborted'
+        ? t('roomQueueDropAborted', { target: targetName })
+        : drop.reason === 'member-removed' || drop.reason === 'group-deleted'
+          ? t('roomQueueDropRemoved', { target: targetName })
+          : t('roomQueueDropError', { target: targetName })
+      setPostError({ summary })
+      setStatusNotice(undefined)
+      if (onAckQueuedDrop !== undefined) {
+        void onAckQueuedDrop(drop.chatId, drop.id).then(() => { void source.refresh() }, () => {})
+      }
+    }
+  }, [membersByChatId, onAckQueuedDrop, restoreQueuedItemIntoComposer, source, t, visibleQueuedDrops])
 
   const attachButtonDisabled = onUploadFile !== undefined
     ? (imageDisabledReason !== undefined && fileDisabledReason !== undefined)
@@ -6341,10 +6565,6 @@ export function GroupRoomView({
       setPostError(fileDisabledReason)
       return
     }
-    if (steerAttachmentState?.blocking === true) {
-      setPostError(steerAttachmentState.text)
-      return
-    }
     if (activeQuery !== undefined) setMentionDismissedAt(activeQuery.start)
 
     // D162 / D163: Snapshot composer state before optimistic clear so any failed RPC rolls back cleanly
@@ -6418,22 +6638,11 @@ export function GroupRoomView({
       }
     }
 
-    // S1 (D107): In Focus Direct View, ALWAYS address ONLY `focusedMember` via `onSendDirectMessage` (tags `direct: true`)
-    // or steer it if currently running (with images/files when `steerWithAttachments === true`, D157).
+    // S1 (D107/D168): In Focus Direct View, ALWAYS address ONLY `focusedMember` via `onSendDirectMessage` (tags `direct: true`)
+    // or steer it if currently running (falling back to deferred queue when steer/attachments are unsupported).
     if (focusedMember !== undefined) {
       const targetId = focusedMember.chatId
       const isRunning = focusedMember.chat.inFlight !== undefined
-      const supportsBlockSteer = focusedMember.chat.steerWithAttachments === true
-      if (isRunning && !supportsBlockSteer && readyImages.length > 0) {
-        const backendLabel = (focusedMember.backendDisplay ?? focusedMember.chat.backendDisplay ?? '').trim()
-        setPostError(backendLabel !== '' ? t('roomImageSteerUnsupportedByBackend', { backend: backendLabel }) : t('roomImageSteerUnsupported'))
-        return
-      }
-      if (isRunning && !supportsBlockSteer && readyFiles.length > 0) {
-        const backendLabel = (focusedMember.backendDisplay ?? focusedMember.chat.backendDisplay ?? '').trim()
-        setPostError(backendLabel !== '' ? t('roomFileSteerUnsupportedByBackend', { backend: backendLabel }) : t('roomFileSteerUnsupported'))
-        return
-      }
       const outgoingDirect = replyingAsk !== undefined && replyingAsk.fromChatId === targetId
         ? attachAskQuoteToOutgoingText(trimmed, replyingAsk, true)
         : trimmed
@@ -6470,7 +6679,7 @@ export function GroupRoomView({
       scrollRoomToBottom()
       try {
         if (isRunning && onSteerMember !== undefined) {
-          await (readyFiles.length > 0 || readyImages.length > 0
+          const steerRes = await (readyFiles.length > 0 || readyImages.length > 0
             ? onSteerMember(
                 targetId,
                 outgoingDirect,
@@ -6478,6 +6687,9 @@ export function GroupRoomView({
                 readyFiles.length > 0 ? readyFiles : undefined,
               )
             : onSteerMember(targetId, outgoingDirect))
+          if (typeof steerRes === 'object' && steerRes !== null && Reflect.get(steerRes, 'deferredQueue') === true) {
+            setStatusNotice(t('roomQueueEnqueuedNotice', { targets: focusedMember.name }))
+          }
         } else if (
           replyingAsk !== undefined
           && replyingAsk.fromChatId === targetId
@@ -6614,20 +6826,34 @@ export function GroupRoomView({
       : parsedCheck.targets.length > 0
         ? parsedCheck.targets.map(m => m.name)
         : (fallbackMember !== undefined ? [fallbackMember.name] : [])
-    setOptimisticPost({
-      baselineSeq,
-      entry: {
-        seq: -sentAt,
-        kind: 'post',
-        at: sentAt,
-        author: 'user',
-        text: outgoingText,
-        mentions: optMentions,
-        ...(optMentionNames.length > 0 ? { mentionNames: optMentionNames } : {}),
-        ...(readyImages.length > 0 ? { images: readyImages } : {}),
-        ...(readyFiles.length > 0 ? { files: readyFiles } : {}),
-      },
-    })
+    // D168: When ALL targeted members are running and will degrade to the deferred queue,
+    // skip the optimistic stream post so the message lands in the queue bar without a ghost stream bubble.
+    const predictedTargetMembers = replyingAsk !== undefined
+      ? (askTargetMember !== undefined ? [askTargetMember] : [])
+      : parsedCheck.targets.length > 0
+        ? parsedCheck.targets
+        : (fallbackMember !== undefined ? [fallbackMember] : [])
+    const hasOutgoingAttachments = readyImages.length > 0 || readyFiles.length > 0
+    const predictedAllQueued = predictedTargetMembers.length > 0 && predictedTargetMembers.every(m => (
+      m.chat.inFlight !== undefined
+      && (m.chat.steer === 'unsupported' || (hasOutgoingAttachments && m.chat.steerWithAttachments !== true))
+    ))
+    if (!predictedAllQueued) {
+      setOptimisticPost({
+        baselineSeq,
+        entry: {
+          seq: -sentAt,
+          kind: 'post',
+          at: sentAt,
+          author: 'user',
+          text: outgoingText,
+          mentions: optMentions,
+          ...(optMentionNames.length > 0 ? { mentionNames: optMentionNames } : {}),
+          ...(readyImages.length > 0 ? { images: readyImages } : {}),
+          ...(readyFiles.length > 0 ? { files: readyFiles } : {}),
+        },
+      })
+    }
     if (predictedTargets.length > 0) {
       setOptimisticPending(prev => {
         const next = new Map(prev)
@@ -6687,6 +6913,8 @@ export function GroupRoomView({
       if (createdPostSeq !== undefined) {
         markJustSentPost(createdPostSeq)
         setOptimisticPost(prev => (prev === undefined ? undefined : { ...prev, serverSeq: createdPostSeq }))
+      } else {
+        setOptimisticPost(undefined)
       }
       setOptimisticPending(prev => {
         const next = new Map(prev)
@@ -6704,6 +6932,20 @@ export function GroupRoomView({
         return next
       })
       const notices: string[] = []
+      const queuedIds = res.queuedChatIds ?? []
+      if (queuedIds.length > 0) {
+        const queuedNames = (res.queued !== undefined && res.queued.length > 0
+          ? res.queued.map(q => q.targetName ?? membersByChatId.get(q.chatId)?.name ?? q.chatId)
+          : queuedIds.map(id => membersByChatId.get(id)?.name ?? id)
+        ).join('、')
+        const immediateIds = [...res.wokenChatIds, ...(res.steeredChatIds ?? [])]
+        if (immediateIds.length > 0) {
+          const immediateNames = immediateIds.map(id => membersByChatId.get(id)?.name ?? id).join('、')
+          notices.push(t('roomQueueSplitNotice', { steered: immediateNames, queued: queuedNames }))
+        } else {
+          notices.push(t('roomQueueEnqueuedNotice', { targets: queuedNames }))
+        }
+      }
       const backendSkipReasons: string[] = []
       for (const skip of res.skipped) {
         const skipName = skip.name ?? members.find(m => m.chatId === skip.chatId)?.name ?? skip.chatId
@@ -6728,7 +6970,7 @@ export function GroupRoomView({
           notices.push(t('roomSkippedBusy'))
         }
       }
-      if (backendSkipReasons.length > 0 && res.wokenChatIds.length === 0 && (res.steeredChatIds?.length ?? 0) === 0) {
+      if (backendSkipReasons.length > 0 && res.wokenChatIds.length === 0 && (res.steeredChatIds?.length ?? 0) === 0 && queuedIds.length === 0) {
         const combined = backendSkipReasons.join(t('roomNoticeJoiner'))
         setPostError({ summary: combined, detail: combined })
       } else {
@@ -6757,7 +6999,7 @@ export function GroupRoomView({
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [activeExplicitMentionIds, activeGroup.hostChatId, activeGroup.id, activeGroup.name, activeGroup.revision, activeQuery, cursorPos, draft, draftKey, explicitMentionPicks, fileDisabledReason, focusedMember, hostMember, imageDisabledReason, implicitMember, implicitTarget, markJustSentPost, members, onCrossRoomSendFailed, onPostMessage, onRefreshGroup, onReplyUserAsk, onSendDirectMessage, onSteerMember, rawScopedEntries, replyCountByChat, replyingAsk, scrollRoomToBottom, setDraft, source, stagedFiles, stagedImages, steerAttachmentState?.blocking, steerAttachmentState?.text, t])
+  }, [activeExplicitMentionIds, activeGroup.hostChatId, activeGroup.id, activeGroup.name, activeGroup.revision, activeQuery, cursorPos, draft, draftKey, explicitMentionPicks, fileDisabledReason, focusedMember, hostMember, imageDisabledReason, implicitMember, implicitTarget, markJustSentPost, members, membersByChatId, onCrossRoomSendFailed, onPostMessage, onRefreshGroup, onReplyUserAsk, onSendDirectMessage, onSteerMember, rawScopedEntries, replyCountByChat, replyingAsk, scrollRoomToBottom, setDraft, source, stagedFiles, stagedImages, t])
 
   // D100 Round-2 P0 #1 + F02: Single-bot retry targeting ONLY `reply.chatId` via dedicated host RPC with immediate connecting feedback.
   const handleRetryReply = useCallback((reply: PanelGroupReplyPost) => {
@@ -8214,10 +8456,58 @@ export function GroupRoomView({
           </div>
         ) : null}
         {statusNotice !== undefined ? <p role="status" style={styles.statusNotice} data-room-status-notice="">{statusNotice}</p> : null}
-        {steerAttachmentNotice !== undefined && postError === undefined ? (
-          <p role="status" style={styles.errorText} data-room-steer-attachment-notice="">
-            {steerAttachmentNotice}
+        {queuePreSendNotice !== undefined && postError === undefined ? (
+          <p role="status" style={styles.statusNotice} data-room-queue-hint="">
+            {queuePreSendNotice}
           </p>
+        ) : null}
+        {visibleQueuedSends.length > 0 ? (
+          <div style={styles.queueBar} data-room-queue-bar="">
+            <div style={styles.queueBarHead}>
+              <span>{t('roomQueueBarLabel', { count: visibleQueuedSends.length })}</span>
+            </div>
+            {visibleQueuedSends.map(item => {
+              const targetName = item.targetName ?? membersByChatId.get(item.chatId)?.name ?? 'Bot'
+              const attachCount = (item.images?.length ?? 0) + (item.files?.length ?? 0)
+              const cleanText = item.text.replace(/\s+/g, ' ').trim()
+              const previewText = cleanText !== ''
+                ? (attachCount > 0 ? `${cleanText} (${t('roomQueueItemWithAttachments', { count: attachCount })})` : cleanText)
+                : t('roomQueueItemAttachmentOnly', { count: Math.max(1, attachCount) })
+              const busy = queueBusyIds.has(item.id)
+              return (
+                <div key={item.id} style={styles.queueBarRow} data-queue-item={item.id} data-queue-chat-id={item.chatId}>
+                  <span style={styles.queueBarTarget} data-queue-item-target={item.chatId}>
+                    {t('roomQueueItemPending', { target: targetName })}
+                  </span>
+                  <span style={styles.queueBarPreview} title={cleanText || previewText}>
+                    {previewText}
+                  </span>
+                  {onCancelQueued !== undefined ? (
+                    <span style={styles.queueBarActions}>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        style={styles.queueBarActionBtn}
+                        data-queue-edit={item.id}
+                        onClick={() => { void handleEditQueued(item) }}
+                      >
+                        {t('roomQueueEdit')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        style={styles.queueBarActionBtn}
+                        data-queue-cancel={item.id}
+                        onClick={() => { void handleCancelQueued(item) }}
+                      >
+                        {t('roomQueueCancel')}
+                      </button>
+                    </span>
+                  ) : null}
+                </div>
+              )
+            })}
+          </div>
         ) : null}
 
         <div

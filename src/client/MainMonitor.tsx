@@ -170,7 +170,19 @@ export interface MainMonitorWorkbenchActions {
     message: string,
     images?: readonly import('./face.ts').PanelGroupPostImage[],
     files?: readonly import('./face.ts').PanelGroupPostFile[],
-  ) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
+  ) => Promise<{
+    readonly queued: boolean
+    readonly messageId?: string
+    readonly deferredQueue?: true
+    readonly queuedItem?: import('./face.ts').PanelQueuedSend
+  }>
+  /** Cancel one pending deferred queued message for a workbench/group chat (D168). */
+  readonly cancelQueued?: (chatId: string, queueId: string) => Promise<{
+    readonly cancelled: boolean
+    readonly item?: import('./face.ts').PanelQueuedSend
+  }>
+  /** Acknowledge a circuit-breaker queue drop notice after restoring draft (D168). */
+  readonly ackQueuedDrop?: (chatId: string, dropId: string) => Promise<void>
   /** Stop ONLY one in-flight standalone workbench / group member chat without disturbing sibling bots (D100 Round-3). */
   readonly stopChat?: (chatId: string) => Promise<{ readonly stopped: boolean }>
   /** Close live process and clear `remoteSessionId` so the next prompt starts a fresh remote session (D117 Phase 3a). */
@@ -209,6 +221,8 @@ export interface MainMonitorWorkbenchActions {
     readonly post?: { readonly seq: number }
     readonly wokenChatIds: readonly string[]
     readonly steeredChatIds?: readonly string[]
+    readonly queuedChatIds?: readonly string[]
+    readonly queued?: readonly import('./face.ts').PanelQueuedSend[]
     readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
   }>
   /** Save a pasted/dropped/picked image under `groups/<groupId>/images/<uuid>.<ext>` (1.9.4). */
@@ -3321,6 +3335,8 @@ function MainMonitorView({
                   : workbench.send(chatId, message)
             )}
             onSteerMember={workbench.steer}
+            onCancelQueued={workbench.cancelQueued}
+            onAckQueuedDrop={workbench.ackQueuedDrop}
             readBotMemory={workbench.readBotMemory}
             settings={workbench.settings}
             onOpenBotSettings={botId => { captureFocusTrigger(); setSettingsBotId(botId) }}
@@ -3513,6 +3529,8 @@ function MainMonitorView({
             settings={workbench.settings}
             sendMessage={workbenchSend}
             steerTurn={workbench.steer}
+            onCancelQueued={workbench.cancelQueued}
+            onAckQueuedDrop={workbench.ackQueuedDrop}
             uploadChatImage={workbench.uploadChatImage}
             uploadChatFile={workbench.uploadChatFile}
             readChatImage={workbench.readChatImage}

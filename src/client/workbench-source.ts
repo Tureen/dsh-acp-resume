@@ -675,6 +675,8 @@ export class GroupRoomSource implements GroupRoomSourceFace {
           readonly entries?: readonly PanelGroupRoomEntry[]
           readonly handoffs?: readonly PanelGroupHandoff[]
           readonly userAsks?: readonly PanelGroupUserAsk[]
+          readonly queuedSends?: readonly import('./face.ts').PanelQueuedSend[]
+          readonly queuedDrops?: readonly import('./face.ts').PanelQueuedDropNotice[]
         } | undefined
         if (this.disposed) return
         this.failures = 0
@@ -707,18 +709,38 @@ export class GroupRoomSource implements GroupRoomSourceFace {
         const userAsksRec = incomingUserAsks === undefined
           ? { items: this.snapshot.userAsks, changed: false }
           : reconcileList(this.snapshot.userAsks ?? [], incomingUserAsks, a => a.askId, userAskEqual)
+        const nextQueuedSends = Array.isArray(raw.queuedSends) ? raw.queuedSends : []
+        const prevQueuedSends = this.snapshot.queuedSends ?? []
+        const queuedSendsChanged = nextQueuedSends.length !== prevQueuedSends.length
+          || nextQueuedSends.some((item, idx) => item.id !== prevQueuedSends[idx]?.id)
+        const nextQueuedDrops = Array.isArray(raw.queuedDrops) ? raw.queuedDrops : []
+        const prevQueuedDrops = this.snapshot.queuedDrops ?? []
+        const queuedDropsChanged = nextQueuedDrops.length !== prevQueuedDrops.length
+          || nextQueuedDrops.some((item, idx) => item.id !== prevQueuedDrops[idx]?.id)
         const groupUnchanged = this.snapshot.group !== undefined && groupEqual(this.snapshot.group, raw.group)
-        if (this.snapshot.status === 'ready' && groupUnchanged && !entriesRec.changed && !handoffsRec.changed && !userAsksRec.changed) {
+        if (
+          this.snapshot.status === 'ready'
+          && groupUnchanged
+          && !entriesRec.changed
+          && !handoffsRec.changed
+          && !userAsksRec.changed
+          && !queuedSendsChanged
+          && !queuedDropsChanged
+        ) {
           this.idlePolls += 1
           return
         }
         this.idlePolls = 0
+        const finalQueuedSends = queuedSendsChanged ? nextQueuedSends : prevQueuedSends
+        const finalQueuedDrops = queuedDropsChanged ? nextQueuedDrops : prevQueuedDrops
         this.snapshot = {
           status: 'ready',
           group: groupUnchanged ? this.snapshot.group : raw.group,
           entries: entriesRec.items,
           ...(handoffsRec.items === undefined ? {} : { handoffs: handoffsRec.items }),
           ...(userAsksRec.items === undefined ? {} : { userAsks: userAsksRec.items }),
+          ...(finalQueuedSends.length > 0 ? { queuedSends: finalQueuedSends } : {}),
+          ...(finalQueuedDrops.length > 0 ? { queuedDrops: finalQueuedDrops } : {}),
           fetchedAt: Date.now(),
         }
         this.emit()

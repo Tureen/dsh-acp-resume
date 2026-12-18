@@ -37,7 +37,7 @@ import { ChatSettings, ChatSettingsForm } from './ChatSettings.tsx'
 import { TurnBlocks, omittedNotice, type ViewBlock } from './turn-blocks.tsx'
 import { PlanPanel, UsageBar, planVisible, usageVisible } from './turn-status.tsx'
 import type { TurnUsage } from '../turn-events.ts'
-import type { ChatDetailInjected, ChatSettingsActions, DetailSource, EventItem, FullEntry, PanelChat, PanelGroupPostFile, PanelGroupPostImage, RunningItem, TabInfoHook, TurnItem, UserPostItem } from './face.ts'
+import type { ChatDetailInjected, ChatSettingsActions, DetailSource, EventItem, FullEntry, PanelChat, PanelGroupPostFile, PanelGroupPostImage, PanelQueuedSend, RunningItem, TabInfoHook, TurnItem, UserPostItem } from './face.ts'
 import type { PanelCopyKey, PanelTranslate } from './locales.ts'
 
 /** The detail body's props: the injected face plus the framework's tab-info hook and the locale seat. */
@@ -251,6 +251,61 @@ const styles = {
     padding: '10px 16px 12px',
     borderTop: '0.5px solid var(--dsw-alias-border-l2)',
     background: 'var(--dsw-alias-bg-base)',
+  },
+  queueBar: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 4,
+    padding: '6px 10px',
+    borderRadius: 10,
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-alias-bg-layer-1)',
+    minWidth: 0,
+  },
+  queueBarHead: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 600,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-secondary)',
+  },
+  queueBarRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    minWidth: 0,
+    fontSize: FONT_SIZE_SMALL,
+    lineHeight: '18px',
+  },
+  queueBarPreview: {
+    flex: '1 1 auto',
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    color: 'var(--dsw-alias-label-primary)',
+    fontSize: FONT_SIZE_SMALL,
+  },
+  queueBarActions: {
+    flex: 'none',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+  },
+  queueBarActionBtn: {
+    border: 'none',
+    background: 'transparent',
+    padding: '1px 5px',
+    borderRadius: 4,
+    cursor: 'pointer',
+    fontFamily: 'inherit',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-secondary)',
+    whiteSpace: 'nowrap',
   },
   composerErrorRow: {
     display: 'flex',
@@ -1130,7 +1185,7 @@ const COMPOSER_SEND_ARROW = (
   </svg>
 )
 
-type ComposerMode = 'send' | 'resume' | 'steer' | 'steer-unsupported'
+type ComposerMode = 'send' | 'resume' | 'steer' | 'queue' | 'steer-unsupported'
 
 const DETAIL_IMAGE_ALLOWED_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 const DETAIL_IMAGE_MAX_BYTES = 5 * 1024 * 1024
@@ -1278,10 +1333,13 @@ function DetailComposer({
   chat,
   botDisplayName,
   inFlight,
+  allowQueuedFallback = false,
   usage,
   isLiveUsage = false,
   sendMessage,
   steerTurn,
+  onCancelQueued,
+  onAckQueuedDrop,
   uploadChatImage,
   uploadChatFile,
   openSession,
@@ -1295,6 +1353,7 @@ function DetailComposer({
   readonly chat: PanelChat
   readonly botDisplayName?: string
   readonly inFlight: boolean
+  readonly allowQueuedFallback?: boolean
   readonly usage?: TurnUsage
   readonly isLiveUsage?: boolean
   readonly sendMessage?: (
@@ -1309,7 +1368,17 @@ function DetailComposer({
     message: string,
     images?: readonly PanelGroupPostImage[],
     files?: readonly PanelGroupPostFile[],
-  ) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
+  ) => Promise<{
+    readonly queued: boolean
+    readonly messageId?: string
+    readonly deferredQueue?: true
+    readonly queuedItem?: PanelQueuedSend
+  }>
+  readonly onCancelQueued?: (chatId: string, queueId: string) => Promise<{
+    readonly cancelled: boolean
+    readonly item?: PanelQueuedSend
+  }>
+  readonly onAckQueuedDrop?: (chatId: string, dropId: string) => Promise<void>
   readonly uploadChatImage?: (
     chatId: string,
     input: { readonly name: string; readonly mimeType: string; readonly base64: string; readonly width?: number; readonly height?: number },
@@ -1572,10 +1641,113 @@ function DetailComposer({
     setStagedFiles(prev => prev.filter(item => item.id !== id))
   }, [])
 
-  const mode: ComposerMode = inFlight
-    ? (chat.steer === 'unsupported' || steerTurn === undefined ? 'steer-unsupported' : 'steer')
-    : (chat.active ? 'send' : 'resume')
-  const actionAvailable = mode === 'steer' ? steerTurn !== undefined : (mode === 'send' || mode === 'resume') ? sendMessage !== undefined : false
+  const [queueBusyIds, setQueueBusyIds] = useState<ReadonlySet<string>>(() => new Set())
+  const handledQueuedDropIdsRef = useRef<Set<string>>(new Set())
+
+  const restoreQueuedItemIntoComposer = useCallback((item: {
+    readonly text: string
+    readonly images?: readonly PanelGroupPostImage[]
+    readonly files?: readonly PanelGroupPostFile[]
+  }, onlyWhenEmpty: boolean) => {
+    if (!onlyWhenEmpty || draftRef.current.trim() === '') {
+      setDraft(item.text)
+      queueMicrotask(() => { inputRef.current?.focus() })
+    }
+    if (item.images !== undefined && item.images.length > 0) {
+      setStagedImages(prev => (onlyWhenEmpty && prev.length > 0 ? prev : item.images!.map((img, idx) => ({
+        id: `dqimg-${Date.now()}-${idx}-${imageSeqRef.current += 1}`,
+        name: img.name,
+        mimeType: img.mimeType ?? 'image/png',
+        previewUrl: detailImageCache.get(`${chatId}:${img.path}`) ?? '',
+        uploading: false,
+        uploaded: img,
+      }))))
+    }
+    if (item.files !== undefined && item.files.length > 0) {
+      setStagedFiles(prev => (onlyWhenEmpty && prev.length > 0 ? prev : item.files!.map((file, idx) => ({
+        id: `dqfile-${Date.now()}-${idx}-${imageSeqRef.current += 1}`,
+        name: file.name,
+        size: file.size,
+        uploading: false,
+        uploaded: file,
+      }))))
+    }
+  }, [chatId, setDraft])
+
+  const handleCancelQueued = useCallback(async (item: PanelQueuedSend) => {
+    if (onCancelQueued === undefined) return
+    setQueueBusyIds(prev => new Set(prev).add(item.id))
+    try {
+      await onCancelQueued(chatId, item.id)
+      onSubmitted()
+    } catch (err: unknown) {
+      setError(panelChatActionError(err, t))
+    } finally {
+      setQueueBusyIds(prev => {
+        const next = new Set(prev)
+        next.delete(item.id)
+        return next
+      })
+    }
+  }, [chatId, onCancelQueued, onSubmitted, t])
+
+  const handleEditQueued = useCallback(async (item: PanelQueuedSend) => {
+    if (onCancelQueued === undefined) return
+    setQueueBusyIds(prev => new Set(prev).add(item.id))
+    try {
+      const res = await onCancelQueued(chatId, item.id)
+      if (res.cancelled) {
+        restoreQueuedItemIntoComposer(res.item ?? item, false)
+        setError(undefined)
+      }
+      onSubmitted()
+    } catch (err: unknown) {
+      setError(panelChatActionError(err, t))
+    } finally {
+      setQueueBusyIds(prev => {
+        const next = new Set(prev)
+        next.delete(item.id)
+        return next
+      })
+    }
+  }, [chatId, onCancelQueued, onSubmitted, restoreQueuedItemIntoComposer, t])
+
+  useEffect(() => {
+    const drop = chat.queuedDrop
+    if (!allowQueuedFallback || drop === undefined) return
+    if (handledQueuedDropIdsRef.current.has(drop.id)) return
+    handledQueuedDropIdsRef.current.add(drop.id)
+    const first = drop.items[0]
+    if (first !== undefined) {
+      restoreQueuedItemIntoComposer(first, true)
+    }
+    const targetName = drop.targetName ?? botDisplayName ?? chat.label ?? chat.title ?? shortChatId(chatId)
+    const message = drop.reason === 'turn-aborted'
+      ? t('roomQueueDropAborted', { target: targetName })
+      : drop.reason === 'member-removed' || drop.reason === 'group-deleted'
+        ? t('roomQueueDropRemoved', { target: targetName })
+        : t('roomQueueDropError', { target: targetName })
+    setError({ message })
+    if (onAckQueuedDrop !== undefined) {
+      void onAckQueuedDrop(chatId, drop.id).then(() => { onSubmitted() }, () => {})
+    }
+  }, [allowQueuedFallback, botDisplayName, chat.label, chat.queuedDrop, chat.title, chatId, onAckQueuedDrop, onSubmitted, restoreQueuedItemIntoComposer, t])
+
+  const hasStagedAttachments = stagedImages.length > 0 || stagedFiles.length > 0
+  const mode: ComposerMode = !inFlight
+    ? (chat.active ? 'send' : 'resume')
+    : steerTurn === undefined
+      ? 'steer-unsupported'
+      : allowQueuedFallback && (chat.steer === 'unsupported' || (hasStagedAttachments && chat.steerWithAttachments !== true))
+        ? 'queue'
+        : chat.steer === 'unsupported'
+          ? 'steer-unsupported'
+          : 'steer'
+  const actionAvailable = mode === 'steer' || mode === 'queue'
+    ? steerTurn !== undefined
+    : (mode === 'send' || mode === 'resume')
+      ? sendMessage !== undefined
+      : false
   const inputDisabled = submitting || mode === 'steer-unsupported' || !actionAvailable
   const hasUploadingAttachment = stagedImages.some(img => img.uploading) || stagedFiles.some(f => f.uploading)
   const hasReadyImage = stagedImages.some(img => img.uploaded !== undefined)
@@ -1626,7 +1798,7 @@ function DetailComposer({
       setStagedFiles([])
     }
     try {
-      if (mode === 'steer') {
+      if (mode === 'steer' || mode === 'queue') {
         if (steerTurn === undefined) return
         // D162: Clear draft & attachments immediately on send so the composer never double-displays while RPC is in flight.
         clearComposerOptimistically()
@@ -1657,7 +1829,7 @@ function DetailComposer({
       }
       onSubmitted()
     } catch (err: unknown) {
-      if (mode !== 'steer') onSendFailed?.()
+      if (mode !== 'steer' && mode !== 'queue') onSendFailed?.()
       const errDisplay = panelChatActionError(err, t)
       if (clearedOptimistically) {
         if (sendSeq !== undefined && latestDetailSendSeqByDraftKey.get(savedDraftKey) !== sendSeq) return
@@ -1729,6 +1901,48 @@ function DetailComposer({
             ) : undefined}
             t={t}
           />
+        </div>
+      ) : null}
+      {allowQueuedFallback && (chat.queuedSends?.length ?? 0) > 0 ? (
+        <div style={styles.queueBar} data-detail-queue-bar="">
+          <div style={styles.queueBarHead}>
+            <span>{t('roomQueueBarLabel', { count: chat.queuedSends!.length })}</span>
+          </div>
+          {chat.queuedSends!.map(item => {
+            const attachCount = (item.images?.length ?? 0) + (item.files?.length ?? 0)
+            const cleanText = item.text.replace(/\s+/g, ' ').trim()
+            const previewText = cleanText !== ''
+              ? (attachCount > 0 ? `${cleanText} (${t('roomQueueItemWithAttachments', { count: attachCount })})` : cleanText)
+              : t('roomQueueItemAttachmentOnly', { count: Math.max(1, attachCount) })
+            const busy = queueBusyIds.has(item.id)
+            return (
+              <div key={item.id} style={styles.queueBarRow} data-queue-item={item.id}>
+                <span style={styles.queueBarPreview} title={cleanText || previewText}>{previewText}</span>
+                {onCancelQueued !== undefined ? (
+                  <span style={styles.queueBarActions}>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      style={styles.queueBarActionBtn}
+                      data-queue-edit={item.id}
+                      onClick={() => { void handleEditQueued(item) }}
+                    >
+                      {t('roomQueueEdit')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      style={styles.queueBarActionBtn}
+                      data-queue-cancel={item.id}
+                      onClick={() => { void handleCancelQueued(item) }}
+                    >
+                      {t('roomQueueCancel')}
+                    </button>
+                  </span>
+                ) : null}
+              </div>
+            )
+          })}
         </div>
       ) : null}
       <div
@@ -1919,8 +2133,8 @@ function DetailComposer({
             type="button"
             style={{ ...styles.composerSubmit, ...(!canSubmit ? styles.composerSubmitDisabled : {}) }}
             data-composer-submit=""
-            aria-label={mode === 'steer' || mode === 'steer-unsupported' ? t('composerSteer') : t('composerSend')}
-            title={mode === 'steer' || mode === 'steer-unsupported' ? t('composerSteer') : t('composerSend')}
+            aria-label={mode === 'queue' ? t('composerQueueSubmit') : (mode === 'steer' || mode === 'steer-unsupported' ? t('composerSteer') : t('composerSend'))}
+            title={mode === 'queue' ? t('composerQueueSubmit') : (mode === 'steer' || mode === 'steer-unsupported' ? t('composerSteer') : t('composerSend'))}
             disabled={!canSubmit}
             onClick={() => { void submit() }}
           >
@@ -1933,7 +2147,7 @@ function DetailComposer({
         data-composer-dock=""
         data-live-usage={isLiveUsage && usageVisible(usage) ? '' : undefined}
       >
-        {steerAttachmentNotice !== undefined && error === undefined ? (
+        {mode !== 'queue' && steerAttachmentNotice !== undefined && error === undefined ? (
           <p role="status" style={{ ...styles.composerHint, color: 'var(--dsw-alias-state-error-primary)' }} data-detail-steer-attachment-notice="">
             {steerAttachmentNotice}
           </p>
@@ -1944,15 +2158,17 @@ function DetailComposer({
           <p style={styles.composerHint} data-composer-unsupported="">{t('composerSteerUnsupported')}</p>
         ) : (
           <p style={styles.composerHint} data-composer-hint="">
-            {t(mode === 'steer'
-              ? 'composerHintSteer'
-              : chat.direct === true && chat.ownerSessionId !== undefined
-                ? 'composerHintSendDirect'
-                : botDisplayName !== undefined
-                  ? (chat.groupId !== undefined ? 'composerHintBotGroupSync' : 'composerHintBotSolo')
-                  : syncOwner
-                    ? 'composerHintSendSync'
-                    : 'composerHintSend')}
+            {t(mode === 'queue'
+              ? 'composerQueueHint'
+              : mode === 'steer'
+                ? 'composerHintSteer'
+                : chat.direct === true && chat.ownerSessionId !== undefined
+                  ? 'composerHintSendDirect'
+                  : botDisplayName !== undefined
+                    ? (chat.groupId !== undefined ? 'composerHintBotGroupSync' : 'composerHintBotSolo')
+                    : syncOwner
+                      ? 'composerHintSendSync'
+                      : 'composerHintSend')}
           </p>
         )}
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flex: 'none' }}>
@@ -2026,7 +2242,17 @@ export interface ChatDetailBodyProps {
     message: string,
     images?: readonly PanelGroupPostImage[],
     files?: readonly PanelGroupPostFile[],
-  ) => Promise<{ readonly queued: boolean; readonly messageId?: string }>
+  ) => Promise<{
+    readonly queued: boolean
+    readonly messageId?: string
+    readonly deferredQueue?: true
+    readonly queuedItem?: PanelQueuedSend
+  }>
+  readonly onCancelQueued?: (chatId: string, queueId: string) => Promise<{
+    readonly cancelled: boolean
+    readonly item?: PanelQueuedSend
+  }>
+  readonly onAckQueuedDrop?: (chatId: string, dropId: string) => Promise<void>
   readonly uploadChatImage?: (
     chatId: string,
     input: { readonly name: string; readonly mimeType: string; readonly base64: string; readonly width?: number; readonly height?: number },
@@ -2061,7 +2287,7 @@ export interface ChatDetailBodyProps {
  * `main` full-width monitor (`readOnly: true`, zero write controls).
  */
 export function ChatDetailBody({
-  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, groupNameOverride, breadcrumb, headerAction, headerSubbar, extraMenuEntries, onExtraMenuSelect, settings, currentSessionId, sendMessage, steerTurn, uploadChatImage, uploadChatFile, readChatImage, openSession, close, purge, closeTab, onOpenSidebarFile, onPreviewFile, onPreviewAttachment, onOpenWorkspacePath, floatingRunningAnchor, onCrossChatSendFailed, follow, tabSignal, tabVisible, t,
+  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, groupNameOverride, breadcrumb, headerAction, headerSubbar, extraMenuEntries, onExtraMenuSelect, settings, currentSessionId, sendMessage, steerTurn, onCancelQueued, onAckQueuedDrop, uploadChatImage, uploadChatFile, readChatImage, openSession, close, purge, closeTab, onOpenSidebarFile, onPreviewFile, onPreviewAttachment, onOpenWorkspacePath, floatingRunningAnchor, onCrossChatSendFailed, follow, tabSignal, tabVisible, t,
 }: ChatDetailBodyProps): ReactNode {
   const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot)
   // At most ONE turn's process timeline is expanded across the whole conversation (D62 / D77 / D101-D).
@@ -2764,10 +2990,13 @@ export function ChatDetailBody({
           chat={chat}
           botDisplayName={isCompactBotHeader ? titleOverride : undefined}
           inFlight={inFlightSince !== undefined}
+          allowQueuedFallback={allowStandaloneDirect}
           usage={dockUsage}
           isLiveUsage={liveUsage !== undefined}
           sendMessage={sendMessage}
           steerTurn={steerTurn}
+          onCancelQueued={onCancelQueued}
+          onAckQueuedDrop={onAckQueuedDrop}
           uploadChatImage={uploadChatImage}
           uploadChatFile={uploadChatFile}
           openSession={openSession}

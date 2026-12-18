@@ -93,6 +93,20 @@ export function chatEqual(a: PanelChat, b: PanelChat): boolean {
     && a.effectiveCapabilities?.mcpHttp === b.effectiveCapabilities?.mcpHttp
     && a.effectiveCapabilities?.mcp === b.effectiveCapabilities?.mcp
     && latestTurnEqual(a.latestTurn, b.latestTurn)
+    && queuedSendsListEqual(a.queuedSends, b.queuedSends)
+    && a.queuedDrop?.id === b.queuedDrop?.id
+}
+
+function queuedSendsListEqual(
+  a: PanelChat['queuedSends'],
+  b: PanelChat['queuedSends'],
+): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i]!.id !== b[i]!.id) return false
+  }
+  return true
 }
 
 /** Two chat lists hold the same rows in the same order. */

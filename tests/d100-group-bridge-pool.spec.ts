@@ -429,14 +429,17 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
     await Promise.all(firstTurn.wakes)
     expect(pool.turnEntries(chatKiro.chatId).filter(e => e.kind === 'turn')).toHaveLength(1)
 
-    // Hold CodexBot in-flight, then explicitly `@CodexBot` -> must report `steer-unsupported` (never force-send)!
+    // Hold CodexBot in-flight, then explicitly `@CodexBot` -> D168 degrades unsupported steer into deferred queue (never force-sends)!
     writeFileSync(codexHold, 'hold')
     const codexTurn = pool.postToGroupRoom(group.id, '@CodexBot long codex turn')
     await waitUntil(() => existsSync(codexReady) && pool.chatInfo(chatCodex.chatId)?.inFlight !== undefined)
     const codexSteer = pool.postToGroupRoom(group.id, '@CodexBot try steer')
     expect(codexSteer.steeredChatIds).toEqual([])
     expect(codexSteer.wokenChatIds).toEqual([])
-    expect(codexSteer.skipped).toEqual([{ chatId: chatCodex.chatId, name: 'CodexBot', reason: 'steer-unsupported' }])
+    expect(codexSteer.queuedChatIds).toEqual([chatCodex.chatId])
+    expect(codexSteer.post).toBeUndefined()
+    // Cancel before releasing hold so the deferred turn doesn't race teardown
+    pool.cancelQueuedSend(chatCodex.chatId, codexSteer.queued[0]!.id)
     unlinkSync(codexHold)
     await Promise.all(codexTurn.wakes)
   })
