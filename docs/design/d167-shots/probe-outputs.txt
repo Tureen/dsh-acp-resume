@@ -1,0 +1,64 @@
+# budget(真 TurnLog,output = 各 text 块拼接,与 pool 写入一致;工具 rawOutput 为 'x' 填充)
+## 2.1.10(2094a64,8 KiB 预留)
+T20 25 tools x4KB + final 20K CJK | line=131064 outputTrunc=false final=CUT(head) 3979/20012 tools=25/25 elided=12 withOutput=13 interimKept=0/0 omitted={"dropped":0,"elided":12}
+T21 25 tools x4KB + final 21K CJK | line=131064 outputTrunc=false final=CUT(head) 2979/21012 tools=25/25 elided=12 withOutput=13 interimKept=0/0 omitted={"dropped":0,"elided":12}
+T22 25 tools x4KB + final 22K CJK | line=131065 outputTrunc=false final=CUT(head) 3345/22012 tools=25/25 elided=13 withOutput=12 interimKept=0/0 omitted={"dropped":0,"elided":13}
+T23 25 tools x4KB + final 23K CJK | line=131063 outputTrunc=false final=CUT(head) 3710/23012 tools=25/25 elided=14 withOutput=11 interimKept=0/0 omitted={"dropped":0,"elided":14}
+T24 25 tools x4KB + final 24K CJK | line=131064 outputTrunc=false final=CUT(head) 4076/24012 tools=25/25 elided=15 withOutput=10 interimKept=0/0 omitted={"dropped":0,"elided":15}
+T26 25 tools x4KB + final 26K CJK | line=131065 outputTrunc=false final=CUT(head) 3442/26012 tools=25/25 elided=16 withOutput=9 interimKept=0/0 omitted={"dropped":0,"elided":16}
+T26b 5 tools x0B + final 26K CJK | line=131062 outputTrunc=false final=CUT(head) 17239/26012 tools=5/5 elided=0 withOutput=5 interimKept=0/0 omitted={"dropped":0,"elided":0}
+T26c 3 interim 2K + 10 tools + final 24K CJK | line=131064 outputTrunc=false final=CUT(head) 2749/24012 tools=10/10 elided=7 withOutput=3 interimKept=3/3 omitted={"dropped":0,"elided":7}
+A32 25 tools x4KB + final 32K ASCII | line=131064 outputTrunc=false final=CUT(head) 11211/32012 tools=25/25 elided=5 withOutput=20 interimKept=0/0 omitted={"dropped":0,"elided":5}
+S1 25 tools x4KB + final 4K CJK | line=131063 outputTrunc=false final=CUT(head) 3591/4012 tools=25/25 elided=0 withOutput=25 interimKept=0/0 omitted={"dropped":0,"elided":0}
+S2 25 tools x4KB + final 12K CJK | line=131063 outputTrunc=false final=CUT(head) 3785/12012 tools=25/25 elided=6 withOutput=19 interimKept=0/0 omitted={"dropped":0,"elided":6}
+S3 25 tools x4KB + final 16K CJK | line=131063 outputTrunc=false final=CUT(head) 3882/16012 tools=25/25 elided=9 withOutput=16 interimKept=0/0 omitted={"dropped":0,"elided":9}
+S4 25 tools x4KB + final 20K CJK | line=131064 outputTrunc=false final=CUT(head) 3979/20012 tools=25/25 elided=12 withOutput=13 interimKept=0/0 omitted={"dropped":0,"elided":12}
+S5 25 tools x4KB + final 30K CJK | line=131065 outputTrunc=false final=CUT(head) 3539/30012 tools=25/25 elided=19 withOutput=6 interimKept=0/0 omitted={"dropped":0,"elided":19}
+S6 20 tools x4KB + 3 interim 2K CJK + final 12K CJK | line=131064 outputTrunc=false final=CUT(head) 3067/12012 tools=20/20 elided=9 withOutput=11 interimKept=3/3 omitted={"dropped":0,"elided":9}
+S7 60 tools x800B + final 12K CJK | line=131062 outputTrunc=false final=CUT(head) 11064/12012 tools=60/60 elided=0 withOutput=60 interimKept=0/0 omitted={"dropped":0,"elided":0}
+S8 200 tools x0B + final 12K CJK | line=118033 outputTrunc=false final=whole tools=200/200 elided=0 withOutput=200 interimKept=0/0 omitted=null
+## 2.1.11(2f8991a,48 KiB 预留)
+T20 25 tools x4KB + final 20K CJK | line=131065 outputTrunc=false final=CUT(head) 17636/20012 tools=25/25 elided=22 withOutput=3 interimKept=0/0 omitted={"dropped":0,"elided":22}
+T21 25 tools x4KB + final 21K CJK | line=131065 outputTrunc=false final=CUT(head) 16636/21012 tools=25/25 elided=22 withOutput=3 interimKept=0/0 omitted={"dropped":0,"elided":22}
+T22 25 tools x4KB + final 22K CJK | line=131063 outputTrunc=false final=CUT(head) 17001/22012 tools=25/25 elided=23 withOutput=2 interimKept=0/0 omitted={"dropped":0,"elided":23}
+T23 25 tools x4KB + final 23K CJK | line=131064 outputTrunc=false final=CUT(head) 17367/23012 tools=25/25 elided=24 withOutput=1 interimKept=0/0 omitted={"dropped":0,"elided":24}
+T24 25 tools x4KB + final 24K CJK | line=131065 outputTrunc=false final=CUT(head) 17733/24012 tools=25/25 elided=25 withOutput=0 interimKept=0/0 omitted={"dropped":0,"elided":25}
+T26 25 tools x4KB + final 26K CJK | line=131063 outputTrunc=false final=CUT(head) 16379/26012 tools=25/25 elided=25 withOutput=0 interimKept=0/0 omitted={"dropped":0,"elided":25}
+T26b 5 tools x0B + final 26K CJK | line=131062 outputTrunc=false final=CUT(head) 17239/26012 tools=5/5 elided=0 withOutput=5 interimKept=0/0 omitted={"dropped":0,"elided":0}
+T26c 3 interim 2K + 10 tools + final 24K CJK | line=131063 outputTrunc=false final=CUT(head) 13616/24012 tools=0/10 elided=0 withOutput=0 interimKept=0/3 omitted={"dropped":13,"elided":0}
+A32 25 tools x4KB + final 32K ASCII | line=127279 outputTrunc=false final=whole tools=25/25 elided=11 withOutput=14 interimKept=0/0 omitted={"dropped":0,"elided":11}
+S1 25 tools x4KB + final 4K CJK | line=128200 outputTrunc=false final=whole tools=25/25 elided=1 withOutput=24 interimKept=0/0 omitted={"dropped":0,"elided":1}
+S2 25 tools x4KB + final 12K CJK | line=127037 outputTrunc=false final=whole tools=25/25 elided=13 withOutput=12 interimKept=0/0 omitted={"dropped":0,"elided":13}
+S3 25 tools x4KB + final 16K CJK | line=130552 outputTrunc=false final=whole tools=25/25 elided=18 withOutput=7 interimKept=0/0 omitted={"dropped":0,"elided":18}
+S4 25 tools x4KB + final 20K CJK | line=131065 outputTrunc=false final=CUT(head) 17636/20012 tools=25/25 elided=22 withOutput=3 interimKept=0/0 omitted={"dropped":0,"elided":22}
+S5 25 tools x4KB + final 30K CJK | line=131063 outputTrunc=false final=CUT(head) 13614/30012 tools=0/25 elided=0 withOutput=0 interimKept=0/0 omitted={"dropped":25,"elided":0}
+S6 20 tools x4KB + 3 interim 2K CJK + final 12K CJK | line=129192 outputTrunc=false final=whole tools=20/20 elided=16 withOutput=4 interimKept=3/3 omitted={"dropped":0,"elided":16}
+S7 60 tools x800B + final 12K CJK | line=130673 outputTrunc=false final=whole tools=60/60 elided=4 withOutput=56 interimKept=0/0 omitted={"dropped":0,"elided":4}
+S8 200 tools x0B + final 12K CJK | line=118033 outputTrunc=false final=whole tools=200/200 elided=0 withOutput=200 interimKept=0/0 omitted=null
+
+# cliff(jsdom,GroupRoomView 渲染同一条 TurnLog 记录;STAGE-n-MARK = 中间正文,END = 末段结尾)
+## 2.1.10
+C1 3x2K interim + 10 tools + final 24K CJK focus=false | disk: tools=10/10 texts=4/4 omitted={"dropped":0,"elided":7} | view: END=false interimShown=3/3 tailOmitted=true toolRows=10
+C2 3x2K interim + 10 tools + final 12K CJK focus=false | disk: tools=10/10 texts=4/4 omitted={"dropped":0,"elided":0} | view: END=false interimShown=3/3 tailOmitted=true toolRows=10
+C1 3x2K interim + 10 tools + final 24K CJK focus=true | disk: tools=10/10 texts=4/4 omitted={"dropped":0,"elided":7} | view: END=false interimShown=3/3 tailOmitted=false toolRows=0
+C2 3x2K interim + 10 tools + final 12K CJK focus=true | disk: tools=10/10 texts=4/4 omitted={"dropped":0,"elided":0} | view: END=false interimShown=3/3 tailOmitted=false toolRows=0
+## 2.1.11
+C1 3x2K interim + 10 tools + final 24K CJK focus=false | disk: tools=0/10 texts=1/4 omitted={"dropped":13,"elided":0} | view: END=true interimShown=0/3 tailOmitted=false toolRows=0
+C2 3x2K interim + 10 tools + final 12K CJK focus=false | disk: tools=10/10 texts=4/4 omitted={"dropped":0,"elided":5} | view: END=true interimShown=3/3 tailOmitted=false toolRows=10
+C1 3x2K interim + 10 tools + final 24K CJK focus=true | disk: tools=0/10 texts=1/4 omitted={"dropped":13,"elided":0} | view: END=true interimShown=0/3 tailOmitted=false toolRows=0
+C2 3x2K interim + 10 tools + final 12K CJK focus=true | disk: tools=10/10 texts=4/4 omitted={"dropped":0,"elided":5} | view: END=true interimShown=3/3 tailOmitted=false toolRows=0
+
+# resolve/hydrate 纯函数边界(非重复 CJK 文本;F = 12K 末段,A = 2K 中间段)
+a head-cut last, finalText full | resolved len=12004 truncated=false endsTAIL=true | hydratedSame=false | blocks=text(2004) tool text(12004) | runs=T(2004) P T(12004)
+b head-cut last, no finalText, multi text (legacy) | resolved len=12004 truncated=false endsTAIL=true | hydratedSame=false | blocks=text(2004) tool text(12004) | runs=T(2004) P T(12004)
+c single text head-cut, no finalText | resolved len=12004 truncated=false endsTAIL=true | hydratedSame=false | blocks=tool text(12004) | runs=P T(12004)
+d last tail-kept (memory >64K), finalText full | resolved len=12004 truncated=false endsTAIL=true | hydratedSame=false | blocks=text(2004) tool text(12004) | runs=T(2004) P T(12004)
+e last legacy true, finalText full | resolved len=12004 truncated=false endsTAIL=true | hydratedSame=false | blocks=text(2004) tool text(12004) | runs=T(2004) P T(12004)
+f last tail-kept, no finalText multi | resolved len=8000 truncated=true endsTAIL=true | hydratedSame=true | blocks=text(2004) tool text(8000,tail) | runs=T(2004) P T(8000,tail)
+g middle tail-cut only | resolved len=12004 truncated=false endsTAIL=true | hydratedSame=true | blocks=text(1000,tail) tool text(12004) | runs=T(1000,tail) P T(12004)
+h final dropped on disk (only interim left) | resolved len=2004 truncated=false endsTAIL=false | hydratedSame=true | blocks=text(2004) tool | runs=T(2004) P
+i trailing empty text after final | resolved len=12004 truncated=false endsTAIL=true | hydratedSame=false | blocks=text(2004) tool text(12004) text(2) | runs=T(2004) P T(12004)
+j 40K reply, output+finalText clipped 32768 | resolved len=32768 truncated=true endsTAIL=false | hydratedSame=false | blocks=text(2004) tool text(32768,head) | runs=T(2004) P T(32768,head)
+k legacy 40K: finalText 32768 no flag, outputTruncated | resolved len=32768 truncated=true endsTAIL=false | hydratedSame=false | blocks=text(2004) tool text(32768,head) | runs=T(2004) P T(32768,head)
+l output trunc but final short & intact | resolved len=12004 truncated=false endsTAIL=true | hydratedSame=true | blocks=text(30000) tool text(12004) | runs=T(30000) P T(12004)
+m steer between text blocks | resolved len=12004 truncated=false endsTAIL=true | hydratedSame=false | blocks=text(2004) steer text(12004) | runs=T(14008)

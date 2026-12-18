@@ -1,0 +1,29 @@
+const fs = await import('node:fs')
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+const task = await useTaskSpace('d167 verify')
+const page = task.page('p1')
+const res = {}
+const pills = await page.evaluate(() => [...document.querySelectorAll('[data-room-member-pill]')].map(p => p.getAttribute('data-room-member-pill') + ':' + p.getAttribute('data-room-member-action')))
+res.pills = pills.map(p => p.slice(-14))
+const id = pills.map(p => p.split(':')[0]).find(c => c.endsWith('d7a258'))
+await page.click(`loc=css:[data-room-member-pill="${id}"]`)
+await sleep(1500)
+res.afterClick = await page.evaluate(() => ({ focus: !!document.querySelector('[data-focus-direct], [data-room-focus]'), placeholder: document.querySelector('[data-room-input]')?.getAttribute('placeholder') }))
+if (!/直接发给/.test(res.afterClick.placeholder ?? '')) { await page.click(`loc=css:[data-room-member-pill="${id}"]`).catch(() => {}); await sleep(1500); res.afterClick2 = await page.evaluate(() => document.querySelector('[data-room-input]')?.getAttribute('placeholder')) }
+async function findCard(seq) {
+  for (let i = 0; i < 80; i += 1) {
+    const ok = await page.evaluate((seq) => { const c = document.querySelector('[data-room-reply="' + seq + '"]'); if (c) { c.scrollIntoView({ block: 'center' }); return true } const sc = document.querySelector('[data-room-scroll]'); if (sc) sc.scrollTop = Math.max(0, sc.scrollTop - 600); return false }, seq)
+    if (ok) { await sleep(500); return true }
+    await sleep(120)
+  }
+  return false
+}
+res.found = await findCard(53)
+await sleep(2500)
+res.focusCard = await page.evaluate(() => {
+  const c = document.querySelector('[data-room-reply="53"]'); if (!c) return null
+  const t = c.textContent ?? ''
+  return { len: t.length, hasP0: t.includes('请确认上述 P0 范围'), hasEnd: t.includes('或直接进入分模块实施'), tailOmitted: !!c.querySelector('[data-tail-omitted]') || t.includes('后文已省略'), chrono: !!c.querySelector('[data-room-chronological]'), runs: c.querySelectorAll('[data-room-reply-full]').length }
+})
+fs.writeFileSync('/tmp/d167/r2-out.json', JSON.stringify(res, null, 1))
+console.log(JSON.stringify(res, null, 1))

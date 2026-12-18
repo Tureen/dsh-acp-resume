@@ -1,0 +1,174 @@
+# 用户本机 grp-93c019d6965f 只读拷入隔离 DSH(后端改 mock,不启动真 agy),只记布尔与长度,不落正文
+# seq53:群日志 output 12456 字 / finalText 12147 字;盘上轮日志末段 text 块 8262 字 truncated:'head'
+## r1 群房间:折叠 / 复制 / 展开
+{
+ "found53": true,
+ "collapsed": {
+  "len": 426,
+  "hasP0": false,
+  "hasEnd": false,
+  "tailOmitted": false,
+  "headOmitted": false
+ },
+ "copied": [
+  {
+   "len": 12147,
+   "hasEnd": true,
+   "hasP0": true
+  }
+ ],
+ "toggle": "process-toggle",
+ "expanded": {
+  "len": 13858,
+  "hasP0": true,
+  "hasEnd": true,
+  "tailOmitted": false,
+  "headOmitted": false
+ },
+ "expandedChrono": {
+  "len": 13761,
+  "hasEnd": true,
+  "tools": 0
+ }
+}## r2 穿透直聊(placeholder 已脱敏)
+{
+ "pills": [
+  "608d7a258:open",
+  "62e97b3e5:open"
+ ],
+ "afterClick": {
+  "focus": false,
+  "placeholder": "直接发给 <Bot>…"
+ },
+ "found": true,
+ "focusCard": {
+  "len": 7801,
+  "hasP0": true,
+  "hasEnd": true,
+  "tailOmitted": false,
+  "chrono": true,
+  "runs": 4
+ }
+}## r3 7 段末段正文抽样(各 10 个连续汉字)在三处视图是否出现
+{
+ "snippetsCount": 7,
+ "focus": [
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true
+ ],
+ "placeholder": "输入消息，或用 @ 指定",
+ "collapsed": [
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false
+ ],
+ "expanded": [
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true
+ ]
+}
+# r4 流式 vs 结算:long-agent(25 个工具各 4 KB 输出 + 12,022 字非重复 CJK 末段,发完后 hold)
+{
+ "streamedChars": 12022,
+ "runningCards": [
+  "long len=12314"
+ ],
+ "liveCollapsed": {
+  "start": true,
+  "end": true,
+  "snips": [
+   true,
+   true,
+   true,
+   true,
+   true
+  ],
+  "tailOmitted": false,
+  "headOmitted": false
+ },
+ "liveExpanded": {
+  "start": true,
+  "end": true,
+  "snips": [
+   true,
+   true,
+   true,
+   true,
+   true
+  ],
+  "tailOmitted": false,
+  "headOmitted": false
+ },
+ "settledSeq": "7",
+ "settledCollapsed": {
+  "start": true,
+  "end": false,
+  "snips": [
+   true,
+   true,
+   true,
+   true,
+   true
+  ],
+  "tailOmitted": false,
+  "headOmitted": false
+ },
+ "copied": [
+  {
+   "len": 12022,
+   "equalFinal": true,
+   "end": true
+  }
+ ],
+ "settledExpanded": {
+  "start": true,
+  "end": true,
+  "snips": [
+   true,
+   true,
+   true,
+   true,
+   true
+  ],
+  "tailOmitted": false,
+  "headOmitted": false
+ },
+ "disk": {
+  "lineBytes": 126988,
+  "tools": 25,
+  "elided": 19,
+  "lastText": {
+   "len": 12022,
+   "truncated": null,
+   "equalFinal": true
+  },
+  "omitted": {
+   "dropped": 0,
+   "elided": 19
+  },
+  "outputLen": 12028
+ },
+ "groupLog": {
+  "outputLen": 12028,
+  "finalTextLen": 12022,
+  "finalEqual": true,
+  "flags": {
+   "outputTruncated": null,
+   "finalTextTruncated": null
+  }
+ }
+}

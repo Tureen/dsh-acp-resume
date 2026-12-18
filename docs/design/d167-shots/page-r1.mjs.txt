@@ -1,0 +1,44 @@
+const fs = await import('node:fs')
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+const task = await useTaskSpace('d167 verify')
+const page = task.page('p1')
+await page.goto('http://127.0.0.1:63468/?token=REDACTED')
+await page.waitForFunction(() => document.body.innerText.length > 50, undefined, { timeout: 20000 })
+for (const sel of ['loc=role:button[name="继续"]', 'loc=css:button[aria-label="关闭"]']) { try { await page.click(sel, { timeout: 2500 }); await page.waitForSelector(sel, { state: 'hidden', timeout: 2500 }) } catch {} }
+await page.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false })
+if (!(await page.evaluate(() => document.body.innerText.includes('长回复群')))) await page.click('loc=css:button[aria-label="Bot 群组"]')
+await page.waitForFunction(() => document.body.innerText.includes('长回复群'), undefined, { timeout: 15000 })
+await page.evaluate(() => {
+  window.__copied = []
+  try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async t => { window.__copied.push(t) }, readText: async () => '' } }) } catch (e) { window.__clipErr = String(e) }
+})
+const res = {}
+const probeCard = (sel) => page.evaluate((sel) => {
+  const c = document.querySelector(sel)
+  if (!c) return null
+  const t = c.textContent ?? ''
+  return { len: t.length, hasP0: t.includes('请确认上述 P0 范围'), hasEnd: t.includes('或直接进入分模块实施'), tailOmitted: !!c.querySelector('[data-tail-omitted]') || t.includes('后文已省略'), headOmitted: !!c.querySelector('[data-head-omitted]') }
+}, sel)
+async function findCard(seq) {
+  for (let i = 0; i < 60; i += 1) {
+    const ok = await page.evaluate((seq) => { const c = document.querySelector('[data-room-reply="' + seq + '"]'); if (c) { c.scrollIntoView({ block: 'center' }); return true } const sc = document.querySelector('[data-room-scroll]'); if (sc) sc.scrollTop = Math.max(0, sc.scrollTop - 600); return false }, seq)
+    if (ok) { await sleep(400); return true }
+    await sleep(120)
+  }
+  return false
+}
+await page.click('loc=css:[data-group-row="grp-93c019d6965f"]')
+await page.waitForSelector('loc=css:[data-room-input]', { timeout: 15000 })
+await sleep(1500)
+res.found53 = await findCard(53)
+res.collapsed = await probeCard('[data-room-reply="53"]')
+await page.click('loc=css:[data-room-reply-copy="53"]').catch(e => { res.copyErr = String(e).slice(0, 80) })
+await sleep(500)
+res.copied = await page.evaluate(() => (window.__copied ?? []).map(t => ({ len: t.length, hasEnd: t.includes('或直接进入分模块实施'), hasP0: t.includes('请确认上述 P0 范围') })))
+const tog = await page.evaluate(() => { const c = document.querySelector('[data-room-reply="53"]'); const b = c?.querySelector('[data-room-process-toggle]') ?? c?.querySelector('[data-room-expand-btn]'); if (b) { b.click(); return b.getAttribute('data-room-process-toggle') !== null ? 'process-toggle' : 'expand-btn' } return null })
+res.toggle = tog
+await sleep(2500)
+res.expanded = await probeCard('[data-room-reply="53"]')
+res.expandedChrono = await page.evaluate(() => { const c = document.querySelector('[data-room-reply="53"]'); const ch = c?.querySelector('[data-room-chronological]'); return ch ? { len: ch.textContent.length, hasEnd: ch.textContent.includes('或直接进入分模块实施'), tools: ch.querySelectorAll('[data-tool-row], [data-turn-tool]').length } : null })
+fs.writeFileSync('/tmp/d167/r1-out.json', JSON.stringify(res, null, 1))
+console.log(JSON.stringify(res, null, 1))

@@ -1,0 +1,36 @@
+#!/usr/bin/env node
+// D167 probe agent: 25 tool calls (4 KB output each), then a 12K-char non-repeating CJK final answer streamed in chunks;
+// holds the prompt open while /tmp/d167/hold/long exists (after the text is fully streamed), then ends the turn.
+import { createInterface } from 'node:readline'
+import { existsSync, writeFileSync } from 'node:fs'
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
+const send = m => process.stdout.write(JSON.stringify(m) + '\n')
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+let seed = 23
+const rnd = (n, p) => { let x = p; while (x.length < n) { seed = (seed * 1103515245 + 12345) % 2147483648; x += String.fromCharCode(0x4e00 + (seed % 3000)) } return x }
+let n = 0
+const upd = (sid, update) => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update } })
+rl.on('line', async line => {
+  const s = line.trim(); if (!s) return
+  const { id, method, params } = JSON.parse(s)
+  if (method === 'initialize') return send({ jsonrpc: '2.0', id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: false, embeddedContext: true } } } })
+  if (method === 'session/new') return send({ jsonrpc: '2.0', id, result: { sessionId: 'long-' + (++n) + '-' + process.pid } })
+  if (method === 'session/load') return send({ jsonrpc: '2.0', id, result: {} })
+  if (method === 'session/prompt') {
+    seed = 23
+    const sid = params.sessionId
+    upd(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '先做调研。' } })
+    for (let i = 0; i < 25; i += 1) {
+      upd(sid, { sessionUpdate: 'tool_call', toolCallId: `t${i}`, title: `Read spec-${i}.md`, kind: 'read', status: 'in_progress', rawInput: { path: `docs/spec-${i}.md` } })
+      upd(sid, { sessionUpdate: 'tool_call_update', toolCallId: `t${i}`, status: 'completed', rawOutput: { text: 'r'.repeat(4096) }, content: [{ type: 'content', content: { type: 'text', text: 'x'.repeat(4096) } }] })
+      await sleep(10)
+    }
+    const final = rnd(12000, 'LIVE-START ') + '\n\n请确认上述 P0 范围 LIVE-END'
+    for (let off = 0; off < final.length; off += 200) { upd(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: final.slice(off, off + 200) } }); await sleep(20) }
+    writeFileSync('/tmp/d167/hold/long.streamed', String(final.length))
+    while (existsSync('/tmp/d167/hold/long')) await sleep(50)
+    return send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } })
+  }
+  if (method === 'session/cancel') return
+  if (id !== undefined) send({ jsonrpc: '2.0', id, result: {} })
+})

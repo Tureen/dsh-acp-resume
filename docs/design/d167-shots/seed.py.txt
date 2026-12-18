@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""Seed D167 (read-only copy of the user's grp-93c019d6965f + its 2 members; backends rewritten to mock so nothing real spawns)
+plus 长回复群 with Bot 长文 on the mocklong probe agent."""
+import json, os, shutil, sys
+home = sys.argv[1]
+src = os.path.expanduser('~/.dsh/storages/acp-resume')
+dst = os.path.join(home, 'storages', 'acp-resume')
+for d in ('turns', 'groups', 'bots'): os.makedirs(os.path.join(dst, d), exist_ok=True)
+NODE = '/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin/node'
+MOCK = '/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-222/tests/mock-acp-server.ts'
+cwd = '/tmp/d167/ws'; os.makedirs(cwd, exist_ok=True)
+reg = json.load(open(os.path.join(src, 'registry.json'), encoding='utf-8'))
+G = 'grp-93c019d6965f'
+g = json.loads(json.dumps([x for x in reg['groups'] if x['id'] == G][0]))
+ids = [m['chatId'] for m in g['members']]
+sessions = []
+for s in reg['sessions']:
+    if s['chatId'] in ids:
+        s = dict(s); s.update({'backend': 'mockfast', 'command': NODE, 'args': [MOCK], 'cwd': cwd, 'remoteSessionId': ''})
+        s.pop('ownerSessionId', None); sessions.append(s)
+botIds = {s.get('botId') for s in sessions}
+bots = [dict(b, backend='mockfast', defaultCwd=cwd) for b in reg.get('bots', []) if b['id'] in botIds]
+g['defaultCwd'] = cwd
+shutil.copy2(os.path.join(src, 'groups', G + '.jsonl'), os.path.join(dst, 'groups', G + '.jsonl'))
+shutil.copytree(os.path.join(src, 'groups', G), os.path.join(dst, 'groups', G))
+for c in ids:
+    f = os.path.join(src, 'turns', c + '.jsonl')
+    if os.path.exists(f): shutil.copy2(f, os.path.join(dst, 'turns', c + '.jsonl'))
+now = 1797800000000
+bots.append({'id': 'bot-00000000long', 'name': '长文', 'purpose': 'p', 'backend': 'mocklong', 'defaultCwd': cwd, 'createdAt': now, 'updatedAt': now})
+lc = 'chat-00000000-0000-0000-0000-00000000long'
+sessions.append({'chatId': lc, 'remoteSessionId': '', 'cwd': cwd, 'backend': 'mocklong', 'direct': True, 'botId': 'bot-00000000long', 'label': '长文', 'command': NODE, 'args': ['/tmp/d167/long-agent.mjs'], 'lastActive': now, 'sessionStartedAt': now, 'turnCount': 0})
+groups = [g, {'id': 'grp-0000000d167a', 'name': '长回复群', 'defaultCwd': cwd, 'hostChatId': lc, 'members': [{'chatId': lc}], 'revision': 1, 'createdAt': now, 'updatedAt': now}]
+open(os.path.join(dst, 'groups', 'grp-0000000d167a.jsonl'), 'w').close()
+json.dump({'version': 1, 'sessions': sessions, 'rosters': {}, 'bots': bots, 'groups': groups}, open(os.path.join(dst, 'registry.json'), 'w'), ensure_ascii=False)
+print('seeded', len(bots), 'bots', len(sessions), 'chats', len(groups), 'groups; members', [c[-6:] for c in ids])

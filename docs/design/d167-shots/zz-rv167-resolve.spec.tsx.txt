@@ -1,0 +1,32 @@
+// 头部 = tests/d166-long-reply-truncation.spec.tsx 第 1..206 行,此处只列新增部分
+import { writeFileSync as __wf } from 'node:fs'
+import { resolveAuthoritativeFinalReply, hydrateChronologicalBlocks, splitChronologicalRuns } from '../src/client/GroupRoomView.tsx'
+const LOG: string[] = []
+const show = (label: string, rawBlocks: any[], p: Record<string, unknown>) => {
+  const r = resolveAuthoritativeFinalReply({ rawBlocks, output: '', ...p } as any)
+  const h = hydrateChronologicalBlocks(rawBlocks, r)
+  const runs = splitChronologicalRuns(h)
+  LOG.push(`${label} | resolved len=${r.text.length} truncated=${r.truncated} endsTAIL=${r.text.endsWith('TAIL')} | hydratedSame=${h === rawBlocks} | blocks=${h.map((b: any) => b.kind === 'text' ? `text(${b.text.length}${b.truncated ? ',' + b.truncated : ''})` : b.kind).join(' ')} | runs=${runs.map((x: any) => x.kind === 'text' ? `T(${x.text.length}${x.truncated ? ',' + x.truncated : ''})` : 'P').join(' ')}`)
+}
+it('rv167 resolve/hydrate edge cases', () => {
+  const tool = { kind: 'tool', toolCallId: 't', status: 'completed', title: 'x' }
+  let seed = 7
+  const rnd = (n: number, p: string) => { let x = p; while (x.length < n) { seed = (seed * 1103515245 + 12345) % 2147483648; x += String.fromCharCode(0x4e00 + (seed % 3000)) } return x }
+  const A = rnd(2000, 'STAGE ') + 'AEND', F = rnd(12000, 'FINAL-START ') + 'TAIL'
+  const out = A + F
+  show('a head-cut last, finalText full', [{ kind: 'text', text: A }, tool, { kind: 'text', text: F.slice(0, 8000), truncated: 'head' }], { finalText: F, output: out })
+  show('b head-cut last, no finalText, multi text (legacy)', [{ kind: 'text', text: A }, tool, { kind: 'text', text: F.slice(0, 8000), truncated: 'head' }], { output: out })
+  show('c single text head-cut, no finalText', [tool, { kind: 'text', text: F.slice(0, 8000), truncated: 'head' }], { output: F })
+  show('d last tail-kept (memory >64K), finalText full', [{ kind: 'text', text: A }, tool, { kind: 'text', text: F.slice(-8000), truncated: 'tail' }], { finalText: F, output: out })
+  show('e last legacy true, finalText full', [{ kind: 'text', text: A }, tool, { kind: 'text', text: F.slice(-8000), truncated: true }], { finalText: F, output: out })
+  show('f last tail-kept, no finalText multi', [{ kind: 'text', text: A }, tool, { kind: 'text', text: F.slice(-8000), truncated: 'tail' }], { output: out })
+  show('g middle tail-cut only', [{ kind: 'text', text: A.slice(-1000), truncated: 'tail' }, tool, { kind: 'text', text: F }], { finalText: F, output: out })
+  show('h final dropped on disk (only interim left)', [{ kind: 'text', text: A }, tool], { finalText: F, output: out })
+  show('i trailing empty text after final', [{ kind: 'text', text: A }, tool, { kind: 'text', text: F.slice(0, 8000), truncated: 'head' }, { kind: 'text', text: '  ' }], { finalText: F, output: out })
+  show('j 40K reply, output+finalText clipped 32768', [{ kind: 'text', text: A }, tool, { kind: 'text', text: 'G'.repeat(16000), truncated: 'head' }], { finalText: 'G'.repeat(32768), finalTextTruncated: true, output: (A + 'G'.repeat(40000)).slice(0, 32768), outputTruncated: true })
+  show('k legacy 40K: finalText 32768 no flag, outputTruncated', [{ kind: 'text', text: A }, tool, { kind: 'text', text: 'G'.repeat(16000), truncated: 'head' }], { finalText: 'G'.repeat(32768), output: (A + 'G'.repeat(40000)).slice(0, 32768), outputTruncated: true })
+  show('l output trunc but final short & intact', [{ kind: 'text', text: 'X'.repeat(30000) }, tool, { kind: 'text', text: F }], { finalText: F, output: ('X'.repeat(30000) + F).slice(0, 32768), outputTruncated: true })
+  show('m steer between text blocks', [{ kind: 'text', text: A }, { kind: 'steer', text: '插话', at: 5 }, { kind: 'text', text: F.slice(0, 8000), truncated: 'head' }], { finalText: F, output: out })
+  __wf('/tmp/d167/probe-resolve.txt', LOG.join('\n') + '\n')
+  expect(1).toBe(1)
+})

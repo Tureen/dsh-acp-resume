@@ -1,0 +1,49 @@
+const fs = await import('node:fs')
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+let seed = 23
+const rnd = (n, p) => { let x = p; while (x.length < n) { seed = (seed * 1103515245 + 12345) % 2147483648; x += String.fromCharCode(0x4e00 + (seed % 3000)) } return x }
+const final = rnd(12000, 'LIVE-START ') + '\n\n请确认上述 P0 范围 LIVE-END'
+const snippets = [0.05, 0.25, 0.5, 0.75, 0.95].map(f => final.slice(Math.floor(final.length * f), Math.floor(final.length * f) + 10))
+const task = await useTaskSpace('d167 verify')
+const page = task.page('p1')
+const res = {}
+const probe = (sel, snips) => page.evaluate(([sel, snips]) => { const els = [...document.querySelectorAll(sel)]; const c = els.at(-1); if (!c) return null; const t = c.textContent ?? ''; return { start: t.includes('LIVE-START'), end: t.includes('LIVE-END'), snips: snips.map(s => t.includes(s)), tailOmitted: !!c.querySelector('[data-tail-omitted]') || t.includes('后文已省略'), headOmitted: !!c.querySelector('[data-head-omitted]') || t.includes('前文已省略') } }, [sel, snips])
+try { fs.rmSync('/tmp/d167/hold/long.streamed') } catch {}
+fs.writeFileSync('/tmp/d167/hold/long', '')
+await page.click('loc=css:[data-group-row="grp-0000000d167a"]')
+await page.waitForFunction(() => !!document.querySelector('[data-room-input]') && !document.querySelector('[data-room-input]').disabled, undefined, { timeout: 15000 })
+await sleep(800)
+await page.fill('loc=css:[data-room-input]', '@长文 写一份完整长文')
+await page.click('loc=css:[data-room-send]')
+for (let i = 0; i < 200 && !fs.existsSync('/tmp/d167/hold/long.streamed'); i += 1) await sleep(100)
+res.streamedChars = fs.existsSync('/tmp/d167/hold/long.streamed') ? Number(fs.readFileSync('/tmp/d167/hold/long.streamed', 'utf8')) : null
+for (let i = 0; i < 100; i += 1) { if (await page.evaluate(() => !!document.querySelector('[data-room-running-card]'))) break; await sleep(200) }
+await sleep(2500)
+res.runningCards = await page.evaluate(() => [...document.querySelectorAll('[data-room-running-card]')].map(e => e.getAttribute('data-room-running-card').slice(-4) + ' len=' + e.textContent.length))
+res.runningAttrs = await page.evaluate(() => { const out = new Set(); for (const e of document.querySelectorAll('*')) for (const a of e.attributes) if (/running|live|pending|connecting/.test(a.name)) out.add(a.name); return [...out] })
+res.bodyTail = await page.evaluate(() => { const sc = document.querySelector('[data-room-scroll]'); return sc ? sc.textContent.slice(-300) : null })
+res.liveCollapsed = await probe('[data-room-running-card]', snippets)
+await page.evaluate(() => { const c = [...document.querySelectorAll('[data-room-running-card]')].at(-1); const b = c?.querySelector('[data-room-process-toggle], [data-room-running-toggle], [data-room-expand-btn], button[aria-expanded="false"]'); if (b) b.click() })
+await sleep(1500)
+res.liveExpanded = await probe('[data-room-running-card], [data-room-running-expanded]', snippets)
+fs.rmSync('/tmp/d167/hold/long')
+for (let i = 0; i < 100; i += 1) { const ok = await page.evaluate(() => [...document.querySelectorAll('[data-room-reply]')].some(e => e.textContent.includes('LIVE-START') || e.textContent.includes('先做调研'))); if (ok) break; await sleep(150) }
+await sleep(2000)
+const seq = await page.evaluate(() => [...document.querySelectorAll('[data-room-reply]')].map(e => e.getAttribute('data-room-reply')).at(-1))
+res.settledSeq = seq
+res.settledCollapsed = await probe(`[data-room-reply="${seq}"]`, snippets)
+await page.evaluate(() => { window.__copied = []; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async t => { window.__copied.push(t) } } }) })
+await page.click(`loc=css:[data-room-reply-copy="${seq}"]`).catch(e => { res.copyErr = String(e).slice(0, 60) })
+await sleep(400)
+res.copied = await page.evaluate((final) => (window.__copied ?? []).map(t => ({ len: t.length, equalFinal: t === final, end: t.includes('LIVE-END') })), final)
+await page.evaluate((seq) => { const c = document.querySelector(`[data-room-reply="${seq}"]`); const b = c?.querySelector('[data-room-process-toggle]'); if (b) b.click() }, seq)
+await sleep(2500)
+res.settledExpanded = await probe(`[data-room-reply="${seq}"]`, snippets)
+const tl = fs.readFileSync('/tmp/d167-dsh/home/storages/acp-resume/turns/chat-00000000-0000-0000-0000-00000000long.jsonl', 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(e => e.kind === 'turn').at(-1)
+const bl = tl.blocks ?? []
+const last = bl.filter(b => b.kind === 'text').at(-1)
+res.disk = { lineBytes: Buffer.byteLength(JSON.stringify(tl)), tools: bl.filter(b => b.kind === 'tool').length, elided: bl.filter(b => b.elided).length, lastText: last ? { len: last.text.length, truncated: last.truncated ?? null, equalFinal: last.text === final } : null, omitted: tl.blocksOmitted ?? null, outputLen: tl.output.length }
+const gl = fs.readFileSync('/tmp/d167-dsh/home/storages/acp-resume/groups/grp-0000000d167a.jsonl', 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(e => e.kind === 'reply').at(-1)
+res.groupLog = { outputLen: gl.output.length, finalTextLen: gl.finalText?.length ?? null, finalEqual: gl.finalText === final, flags: { outputTruncated: gl.outputTruncated ?? null, finalTextTruncated: gl.finalTextTruncated ?? null } }
+fs.writeFileSync('/tmp/d167/r4-out.json', JSON.stringify(res, null, 1))
+console.log(JSON.stringify(res, null, 1))

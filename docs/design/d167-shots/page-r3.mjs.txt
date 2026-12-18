@@ -1,0 +1,30 @@
+const fs = await import('node:fs')
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+const rows = fs.readFileSync('/tmp/d167-dsh/home/storages/acp-resume/groups/grp-93c019d6965f.jsonl', 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
+const ft = rows.find(r => r.seq === 53).finalText
+const snippets = []
+for (const frac of [0.05, 0.2, 0.35, 0.5, 0.65, 0.8, 0.95]) {
+  let i = Math.floor(ft.length * frac)
+  for (; i < ft.length - 10; i += 1) { const w = ft.slice(i, i + 10); if (/^[\u4e00-\u9fff]{10}$/.test(w)) { snippets.push(w); break } }
+}
+const task = await useTaskSpace('d167 verify')
+const page = task.page('p1')
+const check = () => page.evaluate((snips) => { const c = document.querySelector('[data-room-reply="53"]'); const t = c?.textContent ?? ''; return snips.map(s => t.includes(s)) }, snippets)
+const res = { snippetsCount: snippets.length }
+res.focus = await check()
+// back to group room (leave focus)
+await page.click('loc=css:[data-group-row="grp-93c019d6965f"]')
+await sleep(1500)
+for (let i = 0; i < 80; i += 1) {
+  const ok = await page.evaluate(() => { const c = document.querySelector('[data-room-reply="53"]'); if (c) { c.scrollIntoView({ block: 'center' }); return true } const sc = document.querySelector('[data-room-scroll]'); if (sc) sc.scrollTop = Math.max(0, sc.scrollTop - 600); return false })
+  if (ok) break
+  await sleep(120)
+}
+await sleep(500)
+res.placeholder = await page.evaluate(() => document.querySelector('[data-room-input]')?.getAttribute('placeholder')?.slice(0, 12))
+res.collapsed = await check()
+await page.evaluate(() => { const c = document.querySelector('[data-room-reply="53"]'); const b = c?.querySelector('[data-room-process-toggle]'); if (b && b.getAttribute('aria-expanded') !== 'true') b.click() })
+await sleep(2500)
+res.expanded = await check()
+fs.writeFileSync('/tmp/d167/r3-out.json', JSON.stringify(res, null, 1))
+console.log(JSON.stringify(res))

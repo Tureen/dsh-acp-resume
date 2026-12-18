@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Apply one named mutation to the reverify-222 worktree; prints touched path. Revert with git checkout."""
+import sys, os
+R = os.environ.get('MUT_ROOT', '/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-222/')
+G = 'src/client/GroupRoomView.tsx'; TL = 'src/turn-log.ts'; BS = 'src/bot-group-store.ts'
+M = {
+  'm166-reserve-8k': (TL, [("export const FINAL_TEXT_RESERVE_BYTES = 48 * 1024", "export const FINAL_TEXT_RESERVE_BYTES = 8 * 1024")]),
+  'm166-reserve-24k': (TL, [("export const FINAL_TEXT_RESERVE_BYTES = 48 * 1024", "export const FINAL_TEXT_RESERVE_BYTES = 24 * 1024")]),
+  'm166-elide-no-clamp': (TL, [("FINAL_TEXT_RESERVE_BYTES, maxReserve)", "FINAL_TEXT_RESERVE_BYTES)")]),
+  'm166-fit-no-clamp': (TL, [("FINAL_TEXT_RESERVE_BYTES, Math.max(0, RECORD_MAX_BYTES - used))", "FINAL_TEXT_RESERVE_BYTES)")]),
+  'm166-extract-ignores-trunc': (G, [("      return b.truncated === undefined ? b.text : undefined", "      return b.text")]),
+  'm166-resolve-skip-finaltext': (G, [("  if (hasFinalText) {\n    candidateFinal = finalText", "  if (false && hasFinalText) {\n    candidateFinal = finalText")]),
+  'm166-resolve-no-fulloutput': (G, [("  const fullOutput = fullTurnOutput !== undefined && fullTurnOutput.length > output.length ? fullTurnOutput : output", "  const fullOutput = output")]),
+  'm166-legacy-32k-unflagged': (G, [("(finalTextTruncated === true || (outputTruncated === true && Array.from(finalText).length >= REPLY_DISK_CAP_CHARS))", "(finalTextTruncated === true)")]),
+  'm166-legacy-slice-off': (G, [("    candidateFinal = idx >= 0 ? fullOutput.slice(idx) : lastBlock.text", "    candidateFinal = lastBlock.text")]),
+  'm166-hydrate-noop': (G, [("  if (nextText === lastBlock.text && nextTruncated === lastBlock.truncated) {", "  if (true) {")]),
+  'm166-hydrate-true-as-head': (G, [("(lastBlock.truncated === true ? 'tail'", "(lastBlock.truncated === true ? 'head'")]),
+  'm166-focus-raw-blocks': (G, [("() => (focusMode ? splitFocusTurnSegments(hydratedBlocks) : [])", "() => (focusMode ? splitFocusTurnSegments(rawBlocks) : [])")]),
+  'm166-expanded-raw-blocks': (G, [("() => hydratedBlocks.filter(b => b.kind !== 'steer')", "() => rawBlocks.filter(b => b.kind !== 'steer')")]),
+  'm166-copy-raw-block': (G, [("  const finalSectionText = resolvedFinal.text", "  const finalSectionText = [...rawBlocks].reverse().find((b): b is Extract<ViewBlock, { kind: 'text' }> => b.kind === 'text' && b.text.trim() !== '')?.text ?? resolvedFinal.text")]),
+  'm166-hasmore-ignore-trunc': (G, [("const more = base.hasMore || resolvedFinal.truncated ||", "const more = base.hasMore ||")]),
+  'm166-split-merge-drops-flag': (G, [("        if (part !== undefined) prev.truncated = part\n", "")]),
+  'm166-focus-no-head-omitted': (G, [("                              {run.truncated === 'tail' ? (", "                              {false && run.truncated === 'tail' ? (")]),
+  'm166-focus-no-tail-omitted': (G, [("                              {run.truncated === 'head' ? (", "                              {false && run.truncated === 'head' ? (")]),
+  'm166-chatdetail-no-notice': ('src/client/ChatDetail.tsx', [("      {fullEntry?.outputTruncated === true ? (", "      {false && fullEntry?.outputTruncated === true ? (")]),
+  'm166-store-no-ft-flag': (BS, [("                ...(draft.finalTextTruncated === true || Array.from(draft.finalText).length > GROUP_REPLY_OUTPUT_MAX_CHARS", "                ...(false && Array.from(draft.finalText).length > GROUP_REPLY_OUTPUT_MAX_CHARS")]),
+  'm166-parse-drop-ft-flag': (BS, [("      ...(raw['finalTextTruncated'] === true ? { finalTextTruncated: true as const } : {}),\n", "")]),
+}
+if __name__ == '__main__':
+    name = sys.argv[1]
+    path, reps = M[name]
+    p = R + path
+    s = open(p, encoding='utf-8').read()
+    for old, new in reps:
+        if s.count(old) != 1:
+            sys.exit(f'PATTERN count={s.count(old)} in {path}: {old[:60]!r}')
+        s = s.replace(old, new)
+    open(p, 'w', encoding='utf-8').write(s)
+    print(path)

@@ -1,0 +1,47 @@
+// 头部 = tests/d166-long-reply-truncation.spec.tsx 第 1..206 行,此处只列新增部分
+import { writeFileSync as __wf } from 'node:fs'
+import { FINAL_TEXT_RESERVE_BYTES } from '../src/turn-log.ts'
+let seed = 11
+const rnd = (n: number, p: string) => { let x = p; while (x.length < n) { seed = (seed * 1103515245 + 12345) % 2147483648; x += String.fromCharCode(0x4e00 + (seed % 3000)) } return x }
+const LOG: string[] = []
+async function run(label: string, nTools: number, toolBytes: number, interimChars: number, finalChars: number, focus: boolean) {
+  const dir = makeTmpDir('rv167c-')
+  const turnLog = new TurnLog(dir)
+  const blocks: TurnBlock[] = []
+  const texts: string[] = []
+  for (let i = 0; i < nTools; i += 1) {
+    blocks.push({ kind: 'tool', toolCallId: `t${i}`, status: 'completed', startedAt: 10 + i, endedAt: 11 + i, title: `Read spec-${i}.md`, rawOutput: 'r'.repeat(toolBytes) })
+    if (interimChars > 0 && (i === 2 || i === 5 || i === 8)) { const s = rnd(interimChars, `STAGE-${i}-MARK `); blocks.push({ kind: 'text', text: s }); texts.push(s) }
+  }
+  const final = rnd(finalChars, 'FINAL-START ') + ' END-请确认上述 P0 范围'
+  blocks.push({ kind: 'text', text: final }); texts.push(final)
+  const output = texts.join('')
+  turnLog.append('chat-arch', { kind: 'turn', startedAt: 100, at: 200, message: '输出完整详设', output, stopReason: 'completed', freshSession: false, blocks })
+  const stored = turnLog.read('chat-arch')[0] as TurnRecord
+  const { bot, chat, group } = makeFixture()
+  const replyEntry: PanelGroupReplyPost = {
+    kind: 'reply', seq: 2, at: 200, inReplyToSeq: 1, chatId: 'chat-arch', botId: 'bot-arch', authorName: '主设计架构师', cwd: '/repo', turnSeq: 1,
+    output: stored.output, ...(texts.length > 1 ? { finalText: final } : {}), stopReason: 'completed', toolCallCount: nTools,
+  }
+  const { roomSource, detailSource } = makeSources(replyEntry, { seq: 1, kind: 'turn', message: stored.message, output: stored.output, blocks: stored.blocks, blocksTruncated: stored.blocksTruncated, blocksOmitted: stored.blocksOmitted })
+  const { container, unmount } = render(
+    <GroupRoomView group={group} chats={[chat]} bots={[bot]} source={roomSource} sourceFor={() => detailSource} tabVisible {...(focus ? { focusChatId: 'chat-arch' } : {})}
+      onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })} onSendDirectMessage={async () => ({ wokenChatIds: [], skipped: [] })} onOpenChat={() => {}} onOpenGroupSettings={() => {}} t={t} />,
+  )
+  const card = container.querySelector('[data-room-reply="2"]')!
+  const toggle = card.querySelector<HTMLButtonElement>('[data-room-process-toggle]')
+  if (toggle) fireEvent.click(toggle)
+  await new Promise(r => setTimeout(r, 300))
+  const txt = card.textContent ?? ''
+  const bl = stored.blocks ?? []
+  LOG.push(`${label} focus=${focus} | disk: tools=${bl.filter(b => b.kind === 'tool').length}/${nTools} texts=${bl.filter(b => b.kind === 'text').length}/${texts.length} omitted=${JSON.stringify(stored.blocksOmitted ?? null)} | view: END=${txt.includes('END-请确认上述 P0 范围')} interimShown=${[2, 5, 8].filter(i => txt.includes(`STAGE-${i}-MARK`)).length}/${interimChars > 0 ? 3 : 0} tailOmitted=${card.querySelector('[data-tail-omitted]') !== null || txt.includes('后文已省略')} toolRows=${(txt.match(/Read spec-/g) ?? []).length} notice=${JSON.stringify((txt.match(/[^。\n]{0,24}省略[^。\n]{0,24}/g) ?? []).slice(0, 2))}`)
+  unmount()
+}
+it('cliff display', async () => {
+  for (const focus of [false, true]) {
+    await run('C1 3x2K interim + 10 tools + final 24K CJK', 10, 4096, 2000, 24000, focus)
+    await run('C2 3x2K interim + 10 tools + final 12K CJK', 10, 4096, 2000, 12000, focus)
+  }
+  __wf(`/tmp/d167/cliff-${FINAL_TEXT_RESERVE_BYTES / 1024}k.txt`, LOG.join('\n') + '\n')
+  expect(1).toBe(1)
+}, 60_000)
