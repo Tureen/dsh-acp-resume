@@ -21,6 +21,18 @@
 
 import type { PanelChat, PanelGroupReplyPost, PanelGroupRoomEntry, PanelGroupSystemNotice, PanelGroupUserPost } from './face.ts'
 
+
+/**
+ * Whether `chatId` actually took `entry` as a mid-turn steer (D173). A steered post whose target ended up queued,
+ * dispatched later, dropped, cancelled or failed did not reach that turn, so it is laid out as a plain post for that target.
+ */
+export function isPostSteeredFor(entry: PanelGroupUserPost, chatId: string): boolean {
+  if (entry.steered !== true) return false
+  if (entry.steerTargets === undefined || !entry.steerTargets.includes(chatId)) return entry.steerTargets === undefined
+  const state = entry.steerStates?.[chatId]?.state
+  return state === undefined || state === 'pending' || state === 'steered'
+}
+
 export interface FlowMemberLike {
   readonly chatId: string
   readonly botId?: string
@@ -230,7 +242,7 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
           entries: prev.entries,
           item: {
             ...prev.item,
-            turnCount: prev.item.turnCount + (isPostTurn && !(entry.kind === 'post' && entry.steered === true) ? 1 : 0),
+            turnCount: prev.item.turnCount + (isPostTurn && !(entry.kind === 'post' && isPostSteeredFor(entry, directChatId)) ? 1 : 0),
             lastAt: Math.max(prev.item.lastAt, entry.at),
             lastSeq: Math.max(prev.item.lastSeq, entry.seq),
           },
@@ -291,7 +303,7 @@ export function buildOrderedRoomFlowItems<M extends FlowMemberLike>({
       blockReplies.set(entry.seq, [])
       blockPostOrder.push(entry)
       for (const cid of entry.mentions) {
-        const map = entry.steered === true ? steerPostSeqsByChat : nonSteerPostSeqsByChat
+        const map = isPostSteeredFor(entry, cid) ? steerPostSeqsByChat : nonSteerPostSeqsByChat
         const list = map.get(cid) ?? []
         list.push(entry.seq)
         map.set(cid, list)
@@ -662,7 +674,7 @@ function buildFocusedFlowItems<M extends FlowMemberLike>(
     if (entry.kind === 'post') {
       if (!entry.mentions.includes(targetId)) continue
       // D123 H3: Attach steered (`补充`) post into the owning post block right above the running/settled reply.
-      if (entry.steered === true) {
+      if (isPostSteeredFor(entry, targetId)) {
         let ownerSeq: number | undefined
         for (let i = anchorSeqs.length - 1; i >= 0; i -= 1) {
           const prevSeq = anchorSeqs[i]!

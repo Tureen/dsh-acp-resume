@@ -181,6 +181,7 @@ import { Roster, entryTeam, toRosterTable, type RosterBinding, type RosterEntry,
 import { projectChatTeamView, type LatestTurnSummary } from './team-view.js'
 import { DEFAULT_TEAM_ID, TeamConfigWarnDeduper, normalizeInstanceName, readWorkspaceTeams, seedingWithTeam, TEAM_CONFIG_FILE, type NamedTeamConfig, type RoleBlueprint, type Template, type WorkspaceTeamsRead } from './team-config.js'
 import { WorkflowLog, type WorkflowRunRecord, type WorkflowStepSummary } from './workflow-log.js'
+import { GroupSteerStateStore, type PostSteerReason, type PostSteerStatus } from './group-steer-states.js'
 import type { WorkflowObserver, WorkflowResult } from './workflow-engine.js'
 import type { MemberOutcome } from './workflow-record.js'
 
@@ -280,6 +281,9 @@ export class GroupAmbiguousMentionError extends Error {
 /** Maximum number of explicit deferred queued messages buffered per chatId in memory (D168). */
 export const QUEUED_SEND_MAX_PER_CHAT = 3
 
+/** Default wait for a human panel mid-turn steer before it is treated as unsupported and queued (D173). */
+export const STEER_TIMEOUT_MS = 5_000
+
 /** Reason a human panel send degraded from immediate mid-turn steer to explicit deferred queue (D168). */
 export type QueuedSendReason = 'attachment-steer-unsupported' | 'steer-unsupported'
 
@@ -299,6 +303,8 @@ export interface QueuedSendSummary {
   readonly reason: QueuedSendReason
   /** True when queued from Focus Direct view (so dispatch writes `direct: true` and Focus Direct displays it). */
   readonly viaFocus?: true
+  /** The already-written group post this item re-delivers after its steer failed; dispatch writes no second post (D173). */
+  readonly fromPostSeq?: number
 }
 
 /** In-memory circuit-breaker notice recorded when queued items are dropped due to error/stop/removal (D168). */
@@ -439,8 +445,6 @@ export interface GroupPostResult {
   readonly skipped: readonly { readonly chatId: string; readonly name?: string; readonly reason: string }[]
   /** Settling promises for each woken/steered bot turn. */
   readonly wakes: readonly Promise<void>[]
-  /** Only from a `planSteerProbe` call (D171): busy text-only targets whose steer capability is unknown. */
-  readonly probeChatIds?: readonly string[]
 }
 
 /** Result of retrying a single failed Bot reply in a D100 Group Room without re-parsing `@` or duplicating the user post. */
@@ -797,6 +801,8 @@ export interface PoolOptions {
   readonly dirtyMcpSettleGraceMs?: number
   /** Best-effort handshake-only diagnostic timeout (ms) when a Lingee cloud/edge Bot fails to start (default 3000ms, D139). */
   readonly cloudDiagTimeoutMs?: number
+  /** How long a human panel mid-turn steer may wait for the backend before it counts as unsupported (default {@link STEER_TIMEOUT_MS}, D173). */
+  readonly steerTimeoutMs?: number
   /** Optional read-only backend readiness snapshot provider for Main Bot availability checks (D100 A2). */
   readonly backendStatus?: () => BackendStatusSnapshot
   /** Host admission for new chats, independent of existing chats' saved bindings. */
@@ -1533,10 +1539,13 @@ export class AcpSessionPool {
   /** Per-backend latest known steer transport for released chats; memory only, never persisted (D51). */
   private readonly backendSteerModeCache = new Map<string, AcpSteerMode>()
   /**
-   * Chats whose backend rejected a mid-turn steer as unsupported (`-32601`, D171). Memory only, per chat:
-   * later sends queue directly instead of trying again. Cleared when the chat is removed or its session reset.
+   * Steer capability learned per chat from a real attempt (D171 / D173): `unsupported` after `-32601` or a timeout,
+   * `supported` after an accepted steer. Memory only; cleared when the chat is removed or its session reset. An explicit
+   * Config `steerMode` always wins over it, so a stray rejection cannot pin a declared backend to the queue.
    */
-  private readonly steerUnsupportedChats = new Set<string>()
+  private readonly steerLearned = new Map<string, 'supported' | 'unsupported'>()
+  /** Per-target outcomes of group post steers (D173). */
+  private readonly steerStates: GroupSteerStateStore
   /** Per-chat session-level overrides applied after config defaults on reconnect; memory only, never persisted (D44/D48). */
   private readonly reconnectOverrides = new Map<string, { readonly model?: string; readonly effort?: string }>()
   /** Companion direct chats whose backend fell back without main-session MCP (D99); memory only, never persisted. */
@@ -1627,6 +1636,8 @@ export class AcpSessionPool {
         for (const img of entry.images ?? []) refImgs.add(img.path)
         for (const f of entry.files ?? []) refFiles.add(f.path)
       }
+      // D173: a standalone direct message still waiting in the queue (or held by a drop notice) keeps its attachments.
+      this.addPendingAttachmentRefs(item => item.groupId === undefined && item.chatId === chatId, refImgs, refFiles)
       this.chatImages.pruneUnreferenced(chatId, refImgs)
       this.chatFiles.pruneUnreferenced(chatId, refFiles)
     })
@@ -1640,12 +1651,15 @@ export class AcpSessionPool {
         for (const img of entry.images ?? []) refImgs.add(img.path)
         for (const f of entry.files ?? []) refFiles.add(f.path)
       }
+      // D173: a group message still waiting in the queue (or held by a drop notice) keeps its attachments.
+      this.addPendingAttachmentRefs(item => item.groupId === groupId, refImgs, refFiles)
       this.groupImages.pruneUnreferenced(groupId, refImgs)
       this.groupFiles.pruneUnreferenced(groupId, refFiles)
     })
     this.groupTasks = new GroupTaskStore(opts.registryPath, opts.onWarn)
     this.groupBoards = new GroupBoardStore(opts.registryPath, opts.onWarn)
     this.groupCursors = new GroupCursorStore(opts.registryPath)
+    this.steerStates = new GroupSteerStateStore(opts.registryPath, opts.onWarn)
     this.backendChoicesPath = join(dirname(opts.registryPath), 'backend-choices.json')
     this.loadPersistedBackendChoices()
     this.opts.mainContextBridge?.setGroupProvider(this.createGroupContextProvider())
@@ -1842,15 +1856,21 @@ export class AcpSessionPool {
   }
 
   /**
-   * Effective steer transport for one chat (D171): a runtime rejection recorded for this chat wins, then the
-   * live connection's mode, the configured/detected mode, and the last mode a connection resolved for the backend.
+   * Effective steer transport for one chat (D171 / D173): explicit Config `steerMode` first, then what a real attempt
+   * taught us about this chat, then the live connection's mode, the detected mode, and the last mode a connection
+   * resolved for the backend.
    */
   private effectiveSteerMode(chatId: string, backend: string): AcpSteerMode | undefined {
-    if (this.steerUnsupportedChats.has(chatId)) return 'unsupported'
     const spec = this.backends.get(backend)
+    // D173: an explicit Config `steerMode` beats everything learned at runtime.
+    if (spec?.specBase.steerMode !== undefined) return spec.specBase.steerMode
+    const learned = this.steerLearned.get(chatId)
+    if (learned === 'unsupported') return 'unsupported'
     const chat = this.live.get(chatId)
     const liveMode = chat && !chat.closing && !chat.conn.processSettled ? chat.conn.steerMode : undefined
-    return liveMode ?? this.resolveSteerMode(spec) ?? this.backendSteerModeCache.get(backend)
+    const detected = liveMode ?? this.resolveSteerMode(spec) ?? this.backendSteerModeCache.get(backend)
+    if (learned === 'supported') return detected === 'prompt-handoff' ? 'prompt-handoff' : 'ext'
+    return detected
   }
 
   private steerSupportFor(chatId: string, backend: string): SteerSupport {
@@ -3237,12 +3257,13 @@ export class AcpSessionPool {
         ? await chat.conn.steer(message, extraBlocks)
         : await chat.conn.steer(message)
     } catch (error: unknown) {
-      // D171: remember the rejection for this chat only, so its later sends queue without trying again.
+      // D171 / D173: remember the rejection for this chat only, so its later sends queue without trying again.
       if (error instanceof AcpSteerUnsupportedError) {
-        this.steerUnsupportedChats.add(chatId)
+        this.steerLearned.set(chatId, 'unsupported')
       }
       throw error
     }
+    if (result.queued) this.steerLearned.set(chatId, 'supported')
     const steerLabel = message.trim() !== ''
       ? message
       : (options?.files && options.files.length > 0
@@ -3254,6 +3275,243 @@ export class AcpSessionPool {
       chat.buffer?.touch()
     }
     return result
+  }
+
+  private get steerTimeoutMs(): number {
+    const configured = this.opts.steerTimeoutMs
+    return configured !== undefined && Number.isFinite(configured) && configured > 0 ? configured : STEER_TIMEOUT_MS
+  }
+
+  /**
+   * One bounded mid-turn steer for a human panel send (D173). Never rejects: resolves `accepted`, `declined`
+   * (the backend answered `queued: false`), `unsupported` (`-32601`), `timeout` after {@link steerTimeoutMs}, or `error`.
+   * A timeout is learned as unsupported for this chat; the original attempt keeps running and comes back as `late`
+   * so the caller can withdraw its fallback if the backend accepts after all.
+   */
+  private async boundedSteer(
+    chatId: string,
+    text: string,
+    options?: Parameters<AcpSessionPool['steer']>[2],
+  ): Promise<
+    | { readonly kind: 'accepted'; readonly result: AcpSteerResult }
+    | { readonly kind: 'declined' }
+    | { readonly kind: 'unsupported' }
+    | { readonly kind: 'timeout'; readonly late: Promise<AcpSteerResult> }
+    | { readonly kind: 'error'; readonly error: unknown }
+  > {
+    const attempt = this.steer(chatId, text, options)
+    attempt.catch(() => {})
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => { resolve('timeout') }, this.steerTimeoutMs)
+      timer.unref?.()
+    })
+    try {
+      const raced = await Promise.race([attempt, timeout])
+      if (raced === 'timeout') {
+        this.steerLearned.set(chatId, 'unsupported')
+        return { kind: 'timeout', late: attempt }
+      }
+      return raced.queued ? { kind: 'accepted', result: raced } : { kind: 'declined' }
+    } catch (error: unknown) {
+      return error instanceof AcpSteerUnsupportedError ? { kind: 'unsupported' } : { kind: 'error', error }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** A steer that timed out was accepted after all: withdraw its still-waiting queued copy, then report it (D173). */
+  private reconcileLateSteer(chatId: string, late: Promise<AcpSteerResult>, queueId: string | undefined, onAccepted: () => void): void {
+    void late.then((result) => {
+      if (!result.queued || this.disposed) return
+      // Already dispatched or dropped: the copy is out of our hands, keep its recorded outcome.
+      if (queueId !== undefined && this.cancelQueuedSend(chatId, queueId) === undefined) return
+      onAccepted()
+    }, () => {})
+  }
+
+  private setPostSteerState(
+    groupId: string,
+    postSeq: number,
+    chatId: string,
+    state: PostSteerStatus['state'],
+    extra: { readonly reason?: PostSteerReason; readonly error?: string; readonly queueId?: string } = {},
+  ): void {
+    if (this.registry.getGroup(groupId) === undefined) return
+    this.steerStates.set(groupId, { postSeq, chatId, state, ...extra })
+  }
+
+  /**
+   * Focus Direct mid-turn send (D173): the direct post is written first (`steered`, `steerTargets: [chatId]`), then it is
+   * steered with the same bounded, per-target outcome as a room post. Throws BEFORE writing anything when this message
+   * cannot be steered at all (Codex, known unsupported, or attachments the transport cannot carry), so the caller queues it.
+   */
+  steerFocusDirect(
+    groupId: string,
+    chatId: string,
+    rawText: string,
+    options: { readonly images?: readonly GroupPostImage[]; readonly files?: readonly GroupPostFile[] } = {},
+  ): { readonly post: GroupUserPost; readonly wake: Promise<void> } {
+    this.assertLive()
+    const group = this.registry.getGroup(groupId)
+    if (group === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
+    if (!group.members.some(m => m.chatId === chatId)) throw new Error(`acp-resume: chat ${chatId} is not a member of group ${groupId}`)
+    const entry = this.registry.get(chatId)
+    if (entry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
+    const live = this.live.get(chatId)
+    if (live === undefined || !live.busy || live.closing !== undefined) {
+      throw new Error(`acp-resume: chat ${chatId} has no turn in flight, so there is nothing to steer; use send instead`)
+    }
+    const text = rawText.trim()
+    const { images: validatedImages, blocks: imageBlocks } = this.loadGroupImageBlocks(groupId, options.images)
+    const { files: validatedFiles, blocks: fileBlocks } = this.loadGroupFileBlocks(groupId, options.files)
+    if (text === '' && validatedImages.length === 0 && validatedFiles.length === 0) throw new Error('acp-resume: message must not be empty')
+    if (Array.from(text).length > GROUP_POST_MAX_CHARS) {
+      throw new Error(`acp-resume: group post exceeds maximum length of ${GROUP_POST_MAX_CHARS} characters`)
+    }
+    const backendName = this.backendName(entry)
+    const name = this.displayNameForMember(entry)
+    const backendDisplay = this.displayBackend(backendName)
+    if (validatedImages.length > 0) {
+      if (!this.supportsImagesFor(entry)) throw new GroupImageUnsupportedBackendError(chatId, backendName, name)
+      if (!this.steerSupportsBlocksFor(chatId, backendName)) throw new GroupImageSteerUnsupportedError(chatId, name, backendDisplay)
+    }
+    if (validatedFiles.length > 0) {
+      if (!this.supportsFilesFor(entry)) throw new GroupFileUnsupportedBackendError(chatId, backendName, name)
+      if (!this.steerSupportsBlocksFor(chatId, backendName)) throw new GroupFileSteerUnsupportedError(chatId, name, backendDisplay)
+    }
+    if (this.backendFor(entry).protocol === 'codex' || this.steerSupportFor(chatId, backendName) === 'unsupported') {
+      throw new AcpSteerUnsupportedError()
+    }
+    const post = this.groupLog.append(groupId, {
+      kind: 'post',
+      at: Date.now(),
+      author: 'user',
+      text,
+      mentions: [chatId],
+      mentionNames: [name],
+      ...(validatedImages.length > 0 ? { images: validatedImages } : {}),
+      ...(validatedFiles.length > 0 ? { files: validatedFiles } : {}),
+      steered: true,
+      direct: true,
+      steerTargets: [chatId],
+    }) as GroupUserPost
+    const wake = this.runPostSteer({
+      groupId,
+      post,
+      chatId,
+      targetName: name,
+      text,
+      extraBlocks: [...imageBlocks, ...fileBlocks],
+      images: validatedImages,
+      files: validatedFiles,
+      allowQueue: true,
+      viaFocus: true,
+    })
+    return { post, wake }
+  }
+
+  /**
+   * Standalone direct mid-turn send (D173): one bounded steer. `-32601` and other failures throw (the caller queues on
+   * unsupported); with no answer in time the message is queued here, the chat is learned as unsupported, and the queued
+   * copy is withdrawn if the backend accepts late.
+   */
+  async steerDirectBounded(
+    chatId: string,
+    message: string,
+    options: { readonly images?: readonly GroupPostImage[]; readonly files?: readonly GroupPostFile[] } = {},
+  ): Promise<{ readonly kind: 'steered'; readonly result: AcpSteerResult } | { readonly kind: 'queued'; readonly item: QueuedSendSummary }> {
+    const hasAttachments = (options.images?.length ?? 0) > 0 || (options.files?.length ?? 0) > 0
+    const outcome = await this.boundedSteer(chatId, message, hasAttachments ? options : undefined)
+    if (outcome.kind === 'accepted') return { kind: 'steered', result: outcome.result }
+    if (outcome.kind === 'declined') return { kind: 'steered', result: { queued: false } }
+    if (outcome.kind === 'unsupported') throw new AcpSteerUnsupportedError()
+    if (outcome.kind === 'error') throw outcome.error
+    const item = this.enqueueQueuedSend(chatId, message, {
+      ...(options.images === undefined || options.images.length === 0 ? {} : { images: options.images }),
+      ...(options.files === undefined || options.files.length === 0 ? {} : { files: options.files }),
+      reason: 'steer-unsupported',
+    })
+    this.reconcileLateSteer(chatId, outcome.late, item.id, () => {})
+    return { kind: 'queued', item }
+  }
+
+  /** Per-target steer outcomes recorded for `groupId`'s posts, oldest first (D173). */
+  listGroupSteerStates(groupId: string): readonly PostSteerStatus[] {
+    return this.registry.getGroup(groupId) === undefined ? [] : this.steerStates.list(groupId)
+  }
+
+  /**
+   * Steer an already-written group post into one busy target and record the outcome on that post (D173):
+   * accepted → `steered`; `-32601` or no answer in time → `queued`, with a queue item that re-delivers this same post
+   * after the turn (no second post); any other failure → `failed` and nothing is queued. Never throws.
+   */
+  private async runPostSteer(p: {
+    readonly groupId: string
+    readonly post: GroupUserPost
+    readonly chatId: string
+    readonly targetName: string
+    readonly text: string
+    readonly extraBlocks: readonly AcpContentBlock[]
+    readonly images: readonly GroupPostImage[]
+    readonly files: readonly GroupPostFile[]
+    readonly allowQueue: boolean
+    readonly viaFocus?: true
+    readonly backendStatus?: BackendStatusSnapshot
+  }): Promise<void> {
+    const mark = (state: PostSteerStatus['state'], extra?: { readonly reason?: PostSteerReason; readonly error?: string; readonly queueId?: string }) => {
+      this.setPostSteerState(p.groupId, p.post.seq, p.chatId, state, extra)
+    }
+    mark('pending')
+    const outcome = await this.boundedSteer(p.chatId, p.text, p.extraBlocks.length > 0 ? { extraBlocks: p.extraBlocks } : undefined)
+    if (outcome.kind === 'accepted') {
+      mark('steered')
+      return
+    }
+    if (outcome.kind === 'declined') {
+      mark('failed', { reason: 'turn-ended' })
+      return
+    }
+    if (outcome.kind === 'error') {
+      const message = toError(outcome.error).message
+      const turnEnded = message.includes('no turn in flight') || message.includes('turn ended before')
+      if (!turnEnded) this.report(outcome.error)
+      mark('failed', turnEnded ? { reason: 'turn-ended' } : { reason: 'error', error: message.slice(0, 160) })
+      return
+    }
+    const reason: PostSteerReason = outcome.kind === 'timeout' ? 'timeout' : 'unsupported'
+    let item: QueuedSendSummary | undefined
+    if (p.allowQueue) {
+      try {
+        item = this.pushQueuedSendInternal(p.chatId, {
+          targetName: p.targetName,
+          groupId: p.groupId,
+          text: p.text,
+          ...(p.images.length > 0 ? { images: p.images } : {}),
+          ...(p.files.length > 0 ? { files: p.files } : {}),
+          reason: 'steer-unsupported',
+          fromPostSeq: p.post.seq,
+          ...(p.viaFocus === true ? { viaFocus: true as const } : {}),
+          ...(p.backendStatus === undefined ? {} : { backendStatus: p.backendStatus }),
+        })
+      } catch (error: unknown) {
+        if (!(error instanceof QueuedSendLimitError)) this.report(error)
+      }
+    }
+    if (item === undefined) {
+      mark('failed', { reason: p.allowQueue ? 'queue-limit' : reason })
+    } else {
+      mark('queued', { reason, queueId: item.id })
+    }
+    const queueId = item?.id
+    if (outcome.kind === 'timeout') {
+      this.reconcileLateSteer(p.chatId, outcome.late, queueId, () => { mark('steered', queueId === undefined ? undefined : { queueId }) })
+    }
+    // The turn may have settled while we waited for the backend; its settle-time drain has already run.
+    const live = this.live.get(p.chatId)
+    if (item !== undefined && (live === undefined || (!live.busy && live.closing === undefined))) {
+      queueMicrotask(() => { void this.drainNextQueuedSend(p.chatId) })
+    }
   }
 
   /**
@@ -3325,7 +3583,7 @@ export class AcpSessionPool {
     }
     this.reconnectOverrides.delete(chatId)
     this.sessionTitles.delete(chatId)
-    this.steerUnsupportedChats.delete(chatId)
+    this.steerLearned.delete(chatId)
     this.latestUsageByChat.delete(chatId)
     this.lastSettledUsageByChat.delete(chatId)
     this.lastCompactedAtByChat.delete(chatId)
@@ -4171,6 +4429,7 @@ export class AcpSessionPool {
     this.groupFiles.removeScope(groupId)
     this.handoffsMigratedGroups.delete(groupId)
     this.dropQueuedSendsForGroup(groupId, 'group-deleted')
+    this.steerStates.deleteGroup(groupId)
     this.refreshGroupMembersContext(formerMembers, { revokeNow: true })
   }
 
@@ -4480,67 +4739,6 @@ export class AcpSessionPool {
   }
 
   /**
-   * Human group post with a one-time steer probe for unknown backends (D171). Busy, text-only targets whose steer
-   * capability is unknown (a custom ACP command, agy before its version is read) receive the message as a real
-   * mid-turn steer BEFORE the room log is written:
-   * - accepted: the post is written once, marking them steered; they are not steered or woken again;
-   * - `AcpSteerUnsupportedError`: {@link steer} remembers the rejection for that chat, so the second pass queues
-   *   the message with no post (it is posted once, on dispatch) and later sends skip the probe;
-   * - any other failure: the second pass routes normally (wake when idle, queue while still busy).
-   * Targets with a known capability follow {@link postToGroupRoom} unchanged. The revision is checked by the
-   * planning pass only, so a member change during the steer round trip cannot strand a delivered steer.
-   */
-  async postToGroupRoomWithSteerProbe(
-    groupId: string,
-    rawText: string,
-    options: Omit<NonNullable<Parameters<AcpSessionPool['postToGroupRoom']>[2]>, 'planSteerProbe' | 'preSteeredChatIds'> = {},
-  ): Promise<GroupPostResult> {
-    const plan = this.postToGroupRoom(groupId, rawText, { ...options, planSteerProbe: true })
-    const probe = plan.probeChatIds ?? []
-    if (probe.length === 0) return this.postToGroupRoom(groupId, rawText, options)
-    const text = rawText.trim()
-    const accepted = await Promise.all(probe.map(async (chatId) => {
-      try {
-        return (await this.steer(chatId, text)).queued ? chatId : undefined
-      } catch (error: unknown) {
-        if (!(error instanceof AcpSteerUnsupportedError) && this.live.get(chatId)?.busy === true) this.report(error)
-        return undefined
-      }
-    }))
-    const preSteeredChatIds = accepted.filter((id): id is string => id !== undefined)
-    if (preSteeredChatIds.length === 0) return this.postToGroupRoom(groupId, rawText, options)
-    const { expectedRevision: _planned, ...rest } = options
-    try {
-      return this.postToGroupRoom(groupId, rawText, { ...rest, preSteeredChatIds })
-    } catch (error: unknown) {
-      // The steer already reached these members: keep the room record honest before reporting the failure.
-      this.appendPreSteeredPost(groupId, text, preSteeredChatIds)
-      throw error
-    }
-  }
-
-  /** Record a message that already reached `chatIds` as a mid-turn steer when the post itself failed (D171). */
-  private appendPreSteeredPost(groupId: string, text: string, chatIds: readonly string[]): void {
-    const group = this.registry.getGroup(groupId)
-    if (group === undefined) return
-    const peers = this.buildGroupPeers(group)
-    const names = chatIds.map(id => peers.find(p => p.chatId === id)?.name).filter((n): n is string => n !== undefined)
-    try {
-      this.groupLog.append(groupId, {
-        kind: 'post',
-        at: Date.now(),
-        author: 'user',
-        text,
-        mentions: [...chatIds],
-        ...(names.length > 0 ? { mentionNames: names } : {}),
-        steered: true,
-      })
-    } catch (error: unknown) {
-      this.report(error)
-    }
-  }
-
-  /**
    * Post one human message to a Group Room (D100 calibrated / D103 Node 15):
    * - Explicit `@name` mentions address ONLY those members (idle/released -> new turn via protocol-native context;
    *   in-flight -> steer/插话 when supported, else D31 `steer-unsupported` skip for Codex/unsupported).
@@ -4576,16 +4774,6 @@ export class AcpSessionPool {
       readonly images?: readonly GroupPostImage[]
       /** Persisted non-image file attachments saved under `groups/<groupId>/files/` (D123 Decision #3). */
       readonly files?: readonly GroupPostFile[]
-      /**
-       * Internal (D171): validate and route as usual, then stop before any side effect and report busy text-only
-       * targets whose steer capability is unknown in `probeChatIds`. Used by {@link postToGroupRoomWithSteerProbe}.
-       */
-      readonly planSteerProbe?: true
-      /**
-       * Internal (D171): targets that already received this message as a mid-turn steer. The post records them as
-       * steered; they are neither steered again nor woken, even if their turn ended meanwhile.
-       */
-      readonly preSteeredChatIds?: readonly string[]
     } = {},
   ): GroupPostResult {
     this.assertLive()
@@ -4749,10 +4937,7 @@ export class AcpSessionPool {
     // steer-capable targets (kiro/lingee pure text and agy prompt-handoff!).
     const allowQueued = options.allowQueuedFallback !== false && onlyResolveAskId === undefined
     const queuedReasonByChat = new Map<string, QueuedSendReason>()
-    const preSteered = new Set(options.preSteeredChatIds ?? [])
-    const probeChatIds: string[] = []
     for (const targetChatId of targetChatIds) {
-      if (preSteered.has(targetChatId)) continue
       if (attachmentSteerSkipped.has(targetChatId)) {
         if (!allowQueued) {
           const skipInfo = attachmentSteerSkipped.get(targetChatId)!
@@ -4769,12 +4954,10 @@ export class AcpSessionPool {
       const backendName = this.backendName(entry)
       const backendSpec = this.backendFor(entry)
       const steerSupport = this.steerSupportFor(targetChatId, backendName)
-      // D171: unknown capability is probed with one real steer by the async caller instead of being queued blind.
-      if (options.planSteerProbe === true && backendSpec.protocol !== 'codex' && steerSupport === 'unknown') {
-        probeChatIds.push(targetChatId)
-        continue
-      }
-      if (backendSpec.protocol === 'codex' || steerSupport !== 'supported') {
+      // D173: known-unsupported (Codex, declared, version-gated, or learned for this chat) queues with no post.
+      // Supported AND unknown targets get the post first and a bounded steer after it (see runPostSteer);
+      // ask replies never queue, so an unknown target there still fails closed before anything is written.
+      if (backendSpec.protocol === 'codex' || steerSupport === 'unsupported' || (steerSupport === 'unknown' && !allowQueued)) {
         if (!allowQueued) {
           throw new AcpSteerUnsupportedError()
         }
@@ -4792,9 +4975,6 @@ export class AcpSessionPool {
         const targetPeer = peers.find(p => p.chatId === targetChatId)
         throw new QueuedSendLimitError(targetChatId, QUEUED_SEND_MAX_PER_CHAT, targetPeer?.name)
       }
-    }
-    if (options.planSteerProbe === true) {
-      return { wokenChatIds: [], steeredChatIds: [], queuedChatIds: [], queued: [], skipped: [], wakes: [], probeChatIds }
     }
 
     const queuedChatIds: string[] = []
@@ -4835,11 +5015,11 @@ export class AcpSessionPool {
       .map(cid => peers.find(p => p.chatId === cid)?.name)
       .filter((name): name is string => name !== undefined)
     // Pre-check whether any immediate target will be steered mid-turn so the persisted user post carries `steered: true`.
-    const willSteerAny = immediateTargets.some(targetChatId => {
-      if (preSteered.has(targetChatId)) return true
+    const steerTargets = immediateTargets.filter(targetChatId => {
       const live = this.live.get(targetChatId)
       return live !== undefined && live.busy && live.closing === undefined
     })
+    const willSteerAny = steerTargets.length > 0
     const post = this.groupLog.append(groupId, {
       kind: 'post',
       at: Date.now(),
@@ -4851,7 +5031,7 @@ export class AcpSessionPool {
       ...(validatedFiles.length > 0 ? { files: validatedFiles } : {}),
       ...(routedToHost ? { routedToHost: true as const } : {}),
       ...(routedToLastReplier ? { routedToLastReplier: true as const } : {}),
-      ...(willSteerAny ? { steered: true as const } : {}),
+      ...(willSteerAny ? { steered: true as const, steerTargets } : {}),
     }) as GroupUserPost
 
     const wokenChatIds: string[] = []
@@ -4876,16 +5056,14 @@ export class AcpSessionPool {
       const backendSpec = this.backendFor(entry)
       const live = this.live.get(targetChatId)
 
-      // D100 A3 + 1.9.3 + D158 + D168: targeting a steer-capable in-flight bot => mid-turn steer (插话);
-      // if the backend throws `AcpSteerUnsupportedError` at runtime, degrade into the deferred queue.
-      // D171: a pre-steered target already received the message; record it as steered and stop there.
-      const alreadySteered = preSteered.has(targetChatId)
-      if (alreadySteered || (live !== undefined && live.busy && live.closing === undefined)) {
+      // D100 A3 + 1.9.3 + D158 + D168 + D173: an in-flight target gets this already-written post as a mid-turn steer;
+      // runPostSteer records the outcome per target (steered / queued on -32601 or timeout / failed) and never posts again.
+      if (steerTargets.includes(targetChatId) && live !== undefined) {
         steeredChatIds.push(targetChatId)
         // D101-A: If this in-flight turn originated in a 1:1 standalone chat (not this Group Room),
         // bind its volatile inFlight projection to this group and record a single room-reply hook
         // so its settled reply lands in `groups/<groupId>.jsonl` instead of disappearing.
-        if (live?.inFlight !== undefined && live.inFlight.groupId !== groupId && live.steeredGroupReply === undefined) {
+        if (live.inFlight !== undefined && live.inFlight.groupId !== groupId && live.steeredGroupReply === undefined) {
           live.inFlight = { ...live.inFlight, groupId }
           live.steeredGroupReply = {
             groupId,
@@ -4895,32 +5073,18 @@ export class AcpSessionPool {
             cwd: entry.cwd,
           }
         }
-        if (alreadySteered) continue
-        const steerExtraBlocks = [...imageBlocks, ...fileBlocks]
-        const steerPromise = (steerExtraBlocks.length > 0
-          ? this.steer(targetChatId, text, { extraBlocks: steerExtraBlocks })
-          : this.steer(targetChatId, text))
-          .then(() => undefined)
-          .catch((error: unknown) => {
-            if (error instanceof AcpSteerUnsupportedError) {
-              const cur = this.queuedSendsByChat.get(targetChatId)
-              if (cur === undefined || cur.length < QUEUED_SEND_MAX_PER_CHAT) {
-                this.pushQueuedSendInternal(targetChatId, {
-                  targetName: targetPeer.name,
-                  groupId,
-                  text,
-                  ...(validatedImages.length > 0 ? { images: validatedImages } : {}),
-                  ...(validatedFiles.length > 0 ? { files: validatedFiles } : {}),
-                  reason: 'steer-unsupported',
-                  ...(options.backendStatus === undefined ? {} : { backendStatus: options.backendStatus }),
-                })
-              }
-              this.report(error)
-            } else {
-              this.report(error)
-            }
-          })
-        wakes.push(steerPromise)
+        wakes.push(this.runPostSteer({
+          groupId,
+          post,
+          chatId: targetChatId,
+          targetName: targetPeer.name,
+          text,
+          extraBlocks: [...imageBlocks, ...fileBlocks],
+          images: validatedImages,
+          files: validatedFiles,
+          allowQueue: allowQueued,
+          ...(options.backendStatus === undefined ? {} : { backendStatus: options.backendStatus }),
+        }))
         continue
       }
 
@@ -5097,6 +5261,11 @@ export class AcpSessionPool {
       readonly onWakeError?: (error: unknown) => void
       /** Deferred queue item this post dispatches (D171); stored on the post for exact client reconciliation. */
       readonly dispatchedFromQueueId?: string
+      /**
+       * Re-deliver this existing post instead of writing a new one (D173): a queued copy whose steer failed after its
+       * post was written. Falls back to a new post when that post is gone from the log.
+       */
+      readonly reusePostSeq?: number
     } = {},
   ): { readonly post: GroupUserPost; readonly wake: Promise<void> } {
     this.assertLive()
@@ -5134,7 +5303,10 @@ export class AcpSessionPool {
     if (targetPeer === undefined) throw new Error(`acp-resume: unknown member ${chatId}`)
 
     const existingPosts = this.groupLog.read(groupId)
-    const post = this.groupLog.append(groupId, {
+    const reused = options.reusePostSeq === undefined
+      ? undefined
+      : existingPosts.find((e): e is GroupUserPost => e.kind === 'post' && e.seq === options.reusePostSeq && e.author === 'user' && e.mentions.includes(chatId))
+    const post = reused ?? this.groupLog.append(groupId, {
       kind: 'post',
       at: Date.now(),
       author: 'user',
@@ -5151,11 +5323,12 @@ export class AcpSessionPool {
 
     // D151 / D155: Human reply in Focus Direct automatically resolves pending `user-ask` prompts from this Bot
     // (unless `skipAutoResolveUserAsks` is set by `replyGroupUserAsk` which resolves ONLY the targeted ask).
-    if (options.skipAutoResolveUserAsks !== true) {
+    // A reused post already resolved its asks when it was first written (D173).
+    if (options.skipAutoResolveUserAsks !== true && reused === undefined) {
       this.resolvePendingUserAsksForChat(groupId, chatId, post.seq, 'user-replied', undefined, options.onlyResolveAskId)
     }
 
-    const { deltaPosts, readMaxSeq } = this.computeMemberRoomDelta(groupId, chatId, existingPosts, post.seq)
+    const { deltaPosts, readMaxSeq } = this.computeMemberRoomDelta(groupId, chatId, existingPosts, post.seq, reused === undefined ? undefined : new Set([post.seq]))
     const hasGroupMcp = this.hasLiveGroupMcp(chatId, entry, groupId)
     const taskPulse = this.groupTasks.summarizePulse(groupId, chatId)
     // D123 Decision #4: Focus Direct shares the exact same pending-handoff turn-header closed loop as `@` mention
@@ -5277,6 +5450,17 @@ export class AcpSessionPool {
   }
 
   /** Project internal queued item to public read-only summary (D168). */
+  /** Add attachment paths of queued sends and unacknowledged drop notices matching `match` to GC keep sets (D173). */
+  private addPendingAttachmentRefs(match: (item: QueuedSendSummary) => boolean, images: Set<string>, files: Set<string>): void {
+    const add = (item: QueuedSendSummary) => {
+      if (!match(item)) return
+      for (const img of item.images ?? []) images.add(img.path)
+      for (const f of item.files ?? []) files.add(f.path)
+    }
+    for (const queue of this.queuedSendsByChat.values()) for (const item of queue) add(item)
+    for (const drop of this.queuedDropsByChat.values()) for (const item of drop.items) add(item)
+  }
+
   private toPublicQueuedSend(item: QueuedSendSummary): QueuedSendSummary {
     return {
       id: item.id,
@@ -5289,6 +5473,7 @@ export class AcpSessionPool {
       queuedAt: item.queuedAt,
       reason: item.reason,
       ...(item.viaFocus === true ? { viaFocus: true as const } : {}),
+      ...(item.fromPostSeq === undefined ? {} : { fromPostSeq: item.fromPostSeq }),
     }
   }
 
@@ -5307,6 +5492,7 @@ export class AcpSessionPool {
       readonly routedToHost?: true
       readonly routedToLastReplier?: true
       readonly backendStatus?: BackendStatusSnapshot
+      readonly fromPostSeq?: number
     },
   ): QueuedSendSummary {
     const queue = this.queuedSendsByChat.get(chatId) ?? []
@@ -5329,6 +5515,7 @@ export class AcpSessionPool {
       ...(draft.routedToHost === true ? { routedToHost: true as const } : {}),
       ...(draft.routedToLastReplier === true ? { routedToLastReplier: true as const } : {}),
       ...(draft.backendStatus === undefined ? {} : { backendStatus: draft.backendStatus }),
+      ...(draft.fromPostSeq === undefined ? {} : { fromPostSeq: draft.fromPostSeq }),
     }
     queue.push(item)
     this.queuedSendsByChat.set(chatId, queue)
@@ -5433,7 +5620,17 @@ export class AcpSessionPool {
     if (idx < 0) return undefined
     const [removed] = queue.splice(idx, 1)
     if (queue.length === 0) this.queuedSendsByChat.delete(chatId)
-    return removed === undefined ? undefined : this.toPublicQueuedSend(removed)
+    if (removed === undefined) return undefined
+    this.markQueuedPostCopies([removed], 'cancelled')
+    return this.toPublicQueuedSend(removed)
+  }
+
+  /** Record how queued copies of already-written posts ended (D173); items queued without a post are skipped. */
+  private markQueuedPostCopies(items: readonly QueuedSendSummary[], state: 'cancelled' | 'dropped', reason?: QueuedDropReason): void {
+    for (const item of items) {
+      if (item.fromPostSeq === undefined || item.groupId === undefined) continue
+      this.setPostSteerState(item.groupId, item.fromPostSeq, item.chatId, state, { queueId: item.id, ...(reason === undefined ? {} : { reason }) })
+    }
   }
 
   /** Clear an acknowledged circuit-breaker drop notice once the client has restored the draft (D168). */
@@ -5450,6 +5647,7 @@ export class AcpSessionPool {
     if (queue === undefined || queue.length === 0) return
     this.queuedSendsByChat.delete(chatId)
     const items = queue.map(item => this.toPublicQueuedSend(item))
+    this.markQueuedPostCopies(items, 'dropped', reason)
     const first = items[0]!
     const entry = this.registry.get(chatId)
     const targetName = first.targetName || (entry !== undefined ? this.displayNameForMember(entry) : chatId)
@@ -5474,6 +5672,7 @@ export class AcpSessionPool {
       if (remaining.length === 0) this.queuedSendsByChat.delete(chatId)
       else this.queuedSendsByChat.set(chatId, remaining)
       const items = dropped.map(item => this.toPublicQueuedSend(item))
+      this.markQueuedPostCopies(items, 'dropped', reason)
       const first = items[0]!
       this.queuedDropsByChat.set(chatId, {
         id: `qdrop-${++this.queueSeq}-${Date.now()}`,
@@ -5554,7 +5753,11 @@ export class AcpSessionPool {
           ...(next.images === undefined || next.images.length === 0 ? {} : { images: next.images }),
           ...(next.files === undefined || next.files.length === 0 ? {} : { files: next.files }),
           dispatchedFromQueueId: next.id,
+          ...(next.fromPostSeq === undefined ? {} : { reusePostSeq: next.fromPostSeq }),
         })
+        if (next.fromPostSeq !== undefined) {
+          this.setPostSteerState(next.groupId, next.fromPostSeq, chatId, 'dispatched', { queueId: next.id })
+        }
         return
       }
       // Standalone direct chat dispatch: persist `user-post` at actual dispatch time (`Date.now()`) and start turn.
@@ -10125,7 +10328,7 @@ export class AcpSessionPool {
       lastActive: now,
     })
     this.sessionTitles.delete(chatId)
-    this.steerUnsupportedChats.delete(chatId)
+    this.steerLearned.delete(chatId)
     this.latestUsageByChat.delete(chatId)
     this.lastSettledUsageByChat.delete(chatId)
     this.lastCompactedAtByChat.delete(chatId)

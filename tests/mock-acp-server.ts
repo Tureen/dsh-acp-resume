@@ -90,6 +90,9 @@
  *                        `{queued:true, messageId:'steer-test'}`.
  * - `MOCK_NO_STEER`    — if `1`, `_session/steer` is not registered (the SDK
  *                        answers -32601 Method not found), for the degrade path.
+ * - `MOCK_STEER_HANG`  — if `1`, `_session/steer` is accepted but never answered (D173 timeout path).
+ * - `MOCK_STEER_DELAY_MS` — answer `_session/steer` only after this many ms (a late acceptance).
+ * - `MOCK_STEER_EXT_ERROR` — `_session/steer` fails with JSON-RPC -32603 and this message (a real error, not -32601).
  * - `MOCK_FLAT_SESSION_UPDATE` / `MOCK_UPDATE_CONTENT_ARRAY` / `MOCK_SPLIT_UPDATE_WRITES` — emit flat, array-content, or split-write session/update variants.
  * - `MOCK_ECHO_PROMPT` — if `1`, the answer is `echo:<this prompt's text>` (needs the session table, as MOCK_REMEMBER).
  * - `MOCK_ECHO_ARGV`   — if `1`, the answer is the JSON of `process.argv.slice(2)`
@@ -171,6 +174,9 @@ const ECHO_CWD = process.env.MOCK_ECHO_CWD === '1'
 const ECHO_ARGV = process.env.MOCK_ECHO_ARGV === '1'
 const DELETE_FILE = process.env.MOCK_DELETE_FILE
 const STEER_FILE = process.env.MOCK_STEER_FILE
+const STEER_HANG = process.env.MOCK_STEER_HANG === '1'
+const STEER_DELAY_MS = Number(process.env.MOCK_STEER_DELAY_MS ?? '0')
+const STEER_EXT_ERROR = process.env.MOCK_STEER_EXT_ERROR
 const NO_STEER = process.env.MOCK_NO_STEER === '1'
 const STEER_MODE = process.env.MOCK_STEER_MODE
 const STEER_ERROR = process.env.MOCK_STEER_ERROR
@@ -698,9 +704,12 @@ if (!NO_STEER) {
   agentApp.onRequest(
     '_session/steer',
     (params: unknown) => params as { sessionId: string; message: string },
-    ({ params }) => {
+    async ({ params }) => {
+      if (STEER_HANG) return new Promise<never>(() => {})
+      if (STEER_EXT_ERROR !== undefined) throw new RequestError(-32603, STEER_EXT_ERROR)
+      if (STEER_DELAY_MS > 0) await new Promise(r => setTimeout(r, STEER_DELAY_MS))
       if (STEER_FILE !== undefined) appendFileSync(STEER_FILE, `steer ${params.sessionId} ${params.message}\n`)
-      return Promise.resolve({ queued: true, messageId: 'steer-test' })
+      return { queued: true, messageId: 'steer-test' }
     },
   )
 

@@ -50,7 +50,7 @@ import {
   upsertQueuedBackups,
   type QueuedItemPayload,
 } from './queued-draft-backup.ts'
-import { rememberRestoredAttachments, useRestoredAttachmentsDraft } from './restored-attachments.ts'
+import { clearRestoredAttachments, rememberRestoredAttachments, useRestoredAttachmentsDraft } from './restored-attachments.ts'
 import type { PanelCopyKey, PanelTranslate } from './locales.ts'
 
 /** The detail body's props: the injected face plus the framework's tab-info hook and the locale seat. */
@@ -1789,6 +1789,7 @@ function DetailComposer({
       ...stagedFiles.map(f => f.uploaded?.path),
     ].filter((p): p is string => p !== undefined),
     restage: (attachments) => { applyItemsToComposer([{ text: '', ...attachments }], 'merge', true) },
+    suspended: submitting,
   })
 
   const finalizeRecovery = useCallback((rec: NonNullable<typeof pendingRecovery>) => {
@@ -2031,6 +2032,8 @@ function DetailComposer({
             : sendMessage(chatId, text, shouldNotify))
         setSyncOwner(false)
       }
+      // D173: restored attachments left with this send; a failed send keeps their record for the next refresh.
+      clearRestoredAttachments(savedDraftKey)
       onSubmitted()
     } catch (err: unknown) {
       if (mode !== 'steer' && mode !== 'queue') onSendFailed?.()

@@ -12,7 +12,7 @@
 | command | 必填字符串 | DSH 要启动的外部 ACP 命令。桌面找不到 CLI 时用可执行文件的绝对路径。即使另配 Codex，顶层仍必填。 |
 | args | 空字符串数组 | 子进程参数。Kiro、agy 通常需要 acp 子命令。已显式传入的旗标优先。 |
 | agentEngine | 按后端自动（Kiro v3，非 Kiro none） | 可选 v1、v2、v3、none。仅 Kiro 默认 v3，非 Kiro 命名后端及顶层灵基/agy 默认 none（不追加引擎旗标）；手写在 args 中的旗标仍在。 |
-| steerMode | 未设（按命令名和版本判断） | 可选 ext、prompt-handoff、unsupported，写了就以它为准，Codex 忽略。未写时 kiro-cli、命令名 kiro 或 node kiro-cli.js 包装、灵基按 ext；agy 按版本；其余后端运行中发纯文字先试一次插话，回 -32601 才对该会话记为不支持并改为排队。 |
+| steerMode | 未设（按命令名和版本判断） | 可选 ext、prompt-handoff、unsupported，写了就以它为准，Codex 忽略。写了也优先于运行中学到的结果。未写时 kiro-cli、命令名 kiro 或 node kiro-cli.js 包装、灵基按 ext；agy 按版本；其余后端运行中发纯文字先写帖再插话（最多等 5 秒），回 -32601 或超时就由这条帖子转待发，该会话之后直接排队。 |
 | model | 未设 | 需要固定 ACP 模型时填写。省略时使用后端自身选择。 |
 | modelSelect | flag | flag 模式按需追加模型和强度旗标。session 模式在持久会话建立或恢复后设置；一次性委派没有池的会话级选择步骤。 |
 | effort | 未设 | flag 模式传 --effort；session 模式下 agy 配 thought_level（low、medium、high、xhigh），Kiro 配 effortLevel（另有 max）。模型可提供更少档位。 |

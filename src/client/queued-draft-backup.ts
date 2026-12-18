@@ -19,6 +19,7 @@ import type {
   PanelGroupPostFile,
   PanelGroupPostImage,
   PanelGroupRoomEntry,
+  PanelPostSteerStatus,
   PanelQueuedSend,
 } from './face.ts'
 
@@ -271,6 +272,15 @@ export function wasQueuedBackupDispatched(
   return false
 }
 
+/** Queue ids settled on an existing post per the room's steer outcomes (D173), for {@link classifyQueuedBackups}. */
+export function resolvedQueueIdsFrom(states: readonly PanelPostSteerStatus[] | undefined): ReadonlySet<string> {
+  const out = new Set<string>()
+  for (const st of states ?? []) {
+    if (st.queueId !== undefined && (st.state === 'dispatched' || st.state === 'steered' || st.state === 'cancelled')) out.add(st.queueId)
+  }
+  return out
+}
+
 export function classifyQueuedBackups(
   backups: readonly QueuedBackupEntry[],
   ctx: {
@@ -278,6 +288,11 @@ export function classifyQueuedBackups(
     readonly hostDropChatIds: ReadonlySet<string>
     readonly observedHostQueuedIds?: ReadonlySet<string>
     readonly pendingSyncIds?: ReadonlySet<string>
+    /**
+     * Queue ids the host reports as finished on an existing post (D173): `dispatched` re-deliveries, late `steered`
+     * acceptances and `cancelled` copies. These never get a post of their own, so ids are the only evidence.
+     */
+    readonly resolvedQueueIds?: ReadonlySet<string>
     readonly chatById: ReadonlyMap<string, PanelChat>
     readonly roomEntries?: readonly PanelGroupRoomEntry[]
     readonly chatEntries?: DetailSnapshot['entries']
@@ -292,6 +307,10 @@ export function classifyQueuedBackups(
     if (ctx.hostQueuedIds.has(item.id)) continue
     if (ctx.pendingSyncIds?.has(item.id) === true) continue
     if (ctx.hostDropChatIds.has(item.chatId)) continue
+    if (ctx.resolvedQueueIds?.has(item.id) === true) {
+      dispatchedIds.push(item.id)
+      continue
+    }
     const chat = ctx.chatById.get(item.chatId)
     if (wasQueuedBackupDispatched(item, {
       ...(ctx.roomEntries === undefined ? {} : { roomEntries: ctx.roomEntries }),

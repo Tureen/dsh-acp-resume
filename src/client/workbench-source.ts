@@ -25,6 +25,7 @@ import type {
   PanelGroupMemberAvailability,
   PanelGroupRecord,
   PanelGroupRoomEntry,
+  PanelPostSteerStatus,
   PanelGroupTask,
   PanelGroupTurnActivity,
   PanelGroupUserAsk,
@@ -250,6 +251,52 @@ function filesEqual(
   return true
 }
 
+function steerStatesEqual(
+  a: Readonly<Record<string, PanelPostSteerStatus>> | undefined,
+  b: Readonly<Record<string, PanelPostSteerStatus>> | undefined,
+): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  const keys = Object.keys(a)
+  if (keys.length !== Object.keys(b).length) return false
+  return keys.every((k) => {
+    const x = a[k]
+    const y = b[k]
+    return x !== undefined && y !== undefined && x.state === y.state && x.reason === y.reason && x.error === y.error && x.queueId === y.queueId && x.at === y.at
+  })
+}
+
+/**
+ * Fold the room's per-target steer outcomes into the posts they belong to (D173). Posts are fetched incrementally and
+ * never re-sent, while their outcomes keep changing; the snapshot carries the whole outcome list on every poll.
+ */
+export function foldSteerStates(
+  entries: readonly PanelGroupRoomEntry[],
+  states: readonly PanelPostSteerStatus[],
+): readonly PanelGroupRoomEntry[] {
+  const byPost = new Map<number, Record<string, PanelPostSteerStatus>>()
+  for (const st of states) {
+    const rec = byPost.get(st.postSeq) ?? {}
+    rec[st.chatId] = st
+    byPost.set(st.postSeq, rec)
+  }
+  let changed = false
+  const out = entries.map((entry) => {
+    if (entry.kind !== 'post') return entry
+    const next = byPost.get(entry.seq)
+    if (next === undefined) {
+      if (entry.steerStates === undefined) return entry
+      changed = true
+      const { steerStates: _dropped, ...rest } = entry
+      return rest
+    }
+    if (steerStatesEqual(entry.steerStates, next)) return entry
+    changed = true
+    return { ...entry, steerStates: next }
+  })
+  return changed ? out : entries
+}
+
 /** Structural equality for one Group Room entry (preserves object identity across polls, D62). */
 export function roomEntryEqual(a: PanelGroupRoomEntry, b: PanelGroupRoomEntry): boolean {
   if (a.kind !== b.kind || a.seq !== b.seq || a.at !== b.at) return false
@@ -263,6 +310,8 @@ export function roomEntryEqual(a: PanelGroupRoomEntry, b: PanelGroupRoomEntry): 
       && stringListEqual(a.mentionNames, b.mentionNames)
       && imagesEqual(a.images, b.images)
       && filesEqual(a.files, b.files)
+      && stringListEqual(a.steerTargets, b.steerTargets)
+      && steerStatesEqual(a.steerStates, b.steerStates)
   }
   if (a.kind === 'system' && b.kind === 'system') {
     return a.event === b.event
@@ -677,6 +726,7 @@ export class GroupRoomSource implements GroupRoomSourceFace {
           readonly userAsks?: readonly PanelGroupUserAsk[]
           readonly queuedSends?: readonly import('./face.ts').PanelQueuedSend[]
           readonly queuedDrops?: readonly import('./face.ts').PanelQueuedDropNotice[]
+          readonly steerStates?: readonly PanelPostSteerStatus[]
         } | undefined
         if (this.disposed) return
         this.failures = 0
@@ -698,9 +748,17 @@ export class GroupRoomSource implements GroupRoomSourceFace {
           // Fallback if host returned full history (e.g. older host ignoring `afterSeq`): merge cleanly.
           nextEntries = incoming
         }
-        const entriesRec = nextEntries === this.snapshot.entries
+        const nextSteerStates = Array.isArray(raw.steerStates) ? raw.steerStates : []
+        const foldedEntries = foldSteerStates(nextEntries, nextSteerStates)
+        const entriesRec = foldedEntries === this.snapshot.entries
           ? { items: this.snapshot.entries, changed: false }
-          : reconcileList(this.snapshot.entries, nextEntries, e => e.seq, roomEntryEqual)
+          : reconcileList(this.snapshot.entries, foldedEntries, e => e.seq, roomEntryEqual)
+        const prevSteerStates = this.snapshot.steerStates ?? []
+        const steerStatesChanged = nextSteerStates.length !== prevSteerStates.length
+          || nextSteerStates.some((st, idx) => {
+            const prev = prevSteerStates[idx]
+            return prev === undefined || prev.postSeq !== st.postSeq || prev.chatId !== st.chatId || prev.state !== st.state || prev.at !== st.at
+          })
         const incomingHandoffs = Array.isArray(raw.handoffs) ? raw.handoffs : undefined
         const handoffsRec = incomingHandoffs === undefined
           ? { items: this.snapshot.handoffs, changed: false }
@@ -726,6 +784,7 @@ export class GroupRoomSource implements GroupRoomSourceFace {
           && !userAsksRec.changed
           && !queuedSendsChanged
           && !queuedDropsChanged
+          && !steerStatesChanged
         ) {
           this.idlePolls += 1
           return
@@ -741,6 +800,7 @@ export class GroupRoomSource implements GroupRoomSourceFace {
           ...(userAsksRec.items === undefined ? {} : { userAsks: userAsksRec.items }),
           ...(finalQueuedSends.length > 0 ? { queuedSends: finalQueuedSends } : {}),
           ...(finalQueuedDrops.length > 0 ? { queuedDrops: finalQueuedDrops } : {}),
+          ...(steerStatesChanged ? (nextSteerStates.length > 0 ? { steerStates: nextSteerStates } : {}) : (prevSteerStates.length > 0 ? { steerStates: prevSteerStates } : {})),
           fetchedAt: Date.now(),
         }
         this.emit()

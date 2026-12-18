@@ -16,7 +16,7 @@
 - **permission、env**：命名项权限默认 reject，可选 ask/allow。env 默认为空对象，显式命名项在全局 env 上叠加，同名取该后端的值。自动发现的后端只继承查找路径覆写。
 - **sandbox、approvalPolicy**：仅影响 Codex，schema 均允许省略。连接层分别采用 read-only 和 never。沙箱还可选 workspace-write、danger-full-access。审批策略还可选 untrusted、on-request、on-failure。审批策略决定何时问，permission 决定如何答，批准请求不会扩大既定沙箱。
 - **description**：可省的候选后端说明，省略时显示名称及命令短名；不改变状态或路由。
-- **steerMode**：可省，可选 ext、prompt-handoff、unsupported，写了就以它为准（Codex 忽略）。未写时按命令名判断：kiro-cli、kiro、node kiro-cli.js 包装和灵基为 ext，agy 按版本；其余后端「未知」，运行中发纯文字时先试一次插话，回 -32601 才对该会话记为不支持，之后直接排队。带附件而插话通道带不了附件时照旧排队。
+- **steerMode**：可省，可选 ext、prompt-handoff、unsupported，写了就以它为准（Codex 忽略）。未写时按命令名判断：kiro-cli、kiro、node kiro-cli.js 包装和灵基为 ext，agy 按版本；其余后端「未知」。运行中的目标一律先写帖、再插话（最多等 5 秒）：成功照常；回 -32601 或超时，帖子标「未送达，已转待发」，本轮结束后原帖发出，该会话之后直接排队；其他错误只标「未送达」不排队。写了 steerMode 时以配置为准。带附件而插话通道带不了附件时照旧排队。
 
 ## 新建和续聊
 
