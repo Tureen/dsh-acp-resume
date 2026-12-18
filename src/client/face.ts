@@ -325,7 +325,9 @@ export interface PanelGroupReplyPost {
   readonly cwd: string
   readonly turnSeq: number
   readonly output: string
+  readonly outputTruncated?: true
   readonly finalText?: string
+  readonly finalTextTruncated?: true
   readonly stopReason: string
   readonly durationMs?: number
   readonly error?: string
@@ -676,7 +678,7 @@ export interface RunningItem {
 /** One turn-log entry in full, as `acpResume/turn` returns it (subset the page reads). */
 export type FullEntry =
   | {
-    readonly seq: number; readonly kind: 'turn'; readonly message: string; readonly output: string; readonly diagnostic?: string; readonly failureKind?: FailureKind
+    readonly seq: number; readonly kind: 'turn'; readonly message: string; readonly output: string; readonly outputTruncated?: true; readonly diagnostic?: string; readonly failureKind?: FailureKind
     /** The turn's ordered blocks as logged (D58): binary content replaced by references. */
     readonly blocks?: readonly LoggedBlock[]
     readonly blocksTruncated?: true

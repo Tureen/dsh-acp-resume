@@ -442,35 +442,143 @@ export function extractProcessBlocks(blocks: readonly ViewBlock[], hasMainOutput
   return end === withoutSteer.length ? withoutSteer : withoutSteer.slice(0, end)
 }
 
-/** Extract the last non-empty `text` block from a turn's block list (D131: collapsed summary & copy parity with DSH). */
+/**
+ * Extract the last non-empty `text` block from a turn's block list (D131: collapsed summary & copy parity with DSH).
+ * D166: Ignores truncated `text` blocks (`truncated !== undefined`) so callers never prefer an 8K disk-clipped block
+ * over a complete `entry.finalText` / `entry.output`!
+ */
 export function extractLastTextBlock(blocks: readonly ViewBlock[]): string | undefined {
   for (let i = blocks.length - 1; i >= 0; i -= 1) {
     const b = blocks[i]
     if (b !== undefined && b.kind === 'text' && b.text.trim() !== '') {
-      return b.text
+      return b.truncated === undefined ? b.text : undefined
     }
   }
   return undefined
 }
 
-/** One chronological run inside a Focus Direct segment: either a contiguous process run or visible prose text (D131). */
+/** Authoritative final reply section and true-truncation flag shared across Group Room, Focus Direct, and Copy (D166). */
+export interface ResolvedFinalReply {
+  readonly text: string
+  readonly truncated: boolean
+}
+
+const REPLY_DISK_CAP_CHARS = 32_768
+
+/**
+ * Resolve the single authoritative final text section for a settled reply (D166):
+ * - When `rawBlocks`'s last non-empty `text` block was NOT truncated, use it as-is.
+ * - When it WAS truncated (e.g. `fitTextHead` inside `turn-log.ts`'s 128 KiB record cap on older or bulky-tool turns),
+ *   hydrate from the fuller complete source (`entry.finalText` -> `fullTurnOutput`/`entry.output`), clearing the false
+ *   "后文已省略" notice unless the authoritative source itself was truly clipped (`outputTruncated` / `finalTextTruncated`).
+ */
+export function resolveAuthoritativeFinalReply(params: {
+  readonly rawBlocks: readonly ViewBlock[]
+  readonly finalText?: string
+  readonly finalTextTruncated?: boolean
+  readonly output: string
+  readonly fullTurnOutput?: string
+  readonly outputTruncated?: boolean
+}): ResolvedFinalReply {
+  const { rawBlocks, finalText, finalTextTruncated, output, fullTurnOutput, outputTruncated } = params
+  let lastBlock: Extract<ViewBlock, { kind: 'text' }> | undefined
+  let textBlockCount = 0
+  for (let i = 0; i < rawBlocks.length; i += 1) {
+    const b = rawBlocks[i]
+    if (b !== undefined && b.kind === 'text' && b.text.trim() !== '') {
+      textBlockCount += 1
+      lastBlock = b
+    }
+  }
+  const fullOutput = fullTurnOutput !== undefined && fullTurnOutput.length > output.length ? fullTurnOutput : output
+  const hasFinalText = typeof finalText === 'string' && finalText.trim() !== ''
+  const finalSourceTruncated = hasFinalText
+    ? (finalTextTruncated === true || (outputTruncated === true && Array.from(finalText).length >= REPLY_DISK_CAP_CHARS))
+    : outputTruncated === true
+
+  let candidateFinal: string
+  if (hasFinalText) {
+    candidateFinal = finalText
+  } else if (lastBlock === undefined || textBlockCount <= 1) {
+    candidateFinal = fullOutput
+  } else if (lastBlock.truncated === 'head' && lastBlock.text !== '') {
+    const idx = fullOutput.lastIndexOf(lastBlock.text)
+    candidateFinal = idx >= 0 ? fullOutput.slice(idx) : lastBlock.text
+  } else {
+    candidateFinal = lastBlock.text
+  }
+
+  if (lastBlock === undefined) {
+    return { text: candidateFinal, truncated: finalSourceTruncated }
+  }
+  if (lastBlock.truncated === undefined) {
+    const stillTruncated = finalSourceTruncated && lastBlock.text.length <= candidateFinal.length
+    return { text: lastBlock.text, truncated: stillTruncated }
+  }
+  if (candidateFinal.trim() !== '' && candidateFinal.length > lastBlock.text.length) {
+    return { text: candidateFinal, truncated: finalSourceTruncated }
+  }
+  return { text: lastBlock.text, truncated: true }
+}
+
+/**
+ * Hydrate the last non-empty `text` block in `rawBlocks` with {@link ResolvedFinalReply} so Group Room expanded
+ * (`<TurnBlocks>`) and Focus Direct (`splitChronologicalRuns`) always display identical full text and show
+ * "后文已省略" ONLY on genuine truncation (D166). Returns `rawBlocks` unchanged by reference when no edit is needed.
+ */
+export function hydrateChronologicalBlocks(
+  rawBlocks: readonly ViewBlock[],
+  resolvedFinal: ResolvedFinalReply,
+): readonly ViewBlock[] {
+  let lastTextIdx = -1
+  for (let i = rawBlocks.length - 1; i >= 0; i -= 1) {
+    const b = rawBlocks[i]
+    if (b !== undefined && b.kind === 'text' && b.text.trim() !== '') {
+      lastTextIdx = i
+      break
+    }
+  }
+  if (lastTextIdx < 0) return rawBlocks
+  const lastBlock = rawBlocks[lastTextIdx] as Extract<ViewBlock, { kind: 'text' }>
+  const nextTruncated: 'head' | 'tail' | undefined = resolvedFinal.truncated
+    ? (lastBlock.truncated === true ? 'tail' : (lastBlock.truncated ?? 'head'))
+    : undefined
+  const nextText = resolvedFinal.text.trim() !== '' && resolvedFinal.text.length >= lastBlock.text.length
+    ? resolvedFinal.text
+    : lastBlock.text
+  if (nextText === lastBlock.text && nextTruncated === lastBlock.truncated) {
+    return rawBlocks
+  }
+  const hydrated: ViewBlock[] = rawBlocks.slice()
+  hydrated[lastTextIdx] = nextTruncated === undefined
+    ? { kind: 'text', text: nextText }
+    : { kind: 'text', text: nextText, truncated: nextTruncated }
+  return hydrated
+}
+
+/** One chronological run inside a Focus Direct segment: either a contiguous process run or visible prose text (D131 / D166). */
 export type FocusChronologicalRun =
   | { readonly kind: 'process'; readonly blocks: readonly ViewBlock[] }
-  | { readonly kind: 'text'; readonly text: string }
+  | { readonly kind: 'text'; readonly text: string; readonly truncated?: 'head' | 'tail' }
 
 /**
  * Partition non-steer blocks strictly in arrival order into alternating process runs (collapsible 1-line
  * fold) and visible text runs (DSH `foldedReplies: 'all'`). Never moves earlier text below later tools.
  */
 export function splitChronologicalRuns(blocks: readonly ViewBlock[]): readonly FocusChronologicalRun[] {
-  const runs: Array<{ kind: 'process'; blocks: ViewBlock[] } | { kind: 'text'; text: string }> = []
+  const runs: Array<{ kind: 'process'; blocks: ViewBlock[] } | { kind: 'text'; text: string; truncated?: 'head' | 'tail' }> = []
   for (const b of blocks) {
     if (b.kind === 'steer') continue
     if (b.kind === 'text') {
       if (b.text.trim() === '') continue
+      const part: 'head' | 'tail' | undefined = b.truncated === 'head' ? 'head' : (b.truncated === true || b.truncated === 'tail' ? 'tail' : undefined)
       const prev = runs.at(-1)
-      if (prev?.kind === 'text') prev.text += b.text
-      else runs.push({ kind: 'text', text: b.text })
+      if (prev?.kind === 'text') {
+        prev.text += b.text
+        if (part !== undefined) prev.truncated = part
+      } else {
+        runs.push(part === undefined ? { kind: 'text', text: b.text } : { kind: 'text', text: b.text, truncated: part })
+      }
     } else {
       const prev = runs.at(-1)
       if (prev?.kind === 'process') prev.blocks.push(b)
@@ -3089,8 +3197,11 @@ const GroupReplyCard = memo(function GroupReplyCard({
     return () => { alive = false }
   }, [entry.chatId, entry.turnSeq, expanded, focusMode, fullState.status, sourceFor])
 
-  const rawBlocks: readonly ViewBlock[] = fullState.status === 'ready' && fullState.entry.kind === 'turn' && fullState.entry.blocks !== undefined
-    ? fullState.entry.blocks
+  const fullTurnEntry = fullState.status === 'ready' && fullState.entry.kind === 'turn'
+    ? fullState.entry
+    : undefined
+  const rawBlocks: readonly ViewBlock[] = fullTurnEntry?.blocks !== undefined
+    ? fullTurnEntry.blocks
     : []
 
   // D117 Phase 3a: Classify settled `completed` backend fault phrases (0 tool calls, exact literal phrase match) as failure cards client-side.
@@ -3107,36 +3218,47 @@ const GroupReplyCard = memo(function GroupReplyCard({
         : t('stopCompleted')
 
   const hasMainOutput = entry.output.trim() !== ''
-  // D131: Collapsed conclusion summary & copy button both use the LAST non-empty text block
-  // (`rawBlocks` last text -> persisted `entry.finalText` -> legacy fallback `entry.output`, matching DSH).
-  const finalSectionText = useMemo(() => {
-    const fromBlocks = extractLastTextBlock(rawBlocks)
-    if (fromBlocks !== undefined) return fromBlocks
-    if (typeof entry.finalText === 'string' && entry.finalText.trim() !== '') return entry.finalText
-    return entry.output
-  }, [entry.finalText, entry.output, rawBlocks])
+  // D131 + D166: Single authoritative final reply source shared across collapsed summary, copy button,
+  // Group Room expanded `<TurnBlocks>`, and Focus Direct chronological runs. Never prefers a disk-truncated
+  // `rawBlocks` text block when complete `entry.finalText` / `entry.output` exists; shows "后文已省略" ONLY on genuine truncation.
+  const resolvedFinal = useMemo(
+    () => resolveAuthoritativeFinalReply({
+      rawBlocks,
+      finalText: entry.finalText,
+      finalTextTruncated: entry.finalTextTruncated,
+      output: entry.output,
+      fullTurnOutput: fullTurnEntry?.output,
+      outputTruncated: entry.outputTruncated === true || fullTurnEntry?.outputTruncated === true,
+    }),
+    [entry.finalText, entry.finalTextTruncated, entry.output, entry.outputTruncated, fullTurnEntry?.output, fullTurnEntry?.outputTruncated, rawBlocks],
+  )
+  const finalSectionText = resolvedFinal.text
+  const hydratedBlocks = useMemo(
+    () => hydrateChronologicalBlocks(rawBlocks, resolvedFinal),
+    [rawBlocks, resolvedFinal],
+  )
   const { summary, hasMore, totalChars } = useMemo(() => {
     const base = extractReplySummary(finalSectionText)
     const fullChars = hasMainOutput ? Array.from(entry.output.trim()).length : base.totalChars
-    const more = base.hasMore || (hasMainOutput && finalSectionText.trim() !== entry.output.trim())
+    const more = base.hasMore || resolvedFinal.truncated || (hasMainOutput && finalSectionText.trim() !== entry.output.trim())
     return { summary: base.summary, hasMore: more, totalChars: fullChars }
-  }, [entry.output, finalSectionText, hasMainOutput])
+  }, [entry.output, finalSectionText, hasMainOutput, resolvedFinal.truncated])
   // D105: Deliverables come strictly from tool-modified files (`entry.changedFiles`), NEVER from prose Markdown links!
   const deliverableFiles = entry.changedFiles ?? []
   const hasActivities = (entry.activities?.length ?? 0) > 0
   const hasDeliverablesBar = deliverableFiles.length > 0 || hasActivities
-  // D131: Chronological block list (steer stripped for Group Room) & legacy processBlocks fallback.
+  // D131 + D166: Chronological block list (hydrated full final text, steer stripped for Group Room) & legacy processBlocks fallback.
   const chronologicalBlocks = useMemo(
-    () => rawBlocks.filter(b => b.kind !== 'steer'),
-    [rawBlocks],
+    () => hydratedBlocks.filter(b => b.kind !== 'steer'),
+    [hydratedBlocks],
   )
   const hasChronologicalText = useMemo(
     () => chronologicalBlocks.some(b => b.kind === 'text' && b.text.trim() !== ''),
     [chronologicalBlocks],
   )
   const processBlocks = useMemo(
-    () => extractProcessBlocks(rawBlocks, hasMainOutput),
-    [hasMainOutput, rawBlocks],
+    () => extractProcessBlocks(hydratedBlocks, hasMainOutput),
+    [hasMainOutput, hydratedBlocks],
   )
   // D117 Phase 3a (L1): Stopped turn that mentioned a peer (`@X`) never produces a handoff; tell the user quietly.
   const abortedWithoutHandoff = useMemo(() => {
@@ -3145,11 +3267,11 @@ const GroupReplyCard = memo(function GroupReplyCard({
     return extractReplyHandoffProposals(entry.output, entry.chatId, mentionCandidates).length > 0
   }, [entry.chatId, entry.output, entry.stopReason, handoffTraces?.length, mentionCandidates])
 
-  // D130 D1 + D131: Split Focus Direct settled/historical turns on `{ kind: 'steer' }` blocks,
-  // and within each segment partition chronologically into visible text runs & foldable 1-line process runs (DSH `foldedReplies: 'all'`).
+  // D130 D1 + D131 + D166: Split Focus Direct settled/historical turns on `{ kind: 'steer' }` blocks
+  // using the same `hydratedBlocks` as Group Room expanded so both views render identical full prose & truncation state.
   const focusSegments = useMemo(
-    () => (focusMode ? splitFocusTurnSegments(rawBlocks) : []),
-    [focusMode, rawBlocks],
+    () => (focusMode ? splitFocusTurnSegments(hydratedBlocks) : []),
+    [focusMode, hydratedBlocks],
   )
   const focusSegmentRuns = useMemo(
     () => focusSegments.map(seg => ({ seg, runs: splitChronologicalRuns(seg.blocks) })),
@@ -3407,6 +3529,9 @@ const GroupReplyCard = memo(function GroupReplyCard({
                             data-room-reading-col=""
                           >
                             <div data-room-reply-full="">
+                              {run.truncated === 'tail' ? (
+                                <p style={styles.noticeText} data-head-omitted="">{t('turnHeadOmitted')}</p>
+                              ) : null}
                               <AcpMarkdownLinks
                                 cwd={entry.cwd}
                                 chatId={entry.chatId}
@@ -3416,6 +3541,9 @@ const GroupReplyCard = memo(function GroupReplyCard({
                               >
                                 <DetailMarkdown text={run.text} variant="body" t={t} />
                               </AcpMarkdownLinks>
+                              {run.truncated === 'head' ? (
+                                <p style={styles.noticeText} data-tail-omitted="">{t('turnTailOmitted')}</p>
+                              ) : null}
                             </div>
                           </div>
                         )
@@ -3432,6 +3560,9 @@ const GroupReplyCard = memo(function GroupReplyCard({
                             >
                               <DetailMarkdown text={entry.output} variant="body" t={t} />
                             </AcpMarkdownLinks>
+                            {resolvedFinal.truncated ? (
+                              <p style={styles.noticeText} data-tail-omitted="">{t('turnTailOmitted')}</p>
+                            ) : null}
                           </div>
                         </div>
                       ) : isLastSegment && !hasMainOutput ? (
@@ -3506,6 +3637,9 @@ const GroupReplyCard = memo(function GroupReplyCard({
                   >
                     <DetailMarkdown text={entry.output} variant="body" t={t} />
                   </AcpMarkdownLinks>
+                  {resolvedFinal.truncated ? (
+                    <p style={styles.noticeText} data-tail-omitted="">{t('turnTailOmitted')}</p>
+                  ) : null}
                 </div>
               ) : entry.stopReason === 'completed' ? (
                 <p style={styles.noticeText} data-room-empty-reply="">{t('roomReplyEmptyText')}</p>
@@ -3553,15 +3687,20 @@ const GroupReplyCard = memo(function GroupReplyCard({
             </div>
             <div style={styles.replyBody} data-room-reply-body="" data-room-reply-full="" data-room-reading-col="">
               {hasMainOutput ? (
-                <AcpMarkdownLinks
-                  cwd={entry.cwd}
-                  chatId={entry.chatId}
-                  onPreviewFile={onPreviewFile}
-                  onOpenWorkspacePath={onOpenWorkspacePath}
-                  t={t}
-                >
-                  <DetailMarkdown text={entry.output} variant="body" t={t} />
-                </AcpMarkdownLinks>
+                <>
+                  <AcpMarkdownLinks
+                    cwd={entry.cwd}
+                    chatId={entry.chatId}
+                    onPreviewFile={onPreviewFile}
+                    onOpenWorkspacePath={onOpenWorkspacePath}
+                    t={t}
+                  >
+                    <DetailMarkdown text={entry.output} variant="body" t={t} />
+                  </AcpMarkdownLinks>
+                  {resolvedFinal.truncated ? (
+                    <p style={styles.noticeText} data-tail-omitted="">{t('turnTailOmitted')}</p>
+                  ) : null}
+                </>
               ) : entry.stopReason === 'completed' ? (
                 <p style={styles.noticeText} data-room-empty-reply="">{t('roomReplyEmptyText')}</p>
               ) : entry.stopReason === 'aborted' ? (
