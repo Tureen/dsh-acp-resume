@@ -1310,7 +1310,12 @@ function DetailComposer({
 }): ReactNode {
   const draftKey = chatDraftKey(chatId)
   const [draft, setDraftState] = useState<string>(() => readComposerDraft(draftKey))
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+  const draftKeyRef = useRef(draftKey)
+  draftKeyRef.current = draftKey
   const setDraft = useCallback((next: string) => {
+    draftRef.current = next
     setDraftState(next)
     writeComposerDraft(draftKey, next)
   }, [draftKey])
@@ -1541,12 +1546,25 @@ function DetailComposer({
       setError({ message: steerAttachmentNotice })
       return
     }
+    const savedDraftKey = draftKey
+    const savedDraft = draft
+    const savedImages = stagedImages
+    const savedFiles = stagedFiles
     submittingRef.current = true
     setSubmitting(true)
     setError(undefined)
+    let clearedOptimistically = false
+    const clearComposerOptimistically = () => {
+      clearedOptimistically = true
+      setDraft('')
+      setStagedImages([])
+      setStagedFiles([])
+    }
     try {
       if (mode === 'steer') {
         if (steerTurn === undefined) return
+        // D162: Clear draft & attachments immediately on send so the composer never double-displays while RPC is in flight.
+        clearComposerOptimistically()
         await (readyFiles.length > 0 || readyImages.length > 0
           ? steerTurn(
               chatId,
@@ -1562,6 +1580,8 @@ function DetailComposer({
           ...(readyImages.length > 0 ? { images: readyImages } : {}),
           ...(readyFiles.length > 0 ? { files: readyFiles } : {}),
         })
+        // D162: Immediately clear draft & staged attachments alongside optimistic user post to eliminate double-display.
+        clearComposerOptimistically()
         const shouldNotify = chat.direct !== true && syncOwner
         await (readyFiles.length > 0
           ? sendMessage(chatId, text, shouldNotify, readyImages.length > 0 ? readyImages : undefined, readyFiles)
@@ -1570,18 +1590,24 @@ function DetailComposer({
             : sendMessage(chatId, text, shouldNotify))
         setSyncOwner(false)
       }
-      setDraft('')
-      setStagedImages([])
-      setStagedFiles([])
       onSubmitted()
     } catch (err: unknown) {
       if (mode !== 'steer') onSendFailed?.()
+      if (clearedOptimistically) {
+        if (draftKeyRef.current === savedDraftKey) {
+          if (draftRef.current === '') setDraft(savedDraft)
+          if (savedImages.length > 0) setStagedImages(prev => (prev.length === 0 ? savedImages : prev))
+          if (savedFiles.length > 0) setStagedFiles(prev => (prev.length === 0 ? savedFiles : prev))
+        } else if (readComposerDraft(savedDraftKey) === '') {
+          writeComposerDraft(savedDraftKey, savedDraft)
+        }
+      }
       setError(panelChatActionError(err, t))
     } finally {
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [chat.direct, chatId, draft, fileDisabledReason, imageDisabledReason, inputDisabled, mode, onBeforeSend, onSendFailed, onSubmitted, sendMessage, stagedFiles, stagedImages, steerTurn, syncOwner, t])
+  }, [chat.direct, chatId, draft, draftKey, fileDisabledReason, imageDisabledReason, inputDisabled, mode, onBeforeSend, onSendFailed, onSubmitted, sendMessage, setDraft, stagedFiles, stagedImages, steerAttachmentNotice, steerTurn, syncOwner, t])
 
   const placeholder = mode === 'steer' || mode === 'steer-unsupported'
     ? t('composerPlaceholderSteer')

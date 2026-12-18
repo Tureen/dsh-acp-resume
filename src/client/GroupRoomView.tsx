@@ -4973,8 +4973,13 @@ export function GroupRoomView({
   // D103 + D113 A6: Draft persists per group AND separately per Focus Direct View (`focusChatId`) so drafts never leak.
   const draftKey = focusChatId !== undefined ? groupFocusDraftKey(group.id, focusChatId) : groupDraftKey(group.id)
   const [draft, setDraftState] = useState<string>(() => readComposerDraft(draftKey))
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+  const draftKeyRef = useRef(draftKey)
+  draftKeyRef.current = draftKey
   const [cursorPos, setCursorPos] = useState<number>(() => readComposerDraft(draftKey).length)
   const setDraft = useCallback((next: string) => {
+    draftRef.current = next
     setDraftState(next)
     writeComposerDraft(draftKey, next)
   }, [draftKey])
@@ -6127,6 +6132,38 @@ export function GroupRoomView({
     }
     if (activeQuery !== undefined) setMentionDismissedAt(activeQuery.start)
 
+    // D162: Snapshot composer state before optimistic clear so any failed RPC rolls back cleanly.
+    const savedDraftKey = draftKey
+    const savedDraft = draft
+    const savedCursorPos = cursorPos
+    const savedReplyingAsk = replyingAsk
+    const savedImages = stagedImages
+    const savedFiles = stagedFiles
+    const savedExplicitPicks = explicitMentionPicks
+    const clearComposerOptimistically = () => {
+      setDraft('')
+      setReplyingAsk(undefined)
+      setStagedImages([])
+      setStagedFiles([])
+      setCursorPos(0)
+      setMentionDismissedAt(undefined)
+      setExplicitMentionPicks([])
+    }
+    const restoreComposerOnFailure = () => {
+      if (draftKeyRef.current === savedDraftKey) {
+        if (draftRef.current === '') {
+          setDraft(savedDraft)
+          setCursorPos(savedCursorPos)
+        }
+        if (savedReplyingAsk !== undefined) setReplyingAsk(prev => prev ?? savedReplyingAsk)
+        if (savedImages.length > 0) setStagedImages(prev => (prev.length === 0 ? savedImages : prev))
+        if (savedFiles.length > 0) setStagedFiles(prev => (prev.length === 0 ? savedFiles : prev))
+        if (savedExplicitPicks.length > 0) setExplicitMentionPicks(prev => (prev.length === 0 ? savedExplicitPicks : prev))
+      } else if (readComposerDraft(savedDraftKey) === '') {
+        writeComposerDraft(savedDraftKey, savedDraft)
+      }
+    }
+
     // S1 (D107): In Focus Direct View, ALWAYS address ONLY `focusedMember` via `onSendDirectMessage` (tags `direct: true`)
     // or steer it if currently running (with images/files when `steerWithAttachments === true`, D157).
     if (focusedMember !== undefined) {
@@ -6175,6 +6212,8 @@ export function GroupRoomView({
       setPostError(undefined)
       setPostErrorNeedsSettings(false)
       setStatusNotice(undefined)
+      clearComposerOptimistically()
+      scrollRoomToBottom()
       try {
         if (isRunning && onSteerMember !== undefined) {
           await (readyFiles.length > 0 || readyImages.length > 0
@@ -6207,13 +6246,6 @@ export function GroupRoomView({
               ? onPostMessage(activeGroup.id, `@${focusedMember.name} ${outgoingDirect}`, activeGroup.revision, [targetId], readyImages)
               : onPostMessage(activeGroup.id, `@${focusedMember.name} ${outgoingDirect}`, activeGroup.revision, [targetId]))
         }
-        setDraft('')
-        setReplyingAsk(undefined)
-        setStagedImages([])
-        setStagedFiles([])
-        setCursorPos(0)
-        setMentionDismissedAt(undefined)
-        setExplicitMentionPicks([])
         await source.refresh()
         void source.domain?.refresh()
         onRefreshGroup?.()
@@ -6227,6 +6259,7 @@ export function GroupRoomView({
             return next
           })
         }
+        restoreComposerOnFailure()
         setPostError(mapRoomPostErrorDisplay(error, t))
       } finally {
         submittingRef.current = false
@@ -6270,15 +6303,10 @@ export function GroupRoomView({
       setPostError(undefined)
       setPostErrorNeedsSettings(false)
       setStatusNotice(undefined)
+      clearComposerOptimistically()
+      scrollRoomToBottom()
       try {
         await onReplyUserAsk(replyingAsk.askId, cleanAnswer, undefined, false)
-        setDraft('')
-        setReplyingAsk(undefined)
-        setStagedImages([])
-        setStagedFiles([])
-        setCursorPos(0)
-        setMentionDismissedAt(undefined)
-        setExplicitMentionPicks([])
         await source.refresh()
         void source.domain?.refresh()
         onRefreshGroup?.()
@@ -6290,6 +6318,7 @@ export function GroupRoomView({
           next.delete(targetId)
           return next
         })
+        restoreComposerOnFailure()
         setPostError(mapRoomPostErrorDisplay(error, t))
       } finally {
         submittingRef.current = false
@@ -6361,6 +6390,8 @@ export function GroupRoomView({
     setPostError(undefined)
     setPostErrorNeedsSettings(false)
     setStatusNotice(undefined)
+    clearComposerOptimistically()
+    scrollRoomToBottom()
     try {
       const effectiveExplicitMentions = replyingAsk !== undefined
         ? [replyingAsk.fromChatId]
@@ -6396,13 +6427,6 @@ export function GroupRoomView({
             : effectiveExplicitMentions !== undefined
               ? await onPostMessage(activeGroup.id, outgoingText, activeGroup.revision, effectiveExplicitMentions)
               : await onPostMessage(activeGroup.id, outgoingText, activeGroup.revision)
-      setDraft('')
-      setReplyingAsk(undefined)
-      setStagedImages([])
-      setStagedFiles([])
-      setCursorPos(0)
-      setMentionDismissedAt(undefined)
-      setExplicitMentionPicks([])
       void source.domain?.refresh()
       onRefreshGroup?.()
       // Reconcile optimistic connecting cards against actual wokenChatIds & post.seq returned by host.
@@ -6471,7 +6495,8 @@ export function GroupRoomView({
           return next
         })
       }
-      // D100 A2 + Round-3: preserve draft verbatim on failure; auto-refresh on revision mismatch.
+      // D100 A2 + Round-3 + D162: restore draft & attachments verbatim on failure; auto-refresh on revision mismatch.
+      restoreComposerOnFailure()
       if (typeof error === 'object' && error !== null && Reflect.get(error, 'code') === 'acp-resume/group-revision-mismatch') {
         void source.refresh()
         onRefreshGroup?.()
@@ -6482,7 +6507,7 @@ export function GroupRoomView({
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [activeExplicitMentionIds, activeGroup.hostChatId, activeGroup.id, activeGroup.revision, activeQuery, draft, fileDisabledReason, focusedMember, hostMember, imageDisabledReason, implicitMember, implicitTarget, members, onPostMessage, onRefreshGroup, onSendDirectMessage, onSteerMember, replyCountByChat, scrollRoomToBottom, setDraft, source, stagedFiles, stagedImages, t])
+  }, [activeExplicitMentionIds, activeGroup.hostChatId, activeGroup.id, activeGroup.revision, activeQuery, cursorPos, draft, draftKey, explicitMentionPicks, fileDisabledReason, focusedMember, hostMember, imageDisabledReason, implicitMember, implicitTarget, markJustSentPost, members, onPostMessage, onRefreshGroup, onReplyUserAsk, onSendDirectMessage, onSteerMember, rawScopedEntries, replyCountByChat, replyingAsk, scrollRoomToBottom, setDraft, source, stagedFiles, stagedImages, steerAttachmentState?.blocking, steerAttachmentState?.text, t])
 
   // D100 Round-2 P0 #1 + F02: Single-bot retry targeting ONLY `reply.chatId` via dedicated host RPC with immediate connecting feedback.
   const handleRetryReply = useCallback((reply: PanelGroupReplyPost) => {
