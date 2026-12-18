@@ -1,0 +1,41 @@
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { it, expect } from 'vitest'
+import { AcpSessionPool, type BackendSpec } from '../src/pool.ts'
+const L: string[] = []
+const log = (...a: unknown[]) => L.push(a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '))
+const sel = (vals: string[], current?: string) => ({ ...(current ? { current } : {}), options: vals.map(v => ({ value: v, name: v })) })
+function mk(command: string, args: string[]) {
+  const dir = mkdtempSync(join(tmpdir(), 'rv163b-'))
+  const specBase = { command, args }
+  const spec: BackendSpec = { name: 'be', displayLabel: 'BE', description: 'BE', specBase, rawArgs: args }
+  const pool = new AcpSessionPool({ specBase, registryPath: join(dir, 'registry.json'), idleTimeoutMs: 60_000, backends: new Map([['be', spec]]), defaultBackend: 'be' })
+  ;(pool as any).registry.upsert({ chatId: 'c1', remoteSessionId: 'r1', cwd: dir, command, args, backend: 'be', direct: true, createdAt: 1, lastActive: 2 })
+  return pool
+}
+const eff = (o: any) => o.effort === 'not-offered' ? 'not-offered' : o.effort ? `${o.effort.current ?? '-'}:[${o.effort.options.map((x: any) => x.value).join(',')}]` : 'undefined'
+it('rv163 effort fallback leak', async () => {
+  for (const [label, cmd, args] of [['kiro', 'kiro-cli', ['acp']], ['custom', '/usr/local/bin/my-agent', ['--acp']]] as const) {
+    const pool = mk(cmd, [...args])
+    // A = opus observed with 5 levels (current model). B = haiku listed but never observed.
+    pool.seedBackendChoices('be', { model: sel(['claude-opus-5.5', 'claude-haiku-4.5', 'glm-5'], 'claude-opus-5.5'), effortId: 'effortLevel', effort: sel(['low', 'medium', 'high', 'xhigh', 'max'], 'medium'), effortByModel: { 'claude-opus-5.5': sel(['low', 'medium', 'high', 'xhigh', 'max'], 'medium') } })
+    log(label, 'A opus chatOptions', eff(pool.chatOptions('c1')), 'known', pool.chatOptions('c1').effortKnownForModel)
+    await pool.setChatModel('c1', 'claude-haiku-4.5')
+    const o = pool.chatOptions('c1')
+    log(label, 'B haiku (uncached) chatOptions', eff(o), 'known', o.effortKnownForModel)
+    const bo = pool.backendOptions('be', 'claude-haiku-4.5')
+    log(label, 'B haiku backendOptions (Bot settings)', eff(bo), 'known', bo.effortKnownForModel)
+    let r = 'ok'; try { await pool.setChatEffort('c1', 'max') } catch (e) { r = 'ERR ' + (e as Error).message }
+    log(label, 'B set effort max ->', r, 'now', eff(pool.chatOptions('c1')), 'override', (pool as any).reconnectOverrides.get('c1'))
+    // global effort poisoned by glm-5 later, B still uncached
+    pool.seedBackendChoices('be', { model: sel(['claude-opus-5.5', 'claude-haiku-4.5', 'glm-5'], 'glm-5'), effort: 'not-offered', effortByModel: { 'glm-5': 'not-offered' } })
+    log(label, 'B after glm-5 observed', eff(pool.chatOptions('c1')))
+    // the real B catalog arrives (2 levels)
+    pool.seedBackendChoices('be', { model: sel(['claude-opus-5.5', 'claude-haiku-4.5', 'glm-5'], 'claude-haiku-4.5'), effortId: 'effortLevel', effort: sel(['low', 'high'], 'low'), effortByModel: { 'claude-haiku-4.5': sel(['low', 'high'], 'low') } })
+    log(label, 'B after real catalog', eff(pool.chatOptions('c1')), 'known', pool.chatOptions('c1').effortKnownForModel)
+    await pool.disposeAll()
+  }
+  writeFileSync('/tmp/d163/probe-d161b.txt', L.join('\n') + '\n')
+  expect(1).toBe(1)
+})

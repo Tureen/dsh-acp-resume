@@ -1,0 +1,16 @@
+window.__m163 = () => {
+  const d = document.querySelector('.acp-workbench-modal')
+  if (!d) return null
+  const cs = getComputedStyle(d)
+  const r = d.getBoundingClientRect()
+  const chain = []
+  let p = d.parentElement
+  for (let i = 0; i < 4 && p; i += 1, p = p.parentElement) {
+    const pc = getComputedStyle(p); const pr = p.getBoundingClientRect()
+    chain.push({ tag: p.tagName.toLowerCase(), cls: (p.className?.toString?.() ?? '').slice(0, 40), pos: pc.position, disp: pc.display, h: Math.round(pr.height), cssH: pc.height, maxH: pc.maxHeight, inset: pc.inset })
+  }
+  const content = d.querySelector('.acp-workbench-modal-content')
+  const kids = content ? [...content.children].map(k => { const kc = getComputedStyle(k); return { tag: k.tagName.toLowerCase(), txt: k.textContent.trim().slice(0, 18), h: Math.round(k.getBoundingClientRect().height), sh: k.scrollHeight, ch: k.clientHeight, shrink: kc.flexShrink, ov: kc.overflowY } }) : []
+  const dkids = [...d.children].map(k => ({ tag: k.tagName.toLowerCase(), cls: (k.className?.toString?.() ?? '').slice(0, 30), h: Math.round(k.getBoundingClientRect().height), bottom: Math.round(k.getBoundingClientRect().bottom) }))
+  return { vh: innerHeight, dialog: { h: Math.round(r.height), top: Math.round(r.top), bottom: Math.round(r.bottom), maxH: cs.maxHeight, display: cs.display, pos: cs.position }, chain, contentH: content ? Math.round(content.getBoundingClientRect().height) : null, kids, dkids }
+}

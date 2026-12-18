@@ -1,0 +1,93 @@
+// 头部 = tests/d162-optimistic-draft-clear.spec.tsx 第 1..192 行,此处只列新增部分
+import { writeFileSync as __wf } from 'node:fs'
+import { readComposerDraft, groupDraftKey, chatDraftKey, groupFocusDraftKey } from '../src/client/draft-storage.ts'
+const LOG: string[] = []
+const log = (...a: unknown[]) => { LOG.push(a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ')) }
+const BOT_B: PanelBotProfile = { id: 'bot-b', name: '乙Bot', purpose: '测试', createdAt: 1000, updatedAt: 1000 }
+const CHAT_B: PanelChat = { ...CHAT_A, chatId: 'chat-b', botId: 'bot-b', remoteSessionId: 'rem-b' }
+const GROUP_2: PanelGroupRecord = { ...GROUP_1, members: [{ chatId: 'chat-a', displayName: '待入组Bot' }, { chatId: 'chat-b', displayName: '乙Bot' }] }
+function room(props: Record<string, unknown>) {
+  const { source } = makeRoomSource({ status: 'ready', group: GROUP_2, entries: [], handoffs: [], hasMore: false })
+  const { source: ds } = makeDetailSource({ status: 'ready', chat: CHAT_A, entries: [], hasMore: false })
+  return <GroupRoomView group={GROUP_2} source={source} chats={[CHAT_A, CHAT_B]} bots={[BOT_A, BOT_B]} tabVisible sourceFor={() => ds}
+    onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })} onOpenChat={() => {}} onOpenGroupSettings={() => {}} t={t} {...props} />
+}
+describe('rv163 D162 edges', () => {
+  afterEach(() => { __wf('/tmp/d163/probe-d162.txt', LOG.join('\n') + '\n') })
+  it('E1 room: switch group (unmount) while pending, then reject', async () => {
+    const gate = deferred<any>()
+    const r = render(room({ onPostMessage: () => gate.promise }))
+    const ta = r.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!
+    fireEvent.change(ta, { target: { value: '@乙Bot 切群前发出的消息' } })
+    fireEvent.click(r.container.querySelector<HTMLButtonElement>('[data-room-send]')!)
+    await waitFor(() => { expect(ta.value).toBe('') })
+    log('E1 disabled while pending', ta.disabled, 'stored', JSON.stringify(readComposerDraft(groupDraftKey('grp-1'))))
+    r.unmount()
+    await act(async () => { gate.reject(new Error('room post failed')); await Promise.resolve() })
+    log('E1 after reject (unmounted): stored for grp-1 =', JSON.stringify(readComposerDraft(groupDraftKey('grp-1'))))
+    const r2 = render(room({}))
+    log('E1 remount grp-1 textarea =', JSON.stringify(r2.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!.value), 'alert=', r2.container.querySelector('[role="alert"]')?.textContent ?? null)
+    r2.unmount()
+  })
+  it('E2 room: switch away and back BEFORE reject', async () => {
+    const gate = deferred<any>()
+    const r = render(room({ onPostMessage: () => gate.promise }))
+    const ta = r.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!
+    fireEvent.change(ta, { target: { value: '@乙Bot 来回切群' } })
+    fireEvent.click(r.container.querySelector<HTMLButtonElement>('[data-room-send]')!)
+    await waitFor(() => { expect(ta.value).toBe('') })
+    r.unmount()
+    const r2 = render(room({}))
+    const ta2 = r2.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!
+    await act(async () => { gate.reject(new Error('room post failed')); await Promise.resolve() })
+    log('E2 back-in-group textarea =', JSON.stringify(ta2.value), 'stored =', JSON.stringify(readComposerDraft(groupDraftKey('grp-1'))))
+    fireEvent.change(ta2, { target: { value: '新' } })
+    log('E2 after typing one char, stored =', JSON.stringify(readComposerDraft(groupDraftKey('grp-1'))))
+    r2.unmount()
+  })
+  it('E3 room -> focus (same component) while pending, then reject', async () => {
+    const gate = deferred<any>()
+    const props = { onPostMessage: () => gate.promise, onSendDirectMessage: async () => ({ wokenChatIds: [], skipped: [] }) }
+    const r = render(room(props))
+    const ta = r.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!
+    fireEvent.change(ta, { target: { value: '@乙Bot 群里发的' } })
+    fireEvent.click(r.container.querySelector<HTMLButtonElement>('[data-room-send]')!)
+    await waitFor(() => { expect(ta.value).toBe('') })
+    r.rerender(room({ ...props, focusChatId: 'chat-b' }))
+    await act(async () => { gate.reject(new Error('room post failed')); await Promise.resolve() })
+    const ta2 = r.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!
+    log('E3 focus textarea =', JSON.stringify(ta2.value), 'group key =', JSON.stringify(readComposerDraft(groupDraftKey('grp-1'))), 'focus key =', JSON.stringify(readComposerDraft(groupFocusDraftKey('grp-1', 'chat-b'))), 'alert in focus view =', r.container.querySelector('[role="alert"]')?.textContent ?? null)
+    r.rerender(room(props))
+    log('E3 back to room textarea =', JSON.stringify(r.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!.value))
+    r.unmount()
+  })
+  it('E4 direct: switch chat (ChatDetailBody keyed) while pending, then reject', async () => {
+    const gate = deferred<any>()
+    const { source } = makeDetailSource({ status: 'ready', chat: CHAT_A, entries: [], total: 0, fetchedAt: Date.now() })
+    const r = render(<ChatDetailBody key="chat-a" chatId={CHAT_A.chatId} source={source} allowStandaloneDirect tabVisible titleOverride={BOT_A.name} sendMessage={() => gate.promise} t={t} />)
+    const ta = r.container.querySelector<HTMLTextAreaElement>('[data-composer-input]')!
+    fireEvent.change(ta, { target: { value: '直聊切走前发出' } })
+    fireEvent.click(r.container.querySelector<HTMLButtonElement>('[data-composer-submit]')!)
+    await waitFor(() => { expect(ta.value).toBe('') })
+    log('E4 disabled while pending', ta.disabled)
+    const { source: sb } = makeDetailSource({ status: 'ready', chat: CHAT_B, entries: [], total: 0, fetchedAt: Date.now() })
+    r.rerender(<ChatDetailBody key="chat-b" chatId={CHAT_B.chatId} source={sb} allowStandaloneDirect tabVisible titleOverride={BOT_B.name} sendMessage={async () => ({})} t={t} />)
+    await act(async () => { gate.reject(new Error('backend offline')); await Promise.resolve() })
+    log('E4 chat-a stored =', JSON.stringify(readComposerDraft(chatDraftKey('chat-a'))), 'chat-b textarea =', JSON.stringify(r.container.querySelector<HTMLTextAreaElement>('[data-composer-input]')!.value), 'alert on chat-b =', r.container.querySelector('[role="alert"]')?.textContent ?? null)
+    r.unmount()
+  })
+  it('E5 direct steer failure (running chat)', async () => {
+    const gate = deferred<void>()
+    const running = { ...CHAT_A, inFlight: { startedAt: Date.now() - 1000, seq: 1 } } as unknown as PanelChat
+    const { source } = makeDetailSource({ status: 'ready', chat: running, entries: [], total: 0, fetchedAt: Date.now(), running: { startedAt: Date.now() - 1000, text: '在跑' } } as any)
+    const r = render(<ChatDetailBody chatId={CHAT_A.chatId} source={source} allowStandaloneDirect tabVisible titleOverride={BOT_A.name} sendMessage={async () => ({})} steerTurn={() => gate.promise} t={t} />)
+    const ta = r.container.querySelector<HTMLTextAreaElement>('[data-composer-input]')!
+    fireEvent.change(ta, { target: { value: '插话失败要回来' } })
+    fireEvent.click(r.container.querySelector<HTMLButtonElement>('[data-composer-submit]')!)
+    await waitFor(() => { expect(ta.value).toBe('') })
+    await act(async () => { gate.reject(new Error('steer failed')); await Promise.resolve() })
+    await waitFor(() => { expect(r.container.querySelector('[role="alert"]')).not.toBeNull() })
+    log('E5 steer reject textarea =', JSON.stringify(ta.value))
+    r.unmount()
+  })
+})

@@ -1,0 +1,19 @@
+# 入组确认弹窗(short=原文案,long=注入 6 个长群名的 fork 文案)
+short-860 vh 860 dialog {'h': 167, 'top': 347, 'bottom': 513, 'maxH': 'min(100%, 731px, 760px)'} overlay [('fixed', 'flex', '812px')]
+   content kids [('div', '将「戊」加入组「目标群」', 'h', 62, 'scrollH', 62, 'clientH', 62, 'shrink', '0', 'visible'), ('p', '加入后，这个 Bot 之', 'h', 26, 'scrollH', 26, 'clientH', 26, 'shrink', '1', 'auto')] footerBottom 495
+short-560 vh 560 dialog {'h': 167, 'top': 197, 'bottom': 363, 'maxH': 'min(100%, 476px, 760px)'} overlay [('fixed', 'flex', '512px')]
+   content kids [('div', '将「戊」加入组「目标群」', 'h', 62, 'scrollH', 62, 'clientH', 62, 'shrink', '0', 'visible'), ('p', '加入后，这个 Bot 之', 'h', 26, 'scrollH', 26, 'clientH', 26, 'shrink', '1', 'auto')] footerBottom 345
+short-420 vh 420 dialog {'h': 167, 'top': 127, 'bottom': 293, 'maxH': 'min(100%, 357px, 760px)'} overlay [('fixed', 'flex', '372px')]
+   content kids [('div', '将「戊」加入组「目标群」', 'h', 62, 'scrollH', 62, 'clientH', 62, 'shrink', '0', 'visible'), ('p', '加入后，这个 Bot 之', 'h', 26, 'scrollH', 26, 'clientH', 26, 'shrink', '1', 'auto')] footerBottom 275
+short-320 vh 320 dialog {'h': 167, 'top': 77, 'bottom': 243, 'maxH': 'min(100%, 272px, 760px)'} overlay [('fixed', 'flex', '272px')]
+   content kids [('div', '将「戊」加入组「目标群」', 'h', 62, 'scrollH', 62, 'clientH', 62, 'shrink', '0', 'visible'), ('p', '加入后，这个 Bot 之', 'h', 26, 'scrollH', 26, 'clientH', 26, 'shrink', '1', 'auto')] footerBottom 225
+injected {'kidsCount': 2, 'descTag': 'P', 'setOn': 'P'}
+long-860 vh 860 dialog {'h': 343, 'top': 259, 'bottom': 601, 'maxH': 'min(100%, 731px, 760px)'} overlay [('fixed', 'flex', '812px')]
+   content kids [('div', '将「戊」加入组「目标群」', 'h', 62, 'scrollH', 62, 'clientH', 62, 'shrink', '0', 'visible'), ('p', '该 Bot 已属于「金蝶', 'h', 202, 'scrollH', 202, 'clientH', 202, 'shrink', '1', 'auto')] footerBottom 583
+long-420 vh 420 dialog {'h': 343, 'top': 39, 'bottom': 381, 'maxH': 'min(100%, 357px, 760px)'} overlay [('fixed', 'flex', '372px')]
+   content kids [('div', '将「戊」加入组「目标群」', 'h', 62, 'scrollH', 62, 'clientH', 62, 'shrink', '0', 'visible'), ('p', '该 Bot 已属于「金蝶', 'h', 202, 'scrollH', 202, 'clientH', 202, 'shrink', '1', 'auto')] footerBottom 363
+long-320 vh 320 dialog {'h': 272, 'top': 24, 'bottom': 296, 'maxH': 'min(100%, 272px, 760px)'} overlay [('fixed', 'flex', '272px')]
+   content kids [('div', '将「戊」加入组「目标群」', 'h', 62, 'scrollH', 62, 'clientH', 62, 'shrink', '0', 'visible'), ('p', '该 Bot 已属于「金蝶', 'h', 132, 'scrollH', 202, 'clientH', 132, 'shrink', '1', 'auto')] footerBottom 278
+long-240 vh 240 dialog {'h': 192, 'top': 24, 'bottom': 216, 'maxH': 'min(100%, 204px, 760px)'} overlay [('fixed', 'flex', '192px')]
+   content kids [('div', '将「戊」加入组「目标群」', 'h', 62, 'scrollH', 62, 'clientH', 62, 'shrink', '0', 'visible'), ('p', '该 Bot 已属于「金蝶', 'h', 52, 'scrollH', 202, 'clientH', 52, 'shrink', '1', 'auto')] footerBottom 198
+shotErr PageUnresponsiveError: Page p1 (http://127.0.0.1:65306/) did not answer Page.cap

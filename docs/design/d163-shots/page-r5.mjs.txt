@@ -1,0 +1,34 @@
+const cp = await import('node:child_process')
+const fs = await import('node:fs/promises')
+const PID = Number(process.argv[2] ?? 0) || PIDX
+const SWITCH = SWX
+const task = await useTaskSpace('d163 verify')
+const page = task.page('p1')
+const st = () => page.evaluate(() => {
+  const ta = document.querySelector('[data-room-input]')
+  const drafts = JSON.parse(localStorage.getItem('DRAFTKEY') ?? '[]')
+  return { ta: ta?.value ?? null, disabled: ta?.disabled ?? null, pending: [...document.querySelectorAll('[data-room-post-pending]')].map(e => e.textContent.slice(0, 20)), alert: [...document.querySelectorAll('[role="alert"]')].map(e => e.textContent.slice(0, 60)), drafts, room: document.querySelector('[data-room-scroll]') ? 'mounted' : 'none', heading: document.querySelector('h1,h2,h3')?.textContent?.slice(0, 30) }
+})
+const res = {}
+await page.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false })
+await page.click('loc=css:[data-group-row="grp-00000000d163"]')
+await page.waitForFunction(() => !!document.querySelector('[data-room-input]') && !document.querySelector('[data-room-input]').disabled, undefined, { timeout: 15000 })
+await new Promise(r => setTimeout(r, 800))
+await page.fill('loc=css:[data-room-input]', '@甲 这条会失败')
+cp.execSync(`kill -STOP ${PID}`)
+await page.click('loc=css:[data-room-send]')
+res.frozen = await st()
+if (SWITCH) {
+  await page.click('loc=css:[data-group-row="grp-0000000d163t"]')
+  await new Promise(r => setTimeout(r, 600))
+  res.switched = await st()
+}
+cp.execSync(`kill -KILL ${PID}`)
+const t0 = Date.now()
+await page.waitForFunction(() => document.querySelectorAll('[data-room-post-pending]').length === 0 && (document.querySelector('[data-room-input]')?.value ?? '') !== '' || !!document.querySelector('[role="alert"]'), undefined, { timeout: 30000 }).catch(() => { res.waitTimeout = true })
+res.afterKillMs = Date.now() - t0
+res.afterKill = await st()
+await new Promise(r => setTimeout(r, 3000))
+res.afterKill3s = await st()
+await fs.writeFile(`/tmp/d163/r5-${SWITCH ? 'switch' : 'stay'}.json`, JSON.stringify(res, null, 1))
+console.log(JSON.stringify(res, null, 1))

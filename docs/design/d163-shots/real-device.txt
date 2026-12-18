@@ -1,0 +1,252 @@
+# 空 profile:0 条快速直聊时分区尺寸(r0b)
+{
+ "1280x860": {
+  "secs": [
+   {
+    "id": "quick-direct",
+    "h": 26,
+    "w": 228,
+    "text": "快速直聊0"
+   }
+  ],
+  "btn": {
+   "w": 22,
+   "h": 22,
+   "x": 490
+  },
+  "emptyHint": null,
+  "railW": 228,
+  "scrollH": 750,
+  "detailEmpty": "Bot 群组创建 Bot命名、设职责与后端，跨对话持久保留工作上下文新建 Bot创建组拉多个 Bot 进同一协作组，共享工作事项与各自黑板新建组或从左上角「+」",
+  "onboard": "新会话\n⌥\n⌘\nN\n插件\n自动化任务\nBot 群组\n更多\n工作区\n暂无会话\n更多\nBot 群组\n插件设置 ↗\n\n0 运行中\n0 个 Bot\n\n群组\n新建第一个群组\n快速直聊\n0\nBot 群组\n创建 Bot\n命名、设职责与后端，跨对话持久保留工作上下文\n新建 Bot\n创建组\n拉多个 Bot 进同一协作组，共享工作事项与各自黑板\n新建组\n\n或从左上角「+」发起临时对话，不建 Bot 也能直接问"
+ },
+ "900x700": {
+  "secs": [
+   {
+    "id": "quick-direct",
+    "h": 26,
+    "w": 228,
+    "text": "快速直聊0"
+   }
+  ],
+  "btn": {
+   "w": 22,
+   "h": 22,
+   "x": 266
+  },
+  "emptyHint": null,
+  "railW": 228,
+  "scrollH": 590,
+  "detailEmpty": "Bot 群组创建 Bot命名、设职责与后端，跨对话持久保留工作上下文新建 Bot创建组拉多个 Bot 进同一协作组，共享工作事项与各自黑板新建组或从左上角「+」",
+  "onboard": "Bot 群组\n插件设置 ↗\n\n0 运行中\n0 个 Bot\n\n群组\n新建第一个群组\n快速直聊\n0\nBot 群组\n创建 Bot\n命名、设职责与后端，跨对话持久保留工作上下文\n新建 Bot\n创建组\n拉多个 Bot 进同一协作组，共享工作事项与各自黑板\n新建组\n\n或从左上角「+」发起临时对话，不建 Bot 也能直接问"
+ },
+ "760x600": {
+  "secs": [
+   {
+    "id": "quick-direct",
+    "h": 26,
+    "w": 276,
+    "text": "快速直聊0"
+   }
+  ],
+  "btn": {
+   "w": 22,
+   "h": 22,
+   "x": 258
+  },
+  "emptyHint": null,
+  "railW": 276,
+  "scrollH": 442,
+  "detailEmpty": "Bot 群组创建 Bot命名、设职责与后端，跨对话持久保留工作上下文新建 Bot创建组拉多个 Bot 进同一协作组，共享工作事项与各自黑板新建组或从左上角「+」",
+  "onboard": "工作区\nBot 群组\n插件设置 ↗\n\n0 运行中\n0 个 Bot\n\n群组\n新建第一个群组\n快速直聊\n0\nBot 群组\n创建 Bot\n命名、设职责与后端，跨对话持久保留工作上下文\n新建 Bot\n创建组\n拉多个 Bot 进同一协作组，共享工作事项与各自黑板\n新建组\n\n或从左上角「+」发起临时对话，不建 Bot 也能直接问"
+ }
+}
+[5 "d163 verify" ready: p1 "DeepSeek Harness"]
+
+
+# 快速双击 / clickCount 2 / 连按两次 Enter 后快速直聊数(r0g)
+{"before":1,"item":"Custom ACP（默认）","afterTwoClicks":2,"afterClickCount2":3,"afterEnterEnter":4,"ui":"快速直聊4"}
+[5 "d163 verify" ready: p1 "DeepSeek Harness"]
+
+
+# 冻结服务端(SIGSTOP)发群帖再恢复(r4)
+{
+ "lsKeys": [
+  "dsh.workspace.view.v5",
+  "dsh-acp-resume:group-member-seen-seq:v1",
+  "dsh-acp-resume:workbench-selection:v1",
+  "dsh-acp-resume:group-seen-seq:v1"
+ ],
+ "frozen_afterClick": {
+  "ms": 51,
+  "ta": "",
+  "disabled": true,
+  "pending": [
+   "冻结期间发出→ 甲10:53复制"
+  ],
+  "alert": null,
+  "drafts": []
+ },
+ "frozen_1500ms": {
+  "ta": "",
+  "disabled": true,
+  "pending": [
+   "冻结期间发出→ 甲10:53复制"
+  ],
+  "alert": null,
+  "drafts": []
+ },
+ "resumed": {
+  "ta": "",
+  "disabled": false,
+  "pending": [],
+  "alert": null,
+  "drafts": []
+ },
+ "lastPost": [
+  "10:冻结期间发出→ 甲10:53复制"
+ ]
+}
+# 冻结后杀服务端(SIGKILL),不切群(r5-stay)
+{
+ "frozen": {
+  "ta": "",
+  "disabled": true,
+  "pending": [
+   "这条会失败→ 甲10:53复制"
+  ],
+  "alert": [],
+  "drafts": [],
+  "room": "mounted",
+  "heading": "Bot 群组"
+ },
+ "afterKillMs": 105,
+ "afterKill": {
+  "ta": "@甲 这条会失败",
+  "disabled": false,
+  "pending": [],
+  "alert": [
+   "消息未能发出，请稍后重试"
+  ],
+  "drafts": [
+   {
+    "k": "group:grp-00000000d163",
+    "v": "@甲 这条会失败"
+   }
+  ],
+  "room": "mounted",
+  "heading": "Bot 群组"
+ },
+ "afterKill3s": {
+  "ta": "@甲 这条会失败",
+  "disabled": false,
+  "pending": [],
+  "alert": [
+   "未能加载组记录，请稍后重试重试",
+   "消息未能发出，请稍后重试",
+   "未能加载共享域内容，请稍后重试重试"
+  ],
+  "drafts": [
+   {
+    "k": "group:grp-00000000d163",
+    "v": "@甲 这条会失败"
+   }
+  ],
+  "room": "mounted",
+  "heading": "Bot 群组"
+ }
+}
+# 冻结→切到目标群→杀服务端(r5-switch2;drafts 为 localStorage composer-drafts)
+{
+ "frozen": {
+  "ta": "",
+  "disabled": true,
+  "pending": [
+   "这条会失败→ 甲10:56复制"
+  ],
+  "alert": [
+   "无法创建默认工作区，请通过“选择工作区”选择文件夹"
+  ],
+  "drafts": [],
+  "room": "mounted",
+  "heading": "Bot 群组"
+ },
+ "switched": {
+  "ta": "",
+  "disabled": false,
+  "pending": [],
+  "alert": [
+   "无法创建默认工作区，请通过“选择工作区”选择文件夹"
+  ],
+  "drafts": [],
+  "room": "mounted",
+  "heading": "Bot 群组"
+ },
+ "afterKillMs": 6,
+ "afterKill": {
+  "ta": "",
+  "disabled": false,
+  "pending": [],
+  "alert": [
+   "无法创建默认工作区，请通过“选择工作区”选择文件夹"
+  ],
+  "drafts": [],
+  "room": "mounted",
+  "heading": "Bot 群组"
+ },
+ "afterKill3s": {
+  "ta": "",
+  "disabled": false,
+  "pending": [],
+  "alert": [
+   "未能加载组记录，请稍后重试重试",
+   "未能加载共享域内容，请稍后重试重试"
+  ],
+  "drafts": [
+   {
+    "k": "group:grp-00000000d163",
+    "v": "@甲 这条会失败"
+   }
+  ],
+  "room": "mounted",
+  "heading": "Bot 群组"
+ },
+ "poll": [
+  "[{\"k\":\"group:grp-00000000d163\",\"v\":\"@甲 这条会失败\"}]",
+  "[{\"k\":\"group:grp-00000000d163\",\"v\":\"@甲 这条会失败\"}]",
+  "[{\"k\":\"group:grp-00000000d163\",\"v\":\"@甲 这条会失败\"}]",
+  "[{\"k\":\"group:grp-00000000d163\",\"v\":\"@甲 这条会失败\"}]",
+  "[{\"k\":\"group:grp-00000000d163\",\"v\":\"@甲 这条会失败\"}]",
+  "[{\"k\":\"group:grp-00000000d163\",\"v\":\"@甲 这条会失败\"}]",
+  "[{\"k\":\"group:grp-00000000d163\",\"v\":\"@甲 这条会失败\"}]",
+  "[{\"k\":\"group:grp-00000000d163\",\"v\":\"@甲 这条会失败\"}]",
+  "[{\"k\":\"group:grp-00000000d163\",\"v\":\"@甲 这条会失败\"}]",
+  "[{\"k\":\"group:grp-00000000d163\",\"v\":\"@甲 这条会失败\"}]",
+  "[{\"k\":\"group:grp-00000000d163\",\"v\":\"@甲 这条会失败\"}]",
+  "[{\"k\":\"group:grp-00000000d163\",\"v\":\"@甲 这条会失败\"}]"
+ ]
+}
+# 待入组 Bot 直聊:冻结发送→杀服务端(r7)
+{
+ "frozen": {
+  "ms": 32,
+  "ta": "",
+  "disabled": true,
+  "pending": [
+   "待入组 Bot 冻结发送10:57"
+  ],
+  "alert": [],
+  "drafts": null
+ },
+ "afterKill": {
+  "ta": "待入组 Bot 冻结发送",
+  "disabled": false,
+  "pending": [],
+  "alert": [
+   "发送失败，请稍后重试或回所属对话发送"
+  ],
+  "drafts": "[{\"k\":\"chat:chat-00000000-0000-0000-0000-000000000021\",\"v\":\"待入组 Bot 冻结发送\"}]"
+ }
+}
+[5 "d163 verify" ready: p1 "DeepSeek Harness"]
+

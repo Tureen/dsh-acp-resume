@@ -1,0 +1,44 @@
+const fs = await import('node:fs/promises')
+const helper = await fs.readFile('/tmp/d163/measure.js', 'utf8')
+const URL0 = 'http://127.0.0.1:65306/?token=REDACTED'
+const task = await useTaskSpace('d163 verify')
+const page = task.page('p1')
+await page.goto(URL0)
+await page.waitForFunction(() => document.body.innerText.length > 50, undefined, { timeout: 20000 })
+for (const sel of ['loc=role:button[name="继续"]', 'loc=css:button[aria-label="关闭"]']) { try { await page.click(sel, { timeout: 2500 }); await page.waitForSelector(sel, { state: 'hidden', timeout: 2500 }) } catch {} }
+await page.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false })
+const inGroups = await page.evaluate(() => document.body.innerText.includes('复验群'))
+if (!inGroups) await page.click('loc=css:button[aria-label="Bot 群组"]')
+await page.waitForFunction(() => document.body.innerText.includes('复验群'), undefined, { timeout: 15000 })
+await page.click('loc=css:[data-bot-row="bot-000000000005"]')
+await page.waitForSelector('loc=css:[data-bot-pending-join-trigger]', { timeout: 10000 })
+await page.click('loc=css:[data-bot-pending-join-trigger]')
+await page.click('loc=role:menuitem[name="目标群"]')
+await page.waitForSelector('loc=css:.acp-workbench-modal', { timeout: 5000 })
+await page.evaluate(helper)
+const res = {}
+for (const h of [860, 560, 420, 320]) {
+  await page.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: h, deviceScaleFactor: 1, mobile: false })
+  await new Promise(r => setTimeout(r, 400))
+  res[`short-${h}`] = await page.evaluate(() => window.__m163())
+}
+// inject long fork-style description (6 long source groups) into the description node
+res.injected = await page.evaluate(() => {
+  const content = document.querySelector('.acp-workbench-modal-content')
+  const kids = [...content.children]
+  const desc = kids[kids.length - 1]
+  const names = ['金蝶灵基二〇二六年度第四季度研发协同与发布节奏专项攻坚小组', 'DeepSeek Harness 插件市场与可续聊 ACP 子代理后端联合评审委员会', '财务云总账模块凭证引擎重构与性能压测验证工作组（华南区）', '供应链云库存成本核算多组织并发场景回归验证专项群', '人力云薪酬计算引擎与个税申报接口改造跨团队协作群', '苍穹平台低代码表单设计器无障碍与国际化适配攻关群']
+  const text = `该 Bot 已属于「${names.join(', ')}」。确认后将为本组创建独立副本并开启全新会话：复制其长期记忆（仅用户笔记与 Bot 自记，不含原组摘录），黑板从空白开始，此后两边互不影响。`
+  const target = desc.querySelector('p') ?? desc
+  target.textContent = text
+  return { kidsCount: kids.length, descTag: desc.tagName, setOn: target.tagName }
+})
+for (const h of [860, 420, 320, 240]) {
+  await page.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: h, deviceScaleFactor: 1, mobile: false })
+  await new Promise(r => setTimeout(r, 400))
+  res[`long-${h}`] = await page.evaluate(() => window.__m163())
+}
+await page.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 320, deviceScaleFactor: 1, mobile: false })
+await page.screenshot({ path: '/tmp/d163/join-long-320.png' }).catch(e => { res.shotErr = String(e).slice(0, 80) })
+await fs.writeFile('/tmp/d163/r2-out.json', JSON.stringify(res, null, 1))
+console.log('ok')

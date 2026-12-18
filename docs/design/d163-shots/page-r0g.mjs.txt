@@ -1,0 +1,28 @@
+const fs = await import('node:fs')
+const task = await useTaskSpace('d163 verify')
+const page = task.page('p1')
+const reg = () => JSON.parse(fs.readFileSync('/tmp/d163-dsh/home/storages/acp-resume/registry.json', 'utf8')).sessions.filter(s => s.direct && !s.botId).length
+const res = { before: reg() }
+const openMenu = async () => {
+  if (!(await page.evaluate(() => !!document.querySelector('[role="menu"]')))) await page.click('loc=css:[data-quick-direct-new]')
+  await page.waitForFunction(() => document.querySelectorAll('[role="menuitem"]').length > 0, undefined, { timeout: 5000 })
+  return page.evaluate(() => { const e = document.querySelectorAll('[role="menuitem"]')[0]; const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, text: e.textContent } })
+}
+let p = await openMenu()
+res.item = p.text
+await page.mouse.click(p.x, p.y, { label: 'first click item' })
+await page.mouse.click(p.x, p.y, { label: 'second click item' })
+await new Promise(r => setTimeout(r, 5000))
+res.afterTwoClicks = reg()
+p = await openMenu()
+await page.mouse.click(p.x, p.y, { clickCount: 2, label: 'dblclick item' }).catch(e => { res.dblErr = String(e).slice(0, 100) })
+await new Promise(r => setTimeout(r, 5000))
+res.afterClickCount2 = reg()
+p = await openMenu()
+await page.evaluate(() => document.querySelectorAll('[role="menuitem"]')[0].focus())
+await page.keyboard.press('Enter')
+await page.keyboard.press('Enter')
+await new Promise(r => setTimeout(r, 5000))
+res.afterEnterEnter = reg()
+res.ui = await page.evaluate(() => document.querySelector('[data-workbench-section="quick-direct"]')?.firstElementChild?.textContent?.trim())
+console.log(JSON.stringify(res))

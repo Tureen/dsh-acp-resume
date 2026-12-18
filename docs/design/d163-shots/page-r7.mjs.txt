@@ -1,0 +1,18 @@
+const cp = await import('node:child_process')
+const task = await useTaskSpace('d163 verify')
+const page = task.page('p1')
+const st = () => page.evaluate(() => { const ta = document.querySelector('[data-composer-input]'); return { ta: ta?.value ?? null, disabled: ta?.disabled ?? null, pending: [...document.querySelectorAll('[data-user-post-pending]')].map(e => e.textContent.slice(0, 20)), alert: [...document.querySelectorAll('[role="alert"]')].map(e => e.textContent.slice(0, 50)), drafts: localStorage.getItem('dsh-acp-resume:composer-drafts:v1') } })
+const res = {}
+await page.click('loc=css:[data-bot-row="bot-000000000005"]')
+await page.waitForSelector('loc=css:[data-composer-input]', { timeout: 15000 })
+await page.waitForFunction(() => !document.querySelector('[data-composer-input]').disabled, undefined, { timeout: 15000 })
+await page.fill('loc=css:[data-composer-input]', '待入组 Bot 冻结发送')
+cp.execSync('kill -STOP 59429')
+const t0 = Date.now()
+await page.click('loc=css:[data-composer-submit]')
+res.frozen = { ms: Date.now() - t0, ...(await st()) }
+cp.execSync('kill -KILL 59429')
+await page.waitForFunction(() => (document.querySelector('[data-composer-input]')?.value ?? '') !== '' || document.querySelectorAll('[role="alert"]').length > 1, undefined, { timeout: 20000 }).catch(() => { res.timeout = true })
+await new Promise(r => setTimeout(r, 500))
+res.afterKill = await st()
+console.log(JSON.stringify(res, null, 1))

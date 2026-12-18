@@ -1,0 +1,31 @@
+const cp = await import('node:child_process')
+const fs = await import('node:fs/promises')
+const PID = 56611
+const task = await useTaskSpace('d163 verify')
+const page = task.page('p1')
+await page.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false })
+try { await page.keyboard.press('Escape') } catch {}
+await page.click('loc=css:[data-group-row="grp-00000000d163"]')
+await page.waitForFunction(() => document.body.innerText.includes('(seq 8)'), undefined, { timeout: 15000 })
+await new Promise(r => setTimeout(r, 1000))
+const st = () => page.evaluate(() => {
+  const ta = document.querySelector('[data-room-input]')
+  const drafts = JSON.parse(localStorage.getItem('dsh-acp-resume:composer-drafts:v1') ?? localStorage.getItem(Object.keys(localStorage).find(k => k.includes('draft')) ?? '') ?? '[]')
+  return { ta: ta?.value, disabled: ta?.disabled, pending: [...document.querySelectorAll('[data-room-post-pending]')].map(e => e.textContent.slice(0, 30)), alert: document.querySelector('[data-room-composer] [role="alert"], [role="alert"]')?.textContent?.slice(0, 60) ?? null, drafts }
+})
+const res = { lsKeys: await page.evaluate(() => Object.keys(localStorage)) }
+// --- success path while server frozen ---
+await page.fill('loc=css:[data-room-input]', '@甲 冻结期间发出')
+cp.execSync(`kill -STOP ${PID}`)
+const t0 = Date.now()
+await page.click('loc=css:[data-room-send]')
+res.frozen_afterClick = { ms: Date.now() - t0, ...(await st()) }
+await new Promise(r => setTimeout(r, 1500))
+res.frozen_1500ms = await st()
+cp.execSync(`kill -CONT ${PID}`)
+await page.waitForFunction(() => document.querySelectorAll('[data-room-post-pending]').length === 0, undefined, { timeout: 15000 }).catch(() => {})
+await new Promise(r => setTimeout(r, 1500))
+res.resumed = await st()
+res.lastPost = await page.evaluate(() => [...document.querySelectorAll('[data-room-post]')].slice(-1).map(e => e.getAttribute('data-room-post') + ':' + e.textContent.slice(0, 30)))
+await fs.writeFile('/tmp/d163/r4-out.json', JSON.stringify(res, null, 1))
+console.log(JSON.stringify(res, null, 1))

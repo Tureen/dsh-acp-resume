@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Apply one named mutation to the reverify-221 worktree; prints touched path. Revert with git checkout."""
+import sys, os
+R = os.environ.get('MUT_ROOT', '/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-221/')
+G = 'src/client/GroupRoomView.tsx'
+C = 'src/client/ChatDetail.tsx'
+MM = 'src/client/MainMonitor.tsx'
+P = 'src/pool.ts'
+M = {
+  # --- D162 GroupRoomView ---
+  'm162-focus-no-restore': (G, [('AFTER:          setOptimisticPending(prev => {\n            const next = new Map(prev)\n            next.delete(targetId)\n            return next\n          })\n        }\n', "        restoreComposerOnFailure()\n", "")]),
+  'm162-ask-no-restore': (G, [('AFTER:await onReplyUserAsk(replyingAsk.askId, cleanAnswer, undefined, false)', "        restoreComposerOnFailure()\n", "")]),
+  'm162-room-no-restore': (G, [('AFTER:D100 A2 + Round-3 + D162', "      restoreComposerOnFailure()\n", "")]),
+  'm162-room-overwrite-newtext': (G, [('AFTER:const restoreComposerOnFailure = () => {', "        if (draftRef.current === '') {", "        if (true) {")]),
+  'm162-room-cross-key-drop': (G, [('AFTER:const restoreComposerOnFailure = () => {', "      } else if (readComposerDraft(savedDraftKey) === '') {\n        writeComposerDraft(savedDraftKey, savedDraft)\n      }", "      }")]),
+  'm162-room-no-picks-restore': (G, [("        if (savedExplicitPicks.length > 0) setExplicitMentionPicks(prev => (prev.length === 0 ? savedExplicitPicks : prev))\n", "")]),
+  'm162-room-no-ask-restore': (G, [("        if (savedReplyingAsk !== undefined) setReplyingAsk(prev => prev ?? savedReplyingAsk)\n", "")]),
+  'm162-room-no-image-restore': (G, [('AFTER:const restoreComposerOnFailure = () => {', "        if (savedImages.length > 0) setStagedImages(prev => (prev.length === 0 ? savedImages : prev))\n", "")]),
+  'm162-room-no-cursor-restore': (G, [("          setCursorPos(savedCursorPos)\n", "")]),
+  'm162-room-main-no-clear': (G, [("    clearComposerOptimistically()\n    scrollRoomToBottom()\n    try {\n      const effectiveExplicitMentions", "    scrollRoomToBottom()\n    try {\n      const effectiveExplicitMentions")]),
+  'm162-ask-no-clear': (G, [('AFTER:const cleanAnswer', "      clearComposerOptimistically()\n", "")]),
+  # --- D162 ChatDetail ---
+  'm162-detail-no-text-restore': (C, [("          if (draftRef.current === '') setDraft(savedDraft)\n", "")]),
+  'm162-detail-no-image-restore': (C, [("          if (savedImages.length > 0) setStagedImages(prev => (prev.length === 0 ? savedImages : prev))\n", "")]),
+  'm162-detail-cross-key-drop': (C, [("        } else if (readComposerDraft(savedDraftKey) === '') {\n          writeComposerDraft(savedDraftKey, savedDraft)\n        }", "        }")]),
+  'm162-detail-steer-no-clear': (C, [("        // D162: Clear draft & attachments immediately on send so the composer never double-displays while RPC is in flight.\n        clearComposerOptimistically()\n", "")]),
+  'm162-detail-send-no-clear': (C, [("        // D162: Immediately clear draft & staged attachments alongside optimistic user post to eliminate double-display.\n        clearComposerOptimistically()\n", "")]),
+  # --- D161 A modal ---
+  'm161-css-no-100': ('src/client/panel-chrome.tsx', [("max-height: min(100%, 85vh, 760px) !important", "max-height: min(85vh, 760px) !important")]),
+  'm161-css-first-only': ('src/client/panel-chrome.tsx', [(" > :not(:last-child) { flex-shrink: 0; }", " > :first-child { flex-shrink: 0; }")]),
+  'm161-join-no-skeleton': (MM, [("                tone=\"warning\"\n                className={WORKBENCH_MODAL_DIALOG_CLASS}\n                contentClassName={WORKBENCH_MODAL_CONTENT_CLASS}\n", "                tone=\"warning\"\n")]),
+  # --- D161 B effort ---
+  'm161-chatopts-nonstrict': (P, [("      const scoped = this.resolveModelScopedEffort(choices, modelCurrent, modelCurrent !== undefined)", "      const scoped = this.resolveModelScopedEffort(choices, modelCurrent, false)")]),
+  'm161-no-observed-reuse': (P, [("        const anyObservedSelection: Selection | undefined = (choices.effort", "        const anyObservedSelection: Selection | undefined = false && (choices.effort")]),
+  'm161-no-static-fallback': (P, [("          if (levels !== undefined && levels.length > 0) {\n            projectedEffort = {", "          if (false && levels !== undefined && levels.length > 0) {\n            projectedEffort = {")]),
+  'm161-known-always-true': (P, [("        effortKnownForModel: scoped.known,", "        effortKnownForModel: true,")]),
+  'm161-probe-noop': (P, [("    if (initial.reason !== 'released' || initial.effortKnownForModel !== false) return initial", "    return initial")]),
+  'm161-panel-ignore-probe': ('src/panel.ts', [("    const id = this.workbenchChat(chatId)\n    return probe === true ? this.pool.probeChatOptions(id) : this.pool.chatOptions(id)", "    const id = this.workbenchChat(chatId)\n    return this.pool.chatOptions(id)")]),
+  'm161-merge-no-prev': ('src/acp-reported-settings.ts', [("  if (prev?.model?.current !== undefined && prev.effort !== undefined && mergedMap[prev.model.current] === undefined) {\n    mergedMap[prev.model.current] = prev.effort\n  }\n", "")]),
+  'm161-ui-no-mount-probe': ('src/client/ChatSettings.tsx', [("      if (value.effortKnownForModel === false) {", "      if (false && value.effortKnownForModel === false) {")]),
+  'm161-ui-no-model-probe': ('src/client/ChatSettings.tsx', [("      if (field === 'model' && next.effortKnownForModel === false) {", "      if (false && field === 'model' && next.effortKnownForModel === false) {")]),
+  # --- D161 C quick direct ---
+  'm161-qd-hide-when-empty': (MM, [("{filteredQuickDirectChats.length > 0 || (!searching && showD100NewMenu) ? (", "{filteredQuickDirectChats.length > 0 ? (")]),
+  'm161-qd-not-disabled': (MM, [('AFTER:function QuickDirectSectionNewButton(', "          disabled={busy}\n", "          disabled={false}\n")]),
+  'm161-qd-no-refresh': (MM, [('AFTER:function QuickDirectSectionNewButton(', "              if (next) void backendStatus?.refreshIfStale?.()\n", "")]),
+  'm161-qd-no-cwd': (MM, [('AFTER:function QuickDirectSectionNewButton(', "        ...(cwd === undefined ? {} : { cwd }),\n", "")]),
+  'm161-empty-hint-back': (MM, [(") : !hasAnyRailItem && !(d100Enabled && showD100NewMenu) ? (", ") : !hasAnyRailItem ? (")]),
+}
+if __name__ == '__main__':
+    name = sys.argv[1]
+    path, reps = M[name]
+    p = R + path
+    s = open(p).read()
+    for rep in reps:
+        if len(rep) == 3:
+            anchor, old, new = rep
+            i = s.index(anchor[6:])
+            j = s.index(old, i)
+            s = s[:j] + new + s[j + len(old):]
+            continue
+        old, new = rep
+        if s.count(old) != 1:
+            sys.exit(f'PATTERN count={s.count(old)} in {path}: {old[:60]!r}')
+        s = s.replace(old, new)
+    open(p, 'w').write(s)
+    print(path)

@@ -1,0 +1,23 @@
+// 头部 = tests/d161-wzx-fixes.spec.tsx describe 之前部分;渲染段同 C1 用例并加 pickDirectory,此处只列新增断言
+  const out: string[] = []
+  // pick a workspace in the TOP + menu
+  fireEvent.click(container.querySelector('[data-workbench-new-trigger]')!)
+  await waitFor(() => { expect(container.querySelector('[data-menu-item-id="workbench:pick-cwd"]')).not.toBeNull() })
+  fireEvent.click(container.querySelector('[data-menu-item-id="workbench:pick-cwd"]')!)
+  await waitFor(() => { expect(localStorage.getItem(Object.keys(localStorage).find(k => k.includes('cwd')) ?? 'x')).toContain('WS-B') })
+  out.push('saved cwd key=' + Object.keys(localStorage).filter(k => k.includes('cwd')).join(','))
+  // top menu re-opened by handlePickCwd: start from top menu
+  await waitFor(() => { expect(container.querySelector('[data-menu-item-id="backend:agy"]')).not.toBeNull() })
+  out.push('top menu cwd label=' + (container.querySelector('[data-menu-item-id="workbench:pick-cwd"]')?.textContent ?? ''))
+  fireEvent.click(container.querySelector('[data-menu-item-id="backend:agy"]')!)
+  await waitFor(() => { expect(startSpy).toHaveBeenCalledTimes(1) })
+  out.push('top start args=' + JSON.stringify(startSpy.mock.calls[0]))
+  // now use the SECTION + entry
+  fireEvent.click(container.querySelector('[data-quick-direct-new]')!)
+  await waitFor(() => { expect(container.querySelector('[data-menu-item-id="backend:agy"]')).not.toBeNull() })
+  out.push('section menu cwd label=' + (container.querySelector('[data-menu-item-id="workbench:pick-cwd"]')?.textContent ?? ''))
+  fireEvent.click(container.querySelector('[data-menu-item-id="backend:agy"]')!)
+  await waitFor(() => { expect(startSpy).toHaveBeenCalledTimes(2) })
+  out.push('section start args=' + JSON.stringify(startSpy.mock.calls[1]))
+  ;(await import('node:fs')).writeFileSync('/tmp/d163/probe-cwd.txt', out.join('\n') + '\n')
+})

@@ -1,0 +1,43 @@
+# probe-d162 (jsdom, GroupRoomView / ChatDetailBody 真组件;E1 切群卸载后失败 / E2 回执前切走又切回 / E3 群房间→专注直聊 / E4 直聊切走 / E5 插话失败)
+E1 disabled while pending true stored ""
+E1 after reject (unmounted): stored for grp-1 = "@乙Bot 切群前发出的消息"
+E1 remount grp-1 textarea = "@乙Bot 切群前发出的消息" alert= null
+E2 back-in-group textarea = "" stored = "@乙Bot 来回切群"
+E2 after typing one char, stored = "新"
+E3 focus textarea = "" group key = "@乙Bot 群里发的" focus key = "" alert in focus view = 消息未能发出，请稍后重试
+E3 back to room textarea = "@乙Bot 群里发的"
+E4 disabled while pending true
+E4 chat-a stored = "直聊切走前发出" chat-b textarea = "" alert on chat-b = null
+E5 steer reject textarea = "插话失败要回来"
+
+# probe-d161b (真 AcpSessionPool;A=opus 已观测 5 档,B=haiku 未缓存)
+kiro A opus chatOptions medium:[low,medium,high,xhigh,max] known true
+kiro B haiku (uncached) chatOptions medium:[low,medium,high,xhigh,max] known false
+kiro B haiku backendOptions (Bot settings) undefined known false
+kiro B set effort max -> ok now max:[low,medium,high,xhigh,max] override {"model":"claude-haiku-4.5","effort":"max"}
+kiro B after glm-5 observed max:[low,medium,high,xhigh,max]
+kiro B after real catalog max:[low,high] known true
+custom A opus chatOptions medium:[low,medium,high,xhigh,max] known true
+custom B haiku (uncached) chatOptions medium:[low,medium,high,xhigh,max] known false
+custom B haiku backendOptions (Bot settings) undefined known false
+custom B set effort max -> ok now max:[low,medium,high,xhigh,max] override {"model":"claude-haiku-4.5","effort":"max"}
+custom B after glm-5 observed max:[low,medium,high,xhigh,max]
+custom B after real catalog max:[low,high] known true
+
+# probe-cwd (jsdom MainMonitor;顶部 + 选工作区后用分区 +)
+saved cwd key=dsh-acp-resume:workbench-cwd
+top menu cwd label=工作区：/tmp/WS-B
+top start args=[{"backend":"agy","cwd":"/tmp/WS-B"}]
+section menu cwd label=工作区：主目录 (~)
+section start args=[{"backend":"agy"}]
+
+# D160 修复回归(重跑 D160 探针)
+list_tasks default {"isError":false,"bytes":7746,"meta":{"total_active":37,"total_deleted":0,"total":37,"offset":0,"returned":37,"truncated":false,"compact":true,"detail_hint":"Pass id (e.g. \"T-1\") 
+id 满额任务 {"bytes":9215,"returned":1,"truncated":true,"notesLen":1850}
+read_board {"isError":false,"bytes":8129,"boardBytes":30046,"pitfalls":2,"done":0}
+peer_turns 1x CJK + 24 ascii tools + 32 files {"bytes":7388,"returned":1,"truncated":true,"outLen":1001,"msgLen":401}
+peer_turns 1x CJK + 24 CJK tools + 32 files {"bytes":6074,"returned":1,"truncated":true,"outLen":801,"msgLen":301}
+create notes=2000 outcome=1000 blocked=0 response=1070B
+  conflict response=1256B
+create notes=1533 outcome=908 blocked=0 response=1070B
+  conflict response=1256B
