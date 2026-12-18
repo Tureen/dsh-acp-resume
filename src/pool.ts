@@ -3469,17 +3469,43 @@ export class AcpSessionPool {
       return
     }
     if (outcome.kind === 'declined') {
-      mark('failed', { reason: 'turn-ended' })
+      // The turn ended between the post and the steer. The user still wants the message delivered, and the
+      // queue drains the moment the chat is idle, so this is the queue's job rather than a failure (D173).
+      await this.queueInsteadOfSteer(p, mark, 'turn-ended')
       return
     }
     if (outcome.kind === 'error') {
       const message = toError(outcome.error).message
       const turnEnded = message.includes('no turn in flight') || message.includes('turn ended before')
-      if (!turnEnded) this.report(outcome.error)
-      mark('failed', turnEnded ? { reason: 'turn-ended' } : { reason: 'error', error: message.slice(0, 160) })
+      if (turnEnded) {
+        await this.queueInsteadOfSteer(p, mark, 'turn-ended')
+        return
+      }
+      this.report(outcome.error)
+      mark('failed', { reason: 'error', error: message.slice(0, 160) })
       return
     }
     const reason: PostSteerReason = outcome.kind === 'timeout' ? 'timeout' : 'unsupported'
+    const queueId = await this.queueInsteadOfSteer(p, mark, reason)
+    if (outcome.kind === 'timeout') {
+      this.reconcileLateSteer(p.chatId, outcome.late, queueId, () => { mark('steered', queueId === undefined ? undefined : { queueId }) })
+    }
+  }
+
+  /**
+   * Queue the post for the target instead of steering it (D173): the backend declined, timed out, or the turn
+   * ended between posting and steering. Marks the post `queued` (or `failed` when the queue is closed or full)
+   * and, when the chat is already idle, drains on the next microtask so a turn that ended mid-steer does not
+   * leave the message waiting for a send that never comes. Returns the queue item id, if any.
+   */
+  private async queueInsteadOfSteer(
+    p: { readonly chatId: string; readonly groupId: string; readonly targetName: string; readonly text: string
+      readonly images: readonly GroupPostImage[]; readonly files: readonly GroupPostFile[]
+      readonly allowQueue: boolean; readonly viaFocus?: true; readonly backendStatus?: BackendStatusSnapshot
+      readonly post: { readonly seq: number } },
+    mark: (state: PostSteerStatus['state'], extra?: { readonly reason?: PostSteerReason; readonly error?: string; readonly queueId?: string }) => void,
+    reason: PostSteerReason,
+  ): Promise<string | undefined> {
     let item: QueuedSendSummary | undefined
     if (p.allowQueue) {
       try {
@@ -3500,18 +3526,15 @@ export class AcpSessionPool {
     }
     if (item === undefined) {
       mark('failed', { reason: p.allowQueue ? 'queue-limit' : reason })
-    } else {
-      mark('queued', { reason, queueId: item.id })
+      return undefined
     }
-    const queueId = item?.id
-    if (outcome.kind === 'timeout') {
-      this.reconcileLateSteer(p.chatId, outcome.late, queueId, () => { mark('steered', queueId === undefined ? undefined : { queueId }) })
-    }
+    mark('queued', { reason, queueId: item.id })
     // The turn may have settled while we waited for the backend; its settle-time drain has already run.
     const live = this.live.get(p.chatId)
-    if (item !== undefined && (live === undefined || (!live.busy && live.closing === undefined))) {
+    if (live === undefined || (!live.busy && live.closing === undefined)) {
       queueMicrotask(() => { void this.drainNextQueuedSend(p.chatId) })
     }
+    return item.id
   }
 
   /**

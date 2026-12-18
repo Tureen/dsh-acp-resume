@@ -274,6 +274,36 @@ describe('D173 post first, then a bounded steer', () => {
     await Promise.allSettled(first.wakes)
   }, 60_000)
 
+  it('⑦ a turn that ended before the steer arrived: the post is queued (not failed) and dispatched once the chat is idle', async () => {
+    // The backend answers "no turn in flight" because the turn settled between the post and the steer. The user
+    // still wants the message delivered, so it takes the queue's path and drains as soon as the chat is idle
+    // (D173, revised 2026-12-18: this used to be `failed: turn-ended`).
+    const dir = tempDir('d173-ended-')
+    const hold = join(dir, 'hold')
+    const pool = makePool(dir, {
+      host: { command: process.execPath, args: [mockServer] },
+      bad: { command: wrapper(dir, 'kiro', '3.8.0'), args: ['acp'], env: { MOCK_PROMPT_HOLD: hold, MOCK_STEER_EXT_ERROR: 'acp-resume: chat x has no turn in flight, so there is nothing to steer; use send instead' } },
+    })
+    const host = await bot(pool, '主', 'host', dir)
+    const badChat = await bot(pool, 'Bad', 'bad', dir)
+    const group = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: host, members: [{ chatId: host }, { chatId: badChat }] })
+    holdFile(dir)
+    const first = pool.postToGroupRoom(group.id, '@Bad 开始')
+    await until(() => pool.chatInfo(badChat)?.inFlight !== undefined, 'in flight')
+    const res = pool.postToGroupRoom(group.id, '@Bad 轮刚结束')
+    await Promise.all(res.wakes)
+    expect(stateOf(pool, group.id, res.post!.seq, badChat)).toMatchObject({ state: 'queued', reason: 'turn-ended' })
+    expect(pool.queuedSendsFor(badChat)).toHaveLength(1)
+    // Release the turn: the settle-time drain sends the queued copy from the original post, no second post.
+    rmSync(hold)
+    await Promise.allSettled(first.wakes)
+    await until(() => (pool.queuedSendsFor(badChat) ?? []).length === 0, 'queue drained')
+    const posts = pool.readGroupPosts(group.id).filter(e => e.kind === 'post' && e.text.includes('轮刚结束'))
+    expect(posts).toHaveLength(1)
+    // Reused the original post (reusePostSeq): the post is marked dispatched, no second post is written.
+    expect(stateOf(pool, group.id, res.post!.seq, badChat)).toMatchObject({ state: 'dispatched' })
+  }, 60_000)
+
   it('Focus Direct: the direct post is written first and re-delivered in place; standalone direct: a hanging steer queues after the timeout', async () => {
     const dir = tempDir('d173-focus-')
     const hold = join(dir, 'hold')
