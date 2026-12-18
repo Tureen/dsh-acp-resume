@@ -602,6 +602,9 @@ const ContinuousTurnRow = memo(function ContinuousTurnRow({
   const replyBodyNode = (
     <div style={styles.turnReplyBody} data-full="output" data-turn-reply-body="">
       <DetailMarkdown text={replyText || t('noAnswer')} variant="body" t={t} />
+      {fullEntry?.outputTruncated === true ? (
+        <p style={styles.aside} data-tail-omitted="">{t('turnTailOmitted')}</p>
+      ) : null}
       {item.outputMore && !fullEntry ? (
         <Button
           size="sm"

@@ -642,6 +642,8 @@ export interface GroupReplyPost {
   readonly outputTruncated?: true
   /** Last non-empty text block when the turn interleaved multiple text blocks (D131: collapsed conclusion summary). */
   readonly finalText?: string
+  /** True when `finalText` itself exceeded {@link GROUP_REPLY_OUTPUT_MAX_CHARS} and was clipped (D166). */
+  readonly finalTextTruncated?: true
   readonly stopReason: string
   readonly durationMs?: number
   readonly error?: string
@@ -2622,7 +2624,12 @@ export class GroupRoomLog {
             ? { outputTruncated: true as const }
             : {}),
           ...(typeof draft.finalText === 'string' && draft.finalText.trim() !== ''
-            ? { finalText: clipChars(draft.finalText, GROUP_REPLY_OUTPUT_MAX_CHARS) }
+            ? {
+                finalText: clipChars(draft.finalText, GROUP_REPLY_OUTPUT_MAX_CHARS),
+                ...(draft.finalTextTruncated === true || Array.from(draft.finalText).length > GROUP_REPLY_OUTPUT_MAX_CHARS
+                  ? { finalTextTruncated: true as const }
+                  : {}),
+              }
             : {}),
           stopReason: draft.stopReason,
           ...(draft.durationMs === undefined ? {} : { durationMs: draft.durationMs }),
@@ -3947,6 +3954,7 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       output: raw['output'],
       ...(raw['outputTruncated'] === true ? { outputTruncated: true as const } : {}),
       ...(typeof raw['finalText'] === 'string' && raw['finalText'].trim() !== '' ? { finalText: raw['finalText'] } : {}),
+      ...(raw['finalTextTruncated'] === true ? { finalTextTruncated: true as const } : {}),
       stopReason: raw['stopReason'],
       ...(typeof raw['durationMs'] === 'number' && Number.isFinite(raw['durationMs']) ? { durationMs: raw['durationMs'] } : {}),
       ...(typeof raw['error'] === 'string' ? { error: raw['error'] } : {}),
