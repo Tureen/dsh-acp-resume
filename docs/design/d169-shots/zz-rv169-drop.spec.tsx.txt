@@ -1,0 +1,40 @@
+// 头部 = tests/d168-queued-steer-fallback.spec.tsx 第 1..219 行,此处只列新增部分
+import { writeFileSync as __wf } from 'node:fs'
+const LOG: string[] = []
+function setup(drafted: string | undefined) {
+  const bots: PanelBotProfile[] = [{ id: 'bot-kiro', name: 'KiroBot', purpose: 'dev', createdAt: 1000, updatedAt: 1000 }]
+  const kiroChat: PanelChat = { chatId: 'chat-kiro', botId: 'bot-kiro', remoteSessionId: 'r-k', cwd: '/tmp', backend: 'kiro', backendDisplay: 'Kiro CLI', backendCount: 1, active: true, lastActive: 2000, steer: 'supported', direct: true, groupId: 'grp-ui', effectiveCapabilities: { image: true, embeddedContext: true } }
+  const group: PanelGroupRecord = { id: 'grp-ui', name: 'UI测试群', hostChatId: 'chat-kiro', members: [{ chatId: 'chat-kiro', displayName: 'KiroBot' }], createdAt: 1000, updatedAt: 2000, decisionCount: 0 }
+  let snap: GroupRoomSnapshot = { status: 'ready', group, entries: [], handoffs: [], queuedSends: [], queuedDrops: [], hasMore: false }
+  const ls = new Set<() => void>()
+  const emit = (n: GroupRoomSnapshot) => { snap = n; for (const f of ls) f() }
+  const roomSource: GroupRoomSourceFace = { getSnapshot: () => snap, subscribe: fn => { ls.add(fn); return () => { ls.delete(fn) } }, refresh: async () => {}, loadOlder: async () => {} }
+  const detailSource: DetailSource = { getSnapshot: () => ({ status: 'ready', chat: kiroChat, entries: [], hasMore: false }), subscribe: () => () => {}, refresh: async () => {}, loadOlder: async () => {}, loadEntry: async () => undefined }
+  const ack = vi.fn(async () => {})
+  const r = render(<GroupRoomView group={group} source={roomSource} chats={[kiroChat]} bots={bots} tabVisible sourceFor={() => detailSource} onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })} onCancelQueued={async () => ({ cancelled: false })} onAckQueuedDrop={ack} onOpenChat={() => {}} onOpenGroupSettings={() => {}} t={t} />)
+  const input = r.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!
+  if (drafted !== undefined) fireEvent.change(input, { target: { value: drafted } })
+  return { r, input, emit, ack, snap: () => snap }
+}
+const file: PanelGroupPostFile = { path: '/tmp/a.md', name: 'a.md', mimeType: 'text/markdown', size: 10 }
+const item = (n: number, withFile = false) => ({ id: `q-${n}`, chatId: 'chat-kiro', groupId: 'grp-ui', targetName: 'KiroBot', text: `@KiroBot 排队第${n}条 DROP-MARK-${n}`, queuedAt: 4000 + n, reason: 'attachment-steer-unsupported' as const, ...(withFile ? { files: [file] } : {}) })
+describe('rv169 drop restore', () => {
+  afterEach(() => { __wf('/tmp/d169/probe-drop.txt', LOG.join('\n') + '\n') })
+  it('D1 three items dropped, empty composer', async () => {
+    const s = setup(undefined)
+    s.emit({ ...s.snap(), queuedDrops: [{ id: 'drop-1', chatId: 'chat-kiro', groupId: 'grp-ui', targetName: 'KiroBot', reason: 'turn-error', at: 5000, items: [item(1, true), item(2, true), item(3)] }] as any })
+    await waitFor(() => { expect(s.ack).toHaveBeenCalled() })
+    const txt = s.r.container.textContent ?? ''
+    LOG.push(`D1 composer=${JSON.stringify(s.input.value)} chips=${s.r.container.querySelectorAll('[data-staged-file-chip]').length} banner=${JSON.stringify(s.r.container.querySelector('[data-room-post-error]')?.textContent ?? null)} item2Anywhere=${txt.includes('DROP-MARK-2') || Object.values(localStorage).some(v => String(v).includes('DROP-MARK-2'))} item3Anywhere=${txt.includes('DROP-MARK-3') || Object.values(localStorage).some(v => String(v).includes('DROP-MARK-3'))} acked=${s.ack.mock.calls.length}`)
+    s.r.unmount()
+  })
+  it('D2 one item dropped while user already typed new text', async () => {
+    localStorage.clear()
+    const s = setup('我正在打的新消息')
+    s.emit({ ...s.snap(), queuedDrops: [{ id: 'drop-2', chatId: 'chat-kiro', groupId: 'grp-ui', targetName: 'KiroBot', reason: 'turn-aborted', at: 5000, items: [item(7, true)] }] as any })
+    await waitFor(() => { expect(s.ack).toHaveBeenCalled() })
+    const txt = s.r.container.textContent ?? ''
+    LOG.push(`D2 composer=${JSON.stringify(s.input.value)} chips=${s.r.container.querySelectorAll('[data-staged-file-chip]').length} banner=${JSON.stringify(s.r.container.querySelector('[data-room-post-error]')?.textContent ?? null)} droppedTextAnywhere=${txt.includes('DROP-MARK-7') || Object.values(localStorage).some(v => String(v).includes('DROP-MARK-7'))} acked=${s.ack.mock.calls.length}`)
+    s.r.unmount()
+  })
+})

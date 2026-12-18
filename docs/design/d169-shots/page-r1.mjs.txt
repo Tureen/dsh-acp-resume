@@ -1,0 +1,68 @@
+const fs = await import('node:fs')
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+const GL = '/tmp/d169-dsh/home/storages/acp-resume/groups/grp-00000000d158.jsonl'
+const TL = '/tmp/d169-dsh/home/storages/acp-resume/turns/chat-00000000-0000-0000-0000-000000000002.jsonl'
+const cnt = (f, m) => { try { return fs.readFileSync(f, 'utf8').split('\n').filter(l => l.includes(m)).length } catch { return 0 } }
+const lines = f => { try { return fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).length } catch { return 0 } }
+const task = await createTaskSpace('d169 verify')
+const page = task.page('p1')
+await page.goto('http://127.0.0.1:52207/?token=REDACTED')
+await page.waitForFunction(() => document.body.innerText.length > 50, undefined, { timeout: 20000 })
+for (const sel of ['loc=role:button[name="继续"]', 'loc=css:button[aria-label="关闭"]']) { try { await page.click(sel, { timeout: 2500 }); await page.waitForSelector(sel, { state: 'hidden', timeout: 2500 }) } catch {} }
+await page.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false })
+if (!(await page.evaluate(() => document.body.innerText.includes('复验群')))) await page.click('loc=css:button[aria-label="Bot 群组"]')
+await page.waitForFunction(() => document.body.innerText.includes('复验群'), undefined, { timeout: 15000 })
+await page.click('loc=css:[data-group-row="grp-00000000d158"]')
+await page.waitForFunction(() => !!document.querySelector('[data-room-input]') && !document.querySelector('[data-room-input]').disabled, undefined, { timeout: 15000 })
+await sleep(800)
+const bar = () => page.evaluate(() => { const b = document.querySelector('[data-room-queue-bar]'); return b ? { text: b.textContent.slice(0, 200), items: [...b.querySelectorAll('[data-queue-item]')].length } : null })
+const ui = () => page.evaluate(() => ({ hint: document.querySelector('[data-room-queue-hint]')?.textContent?.slice(0, 80) ?? null, err: document.querySelector('[data-room-post-error]')?.textContent?.slice(0, 80) ?? null, input: document.querySelector('[data-room-input]')?.value ?? null, chips: document.querySelectorAll('[data-staged-file-chip]').length }))
+async function sendWithFile(text) {
+  await page.setInputFiles('loc=css:[data-room-image-input]', ['/tmp/d169/att.md'])
+  await page.waitForFunction(() => document.querySelector('[data-staged-file-chip]') && ![...document.querySelectorAll('[data-staged-file-chip]')].some(e => /上传中|uploading/i.test(e.textContent)), undefined, { timeout: 8000 })
+  await sleep(300)
+  await page.fill('loc=css:[data-room-input]', text)
+  await sleep(400)
+  const pre = await ui()
+  await page.click('loc=css:[data-room-send]')
+  await sleep(1200)
+  return pre
+}
+const res = {}
+fs.writeFileSync('/tmp/d169/hold/a', '')
+await page.fill('loc=css:[data-room-input]', '@乙 第一轮长任务')
+await page.click('loc=css:[data-room-send]')
+await page.waitForFunction(() => !!document.querySelector('[data-room-running-card]'), undefined, { timeout: 20000 })
+await sleep(800)
+const G0 = lines(GL), T0 = lines(TL)
+res.preHint = await sendWithFile('@乙 看附件 QMARK-1')
+res.afterQ1 = { bar: await bar(), ui: await ui(), groupLogDelta: lines(GL) - G0, turnLogDelta: lines(TL) - T0, qmarkInLog: cnt(GL, 'QMARK-1') }
+await page.click('loc=css:[data-queue-cancel]')
+await sleep(1500)
+res.afterCancel = { bar: await bar(), groupLogDelta: lines(GL) - G0, qmarkInLog: cnt(GL, 'QMARK-1') }
+for (const i of [2, 3, 4]) await sendWithFile('@乙 排队 QMARK-' + i)
+res.afterThree = { bar: await bar(), groupLogDelta: lines(GL) - G0 }
+await sendWithFile('@乙 第四条 QMARK-5')
+res.afterFourth = { bar: await bar(), ui: await ui(), qmark5InLog: cnt(GL, 'QMARK-5') }
+await page.fill('loc=css:[data-room-input]', '')
+await page.evaluate(() => { for (const b of document.querySelectorAll('[data-staged-file-remove], [data-staged-file-chip] button')) b.click() })
+const t0 = Date.now()
+fs.rmSync('/tmp/d169/hold/a')
+const timeline = []
+for (let i = 0; i < 80; i += 1) {
+  await sleep(250)
+  const s = await page.evaluate(() => ({ bar: document.querySelectorAll('[data-queue-item]').length, running: document.querySelectorAll('[data-room-running-card]').length }))
+  const k = [2, 3, 4].map(i => cnt(GL, 'QMARK-' + i)).join('')
+  const last = timeline.at(-1)
+  if (!last || last.bar !== s.bar || last.k !== k || last.running !== s.running) timeline.push({ ms: Date.now() - t0, ...s, k })
+  if (s.bar === 0 && k === '111' && s.running === 0 && i > 8) break
+}
+res.timeline = timeline
+await sleep(1500)
+const room = fs.readFileSync(GL, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
+const P = m => room.find(e => e.kind === 'post' && String(e.text).includes(m))
+res.room = [2, 3, 4].map(i => { const p = P('QMARK-' + i); const r = p && room.find(e => e.kind === 'reply' && e.inReplyToSeq === p.seq); return { i, seq: p?.seq, files: p?.files?.length ?? 0, reply: r ? r.stopReason : null } })
+res.finalUi = { bar: await bar(), ui: await ui(), turnLogDelta: lines(TL) - T0 }
+res.domPosts = await page.evaluate(() => [2, 3, 4].map(i => [...document.querySelectorAll('[data-room-post]')].some(e => e.textContent.includes('QMARK-' + i))))
+fs.writeFileSync('/tmp/d169/r1-out.json', JSON.stringify(res, null, 1))
+console.log(JSON.stringify(res, null, 1))

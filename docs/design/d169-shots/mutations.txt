@@ -1,0 +1,24 @@
+# 第一轮(前 4 条有效;其余因 d166 临时文件污染误杀,已作废重跑)
+m168-drain-inner-microtask KILLED | Tests 3 failed | 1654 passed (1657)| tests/d168-queued-steer-fallback.spec.tsx 
+m168-ghost-post KILLED | Tests 7 failed | 1650 passed (1657)| tests/d100-group-bridge-pool.spec.ts tests/d103-batch2.spec.tsx tests/d109-round2.spec.tsx tests/d157-attachment-steer.spec.tsx tests/d166-long-reply-truncation.spec.tsx tests/d168-queued-steer-fallback.spec.tsx 
+m168-split-mentions-all KILLED | Tests 2 failed | 1655 passed (1657)| tests/d166-long-reply-truncation.spec.tsx tests/d168-queued-steer-fallback.spec.tsx 
+m168-cap-4 KILLED | Tests 2 failed | 1655 passed (1657)| tests/d166-long-reply-truncation.spec.tsx tests/d168-queued-steer-fallback.spec.tsx 
+# 重跑(每次跑前清 $TMPDIR/groups/grp-toolhub.jsonl)
+m168-rotate-inner-microtask SURVIVED | Tests 1657 passed (1657)
+m168-drain-on-any-stop SURVIVED | Tests 1657 passed (1657)
+m168-stop-no-drop SURVIVED | Tests 1657 passed (1657)
+m168-remove-member-no-drop SURVIVED | Tests 1657 passed (1657)
+m168-delete-group-no-drop SURVIVED | Tests 1657 passed (1657)
+m168-cap-precheck-off SURVIVED | Tests 1657 passed (1657)
+m168-dispose-keeps-queue SURVIVED | Tests 1657 passed (1657)
+m168-pure-text-queues KILLED | Tests 7 failed | 1650 passed (1657)| tests/d100-group-bridge-pool.spec.ts tests/d103-group-session-sync.spec.ts tests/d157-attachment-steer.spec.tsx tests/d158-reverify-fixes.spec.tsx tests/d168-queued-steer-fallback.spec.tsx 
+m168-skip-dirty-rotation SURVIVED | Tests 1657 passed (1657)
+m168-runtime-fallback-off SURVIVED | Tests 1657 passed (1657)
+m168-cancel-noop KILLED | Tests 1 failed | 1656 passed (1657)| tests/d168-queued-steer-fallback.spec.tsx 
+m168-ack-noop KILLED | Tests 1 failed | 1656 passed (1657)| tests/d168-queued-steer-fallback.spec.tsx 
+m168-drop-reason-swap KILLED | Tests 2 failed | 1655 passed (1657)| tests/d156-member-completion-unread.spec.tsx tests/d168-queued-steer-fallback.spec.tsx 
+m168-ui-drop-no-restore KILLED | Tests 1 failed | 1656 passed (1657)| tests/d168-queued-steer-fallback.spec.tsx 
+m168-ui-edit-no-restore KILLED | Tests 1 failed | 1656 passed (1657)| tests/d168-queued-steer-fallback.spec.tsx 
+m168-detail-queue-mode-off KILLED | Tests 2 failed | 1655 passed (1657)| tests/d157-attachment-steer.spec.tsx tests/d168-queued-steer-fallback.spec.tsx 
+m168-workbench-steer-no-enqueue SURVIVED | Tests 1657 passed (1657)
+DONE

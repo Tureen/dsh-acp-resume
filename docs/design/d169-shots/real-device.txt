@@ -1,0 +1,142 @@
+# 隔离 DSH 0.3.0-rc.2 + 2.1.12 tgz;乙 = mockholda(图片/embeddedContext,steer 模式 unknown → 纯文字走 _session/steer,附件插话不支持 → 入队,即 kiro 场景)
+## r1 入队 → 取消 → 连入 3 条 → 第 4 条超限 → 放行(groupLogDelta/turnLogDelta = 群日志/乙轮日志行数增量)
+{
+ "preHint": {
+  "hint": "乙 本轮暂不支持带附件插话，发送后将排队并在本轮结束后自动发出",
+  "err": null,
+  "input": "@乙 看附件 QMARK-1",
+  "chips": 1
+ },
+ "afterQ1": {
+  "bar": {
+   "text": "排队待发（1）乙：待发@乙 看附件 QMARK-1 (+1 附件)编辑取消",
+   "items": 1
+  },
+  "ui": {
+   "hint": null,
+   "err": null,
+   "input": "",
+   "chips": 0
+  },
+  "groupLogDelta": 0,
+  "turnLogDelta": 0,
+  "qmarkInLog": 0
+ },
+ "afterCancel": {
+  "bar": null,
+  "groupLogDelta": 0,
+  "qmarkInLog": 0
+ },
+ "afterThree": {
+  "bar": {
+   "text": "排队待发（3）乙：待发@乙 排队 QMARK-2 (+1 附件)编辑取消乙：待发@乙 排队 QMARK-3 (+1 附件)编辑取消乙：待发@乙 排队 QMARK-4 (+1 附件)编辑取消",
+   "items": 3
+  },
+  "groupLogDelta": 0
+ },
+ "afterFourth": {
+  "bar": {
+   "text": "排队待发（3）乙：待发@乙 排队 QMARK-2 (+1 附件)编辑取消乙：待发@乙 排队 QMARK-3 (+1 附件)编辑取消乙：待发@乙 排队 QMARK-4 (+1 附件)编辑取消",
+   "items": 3
+  },
+  "ui": {
+   "hint": null,
+   "err": "乙 的待发队列已达上限（最多 3 条），请先取消或等待本轮结束",
+   "input": "@乙 第四条 QMARK-5",
+   "chips": 1
+  },
+  "qmark5InLog": 0
+ },
+ "timeline": [
+  {
+   "ms": 257,
+   "bar": 3,
+   "running": 1,
+   "k": "111"
+  },
+  {
+   "ms": 2803,
+   "bar": 0,
+   "running": 0,
+   "k": "111"
+  }
+ ],
+ "room": [
+  {
+   "i": 2,
+   "seq": 63,
+   "files": 1,
+   "reply": "completed"
+  },
+  {
+   "i": 3,
+   "seq": 65,
+   "files": 1,
+   "reply": "completed"
+  },
+  {
+   "i": 4,
+   "seq": 67,
+   "files": 1,
+   "reply": "completed"
+  }
+ ],
+ "finalUi": {
+  "bar": null,
+  "ui": {
+   "hint": null,
+   "err": null,
+   "input": "",
+   "chips": 0
+  },
+  "turnLogDelta": 4
+ },
+ "domPosts": [
+  true,
+  true,
+  true
+ ]
+}## r2 排 2 条后点停止
+{
+ "queued": {
+  "bar": 2,
+  "err": null,
+  "input": "",
+  "chips": 0,
+  "drafts": null
+ },
+ "afterStop": {
+  "bar": 0,
+  "err": "乙 本轮已停止，排队消息未发出，已退回草稿",
+  "input": "@乙 STOP-MARK-1 第一条",
+  "chips": 1,
+  "drafts": "[{\"k\":\"group:grp-00000000d158\",\"v\":\"@乙 STOP-MARK-1 第一条\"}]"
+ },
+ "inLog": {
+  "m1": 0,
+  "m2": 0
+ },
+ "m2Anywhere": false
+}## r3 排 1 条后杀 DSH、同端口重启、重开页面
+{"afterRestart":{"bar":0,"input":"","err":null,"markAnywhere":false}}
+[17 "d169 verify" ready: p1 "DeepSeek Harness"]
+group log RESTART-MARK: 0
+## r4 切群 / 专注直聊来回
+{
+ "room": [
+  "乙：待发@乙 SWITCH-MARK (+1 附件)编辑取消"
+ ],
+ "otherGroup": [],
+ "backToRoom": [
+  "乙：待发@乙 SWITCH-MARK (+1 附件)编辑取消"
+ ],
+ "focusPlaceholder": "直接发给 乙…",
+ "focus乙": [
+  "乙：待发@乙 SWITCH-MARK (+1 附件)编辑取消"
+ ],
+ "focusOther": {
+  "placeholder": "直接发给 甲…",
+  "bar": []
+ },
+ "dispatched": 1
+}

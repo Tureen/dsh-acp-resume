@@ -1,0 +1,43 @@
+import { existsSync, mkdtempSync, rmSync, writeFileSync, appendFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { it, expect } from 'vitest'
+import { AcpSessionPool, type BackendSpec } from '../src/pool.ts'
+import { nodeSpawn } from './helpers/node-spawn.ts'
+const mockServer = join(process.cwd(), 'tests', 'mock-acp-server.ts')
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
+async function until(fn: () => boolean, ms = 8000) { const t0 = Date.now(); while (!fn() && Date.now() - t0 < ms) await sleep(25); return fn() }
+it('H7 removal / deletion', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rv169h7-'))
+  const hb = join(dir, 'hold')
+  const mk = (name: string, steerMode?: string, env: Record<string, string> = {}) => ({ name, description: name, protocol: 'acp', specBase: { command: process.execPath, args: [mockServer], env: { MOCK_TEXT: 'ok', ...env }, permission: 'allow' as const, spawn: nodeSpawn, disposeEofGraceMs: 150, disposeGraceMs: 150, ...(steerMode ? { steerMode } : {}) }, rawArgs: [mockServer] } as any as BackendSpec)
+  const backends = new Map<string, BackendSpec>([['host', mk('host')], ['bun', mk('bun', 'unsupported', { MOCK_PROMPT_HOLD: hb })]])
+  const pool = new AcpSessionPool({ registryPath: join(dir, 'registry.json'), idleTimeoutMs: 60_000, specBase: backends.get('host')!.specBase, defaultBackend: 'host', backends })
+  const out: string[] = []
+  try {
+    const mkBot = async (n: string, be: string) => (await pool.startBotChat(pool.createBot({ name: n, purpose: 'p', backend: be, defaultCwd: dir } as any).id)).chatId
+    const h = await mkBot('主', 'host'), B = await mkBot('B', 'bun')
+    const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: h, members: [{ chatId: h }, { chatId: B }] })
+    writeFileSync(hb, '')
+    pool.postToGroupRoom(g.id, '@B 第一轮')
+    await until(() => pool.chatInfo(B)?.inFlight !== undefined)
+    pool.postToGroupRoom(g.id, '@B RM-1'); pool.postToGroupRoom(g.id, '@B RM-2')
+    pool.removeGroupMember(g.id, B)
+    out.push('after remove: ' + JSON.stringify({ queue: pool.queuedSendsFor(B).length, drop: pool.chatInfo(B)?.queuedDrop?.reason ?? null, items: pool.chatInfo(B)?.queuedDrop?.items.length ?? 0 }))
+    rmSync(hb)
+    await until(() => pool.chatInfo(B)?.inFlight === undefined, 8000)
+    await sleep(300)
+    out.push('after settle: ' + JSON.stringify({ posts: pool.readGroupPosts(g.id).filter((e: any) => /RM-/.test(e.text ?? '')).length }))
+    const C = await mkBot('C', 'bun')
+    const g2 = pool.createGroup({ name: 'G2', defaultCwd: dir, hostChatId: C, members: [{ chatId: C }] })
+    const add = { chatId: C }
+    writeFileSync(hb, '')
+    pool.postToGroupRoom(g2.id, `@C 第二轮`)
+    await until(() => pool.chatInfo(add.chatId)?.inFlight !== undefined)
+    pool.postToGroupRoom(g2.id, '@C DEL-1')
+    pool.deleteGroup(g2.id)
+    out.push('after delete: ' + JSON.stringify({ queue: pool.queuedSendsFor(add.chatId).length, drop: pool.chatInfo(add.chatId)?.queuedDrop?.reason ?? null }))
+    rmSync(hb)
+  } finally { if (existsSync(hb)) rmSync(hb); await pool.disposeAll(); writeFileSync('/tmp/d169/probe-rm.txt', out.join('\n') + '\n') }
+  expect(1).toBe(1)
+}, 40_000)

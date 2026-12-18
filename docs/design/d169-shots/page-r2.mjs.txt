@@ -1,0 +1,32 @@
+const fs = await import('node:fs')
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+const GL = '/tmp/d169-dsh/home/storages/acp-resume/groups/grp-00000000d158.jsonl'
+const cnt = (f, m) => { try { return fs.readFileSync(f, 'utf8').split('\n').filter(l => l.includes(m)).length } catch { return 0 } }
+const task = await useTaskSpace('d169 verify')
+const page = task.page('p1')
+const ui = () => page.evaluate(() => ({ bar: document.querySelectorAll('[data-queue-item]').length, err: document.querySelector('[data-room-post-error]')?.textContent?.slice(0, 80) ?? null, input: document.querySelector('[data-room-input]')?.value ?? null, chips: document.querySelectorAll('[data-staged-file-chip]').length, drafts: localStorage.getItem('dsh-acp-resume:composer-drafts:v1') }))
+async function sendWithFile(text) {
+  await page.setInputFiles('loc=css:[data-room-image-input]', ['/tmp/d169/att.md'])
+  await page.waitForFunction(() => document.querySelector('[data-staged-file-chip]'), undefined, { timeout: 8000 })
+  await sleep(500)
+  await page.fill('loc=css:[data-room-input]', text)
+  await page.click('loc=css:[data-room-send]')
+  await sleep(1200)
+}
+const res = {}
+fs.writeFileSync('/tmp/d169/hold/a', '')
+await page.fill('loc=css:[data-room-input]', '@乙 第二轮（会被停止）')
+await page.click('loc=css:[data-room-send]')
+await page.waitForFunction(() => !!document.querySelector('[data-room-running-card]'), undefined, { timeout: 20000 })
+await sleep(800)
+await sendWithFile('@乙 STOP-MARK-1 第一条')
+await sendWithFile('@乙 STOP-MARK-2 第二条')
+res.queued = await ui()
+await page.click('loc=css:[data-room-stop-member]')
+await sleep(3000)
+res.afterStop = await ui()
+res.inLog = { m1: cnt(GL, 'STOP-MARK-1'), m2: cnt(GL, 'STOP-MARK-2') }
+res.m2Anywhere = await page.evaluate(() => document.body.innerText.includes('STOP-MARK-2') || Object.values(localStorage).some(v => String(v).includes('STOP-MARK-2')))
+try { fs.rmSync('/tmp/d169/hold/a') } catch {}
+fs.writeFileSync('/tmp/d169/r2-out.json', JSON.stringify(res, null, 1))
+console.log(JSON.stringify(res, null, 1))

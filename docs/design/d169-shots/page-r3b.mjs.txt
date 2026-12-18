@@ -1,0 +1,12 @@
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+const task = await useTaskSpace('d169 verify')
+const page = task.page('p1')
+await page.goto('http://127.0.0.1:52207/?token=REDACTED')
+await page.waitForFunction(() => document.body.innerText.length > 50, undefined, { timeout: 20000 })
+for (const sel of ['loc=role:button[name="继续"]', 'loc=css:button[aria-label="关闭"]']) { try { await page.click(sel, { timeout: 2500 }); await page.waitForSelector(sel, { state: 'hidden', timeout: 2500 }) } catch {} }
+if (!(await page.evaluate(() => document.body.innerText.includes('复验群')))) await page.click('loc=css:button[aria-label="Bot 群组"]')
+await page.waitForFunction(() => document.body.innerText.includes('复验群'), undefined, { timeout: 15000 })
+await page.click('loc=css:[data-group-row="grp-00000000d158"]')
+await page.waitForSelector('loc=css:[data-room-input]', { timeout: 15000 })
+await sleep(2500)
+console.log(JSON.stringify({ afterRestart: await page.evaluate(() => ({ bar: document.querySelectorAll('[data-queue-item]').length, input: document.querySelector('[data-room-input]')?.value, err: document.querySelector('[data-room-post-error]')?.textContent ?? null, markAnywhere: document.body.innerText.includes('RESTART-MARK') || Object.values(localStorage).some(v => String(v).includes('RESTART-MARK')) })) }))

@@ -1,0 +1,168 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { it, expect } from 'vitest'
+import { AcpSessionPool, type BackendSpec } from '../src/pool.ts'
+import { MainContextBridge } from '../src/main-context-bridge.ts'
+import { nodeSpawn } from './helpers/node-spawn.ts'
+const mockServer = join(process.cwd(), 'tests', 'mock-acp-server.ts')
+const L: string[] = []
+const log = (...a: unknown[]) => L.push(a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '))
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
+const lines = (f: string) => existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean) : []
+async function until(fn: () => boolean, ms = 8000) { const t0 = Date.now(); while (!fn() && Date.now() - t0 < ms) await sleep(25); return fn() }
+async function mcp(url: string, token: string, name: string, args: Record<string, unknown>) {
+  const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) })
+  const j = await res.json() as any
+  return String(j.result?.content?.[0]?.text ?? j.error?.message ?? '')
+}
+function makePool(dir: string, defs: Record<string, { steerMode?: string; env?: Record<string, string> }>) {
+  const backends = new Map<string, BackendSpec>()
+  for (const [name, d] of Object.entries(defs)) {
+    const specBase = { command: process.execPath, args: [mockServer], env: { MOCK_TEXT: `${name} 回复。`, MOCK_SESSION_STORE: join(dir, `store-${name}.json`), ...(d.env ?? {}) }, permission: 'allow' as const, spawn: nodeSpawn, disposeEofGraceMs: 150, disposeGraceMs: 150, ...(d.steerMode === undefined ? {} : { steerMode: d.steerMode }) }
+    backends.set(name, { name, description: name, protocol: 'acp', specBase, rawArgs: [mockServer] } as any)
+  }
+  const bridge = new MainContextBridge({ readSessionEvents: async () => [] })
+  const first = [...backends.values()][0]!
+  const pool = new AcpSessionPool({ registryPath: join(dir, 'registry.json'), idleTimeoutMs: 60_000, specBase: first.specBase, defaultBackend: first.name, backends, mainContextBridge: bridge })
+  return { pool, bridge }
+}
+async function bot(pool: AcpSessionPool, name: string, backend: string, dir: string) {
+  const b = pool.createBot({ name, purpose: 'p', backend, defaultCwd: dir } as any)
+  return (await pool.startBotChat(b.id)).chatId
+}
+const posts = (pool: AcpSessionPool, g: string, mark: string) => pool.readGroupPosts(g).filter((e: any) => e.kind === 'post' && String(e.text).includes(mark))
+
+it('H1 发出才落流 + 竞态 + 3 条逐条', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rv169h1-'))
+  const hold = join(dir, 'hold-b')
+  const { pool, bridge } = makePool(dir, { host: {}, bunsup: { steerMode: 'unsupported', env: { MOCK_PROMPT_HOLD: hold } } })
+  try {
+    const a = await bot(pool, '甲', 'host', dir), b = await bot(pool, '乙', 'bunsup', dir)
+    const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: a, members: [{ chatId: a }, { chatId: b }] })
+    const gl = join(dir, 'groups', `${g.id}.jsonl`), tb = join(dir, 'turns', `${b}.jsonl`)
+    writeFileSync(hold, '')
+    const t1 = pool.postToGroupRoom(g.id, '@乙 第一轮')
+    await until(() => pool.chatInfo(b)?.inFlight !== undefined)
+    const G0 = lines(gl).length, T0 = lines(tb).length
+    const q1 = pool.postToGroupRoom(g.id, '@乙 排队一 QMARK-1')
+    const grantA = await bridge.issueGroup(a)
+    const rp = await mcp(grantA.url, grantA.token, 'read_room_posts', { limit: 30 })
+    const sg = await mcp(grantA.url, grantA.token, 'search_group', { query: 'QMARK' })
+    const pt = await mcp(grantA.url, grantA.token, 'read_peer_turns', { peer: '乙' })
+    log('H1 queued', { post: q1.post !== undefined, queued: q1.queuedChatIds.length, groupLogDelta: lines(gl).length - G0, turnLogDelta: lines(tb).length - T0, inReadRoomPosts: rp.includes('QMARK'), inSearch: sg.includes('QMARK-1'), inPeerTurns: pt.includes('QMARK'), listQueued: pool.listGroupQueuedSends(g.id).length })
+    pool.cancelQueuedSend(b, q1.queued[0]!.id)
+    log('H1 cancelled', { groupLogDelta: lines(gl).length - G0, turnLogDelta: lines(tb).length - T0, queue: pool.queuedSendsFor(b).length })
+    for (const i of [2, 3, 4]) pool.postToGroupRoom(g.id, `@乙 排队 QMARK-${i}`)
+    let over = 'ok'; try { pool.postToGroupRoom(g.id, '@乙 第四条 QMARK-5') } catch (e) { over = (e as Error).name }
+    log('H1 4th', over, 'groupLogDelta', lines(gl).length - G0)
+    const settleAt = Date.now()
+    rmSync(hold)
+    await Promise.allSettled(t1.wakes)
+    const ok = await until(() => posts(pool, g.id, 'QMARK-4').length === 1 && pool.chatInfo(b)?.inFlight === undefined && pool.queuedSendsFor(b).length === 0, 15000)
+    await sleep(300)
+    const room = pool.readGroupPosts(g.id)
+    const seqOf = (m: string) => room.find((e: any) => e.kind === 'post' && String(e.text).includes(m)) as any
+    const replies = room.filter((e: any) => e.kind === 'reply' && e.chatId === b) as any[]
+    log('H1 drained', { ok, order: [2, 3, 4].map(i => seqOf(`QMARK-${i}`)?.seq ?? null), afterSettle: [2, 3, 4].every(i => (seqOf(`QMARK-${i}`)?.at ?? 0) >= settleAt), replies: replies.map(r => `${r.inReplyToSeq}:${r.stopReason}`), drop: pool.chatInfo(b)?.queuedDrop?.reason ?? null, dropsInGroup: pool.listGroupQueuedDrops(g.id).length, turnLogDelta: lines(tb).length - T0 })
+  } finally { if (existsSync(hold)) rmSync(hold); await pool.disposeAll() }
+}, 40_000)
+
+it('H2 多目标 A steer -32603 + H3 unknown 运行时降级 + H4 停止原因', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rv169h2-'))
+  const ha = join(dir, 'hold-a'), hb = join(dir, 'hold-b'), hc = join(dir, 'hold-c'), hd = join(dir, 'hold-d'), he = join(dir, 'hold-e')
+  const { pool } = makePool(dir, {
+    host: {},
+    aph: { steerMode: 'prompt-handoff', env: { MOCK_PROMPT_HOLD: ha, MOCK_STEER_MODE: 'prompt-handoff', MOCK_STEER_ERROR: 'internal steer failure' } },
+    bun: { steerMode: 'unsupported', env: { MOCK_PROMPT_HOLD: hb } },
+    cunk: { env: { MOCK_PROMPT_HOLD: hc, MOCK_NO_STEER: '1' } },
+    dmax: { steerMode: 'unsupported', env: { MOCK_PROMPT_HOLD: hd, MOCK_STOP: 'max_tokens' } },
+    eref: { steerMode: 'unsupported', env: { MOCK_PROMPT_HOLD: he, MOCK_STOP: 'refusal' } },
+  })
+  try {
+    const h = await bot(pool, '主', 'host', dir), A = await bot(pool, 'A', 'aph', dir), B = await bot(pool, 'B', 'bun', dir), C = await bot(pool, 'C', 'cunk', dir), D = await bot(pool, 'D', 'dmax', dir), E = await bot(pool, 'E', 'eref', dir)
+    const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: h, members: [h, A, B, C, D, E].map(chatId => ({ chatId })) })
+    for (const f of [ha, hb, hc, hd, he]) writeFileSync(f, '')
+    const start = pool.postToGroupRoom(g.id, '@A @B @C @D @E 开始')
+    await until(() => [A, B, C, D, E].every(c => pool.chatInfo(c)?.inFlight !== undefined))
+    // H2
+    const split = pool.postToGroupRoom(g.id, '@A @B SPLIT-MARK')
+    const wakeRes = await Promise.allSettled(split.wakes)
+    await sleep(300)
+    const room = pool.readGroupPosts(g.id)
+    log('H2 split', { post: split.post ? { mentions: split.post.mentions.map(m => m === A ? 'A' : m === B ? 'B' : m) } : null, steered: split.steeredChatIds.map(c => c === A ? 'A' : c), queued: split.queuedChatIds.map(c => c === B ? 'B' : c), wakes: wakeRes.map(r => r.status), Aqueue: pool.queuedSendsFor(A).length, Bqueue: pool.queuedSendsFor(B).length, systemOrErrorAfter: room.filter((e: any) => e.seq > (split.post?.seq ?? 0) && e.kind !== 'post').map((e: any) => e.kind + ':' + (e.event ?? e.stopReason ?? '')) })
+    // H3
+    const unk = pool.postToGroupRoom(g.id, '@C UNK-MARK')
+    await Promise.allSettled(unk.wakes)
+    await sleep(300)
+    log('H3 unknown first steer', { steered: unk.steeredChatIds.length, queuedReturned: unk.queuedChatIds.length, postWritten: unk.post !== undefined, Cqueue: pool.queuedSendsFor(C).length, postsWithMark: posts(pool, g.id, 'UNK-MARK').length, chatSteer: pool.chatInfo(C)?.steer })
+    const unk2 = pool.postToGroupRoom(g.id, '@C UNK2-MARK')
+    await Promise.allSettled(unk2.wakes)
+    await sleep(300)
+    log('H3 second text to C', { steered: unk2.steeredChatIds.length, queuedReturned: unk2.queuedChatIds.length, Cqueue: pool.queuedSendsFor(C).length, postsWithMark: posts(pool, g.id, 'UNK2-MARK').length, steeredFlag: (posts(pool, g.id, 'UNK2-MARK')[0] as any)?.steered ?? null })
+    rmSync(hc)
+    await until(() => pool.chatInfo(C)?.inFlight === undefined && pool.queuedSendsFor(C).length === 0, 10000)
+    await until(() => posts(pool, g.id, 'UNK2-MARK').length >= 2, 8000)
+    await until(() => (pool.readGroupPosts(g.id).filter((e: any) => e.kind === 'reply' && e.chatId === C).length >= 2), 8000)
+    log('H3 after settle', { postsWithMark: posts(pool, g.id, 'UNK-MARK').length, posts2: posts(pool, g.id, 'UNK2-MARK').length, Creplies: pool.readGroupPosts(g.id).filter((e: any) => e.kind === 'reply' && e.chatId === C).length })
+    // H4
+    pool.postToGroupRoom(g.id, '@D MAXTOK-MARK'); pool.postToGroupRoom(g.id, '@E REFUSAL-MARK')
+    rmSync(hd); rmSync(he)
+    await until(() => pool.chatInfo(D)?.inFlight === undefined && pool.chatInfo(E)?.inFlight === undefined, 10000)
+    await sleep(300)
+    const drops = pool.listGroupQueuedDrops(g.id)
+    const lastReply = (c: string) => (pool.readGroupPosts(g.id).filter((e: any) => e.kind === 'reply' && e.chatId === c).at(-1) as any)
+    log('H4 stop reasons', { D: { reply: lastReply(D)?.stopReason, drop: drops.find(d => d.chatId === D)?.reason ?? null, dispatched: posts(pool, g.id, 'MAXTOK-MARK').length, live: pool.chatInfo(D)?.active }, E: { reply: lastReply(E)?.stopReason, drop: drops.find(d => d.chatId === E)?.reason ?? null, dispatched: posts(pool, g.id, 'REFUSAL-MARK').length } })
+    rmSync(ha); rmSync(hb)
+    await until(() => pool.chatInfo(B)?.inFlight === undefined && pool.queuedSendsFor(B).length === 0, 10000)
+    await until(() => posts(pool, g.id, 'SPLIT-MARK').length >= 2, 8000)
+    log('H2 after settle', { splitPosts: posts(pool, g.id, 'SPLIT-MARK').map((p: any) => p.mentions.map((m: string) => m === A ? 'A' : m === B ? 'B' : m).join(',')) })
+    void start
+  } finally { for (const f of [ha, hb, hc, hd, he]) if (existsSync(f)) rmSync(f); await pool.disposeAll() }
+}, 60_000)
+
+it('H5 排空时重连失败 + H6 dispose', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rv169h5-'))
+  const hb = join(dir, 'hold-b'), lerr = join(dir, 'load-err')
+  const { pool } = makePool(dir, { host: {}, bun: { steerMode: 'unsupported', env: { MOCK_PROMPT_HOLD: hb, MOCK_LOAD_ERROR_FILE: lerr } } })
+  try {
+    const h = await bot(pool, '主', 'host', dir), B = await bot(pool, 'B', 'bun', dir), X = await bot(pool, 'X', 'host', dir)
+    const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: h, members: [{ chatId: h }, { chatId: B }] })
+    writeFileSync(hb, '')
+    const t = pool.postToGroupRoom(g.id, '@B 第一轮')
+    await until(() => pool.chatInfo(B)?.inFlight !== undefined)
+    pool.postToGroupRoom(g.id, '@B STUCK-1'); pool.postToGroupRoom(g.id, '@B STUCK-2')
+    pool.addGroupMember(g.id, X)
+    log('H5 dirty after member add', (pool as any).dirtyMcpChats.has(B))
+    writeFileSync(lerr, 'load refused for probe')
+    rmSync(hb)
+    await Promise.allSettled(t.wakes)
+    await sleep(4000)
+    const room = pool.readGroupPosts(g.id)
+    log('H5 after drain attempt', { stuck1Post: posts(pool, g.id, 'STUCK-1').length, stuck2Post: posts(pool, g.id, 'STUCK-2').length, Breplies: room.filter((e: any) => e.kind === 'reply' && e.chatId === B).map((r: any) => r.stopReason + (r.error ? ':' + r.error : '')), queueLeft: pool.queuedSendsFor(B).map(q => q.text), busy: pool.chatInfo(B)?.inFlight !== undefined, drop: pool.chatInfo(B)?.queuedDrop?.reason ?? null })
+    rmSync(lerr)
+    const fresh = pool.postToGroupRoom(g.id, '@B 用户新消息 NEW-MARK')
+    await Promise.allSettled(fresh.wakes)
+    await until(() => posts(pool, g.id, 'STUCK-2').length === 1 && pool.chatInfo(B)?.inFlight === undefined, 8000)
+    await sleep(500)
+    const order = pool.readGroupPosts(g.id).filter((e: any) => e.kind === 'post').map((e: any) => String(e.text).replace('@B ', '')).slice(-3)
+    log('H5 after user sends new message', { order, queueLeft: pool.queuedSendsFor(B).length })
+    // H6
+    writeFileSync(hb, '')
+    pool.cancelQueuedSend(B, pool.queuedSendsFor(B)[0]?.id ?? 'x')
+    const t2 = pool.postToGroupRoom(g.id, '@B 再来一轮')
+    await until(() => pool.chatInfo(B)?.inFlight !== undefined, 8000)
+    pool.postToGroupRoom(g.id, '@B DISPOSE-MARK')
+    log('H6 before dispose', { queue: pool.queuedSendsFor(B).length })
+    rmSync(hb)
+    await pool.disposeAll()
+    await Promise.allSettled(t2.wakes)
+    const reg = readFileSync(join(dir, 'registry.json'), 'utf8')
+    log('H6 after dispose', { inRegistry: reg.includes('DISPOSE-MARK'), inGroupLog: lines(join(dir, 'groups', `${g.id}.jsonl`)).some(l => l.includes('DISPOSE-MARK')) })
+    const { pool: p2 } = makePool(dir, { host: {}, bun: { steerMode: 'unsupported' } })
+    log('H6 new pool', { queue: p2.queuedSendsFor(B).length, drops: p2.listGroupQueuedDrops(g.id).length })
+    await p2.disposeAll()
+  } finally { for (const f of [hb, lerr]) if (existsSync(f)) rmSync(f); await pool.disposeAll().catch(() => {}) }
+  writeFileSync('/tmp/d169/probe-host.txt', L.join('\n') + '\n')
+  expect(1).toBe(1)
+}, 60_000)

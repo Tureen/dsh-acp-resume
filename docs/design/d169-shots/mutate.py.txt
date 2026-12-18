@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Apply one named mutation to the reverify-223 worktree; prints touched path. Revert with git checkout."""
+import sys, os
+R = os.environ.get('MUT_ROOT', '/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-223/')
+P = 'src/pool.ts'; G = 'src/client/GroupRoomView.tsx'; C = 'src/client/ChatDetail.tsx'; PN = 'src/panel.ts'
+M = {
+  'm168-drain-inner-microtask': (P, [("          if (onAfterReleaseClaim !== undefined) onAfterReleaseClaim(runDrain)\n          else runDrain()", "          runDrain()")]),
+  'm168-rotate-inner-microtask': (P, [("            if (onAfterReleaseClaim !== undefined) onAfterReleaseClaim(runRotateDrain)\n            else queueMicrotask(runRotateDrain)", "            queueMicrotask(runRotateDrain)")]),
+  'm168-drain-on-any-stop': (P, [("settledStopReason === 'completed' && !this.disposed", "settledStopReason !== undefined && !this.disposed")]),
+  'm168-stop-no-drop': (P, [("    if ((this.queuedSendsByChat.get(chatId)?.length ?? 0) > 0) {\n      this.dropQueuedSends(chatId, 'turn-aborted')\n    }\n", "")]),
+  'm168-remove-member-no-drop': (P, [("    this.dropQueuedSendsForGroup(groupId, 'member-removed', chatId)\n", "")]),
+  'm168-delete-group-no-drop': (P, [("    this.dropQueuedSendsForGroup(groupId, 'group-deleted')\n", "")]),
+  'm168-ghost-post': (P, [("    if (immediateTargets.length === 0) {", "    if (false && immediateTargets.length === 0) {")]),
+  'm168-split-mentions-all': (P, [("      mentions: immediateTargets,", "      mentions: targetChatIds,")]),
+  'm168-cap-4': (P, [("export const QUEUED_SEND_MAX_PER_CHAT = 3", "export const QUEUED_SEND_MAX_PER_CHAT = 4")]),
+  'm168-cap-precheck-off': (P, [("        throw new QueuedSendLimitError(targetChatId, QUEUED_SEND_MAX_PER_CHAT, targetPeer?.name)", "        void targetPeer")]),
+  'm168-dispose-keeps-queue': (P, [("    this.queuedSendsByChat.clear()\n", "")]),
+  'm168-pure-text-queues': (P, [("      if (backendSpec.protocol === 'codex' || steerSupport === 'unsupported') {", "      if (true) {")]),
+  'm168-skip-dirty-rotation': (P, [("        if (this.dirtyMcpChats.has(chatId) && this.live.get(chatId) === chat && chat.closing === undefined) {", "        if (false) {")]),
+  'm168-runtime-fallback-off': (P, [("              if (cur === undefined || cur.length < QUEUED_SEND_MAX_PER_CHAT) {", "              if (false) {")]),
+  'm168-cancel-noop': (P, [("    const [removed] = queue.splice(idx, 1)", "    const removed = queue[idx]")]),
+  'm168-ack-noop': (P, [("    this.queuedDropsByChat.delete(chatId)\n    return true", "    return true")]),
+  'm168-drop-reason-swap': (P, [("settledStopReason === 'aborted' ? 'turn-aborted' : 'turn-error'", "settledStopReason === 'aborted' ? 'turn-error' : 'turn-aborted'")]),
+  'm168-ui-drop-no-restore': (G, [("        restoreQueuedItemIntoComposer(first, true)\n", "")]),
+  'm168-ui-edit-no-restore': (G, [("        restoreQueuedItemIntoComposer(res.item ?? item, false)\n", "")]),
+  'm168-detail-queue-mode-off': (C, [("      : allowQueuedFallback && (chat.steer === 'unsupported'", "      : false && allowQueuedFallback && (chat.steer === 'unsupported'")]),
+  'm168-workbench-steer-no-enqueue': (PN, [("        code === 'acp-resume/steer-unsupported'", "        false && code === 'acp-resume/steer-unsupported'")]),
+}
+if __name__ == '__main__':
+    name = sys.argv[1]
+    path, reps = M[name]
+    p = R + path
+    s = open(p, encoding='utf-8').read()
+    for old, new in reps:
+        if s.count(old) != 1:
+            sys.exit(f'PATTERN count={s.count(old)} in {path}: {old[:60]!r}')
+        s = s.replace(old, new)
+    open(p, 'w', encoding='utf-8').write(s)
+    print(path)

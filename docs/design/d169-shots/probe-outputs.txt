@@ -1,0 +1,33 @@
+# 宿主探针(真 AcpSessionPool + 真 mock-acp-server 子进程 + MainContextBridge;steerMode 用 BackendSpec.specBase 指定)
+# H1 发出才落流/竞态/3 条逐条;H2 多目标 A steer -32603;H3 unknown 模式运行时降级;H4 max-tokens/refusal;H5 排空时重连失败;H6 disposeAll
+H1 queued {"post":false,"queued":1,"groupLogDelta":0,"turnLogDelta":0,"inReadRoomPosts":false,"inSearch":false,"inPeerTurns":false,"listQueued":1}
+H1 cancelled {"groupLogDelta":0,"turnLogDelta":0,"queue":0}
+H1 4th QueuedSendLimitError groupLogDelta 0
+H1 drained {"ok":true,"order":[3,5,7],"afterSettle":true,"replies":["1:completed","3:completed","5:completed","7:completed"],"drop":null,"dropsInGroup":0,"turnLogDelta":4}
+H2 split {"post":{"mentions":["A"]},"steered":["A"],"queued":["B"],"wakes":["fulfilled"],"Aqueue":0,"Bqueue":1,"systemOrErrorAfter":[]}
+H3 unknown first steer {"steered":1,"queuedReturned":0,"postWritten":true,"Cqueue":1,"postsWithMark":1,"chatSteer":"unknown"}
+H3 second text to C {"steered":1,"queuedReturned":0,"Cqueue":2,"postsWithMark":1,"steeredFlag":true}
+H3 after settle {"postsWithMark":2,"posts2":2,"Creplies":3}
+H4 stop reasons {"D":{"reply":"max-tokens","drop":"turn-error","dispatched":0,"live":true},"E":{"reply":"refusal","drop":"turn-error","dispatched":0}}
+H2 after settle {"splitPosts":["A","B"]}
+H5 dirty after member add true
+H5 after drain attempt {"stuck1Post":1,"stuck2Post":0,"Breplies":["completed","error:turn-failed"],"queueLeft":["@B STUCK-2"],"busy":false,"drop":null}
+H5 after user sends new message {"order":["STUCK-1","用户新消息 NEW-MARK","STUCK-2"],"queueLeft":0}
+H6 before dispose {"queue":1}
+H6 after dispose {"inRegistry":false,"inGroupLog":false}
+H6 new pool {"queue":0,"drops":0}
+
+# 同一 H1,变异 m168-drain-inner-microtask(排空回到内层 finally 的 microtask = 修复前位置):全部熔断
+H1 drained {"ok":false,"order":[null,null,null],"afterSettle":false,"replies":["1:completed"],"drop":"turn-error","dropsInGroup":1,"turnLogDelta":1}
+
+# 客户端探针(jsdom,GroupRoomView):熔断通知回填
+D1 composer="@KiroBot 排队第1条 DROP-MARK-1" chips=1 banner="KiroBot 本轮异常结束，排队消息未发出，已退回草稿" item2Anywhere=false item3Anywhere=false acked=1
+D2 composer="我正在打的新消息" chips=1 banner="KiroBot 本轮已停止，排队消息未发出，已退回草稿" droppedTextAnywhere=false acked=1
+
+# 测试卫生:d166 ③ 用 new GroupRoomLog(dir) 把 dir 当 registryPath,写到 $TMPDIR/groups/grp-toolhub.jsonl(所有临时目录共用)
+# 本机该文件累积到 28 行 / 4.1 MB 后,d166 ③ 每次必红;清掉后连跑 4 次全绿,行数 3→9→12→15
+
+# H7 移出成员 / 解散群(真子进程)
+after remove: {"queue":0,"drop":"member-removed","items":2}
+after settle: {"posts":0}
+after delete: {"queue":0,"drop":"group-deleted"}
