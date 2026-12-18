@@ -235,7 +235,65 @@ describe('D164 · Join-group modal clarity & legacy pre-group history visibility
     })
     view1.unmount()
 
-    // GroupSettingsModal: idle takeover vs no-session fresh
+    // D165 guard: MainMonitor checks running state of the SELECTED chat (`pendingJoinGroup.chatId`), not merely the first chat of the Bot!
+    // Bot has a busy chat (`chat-busy-first`, sorted first by `chatsByBotId`) AND an idle chat (`chat-idle-selected`).
+    const chatBusyFirst: PanelChat = {
+      chatId: 'chat-busy-first', botId: 'bot-busy', cwd: '/tmp/busy-first', backend: 'kiro-cli', backendDisplay: 'Kiro CLI',
+      active: true, direct: true, lastActive: 1500, turnCount: 2, inFlight: { startedAt: 1400 },
+    }
+    const chatIdleSelected: PanelChat = {
+      chatId: 'chat-idle-selected', botId: 'bot-busy', cwd: '/tmp/idle-selected', backend: 'kiro-cli', backendDisplay: 'Kiro CLI',
+      active: true, direct: true, lastActive: 3000, turnCount: 5,
+    }
+    const chatsSnapTwo: ChatsSnapshot = { status: 'ready', chats: [chatBusyFirst, chatIdleSelected] }
+    const viewSelected = render(
+      <MainMonitor
+        useChats={sel => sel(chatsSnapTwo)}
+        features={featuresSource}
+        sourceFor={id => makeDetailSource({ status: 'ready', chat: id === 'chat-idle-selected' ? chatIdleSelected : chatBusyFirst, entries: [], total: 0, fetchedAt: 3000 })}
+        groupRoomSourceFor={() => makeRoomSource({ status: 'ready', group, entries: [], handoffs: [], hasMore: false })}
+        workbenchState={wbSource}
+        workbench={{
+          start: async () => ({ chatId: 'x' }),
+          send: async () => ({ direct: true }),
+          createBot: async () => ({ bot: botBusy, chat: chatIdleSelected }),
+          createGroup: async () => group,
+          addGroupBot: async () => ({ group, chatId: chatIdleSelected.chatId }),
+          addGroupMember: async () => group,
+          removeGroupMember: async () => group,
+          updateGroup: async () => group,
+          deleteGroup: async () => {},
+        }}
+        t={t}
+      />,
+    )
+    fireEvent.click(viewSelected.container.querySelector('[data-bot-row="bot-busy"]')!)
+    await waitFor(() => { expect(viewSelected.container.querySelector('[data-bot-history-trigger]')).not.toBeNull() })
+    // Switch selected chat from `chat-busy-first` (busy, first in `chatsByBotId`) to `chat-idle-selected` (idle).
+    fireEvent.click(viewSelected.container.querySelector('[data-bot-history-trigger]')!)
+    await waitFor(() => {
+      const items = Array.from(viewSelected.container.querySelectorAll('[role="menuitem"]'))
+      expect(items.some(el => (el.textContent ?? '').includes('idle-selected'))).toBe(true)
+    })
+    const idleItem = Array.from(viewSelected.container.querySelectorAll('[role="menuitem"]'))
+      .find(el => (el.textContent ?? '').includes('idle-selected'))!
+    fireEvent.click(idleItem)
+    await waitFor(() => { expect(viewSelected.container.querySelector('[data-bot-pending-join-trigger]')).not.toBeNull() })
+    fireEvent.click(viewSelected.container.querySelector('[data-bot-pending-join-trigger]')!)
+    await waitFor(() => {
+      const items = Array.from(viewSelected.container.querySelectorAll('[role="menuitem"]'))
+      expect(items.some(el => (el.textContent ?? '').includes('排障群'))).toBe(true)
+    })
+    const groupItem = Array.from(viewSelected.container.querySelectorAll('[role="menuitem"]'))
+      .find(el => (el.textContent ?? '').includes('排障群'))!
+    fireEvent.click(groupItem)
+    await waitFor(() => {
+      // Because selected chat `chat-idle-selected` is idle, mode MUST be `takeover` (NOT `takeover-busy` from `chat-busy-first`)!
+      expect(viewSelected.container.querySelector('[data-join-session-mode="takeover"]')).not.toBeNull()
+    })
+    viewSelected.unmount()
+
+    // GroupSettingsModal: idle takeover vs no-session fresh vs BUSY takeover (D165 guard)
     const view2 = render(
       <GroupSettingsModal
         open
@@ -244,6 +302,7 @@ describe('D164 · Join-group modal clarity & legacy pre-group history visibility
         candidates={[
           { chatId: 'chat-idle', botId: 'bot-idle', name: '空闲Bot', cwd: '/tmp', hasExistingSession: true, running: false },
           { chatId: 'chat-empty', botId: 'bot-empty', name: '无会话Bot', cwd: '/tmp', hasExistingSession: false, running: false },
+          { chatId: 'chat-busy-cand', botId: 'bot-busy-cand', name: '忙碌Bot', cwd: '/tmp', hasExistingSession: true, running: true },
         ]}
         onUpdate={async () => {}}
         onAddMember={async () => {}}
@@ -270,6 +329,18 @@ describe('D164 · Join-group modal clarity & legacy pre-group history visibility
       expect(view2.container.querySelector('[data-join-session-mode="fresh"]')).not.toBeNull()
       const desc = view2.container.querySelector('[data-modal-desc]')
       expect(desc!.textContent).toContain('新建群组专属会话')
+    })
+    const innerCancel2 = Array.from(view2.container.querySelectorAll('[role="dialog"]')).at(-1)!.querySelector('[data-modal-autofocus]')!
+    fireEvent.click(innerCancel2)
+    await waitFor(() => {
+      expect(view2.container.querySelector('[data-group-candidate-add="bot-busy-cand"]')).not.toBeNull()
+    })
+    fireEvent.click(view2.container.querySelector('[data-group-candidate-add="bot-busy-cand"]')!)
+    await waitFor(() => {
+      expect(view2.container.querySelector('[data-join-session-mode="takeover-busy"]')).not.toBeNull()
+      const desc = view2.container.querySelector('[data-modal-desc]')
+      expect(desc!.textContent).toContain('正在运行')
+      expect(desc!.textContent).toContain('不会新建空白会话')
     })
     view2.unmount()
 
@@ -348,6 +419,63 @@ describe('D164 · Join-group modal clarity & legacy pre-group history visibility
       expect(dlg).not.toBeNull()
       expect(dlg!.textContent).toContain('入组前的第 20 轮排查记录')
       expect(dlg!.textContent).toContain('已定位到根因在连接池超时')
+    })
+  })
+
+  it('⑤-b Focus Direct `⋯` menu also resolves pre-group chat strictly via `member.joinedFromChatId` even when source chat has no matching botId (D165 guard)', async () => {
+    const bot: PanelBotProfile = { id: 'bot-new', name: '新成员Bot', purpose: '分析', createdAt: 1000, updatedAt: 1000 }
+    // Notice `sourceChat` has NO `botId` (cannot match by botId; MUST match via `member.joinedFromChatId`!)
+    const sourceChat: PanelChat = {
+      chatId: 'chat-source-only', cwd: '/tmp', backend: 'kiro-cli', backendDisplay: 'Kiro CLI',
+      active: false, direct: true, lastActive: 1200, turnCount: 4,
+    }
+    const groupChat: PanelChat = {
+      chatId: 'chat-grp-new', botId: 'bot-new', groupId: 'grp-2', cwd: '/tmp', backend: 'kiro-cli', backendDisplay: 'Kiro CLI',
+      active: true, direct: true, lastActive: 3000, turnCount: 1,
+    }
+    const group: PanelGroupRecord = {
+      id: 'grp-2', name: '溯源群', hostChatId: 'chat-grp-new',
+      members: [{ chatId: 'chat-grp-new', displayName: '新成员Bot', joinedFromChatId: 'chat-source-only', joinDisposition: 'created-fresh', joinSkipReason: 'non-direct' }],
+      createdAt: 2000, updatedAt: 3000, decisionCount: 0,
+    }
+    const srcDetail = makeDetailSource({
+      status: 'ready',
+      chat: sourceChat,
+      entries: [{
+        seq: 1, kind: 'turn', startedAt: 1100, at: 1200,
+        message: '来自 joinedFromChatId 的历史记录', output: '这是通过来源字段关联的旧会话。',
+        stopReason: 'completed', freshSession: false, messageMore: false, outputMore: false,
+      }],
+      total: 1,
+      fetchedAt: 3000,
+    })
+    const emptyDetail = makeDetailSource({ status: 'ready', chat: groupChat, entries: [], total: 0, fetchedAt: 3000 })
+
+    const { container } = render(
+      <GroupRoomView
+        group={group}
+        source={makeRoomSource({ status: 'ready', group, entries: [], handoffs: [], hasMore: false })}
+        chats={[sourceChat, groupChat]}
+        bots={[bot]}
+        focusChatId="chat-grp-new"
+        tabVisible
+        sourceFor={id => (id === 'chat-source-only' ? srcDetail : emptyDetail)}
+        onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+        onOpenChat={() => {}}
+        onOpenGroupSettings={() => {}}
+        t={t}
+      />,
+    )
+
+    fireEvent.click(container.querySelector('[data-focus-bot-more]')!)
+    await waitFor(() => {
+      expect(container.querySelector('[data-menu-item="legacy:chat-source-only"]')).not.toBeNull()
+    })
+    fireEvent.click(container.querySelector('[data-menu-item="legacy:chat-source-only"]')!)
+    await waitFor(() => {
+      const dlg = container.querySelector('[role="dialog"]')
+      expect(dlg).not.toBeNull()
+      expect(dlg!.textContent).toContain('来自 joinedFromChatId 的历史记录')
     })
   })
 })

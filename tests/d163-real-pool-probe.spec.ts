@@ -108,6 +108,11 @@ rl.on('line', line => {
       const started = await pool.start(dir, undefined, { backend: 'kiro-cli', direct: true })
       await pool.close(started.chatId)
 
+      // D165 guard: Set effort='max' on model A before switching to uncached model B;
+      // switching to B MUST clear the incompatible 'max' override instead of retaining it!
+      await pool.setChatEffort(started.chatId, 'max')
+      expect(pool.chatOptions(started.chatId).effort).toMatchObject({ current: 'max' })
+
       // Switch released chat to uncached model B (claude-haiku)
       await pool.setChatModel(started.chatId, 'claude-haiku')
 
@@ -122,12 +127,13 @@ rl.on('line', line => {
       // Must reject setting model A's `max` onto unprobed model B!
       await expect(pool.setChatEffort(started.chatId, 'max')).rejects.toThrow()
 
-      // Real pool on-demand probe (NO mock!) discovers B's real levels: [low, high]
+      // Real pool on-demand probe (NO mock!) discovers B's real levels: [low, high], and stale 'max' was cleared!
       const probed = await pool.probeChatOptions(started.chatId)
       expect(probed.effortKnownForModel).toBe(true)
       expect(probed.effort).not.toBe('not-offered')
       expect(probed.effort && probed.effort !== 'not-offered' ? probed.effort.options.map(o => o.value) : []).toEqual(['low', 'high'])
       expect(probed.effort && probed.effort !== 'not-offered' ? probed.effort.current : undefined).toBe('low')
+      expect((pool as unknown as { reconnectOverrides: Map<string, { effort?: string }> }).reconnectOverrides.get(started.chatId)?.effort).toBeUndefined()
 
       // Now `high` succeeds while `max` is still rejected!
       await pool.setChatEffort(started.chatId, 'high')
