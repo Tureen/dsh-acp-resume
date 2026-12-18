@@ -99,6 +99,18 @@ import {
 } from './panel-chrome.tsx'
 import { formatHybridTime, formatPanelDuration, formatSettledDuration, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 import { shortenDisplayPath } from './path-display.ts'
+import {
+  classifyQueuedBackups,
+  mergeQueuedItemsToDraft,
+  QUEUED_MERGE_SEPARATOR,
+  readQueuedBackups,
+  removeQueuedBackupById,
+  removeQueuedBackupsByIds,
+  removeQueuedBackupsForChat,
+  toQueuedBackupEntry,
+  upsertQueuedBackups,
+  type QueuedItemPayload,
+} from './queued-draft-backup.ts'
 import { toolIcon, TurnBlocks, type ViewBlock } from './turn-blocks.tsx'
 import type {
   ChatSettingsActions,
@@ -1787,6 +1799,42 @@ const styles = {
     lineHeight: '16px',
     color: 'var(--dsw-alias-label-secondary)',
     whiteSpace: 'nowrap',
+  },
+  recoveryBar: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 6,
+    padding: '8px 10px',
+    borderRadius: 10,
+    border: '0.5px solid var(--dsw-alias-state-warn-primary)',
+    background: 'var(--dsw-alias-state-warn-background-muted, rgba(245, 158, 11, 0.08))',
+    minWidth: 0,
+  },
+  recoveryBarHead: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    flexWrap: 'wrap',
+    fontSize: FONT_SIZE_SMALL,
+    fontWeight: 500,
+    lineHeight: '18px',
+    color: 'var(--dsw-alias-label-primary)',
+  },
+  recoveryBarPreview: {
+    margin: 0,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-secondary)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  recoveryBarActions: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
   },
   mentionPopover: {
     position: 'absolute',
@@ -6257,10 +6305,11 @@ export function GroupRoomView({
     return undefined
   }, [imageTargetMembers, t])
 
-  // D168: Proactive non-blocking pre-send notice whenever an active running target cannot accept a live steer
-  // (e.g. staged attachments on `_session/steer` backends or `steer === 'unsupported'`) and will degrade to
-  // the explicit deferred send queue instead of rejecting.
+  // D168 / D169: Proactive non-blocking pre-send notice whenever an active running target cannot accept a live steer
+  // (e.g. staged attachments on `_session/steer` backends, `steer === 'unsupported'`, or unknown-capability custom ACP)
+  // and will degrade to the explicit deferred send queue instead of rejecting. Ask replies never enqueue.
   const queuePreSendNotice = useMemo<string | undefined>(() => {
+    if (replyingAsk !== undefined) return undefined
     const hasFiles = stagedFiles.length > 0
     const hasImages = stagedImages.length > 0
     const hasAttachments = hasFiles || hasImages
@@ -6274,7 +6323,7 @@ export function GroupRoomView({
         continue
       }
       const attachmentNeedsQueue = hasAttachments && member.chat.steerWithAttachments !== true
-      const steerUnsupported = member.chat.steer === 'unsupported'
+      const steerUnsupported = member.chat.steer === 'unsupported' || member.chat.steer === 'unknown'
       if (attachmentNeedsQueue || steerUnsupported) {
         willQueue.push(member)
         if (attachmentNeedsQueue) willQueueByAttachment.push(member)
@@ -6294,9 +6343,11 @@ export function GroupRoomView({
       return t('roomQueueHintAttachment', { targets: queuedNames })
     }
     return t('roomQueueHintUnsupported', { targets: queuedNames })
-  }, [imageTargetMembers, optimisticPending, stagedFiles.length, stagedImages.length, t])
+  }, [imageTargetMembers, optimisticPending, replyingAsk, stagedFiles.length, stagedImages.length, t])
 
-  // D168: Collect pending deferred queued sends for the current room (or focused Bot in Focus Direct View).
+  // D168 / D169: Collect pending deferred queued sends for the current room (or focused Bot in Focus Direct View).
+  // When `snapshot` (`workbenchGroupPosts`) is ready for this group, treat `snapshot.queuedSends` as authoritative so
+  // slower-polling `chats` snapshots never resurrect already-dispatched items in the queue bar.
   const visibleQueuedSends = useMemo<readonly PanelQueuedSend[]>(() => {
     const seen = new Set<string>()
     const out: PanelQueuedSend[] = []
@@ -6306,8 +6357,11 @@ export function GroupRoomView({
       seen.add(item.id)
       out.push(item)
     }
-    const snapQueued = snapshot.group !== undefined && snapshot.group.id !== group.id ? [] : (snapshot.queuedSends ?? [])
-    for (const item of snapQueued) add(item)
+    const snapshotAuthoritative = snapshot.status === 'ready' && (snapshot.group === undefined || snapshot.group.id === group.id)
+    if (snapshotAuthoritative) {
+      for (const item of snapshot.queuedSends ?? []) add(item)
+      return out
+    }
     if (focusedMember !== undefined) {
       for (const item of focusedMember.chat.queuedSends ?? []) add(item)
     } else {
@@ -6316,7 +6370,37 @@ export function GroupRoomView({
       }
     }
     return out
-  }, [focusedMember, group.id, members, snapshot.group, snapshot.queuedSends])
+  }, [focusedMember, group.id, members, snapshot.group, snapshot.queuedSends, snapshot.status])
+
+  // Clear transient "已加入待发队列" status notice once all queued sends finish dispatching.
+  const prevVisibleQueuedCountRef = useRef(0)
+  useEffect(() => {
+    if (prevVisibleQueuedCountRef.current > 0 && visibleQueuedSends.length === 0) {
+      setStatusNotice(undefined)
+    }
+    prevVisibleQueuedCountRef.current = visibleQueuedSends.length
+  }, [visibleQueuedSends.length])
+
+  // D169: Mirror live host queued items into localStorage backup so DSH restart/reload can recover unsent items.
+  const observedHostQueuedIdsRef = useRef<Set<string>>(new Set())
+  const pendingSyncQueuedIdsRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    if (visibleQueuedSends.length > 0) {
+      for (const q of visibleQueuedSends) {
+        observedHostQueuedIdsRef.current.add(q.id)
+        pendingSyncQueuedIdsRef.current.delete(q.id)
+      }
+      upsertQueuedBackups(visibleQueuedSends.map(toQueuedBackupEntry))
+    }
+  }, [visibleQueuedSends])
+
+  const stagedImagesRef = useRef(stagedImages)
+  stagedImagesRef.current = stagedImages
+  const stagedFilesRef = useRef(stagedFiles)
+  stagedFilesRef.current = stagedFiles
+  const isComposerEmpty = useCallback((): boolean => (
+    draftRef.current.trim() === '' && stagedImagesRef.current.length === 0 && stagedFilesRef.current.length === 0
+  ), [])
 
   const [queueBusyIds, setQueueBusyIds] = useState<ReadonlySet<string>>(() => new Set())
   const prevQueuedCountRef = useRef(0)
@@ -6326,48 +6410,107 @@ export function GroupRoomView({
     }
     prevQueuedCountRef.current = visibleQueuedSends.length
   }, [visibleQueuedSends.length])
-  const restoreQueuedItemIntoComposer = useCallback((item: {
-    readonly text: string
-    readonly images?: readonly import('./face.ts').PanelGroupPostImage[]
-    readonly files?: readonly import('./face.ts').PanelGroupPostFile[]
-  }, onlyWhenEmpty: boolean) => {
-    if (!onlyWhenEmpty || draftRef.current.trim() === '') {
-      setDraft(item.text)
-      setCursorPos(item.text.length)
-      queueMicrotask(() => {
-        const el = textareaRef.current
-        if (el !== null) {
-          el.focus()
-          try { el.setSelectionRange(item.text.length, item.text.length) } catch { /* ignore */ }
-        }
-      })
-    }
-    if (item.images !== undefined && item.images.length > 0) {
-      setStagedImages(prev => (onlyWhenEmpty && prev.length > 0 ? prev : item.images!.map((img, idx) => ({
+
+  const [pendingRecovery, setPendingRecovery] = useState<{
+    readonly source: 'drop' | 'restart'
+    readonly notice: string
+    readonly items: readonly QueuedItemPayload[]
+    readonly backupIds: readonly string[]
+    readonly backupChatIds: readonly string[]
+    readonly drops: readonly { readonly chatId: string; readonly dropId: string }[]
+  } | undefined>(undefined)
+
+  const applyItemsToComposer = useCallback((
+    items: readonly QueuedItemPayload[],
+    mode: 'replace' | 'merge',
+  ) => {
+    const merged = mergeQueuedItemsToDraft(items)
+    const nextText = mode === 'merge' && draftRef.current.trim() !== ''
+      ? (merged.text !== '' ? `${draftRef.current.trimEnd()}${QUEUED_MERGE_SEPARATOR}${merged.text}` : draftRef.current)
+      : merged.text
+    setDraft(nextText)
+    setCursorPos(nextText.length)
+    queueMicrotask(() => {
+      const el = textareaRef.current
+      if (el !== null) {
+        el.focus()
+        try { el.setSelectionRange(nextText.length, nextText.length) } catch { /* ignore */ }
+      }
+    })
+    const toStagedImages = (imgs: readonly import('./face.ts').PanelGroupPostImage[]): StagedRoomImage[] =>
+      imgs.map((img, idx) => ({
         id: `qimg-${Date.now()}-${idx}-${imageSeqRef.current += 1}`,
         name: img.name,
         mimeType: img.mimeType ?? 'image/png',
         previewUrl: roomImageDataUrlCache.get(`${activeGroup.id}:${img.path}`) ?? '',
         uploading: false,
         uploaded: img,
-      }))))
-    }
-    if (item.files !== undefined && item.files.length > 0) {
-      setStagedFiles(prev => (onlyWhenEmpty && prev.length > 0 ? prev : item.files!.map((file, idx) => ({
+      }))
+    const toStagedFiles = (files: readonly import('./face.ts').PanelGroupPostFile[]): StagedRoomFile[] =>
+      files.map((file, idx) => ({
         id: `qfile-${Date.now()}-${idx}-${imageSeqRef.current += 1}`,
         name: file.name,
         size: file.size,
         uploading: false,
         uploaded: file,
-      }))))
+      }))
+    if (mode === 'replace') {
+      setStagedImages(toStagedImages(merged.images))
+      setStagedFiles(toStagedFiles(merged.files))
+    } else {
+      if (merged.images.length > 0) {
+        setStagedImages(prev => {
+          const existingPaths = new Set(prev.map(i => i.uploaded?.path).filter((p): p is string => p !== undefined))
+          const additions = merged.images.filter(img => !existingPaths.has(img.path))
+          return additions.length === 0 ? prev : [...prev, ...toStagedImages(additions)]
+        })
+      }
+      if (merged.files.length > 0) {
+        setStagedFiles(prev => {
+          const existingPaths = new Set(prev.map(f => f.uploaded?.path).filter((p): p is string => p !== undefined))
+          const additions = merged.files.filter(file => !existingPaths.has(file.path))
+          return additions.length === 0 ? prev : [...prev, ...toStagedFiles(additions)]
+        })
+      }
     }
   }, [activeGroup.id, setDraft])
+
+  const finalizeRecovery = useCallback((rec: NonNullable<typeof pendingRecovery>) => {
+    if (rec.backupIds.length > 0) removeQueuedBackupsByIds(rec.backupIds)
+    for (const cid of rec.backupChatIds) removeQueuedBackupsForChat(cid)
+    setPendingRecovery(undefined)
+    setPostError(undefined)
+    if (onAckQueuedDrop !== undefined && rec.drops.length > 0) {
+      void Promise.allSettled(rec.drops.map(d => onAckQueuedDrop(d.chatId, d.dropId)))
+        .then(() => { void source.refresh() })
+    }
+  }, [onAckQueuedDrop, source])
+
+  const handleMergeRecovery = useCallback(() => {
+    if (pendingRecovery === undefined) return
+    const rec = pendingRecovery
+    applyItemsToComposer(rec.items, 'merge')
+    finalizeRecovery(rec)
+  }, [applyItemsToComposer, finalizeRecovery, pendingRecovery])
+
+  const handleReplaceRecovery = useCallback(() => {
+    if (pendingRecovery === undefined) return
+    const rec = pendingRecovery
+    applyItemsToComposer(rec.items, 'replace')
+    finalizeRecovery(rec)
+  }, [applyItemsToComposer, finalizeRecovery, pendingRecovery])
+
+  const handleDismissRecovery = useCallback(() => {
+    if (pendingRecovery === undefined) return
+    finalizeRecovery(pendingRecovery)
+  }, [finalizeRecovery, pendingRecovery])
 
   const handleCancelQueued = useCallback(async (item: PanelQueuedSend) => {
     if (onCancelQueued === undefined) return
     setQueueBusyIds(prev => new Set(prev).add(item.id))
     try {
       await onCancelQueued(item.chatId, item.id)
+      removeQueuedBackupById(item.id)
       await source.refresh()
       onRefreshGroup?.()
     } catch (error: unknown) {
@@ -6387,7 +6530,8 @@ export function GroupRoomView({
     try {
       const res = await onCancelQueued(item.chatId, item.id)
       if (res.cancelled) {
-        restoreQueuedItemIntoComposer(res.item ?? item, false)
+        removeQueuedBackupById(item.id)
+        applyItemsToComposer([res.item ?? item], isComposerEmpty() ? 'replace' : 'merge')
         setPostError(undefined)
         setStatusNotice(undefined)
       }
@@ -6402,11 +6546,20 @@ export function GroupRoomView({
         return next
       })
     }
-  }, [onCancelQueued, onRefreshGroup, restoreQueuedItemIntoComposer, source, t])
+  }, [applyItemsToComposer, onCancelQueued, onRefreshGroup, source, t])
 
-  // D168: Circuit-breaker drop recovery — when a running turn fails or is stopped while messages were queued,
-  // restore the dropped message & attachments into the composer/localStorage draft and alert the user once per drop id.
+  // D168 / D169: Circuit-breaker drop recovery — merges ALL dropped items; when composer is non-empty,
+  // stages them in `[data-queued-recovery-bar]` WITHOUT overwriting text, mixing attachments, or prematurely acking.
   const handledQueuedDropIdsRef = useRef<Set<string>>(new Set())
+  const handledOrphanIdsRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    setPendingRecovery(undefined)
+    handledQueuedDropIdsRef.current.clear()
+    handledOrphanIdsRef.current.clear()
+    observedHostQueuedIdsRef.current.clear()
+    pendingSyncQueuedIdsRef.current.clear()
+  }, [focusChatId, group.id])
+
   const visibleQueuedDrops = useMemo<readonly PanelQueuedDropNotice[]>(() => {
     const seen = new Set<string>()
     const out: PanelQueuedDropNotice[] = []
@@ -6416,8 +6569,11 @@ export function GroupRoomView({
       seen.add(drop.id)
       out.push(drop)
     }
-    const snapDrops = snapshot.group !== undefined && snapshot.group.id !== group.id ? [] : (snapshot.queuedDrops ?? [])
-    for (const d of snapDrops) add(d)
+    const snapshotAuthoritative = snapshot.status === 'ready' && (snapshot.group === undefined || snapshot.group.id === group.id)
+    if (snapshotAuthoritative) {
+      for (const d of snapshot.queuedDrops ?? []) add(d)
+      return out
+    }
     if (focusedMember !== undefined && focusedMember.chat.queuedDrop !== undefined) {
       add(focusedMember.chat.queuedDrop)
     } else {
@@ -6426,30 +6582,110 @@ export function GroupRoomView({
       }
     }
     return out
-  }, [focusedMember, group.id, members, snapshot.group, snapshot.queuedDrops])
+  }, [focusedMember, group.id, members, snapshot.group, snapshot.queuedDrops, snapshot.status])
 
   useEffect(() => {
     if (visibleQueuedDrops.length === 0) return
-    for (const drop of visibleQueuedDrops) {
-      if (handledQueuedDropIdsRef.current.has(drop.id)) continue
-      handledQueuedDropIdsRef.current.add(drop.id)
-      const first = drop.items[0]
-      if (first !== undefined) {
-        restoreQueuedItemIntoComposer(first, true)
+    const unseen = visibleQueuedDrops.filter(d => !handledQueuedDropIdsRef.current.has(d.id))
+    if (unseen.length === 0) return
+    for (const d of unseen) handledQueuedDropIdsRef.current.add(d.id)
+
+    const allItems: QueuedItemPayload[] = []
+    for (const d of unseen) allItems.push(...d.items)
+    const targetNames = [...new Set(unseen.map(d => d.targetName ?? membersByChatId.get(d.chatId)?.name ?? 'Bot'))].join('、')
+    const primaryReason = unseen[0]!.reason
+
+    if (isComposerEmpty() && pendingRecovery === undefined) {
+      if (allItems.length > 0) {
+        applyItemsToComposer(allItems, 'replace')
       }
-      const targetName = drop.targetName ?? membersByChatId.get(drop.chatId)?.name ?? 'Bot'
-      const summary = drop.reason === 'turn-aborted'
-        ? t('roomQueueDropAborted', { target: targetName })
-        : drop.reason === 'member-removed' || drop.reason === 'group-deleted'
-          ? t('roomQueueDropRemoved', { target: targetName })
-          : t('roomQueueDropError', { target: targetName })
+      for (const d of unseen) removeQueuedBackupsForChat(d.chatId)
+      const summary = primaryReason === 'turn-aborted'
+        ? t('roomQueueDropAborted', { target: targetNames })
+        : primaryReason === 'member-removed' || primaryReason === 'group-deleted'
+          ? t('roomQueueDropRemoved', { target: targetNames })
+          : t('roomQueueDropError', { target: targetNames })
       setPostError({ summary })
       setStatusNotice(undefined)
       if (onAckQueuedDrop !== undefined) {
-        void onAckQueuedDrop(drop.chatId, drop.id).then(() => { void source.refresh() }, () => {})
+        void Promise.allSettled(unseen.map(d => onAckQueuedDrop(d.chatId, d.id)))
+          .then(() => { void source.refresh() })
       }
+      return
     }
-  }, [membersByChatId, onAckQueuedDrop, restoreQueuedItemIntoComposer, source, t, visibleQueuedDrops])
+
+    // Composer already has unsent content: hold ALL dropped items in Staged Recovery Bar without overwriting
+    // composer text, mixing attachments, or acking the drop prematurely.
+    setPendingRecovery(prev => {
+      const nextItems = [...(prev?.items ?? []), ...allItems]
+      const nextDrops = [
+        ...(prev?.drops ?? []),
+        ...unseen.map(d => ({ chatId: d.chatId, dropId: d.id })),
+      ]
+      const nextChatIds = [...new Set([...(prev?.backupChatIds ?? []), ...unseen.map(d => d.chatId)])]
+      return {
+        source: 'drop',
+        notice: t('roomQueueDropDraftOccupied', { target: targetNames, count: nextItems.length }),
+        items: nextItems,
+        backupIds: prev?.backupIds ?? [],
+        backupChatIds: nextChatIds,
+        drops: nextDrops,
+      }
+    })
+    setStatusNotice(undefined)
+  }, [applyItemsToComposer, isComposerEmpty, membersByChatId, onAckQueuedDrop, pendingRecovery, source, t, visibleQueuedDrops])
+
+  // D169: Reconcile localStorage queued backups once room snapshot is ready — clean dispatched items
+  // and recover any items orphaned by a DSH restart/plugin reload.
+  useEffect(() => {
+    if (snapshot.status !== 'ready') return
+    if (snapshot.group !== undefined && snapshot.group.id !== group.id) return
+    const allBackups = readQueuedBackups()
+    const scopedBackups = allBackups.filter(b => (
+      focusedMember !== undefined
+        ? b.chatId === focusedMember.chatId
+        : (b.groupId === activeGroup.id || membersByChatId.has(b.chatId))
+    ))
+    if (scopedBackups.length === 0) return
+
+    const hostQueuedIds = new Set(visibleQueuedSends.map(q => q.id))
+    const hostDropChatIds = new Set(visibleQueuedDrops.map(d => d.chatId))
+    const { dispatchedIds, orphaned } = classifyQueuedBackups(scopedBackups, {
+      hostQueuedIds,
+      hostDropChatIds,
+      observedHostQueuedIds: observedHostQueuedIdsRef.current,
+      pendingSyncIds: pendingSyncQueuedIdsRef.current,
+      chatById: chatsById,
+      roomEntries: rawScopedEntries,
+    })
+    if (dispatchedIds.length > 0) {
+      removeQueuedBackupsByIds(dispatchedIds)
+    }
+    const freshOrphans = orphaned.filter(o => !handledOrphanIdsRef.current.has(o.id))
+    if (freshOrphans.length === 0) return
+    for (const o of freshOrphans) handledOrphanIdsRef.current.add(o.id)
+
+    if (isComposerEmpty() && pendingRecovery === undefined) {
+      applyItemsToComposer(freshOrphans, 'replace')
+      removeQueuedBackupsByIds(freshOrphans.map(o => o.id))
+      setPostError({ summary: t('roomQueueRestartRestored', { count: freshOrphans.length }) })
+      setStatusNotice(undefined)
+      return
+    }
+    setPendingRecovery(prev => {
+      const nextItems = [...(prev?.items ?? []), ...freshOrphans]
+      const nextBackupIds = [...new Set([...(prev?.backupIds ?? []), ...freshOrphans.map(o => o.id)])]
+      return {
+        source: prev?.source ?? 'restart',
+        notice: t('roomQueueRestartDraftOccupied', { count: nextItems.length }),
+        items: nextItems,
+        backupIds: nextBackupIds,
+        backupChatIds: prev?.backupChatIds ?? [],
+        drops: prev?.drops ?? [],
+      }
+    })
+    setStatusNotice(undefined)
+  }, [activeGroup.id, applyItemsToComposer, chatsById, focusedMember, group.id, isComposerEmpty, membersByChatId, pendingRecovery, rawScopedEntries, snapshot.group, snapshot.status, t, visibleQueuedDrops, visibleQueuedSends])
 
   const attachButtonDisabled = onUploadFile !== undefined
     ? (imageDisabledReason !== undefined && fileDisabledReason !== undefined)
@@ -6688,6 +6924,11 @@ export function GroupRoomView({
               )
             : onSteerMember(targetId, outgoingDirect))
           if (typeof steerRes === 'object' && steerRes !== null && Reflect.get(steerRes, 'deferredQueue') === true) {
+            const qItem = Reflect.get(steerRes, 'queuedItem') as PanelQueuedSend | undefined
+            if (qItem !== undefined) {
+              pendingSyncQueuedIdsRef.current.add(qItem.id)
+              upsertQueuedBackups([toQueuedBackupEntry(qItem)])
+            }
             setStatusNotice(t('roomQueueEnqueuedNotice', { targets: focusedMember.name }))
           }
         } else if (
@@ -6834,9 +7075,9 @@ export function GroupRoomView({
         ? parsedCheck.targets
         : (fallbackMember !== undefined ? [fallbackMember] : [])
     const hasOutgoingAttachments = readyImages.length > 0 || readyFiles.length > 0
-    const predictedAllQueued = predictedTargetMembers.length > 0 && predictedTargetMembers.every(m => (
+    const predictedAllQueued = replyingAsk === undefined && predictedTargetMembers.length > 0 && predictedTargetMembers.every(m => (
       m.chat.inFlight !== undefined
-      && (m.chat.steer === 'unsupported' || (hasOutgoingAttachments && m.chat.steerWithAttachments !== true))
+      && (m.chat.steer === 'unsupported' || m.chat.steer === 'unknown' || (hasOutgoingAttachments && m.chat.steerWithAttachments !== true))
     ))
     if (!predictedAllQueued) {
       setOptimisticPost({
@@ -6933,6 +7174,10 @@ export function GroupRoomView({
       })
       const notices: string[] = []
       const queuedIds = res.queuedChatIds ?? []
+      if (res.queued !== undefined && res.queued.length > 0) {
+        for (const q of res.queued) pendingSyncQueuedIdsRef.current.add(q.id)
+        upsertQueuedBackups(res.queued.map(toQueuedBackupEntry))
+      }
       if (queuedIds.length > 0) {
         const queuedNames = (res.queued !== undefined && res.queued.length > 0
           ? res.queued.map(q => q.targetName ?? membersByChatId.get(q.chatId)?.name ?? q.chatId)
@@ -8455,6 +8700,33 @@ export function GroupRoomView({
             />
           </div>
         ) : null}
+        {pendingRecovery !== undefined ? (
+          <div style={styles.recoveryBar} role="alert" data-queued-recovery-bar="">
+            <div style={styles.recoveryBarHead}>
+              <span data-queued-recovery-notice="">{pendingRecovery.notice}</span>
+            </div>
+            {(() => {
+              const merged = mergeQueuedItemsToDraft(pendingRecovery.items)
+              const attachCount = merged.images.length + merged.files.length
+              const previewText = merged.text.replace(/\s+/g, ' ').trim()
+              const summary = previewText !== ''
+                ? (attachCount > 0 ? `${previewText} (${t('roomQueueItemWithAttachments', { count: attachCount })})` : previewText)
+                : t('roomQueueItemAttachmentOnly', { count: Math.max(1, attachCount) })
+              return <p style={styles.recoveryBarPreview} title={merged.text}>{summary}</p>
+            })()}
+            <div style={styles.recoveryBarActions}>
+              <Button size="sm" variant="primary" data-queued-recovery-merge="" onClick={handleMergeRecovery}>
+                {t('roomQueueRecoveryMerge')}
+              </Button>
+              <Button size="sm" variant="outline" data-queued-recovery-replace="" onClick={handleReplaceRecovery}>
+                {t('roomQueueRecoveryReplace')}
+              </Button>
+              <Button size="sm" variant="ghost" style={GHOST_LINK_STYLE} data-queued-recovery-dismiss="" onClick={handleDismissRecovery}>
+                {t('roomQueueRecoveryDismiss')}
+              </Button>
+            </div>
+          </div>
+        ) : null}
         {statusNotice !== undefined ? <p role="status" style={styles.statusNotice} data-room-status-notice="">{statusNotice}</p> : null}
         {queuePreSendNotice !== undefined && postError === undefined ? (
           <p role="status" style={styles.statusNotice} data-room-queue-hint="">
@@ -8555,11 +8827,33 @@ export function GroupRoomView({
                     opacity: img.uploading ? 0.6 : 1,
                   }}
                 >
-                  <img
-                    src={img.previewUrl}
-                    alt={img.name}
-                    style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-                  />
+                  {img.previewUrl !== '' ? (
+                    <img
+                      src={img.previewUrl}
+                      alt={img.name}
+                      style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                    />
+                  ) : (
+                    <span
+                      title={img.name}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        width: '100%',
+                        height: '100%',
+                        fontSize: FONT_SIZE_MICRO,
+                        color: 'var(--dsw-alias-label-secondary)',
+                        padding: '0 4px',
+                        boxSizing: 'border-box',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {img.name}
+                    </span>
+                  )}
                   <button
                     type="button"
                     aria-label={t('roomRemoveImageAria', { name: img.name })}

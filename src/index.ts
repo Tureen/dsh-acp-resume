@@ -459,7 +459,11 @@ function backendSpecs(ctx: Context, config: ResolvedConfig): ReadonlyMap<string,
       ...(backend.model === undefined ? {} : { staticModel: backend.model }),
       ...(backend.effort === undefined ? {} : { staticEffort: backend.effort }),
       ...(variants === undefined ? {} : { variants }),
-      ...(() => { const steerModeFor = backendSteerModeFor(commandKind(backend.command), backend.protocol); return steerModeFor === undefined ? {} : { steerModeFor } })(),
+      ...(() => {
+        const steerModeFor = backendSteerModeFor(commandKind(backend.command), backend.protocol)
+          ?? (backend.protocol !== 'codex' && presetIdFor(name, backend.command, backend.args) === 'lingee-cli' ? () => 'ext' as const : undefined)
+        return steerModeFor === undefined ? {} : { steerModeFor }
+      })(),
     }
   }
   const entries: [string, BackendSpec][] = named.map(([name, value]) => [

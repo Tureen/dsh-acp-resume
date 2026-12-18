@@ -38,6 +38,7 @@ function makePool(dir: string, extraEnv?: Record<string, string>): AcpSessionPoo
       args: [MOCK_SERVER],
       permission: 'approve',
       env: { MOCK_ACP_QUIET: '1', ...(extraEnv ?? {}) },
+      steerMode: 'ext',
       disposeEofGraceMs: 200,
       disposeGraceMs: 500,
       spawn: nodeSpawn,

@@ -37,7 +37,19 @@ import { ChatSettings, ChatSettingsForm } from './ChatSettings.tsx'
 import { TurnBlocks, omittedNotice, type ViewBlock } from './turn-blocks.tsx'
 import { PlanPanel, UsageBar, planVisible, usageVisible } from './turn-status.tsx'
 import type { TurnUsage } from '../turn-events.ts'
-import type { ChatDetailInjected, ChatSettingsActions, DetailSource, EventItem, FullEntry, PanelChat, PanelGroupPostFile, PanelGroupPostImage, PanelQueuedSend, RunningItem, TabInfoHook, TurnItem, UserPostItem } from './face.ts'
+import type { ChatDetailInjected, ChatSettingsActions, DetailSnapshot, DetailSource, EventItem, FullEntry, PanelChat, PanelGroupPostFile, PanelGroupPostImage, PanelQueuedSend, RunningItem, TabInfoHook, TurnItem, UserPostItem } from './face.ts'
+import {
+  classifyQueuedBackups,
+  mergeQueuedItemsToDraft,
+  QUEUED_MERGE_SEPARATOR,
+  readQueuedBackups,
+  removeQueuedBackupById,
+  removeQueuedBackupsByIds,
+  removeQueuedBackupsForChat,
+  toQueuedBackupEntry,
+  upsertQueuedBackups,
+  type QueuedItemPayload,
+} from './queued-draft-backup.ts'
 import type { PanelCopyKey, PanelTranslate } from './locales.ts'
 
 /** The detail body's props: the injected face plus the framework's tab-info hook and the locale seat. */
@@ -306,6 +318,37 @@ const styles = {
     lineHeight: '16px',
     color: 'var(--dsw-alias-label-secondary)',
     whiteSpace: 'nowrap',
+  },
+  recoveryBar: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 6,
+    padding: '8px 10px',
+    borderRadius: 10,
+    border: '0.5px solid var(--dsw-alias-state-warn-primary)',
+    background: 'var(--dsw-alias-state-warn-background-muted, rgba(245, 158, 11, 0.08))',
+    minWidth: 0,
+  },
+  recoveryBarHead: {
+    fontSize: FONT_SIZE_SMALL,
+    fontWeight: 500,
+    lineHeight: '18px',
+    color: 'var(--dsw-alias-label-primary)',
+  },
+  recoveryBarPreview: {
+    margin: 0,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-secondary)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  recoveryBarActions: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
   },
   composerErrorRow: {
     display: 'flex',
@@ -1334,6 +1377,8 @@ function DetailComposer({
   botDisplayName,
   inFlight,
   allowQueuedFallback = false,
+  entriesReady = false,
+  historyEntries,
   usage,
   isLiveUsage = false,
   sendMessage,
@@ -1354,6 +1399,8 @@ function DetailComposer({
   readonly botDisplayName?: string
   readonly inFlight: boolean
   readonly allowQueuedFallback?: boolean
+  readonly entriesReady?: boolean
+  readonly historyEntries?: DetailSnapshot['entries']
   readonly usage?: TurnUsage
   readonly isLiveUsage?: boolean
   readonly sendMessage?: (
@@ -1643,42 +1690,127 @@ function DetailComposer({
 
   const [queueBusyIds, setQueueBusyIds] = useState<ReadonlySet<string>>(() => new Set())
   const handledQueuedDropIdsRef = useRef<Set<string>>(new Set())
+  const handledOrphanIdsRef = useRef<Set<string>>(new Set())
+  const stagedImagesRef = useRef(stagedImages)
+  stagedImagesRef.current = stagedImages
+  const stagedFilesRef = useRef(stagedFiles)
+  stagedFilesRef.current = stagedFiles
+  const isComposerEmpty = useCallback((): boolean => (
+    draftRef.current.trim() === '' && stagedImagesRef.current.length === 0 && stagedFilesRef.current.length === 0
+  ), [])
 
-  const restoreQueuedItemIntoComposer = useCallback((item: {
-    readonly text: string
-    readonly images?: readonly PanelGroupPostImage[]
-    readonly files?: readonly PanelGroupPostFile[]
-  }, onlyWhenEmpty: boolean) => {
-    if (!onlyWhenEmpty || draftRef.current.trim() === '') {
-      setDraft(item.text)
-      queueMicrotask(() => { inputRef.current?.focus() })
+  const [pendingRecovery, setPendingRecovery] = useState<{
+    readonly source: 'drop' | 'restart'
+    readonly notice: string
+    readonly items: readonly QueuedItemPayload[]
+    readonly backupIds: readonly string[]
+    readonly drops: readonly { readonly chatId: string; readonly dropId: string }[]
+  } | undefined>(undefined)
+
+  const observedHostQueuedIdsRef = useRef<Set<string>>(new Set())
+  const pendingSyncQueuedIdsRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    setPendingRecovery(undefined)
+    handledQueuedDropIdsRef.current.clear()
+    handledOrphanIdsRef.current.clear()
+    observedHostQueuedIdsRef.current.clear()
+    pendingSyncQueuedIdsRef.current.clear()
+  }, [chatId])
+
+  useEffect(() => {
+    if (allowQueuedFallback && (chat.queuedSends?.length ?? 0) > 0) {
+      for (const q of chat.queuedSends!) {
+        observedHostQueuedIdsRef.current.add(q.id)
+        pendingSyncQueuedIdsRef.current.delete(q.id)
+      }
+      upsertQueuedBackups(chat.queuedSends!.map(toQueuedBackupEntry))
     }
-    if (item.images !== undefined && item.images.length > 0) {
-      setStagedImages(prev => (onlyWhenEmpty && prev.length > 0 ? prev : item.images!.map((img, idx) => ({
+  }, [allowQueuedFallback, chat.queuedSends])
+
+  const applyItemsToComposer = useCallback((
+    items: readonly QueuedItemPayload[],
+    applyMode: 'replace' | 'merge',
+  ) => {
+    const merged = mergeQueuedItemsToDraft(items)
+    const nextText = applyMode === 'merge' && draftRef.current.trim() !== ''
+      ? (merged.text !== '' ? `${draftRef.current.trimEnd()}${QUEUED_MERGE_SEPARATOR}${merged.text}` : draftRef.current)
+      : merged.text
+    setDraft(nextText)
+    queueMicrotask(() => { inputRef.current?.focus() })
+    const toStagedImages = (imgs: readonly PanelGroupPostImage[]): StagedDetailImage[] =>
+      imgs.map((img, idx) => ({
         id: `dqimg-${Date.now()}-${idx}-${imageSeqRef.current += 1}`,
         name: img.name,
         mimeType: img.mimeType ?? 'image/png',
         previewUrl: detailImageCache.get(`${chatId}:${img.path}`) ?? '',
         uploading: false,
         uploaded: img,
-      }))))
-    }
-    if (item.files !== undefined && item.files.length > 0) {
-      setStagedFiles(prev => (onlyWhenEmpty && prev.length > 0 ? prev : item.files!.map((file, idx) => ({
+      }))
+    const toStagedFiles = (files: readonly PanelGroupPostFile[]): StagedDetailFile[] =>
+      files.map((file, idx) => ({
         id: `dqfile-${Date.now()}-${idx}-${imageSeqRef.current += 1}`,
         name: file.name,
         size: file.size,
         uploading: false,
         uploaded: file,
-      }))))
+      }))
+    if (applyMode === 'replace') {
+      setStagedImages(toStagedImages(merged.images))
+      setStagedFiles(toStagedFiles(merged.files))
+    } else {
+      if (merged.images.length > 0) {
+        setStagedImages(prev => {
+          const existingPaths = new Set(prev.map(i => i.uploaded?.path).filter((p): p is string => p !== undefined))
+          const additions = merged.images.filter(img => !existingPaths.has(img.path))
+          return additions.length === 0 ? prev : [...prev, ...toStagedImages(additions)]
+        })
+      }
+      if (merged.files.length > 0) {
+        setStagedFiles(prev => {
+          const existingPaths = new Set(prev.map(f => f.uploaded?.path).filter((p): p is string => p !== undefined))
+          const additions = merged.files.filter(file => !existingPaths.has(file.path))
+          return additions.length === 0 ? prev : [...prev, ...toStagedFiles(additions)]
+        })
+      }
     }
   }, [chatId, setDraft])
+
+  const finalizeRecovery = useCallback((rec: NonNullable<typeof pendingRecovery>) => {
+    if (rec.backupIds.length > 0) removeQueuedBackupsByIds(rec.backupIds)
+    removeQueuedBackupsForChat(chatId)
+    setPendingRecovery(undefined)
+    setError(undefined)
+    if (onAckQueuedDrop !== undefined && rec.drops.length > 0) {
+      void Promise.allSettled(rec.drops.map(d => onAckQueuedDrop(d.chatId, d.dropId)))
+        .then(() => { onSubmitted() })
+    }
+  }, [chatId, onAckQueuedDrop, onSubmitted])
+
+  const handleMergeRecovery = useCallback(() => {
+    if (pendingRecovery === undefined) return
+    const rec = pendingRecovery
+    applyItemsToComposer(rec.items, 'merge')
+    finalizeRecovery(rec)
+  }, [applyItemsToComposer, finalizeRecovery, pendingRecovery])
+
+  const handleReplaceRecovery = useCallback(() => {
+    if (pendingRecovery === undefined) return
+    const rec = pendingRecovery
+    applyItemsToComposer(rec.items, 'replace')
+    finalizeRecovery(rec)
+  }, [applyItemsToComposer, finalizeRecovery, pendingRecovery])
+
+  const handleDismissRecovery = useCallback(() => {
+    if (pendingRecovery === undefined) return
+    finalizeRecovery(pendingRecovery)
+  }, [finalizeRecovery, pendingRecovery])
 
   const handleCancelQueued = useCallback(async (item: PanelQueuedSend) => {
     if (onCancelQueued === undefined) return
     setQueueBusyIds(prev => new Set(prev).add(item.id))
     try {
       await onCancelQueued(chatId, item.id)
+      removeQueuedBackupById(item.id)
       onSubmitted()
     } catch (err: unknown) {
       setError(panelChatActionError(err, t))
@@ -1697,7 +1829,8 @@ function DetailComposer({
     try {
       const res = await onCancelQueued(chatId, item.id)
       if (res.cancelled) {
-        restoreQueuedItemIntoComposer(res.item ?? item, false)
+        removeQueuedBackupById(item.id)
+        applyItemsToComposer([res.item ?? item], isComposerEmpty() ? 'replace' : 'merge')
         setError(undefined)
       }
       onSubmitted()
@@ -1710,35 +1843,85 @@ function DetailComposer({
         return next
       })
     }
-  }, [chatId, onCancelQueued, onSubmitted, restoreQueuedItemIntoComposer, t])
+  }, [applyItemsToComposer, chatId, onCancelQueued, onSubmitted, t])
 
   useEffect(() => {
     const drop = chat.queuedDrop
     if (!allowQueuedFallback || drop === undefined) return
     if (handledQueuedDropIdsRef.current.has(drop.id)) return
     handledQueuedDropIdsRef.current.add(drop.id)
-    const first = drop.items[0]
-    if (first !== undefined) {
-      restoreQueuedItemIntoComposer(first, true)
-    }
     const targetName = drop.targetName ?? botDisplayName ?? chat.label ?? chat.title ?? shortChatId(chatId)
-    const message = drop.reason === 'turn-aborted'
-      ? t('roomQueueDropAborted', { target: targetName })
-      : drop.reason === 'member-removed' || drop.reason === 'group-deleted'
-        ? t('roomQueueDropRemoved', { target: targetName })
-        : t('roomQueueDropError', { target: targetName })
-    setError({ message })
-    if (onAckQueuedDrop !== undefined) {
-      void onAckQueuedDrop(chatId, drop.id).then(() => { onSubmitted() }, () => {})
+    if (isComposerEmpty() && pendingRecovery === undefined) {
+      if (drop.items.length > 0) {
+        applyItemsToComposer(drop.items, 'replace')
+      }
+      removeQueuedBackupsForChat(chatId)
+      const message = drop.reason === 'turn-aborted'
+        ? t('roomQueueDropAborted', { target: targetName })
+        : drop.reason === 'member-removed' || drop.reason === 'group-deleted'
+          ? t('roomQueueDropRemoved', { target: targetName })
+          : t('roomQueueDropError', { target: targetName })
+      setError({ message })
+      if (onAckQueuedDrop !== undefined) {
+        void onAckQueuedDrop(chatId, drop.id).then(() => { onSubmitted() }, () => {})
+      }
+      return
     }
-  }, [allowQueuedFallback, botDisplayName, chat.label, chat.queuedDrop, chat.title, chatId, onAckQueuedDrop, onSubmitted, restoreQueuedItemIntoComposer, t])
+    setPendingRecovery(prev => {
+      const nextItems = [...(prev?.items ?? []), ...drop.items]
+      return {
+        source: 'drop',
+        notice: t('roomQueueDropDraftOccupied', { target: targetName, count: nextItems.length }),
+        items: nextItems,
+        backupIds: prev?.backupIds ?? [],
+        drops: [...(prev?.drops ?? []), { chatId, dropId: drop.id }],
+      }
+    })
+  }, [allowQueuedFallback, applyItemsToComposer, botDisplayName, chat.label, chat.queuedDrop, chat.title, chatId, isComposerEmpty, onAckQueuedDrop, onSubmitted, pendingRecovery, t])
+
+  useEffect(() => {
+    if (!allowQueuedFallback || !entriesReady) return
+    const scopedBackups = readQueuedBackups().filter(b => b.chatId === chatId)
+    if (scopedBackups.length === 0) return
+    const hostQueuedIds = new Set((chat.queuedSends ?? []).map(q => q.id))
+    const hostDropChatIds = new Set(chat.queuedDrop !== undefined ? [chatId] : [])
+    const { dispatchedIds, orphaned } = classifyQueuedBackups(scopedBackups, {
+      hostQueuedIds,
+      hostDropChatIds,
+      observedHostQueuedIds: observedHostQueuedIdsRef.current,
+      pendingSyncIds: pendingSyncQueuedIdsRef.current,
+      chatById: new Map([[chatId, chat]]),
+      ...(historyEntries === undefined ? {} : { chatEntries: historyEntries }),
+    })
+    if (dispatchedIds.length > 0) removeQueuedBackupsByIds(dispatchedIds)
+    const freshOrphans = orphaned.filter(o => !handledOrphanIdsRef.current.has(o.id))
+    if (freshOrphans.length === 0) return
+    for (const o of freshOrphans) handledOrphanIdsRef.current.add(o.id)
+
+    if (isComposerEmpty() && pendingRecovery === undefined) {
+      applyItemsToComposer(freshOrphans, 'replace')
+      removeQueuedBackupsByIds(freshOrphans.map(o => o.id))
+      setError({ message: t('roomQueueRestartRestored', { count: freshOrphans.length }) })
+      return
+    }
+    setPendingRecovery(prev => {
+      const nextItems = [...(prev?.items ?? []), ...freshOrphans]
+      return {
+        source: prev?.source ?? 'restart',
+        notice: t('roomQueueRestartDraftOccupied', { count: nextItems.length }),
+        items: nextItems,
+        backupIds: [...new Set([...(prev?.backupIds ?? []), ...freshOrphans.map(o => o.id)])],
+        drops: prev?.drops ?? [],
+      }
+    })
+  }, [allowQueuedFallback, applyItemsToComposer, chat, chatId, entriesReady, historyEntries, isComposerEmpty, pendingRecovery, t])
 
   const hasStagedAttachments = stagedImages.length > 0 || stagedFiles.length > 0
   const mode: ComposerMode = !inFlight
     ? (chat.active ? 'send' : 'resume')
     : steerTurn === undefined
       ? 'steer-unsupported'
-      : allowQueuedFallback && (chat.steer === 'unsupported' || (hasStagedAttachments && chat.steerWithAttachments !== true))
+      : allowQueuedFallback && (chat.steer === 'unsupported' || chat.steer === 'unknown' || (hasStagedAttachments && chat.steerWithAttachments !== true))
         ? 'queue'
         : chat.steer === 'unsupported'
           ? 'steer-unsupported'
@@ -1802,7 +1985,7 @@ function DetailComposer({
         if (steerTurn === undefined) return
         // D162: Clear draft & attachments immediately on send so the composer never double-displays while RPC is in flight.
         clearComposerOptimistically()
-        await (readyFiles.length > 0 || readyImages.length > 0
+        const steerRes = await (readyFiles.length > 0 || readyImages.length > 0
           ? steerTurn(
               chatId,
               text,
@@ -1810,6 +1993,10 @@ function DetailComposer({
               readyFiles.length > 0 ? readyFiles : undefined,
             )
           : steerTurn(chatId, text))
+        if (steerRes.deferredQueue === true && steerRes.queuedItem !== undefined) {
+          pendingSyncQueuedIdsRef.current.add(steerRes.queuedItem.id)
+          upsertQueuedBackups([toQueuedBackupEntry(steerRes.queuedItem)])
+        }
       } else {
         if (sendMessage === undefined) return
         onBeforeSend?.({
@@ -1901,6 +2088,31 @@ function DetailComposer({
             ) : undefined}
             t={t}
           />
+        </div>
+      ) : null}
+      {pendingRecovery !== undefined ? (
+        <div style={styles.recoveryBar} role="alert" data-queued-recovery-bar="">
+          <div style={styles.recoveryBarHead} data-queued-recovery-notice="">{pendingRecovery.notice}</div>
+          {(() => {
+            const merged = mergeQueuedItemsToDraft(pendingRecovery.items)
+            const attachCount = merged.images.length + merged.files.length
+            const previewText = merged.text.replace(/\s+/g, ' ').trim()
+            const summary = previewText !== ''
+              ? (attachCount > 0 ? `${previewText} (${t('roomQueueItemWithAttachments', { count: attachCount })})` : previewText)
+              : t('roomQueueItemAttachmentOnly', { count: Math.max(1, attachCount) })
+            return <p style={styles.recoveryBarPreview} title={merged.text}>{summary}</p>
+          })()}
+          <div style={styles.recoveryBarActions}>
+            <Button size="sm" variant="primary" data-queued-recovery-merge="" onClick={handleMergeRecovery}>
+              {t('roomQueueRecoveryMerge')}
+            </Button>
+            <Button size="sm" variant="outline" data-queued-recovery-replace="" onClick={handleReplaceRecovery}>
+              {t('roomQueueRecoveryReplace')}
+            </Button>
+            <Button size="sm" variant="ghost" style={GHOST_LINK_STYLE} data-queued-recovery-dismiss="" onClick={handleDismissRecovery}>
+              {t('roomQueueRecoveryDismiss')}
+            </Button>
+          </div>
         </div>
       ) : null}
       {allowQueuedFallback && (chat.queuedSends?.length ?? 0) > 0 ? (
@@ -2991,6 +3203,8 @@ export function ChatDetailBody({
           botDisplayName={isCompactBotHeader ? titleOverride : undefined}
           inFlight={inFlightSince !== undefined}
           allowQueuedFallback={allowStandaloneDirect}
+          entriesReady={snapshot.status === 'ready'}
+          historyEntries={snapshot.entries}
           usage={dockUsage}
           isLiveUsage={liveUsage !== undefined}
           sendMessage={sendMessage}

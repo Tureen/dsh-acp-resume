@@ -588,9 +588,11 @@ describe('D168 · Queued Steer Fallback (Host + UI Mutations)', () => {
       expect(container.querySelector('[data-staged-file-chip]')).not.toBeNull()
     })
 
-    // Clear composer, then simulate circuit-breaker drop notice -> restores draft to composer & localStorage!
+    // Clear composer (both text and staged file chip), then simulate circuit-breaker drop notice -> restores draft to composer & localStorage!
     const input = container.querySelector<HTMLTextAreaElement>('[data-room-input]')!
     fireEvent.change(input, { target: { value: '' } })
+    const removeChipBtn = container.querySelector<HTMLButtonElement>('[data-room-remove-staged-file]')
+    if (removeChipBtn !== null) fireEvent.click(removeChipBtn)
     const dropNotice: PanelQueuedDropNotice = {
       id: 'drop-1',
       chatId: 'chat-kiro',
