@@ -1,0 +1,42 @@
+export const sleep = ms => new Promise(r => setTimeout(r, ms))
+export const BK = 'dsh-acp-resume:queued-backup:v1'
+export async function open(page, url) {
+  if (url) {
+    await page.goto(url)
+    await page.waitForFunction(() => document.body.innerText.length > 50, undefined, { timeout: 20000 })
+    for (const sel of ['loc=role:button[name="继续"]', 'loc=css:button[aria-label="关闭"]']) { try { await page.click(sel, { timeout: 2500 }); await page.waitForSelector(sel, { state: 'hidden', timeout: 2500 }) } catch {} }
+    await page.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false })
+    if (!(await page.evaluate(() => document.body.innerText.includes('复验群')))) await page.click('loc=css:button[aria-label="Bot 群组"]')
+    await page.waitForFunction(() => document.body.innerText.includes('复验群'), undefined, { timeout: 15000 })
+  }
+  await page.click('loc=css:[data-group-row="grp-00000000d158"]')
+  await page.waitForFunction(() => !!document.querySelector('[data-room-input]') && !document.querySelector('[data-room-input]').disabled, undefined, { timeout: 15000 })
+  await sleep(800)
+}
+export const ui = page => page.evaluate((BK) => ({
+  bar: document.querySelectorAll('[data-queue-item]').length,
+  recovery: document.querySelector('[data-queued-recovery-bar]')?.textContent?.slice(0, 120) ?? null,
+  err: document.querySelector('[data-room-post-error]')?.textContent?.slice(0, 90) ?? null,
+  input: document.querySelector('[data-room-input]')?.value ?? null,
+  chips: [...document.querySelectorAll('[data-staged-file-chip]')].map(e => e.textContent.replace(/\s+/g, ' ').slice(0, 24)),
+  backup: JSON.parse(localStorage.getItem(BK) ?? '[]').map(b => b.text.slice(-14)),
+}), BK)
+export async function startHeldTurn(page, fs, text) {
+  fs.writeFileSync('/tmp/d170/hold/a', '')
+  await page.fill('loc=css:[data-room-input]', text)
+  await page.click('loc=css:[data-room-send]')
+  await page.waitForFunction(() => !!document.querySelector('[data-room-running-card]'), undefined, { timeout: 45000 })
+  await sleep(800)
+}
+export async function attach(page, file) {
+  const before = await page.evaluate(() => document.querySelectorAll('[data-staged-file-chip]').length)
+  await page.setInputFiles('loc=css:[data-room-image-input]', [file])
+  await page.waitForFunction((n) => document.querySelectorAll('[data-staged-file-chip]').length > n, before, { timeout: 8000 })
+  await sleep(500)
+}
+export async function sendWithFile(page, text, file = '/tmp/d170/att.md') {
+  await attach(page, file)
+  await page.fill('loc=css:[data-room-input]', text)
+  await page.click('loc=css:[data-room-send]')
+  await sleep(1300)
+}

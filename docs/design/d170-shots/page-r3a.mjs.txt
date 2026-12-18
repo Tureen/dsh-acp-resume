@@ -1,0 +1,26 @@
+const fs = await import('node:fs')
+const { sleep, ui, startHeldTurn, sendWithFile } = await import('/tmp/d170/lib.mjs')
+const GL = '/tmp/d170-dsh/home/storages/acp-resume/groups/grp-00000000d158.jsonl'
+const cnt = m => fs.readFileSync(GL, 'utf8').split('\n').filter(l => l.includes(m)).length
+const task = await useTaskSpace('d170 verify')
+const page = task.page('p1')
+const res = {}
+// ⑤ cancel removes backup, ④ dispatch removes backup
+await startHeldTurn(page, fs, '@乙 第四轮')
+await sendWithFile(page, '@乙 CANCEL-MARK')
+await sendWithFile(page, '@乙 DISPATCH-MARK')
+res.queued = await ui(page)
+await page.click('loc=css:[data-queue-cancel] >> nth=0')
+await sleep(1500)
+res.afterCancel = await ui(page)
+fs.rmSync('/tmp/d170/hold/a')
+for (let i = 0; i < 60 && cnt('DISPATCH-MARK') === 0; i += 1) await sleep(250)
+await sleep(2500)
+res.afterDispatch = { ...(await ui(page)), inLog: cnt('DISPATCH-MARK'), cancelInLog: cnt('CANCEL-MARK') }
+// ③ restart: queue one, then kill DSH
+await startHeldTurn(page, fs, '@乙 第五轮(DSH 将重启)')
+await sendWithFile(page, '@乙 RESTART-MARK-1')
+await sendWithFile(page, '@乙 RESTART-MARK-2')
+res.beforeRestart = await ui(page)
+fs.writeFileSync('/tmp/d170/r3a-out.json', JSON.stringify(res, null, 1))
+console.log(JSON.stringify(res, null, 1))

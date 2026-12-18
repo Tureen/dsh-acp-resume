@@ -1,0 +1,43 @@
+// 头部 = tests/d169-reverify-fixes.spec.tsx 第 1..333 行,此处只列新增部分
+import { writeFileSync as __wf } from 'node:fs'
+import { classifyQueuedBackups as __classify, readQueuedBackups as __readBk, upsertQueuedBackups as __upsert } from '../src/client/queued-draft-backup.ts'
+const LOG: string[] = []
+describe('rv170 client edges', () => {
+  afterEach(() => { __wf('/tmp/d170/probe-client.txt', LOG.join('\n') + '\n') })
+  it('C1 pendingSync: send returns queued, room snapshot and chats are still stale (no queue, not inFlight)', async () => {
+    localStorage.clear()
+    const h = makeGroupRoomHarness({ kiroInFlight: undefined, queuedSends: [] })
+    const qItem: PanelQueuedSend = { id: 'q-race-1', chatId: 'chat-kiro', groupId: 'grp-d169', targetName: 'KiroBot', text: '@KiroBot 竞态那一帧', queuedAt: Date.now(), reason: 'steer-unsupported' }
+    const view = render(
+      <GroupRoomView group={h.group} source={h.roomSource} chats={[h.kiroChat]} bots={h.bots} tabVisible sourceFor={() => h.detailSource}
+        onPostMessage={async () => ({ wokenChatIds: [], steeredChatIds: [], queuedChatIds: ['chat-kiro'], queued: [qItem], skipped: [] })}
+        onCancelQueued={async () => ({ cancelled: true })} onAckQueuedDrop={async () => {}} onOpenChat={() => {}} onOpenGroupSettings={() => {}} t={t} />,
+    )
+    const input = view.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!
+    fireEvent.change(input, { target: { value: '@KiroBot 竞态那一帧' } })
+    fireEvent.click(view.container.querySelector<HTMLButtonElement>('[data-room-send]')!)
+    await new Promise(r => setTimeout(r, 200))
+    // stale poll arrives: still no queue, chat not in flight
+    h.emit({ ...h.getSnap(), entries: [...h.getSnap().entries] })
+    await new Promise(r => setTimeout(r, 300))
+    LOG.push(`C1 composer=${JSON.stringify(input.value)} backups=${__readBk().map(b => b.id).join(',')} banner=${JSON.stringify(view.container.querySelector('[data-room-post-error]')?.textContent ?? null)}`)
+    view.unmount()
+  })
+  it('C2 classify heuristics after restart', () => {
+    const now = 100_000
+    const chat = { chatId: 'chat-kiro' } as PanelChat
+    const ctxBase = { hostQueuedIds: new Set<string>(), hostDropChatIds: new Set<string>(), chatById: new Map([['chat-kiro', chat]]) }
+    const item = (text: string, at = now) => ({ id: 'q-x', chatId: 'chat-kiro', groupId: 'grp-d169', text, enqueuedAt: at })
+    const post = (seq: number, at: number, text: string) => ({ seq, kind: 'post', at, author: 'user', text, mentions: ['chat-kiro'] }) as any
+    const cases: [string, any, any[]][] = [
+      ['same text posted 1s before enqueue (the post that started the turn)', item('@KiroBot 继续'), [post(1, now - 1000, '@KiroBot 继续')]],
+      ['same text posted 3s before enqueue', item('@KiroBot 继续'), [post(1, now - 3000, '@KiroBot 继续')]],
+      ['different prefix mention, same body', item('@KiroBot 继续'), [post(1, now - 500, '@别人 继续')]],
+      ['truly orphaned', item('@KiroBot 新内容'), [post(1, now - 1000, '@KiroBot 继续')]],
+    ]
+    for (const [label, it, entries] of cases) {
+      const r = __classify([it], { ...ctxBase, roomEntries: entries })
+      LOG.push(`C2 ${label} -> dispatched=${r.dispatchedIds.length} orphaned=${r.orphaned.length}`)
+    }
+  })
+})

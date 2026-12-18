@@ -1,0 +1,146 @@
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { it, expect } from 'vitest'
+import { AcpSessionPool, type BackendSpec } from '../src/pool.ts'
+import { backendSteerModeFor } from '../src/backend-compatibility.ts'
+import { commandKind } from '../src/settings-rules.ts'
+import { presetIdFor } from '../src/backend-presets.ts'
+import { nodeSpawn } from './helpers/node-spawn.ts'
+const mockServer = join(process.cwd(), 'tests', 'mock-acp-server.ts')
+const L: string[] = []
+const log = (...a: unknown[]) => L.push(a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '))
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
+const lines = (f: string) => existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean) : []
+async function until(fn: () => boolean, ms = 8000) { const t0 = Date.now(); while (!fn() && Date.now() - t0 < ms) await sleep(25); return fn() }
+// Mirror index.ts backendSpecs steerModeFor derivation (D169)
+function steerModeForConfig(name: string, command: string, args: readonly string[]) {
+  return backendSteerModeFor(commandKind(command), 'acp') ?? (presetIdFor(name, command, args) === 'lingee-cli' ? () => 'ext' as const : undefined)
+}
+function wrapper(dir: string, name: string) {
+  const p = join(dir, name)
+  writeFileSync(p, `#!/bin/sh\nexec ${process.execPath} ${mockServer} "$@"\n`); chmodSync(p, 0o755)
+  return p
+}
+function makePool(dir: string, defs: Record<string, { command?: string; args?: string[]; steerMode?: string; env?: Record<string, string> }>) {
+  const backends = new Map<string, BackendSpec>()
+  for (const [name, d] of Object.entries(defs)) {
+    const command = d.command ?? process.execPath
+    const args = d.args ?? [mockServer]
+    const specBase = { command, args, env: { MOCK_TEXT: `${name} 回复。`, MOCK_SESSION_STORE: join(dir, `store-${name}.json`), ...(d.env ?? {}) }, permission: 'allow' as const, spawn: nodeSpawn, disposeEofGraceMs: 150, disposeGraceMs: 150, ...(d.steerMode === undefined ? {} : { steerMode: d.steerMode }) }
+    const smf = steerModeForConfig(name, command, args)
+    backends.set(name, { name, description: name, protocol: 'acp', specBase, rawArgs: args, ...(smf === undefined ? {} : { steerModeFor: smf }) } as any)
+  }
+  const first = [...backends.values()][0]!
+  return new AcpSessionPool({ registryPath: join(dir, 'registry.json'), idleTimeoutMs: 60_000, specBase: first.specBase, defaultBackend: first.name, backends })
+}
+async function bot(pool: AcpSessionPool, name: string, backend: string, dir: string) {
+  return (await pool.startBotChat(pool.createBot({ name, purpose: 'p', backend, defaultCwd: dir } as any).id)).chatId
+}
+const posts = (pool: AcpSessionPool, g: string, mark: string) => pool.readGroupPosts(g).filter((e: any) => e.kind === 'post' && String(e.text).includes(mark))
+
+it('S1 纯文字插话:命令名决定是否真插话', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rv170s1-'))
+  const hold = join(dir, 'hold'), steerLog = join(dir, 'steer.log')
+  const env = { MOCK_PROMPT_HOLD: hold, MOCK_STEER_FILE: steerLog }
+  const pool = makePool(dir, {
+    host: {},
+    kirocli: { command: wrapper(dir, 'kiro-cli'), args: ['acp'], env },
+    kirowrap: { command: wrapper(dir, 'kiro'), args: ['acp'], env },
+    'lingee-cli': { command: wrapper(dir, 'lingee-cli'), args: ['acp'], env },
+    lingeenode: { command: process.execPath, args: [join(dir, 'lingee-cli.js'), 'acp'], env },
+    myagent: { command: wrapper(dir, 'my-agent'), args: [], env },
+    agynover: { command: wrapper(dir, 'agy'), args: ['acp'], env },
+  })
+  writeFileSync(join(dir, 'lingee-cli.js'), `import(${JSON.stringify(mockServer)})\n`)
+  try {
+    const h = await bot(pool, '主', 'host', dir)
+    const ids: Record<string, string> = {}
+    for (const be of ['kirocli', 'kirowrap', 'lingee-cli', 'lingeenode', 'myagent', 'agynover']) ids[be] = await bot(pool, be, be, dir)
+    const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: h, members: [h, ...Object.values(ids)].map(chatId => ({ chatId })) })
+    writeFileSync(hold, '')
+    const t = pool.postToGroupRoom(g.id, Object.keys(ids).map(n => `@${n}`).join(' ') + ' 开始')
+    await until(() => Object.values(ids).every(c => pool.chatInfo(c)?.inFlight !== undefined), 10000)
+    for (const [be, c] of Object.entries(ids)) {
+      const before = lines(steerLog).length
+      const r = pool.postToGroupRoom(g.id, `@${be} 纯文字 TXT-${be}`)
+      await Promise.allSettled(r.wakes)
+      await sleep(150)
+      log('S1', be, { chatSteer: pool.chatInfo(c)?.steer, steered: r.steeredChatIds.length, queued: r.queuedChatIds.length, steerFrames: lines(steerLog).length - before })
+    }
+    rmSync(hold)
+    await Promise.allSettled(t.wakes)
+  } finally { if (existsSync(hold)) rmSync(hold); await pool.disposeAll() }
+}, 60_000)
+
+it('S2 结束原因:max_tokens/refusal 继续发,cancelled(非手动)熔断', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rv170s2-'))
+  const hs = ['mt', 'rf', 'cx'].map(n => join(dir, `hold-${n}`))
+  const pool = makePool(dir, {
+    host: {},
+    mt: { steerMode: 'unsupported', env: { MOCK_PROMPT_HOLD: hs[0]!, MOCK_STOP: 'max_tokens' } },
+    rf: { steerMode: 'unsupported', env: { MOCK_PROMPT_HOLD: hs[1]!, MOCK_STOP: 'refusal' } },
+    cx: { steerMode: 'unsupported', env: { MOCK_PROMPT_HOLD: hs[2]!, MOCK_STOP: 'cancelled' } },
+  })
+  try {
+    const h = await bot(pool, '主', 'host', dir)
+    const M = await bot(pool, 'M', 'mt', dir), R = await bot(pool, 'R', 'rf', dir), X = await bot(pool, 'X', 'cx', dir)
+    const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: h, members: [h, M, R, X].map(chatId => ({ chatId })) })
+    for (const f of hs) writeFileSync(f, '')
+    pool.postToGroupRoom(g.id, '@M @R @X 开始')
+    await until(() => [M, R, X].every(c => pool.chatInfo(c)?.inFlight !== undefined))
+    pool.postToGroupRoom(g.id, '@M Q-MT'); pool.postToGroupRoom(g.id, '@R Q-RF'); pool.postToGroupRoom(g.id, '@X Q-CX')
+    for (const f of hs) rmSync(f)
+    await until(() => posts(pool, g.id, 'Q-MT').length === 1 && posts(pool, g.id, 'Q-RF').length === 1 && pool.chatInfo(X)?.inFlight === undefined, 10000)
+    await sleep(500)
+    const drops = pool.listGroupQueuedDrops(g.id)
+    for (const [n, c, m] of [['max_tokens', M, 'Q-MT'], ['refusal', R, 'Q-RF'], ['cancelled', X, 'Q-CX']] as const) {
+      const rs = pool.readGroupPosts(g.id).filter((e: any) => e.kind === 'reply' && e.chatId === c).map((e: any) => e.stopReason)
+      log('S2', n, { dispatched: posts(pool, g.id, m).length, drop: drops.find(d => d.chatId === c)?.reason ?? null, replies: rs })
+    }
+  } finally { for (const f of hs) if (existsSync(f)) rmSync(f); await pool.disposeAll() }
+}, 60_000)
+
+it('S3 排空时重连失败 → 熔断(上轮卡住)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rv170s3-'))
+  const hb = join(dir, 'hold-b'), lerr = join(dir, 'load-err')
+  const pool = makePool(dir, { host: {}, bun: { steerMode: 'unsupported', env: { MOCK_PROMPT_HOLD: hb, MOCK_LOAD_ERROR_FILE: lerr } } })
+  try {
+    const h = await bot(pool, '主', 'host', dir), B = await bot(pool, 'B', 'bun', dir), Xc = await bot(pool, 'X', 'host', dir)
+    const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: h, members: [{ chatId: h }, { chatId: B }] })
+    writeFileSync(hb, '')
+    const t = pool.postToGroupRoom(g.id, '@B 第一轮')
+    await until(() => pool.chatInfo(B)?.inFlight !== undefined)
+    pool.postToGroupRoom(g.id, '@B STUCK-1'); pool.postToGroupRoom(g.id, '@B STUCK-2')
+    pool.addGroupMember(g.id, Xc)
+    writeFileSync(lerr, 'load refused for probe')
+    rmSync(hb)
+    await Promise.allSettled(t.wakes)
+    await sleep(3000)
+    log('S3', { stuck1Post: posts(pool, g.id, 'STUCK-1').length, stuck2Post: posts(pool, g.id, 'STUCK-2').length, queueLeft: pool.queuedSendsFor(B).length, drop: pool.chatInfo(B)?.queuedDrop ? { reason: pool.chatInfo(B)!.queuedDrop!.reason, items: pool.chatInfo(B)!.queuedDrop!.items.map(i => i.text) } : null, Breplies: pool.readGroupPosts(g.id).filter((e: any) => e.kind === 'reply' && e.chatId === B).map((r: any) => r.stopReason + (r.error ? ':' + r.error : '')) })
+  } finally { for (const f of [hb, lerr]) if (existsSync(f)) rmSync(f); await pool.disposeAll() }
+}, 60_000)
+
+it('S4 回复提问 target-busy 发前拒 / 提问保持 pending', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rv170s4-'))
+  const hu = join(dir, 'hold-u'), hk = join(dir, 'hold-k')
+  const pool = makePool(dir, { host: {}, bun: { steerMode: 'unsupported', env: { MOCK_PROMPT_HOLD: hu } }, kiro: { command: wrapper(dir, 'kiro-cli'), args: ['acp'], env: { MOCK_PROMPT_HOLD: hk } } })
+  try {
+    const h = await bot(pool, '主', 'host', dir), U = await bot(pool, 'U', 'bun', dir), K = await bot(pool, 'K', 'kiro', dir)
+    const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: h, members: [h, U, K].map(chatId => ({ chatId })) })
+    writeFileSync(hu, ''); writeFileSync(hk, '')
+    pool.postToGroupRoom(g.id, '@U @K 开始')
+    await until(() => [U, K].every(c => pool.chatInfo(c)?.inFlight !== undefined))
+    const askU = pool.askUserByBot(g.id, U, { question: 'U 的问题?' } as any) as any
+    const askK = pool.askUserByBot(g.id, K, { question: 'K 的问题?' } as any) as any
+    const askK2 = pool.askUserByBot(g.id, K, { question: 'K 的第二问?' } as any) as any
+    const idOf = (a: any) => a.askId ?? a.ask?.askId
+    const stateOf = (id: string) => ((pool as any).reconcileGroupUserAsks(g.id) as any[]).find(a => a.askId === id)?.state
+    const tryReply = (id: string, viaFocus: boolean) => { try { const r = pool.replyGroupUserAsk({ groupId: g.id, askId: id, text: '我的答复', ...(viaFocus ? { viaFocus: true } : {}) } as any); return 'ok post=' + (r.post !== undefined) } catch (e) { return 'ERR ' + ((e as any).reason ?? (e as Error).name) } }
+    log('S4 unsupported room', tryReply(idOf(askU), false), 'state', stateOf(idOf(askU)), 'queue', pool.queuedSendsFor(U).length)
+    log('S4 kiro room (steer)', tryReply(idOf(askK), false), 'state', stateOf(idOf(askK)), 'queue', pool.queuedSendsFor(K).length)
+    log('S4 kiro focus (busy)', tryReply(idOf(askK2), true), 'state', stateOf(idOf(askK2)))
+    rmSync(hu); rmSync(hk)
+  } finally { for (const f of [hu, hk]) if (existsSync(f)) rmSync(f); await pool.disposeAll(); writeFileSync('/tmp/d170/probe-host.txt', L.join('\n') + '\n') }
+  expect(1).toBe(1)
+}, 60_000)

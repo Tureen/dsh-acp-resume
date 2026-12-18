@@ -1,0 +1,24 @@
+const fs = await import('node:fs')
+const { sleep, open, ui, startHeldTurn, sendWithFile, attach, BK } = await import('/tmp/d170/lib.mjs')
+const GL = '/tmp/d170-dsh/home/storages/acp-resume/groups/grp-00000000d158.jsonl'
+const cnt = m => fs.readFileSync(GL, 'utf8').split('\n').filter(l => l.includes(m)).length
+const task = await createTaskSpace('d170 verify')
+const page = task.page('p1')
+await open(page, 'http://127.0.0.1:55249/?token=REDACTED')
+const res = {}
+// ① 3 queued + stop -> all 3 merged back
+await startHeldTurn(page, fs, '@乙 第一轮(将被停止)')
+for (const i of [1, 2, 3]) await sendWithFile(page, '@乙 STOP3-' + i)
+res.e1_queued = await ui(page)
+await page.click('loc=css:[data-room-stop-member]')
+await sleep(3000)
+res.e1_afterStop = await ui(page)
+res.e1_inLog = [1, 2, 3].map(i => cnt('STOP3-' + i))
+try { fs.rmSync('/tmp/d170/hold/a') } catch {}
+// clear composer
+await page.fill('loc=css:[data-room-input]', '')
+await page.evaluate(() => { for (const b of document.querySelectorAll('[data-staged-file-chip] button')) b.click() })
+await sleep(500)
+res.e1_cleared = await ui(page)
+fs.writeFileSync('/tmp/d170/r1-out.json', JSON.stringify(res, null, 1))
+console.log(JSON.stringify(res, null, 1))

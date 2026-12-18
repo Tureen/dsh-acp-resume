@@ -1,0 +1,12 @@
+const fs = await import('node:fs')
+const { sleep, ui, startHeldTurn, sendWithFile, BK } = await import('/tmp/d170/lib.mjs')
+const task = await useTaskSpace('d170 verify')
+const page = task.page('p1')
+const res = {}
+await startHeldTurn(page, fs, '@乙 第六轮(DSH 将关闭)')
+await sendWithFile(page, '@乙 CLOSED-MARK-1')
+await sendWithFile(page, '@乙 CLOSED-MARK-2')
+res.beforeClose = await ui(page)
+await page.goto('about:blank')
+res.backupAfterBlank = await page.evaluate(() => 'n/a on about:blank')
+console.log(JSON.stringify(res, null, 1))

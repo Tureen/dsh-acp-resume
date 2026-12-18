@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Apply one named mutation to the reverify-223fix worktree; prints touched path. Revert with git checkout."""
+import sys, os
+R = os.environ.get('MUT_ROOT', '/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-223fix/')
+P = 'src/pool.ts'; G = 'src/client/GroupRoomView.tsx'; C = 'src/client/ChatDetail.tsx'; PN = 'src/panel.ts'; B = 'src/client/queued-draft-backup.ts'; IX = 'src/index.ts'
+M = {
+  'm169-no-pending-sync': (B, [("    if (ctx.pendingSyncIds?.has(item.id) === true) continue\n", "")]),
+  'm169-observed-ignored': (B, [("      if (ctx.observedHostQueuedIds?.has(item.id) === true) {", "      if (false) {")]),
+  'm169-skew-0': (B, [("const DISPATCH_CLOCK_SKEW_MS = 2_000", "const DISPATCH_CLOCK_SKEW_MS = 0")]),
+  'm169-backup-never-written': (B, [("export function upsertQueuedBackups(items: readonly QueuedBackupEntry[]): void {\n  if (items.length === 0) return", "export function upsertQueuedBackups(items: readonly QueuedBackupEntry[]): void {\n  return")]),
+  'm169-merge-no-dedupe': (B, [("      if (!seenFiles.has(file.path)) {", "      if (true) {")]),
+  'm169-room-drop-first-only': (G, [("        applyItemsToComposer(allItems, 'replace')", "        applyItemsToComposer(allItems.slice(0, 1), 'replace')")]),
+  'm169-room-occupied-overwrites': (G, [("    if (isComposerEmpty() && pendingRecovery === undefined) {\n      if (allItems.length > 0) {", "    if (pendingRecovery === undefined) {\n      if (allItems.length > 0) {")]),
+  'm169-room-restart-keeps-backup': (G, [("      removeQueuedBackupsByIds(freshOrphans.map(o => o.id))\n", "")]),
+  'm169-room-dispatch-keeps-backup': (G, [("    if (dispatchedIds.length > 0) {\n      removeQueuedBackupsByIds(dispatchedIds)\n    }\n    const freshOrphans", "    const freshOrphans")]),
+  'm169-room-cancel-keeps-backup': (G, [("      await onCancelQueued(item.chatId, item.id)\n      removeQueuedBackupById(item.id)\n", "      await onCancelQueued(item.chatId, item.id)\n")]),
+  'm169-room-recovery-never-ack': (G, [("    if (onAckQueuedDrop !== undefined && rec.drops.length > 0) {", "    if (false && onAckQueuedDrop !== undefined && rec.drops.length > 0) {")]),
+  'm169-room-snapshot-not-authoritative': (G, [("    const snapshotAuthoritative = snapshot.status === 'ready' && (snapshot.group === undefined || snapshot.group.id === group.id)\n    if (snapshotAuthoritative) {\n      for (const item of snapshot.queuedSends ?? []) add(item)", "    const snapshotAuthoritative = snapshot.status === 'ready' && (snapshot.group === undefined || snapshot.group.id === group.id)\n    if (snapshotAuthoritative) {\n      for (const item of snapshot.queuedSends ?? []) add(item)\n      for (const m of members) for (const item of m.chat.queuedSends ?? []) add(item)")]),
+  'm169-detail-drop-first-only': (C, [("        applyItemsToComposer(drop.items, 'replace')", "        applyItemsToComposer(drop.items.slice(0, 1), 'replace')")]),
+  'm169-detail-restart-overwrites': (C, [("    if (isComposerEmpty() && pendingRecovery === undefined) {\n      applyItemsToComposer(freshOrphans, 'replace')", "    if (pendingRecovery === undefined) {\n      applyItemsToComposer(freshOrphans, 'replace')")]),
+  'm169-unknown-steers-again': (P, [("      if (backendSpec.protocol === 'codex' || steerSupport !== 'supported') {\n        if (!allowQueued) {", "      if (backendSpec.protocol === 'codex' || steerSupport === 'unsupported') {\n        if (!allowQueued) {")]),
+  'm169-panel-unknown-steers': (PN, [("    if (info?.inFlight !== undefined && info.steer !== 'supported') {", "    if (info?.inFlight !== undefined && info.steer === 'unsupported') {")]),
+  'm169-lingee-no-ext': (IX, [("          ?? (backend.protocol !== 'codex' && presetIdFor(name, backend.command, backend.args) === 'lingee-cli' ? () => 'ext' as const : undefined)\n", "")]),
+  'm169-send-catch-no-drop': (P, [("      if (!this.disposed && (this.queuedSendsByChat.get(chatId)?.length ?? 0) > 0) {\n        this.dropQueuedSends(chatId, isAborted(signal) ? 'turn-aborted' : 'turn-error')\n      }\n", "")]),
+  'm169-direct-drain-catch-no-drop': (P, [("      }).catch((error: unknown) => {\n        if (!this.disposed && (this.queuedSendsByChat.get(chatId)?.length ?? 0) > 0) {\n          this.dropQueuedSends(chatId, 'turn-error')\n        }\n", "      }).catch((error: unknown) => {\n")]),
+  'm169-maxtokens-drops': (P, [("        || settledStopReason === 'max-tokens'\n", "")]),
+  'm169-refusal-drops': (P, [("        || settledStopReason === 'refusal'\n", "")]),
+  'm169-ask-busy-check-off': (P, [("    if (targetEntry !== undefined) {\n      const live = this.live.get(existing.fromChatId)", "    if (false && targetEntry !== undefined) {\n      const live = this.live.get(existing.fromChatId)")]),
+  'm169-ask-queue-allowed': (P, [("    const allowQueued = options.allowQueuedFallback !== false && onlyResolveAskId === undefined", "    const allowQueued = true")]),
+  'm169-steer-cache-off': (P, [("        this.backendSteerModeCache.set(backendName, 'unsupported')\n", "")]),
+}
+if __name__ == '__main__':
+    name = sys.argv[1]
+    path, reps = M[name]
+    p = R + path
+    s = open(p, encoding='utf-8').read()
+    for old, new in reps:
+        if s.count(old) != 1:
+            sys.exit(f'PATTERN count={s.count(old)} in {path}: {old[:60]!r}')
+        s = s.replace(old, new)
+    open(p, 'w', encoding='utf-8').write(s)
+    print(path)

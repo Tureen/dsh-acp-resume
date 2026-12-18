@@ -1,0 +1,34 @@
+# 宿主探针(真池 + 真 mock 子进程;steerModeFor 按 index.ts 同款规则由命令名推出;wrapper = 同一 mock 换可执行文件名)
+## 2.1.12 修复版 c4d340d
+S1 kirocli {"chatSteer":"supported","steered":1,"queued":0,"steerFrames":1}
+S1 kirowrap {"chatSteer":"unknown","steered":0,"queued":1,"steerFrames":0}
+S1 lingee-cli {"chatSteer":"supported","steered":1,"queued":0,"steerFrames":1}
+S1 lingeenode {"chatSteer":"supported","steered":1,"queued":0,"steerFrames":1}
+S1 myagent {"chatSteer":"unknown","steered":0,"queued":1,"steerFrames":0}
+S1 agynover {"chatSteer":"unknown","steered":0,"queued":1,"steerFrames":0}
+S2 max_tokens {"dispatched":1,"drop":null,"replies":["max-tokens","max-tokens"]}
+S2 refusal {"dispatched":1,"drop":null,"replies":["refusal","refusal"]}
+S2 cancelled {"dispatched":0,"drop":"turn-aborted","replies":["aborted"]}
+S3 {"stuck1Post":1,"stuck2Post":0,"queueLeft":0,"drop":{"reason":"turn-error","items":["@B STUCK-2"]},"Breplies":["completed","error:turn-failed"]}
+S4 unsupported room ERR target-busy state pending queue 0
+S4 kiro room (steer) ok post=true state replied queue 0
+S4 kiro focus (busy) ERR target-busy state pending
+## 修复前 3bc8f38(同一探针;S1 的 lingee 行两版都用探针内的推导,不代表旧版配置)
+S1 kirocli {"chatSteer":"supported","steered":1,"queued":0,"steerFrames":1}
+S1 kirowrap {"chatSteer":"unknown","steered":1,"queued":0,"steerFrames":1}
+S1 lingee-cli {"chatSteer":"supported","steered":1,"queued":0,"steerFrames":1}
+S1 lingeenode {"chatSteer":"supported","steered":1,"queued":0,"steerFrames":1}
+S1 myagent {"chatSteer":"unknown","steered":1,"queued":0,"steerFrames":1}
+S1 agynover {"chatSteer":"unknown","steered":1,"queued":0,"steerFrames":1}
+S4 unsupported room ok post=false state replied queue 1
+S4 kiro room (steer) ok post=true state replied queue 0
+S4 kiro focus (busy) ERR Error state pending
+
+# 客户端探针(jsdom GroupRoomView + classifyQueuedBackups 纯函数)
+C1 composer="" backups=q-race-1 banner=null
+C2 same text posted 1s before enqueue (the post that started the turn) -> dispatched=1 orphaned=0
+C2 same text posted 3s before enqueue -> dispatched=0 orphaned=1
+C2 different prefix mention, same body -> dispatched=1 orphaned=0
+C2 truly orphaned -> dispatched=0 orphaned=1
+## 同一 C1,去掉 pendingSyncIds 守卫(m169-no-pending-sync)
+C1 composer="@KiroBot 竞态那一帧" backups= banner="上次有 1 条待发未送出，已退回草稿"

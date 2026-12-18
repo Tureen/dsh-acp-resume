@@ -1,0 +1,246 @@
+# 隔离 DSH 0.3.0-rc.2 + 本版 tgz;乙 = mockholda(node + mock 脚本,纯文字 _session/steer 可用,附件插话不支持)
+## r1
+{
+ "e1_queued": {
+  "bar": 3,
+  "recovery": null,
+  "err": null,
+  "input": "",
+  "chips": [],
+  "backup": [
+   "@乙 STOP3-1",
+   "@乙 STOP3-2",
+   "@乙 STOP3-3"
+  ]
+ },
+ "e1_afterStop": {
+  "bar": 0,
+  "recovery": null,
+  "err": "乙 本轮已停止，排队消息未发出，已退回草稿",
+  "input": "@乙 STOP3-1\n\n---\n\n@乙 STOP3-2\n\n---\n\n@乙 STOP3-3",
+  "chips": [
+   "att.md30 B×",
+   "att.md30 B×",
+   "att.md30 B×"
+  ],
+  "backup": []
+ },
+ "e1_inLog": [
+  0,
+  0,
+  0
+ ],
+ "e1_cleared": {
+  "bar": 0,
+  "recovery": null,
+  "err": null,
+  "input": "",
+  "chips": [],
+  "backup": []
+ }
+}## r2b
+{
+ "before": {
+  "bar": 2,
+  "recovery": null,
+  "err": null,
+  "input": "@甲 写给甲的另一条",
+  "chips": [
+   "mine.md17 B×"
+  ],
+  "backup": [
+   "@乙 DROP3-A",
+   "@乙 DROP3-B"
+  ]
+ },
+ "recoveryShown": {
+  "bar": 0,
+  "recovery": "乙 排队内容已退回（2 条），输入框有未发内容，请先处理@乙 DROP3-A --- @乙 DROP3-B (+2 附件)合并到输入框替换输入框丢弃",
+  "err": null,
+  "input": "@甲 写给甲的另一条",
+  "chips": [
+   "mine.md17 B×"
+  ],
+  "backup": [
+   "@乙 DROP3-A",
+   "@乙 DROP3-B"
+  ]
+ },
+ "afterMerge": {
+  "bar": 0,
+  "recovery": null,
+  "err": null,
+  "input": "@甲 写给甲的另一条\n\n---\n\n@乙 DROP3-A\n\n---\n\n@乙 DROP3-B",
+  "chips": [
+   "mine.md17 B×",
+   "att.md30 B×",
+   "att.md30 B×"
+  ],
+  "backup": []
+ }
+}## r3a
+{
+ "queued": {
+  "bar": 2,
+  "recovery": null,
+  "err": null,
+  "input": "",
+  "chips": [],
+  "backup": [
+   "@乙 CANCEL-MARK",
+   " DISPATCH-MARK"
+  ]
+ },
+ "afterCancel": {
+  "bar": 1,
+  "recovery": null,
+  "err": null,
+  "input": "",
+  "chips": [],
+  "backup": [
+   " DISPATCH-MARK"
+  ]
+ },
+ "afterDispatch": {
+  "bar": 1,
+  "recovery": null,
+  "err": null,
+  "input": "",
+  "chips": [],
+  "backup": [
+   " DISPATCH-MARK"
+  ],
+  "inLog": 1,
+  "cancelInLog": 0
+ },
+ "beforeRestart": {
+  "bar": 2,
+  "recovery": null,
+  "err": null,
+  "input": "",
+  "chips": [],
+  "backup": [
+   "RESTART-MARK-1",
+   "RESTART-MARK-2"
+  ]
+ }
+}## r2(中途切群再切回:暂存条重现,但用户自己挂的 mine.md 随切群丢失——D162 既有行为)
+{
+ "e2_before": {
+  "bar": 2,
+  "recovery": null,
+  "err": null,
+  "input": "@甲 我在写给甲的另一条",
+  "chips": [
+   "mine.md17 B×"
+  ],
+  "backup": [
+   "@乙 DROP2-A",
+   "@乙 DROP2-B"
+  ]
+ },
+ "e2_afterStop": {
+  "bar": 2,
+  "recovery": null,
+  "err": null,
+  "input": "@甲 我在写给甲的另一条",
+  "chips": [
+   "mine.md17 B×"
+  ],
+  "backup": [
+   "@乙 DROP2-A",
+   "@乙 DROP2-B"
+  ]
+ },
+ "e2_hostDropStillThere": true,
+ "e2_backToRoom": {
+  "bar": 0,
+  "recovery": "乙 排队内容已退回（2 条），输入框有未发内容，请先处理@乙 DROP2-A --- @乙 DROP2-B (+2 附件)合并到输入框替换输入框丢弃",
+  "err": null,
+  "input": "@甲 我在写给甲的另一条",
+  "chips": [],
+  "backup": [
+   "@乙 DROP2-A",
+   "@乙 DROP2-B"
+  ]
+ },
+ "e2_buttons": [
+  "合并到输入框",
+  "替换输入框",
+  "丢弃"
+ ],
+ "e2_afterMerge": {
+  "bar": 0,
+  "recovery": null,
+  "err": null,
+  "input": "@甲 我在写给甲的另一条\n\n---\n\n@乙 DROP2-A\n\n---\n\n@乙 DROP2-B",
+  "chips": [
+   "att.md30 B×",
+   "att.md30 B×"
+  ],
+  "backup": []
+ }
+}## r3b 页面未关、DSH 重启:页面重连后即在页内恢复并删副本;随后刷新,附件 chip 丢失(只剩文字草稿)
+{
+ "backupBeforeReload": 0,
+ "afterRestart": {
+  "bar": 0,
+  "recovery": null,
+  "err": null,
+  "input": "@乙 RESTART-MARK-1\n\n---\n\n@乙 RESTART-MARK-2",
+  "chips": [],
+  "backup": []
+ },
+ "afterSecondReload": {
+  "bar": 0,
+  "recovery": null,
+  "err": null,
+  "input": "",
+  "chips": [],
+  "backup": []
+ },
+ "inLog": 0
+}## r3c/r3d 排 2 条 → 页面导航到 about:blank → 杀 DSH 同端口重启 → 打开
+{
+ "backupOnLoad": [
+  "乙 CLOSED-MARK-1",
+  "乙 CLOSED-MARK-2"
+ ],
+ "afterOpen": {
+  "bar": 0,
+  "recovery": null,
+  "err": "上次有 2 条待发未送出，已退回草稿",
+  "input": "@乙 CLOSED-MARK-1\n\n---\n\n@乙 CLOSED-MARK-2",
+  "chips": [
+   "att.md30 B×",
+   "att.md30 B×"
+  ],
+  "backup": []
+ }
+}
+[18 "d170 verify" ready: p1 "DeepSeek Harness"]
+
+## r3e 再刷新一次:不重复恢复
+{"secondLoad":{"bar":0,"recovery":null,"err":null,"input":"","chips":[],"backup":[]}}
+## r4 纯文字发给运行中的乙(上轮 D169 真机同一后端是真插话)
+{
+ "hint": "乙 当前轮暂不支持插话，发送后将排队并在本轮结束后自动发出",
+ "after": {
+  "bar": 1,
+  "recovery": null,
+  "err": null,
+  "input": "",
+  "chips": [],
+  "backup": [
+   "文字插话 PURE-MARK"
+  ]
+ },
+ "status": "已加入待发队列，将在 乙 本轮结束后自动发出",
+ "posts": [
+  {
+   "seq": 77,
+   "steered": null
+  }
+ ]
+}## r5 放行后队列条/副本/帖子出现的时间线
+{"timeline":[{"ms":210,"bar":1,"backup":1,"domPost":true,"log":2},{"ms":412,"bar":0,"backup":0,"domPost":true,"log":2},{"ms":614,"bar":0,"backup":0,"domPost":true,"log":2},{"ms":817,"bar":0,"backup":0,"domPost":true,"log":2},{"ms":1018,"bar":0,"backup":0,"domPost":true,"log":2},{"ms":1220,"bar":0,"backup":0,"domPost":true,"log":2},{"ms":1423,"bar":0,"backup":0,"domPost":true,"log":2}]}

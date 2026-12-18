@@ -1,0 +1,23 @@
+const fs = await import('node:fs')
+const { sleep, ui, startHeldTurn, sendWithFile } = await import('/tmp/d170/lib.mjs')
+const GL = '/tmp/d170-dsh/home/storages/acp-resume/groups/grp-00000000d158.jsonl'
+const cnt = m => fs.readFileSync(GL, 'utf8').split('\n').filter(l => l.includes(m)).length
+const task = await useTaskSpace('d170 verify')
+const page = task.page('p1')
+await page.fill('loc=css:[data-room-input]', '')
+const res = {}
+await startHeldTurn(page, fs, '@乙 第八轮')
+await sendWithFile(page, '@乙 TIMING-MARK')
+const t0 = Date.now()
+fs.rmSync('/tmp/d170/hold/a')
+const tl = []
+for (let i = 0; i < 80; i += 1) {
+  await sleep(200)
+  const s = await page.evaluate((BK) => ({ bar: document.querySelectorAll('[data-queue-item]').length, backup: JSON.parse(localStorage.getItem(BK) ?? '[]').length, domPost: [...document.querySelectorAll('[data-room-post]')].some(e => e.textContent.includes('TIMING-MARK')) }), 'dsh-acp-resume:queued-backup:v1')
+  const k = { ...s, log: cnt('TIMING-MARK') }
+  const last = tl.at(-1)
+  if (!last || JSON.stringify({ ...last, ms: 0 }) !== JSON.stringify({ ...k, ms: 0 })) tl.push({ ms: Date.now() - t0, ...k })
+  if (k.bar === 0 && k.backup === 0 && k.domPost && i > 5) break
+}
+res.timeline = tl
+console.log(JSON.stringify(res))

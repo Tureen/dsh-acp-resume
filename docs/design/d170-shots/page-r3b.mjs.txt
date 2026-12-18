@@ -1,0 +1,19 @@
+const fs = await import('node:fs')
+const { sleep, open, ui, BK } = await import('/tmp/d170/lib.mjs')
+const task = await useTaskSpace('d170 verify')
+const page = task.page('p1')
+const res = { backupBeforeReload: await page.evaluate((BK) => JSON.parse(localStorage.getItem(BK) ?? '[]').length, BK) }
+await open(page, 'http://127.0.0.1:55249/?token=REDACTED')
+await sleep(2500)
+res.afterRestart = await ui(page)
+// leave and return, then full reload: must not restore twice
+await page.fill('loc=css:[data-room-input]', '')
+await page.evaluate(() => { for (const b of document.querySelectorAll('[data-staged-file-chip] button')) b.click() })
+await sleep(500)
+await open(page, 'http://127.0.0.1:55249/?token=REDACTED')
+await sleep(2500)
+res.afterSecondReload = await ui(page)
+const GL = '/tmp/d170-dsh/home/storages/acp-resume/groups/grp-00000000d158.jsonl'
+res.inLog = fs.readFileSync(GL, 'utf8').split('\n').filter(l => l.includes('RESTART-MARK')).length
+fs.writeFileSync('/tmp/d170/r3b-out.json', JSON.stringify(res, null, 1))
+console.log(JSON.stringify(res, null, 1))
