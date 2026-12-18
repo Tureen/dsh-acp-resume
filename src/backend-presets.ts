@@ -8,8 +8,10 @@
  *
  * @module acp-resume/backend-presets
  */
+import { backendSteerModeFor, type BackendSteerMode } from './backend-compatibility.js'
 import type { BackendVariantSpec } from './backend-status.js'
 import type { AgentEngineSetting } from './engine.js'
+import { commandKind } from './settings-rules.js'
 
 export interface BackendPreset {
   readonly label: string
@@ -90,6 +92,55 @@ export function presetIdFor(
       break
     }
   }
+  return undefined
+}
+
+/** Kiro command stems that implement `_session/steer` without a version gate: `kiro`, `kiro-cli`, `kiro-cli-*` (D171). */
+function isKiroSteerStem(stem: string): boolean {
+  return stem === 'kiro' || stem === 'kiro-cli' || stem.startsWith('kiro-cli-')
+}
+
+/** True when `command` (or the first script after a runner such as `node`) is a Kiro CLI alias (D171). */
+function isKiroSteerCommand(command: string, args?: readonly string[]): boolean {
+  const stem = commandStem(command)
+  if (isKiroSteerStem(stem)) return true
+  if (SCRIPT_RUNNERS.has(stem) && args !== undefined) {
+    for (const arg of args) {
+      if (arg.startsWith('-')) continue
+      return isKiroSteerStem(commandStem(arg))
+    }
+  }
+  return false
+}
+
+/**
+ * Resolve a backend's mid-turn steer transport from its configuration (D51 / D169 / D171). Pure; `index.ts`
+ * feeds every configured backend through it, so tests can exercise the exact config path.
+ *
+ * 1. An explicit `steerMode` in the backend config wins over every detection rule.
+ * 2. Built-in CLI families by command name: `kiro-cli` -> `'ext'`; `agy` -> `'prompt-handoff'` from 1.5.0,
+ *    `'unsupported'` below, `undefined` until the version is known.
+ * 3. Kiro aliases (`kiro`, `kiro-cli-*`, or a `node kiro-cli.js` style wrapper) and the `lingee-cli` preset
+ *    (by id, command or wrapped script) -> `'ext'`, decided by name and never by a version probe.
+ * 4. Anything else, and every `protocol: 'codex'` backend, -> `undefined`: genuinely unknown. The pool then
+ *    tries one text-only steer and remembers a rejection for that chat.
+ */
+export function resolveBackendSteerModeFor(
+  backendId: string,
+  backend: {
+    readonly command: string
+    readonly args?: readonly string[]
+    readonly protocol?: 'acp' | 'codex'
+    readonly steerMode?: BackendSteerMode
+  },
+): ((version: string | undefined) => BackendSteerMode | undefined) | undefined {
+  if (backend.protocol === 'codex') return undefined
+  const explicit = backend.steerMode
+  if (explicit !== undefined) return () => explicit
+  const builtIn = backendSteerModeFor(commandKind(backend.command), backend.protocol)
+  if (builtIn !== undefined) return builtIn
+  if (isKiroSteerCommand(backend.command, backend.args)) return () => 'ext'
+  if (presetIdFor(backendId, backend.command, backend.args) === 'lingee-cli') return () => 'ext'
   return undefined
 }
 

@@ -24,7 +24,6 @@ import type {
 
 export const QUEUED_BACKUP_STORAGE_KEY = 'dsh-acp-resume:queued-backup:v1'
 export const QUEUED_MERGE_SEPARATOR = '\n\n---\n\n'
-const DISPATCH_CLOCK_SKEW_MS = 2_000
 
 export interface QueuedItemPayload {
   readonly text: string
@@ -211,19 +210,6 @@ export function mergeQueuedItemsToDraft(
   }
 }
 
-function attachmentsMatch(
-  item: QueuedItemPayload,
-  entryImages?: readonly PanelGroupPostImage[],
-  entryFiles?: readonly PanelGroupPostFile[],
-): boolean {
-  const itemFilePaths = (item.files ?? []).map(f => f.path)
-  const itemImagePaths = (item.images ?? []).map(i => i.path)
-  if (itemFilePaths.length === 0 && itemImagePaths.length === 0) return true
-  const entryFileSet = new Set((entryFiles ?? []).map(f => f.path))
-  const entryImageSet = new Set((entryImages ?? []).map(i => i.path))
-  return itemFilePaths.every(p => entryFileSet.has(p)) && itemImagePaths.every(p => entryImageSet.has(p))
-}
-
 function textMatchesQueued(queuedText: string, dispatchedText: string): boolean {
   const a = queuedText.trim()
   const b = dispatchedText.trim()
@@ -237,6 +223,11 @@ function textMatchesQueued(queuedText: string, dispatchedText: string): boolean 
 /**
  * Determine whether a local backup item was already dispatched to the host room/chat log
  * (distinguishing normal auto-dispatch from a DSH restart that wiped the in-memory queue).
+ *
+ * D171: the host stamps every dispatched post and direct `user-post` with `dispatchedFromQueueId`, so those
+ * entries match by id only: an earlier post with the same text and target, or a twin item with the same text,
+ * never counts. Text matching remains only for the running turn and settled `turn` entries, and only from the
+ * enqueue instant on (`enqueuedAt` and these timestamps all come from the host clock, so no skew allowance).
  */
 export function wasQueuedBackupDispatched(
   item: QueuedBackupEntry,
@@ -246,7 +237,7 @@ export function wasQueuedBackupDispatched(
     readonly chat?: PanelChat
   },
 ): boolean {
-  const floorAt = item.enqueuedAt - DISPATCH_CLOCK_SKEW_MS
+  const floorAt = item.enqueuedAt
   if (ctx.chat?.inFlight !== undefined && ctx.chat.inFlight.startedAt >= floorAt) {
     if (ctx.chat.inFlight.message === undefined || textMatchesQueued(item.text, ctx.chat.inFlight.message)) {
       return true
@@ -257,14 +248,7 @@ export function wasQueuedBackupDispatched(
       const entry = ctx.roomEntries[i]
       if (entry === undefined || entry.kind !== 'post') continue
       if (entry.at < floorAt) break
-      if (!entry.mentions.includes(item.chatId)) continue
-      if (item.text.trim() !== '') {
-        if (textMatchesQueued(item.text, entry.text) && attachmentsMatch(item, entry.images, entry.files)) {
-          return true
-        }
-      } else if (attachmentsMatch(item, entry.images, entry.files)) {
-        return true
-      }
+      if (entry.dispatchedFromQueueId === item.id) return true
     }
   }
   if (ctx.chatEntries !== undefined) {
@@ -272,15 +256,10 @@ export function wasQueuedBackupDispatched(
       const entry = ctx.chatEntries[i]
       if (entry === undefined) continue
       if (entry.kind === 'user-post') {
-        if (entry.at < floorAt) continue
-        if (item.text.trim() !== '') {
-          if (textMatchesQueued(item.text, entry.message) && attachmentsMatch(item, entry.images, entry.files)) {
-            return true
-          }
-        } else if (attachmentsMatch(item, entry.images, entry.files)) {
-          return true
-        }
+        if (entry.dispatchedFromQueueId === item.id) return true
       } else if (entry.kind === 'turn') {
+        // A turn paired with a `user-post` is decided by that post's queue id above.
+        if (entry.userPostSeq !== undefined) continue
         const refAt = entry.startedAt ?? entry.at
         if (refAt < floorAt) continue
         if (item.text.trim() !== '' && textMatchesQueued(item.text, entry.message)) {

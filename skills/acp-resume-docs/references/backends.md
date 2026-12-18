@@ -8,7 +8,7 @@
 | Codex | protocol: codex 走 codex app-server。显式模型优先，否则标准 CLI 验证用户已有模型；没有用户模型时才选目录中唯一公布的、可用的文本默认模型。effort 随每轮 turn/start 传递。 | 自动项为 read-only / never / reject。账号或自定义包装器未必有可用默认模型。命令和文件审批可逐项确认，某些可选扩展审批不在兼容承诺内。 |
 | Antigravity | agy acp。默认 agentEngine: none；要选模型用 modelSelect: session。在此模式下可设 effort: high。1.5.13 使用 thought_level，配置可填 low、medium、high、xhigh；Gemini 4 Neon 有四档，Claude Sonnet 5.5 有前三档，Orchestrator (Neon) 无此项。新建与重连均先选模型，再设一次强度并核对回复，失败只告警。 | 自动项拒绝权限请求；显式可设 ask。握手通过后首次建会话仍可能要求登录。1.5.0 及以上支持中途插话（在途轮并发 prompt 接力，不打断当前步，在下一个工具或消息边界生效）；低于 1.5.0 不支持。实际可用性见 `acp_chat_list` / `acp_team_list` 的 `steer` 字段。 |
 
-## 命名后端的 12 个字段
+## 命名后端的 13 个字段
 
 - **command、args、protocol**：command 必填；args 默认空数组，Codex 空数组实际启动参数为 app-server；protocol 默认 acp，可选 codex。
 - **agentEngine、modelSelect**：`agentEngine` 按后端自动（仅 Kiro 默认 v3，灵基 / agy / Codex 及自定义命名后端默认 none），`modelSelect` 默认 flag；可选引擎 v1/v2/v3/none，可选设置途径 flag/session。Codex 协议不拼 ACP 引擎或模型旗标。
@@ -16,6 +16,7 @@
 - **permission、env**：命名项权限默认 reject，可选 ask/allow。env 默认为空对象，显式命名项在全局 env 上叠加，同名取该后端的值。自动发现的后端只继承查找路径覆写。
 - **sandbox、approvalPolicy**：仅影响 Codex，schema 均允许省略。连接层分别采用 read-only 和 never。沙箱还可选 workspace-write、danger-full-access。审批策略还可选 untrusted、on-request、on-failure。审批策略决定何时问，permission 决定如何答，批准请求不会扩大既定沙箱。
 - **description**：可省的候选后端说明，省略时显示名称及命令短名；不改变状态或路由。
+- **steerMode**：可省，可选 ext、prompt-handoff、unsupported，写了就以它为准（Codex 忽略）。未写时按命令名判断：kiro-cli、kiro、node kiro-cli.js 包装和灵基为 ext，agy 按版本；其余后端「未知」，运行中发纯文字时先试一次插话，回 -32601 才对该会话记为不支持，之后直接排队。带附件而插话通道带不了附件时照旧排队。
 
 ## 新建和续聊
 

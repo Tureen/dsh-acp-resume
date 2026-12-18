@@ -673,6 +673,8 @@ describe('D169 · 2.1.12 Reverify Fixes (High / Medium / Low + Weak-Test Guards)
         text: '@KiroBot 已自动发出消息',
         mentions: ['chat-kiro'],
         files: [sampleFileA],
+        // D171: the host stamps the queue item id on the post it dispatches.
+        dispatchedFromQueueId: 'q-disp-1',
       }],
     })
     await waitFor(() => {
@@ -1014,8 +1016,9 @@ describe('D169 · 2.1.12 Reverify Fixes (High / Medium / Low + Weak-Test Guards)
     expect(steerRes.queued).toBe(true)
     expect(steerRes.deferredQueue).toBe(true)
     expect(steerRes.queuedItem?.text).toBe('直聊未知能力排队')
-    // ZERO conn.steer calls for custom-unknown!
-    expect(steerCalls.filter(c => c.backend === 'custom-unknown')).toHaveLength(0)
+    // D171: exactly one probing steer for the unknown backend; its rejection is remembered for this chat.
+    expect(steerCalls.filter(c => c.backend === 'custom-unknown')).toHaveLength(1)
+    expect(pool.chatInfo(directChat.chatId)?.steer).toBe('unsupported')
     expect(pool.queuedSendsFor(directChat.chatId)).toHaveLength(1)
 
     prompts[3]!.resolve()

@@ -34,14 +34,13 @@ import { UsageService } from './usage.js'
 import { registerTeamPrompt } from './team-prompt.js'
 import { AcpResumeInfoService, AcpResumePanelService } from './panel.js'
 import type { AcpSessionSpec, AcpSteerMode } from './connection.js'
-import { backendSteerModeFor } from './backend-compatibility.js'
 import { type AgentEngineSetting, buildChildArgs, type ModelSelect } from './engine.js'
 import { decideJobWait } from './job-wait-gate.js'
 import { MainContextBridge } from './main-context-bridge.js'
 import { createDshSessionItemsReader } from './main-context-reader.js'
 import { userQuestionPermissionResolver, type PermissionRequestResolver } from './permission-request.js'
 import { BackendReadinessService, backendPathEnv, type BackendCandidate } from './backend-readiness.js'
-import { defaultAgentEngineFor, presetFor, presetIdFor, resolveBackendDisplayLabel } from './backend-presets.js'
+import { defaultAgentEngineFor, presetFor, presetIdFor, resolveBackendDisplayLabel, resolveBackendSteerModeFor } from './backend-presets.js'
 import { isBackendEligibleForUsage, resolveBackendVariant, type BackendVariantSpec } from './backend-status.js'
 import { WORKFLOW_REQUIRES_ROLES, AGY_EFFORT_LEVELS, KIRO_EFFORT_LEVELS, commandKind, effortKindFor, resolveEffectiveBackendDefault, validateBackendDefaultEffort, type BackendDefault, type EffortKind } from './settings-rules.js'
 import { verifyBackend } from './backend-verification.js'
@@ -87,6 +86,11 @@ export interface BackendConfig {
   label?: string
   /** Per-Bot launch variants (D119); declared data, never branched on by backend id. */
   variants?: BackendVariantConfig[]
+  /**
+   * Explicit mid-turn steer transport (D171): `ext` (`_session/steer`), `prompt-handoff` (concurrent `session/prompt`)
+   * or `unsupported`. Wins over command-name and version detection; ignored for `protocol: 'codex'`.
+   */
+  steerMode?: AcpSteerMode
 }
 
 /** One launch variant a user may pick per Bot (D119). `capabilities` is advisory copy shown before creation. */
@@ -107,6 +111,8 @@ export interface Config {
   label?: string
   /** Per-Bot launch variants for the default backend (D119). Declared data only. */
   variants?: BackendVariantConfig[]
+  /** Explicit mid-turn steer transport for the default backend (D171); same values and precedence as {@link BackendConfig.steerMode}. */
+  steerMode?: AcpSteerMode
   /** The executable to spawn for each run (the child ACP agent). */
   command: string
   /** Arguments passed to {@link command}. */
@@ -251,6 +257,7 @@ export const Config: z<Config, LiveConfig> = z.object({
   command: z.string().required(),
   args: z.array(z.string()).default([]),
   agentEngine: z.union(['v1', 'v2', 'v3', 'none'] as const),
+  steerMode: z.union(['ext', 'prompt-handoff', 'unsupported'] as const),
   // Optional: no .required()/.default() ⇒ absent when unset (schemastery 3.18.5),
   // so the flag is only appended when the user pins a model/effort.
   model: z.string(),
@@ -288,6 +295,7 @@ export const Config: z<Config, LiveConfig> = z.object({
       minVersion: z.string(),
     })), z.const(undefined)]),
     agentEngine: z.union(['v1', 'v2', 'v3', 'none'] as const),
+    steerMode: z.union(['ext', 'prompt-handoff', 'unsupported'] as const),
     model: z.string(), effort: z.string(),
     modelSelect: z.union(['flag', 'session'] as const).default('flag'),
     permission: z.union(['allow', 'reject', 'ask'] as const).default('reject'),
@@ -442,6 +450,7 @@ function backendSpecs(ctx: Context, config: ResolvedConfig): ReadonlyMap<string,
     ...(config.modelSelect === undefined ? {} : { modelSelect: config.modelSelect }),
     ...(config.effort === undefined ? {} : { effort: config.effort }),
     ...(config.variants === undefined ? {} : { variants: config.variants }),
+    ...(config.steerMode === undefined ? {} : { steerMode: config.steerMode }),
   }
   const named = Object.entries(config.backends ?? {})
   if (named.some(([name]) => !/^[A-Za-z0-9_-]{1,32}$/.test(name) || name === DEFAULT_BACKEND)) throw new Error(`acp-resume: backend names must match [A-Za-z0-9_-]{1,32} and cannot be ${DEFAULT_BACKEND}`)
@@ -460,8 +469,7 @@ function backendSpecs(ctx: Context, config: ResolvedConfig): ReadonlyMap<string,
       ...(backend.effort === undefined ? {} : { staticEffort: backend.effort }),
       ...(variants === undefined ? {} : { variants }),
       ...(() => {
-        const steerModeFor = backendSteerModeFor(commandKind(backend.command), backend.protocol)
-          ?? (backend.protocol !== 'codex' && presetIdFor(name, backend.command, backend.args) === 'lingee-cli' ? () => 'ext' as const : undefined)
+        const steerModeFor = resolveBackendSteerModeFor(name, backend)
         return steerModeFor === undefined ? {} : { steerModeFor }
       })(),
     }

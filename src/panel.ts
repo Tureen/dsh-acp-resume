@@ -246,6 +246,7 @@ export interface UserPostSummary {
   readonly messageMore: boolean
   readonly images?: readonly GroupPostImage[]
   readonly files?: readonly GroupPostFile[]
+  readonly dispatchedFromQueueId?: string
 }
 
 /** A reconnect event as the detail list shows it. */
@@ -490,6 +491,7 @@ function summarize(entry: LogEntry): TurnSummary | EventSummary | UserPostSummar
       messageMore: message.more || entry.messageTruncated === true,
       ...(entry.images === undefined || entry.images.length === 0 ? {} : { images: entry.images }),
       ...(entry.files === undefined || entry.files.length === 0 ? {} : { files: entry.files }),
+      ...(entry.dispatchedFromQueueId === undefined ? {} : { dispatchedFromQueueId: entry.dispatchedFromQueueId }),
     }
   }
   const message = preview(entry.message)
@@ -1097,8 +1099,9 @@ export class AcpResumePanelService extends TypertRemoteService {
     const validatedFiles = validateGroupPostFilesArg(files)
     const group = this.pool.groupOfChat?.(id)
     const info = this.pool.chatInfo(id)
-    // D169: Fail-closed for unknown/unsupported steer capability so custom ACP backends never speculatively try steer.
-    if (info?.inFlight !== undefined && info.steer !== 'supported') {
+    // D171: queue up front only when steering is known to fail. An unknown backend gets one real steer below;
+    // a rejection is remembered for this chat by the pool and lands in the catch, which queues the message.
+    if (info?.inFlight !== undefined && info.steer === 'unsupported') {
       try {
         const queuedItem = this.pool.enqueueQueuedSend(id, message, {
           ...(group === undefined ? {} : { groupId: group.id, viaFocus: true as const }),
@@ -1566,11 +1569,12 @@ export class AcpResumePanelService extends TypertRemoteService {
 
   /**
    * Post one human message to a Group Room (D100 calibrated):
-   * - Explicit `@name` mentions address ONLY those members (idle/released -> wake; in-flight -> steer when supported).
+   * - Explicit `@name` mentions address ONLY those members (idle/released -> wake; in-flight -> steer when supported,
+   *   one probing steer when the capability is unknown, otherwise the D168 deferred queue).
    * - Zero explicit `@` mentions -> route to the group's Main Bot (`hostChatId`); refuses with D31 `host-unavailable` when offline/busy/deleted/removed.
    */
   @Remote
-  workbenchPostGroupMessage(
+  async workbenchPostGroupMessage(
     groupId: string,
     text: string,
     expectedRevision?: number,
@@ -1578,7 +1582,7 @@ export class AcpResumePanelService extends TypertRemoteService {
     images?: readonly GroupPostImage[],
     files?: readonly GroupPostFile[],
     replyToAskId?: string,
-  ): PanelGroupPostResult {
+  ): Promise<PanelGroupPostResult> {
     this.requireOwnerPrincipal()
     if (typeof groupId !== 'string' || groupId.trim() === '') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
@@ -1605,7 +1609,8 @@ export class AcpResumePanelService extends TypertRemoteService {
     }
     const cleanReplyToAskId = typeof replyToAskId === 'string' && replyToAskId.trim() !== '' ? replyToAskId.trim() : undefined
     try {
-      const result = this.pool.postToGroupRoom(groupId, text, {
+      // D171: busy targets with unknown steer capability get one real steer before the post is written.
+      const result = await this.pool.postToGroupRoomWithSteerProbe(groupId, text, {
         ...(this.backendStatus === undefined ? {} : { backendStatus: this.backendStatus.snapshot() }),
         ...(expectedRevision === undefined ? {} : { expectedRevision }),
         ...(validatedExplicitMentions === undefined ? {} : { explicitMentions: validatedExplicitMentions }),

@@ -599,6 +599,8 @@ export interface GroupUserPost {
   readonly handoff?: GroupHandoffMeta
   /** Reserved member chatId chain for future A+B bounded auto-handoff evolution (D104; write-only in 1.9.4). */
   readonly handoffChain?: readonly string[]
+  /** Id of the deferred queue item this post dispatched (D171); lets the browser match its local backup exactly after a restart. */
+  readonly dispatchedFromQueueId?: string
 }
 
 /** One shared-domain write activity recorded during a member's group turn (D101-B / D101-C). */
@@ -2530,6 +2532,9 @@ export class GroupRoomLog {
           ...(draft.handoffChain !== undefined && draft.handoffChain.length > 0
             ? { handoffChain: [...draft.handoffChain].slice(0, 16) }
             : {}),
+          ...(typeof draft.dispatchedFromQueueId === 'string' && draft.dispatchedFromQueueId.trim() !== ''
+            ? { dispatchedFromQueueId: draft.dispatchedFromQueueId.trim().slice(0, 128) }
+            : {}),
         }
       : draft.kind === 'handoff'
         ? {
@@ -3660,6 +3665,9 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       ...(raw['direct'] === true ? { direct: true as const } : {}),
       ...(handoff === undefined ? {} : { handoff }),
       ...(handoffChain === undefined ? {} : { handoffChain }),
+      ...(typeof raw['dispatchedFromQueueId'] === 'string' && raw['dispatchedFromQueueId'].trim() !== ''
+        ? { dispatchedFromQueueId: raw['dispatchedFromQueueId'].trim().slice(0, 128) }
+        : {}),
     }
   }
   if (raw['kind'] === 'handoff') {
