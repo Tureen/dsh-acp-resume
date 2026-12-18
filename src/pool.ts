@@ -1130,7 +1130,20 @@ function sanitizeGroupRecord(raw: unknown): { readonly record?: GroupRecord; rea
     }
     seen.add(chatId)
     const roleHint = typeof m['roleHint'] === 'string' && m['roleHint'].trim() !== '' ? m['roleHint'] : undefined
-    members.push(roleHint === undefined ? { chatId } : { chatId, roleHint })
+    const joinedFromChatId = typeof m['joinedFromChatId'] === 'string' && m['joinedFromChatId'].trim() !== '' ? m['joinedFromChatId'] : undefined
+    const rawDisp = m['joinDisposition']
+    const joinDisposition = rawDisp === 'taken-over' || rawDisp === 'created-fresh' || rawDisp === 'forked' ? rawDisp : undefined
+    const rawSkip = m['joinSkipReason']
+    const joinSkipReason = rawSkip === 'forked-from-group' || rawSkip === 'no-existing-session' || rawSkip === 'owner-bound' || rawSkip === 'non-direct'
+      ? rawSkip
+      : undefined
+    members.push({
+      chatId,
+      ...(roleHint === undefined ? {} : { roleHint }),
+      ...(joinedFromChatId === undefined ? {} : { joinedFromChatId }),
+      ...(joinDisposition === undefined ? {} : { joinDisposition }),
+      ...(joinSkipReason === undefined ? {} : { joinSkipReason }),
+    })
   }
   const defaultCwd = typeof rec['defaultCwd'] === 'string' && rec['defaultCwd'].trim() !== '' ? rec['defaultCwd'] : undefined
   const hostChatId = typeof rec['hostChatId'] === 'string' && rec['hostChatId'].trim() !== '' ? rec['hostChatId'] : undefined
@@ -2292,26 +2305,9 @@ export class AcpSessionPool {
         projectedEffort = 'not-offered'
       } else if (scoped.effort !== undefined) {
         projectedEffort = { ...scoped.effort, ...(effortCurrent === undefined ? {} : { current: effortCurrent }) }
-      } else if (!scoped.known) {
-        // Cache miss for `modelCurrent`: NEVER leak another model's `'not-offered'`.
-        // Prefer any real protocol-reported `Selection` already observed on this backend (covers custom ACP),
-        // else fall back to static family levels (`kiro` / `agy`); `effortKnownForModel: false` triggers probe.
-        const anyObservedSelection: Selection | undefined = (choices.effort !== undefined && choices.effort !== 'not-offered' && choices.effort.options.length > 0)
-          ? choices.effort
-          : Object.values(choices.effortByModel ?? {}).find((v): v is Selection => v !== 'not-offered' && v.options.length > 0)
-        if (anyObservedSelection !== undefined) {
-          projectedEffort = { ...anyObservedSelection, ...(effortCurrent === undefined ? {} : { current: effortCurrent }) }
-        } else if (spec !== undefined) {
-          const kind = effortKindFor({ protocol: spec.protocol, command: spec.specBase.command, args: spec.rawArgs })
-          const levels = effortLevelsFor(kind)
-          if (levels !== undefined && levels.length > 0) {
-            projectedEffort = {
-              ...(effortCurrent === undefined ? {} : { current: effortCurrent }),
-              options: levels.map(level => ({ value: level, name: level })),
-            }
-          }
-        }
       }
+      // D163: When `scoped.known === false` (uncached model), keep `projectedEffort = undefined` strictly
+      // aligned with `backendOptions` — NEVER borrow another model's options or `current` value.
       const projected: SessionChoices = {
         ...(choices.model ? { model: { ...choices.model, ...(modelCurrent === undefined ? {} : { current: modelCurrent }) } } : {}),
         ...(projectedEffort === undefined ? {} : { effort: projectedEffort }),
@@ -2370,7 +2366,19 @@ export class AcpSessionPool {
         }
       }
       const prior = this.reconnectOverrides.get(chatId) ?? {}
-      this.reconnectOverrides.set(chatId, { ...prior, [field]: value })
+      if (field === 'model') {
+        // D163: Drop any prior effort override that is unknown or unsupported on the newly chosen model.
+        const choices = this.choicesForBackend(state.backend)
+        const nextScoped = this.resolveModelScopedEffort(choices, value, true)
+        const keepEffort = prior.effort !== undefined
+          && nextScoped.known
+          && nextScoped.effort !== undefined
+          && nextScoped.effort !== 'not-offered'
+          && nextScoped.effort.options.some(option => option.value === prior.effort)
+        this.reconnectOverrides.set(chatId, { model: value, ...(keepEffort ? { effort: prior.effort } : {}) })
+      } else {
+        this.reconnectOverrides.set(chatId, { ...prior, [field]: value })
+      }
       return
     }
     const selection = state[field]
@@ -3714,7 +3722,16 @@ export class AcpSessionPool {
   }
 
   /** Add an ownerless standalone direct chat to a Group and refresh every member's protocol context. */
-  addGroupMember(groupId: string, chatId: string, roleHint?: string): GroupRecord {
+  addGroupMember(
+    groupId: string,
+    chatId: string,
+    roleHint?: string,
+    provenance?: {
+      readonly joinedFromChatId?: string
+      readonly joinDisposition?: 'taken-over' | 'created-fresh' | 'forked'
+      readonly joinSkipReason?: 'forked-from-group' | 'no-existing-session' | 'owner-bound' | 'non-direct'
+    },
+  ): GroupRecord {
     this.assertLive()
     const group = this.registry.getGroup(groupId)
     if (group === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
@@ -3724,9 +3741,21 @@ export class AcpSessionPool {
       ? undefined
       : normalizeSingleLineText(roleHint, 'roleHint', GROUP_ROLE_HINT_MAX_CHARS, true)
     const alreadyMember = group.members.some(m => m.chatId === chatId)
+    const buildMember = (existing?: GroupMember): GroupMember => {
+      const joinedFromChatId = provenance?.joinedFromChatId ?? existing?.joinedFromChatId
+      const joinDisposition = provenance?.joinDisposition ?? existing?.joinDisposition
+      const joinSkipReason = provenance?.joinSkipReason ?? existing?.joinSkipReason
+      return {
+        chatId,
+        ...(normalizedHint === undefined ? {} : { roleHint: normalizedHint }),
+        ...(joinedFromChatId === undefined ? {} : { joinedFromChatId }),
+        ...(joinDisposition === undefined ? {} : { joinDisposition }),
+        ...(joinSkipReason === undefined ? {} : { joinSkipReason }),
+      }
+    }
     const nextMembers: GroupMember[] = alreadyMember
-      ? group.members.map(m => m.chatId === chatId ? (normalizedHint === undefined ? { chatId } : { chatId, roleHint: normalizedHint }) : m)
-      : [...group.members, normalizedHint === undefined ? { chatId } : { chatId, roleHint: normalizedHint }]
+      ? group.members.map(m => (m.chatId === chatId ? buildMember(m) : m))
+      : [...group.members, buildMember()]
     const updated: GroupRecord = {
       ...group,
       members: nextMembers,
@@ -3777,7 +3806,14 @@ export class AcpSessionPool {
     groupId: string,
     botId: string,
     options: { readonly roleHint?: string; readonly signal?: AbortSignal } = {},
-  ): Promise<{ readonly group: GroupRecord; readonly chatId: string; readonly forkedBot?: BotProfile }> {
+  ): Promise<{
+    readonly group: GroupRecord
+    readonly chatId: string
+    readonly forkedBot?: BotProfile
+    readonly sessionDisposition: 'taken-over' | 'created-fresh' | 'forked'
+    readonly joinedFromChatId?: string
+    readonly joinSkipReason?: 'forked-from-group' | 'no-existing-session' | 'owner-bound' | 'non-direct'
+  }> {
     this.assertLive()
     const group = this.registry.getGroup(groupId)
     if (group === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
@@ -3789,10 +3825,11 @@ export class AcpSessionPool {
     }
 
     // D106: Check whether `botId` already belongs to any OTHER group -> if so, fork a brand-new independent Bot!
-    const belongsToOtherGroup = this.registry.groups().some(g =>
-      g.id !== groupId && g.members.some(member => this.registry.get(member.chatId)?.botId === botId),
-    )
-    if (belongsToOtherGroup) {
+    const otherGroupMember = this.registry.groups()
+      .filter(g => g.id !== groupId)
+      .flatMap(g => g.members)
+      .find(member => this.registry.get(member.chatId)?.botId === botId)
+    if (otherGroupMember !== undefined) {
       const now = Date.now()
       const forkedBot: BotProfile = {
         id: generateEntityId('bot'),
@@ -3815,8 +3852,19 @@ export class AcpSessionPool {
         const started = await this.startBotChat(forkedBot.id, {
           ...(options.signal === undefined ? {} : { signal: options.signal }),
         })
-        const updated = this.addGroupMember(groupId, started.chatId, options.roleHint)
-        return { group: updated, chatId: started.chatId, forkedBot }
+        const updated = this.addGroupMember(groupId, started.chatId, options.roleHint, {
+          joinedFromChatId: otherGroupMember.chatId,
+          joinDisposition: 'forked',
+          joinSkipReason: 'forked-from-group',
+        })
+        return {
+          group: updated,
+          chatId: started.chatId,
+          forkedBot,
+          sessionDisposition: 'forked',
+          joinedFromChatId: otherGroupMember.chatId,
+          joinSkipReason: 'forked-from-group',
+        }
       } catch (error: unknown) {
         // Roll back the forked Bot cleanly if starting its initial session failed.
         this.registry.removeBot(forkedBot.id)
@@ -3825,26 +3873,53 @@ export class AcpSessionPool {
       }
     }
 
-    // D107 (S1): An ungrouped Bot owns ONE active session — joining its first group takes over that session
-    // (join confirmation modal discloses that prior conversation history becomes readable to teammates).
-    // Prefer the most recently active ungrouped session if legacy data had >1; create one if none exists.
-    const ungroupedChats = this.registry.all()
-      .filter(entry => (
-        entry.botId === botId
-        && entry.direct === true
-        && (entry.ownerSessionId === undefined || entry.ownerSessionId === '')
-        && this.registry.groupOfChat(entry.chatId) === undefined
-        && !this.live.get(entry.chatId)?.busy
-      ))
+    // D107 (S1) + D164: An ungrouped Bot's first group join ALWAYS takes over its existing standalone direct session
+    // (including when currently busy — `scheduleMcpRefresh` defers rotation via `dirtyMcpChats` until the in-flight
+    // turn settles, so we NEVER silently abandon prior turns to spawn a blank session).
+    // Product/security boundaries kept: `direct === true`, empty `ownerSessionId` (D44/D96/D99), and ungrouped.
+    const botChats = this.registry.all()
+      .filter(entry => entry.botId === botId)
       .sort((a, b) => b.lastActive - a.lastActive)
+    const ungroupedChats = botChats.filter(entry => (
+      entry.direct === true
+      && (entry.ownerSessionId === undefined || entry.ownerSessionId === '')
+      && this.registry.groupOfChat(entry.chatId) === undefined
+    ))
     const reusable = ungroupedChats[0]
 
-    const chatId = reusable !== undefined
-      ? reusable.chatId
-      : (await this.startBotChat(botId, { ...(options.signal === undefined ? {} : { signal: options.signal }) })).chatId
+    if (reusable !== undefined) {
+      const updated = this.addGroupMember(groupId, reusable.chatId, options.roleHint, {
+        joinedFromChatId: reusable.chatId,
+        joinDisposition: 'taken-over',
+      })
+      return {
+        group: updated,
+        chatId: reusable.chatId,
+        sessionDisposition: 'taken-over',
+        joinedFromChatId: reusable.chatId,
+      }
+    }
 
-    const updated = this.addGroupMember(groupId, chatId, options.roleHint)
-    return { group: updated, chatId }
+    // No eligible existing session: record why a fresh session was created and any skipped chatId for full provenance.
+    const skipped = botChats[0]
+    const joinSkipReason: 'no-existing-session' | 'owner-bound' | 'non-direct' = skipped === undefined
+      ? 'no-existing-session'
+      : (skipped.ownerSessionId !== undefined && skipped.ownerSessionId !== '')
+        ? 'owner-bound'
+        : 'non-direct'
+    const chatId = (await this.startBotChat(botId, { ...(options.signal === undefined ? {} : { signal: options.signal }) })).chatId
+    const updated = this.addGroupMember(groupId, chatId, options.roleHint, {
+      ...(skipped === undefined ? {} : { joinedFromChatId: skipped.chatId }),
+      joinDisposition: 'created-fresh',
+      joinSkipReason,
+    })
+    return {
+      group: updated,
+      chatId,
+      sessionDisposition: 'created-fresh',
+      ...(skipped === undefined ? {} : { joinedFromChatId: skipped.chatId }),
+      joinSkipReason,
+    }
   }
 
   /**

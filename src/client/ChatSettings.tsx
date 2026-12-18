@@ -44,24 +44,43 @@ function SettingsForm({ chat, actions, t }: Props) {
   const [data, setData] = useState<ChatOptions>()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [effortProbeState, setEffortProbeState] = useState<'idle' | 'probing' | 'failed'>('idle')
   const latest = useRef({ actions, t })
   latest.current = { actions, t }
+  const probeSeqRef = useRef(0)
+  const mountedRef = useRef(true)
   const readAt = useRef(chat.lastActive)
   const running = !!chat.inFlight || (data?.reason === 'running' && readAt.current === chat.lastActive)
+
+  const runEffortProbe = useCallback((targetChatId: string) => {
+    const seq = ++probeSeqRef.current
+    setEffortProbeState('probing')
+    latest.current.actions.read(targetChatId, { probe: true }).then(
+      probed => {
+        if (!mountedRef.current || probeSeqRef.current !== seq) return
+        setData(probed)
+        setEffortProbeState(probed.effortKnownForModel === false && probed.effort === undefined ? 'failed' : 'idle')
+      },
+      () => {
+        if (!mountedRef.current || probeSeqRef.current !== seq) return
+        setEffortProbeState('failed')
+      },
+    )
+  }, [])
+
   useEffect(() => {
-    let mounted = true
+    mountedRef.current = true
+    const seq = ++probeSeqRef.current
+    setEffortProbeState('idle')
     latest.current.actions.read(chat.chatId).then(value => {
-      if (!mounted) return
+      if (!mountedRef.current || probeSeqRef.current !== seq) return
       setData(value)
-      if (value.effortKnownForModel === false) {
-        latest.current.actions.read(chat.chatId, { probe: true }).then(
-          probed => { if (mounted) setData(probed) },
-          () => { /* keep initial fallback options */ },
-        )
+      if (value.effortKnownForModel === false && value.effort === undefined) {
+        runEffortProbe(chat.chatId)
       }
-    }, cause => { if (mounted) setError(panelActionError(cause, latest.current.t)) })
-    return () => { mounted = false }
-  }, [chat.chatId])
+    }, cause => { if (mountedRef.current) setError(panelActionError(cause, latest.current.t)) })
+    return () => { mountedRef.current = false }
+  }, [chat.chatId, runEffortProbe])
 
   async function change(field: 'model' | 'effort', value: string) {
     setSaving(true)
@@ -71,11 +90,11 @@ function SettingsForm({ chat, actions, t }: Props) {
       readAt.current = chat.lastActive
       const next = await actions.read(chat.chatId)
       setData(next)
-      if (field === 'model' && next.effortKnownForModel === false) {
-        actions.read(chat.chatId, { probe: true }).then(
-          probed => { setData(probed) },
-          () => { /* keep initial fallback options */ },
-        )
+      if (field === 'model' && next.effortKnownForModel === false && next.effort === undefined) {
+        runEffortProbe(chat.chatId)
+      } else if (field === 'model') {
+        probeSeqRef.current += 1
+        setEffortProbeState('idle')
       }
     } catch (cause) { setError(panelActionError(cause, t)) }
     finally { setSaving(false) }
@@ -106,7 +125,20 @@ function SettingsForm({ chat, actions, t }: Props) {
         : legacyReleased ? <p style={styles.hint}>{t('switchReleased')}</p>
         : <>
           {select('model', data.model)}
-          {data.effort === 'not-offered' ? <p style={styles.hintRow} data-effort-not-offered=""><span>{t('sessionEffort')}</span><MetaDot data-hint-sep="" /><span>{t('effortNotOffered')}</span></p> : select('effort', data.effort)}
+          {data.effort === 'not-offered'
+            ? <p style={styles.hintRow} data-effort-not-offered=""><span>{t('sessionEffort')}</span><MetaDot data-hint-sep="" /><span>{t('effortNotOffered')}</span></p>
+            : data.effort === undefined && data.effortKnownForModel === false
+              ? (
+                <p
+                  style={styles.hintRow}
+                  data-effort-probe-state={effortProbeState === 'failed' ? 'failed' : 'pending'}
+                >
+                  <span>{t('sessionEffort')}</span>
+                  <MetaDot data-hint-sep="" />
+                  <span>{t(effortProbeState === 'failed' ? 'effortProbeFailed' : 'effortProbing')}</span>
+                </p>
+              )
+              : select('effort', data.effort)}
           <p style={styles.hint}>{t(running ? 'switchRunning' : released ? 'switchReleased' : 'switchLifetime')}</p>
         </>}
     </div>

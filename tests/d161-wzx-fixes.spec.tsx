@@ -411,12 +411,34 @@ describe('D161 · 2.1.10 Fixes (A Modal height / B Direct chat effort / C Quick 
     })
 
     const opts = pool.chatOptions('chat-quick-2')
+    const backendOpts = pool.backendOptions('kiro-cli', 'claude-opus-5.5')
     expect(opts.model?.current).toBe('claude-opus-5.5')
     expect(opts.effortKnownForModel).toBe(false)
-    expect(opts.effort).not.toBe('not-offered')
-    expect(opts.effort && opts.effort !== 'not-offered' ? opts.effort.options.map(o => o.value) : []).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    // D163: Strictly aligned with `backendOptions` — NEVER leaks glm-5 `not-offered` AND NEVER borrows static/other-model options before probe.
+    expect(opts.effort).toBeUndefined()
+    expect(backendOpts.effort).toBeUndefined()
+    expect(backendOpts.effortKnownForModel).toBe(false)
 
-    // Setting effort on this released chat MUST succeed immediately
+    // Once `claude-opus-5.5` is observed/probed, setting `xhigh` on this released chat succeeds cleanly!
+    pool.seedBackendChoices('kiro-cli', {
+      model: {
+        current: 'claude-opus-5.5',
+        options: [
+          { value: 'claude-opus-5.5', name: 'claude-opus-5.5' },
+          { value: 'glm-5', name: 'glm-5' },
+        ],
+      },
+      effort: {
+        current: 'medium',
+        options: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+          { value: 'xhigh', name: 'xHigh' },
+          { value: 'max', name: 'Max' },
+        ],
+      },
+    })
     await pool.setChatEffort('chat-quick-2', 'xhigh')
     const after = pool.chatOptions('chat-quick-2')
     expect(after.effort && after.effort !== 'not-offered' ? after.effort.current : undefined).toBe('xhigh')

@@ -197,12 +197,24 @@ export interface BotProfile {
   readonly updatedAt: number
 }
 
+/** How a Bot's session was resolved when added to a Group (D164). */
+export type GroupJoinDisposition = 'taken-over' | 'created-fresh' | 'forked'
+
+/** Why an existing session was not reused when adding a Bot to a Group (D164). */
+export type GroupJoinSkipReason = 'forked-from-group' | 'no-existing-session' | 'owner-bound' | 'non-direct'
+
 /** One member entry inside a GroupRecord (always references an ownerless direct chatId). */
 export interface GroupMember {
   readonly chatId: string
   readonly roleHint?: string
   /** Server-computed canonical member name projected on RPC responses only (never persisted to `registry.json`, D100 Round-4). */
   readonly displayName?: string
+  /** Provenance chatId: taken-over session id (equals `chatId`) or source/skipped chatId when a new session was created (D164, D6 additive). */
+  readonly joinedFromChatId?: string
+  /** How this member's session was resolved on join (D164, D6 additive). */
+  readonly joinDisposition?: GroupJoinDisposition
+  /** Why a new session was created instead of taking over an existing one (D164, D6 additive). */
+  readonly joinSkipReason?: GroupJoinSkipReason
 }
 
 /** Reserved per-pair approval policy mode for Bot-to-Bot handoffs (D132; 2.1.3 reserves schema, 2.2/2.3 wires policy UI & executor). */
