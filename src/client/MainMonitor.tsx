@@ -3524,6 +3524,9 @@ function MainMonitorView({
             }}
             onOpenWorkspacePath={workbench.openWorkspacePath}
             floatingRunningAnchor={runningAnchorNode}
+            onCrossChatSendFailed={targetName => {
+              showActionToast(t('roomSendFailedDraftRestored', { target: targetName }))
+            }}
             closeTab={clearSelected}
             t={t}
           />

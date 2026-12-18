@@ -1150,6 +1150,22 @@ interface StagedDetailFile {
   readonly uploaded?: PanelGroupPostFile
 }
 
+/**
+ * D165: Module-level rollback store for standalone direct chats (`ChatDetail`), mirroring GroupRoomView
+ * so switching away while a send is in flight restores draft, attachments & error on return and notifies
+ * the current view instead of failing silently.
+ */
+interface PendingDetailRollback {
+  readonly draft: string
+  readonly images: readonly StagedDetailImage[]
+  readonly files: readonly StagedDetailFile[]
+  readonly error: { readonly message: string; readonly detail?: string; readonly showOpenOwner?: true }
+}
+
+const pendingDetailRollbackByDraftKey = new Map<string, PendingDetailRollback>()
+const detailRollbackListenersByDraftKey = new Map<string, Set<() => void>>()
+const latestDetailSendSeqByDraftKey = new Map<string, number>()
+
 const DETAIL_FILE_MAX_BYTES = 10 * 1024 * 1024
 const DETAIL_FILE_MAX_COUNT = 4
 
@@ -1268,6 +1284,7 @@ function DetailComposer({
   openSession,
   onBeforeSend,
   onSendFailed,
+  onCrossChatSendFailed,
   onSubmitted,
   t,
 }: {
@@ -1305,6 +1322,7 @@ function DetailComposer({
     readonly files?: readonly PanelGroupPostFile[]
   }) => void
   readonly onSendFailed?: () => void
+  readonly onCrossChatSendFailed?: (originName: string) => void
   readonly onSubmitted: () => void
   readonly t: PanelTranslate
 }): ReactNode {
@@ -1314,6 +1332,11 @@ function DetailComposer({
   draftRef.current = draft
   const draftKeyRef = useRef(draftKey)
   draftKeyRef.current = draftKey
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const setDraft = useCallback((next: string) => {
     draftRef.current = next
     setDraftState(next)
@@ -1323,7 +1346,9 @@ function DetailComposer({
   useEffect(() => {
     if (prevDraftKeyRef.current === draftKey) return
     prevDraftKeyRef.current = draftKey
-    setDraftState(readComposerDraft(draftKey))
+    const saved = readComposerDraft(draftKey)
+    draftRef.current = saved
+    setDraftState(saved)
   }, [draftKey])
   const [syncOwner, setSyncOwner] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -1336,11 +1361,43 @@ function DetailComposer({
   const fileInputRef = useRef<HTMLInputElement>(null)
   const imageSeqRef = useRef(0)
 
+  const consumePendingDetailRollback = useCallback((key: string, resetWhenEmpty: boolean) => {
+    const pending = pendingDetailRollbackByDraftKey.get(key)
+    if (pending === undefined) {
+      if (resetWhenEmpty) {
+        setStagedImages([])
+        setStagedFiles([])
+      }
+      return
+    }
+    pendingDetailRollbackByDraftKey.delete(key)
+    if (draftRef.current === '' && pending.draft !== '') {
+      draftRef.current = pending.draft
+      setDraftState(pending.draft)
+      writeComposerDraft(key, pending.draft)
+    }
+    if (pending.images.length > 0) setStagedImages(prev => (prev.length === 0 ? pending.images : prev))
+    else if (resetWhenEmpty) setStagedImages([])
+    if (pending.files.length > 0) setStagedFiles(prev => (prev.length === 0 ? pending.files : prev))
+    else if (resetWhenEmpty) setStagedFiles([])
+    setError(pending.error)
+  }, [])
+
   useEffect(() => {
-    setStagedImages([])
-    setStagedFiles([])
+    consumePendingDetailRollback(draftKey, true)
     setDraggingFiles(false)
-  }, [chatId])
+    let set = detailRollbackListenersByDraftKey.get(draftKey)
+    if (set === undefined) {
+      set = new Set()
+      detailRollbackListenersByDraftKey.set(draftKey, set)
+    }
+    const onLateRollback = () => { consumePendingDetailRollback(draftKey, false) }
+    set.add(onLateRollback)
+    return () => {
+      set!.delete(onLateRollback)
+      if (set!.size === 0) detailRollbackListenersByDraftKey.delete(draftKey)
+    }
+  }, [consumePendingDetailRollback, draftKey])
 
   useLayoutEffect(() => {
     const el = inputRef.current
@@ -1547,6 +1604,7 @@ function DetailComposer({
       return
     }
     const savedDraftKey = draftKey
+    const savedOriginName = botDisplayName ?? chat.label ?? chat.title ?? shortChatId(chatId)
     const savedDraft = draft
     const savedImages = stagedImages
     const savedFiles = stagedFiles
@@ -1554,8 +1612,12 @@ function DetailComposer({
     setSubmitting(true)
     setError(undefined)
     let clearedOptimistically = false
+    let sendSeq: number | undefined
     const clearComposerOptimistically = () => {
       clearedOptimistically = true
+      sendSeq = (latestDetailSendSeqByDraftKey.get(savedDraftKey) ?? 0) + 1
+      latestDetailSendSeqByDraftKey.set(savedDraftKey, sendSeq)
+      pendingDetailRollbackByDraftKey.delete(savedDraftKey)
       setDraft('')
       setStagedImages([])
       setStagedFiles([])
@@ -1593,21 +1655,40 @@ function DetailComposer({
       onSubmitted()
     } catch (err: unknown) {
       if (mode !== 'steer') onSendFailed?.()
+      const errDisplay = panelChatActionError(err, t)
       if (clearedOptimistically) {
-        if (draftKeyRef.current === savedDraftKey) {
+        if (sendSeq !== undefined && latestDetailSendSeqByDraftKey.get(savedDraftKey) !== sendSeq) return
+        const stillOnOrigin = mountedRef.current && draftKeyRef.current === savedDraftKey
+        if (stillOnOrigin) {
           if (draftRef.current === '') setDraft(savedDraft)
           if (savedImages.length > 0) setStagedImages(prev => (prev.length === 0 ? savedImages : prev))
           if (savedFiles.length > 0) setStagedFiles(prev => (prev.length === 0 ? savedFiles : prev))
-        } else if (readComposerDraft(savedDraftKey) === '') {
-          writeComposerDraft(savedDraftKey, savedDraft)
+          setError(errDisplay)
+        } else {
+          if (readComposerDraft(savedDraftKey) === '') {
+            writeComposerDraft(savedDraftKey, savedDraft)
+          }
+          pendingDetailRollbackByDraftKey.set(savedDraftKey, {
+            draft: savedDraft,
+            images: savedImages,
+            files: savedFiles,
+            error: errDisplay,
+          })
+          const liveListeners = detailRollbackListenersByDraftKey.get(savedDraftKey)
+          if (liveListeners !== undefined && liveListeners.size > 0) {
+            for (const fn of [...liveListeners]) fn()
+          } else {
+            onCrossChatSendFailed?.(savedOriginName)
+          }
         }
+      } else if (mountedRef.current) {
+        setError(errDisplay)
       }
-      setError(panelChatActionError(err, t))
     } finally {
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [chat.direct, chatId, draft, draftKey, fileDisabledReason, imageDisabledReason, inputDisabled, mode, onBeforeSend, onSendFailed, onSubmitted, sendMessage, setDraft, stagedFiles, stagedImages, steerAttachmentNotice, steerTurn, syncOwner, t])
+  }, [botDisplayName, chat.direct, chat.label, chat.title, chatId, draft, draftKey, fileDisabledReason, imageDisabledReason, inputDisabled, mode, onBeforeSend, onCrossChatSendFailed, onSendFailed, onSubmitted, sendMessage, setDraft, stagedFiles, stagedImages, steerAttachmentNotice, steerTurn, syncOwner, t])
 
   const placeholder = mode === 'steer' || mode === 'steer-unsupported'
     ? t('composerPlaceholderSteer')
@@ -1966,6 +2047,8 @@ export interface ChatDetailBodyProps {
   readonly onOpenWorkspacePath?: OpenWorkspacePathFn
   /** D137: Global running Bot anchor pill stacked above JumpToBottomButton in the scroll viewport corner. */
   readonly floatingRunningAnchor?: ReactNode
+  /** D165: Notifies parent shell when a direct-chat send fails after the user already switched away. */
+  readonly onCrossChatSendFailed?: (originName: string) => void
   readonly t: PanelTranslate
 }
 
@@ -1975,7 +2058,7 @@ export interface ChatDetailBodyProps {
  * `main` full-width monitor (`readOnly: true`, zero write controls).
  */
 export function ChatDetailBody({
-  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, groupNameOverride, breadcrumb, headerAction, headerSubbar, extraMenuEntries, onExtraMenuSelect, settings, currentSessionId, sendMessage, steerTurn, uploadChatImage, uploadChatFile, readChatImage, openSession, close, purge, closeTab, onOpenSidebarFile, onPreviewFile, onPreviewAttachment, onOpenWorkspacePath, floatingRunningAnchor, follow, tabSignal, tabVisible, t,
+  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, groupNameOverride, breadcrumb, headerAction, headerSubbar, extraMenuEntries, onExtraMenuSelect, settings, currentSessionId, sendMessage, steerTurn, uploadChatImage, uploadChatFile, readChatImage, openSession, close, purge, closeTab, onOpenSidebarFile, onPreviewFile, onPreviewAttachment, onOpenWorkspacePath, floatingRunningAnchor, onCrossChatSendFailed, follow, tabSignal, tabVisible, t,
 }: ChatDetailBodyProps): ReactNode {
   const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot)
   // At most ONE turn's process timeline is expanded across the whole conversation (D62 / D77 / D101-D).
@@ -2700,6 +2783,7 @@ export function ChatDetailBody({
           onSendFailed={() => {
             setOptimisticPost(undefined)
           }}
+          onCrossChatSendFailed={onCrossChatSendFailed}
           onSubmitted={() => {
             scrollChatToBottom()
             void source.refresh()

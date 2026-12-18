@@ -146,6 +146,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-session-panel/client', () => ({
 }))
 
 import type { ChatOptions } from '../src/chat-options.ts'
+import { ChatDetailBody } from '../src/client/ChatDetail.tsx'
 import { ChatSettingsForm } from '../src/client/ChatSettings.tsx'
 import { GroupRoomView } from '../src/client/GroupRoomView.tsx'
 import { MainMonitor } from '../src/client/MainMonitor.tsx'
@@ -275,22 +276,9 @@ describe('D163 · UI Reverify Fixes (D161-B pending/failed + D161-C shared cwd/g
     })
     expect(container.querySelectorAll('select').length).toBe(1) // only model select
 
-    // First probe fails / returns still unknown -> explicit "无法探测" (failed), NOT stuck on borrowed options!
+    // First probe REJECTS (RPC failure, D165 guard) -> MUST transition from "pending" to "无法探测" ("failed"), NEVER hang on "探测中…"
     await act(async () => {
-      probe1.resolve({
-        backend: 'kiro-cli',
-        supported: true,
-        canChange: true,
-        reason: 'released',
-        effortKnownForModel: false,
-        model: {
-          current: 'claude-haiku',
-          options: [
-            { value: 'claude-haiku', name: 'claude-haiku' },
-            { value: 'claude-sonnet', name: 'claude-sonnet' },
-          ],
-        },
-      })
+      probe1.reject(new Error('probe rpc timeout'))
       await Promise.resolve()
     })
     await waitFor(() => {
@@ -690,6 +678,240 @@ describe('D163 · UI Reverify Fixes (D161-B pending/failed + D161-C shared cwd/g
         expect(viewRace2.container.querySelector('[data-staged-file-chip]')).not.toBeNull()
       })
       viewRace2.unmount()
+
+      // Part D (D165 guards): Cross-room rollback restores ALL 4 fields (@ pick, replyingAsk quote, error banner, cursorPos),
+      // overlapping double-failure keeps the NEWER draft, AND standalone ChatDetail notifies + restores attachments on cross-chat failure!
+      const botDupB: PanelBotProfile = { id: 'bot-b', name: '评审官', purpose: '同名评审官B', createdAt: 1001, updatedAt: 1001 }
+      const chatDupB: PanelChat = {
+        chatId: 'chat-b', botId: 'bot-b', cwd: '/tmp/ws-b', backend: 'kiro-cli', backendDisplay: 'Kiro CLI',
+        active: true, direct: true, lastActive: 1001, effectiveCapabilities: { image: true, embeddedContext: true },
+      }
+      const groupDup: PanelGroupRecord = {
+        id: 'grp-dup', name: '同名群', hostChatId: 'chat-a',
+        members: [
+          { chatId: 'chat-a', displayName: '评审官' },
+          { chatId: 'chat-b', displayName: '评审官' },
+        ],
+        createdAt: 1000, updatedAt: 1000, decisionCount: 0,
+      }
+      const roomDup = makeRoomSource({ status: 'ready', group: groupDup, entries: [], handoffs: [], hasMore: false })
+      const dupGate1 = deferred<{ readonly wokenChatIds: readonly string[]; readonly skipped: readonly string[] }>()
+      const onPostDup = vi.fn(() => dupGate1.promise)
+
+      // 1) @ pick + cursorPos + error banner restoration across unmount/remount
+      const viewDup1 = render(
+        <GroupRoomView
+          group={groupDup}
+          source={roomDup.source}
+          chats={[chatA, chatDupB]}
+          bots={[botA, botDupB]}
+          tabVisible
+          sourceFor={() => detailA}
+          onPostMessage={onPostDup}
+          onOpenChat={() => {}}
+          onOpenGroupSettings={() => {}}
+          t={t}
+        />,
+      )
+      const taDup1 = viewDup1.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!
+      fireEvent.change(taDup1, { target: { value: '@评', selectionStart: 2 } })
+      await waitFor(() => {
+        expect(viewDup1.container.querySelector('[data-mention-option="chat-b"]')).not.toBeNull()
+      })
+      fireEvent.mouseDown(viewDup1.container.querySelector('[data-mention-option="chat-b"]')!)
+      fireEvent.change(taDup1, { target: { value: '@评审官 检查一下边界', selectionStart: 5 } })
+      fireEvent.click(viewDup1.container.querySelector<HTMLButtonElement>('[data-room-send]')!)
+      await waitFor(() => { expect(taDup1.value).toBe('') })
+      viewDup1.unmount()
+
+      await act(async () => {
+        dupGate1.reject(new Error('dup group post failed'))
+        await Promise.resolve()
+      })
+
+      const resendSpy = vi.fn(async () => ({ wokenChatIds: ['chat-b'], skipped: [] }))
+      const viewDup2 = render(
+        <GroupRoomView
+          group={groupDup}
+          source={roomDup.source}
+          chats={[chatA, chatDupB]}
+          bots={[botA, botDupB]}
+          tabVisible
+          sourceFor={() => detailA}
+          onPostMessage={resendSpy}
+          onOpenChat={() => {}}
+          onOpenGroupSettings={() => {}}
+          t={t}
+        />,
+      )
+      await waitFor(() => {
+        const taDup2 = viewDup2.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!
+        expect(taDup2.value).toBe('@评审官 检查一下边界')
+        expect(taDup2.selectionStart).toBe(5)
+        expect(viewDup2.container.querySelector('[role="alert"]')).not.toBeNull()
+      })
+      // Re-submit restored draft -> explicitMentions MUST still carry `['chat-b']` (disambiguated duplicate Bot)!
+      fireEvent.click(viewDup2.container.querySelector<HTMLButtonElement>('[data-room-send]')!)
+      await waitFor(() => {
+        expect(resendSpy).toHaveBeenCalledTimes(1)
+        expect(resendSpy.mock.calls[0]?.[3]).toEqual(['chat-b'])
+      })
+      viewDup2.unmount()
+
+      // 2) replyingAsk restoration across unmount/remount
+      const askCrossGate = deferred<void>()
+      const viewAsk1 = render(
+        <GroupRoomView
+          group={groupA}
+          source={roomSourceWithDomain}
+          chats={[chatA]}
+          bots={[botA]}
+          tabVisible
+          sourceFor={() => detailA}
+          onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+          onReplyUserAsk={() => askCrossGate.promise}
+          onOpenChat={() => {}}
+          onOpenGroupSettings={() => {}}
+          t={t}
+        />,
+      )
+      await waitFor(() => { expect(viewAsk1.container.querySelector('[data-user-ask-reply="ask-1"]')).not.toBeNull() })
+      fireEvent.click(viewAsk1.container.querySelector('[data-user-ask-reply="ask-1"]')!)
+      await waitFor(() => { expect(viewAsk1.container.querySelector('[data-room-ask-quote="ask-1"]')).not.toBeNull() })
+      const taAsk1 = viewAsk1.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!
+      fireEvent.change(taAsk1, { target: { value: '@评审官 跨群失败的提问回答' } })
+      fireEvent.click(viewAsk1.container.querySelector<HTMLButtonElement>('[data-room-send]')!)
+      await waitFor(() => { expect(taAsk1.value).toBe('') })
+      viewAsk1.unmount()
+      await act(async () => {
+        askCrossGate.reject(new Error('cross ask failed'))
+        await Promise.resolve()
+      })
+      const viewAsk2 = render(
+        <GroupRoomView
+          group={groupA}
+          source={roomSourceWithDomain}
+          chats={[chatA]}
+          bots={[botA]}
+          tabVisible
+          sourceFor={() => detailA}
+          onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+          onReplyUserAsk={async () => {}}
+          onOpenChat={() => {}}
+          onOpenGroupSettings={() => {}}
+          t={t}
+        />,
+      )
+      await waitFor(() => {
+        expect(viewAsk2.container.querySelector('[data-room-ask-quote="ask-1"]')).not.toBeNull()
+        expect(viewAsk2.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!.value).toBe('@评审官 跨群失败的提问回答')
+      })
+      viewAsk2.unmount()
+
+      // 3) Overlapping double failure on SAME group draftKey: first fails before second -> second draft MUST NOT be lost!
+      const overlap1 = deferred<{ readonly wokenChatIds: readonly string[]; readonly skipped: readonly string[] }>()
+      const overlap2 = deferred<{ readonly wokenChatIds: readonly string[]; readonly skipped: readonly string[] }>()
+      const groupOverlap: PanelGroupRecord = { ...groupA, id: 'grp-overlap', name: '重叠失败群' }
+      const roomOverlap = makeRoomSource({ status: 'ready', group: groupOverlap, entries: [], handoffs: [], hasMore: false })
+      const viewOv1 = render(
+        <GroupRoomView
+          group={groupOverlap}
+          source={roomOverlap.source}
+          chats={[chatA]}
+          bots={[botA]}
+          tabVisible
+          sourceFor={() => detailA}
+          onPostMessage={() => overlap1.promise}
+          onOpenChat={() => {}}
+          onOpenGroupSettings={() => {}}
+          t={t}
+        />,
+      )
+      fireEvent.change(viewOv1.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!, { target: { value: '第一条旧草稿' } })
+      fireEvent.click(viewOv1.container.querySelector<HTMLButtonElement>('[data-room-send]')!)
+      await waitFor(() => { expect(viewOv1.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!.value).toBe('') })
+      viewOv1.unmount()
+
+      const viewOv2 = render(
+        <GroupRoomView
+          group={groupOverlap}
+          source={roomOverlap.source}
+          chats={[chatA]}
+          bots={[botA]}
+          tabVisible
+          sourceFor={() => detailA}
+          onPostMessage={() => overlap2.promise}
+          onOpenChat={() => {}}
+          onOpenGroupSettings={() => {}}
+          t={t}
+        />,
+      )
+      fireEvent.change(viewOv2.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!, { target: { value: '第二条新草稿' } })
+      fireEvent.click(viewOv2.container.querySelector<HTMLButtonElement>('[data-room-send]')!)
+      await waitFor(() => { expect(viewOv2.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!.value).toBe('') })
+
+      // First (older) fails first, then second (newer) fails -> composer MUST restore "第二条新草稿" (NEVER clobbered by first)!
+      await act(async () => {
+        overlap1.reject(new Error('first failed'))
+        await Promise.resolve()
+        overlap2.reject(new Error('second failed'))
+        await Promise.resolve()
+      })
+      await waitFor(() => {
+        expect(viewOv2.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!.value).toBe('第二条新草稿')
+      })
+      viewOv2.unmount()
+
+      // 4) Standalone direct chat (ChatDetailBody) cross-chat failure: notifies via `onCrossChatSendFailed` + restores draft, file & error on return!
+      const detailFailGate = deferred<{ readonly direct?: true }>()
+      const onCrossChatSendFailed = vi.fn()
+      const viewDirect1 = render(
+        <ChatDetailBody
+          chatId={chatA.chatId}
+          source={detailA}
+          allowStandaloneDirect
+          tabVisible
+          titleOverride={botA.name}
+          sendMessage={() => detailFailGate.promise}
+          uploadChatFile={async () => uploadedFile}
+          onCrossChatSendFailed={onCrossChatSendFailed}
+          t={t}
+        />,
+      )
+      fireEvent.change(viewDirect1.container.querySelector<HTMLInputElement>('[data-detail-image-input]')!, {
+        target: { files: [new File(['# direct'], 'plan.md', { type: 'text/markdown' })] },
+      })
+      await waitFor(() => { expect(viewDirect1.container.querySelector('[data-staged-file-chip]')).not.toBeNull() })
+      const taD1 = viewDirect1.container.querySelector<HTMLTextAreaElement>('[data-composer-input]')!
+      fireEvent.change(taD1, { target: { value: '独立直聊切走失败草稿' } })
+      fireEvent.click(viewDirect1.container.querySelector<HTMLButtonElement>('[data-composer-submit]')!)
+      await waitFor(() => { expect(taD1.value).toBe('') })
+      viewDirect1.unmount()
+
+      await act(async () => {
+        detailFailGate.reject(new Error('direct offline'))
+        await Promise.resolve()
+      })
+      expect(onCrossChatSendFailed).toHaveBeenCalledWith('评审官')
+
+      const viewDirect2 = render(
+        <ChatDetailBody
+          chatId={chatA.chatId}
+          source={detailA}
+          allowStandaloneDirect
+          tabVisible
+          titleOverride={botA.name}
+          sendMessage={async () => ({ direct: true })}
+          uploadChatFile={async () => uploadedFile}
+          t={t}
+        />,
+      )
+      await waitFor(() => {
+        expect(viewDirect2.container.querySelector<HTMLTextAreaElement>('[data-composer-input]')!.value).toBe('独立直聊切走失败草稿')
+        expect(viewDirect2.container.querySelector('[data-staged-file-chip]')).not.toBeNull()
+        expect(viewDirect2.container.querySelector('[data-composer-error]')).not.toBeNull()
+      })
+      viewDirect2.unmount()
     } finally {
       vi.stubGlobal('FileReader', origFileReader)
     }

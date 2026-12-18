@@ -1968,6 +1968,8 @@ interface PendingRoomRollback {
 
 const pendingRollbackByDraftKey = new Map<string, PendingRoomRollback>()
 const rollbackListenersByDraftKey = new Map<string, Set<() => void>>()
+/** D165: Monotonic per-draftKey send sequence so an older overlapping failure NEVER clobbers a newer send's rollback. */
+const latestSendSeqByDraftKey = new Map<string, number>()
 
 const ROOM_FILE_MAX_BYTES = 10 * 1024 * 1024
 const ROOM_FILE_MAX_COUNT = 4
@@ -5964,7 +5966,15 @@ export function GroupRoomView({
       draftRef.current = pending.draft
       setDraftState(pending.draft)
       writeComposerDraft(key, pending.draft)
+    }
+    if (pending.draft !== '' && draftRef.current === pending.draft) {
       setCursorPos(pending.cursorPos)
+      queueMicrotask(() => {
+        const el = textareaRef.current
+        if (el !== null && el.value === pending.draft) {
+          try { el.setSelectionRange(pending.cursorPos, pending.cursorPos) } catch { /* ignore */ }
+        }
+      })
     }
     if (pending.images.length > 0) setStagedImages(prev => (prev.length === 0 ? pending.images : prev))
     else if (resetAttachmentsWhenEmpty) setStagedImages([])
@@ -6225,7 +6235,10 @@ export function GroupRoomView({
     const savedImages = stagedImages
     const savedFiles = stagedFiles
     const savedExplicitPicks = explicitMentionPicks
+    let sendSeq: number | undefined
     const clearComposerOptimistically = () => {
+      sendSeq = (latestSendSeqByDraftKey.get(savedDraftKey) ?? 0) + 1
+      latestSendSeqByDraftKey.set(savedDraftKey, sendSeq)
       pendingRollbackByDraftKey.delete(savedDraftKey)
       setDraft('')
       setReplyingAsk(undefined)
@@ -6236,11 +6249,19 @@ export function GroupRoomView({
       setExplicitMentionPicks([])
     }
     const restoreComposerOnFailure = (errorDisplay: WorkbenchErrorDisplay | string, needsSettings = false) => {
+      // D165: If a newer send was issued on the same draftKey, drop this stale failure so it NEVER clobbers the newer send's rollback.
+      if (sendSeq !== undefined && latestSendSeqByDraftKey.get(savedDraftKey) !== sendSeq) return
       const stillOnOrigin = mountedRef.current && draftKeyRef.current === savedDraftKey
       if (stillOnOrigin) {
         if (draftRef.current === '') {
           setDraft(savedDraft)
           setCursorPos(savedCursorPos)
+          queueMicrotask(() => {
+            const el = textareaRef.current
+            if (el !== null && el.value === savedDraft) {
+              try { el.setSelectionRange(savedCursorPos, savedCursorPos) } catch { /* ignore */ }
+            }
+          })
         }
         if (savedReplyingAsk !== undefined) setReplyingAsk(prev => prev ?? savedReplyingAsk)
         if (savedImages.length > 0) setStagedImages(prev => (prev.length === 0 ? savedImages : prev))
