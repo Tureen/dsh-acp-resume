@@ -520,9 +520,9 @@ describe('D160 · 2.1.9 Reverify Fixes', () => {
     const textarea = view.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!
     fireEvent.change(textarea, { target: { value: '@甲Kiro @乙Agy 请看这份设计稿' } })
 
-    // Non-blocking partial notice MUST appear, naming both skipped and deliverable bots
+    // D168: Non-blocking split queue hint MUST appear, naming both queued (甲Kiro) and immediate (乙Agy) bots
     await waitFor(() => {
-      const notice = view.container.querySelector('[data-room-steer-attachment-notice]')
+      const notice = view.container.querySelector('[data-room-queue-hint]')
       expect(notice).not.toBeNull()
       expect(notice!.textContent).toContain('甲Kiro')
       expect(notice!.textContent).toContain('乙Agy')

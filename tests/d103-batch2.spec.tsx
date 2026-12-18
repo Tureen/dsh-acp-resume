@@ -576,9 +576,10 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
     const wake = pool.postToGroupRoom(group.id, 'Start long codex turn')
     await waitFor(() => { expect(existsSync(readyCodex)).toBe(true) })
 
-    // Unmentioned post while Codex host is running MUST return `steer-unsupported` (NOT throw `busy`!).
+    // Unmentioned post while Codex host is running MUST degrade to deferred queue (D168, NOT throw `busy`!).
     const implicitCodex = pool.postToGroupRoom(group.id, 'Follow up while codex running')
-    expect(implicitCodex.skipped).toEqual([{ chatId: codexChat.chatId, name: 'CodexBot', reason: 'steer-unsupported' }])
+    expect(implicitCodex.queuedChatIds).toEqual([codexChat.chatId])
+    expect(implicitCodex.post).toBeUndefined()
     expect(implicitCodex.steeredChatIds).toEqual([])
     expect(implicitCodex.wokenChatIds).toEqual([])
     await pool.stopTurn(codexChat.chatId)

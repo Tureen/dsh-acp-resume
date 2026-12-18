@@ -900,14 +900,16 @@ rl.on('line', line => {
         files: [savedFile],
       })
 
-      // AgyBot MUST be steered with the file block; KiroBot MUST be skipped (NOT reject the whole post!)
+      // D168: AgyBot MUST be steered with the file block immediately; KiroBot MUST degrade into deferred queue (zero premature steer!)
       expect(res.steeredChatIds).toContain(agyChatId)
-      expect(res.skipped.some(s => s.chatId === kiroChatId && s.reason.startsWith('file-steer-unsupported'))).toBe(true)
+      expect(res.queuedChatIds).toContain(kiroChatId)
+      expect(res.queued.some(q => q.chatId === kiroChatId && q.reason === 'attachment-steer-unsupported')).toBe(true)
       await waitFor(() => {
         expect(agySteerCalls).toHaveLength(1)
       })
       expect(agySteerCalls[0]!.blocks?.some(b => b.type === 'resource' && b.resource.text.includes('PARTIAL_STEER_158'))).toBe(true)
       expect(kiroSteerCalls).toHaveLength(0)
+      for (const q of res.queued) pool.cancelQueuedSend(q.chatId, q.id)
 
       resolvers.get('agy')?.()
       resolvers.get('kiro')?.()

@@ -37,7 +37,7 @@ export type PanelMethod =
   | 'chatOptions' | 'setChatModel' | 'setChatEffort'
   | 'teamRoles' | 'teamState' | 'setTeam' | 'presetStatus' | 'restoreDispatcher'
   | 'send' | 'steer' | 'start'
-  | 'workbenchStart' | 'workbenchSend' | 'workbenchSteer' | 'workbenchStopChat' | 'workbenchResetChatSession' | 'workbenchClose' | 'workbenchPurge'
+  | 'workbenchStart' | 'workbenchSend' | 'workbenchSteer' | 'workbenchCancelQueued' | 'workbenchAckQueuedDrop' | 'workbenchStopChat' | 'workbenchResetChatSession' | 'workbenchClose' | 'workbenchPurge'
   | 'workbenchChatOptions' | 'workbenchSetChatModel' | 'workbenchSetChatEffort' | 'workbenchBackendOptions'
   | 'workbenchState' | 'workbenchGroupPosts'
   | 'workbenchCreateBot' | 'workbenchUpdateBot' | 'workbenchReadBotMemory' | 'workbenchAppendBotMemory' | 'workbenchStartBotChat' | 'workbenchDeleteBot'
@@ -75,6 +75,13 @@ export function panelChatActionError(
       case 'acp-resume/job-unavailable': return { message: t('composerErrorJobUnavailable'), showOpenOwner: true }
       case 'acp-resume/job-limit': return { message: t('composerErrorJobLimit') }
       case 'acp-resume/chat-busy': return { message: t('composerErrorChatBusy') }
+      case 'acp-resume/queue-limit': {
+        const rawMax = typeof error.details === 'object' && error.details !== null ? Reflect.get(error.details, 'max') : undefined
+        const max = typeof rawMax === 'number' && Number.isFinite(rawMax) ? rawMax : 3
+        const rawName = typeof error.details === 'object' && error.details !== null ? Reflect.get(error.details, 'name') : undefined
+        const target = typeof rawName === 'string' && rawName.trim() !== '' ? rawName.trim() : 'Bot'
+        return { message: t('roomQueueLimitError', { target, max }) }
+      }
       case 'acp-resume/steer-unsupported': return { message: t('composerSteerUnsupported') }
       case 'acp-resume/no-in-flight': return { message: t('composerErrorNoInFlight') }
       case 'acp-resume/workbench-forbidden':
@@ -104,6 +111,13 @@ export function panelChatActionError(
         ...(formatted.detail === undefined ? {} : { detail: formatted.detail }),
       }
     }
+  } else if (typeof error === 'object' && error !== null && Reflect.get(error, 'code') === 'acp-resume/queue-limit') {
+    const details = Reflect.get(error, 'details')
+    const rawMax = typeof details === 'object' && details !== null ? Reflect.get(details, 'max') : undefined
+    const max = typeof rawMax === 'number' && Number.isFinite(rawMax) ? rawMax : 3
+    const rawName = typeof details === 'object' && details !== null ? Reflect.get(details, 'name') : undefined
+    const target = typeof rawName === 'string' && rawName.trim() !== '' ? rawName.trim() : 'Bot'
+    return { message: t('roomQueueLimitError', { target, max }) }
   } else if (hasStructuredStartError(error)) {
     const formatted = formatWorkbenchActionError(error, t)
     return {
@@ -555,13 +569,13 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
     }
   }
 
-  /** Steer an in-flight turn on an isolated standalone workbench chat (D96), then refresh. */
+  /** Steer an in-flight turn on an isolated standalone workbench chat (D96/D168), then refresh. */
   async workbenchSteer(
     chatId: string,
     message: string,
     images?: readonly import('./face.ts').PanelGroupPostImage[],
     files?: readonly import('./face.ts').PanelGroupPostFile[],
-  ): Promise<{ readonly queued: boolean; readonly messageId?: string }> {
+  ): Promise<{ readonly queued: boolean; readonly messageId?: string; readonly deferredQueue?: true; readonly queuedItem?: import('./face.ts').PanelQueuedSend }> {
     try {
       const result = await callPanel(this.rpc, 'workbenchSteer', {
         chatId,
@@ -570,7 +584,7 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
         ...(files !== undefined && files.length > 0 ? { files } : {}),
       })
       return typeof result === 'object' && result !== null && typeof Reflect.get(result, 'queued') === 'boolean'
-        ? result as { readonly queued: boolean; readonly messageId?: string }
+        ? result as { readonly queued: boolean; readonly messageId?: string; readonly deferredQueue?: true; readonly queuedItem?: import('./face.ts').PanelQueuedSend }
         : { queued: true }
     } finally {
       this.quietPolls = 0

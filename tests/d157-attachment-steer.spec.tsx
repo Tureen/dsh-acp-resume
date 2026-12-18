@@ -277,16 +277,24 @@ describe('D157 · Attachment & Image Steer by Capability + Proactive Pre-Send No
         base64: Buffer.from('# Design Spec', 'utf8').toString('base64'),
       })
 
-      // ① kiro running + file -> rejects with GroupFileSteerUnsupportedError
-      expect(() => fx.pool.postToGroupRoom(fx.groupId, '@KiroBot 结合这份设计稿改一下', { files: [savedFile] }))
-        .toThrow(GroupFileSteerUnsupportedError)
+      // ① kiro running + file -> D168 degrades to deferred queue (ZERO steer calls leaked!)
+      const kiroQueued = fx.pool.postToGroupRoom(fx.groupId, '@KiroBot 结合这份设计稿改一下', { files: [savedFile] })
+      expect(kiroQueued.queuedChatIds).toEqual([fx.kiroChatId])
+      expect(kiroQueued.steeredChatIds).toEqual([])
+      expect(kiroQueued.post).toBeUndefined()
+      expect(kiroQueued.queued[0]?.reason).toBe('attachment-steer-unsupported')
 
-      // ③ lingee running + file -> rejects with GroupFileSteerUnsupportedError
-      expect(() => fx.pool.postToGroupRoom(fx.groupId, '@LingeeBot 结合这份设计稿改一下', { files: [savedFile] }))
-        .toThrow(GroupFileSteerUnsupportedError)
+      // ③ lingee running + file -> D168 degrades to deferred queue (ZERO steer calls leaked!)
+      const lingeeQueued = fx.pool.postToGroupRoom(fx.groupId, '@LingeeBot 结合这份设计稿改一下', { files: [savedFile] })
+      expect(lingeeQueued.queuedChatIds).toEqual([fx.lingeeChatId])
+      expect(lingeeQueued.steeredChatIds).toEqual([])
+      expect(lingeeQueued.post).toBeUndefined()
+      expect(lingeeQueued.queued[0]?.reason).toBe('attachment-steer-unsupported')
 
       // ZERO steer calls leaked to kiro or lingee
       expect(fx.steerCalls).toHaveLength(0)
+      fx.pool.cancelQueuedSend(fx.kiroChatId, kiroQueued.queued[0]!.id)
+      fx.pool.cancelQueuedSend(fx.lingeeChatId, lingeeQueued.queued[0]!.id)
     } finally {
       fx.releasePrompts()
     }
@@ -344,9 +352,12 @@ describe('D157 · Attachment & Image Steer by Capability + Proactive Pre-Send No
         width: 1,
         height: 1,
       })
-      expect(() => fx.pool.postToGroupRoom(fx.groupId, '@KiroBot 看图', { images: [savedImg] }))
-        .toThrow(GroupImageSteerUnsupportedError)
+      const kiroImgQueued = fx.pool.postToGroupRoom(fx.groupId, '@KiroBot 看图', { images: [savedImg] })
+      expect(kiroImgQueued.queuedChatIds).toEqual([fx.kiroChatId])
+      expect(kiroImgQueued.steeredChatIds).toEqual([])
+      expect(kiroImgQueued.post).toBeUndefined()
       expect(fx.steerCalls).toHaveLength(0)
+      fx.pool.cancelQueuedSend(fx.kiroChatId, kiroImgQueued.queued[0]!.id)
     } finally {
       fx.releasePrompts()
     }
@@ -415,28 +426,28 @@ describe('D157 · Attachment & Image Steer by Capability + Proactive Pre-Send No
     const fileInput = container.querySelector<HTMLInputElement>('[data-room-image-input]')!
     fireEvent.change(fileInput, { target: { files: [new File(['hello'], 'design.md', { type: 'text/markdown' })] } })
 
-    // ④ Proactive pre-send notice MUST appear IMMEDIATELY naming Kiro CLI, BEFORE clicking Send!
+    // ④ D168: Proactive non-blocking pre-send queue hint MUST appear IMMEDIATELY naming KiroBot, BEFORE clicking Send!
     await waitFor(() => {
-      const notice = container.querySelector('[data-room-steer-attachment-notice]')
+      const notice = container.querySelector('[data-room-queue-hint]')
       expect(notice).not.toBeNull()
-      expect(notice!.textContent).toContain('Kiro CLI')
-      expect(notice!.textContent).toContain('不支持')
+      expect(notice!.textContent).toContain('KiroBot')
+      expect(notice!.textContent).toContain('排队')
     })
 
-    // Switching target to `@AgyBot` (running, steerWithAttachments: true) -> proactive notice disappears!
+    // Switching target to `@AgyBot` (running, steerWithAttachments: true) -> proactive queue hint disappears (true steer)!
     const textarea = container.querySelector<HTMLTextAreaElement>('[data-room-input]')!
     fireEvent.change(textarea, { target: { value: '@AgyBot 看看这份设计稿' } })
     await waitFor(() => {
-      expect(container.querySelector('[data-room-steer-attachment-notice]')).toBeNull()
+      expect(container.querySelector('[data-room-queue-hint]')).toBeNull()
     })
 
-    // ⑤ Switch back to `@KiroBot` + attach an image -> proactive image steer notice appears immediately!
+    // ⑤ Switch back to `@KiroBot` + attach an image -> proactive queue hint appears immediately!
     fireEvent.change(textarea, { target: { value: '@KiroBot 看图' } })
     fireEvent.change(fileInput, { target: { files: [new File([Uint8Array.from([137, 80, 78, 71])], 'shot.png', { type: 'image/png' })] } })
     await waitFor(() => {
-      const notice = container.querySelector('[data-room-steer-attachment-notice]')
+      const notice = container.querySelector('[data-room-queue-hint]')
       expect(notice).not.toBeNull()
-      expect(notice!.textContent).toContain('Kiro CLI')
+      expect(notice!.textContent).toContain('KiroBot')
     })
   })
 
@@ -472,11 +483,13 @@ describe('D157 · Attachment & Image Steer by Capability + Proactive Pre-Send No
     const fileInput = container.querySelector<HTMLInputElement>('[data-detail-image-input]')!
     fireEvent.change(fileInput, { target: { files: [new File(['hello'], 'a.md', { type: 'text/markdown' })] } })
 
-    // Proactive notice MUST appear BEFORE clicking Send!
+    // D168: Standalone direct running kiro + staged file switches composer to non-blocking `queue` mode with proactive hint!
     await waitFor(() => {
-      const notice = container.querySelector('[data-detail-steer-attachment-notice]')
-      expect(notice).not.toBeNull()
-      expect(notice!.textContent).toContain('Kiro CLI')
+      const composer = container.querySelector('[data-detail-composer]')
+      expect(composer?.getAttribute('data-composer-mode')).toBe('queue')
+      const hint = container.querySelector('[data-composer-hint]')
+      expect(hint).not.toBeNull()
+      expect(hint!.textContent).toContain('排队')
     })
   })
 })

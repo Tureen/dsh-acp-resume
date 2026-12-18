@@ -35,7 +35,7 @@
 修订(2026-11-04,D19):工具增至五个,新增 `acp_chat_steer`(给在途轮插话,标并发安全)。
 修订(2026-11-04,D17):宿主装有 jobs 服务(`ctx.jobs`)时,`acp_chat_send` 不再等整轮回答,改为把这一轮注册成后台任务(job),立即返回 jobId;回答流式写进该 job 的输出,完成通知由宿主的 tool-jobs 在会话内送达,模型用 `job_output` 读、`job_kill` 停。无 jobs 服务时 send 保持原同步语义。其余三个工具不变。
 
-## D6 池语义(2026-11-04;同日按六维评审修订,见 D16;2026-11-09 重复失败恢复修订;2026-11-18 load 拒绝收窄)
+## D6 池语义(2026-11-04;同日按六维评审修订,见 D16;2026-11-09 重复失败恢复修订;2026-11-18 load 拒绝收窄;2026-12-18 人类面板显式排队窄口修订,见 D168)
 
 **本次修订背景(2026-11-09):** 今天网络切换后，4 个 kiro 远端会话都能成功 `session/load`，但每次 prompt 约 8 秒后传输断开并以 `stopReason=error` 结算。原规则只会在协议级 load 拒绝时新开会话，这类「能加载、一用就崩」的会话会无限重试同一个远端会话，只能人工 purge；上述 4 个会话已人工清理。
 
@@ -65,6 +65,8 @@
 修订(2026-12-01,D54 探针):kiro-cli 3.8.0 对**已删除**的会话执行 `session/load` 会成功并悄悄新建一个同 id 的空会话——因此「协议级 load 拒绝且能认出会话不存在才降级新会话」这条分支在该版本**永远走不到**;这也是远端删除必须与本地删除绑定的原因(只删远端会让下一次 send 接上空会话而不报错)。
 
 修订(2026-12-08,D90 角色多实例):注册表 `rosters` 节条目仅新增可选字段 `instance?: string`,文件版本仍为 `version: 1`,缺省实例写盘省略 `instance`,既有单实例注册表读写逐字节不变;角色供给单飞锁 `roleKey` 与花名册路由键扩为 `(ownerSessionId, team, role, instance)`。
+
+修订(2026-12-18,D168 人类面板显式排队窄口):池层 `send()` 仍严格守单飞、绝不静默排队;**`acp_chat_send` 模型工具、D17 后台 job 与 D22 等待门保持 100% 不变**（在途必拒）。仅在人类面板交互路径（群房间 `postToGroupRoom`、专注直聊/独立直聊 `workbenchSteer`）遇到「运行中且当前轮无法真插话」（带附件而后端 `steerWithAttachments !== true`，或 `steerMode === 'unsupported'` 如 Codex）时，开放有界内存待发队列（每会话上限 3 条、UI 队列条可取消/编辑回填、仅在 `stopReason === 'completed'` 结算后且先完成 `dirtyMcpChats` 轮换再按条顺序发出；`error`/`aborted`/手动停止一律熔断清空并退回草稿）。纯文字在支持真插话的后端（kiro/lingee/agy）继续优先真插话，永不降级排队。
 ## D7 session/load 参数形状(2026-11-03 实测)
 
 kiro-cli 2.29(v2 引擎):`session/load {sessionId, cwd, mcpServers:[]}` 实测可用;`session/list` v2 无(v3 才有)。重连必须回放原 cwd。
@@ -2485,3 +2487,13 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
   1. **明确 4 条件归属，撤销 `!busy` 排除**：保留三条产品/安全红线条件（`direct === true`、空 `ownerSessionId` 守 D44/D96/D99 主会话隐私隔离、未归属他组守 D106 单组归属）；撤销 `!this.live.get(entry.chatId)?.busy` 排除——未入组 Bot 无论空闲还是正在运行，首次入组一律直接接管其现有独立直聊 `chatId`。运行中入组时沿用既有 `scheduleMcpRefresh({ revokeNow: false })` → `dirtyMcpChats` 安全机制：当前轮不被打断继续跑完，结算后自动轮换连接并接入群组 MCP 上下文。
   2. **所有入组弹窗透明披露会话处置**：未入组 Bot 入组确认弹窗（`MainMonitor` 与 `GroupSettingsModal`）按状态区分明确文案——空闲接管、运行中直接接管（明示不会新建空白会话、本轮跑完后自动接入群组协作）、无会话新建、跨组 Fork；快速直聊「转为 Bot 并加入组」在 `CreateBotModal` 顶部明示将新建独立 Bot 与全新会话、原快速直聊记录保留不带入。
   3. **注册表纯加法溯源（向后兼容，不碰存量遗留数据）**：`GroupMember` 新增可选字段 `joinedFromChatId` / `joinDisposition`（`'taken-over' | 'created-fresh' | 'forked'`）/ `joinSkipReason`（`'forked-from-group' | 'no-existing-session' | 'owner-bound' | 'non-direct'`），`addGroupBot` 与 `workbenchAddGroupBot` 同步回传；专注直聊顶栏 `⋯` 菜单「查看入组前的对话（只读）」继续展示存量未入组遗留会话及 `joinedFromChatId` 指向的旧会话。
+
+### D168 · 插话不支持时降级为显式待发队列（2026-12-18，2.1.12，修订 D6 / D100 / D157 / D158）
+- **依据**：详见设计文档 `docs/design/D168-QUEUED-STEER-FALLBACK.md`；五项设计决策经用户授权由主设计拍板。
+- **决策**：
+  1. **可见形态（方案 A · 宿主内存显式待发队列 + 输入框上方队列条）**：不把未发出的消息提前写入群流或轮日志，彻底杜绝「流里假气泡」和取消留鬼帖；消息实际发出那一刻才以派发时间戳落流，输入框上方用紧凑队列条明示待发项并提供 `[编辑]`（取消并把原文+附件回填输入框）与 `[取消]`。
+  2. **多条排队策略（单会话上限 3 条、逐条分轮顺序发出）**：`QUEUED_SEND_MAX_PER_CHAT = 3`，超限抛出 `QueuedSendLimitError` / `acp-resume/queue-limit` 且保留已有 3 条；不做多条合并，确保每条消息保留各自附件、因果回复与独立轮边界。
+  3. **异常与手动停止处理（熔断清空 + 回填草稿 + 醒目提示）**：在途轮以 `error` / `aborted` 结算或用户调用 `stopTurn`、成员被移出、群被解散时，宿主立即清空对应队列并挂出 `QueuedDropNotice`（不自动派发）；UI 自动把被撤回的消息正文与附件回填回输入框及 `localStorage` 草稿，同时展示明确原因横幅并确认回执。应用重启 / `disposeAll` 清空内存队列，避免重启后悄悄补发过时消息。
+  4. **多目标 `@A @B` 行为（拆分执行）**：能立即真插话的 A 立刻执行真插话并写入面向 A 的流帖，不支持本次插话的 B 进入待发队列；队列条标注 `B：待发`，状态条明示拆分结果，B 本轮正常结算后自动发出面向 B 的消息。
+  5. **D6 修订范围（仅人类面板窄口，模型工具严守单飞）**：仅群房间 `postToGroupRoom` 与工作台直聊 `workbenchSteer` 走降级排队；`acp_chat_send` 模型工具、D17 后台 job、D22 等待门与 1.x 右侧栏 `panel.steer` 保持 100% 不变。触发前仍坚持「真插话优先」红线：kiro / lingee / agy 纯文字继续真插话，agy 带附件继续真插话；仅在 `send()` 外层释放 `sendClaims` 后、先完成 `dirtyMcpChats` 进程轮换（若有）且早于 `armIdle` 时自动排空队首。
+
