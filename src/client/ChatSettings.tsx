@@ -50,8 +50,16 @@ function SettingsForm({ chat, actions, t }: Props) {
   const running = !!chat.inFlight || (data?.reason === 'running' && readAt.current === chat.lastActive)
   useEffect(() => {
     let mounted = true
-    latest.current.actions.read(chat.chatId).then(value => { if (mounted) setData(value) },
-      cause => { if (mounted) setError(panelActionError(cause, latest.current.t)) })
+    latest.current.actions.read(chat.chatId).then(value => {
+      if (!mounted) return
+      setData(value)
+      if (value.effortKnownForModel === false) {
+        latest.current.actions.read(chat.chatId, { probe: true }).then(
+          probed => { if (mounted) setData(probed) },
+          () => { /* keep initial fallback options */ },
+        )
+      }
+    }, cause => { if (mounted) setError(panelActionError(cause, latest.current.t)) })
     return () => { mounted = false }
   }, [chat.chatId])
 
@@ -61,7 +69,14 @@ function SettingsForm({ chat, actions, t }: Props) {
     try {
       await actions.change(chat.chatId, field, value)
       readAt.current = chat.lastActive
-      setData(await actions.read(chat.chatId))
+      const next = await actions.read(chat.chatId)
+      setData(next)
+      if (field === 'model' && next.effortKnownForModel === false) {
+        actions.read(chat.chatId, { probe: true }).then(
+          probed => { setData(probed) },
+          () => { /* keep initial fallback options */ },
+        )
+      }
     } catch (cause) { setError(panelActionError(cause, t)) }
     finally { setSaving(false) }
   }

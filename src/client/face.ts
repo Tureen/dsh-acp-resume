@@ -792,7 +792,7 @@ export interface BackendStatusSourceFace extends Observable<BackendStatusView> {
 
 /** What the sidebar slot injects before the renderer binds `hooks`. */
 export interface ChatSettingsActions {
-  read(chatId: string): Promise<import('../chat-options.ts').ChatOptions>
+  read(chatId: string, options?: { readonly probe?: boolean }): Promise<import('../chat-options.ts').ChatOptions>
   change(chatId: string, field: 'model' | 'effort', value: string): Promise<void>
 }
 

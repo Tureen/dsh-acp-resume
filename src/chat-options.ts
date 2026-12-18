@@ -20,6 +20,8 @@ export interface ChatOptions extends SessionChoices {
   readonly canChange: boolean
   /** True for a released chat whose backend has neither another live connection nor a cached catalog yet (D48). */
   readonly choicesUnknown?: true
+  /** False when a released chat's selected model has no cached per-model effort entry yet; triggers an on-demand probe (D161). */
+  readonly effortKnownForModel?: boolean
   readonly reason?: 'released' | 'running' | 'changing' | 'codex session-level switch is not available yet'
 }
 

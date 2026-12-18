@@ -907,10 +907,11 @@ export class AcpResumePanelService extends TypertRemoteService {
     }
   }
 
-  /** Read the reported options available to this seat without calling the backend. */
+  /** Read the reported options available to this seat (with optional on-demand `probe` for released chats, D161). */
   @Remote
-  chatOptions(chatId: string, sessionId?: string): ChatOptions {
-    return this.pool.chatOptions(this.ownedChat(chatId, sessionId))
+  chatOptions(chatId: string, sessionId?: string, probe?: boolean): ChatOptions | Promise<ChatOptions> {
+    const id = this.ownedChat(chatId, sessionId)
+    return probe === true ? this.pool.probeChatOptions(id) : this.pool.chatOptions(id)
   }
 
   /** Change the model on the existing idle connection and wait for backend confirmation. */
@@ -1110,10 +1111,11 @@ export class AcpResumePanelService extends TypertRemoteService {
     return await this.pool.remove(id, remote === true ? { remote: true } : {})
   }
 
-  /** Read available model/effort options for an isolated standalone workbench chat (D96). */
+  /** Read available model/effort options for an isolated standalone workbench chat (with optional on-demand `probe`, D96/D161). */
   @Remote
-  workbenchChatOptions(chatId: string): ChatOptions {
-    return this.pool.chatOptions(this.workbenchChat(chatId))
+  workbenchChatOptions(chatId: string, probe?: boolean): ChatOptions | Promise<ChatOptions> {
+    const id = this.workbenchChat(chatId)
+    return probe === true ? this.pool.probeChatOptions(id) : this.pool.chatOptions(id)
   }
 
   /** Read backend-level model/effort catalog (scoped to optional `model`, with optional on-demand `probe`, 1.9.3 / D135, owner-only). */

@@ -95,6 +95,8 @@ import {
   SECONDARY_ROW_TEXT_STYLE,
   SectionHeading,
   Tag,
+  WORKBENCH_MODAL_CONTENT_CLASS,
+  WORKBENCH_MODAL_DIALOG_CLASS,
   shortOwner,
   type MenuEntry,
 } from './panel-chrome.tsx'
@@ -928,7 +930,19 @@ const styles = {
     minWidth: 0,
   },
   workbenchSectionHead: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 4,
     padding: '2px 4px',
+  },
+  sectionAddBtn: {
+    width: 22,
+    height: 22,
+    minWidth: 22,
+    padding: 0,
+    flex: 'none',
+    color: 'var(--dsw-alias-label-secondary)',
   },
   newMenuWrap: {
     display: 'flex',
@@ -1583,7 +1597,13 @@ function WorkbenchNewMenu({
             title={t('workbenchNewMenuAria')}
             aria-haspopup="menu"
             aria-expanded={open}
-            onClick={() => { setOpen(v => !v) }}
+            onClick={() => {
+              setOpen(v => {
+                const next = !v
+                if (next) void backendStatus?.refreshIfStale?.()
+                return next
+              })
+            }}
           >
             {compact ? (
               <IconPlusOutlineRegular size={14} />
@@ -1600,6 +1620,109 @@ function WorkbenchNewMenu({
         )}
       />
     </div>
+  )
+}
+
+/**
+ * Inline `+` menu button placed directly on the left-rail "Quick direct chats" section header (D161):
+ * reuses the exact same backend + workspace menu as `WorkbenchNewMenu`'s Quick Direct submenu so
+ * users looking at the Quick Direct section can start a new direct chat in one click.
+ */
+function QuickDirectSectionNewButton({
+  backendStatus,
+  onQuickDirect,
+  pickDirectory,
+  busy,
+  t,
+}: {
+  readonly backendStatus?: BackendStatusSourceFace
+  readonly onQuickDirect: (options?: { readonly backend?: string; readonly cwd?: string }) => void
+  readonly pickDirectory?: () => Promise<string | null>
+  readonly busy: boolean
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [open, setOpen] = useState(false)
+  const [cwd, setCwd] = useState<string | undefined>(() => readSavedCwd())
+
+  const backendStore = open && backendStatus !== undefined ? backendStatus : NO_BACKENDS_STORE
+  const backendView = useSyncExternalStore(backendStore.subscribe, backendStore.getSnapshot)
+
+  const handlePickCwd = useCallback(async () => {
+    setOpen(false)
+    if (!pickDirectory) return
+    const picked = await pickDirectory().catch(() => null)
+    if (typeof picked === 'string' && picked.trim() !== '') {
+      const next = picked.trim()
+      setCwd(next)
+      saveCwd(next)
+      setOpen(true)
+    }
+  }, [pickDirectory])
+
+  const items = useMemo((): readonly MenuEntry[] => {
+    const backendEntries = buildDirectChatMenuEntries({ backendView, unprovisionedRoles: [], t })
+    const cwdEntry: readonly MenuEntry[] = pickDirectory !== undefined
+      ? [
+          ...(backendEntries.length > 0 ? [{ type: 'separator' as const, id: 'sep-qd-cwd' }] : []),
+          {
+            id: NEW_MENU_PICK_CWD_ID,
+            label: t('workbenchWorkspaceMenuItem', {
+              path: cwd === undefined ? t('workbenchWorkspaceDefault') : shortenDisplayPath(cwd),
+            }),
+          },
+        ]
+      : []
+    return [...backendEntries, ...cwdEntry]
+  }, [backendView, cwd, pickDirectory, t])
+
+  const handleSelect = useCallback((id: string) => {
+    if (id === NEW_MENU_PICK_CWD_ID) {
+      void handlePickCwd()
+      return
+    }
+    const choice = parseDirectChatMenuChoice(id)
+    if (choice !== undefined && choice.role === undefined) {
+      setOpen(false)
+      const opts = {
+        ...(choice.backend === undefined ? {} : { backend: choice.backend }),
+        ...(cwd === undefined ? {} : { cwd }),
+      }
+      onQuickDirect(Object.keys(opts).length === 0 ? undefined : opts)
+    }
+  }, [cwd, handlePickCwd, onQuickDirect])
+
+  return (
+    <Menu
+      open={open}
+      onClose={() => { setOpen(false) }}
+      portal
+      autoFocus
+      align="end"
+      items={items}
+      onSelect={handleSelect}
+      anchor={(
+        <Button
+          size="sm"
+          variant="ghost"
+          style={styles.sectionAddBtn}
+          disabled={busy}
+          data-quick-direct-new=""
+          aria-label={t('workbenchQuickDirectNew')}
+          title={t('workbenchQuickDirectNew')}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={() => {
+            setOpen(v => {
+              const next = !v
+              if (next) void backendStatus?.refreshIfStale?.()
+              return next
+            })
+          }}
+        >
+          <IconPlusOutlineRegular size={13} />
+        </Button>
+      )}
+    />
   )
 }
 
@@ -3016,7 +3139,7 @@ function MainMonitorView({
           <p style={styles.notice}>{t('loading')}</p>
         ) : snapshot.status === 'error' && !hasAnyRailItem ? (
           <p role="alert" style={styles.error}>{t('loadFailed', { message: snapshot.error ?? '' })}</p>
-        ) : !hasAnyRailItem ? (
+        ) : !hasAnyRailItem && !(d100Enabled && showD100NewMenu) ? (
           <p style={styles.notice} data-workbench-empty="">{t(d100Enabled ? 'workbenchEmptyRailHint' : 'monitorEmpty')}</p>
         ) : d100Enabled ? (
           <div style={styles.listScroll}>
@@ -3082,12 +3205,23 @@ function MainMonitorView({
                     <ul style={styles.list}>{filteredUngroupedBots.map(renderBotRow)}</ul>
                   </section>
                 ) : null}
-                {filteredQuickDirectChats.length > 0 ? (
+                {filteredQuickDirectChats.length > 0 || (!searching && showD100NewMenu) ? (
                   <section style={styles.workbenchSection} data-workbench-section="quick-direct">
                     <div style={styles.workbenchSectionHead}>
                       <SectionHeading title={t('workbenchSectionQuickDirect')} aside={filteredQuickDirectChats.length} />
+                      {showD100NewMenu ? (
+                        <QuickDirectSectionNewButton
+                          backendStatus={backendStatus}
+                          onQuickDirect={handleQuickDirect}
+                          pickDirectory={pickDirectory}
+                          busy={quickStarting}
+                          t={t}
+                        />
+                      ) : null}
                     </div>
-                    <ul style={styles.list}>{filteredQuickDirectChats.map(chat => renderRow(chat, false))}</ul>
+                    {filteredQuickDirectChats.length > 0 ? (
+                      <ul style={styles.list}>{filteredQuickDirectChats.map(chat => renderRow(chat, false))}</ul>
+                    ) : null}
                   </section>
                 ) : null}
                 {filteredOtherChats.length > 0 ? (
@@ -3457,6 +3591,8 @@ function MainMonitorView({
               <Modal
                 open={pendingJoinGroup !== undefined}
                 tone="warning"
+                className={WORKBENCH_MODAL_DIALOG_CLASS}
+                contentClassName={WORKBENCH_MODAL_CONTENT_CLASS}
                 onClose={() => {
                   if (!joiningGroup) {
                     setPendingJoinGroup(undefined)

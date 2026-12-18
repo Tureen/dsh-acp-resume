@@ -554,9 +554,9 @@ const MARKDOWN_COMPACT_CSS = `
 .acp-room-process-btn:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
 .acp-room-activity-link:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .acp-file-preview-modal { width: min(680px, 92vw) !important; max-width: min(680px, 92vw) !important; }
-.${WORKBENCH_MODAL_DIALOG_CLASS} { width: min(440px, calc(100vw - 48px)) !important; max-height: min(85vh, 760px) !important; gap: 12px !important; padding: 0 0 18px !important; }
+.${WORKBENCH_MODAL_DIALOG_CLASS} { width: min(440px, calc(100vw - 48px)) !important; max-height: min(100%, 85vh, 760px) !important; gap: 12px !important; padding: 0 0 18px !important; }
 .${WORKBENCH_MODAL_CONTENT_CLASS} { flex: 1 1 auto; min-height: 0; overflow: hidden; }
-.${WORKBENCH_MODAL_CONTENT_CLASS} > :first-child { flex-shrink: 0; }
+.${WORKBENCH_MODAL_CONTENT_CLASS} > :not(:last-child) { flex-shrink: 0; }
 .${WORKBENCH_MODAL_CONTENT_CLASS} > :last-child { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 4px; }
 .${WORKBENCH_MODAL_DIALOG_CLASS} > :last-child { flex-shrink: 0; padding-top: 12px !important; border-top: 0.5px solid var(--dsw-alias-border-l1); }
 .acp-kanban-more-btn { opacity: 0.65; transition: opacity 120ms ease; }

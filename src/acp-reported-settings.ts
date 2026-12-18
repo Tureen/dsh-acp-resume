@@ -85,6 +85,9 @@ export function mergeSessionChoices(prev: SessionChoices | undefined, next: Sess
     ...(prev?.effortByModel ?? {}),
     ...(next.effortByModel ?? {}),
   }
+  if (prev?.model?.current !== undefined && prev.effort !== undefined && mergedMap[prev.model.current] === undefined) {
+    mergedMap[prev.model.current] = prev.effort
+  }
   if (next.model?.current !== undefined && next.effort !== undefined && mergedMap[next.model.current] === undefined) {
     mergedMap[next.model.current] = next.effort
   }

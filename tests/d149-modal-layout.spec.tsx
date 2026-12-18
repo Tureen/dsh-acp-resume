@@ -118,7 +118,7 @@ describe('Workbench Modal Layout & Overflow Hardening (2.1.7)', () => {
     // Injected CSS caps modal height at min(85vh, 760px) and scrolls body while pinning footer
     const styleEl = document.head.querySelector(`style[${COMPACT_STYLE_ATTR}]`)
     expect(styleEl?.textContent).toContain(`.${WORKBENCH_MODAL_DIALOG_CLASS}`)
-    expect(styleEl?.textContent).toContain('max-height: min(85vh, 760px)')
+    expect(styleEl?.textContent).toContain('max-height: min(100%, 85vh, 760px)')
     expect(styleEl?.textContent).toContain('overflow-y: auto')
 
     const dialog = container.querySelector('[role="dialog"]') as HTMLElement
