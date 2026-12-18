@@ -314,7 +314,7 @@ describe('D139 · Send-Path Error Diagnostics (Bot Settings -> Cloud + Version G
     const grp = pool.createGroup({ name: '旧版组', hostChatId: chat.chatId, members: [{ chatId: chat.chatId }] })
     let hostCaught: unknown
     try {
-      panel.workbenchPostGroupMessage(grp.id, 'hello old group')
+      await panel.workbenchPostGroupMessage(grp.id, 'hello old group')
     } catch (err: unknown) {
       hostCaught = err
     }
@@ -324,7 +324,7 @@ describe('D139 · Send-Path Error Diagnostics (Bot Settings -> Cloud + Version G
     expect(formatWorkbenchActionError(new PanelRemoteError(hostRemote.code, hostRemote.message, hostRemote.details), t).summary).toContain('≥ 0.2.7')
 
     // Group room explicit @mention send via diagnoseMemberSendability skips with ≥ 0.2.7 (NOT busy)
-    const res = panel.workbenchPostGroupMessage(grp.id, '@Lingee-old hello old group')
+    const res = await panel.workbenchPostGroupMessage(grp.id, '@Lingee-old hello old group')
     expect(res.wokenChatIds.length).toBe(0)
     expect(res.skipped.length).toBe(1)
     expect(res.skipped[0]!.reason).toContain('≥ 0.2.7')

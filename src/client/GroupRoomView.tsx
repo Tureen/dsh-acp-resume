@@ -111,6 +111,7 @@ import {
   upsertQueuedBackups,
   type QueuedItemPayload,
 } from './queued-draft-backup.ts'
+import { rememberRestoredAttachments, useRestoredAttachmentsDraft } from './restored-attachments.ts'
 import { toolIcon, TurnBlocks, type ViewBlock } from './turn-blocks.tsx'
 import type {
   ChatSettingsActions,
@@ -6305,9 +6306,10 @@ export function GroupRoomView({
     return undefined
   }, [imageTargetMembers, t])
 
-  // D168 / D169: Proactive non-blocking pre-send notice whenever an active running target cannot accept a live steer
-  // (e.g. staged attachments on `_session/steer` backends, `steer === 'unsupported'`, or unknown-capability custom ACP)
-  // and will degrade to the explicit deferred send queue instead of rejecting. Ask replies never enqueue.
+  // D168 / D171: Proactive non-blocking pre-send notice whenever an active running target cannot accept a live steer
+  // (staged attachments on `_session/steer` backends, or `steer === 'unsupported'`) and will degrade to the explicit
+  // deferred send queue instead of rejecting. Text to an unknown-capability target is steered once first (D171).
+  // Ask replies never enqueue.
   const queuePreSendNotice = useMemo<string | undefined>(() => {
     if (replyingAsk !== undefined) return undefined
     const hasFiles = stagedFiles.length > 0
@@ -6315,6 +6317,7 @@ export function GroupRoomView({
     const hasAttachments = hasFiles || hasImages
     const willQueue: ResolvedRoomMember[] = []
     const willQueueByAttachment: ResolvedRoomMember[] = []
+    const willProbe: ResolvedRoomMember[] = []
     const deliverable: ResolvedRoomMember[] = []
     for (const member of imageTargetMembers) {
       const running = member.chat.inFlight !== undefined || optimisticPending.has(member.chatId)
@@ -6323,15 +6326,18 @@ export function GroupRoomView({
         continue
       }
       const attachmentNeedsQueue = hasAttachments && member.chat.steerWithAttachments !== true
-      const steerUnsupported = member.chat.steer === 'unsupported' || member.chat.steer === 'unknown'
+      const steerUnsupported = member.chat.steer === 'unsupported'
       if (attachmentNeedsQueue || steerUnsupported) {
         willQueue.push(member)
         if (attachmentNeedsQueue) willQueueByAttachment.push(member)
       } else {
+        if (member.chat.steer === 'unknown') willProbe.push(member)
         deliverable.push(member)
       }
     }
-    if (willQueue.length === 0) return undefined
+    if (willQueue.length === 0) {
+      return willProbe.length > 0 ? t('roomQueueHintProbe', { targets: willProbe.map(m => m.name).join('、') }) : undefined
+    }
     const queuedNames = willQueue.map(m => m.name).join('、')
     if (deliverable.length > 0) {
       return t('roomQueueHintMixed', {
@@ -6384,6 +6390,12 @@ export function GroupRoomView({
   // D169: Mirror live host queued items into localStorage backup so DSH restart/reload can recover unsent items.
   const observedHostQueuedIdsRef = useRef<Set<string>>(new Set())
   const pendingSyncQueuedIdsRef = useRef<Set<string>>(new Set())
+  // D171: reset per room BEFORE the mirror below repopulates (effects run in declaration order). Clearing after it
+  // wiped items already queued at mount, so one cancelled elsewhere was later "recovered" into the composer.
+  useEffect(() => {
+    observedHostQueuedIdsRef.current.clear()
+    pendingSyncQueuedIdsRef.current.clear()
+  }, [focusChatId, group.id])
   useEffect(() => {
     if (visibleQueuedSends.length > 0) {
       for (const q of visibleQueuedSends) {
@@ -6423,20 +6435,25 @@ export function GroupRoomView({
   const applyItemsToComposer = useCallback((
     items: readonly QueuedItemPayload[],
     mode: 'replace' | 'merge',
+    attachmentsOnly = false,
   ) => {
     const merged = mergeQueuedItemsToDraft(items)
-    const nextText = mode === 'merge' && draftRef.current.trim() !== ''
-      ? (merged.text !== '' ? `${draftRef.current.trimEnd()}${QUEUED_MERGE_SEPARATOR}${merged.text}` : draftRef.current)
-      : merged.text
-    setDraft(nextText)
-    setCursorPos(nextText.length)
-    queueMicrotask(() => {
-      const el = textareaRef.current
-      if (el !== null) {
-        el.focus()
-        try { el.setSelectionRange(nextText.length, nextText.length) } catch { /* ignore */ }
-      }
-    })
+    // D171: restored attachments survive a refresh; text already does through the composer draft.
+    rememberRestoredAttachments(draftKeyRef.current, merged, mode)
+    if (!attachmentsOnly) {
+      const nextText = mode === 'merge' && draftRef.current.trim() !== ''
+        ? (merged.text !== '' ? `${draftRef.current.trimEnd()}${QUEUED_MERGE_SEPARATOR}${merged.text}` : draftRef.current)
+        : merged.text
+      setDraft(nextText)
+      setCursorPos(nextText.length)
+      queueMicrotask(() => {
+        const el = textareaRef.current
+        if (el !== null) {
+          el.focus()
+          try { el.setSelectionRange(nextText.length, nextText.length) } catch { /* ignore */ }
+        }
+      })
+    }
     const toStagedImages = (imgs: readonly import('./face.ts').PanelGroupPostImage[]): StagedRoomImage[] =>
       imgs.map((img, idx) => ({
         id: `qimg-${Date.now()}-${idx}-${imageSeqRef.current += 1}`,
@@ -6474,6 +6491,16 @@ export function GroupRoomView({
       }
     }
   }, [activeGroup.id, setDraft])
+
+  // D171: runs after the draft-key reset effect above, so restored attachments come back on remount.
+  useRestoredAttachmentsDraft({
+    draftKey,
+    stagedPaths: [
+      ...stagedImages.map(i => i.uploaded?.path),
+      ...stagedFiles.map(f => f.uploaded?.path),
+    ].filter((p): p is string => p !== undefined),
+    restage: (attachments) => { applyItemsToComposer([{ text: '', ...attachments }], 'merge', true) },
+  })
 
   const finalizeRecovery = useCallback((rec: NonNullable<typeof pendingRecovery>) => {
     if (rec.backupIds.length > 0) removeQueuedBackupsByIds(rec.backupIds)
@@ -6556,8 +6583,6 @@ export function GroupRoomView({
     setPendingRecovery(undefined)
     handledQueuedDropIdsRef.current.clear()
     handledOrphanIdsRef.current.clear()
-    observedHostQueuedIdsRef.current.clear()
-    pendingSyncQueuedIdsRef.current.clear()
   }, [focusChatId, group.id])
 
   const visibleQueuedDrops = useMemo<readonly PanelQueuedDropNotice[]>(() => {
@@ -7077,7 +7102,7 @@ export function GroupRoomView({
     const hasOutgoingAttachments = readyImages.length > 0 || readyFiles.length > 0
     const predictedAllQueued = replyingAsk === undefined && predictedTargetMembers.length > 0 && predictedTargetMembers.every(m => (
       m.chat.inFlight !== undefined
-      && (m.chat.steer === 'unsupported' || m.chat.steer === 'unknown' || (hasOutgoingAttachments && m.chat.steerWithAttachments !== true))
+      && (m.chat.steer === 'unsupported' || (hasOutgoingAttachments && m.chat.steerWithAttachments !== true))
     ))
     if (!predictedAllQueued) {
       setOptimisticPost({

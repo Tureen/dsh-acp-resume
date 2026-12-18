@@ -50,6 +50,7 @@ import {
   upsertQueuedBackups,
   type QueuedItemPayload,
 } from './queued-draft-backup.ts'
+import { rememberRestoredAttachments, useRestoredAttachmentsDraft } from './restored-attachments.ts'
 import type { PanelCopyKey, PanelTranslate } from './locales.ts'
 
 /** The detail body's props: the injected face plus the framework's tab-info hook and the locale seat. */
@@ -1730,13 +1731,18 @@ function DetailComposer({
   const applyItemsToComposer = useCallback((
     items: readonly QueuedItemPayload[],
     applyMode: 'replace' | 'merge',
+    attachmentsOnly = false,
   ) => {
     const merged = mergeQueuedItemsToDraft(items)
-    const nextText = applyMode === 'merge' && draftRef.current.trim() !== ''
-      ? (merged.text !== '' ? `${draftRef.current.trimEnd()}${QUEUED_MERGE_SEPARATOR}${merged.text}` : draftRef.current)
-      : merged.text
-    setDraft(nextText)
-    queueMicrotask(() => { inputRef.current?.focus() })
+    // D171: restored attachments survive a refresh; text already does through the composer draft.
+    rememberRestoredAttachments(draftKeyRef.current, merged, applyMode)
+    if (!attachmentsOnly) {
+      const nextText = applyMode === 'merge' && draftRef.current.trim() !== ''
+        ? (merged.text !== '' ? `${draftRef.current.trimEnd()}${QUEUED_MERGE_SEPARATOR}${merged.text}` : draftRef.current)
+        : merged.text
+      setDraft(nextText)
+      queueMicrotask(() => { inputRef.current?.focus() })
+    }
     const toStagedImages = (imgs: readonly PanelGroupPostImage[]): StagedDetailImage[] =>
       imgs.map((img, idx) => ({
         id: `dqimg-${Date.now()}-${idx}-${imageSeqRef.current += 1}`,
@@ -1774,6 +1780,16 @@ function DetailComposer({
       }
     }
   }, [chatId, setDraft])
+
+  // D171: runs after the draft-key reset effect above, so restored attachments come back on remount.
+  useRestoredAttachmentsDraft({
+    draftKey,
+    stagedPaths: [
+      ...stagedImages.map(i => i.uploaded?.path),
+      ...stagedFiles.map(f => f.uploaded?.path),
+    ].filter((p): p is string => p !== undefined),
+    restage: (attachments) => { applyItemsToComposer([{ text: '', ...attachments }], 'merge', true) },
+  })
 
   const finalizeRecovery = useCallback((rec: NonNullable<typeof pendingRecovery>) => {
     if (rec.backupIds.length > 0) removeQueuedBackupsByIds(rec.backupIds)
@@ -1921,7 +1937,8 @@ function DetailComposer({
     ? (chat.active ? 'send' : 'resume')
     : steerTurn === undefined
       ? 'steer-unsupported'
-      : allowQueuedFallback && (chat.steer === 'unsupported' || chat.steer === 'unknown' || (hasStagedAttachments && chat.steerWithAttachments !== true))
+      // D171: text to an unknown-capability backend is steered once; the host queues it if the backend refuses.
+      : allowQueuedFallback && (chat.steer === 'unsupported' || (hasStagedAttachments && chat.steerWithAttachments !== true))
         ? 'queue'
         : chat.steer === 'unsupported'
           ? 'steer-unsupported'

@@ -324,6 +324,7 @@ export interface PanelGroupUserPost {
   readonly direct?: true
   readonly handoff?: PanelGroupHandoffMeta
   readonly handoffChain?: readonly string[]
+  readonly dispatchedFromQueueId?: string
 }
 
 /** One shared-domain write activity performed during a Bot's group turn (D101-B / D101-C). */
@@ -685,6 +686,7 @@ export interface UserPostItem {
   readonly messageMore: boolean
   readonly images?: readonly PanelGroupPostImage[]
   readonly files?: readonly PanelGroupPostFile[]
+  readonly dispatchedFromQueueId?: string
 }
 
 /** A reconnect event. Mirrors the host `EventSummary`. */

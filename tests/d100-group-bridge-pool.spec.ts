@@ -513,7 +513,7 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
     // Remove host -> unmentioned post via panel returns RemoteError('acp-resume/host-unavailable') with reason 'removed'!
     panel.workbenchRemoveGroupMember(grp.id, created.chat!.chatId)
     try {
-      panel.workbenchPostGroupMessage(grp.id, 'unmentioned test')
+      await panel.workbenchPostGroupMessage(grp.id, 'unmentioned test')
       expect.unreachable('should throw host-unavailable')
     } catch (error: unknown) {
       expect(Reflect.get(error as object, 'code')).toBe('acp-resume/host-unavailable')
@@ -795,7 +795,7 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
     // ② Leading unknown @Tpyo rejected via pool AND panel RemoteError('acp-resume/unknown-mention'), zero posts logged!
     expect(() => pool.postToGroupRoom(created.id, '@Tpyo fix this')).toThrow(GroupUnknownMentionError)
     try {
-      panel.workbenchPostGroupMessage(created.id, '@Tpyo fix this', 1)
+      await panel.workbenchPostGroupMessage(created.id, '@Tpyo fix this', 1)
       expect.unreachable('should reject leading unknown mention')
     } catch (error: unknown) {
       expect(Reflect.get(error as object, 'code')).toBe('acp-resume/unknown-mention')
@@ -823,7 +823,7 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
     const countBeforeStale = pool.readGroupPosts(created.id).length
     expect(() => pool.postToGroupRoom(created.id, 'stale post', { expectedRevision: 1 })).toThrow(GroupRevisionMismatchError)
     try {
-      panel.workbenchPostGroupMessage(created.id, 'stale post', 2)
+      await panel.workbenchPostGroupMessage(created.id, 'stale post', 2)
       expect.unreachable('should reject stale revision')
     } catch (error: unknown) {
       expect(Reflect.get(error as object, 'code')).toBe('acp-resume/group-revision-mismatch')

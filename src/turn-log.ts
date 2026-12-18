@@ -122,6 +122,8 @@ export interface UserPostRecord {
   readonly images?: readonly GroupPostImage[]
   /** User-attached non-image local files saved under `chats/<chatId>/files/` (D123 Decision #3). */
   readonly files?: readonly GroupPostFile[]
+  /** Id of the deferred queue item this user post dispatched (D171). */
+  readonly dispatchedFromQueueId?: string
 }
 
 /** A reconnect that did not go the plain way. */
@@ -408,6 +410,7 @@ export class TurnLog {
         ...(message.truncated ? { messageTruncated: true as const } : {}),
         ...(input.images === undefined || input.images.length === 0 ? {} : { images: input.images }),
         ...(input.files === undefined || input.files.length === 0 ? {} : { files: input.files }),
+        ...(typeof input.dispatchedFromQueueId === 'string' && input.dispatchedFromQueueId !== '' ? { dispatchedFromQueueId: input.dispatchedFromQueueId } : {}),
       }
     }
     const message = cap(input.message, MESSAGE_MAX_CHARS)
