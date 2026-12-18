@@ -1,0 +1,58 @@
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { it, expect } from 'vitest'
+import { AcpSessionPool } from '../src/pool.ts'
+import { nodeSpawn } from './helpers/node-spawn.ts'
+const mockServer = join(process.cwd(), 'tests', 'mock-acp-server.ts')
+const L: string[] = []
+const log = (...a: unknown[]) => L.push(a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '))
+it('rv165 legacy registry + skip reasons + chat-4f2c untouched', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rv165r-'))
+  const reg = join(dir, 'registry.json')
+  const now = 1797700000000
+  const s = (chatId: string, extra: Record<string, unknown>) => ({ chatId, remoteSessionId: 'r-' + chatId, cwd: dir, backend: 'default', command: process.execPath, args: [mockServer], lastActive: now, sessionStartedAt: now, turnCount: 20, ...extra })
+  const legacy = {
+    version: 1, rosters: {},
+    bots: ['问题分析', '伴随Bot', '派工Bot', '空Bot', '主持'].map((n, i) => ({ id: `bot-${i}`, name: n, purpose: 'p', defaultCwd: dir, createdAt: now, updatedAt: now })),
+    sessions: [
+      s('chat-4f2c', { botId: 'bot-0', direct: true, lastActive: now - 5000 }),
+      s('chat-82cf', { botId: 'bot-0', direct: true, lastActive: now }),
+      s('chat-own1', { botId: 'bot-1', direct: true, ownerSessionId: 'sess-main-1' }),
+      s('chat-nd01', { botId: 'bot-2' }),
+      s('chat-host', { botId: 'bot-4', direct: true }),
+    ],
+    groups: [{ id: 'grp-legacy', name: '老群', defaultCwd: dir, hostChatId: 'chat-82cf', members: [{ chatId: 'chat-82cf' }, { chatId: 'chat-host', roleHint: '主持' }], revision: 3, createdAt: now, updatedAt: now }],
+  }
+  writeFileSync(reg, JSON.stringify(legacy))
+  const specBase = { command: process.execPath, args: [mockServer], env: { MOCK_TEXT: 'ok' }, permission: 'allow' as const, spawn: nodeSpawn, disposeEofGraceMs: 200, disposeGraceMs: 200 }
+  const pool = new AcpSessionPool({ registryPath: reg, idleTimeoutMs: 60_000, specBase, defaultBackend: 'default', backends: new Map([['default', { name: 'default', protocol: 'acp', specBase, rawArgs: [mockServer] } as any]]) })
+  const entry = (id: string) => JSON.stringify(JSON.parse(readFileSync(reg, 'utf8')).sessions.find((x: any) => x.chatId === id))
+  try {
+    const legacyMembers = JSON.stringify(legacy.groups[0]!.members)
+    pool.createBot({ name: '触发写盘', purpose: 'p', defaultCwd: dir })
+    const g0 = JSON.parse(readFileSync(reg, 'utf8')).groups.find((g: any) => g.id === 'grp-legacy')
+    log('legacy members after unrelated write unchanged', JSON.stringify(g0.members) === legacyMembers, JSON.stringify(g0.members))
+    const before4f2c = entry('chat-4f2c')
+    const g2 = pool.createGroup({ name: '新群', defaultCwd: dir, members: [] })
+    const fork = await pool.addGroupBot(g2.id, 'bot-0')
+    log('问题分析 -> 新群', { disposition: fork.sessionDisposition, skip: fork.joinSkipReason, joinedFrom: fork.joinedFromChatId, forked: fork.forkedBot !== undefined })
+    log('chat-4f2c untouched', entry('chat-4f2c') === before4f2c, 'still ungrouped', pool.chatInfo('chat-4f2c')?.groupId ?? null)
+    let dup = 'ok'; try { await pool.addGroupBot('grp-legacy', 'bot-0') } catch (e) { dup = 'ERR ' + (e as Error).message.slice(0, 80) }
+    log('问题分析 -> 老群 again', dup, 'chat-4f2c untouched', entry('chat-4f2c') === before4f2c)
+    const own = await pool.addGroupBot(g2.id, 'bot-1')
+    log('伴随Bot', { disposition: own.sessionDisposition, skip: own.joinSkipReason, joinedFrom: own.joinedFromChatId, ownChatStillUngrouped: pool.chatInfo('chat-own1')?.groupId ?? null })
+    const nd = await pool.addGroupBot(g2.id, 'bot-2')
+    log('派工Bot', { disposition: nd.sessionDisposition, skip: nd.joinSkipReason, joinedFrom: nd.joinedFromChatId })
+    const em = await pool.addGroupBot(g2.id, 'bot-3')
+    log('空Bot', { disposition: em.sessionDisposition, skip: em.joinSkipReason, joinedFrom: em.joinedFromChatId ?? null })
+    const persisted = JSON.parse(readFileSync(reg, 'utf8')).groups.find((g: any) => g.id === g2.id).members
+    log('persisted new-group members', persisted.map((m: any) => Object.keys(m).join(',') + ' ' + (m.joinSkipReason ?? m.joinDisposition ?? '')))
+    const gl = JSON.parse(readFileSync(reg, 'utf8')).groups.find((g: any) => g.id === 'grp-legacy')
+    log('legacy group members finally', JSON.stringify(gl.members) === legacyMembers)
+  } finally {
+    await pool.disposeAll()
+    writeFileSync('/tmp/d165/probe-registry.txt', L.join('\n') + '\n')
+  }
+  expect(1).toBe(1)
+}, 60_000)

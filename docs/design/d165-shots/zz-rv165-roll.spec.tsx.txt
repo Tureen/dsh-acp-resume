@@ -1,0 +1,89 @@
+// 头部 = tests/d163-reverify-fixes.spec.tsx 第 1..233 行,此处只列新增部分
+import { writeFileSync as __wf } from 'node:fs'
+import { readComposerDraft, groupDraftKey } from '../src/client/draft-storage.ts'
+const LOG: string[] = []
+const log = (...a: unknown[]) => { LOG.push(a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ')) }
+const botA: PanelBotProfile = { id: 'bot-a', name: '评审官', purpose: '甲', createdAt: 1000, updatedAt: 1000 }
+const botB: PanelBotProfile = { id: 'bot-b', name: '评审官', purpose: '乙', createdAt: 1000, updatedAt: 1000 }
+const mk = (id: string, bot: string): PanelChat => ({ chatId: id, botId: bot, cwd: '/tmp', backend: 'kiro-cli', backendDisplay: 'Kiro CLI', active: true, direct: true, lastActive: 1000, effectiveCapabilities: { image: true, embeddedContext: true } })
+const chatA = mk('chat-a', 'bot-a'), chatB = mk('chat-b', 'bot-b')
+const G: PanelGroupRecord = { id: 'grp-dup', name: '同名群', hostChatId: 'chat-a', members: [{ chatId: 'chat-a', displayName: '评审官' }, { chatId: 'chat-b', displayName: '评审官' }], createdAt: 1000, updatedAt: 1000, decisionCount: 0 }
+function view(onPostMessage: any, extra: Record<string, unknown> = {}) {
+  const room = makeRoomSource({ status: 'ready', group: G, entries: [], handoffs: [], hasMore: false })
+  const det = makeDetailSource({ status: 'ready', chat: chatA, entries: [], total: 0, fetchedAt: 1000 })
+  return render(<GroupRoomView group={G} source={room.source} chats={[chatA, chatB]} bots={[botA, botB]} tabVisible sourceFor={() => det} onPostMessage={onPostMessage} onOpenChat={() => {}} onOpenGroupSettings={() => {}} t={t} {...extra} />)
+}
+async function pickSecond(c: HTMLElement, rest: string) {
+  const ta = c.querySelector<HTMLTextAreaElement>('[data-room-input]')!
+  fireEvent.change(ta, { target: { value: '@评', selectionStart: 2 } })
+  await waitFor(() => { expect(c.querySelectorAll('[data-mention-option]').length).toBeGreaterThanOrEqual(2) })
+  const opts = [...c.querySelectorAll('[data-mention-option]')]
+  log('mention options', opts.map(o => (o.getAttribute('data-mention-option') ?? '') + ':' + o.textContent?.slice(0, 20)))
+  fireEvent.mouseDown(opts[1]!)
+  fireEvent.change(ta, { target: { value: `@评审官 ${rest}`, selectionStart: 5 + rest.length } })
+  return ta
+}
+describe('rv165 rollback store', () => {
+  afterEach(() => { __wf('/tmp/d165/probe-roll.txt', LOG.join('\n') + '\n') })
+  it('R1 dup-name pick: same-view failure then resend keeps explicit target', async () => {
+    const calls: any[] = []
+    const gate = deferred<any>()
+    let n = 0
+    const onPost = vi.fn((...a: any[]) => { calls.push(a); n += 1; return n === 1 ? gate.promise : Promise.resolve({ wokenChatIds: [], skipped: [] }) })
+    const v = view(onPost)
+    const ta = await pickSecond(v.container, '同视图失败后重发')
+    fireEvent.click(v.container.querySelector<HTMLButtonElement>('[data-room-send]')!)
+    await waitFor(() => { expect(ta.value).toBe('') })
+    await act(async () => { gate.reject(new Error('fail-1')); await Promise.resolve() })
+    await waitFor(() => { expect(ta.value).not.toBe('') })
+    fireEvent.click(v.container.querySelector<HTMLButtonElement>('[data-room-send]')!)
+    await waitFor(() => { expect(calls.length).toBe(2) })
+    log('R1 send#1 explicit', calls[0][3], 'resend explicit', calls[1][3], 'error', v.container.querySelector('[role="alert"]')?.textContent ?? null)
+    v.unmount()
+  })
+  it('R2 dup-name pick: cross-view failure, return, resend keeps explicit target', async () => {
+    const calls: any[] = []
+    const gate = deferred<any>()
+    let n = 0
+    const onPost = vi.fn((...a: any[]) => { calls.push(a); n += 1; return n === 1 ? gate.promise : Promise.resolve({ wokenChatIds: [], skipped: [] }) })
+    const toast = vi.fn()
+    const v1 = view(onPost, { onCrossRoomSendFailed: toast })
+    await pickSecond(v1.container, '跨视图失败后重发')
+    fireEvent.click(v1.container.querySelector<HTMLButtonElement>('[data-room-send]')!)
+    await waitFor(() => { expect(v1.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!.value).toBe('') })
+    v1.unmount()
+    await act(async () => { gate.reject(new Error('fail-x')); await Promise.resolve() })
+    const v2 = view(onPost, { onCrossRoomSendFailed: toast })
+    await waitFor(() => { expect(v2.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!.value).not.toBe('') })
+    log('R2 toast', toast.mock.calls, 'restored text', v2.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!.value, 'alert in origin', v2.container.querySelector('[role="alert"]')?.textContent ?? null)
+    fireEvent.click(v2.container.querySelector<HTMLButtonElement>('[data-room-send]')!)
+    await waitFor(() => { expect(calls.length).toBe(2) })
+    log('R2 send#1 explicit', calls[0][3], 'resend explicit', calls[1][3])
+    v2.unmount()
+  })
+  it('R3 two failures on the same key (switch away and back, send again, both fail)', async () => {
+    const g1 = deferred<any>(), g2 = deferred<any>()
+    let n = 0
+    const onPost = vi.fn(() => { n += 1; return n === 1 ? g1.promise : g2.promise })
+    const v1 = view(onPost)
+    const ta1 = v1.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!
+    fireEvent.change(ta1, { target: { value: '第一条（无 @，走主 Bot）' } })
+    fireEvent.click(v1.container.querySelector<HTMLButtonElement>('[data-room-send]')!)
+    await waitFor(() => { expect(ta1.value).toBe('') })
+    v1.unmount()
+    const v2 = view(onPost)
+    const ta2 = v2.container.querySelector<HTMLTextAreaElement>('[data-room-input]')!
+    fireEvent.change(ta2, { target: { value: '第二条（无 @，走主 Bot）' } })
+    log('R3 v2 mounted, typed', ta2.value, 'calls so far', onPost.mock.calls.length)
+    fireEvent.click(v2.container.querySelector<HTMLButtonElement>('[data-room-send]')!)
+    await new Promise(r => setTimeout(r, 50))
+    log('R3 after clicking send #2', { ta: ta2.value, calls: onPost.mock.calls.length, alert: v2.container.querySelector('[role="alert"]')?.textContent ?? null })
+    await act(async () => { g1.reject(new Error('fail-1')); await Promise.resolve() })
+    await new Promise(r => setTimeout(r, 50))
+    log('R3 after #1 fails (while #2 in flight)', { ta: ta2.value, disabled: ta2.disabled, stored: readComposerDraft(groupDraftKey('grp-dup')) })
+    await act(async () => { g2.reject(new Error('fail-2')); await Promise.resolve() })
+    await new Promise(r => setTimeout(r, 50))
+    log('R3 after #2 fails', { ta: ta2.value, stored: readComposerDraft(groupDraftKey('grp-dup')), alert: v2.container.querySelector('[role="alert"]')?.textContent ?? null })
+    v2.unmount()
+  })
+})

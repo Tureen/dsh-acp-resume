@@ -1,0 +1,119 @@
+# r1:未入组 乙(mockholda)在途轮被 hold 时入组 目标群(cancel/mcp 日志来自 MOCK_CANCEL_FILE / MOCK_CAPTURE_MCP_FILE)
+{
+ "modal-idle": {
+  "mode": "takeover",
+  "desc": "将直接接管该 Bot 现有会话（保留全部对话上下文）；加入后，这个 Bot 之前的对话记录将对同组成员可读。"
+ },
+ "modal-fresh": {
+  "noTrigger": true,
+  "text": "己p新会话Bot 设置"
+ },
+ "noStream": true,
+ "runningBeforeJoin": {
+  "composerMode": "向运行中的轮次插话…",
+  "joinBtn": true,
+  "joinDisabled": false
+ },
+ "modalBusy": {
+  "mode": "takeover-busy",
+  "desc": "该 Bot 当前有对话正在运行。确认加入后将直接接管现有会话（不会新建空白会话，保留全部历史）；当前这一轮会继续跑完，完成后自动接入群组协作上下文，历史记录将对同组成员可读。"
+ },
+ "registryAfterJoin": {
+  "sessionsOf乙": [
+   "0002"
+  ],
+  "member": {
+   "chatId": "chat-00000000-0000-0000-0000-000000000002",
+   "joinedFromChatId": "chat-00000000-0000-0000-0000-000000000002",
+   "joinDisposition": "taken-over"
+  }
+ },
+ "afterJoinUi": {
+  "selectedHeading": "Bot 群组",
+  "railTargetText": "目标群2 人",
+  "railDot": "<span data-state-dot=\"ongoing\" style=\"display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: va",
+  "still乙Stream": false
+ },
+ "inTargetRoom": {
+  "pills": [
+   "乙",
+   "丙"
+  ],
+  "runningCards": [],
+  "external": [
+   "「乙」正在其他会话中运行，完成后回复不会出现在此群中已运行 23秒打开完整会话 ↗"
+  ],
+  "membersTrigger": "1"
+ },
+ "cancelBeforeRelease": 0,
+ "afterRelease": {
+  "external": 0,
+  "posts": [],
+  "replies": []
+ },
+ "cancelAfterRelease": 0,
+ "mcpOpsBeforeNext": [
+  "new:",
+  "new:",
+  "new:"
+ ],
+ "turnsAfterRelease": [
+  {
+   "seq": 2,
+   "stop": "completed",
+   "out": "乙在处理。"
+  }
+ ],
+ "mcpOpsAfterNext": [
+  "new:",
+  "new:",
+  "new:",
+  "load:dsh_group_context"
+ ],
+ "turnsAfterNext": [
+  {
+   "seq": 2,
+   "stop": "completed",
+   "out": "乙在处理。"
+  },
+  {
+   "seq": 3,
+   "stop": "completed",
+   "out": "乙在处理。"
+  }
+ ],
+ "roomAfterNext": false
+}
+# r1 后:用 mcp-a.log 最后一条 load 帧里的 DSH_MAIN_CTX_URL/TOKEN 直接调群 MCP(输出抄自控制台)
+server dsh_group_context tools 16 ['list_group_peers', 'read_room_posts', 'read_peer_turns', 'search_group', 'list_tasks']
+list_group_peers isError None group 目标群 peers ['丙', '乙']
+
+# r2:复验群冻结发送 → 切到目标群 → 杀服务端
+{
+ "frozen": {
+  "ta": "",
+  "alerts": [],
+  "toastText": [],
+  "drafts": null
+ },
+ "inOtherGroupAfterFail": {
+  "ta": "",
+  "alerts": [
+   "发送失败，草稿已还原到「复验群」",
+   "未能加载组记录，请稍后重试重试",
+   "未能加载共享域内容，请稍后重试重试"
+  ],
+  "toastText": [
+   "发送失败，草稿已还原到「复验群」"
+  ],
+  "drafts": "[{\"k\":\"group:grp-00000000d165\",\"v\":\"@甲 跨群失败测试\"}]"
+ }
+}
+# r3b:同端口重启(新 token)后回复验群(输出抄自控制台)
+{"draftsBefore":"[{\"k\":\"group:grp-00000000d165\",\"v\":\"@甲 跨群失败测试\"}]","backInOrigin":{"ta":"@甲 跨群失败测试","posts":[]}}
+
+# r4:冻结发送 → location.reload() → 杀服务端 → 同端口重启 → 回复验群(抄自控制台)
+{"afterSendFrozen":{"ta":"","drafts":null},"backInOrigin":{"ta":"@甲 发送中刷新页面","posts":[]},"jsonl 里该帖":0}
+
+# r5:冻结发送 → location.reload() → 恢复服务端(抄自控制台)
+{"after":{"ta":"","posts":["刷新但服务端继续处理→ 甲12:"]},"jsonl 里该帖":1}

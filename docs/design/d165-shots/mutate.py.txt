@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Apply one named mutation to the reverify-221fix worktree; prints touched path. Revert with git checkout."""
+import sys, os
+R = os.environ.get('MUT_ROOT', '/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-221fix/')
+G = 'src/client/GroupRoomView.tsx'; MM = 'src/client/MainMonitor.tsx'; P = 'src/pool.ts'; CS = 'src/client/ChatSettings.tsx'
+M = {
+  # --- D164 host ---
+  'm164-busy-excluded-again': (P, [("      && this.registry.groupOfChat(entry.chatId) === undefined\n    ))\n    const reusable = ungroupedChats[0]", "      && this.registry.groupOfChat(entry.chatId) === undefined\n      && !this.live.get(entry.chatId)?.busy\n    ))\n    const reusable = ungroupedChats[0]")]),
+  'm164-no-owner-guard': (P, [('AFTER:const ungroupedChats = botChats.filter(entry => (', "      && (entry.ownerSessionId === undefined || entry.ownerSessionId === '')\n", "")]),
+  'm164-no-direct-guard': (P, [('AFTER:const ungroupedChats = botChats.filter(entry => (', "      entry.direct === true\n      && ", "      true\n      && ")]),
+  'm164-skip-reason-swap': (P, [("        ? 'owner-bound'\n        : 'non-direct'", "        ? 'non-direct'\n        : 'owner-bound'")]),
+  'm164-skip-joinedfrom-drop': (P, [("      ...(skipped === undefined ? {} : { joinedFromChatId: skipped.chatId }),\n      joinDisposition: 'created-fresh',", "      joinDisposition: 'created-fresh',")]),
+  'm164-sanitize-drop-joinedfrom': (P, [("      ...(joinedFromChatId === undefined ? {} : { joinedFromChatId }),\n      ...(joinDisposition === undefined ? {} : { joinDisposition }),\n      ...(joinSkipReason === undefined ? {} : { joinSkipReason }),\n    })\n  }\n  const defaultCwd", "      ...(joinDisposition === undefined ? {} : { joinDisposition }),\n      ...(joinSkipReason === undefined ? {} : { joinSkipReason }),\n    })\n  }\n  const defaultCwd")]),
+  'm164-sanitize-drop-skip': (P, [("      ...(joinSkipReason === undefined ? {} : { joinSkipReason }),\n    })\n  }\n  const defaultCwd", "    })\n  }\n  const defaultCwd")]),
+  'm164-busy-no-dirty': (P, [("    if (live.busy) {\n      this.dirtyMcpChats.add(chatId)\n      return\n    }", "    if (live.busy) {\n      return\n    }")]),
+  'm164-busy-revoke-now': (P, [('AFTER:// D107 (S1) + D164', "      const updated = this.addGroupMember(groupId, reusable.chatId, options.roleHint, {", "      void this.close(reusable.chatId)\n      const updated = this.addGroupMember(groupId, reusable.chatId, options.roleHint, {")]),
+  # --- D164 UI ---
+  'm164-ui-busy-text-lost': (MM, [('AFTER:const joinDescription = pendingJoinGroup', "                  : isRunning\n                    ? t('workbenchJoinGroupBusyTakeoverBody')\n                    : t('workbenchJoinGroupHistoryBody')", "                  : t('workbenchJoinGroupHistoryBody')")]),
+  'm164-ui-running-any-chat': (MM, [("((chatsByBotId.get(pendingJoinGroup.botId) ?? []).find(c => c.chatId === pendingJoinGroup.chatId && c.groupId === undefined)\n                ?? ", "((chatsByBotId.get(pendingJoinGroup.botId) ?? []).find(c => false && c.chatId === pendingJoinGroup.chatId && c.groupId === undefined)\n                ?? ")]),
+  'm164-ui-legacy-ignore-joinedfrom': (G, [("      const isJoinedSource = joinedFromId !== undefined && c.chatId === joinedFromId && c.groupId === undefined", "      const isJoinedSource = false")]),
+  'm164-ui-settings-modal-text': ('src/client/WorkbenchModals.tsx', [("            : pendingJoinCandidate.running === true\n              ? t('workbenchJoinGroupBusyTakeoverBody')\n              : t('workbenchJoinGroupHistoryBody')", "            : t('workbenchJoinGroupHistoryBody')")]),
+  # --- D163 effort ---
+  'm163-static-borrow-back': (P, [("      // D163: When `scoped.known === false` (uncached model), keep `projectedEffort = undefined` strictly", "      if (!scoped.known && spec !== undefined) { const lv = effortLevelsFor(effortKindFor({ protocol: spec.protocol, command: spec.specBase.command, args: spec.rawArgs })); if (lv !== undefined && lv.length > 0) projectedEffort = { options: lv.map(l => ({ value: l, name: l })) } }\n      // D163: When `scoped.known === false` (uncached model), keep `projectedEffort = undefined` strictly")]),
+  'm163-keep-effort-on-switch': (P, [("        this.reconnectOverrides.set(chatId, { model: value, ...(keepEffort ? { effort: prior.effort } : {}) })\n      } else {\n        this.reconnectOverrides.set(chatId, { ...prior, [field]: value })\n      }\n      return", "        void keepEffort\n        this.reconnectOverrides.set(chatId, { ...prior, model: value })\n      } else {\n        this.reconnectOverrides.set(chatId, { ...prior, [field]: value })\n      }\n      return")]),
+  'm163-ui-never-failed': (CS, [("        setEffortProbeState('failed')", "        setEffortProbeState('idle')")]),
+  'm163-ui-failed-as-idle': (CS, [("probed.effortKnownForModel === false && probed.effort === undefined ? 'failed' : 'idle'", "'idle'")]),
+  'm163-ui-no-model-reprobe': (CS, [('AFTER:async function change(', "        runEffortProbe(chat.chatId)\n", "")]),
+  'm163-ui-show-select-when-unknown': (CS, [(": data.effort === undefined && data.effortKnownForModel === false", ": false && data.effort === undefined && data.effortKnownForModel === false")]),
+  # --- D163 cwd / guard ---
+  'm163-quickstart-no-ref': (MM, [("    if (workbench === undefined || quickStartingRef.current) return", "    if (workbench === undefined) return")]),
+  'm163-section-cwd-stale': (MM, [('AFTER:<QuickDirectSectionNewButton', "                          cwd={quickDirectCwd}", "                          cwd={undefined}")]),
+  # --- D163 rollback store ---
+  'm163-no-cross-toast': (G, [("        onCrossRoomSendFailed?.(savedOriginName)\n", "")]),
+  'm163-no-live-listener': (G, [("        for (const fn of [...liveListeners]) fn()\n", "")]),
+  'm163-consume-no-picks': (G, [("    if (pending.explicitMentionPicks.length > 0) {", "    if (false && pending.explicitMentionPicks.length > 0) {")]),
+  'm163-consume-no-ask': (G, [("    if (pending.replyingAsk !== undefined) setReplyingAsk(prev => prev ?? pending.replyingAsk)\n", "")]),
+  'm163-consume-no-error': (G, [("    if (pending.errorDisplay !== undefined) setPostError(pending.errorDisplay)\n", "")]),
+  'm163-consume-no-cursor': (G, [("      setCursorPos(pending.cursorPos)\n", "")]),
+  'm163-consume-no-images': (G, [("    if (pending.images.length > 0) setStagedImages(prev => (prev.length === 0 ? pending.images : prev))\n    else if", "    if (false) setStagedImages(prev => prev)\n    else if")]),
+  'm163-stillon-ignores-mount': (G, [("      const stillOnOrigin = mountedRef.current && draftKeyRef.current === savedDraftKey", "      const stillOnOrigin = draftKeyRef.current === savedDraftKey")]),
+  'm163-clear-keeps-stale-pending': (G, [("      pendingRollbackByDraftKey.delete(savedDraftKey)\n      setDraft('')", "      setDraft('')")]),
+}
+if __name__ == '__main__':
+    name = sys.argv[1]
+    path, reps = M[name]
+    p = R + path
+    s = open(p).read()
+    for rep in reps:
+        if len(rep) == 3:
+            anchor, old, new = rep
+            i = s.index(anchor[6:])
+            j = s.index(old, i)
+            s = s[:j] + new + s[j + len(old):]
+            continue
+        old, new = rep
+        if s.count(old) != 1:
+            sys.exit(f'PATTERN count={s.count(old)} in {path}: {old[:60]!r}')
+        s = s.replace(old, new)
+    open(p, 'w').write(s)
+    print(path)

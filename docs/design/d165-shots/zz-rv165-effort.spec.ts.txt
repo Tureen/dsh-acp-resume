@@ -1,0 +1,85 @@
+import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { it, expect } from 'vitest'
+import { AcpSessionPool } from '../src/pool.ts'
+import { nodeSpawn } from './helpers/node-spawn.ts'
+const L: string[] = []
+const log = (...a: unknown[]) => L.push(a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '))
+const eff = (o: any) => o.effort === 'not-offered' ? 'not-offered' : o.effort ? `${o.effort.current ?? '-'}:[${o.effort.options.map((x: any) => x.value).join(',')}]` : 'undefined'
+it('rv165 effort after model switches and on send', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rv165e-'))
+  const frames = join(dir, 'frames.log')
+  const agent = join(dir, 'agent.mjs')
+  writeFileSync(agent, `#!${process.execPath}
+import { createInterface } from 'node:readline'
+import { appendFileSync } from 'node:fs'
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
+const send = m => process.stdout.write(JSON.stringify(m) + '\\n')
+const log = s => appendFileSync(${JSON.stringify(frames)}, s + '\\n')
+const MODELS = [{ value: 'claude-opus-5.5', name: 'claude-opus-5.5' }, { value: 'claude-haiku', name: 'claude-haiku' }]
+const state = new Map()
+const st = sid => { if (!state.has(sid)) state.set(sid, { model: 'claude-opus-5.5', effort: 'medium' }); return state.get(sid) }
+function cfg(sid) { const s = st(sid); const opts = s.model === 'claude-haiku' ? ['low', 'high'] : ['low', 'medium', 'high', 'xhigh', 'max']; return [
+  { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: s.model, options: MODELS },
+  { id: 'effortLevel', name: 'Effort', category: 'thought_level', type: 'select', currentValue: s.effort, options: opts.map(v => ({ value: v, name: v })) }] }
+let n = 0
+rl.on('line', line => { const s = line.trim(); if (!s) return; const { id, method, params } = JSON.parse(s)
+  if (method === 'initialize') return send({ jsonrpc: '2.0', id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
+  if (method === 'session/new') { const sid = 'sess-' + (++n) + '-' + process.pid; log('new ' + sid); return send({ jsonrpc: '2.0', id, result: { sessionId: sid, configOptions: cfg(sid) } }) }
+  if (method === 'session/load') { log('load ' + params.sessionId); return send({ jsonrpc: '2.0', id, result: { configOptions: cfg(params.sessionId) } }) }
+  if (method === 'session/set_config_option') { const x = st(params.sessionId); log('set ' + params.configId + '=' + params.value)
+    if (params.configId === 'model') { x.model = params.value; x.effort = params.value === 'claude-haiku' ? 'low' : 'medium' }
+    else { const ok = (x.model === 'claude-haiku' ? ['low', 'high'] : ['low', 'medium', 'high', 'xhigh', 'max']).includes(params.value); if (ok) x.effort = params.value }
+    return send({ jsonrpc: '2.0', id, result: { configOptions: cfg(params.sessionId) } }) }
+  if (method === 'session/set_model') { st(params.sessionId).model = params.modelId; log('set_model ' + params.modelId); return send({ jsonrpc: '2.0', id, result: {} }) }
+  if (method === 'session/prompt') { const x = st(params.sessionId); log('prompt model=' + x.model + ' effort=' + x.effort)
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } } } })
+    return send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } }) }
+  if (id !== undefined) send({ jsonrpc: '2.0', id, result: {} })
+})
+`, { mode: 0o755 })
+  const kiro = join(dir, 'kiro-cli')
+  writeFileSync(kiro, `#!/bin/sh\nexec ${process.execPath} ${agent} "$@"\n`, { mode: 0o755 })
+  const warns: string[] = []
+  const specBase = { command: kiro, args: ['acp'], permission: 'allow' as const, spawn: nodeSpawn, disposeEofGraceMs: 200, disposeGraceMs: 200 }
+  const pool = new AcpSessionPool({ specBase, registryPath: join(dir, 'registry.json'), idleTimeoutMs: 60_000, defaultBackend: 'kiro-cli', backends: new Map([['kiro-cli', { name: 'kiro-cli', displayLabel: 'Kiro CLI', description: 'k', protocol: 'acp', specBase, rawArgs: ['acp'] } as any]]), onWarn: m => warns.push(m) })
+  const fr = () => existsSync(frames) ? readFileSync(frames, 'utf8').trim().split('\n') : []
+  try {
+    const c = await pool.start(dir, undefined, { backend: 'kiro-cli', direct: true })
+    await pool.setChatEffort(c.chatId, 'high')
+    log('A live after set high', eff(pool.chatOptions(c.chatId)))
+    await pool.close(c.chatId)
+    log('A released', eff(pool.chatOptions(c.chatId)), 'override', (pool as any).reconnectOverrides.get(c.chatId))
+    await pool.setChatModel(c.chatId, 'claude-haiku')
+    const ob = pool.chatOptions(c.chatId)
+    log('-> B released', eff(ob), 'known', ob.effortKnownForModel, 'override', (pool as any).reconnectOverrides.get(c.chatId))
+    let r = 'ok'; try { await pool.setChatEffort(c.chatId, 'low') } catch (e) { r = 'REJECT ' + (e as Error).message.slice(0, 60) }
+    log('B set low (a level B really has)', r)
+    await pool.setChatModel(c.chatId, 'claude-opus-5.5')
+    log('-> back to A released', eff(pool.chatOptions(c.chatId)), 'override', (pool as any).reconnectOverrides.get(c.chatId))
+    const a0 = fr().length
+    await pool.send(c.chatId, '切回 A 后发消息')
+    log('send after A->B->A frames', fr().slice(a0))
+    await pool.close(c.chatId)
+    await pool.setChatModel(c.chatId, 'claude-haiku')
+    const before = fr().length
+    const res = await pool.send(c.chatId, '在未探测的 B 上发消息')
+    log('send on B (uncached) frames', fr().slice(before), 'stop', res.stopReason)
+    log('after send B', eff(pool.chatOptions(c.chatId)), 'known', pool.chatOptions(c.chatId).effortKnownForModel)
+    // Bot profile with explicit effort that B does not offer
+    const bot = pool.createBot({ name: 'B机', purpose: 'p', defaultCwd: dir, backend: 'kiro-cli', model: 'claude-haiku', effort: 'xhigh' } as any)
+    log('bot profile', { model: (bot as any).model, effort: (bot as any).effort })
+    const b0 = fr().length
+    const bc = await pool.startBotChat(bot.id)
+    log('bot chat start frames', fr().slice(b0))
+    const b1 = fr().length
+    await pool.send(bc.chatId, 'Bot 第一轮')
+    log('bot send frames', fr().slice(b1))
+    log('warns', warns.filter(w => /effort|set_config/.test(w)).map(w => w.slice(0, 140)))
+  } finally {
+    await pool.disposeAll()
+    writeFileSync('/tmp/d165/probe-effort.txt', L.join('\n') + '\n')
+  }
+  expect(1).toBe(1)
+}, 60_000)

@@ -1,0 +1,71 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { it, expect } from 'vitest'
+import { AcpSessionPool } from '../src/pool.ts'
+import { MainContextBridge } from '../src/main-context-bridge.ts'
+import { nodeSpawn } from './helpers/node-spawn.ts'
+const mockServer = join(process.cwd(), 'tests', 'mock-acp-server.ts')
+const L: string[] = []
+const log = (...a: unknown[]) => L.push(a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '))
+const lines = (f: string) => existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean) : []
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
+it('rv165 busy takeover with real child + group MCP on next turn', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rv165b-'))
+  const F = { hold: join(dir, 'hold'), cancel: join(dir, 'cancel.log'), mcp: join(dir, 'mcp.log'), sigterm: join(dir, 'sigterm'), store: join(dir, 'store.json') }
+  const specBase = { command: process.execPath, args: [mockServer], env: { MOCK_TEXT: '本轮完成。', MOCK_PROMPT_HOLD: F.hold, MOCK_CANCEL_FILE: F.cancel, MOCK_CAPTURE_MCP_FILE: F.mcp, MOCK_SIGTERM_FILE: F.sigterm, MOCK_SESSION_STORE: F.store }, permission: 'allow' as const, disposeEofGraceMs: 250, disposeGraceMs: 250, spawn: nodeSpawn }
+  const bridge = new MainContextBridge({ readSessionEvents: async () => [] })
+  const pool = new AcpSessionPool({ registryPath: join(dir, 'registry.json'), idleTimeoutMs: 60_000, specBase, defaultBackend: 'default', backends: new Map([['default', { protocol: 'acp', specBase, rawArgs: [mockServer] }]]), mainContextBridge: bridge })
+  try {
+    const bot = pool.createBot({ name: '问题分析', purpose: '定位', defaultCwd: dir })
+    const host = pool.createBot({ name: '主持', purpose: 'h', defaultCwd: dir })
+    const started = await pool.startBotChat(bot.id)
+    const hostChat = await pool.startBotChat(host.id)
+    await pool.send(started.chatId, '入组前第 1 轮')
+    const remoteBefore = pool.chatInfo(started.chatId)?.remoteSessionId
+    const group = pool.createGroup({ name: '排查群', defaultCwd: dir, hostChatId: hostChat.chatId, members: [{ chatId: hostChat.chatId }] })
+    writeFileSync(F.hold, '')
+    const t0 = Date.now()
+    const inflight = pool.send(started.chatId, '入组前第 2 轮（运行中）')
+    await sleep(300)
+    log('before join', { busy: pool.chatInfo(started.chatId)?.inFlight !== undefined, mcpOps: lines(F.mcp).map(l => JSON.parse(l).op + ':' + JSON.parse(l).mcpServers.length) })
+    const res = await pool.addGroupBot(group.id, bot.id)
+    log('join result', { sameChat: res.chatId === started.chatId, disposition: res.sessionDisposition, joinedFrom: res.joinedFromChatId === started.chatId, chats: pool.listChats().filter(c => c.botId === bot.id).length, member: res.group.members.find(m => m.chatId === started.chatId) && Object.keys(res.group.members.find(m => m.chatId === started.chatId)!) })
+    const info = pool.chatInfo(started.chatId) as any
+    log('right after join', { inFlightGroupId: info?.inFlight?.groupId ?? null, chatGroupId: info?.groupId ?? null, dirty: (pool as any).dirtyMcpChats.has(started.chatId), cancels: lines(F.cancel).length, sigterm: existsSync(F.sigterm) })
+    await sleep(800)
+    log('800ms later still running', { busy: pool.chatInfo(started.chatId)?.inFlight !== undefined, cancels: lines(F.cancel).length, sigterm: existsSync(F.sigterm) })
+    rmSync(F.hold)
+    const r2 = await inflight
+    log('in-flight turn settled', { stopReason: r2.stopReason, output: r2.output, ms: Date.now() - t0, cancels: lines(F.cancel).length })
+    await sleep(1500)
+    log('after settle grace', { live: (pool as any).live.has(started.chatId), dirty: (pool as any).dirtyMcpChats.has(started.chatId), sigterm: existsSync(F.sigterm), active: pool.chatInfo(started.chatId)?.active })
+    const turnsBefore = pool.chatInfo(started.chatId)?.turnCount
+    const { wake } = pool.postToGroupMember(group.id, started.chatId, '入组后第 1 轮', { direct: true })
+    await wake
+    await sleep(300)
+    const ops = lines(F.mcp).map(l => JSON.parse(l))
+    const last = ops[ops.length - 1]
+    log('mcp ops', ops.map(o => o.op + ':' + o.mcpServers.map((s: any) => s.name).join('|')))
+    log('next turn', { remoteSame: pool.chatInfo(started.chatId)?.remoteSessionId === remoteBefore, turnsBefore, turnsAfter: pool.chatInfo(started.chatId)?.turnCount, cancels: lines(F.cancel).length })
+    const srv = last?.mcpServers?.[0]
+    log('mcp server shape', Object.fromEntries(Object.entries(srv ?? {}).map(([k, v]) => [k, k === 'headers' || k === 'env' ? (v as any[]).map((h: any) => h.name) : (typeof v === 'string' ? v.replace(/[A-Za-z0-9_-]{24,}/g, '<redacted>') : v)])))
+    if (srv) {
+      const env = Object.fromEntries((srv.env ?? []).map((e: any) => [e.name, e.value]))
+      const headers: Record<string, string> = { 'content-type': 'application/json', authorization: `Bearer ${env.DSH_MAIN_CTX_TOKEN}` }
+      srv.url = env.DSH_MAIN_CTX_URL
+      const listRes = await fetch(srv.url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) })
+      const lj = await listRes.json() as any
+      const names = (lj.result?.tools ?? []).map((t: any) => t.name)
+      log('tools/list', { status: listRes.status, count: names.length, sample: names.slice(0, 6) })
+      const callRes = await fetch(srv.url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: names.find((n: string) => /list_group_peers/.test(n)), arguments: {} } }) })
+      const cj = await callRes.json() as any
+      log('tools/call list_group_peers', { isError: cj.result?.isError ?? null, text: String(cj.result?.content?.[0]?.text ?? cj.error?.message ?? '').slice(0, 160).replace(/\n/g, ' ') })
+    }
+  } finally {
+    if (existsSync(F.hold)) rmSync(F.hold)
+    await pool.disposeAll()
+    writeFileSync('/tmp/d165/probe-busy.txt', L.join('\n') + '\n')
+  }
+  expect(1).toBe(1)
+}, 60_000)

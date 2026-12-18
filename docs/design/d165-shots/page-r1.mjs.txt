@@ -1,0 +1,69 @@
+const fs = await import('node:fs')
+const URL0 = 'http://127.0.0.1:64377/?token=REDACTED'
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+const task = await useTaskSpace('d165 verify')
+const page = task.page('p1')
+const res = {}
+const lines = f => fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean) : []
+await page.goto(URL0)
+await page.waitForFunction(() => document.body.innerText.length > 50, undefined, { timeout: 20000 })
+for (const sel of ['loc=role:button[name="继续"]', 'loc=css:button[aria-label="关闭"]']) { try { await page.click(sel, { timeout: 2500 }); await page.waitForSelector(sel, { state: 'hidden', timeout: 2500 }) } catch {} }
+await page.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false })
+if (!(await page.evaluate(() => document.body.innerText.includes('目标群')))) await page.click('loc=css:button[aria-label="Bot 群组"]')
+await page.waitForFunction(() => document.body.innerText.includes('目标群'), undefined, { timeout: 15000 })
+// modal texts for idle (戊) and fresh (己)
+for (const [bot, label] of [['bot-000000000005', 'idle'], ['bot-000000000006', 'fresh']]) {
+  await page.click('loc=css:[data-bot-row="' + bot + '"]')
+  const ok = await page.waitForSelector('loc=css:[data-bot-pending-join-trigger]', { timeout: 4000 }).then(() => true).catch(() => false)
+  if (!ok) { res['modal-' + label] = { noTrigger: true, text: await page.evaluate(() => document.querySelector('main, [data-monitor-detail]')?.textContent?.slice(0, 120) ?? document.body.innerText.slice(-200)) }; continue }
+  await page.click('loc=css:[data-bot-pending-join-trigger]')
+  await page.click('loc=role:menuitem[name="复验群"]')
+  await page.waitForSelector('loc=css:.acp-workbench-modal', { timeout: 5000 })
+  res['modal-' + label] = await page.evaluate(() => ({ mode: document.querySelector('[data-join-session-mode]')?.getAttribute('data-join-session-mode'), desc: document.querySelector('.acp-workbench-modal-content > :last-child')?.textContent?.slice(0, 80) }))
+  await page.click('loc=role:button[name="取消"]')
+  await page.waitForSelector('loc=css:.acp-workbench-modal', { state: 'hidden', timeout: 5000 })
+}
+// 乙: start a held turn
+fs.writeFileSync('/tmp/d165/hold/a', '')
+await page.click('loc=css:[data-bot-row="bot-000000000002"]')
+await page.waitForSelector('loc=css:[data-composer-input]', { timeout: 15000 })
+await page.waitForFunction(() => !document.querySelector('[data-composer-input]').disabled, undefined, { timeout: 15000 })
+await page.fill('loc=css:[data-composer-input]', '长任务：请分析一下这个问题')
+await page.click('loc=css:[data-composer-submit]')
+await page.waitForFunction(() => document.body.innerText.includes('乙在处理'), undefined, { timeout: 20000 }).catch(() => { res.noStream = true })
+await sleep(800)
+res.runningBeforeJoin = await page.evaluate(() => ({ composerMode: document.querySelector('[data-composer-input]')?.getAttribute('placeholder'), joinBtn: !!document.querySelector('[data-bot-pending-join-trigger]'), joinDisabled: document.querySelector('[data-bot-pending-join-trigger]')?.disabled ?? null }))
+await page.click('loc=css:[data-bot-pending-join-trigger]')
+await page.click('loc=role:menuitem[name="目标群"]')
+await page.waitForSelector('loc=css:.acp-workbench-modal', { timeout: 5000 })
+res.modalBusy = await page.evaluate(() => ({ mode: document.querySelector('[data-join-session-mode]')?.getAttribute('data-join-session-mode'), desc: document.querySelector('.acp-workbench-modal-content > :last-child')?.textContent }))
+await page.click('loc=css:[data-bot-join-confirm]')
+await page.waitForSelector('loc=css:.acp-workbench-modal', { state: 'hidden', timeout: 10000 }).catch(() => { res.modalStuck = true })
+await sleep(1500)
+const reg = () => JSON.parse(fs.readFileSync('/tmp/d165-dsh/home/storages/acp-resume/registry.json', 'utf8'))
+const r0 = reg()
+res.registryAfterJoin = { sessionsOf乙: r0.sessions.filter(s => s.botId === 'bot-000000000002').map(s => s.chatId.slice(-4)), member: r0.groups.find(g => g.id === 'grp-0000000d165t').members.find(m => m.chatId.endsWith('000000000002')) }
+res.afterJoinUi = await page.evaluate(() => {
+  const row = document.querySelector('[data-group-row="grp-0000000d165t"]')?.closest('li')
+  return { selectedHeading: document.querySelector('h1,h2,h3,[role="heading"]')?.textContent?.slice(0, 40), railTargetText: row?.textContent?.slice(0, 60), railDot: row?.querySelector('[data-state-dot], [data-rail-status]')?.outerHTML?.slice(0, 120) ?? null, still乙Stream: document.body.innerText.includes('乙在处理') }
+})
+await page.click('loc=css:[data-group-row="grp-0000000d165t"]')
+await page.waitForSelector('loc=css:[data-room-input]', { timeout: 15000 })
+await sleep(1500)
+res.inTargetRoom = await page.evaluate(() => ({ pills: [...document.querySelectorAll('[data-room-member-pill]')].map(p => p.textContent.trim().slice(0, 12)), runningCards: [...document.querySelectorAll('[data-room-running-card]')].map(e => e.getAttribute('data-room-running-card').slice(-4)), external: [...document.querySelectorAll('[data-room-external-running]')].map(e => e.textContent.trim().slice(0, 50)), membersTrigger: [...document.querySelectorAll('button')].find(b => /^成员\s*\d/.test(b.textContent.trim()))?.getAttribute('data-room-members-running') ?? null }))
+res.cancelBeforeRelease = lines('/tmp/d165/cancel-a.log').length
+fs.rmSync('/tmp/d165/hold/a')
+await sleep(4000)
+res.afterRelease = await page.evaluate(() => ({ external: document.querySelectorAll('[data-room-external-running]').length, posts: [...document.querySelectorAll('[data-room-post]')].map(e => e.textContent.slice(0, 20)), replies: [...document.querySelectorAll('[data-room-reply], [data-room-reply-seq]')].map(e => e.textContent.slice(0, 20)) }))
+res.cancelAfterRelease = lines('/tmp/d165/cancel-a.log').length
+res.mcpOpsBeforeNext = lines('/tmp/d165/mcp-a.log').map(l => { const j = JSON.parse(l); return j.op + ':' + j.mcpServers.map(s => s.name).join('|') })
+const turns = () => { try { return fs.readFileSync('/tmp/d165-dsh/home/storages/acp-resume/turns/chat-00000000-0000-0000-0000-000000000002.jsonl', 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(e => e.kind === 'turn').map(e => ({ seq: e.seq, stop: e.stopReason, out: String(e.output).slice(0, 12) })) } catch (e) { return String(e).slice(0, 60) } }
+res.turnsAfterRelease = turns()
+await page.fill('loc=css:[data-room-input]', '@乙 入组后第一轮')
+await page.click('loc=css:[data-room-send]')
+await sleep(5000)
+res.mcpOpsAfterNext = lines('/tmp/d165/mcp-a.log').map(l => { const j = JSON.parse(l); return j.op + ':' + j.mcpServers.map(s => s.name).join('|') })
+res.turnsAfterNext = turns()
+res.roomAfterNext = await page.evaluate(() => document.body.innerText.includes('乙完成'))
+fs.writeFileSync('/tmp/d165/r1-out.json', JSON.stringify(res, null, 1))
+console.log(JSON.stringify(res, null, 1))
