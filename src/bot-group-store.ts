@@ -2626,7 +2626,7 @@ export class GroupRoomLog {
           ...(typeof draft.finalText === 'string' && draft.finalText.trim() !== ''
             ? {
                 finalText: clipChars(draft.finalText, GROUP_REPLY_OUTPUT_MAX_CHARS),
-                ...(draft.finalTextTruncated === true || Array.from(draft.finalText).length > GROUP_REPLY_OUTPUT_MAX_CHARS
+                ...(Array.from(draft.finalText).length > GROUP_REPLY_OUTPUT_MAX_CHARS
                   ? { finalTextTruncated: true as const }
                   : {}),
               }

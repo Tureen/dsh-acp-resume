@@ -442,21 +442,6 @@ export function extractProcessBlocks(blocks: readonly ViewBlock[], hasMainOutput
   return end === withoutSteer.length ? withoutSteer : withoutSteer.slice(0, end)
 }
 
-/**
- * Extract the last non-empty `text` block from a turn's block list (D131: collapsed summary & copy parity with DSH).
- * D166: Ignores truncated `text` blocks (`truncated !== undefined`) so callers never prefer an 8K disk-clipped block
- * over a complete `entry.finalText` / `entry.output`!
- */
-export function extractLastTextBlock(blocks: readonly ViewBlock[]): string | undefined {
-  for (let i = blocks.length - 1; i >= 0; i -= 1) {
-    const b = blocks[i]
-    if (b !== undefined && b.kind === 'text' && b.text.trim() !== '') {
-      return b.truncated === undefined ? b.text : undefined
-    }
-  }
-  return undefined
-}
-
 /** Authoritative final reply section and true-truncation flag shared across Group Room, Focus Direct, and Copy (D166). */
 export interface ResolvedFinalReply {
   readonly text: string
