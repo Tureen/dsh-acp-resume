@@ -186,12 +186,16 @@ const commands = {
       const packedFiles = new Set(
         JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { encoding: 'utf8' }))[0]?.files?.map((f) => f.path) ?? [],
       )
-      for (const [file, spec] of [...Object.entries(markers), ...Object.entries(absent)]) {
-        if (!packedFiles.has(file)) fail(`RELEASE_MARKERS/ABSENT names ${file}, which is not in the tarball (npm pack --dry-run)`)
-        const text = readFileSync(file, 'utf8')
-        for (const needle of Array.isArray(spec) ? spec : [spec]) {
-          if (file in markers && !text.includes(needle)) fail(`RELEASE_MARKERS: ${file} does not contain ${JSON.stringify(needle)} (local lib/; rebuild first if stale)`)
-          if (file in absent && text.includes(needle)) fail(`RELEASE_ABSENT: ${file} still contains ${JSON.stringify(needle)}`)
+      for (const [kind, map] of [['RELEASE_MARKERS', markers], ['RELEASE_ABSENT', absent]]) {
+        for (const [file, spec] of Object.entries(map)) {
+          if (!packedFiles.has(file)) fail(`${kind} names ${file}, which is not in the tarball (npm pack --dry-run)`)
+          const text = readFileSync(file, 'utf8')
+          for (const needle of Array.isArray(spec) ? spec : [spec]) {
+            const has = text.includes(needle)
+            // The same file may appear in both maps; decide by which map this entry came from, not by file name.
+            if (kind === 'RELEASE_MARKERS' && !has) fail(`RELEASE_MARKERS: ${file} does not contain ${JSON.stringify(needle)} (local lib/; rebuild first if stale)`)
+            if (kind === 'RELEASE_ABSENT' && has) fail(`RELEASE_ABSENT: ${file} still contains ${JSON.stringify(needle)}`)
+          }
         }
       }
       const n = Object.values(markers).reduce((sum, spec) => sum + (Array.isArray(spec) ? spec.length : 1), 0)
