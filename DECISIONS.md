@@ -2543,4 +2543,8 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
   - **H2 发消息清暂缓与来源忙守卫**：暂缓期间用户在本群发出任何消息立即清除 `draftDeferredHandoffsByGroup`（只有删空且未发才放行）；显式 `@` 来源或目标 Bot 时同步将该暂缓交接标为 `superseded`（`direct-mention`），不影响非暂缓交接的 D120 `claim_handoff` 闭环；重评时来源 Bot 正忙不放行；客户端 `GroupRoomView` 在 `submitting` 期间保持 `composerHasDraft: true`，杜绝 D162 乐观清草稿抢跑竞态。
   - **M1 异步唤醒失败退回可人工批与任务回滚**：幂等检查跳过当前已退回为 `pending` 的策略批准记录；异步唤醒失败时通过 `revertHandoffTransfer` 按版本乐观回滚任务归属与受阻态；策略自动移交系统文案统一为「已按策略移交给」。
   - **L1–L4 收口**：墙钟回拨（`lastPresenceAt > now`）判不在场；`hops` 在人工与策略批准间连续累计且持久化（不重置跳数预算）；`GroupHandoffPolicy.createdAt` 支撑关闭免批即时清除聚合通知与重配同对子计数归零；目标以 `error` 结束（`outcome: 'failed'`）不再计入自动交接成功而标 `auto-handoff-failed`。
+- **D176 二轮复验修订（2026-12-20，2.2.0）**：
+  - **M1 单源整包高危重扫**：策略批准改为在 `approveGroupHandoff` 写任务/写日志/唤醒之前，复用同一套 `buildGroupHandoffResource` + `buildGroupRoomDeltaResource` 拼出目标 Bot B 实际收到的整包，经 `extractUntrustedResourceText` 剥离宿主 `notice`/`relative_path_note` 后扫描全部不可信字符串（天然覆盖发起者历史回复、第三方 Bot 发言、多行命令与同帖第三路径关联任务）；命中时回写 `riskFlag: true` 并静默退回 `pending`（零任务移交、零 `handoff-approved`、零唤醒、不污染 `auto-handoff-failed`），移除 `evaluateAndMaybeAutoApproveSingle` 中的重复拼接副本。
+  - **M2 排队分支前清暂缓**：`postToGroupRoom` 中清空 `draftDeferredHandoffsByGroup` 与显式 `@` supersede 逻辑前移至队列上限预检之后、`pushQueuedSendInternal` / `immediateTargets.length === 0` 早退之前，确保整条消息降级进入 D168 待发队列时同样取消既有暂缓。
+  - **L1–L4 收口**：`hasHandoffRiskCue` 在 NFKC 前剥离 Unicode `Cf` 零宽格式字符（ZWJ/ZWSP/软连字符）；裸「删除」收窄为 `(?:删除|删掉)\s*(?:所有|全部|整个)` 保留保守「清空…」规则；策略唤醒提示词与交接包明确使用 `Policy approval (auto-when-viewing)` / `approved_by: 'policy'`；异步唤醒失败任务回滚遇版本冲突时在 `auto-handoff-failed` 通知追加「（任务已被修改，仍在 `<目标>` 名下）」。
   - **已知限制**：多设备在场区分与长时间无操作 idle 超时留待 2.2.1 迭代。

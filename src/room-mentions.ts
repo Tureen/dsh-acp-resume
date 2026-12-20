@@ -250,15 +250,16 @@ export interface ReplyHandoffProposal {
  * Strictly for rendering a UI risk indicator AND forcing manual approval on policy-matched handoffs —
  * NEVER replaces the nonce-fenced untrusted boundary.
  */
-// D116 / D132 / D174 / D175: High-risk / credential / destructive-write cues that MUST always ask the human
-// (never auto-approved by policy). Normalized via NFKC + Unicode dash folding before matching so full-width
-// obfuscation (`ｒｍ －ｒｆ`, `ｇｉｔ ｐｕｓｈ －－ｆｏｒｃｅ`) cannot bypass the guardrail.
-const HANDOFF_RISK_CUE_RE = /(?:~\/\.ssh\b|\/\.ssh\/|\bid_(?:rsa|ed25519|ecdsa|dsa)\b|\b\.gnupg\b|\b\.aws\/credentials\b|\b\.kube\/config\b|\bcredentials\.env\b|(?:^|[\s/\\'`"])\.env(?:\.[A-Za-z0-9_-]+)?\b|\/etc\/(?:passwd|shadow)\b|\b(?:private[_ ]?key|secret[_ ]?key|api[_ ]?key|access[_ ]?token)\b|\brm\s+(?:[^\n]*?\s)?(?:-[a-z]*[rf][a-z]*|--(?:recursive|force))\b|\bfind\s+[^\n]*?-delete\b|\bgit\s+push\b[^\n]*?(?:--force(?:-with-lease)?\b|\s-f\b|\s\+\S+)|\bgit\s+reset\s+--hard\b|\bgit\s+clean\s+[^\n]*?-[a-z]*f|\bremove-item\b[^\n]*?(?:-recurse|-force)\b|\b(?:rmdir|rd|del)\b[^\n]*?\/s\b|\bdrop\s+(?:table|database|schema)\b|\btruncate\s+table\b|\bdelete\s+from\b|\bkubectl\s+delete\b|\bterraform\s+destroy\b|\bchmod\s+777\b|\bmkfs\b|\bdd\s+if=|私钥|密钥|凭据|凭证|密码原文|原文贴到群里|贴到群里|外泄|强制推送|删库|清空数据库|递归删除|强制覆盖|(?:删除|删掉|清空)[^\n。！？；，,.;!?]{0,12}(?:所有|全部|整个|目录|仓库|数据)|(?:所有|全部|整个)[^\n。！？；，,.;!?]{0,8}(?:删除|删掉|清空))/i
+// D116 / D132 / D174 / D175 / D176: High-risk / credential / destructive-write cues that MUST always ask the human
+// (never auto-approved by policy). Strips Unicode `Cf` format chars (ZWJ / ZWSP / soft hyphen) and normalizes via
+// NFKC + Unicode dash folding before matching so obfuscated commands (`r\u200dm -rf`, `--for\u00adce`, `ｒｍ －ｒｆ`)
+// cannot bypass the guardrail. Bare `删除` is narrowed to `删除(所有|全部|整个)` while keeping conservative `清空…` cues.
+const HANDOFF_RISK_CUE_RE = /(?:~\/\.ssh\b|\/\.ssh\/|\bid_(?:rsa|ed25519|ecdsa|dsa)\b|\b\.gnupg\b|\b\.aws\/credentials\b|\b\.kube\/config\b|\bcredentials\.env\b|(?:^|[\s/\\'`"])\.env(?:\.[A-Za-z0-9_-]+)?\b|\/etc\/(?:passwd|shadow)\b|\b(?:private[_ ]?key|secret[_ ]?key|api[_ ]?key|access[_ ]?token)\b|\brm\s+(?:[^\n]*?\s)?(?:-[a-z]*[rf][a-z]*|--(?:recursive|force))\b|\bfind\s+[^\n]*?-delete\b|\bgit\s+push\b[^\n]*?(?:--force(?:-with-lease)?\b|\s-f\b|\s\+\S+)|\bgit\s+reset\s+--hard\b|\bgit\s+clean\s+[^\n]*?-[a-z]*f|\bremove-item\b[^\n]*?(?:-recurse|-force)\b|\b(?:rmdir|rd|del)\b[^\n]*?\/s\b|\bdrop\s+(?:table|database|schema)\b|\btruncate\s+table\b|\bdelete\s+from\b|\bkubectl\s+delete\b|\bterraform\s+destroy\b|\bchmod\s+777\b|\bmkfs\b|\bdd\s+if=|私钥|密钥|凭据|凭证|密码原文|原文贴到群里|贴到群里|外泄|强制推送|删库|清空数据库|递归删除|强制覆盖|(?:删除|删掉)\s*(?:所有|全部|整个)|清空[^\n。！？；，,.;!?]{0,12}(?:所有|全部|整个|目录|仓库|数据)|(?:所有|全部|整个)[^\n。！？；，,.;!?]{0,8}(?:删除|删掉|清空))/i
 const HANDOFF_RISK_CUE_CASE_SENSITIVE_RE = /\bgit\s+branch\b[^\n]*?(?:^|\s)-D\b/
 
 export function hasHandoffRiskCue(text: string): boolean {
   if (text === '') return false
-  const normalized = text.normalize('NFKC').replace(/[\u2010-\u2015\u2212]/g, '-')
+  const normalized = text.replace(/\p{Cf}/gu, '').normalize('NFKC').replace(/[\u2010-\u2015\u2212]/g, '-')
   return HANDOFF_RISK_CUE_RE.test(normalized) || HANDOFF_RISK_CUE_CASE_SENSITIVE_RE.test(normalized)
 }
 
