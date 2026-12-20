@@ -193,6 +193,7 @@ export interface PanelGroupHandoffPolicy {
   readonly mode: 'require-approval' | 'auto-when-viewing' | 'auto'
   readonly maxAutoHops?: number
   readonly enabled: boolean
+  readonly createdAt?: number
 }
 
 /** Persistent workbench Group record (D100; structural twin of `GroupRecord`). */

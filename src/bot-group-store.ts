@@ -229,6 +229,8 @@ export interface GroupHandoffPolicy {
   readonly allowedKinds?: readonly string[]
   readonly maxAutoHops?: number
   readonly enabled: boolean
+  /** Activation timestamp (ms) used to scope Tier-2 auto-handoff aggregation & reset counts on re-enable (D175). */
+  readonly createdAt?: number
 }
 
 /** Persistent Group record stored in `registry.json` (`groups` optional section, D6/D100). */
@@ -3403,7 +3405,7 @@ function sanitizeHandoffMeta(meta: GroupHandoffMeta): GroupHandoffMeta {
     approvedAt: meta.approvedAt,
     by,
     ...(by === 'policy' && meta.policyId !== undefined && meta.policyId !== '' ? { policyId: clipChars(meta.policyId, 80) } : {}),
-    ...(by === 'policy' && meta.hops !== undefined && Number.isSafeInteger(meta.hops) && meta.hops >= 1 ? { hops: meta.hops } : {}),
+    ...(meta.hops !== undefined && Number.isSafeInteger(meta.hops) && meta.hops >= 1 ? { hops: meta.hops } : {}),
     ...(by === 'policy' && meta.maxAutoHops !== undefined && Number.isSafeInteger(meta.maxAutoHops) && meta.maxAutoHops >= 1 ? { maxAutoHops: meta.maxAutoHops } : {}),
   }
 }

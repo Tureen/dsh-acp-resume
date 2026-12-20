@@ -6293,8 +6293,10 @@ export function GroupRoomView({
   const [stagedImages, setStagedImages] = useState<readonly StagedRoomImage[]>([])
   const [stagedFiles, setStagedFiles] = useState<readonly StagedRoomFile[]>([])
 
-  // D174: Report live viewing & composer-draft presence heartbeat (5s) for `auto-when-viewing` handoff policy.
-  const composerHasDraft = draft.trim() !== '' || stagedImages.length > 0 || stagedFiles.length > 0
+  // D174 + D175 H2: Report live viewing & composer-draft presence heartbeat (5s) for `auto-when-viewing` handoff policy.
+  // Keep `composerHasDraft` true while `submitting` is in-flight so D162's optimistic draft clear never races ahead of
+  // `workbenchPostGroupMessage` and accidentally auto-approves a draft-deferred handoff.
+  const composerHasDraft = submitting || draft.trim() !== '' || stagedImages.length > 0 || stagedFiles.length > 0
   const isViewingGroupRoom = tabVisible && docVisible && windowFocused && focusedMember === undefined
   const reportPresenceRef = useRef(onReportPresence)
   reportPresenceRef.current = onReportPresence

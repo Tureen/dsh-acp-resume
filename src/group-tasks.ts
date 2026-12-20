@@ -1014,6 +1014,66 @@ export class GroupTaskStore {
     }
   }
 
+  /**
+   * Revert a policy auto-handoff ownership transfer when the target Bot's async wake fails before
+   * executing (D175 M1). Guarded by `expectedVersion` so any concurrent edit by a Bot or human is never clobbered.
+   */
+  revertHandoffTransfer(
+    groupId: string,
+    taskId: string,
+    expectedVersion: number,
+    prior: {
+      readonly status: GroupTaskStatus
+      readonly assigneeChatId?: string
+      readonly assigneeName?: string
+      readonly blockedReason?: string
+      readonly blockedOn?: string
+      readonly updatedBy: GroupTaskActor
+      readonly startedAt?: number
+      readonly transferredAt?: number
+      readonly transferredFromChatId?: string
+      readonly handedOffBy?: string
+      readonly handedOffTo?: string
+      readonly handedOffAt?: number
+    },
+  ): boolean {
+    const file = this.readFile(groupId)
+    const normalizedId = taskId.trim().toUpperCase()
+    const idx = file.tasks.findIndex(t => t.id === normalizedId)
+    if (idx === -1) return false
+    const existing = file.tasks[idx]!
+    if (existing.deletedAt !== undefined || existing.version !== expectedVersion) return false
+    const now = Date.now()
+    const reverted: GroupTaskRecord = {
+      id: existing.id,
+      title: existing.title,
+      status: prior.status,
+      ...(prior.assigneeChatId === undefined ? {} : { assigneeChatId: prior.assigneeChatId }),
+      ...(prior.assigneeName === undefined ? {} : { assigneeName: prior.assigneeName }),
+      ...(existing.notes === undefined ? {} : { notes: existing.notes }),
+      ...(prior.blockedReason === undefined ? {} : { blockedReason: prior.blockedReason }),
+      ...(prior.blockedOn === undefined ? {} : { blockedOn: prior.blockedOn }),
+      ...(existing.outcome === undefined ? {} : { outcome: existing.outcome }),
+      createdBy: existing.createdBy,
+      updatedBy: prior.updatedBy,
+      ...(existing.sourcePostSeq === undefined ? {} : { sourcePostSeq: existing.sourcePostSeq }),
+      version: existing.version + 1,
+      createdAt: existing.createdAt,
+      updatedAt: now,
+      ...(prior.startedAt === undefined ? {} : { startedAt: prior.startedAt }),
+      ...(existing.completedAt === undefined ? {} : { completedAt: existing.completedAt }),
+      ...(prior.transferredAt === undefined ? {} : { transferredAt: prior.transferredAt }),
+      ...(prior.transferredFromChatId === undefined ? {} : { transferredFromChatId: prior.transferredFromChatId }),
+      ...(prior.handedOffBy === undefined ? {} : { handedOffBy: prior.handedOffBy }),
+      ...(prior.handedOffTo === undefined ? {} : { handedOffTo: prior.handedOffTo }),
+      ...(prior.handedOffAt === undefined ? {} : { handedOffAt: prior.handedOffAt }),
+    }
+    const nextTasks = [...file.tasks]
+    nextTasks[idx] = reverted
+    this.writeFile(groupId, { nextNumber: file.nextNumber, revision: file.revision + 1, tasks: nextTasks })
+    return true
+  }
+
   /** Soft-delete an active task while keeping audit provenance; requires `expectedVersion` like updates (D101-C). */
   deleteTask(
     groupId: string,
