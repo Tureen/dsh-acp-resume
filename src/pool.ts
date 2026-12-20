@@ -1274,6 +1274,9 @@ function sanitizeGroupHandoffPolicies(raw: unknown): readonly GroupHandoffPolicy
     const maxAutoHops = typeof rec['maxAutoHops'] === 'number' && Number.isSafeInteger(rec['maxAutoHops']) && rec['maxAutoHops'] >= 1 && rec['maxAutoHops'] <= 8
       ? rec['maxAutoHops']
       : undefined
+    const createdAt = typeof rec['createdAt'] === 'number' && Number.isFinite(rec['createdAt']) && rec['createdAt'] > 0
+      ? rec['createdAt']
+      : undefined
     out.push({
       id,
       fromBotId,
@@ -1282,6 +1285,7 @@ function sanitizeGroupHandoffPolicies(raw: unknown): readonly GroupHandoffPolicy
       ...(allowedKinds !== undefined && allowedKinds.length > 0 ? { allowedKinds } : {}),
       ...(maxAutoHops === undefined ? {} : { maxAutoHops }),
       enabled,
+      ...(createdAt === undefined ? {} : { createdAt }),
     })
   }
   return out.length > 0 ? out : undefined
@@ -4190,6 +4194,21 @@ export class AcpSessionPool {
         const botId = this.registry.get(m.chatId)?.botId
         if (botId !== undefined && botId !== '') memberBotIds.add(botId)
       }
+      const existingActivePolicyByPair = new Map<string, GroupHandoffPolicy>()
+      for (const oldPol of existing.handoffPolicies ?? []) {
+        if (oldPol.enabled && oldPol.mode === 'auto-when-viewing') {
+          existingActivePolicyByPair.set(`${oldPol.fromBotId}->${oldPol.toBotId}`, oldPol)
+        }
+      }
+      let latestPriorAutoHandoffAt: number | undefined
+      const resolveActivatedAt = (): number => {
+        if (latestPriorAutoHandoffAt === undefined) {
+          latestPriorAutoHandoffAt = this.reconcileGroupHandoffs(groupId)
+            .filter(h => h.state === 'approved' && h.approvalMode === 'auto-policy')
+            .reduce((max, h) => Math.max(max, h.updatedAt, h.createdAt), 0)
+        }
+        return Math.max(Date.now(), latestPriorAutoHandoffAt + 1)
+      }
       const nextPolicies: GroupHandoffPolicy[] = []
       const seenPairs = new Set<string>()
       for (let i = 0; i < patch.handoffPolicies.length; i += 1) {
@@ -4224,13 +4243,19 @@ export class AcpSessionPool {
         const id = typeof rawPol.id === 'string' && rawPol.id.trim() !== ''
           ? rawPol.id.trim().slice(0, 80)
           : `pol-${fromBotId}-${toBotId}`
+        const enabled = rawPol.enabled !== false
+        const prevActive = existingActivePolicyByPair.get(pairKey)
+        const createdAt = mode === 'auto-when-viewing' && enabled
+          ? (prevActive !== undefined ? prevActive.createdAt : resolveActivatedAt())
+          : (typeof rawPol.createdAt === 'number' && Number.isFinite(rawPol.createdAt) ? rawPol.createdAt : undefined)
         nextPolicies.push({
           id,
           fromBotId,
           toBotId,
           mode,
           maxAutoHops,
-          enabled: rawPol.enabled !== false,
+          enabled,
+          ...(createdAt === undefined ? {} : { createdAt }),
         })
       }
       handoffPolicies = nextPolicies.length > 0 ? nextPolicies : undefined
@@ -5354,10 +5379,37 @@ export class AcpSessionPool {
       wakes.push(wakePromise)
     }
 
-    // D119 Phase 3.5: Direct `@target` in the group room keeps `pending` handoffs pending (so the Bot can
+    // D119 Phase 3.5: Direct `@target` in the group room keeps non-deferred `pending` handoffs pending (so the Bot can
     // claim/decline via turn-header injection). For already-`expired` handoffs targeting an addressed member
     // (D150), the 30m window already elapsed — addressing that member directly resolves the stale expired card
     // as `superseded` (`direct-mention`) so it exits top "待你拍板" and decrements the amber badge.
+    // D175 H2: Any human message sent to the group cancels draft-deferred auto-approval (clearing the deferred set so
+    // the post-send empty composer never auto-fires the deferred handoff). Moreover, if the user explicitly `@`-mentioned
+    // either the source Bot OR target Bot of a deferred handoff, mark that handoff `superseded` (`direct-mention`)
+    // because the human has stepped in directly.
+    const deferredBeforePost = this.draftDeferredHandoffsByGroup.get(groupId)
+    const deferredIds = deferredBeforePost !== undefined && deferredBeforePost.size > 0
+      ? [...deferredBeforePost]
+      : []
+    this.draftDeferredHandoffsByGroup.delete(groupId)
+    const explicitlyMentionedChatIds = (!routedToHost && !routedToLastReplier) ? targetChatIds : []
+    if (deferredIds.length > 0 && explicitlyMentionedChatIds.length > 0) {
+      const mentionedSet = new Set(explicitlyMentionedChatIds)
+      const deferredSet = new Set(deferredIds)
+      const now = Date.now()
+      for (const h of this.reconcileGroupHandoffs(groupId, now)) {
+        if (h.state !== 'pending' || !deferredSet.has(h.handoffId)) continue
+        if (!mentionedSet.has(h.fromChatId) && !mentionedSet.has(h.targetChatId)) continue
+        this.appendGroupHandoffSafe(groupId, {
+          kind: 'handoff',
+          at: now,
+          handoffId: h.handoffId,
+          state: 'superseded',
+          reason: 'direct-mention',
+        })
+      }
+    }
+
     const addressedChatIds = [...wokenChatIds, ...steeredChatIds]
     if (addressedChatIds.length > 0) {
       this.markExpiredHandoffsSupersededByDirectMention(groupId, addressedChatIds)
@@ -5453,6 +5505,10 @@ export class AcpSessionPool {
     // D151 / D155: Human reply in Focus Direct automatically resolves pending `user-ask` prompts from this Bot
     // (unless `skipAutoResolveUserAsks` is set by `replyGroupUserAsk` which resolves ONLY the targeted ask).
     // A reused post already resolved its asks when it was first written (D173).
+    // D175 H2: Any human message sent in the group also clears draft-deferred auto-approvals.
+    if (options.dispatchedFromQueueId === undefined && reused === undefined) {
+      this.draftDeferredHandoffsByGroup.delete(groupId)
+    }
     if (options.skipAutoResolveUserAsks !== true && reused === undefined) {
       this.resolvePendingUserAsksForChat(groupId, chatId, post.seq, 'user-replied', undefined, options.onlyResolveAskId)
     }
@@ -7002,7 +7058,18 @@ export class AcpSessionPool {
     }
 
     const chainCtx = this.computeTurnHandoffChainContext(groupId, callerChatId, cleanTaskId)
-    const riskFlag = hasHandoffRiskCue([cleanSummary, cleanContext, cleanDeliverable ?? ''].join('\n'))
+    const linkedTaskForRisk = cleanTaskId === undefined
+      ? undefined
+      : this.groupTasks.snapshot(groupId).active.find(t => t.id === cleanTaskId)
+    const riskFlag = hasHandoffRiskCue([
+      cleanSummary,
+      cleanContext,
+      cleanDeliverable ?? '',
+      linkedTaskForRisk?.title ?? '',
+      linkedTaskForRisk?.notes ?? '',
+      linkedTaskForRisk?.blockedReason ?? '',
+      linkedTaskForRisk?.outcome ?? '',
+    ].join('\n'))
     const handoffId = generateHandoffId()
     this.appendGroupHandoffSafe(groupId, {
       kind: 'handoff',
@@ -7491,14 +7558,20 @@ export class AcpSessionPool {
     // D146 Scenario 1: When a distinct `matchedHandoff` record exists (e.g., Round-2 ping-pong mid-turn
     // `propose_handoff(taskId)` whose `sourceReplySeq` is not yet backfilled), match ONLY by its own
     // `handoffId` so Round-1's historical `handoff-approved` for the same `taskId` never causes a silent no-op.
-    const priorApproved = existingPosts.find((item): item is GroupSystemNotice | GroupUserPost => {
-      if (!((item.kind === 'system' && item.event === 'handoff-approved') || item.kind === 'post') || item.handoff === undefined) return false
-      if (item.handoff.targetChatId !== effectiveTargetChatId) return false
-      if (matchedHandoff !== undefined && item.handoff.handoffId === matchedHandoff.handoffId) return true
-      if (sourceReply !== undefined && item.handoff.sourceReplySeq === sourceReply.seq) return true
-      if (matchedHandoff === undefined && sourceReply === undefined && sourceTask !== undefined && item.handoff.taskId === sourceTask.id) return true
-      return false
-    })
+    // D175 M1: Skip rolled-back policy approvals — if `matchedHandoff` (or the prior entry's own projected handoff)
+    // is currently `pending`, the user MUST be able to approve and actually wake the target Bot!
+    const projectedStateById = new Map(reconciled.map(h => [h.handoffId, h.state]))
+    const priorApproved = matchedHandoff !== undefined && matchedHandoff.state === 'pending'
+      ? undefined
+      : existingPosts.find((item): item is GroupSystemNotice | GroupUserPost => {
+          if (!((item.kind === 'system' && item.event === 'handoff-approved') || item.kind === 'post') || item.handoff === undefined) return false
+          if (item.handoff.targetChatId !== effectiveTargetChatId) return false
+          if (item.handoff.handoffId !== undefined && projectedStateById.get(item.handoff.handoffId) === 'pending') return false
+          if (matchedHandoff !== undefined && item.handoff.handoffId === matchedHandoff.handoffId) return true
+          if (sourceReply !== undefined && item.handoff.sourceReplySeq === sourceReply.seq) return true
+          if (matchedHandoff === undefined && sourceReply === undefined && sourceTask !== undefined && item.handoff.taskId === sourceTask.id) return true
+          return false
+        })
     if (priorApproved !== undefined) {
       return { post: priorApproved, ...(matchedHandoff === undefined ? {} : { handoff: matchedHandoff }), alreadyApproved: true }
     }
@@ -7605,20 +7678,58 @@ export class AcpSessionPool {
       // 3. Determine Transfer vs Assist (D116 §4):
       //    - Transfer: task-card handoff OR reply handoff with a linked active non-done task -> atomically update `tasks.json`!
       //    - Assist: pure reply `@B 接手` with no linked task -> zero task mutation!
+      const isPolicyApproved = input.approvedBy === 'policy'
       const mode: 'transfer' | 'assist' = linkedTask !== undefined && linkedTask.status !== 'done' && linkedTask.deletedAt === undefined
         ? 'transfer'
         : 'assist'
       let attachedTask: GroupTaskRecord | undefined = linkedTask
+      let preTransferSnapshot: {
+        readonly taskId: string
+        readonly transferredVersion: number
+        readonly prior: {
+          readonly status: GroupTaskRecord['status']
+          readonly assigneeChatId?: string
+          readonly assigneeName?: string
+          readonly blockedReason?: string
+          readonly blockedOn?: string
+          readonly updatedBy: GroupTaskRecord['updatedBy']
+          readonly startedAt?: number
+          readonly transferredAt?: number
+          readonly transferredFromChatId?: string
+          readonly handedOffBy?: string
+          readonly handedOffTo?: string
+          readonly handedOffAt?: number
+        }
+      } | undefined
       let transferSystemSeq: number | undefined
       if (mode === 'transfer' && linkedTask !== undefined) {
+        const priorTask = linkedTask
         const transferred = this.groupTasks.transferOwnershipOnHandoff(
           groupId,
-          linkedTask.id,
-          linkedTask.version,
+          priorTask.id,
+          priorTask.version,
           targetPeer,
-          '用户',
+          isPolicyApproved ? '策略' : '用户',
         )
         attachedTask = transferred.task
+        preTransferSnapshot = {
+          taskId: priorTask.id,
+          transferredVersion: transferred.task.version,
+          prior: {
+            status: priorTask.status,
+            ...(priorTask.assigneeChatId === undefined ? {} : { assigneeChatId: priorTask.assigneeChatId }),
+            ...(priorTask.assigneeName === undefined ? {} : { assigneeName: priorTask.assigneeName }),
+            ...(priorTask.blockedReason === undefined ? {} : { blockedReason: priorTask.blockedReason }),
+            ...(priorTask.blockedOn === undefined ? {} : { blockedOn: priorTask.blockedOn }),
+            updatedBy: priorTask.updatedBy,
+            ...(priorTask.startedAt === undefined ? {} : { startedAt: priorTask.startedAt }),
+            ...(priorTask.transferredAt === undefined ? {} : { transferredAt: priorTask.transferredAt }),
+            ...(priorTask.transferredFromChatId === undefined ? {} : { transferredFromChatId: priorTask.transferredFromChatId }),
+            ...(priorTask.handedOffBy === undefined ? {} : { handedOffBy: priorTask.handedOffBy }),
+            ...(priorTask.handedOffTo === undefined ? {} : { handedOffTo: priorTask.handedOffTo }),
+            ...(priorTask.handedOffAt === undefined ? {} : { handedOffAt: priorTask.handedOffAt }),
+          },
+        }
         const prevOwnerName = transferred.previousAssigneeName ?? sourceName
         const sysNotice = this.groupLog.append(groupId, {
           kind: 'system',
@@ -7629,13 +7740,21 @@ export class AcpSessionPool {
           taskId: attachedTask.id,
           ...(transferred.previousAssigneeChatId === undefined ? {} : { previousAssigneeChatId: transferred.previousAssigneeChatId }),
           ...(prevOwnerName === undefined ? {} : { previousAssigneeName: prevOwnerName }),
-          summary: `${attachedTask.id}（${attachedTask.title}）已由用户移交给 ${targetPeer.name}`,
+          summary: isPolicyApproved
+            ? `${attachedTask.id}（${attachedTask.title}）已按策略移交给 ${targetPeer.name}`
+            : `${attachedTask.id}（${attachedTask.title}）已由用户移交给 ${targetPeer.name}`,
         })
         transferSystemSeq = sysNotice.seq
       }
 
-      const isPolicyApproved = input.approvedBy === 'policy'
-      const policyHops = isPolicyApproved ? ((matchedHandoff?.hopCount ?? 0) + 1) : undefined
+      // D175 L2: Propagate cumulative chain `hops` for BOTH policy and manual approvals so a manual
+      // approval mid-chain NEVER resets the automatic hop budget back to 0!
+      const priorChainHops = sourceChatId !== undefined
+        ? this.computeTurnHandoffChainContext(groupId, sourceChatId, attachedTask?.id ?? effectiveTaskId, sourceReply).hopCount
+        : 0
+      const baseHops = Math.max(matchedHandoff?.hopCount ?? 0, priorChainHops)
+      const cumulativeHops = baseHops + 1
+      const policyHops = isPolicyApproved ? cumulativeHops : undefined
       const policyMaxHops = isPolicyApproved ? (input.maxAutoHops ?? 2) : undefined
       const handoffMeta: GroupHandoffMeta = {
         handoffId: activeHandoffId,
@@ -7647,7 +7766,7 @@ export class AcpSessionPool {
         approvedAt: now,
         by: isPolicyApproved ? 'policy' : 'user',
         ...(isPolicyApproved && input.policyId !== undefined && input.policyId !== '' ? { policyId: input.policyId } : {}),
-        ...(policyHops !== undefined ? { hops: policyHops } : {}),
+        hops: cumulativeHops,
         ...(policyMaxHops !== undefined ? { maxAutoHops: policyMaxHops } : {}),
       }
 
@@ -7960,8 +8079,17 @@ export class AcpSessionPool {
             handoffChain,
           })
           if (isPolicyApproved) {
-            // D174 Mutation ⑨: Policy auto-handoff failed during wake -> roll back to `pending` so user sees it in "待你拍板",
+            // D174 Mutation ⑨ + D175 M1: Policy auto-handoff failed during wake -> revert task ownership transfer
+            // (guarded by version), roll handoff back to `pending` so user sees & can manually approve it in "待你拍板",
             // and record a Tier-2 notice in "需要你知道".
+            if (preTransferSnapshot !== undefined) {
+              this.groupTasks.revertHandoffTransfer(
+                groupId,
+                preTransferSnapshot.taskId,
+                preTransferSnapshot.transferredVersion,
+                preTransferSnapshot.prior,
+              )
+            }
             this.appendGroupHandoffSafe(groupId, {
               kind: 'handoff',
               at: settledAt,
@@ -8928,10 +9056,16 @@ export class AcpSessionPool {
       }
     }
 
-    // D174: Include policy auto-approved handoffs (aggregated per active pair so user can one-click "关闭免批")
-    // and any auto-handoff wake/dispatch failures that fell back to `pending`.
+    // D174 + D175 L3/L4: Include policy auto-approved handoffs ONLY for currently active enabled policies
+    // (clearing the notice immediately on "关闭免批" and resetting counts when a pair is re-configured),
+    // and surface target execution errors (`outcome === 'failed'`) as `auto-handoff-failed` instead of success.
     const effectiveHandoffs = reconciledHandoffs ?? this.reconcileGroupHandoffs(groupId)
-    const activePoliciesById = new Map((group.handoffPolicies ?? []).filter(p => p.enabled).map(p => [p.id, p]))
+    const activePoliciesByPair = new Map<string, GroupHandoffPolicy>()
+    for (const p of group.handoffPolicies ?? []) {
+      if (p.enabled && p.mode === 'auto-when-viewing') {
+        activePoliciesByPair.set(`${p.fromBotId}->${p.toBotId}`, p)
+      }
+    }
     const autoAggByKey = new Map<string, {
       id: string
       at: number
@@ -8948,21 +9082,46 @@ export class AcpSessionPool {
       if (h.state !== 'approved' || h.approvalMode !== 'auto-policy') continue
       const fromBotId = this.registry.get(h.fromChatId)?.botId
       const toBotId = this.registry.get(h.targetChatId)?.botId
-      const pol = h.policyId !== undefined ? activePoliciesById.get(h.policyId) : undefined
-      const key = h.policyId ?? `${fromBotId ?? h.fromChatId}->${toBotId ?? h.targetChatId}`
       const route = `${h.fromName} → ${h.targetName}`
-      const prev = autoAggByKey.get(key)
+      if (h.outcome === 'failed') {
+        notices.push({
+          id: `auto-outcome-fail:${h.handoffId}`,
+          kind: 'auto-handoff-failed',
+          at: h.updatedAt,
+          chatId: h.targetChatId,
+          authorName: route,
+          summary: '自动交接后目标执行出错',
+          ...(h.outcomeReplySeq !== undefined
+            ? { postSeq: h.outcomeReplySeq }
+            : h.approvedPostSeq !== undefined
+              ? { postSeq: h.approvedPostSeq }
+              : {}),
+          handoffId: h.handoffId,
+          ...(h.policyId === undefined ? {} : { policyId: h.policyId }),
+          ...(fromBotId === undefined ? {} : { fromBotId }),
+          ...(toBotId === undefined ? {} : { toBotId }),
+        })
+        continue
+      }
+      if (fromBotId === undefined || toBotId === undefined) continue
+      const pairKey = `${fromBotId}->${toBotId}`
+      const pol = activePoliciesByPair.get(pairKey)
+      if (pol === undefined) continue
+      if (pol.createdAt !== undefined && h.createdAt < pol.createdAt && h.updatedAt < pol.createdAt) {
+        continue
+      }
+      const prev = autoAggByKey.get(pairKey)
       if (prev === undefined) {
-        autoAggByKey.set(key, {
-          id: `auto:${key}`,
+        autoAggByKey.set(pairKey, {
+          id: `auto:${pol.id}`,
           at: h.updatedAt,
           authorName: route,
           summary: h.summary ?? h.intent,
           ...(h.approvedPostSeq === undefined ? {} : { postSeq: h.approvedPostSeq }),
           handoffId: h.handoffId,
-          ...(pol !== undefined ? { policyId: pol.id } : (h.policyId !== undefined ? { policyId: h.policyId } : {})),
-          ...(fromBotId === undefined ? {} : { fromBotId }),
-          ...(toBotId === undefined ? {} : { toBotId }),
+          policyId: pol.id,
+          fromBotId,
+          toBotId,
           count: 1,
         })
       } else {
@@ -9079,8 +9238,12 @@ export class AcpSessionPool {
     if (triggerHandoff !== undefined) {
       if (triggerHandoff.fromChatId !== undefined) visited.add(triggerHandoff.fromChatId)
       visited.add(triggerHandoff.targetChatId)
-      if (triggerHandoff.by === 'policy') {
-        hopCount = Math.max(hopCount, triggerHandoff.hops ?? 1)
+      // D175 L2: Cumulative hop count across BOTH policy and manual approvals so human approval mid-chain
+      // never resets the automatic hop budget back to 0!
+      if (triggerHandoff.hops !== undefined && triggerHandoff.hops > 0) {
+        hopCount = Math.max(hopCount, triggerHandoff.hops)
+      } else if (triggerHandoff.by === 'policy') {
+        hopCount = Math.max(hopCount, 1)
       }
     }
 
@@ -9121,7 +9284,7 @@ export class AcpSessionPool {
     }
   }
 
-  /** Run the full D174 policy gate for one pending structured handoff; auto-approve, defer on draft, or leave pending. */
+  /** Run the full D174/D175 policy gate for one pending structured handoff; auto-approve, defer on draft, or leave pending. */
   private evaluateAndMaybeAutoApproveSingle(
     group: GroupRecord,
     handoff: ProjectedGroupHandoff,
@@ -9129,11 +9292,20 @@ export class AcpSessionPool {
     sourceReply?: GroupReplyPost,
   ): boolean {
     if (group.handoffPolicies === undefined || group.handoffPolicies.length === 0) return false
+    // D175 H2: Never auto-approve if the proposing source Bot is currently busy / in-flight (e.g. user stepped in
+    // with a follow-up to the source Bot while the handoff was deferred).
+    if (
+      handoff.fromChatId !== ''
+      && (this.live.get(handoff.fromChatId)?.busy === true || this.sendClaims.has(handoff.fromChatId))
+    ) {
+      return false
+    }
+    const taskSnap = this.groupTasks.snapshot(group.id)
     // D146 Scenario 2: never auto-approve if the linked task is already completed or deleted.
+    let linkedTask: GroupTaskRecord | undefined
     if (handoff.taskId !== undefined && handoff.taskId !== '') {
-      const snap = this.groupTasks.snapshot(group.id)
-      const linked = snap.active.find(t => t.id === handoff.taskId)
-      if (linked === undefined || linked.status === 'done' || linked.deletedAt !== undefined) return false
+      linkedTask = taskSnap.active.find(t => t.id === handoff.taskId)
+      if (linkedTask === undefined || linkedTask.status === 'done' || linkedTask.deletedAt !== undefined) return false
     }
     const fromBotId = this.registry.get(handoff.fromChatId)?.botId
     const toBotId = this.registry.get(handoff.targetChatId)?.botId
@@ -9144,15 +9316,60 @@ export class AcpSessionPool {
           )
         : undefined
     )
+    if (linkedTask === undefined && resolvedSourceReply !== undefined) {
+      const activityTaskIds = new Set(
+        (resolvedSourceReply.activities ?? [])
+          .map(a => a.taskId)
+          .filter((id): id is string => typeof id === 'string' && id !== ''),
+      )
+      linkedTask = taskSnap.active.find(t =>
+        t.status !== 'done'
+        && t.deletedAt === undefined
+        && activityTaskIds.has(t.id),
+      )
+    }
+    // D175 H1: Re-scan ALL text that target Bot B will receive in the handoff packet — structured fields +
+    // source reply full output/finalText + linked task title/notes/blockedReason/outcome + proposer's board current!
+    const proposerBoard = handoff.fromChatId !== ''
+      ? this.groupBoards.read(group.id, handoff.fromChatId, handoff.fromName, fromBotId)
+      : undefined
+    const proposerBoardCurrentText = proposerBoard?.entries.find(e => e.kind === 'current' && e.text.trim() !== '')?.text
+      ?? proposerBoard?.content
+      ?? ''
+    const fullTargetPayloadText = [
+      handoff.summary ?? '',
+      handoff.context ?? '',
+      handoff.deliverable ?? '',
+      handoff.intent ?? '',
+      resolvedSourceReply?.output ?? '',
+      resolvedSourceReply?.finalText ?? '',
+      linkedTask?.title ?? '',
+      linkedTask?.notes ?? '',
+      linkedTask?.blockedReason ?? '',
+      linkedTask?.outcome ?? '',
+      proposerBoardCurrentText,
+    ].join('\n')
+    const combinedRiskFlag = handoff.riskFlag === true || hasHandoffRiskCue(fullTargetPayloadText)
+    if (combinedRiskFlag && handoff.riskFlag !== true) {
+      this.appendGroupHandoffSafe(group.id, {
+        kind: 'handoff',
+        at: now,
+        handoffId: handoff.handoffId,
+        state: 'pending',
+        riskFlag: true,
+      })
+    }
     const chainCtx = this.computeTurnHandoffChainContext(group.id, handoff.fromChatId, handoff.taskId, resolvedSourceReply)
     const effectiveHopCount = Math.max(handoff.hopCount ?? 0, chainCtx.hopCount)
     const presence = this.groupPresenceByGroup.get(group.id)
+    // D175 L1: Reject future timestamps (`lastPresenceAt > now`, e.g. wall-clock rollback) as not viewing.
     const isFreshViewing = presence !== undefined
       && presence.viewing === true
+      && presence.lastPresenceAt <= now
       && (now - presence.lastPresenceAt) < GROUP_PRESENCE_TTL_MS
     const hasDraft = presence?.composerHasDraft === true
     const decision = evaluateGroupHandoffPolicy(
-      { ...handoff, hopCount: effectiveHopCount },
+      { ...handoff, hopCount: effectiveHopCount, ...(combinedRiskFlag ? { riskFlag: true as const } : {}) },
       group.handoffPolicies,
       {
         ...(fromBotId === undefined ? {} : { fromBotId }),
