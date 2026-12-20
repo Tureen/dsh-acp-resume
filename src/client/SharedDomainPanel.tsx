@@ -38,6 +38,7 @@ import type {
   PanelGroupBoard,
   PanelGroupBoardEntry,
   PanelGroupHandoff,
+  PanelGroupHandoffPolicy,
   PanelGroupReplyPost,
   PanelGroupTask,
   PanelGroupTurnActivity,
@@ -835,6 +836,13 @@ const styles = {
     fontVariantNumeric: 'tabular-nums',
     color: 'var(--dsw-alias-state-error-primary)',
   },
+  attentionCountCalm: {
+    fontSize: FONT_SIZE_MICRO,
+    fontWeight: 500,
+    lineHeight: '16px',
+    fontVariantNumeric: 'tabular-nums',
+    color: 'var(--dsw-alias-label-tertiary)',
+  },
   attentionCard: {
     display: 'flex',
     alignItems: 'flex-start',
@@ -846,6 +854,60 @@ const styles = {
     borderLeft: '2px solid var(--dsw-alias-state-error-primary)',
     background: 'transparent',
     minWidth: 0,
+  },
+  attentionCardCalm: {
+    display: 'flex',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+    padding: '7px 10px',
+    borderRadius: 8,
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    borderLeft: '2px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l2))',
+    background: 'transparent',
+    minWidth: 0,
+  },
+  attentionTrailing: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'flex-end',
+    gap: 4,
+    flex: 'none',
+  },
+  attentionDisableBtn: {
+    ...GHOST_LINK_STYLE,
+    padding: '0 4px',
+    fontSize: FONT_SIZE_MICRO,
+    height: 20,
+    color: 'var(--dsw-alias-label-secondary)',
+  },
+  upgradePromptCard: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 6,
+    padding: '7px 10px',
+    borderRadius: CARD_RADIUS,
+    border: CARD_BORDER,
+    background: CARD_SURFACE,
+    minWidth: 0,
+    boxSizing: 'border-box',
+  },
+  upgradePromptText: {
+    margin: 0,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '17px',
+    color: 'var(--dsw-alias-label-secondary)',
+    flex: '1 1 130px',
+    minWidth: 0,
+    overflowWrap: 'anywhere',
+  },
+  upgradePromptActions: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    flex: 'none',
   },
   attentionTextWrap: {
     display: 'flex',
@@ -1859,6 +1921,12 @@ export interface SharedDomainPanelProps {
   readonly onDismissUserAsk?: (askId: string) => Promise<void>
   /** Human-initiated Kanban task wake / reassign (D149 Scheme A: decoupled from pending handoffs). */
   readonly onWakeTaskMember?: (task: PanelGroupTask, targetChatId: string) => Promise<void>
+  /** Group handoff approval policies (D174) for post-allow upgrade prompt & one-click disable. */
+  readonly groupPolicies?: readonly PanelGroupHandoffPolicy[]
+  /** Chat ID -> Bot ID lookup for group members (D174). */
+  readonly memberBotIdByChatId?: ReadonlyMap<string, string>
+  /** Persist updated group handoff approval policies (D174). */
+  readonly onUpdateGroupPolicies?: (policies: readonly PanelGroupHandoffPolicy[]) => Promise<void>
   readonly onClearBoard?: (chatId: string) => Promise<void>
   readonly onPurgeTask?: (taskId: string) => Promise<void>
   readonly onJumpToPost?: (seq: number) => void
@@ -1890,6 +1958,9 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   onFocusReplyUserAsk,
   onDismissUserAsk,
   onWakeTaskMember,
+  groupPolicies,
+  memberBotIdByChatId,
+  onUpdateGroupPolicies,
   onClearBoard,
   onPurgeTask,
   onJumpToPost,
@@ -1920,6 +1991,20 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   const [handoffErrors, setHandoffErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [busyUserAsks, setBusyUserAsks] = useState<ReadonlySet<string>>(() => new Set())
   const [userAskErrors, setUserAskErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
+  /** D174: Lightweight inline upgrade prompt offered after manually approving a structured handoff. */
+  const [pendingUpgrade, setPendingUpgrade] = useState<{
+    readonly fromBotId: string
+    readonly toBotId: string
+    readonly fromName: string
+    readonly toName: string
+  } | undefined>(undefined)
+  const [upgradingPolicy, setUpgradingPolicy] = useState(false)
+  const [disablingPolicies, setDisablingPolicies] = useState<ReadonlySet<string>>(() => new Set())
+  const [policyActionError, setPolicyActionError] = useState<string | undefined>(undefined)
+  useEffect(() => {
+    setPendingUpgrade(undefined)
+    setPolicyActionError(undefined)
+  }, [domain])
   /** D138: Non-transient approve rejections latch the button disabled with reason until task/handoff state changes. */
   const [rejectedHandoffs, setRejectedHandoffs] = useState<ReadonlyMap<string, {
     readonly reason: string
@@ -1953,6 +2038,23 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
         }
       : undefined
     void onApprovePendingHandoff(handoff, opts)
+      .then(() => {
+        if (onUpdateGroupPolicies === undefined || handoff.origin === 'text-fallback') return
+        const fromBotId = memberBotIdByChatId?.get(handoff.fromChatId)
+        const toBotId = memberBotIdByChatId?.get(handoff.targetChatId)
+        if (fromBotId === undefined || toBotId === undefined || fromBotId === toBotId) return
+        const alreadyAuto = (groupPolicies ?? []).some(
+          p => p.enabled !== false && p.mode === 'auto-when-viewing' && p.fromBotId === fromBotId && p.toBotId === toBotId,
+        )
+        if (alreadyAuto) return
+        setPolicyActionError(undefined)
+        setPendingUpgrade({
+          fromBotId,
+          toBotId,
+          fromName: handoff.fromName,
+          toName: handoff.targetName,
+        })
+      })
       .catch((error: unknown) => {
         const msg = error instanceof Error && error.message.trim() !== ''
           ? error.message
@@ -1976,7 +2078,60 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
           return next
         })
       })
-  }, [approvingHandoffs, ignoringHandoffs, onApprovePendingHandoff, t])
+  }, [approvingHandoffs, groupPolicies, ignoringHandoffs, memberBotIdByChatId, onApprovePendingHandoff, onUpdateGroupPolicies, t])
+
+  const handleConfirmUpgrade = useCallback(() => {
+    if (pendingUpgrade === undefined || onUpdateGroupPolicies === undefined || upgradingPolicy) return
+    setUpgradingPolicy(true)
+    setPolicyActionError(undefined)
+    const { fromBotId, toBotId } = pendingUpgrade
+    const existing = (groupPolicies ?? []).filter(
+      p => !(p.fromBotId === fromBotId && p.toBotId === toBotId),
+    )
+    const nextPolicy: PanelGroupHandoffPolicy = {
+      id: `hp-${fromBotId}-${toBotId}`,
+      fromBotId,
+      toBotId,
+      mode: 'auto-when-viewing',
+      maxAutoHops: 2,
+      enabled: true,
+    }
+    void onUpdateGroupPolicies([...existing, nextPolicy])
+      .then(() => {
+        setPendingUpgrade(undefined)
+      })
+      .catch((error: unknown) => {
+        const msg = error instanceof Error && error.message.trim() !== ''
+          ? error.message
+          : t('roomHandoffErrorGeneric')
+        setPolicyActionError(msg)
+      })
+      .finally(() => {
+        setUpgradingPolicy(false)
+      })
+  }, [groupPolicies, onUpdateGroupPolicies, pendingUpgrade, t, upgradingPolicy])
+
+  const handleDisableAutoPolicy = useCallback((policyId: string) => {
+    if (onUpdateGroupPolicies === undefined || disablingPolicies.has(policyId)) return
+    setDisablingPolicies(prev => new Set(prev).add(policyId))
+    setPolicyActionError(undefined)
+    const next = (groupPolicies ?? []).filter(p => p.id !== policyId)
+    void onUpdateGroupPolicies(next)
+      .catch((error: unknown) => {
+        const msg = error instanceof Error && error.message.trim() !== ''
+          ? error.message
+          : t('roomHandoffErrorGeneric')
+        setPolicyActionError(msg)
+      })
+      .finally(() => {
+        setDisablingPolicies(prev => {
+          if (!prev.has(policyId)) return prev
+          const nextSet = new Set(prev)
+          nextSet.delete(policyId)
+          return nextSet
+        })
+      })
+  }, [disablingPolicies, groupPolicies, onUpdateGroupPolicies, t])
 
   const handleIgnorePendingHandoff = useCallback((handoffId: string) => {
     if (onIgnorePendingHandoff === undefined || ignoringHandoffs.has(handoffId) || approvingHandoffs.has(handoffId)) return
@@ -2771,6 +2926,43 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
           </section>
         ) : null}
 
+        {/* D174: Lightweight inline upgrade prompt after manual allow — stays visible even if decisionCount drops to 0. */}
+        {pendingUpgrade !== undefined ? (
+          <div
+            style={styles.upgradePromptCard}
+            data-handoff-upgrade-prompt=""
+            data-handoff-upgrade-from={pendingUpgrade.fromBotId}
+            data-handoff-upgrade-to={pendingUpgrade.toBotId}
+          >
+            <p style={styles.upgradePromptText}>
+              {t('handoffUpgradePrompt', { from: pendingUpgrade.fromName, to: pendingUpgrade.toName })}
+            </p>
+            <div style={styles.upgradePromptActions}>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={upgradingPolicy}
+                data-handoff-upgrade-confirm=""
+                onClick={handleConfirmUpgrade}
+              >
+                {t('handoffUpgradeConfirm')}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={upgradingPolicy}
+                data-handoff-upgrade-dismiss=""
+                onClick={() => { setPendingUpgrade(undefined); setPolicyActionError(undefined) }}
+              >
+                {t('handoffUpgradeDismiss')}
+              </Button>
+            </div>
+            {policyActionError !== undefined ? (
+              <p style={{ ...styles.errorText, flexBasis: '100%' }} role="alert">{policyActionError}</p>
+            ) : null}
+          </div>
+        ) : null}
+
         {/* D120: Compact "Bot 没接" section below "待你拍板" (<= 3 rows, hidden when empty, NOT counted in decisionCount / no amber dot). */}
         {botDeclinedHandoffs.length > 0 ? (
           <section
@@ -2838,62 +3030,100 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
           </section>
         ) : null}
 
-        {/* D116 Block C: Tier-2 persistent attention notices (member error/abort, 2h cap, ignored handoffs) — never steals focus or pops modals. */}
-        {attentionNotices.length > 0 ? (
-          <section
-            style={styles.attentionSection}
-            data-shared-domain-section="attention"
-            data-attention-count={attentionNotices.length}
-          >
-            <div style={styles.attentionHeader}>
-              <StateDot state="error" />
-              <span style={styles.attentionTitle}>{t('attentionSectionHeading')}</span>
-              <span style={styles.attentionCount} data-attention-badge="">({attentionNotices.length})</span>
-            </div>
-            {attentionNotices.map((notice) => {
-              const lead = notice.kind === 'member-error'
-                ? t('attentionMemberError', { name: notice.authorName })
-                : notice.kind === 'member-aborted'
-                  ? t('attentionMemberAborted', { name: notice.authorName })
-                  : notice.kind === 'out-of-turn-cap'
-                    ? t('attentionOutOfTurnCap', { name: notice.authorName, hours: notice.summary })
-                    : t('attentionHandoffIgnored', { route: notice.authorName })
-              const showSummary = notice.kind === 'handoff-ignored' && notice.summary.trim() !== ''
-              const canJump = notice.postSeq !== undefined && onJumpToPost !== undefined
-              const body = (
-                <>
-                  <p style={styles.attentionLead} title={lead}>{lead}</p>
-                  {showSummary ? (
-                    <p style={styles.attentionSummary} title={notice.summary}>{notice.summary}</p>
-                  ) : null}
-                </>
-              )
-              return (
-                <div
-                  key={notice.id}
-                  style={styles.attentionCard}
-                  data-attention-notice={notice.id}
-                  data-attention-kind={notice.kind}
-                >
-                  {canJump ? (
-                    <button
-                      type="button"
-                      style={styles.attentionJumpBtn}
-                      onClick={() => { onJumpToPost(notice.postSeq!) }}
-                    >
-                      {body}
-                    </button>
-                  ) : (
-                    <div style={styles.attentionTextWrap}>{body}</div>
-                  )}
-                  <span style={styles.decisionTime} title={formatTurnTimeTitle(t, { at: notice.at }, now)}>
-                    {formatTurnTime(t, { at: notice.at }, now)}
-                  </span>
-                </div>
-              )
-            })}
-          </section>
-        ) : null}
+        {/* D116 Block C / D174: Tier-2 persistent attention notices (member error/abort, 2h cap, ignored handoffs, auto-handoff trace) — never steals focus or pops modals. */}
+        {attentionNotices.length > 0 ? (() => {
+          const hasAlertNotice = attentionNotices.some(n => n.kind !== 'auto-handoff')
+          return (
+            <section
+              style={styles.attentionSection}
+              data-shared-domain-section="attention"
+              data-attention-count={attentionNotices.length}
+            >
+              <div style={styles.attentionHeader}>
+                <StateDot state={hasAlertNotice ? 'error' : 'idle'} />
+                <span style={styles.attentionTitle}>{t('attentionSectionHeading')}</span>
+                <span style={hasAlertNotice ? styles.attentionCount : styles.attentionCountCalm} data-attention-badge="">
+                  ({attentionNotices.length})
+                </span>
+              </div>
+              {attentionNotices.map((notice) => {
+                const isAutoHandoff = notice.kind === 'auto-handoff'
+                const lead = notice.kind === 'member-error'
+                  ? t('attentionMemberError', { name: notice.authorName })
+                  : notice.kind === 'member-aborted'
+                    ? t('attentionMemberAborted', { name: notice.authorName })
+                    : notice.kind === 'out-of-turn-cap'
+                      ? t('attentionOutOfTurnCap', { name: notice.authorName, hours: notice.summary })
+                      : isAutoHandoff
+                        ? (notice.count !== undefined && notice.count > 1
+                            ? t('attentionAutoHandoffCount', { route: notice.authorName, count: notice.count })
+                            : t('attentionAutoHandoff', { route: notice.authorName }))
+                        : notice.kind === 'auto-handoff-failed'
+                          ? t('attentionAutoHandoffFailed', { route: notice.authorName })
+                          : t('attentionHandoffIgnored', { route: notice.authorName })
+                const showSummary = (notice.kind === 'handoff-ignored' || isAutoHandoff || notice.kind === 'auto-handoff-failed')
+                  && notice.summary.trim() !== ''
+                const canJump = notice.postSeq !== undefined && onJumpToPost !== undefined
+                const matchingPolicy = isAutoHandoff && onUpdateGroupPolicies !== undefined
+                  ? (groupPolicies ?? []).find(p =>
+                      p.enabled !== false
+                      && ((notice.policyId !== undefined && p.id === notice.policyId)
+                        || (notice.fromBotId !== undefined && notice.toBotId !== undefined
+                          && p.fromBotId === notice.fromBotId && p.toBotId === notice.toBotId)),
+                    )
+                  : undefined
+                const body = (
+                  <>
+                    <p style={styles.attentionLead} title={lead}>{lead}</p>
+                    {showSummary ? (
+                      <p style={styles.attentionSummary} title={notice.summary}>{notice.summary}</p>
+                    ) : null}
+                  </>
+                )
+                return (
+                  <div
+                    key={notice.id}
+                    style={isAutoHandoff ? styles.attentionCardCalm : styles.attentionCard}
+                    data-attention-notice={notice.id}
+                    data-attention-kind={notice.kind}
+                  >
+                    {canJump ? (
+                      <button
+                        type="button"
+                        style={styles.attentionJumpBtn}
+                        onClick={() => { onJumpToPost(notice.postSeq!) }}
+                      >
+                        {body}
+                      </button>
+                    ) : (
+                      <div style={styles.attentionTextWrap}>{body}</div>
+                    )}
+                    <div style={styles.attentionTrailing}>
+                      <span style={styles.decisionTime} title={formatTurnTimeTitle(t, { at: notice.at }, now)}>
+                        {formatTurnTime(t, { at: notice.at }, now)}
+                      </span>
+                      {matchingPolicy !== undefined ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={disablingPolicies.has(matchingPolicy.id)}
+                          style={styles.attentionDisableBtn}
+                          data-attention-disable-policy={matchingPolicy.id}
+                          onClick={() => { handleDisableAutoPolicy(matchingPolicy.id) }}
+                        >
+                          {t('attentionDisablePolicy')}
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                )
+              })}
+              {pendingUpgrade === undefined && policyActionError !== undefined ? (
+                <p style={styles.errorText} role="alert">{policyActionError}</p>
+              ) : null}
+            </section>
+          )
+        })() : null}
 
         {/* S1 (D107): Read-only Memory section for the focused Bot in Focus Direct View. */}
         {focusBot !== undefined ? (

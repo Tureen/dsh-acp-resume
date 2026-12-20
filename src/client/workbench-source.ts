@@ -79,6 +79,14 @@ export function groupEqual(a: PanelGroupRecord, b: PanelGroupRecord): boolean {
     const bm = b.members[i]!
     if (am.chatId !== bm.chatId || am.roleHint !== bm.roleHint || am.displayName !== bm.displayName) return false
   }
+  const ap = a.handoffPolicies ?? []
+  const bp = b.handoffPolicies ?? []
+  if (ap.length !== bp.length) return false
+  for (let i = 0; i < ap.length; i += 1) {
+    const x = ap[i]!
+    const y = bp[i]!
+    if (x.id !== y.id || x.fromBotId !== y.fromBotId || x.toBotId !== y.toBotId || x.mode !== y.mode || x.maxAutoHops !== y.maxAutoHops || x.enabled !== y.enabled) return false
+  }
   return true
 }
 
@@ -91,6 +99,10 @@ function attentionNoticeEqual(a: PanelGroupAttentionNotice, b: PanelGroupAttenti
     && a.summary === b.summary
     && a.postSeq === b.postSeq
     && a.handoffId === b.handoffId
+    && a.policyId === b.policyId
+    && a.fromBotId === b.fromBotId
+    && a.toBotId === b.toBotId
+    && a.count === b.count
 }
 
 function handoffEqual(a: PanelGroupHandoff, b: PanelGroupHandoff): boolean {

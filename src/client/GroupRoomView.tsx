@@ -123,6 +123,7 @@ import type {
   PanelChat,
   PanelGroupChangedFile,
   PanelGroupHandoff,
+  PanelGroupHandoffPolicy,
   PanelGroupRecord,
   PanelGroupReplyPost,
   PanelGroupRoomEntry,
@@ -3225,6 +3226,9 @@ function formatHandoffTraceLabel(h: PanelGroupHandoff, t: PanelTranslate): strin
       if (h.resolvedBy === 'target-bot' || h.reason === 'bot-claimed') {
         return t('roomHandoffTraceBotClaimed', { target: h.targetName, from: h.fromName })
       }
+      if (h.resolvedBy === 'policy' || h.approvalMode === 'auto-policy' || h.reason === 'policy-approved') {
+        return t('roomHandoffTracePolicyApproved', { name: h.targetName })
+      }
       if (h.reason === 'user-manual-approved') {
         return t('roomHandoffTraceManualApproved')
       }
@@ -4624,6 +4628,13 @@ export interface GroupRoomViewProps {
   readonly onStopMember?: (chatId: string) => Promise<unknown>
   /** Switch the group's default Main Bot (`hostChatId`) directly from the composer reply picker (D100 Round-3). */
   readonly onUpdateGroupHost?: (groupId: string, hostChatId: string) => Promise<unknown>
+  /** Persist updated group handoff approval policies (D174). */
+  readonly onUpdateGroupPolicies?: (groupId: string, policies: readonly PanelGroupHandoffPolicy[]) => Promise<unknown>
+  /** Report live viewing + composer draft presence heartbeat to the host for `auto-when-viewing` handoff policy (D174). */
+  readonly onReportPresence?: (
+    groupId: string,
+    presence: { readonly viewing: boolean; readonly composerHasDraft: boolean },
+  ) => Promise<{ readonly autoApprovedCount: number }>
   /** Refresh workbench state when optimistic `revision` detects a concurrent membership change (D100 Round-3). */
   readonly onRefreshGroup?: () => void
   readonly onOpenChat: (chatId: string) => void
@@ -4784,6 +4795,8 @@ export function GroupRoomView({
   locateRunningChat,
   onStopMember,
   onUpdateGroupHost,
+  onUpdateGroupPolicies,
+  onReportPresence,
   onRefreshGroup,
   onOpenChat,
   onOpenGroupSettings,
@@ -5257,6 +5270,13 @@ export function GroupRoomView({
     () => new Map(members.map(m => [m.chatId, m.cwd])),
     [members],
   )
+  const memberBotIdByChatId = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const m of members) {
+      if (m.botId !== undefined) map.set(m.chatId, m.botId)
+    }
+    return map
+  }, [members])
   const memberAvatars = useMemo(
     () => new Map(members.map(m => [
       m.chatId,
@@ -5497,12 +5517,27 @@ export function GroupRoomView({
   const [docVisible, setDocVisible] = useState<boolean>(() => (
     typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'
   ))
+  const [windowFocused, setWindowFocused] = useState<boolean>(() => (
+    typeof document === 'undefined' || typeof document.hasFocus !== 'function' ? true : document.hasFocus()
+  ))
   useEffect(() => {
     if (typeof document === 'undefined') return
-    const sync = (): void => { setDocVisible(document.visibilityState !== 'hidden') }
-    sync()
-    document.addEventListener('visibilitychange', sync)
-    return () => { document.removeEventListener('visibilitychange', sync) }
+    const syncVis = (): void => { setDocVisible(document.visibilityState !== 'hidden') }
+    const onFocus = (): void => { setWindowFocused(true) }
+    const onBlur = (): void => { setWindowFocused(false) }
+    syncVis()
+    document.addEventListener('visibilitychange', syncVis)
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', onFocus)
+      window.addEventListener('blur', onBlur)
+    }
+    return () => {
+      document.removeEventListener('visibilitychange', syncVis)
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', onFocus)
+        window.removeEventListener('blur', onBlur)
+      }
+    }
   }, [])
   const [memberSeenStore, setMemberSeenStore] = useState<GroupMemberSeenSeqs>(() => readGroupMemberSeenSeqs())
   useEffect(() => {
@@ -6257,6 +6292,54 @@ export function GroupRoomView({
   // 1.9.4 + D123 Decision #3: Image & file paste / drag-and-drop / picker state & Lightbox viewer (shared by Group Room + Focus Direct View).
   const [stagedImages, setStagedImages] = useState<readonly StagedRoomImage[]>([])
   const [stagedFiles, setStagedFiles] = useState<readonly StagedRoomFile[]>([])
+
+  // D174: Report live viewing & composer-draft presence heartbeat (5s) for `auto-when-viewing` handoff policy.
+  const composerHasDraft = draft.trim() !== '' || stagedImages.length > 0 || stagedFiles.length > 0
+  const isViewingGroupRoom = tabVisible && docVisible && windowFocused && focusedMember === undefined
+  const reportPresenceRef = useRef(onReportPresence)
+  reportPresenceRef.current = onReportPresence
+  useEffect(() => {
+    const groupId = activeGroup.id
+    return () => {
+      const fn = reportPresenceRef.current
+      if (fn !== undefined) {
+        void fn(groupId, { viewing: false, composerHasDraft: false }).catch(() => {})
+      }
+    }
+  }, [activeGroup.id])
+  useEffect(() => {
+    if (onReportPresence === undefined) return
+    let cancelled = false
+    const send = (): void => {
+      void onReportPresence(activeGroup.id, {
+        viewing: isViewingGroupRoom,
+        composerHasDraft,
+      }).then((res) => {
+        if (cancelled) return
+        if (res.autoApprovedCount > 0) {
+          void source.refresh()
+          void source.domain?.refresh()
+          onRefreshGroup?.()
+        }
+      }).catch(() => {})
+    }
+    send()
+    if (!isViewingGroupRoom) {
+      return () => { cancelled = true }
+    }
+    const timer = setInterval(send, 5_000)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [activeGroup.id, composerHasDraft, isViewingGroupRoom, onRefreshGroup, onReportPresence, source])
+
+  const handleUpdateGroupPolicies = useCallback(async (policies: readonly PanelGroupHandoffPolicy[]) => {
+    if (onUpdateGroupPolicies === undefined) return
+    await onUpdateGroupPolicies(activeGroup.id, policies)
+    void source.domain?.refresh()
+    onRefreshGroup?.()
+  }, [activeGroup.id, onRefreshGroup, onUpdateGroupPolicies, source])
   const [draggingFiles, setDraggingFiles] = useState(false)
   const [lightboxImage, setLightboxImage] = useState<{ readonly src: string; readonly alt: string } | undefined>(undefined)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -9260,6 +9343,9 @@ export function GroupRoomView({
             onFocusReplyUserAsk={handleFocusReplyUserAsk}
             onDismissUserAsk={onDismissUserAsk === undefined ? undefined : handleDismissUserAsk}
             onWakeTaskMember={onWakeTaskMember === undefined ? undefined : handleWakeTaskMember}
+            groupPolicies={activeGroup.handoffPolicies}
+            memberBotIdByChatId={memberBotIdByChatId}
+            onUpdateGroupPolicies={onUpdateGroupPolicies === undefined ? undefined : handleUpdateGroupPolicies}
             onClearBoard={source.clearBoard}
             onPurgeTask={handlePurgeTask}
             onJumpToPost={handleJumpToPost}

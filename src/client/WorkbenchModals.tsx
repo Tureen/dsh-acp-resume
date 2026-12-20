@@ -31,6 +31,7 @@ import type {
   Observable,
   PanelBotProfile,
   PanelChat,
+  PanelGroupHandoffPolicy,
   PanelGroupRecord,
 } from './face.ts'
 import type { PanelTranslate } from './locales.ts'
@@ -2372,7 +2373,12 @@ export interface GroupSettingsModalProps {
   readonly convertibleQuickDirects?: readonly ConvertibleQuickDirect[]
   readonly onConvertQuickDirect?: (chat: ConvertibleQuickDirect, group: PanelGroupRecord) => void
   readonly pickDirectory?: () => Promise<string | null>
-  readonly onUpdate: (groupId: string, patch: { readonly name: string; readonly defaultCwd: string | null; readonly hostChatId?: string }) => Promise<void>
+  readonly onUpdate: (groupId: string, patch: {
+    readonly name: string
+    readonly defaultCwd: string | null
+    readonly hostChatId?: string
+    readonly handoffPolicies?: readonly PanelGroupHandoffPolicy[]
+  }) => Promise<void>
   readonly onAddMember: (groupId: string, chatId: string, candidate?: EligibleGroupCandidate) => Promise<void>
   readonly onRemoveMember: (groupId: string, chatId: string) => Promise<void>
   readonly onCreateBotInGroup?: (group: PanelGroupRecord) => void
@@ -2401,6 +2407,10 @@ export function GroupSettingsModal({
   const [name, setName] = useState('')
   const [cwd, setCwd] = useState<string | undefined>(undefined)
   const [hostChatId, setHostChatId] = useState<string | undefined>(undefined)
+  const [policies, setPolicies] = useState<readonly PanelGroupHandoffPolicy[]>([])
+  const [policyFromBotId, setPolicyFromBotId] = useState('')
+  const [policyToBotId, setPolicyToBotId] = useState('')
+  const [policyMaxHops, setPolicyMaxHops] = useState(2)
   const [busy, setBusy] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [pendingForkCandidate, setPendingForkCandidate] = useState<EligibleGroupCandidate | undefined>(undefined)
@@ -2408,17 +2418,74 @@ export function GroupSettingsModal({
   const [error, setError] = useState<WorkbenchErrorDisplay | string | undefined>(undefined)
   const composingRef = useRef(false)
 
+  const memberBots = useMemo(() => {
+    const out: Array<{ readonly botId: string; readonly name: string }> = []
+    const seen = new Set<string>()
+    for (const m of memberChats) {
+      if (m.botId === undefined || m.botId === '' || seen.has(m.botId)) continue
+      seen.add(m.botId)
+      out.push({ botId: m.botId, name: m.displayName })
+    }
+    return out
+  }, [memberChats])
+
+  const botNameById = useMemo(
+    () => new Map(memberBots.map(b => [b.botId, b.name])),
+    [memberBots],
+  )
+
   useEffect(() => {
     if (!open || group === undefined) return
     setName(group.name)
     setCwd(group.defaultCwd)
     setHostChatId(group.hostChatId)
+    setPolicies((group.handoffPolicies ?? []).filter(p => p.enabled && p.mode === 'auto-when-viewing'))
+    setPolicyMaxHops(2)
     setError(undefined)
     setConfirmDelete(false)
     setPendingForkCandidate(undefined)
     setPendingJoinCandidate(undefined)
     setBusy(false)
   }, [group, open])
+
+  useEffect(() => {
+    if (!open) return
+    if (memberBots.length < 2) {
+      setPolicyFromBotId('')
+      setPolicyToBotId('')
+      return
+    }
+    setPolicyFromBotId(prev => (memberBots.some(b => b.botId === prev) ? prev : memberBots[0]!.botId))
+    setPolicyToBotId(prev => {
+      const fromId = memberBots.some(b => b.botId === policyFromBotId) ? policyFromBotId : memberBots[0]!.botId
+      if (prev !== '' && prev !== fromId && memberBots.some(b => b.botId === prev)) return prev
+      return memberBots.find(b => b.botId !== fromId)?.botId ?? ''
+    })
+  }, [memberBots, open, policyFromBotId])
+
+  const handleAddPolicy = useCallback(() => {
+    if (policyFromBotId === '' || policyToBotId === '' || policyFromBotId === policyToBotId) return
+    const clampedHops = Math.min(3, Math.max(1, Math.round(policyMaxHops)))
+    setPolicies(prev => {
+      const nextItem: PanelGroupHandoffPolicy = {
+        id: `pol-${policyFromBotId}-${policyToBotId}`,
+        fromBotId: policyFromBotId,
+        toBotId: policyToBotId,
+        mode: 'auto-when-viewing',
+        maxAutoHops: clampedHops,
+        enabled: true,
+      }
+      const idx = prev.findIndex(p => p.fromBotId === policyFromBotId && p.toBotId === policyToBotId)
+      if (idx >= 0) {
+        return prev.map((p, i) => (i === idx ? nextItem : p))
+      }
+      return [...prev, nextItem]
+    })
+  }, [policyFromBotId, policyMaxHops, policyToBotId])
+
+  const handleDeletePolicy = useCallback((policyId: string) => {
+    setPolicies(prev => prev.filter(p => p.id !== policyId))
+  }, [])
 
   const handlePickCwd = useCallback(async () => {
     if (!pickDirectory) return
@@ -2437,10 +2504,19 @@ export function GroupSettingsModal({
     setError(undefined)
     try {
       const validHost = hostChatId !== undefined && memberChats.some(m => m.chatId === hostChatId) ? hostChatId : undefined
+      const validBotIds = new Set(memberBots.map(b => b.botId))
+      const validPolicies = policies.filter(p => validBotIds.has(p.fromBotId) && validBotIds.has(p.toBotId) && p.fromBotId !== p.toBotId)
+      const prevPolicies = group.handoffPolicies ?? []
+      const policiesChanged = validPolicies.length !== prevPolicies.length
+        || validPolicies.some((p, i) => {
+          const o = prevPolicies[i]
+          return o === undefined || o.id !== p.id || o.fromBotId !== p.fromBotId || o.toBotId !== p.toBotId || o.mode !== p.mode || o.maxAutoHops !== p.maxAutoHops || o.enabled !== p.enabled
+        })
       await onUpdate(group.id, {
         name: trimmed,
         defaultCwd: cwd ?? null,
         ...(validHost === undefined ? {} : { hostChatId: validHost }),
+        ...(policiesChanged ? { handoffPolicies: validPolicies } : {}),
       })
       onClose()
     } catch (err: unknown) {
@@ -2448,7 +2524,7 @@ export function GroupSettingsModal({
     } finally {
       setBusy(false)
     }
-  }, [cwd, group, hostChatId, memberChats, name, onClose, onUpdate, t])
+  }, [cwd, group, hostChatId, memberBots, memberChats, name, onClose, onUpdate, policies, t])
 
   const handleDelete = useCallback(async () => {
     if (group === undefined) return
@@ -2670,6 +2746,140 @@ export function GroupSettingsModal({
               />
             </div>
           ) : null}
+          <div style={styles.field} data-group-policy-section="">
+            <div style={styles.labelRow}>
+              <span style={styles.label}>{t('groupPolicySectionHeading')}</span>
+              <Tag tone="neutral">{t('groupPolicyModeBadge')}</Tag>
+            </div>
+            <p style={styles.hint}>{t('groupPolicySectionHint')}</p>
+            {policies.length === 0 ? (
+              <p style={styles.hint} data-group-policy-empty="">{t('groupPolicyEmpty')}</p>
+            ) : (
+              <div style={styles.memberList} data-group-policy-list="">
+                {policies.map(pol => (
+                  <PanelCard key={pol.id} style={styles.memberRow} data-group-policy-row={pol.id}>
+                    <span style={styles.memberInfo}>
+                      <span style={styles.memberName}>
+                        {botNameById.get(pol.fromBotId) ?? pol.fromBotId} → {botNameById.get(pol.toBotId) ?? pol.toBotId}
+                      </span>
+                      <span style={styles.memberCwd}>
+                        {t('groupPolicyModeBadge')}
+                        <MetaDot style={META_DOT_COMPACT_STYLE} />
+                        {t('groupPolicyHopsTag', { count: pol.maxAutoHops ?? 2 })}
+                      </span>
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy}
+                      data-group-policy-delete={pol.id}
+                      onClick={() => { handleDeletePolicy(pol.id) }}
+                    >
+                      {t('groupPolicyDeleteBtn')}
+                    </Button>
+                  </PanelCard>
+                ))}
+              </div>
+            )}
+            {memberBots.length < 2 ? (
+              <p style={styles.hint}>{t('groupPolicyNeedTwoMembers')}</p>
+            ) : (
+              <div
+                data-group-policy-add-row=""
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  border: '0.5px solid var(--dsw-alias-border-l2)',
+                  background: 'var(--dsw-alias-bg-layer-1)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <select
+                    aria-label={t('groupPolicyFromLabel')}
+                    data-group-policy-from=""
+                    value={policyFromBotId}
+                    disabled={busy}
+                    onChange={e => {
+                      const nextFrom = e.target.value
+                      setPolicyFromBotId(nextFrom)
+                      if (nextFrom === policyToBotId) {
+                        const alt = memberBots.find(b => b.botId !== nextFrom)
+                        setPolicyToBotId(alt?.botId ?? '')
+                      }
+                    }}
+                    style={{
+                      flex: '1 1 110px',
+                      minWidth: 0,
+                      height: 28,
+                      borderRadius: 6,
+                      border: '0.5px solid var(--dsw-alias-border-l2)',
+                      background: 'var(--dsw-alias-bg-base)',
+                      color: 'var(--dsw-alias-label-primary)',
+                      fontSize: FONT_SIZE_SMALL,
+                      padding: '0 8px',
+                    }}
+                  >
+                    {memberBots.map(b => (
+                      <option key={b.botId} value={b.botId}>{b.name}</option>
+                    ))}
+                  </select>
+                  <span style={{ color: 'var(--dsw-alias-label-tertiary)', fontSize: FONT_SIZE_SMALL }}>→</span>
+                  <select
+                    aria-label={t('groupPolicyToLabel')}
+                    data-group-policy-to=""
+                    value={policyToBotId}
+                    disabled={busy}
+                    onChange={e => { setPolicyToBotId(e.target.value) }}
+                    style={{
+                      flex: '1 1 110px',
+                      minWidth: 0,
+                      height: 28,
+                      borderRadius: 6,
+                      border: '0.5px solid var(--dsw-alias-border-l2)',
+                      background: 'var(--dsw-alias-bg-base)',
+                      color: 'var(--dsw-alias-label-primary)',
+                      fontSize: FONT_SIZE_SMALL,
+                      padding: '0 8px',
+                    }}
+                  >
+                    {memberBots
+                      .filter(b => b.botId !== policyFromBotId)
+                      .map(b => (
+                        <option key={b.botId} value={b.botId}>{b.name}</option>
+                      ))}
+                  </select>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-secondary)', flex: '1 1 auto' }}>
+                    <span data-group-policy-hops-label="">{t('groupPolicyMaxHopsLabel', { count: policyMaxHops })}</span>
+                    <input
+                      type="range"
+                      min={1}
+                      max={3}
+                      step={1}
+                      value={policyMaxHops}
+                      disabled={busy}
+                      data-group-policy-max-hops=""
+                      onChange={e => { setPolicyMaxHops(Number(e.target.value)) }}
+                      style={{ flex: '0 1 96px', accentColor: 'var(--dsw-alias-brand-primary)' }}
+                    />
+                  </label>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy || policyFromBotId === '' || policyToBotId === '' || policyFromBotId === policyToBotId}
+                    data-group-policy-add=""
+                    onClick={handleAddPolicy}
+                  >
+                    {t('groupPolicyAddBtn')}
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
           <div style={styles.dangerZone}>
             <span style={styles.hint}>{t('workbenchGroupDeleteHint')}</span>
             <Button size="sm" variant="outline" disabled={busy} data-group-delete-trigger="" onClick={() => { setConfirmDelete(true) }}>

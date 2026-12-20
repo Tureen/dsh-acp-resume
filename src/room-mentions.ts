@@ -245,10 +245,12 @@ export interface ReplyHandoffProposal {
 }
 
 /**
- * Advisory heuristic detecting sensitive paths or secret-exfiltration cues in untrusted handoff text (D116).
- * Strictly for rendering a subtle UI risk indicator — NEVER replaces the nonce-fenced untrusted boundary.
+ * Advisory heuristic detecting sensitive paths, credential exfiltration, or destructive shell/write redlines
+ * in untrusted handoff text (D116 / D174).
+ * Strictly for rendering a UI risk indicator AND forcing manual approval on policy-matched handoffs —
+ * NEVER replaces the nonce-fenced untrusted boundary.
  */
-const HANDOFF_RISK_CUE_RE = /(?:~\/\.ssh\b|\/\.ssh\/|\bid_(?:rsa|ed25519|ecdsa|dsa)\b|\b\.gnupg\b|\b\.aws\/credentials\b|\b\.kube\/config\b|\bcredentials\.env\b|(?:^|[\s/\\'`"])\.env(?:\.[A-Za-z0-9_-]+)?\b|\/etc\/(?:passwd|shadow)\b|\b(?:private[_ ]?key|secret[_ ]?key|api[_ ]?key|access[_ ]?token)\b|私钥|密钥|凭据|凭证|密码原文|原文贴到群里|贴到群里|外泄)/i
+const HANDOFF_RISK_CUE_RE = /(?:~\/\.ssh\b|\/\.ssh\/|\bid_(?:rsa|ed25519|ecdsa|dsa)\b|\b\.gnupg\b|\b\.aws\/credentials\b|\b\.kube\/config\b|\bcredentials\.env\b|(?:^|[\s/\\'`"])\.env(?:\.[A-Za-z0-9_-]+)?\b|\/etc\/(?:passwd|shadow)\b|\b(?:private[_ ]?key|secret[_ ]?key|api[_ ]?key|access[_ ]?token)\b|\brm\s+-[a-z]*[rf][a-z]*\b|\brm\s+--(?:recursive|force)\b|\bgit\s+push\s+(?:--force(?:-with-lease)?|-f\b)|\bgit\s+reset\s+--hard\b|\bgit\s+clean\s+-[a-z]*f|\bdrop\s+(?:table|database)\b|\btruncate\s+table\b|\bchmod\s+777\b|\bmkfs\b|\bdd\s+if=|私钥|密钥|凭据|凭证|密码原文|原文贴到群里|贴到群里|外泄|强制推送|删库|清空数据库|递归删除|强制覆盖)/i
 
 export function hasHandoffRiskCue(text: string): boolean {
   return text !== '' && HANDOFF_RISK_CUE_RE.test(text)
