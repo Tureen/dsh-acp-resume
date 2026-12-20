@@ -185,6 +185,16 @@ export interface PanelGroupMember {
   readonly joinSkipReason?: 'forked-from-group' | 'no-existing-session' | 'owner-bound' | 'non-direct'
 }
 
+/** Group-scoped ordered-pair handoff approval policy (D132 / D174). */
+export interface PanelGroupHandoffPolicy {
+  readonly id: string
+  readonly fromBotId: string
+  readonly toBotId: string
+  readonly mode: 'require-approval' | 'auto-when-viewing' | 'auto'
+  readonly maxAutoHops?: number
+  readonly enabled: boolean
+}
+
 /** Persistent workbench Group record (D100; structural twin of `GroupRecord`). */
 export interface PanelGroupRecord {
   readonly id: string
@@ -192,6 +202,7 @@ export interface PanelGroupRecord {
   readonly defaultCwd?: string
   readonly hostChatId?: string
   readonly revision?: number
+  readonly handoffPolicies?: readonly PanelGroupHandoffPolicy[]
   readonly blockedTaskCount?: number
   readonly pendingHandoffCount?: number
   readonly pendingUserAskCount?: number
@@ -225,7 +236,7 @@ export type PanelGroupHandoffState =
   | 'target-unavailable'
   | 'expired'
 
-export type PanelGroupHandoffResolvedBy = 'user' | 'target-bot'
+export type PanelGroupHandoffResolvedBy = 'user' | 'target-bot' | 'policy'
 
 export type PanelGroupHandoffOrigin = 'tool' | 'text-fallback'
 
@@ -236,6 +247,7 @@ export type PanelGroupHandoffOutcome = 'pending' | 'completed' | 'failed'
 export type PanelGroupHandoffReasonCode =
   | 'user-approved'
   | 'user-manual-approved'
+  | 'policy-approved'
   | 'user-ignored'
   | 'user-woke'
   | 'bot-claimed'
@@ -290,7 +302,7 @@ export interface PanelGroupMemberAvailability {
   readonly unavailableReason?: string
 }
 
-/** Metadata recorded on a human-approved handoff post or its resulting Bot reply (D104 / D116). */
+/** Metadata recorded on a human- or policy-approved handoff post or its resulting Bot reply (D104 / D116 / D174). */
 export interface PanelGroupHandoffMeta {
   readonly handoffId?: string
   readonly sourceReplySeq?: number
@@ -299,7 +311,10 @@ export interface PanelGroupHandoffMeta {
   readonly fromName?: string
   readonly targetChatId: string
   readonly approvedAt: number
-  readonly by: 'user'
+  readonly by: 'user' | 'policy'
+  readonly policyId?: string
+  readonly hops?: number
+  readonly maxAutoHops?: number
 }
 
 /** One persisted image attachment on a Group Room user post (1.9.4). */
@@ -434,16 +449,20 @@ export interface PanelGroupBoard {
   readonly sourcePostSeq?: number
 }
 
-/** Tier-2 persistent attention notice for a group (D116 Block C). */
+/** Tier-2 persistent attention notice for a group (D116 Block C / D174). */
 export interface PanelGroupAttentionNotice {
   readonly id: string
-  readonly kind: 'member-error' | 'member-aborted' | 'out-of-turn-cap' | 'handoff-ignored'
+  readonly kind: 'member-error' | 'member-aborted' | 'out-of-turn-cap' | 'handoff-ignored' | 'auto-handoff' | 'auto-handoff-failed'
   readonly at: number
   readonly chatId?: string
   readonly authorName: string
   readonly summary: string
   readonly postSeq?: number
   readonly handoffId?: string
+  readonly policyId?: string
+  readonly fromBotId?: string
+  readonly toBotId?: string
+  readonly count?: number
 }
 
 /** Authoritative host-projected `ask_user` prompt in one Group (D151). */

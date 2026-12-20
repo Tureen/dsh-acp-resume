@@ -114,6 +114,7 @@ import type {
   Observable,
   PanelBotProfile,
   PanelChat,
+  PanelGroupHandoffPolicy,
   PanelGroupRecord,
   PanelMemoryExcerptMeta,
   SelectorHook,
@@ -203,7 +204,12 @@ export interface MainMonitorWorkbenchActions {
   readonly startBotChat?: (botId: string, options?: { readonly cwd?: string }) => Promise<StartChatResult>
   readonly deleteBot?: (botId: string) => Promise<void>
   readonly createGroup?: (input: { readonly name: string; readonly defaultCwd?: string; readonly hostChatId?: string; readonly members?: readonly { readonly chatId: string; readonly roleHint?: string }[] }) => Promise<PanelGroupRecord>
-  readonly updateGroup?: (groupId: string, patch: { readonly name?: string; readonly defaultCwd?: string | null; readonly hostChatId?: string }) => Promise<PanelGroupRecord>
+  readonly updateGroup?: (groupId: string, patch: { readonly name?: string; readonly defaultCwd?: string | null; readonly hostChatId?: string; readonly handoffPolicies?: readonly PanelGroupHandoffPolicy[] }) => Promise<PanelGroupRecord>
+  /** Report live viewing + composer-draft presence heartbeat for `auto-when-viewing` handoff policy (D174). */
+  readonly reportPresence?: (
+    groupId: string,
+    presence: { readonly viewing: boolean; readonly composerHasDraft: boolean },
+  ) => Promise<{ readonly autoApprovedCount: number }>
   readonly addGroupMember?: (groupId: string, chatId: string, roleHint?: string) => Promise<PanelGroupRecord>
   /** Multi-group Bot enrollment — forks into a new independent Bot when already in another group (D106). */
   readonly addGroupBot?: (groupId: string, botId: string, roleHint?: string) => Promise<{ readonly group: PanelGroupRecord; readonly chatId: string; readonly forkedBot?: PanelBotProfile }>
@@ -3374,6 +3380,14 @@ function MainMonitorView({
                   await workbench.updateGroup!(groupId, { hostChatId })
                   void workbenchState?.refresh()
                 }}
+            onUpdateGroupPolicies={workbench.updateGroup === undefined
+              ? undefined
+              : async (groupId, handoffPolicies) => {
+                  await workbench.updateGroup!(groupId, { handoffPolicies })
+                  void workbenchState?.refresh()
+                  void groupRoomSourceFor?.(groupId).domain?.refresh()
+                }}
+            onReportPresence={workbench.reportPresence}
             onRefreshGroup={() => { void workbenchState?.refresh() }}
             onOpenChat={chatId => {
               // S1 (D107 / 1.9.4.1 Bug ⑤): Opening a group member enters Focus Direct View inside the SAME group
@@ -3718,6 +3732,7 @@ function MainMonitorView({
                 await workbench.updateGroup!(groupId, patch)
                 void workbenchState?.refresh()
                 void groupRoomSourceFor?.(groupId).refresh()
+                void groupRoomSourceFor?.(groupId).domain?.refresh()
               }}
               onAddMember={async (groupId, chatId, candidate) => {
                 // D192B ② + F04: Use `addGroupBot` for Bots (creates group-dedicated session when already in another group).

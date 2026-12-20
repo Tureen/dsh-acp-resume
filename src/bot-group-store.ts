@@ -273,8 +273,8 @@ export type GroupHandoffState =
   | 'target-unavailable'
   | 'expired'
 
-/** Who resolved an `approved` or `bot-declined` handoff transition (D120). */
-export type GroupHandoffResolvedBy = 'user' | 'target-bot'
+/** Who resolved an `approved` or `bot-declined` handoff transition (D120 / D174). */
+export type GroupHandoffResolvedBy = 'user' | 'target-bot' | 'policy'
 
 /** How a pending handoff proposal originated (D132: structured MCP tool vs prose `@Peer` fallback). */
 export type GroupHandoffOrigin = 'tool' | 'text-fallback'
@@ -282,40 +282,105 @@ export type GroupHandoffOrigin = 'tool' | 'text-fallback'
 /** Approval mode recorded on a handoff (D132: defaults to `'manual'`; Bots can NEVER set or alter this). */
 export type GroupHandoffApprovalMode = 'manual' | 'auto-policy'
 
+/** Structured reason a policy evaluation denied or deferred automatic approval (D174). */
+export type GroupHandoffPolicyDenyReason =
+  | 'not-pending'
+  | 'not-tool'
+  | 'risk-flagged'
+  | 'loop-detected'
+  | 'no-policy'
+  | 'require-approval'
+  | 'max-hops'
+  | 'not-viewing'
+  | 'draft-occupied'
+
+/** Outcome of evaluating a group's ordered-pair handoff policies against one proposal (D174). */
+export type GroupHandoffPolicyDecision =
+  | { readonly allowed: true; readonly policyId: string; readonly maxAutoHops: number }
+  | { readonly allowed: false; readonly reason: GroupHandoffPolicyDenyReason; readonly policyId?: string; readonly maxAutoHops?: number }
+
 /**
- * Pure policy gate helper reserved for D132 2.2/2.3 policy execution:
- * - Prose `@Peer` fallbacks (`origin !== 'tool'`) NEVER bypass manual approval, even if a policy exists.
- * - Empty `policies` always returns `false` (manual-only default).
+ * Pure policy gate evaluating whether a pending structured handoff qualifies for automatic approval (D132 / D174):
+ * - Prose `@Peer` fallbacks (`origin !== 'tool'`) NEVER bypass manual approval.
+ * - High-risk proposals (`riskFlag === true`) ALWAYS require human approval.
+ * - Cycle detection (`visitedChatIds` already containing `targetChatId`, e.g. A→B→A) ALWAYS requires human approval.
+ * - Only `auto-when-viewing` is active in 2.2 (background unconditional `auto` is intentionally disabled);
+ *   requires BOTH active group viewing (`userViewingGroup === true`) AND empty composer (`composerHasDraft !== true`).
+ * - Empty `policies` always denies with `'no-policy'` (manual-only default).
  */
-export function canAutoApproveHandoff(
-  handoff: Pick<ProjectedGroupHandoff, 'origin' | 'state' | 'hopCount'>,
+export function evaluateGroupHandoffPolicy(
+  handoff: Pick<ProjectedGroupHandoff, 'origin' | 'state' | 'hopCount' | 'riskFlag'> & { readonly targetChatId?: string },
   policies: readonly GroupHandoffPolicy[] | undefined,
-  pair: { readonly fromBotId?: string; readonly toBotId?: string; readonly userViewingGroup?: boolean },
-): boolean {
-  if (handoff.state !== 'pending') return false
-  if (handoff.origin !== 'tool') return false
-  if (policies === undefined || policies.length === 0) return false
-  if (pair.fromBotId === undefined || pair.toBotId === undefined) return false
+  pair: {
+    readonly fromBotId?: string
+    readonly toBotId?: string
+    readonly targetChatId?: string
+    readonly visitedChatIds?: ReadonlySet<string> | readonly string[]
+    readonly userViewingGroup?: boolean
+    readonly composerHasDraft?: boolean
+  },
+): GroupHandoffPolicyDecision {
+  if (handoff.state !== 'pending') return { allowed: false, reason: 'not-pending' }
+  if (handoff.origin !== 'tool') return { allowed: false, reason: 'not-tool' }
+  if (handoff.riskFlag === true) return { allowed: false, reason: 'risk-flagged' }
+  const targetChatId = pair.targetChatId ?? handoff.targetChatId
+  if (targetChatId !== undefined && pair.visitedChatIds !== undefined) {
+    const visited = pair.visitedChatIds instanceof Set ? pair.visitedChatIds : new Set(pair.visitedChatIds)
+    if (visited.has(targetChatId)) return { allowed: false, reason: 'loop-detected' }
+  }
+  if (policies === undefined || policies.length === 0) return { allowed: false, reason: 'no-policy' }
+  if (pair.fromBotId === undefined || pair.toBotId === undefined) return { allowed: false, reason: 'no-policy' }
   const hops = handoff.hopCount ?? 0
+  let denied: GroupHandoffPolicyDecision | undefined
   for (const pol of policies) {
     if (!pol.enabled) continue
     if (pol.fromBotId !== pair.fromBotId || pol.toBotId !== pair.toBotId) continue
-    if (pol.mode === 'require-approval') return false
-    if (pol.mode === 'auto-when-viewing' && pair.userViewingGroup !== true) continue
-    const maxHops = pol.maxAutoHops ?? 2
-    if (hops >= maxHops) continue
-    return true
+    if (pol.mode === 'require-approval') return { allowed: false, reason: 'require-approval', policyId: pol.id }
+    // D174: 2.2 only permits `auto-when-viewing` (never background unconditional auto).
+    const maxHops = Math.min(3, Math.max(1, pol.maxAutoHops ?? 2))
+    if (hops >= maxHops) {
+      denied ??= { allowed: false, reason: 'max-hops', policyId: pol.id, maxAutoHops: maxHops }
+      continue
+    }
+    if (pair.userViewingGroup !== true) {
+      denied ??= { allowed: false, reason: 'not-viewing', policyId: pol.id, maxAutoHops: maxHops }
+      continue
+    }
+    if (pair.composerHasDraft === true) {
+      denied ??= { allowed: false, reason: 'draft-occupied', policyId: pol.id, maxAutoHops: maxHops }
+      continue
+    }
+    return { allowed: true, policyId: pol.id, maxAutoHops: maxHops }
   }
-  return false
+  return denied ?? { allowed: false, reason: 'no-policy' }
+}
+
+/**
+ * Pure boolean convenience wrapper around {@link evaluateGroupHandoffPolicy} (D132 / D174).
+ */
+export function canAutoApproveHandoff(
+  handoff: Pick<ProjectedGroupHandoff, 'origin' | 'state' | 'hopCount' | 'riskFlag'> & { readonly targetChatId?: string },
+  policies: readonly GroupHandoffPolicy[] | undefined,
+  pair: {
+    readonly fromBotId?: string
+    readonly toBotId?: string
+    readonly targetChatId?: string
+    readonly visitedChatIds?: ReadonlySet<string> | readonly string[]
+    readonly userViewingGroup?: boolean
+    readonly composerHasDraft?: boolean
+  },
+): boolean {
+  return evaluateGroupHandoffPolicy(handoff, policies, pair).allowed
 }
 
 /** Execution outcome of an `approved` handoff once target B settles (D116). */
 export type GroupHandoffOutcome = 'pending' | 'completed' | 'failed'
 
-/** Structured transition reason codes recorded on event-sourced handoff entries (D116 + D120). */
+/** Structured transition reason codes recorded on event-sourced handoff entries (D116 + D120 + D174). */
 export type GroupHandoffReasonCode =
   | 'user-approved'
   | 'user-manual-approved'
+  | 'policy-approved'
   | 'user-ignored'
   | 'user-woke'
   | 'bot-claimed'
@@ -332,7 +397,7 @@ export type GroupHandoffReasonCode =
   | 'timeout-30m'
   | 'legacy-migration'
 
-/** Provenance metadata for a human-approved Bot-to-Bot or task handoff (D104 / D116, D6 additive). */
+/** Provenance metadata for a human- or policy-approved Bot-to-Bot or task handoff (D104 / D116 / D174, D6 additive). */
 export interface GroupHandoffMeta {
   /** Authoritative event-sourced handoff entity id (D116 1.9.10). */
   readonly handoffId?: string
@@ -342,7 +407,13 @@ export interface GroupHandoffMeta {
   readonly fromName?: string
   readonly targetChatId: string
   readonly approvedAt: number
-  readonly by: 'user'
+  readonly by: 'user' | 'policy'
+  /** Matching policy id when `by === 'policy'` (D174). */
+  readonly policyId?: string
+  /** 1-based auto-handoff hop index within the current chain when `by === 'policy'` (D174). */
+  readonly hops?: number
+  /** Policy hop limit active when `by === 'policy'` (D174). */
+  readonly maxAutoHops?: number
 }
 
 /**
@@ -671,16 +742,21 @@ export interface GroupReplyPost {
   readonly freshSession?: true
 }
 
-/** Tier-2 persistent attention notice projected for a group (D116 Block C — never steals focus or pops a modal). */
+/** Tier-2 persistent attention notice projected for a group (D116 Block C / D174 — never steals focus or pops a modal). */
 export interface GroupAttentionNotice {
   readonly id: string
-  readonly kind: 'member-error' | 'member-aborted' | 'out-of-turn-cap' | 'handoff-ignored'
+  readonly kind: 'member-error' | 'member-aborted' | 'out-of-turn-cap' | 'handoff-ignored' | 'auto-handoff' | 'auto-handoff-failed'
   readonly at: number
   readonly chatId?: string
   readonly authorName: string
   readonly summary: string
   readonly postSeq?: number
   readonly handoffId?: string
+  /** Matched approval policy id for `auto-handoff` / `auto-handoff-failed` (enables one-click "关闭免批", D174). */
+  readonly policyId?: string
+  readonly fromBotId?: string
+  readonly toBotId?: string
+  readonly count?: number
 }
 
 /** Lightweight 1-line system notice persisted in `groups/<groupId>.jsonl` (1.9.4 P0 / D116, D6 additive). */
@@ -3316,6 +3392,7 @@ export class GroupFileStore {
 }
 
 function sanitizeHandoffMeta(meta: GroupHandoffMeta): GroupHandoffMeta {
+  const by: 'user' | 'policy' = meta.by === 'policy' ? 'policy' : 'user'
   return {
     ...(meta.handoffId !== undefined && meta.handoffId !== '' ? { handoffId: meta.handoffId } : {}),
     ...(meta.sourceReplySeq !== undefined ? { sourceReplySeq: meta.sourceReplySeq } : {}),
@@ -3324,7 +3401,10 @@ function sanitizeHandoffMeta(meta: GroupHandoffMeta): GroupHandoffMeta {
     ...(meta.fromName !== undefined && meta.fromName !== '' ? { fromName: clipChars(meta.fromName, WORKBENCH_NAME_MAX_CHARS) } : {}),
     targetChatId: meta.targetChatId,
     approvedAt: meta.approvedAt,
-    by: 'user',
+    by,
+    ...(by === 'policy' && meta.policyId !== undefined && meta.policyId !== '' ? { policyId: clipChars(meta.policyId, 80) } : {}),
+    ...(by === 'policy' && meta.hops !== undefined && Number.isSafeInteger(meta.hops) && meta.hops >= 1 ? { hops: meta.hops } : {}),
+    ...(by === 'policy' && meta.maxAutoHops !== undefined && Number.isSafeInteger(meta.maxAutoHops) && meta.maxAutoHops >= 1 ? { maxAutoHops: meta.maxAutoHops } : {}),
   }
 }
 
@@ -3333,7 +3413,8 @@ function parseHandoffMeta(raw: unknown): GroupHandoffMeta | undefined {
   const obj = raw as Record<string, unknown>
   if (typeof obj['targetChatId'] !== 'string' || obj['targetChatId'] === '') return undefined
   if (typeof obj['approvedAt'] !== 'number' || !Number.isFinite(obj['approvedAt'])) return undefined
-  if (obj['by'] !== 'user') return undefined
+  if (obj['by'] !== 'user' && obj['by'] !== 'policy') return undefined
+  const by: 'user' | 'policy' = obj['by']
   const handoffId = typeof obj['handoffId'] === 'string' && obj['handoffId'] !== '' ? obj['handoffId'] : undefined
   const sourceReplySeq = typeof obj['sourceReplySeq'] === 'number' && Number.isSafeInteger(obj['sourceReplySeq']) && obj['sourceReplySeq'] >= 1
     ? obj['sourceReplySeq']
@@ -3341,6 +3422,9 @@ function parseHandoffMeta(raw: unknown): GroupHandoffMeta | undefined {
   const taskId = typeof obj['taskId'] === 'string' && obj['taskId'] !== '' ? obj['taskId'] : undefined
   const fromChatId = typeof obj['fromChatId'] === 'string' && obj['fromChatId'] !== '' ? obj['fromChatId'] : undefined
   const fromName = typeof obj['fromName'] === 'string' && obj['fromName'] !== '' ? obj['fromName'] : undefined
+  const policyId = typeof obj['policyId'] === 'string' && obj['policyId'] !== '' ? obj['policyId'] : undefined
+  const hops = typeof obj['hops'] === 'number' && Number.isSafeInteger(obj['hops']) && obj['hops'] >= 1 ? obj['hops'] : undefined
+  const maxAutoHops = typeof obj['maxAutoHops'] === 'number' && Number.isSafeInteger(obj['maxAutoHops']) && obj['maxAutoHops'] >= 1 ? obj['maxAutoHops'] : undefined
   return {
     ...(handoffId === undefined ? {} : { handoffId }),
     ...(sourceReplySeq === undefined ? {} : { sourceReplySeq }),
@@ -3349,7 +3433,10 @@ function parseHandoffMeta(raw: unknown): GroupHandoffMeta | undefined {
     ...(fromName === undefined ? {} : { fromName }),
     targetChatId: obj['targetChatId'],
     approvedAt: obj['approvedAt'],
-    by: 'user',
+    by,
+    ...(policyId === undefined ? {} : { policyId }),
+    ...(hops === undefined ? {} : { hops }),
+    ...(maxAutoHops === undefined ? {} : { maxAutoHops }),
   }
 }
 
@@ -3369,6 +3456,7 @@ const VALID_HANDOFF_OUTCOMES = new Set<GroupHandoffOutcome>(['pending', 'complet
 const VALID_HANDOFF_REASONS = new Set<GroupHandoffReasonCode>([
   'user-approved',
   'user-manual-approved',
+  'policy-approved',
   'user-ignored',
   'user-woke',
   'bot-claimed',
@@ -3386,7 +3474,7 @@ const VALID_HANDOFF_REASONS = new Set<GroupHandoffReasonCode>([
   'legacy-migration',
 ])
 
-const VALID_HANDOFF_RESOLVED_BY = new Set<GroupHandoffResolvedBy>(['user', 'target-bot'])
+const VALID_HANDOFF_RESOLVED_BY = new Set<GroupHandoffResolvedBy>(['user', 'target-bot', 'policy'])
 
 /**
  * Pure event-sourced projection of handoff records from `groups/<groupId>.jsonl` (D116).
@@ -3464,6 +3552,13 @@ export function projectGroupHandoffs(
     } else {
       prev.state = entry.state
       prev.updatedAt = Math.max(prev.updatedAt, entry.at)
+      if (entry.state === 'pending' && entry.approvalMode === 'manual') {
+        delete prev.approvedPostSeq
+        delete prev.outcome
+        delete prev.resolvedBy
+        delete prev.policyId
+        delete prev.reason
+      }
       if (entry.sourceReplySeq !== undefined) prev.sourceReplySeq = entry.sourceReplySeq
       if (entry.taskId !== undefined) prev.taskId = entry.taskId
       if (entry.fromChatId !== undefined && entry.fromChatId !== '') prev.fromChatId = entry.fromChatId

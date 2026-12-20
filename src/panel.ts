@@ -1514,6 +1514,9 @@ export class AcpResumePanelService extends TypertRemoteService {
     if (patch.hostChatId !== undefined && typeof patch.hostChatId !== 'string') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: group main bot (hostChatId) must be a string', {})
     }
+    if (patch.handoffPolicies !== undefined && !Array.isArray(patch.handoffPolicies)) {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: handoffPolicies must be an array', {})
+    }
     const defaultCwd = patch.defaultCwd === undefined || patch.defaultCwd === null || patch.defaultCwd === ''
       ? patch.defaultCwd
       : validateWorkbenchCwd(patch.defaultCwd)
@@ -1521,6 +1524,29 @@ export class AcpResumePanelService extends TypertRemoteService {
       return this.pool.projectGroup(this.pool.updateGroup(groupId, { ...patch, ...(defaultCwd === undefined ? {} : { defaultCwd }) }))
     } catch (error: unknown) {
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not update group', {})
+    }
+  }
+
+  /** Report live viewport presence for a group (`auto-when-viewing` handoff policy gate, 5s heartbeat / 10s TTL, D174). */
+  @Remote
+  workbenchReportPresence(
+    groupId: string,
+    presence: { readonly viewing: boolean; readonly composerHasDraft: boolean },
+  ): { readonly autoApprovedCount: number } {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
+    }
+    if (typeof presence !== 'object' || presence === null || Array.isArray(presence)) {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: presence must be an object', {})
+    }
+    try {
+      return this.pool.reportGroupPresence(groupId, {
+        viewing: presence.viewing === true,
+        composerHasDraft: presence.composerHasDraft === true,
+      })
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not report presence', {})
     }
   }
 

@@ -2530,3 +2530,11 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
   7. **附件清理**：群日志与直聊日志裁剪时，把待发队列和未确认熔断通知里的附件路径也算作引用。
   8. **退回附件跨刷新**：发送在途时不把乐观清空当作移除，只在发送成功后清掉记录；发送失败时记录保留。
 - **已知**：在另一台设备上取消了排队消息、而本页当时没打开，本页下次打开仍会误退回（本地副本无从得知）。
+
+### D174 · 群组交接审批策略 `auto-when-viewing` 与四重硬护栏（2026-12-20，2.2.0，延续 D116 / D132）
+- **背景**：D116 红线要求每次 Bot 间交接均需人点「允许」，在大群（如 7 人协作）高频交接时人类成为瓶颈；D132 已预留 `GroupRecord.handoffPolicies`、`approvalMode`、`hopCount` 与 `canAutoApproveHandoff` 锚点。设计稿见 `docs/design/D174-HANDOFF-APPROVAL-POLICY.md`。
+- **用户拍板与实现决策**：
+  1. **只开 `auto-when-viewing`，不开后台无条件 `auto`**：2.2.0 仅允许用户在场盯着当前群时按有序对（`fromBotId → toBotId`）自动放行结构化 `propose_handoff` 交接；客户端通过 `workbenchReportPresence(groupId, { viewing, composerHasDraft })` 5 秒心跳汇报（`tabVisible && docVisible && windowFocused && focusedMember === undefined`），宿主 10 秒 TTL（`GROUP_PRESENCE_TTL_MS = 10_000`），离群、切焦点、失焦或超时一律回落 `pending`。
+  2. **打字暂缓不拒**：用户在当前群输入框有未发文字或附件（`composerHasDraft: true`）时，命中策略的交接不抢发，暂缓留在「待你拍板」并记入 `draftDeferredHandoffsByGroup`；删空草稿且仍在场时立即重评并自动放行；若离群则清空暂缓集合，切回不突袭放行。
+  3. **四重强制人工护栏 + 真实链跳数与环路检测**：`propose_handoff` 与结算门禁真实计算链上 0-based `hopCount`（默认 `maxAutoHops = 2`，可调 `1–3`；第 `maxAutoHops + 1` 跳必问）；`HANDOFF_RISK_CUE_RE` 拦截 `rm -rf` / `git push --force` / `DROP TABLE` / 破坏性写操作与凭证线索（`riskFlag: true` 必问）；沿 `handoffChain` 与同任务链检测 `A → B → A` 环路（`loop-detected` 必问）；`origin: 'text-fallback'` 永不免批。Bot 仍绝对不可通过 MCP 修改策略。
+  4. **零静默、退回兜底与双入口轻管控**：每次自动放行记 `GroupHandoffMeta.by = 'policy'` + `policyId` + `hops`/`maxAutoHops`，流内留 `已按策略自动交接：A → B（第 X/Y 跳）` 系统痕迹并在右栏「需要你知道」聚合展示（附一键 `[关闭免批]`，不计入 `decisionCount` 也不计入左列 `attentionCount` 红点）；同步或异步唤醒失败均回滚至 `pending` 并在「需要你知道」记 `auto-handoff-failed`。手动「允许」批准结构化交接后，右栏就地出现轻提示「以后 A → B 在场自动」支持一键 `[升级]`；**群组设置 → 交接审批** 提供有序对增删与 `maxAutoHops`（1–3）滑块；删成员/删 Bot 时级联清理对应规则。
