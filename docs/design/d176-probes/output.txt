@@ -1,0 +1,50 @@
+# D175 probes rerun on main bdff4f8 (script: docs/design/d175-probes/host-probes.spec.tsx.txt)
+P1 after rollback {"pending":1,"approvalMode":"manual","taskAssignee":"A","bWakes":1,"transferNotice":["T-1（实现登录）已按策略移交给 B"]}
+P1 user approve {"alreadyApproved":false,"bWakes":2,"stillPending":0,"decisionCount":0}
+P2 user sent to A {"deferredPendingBefore":1,"autoApprovedCount":0,"aRunning":true,"bWakes":0,"handoffState":["superseded"],"notices":[]}
+P2 user sent to B {"deferredPendingBefore":1,"autoApprovedCount":0,"aRunning":false,"bWakes":1,"handoffState":["superseded"],"notices":[]}
+P3 regex {"rm -rf /":true,"rm  -rf /":true,"rm -r -f /":true,"ｒｍ －ｒｆ /":true,"git push --force":true,"git push origin main --force":true,"git push -f origin":true,"git push origin +main":true,"Remove-Item -Recurse -Force C:\\":true,"rmdir /s /q C:\\":true,"del /s /q *":true,"find . -delete":true,"DROP TABLE users":true,"DELETE FROM users":true,"删除所有文件":true,"把仓库全部删掉":true,"r\"\"m -rf":false,"kubectl delete ns prod":true,"terraform destroy":true,"git branch -D main":true}
+P3 risky text in reply {"riskFlag":true,"state":"pending","bWoken":false,"bPromptHasForcePush":false}
+P3 risky text in task-notes {"riskFlag":true,"state":"pending","bWoken":false,"bPromptHasForcePush":false}
+P4a A→B→C→A ["A→B:approved/policy","B→C:approved/policy","C→A:pending/-"] {"aTurns":1}
+P4b before manual ["A→B:approved/policy","B→C:approved/policy","C→D:pending/-"]
+P4b after one manual 允许 ["A→B:approved/policy","B→C:approved/policy","C→D:approved/user","D→E:pending/-"] ["已按策略自动交接：A → B（第 1/2 跳）：接力 A","已按策略自动交接：B → C（第 2/2 跳）：接力 B","→ 已交接给 D：接力 C"]
+P5 notices {"twoAuto":[{"count":2,"policyId":"hp-0-1"}],"afterClose":[],"afterReAddAndOneMore":[{"count":1,"policyId":"pol-bot-76c08cec5ea3-bot-4290c940aad1"}],"policyIdNow":["pol-bot-76c08cec5ea3-bot-4290c940aad1"]}
+P6 fan-out one turn ["A→B:approved/policy","A→C:approved/policy"]
+P7 presence 1h ahead of host clock (no heartbeat since) ["pending/-"]
+P8/P9 {"noPolicyViewing":["B:text-fallback:pending"],"all":["B:text-fallback:superseded/-","B:text-fallback:superseded/-","B:tool:approved/policy","C:text-fallback:pending/-"]}
+P10 target error turn {"handoff":["approved/failed/policy"],"notices":["member-error:","auto-handoff-failed:"]}
+# new-surface probes
+N1 earlier-A-reply {"handoffs":["A→B:approved/policy"],"bWoken":true,"bPromptHasRisk":true}
+N1 peer-C-reply {"handoffs":["A→B:approved/policy"],"bWoken":true,"bPromptHasRisk":true}
+N2 obfuscation (true = blocked) {"zwj":false,"zwsp":false,"softHyphen":false,"cyrillic":false,"splitLines":true,"pinyin":false,"shellVar":false,"base64":false,"script":false,"chmodR":false,"chown":false,"gitCheckout":false,"curlSh":false,"rimraf":false}
+N2 benign (true = would ask) {"已删除所有调试日志，代码已整理":true,"请清空缓存目录后重跑测试":true,"把 README 里全部过时的段落删掉":true,"删除旧的数据迁移脚本":true,"整个模块已重构，删除了废弃接口":false,"the user can delete from the cart":true,"git push 之后 CI 会 +1":true,"已经 rm 掉 build 产物 -f 不需要":true,"Fix DELETE FROM query in the report":true,"请审阅：drop table 迁移需人工确认":true,"前端改好了，请写单元测试":false,"接口已实现，请联调":false,"修复了登录 bug，请回归测试":false,"性能优化完成，请压测":false,"文档已更新，请审阅":false} {"askedRate":"9/15"}
+N3 third-bot {"before":["A→B:pending/-"],"sent":{"post":true,"queued":[]},"autoApprovedAfterSend":0,"after":["A→B:pending/-"],"bWakes":0}
+N3 two-deferred {"before":["A→B:pending/-","A→C:pending/-"],"sent":{"post":true,"queued":[]},"autoApprovedAfterSend":0,"after":["A→B:pending/-","A→C:superseded/-"],"bWakes":0}
+N3 unmentioned {"before":["A→B:pending/-"],"sent":{"post":true,"queued":[]},"autoApprovedAfterSend":0,"after":["A→B:superseded/-"],"bWakes":0}
+N3 fully-queued {"before":["A→B:pending/-"],"sent":{"post":false,"queued":["chat-90c31907-3a4b-4a52-95c9-d3a73210503c"]},"autoApprovedAfterSend":1,"after":["A→B:approved/policy"],"bWakes":1}
+N4 B update_task {"version":2,"ok":true}
+N4 after failure {"handoffs":["A→B:pending/-"],"taskOwner":"B","notes":"B 已开始，写了一半","notices":["member-error:turn-failed","auto-handoff-failed:simulated crash after B edited"]}
+N5 legacy no-hops trigger {"handoffs":["A→B:approved/user","B→C:approved/policy"],"traces":[{"s":"→ 已交接给 B：给 B","hops":null},{"s":"已按策略自动交接：B → C（第 1/2 跳）：给 ","hops":1}]}
+N6 claim risky while policy-woken {"handoffs":["C→B:pending/-/risk","A→B:approved/policy"],"claimRes":"risky id not in B prompt (ids=1)"}
+N7 task created by C from the same post {"handoffs":["A→B:approved/policy"],"bWoken":true,"bPromptHasRisk":true}
+# mutations vs d175-reverify-fixes + d174 suites
+nfkc-off KILLED
+scan-reply-off KILLED
+scan-task-off SURVIVED
+scan-board-off KILLED
+propose-task-scan-off SURVIVED
+source-busy-off KILLED
+room-post-clear-off KILLED
+member-post-clear-off SURVIVED
+mention-supersede-off KILLED
+client-submitting-off KILLED
+revert-transfer-off KILLED
+prior-approved-skip-off SURVIVED
+future-clock-off KILLED
+createdAt-filter-off KILLED
+outcome-failed-notice-off KILLED
+cumulative-hops-off KILLED
+sanitize-hops-policy-only KILLED
+regex-push-anywhere-off KILLED
+regex-chinese-off KILLED

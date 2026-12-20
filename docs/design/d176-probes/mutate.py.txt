@@ -1,0 +1,35 @@
+import os, subprocess, sys
+R='/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-224fix/'
+P='src/pool.ts'; RM='src/room-mentions.ts'; G='src/client/GroupRoomView.tsx'; B='src/bot-group-store.ts'
+M={
+ 'nfkc-off': (RM, "  const normalized = text.normalize('NFKC').replace(/[\\u2010-\\u2015\\u2212]/g, '-')", "  const normalized = text"),
+ 'scan-reply-off': (P, "      resolvedSourceReply?.output ?? '',\n      resolvedSourceReply?.finalText ?? '',\n", ""),
+ 'scan-task-off': (P, "      linkedTask?.title ?? '',\n      linkedTask?.notes ?? '',\n      linkedTask?.blockedReason ?? '',\n      linkedTask?.outcome ?? '',\n      proposerBoardCurrentText,", "      proposerBoardCurrentText,"),
+ 'scan-board-off': (P, "      linkedTask?.outcome ?? '',\n      proposerBoardCurrentText,", "      linkedTask?.outcome ?? '',"),
+ 'propose-task-scan-off': (P, "      linkedTaskForRisk?.title ?? '',\n      linkedTaskForRisk?.notes ?? '',\n      linkedTaskForRisk?.blockedReason ?? '',\n      linkedTaskForRisk?.outcome ?? '',\n", ""),
+ 'source-busy-off': (P, "      && (this.live.get(handoff.fromChatId)?.busy === true || this.sendClaims.has(handoff.fromChatId))", "      && false"),
+ 'room-post-clear-off': (P, "      : []\n    this.draftDeferredHandoffsByGroup.delete(groupId)\n", "      : []\n"),
+ 'member-post-clear-off': (P, "    if (options.dispatchedFromQueueId === undefined && reused === undefined) {\n      this.draftDeferredHandoffsByGroup.delete(groupId)\n    }\n", ""),
+ 'mention-supersede-off': (P, "        if (!mentionedSet.has(h.fromChatId) && !mentionedSet.has(h.targetChatId)) continue\n", "        continue\n"),
+ 'client-submitting-off': (G, "  const composerHasDraft = submitting || draft.trim() !== ''", "  const composerHasDraft = draft.trim() !== ''"),
+ 'revert-transfer-off': (P, "            if (preTransferSnapshot !== undefined) {\n              this.groupTasks.revertHandoffTransfer(", "            if (false) {\n              this.groupTasks.revertHandoffTransfer("),
+ 'prior-approved-skip-off': (P, "    const priorApproved = matchedHandoff !== undefined && matchedHandoff.state === 'pending'\n      ? undefined\n      : existingPosts", "    const priorApproved = false\n      ? undefined\n      : existingPosts"),
+ 'future-clock-off': (P, "      && presence.lastPresenceAt <= now\n", ""),
+ 'createdAt-filter-off': (P, "      if (pol.createdAt !== undefined && h.createdAt < pol.createdAt && h.updatedAt < pol.createdAt) {", "      if (false) {"),
+ 'outcome-failed-notice-off': (P, "      if (h.outcome === 'failed') {\n        notices.push({", "      if (false) {\n        notices.push({"),
+ 'cumulative-hops-off': (P, "      if (triggerHandoff.hops !== undefined && triggerHandoff.hops > 0) {\n        hopCount = Math.max(hopCount, triggerHandoff.hops)\n      } else if", "      if (triggerHandoff.by === 'policy' && triggerHandoff.hops !== undefined) {\n        hopCount = Math.max(hopCount, triggerHandoff.hops)\n      } else if"),
+ 'sanitize-hops-policy-only': (B, "    ...(meta.hops !== undefined && Number.isSafeInteger(meta.hops) && meta.hops >= 1 ? { hops: meta.hops } : {}),", "    ...(by === 'policy' && meta.hops !== undefined && Number.isSafeInteger(meta.hops) && meta.hops >= 1 ? { hops: meta.hops } : {}),"),
+ 'regex-push-anywhere-off': (RM, "|\\bgit\\s+push\\b[^\\n]*?(?:--force(?:-with-lease)?\\b|\\s-f\\b|\\s\\+\\S+)", "|\\bgit\\s+push\\s+(?:--force(?:-with-lease)?|-f\\b)"),
+ 'regex-chinese-off': (RM, "|(?:删除|删掉|清空)[^\\n。！？；，,.;!?]{0,12}(?:所有|全部|整个|目录|仓库|数据)|(?:所有|全部|整个)[^\\n。！？；，,.;!?]{0,8}(?:删除|删掉|清空))", ")"),
+}
+TESTS=['tests/d175-reverify-fixes.spec.tsx','tests/d174-handoff-approval-policy.spec.tsx']
+env=dict(os.environ, PATH='/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin:'+os.environ['PATH'])
+for name in (sys.argv[1:] or list(M)):
+    path, old, new = M[name]; full=R+path; orig=open(full,encoding='utf-8').read()
+    if orig.count(old)!=1: print(name,'PATTERN',orig.count(old), flush=True); continue
+    try:
+        open(full,'w',encoding='utf-8').write(orig.replace(old,new))
+        r=subprocess.run(['./node_modules/.bin/vitest','run',*TESTS],cwd=R,env=env,capture_output=True,text=True,timeout=600)
+        print(name, 'KILLED' if r.returncode!=0 else 'SURVIVED', flush=True)
+    finally:
+        open(full,'w',encoding='utf-8').write(orig)
