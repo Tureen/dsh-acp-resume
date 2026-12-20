@@ -1,0 +1,31 @@
+import os, subprocess, sys
+R='/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-224fix2/'
+P='src/pool.ts'; RM='src/room-mentions.ts'; B='src/bot-group-store.ts'
+M={
+ 'scan-delta-off': (P, "          deltaResource === undefined ? '' : extractUntrustedResourceText(deltaResource),\n", ""),
+ 'scan-handoff-res-off': (P, "          extractUntrustedResourceText(preflightHandoffResource),\n", ""),
+ 'scan-reply-raw-off': (P, "          sourceReply?.output ?? '',\n          sourceReply?.finalText ?? '',\n        ].join('\\n')\n        if (matchedHandoff?.riskFlag", "        ].join('\\n')\n        if (matchedHandoff?.riskFlag"),
+ 'extract-keep-notice': (B, "              if (isRoot && (key === 'notice' || key === 'relative_path_note')) continue\n", ""),
+ 'extract-raw-only': (B, "  const start = raw.indexOf('{')", "  const start = -1"),
+ 'cf-strip-off': (RM, "text.replace(/\\p{Cf}/gu, '').normalize('NFKC')", "text.normalize('NFKC')"),
+ 'l2-revert-broad': (RM, "|(?:删除|删掉)\\s*(?:所有|全部|整个)|清空[", "|(?:删除|删掉|清空)[^\\n。！？；，,.;!?]{0,12}(?:所有|全部|整个|目录|仓库|数据)|清空["),
+ 'm2-clear-after-post': (P, "      : []\n    this.draftDeferredHandoffsByGroup.delete(groupId)\n    const explicitlyMentionedChatIds", "      : []\n    const explicitlyMentionedChatIds"),
+ 'l3-prompt-actor-off': (P, "            mode,\n            approvedBy: approvalActor,\n            ...(attachedTask === undefined ? {} : { taskId: attachedTask.id }),", "            mode,\n            ...(attachedTask === undefined ? {} : { taskId: attachedTask.id }),"),
+ 'l4-conflict-text-off': (P, "            const noticeSummary = revertConflict\n              ? `${baseSummary}（任务已被修改，仍在 ${targetPeer.name} 名下）`\n              : baseSummary", "            const noticeSummary = baseSummary"),
+ 'risk-catch-as-failure': (P, "      if (error instanceof GroupHandoffError && error.reason === 'risk-flagged') {\n        return false\n      }\n", ""),
+ 'risk-stamp-off': (P, "          if (matchedHandoff?.riskFlag !== true) {\n            this.appendGroupHandoffSafe(groupId, {\n              kind: 'handoff',\n              at: now,\n              handoffId: activeHandoffId,\n              state: 'pending',\n              riskFlag: true,\n            })\n          }\n", ""),
+ 'preflight-after-transfer': (P, "      const preflightHandoffResource = isPolicyApproved ? buildHandoffResourceFor(linkedTask) : undefined", "      const preflightHandoffResource = isPolicyApproved && mode !== 'transfer' ? buildHandoffResourceFor(linkedTask) : undefined"),
+}
+
+M['l3-proposal-prompt-off'] = (P, "              mode,\n              approvedBy: approvalActor,\n              handoffChainNames: trustedChainNames,\n              ...(staleWarning === undefined ? {} : { staleWarning }),\n              taskPulse,\n            })\n          : buildGroupHandoffPrompt({", "              mode,\n              handoffChainNames: trustedChainNames,\n              ...(staleWarning === undefined ? {} : { staleWarning }),\n              taskPulse,\n            })\n          : buildGroupHandoffPrompt({")
+TESTS=['tests/d176-reverify-fixes.spec.ts','tests/d175-reverify-fixes.spec.tsx','tests/d174-handoff-approval-policy.spec.tsx']
+env=dict(os.environ, PATH='/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin:'+os.environ['PATH'])
+for name in (sys.argv[1:] or list(M)):
+    path, old, new = M[name]; full=R+path; orig=open(full,encoding='utf-8').read()
+    if orig.count(old)!=1: print(name,'PATTERN',orig.count(old), flush=True); continue
+    try:
+        open(full,'w',encoding='utf-8').write(orig.replace(old,new))
+        r=subprocess.run(['./node_modules/.bin/vitest','run',*TESTS],cwd=R,env=env,capture_output=True,text=True,timeout=600)
+        print(name, 'KILLED' if r.returncode!=0 else 'SURVIVED', flush=True)
+    finally:
+        open(full,'w',encoding='utf-8').write(orig)

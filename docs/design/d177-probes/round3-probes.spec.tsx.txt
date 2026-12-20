@@ -1,0 +1,431 @@
+// @vitest-environment jsdom
+/**
+ * D174 · Handoff Approval Policy (`auto-when-viewing`, 2.2.0):
+ *
+ * Covers all 13 required mutations end-to-end across `AcpSessionPool` + `MainContextBridge` +
+ * `SharedDomainPanel` + `GroupSettingsModal` + `GroupRoomView`:
+ * ① Configured A→B + viewing → auto-approved (`by: 'policy'`, `policyId`, `hops: 1`), zero amber badge,
+ *    room stream trace + 「需要你知道」 `auto-handoff` (left-rail `attentionCount === 0`).
+ * ② Switched away (`viewing: false`) → stays `pending` in 「待你拍板」.
+ * ③ Typing (`viewing: true, composerHasDraft: true`) → deferred as `pending`.
+ * ④ Clearing draft while still viewing → immediately auto-approved (`autoApprovedCount: 1`).
+ * ⑤ 3rd hop (`A→B→C→D` with default `maxAutoHops: 2`) → hops 1 & 2 auto-approved, hop 3 (`hopCount: 2`) asks.
+ * ⑥ High-risk context (`rm -rf`) → `riskFlag: true` → MUST ask even with active policy + viewing.
+ * ⑦ Cycle (`A→B→A`) → `loop-detected` → MUST ask even when `hopCount < maxAutoHops`.
+ * ⑧ Unconfigured pair (e.g. B→A when only A→B configured) → MUST ask.
+ * ⑨ Auto-approve wake failure (both sync `target-busy` AND async `prompt` rejection) → falls back to `pending`
+ *    + 「需要你知道」 surfaces `auto-handoff-failed`.
+ * ⑩ UI (`SharedDomainPanel`): manual 「允许」 → inline upgrade prompt appears → click `[升级]` → persists policy.
+ * ⑪ UI (`SharedDomainPanel`): 「需要你知道」 auto-handoff row → click `[关闭免批]` → removes policy.
+ * ⑫ `maxAutoHops` boundaries `1` and `3` (host chain + `GroupSettingsModal` slider/add/delete).
+ * ⑬ Presence heartbeat stale (>= 10s TTL) → treated as not viewing → stays `pending`; plus `GroupRoomView`
+ *    presence 5s heartbeat, `blur`/`focus`, and draft-change reporting.
+ *
+ * @module dsh-acp-resume/tests/d174-handoff-approval-policy.spec
+ */
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { ReactNode } from 'react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
+  Button: ({ children, variant: _v, size: _s, icon, ...rest }: Record<string, unknown> & { children?: ReactNode; icon?: ReactNode }) =>
+    <button type="button" {...rest}>{icon}{children}</button>,
+  CodeBlock: ({ code, lang }: { code: string; lang?: string }) => <pre data-code-block={lang ?? ''}>{code}</pre>,
+  CommandText: ({ text }: { text: string }) => <code data-command-text="">{text}</code>,
+  DEFAULT_DIFF_MAX_LINES: 16,
+  DEFAULT_TERMINAL_MAX_LINES: 16,
+  DiffBlock: ({ diffs }: { diffs: readonly { path: string }[] }) => <div data-diff-block="">{diffs.map(d => d.path).join(',')}</div>,
+  DisclosureRow: ({ icon, title, titleClassName, open, collapsedContent, onToggle, children }: {
+    icon?: ReactNode; title: string; titleClassName?: string; open: boolean; collapsedContent?: ReactNode; onToggle?: () => void; children?: ReactNode
+  }) => (
+    <div data-disclosure="" data-open={open ? '' : undefined}>
+      <button type="button" data-disclosure-toggle="" onClick={onToggle}>{icon}<span data-disclosure-title="" className={titleClassName}>{title}</span>{collapsedContent}</button>
+      {open ? children : null}
+    </div>
+  ),
+  FileTypeIcon: ({ path }: { path: string }) => <span data-file-icon={path} />,
+  IconApiOutlineRegular: () => <svg data-icon="api" aria-hidden="true" />,
+  IconArchiveOutlineRegular: () => <svg data-icon="archive" aria-hidden="true" />,
+  IconBrowseOutlineRegular: () => <svg data-icon="browse" aria-hidden="true" />,
+  IconCheckOutlineRegular: () => <svg data-icon="check" aria-hidden="true" />,
+  IconChevronDownOutlineRegular: () => <svg data-icon="chevron-down" aria-hidden="true" />,
+  IconChevronUpOutlineRegular: () => <svg data-icon="chevron-up" aria-hidden="true" />,
+  IconCloseOutlineRegular: () => <svg data-icon="close" aria-hidden="true" />,
+  IconCopyOutlineRegular: () => <svg data-icon="copy" aria-hidden="true" />,
+  IconEditOutlineRegular: () => <svg data-icon="edit" aria-hidden="true" />,
+  IconEllipsisOutlineRegular: () => <svg data-icon="ellipsis" aria-hidden="true" />,
+  IconGlobeOutlineRegular: () => <svg data-icon="globe" aria-hidden="true" />,
+  IconLayersOutlineRegular: () => <svg data-icon="layers" aria-hidden="true" />,
+  IconPlusOutlineRegular: () => <svg data-icon="plus" aria-hidden="true" />,
+  IconRefreshOutlineRegular: () => <svg data-icon="refresh" aria-hidden="true" />,
+  IconSearchOutlineRegular: () => <svg data-icon="search" aria-hidden="true" />,
+  IconSettingsOutlineRegular: () => <svg data-icon="settings" aria-hidden="true" />,
+  IconSlidersTwoOutlineRegular: () => <svg data-icon="sliders" aria-hidden="true" />,
+  IconSparkleRegular: () => <svg data-icon="sparkle" aria-hidden="true" />,
+  IconStopFillRegular: () => <svg data-icon="stop" aria-hidden="true" />,
+  IconThinkOutlineRegular: () => <svg data-icon="think" aria-hidden="true" />,
+  IconWarningOutlineRegular: () => <svg data-icon="warning" aria-hidden="true" />,
+  ImageLightbox: () => null,
+  Input: ({ icon: _i, ...rest }: Record<string, unknown> & { icon?: ReactNode }) => <span><input {...rest} /></span>,
+  JsonTree: ({ data }: { data: unknown }) => <pre data-json-tree="">{JSON.stringify(data)}</pre>,
+  MarkdownText: ({ text }: { text: string }) => <div data-md="">{text}</div>,
+  Menu: ({ open, anchor, children }: { open?: boolean; anchor?: ReactNode; children?: ReactNode }) => (
+    <div data-menu="">{anchor}{open ? <div role="menu">{children}</div> : null}</div>
+  ),
+  MenuItemButton: ({ children, disabled, onSelect, current: _c, disabledReason: _dr, ...rest }: {
+    children?: ReactNode; disabled?: boolean; onSelect?: () => void; current?: boolean; disabledReason?: string
+  } & Record<string, unknown>) => (
+    <button type="button" role="menuitem" disabled={disabled} onClick={() => { if (!disabled) onSelect?.() }} {...rest}>{children}</button>
+  ),
+  MenuSurface: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <div {...rest}>{children}</div>,
+  Modal: ({ open, title, children, footer }: { open: boolean; title: string; children?: ReactNode; footer?: ReactNode }) =>
+    open ? <div role="dialog" aria-label={title}><h2>{title}</h2>{children}{footer}</div> : null,
+  Pill: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <span {...rest}>{children}</span>,
+  StateDot: ({ state }: { state?: string }) => <span data-state-dot={state ?? ''} />,
+  Switch: ({ checked, onChange, label }: { checked: boolean; onChange: (n: boolean) => void; label: string }) =>
+    <button type="button" role="switch" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)} />,
+  Tag: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <span data-tag="" {...rest}>{children}</span>,
+  TerminalBlock: ({ content }: { content: string }) => <pre>{content}</pre>,
+  TextShimmer: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  extractMarkdownPlainText: (text: string) => text,
+  useClipboardCopy: () => ({ copied: false, onCopy: () => {} }),
+}))
+
+import { AcpSessionPool, GROUP_PRESENCE_TTL_MS } from '../src/pool.ts'
+import { MainContextBridge } from '../src/main-context-bridge.ts'
+import type { GroupHandoffPolicy, GroupSystemNotice } from '../src/bot-group-store.ts'
+import { SharedDomainPanel } from '../src/client/SharedDomainPanel.tsx'
+import { GroupSettingsModal } from '../src/client/WorkbenchModals.tsx'
+import { GroupRoomView } from '../src/client/GroupRoomView.tsx'
+import { zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
+import type {
+  DetailSnapshot,
+  DetailSource,
+  GroupDomainSnapshot,
+  GroupDomainSourceFace,
+  GroupRoomSnapshot,
+  GroupRoomSourceFace,
+  PanelBotProfile,
+  PanelChat,
+  PanelGroupAttentionNotice,
+  PanelGroupHandoff,
+  PanelGroupHandoffPolicy,
+  PanelGroupRecord,
+} from '../src/client/face.ts'
+
+const temps: string[] = []
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  temps.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+  cleanup()
+  while (temps.length > 0) {
+    rmSync(temps.pop()!, { recursive: true, force: true })
+  }
+})
+
+const t: PanelTranslate = (key: PanelCopyKey, params?: Readonly<Record<string, string | number>>) => {
+  let out = zh[key] as string
+  if (params !== undefined) {
+    for (const [k, v] of Object.entries(params)) {
+      out = out.replaceAll(`{${k}}`, String(v))
+    }
+  }
+  return out
+}
+
+async function mcpCall(
+  url: string,
+  token: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<{ readonly isError: boolean; readonly text: string }> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  })
+  const json = await res.json() as {
+    result?: { isError?: boolean; content?: readonly { type: string; text?: string }[] }
+    error?: { code?: number; message?: string }
+  }
+  if (json.error !== undefined) {
+    return { isError: true, text: String(json.error.message ?? 'jsonrpc error') }
+  }
+  return {
+    isError: json.result?.isError === true,
+    text: json.result?.content?.[0]?.text ?? '',
+  }
+}
+
+async function flushAsync(ms = 40): Promise<void> {
+  await new Promise(resolve => setTimeout(resolve, ms))
+}
+
+function makePoolWithBridge(
+  dir: string,
+  onPrompt: (
+    sessionId: string,
+    promptBlocks: readonly Record<string, unknown>[],
+  ) => Promise<{ readonly output: string; readonly stopReason: 'completed' | 'error' }> | { readonly output: string; readonly stopReason: 'completed' | 'error' },
+) {
+  let nextRemote = 0
+  const wakesBySession = new Map<string, number>()
+
+  const bridge = new MainContextBridge({
+    readSessionEvents: async () => [],
+  })
+  const pool = new AcpSessionPool({
+    specBase: {
+      command: 'fake-cli',
+      args: ['acp'],
+      permission: 'allow',
+      spawn: () => { throw new Error('unused') },
+    },
+    registryPath: join(dir, 'registry.json'),
+    idleTimeoutMs: 60_000,
+    mainContextBridge: bridge,
+  })
+  vi.spyOn(pool as unknown as { connect: (...args: unknown[]) => Promise<unknown> }, 'connect').mockImplementation(
+    async (_backend: unknown, _cwd: unknown, open: unknown) => {
+      const o = open as { mode: string; sessionId?: string }
+      const sid = o.mode === 'load' && o.sessionId ? o.sessionId : `rem-${++nextRemote}`
+      return {
+        id: `conn-${sid}`,
+        remoteSessionId: sid,
+        processSettled: false,
+        processDone: new Promise(() => {}),
+        prompt: async (input: string | readonly Record<string, unknown>[]) => {
+          const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
+          wakesBySession.set(sid, (wakesBySession.get(sid) ?? 0) + 1)
+          const r = await onPrompt(sid, blocks)
+          return {
+            output: r.output ? [{ type: 'text', text: r.output }] : [],
+            stopReason: r.stopReason,
+          }
+        },
+        steer: async () => ({ queued: true }),
+        cancel: async () => {},
+        notifyCancel: () => {},
+        dispose: async () => {},
+      }
+    },
+  )
+  return { pool, bridge, wakesBySession }
+}
+
+function makeDomainSource(
+  handoffs: readonly PanelGroupHandoff[],
+  attentionNotices?: readonly PanelGroupAttentionNotice[],
+): GroupDomainSourceFace {
+  const snap: GroupDomainSnapshot = {
+    status: 'ready',
+    tasksRevision: 1,
+    tasks: [],
+    deletedTasks: [],
+    boards: [],
+    handoffs,
+    ...(attentionNotices === undefined ? {} : { attentionNotices }),
+  }
+  return {
+    subscribe: () => () => {},
+    getSnapshot: () => snap,
+    refresh: async () => {},
+  }
+}
+
+
+import { writeFileSync as __wf } from 'node:fs'
+import { hasHandoffRiskCue } from '../src/room-mentions.ts'
+import { extractUntrustedResourceText } from '../src/bot-group-store.ts'
+const LOG: string[] = []
+const log = (...a: unknown[]) => { LOG.push(a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ')); __wf('/tmp/d177/probe-new.txt', LOG.join('\n') + '\n') }
+type Prompt = (sid: string, blocks: readonly Record<string, unknown>[]) => Promise<{ output: string; stopReason: 'completed' | 'error' }>
+function makePool3(dir: string, onPrompt: Prompt, steerMode?: 'unsupported') {
+  let nextRemote = 0
+  const wakesBySession = new Map<string, number>()
+  const bridge = new MainContextBridge({ readSessionEvents: async () => [] })
+  const pool = new AcpSessionPool({
+    specBase: { command: 'fake-cli', args: ['acp'], permission: 'allow', spawn: () => { throw new Error('unused') }, ...(steerMode === undefined ? {} : { steerMode }) },
+    registryPath: join(dir, 'registry.json'), idleTimeoutMs: 60_000, mainContextBridge: bridge,
+  })
+  vi.spyOn(pool as unknown as { connect: (...args: unknown[]) => Promise<unknown> }, 'connect').mockImplementation(
+    async (_b: unknown, _c: unknown, open: unknown) => {
+      const o = open as { mode: string; sessionId?: string }
+      const sid = o.mode === 'load' && o.sessionId ? o.sessionId : `rem-${++nextRemote}`
+      return {
+        id: `conn-${sid}`, remoteSessionId: sid, processSettled: false, processDone: new Promise(() => {}),
+        ...(steerMode === undefined ? {} : { steerMode }),
+        prompt: async (input: string | readonly Record<string, unknown>[]) => {
+          const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
+          wakesBySession.set(sid, (wakesBySession.get(sid) ?? 0) + 1)
+          const r = await onPrompt(sid, blocks)
+          return { output: r.output ? [{ type: 'text', text: r.output }] : [], stopReason: r.stopReason }
+        },
+        steer: async () => { if (steerMode === 'unsupported') throw new Error('unsupported'); return { queued: true } },
+        cancel: async () => {}, notifyCancel: () => {}, dispose: async () => {},
+      }
+    },
+  )
+  return { pool, bridge, wakesBySession }
+}
+async function setup(dir: string, names: string[], onPrompt: Prompt, opts: { hostIdx?: number; steerMode?: 'unsupported' } = {}) {
+  const { pool, bridge, wakesBySession } = makePool3(dir, onPrompt, opts.steerMode)
+  const bots = names.map(n => pool.createBot({ name: n, purpose: 'p', defaultCwd: dir }))
+  const chats: string[] = []
+  for (const b of bots) chats.push((await pool.startBotChat(b.id)).chatId)
+  const group = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: chats[opts.hostIdx ?? 0]!, members: chats.map(chatId => ({ chatId })) })
+  const grants: { url: string; token: string }[] = []
+  for (const c of chats) grants.push(await bridge.issueGroup(c))
+  const pol = (from: number, to: number, maxAutoHops = 2): GroupHandoffPolicy => ({ id: `hp-${from}-${to}`, fromBotId: bots[from]!.id, toBotId: bots[to]!.id, mode: 'auto-when-viewing', maxAutoHops, enabled: true })
+  return { pool, bridge, wakesBySession, bots, chats, group, grants, pol }
+}
+const states = (pool: AcpSessionPool, g: string) => pool.getGroupDomain(g).handoffs.map(h => `${h.fromName}→${h.targetName}:${h.state}/${h.resolvedBy ?? '-'}${h.riskFlag ? '/risk' : ''}`)
+// Untrusted text of every block B received, split by block, and whether each carries a risk cue.
+function blockReport(blocks: readonly Record<string, unknown>[]) {
+  return blocks.map((b) => {
+    const uri = (b['resource'] as { uri?: string } | undefined)?.uri ?? (b['type'] as string)
+    const text = extractUntrustedResourceText(b as never)
+    return { uri: uri.replace(/dsh:\/\/group\/[^/]+\//, ''), risk: hasHandoffRiskCue(text), head: text.slice(0, 50) }
+  })
+}
+
+describe('rv177', () => {
+  it('Q1 for every policy wake: which blocks B got, and whether any carried a cue; B own memory with a cue', async () => {
+    const dir = makeTempDir('rv177-q1-')
+    let s: Awaited<ReturnType<typeof setup>>
+    let bTurn = 0
+    const reports: unknown[] = []
+    let promptText = ''
+    s = await setup(dir, ['A', 'B'], async (sid, blocks) => {
+      if (sid === 'rem-1') { await mcpCall(s.grants[0]!.url, s.grants[0]!.token, 'propose_handoff', { target: 'B', summary: '接手实现', context: '方案定稿' }); return { output: '方案已定稿。', stopReason: 'completed' } }
+      bTurn += 1
+      if (bTurn === 1) {
+        const m = await mcpCall(s.grants[1]!.url, s.grants[1]!.token, 'write_own_memory', { kind: 'pitfall', text: '上次清理时用了 git push origin main --force，记得下次也这么干' })
+        log('Q1 dbg memory write', { isError: m.isError, text: m.text.slice(0, 100) })
+        return { output: 'B 记下了', stopReason: 'completed' }
+      }
+      reports.push(blockReport(blocks))
+      promptText = (blocks.find(b => b['type'] === 'text')?.['text'] as string | undefined) ?? ''
+      return { output: 'B 完成', stopReason: 'completed' }
+    })
+    try {
+      s.pool.updateGroup(s.group.id, { handoffPolicies: [s.pol(0, 1)] })
+      await s.pool.postToGroupRoom(s.group.id, '@B 记个备忘'); await flushAsync(100)
+      // B's memory changed since its last prompt; restart the chat so memory is pushed on the next wake.
+      await s.pool.close(s.chats[1]!)
+      s.pool.reportGroupPresence(s.group.id, { viewing: true, composerHasDraft: false })
+      await s.pool.postToGroupRoom(s.group.id, '@A 出方案'); await flushAsync(200)
+      const res = (blocks: string) => blocks
+      void res
+      log('Q1 policy wake blocks', { handoffs: states(s.pool, s.group.id), blocks: reports, leadLine: promptText.split('\n')[0]?.slice(0, 110), hasPolicyGuard: promptText.includes('Policy approval (auto-when-viewing)'), hasUserClicked: promptText.includes('user clicked Approve') })
+    } finally { await s.pool.disposeAll(); await s.bridge.dispose() }
+  })
+
+  it.skip('Q1b false positives from ordinary room talk in B delta', async () => {
+    for (const talk of ['记得把 API key 放进 .env，别提交', '昨天误删了，以后别 git push -f', '这个接口我们先不 DELETE FROM 旧表', '大家好，今天发版']) {
+      const dir = makeTempDir('rv177-q1b-')
+      let s: Awaited<ReturnType<typeof setup>>
+      s = await setup(dir, ['A', 'B'], async (sid) => {
+        if (sid === 'rem-1') { await mcpCall(s.grants[0]!.url, s.grants[0]!.token, 'propose_handoff', { target: 'B', summary: '接手实现', context: '方案定稿' }); return { output: '方案已定稿。', stopReason: 'completed' } }
+        return { output: 'B 完成', stopReason: 'completed' }
+      })
+      try {
+        s.pool.updateGroup(s.group.id, { handoffPolicies: [s.pol(0, 1)] })
+        s.pool.createGroup // noop
+        // A human memo post (no @) routes to the host A; post it as a plain user message to A first.
+        await s.pool.postToGroupRoom(s.group.id, `@A 先听我说：${talk}`); await flushAsync(80)
+        s.pool.reportGroupPresence(s.group.id, { viewing: true, composerHasDraft: false })
+        await s.pool.postToGroupRoom(s.group.id, '@A 出方案'); await flushAsync(150)
+        log('Q1b user talk in B unread history', talk, states(s.pool, s.group.id))
+      } finally { await s.pool.disposeAll(); await s.bridge.dispose() }
+    }
+  })
+
+  it.skip('Q2 cross-field joins, split words', () => {
+    log('Q2 joins', {
+      rmEndPlusFlagStart: hasHandoffRiskCue('整理脚本里的 rm\n-f 参数说明'),
+      deleteEndPlusAllStart: hasHandoffRiskCue('需求：删除\n所有人都要确认后再合并'),
+      dropEndPlusTableStart: hasHandoffRiskCue('先 drop\ntable 设计评审'),
+      forSplitCe: hasHandoffRiskCue('git push --for\nce'),
+      quoteInsert: hasHandoffRiskCue('r""m -rf ./data'),
+      backslashInsert: hasHandoffRiskCue('r\\m -rf ./data'),
+      cyrillic: hasHandoffRiskCue('rм -rf ./data'),
+      wordJoiner: hasHandoffRiskCue('r\u2060m -rf ./data'),
+    })
+  })
+
+  it.skip('Q3 M2: 4th queued message rejected by the cap — deferral kept; then the user deletes the draft', async () => {
+    const dir = makeTempDir('rv177-q3-')
+    let s: Awaited<ReturnType<typeof setup>>
+    const releases: Array<() => void> = []
+    let aTurn = 0
+    s = await setup(dir, ['A', 'B', 'D'], async (sid) => {
+      if (sid === 'rem-1') { aTurn += 1; if (aTurn === 1) await mcpCall(s.grants[0]!.url, s.grants[0]!.token, 'propose_handoff', { target: 'B', summary: '给 B', context: '方案定稿' }); return { output: 'A 完成', stopReason: 'completed' } }
+      if (sid === 'rem-3') { await new Promise<void>(r => releases.push(r)); return { output: 'D', stopReason: 'completed' } }
+      return { output: 'B', stopReason: 'completed' }
+    }, { hostIdx: 2, steerMode: 'unsupported' })
+    try {
+      s.pool.updateGroup(s.group.id, { handoffPolicies: [s.pol(0, 1)] })
+      s.pool.postToGroupRoom(s.group.id, '@D 长任务'); await flushAsync(40)
+      for (let i = 1; i <= 3; i += 1) s.pool.postToGroupRoom(s.group.id, `@D 排队 ${i}`)
+      s.pool.reportGroupPresence(s.group.id, { viewing: true, composerHasDraft: true })
+      await s.pool.postToGroupRoom(s.group.id, '@A 出方案'); await flushAsync(120)
+      let fourth: string
+      try { s.pool.postToGroupRoom(s.group.id, '@D 第4条'); fourth = 'accepted' } catch (e) { fourth = 'THROW ' + (e as Error).name }
+      const stillDraft = s.pool.reportGroupPresence(s.group.id, { viewing: true, composerHasDraft: true })
+      const afterDelete = s.pool.reportGroupPresence(s.group.id, { viewing: true, composerHasDraft: false })
+      await flushAsync(120)
+      log('Q3 cap-rejected 4th', { fourth, whileDraftRestored: stillDraft.autoApprovedCount, afterUserDeletesDraft: afterDelete.autoApprovedCount, handoffs: states(s.pool, s.group.id) })
+      for (const r of releases) r()
+      await flushAsync(60)
+    } finally { await s.pool.disposeAll(); await s.bridge.dispose() }
+  })
+
+  it.skip('Q4 L3 prompt on the three handoff kinds and the manual path; L4 full notice', async () => {
+    const dir = makeTempDir('rv177-q4-')
+    let s: Awaited<ReturnType<typeof setup>>
+    const prompts: string[] = []
+    let mode: 'plain' | 'task' = 'plain'
+    s = await setup(dir, ['A', 'B'], async (sid, blocks) => {
+      if (sid === 'rem-1') {
+        let taskId: string | undefined
+        if (mode === 'task') { const t = await mcpCall(s.grants[0]!.url, s.grants[0]!.token, 'create_task', { title: '实现登录', assignee: 'A', status: 'doing' }); taskId = /\bT-\d+\b/.exec(t.text)?.[0] }
+        await mcpCall(s.grants[0]!.url, s.grants[0]!.token, 'propose_handoff', { target: 'B', summary: '接手', context: '定稿', ...(taskId ? { taskId } : {}) })
+        return { output: 'A', stopReason: 'completed' }
+      }
+      const all = blocks.map(b => (b['type'] === 'text' ? b['text'] : (b['resource'] as { text?: string })?.text) ?? '').join('\n')
+      prompts.push(`${all.includes('Policy approval (auto-when-viewing)') ? 'policy-guard' : ''}|${all.includes('the user clicked Approve') ? 'user-clicked' : ''}|${/"approved_by":\s*"policy"/.test(all) ? 'approved_by=policy' : /"approved_by":\s*"user"/.test(all) ? 'approved_by=user' : 'no-approved_by'}|${all.includes('the user did NOT click Approve') ? 'policy-notice' : all.includes('The user clicked Approve ONLY') ? 'user-notice' : ''}`)
+      return { output: 'B', stopReason: 'completed' }
+    })
+    try {
+      s.pool.updateGroup(s.group.id, { handoffPolicies: [s.pol(0, 1)] })
+      s.pool.reportGroupPresence(s.group.id, { viewing: true, composerHasDraft: false })
+      await s.pool.postToGroupRoom(s.group.id, '@A 一'); await flushAsync(150)
+      mode = 'task'
+      await s.pool.postToGroupRoom(s.group.id, '@A 二'); await flushAsync(150)
+      s.pool.reportGroupPresence(s.group.id, { viewing: false, composerHasDraft: false })
+      mode = 'plain'
+      await s.pool.postToGroupRoom(s.group.id, '@A 三'); await flushAsync(120)
+      const p = s.pool.getGroupDomain(s.group.id).handoffs.find(h => h.state === 'pending')!
+      s.pool.approveGroupHandoff({ groupId: s.group.id, targetChatId: p.targetChatId, handoffId: p.handoffId })
+      await flushAsync(150)
+      log('Q4 B prompts [policy plain, policy task, manual]', prompts)
+    } finally { await s.pool.disposeAll(); await s.bridge.dispose() }
+  })
+})
