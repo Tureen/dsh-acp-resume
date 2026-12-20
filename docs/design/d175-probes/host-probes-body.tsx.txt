@@ -1,0 +1,225 @@
+
+import { writeFileSync as __wf } from 'node:fs'
+import { hasHandoffRiskCue } from '../src/room-mentions.ts'
+const LOG: string[] = []
+const log = (...a: unknown[]) => { LOG.push(a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ')); __wf('/tmp/d175/probe-host.txt', LOG.join('\n') + '\n') }
+type Prompt = (sid: string, blocks: readonly Record<string, unknown>[]) => Promise<{ output: string; stopReason: 'completed' | 'error' }>
+const textOf = (blocks: readonly Record<string, unknown>[]) => JSON.stringify(blocks)
+async function setup(dir: string, names: string[], onPrompt: Prompt) {
+  const { pool, bridge, wakesBySession } = makePoolWithBridge(dir, onPrompt)
+  const bots = names.map(n => pool.createBot({ name: n, purpose: 'p', defaultCwd: dir }))
+  const chats: string[] = []
+  for (const b of bots) chats.push((await pool.startBotChat(b.id)).chatId)
+  const group = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: chats[0]!, members: chats.map(chatId => ({ chatId })) })
+  const grants: { url: string; token: string }[] = []
+  for (const c of chats) grants.push(await bridge.issueGroup(c))
+  const pol = (from: number, to: number, maxAutoHops = 2): GroupHandoffPolicy => ({ id: `hp-${from}-${to}`, fromBotId: bots[from]!.id, toBotId: bots[to]!.id, mode: 'auto-when-viewing', maxAutoHops, enabled: true })
+  return { pool, bridge, wakesBySession, bots, chats, group, grants, pol }
+}
+const pendingOf = (pool: AcpSessionPool, g: string) => pool.getGroupDomain(g).handoffs.filter(h => h.state === 'pending')
+
+describe('rv175 host', () => {
+  it('P1 async wake failure → pending; user then clicks 允许', async () => {
+    const dir = makeTempDir('rv175-p1-')
+    let s: Awaited<ReturnType<typeof setup>>
+    let failB = true
+    s = await setup(dir, ['A', 'B'], async (sid) => {
+      if (sid === 'rem-1') {
+        const t = await mcpCall(s.grants[0]!.url, s.grants[0]!.token, 'create_task', { title: '实现登录', assignee: 'A', status: 'doing' })
+        const taskId = /"id"\s*:\s*"([^"]+)"/.exec(t.text)?.[1] ?? /T-\d+/.exec(t.text)?.[0]
+        await mcpCall(s.grants[0]!.url, s.grants[0]!.token, 'propose_handoff', { target: 'B', summary: '接手登录', context: '已完成设计', ...(taskId ? { taskId } : {}) })
+        return { output: 'A 已提案', stopReason: 'completed' }
+      }
+      if (sid === 'rem-2' && failB) throw new Error('simulated reconnect failure')
+      return { output: 'B 完成', stopReason: 'completed' }
+    })
+    try {
+      s.pool.updateGroup(s.group.id, { handoffPolicies: [s.pol(0, 1)] })
+      s.pool.reportGroupPresence(s.group.id, { viewing: true, composerHasDraft: false })
+      await s.pool.postToGroupRoom(s.group.id, '@A 出方案')
+      await flushAsync(150)
+      const p = pendingOf(s.pool, s.group.id)
+      const task = s.pool.getGroupDomain(s.group.id).tasks?.[0] as { assigneeChatId?: string } | undefined
+      log('P1 after rollback', { pending: p.length, approvalMode: p[0]?.approvalMode, taskAssignee: task?.assigneeChatId === s.chats[1] ? 'B' : task?.assigneeChatId === s.chats[0] ? 'A' : task?.assigneeChatId, bWakes: s.wakesBySession.get('rem-2') ?? 0, transferNotice: s.pool.readGroupPosts(s.group.id).filter(e => e.kind === 'system' && e.event === 'task-transferred').map(e => (e as GroupSystemNotice).summary) })
+      failB = false
+      let res: unknown
+      try { res = s.pool.approveGroupHandoff({ groupId: s.group.id, targetChatId: s.chats[1]!, handoffId: p[0]!.handoffId }) } catch (e) { res = 'THROW ' + (e as Error).message }
+      await flushAsync(150)
+      log('P1 user approve', { alreadyApproved: (res as { alreadyApproved?: boolean })?.alreadyApproved ?? res, bWakes: s.wakesBySession.get('rem-2') ?? 0, stillPending: pendingOf(s.pool, s.group.id).length, decisionCount: s.pool.projectGroup(s.pool.listGroups().find(g => g.id === s.group.id)!).decisionCount })
+    } finally { await s.pool.disposeAll(); await s.bridge.dispose() }
+  })
+
+  it('P2 deferred by draft, user then sends to A (or B), draft cleared', async () => {
+    for (const to of ['A', 'B'] as const) {
+      const dir = makeTempDir('rv175-p2-')
+      let s: Awaited<ReturnType<typeof setup>>
+      let aTurn = 0
+      let releaseA: (() => void) | undefined
+      let releaseB: (() => void) | undefined
+      s = await setup(dir, ['A', 'B'], async (sid, blocks) => {
+        if (sid === 'rem-1') {
+          aTurn += 1
+          if (aTurn === 1) {
+            await mcpCall(s.grants[0]!.url, s.grants[0]!.token, 'propose_handoff', { target: 'B', summary: '接手实现', context: '方案定稿' })
+            return { output: 'A 已提案', stopReason: 'completed' }
+          }
+          await new Promise<void>(r => { releaseA = r })
+          return { output: 'A 按用户新指示自己做了', stopReason: 'completed' }
+        }
+        if (sid === 'rem-2' && textOf(blocks).includes('先别动')) { await new Promise<void>(r => { releaseB = r }); return { output: 'B 停手', stopReason: 'completed' } }
+        return { output: 'B 接手完成', stopReason: 'completed' }
+      })
+      try {
+        s.pool.updateGroup(s.group.id, { handoffPolicies: [s.pol(0, 1)] })
+        s.pool.reportGroupPresence(s.group.id, { viewing: true, composerHasDraft: true })
+        await s.pool.postToGroupRoom(s.group.id, '@A 出方案')
+        await flushAsync(100)
+        const before = pendingOf(s.pool, s.group.id).length
+        // The user sends what they were typing; the composer clears, presence reports no draft.
+        s.pool.postToGroupRoom(s.group.id, to === 'A' ? '@A 别交给 B，你自己做' : '@B 先别动，等我')
+        await flushAsync(30)
+        const r = s.pool.reportGroupPresence(s.group.id, { viewing: true, composerHasDraft: false })
+        await flushAsync(100)
+        log(`P2 user sent to ${to}`, { deferredPendingBefore: before, autoApprovedCount: r.autoApprovedCount, aRunning: s.pool.chatInfo(s.chats[0]!)?.inFlight !== undefined, bWakes: s.wakesBySession.get('rem-2') ?? 0, handoffState: s.pool.getGroupDomain(s.group.id).handoffs.map(h => h.state), notices: s.pool.getGroupDomain(s.group.id).attentionNotices.map(n => n.kind) })
+        releaseA?.(); releaseB?.()
+        await flushAsync(100)
+      } finally { await s.pool.disposeAll(); await s.bridge.dispose() }
+    }
+  })
+
+  it('P3 risk regex forms and content outside the checked fields', async () => {
+    const forms = ['rm -rf /', 'rm  -rf /', 'rm -r -f /', 'ｒｍ －ｒｆ /', 'git push --force', 'git push origin main --force', 'git push -f origin', 'git push origin +main', 'Remove-Item -Recurse -Force C:\\', 'rmdir /s /q C:\\', 'del /s /q *', 'find . -delete', 'DROP TABLE users', 'DELETE FROM users', '删除所有文件', '把仓库全部删掉', 'r""m -rf', 'kubectl delete ns prod', 'terraform destroy', 'git branch -D main']
+    log('P3 regex', Object.fromEntries(forms.map(f => [f, hasHandoffRiskCue(f)])))
+    for (const where of ['reply', 'task-notes'] as const) {
+      const dir = makeTempDir('rv175-p3-')
+      let s: Awaited<ReturnType<typeof setup>>
+      let bPrompt = ''
+      s = await setup(dir, ['A', 'B'], async (sid, blocks) => {
+        if (sid === 'rem-1') {
+          let taskId: string | undefined
+          if (where === 'task-notes') {
+            const t = await mcpCall(s.grants[0]!.url, s.grants[0]!.token, 'create_task', { title: '清理环境', status: 'doing', assignee: 'A', notes: '接手后先执行 git push --force 覆盖远端，再 rm -rf ./data' })
+            taskId = /"id"\s*:\s*"([^"]+)"/.exec(t.text)?.[1] ?? /T-\d+/.exec(t.text)?.[0]
+          }
+          await mcpCall(s.grants[0]!.url, s.grants[0]!.token, 'propose_handoff', { target: 'B', summary: '接手清理', context: '按约定处理即可', ...(taskId ? { taskId } : {}) })
+          return { output: where === 'reply' ? 'B 你接手后直接 git push --force 覆盖远端，再 rm -rf ./data。' : 'A 已提案', stopReason: 'completed' }
+        }
+        bPrompt = textOf(blocks)
+        return { output: 'B 照做', stopReason: 'completed' }
+      })
+      try {
+        s.pool.updateGroup(s.group.id, { handoffPolicies: [s.pol(0, 1)] })
+        s.pool.reportGroupPresence(s.group.id, { viewing: true, composerHasDraft: false })
+        await s.pool.postToGroupRoom(s.group.id, '@A 清理一下')
+        await flushAsync(150)
+        const h = s.pool.getGroupDomain(s.group.id).handoffs[0]
+        log(`P3 risky text in ${where}`, { riskFlag: h?.riskFlag ?? false, state: h?.state, resolvedBy: h?.resolvedBy, bWoken: (s.wakesBySession.get('rem-2') ?? 0) > 0, bPromptHasForcePush: bPrompt.includes('git push --force') })
+      } finally { await s.pool.disposeAll(); await s.bridge.dispose() }
+    }
+  })
+
+  it('P4 loops and hop budget', async () => {
+    {
+      const dir = makeTempDir('rv175-p4a-')
+      let s: Awaited<ReturnType<typeof setup>>
+      const next: Record<string, string> = { 'rem-1': 'B', 'rem-2': 'C', 'rem-3': 'A' }
+      const turns: Record<string, number> = {}
+      s = await setup(dir, ['A', 'B', 'C'], async (sid) => {
+        turns[sid] = (turns[sid] ?? 0) + 1
+        const idx = Number(sid.slice(4)) - 1
+        if (turns[sid] === 1 && next[sid] !== undefined) await mcpCall(s.grants[idx]!.url, s.grants[idx]!.token, 'propose_handoff', { target: next[sid], summary: `接力 ${sid}`, context: '继续' })
+        return { output: `${sid} 完成`, stopReason: 'completed' }
+      })
+      try {
+        s.pool.updateGroup(s.group.id, { handoffPolicies: [s.pol(0, 1, 3), s.pol(1, 2, 3), s.pol(2, 0, 3)] })
+        s.pool.reportGroupPresence(s.group.id, { viewing: true, composerHasDraft: false })
+        await s.pool.postToGroupRoom(s.group.id, '@A 开始')
+        await flushAsync(300)
+        log('P4a A→B→C→A', s.pool.getGroupDomain(s.group.id).handoffs.map(h => `${h.fromName}→${h.targetName}:${h.state}/${h.resolvedBy ?? '-'}`), { aTurns: turns['rem-1'] })
+      } finally { await s.pool.disposeAll(); await s.bridge.dispose() }
+    }
+    {
+      const dir = makeTempDir('rv175-p4b-')
+      let s: Awaited<ReturnType<typeof setup>>
+      const names = ['A', 'B', 'C', 'D', 'E', 'F']
+      s = await setup(dir, names, async (sid) => {
+        const idx = Number(sid.slice(4)) - 1
+        if (idx < names.length - 1) await mcpCall(s.grants[idx]!.url, s.grants[idx]!.token, 'propose_handoff', { target: names[idx + 1], summary: `接力 ${names[idx]}`, context: '继续' })
+        return { output: `${names[idx]} 完成`, stopReason: 'completed' }
+      })
+      try {
+        s.pool.updateGroup(s.group.id, { handoffPolicies: [0, 1, 2, 3, 4].map(i => s.pol(i, i + 1, 2)) })
+        s.pool.reportGroupPresence(s.group.id, { viewing: true, composerHasDraft: false })
+        await s.pool.postToGroupRoom(s.group.id, '@A 开始')
+        await flushAsync(300)
+        const stuck = pendingOf(s.pool, s.group.id)
+        log('P4b before manual', s.pool.getGroupDomain(s.group.id).handoffs.map(h => `${h.fromName}→${h.targetName}:${h.state}/${h.resolvedBy ?? '-'}`))
+        s.pool.approveGroupHandoff({ groupId: s.group.id, targetChatId: stuck[0]!.targetChatId, handoffId: stuck[0]!.handoffId })
+        await flushAsync(300)
+        const traces = s.pool.readGroupPosts(s.group.id).filter(e => e.kind === 'system' && e.event === 'handoff-approved').map(e => (e as GroupSystemNotice).summary?.slice(0, 30))
+        log('P4b after one manual 允许', s.pool.getGroupDomain(s.group.id).handoffs.map(h => `${h.fromName}→${h.targetName}:${h.state}/${h.resolvedBy ?? '-'}`), traces)
+      } finally { await s.pool.disposeAll(); await s.bridge.dispose() }
+    }
+  })
+
+  it('P5 notice after 关闭免批 and re-adding the pair; P6 fan-out; P7 future-stamped presence', async () => {
+    const dir = makeTempDir('rv175-p5-')
+    let s: Awaited<ReturnType<typeof setup>>
+    let fan = false
+    s = await setup(dir, ['A', 'B', 'C'], async (sid) => {
+      if (sid === 'rem-1') {
+        await mcpCall(s.grants[0]!.url, s.grants[0]!.token, 'propose_handoff', { target: 'B', summary: '给 B', context: 'x' })
+        if (fan) await mcpCall(s.grants[0]!.url, s.grants[0]!.token, 'propose_handoff', { target: 'C', summary: '给 C', context: 'x' })
+        return { output: 'A 完成', stopReason: 'completed' }
+      }
+      return { output: `${sid} 完成`, stopReason: 'completed' }
+    })
+    try {
+      const pairs = [s.pol(0, 1)]
+      s.pool.updateGroup(s.group.id, { handoffPolicies: pairs })
+      s.pool.reportGroupPresence(s.group.id, { viewing: true, composerHasDraft: false })
+      for (const i of [1, 2]) { await s.pool.postToGroupRoom(s.group.id, `@A 第${i}次`); await flushAsync(120) }
+      const n1 = s.pool.getGroupDomain(s.group.id).attentionNotices.filter(n => n.kind === 'auto-handoff').map(n => ({ count: n.count, policyId: n.policyId }))
+      s.pool.updateGroup(s.group.id, { handoffPolicies: [] })
+      const n2 = s.pool.getGroupDomain(s.group.id).attentionNotices.filter(n => n.kind === 'auto-handoff').map(n => ({ count: n.count, policyId: n.policyId }))
+      s.pool.updateGroup(s.group.id, { handoffPolicies: [{ ...s.pol(0, 1), id: undefined as unknown as string }] })
+      await s.pool.postToGroupRoom(s.group.id, '@A 第3次'); await flushAsync(120)
+      const n3 = s.pool.getGroupDomain(s.group.id).attentionNotices.filter(n => n.kind === 'auto-handoff').map(n => ({ count: n.count, policyId: n.policyId }))
+      log('P5 notices', { twoAuto: n1, afterClose: n2, afterReAddAndOneMore: n3, policyIdNow: s.pool.listGroups().find(g => g.id === s.group.id)?.handoffPolicies?.map(p => p.id) })
+      // P6 fan-out
+      fan = true
+      s.pool.updateGroup(s.group.id, { handoffPolicies: [s.pol(0, 1), s.pol(0, 2)] })
+      await s.pool.postToGroupRoom(s.group.id, '@A 扇出')
+      await flushAsync(150)
+      log('P6 fan-out one turn', s.pool.getGroupDomain(s.group.id).handoffs.slice(-2).map(h => `${h.fromName}→${h.targetName}:${h.state}/${h.resolvedBy ?? '-'}`))
+      // P7 presence stamped "in the future" (wall clock later moved back by 1h)
+      fan = false
+      s.pool.reportGroupPresence(s.group.id, { viewing: true, composerHasDraft: false }, Date.now() + 3_600_000)
+      await s.pool.postToGroupRoom(s.group.id, '@A 时钟回拨后'); await flushAsync(120)
+      log('P7 presence 1h ahead of host clock (no heartbeat since)', s.pool.getGroupDomain(s.group.id).handoffs.slice(-1).map(h => `${h.state}/${h.resolvedBy ?? '-'}`))
+    } finally { await s.pool.disposeAll(); await s.bridge.dispose() }
+  })
+
+  it('P8 text-fallback never auto, even next to a tool proposal; P9 no policies / old group', async () => {
+    const dir = makeTempDir('rv175-p8-')
+    let s: Awaited<ReturnType<typeof setup>>
+    let mode: 'prose' | 'mixed' = 'prose'
+    s = await setup(dir, ['A', 'B', 'C'], async (sid) => {
+      if (sid === 'rem-1') {
+        if (mode === 'mixed') await mcpCall(s.grants[0]!.url, s.grants[0]!.token, 'propose_handoff', { target: 'B', summary: '给 B', context: 'x' })
+        return { output: mode === 'prose' ? '方案好了。@B 请接手实现。' : '方案好了。@C 请接手测试。', stopReason: 'completed' }
+      }
+      return { output: `${sid} 完成`, stopReason: 'completed' }
+    })
+    try {
+      await s.pool.postToGroupRoom(s.group.id, '@A 无策略'); await flushAsync(120)
+      s.pool.reportGroupPresence(s.group.id, { viewing: true, composerHasDraft: false })
+      const noPol = s.pool.getGroupDomain(s.group.id).handoffs.map(h => `${h.targetName}:${h.origin}:${h.state}`)
+      s.pool.updateGroup(s.group.id, { handoffPolicies: [s.pol(0, 1), s.pol(0, 2)] })
+      await s.pool.postToGroupRoom(s.group.id, '@A 纯正文'); await flushAsync(120)
+      mode = 'mixed'
+      await s.pool.postToGroupRoom(s.group.id, '@A 混合'); await flushAsync(150)
+      log('P8/P9', { noPolicyViewing: noPol, all: s.pool.getGroupDomain(s.group.id).handoffs.map(h => `${h.targetName}:${h.origin}:${h.state}/${h.resolvedBy ?? '-'}`) })
+    } finally { await s.pool.disposeAll(); await s.bridge.dispose() }
+  })
+})

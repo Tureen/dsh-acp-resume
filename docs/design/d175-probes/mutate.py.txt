@@ -1,0 +1,23 @@
+import os, subprocess, sys
+R='/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-224/'
+P='src/pool.ts'; B='src/bot-group-store.ts'; RM='src/room-mentions.ts'
+M={
+ 'viewing-false-keeps-deferred': (P, "    if (presence.viewing !== true) {\n      this.draftDeferredHandoffsByGroup.delete(groupId)\n", "    if (presence.viewing !== true) {\n"),
+ 'task-done-check-off': (P, "      if (linked === undefined || linked.status === 'done' || linked.deletedAt !== undefined) return false\n", ""),
+ 'not-tool-check-off': (B, "  if (handoff.origin !== 'tool') return { allowed: false, reason: 'not-tool' }\n", ""),
+ 'force-push-regex-off': (RM, "|\\bgit\\s+push\\s+(?:--force(?:-with-lease)?|-f\\b)", ""),
+ 'drop-table-regex-off': (RM, "|\\bdrop\\s+(?:table|database)\\b", ""),
+ 'task-visited-off': (P, "        if (e.kind === 'system' && e.event === 'handoff-approved' && e.handoff?.taskId === taskId) {", "        if (false) {"),
+ 'hop-clamp-off': (B, "    const maxHops = Math.min(3, Math.max(1, pol.maxAutoHops ?? 2))", "    const maxHops = pol.maxAutoHops ?? 2"),
+ 'attention-filter-off': (P, "this.projectGroupAttentionNotices(group.id, handoffs).filter(n => n.kind !== 'auto-handoff').length", "this.projectGroupAttentionNotices(group.id, handoffs).length"),
+}
+env=dict(os.environ, PATH='/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin:'+os.environ['PATH'])
+for name in (sys.argv[1:] or list(M)):
+    path, old, new = M[name]; full=R+path; orig=open(full,encoding='utf-8').read()
+    if orig.count(old)!=1: print(name,'PATTERN',orig.count(old)); continue
+    try:
+        open(full,'w',encoding='utf-8').write(orig.replace(old,new))
+        r=subprocess.run(['./node_modules/.bin/vitest','run','tests/d174-handoff-approval-policy.spec.tsx'],cwd=R,env=env,capture_output=True,text=True,timeout=600)
+        print(name, 'KILLED' if r.returncode!=0 else 'SURVIVED', flush=True)
+    finally:
+        open(full,'w',encoding='utf-8').write(orig)
