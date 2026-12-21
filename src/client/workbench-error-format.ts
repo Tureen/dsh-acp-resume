@@ -88,6 +88,9 @@ export function formatWorkbenchActionError(error: unknown, t: PanelTranslate): W
   if (code === 'acp-resume/owner-bound-bot') {
     return { summary: t('botOwnerBoundNoGroup') }
   }
+  if (code === 'acp-resume/promoted-to-bot') {
+    return { summary: t('promoteChatReadOnlyBanner') }
+  }
   if (code === 'acp-resume/promote-failed') {
     const rawReason: unknown = typeof details === 'object' && details !== null ? Reflect.get(details as object, 'reason') : undefined
     if (rawReason === 'workflow-running') return { summary: t('promoteChatWorkflowRunningError') }

@@ -32,3 +32,11 @@ readonly promotedFrom?: { readonly chatId: string; readonly label?: string; read
   - 绑定了工作区角色时：`将同时解除角色「{role}」绑定，主会话下次按该角色派工时会自动开启新会话。`
   - 保留了 `ownerSessionId` 时：`该会话仍关联原主会话（只读上下文桥保持可用），暂不支持加入 Bot 群组。`
   - 当前有在途轮时：`当前正在进行的这一轮会继续跑完，不中断。`
+
+### 4. D179 复验补记（2026-12-21，发前修订）
+- **1.x 面板与已打开页签闭环（M1）**：宿主 `panel.ts` 的 `ownedChat()` 对带 `botId` 的已升级会话统一拒绝（`acp-resume/promoted-to-bot`，「已是 Bot，请在「Bot 群组」工作台操作」），拦住 `send/steer/close/purge/chatOptions/setChatModel/setChatEffort`（尤其杜绝 1.x `purge` 留下孤儿 Bot）；1.x `ChatDetail` 识别 `botId` 即刻切换只读（隐藏输入框与释放/删除/设置菜单，顶部横幅「已是 Bot」+ `⋯` 仅留「去 Bot 工作台查看 ↗」），升级时已打开的 1.x 页签刷新后自动转只读。
+- **字段语义落地口径**：
+  - `direct`：仅**无主** 1.x 会话升级时置 `direct: true`（使其满足独立工作台与入群条件）；**带 `ownerSessionId` 会话保持原 `direct` 状态不变**（`direct: true` 在带主会话语义中专指 D89/D99 伴随直聊，不应对派工会话伪造该标记；工作台直聊授权已统一按 `botId !== undefined` 判定）。
+  - `label`：升级时将 `entry.label` 更新为新 Bot 名以保持各处标题一致，升级前原名保留在 `BotProfile.promotedFrom.label`。
+- **事务回滚与角色路由守卫**：`promoteChatToBot` 若 `roster.removeChat` 失败则原子回滚 `registry`；`resolveRole` / `assertRoleSendable` / `sendByRole` 额外检查 `botId`，防止残留花名册向已升级 Bot 派工；`acp_chat_stop` 拒认文案补充「若需停止正在运行的在途轮，请使用 `job_kill`」；`workbenchCreateGroup` 统一返回 `acp-resume/owner-bound-bot`。
+- **已知限制（留待 D179 入群治理）**：带 `ownerSessionId` 的已升级 Bot 若先经 `startBotChat` 新开第二个无主空白会话，再调用 `addGroupBot` 会将该空白会话加入群组（无主会话信息泄露，但与「该 Bot 暂不可入群」口径存在偏差），排入 D179 一并收口。

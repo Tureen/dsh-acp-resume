@@ -57,6 +57,9 @@ export class PanelRemoteError extends Error {
 }
 
 export function panelActionError(error: unknown, t: PanelTranslate): string {
+  if (error instanceof PanelRemoteError && error.code === 'acp-resume/promoted-to-bot') {
+    return t('promoteChatReadOnlyBanner')
+  }
   return error instanceof HostReloadRequired ? t('restartForChatActions') : t('actionFailed', { message: message(error) })
 }
 
@@ -84,6 +87,7 @@ export function panelChatActionError(
       }
       case 'acp-resume/steer-unsupported': return { message: t('composerSteerUnsupported') }
       case 'acp-resume/no-in-flight': return { message: t('composerErrorNoInFlight') }
+      case 'acp-resume/promoted-to-bot': return { message: t('promoteChatReadOnlyBanner') }
       case 'acp-resume/workbench-forbidden':
       case 'remote-access/denied': return { message: t('composerErrorWorkbenchForbidden'), showOpenOwner: true }
       case 'acp-resume/group-file-error': {

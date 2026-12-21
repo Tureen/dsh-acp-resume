@@ -277,8 +277,9 @@ function describeWorkspaceForList(pool: AcpSessionPool, ownerSessionId: string, 
 }
 
 /** D178: Once an ACP chat is promoted in place to a persistent Bot, 1.x model tools must refuse further calls. */
-function promotedBotError(chatId: string): Error {
-  return new Error(`chat ${chatId} 已是 Bot，请在「Bot 群组」工作台直聊，主会话 acp_chat_* 工具不再对其生效`)
+function promotedBotError(chatId: string, options?: { readonly stopHint?: boolean }): Error {
+  const base = `chat ${chatId} 已是 Bot，请在「Bot 群组」工作台直聊，主会话 acp_chat_* 工具不再对其生效`
+  return new Error(options?.stopHint === true ? `${base}；若需停止正在运行的在途轮，请使用 job_kill` : base)
 }
 
 /** The team list tool's name for a chat tool prefix (`acp_team_list` by default). */
@@ -935,7 +936,7 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
         throw new Error(`${who} has no chat in this session, so it has no turn to stop`)
       }
       if (!pool.knows(chatId)) throw unknownChat(chatId)
-      if (pool.chatBotId(chatId) !== undefined) throw promotedBotError(chatId)
+      if (pool.chatBotId(chatId) !== undefined) throw promotedBotError(chatId, { stopHint: true })
       const result = await pool.stopTurn(chatId)
       if (!result.stopped) return { text: `chat ${chatId} has no turn in flight; nothing was stopped`, stopped: false }
       return {

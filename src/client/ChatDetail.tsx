@@ -3339,6 +3339,37 @@ export function ChatDetail({ useTabInfo, features, sourceFor, settings, currentS
   }</PanelFeatureGate>
 }
 
+function PromotedReadOnlyMenu({ onOpenWorkbench, t }: { readonly onOpenWorkbench: () => void; readonly t: PanelTranslate }): ReactNode {
+  const [open, setOpen] = useState(false)
+  return (
+    <Menu
+      open={open}
+      onClose={() => { setOpen(false) }}
+      align="end"
+      items={[{ id: 'open-workbench', label: t('promoteChatGoWorkbench') }]}
+      onSelect={(id) => {
+        setOpen(false)
+        if (id === 'open-workbench') onOpenWorkbench()
+      }}
+      anchor={(
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-label={t('moreActions')}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          data-detail-more-actions=""
+          data-promoted-detail-menu=""
+          style={{ padding: '0 6px', minWidth: 26 }}
+          onClick={() => { setOpen(v => !v) }}
+        >
+          ⋯
+        </Button>
+      )}
+    />
+  )
+}
+
 function ChatDetailTabInner({
   chatId,
   source,
@@ -3380,17 +3411,28 @@ function ChatDetailTabInner({
   const [promotedToast, setPromotedToast] = useState<{ readonly botId: string; readonly chatId: string; readonly name: string } | undefined>(undefined)
   const snap = useSyncExternalStore(source.subscribe, source.getSnapshot)
   const chat = snap.chat
-  const canPromote = promoteChat !== undefined && chat !== undefined && (chat.botId === undefined || chat.botId === '')
+  // D178 / D179 (M1): Once promoted to a Bot, a 1.x detail tab becomes strictly read-only
+  // (no composer, no Release/Delete/Settings) with a clear top banner & Workbench-only `⋯` menu.
+  const promotedBotId = (chat?.botId !== undefined && chat.botId !== '' ? chat.botId : undefined) ?? promotedToast?.botId
+  const isPromoted = promotedBotId !== undefined
+  const canPromote = !isPromoted && promoteChat !== undefined && chat !== undefined
   const extraMenuEntries = useMemo<readonly MenuEntry[] | undefined>(() => (
     canPromote ? [{ id: 'promote-to-bot', label: t('promoteChatMenu') }] : undefined
   ), [canPromote, t])
   const handleExtraSelect = useCallback((id: string) => {
     if (id === 'promote-to-bot') setPromoteOpen(true)
   }, [])
-  const promotedBanner = promotedToast !== undefined ? (
+  const promotedHeaderAction = isPromoted && openWorkbenchBot !== undefined ? (
+    <PromotedReadOnlyMenu
+      onOpenWorkbench={() => { openWorkbenchBot(promotedBotId, chatId) }}
+      t={t}
+    />
+  ) : undefined
+  const promotedBanner = isPromoted ? (
     <div
       role="status"
-      data-promote-success-banner=""
+      data-promoted-bot-banner={promotedBotId}
+      data-promote-success-banner={promotedToast !== undefined ? '' : undefined}
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -3406,14 +3448,14 @@ function ChatDetailTabInner({
         color: 'var(--dsw-alias-label-primary)',
       }}
     >
-      <span>{t('promoteChatSuccessToast', { name: promotedToast.name })}</span>
+      <span>{promotedToast !== undefined ? t('promoteChatSuccessToast', { name: promotedToast.name }) : t('promoteChatReadOnlyBanner')}</span>
       {openWorkbenchBot !== undefined ? (
         <Button
           size="sm"
           variant="ghost"
           style={GHOST_LINK_STYLE}
           data-promote-open-workbench=""
-          onClick={() => { openWorkbenchBot(promotedToast.botId, promotedToast.chatId) }}
+          onClick={() => { openWorkbenchBot(promotedBotId, chatId) }}
         >
           {t('promoteChatGoWorkbench')}
         </Button>
@@ -3424,31 +3466,34 @@ function ChatDetailTabInner({
     <>
       <ChatDetailBody
         key={chatId}
+        readOnly={isPromoted}
         chatId={chatId}
         source={source}
         tabSignal={tabSignal}
         tabVisible={tabVisible}
         follow={follow}
-        settings={settings}
+        settings={isPromoted ? undefined : settings}
         currentSessionId={currentSessionId}
-        sendMessage={sendMessage}
-        steerTurn={steerTurn}
+        sendMessage={isPromoted ? undefined : sendMessage}
+        steerTurn={isPromoted ? undefined : steerTurn}
         openSession={openSession}
-        close={close}
-        purge={purge}
-        extraMenuEntries={extraMenuEntries}
-        onExtraMenuSelect={handleExtraSelect}
+        close={isPromoted ? undefined : close}
+        purge={isPromoted ? undefined : purge}
+        headerAction={promotedHeaderAction}
+        extraMenuEntries={isPromoted ? undefined : extraMenuEntries}
+        onExtraMenuSelect={isPromoted ? undefined : handleExtraSelect}
         headerSubbar={promotedBanner}
         onOpenSidebarFile={onOpenSidebarFile}
         closeTab={closeTab}
         t={t}
       />
-      {promoteChat !== undefined ? (
+      {promoteChat !== undefined && !isPromoted ? (
         <PromoteChatModal
           open={promoteOpen}
           chat={chat}
           onPromote={async (targetId, input) => {
             const res = await promoteChat(targetId, input)
+            setPromoteOpen(false)
             setPromotedToast({ botId: res.bot.id, chatId: res.chat.chatId, name: res.bot.name })
             void source.refresh()
           }}

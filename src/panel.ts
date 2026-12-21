@@ -83,6 +83,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'acp-resume/promote-failed': { readonly chatId: string; readonly reason: PromoteChatErrorReason }
     /** Adding an owner-bound promoted Bot to a Group rejected until D179 (D178). */
     'acp-resume/owner-bound-bot': { readonly reason: 'owner-bound'; readonly botId?: string; readonly chatId?: string }
+    /** 1.x panel write/settings RPC rejected because the chat was promoted in place to a persistent Bot (D178 / D179). */
+    'acp-resume/promoted-to-bot': { readonly chatId: string; readonly botId: string }
     /** Unmentioned group post refused because the group's Main Bot is unavailable/busy/deleted/removed (D100 A2, D31 safe). */
     'acp-resume/host-unavailable': { readonly reason: GroupHostUnavailableReason; readonly hostName?: string }
     /** Group post rejected because it exceeds GROUP_POST_MAX_CHARS (D100). */
@@ -1531,6 +1533,12 @@ export class AcpResumePanelService extends TypertRemoteService {
         ...(input.members === undefined ? {} : { members: input.members }),
       }))
     } catch (error: unknown) {
+      if (error instanceof OwnerBoundBotGroupError) {
+        throw new RemoteError('acp-resume/owner-bound-bot', error.message, {
+          reason: 'owner-bound',
+          ...(error.botId === undefined ? {} : { botId: error.botId }),
+        })
+      }
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not create group', {})
     }
   }
@@ -2747,6 +2755,15 @@ export class AcpResumePanelService extends TypertRemoteService {
     const id = this.knownChat(chatId)
     const owner = this.requireSessionId(sessionId)
     if (this.pool.chatOwner(id) !== owner) throw new RemoteError('gateway/bad-request', `chat ${id} belongs to another DSH session`, {})
+    const botId = typeof (this.pool as { chatBotId?: (chatId: string) => string | undefined }).chatBotId === 'function'
+      ? this.pool.chatBotId(id)
+      : undefined
+    if (botId !== undefined) {
+      throw new RemoteError('acp-resume/promoted-to-bot', `chat ${id} 已是 Bot，请在「Bot 群组」工作台操作`, {
+        chatId: id,
+        botId,
+      })
+    }
     return id
   }
 
