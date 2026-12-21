@@ -585,8 +585,10 @@ export class MainContextBridge {
   private readonly grantsByToken = new Map<string, TokenGrant>()
   private readonly companionTokenByChat = new Map<string, string>()
   private readonly groupTokenByChat = new Map<string, string>()
-  /** Chats whose shim has sent an authenticated MCP `initialize` request (catches silent ignore). */
-  private readonly initializedChats = new Set<string>()
+  /** Chats whose companion MCP shim has completed authenticated `initialize` (catches silent ignore per bridge). */
+  private readonly initializedCompanionChats = new Set<string>()
+  /** Chats whose group MCP shim has completed authenticated `initialize` (catches silent ignore per bridge). */
+  private readonly initializedGroupChats = new Set<string>()
   /** Tokens currently executing a `tools/call` (per-token single-flight DoS guard). */
   private readonly inFlightTokens = new Set<string>()
   /** Per-chat write counts for the current turn (D101-B / D101-C rate limits). */
@@ -635,9 +637,23 @@ export class MainContextBridge {
     return undefined
   }
 
-  /** Whether `chatId`'s ACP backend actually launched the shim and completed MCP `initialize`. */
-  isInitialized(chatId: string): boolean {
-    return this.hasActiveToken(chatId) && this.initializedChats.has(chatId)
+  /**
+   * Whether `chatId`'s ACP backend actually launched the shim and completed MCP `initialize` (D99 / D181):
+   * - When `kind` is passed, checks that specific bridge (`'companion'` or `'group'`) independently.
+   * - When omitted, requires every currently active bridge on `chatId` to have completed `initialize`.
+   */
+  isInitialized(chatId: string, kind?: TokenGrant['kind']): boolean {
+    if (kind === 'companion') {
+      return this.companionTokenByChat.has(chatId) && this.initializedCompanionChats.has(chatId)
+    }
+    if (kind === 'group') {
+      return this.groupTokenByChat.has(chatId) && this.initializedGroupChats.has(chatId)
+    }
+    const hasCompanion = this.companionTokenByChat.has(chatId)
+    const hasGroup = this.groupTokenByChat.has(chatId)
+    if (!hasCompanion && !hasGroup) return false
+    return (!hasCompanion || this.initializedCompanionChats.has(chatId))
+      && (!hasGroup || this.initializedGroupChats.has(chatId))
   }
 
   /** Number of active tokens currently held (bounded by live companion chats). */
@@ -741,19 +757,20 @@ export class MainContextBridge {
     this.turnWritesByChat.delete(chatId)
   }
 
-  /** Immediately revoke the companion read-only bridge token for `chatId` (leaving any group token intact). */
+  /** Immediately revoke the companion read-only bridge token for `chatId` (leaving any group token & init state intact). */
   revokeCompanion(chatId: string): void {
+    this.initializedCompanionChats.delete(chatId)
     const existing = this.companionTokenByChat.get(chatId)
     if (existing !== undefined) {
       this.companionTokenByChat.delete(chatId)
       this.grantsByToken.delete(existing)
       this.inFlightTokens.delete(existing)
     }
-    if (!this.hasActiveToken(chatId)) this.initializedChats.delete(chatId)
   }
 
-  /** Immediately revoke the group MCP token for `chatId` (leaving any companion bridge token intact). */
+  /** Immediately revoke the group MCP token for `chatId` (leaving any companion bridge token & init state intact). */
   revokeGroup(chatId: string): void {
+    this.initializedGroupChats.delete(chatId)
     this.turnWritesByChat.delete(chatId)
     const existing = this.groupTokenByChat.get(chatId)
     if (existing !== undefined) {
@@ -761,12 +778,10 @@ export class MainContextBridge {
       this.grantsByToken.delete(existing)
       this.inFlightTokens.delete(existing)
     }
-    if (!this.hasActiveToken(chatId)) this.initializedChats.delete(chatId)
   }
 
   /** Immediately revoke all active tokens (companion and group) and initialized state for `chatId`. */
   revoke(chatId: string): void {
-    this.initializedChats.delete(chatId)
     this.turnWritesByChat.delete(chatId)
     this.revokeCompanion(chatId)
     this.revokeGroup(chatId)
@@ -778,7 +793,8 @@ export class MainContextBridge {
     this.grantsByToken.clear()
     this.companionTokenByChat.clear()
     this.groupTokenByChat.clear()
-    this.initializedChats.clear()
+    this.initializedCompanionChats.clear()
+    this.initializedGroupChats.clear()
     this.inFlightTokens.clear()
     this.turnWritesByChat.clear()
     try { this.onDispose?.() } catch { /* ignore */ }
@@ -881,7 +897,11 @@ export class MainContextBridge {
           toolNaming: grant.toolNaming,
         })
       }
-      this.initializedChats.add(grant.chatId)
+      if (grant.kind === 'group') {
+        this.initializedGroupChats.add(grant.chatId)
+      } else {
+        this.initializedCompanionChats.add(grant.chatId)
+      }
       const reqProto = typeof (params as Record<string, unknown> | undefined)?.['protocolVersion'] === 'string'
         ? (params as Record<string, unknown>)['protocolVersion'] as string
         : '2024-11-05'

@@ -877,14 +877,14 @@ export interface GroupDomainToolResult {
 export interface GroupContextProvider {
   /**
    * Resolve the live group context for `callerChatId`.
-   * Must return `undefined` if `callerChatId` is not currently a member of any group,
-   * has an `ownerSessionId`, is not a direct chat, or was deleted/removed.
+   * Must return `undefined` if `callerChatId` is not currently an eligible member of any group
+   * (persistent Bot or standalone ownerless direct chat) or was deleted/removed.
    */
   resolveGroupContext(callerChatId: string): GroupContextSnapshot | undefined
   /**
    * Read settled turns for a peer chat in the caller's group.
-   * Must return `undefined` if `callerChatId` and `peerChatId` are not currently in the
-   * same group or if either chat has an `ownerSessionId`.
+   * Must return `undefined` if `callerChatId` and `peerChatId` are not currently eligible members
+   * of the same group.
    */
   readPeerTurns(callerChatId: string, peerChatId: string, limit: number): {
     readonly peer: GroupPeerSnapshot

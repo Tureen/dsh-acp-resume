@@ -1767,7 +1767,7 @@ export class AcpSessionPool {
     return this.registry.all().map(e => {
       const backend = this.backendName(e)
       const title = this.titleFor(e.chatId, e)
-      const memberGroup = e.direct === true && (e.ownerSessionId === undefined || e.ownerSessionId === '')
+      const memberGroup = this.isGroupMemberEligible(e)
         ? this.registry.groupOfChat(e.chatId)
         : undefined
       const groupId = memberGroup?.id
@@ -1889,7 +1889,7 @@ export class AcpSessionPool {
   private isMainContextUnavailable(chatId: string, direct: boolean, ownerSessionId: string | undefined, active: boolean, turnCount?: number): boolean {
     if (!direct || ownerSessionId === undefined || ownerSessionId === '') return false
     if (this.mainContextFallbackChats.has(chatId)) return true
-    if (active && this.opts.mainContextBridge !== undefined && !this.opts.mainContextBridge.isInitialized(chatId)) {
+    if (active && this.opts.mainContextBridge !== undefined && !this.opts.mainContextBridge.isInitialized(chatId, 'companion')) {
       const live = this.live.get(chatId)
       const graceMs = this.opts.mainContextInitGraceMs ?? MAIN_CONTEXT_INIT_GRACE_MS
       if (live !== undefined && (turnCount ?? 0) === 0 && (Date.now() - live.openedAt) < graceMs) {
@@ -1911,7 +1911,7 @@ export class AcpSessionPool {
     if (this.backends.get(backend)?.protocol === 'codex') return true
     if (this.opts.mainContextBridge === undefined) return true
     if (this.groupContextFallbackChats.has(chatId)) return true
-    if (active && this.opts.mainContextBridge.tokenKind(chatId) === 'group' && !this.opts.mainContextBridge.isInitialized(chatId)) {
+    if (active && this.opts.mainContextBridge.hasTokenKind(chatId, 'group') && !this.opts.mainContextBridge.isInitialized(chatId, 'group')) {
       const live = this.live.get(chatId)
       const graceMs = this.opts.mainContextInitGraceMs ?? MAIN_CONTEXT_INIT_GRACE_MS
       // Allow the async-init grace window after every new connection or reconnect before any turn settles on it.
@@ -9769,7 +9769,7 @@ export class AcpSessionPool {
       handleDomainTool: (callerChatId: string, toolName: string, rawArgs: unknown, naming: GroupMcpToolNaming = 'bare'): GroupDomainToolResult | undefined => {
         if (this.disposed) return undefined
         const caller = this.registry.get(callerChatId)
-        if (caller === undefined || caller.direct !== true || (caller.ownerSessionId !== undefined && caller.ownerSessionId !== '')) {
+        if (!this.isGroupMemberEligible(caller)) {
           return undefined
         }
         const group = this.registry.groupOfChat(callerChatId)
