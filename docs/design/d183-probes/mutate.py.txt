@@ -1,0 +1,39 @@
+import os, subprocess, sys
+R='/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-228/'
+P='src/pool.ts'; MM='src/client/MainMonitor.tsx'; SD='src/client/SharedDomainPanel.tsx'
+M={
+ 'target-busy-no-queue': (P, "      if (error instanceof GroupHandoffError && error.reason === 'target-busy') {\n        const existingQueue", "      if (false) {\n        const existingQueue"),
+ 'cancel-no-event': (P, "    if (removed.fromHandoffId !== undefined && removed.groupId !== undefined) {\n      this.appendGroupHandoffSafe(removed.groupId, {", "    if (false) {\n      this.appendGroupHandoffSafe(removed.groupId!, {"),
+ 'settleDropped-noop': (P, "    const now = Date.now()\n    for (const item of items) {\n      if (item.fromHandoffId === undefined || item.groupId === undefined) continue\n      if (reason === 'group-deleted') continue", "    const now = Date.now()\n    for (const item of items) {\n      if (true) continue\n      if (reason === 'group-deleted') continue"),
+ 'drop-notice-includes-handoffs': (P, "    this.settleDroppedQueuedHandoffs(items, reason)\n    const userItems = items.filter(item => item.reason !== 'handoff-target-busy')\n    if (userItems.length === 0) return", "    this.settleDroppedQueuedHandoffs(items, reason)\n    const userItems = items\n    if (userItems.length === 0) return"),
+ 'event-no-activity': (P, "  if (!timeline.apply(event)) return\n  this.inFlightLastActivityAt = Date.now()", "  if (!timeline.apply(event)) return"),
+ 'text-no-activity': (P, "  if (this.inFlight !== undefined && text !== '') {\n    this.inFlightLastActivityAt = Date.now()\n  }", "  if (false) {\n    this.inFlightLastActivityAt = Date.now()\n  }"),
+ 'stale-inflight-guard-off': (P, "          if (liveChat.busy !== true) {\n            const warnKey", "          if (false) {\n            const warnKey"),
+ 'autoReason-not-persisted': (P, "      if (\n        handoff.autoReason !== decision.reason\n        || handoff.hopCount !== effectiveHopCount", "      if (\n        false && handoff.autoReason !== decision.reason\n        || false && handoff.hopCount !== effectiveHopCount"),
+ 'no-policy-early-return': (P, "    const group = this.registry.getGroup(groupId)\n    if (group === undefined) return\n    const now = Date.now()\n    const projected = this.reconcileGroupHandoffs(groupId, now)", "    const group = this.registry.getGroup(groupId)\n    if (group === undefined || group.handoffPolicies === undefined || group.handoffPolicies.length === 0) return\n    const now = Date.now()\n    const projected = this.reconcileGroupHandoffs(groupId, now)"),
+ 'delivery-skip-risk-scan': (P, "        if (matchedHandoff?.riskFlag === true || hasHandoffRiskCue(fullPacketText)) {", "        if (matchedHandoff?.riskFlag === true || (input.fromQueuedHandoff !== true && hasHandoffRiskCue(fullPacketText))) {"),
+ 'delivery-approvedBy-user': (P, "            handoffId: next.fromHandoffId,\n            approvedBy: 'policy',", "            handoffId: next.fromHandoffId,\n            approvedBy: 'user',"),
+ 'source-busy-guard-off': (P, "      && (this.live.get(handoff.fromChatId)?.busy === true || this.sendClaims.has(handoff.fromChatId))\n    ) {\n      return false", "      && false\n    ) {\n      return false"),
+ 'queued-delivery-off': (P, "    const isQueuedHandoffDelivery = input.fromQueuedHandoff === true\n", "    const isQueuedHandoffDelivery = false && input.fromQueuedHandoff === true\n"),
+ 'badge-red-ignores-stuck': (MM, "              const hasRed = dotState === 'error' || attentionCount > 0 || hasMemberError || hasMemberStuck", "              const hasRed = dotState === 'error' || attentionCount > 0 || hasMemberError"),
+ 'one-click-mode-auto': (SD, "      mode: 'auto-when-viewing',\n      maxAutoHops: 2,", "      mode: 'auto',\n      maxAutoHops: 2,"),
+}
+TESTS=['tests/d182-unconditional-auto-handoff.spec.tsx','tests/d174-handoff-approval-policy.spec.tsx','tests/d175-reverify-fixes.spec.tsx','tests/d176-reverify-fixes.spec.ts','tests/d168-queued-steer-fallback.spec.tsx','tests/d169-reverify-fixes.spec.tsx','tests/d173-post-first-steer.spec.ts','tests/d116-handoff-redo.spec.tsx','tests/d146-handoff-pingpong.spec.tsx','tests/d132-structured-handoff.spec.tsx','tests/d123-unread-green-dot.spec.tsx','tests/d137-running-bot-anchor.spec.tsx']
+full=os.environ.get('FULL')=='1'
+env=dict(os.environ, PATH='/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin:'+os.environ['PATH'])
+for name in (sys.argv[1:] or list(M)):
+    path, old, new = M[name]; fp=R+path; orig=open(fp,encoding='utf-8').read()
+    if orig.count(old)!=1: print(name,'PATTERN',orig.count(old), flush=True); continue
+    try:
+        open(fp,'w',encoding='utf-8').write(orig.replace(old,new))
+        if full:
+            try: os.remove('/var/folders/28/5k8qmyzd7ndgj1z4bjtrcbgh0000gp/T/groups/grp-toolhub.jsonl')
+            except FileNotFoundError: pass
+            args=['./node_modules/.bin/vitest','run','--exclude','tests/rv183-*']
+        else:
+            args=['./node_modules/.bin/vitest','run',*TESTS]
+        r=subprocess.run(args,cwd=R,env=env,capture_output=True,text=True,timeout=1500)
+        fails=sorted({l.strip().split(' > ')[0].replace('FAIL  ','') for l in r.stdout.splitlines() if l.strip().startswith('FAIL')})[:3]
+        print(name, 'KILLED' if r.returncode!=0 else 'SURVIVED', fails, flush=True)
+    finally:
+        open(fp,'w',encoding='utf-8').write(orig)

@@ -1,0 +1,82 @@
+import { appendFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, it, vi } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import { AcpSessionPool } from '../src/pool.ts'
+import { AcpResumePanelService } from '../src/panel.ts'
+import { nodeSpawn } from './helpers/node-spawn.ts'
+const thinkMock = join(process.cwd(), 'tests', 'rv183-think-mock.ts')
+const out = (s: string) => appendFileSync('/tmp/d183/probe.txt', s + '\n')
+const dirs: string[] = []; const cleanups: (() => unknown)[] = []
+afterEach(async () => { vi.restoreAllMocks(); for (const c of cleanups.splice(0).reverse()) await c(); for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }) })
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
+async function until(fn: () => boolean, what: string, ms = 10_000) { const end = Date.now() + ms; while (!fn()) { if (Date.now() > end) throw new Error('timeout ' + what); await sleep(20) } }
+function mk(env: Record<string, string>, stuckTurnMs?: number, marker = 'rv183-none') {
+  const dir = mkdtempSync(join(tmpdir(), 'rv183s-')); dirs.push(dir)
+  const pool = new AcpSessionPool({ specBase: { command: process.execPath, args: [thinkMock, marker], permission: 'reject', env: { MOCK_SESSION_STORE: join(dir, 's.json'), MOCK_TEXT: 'x', ...env }, disposeEofGraceMs: 200, disposeGraceMs: 400, spawn: nodeSpawn }, registryPath: join(dir, 'registry.json'), idleTimeoutMs: 600_000, ...(stuckTurnMs === undefined ? {} : { stuckTurnMs }) })
+  cleanups.push(() => pool.disposeAll())
+  return { dir, pool }
+}
+const stuckOf = (pool: AcpSessionPool, id: string) => pool.listChats().find(c => c.chatId === id)?.inFlight?.stuck === true
+async function sample(pool: AcpSessionPool, id: string, ms: number) {
+  const t0 = Date.now(); let first = -1; let samples = 0; let stuckSamples = 0
+  while (Date.now() - t0 < ms && pool.chatInfo(id)?.inFlight !== undefined) { samples++; if (stuckOf(pool, id)) { stuckSamples++; if (first < 0) first = Date.now() - t0 } await sleep(100) }
+  return { firstStuckMs: first, stuckSamples, samples }
+}
+describe('rv183 stuck', () => {
+  it('S1 scaled: silent vs periodic thought vs long silent tool (stuckTurnMs=1200)', async () => {
+    const res: Record<string, unknown> = {}
+    for (const [name, env] of [
+      ['silentHold', { MOCK_HANG: '1' }],
+      ['thoughtEvery400for3000', { MOCK_THINK_FOR_MS: '3000', MOCK_THINK_EVERY_MS: '400' }],
+      ['thoughtEvery1500for4000', { MOCK_THINK_FOR_MS: '4000', MOCK_THINK_EVERY_MS: '1500' }],
+      ['toolInProgressSilent2500', { MOCK_TOOL_SILENT_MS: '2500' }],
+    ] as const) {
+      const { dir, pool } = mk(env as Record<string, string>, 1200)
+      const c = await pool.start(dir, undefined, { ownerSessionId: 'm' })
+      const p = pool.send(c.chatId, 'go').catch(e => e)
+      await until(() => pool.chatInfo(c.chatId)?.inFlight !== undefined, 'inflight')
+      const s = await sample(pool, c.chatId, 3200)
+      const phase = pool.listChats().find(x => x.chatId === c.chatId)?.inFlight?.phase ?? null
+      res[name] = { ...s, phaseAtEnd: phase }
+      if (name === 'silentHold') { await pool.stopTurn(c.chatId) }
+      await p
+    }
+    out('S1 ' + JSON.stringify(res))
+  }, 60_000)
+
+  it('S1b 9-minute silent turn at default 8 min (clock shifted)', async () => {
+    const { dir, pool } = mk({ MOCK_HANG: '1' })
+    const c = await pool.start(dir, undefined, { ownerSessionId: 'm' })
+    const p = pool.send(c.chatId, 'go').catch(e => e)
+    await until(() => pool.chatInfo(c.chatId)?.inFlight !== undefined, 'inflight')
+    const real = Date.now.bind(Date); const base = real()
+    const at = (ms: number) => { vi.spyOn(Date, 'now').mockImplementation(() => real() - base + base + ms); const s = stuckOf(pool, c.chatId); vi.restoreAllMocks(); return s }
+    const r = { at0: at(0), at7m59: at(7 * 60_000 + 59_000), at8m: at(8 * 60_000), at9m: at(9 * 60_000) }
+    await pool.stopTurn(c.chatId); await p
+    out('S1b ' + JSON.stringify(r))
+  }, 30_000)
+
+  it('S2 stop on hung non-cooperative child kills the process (pgrep)', async () => {
+    const marker = `rv183-kill-${process.pid}-${Date.now()}`
+    const { dir, pool } = mk({ MOCK_HANG: '1', MOCK_IGNORE_CANCEL: '1' }, 800, marker)
+    const ctx = new Context(); Object.defineProperty(ctx, 'invocation', { get: () => ({ peer: { principal: { kind: 'owner' } } }), configurable: true })
+    const panel = new AcpResumePanelService(ctx, pool)
+    const ws = await panel.workbenchStart({ cwd: dir })
+    const pg = () => execFileSync('/bin/ps', ['-ax', '-o', 'pid=,command='], { encoding: 'utf8' }).split('\n').filter(l => l.includes('rv183-think-mock') && !l.includes('vitest'))
+    const sent = panel.workbenchSend(ws.chatId, '卡住吧').catch(e => e)
+    await until(() => pool.chatInfo(ws.chatId)?.inFlight !== undefined, 'inflight')
+    await sleep(1000)
+    const psBefore = pg(); const before = { pids: psBefore.length, sample: psBefore[0]?.slice(0, 160), stuck: stuckOf(pool, ws.chatId) }
+    const t0 = Date.now()
+    const stop = await panel.workbenchStopChat(ws.chatId)
+    const stopMs = Date.now() - t0
+    await sent
+    await sleep(300)
+    const last = pool.turnEntries(ws.chatId).filter(e => e.kind === 'turn').at(-1) as { stopReason?: string } | undefined
+    out('S2 ' + JSON.stringify({ before, stop, stopMs, pidsAfter: pg().length, inFlightAfter: pool.chatInfo(ws.chatId)?.inFlight !== undefined, stopReason: last?.stopReason ?? null }))
+    void existsSync; void writeFileSync
+  }, 30_000)
+})
