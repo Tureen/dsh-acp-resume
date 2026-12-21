@@ -1,0 +1,40 @@
+import os, subprocess, sys
+R='/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-228fix/'
+P='src/pool.ts'; MM='src/client/MainMonitor.tsx'; IX='src/index.ts'; BS='src/bot-group-store.ts'
+M={
+ 'flush-off-room': (P, "        .finally(() => {\n          this.flushDeferredQueueDrain(targetChatId)\n        })", "        .finally(() => {\n        })"),
+ 'flush-off-member': (P, "      .finally(() => {\n        this.flushDeferredQueueDrain(chatId)\n      })\n\n    return { post, wake }", "      .finally(() => {\n      })\n\n    return { post, wake }"),
+ 'flush-off-approve': (P, "        .finally(() => {\n          this.flushDeferredQueueDrain(effectiveTargetChatId)\n        })", "        .finally(() => {\n        })"),
+ 'flush-off-retry': (P, "      .finally(() => {\n        this.flushDeferredQueueDrain(chatId)\n      })\n\n    return { retriedChatId", "      .finally(() => {\n      })\n\n    return { retriedChatId"),
+ 'defer-off-room': (P, "      const wakePromise = this.send(targetChatId, text, options.signal, {\n        groupId,\n        inReplyToSeq: post.seq,\n        contextResources,\n        deferQueueDrain: true,", "      const wakePromise = this.send(targetChatId, text, options.signal, {\n        groupId,\n        inReplyToSeq: post.seq,\n        contextResources,"),
+ 'defer-off-approve': (P, "        handoffRootPostSeq: post.seq,\n        contextResources,\n        deferQueueDrain: true,\n      })", "        handoffRootPostSeq: post.seq,\n        contextResources,\n      })"),
+ 'defer-off-retry': (P, "      inReplyToSeq: origEntry.seq,\n      contextResources,\n      deferQueueDrain: true,", "      inReplyToSeq: origEntry.seq,\n      contextResources,"),
+ 'loop-fail-break': (P, "            // D183 M1: Delivery failed without starting a turn -> immediately continue to the next queued item!\n            continue", "            break"),
+ 'prescan-off': (P, "        if (input.approvedBy !== 'policy') {\n          throw new GroupHandoffError('target-busy'", "        if (true) {\n          throw new GroupHandoffError('target-busy'"),
+ 'ttl-ignores-pendingSince': (P, "now - (h.pendingSince ?? h.createdAt) >= GROUP_HANDOFF_TTL_MS", "now - h.createdAt >= GROUP_HANDOFF_TTL_MS"),
+ 'stop-no-autoReason': (P, "          autoReason: reason === 'turn-aborted' ? 'target-stopped' : 'target-errored',\n", ""),
+ 'stale-trace-filter-off': (P, "        return activeQueuedHandoffIds.has(entry.handoffId) || deliveredHandoffIds.has(entry.handoffId)", "        return true"),
+ 'red-title-no-decisions': (MM, "              const redTitle = redBaseTitle !== undefined && decisionCount > 0", "              const redTitle = false && redBaseTitle !== undefined && decisionCount > 0"),
+ 'stuck-not-live': (IX, "        get stuckTurnMs() { return resolved.stuckTurnMs.get() },", "        stuckTurnMs: resolved.stuckTurnMs.get(),"),
+ 'system-handoffId-dropped': (BS, "            ...(draft.handoffId === undefined || draft.handoffId === '' ? {} : { handoffId: draft.handoffId }),\n", ""),
+ 'delivery-skip-risk-scan': (P, "        if (matchedHandoff?.riskFlag === true || hasHandoffRiskCue(fullPacketText)) {", "        if (matchedHandoff?.riskFlag === true || (input.fromQueuedHandoff !== true && hasHandoffRiskCue(fullPacketText))) {"),
+ 'source-busy-guard-off': (P, "      && (this.live.get(handoff.fromChatId)?.busy === true || this.sendClaims.has(handoff.fromChatId))\n    ) {\n      return false", "      && false\n    ) {\n      return false"),
+}
+TESTS=['tests/d183-reverify-fixes.spec.tsx','tests/d182-unconditional-auto-handoff.spec.tsx','tests/d174-handoff-approval-policy.spec.tsx','tests/d175-reverify-fixes.spec.tsx','tests/d176-reverify-fixes.spec.ts','tests/d168-queued-steer-fallback.spec.tsx','tests/d169-reverify-fixes.spec.tsx','tests/d173-post-first-steer.spec.ts','tests/d116-handoff-redo.spec.tsx','tests/d146-handoff-pingpong.spec.tsx','tests/live-settings.spec.ts','tests/profile-settings.spec.tsx']
+full=os.environ.get('FULL')=='1'
+env=dict(os.environ, PATH='/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin:'+os.environ['PATH'])
+for name in (sys.argv[1:] or list(M)):
+    path, old, new = M[name]; fp=R+path; orig=open(fp,encoding='utf-8').read()
+    if orig.count(old)!=1: print(name,'PATTERN',orig.count(old), flush=True); continue
+    try:
+        open(fp,'w',encoding='utf-8').write(orig.replace(old,new))
+        if full:
+            try: os.remove('/var/folders/28/5k8qmyzd7ndgj1z4bjtrcbgh0000gp/T/groups/grp-toolhub.jsonl')
+            except FileNotFoundError: pass
+            args=['./node_modules/.bin/vitest','run','--exclude','tests/rv184-*']
+        else:
+            args=['./node_modules/.bin/vitest','run',*TESTS]
+        r=subprocess.run(args,cwd=R,env=env,capture_output=True,text=True,timeout=1500)
+        print(name, 'KILLED' if r.returncode!=0 else 'SURVIVED', flush=True)
+    finally:
+        open(fp,'w',encoding='utf-8').write(orig)

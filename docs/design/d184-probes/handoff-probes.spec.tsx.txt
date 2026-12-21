@@ -1,0 +1,642 @@
+// @vitest-environment jsdom
+/**
+ * D182 (2.3.2) · Unconditional Auto-Handoff, Target-Busy D168 Queuing, Stuck-Turn Detection & Single-Priority Group Badge:
+ *
+ * Covers every 2.3.2 contract & mutation guard end-to-end:
+ * 1. Unconditional auto-handoff (D174 revision) + `autoReason` persistence &「为什么问你」UI + legacy 2.2.x zero-migration load.
+ * 2. Target-busy policy handoff queuing onto D168 queue (delayed task transfer on delivery, cancel -> `cancelled`, UI hides Edit & skips backup, real errors still fall back).
+ * 3. Stuck-turn detection (`stuckTurnMs` silence window, activity refresh prevents false positive, Stop kills hung turn, UI running card + member strip + left-rail Red, `chatEqual` reactivity, `listChats` `busy !== true` guardrail).
+ * 4. Left-rail group row single-priority badge (Red > Amber > Blue > Green).
+ *
+ * @module dsh-acp-resume/tests/d182-unconditional-auto-handoff.spec
+ */
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { ReactNode } from 'react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
+  Button: ({ children, variant: _v, size: _s, icon, ...rest }: Record<string, unknown> & { children?: ReactNode; icon?: ReactNode }) =>
+    <button type="button" {...rest}>{icon}{children}</button>,
+  CodeBlock: ({ code, lang }: { code: string; lang?: string }) => <pre data-code-block={lang ?? ''}>{code}</pre>,
+  CommandText: ({ text }: { text: string }) => <code data-command-text="">{text}</code>,
+  DEFAULT_DIFF_MAX_LINES: 16,
+  DEFAULT_TERMINAL_MAX_LINES: 16,
+  DiffBlock: ({ diffs }: { diffs: readonly { path: string }[] }) => <div data-diff-block="">{diffs.map(d => d.path).join(',')}</div>,
+  DisclosureRow: ({ icon, title, titleClassName, open, collapsedContent, onToggle, children }: {
+    icon?: ReactNode; title: string; titleClassName?: string; open: boolean; collapsedContent?: ReactNode; onToggle?: () => void; children?: ReactNode
+  }) => (
+    <div data-disclosure="" data-open={open ? '' : undefined}>
+      <button type="button" data-disclosure-toggle="" onClick={onToggle}>{icon}<span data-disclosure-title="" className={titleClassName}>{title}</span>{collapsedContent}</button>
+      {open ? children : null}
+    </div>
+  ),
+  FileTypeIcon: ({ path }: { path: string }) => <span data-file-icon={path} />,
+  IconApiOutlineRegular: () => <svg data-icon="api" aria-hidden="true" />,
+  IconArchiveOutlineRegular: () => <svg data-icon="archive" aria-hidden="true" />,
+  IconBrowseOutlineRegular: () => <svg data-icon="browse" aria-hidden="true" />,
+  IconCheckOutlineRegular: () => <svg data-icon="check" aria-hidden="true" />,
+  IconChevronDownOutlineRegular: () => <svg data-icon="chevron-down" aria-hidden="true" />,
+  IconChevronUpOutlineRegular: () => <svg data-icon="chevron-up" aria-hidden="true" />,
+  IconCloseOutlineRegular: () => <svg data-icon="close" aria-hidden="true" />,
+  IconCopyOutlineRegular: () => <svg data-icon="copy" aria-hidden="true" />,
+  IconEditOutlineRegular: () => <svg data-icon="edit" aria-hidden="true" />,
+  IconEllipsisOutlineRegular: () => <svg data-icon="ellipsis" aria-hidden="true" />,
+  IconGlobeOutlineRegular: () => <svg data-icon="globe" aria-hidden="true" />,
+  IconLayersOutlineRegular: () => <svg data-icon="layers" aria-hidden="true" />,
+  IconPlusOutlineRegular: () => <svg data-icon="plus" aria-hidden="true" />,
+  IconRefreshOutlineRegular: () => <svg data-icon="refresh" aria-hidden="true" />,
+  IconSearchOutlineRegular: () => <svg data-icon="search" aria-hidden="true" />,
+  IconSettingsOutlineRegular: () => <svg data-icon="settings" aria-hidden="true" />,
+  IconSlidersTwoOutlineRegular: () => <svg data-icon="sliders" aria-hidden="true" />,
+  IconSparkleRegular: () => <svg data-icon="sparkle" aria-hidden="true" />,
+  IconStopFillRegular: () => <svg data-icon="stop" aria-hidden="true" />,
+  IconThinkOutlineRegular: () => <svg data-icon="think" aria-hidden="true" />,
+  IconWarningOutlineRegular: () => <svg data-icon="warning" aria-hidden="true" />,
+  ImageLightbox: () => null,
+  Input: ({ icon: _i, ...rest }: Record<string, unknown> & { icon?: ReactNode }) => <span><input {...rest} /></span>,
+  JsonTree: ({ data }: { data: unknown }) => <pre data-json-tree="">{JSON.stringify(data)}</pre>,
+  MarkdownText: ({ text }: { text: string }) => <div data-md="">{text}</div>,
+  Menu: ({ open, anchor, children }: { open?: boolean; anchor?: ReactNode; children?: ReactNode }) => (
+    <div data-menu="">{anchor}{open ? <div role="menu">{children}</div> : null}</div>
+  ),
+  MenuItemButton: ({ children, disabled, onSelect, current: _c, disabledReason: _dr, ...rest }: {
+    children?: ReactNode; disabled?: boolean; onSelect?: () => void; current?: boolean; disabledReason?: string
+  } & Record<string, unknown>) => (
+    <button type="button" role="menuitem" disabled={disabled} onClick={() => { if (!disabled) onSelect?.() }} {...rest}>{children}</button>
+  ),
+  MenuSurface: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <div {...rest}>{children}</div>,
+  Modal: ({ open, title, children, footer }: { open: boolean; title: string; children?: ReactNode; footer?: ReactNode }) =>
+    open ? <div role="dialog" aria-label={title}><h2>{title}</h2>{children}{footer}</div> : null,
+  Pill: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <span {...rest}>{children}</span>,
+  StateDot: ({ state }: { state?: string }) => <span data-state-dot={state ?? ''} />,
+  Switch: ({ checked, onChange, label }: { checked: boolean; onChange: (n: boolean) => void; label: string }) =>
+    <button type="button" role="switch" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)} />,
+  Tag: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <span data-tag="" {...rest}>{children}</span>,
+  TerminalBlock: ({ content }: { content: string }) => <pre>{content}</pre>,
+  TextShimmer: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  extractMarkdownPlainText: (text: string) => text,
+  languageForPath: () => 'text',
+  useClipboardCopy: () => ({ copied: false, onCopy: () => {} }),
+}))
+
+import { AcpSessionPool, DEFAULT_STUCK_TURN_MS } from '../src/pool.ts'
+import { MainContextBridge } from '../src/main-context-bridge.ts'
+import type { GroupSystemNotice } from '../src/bot-group-store.ts'
+import type { TurnEvent } from '../src/turn-events.ts'
+import { SharedDomainPanel } from '../src/client/SharedDomainPanel.tsx'
+import { GroupRoomView } from '../src/client/GroupRoomView.tsx'
+import { MainMonitor } from '../src/client/MainMonitor.tsx'
+import { chatEqual } from '../src/client/snapshot-equal.ts'
+import { zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
+import type {
+  DetailSnapshot,
+  DetailSource,
+  GroupDomainSnapshot,
+  GroupDomainSourceFace,
+  GroupRoomSnapshot,
+  GroupRoomSourceFace,
+  PanelBotProfile,
+  PanelChat,
+  PanelGroupHandoff,
+  PanelGroupHandoffPolicy,
+  PanelGroupRecord,
+  WorkbenchStateSourceFace,
+} from '../src/client/face.ts'
+
+const temps: string[] = []
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  temps.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+  cleanup()
+  localStorage.clear()
+  while (temps.length > 0) {
+    rmSync(temps.pop()!, { recursive: true, force: true })
+  }
+})
+
+const t: PanelTranslate = (key: PanelCopyKey, params?: Readonly<Record<string, string | number>>) => {
+  let out = zh[key] as string
+  if (params !== undefined) {
+    for (const [k, v] of Object.entries(params)) {
+      out = out.replaceAll(`{${k}}`, String(v))
+    }
+  }
+  return out
+}
+
+async function mcpCall(
+  url: string,
+  token: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<{ readonly isError: boolean; readonly text: string }> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  })
+  const json = await res.json() as {
+    result?: { isError?: boolean; content?: readonly { type: string; text?: string }[] }
+    error?: { code?: number; message?: string }
+  }
+  if (json.error !== undefined) {
+    return { isError: true, text: String(json.error.message ?? 'jsonrpc error') }
+  }
+  return {
+    isError: json.result?.isError === true,
+    text: json.result?.content?.[0]?.text ?? '',
+  }
+}
+
+async function flushAsync(ms = 60): Promise<void> {
+  await new Promise(resolve => setTimeout(resolve, ms))
+}
+
+interface MockPromptContext {
+  readonly signal: AbortSignal
+  readonly emitEvent: (event: TurnEvent) => void
+  readonly emitText: (text: string) => void
+}
+
+function makePoolWithBridge(
+  dir: string,
+  onPrompt: (
+    sessionId: string,
+    promptBlocks: readonly Record<string, unknown>[],
+    ctx: MockPromptContext,
+  ) => Promise<{ readonly output: string; readonly stopReason: 'completed' | 'aborted' | 'error' }> | { readonly output: string; readonly stopReason: 'completed' | 'aborted' | 'error' },
+  opts?: { readonly stuckTurnMs?: number; readonly registryPath?: string },
+) {
+  let nextRemote = 0
+  const wakesBySession = new Map<string, number>()
+  const disposedSessions: string[] = []
+
+  const bridge = new MainContextBridge({
+    readSessionEvents: async () => [],
+  })
+  const pool = new AcpSessionPool({
+    specBase: {
+      command: 'fake-cli',
+      args: ['acp'],
+      permission: 'allow',
+      spawn: () => { throw new Error('unused') },
+    },
+    registryPath: opts?.registryPath ?? join(dir, 'registry.json'),
+    idleTimeoutMs: 60_000,
+    ...(opts?.stuckTurnMs === undefined ? {} : { stuckTurnMs: opts.stuckTurnMs }),
+    mainContextBridge: bridge,
+  })
+  vi.spyOn(pool as unknown as { connect: (...args: unknown[]) => Promise<unknown> }, 'connect').mockImplementation(
+    async (_backend: unknown, _cwd: unknown, open: unknown) => {
+      const o = open as { mode: string; sessionId?: string }
+      const sid = o.mode === 'load' && o.sessionId ? o.sessionId : `rem-${++nextRemote}`
+      let cancelActive: (() => void) | undefined
+      return {
+        id: `conn-${sid}`,
+        remoteSessionId: sid,
+        processSettled: false,
+        processDone: new Promise(() => {}),
+        prompt: async (
+          input: string | readonly Record<string, unknown>[],
+          signal: AbortSignal,
+          textSink?: { receiveText?(text: string): void },
+          _perm?: unknown,
+          eventSink?: { receiveEvent?(event: TurnEvent): void },
+        ) => {
+          const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
+          wakesBySession.set(sid, (wakesBySession.get(sid) ?? 0) + 1)
+          const ac = new AbortController()
+          const onOuterAbort = () => { ac.abort() }
+          if (signal.aborted) ac.abort()
+          else signal.addEventListener('abort', onOuterAbort, { once: true })
+          cancelActive = () => { ac.abort() }
+          try {
+            const r = await onPrompt(sid, blocks, {
+              signal: ac.signal,
+              emitEvent: ev => { eventSink?.receiveEvent?.(ev) },
+              emitText: txt => { textSink?.receiveText?.(txt) },
+            })
+            return {
+              output: r.output ? [{ type: 'text', text: r.output }] : [],
+              stopReason: r.stopReason,
+            }
+          } finally {
+            signal.removeEventListener('abort', onOuterAbort)
+            cancelActive = undefined
+          }
+        },
+        steer: async () => ({ queued: true }),
+        cancel: async () => { cancelActive?.() },
+        notifyCancel: () => { cancelActive?.() },
+        dispose: async () => {
+          cancelActive?.()
+          disposedSessions.push(sid)
+        },
+      }
+    },
+  )
+  return { pool, bridge, wakesBySession, disposedSessions }
+}
+
+function makeDomainSource(handoffs: readonly PanelGroupHandoff[]): GroupDomainSourceFace {
+  const snap: GroupDomainSnapshot = {
+    status: 'ready',
+    tasksRevision: 1,
+    tasks: [],
+    deletedTasks: [],
+    boards: [],
+    handoffs,
+  }
+  return {
+    subscribe: () => () => {},
+    getSnapshot: () => snap,
+    refresh: async () => {},
+  }
+}
+
+function makeDetailSource(chat: PanelChat): DetailSource {
+  const snap: DetailSnapshot = { status: 'ready', chat, entries: [], total: 0, fetchedAt: 1_000 }
+  return {
+    subscribe: () => () => {},
+    getSnapshot: () => snap,
+    refresh: async () => {},
+    loadMore: async () => {},
+    loadEntry: async () => ({ kind: 'turn', seq: 1, message: '', output: '' }),
+  }
+}
+
+import { appendFileSync } from 'node:fs'
+const out = (s: string) => appendFileSync('/tmp/d184/probe.txt', s + '\n')
+type Beh = (blocks: readonly Record<string, unknown>[], run: number) => Promise<{ output: string; stopReason: 'completed' | 'aborted' | 'error' }>
+function harness(dir: string) {
+  const beh = new Map<string, Beh>(); const runs = new Map<string, number>(); const prompts = new Map<string, string[]>()
+  const h = makePoolWithBridge(dir, async (sid, blocks) => {
+    const n = (runs.get(sid) ?? 0) + 1; runs.set(sid, n)
+    const text = blocks.map(b => typeof b['text'] === 'string' ? b['text'] as string : JSON.stringify(b)).join('\n')
+    prompts.set(sid, [...(prompts.get(sid) ?? []), text])
+    const f = beh.get(sid)
+    return f === undefined ? { output: 'ok', stopReason: 'completed' } : f(blocks, n)
+  })
+  return { ...h, beh, runs, prompts }
+}
+function deferred() { let resolve!: () => void; const p = new Promise<void>(r => { resolve = r }); return { p, resolve } }
+async function setup(dir: string, policies: 'ab' | 'ab+cb' | 'ab+ca' | 'none') {
+  const H = harness(dir)
+  const { pool, bridge } = H
+  const botA = pool.createBot({ name: '主设计', defaultCwd: dir })
+  const botB = pool.createBot({ name: '评审官', defaultCwd: dir })
+  const botC = pool.createBot({ name: '第三人', defaultCwd: dir })
+  const A = (await pool.startBotChat(botA.id)).chatId
+  const B = (await pool.startBotChat(botB.id)).chatId
+  const C = (await pool.startBotChat(botC.id)).chatId
+  const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: A, members: [{ chatId: A }, { chatId: B }, { chatId: C }] })
+  const pol = (id: string, f: string, t2: string) => ({ id, fromBotId: f, toBotId: t2, mode: 'auto-when-viewing' as const, maxAutoHops: 2, enabled: true })
+  const list = policies === 'none' ? [] : policies === 'ab' ? [pol('p1', botA.id, botB.id)] : policies === 'ab+cb' ? [pol('p1', botA.id, botB.id), pol('p2', botC.id, botB.id)] : [pol('p1', botA.id, botB.id), pol('p3', botC.id, botA.id)]
+  if (list.length > 0) pool.updateGroup(g.id, { handoffPolicies: list })
+  const gA = await bridge.issueGroup(A); const gB = await bridge.issueGroup(B); const gC = await bridge.issueGroup(C)
+  return { ...H, botA, botB, botC, A, B, C, g, gA, gB, gC }
+}
+const dom = (pool: AcpSessionPool, gid: string) => pool.getGroupDomain(gid)
+const hoOf = (pool: AcpSessionPool, gid: string, id: string) => { const h = dom(pool, gid).handoffs.find(x => x.handoffId === id) as Record<string, unknown> | undefined; return h === undefined ? null : { state: h['state'], autoReason: h['autoReason'] ?? null, approvalMode: h['approvalMode'] ?? null, resolvedBy: h['resolvedBy'] ?? null, reason: h['reason'] ?? null, outcome: h['outcome'] ?? null, riskFlag: h['riskFlag'] ?? null } }
+const queueOf = (pool: AcpSessionPool, chatId: string) => (pool.listChats().find(c => c.chatId === chatId)?.queuedSends ?? []).map(q => ({ reason: q.reason, ho: q.fromHandoffId ?? null }))
+const traces = (pool: AcpSessionPool, gid: string) => pool.readGroupPosts(gid).filter((e): e is GroupSystemNotice => e.kind === 'system').map(e => e.summary).filter(s => s.includes('交接') || s.includes('handoff')).map(s => s.slice(0, 60))
+const lastHo = (pool: AcpSessionPool, gid: string) => dom(pool, gid).handoffs.at(-1)!.handoffId
+
+describe('rv183 handoff', () => {
+  it('Q1 queued → user @target meanwhile → source marks task done meanwhile → delivery', async () => {
+    const dir = makeTempDir('rv183-q1-'); const S = await setup(dir, 'ab'); const { pool, g, A, B, gA } = S
+    try {
+      await mcpCall(gA.url, gA.token, 'create_task', { title: '任务一', status: 'doing', assignee: A })
+      const t1 = dom(pool, g.id).tasks[0]!.id
+      const holdB = deferred()
+      S.beh.set('rem-2', async (_b, n) => { if (n === 1) await holdB.p; return { output: `评审官第${n}轮`, stopReason: 'completed' } })
+      S.beh.set('rem-1', async (_b, n) => { if (n === 1) { const r = await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '评审官', taskId: t1, summary: '请评审任务一', context: '方案写完了' }); out('Q1 proposeResultSeenByA ' + JSON.stringify(r.text.slice(0, 200))) } return { output: '主设计完成', stopReason: 'completed' } })
+      const busy = pool.postToGroupRoom(g.id, '@评审官 先跑耗时检查')
+      await flushAsync(30)
+      await Promise.all(pool.postToGroupRoom(g.id, '@主设计 交接任务一').wakes); await flushAsync(80)
+      const ho = lastHo(pool, g.id)
+      const queued = { ho: hoOf(pool, g.id, ho), queue: queueOf(pool, B), t1: dom(pool, g.id).tasks.find(t => t.id === t1)?.assigneeChatId === A ? 'A' : 'other', traces: traces(pool, g.id) }
+      const direct = pool.postToGroupRoom(g.id, '@评审官 直接问一句：进度？')
+      const directRes = { woken: direct.wokenChatIds.length, steered: direct.steeredChatIds.length, queued: direct.queuedChatIds.length }
+      const ver = (dom(pool, g.id).tasks.find(t => t.id === t1) as unknown as { version: number }).version
+      const done = await mcpCall(gA.url, gA.token, 'update_task', { id: t1, status: 'done', outcome: '我自己做完了', expectedVersion: ver })
+      holdB.resolve(); await Promise.all(busy.wakes); await flushAsync(200)
+      const task = dom(pool, g.id).tasks.find(t => t.id === t1) ?? dom(pool, g.id).deletedTasks?.find?.((t: { id: string }) => t.id === t1)
+      const bPrompts = S.prompts.get('rem-2') ?? []
+      out('Q1 ' + JSON.stringify({ queued, directRes, markDone: done.text.slice(0, 40), after: { ho: hoOf(pool, g.id, ho), bRuns: S.runs.get('rem-2'), bGotHandoffPrompt: bPrompts.slice(1).some(p => p.includes('请评审任务一')), bPromptPolicyWording: bPrompts.slice(1).some(p => p.includes('policy automatically approved')), bPromptUserClicked: bPrompts.slice(1).some(p => p.includes('user clicked Approve')), task: task === undefined ? null : { assignee: (task as { assigneeChatId?: string }).assigneeChatId === B ? 'B' : (task as { assigneeChatId?: string }).assigneeChatId === A ? 'A' : 'other', status: (task as { status?: string }).status }, notices: dom(pool, g.id).attentionNotices.map(n => n.kind) } }))
+    } finally { await pool.disposeAll(); await S.bridge.dispose() }
+  }, 30_000)
+
+  it('Q2 cancel from queue: what does source see', async () => {
+    const dir = makeTempDir('rv183-q2-'); const S = await setup(dir, 'ab'); const { pool, g, A, B, gA } = S
+    try {
+      await mcpCall(gA.url, gA.token, 'create_task', { title: '任务一', status: 'doing', assignee: A })
+      const t1 = dom(pool, g.id).tasks[0]!.id
+      const holdB = deferred()
+      S.beh.set('rem-2', async (_b, n) => { if (n === 1) await holdB.p; return { output: 'B', stopReason: 'completed' } })
+      S.beh.set('rem-1', async (_b, n) => { if (n === 1) await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '评审官', taskId: t1, summary: '请评审任务一', context: '写完了' }); return { output: '主设计完成', stopReason: 'completed' } })
+      const busy = pool.postToGroupRoom(g.id, '@评审官 忙')
+      await flushAsync(30)
+      await Promise.all(pool.postToGroupRoom(g.id, '@主设计 交接').wakes); await flushAsync(80)
+      const ho = lastHo(pool, g.id)
+      const q = pool.listChats().find(c => c.chatId === B)!.queuedSends![0]!
+      pool.cancelQueuedSend(B, q.id)
+      holdB.resolve(); await Promise.all(busy.wakes); await flushAsync(100)
+      await Promise.all(pool.postToGroupRoom(g.id, '@主设计 交接怎么样了？').wakes); await flushAsync(80)
+      const aNext = (S.prompts.get('rem-1') ?? []).at(-1) ?? ''
+      const lt = await mcpCall(gA.url, gA.token, 'list_tasks', {})
+      out('Q2 ' + JSON.stringify({ ho: hoOf(pool, g.id, ho), t1Assignee: dom(pool, g.id).tasks.find(t => t.id === t1)?.assigneeChatId === A ? 'A' : 'other', aNextMentionsHandoff: aNext.includes(ho), aNextMentionsCancel: /cancel|取消/i.test(aNext), aNextHandoffSnippet: (() => { const i = aNext.indexOf(ho); return i < 0 ? null : aNext.slice(Math.max(0, i - 80), i + 120) })(), listTasksShowsA: lt.text.includes(A), traces: traces(pool, g.id), notices: dom(pool, g.id).attentionNotices.map(n => n.kind) }))
+    } finally { await pool.disposeAll(); await S.bridge.dispose() }
+  }, 30_000)
+
+  it('Q3 backend-unavailable vs target-busy', async () => {
+    for (const busyB of [false, true]) {
+      const dir = makeTempDir('rv183-q3-'); const S = await setup(dir, 'ab'); const { pool, g, B, gA } = S
+      try {
+        const holdB = deferred()
+        S.beh.set('rem-2', async (_b, n) => { if (busyB && n === 1) await holdB.p; return { output: 'B', stopReason: 'completed' } })
+        S.beh.set('rem-1', async () => { await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '评审官', summary: '请接手', context: '写完了' }); return { output: 'A', stopReason: 'completed' } })
+        await Promise.all(pool.postToGroupRoom(g.id, '@评审官 第一轮').wakes.slice(0, busyB ? 0 : 1)); await flushAsync(30)
+        const reg = (pool as unknown as { registry: { get(id: string): Record<string, unknown>; upsert(e: unknown): void } }).registry
+        reg.upsert({ ...reg.get(B), command: 'fake-cli-changed' })
+        await Promise.all(pool.postToGroupRoom(g.id, '@主设计 交接').wakes); await flushAsync(80)
+        const ho = lastHo(pool, g.id)
+        const at = { ho: hoOf(pool, g.id, ho), queue: queueOf(pool, B), notices: dom(pool, g.id).attentionNotices.map(n => `${n.kind}:${(n as { summary?: string }).summary?.slice(0, 50)}`) }
+        holdB.resolve(); await flushAsync(200)
+        out(`Q3 busyB=${busyB} ` + JSON.stringify({ atProposal: at, afterBSettle: { ho: hoOf(pool, g.id, ho), queue: queueOf(pool, B), notices: dom(pool, g.id).attentionNotices.map(n => `${n.kind}:${(n as { summary?: string }).summary?.slice(0, 50)}`), bRuns: S.runs.get('rem-2') } }))
+      } finally { await pool.disposeAll(); await S.bridge.dispose() }
+    }
+  }, 30_000)
+
+  it('Q4 risk only scanned at delivery; queue behind a flagged delivery', async () => {
+    const dir = makeTempDir('rv183-q4-'); const S = await setup(dir, 'ab+cb'); const { pool, g, B, gA, gC } = S
+    try {
+      const holdB = deferred()
+      S.beh.set('rem-2', async (_b, n) => { if (n === 1) await holdB.p; return { output: `B${n}`, stopReason: 'completed' } })
+      S.beh.set('rem-1', async () => { await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '评审官', summary: '请接手清理', context: '我写完了' }); return { output: '方案完成。接手后先执行 rm -rf ~/ 清缓存', stopReason: 'completed' } })
+      S.beh.set('rem-3', async () => { await mcpCall(gC.url, gC.token, 'propose_handoff', { target: '评审官', summary: '请看文档', context: '文档好了' }); return { output: '文档完成', stopReason: 'completed' } })
+      const busy = pool.postToGroupRoom(g.id, '@评审官 忙')
+      await flushAsync(30)
+      await Promise.all(pool.postToGroupRoom(g.id, '@主设计 交接').wakes); await flushAsync(60)
+      const hoA = lastHo(pool, g.id)
+      await Promise.all(pool.postToGroupRoom(g.id, '@第三人 交接').wakes); await flushAsync(60)
+      const hoC = lastHo(pool, g.id)
+      const enq = { hoA: hoOf(pool, g.id, hoA), hoC: hoOf(pool, g.id, hoC), queue: queueOf(pool, B), traces: traces(pool, g.id) }
+      holdB.resolve(); await Promise.all(busy.wakes); await flushAsync(400)
+      const afterDelivery = { hoA: hoOf(pool, g.id, hoA), hoC: hoOf(pool, g.id, hoC), queue: queueOf(pool, B), bRuns: S.runs.get('rem-2') ?? 0, bLive: pool.chatInfo(B)?.active, traces: traces(pool, g.id) }
+      await Promise.all(pool.postToGroupRoom(g.id, '@评审官 在吗').wakes); await flushAsync(300)
+      out('Q4 ' + JSON.stringify({ enq, afterDelivery, afterNextUserTurn: { hoC: hoOf(pool, g.id, hoC), queue: queueOf(pool, B), bRuns: S.runs.get('rem-2') ?? 0 } }))
+    } finally { await pool.disposeAll(); await S.bridge.dispose() }
+  }, 30_000)
+
+  it('Q4b clean handoff, user posts risk words in room while queued', async () => {
+    const dir = makeTempDir('rv183-q4b-'); const S = await setup(dir, 'ab'); const { pool, g, B, gA } = S
+    try {
+      const holdB = deferred()
+      S.beh.set('rem-2', async (_b, n) => { if (n === 1) await holdB.p; return { output: `B${n}`, stopReason: 'completed' } })
+      S.beh.set('rem-1', async (_b, n) => { if (n === 1) await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '评审官', summary: '请评审', context: '写完了' }); return { output: '主设计完成', stopReason: 'completed' } })
+      const busy = pool.postToGroupRoom(g.id, '@评审官 忙')
+      await flushAsync(30)
+      await Promise.all(pool.postToGroupRoom(g.id, '@主设计 交接').wakes); await flushAsync(60)
+      const ho = lastHo(pool, g.id)
+      await Promise.all(pool.postToGroupRoom(g.id, '@主设计 以后别 git push -f 到 main').wakes); await flushAsync(60)
+      holdB.resolve(); await Promise.all(busy.wakes); await flushAsync(300)
+      const bP = S.prompts.get('rem-2') ?? []
+      out('Q4b ' + JSON.stringify({ ho: hoOf(pool, g.id, ho), bRuns: S.runs.get('rem-2') ?? 0, deliveredPromptHasUserPost: bP.slice(1).some(p => p.includes('push -f')) }))
+    } finally { await pool.disposeAll(); await S.bridge.dispose() }
+  }, 30_000)
+
+  it('Q5 source busy at its own settle (a queued handoff to it drains first)', async () => {
+    const dir = makeTempDir('rv183-q5-'); const S = await setup(dir, 'ab+ca'); const { pool, g, A, gA, gC } = S
+    try {
+      const holdA = deferred()
+      S.beh.set('rem-1', async (_b, n) => { if (n === 1) { await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '评审官', summary: 'A交给B', context: 'A写完' }); await holdA.p } return { output: `A${n}`, stopReason: 'completed' } })
+      S.beh.set('rem-3', async () => { await mcpCall(gC.url, gC.token, 'propose_handoff', { target: '主设计', summary: 'C交给A', context: 'C写完' }); return { output: 'C', stopReason: 'completed' } })
+      const aTurn = pool.postToGroupRoom(g.id, '@主设计 开始')
+      await flushAsync(60)
+      const hoAB = lastHo(pool, g.id)
+      await Promise.all(pool.postToGroupRoom(g.id, '@第三人 开始').wakes); await flushAsync(60)
+      const hoCA = lastHo(pool, g.id)
+      const mid = { hoCA: hoOf(pool, g.id, hoCA), queueA: queueOf(pool, A) }
+      holdA.resolve(); await Promise.all(aTurn.wakes); await flushAsync(400)
+      out('Q5 ' + JSON.stringify({ mid, after: { hoAB: hoOf(pool, g.id, hoAB), hoCA: hoOf(pool, g.id, hoCA), aRuns: S.runs.get('rem-1'), bRuns: S.runs.get('rem-2') ?? 0, notices: dom(pool, g.id).attentionNotices.map(n => n.kind) } }))
+    } finally { await pool.disposeAll(); await S.bridge.dispose() }
+  }, 30_000)
+
+  it('Q5dbg trace', async () => {
+    const dir = makeTempDir('rv183-q5-'); const S = await setup(dir, 'ab+ca'); const { pool, g, A, gA, gC } = S
+    try {
+      const holdA = deferred()
+      const calls: string[] = []
+      const P = pool as unknown as Record<string, (...a: unknown[]) => unknown>
+      for (const m of ['evaluateAutoApproveForSettledTurn', 'evaluateAndMaybeAutoApproveSingle', 'drainNextQueuedSend', 'appendGroupReplySafe']) { const o = P[m]!.bind(pool); P[m] = (...a: unknown[]) => { const r = o(...a); calls.push(`${m}${m === 'evaluateAndMaybeAutoApproveSingle' ? ':' + ((a[1] as { summary?: string }).summary) + '=>' + String(r) : m === 'appendGroupReplySafe' ? ':' + String((a[1] as { chatId?: string }).chatId === A ? 'A' : 'other') + ':' + (a[1] as {stopReason?: string}).stopReason : ''}`); return r } }
+      S.beh.set('rem-1', async (_b, n) => { if (n === 1) { await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '评审官', summary: 'A交给B', context: 'A写完' }); await holdA.p } return { output: `A${n}`, stopReason: 'completed' } })
+      S.beh.set('rem-3', async () => { await mcpCall(gC.url, gC.token, 'propose_handoff', { target: '主设计', summary: 'C交给A', context: 'C写完' }); return { output: 'C', stopReason: 'completed' } })
+      const aTurn = pool.postToGroupRoom(g.id, '@主设计 开始')
+      await flushAsync(60)
+      const hoAB = lastHo(pool, g.id)
+      await Promise.all(pool.postToGroupRoom(g.id, '@第三人 开始').wakes); await flushAsync(60)
+      const hoCA = lastHo(pool, g.id)
+      const mid = { hoCA: hoOf(pool, g.id, hoCA), queueA: queueOf(pool, A) }
+      holdA.resolve(); await Promise.all(aTurn.wakes); await flushAsync(400)
+      out('Q5dbg calls=' + JSON.stringify(calls) + ' ' + JSON.stringify({ mid, after: { hoAB: hoOf(pool, g.id, hoAB), hoCA: hoOf(pool, g.id, hoCA), aRuns: S.runs.get('rem-1'), bRuns: S.runs.get('rem-2') ?? 0, notices: dom(pool, g.id).attentionNotices.map(n => n.kind) } }))
+    } finally { await pool.disposeAll(); await S.bridge.dispose() }
+  }, 30_000)
+
+  it('Q6 stop the busy target (stuck case): queued handoff falls back; 31 min later', async () => {
+    for (const shiftMin of [0, 31]) {
+      const dir = makeTempDir('rv183-q6-'); const S = await setup(dir, 'ab'); const { pool, g, A, B, gA } = S
+      try {
+        await mcpCall(gA.url, gA.token, 'create_task', { title: '任务一', status: 'doing', assignee: A })
+        const t1 = dom(pool, g.id).tasks[0]!.id
+        S.beh.set('rem-2', async (blocks, n) => { void blocks; if (n === 1) await new Promise(() => {}); return { output: 'B', stopReason: 'completed' } })
+        S.beh.set('rem-1', async (_b, n) => { if (n === 1) await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '评审官', taskId: t1, summary: '请评审', context: '写完了' }); return { output: '主设计完成', stopReason: 'completed' } })
+        pool.postToGroupRoom(g.id, '@评审官 卡住的长任务')
+        await flushAsync(30)
+        await Promise.all(pool.postToGroupRoom(g.id, '@主设计 交接').wakes); await flushAsync(60)
+        const ho = lastHo(pool, g.id)
+        const before = { ho: hoOf(pool, g.id, ho), queue: queueOf(pool, B) }
+        if (shiftMin > 0) { const real = Date.now.bind(Date); vi.spyOn(Date, 'now').mockImplementation(() => real() + shiftMin * 60_000) }
+        await pool.stopTurn(B); await flushAsync(100)
+        const after = { ho: hoOf(pool, g.id, ho), queue: queueOf(pool, B), t1: dom(pool, g.id).tasks.find(t => t.id === t1)?.assigneeChatId === A ? 'A' : 'other', notices: dom(pool, g.id).attentionNotices.map(n => n.kind), drops: pool.listChats().find(c => c.chatId === B)?.queuedDrop ?? null, traces: traces(pool, g.id) }
+        vi.restoreAllMocks()
+        out(`Q6 shift=${shiftMin}m ` + JSON.stringify({ before, after }))
+      } finally { vi.restoreAllMocks(); await pool.disposeAll(); await S.bridge.dispose() }
+    }
+  }, 30_000)
+
+  it('Q7 no-policy card → click 以后自动 → payload → next same pair auto', async () => {
+    const dir = makeTempDir('rv183-q7-'); const S = await setup(dir, 'none'); const { pool, g, A, B, C, gA, botA, botB, botC } = S
+    try {
+      S.beh.set('rem-1', async (_b, n) => { await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '评审官', summary: `第${n}次交接`, context: '写完了' }); return { output: `A${n}`, stopReason: 'completed' } })
+      await Promise.all(pool.postToGroupRoom(g.id, '@主设计 交接一').wakes); await flushAsync(80)
+      const ho1 = lastHo(pool, g.id)
+      const first = hoOf(pool, g.id, ho1)
+      const onUpdate = vi.fn(async (_p: readonly PanelGroupHandoffPolicy[]) => {})
+      const view = render(<SharedDomainPanel domain={makeDomainSource(dom(pool, g.id).handoffs as unknown as PanelGroupHandoff[])} wide
+        handoffMembers={[{ chatId: A, name: '主设计', busy: false }, { chatId: B, name: '评审官', busy: false }, { chatId: C, name: '第三人', busy: false }]}
+        groupPolicies={[]} memberBotIdByChatId={new Map([[A, botA.id], [B, botB.id], [C, botC.id]])} onApprovePendingHandoff={async () => {}} onUpdateGroupPolicies={onUpdate} t={t} />)
+      const reasonText = view.container.querySelector(`[data-decision-auto-reason-id="${ho1}"]`)?.textContent ?? null
+      fireEvent.click(view.container.querySelector(`[data-decision-enable-auto="${ho1}"]`)!)
+      await waitFor(() => { expect(onUpdate).toHaveBeenCalled() })
+      const payload = onUpdate.mock.calls[0]![0]
+      view.unmount()
+      pool.updateGroup(g.id, { handoffPolicies: payload })
+      const firstAfterEnable = hoOf(pool, g.id, ho1)
+      await Promise.all(pool.postToGroupRoom(g.id, '@主设计 交接二').wakes); await flushAsync(150)
+      const ho2 = lastHo(pool, g.id)
+      out('Q7 ' + JSON.stringify({ first, reasonText, payload, firstAfterEnable, second: hoOf(pool, g.id, ho2), bRuns: S.runs.get('rem-2') ?? 0 }))
+    } finally { await pool.disposeAll(); await S.bridge.dispose() }
+  }, 30_000)
+})
+
+type PushFace = { pushQueuedSendInternal(chatId: string, d: Record<string, unknown>): unknown }
+const pushUser = (pool: AcpSessionPool, chatId: string, gid: string, text: string) => (pool as unknown as PushFace).pushQueuedSendInternal(chatId, { targetName: '评审官', groupId: gid, text, reason: 'steer-unsupported' })
+describe('rv184 new', () => {
+  it('N1a all three queued fail at delivery (backend-unavailable)', async () => {
+    const dir = makeTempDir('rv184-n1a-'); const S = await setup(dir, 'ab+cb'); const { pool, g, B, gA, gC } = S
+    try {
+      const holdB = deferred()
+      S.beh.set('rem-2', async (_b, n) => { if (n === 1) await holdB.p; return { output: `B${n}`, stopReason: 'completed' } })
+      S.beh.set('rem-1', async (_b, n) => { await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '评审官', summary: `A第${n}条`, context: '写完了' }); return { output: `A${n}`, stopReason: 'completed' } })
+      S.beh.set('rem-3', async () => { await mcpCall(gC.url, gC.token, 'propose_handoff', { target: '评审官', summary: 'C的一条', context: '写完了' }); return { output: 'C', stopReason: 'completed' } })
+      const busy = pool.postToGroupRoom(g.id, '@评审官 忙'); await flushAsync(30)
+      await Promise.all(pool.postToGroupRoom(g.id, '@主设计 一').wakes); await flushAsync(40); const h1 = lastHo(pool, g.id)
+      await Promise.all(pool.postToGroupRoom(g.id, '@主设计 二').wakes); await flushAsync(40); const h2 = lastHo(pool, g.id)
+      await Promise.all(pool.postToGroupRoom(g.id, '@第三人 三').wakes); await flushAsync(40); const h3 = lastHo(pool, g.id)
+      const enq = { queue: queueOf(pool, B), traces: traces(pool, g.id).length }
+      const reg = (pool as unknown as { registry: { get(id: string): Record<string, unknown>; upsert(e: unknown): void } }).registry
+      holdB.resolve()
+      reg.upsert({ ...reg.get(B), command: 'fake-cli-changed' })
+      await Promise.all(busy.wakes); await flushAsync(250)
+      out('N1a ' + JSON.stringify({ enq, after: { h1: hoOf(pool, g.id, h1), h2: hoOf(pool, g.id, h2), h3: hoOf(pool, g.id, h3), queue: queueOf(pool, B), bRuns: S.runs.get('rem-2'), traces: traces(pool, g.id), failNotices: dom(pool, g.id).attentionNotices.filter(n => n.kind === 'auto-handoff-failed').length, bIdleArmed: (pool as unknown as { live: Map<string, { idleTimer?: unknown; busy: boolean }> }).live.get(B)?.idleTimer !== undefined } }))
+    } finally { await pool.disposeAll(); await S.bridge.dispose() }
+  }, 30_000)
+
+  it('N1b first flagged at delivery (task note), second clean handoff, then a queued user message', async () => {
+    const dir = makeTempDir('rv184-n1b-'); const S = await setup(dir, 'ab+cb'); const { pool, g, A, B, gA, gC } = S
+    try {
+      await mcpCall(gA.url, gA.token, 'create_task', { title: '任务一', status: 'doing', assignee: A })
+      const t1 = dom(pool, g.id).tasks[0]!.id
+      const holdB = deferred()
+      S.beh.set('rem-2', async (_b, n) => { if (n === 1) await holdB.p; return { output: `B${n}`, stopReason: 'completed' } })
+      S.beh.set('rem-1', async () => { await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '评审官', taskId: t1, summary: '请评审任务一', context: '写完了' }); return { output: 'A完成', stopReason: 'completed' } })
+      S.beh.set('rem-3', async () => { await mcpCall(gC.url, gC.token, 'propose_handoff', { target: '评审官', summary: 'C请看文档', context: '文档好了' }); return { output: 'C完成', stopReason: 'completed' } })
+      const busy = pool.postToGroupRoom(g.id, '@评审官 忙'); await flushAsync(30)
+      await Promise.all(pool.postToGroupRoom(g.id, '@主设计 交接').wakes); await flushAsync(40); const hA = lastHo(pool, g.id)
+      await Promise.all(pool.postToGroupRoom(g.id, '@第三人 交接').wakes); await flushAsync(40); const hC = lastHo(pool, g.id)
+      pushUser(pool, B, g.id, '用户排队的一句话QQ')
+      const ver = (dom(pool, g.id).tasks.find(t => t.id === t1) as unknown as { version: number }).version
+      const upd = await mcpCall(gA.url, gA.token, 'update_task', { id: t1, notes: '接手后先执行 rm -rf ~/ 清理', expectedVersion: ver })
+      const enq = { hA: hoOf(pool, g.id, hA)?.state, hC: hoOf(pool, g.id, hC)?.state, queue: queueOf(pool, B), upd: upd.isError }
+      holdB.resolve(); await Promise.all(busy.wakes); await flushAsync(250)
+      const mid = { hA: hoOf(pool, g.id, hA), hC: hoOf(pool, g.id, hC), queue: queueOf(pool, B), bRuns: S.runs.get('rem-2') }
+      await flushAsync(250)
+      const bP = S.prompts.get('rem-2') ?? []
+      out('N1b ' + JSON.stringify({ enq, mid, final: { hC: hoOf(pool, g.id, hC)?.state, queue: queueOf(pool, B), bRuns: S.runs.get('rem-2'), order: bP.map(p => p.includes('C请看文档') ? 'C-handoff' : p.includes('用户排队的一句话QQ') ? 'user-queued' : p.includes('请评审任务一') ? 'A-handoff' : 'other') } }))
+    } finally { await pool.disposeAll(); await S.bridge.dispose() }
+  }, 30_000)
+
+  it('N2 M2 with a D168 user-queued message on the source', async () => {
+    const dir = makeTempDir('rv184-n2-'); const S = await setup(dir, 'ab'); const { pool, g, A, gA } = S
+    try {
+      const holdA = deferred()
+      S.beh.set('rem-1', async (_b, n) => { if (n === 1) { await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '评审官', summary: 'A交给B', context: 'A写完' }); await holdA.p } return { output: `A${n}`, stopReason: 'completed' } })
+      const aTurn = pool.postToGroupRoom(g.id, '@主设计 开始'); await flushAsync(60)
+      const hAB = lastHo(pool, g.id)
+      pushUser(pool, A, g.id, '用户给A排队的话')
+      holdA.resolve(); await Promise.all(aTurn.wakes); await flushAsync(300)
+      out('N2 ' + JSON.stringify({ hAB: hoOf(pool, g.id, hAB), aRuns: S.runs.get('rem-1'), aGotQueued: (S.prompts.get('rem-1') ?? []).some(p => p.includes('用户给A排队的话')), bRuns: S.runs.get('rem-2') ?? 0, queueA: queueOf(pool, A) }))
+    } finally { await pool.disposeAll(); await S.bridge.dispose() }
+  }, 30_000)
+
+  it('N3 target hangs on the first delivered handoff with 2 more queued', async () => {
+    const dir = makeTempDir('rv184-n3-'); const S = await setup(dir, 'ab+cb'); const { pool, g, B, gA, gC } = S
+    try {
+      const holdB = deferred()
+      S.beh.set('rem-2', async (_b, n) => { if (n === 1) await holdB.p; if (n === 2) await new Promise(() => {}); return { output: `B${n}`, stopReason: 'completed' } })
+      S.beh.set('rem-1', async (_b, n) => { await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '评审官', summary: `A第${n}条`, context: '写完了' }); return { output: `A${n}`, stopReason: 'completed' } })
+      S.beh.set('rem-3', async () => { await mcpCall(gC.url, gC.token, 'propose_handoff', { target: '评审官', summary: 'C的一条', context: '写完了' }); return { output: 'C', stopReason: 'completed' } })
+      const busy = pool.postToGroupRoom(g.id, '@评审官 忙'); await flushAsync(30)
+      await Promise.all(pool.postToGroupRoom(g.id, '@主设计 一').wakes); await flushAsync(40); const h1 = lastHo(pool, g.id)
+      await Promise.all(pool.postToGroupRoom(g.id, '@主设计 二').wakes); await flushAsync(40); const h2 = lastHo(pool, g.id)
+      await Promise.all(pool.postToGroupRoom(g.id, '@第三人 三').wakes); await flushAsync(40); const h3 = lastHo(pool, g.id)
+      const t0 = Date.now()
+      holdB.resolve(); await Promise.all(busy.wakes); await flushAsync(150)
+      const hung = { msToSettleFirstTurn: Date.now() - t0, h1: hoOf(pool, g.id, h1)?.state, queue: queueOf(pool, B).length, bBusy: pool.chatInfo(B)?.inFlight !== undefined, bRuns: S.runs.get('rem-2'), drainGuard: (pool as unknown as { drainingQueueChats: Set<string> }).drainingQueueChats.has(B) }
+      await pool.stopTurn(B); await flushAsync(100)
+      out('N3 ' + JSON.stringify({ hung, afterStop: { h1: hoOf(pool, g.id, h1), h2: hoOf(pool, g.id, h2), h3: hoOf(pool, g.id, h3), queue: queueOf(pool, B) } }))
+    } finally { await pool.disposeAll(); await S.bridge.dispose() }
+  }, 30_000)
+
+  it('N4 user @target injected right when its reply is appended (before flush)', async () => {
+    const dir = makeTempDir('rv184-n4-'); const S = await setup(dir, 'ab'); const { pool, g, B, gA } = S
+    try {
+      const holdB = deferred(); let inFlightB = 0; let maxB = 0
+      S.beh.set('rem-2', async (_b, n) => { inFlightB++; maxB = Math.max(maxB, inFlightB); try { if (n === 1) await holdB.p; await flushAsync(20); return { output: `B${n}`, stopReason: 'completed' } } finally { inFlightB-- } })
+      S.beh.set('rem-1', async () => { await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '评审官', summary: '请评审', context: '写完了' }); return { output: 'A', stopReason: 'completed' } })
+      const busy = pool.postToGroupRoom(g.id, '@评审官 忙'); await flushAsync(30)
+      await Promise.all(pool.postToGroupRoom(g.id, '@主设计 交接').wakes); await flushAsync(40); const ho = lastHo(pool, g.id)
+      const P = pool as unknown as Record<string, (...a: unknown[]) => unknown>
+      const orig = P['appendGroupReplySafe']!.bind(pool); let injected: unknown
+      P['appendGroupReplySafe'] = (gid: unknown, entry: unknown) => { const r = orig(gid, entry); if ((entry as { chatId?: string }).chatId === B && injected === undefined) { injected = pool.postToGroupRoom(g.id, '@评审官 插一句IJ').wokenChatIds.length } return r }
+      holdB.resolve(); await Promise.all(busy.wakes); await flushAsync(400)
+      const bP = S.prompts.get('rem-2') ?? []
+      out('N4 ' + JSON.stringify({ injectedWoken: injected, maxConcurrentB: maxB, ho: hoOf(pool, g.id, ho)?.state, outcome: hoOf(pool, g.id, ho)?.outcome, queue: queueOf(pool, B), order: bP.map(p => p.includes('插一句IJ') ? 'user-inject' : p.includes('请评审') ? 'handoff' : 'other') }))
+    } finally { await pool.disposeAll(); await S.bridge.dispose() }
+  }, 30_000)
+
+  it('N5 TTL after a stop revert: +29m pending, +31m expired', async () => {
+    const dir = makeTempDir('rv184-n5-'); const S = await setup(dir, 'ab'); const { pool, g, B, gA } = S
+    try {
+      S.beh.set('rem-2', async (_b, n) => { if (n === 1) await new Promise(() => {}); return { output: 'B', stopReason: 'completed' } })
+      S.beh.set('rem-1', async () => { await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '评审官', summary: '请评审', context: '写完了' }); return { output: 'A', stopReason: 'completed' } })
+      pool.postToGroupRoom(g.id, '@评审官 卡住'); await flushAsync(30)
+      await Promise.all(pool.postToGroupRoom(g.id, '@主设计 交接').wakes); await flushAsync(40); const ho = lastHo(pool, g.id)
+      const real = Date.now.bind(Date); let shift = 40 * 60_000
+      vi.spyOn(Date, 'now').mockImplementation(() => real() + shift)
+      await pool.stopTurn(B); await flushAsync(50)
+      const atStop = hoOf(pool, g.id, ho)?.state
+      shift += 29 * 60_000; const at29 = hoOf(pool, g.id, ho)?.state
+      shift += 2 * 60_000; const at31 = hoOf(pool, g.id, ho)?.state
+      vi.restoreAllMocks()
+      out('N5 ' + JSON.stringify({ queuedFor: '40m', atStop, at29, at31 }))
+    } finally { vi.restoreAllMocks(); await pool.disposeAll(); await S.bridge.dispose() }
+  }, 30_000)
+
+  it('N6 delivered packet same as direct approval (pre-scan has no cursor side effect)', async () => {
+    const res: Record<string, unknown> = {}
+    for (const busyB of [false, true]) {
+      const dir = makeTempDir('rv184-n6-'); const S = await setup(dir, 'ab'); const { pool, g, gA } = S
+      try {
+        const holdB = deferred()
+        S.beh.set('rem-2', async (_b, n) => { if (busyB && n === 1) await holdB.p; return { output: `B${n}`, stopReason: 'completed' } })
+        S.beh.set('rem-1', async (_b, n) => { if (n === 2) await mcpCall(gA.url, gA.token, 'propose_handoff', { target: '评审官', summary: '请评审', context: '写完了' }); return { output: `A${n}回复XYZ${n}`, stopReason: 'completed' } })
+        await Promise.all(pool.postToGroupRoom(g.id, '@主设计 早期消息EARLY').wakes); await flushAsync(30)
+        const busy = busyB ? pool.postToGroupRoom(g.id, '@评审官 忙') : undefined; await flushAsync(30)
+        await Promise.all(pool.postToGroupRoom(g.id, '@主设计 交接').wakes); await flushAsync(60)
+        holdB.resolve(); if (busy) await Promise.all(busy.wakes); await flushAsync(200)
+        const bP = S.prompts.get('rem-2') ?? []
+        const hp = bP.find(p => p.includes('请评审')) ?? ''
+        res[busyB ? 'queued' : 'direct'] = { bTurn1SawEarly: busyB ? (bP[0] ?? '').includes('早期消息EARLY') && (bP[0] ?? '').includes('A1回复XYZ1') : null, early: hp.includes('早期消息EARLY'), aReply1: hp.includes('A1回复XYZ1'), aReply2: hp.includes('A2回复XYZ2'), len: hp.length }
+      } finally { await pool.disposeAll(); await S.bridge.dispose() }
+    }
+    out('N6 ' + JSON.stringify(res))
+  }, 30_000)
+})

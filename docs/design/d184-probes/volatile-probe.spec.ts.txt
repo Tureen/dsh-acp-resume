@@ -1,0 +1,92 @@
+import { appendFileSync } from 'node:fs'
+/** Save one volatile field through rc.5 Settings and ConfigEditor while a real pool turn is held. */
+import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { createRequire } from 'node:module'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { initProfile, mountRootInclude, readProfilePatches } from '@deepseek-ai/dsh-app-boot'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { parse, stringify } from 'yaml'
+import { expect, it, vi } from 'vitest'
+import { dispatcherHost, golden } from './helpers/dispatcher-host.ts'
+import { buildDispatcherPreset, Config, dispatcherValues } from '../src/dispatcher-preset.ts'
+
+const main = 'subagent-acp-resume'
+const declaration = 'acp-dispatcher-settings'
+const req = createRequire(import.meta.url)
+const settingsPath = createRequire(req.resolve('@deepseek-ai/dsh-agent-preset-registry')).resolve('@deepseek-ai/dsh-settings')
+const editorPath = createRequire(settingsPath).resolve('@deepseek-ai/dsh-config-editor')
+const mock = fileURLToPath(new URL('./mock-acp-server.ts', import.meta.url))
+const changes = [
+  ['defaultBackend', 'alternate'], ['roles', false], ['workflow', true], ['allowChatJobWait', true],
+  ['allowUnverifiedBackends', true], ['idleTimeoutMs', 90_000], ['probeTimeoutMs', 9000],
+  ['dispatcherTools.readOnlyFs', true], ['dispatcherTools.web', false], ['dispatcherTools.present', false],
+  ['dispatcherTools.todo', false], ['dispatcherTools.askUser', false], ['dispatcherTools.compaction', false],
+  ['dispatcherPrompt.extraRules', 'Share findings.'], ['dispatcherPrompt.overrideRules', true],
+] as const
+
+async function fixture(extraMain: Record<string, unknown> = {}) {
+  const { ctx, dir } = await dispatcherHost()
+  const home = join(dir, 'home'), profileDir = join(home, 'profiles', 'test'), patchPath = join(profileDir, 'cordis.patch.yml')
+  const bundle = 'test-settings-bundle'
+  initProfile(profileDir, [bundle])
+  const pkg = join(profileDir, 'node_modules', bundle)
+  mkdirSync(pkg, { recursive: true })
+  writeFileSync(join(home, 'package.json'), '{"name":"temporary-installation"}')
+  writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: bundle, version: '1.0.0', dsh: { bundle: { patch: 'cordis.patch.yml' } } }))
+  const hold = join(dir, 'hold')
+  const extraEnv = (extraMain.env as Record<string, string> | undefined) ?? {}
+  const { env: _ignoredEnv, ...restMain } = extraMain
+  const rows = [
+    { id: main, name: 'dsh-acp-resume', config: { command: process.execPath, args: [mock], agentEngine: 'none', discoverBackends: false,
+      backends: { alternate: { command: process.execPath, args: [mock] } }, defaultBackend: 'default',
+      probeTimeoutMs: 4000, registryPath: join(dir, 'registry.json'), ...restMain,
+      env: { MOCK_PROMPT_HOLD: hold, MOCK_TEXT: 'saved', ...extraEnv } } },
+    { id: declaration, name: 'dsh-acp-resume/dispatcher-preset', config: { dispatcherPrompt: { extraRules: 'Original rule.' } } },
+  ]
+  writeFileSync(join(pkg, 'cordis.patch.yml'), stringify([{ insert: rows.map(row => ({ id: row.id, name: row.name })) }]))
+  writeFileSync(patchPath, '# Temporary profile\n' + stringify(rows))
+  const configPath = join(profileDir, 'cordis.yml')
+  writeFileSync(configPath, '[]\n')
+  const profile = { name: 'test', dir: profileDir, patchPath, home, cwd: dir, installAnchor: join(home, 'package.json'), startedBundles: [bundle], overlayPaths: [] }
+  ctx.provide('profileContext', profile)
+  ctx.provide('appReady', { onReady: f => { f(); return () => {} } })
+  if (!ctx.get('jobs')) ctx.provide('jobs', {} as never)
+  await ctx.plugin((await import(pathToFileURL(editorPath).href)).default)
+  await ctx.plugin((await import(pathToFileURL(settingsPath).href)).default)
+  await mountRootInclude(ctx, configPath, readProfilePatches('dsh', profile))
+  await ctx.loader.await()
+  return { ctx, dir, hold, patchPath }
+}
+it('stuckTurnMs change: pool remount? in-flight turn?', async () => {
+  const { ctx, dir, hold, patchPath } = await fixture({ stuckTurnMs: 480000 })
+  const entry = () => ctx.loader.resolve('include:' + main)
+  const fiber = entry().fiber
+  const panel = ctx.get('acpResume')!
+  const pool = panel['pool']
+  const disposed = vi.spyOn(pool, 'disposeAll')
+  const { chatId } = await pool.start(dir)
+  writeFileSync(hold, '')
+  const turn = pool.send(chatId, 'test').then(r => r.stopReason, (e: Error) => 'ERR ' + e.message.slice(0, 60))
+  await vi.waitFor(() => expect(panel.list()[0]?.inFlight?.chatId).toBe(chatId))
+  const before = parse(readFileSync(patchPath, 'utf8'))
+  const describe = () => ctx.settings.describe().find(row => row.ns === main)!
+  const revision = describe().revision
+  let mutate = 'OK'
+  try { await ctx.settings.mutate(main, [{ op: 'set', path: ['stuckTurnMs'], value: 60000 }], revision) } catch (e) { mutate = 'ERR ' + (e as Error).message.slice(0, 100) }
+  await new Promise(r => setTimeout(r, 1500))
+  const panel2 = ctx.get('acpResume')
+  const res = {
+    mutate,
+    patchUnchanged: JSON.stringify(parse(readFileSync(patchPath, 'utf8'))) === JSON.stringify(before),
+    sameFiber: entry().fiber === fiber,
+    samePool: panel2?.['pool'] === pool,
+    disposeAllCalled: disposed.mock.calls.length,
+    newPoolStuckMs: panel2?.['pool']?.['opts']?.stuckTurnMs ?? null,
+    oldPoolStuckMs: pool['opts'].stuckTurnMs,
+    inFlightStill: panel2?.list?.()?.[0]?.inFlight?.chatId === chatId,
+  }
+  rmSync(hold, { force: true })
+  const settled = await Promise.race([turn, new Promise(r => setTimeout(() => r('still-pending'), 3000))])
+  appendFileSync('/tmp/d184/probe.txt', 'S3 ' + JSON.stringify({ ...res, turnOutcome: settled }) + '\n')
+}, 60_000)
