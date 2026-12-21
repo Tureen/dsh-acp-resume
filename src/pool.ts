@@ -785,6 +785,12 @@ export interface PoolSendHooks {
   readonly images?: readonly GroupPostImage[]
   /** Optional protocol-native ACP `ContentBlock::Resource` blocks for user-attached local files (D123 Decision #3). */
   readonly fileBlocks?: readonly AcpContentBlock[]
+  /**
+   * When true, `send()` defers invoking `drainNextQueuedSend` until the caller explicitly calls
+   * `flushDeferredQueueDrain(chatId)` after persisting the group reply and running handoff policy
+   * evaluation (D183 M2). Prevents the next queued turn from clearing proposals before the prior turn settles.
+   */
+  readonly deferQueueDrain?: true
   /** Persisted file attachment metadata attached by the user to this turn (D123 Decision #3). */
   readonly files?: readonly GroupPostFile[]
   /** Group Room id that initiated this turn (D101-A volatile projection; absent for 1:1 standalone sends). */
@@ -1697,6 +1703,7 @@ export class AcpSessionPool {
     readonly routedToHost?: true
     readonly routedToLastReplier?: true
     readonly backendStatus?: BackendStatusSnapshot
+    readonly handoffFromName?: string
     readonly handoffPolicyId?: string
     readonly handoffMaxAutoHops?: number
   }>>()
@@ -1704,6 +1711,8 @@ export class AcpSessionPool {
   private readonly queuedDropsByChat = new Map<string, QueuedDropNotice>()
   /** D168: re-entrancy guard while popping & kicking off the next queued send on turn settle. */
   private readonly drainingQueueChats = new Set<string>()
+  /** D183 M2: deferred post-turn queue drain thunks flushed by group callers AFTER reply persistence & policy evaluation. */
+  private readonly deferredPostTurnDrainByChat = new Map<string, () => void>()
   /** D168: monotonic counter for deterministic queue item & drop notice ids. */
   private queueSeq = 0
   /** Session-scoped active team choice; memory only, never persisted (D57). */
@@ -2793,6 +2802,7 @@ export class AcpSessionPool {
     // `processSettled`, or `dirtyMcpChats` refresh close) so concurrent `send()` or
     // `approveGroupHandoff()` -> `assertSendable()` can NEVER penetrate the refresh window.
     this.sendClaims.add(chatId)
+    this.deferredPostTurnDrainByChat.delete(chatId)
     let afterReleaseClaim: (() => void) | undefined
     try {
       return await this.sendClaimed(chatId, message, signal, hooks, fn => { afterReleaseClaim = fn })
@@ -3241,19 +3251,26 @@ export class AcpSessionPool {
             this.dropQueuedSends(chatId, 'member-removed')
             void this.close(chatId).catch((error: unknown) => { this.report(error) })
           } else {
-            // D168: Complete dirtyMcpChats rotation BEFORE dispatching the next queued send (and before armIdle).
+            // D168 / D183 M2: Complete dirtyMcpChats rotation BEFORE dispatching the next queued send (and before armIdle).
             const runRotateDrain = () => { void this.rotateDirtyMcpThenDrainQueue(chatId) }
-            if (onAfterReleaseClaim !== undefined) onAfterReleaseClaim(runRotateDrain)
-            else queueMicrotask(runRotateDrain)
+            const scheduleDrain = hooks.deferQueueDrain === true
+              ? () => { this.deferredPostTurnDrainByChat.set(chatId, runRotateDrain) }
+              : runRotateDrain
+            if (onAfterReleaseClaim !== undefined) onAfterReleaseClaim(scheduleDrain)
+            else queueMicrotask(scheduleDrain)
           }
         } else {
           if (this.dirtyCodexContextChats.delete(chatId) && this.live.get(chatId) === chat && chat.closing === undefined) {
             this.injectCodexGroupContext(chatId, chat)
           }
-          // D168: Dispatch head of explicit deferred queue AFTER `sendClaims.delete(chatId)` and BEFORE armIdle.
-          const runDrain = () => { queueMicrotask(() => { void this.drainNextQueuedSend(chatId) }) }
-          if (onAfterReleaseClaim !== undefined) onAfterReleaseClaim(runDrain)
-          else runDrain()
+          // D168 / D183 M2: Dispatch head of explicit deferred queue AFTER `sendClaims.delete(chatId)` and (for group turns)
+          // AFTER `appendGroupReplySafe` + `evaluateAutoApproveForSettledTurn` complete.
+          const runDrain = () => { void this.drainNextQueuedSend(chatId) }
+          const scheduleDrain = hooks.deferQueueDrain === true
+            ? () => { this.deferredPostTurnDrainByChat.set(chatId, runDrain) }
+            : () => { queueMicrotask(runDrain) }
+          if (onAfterReleaseClaim !== undefined) onAfterReleaseClaim(scheduleDrain)
+          else scheduleDrain()
         }
       } else if (this.dirtyMcpChats.has(chatId) && !this.disposed && this.live.get(chatId) === chat && chat.closing === undefined) {
         if (this.registry.groupOfChat(chatId) === undefined) {
@@ -5024,11 +5041,36 @@ export class AcpSessionPool {
     return this.listGroups().find(g => g.members.some(m => m.chatId === chatId))
   }
 
-  /** Read persisted pointer-only conversation entries of a Group Room (excludes internal `kind: 'handoff'` state events). */
+  /** Read persisted pointer-only conversation entries of a Group Room (excludes internal `kind: 'handoff'` state events and stale queued traces). */
   readGroupPosts(groupId: string, options?: { readonly afterSeq?: number; readonly limit?: number }): readonly GroupRoomEntry[] {
     if (this.registry.getGroup(groupId) === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
-    const all = this.groupLog.read(groupId, { ...(options?.afterSeq === undefined ? {} : { afterSeq: options.afterSeq }) })
-      .filter(entry => entry.kind !== 'handoff' && entry.kind !== 'handoff-migrated')
+    const rawFull = this.groupLog.read(groupId)
+    // D183: Collect active queued handoff IDs and delivered handoff IDs so any `handoff-queued` trace whose
+    // handoff later failed, was stopped, or was cancelled is cleared cleanly from room reads.
+    const activeQueuedHandoffIds = new Set<string>()
+    for (const list of this.queuedSendsByChat.values()) {
+      for (const item of list) {
+        if (item.groupId === groupId && item.fromHandoffId !== undefined) {
+          activeQueuedHandoffIds.add(item.fromHandoffId)
+        }
+      }
+    }
+    const projectedHandoffs = projectGroupHandoffs(rawFull)
+    const deliveredHandoffIds = new Set<string>()
+    for (const h of projectedHandoffs) {
+      if (h.state === 'approved' && h.approvedPostSeq !== undefined) {
+        deliveredHandoffIds.add(h.handoffId)
+      }
+    }
+    const afterSeq = options?.afterSeq
+    const all = rawFull.filter(entry => {
+      if (afterSeq !== undefined && entry.seq <= afterSeq) return false
+      if (entry.kind === 'handoff' || entry.kind === 'handoff-migrated') return false
+      if (entry.kind === 'system' && entry.event === 'handoff-queued' && entry.handoffId !== undefined) {
+        return activeQueuedHandoffIds.has(entry.handoffId) || deliveredHandoffIds.has(entry.handoffId)
+      }
+      return true
+    })
     const limit = options?.limit
     if (limit !== undefined && limit >= 0 && all.length > limit) {
       return all.slice(all.length - limit)
@@ -5511,6 +5553,7 @@ export class AcpSessionPool {
         groupId,
         inReplyToSeq: post.seq,
         contextResources,
+        deferQueueDrain: true,
         ...(imageBlocks.length > 0 ? { imageBlocks } : {}),
         ...(fileBlocks.length > 0 ? { fileBlocks } : {}),
       })
@@ -5584,6 +5627,9 @@ export class AcpSessionPool {
             ...(errorDetails === undefined ? {} : { errorDetails }),
             ...(activities.length > 0 ? { activities } : {}),
           })
+        })
+        .finally(() => {
+          this.flushDeferredQueueDrain(targetChatId)
         })
       wakes.push(wakePromise)
     }
@@ -5741,6 +5787,7 @@ export class AcpSessionPool {
       groupId,
       inReplyToSeq: post.seq,
       contextResources,
+      deferQueueDrain: true,
       ...(options.onTurnStarted === undefined ? {} : { onTurnStarted: options.onTurnStarted }),
       ...(imageBlocks.length > 0 ? { imageBlocks } : {}),
       ...(fileBlocks.length > 0 ? { fileBlocks } : {}),
@@ -5808,6 +5855,9 @@ export class AcpSessionPool {
           ...(activities.length > 0 ? { activities } : {}),
         })
       })
+      .finally(() => {
+        this.flushDeferredQueueDrain(chatId)
+      })
 
     return { post, wake }
   }
@@ -5858,6 +5908,7 @@ export class AcpSessionPool {
       readonly backendStatus?: BackendStatusSnapshot
       readonly fromPostSeq?: number
       readonly fromHandoffId?: string
+      readonly handoffFromName?: string
       readonly handoffPolicyId?: string
       readonly handoffMaxAutoHops?: number
     },
@@ -5884,6 +5935,7 @@ export class AcpSessionPool {
       ...(draft.backendStatus === undefined ? {} : { backendStatus: draft.backendStatus }),
       ...(draft.fromPostSeq === undefined ? {} : { fromPostSeq: draft.fromPostSeq }),
       ...(draft.fromHandoffId === undefined ? {} : { fromHandoffId: draft.fromHandoffId }),
+      ...(draft.handoffFromName === undefined ? {} : { handoffFromName: draft.handoffFromName }),
       ...(draft.handoffPolicyId === undefined ? {} : { handoffPolicyId: draft.handoffPolicyId }),
       ...(draft.handoffMaxAutoHops === undefined ? {} : { handoffMaxAutoHops: draft.handoffMaxAutoHops }),
     }
@@ -5993,19 +6045,36 @@ export class AcpSessionPool {
     if (removed === undefined) return undefined
     this.markQueuedPostCopies([removed], 'cancelled')
     if (removed.fromHandoffId !== undefined && removed.groupId !== undefined) {
+      const cancelNow = Date.now()
       this.appendGroupHandoffSafe(removed.groupId, {
         kind: 'handoff',
-        at: Date.now(),
+        at: cancelNow,
         handoffId: removed.fromHandoffId,
         state: 'cancelled',
         resolvedBy: 'user',
         reason: 'user-cancelled',
       })
+      const cancelSummary = removed.handoffFromName !== undefined && removed.handoffFromName !== ''
+        ? `已取消 ${removed.handoffFromName} → ${removed.targetName} 的交接`
+        : `已取消交给 ${removed.targetName} 的交接`
+      try {
+        this.groupLog.append(removed.groupId, {
+          kind: 'system',
+          at: cancelNow,
+          event: 'handoff-cancelled',
+          chatId,
+          authorName: removed.targetName,
+          handoffId: removed.fromHandoffId,
+          summary: cancelSummary,
+        })
+      } catch (logErr: unknown) {
+        this.opts.onWarn?.(`acp-resume: failed to write cancelled handoff trace for ${removed.groupId}: ${logErr instanceof Error ? logErr.message : String(logErr)}`)
+      }
     }
     return this.toPublicQueuedSend(removed)
   }
 
-  /** Revert or cancel any queued policy-approved handoff items dropped by circuit-breaker / removal (2.3.2). */
+  /** Revert or cancel any queued policy-approved handoff items dropped by circuit-breaker / removal (2.3.2 / D183). */
   private settleDroppedQueuedHandoffs(items: readonly QueuedSendSummary[], reason: QueuedDropReason): void {
     const now = Date.now()
     for (const item of items) {
@@ -6026,6 +6095,7 @@ export class AcpSessionPool {
           handoffId: item.fromHandoffId,
           state: 'pending',
           approvalMode: 'manual',
+          autoReason: reason === 'turn-aborted' ? 'target-stopped' : 'target-errored',
         })
       }
     }
@@ -6098,6 +6168,15 @@ export class AcpSessionPool {
     }
   }
 
+  /** D183 M2: Flush any deferred post-turn queue drain AFTER group reply persistence & handoff policy evaluation. */
+  private flushDeferredQueueDrain(chatId: string): void {
+    const thunk = this.deferredPostTurnDrainByChat.get(chatId)
+    if (thunk === undefined) return
+    this.deferredPostTurnDrainByChat.delete(chatId)
+    if (this.disposed) return
+    queueMicrotask(thunk)
+  }
+
   /** D168: Complete pending `dirtyMcpChats` process rotation BEFORE dispatching the next queued send. */
   private async rotateDirtyMcpThenDrainQueue(chatId: string): Promise<void> {
     try {
@@ -6110,150 +6189,159 @@ export class AcpSessionPool {
   }
 
   /**
-   * Pop and dispatch the head queued send for `chatId` after a normal (`completed`) turn settles (D168).
+   * Pop and dispatch the head queued send for `chatId` after a normal (`completed`) turn settles (D168 / D183 M1).
    * Writes the actual group post / direct `user-post` at dispatch time (`Date.now()`) and runs one turn;
-   * subsequent queued items drain sequentially when that turn settles normally.
+   * subsequent queued items drain sequentially when that turn settles normally. If a queued policy handoff
+   * fails at delivery (e.g. high-risk or backend-unavailable), it rolls back to `pending` and the loop
+   * immediately continues to the next queued item instead of stalling the queue.
    */
   private async drainNextQueuedSend(chatId: string): Promise<void> {
     if (this.disposed || this.drainingQueueChats.has(chatId)) return
-    const queue = this.queuedSendsByChat.get(chatId)
-    if (queue === undefined || queue.length === 0) {
-      const live = this.live.get(chatId)
-      if (live !== undefined && !live.busy && live.closing === undefined) {
-        this.armIdle(live)
-        this.armGroupIdleTimersIfQuiet(chatId)
-      }
-      return
-    }
-    const entry = this.registry.get(chatId)
-    if (entry === undefined) {
-      this.dropQueuedSends(chatId, 'member-removed')
-      return
-    }
-    const peek = queue[0]!
-    if (peek.groupId !== undefined) {
-      const group = this.registry.getGroup(peek.groupId)
-      if (group === undefined) {
-        this.dropQueuedSendsForGroup(peek.groupId, 'group-deleted', chatId)
-        const live = this.live.get(chatId)
-        if (live !== undefined && !live.busy && live.closing === undefined) {
-          this.armIdle(live)
-          this.armGroupIdleTimersIfQuiet(chatId)
-        }
-        return
-      }
-      if (!group.members.some(m => m.chatId === chatId)) {
-        this.dropQueuedSendsForGroup(peek.groupId, 'member-removed', chatId)
-        const live = this.live.get(chatId)
-        if (live !== undefined && !live.busy && live.closing === undefined) {
-          this.armIdle(live)
-          this.armGroupIdleTimersIfQuiet(chatId)
-        }
-        return
-      }
-    }
-    const next = queue.shift()!
-    if (queue.length === 0) this.queuedSendsByChat.delete(chatId)
     this.drainingQueueChats.add(chatId)
+    let startedTurn = false
     try {
-      if (next.fromHandoffId !== undefined && next.groupId !== undefined) {
-        try {
-          this.approveGroupHandoff({
-            groupId: next.groupId,
-            targetChatId: chatId,
-            handoffId: next.fromHandoffId,
-            approvedBy: 'policy',
-            ...(next.handoffPolicyId === undefined ? {} : { policyId: next.handoffPolicyId }),
-            ...(next.handoffMaxAutoHops === undefined ? {} : { maxAutoHops: next.handoffMaxAutoHops }),
-            fromQueuedHandoff: true,
-          })
-        } catch (error: unknown) {
-          if (!(error instanceof GroupHandoffError && error.reason === 'risk-flagged')) {
-            const failNow = Date.now()
-            this.appendGroupHandoffSafe(next.groupId, {
-              kind: 'handoff',
-              at: failNow,
+      while (!this.disposed) {
+        if (this.live.get(chatId)?.busy === true || this.sendClaims.has(chatId) || this.starting.has(chatId)) {
+          startedTurn = true
+          return
+        }
+        const queue = this.queuedSendsByChat.get(chatId)
+        if (queue === undefined || queue.length === 0) break
+        const entry = this.registry.get(chatId)
+        if (entry === undefined) {
+          this.dropQueuedSends(chatId, 'member-removed')
+          break
+        }
+        const peek = queue[0]!
+        if (peek.groupId !== undefined) {
+          const group = this.registry.getGroup(peek.groupId)
+          if (group === undefined) {
+            this.dropQueuedSendsForGroup(peek.groupId, 'group-deleted', chatId)
+            continue
+          }
+          if (!group.members.some(m => m.chatId === chatId)) {
+            this.dropQueuedSendsForGroup(peek.groupId, 'member-removed', chatId)
+            continue
+          }
+        }
+        const next = queue.shift()!
+        if (queue.length === 0) this.queuedSendsByChat.delete(chatId)
+        if (next.fromHandoffId !== undefined && next.groupId !== undefined) {
+          try {
+            const approved = this.approveGroupHandoff({
+              groupId: next.groupId,
+              targetChatId: chatId,
               handoffId: next.fromHandoffId,
-              state: 'pending',
-              approvalMode: 'manual',
-            })
-            const reasonText = error instanceof Error
-              ? error.message.replace(/^acp-resume:\s*/i, '')
-              : '自动交接失败，已退回待你拍板'
-            this.recordAutoHandoffFailureNotice(next.groupId, {
-              id: `auto-fail:${next.fromHandoffId}:${failNow}`,
-              kind: 'auto-handoff-failed',
-              at: failNow,
-              chatId,
-              authorName: next.targetName,
-              summary: reasonText,
-              handoffId: next.fromHandoffId,
+              approvedBy: 'policy',
               ...(next.handoffPolicyId === undefined ? {} : { policyId: next.handoffPolicyId }),
+              ...(next.handoffMaxAutoHops === undefined ? {} : { maxAutoHops: next.handoffMaxAutoHops }),
+              fromQueuedHandoff: true,
             })
-          }
-          const live = this.live.get(chatId)
-          if (live !== undefined && !live.busy && live.closing === undefined) {
-            this.armIdle(live)
-            this.armGroupIdleTimersIfQuiet(chatId)
+            if (!approved.alreadyApproved && approved.wake !== undefined) {
+              startedTurn = true
+              return
+            }
+            // Already handled / no wake launched -> continue draining subsequent queued items!
+            continue
+          } catch (error: unknown) {
+            if (!(error instanceof GroupHandoffError && error.reason === 'risk-flagged')) {
+              const failNow = Date.now()
+              const autoReason = error instanceof GroupHandoffError && error.reason === 'backend-unavailable'
+                ? 'backend-unavailable' as const
+                : undefined
+              this.appendGroupHandoffSafe(next.groupId, {
+                kind: 'handoff',
+                at: failNow,
+                handoffId: next.fromHandoffId,
+                state: 'pending',
+                approvalMode: 'manual',
+                ...(autoReason === undefined ? {} : { autoReason }),
+              })
+              const reasonText = error instanceof Error
+                ? error.message.replace(/^acp-resume:\s*/i, '')
+                : '自动交接失败，已退回待你拍板'
+              const routeAuthor = next.handoffFromName !== undefined && next.handoffFromName !== ''
+                ? `${next.handoffFromName} → ${next.targetName}`
+                : next.targetName
+              this.recordAutoHandoffFailureNotice(next.groupId, {
+                id: `auto-fail:${next.fromHandoffId}:${failNow}`,
+                kind: 'auto-handoff-failed',
+                at: failNow,
+                chatId,
+                authorName: routeAuthor,
+                summary: reasonText,
+                handoffId: next.fromHandoffId,
+                ...(next.handoffPolicyId === undefined ? {} : { policyId: next.handoffPolicyId }),
+              })
+            }
+            // D183 M1: Delivery failed without starting a turn -> immediately continue to the next queued item!
+            continue
           }
         }
-        return
-      }
-      if (next.groupId !== undefined) {
-        this.postToGroupMember(next.groupId, chatId, next.text, {
-          ...(next.viaFocus === true ? { direct: true as const } : {}),
-          ...(next.routedToHost === true ? { routedToHost: true as const } : {}),
-          ...(next.routedToLastReplier === true ? { routedToLastReplier: true as const } : {}),
-          ...(next.replyToAskId === undefined ? {} : { onlyResolveAskId: next.replyToAskId }),
-          ...(next.images === undefined || next.images.length === 0 ? {} : { images: next.images }),
-          ...(next.files === undefined || next.files.length === 0 ? {} : { files: next.files }),
-          dispatchedFromQueueId: next.id,
-          ...(next.fromPostSeq === undefined ? {} : { reusePostSeq: next.fromPostSeq }),
-        })
-        if (next.fromPostSeq !== undefined) {
-          this.setPostSteerState(next.groupId, next.fromPostSeq, chatId, 'dispatched', { queueId: next.id })
-        }
-        return
-      }
-      // Standalone direct chat dispatch: persist `user-post` at actual dispatch time (`Date.now()`) and start turn.
-      const preparedImages = next.images !== undefined && next.images.length > 0
-        ? this.prepareDirectImageSend(chatId, next.images)
-        : undefined
-      const preparedFiles = next.files !== undefined && next.files.length > 0
-        ? this.prepareDirectFileSend(chatId, next.files)
-        : undefined
-      const userPostSeq = this.recordDirectUserPost(
-        chatId,
-        next.text,
-        preparedImages?.images,
-        preparedFiles?.files,
-        next.id,
-      )
-      void this.send(chatId, next.text, undefined, {
-        ...(userPostSeq === undefined ? {} : { userPostSeq }),
-        ...(preparedImages !== undefined && preparedImages.blocks.length > 0 ? { imageBlocks: preparedImages.blocks } : {}),
-        ...(preparedImages !== undefined && preparedImages.images.length > 0 ? { images: preparedImages.images } : {}),
-        ...(preparedFiles !== undefined && preparedFiles.blocks.length > 0 ? { fileBlocks: preparedFiles.blocks } : {}),
-        ...(preparedFiles !== undefined && preparedFiles.files.length > 0 ? { files: preparedFiles.files } : {}),
-      }).catch((error: unknown) => {
-        if (!this.disposed && (this.queuedSendsByChat.get(chatId)?.length ?? 0) > 0) {
+        try {
+          if (next.groupId !== undefined) {
+            this.postToGroupMember(next.groupId, chatId, next.text, {
+              ...(next.viaFocus === true ? { direct: true as const } : {}),
+              ...(next.routedToHost === true ? { routedToHost: true as const } : {}),
+              ...(next.routedToLastReplier === true ? { routedToLastReplier: true as const } : {}),
+              ...(next.replyToAskId === undefined ? {} : { onlyResolveAskId: next.replyToAskId }),
+              ...(next.images === undefined || next.images.length === 0 ? {} : { images: next.images }),
+              ...(next.files === undefined || next.files.length === 0 ? {} : { files: next.files }),
+              dispatchedFromQueueId: next.id,
+              ...(next.fromPostSeq === undefined ? {} : { reusePostSeq: next.fromPostSeq }),
+            })
+            if (next.fromPostSeq !== undefined) {
+              this.setPostSteerState(next.groupId, next.fromPostSeq, chatId, 'dispatched', { queueId: next.id })
+            }
+            startedTurn = true
+            return
+          }
+          // Standalone direct chat dispatch: persist `user-post` at actual dispatch time (`Date.now()`) and start turn.
+          const preparedImages = next.images !== undefined && next.images.length > 0
+            ? this.prepareDirectImageSend(chatId, next.images)
+            : undefined
+          const preparedFiles = next.files !== undefined && next.files.length > 0
+            ? this.prepareDirectFileSend(chatId, next.files)
+            : undefined
+          const userPostSeq = this.recordDirectUserPost(
+            chatId,
+            next.text,
+            preparedImages?.images,
+            preparedFiles?.files,
+            next.id,
+          )
+          void this.send(chatId, next.text, undefined, {
+            ...(userPostSeq === undefined ? {} : { userPostSeq }),
+            ...(preparedImages !== undefined && preparedImages.blocks.length > 0 ? { imageBlocks: preparedImages.blocks } : {}),
+            ...(preparedImages !== undefined && preparedImages.images.length > 0 ? { images: preparedImages.images } : {}),
+            ...(preparedFiles !== undefined && preparedFiles.blocks.length > 0 ? { fileBlocks: preparedFiles.blocks } : {}),
+            ...(preparedFiles !== undefined && preparedFiles.files.length > 0 ? { files: preparedFiles.files } : {}),
+          }).catch((error: unknown) => {
+            if (!this.disposed && (this.queuedSendsByChat.get(chatId)?.length ?? 0) > 0) {
+              this.dropQueuedSends(chatId, 'turn-error')
+            }
+            this.report(error)
+          })
+          startedTurn = true
+          return
+        } catch (error: unknown) {
+          // Dispatch failed synchronously (e.g. missing attachment file or unsendable state): restore item + remaining as drop notice.
+          const remaining = this.queuedSendsByChat.get(chatId) ?? []
+          this.queuedSendsByChat.set(chatId, [next, ...remaining])
           this.dropQueuedSends(chatId, 'turn-error')
+          this.report(error)
+          break
         }
-        this.report(error)
-      })
-    } catch (error: unknown) {
-      // Dispatch failed synchronously (e.g. missing attachment file or unsendable state): restore item + remaining as drop notice.
-      const remaining = this.queuedSendsByChat.get(chatId) ?? []
-      this.queuedSendsByChat.set(chatId, [next, ...remaining])
-      this.dropQueuedSends(chatId, 'turn-error')
-      this.report(error)
-      const live = this.live.get(chatId)
-      if (live !== undefined && !live.busy && live.closing === undefined) {
-        this.armIdle(live)
-        this.armGroupIdleTimersIfQuiet(chatId)
       }
     } finally {
       this.drainingQueueChats.delete(chatId)
+      if (!startedTurn && !this.disposed) {
+        const live = this.live.get(chatId)
+        if (live !== undefined && !live.busy && live.closing === undefined) {
+          this.armIdle(live)
+          this.armGroupIdleTimersIfQuiet(chatId)
+        }
+      }
     }
   }
 
@@ -6667,7 +6755,7 @@ export class AcpSessionPool {
           reason: 'target-removed',
         })
         lazyMutated = true
-      } else if (now - h.createdAt >= GROUP_HANDOFF_TTL_MS) {
+      } else if (now - (h.pendingSince ?? h.createdAt) >= GROUP_HANDOFF_TTL_MS) {
         this.appendGroupHandoffSafe(groupId, {
           kind: 'handoff',
           at: now,
@@ -7855,30 +7943,37 @@ export class AcpSessionPool {
       throw new GroupHandoffError('target-busy', `handoff ${activeHandoffId} is already being approved`, targetPeer.name)
     }
 
-    // D116 #14: Strictly distinguish `target-busy` (stays pending) from `backend-unavailable` (transitions to target-unavailable with true detail).
+    // D116 #14 / D183: Strictly distinguish `target-busy` from `backend-unavailable`.
+    // For policy approvals, defer throwing `target-busy` until AFTER the single-source-of-truth whole-packet
+    // risk scan below so risky handoffs NEVER enqueue or emit a false "已按策略交接" trace.
     const sendability = this.diagnoseMemberSendability(effectiveTargetChatId, backendStatus)
+    let targetIsBusy = false
     if (!sendability.ok) {
       if (sendability.kind === 'busy') {
-        throw new GroupHandoffError('target-busy', `member ${targetPeer.name} is busy`, targetPeer.name)
+        if (input.approvedBy !== 'policy') {
+          throw new GroupHandoffError('target-busy', `member ${targetPeer.name} is busy`, targetPeer.name)
+        }
+        targetIsBusy = true
+      } else {
+        // D122 H2: `command-changed` is recoverable by resetting the session — keep the handoff `pending`
+        // instead of permanently transitioning it to `target-unavailable`.
+        if (matchedHandoff !== undefined && sendability.detail !== 'command-changed') {
+          this.appendGroupHandoffSafe(groupId, {
+            kind: 'handoff',
+            at: Date.now(),
+            handoffId: matchedHandoff.handoffId,
+            state: 'target-unavailable',
+            reason: 'backend-unavailable',
+            unavailableDetail: sendability.detail,
+          })
+        }
+        throw new GroupHandoffError(
+          'backend-unavailable',
+          `member ${targetPeer.name} backend is unavailable (${sendability.detail})`,
+          targetPeer.name,
+          sendability.detail,
+        )
       }
-      // D122 H2: `command-changed` is recoverable by resetting the session — keep the handoff `pending`
-      // instead of permanently transitioning it to `target-unavailable`.
-      if (matchedHandoff !== undefined && sendability.detail !== 'command-changed') {
-        this.appendGroupHandoffSafe(groupId, {
-          kind: 'handoff',
-          at: Date.now(),
-          handoffId: matchedHandoff.handoffId,
-          state: 'target-unavailable',
-          reason: 'backend-unavailable',
-          unavailableDetail: sendability.detail,
-        })
-      }
-      throw new GroupHandoffError(
-        'backend-unavailable',
-        `member ${targetPeer.name} backend is unavailable (${sendability.detail})`,
-        targetPeer.name,
-        sendability.detail,
-      )
     }
 
     this.handoffApprovalClaims.add(activeHandoffId)
@@ -8116,6 +8211,9 @@ export class AcpSessionPool {
           )
         }
       }
+      if (targetIsBusy) {
+        throw new GroupHandoffError('target-busy', `member ${targetPeer.name} is busy`, targetPeer.name)
+      }
 
       let attachedTask: GroupTaskRecord | undefined = linkedTask
       let preTransferSnapshot: {
@@ -8323,6 +8421,7 @@ export class AcpSessionPool {
         ...(sourceName === undefined ? {} : { handoffFromName: sourceName }),
         handoffRootPostSeq: post.seq,
         contextResources,
+        deferQueueDrain: true,
       })
         .then(result => {
           const activities = this.takeTurnActivities(effectiveTargetChatId)
@@ -8449,6 +8548,9 @@ export class AcpSessionPool {
             })
           }
         })
+        .finally(() => {
+          this.flushDeferredQueueDrain(effectiveTargetChatId)
+        })
 
       const updatedHandoff = this.reconcileGroupHandoffs(groupId, now).find(h => h.handoffId === activeHandoffId)
       return { post, ...(updatedHandoff === undefined ? {} : { handoff: updatedHandoff }), alreadyApproved: false, wake }
@@ -8569,6 +8671,7 @@ export class AcpSessionPool {
       groupId,
       inReplyToSeq: origEntry.seq,
       contextResources,
+      deferQueueDrain: true,
       ...(retryImages.blocks.length > 0 ? { imageBlocks: retryImages.blocks } : {}),
       ...(retryFiles.blocks.length > 0 ? { fileBlocks: retryFiles.blocks } : {}),
     })
@@ -8633,6 +8736,9 @@ export class AcpSessionPool {
           errorDetails,
           ...(activities.length > 0 ? { activities } : {}),
         })
+      })
+      .finally(() => {
+        this.flushDeferredQueueDrain(chatId)
       })
 
     return { retriedChatId: chatId, inReplyToSeq: origEntry.seq, wake }
@@ -9656,6 +9762,7 @@ export class AcpSessionPool {
             text: previewText,
             reason: 'handoff-target-busy',
             fromHandoffId: handoff.handoffId,
+            handoffFromName: handoff.fromName,
             handoffPolicyId: decision.policyId,
             handoffMaxAutoHops: decision.maxAutoHops,
           })
@@ -9674,9 +9781,10 @@ export class AcpSessionPool {
             this.groupLog.append(group.id, {
               kind: 'system',
               at: now,
-              event: 'handoff-approved',
+              event: 'handoff-queued',
               chatId: handoff.targetChatId,
               authorName: handoff.targetName,
+              handoffId: handoff.handoffId,
               summary: `已按策略交接给 ${handoff.targetName}，等 ${handoff.targetName} 本轮结束后送达`,
             })
           } catch (logErr: unknown) {

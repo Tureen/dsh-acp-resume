@@ -69,7 +69,7 @@ export function consumeSettingsFocus(): boolean {
   return requested
 }
 
-const mainFields = ['defaultBackend', 'roles', 'workflow', 'allowChatJobWait', 'allowUnverifiedBackends', 'idleTimeoutMs', 'probeTimeoutMs'] as const
+const mainFields = ['defaultBackend', 'roles', 'workflow', 'allowChatJobWait', 'allowUnverifiedBackends', 'idleTimeoutMs', 'probeTimeoutMs', 'stuckTurnMs'] as const
 const tools = ['readOnlyFs', 'web', 'present', 'todo', 'askUser', 'compaction'] as const
 const dispatcherFields = [...tools.map(key => 'dispatcherTools.' + key), 'dispatcherPrompt.extraRules', 'dispatcherPrompt.overrideRules']
 type Field = typeof mainFields[number] | typeof tools[number] | 'extraRules' | 'overrideRules'
@@ -196,7 +196,9 @@ function Section({ form, fields, backends, t, onSaved, blocked, lock, sessionId,
       : override && !String(rules ?? '').trim() ? OVERRIDE_REQUIRES_RULES
       : backendEffortError !== undefined ? backendEffortError
       : value !== undefined && field.endsWith('TimeoutMs') && (!Number.isFinite(value) || Number(value) <= 0 || Number(value) > 2147483647 || (field === 'probeTimeoutMs' && !Number.isInteger(value)))
-        ? t(field === 'probeTimeoutMs' ? 'profileInvalidDuration' : 'profileInvalidIdle') : undefined
+        ? t(field === 'probeTimeoutMs' ? 'profileInvalidDuration' : 'profileInvalidIdle')
+      : value !== undefined && field === 'stuckTurnMs' && (!Number.isFinite(value) || !Number.isInteger(value) || Number(value) < 0 || Number(value) > 2147483647)
+        ? t('profileInvalidStuck') : undefined
     if (invalid) { setStatusError(true); setStatus(invalid); setDraft(undefined); return }
     const edit = { path, value, revision }
     if (acknowledged(sessionId)) void save(edit)
@@ -236,7 +238,7 @@ function Section({ form, fields, backends, t, onSaved, blocked, lock, sessionId,
             </div>
           )
         }
-        if (key === 'extraRules' || key.endsWith('TimeoutMs')) {
+        if (key === 'extraRules' || key.endsWith('TimeoutMs') || key === 'stuckTurnMs') {
           const text = draft?.field === field ? draft.text : String(value ?? '')
           const common = {
             'aria-label': label,
@@ -250,7 +252,7 @@ function Section({ form, fields, backends, t, onSaved, blocked, lock, sessionId,
               <span style={styles.label}>{label}</span>
               {key === 'extraRules'
                 ? <textarea {...common} rows={3} style={styles.textarea} />
-                : <Input {...common} type="number" min={key === 'probeTimeoutMs' ? 1 : 0} max={2147483647} step={key === 'probeTimeoutMs' ? 1 : 'any'} style={styles.numberInput} />}
+                : <Input {...common} type="number" min={key === 'probeTimeoutMs' ? 1 : 0} max={2147483647} step={key === 'probeTimeoutMs' || key === 'stuckTurnMs' ? 1 : 'any'} style={styles.numberInput} />}
               {help}
             </div>
           )

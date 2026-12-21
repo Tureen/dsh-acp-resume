@@ -298,7 +298,7 @@ export type GroupHandoffOrigin = 'tool' | 'text-fallback'
 /** Approval mode recorded on a handoff (D132: defaults to `'manual'`; Bots can NEVER set or alter this). */
 export type GroupHandoffApprovalMode = 'manual' | 'auto-policy'
 
-/** Structured reason a policy evaluation denied automatic approval (D174 / 2.3.2). */
+/** Structured reason a policy evaluation denied automatic approval or returned a queued handoff for manual review (D174 / 2.3.2 / D183). */
 export type GroupHandoffPolicyDenyReason =
   | 'not-pending'
   | 'not-tool'
@@ -307,6 +307,9 @@ export type GroupHandoffPolicyDenyReason =
   | 'no-policy'
   | 'require-approval'
   | 'max-hops'
+  | 'target-stopped'
+  | 'target-errored'
+  | 'backend-unavailable'
 
 const VALID_HANDOFF_POLICY_DENY_REASONS: ReadonlySet<GroupHandoffPolicyDenyReason> = new Set([
   'not-pending',
@@ -316,6 +319,9 @@ const VALID_HANDOFF_POLICY_DENY_REASONS: ReadonlySet<GroupHandoffPolicyDenyReaso
   'no-policy',
   'require-approval',
   'max-hops',
+  'target-stopped',
+  'target-errored',
+  'backend-unavailable',
 ])
 
 /** Outcome of evaluating a group's ordered-pair handoff policies against one proposal (D174 / 2.3.2). */
@@ -520,6 +526,8 @@ export interface ProjectedGroupHandoff {
   readonly resolvedBy?: GroupHandoffResolvedBy
   readonly declineReason?: string
   readonly createdAt: number
+  /** Reset anchor for 30-min pending expiry when a queued/failed handoff returns to `pending` (D183). */
+  readonly pendingSince?: number
   readonly updatedAt: number
 }
 
@@ -783,11 +791,21 @@ export interface GroupSystemNotice {
   readonly seq: number
   readonly kind: 'system'
   readonly at: number
-  readonly event: 'member-background-activity' | 'member-released-out-of-turn-cap' | 'member-closed-bg-work' | 'task-transferred' | 'session-rebuilt' | 'handoff-approved'
+  readonly event:
+    | 'member-background-activity'
+    | 'member-released-out-of-turn-cap'
+    | 'member-closed-bg-work'
+    | 'task-transferred'
+    | 'session-rebuilt'
+    | 'handoff-approved'
+    | 'handoff-queued'
+    | 'handoff-cancelled'
   readonly chatId: string
   readonly authorName: string
-  /** Concise 1-line summary (background progress, task transfer, or approved handoff trace). */
+  /** Concise 1-line summary (background progress, task transfer, or handoff trace). */
   readonly summary?: string
+  /** Linked handoff id for `handoff-queued` / `handoff-cancelled` system traces (D183). */
+  readonly handoffId?: string
   /** Cumulative count of out-of-turn background activity updates since last turn for `member-background-activity`. */
   readonly count?: number
   /** Total out-of-turn activity duration in hours for `member-released-out-of-turn-cap`. */
@@ -1496,7 +1514,7 @@ export function buildGroupRoomDeltaResource(options: {
       }
     }
     if (entry.kind === 'system') {
-      if (entry.event === 'handoff-approved') {
+      if (entry.event === 'handoff-approved' || entry.event === 'handoff-queued' || entry.event === 'handoff-cancelled') {
         return {
           seq: entry.seq,
           kind: 'system',
@@ -1507,6 +1525,7 @@ export function buildGroupRoomDeltaResource(options: {
           target_name: entry.authorName,
           ...(entry.handoff?.fromName === undefined ? {} : { from_name: entry.handoff.fromName }),
           ...(entry.taskId === undefined ? {} : { task_id: entry.taskId }),
+          ...(entry.handoffId === undefined ? {} : { handoff_id: entry.handoffId }),
           ...(entry.summary === undefined ? {} : { summary: entry.summary }),
         }
       }
@@ -2765,6 +2784,7 @@ export class GroupRoomLog {
             chatId: draft.chatId,
             authorName: draft.authorName,
             ...(draft.summary === undefined || draft.summary.trim() === '' ? {} : { summary: clipChars(draft.summary.trim(), 240) }),
+            ...(draft.handoffId === undefined || draft.handoffId === '' ? {} : { handoffId: draft.handoffId }),
             ...(draft.count === undefined ? {} : { count: Math.max(1, Math.round(draft.count)) }),
             ...(draft.hours === undefined ? {} : { hours: Math.max(1, Math.round(draft.hours)) }),
             ...(draft.minutes === undefined ? {} : { minutes: Math.max(1, Math.round(draft.minutes)) }),
@@ -3598,6 +3618,8 @@ export function projectGroupHandoffs(
     resolvedBy?: GroupHandoffResolvedBy
     declineReason?: string
     createdAt: number
+    /** Reset anchor for 30-min pending expiry when a queued/failed handoff returns to `pending` (D183). */
+    pendingSince?: number
     updatedAt: number
   }>()
 
@@ -3645,6 +3667,8 @@ export function projectGroupHandoffs(
         delete prev.resolvedBy
         delete prev.policyId
         delete prev.reason
+        // D183: Returning a queued/failed handoff to `pending` restarts its 30-minute review TTL from now.
+        prev.pendingSince = Math.max(prev.pendingSince ?? 0, entry.at)
       }
       if (entry.sourceReplySeq !== undefined) prev.sourceReplySeq = entry.sourceReplySeq
       if (entry.taskId !== undefined) prev.taskId = entry.taskId
@@ -3711,6 +3735,7 @@ export function projectGroupHandoffs(
       ...(item.resolvedBy === undefined ? {} : { resolvedBy: item.resolvedBy }),
       ...(item.declineReason === undefined ? {} : { declineReason: item.declineReason }),
       createdAt: item.createdAt,
+      ...(item.pendingSince === undefined ? {} : { pendingSince: item.pendingSince }),
       updatedAt: item.updatedAt,
     })
   }
@@ -4020,11 +4045,14 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
         && ev !== 'member-closed-bg-work'
         && ev !== 'task-transferred'
         && ev !== 'session-rebuilt'
-        && ev !== 'handoff-approved')
+        && ev !== 'handoff-approved'
+        && ev !== 'handoff-queued'
+        && ev !== 'handoff-cancelled')
       || typeof raw['chatId'] !== 'string'
       || typeof raw['authorName'] !== 'string'
     ) return undefined
     const summary = typeof raw['summary'] === 'string' && raw['summary'].trim() !== '' ? raw['summary'].trim() : undefined
+    const handoffId = typeof raw['handoffId'] === 'string' && raw['handoffId'] !== '' ? raw['handoffId'] : undefined
     const count = typeof raw['count'] === 'number' && Number.isFinite(raw['count']) && raw['count'] > 0
       ? Math.round(raw['count'])
       : undefined
@@ -4049,6 +4077,7 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       chatId: raw['chatId'],
       authorName: raw['authorName'],
       ...(summary === undefined ? {} : { summary }),
+      ...(handoffId === undefined ? {} : { handoffId }),
       ...(count === undefined ? {} : { count }),
       ...(hours === undefined ? {} : { hours }),
       ...(minutes === undefined ? {} : { minutes }),
@@ -4381,7 +4410,7 @@ export function formatReadRoomPosts(
       }
     }
     if (entry.kind === 'system') {
-      if (entry.event === 'handoff-approved') {
+      if (entry.event === 'handoff-approved' || entry.event === 'handoff-queued' || entry.event === 'handoff-cancelled') {
         return {
           seq: entry.seq,
           kind: 'system',
@@ -4392,6 +4421,7 @@ export function formatReadRoomPosts(
           target_name: entry.authorName,
           ...(entry.handoff?.fromName === undefined ? {} : { from_name: entry.handoff.fromName }),
           ...(entry.taskId === undefined ? {} : { task_id: entry.taskId }),
+          ...(entry.handoffId === undefined ? {} : { handoff_id: entry.handoffId }),
           ...(entry.summary === undefined ? {} : { summary: entry.summary }),
         }
       }

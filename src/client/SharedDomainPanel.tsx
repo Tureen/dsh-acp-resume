@@ -2755,7 +2755,13 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                             ? t('decisionAutoReasonNoPolicy')
                             : effectiveAutoReason === 'require-approval'
                               ? t('decisionAutoReasonRequireApproval')
-                              : t('decisionAutoReasonNotTool')
+                              : effectiveAutoReason === 'target-stopped'
+                                ? t('decisionAutoReasonTargetStopped')
+                                : effectiveAutoReason === 'target-errored'
+                                  ? t('decisionAutoReasonTargetErrored')
+                                  : effectiveAutoReason === 'backend-unavailable'
+                                    ? t('decisionAutoReasonBackendUnavailable')
+                                    : t('decisionAutoReasonNotTool')
                     const fromBotId = memberBotIdByChatId?.get(h.fromChatId)
                     const toBotId = memberBotIdByChatId?.get(h.targetChatId)
                     const pairAlreadyAuto = fromBotId !== undefined && toBotId !== undefined && (groupPolicies ?? []).some(

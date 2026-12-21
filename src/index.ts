@@ -184,7 +184,7 @@ export interface Config {
   disposeGraceMs?: number
   /** Idle window (ms) after a settled chat turn before the chat's process is released. */
   idleTimeoutMs?: number
-  /** Silence window (ms) after the last turn activity before `listChats()` flags `inFlight.stuck = true` (default 8 minutes, 2.3.2). */
+  /** Silence window (ms) after the last turn activity before `listChats()` flags `inFlight.stuck = true` (default 8 minutes, 0 disables; 2.3.2 / D183). */
   stuckTurnMs?: number
   /** Optional live detection budget in milliseconds, shared by all backends when set. */
   probeTimeoutMs?: number
@@ -233,9 +233,9 @@ export interface Config {
   backendDefaults?: Record<string, BackendDefault>
 }
 
-type LiveField = 'idleTimeoutMs' | 'probeTimeoutMs' | 'defaultBackend' | 'allowUnverifiedBackends' | 'allowChatJobWait' | 'roles' | 'workflow' | 'backendDefaults'
+type LiveField = 'idleTimeoutMs' | 'stuckTurnMs' | 'probeTimeoutMs' | 'defaultBackend' | 'allowUnverifiedBackends' | 'allowChatJobWait' | 'roles' | 'workflow' | 'backendDefaults'
 type LiveConfig = Omit<Config, LiveField> & {
-  [K in LiveField]-?: { get(): K extends 'probeTimeoutMs' | 'defaultBackend' ? Config[K] : NonNullable<Config[K]> }
+  [K in LiveField]-?: { get(): K extends 'stuckTurnMs' | 'probeTimeoutMs' | 'defaultBackend' ? Config[K] : NonNullable<Config[K]> }
 }
 
 /** Default idle timeout before releasing an inactive ACP process (30 minutes; 1.9.4, up from 10 minutes). */
@@ -270,7 +270,7 @@ export const Config: z<Config, LiveConfig> = z.object({
   disposeEofGraceMs: z.number().default(DEFAULT_DISPOSE_EOF_GRACE_MS),
   disposeGraceMs: z.number().default(DEFAULT_DISPOSE_GRACE_MS),
   idleTimeoutMs: z.number().max(MAX_TIMER_DELAY_MS).default(DEFAULT_IDLE_TIMEOUT_MS).volatile(),
-  stuckTurnMs: z.number().min(1).max(MAX_TIMER_DELAY_MS).step(1),
+  stuckTurnMs: z.number().min(0).max(MAX_TIMER_DELAY_MS).step(1).volatile(),
   probeTimeoutMs: z.number().min(1).max(MAX_TIMER_DELAY_MS).step(1).volatile(),
   registryPath: z.string().default(''),
   backends: z.dict(z.object({
@@ -710,6 +710,10 @@ export function apply(ctx: Context, config: LiveConfig): void {
   assertPositiveFinite('disposeEofGraceMs', resolved.disposeEofGraceMs)
   assertPositiveFinite('disposeGraceMs', resolved.disposeGraceMs)
   assertPositiveFinite('idleTimeoutMs', resolved.idleTimeoutMs.get())
+  const stuckBudget = config.stuckTurnMs.get()
+  if (stuckBudget !== undefined && (!Number.isFinite(stuckBudget) || !Number.isInteger(stuckBudget) || stuckBudget < 0 || stuckBudget > MAX_TIMER_DELAY_MS)) {
+    throw new Error(`acp-resume: stuckTurnMs must be an integer between 0 and ${MAX_TIMER_DELAY_MS}, got ${stuckBudget}`)
+  }
   const budget = config.probeTimeoutMs.get()
   if (budget !== undefined) assertPositiveFinite('probeTimeoutMs', budget)
   if (resolved.registryPath !== '' && !isAbsolute(resolved.registryPath)) {
@@ -738,6 +742,10 @@ export function apply(ctx: Context, config: LiveConfig): void {
     if (fiber === ctx.fiber) {
       const live = candidate as ResolvedConfig
       assertPositiveFinite('idleTimeoutMs', live.idleTimeoutMs.get())
+      const liveStuck = live.stuckTurnMs.get()
+      if (liveStuck !== undefined && (!Number.isFinite(liveStuck) || !Number.isInteger(liveStuck) || liveStuck < 0 || liveStuck > MAX_TIMER_DELAY_MS)) {
+        throw new Error(`acp-resume: stuckTurnMs must be an integer between 0 and ${MAX_TIMER_DELAY_MS}, got ${liveStuck}`)
+      }
       if (live.workflow.get() && !live.roles.get()) throw new Error(WORKFLOW_REQUIRES_ROLES)
       const nextBackends = backendSpecs(ctx, live)
       validateDefault(live, nextBackends)
@@ -808,7 +816,7 @@ export function apply(ctx: Context, config: LiveConfig): void {
         backends,
         registryPath,
         get idleTimeoutMs() { return resolved.idleTimeoutMs.get() },
-        ...(resolved.stuckTurnMs === undefined ? {} : { stuckTurnMs: resolved.stuckTurnMs }),
+        get stuckTurnMs() { return resolved.stuckTurnMs.get() },
         backendDefaults: () => resolved.backendDefaults.get(),
         onWarn: message => { ctx.logger.warn(message) },
         dispatch: readiness,

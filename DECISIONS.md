@@ -2559,9 +2559,13 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 ### D182 · 轮次挂死检测、陈旧 `inFlight` 兜底与左列群组单优先级角标（2026-12-21，2.3.2）
 - **根因查证**：实测「评审官」40 分钟持续显示「运行中」并非 `finally` 漏清或 `prompt-handoff` 吞 `end_turn`（`chat.busy` 全路径仅 1 处设 `true` 并在 `finally` 无条件清零，`prompt-handoff` 竞态分支均可正常返回 `end_turn`），而是 `agy acp` 进程真仍在执行或挂起未返回 `end_turn`；客户端仅有「运行中」态而无挂死预警与一键高亮中止入口。
 - **决策**：
-  1. **8 分钟无事件挂死检测（永不自动杀进程）**：`DEFAULT_STUCK_TURN_MS = 8 * 60_000`（可选经 `Config.stuckTurnMs` / `PoolOptions.stuckTurnMs` 调整，旧配置省略时行为不变；设 8 分钟避免 `agy` 长思考误报）；`receiveEvent` 与 `receiveText` 持续刷新 `inFlightLastActivityAt`；`listChats()` 投影时若 `Date.now() - lastActivityAt >= stuckAfterMs` 则标 `inFlight.stuck = true`（`chatEqual` 纳入比较以确保轮询触发重渲染）。运行卡与顶栏成员条显示琥珀「疑似卡住 · N 分钟无响应」+ 高亮停止按钮（点击走既有 `stopTurn → close` 立即中止并清理挂死子进程），左列群组归入红点异常态。
+  1. **8 分钟无事件挂死检测（永不自动杀进程）**：`DEFAULT_STUCK_TURN_MS = 8 * 60_000`（`Config.stuckTurnMs` 设为 `volatile`，`min(0)` 支持 `0` 关闭并接入 `ProfileSettings` 与中英文 README，旧配置省略时默认 8 分钟；避免 `agy` 长思考误报）；`receiveEvent` 与 `receiveText` 持续刷新 `inFlightLastActivityAt`；`listChats()` 投影时若 `stuckAfterMs > 0 && Date.now() - lastActivityAt >= stuckAfterMs` 则标 `inFlight.stuck = true`（`chatEqual` 纳入比较以确保轮询触发重渲染）。运行卡与顶栏成员条显示琥珀「疑似卡住 · N 分钟无响应」+ 高亮停止按钮（点击走既有 `stopTurn → close` 立即中止并清理挂死子进程），左列群组归入红点异常态。
   2. **陈旧 `inFlight` 兜底**：`listChats()` 在 `liveChat.busy !== true` 时抑制脏 `inFlight` 投影并打一次性 `console.warn`，作为独立防线保留。
-  3. **左列群组单优先级角标**：群组行尾部信号槽收敛为互斥单槽，优先级 **红（异常 / 注意 / 疑似卡住）> 琥珀（待拍板计数）> 蓝（运行中）> 绿（未读完成）**，避免同一行同时堆叠多个圆点。
+  3. **左列群组单优先级角标**：群组行尾部信号槽收敛为互斥单槽，优先级 **红（异常 / 注意 / 疑似卡住）> 琥珀（待拍板计数）> 蓝（运行中）> 绿（未读完成）**，避免同一行同时堆叠多个圆点；红点 `title` 在同时存在待拍板项时附注「；另有 N 个待你拍板」。
+- **D183 复验修订（2026-12-21，2.3.2，同步覆盖 D174 交接排队）**：
+  - **M1 队列送达失败后继续派发**：`drainNextQueuedSend` 改为 `while (!this.disposed)` 循环（辅以 `drainingQueueChats` 与实时在途检查），队首交接在送达期遇高危重扫、`backend-unavailable` 或异常退回 `pending` 后立即继续派发下一条，不再卡死剩余干净交接；`readGroupPosts` 与前端 `GroupRoomView` 自动隐藏已退回/取消交接对应的陈旧 `handoff-queued` 痕迹。
+  - **M2 链式交接与群调用方延迟排空**：`PoolSendHooks` 新增 `deferQueueDrain?: true` 与 `flushDeferredQueueDrain(chatId)`；全部 4 处群轮调用方（`postToGroupRoom` / `postToGroupMember` / `approveGroupHandoff` / `retryGroupReply`）确保上一轮回复落盘并完成 `evaluateAutoApproveForSettledTurn` 后才排空目标队列，杜绝链式交接（`C → A` 排队期间 `A` 提议 `A → B`）或 D168 用户排队消息抢先唤醒 `A` 抹掉 `A → B` 的提议。
+  - **入队前整包预检、退回原因与取消留痕**：`approveGroupHandoff` 对策略批准在目标忙分支**先过 D176 M1 单源整包高危重扫**再抛 `target-busy` 入队（零虚假排队痕迹）；目标运行中被停止/报错熔断退回的交接记 `autoReason: 'target-stopped' | 'target-errored'` 并经 `ProjectedGroupHandoff.pendingSince` 重置 30 分钟 TTL；`cancelQueuedSend` 追加 `event: 'handoff-cancelled'` 系统痕迹（`已取消 <A> → <B> 的交接`）并清旧排队痕迹。
 
 ### D178 · ACP 会话原地升级为 Bot（2026-12-21，2.3.0，修订 D164，补注 D44 / D96 / D100）
 - **依据**：详见定稿设计文档 `docs/design/D178-PROMOTE-ACP-SESSION-TO-BOT.md`。1.x 会话与 2.0 Bot 共用同一套持久化表（`registry.json` 与 `turns/<chatId>.jsonl`），区别仅在是否绑定 `botId`。用户需要将长期积累上下文的 1.x ACP 会话原地升级为 Bot 并在 Bot 工作台持续直聊，同时保持入口收口在 ACP 管理面、Bot 列表默认不展示未升级的 1.x 会话。

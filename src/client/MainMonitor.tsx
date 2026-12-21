@@ -1361,11 +1361,16 @@ const GroupTreeRow = memo(function GroupTreeRow({
               const hasBlue = !hasRed && !hasAmber && dotState === 'ongoing'
               const hasGreen = !hasRed && !hasAmber && !hasBlue && unreadReply === true
               if (!hasRed && !hasAmber && !hasBlue && !hasGreen) return null
-              const redTitle = hasMemberStuck
+              const redBaseTitle = hasMemberStuck
                 ? t('workbenchGroupStuckTitle', { count: stuckCount })
                 : attentionCount > 0
                   ? t('workbenchGroupAttentionTitle', { count: attentionCount })
-                  : undefined
+                  : hasRed
+                    ? t('workbenchGroupErrorTitle')
+                    : undefined
+              const redTitle = redBaseTitle !== undefined && decisionCount > 0
+                ? `${redBaseTitle}${t('workbenchGroupRedExtraDecisions', { count: decisionCount })}`
+                : redBaseTitle
               return (
                 <span style={styles.groupRowSignals} data-group-signal-slot={group.id}>
                   {hasRed ? (
