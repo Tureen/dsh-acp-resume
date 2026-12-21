@@ -68,6 +68,7 @@ import type { BackendStatus } from '../backend-status.ts'
 import { formatServiceRestartCommand } from '../start-error.ts'
 import { partitionOwnerChats } from '../team-view.ts'
 import { CopyCommandRow } from './workbench-error.tsx'
+import { PromoteChatModal } from './WorkbenchModals.tsx'
 import { TeamRoleCard, TeamSection } from './TeamSection.tsx'
 import { panelActionError } from './chats-source.ts'
 import { DirectChatTopbarButton, unprovisionedRolesOf } from './DirectChatLauncher.tsx'
@@ -357,6 +358,8 @@ interface ChatCardProps {
   readonly onDelete: (chat: PanelChat) => void
   /** Delete the local record together with the remote session (D54); offered only when the backend declared `session/delete`. */
   readonly onDeleteRemote: (chat: PanelChat) => void
+  /** Promote this 1.x ACP chat in place to a persistent Bot (D178). */
+  readonly onPromote?: (chat: PanelChat) => void
   readonly onOpen: (chat: PanelChat) => void
   /** The panel tab is visible (D55); false pauses the card's animations like scrolling it out of view. */
   readonly animationsOn: boolean
@@ -934,7 +937,7 @@ function rowHint(t: PanelTranslate, chat: PanelChat, now: number): string {
  * tag, live elapsed or hybrid time, `⋯` menu; line 2 = single-line preview.
  * Per-chat settings live in ChatDetail rather than on every list card.
  */
-function ChatCard({ chat, now, pending, showRoleBadge = false, onRelease, onDelete, onDeleteRemote, onOpen, animationsOn, t }: ChatCardProps): ReactNode {
+function ChatCard({ chat, now, pending, showRoleBadge = false, onRelease, onDelete, onDeleteRemote, onPromote, onOpen, animationsOn, t }: ChatCardProps): ReactNode {
   const [menuOpen, setMenuOpen] = useState(false)
   const [cardRef, inView] = useInView<HTMLLIElement>()
   const short = shortChatId(chat.chatId)
@@ -948,6 +951,7 @@ function ChatCard({ chat, now, pending, showRoleBadge = false, onRelease, onDele
         : undefined
   const previewText = previewSource === undefined ? '' : cleanPreview(previewSource, { maxLines: 1, maxChars: 120 })
   const menuItems: MenuEntry[] = [
+    ...(onPromote !== undefined && chat.botId === undefined ? [{ id: 'promote', label: t('promoteChatMenu'), disabled: pending }] : []),
     { id: 'release', label: t(chat.inFlight !== undefined ? 'stopTurn' : 'releaseProcess'), disabled: pending || !chat.active },
     { type: 'separator', id: 'sep' },
     { id: 'delete', label: t('deleteRecord'), disabled: pending, danger: true },
@@ -994,7 +998,8 @@ function ChatCard({ chat, now, pending, showRoleBadge = false, onRelease, onDele
               items={menuItems}
               onSelect={(id) => {
                 setMenuOpen(false)
-                if (id === 'release') onRelease(chat)
+                if (id === 'promote') onPromote?.(chat)
+                else if (id === 'release') onRelease(chat)
                 else if (id === 'delete') onDelete(chat)
                 else if (id === 'delete-remote') onDeleteRemote(chat)
               }}
@@ -1049,7 +1054,7 @@ export function ChatsPanel(props: ChatsPanelProps): ReactNode {
   </PanelFeatureGate>
 }
 
-function ChatsPanelView({ useChats, useTabInfo, currentSessionId, openSettingsLink, backendStatus, workflowsFor, config, startChat, refresh, close, purge, selectTeam, restoreDispatcher, t }:
+function ChatsPanelView({ useChats, useTabInfo, currentSessionId, openSettingsLink, backendStatus, workflowsFor, config, startChat, refresh, close, purge, selectTeam, restoreDispatcher, promoteChat, openWorkbenchBot, t }:
   ChatsPanelProps & { config?: PanelFeatures }): ReactNode {
   const [switchingTeam, setSwitchingTeam] = useState(false)
   const [restoringPreset, setRestoringPreset] = useState(false)
@@ -1071,6 +1076,8 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, openSettingsLi
   const tabVisible = tab.visible !== false
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set())
   const [confirming, setConfirming] = useState<{ readonly chat: PanelChat; readonly kind: 'delete' | 'delete-remote' | 'release' } | undefined>(undefined)
+  const [promotingChat, setPromotingChat] = useState<PanelChat | undefined>(undefined)
+  const [promotedToast, setPromotedToast] = useState<{ readonly botId: string; readonly chatId: string; readonly name: string } | undefined>(undefined)
   const [actionError, setActionError] = useState<string | undefined>(undefined)
   // Outcome of a remote delete (D54): shown as a notice, not an error; cleared on the next action.
   const [remoteNotice, setRemoteNotice] = useState<string | undefined>(undefined)
@@ -1129,11 +1136,12 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, openSettingsLi
   }
   const deleteChat = (target: PanelChat): void => { setConfirming({ chat: target, kind: 'delete' }) }
   const deleteChatRemote = (target: PanelChat): void => { setConfirming({ chat: target, kind: 'delete-remote' }) }
+  const onPromoteCard = promoteChat === undefined ? undefined : (target: PanelChat) => { setPromotingChat(target) }
   const cards = (chats: readonly PanelChat[], showRoleBadge = false): ReactNode => (
     <ul style={styles.list}>
       {chats.map(chat => (
         <ChatCard key={chat.chatId} chat={chat} now={now} pending={pending.has(chat.chatId)} showRoleBadge={showRoleBadge} animationsOn={tabVisible} t={t}
-          onOpen={openChat} onRelease={releaseChat} onDelete={deleteChat} onDeleteRemote={deleteChatRemote} />
+          onOpen={openChat} onRelease={releaseChat} onDelete={deleteChat} onDeleteRemote={deleteChatRemote} onPromote={onPromoteCard} />
       ))}
     </ul>
   )
@@ -1217,6 +1225,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, openSettingsLi
       onRelease={releaseChat}
       onDelete={deleteChat}
       onDeleteRemote={deleteChatRemote}
+      onPromote={onPromoteCard}
       standaloneChats={[...activeStandalone, ...releasedStandalone]}
       animationsOn={tabVisible}
       t={t}
@@ -1240,6 +1249,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, openSettingsLi
                 onRelease={releaseChat}
                 onDelete={deleteChat}
                 onDeleteRemote={deleteChatRemote}
+                onPromote={onPromoteCard}
                 animationsOn={tabVisible}
                 t={t}
               />
@@ -1255,6 +1265,7 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, openSettingsLi
                 onRelease={releaseChat}
                 onDelete={deleteChat}
                 onDeleteRemote={deleteChatRemote}
+                onPromote={onPromoteCard}
               />
             )
           ))}
@@ -1332,6 +1343,38 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, openSettingsLi
         : null}
       {actionError === undefined ? null : <p role="alert" style={styles.error}>{actionError}</p>}
       {actionError === undefined && remoteNotice !== undefined ? <p role="status" style={styles.notice}>{remoteNotice}</p> : null}
+      {promotedToast !== undefined ? (
+        <div
+          role="status"
+          data-promote-success-banner=""
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            flexWrap: 'wrap',
+            padding: '7px 10px',
+            borderRadius: 8,
+            border: '0.5px solid var(--dsw-alias-border-l2)',
+            background: 'var(--dsw-alias-bg-layer-1)',
+            fontSize: FONT_SIZE_SMALL,
+            color: 'var(--dsw-alias-label-primary)',
+          }}
+        >
+          <span>{t('promoteChatSuccessToast', { name: promotedToast.name })}</span>
+          {openWorkbenchBot !== undefined ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              style={GHOST_LINK_STYLE}
+              data-promote-open-workbench=""
+              onClick={() => { openWorkbenchBot(promotedToast.botId, promotedToast.chatId) }}
+            >
+              {t('promoteChatGoWorkbench')}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       {snapshot.status === 'loading'
         ? (
           <>
@@ -1414,6 +1457,19 @@ function ChatsPanelView({ useChats, useTabInfo, currentSessionId, openSettingsLi
             }}>{t(releasing ? 'stopTurn' : deletingRemote ? 'remoteDeleteMenu' : 'delete')}</Button>
           </>
         )} />
+      {promoteChat !== undefined ? (
+        <PromoteChatModal
+          open={promotingChat !== undefined}
+          chat={promotingChat}
+          onPromote={async (chatId, input) => {
+            const res = await promoteChat(chatId, input)
+            setPromotedToast({ botId: res.bot.id, chatId: res.chat.chatId, name: res.bot.name })
+            refresh()
+          }}
+          onClose={() => { setPromotingChat(undefined) }}
+          t={t}
+        />
+      ) : null}
     </section>
   )
 }

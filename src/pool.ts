@@ -107,6 +107,7 @@ import {
   WORKBENCH_NAME_MAX_CHARS,
   type BotMemoryExcerptMeta,
   type BotProfile,
+  type BotPromotedFrom,
   type GroupAttentionNotice,
   type GroupContextProvider,
   type GroupContextSnapshot,
@@ -355,6 +356,45 @@ export class GroupRevisionMismatchError extends Error {
     this.expectedRevision = expectedRevision
     this.currentRevision = currentRevision
   }
+}
+
+/** Reason an ACP chat cannot be promoted in place to a persistent Bot (D178). */
+export type PromoteChatErrorReason = 'unknown-chat' | 'already-bot' | 'workflow-running' | 'invalid-input'
+
+/** Structured error thrown by {@link AcpSessionPool.promoteChatToBot} (D178). */
+export class PromoteChatError extends Error {
+  readonly reason: PromoteChatErrorReason
+  constructor(reason: PromoteChatErrorReason, message: string) {
+    super(`acp-resume: ${message}`)
+    this.name = 'PromoteChatError'
+    this.reason = reason
+  }
+}
+
+/** Thrown when adding a Bot whose existing session is still bound to a main session to a Group (D178 — group join deferred to D179). */
+export class OwnerBoundBotGroupError extends Error {
+  readonly reason = 'owner-bound' as const
+  readonly botId: string
+  constructor(botId: string, botName?: string) {
+    super(`acp-resume: ${botName ? `「${botName}」` : '该 Bot '}仍关联主会话，暂不可入群`)
+    this.name = 'OwnerBoundBotGroupError'
+    this.botId = botId
+  }
+}
+
+/** Input for {@link AcpSessionPool.promoteChatToBot} (D178). */
+export interface PromoteChatToBotInput {
+  readonly name: string
+  readonly purpose?: string
+  readonly avatar?: string
+}
+
+/** Result of {@link AcpSessionPool.promoteChatToBot} (D178). */
+export interface PromoteChatToBotResult {
+  readonly bot: BotProfile
+  readonly chat: PooledChatInfo
+  /** Workspace role name unbound from the owner's roster on promotion, if any. */
+  readonly unboundRole?: string
 }
 
 /** Reason a human-approved Group Room handoff cannot proceed (D104 / D116). */
@@ -1171,6 +1211,23 @@ function sanitizeBotProfile(raw: unknown): BotProfile | undefined {
   const defaultCwd = typeof rec['defaultCwd'] === 'string' && rec['defaultCwd'].trim() !== '' ? rec['defaultCwd'] : undefined
   const avatar = sanitizeBotAvatar(rec['avatar'])
   const forkedFrom = typeof rec['forkedFrom'] === 'string' && SAFE_ENTITY_ID_PATTERN.test(rec['forkedFrom']) ? rec['forkedFrom'] : undefined
+  let promotedFrom: BotPromotedFrom | undefined
+  const rawPromoted = rec['promotedFrom']
+  if (typeof rawPromoted === 'object' && rawPromoted !== null && !Array.isArray(rawPromoted)) {
+    const pRec = rawPromoted as Record<string, unknown>
+    const pChatId = pRec['chatId']
+    const pAt = pRec['at']
+    if (typeof pChatId === 'string' && pChatId.trim() !== '' && typeof pAt === 'number' && Number.isFinite(pAt)) {
+      const pLabel = typeof pRec['label'] === 'string' && pRec['label'].trim() !== ''
+        ? Array.from(pRec['label'].trim()).slice(0, 80).join('')
+        : undefined
+      promotedFrom = {
+        chatId: pChatId.trim(),
+        ...(pLabel === undefined ? {} : { label: pLabel }),
+        at: pAt,
+      }
+    }
+  }
   return {
     id,
     name,
@@ -1182,6 +1239,7 @@ function sanitizeBotProfile(raw: unknown): BotProfile | undefined {
     ...(defaultCwd === undefined ? {} : { defaultCwd }),
     ...(avatar === undefined ? {} : { avatar }),
     ...(forkedFrom === undefined ? {} : { forkedFrom }),
+    ...(promotedFrom === undefined ? {} : { promotedFrom }),
     createdAt,
     updatedAt,
   }
@@ -1435,6 +1493,15 @@ class ChatRegistry implements RosterStore {
     const next = this.bots().filter(existing => existing.id !== bot.id)
     next.push(bot)
     this.write({ ...this.file, bots: next })
+  }
+
+  /** Atomically persist a promoted Bot profile and its updated RegistryEntry in one registry write (D178). */
+  promoteChat(bot: BotProfile, entry: RegistryEntry): void {
+    const nextBots = this.bots().filter(existing => existing.id !== bot.id)
+    nextBots.push(bot)
+    const nextSessions = this.file.sessions.filter(existing => existing.chatId !== entry.chatId)
+    nextSessions.push(entry)
+    this.write({ ...this.file, bots: nextBots, sessions: nextSessions })
   }
 
   removeBot(botId: string): void {
@@ -1983,6 +2050,9 @@ export class AcpSessionPool {
 
   /** Owner claimed by the creating DSH session, including for released chats. */
   chatOwner(chatId: string): string | undefined { return this.registry.get(chatId)?.ownerSessionId }
+
+  /** Persistent Bot id bound to this chat, if any (D100 / D178). */
+  chatBotId(chatId: string): string | undefined { return this.registry.get(chatId)?.botId }
 
   /** Bind to this turn only. A viewer arriving late reads the turn's timeline as it stands. */
   subscribeLive(chatId: string): LiveSubscription {
@@ -3799,6 +3869,101 @@ export class AcpSessionPool {
     return bot
   }
 
+  /** Whether `chatId` (or its bound workspace role) is currently participating in an active `acp_workflow` run (D178). */
+  isChatInRunningWorkflow(chatId: string): boolean {
+    const entry = this.registry.get(chatId)
+    const owner = entry?.ownerSessionId
+    if (owner === undefined || owner === '') return false
+    const runs = this.runningWorkflows.get(owner)
+    if (runs === undefined || runs.size === 0) return false
+    const binding = this.roster.bindingOf(chatId, owner)
+    for (const run of runs.values()) {
+      for (const step of run.steps) {
+        for (const member of step.members) {
+          if (member.chatId === chatId) return true
+          if (binding !== undefined && member.role === binding.role) return true
+        }
+      }
+    }
+    return false
+  }
+
+  /**
+   * Promote an existing 1.x ACP chat (ownerless, quick direct, or owner-bound) IN PLACE to a persistent Bot (D178).
+   * - Preserves `chatId`, `remoteSessionId`, `cwd`, `backend`, `command`, `args`, `turns/<chatId>.jsonl`, and
+   *   `ownerSessionId` (so D99 read-only main-session bridge stays intact; group join for owner-bound Bots stays
+   *   blocked until D179).
+   * - Does NOT spawn a new session (`startBotChat`), does NOT interrupt an in-flight `acp_chat_send` / D17 job.
+   * - Unbinds any workspace role roster slot so `acp_team_list` returns that role to `not provisioned`.
+   * - Refuses chats currently participating in an active `acp_workflow` run.
+   */
+  promoteChatToBot(chatId: string, input: PromoteChatToBotInput): PromoteChatToBotResult {
+    this.assertLive()
+    const entry = this.registry.get(chatId)
+    if (entry === undefined) {
+      throw new PromoteChatError('unknown-chat', `unknown chat ${chatId}`)
+    }
+    if (entry.botId !== undefined && entry.botId !== '') {
+      throw new PromoteChatError('already-bot', `chat ${chatId} is already a Bot`)
+    }
+    if (this.isChatInRunningWorkflow(chatId)) {
+      throw new PromoteChatError('workflow-running', '该会话正在运行工作流，请等待当前工作流结束后再升级为 Bot')
+    }
+    let name: string
+    let purpose: string
+    try {
+      name = normalizeSingleLineText(input.name, 'bot name', WORKBENCH_NAME_MAX_CHARS)
+      if (name.includes('/')) {
+        throw new Error('acp-resume: bot name must not contain "/"')
+      }
+      purpose = input.purpose === undefined
+        ? ''
+        : normalizeMultilineText(input.purpose, 'bot purpose', BOT_PURPOSE_MAX_CHARS)
+    } catch (error: unknown) {
+      throw new PromoteChatError('invalid-input', error instanceof Error ? error.message.replace(/^acp-resume:\s*/i, '') : 'invalid bot fields')
+    }
+    const avatar = sanitizeBotAvatar(input.avatar)
+    const owner = entry.ownerSessionId
+    const binding = this.roster.bindingOf(chatId, owner)
+    const originLabelRaw = binding?.role ?? entry.label ?? entry.title
+    const originLabel = originLabelRaw !== undefined && originLabelRaw.trim() !== ''
+      ? Array.from(originLabelRaw.trim()).slice(0, 80).join('')
+      : undefined
+    const now = Date.now()
+    const bot: BotProfile = {
+      id: generateEntityId('bot'),
+      name,
+      purpose,
+      ...(entry.backend === undefined ? {} : { backend: entry.backend }),
+      defaultCwd: entry.cwd,
+      ...(avatar === undefined ? {} : { avatar }),
+      promotedFrom: {
+        chatId,
+        ...(originLabel === undefined ? {} : { label: originLabel }),
+        at: now,
+      },
+      createdAt: now,
+      updatedAt: now,
+    }
+    const isOwnerless = owner === undefined || owner === ''
+    const updatedEntry: RegistryEntry = {
+      ...entry,
+      botId: bot.id,
+      label: name,
+      ...(isOwnerless ? { direct: true as const } : {}),
+    }
+    this.registry.promoteChat(bot, updatedEntry)
+    if (binding !== undefined) {
+      this.roster.removeChat(chatId)
+    }
+    const chat = this.chatInfo(chatId)!
+    return {
+      bot,
+      chat,
+      ...(binding === undefined ? {} : { unboundRole: binding.role }),
+    }
+  }
+
   /** Update a persistent Bot profile and optionally overwrite its `MEMORY.md`. Workspace (`defaultCwd`) is immutable after creation (D100 A5). */
   updateBot(botId: string, patch: UpdateBotInput): BotProfile {
     this.assertLive()
@@ -3881,6 +4046,7 @@ export class AcpSessionPool {
       ...(defaultCwd === undefined ? {} : { defaultCwd }),
       ...(avatar === undefined ? {} : { avatar }),
       ...(existing.forkedFrom === undefined ? {} : { forkedFrom: existing.forkedFrom }),
+      ...(existing.promotedFrom === undefined ? {} : { promotedFrom: existing.promotedFrom }),
       createdAt: existing.createdAt,
       updatedAt: Date.now(),
     }
@@ -4106,6 +4272,10 @@ export class AcpSessionPool {
     const entry = this.registry.get(chatId)
     if (entry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
     if (entry.ownerSessionId !== undefined && entry.ownerSessionId !== '') {
+      if (entry.botId !== undefined && entry.botId !== '') {
+        const botName = this.registry.getBot(entry.botId)?.name
+        throw new OwnerBoundBotGroupError(entry.botId, botName)
+      }
       throw new Error('acp-resume: chats bound to a main session cannot join a workbench group')
     }
     if (entry.direct !== true) {
@@ -4470,13 +4640,17 @@ export class AcpSessionPool {
       }
     }
 
-    // No eligible existing session: record why a fresh session was created and any skipped chatId for full provenance.
+    // D178: An owner-bound Bot (e.g. promoted from a main-session 1.x chat with `ownerSessionId` kept)
+    // MUST be rejected explicitly rather than silently spawning a blank fresh session (group join deferred to D179).
     const skipped = botChats[0]
+    if (skipped !== undefined && skipped.ownerSessionId !== undefined && skipped.ownerSessionId !== '') {
+      throw new OwnerBoundBotGroupError(bot.id, bot.name)
+    }
+
+    // No eligible existing session: record why a fresh session was created and any skipped chatId for full provenance.
     const joinSkipReason: 'no-existing-session' | 'owner-bound' | 'non-direct' = skipped === undefined
       ? 'no-existing-session'
-      : (skipped.ownerSessionId !== undefined && skipped.ownerSessionId !== '')
-        ? 'owner-bound'
-        : 'non-direct'
+      : 'non-direct'
     const chatId = (await this.startBotChat(botId, { ...(options.signal === undefined ? {} : { signal: options.signal }) })).chatId
     const updated = this.addGroupMember(groupId, chatId, options.roleHint, {
       ...(skipped === undefined ? {} : { joinedFromChatId: skipped.chatId }),

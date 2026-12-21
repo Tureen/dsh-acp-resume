@@ -29,7 +29,7 @@ import { openOrRevealHostPath, readWorkbenchFile, resolveWorkbenchPath, Workbenc
 import type { LiveFrame } from './live-buffer.js'
 import type { BackendSelectableOptions, ChatOptions } from './chat-options.js'
 import type { PermissionRequestResolver } from './permission-request.js'
-import { GroupAmbiguousMentionError, GroupBotDuplicateError, GroupFileSteerUnsupportedError, GroupFileUnsupportedBackendError, GroupHandoffError, GroupHostUnavailableError, GroupImageSteerUnsupportedError, GroupImageUnsupportedBackendError, GroupRevisionMismatchError, GroupUnknownMentionError, GroupUserAskError, QueuedSendLimitError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHandoffErrorReason, type GroupHostUnavailableReason, type GroupMemberAvailability, type PooledChatInfo, type QueuedDropNotice, type QueuedSendReason, type QueuedSendSummary, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
+import { GroupAmbiguousMentionError, GroupBotDuplicateError, GroupFileSteerUnsupportedError, GroupFileUnsupportedBackendError, GroupHandoffError, GroupHostUnavailableError, GroupImageSteerUnsupportedError, GroupImageUnsupportedBackendError, GroupRevisionMismatchError, GroupUnknownMentionError, GroupUserAskError, OwnerBoundBotGroupError, PromoteChatError, QueuedSendLimitError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHandoffErrorReason, type GroupHostUnavailableReason, type GroupMemberAvailability, type PooledChatInfo, type PromoteChatErrorReason, type PromoteChatToBotInput, type PromoteChatToBotResult, type QueuedDropNotice, type QueuedSendReason, type QueuedSendSummary, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
 import type { PostSteerStatus } from './group-steer-states.js'
 import { GroupFileError, GroupImageError, parseBotMemory, type BotMemoryExcerptMeta, type BotMemorySections, type BotProfile, type GroupAttentionNotice, type GroupPostFile, type GroupPostImage, type GroupRecord, type GroupRoomEntry, type GroupSystemNotice, type GroupUserPost, type ProjectedGroupHandoff, type ProjectedGroupUserAsk } from './bot-group-store.js'
 import type { PanelFeatures } from './panel-features.js'
@@ -79,6 +79,10 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'acp-resume/start-failed': Partial<StartErrorDetails>
     /** Workbench write rejected because caller is not an authenticated owner peer or target is not a standalone workbench chat (D96). */
     'acp-resume/workbench-forbidden': { readonly chatId?: string; readonly reason: 'owner-required' | 'not-workbench-chat' }
+    /** In-place ACP chat promotion to persistent Bot rejected (D178). */
+    'acp-resume/promote-failed': { readonly chatId: string; readonly reason: PromoteChatErrorReason }
+    /** Adding an owner-bound promoted Bot to a Group rejected until D179 (D178). */
+    'acp-resume/owner-bound-bot': { readonly reason: 'owner-bound'; readonly botId?: string; readonly chatId?: string }
     /** Unmentioned group post refused because the group's Main Bot is unavailable/busy/deleted/removed (D100 A2, D31 safe). */
     'acp-resume/host-unavailable': { readonly reason: GroupHostUnavailableReason; readonly hostName?: string }
     /** Group post rejected because it exceeds GROUP_POST_MAX_CHARS (D100). */
@@ -1475,6 +1479,36 @@ export class AcpResumePanelService extends TypertRemoteService {
     }
   }
 
+  /**
+   * Promote an existing 1.x ACP chat IN PLACE to a persistent Bot (D178).
+   * Preserves `chatId`, `remoteSessionId`, `cwd`, `turns/<chatId>.jsonl`, and `ownerSessionId`.
+   */
+  @Remote
+  promoteChatToBot(chatId: string, input: PromoteChatToBotInput): PromoteChatToBotResult {
+    this.requireOwnerPrincipal()
+    if (typeof chatId !== 'string' || chatId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: chatId must be a non-empty string', {})
+    }
+    if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: promote input must be an object', {})
+    }
+    try {
+      return this.pool.promoteChatToBot(chatId.trim(), {
+        name: input.name,
+        ...(input.purpose === undefined ? {} : { purpose: input.purpose }),
+        ...(input.avatar === undefined ? {} : { avatar: input.avatar }),
+      })
+    } catch (error: unknown) {
+      if (error instanceof PromoteChatError) {
+        throw new RemoteError('acp-resume/promote-failed', error.message, {
+          chatId: chatId.trim(),
+          reason: error.reason,
+        })
+      }
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not promote chat to bot', {})
+    }
+  }
+
   /** Create a workbench Group (ownerless direct members only, D100). */
   @Remote
   workbenchCreateGroup(input: CreateGroupInput): GroupRecord {
@@ -1560,6 +1594,9 @@ export class AcpResumePanelService extends TypertRemoteService {
     try {
       return this.pool.projectGroup(this.pool.addGroupMember(groupId, id, typeof roleHint === 'string' ? roleHint : undefined))
     } catch (error: unknown) {
+      if (error instanceof OwnerBoundBotGroupError) {
+        throw new RemoteError('acp-resume/owner-bound-bot', error.message, { reason: 'owner-bound', botId: error.botId, chatId: id })
+      }
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not add member to group', {})
     }
   }
@@ -2008,6 +2045,9 @@ export class AcpResumePanelService extends TypertRemoteService {
         ...(res.joinSkipReason === undefined ? {} : { joinSkipReason: res.joinSkipReason }),
       }
     } catch (error: unknown) {
+      if (error instanceof OwnerBoundBotGroupError) {
+        throw new RemoteError('acp-resume/owner-bound-bot', error.message, { reason: 'owner-bound', botId: error.botId })
+      }
       if (error instanceof GroupBotDuplicateError) throw new RemoteError('gateway/bad-request', error.message, {})
       throw this.mapStartError(error)
     }
@@ -2681,15 +2721,20 @@ export class AcpResumePanelService extends TypertRemoteService {
   }
 
   /**
-   * Authorize a write or settings read in the isolated standalone workbench scope (D96):
-   * requires a Gateway-certified owner peer AND a durable chat that has NO DSH owner and IS direct.
-   * Any session-owned chat (dispatched or right-sidebar direct) and any legacy unowned non-direct
-   * chat is rejected fail-closed.
+   * Authorize a write or settings read in the workbench direct-chat scope (D96 / D178):
+   * requires a Gateway-certified owner peer AND either:
+   * - a durable standalone workbench chat (`!ownerSessionId && direct`), OR
+   * - an explicitly promoted persistent Bot chat (`botId` set, even when `ownerSessionId` is kept per D178).
+   * Un-promoted session-owned chats and legacy unowned non-direct chats remain rejected fail-closed.
    */
   private workbenchChat(chatId: unknown): string {
     this.requireOwnerPrincipal()
     const id = this.knownChat(chatId)
-    if (this.pool.chatOwner(id) !== undefined || !this.pool.isDirect(id)) {
+    const isStandaloneWorkbench = this.pool.chatOwner(id) === undefined && this.pool.isDirect(id)
+    const isPromotedBot = !isStandaloneWorkbench
+      && typeof (this.pool as { chatBotId?: (chatId: string) => string | undefined }).chatBotId === 'function'
+      && this.pool.chatBotId(id) !== undefined
+    if (!isStandaloneWorkbench && !isPromotedBot) {
       throw new RemoteError('acp-resume/workbench-forbidden', `acp-resume: chat ${id} is not a standalone workbench chat`, {
         chatId: id,
         reason: 'not-workbench-chat',

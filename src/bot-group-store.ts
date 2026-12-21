@@ -180,6 +180,13 @@ export interface BotMemoryExcerptMeta {
   readonly at?: number
 }
 
+/** Provenance metadata recorded when a legacy 1.x ACP chat is promoted in place to a Bot (D178, D6 additive). */
+export interface BotPromotedFrom {
+  readonly chatId: string
+  readonly label?: string
+  readonly at: number
+}
+
 /** Persistent Bot identity stored in `registry.json` (`bots` optional section, D6/D100/1.9.3). */
 export interface BotProfile {
   readonly id: string
@@ -197,6 +204,8 @@ export interface BotProfile {
   readonly avatar?: string
   /** Source Bot id when this Bot was forked to join another group (D106, D6 additive). */
   readonly forkedFrom?: string
+  /** Source 1.x ACP chat metadata when this Bot was promoted in place (D178, D6 additive). */
+  readonly promotedFrom?: BotPromotedFrom
   readonly createdAt: number
   readonly updatedAt: number
 }

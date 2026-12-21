@@ -276,6 +276,11 @@ function describeWorkspaceForList(pool: AcpSessionPool, ownerSessionId: string, 
   return `workspace team ${active.id}: roles: ${roles}${templates}${otherPart}`
 }
 
+/** D178: Once an ACP chat is promoted in place to a persistent Bot, 1.x model tools must refuse further calls. */
+function promotedBotError(chatId: string): Error {
+  return new Error(`chat ${chatId} 已是 Bot，请在「Bot 群组」工作台直聊，主会话 acp_chat_* 工具不再对其生效`)
+}
+
 /** The team list tool's name for a chat tool prefix (`acp_team_list` by default). */
 export function teamListName(toolPrefix: string): string {
   return `${toolPrefix.replace(/chat_$/, '')}team_list`
@@ -538,6 +543,7 @@ export function chatSendTool(
   const preflight = (target: Target, cwd: string | undefined): void => {
     if (target.kind === 'role') pool.assertRoleSendable(target.role, target.context, cwd, target.instance)
     else if (!pool.knows(target.chatId)) throw unknownChatError(toolPrefix, target.chatId)
+    else if (pool.chatBotId(target.chatId) !== undefined) throw promotedBotError(target.chatId)
   }
   const sendTo = (target: Target, message: string, signal: AbortSignal, hooks: PoolSendHooks, options: RoleSendOptions = {}): Promise<PoolSendResult> =>
     target.kind === 'role'
@@ -763,9 +769,11 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
       const ownerSessionId = exec.agent?.id
       // Headless calls have no DSH session identity, so filtering would make a
       // misleading empty list. Normal model calls always use strict ownership.
+      // D178: Exclude chats promoted to persistent Bots (`botId` set).
+      const nonBotChats = pool.listChats().filter(chat => chat.botId === undefined || chat.botId === '')
       const chats = ownerSessionId === undefined
-        ? pool.listChats()
-        : pool.listChats().filter(chat => chat.ownerSessionId === ownerSessionId)
+        ? nonBotChats
+        : nonBotChats.filter(chat => chat.ownerSessionId === ownerSessionId)
       const now = Date.now()
       const workspaceDir = roles === undefined || exec.agent === undefined ? undefined : roles.workspaceDirFor(exec.agent)
       const activeTeamId = workspaceDir === undefined || ownerSessionId === undefined
@@ -824,6 +832,7 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
       }
       const chatId = target.chatId
       if (!pool.knows(chatId)) throw unknownChat(chatId)
+      if (pool.chatBotId(chatId) !== undefined) throw promotedBotError(chatId)
       if (args.purge === true) {
         await pool.remove(chatId)
         return { text: `chat ${chatId} released and its record deleted` }
@@ -871,6 +880,7 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
         throw new Error(`${who} has no chat in this session, so it has no turn to steer; use ${toolPrefix}send`)
       }
       if (!pool.knows(chatId)) throw unknownChat(chatId)
+      if (pool.chatBotId(chatId) !== undefined) throw promotedBotError(chatId)
       let result
       try {
         result = await pool.steer(chatId, args.message)
@@ -925,6 +935,7 @@ export function chatStaticTools(pool: AcpSessionPool, toolPrefix: string, backen
         throw new Error(`${who} has no chat in this session, so it has no turn to stop`)
       }
       if (!pool.knows(chatId)) throw unknownChat(chatId)
+      if (pool.chatBotId(chatId) !== undefined) throw promotedBotError(chatId)
       const result = await pool.stopTurn(chatId)
       if (!result.stopped) return { text: `chat ${chatId} has no turn in flight; nothing was stopped`, stopped: false }
       return {

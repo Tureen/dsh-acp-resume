@@ -10,7 +10,7 @@
  */
 
 import type { PanelTranslate } from './locales.ts'
-import type { ChatsSnapshot, Observable, PanelChat, PanelPresetFallback, PanelTeamState, PanelUsage, StartChatOptions, StartChatResult } from './face.ts'
+import type { ChatsSnapshot, Observable, PanelChat, PanelPresetFallback, PanelPromoteChatInput, PanelPromoteChatResult, PanelTeamState, PanelUsage, StartChatOptions, StartChatResult } from './face.ts'
 import { listSnapshotEqual, presetFallbackEqual, teamStateEqual } from './snapshot-equal.ts'
 import { formatWorkbenchActionError, hasStructuredStartError } from './workbench-error-format.ts'
 
@@ -36,7 +36,7 @@ export type PanelMethod =
   | 'list' | 'close' | 'purge' | 'turns' | 'turn' | 'usage' | 'workflows'
   | 'chatOptions' | 'setChatModel' | 'setChatEffort'
   | 'teamRoles' | 'teamState' | 'setTeam' | 'presetStatus' | 'restoreDispatcher'
-  | 'send' | 'steer' | 'start'
+  | 'send' | 'steer' | 'start' | 'promoteChatToBot'
   | 'workbenchStart' | 'workbenchSend' | 'workbenchSteer' | 'workbenchCancelQueued' | 'workbenchAckQueuedDrop' | 'workbenchStopChat' | 'workbenchResetChatSession' | 'workbenchClose' | 'workbenchPurge'
   | 'workbenchChatOptions' | 'workbenchSetChatModel' | 'workbenchSetChatEffort' | 'workbenchBackendOptions'
   | 'workbenchState' | 'workbenchGroupPosts'
@@ -609,6 +609,17 @@ export class ChatsSource implements Observable<ChatsSnapshot> {
     try {
       const result = await callPanel(this.rpc, 'workbenchPurge', { chatId, ...(remote === true ? { remote: true } : {}) })
       return typeof result === 'object' && result !== null ? result as { readonly remote?: 'deleted' | 'already-gone' } : {}
+    } finally {
+      this.quietPolls = 0
+      if (!this.disposed && this.listeners.size > 0 && this.currentInterval !== this.intervalMs) this.arm(this.intervalMs)
+      void this.refresh()
+    }
+  }
+
+  /** Promote an existing 1.x ACP chat in place to a persistent Bot (D178). */
+  async promoteChatToBot(chatId: string, input: PanelPromoteChatInput): Promise<PanelPromoteChatResult> {
+    try {
+      return await callPanel(this.rpc, 'promoteChatToBot', { chatId, input }) as PanelPromoteChatResult
     } finally {
       this.quietPolls = 0
       if (!this.disposed && this.listeners.size > 0 && this.currentInterval !== this.intervalMs) this.arm(this.intervalMs)

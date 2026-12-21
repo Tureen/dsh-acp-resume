@@ -344,22 +344,19 @@ describe('D164 · Join-group modal clarity & legacy pre-group history visibility
     })
     view2.unmount()
 
-    // Quick direct chat "Convert to Bot & add" -> CreateBotModal MUST explicitly disclose fresh session & untouched quick-direct history
+    // D178 revision of D164: CreateBotModal no longer shows the legacy fresh-session quick-direct disclaimer
+    // (quick-direct conversion now promotes IN PLACE via PromoteChatModal preserving the existing session).
     const view3 = render(
       <CreateBotModal
         open
         initialName="临时排查对话"
         initialCwd="/tmp"
-        convertingQuickDirectName="临时排查对话"
         onCreate={async () => {}}
         onClose={() => {}}
         t={t}
       />,
     )
-    const notice = view3.container.querySelector('[data-convert-quick-direct-notice]')
-    expect(notice).not.toBeNull()
-    expect(notice!.textContent).toContain('新建')
-    expect(notice!.textContent).toContain('原快速直聊')
+    expect(view3.container.querySelector('[data-convert-quick-direct-notice]')).toBeNull()
     view3.unmount()
   })
 

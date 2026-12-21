@@ -85,6 +85,14 @@ export function formatWorkbenchActionError(error: unknown, t: PanelTranslate): W
     : undefined
   const details = readStartErrorDetails(error)
   const reason = details?.reason
+  if (code === 'acp-resume/owner-bound-bot') {
+    return { summary: t('botOwnerBoundNoGroup') }
+  }
+  if (code === 'acp-resume/promote-failed') {
+    const rawReason: unknown = typeof details === 'object' && details !== null ? Reflect.get(details as object, 'reason') : undefined
+    if (rawReason === 'workflow-running') return { summary: t('promoteChatWorkflowRunningError') }
+    if (rawReason === 'already-bot') return { summary: t('promoteChatAlreadyBotError') }
+  }
   const rawDetail = typeof details?.detail === 'string' && details.detail.trim() !== ''
     ? details.detail.trim()
     : (error instanceof Error && error.message.trim() !== ''

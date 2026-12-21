@@ -61,6 +61,7 @@ import {
   CreateBotModal,
   CreateGroupModal,
   GroupSettingsModal,
+  PromoteChatModal,
   type ConvertibleQuickDirect,
   type EligibleGroupCandidate,
 } from './WorkbenchModals.tsx'
@@ -100,7 +101,7 @@ import {
   shortOwner,
   type MenuEntry,
 } from './panel-chrome.tsx'
-import { formatHybridTime } from './panel-time.ts'
+import { formatHybridTime, formatTurnTimeTitle } from './panel-time.ts'
 import { shortenDisplayPath } from './path-display.ts'
 import type {
   BackendSelectableOptions,
@@ -203,6 +204,8 @@ export interface MainMonitorWorkbenchActions {
   readonly appendBotMemory?: (botId: string, note: string, meta?: PanelMemoryExcerptMeta) => Promise<{ readonly content: string; readonly truncated: boolean; readonly droppedExcerpts?: number }>
   readonly startBotChat?: (botId: string, options?: { readonly cwd?: string }) => Promise<StartChatResult>
   readonly deleteBot?: (botId: string) => Promise<void>
+  /** Promote an existing 1.x / quick-direct chat IN PLACE to a persistent Bot (D178 / D164 revision). */
+  readonly promoteChat?: (chatId: string, input: import('./face.ts').PanelPromoteChatInput) => Promise<import('./face.ts').PanelPromoteChatResult>
   readonly createGroup?: (input: { readonly name: string; readonly defaultCwd?: string; readonly hostChatId?: string; readonly members?: readonly { readonly chatId: string; readonly roleHint?: string }[] }) => Promise<PanelGroupRecord>
   readonly updateGroup?: (groupId: string, patch: { readonly name?: string; readonly defaultCwd?: string | null; readonly hostChatId?: string; readonly handoffPolicies?: readonly PanelGroupHandoffPolicy[] }) => Promise<PanelGroupRecord>
   /** Report live viewing + composer-draft presence heartbeat for `auto-when-viewing` handoff policy (D174). */
@@ -1784,12 +1787,48 @@ function BotDetailSubbar({
     ? groups.find(g => g.id === currentChat.groupId)
     : undefined
   const isUngrouped = currentGroup === undefined && !groups.some(g => g.members.some(m => m.chatId === currentChat.chatId))
+  const isOwnerBound = currentChat.ownerSessionId !== undefined && currentChat.ownerSessionId !== ''
+  const promotedFrom = bot.promotedFrom
 
-  if (!isUngrouped && botChats.length <= 1 && (currentGroup === undefined || hideGroupButton)) return null
+  if (!isUngrouped && !isOwnerBound && promotedFrom === undefined && botChats.length <= 1 && (currentGroup === undefined || hideGroupButton)) return null
 
   return (
     <div style={styles.botSubbar} data-bot-header-bar={bot.id}>
-      {isUngrouped ? (
+      {promotedFrom !== undefined ? (
+        <div
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            fontSize: FONT_SIZE_SMALL,
+            color: 'var(--dsw-alias-label-secondary)',
+          }}
+          data-bot-promoted-origin={bot.id}
+        >
+          <span>
+            {promotedFrom.label !== undefined && promotedFrom.label.trim() !== ''
+              ? t('botPromotedFromLabel', { name: promotedFrom.label })
+              : t('botPromotedFromUnnamed')}
+          </span>
+          <MetaDot style={META_DOT_COMPACT_STYLE} />
+          <span title={formatTurnTimeTitle(t, { at: promotedFrom.at }, now || Date.now())}>
+            {formatHybridTime(t, promotedFrom.at, now || Date.now())}
+          </span>
+        </div>
+      ) : null}
+      {isOwnerBound ? (
+        <span
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            fontSize: FONT_SIZE_SMALL,
+            color: 'var(--dsw-alias-state-warn-primary)',
+          }}
+          data-bot-owner-bound-banner={bot.id}
+        >
+          {t('botOwnerBoundNoGroup')}
+        </span>
+      ) : isUngrouped ? (
         <div
           style={{
             display: 'inline-flex',
@@ -1903,6 +1942,18 @@ type MainSelection = PersistedMainSelection
 
 export { MONITOR_SELECTION_STORAGE_KEY, WORKBENCH_SELECTION_STORAGE_KEY }
 
+/** Custom window event fired when an external 1.x surface jumps straight to a promoted Bot (D178). */
+const WORKBENCH_SELECT_BOT_EVENT = 'dsh-acp-resume:select-bot'
+
+/** Persist selection and notify any mounted MainMonitor to focus a specific Bot (D178). */
+export function selectWorkbenchBot(botId: string, chatId: string): void {
+  const next: MainSelection = { kind: 'bot', botId, chatId }
+  saveMainSelection(WORKBENCH_SELECTION_STORAGE_KEY, next)
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(WORKBENCH_SELECT_BOT_EVENT, { detail: next }))
+  }
+}
+
 const EMPTY_OWNER_GROUPS: readonly MonitorOwnerGroup[] = []
 const EMPTY_OWNER_TITLES: ReadonlyMap<string, string | undefined> = new Map()
 
@@ -1937,16 +1988,19 @@ function MainMonitorView({
   )
   const chatsById = useMemo(() => new Map(ordered.map(c => [c.chatId, c])), [ordered])
   const botsById = useMemo(() => new Map(bots.map(b => [b.id, b])), [bots])
+  // D178: Promoted Bots retain `ownerSessionId` while remaining Bots in the workbench; map ALL `botId`-bound
+  // chats here so clicking an owner-bound promoted Bot opens its existing `chatId` (while un-promoted owned chats
+  // remain 100% excluded by `ownerlessOrdered`).
   const chatsByBotId = useMemo(() => {
     const map = new Map<string, PanelChat[]>()
-    for (const chat of ownerlessOrdered) {
-      if (chat.botId === undefined) continue
+    for (const chat of ordered) {
+      if (chat.botId === undefined || chat.botId === '') continue
       const list = map.get(chat.botId)
       if (list === undefined) map.set(chat.botId, [chat])
       else list.push(chat)
     }
     return map
-  }, [ownerlessOrdered])
+  }, [ordered])
 
   const { groupMemberChatIds, groupedBotIds } = useMemo(() => {
     const chatIds = new Set<string>()
@@ -1996,6 +2050,17 @@ function MainMonitorView({
     setSelectionState(next)
     saveMainSelection(selectionStorageKey, next)
   }, [selectionStorageKey])
+  useEffect(() => {
+    if (typeof window === 'undefined' || !d100Enabled) return
+    const onSelectBot = (event: Event): void => {
+      const detail = (event as CustomEvent<MainSelection>).detail
+      if (detail?.kind === 'bot' && typeof detail.botId === 'string') {
+        setSelection(detail)
+      }
+    }
+    window.addEventListener(WORKBENCH_SELECT_BOT_EVENT, onSelectBot)
+    return () => { window.removeEventListener(WORKBENCH_SELECT_BOT_EVENT, onSelectBot) }
+  }, [d100Enabled, setSelection])
   const [releasedOpen, setReleasedOpen] = useState(false)
   const [otherOpen, setOtherOpen] = useState(false)
   const [groupOpenOverrides, setGroupOpenOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map())
@@ -2034,14 +2099,17 @@ function MainMonitorView({
   const [quickStartError, setQuickStartError] = useState<string | undefined>(undefined)
   const [botStarting, setBotStarting] = useState(false)
 
-  // Modal states & trigger focus restoration (Rubric H + Round-2 #4/#9 + D101-B convert quick direct).
+  // Modal states & trigger focus restoration (Rubric H + Round-2 #4/#9 + D178/D164 in-place quick-direct promotion).
   const [createBotModal, setCreateBotModal] = useState<{
     readonly open: boolean
     readonly forGroup?: PanelGroupRecord
     readonly initialName?: string
     readonly initialCwd?: string
-    readonly convertingQuickDirectName?: string
   }>({ open: false })
+  const [promotingQuickDirect, setPromotingQuickDirect] = useState<{
+    readonly chat: PanelChat
+    readonly forGroup?: PanelGroupRecord
+  } | undefined>(undefined)
   const [createGroupOpen, setCreateGroupOpen] = useState(false)
   const [settingsBotId, setSettingsBotId] = useState<string | undefined>(undefined)
   const [settingsGroupId, setSettingsGroupId] = useState<string | undefined>(undefined)
@@ -2213,17 +2281,20 @@ function MainMonitorView({
     return map
   }, [chatsById, groups])
 
-  // D101-B §5.3 + F04 / D192B ②: List ALL Bots (zero bare `chat-*` direct chats).
-  // Bots already in other groups are kept visible with `otherGroupNames` and added via `addGroupBot` (group-dedicated session).
+  // D101-B §5.3 + F04 / D192B ② + D178: List ALL Bots (zero bare `chat-*` direct chats).
+  // Owner-bound promoted Bots are listed as disabled with explicit `disabledReason` (group join deferred to D179).
   const eligibleGroupCandidates = useMemo<readonly EligibleGroupCandidate[]>(() => {
     const result: EligibleGroupCandidate[] = []
     for (const bot of bots) {
-      const primary = chatsByBotId.get(bot.id)?.[0]
-      if (primary === undefined || !isWorkbenchChat(primary)) continue
+      const botChats = chatsByBotId.get(bot.id) ?? []
+      const primary = botChats[0]
+      if (primary === undefined) continue
+      const isOwnerBound = primary.ownerSessionId !== undefined && primary.ownerSessionId !== ''
+      if (!isOwnerBound && !isWorkbenchChat(primary)) continue
       const inGroups = groupsByBotId.get(bot.id) ?? []
       // When `addGroupBot` is unavailable (legacy mock fixtures), fall back to ungrouped-only.
       if (inGroups.length > 0 && workbench?.addGroupBot === undefined) continue
-      const ungroupedChats = (chatsByBotId.get(bot.id) ?? []).filter(c => c.groupId === undefined && isWorkbenchChat(c))
+      const ungroupedChats = botChats.filter(c => c.groupId === undefined && isWorkbenchChat(c))
       const primaryUngrouped = ungroupedChats[0]
       result.push({
         chatId: primary.chatId,
@@ -2231,15 +2302,17 @@ function MainMonitorView({
         cwd: primary.cwd,
         ...(primary.backendDisplay === undefined ? {} : { backendDisplay: primary.backendDisplay }),
         botId: bot.id,
+        ...(isOwnerBound ? { disabledReason: t('botOwnerBoundNoGroup') } : {}),
         ...(inGroups.length > 0 ? { otherGroupNames: inGroups.map(g => g.name) } : {}),
-        ...(inGroups.length === 0 ? {
+        ...(!isOwnerBound && inGroups.length === 0 ? {
           running: primaryUngrouped?.inFlight !== undefined,
           hasExistingSession: primaryUngrouped !== undefined,
         } : {}),
       })
     }
+    result.sort((a, b) => Number(a.disabledReason !== undefined) - Number(b.disabledReason !== undefined))
     return result
-  }, [bots, chatsByBotId, groupsByBotId, workbench?.addGroupBot])
+  }, [bots, chatsByBotId, groupsByBotId, t, workbench?.addGroupBot])
 
   // D101-B §5.3: Non-zombie ungrouped quick-direct chats offered as "Convert to Bot & add".
   const convertibleQuickDirects = useMemo<readonly ConvertibleQuickDirect[]>(() => {
@@ -2291,11 +2364,12 @@ function MainMonitorView({
       }
     } else if (selection?.kind === 'chat') {
       const chat = chatsById.get(selection.chatId)
-      if (chat !== undefined && (!d100Enabled || chat.ownerSessionId === undefined || chat.ownerSessionId.trim() === '')) {
+      const isKnownBotChat = chat !== undefined && chat.botId !== undefined && botsById.has(chat.botId)
+      if (chat !== undefined && (!d100Enabled || isKnownBotChat || chat.ownerSessionId === undefined || chat.ownerSessionId.trim() === '')) {
         const fromGroupId = selection.fromGroupId !== undefined && groups.some(g => g.id === selection.fromGroupId)
           ? selection.fromGroupId
           : undefined
-        if (d100Enabled && chat.botId !== undefined && botsById.has(chat.botId)) {
+        if (d100Enabled && isKnownBotChat && chat.botId !== undefined) {
           return {
             kind: 'bot',
             botId: chat.botId,
@@ -2334,7 +2408,8 @@ function MainMonitorView({
         ? botsById.has(selection.botId)
         : (() => {
             const chat = chatsById.get(selection.chatId)
-            return chat !== undefined && (!d100Enabled || chat.ownerSessionId === undefined || chat.ownerSessionId.trim() === '')
+            const isKnownBotChat = chat !== undefined && chat.botId !== undefined && botsById.has(chat.botId)
+            return chat !== undefined && (!d100Enabled || isKnownBotChat || chat.ownerSessionId === undefined || chat.ownerSessionId.trim() === '')
           })()
     if (!exists) {
       saveMainSelection(selectionStorageKey, activeSelection)
@@ -2350,8 +2425,15 @@ function MainMonitorView({
       ? activeSelection.chatId
       : undefined
   const selected = selectedChatId !== undefined ? chatsById.get(selectedChatId) : undefined
+  // D178: Promoted owner-bound Bots belong to the workbench, so include `botId`-bound chats in running counts & anchor.
+  const workbenchOrdered = useMemo(
+    () => (d100Enabled
+      ? ordered.filter(c => c.ownerSessionId === undefined || c.ownerSessionId.trim() === '' || (c.botId !== undefined && c.botId !== '' && botsById.has(c.botId)))
+      : ordered),
+    [botsById, d100Enabled, ordered],
+  )
   const optimisticOnlyRunning = optimisticRunningIds.filter(id => chatsById.get(id)?.inFlight === undefined).length
-  const runningCount = ownerlessOrdered.filter(chat => chat.inFlight !== undefined).length + optimisticOnlyRunning
+  const runningCount = workbenchOrdered.filter(chat => chat.inFlight !== undefined).length + optimisticOnlyRunning
   const totalCount = d100Enabled ? bots.length : ownerlessOrdered.length
   const now = snapshot.fetchedAt ?? 0
 
@@ -2367,7 +2449,7 @@ function MainMonitorView({
       }
     }
     const out: RunningBotAnchorItem[] = []
-    for (const chat of ownerlessOrdered) {
+    for (const chat of workbenchOrdered) {
       const inf = chat.inFlight
       if (inf === undefined) continue
       const memberGroup = groupByMemberChat.get(chat.chatId)
@@ -2390,7 +2472,7 @@ function MainMonitorView({
       })
     }
     return out
-  }, [botsById, d100Enabled, groups, ownerlessOrdered])
+  }, [botsById, d100Enabled, groups, workbenchOrdered])
 
   const handleSelectRunningAnchor = useCallback((item: RunningBotAnchorItem) => {
     if (item.groupId !== undefined && groupRoomSourceFor !== undefined && workbench?.postGroupMessage !== undefined) {
@@ -2760,7 +2842,8 @@ function MainMonitorView({
   }
 
   const selectedOwner = selected?.ownerSessionId
-  const selectedIsWorkbench = isWorkbenchChat(selected) && workbench !== undefined
+  const selectedIsPromotedBot = selected !== undefined && selected.botId !== undefined && selected.botId !== ''
+  const selectedIsWorkbench = (isWorkbenchChat(selected) || selectedIsPromotedBot) && workbench !== undefined
   const watchScope = selectedIsWorkbench || selectedGroup !== undefined ? WORKBENCH_WATCH_SCOPE : selectedOwner
   const follow = useCallback((chatId: string, startedAt: number, listener: (view: LiveView) => void) => {
     if (!followTurn || watchScope === undefined) return () => {}
@@ -2978,19 +3061,26 @@ function MainMonitorView({
     </nav>
   ) : undefined
 
-  // P1-3 + F04 + S1 (D107): Fold low-frequency Bot actions into `ChatDetailBody`'s top-right `⋯` menu.
+  // P1-3 + F04 + S1 (D107) + D178: Fold low-frequency Bot actions into `ChatDetailBody`'s top-right `⋯` menu.
   // Private-chat entry is removed (D107: Bots belong to their group; ungrouped Bots show "Join group").
+  // Owner-bound promoted Bots disable "Join group" with explicit reason until D179.
   const botExtraMenuEntries = useMemo<readonly MenuEntry[] | undefined>(() => {
     if (selectedBot === undefined || selected === undefined || workbench === undefined) return undefined
+    const isOwnerBound = selected.ownerSessionId !== undefined && selected.ownerSessionId !== ''
     const joinedGroupIds = new Set((groupsByBotId.get(selectedBot.id) ?? []).map(g => g.id))
     const canJoinMore = workbench.addGroupBot !== undefined || joinedGroupIds.size === 0
     const joinableGroups = groups.filter(g => !joinedGroupIds.has(g.id))
     const joinSubmenu: MenuEntry[] = joinableGroups.length === 0
       ? [{ id: 'bot:join-none', label: t('workbenchBotNoGroups'), disabled: true }]
       : joinableGroups.map(g => ({ id: `bot:join:${g.id}`, label: g.name }))
+    const joinEntry: MenuEntry | undefined = !canJoinMore
+      ? undefined
+      : isOwnerBound
+        ? { id: 'bot:join-owner-bound', label: `${t('workbenchBotJoinGroup')}（${t('botOwnerBoundNoGroup')}）`, disabled: true }
+        : { id: 'bot:join-group', label: t('workbenchBotJoinGroup'), submenu: joinSubmenu }
     return [
       { id: 'bot:new-session', label: t('workbenchBotNewSession'), disabled: botStarting },
-      ...(canJoinMore ? [{ id: 'bot:join-group', label: t('workbenchBotJoinGroup'), submenu: joinSubmenu }] : []),
+      ...(joinEntry === undefined ? [] : [joinEntry]),
       { id: 'bot:settings', label: t('workbenchBotSettings') },
     ]
   }, [botStarting, groups, groupsByBotId, selected, selectedBot, t, workbench])
@@ -3585,7 +3675,6 @@ function MainMonitorView({
             open={createBotModal.open}
             initialName={createBotModal.initialName}
             initialCwd={createBotModal.initialCwd ?? createBotModal.forGroup?.defaultCwd}
-            convertingQuickDirectName={createBotModal.convertingQuickDirectName}
             backendStatus={backendStatus}
             readBackendOptions={workbench.readBackendOptions}
             pickDirectory={pickDirectory}
@@ -3593,12 +3682,37 @@ function MainMonitorView({
             onClose={() => { setCreateBotModal({ open: false }); restoreFocusTrigger() }}
             t={t}
           />
+          {workbench.promoteChat !== undefined ? (
+            <PromoteChatModal
+              open={promotingQuickDirect !== undefined}
+              chat={promotingQuickDirect?.chat}
+              onPromote={async (chatId, input) => {
+                const res = await workbench.promoteChat!(chatId, input)
+                const targetGroup = promotingQuickDirect?.forGroup
+                setPromotingQuickDirect(undefined)
+                if (targetGroup !== undefined && workbench.addGroupBot !== undefined) {
+                  await workbench.addGroupBot(targetGroup.id, res.bot.id)
+                  setSelection({ kind: 'group', groupId: targetGroup.id })
+                } else {
+                  setSelection({ kind: 'bot', botId: res.bot.id, chatId: res.chat.chatId })
+                }
+                void workbenchState?.refresh()
+              }}
+              onClose={() => { setPromotingQuickDirect(undefined); restoreFocusTrigger() }}
+              t={t}
+            />
+          ) : null}
           <CreateGroupModal
             open={createGroupOpen}
             candidates={eligibleGroupCandidates}
             convertibleQuickDirects={convertibleQuickDirects}
             onConvertQuickDirect={chat => {
-              setCreateBotModal({ open: true, initialName: chat.name, initialCwd: chat.cwd, convertingQuickDirectName: chat.name })
+              const fullChat = chatsById.get(chat.chatId)
+              if (fullChat !== undefined && workbench.promoteChat !== undefined) {
+                setPromotingQuickDirect({ chat: fullChat })
+              } else {
+                setCreateBotModal({ open: true, initialName: chat.name, initialCwd: chat.cwd })
+              }
             }}
             pickDirectory={pickDirectory}
             onCreate={handleCreateGroup}
@@ -3725,7 +3839,12 @@ function MainMonitorView({
               convertibleQuickDirects={convertibleQuickDirects}
               onConvertQuickDirect={(chat, group) => {
                 setSettingsGroupId(undefined)
-                setCreateBotModal({ open: true, forGroup: group, initialName: chat.name, initialCwd: chat.cwd, convertingQuickDirectName: chat.name })
+                const fullChat = chatsById.get(chat.chatId)
+                if (fullChat !== undefined && workbench.promoteChat !== undefined) {
+                  setPromotingQuickDirect({ chat: fullChat, forGroup: group })
+                } else {
+                  setCreateBotModal({ open: true, forGroup: group, initialName: chat.name, initialCwd: chat.cwd })
+                }
               }}
               pickDirectory={pickDirectory}
               onUpdate={async (groupId, patch) => {
