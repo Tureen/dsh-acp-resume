@@ -34,10 +34,12 @@ export interface PanelQueuedSend {
   readonly images?: readonly PanelGroupPostImage[]
   readonly files?: readonly PanelGroupPostFile[]
   readonly queuedAt: number
-  readonly reason: 'attachment-steer-unsupported' | 'steer-unsupported'
+  readonly reason: 'attachment-steer-unsupported' | 'steer-unsupported' | 'handoff-target-busy'
   readonly viaFocus?: true
   /** The already-written post this item re-delivers after its steer failed (D173). */
   readonly fromPostSeq?: number
+  /** Policy-approved handoff waiting for busy target Bot to settle before delivery (2.3.2). */
+  readonly fromHandoffId?: string
 }
 
 /** Steer outcome of one target of one group post. Mirrors host `PostSteerStatus` (D173). */
@@ -99,6 +101,7 @@ export interface PanelChat {
     readonly handoffRootPostSeq?: number
     readonly phase?: 'tool' | 'thought' | 'reply'
     readonly lastActivityAt?: number
+    readonly stuck?: true
   }
   /** Chat backend identity (`default` or a configured name); absent with an older host. */
   readonly backend?: string
@@ -255,6 +258,7 @@ export type PanelGroupHandoffState =
   | 'approved'
   | 'bot-declined'
   | 'ignored'
+  | 'cancelled'
   | 'handled-directly'
   | 'superseded'
   | 'target-unavailable'
@@ -266,6 +270,15 @@ export type PanelGroupHandoffOrigin = 'tool' | 'text-fallback'
 
 export type PanelGroupHandoffApprovalMode = 'manual' | 'auto-policy'
 
+export type PanelGroupHandoffPolicyDenyReason =
+  | 'not-pending'
+  | 'not-tool'
+  | 'risk-flagged'
+  | 'loop-detected'
+  | 'no-policy'
+  | 'require-approval'
+  | 'max-hops'
+
 export type PanelGroupHandoffOutcome = 'pending' | 'completed' | 'failed'
 
 export type PanelGroupHandoffReasonCode =
@@ -273,6 +286,7 @@ export type PanelGroupHandoffReasonCode =
   | 'user-manual-approved'
   | 'policy-approved'
   | 'user-ignored'
+  | 'user-cancelled'
   | 'user-woke'
   | 'bot-claimed'
   | 'bot-declined'
@@ -307,6 +321,8 @@ export interface PanelGroupHandoff {
   readonly hopCount?: number
   readonly policyId?: string
   readonly riskFlag?: true
+  readonly autoReason?: PanelGroupHandoffPolicyDenyReason
+  readonly autoMaxHops?: number
   readonly state: PanelGroupHandoffState
   readonly outcome?: PanelGroupHandoffOutcome
   readonly approvedPostSeq?: number

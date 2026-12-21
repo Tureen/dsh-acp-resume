@@ -501,16 +501,6 @@ export function apply(ctx: Context): void {
           void room?.domain?.refresh()
           return res
         },
-        reportPresence: async (groupId, presence) => {
-          const res = await callPanel(scope.connection.rpc, 'workbenchReportPresence', { groupId, presence }) as { readonly autoApprovedCount: number }
-          if (res?.autoApprovedCount > 0) {
-            void workbenchState.refresh()
-            const room = groupRooms.get(groupId)
-            void room?.refresh()
-            void room?.domain?.refresh()
-          }
-          return res
-        },
         addGroupMember: async (groupId, chatId, roleHint) => {
           const res = await callPanel(scope.connection.rpc, 'workbenchAddGroupMember', { groupId, chatId, ...(roleHint === undefined ? {} : { roleHint }) }) as PanelGroupRecord
           void source.refresh()

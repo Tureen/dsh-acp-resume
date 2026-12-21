@@ -358,13 +358,13 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
       ]
       for (const sc of scenarios) {
         mode = sc
-        pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false })
         await pool.postToGroupRoom(group.id, `@架构师 测高危通道 ${sc}`)
         await flushAsync(80)
         expect(wakesBySession.get('rem-2'), `Bot B must NOT be auto-woken for ${sc}`).toBeUndefined()
         const pending = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
         expect(pending, `scenario ${sc} must stay pending`).toHaveLength(1)
         expect(pending[0]!.riskFlag, `scenario ${sc} must mark riskFlag=true`).toBe(true)
+        expect(pending[0]!.autoReason, `scenario ${sc} must persist autoReason=risk-flagged`).toBe('risk-flagged')
         pool.ignoreGroupHandoff(group.id, pending[0]!.handoffId)
         if (sc === 'board-delete') {
           pool.clearGroupBoard(group.id, chatA)
@@ -376,20 +376,13 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
     }
   })
 
-  it('H2: sending a message cancels deferral; clearing without sending approves; source Bot busy blocks re-eval; @source supersedes; switching away clears deferral; UI submitting prevents race', async () => {
+  it('H2 (2.3.2 D174 revision): @source direct mention still supersedes a pending handoff; configured pair auto-approves without presence/draft gating', async () => {
     const dir = makeTempDir('d175-h2-')
     let grantA: { url: string; token: string } | undefined
     let shouldPropose = true
-    let holdA: (() => void) | undefined
 
     const { pool, bridge, wakesBySession } = makePoolWithBridge(dir, async (sid) => {
       if (sid === 'rem-1') {
-        if (holdA !== undefined) {
-          await new Promise<void>(resolve => {
-            const prev = holdA
-            holdA = () => { prev?.(); resolve() }
-          })
-        }
         if (shouldPropose) {
           await mcpCall(grantA!.url, grantA!.token, 'propose_handoff', {
             target: '构建师',
@@ -406,16 +399,33 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
     try {
       const botA = pool.createBot({ name: '架构师', defaultCwd: dir })
       const botB = pool.createBot({ name: '构建师', defaultCwd: dir })
-      const botC = pool.createBot({ name: '测试员', defaultCwd: dir })
       const chatA = (await pool.startBotChat(botA.id)).chatId
       const chatB = (await pool.startBotChat(botB.id)).chatId
-      const chatC = (await pool.startBotChat(botC.id)).chatId
       const group = pool.createGroup({
-        name: 'H2暂缓群',
+        name: 'H2覆盖群',
         defaultCwd: dir,
         hostChatId: chatA,
-        members: [{ chatId: chatA }, { chatId: chatB }, { chatId: chatC }],
+        members: [{ chatId: chatA }, { chatId: chatB }],
       })
+      grantA = await bridge.issueGroup(chatA)
+
+      // Without auto policy, A→B stays pending; then `@架构师` supersedes it cleanly!
+      shouldPropose = true
+      await pool.postToGroupRoom(group.id, '@架构师 出一版')
+      await flushAsync(80)
+      const ho = pool.getGroupDomain(group.id).handoffs.find(h => h.state === 'pending')!
+      expect(ho).toBeDefined()
+      expect(ho.autoReason).toBe('no-policy')
+
+      shouldPropose = false
+      await pool.postToGroupRoom(group.id, '@架构师 别交给构建师，你自己做')
+      await flushAsync(80)
+      const afterMentionA = pool.getGroupDomain(group.id).handoffs.find(h => h.handoffId === ho.handoffId)!
+      expect(afterMentionA.state).toBe('superseded')
+      expect(afterMentionA.reason).toBe('author-completed')
+      expect(wakesBySession.get('rem-2')).toBeUndefined()
+
+      // Once policy is enabled, A→B auto-approves immediately with ZERO presence calls!
       pool.updateGroup(group.id, {
         handoffPolicies: [{
           id: 'hp-ab',
@@ -426,87 +436,8 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
           enabled: true,
         }],
       })
-      grantA = await bridge.issueGroup(chatA)
-
-      // Mutation ①: typing defers A→B → user ACTUALLY sends a message (@测试员 or plain message) → clears deferral → stays `pending`!
       shouldPropose = true
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: true })
-      await pool.postToGroupRoom(group.id, '@架构师 出一版')
-      await flushAsync(80)
-      expect(pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')).toHaveLength(1)
-
-      shouldPropose = false
-      await pool.postToGroupRoom(group.id, '@测试员 先等下我确认件事')
-      await flushAsync(60)
-      const afterSendPresence = pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false })
-      expect(afterSendPresence.autoApprovedCount).toBe(0)
-      expect(wakesBySession.get('rem-2')).toBeUndefined()
-      const stillPending1 = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
-      expect(stillPending1).toHaveLength(1)
-      pool.ignoreGroupHandoff(group.id, stillPending1[0]!.handoffId)
-
-      // Mutation ④: typing defers A→B → user sends `@架构师 别交给构建师，你自己做` → A→B immediately `superseded`!
-      shouldPropose = true
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: true })
-      await pool.postToGroupRoom(group.id, '@架构师 第二版')
-      await flushAsync(80)
-      const ho4 = pool.getGroupDomain(group.id).handoffs.find(h => h.state === 'pending')!
-      expect(ho4).toBeDefined()
-
-      shouldPropose = false
-      await pool.postToGroupRoom(group.id, '@架构师 别交给构建师，你自己做')
-      await flushAsync(80)
-      const afterMentionA = pool.getGroupDomain(group.id).handoffs.find(h => h.handoffId === ho4.handoffId)!
-      expect(afterMentionA.state).toBe('superseded')
-      expect(afterMentionA.reason).toBe('direct-mention')
-      expect(wakesBySession.get('rem-2')).toBeUndefined()
-
-      // Mutation ③: source Bot A is busy when draft is cleared → NOT auto-approved!
-      shouldPropose = true
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: true })
-      await pool.postToGroupRoom(group.id, '@架构师 第三版')
-      await flushAsync(80)
-      expect(pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')).toHaveLength(1)
-
-      // Make source Bot A busy without clearing deferral via `postToGroupRoom` (simulating a direct mid-turn or race)
-      shouldPropose = false
-      holdA = () => {}
-      const directBusy = pool.send(chatA, 'keep A busy')
-      await flushAsync(20)
-      const resWhileBusy = pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false })
-      expect(resWhileBusy.autoApprovedCount).toBe(0)
-      expect(wakesBySession.get('rem-2')).toBeUndefined()
-      const releaseA = holdA
-      holdA = undefined
-      releaseA?.()
-      await directBusy
-      const pendingBusy = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
-      expect(pendingBusy).toHaveLength(1)
-      pool.ignoreGroupHandoff(group.id, pendingBusy[0]!.handoffId)
-
-      // Mutation ⑤ (kills "delete clear-on-switch"): typing defers A→B → user switches away (`viewing: false`)
-      // → returns (`viewing: true, composerHasDraft: false`) → MUST NOT surprise auto-approve!
-      shouldPropose = true
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: true })
-      await pool.postToGroupRoom(group.id, '@架构师 切群测试')
-      await flushAsync(80)
-      expect(pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')).toHaveLength(1)
-      pool.reportGroupPresence(group.id, { viewing: false, composerHasDraft: true })
-      const returnRes = pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false })
-      expect(returnRes.autoApprovedCount).toBe(0)
-      expect(wakesBySession.get('rem-2')).toBeUndefined()
-      const pendingReturn = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
-      expect(pendingReturn).toHaveLength(1)
-      pool.ignoreGroupHandoff(group.id, pendingReturn[0]!.handoffId)
-
-      // Mutation ②: typing defers A→B → user clears draft WITHOUT sending → immediately auto-approves!
-      shouldPropose = true
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: true })
-      await pool.postToGroupRoom(group.id, '@架构师 删空草稿测试')
-      await flushAsync(80)
-      expect(pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')).toHaveLength(1)
-      const clearOnlyRes = pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false })
-      expect(clearOnlyRes.autoApprovedCount).toBe(1)
+      await pool.postToGroupRoom(group.id, '@架构师 自动放行版')
       await flushAsync(80)
       expect(wakesBySession.get('rem-2')).toBe(1)
     } finally {
@@ -515,9 +446,7 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
     }
   })
 
-  it('H2 (UI): GroupRoomView keeps composerHasDraft=true while onPostMessage is in-flight so optimistic draft clear never races ahead of postToGroupRoom', async () => {
-    const focusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
-    const reportPresence = vi.fn(async () => ({ autoApprovedCount: 0 }))
+  it('H2 (UI, 2.3.2 D174 revision): GroupRoomView clears draft optimistically on Send without needing presence reporting', async () => {
     let resolvePost: (() => void) | undefined
     const onPostMessage = vi.fn(async () => {
       await new Promise<void>(resolve => { resolvePost = resolve })
@@ -557,33 +486,21 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
         onPostMessage={onPostMessage}
         onOpenChat={() => {}}
         onOpenGroupSettings={() => {}}
-        onReportPresence={reportPresence}
         t={t}
       />,
     )
 
     const textarea = view.container.querySelector<HTMLTextAreaElement>('textarea')!
     fireEvent.change(textarea, { target: { value: '别交给 B，我自己处理' } })
-    expect(reportPresence).toHaveBeenLastCalledWith('grp-h2-ui', { viewing: true, composerHasDraft: true })
-    reportPresence.mockClear()
-
-    // Click Send: optimistic draft clear empties textarea IMMEDIATELY, yet `composerHasDraft` MUST NOT flip false while onPostMessage is pending!
     const sendBtn = view.container.querySelector<HTMLButtonElement>('[data-room-send]')!
     fireEvent.click(sendBtn)
     expect(textarea.value).toBe('')
     expect(onPostMessage).toHaveBeenCalledTimes(1)
-    expect(reportPresence).not.toHaveBeenCalledWith('grp-h2-ui', { viewing: true, composerHasDraft: false })
 
-    // Once onPostMessage settles, `submitting` becomes false and presence reports `composerHasDraft: false` safely AFTER host cleared deferral!
     await act(async () => {
       resolvePost?.()
     })
-    await waitFor(() => {
-      expect(reportPresence).toHaveBeenLastCalledWith('grp-h2-ui', { viewing: true, composerHasDraft: false })
-    })
-
     view.unmount()
-    focusSpy.mockRestore()
   })
 
   it('M1: async wake failure reverts task ownership & rolls back to pending; manual approve genuinely wakes B, re-transfers task, and clears card; policy notice says 按策略移交', async () => {
@@ -641,7 +558,6 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
       taskId = pool.getGroupDomain(group.id).tasks[0]!.id
 
       // Policy auto-approves, then async wake to B fails!
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false })
       await pool.postToGroupRoom(group.id, '@架构师 推进登录任务并交接')
       await flushAsync(100)
 
@@ -760,18 +676,8 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
         ],
       })
 
-      // L1: Wall-clock rollback (`lastPresenceAt` 1 hour in the future) → NOT viewing → stays `pending`!
+      // L3: Auto-handoff twice (no presence needed in 2.3.2) → disable policy ("关闭免批") → notice vanishes → re-enable same pair → count resets to 0 & starts at 1!
       scenario = 'clock-and-l3'
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false }, Date.now() + 3_600_000)
-      await pool.postToGroupRoom(group.id, '@BotA 墙钟回拨测试')
-      await flushAsync(80)
-      expect(wakesBySession.get('rem-2')).toBeUndefined()
-      const clockPending = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
-      expect(clockPending).toHaveLength(1)
-      pool.ignoreGroupHandoff(group.id, clockPending[0]!.handoffId)
-
-      // L3: Auto-handoff twice → disable policy ("关闭免批") → notice vanishes → re-enable same pair → count resets to 0 & starts at 1!
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false })
       await pool.postToGroupRoom(group.id, '@BotA 首次自动')
       await flushAsync(80)
       await pool.postToGroupRoom(group.id, '@BotA 二次自动')
@@ -789,7 +695,6 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
         ],
       })
       expect(pool.getGroupDomain(group.id).attentionNotices.filter(n => n.kind === 'auto-handoff')).toHaveLength(0)
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false })
       await pool.postToGroupRoom(group.id, '@BotA 重配后首次')
       await flushAsync(80)
       const reAddedNotices = pool.getGroupDomain(group.id).attentionNotices.filter(n => n.kind === 'auto-handoff')
@@ -799,7 +704,6 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
       // L4: Target Bot settles with `stopReason: 'error'` → NOT counted as auto-handoff success; surfaces `auto-handoff-failed`!
       scenario = 'l4-error'
       l4FailB = true
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false })
       await pool.postToGroupRoom(group.id, '@BotA 目标报错测试')
       await flushAsync(100)
       const l4Notices = pool.getGroupDomain(group.id).attentionNotices
@@ -818,7 +722,6 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
           { id: 'p-de2', fromBotId: botD.id, toBotId: botE.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true },
         ],
       })
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false })
       await pool.postToGroupRoom(group.id, '@BotA L2五跳链')
       await waitFor(() => {
         expect(pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')).toHaveLength(1)

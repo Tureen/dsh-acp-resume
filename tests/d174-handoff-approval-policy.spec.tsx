@@ -94,7 +94,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   useClipboardCopy: () => ({ copied: false, onCopy: () => {} }),
 }))
 
-import { AcpSessionPool, GROUP_PRESENCE_TTL_MS } from '../src/pool.ts'
+import { AcpSessionPool } from '../src/pool.ts'
 import { MainContextBridge } from '../src/main-context-bridge.ts'
 import type { GroupHandoffPolicy, GroupSystemNotice } from '../src/bot-group-store.ts'
 import { SharedDomainPanel } from '../src/client/SharedDomainPanel.tsx'
@@ -304,8 +304,7 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       grantA = await bridge.issueGroup(chatA)
       grantB = await bridge.issueGroup(chatB)
 
-      // Mutation ①: viewing + empty draft → auto-approved immediately on settle!
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false })
+      // Mutation ① (2.3.2 D174 revision): configured A→B auto-approves unconditionally on settle (zero presence required)!
       await pool.postToGroupRoom(group.id, '@架构师 出一版方案')
       await flushAsync(80)
 
@@ -332,28 +331,8 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       expect(autoNotice1).toBeDefined()
       expect(autoNotice1!.policyId).toBe('hp-a-b')
 
-      // Mutation ②: switched away (`viewing: false`) → stays `pending`!
-      pool.reportGroupPresence(group.id, { viewing: false, composerHasDraft: false })
+      // Second consecutive auto-handoff aggregates count=2 cleanly with zero presence call!
       await pool.postToGroupRoom(group.id, '@架构师 再出第二版')
-      await flushAsync(80)
-
-      expect(wakesBySession.get('rem-2')).toBe(1)
-      expect(pool.projectGroup(pool.listGroups().find(g => g.id === group.id)!).decisionCount).toBe(1)
-      const pending2 = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
-      expect(pending2).toHaveLength(1)
-      // Clean up pending2 by ignoring so next assertions stay isolated
-      pool.ignoreGroupHandoff(group.id, pending2[0]!.handoffId)
-
-      // Mutation ③ & ④: typing (`composerHasDraft: true`) defers as `pending`; clearing draft immediately auto-approves!
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: true })
-      await pool.postToGroupRoom(group.id, '@架构师 第三版方案')
-      await flushAsync(80)
-
-      expect(wakesBySession.get('rem-2')).toBe(1)
-      expect(pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')).toHaveLength(1)
-
-      const cleared = pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false })
-      expect(cleared.autoApprovedCount).toBe(1)
       await flushAsync(80)
 
       expect(wakesBySession.get('rem-2')).toBe(2)
@@ -361,16 +340,16 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       const aggregatedNotice = pool.getGroupDomain(group.id).attentionNotices.find(n => n.kind === 'auto-handoff')
       expect(aggregatedNotice?.count).toBe(2)
 
-      // Mutation ⑧: unconfigured reverse pair B→A MUST ask even while viewing!
+      // Mutation ⑧: unconfigured reverse pair B→A MUST ask and persist `autoReason: 'no-policy'`!
       mode = 'b-to-a'
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false })
       await pool.postToGroupRoom(group.id, '@构建师 发起反向交接')
       await flushAsync(80)
 
-      expect(wakesBySession.get('rem-1')).toBe(3) // no extra wake for A
+      expect(wakesBySession.get('rem-1')).toBe(2) // no extra wake for A
       const pendingRev = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
       expect(pendingRev).toHaveLength(1)
       expect(pendingRev[0]!.targetChatId).toBe(chatA)
+      expect(pendingRev[0]!.autoReason).toBe('no-policy')
     } finally {
       await pool.disposeAll()
       await bridge.dispose()
@@ -486,7 +465,6 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       // Mutation ⑤: maxAutoHops = 2 → A→B (hop 1) & B→C (hop 2) auto-approved; C→D (hop 3, hopCount=2) MUST ask!
       scenario = 'chain-4'
       setPolicies(2)
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false })
       await pool.postToGroupRoom(group.id, '@BotA 开始链式协作')
       await flushAsync(140)
 
@@ -497,11 +475,12 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       expect(pendingHop3).toHaveLength(1)
       expect(pendingHop3[0]!.targetChatId).toBe(chatD)
       expect(pendingHop3[0]!.hopCount).toBe(2)
+      expect(pendingHop3[0]!.autoReason).toBe('max-hops')
+      expect(pendingHop3[0]!.autoMaxHops).toBe(2)
       pool.ignoreGroupHandoff(group.id, pendingHop3[0]!.handoffId)
 
       // Mutation ⑫a: maxAutoHops = 1 → ONLY hop 1 (A→B) auto-approved; hop 2 (B→C) asks!
       setPolicies(1)
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false })
       await pool.postToGroupRoom(group.id, '@BotA 测 1 跳上限')
       await flushAsync(140)
 
@@ -515,7 +494,6 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
 
       // Mutation ⑫b: maxAutoHops = 3 → hops 1, 2, 3 (A→B→C→D) auto-approved; hop 4 (D→E) asks!
       setPolicies(3)
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false })
       await pool.postToGroupRoom(group.id, '@BotA 测 3 跳上限')
       await flushAsync(180)
 
@@ -529,10 +507,9 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       expect(pendingHop4[0]!.hopCount).toBe(3)
       pool.ignoreGroupHandoff(group.id, pendingHop4[0]!.handoffId)
 
-      // Mutation ⑥: High-risk context (`rm -rf`) → MUST ask (`riskFlag: true`) even with policy + viewing!
+      // Mutation ⑥: High-risk context (`rm -rf`) → MUST ask (`riskFlag: true`)!
       scenario = 'risk'
       setPolicies(2)
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false })
       await pool.postToGroupRoom(group.id, '@BotA 触发高危交接')
       await flushAsync(80)
 
@@ -540,13 +517,13 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       const pendingRisk = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
       expect(pendingRisk).toHaveLength(1)
       expect(pendingRisk[0]!.riskFlag).toBe(true)
+      expect(pendingRisk[0]!.autoReason).toBe('risk-flagged')
       pool.ignoreGroupHandoff(group.id, pendingRisk[0]!.handoffId)
 
       // Mutation ⑦: Cycle A→B→A → A→B auto-approved (hop 1), B→A blocked by cycle detection even though hopCount=1 < maxAutoHops(3)!
       scenario = 'cycle'
       setPolicies(3)
       const aWakesBeforeCycle = wakesBySession.get('rem-1') ?? 0
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false })
       await pool.postToGroupRoom(group.id, '@BotA 触发环路测试')
       await flushAsync(140)
 
@@ -555,6 +532,7 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       const pendingCycle = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
       expect(pendingCycle).toHaveLength(1)
       expect(pendingCycle[0]!.targetChatId).toBe(chatA)
+      expect(pendingCycle[0]!.autoReason).toBe('loop-detected')
     } finally {
       await pool.disposeAll()
       await bridge.dispose()
@@ -617,38 +595,30 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       })
       grantA = await bridge.issueGroup(chatA)
 
-      // Mutation ⑬: presence heartbeat older than GROUP_PRESENCE_TTL_MS (10s) → treated as NOT viewing → stays `pending`!
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false }, Date.now() - GROUP_PRESENCE_TTL_MS - 1_000)
-      await pool.postToGroupRoom(group.id, '@策划 心跳过期测试')
-      await flushAsync(80)
-
-      expect(wakesBySession.get('rem-2')).toBeUndefined()
-      const stalePending = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
-      expect(stalePending).toHaveLength(1)
-      pool.ignoreGroupHandoff(group.id, stalePending[0]!.handoffId)
-
-      // Mutation ⑨a: Sync failure (target B is currently busy) → stays `pending` + `auto-handoff-failed` notice!
+      // Mutation ⑨a (2.3.2): Target B is currently busy → policy approves & queues onto D168 queue (NO bounce to pending, NO auto-handoff-failed); delivers once B settles!
       holdB = () => {}
       await pool.postToGroupRoom(group.id, '@执行者 先占住会话')
       await flushAsync(20)
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false })
       await pool.postToGroupRoom(group.id, '@策划 趁执行者忙碌发起交接')
       await flushAsync(80)
 
       const busyDomain = pool.getGroupDomain(group.id)
-      const busyPending = busyDomain.handoffs.filter(h => h.state === 'pending')
-      expect(busyPending).toHaveLength(1)
-      expect(busyDomain.attentionNotices.some(n => n.kind === 'auto-handoff-failed')).toBe(true)
-      pool.ignoreGroupHandoff(group.id, busyPending[0]!.handoffId)
-      // Release B
+      expect(busyDomain.handoffs.filter(h => h.state === 'pending')).toHaveLength(0)
+      expect(busyDomain.attentionNotices.some(n => n.kind === 'auto-handoff-failed')).toBe(false)
+      const queuedB = pool.listChats().find(c => c.chatId === chatB)?.queuedSends ?? []
+      expect(queuedB).toHaveLength(1)
+      expect(queuedB[0]!.reason).toBe('handoff-target-busy')
+      expect(queuedB[0]!.fromHandoffId).toBeDefined()
+      // Release B -> queued handoff delivers automatically!
       const releaseB = holdB
       holdB = undefined
       releaseB?.()
-      await flushAsync(60)
+      await flushAsync(100)
+      expect(wakesBySession.get('rem-2')).toBe(2)
+      expect(pool.listChats().find(c => c.chatId === chatB)?.queuedSends ?? []).toHaveLength(0)
 
       // Mutation ⑨b: Async wake rejection → rolls handoff back to `pending` + `auto-handoff-failed` notice!
       failBAsync = true
-      pool.reportGroupPresence(group.id, { viewing: true, composerHasDraft: false })
       await pool.postToGroupRoom(group.id, '@策划 触发异步唤醒失败')
       await flushAsync(100)
 
@@ -714,7 +684,7 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
     await waitFor(() => {
       expect(view10.container.querySelector('[data-handoff-upgrade-prompt]')).not.toBeNull()
     })
-    expect(view10.container.querySelector('[data-handoff-upgrade-prompt]')!.textContent).toContain('以后 架构师 → 构建师 在场自动')
+    expect(view10.container.querySelector('[data-handoff-upgrade-prompt]')!.textContent).toContain('以后 架构师 → 构建师 自动放行')
 
     const confirmUpgradeBtn = view10.container.querySelector<HTMLButtonElement>('[data-handoff-upgrade-confirm]')!
     fireEvent.click(confirmUpgradeBtn)
@@ -838,13 +808,12 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
     modalView.unmount()
   })
 
-  it('Mutation ⑬(UI): GroupRoomView reports viewing + composerHasDraft on mount, draft change, 5s heartbeat, blur, and unmount', async () => {
+  it('Mutation ⑬(UI, 2.3.2 D174 revision): GroupRoomView runs zero 5s presence heartbeats and requires no presence prop', async () => {
     vi.useFakeTimers()
-    const focusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
-    const reportPresence = vi.fn(async () => ({ autoApprovedCount: 0 }))
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval')
     const group: PanelGroupRecord = {
       id: 'grp-pres',
-      name: '在场群',
+      name: '无心跳群',
       defaultCwd: '/tmp',
       hostChatId: 'chat-a',
       revision: 1,
@@ -903,45 +872,15 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
         onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
         onOpenChat={() => {}}
         onOpenGroupSettings={() => {}}
-        onReportPresence={reportPresence}
         t={t}
       />,
     )
 
-    // Initial mount reports viewing=true, composerHasDraft=false
-    expect(reportPresence).toHaveBeenCalledWith('grp-pres', { viewing: true, composerHasDraft: false })
+    // No 5,000ms presence heartbeat interval should ever be registered!
+    const fiveSecTimers = setIntervalSpy.mock.calls.filter(call => call[1] === 5_000)
+    expect(fiveSecTimers).toHaveLength(0)
 
-    // 5s heartbeat fires
-    await act(async () => {
-      vi.advanceTimersByTime(5_000)
-    })
-    expect(reportPresence).toHaveBeenCalledTimes(2)
-    expect(reportPresence).toHaveBeenLastCalledWith('grp-pres', { viewing: true, composerHasDraft: false })
-
-    // Typing updates composerHasDraft=true without sending viewing=false
-    const textarea = view.container.querySelector<HTMLTextAreaElement>('textarea')!
-    fireEvent.change(textarea, { target: { value: '我在打字' } })
-    expect(reportPresence).toHaveBeenLastCalledWith('grp-pres', { viewing: true, composerHasDraft: true })
-
-    // Clearing draft reports composerHasDraft=false immediately
-    fireEvent.change(textarea, { target: { value: '' } })
-    expect(reportPresence).toHaveBeenLastCalledWith('grp-pres', { viewing: true, composerHasDraft: false })
-
-    // Window blur switches viewing=false
-    await act(async () => {
-      window.dispatchEvent(new Event('blur'))
-    })
-    expect(reportPresence).toHaveBeenLastCalledWith('grp-pres', { viewing: false, composerHasDraft: false })
-
-    // Window focus restores viewing=true
-    await act(async () => {
-      window.dispatchEvent(new Event('focus'))
-    })
-    expect(reportPresence).toHaveBeenLastCalledWith('grp-pres', { viewing: true, composerHasDraft: false })
-
-    // Unmount clears viewing=false
     view.unmount()
-    expect(reportPresence).toHaveBeenLastCalledWith('grp-pres', { viewing: false, composerHasDraft: false })
-    focusSpy.mockRestore()
+    setIntervalSpy.mockRestore()
   })
 })
