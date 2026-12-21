@@ -45,5 +45,5 @@ readonly promotedFrom?: { readonly chatId: string; readonly label?: string; read
 - **回撤依据**：原「带 `ownerSessionId` 的已升级 Bot 暂不可入群」为 2.3.0 自加，回查 D44（面板写鉴权）、D96/D99（伴随只读桥）、D100（所有 Bot 入群统一走隐私确认弹窗）均无此决策依据，故于 2.3.1 完整回撤。
 - **变更要点**：
   - 彻底移除 `OwnerBoundBotGroupError`、`acp-resume/owner-bound-bot`、`botOwnerBoundNoGroup`、`⋯ → 加入群组` 与群候选置灰以及 `[data-bot-owner-bound-banner]` / `[data-bot-owner-bound-hint]`；`addGroupBot` 遇到带 `ownerSessionId` 的未入组 Bot 时直接原地接管其现有 `chatId`（`taken-over`），并保留原会话与上下文。
-  - `MainContextBridge` 将每会话令牌拆分为 `companionTokenByChat` 与 `groupTokenByChat` 独立管理，`AcpSessionPool` 在带 `ownerSessionId` 的群成员连接/重连时使用 `mcpScope.kind === 'both'` 同时挂载主会话只读桥与群组 MCP（移出群仅吊销群组令牌，不破坏伴随只读桥）；`GroupRoomView` 改为传入完整 `workbenchOrdered`，确保已入群的有主 Bot 正常展示于成员条、`@` 补全与群回复流。
-  - **D100 入群隐私弹窗披露**：未入组有主 Bot 入群确认弹窗（`MainMonitor` 与 `GroupSettingsModal`）及建群勾选提示区统一追加「它关联主会话「`{owner}`」，回复里可能带出主会话内容。」（默认焦点保持在「取消」），无主 Bot 不出现该句。
+  - `MainContextBridge` 将每会话令牌与握手状态分别拆分为 `companionTokenByChat` / `groupTokenByChat` 与 `initializedCompanionChats` / `initializedGroupChats` 独立管理，`AcpSessionPool` 在带 `ownerSessionId` 的群成员连接/重连时使用 `mcpScope.kind === 'both'` 同时挂载主会话只读桥与群组 MCP（移出群仅吊销群组令牌，不破坏伴随只读桥），`handleDomainTool`（全部 12 个共享域协作工具）与 `listChats`（`groupId`/`groupName` 投影）统一改用 `isGroupMemberEligible`；`GroupRoomView` 改为传入完整 `workbenchOrdered`，确保已入群的有主 Bot 正常展示于成员条、`@` 补全与群回复流。
+  - **D100 入群隐私弹窗披露（D181 措辞收紧）**：未入组有主 Bot 入群确认弹窗（`MainMonitor` 与 `GroupSettingsModal`）及建群勾选提示区统一追加「它关联主会话「`{owner}`」：主会话发给它的消息和它的回复，群里其他 Bot 都能读到。」（默认焦点保持在「取消」），无主 Bot 不出现该句。

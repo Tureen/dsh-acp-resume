@@ -726,7 +726,7 @@ describe('D178 · Promote 1.x ACP Session to Bot In Place', () => {
     expect(cb.disabled).toBe(false)
     expect(groupModal.container.querySelector('[data-create-group-owner-notice]')).toBeNull()
     fireEvent.click(cb)
-    expect(groupModal.container.querySelector('[data-create-group-owner-notice]')!.textContent).toContain('它关联主会话「主架构评审会话」，回复里可能带出主会话内容。')
+    expect(groupModal.container.querySelector('[data-create-group-owner-notice]')!.textContent).toContain('它关联主会话「主架构评审会话」：主会话发给它的消息和它的回复，群里其他 Bot 都能读到。')
     groupModal.unmount()
 
     // ⑨ Quick direct conversion in MainMonitor promotes IN PLACE via `promoteChat` (createBot NOT called!)

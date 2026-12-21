@@ -710,7 +710,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(ownerJoinBtn).toBeDefined()
     fireEvent.click(ownerJoinBtn)
     const ownerModalDesc = ownerView.container.querySelector('[data-modal-description]')?.textContent ?? ''
-    expect(ownerModalDesc).toContain('它关联主会话「核心需求评审」，回复里可能带出主会话内容。')
+    expect(ownerModalDesc).toContain('它关联主会话「核心需求评审」：主会话发给它的消息和它的回复，群里其他 Bot 都能读到。')
     expect(ownerView.container.querySelector('[data-modal-autofocus]')?.textContent).toBe(zh.cancel)
     await act(async () => {
       fireEvent.click(ownerView.container.querySelector('[data-bot-join-confirm]')!)
