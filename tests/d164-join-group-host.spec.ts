@@ -162,9 +162,8 @@ describe('D164 · Group join session takeover & provenance (Host)', () => {
       expect(freshRes.joinSkipReason).toBe('no-existing-session')
       expect(freshRes.joinedFromChatId).toBeUndefined()
 
-      // 2) Bot whose only existing session is owner-bound -> D178 explicitly refuses group join (`owner-bound`)
-      //    instead of silently spawning a blank fresh session (group join for owner-bound Bots deferred to D179).
-      const ownerBot = pool.createBot({ name: '伴随源Bot', purpose: '测试owner拒绝入群', defaultCwd: dir })
+      // 2) Bot whose existing session is owner-bound (2.3.1) -> takes over its existing session in place (`taken-over`)!
+      const ownerBot = pool.createBot({ name: '伴随源Bot', purpose: '测试owner入群接管', defaultCwd: dir })
       const registry = (pool as unknown as { registry: { upsert: (r: Record<string, unknown>) => void } }).registry
       ownerSkippedChatId = 'chat-owner-skipped'
       registry.upsert({
@@ -180,8 +179,11 @@ describe('D164 · Group join session takeover & provenance (Host)', () => {
         createdAt: Date.now() - 2000,
         lastActive: Date.now() - 1000,
       })
-      await expect(pool.addGroupBot(groupA.id, ownerBot.id)).rejects.toThrow(/仍关联主会话/)
-      ownerMemberChatId = ''
+      const ownerJoinRes = await pool.addGroupBot(groupA.id, ownerBot.id)
+      expect(ownerJoinRes.chatId).toBe(ownerSkippedChatId)
+      expect(ownerJoinRes.sessionDisposition).toBe('taken-over')
+      expect(ownerJoinRes.joinedFromChatId).toBe(ownerSkippedChatId)
+      ownerMemberChatId = ownerJoinRes.chatId
 
       // 3) Bot whose only existing session is non-direct (dispatched) -> created-fresh + joinSkipReason: 'non-direct' + joinedFromChatId
       const nonDirectBot = pool.createBot({ name: '派工源Bot', purpose: '测试non-direct跳过', defaultCwd: dir })
@@ -228,7 +230,9 @@ describe('D164 · Group join session takeover & provenance (Host)', () => {
       const reloadedB = reloaded.listGroups().find(g => g.id === groupBId)!
       const mNonDirect = reloadedA.members.find(m => m.chatId === nonDirectMemberChatId)
       const mFork = reloadedB.members.find(m => m.chatId === forkMemberChatId)
-      expect(reloadedA.members.some(m => m.chatId === ownerSkippedChatId)).toBe(false)
+      const mOwner = reloadedA.members.find(m => m.chatId === ownerMemberChatId)
+      expect(mOwner?.chatId).toBe(ownerSkippedChatId)
+      expect(mOwner?.joinedFromChatId).toBe(ownerSkippedChatId)
       expect(mNonDirect?.joinSkipReason).toBe('non-direct')
       expect(mNonDirect?.joinedFromChatId).toBe(nonDirectSkippedChatId)
       expect(mFork?.joinSkipReason).toBe('forked-from-group')

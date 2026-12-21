@@ -583,7 +583,8 @@ function extractBearer(header: string | undefined): string | undefined {
  */
 export class MainContextBridge {
   private readonly grantsByToken = new Map<string, TokenGrant>()
-  private readonly tokenByChat = new Map<string, string>()
+  private readonly companionTokenByChat = new Map<string, string>()
+  private readonly groupTokenByChat = new Map<string, string>()
   /** Chats whose shim has sent an authenticated MCP `initialize` request (catches silent ignore). */
   private readonly initializedChats = new Set<string>()
   /** Tokens currently executing a `tools/call` (per-token single-flight DoS guard). */
@@ -617,20 +618,26 @@ export class MainContextBridge {
     this.groupProvider = provider
   }
 
-  /** Whether the bridge currently holds an active capability token for `chatId`. */
+  /** Whether the bridge currently holds an active capability token for `chatId` (companion, group, or both). */
   hasActiveToken(chatId: string): boolean {
-    return this.tokenByChat.has(chatId)
+    return this.companionTokenByChat.has(chatId) || this.groupTokenByChat.has(chatId)
   }
 
-  /** Scope kind of the active token for `chatId`, if any. */
+  /** Whether the bridge currently holds an active token of the given scope kind for `chatId`. */
+  hasTokenKind(chatId: string, kind: TokenGrant['kind']): boolean {
+    return kind === 'companion' ? this.companionTokenByChat.has(chatId) : this.groupTokenByChat.has(chatId)
+  }
+
+  /** Scope kind of the active token for `chatId`, if any (prefers `'group'` when both companion & group are mounted). */
   tokenKind(chatId: string): TokenGrant['kind'] | undefined {
-    const token = this.tokenByChat.get(chatId)
-    return token === undefined ? undefined : this.grantsByToken.get(token)?.kind
+    if (this.groupTokenByChat.has(chatId)) return 'group'
+    if (this.companionTokenByChat.has(chatId)) return 'companion'
+    return undefined
   }
 
   /** Whether `chatId`'s ACP backend actually launched the shim and completed MCP `initialize`. */
   isInitialized(chatId: string): boolean {
-    return this.tokenByChat.has(chatId) && this.initializedChats.has(chatId)
+    return this.hasActiveToken(chatId) && this.initializedChats.has(chatId)
   }
 
   /** Number of active tokens currently held (bounded by live companion chats). */
@@ -679,11 +686,11 @@ export class MainContextBridge {
     const owner = ownerSessionId.trim()
     if (owner === '') throw new Error('acp-resume: companion MCP bridge requires a non-empty ownerSessionId')
     const url = await this.ensureStarted()
-    this.revoke(chatId)
+    this.revokeCompanion(chatId)
     const token = randomBytes(32).toString('hex')
     const tokenBuffer = Buffer.from(token, 'utf8')
     this.grantsByToken.set(token, { kind: 'companion', chatId, ownerSessionId: owner, tokenBuffer })
-    this.tokenByChat.set(chatId, token)
+    this.companionTokenByChat.set(chatId, token)
     const mcpServer: McpServer = {
       name: MAIN_SESSION_MCP_SERVER_NAME,
       command: process.execPath,
@@ -698,23 +705,24 @@ export class MainContextBridge {
   }
 
   /**
-   * Issue a fresh 256-bit group capability token bound strictly to an ownerless group member `chatId` (D100).
+   * Issue a fresh 256-bit group capability token bound strictly to an eligible group member `chatId` (D100 / 2.3.1).
    * Fails closed if no group provider is wired or `chatId` is not currently an eligible group member.
+   * Preserves any concurrent companion read-only bridge token on the same `chatId`.
    */
   async issueGroup(chatId: string, options: { readonly toolNaming?: GroupMcpToolNaming } = {}): Promise<MainContextGrant> {
     if (this.disposed) throw new Error('acp-resume: main-context bridge is disposed')
     const trimmed = chatId.trim()
     if (trimmed === '') throw new Error('acp-resume: group MCP bridge requires a non-empty chatId')
     if (this.groupProvider === undefined || this.groupProvider.resolveGroupContext(trimmed) === undefined) {
-      throw new Error('acp-resume: chat is not an eligible ownerless group member')
+      throw new Error('acp-resume: chat is not an eligible group member')
     }
     const url = await this.ensureStarted()
-    this.revoke(trimmed)
+    this.revokeGroup(trimmed)
     const token = randomBytes(32).toString('hex')
     const tokenBuffer = Buffer.from(token, 'utf8')
     const toolNaming: GroupMcpToolNaming = options.toolNaming ?? 'bare'
     this.grantsByToken.set(token, { kind: 'group', chatId: trimmed, tokenBuffer, toolNaming })
-    this.tokenByChat.set(trimmed, token)
+    this.groupTokenByChat.set(trimmed, token)
     const mcpServer: McpServer = {
       name: GROUP_CONTEXT_MCP_SERVER_NAME,
       command: process.execPath,
@@ -733,23 +741,43 @@ export class MainContextBridge {
     this.turnWritesByChat.delete(chatId)
   }
 
-  /** Immediately revoke any active token and initialized state for `chatId`. */
-  revoke(chatId: string): void {
-    this.initializedChats.delete(chatId)
-    this.turnWritesByChat.delete(chatId)
-    const existing = this.tokenByChat.get(chatId)
+  /** Immediately revoke the companion read-only bridge token for `chatId` (leaving any group token intact). */
+  revokeCompanion(chatId: string): void {
+    const existing = this.companionTokenByChat.get(chatId)
     if (existing !== undefined) {
-      this.tokenByChat.delete(chatId)
+      this.companionTokenByChat.delete(chatId)
       this.grantsByToken.delete(existing)
       this.inFlightTokens.delete(existing)
     }
+    if (!this.hasActiveToken(chatId)) this.initializedChats.delete(chatId)
+  }
+
+  /** Immediately revoke the group MCP token for `chatId` (leaving any companion bridge token intact). */
+  revokeGroup(chatId: string): void {
+    this.turnWritesByChat.delete(chatId)
+    const existing = this.groupTokenByChat.get(chatId)
+    if (existing !== undefined) {
+      this.groupTokenByChat.delete(chatId)
+      this.grantsByToken.delete(existing)
+      this.inFlightTokens.delete(existing)
+    }
+    if (!this.hasActiveToken(chatId)) this.initializedChats.delete(chatId)
+  }
+
+  /** Immediately revoke all active tokens (companion and group) and initialized state for `chatId`. */
+  revoke(chatId: string): void {
+    this.initializedChats.delete(chatId)
+    this.turnWritesByChat.delete(chatId)
+    this.revokeCompanion(chatId)
+    this.revokeGroup(chatId)
   }
 
   /** Revoke all tokens, clear caches, and close the loopback HTTP server. */
   async dispose(): Promise<void> {
     this.disposed = true
     this.grantsByToken.clear()
-    this.tokenByChat.clear()
+    this.companionTokenByChat.clear()
+    this.groupTokenByChat.clear()
     this.initializedChats.clear()
     this.inFlightTokens.clear()
     this.turnWritesByChat.clear()
@@ -837,7 +865,7 @@ export class MainContextBridge {
       if (grant.kind === 'group') {
         const snapshot = this.groupProvider?.resolveGroupContext(grant.chatId)
         if (snapshot === undefined) {
-          this.revoke(grant.chatId)
+          this.revokeGroup(grant.chatId)
           sendJson(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized or revoked group token' } })
           return
         }
@@ -882,7 +910,7 @@ export class MainContextBridge {
       if (grant.kind === 'group') {
         const snapshot = this.groupProvider?.resolveGroupContext(grant.chatId)
         if (snapshot === undefined) {
-          this.revoke(grant.chatId)
+          this.revokeGroup(grant.chatId)
           sendJson(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized or revoked group token' } })
           return
         }
@@ -1022,7 +1050,7 @@ export class MainContextBridge {
     const provider = this.groupProvider
     const snapshot = provider?.resolveGroupContext(chatId)
     if (provider === undefined || snapshot === undefined) {
-      this.revoke(chatId)
+      this.revokeGroup(chatId)
       sendJson(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized or revoked group token' } })
       return
     }

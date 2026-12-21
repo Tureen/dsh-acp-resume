@@ -29,7 +29,7 @@ import { openOrRevealHostPath, readWorkbenchFile, resolveWorkbenchPath, Workbenc
 import type { LiveFrame } from './live-buffer.js'
 import type { BackendSelectableOptions, ChatOptions } from './chat-options.js'
 import type { PermissionRequestResolver } from './permission-request.js'
-import { GroupAmbiguousMentionError, GroupBotDuplicateError, GroupFileSteerUnsupportedError, GroupFileUnsupportedBackendError, GroupHandoffError, GroupHostUnavailableError, GroupImageSteerUnsupportedError, GroupImageUnsupportedBackendError, GroupRevisionMismatchError, GroupUnknownMentionError, GroupUserAskError, OwnerBoundBotGroupError, PromoteChatError, QueuedSendLimitError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHandoffErrorReason, type GroupHostUnavailableReason, type GroupMemberAvailability, type PooledChatInfo, type PromoteChatErrorReason, type PromoteChatToBotInput, type PromoteChatToBotResult, type QueuedDropNotice, type QueuedSendReason, type QueuedSendSummary, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
+import { GroupAmbiguousMentionError, GroupBotDuplicateError, GroupFileSteerUnsupportedError, GroupFileUnsupportedBackendError, GroupHandoffError, GroupHostUnavailableError, GroupImageSteerUnsupportedError, GroupImageUnsupportedBackendError, GroupRevisionMismatchError, GroupUnknownMentionError, GroupUserAskError, PromoteChatError, QueuedSendLimitError, type AcpSessionPool, type CreateBotInput, type CreateGroupInput, type GroupHandoffErrorReason, type GroupHostUnavailableReason, type GroupMemberAvailability, type PooledChatInfo, type PromoteChatErrorReason, type PromoteChatToBotInput, type PromoteChatToBotResult, type QueuedDropNotice, type QueuedSendReason, type QueuedSendSummary, type SessionWorkflows, type UpdateBotInput, type UpdateGroupInput } from './pool.js'
 import type { PostSteerStatus } from './group-steer-states.js'
 import { GroupFileError, GroupImageError, parseBotMemory, type BotMemoryExcerptMeta, type BotMemorySections, type BotProfile, type GroupAttentionNotice, type GroupPostFile, type GroupPostImage, type GroupRecord, type GroupRoomEntry, type GroupSystemNotice, type GroupUserPost, type ProjectedGroupHandoff, type ProjectedGroupUserAsk } from './bot-group-store.js'
 import type { PanelFeatures } from './panel-features.js'
@@ -81,8 +81,6 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'acp-resume/workbench-forbidden': { readonly chatId?: string; readonly reason: 'owner-required' | 'not-workbench-chat' }
     /** In-place ACP chat promotion to persistent Bot rejected (D178). */
     'acp-resume/promote-failed': { readonly chatId: string; readonly reason: PromoteChatErrorReason }
-    /** Adding an owner-bound promoted Bot to a Group rejected until D179 (D178). */
-    'acp-resume/owner-bound-bot': { readonly reason: 'owner-bound'; readonly botId?: string; readonly chatId?: string }
     /** 1.x panel write/settings RPC rejected because the chat was promoted in place to a persistent Bot (D178 / D179). */
     'acp-resume/promoted-to-bot': { readonly chatId: string; readonly botId: string }
     /** Unmentioned group post refused because the group's Main Bot is unavailable/busy/deleted/removed (D100 A2, D31 safe). */
@@ -1533,12 +1531,6 @@ export class AcpResumePanelService extends TypertRemoteService {
         ...(input.members === undefined ? {} : { members: input.members }),
       }))
     } catch (error: unknown) {
-      if (error instanceof OwnerBoundBotGroupError) {
-        throw new RemoteError('acp-resume/owner-bound-bot', error.message, {
-          reason: 'owner-bound',
-          ...(error.botId === undefined ? {} : { botId: error.botId }),
-        })
-      }
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not create group', {})
     }
   }
@@ -1602,9 +1594,6 @@ export class AcpResumePanelService extends TypertRemoteService {
     try {
       return this.pool.projectGroup(this.pool.addGroupMember(groupId, id, typeof roleHint === 'string' ? roleHint : undefined))
     } catch (error: unknown) {
-      if (error instanceof OwnerBoundBotGroupError) {
-        throw new RemoteError('acp-resume/owner-bound-bot', error.message, { reason: 'owner-bound', botId: error.botId, chatId: id })
-      }
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not add member to group', {})
     }
   }
@@ -2053,9 +2042,6 @@ export class AcpResumePanelService extends TypertRemoteService {
         ...(res.joinSkipReason === undefined ? {} : { joinSkipReason: res.joinSkipReason }),
       }
     } catch (error: unknown) {
-      if (error instanceof OwnerBoundBotGroupError) {
-        throw new RemoteError('acp-resume/owner-bound-bot', error.message, { reason: 'owner-bound', botId: error.botId })
-      }
       if (error instanceof GroupBotDuplicateError) throw new RemoteError('gateway/bad-request', error.message, {})
       throw this.mapStartError(error)
     }

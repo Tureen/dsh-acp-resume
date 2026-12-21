@@ -631,8 +631,8 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
     const grantC = await bridge.issueGroup(chatC.chatId)
     const url = grantC.url
     const tokenC = grantC.token
-    // Grab A's real active token issued when A connected for its in-flight turn.
-    const activeTokenA = (bridge as unknown as { tokenByChat: Map<string, string> }).tokenByChat.get(chatA.chatId)
+    // Grab A's real active group token issued when A connected for its in-flight turn.
+    const activeTokenA = (bridge as unknown as { groupTokenByChat: Map<string, string> }).groupTokenByChat.get(chatA.chatId)
     expect(activeTokenA).toBeTruthy()
 
     // 1. Before removal: A's first list_group_peers call returns 200 OK with all 3 members!

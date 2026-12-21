@@ -641,6 +641,7 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     expect(container.querySelector('[data-room-save-memory]')).toBeNull()
 
     // #4: Bot detail `⋯ -> 加入组` MUST open privacy confirmation modal and NEVER call `addGroupMember` directly!
+    // Ownerless Bot modal MUST NOT mention main-session link; owner-bound Bot modal MUST include it with Cancel autofocus.
     fireEvent.click(container.querySelector('[data-bot-row="bot-b"]')!)
     fireEvent.click(container.querySelector('[data-detail-more-actions]')!)
     const joinBtn = [...container.querySelectorAll('[role="menuitem"]')].find(el => el.textContent === 'War Room')!
@@ -648,11 +649,74 @@ describe('D100 Workbench UI, Group Room, Security B2/B3 & Running-State Visibili
     fireEvent.click(joinBtn)
     expect(addGroupMember).not.toHaveBeenCalled()
     expect(container.querySelector('[data-modal-description]')?.textContent).toContain('之前的对话记录将对同组成员可读')
+    expect(container.querySelector('[data-modal-description]')?.textContent).not.toContain('关联主会话')
     await act(async () => {
       fireEvent.click(container.querySelector('[data-bot-join-confirm]')!)
     })
     expect(addGroupMember).toHaveBeenCalledTimes(1)
     expect(addGroupMember).toHaveBeenCalledWith('grp-1', 'chat-b')
+
+    // 2.3.1: Owner-bound promoted Bot join modal MUST include main-session disclosure ("它关联主会话「…」") & keep Cancel autofocus!
+    const chatOwner: PanelChat = {
+      chatId: 'chat-owner-join',
+      remoteSessionId: 'r-owner',
+      cwd: '/repo/c',
+      active: true,
+      lastActive: 3500,
+      direct: true,
+      ownerSessionId: 'sess-main-77',
+      botId: 'bot-owner',
+    }
+    const ownerBotProfile: PanelBotProfile = {
+      id: 'bot-owner',
+      name: '主会话升级Bot',
+      purpose: 'Owner-bound Bot',
+      defaultCwd: '/repo/c',
+      promotedFrom: { chatId: 'chat-owner-join', label: '主会话原名', at: 3000 },
+      createdAt: 1,
+      updatedAt: 3500,
+    }
+    const addGroupBotOwner = vi.fn(async () => ({ group: groups[0]!, chatId: 'chat-owner-join', sessionDisposition: 'taken-over' as const }))
+    const ownerChatsSnap: ChatsSnapshot = { status: 'ready', chats: [chatA, chatOwner], fetchedAt: 6000 }
+    const ownerWbSnap: WorkbenchStateSnapshot = { status: 'ready', bots: [bots[0]!, ownerBotProfile], groups, fetchedAt: 6000 }
+    const ownerWbSource: WorkbenchStateSourceFace = { getSnapshot: () => ownerWbSnap, subscribe: () => () => {}, refresh: async () => {} }
+    const ownerView = render(
+      <MainMonitor
+        useChats={selector => selector(ownerChatsSnap)}
+        features={readyFeatures}
+        sourceFor={id => makeDetailSource(id === 'chat-a' ? chatA : chatOwner)}
+        groupRoomSourceFor={() => roomSource}
+        workbenchState={ownerWbSource}
+        readSessionTitle={id => (id === 'sess-main-77' ? '核心需求评审' : undefined)}
+        workbench={{
+          start: async () => ({ chatId: 'x', backend: 'default', backendDisplay: 'Kiro CLI' }),
+          send: async () => ({ direct: true }),
+          close: async () => {},
+          purge: async () => ({}),
+          createBot: async () => ({ bot: ownerBotProfile }),
+          createGroup: async () => groups[0]!,
+          addGroupBot: addGroupBotOwner,
+          postGroupMessage: onPostMessage,
+          readBotMemory: async () => '',
+          updateBot: async () => ownerBotProfile,
+          deleteBot: async () => {},
+        }}
+        t={t}
+      />,
+    )
+    fireEvent.click(ownerView.container.querySelector('[data-bot-row="bot-owner"]')!)
+    fireEvent.click(ownerView.container.querySelector('[data-detail-more-actions]')!)
+    const ownerJoinBtn = [...ownerView.container.querySelectorAll('[role="menuitem"]')].find(el => el.textContent === 'War Room')!
+    expect(ownerJoinBtn).toBeDefined()
+    fireEvent.click(ownerJoinBtn)
+    const ownerModalDesc = ownerView.container.querySelector('[data-modal-description]')?.textContent ?? ''
+    expect(ownerModalDesc).toContain('它关联主会话「核心需求评审」，回复里可能带出主会话内容。')
+    expect(ownerView.container.querySelector('[data-modal-autofocus]')?.textContent).toBe(zh.cancel)
+    await act(async () => {
+      fireEvent.click(ownerView.container.querySelector('[data-bot-join-confirm]')!)
+    })
+    expect(addGroupBotOwner).toHaveBeenCalledWith('grp-1', 'bot-owner')
+    ownerView.unmount()
   })
 
   it('Round-3 ①②⑤ + Section II: Quick Reply resolves renamed Bot current name; Stop targets single member; ReplyPicker previews audience & switches host; Esc collapses expanded process and restores focus to trigger', async () => {

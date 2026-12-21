@@ -85,9 +85,6 @@ export function formatWorkbenchActionError(error: unknown, t: PanelTranslate): W
     : undefined
   const details = readStartErrorDetails(error)
   const reason = details?.reason
-  if (code === 'acp-resume/owner-bound-bot') {
-    return { summary: t('botOwnerBoundNoGroup') }
-  }
   if (code === 'acp-resume/promoted-to-bot') {
     return { summary: t('promoteChatReadOnlyBanner') }
   }

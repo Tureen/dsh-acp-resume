@@ -1146,9 +1146,11 @@ export interface EligibleGroupCandidate {
   readonly alreadyForkedInGroup?: true
   /** True when this ungrouped Bot currently has an active turn running (D164). */
   readonly running?: boolean
-  /** True when this ungrouped Bot already has a standalone direct session that will be taken over (D164). */
+  /** True when this ungrouped Bot already has a session that will be taken over (D164). */
   readonly hasExistingSession?: boolean
-  /** Non-empty when this Bot cannot join a group yet (e.g. D178 owner-bound promoted Bot). */
+  /** Display name (or short id) of the main session linked to this Bot's session, shown in the D100 join privacy modal (2.3.1). */
+  readonly ownerSessionLabel?: string
+  /** Optional non-empty reason disabling selection of this candidate. */
   readonly disabledReason?: string
 }
 
@@ -1791,6 +1793,19 @@ export function CreateGroupModal({
             t={t}
           />
           <GroupPrivacyNotice t={t} />
+          {(() => {
+            const ownerCandidates = candidates.filter(c => selected.has(c.chatId) && c.ownerSessionLabel !== undefined && c.ownerSessionLabel !== '')
+            if (ownerCandidates.length === 0) return null
+            return (
+              <div style={styles.hint} data-create-group-owner-notice="">
+                {ownerCandidates.map(c => (
+                  <div key={c.chatId}>
+                    {t('workbenchJoinGroupOwnerNotice', { owner: c.ownerSessionLabel! })}
+                  </div>
+                ))}
+              </div>
+            )
+          })()}
         </div>
       </div>
       </Modal>
@@ -2120,12 +2135,6 @@ export function BotSettingsModal({
                 <span title={formatTurnTimeTitle(t, { at: bot.promotedFrom.at }, Date.now())}>
                   {formatHybridTime(t, bot.promotedFrom.at, Date.now())}
                 </span>
-                {chat?.ownerSessionId !== undefined && chat.ownerSessionId !== '' ? (
-                  <>
-                    <MetaDot style={META_DOT_COMPACT_STYLE} />
-                    <span data-bot-owner-bound-hint="">{t('botOwnerBoundNoGroup')}</span>
-                  </>
-                ) : null}
               </div>
             </div>
           ) : null}
@@ -2923,13 +2932,16 @@ export function GroupSettingsModal({
           bot: pendingJoinCandidate.name,
           group: group.name,
         })}
-        description={pendingJoinCandidate === undefined ? undefined : (
-          pendingJoinCandidate.hasExistingSession === false
+        description={pendingJoinCandidate === undefined ? undefined : (() => {
+          const base = pendingJoinCandidate.hasExistingSession === false
             ? t('workbenchJoinGroupFreshSessionBody')
             : pendingJoinCandidate.running === true
               ? t('workbenchJoinGroupBusyTakeoverBody')
               : t('workbenchJoinGroupHistoryBody')
-        )}
+          return pendingJoinCandidate.ownerSessionLabel !== undefined && pendingJoinCandidate.ownerSessionLabel !== ''
+            ? `${base}\n${t('workbenchJoinGroupOwnerNotice', { owner: pendingJoinCandidate.ownerSessionLabel })}`
+            : base
+        })()}
         closeLabel={t('dismiss')}
         className={WORKBENCH_MODAL_DIALOG_CLASS}
         contentClassName={WORKBENCH_MODAL_CONTENT_CLASS}
