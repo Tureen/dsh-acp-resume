@@ -2549,6 +2549,19 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
   - **M2 排队分支前清暂缓**：`postToGroupRoom` 中清空 `draftDeferredHandoffsByGroup` 与显式 `@` supersede 逻辑前移至队列上限预检之后、`pushQueuedSendInternal` / `immediateTargets.length === 0` 早退之前，确保整条消息降级进入 D168 待发队列时同样取消既有暂缓。
   - **L1–L4 收口**：`hasHandoffRiskCue` 在 NFKC 前剥离 Unicode `Cf` 零宽格式字符（ZWJ/ZWSP/软连字符）；裸「删除」收窄为 `(?:删除|删掉)\s*(?:所有|全部|整个)` 保留保守「清空…」规则；策略唤醒提示词与交接包明确使用 `Policy approval (auto-when-viewing)` / `approved_by: 'policy'`；异步唤醒失败任务回滚遇版本冲突时在 `auto-handoff-failed` 通知追加「（任务已被修改，仍在 `<目标>` 名下）」。
   - **已知限制**：多设备在场区分与长时间无操作 idle 超时留待 2.2.1 迭代。
+- **修订（2026-12-21，2.3.2，推翻推荐 ①「只开 `auto-when-viewing` 在场门禁」）**：
+  - **原因**：用户实测配了自动交接仍频频落回手点，并明确拍板：「不管我人是不是在这里看。而且也不应该，我人看不看，他的行为不一样吧？」——规则配置是否放行应取决于**信任对子与内容安全护栏**，不应随用户是否在场或输入草稿而改变行为；且未放行原因未落盘导致无法追溯为何落回人工。
+  - **落地**：
+    1. **去在场与草稿门禁、零迁移兼容**：保留持久化枚举值 `'auto-when-viewing'`（存量 2.2.x 注册表原样读取，零迁移），语义统一改为**配了对子即无条件自动放行**；完整删除 `evaluateGroupHandoffPolicy` 中的 `not-viewing` / `draft-occupied` 分支、`reportGroupPresence`、`groupPresenceByGroup`、`draftDeferredHandoffsByGroup`、`GROUP_PRESENCE_TTL_MS`、Remote RPC `workbenchReportPresence` 以及客户端 5 秒在场心跳与焦点监听（D175 H2/L1 与 D176 M2 的在场/草稿暂缓条款随之废止；全部内容安全护栏——`origin === 'tool'`、整包高危词扫描 `riskFlag`、`A→B→A` 环路检测、`maxAutoHops` 跳数上限与 Bot 不可改策略——完整保留）。
+    2. **持久化落盘 `autoReason` 与右栏「为什么问你」**：交接事件新增 `autoReason`（`risk-flagged` / `loop-detected` / `max-hops` / `no-policy` / `require-approval` / `not-tool`）与 `autoMaxHops`；右栏「待你拍板」每张待批交接卡明确展示「为什么问你：…」，其中 `no-policy` 行内附一键「以后自动」按钮直接写入该对子规则。策略唤醒提示词同步为 `Policy approval (auto)`。
+    3. **目标忙碌自动交接接入 D168 显式队列（不再退回待拍板）**：`evaluateAndMaybeAutoApproveSingle` 遇 `target-busy` 时，不再退回 `pending` 也不写 `auto-handoff-failed`，改为直接标记 `approved`（`by: 'policy'`）并挂入目标成员的 D168 待发队列（`reason: 'handoff-target-busy'`、`fromHandoffId`），流内留一行痕迹「已按策略交接给 `<目标>`，等 `<目标>` 本轮结束后送达」；队列条可见且仅提供「取消」（隐藏「编辑」、不写草稿 localStorage 备份）；**任务归属延后至目标本轮正常结算后的实际送达瞬间才转移**（先过整包高危重扫）；排队期间取消则交接记 `state: 'cancelled'`（`reason: 'user-cancelled'`）且零任务移交；真正的失败（成员离组、后端不可用、异步唤醒异常）仍退回 `pending` + `auto-handoff-failed`。
+
+### D182 · 轮次挂死检测、陈旧 `inFlight` 兜底与左列群组单优先级角标（2026-12-21，2.3.2）
+- **根因查证**：实测「评审官」40 分钟持续显示「运行中」并非 `finally` 漏清或 `prompt-handoff` 吞 `end_turn`（`chat.busy` 全路径仅 1 处设 `true` 并在 `finally` 无条件清零，`prompt-handoff` 竞态分支均可正常返回 `end_turn`），而是 `agy acp` 进程真仍在执行或挂起未返回 `end_turn`；客户端仅有「运行中」态而无挂死预警与一键高亮中止入口。
+- **决策**：
+  1. **8 分钟无事件挂死检测（永不自动杀进程）**：`DEFAULT_STUCK_TURN_MS = 8 * 60_000`（可选经 `Config.stuckTurnMs` / `PoolOptions.stuckTurnMs` 调整，旧配置省略时行为不变；设 8 分钟避免 `agy` 长思考误报）；`receiveEvent` 与 `receiveText` 持续刷新 `inFlightLastActivityAt`；`listChats()` 投影时若 `Date.now() - lastActivityAt >= stuckAfterMs` 则标 `inFlight.stuck = true`（`chatEqual` 纳入比较以确保轮询触发重渲染）。运行卡与顶栏成员条显示琥珀「疑似卡住 · N 分钟无响应」+ 高亮停止按钮（点击走既有 `stopTurn → close` 立即中止并清理挂死子进程），左列群组归入红点异常态。
+  2. **陈旧 `inFlight` 兜底**：`listChats()` 在 `liveChat.busy !== true` 时抑制脏 `inFlight` 投影并打一次性 `console.warn`，作为独立防线保留。
+  3. **左列群组单优先级角标**：群组行尾部信号槽收敛为互斥单槽，优先级 **红（异常 / 注意 / 疑似卡住）> 琥珀（待拍板计数）> 蓝（运行中）> 绿（未读完成）**，避免同一行同时堆叠多个圆点。
 
 ### D178 · ACP 会话原地升级为 Bot（2026-12-21，2.3.0，修订 D164，补注 D44 / D96 / D100）
 - **依据**：详见定稿设计文档 `docs/design/D178-PROMOTE-ACP-SESSION-TO-BOT.md`。1.x 会话与 2.0 Bot 共用同一套持久化表（`registry.json` 与 `turns/<chatId>.jsonl`），区别仅在是否绑定 `botId`。用户需要将长期积累上下文的 1.x ACP 会话原地升级为 Bot 并在 Bot 工作台持续直聊，同时保持入口收口在 ACP 管理面、Bot 列表默认不展示未升级的 1.x 会话。

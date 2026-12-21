@@ -208,11 +208,6 @@ export interface MainMonitorWorkbenchActions {
   readonly promoteChat?: (chatId: string, input: import('./face.ts').PanelPromoteChatInput) => Promise<import('./face.ts').PanelPromoteChatResult>
   readonly createGroup?: (input: { readonly name: string; readonly defaultCwd?: string; readonly hostChatId?: string; readonly members?: readonly { readonly chatId: string; readonly roleHint?: string }[] }) => Promise<PanelGroupRecord>
   readonly updateGroup?: (groupId: string, patch: { readonly name?: string; readonly defaultCwd?: string | null; readonly hostChatId?: string; readonly handoffPolicies?: readonly PanelGroupHandoffPolicy[] }) => Promise<PanelGroupRecord>
-  /** Report live viewing + composer-draft presence heartbeat for `auto-when-viewing` handoff policy (D174). */
-  readonly reportPresence?: (
-    groupId: string,
-    presence: { readonly viewing: boolean; readonly composerHasDraft: boolean },
-  ) => Promise<{ readonly autoApprovedCount: number }>
   readonly addGroupMember?: (groupId: string, chatId: string, roleHint?: string) => Promise<PanelGroupRecord>
   /** Multi-group Bot enrollment — forks into a new independent Bot when already in another group (D106). */
   readonly addGroupBot?: (groupId: string, botId: string, roleHint?: string) => Promise<{ readonly group: PanelGroupRecord; readonly chatId: string; readonly forkedBot?: PanelBotProfile }>
@@ -1101,6 +1096,7 @@ interface ResolvedTreeMember {
   readonly isHost: boolean
   readonly dotState: ReturnType<typeof chatDotState>
   readonly running: boolean
+  readonly stuck: boolean
   readonly hasError: boolean
 }
 
@@ -1357,24 +1353,49 @@ const GroupTreeRow = memo(function GroupTreeRow({
               const decisionCount = group.decisionCount ?? ((group.pendingHandoffCount ?? 0) + (group.blockedTaskCount ?? 0))
               const attentionCount = group.attentionCount ?? 0
               const hasMemberError = members.some(m => m.hasError)
-              const showExtraAttentionDot = dotState === 'ongoing' && (attentionCount > 0 || hasMemberError)
-              const showUnreadDot = dotState !== 'ongoing' && dotState !== 'error' && unreadReply === true
-              const hasSignal = dotState === 'ongoing' || dotState === 'error' || showExtraAttentionDot || showUnreadDot || decisionCount > 0
-              if (!hasSignal) return null
+              const stuckCount = members.reduce((acc, m) => acc + (m.stuck ? 1 : 0), 0)
+              const hasMemberStuck = stuckCount > 0
+              // 2.3.2: Single-priority group-row badge: Red (error/attention/stuck) > Amber (decision count) > Blue (running) > Green (unread).
+              const hasRed = dotState === 'error' || attentionCount > 0 || hasMemberError || hasMemberStuck
+              const hasAmber = !hasRed && decisionCount > 0
+              const hasBlue = !hasRed && !hasAmber && dotState === 'ongoing'
+              const hasGreen = !hasRed && !hasAmber && !hasBlue && unreadReply === true
+              if (!hasRed && !hasAmber && !hasBlue && !hasGreen) return null
+              const redTitle = hasMemberStuck
+                ? t('workbenchGroupStuckTitle', { count: stuckCount })
+                : attentionCount > 0
+                  ? t('workbenchGroupAttentionTitle', { count: attentionCount })
+                  : undefined
               return (
-                <span style={styles.groupRowSignals}>
-                  {dotState === 'ongoing' || dotState === 'error' ? (
+                <span style={styles.groupRowSignals} data-group-signal-slot={group.id}>
+                  {hasRed ? (
+                    <span
+                      style={{ display: 'inline-flex', alignItems: 'center' }}
+                      {...(attentionCount > 0 || hasMemberError ? { 'data-group-attention-dot': group.id } : {})}
+                      {...(hasMemberStuck ? { 'data-group-stuck-dot': group.id } : {})}
+                    >
+                      <RailStatusSignal
+                        state="error"
+                        title={redTitle}
+                      />
+                    </span>
+                  ) : hasAmber ? (
+                    <span
+                      style={styles.groupDecisionPill}
+                      data-group-decision-badge={group.id}
+                      data-group-decision-count={decisionCount}
+                      {...((group.blockedTaskCount ?? 0) > 0 ? { 'data-group-blocked-signal': group.id } : {})}
+                      title={t('workbenchGroupDecisionsTitle', { count: decisionCount })}
+                    >
+                      <span style={styles.groupDecisionDot} aria-hidden="true" />
+                      <span>{decisionCount}</span>
+                    </span>
+                  ) : hasBlue ? (
                     <RailStatusSignal
-                      state={dotState}
-                      title={
-                        dotState === 'ongoing'
-                          ? t('workbenchGroupRunningCount', { count: runningCount })
-                          : attentionCount > 0
-                            ? t('workbenchGroupAttentionTitle', { count: attentionCount })
-                            : undefined
-                      }
+                      state="ongoing"
+                      title={t('workbenchGroupRunningCount', { count: runningCount })}
                     />
-                  ) : showUnreadDot ? (
+                  ) : (
                     <span
                       style={{
                         display: 'inline-flex',
@@ -1396,26 +1417,7 @@ const GroupTreeRow = memo(function GroupTreeRow({
                         }}
                       />
                     </span>
-                  ) : null}
-                  {showExtraAttentionDot ? (
-                    <span
-                      style={styles.groupAttentionDot}
-                      data-group-attention-dot={group.id}
-                      title={attentionCount > 0 ? t('workbenchGroupAttentionTitle', { count: attentionCount }) : undefined}
-                    />
-                  ) : null}
-                  {decisionCount > 0 ? (
-                    <span
-                      style={styles.groupDecisionPill}
-                      data-group-decision-badge={group.id}
-                      data-group-decision-count={decisionCount}
-                      {...((group.blockedTaskCount ?? 0) > 0 ? { 'data-group-blocked-signal': group.id } : {})}
-                      title={t('workbenchGroupDecisionsTitle', { count: decisionCount })}
-                    >
-                      <span style={styles.groupDecisionDot} aria-hidden="true" />
-                      <span>{decisionCount}</span>
-                    </span>
-                  ) : null}
+                  )}
                 </span>
               )
             })()}
@@ -2515,6 +2517,7 @@ function MainMonitorView({
         if (chat === undefined) continue
         const bot = chat.botId !== undefined ? botsById.get(chat.botId) : undefined
         const running = chat.inFlight !== undefined
+        const stuck = chat.inFlight?.stuck === true
         const hasError = isErrorChat(chat)
         if (running) gRunning += 1
         else if (hasError) gError += 1
@@ -2533,6 +2536,7 @@ function MainMonitorView({
           isHost: group.hostChatId === chat.chatId,
           dotState: chatDotState(chat),
           running,
+          stuck,
           hasError,
         })
       }
@@ -3466,7 +3470,6 @@ function MainMonitorView({
                   void workbenchState?.refresh()
                   void groupRoomSourceFor?.(groupId).domain?.refresh()
                 }}
-            onReportPresence={workbench.reportPresence}
             onRefreshGroup={() => { void workbenchState?.refresh() }}
             onOpenChat={chatId => {
               // S1 (D107 / 1.9.4.1 Bug ⑤): Opening a group member enters Focus Direct View inside the SAME group

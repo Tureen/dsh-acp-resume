@@ -3237,6 +3237,8 @@ function formatHandoffTraceLabel(h: PanelGroupHandoff, t: PanelTranslate): strin
       return t('roomHandoffTraceBotDeclined', { target: h.targetName, reason: (h.declineReason ?? h.intent).trim() })
     case 'ignored':
       return t('roomHandoffTraceIgnored', { name: h.targetName })
+    case 'cancelled':
+      return t('roomHandoffTraceCancelled', { name: h.targetName })
     case 'handled-directly':
       return t('roomHandoffTraceHandledDirectly')
     case 'superseded':
@@ -4315,12 +4317,16 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
 
   const shortRepo = shortRepoName(member.cwd)
   const phaseKey = runningPhaseLabelKey(liveBlocks)
-  const breatheActive = allowBreath && tabVisible && cardInView
+  const isStuck = inFlight.stuck === true
+  const stuckSilentMins = isStuck
+    ? Math.max(1, Math.floor(Math.max(0, now - (inFlight.lastActivityAt ?? inFlight.startedAt)) / 60_000))
+    : 0
+  const breatheActive = allowBreath && tabVisible && cardInView && !isStuck
   const headerNode = (
     <ConversationTurnHeader
       dotState={undefined}
-      stillDot={!tabVisible || !cardInView}
-      alwaysShowActions={false}
+      stillDot={!tabVisible || !cardInView || isStuck}
+      alwaysShowActions={isStuck}
       lead={(
         <>
           <BotAvatar
@@ -4329,7 +4335,7 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
             name={member.name}
             avatar={member.avatar}
             size={18}
-            badge="running"
+            badge={isStuck ? 'error' : 'running'}
             still={!breatheActive}
             breathe={breatheActive}
           />
@@ -4352,7 +4358,22 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
           ) : null}
         </>
       )}
-      processLabel={(
+      processLabel={isStuck ? (
+        <span
+          style={{
+            ...styles.replyStatusRunning,
+            color: 'var(--dsw-alias-state-warn-primary)',
+            fontWeight: 500,
+          }}
+          data-room-running-status=""
+          data-room-running-stuck={member.chatId}
+          title={t('roomMemberStuckTitle', { name: member.name, mins: stuckSilentMins })}
+        >
+          <span>{t('roomMemberStuckLabel')}</span>
+          <MetaDot style={META_DOT_INLINE_STYLE} />
+          <span>{t('roomMemberStuckSilentMins', { mins: stuckSilentMins })}</span>
+        </span>
+      ) : (
         <span style={styles.replyStatusRunning} data-room-running-status="">
           <span>{t(phaseKey)}</span>
           <MetaDot style={META_DOT_INLINE_STYLE} />
@@ -4366,15 +4387,29 @@ const GroupRunningMemberCard = memo(function GroupRunningMemberCard({
       pinnedActions={onStopMember !== undefined ? (
         <Button
           size="sm"
-          variant="ghost"
-          style={styles.replyIconBtn}
+          variant={isStuck ? 'outline' : 'ghost'}
+          style={isStuck ? {
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            height: 22,
+            padding: '0 8px',
+            borderRadius: 6,
+            fontSize: FONT_SIZE_MICRO,
+            fontWeight: 600,
+            color: 'var(--dsw-alias-state-warn-primary)',
+            background: 'var(--dsw-alias-state-warn-background-muted, rgba(245, 158, 11, 0.14))',
+            border: '1px solid var(--dsw-alias-state-warn-primary)',
+          } : styles.replyIconBtn}
           disabled={stopping}
           aria-label={t('roomStopMemberAria', { name: member.name })}
-          title={t('roomStopMemberAria', { name: member.name })}
+          title={isStuck ? t('roomMemberStuckTitle', { name: member.name, mins: stuckSilentMins }) : t('roomStopMemberAria', { name: member.name })}
           data-room-stop-member={member.chatId}
+          data-room-stop-highlighted={isStuck ? 'true' : undefined}
           onClick={handleStop}
         >
           {STOP_ICON}
+          {isStuck ? <span>{t('roomMemberStuckStopAction')}</span> : null}
         </Button>
       ) : undefined}
       t={t}
@@ -4628,13 +4663,8 @@ export interface GroupRoomViewProps {
   readonly onStopMember?: (chatId: string) => Promise<unknown>
   /** Switch the group's default Main Bot (`hostChatId`) directly from the composer reply picker (D100 Round-3). */
   readonly onUpdateGroupHost?: (groupId: string, hostChatId: string) => Promise<unknown>
-  /** Persist updated group handoff approval policies (D174). */
+  /** Persist updated group handoff approval policies (D174 / 2.3.2). */
   readonly onUpdateGroupPolicies?: (groupId: string, policies: readonly PanelGroupHandoffPolicy[]) => Promise<unknown>
-  /** Report live viewing + composer draft presence heartbeat to the host for `auto-when-viewing` handoff policy (D174). */
-  readonly onReportPresence?: (
-    groupId: string,
-    presence: { readonly viewing: boolean; readonly composerHasDraft: boolean },
-  ) => Promise<{ readonly autoApprovedCount: number }>
   /** Refresh workbench state when optimistic `revision` detects a concurrent membership change (D100 Round-3). */
   readonly onRefreshGroup?: () => void
   readonly onOpenChat: (chatId: string) => void
@@ -4796,7 +4826,6 @@ export function GroupRoomView({
   onStopMember,
   onUpdateGroupHost,
   onUpdateGroupPolicies,
-  onReportPresence,
   onRefreshGroup,
   onOpenChat,
   onOpenGroupSettings,
@@ -5517,26 +5546,13 @@ export function GroupRoomView({
   const [docVisible, setDocVisible] = useState<boolean>(() => (
     typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'
   ))
-  const [windowFocused, setWindowFocused] = useState<boolean>(() => (
-    typeof document === 'undefined' || typeof document.hasFocus !== 'function' ? true : document.hasFocus()
-  ))
   useEffect(() => {
     if (typeof document === 'undefined') return
     const syncVis = (): void => { setDocVisible(document.visibilityState !== 'hidden') }
-    const onFocus = (): void => { setWindowFocused(true) }
-    const onBlur = (): void => { setWindowFocused(false) }
     syncVis()
     document.addEventListener('visibilitychange', syncVis)
-    if (typeof window !== 'undefined') {
-      window.addEventListener('focus', onFocus)
-      window.addEventListener('blur', onBlur)
-    }
     return () => {
       document.removeEventListener('visibilitychange', syncVis)
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('focus', onFocus)
-        window.removeEventListener('blur', onBlur)
-      }
     }
   }, [])
   const [memberSeenStore, setMemberSeenStore] = useState<GroupMemberSeenSeqs>(() => readGroupMemberSeenSeqs())
@@ -6293,49 +6309,6 @@ export function GroupRoomView({
   const [stagedImages, setStagedImages] = useState<readonly StagedRoomImage[]>([])
   const [stagedFiles, setStagedFiles] = useState<readonly StagedRoomFile[]>([])
 
-  // D174 + D175 H2: Report live viewing & composer-draft presence heartbeat (5s) for `auto-when-viewing` handoff policy.
-  // Keep `composerHasDraft` true while `submitting` is in-flight so D162's optimistic draft clear never races ahead of
-  // `workbenchPostGroupMessage` and accidentally auto-approves a draft-deferred handoff.
-  const composerHasDraft = submitting || draft.trim() !== '' || stagedImages.length > 0 || stagedFiles.length > 0
-  const isViewingGroupRoom = tabVisible && docVisible && windowFocused && focusedMember === undefined
-  const reportPresenceRef = useRef(onReportPresence)
-  reportPresenceRef.current = onReportPresence
-  useEffect(() => {
-    const groupId = activeGroup.id
-    return () => {
-      const fn = reportPresenceRef.current
-      if (fn !== undefined) {
-        void fn(groupId, { viewing: false, composerHasDraft: false }).catch(() => {})
-      }
-    }
-  }, [activeGroup.id])
-  useEffect(() => {
-    if (onReportPresence === undefined) return
-    let cancelled = false
-    const send = (): void => {
-      void onReportPresence(activeGroup.id, {
-        viewing: isViewingGroupRoom,
-        composerHasDraft,
-      }).then((res) => {
-        if (cancelled) return
-        if (res.autoApprovedCount > 0) {
-          void source.refresh()
-          void source.domain?.refresh()
-          onRefreshGroup?.()
-        }
-      }).catch(() => {})
-    }
-    send()
-    if (!isViewingGroupRoom) {
-      return () => { cancelled = true }
-    }
-    const timer = setInterval(send, 5_000)
-    return () => {
-      cancelled = true
-      clearInterval(timer)
-    }
-  }, [activeGroup.id, composerHasDraft, isViewingGroupRoom, onRefreshGroup, onReportPresence, source])
-
   const handleUpdateGroupPolicies = useCallback(async (policies: readonly PanelGroupHandoffPolicy[]) => {
     if (onUpdateGroupPolicies === undefined) return
     await onUpdateGroupPolicies(activeGroup.id, policies)
@@ -6534,12 +6507,13 @@ export function GroupRoomView({
     pendingSyncQueuedIdsRef.current.clear()
   }, [focusChatId, group.id])
   useEffect(() => {
-    if (visibleQueuedSends.length > 0) {
-      for (const q of visibleQueuedSends) {
+    const userQueued = visibleQueuedSends.filter(q => q.reason !== 'handoff-target-busy')
+    if (userQueued.length > 0) {
+      for (const q of userQueued) {
         observedHostQueuedIdsRef.current.add(q.id)
         pendingSyncQueuedIdsRef.current.delete(q.id)
       }
-      upsertQueuedBackups(visibleQueuedSends.map(toQueuedBackupEntry))
+      upsertQueuedBackups(userQueued.map(toQueuedBackupEntry))
     }
   }, [visibleQueuedSends])
 
@@ -8506,6 +8480,56 @@ export function GroupRoomView({
                       ) : null}
                     </span>
                   </Pill>
+                  {member.chat.inFlight?.stuck === true ? (() => {
+                    const silentMins = Math.max(
+                      1,
+                      Math.floor(Math.max(0, now - (member.chat.inFlight.lastActivityAt ?? member.chat.inFlight.startedAt)) / 60_000),
+                    )
+                    const stuckTitle = t('roomMemberStuckTitle', { name: member.name, mins: silentMins })
+                    return (
+                      <span
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                        data-member-stuck={member.chatId}
+                        title={stuckTitle}
+                      >
+                        <Tag tone="warning">
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                            <span>{t('roomMemberStuckLabel')}</span>
+                            <MetaDot style={META_DOT_COMPACT_STYLE} />
+                            <span>{t('roomMemberStuckSilentMins', { mins: silentMins })}</span>
+                          </span>
+                        </Tag>
+                        {onStopMember !== undefined ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 3,
+                              height: 20,
+                              padding: '0 6px',
+                              borderRadius: 6,
+                              fontSize: FONT_SIZE_MICRO,
+                              fontWeight: 600,
+                              color: 'var(--dsw-alias-state-warn-primary)',
+                              background: 'var(--dsw-alias-state-warn-background-muted, rgba(245, 158, 11, 0.14))',
+                              border: '1px solid var(--dsw-alias-state-warn-primary)',
+                            }}
+                            disabled={stoppingChats.has(member.chatId)}
+                            aria-label={t('roomStopMemberAria', { name: member.name })}
+                            title={stuckTitle}
+                            data-member-stuck-stop={member.chatId}
+                            data-room-stop-highlighted="true"
+                            onClick={() => { handleStopMember(member.chatId) }}
+                          >
+                            {STOP_ICON}
+                            <span>{t('roomMemberStuckStopAction')}</span>
+                          </Button>
+                        ) : null}
+                      </span>
+                    )
+                  })() : null}
                   {member.chat.groupContextUnavailable === true ? (
                     <Tag tone="warning">
                       <span title={t('roomCodexNoticeTitle')} data-room-codex-notice={member.chatId}>
@@ -8914,8 +8938,15 @@ export function GroupRoomView({
                 ? (attachCount > 0 ? `${cleanText} (${t('roomQueueItemWithAttachments', { count: attachCount })})` : cleanText)
                 : t('roomQueueItemAttachmentOnly', { count: Math.max(1, attachCount) })
               const busy = queueBusyIds.has(item.id)
+              const isQueuedHandoff = item.reason === 'handoff-target-busy' || item.fromHandoffId !== undefined
               return (
-                <div key={item.id} style={styles.queueBarRow} data-queue-item={item.id} data-queue-chat-id={item.chatId}>
+                <div
+                  key={item.id}
+                  style={styles.queueBarRow}
+                  data-queue-item={item.id}
+                  data-queue-chat-id={item.chatId}
+                  data-queue-handoff={item.fromHandoffId}
+                >
                   <span style={styles.queueBarTarget} data-queue-item-target={item.chatId}>
                     {t('roomQueueItemPending', { target: targetName })}
                   </span>
@@ -8924,15 +8955,17 @@ export function GroupRoomView({
                   </span>
                   {onCancelQueued !== undefined ? (
                     <span style={styles.queueBarActions}>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        style={styles.queueBarActionBtn}
-                        data-queue-edit={item.id}
-                        onClick={() => { void handleEditQueued(item) }}
-                      >
-                        {t('roomQueueEdit')}
-                      </button>
+                      {!isQueuedHandoff ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          style={styles.queueBarActionBtn}
+                          data-queue-edit={item.id}
+                          onClick={() => { void handleEditQueued(item) }}
+                        >
+                          {t('roomQueueEdit')}
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         disabled={busy}

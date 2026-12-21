@@ -2080,11 +2080,10 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
       })
   }, [approvingHandoffs, groupPolicies, ignoringHandoffs, memberBotIdByChatId, onApprovePendingHandoff, onUpdateGroupPolicies, t])
 
-  const handleConfirmUpgrade = useCallback(() => {
-    if (pendingUpgrade === undefined || onUpdateGroupPolicies === undefined || upgradingPolicy) return
+  const handleEnableAutoPolicyForPair = useCallback((fromBotId: string, toBotId: string) => {
+    if (onUpdateGroupPolicies === undefined || upgradingPolicy) return
     setUpgradingPolicy(true)
     setPolicyActionError(undefined)
-    const { fromBotId, toBotId } = pendingUpgrade
     const existing = (groupPolicies ?? []).filter(
       p => !(p.fromBotId === fromBotId && p.toBotId === toBotId),
     )
@@ -2098,7 +2097,9 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
     }
     void onUpdateGroupPolicies([...existing, nextPolicy])
       .then(() => {
-        setPendingUpgrade(undefined)
+        setPendingUpgrade(prev => (
+          prev !== undefined && prev.fromBotId === fromBotId && prev.toBotId === toBotId ? undefined : prev
+        ))
       })
       .catch((error: unknown) => {
         const msg = error instanceof Error && error.message.trim() !== ''
@@ -2109,7 +2110,12 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
       .finally(() => {
         setUpgradingPolicy(false)
       })
-  }, [groupPolicies, onUpdateGroupPolicies, pendingUpgrade, t, upgradingPolicy])
+  }, [groupPolicies, onUpdateGroupPolicies, t, upgradingPolicy])
+
+  const handleConfirmUpgrade = useCallback(() => {
+    if (pendingUpgrade === undefined) return
+    handleEnableAutoPolicyForPair(pendingUpgrade.fromBotId, pendingUpgrade.toBotId)
+  }, [handleEnableAutoPolicyForPair, pendingUpgrade])
 
   const handleDisableAutoPolicy = useCallback((policyId: string) => {
     if (onUpdateGroupPolicies === undefined || disablingPolicies.has(policyId)) return
@@ -2735,6 +2741,56 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                       {t('decisionBoardCurrentPrefix')}{proposerBoardCurrent}
                     </p>
                   ) : null}
+                  {(() => {
+                    const effectiveAutoReason = h.autoReason
+                      ?? (h.riskFlag === true ? 'risk-flagged' : (h.origin === 'text-fallback' ? 'not-tool' : undefined))
+                    if (effectiveAutoReason === undefined || effectiveAutoReason === 'not-pending') return null
+                    const reasonText = effectiveAutoReason === 'risk-flagged'
+                      ? t('decisionAutoReasonRisk')
+                      : effectiveAutoReason === 'loop-detected'
+                        ? t('decisionAutoReasonLoop', { from: h.fromName, to: h.targetName })
+                        : effectiveAutoReason === 'max-hops'
+                          ? t('decisionAutoReasonMaxHops', { hop: (h.hopCount ?? 0) + 1, max: h.autoMaxHops ?? 2 })
+                          : effectiveAutoReason === 'no-policy'
+                            ? t('decisionAutoReasonNoPolicy')
+                            : effectiveAutoReason === 'require-approval'
+                              ? t('decisionAutoReasonRequireApproval')
+                              : t('decisionAutoReasonNotTool')
+                    const fromBotId = memberBotIdByChatId?.get(h.fromChatId)
+                    const toBotId = memberBotIdByChatId?.get(h.targetChatId)
+                    const pairAlreadyAuto = fromBotId !== undefined && toBotId !== undefined && (groupPolicies ?? []).some(
+                      p => p.enabled !== false && p.mode !== 'require-approval' && p.fromBotId === fromBotId && p.toBotId === toBotId,
+                    )
+                    const showQuickEnable = effectiveAutoReason === 'no-policy'
+                      && onUpdateGroupPolicies !== undefined
+                      && fromBotId !== undefined
+                      && toBotId !== undefined
+                      && fromBotId !== toBotId
+                      && !pairAlreadyAuto
+                    return (
+                      <div
+                        style={{ ...styles.decisionTagRow, justifyContent: 'space-between', gap: 6 }}
+                        data-decision-auto-reason={effectiveAutoReason}
+                        data-decision-auto-reason-id={h.handoffId}
+                      >
+                        <span style={styles.decisionMetaNote}>
+                          {t('decisionAutoReasonPrefix')}{reasonText}
+                        </span>
+                        {showQuickEnable ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={upgradingPolicy}
+                            style={GHOST_LINK_STYLE}
+                            data-decision-enable-auto={h.handoffId}
+                            onClick={() => { handleEnableAutoPolicyForPair(fromBotId, toBotId) }}
+                          >
+                            {t('decisionAutoReasonEnablePair')}
+                          </Button>
+                        ) : null}
+                      </div>
+                    )
+                  })()}
                   <div style={styles.decisionActionsRow}>
                     {onApprovePendingHandoff !== undefined ? (
                       <Button

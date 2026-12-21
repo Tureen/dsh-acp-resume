@@ -1561,29 +1561,6 @@ export class AcpResumePanelService extends TypertRemoteService {
     }
   }
 
-  /** Report live viewport presence for a group (`auto-when-viewing` handoff policy gate, 5s heartbeat / 10s TTL, D174). */
-  @Remote
-  workbenchReportPresence(
-    groupId: string,
-    presence: { readonly viewing: boolean; readonly composerHasDraft: boolean },
-  ): { readonly autoApprovedCount: number } {
-    this.requireOwnerPrincipal()
-    if (typeof groupId !== 'string' || groupId.trim() === '') {
-      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
-    }
-    if (typeof presence !== 'object' || presence === null || Array.isArray(presence)) {
-      throw new RemoteError('gateway/bad-request', 'acp-resume: presence must be an object', {})
-    }
-    try {
-      return this.pool.reportGroupPresence(groupId, {
-        viewing: presence.viewing === true,
-        composerHasDraft: presence.composerHasDraft === true,
-      })
-    } catch (error: unknown) {
-      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not report presence', {})
-    }
-  }
-
   /** Add an ownerless standalone direct chat to a Group (D100). */
   @Remote
   workbenchAddGroupMember(groupId: string, chatId: string, roleHint?: string): GroupRecord {

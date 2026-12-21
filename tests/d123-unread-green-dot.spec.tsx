@@ -188,32 +188,36 @@ describe('D123 Group Unread Green Dot (DSH aligned + amber decision coexistence)
     expect(pool.projectGroup(group).latestReplySeq).toBeGreaterThanOrEqual(2)
   })
 
-  it('shows green dot on unread group, coexists with amber decisionCount, yields to blue ongoing dot, clears on open+bottom+visible, stays when hidden, and syncs via StorageEvent', async () => {
+  it('shows green dot on unread group, yields to amber decisionCount and blue ongoing dot (2.3.2 single-priority), clears on open+bottom+visible, stays when hidden, and syncs via StorageEvent', async () => {
     const bots: PanelBotProfile[] = [
       { id: 'bot-a', name: 'Alpha', purpose: 'A', createdAt: 1000, updatedAt: 1000 },
       { id: 'bot-b', name: 'Beta', purpose: 'B', createdAt: 1000, updatedAt: 1000 },
       { id: 'bot-c', name: 'Gamma', purpose: 'C', createdAt: 1000, updatedAt: 1000 },
+      { id: 'bot-d', name: 'Delta', purpose: 'D', createdAt: 1000, updatedAt: 1000 },
     ]
     const chatA: PanelChat = { chatId: 'chat-a', botId: 'bot-a', remoteSessionId: 'r-a', cwd: '/tmp', backend: 'default', backendDisplay: 'kiro-cli', backendCount: 1, active: true, lastActive: 1000, steer: 'supported', direct: true, groupId: 'grp-a' }
     const chatB: PanelChat = { chatId: 'chat-b', botId: 'bot-b', remoteSessionId: 'r-b', cwd: '/tmp', backend: 'default', backendDisplay: 'kiro-cli', backendCount: 1, active: true, lastActive: 2000, steer: 'supported', direct: true, groupId: 'grp-b' }
     const chatC: PanelChat = { chatId: 'chat-c', botId: 'bot-c', remoteSessionId: 'r-c', cwd: '/tmp', backend: 'default', backendDisplay: 'kiro-cli', backendCount: 1, active: true, lastActive: 3000, steer: 'supported', direct: true, groupId: 'grp-c', inFlight: { startedAt: 3000 } }
+    const chatD: PanelChat = { chatId: 'chat-d', botId: 'bot-d', remoteSessionId: 'r-d', cwd: '/tmp', backend: 'default', backendDisplay: 'kiro-cli', backendCount: 1, active: true, lastActive: 2500, steer: 'supported', direct: true, groupId: 'grp-d' }
 
     const grpA: PanelGroupRecord = { id: 'grp-a', name: 'Group A', hostChatId: 'chat-a', members: [{ chatId: 'chat-a', joinedAt: 1000 }], createdAt: 1000, updatedAt: 1000, latestReplySeq: 2 }
-    // Group B has BOTH pending decision (amber=2) AND unread reply (latestReplySeq=5)!
-    const grpB: PanelGroupRecord = { id: 'grp-b', name: 'Group B', hostChatId: 'chat-b', members: [{ chatId: 'chat-b', joinedAt: 1000 }], createdAt: 1000, updatedAt: 2000, decisionCount: 2, latestReplySeq: 5 }
+    // Group B has unread reply (latestReplySeq=5) with no higher-priority signal -> green dot!
+    const grpB: PanelGroupRecord = { id: 'grp-b', name: 'Group B', hostChatId: 'chat-b', members: [{ chatId: 'chat-b', joinedAt: 1000 }], createdAt: 1000, updatedAt: 2000, latestReplySeq: 5 }
     // Group C has running Bot (blue dot) AND unread reply (latestReplySeq=4) -> blue overrides green!
     const grpC: PanelGroupRecord = { id: 'grp-c', name: 'Group C', hostChatId: 'chat-c', members: [{ chatId: 'chat-c', joinedAt: 1000 }], createdAt: 1000, updatedAt: 3000, latestReplySeq: 4 }
+    // Group D has pending decision (amber=2) AND unread reply (latestReplySeq=6) -> 2.3.2 single-priority: amber overrides green!
+    const grpD: PanelGroupRecord = { id: 'grp-d', name: 'Group D', hostChatId: 'chat-d', members: [{ chatId: 'chat-d', joinedAt: 1000 }], createdAt: 1000, updatedAt: 2500, decisionCount: 2, latestReplySeq: 6 }
 
-    // Pre-mark Group A as seen (seq 2), leave Group B & C unseen.
+    // Pre-mark Group A as seen (seq 2), leave Group B, C, D unseen.
     localStorage.setItem(GROUP_SEEN_SEQ_STORAGE_KEY, JSON.stringify({ 'grp-a': 2 }))
 
-    const chatsSnap = { status: 'ready' as const, chats: [chatA, chatB, chatC], error: undefined }
+    const chatsSnap = { status: 'ready' as const, chats: [chatA, chatB, chatC, chatD], error: undefined }
     const chatsSource: ChatsSourceFace = {
       getSnapshot: () => chatsSnap,
       subscribe: () => () => {},
       refresh: async () => {},
     }
-    const wbSnap = { status: 'ready' as const, bots, groups: [grpA, grpB, grpC], error: undefined }
+    const wbSnap = { status: 'ready' as const, bots, groups: [grpA, grpB, grpC, grpD], error: undefined }
     const wbSource: WorkbenchStateSourceFace = {
       getSnapshot: () => wbSnap,
       subscribe: () => () => {},
@@ -230,6 +234,9 @@ describe('D123 Group Unread Green Dot (DSH aligned + amber decision coexistence)
       ]),
       'grp-c': makeRoomSource(grpC, [
         { kind: 'reply', seq: 4, at: 3100, inReplyToSeq: 3, chatId: 'chat-c', authorName: 'Gamma', cwd: '/tmp', turnSeq: 1, output: 'reply C', stopReason: 'completed', durationMs: 100 },
+      ]),
+      'grp-d': makeRoomSource(grpD, [
+        { kind: 'reply', seq: 6, at: 2600, inReplyToSeq: 5, chatId: 'chat-d', authorName: 'Delta', cwd: '/tmp', turnSeq: 1, output: 'reply D', stopReason: 'completed', durationMs: 100 },
       ]),
     }
 
@@ -258,7 +265,7 @@ describe('D123 Group Unread Green Dot (DSH aligned + amber decision coexistence)
         useChats={sel => sel(chatsSnap)}
         workbenchState={wbSource}
         groupRoomSourceFor={id => roomSources[id]!}
-        sourceFor={id => makeDetailSource([chatA, chatB, chatC].find(c => c.chatId === id)!)}
+        sourceFor={id => makeDetailSource([chatA, chatB, chatC, chatD].find(c => c.chatId === id)!)}
         workbench={workbench}
         t={t}
       />,
@@ -267,13 +274,16 @@ describe('D123 Group Unread Green Dot (DSH aligned + amber decision coexistence)
     // Group A was already seen -> NO green dot
     expect(container.querySelector('[data-group-unread-dot="grp-a"]')).toBeNull()
 
-    // Group B has BOTH decisionCount=2 (amber badge) AND unread reply -> BOTH render simultaneously!
+    // Group B has unread reply only -> green dot!
     const grpBUnread = container.querySelector('[data-group-unread-dot="grp-b"]') as HTMLElement | null
-    const grpBAmber = container.querySelector('[data-group-decision-badge="grp-b"]')
     expect(grpBUnread).not.toBeNull()
     expect(grpBUnread?.style.background).toContain('--dsw-alias-state-success-primary')
-    expect(grpBAmber).not.toBeNull()
-    expect(grpBAmber?.getAttribute('data-group-decision-count')).toBe('2')
+
+    // Group D has BOTH decisionCount=2 AND unread reply -> single-priority: amber overrides green!
+    const grpDAmber = container.querySelector('[data-group-decision-badge="grp-d"]')
+    expect(grpDAmber).not.toBeNull()
+    expect(grpDAmber?.getAttribute('data-group-decision-count')).toBe('2')
+    expect(container.querySelector('[data-group-unread-dot="grp-d"]')).toBeNull()
 
     // Group C is running -> blue ongoing signal overrides green unread dot!
     expect(container.querySelector('[data-group-tree="grp-c"] [data-rail-signal="ongoing"]')).not.toBeNull()
@@ -293,8 +303,8 @@ describe('D123 Group Unread Green Dot (DSH aligned + amber decision coexistence)
       expect(container.querySelector('[data-group-unread-dot="grp-b"]')).toBeNull()
     })
     expect(JSON.parse(localStorage.getItem(GROUP_SEEN_SEQ_STORAGE_KEY) ?? '{}')['grp-b']).toBe(5)
-    // Amber decision badge stays intact!
-    expect(container.querySelector('[data-group-decision-badge="grp-b"]')).not.toBeNull()
+    // Group D's amber decision badge stays intact!
+    expect(container.querySelector('[data-group-decision-badge="grp-d"]')).not.toBeNull()
 
     // Cross-tab StorageEvent test: mark grp-b unseen again via storage event (another tab changed storage), then seen again!
     act(() => {

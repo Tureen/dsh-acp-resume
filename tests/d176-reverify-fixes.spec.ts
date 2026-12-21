@@ -220,7 +220,6 @@ describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
       })
 
       grantA = await bridge.issueGroup(chatA)
-      pool.reportGroupPresence(g.id, { viewing: true, composerHasDraft: false })
 
       // Scenario ①: A's previous reply contains `git push origin main --force` -> sits in B's room delta.
       mode = 'a-prior-risky'
@@ -336,7 +335,6 @@ describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
 
       grantA = await bridge.issueGroup(chatA)
       grantC = await bridge.issueGroup(chatC)
-      pool.reportGroupPresence(g.id, { viewing: true, composerHasDraft: false })
 
       // Wake both C and A on the SAME trigger post so C's task shares `sourcePostSeq === sourceReply.inReplyToSeq`.
       const posted = pool.postToGroupRoom(g.id, '@协作者 @规划师 协同处理发布收尾')
@@ -409,7 +407,6 @@ describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
       })
 
       grantA = await bridge.issueGroup(chatA)
-      pool.reportGroupPresence(g.id, { viewing: true, composerHasDraft: false })
 
       const pC = pool.postToGroupRoom(g.id, '@协作者 记录一下背景')
       await Promise.all(pC.wakes)
@@ -423,8 +420,8 @@ describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
       expect(bCalls).toHaveLength(1)
       const blocks = bCalls[0]!
       const promptTextBlock = blocks.find(b => b.type === 'text')
-      expect(promptTextBlock?.type === 'text' ? promptTextBlock.text : '').toContain('Policy approval (auto-when-viewing) ONLY authorizes')
-      expect(promptTextBlock?.type === 'text' ? promptTextBlock.text : '').toContain('a group handoff policy (auto-when-viewing) automatically approved')
+      expect(promptTextBlock?.type === 'text' ? promptTextBlock.text : '').toContain('Policy approval (auto) ONLY authorizes')
+      expect(promptTextBlock?.type === 'text' ? promptTextBlock.text : '').toContain('a group handoff policy automatically approved')
       expect(promptTextBlock?.type === 'text' ? promptTextBlock.text : '').not.toContain('User approval ONLY')
       expect(promptTextBlock?.type === 'text' ? promptTextBlock.text : '').not.toContain('the user clicked Approve')
 
@@ -534,12 +531,11 @@ describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
       await Promise.all(p1.wakes)
       pool.ignoreGroupHandoff(g.id, midPending[0]!.handoffId)
 
-      // Guard B (approval-time post-proposal mutation): Enable policy + viewing -> proposal was harmless,
+      // Guard B (approval-time post-proposal mutation): Enable policy -> proposal was harmless,
       // task notes mutated post-proposal -> approval-time whole-packet scan MUST catch & block it!
       pool.updateGroup(g.id, {
         handoffPolicies: [{ id: 'hp-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true }],
       })
-      pool.reportGroupPresence(g.id, { viewing: true, composerHasDraft: false })
       phase = 'post-proposal-mutation'
       aProposed = new Promise<void>(r => { aProposedResolve = r })
       const p2 = pool.postToGroupRoom(g.id, '@规划师 发起打包交接')
@@ -640,32 +636,22 @@ describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
       const pD = pool.postToGroupRoom(g.id, '@排队助手 先跑一个长任务')
       await dStarted
 
-      // 2. User is typing (composerHasDraft: true) while A proposes A->B -> deferred!
-      pool.reportGroupPresence(g.id, { viewing: true, composerHasDraft: true })
+      // 2. With 2.3.2 D174 revision (unconditional auto-approval), A→B auto-approves immediately while D stays busy.
       const pA = pool.postToGroupRoom(g.id, '@规划师 整理一下交给构建师')
       await Promise.all(pA.wakes)
-      await flushAsync(60)
-      expect(pool.getGroupDomain(g.id).handoffs.filter(h => h.state === 'pending')).toHaveLength(1)
+      await flushAsync(80)
+      expect(wakesBySession.get(sidB)).toBe(1)
 
-      // 3. User sends `@排队助手 补充一句` -> degrades ENTIRELY to D168 deferred queue (`immediateTargets.length === 0`)!
+      // 3. User sends `@排队助手 补充一句` -> degrades ENTIRELY to D168 deferred queue (`immediateTargets.length === 0`), then drains when D settles!
       const pQueued = pool.postToGroupRoom(g.id, '@排队助手 补充一句')
       expect(pQueued.wokenChatIds).toEqual([])
       expect(pQueued.queuedChatIds).toEqual([chatD])
 
-      // 4. Composer empties -> next presence heartbeat MUST NOT auto-approve the cancelled A->B deferral!
-      const presenceRes = pool.reportGroupPresence(g.id, { viewing: true, composerHasDraft: false })
-      expect(presenceRes.autoApprovedCount).toBe(0)
-      await flushAsync(80)
-
-      expect(wakesBySession.get(sidB) ?? 0).toBe(0)
-      const pendingAfter = pool.getGroupDomain(g.id).handoffs.filter(h => h.state === 'pending')
-      expect(pendingAfter).toHaveLength(1)
-      expect(pendingAfter[0]!.state).toBe('pending')
-
-      // Cleanup: release Bot D so disposeAll exits cleanly.
+      // Cleanup: release Bot D so queued send drains & disposeAll exits cleanly.
       releaseD()
       await Promise.all(pD.wakes)
       await flushAsync(80)
+      expect(wakesBySession.get(sidD)).toBe(2)
     } finally {
       await pool.disposeAll()
       await bridge.dispose()
@@ -738,7 +724,6 @@ describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
 
       grantA = await bridge.issueGroup(chatA)
       grantB = await bridge.issueGroup(chatB)
-      pool.reportGroupPresence(g.id, { viewing: true, composerHasDraft: false })
 
       const posted = pool.postToGroupRoom(g.id, '@规划师 启动重试退避任务')
       await Promise.all(posted.wakes)

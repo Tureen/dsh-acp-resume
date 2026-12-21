@@ -974,13 +974,11 @@ describe('D116 Block C — 3-Tier Notifications (Left-Rail Amber Decision Pill +
       }),
     )
 
-    // 1. Even while `g-1` is active, NON-selected `g-2` shows BOTH Tier-1 amber pill (count=2) AND Tier-2 red error dot!
-    const g2Badge = container.querySelector('[data-group-decision-badge="g-2"]')
-    expect(g2Badge).not.toBeNull()
-    expect(g2Badge!.getAttribute('data-group-decision-count')).toBe('2')
-    expect(g2Badge!.textContent).toBe('2')
+    // 1. Even while `g-1` is active, NON-selected `g-2` renders single-priority badge (2.3.2: Red attention > Amber decision > Blue running > Green unread).
+    // Since `g-2` has attentionCount=2, Red wins on the left-rail slot while right-rail still renders both sections on switch.
     const g2Row = container.querySelector('[data-group-row="g-2"]')!
     expect(g2Row.querySelector('[data-rail-signal="error"]')).not.toBeNull()
+    expect(container.querySelector('[data-group-decision-badge="g-2"]')).toBeNull()
     // Zero modals popped!
     expect(container.querySelector('[role="dialog"]')).toBeNull()
 

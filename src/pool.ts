@@ -230,15 +230,6 @@ export interface UpdateGroupInput {
   readonly handoffPolicies?: readonly GroupHandoffPolicy[]
 }
 
-/** In-memory client viewport presence reported via `workbenchReportPresence` (D174, 10s TTL). */
-export interface GroupPresenceInput {
-  readonly viewing: boolean
-  readonly composerHasDraft: boolean
-}
-
-/** Presence TTL in milliseconds: if heartbeat stops for >= 10s, user is treated as not viewing (D174). */
-export const GROUP_PRESENCE_TTL_MS = 10_000
-
 /** Structured D31-safe reason why an unmentioned post could not route to the group's Main Bot (D100 A2). */
 export type GroupHostUnavailableReason =
   | 'missing'
@@ -298,13 +289,20 @@ export const QUEUED_SEND_MAX_PER_CHAT = 3
 /** Default wait for a human panel mid-turn steer before it is treated as unsupported and queued (D173). */
 export const STEER_TIMEOUT_MS = 5_000
 
-/** Reason a human panel send degraded from immediate mid-turn steer to explicit deferred queue (D168). */
-export type QueuedSendReason = 'attachment-steer-unsupported' | 'steer-unsupported'
+/**
+ * Default silence window (ms) after the latest live `session/update` before an in-flight turn is projected
+ * as `stuck: true` in `listChats()` (2.3.2). Set to 8 minutes to avoid false positives during long `agy`
+ * thinking/command steps while still surfacing genuinely hung child turns; never auto-kills.
+ */
+export const DEFAULT_STUCK_TURN_MS = 8 * 60_000
+
+/** Reason a send degraded from immediate execution to explicit deferred queue (D168 / 2.3.2). */
+export type QueuedSendReason = 'attachment-steer-unsupported' | 'steer-unsupported' | 'handoff-target-busy'
 
 /** Reason a chat's queued messages were dropped / circuit-broken instead of auto-dispatched (D168). */
 export type QueuedDropReason = 'turn-error' | 'turn-aborted' | 'member-removed' | 'group-deleted'
 
-/** Public read-only projection of one queued human send waiting for the active turn to settle (D168). */
+/** Public read-only projection of one queued send waiting for the active turn to settle (D168 / 2.3.2). */
 export interface QueuedSendSummary {
   readonly id: string
   readonly chatId: string
@@ -319,6 +317,8 @@ export interface QueuedSendSummary {
   readonly viaFocus?: true
   /** The already-written group post this item re-delivers after its steer failed; dispatch writes no second post (D173). */
   readonly fromPostSeq?: number
+  /** Policy-approved handoff waiting for busy target Bot to settle before delivery & task transfer (2.3.2). */
+  readonly fromHandoffId?: string
 }
 
 /** In-memory circuit-breaker notice recorded when queued items are dropped due to error/stop/removal (D168). */
@@ -429,6 +429,8 @@ export interface ApproveGroupHandoffInput {
   readonly policyId?: string
   /** Policy hop limit active when `approvedBy === 'policy'` (D174). */
   readonly maxAutoHops?: number
+  /** Internal: delivering a policy-approved handoff previously queued on `target-busy` (2.3.2). */
+  readonly fromQueuedHandoff?: true
   readonly backendStatus?: BackendStatusSnapshot
   readonly signal?: AbortSignal
 }
@@ -852,6 +854,8 @@ export interface PoolOptions {
   readonly cloudDiagTimeoutMs?: number
   /** How long a human panel mid-turn steer may wait for the backend before it counts as unsupported (default {@link STEER_TIMEOUT_MS}, D173). */
   readonly steerTimeoutMs?: number
+  /** Silence window (ms) after the last turn activity before `listChats()` flags `inFlight.stuck = true` (default {@link DEFAULT_STUCK_TURN_MS}, 2.3.2; `<= 0` disables). */
+  readonly stuckTurnMs?: number
   /** Optional read-only backend readiness snapshot provider for Main Bot availability checks (D100 A2). */
   readonly backendStatus?: () => BackendStatusSnapshot
   /** Host admission for new chats, independent of existing chats' saved bindings. */
@@ -937,6 +941,8 @@ export interface InFlightTurn {
   readonly phase?: 'tool' | 'thought' | 'reply'
   /** Epoch ms of the most recent live event on this in-flight turn (D137 volatile projection). */
   readonly lastActivityAt?: number
+  /** True when the in-flight turn has produced no live activity for at least `stuckTurnMs` (2.3.2; never auto-kills). */
+  readonly stuck?: true
 }
 
 /** An open window (`start` or reconnect) and the controller teardown aborts it with. */
@@ -1056,6 +1062,9 @@ interface LiveChat {
 
 /** Shared function: the job observer only; the panel reads the timeline, which the matching event already updated. */
 function receiveText(this: LiveChat, text: string): void {
+  if (this.inFlight !== undefined && text !== '') {
+    this.inFlightLastActivityAt = Date.now()
+  }
   try { this.jobText?.(text) } catch { /* A failing job observer cannot starve the panel. */ }
 }
 
@@ -1676,12 +1685,10 @@ export class AcpSessionPool {
   private readonly activeRoomPostSeqByChat = new Map<string, number>()
   /** Shared-domain write activities accumulated during the current group turn for `chatId` (attached to `GroupReplyPost`). */
   private readonly turnActivitiesByChat = new Map<string, GroupTurnActivity[]>()
+  /** Dedupe one-shot warnings for stale `inFlight` projections where `busy !== true` (2.3.2). */
+  private readonly staleInFlightWarned = new Set<string>()
   /** D132: structured handoffs proposed via `propose_handoff` during a chat's active turn, bound to `sourceReplySeq` on settle to deduplicate prose `@Peer` fallback. */
   private readonly turnProposedHandoffsByChat = new Map<string, { readonly handoffId: string; readonly targetChatId: string; readonly taskId?: string }[]>()
-  /** D174: per-group viewport presence lease reported by client (5s heartbeat, 10s TTL; memory-only). */
-  private readonly groupPresenceByGroup = new Map<string, { readonly viewing: boolean; readonly composerHasDraft: boolean; readonly lastPresenceAt: number }>()
-  /** D174: handoff IDs deferred solely because the user was actively typing in the group composer; auto-approved once draft clears while still viewing. */
-  private readonly draftDeferredHandoffsByGroup = new Map<string, Set<string>>()
   /** D174: transient Tier-2 attention notices when an auto-approved handoff fails to wake/dispatch and falls back to `pending`. */
   private readonly autoHandoffFailuresByGroup = new Map<string, GroupAttentionNotice[]>()
   /** D168: in-memory explicit deferred queue for human panel sends when mid-turn steer is unsupported (max {@link QUEUED_SEND_MAX_PER_CHAT} per chat; cleared on dispose/restart). */
@@ -1690,6 +1697,8 @@ export class AcpSessionPool {
     readonly routedToHost?: true
     readonly routedToLastReplier?: true
     readonly backendStatus?: BackendStatusSnapshot
+    readonly handoffPolicyId?: string
+    readonly handoffMaxAutoHops?: number
   }>>()
   /** D168: latest circuit-breaker drop notice per chat so UI can restore draft + attachments and alert the user. */
   private readonly queuedDropsByChat = new Map<string, QueuedDropNotice>()
@@ -1791,13 +1800,24 @@ export class AcpSessionPool {
         ...((): { readonly inFlight?: InFlightTurn } => {
           const liveChat = this.live.get(e.chatId)
           if (liveChat?.inFlight === undefined) return {}
+          if (liveChat.busy !== true) {
+            const warnKey = `${e.chatId}:${liveChat.inFlight.startedAt}`
+            if (!this.staleInFlightWarned.has(warnKey)) {
+              this.staleInFlightWarned.add(warnKey)
+              console.warn(`[acp-resume] suppressing stale inFlight on idle chat ${e.chatId} (startedAt=${liveChat.inFlight.startedAt})`)
+            }
+            return {}
+          }
           const phase = inFlightPhaseFromTimeline(liveChat.timeline)
           const lastActivityAt = liveChat.inFlightLastActivityAt ?? liveChat.inFlight.startedAt
+          const stuckAfterMs = this.opts.stuckTurnMs ?? DEFAULT_STUCK_TURN_MS
+          const stuck = stuckAfterMs > 0 && Date.now() - lastActivityAt >= stuckAfterMs
           return {
             inFlight: {
               ...liveChat.inFlight,
               ...(phase === undefined ? {} : { phase }),
               lastActivityAt,
+              ...(stuck ? { stuck: true as const } : {}),
             },
           }
         })(),
@@ -4768,8 +4788,6 @@ export class AcpSessionPool {
     this.groupCursors.deleteGroup(groupId)
     this.groupImages.removeGroup(groupId)
     this.groupFiles.removeScope(groupId)
-    this.groupPresenceByGroup.delete(groupId)
-    this.draftDeferredHandoffsByGroup.delete(groupId)
     this.autoHandoffFailuresByGroup.delete(groupId)
     this.handoffsMigratedGroups.delete(groupId)
     this.dropQueuedSendsForGroup(groupId, 'group-deleted')
@@ -5195,7 +5213,8 @@ export class AcpSessionPool {
         const memberIds = new Set(group.members.map(m => m.chatId))
         const inFlightInGroup: { readonly chatId: string; readonly startedAt: number; readonly inReplyToSeq?: number }[] = []
         for (const m of group.members) {
-          const inf = this.live.get(m.chatId)?.inFlight
+          const liveM = this.live.get(m.chatId)
+          const inf = liveM?.busy === true ? liveM.inFlight : undefined
           if (inf !== undefined && inf.groupId === groupId) {
             inFlightInGroup.push({
               chatId: m.chatId,
@@ -5318,33 +5337,6 @@ export class AcpSessionPool {
       if (existingQueue !== undefined && existingQueue.length >= QUEUED_SEND_MAX_PER_CHAT) {
         const targetPeer = peers.find(p => p.chatId === targetChatId)
         throw new QueuedSendLimitError(targetChatId, QUEUED_SEND_MAX_PER_CHAT, targetPeer?.name)
-      }
-    }
-
-    // D175 H2 + D176 M2: Any accepted human message in the group (including messages that enter the D168 deferred
-    // queue and return before writing a post!) cancels draft-deferred auto-approval so the subsequent empty-composer
-    // heartbeat never auto-fires the deferred handoff. If the user explicitly `@`-mentioned either the source Bot OR
-    // target Bot of a deferred handoff, mark that handoff `superseded` (`direct-mention`) immediately.
-    const deferredBeforePost = this.draftDeferredHandoffsByGroup.get(groupId)
-    const deferredIds = deferredBeforePost !== undefined && deferredBeforePost.size > 0
-      ? [...deferredBeforePost]
-      : []
-    this.draftDeferredHandoffsByGroup.delete(groupId)
-    const explicitlyMentionedChatIds = (!routedToHost && !routedToLastReplier) ? targetChatIds : []
-    if (deferredIds.length > 0 && explicitlyMentionedChatIds.length > 0) {
-      const mentionedSet = new Set(explicitlyMentionedChatIds)
-      const deferredSet = new Set(deferredIds)
-      const supersedeNow = Date.now()
-      for (const h of this.reconcileGroupHandoffs(groupId, supersedeNow)) {
-        if (h.state !== 'pending' || !deferredSet.has(h.handoffId)) continue
-        if (!mentionedSet.has(h.fromChatId) && !mentionedSet.has(h.targetChatId)) continue
-        this.appendGroupHandoffSafe(groupId, {
-          kind: 'handoff',
-          at: supersedeNow,
-          handoffId: h.handoffId,
-          state: 'superseded',
-          reason: 'direct-mention',
-        })
       }
     }
 
@@ -5695,10 +5687,6 @@ export class AcpSessionPool {
     // D151 / D155: Human reply in Focus Direct automatically resolves pending `user-ask` prompts from this Bot
     // (unless `skipAutoResolveUserAsks` is set by `replyGroupUserAsk` which resolves ONLY the targeted ask).
     // A reused post already resolved its asks when it was first written (D173).
-    // D175 H2: Any human message sent in the group also clears draft-deferred auto-approvals.
-    if (options.dispatchedFromQueueId === undefined && reused === undefined) {
-      this.draftDeferredHandoffsByGroup.delete(groupId)
-    }
     if (options.skipAutoResolveUserAsks !== true && reused === undefined) {
       this.resolvePendingUserAsksForChat(groupId, chatId, post.seq, 'user-replied', undefined, options.onlyResolveAskId)
     }
@@ -5849,10 +5837,11 @@ export class AcpSessionPool {
       reason: item.reason,
       ...(item.viaFocus === true ? { viaFocus: true as const } : {}),
       ...(item.fromPostSeq === undefined ? {} : { fromPostSeq: item.fromPostSeq }),
+      ...(item.fromHandoffId === undefined ? {} : { fromHandoffId: item.fromHandoffId }),
     }
   }
 
-  /** Push one validated item onto a chat's in-memory deferred queue (D168). */
+  /** Push one validated item onto a chat's in-memory deferred queue (D168 / 2.3.2). */
   private pushQueuedSendInternal(
     chatId: string,
     draft: {
@@ -5868,6 +5857,9 @@ export class AcpSessionPool {
       readonly routedToLastReplier?: true
       readonly backendStatus?: BackendStatusSnapshot
       readonly fromPostSeq?: number
+      readonly fromHandoffId?: string
+      readonly handoffPolicyId?: string
+      readonly handoffMaxAutoHops?: number
     },
   ): QueuedSendSummary {
     const queue = this.queuedSendsByChat.get(chatId) ?? []
@@ -5891,6 +5883,9 @@ export class AcpSessionPool {
       ...(draft.routedToLastReplier === true ? { routedToLastReplier: true as const } : {}),
       ...(draft.backendStatus === undefined ? {} : { backendStatus: draft.backendStatus }),
       ...(draft.fromPostSeq === undefined ? {} : { fromPostSeq: draft.fromPostSeq }),
+      ...(draft.fromHandoffId === undefined ? {} : { fromHandoffId: draft.fromHandoffId }),
+      ...(draft.handoffPolicyId === undefined ? {} : { handoffPolicyId: draft.handoffPolicyId }),
+      ...(draft.handoffMaxAutoHops === undefined ? {} : { handoffMaxAutoHops: draft.handoffMaxAutoHops }),
     }
     queue.push(item)
     this.queuedSendsByChat.set(chatId, queue)
@@ -5987,7 +5982,7 @@ export class AcpSessionPool {
     })
   }
 
-  /** Cancel and remove one queued item by id; returns its payload so UI `[编辑]` can restore draft & attachments (D168). */
+  /** Cancel and remove one queued item by id; returns its payload so UI `[编辑]` can restore draft & attachments (D168 / 2.3.2). */
   cancelQueuedSend(chatId: string, queueId: string): QueuedSendSummary | undefined {
     const queue = this.queuedSendsByChat.get(chatId)
     if (queue === undefined || queue.length === 0) return undefined
@@ -5997,7 +5992,43 @@ export class AcpSessionPool {
     if (queue.length === 0) this.queuedSendsByChat.delete(chatId)
     if (removed === undefined) return undefined
     this.markQueuedPostCopies([removed], 'cancelled')
+    if (removed.fromHandoffId !== undefined && removed.groupId !== undefined) {
+      this.appendGroupHandoffSafe(removed.groupId, {
+        kind: 'handoff',
+        at: Date.now(),
+        handoffId: removed.fromHandoffId,
+        state: 'cancelled',
+        resolvedBy: 'user',
+        reason: 'user-cancelled',
+      })
+    }
     return this.toPublicQueuedSend(removed)
+  }
+
+  /** Revert or cancel any queued policy-approved handoff items dropped by circuit-breaker / removal (2.3.2). */
+  private settleDroppedQueuedHandoffs(items: readonly QueuedSendSummary[], reason: QueuedDropReason): void {
+    const now = Date.now()
+    for (const item of items) {
+      if (item.fromHandoffId === undefined || item.groupId === undefined) continue
+      if (reason === 'group-deleted') continue
+      if (reason === 'member-removed') {
+        this.appendGroupHandoffSafe(item.groupId, {
+          kind: 'handoff',
+          at: now,
+          handoffId: item.fromHandoffId,
+          state: 'cancelled',
+          reason: 'target-removed',
+        })
+      } else {
+        this.appendGroupHandoffSafe(item.groupId, {
+          kind: 'handoff',
+          at: now,
+          handoffId: item.fromHandoffId,
+          state: 'pending',
+          approvalMode: 'manual',
+        })
+      }
+    }
   }
 
   /** Record how queued copies of already-written posts ended (D173); items queued without a post are skipped. */
@@ -6016,14 +6047,17 @@ export class AcpSessionPool {
     return true
   }
 
-  /** Circuit-break and clear all queued sends for `chatId`, recording one drop notice for client draft recovery (D168). */
+  /** Circuit-break and clear all queued sends for `chatId`, recording one drop notice for client draft recovery (D168 / 2.3.2). */
   private dropQueuedSends(chatId: string, reason: QueuedDropReason): void {
     const queue = this.queuedSendsByChat.get(chatId)
     if (queue === undefined || queue.length === 0) return
     this.queuedSendsByChat.delete(chatId)
     const items = queue.map(item => this.toPublicQueuedSend(item))
     this.markQueuedPostCopies(items, 'dropped', reason)
-    const first = items[0]!
+    this.settleDroppedQueuedHandoffs(items, reason)
+    const userItems = items.filter(item => item.reason !== 'handoff-target-busy')
+    if (userItems.length === 0) return
+    const first = userItems[0]!
     const entry = this.registry.get(chatId)
     const targetName = first.targetName || (entry !== undefined ? this.displayNameForMember(entry) : chatId)
     this.queuedDropsByChat.set(chatId, {
@@ -6033,11 +6067,11 @@ export class AcpSessionPool {
       ...(first.groupId === undefined ? {} : { groupId: first.groupId }),
       reason,
       at: Date.now(),
-      items,
+      items: userItems,
     })
   }
 
-  /** Drop queued sends belonging to `groupId` (optionally restricted to `onlyChatId`) on removal/deletion (D168). */
+  /** Drop queued sends belonging to `groupId` (optionally restricted to `onlyChatId`) on removal/deletion (D168 / 2.3.2). */
   private dropQueuedSendsForGroup(groupId: string, reason: QueuedDropReason, onlyChatId?: string): void {
     for (const [chatId, queue] of [...this.queuedSendsByChat.entries()]) {
       if (onlyChatId !== undefined && chatId !== onlyChatId) continue
@@ -6048,7 +6082,10 @@ export class AcpSessionPool {
       else this.queuedSendsByChat.set(chatId, remaining)
       const items = dropped.map(item => this.toPublicQueuedSend(item))
       this.markQueuedPostCopies(items, 'dropped', reason)
-      const first = items[0]!
+      this.settleDroppedQueuedHandoffs(items, reason)
+      const userItems = items.filter(item => item.reason !== 'handoff-target-busy')
+      if (userItems.length === 0) continue
+      const first = userItems[0]!
       this.queuedDropsByChat.set(chatId, {
         id: `qdrop-${++this.queueSeq}-${Date.now()}`,
         chatId,
@@ -6056,7 +6093,7 @@ export class AcpSessionPool {
         groupId,
         reason,
         at: Date.now(),
-        items,
+        items: userItems,
       })
     }
   }
@@ -6119,6 +6156,49 @@ export class AcpSessionPool {
     if (queue.length === 0) this.queuedSendsByChat.delete(chatId)
     this.drainingQueueChats.add(chatId)
     try {
+      if (next.fromHandoffId !== undefined && next.groupId !== undefined) {
+        try {
+          this.approveGroupHandoff({
+            groupId: next.groupId,
+            targetChatId: chatId,
+            handoffId: next.fromHandoffId,
+            approvedBy: 'policy',
+            ...(next.handoffPolicyId === undefined ? {} : { policyId: next.handoffPolicyId }),
+            ...(next.handoffMaxAutoHops === undefined ? {} : { maxAutoHops: next.handoffMaxAutoHops }),
+            fromQueuedHandoff: true,
+          })
+        } catch (error: unknown) {
+          if (!(error instanceof GroupHandoffError && error.reason === 'risk-flagged')) {
+            const failNow = Date.now()
+            this.appendGroupHandoffSafe(next.groupId, {
+              kind: 'handoff',
+              at: failNow,
+              handoffId: next.fromHandoffId,
+              state: 'pending',
+              approvalMode: 'manual',
+            })
+            const reasonText = error instanceof Error
+              ? error.message.replace(/^acp-resume:\s*/i, '')
+              : '自动交接失败，已退回待你拍板'
+            this.recordAutoHandoffFailureNotice(next.groupId, {
+              id: `auto-fail:${next.fromHandoffId}:${failNow}`,
+              kind: 'auto-handoff-failed',
+              at: failNow,
+              chatId,
+              authorName: next.targetName,
+              summary: reasonText,
+              handoffId: next.fromHandoffId,
+              ...(next.handoffPolicyId === undefined ? {} : { policyId: next.handoffPolicyId }),
+            })
+          }
+          const live = this.live.get(chatId)
+          if (live !== undefined && !live.busy && live.closing === undefined) {
+            this.armIdle(live)
+            this.armGroupIdleTimersIfQuiet(chatId)
+          }
+        }
+        return
+      }
       if (next.groupId !== undefined) {
         this.postToGroupMember(next.groupId, chatId, next.text, {
           ...(next.viaFocus === true ? { direct: true as const } : {}),
@@ -7666,7 +7746,11 @@ export class AcpSessionPool {
     const isManualOverride = input.manualOverride === true
       && matchedHandoff !== undefined
       && (matchedHandoff.state === 'bot-declined' || matchedHandoff.state === 'expired')
-    if (matchedHandoff !== undefined && matchedHandoff.state !== 'pending' && !isManualOverride) {
+    const isQueuedHandoffDelivery = input.fromQueuedHandoff === true
+      && matchedHandoff !== undefined
+      && matchedHandoff.state === 'approved'
+      && matchedHandoff.approvedPostSeq === undefined
+    if (matchedHandoff !== undefined && matchedHandoff.state !== 'pending' && !isManualOverride && !isQueuedHandoffDelivery) {
       if (matchedHandoff.state === 'approved') {
         const isApprovedHandoffEntry = (p: GroupRoomEntry): p is GroupSystemNotice | GroupUserPost =>
           (p.kind === 'system' && p.event === 'handoff-approved') || (p.kind === 'post' && p.handoff !== undefined)
@@ -8015,13 +8099,14 @@ export class AcpSessionPool {
           sourceReply?.finalText ?? '',
         ].join('\n')
         if (matchedHandoff?.riskFlag === true || hasHandoffRiskCue(fullPacketText)) {
-          if (matchedHandoff?.riskFlag !== true) {
+          if (matchedHandoff?.riskFlag !== true || matchedHandoff?.autoReason !== 'risk-flagged') {
             this.appendGroupHandoffSafe(groupId, {
               kind: 'handoff',
               at: now,
               handoffId: activeHandoffId,
               state: 'pending',
               riskFlag: true,
+              autoReason: 'risk-flagged',
             })
           }
           throw new GroupHandoffError(
@@ -8212,7 +8297,6 @@ export class AcpSessionPool {
         resolvedBy: isPolicyApproved ? 'policy' : 'user',
         reason: isPolicyApproved ? 'policy-approved' : (isManualOverride ? 'user-manual-approved' : 'user-approved'),
       })
-      this.draftDeferredHandoffsByGroup.get(groupId)?.delete(activeHandoffId)
 
       const readMaxSeq = Math.max(deltaCalc.readMaxSeq, post.seq, transferSystemSeq ?? 0)
 
@@ -9407,49 +9491,6 @@ export class AcpSessionPool {
     return notices
   }
 
-  /**
-   * Report live client viewport presence for `groupId` (D174: 5s heartbeat, 10s TTL).
-   * - If the user was viewing with a non-empty draft (deferring eligible handoffs) and now clears the draft while
-   *   still viewing, immediately re-evaluates those deferred handoffs and auto-approves them (Mutation ④).
-   * - If `viewing === false`, drops any draft-deferred entries so switching back later never surprise-fires old cards.
-   */
-  reportGroupPresence(
-    groupId: string,
-    presence: GroupPresenceInput,
-    now: number = Date.now(),
-  ): { readonly autoApprovedCount: number } {
-    this.assertLive()
-    const group = this.registry.getGroup(groupId)
-    if (group === undefined) return { autoApprovedCount: 0 }
-    this.groupPresenceByGroup.set(groupId, {
-      viewing: presence.viewing === true,
-      composerHasDraft: presence.composerHasDraft === true,
-      lastPresenceAt: now,
-    })
-    if (presence.viewing !== true) {
-      this.draftDeferredHandoffsByGroup.delete(groupId)
-      return { autoApprovedCount: 0 }
-    }
-    if (presence.composerHasDraft === true) {
-      return { autoApprovedCount: 0 }
-    }
-    const deferred = this.draftDeferredHandoffsByGroup.get(groupId)
-    if (deferred === undefined || deferred.size === 0) return { autoApprovedCount: 0 }
-    const ids = [...deferred]
-    deferred.clear()
-    this.draftDeferredHandoffsByGroup.delete(groupId)
-    const handoffs = this.reconcileGroupHandoffs(groupId, now)
-    let autoApprovedCount = 0
-    for (const handoffId of ids) {
-      const h = handoffs.find(item => item.handoffId === handoffId)
-      if (h === undefined || h.state !== 'pending') continue
-      if (this.evaluateAndMaybeAutoApproveSingle(group, h, now)) {
-        autoApprovedCount += 1
-      }
-    }
-    return { autoApprovedCount }
-  }
-
   /** Compute current chain `hopCount` (0-based prior policy hops) and visited `chatId` set for cycle detection (D174). */
   private computeTurnHandoffChainContext(
     groupId: string,
@@ -9509,14 +9550,14 @@ export class AcpSessionPool {
     return { hopCount, visitedChatIds: visited }
   }
 
-  /** Evaluate all structured `propose_handoff` proposals created during a settled (`completed`) turn (D174). */
+  /** Evaluate all structured `propose_handoff` proposals created during a settled (`completed`) turn (D174 / 2.3.2). */
   private evaluateAutoApproveForSettledTurn(
     groupId: string,
     savedReply: GroupReplyPost,
     turnToolProposals: readonly { readonly handoffId: string; readonly targetChatId: string; readonly taskId?: string }[],
   ): void {
     const group = this.registry.getGroup(groupId)
-    if (group === undefined || group.handoffPolicies === undefined || group.handoffPolicies.length === 0) return
+    if (group === undefined) return
     const now = Date.now()
     const projected = this.reconcileGroupHandoffs(groupId, now)
     for (const item of turnToolProposals) {
@@ -9526,16 +9567,13 @@ export class AcpSessionPool {
     }
   }
 
-  /** Run the full D174/D175/D176 policy gate for one pending structured handoff; auto-approve, defer on draft, or leave pending. */
+  /** Run the D174/2.3.2 policy gate for one pending structured handoff; auto-approve unconditionally if matched, or record `autoReason` on the handoff event. */
   private evaluateAndMaybeAutoApproveSingle(
     group: GroupRecord,
     handoff: ProjectedGroupHandoff,
     now: number,
     sourceReply?: GroupReplyPost,
   ): boolean {
-    if (group.handoffPolicies === undefined || group.handoffPolicies.length === 0) return false
-    // D175 H2: Never auto-approve if the proposing source Bot is currently busy / in-flight (e.g. user stepped in
-    // with a follow-up to the source Bot while the handoff was deferred).
     if (
       handoff.fromChatId !== ''
       && (this.live.get(handoff.fromChatId)?.busy === true || this.sendClaims.has(handoff.fromChatId))
@@ -9559,13 +9597,6 @@ export class AcpSessionPool {
     )
     const chainCtx = this.computeTurnHandoffChainContext(group.id, handoff.fromChatId, handoff.taskId, resolvedSourceReply)
     const effectiveHopCount = Math.max(handoff.hopCount ?? 0, chainCtx.hopCount)
-    const presence = this.groupPresenceByGroup.get(group.id)
-    // D175 L1: Reject future timestamps (`lastPresenceAt > now`, e.g. wall-clock rollback) as not viewing.
-    const isFreshViewing = presence !== undefined
-      && presence.viewing === true
-      && presence.lastPresenceAt <= now
-      && (now - presence.lastPresenceAt) < GROUP_PRESENCE_TTL_MS
-    const hasDraft = presence?.composerHasDraft === true
     const decision = evaluateGroupHandoffPolicy(
       { ...handoff, hopCount: effectiveHopCount },
       group.handoffPolicies,
@@ -9574,18 +9605,23 @@ export class AcpSessionPool {
         ...(toBotId === undefined ? {} : { toBotId }),
         targetChatId: handoff.targetChatId,
         visitedChatIds: chainCtx.visitedChatIds,
-        userViewingGroup: isFreshViewing,
-        composerHasDraft: hasDraft,
       },
     )
     if (!decision.allowed) {
-      if (decision.reason === 'draft-occupied') {
-        let set = this.draftDeferredHandoffsByGroup.get(group.id)
-        if (set === undefined) {
-          set = new Set<string>()
-          this.draftDeferredHandoffsByGroup.set(group.id, set)
-        }
-        set.add(handoff.handoffId)
+      if (
+        handoff.autoReason !== decision.reason
+        || handoff.hopCount !== effectiveHopCount
+        || handoff.autoMaxHops !== decision.maxAutoHops
+      ) {
+        this.appendGroupHandoffSafe(group.id, {
+          kind: 'handoff',
+          at: now,
+          handoffId: handoff.handoffId,
+          state: 'pending',
+          hopCount: effectiveHopCount,
+          autoReason: decision.reason,
+          ...(decision.maxAutoHops === undefined ? {} : { autoMaxHops: decision.maxAutoHops }),
+        })
       }
       return false
     }
@@ -9605,11 +9641,73 @@ export class AcpSessionPool {
       if (error instanceof GroupHandoffError && error.reason === 'risk-flagged') {
         return false
       }
-      // D174 Mutation ⑨: Sync approval/wake failure (e.g. target busy, backend unavailable) leaves handoff `pending`
-      // and records a Tier-2 notice in "需要你知道".
-      const reasonText = error instanceof GroupHandoffError && error.reason === 'target-busy'
-        ? '目标成员正忙，已退回待你拍板'
-        : (error instanceof Error ? error.message.replace(/^acp-resume:\s*/i, '') : '自动交接失败，已退回待你拍板')
+      // 2.3.2: Target busy is a timing condition, NOT a trust failure — approve by policy and enqueue onto
+      // target's D168 deferred queue so delivery & task transfer run automatically when target's current turn settles!
+      if (error instanceof GroupHandoffError && error.reason === 'target-busy') {
+        const existingQueue = this.queuedSendsByChat.get(handoff.targetChatId)
+        if (existingQueue?.some(q => q.fromHandoffId === handoff.handoffId)) {
+          return true
+        }
+        const previewText = (handoff.summary?.trim() || handoff.intent.trim() || `来自 ${handoff.fromName} 的交接`).slice(0, 240)
+        try {
+          this.pushQueuedSendInternal(handoff.targetChatId, {
+            targetName: handoff.targetName,
+            groupId: group.id,
+            text: previewText,
+            reason: 'handoff-target-busy',
+            fromHandoffId: handoff.handoffId,
+            handoffPolicyId: decision.policyId,
+            handoffMaxAutoHops: decision.maxAutoHops,
+          })
+          this.appendGroupHandoffSafe(group.id, {
+            kind: 'handoff',
+            at: now,
+            handoffId: handoff.handoffId,
+            state: 'approved',
+            approvalMode: 'auto-policy',
+            policyId: decision.policyId,
+            resolvedBy: 'policy',
+            reason: 'policy-approved',
+            outcome: 'pending',
+          })
+          try {
+            this.groupLog.append(group.id, {
+              kind: 'system',
+              at: now,
+              event: 'handoff-approved',
+              chatId: handoff.targetChatId,
+              authorName: handoff.targetName,
+              summary: `已按策略交接给 ${handoff.targetName}，等 ${handoff.targetName} 本轮结束后送达`,
+            })
+          } catch (logErr: unknown) {
+            this.opts.onWarn?.(`acp-resume: failed to write queued handoff trace for ${group.id}: ${logErr instanceof Error ? logErr.message : String(logErr)}`)
+          }
+          return true
+        } catch (queueErr: unknown) {
+          // Queue full (past QUEUED_SEND_MAX_PER_CHAT): fall through to pending + failure notice cleanly.
+          const reasonText = queueErr instanceof Error
+            ? queueErr.message.replace(/^acp-resume:\s*/i, '')
+            : '目标待发队列已满，已退回待你拍板'
+          this.recordAutoHandoffFailureNotice(group.id, {
+            id: `auto-fail:${handoff.handoffId}:${now}`,
+            kind: 'auto-handoff-failed',
+            at: now,
+            chatId: handoff.targetChatId,
+            authorName: `${handoff.fromName} → ${handoff.targetName}`,
+            summary: reasonText,
+            ...(handoff.sourceReplySeq === undefined ? {} : { postSeq: handoff.sourceReplySeq }),
+            handoffId: handoff.handoffId,
+            policyId: decision.policyId,
+            ...(fromBotId === undefined ? {} : { fromBotId }),
+            ...(toBotId === undefined ? {} : { toBotId }),
+          })
+          return false
+        }
+      }
+      // Real failure (backend-unavailable / target removed / non-busy error): stay `pending` + Tier-2 notice.
+      const reasonText = error instanceof Error
+        ? error.message.replace(/^acp-resume:\s*/i, '')
+        : '自动交接失败，已退回待你拍板'
       this.recordAutoHandoffFailureNotice(group.id, {
         id: `auto-fail:${handoff.handoffId}:${now}`,
         kind: 'auto-handoff-failed',
@@ -9652,7 +9750,7 @@ export class AcpSessionPool {
         ...(member.roleHint === undefined ? {} : { roleHint: member.roleHint }),
         backend: this.backendName(entry),
         active: live !== undefined && live.closing === undefined,
-        inFlight: live?.inFlight !== undefined,
+        inFlight: live?.busy === true && live.inFlight !== undefined,
       })
     }
     return peers

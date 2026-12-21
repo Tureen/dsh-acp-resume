@@ -184,6 +184,8 @@ export interface Config {
   disposeGraceMs?: number
   /** Idle window (ms) after a settled chat turn before the chat's process is released. */
   idleTimeoutMs?: number
+  /** Silence window (ms) after the last turn activity before `listChats()` flags `inFlight.stuck = true` (default 8 minutes, 2.3.2). */
+  stuckTurnMs?: number
   /** Optional live detection budget in milliseconds, shared by all backends when set. */
   probeTimeoutMs?: number
   /** Registry file for durable chats; defaults to $DSH_HOME/storages/acp-resume/registry.json. */
@@ -268,6 +270,7 @@ export const Config: z<Config, LiveConfig> = z.object({
   disposeEofGraceMs: z.number().default(DEFAULT_DISPOSE_EOF_GRACE_MS),
   disposeGraceMs: z.number().default(DEFAULT_DISPOSE_GRACE_MS),
   idleTimeoutMs: z.number().max(MAX_TIMER_DELAY_MS).default(DEFAULT_IDLE_TIMEOUT_MS).volatile(),
+  stuckTurnMs: z.number().min(1).max(MAX_TIMER_DELAY_MS).step(1),
   probeTimeoutMs: z.number().min(1).max(MAX_TIMER_DELAY_MS).step(1).volatile(),
   registryPath: z.string().default(''),
   backends: z.dict(z.object({
@@ -805,6 +808,7 @@ export function apply(ctx: Context, config: LiveConfig): void {
         backends,
         registryPath,
         get idleTimeoutMs() { return resolved.idleTimeoutMs.get() },
+        ...(resolved.stuckTurnMs === undefined ? {} : { stuckTurnMs: resolved.stuckTurnMs }),
         backendDefaults: () => resolved.backendDefaults.get(),
         onWarn: message => { ctx.logger.warn(message) },
         dispatch: readiness,
