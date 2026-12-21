@@ -1504,6 +1504,17 @@ class ChatRegistry implements RosterStore {
     this.write({ ...this.file, bots: nextBots, sessions: nextSessions })
   }
 
+  /** Roll back a failed {@link promoteChat} write (e.g. if roster unbind fails), restoring the pre-promotion entry atomically. */
+  rollbackPromoteChat(botId: string, originalEntry: RegistryEntry): void {
+    const nextBots = this.bots().filter(existing => existing.id !== botId)
+    const nextSessions = this.file.sessions.filter(existing => existing.chatId !== originalEntry.chatId)
+    nextSessions.push(originalEntry)
+    const file: RegistryFile = { ...this.file, sessions: nextSessions }
+    if (nextBots.length === 0) delete file.bots
+    else file.bots = nextBots
+    this.write(file)
+  }
+
   removeBot(botId: string): void {
     const current = this.bots()
     if (!current.some(bot => bot.id === botId)) return
@@ -3954,7 +3965,12 @@ export class AcpSessionPool {
     }
     this.registry.promoteChat(bot, updatedEntry)
     if (binding !== undefined) {
-      this.roster.removeChat(chatId)
+      try {
+        this.roster.removeChat(chatId)
+      } catch (error: unknown) {
+        try { this.registry.rollbackPromoteChat(bot.id, entry) } catch { /* preserve primary roster error */ }
+        throw error
+      }
     }
     const chat = this.chatInfo(chatId)!
     return {
@@ -10220,7 +10236,9 @@ export class AcpSessionPool {
     const targetInstance = normalizeInstanceName(instance)
     const entry = this.roster.resolve(role, ownerSessionId, targetTeam, targetInstance)
     if (entry === undefined) return undefined
-    if (this.registry.get(entry.chatId) !== undefined) return entry.chatId
+    const regEntry = this.registry.get(entry.chatId)
+    // D178 / D179: A promoted Bot (`botId` set) can never remain bound to a 1.x workspace role.
+    if (regEntry !== undefined && (regEntry.botId === undefined || regEntry.botId === '')) return entry.chatId
     this.roster.remove(role, ownerSessionId, targetTeam, targetInstance)
     return undefined
   }
@@ -10236,8 +10254,14 @@ export class AcpSessionPool {
     const resolved = this.resolveRoleTarget(role, context, normInstance)
     if (this.provisioning.has(roleKey(role, context.ownerSessionId, resolved.teamId, normInstance))) throw roleInFlight(role, true, normInstance)
     this.roleCwd(role, resolved.chatId, cwd, normInstance)
-    if (resolved.chatId !== undefined) this.assertSendable(resolved.chatId)
-    else this.blueprintFor(role, context, resolved.workspace)
+    if (resolved.chatId !== undefined) {
+      if (this.chatBotId(resolved.chatId) !== undefined) {
+        throw new Error(`chat ${resolved.chatId} 已是 Bot，请在「Bot 群组」工作台直聊，主会话不再按角色向其派工`)
+      }
+      this.assertSendable(resolved.chatId)
+    } else {
+      this.blueprintFor(role, context, resolved.workspace)
+    }
   }
 
   /**
@@ -10258,6 +10282,9 @@ export class AcpSessionPool {
     if (this.provisioning.has(roleKey(role, context.ownerSessionId, resolved.teamId, instance))) throw roleInFlight(role, true, instance)
     const cwd = this.roleCwd(role, resolved.chatId, options.cwd, instance)
     if (resolved.chatId !== undefined) {
+      if (this.chatBotId(resolved.chatId) !== undefined) {
+        throw new Error(`chat ${resolved.chatId} 已是 Bot，请在「Bot 群组」工作台直聊，主会话不再按角色向其派工`)
+      }
       return {
         ...await this.send(resolved.chatId, message, signal, hooks),
         role,
