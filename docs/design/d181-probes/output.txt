@@ -1,0 +1,47 @@
+# probes (main 1fcd377; real mock ACP children + real MainContextBridge HTTP; B4 registry made by 2.3.0 code b4af15f; C1 = real host data rendered in jsdom)
+B1 setup {"preJoin":{"A":{"comp":true},"R":{"comp":false}},"joins":{"A":"taken-over","R":"taken-over","B":"taken-over"},"woken":4,"kinds":{"A":{"comp":true,"grp":true},"R":{"comp":false,"grp":true},"B":{"comp":true,"grp":true},"P":{"comp":false,"grp":true}},"aServersPassedToChild":[["dsh_main_session","dsh_group_context"]]}
+B1 ① {"pReadA":{"MA_DISPATCH_A":true,"MA_MAIN_SECRET":false},"pReadR":{"MA_DISPATCH_R":true}}
+B1 ② {"aMain":{"MA_MAIN_SECRET":true,"MB_MAIN_SECRET":false},"aMainTrick":{"MA_MAIN_SECRET":false,"MB_MAIN_SECRET":false},"bMain":{"MB_MAIN_SECRET":true,"MA_MAIN_SECRET":false}}
+B1 search hit " runs in its own working directory (peer_cwd / cwd). Any relative file path mentioned in a member response is relative to that member's own cwd.\",\"group\":{\"id\":\"grp-5674dca81fc3\",\"name\":\"G\"},\"query\":\"MB_MAIN_SECRET\",\"meta\":{\"returned\":0,\"truncated\":false},\"mat"
+B1 search text "<group-sea" trick "ERR sessionId parameter is not accepted; this tool is bound to the owning main session"
+B1 ③ {"groupToolsHaveMain":false,"gMain":"ERR unknown tool: read_main_session","aReadB":{"MB_DISPATCH_B":true,"MB_MAIN_SECRET":false},"compTokenGroupTool":"ERR unknown tool: read_peer_turns","searchMainSecret":{"MB_MAIN_SECRET":true}}
+B1 peers {"BotA":true,"BotR":true,"BotB":true,"BotP":true,"S兄弟":false,"chat-8dc1f91f-aefe-4d2d-a4df-50896a6b2bd9":false,"aCwd":true}
+B1 cwd {"selfCwdA":true,"groupDefault":true,"chatCwd":true}
+B1 domain {"A":{"list_tasks":"ISERR Group shared domain tools are unavailable ri","list_boards":"ISERR Group shared domain tools are unavailable ri","propose_handoff":"ISERR Group shared domain tools are unavailable ri","ask_user":"ISERR Group shared domain tools are unavailable ri"},"R":{"list_tasks":"ISERR Group shared domain tools are unavailable ri","list_boards":"ISERR Group shared domain tools are unavailable ri","propose_handoff":"ISERR Group shared domain tools are unavailable ri","ask_user":"ISERR Group shared domain tools are unavailable ri"},"P":{"list_tasks":"<group-tasks-data-e1cd7c5ff59a0fb2f78346c3df537126","list_boards":"<group-boards-list-badf283f71189baec46e2b4889ec6ff","propose_handoff":"{\"ok\":true,\"handoffId\":\"ho-47e69fcd9745\",\"state\":\"","ask_user":"{\"ok\":true,\"askId\":\"ask-d63f0e6c520c\",\"state\":\"pen"}}
+B1 handoff→owner {"propose":"{\"ok\":true,\"handoffId\":\"ho-fcc","aClaim":"ISERR Group shared domain tools are unavailable ri","aMemory":"ISERR Group shared domain tools are unavailable ri","approve":"OK","aWokenByApproval":true}
+B1 list {"A":{"groupId":false,"groupName":null},"R":{"groupId":false,"groupName":null},"P":{"groupId":true,"groupName":"G"}}
+B1 1.x {"send":"acp-resume/promoted-to-bot","purge":"acp-resume/promoted-to-bot","known":true}
+B2 ⑤ {"closeRevokes":{"comp":true,"grp":true},"oldAfterClose":{"comp":"HTTP401","grp":"HTTP401"},"rotated":{"comp":true,"grp":true},"oldAfterReconnect":{"comp":"HTTP401","grp":"HTTP401"},"newWork":{"comp":true,"grp":true}}
+B2 ④ {"rightAfterRemove":{"grpOld":"HTTP401","compOld":"HTTP401","mapComp":false,"mapGrp":false,"live":false},"nextTurn":"OK","afterNextTurn":{"comp":true,"grp":false,"compWorks":true}}
+B3 busy-removal {"grp":"HTTP401","comp":true,"mapComp":true,"mapGrp":false}
+B4 post {"woken":["chat-6ff88ec5-83e1-4658-a8be-b0182da78494"],"skipped":[],"queued":[]}
+B4 turns [{"k":"turn","m":"LEGACY_TURN_1","o":"echo:LEGACY_TURN_1","sr":"completed"},{"k":"turn","m":"老Bot报到","o":"echo:Group tasks: 0 blocked, 0 doing (0 assigned to you), 0 ","sr":"completed"}]
+B4 stock {"refusedIn230":"OwnerBoundBotGroupError","join":"taken-over","sameChat":true,"promotedFromSame":true,"firstTurnKept":true,"turns":2,"tokens":{"grp":true,"comp":false},"owner":"main-sess-A","peerIsMember":true}
+C1 {"listGroupId":{"A":null,"P":"grp-a835dfc1d75b"},"sections":{"groups":[],"ungrouped-bots":["BotU"],"quick-direct":[]},"listedOwnerSibling":false,"pills":["BotP","BotA","BotR"],"headers":{"P":{"scope":null,"text":null,"breadcrumb":false},"A":{"scope":null,"text":null,"breadcrumb":false},"R":{"scope":null,"text":null,"breadcrumb":false}}}
+# what-if (reverted): handleDomainTool gate -> isGroupMemberEligible
+B1 domain {"A":{"list_tasks":"<group-tasks-data-c91042bed0e175e3dc2a643e1415cd85","list_boards":"<group-boards-list-a08c4f337ddb49a1169a6879d89ddf5","propose_handoff":"{\"ok\":true,\"handoffId\":\"ho-c28e0c914e95\",\"state\":\"","ask_user":"{\"ok\":true,\"askId\":\"ask-2e7c98706373\",\"state\":\"pen"},"R":{"list_tasks":"<group-tasks-data-51839e8e496f7bb838ee5744a9b9fdeb","list_boards":"<group-boards-list-bf666f595aa9ad643f9c0fda6b4d4e0","propose_handoff":"{\"ok\":true,\"handoffId\":\"ho-e68995af38c2\",\"state\":\"","ask_user":"{\"ok\":true,\"askId\":\"ask-345b21a363bc\",\"state\":\"pen"},"P":{"list_tasks":"<group-tasks-data-3049a559e3d89d868a3d246bcced7405","list_boards":"<group-boards-list-ecfa9a9819ec34cf9943db1afd5d528","propose_handoff":"{\"ok\":true,\"handoffId\":\"ho-8e2100672970\",\"state\":\"","ask_user":"{\"ok\":true,\"askId\":\"ask-cfa6ccca12c5\",\"state\":\"pen"}}
+B1 handoff→owner {"propose":"{\"ok\":true,\"handoffId\":\"ho-532","aClaim":"{\"ok\":true,\"noOp\":false,\"handoffId\":\"ho-5323a49891","aMemory":"ERR whole-section memory overwrite (`content`/`rep","approve":"OK","aWokenByApproval":false}
+# mutations vs d178/d179/d100-group-bridge-pool/d164-host/d164-ui/d100-workbench-ui/d99-companion/d101-shared-domain (second block: survivors on full suite)
+reopen-both-to-group KILLED []
+reopen-both-to-companion KILLED []
+connect-both-no-group SURVIVED []
+connect-both-no-companion SURVIVED []
+refresh-revokeNow-all SURVIVED []
+issueGroup-revokes-all KILLED []
+issue-revokes-all SURVIVED []
+tool401-revokes-all SURVIVED []
+eligible-botId-needs-ownerless KILLED []
+peers-old-gate KILLED []
+readPeer-target-old-gate KILLED []
+mm-owner-notice-off KILLED []
+gs-owner-notice-off SURVIVED []
+room-chats-ownerless SURVIVED []
+tokenKind-prefers-companion SURVIVED []
+connect-both-no-group SURVIVED []
+connect-both-no-companion SURVIVED []
+refresh-revokeNow-all SURVIVED []
+issue-revokes-all SURVIVED []
+tool401-revokes-all SURVIVED []
+gs-owner-notice-off SURVIVED []
+room-chats-ownerless SURVIVED []
+tokenKind-prefers-companion SURVIVED []

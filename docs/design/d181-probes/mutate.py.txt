@@ -1,0 +1,40 @@
+import os, subprocess, sys
+R='/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-227/'
+P='src/pool.ts'; B='src/main-context-bridge.ts'; MM='src/client/MainMonitor.tsx'; WM='src/client/WorkbenchModals.tsx'
+OLD_GATE="(entry === undefined || entry.direct !== true || (entry.ownerSessionId !== undefined && entry.ownerSessionId !== ''))"
+M={
+ 'reopen-both-to-group': (P, "    const mcpScope = hasCompanion && inGroup\n      ? { kind: 'both' as const, chatId: entry.chatId, ownerSessionId: entry.ownerSessionId! }", "    const mcpScope = hasCompanion && inGroup\n      ? { kind: 'group' as const, chatId: entry.chatId }"),
+ 'reopen-both-to-companion': (P, "    const mcpScope = hasCompanion && inGroup\n      ? { kind: 'both' as const, chatId: entry.chatId, ownerSessionId: entry.ownerSessionId! }", "    const mcpScope = hasCompanion && inGroup\n      ? { kind: 'companion' as const, chatId: entry.chatId, ownerSessionId: entry.ownerSessionId! }"),
+ 'connect-both-no-group': (P, "      const wantGroup = mcpScope !== undefined && (mcpScope.kind === 'group' || mcpScope.kind === 'both')", "      const wantGroup = mcpScope !== undefined && mcpScope.kind === 'group'"),
+ 'connect-both-no-companion': (P, "      const wantCompanion = mcpScope !== undefined && (mcpScope.kind === 'companion' || mcpScope.kind === 'both')", "      const wantCompanion = mcpScope !== undefined && mcpScope.kind === 'companion'"),
+ 'refresh-revokeNow-all': (P, "    if (revokeNow) {\n      this.opts.mainContextBridge?.revokeGroup(chatId)", "    if (revokeNow) {\n      this.opts.mainContextBridge?.revoke(chatId)"),
+ 'issueGroup-revokes-all': (B, "    this.revokeGroup(trimmed)\n", "    this.revoke(trimmed)\n"),
+ 'issue-revokes-all': (B, "    const url = await this.ensureStarted()\n    this.revokeCompanion(chatId)\n", "    const url = await this.ensureStarted()\n    this.revoke(chatId)\n"),
+ 'tool401-revokes-all': (B, "    if (provider === undefined || snapshot === undefined) {\n      this.revokeGroup(chatId)", "    if (provider === undefined || snapshot === undefined) {\n      this.revoke(chatId)"),
+ 'eligible-botId-needs-ownerless': (P, "    if (entry.botId !== undefined && entry.botId !== '') {\n      return (entry.direct as boolean | undefined) !== false\n    }", "    if (entry.botId !== undefined && entry.botId !== '') {\n      return (entry.direct as boolean | undefined) !== false && (entry.ownerSessionId === undefined || entry.ownerSessionId === '')\n    }"),
+ 'peers-old-gate': (P, "      const entry = this.registry.get(member.chatId)\n      if (!this.isGroupMemberEligible(entry)) {", "      const entry = this.registry.get(member.chatId)\n      if (" + OLD_GATE + " || !this.isGroupMemberEligible(entry)) {"),
+ 'readPeer-target-old-gate': (P, "        const peerEntry = this.registry.get(peerChatId)\n        if (!this.isGroupMemberEligible(peerEntry)) {", "        const peerEntry = this.registry.get(peerChatId)\n        if (!this.isGroupMemberEligible(peerEntry) || (peerEntry.ownerSessionId !== undefined && peerEntry.ownerSessionId !== '')) {"),
+ 'mm-owner-notice-off': (MM, "              : ownerSessionId !== undefined\n                ? `${joinBaseDescription}", "              : false\n                ? `${joinBaseDescription}"),
+ 'gs-owner-notice-off': (WM, "          return pendingJoinCandidate.ownerSessionLabel !== undefined && pendingJoinCandidate.ownerSessionLabel !== ''", "          return false && pendingJoinCandidate.ownerSessionLabel !== undefined"),
+ 'room-chats-ownerless': (MM, "            chats={workbenchOrdered}", "            chats={ownerlessOrdered}"),
+ 'tokenKind-prefers-companion': (B, "    if (this.groupTokenByChat.has(chatId)) return 'group'\n    if (this.companionTokenByChat.has(chatId)) return 'companion'", "    if (this.companionTokenByChat.has(chatId)) return 'companion'\n    if (this.groupTokenByChat.has(chatId)) return 'group'"),
+}
+TESTS=['tests/d178-promote-acp-session.spec.tsx','tests/d179-reverify-fixes.spec.tsx','tests/d100-group-bridge-pool.spec.ts','tests/d164-join-group-host.spec.ts','tests/d164-join-group-ui.spec.tsx','tests/d100-workbench-ui.spec.tsx','tests/d99-companion-mcp.spec.ts','tests/d101-shared-domain.spec.ts']
+full=os.environ.get('FULL')=='1'
+env=dict(os.environ, PATH='/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin:'+os.environ['PATH'])
+for name in (sys.argv[1:] or list(M)):
+    path, old, new = M[name]; fp=R+path; orig=open(fp,encoding='utf-8').read()
+    if orig.count(old)!=1: print(name,'PATTERN',orig.count(old), flush=True); continue
+    try:
+        open(fp,'w',encoding='utf-8').write(orig.replace(old,new))
+        if full:
+            try: os.remove('/var/folders/28/5k8qmyzd7ndgj1z4bjtrcbgh0000gp/T/groups/grp-toolhub.jsonl')
+            except FileNotFoundError: pass
+            args=['./node_modules/.bin/vitest','run','--exclude','tests/rv181-*']
+        else:
+            args=['./node_modules/.bin/vitest','run',*TESTS]
+        r=subprocess.run(args,cwd=R,env=env,capture_output=True,text=True,timeout=1500)
+        fails=sorted({l.strip().split(' > ')[0] for l in r.stdout.splitlines() if l.strip().startswith('FAIL')})[:3]
+        print(name, 'KILLED' if r.returncode!=0 else 'SURVIVED', fails, flush=True)
+    finally:
+        open(fp,'w',encoding='utf-8').write(orig)

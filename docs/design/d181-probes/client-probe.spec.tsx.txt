@@ -1,0 +1,285 @@
+// @vitest-environment jsdom
+/**
+ * D100 Workbench UI & Group Room jsdom tests covering calibrated product decisions,
+ * UI review fixes (P0/P1/P2), Security B2/B3 controls, and Running-State Visibility (D):
+ * - P0-1: Expanded reply card strips duplicate trailing final text block & mounts max 1 TurnBlocks full-width.
+ * - P0-2: Unified `chatDotState` in room header + Codex warning Tag grouped with its member Pill.
+ * - P1-3: Bot detail displays Bot name (`titleOverride`, never `chat-...`) and folds actions into `⋯`.
+ * - P1-4: `@nonexistent` (0 matches) + Enter NEVER submits; official MenuSurface + ARIA attributes wired.
+ * - P1-5: Loading/error right pane matches rail; GroupSettingsModal button says 「移出」; candidate dedup by botId.
+ * - Control ⑥ (B2): Clicking 「记入长期记忆」 opens MemoryPreviewModal showing raw `<system>` tags + source before saving.
+ * - Control ⑦ (B3): CreateGroupModal & GroupSettingsModal both display pre-group 1:1 private history disclosure.
+ * - Running-State (D): 3 simultaneous running bots render 3 independent live cards with 1-line summaries & 0 mounted TurnBlocks while collapsed.
+ *
+ * @module dsh-acp-resume/tests/d100-workbench-ui.spec
+ */
+import type { ReactNode } from 'react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
+  Button: ({ children, variant: _v, size: _s, icon, ...rest }: Record<string, unknown> & { children?: ReactNode; icon?: ReactNode }) =>
+    <button type="button" {...rest}>{icon}{children}</button>,
+  CodeBlock: ({ code, lang }: { code: string; lang?: string }) => <pre data-code-block={lang ?? ''}>{code}</pre>,
+  CommandText: ({ text }: { text: string }) => <code data-command-text="">{text}</code>,
+  DEFAULT_DIFF_MAX_LINES: 16,
+  DEFAULT_TERMINAL_MAX_LINES: 16,
+  DiffBlock: ({ diffs }: { diffs: readonly { path: string }[] }) => <div data-diff-block="">{diffs.map(d => d.path).join(',')}</div>,
+  DisclosureRow: ({ icon, title, titleClassName, open, collapsedContent, onToggle, children }: {
+    icon?: ReactNode; title: string; titleClassName?: string; open: boolean; collapsedContent?: ReactNode; onToggle?: () => void; children?: ReactNode
+  }) => (
+    <div data-disclosure="" data-open={open ? '' : undefined}>
+      <button type="button" data-disclosure-toggle="" onClick={onToggle}>{icon}<span data-disclosure-title="" className={titleClassName}>{title}</span>{collapsedContent}</button>
+      {open ? children : null}
+    </div>
+  ),
+  FileTypeIcon: ({ path }: { path: string }) => <span data-file-icon={path} />,
+  IconApiOutlineRegular: () => <svg data-icon="api" aria-hidden="true" />,
+  IconArchiveOutlineRegular: () => <svg data-icon="archive" aria-hidden="true" />,
+  IconBrowseOutlineRegular: () => <svg data-icon="browse" aria-hidden="true" />,
+  IconChevronDownOutlineRegular: () => <svg data-icon="chevron-down" aria-hidden="true" />,
+  IconChevronUpOutlineRegular: () => <svg data-icon="chevron-up" aria-hidden="true" />,
+  IconEditOutlineRegular: () => <svg data-icon="edit" aria-hidden="true" />,
+  IconEllipsisOutlineRegular: () => <svg data-icon="ellipsis" aria-hidden="true" />,
+  IconGlobeOutlineRegular: () => <svg data-icon="globe" aria-hidden="true" />,
+  IconLayersOutlineRegular: () => <svg data-icon="layers" aria-hidden="true" />,
+  IconPlusOutlineRegular: () => <svg data-icon="plus" aria-hidden="true" />,
+  IconRefreshOutlineRegular: () => <svg data-icon="refresh" aria-hidden="true" />,
+  IconSearchOutlineRegular: () => <svg data-icon="search" aria-hidden="true" />,
+  IconSettingsOutlineRegular: () => <svg data-icon="settings" aria-hidden="true" />,
+  IconSlidersTwoOutlineRegular: () => <svg data-icon="sliders" aria-hidden="true" />,
+  IconSparkleRegular: () => <svg data-icon="sparkle" aria-hidden="true" />,
+  IconStopFillRegular: () => <svg data-icon="stop" aria-hidden="true" />,
+  IconThinkOutlineRegular: () => <svg data-icon="think" aria-hidden="true" />,
+  IconWarningOutlineRegular: () => <svg data-icon="warning" aria-hidden="true" />,
+  ImageLightbox: () => null,
+  Input: ({ icon: _i, ...rest }: Record<string, unknown> & { icon?: ReactNode }) => <span><input {...rest} /></span>,
+  JsonTree: ({ data }: { data: unknown }) => <pre data-json-tree="">{JSON.stringify(data)}</pre>,
+  MarkdownText: ({ text }: { text: string }) => <div data-md="">{text}</div>,
+  Menu: ({ open, anchor, items, children, onSelect, autoFocus, selectedId, side }: {
+    open?: boolean
+    anchor?: ReactNode
+    items?: readonly { readonly id: string; readonly type?: string; readonly text?: string; readonly label?: ReactNode; readonly disabled?: boolean; readonly submenu?: readonly { readonly id: string; readonly label?: ReactNode; readonly disabled?: boolean }[] }[]
+    children?: ReactNode
+    onSelect?: (id: string) => void
+    autoFocus?: boolean
+    selectedId?: string
+    side?: string
+  }) => (
+    <div data-menu="" data-autofocus={autoFocus ? 'true' : undefined} data-selected-id={selectedId} data-side={side}>
+      {anchor}
+      {open ? (
+        <div
+          role="menu"
+          data-menu-list=""
+          tabIndex={-1}
+          ref={el => {
+            if (el !== null && autoFocus) {
+              const first = el.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')
+              first?.focus()
+            }
+          }}
+          onKeyDown={e => {
+            const list = e.currentTarget
+            const rows = [...list.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])')]
+            if (rows.length === 0) return
+            const idx = rows.indexOf(document.activeElement as HTMLElement)
+            if (e.key === 'ArrowDown') {
+              e.preventDefault()
+              rows[(idx + 1) % rows.length]?.focus()
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault()
+              rows[(idx - 1 + rows.length) % rows.length]?.focus()
+            }
+          }}
+        >
+          {(items ?? []).map(item => item.type === 'label' ? (
+            <div key={item.id} role="presentation" data-menu-label="">{item.text}</div>
+          ) : item.type ? null : (
+            <div key={item.id}>
+              <button
+                type="button"
+                role="menuitem"
+                data-menu-item-id={item.id}
+                aria-checked={selectedId === item.id ? 'true' : undefined}
+                disabled={item.disabled}
+                onClick={() => { onSelect?.(item.id) }}
+              >
+                {item.label}
+              </button>
+              {item.submenu?.map(sub => (
+                <button key={sub.id} type="button" role="menuitem" disabled={sub.disabled} onClick={() => { onSelect?.(sub.id) }}>{sub.label}</button>
+              ))}
+            </div>
+          ))}
+          {children}
+        </div>
+      ) : null}
+    </div>
+  ),
+  MenuItemButton: ({ children, disabled, disabledReason, onSelect }: { children?: ReactNode; disabled?: boolean; disabledReason?: string; onSelect: () => void }) => (
+    <button type="button" role="menuitem" disabled={disabled} title={disabled ? disabledReason : undefined} onClick={() => { if (!disabled) onSelect() }}>{children}</button>
+  ),
+  MenuSurface: ({ children, compact: _c, phase: _p, ...rest }: Record<string, unknown> & { children?: ReactNode }) => (
+    <div data-menu-surface="" {...rest}>{children}</div>
+  ),
+  Modal: ({ open, title, description, closeLabel, children, footer, onClose }: {
+    open: boolean; title: string; description?: string; closeLabel: string; children?: ReactNode; footer?: ReactNode; onClose: () => void
+  }) => open ? (
+    <div role="dialog" aria-label={title} data-modal="" data-close-label={closeLabel}>
+      <button type="button" aria-label={closeLabel} onClick={onClose}>×</button>
+      {description ? <p data-modal-description="">{description}</p> : null}
+      <div>{children}</div>
+      <div>{footer}</div>
+    </div>
+  ) : null,
+  PathLabel: ({ path }: { path: string }) => <span data-path-label="">{path}</span>,
+  Pill: ({ children, onClick, ...rest }: Record<string, unknown> & { children?: ReactNode; onClick?: () => void }) =>
+    <button type="button" onClick={onClick} {...rest}>{children}</button>,
+  StateDot: ({ state }: { state: string }) => <span data-state-dot={state} />,
+  Switch: () => null,
+  Tag: ({ children, tone }: { children?: ReactNode; tone?: string }) => <span data-tag={tone ?? ''}>{children}</span>,
+  TerminalBlock: ({ output }: { output: string }) => <pre data-terminal="">{output}</pre>,
+  TextShimmer: ({ children }: { children?: ReactNode }) => <span data-shimmer="">{children}</span>,
+  UserMessageBubble: ({ children }: { children?: ReactNode }) => <div data-user-bubble="">{children}</div>,
+  extractMarkdownPlainText: (text: string) => text,
+  languageForPath: () => 'typescript',
+  useClipboardCopy: () => ({ copied: false, onCopy: () => {} }),
+}))
+
+import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
+import { callPanel, type PanelRpc } from '../src/client/chats-source.ts'
+import { extractProcessBlocks, GroupRoomView } from '../src/client/GroupRoomView.tsx'
+import { MainMonitor } from '../src/client/MainMonitor.tsx'
+import { CreateGroupModal, GroupSettingsModal } from '../src/client/WorkbenchModals.tsx'
+import { reconcileList, roomEntryEqual } from '../src/client/workbench-source.ts'
+import { zh, type PanelTranslate } from '../src/client/locales.ts'
+import type {
+  ChatsSnapshot,
+  DetailSnapshot,
+  DetailSource,
+  FeatureStore,
+  GroupRoomSnapshot,
+  GroupRoomSourceFace,
+  PanelBotProfile,
+  PanelChat,
+  PanelGroupRecord,
+  PanelGroupRoomEntry,
+  WorkbenchStateSnapshot,
+  WorkbenchStateSourceFace,
+} from '../src/client/face.ts'
+
+const t: PanelTranslate = (key, params) => {
+  let out = zh[key]
+  if (params !== undefined) {
+    for (const [k, v] of Object.entries(params)) out = out.replaceAll(`{${k}}`, String(v))
+  }
+  return out
+}
+
+const readyFeaturesView = {
+  status: 'ready' as const,
+  features: { chatToolsEnabled: true, rolesEnabled: true, workflowEnabled: false, startToolName: 'acp_chat_start' },
+}
+const readyFeatures: FeatureStore = {
+  getSnapshot: () => readyFeaturesView,
+  subscribe: () => () => {},
+  refresh: async () => {},
+}
+
+function makeDetailSource(chat: PanelChat, blocksCount = 2): DetailSource {
+  const snap: DetailSnapshot = { status: 'ready', chat, entries: [], total: 0, fetchedAt: 10_000 }
+  return {
+    getSnapshot: () => snap,
+    subscribe: () => () => {},
+    refresh: async () => {},
+    loadMore: async () => {},
+    loadEntry: async (seq: number) => ({
+      seq,
+      kind: 'turn',
+      message: 'msg',
+      output: 'FINAL_REPLY_ONLY_ONCE',
+      blocks: [
+        ...Array.from({ length: blocksCount }, (_, idx) => ({
+          kind: 'tool' as const,
+          toolCallId: `tool-${seq}-${idx}`,
+          title: `Run check ${seq}-${idx}`,
+          status: 'completed' as const,
+          kindName: 'execute',
+        })),
+        { kind: 'text' as const, text: 'FINAL_REPLY_ONLY_ONCE' },
+      ],
+    }),
+  }
+}
+
+afterEach(() => {
+  cleanup()
+  globalThis.localStorage?.clear()
+})
+
+import { appendFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join as pjoin } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { Context } from '@deepseek-ai/cordis'
+import { MainContextBridge } from '../src/main-context-bridge.ts'
+import { AcpSessionPool } from '../src/pool.ts'
+import { AcpResumePanelService } from '../src/panel.ts'
+import { nodeSpawn } from './helpers/node-spawn.ts'
+const mock = pjoin(process.cwd(), 'tests', 'mock-acp-server.ts')
+const out = (s: string) => appendFileSync('/tmp/d181/probe.txt', s + '\n')
+describe('rv181 client', () => {
+  it('C1 owner-bound members in rail, room, focus view and candidates (real host data)', async () => {
+    const dir = mkdtempSync(pjoin(tmpdir(), 'rv181c-'))
+    const bridge = new MainContextBridge(() => [])
+    const pool = new AcpSessionPool({ specBase: { command: process.execPath, args: [mock], permission: 'reject', env: { MOCK_SESSION_STORE: pjoin(dir, 's.json') }, disposeEofGraceMs: 200, disposeGraceMs: 400, spawn: nodeSpawn }, registryPath: pjoin(dir, 'registry.json'), idleTimeoutMs: 600_000, mainContextBridge: bridge })
+    try {
+      const A = await pool.start(dir, undefined, { ownerSessionId: 'main-sess-A', direct: true, label: 'A' })
+      const R = await pool.start(dir, undefined, { ownerSessionId: 'main-sess-A', label: 'R' })
+      const U = await pool.start(dir, undefined, { ownerSessionId: 'main-sess-A', label: 'U' })
+      await pool.start(dir, undefined, { ownerSessionId: 'main-sess-A', label: 'S兄弟' })
+      const bA = pool.promoteChatToBot(A.chatId, { name: 'BotA' }).bot
+      const bR = pool.promoteChatToBot(R.chatId, { name: 'BotR' }).bot
+      const bU = pool.promoteChatToBot(U.chatId, { name: 'BotU' }).bot
+      const pBot = pool.createBot({ name: 'BotP', purpose: 'p', defaultCwd: dir })
+      const P = await pool.startBotChat(pBot.id)
+      const g = pool.createGroup({ name: '战情室', defaultCwd: dir, hostChatId: P.chatId, members: [{ chatId: P.chatId }] })
+      await pool.addGroupBot(g.id, bA.id); await pool.addGroupBot(g.id, bR.id)
+      const c = new Context(); Object.defineProperty(c, 'invocation', { get: () => ({ peer: { principal: { kind: 'owner' } } }), configurable: true })
+      const panel = new AcpResumePanelService(c, pool)
+      const chats = panel.list() as unknown as PanelChat[]
+      const wb = panel.workbenchState() as unknown as { bots: PanelBotProfile[]; groups: PanelGroupRecord[] }
+      const chatsSnap: ChatsSnapshot = { status: 'ready', chats, fetchedAt: Date.now() }
+      const wbSnap: WorkbenchStateSnapshot = { status: 'ready', bots: wb.bots, groups: wb.groups, fetchedAt: Date.now() }
+      const wbSource: WorkbenchStateSourceFace = { getSnapshot: () => wbSnap, subscribe: () => () => {}, refresh: async () => {} }
+      const roomSnap: GroupRoomSnapshot = { status: 'ready', group: wb.groups[0]!, entries: [], fetchedAt: Date.now() }
+      const roomSource: GroupRoomSourceFace = { getSnapshot: () => roomSnap, subscribe: () => () => {}, refresh: async () => {} }
+      const byId = new Map(chats.map(x => [x.chatId, x]))
+      const { container } = render(
+        <MainMonitor features={readyFeatures} useChats={sel => sel(chatsSnap)} sourceFor={id => makeDetailSource(byId.get(id)!)} workbenchState={wbSource} groupRoomSourceFor={() => roomSource}
+          readSessionTitle={id => (id === 'main-sess-A' ? '主会话甲' : undefined)}
+          workbench={{ start: async () => ({ chatId: 'x', backend: 'default', backendDisplay: 'k' }), send: async () => ({ direct: true }), steer: async () => ({ queued: true }), close: async () => {}, purge: async () => ({}),
+            settings: { read: async () => ({ backend: 'default', supported: false, canChange: false }), change: async () => {} },
+            createBot: async () => ({ bot: wb.bots[0]! }), createGroup: async () => wb.groups[0]!, addGroupBot: vi.fn(async () => ({ group: wb.groups[0]!, chatId: U.chatId, sessionDisposition: 'taken-over' as const })), postGroupMessage: vi.fn(async () => ({ wokenChatIds: [], skipped: [] })), readBotMemory: async () => '', updateBot: async () => wb.bots[0]!, deleteBot: async () => {} }}
+          t={t} />,
+      )
+      const name = (botId: string | null) => wb.bots.find(b => b.id === botId)?.name ?? botId
+      const sections = Object.fromEntries([...container.querySelectorAll('[data-workbench-section]')].map(sec => [sec.getAttribute('data-workbench-section'), [...sec.querySelectorAll('[data-bot-row]')].map(r => name(r.getAttribute('data-bot-row')))]))
+      const listedOwnerSibling = (container.textContent ?? '').includes('S兄弟')
+      // click group, then room pills
+      const groupRow = container.querySelector(`[data-group-row="${g.id}"]`) as HTMLElement | null
+      if (groupRow) fireEvent.click(groupRow)
+      const pills = [...container.querySelectorAll('[data-room-member-pill]')].map(p => name(byId.get(p.getAttribute('data-room-member-pill')!)?.botId ?? null))
+      const headerFor = (chatId: string) => {
+        if (groupRow) fireEvent.click(groupRow)
+        const row = container.querySelector(`[data-room-member-pill="${chatId}"]`) as HTMLElement | null
+        if (row) fireEvent.click(row)
+        const scope = container.querySelector('[data-detail-scope]')
+        return { scope: scope?.getAttribute('data-detail-scope') ?? null, text: scope?.textContent ?? null, breadcrumb: container.querySelector('[data-breadcrumb-group]') !== null }
+      }
+      const headers = { P: headerFor(P.chatId), A: headerFor(A.chatId), R: headerFor(R.chatId) }
+      out('C1 ' + JSON.stringify({ listGroupId: { A: byId.get(A.chatId)?.groupId ?? null, P: byId.get(P.chatId)?.groupId ?? null }, sections, listedOwnerSibling, pills, headers }))
+    } finally { await pool.disposeAll(); await bridge.dispose(); rmSync(dir, { recursive: true, force: true }) }
+  }, 60_000)
+})

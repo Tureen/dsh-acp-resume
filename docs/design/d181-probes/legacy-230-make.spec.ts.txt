@@ -1,0 +1,21 @@
+import { writeFileSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { it } from 'vitest'
+import { AcpSessionPool } from '../src/pool.ts'
+import { nodeSpawn } from './helpers/node-spawn.ts'
+const mockServer = fileURLToPath(new URL('./mock-acp-server.ts', import.meta.url))
+it('make 2.3.0 registry', async () => {
+  const dir = '/tmp/d181/legacy'
+  const pool = new AcpSessionPool({ specBase: { command: process.execPath, args: [mockServer], permission: 'reject', env: { MOCK_SESSION_STORE: join(dir, 'store.json'), MOCK_ECHO_PROMPT: '1' }, disposeEofGraceMs: 200, disposeGraceMs: 400, spawn: nodeSpawn }, registryPath: join(dir, 'registry.json'), idleTimeoutMs: 600_000 })
+  const A = await pool.start(dir, undefined, { ownerSessionId: 'main-sess-A', label: '旧派工' })
+  await pool.send(A.chatId, 'LEGACY_TURN_1')
+  const { bot } = pool.promoteChatToBot(A.chatId, { name: '旧Bot' })
+  const pBot = pool.createBot({ name: 'BotP', purpose: 'p', defaultCwd: dir })
+  const P = await pool.startBotChat(pBot.id)
+  const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: P.chatId, members: [{ chatId: P.chatId }] })
+  const refused = await pool.addGroupBot(g.id, bot.id).then(() => 'OK', (e: Error) => e.name)
+  await pool.disposeAll()
+  const reg = JSON.parse(readFileSync(join(dir, 'registry.json'), 'utf8'))
+  writeFileSync(join(dir, 'meta.json'), JSON.stringify({ chatId: A.chatId, botId: bot.id, groupId: g.id, refused, botProfile: reg.bots.find((b: { id: string }) => b.id === bot.id), entry: reg.sessions.find((s: { chatId: string }) => s.chatId === A.chatId) }))
+}, 60_000)

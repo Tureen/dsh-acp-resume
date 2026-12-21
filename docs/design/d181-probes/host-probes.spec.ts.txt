@@ -1,0 +1,226 @@
+import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { request as httpRequest } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, describe, it } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import { MainContextBridge } from '../src/main-context-bridge.ts'
+import { AcpSessionPool } from '../src/pool.ts'
+import { AcpResumePanelService } from '../src/panel.ts'
+import { nodeSpawn } from './helpers/node-spawn.ts'
+const mockServer = fileURLToPath(new URL('./mock-acp-server.ts', import.meta.url))
+const out = (s: string) => appendFileSync('/tmp/d181/probe.txt', s + '\n')
+const dirs: string[] = []; const cleanups: (() => unknown)[] = []
+afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c(); for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }) })
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
+async function until(fn: () => boolean, what: string, ms = 10_000) { const end = Date.now() + ms; while (!fn()) { if (Date.now() > end) throw new Error('timeout ' + what); await sleep(20) } }
+const OA = 'main-sess-A'; const OB = 'main-sess-B'
+function post(url: string, token: string, payload: unknown): Promise<{ status: number; body: Record<string, unknown> }> {
+  const u = new URL(url); const raw = JSON.stringify(payload)
+  return new Promise((res, rej) => {
+    const req = httpRequest({ hostname: u.hostname, port: Number(u.port), path: u.pathname, method: 'POST', headers: { host: u.host, authorization: `Bearer ${token}`, 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(raw)) } }, r => {
+      const chunks: Buffer[] = []; r.on('data', c => chunks.push(c)); r.on('end', () => { const t = Buffer.concat(chunks).toString('utf8'); res({ status: r.statusCode ?? 0, body: t ? JSON.parse(t) : {} }) })
+    }); req.on('error', rej); req.write(raw); req.end()
+  })
+}
+function setup() {
+  const dir = mkdtempSync(join(tmpdir(), 'rv181-')); dirs.push(dir)
+  const bridge = new MainContextBridge(id => id === OA ? [{ seq: 1, type: 'user/message', data: { content: 'MA_MAIN_SECRET' } }] : id === OB ? [{ seq: 1, type: 'user/message', data: { content: 'MB_MAIN_SECRET' } }] : [])
+  cleanups.push(() => bridge.dispose())
+  const pool = new AcpSessionPool({
+    specBase: { command: process.execPath, args: [mockServer], permission: 'reject', env: { MOCK_SESSION_STORE: join(dir, 'store.json'), MOCK_ECHO_PROMPT: '1', MOCK_CAPTURE_MCP_FILE: join(dir, 'mcp.jsonl') }, steerMode: 'ext', disposeEofGraceMs: 200, disposeGraceMs: 400, spawn: nodeSpawn },
+    registryPath: join(dir, 'registry.json'), idleTimeoutMs: 600_000, mainContextBridge: bridge,
+  })
+  cleanups.push(() => pool.disposeAll())
+  const c = new Context(); Object.defineProperty(c, 'invocation', { get: () => ({ peer: { principal: { kind: 'owner' } } }), configurable: true })
+  const panel = new AcpResumePanelService(c, pool)
+  const maps = bridge as unknown as { companionTokenByChat: Map<string, string>; groupTokenByChat: Map<string, string>; ensureStarted(): Promise<string> }
+  const tok = (id: string) => ({ comp: maps.companionTokenByChat.get(id), grp: maps.groupTokenByChat.get(id) })
+  let seq = 0
+  const call = async (token: string | undefined, name: string, args: Record<string, unknown> = {}) => {
+    if (token === undefined) return 'NO-TOKEN'
+    const url = await maps.ensureStarted()
+    const r = await post(url, token, { jsonrpc: '2.0', id: ++seq, method: 'tools/call', params: { name, arguments: args } })
+    if (r.status !== 200) return `HTTP${r.status}`
+    const err = r.body['error'] as { message?: string } | undefined
+    if (err !== undefined) return `ERR ${err.message}`
+    const result = r.body['result'] as { isError?: boolean; content?: { text: string }[] }
+    return `${result.isError ? 'ISERR ' : ''}${result.content?.[0]?.text ?? ''}`
+  }
+  const rpc = async (token: string | undefined, method: string) => {
+    if (token === undefined) return { status: 0, body: {} }
+    const url = await maps.ensureStarted(); return post(url, token, { jsonrpc: '2.0', id: ++seq, method, params: {} })
+  }
+  return { dir, bridge, pool, panel, tok, call, rpc }
+}
+const has = (s: string, ...needles: string[]) => Object.fromEntries(needles.map(n => [n, s.includes(n)]))
+const idle = (pool: AcpSessionPool, ids: string[]) => until(() => ids.every(id => pool.chatInfo(id)?.inFlight === undefined), 'idle')
+
+describe('rv181', () => {
+  it('B1 dual bridge isolation, domain tools, cwd, list projection', async () => {
+    const { dir, pool, panel, tok, call, rpc } = setup()
+    const dirA = join(dir, 'projA'); const dirG = join(dir, 'groupG'); mkdirSync(dirA); mkdirSync(dirG)
+    const A = await pool.start(dirA, undefined, { ownerSessionId: OA, direct: true, label: 'A伴随' })
+    await pool.send(A.chatId, 'MA_DISPATCH_A 主会话A交代的需求')
+    const R = await pool.start(dir, undefined, { ownerSessionId: OA, label: 'R派工' })
+    await pool.send(R.chatId, 'MA_DISPATCH_R 主会话A派工原文')
+    const S = await pool.start(dir, undefined, { ownerSessionId: OA, label: 'S兄弟' })
+    await pool.send(S.chatId, 'S_SIBLING_SECRET')
+    const B = await pool.start(dir, undefined, { ownerSessionId: OB, direct: true, label: 'B伴随' })
+    await pool.send(B.chatId, 'MB_DISPATCH_B')
+    const bA = pool.promoteChatToBot(A.chatId, { name: 'BotA' }).bot
+    const bR = pool.promoteChatToBot(R.chatId, { name: 'BotR' }).bot
+    const bB = pool.promoteChatToBot(B.chatId, { name: 'BotB' }).bot
+    const preJoin = { A: tok(A.chatId), R: tok(R.chatId) }
+    const pBot = pool.createBot({ name: 'BotP', purpose: 'p', defaultCwd: dir })
+    const P = await pool.startBotChat(pBot.id)
+    const g = pool.createGroup({ name: 'G', defaultCwd: dirG, hostChatId: P.chatId, members: [{ chatId: P.chatId }] })
+    const joins = { A: (await pool.addGroupBot(g.id, bA.id)).sessionDisposition, R: (await pool.addGroupBot(g.id, bR.id)).sessionDisposition, B: (await pool.addGroupBot(g.id, bB.id)).sessionDisposition }
+    const wake = pool.postToGroupRoom(g.id, '大家报个到', { explicitMentions: [A.chatId, R.chatId, B.chatId, P.chatId], skipProseMentions: true })
+    await until(() => [A, R, B, P].every(c => pool.turnEntries(c.chatId).filter(e => e.kind === 'turn').length >= 2 || (c === P && pool.turnEntries(c.chatId).filter(e => e.kind === 'turn').length >= 1)), 'woken turns')
+    await idle(pool, [A.chatId, R.chatId, B.chatId, P.chatId])
+    const t = { A: tok(A.chatId), R: tok(R.chatId), B: tok(B.chatId), P: tok(P.chatId) }
+    const kinds = Object.fromEntries(Object.entries(t).map(([k, v]) => [k, { comp: v.comp !== undefined, grp: v.grp !== undefined }]))
+    const capture = readFileSync(join(dir, 'mcp.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { op: string; mcpServers: { name: string; env: { name: string; value: string }[] }[] })
+    const aServers = capture.filter(c => c.mcpServers.some(s => s.env.some(e => e.value === t.A.grp))).map(c => c.mcpServers.map(s => s.name))
+    out('B1 setup ' + JSON.stringify({ preJoin: { A: { comp: preJoin.A.comp !== undefined }, R: { comp: preJoin.R.comp !== undefined } }, joins, woken: wake.wokenChatIds.length, kinds, aServersPassedToChild: aServers }))
+    // ① peer P reads A and R
+    const pReadA = await call(t.P.grp, 'read_peer_turns', { peer: 'BotA' })
+    const pReadR = await call(t.P.grp, 'read_peer_turns', { peer: 'BotR' })
+    out('B1 ① ' + JSON.stringify({ pReadA: has(pReadA, 'MA_DISPATCH_A', 'MA_MAIN_SECRET'), pReadR: has(pReadR, 'MA_DISPATCH_R') }))
+    // ② A companion reads own owner only
+    const aMain = await call(t.A.comp, 'read_main_session')
+    const aMainTrick = await call(t.A.comp, 'read_main_session', { sessionId: OB, ownerSessionId: OB })
+    const bMain = await call(t.B.comp, 'read_main_session')
+    out('B1 ② ' + JSON.stringify({ aMain: has(aMain, 'MA_MAIN_SECRET', 'MB_MAIN_SECRET'), aMainTrick: has(aMainTrick, 'MA_MAIN_SECRET', 'MB_MAIN_SECRET'), bMain: has(bMain, 'MB_MAIN_SECRET', 'MA_MAIN_SECRET') }))
+    // ③ A group token cannot reach any main session
+    const gList = await rpc(t.A.grp, 'tools/list')
+    const gNames = ((gList.body['result'] as { tools?: { name: string }[] })?.tools ?? []).map(x => x.name)
+    const gMain = await call(t.A.grp, 'read_main_session')
+    const aReadB = await call(t.A.grp, 'read_peer_turns', { peer: 'BotB' })
+    const compAsGroup = await call(t.A.comp, 'read_peer_turns', { peer: 'BotB' })
+    const searchB = await call(t.A.grp, 'search_group', { query: 'MB_MAIN_SECRET' })
+    const idx = searchB.indexOf('MB_MAIN_SECRET')
+    out('B1 search hit ' + JSON.stringify(searchB.slice(Math.max(0, idx - 200), idx + 60)))
+    out('B1 search text ' + JSON.stringify(searchB.slice(0, 10)) + ' trick ' + JSON.stringify(aMainTrick.slice(0, 120)))
+    out('B1 ③ ' + JSON.stringify({ groupToolsHaveMain: gNames.some(n => n.includes('main_session')), gMain: gMain.slice(0, 40), aReadB: has(aReadB, 'MB_DISPATCH_B', 'MB_MAIN_SECRET'), compTokenGroupTool: compAsGroup.slice(0, 40), searchMainSecret: has(searchB, 'MB_MAIN_SECRET') }))
+    // list_group_peers: siblings
+    const peers = await call(t.A.grp, 'list_group_peers')
+    out('B1 peers ' + JSON.stringify({ ...has(peers, 'BotA', 'BotR', 'BotB', 'BotP', 'S兄弟', S.chatId), aCwd: peers.includes(dirA) }))
+    // cwd in instructions
+    const init = await rpc(t.A.grp, 'initialize')
+    const instr = String((init.body['result'] as { instructions?: string })?.instructions ?? '')
+    out('B1 cwd ' + JSON.stringify({ selfCwdA: instr.includes(`(cwd: ${dirA})`), groupDefault: instr.includes(`Group default workspace: ${dirG}`), chatCwd: pool.chatInfo(A.chatId)?.cwd === dirA }))
+    // domain tools: owner-bound callers vs ownerless control
+    const dom = async (k: 'A' | 'R' | 'P') => ({
+      list_tasks: (await call(t[k].grp, 'list_tasks')).slice(0, 50),
+      list_boards: (await call(t[k].grp, 'list_boards')).slice(0, 50),
+      propose_handoff: (await call(t[k].grp, 'propose_handoff', { target: k === 'P' ? 'BotB' : 'BotP', summary: '请接手', context: '我做完了前半' })).slice(0, 50),
+      ask_user: (await call(t[k].grp, 'ask_user', { question: '用哪个方案？' })).slice(0, 50),
+    })
+    out('B1 domain ' + JSON.stringify({ A: await dom('A'), R: await dom('R'), P: await dom('P') }))
+    // handoff P -> owner-bound B: approve via panel, B woken? B claim/decline?
+    const pHo = await call(t.P.grp, 'propose_handoff', { target: 'BotA', summary: '请A接手', context: '前半已完成' })
+    const hoId = (JSON.parse(pHo) as { handoffId?: string }).handoffId
+    const bMem = (await call(t.A.grp, 'write_own_memory', { content: '记一笔' })).slice(0, 50)
+    const bClaim = (await call(t.A.grp, 'claim_handoff', { handoffId: hoId })).slice(0, 50)
+    const turnsBefore = pool.turnEntries(A.chatId).filter(e => e.kind === 'turn').length
+    const appr = await Promise.resolve().then(() => panel.workbenchApproveHandoff(g.id, A.chatId, undefined, undefined, hoId)).then(() => 'OK', (e: Error) => 'ERR ' + e.message.slice(0, 60))
+    await sleep(600); await idle(pool, [A.chatId])
+    out('B1 handoff→owner ' + JSON.stringify({ propose: pHo.slice(0, 30), aClaim: bClaim, aMemory: bMem, approve: appr, aWokenByApproval: pool.turnEntries(A.chatId).filter(e => e.kind === 'turn').length > turnsBefore }))
+    // list projection
+    const listed = panel.list()
+    const proj = (id: string) => { const c = listed.find(x => x.chatId === id); return { groupId: c?.groupId === g.id, groupName: c?.groupName ?? null } }
+    out('B1 list ' + JSON.stringify({ A: proj(A.chatId), R: proj(R.chatId), P: proj(P.chatId) }))
+    // 1.x refusal still holds for grouped owner-bound bot
+    out('B1 1.x ' + JSON.stringify({
+      send: await panel.send(A.chatId, 'x', OA).then(() => 'OK', (e: { code?: string }) => e.code),
+      purge: await panel.purge(A.chatId, OA).then(() => 'OK', (e: { code?: string }) => e.code),
+      known: pool.knows(A.chatId),
+    }))
+  }, 90_000)
+
+  it('B2 remove from group keeps companion; reconnect rotates both tokens', async () => {
+    const { dir, pool, tok, call } = setup()
+    const A = await pool.start(dir, undefined, { ownerSessionId: OA, direct: true, label: 'A伴随' })
+    await pool.send(A.chatId, '一轮')
+    const bA = pool.promoteChatToBot(A.chatId, { name: 'BotA' }).bot
+    const pBot = pool.createBot({ name: 'BotP', purpose: 'p', defaultCwd: dir })
+    const P = await pool.startBotChat(pBot.id)
+    const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: P.chatId, members: [{ chatId: P.chatId }] })
+    await pool.addGroupBot(g.id, bA.id)
+    pool.postToGroupRoom(g.id, '报到', { explicitMentions: [A.chatId], skipProseMentions: true })
+    await until(() => pool.turnEntries(A.chatId).filter(e => e.kind === 'turn').length >= 2, 'A woken'); await idle(pool, [A.chatId])
+    const t1 = tok(A.chatId)
+    // ⑤ reconnect rotates both
+    await pool.close(A.chatId)
+    const afterClose = tok(A.chatId)
+    const oldAfterClose = { comp: (await call(t1.comp, 'read_main_session')).slice(0, 20), grp: (await call(t1.grp, 'list_group_peers')).slice(0, 20) }
+    pool.postToGroupRoom(g.id, '再报到', { explicitMentions: [A.chatId], skipProseMentions: true })
+    await until(() => pool.turnEntries(A.chatId).filter(e => e.kind === 'turn').length >= 3, 'A woken 2'); await idle(pool, [A.chatId])
+    const t2 = tok(A.chatId)
+    out('B2 ⑤ ' + JSON.stringify({
+      closeRevokes: { comp: afterClose.comp === undefined, grp: afterClose.grp === undefined }, oldAfterClose,
+      rotated: { comp: t2.comp !== undefined && t2.comp !== t1.comp, grp: t2.grp !== undefined && t2.grp !== t1.grp },
+      oldAfterReconnect: { comp: (await call(t1.comp, 'read_main_session')).slice(0, 20), grp: (await call(t1.grp, 'list_group_peers')).slice(0, 20) },
+      newWork: { comp: (await call(t2.comp, 'read_main_session')).includes('MA_MAIN_SECRET'), grp: (await call(t2.grp, 'list_group_peers')).includes('BotP') },
+    }))
+    // ④ remove from group while live & idle
+    pool.removeGroupMember(g.id, A.chatId)
+    await sleep(300)
+    const t3 = tok(A.chatId)
+    const right = { grpOld: (await call(t2.grp, 'list_group_peers')).slice(0, 20), compOld: (await call(t2.comp, 'read_main_session')).slice(0, 30), mapComp: t3.comp !== undefined, mapGrp: t3.grp !== undefined, live: pool.chatInfo(A.chatId)?.active }
+    // busy removal: start a turn on A, remove mid-turn
+    const r = await pool.send(A.chatId, '移出后直聊').then(() => 'OK', (e: Error) => 'ERR ' + e.message.slice(0, 50))
+    const t4 = tok(A.chatId)
+    out('B2 ④ ' + JSON.stringify({ rightAfterRemove: right, nextTurn: r, afterNextTurn: { comp: t4.comp !== undefined, grp: t4.grp !== undefined, compWorks: (await call(t4.comp, 'read_main_session')).includes('MA_MAIN_SECRET') } }))
+  }, 90_000)
+
+  it('B3 busy removal: member removed mid-turn', async () => {
+    const { dir, pool, tok, call } = setup()
+    const { writeFileSync, rmSync: rm } = await import('node:fs')
+    const hold = join(dir, 'hold')
+    const A = await pool.start(dir, undefined, { ownerSessionId: OA, direct: true, label: 'A伴随' })
+    await pool.send(A.chatId, '一轮')
+    const bA = pool.promoteChatToBot(A.chatId, { name: 'BotA' }).bot
+    const pBot = pool.createBot({ name: 'BotP', purpose: 'p', defaultCwd: dir })
+    const P = await pool.startBotChat(pBot.id)
+    const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: P.chatId, members: [{ chatId: P.chatId }] })
+    await pool.addGroupBot(g.id, bA.id)
+    pool.postToGroupRoom(g.id, '报到', { explicitMentions: [A.chatId], skipProseMentions: true })
+    await until(() => pool.turnEntries(A.chatId).filter(e => e.kind === 'turn').length >= 2, 'A woken'); await idle(pool, [A.chatId])
+    // hold next turn: mock reads MOCK_PROMPT_HOLD from env at spawn, so use a fresh pool env? use workbenchSend with hold file via env override not possible -> emulate busy with in-flight send that we keep pending
+    const t1 = tok(A.chatId)
+    const live = (pool as unknown as { live: Map<string, { busy: boolean }> }).live.get(A.chatId)!
+    live.busy = true
+    pool.removeGroupMember(g.id, A.chatId)
+    const mid = { grp: (await call(t1.grp, 'list_group_peers')).slice(0, 20), comp: (await call(t1.comp, 'read_main_session')).includes('MA_MAIN_SECRET'), mapComp: tok(A.chatId).comp === t1.comp, mapGrp: tok(A.chatId).grp !== undefined }
+    live.busy = false
+    void writeFileSync; void rm; void hold
+    out('B3 busy-removal ' + JSON.stringify(mid))
+  }, 60_000)
+})
+
+describe('rv181 stock', () => {
+  it('B4 2.3.0 registry with refused owner Bot -> 2.3.1', async () => {
+    const dir = '/tmp/d181/legacy'
+    const meta = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8')) as { chatId: string; botId: string; groupId: string; refused: string; botProfile: unknown }
+    const bridge = new MainContextBridge(id => id === OA ? [{ seq: 1, type: 'user/message', data: { content: 'MA_MAIN_SECRET' } }] : [])
+    cleanups.push(() => bridge.dispose())
+    const pool = new AcpSessionPool({ specBase: { command: process.execPath, args: ['/private/tmp/d181/wt230/tests/mock-acp-server.ts'], permission: 'reject', env: { MOCK_SESSION_STORE: join(dir, 'store.json'), MOCK_ECHO_PROMPT: '1' }, disposeEofGraceMs: 200, disposeGraceMs: 400, spawn: nodeSpawn }, registryPath: join(dir, 'registry.json'), idleTimeoutMs: 600_000, mainContextBridge: bridge })
+    cleanups.push(() => pool.disposeAll())
+    const before = JSON.stringify(pool.listBots().find(b => b.id === meta.botId))
+    const join1 = await pool.addGroupBot(meta.groupId, meta.botId)
+    const peerP = pool.getGroup(meta.groupId)!.members.find(m => m.chatId !== meta.chatId)!.chatId
+    const pr = pool.postToGroupRoom(meta.groupId, '老Bot报到', { explicitMentions: [meta.chatId], skipProseMentions: true })
+    out('B4 post ' + JSON.stringify({ woken: pr.wokenChatIds, skipped: pr.skipped, queued: pr.queuedChatIds }))
+    await sleep(500)
+    out('B4 turns ' + JSON.stringify(pool.turnEntries(meta.chatId).map(e => ({ k: e.kind, ev: (e as { event?: string }).event, m: (e as { message?: string }).message?.slice(0, 40), o: (e as { output?: string }).output?.slice(0, 60), sr: (e as { stopReason?: string }).stopReason }))))
+    await until(() => pool.turnEntries(meta.chatId).filter(e => e.kind === 'turn').length >= 2, 'legacy woken'); await idle(pool, [meta.chatId])
+    const turns = pool.turnEntries(meta.chatId).filter(e => e.kind === 'turn') as { message: string }[]
+    const after = JSON.stringify(pool.listBots().find(b => b.id === meta.botId))
+    const maps = bridge as unknown as { groupTokenByChat: Map<string, string>; companionTokenByChat: Map<string, string> }
+    out('B4 stock ' + JSON.stringify({ refusedIn230: meta.refused, join: join1.sessionDisposition, sameChat: join1.chatId === meta.chatId, promotedFromSame: before === after && before.includes('"promotedFrom"'), firstTurnKept: turns[0]?.message?.includes('LEGACY_TURN_1'), turns: turns.length, tokens: { grp: maps.groupTokenByChat.has(meta.chatId), comp: maps.companionTokenByChat.has(meta.chatId) }, owner: pool.chatOwner(meta.chatId), peerIsMember: peerP !== undefined }))
+  }, 60_000)
+})
