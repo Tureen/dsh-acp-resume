@@ -1,0 +1,44 @@
+# probes (main 11f529c, real mock ACP children; client = real panel + ChatDetailSource + LiveSource in jsdom)
+R1 {"changedKeys":["botId","label"],"direct":null,"turnsByteEqual":true,"appendedSameFile":true,"remoteSame":true,"events":[],"restart":{"botId":true,"promotedFrom":true,"owner":"main-sess-1"}}
+R2 in-flight {"jobStatus":"completed","result":"长回复完成","turnsDuring":"OK","runningShown":true,"framesSeen":2,"frameHasText":false,"lastTurn":"{\"seq\":1,\"kind\":\"turn\",\"startedAt\":1797824413014,\"at\":1797824413017,\"message\":\"写一篇长文\",\"output\":\"长回复完成\",\"messageMore\":false,\"outputMore\":false,\"outputLines\":1,\"s","steerDuring":"ERR Error: chat chat-d28cecd5-6c2b-4bd9-b42f-3d08b18169cb 已是","stopDuring":"ERR Error: chat chat-d28cecd5-6c2b-4bd9-b42f-3d08b18169cb 已是 Bot，请在「Bot 群组」工作台直聊，主会话 acp_chat_* 工具不再对","panelSteer":"ERR acp-resume/promoted-to-bot: chat chat-d28cecd5"}
+R2 workbench stop {"wbStop":"OK","jobStatus":"killed","inFlight":false}
+R2 job_kill {"kill":"requested","status":"killed","inFlight":false}
+R2b workbenchClose {"res":"OK","jobStatus":"killed","stopReason":"aborted","stillBot":true}
+R3 1.x panel {"listedWithBotId":true,"codes":{"send":"ERR acp-resume/promoted-to-bot: ","steer":"ERR acp-resume/promoted-to-bot: ","close":"ERR acp-resume/promoted-to-bot: ","purge":"ERR acp-resume/promoted-to-bot: ","purgeRemote":"ERR acp-resume/promoted-to-bot: ","chatOptions":"ERR acp-resume/promoted-to-bot: ","chatOptionsProbe":"ERR acp-resume/promoted-to-bot: ","setChatModel":"ERR acp-resume/promoted-to-bot: ","setChatEffort":"ERR acp-resume/promoted-to-bot: "},"reads":{"turns":"OK","turn":"OK"},"zeroDelete":{"known":true,"regSame":true,"turnsSame":true,"botStill":true,"turnsCount":1},"controlSend":"OK","ownerless":{"send":"ERR gateway/bad-request: chat chat-eab58","purge":"ERR gateway/bad-request: chat chat-eab58"}}
+R4 isolation {"addGroupMember":"ERR OwnerBoundBotGroupError: acp-resume:","addGroupBot":"ERR OwnerBoundBotGroupError: acp-resume:","createGroupPool":"ERR OwnerBoundBotGroupError: acp-resume:","workbenchAddGroupMember":"ERR acp-resume/owner-bound-bot: acp-resu","workbenchAddGroupBot":"ERR acp-resume/owner-bound-bot: acp-resu","workbenchCreateGroup":"ERR acp-resume/owner-bound-bot: acp-resu","nonOwnerWorkbenchSend":"ERR acp-resume/workbench-forbidden: acp-","ownerWorkbenchSend":"OK"} {"secondChat":"OK","joinAfterSecondChat":"OK","members":["peer","new-chat-of-same-bot"]}
+R5 roster {"unboundRole":"architect","aAfter":null,"bAfter":{"role":"architect","team":"default","instance":"b"},"toB":"b","toA":"new chat","aTurns":0,"teamBefore":"architect · reviewer · backend default (node) · idle · steer unknown","teamAfter":"architect · reviewer · backend default (node) · idle · steer unknown"}
+R6 quick direct {"promote":"OK","direct":true,"sameChatOnJoin":true,"disposition":"taken-over"}
+R7 rollback {"viaPanel":"ERR gateway/bad-request: EIO simulated roster write","state":{"regByteEqual":true,"botIdMem":null,"botsMem":0,"binding":"a","label":"architect/a"},"sendAfterSameChat":true,"retry":"OK","bindingAfterRetry":null}
+R7 read-only dir {"roErr":"ERR EACCES: EACCES: permission denied, open '/var/folders/28","regByteEqual":true,"botIdMem":null,"binding":"b"}
+R8 double failure {"promote":"ERR Error: EIO roster","half":{"botIdMem":true,"botIdDisk":true,"bindingStill":"a"},"assertSendable":"OK","roleSend":"new chat","bindingAfter":null,"listHidesA":true}
+W promote=false [{"k":"snapshot","t":"流式正文XYZ","b":1},{"k":"snapshot","t":"流式正文XYZ + next","b":1},{"k":"settled"}]
+W promote=true [{"k":"snapshot","t":"流式正文XYZ","b":1},{"k":"snapshot","t":"流式正文XYZ + next","b":1},{"k":"settled"}]
+R5b {"before":"architect · reviewer · backend default (node) · idle · steer unknown\ncoder · writes · backend default (node) · idle · steer unknown","after":"architect · reviewer · backend default (node): new-chat default, not set in the team file · not provisioned\ncoder · writes · backend default (node) · idle · steer unknown","resend":"new chat"}
+C1 instant {"before":{"composer":true,"stop":true,"settings":false},"flipMs":6,"ro":{"composer":false,"stop":false,"settings":false,"jobKillOnPage":false},"menu":["open-workbench"],"followedDuringRun":true,"streamedAfterPromote":true,"replyLandedInHistory":true,"rpcWrites":[]}
+C1 poll {"before":{"composer":true,"stop":true,"settings":false},"flipMs":4993,"ro":{"composer":false,"stop":false,"settings":false,"jobKillOnPage":false},"menu":["open-workbench"],"followedDuringRun":true,"streamedAfterPromote":true,"replyLandedInHistory":true,"rpcWrites":[]}
+C2 {"submitFound":true,"shown":"banner-or-error","bannerNode":false,"draftKept":"旧页签抢发","turns":1}
+# mutations vs d179/d178/d164 suites (second block: survivors re-run on full suite)
+ownedChat-botId-off KILLED 
+purge-bypass KILLED 
+setEffort-bypass KILLED 
+detail-isPromoted-off KILLED 
+detail-follow-cut SURVIVED 
+index-refresh-off SURVIVED 
+rollback-off KILLED 
+rollback-keeps-bot KILLED 
+resolveRole-guard-off KILLED 
+assertRoleSendable-guard-off SURVIVED 
+sendByRole-guard-off SURVIVED 
+createGroup-code-off KILLED 
+stopHint-off KILLED 
+quickDirect-botId-off SURVIVED 
+client-errmap-off SURVIVED 
+workbench-promoted-off KILLED 
+always-direct KILLED 
+keep-old-label KILLED 
+detail-follow-cut SURVIVED []
+index-refresh-off SURVIVED []
+assertRoleSendable-guard-off SURVIVED []
+sendByRole-guard-off SURVIVED []
+quickDirect-botId-off KILLED []
+client-errmap-off SURVIVED []

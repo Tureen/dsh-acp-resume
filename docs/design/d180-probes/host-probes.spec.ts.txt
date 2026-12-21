@@ -1,0 +1,323 @@
+/**
+ * Job-backed send (D17). The tool cases drive `acp_chat_send` over a REAL
+ * pool, mock-server subprocesses, and the REAL process-local job registry
+ * (`@deepseek-ai/dsh-jobs-local`): the call returns a job id before the turn
+ * settles, the answer streams into the job's output, the outcome maps the
+ * stop reason, `kill` reaches the turn as the pool's cancel semantics, the
+ * job is owned by the calling agent's session, and single-flight still
+ * rejects a second send as a tool error. The `apply` cases assert the send
+ * variant follows `ctx.jobs` (inline without it, job-backed with it, inline
+ * again when it leaves). Keyless; no model.
+ *
+ * @module dsh-acp-resume/tests/jobs.spec
+ */
+
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, describe, expect, it } from 'vitest'
+import { Context, Service } from '@deepseek-ai/cordis'
+import AgentRegistry from '@deepseek-ai/dsh-agent'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { createUnpublishedSession, MemorySessionDataService, unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
+import type { JobId, JobRegistry } from '@deepseek-ai/dsh-jobs'
+import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SubagentRuntime from '@deepseek-ai/dsh-subagent'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
+import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
+import * as acp from '../src/index.ts'
+import { AcpSessionPool, OwnerBoundBotGroupError } from '../src/pool.ts'
+import { registerChatTools, type ToolsRegistryFace } from '../src/tools.ts'
+import { AcpResumePanelService } from '../src/panel.ts'
+import { MainContextBridge } from '../src/main-context-bridge.ts'
+import { nodeSpawn } from './helpers/node-spawn.ts'
+import { writeFileSync as __wf } from 'node:fs'
+import { teamListTool } from '../src/tools.ts'
+import { mkdirSync } from 'node:fs'
+const mockServer = fileURLToPath(new URL('./mock-acp-server.ts', import.meta.url))
+const L: string[] = []
+const log = (...a: unknown[]) => { L.push(a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ')); __wf('/tmp/d180/probe.txt', L.join('\n') + '\n') }
+const dirs: string[] = []
+const cleanups: (() => unknown)[] = []
+const tempDir = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); dirs.push(d); return d }
+afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c(); for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }) })
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
+async function until(fn: () => boolean, what: string, ms = 8000) { const end = Date.now() + ms; while (!fn()) { if (Date.now() > end) throw new Error('timeout ' + what); await sleep(15) } }
+type Definition = Parameters<ToolsRegistryFace['register']>[0]
+let seq = 0
+const agentOf = (id: string) => ({ id }) as unknown as Agent
+const run = (agent?: Agent, signal?: AbortSignal): ToolRunContext => { seq += 1; return { signal: signal ?? new AbortController().signal, callId: `c${seq}`, rootCallId: `c${seq}`, ...(agent === undefined ? {} : { agent }) } as unknown as ToolRunContext }
+async function liveAgent(ctx: Context, rawId: string): Promise<Agent> {
+  const id = SessionId(rawId)
+  const scopeFiber = ctx.plugin(() => {})
+  const agent = { id, options: {}, session: await createUnpublishedSession(ctx, { id }), inbox: unsupportedInbox(), status: 'idle' as const, ctx: scopeFiber.ctx,
+    send: () => {}, followup: () => {}, steer: () => ({ outcome: Promise.resolve({ status: 'rejected' as const }) }), inject: () => {}, cancel() {},
+    runMaintenance: <T>(job: (signal: AbortSignal) => Promise<T>) => job(new AbortController().signal), whenIdle() { return Promise.resolve() } } satisfies Agent
+  await ctx.agents.register(agent)
+  return agent
+}
+async function jobsHost(): Promise<Context> { const ctx = new Context(); await ctx.plugin(MemorySessionDataService); await ctx.plugin(SessionProjectionRegistry); await ctx.plugin(AgentRegistry); await ctx.plugin(LocalJobRegistry); ctx.jobs.attachController('rv180'); cleanups.push(() => ctx.fiber.dispose()); return ctx }
+function mount(dir: string, env: Record<string, string>, jobs: JobRegistry | undefined, bridge?: MainContextBridge) {
+  const tools = new Map<string, Definition>()
+  const pool = new AcpSessionPool({
+    specBase: { command: process.execPath, args: [mockServer], permission: 'reject', env: { MOCK_SESSION_STORE: join(dir, 'store.json'), ...env }, disposeEofGraceMs: 300, disposeGraceMs: 300, spawn: nodeSpawn },
+    registryPath: join(dir, 'registry.json'), idleTimeoutMs: 600_000, ...(bridge === undefined ? {} : { mainContextBridge: bridge }),
+  })
+  cleanups.push(() => pool.disposeAll())
+  registerChatTools({ effect: (fn: () => () => void) => { fn() } } as unknown as Context, { register(d) { tools.set(d.name, d); return () => { tools.delete(d.name) } } }, pool, 'acp_chat_', jobs)
+  const call = async (name: string, args: Record<string, unknown>, ctx: ToolRunContext) => {
+    const d = tools.get(`acp_chat_${name}`); if (d === undefined) throw new Error('no tool ' + name)
+    return await d.execute(args, ctx) as Record<string, unknown>
+  }
+  const panelFor = (kind: 'owner' | 'guest') => {
+    const c = new Context()
+    Object.defineProperty(c, 'invocation', { get: () => ({ peer: { principal: { kind } } }), configurable: true })
+    return new AcpResumePanelService(c, pool)
+  }
+  return { pool, call, panelFor }
+}
+const err = async (p: Promise<unknown> | (() => unknown)) => { try { await (typeof p === 'function' ? p() : p); return 'OK' } catch (e) { return `ERR ${(e as { code?: string }).code ?? (e as Error).name}: ${(e as Error).message.slice(0, 90)}` } }
+const regEntry = (dir: string, chatId: string) => (JSON.parse(readFileSync(join(dir, 'registry.json'), 'utf8')).sessions as Record<string, unknown>[]).find(s => s['chatId'] === chatId)!
+const turnsBytes = (dir: string, chatId: string) => { const f = join(dir, 'turns', `${chatId}.jsonl`); return existsSync(f) ? readFileSync(f) : Buffer.alloc(0) }
+
+const readRegistry = (dir: string) => JSON.parse(readFileSync(join(dir, 'registry.json'), 'utf8')) as { sessions: Record<string, unknown>[]; bots?: Record<string, unknown>[]; rosters?: unknown }
+type RosterFace = { removeChat: (id: string) => void }
+type RegFace = { rollbackPromoteChat: (botId: string, e: unknown) => void }
+
+describe('rv180', () => {
+  it('R1 identity', async () => {
+    const dir = tempDir('rv180-r1-')
+    const { pool, call, panelFor } = mount(dir, { MOCK_REMEMBER: '1', MOCK_ECHO_PROMPT: '1' }, undefined)
+    const owner = agentOf('main-sess-1')
+    const { chatId } = await call('start', { cwd: dir }, run(owner)) as { chatId: string }
+    await call('send', { chatId, message: '记住口令 ALPHA' }, run(owner))
+    await pool.close(chatId)
+    const before = { entry: regEntry(dir, chatId), turns: turnsBytes(dir, chatId) }
+    const res = pool.promoteChatToBot(chatId, { name: '升级Bot' })
+    const after = { entry: regEntry(dir, chatId), turns: turnsBytes(dir, chatId) }
+    const changedKeys = Object.keys({ ...before.entry, ...after.entry }).filter(k => JSON.stringify(before.entry[k]) !== JSON.stringify(after.entry[k]))
+    const panel = panelFor('owner')
+    await panel.workbenchSend(chatId, '第二轮')
+    await until(() => pool.chatInfo(chatId)?.inFlight === undefined, 'turn')
+    await sleep(200)
+    const later = turnsBytes(dir, chatId)
+    const events = pool.turnEntries(chatId).filter(e => e.kind === 'event').map(e => (e as { event: string }).event)
+    await pool.disposeAll()
+    const pool2 = new AcpSessionPool({ specBase: { command: process.execPath, args: [mockServer], permission: 'reject', spawn: nodeSpawn }, registryPath: join(dir, 'registry.json'), idleTimeoutMs: 60_000 })
+    cleanups.push(() => pool2.disposeAll())
+    log('R1', {
+      changedKeys, direct: after.entry['direct'] ?? null, turnsByteEqual: before.turns.equals(after.turns),
+      appendedSameFile: later.subarray(0, before.turns.length).equals(before.turns) && later.length > before.turns.length,
+      remoteSame: regEntry(dir, chatId)['remoteSessionId'] === before.entry['remoteSessionId'], events,
+      restart: { botId: pool2.chatBotId(chatId) === res.bot.id, promotedFrom: pool2.listBots().find(b => b.id === res.bot.id)?.promotedFrom?.chatId === chatId, owner: pool2.chatOwner(chatId) },
+    })
+  }, 60_000)
+
+  it('R2 in-flight D17 job + watch + workbench stop', async () => {
+    const ctx = await jobsHost()
+    const dir = tempDir('rv180-r2-')
+    const hold = join(dir, 'hold'); writeFileSync(hold, '')
+    const { pool, call, panelFor } = mount(dir, { MOCK_TEXT: '长回复完成', MOCK_PROMPT_HOLD: hold }, ctx.jobs)
+    const owner = await liveAgent(ctx, 'main-sess-1')
+    const panel = panelFor('owner')
+    const { chatId } = await call('start', { cwd: dir }, run(owner)) as { chatId: string }
+    const sent = await call('send', { chatId, message: '写一篇长文' }, run(owner)) as { jobId: JobId }
+    await until(() => pool.chatInfo(chatId)?.inFlight !== undefined, 'in flight')
+    pool.promoteChatToBot(chatId, { name: '长文Bot' })
+    // 1.x read-only viewer: watch stream after promotion
+    const ac = new AbortController()
+    const frames: unknown[] = []
+    const watching = (async () => { try { for await (const f of panel.watch(chatId, 'main-sess-1', ac.signal)) frames.push(f) } catch (e) { frames.push('ERR ' + (e as Error).message) } })()
+    const turnsDuring = await err(() => panel.turns(chatId, 10))
+    const runningShown = panel.turns(chatId, 10).entries.some(e => e.kind === 'running')
+    const steerDuring = await err(call('steer', { chatId, message: '加一段' }, run(owner)))
+    const stopDuring = await err(call('stop', { chatId }, run(owner)))
+    const panelSteer = await err(panel.steer(chatId, '1.x 插话', 'main-sess-1'))
+    rmSync(hold)
+    const settled = await ctx.jobs.wait(sent.jobId, 8000, owner.id)
+    const read = ctx.jobs.read(sent.jobId, owner.id)
+    await sleep(150); ac.abort(); await watching
+    const lastTurn = panel.turns(chatId, 10).entries.filter(e => e.kind === 'turn').at(-1) as { answer?: string; outcome?: string } | undefined
+    log('R2 in-flight', { jobStatus: settled.status, result: (read.chunks.map(c => c.text).join('') + (read.result ?? '')).slice(0, 40), turnsDuring, runningShown, framesSeen: frames.length, frameHasText: JSON.stringify(frames).includes('长回复完成'), lastTurn: lastTurn === undefined ? null : JSON.stringify(lastTurn).slice(0, 160), steerDuring: steerDuring.slice(0, 60), stopDuring, panelSteer: panelSteer.slice(0, 50) })
+    // workbench stop on promoted owner-bound in-flight job
+    writeFileSync(hold, '')
+    const { chatId: c2 } = await call('start', { cwd: dir }, run(owner)) as { chatId: string }
+    const s2 = await call('send', { chatId: c2, message: '另一个长任务' }, run(owner)) as { jobId: JobId }
+    await until(() => pool.chatInfo(c2)?.inFlight !== undefined, 'in flight 2')
+    pool.promoteChatToBot(c2, { name: '工作台可停Bot' })
+    const wbStop = await err(panel.workbenchStopChat(c2))
+    const s2settled = await ctx.jobs.wait(s2.jobId, 8000, owner.id)
+    log('R2 workbench stop', { wbStop, jobStatus: s2settled.status, inFlight: pool.chatInfo(c2)?.inFlight !== undefined })
+    // job_kill path
+    const { chatId: c3 } = await call('start', { cwd: dir }, run(owner)) as { chatId: string }
+    const s3 = await call('send', { chatId: c3, message: '第三个长任务' }, run(owner)) as { jobId: JobId }
+    await until(() => pool.chatInfo(c3)?.inFlight !== undefined, 'in flight 3')
+    pool.promoteChatToBot(c3, { name: '可杀Bot' })
+    const killed = ctx.jobs.kill(s3.jobId, owner.id, 'stop it')
+    const s3settled = await ctx.jobs.wait(s3.jobId, 8000, owner.id)
+    log('R2 job_kill', { kill: killed, status: s3settled.status, inFlight: pool.chatInfo(c3)?.inFlight !== undefined })
+    rmSync(hold)
+  }, 60_000)
+
+  it('R2b workbench detail stop (workbenchClose) on promoted in-flight D17 job', async () => {
+    const ctx = await jobsHost()
+    const dir = tempDir('rv180-r2b-')
+    const hold = join(dir, 'hold'); writeFileSync(hold, '')
+    const { pool, call, panelFor } = mount(dir, { MOCK_TEXT: 'x', MOCK_PROMPT_HOLD: hold }, ctx.jobs)
+    const owner = await liveAgent(ctx, 'main-sess-1')
+    const { chatId } = await call('start', { cwd: dir }, run(owner)) as { chatId: string }
+    const s = await call('send', { chatId, message: '长任务' }, run(owner)) as { jobId: JobId }
+    await until(() => pool.chatInfo(chatId)?.inFlight !== undefined, 'in flight')
+    pool.promoteChatToBot(chatId, { name: '详情停Bot' })
+    const res = await err(panelFor('owner').workbenchClose(chatId))
+    const settled = await ctx.jobs.wait(s.jobId, 8000, owner.id)
+    const last = pool.turnEntries(chatId).filter(e => e.kind === 'turn').at(-1) as { stopReason?: string } | undefined
+    log('R2b workbenchClose', { res, jobStatus: settled.status, stopReason: last?.stopReason ?? null, stillBot: pool.chatBotId(chatId) !== undefined })
+    rmSync(hold)
+  }, 60_000)
+
+  it('R3 1.x panel endpoints on promoted chats', async () => {
+    const dir = tempDir('rv180-r3-')
+    const { pool, call, panelFor } = mount(dir, { MOCK_TEXT: 'ok' }, undefined)
+    const owner = agentOf('main-sess-1')
+    const panel = panelFor('owner')
+    const { chatId } = await call('start', { cwd: dir }, run(owner)) as { chatId: string }
+    await call('send', { chatId, message: '第一轮' }, run(owner))
+    const { chatId: control } = await call('start', { cwd: dir }, run(owner)) as { chatId: string }
+    const { bot } = pool.promoteChatToBot(chatId, { name: '一点五Bot' })
+    const reg0 = JSON.stringify(regEntry(dir, chatId)); const t0 = turnsBytes(dir, chatId)
+    const listed = panel.list().find(c => c.chatId === chatId)
+    const s = 'main-sess-1'
+    const r = {
+      send: await err(panel.send(chatId, '从 1.x 详情页发', s)),
+      steer: await err(panel.steer(chatId, 'x', s)),
+      close: await err(panel.close(chatId, s)),
+      purge: await err(panel.purge(chatId, s)),
+      purgeRemote: await err(panel.purge(chatId, s, true)),
+      chatOptions: await err(() => panel.chatOptions(chatId, s)),
+      chatOptionsProbe: await err(() => panel.chatOptions(chatId, s, true)),
+      setChatModel: await err(panel.setChatModel(chatId, 'm', s)),
+      setChatEffort: await err(panel.setChatEffort(chatId, 'high', s)),
+    }
+    const reads = { turns: await err(() => panel.turns(chatId, 5)), turn: await err(() => panel.turn(chatId, pool.turnEntries(chatId)[0]!.seq)) }
+    const zeroDelete = { known: pool.knows(chatId), regSame: JSON.stringify(regEntry(dir, chatId)) === reg0, turnsSame: turnsBytes(dir, chatId).equals(t0), botStill: pool.listBots().some(b => b.id === bot.id), turnsCount: pool.turnEntries(chatId).length }
+    const controlSend = await err(panel.send(control, '对照组', s))
+    // ownerless promoted (workbench quick direct) via 1.x path
+    const q = await panelFor('owner').workbenchStart({ cwd: dir })
+    pool.promoteChatToBot(q.chatId, { name: '无主Bot' })
+    const ownerless = { send: await err(panel.send(q.chatId, 'x', s)), purge: await err(panel.purge(q.chatId, s)) }
+    log('R3 1.x panel', { listedWithBotId: listed?.botId !== undefined, codes: Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v.slice(0, 32)])), reads, zeroDelete, controlSend, ownerless: Object.fromEntries(Object.entries(ownerless).map(([k, v]) => [k, v.slice(0, 40)])) })
+  }, 60_000)
+
+  it('R4 isolation', async () => {
+    const dir = tempDir('rv180-r4-')
+    const { pool, call, panelFor } = mount(dir, { MOCK_TEXT: 'ok' }, undefined)
+    const owner = agentOf('main-sess-1')
+    const { chatId } = await call('start', { cwd: dir }, run(owner)) as { chatId: string }
+    const { bot } = pool.promoteChatToBot(chatId, { name: '有主Bot' })
+    const peerBot = pool.createBot({ name: '同伴', purpose: 'p', defaultCwd: dir })
+    const peerChat = (await pool.startBotChat(peerBot.id)).chatId
+    const group = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: peerChat, members: [{ chatId: peerChat }] })
+    const panel = panelFor('owner')
+    const joins = {
+      addGroupMember: await err(() => pool.addGroupMember(group.id, chatId)),
+      addGroupBot: await err(pool.addGroupBot(group.id, bot.id)),
+      createGroupPool: await err(() => pool.createGroup({ name: 'G2', defaultCwd: dir, members: [{ chatId }] })),
+      workbenchAddGroupMember: await err(() => panel.workbenchAddGroupMember(group.id, chatId)),
+      workbenchAddGroupBot: await err(panel.workbenchAddGroupBot(group.id, bot.id)),
+      workbenchCreateGroup: await err(() => panel.workbenchCreateGroup({ name: 'G3', members: [{ chatId }] } as never)),
+      nonOwnerWorkbenchSend: await err(panelFor('guest').workbenchSend(chatId, 'x')),
+      ownerWorkbenchSend: await err(panel.workbenchSend(chatId, 'owner via workbench')),
+    }
+    await until(() => pool.chatInfo(chatId)?.inFlight === undefined, 'turn')
+    const second = await err(pool.startBotChat(bot.id))
+    const joinAfter = await err(pool.addGroupBot(group.id, bot.id))
+    const members = pool.listGroups().find(g => g.id === group.id)?.members.map(m => m.chatId === chatId ? 'OWNER-BOUND-CHAT' : m.chatId === peerChat ? 'peer' : 'new-chat-of-same-bot')
+    log('R4 isolation', Object.fromEntries(Object.entries(joins).map(([k, v]) => [k, v.slice(0, 40)])), { secondChat: second, joinAfterSecondChat: joinAfter, members })
+  }, 60_000)
+
+  it('R5 roster: two instances, promote a', async () => {
+    const dir = tempDir('rv180-r5-')
+    mkdirSync(join(dir, '.agents'), { recursive: true })
+    writeFileSync(join(dir, '.agents', 'acp-team.yml'), 'roles:\n  - name: architect\n    summary: reviewer\n')
+    const { pool } = mount(dir, { MOCK_TEXT: 'ok' }, undefined)
+    const context = { ownerSessionId: 'main-sess-1', workspaceDir: dir }
+    const a = await pool.startForRole('architect', context, undefined, undefined, dir, 'a')
+    const b = await pool.startForRole('architect', context, undefined, undefined, dir, 'b')
+    const res = pool.promoteChatToBot(a.chatId, { name: '架构A' })
+    const teamBefore = await teamListTool(pool, { workspaceDirFor: () => dir }).execute({} as never, run(agentOf('main-sess-1'))) as { text: string }
+    const toB = await pool.sendByRole('architect', '给 b', context, undefined, {}, { instance: 'b' })
+    const toA = await pool.sendByRole('architect', '给 a', context, undefined, {}, { instance: 'a' })
+    const team = await teamListTool(pool, { workspaceDirFor: () => dir }).execute({} as never, run(agentOf('main-sess-1'))) as { text: string }
+    log('R5 roster', { unboundRole: res.unboundRole, aAfter: pool.bindingOf(a.chatId, 'main-sess-1') ?? null, bAfter: pool.bindingOf(b.chatId, 'main-sess-1'), toB: toB.chatId === b.chatId ? 'b' : 'OTHER', toA: toA.chatId === a.chatId ? 'REVIVED-A (bad)' : 'new chat', aTurns: pool.turnEntries(a.chatId).length, teamBefore: teamBefore.text.replace(/\s+/g, ' ').slice(0, 300), teamAfter: team.text.replace(/\s+/g, ' ').slice(0, 300) })
+  }, 60_000)
+
+  it('R6 quick direct', async () => {
+    const dir = tempDir('rv180-r6-')
+    const { pool, panelFor } = mount(dir, { MOCK_TEXT: 'ok' }, undefined)
+    const panel = panelFor('owner')
+    const started = await panel.workbenchStart({ cwd: dir })
+    await panel.workbenchSend(started.chatId, '快速直聊第一轮')
+    await until(() => pool.chatInfo(started.chatId)?.inFlight === undefined, 'turn')
+    const res = await err(() => panel.promoteChatToBot(started.chatId, { name: '快速Bot' }))
+    const bot = pool.listBots().find(b => b.promotedFrom?.chatId === started.chatId)!
+    const host = pool.createBot({ name: '主', purpose: 'p', defaultCwd: dir })
+    const hostChat = (await pool.startBotChat(host.id)).chatId
+    const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: hostChat, members: [{ chatId: hostChat }] })
+    const join = await pool.addGroupBot(g.id, bot.id)
+    log('R6 quick direct', { promote: res, direct: regEntry(dir, started.chatId)['direct'] ?? null, sameChatOnJoin: join.chatId === started.chatId, disposition: join.sessionDisposition })
+  }, 60_000)
+
+  it('R7 rollback: roster write fails after promote write', async () => {
+    const dir = tempDir('rv180-r7-')
+    mkdirSync(join(dir, '.agents'), { recursive: true })
+    writeFileSync(join(dir, '.agents', 'acp-team.yml'), 'roles:\n  - name: architect\n    summary: reviewer\n')
+    const { pool, panelFor } = mount(dir, { MOCK_TEXT: 'ok' }, undefined)
+    const context = { ownerSessionId: 'main-sess-1', workspaceDir: dir }
+    const a = await pool.startForRole('architect', context, undefined, undefined, dir, 'a')
+    const regBefore = readFileSync(join(dir, 'registry.json'), 'utf8')
+    const roster = (pool as unknown as { roster: RosterFace }).roster
+    const orig = roster.removeChat.bind(roster)
+    roster.removeChat = () => { throw Object.assign(new Error('EIO simulated roster write'), { code: 'EIO' }) }
+    const viaPanel = await err(() => panelFor('owner').promoteChatToBot(a.chatId, { name: '回滚Bot' }))
+    const regAfter = readFileSync(join(dir, 'registry.json'), 'utf8')
+    const state = { regByteEqual: regAfter === regBefore, botIdMem: pool.chatBotId(a.chatId) ?? null, botsMem: pool.listBots().length, binding: pool.bindingOf(a.chatId, 'main-sess-1')?.instance ?? null, label: regEntry(dir, a.chatId)['label'] ?? null }
+    const sendAfter = await pool.sendByRole('architect', '回滚后还能派', context, undefined, {}, { instance: 'a' })
+    roster.removeChat = orig
+    const retry = await err(() => pool.promoteChatToBot(a.chatId, { name: '回滚Bot' }))
+    log('R7 rollback', { viaPanel, state, sendAfterSameChat: sendAfter.chatId === a.chatId, retry, bindingAfterRetry: pool.bindingOf(a.chatId, 'main-sess-1') ?? null })
+    // realistic: registry dir not writable -> first write fails
+    const b = await pool.startForRole('architect', context, undefined, undefined, dir, 'b')
+    const before2 = readFileSync(join(dir, 'registry.json'), 'utf8')
+    const { chmodSync } = await import('node:fs')
+    chmodSync(dir, 0o555)
+    const roErr = await err(() => pool.promoteChatToBot(b.chatId, { name: '只读Bot' }))
+    chmodSync(dir, 0o755)
+    log('R7 read-only dir', { roErr: roErr.slice(0, 60), regByteEqual: readFileSync(join(dir, 'registry.json'), 'utf8') === before2, botIdMem: pool.chatBotId(b.chatId) ?? null, binding: pool.bindingOf(b.chatId, 'main-sess-1')?.instance ?? null })
+  }, 60_000)
+
+  it('R8 double failure: roster write AND rollback fail', async () => {
+    const dir = tempDir('rv180-r8-')
+    mkdirSync(join(dir, '.agents'), { recursive: true })
+    writeFileSync(join(dir, '.agents', 'acp-team.yml'), 'roles:\n  - name: architect\n    summary: reviewer\n')
+    const { pool, call } = mount(dir, { MOCK_TEXT: 'ok' }, undefined)
+    const context = { ownerSessionId: 'main-sess-1', workspaceDir: dir }
+    const a = await pool.startForRole('architect', context, undefined, undefined, dir, 'a')
+    const roster = (pool as unknown as { roster: RosterFace }).roster
+    const registry = (pool as unknown as { registry: RegFace }).registry
+    const origR = roster.removeChat.bind(roster); const origB = registry.rollbackPromoteChat.bind(registry)
+    roster.removeChat = () => { throw new Error('EIO roster') }
+    registry.rollbackPromoteChat = () => { throw new Error('EIO rollback') }
+    const promote = await err(() => pool.promoteChatToBot(a.chatId, { name: '半态Bot' }))
+    roster.removeChat = origR; registry.rollbackPromoteChat = origB
+    const half = { botIdMem: pool.chatBotId(a.chatId) !== undefined, botIdDisk: regEntry(dir, a.chatId)['botId'] !== undefined, bindingStill: pool.bindingOf(a.chatId, 'main-sess-1')?.instance ?? null }
+    const assertSendable = await err(() => pool.assertRoleSendable('architect', context, undefined, 'a'))
+    const roleSend = await pool.sendByRole('architect', '半态后派工', context, undefined, {}, { instance: 'a' }).then(r => r.chatId === a.chatId ? 'INTO-BOT (bad)' : 'new chat', e => 'ERR ' + (e as Error).message.slice(0, 50))
+    const owner = agentOf('main-sess-1')
+    const listed = await call('list', {}, run(owner)) as { text?: string }
+    log('R8 double failure', { promote, half, assertSendable: assertSendable.slice(0, 60), roleSend, bindingAfter: pool.bindingOf(a.chatId, 'main-sess-1') ?? null, listHidesA: !JSON.stringify(listed).includes(a.chatId) })
+  }, 60_000)
+})

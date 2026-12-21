@@ -1,0 +1,62 @@
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, appendFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, describe, it } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import { AcpSessionPool } from '../src/pool.ts'
+import { AcpResumePanelService } from '../src/panel.ts'
+import { teamListTool } from '../src/tools.ts'
+import { nodeSpawn } from './helpers/node-spawn.ts'
+const mockServer = fileURLToPath(new URL('./mock-acp-server.ts', import.meta.url))
+const out = (s: string) => appendFileSync('/tmp/d180/probe.txt', s + '\n')
+const dirs: string[] = []; const cleanups: (() => unknown)[] = []
+afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c(); for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }) })
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
+async function until(fn: () => boolean, ms = 8000) { const end = Date.now() + ms; while (!fn()) { if (Date.now() > end) throw new Error('timeout'); await sleep(15) } }
+function mount(dir: string, env: Record<string, string>) {
+  const pool = new AcpSessionPool({ specBase: { command: process.execPath, args: [mockServer], permission: 'reject', env: { MOCK_SESSION_STORE: join(dir, 'store.json'), ...env }, disposeEofGraceMs: 300, disposeGraceMs: 300, spawn: nodeSpawn }, registryPath: join(dir, 'registry.json'), idleTimeoutMs: 600_000 })
+  cleanups.push(() => pool.disposeAll())
+  const c = new Context(); Object.defineProperty(c, 'invocation', { get: () => ({ peer: { principal: { kind: 'owner' } } }), configurable: true })
+  return { pool, panel: new AcpResumePanelService(c, pool) }
+}
+describe('rv180 watch', () => {
+  for (const promote of [false, true]) {
+    it(`watch frames promote=${promote}`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'rv180-w-')); dirs.push(dir)
+      const gate = join(dir, 'gate')
+      const { pool, panel } = mount(dir, { MOCK_TEXT: '流式正文XYZ', MOCK_NEXT_CHUNK_GATE: gate })
+      const ctx = { ownerSessionId: 'main-sess-1', workspaceDir: dir }
+      const info = await pool.start(dir, undefined, { ownerSessionId: 'main-sess-1' } as never) as { chatId: string }
+      const sending = pool.send(info.chatId, 'hi').catch(e => e)
+      const { existsSync } = await import('node:fs')
+      await until(() => existsSync(gate + '.ready'))
+      if (promote) pool.promoteChatToBot(info.chatId, { name: 'W' })
+      const ac = new AbortController(); const frames: unknown[] = []
+      const w = (async () => { for await (const f of panel.watch(info.chatId, 'main-sess-1', ac.signal)) frames.push(f) })()
+      await sleep(200)
+      writeFileSync(gate, '')
+      await sleep(400)
+      writeFileSync(gate + '.finish', '')
+      await sending; await sleep(300); ac.abort(); await w
+      out(`W promote=${promote} ` + JSON.stringify(frames.map(f => { const x = f as { kind: string; text?: string; blocks?: unknown[] }; return { k: x.kind, t: x.text, b: x.blocks?.length } })))
+      void ctx
+    }, 30_000)
+  }
+  it('R5b single-instance role promote -> not provisioned', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rv180-r5b-')); dirs.push(dir)
+    mkdirSync(join(dir, '.agents'), { recursive: true })
+    writeFileSync(join(dir, '.agents', 'acp-team.yml'), 'roles:\n  - name: architect\n    summary: reviewer\n  - name: coder\n    summary: writes\n')
+    const { pool } = mount(dir, { MOCK_TEXT: 'ok' })
+    const context = { ownerSessionId: 'main-sess-1', workspaceDir: dir }
+    const a = await pool.startForRole('architect', context, undefined, undefined, dir)
+    await pool.startForRole('coder', context, undefined, undefined, dir)
+    const tl = teamListTool(pool, { workspaceDirFor: () => dir })
+    const runCtx = { signal: new AbortController().signal, callId: 'x', rootCallId: 'x', agent: { id: 'main-sess-1' } } as never
+    const before = (await tl.execute({} as never, runCtx) as { text: string }).text
+    pool.promoteChatToBot(a.chatId, { name: 'A' })
+    const after = (await tl.execute({} as never, runCtx) as { text: string }).text
+    const re = await pool.sendByRole('architect', 'again', context)
+    out('R5b ' + JSON.stringify({ before, after, resend: re.chatId === a.chatId ? 'REVIVED (bad)' : 'new chat' }))
+  }, 30_000)
+})

@@ -1,0 +1,43 @@
+import os, subprocess, sys
+R='/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-225fix/'
+P='src/pool.ts'; T='src/tools.ts'; PN='src/panel.ts'; CD='src/client/ChatDetail.tsx'; IX='src/client/index.ts'; MM='src/client/MainMonitor.tsx'; CS='src/client/chats-source.ts'
+G="        throw new Error(`chat ${resolved.chatId} 已是 Bot，请在「Bot 群组」工作台直聊，主会话不再按角色向其派工`)\n      }\n"
+M={
+ 'ownedChat-botId-off': (PN, "    if (botId !== undefined) {\n      throw new RemoteError('acp-resume/promoted-to-bot'", "    if (false) {\n      throw new RemoteError('acp-resume/promoted-to-bot'"),
+ 'purge-bypass': (PN, "    const id = this.ownedChat(chatId, sessionId)\n    return await this.pool.remove(id", "    const id = this.knownChat(chatId)\n    return await this.pool.remove(id"),
+ 'setEffort-bypass': (PN, "    const id = this.ownedChat(chatId, sessionId)\n    return this.settingResult(this.pool.setChatEffort(", "    const id = this.knownChat(chatId)\n    return this.settingResult(this.pool.setChatEffort("),
+ 'detail-isPromoted-off': (CD, "  const isPromoted = promotedBotId !== undefined\n", "  const isPromoted = false\n"),
+ 'detail-follow-cut': (CD, "        tabVisible={tabVisible}\n        follow={follow}\n        settings={isPromoted ? undefined : settings}", "        tabVisible={tabVisible}\n        follow={isPromoted ? undefined : follow}\n        settings={isPromoted ? undefined : settings}"),
+ 'index-refresh-off': (IX, "      void workbenchState.refresh()\n      void details.get(chatId)?.refresh()\n      return res", "      void workbenchState.refresh()\n      return res"),
+ 'rollback-off': (P, "        try { this.registry.rollbackPromoteChat(bot.id, entry) } catch { /* preserve primary roster error */ }\n", ""),
+ 'rollback-keeps-bot': (P, "    const nextBots = this.bots().filter(existing => existing.id !== botId)\n    const nextSessions = this.file.sessions.filter(existing => existing.chatId !== originalEntry.chatId)", "    const nextBots = this.bots()\n    const nextSessions = this.file.sessions.filter(existing => existing.chatId !== originalEntry.chatId)"),
+ 'resolveRole-guard-off': (P, "    if (regEntry !== undefined && (regEntry.botId === undefined || regEntry.botId === '')) return entry.chatId", "    if (regEntry !== undefined) return entry.chatId"),
+ 'assertRoleSendable-guard-off': (P, "      if (this.chatBotId(resolved.chatId) !== undefined) {\n"+G+"      this.assertSendable(resolved.chatId)", "      this.assertSendable(resolved.chatId)"),
+ 'sendByRole-guard-off': (P, "      if (this.chatBotId(resolved.chatId) !== undefined) {\n"+G+"      return {", "      return {"),
+ 'createGroup-code-off': (PN, "      if (error instanceof OwnerBoundBotGroupError) {\n        throw new RemoteError('acp-resume/owner-bound-bot', error.message, {\n          reason: 'owner-bound',\n          ...(error.botId === undefined ? {} : { botId: error.botId }),\n        })\n      }\n      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not create group'", "      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not create group'"),
+ 'stopHint-off': (T, "throw promotedBotError(chatId, { stopHint: true })", "throw promotedBotError(chatId)"),
+ 'quickDirect-botId-off': (MM, "      isWorkbenchChat(chat)\n      && chat.botId === undefined\n      && !groupMemberChatIds.has(chat.chatId)", "      isWorkbenchChat(chat)\n      && !groupMemberChatIds.has(chat.chatId)"),
+ 'client-errmap-off': (CS, "      case 'acp-resume/promoted-to-bot': return { message: t('promoteChatReadOnlyBanner') }\n", ""),
+ 'workbench-promoted-off': (PN, "      && this.pool.chatBotId(id) !== undefined\n", "      && false\n"),
+ 'always-direct': (P, "      ...(isOwnerless ? { direct: true as const } : {}),", "      direct: true as const,"),
+ 'keep-old-label': (P, "      botId: bot.id,\n      label: name,", "      botId: bot.id,"),
+}
+TESTS=['tests/d179-reverify-fixes.spec.tsx','tests/d178-promote-acp-session.spec.tsx','tests/d164-join-group-host.spec.ts','tests/d164-join-group-ui.spec.tsx']
+full_suite = os.environ.get('FULL') == '1'
+env=dict(os.environ, PATH='/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin:'+os.environ['PATH'])
+for name in (sys.argv[1:] or list(M)):
+    path, old, new = M[name]; fp=R+path; orig=open(fp,encoding='utf-8').read()
+    if orig.count(old)!=1: print(name,'PATTERN',orig.count(old), flush=True); continue
+    try:
+        open(fp,'w',encoding='utf-8').write(orig.replace(old,new))
+        if full_suite:
+            try: os.remove('/var/folders/28/5k8qmyzd7ndgj1z4bjtrcbgh0000gp/T/groups/grp-toolhub.jsonl')
+            except FileNotFoundError: pass
+            args=['./node_modules/.bin/vitest','run','--exclude','tests/rv180-*']
+        else:
+            args=['./node_modules/.bin/vitest','run',*TESTS]
+        r=subprocess.run(args,cwd=R,env=env,capture_output=True,text=True,timeout=1500)
+        fails=[l.strip() for l in r.stdout.splitlines() if l.strip().startswith('FAIL')][:3]
+        print(name, 'KILLED' if r.returncode!=0 else 'SURVIVED', fails if full_suite else '', flush=True)
+    finally:
+        open(fp,'w',encoding='utf-8').write(orig)
