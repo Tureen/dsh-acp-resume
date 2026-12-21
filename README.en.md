@@ -64,6 +64,7 @@ With `discoverBackends` on by default, the plugin checks CLIs on DSH’s `PATH` 
 | Backend check budget | `probeTimeoutMs` | 15000 ms for Codex, 5000 ms for other ACP backends. A whole number from 1 to 2147483647 overrides the budget for every backend from the next check. |
 | Routing and tool access | `defaultBackend`, `roles`, `workflow`, `allowChatJobWait`, `allowUnverifiedBackends` | Routing applies to new chats. Role tools, workflow registration and wait policy update in the running host. Recheck after enabling unverified versions. |
 | Idle release delay | `idleTimeoutMs` | Applies the next time an idle timer starts. An existing timer keeps its deadline. |
+| Stuck-turn threshold | `stuckTurnMs` | Milliseconds without live updates before flagging a turn as possibly stuck (default `480000` = 8 min; `0` disables; takes effect immediately; never auto-kills). |
 | ACP Dispatcher | Six `dispatcherTools` switches and both `dispatcherPrompt` fields | Newly bound agents receive the new tools and instructions. |
 
 ### Use a single backend

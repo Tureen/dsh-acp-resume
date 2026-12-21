@@ -278,6 +278,9 @@ export type PanelGroupHandoffPolicyDenyReason =
   | 'no-policy'
   | 'require-approval'
   | 'max-hops'
+  | 'target-stopped'
+  | 'target-errored'
+  | 'backend-unavailable'
 
 export type PanelGroupHandoffOutcome = 'pending' | 'completed' | 'failed'
 
@@ -548,11 +551,21 @@ export interface PanelGroupSystemNotice {
   readonly seq: number
   readonly kind: 'system'
   readonly at: number
-  readonly event: 'member-background-activity' | 'member-released-out-of-turn-cap' | 'member-closed-bg-work' | 'task-transferred' | 'session-rebuilt' | 'handoff-approved'
+  readonly event:
+    | 'member-background-activity'
+    | 'member-released-out-of-turn-cap'
+    | 'member-closed-bg-work'
+    | 'task-transferred'
+    | 'session-rebuilt'
+    | 'handoff-approved'
+    | 'handoff-queued'
+    | 'handoff-cancelled'
   readonly chatId: string
   readonly authorName: string
-  /** Concise 1-line summary of out-of-turn assistant/tool activity, task transfer, or approved handoff trace. */
+  /** Concise 1-line summary of out-of-turn assistant/tool activity, task transfer, or handoff trace. */
   readonly summary?: string
+  /** Linked handoff id for `handoff-queued` / `handoff-cancelled` traces (D183). */
+  readonly handoffId?: string
   /** Cumulative count of out-of-turn background updates since the last turn. */
   readonly count?: number
   /** Hours of out-of-turn activity before the safety cap forced release. */

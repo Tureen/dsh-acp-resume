@@ -135,7 +135,7 @@ it.each([zh, en])('renders the editable paths, control types, and per-backend de
   expandSection('dispatcher')
   expect(screen.getAllByRole('switch')).toHaveLength(11)
   expect(screen.getByRole('combobox', { name: copy.pref_defaultBackend })).toBeTruthy()
-  expect(screen.getAllByRole('spinbutton')).toHaveLength(2)
+  expect(screen.getAllByRole('spinbutton')).toHaveLength(3)
   expect(screen.getByRole('textbox', { name: copy.pref_extraRules }).tagName).toBe('TEXTAREA')
   // Per-backend effort controls: Kiro has 5 levels (with max), agy has 4 levels (no max), Codex uses textbox.
   const kiroEffort = screen.getByRole('combobox', { name: translator(copy)('profileBackendEffortLabel', { backend: 'default' }) })

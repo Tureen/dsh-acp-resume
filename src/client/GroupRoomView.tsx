@@ -245,7 +245,7 @@ function formatRoomSystemNoticeText(
   t: PanelTranslate,
   entry: Extract<PanelGroupRoomEntry, { readonly kind: 'system' }>,
 ): string {
-  if (entry.event === 'handoff-approved') {
+  if (entry.event === 'handoff-approved' || entry.event === 'handoff-queued' || entry.event === 'handoff-cancelled') {
     return entry.summary ?? t('roomHandoffApproved', { name: entry.authorName })
   }
   if (entry.event === 'session-rebuilt') {
@@ -4927,10 +4927,29 @@ export function GroupRoomView({
       setOptimisticPost(undefined)
     }
   }, [optimisticPost, visibleOptimisticPost])
-  const scopedEntries = useMemo(
-    () => (visibleOptimisticPost === undefined ? rawScopedEntries : [...rawScopedEntries, visibleOptimisticPost]),
-    [rawScopedEntries, visibleOptimisticPost],
-  )
+  const staleQueuedHandoffIds = useMemo(() => {
+    const stale = new Set<string>()
+    const handoffs = snapshot.handoffs ?? []
+    if (handoffs.length === 0) return stale
+    const activeQueued = new Set<string>()
+    for (const q of snapshot.queuedSends ?? []) {
+      if (q.fromHandoffId !== undefined) activeQueued.add(q.fromHandoffId)
+    }
+    for (const h of handoffs) {
+      if (h.state !== 'approved') {
+        stale.add(h.handoffId)
+      } else if (h.approvedPostSeq === undefined && snapshot.queuedSends !== undefined && !activeQueued.has(h.handoffId)) {
+        stale.add(h.handoffId)
+      }
+    }
+    return stale
+  }, [snapshot.handoffs, snapshot.queuedSends])
+  const scopedEntries = useMemo(() => {
+    const base = staleQueuedHandoffIds.size === 0
+      ? rawScopedEntries
+      : rawScopedEntries.filter(e => !(e.kind === 'system' && e.event === 'handoff-queued' && e.handoffId !== undefined && staleQueuedHandoffIds.has(e.handoffId)))
+    return visibleOptimisticPost === undefined ? base : [...base, visibleOptimisticPost]
+  }, [rawScopedEntries, staleQueuedHandoffIds, visibleOptimisticPost])
 
   const members = useMemo<readonly ResolvedRoomMember[]>(() => {
     const list: ResolvedRoomMember[] = []
@@ -7558,7 +7577,7 @@ export function GroupRoomView({
           key: item.key,
           label: item.entry.authorName,
           preview: noticeText,
-          tone: item.entry.event === 'member-background-activity' || item.entry.event === 'session-rebuilt' || item.entry.event === 'handoff-approved' ? 'reply' : 'warning',
+          tone: item.entry.event === 'member-background-activity' || item.entry.event === 'session-rebuilt' || item.entry.event === 'handoff-approved' || item.entry.event === 'handoff-queued' || item.entry.event === 'handoff-cancelled' ? 'reply' : 'warning',
           weight: 32,
         }
       }
