@@ -371,17 +371,6 @@ export class PromoteChatError extends Error {
   }
 }
 
-/** Thrown when adding a Bot whose existing session is still bound to a main session to a Group (D178 — group join deferred to D179). */
-export class OwnerBoundBotGroupError extends Error {
-  readonly reason = 'owner-bound' as const
-  readonly botId: string
-  constructor(botId: string, botName?: string) {
-    super(`acp-resume: ${botName ? `「${botName}」` : '该 Bot '}仍关联主会话，暂不可入群`)
-    this.name = 'OwnerBoundBotGroupError'
-    this.botId = botId
-  }
-}
-
 /** Input for {@link AcpSessionPool.promoteChatToBot} (D178). */
 export interface PromoteChatToBotInput {
   readonly name: string
@@ -4283,19 +4272,36 @@ export class AcpSessionPool {
     throw new GroupBotDuplicateError(`acp-resume: bot "${name}" already has a session in this group`)
   }
 
-  /** Assert `chatId` is eligible to join a workbench Group: MUST exist, MUST be direct, and MUST have NO `ownerSessionId` (D44/D96/D100). */
+  /**
+   * Whether a registry entry is eligible to belong to a workbench Group and participate in group MCP (D100 / D178 / 2.3.1):
+   * - Any persistent Bot session (`botId` set, including owner-bound promoted Bots — they join via the D100 privacy modal), OR
+   * - Any standalone ownerless direct workbench chat (`direct === true && !ownerSessionId`).
+   * Un-promoted 1.x owned or non-direct chats (`botId` absent) remain excluded.
+   */
+  private isGroupMemberEligible(entry: RegistryEntry | undefined): entry is RegistryEntry {
+    if (entry === undefined) return false
+    if (entry.botId !== undefined && entry.botId !== '') {
+      return (entry.direct as boolean | undefined) !== false
+    }
+    return entry.direct === true && (entry.ownerSessionId === undefined || entry.ownerSessionId === '')
+  }
+
+  /** Assert `chatId` is eligible to join a workbench Group: either a persistent Bot (`botId` set, not explicitly `direct: false`) or a standalone ownerless direct chat (D100 / 2.3.1). */
   private assertGroupEligibleChat(chatId: string, allowGroupId?: string): RegistryEntry {
     const entry = this.registry.get(chatId)
     if (entry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
-    if (entry.ownerSessionId !== undefined && entry.ownerSessionId !== '') {
-      if (entry.botId !== undefined && entry.botId !== '') {
-        const botName = this.registry.getBot(entry.botId)?.name
-        throw new OwnerBoundBotGroupError(entry.botId, botName)
+    const isPersistentBot = entry.botId !== undefined && entry.botId !== ''
+    if (isPersistentBot) {
+      if ((entry.direct as boolean | undefined) === false) {
+        throw new Error('acp-resume: only standalone direct workbench chats can join a group')
       }
-      throw new Error('acp-resume: chats bound to a main session cannot join a workbench group')
-    }
-    if (entry.direct !== true) {
-      throw new Error('acp-resume: only standalone direct workbench chats can join a group')
+    } else {
+      if (entry.ownerSessionId !== undefined && entry.ownerSessionId !== '') {
+        throw new Error('acp-resume: chats bound to a main session cannot join a workbench group')
+      }
+      if (entry.direct !== true) {
+        throw new Error('acp-resume: only standalone direct workbench chats can join a group')
+      }
     }
     const currentGroup = this.registry.groupOfChat(chatId)
     if (currentGroup !== undefined && currentGroup.id !== allowGroupId) {
@@ -4629,16 +4635,14 @@ export class AcpSessionPool {
       }
     }
 
-    // D107 (S1) + D164: An ungrouped Bot's first group join ALWAYS takes over its existing standalone direct session
-    // (including when currently busy — `scheduleMcpRefresh` defers rotation via `dirtyMcpChats` until the in-flight
-    // turn settles, so we NEVER silently abandon prior turns to spawn a blank session).
-    // Product/security boundaries kept: `direct === true`, empty `ownerSessionId` (D44/D96/D99), and ungrouped.
+    // D107 (S1) + D164 + 2.3.1: An ungrouped Bot's first group join ALWAYS takes over its existing session
+    // (including owner-bound promoted Bots and busy sessions — `scheduleMcpRefresh` defers rotation via
+    // `dirtyMcpChats` until the in-flight turn settles, so we NEVER silently abandon prior turns).
     const botChats = this.registry.all()
       .filter(entry => entry.botId === botId)
       .sort((a, b) => b.lastActive - a.lastActive)
     const ungroupedChats = botChats.filter(entry => (
-      entry.direct === true
-      && (entry.ownerSessionId === undefined || entry.ownerSessionId === '')
+      this.isGroupMemberEligible(entry)
       && this.registry.groupOfChat(entry.chatId) === undefined
     ))
     const reusable = ungroupedChats[0]
@@ -4656,14 +4660,8 @@ export class AcpSessionPool {
       }
     }
 
-    // D178: An owner-bound Bot (e.g. promoted from a main-session 1.x chat with `ownerSessionId` kept)
-    // MUST be rejected explicitly rather than silently spawning a blank fresh session (group join deferred to D179).
-    const skipped = botChats[0]
-    if (skipped !== undefined && skipped.ownerSessionId !== undefined && skipped.ownerSessionId !== '') {
-      throw new OwnerBoundBotGroupError(bot.id, bot.name)
-    }
-
     // No eligible existing session: record why a fresh session was created and any skipped chatId for full provenance.
+    const skipped = botChats[0]
     const joinSkipReason: 'no-existing-session' | 'owner-bound' | 'non-direct' = skipped === undefined
       ? 'no-existing-session'
       : 'non-direct'
@@ -8671,7 +8669,7 @@ export class AcpSessionPool {
   private scheduleMcpRefresh(chatId: string, options?: { readonly revokeNow?: boolean }): void {
     const revokeNow = options?.revokeNow === true
     if (revokeNow) {
-      this.opts.mainContextBridge?.revoke(chatId)
+      this.opts.mainContextBridge?.revokeGroup(chatId)
     }
     this.groupContextFallbackChats.delete(chatId)
     if (this.starting.has(chatId)) {
@@ -9641,8 +9639,7 @@ export class AcpSessionPool {
     const peers: GroupPeerSnapshot[] = []
     for (const member of group.members) {
       const entry = this.registry.get(member.chatId)
-      // Hard D44/D96 defense-in-depth: NEVER expose any owned or non-direct chat in group peers.
-      if (entry === undefined || entry.direct !== true || (entry.ownerSessionId !== undefined && entry.ownerSessionId !== '')) {
+      if (!this.isGroupMemberEligible(entry)) {
         continue
       }
       const live = this.live.get(entry.chatId)
@@ -9711,7 +9708,7 @@ export class AcpSessionPool {
       resolveGroupContext: (callerChatId: string): GroupContextSnapshot | undefined => {
         if (this.disposed) return undefined
         const caller = this.registry.get(callerChatId)
-        if (caller === undefined || caller.direct !== true || (caller.ownerSessionId !== undefined && caller.ownerSessionId !== '')) {
+        if (!this.isGroupMemberEligible(caller)) {
           return undefined
         }
         const group = this.registry.groupOfChat(callerChatId)
@@ -9730,7 +9727,7 @@ export class AcpSessionPool {
       readPeerTurns: (callerChatId: string, peerChatId: string, limit: number): { readonly peer: GroupPeerSnapshot; readonly turns: readonly GroupPeerTurnSnapshot[] } | undefined => {
         if (this.disposed) return undefined
         const caller = this.registry.get(callerChatId)
-        if (caller === undefined || caller.direct !== true || (caller.ownerSessionId !== undefined && caller.ownerSessionId !== '')) {
+        if (!this.isGroupMemberEligible(caller)) {
           return undefined
         }
         const group = this.registry.groupOfChat(callerChatId)
@@ -9738,9 +9735,8 @@ export class AcpSessionPool {
         const peers = this.buildGroupPeers(group)
         const target = peers.find(p => p.chatId === peerChatId)
         if (target === undefined) return undefined
-        // Double-check target entry directly for D44/D96 isolation.
         const peerEntry = this.registry.get(peerChatId)
-        if (peerEntry === undefined || peerEntry.direct !== true || (peerEntry.ownerSessionId !== undefined && peerEntry.ownerSessionId !== '')) {
+        if (!this.isGroupMemberEligible(peerEntry)) {
           return undefined
         }
         const rawTurns = this.turnLog.read(peerChatId).filter(entry => entry.kind === 'turn')
@@ -10932,7 +10928,8 @@ export class AcpSessionPool {
     source: 'start' | 'continuation',
     mcpScope?:
       | { readonly kind: 'companion'; readonly chatId: string; readonly ownerSessionId: string }
-      | { readonly kind: 'group'; readonly chatId: string },
+      | { readonly kind: 'group'; readonly chatId: string }
+      | { readonly kind: 'both'; readonly chatId: string; readonly ownerSessionId: string },
     botOverride?: { readonly model?: string; readonly effort?: string },
     botId?: string,
   ): Promise<AcpConnection> {
@@ -10956,14 +10953,20 @@ export class AcpSessionPool {
       ...(resolved.effectiveEffort === undefined ? {} : { effort: resolved.effectiveEffort }),
     }
     if (backend.protocol !== 'codex') {
-      const grant = mcpScope !== undefined && this.opts.mainContextBridge !== undefined
-        ? (mcpScope.kind === 'companion'
-            ? await this.opts.mainContextBridge.issue(mcpScope.chatId, mcpScope.ownerSessionId)
-            : await this.opts.mainContextBridge.issueGroup(mcpScope.chatId, {
-                toolNaming: groupToolNamingForCommand(backend.specBase.command),
-              }))
-        : undefined
-      const mcpOverride = grant === undefined ? {} : { mcpServers: [grant.mcpServer] }
+      const wantCompanion = mcpScope !== undefined && (mcpScope.kind === 'companion' || mcpScope.kind === 'both')
+      const wantGroup = mcpScope !== undefined && (mcpScope.kind === 'group' || mcpScope.kind === 'both')
+      const grants: import('./main-context-bridge.js').MainContextGrant[] = []
+      if (mcpScope !== undefined && this.opts.mainContextBridge !== undefined) {
+        if (wantCompanion) {
+          grants.push(await this.opts.mainContextBridge.issue(mcpScope.chatId, mcpScope.ownerSessionId))
+        }
+        if (wantGroup) {
+          grants.push(await this.opts.mainContextBridge.issueGroup(mcpScope.chatId, {
+            toolNaming: groupToolNamingForCommand(backend.specBase.command),
+          }))
+        }
+      }
+      const mcpOverride = grants.length === 0 ? {} : { mcpServers: grants.map(g => g.mcpServer) }
       const effortKind = effortKindFor({ protocol: backend.protocol, command: backend.specBase.command, args: backend.rawArgs })
       const acpSpec: AcpSessionSpec = (!hasLiveDefault && !hasBotOverride)
         ? { ...base, ...mcpOverride }
@@ -10981,19 +10984,19 @@ export class AcpSessionPool {
         if (conn.agentCapabilities !== undefined) {
           this.observedCapabilitiesByKey.set(this.capabilityKey(backend.name, resolved.variant?.id), conn.agentCapabilities)
         }
-        if (mcpScope !== undefined && grant !== undefined) {
+        if (mcpScope !== undefined && grants.length > 0) {
           if (conn.mcpFallback === true) {
             this.opts.mainContextBridge?.revoke(mcpScope.chatId)
-            if (mcpScope.kind === 'companion') this.mainContextFallbackChats.add(mcpScope.chatId)
-            else this.groupContextFallbackChats.add(mcpScope.chatId)
+            if (wantCompanion) this.mainContextFallbackChats.add(mcpScope.chatId)
+            if (wantGroup) this.groupContextFallbackChats.add(mcpScope.chatId)
           } else {
-            if (mcpScope.kind === 'companion') this.mainContextFallbackChats.delete(mcpScope.chatId)
-            else this.groupContextFallbackChats.delete(mcpScope.chatId)
+            if (wantCompanion) this.mainContextFallbackChats.delete(mcpScope.chatId)
+            if (wantGroup) this.groupContextFallbackChats.delete(mcpScope.chatId)
           }
         }
         return conn
       } catch (error: unknown) {
-        if (mcpScope !== undefined && grant !== undefined) {
+        if (mcpScope !== undefined && grants.length > 0) {
           this.opts.mainContextBridge?.revoke(mcpScope.chatId)
         }
         throw error
@@ -11003,14 +11006,14 @@ export class AcpSessionPool {
     if (codex === undefined) throw new Error(`acp-resume: missing settings for Codex backend ${backend.name}`)
     // D99 / D100 MVP: Codex app-server MCP tool calls under `approvalPolicy: never` are unverified/fail-closed; mark honestly unavailable.
     if (mcpScope !== undefined && this.opts.mainContextBridge !== undefined) {
-      if (mcpScope.kind === 'companion') this.mainContextFallbackChats.add(mcpScope.chatId)
-      else this.groupContextFallbackChats.add(mcpScope.chatId)
+      if (mcpScope.kind === 'companion' || mcpScope.kind === 'both') this.mainContextFallbackChats.add(mcpScope.chatId)
+      if (mcpScope.kind === 'group' || mcpScope.kind === 'both') this.groupContextFallbackChats.add(mcpScope.chatId)
     }
     // Resume preserves the thread model unless explicitly overridden. If D6 replaces
     // a lost thread without an override, app-server uses its own model settings.
     const model = effective.model ?? (source === 'start' ? this.opts.dispatch?.model?.(backend.name) : undefined)
     if (source === 'start' && backend.automatic && model === undefined) throw new Error(`acp-resume: no usable default model for Codex backend ${backend.name}`)
-    const developerInstructions = open.mode === 'new' && mcpScope?.kind === 'group'
+    const developerInstructions = open.mode === 'new' && (mcpScope?.kind === 'group' || mcpScope?.kind === 'both')
       ? this.codexGroupDeveloperSummary(mcpScope.chatId)
       : undefined
     return openCodexConnection({
@@ -11267,11 +11270,15 @@ export class AcpSessionPool {
   private async reopen(entry: RegistryEntry, signal: AbortSignal | undefined, forceFresh: boolean): Promise<{ conn: AcpConnection; freshSessionReason: FreshSessionReason | undefined; lost?: Error; rebuilt?: true }> {
     const backend = this.backendFor(entry)
     const botOverride = this.botOverrideFor(entry.botId, backend.name)
-    const mcpScope = entry.direct === true && entry.ownerSessionId !== undefined && entry.ownerSessionId !== ''
-      ? { kind: 'companion' as const, chatId: entry.chatId, ownerSessionId: entry.ownerSessionId }
-      : entry.direct === true && (entry.ownerSessionId === undefined || entry.ownerSessionId === '') && this.registry.groupOfChat(entry.chatId) !== undefined
-        ? { kind: 'group' as const, chatId: entry.chatId }
-        : undefined
+    const hasCompanion = entry.direct === true && entry.ownerSessionId !== undefined && entry.ownerSessionId !== ''
+    const inGroup = this.isGroupMemberEligible(entry) && this.registry.groupOfChat(entry.chatId) !== undefined
+    const mcpScope = hasCompanion && inGroup
+      ? { kind: 'both' as const, chatId: entry.chatId, ownerSessionId: entry.ownerSessionId! }
+      : hasCompanion
+        ? { kind: 'companion' as const, chatId: entry.chatId, ownerSessionId: entry.ownerSessionId! }
+        : inGroup
+          ? { kind: 'group' as const, chatId: entry.chatId }
+          : undefined
     if (entry.remoteSessionId === '') {
       const conn = await this.connect(backend, entry.cwd, { mode: 'new' }, signal, 'continuation', mcpScope, botOverride, entry.botId)
       await this.applyReconnectOverride(entry.chatId, backend, conn, signal, botOverride)

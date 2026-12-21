@@ -23,16 +23,15 @@
  *     - Promote while another D17 background job is in flight and let it finish -> completes with full
  *       result intact, then next `acp_chat_send` rejects with "已是 Bot".
  *
- * Low Fixes + Surviving Mutations + Documented Known Limitation:
- *   ⑥ `workbenchCreateGroup` rejects owner-bound promoted Bot with `RemoteError.code === 'acp-resume/owner-bound-bot'`.
+ * Low Fixes + Surviving Mutations:
+ *   ⑥ `workbenchCreateGroup` allows owner-bound promoted Bot to join directly (2.3.1 removal of owner-bound ban).
  *   ⑦ Atomic rollback when `roster.removeChat` fails (zero orphan Bot, `entry.botId` restored);
  *     plus stale-roster self-heal & `botId` guard in `resolveRole` / `assertRoleSendable` / `sendByRole`.
  *   ⑧ Surviving mutations pinned per D178 final semantics:
  *     - Owner-bound non-direct 1.x chat promoted -> `direct` stays `undefined` (NOT flipped to `true`);
  *       ownerless non-direct 1.x chat promoted -> `direct === true`.
  *     - Promoted chat's `label` updates to Bot name while `bot.promotedFrom.label` keeps pre-promotion label.
- *   ⑨ Known limitation documented for D179: owner-bound promoted Bot creating a fresh ownerless session
- *     via `startBotChat` allows `addGroupBot` on that blank session (zero main-session leak).
+ *   ⑨ Owner-bound dispatched Bot takes over existing session in place via `addGroupBot` (`taken-over`, 2.3.1).
  *
  * @module dsh-acp-resume/tests/d179-reverify-fixes.spec
  */
@@ -300,12 +299,9 @@ describe('D179 · 2.3.0 Reverify Fixes (M1 + Low + Weakest Cases)', () => {
     expect(readRes.chat.botId).toBe(promoted.bot.id)
     expect(readRes.total).toBe(1)
 
-    // ⑥ `workbenchCreateGroup` with owner-bound promoted Bot returns unified `acp-resume/owner-bound-bot` (NOT `gateway/bad-request`)!
-    const grpErr = await expectRemoteCode(
-      () => panel.workbenchCreateGroup({ name: '测试群', defaultCwd: dir, members: [{ chatId: started.chatId }] }),
-      'acp-resume/owner-bound-bot',
-    )
-    expect(grpErr.message).toContain('仍关联主会话')
+    // ⑥ (2.3.1) `workbenchCreateGroup` with an owner-bound promoted Bot NOW SUCCEEDS directly!
+    const createdGroup = panel.workbenchCreateGroup({ name: '测试群', defaultCwd: dir, members: [{ chatId: started.chatId }] })
+    expect(createdGroup.members.some(m => m.chatId === started.chatId)).toBe(true)
   })
 
   it('③ ④ (M1 Client): legacy 1.x ChatDetail URL is read-only with banner & workbench-only menu, and an already-open tab flips read-only immediately upon external promotion', async () => {
@@ -527,15 +523,11 @@ describe('D179 · 2.3.0 Reverify Fixes (M1 + Low + Weakest Cases)', () => {
     expect(promotedOwnerless.chat.label).toBe('无主新Bot')
     expect(promotedOwnerless.bot.promotedFrom?.label).toBe('无主旧会话')
 
-    // ⑨ Documented known limitation (deferred to D179): owner-bound Bot spawning a second fresh ownerless
-    // session via `startBotChat` allows `addGroupBot` on that blank session (zero main-session data leak).
-    const grp = pool.createGroup({ name: 'D179已知限制验证群', defaultCwd: dir, members: [] })
-    const freshBlank = await pool.startBotChat(promotedRole.bot.id)
-    expect(freshBlank.ownerSessionId).toBeUndefined()
-    expect(freshBlank.chatId).not.toBe(roleSend1.chatId)
-    const joinViaBlank = await pool.addGroupBot(grp.id, promotedRole.bot.id)
-    expect(joinViaBlank.chatId).toBe(freshBlank.chatId)
-    expect(joinViaBlank.chatId).not.toBe(roleSend1.chatId)
-    expect(pool.chatInfo(joinViaBlank.chatId)?.ownerSessionId).toBeUndefined()
+    // ⑨ (2.3.1) Owner-bound promoted Bot (even dispatched non-direct) joins group directly taking over its existing session!
+    const grp = pool.createGroup({ name: '有主入群验证群', defaultCwd: dir, members: [] })
+    const joinDirect = await pool.addGroupBot(grp.id, promotedRole.bot.id)
+    expect(joinDirect.chatId).toBe(roleSend1.chatId)
+    expect(joinDirect.sessionDisposition).toBe('taken-over')
+    expect(pool.chatInfo(joinDirect.chatId)?.ownerSessionId).toBe('owner-rollback')
   })
 })

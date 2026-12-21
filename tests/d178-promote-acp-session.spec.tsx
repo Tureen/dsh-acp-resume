@@ -9,14 +9,14 @@
  * ④ Running `acp_workflow`: `promoteChatToBot` refuses with `reason: 'workflow-running'`.
  * ⑤ Owner-bound session promotion: keeps `ownerSessionId` & D99 companion MCP token intact; owner peer can send via
  *    `workbenchSend` (non-owner rejected); `MainMonitor` opens writable `ChatDetailBody` with live composer.
- * ⑥ Owner-bound Bot group join refused: `addGroupBot` & `addGroupMember` throw `OwnerBoundBotGroupError` (`owner-bound`),
- *    never silently creating a blank session.
+ * ⑥ Owner-bound Bot group join allowed (2.3.1): `addGroupBot` takes over existing `chatId` (`taken-over`),
+ *    keeps companion + group MCP bridges simultaneously, responds to `@mention`, preserves direct chat, and survives restart.
  * ⑦ Ownerless promoted Bot group join succeeds: `addGroupBot` takes over existing `chatId` (`taken-over`).
  * ⑧ Role-bound session promotion: unbinds `roster`; `acp_team_list` returns that role to `not provisioned`.
  * ⑨ D164 revision (quick direct convert): `MainMonitor` opens `PromoteChatModal` and promotes IN PLACE (no blank chat),
  *    and `CreateBotModal` no longer shows legacy fresh-session disclaimer.
- * ⑩ Provenance subbar & Bot settings use `<MetaDot />` (zero raw `' · '`), plus owner-bound disabled reason in group
- *    candidate pickers (`CreateGroupModal`/`GroupSettingsModal`) and `⋯ → 加入群组`.
+ * ⑩ Provenance subbar & Bot settings use `<MetaDot />` (zero raw `' · '`), with zero owner-bound group ban banners
+ *    and `CreateGroupModal` showing main-session privacy notice when an owner-bound candidate is checked.
  * ⑪ Restart persistence: reloading `AcpSessionPool` from disk preserves `promotedFrom` & `botId`.
  * ⑫ Name prefill priority (`role ?? label ?? title ?? shortChatId`) + `ChatsPanel` `⋯ → 升级为 Bot…` modal,
  *    finalized description/notes, and post-promotion toast with "去 Bot 工作台查看 ↗".
@@ -144,7 +144,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   useClipboardCopy: () => ({ copied: false, onCopy: () => {} }),
 }))
 
-import { AcpSessionPool, OwnerBoundBotGroupError, PromoteChatError } from '../src/pool.ts'
+import { AcpSessionPool, PromoteChatError } from '../src/pool.ts'
 import { MainContextBridge } from '../src/main-context-bridge.ts'
 import { AcpResumePanelService, PANEL_SERVICE_KEY } from '../src/panel.ts'
 import { chatSendTool, chatStaticTools, teamListTool } from '../src/tools.ts'
@@ -210,9 +210,24 @@ function makePool(
     ...(options?.bridge === undefined ? {} : { mainContextBridge: options.bridge }),
   })
   vi.spyOn(pool as unknown as { connect: (...args: unknown[]) => Promise<unknown> }, 'connect').mockImplementation(
-    async (_backend: unknown, _cwd: unknown, open: unknown) => {
+    async (_backend: unknown, _cwd: unknown, open: unknown, _signal?: unknown, _source?: unknown, mcpScope?: unknown) => {
       const o = open as { mode: string; sessionId?: string }
       const sid = o.mode === 'load' && o.sessionId ? o.sessionId : `rem-${++nextRemote}`
+      const scope = mcpScope as
+        | { readonly kind: 'companion'; readonly chatId: string; readonly ownerSessionId: string }
+        | { readonly kind: 'group'; readonly chatId: string }
+        | { readonly kind: 'both'; readonly chatId: string; readonly ownerSessionId: string }
+        | undefined
+      if (options?.bridge !== undefined && scope !== undefined) {
+        if (scope.kind === 'companion') {
+          await options.bridge.issue(scope.chatId, scope.ownerSessionId)
+        } else if (scope.kind === 'group') {
+          await options.bridge.issueGroup(scope.chatId)
+        } else if (scope.kind === 'both') {
+          await options.bridge.issue(scope.chatId, scope.ownerSessionId)
+          await options.bridge.issueGroup(scope.chatId)
+        }
+      }
       return {
         id: `conn-${sid}`,
         remoteSessionId: sid,
@@ -396,7 +411,7 @@ describe('D178 · Promote 1.x ACP Session to Bot In Place', () => {
     }
   })
 
-  it('⑤ ⑥: owner-bound session keeps ownerSessionId & companion bridge, allows owner workbenchSend (rejects non-owner), and refuses group join (owner-bound)', async () => {
+  it('⑤ ⑥ (2.3.1): owner-bound promoted Bot joins group taking over same chatId, works with @mention & read_peer_turns, keeps companion bridge + direct chat, and survives restart', async () => {
     const dir = makeTempDir('d178-owner-bound-')
     const bridge = new MainContextBridge({ readSessionEvents: async () => [] })
     const pool = makePool(dir, { bridge })
@@ -408,44 +423,110 @@ describe('D178 · Promote 1.x ACP Session to Bot In Place', () => {
       apply: (c: Context) => { new AcpResumePanelService(c, pool) },
     })
     const panel = ctx.get(PANEL_SERVICE_KEY) as unknown as AcpResumePanelService
+    let groupId = ''
+    let compChatId = ''
+    let peerChatId = ''
     try {
       const comp = await pool.start(dir, undefined, { ownerSessionId: 'main-owner-9', direct: true, label: '伴随顾问' })
-      // Mint companion token via bridge to prove promotion does NOT revoke it
-      const grant = await bridge.issue('main-owner-9', comp.chatId)
-      const res = panel.promoteChatToBot(comp.chatId, { name: '伴随顾问Bot', purpose: '读主会话做诊断' })
+      compChatId = comp.chatId
+      await pool.send(compChatId, '升级前的主会话诊断记录')
+      expect(bridge.hasTokenKind(compChatId, 'companion')).toBe(true)
+      const res = panel.promoteChatToBot(compChatId, { name: '伴随顾问Bot', purpose: '读主会话做诊断' })
       expect(res.chat.ownerSessionId).toBe('main-owner-9')
       expect(res.chat.botId).toBe(res.bot.id)
-
-      // Companion read-only MCP token stays valid (not 401!)
-      const mcpRes = await fetch(grant.url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${grant.token}` },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
-      })
-      expect(mcpRes.status).toBe(200)
+      // Promotion itself preserves the live companion token!
+      expect(bridge.hasTokenKind(compChatId, 'companion')).toBe(true)
 
       // ⑤ Owner peer CAN send directly via `workbenchSend`; non-owner peer is STILL rejected!
-      const sent = await panel.workbenchSend(comp.chatId, '工作台直接提问')
+      const sent = await panel.workbenchSend(compChatId, '工作台直接提问')
       expect(sent.direct).toBe(true)
       principalKind = 'share-viewer'
-      await expect(panel.workbenchSend(comp.chatId, '越权提问')).rejects.toThrow(/owner/)
+      await expect(panel.workbenchSend(compChatId, '越权提问')).rejects.toThrow(/owner/)
       principalKind = 'owner'
 
-      // ⑥ Group join MUST be refused (`OwnerBoundBotGroupError` / `acp-resume/owner-bound-bot`), zero blank session spawned!
-      const group = pool.createGroup({ name: '测试群', defaultCwd: dir, members: [] })
-      const chatsBefore = pool.listChats().length
-      await expect(pool.addGroupBot(group.id, res.bot.id)).rejects.toThrow(OwnerBoundBotGroupError)
-      await expect(panel.workbenchAddGroupBot(group.id, res.bot.id)).rejects.toThrow(/仍关联主会话/)
-      expect(() => pool.addGroupMember(group.id, comp.chatId)).toThrow(OwnerBoundBotGroupError)
-      expect(pool.listChats().length).toBe(chatsBefore)
+      // ⑥ (2.3.1) Owner-bound promoted Bot CAN join a group taking over its existing `chatId` (`taken-over`)!
+      const peerBot = pool.createBot({ name: '队友Bot', purpose: '协作', defaultCwd: dir })
+      const peerStarted = await pool.startBotChat(peerBot.id)
+      peerChatId = peerStarted.chatId
+      const group = pool.createGroup({ name: '测试群', defaultCwd: dir, members: [{ chatId: peerChatId }] })
+      groupId = group.id
+      const joinRes = await panel.workbenchAddGroupBot(groupId, res.bot.id)
+      expect(joinRes.chatId).toBe(compChatId)
+      expect(joinRes.sessionDisposition).toBe('taken-over')
+      expect(joinRes.joinedFromChatId).toBe(compChatId)
+
+      // Can be `@`-mentioned in the group room, reopens live session with BOTH companion & group MCP bridges, and replies cleanly!
+      const posted = pool.postToGroupRoom(groupId, '@伴随顾问Bot 请汇报最新结论')
+      expect(posted.post?.mentions).toEqual([compChatId])
+      await Promise.all(posted.wakes)
+      const posts = pool.readGroupPosts(groupId)
+      expect(posts.some(p => p.kind === 'reply' && p.chatId === compChatId)).toBe(true)
+
+      // Real pool `reopen` mounted BOTH companion & group MCP tokens simultaneously -> BOTH return HTTP 200!
+      expect(bridge.hasTokenKind(compChatId, 'companion')).toBe(true)
+      expect(bridge.hasTokenKind(compChatId, 'group')).toBe(true)
+      const bridgeUrl = await bridge.ensureStarted()
+      const liveCompanionToken = (bridge as unknown as { companionTokenByChat: Map<string, string> }).companionTokenByChat.get(compChatId)!
+      const liveGroupToken = (bridge as unknown as { groupTokenByChat: Map<string, string> }).groupTokenByChat.get(compChatId)!
+      const compToolsRes = await fetch(bridgeUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${liveCompanionToken}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      })
+      expect(compToolsRes.status).toBe(200)
+      const compToolsJson = await compToolsRes.json() as { result?: { tools?: readonly { name: string }[] } }
+      expect(compToolsJson.result?.tools?.map(tool => tool.name)).toContain('read_main_session')
+
+      const peerGroupGrant = await bridge.issueGroup(peerChatId)
+      const readPeerRes = await fetch(peerGroupGrant.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${peerGroupGrant.token}` },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'read_peer_turns', arguments: { peer: '伴随顾问Bot', limit: 5 } },
+        }),
+      })
+      expect(readPeerRes.status).toBe(200)
+      const readPeerJson = await readPeerRes.json() as { result?: { content?: readonly { text?: string }[] } }
+      expect(readPeerJson.result?.content?.[0]?.text ?? '').toContain('升级前的主会话诊断记录')
+      // And the owner-bound Bot itself has group MCP tools (`list_group_peers`)
+      const selfPeersRes = await fetch(bridgeUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${liveGroupToken}` },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: 'list_group_peers', arguments: {} },
+        }),
+      })
+      expect(selfPeersRes.status).toBe(200)
+      const selfPeersJson = await selfPeersRes.json() as { result?: { content?: readonly { text?: string }[] } }
+      expect(selfPeersJson.result?.content?.[0]?.text ?? '').toContain('队友Bot')
+
+      // Direct chat (`workbenchSend`) STILL works after joining the group!
+      const sentAfterJoin = await panel.workbenchSend(compChatId, '入群后的直聊问题')
+      expect(sentAfterJoin.direct).toBe(true)
     } finally {
       await fiber.dispose()
       await pool.disposeAll()
       await bridge.dispose()
     }
+
+    // ⑥ Restart persistence: reloading pool preserves group membership of the owner-bound promoted Bot!
+    const reloaded = makePool(dir)
+    try {
+      const reloadedGroup = reloaded.getGroup(groupId)
+      expect(reloadedGroup?.members.some(m => m.chatId === compChatId)).toBe(true)
+      expect(reloaded.chatInfo(compChatId)?.ownerSessionId).toBe('main-owner-9')
+    } finally {
+      await reloaded.disposeAll()
+    }
   })
 
-  it('⑨ ⑩ ⑫ (UI): ChatsPanel ⋯ entry + PromoteChatModal prefill & notes + MainMonitor writable composer, MetaDot provenance, owner-bound disabled reason, and D164 in-place quick-direct promotion', async () => {
+  it('⑨ ⑩ ⑫ (UI): ChatsPanel ⋯ entry + PromoteChatModal prefill & notes + MainMonitor writable composer, MetaDot provenance, owner-bound join notice, and D164 in-place quick-direct promotion', async () => {
     // ⑫ Name prefill priority: role > label > title > shortChatId
     expect(defaultPromoteChatName({ chatId: 'chat-1234567890', role: 'architect', label: 'L1', title: 'T1' })).toBe('architect')
     expect(defaultPromoteChatName({ chatId: 'chat-1234567890', label: 'L1', title: 'T1' })).toBe('L1')
@@ -518,7 +599,7 @@ describe('D178 · Promote 1.x ACP Session to Bot In Place', () => {
     expect(nameInput.value).toBe('reviewer')
     expect(panelView.container.querySelector('[data-promote-chat-desc]')!.textContent).toContain('acp_chat 工具不再能对它发消息')
     expect(panelView.container.querySelector('[data-promote-chat-role-note]')!.textContent).toContain('未供给')
-    expect(panelView.container.querySelector('[data-promote-chat-owner-note]')!.textContent).toContain('暂不支持加入 Bot 群组')
+    expect(panelView.container.querySelector('[data-promote-chat-owner-note]')!.textContent).toContain('关联主会话')
     fireEvent.change(nameInput, { target: { value: '代码评审Bot' } })
     fireEvent.click(panelView.container.querySelector('[data-promote-chat-submit]')!)
     await waitFor(() => {
@@ -601,17 +682,17 @@ describe('D178 · Promote 1.x ACP Session to Bot In Place', () => {
     await waitFor(() => {
       // Writable composer exists (NOT read-only!)
       expect(monView.container.querySelector('textarea')).not.toBeNull()
-      // Provenance subbar with MetaDot (no raw ' · ') and owner-bound banner
+      // Provenance subbar with MetaDot (no raw ' · ') and NO owner-bound ban banner (2.3.1 allows group join!)
       const origin = monView.container.querySelector('[data-bot-promoted-origin="bot-promoted-1"]')
       expect(origin).not.toBeNull()
       expect(origin!.textContent).toContain('由 ACP 会话「reviewer」升级')
       expect(origin!.querySelector('[data-meta-dot], [aria-hidden="true"]')).not.toBeNull()
-      expect(monView.container.querySelector('[data-bot-owner-bound-banner="bot-promoted-1"]')!.textContent).toContain('仍关联主会话，暂不可入群')
+      expect(monView.container.querySelector('[data-bot-owner-bound-banner]')).toBeNull()
       // Prior turn history is rendered
       expect(monView.container.textContent).toContain('旧问题')
     })
 
-    // ⑩ BotSettingsModal renders promotedFrom origin + owner-bound hint
+    // ⑩ BotSettingsModal renders promotedFrom origin cleanly without any owner-bound ban hint
     const settingsView = render(
       <BotSettingsModal
         open
@@ -625,15 +706,15 @@ describe('D178 · Promote 1.x ACP Session to Bot In Place', () => {
       />,
     )
     expect(settingsView.container.querySelector('[data-bot-promoted-from="chat-side-1"]')!.textContent).toContain('由 ACP 会话「reviewer」升级')
-    expect(settingsView.container.querySelector('[data-bot-owner-bound-hint]')!.textContent).toContain('仍关联主会话，暂不可入群')
+    expect(settingsView.container.querySelector('[data-bot-owner-bound-hint]')).toBeNull()
     settingsView.unmount()
 
-    // ⑩ CreateGroupModal shows owner-bound Bot disabled with reason, and D164 quick-direct convert triggers in-place promote
+    // ⑩ (2.3.1) CreateGroupModal allows selecting owner-bound Bot and displays main-session disclosure notice when checked!
     const onConvert = vi.fn()
     const groupModal = render(
       <CreateGroupModal
         open
-        candidates={[{ chatId: promotedChat.chatId, name: promotedBot.name, cwd: promotedChat.cwd, botId: promotedBot.id, disabledReason: t('botOwnerBoundNoGroup') }]}
+        candidates={[{ chatId: promotedChat.chatId, name: promotedBot.name, cwd: promotedChat.cwd, botId: promotedBot.id, ownerSessionLabel: '主架构评审会话' }]}
         convertibleQuickDirects={[{ chatId: quickChat.chatId, name: '临时排查', cwd: quickChat.cwd }]}
         onConvertQuickDirect={onConvert}
         onCreate={async () => {}}
@@ -642,8 +723,10 @@ describe('D178 · Promote 1.x ACP Session to Bot In Place', () => {
       />,
     )
     const cb = groupModal.container.querySelector('input[type="checkbox"]') as HTMLInputElement
-    expect(cb.disabled).toBe(true)
-    expect(groupModal.container.querySelector('[data-candidate-disabled-reason]')!.textContent).toContain('仍关联主会话，暂不可入群')
+    expect(cb.disabled).toBe(false)
+    expect(groupModal.container.querySelector('[data-create-group-owner-notice]')).toBeNull()
+    fireEvent.click(cb)
+    expect(groupModal.container.querySelector('[data-create-group-owner-notice]')!.textContent).toContain('它关联主会话「主架构评审会话」，回复里可能带出主会话内容。')
     groupModal.unmount()
 
     // ⑨ Quick direct conversion in MainMonitor promotes IN PLACE via `promoteChat` (createBot NOT called!)

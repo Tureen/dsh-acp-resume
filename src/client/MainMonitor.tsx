@@ -1787,10 +1787,9 @@ function BotDetailSubbar({
     ? groups.find(g => g.id === currentChat.groupId)
     : undefined
   const isUngrouped = currentGroup === undefined && !groups.some(g => g.members.some(m => m.chatId === currentChat.chatId))
-  const isOwnerBound = currentChat.ownerSessionId !== undefined && currentChat.ownerSessionId !== ''
   const promotedFrom = bot.promotedFrom
 
-  if (!isUngrouped && !isOwnerBound && promotedFrom === undefined && botChats.length <= 1 && (currentGroup === undefined || hideGroupButton)) return null
+  if (!isUngrouped && promotedFrom === undefined && botChats.length <= 1 && (currentGroup === undefined || hideGroupButton)) return null
 
   return (
     <div style={styles.botSubbar} data-bot-header-bar={bot.id}>
@@ -1816,19 +1815,7 @@ function BotDetailSubbar({
           </span>
         </div>
       ) : null}
-      {isOwnerBound ? (
-        <span
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            fontSize: FONT_SIZE_SMALL,
-            color: 'var(--dsw-alias-state-warn-primary)',
-          }}
-          data-bot-owner-bound-banner={bot.id}
-        >
-          {t('botOwnerBoundNoGroup')}
-        </span>
-      ) : isUngrouped ? (
+      {isUngrouped ? (
         <div
           style={{
             display: 'inline-flex',
@@ -2281,8 +2268,13 @@ function MainMonitorView({
     return map
   }, [chatsById, groups])
 
-  // D101-B §5.3 + F04 / D192B ② + D178: List ALL Bots (zero bare `chat-*` direct chats).
-  // Owner-bound promoted Bots are listed as disabled with explicit `disabledReason` (group join deferred to D179).
+  const resolveOwnerSessionLabel = useCallback((ownerSessionId: string): string => {
+    const title = ownerTitles.get(ownerSessionId) ?? readSessionTitle?.(ownerSessionId)?.trim()
+    if (title !== undefined && title !== '') return title
+    return shortOwner(ownerSessionId) ?? ownerSessionId
+  }, [ownerTitles, readSessionTitle])
+
+  // D101-B §5.3 + F04 / D192B ② + 2.3.1: List ALL Bots (zero bare `chat-*` direct chats), including owner-bound promoted Bots.
   const eligibleGroupCandidates = useMemo<readonly EligibleGroupCandidate[]>(() => {
     const result: EligibleGroupCandidate[] = []
     for (const bot of bots) {
@@ -2294,25 +2286,26 @@ function MainMonitorView({
       const inGroups = groupsByBotId.get(bot.id) ?? []
       // When `addGroupBot` is unavailable (legacy mock fixtures), fall back to ungrouped-only.
       if (inGroups.length > 0 && workbench?.addGroupBot === undefined) continue
-      const ungroupedChats = botChats.filter(c => c.groupId === undefined && isWorkbenchChat(c))
+      const ungroupedChats = botChats.filter(c => c.groupId === undefined && (isWorkbenchChat(c) || c.botId !== undefined))
       const primaryUngrouped = ungroupedChats[0]
+      const ownerId = primaryUngrouped?.ownerSessionId ?? primary.ownerSessionId
+      const ownerSessionLabel = ownerId !== undefined && ownerId !== '' ? resolveOwnerSessionLabel(ownerId) : undefined
       result.push({
         chatId: primary.chatId,
         name: bot.name,
         cwd: primary.cwd,
         ...(primary.backendDisplay === undefined ? {} : { backendDisplay: primary.backendDisplay }),
         botId: bot.id,
-        ...(isOwnerBound ? { disabledReason: t('botOwnerBoundNoGroup') } : {}),
         ...(inGroups.length > 0 ? { otherGroupNames: inGroups.map(g => g.name) } : {}),
-        ...(!isOwnerBound && inGroups.length === 0 ? {
+        ...(inGroups.length === 0 ? {
           running: primaryUngrouped?.inFlight !== undefined,
           hasExistingSession: primaryUngrouped !== undefined,
+          ...(ownerSessionLabel === undefined ? {} : { ownerSessionLabel }),
         } : {}),
       })
     }
-    result.sort((a, b) => Number(a.disabledReason !== undefined) - Number(b.disabledReason !== undefined))
     return result
-  }, [bots, chatsByBotId, groupsByBotId, t, workbench?.addGroupBot])
+  }, [bots, chatsByBotId, groupsByBotId, resolveOwnerSessionLabel, workbench?.addGroupBot])
 
   // D101-B §5.3: Non-zombie ungrouped quick-direct chats offered as "Convert to Bot & add".
   const convertibleQuickDirects = useMemo<readonly ConvertibleQuickDirect[]>(() => {
@@ -3061,12 +3054,10 @@ function MainMonitorView({
     </nav>
   ) : undefined
 
-  // P1-3 + F04 + S1 (D107) + D178: Fold low-frequency Bot actions into `ChatDetailBody`'s top-right `⋯` menu.
+  // P1-3 + F04 + S1 (D107) + 2.3.1: Fold low-frequency Bot actions into `ChatDetailBody`'s top-right `⋯` menu.
   // Private-chat entry is removed (D107: Bots belong to their group; ungrouped Bots show "Join group").
-  // Owner-bound promoted Bots disable "Join group" with explicit reason until D179.
   const botExtraMenuEntries = useMemo<readonly MenuEntry[] | undefined>(() => {
     if (selectedBot === undefined || selected === undefined || workbench === undefined) return undefined
-    const isOwnerBound = selected.ownerSessionId !== undefined && selected.ownerSessionId !== ''
     const joinedGroupIds = new Set((groupsByBotId.get(selectedBot.id) ?? []).map(g => g.id))
     const canJoinMore = workbench.addGroupBot !== undefined || joinedGroupIds.size === 0
     const joinableGroups = groups.filter(g => !joinedGroupIds.has(g.id))
@@ -3075,9 +3066,7 @@ function MainMonitorView({
       : joinableGroups.map(g => ({ id: `bot:join:${g.id}`, label: g.name }))
     const joinEntry: MenuEntry | undefined = !canJoinMore
       ? undefined
-      : isOwnerBound
-        ? { id: 'bot:join-owner-bound', label: `${t('workbenchBotJoinGroup')}（${t('botOwnerBoundNoGroup')}）`, disabled: true }
-        : { id: 'bot:join-group', label: t('workbenchBotJoinGroup'), submenu: joinSubmenu }
+      : { id: 'bot:join-group', label: t('workbenchBotJoinGroup'), submenu: joinSubmenu }
     return [
       { id: 'bot:new-session', label: t('workbenchBotNewSession'), disabled: botStarting },
       ...(joinEntry === undefined ? [] : [joinEntry]),
@@ -3407,7 +3396,7 @@ function MainMonitorView({
             group={selectedGroup}
             source={groupRoomSourceFor(selectedGroup.id)}
             decisionFocusNonce={decisionFocusNonce}
-            chats={ownerlessOrdered}
+            chats={workbenchOrdered}
             bots={bots}
             tabVisible={panelActive}
             focusChatId={activeSelection?.kind === 'group' ? activeSelection.focusChatId : undefined}
@@ -3766,9 +3755,12 @@ function MainMonitorView({
             const targetUngroupedChat = pendingJoinGroup === undefined
               ? undefined
               : ((chatsByBotId.get(pendingJoinGroup.botId) ?? []).find(c => c.chatId === pendingJoinGroup.chatId && c.groupId === undefined)
-                ?? (chatsByBotId.get(pendingJoinGroup.botId) ?? []).find(c => c.groupId === undefined && isWorkbenchChat(c)))
+                ?? (chatsByBotId.get(pendingJoinGroup.botId) ?? []).find(c => c.groupId === undefined && (isWorkbenchChat(c) || c.botId !== undefined)))
             const isRunning = !willFork && targetUngroupedChat?.inFlight !== undefined
             const hasExistingSession = !willFork && targetUngroupedChat !== undefined
+            const ownerSessionId = !willFork && targetUngroupedChat?.ownerSessionId !== undefined && targetUngroupedChat.ownerSessionId !== ''
+              ? targetUngroupedChat.ownerSessionId
+              : undefined
             const joinSessionMode = willFork
               ? 'fork'
               : !hasExistingSession
@@ -3776,7 +3768,7 @@ function MainMonitorView({
                 : isRunning
                   ? 'takeover-busy'
                   : 'takeover'
-            const joinDescription = pendingJoinGroup === undefined ? undefined : (
+            const joinBaseDescription = pendingJoinGroup === undefined ? undefined : (
               willFork
                 ? t('workbenchForkConfirmBody', { sourceGroups: existingGroups.map(g => g.name).join(', ') })
                 : !hasExistingSession
@@ -3785,6 +3777,11 @@ function MainMonitorView({
                     ? t('workbenchJoinGroupBusyTakeoverBody')
                     : t('workbenchJoinGroupHistoryBody')
             )
+            const joinDescription = joinBaseDescription === undefined
+              ? undefined
+              : ownerSessionId !== undefined
+                ? `${joinBaseDescription}\n${t('workbenchJoinGroupOwnerNotice', { owner: resolveOwnerSessionLabel(ownerSessionId) })}`
+                : joinBaseDescription
             return (
               <Modal
                 open={pendingJoinGroup !== undefined}

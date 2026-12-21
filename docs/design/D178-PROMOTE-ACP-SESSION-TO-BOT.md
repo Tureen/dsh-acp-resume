@@ -1,6 +1,6 @@
 # D178 · ACP 会话原地升级为 Bot（终稿）
 
-> **范围（已拍板）**：仅做「ACP 会话 → Bot（会话不变、支持 Bot 工作台直聊）」；**入群留待 D179**。
+> **范围（已拍板；2026-12-21 2.3.1 修订）**：将已有 1.x ACP 会话原地升级为 Bot（会话不变、支持 Bot 工作台直聊与按 D100 隐私弹窗正常入群；2.3.0 曾自加「带 `ownerSessionId` 禁入群」限制，回查 D44/D96/D100 无决策依据，已在 2.3.1 完整回撤）。
 
 ## 对 lead 四条判断的审核
 1. **两套持久化是一套（基本对，补 2 处）**：`registry.json` 与 `turns/<chatId>.jsonl` 确为同一套，且未入组 Bot 直聊与 1.x 右侧栏共用同一个 `ChatDetailBody` 与轮日志读取路径；**补**：独立附件目录 `chats/<chatId>/{images,files}/` 随 `chatId` 天然延续，主会话 `workflows/<ownerSessionId>.jsonl` 为只读历史记录不迁移也不受影响。
@@ -39,4 +39,11 @@ readonly promotedFrom?: { readonly chatId: string; readonly label?: string; read
   - `direct`：仅**无主** 1.x 会话升级时置 `direct: true`（使其满足独立工作台与入群条件）；**带 `ownerSessionId` 会话保持原 `direct` 状态不变**（`direct: true` 在带主会话语义中专指 D89/D99 伴随直聊，不应对派工会话伪造该标记；工作台直聊授权已统一按 `botId !== undefined` 判定）。
   - `label`：升级时将 `entry.label` 更新为新 Bot 名以保持各处标题一致，升级前原名保留在 `BotProfile.promotedFrom.label`。
 - **事务回滚与角色路由守卫**：`promoteChatToBot` 若 `roster.removeChat` 失败则原子回滚 `registry`；`resolveRole` / `assertRoleSendable` / `sendByRole` 额外检查 `botId`，防止残留花名册向已升级 Bot 派工；`acp_chat_stop` 拒认文案补充「若需停止正在运行的在途轮，请使用 `job_kill`」；`workbenchCreateGroup` 统一返回 `acp-resume/owner-bound-bot`。
-- **已知限制（留待 D179 入群治理）**：带 `ownerSessionId` 的已升级 Bot 若先经 `startBotChat` 新开第二个无主空白会话，再调用 `addGroupBot` 会将该空白会话加入群组（无主会话信息泄露，但与「该 Bot 暂不可入群」口径存在偏差），排入 D179 一并收口。
+- **已知限制（2026-12-21 2.3.1 已撤回）**：原 2.3.0「带主会话归属禁入群」及其空白会话绕行限制已随 2.3.1 回撤一并移除。
+
+### 5. 2.3.1 修订（2026-12-21，回撤「带主会话归属禁入群」）
+- **回撤依据**：原「带 `ownerSessionId` 的已升级 Bot 暂不可入群」为 2.3.0 自加，回查 D44（面板写鉴权）、D96/D99（伴随只读桥）、D100（所有 Bot 入群统一走隐私确认弹窗）均无此决策依据，故于 2.3.1 完整回撤。
+- **变更要点**：
+  - 彻底移除 `OwnerBoundBotGroupError`、`acp-resume/owner-bound-bot`、`botOwnerBoundNoGroup`、`⋯ → 加入群组` 与群候选置灰以及 `[data-bot-owner-bound-banner]` / `[data-bot-owner-bound-hint]`；`addGroupBot` 遇到带 `ownerSessionId` 的未入组 Bot 时直接原地接管其现有 `chatId`（`taken-over`），并保留原会话与上下文。
+  - `MainContextBridge` 将每会话令牌拆分为 `companionTokenByChat` 与 `groupTokenByChat` 独立管理，`AcpSessionPool` 在带 `ownerSessionId` 的群成员连接/重连时使用 `mcpScope.kind === 'both'` 同时挂载主会话只读桥与群组 MCP（移出群仅吊销群组令牌，不破坏伴随只读桥）；`GroupRoomView` 改为传入完整 `workbenchOrdered`，确保已入群的有主 Bot 正常展示于成员条、`@` 补全与群回复流。
+  - **D100 入群隐私弹窗披露**：未入组有主 Bot 入群确认弹窗（`MainMonitor` 与 `GroupSettingsModal`）及建群勾选提示区统一追加「它关联主会话「`{owner}`」，回复里可能带出主会话内容。」（默认焦点保持在「取消」），无主 Bot 不出现该句。
