@@ -1,0 +1,27 @@
+import os, subprocess, sys
+R='/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-225/'
+P='src/pool.ts'; T='src/tools.ts'; TV='src/team-view.ts'; PN='src/panel.ts'
+M={
+ 'send-preflight-off': (T, "    else if (pool.chatBotId(target.chatId) !== undefined) throw promotedBotError(target.chatId)\n", ""),
+ 'steer-check-off': (T, "      if (!pool.knows(chatId)) throw unknownChat(chatId)\n      if (pool.chatBotId(chatId) !== undefined) throw promotedBotError(chatId)\n      let result\n", "      if (!pool.knows(chatId)) throw unknownChat(chatId)\n      let result\n"),
+ 'addGroupBot-silent-fresh': (P, "    if (skipped !== undefined && skipped.ownerSessionId !== undefined && skipped.ownerSessionId !== '') {\n      throw new OwnerBoundBotGroupError(bot.id, bot.name)\n    }\n", ""),
+ 'partition-filter-off': (TV, "    && (chat.botId === undefined || chat.botId === ''),", "    && true,"),
+ 'list-filter-off': (T, "      const nonBotChats = pool.listChats().filter(chat => chat.botId === undefined || chat.botId === '')", "      const nonBotChats = pool.listChats()"),
+ 'roster-unbind-off': (P, "    if (binding !== undefined) {\n      this.roster.removeChat(chatId)\n    }\n", ""),
+ 'workflow-check-off': (P, "    if (this.isChatInRunningWorkflow(chatId)) {", "    if (false) {"),
+ 'workbench-promoted-off': (PN, "      && this.pool.chatBotId(id) !== undefined\n", "      && false\n"),
+ 'promotedFrom-not-persisted': (P, "    ...(promotedFrom === undefined ? {} : { promotedFrom }),\n    createdAt,", "    createdAt,"),
+ 'always-direct': (P, "      ...(isOwnerless ? { direct: true as const } : {}),", "      direct: true as const,"),
+ 'keep-old-label': (P, "      botId: bot.id,\n      label: name,", "      botId: bot.id,"),
+}
+TESTS=['tests/d178-promote-acp-session.spec.tsx','tests/d164-join-group-host.spec.ts','tests/d164-join-group-ui.spec.tsx']
+env=dict(os.environ, PATH='/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin:'+os.environ['PATH'])
+for name in (sys.argv[1:] or list(M)):
+    path, old, new = M[name]; full=R+path; orig=open(full,encoding='utf-8').read()
+    if orig.count(old)!=1: print(name,'PATTERN',orig.count(old), flush=True); continue
+    try:
+        open(full,'w',encoding='utf-8').write(orig.replace(old,new))
+        r=subprocess.run(['./node_modules/.bin/vitest','run',*TESTS],cwd=R,env=env,capture_output=True,text=True,timeout=600)
+        print(name, 'KILLED' if r.returncode!=0 else 'SURVIVED', flush=True)
+    finally:
+        open(full,'w',encoding='utf-8').write(orig)

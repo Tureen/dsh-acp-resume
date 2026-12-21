@@ -1,0 +1,22 @@
+# host probes (main 943d87d, real mock ACP children)
+R1 {"changedKeys":["botId","label"],"turnsByteEqual":true,"appendedSameFile":true,"remoteSame":true,"events":[],"restart":{"botId":true,"promotedFrom":true,"owner":"main-sess-1"}}
+R2 in-flight {"jobStatus":"completed","result":"长回复完成","steerDuring":"ERR Error: chat chat-b89ad6e8-f288-4d7f-b049-bcbd0b83619a 已是 Bot，请在「Bot 群组」工作台直聊，主会话 acp_chat_* 工具不再对","stopDuring":"ERR Error: chat chat-b89ad6e8-f288-4d7f-b049-bcbd0b83619a 已是 Bot，请在「Bot 群组」工作台直聊，主会话 acp_chat_* 工具不再对","nextSend":"ERR Error: chat chat-b89ad6e8-f288-4d7f-b049-bcbd0b83619a 已是 Bot，请在「Bot 群组」工作台直聊，主会话 acp_chat_* 工具不再对"}
+R2 kill after promote {"kill":"requested","status":"killed","inFlight":false}
+R3 1.x panel {"listedWithBotId":true,"sendRes":"OK","turnsAfter":1,"chatOptions":"OK","closeRes":"OK","purgeRes":"OK","stillKnown":false,"botStill":true}
+R4 isolation {"addGroupMember":"ERR OwnerBoundBotGroupError: acp-resume: 「有主Bot」仍关联主会话，暂不可入群","addGroupBot":"ERR OwnerBoundBotGroupError: acp-resume: 「有主Bot」仍关联主会话，暂不可入群","createGroupPool":"ERR OwnerBoundBotGroupError: acp-resume: 「有主Bot」仍关联主会话，暂不可入群","workbenchAddGroupMember":"ERR acp-resume/owner-bound-bot: acp-resume: 「有主Bot」仍关联主会话，暂不可入群","workbenchAddGroupBot":"ERR acp-resume/owner-bound-bot: acp-resume: 「有主Bot」仍关联主会话，暂不可入群","workbenchCreateGroup":"ERR gateway/bad-request: acp-resume: 「有主Bot」仍关联主会话，暂不可入群","nonOwnerWorkbenchSend":"ERR acp-resume/workbench-forbidden: acp-resume: workbench action requires an authenticated owner peer"} {"secondChat":"OK","joinAfterSecondChat":"OK","members":["peer","new-chat-of-same-bot"]}
+R5 roster {"before":{"a":{"role":"architect","team":"default","instance":"a"},"b":{"role":"architect","team":"default","instance":"b"}},"unboundRole":"architect","aAfter":null,"bAfter":{"role":"architect","team":"default","instance":"b"},"reprovisionA":"new chat","team":"architect · reviewer · backend default (node) · idle · steer unknown"}
+R6 quick direct {"promote":"OK","sameChatOnJoin":true,"disposition":"taken-over"}
+# client probe: open 1.x ChatDetail tab of a promoted owner-bound chat
+{"composerShown":true,"sentThrough1x":true,"menu":["release","delete"],"mentionsBot":false}
+# mutations vs d178 + d164 suites
+send-preflight-off KILLED
+steer-check-off KILLED
+addGroupBot-silent-fresh KILLED
+partition-filter-off KILLED
+list-filter-off KILLED
+roster-unbind-off KILLED
+workflow-check-off KILLED
+workbench-promoted-off KILLED
+promotedFrom-not-persisted KILLED
+always-direct SURVIVED
+keep-old-label SURVIVED

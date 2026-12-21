@@ -1,0 +1,43 @@
+
+import { writeFileSync as __wf } from 'node:fs'
+describe('rv179 client', () => {
+  it('C1 an open 1.x detail tab of an owner-bound chat promoted elsewhere', async () => {
+    const promoted: PanelChat = { chatId: 'chat-side-9', remoteSessionId: 'rem-9', cwd: '/tmp/proj', backend: 'kiro-cli', backendDisplay: 'Kiro CLI', ownerSessionId: 'sess-main-1', label: '代码评审', active: true, lastActive: Date.now() - 10_000, turnCount: 2, botId: 'bot-promoted-9' }
+    const source: DetailSource = {
+      ...makeObservable<DetailSnapshot>({ status: 'ready', chat: promoted, entries: [], total: 0, fetchedAt: Date.now() }),
+      refresh: async () => {}, loadMore: async () => {}, loadEntry: async () => ({ seq: 1, kind: 'event' }),
+    }
+    const send = vi.fn(async () => ({}))
+    const view = render(
+      <ChatDetail
+        features={makeObservable({ status: 'ready', features: { chatToolsEnabled: true, rolesEnabled: true, workflowEnabled: true } }) as never}
+        sourceFor={() => source}
+        close={async () => {}}
+        purge={async () => ({})}
+        sendMessage={send as never}
+        steerTurn={vi.fn(async () => ({ queued: true })) as never}
+        promoteChat={vi.fn() as never}
+        openWorkbenchBot={vi.fn()}
+        useTabInfo={() => ({ tab: { contentId: chatAddress(promoted.chatId), visible: true, actions: { close: () => {}, openResource: () => {} } } }) as never}
+        currentSessionId="sess-main-1"
+        t={t}
+      />,
+    )
+    await new Promise(r => setTimeout(r, 50))
+    const composer = view.container.querySelector<HTMLTextAreaElement>('[data-composer-input]')
+    let menu: string[] = []
+    const more = view.container.querySelector('[data-detail-more-actions]')
+    if (more !== null) { fireEvent.click(more); menu = [...view.container.querySelectorAll('[data-menu-item]')].map(e => `${e.getAttribute('data-menu-item')}${(e as HTMLButtonElement).disabled ? '(disabled)' : ''}`) }
+    let sent = false
+    if (composer !== null) {
+      fireEvent.change(composer, { target: { value: '从 1.x 标签页继续' } })
+      const submit = view.container.querySelector<HTMLButtonElement>('[data-composer-submit]')
+      if (submit !== null) fireEvent.click(submit)
+      await new Promise(r => setTimeout(r, 50))
+      sent = send.mock.calls.length > 0
+    }
+    const text = view.container.textContent ?? ''
+    __wf('/tmp/d179/probe-client.txt', JSON.stringify({ composerShown: composer !== null, sentThrough1x: sent, menu, mentionsBot: /Bot 工作台|已升级|已是 Bot/.test(text) }) + '\n')
+    view.unmount()
+  })
+})
