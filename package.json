@@ -23,6 +23,7 @@
     "icon.svg",
     "locale/*.json",
     "docs",
+    "!docs/user-guide/*.mp4",
     "!docs/design/ux-shots-*/**",
     "!docs/design/D103-shots/**",
     "skills",

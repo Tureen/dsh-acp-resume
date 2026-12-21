@@ -2,6 +2,11 @@
 
 [简体中文](README.md)
 
+https://github.com/user-attachments/assets/ffd7376f-8876-4bb4-8b6e-ce3f5756d2fe
+
+> 🎬 **80-second trailer** (plays inline above; offline copy [docs/user-guide/promo.mp4](docs/user-guide/promo.mp4)): 1.0 ACP beside the main chat · Leader dispatch · Dispatcher / 2.0 Bot Groups · approval handoff · three runtimes · same group across three environments.
+> 📖 **User guide**: [docs/user-guide/index.html](docs/user-guide/index.html) (single offline file · 20 scenarios · 6 demo clips).
+
 **Bot Groups for DeepSeek Harness (DSH >= 0.3.0)** — create persistent ACP Bots with dedicated workspaces and tiered long-term memory, collaborate in a single-stream group room with `@mentions`, approval-gated handoffs, and a fixed right-rail Shared Domain (tasks, tiered boards, memory), and jump into any Bot's Focus Direct View on demand.
 
 Powered underneath by a cross-process resumable ACP session pool (`session/load` / Codex `thread/resume`). **Starting in 2.0.0, Bot Groups is the sole primary maintained surface**; 1.x main-chat dispatch tools, ACP Dispatcher preset, and workspace role workflows remain available as runtime foundation and legacy compatibility.

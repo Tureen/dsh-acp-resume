@@ -2,7 +2,9 @@
 
 [English](README.en.md)
 
-> 🎬 **80 秒宣传片**：[docs/user-guide/promo.mp4](docs/user-guide/promo.mp4)（1.0 主对话旁 ACP · Leader 分派 · Dispatcher / 2.0 Bot 群组 · 拍板交接 / 灵基三档模式 · 三环境同群验证）
+https://github.com/user-attachments/assets/ffd7376f-8876-4bb4-8b6e-ce3f5756d2fe
+
+> 🎬 **80 秒宣传片**（上方内嵌播放；离线版 [docs/user-guide/promo.mp4](docs/user-guide/promo.mp4)）——1.0 主对话旁 ACP · Leader 分派 · Dispatcher / 2.0 Bot 群组 · 拍板交接 / 灵基三档模式 · 三环境同群验证）
 > 📖 **使用说明**：[docs/user-guide/index.html](docs/user-guide/index.html)（单文件离线可开 · 20 个场景 · 6 段演示视频）
 
 **DeepSeek Harness（DSH）的 Bot 群组正式版**——在左侧栏直接创建绑定各自工作区与长期记忆的持久 Bot，拉进同一个群房间用 `@` 协作、看共享域（工作事项 / 分层黑板 / 长期记忆）、在右栏「待你拍板」一键批准交接，并随时切入单个 Bot 的专注直聊。
