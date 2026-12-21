@@ -29,6 +29,7 @@ import type { FollowTurn } from './live-source.ts'
 import type { LiveFrame } from '../live-buffer.ts'
 import { panelActionError, panelChatActionError } from './chats-source.ts'
 import { WorkbenchErrorBanner } from './workbench-error.tsx'
+import { PromoteChatModal } from './WorkbenchModals.tsx'
 import { PanelFeatureGate } from './PanelFeatureGate.tsx'
 import { parseChatAddress } from './chat-address.ts'
 import { chatDraftKey, readComposerDraft, writeComposerDraft } from './draft-storage.ts'
@@ -3215,7 +3216,10 @@ export function ChatDetailBody({
       </div>
       {!readOnly && chat !== undefined && (sendMessage !== undefined || steerTurn !== undefined) && (
         (currentSessionId !== undefined && chat.ownerSessionId === currentSessionId)
-        || (allowStandaloneDirect && chat.direct === true && (chat.ownerSessionId === undefined || chat.ownerSessionId.trim() === ''))
+        || (allowStandaloneDirect && (
+          (chat.direct === true && (chat.ownerSessionId === undefined || chat.ownerSessionId.trim() === ''))
+          || (chat.botId !== undefined && chat.botId !== '')
+        ))
       ) ? (
         <DetailComposer
           chatId={chatId}
@@ -3299,7 +3303,7 @@ export function ChatDetailBody({
  * @param props - the data-source factory, commands, the tab-info hook, and copy.
  * @returns the detail body.
  */
-export function ChatDetail({ useTabInfo, features, sourceFor, settings, currentSessionId, sendMessage, steerTurn, openSession, close, purge, followTurn, t }: ChatDetailProps): ReactNode {
+export function ChatDetail({ useTabInfo, features, sourceFor, settings, currentSessionId, sendMessage, steerTurn, openSession, close, purge, promoteChat, openWorkbenchBot, followTurn, t }: ChatDetailProps): ReactNode {
   const { tab } = useTabInfo()
   const chatId = parseChatAddress(tab.contentId)
   if (chatId === undefined) {
@@ -3313,11 +3317,147 @@ export function ChatDetail({ useTabInfo, features, sourceFor, settings, currentS
       }
     : undefined
   return <PanelFeatureGate source={features} t={t}>{() =>
-    <ChatDetailBody key={chatId} chatId={chatId} source={sourceFor(chatId)} tabSignal={tab.signal} tabVisible={tabVisible} follow={tabVisible ? followTurn : undefined} settings={settings}
-      currentSessionId={currentSessionId} sendMessage={sendMessage} steerTurn={steerTurn} openSession={openSession} close={close} purge={purge}
+    <ChatDetailTabInner
+      chatId={chatId}
+      source={sourceFor(chatId)}
+      tabSignal={tab.signal}
+      tabVisible={tabVisible}
+      follow={tabVisible ? followTurn : undefined}
+      settings={settings}
+      currentSessionId={currentSessionId}
+      sendMessage={sendMessage}
+      steerTurn={steerTurn}
+      openSession={openSession}
+      close={close}
+      purge={purge}
+      promoteChat={promoteChat}
+      openWorkbenchBot={openWorkbenchBot}
       onOpenSidebarFile={openSidebarFile}
-      closeTab={() => { tab.actions.close() }} t={t} />
+      closeTab={() => { tab.actions.close() }}
+      t={t}
+    />
   }</PanelFeatureGate>
+}
+
+function ChatDetailTabInner({
+  chatId,
+  source,
+  tabSignal,
+  tabVisible,
+  follow,
+  settings,
+  currentSessionId,
+  sendMessage,
+  steerTurn,
+  openSession,
+  close,
+  purge,
+  promoteChat,
+  openWorkbenchBot,
+  onOpenSidebarFile,
+  closeTab,
+  t,
+}: {
+  readonly chatId: string
+  readonly source: DetailSource
+  readonly tabSignal?: AbortSignal
+  readonly tabVisible: boolean
+  readonly follow?: FollowTurn
+  readonly settings?: ChatSettingsActions
+  readonly currentSessionId?: string
+  readonly sendMessage?: ChatDetailInjected['sendMessage']
+  readonly steerTurn?: ChatDetailInjected['steerTurn']
+  readonly openSession?: ChatDetailInjected['openSession']
+  readonly close: ChatDetailInjected['close']
+  readonly purge: ChatDetailInjected['purge']
+  readonly promoteChat?: ChatDetailInjected['promoteChat']
+  readonly openWorkbenchBot?: ChatDetailInjected['openWorkbenchBot']
+  readonly onOpenSidebarFile?: (absPath: string) => void
+  readonly closeTab: () => void
+  readonly t: PanelTranslate
+}): ReactNode {
+  const [promoteOpen, setPromoteOpen] = useState(false)
+  const [promotedToast, setPromotedToast] = useState<{ readonly botId: string; readonly chatId: string; readonly name: string } | undefined>(undefined)
+  const snap = useSyncExternalStore(source.subscribe, source.getSnapshot)
+  const chat = snap.chat
+  const canPromote = promoteChat !== undefined && chat !== undefined && (chat.botId === undefined || chat.botId === '')
+  const extraMenuEntries = useMemo<readonly MenuEntry[] | undefined>(() => (
+    canPromote ? [{ id: 'promote-to-bot', label: t('promoteChatMenu') }] : undefined
+  ), [canPromote, t])
+  const handleExtraSelect = useCallback((id: string) => {
+    if (id === 'promote-to-bot') setPromoteOpen(true)
+  }, [])
+  const promotedBanner = promotedToast !== undefined ? (
+    <div
+      role="status"
+      data-promote-success-banner=""
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 8,
+        flexWrap: 'wrap',
+        marginTop: 6,
+        padding: '6px 10px',
+        borderRadius: 8,
+        border: '0.5px solid var(--dsw-alias-border-l2)',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        fontSize: FONT_SIZE_SMALL,
+        color: 'var(--dsw-alias-label-primary)',
+      }}
+    >
+      <span>{t('promoteChatSuccessToast', { name: promotedToast.name })}</span>
+      {openWorkbenchBot !== undefined ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          style={GHOST_LINK_STYLE}
+          data-promote-open-workbench=""
+          onClick={() => { openWorkbenchBot(promotedToast.botId, promotedToast.chatId) }}
+        >
+          {t('promoteChatGoWorkbench')}
+        </Button>
+      ) : null}
+    </div>
+  ) : undefined
+  return (
+    <>
+      <ChatDetailBody
+        key={chatId}
+        chatId={chatId}
+        source={source}
+        tabSignal={tabSignal}
+        tabVisible={tabVisible}
+        follow={follow}
+        settings={settings}
+        currentSessionId={currentSessionId}
+        sendMessage={sendMessage}
+        steerTurn={steerTurn}
+        openSession={openSession}
+        close={close}
+        purge={purge}
+        extraMenuEntries={extraMenuEntries}
+        onExtraMenuSelect={handleExtraSelect}
+        headerSubbar={promotedBanner}
+        onOpenSidebarFile={onOpenSidebarFile}
+        closeTab={closeTab}
+        t={t}
+      />
+      {promoteChat !== undefined ? (
+        <PromoteChatModal
+          open={promoteOpen}
+          chat={chat}
+          onPromote={async (targetId, input) => {
+            const res = await promoteChat(targetId, input)
+            setPromotedToast({ botId: res.bot.id, chatId: res.chat.chatId, name: res.bot.name })
+            void source.refresh()
+          }}
+          onClose={() => { setPromoteOpen(false) }}
+          t={t}
+        />
+      ) : null}
+    </>
+  )
 }
 
 /** No-op subscription used by {@link ChatDetailTitleText} while its tab is hidden, avoiding background polling (D77). */

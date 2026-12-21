@@ -153,6 +153,27 @@ export interface PanelChat {
   readonly queuedDrop?: PanelQueuedDropNotice
 }
 
+/** Provenance metadata recorded when a legacy 1.x ACP chat is promoted in place to a Bot (D178). */
+export interface PanelBotPromotedFrom {
+  readonly chatId: string
+  readonly label?: string
+  readonly at: number
+}
+
+/** Input for in-place ACP chat promotion (`acpResume/promoteChatToBot`, D178). */
+export interface PanelPromoteChatInput {
+  readonly name: string
+  readonly purpose?: string
+  readonly avatar?: string
+}
+
+/** Result returned by `acpResume/promoteChatToBot` (D178). */
+export interface PanelPromoteChatResult {
+  readonly bot: PanelBotProfile
+  readonly chat: PanelChat
+  readonly unboundRole?: string
+}
+
 /** Persistent workbench Bot profile (D100 / 1.9.3; structural twin of `BotProfile`). */
 export interface PanelBotProfile {
   readonly id: string
@@ -167,6 +188,8 @@ export interface PanelBotProfile {
   readonly avatar?: string
   /** Source Bot id when this Bot was forked into a new group (D106). */
   readonly forkedFrom?: string
+  /** Source 1.x ACP chat metadata when this Bot was promoted in place (D178). */
+  readonly promotedFrom?: PanelBotPromotedFrom
   readonly createdAt: number
   readonly updatedAt: number
 }
@@ -810,6 +833,10 @@ export interface ChatDetailInjected {
   readonly openSession?: (sessionId: string) => void
   readonly close: (chatId: string) => Promise<void>
   readonly purge: (chatId: string, remote?: boolean) => Promise<{ readonly remote?: 'deleted' | 'already-gone' }>
+  /** Promote this 1.x ACP chat in place to a persistent Bot (D178). */
+  readonly promoteChat?: (chatId: string, input: PanelPromoteChatInput) => Promise<PanelPromoteChatResult>
+  /** Jump directly to the Bot Groups workbench and select the promoted Bot (D178). */
+  readonly openWorkbenchBot?: (botId: string, chatId: string) => void
 }
 
 /** What the slot registration injects (before the renderer binds `hooks`). */
@@ -914,4 +941,8 @@ export interface ChatsPanelInjected {
   readonly selectTeam?: (teamId: string) => Promise<void>
   /** Switch a fallen-back blank session back to ACP Dispatcher via DSH's `agentPresets.select` (D60). */
   readonly restoreDispatcher?: () => Promise<void>
+  /** Promote a 1.x ACP chat in place to a persistent Bot (D178). */
+  readonly promoteChat?: (chatId: string, input: PanelPromoteChatInput) => Promise<PanelPromoteChatResult>
+  /** Jump directly to the Bot Groups workbench and select the promoted Bot (D178). */
+  readonly openWorkbenchBot?: (botId: string, chatId: string) => void
 }

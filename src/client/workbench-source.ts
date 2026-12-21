@@ -52,6 +52,9 @@ export function botEqual(a: PanelBotProfile, b: PanelBotProfile): boolean {
     && a.defaultCwd === b.defaultCwd
     && a.avatar === b.avatar
     && a.forkedFrom === b.forkedFrom
+    && a.promotedFrom?.chatId === b.promotedFrom?.chatId
+    && a.promotedFrom?.label === b.promotedFrom?.label
+    && a.promotedFrom?.at === b.promotedFrom?.at
     && a.createdAt === b.createdAt
     && a.updatedAt === b.updatedAt
 }

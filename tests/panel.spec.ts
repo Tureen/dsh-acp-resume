@@ -107,7 +107,7 @@ describe('AcpResumePanelService', () => {
     const { panel } = await mountPanel(pool)
     expect(panel.typertRemote.namespace).toBe('acpResume')
     expect(remoteMethods(panel).map(m => m.exportName ?? m.method).sort()).toEqual([
-      'backends', 'chatOptions', 'checkBackends', 'close', 'list', 'presetStatus', 'purge', 'restartBackendService', 'restoreDispatcher',
+      'backends', 'chatOptions', 'checkBackends', 'close', 'list', 'presetStatus', 'promoteChatToBot', 'purge', 'restartBackendService', 'restoreDispatcher',
       'send', 'setChatEffort', 'setChatModel', 'setTeam', 'start', 'steer', 'teamRoles', 'teamState', 'turn', 'turns', 'usage', 'watch',
       'workbenchAckQueuedDrop', 'workbenchAddGroupBot', 'workbenchAddGroupMember', 'workbenchAppendBotMemory', 'workbenchApproveHandoff', 'workbenchBackendOptions', 'workbenchCancelQueued', 'workbenchChatOptions',
       'workbenchClearGroupBoard', 'workbenchClose', 'workbenchCreateBot', 'workbenchCreateGroup',

@@ -64,6 +64,8 @@ export interface TeamChatLike {
   readonly active: boolean
   readonly lastActive: number
   readonly ownerSessionId?: string
+  /** Persistent Bot id when this chat has been promoted to a Bot (D178); excluded from 1.x sidebar lists. */
+  readonly botId?: string
   readonly role?: string
   /** Bound team id in the owner's roster (D57); absent normalizes to `'default'`. */
   readonly team?: string
@@ -215,7 +217,11 @@ export function partitionOwnerChats<T extends TeamChatLike>(
   if (currentSessionId === undefined || currentSessionId === '') {
     return { visible: [], team: [], activeStandalone: [], releasedStandalone: [] }
   }
-  const visible = chats.filter(chat => chat.ownerSessionId === currentSessionId)
+  // D178: Exclude chats promoted to persistent Bots (`botId` set) so a chatId never appears in both 1.x sidebar and Bot workbench.
+  const visible = chats.filter(chat =>
+    chat.ownerSessionId === currentSessionId
+    && (chat.botId === undefined || chat.botId === ''),
+  )
   const team: T[] = []
   const activeStandalone: T[] = []
   const releasedStandalone: T[] = []

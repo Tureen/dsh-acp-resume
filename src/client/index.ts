@@ -15,9 +15,9 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { ChatsPanel, shortChatId } from './ChatsPanel.tsx'
-import { registerWorkbenchShortcut, type WorkbenchLayoutFace, type WorkbenchShortcutsFace } from './AcpWorkbenchEntry.tsx'
+import { openWorkbench, registerWorkbenchShortcut, type WorkbenchLayoutFace, type WorkbenchShortcutsFace } from './AcpWorkbenchEntry.tsx'
 import { DirectChatGuideEntry, DirectChatTabStarter, type DirectChatGuideInjected } from './DirectChatLauncher.tsx'
-import { openOwnerSession, registerMainMonitor } from './MainMonitor.tsx'
+import { openOwnerSession, registerMainMonitor, selectWorkbenchBot } from './MainMonitor.tsx'
 import { openPluginBundleSettings, registerBundleConfig } from './ProfileSettings.tsx'
 import { ChatDetail, ChatDetailTitle } from './ChatDetail.tsx'
 import { CHAT_ADDRESS_PATTERN, parseChatAddress } from './chat-address.ts'
@@ -100,6 +100,19 @@ export function apply(ctx: Context): void {
     scope.effect(() => () => features.dispose(), 'dsh-acp-resume.panel-features')
     const source = new ChatsSource(scope.connection.rpc)
     scope.effect(() => () => { source.dispose() }, 'dsh-acp-resume.panel-source')
+    const workbenchState = new WorkbenchStateSource(scope.connection.rpc)
+    scope.effect(() => () => { workbenchState.dispose() }, 'dsh-acp-resume.workbench-state')
+    const openWorkbenchBot = (botId: string, chatId: string): void => {
+      selectWorkbenchBot(botId, chatId)
+      const layout = scope.get('layout') as WorkbenchLayoutFace | undefined
+      if (layout !== undefined) openWorkbench(layout)
+    }
+    const promoteChat = async (chatId: string, input: import('./face.ts').PanelPromoteChatInput): Promise<import('./face.ts').PanelPromoteChatResult> => {
+      const res = await source.promoteChatToBot(chatId, input)
+      void workbenchState.refresh()
+      void details.get(chatId)?.refresh()
+      return res
+    }
     const backendStatus = new BackendStatusSource(scope.connection.rpc)
     scope.effect(() => () => { backendStatus.dispose() }, 'dsh-acp-resume.backend-status-source')
     // One workflow source per on-screen session (D29); each polls only while its panel is mounted.
@@ -160,6 +173,8 @@ export function apply(ctx: Context): void {
       purge: (chatId, remote) => source.purge(chatId, sessionId, remote),
       selectTeam: teamId => source.setTeam(sessionId, teamId),
       restoreDispatcher: () => source.restoreDispatcher(sessionId),
+      promoteChat,
+      openWorkbenchBot,
     })
     // One source per chat, shared by the tab body and its chip title; each
     // polls only while one of them is mounted.
@@ -259,6 +274,8 @@ export function apply(ctx: Context): void {
       },
       close: chatId => source.close(chatId, sessionId),
       purge: (chatId, remote) => source.purge(chatId, sessionId, remote),
+      promoteChat,
+      openWorkbenchBot,
     })
     const t = scope.locale.bind(PANEL_LOCALE)
     scope.effect(() => scope.locale.register(PANEL_LOCALE, { zh, en }), 'dsh-acp-resume.copy')
@@ -340,8 +357,6 @@ export function apply(ctx: Context): void {
         }
       },
     }
-    const workbenchState = new WorkbenchStateSource(scope.connection.rpc)
-    scope.effect(() => () => { workbenchState.dispose() }, 'dsh-acp-resume.workbench-state')
     const groupRooms = new Map<string, GroupRoomSource>()
     scope.effect(() => () => {
       for (const room of groupRooms.values()) room.dispose()
@@ -471,6 +486,7 @@ export function apply(ctx: Context): void {
           void source.refresh()
           void workbenchState.refresh()
         },
+        promoteChat,
         createGroup: async (input) => {
           const res = await callPanel(scope.connection.rpc, 'workbenchCreateGroup', { input }) as PanelGroupRecord
           void source.refresh()

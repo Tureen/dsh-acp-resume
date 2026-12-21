@@ -2491,6 +2491,7 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
   1. **明确 4 条件归属，撤销 `!busy` 排除**：保留三条产品/安全红线条件（`direct === true`、空 `ownerSessionId` 守 D44/D96/D99 主会话隐私隔离、未归属他组守 D106 单组归属）；撤销 `!this.live.get(entry.chatId)?.busy` 排除——未入组 Bot 无论空闲还是正在运行，首次入组一律直接接管其现有独立直聊 `chatId`。运行中入组时沿用既有 `scheduleMcpRefresh({ revokeNow: false })` → `dirtyMcpChats` 安全机制：当前轮不被打断继续跑完，结算后自动轮换连接并接入群组 MCP 上下文。
   2. **所有入组弹窗透明披露会话处置**：未入组 Bot 入组确认弹窗（`MainMonitor` 与 `GroupSettingsModal`）按状态区分明确文案——空闲接管、运行中直接接管（明示不会新建空白会话、本轮跑完后自动接入群组协作）、无会话新建、跨组 Fork；快速直聊「转为 Bot 并加入组」在 `CreateBotModal` 顶部明示将新建独立 Bot 与全新会话、原快速直聊记录保留不带入。
   3. **注册表纯加法溯源（向后兼容，不碰存量遗留数据）**：`GroupMember` 新增可选字段 `joinedFromChatId` / `joinDisposition`（`'taken-over' | 'created-fresh' | 'forked'`）/ `joinSkipReason`（`'forked-from-group' | 'no-existing-session' | 'owner-bound' | 'non-direct'`），`addGroupBot` 与 `workbenchAddGroupBot` 同步回传；专注直聊顶栏 `⋯` 菜单「查看入组前的对话（只读）」继续展示存量未入组遗留会话及 `joinedFromChatId` 指向的旧会话。
+- **修订（2026-12-21，D178 / 2.3.0）**：第 2 条中快速直聊「转为 Bot」不再走 `CreateBotModal` 新建空白会话，改为复用 `PromoteChatModal` + `promoteChatToBot` 原地升级并保留原上下文（移除旧 `CreateBotModal` 空白会话提示）；带 `ownerSessionId` 的已升级 Bot 调用 `addGroupBot` / `addGroupMember` 改为显式拒绝（`OwnerBoundBotGroupError` / `acp-resume/owner-bound-bot`，「仍关联主会话，暂不可入群」），不再静默新建空白会话。
 
 ### D168 · 插话不支持时降级为显式待发队列（2026-12-18，2.1.12，修订 D6 / D100 / D157 / D158）
 - **依据**：详见设计文档 `docs/design/D168-QUEUED-STEER-FALLBACK.md`；五项设计决策经用户授权由主设计拍板。
@@ -2548,3 +2549,12 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
   - **M2 排队分支前清暂缓**：`postToGroupRoom` 中清空 `draftDeferredHandoffsByGroup` 与显式 `@` supersede 逻辑前移至队列上限预检之后、`pushQueuedSendInternal` / `immediateTargets.length === 0` 早退之前，确保整条消息降级进入 D168 待发队列时同样取消既有暂缓。
   - **L1–L4 收口**：`hasHandoffRiskCue` 在 NFKC 前剥离 Unicode `Cf` 零宽格式字符（ZWJ/ZWSP/软连字符）；裸「删除」收窄为 `(?:删除|删掉)\s*(?:所有|全部|整个)` 保留保守「清空…」规则；策略唤醒提示词与交接包明确使用 `Policy approval (auto-when-viewing)` / `approved_by: 'policy'`；异步唤醒失败任务回滚遇版本冲突时在 `auto-handoff-failed` 通知追加「（任务已被修改，仍在 `<目标>` 名下）」。
   - **已知限制**：多设备在场区分与长时间无操作 idle 超时留待 2.2.1 迭代。
+
+### D178 · ACP 会话原地升级为 Bot（2026-12-21，2.3.0，修订 D164，补注 D44 / D96 / D100）
+- **依据**：详见定稿设计文档 `docs/design/D178-PROMOTE-ACP-SESSION-TO-BOT.md`。1.x 会话与 2.0 Bot 共用同一套持久化表（`registry.json` 与 `turns/<chatId>.jsonl`），区别仅在是否绑定 `botId`。用户需要将长期积累上下文的 1.x ACP 会话原地升级为 Bot 并在 Bot 工作台持续直聊，同时保持入口收口在 ACP 管理面、Bot 列表默认不展示未升级的 1.x 会话。
+- **决策**：
+  1. **原地升级、零会话重建**：`BotProfile` 纯加法新增 `promotedFrom?: { chatId, label?, at }`；`AcpSessionPool.promoteChatToBot(chatId, { name, purpose })` 经 `Registry.promoteChat` 原子写入 `BotProfile` 与 `entry.botId`（并置 `direct: true`），不调用 `startBotChat`，原 `chatId`、`remoteSessionId`、`cwd`、`backend`、`command/args`、`turns/<chatId>.jsonl` 全部原封不动。
+  2. **三类 1.x 会话均支持、保留主会话隔离边界**：无主 1.x、快速直聊、有主 1.x（含角色派工与伴随直聊）均可升级。有主会话升级后保留 `ownerSessionId` 与 D99 伴随只读桥不吊销；在 D179 明确跨边界治理前，带 `ownerSessionId` 的 Bot 调用 `addGroupBot` / `addGroupMember` 明确拒绝（`OwnerBoundBotGroupError`，`owner-bound`，「仍关联主会话，暂不可入群」），绝不静默新建空白会话。无主已升级 Bot 可正常入组并原地接管原 `chatId`（`taken-over`）。
+  3. **隐藏持久化与 1.x 工具拒认**：无需新建排除表，直接以已落盘的 `entry.botId` 过滤；`partitionOwnerChats` 与 `acp_chat_list` 排除已升级 Bot；`acp_chat_send` / `steer` / `stop` / `close` 拒认并提示前往 Bot 工作台；`roster.removeChat(chatId)` 同步解绑角色使 `acp_team_list` 回到未供给态；升级瞬间在途 `acp_chat_send`/D17 后台任务不被打断，跑完正常回传、下次拒认；运行中 `acp_workflow` 拒绝升级（`workflow-running`）。
+  4. **入口与工作台直聊放行**：升级入口仅放在 ACP 管理面（右侧栏 `ChatsPanel` 卡片 `⋯` 含角色卡、`ChatDetail` 右上角 `⋯`），Bot 工作台不展示未升级 1.x 会话；`panel.workbenchChat` 对 owner 认证的 `botId` 会话放行、`MainMonitor.selectedIsWorkbench` 与 `ChatDetail` 的 `allowStandaloneDirect` 输入框对 `botId` 放行，支持工作台内完整直聊、运行计数与右下角锚点；Bot 顶栏与设置以 `<MetaDot />` 展示升级来源与有主禁入群说明。
+  5. **D164 快速直聊修订**：快速直聊「转为 Bot」统一改为调用 `PromoteChatModal` + `promoteChatToBot` 原地升级。

@@ -33,6 +33,7 @@ import type {
   PanelChat,
   PanelGroupHandoffPolicy,
   PanelGroupRecord,
+  PanelPromoteChatInput,
 } from './face.ts'
 import type { PanelTranslate } from './locales.ts'
 import {
@@ -57,7 +58,7 @@ import {
   WORKBENCH_MODAL_DIALOG_CLASS,
 } from './panel-chrome.tsx'
 import { BOT_AVATAR_EMOJI_PRESETS, BotAvatar } from './bot-avatar.tsx'
-import { formatTurnTimeTitle } from './panel-time.ts'
+import { formatHybridTime, formatTurnTimeTitle } from './panel-time.ts'
 import { shortenDisplayPath } from './path-display.ts'
 
 const MEMORY_MAX_BYTES = 8 * 1024
@@ -1147,6 +1148,8 @@ export interface EligibleGroupCandidate {
   readonly running?: boolean
   /** True when this ungrouped Bot already has a standalone direct session that will be taken over (D164). */
   readonly hasExistingSession?: boolean
+  /** Non-empty when this Bot cannot join a group yet (e.g. D178 owner-bound promoted Bot). */
+  readonly disabledReason?: string
 }
 
 function BotAvatarPicker({
@@ -1271,8 +1274,6 @@ export interface CreateBotModalProps {
   readonly open: boolean
   readonly initialName?: string
   readonly initialCwd?: string
-  /** When opened from "Convert quick direct chat to Bot & add", discloses fresh-session creation (D164). */
-  readonly convertingQuickDirectName?: string
   readonly backendStatus?: BackendStatusSourceFace
   readonly readBackendOptions?: ReadBackendOptionsFn
   readonly pickDirectory?: () => Promise<string | null>
@@ -1295,7 +1296,6 @@ export function CreateBotModal({
   open,
   initialName,
   initialCwd,
-  convertingQuickDirectName,
   backendStatus,
   readBackendOptions,
   pickDirectory,
@@ -1420,22 +1420,6 @@ export function CreateBotModal({
       >
         <div style={styles.modalBody} data-workbench-modal-body="" data-create-bot-modal="">
           <WorkbenchErrorBanner error={error} t={t} />
-          {convertingQuickDirectName !== undefined && convertingQuickDirectName.trim() !== '' ? (
-            <div
-              style={{
-                padding: '8px 10px',
-                borderRadius: 8,
-                border: '0.5px solid var(--dsw-alias-border-l2)',
-                background: 'var(--dsw-alias-bg-layer-1)',
-                fontSize: FONT_SIZE_SMALL,
-                lineHeight: 1.5,
-                color: 'var(--dsw-alias-label-secondary)',
-              }}
-              data-convert-quick-direct-notice=""
-            >
-              {t('workbenchConvertQuickDirectNotice', { name: convertingQuickDirectName })}
-            </div>
-          ) : null}
           <div style={styles.field}>
             <label style={styles.label} htmlFor="acp-create-bot-name">{t('workbenchBotNameLabel')}</label>
             <Input
@@ -1744,7 +1728,8 @@ export function CreateGroupModal({
           ) : (
             <div style={styles.memberList} data-group-candidates="">
               {candidates.map(candidate => {
-                const isChecked = selected.has(candidate.chatId)
+                const isDisabled = candidate.disabledReason !== undefined
+                const isChecked = !isDisabled && selected.has(candidate.chatId)
                 const isHost = isChecked && hostChatId === candidate.chatId
                 return (
                   <PanelCard key={candidate.chatId} style={styles.memberRow} data-group-candidate={candidate.chatId}>
@@ -1752,12 +1737,18 @@ export function CreateGroupModal({
                       <input
                         type="checkbox"
                         aria-label={candidate.name}
+                        disabled={isDisabled}
                         checked={isChecked}
-                        onChange={() => { toggleMember(candidate.chatId) }}
+                        onChange={() => { if (!isDisabled) toggleMember(candidate.chatId) }}
                       />
                       <span style={styles.memberInfo}>
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, flexWrap: 'wrap' }}>
                           <span style={styles.memberName}>{candidate.name}</span>
+                          {isDisabled ? (
+                            <Tag tone="neutral" data-candidate-disabled-reason="">
+                              {candidate.disabledReason}
+                            </Tag>
+                          ) : null}
                           {candidate.otherGroupNames !== undefined && candidate.otherGroupNames.length > 0 ? (
                             <Tag tone="neutral" data-candidate-other-groups="" data-group-candidate-fork="">
                               {t('workbenchCandidateInGroupFork', { groups: candidate.otherGroupNames.join(', ') })}
@@ -2108,6 +2099,36 @@ export function BotSettingsModal({
             </div>
             <p style={styles.hint}>{t('workbenchBotCwdFixedHint')}</p>
           </div>
+          {bot.promotedFrom !== undefined ? (
+            <div style={styles.field} data-bot-promoted-from={bot.promotedFrom.chatId}>
+              <span style={styles.label}>{t('botSettingsOriginLabel')}</span>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  fontSize: FONT_SIZE_SMALL,
+                  color: 'var(--dsw-alias-label-secondary)',
+                }}
+              >
+                <span>
+                  {bot.promotedFrom.label !== undefined && bot.promotedFrom.label.trim() !== ''
+                    ? t('botPromotedFromLabel', { name: bot.promotedFrom.label })
+                    : t('botPromotedFromUnnamed')}
+                </span>
+                <MetaDot style={META_DOT_COMPACT_STYLE} />
+                <span title={formatTurnTimeTitle(t, { at: bot.promotedFrom.at }, Date.now())}>
+                  {formatHybridTime(t, bot.promotedFrom.at, Date.now())}
+                </span>
+                {chat?.ownerSessionId !== undefined && chat.ownerSessionId !== '' ? (
+                  <>
+                    <MetaDot style={META_DOT_COMPACT_STYLE} />
+                    <span data-bot-owner-bound-hint="">{t('botOwnerBoundNoGroup')}</span>
+                  </>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
           {chat !== undefined ? (
             <div style={styles.field} data-bot-session-identity="">
               <span style={styles.label}>{t('botSessionSectionLabel')}</span>
@@ -2702,9 +2723,13 @@ export function GroupSettingsModal({
                     {candidates.map(candidate => (
                       <PanelCard key={candidate.botId} style={styles.memberRow} data-group-candidate={candidate.chatId}>
                         <span style={styles.memberInfo}>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, flexWrap: 'wrap' }}>
                             <span style={styles.memberName}>{candidate.name}</span>
-                            {candidate.alreadyForkedInGroup === true ? (
+                            {candidate.disabledReason !== undefined ? (
+                              <Tag tone="neutral" data-candidate-disabled-reason="">
+                                {candidate.disabledReason}
+                              </Tag>
+                            ) : candidate.alreadyForkedInGroup === true ? (
                               <Tag tone="neutral" data-candidate-already-forked="">
                                 {t('workbenchCandidateAlreadyForked')}
                               </Tag>
@@ -2719,9 +2744,11 @@ export function GroupSettingsModal({
                         <Button
                           size="sm"
                           variant="outline"
-                          disabled={busy}
+                          disabled={busy || candidate.disabledReason !== undefined}
+                          title={candidate.disabledReason}
                           data-group-candidate-add={candidate.botId}
                           onClick={() => {
+                            if (candidate.disabledReason !== undefined) return
                             if (candidate.otherGroupNames !== undefined && candidate.otherGroupNames.length > 0) {
                               setPendingForkCandidate(candidate)
                               return
@@ -2974,6 +3001,191 @@ export function GroupSettingsModal({
           </>
         )}
       />
+    </>
+  )
+}
+
+/** Prefill default Bot name from a 1.x ACP chat (`role ?? label ?? title ?? shortChatId`, D178). */
+export function defaultPromoteChatName(chat: Pick<PanelChat, 'chatId' | 'role' | 'label' | 'title'>): string {
+  const short = chat.chatId.startsWith('chat-') ? `chat-${chat.chatId.slice(5, 13)}` : chat.chatId.slice(0, 8)
+  const raw = (chat.role?.trim() || chat.label?.trim() || chat.title?.trim() || short).replace(/\//g, '-')
+  return Array.from(raw).slice(0, 64).join('')
+}
+
+export interface PromoteChatModalProps {
+  readonly open: boolean
+  readonly chat: PanelChat | undefined
+  readonly onPromote: (chatId: string, input: PanelPromoteChatInput) => Promise<void>
+  readonly onClose: () => void
+  readonly t: PanelTranslate
+}
+
+/**
+ * Official Modal for promoting a 1.x ACP chat IN PLACE to a persistent Bot (D178).
+ * Prefills name from `role ?? label ?? title`, shows finalized explanation & role/owner notes,
+ * and preserves `chatId`, `remoteSessionId`, `cwd`, and full turn history.
+ */
+export function PromoteChatModal({
+  open,
+  chat,
+  onPromote,
+  onClose,
+  t,
+}: PromoteChatModalProps): ReactNode {
+  const [name, setName] = useState('')
+  const [purpose, setPurpose] = useState('')
+  const [avatar, setAvatar] = useState<string | undefined>(undefined)
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState<WorkbenchErrorDisplay | string | undefined>(undefined)
+  const composingRef = useRef(false)
+
+  useEffect(() => {
+    if (!open || chat === undefined) return
+    setName(defaultPromoteChatName(chat))
+    setPurpose('')
+    setAvatar(undefined)
+    setError(undefined)
+    setSubmitting(false)
+  }, [open, chat?.chatId])
+
+  const submit = useCallback(async () => {
+    if (chat === undefined || submitting) return
+    const trimmed = name.trim()
+    if (trimmed === '' || Array.from(trimmed).length > 64) {
+      setError(t('workbenchInvalidName'))
+      return
+    }
+    setSubmitting(true)
+    setError(undefined)
+    try {
+      await onPromote(chat.chatId, {
+        name: trimmed,
+        ...(purpose.trim() === '' ? {} : { purpose: purpose.trim() }),
+        ...(avatar === undefined ? {} : { avatar }),
+      })
+      onClose()
+    } catch (err: unknown) {
+      setError(formatWorkbenchError(err, t))
+    } finally {
+      setSubmitting(false)
+    }
+  }, [avatar, chat, name, onClose, onPromote, purpose, submitting, t])
+
+  if (chat === undefined) return null
+  const hasRole = chat.role !== undefined && chat.role.trim() !== ''
+  const hasOwner = chat.ownerSessionId !== undefined && chat.ownerSessionId.trim() !== ''
+  const turnsCount = chat.turnCount ?? 0
+
+  return (
+    <>
+      {open ? <MarkdownCompactStyle /> : null}
+      <Modal
+        open={open}
+        onClose={onClose}
+        title={t('promoteChatModalTitle')}
+        closeLabel={t('dismiss')}
+        className={WORKBENCH_MODAL_DIALOG_CLASS}
+        contentClassName={WORKBENCH_MODAL_CONTENT_CLASS}
+        footer={(
+          <>
+            <Button variant="outline" disabled={submitting} onClick={onClose}>{t('cancel')}</Button>
+            <Button
+              variant="primary"
+              disabled={submitting || name.trim() === ''}
+              data-promote-chat-submit=""
+              onClick={() => { void submit() }}
+            >
+              {submitting ? t('promoteChatModalSubmitting') : t('promoteChatModalSubmit')}
+            </Button>
+          </>
+        )}
+      >
+        <div style={styles.modalBody} data-workbench-modal-body="" data-promote-chat-modal={chat.chatId}>
+          <WorkbenchErrorBanner error={error} t={t} />
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+              padding: '9px 11px',
+              borderRadius: 8,
+              border: '0.5px solid var(--dsw-alias-border-l2)',
+              background: 'var(--dsw-alias-bg-layer-1)',
+              fontSize: FONT_SIZE_SMALL,
+              lineHeight: 1.5,
+              color: 'var(--dsw-alias-label-secondary)',
+            }}
+            data-promote-chat-desc=""
+          >
+            <span>{t('promoteChatModalDesc')}</span>
+            {hasRole ? (
+              <span data-promote-chat-role-note="" style={{ color: 'var(--dsw-alias-label-primary)' }}>
+                {t('promoteChatModalRoleNote', { role: chat.role! })}
+              </span>
+            ) : null}
+            {hasOwner ? (
+              <span data-promote-chat-owner-note="" style={{ color: 'var(--dsw-alias-state-warn-primary)' }}>
+                {t('promoteChatModalOwnerNote')}
+              </span>
+            ) : null}
+          </div>
+          <div style={styles.field}>
+            <label style={styles.label} htmlFor="acp-promote-bot-name">{t('workbenchBotNameLabel')}</label>
+            <Input
+              id="acp-promote-bot-name"
+              data-modal-autofocus=""
+              data-promote-bot-name-input=""
+              value={name}
+              maxLength={64}
+              placeholder={t('workbenchBotNamePlaceholder')}
+              onCompositionStart={() => { composingRef.current = true }}
+              onCompositionEnd={() => { composingRef.current = false }}
+              onChange={e => { setName(e.target.value); if (error !== undefined) setError(undefined) }}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !composingRef.current && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                  e.preventDefault()
+                  void submit()
+                }
+              }}
+            />
+          </div>
+          <BotAvatarPicker seed={chat.chatId} name={name || chat.chatId} value={avatar} onChange={setAvatar} t={t} />
+          <div style={styles.field}>
+            <label style={styles.label} htmlFor="acp-promote-bot-purpose">{t('workbenchBotPurposeLabel')}</label>
+            <textarea
+              id="acp-promote-bot-purpose"
+              rows={3}
+              style={styles.textarea}
+              data-promote-bot-purpose-input=""
+              value={purpose}
+              placeholder={t('workbenchBotPurposePlaceholder')}
+              onChange={e => { setPurpose(e.target.value) }}
+            />
+          </div>
+          <div style={styles.field} data-promote-chat-preserved="">
+            <span style={styles.label}>{t('promoteChatModalContextLabel')}</span>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                fontSize: FONT_SIZE_SMALL,
+                color: 'var(--dsw-alias-label-secondary)',
+              }}
+            >
+              <span title={chat.cwd}>{shortenDisplayPath(chat.cwd)}</span>
+              {chat.backendDisplay !== undefined || chat.backend !== undefined ? (
+                <>
+                  <MetaDot style={META_DOT_COMPACT_STYLE} />
+                  <span>{chat.backendDisplay ?? chat.backend}</span>
+                </>
+              ) : null}
+              <MetaDot style={META_DOT_COMPACT_STYLE} />
+              <span>{t('promoteChatModalTurns', { count: turnsCount })}</span>
+            </div>
+          </div>
+        </div>
+      </Modal>
     </>
   )
 }

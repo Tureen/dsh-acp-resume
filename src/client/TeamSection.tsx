@@ -78,6 +78,8 @@ export interface TeamSectionProps {
   readonly onDelete: (chat: PanelChat) => void
   /** Delete with the remote session (D54); the item shows only when the backend declared `session/delete`. */
   readonly onDeleteRemote: (chat: PanelChat) => void
+  /** Promote this 1.x ACP chat in place to a persistent Bot (D178). */
+  readonly onPromote?: (chat: PanelChat) => void
   /** The panel tab is visible (D55); false pauses the role cards' animations. Defaults to `true`. */
   readonly animationsOn?: boolean
   readonly t: PanelTranslate
@@ -192,7 +194,7 @@ function teamTag(state: TeamCardState, stopReason: string | undefined, freshSess
  * (when running) or single-line conclusion/idle hint (when settled/idle). No
  * standalone "已释放" line and no inline ChatSettings (moved to ChatDetail).
  */
-export function TeamRoleCard({ chat, teamName, now, pending, onOpen, onRelease, onDelete, onDeleteRemote, animationsOn, t }: {
+export function TeamRoleCard({ chat, teamName, now, pending, onOpen, onRelease, onDelete, onDeleteRemote, onPromote, animationsOn, t }: {
   readonly chat: PanelChat
   readonly teamName: string
   readonly now: number
@@ -202,6 +204,8 @@ export function TeamRoleCard({ chat, teamName, now, pending, onOpen, onRelease, 
   readonly onDelete: (chat: PanelChat) => void
   /** Delete with the remote session (D54); the item shows only when the backend declared `session/delete`. */
   readonly onDeleteRemote: (chat: PanelChat) => void
+  /** Promote this 1.x ACP chat in place to a persistent Bot (D178). */
+  readonly onPromote?: (chat: PanelChat) => void
   readonly animationsOn: boolean
   readonly t: PanelTranslate
 }): ReactNode {
@@ -216,6 +220,7 @@ export function TeamRoleCard({ chat, teamName, now, pending, onOpen, onRelease, 
   const roleName = chat.role ?? chat.label ?? short
   const owner = shortOwner(chat.ownerSessionId)
   const menuItems: MenuEntry[] = [
+    ...(onPromote !== undefined && chat.botId === undefined ? [{ id: 'promote', label: t('promoteChatMenu'), disabled: pending }] : []),
     { id: 'release', label: t(chat.inFlight !== undefined ? 'stopTurn' : 'releaseProcess'), disabled: pending || !chat.active },
     { type: 'separator', id: 'sep' },
     { id: 'delete', label: t('deleteRecord'), disabled: pending, danger: true },
@@ -292,7 +297,8 @@ export function TeamRoleCard({ chat, teamName, now, pending, onOpen, onRelease, 
               items={menuItems}
               onSelect={(id) => {
                 setMenuOpen(false)
-                if (id === 'release') onRelease(chat)
+                if (id === 'promote') onPromote?.(chat)
+                else if (id === 'release') onRelease(chat)
                 else if (id === 'delete') onDelete(chat)
                 else if (id === 'delete-remote') onDeleteRemote(chat)
               }}
@@ -381,6 +387,7 @@ export function TeamSection({
   onRelease,
   onDelete,
   onDeleteRemote,
+  onPromote,
   animationsOn = true,
   t,
 }: TeamSectionProps): ReactNode {
@@ -516,6 +523,7 @@ export function TeamSection({
               onRelease={onRelease}
               onDelete={onDelete}
               onDeleteRemote={onDeleteRemote}
+              onPromote={onPromote}
               animationsOn={animationsOn}
               t={t}
             />
