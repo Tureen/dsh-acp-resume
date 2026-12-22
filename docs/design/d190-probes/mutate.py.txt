@@ -1,0 +1,52 @@
+import os, subprocess, sys, json, re
+R='/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-230/'
+P='src/pool.ts'; B='src/bot-group-store.ts'; T='src/group-tasks.ts'; GB='src/group-boards.ts'; PN='src/panel.ts'; GR='src/client/GroupRoomView.tsx'; SD='src/client/SharedDomainPanel.tsx'
+M={
+ 'ag-first-turn-off': (P, "const shouldInjectAgreements = (!hasPriorTurn && group.groupRules !== undefined) || rulesChanged", "const shouldInjectAgreements = rulesChanged"),
+ 'ag-restart-fallback-off': (P, "          : (hasPriorTurn && rulesVersion > 0 && rulesVersion > this.lastPromptAt(chatId, entry))", "          : false"),
+ 'ag-cleared-off': (P, "            cleared: group.groupRules === undefined && rulesChanged,", "            cleared: false,"),
+ 'ag-version-not-set': (P, "        this.lastGroupRulesVersionByChat.set(chatId, rulesVersion)\n", ""),
+ 'rules-bump-always': (P, "          if (normalizedRules !== existing.groupRules) {", "          if (true) {"),
+ 'rules-limit-off': (P, "          assertGroupRulesByteLimit(normalizedRules)\n", ""),
+ 'pin-strip-off': (B, "      && (/^↩\\s*(?:回复你的提问|Replying to your question)\\s*[:：]/.test(firstLine))", "      && false"),
+ 'pin-dedupe-off': (B, "    if (existingLines.includes(canonicalEntry)) {", "    if (false) {"),
+ 'registry-drops-rules': (P, "  const groupRules = rawGroupRules !== '' && Buffer.byteLength(rawGroupRules, 'utf8') <= GROUP_RULES_MAX_BYTES", "  const groupRules = false && rawGroupRules !== '' && Buffer.byteLength(rawGroupRules, 'utf8') <= GROUP_RULES_MAX_BYTES"),
+ 'pin-owner-check-off': (PN, "  workbenchPinGroupRule(groupId: string, text: string): GroupRecord {\n    this.requireOwnerPrincipal()\n", "  workbenchPinGroupRule(groupId: string, text: string): GroupRecord {\n"),
+ 'cycle-walk-off': (T, "  while (cur.status === 'blocked' && cur.blockedOn !== undefined && cur.blockedOn.trim() !== '') {", "  while (false) {"),
+ 'cycle-title-off': (T, "      ?? activeTasks.find(t => t.id !== excludeId && t.title.trim().toLowerCase() === refLower)\n", "\n"),
+ 'cycle-create-off': (T, "    if (status === 'blocked') {\n      assertNoPrerequisiteCycle(id, input.title, input.blockedOn, file.tasks)\n    }\n", ""),
+ 'cycle-self-title-off': (T, "  if (lower === taskId.toLowerCase() || lower === taskTitle.trim().toLowerCase()) {\n    throw new MainContextArgError(`task ${taskId} cannot depend on itself via blockedOn`)", "  if (lower === taskId.toLowerCase()) {\n    throw new MainContextArgError(`task ${taskId} cannot depend on itself via blockedOn`)"),
+ 'fresh-count-all': (P, "            userPostSeqs: roomEntries.filter(e => e.kind === 'post').map(e => e.seq),\n          }\n          return { text: formatListBoards(", "            userPostSeqs: roomEntries.map(e => e.seq),\n          }\n          return { text: formatListBoards("),
+ 'fresh-current-uses-board-seq': (GB, "  const currentSourceSeq = current?.sourcePostSeq ?? board.sourcePostSeq", "  const currentSourceSeq = board.sourcePostSeq"),
+ 'ui-pin-on-handoff': (GR, "{onPinGroupRule !== undefined && !pending && !isHandoff && displayText !== '' ? (", "{onPinGroupRule !== undefined && !pending && displayText !== '' ? ("),
+ 'ui-rules-open-default': (SD, "  const [groupRulesOpen, setGroupRulesOpen] = useState(false)", "  const [groupRulesOpen, setGroupRulesOpen] = useState(true)"),
+}
+TESTS=['tests/d189-shared-domain-evolution.spec.tsx','tests/d101-shared-domain.spec.ts','tests/d101-shared-domain-ui.spec.tsx','tests/d108-tiered-board.spec.ts','tests/d159-mcp-failure-reduction.spec.ts','tests/d160-reverify-fixes.spec.tsx','tests/panel.spec.ts','tests/d101-links-ux.spec.tsx']
+mode=os.environ.get('MODE','suite')
+env=dict(os.environ, PATH='/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin:'+os.environ['PATH'])
+norm=lambda s: re.sub(r'(ho|chat|grp|bot|rem)-[0-9a-f-]+|\d{13}|"(at|updatedAt)":\d+','X',s)
+for name in (sys.argv[1:] or list(M)):
+    path, old, new = M[name]; fp=R+path; orig=open(fp,encoding='utf-8').read()
+    if orig.count(old)!=1: print(name,'PATTERN',orig.count(old), flush=True); continue
+    try:
+        open(fp,'w',encoding='utf-8').write(orig.replace(old,new))
+        if mode=='probe':
+            try: os.remove('/tmp/d190/probe-m.txt')
+            except FileNotFoundError: pass
+            pf=R+'tests/rv190-probes.spec.tsx'
+            subprocess.run(['sed','-i','','s#/tmp/d190/probe.txt#/tmp/d190/probe-m.txt#',pf])
+            subprocess.run(['./node_modules/.bin/vitest','run','tests/rv190-probes.spec.tsx','-t','rv190'],cwd=R,env=env,capture_output=True,text=True,timeout=300)
+            subprocess.run(['sed','-i','','s#/tmp/d190/probe-m.txt#/tmp/d190/probe.txt#',pf])
+            base={l.split(' ')[0]:norm(l) for l in open('/tmp/d190/probe.txt') if re.match(r'^[A-Z]\d ',l)}
+            got={l.split(' ')[0]:norm(l) for l in open('/tmp/d190/probe-m.txt')} if os.path.exists('/tmp/d190/probe-m.txt') else {}
+            print(name,'PROBE-DIFF',[k for k in base if base[k]!=got.get(k)], flush=True); continue
+        if mode=='full':
+            try: os.remove('/var/folders/28/5k8qmyzd7ndgj1z4bjtrcbgh0000gp/T/groups/grp-toolhub.jsonl')
+            except FileNotFoundError: pass
+            args=['./node_modules/.bin/vitest','run','--exclude','tests/rv190-*']
+        else:
+            args=['./node_modules/.bin/vitest','run',*TESTS]
+        r=subprocess.run(args,cwd=R,env=env,capture_output=True,text=True,timeout=1500)
+        print(('FULL ' if mode=='full' else '')+name, 'KILLED' if r.returncode!=0 else 'SURVIVED', flush=True)
+    finally:
+        open(fp,'w',encoding='utf-8').write(orig)

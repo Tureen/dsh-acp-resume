@@ -1,0 +1,48 @@
+# probes (d230 @ ab04b21): real pool + real MainContextBridge HTTP, fake connect (d182 harness); prompts captured per remote session; agreements detected by resource uri dsh://group/<id>/agreements
+G1 {"rec":["一:R1","二:-","三:R2","四:-","五:CLEARED","六:-","B一:-"],"renameKeepsVersion":true}
+G2 {"rules-then-standalone":{"join":"taken-over","sameChat":true,"firstGroupTurn":"-","secondGroupTurn":"-"},"standalone-then-rules":{"join":"taken-over","sameChat":true,"firstGroupTurn":"R1","secondGroupTurn":"-"}}
+G3 {"firstTurn":{"agreements":true,"profile":false},"afterReset":{"newSid":"rem-3","agreements":false,"profile":false}}
+G4 {"beforeRestart":"R1","afterRestartUnchanged":"-","afterRestartChanged":"R2","persisted":"规则 R2"}
+G5 {"edges":["A→B:auto"],"bGotAgreements":"R1"}
+G6 {"guestUpdate":"ERR acp-resume/workbench-forbidden acp-resume: workbench action requires an authenticated owner","guestPin":"ERR acp-resume/workbench-forbidden acp-resume: workbench action requires an authenticated owner","pinAsk":["OK","- 用方案二"],"pinDup":["OK",true],"pinCRLFctrl":["OK","- 用方案二\n- 第一行 第二行"],"pinWithMention":["OK","- 用方案二\n- 第一行 第二行\n- @A ↩ 回复你的提问: 问题Q 答案Z"],"ascii2048":"OK","ascii2049":"ERR  acp-resume: group rules (2049 bytes) exceed the 2048-byte li","cjk682":"OK","cjk683":"ERR  acp-resume: group rules (2049 bytes) exceed the 2048-byte li","pinOverflow":["ERR gateway/bad-request acp-resume: group rules (2055 bytes) exceed the 2048-byte li",680],"panelBadType":"ERR gateway/bad-request acp-resume: groupRules must be a string or null","groupToolCount":16,"botPinTool":"unknown tool: pin_group_rule","botBoardRules":"unexpected parameter \"groupRules\"","noWake":true,"aStillLive":true}
+B1 {"roomLatest":13,"aSource":1,"aPostsSince":2,"humanPostSeqs":[1,4,12],"systemKinds":["handoff-approved"],"readBoardBytes":8156,"meta":{"total_done":0,"returned_done":0,"total_pitfalls":10,"returned_pitfalls":3,"truncated":true,"room_latest_seq":29},"currentPostsSince":10}
+T1 {"ids":{"a":"T-1","b":"T-2","c":"T-3"},"r":{"a=create 设计 todo":"OK T-1","b=create 复验 blocked on a":"OK T-2","c=create 合并 blocked on b":"OK T-3","a blocked on b (2-cycle)":"ERR circular task prerequisite detected via blockedOn (T-1 -> T-2 -> T-1)","a blocked on c (3-cycle)":"ERR circular task prerequisite detected via blockedOn (T-1 -> T-3 -> T-2 -> T-1)","a blocked on \"合并\" (3-cycle by title)":"ERR circular task prerequisite detected via blockedOn (T-1 -> T-3 -> T-2 -> T-1)","a blocked on \" \" + c.toLowerCase()":"ERR circular task prerequisite detected via blockedOn (T-1 -> T-3 -> T-2 -> T-1)","self by next id":"ERR task T-4 cannot depend on itself via blockedOn","b unblock (doing)":"OK T-2","a blocked on c after b unblocked":"OK T-1","b blocked on a again (now cycle a->c->b->a)":"ERR circular task prerequisite detected via blockedOn (T-2 -> T-1 -> T-3 -> T-2)","blocked on user":"OK T-4","title \"B\" blocked on peer B":"ERR task T-5 cannot depend on itself via blockedOn"}}
+# mutations vs d189/d101-shared-domain/d101-shared-domain-ui/d108/d159/d160/panel/d101-links; FULL = survivors on full suite; PROBE-DIFF = probes whose result changed
+ag-first-turn-off KILLED
+ag-restart-fallback-off SURVIVED
+ag-cleared-off KILLED
+ag-version-not-set KILLED
+rules-bump-always SURVIVED
+rules-limit-off SURVIVED
+pin-strip-off KILLED
+pin-dedupe-off KILLED
+registry-drops-rules KILLED
+pin-owner-check-off SURVIVED
+cycle-walk-off KILLED
+cycle-title-off SURVIVED
+cycle-create-off KILLED
+cycle-self-title-off SURVIVED
+fresh-count-all KILLED
+fresh-current-uses-board-seq SURVIVED
+ui-pin-on-handoff KILLED
+ui-rules-open-default KILLED
+FULL ag-version-not-set KILLED
+FULL pin-owner-check-off SURVIVED
+FULL cycle-title-off SURVIVED
+FULL cycle-self-title-off SURVIVED
+FULL fresh-current-uses-board-seq SURVIVED
+FULL ui-pin-on-handoff KILLED
+FULL ui-rules-open-default KILLED
+ag-version-not-set PROBE-DIFF []
+pin-owner-check-off PROBE-DIFF ['G6']
+cycle-title-off PROBE-DIFF ['T1']
+cycle-self-title-off PROBE-DIFF ['T1']
+fresh-current-uses-board-seq PROBE-DIFF ['B1']
+ui-pin-on-handoff PROBE-DIFF []
+ui-rules-open-default PROBE-DIFF []
+FULL ag-restart-fallback-off SURVIVED
+FULL rules-bump-always SURVIVED
+FULL rules-limit-off SURVIVED
+ag-restart-fallback-off PROBE-DIFF ['G2']
+rules-bump-always PROBE-DIFF ['G1']
+rules-limit-off PROBE-DIFF ['G6']
