@@ -1,0 +1,52 @@
+import os, subprocess, sys, json
+R='/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-229b/'
+P='src/pool.ts'; B='src/bot-group-store.ts'; WM='src/client/WorkbenchModals.tsx'; WS='src/client/workbench-source.ts'
+M={
+ 'rt-off': (B, "        if (revCount >= 1 && fwdCount + revCount < 3) {", "        if (false) {"),
+ 'rt-no-rev-check': (B, "        if (revCount >= 1 && fwdCount + revCount < 3) {", "        if (fwdCount + revCount < 3) {"),
+ 'rt-two-rounds': (B, "        if (revCount >= 1 && fwdCount + revCount < 3) {", "        if (revCount >= 1 && fwdCount + revCount < 5) {"),
+ 'rt-no-reverse-policy': (B, "      if (hasForwardAuto && hasReverseAuto && pair.fromChatId", "      if (hasForwardAuto && pair.fromChatId"),
+ 'edge-dedupe-off': (P, "        if (countedHandoffIds.has(h.handoffId)) return\n", ""),
+ 'task-window-edges-off': (P, "          recordPolicyEdge(e.handoff)\n", ""),
+ 'group-cap-ignored': (B, "    const rawCap = pair.groupMaxAutoHops ?? pol.maxAutoHops ?? GROUP_MAX_AUTO_HOPS_DEFAULT", "    const rawCap = pol.maxAutoHops ?? GROUP_MAX_AUTO_HOPS_DEFAULT"),
+ 'group-cap-not-passed': (P, "        ...(group.maxAutoHops === undefined ? {} : { groupMaxAutoHops: group.maxAutoHops }),\n", ""),
+ 'new-pair-default-2': (P, "          ? (groupMaxAutoHops ?? GROUP_MAX_AUTO_HOPS_DEFAULT)", "          ? 2"),
+ 'registry-drops-group-cap': (P, "rawMaxHops >= GROUP_MAX_AUTO_HOPS_MIN && rawMaxHops <= GROUP_MAX_AUTO_HOPS_MAX", "rawMaxHops >= GROUP_MAX_AUTO_HOPS_MIN && rawMaxHops <= 0"),
+ 'log-autoMaxHops-le3': (B, "raw['autoMaxHops'] <= GROUP_MAX_AUTO_HOPS_MAX", "raw['autoMaxHops'] <= 3"),
+ 'groupEqual-ignores-cap': (WS, "    || a.maxAutoHops !== b.maxAutoHops\n", ""),
+ 'slider-initial-3': (WM, "      ?? group.handoffPolicies?.find(p => p.enabled && p.mode !== 'require-approval' && p.maxAutoHops !== undefined)?.maxAutoHops\n", ""),
+ 'save-keeps-pair-caps': (WM, "        .map(p => ({ ...p, maxAutoHops: clampedGroupHops }))", "        .map(p => ({ ...p }))"),
+}
+TESTS=['tests/d186-group-hops-and-roundtrip.spec.tsx','tests/d185-handoff-checkpoint-reset.spec.tsx','tests/d175-reverify-fixes.spec.tsx','tests/d174-handoff-approval-policy.spec.tsx','tests/d176-reverify-fixes.spec.ts','tests/d182-unconditional-auto-handoff.spec.tsx','tests/d183-reverify-fixes.spec.tsx','tests/d116-handoff-redo.spec.tsx','tests/d132-structured-handoff.spec.tsx','tests/d146-handoff-pingpong.spec.tsx']
+mode=os.environ.get('MODE','suite')
+env=dict(os.environ, PATH='/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin:'+os.environ['PATH'])
+def sem(l):
+    k,j=l.split(' ',1); d=json.loads(j)
+    return json.dumps({kk:v for kk,v in d.items() if kk not in ('approvals',)}, sort_keys=True, ensure_ascii=False)
+import re
+norm=lambda s: re.sub(r'(ho|chat|grp|bot)-[0-9a-f-]+|\d{13}','X',s)
+for name in (sys.argv[1:] or list(M)):
+    path, old, new = M[name]; fp=R+path; orig=open(fp,encoding='utf-8').read()
+    if orig.count(old)!=1: print(name,'PATTERN',orig.count(old), flush=True); continue
+    try:
+        open(fp,'w',encoding='utf-8').write(orig.replace(old,new))
+        if mode=='probe':
+            try: os.remove('/tmp/d187/probe-m.txt')
+            except FileNotFoundError: pass
+            pf=R+'tests/rv187-probes.spec.tsx'
+            subprocess.run(['sed','-i','','s#/tmp/d187/probe.txt#/tmp/d187/probe-m.txt#',pf])
+            subprocess.run(['./node_modules/.bin/vitest','run','tests/rv187-probes.spec.tsx','-t','rv187 N'],cwd=R,env=env,capture_output=True,text=True,timeout=300)
+            subprocess.run(['sed','-i','','s#/tmp/d187/probe-m.txt#/tmp/d187/probe.txt#',pf])
+            base={l.split(' ')[0]:norm(l) for l in open('/tmp/d187/probe.txt') if re.match(r'^N\d ',l)}
+            got={l.split(' ')[0]:norm(l) for l in open('/tmp/d187/probe-m.txt')} if os.path.exists('/tmp/d187/probe-m.txt') else {}
+            print(name,'PROBE-DIFF',[k for k in base if base[k]!=got.get(k)], flush=True); continue
+        if mode=='full':
+            try: os.remove('/var/folders/28/5k8qmyzd7ndgj1z4bjtrcbgh0000gp/T/groups/grp-toolhub.jsonl')
+            except FileNotFoundError: pass
+            args=['./node_modules/.bin/vitest','run','--exclude','tests/rv187-*']
+        else:
+            args=['./node_modules/.bin/vitest','run',*TESTS]
+        r=subprocess.run(args,cwd=R,env=env,capture_output=True,text=True,timeout=1500)
+        print(('FULL ' if mode=='full' else '')+name, 'KILLED' if r.returncode!=0 else 'SURVIVED', flush=True)
+    finally:
+        open(fp,'w',encoding='utf-8').write(orig)

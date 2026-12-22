@@ -1,0 +1,49 @@
+# probes (d229 @ e81e939): real pool + real MainContextBridge HTTP, fake connect (d182 harness). P* = D185 probes rerun (expected changes from D186 round-trip); N* = new D186 probes; L use = 2.3.2-made log (de0251a) loaded by 2.3.3, clock pinned to log time (30-min TTL).
+P1 {"round1":[{"id":"ho-a3017bf63a33","edge":"A→B","state":"approved","why":null,"hop":0,"task":"T-1"},{"id":"ho-abf88adce28a","edge":"B→A","state":"approved","why":null,"hop":1,"task":"T-1"},{"id":"ho-2e17615772e1","edge":"A→B","state":"pending","why":"max-hops","hop":2,"task":"T-1"}],"approve1":"NO-PENDING B→A","round2":[],"approve2":"NO-PENDING B→A","round3":[],"approvals":["A→B:policy1","B→A:policy2"]}
+P2 {"before":[{"id":"ho-2f09968cf7d3","edge":"A→B","state":"approved","why":null,"hop":0,"task":null},{"id":"ho-63871a2720c3","edge":"B→C","state":"approved","why":null,"hop":1,"task":null},{"id":"ho-7bb5831b1eda","edge":"C→D","state":"pending","why":"max-hops","hop":2,"task":null}],"approve":"ok","after":[{"id":"ho-6899ca8a46bd","edge":"D→E","state":"approved","why":null,"hop":0,"task":null},{"id":"ho-ae2e128c08fd","edge":"E→B","state":"approved","why":null,"hop":1,"task":null},{"id":"ho-38e80aa38966","edge":"B→F","state":"pending","why":"max-hops","hop":2,"task":null}],"approvals":["A→B:policy1","B→C:policy2","C→D:user","D→E:policy1","E→B:policy2"],"bSecondWakeChain":"Handoff chain: A -> B -> C -> D -> E -> B"}
+P3a {"mid":[{"id":"ho-3ade264a77f2","edge":"A→B","state":"approved","why":null,"hop":0,"task":"T-1"},{"id":"ho-d8fef35017f0","edge":"C→B","state":"pending","why":"no-policy","hop":0,"task":"T-2"}],"after":[{"id":"ho-e3794773a6a0","edge":"B→A","state":"approved","why":null,"hop":0,"task":"T-1"},{"id":"ho-ebb3edd9dcc1","edge":"A→B","state":"approved","why":null,"hop":1,"task":"T-1"}],"approvals":["A→B:policy1","C→B:user","B→A:policy1","A→B:policy2"]}
+P3b {"mid":[{"id":"ho-1c7326dc801f","edge":"C→D","state":"pending","why":"no-policy","hop":0,"task":"T-2"},{"id":"ho-1f55e162e428","edge":"A→B","state":"approved","why":null,"hop":0,"task":"T-1"}],"after":[{"id":"ho-b857c1a6829b","edge":"D→B","state":"approved","why":null,"hop":0,"task":"T-2"},{"id":"ho-2c5e67170e28","edge":"B→A","state":"approved","why":null,"hop":1,"task":"T-1"}],"approvals":["A→B:policy1","C→D:user","D→B:policy1","B→A:policy2"]}
+P5 {"failedReplyHasHandoff":"policy","retriedReplyHandoff":{"handoffId":"ho-b536ea43f4b0","sourceReplySeq":4,"fromChatId":"chat-95e0ff45-eacb-497a-b294-3e73d57c1b0b","fromName":"A","targetChatId":"chat-735c8762-57c2-4e9f-af28-4c1b13b48f69","approvedAt":1797930101669,"by":"policy","policyId":"p-A-B","hops":1,"maxAutoHops":3},"before":[{"id":"ho-b536ea43f4b0","edge":"A→B","state":"approved","why":null,"hop":0,"task":null}],"after":[{"id":"ho-979ed010c3ce","edge":"B→C","state":"approved","why":null,"hop":1,"task":null},{"id":"ho-204be360c911","edge":"C→A","state":"pending","why":"loop-detected","hop":2,"task":null}],"approvals":["A→B:policy1","B→C:policy2"]}
+P6 {"r1":[{"id":"ho-f7a92db37088","edge":"A→B","state":"approved","why":null,"hop":0,"task":null},{"id":"ho-b6d2c5f83253","edge":"B→A","state":"approved","why":null,"hop":1,"task":null},{"id":"ho-1e9c2fc7bd44","edge":"A→B","state":"approved","why":null,"hop":2,"task":null},{"id":"ho-4d72338f91b3","edge":"B→C","state":"pending","why":"risk-flagged","hop":3,"task":null}],"after":[],"approvals":["A→B:policy1","B→A:policy2","A→B:policy3"]}
+P7 {"steered":1,"woken":0,"hos":[{"id":"ho-a318f714471c","edge":"A→B","state":"approved","why":null,"hop":0,"task":null},{"id":"ho-3efd99249bdf","edge":"B→C","state":"approved","why":null,"hop":1,"task":null},{"id":"ho-8be892c95877","edge":"C→D","state":"pending","why":"max-hops","hop":2,"task":null}],"approvals":["A→B:policy1","B→C:policy2"]}
+N1 {"storedPairCaps":[3,3,3,3],"groupCap":null,"edges":["A→B:auto","B→C:auto","C→D:auto","D→E:ASK(max-hops)"]}
+N2 {"legacyRun":["A→B:auto","B→C:auto","C→D:ASK(max-hops)"],"sliderInitial":"2","capsAfterOneClick":["A→B:2","B→C:2","C→D:2","D→E:3"],"secondRun":["A→B:auto","B→C:auto","C→D:ASK(max-hops)"]}
+N3 {"round1":["A→B:auto","B→A:auto","A→B:auto","B→A:ASK(loop-detected)"],"afterAllow":["A→B:auto","B→A:auto","A→B:auto","B→A:ASK(loop-detected)"],"approvals":["A→B:policy1","B→A:policy2","A→B:policy3","B→A:user","A→B:policy1","B→A:policy2","A→B:policy3"]}
+N4 {"edges":["A→B:auto","B→A:ASK(loop-detected)"],"cardText":"为什么问你：B → A → B 成环","quickEnableButton":false}
+N5 {"hub":["A→B:auto","B→A:auto","A→C:auto","C→A:auto","A→B:auto","B→A:ASK(loop-detected)"],"triangleish":["A→B:auto","B→C:auto","C→B:auto","B→A:auto","A→B:auto"]}
+N6 {"edges":["A→B:auto","B→A:ASK(max-hops)"],"pendingCard":[{"hop":1,"max":1}],"validation":{"0":"ERR gateway/bad-request","4":"OK→4","6":"OK→6","7":"ERR gateway/bad-request","2.5":"ERR gateway/bad-request","str3":"ERR gateway/bad-request","null":"ERR gateway/bad-request","NaN":"ERR gateway/bad-request"},"persisted":4}
+N7 {"mid":["C→B:ASK(no-policy)","A→B:auto"],"after":["B→A:auto","A→B:auto"],"approvals":["A→B:policy1","C→B:user","B→A:policy1","A→B:policy2"]}
+L use {"before":[{"edge":"A→B","state":"approved","why":null,"hop":0},{"edge":"B→A","state":"approved","why":"loop-detected","hop":1},{"edge":"A→B","state":"pending","why":"loop-detected","hop":2}],"after":[{"edge":"B→A","state":"approved","why":null,"hop":0},{"edge":"A→B","state":"approved","why":null,"hop":1},{"edge":"B→A","state":"pending","why":"max-hops","hop":2}],"approvals":["A→B:policy1","B→A:user2","A→B:user","B→A:policy1","A→B:policy2"]}
+# user real registry (~/.dsh/storages/acp-resume/registry.json), read-only, policy caps only:
+grp-cd3145809388 groupCap=None autoPairs=5 pairCaps=[2] bidirectionalPairs=2
+grp-93c019d6965f groupCap=None autoPairs=2 pairCaps=[2] bidirectionalPairs=1
+grp-53e0def2e981 groupCap=None autoPairs=1 pairCaps=[2] bidirectionalPairs=0
+# mutations vs d186/d185/d175/d174/d176/d182/d183/d116/d132/d146-pingpong; FULL = survivors on full suite; PROBE-DIFF = probe lines that changed (N7 is order-sensitive noise; N3 diff under edge-dedupe-off is real: round1 A→B,B→A, then A→B ASK(loop-detected))
+rt-off KILLED
+rt-no-rev-check KILLED
+rt-two-rounds KILLED
+rt-no-reverse-policy SURVIVED
+edge-dedupe-off SURVIVED
+task-window-edges-off SURVIVED
+group-cap-ignored KILLED
+group-cap-not-passed KILLED
+new-pair-default-2 KILLED
+registry-drops-group-cap SURVIVED
+log-autoMaxHops-le3 KILLED
+groupEqual-ignores-cap SURVIVED
+slider-initial-3 SURVIVED
+save-keeps-pair-caps SURVIVED
+FULL rt-no-reverse-policy SURVIVED
+FULL edge-dedupe-off SURVIVED
+FULL task-window-edges-off SURVIVED
+FULL registry-drops-group-cap KILLED
+FULL groupEqual-ignores-cap SURVIVED
+FULL slider-initial-3 SURVIVED
+FULL save-keeps-pair-caps SURVIVED
+rt-no-reverse-policy PROBE-DIFF []
+edge-dedupe-off PROBE-DIFF ['N3', 'N7']
+task-window-edges-off PROBE-DIFF []
+registry-drops-group-cap PROBE-DIFF ['N7']
+groupEqual-ignores-cap PROBE-DIFF []
+slider-initial-3 PROBE-DIFF ['N2']
+save-keeps-pair-caps PROBE-DIFF ['N7']
