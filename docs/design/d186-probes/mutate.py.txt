@@ -1,0 +1,50 @@
+import os, subprocess, sys
+R='/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-229/'
+P='src/pool.ts'
+M={
+ 'walk-crosses-user': (P, "    if (triggerHandoff?.by === 'policy') {\n      let cursorHandoff", "    if (triggerHandoff !== undefined) {\n      let cursorHandoff"),
+ 'walk-crosses-user-2': (P, "      while (cursorHandoff !== undefined && cursorHandoff.by === 'policy' && walkedAutoHops < 12) {", "      while (cursorHandoff !== undefined && walkedAutoHops < 12) {"),
+ 'walk-no-from': (P, "        if (cursorHandoff.fromChatId !== undefined) visited.add(cursorHandoff.fromChatId)\n", ""),
+ 'walk-one-step': (P, "        const prevReply = replyBySeq.get(prevReplySeq)\n        if (prevReply === undefined) break\n        cursorHandoff = prevReply.handoff", "        const prevReply = replyBySeq.get(prevReplySeq)\n        if (prevReply === undefined) break\n        cursorHandoff = undefined"),
+ 'persisted-hops-off': (P, "      hopCount = Math.max(walkedAutoHops, persistedPolicyHops)", "      hopCount = walkedAutoHops"),
+ 'own-trigger-checkpoint-off': (P, "let lastTaskCheckpointSeq = triggerHandoff?.by === 'user' && activePostSeq !== undefined ? activePostSeq : 0", "let lastTaskCheckpointSeq = 0"),
+ 'task-checkpoint-any-task': (P, "          && e.handoff?.by === 'user'\n          && e.handoff.taskId === taskId\n          && e.seq > lastTaskCheckpointSeq", "          && e.handoff?.by === 'user'\n          && e.seq > lastTaskCheckpointSeq"),
+ 'task-window-user-checkpoint-off': (P, "          && e.handoff?.by === 'user'\n          && e.handoff.taskId === taskId\n          && e.seq > lastTaskCheckpointSeq", "          && false\n          && e.seq > lastTaskCheckpointSeq"),
+ 'task-window-off': (P, "          && e.handoff?.by === 'policy'\n          && e.handoff.taskId === taskId\n        ) {", "          && false\n        ) {"),
+ 'user-writes-hops': (P, "      const baseAutoHops = isPolicyApproved ? Math.max(matchedHandoff?.hopCount ?? 0, priorAutoHops) : 0\n      const policyHops = isPolicyApproved ? baseAutoHops + 1 : undefined", "      const baseAutoHops = isPolicyApproved ? Math.max(matchedHandoff?.hopCount ?? 0, priorAutoHops) : 0\n      const policyHops = baseAutoHops + 1"),
+ 'retry-no-handoff': (P, "          ...(origEntry.handoff === undefined ? {} : { handoff: origEntry.handoff }),\n", ""),
+ 'approve-base-ignores-matched': (P, "const baseAutoHops = isPolicyApproved ? Math.max(matchedHandoff?.hopCount ?? 0, priorAutoHops) : 0", "const baseAutoHops = isPolicyApproved ? priorAutoHops : 0"),
+}
+TESTS=['tests/d185-handoff-checkpoint-reset.spec.tsx','tests/d175-reverify-fixes.spec.tsx','tests/d174-handoff-approval-policy.spec.tsx','tests/d176-reverify-fixes.spec.ts','tests/d182-unconditional-auto-handoff.spec.tsx','tests/d183-reverify-fixes.spec.tsx','tests/d116-handoff-redo.spec.tsx','tests/d132-structured-handoff.spec.tsx','tests/d146-handoff-pingpong.spec.tsx','tests/d146-handoff-conflict.spec.tsx']
+full=os.environ.get('FULL')=='1'; probe=os.environ.get('PROBE')=='1'
+env=dict(os.environ, PATH='/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin:'+os.environ['PATH'])
+for name in (sys.argv[1:] or list(M)):
+    path, old, new = M[name]; fp=R+path; orig=open(fp,encoding='utf-8').read()
+    if orig.count(old)!=1: print(name,'PATTERN',orig.count(old), flush=True); continue
+    try:
+        open(fp,'w',encoding='utf-8').write(orig.replace(old,new))
+        if probe:
+            try: os.remove('/tmp/d186/probe-m.txt')
+            except FileNotFoundError: pass
+            subprocess.run(['sed','-i','','s#/tmp/d186/probe.txt#/tmp/d186/probe-m.txt#',R+'tests/rv186-checkpoint.spec.tsx'])
+            subprocess.run(['./node_modules/.bin/vitest','run','tests/rv186-checkpoint.spec.tsx','-t','rv186 P'],cwd=R,env=env,capture_output=True,text=True,timeout=300)
+            subprocess.run(['sed','-i','','s#/tmp/d186/probe-m.txt#/tmp/d186/probe.txt#',R+'tests/rv186-checkpoint.spec.tsx'])
+            base={l.split(' ')[0]:l for l in open('/tmp/d186/probe.txt') if l.startswith('P')}
+            got={l.split(' ')[0]:l for l in open('/tmp/d186/probe-m.txt')} if os.path.exists('/tmp/d186/probe-m.txt') else {}
+            import json
+            def sem(l):
+                k,j=l.split(' ',1); d=json.loads(j)
+                hs=[h for key in ('round1','round2','round3','before','after','mid','r1','hos') for h in (d.get(key) or [])]
+                return sorted((h['edge'],h['state'],h['why']) for h in hs)
+            diff={k:[x for x in sem(got[k]) if x not in sem(base[k])] for k in base if k in got and sem(base[k])!=sem(got[k])}
+            print(name,'PROBE-DIFF',json.dumps(diff,ensure_ascii=False), flush=True); continue
+        if full:
+            try: os.remove('/var/folders/28/5k8qmyzd7ndgj1z4bjtrcbgh0000gp/T/groups/grp-toolhub.jsonl')
+            except FileNotFoundError: pass
+            args=['./node_modules/.bin/vitest','run','--exclude','tests/rv186-*']
+        else:
+            args=['./node_modules/.bin/vitest','run',*TESTS]
+        r=subprocess.run(args,cwd=R,env=env,capture_output=True,text=True,timeout=1500)
+        print(name, 'KILLED' if r.returncode!=0 else 'SURVIVED', flush=True)
+    finally:
+        open(fp,'w',encoding='utf-8').write(orig)

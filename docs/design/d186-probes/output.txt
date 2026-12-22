@@ -1,0 +1,47 @@
+# probes (d229 @ 1a45051): real pool + real MainContextBridge HTTP, fake connect (d182 harness). L make ran on 2.3.2 code (de0251a, temp worktree), L use loaded that registry with 2.3.3.
+P1 {"round1":[{"id":"ho-aeee88ccd4aa","edge":"A→B","state":"approved","why":null,"hop":0,"task":"T-1"},{"id":"ho-118875465d16","edge":"B→A","state":"pending","why":"loop-detected","hop":1,"task":"T-1"}],"approve1":"ok","round2":[{"id":"ho-422708f0a7d6","edge":"A→B","state":"approved","why":null,"hop":0,"task":"T-1"},{"id":"ho-2aa4d6f4e9a2","edge":"B→A","state":"pending","why":"loop-detected","hop":1,"task":"T-1"}],"approve2":"ok","round3":[{"id":"ho-c1b7e1177a4c","edge":"A→B","state":"approved","why":null,"hop":0,"task":"T-1"},{"id":"ho-f9aca9329199","edge":"B→A","state":"pending","why":"loop-detected","hop":1,"task":"T-1"}],"approvals":["A→B:policy1","B→A:user","A→B:policy1","B→A:user","A→B:policy1"]}
+P2 {"before":[{"id":"ho-9bbc3922a4ea","edge":"A→B","state":"approved","why":null,"hop":0,"task":null},{"id":"ho-2fcc1a58e427","edge":"B→C","state":"approved","why":null,"hop":1,"task":null},{"id":"ho-d0a98833cccf","edge":"C→D","state":"pending","why":"max-hops","hop":2,"task":null}],"approve":"ok","after":[{"id":"ho-e2c039531810","edge":"D→E","state":"approved","why":null,"hop":0,"task":null},{"id":"ho-53d072f5cae3","edge":"E→B","state":"approved","why":null,"hop":1,"task":null},{"id":"ho-3bd0e930b09c","edge":"B→F","state":"pending","why":"max-hops","hop":2,"task":null}],"approvals":["A→B:policy1","B→C:policy2","C→D:user","D→E:policy1","E→B:policy2"],"bSecondWakeChain":"Handoff chain: A -> B -> C -> D -> E -> B"}
+P3a {"mid":[{"id":"ho-d8e56fec4fee","edge":"A→B","state":"approved","why":null,"hop":0,"task":"T-1"},{"id":"ho-f5256c5ef99b","edge":"C→B","state":"pending","why":"no-policy","hop":0,"task":"T-2"}],"after":[{"id":"ho-4528a0a73ec3","edge":"B→A","state":"approved","why":null,"hop":0,"task":"T-1"},{"id":"ho-ade963d60c9d","edge":"A→B","state":"pending","why":"loop-detected","hop":1,"task":"T-1"}],"approvals":["A→B:policy1","C→B:user","B→A:policy1"]}
+P3b {"mid":[{"id":"ho-fccf2faa9fa8","edge":"C→D","state":"pending","why":"no-policy","hop":0,"task":"T-2"},{"id":"ho-fae62e408ea9","edge":"A→B","state":"approved","why":null,"hop":0,"task":"T-1"}],"after":[{"id":"ho-215798bd34f6","edge":"D→B","state":"approved","why":null,"hop":0,"task":"T-2"},{"id":"ho-140e0789f1d1","edge":"B→A","state":"pending","why":"loop-detected","hop":1,"task":"T-1"}],"approvals":["A→B:policy1","C→D:user","D→B:policy1"]}
+P5 {"failedReplyHasHandoff":"policy","retriedReplyHandoff":{"handoffId":"ho-3936518b7e1e","sourceReplySeq":4,"fromChatId":"chat-cea828de-3059-4df6-90c0-ee4dd3f78021","fromName":"A","targetChatId":"chat-4343f5bd-1009-462f-9225-c87a6642fec5","approvedAt":1797929052348,"by":"policy","policyId":"p-A-B","hops":1,"maxAutoHops":3},"before":[{"id":"ho-3936518b7e1e","edge":"A→B","state":"approved","why":null,"hop":0,"task":null}],"after":[{"id":"ho-35afe3ef0678","edge":"B→C","state":"approved","why":null,"hop":1,"task":null},{"id":"ho-4d40e72b2eba","edge":"C→A","state":"pending","why":"loop-detected","hop":2,"task":null}],"approvals":["A→B:policy1","B→C:policy2"]}
+P6 {"r1":[{"id":"ho-9e6861cb982a","edge":"A→B","state":"approved","why":null,"hop":0,"task":null},{"id":"ho-9664d6f40795","edge":"B→A","state":"pending","why":"loop-detected","hop":1,"task":null}],"after":[{"id":"ho-d6d6a3befc65","edge":"A→B","state":"approved","why":null,"hop":0,"task":null},{"id":"ho-7d2e94d8f1c4","edge":"B→C","state":"pending","why":"risk-flagged","hop":1,"task":null}],"approvals":["A→B:policy1","B→A:user","A→B:policy1"]}
+P7 {"steered":1,"woken":0,"hos":[{"id":"ho-deabc2020b0b","edge":"A→B","state":"approved","why":null,"hop":0,"task":null},{"id":"ho-3409d5d8c977","edge":"B→C","state":"approved","why":null,"hop":1,"task":null},{"id":"ho-aa67bf468eaf","edge":"C→D","state":"pending","why":"max-hops","hop":2,"task":null}],"approvals":["A→B:policy1","B→C:policy2"]}
+L make (2.3.2 @ de0251a) {"hos": [{"id": "ho-dda4c0523c45", "edge": "A→B", "state": "approved", "why": null, "hop": 0, "task": "T-1"}, {"id": "ho-15183d1f4a1f", "edge": "B→A", "state": "approved", "why": "loop-detected", "hop": 1, "task": "T-1"}, {"id": "ho-e822d1a2c499", "edge": "A→B", "state": "pending", "why": "loop-detected", "hop": 2, "task": "T-1"}], "approvals": ["A→B:policy1", "B→A:user2"]}
+L use {"before":[{"edge":"A→B","state":"approved","why":null,"hop":0},{"edge":"B→A","state":"approved","why":"loop-detected","hop":1},{"edge":"A→B","state":"pending","why":"loop-detected","hop":2}],"after":[{"edge":"B→A","state":"approved","why":null,"hop":0},{"edge":"A→B","state":"pending","why":"loop-detected","hop":1}],"approvals":["A→B:policy1","B→A:user2","A→B:user","B→A:policy1"]}
+# mutations vs d185/d175/d174/d176/d182/d183/d116/d132/d146-pingpong/d146-conflict; 'FULL' = survivors re-run on the full suite; PROBE-DIFF = outcome change seen by these probes ({} = probes don't catch it either)
+walk-crosses-user KILLED
+walk-crosses-user-2 KILLED
+walk-no-from KILLED
+walk-one-step SURVIVED
+persisted-hops-off SURVIVED
+own-trigger-checkpoint-off SURVIVED
+task-checkpoint-any-task SURVIVED
+task-window-user-checkpoint-off SURVIVED
+task-window-off SURVIVED
+user-writes-hops KILLED
+retry-no-handoff SURVIVED
+approve-base-ignores-matched SURVIVED
+FULL Traceback (most recent call last):
+FULL   File "/tmp/d186/mutate.py", line 22, in <module>
+FULL     path, old, new = M[name]; fp=R+path; orig=open(fp,encoding='utf-8').read()
+FULL KeyError: 'walk-one-step persisted-hops-off own-trigger-checkpoint-off task-checkpoint-any-task task-window-user-checkpoint-off task-window-off retry-no-handoff approve-base-ignores-matched'
+Traceback (most recent call last):
+  File "/tmp/d186/mutate.py", line 22, in <module>
+    path, old, new = M[name]; fp=R+path; orig=open(fp,encoding='utf-8').read()
+KeyError: 'walk-one-step persisted-hops-off own-trigger-checkpoint-off task-checkpoint-any-task task-window-user-checkpoint-off task-window-off retry-no-handoff approve-base-ignores-matched'
+FULL walk-one-step SURVIVED
+FULL persisted-hops-off SURVIVED
+FULL own-trigger-checkpoint-off SURVIVED
+FULL task-checkpoint-any-task SURVIVED
+FULL task-window-user-checkpoint-off SURVIVED
+FULL task-window-off SURVIVED
+FULL retry-no-handoff SURVIVED
+FULL approve-base-ignores-matched SURVIVED
+walk-one-step PROBE-DIFF {"P5": [["C→A", "approved", null]]}
+persisted-hops-off PROBE-DIFF {}
+own-trigger-checkpoint-off PROBE-DIFF {"P3a": [["B→A", "pending", "loop-detected"]]}
+task-checkpoint-any-task PROBE-DIFF {"P3b": [["B→A", "approved", null]]}
+task-window-user-checkpoint-off PROBE-DIFF {}
+task-window-off PROBE-DIFF {"P3b": [["B→A", "approved", null]]}
+retry-no-handoff PROBE-DIFF {"P5": [["C→A", "approved", null]]}
+approve-base-ignores-matched PROBE-DIFF {}
