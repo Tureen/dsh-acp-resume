@@ -502,7 +502,6 @@ describe('D182 (2.3.2) · Unconditional Auto-Handoff, Target-Busy Queue, Stuck D
         fromBotId: 'bot-a',
         toBotId: 'bot-b',
         mode: 'auto-when-viewing',
-        maxAutoHops: 2,
         enabled: true,
       },
     ])

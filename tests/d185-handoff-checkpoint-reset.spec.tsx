@@ -306,9 +306,9 @@ describe('D185 · Human Checkpoint Reset for Auto-Handoff Hops & Cycle Window', 
       const chatB = stB.chatId
       const group = pool.createGroup({ name: 'D185 往返测试', defaultCwd: dir, hostChatId: chatA, members: [{ chatId: chatA }, { chatId: chatB }] })
       pool.updateGroup(group.id, {
+        maxAutoHops: 2,
         handoffPolicies: [
           { id: 'p-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true },
-          { id: 'p-ba', fromBotId: botB.id, toBotId: botA.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true },
         ],
       })
       grantA = await bridge.issueGroup(chatA)
@@ -508,9 +508,9 @@ describe('D185 · Human Checkpoint Reset for Auto-Handoff Hops & Cycle Window', 
         members: [{ chatId: stA.chatId }, { chatId: stB.chatId }, { chatId: stC.chatId }, { chatId: stD.chatId }],
       })
       pool.updateGroup(group.id, {
+        maxAutoHops: 2,
         handoffPolicies: [
           { id: 'p-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true },
-          { id: 'p-ba', fromBotId: botB.id, toBotId: botA.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true },
         ],
       })
       grantA = await bridge.issueGroup(stA.chatId)
@@ -740,9 +740,9 @@ describe('D185 · Human Checkpoint Reset for Auto-Handoff Hops & Cycle Window', 
       }, { timeout: 3_000 })
 
       // UI copy assertions (zh & en)
-      expect(tZh('groupPolicyMaxHopsLabel', { count: 2 })).toBe('最多连续自动：2 跳')
+      expect(tZh('groupPolicyMaxHopsLabel', { count: 2 })).toBe('本群最多连续自动：2 跳')
       expect(tZh('groupPolicySectionHint')).toContain('允许')
-      expect(tEn('groupPolicyMaxHopsLabel', { count: 2 })).toBe('Max consecutive auto hops: 2')
+      expect(tEn('groupPolicyMaxHopsLabel', { count: 2 })).toBe('Group max consecutive auto hops: 2')
       expect(tEn('groupPolicySectionHint')).toContain('Allow')
 
       const fakeHandoff: PanelGroupHandoff = {

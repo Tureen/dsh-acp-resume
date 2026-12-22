@@ -79,6 +79,9 @@ import {
   generateFenceNonce,
   generateHandoffId,
   GROUP_HANDOFF_TTL_MS,
+  GROUP_MAX_AUTO_HOPS_DEFAULT,
+  GROUP_MAX_AUTO_HOPS_MAX,
+  GROUP_MAX_AUTO_HOPS_MIN,
   GROUP_MAX_CONCURRENT_WAKES,
   GROUP_POST_MAX_CHARS,
   GROUP_ROLE_HINT_MAX_CHARS,
@@ -226,6 +229,8 @@ export interface UpdateGroupInput {
   readonly name?: string
   readonly defaultCwd?: string | null
   readonly hostChatId?: string
+  /** Group-level consecutive automatic handoff hop budget (1–6, default 3, D186; owner-editable only). */
+  readonly maxAutoHops?: number
   /** Ordered-pair handoff approval policies (`fromBotId -> toBotId`, D132 / D174; owner-editable only). */
   readonly handoffPolicies?: readonly GroupHandoffPolicy[]
 }
@@ -1297,6 +1302,10 @@ function sanitizeGroupRecord(raw: unknown): { readonly record?: GroupRecord; rea
   const hostChatId = typeof rec['hostChatId'] === 'string' && rec['hostChatId'].trim() !== '' ? rec['hostChatId'] : undefined
   const rawRev = rec['revision']
   const revision = typeof rawRev === 'number' && Number.isSafeInteger(rawRev) && rawRev >= 0 ? rawRev : undefined
+  const rawMaxHops = rec['maxAutoHops']
+  const maxAutoHops = typeof rawMaxHops === 'number' && Number.isSafeInteger(rawMaxHops) && rawMaxHops >= GROUP_MAX_AUTO_HOPS_MIN && rawMaxHops <= GROUP_MAX_AUTO_HOPS_MAX
+    ? rawMaxHops
+    : undefined
   const handoffPolicies = sanitizeGroupHandoffPolicies(rec['handoffPolicies'])
   return {
     record: {
@@ -1305,6 +1314,7 @@ function sanitizeGroupRecord(raw: unknown): { readonly record?: GroupRecord; rea
       ...(defaultCwd === undefined ? {} : { defaultCwd }),
       ...(hostChatId === undefined ? {} : { hostChatId }),
       ...(revision === undefined ? {} : { revision }),
+      ...(maxAutoHops === undefined ? {} : { maxAutoHops }),
       ...(handoffPolicies === undefined ? {} : { handoffPolicies }),
       members,
       createdAt,
@@ -4415,6 +4425,18 @@ export class AcpSessionPool {
       }
       hostChatId = trimmed
     }
+    let groupMaxAutoHops = existing.maxAutoHops
+    if (patch.maxAutoHops !== undefined) {
+      if (
+        typeof patch.maxAutoHops !== 'number'
+        || !Number.isSafeInteger(patch.maxAutoHops)
+        || patch.maxAutoHops < GROUP_MAX_AUTO_HOPS_MIN
+        || patch.maxAutoHops > GROUP_MAX_AUTO_HOPS_MAX
+      ) {
+        throw new Error(`acp-resume: maxAutoHops must be an integer between ${GROUP_MAX_AUTO_HOPS_MIN} and ${GROUP_MAX_AUTO_HOPS_MAX}`)
+      }
+      groupMaxAutoHops = patch.maxAutoHops
+    }
     let handoffPolicies = existing.handoffPolicies
     if (patch.handoffPolicies !== undefined) {
       if (!Array.isArray(patch.handoffPolicies)) {
@@ -4467,10 +4489,10 @@ export class AcpSessionPool {
         seenPairs.add(pairKey)
         const rawMax = rawPol.maxAutoHops
         const maxAutoHops = rawMax === undefined
-          ? 2
-          : (typeof rawMax === 'number' && Number.isSafeInteger(rawMax) && rawMax >= 1 && rawMax <= 3
+          ? (groupMaxAutoHops ?? GROUP_MAX_AUTO_HOPS_DEFAULT)
+          : (typeof rawMax === 'number' && Number.isSafeInteger(rawMax) && rawMax >= GROUP_MAX_AUTO_HOPS_MIN && rawMax <= GROUP_MAX_AUTO_HOPS_MAX
               ? rawMax
-              : (() => { throw new Error('acp-resume: maxAutoHops must be an integer between 1 and 3') })())
+              : (() => { throw new Error(`acp-resume: maxAutoHops must be an integer between ${GROUP_MAX_AUTO_HOPS_MIN} and ${GROUP_MAX_AUTO_HOPS_MAX}`) })())
         const id = typeof rawPol.id === 'string' && rawPol.id.trim() !== ''
           ? rawPol.id.trim().slice(0, 80)
           : `pol-${fromBotId}-${toBotId}`
@@ -4498,6 +4520,7 @@ export class AcpSessionPool {
       name,
       ...(defaultCwd === undefined ? {} : { defaultCwd }),
       ...(hostChatId === undefined ? {} : { hostChatId }),
+      ...(groupMaxAutoHops === undefined ? {} : { maxAutoHops: groupMaxAutoHops }),
       ...(handoffPolicies === undefined ? {} : { handoffPolicies }),
       ...(nextRevision === undefined ? {} : { revision: nextRevision }),
       updatedAt: Date.now(),
@@ -8288,7 +8311,7 @@ export class AcpSessionPool {
         : 0
       const baseAutoHops = isPolicyApproved ? Math.max(matchedHandoff?.hopCount ?? 0, priorAutoHops) : 0
       const policyHops = isPolicyApproved ? baseAutoHops + 1 : undefined
-      const policyMaxHops = isPolicyApproved ? (input.maxAutoHops ?? 2) : undefined
+      const policyMaxHops = isPolicyApproved ? (input.maxAutoHops ?? group.maxAutoHops ?? GROUP_MAX_AUTO_HOPS_DEFAULT) : undefined
       const handoffMeta: GroupHandoffMeta = {
         handoffId: activeHandoffId,
         ...(sourceReply !== undefined ? { sourceReplySeq: sourceReply.seq } : {}),
@@ -9600,8 +9623,9 @@ export class AcpSessionPool {
   }
 
   /**
-   * Compute consecutive automatic `hopCount` (0-based prior `by: 'policy'` hops) and autonomous-segment
-   * `visitedChatIds` since the most recent human checkpoint (plain human post or `by: 'user'` approval, D174 / D185).
+   * Compute consecutive automatic `hopCount` (0-based prior `by: 'policy'` hops), autonomous-segment
+   * `visitedChatIds`, and directed `autoEdgeCounts` (`fromChatId->targetChatId`) since the most recent
+   * human checkpoint (plain human post or `by: 'user'` approval, D174 / D185 / D186).
    * Full causal `handoffChain` context (up to 12 hops) stays intact in `buildHandoffChainInfo`.
    */
   private computeTurnHandoffChainContext(
@@ -9609,7 +9633,11 @@ export class AcpSessionPool {
     callerChatId: string,
     taskId?: string,
     sourceReply?: GroupReplyPost,
-  ): { readonly hopCount: number; readonly visitedChatIds: ReadonlySet<string> } {
+  ): {
+    readonly hopCount: number
+    readonly visitedChatIds: ReadonlySet<string>
+    readonly autoEdgeCounts: ReadonlyMap<string, number>
+  } {
     const entries = this.groupLog.read(groupId)
     const entryBySeq = new Map<number, GroupRoomEntry>()
     const replyBySeq = new Map<number, GroupReplyPost>()
@@ -9618,6 +9646,17 @@ export class AcpSessionPool {
       if (e.kind === 'reply') replyBySeq.set(e.seq, e)
     }
     const visited = new Set<string>([callerChatId])
+    const autoEdgeCounts = new Map<string, number>()
+    const countedHandoffIds = new Set<string>()
+    const recordPolicyEdge = (h: GroupHandoffMeta): void => {
+      if (h.fromChatId === undefined || h.fromChatId === '' || h.targetChatId === '') return
+      if (h.handoffId !== undefined && h.handoffId !== '') {
+        if (countedHandoffIds.has(h.handoffId)) return
+        countedHandoffIds.add(h.handoffId)
+      }
+      const key = `${h.fromChatId}->${h.targetChatId}`
+      autoEdgeCounts.set(key, (autoEdgeCounts.get(key) ?? 0) + 1)
+    }
     let hopCount = 0
 
     // 1. Walk backwards ONLY across consecutive `by === 'policy'` edges; stop immediately at any human checkpoint
@@ -9637,6 +9676,7 @@ export class AcpSessionPool {
         walkedAutoHops += 1
         if (cursorHandoff.fromChatId !== undefined) visited.add(cursorHandoff.fromChatId)
         visited.add(cursorHandoff.targetChatId)
+        recordPolicyEdge(cursorHandoff)
         const prevReplySeq = cursorHandoff.sourceReplySeq
         if (prevReplySeq === undefined || walkedSeqs.has(prevReplySeq)) break
         walkedSeqs.add(prevReplySeq)
@@ -9677,10 +9717,11 @@ export class AcpSessionPool {
         ) {
           if (e.handoff.fromChatId !== undefined) visited.add(e.handoff.fromChatId)
           visited.add(e.handoff.targetChatId)
+          recordPolicyEdge(e.handoff)
         }
       }
     }
-    return { hopCount, visitedChatIds: visited }
+    return { hopCount, visitedChatIds: visited, autoEdgeCounts }
   }
 
   /** Evaluate all structured `propose_handoff` proposals created during a settled (`completed`) turn (D174 / 2.3.2). */
@@ -9736,8 +9777,11 @@ export class AcpSessionPool {
       {
         ...(fromBotId === undefined ? {} : { fromBotId }),
         ...(toBotId === undefined ? {} : { toBotId }),
+        fromChatId: handoff.fromChatId,
         targetChatId: handoff.targetChatId,
         visitedChatIds: chainCtx.visitedChatIds,
+        autoEdgeCounts: chainCtx.autoEdgeCounts,
+        ...(group.maxAutoHops === undefined ? {} : { groupMaxAutoHops: group.maxAutoHops }),
       },
     )
     if (!decision.allowed) {

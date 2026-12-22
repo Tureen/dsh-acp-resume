@@ -2556,6 +2556,12 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
     2. **持久化落盘 `autoReason` 与右栏「为什么问你」**：交接事件新增 `autoReason`（`risk-flagged` / `loop-detected` / `max-hops` / `no-policy` / `require-approval` / `not-tool`）与 `autoMaxHops`；右栏「待你拍板」每张待批交接卡明确展示「为什么问你：…」，其中 `no-policy` 行内附一键「以后自动」按钮直接写入该对子规则。策略唤醒提示词同步为 `Policy approval (auto)`。
     3. **目标忙碌自动交接接入 D168 显式队列（不再退回待拍板）**：`evaluateAndMaybeAutoApproveSingle` 遇 `target-busy` 时，不再退回 `pending` 也不写 `auto-handoff-failed`，改为直接标记 `approved`（`by: 'policy'`）并挂入目标成员的 D168 待发队列（`reason: 'handoff-target-busy'`、`fromHandoffId`），流内留一行痕迹「已按策略交接给 `<目标>`，等 `<目标>` 本轮结束后送达」；队列条可见且仅提供「取消」（隐藏「编辑」、不写草稿 localStorage 备份）；**任务归属延后至目标本轮正常结算后的实际送达瞬间才转移**（先过整包高危重扫）；排队期间取消则交接记 `state: 'cancelled'`（`reason: 'user-cancelled'`）且零任务移交；真正的失败（成员离组、后端不可用、异步唤醒异常）仍退回 `pending` + `auto-handoff-failed`。
 
+### D186 · 连续自动跳数提升为群组级统一预算（1–6 跳、默认 3 跳）与双向对子 1 轮受控往返（2026-12-22，2.3.3，延续 D174 / D185）
+- **背景**：用户实测 2 跳上限在 3～4 人协作里极易突然打断，且 UI 把「最多 2 跳」挂在每条对子下面易让人误以为是逐对配额；同时严格防环把「双向均已显式开启自动」的对子在第 1 次打回修改（`A → B → A`）就立刻拦死，使反向自动规则形同虚设。
+- **决策**：
+  1. **群组级统一连续自动预算**：`GroupRecord` 纯加法新增 `maxAutoHops?: number`（`1–6`，默认 `GROUP_MAX_AUTO_HOPS_DEFAULT = 3`，D6 additive）；`evaluateGroupHandoffPolicy` 按 `group.maxAutoHops ?? pol.maxAutoHops ?? 3` 解析有效上限（`group.maxAutoHops` 覆盖存量逐对字段，零迁移兼容旧注册表与测试）；`bot-group-store.ts` 的 `autoMaxHops` 落盘与解析边界同步放宽至 `1–6`。**群组设置 → 交接审批** 顶部放置唯一群组级滑块（「本群最多连续自动：N 跳」，1–6），各规则行移除逐对跳数标签；右栏「以后自动」快捷按钮不再硬编码 `maxAutoHops: 2` 以继承群预算。
+  2. **双向显式授权对子允许 1 轮受控往返**：`computeTurnHandoffChainContext` 同步统计当前自动段内各 `by === 'policy'` 有向边次数 `autoEdgeCounts`（按 `handoffId` 去重防主链与任务窗口重复计数）。在 `evaluateGroupHandoffPolicy` 命中 `visited.has(targetChatId)` 时，**仅当全部满足**① 用户显式开启双向自动（`A → B` 与 `B → A` 均 `enabled && mode !== 'require-approval'`）、② `revCount(target→from) >= 1`（排除 `A → B → C → A` 等 3 节点以上环路）、③ `fwdCount + revCount < 3`（放行 `A → B → A → B` 完整 1 轮往返，第 2 次打回 `B → A` 时 `fwd + rev === 3` 必拦）时允许继续，并仍受连续跳数上限与整包高危重扫兜底；单向对子、3 节点以上环路与第 2 次打回均维持 `loop-detected` 强拦截。
+
 ### D185 · 群组自动交接以人工「允许」为检查点，重置连续自动跳数与当前自动段环路窗口（2026-12-22，2.3.3，修订 D174 / D175 L2）
 - **背景**：D175 L2 将 `hops` 设为人工/策略跨段累计不归零，且 `computeTurnHandoffChainContext` 把完整 12 跳历史 `handoffChain` 与普通发帖后的全部同任务交接并入 `visitedChatIds`。用户实测在「设计 ↔ 评审」往返或长链协作中，一旦首次撞到成环或 `maxAutoHops` 上限并手动点击「允许」后，后续每一跳仍永远被拦回人工，自动策略名存实亡。
 - **核心解耦**：将 **因果上下文链**（`buildHandoffChainInfo` 生成、最多 12 跳、供被唤醒 Bot 了解前因后果的 `handoffChain`）与 **自动策略安全围栏**（`computeTurnHandoffChainContext` 计算的 `autoHops` + `autoVisitedChatIds`）彻底拆分。

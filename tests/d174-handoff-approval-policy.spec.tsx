@@ -520,9 +520,14 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       expect(pendingRisk[0]!.autoReason).toBe('risk-flagged')
       pool.ignoreGroupHandoff(group.id, pendingRisk[0]!.handoffId)
 
-      // Mutation ⑦: Cycle A→B→A → A→B auto-approved (hop 1), B→A blocked by cycle detection even though hopCount=1 < maxAutoHops(3)!
+      // Mutation ⑦ (updated D186): Unidirectional A→B (no auto B→A) blocks B→A as `loop-detected` even though hopCount=1 < maxAutoHops(3)!
       scenario = 'cycle'
-      setPolicies(3)
+      pool.updateGroup(group.id, {
+        maxAutoHops: 3,
+        handoffPolicies: [
+          { id: 'p-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', maxAutoHops: 3, enabled: true },
+        ],
+      })
       const aWakesBeforeCycle = wakesBySession.get('rem-1') ?? 0
       await pool.postToGroupRoom(group.id, '@BotA 触发环路测试')
       await flushAsync(140)
@@ -697,7 +702,6 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
         fromBotId: 'bot-a',
         toBotId: 'bot-b',
         mode: 'auto-when-viewing',
-        maxAutoHops: 2,
         enabled: true,
       },
     ])
@@ -779,24 +783,25 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
     )
     const hopsSlider = modalView.container.querySelector<HTMLInputElement>('[data-group-policy-max-hops]')!
     expect(hopsSlider.min).toBe('1')
-    expect(hopsSlider.max).toBe('3')
-    fireEvent.change(hopsSlider, { target: { value: '3' } })
+    expect(hopsSlider.max).toBe('6')
+    fireEvent.change(hopsSlider, { target: { value: '4' } })
     const addBtn = modalView.container.querySelector<HTMLButtonElement>('[data-group-policy-add]')!
     fireEvent.click(addBtn)
     expect(modalView.container.querySelectorAll('[data-group-policy-row]')).toHaveLength(1)
-    expect(modalView.container.querySelector('[data-group-policy-row]')!.textContent).toContain('最多 3 跳')
+    expect(modalView.container.querySelector('[data-group-policy-row]')!.textContent).toContain('自动放行')
     const saveBtn = Array.from(modalView.container.querySelectorAll('button')).find(b => b.textContent === zh.workbenchGroupSave)!
     fireEvent.click(saveBtn)
     await waitFor(() => {
       expect(onUpdateGroup).toHaveBeenCalledTimes(1)
     })
     expect(onUpdateGroup.mock.calls[0]![1]).toMatchObject({
+      maxAutoHops: 4,
       handoffPolicies: [
         expect.objectContaining({
           fromBotId: 'bot-a',
           toBotId: 'bot-b',
           mode: 'auto-when-viewing',
-          maxAutoHops: 3,
+          maxAutoHops: 4,
           enabled: true,
         }),
       ],
