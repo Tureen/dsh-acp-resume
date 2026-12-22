@@ -1,0 +1,41 @@
+# probes (d229 @ fb4932b): same harness as d187-probes (real pool + real MCP bridge HTTP, fake connect). P*/N1–N7/L use = D185/D186 probes rerun; N8–N10 new. L use = 2.3.2-made log loaded by 2.3.3, clock pinned to log time.
+P1 {"round1":[{"id":"ho-eb02df2184cd","edge":"A→B","state":"approved","why":null,"hop":0,"task":"T-1"},{"id":"ho-de0a32af866e","edge":"B→A","state":"approved","why":null,"hop":1,"task":"T-1"},{"id":"ho-c48892ac8334","edge":"A→B","state":"approved","why":null,"hop":2,"task":"T-1"},{"id":"ho-146a7747f56a","edge":"B→A","state":"pending","why":"loop-detected","hop":3,"task":"T-1"}],"approve1":"ok","round2":[{"id":"ho-37e5f2faba70","edge":"A→B","state":"approved","why":null,"hop":0,"task":"T-1"},{"id":"ho-03bc653c7b1a","edge":"B→A","state":"approved","why":null,"hop":1,"task":"T-1"},{"id":"ho-5aca274c9188","edge":"A→B","state":"approved","why":null,"hop":2,"task":"T-1"},{"id":"ho-312d6bba59d1","edge":"B→A","state":"pending","why":"loop-detected","hop":3,"task":"T-1"}],"approve2":"ok","round3":[{"id":"ho-dc6ff63fb2ac","edge":"A→B","state":"approved","why":null,"hop":0,"task":"T-1"},{"id":"ho-8c8f64e1c77e","edge":"B→A","state":"approved","why":null,"hop":1,"task":"T-1"},{"id":"ho-939c86aa459c","edge":"A→B","state":"approved","why":null,"hop":2,"task":"T-1"},{"id":"ho-a2756955a3d8","edge":"B→A","state":"pending","why":"loop-detected","hop":3,"task":"T-1"}],"approvals":["A→B:policy1","B→A:policy2","A→B:policy3","B→A:user","A→B:policy1","B→A:policy2","A→B:policy3","B→A:user","A→B:policy1","B→A:policy2","A→B:policy3"]}
+P2 {"before":[{"id":"ho-14d68d04d901","edge":"A→B","state":"approved","why":null,"hop":0,"task":null},{"id":"ho-b144d04295f4","edge":"B→C","state":"approved","why":null,"hop":1,"task":null},{"id":"ho-f19efa0abfd4","edge":"C→D","state":"approved","why":null,"hop":2,"task":null},{"id":"ho-63949ff6a583","edge":"D→E","state":"pending","why":"max-hops","hop":3,"task":null}],"approve":"NO-PENDING C→D","after":[],"approvals":["A→B:policy1","B→C:policy2","C→D:policy3"],"bSecondWakeChain":"Handoff chain: A -> B"}
+P3a {"mid":[{"id":"ho-1bb156ba3bb6","edge":"A→B","state":"approved","why":null,"hop":0,"task":"T-1"},{"id":"ho-61b342a7a8a3","edge":"C→B","state":"pending","why":"no-policy","hop":0,"task":"T-2"}],"after":[{"id":"ho-2a9a990d10d1","edge":"B→A","state":"approved","why":null,"hop":0,"task":"T-1"},{"id":"ho-5bfa08a01c56","edge":"A→B","state":"approved","why":null,"hop":1,"task":"T-1"}],"approvals":["A→B:policy1","C→B:user","B→A:policy1","A→B:policy2"]}
+P3b {"mid":[{"id":"ho-d0dde7226823","edge":"C→D","state":"pending","why":"no-policy","hop":0,"task":"T-2"},{"id":"ho-fa01f148fef0","edge":"A→B","state":"approved","why":null,"hop":0,"task":"T-1"}],"after":[{"id":"ho-dd77e8016a8a","edge":"D→B","state":"approved","why":null,"hop":0,"task":"T-2"},{"id":"ho-296bb6efaaca","edge":"B→A","state":"approved","why":null,"hop":1,"task":"T-1"}],"approvals":["A→B:policy1","C→D:user","D→B:policy1","B→A:policy2"]}
+P5 {"failedReplyHasHandoff":"policy","retriedReplyHandoff":{"handoffId":"ho-701944586f46","sourceReplySeq":4,"fromChatId":"chat-c63c420c-6096-4ca7-8f6e-945471af89c4","fromName":"A","targetChatId":"chat-718865d9-facc-492e-963f-d20b4bdfe44d","approvedAt":1797932699663,"by":"policy","policyId":"p-A-B","hops":1,"maxAutoHops":3},"before":[{"id":"ho-701944586f46","edge":"A→B","state":"approved","why":null,"hop":0,"task":null}],"after":[{"id":"ho-d68a0618bd7a","edge":"B→C","state":"approved","why":null,"hop":1,"task":null},{"id":"ho-2730467adc40","edge":"C→A","state":"pending","why":"loop-detected","hop":2,"task":null}],"approvals":["A→B:policy1","B→C:policy2"]}
+P6 {"r1":[{"id":"ho-b0d193818d24","edge":"A→B","state":"approved","why":null,"hop":0,"task":null},{"id":"ho-cb543102e78d","edge":"B→A","state":"approved","why":null,"hop":1,"task":null},{"id":"ho-28c6b6462676","edge":"A→B","state":"approved","why":null,"hop":2,"task":null},{"id":"ho-002e78e70781","edge":"B→C","state":"pending","why":"risk-flagged","hop":3,"task":null}],"after":[],"approvals":["A→B:policy1","B→A:policy2","A→B:policy3"]}
+P7 {"steered":1,"woken":0,"hos":[{"id":"ho-885900253b27","edge":"A→B","state":"approved","why":null,"hop":0,"task":null},{"id":"ho-3e378fa853e8","edge":"B→C","state":"approved","why":null,"hop":1,"task":null},{"id":"ho-40cb4ebebfea","edge":"C→D","state":"approved","why":null,"hop":2,"task":null}],"approvals":["A→B:policy1","B→C:policy2","C→D:policy3"]}
+L use {"before":[{"edge":"A→B","state":"approved","why":null,"hop":0},{"edge":"B→A","state":"approved","why":"loop-detected","hop":1},{"edge":"A→B","state":"pending","why":"loop-detected","hop":2}],"after":[{"edge":"B→A","state":"approved","why":null,"hop":0},{"edge":"A→B","state":"approved","why":null,"hop":1},{"edge":"B→A","state":"approved","why":null,"hop":2},{"edge":"A→B","state":"pending","why":"loop-detected","hop":3}],"approvals":["A→B:policy1","B→A:user2","A→B:user","B→A:policy1","A→B:policy2","B→A:policy3"]}
+N1 {"storedPairCaps":[3,3,3,3],"groupCap":null,"edges":["A→B:auto","B→C:auto","C→D:auto","D→E:ASK(max-hops)"]}
+N2 {"legacyRun":["A→B:auto","B→C:auto","C→D:auto","D→E:ASK(no-policy)"],"sliderInitial":"3","capsAfterOneClick":["A→B:2","B→C:2","C→D:2","D→E:3"],"secondRun":["A→B:auto","B→C:auto","C→D:auto","D→E:ASK(max-hops)"]}
+N3 {"round1":["A→B:auto","B→A:auto","A→B:auto","B→A:ASK(loop-detected)"],"afterAllow":["A→B:auto","B→A:auto","A→B:auto","B→A:ASK(loop-detected)"],"approvals":["A→B:policy1","B→A:policy2","A→B:policy3","B→A:user","A→B:policy1","B→A:policy2","A→B:policy3"]}
+N4 {"edges":["A→B:auto","B→A:ASK(no-policy)"],"cardText":"为什么问你：未配置该对子的自动规则以后自动","quickEnableButton":true}
+N5 {"hub":["A→B:auto","B→A:auto","A→C:auto","C→A:auto","A→B:auto","B→A:ASK(loop-detected)"],"triangleish":["A→B:auto","B→C:auto","C→B:auto","B→A:auto","A→B:auto"]}
+N6 {"edges":["A→B:auto","B→A:ASK(max-hops)"],"pendingCard":[{"hop":1,"max":1}],"validation":{"0":"ERR gateway/bad-request","4":"OK→4","6":"OK→6","7":"ERR gateway/bad-request","2.5":"ERR gateway/bad-request","str3":"ERR gateway/bad-request","null":"ERR gateway/bad-request","NaN":"ERR gateway/bad-request"},"persisted":4}
+N7 {"mid":["C→B:ASK(no-policy)","A→B:auto"],"after":["B→A:auto","A→B:auto"],"approvals":["A→B:policy1","C→B:user","B→A:policy1","A→B:policy2"]}
+N9 {"require-approval":{"stored":["auto-when-viewing/true","require-approval/true"],"edges":["A→B:auto","B→A:ASK(require-approval)"],"card":"为什么问你：该对子已设为手动审批","button":false},"disabled":{"stored":["auto-when-viewing/true","auto-when-viewing/false"],"edges":["A→B:auto","B→A:ASK(no-policy)"],"card":"为什么问你：未配置该对子的自动规则以后自动","button":true}}
+N10 {"edges":["A→B:auto","B→C:auto","C→A:ASK(loop-detected)"],"card":"为什么问你：A → C → A 成环"}
+N8 {"round":["C→B:ASK(no-policy)","A→B:auto","B→A:auto","A→B:auto"],"afterApproveT2":["B→A:ASK(loop-detected)"],"approvals":["A→B:policy1","B→A:policy2","A→B:policy3","C→B:user"]}
+# N8 with the L1 fix reverted (temporary, restored): afterApproveT2 = ["B→A:auto"] (fix gives loop-detected)
+# mutations vs d186/d185/d175/d174/d176/d182/d183/d116/d132/d146-pingpong; FULL = survivors on full suite; PROBE-DIFF = probes whose outcome changed
+m1-pair-fallback-back KILLED
+slider-pair-fallback-back KILLED
+changed-cmp-back SURVIVED
+edge-dedupe-off KILLED
+l1-revert KILLED
+l2-off KILLED
+l2-no-require-approval SURVIVED
+l2-ignores-budget SURVIVED
+rt-no-rev-check KILLED
+rt-no-reverse-policy KILLED
+locale-loop-back KILLED
+task-window-edges-off SURVIVED
+FULL changed-cmp-back SURVIVED
+FULL l2-no-require-approval SURVIVED
+FULL l2-ignores-budget SURVIVED
+FULL task-window-edges-off SURVIVED
+changed-cmp-back PROBE-DIFF []
+l2-no-require-approval PROBE-DIFF ['N9']
+l2-ignores-budget PROBE-DIFF []
+task-window-edges-off PROBE-DIFF ['P3a', 'P3b', 'N7']

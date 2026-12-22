@@ -1,0 +1,56 @@
+import os, subprocess, sys, json, re
+R='/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-229c/'
+P='src/pool.ts'; B='src/bot-group-store.ts'; WM='src/client/WorkbenchModals.tsx'; L='src/client/locales.ts'
+M={
+ 'm1-pair-fallback-back': (B, "    const rawCap = pair.groupMaxAutoHops ?? GROUP_MAX_AUTO_HOPS_DEFAULT", "    const rawCap = pair.groupMaxAutoHops ?? pol.maxAutoHops ?? GROUP_MAX_AUTO_HOPS_DEFAULT"),
+ 'slider-pair-fallback-back': (WM, "    const initialMaxHops = group.maxAutoHops ?? 3", "    const initialMaxHops = group.maxAutoHops ?? group.handoffPolicies?.find(p => p.enabled && p.maxAutoHops !== undefined)?.maxAutoHops ?? 3"),
+ 'changed-cmp-back': (WM, "      const maxHopsChanged = clampedGroupHops !== (group.maxAutoHops ?? 3)", "      const maxHopsChanged = clampedGroupHops !== (group.maxAutoHops ?? 2)"),
+ 'edge-dedupe-off': (P, "        if (countedHandoffIds.has(h.handoffId)) return\n", ""),
+ 'l1-revert': (P, "triggerHandoff?.by === 'user' && triggerHandoff.taskId === taskId && activePostSeq !== undefined", "triggerHandoff?.by === 'user' && activePostSeq !== undefined"),
+ 'l2-off': (B, "      } else if (!hasForwardAuto && hasReverseAuto && withinRoundTripBudget) {", "      } else if (false) {"),
+ 'l2-no-require-approval': (B, "        if (forwardPol !== undefined && forwardPol.mode === 'require-approval') {\n          return { allowed: false, reason: 'require-approval', policyId: forwardPol.id }\n        }\n", ""),
+ 'l2-ignores-budget': (B, "      } else if (!hasForwardAuto && hasReverseAuto && withinRoundTripBudget) {", "      } else if (!hasForwardAuto && hasReverseAuto) {"),
+ 'rt-no-rev-check': (B, "revCount >= 1 && fwdCount + revCount < 3\n", "fwdCount + revCount < 3\n"),
+ 'rt-no-reverse-policy': (B, "      if (hasForwardAuto && hasReverseAuto && withinRoundTripBudget) {", "      if (hasForwardAuto && withinRoundTripBudget) {"),
+ 'locale-loop-back': (L, "  decisionAutoReasonLoop: '{to} → {from} → {to} 成环',", "  decisionAutoReasonLoop: '{from} → {to} → {from} 成环',"),
+ 'task-window-edges-off': (P, "          recordPolicyEdge(e.handoff)\n", ""),
+}
+TESTS=['tests/d186-group-hops-and-roundtrip.spec.tsx','tests/d185-handoff-checkpoint-reset.spec.tsx','tests/d175-reverify-fixes.spec.tsx','tests/d174-handoff-approval-policy.spec.tsx','tests/d176-reverify-fixes.spec.ts','tests/d182-unconditional-auto-handoff.spec.tsx','tests/d183-reverify-fixes.spec.tsx','tests/d116-handoff-redo.spec.tsx','tests/d132-structured-handoff.spec.tsx','tests/d146-handoff-pingpong.spec.tsx']
+mode=os.environ.get('MODE','suite')
+env=dict(os.environ, PATH='/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin:'+os.environ['PATH'])
+def sem(l):
+    k,j=l.split(' ',1); d=json.loads(j)
+    def walk(x):
+        if isinstance(x,dict):
+            if 'edge' in x and 'state' in x: return f"{x['edge']}:{x['state']}:{x.get('why')}"
+            return {k2:walk(v) for k2,v in x.items() if k2 not in ('approvals','id','retriedReplyHandoff')}
+        if isinstance(x,list):
+            items=[walk(v) for v in x]
+            return sorted(items,key=lambda v: json.dumps(v,ensure_ascii=False)) if all(isinstance(v,str) for v in items) else items
+        return x
+    return json.dumps(walk(d),sort_keys=True,ensure_ascii=False)
+for name in (sys.argv[1:] or list(M)):
+    path, old, new = M[name]; fp=R+path; orig=open(fp,encoding='utf-8').read()
+    if orig.count(old)!=1: print(name,'PATTERN',orig.count(old), flush=True); continue
+    try:
+        open(fp,'w',encoding='utf-8').write(orig.replace(old,new))
+        if mode=='probe':
+            try: os.remove('/tmp/d188/probe-m.txt')
+            except FileNotFoundError: pass
+            pf=R+'tests/rv188-probes.spec.tsx'
+            subprocess.run(['sed','-i','','s#/tmp/d188/probe.txt#/tmp/d188/probe-m.txt#',pf])
+            subprocess.run(['./node_modules/.bin/vitest','run','tests/rv188-probes.spec.tsx','-t','rv186 P|rv187|rv188'],cwd=R,env=env,capture_output=True,text=True,timeout=300)
+            subprocess.run(['sed','-i','','s#/tmp/d188/probe-m.txt#/tmp/d188/probe.txt#',pf])
+            base={l.split(' ')[0]:sem(l) for l in open('/tmp/d188/probe.txt') if re.match(r'^(P\d\w?|N\d+) ',l)}
+            got={l.split(' ')[0]:sem(l) for l in open('/tmp/d188/probe-m.txt') if re.match(r'^(P\d\w?|N\d+) ',l)} if os.path.exists('/tmp/d188/probe-m.txt') else {}
+            print(name,'PROBE-DIFF',[k for k in base if base[k]!=got.get(k)], flush=True); continue
+        if mode=='full':
+            try: os.remove('/var/folders/28/5k8qmyzd7ndgj1z4bjtrcbgh0000gp/T/groups/grp-toolhub.jsonl')
+            except FileNotFoundError: pass
+            args=['./node_modules/.bin/vitest','run','--exclude','tests/rv188-*']
+        else:
+            args=['./node_modules/.bin/vitest','run',*TESTS]
+        r=subprocess.run(args,cwd=R,env=env,capture_output=True,text=True,timeout=1500)
+        print(('FULL ' if mode=='full' else '')+name, 'KILLED' if r.returncode!=0 else 'SURVIVED', flush=True)
+    finally:
+        open(fp,'w',encoding='utf-8').write(orig)
