@@ -731,7 +731,7 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
       expect(pendingCD).toHaveLength(1)
       expect(pendingCD[0]!.targetChatId).toBe(chatD)
 
-      // Human manually approves C→D -> D proposes D→E -> hop budget MUST NOT reset to 0, so D→E MUST STILL ASK!
+      // Human manually approves C→D -> D185 checkpoint resets consecutive auto hops to 0, so D→E auto-approves as hop 1/2!
       const approveCD = pool.approveGroupHandoff({
         groupId: group.id,
         targetChatId: chatD,
@@ -739,13 +739,9 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
       })
       await approveCD.wake
       await waitFor(() => {
-        expect(pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')).toHaveLength(1)
+        expect(wakesBySession.get('rem-5')).toBe(1) // E auto-woken as consecutive hop 1/2 after human checkpoint!
+        expect(pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')).toHaveLength(0)
       }, { timeout: 3_000 })
-      expect(wakesBySession.get('rem-5')).toBeUndefined() // E NOT auto-woken!
-      const pendingDE = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
-      expect(pendingDE).toHaveLength(1)
-      expect(pendingDE[0]!.targetChatId).toBe(chatE)
-      expect(pendingDE[0]!.hopCount).toBe(3)
     } finally {
       await pool.disposeAll()
       await bridge.dispose()

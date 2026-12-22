@@ -8280,14 +8280,14 @@ export class AcpSessionPool {
         transferSystemSeq = sysNotice.seq
       }
 
-      // D175 L2: Propagate cumulative chain `hops` for BOTH policy and manual approvals so a manual
-      // approval mid-chain NEVER resets the automatic hop budget back to 0!
-      const priorChainHops = sourceChatId !== undefined
+      // D185 (revises D175 L2): Track consecutive automatic hops since the last human checkpoint.
+      // Policy approvals advance `hops` (`1..maxAutoHops`); human manual approvals (`by: 'user'`)
+      // act as an explicit human checkpoint and omit `hops` so the next autonomous segment starts at 0.
+      const priorAutoHops = isPolicyApproved && sourceChatId !== undefined
         ? this.computeTurnHandoffChainContext(groupId, sourceChatId, attachedTask?.id ?? effectiveTaskId, sourceReply).hopCount
         : 0
-      const baseHops = Math.max(matchedHandoff?.hopCount ?? 0, priorChainHops)
-      const cumulativeHops = baseHops + 1
-      const policyHops = isPolicyApproved ? cumulativeHops : undefined
+      const baseAutoHops = isPolicyApproved ? Math.max(matchedHandoff?.hopCount ?? 0, priorAutoHops) : 0
+      const policyHops = isPolicyApproved ? baseAutoHops + 1 : undefined
       const policyMaxHops = isPolicyApproved ? (input.maxAutoHops ?? 2) : undefined
       const handoffMeta: GroupHandoffMeta = {
         handoffId: activeHandoffId,
@@ -8299,7 +8299,7 @@ export class AcpSessionPool {
         approvedAt: now,
         by: isPolicyApproved ? 'policy' : 'user',
         ...(isPolicyApproved && input.policyId !== undefined && input.policyId !== '' ? { policyId: input.policyId } : {}),
-        hops: cumulativeHops,
+        ...(policyHops !== undefined ? { hops: policyHops } : {}),
         ...(policyMaxHops !== undefined ? { maxAutoHops: policyMaxHops } : {}),
       }
 
@@ -8706,6 +8706,8 @@ export class AcpSessionPool {
           ...(result.usage === undefined ? {} : { usage: result.usage }),
           ...(result.compacted === true ? { compacted: true as const } : {}),
           ...(result.freshSession ? { freshSession: true as const } : {}),
+          ...(origEntry.handoff === undefined ? {} : { handoff: origEntry.handoff }),
+          ...(origEntry.handoffChain === undefined ? {} : { handoffChain: origEntry.handoffChain }),
         })
       })
       .catch((error: unknown) => {
@@ -9597,7 +9599,11 @@ export class AcpSessionPool {
     return notices
   }
 
-  /** Compute current chain `hopCount` (0-based prior policy hops) and visited `chatId` set for cycle detection (D174). */
+  /**
+   * Compute consecutive automatic `hopCount` (0-based prior `by: 'policy'` hops) and autonomous-segment
+   * `visitedChatIds` since the most recent human checkpoint (plain human post or `by: 'user'` approval, D174 / D185).
+   * Full causal `handoffChain` context (up to 12 hops) stays intact in `buildHandoffChainInfo`.
+   */
   private computeTurnHandoffChainContext(
     groupId: string,
     callerChatId: string,
@@ -9605,51 +9611,72 @@ export class AcpSessionPool {
     sourceReply?: GroupReplyPost,
   ): { readonly hopCount: number; readonly visitedChatIds: ReadonlySet<string> } {
     const entries = this.groupLog.read(groupId)
+    const entryBySeq = new Map<number, GroupRoomEntry>()
+    const replyBySeq = new Map<number, GroupReplyPost>()
+    for (const e of entries) {
+      entryBySeq.set(e.seq, e)
+      if (e.kind === 'reply') replyBySeq.set(e.seq, e)
+    }
     const visited = new Set<string>([callerChatId])
     let hopCount = 0
 
-    // 1. Inspect the triggering entry for this turn (`sourceReply.handoff` / `activeRoomPostSeqByChat`).
+    // 1. Walk backwards ONLY across consecutive `by === 'policy'` edges; stop immediately at any human checkpoint
+    //    (plain human post or `by === 'user'` approval, including legacy logs carrying `hops` on `by: 'user'`).
     const activePostSeq = sourceReply?.inReplyToSeq ?? this.activeRoomPostSeqByChat.get(callerChatId)
-    const triggerEntry = activePostSeq !== undefined
-      ? entries.find(e => e.seq === activePostSeq)
-      : undefined
+    const triggerEntry = activePostSeq !== undefined ? entryBySeq.get(activePostSeq) : undefined
     const triggerHandoff = sourceReply?.handoff
       ?? (triggerEntry !== undefined && (triggerEntry.kind === 'post' || (triggerEntry.kind === 'system' && triggerEntry.event === 'handoff-approved'))
         ? triggerEntry.handoff
         : undefined)
-    const triggerChain = sourceReply?.handoffChain
-      ?? (triggerEntry !== undefined && (triggerEntry.kind === 'post' || (triggerEntry.kind === 'system' && triggerEntry.event === 'handoff-approved'))
-        ? triggerEntry.handoffChain
-        : undefined)
-    if (triggerChain !== undefined) {
-      for (const cid of triggerChain) visited.add(cid)
-    }
-    if (triggerHandoff !== undefined) {
-      if (triggerHandoff.fromChatId !== undefined) visited.add(triggerHandoff.fromChatId)
-      visited.add(triggerHandoff.targetChatId)
-      // D175 L2: Cumulative hop count across BOTH policy and manual approvals so human approval mid-chain
-      // never resets the automatic hop budget back to 0!
-      if (triggerHandoff.hops !== undefined && triggerHandoff.hops > 0) {
-        hopCount = Math.max(hopCount, triggerHandoff.hops)
-      } else if (triggerHandoff.by === 'policy') {
-        hopCount = Math.max(hopCount, 1)
+
+    if (triggerHandoff?.by === 'policy') {
+      let cursorHandoff: GroupHandoffMeta | undefined = triggerHandoff
+      let walkedAutoHops = 0
+      const walkedSeqs = new Set<number>()
+      while (cursorHandoff !== undefined && cursorHandoff.by === 'policy' && walkedAutoHops < 12) {
+        walkedAutoHops += 1
+        if (cursorHandoff.fromChatId !== undefined) visited.add(cursorHandoff.fromChatId)
+        visited.add(cursorHandoff.targetChatId)
+        const prevReplySeq = cursorHandoff.sourceReplySeq
+        if (prevReplySeq === undefined || walkedSeqs.has(prevReplySeq)) break
+        walkedSeqs.add(prevReplySeq)
+        const prevReply = replyBySeq.get(prevReplySeq)
+        if (prevReply === undefined) break
+        cursorHandoff = prevReply.handoff
       }
+      // Preserve persisted `triggerHandoff.hops` if larger (e.g., older replies trimmed past 500-entry log cap).
+      const persistedPolicyHops = triggerHandoff.hops !== undefined && triggerHandoff.hops > 0 ? triggerHandoff.hops : 0
+      hopCount = Math.max(walkedAutoHops, persistedPolicyHops)
     }
 
-    // 2. Also union any approved handoffs for the same `taskId` since the most recent plain human post (catches A→B→A task cycles).
+    // 2. Also union `by === 'policy'` approved handoffs for the same `taskId` since the most recent task-scoped
+    //    human checkpoint (plain human post, manual `by: 'user'` approval on this task, or this turn's own `by: 'user'`
+    //    trigger). Never pull cross-checkpoint `e.handoffChain` into `visited`, and never let another task's manual
+    //    approval reset this task's cycle window.
     if (taskId !== undefined && taskId !== '') {
-      let lastHumanPostSeq = 0
+      let lastTaskCheckpointSeq = triggerHandoff?.by === 'user' && activePostSeq !== undefined ? activePostSeq : 0
       for (const e of entries) {
-        if (e.kind === 'post' && e.handoff === undefined && e.seq > lastHumanPostSeq) {
-          lastHumanPostSeq = e.seq
+        if (e.kind === 'post' && e.handoff === undefined && e.seq > lastTaskCheckpointSeq) {
+          lastTaskCheckpointSeq = e.seq
+        } else if (
+          ((e.kind === 'system' && e.event === 'handoff-approved') || e.kind === 'post')
+          && e.handoff?.by === 'user'
+          && e.handoff.taskId === taskId
+          && e.seq > lastTaskCheckpointSeq
+        ) {
+          lastTaskCheckpointSeq = e.seq
         }
       }
       for (const e of entries) {
-        if (e.seq <= lastHumanPostSeq) continue
-        if (e.kind === 'system' && e.event === 'handoff-approved' && e.handoff?.taskId === taskId) {
+        if (e.seq <= lastTaskCheckpointSeq) continue
+        if (
+          e.kind === 'system'
+          && e.event === 'handoff-approved'
+          && e.handoff?.by === 'policy'
+          && e.handoff.taskId === taskId
+        ) {
           if (e.handoff.fromChatId !== undefined) visited.add(e.handoff.fromChatId)
           visited.add(e.handoff.targetChatId)
-          for (const cid of e.handoffChain ?? []) visited.add(cid)
         }
       }
     }
