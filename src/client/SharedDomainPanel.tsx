@@ -1219,6 +1219,10 @@ const TaskItemCard = memo(function TaskItemCard({
   onWakeMember,
   onRequestPurge,
   onJumpToPost,
+  cwd,
+  chatId,
+  onPreviewFile,
+  onOpenWorkspacePath,
   t,
 }: {
   readonly task: PanelGroupTask
@@ -1246,6 +1250,10 @@ const TaskItemCard = memo(function TaskItemCard({
   readonly onWakeMember?: (task: PanelGroupTask, targetChatId: string) => void
   readonly onRequestPurge: (task: PanelGroupTask) => void
   readonly onJumpToPost?: (seq: number) => void
+  readonly cwd?: string
+  readonly chatId?: string
+  readonly onPreviewFile?: (req: WorkbenchFilePreviewRequest) => void
+  readonly onOpenWorkspacePath?: OpenWorkspacePathFn
   readonly t: PanelTranslate
 }): ReactNode {
   const [menuOpen, setMenuOpen] = useState(false)
@@ -1401,7 +1409,16 @@ const TaskItemCard = memo(function TaskItemCard({
         {expanded ? (
           <div className="acp-rail-elevated-scroll" style={styles.taskDetailExpandedBox} data-domain-task-detail-full={task.id}>
             {outcomeLine !== undefined ? (
-              <p style={styles.taskDetail} data-domain-task-outcome={task.id}>{outcomeLine}</p>
+              <div style={styles.taskDetail} data-domain-task-outcome={task.id}>
+                <BoardMarkdownBlock
+                  text={outcomeLine}
+                  cwd={cwd ?? '/'}
+                  chatId={chatId ?? ''}
+                  onPreviewFile={onPreviewFile}
+                  onOpenWorkspacePath={onOpenWorkspacePath}
+                  t={t}
+                />
+              </div>
             ) : null}
             <div style={styles.metaLine} data-domain-task-meta={task.id}>
               <span style={styles.metaName} title={actorTitle}>{primaryName}</span>
@@ -1464,10 +1481,28 @@ const TaskItemCard = memo(function TaskItemCard({
             <p style={styles.taskBlockedDetail} data-domain-task-blocked-reason={task.id}>{blockedLine}</p>
           ) : null}
           {outcomeLine !== undefined ? (
-            <p style={styles.taskDetail} data-domain-task-outcome={task.id}>{outcomeLine}</p>
+            <div style={styles.taskDetail} data-domain-task-outcome={task.id}>
+              <BoardMarkdownBlock
+                text={outcomeLine}
+                cwd={cwd ?? '/'}
+                chatId={chatId ?? ''}
+                onPreviewFile={onPreviewFile}
+                onOpenWorkspacePath={onOpenWorkspacePath}
+                t={t}
+              />
+            </div>
           ) : null}
           {notesLine !== undefined ? (
-            <p style={styles.taskDetail}>{notesLine}</p>
+            <div style={styles.taskDetail} data-domain-task-notes={task.id}>
+              <BoardMarkdownBlock
+                text={notesLine}
+                cwd={cwd ?? '/'}
+                chatId={chatId ?? ''}
+                onPreviewFile={onPreviewFile}
+                onOpenWorkspacePath={onOpenWorkspacePath}
+                t={t}
+              />
+            </div>
           ) : null}
           {deletedLine !== undefined ? (
             <p style={styles.taskDetail}>{deletedLine}</p>
@@ -1681,7 +1716,16 @@ const BoardMemberCard = memo(function BoardMemberCard({
           {board.updatedAt !== undefined ? (
             <>
               <MetaDot style={META_DOT_INLINE_STYLE} />
-              <span style={styles.boardTime} title={formatTurnTimeTitle(t, { at: board.updatedAt }, now)}>
+              <span
+                style={styles.boardTime}
+                data-board-updated-time={board.chatId}
+                title={board.sourcePostSeq !== undefined
+                  ? t('boardTimeWithSourceSeqTitle', {
+                      time: formatTurnTimeTitle(t, { at: board.updatedAt }, now),
+                      seq: board.sourcePostSeq,
+                    })
+                  : formatTurnTimeTitle(t, { at: board.updatedAt }, now)}
+              >
                 {formatTurnTime(t, { at: board.updatedAt }, now)}
               </span>
             </>
@@ -1923,6 +1967,12 @@ export interface SharedDomainPanelProps {
   readonly onWakeTaskMember?: (task: PanelGroupTask, targetChatId: string) => Promise<void>
   /** Group handoff approval policies (D174) for post-allow upgrade prompt & one-click disable. */
   readonly groupPolicies?: readonly PanelGroupHandoffPolicy[]
+  /** Human-authored group agreements / pinned decisions (strictly read-only display, D189). */
+  readonly groupRules?: string
+  /** Group default workspace fallback for task deliverable link resolution (D189). */
+  readonly groupDefaultCwd?: string
+  /** Open Group Settings modal (used by read-only group agreements `⋯` menu, D189). */
+  readonly onOpenGroupSettings?: () => void
   /** Chat ID -> Bot ID lookup for group members (D174). */
   readonly memberBotIdByChatId?: ReadonlyMap<string, string>
   /** Persist updated group handoff approval policies (D174). */
@@ -1959,6 +2009,9 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   onDismissUserAsk,
   onWakeTaskMember,
   groupPolicies,
+  groupRules,
+  groupDefaultCwd,
+  onOpenGroupSettings,
   memberBotIdByChatId,
   onUpdateGroupPolicies,
   onClearBoard,
@@ -1977,6 +2030,8 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   const [doneShowAll, setDoneShowAll] = useState(false)
   const [deletedOpen, setDeletedOpen] = useState(false)
   const [boardsOpen, setBoardsOpen] = useState(true)
+  const [groupRulesOpen, setGroupRulesOpen] = useState(false)
+  const [groupRulesMenuOpen, setGroupRulesMenuOpen] = useState(false)
   const [memoryOpen, setMemoryOpen] = useState(true)
   const [expandedBoards, setExpandedBoards] = useState<ReadonlySet<string>>(() => new Set())
   const [pendingClearBoard, setPendingClearBoard] = useState<PanelGroupBoard | undefined>(undefined)
@@ -3333,6 +3388,10 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                           onWakeMember={onWakeTaskMember === undefined ? undefined : handleWakeTaskMember}
                           onRequestPurge={setPendingPurgeTask}
                           onJumpToPost={onJumpToPost}
+                          cwd={cwdByChatId?.get(task.assigneeChatId ?? task.updatedBy.chatId ?? '') ?? groupDefaultCwd}
+                          chatId={task.assigneeChatId ?? task.updatedBy.chatId}
+                          onPreviewFile={onPreviewFile}
+                          onOpenWorkspacePath={onOpenWorkspacePath}
                           t={t}
                         />
                       )
@@ -3376,6 +3435,10 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                           canPurge={onPurgeTask !== undefined}
                           onRequestPurge={setPendingPurgeTask}
                           onJumpToPost={onJumpToPost}
+                          cwd={cwdByChatId?.get(task.assigneeChatId ?? task.updatedBy.chatId ?? '') ?? groupDefaultCwd}
+                          chatId={task.assigneeChatId ?? task.updatedBy.chatId}
+                          onPreviewFile={onPreviewFile}
+                          onOpenWorkspacePath={onOpenWorkspacePath}
                           t={t}
                         />
                       ))}
@@ -3400,6 +3463,72 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
           />
           {boardsOpen ? (
             <div style={styles.sectionBody} data-shared-domain-boards-body="">
+              {(() => {
+                const trimmedRules = groupRules?.trim() ?? ''
+                if (trimmedRules === '') return null
+                const ruleCount = trimmedRules.split('\n').map(l => l.trim()).filter(l => l !== '').length
+                return (
+                  <div style={styles.itemCard} data-shared-domain-group-rules="">
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4, minWidth: 0 }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <DisclosureRow
+                          icon={null}
+                          title={t('sharedDomainGroupRulesHeading', { count: ruleCount })}
+                          titleClassName={DISCLOSURE_TITLE_CLASS}
+                          open={groupRulesOpen}
+                          expandable
+                          expandOnRowClick
+                          onToggle={() => { setGroupRulesOpen(v => !v) }}
+                        />
+                      </div>
+                      {onOpenGroupSettings !== undefined ? (
+                        <Menu
+                          open={groupRulesMenuOpen}
+                          onClose={() => { setGroupRulesMenuOpen(false) }}
+                          portal
+                          autoFocus
+                          align="end"
+                          items={[{ id: 'edit-rules', label: t('sharedDomainGroupRulesEditAction') }]}
+                          onSelect={(id) => {
+                            setGroupRulesMenuOpen(false)
+                            if (id === 'edit-rules') onOpenGroupSettings()
+                          }}
+                          anchor={(
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="acp-kanban-more-btn"
+                              style={styles.iconBtn}
+                              aria-label={t('sharedDomainMoreActionsAria')}
+                              data-group-rules-menu=""
+                              data-kanban-more-visible=""
+                              onClick={() => { setGroupRulesMenuOpen(v => !v) }}
+                            >
+                              {icons.more}
+                            </Button>
+                          )}
+                        />
+                      ) : null}
+                    </div>
+                    {groupRulesOpen ? (
+                      <div
+                        className="acp-rail-elevated-scroll"
+                        style={{ maxHeight: 160, overflowY: 'auto', overflowX: 'hidden', paddingTop: 2 }}
+                        data-shared-domain-group-rules-body=""
+                      >
+                        <BoardMarkdownBlock
+                          text={trimmedRules}
+                          cwd={groupDefaultCwd ?? '/'}
+                          chatId=""
+                          onPreviewFile={onPreviewFile}
+                          onOpenWorkspacePath={onOpenWorkspacePath}
+                          t={t}
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                )
+              })()}
               {orderedBoards.length === 0 ? (
                 <p style={styles.emptyText}>{t('sharedDomainBoardsEmpty')}</p>
               ) : (

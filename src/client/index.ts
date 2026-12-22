@@ -501,6 +501,14 @@ export function apply(ctx: Context): void {
           void room?.domain?.refresh()
           return res
         },
+        pinGroupRule: async (groupId, text) => {
+          const res = await callPanel(scope.connection.rpc, 'workbenchPinGroupRule', { groupId, text }) as PanelGroupRecord
+          void workbenchState.refresh()
+          const room = groupRooms.get(groupId)
+          void room?.refresh()
+          void room?.domain?.refresh()
+          return res
+        },
         addGroupMember: async (groupId, chatId, roleHint) => {
           const res = await callPanel(scope.connection.rpc, 'workbenchAddGroupMember', { groupId, chatId, ...(roleHint === undefined ? {} : { roleHint }) }) as PanelGroupRecord
           void source.refresh()

@@ -1554,6 +1554,9 @@ export class AcpResumePanelService extends TypertRemoteService {
     if (patch.maxAutoHops !== undefined && typeof patch.maxAutoHops !== 'number') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: maxAutoHops must be an integer between 1 and 6', {})
     }
+    if (patch.groupRules !== undefined && patch.groupRules !== null && typeof patch.groupRules !== 'string') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupRules must be a string or null', {})
+    }
     const defaultCwd = patch.defaultCwd === undefined || patch.defaultCwd === null || patch.defaultCwd === ''
       ? patch.defaultCwd
       : validateWorkbenchCwd(patch.defaultCwd)
@@ -1561,6 +1564,23 @@ export class AcpResumePanelService extends TypertRemoteService {
       return this.pool.projectGroup(this.pool.updateGroup(groupId, { ...patch, ...(defaultCwd === undefined ? {} : { defaultCwd }) }))
     } catch (error: unknown) {
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not update group', {})
+    }
+  }
+
+  /** Append one human decision/message to a Group's read-only agreements (`groupRules`, D189). */
+  @Remote
+  workbenchPinGroupRule(groupId: string, text: string): GroupRecord {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
+    }
+    if (typeof text !== 'string' || text.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: pinned group rule text must be a non-empty string', {})
+    }
+    try {
+      return this.pool.projectGroup(this.pool.pinGroupRule(groupId, text))
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not pin group rule', {})
     }
   }
 

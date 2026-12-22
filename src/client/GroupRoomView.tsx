@@ -2340,6 +2340,7 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   focusMode = false,
   justSent = false,
   pending = false,
+  onPinGroupRule,
   onReadImage,
   onPreviewAttachment,
   onOpenLightbox,
@@ -2353,6 +2354,8 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   readonly justSent?: boolean
   /** True while the post is an optimistic local bubble awaiting host echo (D153). */
   readonly pending?: boolean
+  /** Append this human message / ask_user answer into the group's read-only `groupRules` (D189). */
+  readonly onPinGroupRule?: (groupId: string, text: string) => Promise<unknown>
   readonly onReadImage?: (groupId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
   readonly onPreviewAttachment?: (target: WorkbenchAttachmentPreviewTarget) => void
   readonly onOpenLightbox: (src: string, alt: string) => void
@@ -2377,6 +2380,8 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
   const images = entry.images ?? []
   const files = entry.files ?? []
   const [copiedPost, setCopiedPost] = useState(false)
+  const [pinState, setPinState] = useState<'idle' | 'pinning' | 'pinned'>('idle')
+  const [pinError, setPinError] = useState<string | undefined>(undefined)
   // D105: Strip leading routing `@member` tokens already shown in the `→ <recipients>` tag outside the bubble.
   const displayText = useMemo(
     () => stripLeadingRoutingMentions(entry.text, recipients),
@@ -2388,6 +2393,20 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
     setCopiedPost(true)
     setTimeout(() => { setCopiedPost(false) }, 1500)
   }, [displayText])
+  const handlePinRule = useCallback(async () => {
+    if (onPinGroupRule === undefined || displayText === '' || pinState === 'pinning') return
+    setPinState('pinning')
+    setPinError(undefined)
+    try {
+      await onPinGroupRule(groupId, displayText)
+      setPinState('pinned')
+      setTimeout(() => { setPinState('idle') }, 2000)
+    } catch (err: unknown) {
+      setPinState('idle')
+      const msg = err instanceof Error ? err.message : String(err)
+      setPinError(msg.includes('2048') ? t('workbenchGroupRulesTooLong') : t('roomPinGroupRuleFailed', { reason: msg }))
+    }
+  }, [displayText, groupId, onPinGroupRule, pinState, t])
   const firstLine = useMemo(
     () => extractUserPostPreview(entry.text, recipients),
     [entry.text, recipients],
@@ -2475,6 +2494,28 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
           {t(copiedPost ? 'roomCopiedPrompt' : 'roomCopyPrompt')}
         </Button>
       ) : null}
+      {onPinGroupRule !== undefined && !pending && !isHandoff && displayText !== '' ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={pinState === 'pinning'}
+          style={{ ...GHOST_LINK_STYLE, height: 18, padding: '0 4px', fontSize: FONT_SIZE_MICRO }}
+          aria-label={t(pinState === 'pinned' ? 'roomPinnedGroupRule' : 'roomPinGroupRule')}
+          data-room-post-pin-rule={entry.seq}
+          onClick={() => { void handlePinRule() }}
+        >
+          {t(pinState === 'pinned' ? 'roomPinnedGroupRule' : 'roomPinGroupRule')}
+        </Button>
+      ) : null}
+      {pinError !== undefined ? (
+        <span
+          role="alert"
+          style={{ fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-state-error-primary)' }}
+          data-room-post-pin-error={entry.seq}
+        >
+          {pinError}
+        </span>
+      ) : null}
     </>
   )
 
@@ -2522,7 +2563,7 @@ const GroupUserPostCard = memo(function GroupUserPostCard({
       collapseChars={GROUP_USER_FOLD_CHARS}
       collapsedPreview={firstLine}
       attachments={attachmentsNode}
-      alwaysShowFooter={justSent || pending || steerNotes.length > 0}
+      alwaysShowFooter={justSent || pending || steerNotes.length > 0 || pinState === 'pinned' || pinError !== undefined}
       dataAttributes={{
         'data-room-post': pending ? undefined : String(entry.seq),
         'data-room-post-pending': pending ? '' : undefined,
@@ -4665,6 +4706,8 @@ export interface GroupRoomViewProps {
   readonly onUpdateGroupHost?: (groupId: string, hostChatId: string) => Promise<unknown>
   /** Persist updated group handoff approval policies (D174 / 2.3.2). */
   readonly onUpdateGroupPolicies?: (groupId: string, policies: readonly PanelGroupHandoffPolicy[]) => Promise<unknown>
+  /** Append one human post / ask_user answer into the group's read-only agreements (`groupRules`, D189). */
+  readonly onPinGroupRule?: (groupId: string, text: string) => Promise<unknown>
   /** Refresh workbench state when optimistic `revision` detects a concurrent membership change (D100 Round-3). */
   readonly onRefreshGroup?: () => void
   readonly onOpenChat: (chatId: string) => void
@@ -4826,6 +4869,7 @@ export function GroupRoomView({
   onStopMember,
   onUpdateGroupHost,
   onUpdateGroupPolicies,
+  onPinGroupRule,
   onRefreshGroup,
   onOpenChat,
   onOpenGroupSettings,
@@ -7893,6 +7937,7 @@ export function GroupRoomView({
             focusMode={focusedMember !== undefined}
             justSent={item.entry.seq === justSentPostSeq}
             pending={item.entry.seq < 0}
+            onPinGroupRule={onPinGroupRule}
             onReadImage={onReadImage}
             onPreviewAttachment={onPreviewAttachment}
             onOpenLightbox={openLightbox}
@@ -8100,7 +8145,7 @@ export function GroupRoomView({
         t={t}
       />
     )
-  }, [activeGroup.defaultCwd, activeGroup.id, breathingRunningChatIds, busyChatIds, chatsById, compactedReplySeqs, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, freshTraceReplySeqs, handleApprovePendingHandoff, handleFocusLiveActivity, handleIgnorePendingHandoff, handleQuickReply, handleResetSession, handleRetryReply, handleRunningInViewChange, handleSelectDomainActivity, handleSelectHandoffTrace, handleStopMember, handoffTracesByReplySeq, justSentPostSeq, membersByChatId, mentionCandidates, now, onApproveHandoff, onFocusChat, onIgnoreHandoff, onOpenChat, onOpenWorkspacePath, onPreviewFile, onReadImage, onResetSession, onRetryReply, onStopMember, openLightbox, resettingChats, scrollFocusToTop, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
+  }, [activeGroup.defaultCwd, activeGroup.id, breathingRunningChatIds, busyChatIds, chatsById, compactedReplySeqs, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, freshTraceReplySeqs, handleApprovePendingHandoff, handleFocusLiveActivity, handleIgnorePendingHandoff, handleQuickReply, handleResetSession, handleRetryReply, handleRunningInViewChange, handleSelectDomainActivity, handleSelectHandoffTrace, handleStopMember, handoffTracesByReplySeq, justSentPostSeq, membersByChatId, mentionCandidates, now, onApproveHandoff, onFocusChat, onIgnoreHandoff, onOpenChat, onOpenWorkspacePath, onPinGroupRule, onPreviewFile, onReadImage, onResetSession, onRetryReply, onStopMember, openLightbox, resettingChats, scrollFocusToTop, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
 
   if (snapshot.status === 'gone') {
     return (
@@ -9398,6 +9443,9 @@ export function GroupRoomView({
             onDismissUserAsk={onDismissUserAsk === undefined ? undefined : handleDismissUserAsk}
             onWakeTaskMember={onWakeTaskMember === undefined ? undefined : handleWakeTaskMember}
             groupPolicies={activeGroup.handoffPolicies}
+            groupRules={activeGroup.groupRules}
+            groupDefaultCwd={activeGroup.defaultCwd}
+            onOpenGroupSettings={onOpenGroupSettings}
             memberBotIdByChatId={memberBotIdByChatId}
             onUpdateGroupPolicies={onUpdateGroupPolicies === undefined ? undefined : handleUpdateGroupPolicies}
             onClearBoard={source.clearBoard}

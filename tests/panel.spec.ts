@@ -112,7 +112,7 @@ describe('AcpResumePanelService', () => {
       'workbenchAckQueuedDrop', 'workbenchAddGroupBot', 'workbenchAddGroupMember', 'workbenchAppendBotMemory', 'workbenchApproveHandoff', 'workbenchBackendOptions', 'workbenchCancelQueued', 'workbenchChatOptions',
       'workbenchClearGroupBoard', 'workbenchClose', 'workbenchCreateBot', 'workbenchCreateGroup',
       'workbenchDeleteBot', 'workbenchDeleteGroup', 'workbenchDismissUserAsk', 'workbenchGroupDomain', 'workbenchGroupPosts', 'workbenchGroupQuota', 'workbenchIgnoreHandoff', 'workbenchOpenPath',
-      'workbenchPostGroupMessage', 'workbenchPurge', 'workbenchPurgeGroupTask', 'workbenchReadBotMemory', 'workbenchReadChatFile', 'workbenchReadChatImage', 'workbenchReadFile', 'workbenchReadGroupFile', 'workbenchReadGroupImage',
+      'workbenchPinGroupRule', 'workbenchPostGroupMessage', 'workbenchPurge', 'workbenchPurgeGroupTask', 'workbenchReadBotMemory', 'workbenchReadChatFile', 'workbenchReadChatImage', 'workbenchReadFile', 'workbenchReadGroupFile', 'workbenchReadGroupImage',
       'workbenchRemoveGroupMember', 'workbenchReplyUserAsk', 'workbenchResetChatSession', 'workbenchRetryGroupReply', 'workbenchSend', 'workbenchSetChatEffort', 'workbenchSetChatModel',
       'workbenchStart', 'workbenchStartBotChat', 'workbenchState', 'workbenchSteer', 'workbenchStopChat',
       'workbenchUpdateBot', 'workbenchUpdateGroup', 'workbenchUploadChatFile', 'workbenchUploadChatImage', 'workbenchUploadGroupFile', 'workbenchUploadGroupImage', 'workbenchWakeTaskMember', 'workflows',

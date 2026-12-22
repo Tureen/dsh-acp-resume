@@ -2395,6 +2395,12 @@ export function BotSettingsModal({
   )
 }
 
+const GROUP_RULES_MAX_BYTES_UI = 2 * 1024
+
+function utf8ByteLengthUi(text: string): number {
+  return new TextEncoder().encode(text).length
+}
+
 export interface GroupSettingsModalProps {
   readonly open: boolean
   readonly group: PanelGroupRecord | undefined
@@ -2409,6 +2415,7 @@ export interface GroupSettingsModalProps {
     readonly hostChatId?: string
     readonly maxAutoHops?: number
     readonly handoffPolicies?: readonly PanelGroupHandoffPolicy[]
+    readonly groupRules?: string | null
   }) => Promise<void>
   readonly onAddMember: (groupId: string, chatId: string, candidate?: EligibleGroupCandidate) => Promise<void>
   readonly onRemoveMember: (groupId: string, chatId: string) => Promise<void>
@@ -2442,6 +2449,7 @@ export function GroupSettingsModal({
   const [policyFromBotId, setPolicyFromBotId] = useState('')
   const [policyToBotId, setPolicyToBotId] = useState('')
   const [groupMaxHops, setGroupMaxHops] = useState(3)
+  const [groupRules, setGroupRules] = useState('')
   const [busy, setBusy] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [pendingForkCandidate, setPendingForkCandidate] = useState<EligibleGroupCandidate | undefined>(undefined)
@@ -2473,6 +2481,7 @@ export function GroupSettingsModal({
     setPolicies((group.handoffPolicies ?? []).filter(p => p.enabled && p.mode === 'auto-when-viewing'))
     const initialMaxHops = group.maxAutoHops ?? 3
     setGroupMaxHops(Math.min(6, Math.max(1, Math.round(initialMaxHops))))
+    setGroupRules(group.groupRules ?? '')
     setError(undefined)
     setConfirmDelete(false)
     setPendingForkCandidate(undefined)
@@ -2532,6 +2541,11 @@ export function GroupSettingsModal({
       setError(t('workbenchInvalidName'))
       return
     }
+    const trimmedRules = groupRules.replace(/\r\n/g, '\n').trim()
+    if (trimmedRules !== '' && utf8ByteLengthUi(trimmedRules) > GROUP_RULES_MAX_BYTES_UI) {
+      setError(t('workbenchGroupRulesTooLong'))
+      return
+    }
     setBusy(true)
     setError(undefined)
     try {
@@ -2548,12 +2562,15 @@ export function GroupSettingsModal({
           return o === undefined || o.id !== p.id || o.fromBotId !== p.fromBotId || o.toBotId !== p.toBotId || o.mode !== p.mode || o.maxAutoHops !== p.maxAutoHops || o.enabled !== p.enabled
         })
       const maxHopsChanged = clampedGroupHops !== (group.maxAutoHops ?? 3)
+      const prevRules = (group.groupRules ?? '').replace(/\r\n/g, '\n').trim()
+      const rulesChanged = trimmedRules !== prevRules
       await onUpdate(group.id, {
         name: trimmed,
         defaultCwd: cwd ?? null,
         ...(validHost === undefined ? {} : { hostChatId: validHost }),
         ...(maxHopsChanged || policiesChanged ? { maxAutoHops: clampedGroupHops } : {}),
         ...(policiesChanged ? { handoffPolicies: validPolicies } : {}),
+        ...(rulesChanged ? { groupRules: trimmedRules === '' ? null : trimmedRules } : {}),
       })
       onClose()
     } catch (err: unknown) {
@@ -2561,7 +2578,7 @@ export function GroupSettingsModal({
     } finally {
       setBusy(false)
     }
-  }, [cwd, group, groupMaxHops, hostChatId, memberBots, memberChats, name, onClose, onUpdate, policies, t])
+  }, [cwd, group, groupMaxHops, groupRules, hostChatId, memberBots, memberChats, name, onClose, onUpdate, policies, t])
 
   const handleDelete = useCallback(async () => {
     if (group === undefined) return
@@ -2660,6 +2677,37 @@ export function GroupSettingsModal({
             </div>
             <p style={styles.hint}>{t('workbenchGroupCwdHint')}</p>
           </div>
+          {(() => {
+            const rulesBytes = utf8ByteLengthUi(groupRules.replace(/\r\n/g, '\n').trim())
+            const rulesOverLimit = rulesBytes > GROUP_RULES_MAX_BYTES_UI
+            return (
+              <div style={styles.field}>
+                <div style={styles.labelRow}>
+                  <label style={styles.label} htmlFor="acp-edit-group-rules">{t('workbenchGroupRulesLabel')}</label>
+                  <span
+                    style={{
+                      fontSize: FONT_SIZE_MICRO,
+                      color: rulesOverLimit ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-tertiary)',
+                    }}
+                    data-group-rules-bytes=""
+                  >
+                    {t('workbenchGroupRulesBytes', { bytes: rulesBytes, max: GROUP_RULES_MAX_BYTES_UI })}
+                  </span>
+                </div>
+                <textarea
+                  id="acp-edit-group-rules"
+                  style={styles.textarea}
+                  rows={3}
+                  disabled={busy}
+                  value={groupRules}
+                  placeholder={t('workbenchGroupRulesPlaceholder')}
+                  data-group-rules-input=""
+                  onChange={e => { setGroupRules(e.target.value); if (error !== undefined) setError(undefined) }}
+                />
+                <p style={styles.hint}>{t('workbenchGroupRulesHint')}</p>
+              </div>
+            )
+          })()}
           <div style={styles.field}>
             <div style={styles.labelRow}>
               <span style={styles.label}>{t('roomHeaderMembers', { count: memberChats.length })}</span>

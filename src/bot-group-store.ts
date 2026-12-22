@@ -251,6 +251,9 @@ export const GROUP_MAX_AUTO_HOPS_MIN = 1
 export const GROUP_MAX_AUTO_HOPS_MAX = 6
 export const GROUP_MAX_AUTO_HOPS_DEFAULT = 3
 
+/** Maximum UTF-8 byte size for human-authored read-only group agreements (`GroupRecord.groupRules`, D189). */
+export const GROUP_RULES_MAX_BYTES = 2 * 1024
+
 /** Persistent Group record stored in `registry.json` (`groups` optional section, D6/D100). */
 export interface GroupRecord {
   readonly id: string
@@ -264,6 +267,10 @@ export interface GroupRecord {
   readonly maxAutoHops?: number
   /** Reserved per-pair handoff approval policies (D132, D6 optional; defaults to empty `[]`, owner-editable only). */
   readonly handoffPolicies?: readonly GroupHandoffPolicy[]
+  /** Human-authored group agreements / pinned decisions (<= 2 KiB UTF-8, strictly read-only to Bots, D189, D6 additive). */
+  readonly groupRules?: string
+  /** Epoch ms when `groupRules` was last modified or cleared, driving delta re-injection to members (D189, D6 additive). */
+  readonly groupRulesUpdatedAt?: number
   /** Memory-only projected count of currently blocked shared work items (1.9.3; never persisted to registry). */
   readonly blockedTaskCount?: number
   /** Memory-only projected count of currently pending handoff proposals (D116 1.9.10; never persisted to registry). */
@@ -1779,6 +1786,102 @@ export function buildGroupRulesFallbackResource(groupId: string, summary: string
       text: summary,
     },
   }
+}
+
+/** Normalize human-authored group agreements text (CRLF -> LF, strip control chars, trim, D189). */
+export function normalizeGroupRulesText(raw: string): string {
+  return raw
+    .replace(/\r\n/g, '\n')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+    .trim()
+}
+
+/** Enforce the 2 KiB UTF-8 ceiling on human-authored `groupRules` (D189). */
+export function assertGroupRulesByteLimit(text: string): void {
+  const bytes = Buffer.byteLength(text, 'utf8')
+  if (bytes > GROUP_RULES_MAX_BYTES) {
+    throw new Error(
+      `acp-resume: group rules (${bytes} bytes) exceed the ${GROUP_RULES_MAX_BYTES}-byte limit; shorten or edit in Group Settings`,
+    )
+  }
+}
+
+/**
+ * Append one pinned human decision/message onto `existing` `groupRules` (D189):
+ * - Strips a leading `↩ 回复你的提问: ...` / `↩ Replying to your question: ...` quote line when an answer body follows.
+ * - Formats as a `- ...` bullet line, deduplicates identical existing entries idempotently, and enforces 2 KiB UTF-8.
+ */
+export function appendPinnedGroupRule(
+  existing: string | undefined,
+  rawText: string,
+): { readonly nextRules: string; readonly changed: boolean } {
+  let cleaned = normalizeGroupRulesText(rawText)
+  // Strip single-line ask_user reply quote prefix when a real answer body follows on subsequent lines.
+  const firstNewline = cleaned.indexOf('\n')
+  if (firstNewline > 0) {
+    const firstLine = cleaned.slice(0, firstNewline).trim()
+    const rest = cleaned.slice(firstNewline + 1).trim()
+    if (
+      rest !== ''
+      && (/^↩\s*(?:回复你的提问|Replying to your question)\s*[:：]/.test(firstLine))
+    ) {
+      cleaned = rest
+    }
+  }
+  const compactLines = cleaned
+    .split('\n')
+    .map(l => l.trim())
+    .filter(l => l !== '')
+  if (compactLines.length === 0) {
+    throw new Error('acp-resume: pinned group rule text must not be empty')
+  }
+  const canonicalEntry = compactLines.join(' ')
+  const normalizedExisting = existing === undefined ? '' : normalizeGroupRulesText(existing)
+  if (normalizedExisting !== '') {
+    const existingLines = normalizedExisting
+      .split('\n')
+      .map(l => l.trim().replace(/^[-*+]\s+/, '').trim())
+      .filter(l => l !== '')
+    if (existingLines.includes(canonicalEntry)) {
+      return { nextRules: normalizedExisting, changed: false }
+    }
+  }
+  const bullet = `- ${canonicalEntry}`
+  const nextRules = normalizedExisting === '' ? bullet : `${normalizedExisting}\n${bullet}`
+  assertGroupRulesByteLimit(nextRules)
+  return { nextRules, changed: true }
+}
+
+/**
+ * Human-authored group agreements resource (`dsh://group/<id>/agreements`, strictly read-only to Bots, D189).
+ * Distinct from `dsh://group/<id>/rules` (fallback collaboration protocol rules).
+ */
+export function buildGroupAgreementsResource(
+  group: Pick<GroupRecord, 'id' | 'name' | 'groupRules'>,
+  options?: { readonly cleared?: boolean },
+): AcpContentBlock | undefined {
+  const rules = group.groupRules === undefined ? '' : normalizeGroupRulesText(group.groupRules)
+  if (rules !== '') {
+    return {
+      type: 'resource',
+      resource: {
+        uri: `dsh://group/${group.id}/agreements`,
+        mimeType: 'text/plain',
+        text: `Group Agreements & Pinned Decisions (human-authored for group "${group.name}", read-only to all members):\n${rules}`,
+      },
+    }
+  }
+  if (options?.cleared === true) {
+    return {
+      type: 'resource',
+      resource: {
+        uri: `dsh://group/${group.id}/agreements`,
+        mimeType: 'text/plain',
+        text: `Group Agreements & Pinned Decisions for group "${group.name}" have been cleared by the user.`,
+      },
+    }
+  }
+  return undefined
 }
 
 /** One hop inside an untrusted nonce-fenced handoff chain (D116 §3 / §4). */

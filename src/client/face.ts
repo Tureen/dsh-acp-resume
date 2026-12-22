@@ -231,6 +231,8 @@ export interface PanelGroupRecord {
   readonly revision?: number
   readonly maxAutoHops?: number
   readonly handoffPolicies?: readonly PanelGroupHandoffPolicy[]
+  readonly groupRules?: string
+  readonly groupRulesUpdatedAt?: number
   readonly blockedTaskCount?: number
   readonly pendingHandoffCount?: number
   readonly pendingUserAskCount?: number
