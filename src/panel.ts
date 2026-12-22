@@ -1551,6 +1551,9 @@ export class AcpResumePanelService extends TypertRemoteService {
     if (patch.handoffPolicies !== undefined && !Array.isArray(patch.handoffPolicies)) {
       throw new RemoteError('gateway/bad-request', 'acp-resume: handoffPolicies must be an array', {})
     }
+    if (patch.maxAutoHops !== undefined && typeof patch.maxAutoHops !== 'number') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: maxAutoHops must be an integer between 1 and 6', {})
+    }
     const defaultCwd = patch.defaultCwd === undefined || patch.defaultCwd === null || patch.defaultCwd === ''
       ? patch.defaultCwd
       : validateWorkbenchCwd(patch.defaultCwd)

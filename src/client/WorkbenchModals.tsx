@@ -2407,6 +2407,7 @@ export interface GroupSettingsModalProps {
     readonly name: string
     readonly defaultCwd: string | null
     readonly hostChatId?: string
+    readonly maxAutoHops?: number
     readonly handoffPolicies?: readonly PanelGroupHandoffPolicy[]
   }) => Promise<void>
   readonly onAddMember: (groupId: string, chatId: string, candidate?: EligibleGroupCandidate) => Promise<void>
@@ -2440,7 +2441,7 @@ export function GroupSettingsModal({
   const [policies, setPolicies] = useState<readonly PanelGroupHandoffPolicy[]>([])
   const [policyFromBotId, setPolicyFromBotId] = useState('')
   const [policyToBotId, setPolicyToBotId] = useState('')
-  const [policyMaxHops, setPolicyMaxHops] = useState(2)
+  const [groupMaxHops, setGroupMaxHops] = useState(3)
   const [busy, setBusy] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [pendingForkCandidate, setPendingForkCandidate] = useState<EligibleGroupCandidate | undefined>(undefined)
@@ -2470,7 +2471,8 @@ export function GroupSettingsModal({
     setCwd(group.defaultCwd)
     setHostChatId(group.hostChatId)
     setPolicies((group.handoffPolicies ?? []).filter(p => p.enabled && p.mode === 'auto-when-viewing'))
-    setPolicyMaxHops(2)
+    const initialMaxHops = group.maxAutoHops ?? 3
+    setGroupMaxHops(Math.min(6, Math.max(1, Math.round(initialMaxHops))))
     setError(undefined)
     setConfirmDelete(false)
     setPendingForkCandidate(undefined)
@@ -2495,7 +2497,7 @@ export function GroupSettingsModal({
 
   const handleAddPolicy = useCallback(() => {
     if (policyFromBotId === '' || policyToBotId === '' || policyFromBotId === policyToBotId) return
-    const clampedHops = Math.min(3, Math.max(1, Math.round(policyMaxHops)))
+    const clampedHops = Math.min(6, Math.max(1, Math.round(groupMaxHops)))
     setPolicies(prev => {
       const nextItem: PanelGroupHandoffPolicy = {
         id: `pol-${policyFromBotId}-${policyToBotId}`,
@@ -2511,7 +2513,7 @@ export function GroupSettingsModal({
       }
       return [...prev, nextItem]
     })
-  }, [policyFromBotId, policyMaxHops, policyToBotId])
+  }, [groupMaxHops, policyFromBotId, policyToBotId])
 
   const handleDeletePolicy = useCallback((policyId: string) => {
     setPolicies(prev => prev.filter(p => p.id !== policyId))
@@ -2535,17 +2537,22 @@ export function GroupSettingsModal({
     try {
       const validHost = hostChatId !== undefined && memberChats.some(m => m.chatId === hostChatId) ? hostChatId : undefined
       const validBotIds = new Set(memberBots.map(b => b.botId))
-      const validPolicies = policies.filter(p => validBotIds.has(p.fromBotId) && validBotIds.has(p.toBotId) && p.fromBotId !== p.toBotId)
+      const clampedGroupHops = Math.min(6, Math.max(1, Math.round(groupMaxHops)))
+      const validPolicies = policies
+        .filter(p => validBotIds.has(p.fromBotId) && validBotIds.has(p.toBotId) && p.fromBotId !== p.toBotId)
+        .map(p => ({ ...p, maxAutoHops: clampedGroupHops }))
       const prevPolicies = group.handoffPolicies ?? []
       const policiesChanged = validPolicies.length !== prevPolicies.length
         || validPolicies.some((p, i) => {
           const o = prevPolicies[i]
           return o === undefined || o.id !== p.id || o.fromBotId !== p.fromBotId || o.toBotId !== p.toBotId || o.mode !== p.mode || o.maxAutoHops !== p.maxAutoHops || o.enabled !== p.enabled
         })
+      const maxHopsChanged = clampedGroupHops !== (group.maxAutoHops ?? 3)
       await onUpdate(group.id, {
         name: trimmed,
         defaultCwd: cwd ?? null,
         ...(validHost === undefined ? {} : { hostChatId: validHost }),
+        ...(maxHopsChanged || policiesChanged ? { maxAutoHops: clampedGroupHops } : {}),
         ...(policiesChanged ? { handoffPolicies: validPolicies } : {}),
       })
       onClose()
@@ -2554,7 +2561,7 @@ export function GroupSettingsModal({
     } finally {
       setBusy(false)
     }
-  }, [cwd, group, hostChatId, memberBots, memberChats, name, onClose, onUpdate, policies, t])
+  }, [cwd, group, groupMaxHops, hostChatId, memberBots, memberChats, name, onClose, onUpdate, policies, t])
 
   const handleDelete = useCallback(async () => {
     if (group === undefined) return
@@ -2788,6 +2795,36 @@ export function GroupSettingsModal({
               <Tag tone="neutral">{t('groupPolicyModeBadge')}</Tag>
             </div>
             <p style={styles.hint}>{t('groupPolicySectionHint')}</p>
+            {memberBots.length >= 2 ? (
+              <div
+                data-group-policy-budget-row=""
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  padding: '6px 10px',
+                  borderRadius: 8,
+                  border: '0.5px solid var(--dsw-alias-border-l2)',
+                  background: 'var(--dsw-alias-bg-layer-1)',
+                }}
+              >
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 10, fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-secondary)', flex: '1 1 auto' }}>
+                  <span data-group-policy-hops-label="">{t('groupPolicyMaxHopsLabel', { count: groupMaxHops })}</span>
+                  <input
+                    type="range"
+                    min={1}
+                    max={6}
+                    step={1}
+                    value={groupMaxHops}
+                    disabled={busy}
+                    data-group-policy-max-hops=""
+                    onChange={e => { setGroupMaxHops(Number(e.target.value)) }}
+                    style={{ flex: '0 1 116px', accentColor: 'var(--dsw-alias-brand-primary)' }}
+                  />
+                </label>
+              </div>
+            ) : null}
             {policies.length === 0 ? (
               <p style={styles.hint} data-group-policy-empty="">{t('groupPolicyEmpty')}</p>
             ) : (
@@ -2800,8 +2837,6 @@ export function GroupSettingsModal({
                       </span>
                       <span style={styles.memberCwd}>
                         {t('groupPolicyModeBadge')}
-                        <MetaDot style={META_DOT_COMPACT_STYLE} />
-                        {t('groupPolicyHopsTag', { count: pol.maxAutoHops ?? 2 })}
                       </span>
                     </span>
                     <Button
@@ -2824,95 +2859,78 @@ export function GroupSettingsModal({
                 data-group-policy-add-row=""
                 style={{
                   display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
+                  alignItems: 'center',
+                  gap: 6,
+                  flexWrap: 'wrap',
                   padding: '8px 10px',
                   borderRadius: 8,
                   border: '0.5px solid var(--dsw-alias-border-l2)',
                   background: 'var(--dsw-alias-bg-layer-1)',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <select
-                    aria-label={t('groupPolicyFromLabel')}
-                    data-group-policy-from=""
-                    value={policyFromBotId}
-                    disabled={busy}
-                    onChange={e => {
-                      const nextFrom = e.target.value
-                      setPolicyFromBotId(nextFrom)
-                      if (nextFrom === policyToBotId) {
-                        const alt = memberBots.find(b => b.botId !== nextFrom)
-                        setPolicyToBotId(alt?.botId ?? '')
-                      }
-                    }}
-                    style={{
-                      flex: '1 1 110px',
-                      minWidth: 0,
-                      height: 28,
-                      borderRadius: 6,
-                      border: '0.5px solid var(--dsw-alias-border-l2)',
-                      background: 'var(--dsw-alias-bg-base)',
-                      color: 'var(--dsw-alias-label-primary)',
-                      fontSize: FONT_SIZE_SMALL,
-                      padding: '0 8px',
-                    }}
-                  >
-                    {memberBots.map(b => (
+                <select
+                  aria-label={t('groupPolicyFromLabel')}
+                  data-group-policy-from=""
+                  value={policyFromBotId}
+                  disabled={busy}
+                  onChange={e => {
+                    const nextFrom = e.target.value
+                    setPolicyFromBotId(nextFrom)
+                    if (nextFrom === policyToBotId) {
+                      const alt = memberBots.find(b => b.botId !== nextFrom)
+                      setPolicyToBotId(alt?.botId ?? '')
+                    }
+                  }}
+                  style={{
+                    flex: '1 1 110px',
+                    minWidth: 0,
+                    height: 28,
+                    borderRadius: 6,
+                    border: '0.5px solid var(--dsw-alias-border-l2)',
+                    background: 'var(--dsw-alias-bg-base)',
+                    color: 'var(--dsw-alias-label-primary)',
+                    fontSize: FONT_SIZE_SMALL,
+                    padding: '0 8px',
+                  }}
+                >
+                  {memberBots.map(b => (
+                    <option key={b.botId} value={b.botId}>{b.name}</option>
+                  ))}
+                </select>
+                <span style={{ color: 'var(--dsw-alias-label-tertiary)', fontSize: FONT_SIZE_SMALL }}>→</span>
+                <select
+                  aria-label={t('groupPolicyToLabel')}
+                  data-group-policy-to=""
+                  value={policyToBotId}
+                  disabled={busy}
+                  onChange={e => { setPolicyToBotId(e.target.value) }}
+                  style={{
+                    flex: '1 1 110px',
+                    minWidth: 0,
+                    height: 28,
+                    borderRadius: 6,
+                    border: '0.5px solid var(--dsw-alias-border-l2)',
+                    background: 'var(--dsw-alias-bg-base)',
+                    color: 'var(--dsw-alias-label-primary)',
+                    fontSize: FONT_SIZE_SMALL,
+                    padding: '0 8px',
+                  }}
+                >
+                  {memberBots
+                    .filter(b => b.botId !== policyFromBotId)
+                    .map(b => (
                       <option key={b.botId} value={b.botId}>{b.name}</option>
                     ))}
-                  </select>
-                  <span style={{ color: 'var(--dsw-alias-label-tertiary)', fontSize: FONT_SIZE_SMALL }}>→</span>
-                  <select
-                    aria-label={t('groupPolicyToLabel')}
-                    data-group-policy-to=""
-                    value={policyToBotId}
-                    disabled={busy}
-                    onChange={e => { setPolicyToBotId(e.target.value) }}
-                    style={{
-                      flex: '1 1 110px',
-                      minWidth: 0,
-                      height: 28,
-                      borderRadius: 6,
-                      border: '0.5px solid var(--dsw-alias-border-l2)',
-                      background: 'var(--dsw-alias-bg-base)',
-                      color: 'var(--dsw-alias-label-primary)',
-                      fontSize: FONT_SIZE_SMALL,
-                      padding: '0 8px',
-                    }}
-                  >
-                    {memberBots
-                      .filter(b => b.botId !== policyFromBotId)
-                      .map(b => (
-                        <option key={b.botId} value={b.botId}>{b.name}</option>
-                      ))}
-                  </select>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-secondary)', flex: '1 1 auto' }}>
-                    <span data-group-policy-hops-label="">{t('groupPolicyMaxHopsLabel', { count: policyMaxHops })}</span>
-                    <input
-                      type="range"
-                      min={1}
-                      max={3}
-                      step={1}
-                      value={policyMaxHops}
-                      disabled={busy}
-                      data-group-policy-max-hops=""
-                      onChange={e => { setPolicyMaxHops(Number(e.target.value)) }}
-                      style={{ flex: '0 1 96px', accentColor: 'var(--dsw-alias-brand-primary)' }}
-                    />
-                  </label>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy || policyFromBotId === '' || policyToBotId === '' || policyFromBotId === policyToBotId}
-                    data-group-policy-add=""
-                    onClick={handleAddPolicy}
-                  >
-                    {t('groupPolicyAddBtn')}
-                  </Button>
-                </div>
+                </select>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || policyFromBotId === '' || policyToBotId === '' || policyFromBotId === policyToBotId}
+                  data-group-policy-add=""
+                  onClick={handleAddPolicy}
+                >
+                  {t('groupPolicyAddBtn')}
+                </Button>
               </div>
             )}
           </div>

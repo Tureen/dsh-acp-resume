@@ -229,6 +229,7 @@ export interface PanelGroupRecord {
   readonly defaultCwd?: string
   readonly hostChatId?: string
   readonly revision?: number
+  readonly maxAutoHops?: number
   readonly handoffPolicies?: readonly PanelGroupHandoffPolicy[]
   readonly blockedTaskCount?: number
   readonly pendingHandoffCount?: number

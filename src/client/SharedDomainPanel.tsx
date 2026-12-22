@@ -2092,7 +2092,6 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
       fromBotId,
       toBotId,
       mode: 'auto-when-viewing',
-      maxAutoHops: 2,
       enabled: true,
     }
     void onUpdateGroupPolicies([...existing, nextPolicy])
