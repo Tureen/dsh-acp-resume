@@ -712,9 +712,10 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
       expect(l4Notices.some(n => n.kind === 'auto-handoff-failed')).toBe(true)
       l4FailB = false
 
-      // L2: Human manual approval mid-chain does NOT reset hop budget!
+      // L2: Human manual approval mid-chain resets consecutive auto hops (D185)
       scenario = 'l2-chain'
       pool.updateGroup(group.id, {
+        maxAutoHops: 2,
         handoffPolicies: [
           { id: 'p-ab2', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true },
           { id: 'p-bc2', fromBotId: botB.id, toBotId: botC.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true },

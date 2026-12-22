@@ -483,7 +483,7 @@ describe('D182 (2.3.2) · Unconditional Auto-Handoff, Target-Busy Queue, Stuck D
     )
 
     expect(view.container.querySelector('[data-decision-auto-reason-id="ho-risk"]')?.textContent).toContain('为什么问你：含敏感操作')
-    expect(view.container.querySelector('[data-decision-auto-reason-id="ho-loop"]')?.textContent).toContain('评审官 → 主设计架构 → 评审官 成环')
+    expect(view.container.querySelector('[data-decision-auto-reason-id="ho-loop"]')?.textContent).toContain('主设计架构 → 评审官 → 主设计架构 成环')
     expect(view.container.querySelector('[data-decision-auto-reason-id="ho-hops"]')?.textContent).toContain('第 3 跳，上限 2')
     const noPolRow = view.container.querySelector('[data-decision-auto-reason-id="ho-nopol"]')!
     expect(noPolRow.textContent).toContain('未配置该对子的自动规则')

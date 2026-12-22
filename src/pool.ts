@@ -9694,7 +9694,9 @@ export class AcpSessionPool {
     //    trigger). Never pull cross-checkpoint `e.handoffChain` into `visited`, and never let another task's manual
     //    approval reset this task's cycle window.
     if (taskId !== undefined && taskId !== '') {
-      let lastTaskCheckpointSeq = triggerHandoff?.by === 'user' && activePostSeq !== undefined ? activePostSeq : 0
+      let lastTaskCheckpointSeq = triggerHandoff?.by === 'user' && triggerHandoff.taskId === taskId && activePostSeq !== undefined
+        ? activePostSeq
+        : 0
       for (const e of entries) {
         if (e.kind === 'post' && e.handoff === undefined && e.seq > lastTaskCheckpointSeq) {
           lastTaskCheckpointSeq = e.seq

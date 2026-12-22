@@ -498,12 +498,13 @@ describe('D186 · Group-Level Unified Auto-Hop Budget (1–6, default 3) & Contr
       />,
     )
 
-    // Single group-level slider accepts 1..6 and updates label
+    // Single group-level slider accepts 1..6 and defaults to 3 even when legacy policy has maxAutoHops: 2!
     const slider = view.container.querySelector<HTMLInputElement>('[data-group-policy-max-hops]')!
     expect(slider).not.toBeNull()
     expect(slider.min).toBe('1')
     expect(slider.max).toBe('6')
-    expect(view.container.querySelector('[data-group-policy-hops-label]')?.textContent).toContain('本群最多连续自动')
+    expect(slider.value).toBe('3')
+    expect(view.container.querySelector('[data-group-policy-hops-label]')?.textContent).toBe('本群最多连续自动：3 跳')
 
     // Existing policy row does NOT show misleading per-pair hop cap text
     const row = view.container.querySelector('[data-group-policy-row="pol-ab"]')!
@@ -518,5 +519,218 @@ describe('D186 · Group-Level Unified Auto-Hop Budget (1–6, default 3) & Contr
     await waitFor(() => {
       expect(onUpdate).toHaveBeenCalledWith('grp-ui', expect.objectContaining({ maxAutoHops: 5 }))
     })
+  })
+
+  it('⑥ M1 (Legacy group) + Task-linked round-trip dedup: legacy group with per-pair maxAutoHops=2 & unset group cap defaults to 3 and completes task-linked A→B→A→B, blocking 2nd B→A as loop-detected', async () => {
+    const dir = makeTempDir('d186-legacy-task-')
+    let grantA: { url: string; token: string } | undefined
+    let grantB: { url: string; token: string } | undefined
+    let sidA = ''
+    let sidB = ''
+    let taskId = ''
+    let aRound = 0
+    let bRound = 0
+
+    const { pool, bridge } = makePoolWithBridge(dir, async (sid) => {
+      if (sid === sidA) {
+        aRound += 1
+        expect((await mcpCall(grantA!.url, grantA!.token, 'propose_handoff', {
+          target: 'BotB',
+          taskId,
+          summary: `带任务 A→B 第${aRound}次`,
+          context: `A round ${aRound}`,
+        })).isError).toBe(false)
+        return { output: `A round ${aRound}`, stopReason: 'completed' }
+      }
+      if (sid === sidB) {
+        bRound += 1
+        expect((await mcpCall(grantB!.url, grantB!.token, 'propose_handoff', {
+          target: 'BotA',
+          taskId,
+          summary: `带任务 B→A 第${bRound}次`,
+          context: `B round ${bRound}`,
+        })).isError).toBe(false)
+        return { output: `B round ${bRound}`, stopReason: 'completed' }
+      }
+      return { output: 'ok', stopReason: 'completed' }
+    })
+
+    try {
+      const botA = pool.createBot({ name: 'BotA', defaultCwd: dir })
+      const botB = pool.createBot({ name: 'BotB', defaultCwd: dir })
+      const stA = await pool.startBotChat(botA.id)
+      const stB = await pool.startBotChat(botB.id)
+      sidA = stA.remoteSessionId
+      sidB = stB.remoteSessionId
+      const group = pool.createGroup({
+        name: '存量2跳规则群',
+        defaultCwd: dir,
+        hostChatId: stA.chatId,
+        members: [{ chatId: stA.chatId }, { chatId: stB.chatId }],
+      })
+      // Deliberately OMIT group-level `maxAutoHops` while every legacy policy stores `maxAutoHops: 2`!
+      pool.updateGroup(group.id, {
+        handoffPolicies: [
+          { id: 'p-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true },
+          { id: 'p-ba', fromBotId: botB.id, toBotId: botA.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true },
+        ],
+      })
+      expect(pool.listGroups().find(g => g.id === group.id)?.maxAutoHops).toBeUndefined()
+      grantA = await bridge.issueGroup(stA.chatId)
+      grantB = await bridge.issueGroup(stB.chatId)
+
+      expect((await mcpCall(grantA.url, grantA.token, 'create_task', { title: '带任务往返验证', status: 'doing', assignee: stA.chatId, notes: '核查去重与3跳默认' })).isError).toBe(false)
+      taskId = pool.getGroupDomain(group.id).tasks[0]!.id
+
+      // Legacy group MUST default to 3 hops AND dedup task-window edges so A→B (1/3) → B→A (2/3) → A→B (3/3) ALL auto-approve,
+      // then 2nd B→A blocks as `loop-detected`!
+      await Promise.all(pool.postToGroupRoom(group.id, '@BotA 启动存量群带任务往返').wakes)
+      await waitFor(() => {
+        expect(aRound).toBe(2)
+        expect(bRound).toBe(2)
+        const pending = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
+        expect(pending).toHaveLength(1)
+        expect(pending[0]!.summary).toBe('带任务 B→A 第2次')
+        expect(pending[0]!.autoReason).toBe('loop-detected')
+        expect(pending[0]!.hopCount).toBe(3)
+      }, { timeout: 4_000 })
+
+      const sysApproved = pool.readGroupPosts(group.id).filter(
+        (e): e is GroupSystemNotice => e.kind === 'system' && e.event === 'handoff-approved',
+      )
+      expect(sysApproved.map(e => `${e.handoff?.hops}/${e.handoff?.maxAutoHops}`)).toEqual(['1/3', '2/3', '3/3'])
+    } finally {
+      await pool.disposeAll()
+      await bridge.dispose()
+    }
+  })
+
+  it('⑦ L1 & L2: manual approval on T-2 waking B never wipes T-1 cycle window; unidirectional A→B missing reverse B→A reports `no-policy` (enables inline 以后自动)', async () => {
+    const dir = makeTempDir('d186-l1-l2-')
+    let grantA: { url: string; token: string } | undefined
+    let grantB: { url: string; token: string } | undefined
+    let grantC: { url: string; token: string } | undefined
+    let sidA = ''
+    let sidB = ''
+    let sidC = ''
+    let t1Id = ''
+    let t2Id = ''
+    let bRound = 0
+
+    const { pool, bridge } = makePoolWithBridge(dir, async (sid) => {
+      if (sid === sidA) {
+        expect((await mcpCall(grantA!.url, grantA!.token, 'propose_handoff', {
+          target: 'BotB',
+          taskId: t1Id,
+          summary: 'T1 A→B 单向',
+          context: 'A 交 B 处理 T1',
+        })).isError).toBe(false)
+        return { output: 'A 交 T1 给 B', stopReason: 'completed' }
+      }
+      if (sid === sidC) {
+        expect((await mcpCall(grantC!.url, grantC!.token, 'propose_handoff', {
+          target: 'BotB',
+          taskId: t2Id,
+          summary: 'T2 C→B 人工批',
+          context: 'C 交 B 处理 T2',
+        })).isError).toBe(false)
+        return { output: 'C 交 T2 给 B', stopReason: 'completed' }
+      }
+      if (sid === sidB) {
+        bRound += 1
+        if (bRound === 1) {
+          // L2: Unidirectional A→B (no B→A policy yet) -> B→A should report `no-policy` so user sees「以后自动」!
+          expect((await mcpCall(grantB!.url, grantB!.token, 'propose_handoff', {
+            target: 'BotA',
+            taskId: t1Id,
+            summary: 'T1 B→A 缺反向规则',
+            context: '退回 A',
+          })).isError).toBe(false)
+          return { output: 'B 首轮退回 A', stopReason: 'completed' }
+        }
+        // Round 2: B was woken by manual user approval on T-2, then proposes B→A on T-1 -> L1: T-1 window MUST NOT be wiped!
+        expect((await mcpCall(grantB!.url, grantB!.token, 'propose_handoff', {
+          target: 'BotA',
+          taskId: t1Id,
+          summary: 'T1 B→A 跨任务人工唤醒后',
+          context: '在 T2 人工批准轮里再提 T1 回给 A',
+        })).isError).toBe(false)
+        return { output: 'B 在 T2 轮里提议 T1 回 A', stopReason: 'completed' }
+      }
+      return { output: 'ok', stopReason: 'completed' }
+    })
+
+    try {
+      const botA = pool.createBot({ name: 'BotA', defaultCwd: dir })
+      const botB = pool.createBot({ name: 'BotB', defaultCwd: dir })
+      const botC = pool.createBot({ name: 'BotC', defaultCwd: dir })
+      const stA = await pool.startBotChat(botA.id)
+      const stB = await pool.startBotChat(botB.id)
+      const stC = await pool.startBotChat(botC.id)
+      sidA = stA.remoteSessionId
+      sidB = stB.remoteSessionId
+      sidC = stC.remoteSessionId
+      const group = pool.createGroup({
+        name: 'D186 L1L2',
+        defaultCwd: dir,
+        hostChatId: stA.chatId,
+        members: [{ chatId: stA.chatId }, { chatId: stB.chatId }, { chatId: stC.chatId }],
+      })
+      // Only A→B configured (unidirectional; NO B→A policy)
+      pool.updateGroup(group.id, {
+        maxAutoHops: 3,
+        handoffPolicies: [
+          { id: 'p-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', enabled: true },
+        ],
+      })
+      grantA = await bridge.issueGroup(stA.chatId)
+      grantB = await bridge.issueGroup(stB.chatId)
+      grantC = await bridge.issueGroup(stC.chatId)
+
+      expect((await mcpCall(grantA.url, grantA.token, 'create_task', { title: '任务T1', status: 'doing', assignee: stA.chatId })).isError).toBe(false)
+      expect((await mcpCall(grantC.url, grantC.token, 'create_task', { title: '任务T2', status: 'doing', assignee: stC.chatId })).isError).toBe(false)
+      const tasks = pool.getGroupDomain(group.id).tasks
+      t1Id = tasks.find(t => t.title === '任务T1')!.id
+      t2Id = tasks.find(t => t.title === '任务T2')!.id
+
+      // Single user post triggers A (T-1 auto A→B → B proposes B→A) and C (T-2 pending C→B)
+      await Promise.all(pool.postToGroupRoom(group.id, '@BotA 跑T1；@BotC 跑T2').wakes)
+      await waitFor(() => {
+        const handoffs = pool.getGroupDomain(group.id).handoffs
+        const ba1 = handoffs.find(h => h.summary === 'T1 B→A 缺反向规则')
+        const cb2 = handoffs.find(h => h.summary === 'T2 C→B 人工批')
+        expect(ba1?.state).toBe('pending')
+        // L2: Unidirectional A→B missing B→A reports `no-policy` so UI offers inline「以后自动」!
+        expect(ba1?.autoReason).toBe('no-policy')
+        expect(cb2?.state).toBe('pending')
+      }, { timeout: 3_000 })
+
+      // L1: Now enable B→A as require-approval (or keep unidirectional and check visited) — wait:
+      // test L1 directly via computeTurnHandoffChainContext when B is woken by manual user approval on T-2!
+      const ba1 = pool.getGroupDomain(group.id).handoffs.find(h => h.summary === 'T1 B→A 缺反向规则')!
+      pool.ignoreGroupHandoff(group.id, ba1.handoffId)
+      // Set B→A to require-approval? Even stronger: add B→A as auto AND set C→A? No: check `visitedChatIds`
+      // after B runs a turn woken by manual approval of T-2!
+      const cb2 = pool.getGroupDomain(group.id).handoffs.find(h => h.summary === 'T2 C→B 人工批')!
+      // Disable A→B so ONLY T-1's earlier policy edge A→B is in task history, then wake B via T-2 manual approval
+      pool.updateGroup(group.id, {
+        maxAutoHops: 3,
+        handoffPolicies: [
+          { id: 'p-ba', fromBotId: botB.id, toBotId: botA.id, mode: 'auto-when-viewing', enabled: true },
+        ],
+      })
+      await pool.approveGroupHandoff({ groupId: group.id, targetChatId: stB.chatId, handoffId: cb2.handoffId }).wake
+      await waitFor(() => {
+        const ba2 = pool.getGroupDomain(group.id).handoffs.find(h => h.summary === 'T1 B→A 跨任务人工唤醒后')
+        expect(ba2).toBeDefined()
+        // Because A→B is no longer bidirectional AND T-1's cycle window was NOT wiped by T-2's manual approval,
+        // `A` is STILL in T-1's visitedChatIds -> MUST STOP with `loop-detected` (NOT auto-approved)!
+        expect(ba2!.state).toBe('pending')
+        expect(ba2!.autoReason).toBe('loop-detected')
+      }, { timeout: 3_000 })
+    } finally {
+      await pool.disposeAll()
+      await bridge.dispose()
+    }
   })
 })

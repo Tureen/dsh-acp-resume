@@ -2471,9 +2471,7 @@ export function GroupSettingsModal({
     setCwd(group.defaultCwd)
     setHostChatId(group.hostChatId)
     setPolicies((group.handoffPolicies ?? []).filter(p => p.enabled && p.mode === 'auto-when-viewing'))
-    const initialMaxHops = group.maxAutoHops
-      ?? group.handoffPolicies?.find(p => p.enabled && p.mode !== 'require-approval' && p.maxAutoHops !== undefined)?.maxAutoHops
-      ?? 3
+    const initialMaxHops = group.maxAutoHops ?? 3
     setGroupMaxHops(Math.min(6, Math.max(1, Math.round(initialMaxHops))))
     setError(undefined)
     setConfirmDelete(false)
@@ -2549,7 +2547,7 @@ export function GroupSettingsModal({
           const o = prevPolicies[i]
           return o === undefined || o.id !== p.id || o.fromBotId !== p.fromBotId || o.toBotId !== p.toBotId || o.mode !== p.mode || o.maxAutoHops !== p.maxAutoHops || o.enabled !== p.enabled
         })
-      const maxHopsChanged = clampedGroupHops !== (group.maxAutoHops ?? (prevPolicies.find(p => p.enabled && p.mode !== 'require-approval' && p.maxAutoHops !== undefined)?.maxAutoHops ?? 3))
+      const maxHopsChanged = clampedGroupHops !== (group.maxAutoHops ?? 3)
       await onUpdate(group.id, {
         name: trimmed,
         defaultCwd: cwd ?? null,

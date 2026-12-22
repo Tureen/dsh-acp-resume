@@ -299,7 +299,7 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
         maxAutoHops: 2,
         enabled: true,
       }
-      pool.updateGroup(group.id, { handoffPolicies: [policy] })
+      pool.updateGroup(group.id, { maxAutoHops: 2, handoffPolicies: [policy] })
 
       grantA = await bridge.issueGroup(chatA)
       grantB = await bridge.issueGroup(chatB)
@@ -415,11 +415,19 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
         }
         if (sid === 'rem-2') {
           await mcpCall(grants.get('B')!.url, grants.get('B')!.token, 'propose_handoff', {
-            target: 'BotA',
-            summary: 'B→A 退回',
-            context: '形成环路 A→B→A',
+            target: 'BotC',
+            summary: 'B→C 复核',
+            context: '请 C 复核',
           })
-          return { output: 'B 退回给 A', stopReason: 'completed' }
+          return { output: 'B 交 C 复核', stopReason: 'completed' }
+        }
+        if (sid === 'rem-3') {
+          await mcpCall(grants.get('C')!.url, grants.get('C')!.token, 'propose_handoff', {
+            target: 'BotA',
+            summary: 'C→A 成环退回',
+            context: '形成环路 A→B→C→A',
+          })
+          return { output: 'C 退回给 A', stopReason: 'completed' }
         }
       }
       return { output: '完成', stopReason: 'completed' }
@@ -446,6 +454,7 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
 
       const setPolicies = (maxAutoHops: number) => {
         pool.updateGroup(group.id, {
+          maxAutoHops,
           handoffPolicies: [
             { id: 'p-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', maxAutoHops, enabled: true },
             { id: 'p-bc', fromBotId: botB.id, toBotId: botC.id, mode: 'auto-when-viewing', maxAutoHops, enabled: true },
@@ -520,19 +529,22 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       expect(pendingRisk[0]!.autoReason).toBe('risk-flagged')
       pool.ignoreGroupHandoff(group.id, pendingRisk[0]!.handoffId)
 
-      // Mutation ⑦ (updated D186): Unidirectional A→B (no auto B→A) blocks B→A as `loop-detected` even though hopCount=1 < maxAutoHops(3)!
+      // Mutation ⑦ (updated D186/D187): Head-to-tail 3-node cycle A→B→C→A blocks C→A as `loop-detected` even when C→A is configured & hopCount=2 < maxAutoHops(4)!
       scenario = 'cycle'
       pool.updateGroup(group.id, {
-        maxAutoHops: 3,
+        maxAutoHops: 4,
         handoffPolicies: [
-          { id: 'p-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', maxAutoHops: 3, enabled: true },
+          { id: 'p-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', maxAutoHops: 4, enabled: true },
+          { id: 'p-bc', fromBotId: botB.id, toBotId: botC.id, mode: 'auto-when-viewing', maxAutoHops: 4, enabled: true },
+          { id: 'p-ca', fromBotId: botC.id, toBotId: botA.id, mode: 'auto-when-viewing', maxAutoHops: 4, enabled: true },
         ],
       })
       const aWakesBeforeCycle = wakesBySession.get('rem-1') ?? 0
       await pool.postToGroupRoom(group.id, '@BotA 触发环路测试')
-      await flushAsync(140)
+      await flushAsync(160)
 
-      expect(wakesBySession.get('rem-2')).toBe(4) // B woken once
+      expect(wakesBySession.get('rem-2')).toBe(4) // B woken
+      expect(wakesBySession.get('rem-3')).toBe(3) // C woken
       expect(wakesBySession.get('rem-1')).toBe(aWakesBeforeCycle + 1) // A NOT woken a second time!
       const pendingCycle = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
       expect(pendingCycle).toHaveLength(1)

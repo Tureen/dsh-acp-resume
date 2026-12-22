@@ -317,14 +317,14 @@ describe('D185 · Human Checkpoint Reset for Auto-Handoff Hops & Cycle Window', 
       expect((await mcpCall(grantA.url, grantA.token, 'create_task', { title: '设计方案评审', status: 'doing', assignee: chatA, notes: '初版方案' })).isError).toBe(false)
       taskId = pool.getGroupDomain(group.id).tasks[0]!.id
 
-      // Round 1: User posts -> A→B auto #1 (1/2) -> B→A hits loop-detected!
+      // Round 1: User posts -> A→B auto #1 (1/2) -> B→A (unidirectional, no B→A rule) stops with `no-policy` (D187 L2)!
       await Promise.all(pool.postToGroupRoom(group.id, '@BotA 开始方案迭代').wakes)
       await waitFor(() => {
         const pending = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
         expect(pending).toHaveLength(1)
         expect(pending[0]!.fromChatId).toBe(chatB)
         expect(pending[0]!.targetChatId).toBe(chatA)
-        expect(pending[0]!.autoReason).toBe('loop-detected')
+        expect(pending[0]!.autoReason).toBe('no-policy')
       }, { timeout: 3_000 })
       expect(aRound).toBe(1)
       expect(bRound).toBe(1)
@@ -337,14 +337,14 @@ describe('D185 · Human Checkpoint Reset for Auto-Handoff Hops & Cycle Window', 
         handoffId: pendingBA1.handoffId,
       }).wake
 
-      // A round 2 -> A→B AUTO-APPROVES (1/2!) -> B round 2 -> B→A #2 stops on loop-detected!
+      // A round 2 -> A→B AUTO-APPROVES (1/2!) -> B round 2 -> B→A #2 still stops with `no-policy`!
       await waitFor(() => {
         expect(aRound).toBe(2)
         expect(bRound).toBe(2)
         const pending = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
         expect(pending).toHaveLength(1)
         expect(pending[0]!.summary).toBe('第二轮评审再次退回')
-        expect(pending[0]!.autoReason).toBe('loop-detected')
+        expect(pending[0]!.autoReason).toBe('no-policy')
       }, { timeout: 3_000 })
 
       const entries = pool.readGroupPosts(group.id)
@@ -402,6 +402,7 @@ describe('D185 · Human Checkpoint Reset for Auto-Handoff Hops & Cycle Window', 
         members: chats.map(chatId => ({ chatId })),
       })
       pool.updateGroup(group.id, {
+        maxAutoHops: 2,
         handoffPolicies: [
           { id: 'p-1', fromBotId: bots[0]!.id, toBotId: bots[1]!.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true },
           { id: 'p-2', fromBotId: bots[1]!.id, toBotId: bots[2]!.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true },
@@ -460,15 +461,17 @@ describe('D185 · Human Checkpoint Reset for Auto-Handoff Hops & Cycle Window', 
     }
   })
 
-  it('③ Concurrent tasks isolation: manually approving T-2 (C→D) NEVER resets T-1 cycle window (B→A on T-1 still blocked as loop-detected)', async () => {
+  it('③ Concurrent tasks isolation: manually approving T-2 (D→E) NEVER resets T-1 cycle window (C→A on T-1 still blocked as loop-detected)', async () => {
     const dir = makeTempDir('d185-concurrent-')
     let grantA: { url: string; token: string } | undefined
     let grantB: { url: string; token: string } | undefined
     let grantC: { url: string; token: string } | undefined
+    let grantD: { url: string; token: string } | undefined
     let sidA = ''
     let sidB = ''
     let sidC = ''
-    let releaseB: (() => void) | undefined
+    let sidD = ''
+    let releaseC: (() => void) | undefined
     let t1Id = ''
     let t2Id = ''
 
@@ -478,13 +481,17 @@ describe('D185 · Human Checkpoint Reset for Auto-Handoff Hops & Cycle Window', 
         return { output: 'A 提交 T1', stopReason: 'completed' }
       }
       if (sid === sidB) {
-        await new Promise<void>(resolve => { releaseB = resolve })
-        expect((await mcpCall(grantB!.url, grantB!.token, 'propose_handoff', { target: 'BotA', summary: 'T1 B→A', context: 'T1 退回', taskId: t1Id })).isError).toBe(false)
-        return { output: 'B 退回 T1', stopReason: 'completed' }
+        expect((await mcpCall(grantB!.url, grantB!.token, 'propose_handoff', { target: 'BotC', summary: 'T1 B→C', context: 'T1', taskId: t1Id })).isError).toBe(false)
+        return { output: 'B 转交 T1 给 C', stopReason: 'completed' }
       }
       if (sid === sidC) {
-        expect((await mcpCall(grantC!.url, grantC!.token, 'propose_handoff', { target: 'BotD', summary: 'T2 C→D', context: 'T2', taskId: t2Id })).isError).toBe(false)
-        return { output: 'C 提交 T2', stopReason: 'completed' }
+        await new Promise<void>(resolve => { releaseC = resolve })
+        expect((await mcpCall(grantC!.url, grantC!.token, 'propose_handoff', { target: 'BotA', summary: 'T1 C→A', context: 'T1 成环退回', taskId: t1Id })).isError).toBe(false)
+        return { output: 'C 退回 T1 给 A', stopReason: 'completed' }
+      }
+      if (sid === sidD) {
+        expect((await mcpCall(grantD!.url, grantD!.token, 'propose_handoff', { target: 'BotE', summary: 'T2 D→E', context: 'T2', taskId: t2Id })).isError).toBe(false)
+        return { output: 'D 提交 T2', stopReason: 'completed' }
       }
       return { output: `${sid} 完成`, stopReason: 'completed' }
     })
@@ -494,50 +501,62 @@ describe('D185 · Human Checkpoint Reset for Auto-Handoff Hops & Cycle Window', 
       const botB = pool.createBot({ name: 'BotB', defaultCwd: dir })
       const botC = pool.createBot({ name: 'BotC', defaultCwd: dir })
       const botD = pool.createBot({ name: 'BotD', defaultCwd: dir })
+      const botE = pool.createBot({ name: 'BotE', defaultCwd: dir })
       const stA = await pool.startBotChat(botA.id)
       const stB = await pool.startBotChat(botB.id)
       const stC = await pool.startBotChat(botC.id)
       const stD = await pool.startBotChat(botD.id)
+      const stE = await pool.startBotChat(botE.id)
       sidA = stA.remoteSessionId
       sidB = stB.remoteSessionId
       sidC = stC.remoteSessionId
+      sidD = stD.remoteSessionId
       const group = pool.createGroup({
         name: 'D185 并发任务',
         defaultCwd: dir,
         hostChatId: stA.chatId,
-        members: [{ chatId: stA.chatId }, { chatId: stB.chatId }, { chatId: stC.chatId }, { chatId: stD.chatId }],
+        members: [
+          { chatId: stA.chatId },
+          { chatId: stB.chatId },
+          { chatId: stC.chatId },
+          { chatId: stD.chatId },
+          { chatId: stE.chatId },
+        ],
       })
       pool.updateGroup(group.id, {
-        maxAutoHops: 2,
+        maxAutoHops: 4,
         handoffPolicies: [
-          { id: 'p-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true },
+          { id: 'p-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', enabled: true },
+          { id: 'p-bc', fromBotId: botB.id, toBotId: botC.id, mode: 'auto-when-viewing', enabled: true },
+          { id: 'p-ca', fromBotId: botC.id, toBotId: botA.id, mode: 'auto-when-viewing', enabled: true },
         ],
       })
       grantA = await bridge.issueGroup(stA.chatId)
       grantB = await bridge.issueGroup(stB.chatId)
       grantC = await bridge.issueGroup(stC.chatId)
+      grantD = await bridge.issueGroup(stD.chatId)
 
       expect((await mcpCall(grantA.url, grantA.token, 'create_task', { title: '任务T1', status: 'doing', assignee: stA.chatId, notes: 'T1' })).isError).toBe(false)
-      expect((await mcpCall(grantC.url, grantC.token, 'create_task', { title: '任务T2', status: 'doing', assignee: stC.chatId, notes: 'T2' })).isError).toBe(false)
+      expect((await mcpCall(grantD.url, grantD.token, 'create_task', { title: '任务T2', status: 'doing', assignee: stD.chatId, notes: 'T2' })).isError).toBe(false)
       const tasks = pool.getGroupDomain(group.id).tasks
       t1Id = tasks.find(t => t.title === '任务T1')!.id
       t2Id = tasks.find(t => t.title === '任务T2')!.id
 
-      // Single user post wakes both BotA (T-1) and BotC (T-2)
-      await Promise.all(pool.postToGroupRoom(group.id, '@BotA 做任务1；@BotC 做任务2').wakes)
+      // Single user post wakes both BotA (T-1: A→B→C) and BotD (T-2: D→E)
+      await Promise.all(pool.postToGroupRoom(group.id, '@BotA 做任务1；@BotD 做任务2').wakes)
       await waitFor(() => {
-        expect(releaseB).toBeDefined()
-        expect(pool.getGroupDomain(group.id).handoffs.some(h => h.state === 'pending' && h.summary === 'T2 C→D')).toBe(true)
+        expect(releaseC).toBeDefined()
+        expect(pool.getGroupDomain(group.id).handoffs.some(h => h.state === 'pending' && h.summary === 'T2 D→E')).toBe(true)
       }, { timeout: 3_000 })
 
-      // Human manually approves T-2 (C→D)
-      const pendingT2 = pool.getGroupDomain(group.id).handoffs.find(h => h.summary === 'T2 C→D')!
-      await pool.approveGroupHandoff({ groupId: group.id, targetChatId: stD.chatId, handoffId: pendingT2.handoffId }).wake
+      // Human manually approves T-2 (D→E)
+      const pendingT2 = pool.getGroupDomain(group.id).handoffs.find(h => h.summary === 'T2 D→E')!
+      await pool.approveGroupHandoff({ groupId: group.id, targetChatId: stE.chatId, handoffId: pendingT2.handoffId }).wake
 
-      // Release BotB on T-1 -> proposes B→A on T-1 -> MUST STILL STOP as loop-detected!
-      releaseB!()
+      // Release BotC on T-1 -> proposes C→A on T-1 (even though p-ca is auto!) -> MUST STILL STOP as loop-detected!
+      releaseC!()
       await waitFor(() => {
-        const pendingT1 = pool.getGroupDomain(group.id).handoffs.find(h => h.summary === 'T1 B→A')
+        const pendingT1 = pool.getGroupDomain(group.id).handoffs.find(h => h.summary === 'T1 C→A')
         expect(pendingT1).toBeDefined()
         expect(pendingT1!.state).toBe('pending')
         expect(pendingT1!.autoReason).toBe('loop-detected')
@@ -582,6 +601,7 @@ describe('D185 · Human Checkpoint Reset for Auto-Handoff Hops & Cycle Window', 
       const chatA = stA.chatId
       const chatB = stB.chatId
       const group = pool.createGroup({ name: 'D185 兼容测试', defaultCwd: dir, hostChatId: chatA, members: [{ chatId: chatA }, { chatId: chatB }] })
+      // Intentionally omit group-level `maxAutoHops` to verify legacy group upgrades to default 3 hops (M1)
       pool.updateGroup(group.id, {
         handoffPolicies: [
           { id: 'p-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true },
@@ -653,7 +673,7 @@ describe('D185 · Human Checkpoint Reset for Auto-Handoff Hops & Cycle Window', 
         expect(sys).toBeDefined()
         expect(sys!.handoff?.by).toBe('policy')
         expect(sys!.handoff?.hops).toBe(1)
-        expect(sys!.summary).toContain('第 1/2 跳')
+        expect(sys!.summary).toContain('第 1/3 跳')
       }, { timeout: 3_000 })
     } finally {
       await pool.disposeAll()
@@ -708,6 +728,7 @@ describe('D185 · Human Checkpoint Reset for Auto-Handoff Hops & Cycle Window', 
         members: [{ chatId: stA.chatId }, { chatId: stB.chatId }, { chatId: stC.chatId }, { chatId: stD.chatId }],
       })
       pool.updateGroup(group.id, {
+        maxAutoHops: 2,
         handoffPolicies: [
           { id: 'p-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true },
           { id: 'p-bc', fromBotId: botB.id, toBotId: botC.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true },
