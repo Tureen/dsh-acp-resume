@@ -1,0 +1,644 @@
+// @vitest-environment jsdom
+/**
+ * D182 (2.3.2) · Unconditional Auto-Handoff, Target-Busy D168 Queuing, Stuck-Turn Detection & Single-Priority Group Badge:
+ *
+ * Covers every 2.3.2 contract & mutation guard end-to-end:
+ * 1. Unconditional auto-handoff (D174 revision) + `autoReason` persistence &「为什么问你」UI + legacy 2.2.x zero-migration load.
+ * 2. Target-busy policy handoff queuing onto D168 queue (delayed task transfer on delivery, cancel -> `cancelled`, UI hides Edit & skips backup, real errors still fall back).
+ * 3. Stuck-turn detection (`stuckTurnMs` silence window, activity refresh prevents false positive, Stop kills hung turn, UI running card + member strip + left-rail Red, `chatEqual` reactivity, `listChats` `busy !== true` guardrail).
+ * 4. Left-rail group row single-priority badge (Red > Amber > Blue > Green).
+ *
+ * @module dsh-acp-resume/tests/d182-unconditional-auto-handoff.spec
+ */
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { ReactNode } from 'react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
+  Button: ({ children, variant: _v, size: _s, icon, ...rest }: Record<string, unknown> & { children?: ReactNode; icon?: ReactNode }) =>
+    <button type="button" {...rest}>{icon}{children}</button>,
+  CodeBlock: ({ code, lang }: { code: string; lang?: string }) => <pre data-code-block={lang ?? ''}>{code}</pre>,
+  CommandText: ({ text }: { text: string }) => <code data-command-text="">{text}</code>,
+  DEFAULT_DIFF_MAX_LINES: 16,
+  DEFAULT_TERMINAL_MAX_LINES: 16,
+  DiffBlock: ({ diffs }: { diffs: readonly { path: string }[] }) => <div data-diff-block="">{diffs.map(d => d.path).join(',')}</div>,
+  DisclosureRow: ({ icon, title, titleClassName, open, collapsedContent, onToggle, children }: {
+    icon?: ReactNode; title: string; titleClassName?: string; open: boolean; collapsedContent?: ReactNode; onToggle?: () => void; children?: ReactNode
+  }) => (
+    <div data-disclosure="" data-open={open ? '' : undefined}>
+      <button type="button" data-disclosure-toggle="" onClick={onToggle}>{icon}<span data-disclosure-title="" className={titleClassName}>{title}</span>{collapsedContent}</button>
+      {open ? children : null}
+    </div>
+  ),
+  FileTypeIcon: ({ path }: { path: string }) => <span data-file-icon={path} />,
+  IconApiOutlineRegular: () => <svg data-icon="api" aria-hidden="true" />,
+  IconArchiveOutlineRegular: () => <svg data-icon="archive" aria-hidden="true" />,
+  IconBrowseOutlineRegular: () => <svg data-icon="browse" aria-hidden="true" />,
+  IconCheckOutlineRegular: () => <svg data-icon="check" aria-hidden="true" />,
+  IconChevronDownOutlineRegular: () => <svg data-icon="chevron-down" aria-hidden="true" />,
+  IconChevronUpOutlineRegular: () => <svg data-icon="chevron-up" aria-hidden="true" />,
+  IconCloseOutlineRegular: () => <svg data-icon="close" aria-hidden="true" />,
+  IconCopyOutlineRegular: () => <svg data-icon="copy" aria-hidden="true" />,
+  IconEditOutlineRegular: () => <svg data-icon="edit" aria-hidden="true" />,
+  IconEllipsisOutlineRegular: () => <svg data-icon="ellipsis" aria-hidden="true" />,
+  IconGlobeOutlineRegular: () => <svg data-icon="globe" aria-hidden="true" />,
+  IconLayersOutlineRegular: () => <svg data-icon="layers" aria-hidden="true" />,
+  IconPlusOutlineRegular: () => <svg data-icon="plus" aria-hidden="true" />,
+  IconRefreshOutlineRegular: () => <svg data-icon="refresh" aria-hidden="true" />,
+  IconSearchOutlineRegular: () => <svg data-icon="search" aria-hidden="true" />,
+  IconSettingsOutlineRegular: () => <svg data-icon="settings" aria-hidden="true" />,
+  IconSlidersTwoOutlineRegular: () => <svg data-icon="sliders" aria-hidden="true" />,
+  IconSparkleRegular: () => <svg data-icon="sparkle" aria-hidden="true" />,
+  IconStopFillRegular: () => <svg data-icon="stop" aria-hidden="true" />,
+  IconThinkOutlineRegular: () => <svg data-icon="think" aria-hidden="true" />,
+  IconWarningOutlineRegular: () => <svg data-icon="warning" aria-hidden="true" />,
+  ImageLightbox: () => null,
+  Input: ({ icon: _i, ...rest }: Record<string, unknown> & { icon?: ReactNode }) => <span><input {...rest} /></span>,
+  JsonTree: ({ data }: { data: unknown }) => <pre data-json-tree="">{JSON.stringify(data)}</pre>,
+  MarkdownText: ({ text }: { text: string }) => <div data-md="">{text}</div>,
+  Menu: ({ open, anchor, children }: { open?: boolean; anchor?: ReactNode; children?: ReactNode }) => (
+    <div data-menu="">{anchor}{open ? <div role="menu">{children}</div> : null}</div>
+  ),
+  MenuItemButton: ({ children, disabled, onSelect, current: _c, disabledReason: _dr, ...rest }: {
+    children?: ReactNode; disabled?: boolean; onSelect?: () => void; current?: boolean; disabledReason?: string
+  } & Record<string, unknown>) => (
+    <button type="button" role="menuitem" disabled={disabled} onClick={() => { if (!disabled) onSelect?.() }} {...rest}>{children}</button>
+  ),
+  MenuSurface: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <div {...rest}>{children}</div>,
+  Modal: ({ open, title, children, footer }: { open: boolean; title: string; children?: ReactNode; footer?: ReactNode }) =>
+    open ? <div role="dialog" aria-label={title}><h2>{title}</h2>{children}{footer}</div> : null,
+  Pill: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <span {...rest}>{children}</span>,
+  StateDot: ({ state }: { state?: string }) => <span data-state-dot={state ?? ''} />,
+  Switch: ({ checked, onChange, label }: { checked: boolean; onChange: (n: boolean) => void; label: string }) =>
+    <button type="button" role="switch" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)} />,
+  Tag: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <span data-tag="" {...rest}>{children}</span>,
+  TerminalBlock: ({ content }: { content: string }) => <pre>{content}</pre>,
+  TextShimmer: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  extractMarkdownPlainText: (text: string) => text,
+  languageForPath: () => 'text',
+  useClipboardCopy: () => ({ copied: false, onCopy: () => {} }),
+}))
+
+import { AcpSessionPool, DEFAULT_STUCK_TURN_MS } from '../src/pool.ts'
+import { MainContextBridge } from '../src/main-context-bridge.ts'
+import type { GroupSystemNotice } from '../src/bot-group-store.ts'
+import type { TurnEvent } from '../src/turn-events.ts'
+import { SharedDomainPanel } from '../src/client/SharedDomainPanel.tsx'
+import { GroupRoomView } from '../src/client/GroupRoomView.tsx'
+import { MainMonitor } from '../src/client/MainMonitor.tsx'
+import { chatEqual } from '../src/client/snapshot-equal.ts'
+import { zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
+import type {
+  DetailSnapshot,
+  DetailSource,
+  GroupDomainSnapshot,
+  GroupDomainSourceFace,
+  GroupRoomSnapshot,
+  GroupRoomSourceFace,
+  PanelBotProfile,
+  PanelChat,
+  PanelGroupHandoff,
+  PanelGroupHandoffPolicy,
+  PanelGroupRecord,
+  WorkbenchStateSourceFace,
+} from '../src/client/face.ts'
+
+const temps: string[] = []
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  temps.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+  cleanup()
+  localStorage.clear()
+  while (temps.length > 0) {
+    rmSync(temps.pop()!, { recursive: true, force: true })
+  }
+})
+
+const t: PanelTranslate = (key: PanelCopyKey, params?: Readonly<Record<string, string | number>>) => {
+  let out = zh[key] as string
+  if (params !== undefined) {
+    for (const [k, v] of Object.entries(params)) {
+      out = out.replaceAll(`{${k}}`, String(v))
+    }
+  }
+  return out
+}
+
+async function mcpCall(
+  url: string,
+  token: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<{ readonly isError: boolean; readonly text: string }> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  })
+  const json = await res.json() as {
+    result?: { isError?: boolean; content?: readonly { type: string; text?: string }[] }
+    error?: { code?: number; message?: string }
+  }
+  if (json.error !== undefined) {
+    return { isError: true, text: String(json.error.message ?? 'jsonrpc error') }
+  }
+  return {
+    isError: json.result?.isError === true,
+    text: json.result?.content?.[0]?.text ?? '',
+  }
+}
+
+async function flushAsync(ms = 60): Promise<void> {
+  await new Promise(resolve => setTimeout(resolve, ms))
+}
+
+interface MockPromptContext {
+  readonly signal: AbortSignal
+  readonly emitEvent: (event: TurnEvent) => void
+  readonly emitText: (text: string) => void
+}
+
+function makePoolWithBridge(
+  dir: string,
+  onPrompt: (
+    sessionId: string,
+    promptBlocks: readonly Record<string, unknown>[],
+    ctx: MockPromptContext,
+  ) => Promise<{ readonly output: string; readonly stopReason: 'completed' | 'aborted' | 'error' }> | { readonly output: string; readonly stopReason: 'completed' | 'aborted' | 'error' },
+  opts?: { readonly stuckTurnMs?: number; readonly registryPath?: string },
+) {
+  let nextRemote = 0
+  const wakesBySession = new Map<string, number>()
+  const disposedSessions: string[] = []
+
+  const bridge = new MainContextBridge({
+    readSessionEvents: async () => [],
+  })
+  const pool = new AcpSessionPool({
+    specBase: {
+      command: 'fake-cli',
+      args: ['acp'],
+      permission: 'allow',
+      spawn: () => { throw new Error('unused') },
+    },
+    registryPath: opts?.registryPath ?? join(dir, 'registry.json'),
+    idleTimeoutMs: 60_000,
+    ...(opts?.stuckTurnMs === undefined ? {} : { stuckTurnMs: opts.stuckTurnMs }),
+    mainContextBridge: bridge,
+  })
+  vi.spyOn(pool as unknown as { connect: (...args: unknown[]) => Promise<unknown> }, 'connect').mockImplementation(
+    async (_backend: unknown, _cwd: unknown, open: unknown) => {
+      const o = open as { mode: string; sessionId?: string }
+      const sid = o.mode === 'load' && o.sessionId ? o.sessionId : `rem-${++nextRemote}`
+      let cancelActive: (() => void) | undefined
+      return {
+        id: `conn-${sid}`,
+        remoteSessionId: sid,
+        processSettled: false,
+        processDone: new Promise(() => {}),
+        prompt: async (
+          input: string | readonly Record<string, unknown>[],
+          signal: AbortSignal,
+          textSink?: { receiveText?(text: string): void },
+          _perm?: unknown,
+          eventSink?: { receiveEvent?(event: TurnEvent): void },
+        ) => {
+          const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
+          wakesBySession.set(sid, (wakesBySession.get(sid) ?? 0) + 1)
+          const ac = new AbortController()
+          const onOuterAbort = () => { ac.abort() }
+          if (signal.aborted) ac.abort()
+          else signal.addEventListener('abort', onOuterAbort, { once: true })
+          cancelActive = () => { ac.abort() }
+          try {
+            const r = await onPrompt(sid, blocks, {
+              signal: ac.signal,
+              emitEvent: ev => { eventSink?.receiveEvent?.(ev) },
+              emitText: txt => { textSink?.receiveText?.(txt) },
+            })
+            return {
+              output: r.output ? [{ type: 'text', text: r.output }] : [],
+              stopReason: r.stopReason,
+            }
+          } finally {
+            signal.removeEventListener('abort', onOuterAbort)
+            cancelActive = undefined
+          }
+        },
+        steer: async () => ({ queued: true }),
+        cancel: async () => { cancelActive?.() },
+        notifyCancel: () => { cancelActive?.() },
+        dispose: async () => {
+          cancelActive?.()
+          disposedSessions.push(sid)
+        },
+      }
+    },
+  )
+  return { pool, bridge, wakesBySession, disposedSessions }
+}
+
+function makeDomainSource(handoffs: readonly PanelGroupHandoff[]): GroupDomainSourceFace {
+  const snap: GroupDomainSnapshot = {
+    status: 'ready',
+    tasksRevision: 1,
+    tasks: [],
+    deletedTasks: [],
+    boards: [],
+    handoffs,
+  }
+  return {
+    subscribe: () => () => {},
+    getSnapshot: () => snap,
+    refresh: async () => {},
+  }
+}
+
+function makeDetailSource(chat: PanelChat): DetailSource {
+  const snap: DetailSnapshot = { status: 'ready', chat, entries: [], total: 0, fetchedAt: 1_000 }
+  return {
+    subscribe: () => () => {},
+    getSnapshot: () => snap,
+    refresh: async () => {},
+    loadMore: async () => {},
+    loadEntry: async () => ({ kind: 'turn', seq: 1, message: '', output: '' }),
+  }
+}
+
+import { appendFileSync, writeFileSync as wfs } from 'node:fs'
+const out = (s: string) => appendFileSync('/tmp/d191/probe.txt', s + '\n')
+type Ret = { output: string; stopReason: 'completed' | 'aborted' | 'error' }
+type Ctx = { name: string; run: number; propose: (target: string, extra?: Record<string, unknown>) => Promise<string> }
+async function world(dir: string, names: readonly string[], pairs: readonly (readonly [string, string])[], maxAutoHops: number | null = 2, registryPath?: string, groupMaxAutoHops?: number) {
+  const beh = new Map<string, (c: Ctx) => Promise<Ret>>()
+  const runs = new Map<string, number>()
+  const nameBySid = new Map<string, string>()
+  const chatByName = new Map<string, string>()
+  const prompts = new Map<string, string[]>()
+  let bridgeRef: MainContextBridge | undefined
+  const h = makePoolWithBridge(dir, async (sid, blocks) => {
+    const name = nameBySid.get(sid) ?? sid
+    const run = (runs.get(name) ?? 0) + 1; runs.set(name, run)
+    prompts.set(name, [...(prompts.get(name) ?? []), blocks.map(b => typeof b['text'] === 'string' ? b['text'] as string : JSON.stringify(b)).join('\n')])
+    const f = beh.get(name)
+    const propose = async (target: string, extra: Record<string, unknown> = {}) => {
+      const g = await bridgeRef!.issueGroup(chatByName.get(name)!)
+      return (await mcpCall(g.url, g.token, 'propose_handoff', { target, summary: `${name}→${target}#${run}`, context: `${name} 第${run}轮完成`, ...extra })).text.slice(0, 80)
+    }
+    return f === undefined ? { output: `${name}${run}`, stopReason: 'completed' } : f({ name, run, propose })
+  }, registryPath === undefined ? undefined : { registryPath })
+  bridgeRef = h.bridge
+  const { pool } = h
+  const botByName = new Map<string, string>()
+  for (const n of names) {
+    const bot = pool.createBot({ name: n, defaultCwd: dir })
+    const st = await pool.startBotChat(bot.id)
+    botByName.set(n, bot.id); chatByName.set(n, st.chatId); nameBySid.set(st.remoteSessionId, n)
+  }
+  const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: chatByName.get(names[0]!)!, members: names.map(n => ({ chatId: chatByName.get(n)! })) })
+  if (pairs.length > 0) pool.updateGroup(g.id, { handoffPolicies: pairs.map(([f, t]) => ({ id: `p-${f}-${t}`, fromBotId: botByName.get(f)!, toBotId: botByName.get(t)!, mode: 'auto-when-viewing' as const, ...(maxAutoHops === null ? {} : { maxAutoHops }), enabled: true })), ...(groupMaxAutoHops === undefined ? {} : { maxAutoHops: groupMaxAutoHops }) })
+  const nameOfChat = (id: string) => [...chatByName.entries()].find(([, c]) => c === id)?.[0] ?? id
+  const hos = () => pool.getGroupDomain(g.id).handoffs.map(x => ({ id: x.handoffId, edge: `${nameOfChat(x.fromChatId)}→${nameOfChat(x.targetChatId)}`, state: x.state, why: x.autoReason ?? null, hop: x.hopCount ?? null, task: x.taskId ?? null }))
+  const approvals = () => pool.readGroupPosts(g.id).filter((e): e is GroupSystemNotice => e.kind === 'system' && e.event === 'handoff-approved' && e.handoff !== undefined)
+    .map(e => `${nameOfChat(e.handoff!.fromChatId ?? '')}→${nameOfChat(e.handoff!.targetChatId)}:${e.handoff!.by}${e.handoff!.hops ?? ''}`)
+  const pending = (edge: string) => hos().find(x => x.edge === edge && x.state === 'pending')
+  const settle = async (ms = 300) => { const end = Date.now() + ms; while (Date.now() < end) { await flushAsync(25); if ([...chatByName.values()].every(c => pool.chatInfo(c)?.inFlight === undefined)) { await flushAsync(40); if ([...chatByName.values()].every(c => pool.chatInfo(c)?.inFlight === undefined)) return } } }
+  const approve = async (edge: string) => { const p = pending(edge); if (p === undefined) return `NO-PENDING ${edge}`; const r = pool.approveGroupHandoff({ groupId: g.id, targetChatId: chatByName.get(edge.split('→')[1]!)!, handoffId: p.id }); await r.wake; await settle(); return 'ok' }
+  const post = async (text: string) => { await Promise.all(pool.postToGroupRoom(g.id, text).wakes); await settle() }
+  return { ...h, beh, runs, prompts, chatByName, botByName, g, hos, approvals, pending, settle, approve, post, nameOfChat }
+}
+const task = async (W: Awaited<ReturnType<typeof world>>, owner: string, title: string) => {
+  const gr = await W.bridge.issueGroup(W.chatByName.get(owner)!)
+  await mcpCall(gr.url, gr.token, 'create_task', { title, status: 'doing', assignee: W.chatByName.get(owner)! })
+  return W.pool.getGroupDomain(W.g.id).tasks.find(t => t.title === title)!.id
+}
+
+import { GroupSettingsModal } from '../src/client/WorkbenchModals.tsx'
+import { AcpResumePanelService } from '../src/panel.ts'
+import { Context } from '@deepseek-ai/cordis'
+const loopBeh = (W: Awaited<ReturnType<typeof world>>, seq: Record<string, readonly string[]>, extra: Record<string, unknown> = {}) => {
+  for (const [n, targets] of Object.entries(seq)) W.beh.set(n, async c => { const tgt = targets[c.run - 1]; if (tgt !== undefined) await c.propose(tgt, extra); return { output: n, stopReason: 'completed' } })
+}
+const edges = (W: Awaited<ReturnType<typeof world>>) => W.hos().map(h => `${h.edge}:${h.state === 'approved' ? 'auto' : `ASK(${h.why})`}`)
+
+const AG = '/agreements'
+const promptsOf = (W: Awaited<ReturnType<typeof world>>, name: string, chatId: string) => [...(W.prompts.get(name) ?? []), ...((W.pool.chatInfo(chatId)?.remoteSessionId && W.prompts.get(W.pool.chatInfo(chatId)!.remoteSessionId) && !W.prompts.has(name)) ? W.prompts.get(W.pool.chatInfo(chatId)!.remoteSessionId)! : [])]
+const flag = (p: string | undefined) => p === undefined ? 'NO-TURN' : p.includes('have been cleared') ? 'CLEARED' : p.includes(AG) ? (p.match(/R\d+|REV\d+/)?.[0] ?? 'AG') : '-'
+const ownerPanel = (pool: AcpSessionPool) => { const c = new Context(); Object.defineProperty(c, 'invocation', { get: () => ({ peer: { principal: { kind: 'owner' } } }), configurable: true }); return new AcpResumePanelService(c, pool) }
+const guestPanel = (pool: AcpSessionPool) => { const c = new Context(); Object.defineProperty(c, 'invocation', { get: () => ({ peer: { principal: { kind: 'guest' } } }), configurable: true }); return new AcpResumePanelService(c, pool) }
+const err = (f: () => unknown) => { try { f(); return 'OK' } catch (e) { return `ERR ${(e as { code?: string }).code ?? ''} ${(e as Error).message.slice(0, 60)}` } }
+
+describe('rv190', () => {
+  it('G1 agreements lifecycle on one member', async () => {
+    const W = await world(makeTempDir('rv190-g1-'), ['A', 'B'], [], null)
+    try {
+      const rec: string[] = []
+      const turnA = async (txt: string) => { await W.post(`@A ${txt}`); rec.push(`${txt}:${flag((W.prompts.get('A') ?? []).at(-1))}`) }
+      W.pool.updateGroup(W.g.id, { groupRules: '规则 R1' })
+      await turnA('一'); await turnA('二')
+      W.pool.updateGroup(W.g.id, { groupRules: '规则 R2' }); await turnA('三')
+      const v = W.pool.getGroup(W.g.id)!.groupRulesUpdatedAt
+      W.pool.updateGroup(W.g.id, { name: 'G改名', groupRules: '规则 R2' })
+      const vSame = W.pool.getGroup(W.g.id)!.groupRulesUpdatedAt === v
+      await turnA('四')
+      W.pool.updateGroup(W.g.id, { groupRules: null }); await turnA('五'); await turnA('六')
+      await W.post('@B 一'); rec.push(`B一:${flag((W.prompts.get('B') ?? []).at(-1))}`)
+      out('G1 ' + JSON.stringify({ rec, renameKeepsVersion: vSame }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('G2 bot joins by takeover after chatting standalone (rules older than its last prompt)', async () => {
+    const res: Record<string, unknown> = {}
+    for (const order of ['rules-then-standalone', 'standalone-then-rules'] as const) {
+      const W = await world(makeTempDir('rv190-g2-'), ['A', 'B'], [], null)
+      try {
+        const x = W.pool.createBot({ name: 'X', defaultCwd: makeTempDir('rv190-g2x-') })
+        const xc = (await W.pool.startBotChat(x.id)).chatId
+        const xsid = W.pool.chatInfo(xc)!.remoteSessionId
+        if (order === 'rules-then-standalone') { W.pool.updateGroup(W.g.id, { groupRules: '规则 R1' }); await flushAsync(5); await W.pool.send(xc, '单聊一句') }
+        else { await W.pool.send(xc, '单聊一句'); await flushAsync(5); W.pool.updateGroup(W.g.id, { groupRules: '规则 R1' }) }
+        const join = await W.pool.addGroupBot(W.g.id, x.id)
+        await W.post('@X 入群后第一句'); await W.post('@X 第二句')
+        const ps = W.prompts.get(xsid) ?? []
+        res[order] = { join: join.sessionDisposition, sameChat: join.chatId === xc, firstGroupTurn: flag(ps[1]), secondGroupTurn: flag(ps[2]) }
+      } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+    }
+    out('G2 ' + JSON.stringify(res))
+  }, 30_000)
+
+  it('G3 reset session then next turn: agreements and bot memory', async () => {
+    const W = await world(makeTempDir('rv190-g3-'), ['A', 'B'], [], null)
+    try {
+      W.pool.updateGroup(W.g.id, { groupRules: '规则 R1' })
+      await W.post('@A 一')
+      const first = (W.prompts.get('A') ?? []).at(-1) ?? ''
+      await W.pool.resetChatSession(W.chatByName.get('A')!)
+      await W.post('@A 重置后')
+      const sid = W.pool.chatInfo(W.chatByName.get('A')!)!.remoteSessionId
+      const after = (W.prompts.get(sid) ?? []).at(-1) ?? ''
+      out('G3 ' + JSON.stringify({ firstTurn: { agreements: first.includes(AG), profile: first.includes('/profile') }, afterReset: { newSid: sid, agreements: after.includes(AG), profile: after.includes('/profile') } }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('G4 restart: no re-inject when unchanged, inject when changed', async () => {
+    const dir = makeTempDir('rv190-g4-')
+    const W = await world(dir, ['A', 'B'], [], null, `${dir}/reg.json`)
+    W.pool.updateGroup(W.g.id, { groupRules: '规则 R1' })
+    await W.post('@A 一')
+    const beforeRestart = flag((W.prompts.get('A') ?? []).at(-1))
+    const sidA = W.pool.chatInfo(W.chatByName.get('A')!)!.remoteSessionId
+    await W.pool.disposeAll(); await W.bridge.dispose()
+    const got: string[] = []
+    const h = makePoolWithBridge(dir, async (sid, blocks) => { if (sid === sidA) got.push(blocks.map(b => typeof b['text'] === 'string' ? b['text'] as string : JSON.stringify(b)).join('\n')); return { output: 'ok', stopReason: 'completed' } }, { registryPath: `${dir}/reg.json` })
+    try {
+      await Promise.all(h.pool.postToGroupRoom(W.g.id, '@A 重启后').wakes); await flushAsync(50)
+      const unchanged = flag(got.at(-1))
+      h.pool.updateGroup(W.g.id, { groupRules: '规则 R2' })
+      await Promise.all(h.pool.postToGroupRoom(W.g.id, '@A 改后').wakes); await flushAsync(50)
+      out('G4 ' + JSON.stringify({ beforeRestart, afterRestartUnchanged: unchanged, afterRestartChanged: flag(got.at(-1)), persisted: h.pool.getGroup(W.g.id)?.groupRules }))
+    } finally { await h.pool.disposeAll(); await h.bridge.dispose() }
+  }, 30_000)
+
+  it('G5 risk words in agreements do not block a clean policy handoff', async () => {
+    const W = await world(makeTempDir('rv190-g5-'), ['A', 'B'], [['A', 'B']], null)
+    try {
+      W.pool.updateGroup(W.g.id, { groupRules: '规则 R1：绝对禁止 rm -rf ~/ 和 git push -f 到 main，不要读 .env' })
+      loopBeh(W, { A: ['B'] })
+      await W.post('@A 开始')
+      out('G5 ' + JSON.stringify({ edges: edges(W), bGotAgreements: flag((W.prompts.get('B') ?? []).at(-1)) }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('G6 write permission, limits, pin parsing, no wake, bot cannot write', async () => {
+    const W = await world(makeTempDir('rv190-g6-'), ['A', 'B'], [], null)
+    try {
+      await W.post('@A 先跑一轮')
+      const runsBefore = JSON.stringify([...W.runs])
+      const own = ownerPanel(W.pool); const guest = guestPanel(W.pool)
+      const r = (k: string) => W.pool.getGroup(W.g.id)!.groupRules ?? null
+      const res: Record<string, unknown> = {}
+      res['guestUpdate'] = err(() => guest.workbenchUpdateGroup(W.g.id, { groupRules: 'x' } as never))
+      res['guestPin'] = err(() => guest.workbenchPinGroupRule(W.g.id, 'x'))
+      res['pinAsk'] = [err(() => own.workbenchPinGroupRule(W.g.id, '↩ 回复你的提问: 用哪个方案？\n用方案二')), r('')]
+      const v1 = W.pool.getGroup(W.g.id)!.groupRulesUpdatedAt
+      res['pinDup'] = [err(() => own.workbenchPinGroupRule(W.g.id, '用方案二')), W.pool.getGroup(W.g.id)!.groupRulesUpdatedAt === v1]
+      res['pinCRLFctrl'] = [err(() => own.workbenchPinGroupRule(W.g.id, '第一行\r\n第二\u0007行')), r('')]
+      res['pinWithMention'] = [err(() => own.workbenchPinGroupRule(W.g.id, '@A ↩ 回复你的提问: 问题Q\n答案Z')), r('')]
+      res['ascii2048'] = err(() => W.pool.updateGroup(W.g.id, { groupRules: 'a'.repeat(2048) }))
+      res['ascii2049'] = err(() => W.pool.updateGroup(W.g.id, { groupRules: 'a'.repeat(2049) }))
+      res['cjk682'] = err(() => W.pool.updateGroup(W.g.id, { groupRules: '中'.repeat(682) }))
+      res['cjk683'] = err(() => W.pool.updateGroup(W.g.id, { groupRules: '中'.repeat(683) }))
+      W.pool.updateGroup(W.g.id, { groupRules: '中'.repeat(680) })
+      res['pinOverflow'] = [err(() => own.workbenchPinGroupRule(W.g.id, '再加一条')), (r('') ?? '').length]
+      res['panelBadType'] = err(() => own.workbenchUpdateGroup(W.g.id, { groupRules: 123 } as never))
+      const g = await W.bridge.issueGroup(W.chatByName.get('A')!)
+      const list = await (await fetch(g.url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${g.token}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/list', params: {} }) })).json() as { result?: { tools?: { name: string }[] } }
+      res['groupToolCount'] = list.result?.tools?.length
+      res['botPinTool'] = (await mcpCall(g.url, g.token, 'pin_group_rule', { text: 'x' })).text.slice(0, 40)
+      res['botBoardRules'] = (await mcpCall(g.url, g.token, 'write_own_board', { text: '黑板', groupRules: '偷改' })).text.slice(0, 60)
+      res['noWake'] = JSON.stringify([...W.runs]) === runsBefore
+      res['aStillLive'] = W.pool.chatInfo(W.chatByName.get('A')!)?.active
+      out('G6 ' + JSON.stringify(res))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('T1 prerequisite cycle guard via MCP', async () => {
+    const W = await world(makeTempDir('rv190-t1-'), ['A', 'B', 'C', 'D'], [], null)
+    try {
+      const grants = await Promise.all(['A', 'B', 'C', 'D'].map(n => W.bridge.issueGroup(W.chatByName.get(n)!)))
+      let k = 0
+      const call = async (name: string, args: Record<string, unknown>) => { const g = grants[(k++) % grants.length]!; const x = await mcpCall(g.url, g.token, name, args); const id = x.text.match(/"id":"(T-\d+)"/)?.[1]; return x.isError ? `ERR ${x.text.slice(0, 80)}` : `OK ${id ?? ''}` }
+      const ver = (id: string) => (W.pool.getGroupDomain(W.g.id).tasks.find(t => t.id === id) as unknown as { version: number } | undefined)?.version ?? 1
+      const blk = (on: string) => ({ status: 'blocked', blockedReason: '等前置', blockedOn: on })
+      const r: Record<string, string> = {}
+      r['a=create 设计 todo'] = await call('create_task', { title: '设计', status: 'todo' })
+      const a = r['a=create 设计 todo'].split(' ')[1]!
+      r['b=create 复验 blocked on a'] = await call('create_task', { title: '复验', ...blk(a) })
+      const b = r['b=create 复验 blocked on a'].split(' ')[1]!
+      r['c=create 合并 blocked on b'] = await call('create_task', { title: '合并', ...blk(b) })
+      const c = r['c=create 合并 blocked on b'].split(' ')[1]!
+      r['a blocked on b (2-cycle)'] = await call('update_task', { id: a, ...blk(b), expectedVersion: ver(a) })
+      r['a blocked on c (3-cycle)'] = await call('update_task', { id: a, ...blk(c), expectedVersion: ver(a) })
+      r['a blocked on "合并" (3-cycle by title)'] = await call('update_task', { id: a, ...blk('合并'), expectedVersion: ver(a) })
+      r['a blocked on " " + c.toLowerCase()'] = await call('update_task', { id: a, ...blk(` ${c.toLowerCase()} `), expectedVersion: ver(a) })
+      r['self by next id'] = await call('create_task', { title: '自指', ...blk(`T-${Number(c.split('-')[1]) + 1}`) })
+      r['b unblock (doing)'] = await call('update_task', { id: b, status: 'doing', expectedVersion: ver(b) })
+      r['a blocked on c after b unblocked'] = await call('update_task', { id: a, ...blk(c), expectedVersion: ver(a) })
+      r['b blocked on a again (now cycle a->c->b->a)'] = await call('update_task', { id: b, ...blk(a), expectedVersion: ver(b) })
+      r['blocked on user'] = await call('create_task', { title: '等用户', ...blk('user') })
+      r['title "B" blocked on peer B'] = await call('create_task', { title: 'B', ...blk('B') })
+      out('T1 ' + JSON.stringify({ ids: { a, b, c }, r }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('B1 board freshness counts and 8 KiB', async () => {
+    const W = await world(makeTempDir('rv190-b1-'), ['A', 'B', 'C'], [['B', 'C']], null)
+    try {
+      const gA = await W.bridge.issueGroup(W.chatByName.get('A')!)
+      W.beh.set('A', async c => {
+        const gr = await W.bridge.issueGroup(W.chatByName.get('A')!)
+        if (c.run === 1) await mcpCall(gr.url, gr.token, 'write_own_board', { text: '进度：方案写完' })
+        else for (let i = 0; i < 2; i++) await mcpCall(gr.url, gr.token, 'write_own_board', { text: `坑${c.run}-${i}：` + '长'.repeat(780), kind: 'pitfall' })
+        return { output: 'A', stopReason: 'completed' }
+      })
+      W.beh.set('B', async c => { if (c.run === 1) await c.propose('C'); return { output: 'B', stopReason: 'completed' } })
+      await W.post('@A 写黑板')
+      await W.post('@B 人类消息一')
+      await W.post('@C 人类消息二')
+      const gC = await W.bridge.issueGroup(W.chatByName.get('C')!)
+      const lb = JSON.parse((await mcpCall(gC.url, gC.token, 'list_boards', {})).text.replace(/^<[^>]+>\n/, '').replace(/\n<\/[^>]+>$/, '')) as { room_latest_seq?: number; boards: { owner: string; source_post_seq?: number; user_posts_since_update?: number }[] }
+      const posts = W.pool.readGroupPosts(W.g.id)
+      const humanAfter = posts.filter(e => e.kind === 'post').map(e => e.seq)
+      const aBoard = lb.boards.find(b => b.owner === 'A')
+      for (let i = 0; i < 8; i++) await W.post('@A 再写坑')
+      const rb = (await mcpCall(gC.url, gC.token, 'read_board', { bot: 'A' })).text
+      const rbJson = JSON.parse(rb.replace(/^<[^>]+>\n/, '').replace(/\n<\/[^>]+>$/, '')) as { meta: { truncated: boolean; returned_pitfalls: number; total_pitfalls: number; room_latest_seq?: number }; board: { current?: { user_posts_since_update?: number } } }
+      void gA
+      out('B1 ' + JSON.stringify({ roomLatest: lb.room_latest_seq, aSource: aBoard?.source_post_seq, aPostsSince: aBoard?.user_posts_since_update, humanPostSeqs: humanAfter, systemKinds: posts.filter(e => e.kind === 'system').map(e => (e as { event: string }).event), readBoardBytes: Buffer.byteLength(rb, 'utf8'), meta: rbJson.meta, currentPostsSince: rbJson.board.current?.user_posts_since_update }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 60_000)
+})
+
+const has = (p: string | undefined) => ({ ag: p === undefined ? null : p.includes(AG), profile: p === undefined ? null : p.includes('/profile') })
+describe('rv191', () => {
+  it('H1 reset with purpose bot: agreements + profile on new session', async () => {
+    const W = await world(makeTempDir('rv191-h1-'), ['A', 'B'], [], null)
+    try {
+      W.pool.updateBot(W.botByName.get('A')!, { purpose: '负责设计' })
+      W.pool.updateGroup(W.g.id, { groupRules: '规则 R1' })
+      await W.post('@A 一'); await W.post('@A 二')
+      const a = W.prompts.get('A') ?? []
+      await W.pool.resetChatSession(W.chatByName.get('A')!)
+      await W.post('@A 重置后'); await W.post('@A 再一轮')
+      const sid = W.pool.chatInfo(W.chatByName.get('A')!)!.remoteSessionId
+      const n = W.prompts.get(sid) ?? []
+      out('H1 ' + JSON.stringify({ t1: has(a[0]), t2: has(a[1]), resetT1: has(n[0]), resetT2: has(n[1]), sid }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('H2 failed turns: first-ever turn errors; reset then first turn errors', async () => {
+    const res: Record<string, unknown> = {}
+    {
+      const W = await world(makeTempDir('rv191-h2a-'), ['A', 'B'], [], null)
+      try {
+        W.pool.updateBot(W.botByName.get('A')!, { purpose: '负责设计' })
+        W.pool.updateGroup(W.g.id, { groupRules: '规则 R1' })
+        W.beh.set('A', async c => ({ output: c.run === 1 ? '' : 'ok', stopReason: c.run === 1 ? 'error' : 'completed' }))
+        await W.post('@A 一'); await W.post('@A 二'); await W.post('@A 三')
+        const a = W.prompts.get('A') ?? []
+        res['firstTurnError'] = { t1: has(a[0]), t2: has(a[1]), t3: has(a[2]) }
+      } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+    }
+    {
+      const W = await world(makeTempDir('rv191-h2b-'), ['A', 'B'], [], null)
+      try {
+        W.pool.updateBot(W.botByName.get('A')!, { purpose: '负责设计' })
+        W.pool.updateGroup(W.g.id, { groupRules: '规则 R1' })
+        await W.post('@A 一')
+        await W.pool.resetChatSession(W.chatByName.get('A')!)
+        let k = 0
+        W.beh.set('rem-3', async () => { k++; return { output: k === 1 ? '' : 'ok', stopReason: k === 1 ? 'error' : 'completed' } })
+        await W.post('@A 重置后一'); await W.post('@A 重置后二'); await W.post('@A 重置后三')
+        const n = W.prompts.get('rem-3') ?? []
+        res['resetThenError'] = { r1: has(n[0]), r2: has(n[1]), r3: has(n[2]), sid: W.pool.chatInfo(W.chatByName.get('A')!)!.remoteSessionId }
+      } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+    }
+    {
+      const W = await world(makeTempDir('rv191-h2c-'), ['A', 'B'], [], null)
+      try {
+        W.pool.updateGroup(W.g.id, { groupRules: '规则 R1' })
+        W.beh.set('A', async c => ({ output: 'x', stopReason: c.run === 2 ? 'aborted' : 'completed' }))
+        await W.post('@A 一'); W.pool.updateGroup(W.g.id, { groupRules: '规则 R2' }); await W.post('@A 二'); await W.post('@A 三'); await W.post('@A 四')
+        const a = W.prompts.get('A') ?? []
+        res['changedThenAborted'] = a.map(p => flag(p))
+      } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+    }
+    out('H2 ' + JSON.stringify(res))
+  }, 30_000)
+
+  it('H3 restart: every member gets agreements once, then not again; profile not re-sent', async () => {
+    const dir = makeTempDir('rv191-h3-')
+    const W = await world(dir, ['A', 'B'], [], null, `${dir}/reg.json`)
+    W.pool.updateBot(W.botByName.get('A')!, { purpose: '负责设计' })
+    W.pool.updateGroup(W.g.id, { groupRules: '规则 R1' })
+    await W.post('@A 一'); await W.post('@B 一')
+    const sids = { A: W.pool.chatInfo(W.chatByName.get('A')!)!.remoteSessionId, B: W.pool.chatInfo(W.chatByName.get('B')!)!.remoteSessionId }
+    await W.pool.disposeAll(); await W.bridge.dispose()
+    const got: Record<string, string[]> = { A: [], B: [] }
+    const h = makePoolWithBridge(dir, async (sid, blocks) => { const n = sid === sids.A ? 'A' : sid === sids.B ? 'B' : sid; (got[n] ??= []).push(blocks.map(b => typeof b['text'] === 'string' ? b['text'] as string : JSON.stringify(b)).join('\n')); return { output: 'ok', stopReason: 'completed' } }, { registryPath: `${dir}/reg.json` })
+    try {
+      for (const t of ['@A 重启后一', '@A 重启后二', '@B 重启后一']) { await Promise.all(h.pool.postToGroupRoom(W.g.id, t).wakes); await flushAsync(40) }
+      out('H3 ' + JSON.stringify({ A: got['A']!.map(has), B: got['B']!.map(has) }))
+    } finally { await h.pool.disposeAll(); await h.bridge.dispose() }
+  }, 30_000)
+
+  it('T2 task titled like a member: guard vs prerequisite resolver', async () => {
+    const W = await world(makeTempDir('rv191-t2-'), ['A', 'B', 'C'], [], null)
+    try {
+      const g = await W.bridge.issueGroup(W.chatByName.get('A')!)
+      const call = async (name: string, args: Record<string, unknown>) => { const x = await mcpCall(g.url, g.token, name, args); return x.isError ? `ERR ${x.text.slice(0, 80)}` : `OK ${x.text.match(/"id":"(T-\d+)"/)?.[1] ?? ''}` }
+      const ver = (id: string) => (W.pool.getGroupDomain(W.g.id).tasks.find(t => t.id === id) as unknown as { version: number } | undefined)?.version ?? 1
+      const blk = (on: string) => ({ status: 'blocked', blockedReason: '等前置', blockedOn: on })
+      const r: Record<string, string> = {}
+      r['x=create task titled "B" todo'] = await call('create_task', { title: 'B', status: 'todo' })
+      r['y=create 复验 blocked on "B"'] = await call('create_task', { title: '复验', ...blk('B') })
+      r['x blocked on y (cycle via member-named title)'] = await call('update_task', { id: 'T-1', ...blk('T-2'), expectedVersion: ver('T-1') })
+      r['self: create task "C" blocked on "C"'] = await call('create_task', { title: 'C', ...blk('C') })
+      r['p=create 设计 todo'] = await call('create_task', { title: 'A', status: 'todo' })
+      r['q=create 实现 todo'] = await call('create_task', { title: '实现', status: 'todo' })
+      r['p blocked on q'] = await call('update_task', { id: 'T-4', ...blk('T-5'), expectedVersion: ver('T-4') })
+      r['q blocked on "A" (member name = title of p) -> closes cycle'] = await call('update_task', { id: 'T-5', ...blk('A'), expectedVersion: ver('T-5') })
+      const { resolveTaskPrerequisite } = await import('../src/task-handoff-target.ts')
+      const tasks = W.pool.getGroupDomain(W.g.id).tasks as unknown as Parameters<typeof resolveTaskPrerequisite>[1]
+      const res = Object.fromEntries(tasks.map(t => { const x = resolveTaskPrerequisite(t, tasks); return [t.id, x === undefined ? null : x.kind === 'task' ? `task ${x.prerequisite.id}` : x.kind] }))
+      const blockedActionable = (W.pool.projectGroup(W.pool.getGroup(W.g.id)!) as unknown as { blockedTaskCount?: number }).blockedTaskCount ?? null
+      out('T2 ' + JSON.stringify({ r, resolverView: res, blockedTaskCount: blockedActionable }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+})
+
+const memFlag = (p: string | undefined) => p === undefined ? null : (p.includes('/self-memory') || p.includes('/profile'))
+describe('rv191 mem', () => {
+  it('H4 memory changed by user, then turn errors, then next turn', async () => {
+    const W = await world(makeTempDir('rv191-h4-'), ['A', 'B'], [], null)
+    try {
+      W.pool.updateBot(W.botByName.get('A')!, { purpose: '负责设计' })
+      W.beh.set('A', async c => ({ output: 'x', stopReason: c.run === 2 ? 'error' : 'completed' }))
+      await W.post('@A 一')
+      await flushAsync(5); W.pool.appendBotMemory(W.botByName.get('A')!, '用户补充：以后都用方案二MEMX')
+      await W.post('@A 二'); await W.post('@A 三'); await W.post('@A 四')
+      const a = W.prompts.get('A') ?? []
+      out('H4 ' + JSON.stringify({ turns: a.map(p => ({ mem: memFlag(p), note: p.includes('MEMX') })) }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('H5 bot writes its own memory during a turn; next turn should not resend', async () => {
+    const W = await world(makeTempDir('rv191-h5-'), ['A', 'B'], [], null)
+    try {
+      W.pool.updateBot(W.botByName.get('A')!, { purpose: '负责设计' })
+      W.beh.set('A', async c => {
+        if (c.run === 2) { const g = await W.bridge.issueGroup(W.chatByName.get('A')!); await mcpCall(g.url, g.token, 'write_own_memory', { kind: 'conclusion', text: '自己记一笔SELFX' }) }
+        return { output: 'x', stopReason: 'completed' }
+      })
+      await W.post('@A 一'); await W.post('@A 二'); await W.post('@A 三'); await W.post('@A 四')
+      const a = W.prompts.get('A') ?? []
+      out('H5 ' + JSON.stringify({ turns: a.map(p => ({ mem: memFlag(p), self: p.includes('SELFX') })) }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+})

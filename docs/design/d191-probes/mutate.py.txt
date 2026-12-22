@@ -1,0 +1,43 @@
+import os, subprocess, sys, re
+R='/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-230b/'
+P='src/pool.ts'; T='src/group-tasks.ts'
+M={
+ 'no-record-inject-off': (P, "          : (hasRules || (hasPriorTurn && rulesVersion > 0 && rulesVersion > this.lastPromptAt(chatId, entry)))", "          : (hasPriorTurn && rulesVersion > 0 && rulesVersion > this.lastPromptAt(chatId, entry))"),
+ 'rebuilt-not-new': (P, "    const isNewRemoteSession = freshSession || rebuiltSession", "    const isNewRemoteSession = freshSession"),
+ 'reset-clear-off': (P, "    this.consecutiveErrorTurns.delete(chatId)\n    this.lastMemoryVersionByChat.delete(chatId)\n    this.lastGroupRulesVersionByChat.delete(chatId)\n", "    this.consecutiveErrorTurns.delete(chatId)\n"),
+ 'rules-commit-early': (P, "        pendingDeliveredGroupRulesVersion = rulesVersion\n", "        pendingDeliveredGroupRulesVersion = rulesVersion\n        this.lastGroupRulesVersionByChat.set(chatId, rulesVersion)\n"),
+ 'mem-commit-early': (P, "      pendingDeliveredMemoryVersion = memVersion\n", "      pendingDeliveredMemoryVersion = memVersion\n      this.lastMemoryVersionByChat.set(chatId, memVersion)\n"),
+ 'mem-cur-guard-off': (P, "          if (curRecorded === undefined || curRecorded < pendingDeliveredMemoryVersion) {", "          if (true) {"),
+ 'peer-skip-off': (T, "  if (matchesPeer && !/^T-\\d+$/i.test(raw)) {\n    return\n  }\n", ""),
+}
+TESTS=['tests/d189-shared-domain-evolution.spec.tsx','tests/d101-shared-domain.spec.ts','tests/d100-group-bridge-pool.spec.ts','tests/d108-tiered-board.spec.ts','tests/d117-session-rebuild.spec.ts','tests/d146-service-restart.spec.tsx','tests/pool.spec.ts']
+TESTS=[t for t in TESTS if os.path.exists(R+t)]
+mode=os.environ.get('MODE','suite')
+env=dict(os.environ, PATH='/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin:'+os.environ['PATH'])
+norm=lambda s: re.sub(r'(ho|chat|grp|bot|rem)-[0-9a-f-]+|\d{13}','X',s)
+for name in (sys.argv[1:] or list(M)):
+    path, old, new = M[name]; fp=R+path; orig=open(fp,encoding='utf-8').read()
+    if orig.count(old)!=1: print(name,'PATTERN',orig.count(old), flush=True); continue
+    try:
+        open(fp,'w',encoding='utf-8').write(orig.replace(old,new))
+        if mode=='probe':
+            try: os.remove('/tmp/d191/probe-m.txt')
+            except FileNotFoundError: pass
+            pf=R+'tests/rv191-probes.spec.tsx'
+            subprocess.run(['sed','-i','','s#/tmp/d191/probe.txt#/tmp/d191/probe-m.txt#',pf])
+            subprocess.run(['./node_modules/.bin/vitest','run','tests/rv191-probes.spec.tsx','-t','rv190|rv191'],cwd=R,env=env,capture_output=True,text=True,timeout=300)
+            subprocess.run(['sed','-i','','s#/tmp/d191/probe-m.txt#/tmp/d191/probe.txt#',pf])
+            base={l.split(' ')[0]:norm(l) for l in open('/tmp/d191/probe.txt') if re.match(r'^[A-Z]\d ',l)}
+            got={l.split(' ')[0]:norm(l) for l in open('/tmp/d191/probe-m.txt')} if os.path.exists('/tmp/d191/probe-m.txt') else {}
+            print(name,'PROBE-DIFF',[k for k in base if base[k]!=got.get(k)], flush=True); continue
+        if mode=='full':
+            try: os.remove('/var/folders/28/5k8qmyzd7ndgj1z4bjtrcbgh0000gp/T/groups/grp-toolhub.jsonl')
+            except FileNotFoundError: pass
+            args=['./node_modules/.bin/vitest','run','--exclude','tests/rv191-*']
+        else:
+            args=['./node_modules/.bin/vitest','run',*TESTS]
+        r=subprocess.run(args,cwd=R,env=env,capture_output=True,text=True,timeout=1500)
+        print(('FULL ' if mode=='full' else '')+name, 'KILLED' if r.returncode!=0 else 'SURVIVED', flush=True)
+    finally:
+        open(fp,'w',encoding='utf-8').write(orig)
+print('suites', TESTS)
