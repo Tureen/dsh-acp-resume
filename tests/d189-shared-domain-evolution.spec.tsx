@@ -140,7 +140,9 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   useClipboardCopy: () => ({ copied: false, onCopy: () => {} }),
 }))
 
+import { Context } from '@deepseek-ai/cordis'
 import { AcpSessionPool } from '../src/pool.ts'
+import { AcpResumePanelService, PANEL_SERVICE_KEY } from '../src/panel.ts'
 import { MainContextBridge } from '../src/main-context-bridge.ts'
 import { formatReadBoard, GROUP_BOARD_RESPONSE_MAX_BYTES, type GroupBoardRecord } from '../src/group-boards.ts'
 import { GroupSettingsModal } from '../src/client/WorkbenchModals.tsx'
@@ -840,5 +842,230 @@ describe('D189 · Shared Domain Evolution (2.3.4)', () => {
     await waitFor(() => {
       expect(view.container.querySelector('[data-room-post-pin-error="10"]')?.textContent).toContain('超出 2 KB 上限')
     })
+  })
+
+  it('⑦ D190 M1 (G2/G3/G4 + failed-turn redelivery): takeover after standalone chat, resetChatSession (agreements + profile), restart, and failed turn all deliver group agreements reliably', async () => {
+    const dir = makeTempDir('d189-d190-m1-')
+    let failNextTurn = false
+    const { pool, bridge, capturedBlocksBySession } = makePoolWithBridge(dir, async () => {
+      if (failNextTurn) {
+        failNextTurn = false
+        return { output: '上游失败', stopReason: 'error' }
+      }
+      return { output: '收到', stopReason: 'completed' }
+    })
+
+    try {
+      const botA = pool.createBot({ name: 'BotA', purpose: '设计', defaultCwd: dir })
+      const botX = pool.createBot({ name: 'BotX', purpose: '外援', defaultCwd: dir })
+      const stA = await pool.startBotChat(botA.id)
+      const stX = await pool.startBotChat(botX.id)
+      const group = pool.createGroup({
+        name: 'M1 回归群',
+        defaultCwd: dir,
+        hostChatId: stA.chatId,
+        members: [{ chatId: stA.chatId }],
+      })
+      const agreementsUri = `dsh://group/${group.id}/agreements`
+      const profileUriA = `dsh://bot/${botA.id}/profile`
+
+      // G2: Group already has agreements BEFORE BotX chats standalone; then BotX joins via takeover.
+      pool.updateGroup(group.id, { groupRules: '- 必须走 d230 分支' })
+      await new Promise(r => setTimeout(r, 5))
+      await pool.send(stX.chatId, '入群前的单聊一句')
+      const joined = await pool.addGroupBot(group.id, botX.id)
+      expect(joined.chatId).toBe(stX.chatId)
+
+      await Promise.all(pool.postToGroupRoom(group.id, '@BotX 入群首轮').wakes)
+      await Promise.all(pool.postToGroupRoom(group.id, '@BotX 入群次轮').wakes)
+      const xTurns = capturedBlocksBySession.get(stX.remoteSessionId)!
+      expect(extractResourceByUri(xTurns[1]!, agreementsUri)).toContain('- 必须走 d230 分支')
+      expect(extractResourceByUri(xTurns[2]!, agreementsUri)).toBeUndefined()
+
+      // Failed turn must NOT mark agreements as delivered -> next turn MUST redeliver!
+      failNextTurn = true
+      await Promise.all(pool.postToGroupRoom(group.id, '@BotA 首轮失败').wakes)
+      const aFailedBlocks = capturedBlocksBySession.get(stA.remoteSessionId)![0]!
+      expect(extractResourceByUri(aFailedBlocks, agreementsUri)).toContain('- 必须走 d230 分支')
+
+      await Promise.all(pool.postToGroupRoom(group.id, '@BotA 失败后重试').wakes)
+      const aRetryBlocks = capturedBlocksBySession.get(stA.remoteSessionId)![1]!
+      expect(extractResourceByUri(aRetryBlocks, agreementsUri)).toContain('- 必须走 d230 分支')
+
+      // Third turn after success skips re-injection
+      await Promise.all(pool.postToGroupRoom(group.id, '@BotA 成功后次轮').wakes)
+      const aAfterOkBlocks = capturedBlocksBySession.get(stA.remoteSessionId)![2]!
+      expect(extractResourceByUri(aAfterOkBlocks, agreementsUri)).toBeUndefined()
+
+      // G3: resetChatSession creates a brand-new remote session -> 1st turn MUST re-deliver agreements AND Bot profile!
+      await pool.resetChatSession(stA.chatId)
+      await Promise.all(pool.postToGroupRoom(group.id, '@BotA 重置后首轮').wakes)
+      const newSidA = pool.chatInfo(stA.chatId)!.remoteSessionId
+      expect(newSidA).not.toBe(stA.remoteSessionId)
+      const afterResetBlocks = capturedBlocksBySession.get(newSidA)![0]!
+      expect(extractResourceByUri(afterResetBlocks, agreementsUri)).toContain('- 必须走 d230 分支')
+      expect(extractResourceByUri(afterResetBlocks, profileUriA)).toBeDefined()
+
+      // 2nd turn on the reset session skips re-injection
+      await Promise.all(pool.postToGroupRoom(group.id, '@BotA 重置后次轮').wakes)
+      expect(extractResourceByUri(capturedBlocksBySession.get(newSidA)![1]!, agreementsUri)).toBeUndefined()
+
+      // G4: Restart pool over same registry -> 1st turn after restart delivers once (no memory record), 2nd turn skips
+      await pool.disposeAll()
+      await bridge.dispose()
+
+      const reloaded = makePoolWithBridge(dir, async () => ({ output: '重启后收到', stopReason: 'completed' }))
+      try {
+        await Promise.all(reloaded.pool.postToGroupRoom(group.id, '@BotA 重启后首轮').wakes)
+        await Promise.all(reloaded.pool.postToGroupRoom(group.id, '@BotA 重启后次轮').wakes)
+        const postRestartTurns = reloaded.capturedBlocksBySession.get(newSidA)!
+        expect(extractResourceByUri(postRestartTurns[0]!, agreementsUri)).toContain('- 必须走 d230 分支')
+        expect(extractResourceByUri(postRestartTurns[1]!, agreementsUri)).toBeUndefined()
+      } finally {
+        await reloaded.pool.disposeAll()
+        await reloaded.bridge.dispose()
+      }
+    } finally {
+      await pool.disposeAll()
+      await bridge.dispose()
+    }
+  })
+
+  it('⑧ D190 mutation killers: updateGroup 2 KiB cap & unchanged version stability, workbenchPinGroupRule owner guard, title-based cycle + peer-name disambiguation, and pitfall-after-current freshness', async () => {
+    const dir = makeTempDir('d189-d190-mutants-')
+    let grantA: { url: string; token: string } | undefined
+    let sidA = ''
+    let aStep = 0
+
+    const { pool, bridge } = makePoolWithBridge(dir, async (sid) => {
+      if (sid === sidA && grantA !== undefined) {
+        aStep += 1
+        if (aStep === 1) {
+          expect((await mcpCall(grantA.url, grantA.token, 'write_own_board', {
+            text: '第一轮近况',
+            kind: 'current',
+          })).isError).toBe(false)
+        } else if (aStep === 2) {
+          expect((await mcpCall(grantA.url, grantA.token, 'write_own_board', {
+            text: '新增一条避坑记录',
+            kind: 'pitfall',
+          })).isError).toBe(false)
+        }
+      }
+      return { output: 'ok', stopReason: 'completed' }
+    })
+
+    try {
+      const botA = pool.createBot({ name: 'BotA', defaultCwd: dir })
+      const botB = pool.createBot({ name: 'BotB', defaultCwd: dir })
+      const stA = await pool.startBotChat(botA.id)
+      const stB = await pool.startBotChat(botB.id)
+      sidA = stA.remoteSessionId
+      const group = pool.createGroup({
+        name: '变异守卫群',
+        defaultCwd: dir,
+        hostChatId: stA.chatId,
+        members: [{ chatId: stA.chatId }, { chatId: stB.chatId }],
+      })
+      grantA = await bridge.issueGroup(stA.chatId)
+      const grantB = await bridge.issueGroup(stB.chatId)
+
+      // 1) updateGroup 2 KiB cap (2048 ok, 2049 rejected) + unchanged content keeps groupRulesUpdatedAt stable
+      const ok2048 = pool.updateGroup(group.id, { groupRules: 'a'.repeat(2048) })
+      expect(ok2048.groupRules?.length).toBe(2048)
+      const verAfterSet = ok2048.groupRulesUpdatedAt
+      expect(() => pool.updateGroup(group.id, { groupRules: 'a'.repeat(2049) })).toThrow(/2048/)
+      const renamedSameRules = pool.updateGroup(group.id, { name: '改名不动约定', groupRules: 'a'.repeat(2048) })
+      expect(renamedSameRules.groupRulesUpdatedAt).toBe(verAfterSet)
+      // Renaming group refreshes member MCP context (revoking prior tokens); re-issue fresh grants.
+      grantA = await bridge.issueGroup(stA.chatId)
+      const grantB2 = await bridge.issueGroup(stB.chatId)
+
+      // 2) panel.workbenchPinGroupRule enforces owner-only principal check via real Cordis Context
+      let currentPrincipalKind: 'owner' | 'guest' = 'guest'
+      const ctx = new Context()
+      Object.defineProperty(ctx, 'invocation', {
+        get: () => ({ peer: { principal: { kind: currentPrincipalKind } } }),
+        configurable: true,
+      })
+      const panelFiber = await ctx.plugin({
+        name: 'd189-panel-auth-test',
+        apply: (c: Context) => { new AcpResumePanelService(c, pool) },
+      })
+      try {
+        const panel = ctx.get(PANEL_SERVICE_KEY) as unknown as AcpResumePanelService
+        expect(() => panel.workbenchPinGroupRule(group.id, '越权钉入')).toThrow(/owner|forbidden|denied/i)
+        currentPrincipalKind = 'owner'
+        pool.updateGroup(group.id, { groupRules: null })
+        const pinnedByOwner = panel.workbenchPinGroupRule(group.id, '主人合法钉入')
+        expect(pinnedByOwner.groupRules).toBe('- 主人合法钉入')
+      } finally {
+        await panelFiber.dispose()
+      }
+
+      // 3) Task prerequisite cycle by title & self-by-title, PLUS peer-name disambiguation when task title === peer name!
+      expect((await mcpCall(grantA.url, grantA.token, 'create_task', {
+        title: '设计稿',
+        status: 'doing',
+        assignee: stA.chatId,
+      })).isError).toBe(false)
+      expect((await mcpCall(grantA.url, grantA.token, 'create_task', {
+        title: '实现稿',
+        status: 'blocked',
+        blockedReason: '等设计稿',
+        blockedOn: '设计稿',
+      })).isError).toBe(false)
+      // Updating T-1 to depend on T-2 by title -> circular!
+      const titleCycle = await mcpCall(grantA.url, grantA.token, 'update_task', {
+        id: 'T-1',
+        status: 'blocked',
+        blockedReason: '等实现稿',
+        blockedOn: '实现稿',
+        expectedVersion: 1,
+      })
+      expect(titleCycle.isError).toBe(true)
+      expect(titleCycle.rpcError ?? titleCycle.text).toMatch(/circular task prerequisite/i)
+      // Self-dependency by non-peer title -> rejected!
+      const selfByTitle = await mcpCall(grantA.url, grantA.token, 'create_task', {
+        title: '独立任务标题',
+        status: 'blocked',
+        blockedReason: '等自己',
+        blockedOn: '独立任务标题',
+      })
+      expect(selfByTitle.isError).toBe(true)
+      expect(selfByTitle.rpcError ?? selfByTitle.text).toMatch(/depend on itself/i)
+      // Task whose title happens to match peer name `BotB` with `blockedOn: 'BotB'` MUST succeed (blocking on peer, not self)!
+      const peerNamedTask = await mcpCall(grantA.url, grantA.token, 'create_task', {
+        title: 'BotB',
+        status: 'blocked',
+        blockedReason: '等 BotB 回复',
+        blockedOn: 'BotB',
+      })
+      expect(peerNamedTask.isError).toBe(false)
+
+      // 4) Board freshness: after writing `current` on post 1, then writing ONLY a `pitfall` on post 2,
+      //    `current.source_post_seq` and `current.user_posts_since_update` MUST stay anchored to post 1 (not overwritten by board-level post 2)!
+      const p1 = pool.postToGroupRoom(group.id, '@BotA 写近况')
+      await Promise.all(p1.wakes)
+      const p2 = pool.postToGroupRoom(group.id, '@BotA 补一条坑')
+      await Promise.all(p2.wakes)
+      await Promise.all(pool.postToGroupRoom(group.id, '@BotB 第三条人类消息').wakes)
+
+      const readA = parseFencedJson((await mcpCall(grantB2.url, grantB2.token, 'read_board', { bot: 'BotA' })).text)
+      const bA = readA['board'] as Record<string, unknown>
+      const curA = bA['current'] as Record<string, unknown>
+      expect(bA['source_post_seq']).toBe(p2.post.seq)
+      expect(bA['user_posts_since_update']).toBe(1)
+      expect(curA['source_post_seq']).toBe(p1.post.seq)
+      expect(curA['user_posts_since_update']).toBe(2)
+
+      const listB = parseFencedJson((await mcpCall(grantB2.url, grantB2.token, 'list_boards')).text)
+      const listBoardA = (listB['boards'] as Array<Record<string, unknown>>).find(b => b['owner'] === 'BotA')!
+      expect(listBoardA['source_post_seq']).toBe(p1.post.seq)
+      expect(listBoardA['user_posts_since_update']).toBe(2)
+    } finally {
+      await pool.disposeAll()
+      await bridge.dispose()
+    }
   })
 })

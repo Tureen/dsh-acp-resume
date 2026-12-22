@@ -243,13 +243,21 @@ function assertNoPrerequisiteCycle(
   taskTitle: string,
   blockedOn: string | undefined,
   allTasks: readonly GroupTaskRecord[],
+  peers: readonly GroupPeerSnapshot[],
 ): void {
   const raw = blockedOn?.trim()
   if (raw === undefined || raw === '') return
   const lower = raw.toLowerCase()
   const activeTasks = allTasks.filter(t => t.deletedAt === undefined)
 
-  if (lower === taskId.toLowerCase() || lower === taskTitle.trim().toLowerCase()) {
+  if (lower === taskId.toLowerCase()) {
+    throw new MainContextArgError(`task ${taskId} cannot depend on itself via blockedOn`)
+  }
+  const matchesPeer = peers.some(p => p.chatId === raw || p.name.trim().toLowerCase() === lower)
+  if (matchesPeer && !/^T-\d+$/i.test(raw)) {
+    return
+  }
+  if (lower === taskTitle.trim().toLowerCase()) {
     throw new MainContextArgError(`task ${taskId} cannot depend on itself via blockedOn`)
   }
 
@@ -747,7 +755,7 @@ export class GroupTaskStore {
     const now = Date.now()
     const id = `T-${file.nextNumber}`
     if (status === 'blocked') {
-      assertNoPrerequisiteCycle(id, input.title, input.blockedOn, file.tasks)
+      assertNoPrerequisiteCycle(id, input.title, input.blockedOn, file.tasks, peers)
     }
     const task: GroupTaskRecord = {
       id,
@@ -854,7 +862,7 @@ export class GroupTaskStore {
       if (blockedReason === undefined || blockedReason.trim() === '') {
         throw new MainContextArgError('status "blocked" requires a non-empty blockedReason explaining what is blocking progress')
       }
-      assertNoPrerequisiteCycle(existing.id, input.title ?? existing.title, blockedOn, file.tasks)
+      assertNoPrerequisiteCycle(existing.id, input.title ?? existing.title, blockedOn, file.tasks, peers)
     } else {
       // Leaving blocked clears blocker fields cleanly.
       blockedReason = undefined

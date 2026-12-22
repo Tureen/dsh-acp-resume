@@ -2890,6 +2890,7 @@ export class AcpSessionPool {
     }
 
     let freshSession = false
+    let rebuiltSession = false
     let freshSessionReason: FreshSessionReason | undefined
     if (existing !== undefined && entry.remoteSessionId !== '') {
       // D119: Even when a warm process is still alive, changing a Bot's launch variant without
@@ -2911,7 +2912,7 @@ export class AcpSessionPool {
       // Claim the open window BEFORE awaiting: a concurrent send on this chat
       // must be rejected above, not leak a second connection.
       const controller = new AbortController()
-      const reconnect = (async (): Promise<FreshSessionReason | undefined> => {
+      const reconnect = (async (): Promise<{ readonly freshSessionReason: FreshSessionReason | undefined; readonly rebuilt: boolean }> => {
         const forceFresh = (this.consecutiveErrorTurns.get(chatId) ?? 0) >= CONSECUTIVE_ERROR_FRESH_SESSION_THRESHOLD
         const opened = await this.reopen(entry, windowSignal(controller, signal), forceFresh)
         if (this.disposed) await this.discard(opened.conn, 'acp-resume: pool already disposed')
@@ -2935,6 +2936,8 @@ export class AcpSessionPool {
             throw error
           }
           this.sessionTitles.delete(chatId)
+          this.lastMemoryVersionByChat.delete(chatId)
+          this.lastGroupRulesVersionByChat.delete(chatId)
         } else if (opened.freshSessionReason !== undefined) {
           const freshAt = Date.now()
           try {
@@ -2948,6 +2951,8 @@ export class AcpSessionPool {
           this.latestUsageByChat.delete(chatId)
           this.lastSettledUsageByChat.delete(chatId)
           this.lastCompactedAtByChat.delete(chatId)
+          this.lastMemoryVersionByChat.delete(chatId)
+          this.lastGroupRulesVersionByChat.delete(chatId)
           this.logEntry(chatId, {
             kind: 'event',
             event: opened.freshSessionReason === 'load-rejected' ? 'session-lost' : 'session-reset-after-errors',
@@ -2956,12 +2961,14 @@ export class AcpSessionPool {
           })
         }
         this.track(chatId, opened.conn, this.botOverrideFor(entry.botId, this.backendName(entry)))
-        return opened.freshSessionReason
+        return { freshSessionReason: opened.freshSessionReason, rebuilt: opened.rebuilt === true }
       })()
       this.starting.set(chatId, { promise: reconnect, controller })
       try {
-        freshSessionReason = await reconnect
+        const openedResult = await reconnect
+        freshSessionReason = openedResult.freshSessionReason
         freshSession = freshSessionReason !== undefined
+        rebuiltSession = openedResult.rebuilt
       } catch (error: unknown) {
         // A teardown-aborted window reports the teardown, not the startup race's abort text.
         this.assertLive()
@@ -3026,7 +3033,9 @@ export class AcpSessionPool {
     chat.timeline = timeline
     try { hooks.onTurnStarted?.() } catch { /* an observer cannot break the send */ }
     const promptBlocks: AcpContentBlock[] = []
-    const hasPriorTurn = !freshSession && ((entry.turnCount ?? 0) > 0 || this.turnLog.read(chatId).some(e => e.kind === 'turn'))
+    const isNewRemoteSession = freshSession || rebuiltSession
+    const hasPriorTurn = !isNewRemoteSession && ((entry.turnCount ?? 0) > 0 || this.turnLog.read(chatId).some(e => e.kind === 'turn'))
+    let pendingDeliveredMemoryVersion: number | undefined
     if (entry.botId !== undefined) {
       const memVersion = this.botMemory.versionOf(entry.botId)
       const prevVersion = this.lastMemoryVersionByChat.get(chatId)
@@ -3046,8 +3055,9 @@ export class AcpSessionPool {
           }))
         }
       }
-      this.lastMemoryVersionByChat.set(chatId, memVersion)
+      pendingDeliveredMemoryVersion = memVersion
     }
+    let pendingDeliveredGroupRulesVersion: number | undefined
     if (hooks.groupId !== undefined) {
       const rulesUri = `dsh://group/${hooks.groupId}/rules`
       const alreadyHasRules = (hooks.contextResources ?? []).some(
@@ -3067,24 +3077,29 @@ export class AcpSessionPool {
           promptBlocks.push(fallbackRules)
         }
       }
-      // D189: Inject human-authored read-only Group Agreements (`dsh://group/<id>/agreements`)
-      // on first turn (when non-empty) and whenever updated or cleared since this chat's last prompt.
+      // D189 + D190 M1: Inject human-authored read-only Group Agreements (`dsh://group/<id>/agreements`):
+      // - Whenever this process has no delivery record for `chatId` and the group has agreements (covers new
+      //   members, standalone chats taken over into the group, reset/rebuilt sessions, and post-restart recovery),
+      // - Whenever agreements changed or were cleared since the last successful delivery (or post-restart clear
+      //   newer than `lastPromptAt`).
+      // Delivery is committed ONLY after this turn settles cleanly (`stopReason === 'completed'`).
       if (group !== undefined) {
         const rulesVersion = group.groupRulesUpdatedAt ?? (group.groupRules !== undefined ? group.updatedAt : 0)
         const prevRulesVersion = this.lastGroupRulesVersionByChat.get(chatId)
+        const hasRules = group.groupRules !== undefined
         const rulesChanged = prevRulesVersion !== undefined
           ? prevRulesVersion !== rulesVersion
-          : (hasPriorTurn && rulesVersion > 0 && rulesVersion > this.lastPromptAt(chatId, entry))
-        const shouldInjectAgreements = (!hasPriorTurn && group.groupRules !== undefined) || rulesChanged
+          : (hasRules || (hasPriorTurn && rulesVersion > 0 && rulesVersion > this.lastPromptAt(chatId, entry)))
+        const shouldInjectAgreements = (!hasPriorTurn && hasRules) || rulesChanged
         if (shouldInjectAgreements) {
           const agreementsBlock = buildGroupAgreementsResource(group, {
-            cleared: group.groupRules === undefined && rulesChanged,
+            cleared: !hasRules && rulesChanged,
           })
           if (agreementsBlock !== undefined) {
             promptBlocks.push(agreementsBlock)
           }
         }
-        this.lastGroupRulesVersionByChat.set(chatId, rulesVersion)
+        pendingDeliveredGroupRulesVersion = rulesVersion
       }
     }
     if (hooks.contextResources !== undefined && hooks.contextResources.length > 0) {
@@ -3131,6 +3146,16 @@ export class AcpSessionPool {
       const structured = timeline.snapshot()
       if (turn.stopReason === 'completed') {
         chat.hasBackgroundWorkFlag = detectUnsettledBackgroundWork(structured.blocks)
+        if (pendingDeliveredMemoryVersion !== undefined) {
+          // Only advance memory version if it was not already moved forward during this turn (e.g. `write_own_memory`).
+          const curRecorded = this.lastMemoryVersionByChat.get(chatId)
+          if (curRecorded === undefined || curRecorded < pendingDeliveredMemoryVersion) {
+            this.lastMemoryVersionByChat.set(chatId, pendingDeliveredMemoryVersion)
+          }
+        }
+        if (pendingDeliveredGroupRulesVersion !== undefined) {
+          this.lastGroupRulesVersionByChat.set(chatId, pendingDeliveredGroupRulesVersion)
+        }
       }
       const prevSettledUsage = freshSession ? undefined : this.lastSettledUsageFor(chatId)
       const toolCallCount = structured.blocks.filter(b => b.kind === 'tool').length
@@ -11598,6 +11623,8 @@ export class AcpSessionPool {
     this.lastSettledUsageByChat.delete(chatId)
     this.lastCompactedAtByChat.delete(chatId)
     this.consecutiveErrorTurns.delete(chatId)
+    this.lastMemoryVersionByChat.delete(chatId)
+    this.lastGroupRulesVersionByChat.delete(chatId)
     this.logEntry(chatId, {
       kind: 'event',
       event: 'session-lost',
