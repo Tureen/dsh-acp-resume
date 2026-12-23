@@ -329,6 +329,7 @@ export interface PanelGroupHandoff {
   readonly riskFlag?: true
   readonly autoReason?: PanelGroupHandoffPolicyDenyReason
   readonly autoMaxHops?: number
+  readonly autoLoopPath?: readonly string[]
   readonly state: PanelGroupHandoffState
   readonly outcome?: PanelGroupHandoffOutcome
   readonly approvedPostSeq?: number

@@ -530,6 +530,8 @@ export interface GroupHandoffEvent {
   readonly autoReason?: GroupHandoffPolicyDenyReason
   /** Active hop cap (`maxAutoHops`) when `autoReason === 'max-hops'` so the UI can display exact hop/cap (2.3.2). */
   readonly autoMaxHops?: number
+  /** Ordered display-name cycle path when `autoReason === 'loop-detected'` (e.g. `['A', 'B', 'C', 'A']`, D188). */
+  readonly autoLoopPath?: readonly string[]
   readonly approvedPostSeq?: number
   readonly outcome?: GroupHandoffOutcome
   readonly outcomeReplySeq?: number
@@ -574,6 +576,7 @@ export interface ProjectedGroupHandoff {
   readonly riskFlag?: true
   readonly autoReason?: GroupHandoffPolicyDenyReason
   readonly autoMaxHops?: number
+  readonly autoLoopPath?: readonly string[]
   readonly state: GroupHandoffState
   readonly outcome?: GroupHandoffOutcome
   readonly approvedPostSeq?: number
@@ -2893,6 +2896,14 @@ export class GroupRoomLog {
             ...(draft.riskFlag === true ? { riskFlag: true as const } : {}),
             ...(draft.autoReason === undefined ? {} : { autoReason: draft.autoReason }),
             ...(draft.autoMaxHops === undefined ? {} : { autoMaxHops: Math.min(GROUP_MAX_AUTO_HOPS_MAX, Math.max(GROUP_MAX_AUTO_HOPS_MIN, Math.floor(draft.autoMaxHops))) }),
+            ...(() => {
+              if (!Array.isArray(draft.autoLoopPath)) return {}
+              const cleaned = draft.autoLoopPath
+                .filter((s): s is string => typeof s === 'string' && s.trim() !== '')
+                .slice(0, 16)
+                .map(s => clipChars(s.trim(), WORKBENCH_NAME_MAX_CHARS))
+              return cleaned.length >= 2 ? { autoLoopPath: cleaned } : {}
+            })(),
             ...(draft.approvedPostSeq === undefined ? {} : { approvedPostSeq: draft.approvedPostSeq }),
             ...(draft.outcome === undefined ? {} : { outcome: draft.outcome }),
             ...(draft.outcomeReplySeq === undefined ? {} : { outcomeReplySeq: draft.outcomeReplySeq }),
@@ -3762,6 +3773,7 @@ export function projectGroupHandoffs(
     riskFlag?: true
     autoReason?: GroupHandoffPolicyDenyReason
     autoMaxHops?: number
+    autoLoopPath?: readonly string[]
     state: GroupHandoffState
     outcome?: GroupHandoffOutcome
     approvedPostSeq?: number
@@ -3800,6 +3812,7 @@ export function projectGroupHandoffs(
         ...(entry.riskFlag === true ? { riskFlag: true as const } : {}),
         ...(entry.autoReason === undefined ? {} : { autoReason: entry.autoReason }),
         ...(entry.autoMaxHops === undefined ? {} : { autoMaxHops: entry.autoMaxHops }),
+        ...(entry.autoLoopPath === undefined ? {} : { autoLoopPath: entry.autoLoopPath }),
         state: entry.state,
         ...(entry.outcome === undefined ? {} : { outcome: entry.outcome }),
         ...(entry.approvedPostSeq === undefined ? {} : { approvedPostSeq: entry.approvedPostSeq }),
@@ -3841,6 +3854,7 @@ export function projectGroupHandoffs(
       if (entry.riskFlag === true) prev.riskFlag = true
       if (entry.autoReason !== undefined) prev.autoReason = entry.autoReason
       if (entry.autoMaxHops !== undefined) prev.autoMaxHops = entry.autoMaxHops
+      if (entry.autoLoopPath !== undefined && entry.autoLoopPath.length >= 2) prev.autoLoopPath = entry.autoLoopPath
       if (entry.outcome !== undefined) prev.outcome = entry.outcome
       if (entry.approvedPostSeq !== undefined) prev.approvedPostSeq = entry.approvedPostSeq
       if (entry.outcomeReplySeq !== undefined) prev.outcomeReplySeq = entry.outcomeReplySeq
@@ -3879,6 +3893,7 @@ export function projectGroupHandoffs(
       ...(item.riskFlag === true ? { riskFlag: true as const } : {}),
       ...(item.autoReason === undefined ? {} : { autoReason: item.autoReason }),
       ...(item.autoMaxHops === undefined ? {} : { autoMaxHops: item.autoMaxHops }),
+      ...(item.autoLoopPath === undefined ? {} : { autoLoopPath: item.autoLoopPath }),
       state: item.state,
       ...(item.outcome === undefined ? {} : { outcome: item.outcome }),
       ...(item.approvedPostSeq === undefined ? {} : { approvedPostSeq: item.approvedPostSeq }),
@@ -4077,6 +4092,15 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
     const autoMaxHops = typeof raw['autoMaxHops'] === 'number' && Number.isSafeInteger(raw['autoMaxHops']) && raw['autoMaxHops'] >= GROUP_MAX_AUTO_HOPS_MIN && raw['autoMaxHops'] <= GROUP_MAX_AUTO_HOPS_MAX
       ? raw['autoMaxHops']
       : undefined
+    const autoLoopPath = Array.isArray(raw['autoLoopPath'])
+      ? (() => {
+          const cleaned = raw['autoLoopPath']
+            .filter((s): s is string => typeof s === 'string' && s.trim() !== '')
+            .slice(0, 16)
+            .map(s => clipChars(s.trim(), WORKBENCH_NAME_MAX_CHARS))
+          return cleaned.length >= 2 ? cleaned : undefined
+        })()
+      : undefined
     const approvedPostSeq = typeof raw['approvedPostSeq'] === 'number' && Number.isSafeInteger(raw['approvedPostSeq']) && raw['approvedPostSeq'] >= 1
       ? raw['approvedPostSeq']
       : undefined
@@ -4124,6 +4148,7 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       ...(raw['riskFlag'] === true ? { riskFlag: true as const } : {}),
       ...(autoReason === undefined ? {} : { autoReason }),
       ...(autoMaxHops === undefined ? {} : { autoMaxHops }),
+      ...(autoLoopPath === undefined ? {} : { autoLoopPath }),
       ...(approvedPostSeq === undefined ? {} : { approvedPostSeq }),
       ...(outcome === undefined ? {} : { outcome }),
       ...(outcomeReplySeq === undefined ? {} : { outcomeReplySeq }),

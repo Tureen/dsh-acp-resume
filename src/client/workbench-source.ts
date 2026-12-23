@@ -129,6 +129,10 @@ function handoffEqual(a: PanelGroupHandoff, b: PanelGroupHandoff): boolean {
     && a.hopCount === b.hopCount
     && a.policyId === b.policyId
     && a.riskFlag === b.riskFlag
+    && a.autoReason === b.autoReason
+    && a.autoMaxHops === b.autoMaxHops
+    && (a.autoLoopPath?.length ?? 0) === (b.autoLoopPath?.length ?? 0)
+    && (a.autoLoopPath === undefined || a.autoLoopPath.every((n, i) => b.autoLoopPath?.[i] === n))
     && a.state === b.state
     && a.outcome === b.outcome
     && a.approvedPostSeq === b.approvedPostSeq

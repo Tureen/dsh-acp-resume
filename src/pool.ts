@@ -9745,6 +9745,7 @@ export class AcpSessionPool {
     readonly hopCount: number
     readonly visitedChatIds: ReadonlySet<string>
     readonly autoEdgeCounts: ReadonlyMap<string, number>
+    readonly autoPathChatIds: readonly string[]
   } {
     const entries = this.groupLog.read(groupId)
     const entryBySeq = new Map<number, GroupRoomEntry>()
@@ -9766,6 +9767,7 @@ export class AcpSessionPool {
       autoEdgeCounts.set(key, (autoEdgeCounts.get(key) ?? 0) + 1)
     }
     let hopCount = 0
+    const autoPathChatIds: string[] = []
 
     // 1. Walk backwards ONLY across consecutive `by === 'policy'` edges; stop immediately at any human checkpoint
     //    (plain human post or `by === 'user'` approval, including legacy logs carrying `hops` on `by: 'user'`).
@@ -9780,17 +9782,28 @@ export class AcpSessionPool {
       let cursorHandoff: GroupHandoffMeta | undefined = triggerHandoff
       let walkedAutoHops = 0
       const walkedSeqs = new Set<number>()
+      const walkedEdges: { readonly from?: string; readonly to: string }[] = []
       while (cursorHandoff !== undefined && cursorHandoff.by === 'policy' && walkedAutoHops < 12) {
         walkedAutoHops += 1
         if (cursorHandoff.fromChatId !== undefined) visited.add(cursorHandoff.fromChatId)
         visited.add(cursorHandoff.targetChatId)
         recordPolicyEdge(cursorHandoff)
+        walkedEdges.push({ from: cursorHandoff.fromChatId, to: cursorHandoff.targetChatId })
         const prevReplySeq = cursorHandoff.sourceReplySeq
         if (prevReplySeq === undefined || walkedSeqs.has(prevReplySeq)) break
         walkedSeqs.add(prevReplySeq)
         const prevReply = replyBySeq.get(prevReplySeq)
         if (prevReply === undefined) break
         cursorHandoff = prevReply.handoff
+      }
+      for (let i = walkedEdges.length - 1; i >= 0; i -= 1) {
+        const edge = walkedEdges[i]!
+        if (edge.from !== undefined && edge.from !== '' && autoPathChatIds[autoPathChatIds.length - 1] !== edge.from) {
+          autoPathChatIds.push(edge.from)
+        }
+        if (edge.to !== '' && autoPathChatIds[autoPathChatIds.length - 1] !== edge.to) {
+          autoPathChatIds.push(edge.to)
+        }
       }
       // Preserve persisted `triggerHandoff.hops` if larger (e.g., older replies trimmed past 500-entry log cap).
       const persistedPolicyHops = triggerHandoff.hops !== undefined && triggerHandoff.hops > 0 ? triggerHandoff.hops : 0
@@ -9831,7 +9844,7 @@ export class AcpSessionPool {
         }
       }
     }
-    return { hopCount, visitedChatIds: visited, autoEdgeCounts }
+    return { hopCount, visitedChatIds: visited, autoEdgeCounts, autoPathChatIds }
   }
 
   /** Evaluate all structured `propose_handoff` proposals created during a settled (`completed`) turn (D174 / 2.3.2). */
@@ -9895,10 +9908,31 @@ export class AcpSessionPool {
       },
     )
     if (!decision.allowed) {
+      let autoLoopPath: readonly string[] | undefined
+      if (decision.reason === 'loop-detected' && chainCtx.autoPathChatIds.length >= 2) {
+        const cycleStart = chainCtx.autoPathChatIds.lastIndexOf(handoff.targetChatId)
+        if (cycleStart >= 0) {
+          const peerNameByChatId = new Map(this.buildGroupPeers(group).map(p => [p.chatId, p.name]))
+          const nameOf = (chatId: string): string => {
+            const peerName = peerNameByChatId.get(chatId)
+            if (peerName !== undefined && peerName !== '') return peerName
+            const reg = this.registry.get(chatId)
+            const bot = reg?.botId !== undefined ? this.registry.getBot(reg.botId) : undefined
+            return bot?.name ?? reg?.label ?? chatId
+          }
+          const cycleIds = [...chainCtx.autoPathChatIds.slice(cycleStart), handoff.targetChatId]
+          if (cycleIds.length >= 2) {
+            autoLoopPath = cycleIds.slice(0, 16).map(nameOf)
+          }
+        }
+      }
+      const sameLoopPath = (handoff.autoLoopPath?.length ?? 0) === (autoLoopPath?.length ?? 0)
+        && (autoLoopPath ?? []).every((name, idx) => handoff.autoLoopPath?.[idx] === name)
       if (
         handoff.autoReason !== decision.reason
         || handoff.hopCount !== effectiveHopCount
         || handoff.autoMaxHops !== decision.maxAutoHops
+        || !sameLoopPath
       ) {
         this.appendGroupHandoffSafe(group.id, {
           kind: 'handoff',
@@ -9908,6 +9942,7 @@ export class AcpSessionPool {
           hopCount: effectiveHopCount,
           autoReason: decision.reason,
           ...(decision.maxAutoHops === undefined ? {} : { autoMaxHops: decision.maxAutoHops }),
+          ...(autoLoopPath === undefined ? {} : { autoLoopPath }),
         })
       }
       return false

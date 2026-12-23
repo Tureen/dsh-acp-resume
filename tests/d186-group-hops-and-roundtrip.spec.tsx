@@ -96,8 +96,16 @@ import { AcpSessionPool } from '../src/pool.ts'
 import { MainContextBridge } from '../src/main-context-bridge.ts'
 import type { GroupSystemNotice } from '../src/bot-group-store.ts'
 import { GroupSettingsModal } from '../src/client/WorkbenchModals.tsx'
+import { SharedDomainPanel } from '../src/client/SharedDomainPanel.tsx'
 import { zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
-import type { PanelBotProfile, PanelChat, PanelGroupRecord } from '../src/client/face.ts'
+import type {
+  GroupDomainSnapshot,
+  GroupDomainSourceFace,
+  PanelBotProfile,
+  PanelChat,
+  PanelGroupHandoff,
+  PanelGroupRecord,
+} from '../src/client/face.ts'
 
 const temps: string[] = []
 function makeTempDir(prefix: string): string {
@@ -447,6 +455,7 @@ describe('D186 · Group-Level Unified Auto-Hop Budget (1–6, default 3) & Contr
         expect(pending).toHaveLength(1)
         expect(pending[0]!.summary).toBe('C→A 三元环')
         expect(pending[0]!.autoReason).toBe('loop-detected')
+        expect(pending[0]!.autoLoopPath).toEqual(['BotA', 'BotB', 'BotC', 'BotA'])
       }, { timeout: 3_000 })
       expect(wakesBySession.get(sidA)).toBe(1) // A NOT re-woken!
     } finally {
@@ -728,6 +737,331 @@ describe('D186 · Group-Level Unified Auto-Hop Budget (1–6, default 3) & Contr
         expect(ba2!.state).toBe('pending')
         expect(ba2!.autoReason).toBe('loop-detected')
       }, { timeout: 3_000 })
+    } finally {
+      await pool.disposeAll()
+      await bridge.dispose()
+    }
+  })
+
+  it('⑧ D188 N7 (task-window edge counting): B woken by T2 user approval still completes T1 controlled round-trip B→A via task-window autoEdgeCounts', async () => {
+    const dir = makeTempDir('d186-n7-task-edges-')
+    let grantA: { url: string; token: string } | undefined
+    let grantB: { url: string; token: string } | undefined
+    let grantC: { url: string; token: string } | undefined
+    let sidA = ''
+    let sidB = ''
+    let sidC = ''
+    let t1Id = ''
+    let t2Id = ''
+    let aRound = 0
+    let bRound = 0
+
+    const { pool, bridge } = makePoolWithBridge(dir, async (sid) => {
+      if (sid === sidA) {
+        aRound += 1
+        if (aRound === 1) {
+          expect((await mcpCall(grantA!.url, grantA!.token, 'propose_handoff', {
+            target: 'BotB',
+            taskId: t1Id,
+            summary: 'T1 A→B 初审',
+            context: 'A 交 B 查 T1',
+          })).isError).toBe(false)
+        }
+        return { output: `A round ${aRound}`, stopReason: 'completed' }
+      }
+      if (sid === sidC) {
+        expect((await mcpCall(grantC!.url, grantC!.token, 'propose_handoff', {
+          target: 'BotB',
+          taskId: t2Id,
+          summary: 'T2 C→B 人工批',
+          context: 'C 交 B 查 T2',
+        })).isError).toBe(false)
+        return { output: 'C done', stopReason: 'completed' }
+      }
+      if (sid === sidB) {
+        bRound += 1
+        if (bRound === 2) {
+          // B was woken by manual user approval on T2 (so step-1 linear policy walk is empty),
+          // and proposes B→A on T1 -> MUST read `A->B` from T1's task window `autoEdgeCounts` and auto-approve!
+          expect((await mcpCall(grantB!.url, grantB!.token, 'propose_handoff', {
+            target: 'BotA',
+            taskId: t1Id,
+            summary: 'T1 B→A 经任务窗口往返',
+            context: '退回 A 修复 T1',
+          })).isError).toBe(false)
+        }
+        return { output: `B round ${bRound}`, stopReason: 'completed' }
+      }
+      return { output: 'ok', stopReason: 'completed' }
+    })
+
+    try {
+      const botA = pool.createBot({ name: 'BotA', defaultCwd: dir })
+      const botB = pool.createBot({ name: 'BotB', defaultCwd: dir })
+      const botC = pool.createBot({ name: 'BotC', defaultCwd: dir })
+      const stA = await pool.startBotChat(botA.id)
+      const stB = await pool.startBotChat(botB.id)
+      const stC = await pool.startBotChat(botC.id)
+      sidA = stA.remoteSessionId
+      sidB = stB.remoteSessionId
+      sidC = stC.remoteSessionId
+      const group = pool.createGroup({
+        name: 'D188 N7 任务窗口边计数',
+        defaultCwd: dir,
+        hostChatId: stA.chatId,
+        members: [{ chatId: stA.chatId }, { chatId: stB.chatId }, { chatId: stC.chatId }],
+      })
+      pool.updateGroup(group.id, {
+        maxAutoHops: 3,
+        handoffPolicies: [
+          { id: 'p-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', enabled: true },
+          { id: 'p-ba', fromBotId: botB.id, toBotId: botA.id, mode: 'auto-when-viewing', enabled: true },
+        ],
+      })
+      grantA = await bridge.issueGroup(stA.chatId)
+      grantB = await bridge.issueGroup(stB.chatId)
+      grantC = await bridge.issueGroup(stC.chatId)
+
+      expect((await mcpCall(grantA.url, grantA.token, 'create_task', { title: 'N7-T1', status: 'doing', assignee: stA.chatId })).isError).toBe(false)
+      expect((await mcpCall(grantC.url, grantC.token, 'create_task', { title: 'N7-T2', status: 'doing', assignee: stC.chatId })).isError).toBe(false)
+      const tasks = pool.getGroupDomain(group.id).tasks
+      t1Id = tasks.find(t => t.title === 'N7-T1')!.id
+      t2Id = tasks.find(t => t.title === 'N7-T2')!.id
+
+      await Promise.all(pool.postToGroupRoom(group.id, '@BotA 做T1 @BotC 做T2').wakes)
+      await waitFor(() => {
+        expect(bRound).toBe(1)
+        expect(pool.getGroupDomain(group.id).handoffs.some(h => h.summary === 'T2 C→B 人工批' && h.state === 'pending')).toBe(true)
+      }, { timeout: 3_000 })
+
+      const cbPending = pool.getGroupDomain(group.id).handoffs.find(h => h.summary === 'T2 C→B 人工批' && h.state === 'pending')!
+      await pool.approveGroupHandoff({ groupId: group.id, targetChatId: stB.chatId, handoffId: cbPending.handoffId }).wake
+      await waitFor(() => {
+        expect(bRound).toBe(2)
+        expect(aRound).toBe(2)
+        const ba = pool.getGroupDomain(group.id).handoffs.find(h => h.summary === 'T1 B→A 经任务窗口往返')
+        expect(ba?.state).toBe('approved')
+        expect(ba?.approvalMode).toBe('auto-policy')
+      }, { timeout: 3_000 })
+    } finally {
+      await pool.disposeAll()
+      await bridge.dispose()
+    }
+  })
+
+  it('⑨ D188 N9 (L2 variants): reverse require-approval shows manual copy without 以后自动; disabled reverse rule shows no-policy with 以后自动', async () => {
+    const makeDomainSource = (handoffs: readonly PanelGroupHandoff[]): GroupDomainSourceFace => {
+      const snap: GroupDomainSnapshot = {
+        status: 'ready',
+        tasksRevision: 1,
+        tasks: [],
+        deletedTasks: [],
+        boards: [],
+        handoffs,
+      }
+      return { subscribe: () => () => {}, getSnapshot: () => snap, refresh: async () => {} }
+    }
+
+    for (const variant of ['require-approval', 'disabled'] as const) {
+      const dir = makeTempDir(`d186-n9-${variant}-`)
+      let grantA: { url: string; token: string } | undefined
+      let grantB: { url: string; token: string } | undefined
+      let sidA = ''
+      let sidB = ''
+
+      const { pool, bridge } = makePoolWithBridge(dir, async (sid) => {
+        if (sid === sidA) {
+          expect((await mcpCall(grantA!.url, grantA!.token, 'propose_handoff', {
+            target: 'BotB',
+            summary: 'A→B',
+            context: '1',
+          })).isError).toBe(false)
+        } else if (sid === sidB) {
+          expect((await mcpCall(grantB!.url, grantB!.token, 'propose_handoff', {
+            target: 'BotA',
+            summary: `B→A-${variant}`,
+            context: '2',
+          })).isError).toBe(false)
+        }
+        return { output: 'ok', stopReason: 'completed' }
+      })
+
+      try {
+        const botA = pool.createBot({ name: 'BotA', defaultCwd: dir })
+        const botB = pool.createBot({ name: 'BotB', defaultCwd: dir })
+        const stA = await pool.startBotChat(botA.id)
+        const stB = await pool.startBotChat(botB.id)
+        sidA = stA.remoteSessionId
+        sidB = stB.remoteSessionId
+        const group = pool.createGroup({
+          name: `N9-${variant}`,
+          defaultCwd: dir,
+          hostChatId: stA.chatId,
+          members: [{ chatId: stA.chatId }, { chatId: stB.chatId }],
+        })
+        pool.updateGroup(group.id, {
+          maxAutoHops: 3,
+          handoffPolicies: [
+            { id: 'p-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', enabled: true },
+            {
+              id: 'p-ba',
+              fromBotId: botB.id,
+              toBotId: botA.id,
+              mode: variant === 'require-approval' ? 'require-approval' : 'auto-when-viewing',
+              enabled: variant !== 'disabled',
+            },
+          ],
+        })
+        grantA = await bridge.issueGroup(stA.chatId)
+        grantB = await bridge.issueGroup(stB.chatId)
+
+        await Promise.all(pool.postToGroupRoom(group.id, '@BotA 开始').wakes)
+        await waitFor(() => {
+          const pending = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
+          expect(pending).toHaveLength(1)
+          expect(pending[0]!.summary).toBe(`B→A-${variant}`)
+        }, { timeout: 3_000 })
+
+        const handoffs = pool.getGroupDomain(group.id).handoffs
+        const pending = handoffs.find(h => h.state === 'pending')!
+        expect(pending.autoReason).toBe(variant === 'require-approval' ? 'require-approval' : 'no-policy')
+
+        const view = render(
+          <SharedDomainPanel
+            domain={makeDomainSource(handoffs as unknown as readonly PanelGroupHandoff[])}
+            wide
+            handoffMembers={[
+              { chatId: stA.chatId, name: 'BotA', busy: false },
+              { chatId: stB.chatId, name: 'BotB', busy: false },
+            ]}
+            groupPolicies={pool.getGroup(group.id)!.handoffPolicies}
+            memberBotIdByChatId={new Map([[stA.chatId, botA.id], [stB.chatId, botB.id]])}
+            onApprovePendingHandoff={async () => {}}
+            onUpdateGroupPolicies={async () => {}}
+            t={tZh}
+          />,
+        )
+        const reasonRow = view.container.querySelector(`[data-decision-auto-reason-id="${pending.handoffId}"]`)
+        const enableBtn = view.container.querySelector(`[data-decision-enable-auto="${pending.handoffId}"]`)
+        if (variant === 'require-approval') {
+          expect(reasonRow?.textContent).toContain(zh.decisionAutoReasonRequireApproval)
+          expect(enableBtn).toBeNull()
+        } else {
+          expect(reasonRow?.textContent).toContain(zh.decisionAutoReasonNoPolicy)
+          expect(enableBtn).not.toBeNull()
+        }
+        view.unmount()
+      } finally {
+        await pool.disposeAll()
+        await bridge.dispose()
+      }
+    }
+  })
+
+  it('⑩ D188 N10 (3-node loop UI copy): A→B→C→A renders full 3-node cycle path and keeps 2-node fallback for legacy events', async () => {
+    const dir = makeTempDir('d186-n10-loop-copy-')
+    let grantA: { url: string; token: string } | undefined
+    let grantB: { url: string; token: string } | undefined
+    let grantC: { url: string; token: string } | undefined
+    let sidA = ''
+    let sidB = ''
+    let sidC = ''
+
+    const { pool, bridge } = makePoolWithBridge(dir, async (sid) => {
+      if (sid === sidA) {
+        expect((await mcpCall(grantA!.url, grantA!.token, 'propose_handoff', { target: 'BotB', summary: 'A→B', context: '1' })).isError).toBe(false)
+      } else if (sid === sidB) {
+        expect((await mcpCall(grantB!.url, grantB!.token, 'propose_handoff', { target: 'BotC', summary: 'B→C', context: '2' })).isError).toBe(false)
+      } else if (sid === sidC) {
+        expect((await mcpCall(grantC!.url, grantC!.token, 'propose_handoff', { target: 'BotA', summary: 'C→A', context: '3' })).isError).toBe(false)
+      }
+      return { output: 'ok', stopReason: 'completed' }
+    })
+
+    try {
+      const botA = pool.createBot({ name: 'BotA', defaultCwd: dir })
+      const botB = pool.createBot({ name: 'BotB', defaultCwd: dir })
+      const botC = pool.createBot({ name: 'BotC', defaultCwd: dir })
+      const stA = await pool.startBotChat(botA.id)
+      const stB = await pool.startBotChat(botB.id)
+      const stC = await pool.startBotChat(botC.id)
+      sidA = stA.remoteSessionId
+      sidB = stB.remoteSessionId
+      sidC = stC.remoteSessionId
+      const group = pool.createGroup({
+        name: 'N10 三节点成环文案',
+        defaultCwd: dir,
+        hostChatId: stA.chatId,
+        members: [{ chatId: stA.chatId }, { chatId: stB.chatId }, { chatId: stC.chatId }],
+      })
+      pool.updateGroup(group.id, {
+        maxAutoHops: 6,
+        handoffPolicies: [
+          { id: 'p-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', enabled: true },
+          { id: 'p-bc', fromBotId: botB.id, toBotId: botC.id, mode: 'auto-when-viewing', enabled: true },
+          { id: 'p-ca', fromBotId: botC.id, toBotId: botA.id, mode: 'auto-when-viewing', enabled: true },
+        ],
+      })
+      grantA = await bridge.issueGroup(stA.chatId)
+      grantB = await bridge.issueGroup(stB.chatId)
+      grantC = await bridge.issueGroup(stC.chatId)
+
+      await Promise.all(pool.postToGroupRoom(group.id, '@BotA 测三元环文案').wakes)
+      await waitFor(() => {
+        const pending = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
+        expect(pending).toHaveLength(1)
+        expect(pending[0]!.autoReason).toBe('loop-detected')
+        expect(pending[0]!.autoLoopPath).toEqual(['BotA', 'BotB', 'BotC', 'BotA'])
+      }, { timeout: 3_000 })
+
+      const handoffs = pool.getGroupDomain(group.id).handoffs
+      const threeNodePending = handoffs.find(h => h.state === 'pending')!
+      // Also include a legacy 2-node loop handoff without `autoLoopPath` to verify backward-compatible fallback
+      const legacyTwoNodePending: PanelGroupHandoff = {
+        handoffId: 'ho-legacy-2node',
+        fromChatId: stB.chatId,
+        fromName: 'BotB',
+        targetChatId: stA.chatId,
+        targetName: 'BotA',
+        intent: '旧版双节点成环',
+        origin: 'tool',
+        autoReason: 'loop-detected',
+        state: 'pending',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      }
+      const snap: GroupDomainSnapshot = {
+        status: 'ready',
+        tasksRevision: 1,
+        tasks: [],
+        deletedTasks: [],
+        boards: [],
+        handoffs: [...(handoffs as unknown as readonly PanelGroupHandoff[]), legacyTwoNodePending],
+      }
+      const domain: GroupDomainSourceFace = { subscribe: () => () => {}, getSnapshot: () => snap, refresh: async () => {} }
+      const view = render(
+        <SharedDomainPanel
+          domain={domain}
+          wide
+          handoffMembers={[
+            { chatId: stA.chatId, name: 'BotA', busy: false },
+            { chatId: stB.chatId, name: 'BotB', busy: false },
+            { chatId: stC.chatId, name: 'BotC', busy: false },
+          ]}
+          groupPolicies={pool.getGroup(group.id)!.handoffPolicies}
+          memberBotIdByChatId={new Map([[stA.chatId, botA.id], [stB.chatId, botB.id], [stC.chatId, botC.id]])}
+          onApprovePendingHandoff={async () => {}}
+          onUpdateGroupPolicies={async () => {}}
+          t={tZh}
+        />,
+      )
+      const threeNodeRow = view.container.querySelector(`[data-decision-auto-reason-id="${threeNodePending.handoffId}"]`)
+      expect(threeNodeRow?.textContent).toContain('BotA → BotB → BotC → BotA 成环')
+      expect(threeNodeRow?.textContent).not.toContain('BotA → BotC → BotA 成环')
+
+      const legacyRow = view.container.querySelector('[data-decision-auto-reason-id="ho-legacy-2node"]')
+      expect(legacyRow?.textContent).toContain('BotA → BotB → BotA 成环')
+      view.unmount()
     } finally {
       await pool.disposeAll()
       await bridge.dispose()

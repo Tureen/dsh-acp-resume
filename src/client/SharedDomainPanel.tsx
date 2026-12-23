@@ -2802,7 +2802,9 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                     const reasonText = effectiveAutoReason === 'risk-flagged'
                       ? t('decisionAutoReasonRisk')
                       : effectiveAutoReason === 'loop-detected'
-                        ? t('decisionAutoReasonLoop', { from: h.fromName, to: h.targetName })
+                        ? (h.autoLoopPath !== undefined && h.autoLoopPath.length >= 2
+                            ? t('decisionAutoReasonLoopPath', { path: h.autoLoopPath.join(' → ') })
+                            : t('decisionAutoReasonLoop', { from: h.fromName, to: h.targetName }))
                         : effectiveAutoReason === 'max-hops'
                           ? t('decisionAutoReasonMaxHops', { hop: (h.hopCount ?? 0) + 1, max: h.autoMaxHops ?? 2 })
                           : effectiveAutoReason === 'no-policy'
