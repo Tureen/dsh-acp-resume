@@ -1944,6 +1944,8 @@ export interface SharedDomainPanelProps {
   readonly domain: GroupDomainSourceFace
   readonly wide: boolean
   readonly compact?: boolean
+  /** Optional explicit width in px from the workbench three-column resizer (D195). */
+  readonly width?: number
   readonly cwdByChatId?: ReadonlyMap<string, string>
   readonly memberAvatars?: ReadonlyMap<string, { readonly avatar?: string; readonly badge?: BotAvatarBadgeKind }>
   readonly focusBot?: SharedDomainFocusBotInfo
@@ -1994,6 +1996,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   domain,
   wide,
   compact = false,
+  width,
   cwdByChatId,
   memberAvatars,
   focusBot,
@@ -2568,7 +2571,16 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
 
   return (
     <aside
-      style={{ ...styles.panel, ...(wide ? (compact ? styles.panelCompact : styles.panelWide) : styles.panelFull) }}
+      style={{
+        ...styles.panel,
+        ...(wide
+          ? (width !== undefined
+              ? { width, flex: 'none', borderLeft: CARD_BORDER }
+              : compact
+                ? styles.panelCompact
+                : styles.panelWide)
+          : styles.panelFull),
+      }}
       aria-label={t('sharedDomainHeading')}
       data-shared-domain-panel=""
       data-shared-domain-mode={wide ? 'side' : 'tab'}
