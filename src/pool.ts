@@ -11423,11 +11423,35 @@ export class AcpSessionPool {
     }, open, signal)
   }
 
+  /**
+   * The backend a Bot-backed chat should run on *now* (D192 / D193 H1+M1): the Bot's own backend when it
+   * set one; otherwise what a new chat would be routed to today (`defaultBackend` / Kiro-missing fallback),
+   * so 「切回默认」 is a visible switch and an unset Bot follows routing instead of drifting to the
+   * `default` constant. Chats without a Bot keep the backend they were created with.
+   */
+  private effectiveBackendFor(entry: RegistryEntry, bot: BotProfile | undefined): string | undefined {
+    if (bot === undefined) return entry.backend
+    if (bot.backend !== undefined) return bot.backend
+    return this.opts.dispatch?.newChatDefault?.() ?? entry.backend
+  }
+
   private assertSameAgent(entry: RegistryEntry): void {
-    const { command, args } = this.resolveSpawnSpec(entry)
+    // D192: resolve against the Bot's current backend too, so a backend switch that only differs by
+    // `env` (same command/args) is still caught here and routed to 换新会话 instead of silently
+    // running the old session with the old environment.
+    const botForAgent = entry.botId === undefined ? undefined : this.registry.getBot(entry.botId)
+    // A Bot's EFFECTIVE backend: its own if set, else what a new chat would be routed to today (the UI
+    // default is `undefined`). Comparing against that (not the session's stale backend) is what makes
+    // 「切回默认」 visible to the guard — and keeps a routed-but-unset Bot quiet while routing is stable.
+    const backendForAgent = this.effectiveBackendFor(entry, botForAgent)
+    const { backend, command, args } = this.resolveSpawnSpec({ ...entry, backend: backendForAgent })
+    // The backend NAME is part of the identity (D192): two blocks may share command/args and differ
+    // only by `env` (agy vs agy-release carrying GITHUB_TOKEN). A saved session from the other block
+    // must not load — it would run with the wrong environment.
+    const sameBackend = (entry.backend ?? DEFAULT_BACKEND) === (backendForAgent ?? DEFAULT_BACKEND)
     // Engine/model/effort are not part of the fingerprint (D19): saved sessions
     // load across engines, and `auto` already swaps models within a session.
-    if (entry.command === command && Array.isArray(entry.args) && sameArgs(stripVolatileFlags(entry.args), stripVolatileFlags(args))) return
+    if (sameBackend && entry.command === command && Array.isArray(entry.args) && sameArgs(stripVolatileFlags(entry.args), stripVolatileFlags(args))) return
     throw new Error(
       `acp-resume: 运行模式或启动参数已变更，请先「换新会话」后再发送（chat ${entry.chatId} was recorded for agent `
       + `${JSON.stringify([entry.command, ...(Array.isArray(entry.args) ? entry.args : [])])}, `
@@ -11608,9 +11632,14 @@ export class AcpSessionPool {
     const now = Date.now()
     // D119 Phase 2: refresh persisted command/args to the latest `resolveSpawnSpec(current)` so
     // switching a Bot's launch variant/tier takes effect cleanly on the next fresh session.
-    const resolved = this.resolveSpawnSpec(current)
+    // D192: a Bot's *backend* switch in Bot Settings must land here too. The session entry freezes
+    // `backend` at creation, so resolve against the Bot's current backend when the chat has one;
+    // a backend missing from config throws here (before the upsert), leaving the old entry intact.
+    const bot = current.botId === undefined ? undefined : this.registry.getBot(current.botId)
+    const resolved = this.resolveSpawnSpec({ ...current, backend: this.effectiveBackendFor(current, bot) })
     this.registry.upsert({
       ...current,
+      backend: resolved.backend.name,
       command: resolved.command,
       args: [...resolved.args],
       remoteSessionId: '',

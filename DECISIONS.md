@@ -2556,6 +2556,13 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
     2. **持久化落盘 `autoReason` 与右栏「为什么问你」**：交接事件新增 `autoReason`（`risk-flagged` / `loop-detected` / `max-hops` / `no-policy` / `require-approval` / `not-tool`）与 `autoMaxHops`；右栏「待你拍板」每张待批交接卡明确展示「为什么问你：…」，其中 `no-policy` 行内附一键「以后自动」按钮直接写入该对子规则。策略唤醒提示词同步为 `Policy approval (auto)`。
     3. **目标忙碌自动交接接入 D168 显式队列（不再退回待拍板）**：`evaluateAndMaybeAutoApproveSingle` 遇 `target-busy` 时，不再退回 `pending` 也不写 `auto-handoff-failed`，改为直接标记 `approved`（`by: 'policy'`）并挂入目标成员的 D168 待发队列（`reason: 'handoff-target-busy'`、`fromHandoffId`），流内留一行痕迹「已按策略交接给 `<目标>`，等 `<目标>` 本轮结束后送达」；队列条可见且仅提供「取消」（隐藏「编辑」、不写草稿 localStorage 备份）；**任务归属延后至目标本轮正常结算后的实际送达瞬间才转移**（先过整包高危重扫）；排队期间取消则交接记 `state: 'cancelled'`（`reason: 'user-cancelled'`）且零任务移交；真正的失败（成员离组、后端不可用、异步唤醒异常）仍退回 `pending` + `auto-handoff-failed`。
 
+### D192 · 「换新会话」按 Bot 当前后端重绑；后端名纳入会话身份（2026-12-23，2.3.3）
+- **问题**：会话 `entry.backend` 在建会话时冻结。在 Bot 设置里换后端（如 `agy` → 带 `GITHUB_TOKEN` 的 `agy-release`）只改 `BotProfile.backend`；`resetChatSession` 用会话的 `backend` 解析 spawn spec，新会话仍跑旧后端、拿不到新后端块的 `env`。两个后端命令/参数相同只差 `env` 时，`assertSameAgent` 也放行——切换后未换新会话直接发送会**静默用旧环境**继续。
+- **决策**：① `resetChatSession` 对有 `botId` 的会话按 `BotProfile.backend` 解析并**持久化**新 `backend`（无 Bot 的 1.x 会话不变）；后端不在配置里则 `resolveSpawnSpec` 在 upsert 前抛 `unavailable backend`，旧条目不动。② `assertSameAgent` 把**后端名**纳入身份：与当前解析后端名不等即按「运行模式或启动参数已变更，请先换新会话」拦截，不比 `env` 内容。比较用解析时的后端键而非 `BackendSpec.name`（测试夹具可不填 `name`）。
+- **D193 修订（独立复验，2026-12-23）**：两处统一走 `effectiveBackendFor(entry, bot)`——Bot 显式 backend 用它；未选（UI 默认 `undefined`）用 **新建默认路由** `dispatch.newChatDefault()`，回落会话 backend；无 Bot 用会话 backend。修了 lead 初版两个洞：H1 `bot.backend ?? null` 把未选后端的 Bot 换新会话后漂到 `default` 常量、绕过 `defaultBackend`/Kiro 缺失回落；M1 `?? entry.backend` 让「切回默认」对守卫不可见——切回后直接 send 不拦且仍带旧后端的 `env`（凭据残留）。现在切回默认 = 一次可见切换，reset 前拦、reset 后走新建默认且旧 env 消失。
+- **边界**：`updateBot` 本就拒未知后端名（第一道门）；「Bot 合法切换后配置块被撤」只能靠重写注册表 + 重建池制造，由隔离 DSH 覆盖，不进单测。
+- **来源**：发布员 Bot 入职时发现——`agy-release` 配好、重启、改后端、换新会话后 `GITHUB_TOKEN` 仍为空。
+
 ### D189 · 群组共享域三项克制演进：只读群约定、任务单前置防环与产物可点链接、黑板 MCP 新鲜度（2026-12-22，2.3.4，延续 D101 / D108 / D159）
 - **背景**：对照主流开源多 Agent/Swarm 黑板范式（Claude Code Agent Teams / Beads / Magentic-One / Squad / MCP Agent Mail）做正反博弈与源码实证后，明确排除「Bot 自由共写的公共决议板」「多边 DAG `dependsOn` / 结构化 `deliverableRef`」「共享仓口头分支/文件占用声明（无硬 TTL 必腐烂，多写手应靠 worktree/独立 `cwd` 隔离）」与「248px 右栏陈旧徽章」，守住 D101-B 零公共黑板与右栏纯只读、零新增 MCP 工具税（仍保持 16 个群工具）及 8 KiB 安全输出线。
 - **决策**：
