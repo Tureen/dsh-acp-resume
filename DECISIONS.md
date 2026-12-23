@@ -2556,6 +2556,14 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
     2. **持久化落盘 `autoReason` 与右栏「为什么问你」**：交接事件新增 `autoReason`（`risk-flagged` / `loop-detected` / `max-hops` / `no-policy` / `require-approval` / `not-tool`）与 `autoMaxHops`；右栏「待你拍板」每张待批交接卡明确展示「为什么问你：…」，其中 `no-policy` 行内附一键「以后自动」按钮直接写入该对子规则。策略唤醒提示词同步为 `Policy approval (auto)`。
     3. **目标忙碌自动交接接入 D168 显式队列（不再退回待拍板）**：`evaluateAndMaybeAutoApproveSingle` 遇 `target-busy` 时，不再退回 `pending` 也不写 `auto-handoff-failed`，改为直接标记 `approved`（`by: 'policy'`）并挂入目标成员的 D168 待发队列（`reason: 'handoff-target-busy'`、`fromHandoffId`），流内留一行痕迹「已按策略交接给 `<目标>`，等 `<目标>` 本轮结束后送达」；队列条可见且仅提供「取消」（隐藏「编辑」、不写草稿 localStorage 备份）；**任务归属延后至目标本轮正常结算后的实际送达瞬间才转移**（先过整包高危重扫）；排队期间取消则交接记 `state: 'cancelled'`（`reason: 'user-cancelled'`）且零任务移交；真正的失败（成员离组、后端不可用、异步唤醒异常）仍退回 `pending` + `auto-handoff-failed`。
 
+### D199 · 群组交接审批新增「默认全放行（黑名单例外）」、不限跳数与宽松防环熔断（2026-12-23，2.4.0，修订 D186）
+- **背景**：用户高频使用多 Bot 协作群后指出两处摩擦：① 仅白名单模式需逐对配置免批，新增成员或漏配对子即中断；② 1–6 跳硬上限与严格 1 轮防环在真实多角色长流水线及多轮返工（如 `设计→复验→发布→退回设计`）中频繁把用户叫醒当「人肉下一步」。用户明确拍板选择：**默认全放行（黑名单例外）+ 不限跳数 + 宽松防环熔断 + 保留高危词拦截**。
+- **决策**：
+  1. **群级默认模式 `GroupRecord.handoffDefaultMode?: 'manual' | 'auto'`（D6 纯加法）**：存量群省略默认为 `'manual'`（白名单）；设为 `'auto'` 后所有结构化 `propose_handoff` 默认以 `GROUP_DEFAULT_AUTO_POLICY_ID`（`'group-default-auto'`）自动放行，规则列表用于配置 `require-approval` 拦截例外；`GroupHandoffPolicy.fromBotId` 放开通配值 `'*'`（`GROUP_HANDOFF_POLICY_ANY_BOT`）支持「任意成员 → 指定 Bot」按角色锁关口，匹配优先级为「精确对子 > 通配接收者 > 群默认模式」。
+  2. **不限跳数与 1–20 跳预算**：`maxAutoHops` 放宽为 `0`（`GROUP_MAX_AUTO_HOPS_UNLIMITED`，不限跳数）或整数 `1–20`；`'auto'` 默认模式未显式设上限时默认 `0`（不限），`'manual'` 模式未设仍默认 `3` 兼容存量群且允许勾选不限；`computeTurnHandoffChainContext` 连续链回溯保护上限同步由 12 提升至 64；流内系统痕迹在 `maxAutoHops === 0` 时展示「第 N 跳」。
+  3. **宽松防环熔断（`GROUP_LOOP_EDGE_MAX_AUTO_REPEATS = 3`）**：已授权对子按当前自动段内（自最近一次人工检查点起）同一有向边 `fromChatId -> targetChatId` 的连续自动次数熔断——允许最多 3 次连续通过（支持双向 3 轮往返与多节点流水线 3 轮返工），第 4 次重复走同一条边时触发 `loop-detected` 停下保额度并记录完整 `autoLoopPath`。整包高危词扫描（D176 M1）、结构化 `origin === 'tool'` 底线与已完成任务不重复交接完整保留。
+  4. **UI 闭环**：群组设置新增两段默认模式切换、「不限跳数」勾选与 1–20 滑块、全放行模式下添加行默认选中「任意成员（*）→ 目标」添加 `require-approval` 关口且保留全部启用规则不静默丢弃；右栏「需要你知道」对默认全放行记录提供一键「设为需审批」锁单对子。
+
 ### D195 · Bot 群组顶栏接入 DSH 原生 `data-window-drag` 与三栏可拉伸分割线（2026-12-23，2.3.5）
 - **背景**：用户实测发现两项桌面端壳层交互缺口：① 切到「Bot 群组」后顶部空白区完全无法拖动窗口，必须退回 DSH 最外层侧栏拖窗；② 左栏（固定 244px）、中栏（剩余空间）与右栏共享域（`clamp(288px, 22vw, 400px)` / 248px）三栏无法拉伸。对照 DSH 官方壳层（`packages/client/web/src/base.css` 与 `packages/client/ui-layout/src/client/AppFrame.tsx`）确认：DSH 在 macOS 上将全部元素重置为 `-webkit-app-region: initial`，仅对显式标注 `data-window-drag` 的顶栏行启用拖窗并自动排除内部交互元素；三栏则用两条 8px 隐形 `col-resize` 热区 + 中心列最小宽度保护实现。
 - **决策**：

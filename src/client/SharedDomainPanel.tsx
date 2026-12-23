@@ -1967,6 +1967,8 @@ export interface SharedDomainPanelProps {
   readonly onDismissUserAsk?: (askId: string) => Promise<void>
   /** Human-initiated Kanban task wake / reassign (D149 Scheme A: decoupled from pending handoffs). */
   readonly onWakeTaskMember?: (task: PanelGroupTask, targetChatId: string) => Promise<void>
+  /** Group-level default handoff approval mode (`'manual'` vs `'auto'` auto-all, D199). */
+  readonly groupDefaultMode?: import('./face.ts').PanelGroupHandoffDefaultMode
   /** Group handoff approval policies (D174) for post-allow upgrade prompt & one-click disable. */
   readonly groupPolicies?: readonly PanelGroupHandoffPolicy[]
   /** Human-authored group agreements / pinned decisions (strictly read-only display, D189). */
@@ -2011,6 +2013,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   onFocusReplyUserAsk,
   onDismissUserAsk,
   onWakeTaskMember,
+  groupDefaultMode,
   groupPolicies,
   groupRules,
   groupDefaultCwd,
@@ -2097,7 +2100,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
       : undefined
     void onApprovePendingHandoff(handoff, opts)
       .then(() => {
-        if (onUpdateGroupPolicies === undefined || handoff.origin === 'text-fallback') return
+        if (groupDefaultMode === 'auto' || onUpdateGroupPolicies === undefined || handoff.origin === 'text-fallback') return
         const fromBotId = memberBotIdByChatId?.get(handoff.fromChatId)
         const toBotId = memberBotIdByChatId?.get(handoff.targetChatId)
         if (fromBotId === undefined || toBotId === undefined || fromBotId === toBotId) return
@@ -2191,6 +2194,38 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
           if (!prev.has(policyId)) return prev
           const nextSet = new Set(prev)
           nextSet.delete(policyId)
+          return nextSet
+        })
+      })
+  }, [disablingPolicies, groupPolicies, onUpdateGroupPolicies, t])
+
+  const handleLockPairRequireApproval = useCallback((fromBotId: string, toBotId: string) => {
+    const lockKey = `lock:${fromBotId}->${toBotId}`
+    if (onUpdateGroupPolicies === undefined || disablingPolicies.has(lockKey)) return
+    setDisablingPolicies(prev => new Set(prev).add(lockKey))
+    setPolicyActionError(undefined)
+    const existing = (groupPolicies ?? []).filter(
+      p => !(p.fromBotId === fromBotId && p.toBotId === toBotId),
+    )
+    const nextPolicy: PanelGroupHandoffPolicy = {
+      id: `pol-req-${fromBotId}-${toBotId}`,
+      fromBotId,
+      toBotId,
+      mode: 'require-approval',
+      enabled: true,
+    }
+    void onUpdateGroupPolicies([...existing, nextPolicy])
+      .catch((error: unknown) => {
+        const msg = error instanceof Error && error.message.trim() !== ''
+          ? error.message
+          : t('roomHandoffErrorGeneric')
+        setPolicyActionError(msg)
+      })
+      .finally(() => {
+        setDisablingPolicies(prev => {
+          if (!prev.has(lockKey)) return prev
+          const nextSet = new Set(prev)
+          nextSet.delete(lockKey)
           return nextSet
         })
       })
@@ -3242,6 +3277,21 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                           onClick={() => { handleDisableAutoPolicy(matchingPolicy.id) }}
                         >
                           {t('attentionDisablePolicy')}
+                        </Button>
+                      ) : isAutoHandoff
+                        && notice.policyId === 'group-default-auto'
+                        && onUpdateGroupPolicies !== undefined
+                        && notice.fromBotId !== undefined
+                        && notice.toBotId !== undefined ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={disablingPolicies.has(`lock:${notice.fromBotId}->${notice.toBotId}`)}
+                          style={styles.attentionDisableBtn}
+                          data-attention-lock-pair={`${notice.fromBotId}->${notice.toBotId}`}
+                          onClick={() => { handleLockPairRequireApproval(notice.fromBotId!, notice.toBotId!) }}
+                        >
+                          {t('attentionLockPair')}
                         </Button>
                       ) : null}
                     </div>

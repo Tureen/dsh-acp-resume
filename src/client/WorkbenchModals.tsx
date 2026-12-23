@@ -2413,6 +2413,7 @@ export interface GroupSettingsModalProps {
     readonly name: string
     readonly defaultCwd: string | null
     readonly hostChatId?: string
+    readonly handoffDefaultMode?: import('./face.ts').PanelGroupHandoffDefaultMode
     readonly maxAutoHops?: number
     readonly handoffPolicies?: readonly PanelGroupHandoffPolicy[]
     readonly groupRules?: string | null
@@ -2445,9 +2446,11 @@ export function GroupSettingsModal({
   const [name, setName] = useState('')
   const [cwd, setCwd] = useState<string | undefined>(undefined)
   const [hostChatId, setHostChatId] = useState<string | undefined>(undefined)
+  const [handoffDefaultMode, setHandoffDefaultMode] = useState<'manual' | 'auto'>('manual')
   const [policies, setPolicies] = useState<readonly PanelGroupHandoffPolicy[]>([])
   const [policyFromBotId, setPolicyFromBotId] = useState('')
   const [policyToBotId, setPolicyToBotId] = useState('')
+  const [unlimitedHops, setUnlimitedHops] = useState(false)
   const [groupMaxHops, setGroupMaxHops] = useState(3)
   const [groupRules, setGroupRules] = useState('')
   const [busy, setBusy] = useState(false)
@@ -2478,9 +2481,17 @@ export function GroupSettingsModal({
     setName(group.name)
     setCwd(group.defaultCwd)
     setHostChatId(group.hostChatId)
-    setPolicies((group.handoffPolicies ?? []).filter(p => p.enabled && p.mode === 'auto-when-viewing'))
-    const initialMaxHops = group.maxAutoHops ?? 3
-    setGroupMaxHops(Math.min(6, Math.max(1, Math.round(initialMaxHops))))
+    const initialDefaultMode: 'manual' | 'auto' = group.handoffDefaultMode === 'auto' ? 'auto' : 'manual'
+    setHandoffDefaultMode(initialDefaultMode)
+    setPolicies((group.handoffPolicies ?? []).filter(p => p.enabled))
+    const initialMaxHops = group.maxAutoHops ?? (initialDefaultMode === 'auto' ? 0 : 3)
+    if (initialMaxHops === 0) {
+      setUnlimitedHops(true)
+      setGroupMaxHops(3)
+    } else {
+      setUnlimitedHops(false)
+      setGroupMaxHops(Math.min(20, Math.max(1, Math.round(initialMaxHops))))
+    }
     setGroupRules(group.groupRules ?? '')
     setError(undefined)
     setConfirmDelete(false)
@@ -2496,24 +2507,46 @@ export function GroupSettingsModal({
       setPolicyToBotId('')
       return
     }
-    setPolicyFromBotId(prev => (memberBots.some(b => b.botId === prev) ? prev : memberBots[0]!.botId))
-    setPolicyToBotId(prev => {
-      const fromId = memberBots.some(b => b.botId === policyFromBotId) ? policyFromBotId : memberBots[0]!.botId
-      if (prev !== '' && prev !== fromId && memberBots.some(b => b.botId === prev)) return prev
-      return memberBots.find(b => b.botId !== fromId)?.botId ?? ''
+    setPolicyFromBotId(prev => {
+      if (handoffDefaultMode === 'auto' && prev === '*') return '*'
+      if (memberBots.some(b => b.botId === prev)) return prev
+      return handoffDefaultMode === 'auto' ? '*' : memberBots[0]!.botId
     })
-  }, [memberBots, open, policyFromBotId])
+    setPolicyToBotId(prev => {
+      const effectiveFrom = handoffDefaultMode === 'auto' && policyFromBotId === '*'
+        ? '*'
+        : memberBots.some(b => b.botId === policyFromBotId)
+          ? policyFromBotId
+          : (handoffDefaultMode === 'auto' ? '*' : memberBots[0]!.botId)
+      if (prev !== '' && prev !== effectiveFrom && memberBots.some(b => b.botId === prev)) return prev
+      return memberBots.find(b => b.botId !== effectiveFrom)?.botId ?? ''
+    })
+  }, [handoffDefaultMode, memberBots, open, policyFromBotId])
+
+  const handleSwitchDefaultMode = useCallback((nextMode: 'manual' | 'auto') => {
+    setHandoffDefaultMode(nextMode)
+    if (nextMode === 'auto') {
+      if (group?.maxAutoHops === undefined) setUnlimitedHops(true)
+      setPolicyFromBotId('*')
+    } else {
+      if (group?.maxAutoHops === undefined) setUnlimitedHops(false)
+      setPolicyFromBotId(prev => (prev === '*' ? (memberBots[0]?.botId ?? '') : prev))
+    }
+  }, [group?.maxAutoHops, memberBots])
 
   const handleAddPolicy = useCallback(() => {
     if (policyFromBotId === '' || policyToBotId === '' || policyFromBotId === policyToBotId) return
-    const clampedHops = Math.min(6, Math.max(1, Math.round(groupMaxHops)))
+    const nextMode: PanelGroupHandoffPolicy['mode'] = handoffDefaultMode === 'auto' ? 'require-approval' : 'auto-when-viewing'
+    const effectiveHops = unlimitedHops ? 0 : Math.min(20, Math.max(1, Math.round(groupMaxHops)))
     setPolicies(prev => {
       const nextItem: PanelGroupHandoffPolicy = {
-        id: `pol-${policyFromBotId}-${policyToBotId}`,
+        id: nextMode === 'require-approval'
+          ? `pol-req-${policyFromBotId === '*' ? 'any' : policyFromBotId}-${policyToBotId}`
+          : `pol-${policyFromBotId}-${policyToBotId}`,
         fromBotId: policyFromBotId,
         toBotId: policyToBotId,
-        mode: 'auto-when-viewing',
-        maxAutoHops: clampedHops,
+        mode: nextMode,
+        ...(nextMode === 'require-approval' ? {} : { maxAutoHops: effectiveHops }),
         enabled: true,
       }
       const idx = prev.findIndex(p => p.fromBotId === policyFromBotId && p.toBotId === policyToBotId)
@@ -2522,7 +2555,7 @@ export function GroupSettingsModal({
       }
       return [...prev, nextItem]
     })
-  }, [groupMaxHops, policyFromBotId, policyToBotId])
+  }, [groupMaxHops, handoffDefaultMode, policyFromBotId, policyToBotId, unlimitedHops])
 
   const handleDeletePolicy = useCallback((policyId: string) => {
     setPolicies(prev => prev.filter(p => p.id !== policyId))
@@ -2551,24 +2584,28 @@ export function GroupSettingsModal({
     try {
       const validHost = hostChatId !== undefined && memberChats.some(m => m.chatId === hostChatId) ? hostChatId : undefined
       const validBotIds = new Set(memberBots.map(b => b.botId))
-      const clampedGroupHops = Math.min(6, Math.max(1, Math.round(groupMaxHops)))
+      const effectiveGroupHops = unlimitedHops ? 0 : Math.min(20, Math.max(1, Math.round(groupMaxHops)))
       const validPolicies = policies
-        .filter(p => validBotIds.has(p.fromBotId) && validBotIds.has(p.toBotId) && p.fromBotId !== p.toBotId)
-        .map(p => ({ ...p, maxAutoHops: clampedGroupHops }))
+        .filter(p => (p.fromBotId === '*' || validBotIds.has(p.fromBotId)) && validBotIds.has(p.toBotId) && p.fromBotId !== p.toBotId)
+        .map(p => (p.mode === 'require-approval' ? { ...p } : { ...p, maxAutoHops: effectiveGroupHops }))
       const prevPolicies = group.handoffPolicies ?? []
       const policiesChanged = validPolicies.length !== prevPolicies.length
         || validPolicies.some((p, i) => {
           const o = prevPolicies[i]
           return o === undefined || o.id !== p.id || o.fromBotId !== p.fromBotId || o.toBotId !== p.toBotId || o.mode !== p.mode || o.maxAutoHops !== p.maxAutoHops || o.enabled !== p.enabled
         })
-      const maxHopsChanged = clampedGroupHops !== (group.maxAutoHops ?? 3)
+      const prevDefaultMode: 'manual' | 'auto' = group.handoffDefaultMode === 'auto' ? 'auto' : 'manual'
+      const defaultModeChanged = handoffDefaultMode !== prevDefaultMode
+      const prevEffectiveHops = group.maxAutoHops ?? (prevDefaultMode === 'auto' ? 0 : 3)
+      const maxHopsChanged = effectiveGroupHops !== prevEffectiveHops
       const prevRules = (group.groupRules ?? '').replace(/\r\n/g, '\n').trim()
       const rulesChanged = trimmedRules !== prevRules
       await onUpdate(group.id, {
         name: trimmed,
         defaultCwd: cwd ?? null,
         ...(validHost === undefined ? {} : { hostChatId: validHost }),
-        ...(maxHopsChanged || policiesChanged ? { maxAutoHops: clampedGroupHops } : {}),
+        ...(defaultModeChanged ? { handoffDefaultMode } : {}),
+        ...(maxHopsChanged || policiesChanged || defaultModeChanged ? { maxAutoHops: effectiveGroupHops } : {}),
         ...(policiesChanged ? { handoffPolicies: validPolicies } : {}),
         ...(rulesChanged ? { groupRules: trimmedRules === '' ? null : trimmedRules } : {}),
       })
@@ -2578,7 +2615,7 @@ export function GroupSettingsModal({
     } finally {
       setBusy(false)
     }
-  }, [cwd, group, groupMaxHops, groupRules, hostChatId, memberBots, memberChats, name, onClose, onUpdate, policies, t])
+  }, [cwd, group, groupMaxHops, groupRules, handoffDefaultMode, hostChatId, memberBots, memberChats, name, onClose, onUpdate, policies, t, unlimitedHops])
 
   const handleDelete = useCallback(async () => {
     if (group === undefined) return
@@ -2840,9 +2877,37 @@ export function GroupSettingsModal({
           <div style={styles.field} data-group-policy-section="">
             <div style={styles.labelRow}>
               <span style={styles.label}>{t('groupPolicySectionHeading')}</span>
-              <Tag tone="neutral">{t('groupPolicyModeBadge')}</Tag>
+              <Tag tone={handoffDefaultMode === 'auto' ? 'info' : 'neutral'}>
+                {t(handoffDefaultMode === 'auto' ? 'groupPolicyModeBadgeAutoAll' : 'groupPolicyModeBadge')}
+              </Tag>
             </div>
-            <p style={styles.hint}>{t('groupPolicySectionHint')}</p>
+            <div
+              role="radiogroup"
+              aria-label={t('groupPolicySectionHeading')}
+              data-group-policy-default-mode-group=""
+              style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}
+            >
+              {(['manual', 'auto'] as const).map(modeOpt => {
+                const active = handoffDefaultMode === modeOpt
+                return (
+                  <Button
+                    key={modeOpt}
+                    size="sm"
+                    variant={active ? 'primary' : 'outline'}
+                    role="radio"
+                    aria-checked={active}
+                    disabled={busy}
+                    data-group-policy-default-mode={modeOpt}
+                    onClick={() => { handleSwitchDefaultMode(modeOpt) }}
+                  >
+                    {t(modeOpt === 'auto' ? 'groupPolicyDefaultModeAuto' : 'groupPolicyDefaultModeManual')}
+                  </Button>
+                )
+              })}
+            </div>
+            <p style={styles.hint}>
+              {t(handoffDefaultMode === 'auto' ? 'groupPolicySectionHintAutoAll' : 'groupPolicySectionHint')}
+            </p>
             {memberBots.length >= 2 ? (
               <div
                 data-group-policy-budget-row=""
@@ -2851,40 +2916,60 @@ export function GroupSettingsModal({
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   gap: 10,
+                  flexWrap: 'wrap',
                   padding: '6px 10px',
                   borderRadius: 8,
                   border: '0.5px solid var(--dsw-alias-border-l2)',
                   background: 'var(--dsw-alias-bg-layer-1)',
                 }}
               >
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 10, fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-secondary)', flex: '1 1 auto' }}>
-                  <span data-group-policy-hops-label="">{t('groupPolicyMaxHopsLabel', { count: groupMaxHops })}</span>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-primary)', cursor: 'pointer', flex: 'none' }}>
                   <input
-                    type="range"
-                    min={1}
-                    max={6}
-                    step={1}
-                    value={groupMaxHops}
+                    type="checkbox"
+                    checked={unlimitedHops}
                     disabled={busy}
-                    data-group-policy-max-hops=""
-                    onChange={e => { setGroupMaxHops(Number(e.target.value)) }}
-                    style={{ flex: '0 1 116px', accentColor: 'var(--dsw-alias-brand-primary)' }}
+                    data-group-policy-unlimited=""
+                    onChange={e => { setUnlimitedHops(e.target.checked) }}
+                    style={{ margin: 0, accentColor: 'var(--dsw-alias-brand-primary)' }}
                   />
+                  <span>{t('groupPolicyUnlimitedToggle')}</span>
                 </label>
+                {unlimitedHops ? (
+                  <span data-group-policy-hops-label="" style={{ fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-secondary)' }}>
+                    {t('groupPolicyUnlimitedLabel')}
+                  </span>
+                ) : (
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 10, fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-secondary)', flex: '1 1 auto', justifyContent: 'flex-end' }}>
+                    <span data-group-policy-hops-label="">{t('groupPolicyMaxHopsLabel', { count: groupMaxHops })}</span>
+                    <input
+                      type="range"
+                      min={1}
+                      max={20}
+                      step={1}
+                      value={groupMaxHops}
+                      disabled={busy}
+                      data-group-policy-max-hops=""
+                      onChange={e => { setGroupMaxHops(Number(e.target.value)) }}
+                      style={{ flex: '0 1 116px', accentColor: 'var(--dsw-alias-brand-primary)' }}
+                    />
+                  </label>
+                )}
               </div>
             ) : null}
             {policies.length === 0 ? (
-              <p style={styles.hint} data-group-policy-empty="">{t('groupPolicyEmpty')}</p>
+              <p style={styles.hint} data-group-policy-empty="">
+                {t(handoffDefaultMode === 'auto' ? 'groupPolicyEmptyAutoAll' : 'groupPolicyEmpty')}
+              </p>
             ) : (
               <div style={styles.memberList} data-group-policy-list="">
                 {policies.map(pol => (
                   <PanelCard key={pol.id} style={styles.memberRow} data-group-policy-row={pol.id}>
                     <span style={styles.memberInfo}>
                       <span style={styles.memberName}>
-                        {botNameById.get(pol.fromBotId) ?? pol.fromBotId} → {botNameById.get(pol.toBotId) ?? pol.toBotId}
+                        {pol.fromBotId === '*' ? t('groupPolicyAnyMember') : (botNameById.get(pol.fromBotId) ?? pol.fromBotId)} → {botNameById.get(pol.toBotId) ?? pol.toBotId}
                       </span>
                       <span style={styles.memberCwd}>
-                        {t('groupPolicyModeBadge')}
+                        {t(pol.mode === 'require-approval' ? 'groupPolicyModeBadgeRequireApproval' : 'groupPolicyModeBadge')}
                       </span>
                     </span>
                     <Button
@@ -2941,6 +3026,9 @@ export function GroupSettingsModal({
                     padding: '0 8px',
                   }}
                 >
+                  {handoffDefaultMode === 'auto' ? (
+                    <option value="*">{t('groupPolicyAnyMember')}</option>
+                  ) : null}
                   {memberBots.map(b => (
                     <option key={b.botId} value={b.botId}>{b.name}</option>
                   ))}
@@ -2977,7 +3065,7 @@ export function GroupSettingsModal({
                   data-group-policy-add=""
                   onClick={handleAddPolicy}
                 >
-                  {t('groupPolicyAddBtn')}
+                  {t(handoffDefaultMode === 'auto' ? 'groupPolicyAddBlockBtn' : 'groupPolicyAddBtn')}
                 </Button>
               </div>
             )}

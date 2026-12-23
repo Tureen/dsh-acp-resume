@@ -461,7 +461,7 @@ describe('D185 · Human Checkpoint Reset for Auto-Handoff Hops & Cycle Window', 
     }
   })
 
-  it('③ Concurrent tasks isolation: manually approving T-2 (D→E) NEVER resets T-1 cycle window (C→A on T-1 still blocked as loop-detected)', async () => {
+  it('③ Concurrent tasks isolation: manually approving T-2 (D→E) NEVER resets T-1 cycle window (4th A→B on T-1 still blocked as loop-detected)', async () => {
     const dir = makeTempDir('d185-concurrent-')
     let grantA: { url: string; token: string } | undefined
     let grantB: { url: string; token: string } | undefined
@@ -471,22 +471,31 @@ describe('D185 · Human Checkpoint Reset for Auto-Handoff Hops & Cycle Window', 
     let sidB = ''
     let sidC = ''
     let sidD = ''
-    let releaseC: (() => void) | undefined
+    let aRound = 0
+    let releaseA4: (() => void) | undefined
     let t1Id = ''
     let t2Id = ''
 
     const { pool, bridge } = makePoolWithBridge(dir, async (sid) => {
       if (sid === sidA) {
-        expect((await mcpCall(grantA!.url, grantA!.token, 'propose_handoff', { target: 'BotB', summary: 'T1 A→B', context: 'T1', taskId: t1Id })).isError).toBe(false)
-        return { output: 'A 提交 T1', stopReason: 'completed' }
+        aRound += 1
+        if (aRound === 4) {
+          await new Promise<void>(resolve => { releaseA4 = resolve })
+        }
+        expect((await mcpCall(grantA!.url, grantA!.token, 'propose_handoff', {
+          target: 'BotB',
+          summary: `T1 A→B 第${aRound}次`,
+          context: `T1 round ${aRound}`,
+          taskId: t1Id,
+        })).isError).toBe(false)
+        return { output: `A 提交 T1 第${aRound}轮`, stopReason: 'completed' }
       }
       if (sid === sidB) {
         expect((await mcpCall(grantB!.url, grantB!.token, 'propose_handoff', { target: 'BotC', summary: 'T1 B→C', context: 'T1', taskId: t1Id })).isError).toBe(false)
         return { output: 'B 转交 T1 给 C', stopReason: 'completed' }
       }
       if (sid === sidC) {
-        await new Promise<void>(resolve => { releaseC = resolve })
-        expect((await mcpCall(grantC!.url, grantC!.token, 'propose_handoff', { target: 'BotA', summary: 'T1 C→A', context: 'T1 成环退回', taskId: t1Id })).isError).toBe(false)
+        expect((await mcpCall(grantC!.url, grantC!.token, 'propose_handoff', { target: 'BotA', summary: 'T1 C→A', context: 'T1 返工退回', taskId: t1Id })).isError).toBe(false)
         return { output: 'C 退回 T1 给 A', stopReason: 'completed' }
       }
       if (sid === sidD) {
@@ -524,7 +533,7 @@ describe('D185 · Human Checkpoint Reset for Auto-Handoff Hops & Cycle Window', 
         ],
       })
       pool.updateGroup(group.id, {
-        maxAutoHops: 4,
+        maxAutoHops: 0,
         handoffPolicies: [
           { id: 'p-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', enabled: true },
           { id: 'p-bc', fromBotId: botB.id, toBotId: botC.id, mode: 'auto-when-viewing', enabled: true },
@@ -542,21 +551,21 @@ describe('D185 · Human Checkpoint Reset for Auto-Handoff Hops & Cycle Window', 
       t1Id = tasks.find(t => t.title === '任务T1')!.id
       t2Id = tasks.find(t => t.title === '任务T2')!.id
 
-      // Single user post wakes both BotA (T-1: A→B→C) and BotD (T-2: D→E)
+      // Single user post wakes both BotA (T-1: runs 3 rounds A→B→C→A and pauses before 4th A→B) and BotD (T-2: D→E)
       await Promise.all(pool.postToGroupRoom(group.id, '@BotA 做任务1；@BotD 做任务2').wakes)
       await waitFor(() => {
-        expect(releaseC).toBeDefined()
+        expect(releaseA4).toBeDefined()
         expect(pool.getGroupDomain(group.id).handoffs.some(h => h.state === 'pending' && h.summary === 'T2 D→E')).toBe(true)
-      }, { timeout: 3_000 })
+      }, { timeout: 4_000 })
 
       // Human manually approves T-2 (D→E)
       const pendingT2 = pool.getGroupDomain(group.id).handoffs.find(h => h.summary === 'T2 D→E')!
       await pool.approveGroupHandoff({ groupId: group.id, targetChatId: stE.chatId, handoffId: pendingT2.handoffId }).wake
 
-      // Release BotC on T-1 -> proposes C→A on T-1 (even though p-ca is auto!) -> MUST STILL STOP as loop-detected!
-      releaseC!()
+      // Release BotA on T-1 -> proposes 4th A→B on T-1 (even though p-ab is auto!) -> MUST STILL STOP as loop-detected!
+      releaseA4!()
       await waitFor(() => {
-        const pendingT1 = pool.getGroupDomain(group.id).handoffs.find(h => h.summary === 'T1 C→A')
+        const pendingT1 = pool.getGroupDomain(group.id).handoffs.find(h => h.summary === 'T1 A→B 第4次')
         expect(pendingT1).toBeDefined()
         expect(pendingT1!.state).toBe('pending')
         expect(pendingT1!.autoReason).toBe('loop-detected')

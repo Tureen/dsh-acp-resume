@@ -9501,6 +9501,7 @@ export function GroupRoomView({
             onFocusReplyUserAsk={handleFocusReplyUserAsk}
             onDismissUserAsk={onDismissUserAsk === undefined ? undefined : handleDismissUserAsk}
             onWakeTaskMember={onWakeTaskMember === undefined ? undefined : handleWakeTaskMember}
+            groupDefaultMode={activeGroup.handoffDefaultMode}
             groupPolicies={activeGroup.handoffPolicies}
             groupRules={activeGroup.groupRules}
             groupDefaultCwd={activeGroup.defaultCwd}

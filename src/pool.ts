@@ -81,10 +81,13 @@ import {
   generateEntityId,
   generateFenceNonce,
   generateHandoffId,
+  GROUP_DEFAULT_AUTO_POLICY_ID,
+  GROUP_HANDOFF_POLICY_ANY_BOT,
   GROUP_HANDOFF_TTL_MS,
   GROUP_MAX_AUTO_HOPS_DEFAULT,
   GROUP_MAX_AUTO_HOPS_MAX,
   GROUP_MAX_AUTO_HOPS_MIN,
+  GROUP_MAX_AUTO_HOPS_UNLIMITED,
   GROUP_MAX_CONCURRENT_WAKES,
   GROUP_POST_MAX_CHARS,
   GROUP_ROLE_HINT_MAX_CHARS,
@@ -122,6 +125,7 @@ import {
   type GroupDomainToolResult,
   type GroupHandoffBoardCurrent,
   type GroupHandoffChainStep,
+  type GroupHandoffDefaultMode,
   type GroupHandoffMeta,
   type GroupHandoffPolicy,
   type GroupHandoffPolicyMode,
@@ -235,7 +239,9 @@ export interface UpdateGroupInput {
   readonly name?: string
   readonly defaultCwd?: string | null
   readonly hostChatId?: string
-  /** Group-level consecutive automatic handoff hop budget (1–6, default 3, D186; owner-editable only). */
+  /** Group-level default handoff approval mode (`'manual'` whitelist vs `'auto'` blacklist auto-all, D199; owner-editable only). */
+  readonly handoffDefaultMode?: GroupHandoffDefaultMode
+  /** Group-level consecutive automatic handoff hop budget (`0` = unlimited, or `1–20`; D186 / D199; owner-editable only). */
   readonly maxAutoHops?: number
   /** Ordered-pair handoff approval policies (`fromBotId -> toBotId`, D132 / D174; owner-editable only). */
   readonly handoffPolicies?: readonly GroupHandoffPolicy[]
@@ -1310,8 +1316,14 @@ function sanitizeGroupRecord(raw: unknown): { readonly record?: GroupRecord; rea
   const hostChatId = typeof rec['hostChatId'] === 'string' && rec['hostChatId'].trim() !== '' ? rec['hostChatId'] : undefined
   const rawRev = rec['revision']
   const revision = typeof rawRev === 'number' && Number.isSafeInteger(rawRev) && rawRev >= 0 ? rawRev : undefined
+  const rawDefaultMode = rec['handoffDefaultMode']
+  const handoffDefaultMode: GroupHandoffDefaultMode | undefined = rawDefaultMode === 'auto' || rawDefaultMode === 'manual'
+    ? rawDefaultMode
+    : undefined
   const rawMaxHops = rec['maxAutoHops']
-  const maxAutoHops = typeof rawMaxHops === 'number' && Number.isSafeInteger(rawMaxHops) && rawMaxHops >= GROUP_MAX_AUTO_HOPS_MIN && rawMaxHops <= GROUP_MAX_AUTO_HOPS_MAX
+  const maxAutoHops = typeof rawMaxHops === 'number'
+    && Number.isSafeInteger(rawMaxHops)
+    && (rawMaxHops === GROUP_MAX_AUTO_HOPS_UNLIMITED || (rawMaxHops >= GROUP_MAX_AUTO_HOPS_MIN && rawMaxHops <= GROUP_MAX_AUTO_HOPS_MAX))
     ? rawMaxHops
     : undefined
   const handoffPolicies = sanitizeGroupHandoffPolicies(rec['handoffPolicies'])
@@ -1330,6 +1342,7 @@ function sanitizeGroupRecord(raw: unknown): { readonly record?: GroupRecord; rea
       ...(defaultCwd === undefined ? {} : { defaultCwd }),
       ...(hostChatId === undefined ? {} : { hostChatId }),
       ...(revision === undefined ? {} : { revision }),
+      ...(handoffDefaultMode === undefined ? {} : { handoffDefaultMode }),
       ...(maxAutoHops === undefined ? {} : { maxAutoHops }),
       ...(handoffPolicies === undefined ? {} : { handoffPolicies }),
       ...(groupRules === undefined ? {} : { groupRules }),
@@ -1352,7 +1365,10 @@ function sanitizeGroupHandoffPolicies(raw: unknown): readonly GroupHandoffPolicy
     if (typeof item !== 'object' || item === null || Array.isArray(item)) continue
     const rec = item as Record<string, unknown>
     const id = typeof rec['id'] === 'string' && rec['id'].trim() !== '' ? rec['id'].trim() : undefined
-    const fromBotId = typeof rec['fromBotId'] === 'string' && SAFE_ENTITY_ID_PATTERN.test(rec['fromBotId']) ? rec['fromBotId'] : undefined
+    const fromBotId = typeof rec['fromBotId'] === 'string'
+      && (rec['fromBotId'] === GROUP_HANDOFF_POLICY_ANY_BOT || SAFE_ENTITY_ID_PATTERN.test(rec['fromBotId']))
+      ? rec['fromBotId']
+      : undefined
     const toBotId = typeof rec['toBotId'] === 'string' && SAFE_ENTITY_ID_PATTERN.test(rec['toBotId']) ? rec['toBotId'] : undefined
     const mode = typeof rec['mode'] === 'string' && VALID_HANDOFF_POLICY_MODES.has(rec['mode'] as GroupHandoffPolicyMode)
       ? rec['mode'] as GroupHandoffPolicyMode
@@ -1363,7 +1379,9 @@ function sanitizeGroupHandoffPolicies(raw: unknown): readonly GroupHandoffPolicy
     const allowedKinds = Array.isArray(rec['allowedKinds'])
       ? rec['allowedKinds'].filter((k): k is string => typeof k === 'string' && k.trim() !== '').slice(0, 16)
       : undefined
-    const maxAutoHops = typeof rec['maxAutoHops'] === 'number' && Number.isSafeInteger(rec['maxAutoHops']) && rec['maxAutoHops'] >= 1 && rec['maxAutoHops'] <= 8
+    const maxAutoHops = typeof rec['maxAutoHops'] === 'number'
+      && Number.isSafeInteger(rec['maxAutoHops'])
+      && (rec['maxAutoHops'] === GROUP_MAX_AUTO_HOPS_UNLIMITED || (rec['maxAutoHops'] >= GROUP_MAX_AUTO_HOPS_MIN && rec['maxAutoHops'] <= GROUP_MAX_AUTO_HOPS_MAX))
       ? rec['maxAutoHops']
       : undefined
     const createdAt = typeof rec['createdAt'] === 'number' && Number.isFinite(rec['createdAt']) && rec['createdAt'] > 0
@@ -4487,15 +4505,21 @@ export class AcpSessionPool {
       }
       hostChatId = trimmed
     }
+    let handoffDefaultMode = existing.handoffDefaultMode
+    if (patch.handoffDefaultMode !== undefined) {
+      if (patch.handoffDefaultMode !== 'manual' && patch.handoffDefaultMode !== 'auto') {
+        throw new Error('acp-resume: handoffDefaultMode must be manual or auto')
+      }
+      handoffDefaultMode = patch.handoffDefaultMode
+    }
     let groupMaxAutoHops = existing.maxAutoHops
     if (patch.maxAutoHops !== undefined) {
-      if (
-        typeof patch.maxAutoHops !== 'number'
-        || !Number.isSafeInteger(patch.maxAutoHops)
-        || patch.maxAutoHops < GROUP_MAX_AUTO_HOPS_MIN
-        || patch.maxAutoHops > GROUP_MAX_AUTO_HOPS_MAX
-      ) {
-        throw new Error(`acp-resume: maxAutoHops must be an integer between ${GROUP_MAX_AUTO_HOPS_MIN} and ${GROUP_MAX_AUTO_HOPS_MAX}`)
+      const validHop = typeof patch.maxAutoHops === 'number'
+        && Number.isSafeInteger(patch.maxAutoHops)
+        && (patch.maxAutoHops === GROUP_MAX_AUTO_HOPS_UNLIMITED
+          || (patch.maxAutoHops >= GROUP_MAX_AUTO_HOPS_MIN && patch.maxAutoHops <= GROUP_MAX_AUTO_HOPS_MAX))
+      if (!validHop) {
+        throw new Error(`acp-resume: maxAutoHops must be 0 (unlimited) or an integer between ${GROUP_MAX_AUTO_HOPS_MIN} and ${GROUP_MAX_AUTO_HOPS_MAX}`)
       }
       groupMaxAutoHops = patch.maxAutoHops
     }
@@ -4511,7 +4535,7 @@ export class AcpSessionPool {
       }
       const existingActivePolicyByPair = new Map<string, GroupHandoffPolicy>()
       for (const oldPol of existing.handoffPolicies ?? []) {
-        if (oldPol.enabled && oldPol.mode === 'auto-when-viewing') {
+        if (oldPol.enabled && oldPol.mode !== 'require-approval') {
           existingActivePolicyByPair.set(`${oldPol.fromBotId}->${oldPol.toBotId}`, oldPol)
         }
       }
@@ -4533,34 +4557,45 @@ export class AcpSessionPool {
         }
         const fromBotId = typeof rawPol.fromBotId === 'string' ? rawPol.fromBotId.trim() : ''
         const toBotId = typeof rawPol.toBotId === 'string' ? rawPol.toBotId.trim() : ''
-        if (fromBotId === '' || toBotId === '' || !SAFE_ENTITY_ID_PATTERN.test(fromBotId) || !SAFE_ENTITY_ID_PATTERN.test(toBotId)) {
+        const isWildcardFrom = fromBotId === GROUP_HANDOFF_POLICY_ANY_BOT
+        if (
+          fromBotId === ''
+          || toBotId === ''
+          || (!isWildcardFrom && !SAFE_ENTITY_ID_PATTERN.test(fromBotId))
+          || !SAFE_ENTITY_ID_PATTERN.test(toBotId)
+        ) {
           throw new Error('acp-resume: handoff policy fromBotId and toBotId must be valid bot IDs')
         }
-        if (fromBotId === toBotId) {
+        if (!isWildcardFrom && fromBotId === toBotId) {
           throw new Error('acp-resume: handoff policy cannot target the same Bot')
         }
-        if (!memberBotIds.has(fromBotId) || !memberBotIds.has(toBotId)) {
+        if ((!isWildcardFrom && !memberBotIds.has(fromBotId)) || !memberBotIds.has(toBotId)) {
           throw new Error('acp-resume: handoff policy Bots must both be current members of the group')
         }
-        const mode = rawPol.mode === 'require-approval' ? 'require-approval' : 'auto-when-viewing'
-        if (rawPol.mode !== 'auto-when-viewing' && rawPol.mode !== 'require-approval') {
-          throw new Error('acp-resume: handoff policy mode must be auto-when-viewing or require-approval')
+        if (rawPol.mode !== 'auto-when-viewing' && rawPol.mode !== 'auto' && rawPol.mode !== 'require-approval') {
+          throw new Error('acp-resume: handoff policy mode must be auto-when-viewing, auto, or require-approval')
         }
+        const mode: GroupHandoffPolicyMode = rawPol.mode === 'require-approval' ? 'require-approval' : 'auto-when-viewing'
         const pairKey = `${fromBotId}->${toBotId}`
         if (seenPairs.has(pairKey)) continue
         seenPairs.add(pairKey)
         const rawMax = rawPol.maxAutoHops
-        const maxAutoHops = rawMax === undefined
-          ? (groupMaxAutoHops ?? GROUP_MAX_AUTO_HOPS_DEFAULT)
-          : (typeof rawMax === 'number' && Number.isSafeInteger(rawMax) && rawMax >= GROUP_MAX_AUTO_HOPS_MIN && rawMax <= GROUP_MAX_AUTO_HOPS_MAX
-              ? rawMax
-              : (() => { throw new Error(`acp-resume: maxAutoHops must be an integer between ${GROUP_MAX_AUTO_HOPS_MIN} and ${GROUP_MAX_AUTO_HOPS_MAX}`) })())
+        const defaultHopForPolicy = groupMaxAutoHops ?? (handoffDefaultMode === 'auto' ? GROUP_MAX_AUTO_HOPS_UNLIMITED : GROUP_MAX_AUTO_HOPS_DEFAULT)
+        const maxAutoHops = mode === 'require-approval'
+          ? undefined
+          : rawMax === undefined
+            ? defaultHopForPolicy
+            : (typeof rawMax === 'number'
+                && Number.isSafeInteger(rawMax)
+                && (rawMax === GROUP_MAX_AUTO_HOPS_UNLIMITED || (rawMax >= GROUP_MAX_AUTO_HOPS_MIN && rawMax <= GROUP_MAX_AUTO_HOPS_MAX))
+                ? rawMax
+                : (() => { throw new Error(`acp-resume: maxAutoHops must be 0 (unlimited) or an integer between ${GROUP_MAX_AUTO_HOPS_MIN} and ${GROUP_MAX_AUTO_HOPS_MAX}`) })())
         const id = typeof rawPol.id === 'string' && rawPol.id.trim() !== ''
           ? rawPol.id.trim().slice(0, 80)
-          : `pol-${fromBotId}-${toBotId}`
+          : `pol-${isWildcardFrom ? 'any' : fromBotId}-${toBotId}`
         const enabled = rawPol.enabled !== false
         const prevActive = existingActivePolicyByPair.get(pairKey)
-        const createdAt = mode === 'auto-when-viewing' && enabled
+        const createdAt = mode !== 'require-approval' && enabled
           ? (prevActive !== undefined ? prevActive.createdAt : resolveActivatedAt())
           : (typeof rawPol.createdAt === 'number' && Number.isFinite(rawPol.createdAt) ? rawPol.createdAt : undefined)
         nextPolicies.push({
@@ -4568,7 +4603,7 @@ export class AcpSessionPool {
           fromBotId,
           toBotId,
           mode,
-          maxAutoHops,
+          ...(maxAutoHops === undefined ? {} : { maxAutoHops }),
           enabled,
           ...(createdAt === undefined ? {} : { createdAt }),
         })
@@ -4609,6 +4644,7 @@ export class AcpSessionPool {
       name,
       ...(defaultCwd === undefined ? {} : { defaultCwd }),
       ...(hostChatId === undefined ? {} : { hostChatId }),
+      ...(handoffDefaultMode === undefined ? {} : { handoffDefaultMode }),
       ...(groupMaxAutoHops === undefined ? {} : { maxAutoHops: groupMaxAutoHops }),
       ...(handoffPolicies === undefined ? {} : { handoffPolicies }),
       ...(groupRules === undefined ? {} : { groupRules }),
@@ -8419,7 +8455,9 @@ export class AcpSessionPool {
         : 0
       const baseAutoHops = isPolicyApproved ? Math.max(matchedHandoff?.hopCount ?? 0, priorAutoHops) : 0
       const policyHops = isPolicyApproved ? baseAutoHops + 1 : undefined
-      const policyMaxHops = isPolicyApproved ? (input.maxAutoHops ?? group.maxAutoHops ?? GROUP_MAX_AUTO_HOPS_DEFAULT) : undefined
+      const policyMaxHops = isPolicyApproved
+        ? (input.maxAutoHops ?? group.maxAutoHops ?? (group.handoffDefaultMode === 'auto' ? GROUP_MAX_AUTO_HOPS_UNLIMITED : GROUP_MAX_AUTO_HOPS_DEFAULT))
+        : undefined
       const handoffMeta: GroupHandoffMeta = {
         handoffId: activeHandoffId,
         ...(sourceReply !== undefined ? { sourceReplySeq: sourceReply.seq } : {}),
@@ -8434,8 +8472,11 @@ export class AcpSessionPool {
         ...(policyMaxHops !== undefined ? { maxAutoHops: policyMaxHops } : {}),
       }
 
+      const policyHopBadge = policyMaxHops === GROUP_MAX_AUTO_HOPS_UNLIMITED
+        ? `第 ${policyHops} 跳`
+        : `第 ${policyHops}/${policyMaxHops} 跳`
       const postDisplayText = isPolicyApproved
-        ? `已按策略自动交接：${sourceName ?? '成员'} → ${targetPeer.name}（第 ${policyHops}/${policyMaxHops} 跳）${intentText !== '' ? `：${clipLabel(intentText, 48)}` : ''}`
+        ? `已按策略自动交接：${sourceName ?? '成员'} → ${targetPeer.name}（${policyHopBadge}）${intentText !== '' ? `：${clipLabel(intentText, 48)}` : ''}`
         : sourceReply !== undefined
           ? (intentText !== '' ? `→ 已交接给 ${targetPeer.name}：${intentText}` : `→ 已交接给 ${targetPeer.name}`)
           : attachedTask !== undefined
@@ -9625,12 +9666,11 @@ export class AcpSessionPool {
     // (clearing the notice immediately on "关闭免批" and resetting counts when a pair is re-configured),
     // and surface target execution errors (`outcome === 'failed'`) as `auto-handoff-failed` instead of success.
     const effectiveHandoffs = reconciledHandoffs ?? this.reconcileGroupHandoffs(groupId)
-    const activePoliciesByPair = new Map<string, GroupHandoffPolicy>()
-    for (const p of group.handoffPolicies ?? []) {
-      if (p.enabled && p.mode === 'auto-when-viewing') {
-        activePoliciesByPair.set(`${p.fromBotId}->${p.toBotId}`, p)
-      }
-    }
+    const enabledPolicies = (group.handoffPolicies ?? []).filter(p => p.enabled)
+    const resolveEffectivePolicy = (fromBotId: string, toBotId: string): GroupHandoffPolicy | undefined =>
+      enabledPolicies.find(p => p.fromBotId === fromBotId && p.toBotId === toBotId)
+      ?? enabledPolicies.find(p => p.fromBotId === GROUP_HANDOFF_POLICY_ANY_BOT && p.toBotId === toBotId)
+    const isGroupDefaultAuto = group.handoffDefaultMode === 'auto'
     const autoAggByKey = new Map<string, {
       id: string
       at: number
@@ -9670,21 +9710,29 @@ export class AcpSessionPool {
       }
       if (fromBotId === undefined || toBotId === undefined) continue
       const pairKey = `${fromBotId}->${toBotId}`
-      const pol = activePoliciesByPair.get(pairKey)
-      if (pol === undefined) continue
-      if (pol.createdAt !== undefined && h.createdAt < pol.createdAt && h.updatedAt < pol.createdAt) {
+      const matched = resolveEffectivePolicy(fromBotId, toBotId)
+      if (matched?.mode === 'require-approval') continue
+      let effectivePolicyId: string
+      if (matched !== undefined) {
+        if (matched.createdAt !== undefined && h.createdAt < matched.createdAt && h.updatedAt < matched.createdAt) {
+          continue
+        }
+        effectivePolicyId = matched.id
+      } else if (isGroupDefaultAuto) {
+        effectivePolicyId = GROUP_DEFAULT_AUTO_POLICY_ID
+      } else {
         continue
       }
       const prev = autoAggByKey.get(pairKey)
       if (prev === undefined) {
         autoAggByKey.set(pairKey, {
-          id: `auto:${pol.id}`,
+          id: effectivePolicyId === GROUP_DEFAULT_AUTO_POLICY_ID ? `auto:default:${pairKey}` : `auto:${effectivePolicyId}`,
           at: h.updatedAt,
           authorName: route,
           summary: h.summary ?? h.intent,
           ...(h.approvedPostSeq === undefined ? {} : { postSeq: h.approvedPostSeq }),
           handoffId: h.handoffId,
-          policyId: pol.id,
+          policyId: effectivePolicyId,
           fromBotId,
           toBotId,
           count: 1,
@@ -9783,7 +9831,7 @@ export class AcpSessionPool {
       let walkedAutoHops = 0
       const walkedSeqs = new Set<number>()
       const walkedEdges: { readonly from?: string; readonly to: string }[] = []
-      while (cursorHandoff !== undefined && cursorHandoff.by === 'policy' && walkedAutoHops < 12) {
+      while (cursorHandoff !== undefined && cursorHandoff.by === 'policy' && walkedAutoHops < 64) {
         walkedAutoHops += 1
         if (cursorHandoff.fromChatId !== undefined) visited.add(cursorHandoff.fromChatId)
         visited.add(cursorHandoff.targetChatId)
@@ -9904,6 +9952,7 @@ export class AcpSessionPool {
         targetChatId: handoff.targetChatId,
         visitedChatIds: chainCtx.visitedChatIds,
         autoEdgeCounts: chainCtx.autoEdgeCounts,
+        ...(group.handoffDefaultMode === undefined ? {} : { groupDefaultMode: group.handoffDefaultMode }),
         ...(group.maxAutoHops === undefined ? {} : { groupMaxAutoHops: group.maxAutoHops }),
       },
     )
