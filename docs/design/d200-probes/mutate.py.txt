@@ -1,0 +1,61 @@
+import os, subprocess, sys, re
+R='/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-232/'
+B='src/bot-group-store.ts'; P='src/pool.ts'; WM='src/client/WorkbenchModals.tsx'; SD='src/client/SharedDomainPanel.tsx'; WS='src/client/workbench-source.ts'
+M={
+ 'm01-wildcard-first': (B, "  const exactPolicy = enabledPolicies.find(p => p.fromBotId === pair.fromBotId && p.toBotId === pair.toBotId)\n  const wildcardPolicy = exactPolicy === undefined\n    ? enabledPolicies.find(p => p.fromBotId === GROUP_HANDOFF_POLICY_ANY_BOT && p.toBotId === pair.toBotId)\n    : undefined\n  const matchedPolicy = exactPolicy ?? wildcardPolicy", "  const exactPolicy = enabledPolicies.find(p => p.fromBotId === pair.fromBotId && p.toBotId === pair.toBotId)\n  const wildcardPolicy = enabledPolicies.find(p => p.fromBotId === GROUP_HANDOFF_POLICY_ANY_BOT && p.toBotId === pair.toBotId)\n  const matchedPolicy = wildcardPolicy ?? exactPolicy"),
+ 'm02-wildcard-off': (B, "  const matchedPolicy = exactPolicy ?? wildcardPolicy", "  const matchedPolicy = exactPolicy"),
+ 'm03-default-auto-off': (B, "  } else if (pair.groupDefaultMode === 'auto') {", "  } else if (false) {"),
+ 'm04-fuse-4': (B, "      if (fwdCount >= GROUP_LOOP_EDGE_MAX_AUTO_REPEATS) {", "      if (fwdCount >= GROUP_LOOP_EDGE_MAX_AUTO_REPEATS + 1) {"),
+ 'm05-fuse-2': (B, "      if (fwdCount >= GROUP_LOOP_EDGE_MAX_AUTO_REPEATS) {", "      if (fwdCount >= GROUP_LOOP_EDGE_MAX_AUTO_REPEATS - 1) {"),
+ 'm06-fuse-off': (B, "      if (fwdCount >= GROUP_LOOP_EDGE_MAX_AUTO_REPEATS) {", "      if (false) {"),
+ 'm07-unlimited-off': (B, "  if (rawCap === GROUP_MAX_AUTO_HOPS_UNLIMITED) {", "  if (false) {"),
+ 'm08-auto-default-cap3': (B, "  const rawCap = pair.groupMaxAutoHops ?? (pair.groupDefaultMode === 'auto' ? GROUP_MAX_AUTO_HOPS_UNLIMITED : GROUP_MAX_AUTO_HOPS_DEFAULT)", "  const rawCap = pair.groupMaxAutoHops ?? GROUP_MAX_AUTO_HOPS_DEFAULT"),
+ 'm09-risk-off': (B, "  if (handoff.riskFlag === true) return { allowed: false, reason: 'risk-flagged' }\n", ""),
+ 'm10-origin-off': (B, "  if (handoff.origin !== 'tool') return { allowed: false, reason: 'not-tool' }\n", ""),
+ 'm11-persist-mode-off': (P, "      ...(handoffDefaultMode === undefined ? {} : { handoffDefaultMode }),\n      ...(maxAutoHops === undefined ? {} : { maxAutoHops }),", "      ...(maxAutoHops === undefined ? {} : { maxAutoHops }),"),
+ 'm12-reload-wildcard-off': (P, "      && (rec['fromBotId'] === GROUP_HANDOFF_POLICY_ANY_BOT || SAFE_ENTITY_ID_PATTERN.test(rec['fromBotId']))", "      && SAFE_ENTITY_ID_PATTERN.test(rec['fromBotId'])"),
+ 'm13-update-mode-ignored': (P, "      handoffDefaultMode = patch.handoffDefaultMode\n", ""),
+ 'm14-eval-mode-not-passed': (P, "        ...(group.handoffDefaultMode === undefined ? {} : { groupDefaultMode: group.handoffDefaultMode }),\n", ""),
+ 'm15-walk-12': (P, "cursorHandoff.by === 'policy' && walkedAutoHops < 64) {", "cursorHandoff.by === 'policy' && walkedAutoHops < 12) {"),
+ 'm16-badge-always-ratio': (P, "      const policyHopBadge = policyMaxHops === GROUP_MAX_AUTO_HOPS_UNLIMITED", "      const policyHopBadge = false"),
+ 'm17-notice-default-auto-off': (P, "    const isGroupDefaultAuto = group.handoffDefaultMode === 'auto'", "    const isGroupDefaultAuto = false"),
+ 'm18-hops-max-100': (B, "export const GROUP_MAX_AUTO_HOPS_MAX = 20", "export const GROUP_MAX_AUTO_HOPS_MAX = 100"),
+ 'm19-ui-switch-no-unlimited': (WM, "      if (group?.maxAutoHops === undefined) setUnlimitedHops(true)\n", ""),
+ 'm20-ui-add-auto-in-auto': (WM, "    const nextMode: PanelGroupHandoffPolicy['mode'] = handoffDefaultMode === 'auto' ? 'require-approval' : 'auto-when-viewing'", "    const nextMode: PanelGroupHandoffPolicy['mode'] = 'auto-when-viewing'"),
+ 'm21-ui-no-any-option': (WM, "                    <option value=\"*\">{t('groupPolicyAnyMember')}</option>\n", ""),
+ 'm22-lock-mode-auto': (SD, "      id: `pol-req-${fromBotId}-${toBotId}`,\n      fromBotId,\n      toBotId,\n      mode: 'require-approval',", "      id: `pol-req-${fromBotId}-${toBotId}`,\n      fromBotId,\n      toBotId,\n      mode: 'auto-when-viewing',"),
+ 'm23-lock-btn-off': (SD, "                        && notice.policyId === 'group-default-auto'", "                        && false"),
+ 'm24-enable-auto-shown-in-auto': (SD, "        if (groupDefaultMode === 'auto' || onUpdateGroupPolicies === undefined || handoff.origin === 'text-fallback') return", "        if (onUpdateGroupPolicies === undefined || handoff.origin === 'text-fallback') return"),
+ 'm25-eq-mode-off': (WS, "    || a.handoffDefaultMode !== b.handoffDefaultMode\n", ""),
+}
+TESTS=['tests/d199-auto-all-and-unlimited-hops.spec.tsx','tests/d186-group-hops-and-roundtrip.spec.tsx','tests/d185-handoff-checkpoint-reset.spec.tsx','tests/d182-unconditional-auto-handoff.spec.tsx','tests/d174-handoff-approval-policy.spec.tsx','tests/d175-reverify-fixes.spec.tsx','tests/d183-reverify-fixes.spec.tsx','tests/d176-reverify-fixes.spec.ts']
+TESTS=[t for t in TESTS if os.path.exists(R+t)]
+mode=os.environ.get('MODE','suite')
+env=dict(os.environ, PATH='/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin:'+os.environ['PATH'])
+norm=lambda s: re.sub(r'(ho|chat|grp|bot|rem)-[0-9a-f-]+|\d{13}|#\d+|\d\d:\d\d','X',s)
+for name in (sys.argv[1:] or list(M)):
+    path, old, new = M[name]; fp=R+path; orig=open(fp,encoding='utf-8').read()
+    if orig.count(old)!=1: print(name,'PATTERN',orig.count(old), flush=True); continue
+    try:
+        open(fp,'w',encoding='utf-8').write(orig.replace(old,new))
+        if mode=='probe':
+            try: os.remove('/tmp/d199/probe-m.txt')
+            except FileNotFoundError: pass
+            pf=R+'tests/rv199-probes.spec.tsx'
+            subprocess.run(['sed','-i','','s#/tmp/d199/probe.txt#/tmp/d199/probe-m.txt#',pf])
+            subprocess.run(['./node_modules/.bin/vitest','run','tests/rv199-probes.spec.tsx','-t','rv199'],cwd=R,env=env,capture_output=True,text=True,timeout=600)
+            subprocess.run(['sed','-i','','s#/tmp/d199/probe-m.txt#/tmp/d199/probe.txt#',pf])
+            base={l.split(' ')[0]:norm(l) for l in open('/tmp/d199/probe.txt') if re.match(r'^Q\d+ ',l)}
+            got={l.split(' ')[0]:norm(l) for l in open('/tmp/d199/probe-m.txt')} if os.path.exists('/tmp/d199/probe-m.txt') else {}
+            print(name,'PROBE-DIFF',[k for k in base if base[k]!=got.get(k)], flush=True); continue
+        if mode=='full':
+            try: os.remove('/var/folders/28/5k8qmyzd7ndgj1z4bjtrcbgh0000gp/T/groups/grp-toolhub.jsonl')
+            except FileNotFoundError: pass
+            args=['./node_modules/.bin/vitest','run','--exclude','tests/rv199-*']
+        else:
+            args=['./node_modules/.bin/vitest','run',*TESTS]
+        r=subprocess.run(args,cwd=R,env=env,capture_output=True,text=True,timeout=1500)
+        print(('FULL ' if mode=='full' else '')+name, 'KILLED' if r.returncode!=0 else 'SURVIVED', flush=True)
+    finally:
+        open(fp,'w',encoding='utf-8').write(orig)
+print('suites', TESTS)
