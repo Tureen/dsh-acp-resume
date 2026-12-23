@@ -39,6 +39,22 @@ import { GroupMemberMenu, type GroupMemberMenuItem } from './group-member-menu.t
 import { GroupRoomView } from './GroupRoomView.tsx'
 import { RunningBotAnchor, type RunningBotAnchorItem } from './RunningBotAnchor.tsx'
 import {
+  LEFT_PANE_MIN,
+  LEFT_PANE_MAX,
+  LEFT_PANE_STORAGE_KEY,
+  PaneResizeHandle,
+  RIGHT_PANE_DEFAULT_COMPACT_WIDTH,
+  RIGHT_PANE_MAX,
+  RIGHT_PANE_MIN,
+  RIGHT_PANE_STORAGE_KEY,
+  clampPaneWidth,
+  maxLeftPaneWidthForViewport,
+  maxRightPaneWidthForViewport,
+  readStoredPaneWidth,
+  resolveWorkbenchPanes,
+  writeStoredPaneWidth,
+} from './workbench-panes.tsx'
+import {
   GROUP_SEEN_SEQ_STORAGE_KEY,
   GROUP_UNREAD_MEMBERS_STORAGE_KEY,
   parseGroupSeenSeqs,
@@ -458,6 +474,7 @@ const CLEAR_ICON = <IconCloseOutlineRegular size={11} />
 
 const styles = {
   root: {
+    position: 'relative',
     display: 'flex',
     height: '100%',
     minHeight: 0,
@@ -473,6 +490,7 @@ const styles = {
     display: 'flex',
     flexDirection: 'column',
     minHeight: 0,
+    boxSizing: 'border-box',
     borderRight: '0.5px solid var(--dsw-alias-border-l2)',
     background: 'var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-base))',
   },
@@ -915,6 +933,14 @@ const styles = {
     display: 'flex',
     flexDirection: 'column',
     overflow: 'hidden',
+  },
+  detailEmptyDragBand: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 44,
+    zIndex: 1,
   },
   detailFallbackAnchor: {
     position: 'absolute',
@@ -2397,6 +2423,113 @@ function MainMonitorView({
 
   const selectedGroup = activeSelection?.kind === 'group' ? groups.find(g => g.id === activeSelection.groupId) : undefined
   const selectedBot = activeSelection?.kind === 'bot' ? botsById.get(activeSelection.botId) : undefined
+  const activeGroupRoomSource = selectedGroup !== undefined && groupRoomSourceFor !== undefined && workbench?.postGroupMessage !== undefined
+    ? groupRoomSourceFor(selectedGroup.id)
+    : undefined
+  const hasRightPane = activeGroupRoomSource?.domain !== undefined
+
+  // D195: Resizable three-column workbench layout (left rail | center conversation | right shared domain).
+  const monitorRootRef = useRef<HTMLElement>(null)
+  const [paneViewport, setPaneViewport] = useState<{ readonly width: number; readonly clearance: number }>({ width: 0, clearance: 0 })
+  const [leftPanePref, setLeftPanePref] = useState<number | undefined>(() =>
+    readStoredPaneWidth(LEFT_PANE_STORAGE_KEY, LEFT_PANE_MIN, LEFT_PANE_MAX),
+  )
+  const [rightPanePref, setRightPanePref] = useState<number | undefined>(() =>
+    readStoredPaneWidth(RIGHT_PANE_STORAGE_KEY, RIGHT_PANE_MIN, RIGHT_PANE_MAX),
+  )
+  useEffect(() => {
+    const el = monitorRootRef.current
+    if (el === null) return
+    let raf: number | null = null
+    let disposed = false
+    const measure = (): void => {
+      const width = Math.round(el.getBoundingClientRect().width)
+      let clearance = 0
+      try {
+        const raw = getComputedStyle(el).getPropertyValue('--dsh-frame-leading-clearance').trim()
+        const parsed = Number.parseFloat(raw)
+        if (Number.isFinite(parsed) && parsed > 0) clearance = Math.round(parsed)
+      } catch {
+        // Ignore unavailable computed style in synthetic test environments.
+      }
+      setPaneViewport(prev => (prev.width === width && prev.clearance === clearance ? prev : { width, clearance }))
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      if (disposed || raf !== null) return
+      raf = requestAnimationFrame(() => {
+        raf = null
+        if (!disposed) measure()
+      })
+    })
+    ro.observe(el)
+    return () => {
+      disposed = true
+      ro.disconnect()
+      if (raf !== null) cancelAnimationFrame(raf)
+    }
+  }, [])
+
+  const paneLayout = useMemo(() => resolveWorkbenchPanes({
+    viewportWidth: paneViewport.width,
+    leadingClearance: paneViewport.clearance,
+    leftPref: leftPanePref,
+    rightPref: rightPanePref,
+    hasRightPane,
+  }), [hasRightPane, leftPanePref, paneViewport.clearance, paneViewport.width, rightPanePref])
+
+  const effectiveRightForLeftCeiling = paneLayout.rightWidth
+    ?? (paneLayout.rightCompact ? RIGHT_PANE_DEFAULT_COMPACT_WIDTH : 288)
+  const leftPaneMax = maxLeftPaneWidthForViewport(
+    paneViewport.width,
+    paneViewport.clearance,
+    hasRightPane,
+    effectiveRightForLeftCeiling,
+  )
+  const rightPaneMax = maxRightPaneWidthForViewport(
+    paneViewport.width,
+    paneViewport.clearance,
+    paneLayout.leftBaseWidth,
+  )
+
+  // D196 L1: Start drag from the resolved `paneLayout.leftBaseWidth` (never outer `getBoundingClientRect`, which adds 0.5px border drift).
+  const handleLeftPaneDragStart = useCallback((): number => paneLayout.leftBaseWidth, [paneLayout.leftBaseWidth])
+  const handleLeftPaneDragMove = useCallback((startWidth: number, dx: number) => {
+    setLeftPanePref(clampPaneWidth(startWidth + dx, LEFT_PANE_MIN, leftPaneMax))
+  }, [leftPaneMax])
+  const handleLeftPaneDragEnd = useCallback((startWidth: number, dx: number) => {
+    const next = clampPaneWidth(startWidth + dx, LEFT_PANE_MIN, leftPaneMax)
+    setLeftPanePref(next)
+    writeStoredPaneWidth(LEFT_PANE_STORAGE_KEY, next)
+  }, [leftPaneMax])
+  const handleLeftPaneStep = useCallback((deltaPx: number) => {
+    const next = clampPaneWidth(paneLayout.leftBaseWidth + deltaPx, LEFT_PANE_MIN, leftPaneMax)
+    setLeftPanePref(next)
+    writeStoredPaneWidth(LEFT_PANE_STORAGE_KEY, next)
+  }, [leftPaneMax, paneLayout.leftBaseWidth])
+  const handleLeftPaneReset = useCallback(() => {
+    setLeftPanePref(undefined)
+    writeStoredPaneWidth(LEFT_PANE_STORAGE_KEY, undefined)
+  }, [])
+
+  const handleRightPaneDragMove = useCallback((startWidth: number, dx: number) => {
+    setRightPanePref(clampPaneWidth(startWidth - dx, RIGHT_PANE_MIN, rightPaneMax))
+  }, [rightPaneMax])
+  const handleRightPaneDragEnd = useCallback((startWidth: number, dx: number) => {
+    const next = clampPaneWidth(startWidth - dx, RIGHT_PANE_MIN, rightPaneMax)
+    setRightPanePref(next)
+    writeStoredPaneWidth(RIGHT_PANE_STORAGE_KEY, next)
+  }, [rightPaneMax])
+  const handleRightPaneStep = useCallback((startWidth: number, deltaPx: number) => {
+    const next = clampPaneWidth(startWidth + deltaPx, RIGHT_PANE_MIN, rightPaneMax)
+    setRightPanePref(next)
+    writeStoredPaneWidth(RIGHT_PANE_STORAGE_KEY, next)
+  }, [rightPaneMax])
+  const handleRightPaneReset = useCallback(() => {
+    setRightPanePref(undefined)
+    writeStoredPaneWidth(RIGHT_PANE_STORAGE_KEY, undefined)
+  }, [])
 
   // Clean up a stale persisted selection only after both chats and workbench state finish loading,
   // so transient loading snapshots never wipe the user's remembered group/bot on remount.
@@ -3142,14 +3275,22 @@ function MainMonitorView({
 
   return (
     <section
+      ref={monitorRootRef}
       style={styles.root}
       aria-label={panelTitle}
       data-acp-main-monitor=""
       onKeyDown={handleRootKeyDown}
     >
       <MarkdownCompactStyle />
-      <aside style={styles.rail} aria-label={panelTitle} data-monitor-list="">
-        <div style={styles.railHeader} data-monitor-rail-header="">
+      <aside
+        style={{
+          ...styles.rail,
+          width: `calc(${paneLayout.leftBaseWidth}px + var(--dsh-frame-leading-clearance, 0px))`,
+        }}
+        aria-label={panelTitle}
+        data-monitor-list=""
+      >
+        <div style={styles.railHeader} data-monitor-rail-header="" data-window-drag="">
           <div style={styles.railTitleRow}>
             <h1 style={styles.railTitle} data-monitor-rail-title="">{panelTitle}</h1>
             {openSettings === undefined ? null : (
@@ -3176,7 +3317,7 @@ function MainMonitorView({
           ) : null}
           {d100Enabled ? (
             <>
-              <div style={styles.railToolsRow} data-workbench-rail-tools="">
+              <div style={styles.railToolsRow} data-workbench-rail-tools="" data-window-drag-exclude="">
                 <div style={styles.searchBox}>
                   <span style={styles.searchIcon} aria-hidden="true">{SEARCH_ICON}</span>
                   <input
@@ -3400,11 +3541,14 @@ function MainMonitorView({
         )}
       </aside>
       <div style={styles.detailPane} data-monitor-detail="">
-        {selectedGroup !== undefined && groupRoomSourceFor !== undefined && workbench?.postGroupMessage !== undefined ? (
+        {selectedGroup === undefined && selected === undefined ? (
+          <div style={styles.detailEmptyDragBand} data-window-drag="" data-monitor-empty-drag-band="" aria-hidden="true" />
+        ) : null}
+        {selectedGroup !== undefined && activeGroupRoomSource !== undefined && workbench?.postGroupMessage !== undefined ? (
           <GroupRoomView
             key={selectedGroup.id}
             group={selectedGroup}
-            source={groupRoomSourceFor(selectedGroup.id)}
+            source={activeGroupRoomSource}
             decisionFocusNonce={decisionFocusNonce}
             chats={workbenchOrdered}
             bots={bots}
@@ -3532,6 +3676,13 @@ function MainMonitorView({
             onSeenGroupReply={handleSeenGroupReply}
             onGroupUnreadMembersChange={handleGroupUnreadMembersChange}
             floatingRunningAnchor={runningAnchorNode}
+            rightPaneWidth={paneLayout.rightWidth}
+            rightPaneCompact={paneViewport.width > 0 || paneLayout.rightWidth !== undefined ? paneLayout.rightCompact : undefined}
+            rightPaneMaxWidth={rightPaneMax}
+            onRightPaneResizeMove={handleRightPaneDragMove}
+            onRightPaneResizeEnd={handleRightPaneDragEnd}
+            onRightPaneResizeStep={handleRightPaneStep}
+            onRightPaneResizeReset={handleRightPaneReset}
             t={t}
           />
         ) : selectedBot !== undefined && selected === undefined ? (
@@ -3625,6 +3776,7 @@ function MainMonitorView({
             key={selected.chatId}
             readOnly={false}
             allowStandaloneDirect
+            windowDragHeader
             chatId={selected.chatId}
             titleOverride={selectedBot?.name}
             groupNameOverride={selected.groupId !== undefined ? (effectiveFromGroup?.name ?? selected.groupName) : undefined}
@@ -3661,6 +3813,7 @@ function MainMonitorView({
           <ChatDetailBody
             key={selected.chatId}
             readOnly
+            windowDragHeader
             chatId={selected.chatId}
             source={sourceFor(selected.chatId)}
             tabVisible={panelActive}
@@ -3674,6 +3827,20 @@ function MainMonitorView({
           <div style={styles.detailFallbackAnchor}>{runningAnchorNode}</div>
         ) : null}
       </div>
+      {/* D196 L2: Mount left splitter AFTER `detailPane` in DOM order (matching DSH AppFrame) so its `data-window-drag-exclude` wins over both left & center top drag headers across the full 8px strip. */}
+      <PaneResizeHandle
+        side="left"
+        label={t('paneResizeLeftLabel')}
+        overlayLeft={`calc(${paneLayout.leftBaseWidth}px + var(--dsh-frame-leading-clearance, 0px))`}
+        valueNow={paneLayout.leftBaseWidth}
+        valueMin={LEFT_PANE_MIN}
+        valueMax={leftPaneMax}
+        onDragStart={handleLeftPaneDragStart}
+        onDragMove={handleLeftPaneDragMove}
+        onDragEnd={handleLeftPaneDragEnd}
+        onStep={handleLeftPaneStep}
+        onReset={handleLeftPaneReset}
+      />
       {d100Enabled && workbench !== undefined ? (
         <>
           <CreateBotModal

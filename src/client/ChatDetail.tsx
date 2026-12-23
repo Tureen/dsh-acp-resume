@@ -2454,6 +2454,8 @@ export interface ChatDetailBodyProps {
   readonly breadcrumb?: ReactNode
   /** Optional header action rendered beside the title (e.g. "Back to session" in `MainMonitor`). */
   readonly headerAction?: ReactNode
+  /** Enable macOS desktop `data-window-drag` on the top header when mounted as a full-height workbench pane (D195). */
+  readonly windowDragHeader?: boolean
   /** Optional sub-bar rendered inside the fixed header below the meta row (e.g. D100 Bot session switcher & settings). */
   readonly headerSubbar?: ReactNode
   /** Optional extra entries placed at the top of the header `⋯` menu (D100 UI review #3: folds low-frequency Bot actions). */
@@ -2520,7 +2522,7 @@ export interface ChatDetailBodyProps {
  * `main` full-width monitor (`readOnly: true`, zero write controls).
  */
 export function ChatDetailBody({
-  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, groupNameOverride, breadcrumb, headerAction, headerSubbar, extraMenuEntries, onExtraMenuSelect, settings, currentSessionId, sendMessage, steerTurn, onCancelQueued, onAckQueuedDrop, uploadChatImage, uploadChatFile, readChatImage, openSession, close, purge, closeTab, onOpenSidebarFile, onPreviewFile, onPreviewAttachment, onOpenWorkspacePath, floatingRunningAnchor, onCrossChatSendFailed, follow, tabSignal, tabVisible, t,
+  chatId, source, readOnly = false, allowStandaloneDirect = false, titleOverride, groupNameOverride, breadcrumb, headerAction, windowDragHeader = false, headerSubbar, extraMenuEntries, onExtraMenuSelect, settings, currentSessionId, sendMessage, steerTurn, onCancelQueued, onAckQueuedDrop, uploadChatImage, uploadChatFile, readChatImage, openSession, close, purge, closeTab, onOpenSidebarFile, onPreviewFile, onPreviewAttachment, onOpenWorkspacePath, floatingRunningAnchor, onCrossChatSendFailed, follow, tabSignal, tabVisible, t,
 }: ChatDetailBodyProps): ReactNode {
   const snapshot = useSyncExternalStore(source.subscribe, source.getSnapshot)
   // At most ONE turn's process timeline is expanded across the whole conversation (D62 / D77 / D101-D).
@@ -3039,7 +3041,11 @@ export function ChatDetailBody({
   return (
     <section style={styles.root} aria-label={t('viewDetail', { chatId: short })} data-chat-id={chatId}>
       <MarkdownCompactStyle />
-      <header style={isCompactBotHeader ? styles.headerBarCompact : styles.headerBar} data-detail-offscreen={!tabVisible ? '' : undefined}>
+      <header
+        style={isCompactBotHeader ? styles.headerBarCompact : styles.headerBar}
+        data-detail-offscreen={!tabVisible ? '' : undefined}
+        data-window-drag={windowDragHeader ? '' : undefined}
+      >
         {!isCompactBotHeader ? breadcrumb : null}
         <div style={styles.header}>
           <div style={styles.identity}>

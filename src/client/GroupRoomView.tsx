@@ -23,6 +23,12 @@ import { BotAvatar, type BotAvatarBadgeKind } from './bot-avatar.tsx'
 import { ChatSettingsForm } from './ChatSettings.tsx'
 import { DetailMarkdown } from './detail-markdown.tsx'
 import { GroupMemberMenu, type GroupMemberMenuItem } from './group-member-menu.tsx'
+import {
+  PaneResizeHandle,
+  RIGHT_PANE_DEFAULT_COMPACT_WIDTH,
+  RIGHT_PANE_MAX,
+  RIGHT_PANE_MIN,
+} from './workbench-panes.tsx'
 import { AcpMarkdownLinks, resolveChatFilePath, type OpenWorkspacePathFn, type WorkbenchAttachmentPreviewTarget, type WorkbenchFilePreviewRequest } from './markdown-links.tsx'
 import { RoomActivityChips, SharedDomainPanel, type SharedDomainFocusBotInfo, type SharedDomainHandoffMember, type SharedDomainHighlight } from './SharedDomainPanel.tsx'
 import { chatDotState, ChatStateDot, LiveElapsed } from './ChatsPanel.tsx'
@@ -4770,6 +4776,20 @@ export interface GroupRoomViewProps {
   readonly floatingRunningAnchor?: ReactNode
   /** D163 / D162: Notifies parent shell when a send fails after the user already switched away to another group/view. */
   readonly onCrossRoomSendFailed?: (originName: string) => void
+  /** D195: Explicit right-pane width from the workbench three-column resizer (`undefined` uses responsive default). */
+  readonly rightPaneWidth?: number
+  /** D195: Compact-density override derived from the resolved right-pane width (`< 280px`). */
+  readonly rightPaneCompact?: boolean
+  /** D195: Current dynamic maximum right-pane width in px for ARIA & clamping. */
+  readonly rightPaneMaxWidth?: number
+  /** D195: Live right-pane drag move callback `(startWidth, dx)`. */
+  readonly onRightPaneResizeMove?: (startWidth: number, dx: number) => void
+  /** D195: Final right-pane drag end callback `(startWidth, dx)` for persistence. */
+  readonly onRightPaneResizeEnd?: (startWidth: number, dx: number) => void
+  /** D195: Keyboard step adjustment callback for right-pane splitter (`deltaPx > 0` widens right pane). */
+  readonly onRightPaneResizeStep?: (startWidth: number, deltaPx: number) => void
+  /** D195: Double-click / Home reset callback restoring default responsive right-pane width. */
+  readonly onRightPaneResizeReset?: () => void
   readonly t: PanelTranslate
 }
 
@@ -4894,6 +4914,13 @@ export function GroupRoomView({
   onGroupUnreadMembersChange,
   floatingRunningAnchor,
   onCrossRoomSendFailed,
+  rightPaneWidth,
+  rightPaneCompact,
+  rightPaneMaxWidth,
+  onRightPaneResizeMove,
+  onRightPaneResizeEnd,
+  onRightPaneResizeStep,
+  onRightPaneResizeReset,
   t,
 }: GroupRoomViewProps): ReactNode {
   // Unsubscribe when hidden/leaving room so polling stops immediately (D46).
@@ -8147,9 +8174,24 @@ export function GroupRoomView({
     )
   }, [activeGroup.defaultCwd, activeGroup.id, breathingRunningChatIds, busyChatIds, chatsById, compactedReplySeqs, effectiveStartByChat, expandedKey, expandedState?.openProcess, flashKey, flowItems, focusedMember, followTurn, freshTraceReplySeqs, handleApprovePendingHandoff, handleFocusLiveActivity, handleIgnorePendingHandoff, handleQuickReply, handleResetSession, handleRetryReply, handleRunningInViewChange, handleSelectDomainActivity, handleSelectHandoffTrace, handleStopMember, handoffTracesByReplySeq, justSentPostSeq, membersByChatId, mentionCandidates, now, onApproveHandoff, onFocusChat, onIgnoreHandoff, onOpenChat, onOpenWorkspacePath, onPinGroupRule, onPreviewFile, onReadImage, onResetSession, onRetryReply, onStopMember, openLightbox, resettingChats, scrollFocusToTop, sourceFor, stoppingChats, succeededReplyKeys, t, tabVisible, toggleExpanded])
 
+  const effectiveCompactDomain = rightPaneCompact ?? compactDomain
+  const measureRightPaneWidth = useCallback((): number => {
+    // D196 L1: Use resolved explicit width directly when already set; only measure rendered box for responsive CSS defaults.
+    if (rightPaneWidth !== undefined) return rightPaneWidth
+    const panelEl = rootRef.current?.querySelector<HTMLElement>('[data-shared-domain-panel]')
+    const measured = panelEl?.getBoundingClientRect().width ?? 0
+    if (measured > 0) return Math.round(measured)
+    return effectiveCompactDomain ? RIGHT_PANE_DEFAULT_COMPACT_WIDTH : 320
+  }, [effectiveCompactDomain, rightPaneWidth])
+
   if (snapshot.status === 'gone') {
     return (
-      <section style={styles.root} aria-label={group.name} data-group-room={group.id} data-group-room-gone="">
+      <section style={{ ...styles.root, position: 'relative' }} aria-label={group.name} data-group-room={group.id} data-group-room-gone="">
+        <div
+          style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 44 }}
+          data-window-drag=""
+          aria-hidden="true"
+        />
         <div style={styles.centered}>
           <p style={styles.centeredTitle}>{t('roomGoneTitle')}</p>
           <p style={styles.centeredBody}>{t('roomGoneBody')}</p>
@@ -8293,7 +8335,7 @@ export function GroupRoomView({
     >
       <MarkdownCompactStyle />
       {focusedMember !== undefined ? (
-        <header style={styles.headerBar} data-room-focus-header={focusedMember.chatId}>
+        <header style={styles.headerBar} data-room-focus-header={focusedMember.chatId} data-window-drag="">
           <div style={styles.headerRow}>
             <div style={styles.focusHeaderBreadcrumb}>
               <Button
@@ -8452,7 +8494,7 @@ export function GroupRoomView({
           </div>
         </header>
       ) : (
-      <header style={styles.headerBar}>
+      <header style={styles.headerBar} data-window-drag="">
         <div style={styles.headerRow}>
           <div style={styles.titleGroup}>
             <h2 style={styles.heading} title={activeGroup.name} data-room-title="">{activeGroup.name}</h2>
@@ -8483,6 +8525,7 @@ export function GroupRoomView({
             ref={memberStripRef}
             style={styles.memberStrip}
             data-room-members=""
+            data-window-drag-exclude=""
             data-room-members-overflow-count={overflowHeaderCount > 0 ? String(overflowHeaderCount) : undefined}
           >
             {visibleHeaderMembers.map(member => {
@@ -9424,10 +9467,26 @@ export function GroupRoomView({
       </div>
           </div>
         {hasDomain && source.domain !== undefined ? (
-          <SharedDomainPanel
-            domain={source.domain}
-            wide
-            compact={compactDomain}
+          <>
+            {onRightPaneResizeMove !== undefined && onRightPaneResizeEnd !== undefined && onRightPaneResizeStep !== undefined && onRightPaneResizeReset !== undefined ? (
+              <PaneResizeHandle
+                side="right"
+                label={t('paneResizeRightLabel')}
+                valueNow={rightPaneWidth}
+                valueMin={RIGHT_PANE_MIN}
+                valueMax={rightPaneMaxWidth ?? RIGHT_PANE_MAX}
+                onDragStart={measureRightPaneWidth}
+                onDragMove={onRightPaneResizeMove}
+                onDragEnd={onRightPaneResizeEnd}
+                onStep={deltaPx => { onRightPaneResizeStep(measureRightPaneWidth(), deltaPx) }}
+                onReset={onRightPaneResizeReset}
+              />
+            ) : null}
+            <SharedDomainPanel
+              domain={source.domain}
+              wide
+              compact={effectiveCompactDomain}
+              width={rightPaneWidth}
             cwdByChatId={cwdByChatId}
             memberAvatars={memberAvatars}
             focusBot={focusBotInfo}
@@ -9455,6 +9514,7 @@ export function GroupRoomView({
             onOpenWorkspacePath={onOpenWorkspacePath}
             t={t}
           />
+          </>
         ) : null}
       </div>
       {lightboxImage !== undefined ? (
